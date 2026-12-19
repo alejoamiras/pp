@@ -24,6 +24,7 @@ How to work in this repository, for people and agents. [`README.md`](README.md) 
 | [`packages/tee-enclave`](packages/tee-enclave/README.md) | `@pp/tee-enclave`: the Nitro enclave runtime, vendored from Oxide: framed RPC, HPKE-sealed requests and responses, the boot attestation, the worker pool over the enclave keys, the libsecp256k1 signer and its budget. It answers only `getAttestation`; no other workspace may depend on it. |
 | [`packages/tee-policy`](packages/tee-policy/README.md) | `@pp/tee-policy`: the enclave's verification set, vendored from Oxide: Merkle membership, tx-effect hints and their proof against a constrained anchor or archive root. No Node or Bun import, so an enclave and a wallet run the same code. |
 | [`packages/testnet`](packages/testnet/README.md) | `@pp/testnet`: the bridge on Sepolia and the Aztec testnet: deployment files per target, the key file outside the repository, and the guarded commands from `keys` to `canary` and `pause`. `@pp/testnet/schema` imports only zod, so a browser build can read a deployment file and refuse unpinned endpoints. |
+| [`enclave`](enclave/README.md) | The Nitro enclave image that runs `@pp/tee-enclave`, its pinned builder, and `measurements.json`, the PCR0..2 this tree builds; `enclave.yml` fails on any drift. |
 | [`scripts/`](scripts) | CI-gating tests (`scripts/ci-cd/`), the complexity baseline, the absolute-path guard, and `shard-plan.ts`, which the browser suite and the bridge stack suite both shard by. |
 | [`.github/`](.github) | PR workflows, each with a `changes` filter and an exact-state aggregator. |
 
@@ -89,6 +90,7 @@ with warm package and toolchain caches.
 | Bridge stack suite | `bun run --cwd packages/bridge-core test:integration:stack` (boots its own stack unless `PP_STACK_MANIFEST` is set; `-- deploy` runs one file in 2.5 min) | 18 min (boot 2.5 min, cases 15 min, stop 1 min) |
 | First-path smoke | `bun run demo:smoke` against a kept stack (`PP_STACK_MANIFEST`) | 30 s |
 | E2E kit build | `bun run --cwd packages/e2e-kit build:test-wallet` (see its README for inputs) | 15 s |
+| Enclave image (needs a Docker daemon that may run `--privileged` containers, and about 6 GB of disk) | `bash scripts/enclave/build-enclave.sh --check ~/.cache/pp/enclave-build` | 3 min |
 | Pool client, unit | `bun run --cwd packages/pool-client test` and `test:node` | 10 s |
 | Web server headers (preview and `serve`) | `bun run --cwd apps/web test:headers` (after `build`) | 12 s |
 | Web stack-build guard | `bun run --cwd apps/web check:stack-build` | 1 min |

@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, enclave/debian.sources.
+# Changed: trixie suites, the trixie keyring and the snapshot date. Every apt step of the Bun stages
+# resolves against this one dated snapshot; rotate the date deliberately and remeasure PCR0.
+
+Types: deb
+URIs: http://snapshot.debian.org/archive/debian/20261210T000000Z/
+Suites: trixie trixie-updates
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp
+Check-Valid-Until: no
+
+Types: deb
+URIs: http://snapshot.debian.org/archive/debian-security/20261210T000000Z/
+Suites: trixie-security
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp
+Check-Valid-Until: no

@@ -222,6 +222,7 @@ const FILTER_WORKFLOWS = [
 	"local-stack.yml",
 	"pool-client.yml",
 	"web.yml",
+	"enclave.yml",
 ]
 
 /**
@@ -236,6 +237,7 @@ const AGGREGATOR_CHECKS: Record<string, string> = {
 	"local-stack.yml": "local-stack-status",
 	"pool-client.yml": "pool-client-status",
 	"web.yml": "web-status",
+	"enclave.yml": "enclave-status",
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: parsed-YAML shape is dynamic.
@@ -614,8 +616,9 @@ describe("CI behavior-gating guard", () => {
 		expect(suite.env.SHARDS).toBe("${{ strategy.job-total }}")
 	})
 
-	test("web pins every external action to a commit and never persists the checkout token", () => {
-		for (const [name, job] of Object.entries(workflow("web.yml").jobs) as [
+	// The workflows that build an artifact from the commit: a moved action could change what they build or check.
+	test.each(["web.yml", "enclave.yml"])("%s pins every external action to a commit and never persists the checkout token", (file) => {
+		for (const [name, job] of Object.entries(workflow(file).jobs) as [
 			string,
 			{ steps?: { uses?: string; with?: Record<string, unknown> }[] },
 		][]) {

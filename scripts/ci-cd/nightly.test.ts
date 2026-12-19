@@ -9,6 +9,7 @@ import { OPERATOR_FORK_STEPS } from "../../packages/testnet/src/rehearse/operato
 import {
 	boundedSuite,
 	countVerdict,
+	enclavePcrsMatched,
 	expectedLine,
 	expectedPassed,
 	forgePassed,
@@ -115,6 +116,18 @@ test("the labelled-token network suite runs unbounded and unlisted, at all 30 of
 	expect(suite?.env).toBeUndefined()
 })
 
+test("the enclave suite passes only on the build's own match line, at all three PCRs", () => {
+	const suite = SUITES.find((s) => s.name === "enclave-reproducible")
+	expect(suite).toMatchObject({ cwd: ".", expected: 3, passed: enclavePcrsMatched })
+	expect(suite?.command.at(-1)).toContain("build-enclave.sh --check")
+	// Unbounded: a kill would leave the builder's privileged container running. The job's step bound stops it.
+	expect(suite?.command).toHaveLength(3)
+	expect(suite?.list).toBeUndefined()
+	expect(enclavePcrsMatched("build.log tail\nenclave: 3 PCRs match enclave/measurements.json\n")).toBe(3)
+	expect(enclavePcrsMatched("echo 'enclave: 3 PCRs match enclave/measurements.json'\n"), "a quoted echo is not the line").toBe(0)
+	expect(enclavePcrsMatched("enclave: PCR1 differs from enclave/measurements.json\n")).toBe(0)
+})
+
 test("the real-wallet suite counts only its reporter's one line, at the reporter's total", () => {
 	const suite = SUITES.find((s) => s.name === "real-wallet")
 	expect(suite).toMatchObject({ cwd: "packages/e2e-kit", command: ["bun", "run", "test:real-wallet"], expected: 8 })
@@ -141,7 +154,8 @@ test("the real-wallet suite counts only its reporter's one line, at the reporter
 })
 
 test("every bounded suite has a pull-request listing, and one the check cannot derive is refused", () => {
-	const bounded = SUITES.filter((s) => s.command[0] === "bash" && s.command[1] === "-c")
+	// boundedSuite's script takes the suite's name as its $0.
+	const bounded = SUITES.filter((s) => s.command[0] === "bash" && s.command[1] === "-c" && s.command[3] === s.name)
 	expect(bounded.map((s) => s.name)).toEqual([
 		"label-paths-properties",
 		"bridge-spec-properties",

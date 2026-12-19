@@ -19,9 +19,10 @@ This product includes software derived from Oxide
 (https://github.com/aztec-labs-eng/oxide), commit 65a5c813, licensed under the
 Apache License, Version 2.0: contracts/bridge/evm/src/tee/ (outside nitro/),
 contracts/bridge/evm/test/mocks/{MockCertManager,MockNitroValidator}.sol,
-packages/tee-policy/src/ and packages/tee-enclave/src/. Its files
-CertManager.sol, NitroValidator.sol, Asn1Decode.sol and ECDSA384Jacobian.sol
-carry the MIT License by their SPDX lines; they are in
+packages/tee-policy/src/, packages/tee-enclave/src/, enclave/ (outside
+builder/, measurements.json and README.md) and scripts/enclave/build-enclave.sh.
+Its files CertManager.sol, NitroValidator.sol, Asn1Decode.sol and
+ECDSA384Jacobian.sol carry the MIT License by their SPDX lines; they are in
 contracts/bridge/evm/src/tee/nitro/. Each file's header states what was
 changed.
 
