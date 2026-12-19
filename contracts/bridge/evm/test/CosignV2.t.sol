@@ -9,12 +9,13 @@ import {Hash} from "@aztec/core/libraries/crypto/Hash.sol";
 import {BridgeMessageV1} from "../src/libraries/BridgeMessageV1.sol";
 import {CosignV2} from "../src/libraries/CosignV2.sol";
 
-/// `CosignV2` and the portal's message hash against `packages/bridge-spec/vectors/cosign-v2.json`. The case
-/// count is written here by hand, so a generator that drops a case together with its count still fails.
-/// `BRIDGE_SPEC_COSIGN_VECTORS` points the suite at another copy inside the read grant. The mutation run
-/// uses it, holds this contract to exactly these three tests and requires a flipped row's failure to name
-/// it, so every `test_cases` message starts with `cases[i]`.
+/// `CosignV2`, the exit id and the portal's message hash against `packages/bridge-spec/vectors/cosign-v2.json`.
+/// The row counts are written here by hand, so a generator that drops rows together with their count still
+/// fails. `BRIDGE_SPEC_COSIGN_VECTORS` points the suite at another copy inside the read grant. The mutation
+/// run uses it, holds this contract to exactly these four tests and requires a flipped row's failure to name
+/// it, so every `test_exitIds` and `test_cases` message starts with `exitIds[i]` or `cases[i]`.
 contract CosignV2Test is Test {
+    uint256 internal constant EXIT_IDS = 20;
     uint256 internal constant CASES = 14;
 
     string internal json;
@@ -26,9 +27,8 @@ contract CosignV2Test is Test {
     }
 
     function test_counts() public view {
-        assertEq(vm.parseJsonUint(json, ".counts.cases"), CASES, "cases");
-        assertTrue(vm.keyExistsJson(json, string.concat(".cases[", vm.toString(CASES - 1), "]")), "cases");
-        assertFalse(vm.keyExistsJson(json, string.concat(".cases[", vm.toString(CASES), "]")), "cases");
+        _assertCount("exitIds", EXIT_IDS);
+        _assertCount("cases", CASES);
     }
 
     /// The tag's ASCII read as a big-endian integer is the library's constant.
@@ -42,6 +42,16 @@ contract CosignV2Test is Test {
             word = (word << 8) | uint8(ascii[i]);
         }
         assertEq(bytes32(word), CosignV2.COSIGN_EXIT_V2, "tag");
+    }
+
+    function test_exitIds() public view {
+        for (uint256 i; i < EXIT_IDS; ++i) {
+            string memory row = string.concat("exitIds[", vm.toString(i), "]");
+            string memory c = string.concat(".", row, ".");
+            bytes32 exitId =
+                sha256(abi.encode(_b32(c, "l2TxHash"), vm.parseJsonUint(json, string.concat(c, "indexInTx"))));
+            assertEq(exitId, _b32(c, "exitId"), string.concat(row, " exitId"));
+        }
     }
 
     function test_cases() public view {
@@ -86,6 +96,12 @@ contract CosignV2Test is Test {
                 content: content
             })
         );
+    }
+
+    function _assertCount(string memory section, uint256 n) internal view {
+        assertEq(vm.parseJsonUint(json, string.concat(".counts.", section)), n, section);
+        assertTrue(vm.keyExistsJson(json, string.concat(".", section, "[", vm.toString(n - 1), "]")), section);
+        assertFalse(vm.keyExistsJson(json, string.concat(".", section, "[", vm.toString(n), "]")), section);
     }
 
     function _b32(string memory c, string memory key) internal view returns (bytes32) {

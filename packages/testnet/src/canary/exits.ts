@@ -144,7 +144,7 @@ export function paysTicket(logs: readonly Log[], portal: Address, t: ExitTicket)
 	return parseEventLogs({ abi: PROCESSOR_PORTAL_ABI, eventName: "ExitSettled", logs: [...logs] }).some(
 		(e) =>
 			isAddressEqual(e.address, portal) &&
-			e.args.exitId === exitId &&
+			e.args.exitId.toLowerCase() === exitId &&
 			isAddressEqual(e.args.payee, t.payee) &&
 			e.args.amount === t.amount &&
 			e.args.label === label,

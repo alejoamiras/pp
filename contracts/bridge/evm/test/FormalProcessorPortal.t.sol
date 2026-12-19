@@ -41,8 +41,9 @@ import {standInForSvm} from "./mocks/SvmStandIn.sol";
 ///     refusal names its own error while the vault is a trap that reverts `VaultCalled` if reached
 ///   check_bridge_inexactPayment_reverts — a short, over or missing payment reverts, sending nothing
 ///   check_settle_aboveReserve_reverts — no settle above `grossAccepted - totalPaid`, paused or not
-///   Both settle proofs start from a symbolic earlier payout and donation (`_partlyPay`), so they
-///   cover every partly paid reserve, not only a fresh clone.
+///   `check_settle_anyPause_paysExactly` and `check_settle_aboveReserve_reverts` start from a symbolic
+///   earlier payout and donation (`_partlyPay`), so they cover every partly paid reserve, not only a
+///   fresh clone.
 ///   check_settle_badPayeeOrLabel_reverts — payee 0, the clone itself, or a ragequit label 0 or ≥ p
 ///   check_sweep_neverMovesReserve — for any caller, recipient, amount and pause state, from any partly
 ///     paid reserve, a sweep of the clone's own token, a plain stray or that token's second address (the

@@ -6,6 +6,7 @@ import {DataStructures} from "@aztec/core/libraries/DataStructures.sol";
 import {Errors} from "@aztec/core/libraries/Errors.sol";
 import {Hash} from "@aztec/core/libraries/crypto/Hash.sol";
 import {Epoch} from "@aztec/core/libraries/TimeLib.sol";
+import {ERC1967Proxy} from "@oz/proxy/ERC1967/ERC1967Proxy.sol";
 import {IERC20} from "@oz/token/ERC20/IERC20.sol";
 import {Vm} from "forge-std/Vm.sol";
 
@@ -14,7 +15,7 @@ import {BridgeMessageV1} from "../src/libraries/BridgeMessageV1.sol";
 import {CosignV2} from "../src/libraries/CosignV2.sol";
 import {PortalFixture} from "./helpers/PortalFixture.sol";
 import {PlainERC20} from "./mocks/MetadataERC20s.sol";
-import {FreezableERC20, SurchargeERC20} from "./mocks/PayoutERC20s.sol";
+import {BlocklistERC20, FreezableERC20, SurchargeERC20} from "./mocks/PayoutERC20s.sol";
 
 /// Settles through Aztec's real Outbox, with its membership proofs and per-epoch nullifier bitmap,
 /// where the capturing fake accepts anything any number of times. The rollup is a bare address: the
@@ -29,6 +30,9 @@ contract SettleRealOutboxTest is PortalFixture {
     Epoch internal constant EPOCH = Epoch.wrap(7);
     uint256 internal constant PUBLIC_EXIT_GAS_BOUND = 214_000;
     uint256 internal constant RAGEQUIT_GAS_BOUND = 215_000;
+    uint256 internal constant COLD_PROXIED_GAS_BOUND = 242_000;
+    uint256 internal constant DEEP_LEVELS = 5;
+    Epoch internal constant DEEP_EPOCH = Epoch.wrap(12);
 
     address internal rollup = makeAddr("rollup");
     address internal alice = makeAddr("alice");
@@ -38,6 +42,10 @@ contract SettleRealOutboxTest is PortalFixture {
     bytes32 internal bobLeaf;
     bytes32 internal emptyPair;
     bytes32 internal root;
+    /// A clone of a proxied token with nothing paid yet, whose `DEEP_EPOCH` tree holds bob's exit of 300
+    /// at leaf 0 under `deepPath`. Built here, a transaction before any test, so every slot starts cold.
+    ProcessorPortalImpl internal proxied;
+    bytes32[] internal deepPath;
 
     function setUp() public {
         real = new Outbox(rollup, VERSION);
@@ -48,6 +56,17 @@ contract SettleRealOutboxTest is PortalFixture {
         emptyPair = _parent(bytes32(0), bytes32(0));
         root = _parent(_parent(aliceLeaf, bobLeaf), emptyPair);
         _insert(EPOCH, CHECKPOINTS, root);
+
+        bytes memory mint = abi.encodeCall(BlocklistERC20.mint, (address(vault), 1 << 200));
+        proxied =
+            ProcessorPortalImpl(factory.createPortal(address(new ERC1967Proxy(address(new BlocklistERC20()), mint))));
+        _bridge(proxied, RESERVE);
+        bytes32 node = _leaf(proxied, BridgeMessageV1.exitContentPreimage(bob, 300));
+        for (uint256 i; i < DEEP_LEVELS; ++i) {
+            deepPath.push(keccak256(abi.encode("sibling", i)));
+            node = _parent(node, deepPath[i]);
+        }
+        _insert(DEEP_EPOCH, 1, node);
     }
 
     /// A replayed ticket meets the Outbox's refusal before the portal reads its exit id.
@@ -201,6 +220,26 @@ contract SettleRealOutboxTest is PortalFixture {
         _assertPaid(0, 300);
     }
 
+    /// The costliest settle a batch's gas limit must leave room for: the payout goes through a proxy
+    /// and reads a pause flag and two blocklist entries, as FiatToken's does; the clone's first payout,
+    /// the epoch's first consumed leaf, a five-level path and the payee's first balance, every account
+    /// and slot cold. Excludes the transaction's base cost and calldata; the bound is about 10% over.
+    /// This suite compiles the Outbox with the repository's settings, which cost about 3.7k a path level
+    /// where Aztec's deployed bytecode costs 1.4k, so its figures overstate a settle on chain.
+    function test_realOutbox_coldProxiedSettleGas() public {
+        ProcessorPortalImpl p = proxied;
+        bytes32[] memory path = deepPath;
+        bytes32 exitId = _exitId(keccak256("bob tx"), 0);
+        CosignV2.Cosign memory c = _exitCosign(address(p), bob, 300, exitId);
+        uint256 start = gasleft();
+        p.settlePublicExit(bob, 300, DEEP_EPOCH, 1, 0, path, c);
+        uint256 used = start - gasleft();
+        emit log_named_uint("settlePublicExit, proxied token, all cold, 5 levels", used);
+        assertLt(used, COLD_PROXIED_GAS_BOUND);
+        assertTrue(p.exitPaid(exitId));
+        assertEq(IERC20(p.underlying()).balanceOf(bob), 300);
+    }
+
     function test_realOutbox_settleRagequitGas() public {
         bytes32[] memory path = _path(bobLeaf, emptyPair);
         CosignV2.Cosign memory c =
@@ -270,21 +309,25 @@ contract SettleRealOutboxTest is PortalFixture {
         assertEq(other.totalPaid(), 0);
     }
 
-    /// A payout that reverts takes the consumption and the count with it: the ticket stays good.
+    /// A payout that reverts takes the consumption, the exit id and the count with it: the same
+    /// ticket pays once the token lets it.
     function test_failedPayout_leavesTheTicket() public {
         FreezableERC20 t = new FreezableERC20();
         (ProcessorPortalImpl p, bytes32[] memory path) = _soleExit(t, Epoch.wrap(10));
+        bytes32 exitId = _exitId(keccak256("bob tx"), 0);
         t.freeze(address(p), true);
 
         _expectSettleRevert(abi.encodeWithSelector(FreezableERC20.Frozen.selector, address(p)));
-        _settlePublicExitAt(p, bob, 300, Epoch.wrap(10), 1, 0, path);
+        _settlePublicExitAt(p, bob, 300, Epoch.wrap(10), 1, 0, path, exitId);
         assertFalse(real.hasMessageBeenConsumedAtEpoch(Epoch.wrap(10), 2));
+        assertFalse(p.exitPaid(exitId));
         assertEq(p.totalPaid(), 0);
 
         t.freeze(address(p), false);
-        _settlePublicExitAt(p, bob, 300, Epoch.wrap(10), 1, 0, path);
+        _settlePublicExitAt(p, bob, 300, Epoch.wrap(10), 1, 0, path, exitId);
         assertEq(t.balanceOf(bob), 300);
         assertTrue(real.hasMessageBeenConsumedAtEpoch(Epoch.wrap(10), 2));
+        assertTrue(p.exitPaid(exitId));
     }
 
     /// A token that debits the payer more than `amount` is refused, leaving balances, counters and
@@ -293,9 +336,11 @@ contract SettleRealOutboxTest is PortalFixture {
         SurchargeERC20 t = new SurchargeERC20();
         (ProcessorPortalImpl p, bytes32[] memory path) = _soleExit(t, Epoch.wrap(11));
         uint256 held = t.balanceOf(address(p));
+        bytes32 exitId = _exitId(keccak256("bob tx"), 0);
 
         _expectSettleRevert(ProcessorPortalImpl.InexactTransfer.selector);
-        _settlePublicExitAt(p, bob, 300, Epoch.wrap(11), 1, 0, path);
+        _settlePublicExitAt(p, bob, 300, Epoch.wrap(11), 1, 0, path, exitId);
+        assertFalse(p.exitPaid(exitId));
         assertEq(t.balanceOf(address(p)), held);
         assertEq(t.balanceOf(bob), 0);
         assertEq(p.totalPaid(), 0);

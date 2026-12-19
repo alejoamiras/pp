@@ -210,8 +210,8 @@ function cosignForgeSuite(): Suite {
 	return {
 		lang: "sol",
 		vectors: COSIGN,
-		sections: ["cases"],
-		forgeTests: ["test_counts()", "test_tag()", "test_cases()"].map((t) => `test/CosignV2.t.sol:CosignV2Test:${t}`),
+		sections: ["exitIds", "cases"],
+		forgeTests: ["test_counts()", "test_tag()", "test_exitIds()", "test_cases()"].map((t) => `test/CosignV2.t.sol:CosignV2Test:${t}`),
 		run: forgeRun("CosignV2Test", "BRIDGE_SPEC_COSIGN_VECTORS"),
 	}
 }
