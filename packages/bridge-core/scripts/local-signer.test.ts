@@ -1,5 +1,6 @@
 import { once } from "node:events"
 import * as net from "node:net"
+import { PassThrough } from "node:stream"
 import { setTimeout as sleep } from "node:timers/promises"
 import { Buffer32 } from "@aztec-labs/foundation/buffer"
 import { keccak256 } from "@aztec-labs/foundation/crypto/keccak"
@@ -13,7 +14,7 @@ import { checkSettle, cosignExitDigestV2 } from "@pp/tee-policy/settle"
 import { decodeFunctionData, encodeFunctionResult, type Hex } from "viem"
 import { afterEach, describe, expect, it } from "vitest"
 import { ROLLUP_READS } from "../src/client/exits-chain"
-import { type ArchiveGuard, guardSettle, type HostRefusal, startHost, startLocalSigner } from "./local-signer"
+import { type ArchiveGuard, guardSettle, type HostRefusal, listeningPort, startHost, startLocalSigner } from "./local-signer"
 
 const ZERO: Hex = `0x${"00".repeat(32)}`
 const FINALIZED = { number: "0x20", hash: `0x${"f1".repeat(32)}` as Hex }
@@ -102,9 +103,10 @@ async function countingEnclave() {
 	const state = { connections: 0 }
 	const server = net.createServer((socket) => {
 		state.connections++
+		socket.on("error", () => {})
 		socket.on("data", (chunk) => {
 			seen.push(chunk)
-			socket.end(frame("answered by the enclave"))
+			if (!socket.writableEnded) socket.end(frame("answered by the enclave"))
 		})
 	})
 	server.listen({ port: 0, host: "127.0.0.1" })
@@ -208,7 +210,7 @@ describe("the local host's archive guard", () => {
 		expect(Buffer.concat(enclave.seen).equals(settleFrame(request))).toBe(true)
 	})
 
-	it("copies the portal's archive checks, whatever the request's registry's hex case", async () => {
+	it("copies the portal's archive checks, whatever the hex case of the request's registry or the set's", async () => {
 		const { request } = await settleWorld(CORE)
 		const root = request.archiveRoot
 		const g = guardOf({
@@ -221,6 +223,7 @@ describe("the local host's archive guard", () => {
 		const upper = `0x${CORE.teeRegistry.slice(2).toUpperCase()}` as Hex
 		expect(await guardSettle(g, { ...request, checkpointNumber: 0n })).toBe("ARCHIVE_UNPROVEN")
 		expect(await guardSettle(g, { ...request, core: { ...request.core, teeRegistry: upper } })).toBeUndefined()
+		expect(await guardSettle({ ...g, teeRegistries: [upper] }, request)).toBeUndefined()
 	})
 
 	it("refuses a frame that declares more than the enclave's frame cap, before its body arrives", async () => {
@@ -276,6 +279,47 @@ describe("the local host's archive guard", () => {
 		for (let i = 0; i < 100 && answer === refusal("BUSY"); i++) answer = await settle(port, request)
 		expect(answer).toBe("answered by the enclave")
 	}, 30_000)
+
+	it("forwards a settle request at the enclave's cap, and refuses one a byte over", async () => {
+		const { request } = await settleWorld(CORE)
+		const enclave = await countingEnclave()
+		const host = startHost(guardOf({ proven: 7n, roots: new Map([[7n, request.archiveRoot]]) }), enclave.port, LOOPBACK)
+		closers.push(host.close)
+		const port = await listening(host.server)
+		const pad = " ".repeat(128 * 1024 - Buffer.byteLength(jsonStringify({ method: "cosignSettle", params: request })))
+		expect(await settle(port, request, pad)).toBe("answered by the enclave")
+		expect(await settle(port, request, `${pad} `)).toBe(refusal("REQUEST_MALFORMED"))
+		expect(enclave.state.connections).toBe(1)
+	})
+
+	it("holds the slot of an answered connection its client keeps open", async () => {
+		const enclave = await countingEnclave()
+		const host = startHost(guardOf({ proven: 7n, roots: new Map() }), enclave.port, LOOPBACK)
+		closers.push(host.close)
+		const port = await listening(host.server)
+		const request = frame(JSON.stringify({ method: "getAttestation" }))
+		const open = await Promise.all(
+			Array.from({ length: 64 }, async () => {
+				const client = net.connect({ port, host: "127.0.0.1", allowHalfOpen: true }, () => client.write(request))
+				client.on("error", () => {}).resume()
+				await once(client, "end")
+				return client
+			}),
+		)
+		expect(await roundTrip(port, request)).toBe(refusal("BUSY"))
+		for (const client of open) client.destroy()
+		let answer = refusal("BUSY")
+		for (let i = 0; i < 100 && answer === refusal("BUSY"); i++) answer = await roundTrip(port, request)
+		expect(answer).toBe("answered by the enclave")
+	}, 30_000)
+
+	it("reads the enclave's port only from a whole listening line, however its chunks split", async () => {
+		const output = new PassThrough()
+		const port = listeningPort(output)
+		output.write("[oxide-tee enclave] listening on 127.0.0.1:12")
+		output.write("34\r\n")
+		expect(await port).toBe(1234)
+	})
 
 	it("ends its forwards in flight when it closes, and starts none after", async () => {
 		const { request } = await settleWorld(CORE)

@@ -186,7 +186,7 @@ export function startHost(g: ArchiveGuard, enclavePort: number, listen: net.List
 export type LocalSigner = { port: number; pid: number; close: () => Promise<void> }
 
 /** The port a just-started enclave names in its listening line; the stream keeps draining afterwards, unread. */
-function listeningPort(output: NodeJS.ReadableStream): Promise<number> {
+export function listeningPort(output: NodeJS.ReadableStream): Promise<number> {
 	return new Promise((resolve, reject) => {
 		let seen = ""
 		const take = (chunk: Buffer) => {

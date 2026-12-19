@@ -207,7 +207,7 @@ describe("startRpcServer framing robustness", () => {
 		expect(errors).toEqual([])
 	})
 
-	it("refuses a plaintext getAttestation over its cap before handling it", async () => {
+	it("takes a plaintext getAttestation at its cap, and refuses one a byte over before handling it", async () => {
 		let handled = 0
 		const counting: EnclaveDispatcher = {
 			...SERVING,
@@ -216,9 +216,11 @@ describe("startRpcServer framing robustness", () => {
 				return Promise.resolve("served")
 			},
 		}
-		const big = Buffer.from(JSON.stringify({ method: "getAttestation" }) + " ".repeat(1024))
-		expect(JSON.parse(await processFrame(counting, big))).toEqual({ ok: false, error: "REQUEST_MALFORMED" })
-		expect(handled).toBe(0)
+		const body = JSON.stringify({ method: "getAttestation" })
+		const sized = (bytes: number) => Buffer.from(body + " ".repeat(bytes - body.length))
+		expect(JSON.parse(await processFrame(counting, sized(1024)))).toEqual({ ok: true, result: "served" })
+		expect(JSON.parse(await processFrame(counting, sized(1025)))).toEqual({ ok: false, error: "REQUEST_MALFORMED" })
+		expect(handled).toBe(1)
 	})
 
 	it("logs an enclave fault as its stage and class name, never its message or stack", () => {
