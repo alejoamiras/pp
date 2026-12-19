@@ -19,6 +19,7 @@ import {
 import { MAX_DEPTH } from "@pp/bridge-spec"
 import { describe, expect, it } from "vitest"
 import type { SettleRequestV2 } from "../src/policy-signer"
+import type { SettleRefusal } from "../src/refusals"
 import { LABEL_PATH_MAX_SIBLINGS } from "../src/requests"
 import { toTxEffectHintData } from "../src/tx-effect-hint"
 import { fixtureNhkMs } from "./accounts"
@@ -82,6 +83,9 @@ async function settleRequest(): Promise<SettleRequestV2> {
 	}
 }
 
+/** `path` with its first sibling changed, so it folds to another root. */
+const bump = (path: readonly Fr[]) => [path[0]!.add(Fr.ONE), ...path.slice(1)] as never
+
 const SPEC: RecordingSpec = { name: "s2-exit-private", method: "cosignSettle", expect: "accepted" }
 
 describe("fixtures:check", () => {
@@ -105,7 +109,6 @@ describe("fixtures:check", () => {
 
 	it("names the one hint each mutation breaks", async () => {
 		const good = await settleRequest()
-		const bump = (path: Fr[]) => [path[0]!.add(Fr.ONE), ...path.slice(1)] as never
 		const cases: [string, (r: SettleRequestV2) => SettleRequestV2][] = [
 			["tx has no message at indexInTx", (r) => ({ ...r, indexInTx: 2 })],
 			[
@@ -134,22 +137,23 @@ describe("fixtures:check", () => {
 
 	it("lets a refused recording break only the hint its rule refuses it for", async () => {
 		const good = await settleRequest()
-		const recording = (rule: string) => ({
-			name: "s2-anchor-elsewhere",
-			method: "cosignSettle",
-			expect: "refused",
-			rule,
-			request: {
-				...good,
-				anchor: { ...good.anchor, siblingPath: [good.anchor.siblingPath[0]!.add(Fr.ONE), ...good.anchor.siblingPath.slice(1)] },
+		const problems = async (rule: SettleRefusal, request: SettleRequestV2) => {
+			const name = "s2-refused"
+			const text = await canonicalText({ name, method: "cosignSettle", expect: "refused", rule, request })
+			return fileProblems(name, text, [{ name, method: "cosignSettle", expect: "refused", rule }])
+		}
+		const elsewhere = { ...good, anchor: { ...good.anchor, siblingPath: bump(good.anchor.siblingPath) } }
+		expect(await problems("S2_ANCHOR", elsewhere)).toEqual([])
+		expect(await problems("S2_S1_MISSING", elsewhere)).toEqual(["s2-refused: anchor is not in archiveRoot"])
+		const outside = {
+			...good,
+			tx: {
+				...good.tx,
+				archiveMembershipWitness: new MembershipWitness(ARCHIVE_HEIGHT, 3n, bump(good.tx.archiveMembershipWitness.siblingPath)),
 			},
-		})
-		const problems = async (rule: "S2_ANCHOR" | "S2_S1_MISSING") =>
-			fileProblems("s2-anchor-elsewhere", await canonicalText(recording(rule)), [
-				{ name: "s2-anchor-elsewhere", method: "cosignSettle", expect: "refused", rule },
-			])
-		expect(await problems("S2_ANCHOR")).toEqual([])
-		expect(await problems("S2_S1_MISSING")).toEqual(["s2-anchor-elsewhere: anchor is not in archiveRoot"])
+		}
+		expect(await problems("S2_TX_NOT_IN_ARCHIVE", outside)).toEqual([])
+		expect(await problems("S2_TX_NOT_IN_ARCHIVE", { ...outside, indexInTx: 2 })).toEqual(["s2-refused: tx has no message at indexInTx"])
 	})
 
 	it("refuses a file that is not its recording's canonical form, names another recording, or breaks its spec", async () => {

@@ -56,14 +56,10 @@ export async function settleHintProblems(req: SettleRequestV2): Promise<string[]
 	} catch {
 		return ["archiveRoot is not a field element"]
 	}
-	let messages: readonly unknown[] | undefined
-	const tx = await holds(TX, async () => {
-		messages = (await verifyAndDecodeArchivedTxEffects(req.tx, publicInput(root, "the archive root the request names"))).txEffect
-			.l2ToL1Msgs
-	})
 	return [
-		...tx,
-		...(messages && messages[req.indexInTx] === undefined ? [MESSAGE] : []),
+		...(await holds(TX, () => verifyAndDecodeArchivedTxEffects(req.tx, publicInput(root, "the archive root the request names")))),
+		// The decoded effect's messages are the hint's, so this holds whether or not the effect folds.
+		...(req.tx.txEffectsHints.txEffect.l2ToL1Msgs[req.indexInTx] === undefined ? [MESSAGE] : []),
 		...(await holds(ANCHOR, () => inArchive(req.anchor, root))),
 		...(await holds(REG, () => inArchive(req.reg.archive, root))),
 	]

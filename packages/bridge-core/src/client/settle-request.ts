@@ -19,7 +19,7 @@ import type { ExitTicket } from "./types"
 const SETTLE_REQUEST_FAILURES = [
 	/** The node has no mined effect for the ticket's transaction. */
 	"TX_NOT_FOUND",
-	/** The effect's message at the ticket's index is not the ticket's message. */
+	/** The message at the ticket's index in T's proven effect is not the ticket's message. */
 	"MESSAGE_MISMATCH",
 	/** The transaction's block is not in the proven archive: its checkpoint is not proven yet. */
 	"NOT_IN_ARCHIVE",
@@ -29,7 +29,7 @@ const SETTLE_REQUEST_FAILURES = [
 	"S1_MANY",
 	/** The logs under the tag are not one S1, nor two complete ones. */
 	"S1_MALFORMED",
-	/** S1's signature recovers no key. */
+	/** S1's signature is not in the form the portal recovers (`v ∈ {27, 28}`, `s ≤ n/2`), or recovers no key. */
 	"S1_INVALID",
 	/** S1's anchor block is unknown to the node or not in the proven archive. */
 	"ANCHOR_NOT_IN_ARCHIVE",
@@ -133,7 +133,6 @@ export async function settlePublicParts(c: SettleRequestContext, t: ExitTicket, 
 	const r = await receiptFor(c.node, asked)
 	const effect = r?.txEffect
 	if (!effect || !r.blockHash || r.blockNumber === undefined) return fail("TX_NOT_FOUND")
-	if (!effect.l2ToL1Msgs[t.messageIndexInTx]?.equals(exitMessageHash(c.deployment, t))) return fail("MESSAGE_MISMATCH")
 	const header = await headerOf(c.node, r.blockHash, "NODE_INCONSISTENT")
 	if (header.getBlockNumber() !== r.blockNumber) return fail("NODE_INCONSISTENT")
 	const block = await archived(c.node, provenRoot(proven.archiveRoot), header, "NOT_IN_ARCHIVE")
@@ -145,7 +144,8 @@ export async function settlePublicParts(c: SettleRequestContext, t: ExitTicket, 
 		leafIndex: w.leafIndex,
 		siblingPath: w.siblingPath.toFields(),
 	}
-	await checked(verifyTxEffectInBlock(txEffectsHints, block.header))
+	const proved = await checked(verifyTxEffectInBlock(txEffectsHints, block.header))
+	if (!proved.l2ToL1Msgs[t.messageIndexInTx]?.equals(exitMessageHash(c.deployment, t))) return fail("MESSAGE_MISMATCH")
 	return {
 		...proven,
 		core: await linkCoreAt(c, at, proven.teeRegistry),
@@ -177,9 +177,17 @@ export async function s1In(effect: Pick<TxEffect, "privateLogs">, token: Hex): P
 	return fail("S1_MALFORMED")
 }
 
+/** secp256k1's n/2: `ECDSA.recover` refuses a larger `s`, the malleated twin of a valid signature. */
+const HALF_N = 0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0n
+
+/** Whether `sig` is 65 bytes `r ‖ s ‖ v` with `v ∈ {27, 28}` and `s ≤ n/2`, the only form the portal recovers. */
+const canonical = (sig: Hex): boolean => /^0x[0-9a-f]{128}(1b|1c)$/i.test(sig) && BigInt(`0x${sig.slice(66, 130)}`) <= HALF_N
+
 /** The address of the key that signed S1; S1's own `signer` field is unsigned, so it is never read. */
-const signerOf = (s1: ValidityV1): Promise<Address> =>
-	recoverAddress({ hash: validityDigestV1(s1), signature: s1.signature }).catch(() => fail("S1_INVALID"))
+async function signerOf(s1: ValidityV1): Promise<Address> {
+	if (!canonical(s1.signature)) return fail("S1_INVALID")
+	return recoverAddress({ hash: validityDigestV1(s1), signature: s1.signature }).catch(() => fail("S1_INVALID"))
+}
 
 /**
  * The tip of the archive `root`: the node names it, and it is proven to be the archive's right-most leaf, so the

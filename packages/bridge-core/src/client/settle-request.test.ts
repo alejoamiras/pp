@@ -90,6 +90,12 @@ async function s1Logs(v: ValidityV1, token = TOKEN) {
 	return (await validityLogsV1(v)).map((l) => log([tag, ...l.slice(1)]))
 }
 
+const SECP256K1_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n
+
+/** The other signature of the same key over the same digest: `s → n − s`, `v` flipped. */
+const malleated = (h: Hex): Hex =>
+	`0x${h.slice(2, 66)}${toHex(SECP256K1_N - BigInt(`0x${h.slice(66, 130)}`), { size: 32 }).slice(2)}${h.slice(130) === "1b" ? "1c" : "1b"}`
+
 /** `path` with its first sibling changed, so it folds to another root. */
 const off = (path: readonly Fr[]): Fr[] => [path[0]!.add(Fr.ONE), ...path.slice(1)]
 
@@ -105,13 +111,16 @@ type Change = {
 	bad?: "effect" | "archive" | "leaf" | "tip"
 	/** The receipt comes without its effect. */
 	unmined?: boolean
+	/** The receipt's effect carries another message than the one T's leaf commits to. */
+	forged?: boolean
 	/** The node answers T's block hash with another block's header. */
 	swapped?: boolean
 	/** The node has no block for S1's anchor. */
 	anchorUnknown?: boolean
 	/** S1's unsigned `signer` field. */
 	signerField?: Address
-	signature?: Hex
+	/** S1's signature, from the signer's own. */
+	signature?: (signed: Hex) => Hex
 }
 
 /**
@@ -138,23 +147,14 @@ async function world(change: Change = {}) {
 		siloedNoteHashes: [],
 		exitMessageHashes: [exitMessageHash(deployment, ticket).toString() as Hex],
 	}
-	const signature = change.signature ?? (await SIGNER.sign({ hash: validityDigestV1(body) }))
+	const signature = (change.signature ?? ((h) => h))(await SIGNER.sign({ hash: validityDigestV1(body) }))
 	const s1: ValidityV1 = { ...body, signer: change.signerField ?? SIGNER.address, registrationLeafIndex: 5n, signature }
 	const message = change.message ?? exitMessageHash(deployment, ticket)
 	const unrelated = log([BigInt(await validitySiloedTagV1(toHex(0x0de1n, { size: 32 }))), 1n, 2n])
 	const logs = [unrelated, ...(change.logs ?? ((s) => s))(await s1Logs(s1))]
-	const t = new TxEffect(
-		drawn!.revertCode,
-		drawn!.txHash,
-		drawn!.transactionFee,
-		drawn!.noteHashes,
-		nullifiers,
-		[Fr.random(), message],
-		[],
-		logs,
-		[],
-		[],
-	)
+	const carrying = (messages: Fr[]) =>
+		new TxEffect(drawn!.revertCode, drawn!.txHash, drawn!.transactionFee, drawn!.noteHashes, nullifiers, messages, [], logs, [], [])
+	const t = carrying([Fr.random(), message])
 	const effects = await computeTxEffectMembershipWitness([before!, t, after!], 1)
 	const tBlock = headerAt(3, { txEffectsTreeRoot: effects.root })
 	const key = await registrationLeaf(CORE, SIGNER_KEY, 5n)
@@ -185,7 +185,7 @@ async function world(change: Change = {}) {
 			txHash: h,
 			blockHash: await tBlock.hash(),
 			blockNumber: BlockNumber(3),
-			...(change.unmined ? {} : { txEffect: t }),
+			...(change.unmined ? {} : { txEffect: change.forged ? carrying([Fr.random(), Fr.random()]) : t }),
 		}),
 		getBlockData: async (q: { hash?: BlockHash; archive?: Fr }) => {
 			if (!q.archive) return blockByHash(q.hash!)
@@ -325,7 +325,12 @@ describe("settle request", () => {
 			[{ inArchive: (n) => n !== 3 }, "NOT_IN_ARCHIVE"],
 			[{ bad: "archive" }, "NODE_INCONSISTENT"],
 			[{ bad: "effect" }, "NODE_INCONSISTENT"],
-			[{ signature: `0x${"00".repeat(64)}1b` }, "S1_INVALID"],
+			[{ forged: true }, "NODE_INCONSISTENT"],
+			[{ signature: () => `0x${"00".repeat(64)}1b` }, "S1_INVALID"],
+			// The malleated twin (s → n − s, v flipped) and the 0/1 parity form recover the same key, but the portal
+			// refuses both.
+			[{ signature: malleated }, "S1_INVALID"],
+			[{ signature: (h) => `${h.slice(0, 130)}0${Number.parseInt(h.slice(130), 16) - 27}` as Hex }, "S1_INVALID"],
 			[{ anchorUnknown: true }, "ANCHOR_NOT_IN_ARCHIVE"],
 			[{ inArchive: (n) => n !== 2 }, "ANCHOR_NOT_IN_ARCHIVE"],
 			[{ registered: false }, "SIGNER_UNREGISTERED"],
