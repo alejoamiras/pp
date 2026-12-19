@@ -29,9 +29,9 @@ import { type CollectFrom, CollectReview, TxHashes } from "./CollectReview"
 
 const STATUS: Record<ExitStatus, { text: string; tone: Tone; note: string }> = {
 	proving: {
-		text: "Waiting for the epoch proof",
+		text: "Waiting for an epoch proof",
 		tone: "wait",
-		note: "The exit is on Aztec. It can be collected once its epoch is proven; on a local chain that can be the next block.",
+		note: "The exit is on Aztec. It can be collected once its epoch is proven, or, if an identical exit was paid in its place, once that exit's epoch is; on a local chain that can be the next block.",
 	},
 	ready: { text: "Ready to collect", tone: "attn", note: "Collecting sends one Ethereum transaction from your selected account." },
 	settled: { text: "Collected", tone: "ok", note: "Paid out on Ethereum." },
