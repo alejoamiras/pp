@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/rpc.ts.
 // Changed: file name, imports and formatting; the session answers only getAttestation and refuses any other method;
-// LocalTeeSigner, PortalLink, PortalDomain, the disclosed-domain checks and ANCHOR_HEADER are gone.
+// LocalTeeSigner, PortalLink, PortalDomain, the disclosed-domain checks and ANCHOR_HEADER are gone; getAttestation
+// parses its params against the method table.
 
-import { type RpcMethod, decodeRequest, encodeEncryptedResponse, encodeErrorResponse, encodeOkResponse } from "./codec"
+import { type RpcMethod, decodeRequest, encodeEncryptedResponse, encodeErrorResponse, encodeOkResponse, parseParams } from "./codec"
 import { openRequest } from "./encryption"
 import { FrameReader, frame } from "./framing"
 
@@ -49,8 +50,9 @@ export class EnclaveSession implements EnclaveDispatcher {
 		return openRequest(this.material.encryptionKeypair, payload)
 	}
 
-	async handle(method: RpcMethod, _rawParams: unknown): Promise<unknown> {
+	async handle(method: RpcMethod, rawParams: unknown): Promise<unknown> {
 		if (method === "getAttestation") {
+			await parseParams(method, rawParams)
 			return this.material.attestation
 		}
 		// Unreachable while the method table holds only getAttestation; refuses rather than falls through if it grows.

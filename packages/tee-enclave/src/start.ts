@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/start.ts.
-// Changed: file name, imports and formatting only.
+// Changed: file name, imports and formatting; the doc says when the returned promise settles.
 
 // Enclave-runtime entry point. `main.ts` wires `NsmAttestationProvider` and calls `startEnclave(provider)`.
 import type { AttestationProvider } from "./attestation-provider"
@@ -16,7 +16,8 @@ const LISTEN_PORT = parseInt(process.env.OXIDE_TEE_LISTEN_PORT ?? "5001", 10)
 
 /**
  * Boot the enclave runtime: generate ephemeral keys, fetch the boot attestation, spawn the request worker pool, and
- * start the TCP RPC server on loopback. Resolves once the server is listening.
+ * start the TCP RPC server on loopback. Resolves once the workers are ready and the server is told to listen, before
+ * it is listening; a server error, a failed listen included, exits the process.
  */
 export async function startEnclave(attestationProvider: AttestationProvider): Promise<void> {
 	const material = await createEnclaveKeyMaterial(attestationProvider)

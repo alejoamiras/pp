@@ -14,7 +14,7 @@ declare const constrainedBrand: unique symbol
  * type.
  *
  * @dev Cast into the brand only through `publicInput`, `markConstrained` and `derive`;
- * `scripts/ci-cd/constrained-casts.test.ts` refuses any other cast.
+ * `scripts/ci-cd/constrained-casts.test.ts` refuses any other cast that names it.
  */
 export type Constrained<T> = T & { readonly [constrainedBrand]: true }
 

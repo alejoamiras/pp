@@ -4,7 +4,8 @@ import { join } from "node:path"
 
 /**
  * Third-party code says where it came from. Every file under `src/tee/`, the Oxide mocks, any other L1 file that says
- * `Copied from`, and every TypeScript file of the enclave packages that says it, opens with its SPDX line and
+ * `Copied from`, every TypeScript source of the enclave packages but the few this repository wrote, and any other
+ * workspace TypeScript file that says `Copied from`, opens with its SPDX line and
  * `Copied from <name> (<repo URL>) commit <sha>,`, states that licence again, says `unmodified` or `Changed:`, and
  * points only at LICENSE files that exist. Root `NOTICE` has a paragraph for the repository it was copied from, naming
  * that commit, and one for every other GitHub repository the file cites as an upstream; every repository path NOTICE
@@ -14,7 +15,9 @@ const ROOT = join(import.meta.dir, "..", "..")
 const EVM = "contracts/bridge/evm"
 const VENDORED_DIR = `${EVM}/src/tee/`
 const VENDORED_MOCKS = [`${EVM}/test/mocks/MockCertManager.sol`, `${EVM}/test/mocks/MockNitroValidator.sol`]
-const VENDORED_TS = ["packages/tee-policy", "packages/tee-enclave"]
+const VENDORED_TS = ["packages/tee-policy/src", "packages/tee-enclave/src"]
+/** Sources under VENDORED_TS this repository wrote; every other file there is vendored. */
+const AUTHORED_TS = ["packages/tee-enclave/src/encryption.test.ts"]
 
 const COPIED = /Copied from \S+ \((?:https:\/\/)?github\.com\/([\w-]+\/[\w.-]+)\) commit ([0-9a-f]{7,40}),/
 const CITED = /github\.com\/([\w-]+)\/([\w.-]+)/g
@@ -83,6 +86,10 @@ describe("provenanceProblems", () => {
 		expect(provenanceProblems(file(good, "// adapted from https://github.com/acme/older/blob/1/a.sol"), notice, exists)).toEqual([])
 	})
 
+	test("accepts a repository named without its scheme", () => {
+		expect(provenanceProblems(file(good.replace("https://github.com", "github.com")), notice, exists)).toEqual([])
+	})
+
 	test("names each missing piece", () => {
 		expect(provenanceProblems("pragma solidity ^0.8.0;", notice, exists)).toHaveLength(1)
 		expect(provenanceProblems(file(good.replace("abc1234", "def5678")), notice, exists)).toEqual([
@@ -136,8 +143,20 @@ test("every vendored L1 file states its provenance and NOTICE covers it", () => 
 	expect(problemsOf(vendored)).toEqual([])
 })
 
-test("every vendored enclave TypeScript file states its provenance and NOTICE covers it", () => {
-	const vendored = listed(VENDORED_TS).filter((f) => f.endsWith(".ts") && readFileSync(join(ROOT, f), "utf8").includes("Copied from"))
+test("every vendored TypeScript file states its provenance and NOTICE covers it", () => {
+	const enclave = listed(VENDORED_TS).filter((f) => /\.(ts|tsx|mts)$/.test(f))
+	expect(
+		AUTHORED_TS.filter((f) => !enclave.includes(f)),
+		"a listed authored file that is gone",
+	).toEqual([])
+	const elsewhere = listed(["packages", "apps"]).filter(
+		(f) =>
+			/\.(ts|tsx|mts)$/.test(f) &&
+			!f.includes("node_modules/") &&
+			!enclave.includes(f) &&
+			readFileSync(join(ROOT, f), "utf8").includes("Copied from"),
+	)
+	const vendored = [...enclave.filter((f) => !AUTHORED_TS.includes(f)), ...elsewhere]
 	expect(vendored.length).toBeGreaterThan(25)
 	expect(problemsOf(vendored)).toEqual([])
 })

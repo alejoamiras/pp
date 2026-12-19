@@ -13,7 +13,10 @@ module, so the enclave and a wallet run the same code. `scripts/ci-cd/tee-fence.
 | `./verify-and-decode-tx-effects` | `verifyAndDecodeTxEffectsAtAnchor`, `verifyAndDecodeArchivedTxEffects`, `verifyTxEffectInBlock` |
 | `./hints` | the hint types and their zod schemas, each array and buffer bounded before it is parsed |
 
-The brand certifies TypeScript-side checks only and says nothing about a Noir circuit. Nothing here enforces that only
-`publicInput`, `markConstrained` and `derive` create one.
+The brand certifies TypeScript-side checks only and says nothing about a Noir circuit. Outside `src/constrained.ts`,
+`scripts/ci-cd/constrained-casts.test.ts` refuses any cast whose type names `Constrained` and any import, export or type
+alias that renames it or builds on it, so `publicInput`, `markConstrained` and `derive` are the only casts that name it.
+It reads syntax, not types: a cast to a type that carries the brand without naming it (an interface, a type parameter,
+`never`) gets past it.
 
 Test: `bun run --cwd packages/tee-policy test` (Vitest on Bun; real Barretenberg hashes, no network).

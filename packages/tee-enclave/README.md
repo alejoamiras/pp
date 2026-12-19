@@ -14,10 +14,12 @@ on TCP loopback (`OXIDE_TEE_LISTEN_PORT`, default 5001) for a vsock bridge besid
 | `worker-pool.ts`, `worker-entry.ts`, `worker-data.ts` | the workers, each booting Barretenberg (WASM) over the shared keys; a worker that dies takes the process down |
 | `libsecp256k1-signer.ts`, `signature-budget.ts`, `signer-with-budget.ts` | the native secp256k1 signer and the cross-worker cap on its signatures |
 
-The enclave image runs everything here. No other workspace may depend on or import this package, and its runtime sources
-load no workspace but `@pp/tee-policy` (`scripts/ci-cd/tee-fence.test.ts`). The signer loads `secp256k1/bindings.js`
-and fails at import when the native addon is missing, never falling back to pure-JS `elliptic`; the npm tarball's
-prebuilds cover linux-x64 (glibc and musl), darwin-arm64 and win32-x64.
+The enclave image runs everything here, so the package exports nothing. No other workspace may depend on or import it,
+and its runtime sources load no workspace but `@pp/tee-policy` (`scripts/ci-cd/tee-fence.test.ts`). The signer loads `secp256k1/bindings.js`
+and fails at import when the native addon is missing, never falling back to pure-JS `elliptic`. `secp256k1` is on Bun's
+default trusted list, so its `node-gyp-build || exit 0` install script runs with no `trustedDependencies` entry and swallows
+a failed build; the tarball's prebuilds cover linux-x64 (glibc and musl), darwin-arm64 and win32-x64. Those prebuilt
+binaries serve host tests only: the enclave image must compile the addon from source.
 
 Test: `bun run --cwd packages/tee-enclave test` (Vitest on Bun; loopback sockets on an OS-chosen port, and Bun worker
 threads that run the TypeScript sources directly).

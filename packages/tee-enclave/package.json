@@ -3,13 +3,7 @@
 	"private": true,
 	"version": "0.1.0",
 	"type": "module",
-	"exports": {
-		"./attestation-provider": "./src/attestation-provider.ts",
-		"./codec": "./src/codec.ts",
-		"./encryption": "./src/encryption.ts",
-		"./framing": "./src/framing.ts",
-		"./start": "./src/start.ts"
-	},
+	"exports": {},
 	"scripts": {
 		"typecheck": "tsc --noEmit",
 		"test": "bun --bun vitest run"

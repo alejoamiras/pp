@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/oxide-lib-tee/src/encryption.ts.
 // Changed: file name, imports and formatting; the optional request domain is caller-supplied canonical bytes instead of
-// a PortalDomain; responses are framed nonce ‖ ciphertext+tag, the nonce drawn per response.
+// a PortalDomain; responses are framed nonce ‖ ciphertext+tag, the nonce drawn per response; a response that does not
+// open throws OpenError.
 
 // HPKE wrapper for E2E encryption between client and enclave.
 //
@@ -13,7 +14,7 @@
 // at random per response, which NIST SP 800-38D §8.3 bounds at 2^32 seals under one key.
 import { Buffer32 } from "@aztec-labs/foundation/buffer"
 
-import { Aes128Gcm, type CipherSuite, CipherSuite as CipherSuiteImpl, DhkemP256HkdfSha256, HkdfSha256 } from "@hpke/core"
+import { Aes128Gcm, type CipherSuite, CipherSuite as CipherSuiteImpl, DhkemP256HkdfSha256, HkdfSha256, OpenError } from "@hpke/core"
 
 const REQUEST_AAD_WITHOUT_DOMAIN = new TextEncoder().encode("oxide-tee/v1/req")
 const REQUEST_AAD_WITH_DOMAIN_PREFIX = new TextEncoder().encode("oxide-tee/v1/req-domain")
@@ -163,13 +164,17 @@ async function sealResponseWithKey(rawKey: Buffer, plaintext: Buffer): Promise<B
 
 async function openResponseWithKey(rawKey: Buffer, response: Buffer): Promise<Buffer> {
 	if (response.length < RESPONSE_NONCE_BYTES + RESPONSE_TAG_BYTES) {
-		throw new Error("encrypted response too short")
+		throw new OpenError("encrypted response too short")
 	}
 	const nonce = response.subarray(0, RESPONSE_NONCE_BYTES)
 	const ciphertext = response.subarray(RESPONSE_NONCE_BYTES)
 	const aeadCtx = suite().aead.createEncryptionContext(toArrayBuffer(rawKey))
-	const pt = await aeadCtx.open(toArrayBuffer(nonce), toArrayBuffer(ciphertext), RESPONSE_AAD)
-	return Buffer.from(pt)
+	try {
+		return Buffer.from(await aeadCtx.open(toArrayBuffer(nonce), toArrayBuffer(ciphertext), RESPONSE_AAD))
+	} catch (err) {
+		// The bare AEAD context rejects with WebCrypto's DOMException, not the OpenError a context's open() raises.
+		throw new OpenError(err)
+	}
 }
 
 // Defensively copies the input.
