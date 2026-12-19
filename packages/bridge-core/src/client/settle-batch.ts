@@ -23,8 +23,7 @@ export function settleBatchGas(paths: readonly (readonly Hex[])[]): bigint {
  * What a batch did for one ticket:
  * - `collected`: its `ExitSettled` is in the batch's transaction;
  * - `already`: another transaction settled it, read before the send or after;
- * - `refused`: the batch's simulation said its settle would fail, or an earlier ticket of the batch takes
- *   the leaf its read named, so it was left out;
+ * - `refused`: the batch's simulation said its settle would fail, so it was left out;
  * - `failed`: it was sent, the batch's transaction is on the chain, and its exit id is unpaid at the
  *   receipt's block;
  * - `uncertain`: it was sent and whether it paid is unknown: the batch had no receipt of its own in
@@ -63,14 +62,13 @@ const batchOf = (c: ExitContext, account: Account, live: readonly Live[]) => ({
 const same = (a: Hash, b: Hash) => a.toLowerCase() === b.toLowerCase()
 
 /**
- * Each ticket read just before the send: settled ones are outcomes already, ready ones are co-signed and go on. A
- * ticket whose witness names a leaf an earlier one of the batch takes is refused: reads at different headers can
- * assign one free leaf twice, and the second settle would fail at the Outbox.
+ * Each ticket read just before the send: settled ones are outcomes already, ready ones are co-signed and go on.
+ * Reads at different headers can name one leaf for two tickets; the batch's simulation, which runs the settles in
+ * order, keeps the one that still pays there.
  */
 async function readTickets(c: ExitContext, tickets: readonly ExitTicket[], outcomes: SettleOutcome[]): Promise<Live[]> {
 	const io = exitReads(c)
 	const ready: Omit<Live, "cosign">[] = []
-	const taken = new Set<string>()
 	for (const [i, t] of tickets.entries()) {
 		const s = await exitState(io, t)
 		if (s.status === "proving") throw new BridgeClientError("EXIT_NOT_READY")
@@ -78,10 +76,7 @@ async function readTickets(c: ExitContext, tickets: readonly ExitTicket[], outco
 			outcomes[i] = { kind: "already", tx: s.tx }
 			continue
 		}
-		const leaf = `${s.witness.epoch}:${s.witness.leafId}`
-		if (taken.has(leaf)) outcomes[i] = { kind: "refused" }
-		else ready.push({ i, t, w: s.witness })
-		taken.add(leaf)
+		ready.push({ i, t, w: s.witness })
 	}
 	const cosigns = await cosignAll(c, ready)
 	return ready.map((x, n) => ({ ...x, cosign: cosigns[n] as Cosign }))

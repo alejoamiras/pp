@@ -1163,9 +1163,15 @@ function withMulticall(w: Awaited<ReturnType<typeof world>>, o: { refuse?: numbe
 		if (call.functionName !== "aggregate3") return {}
 		const refused = new Set(o.refuse ?? [])
 		o.refuse = []
-		return {
-			result: calls(call).map((x, n) => ({ success: !refused.has(n) && !paid(leaf(x.callData)), returnData: "0x" })),
+		// Multicall3 runs the calls in order: one that lands takes its leaf and exit id from the ones after it.
+		const landed = new Set<string>()
+		const lands = (n: number, l: ReturnType<typeof leaf>) => {
+			const keys = [`${l.epoch}:${l.leafId}`, l.exitId]
+			if (refused.has(n) || paid(l) || keys.some((k) => landed.has(k))) return false
+			for (const k of keys) landed.add(k)
+			return true
 		}
+		return { result: calls(call).map((x, n) => ({ success: lands(n, leaf(x.callData)), returnData: "0x" })) }
 	}) as never)
 	writeContract.mockImplementation(async (call) => {
 		if (call.functionName !== "aggregate3") return single(call)
@@ -1361,7 +1367,7 @@ describe("a ticket an identical exit displaced", () => {
 		expect([await status(c, b0!), await status(c, b2!)]).toEqual(["settled", "settled"])
 	})
 
-	it("gives the k-th displaced ticket of a batch the k-th free leaf, and refuses one whose leaf another took", async () => {
+	it("gives the k-th displaced ticket of a batch the k-th free leaf, and sends one settle at a leaf two reads named", async () => {
 		const setup = async () => {
 			const w = await world({ quartet: true })
 			withMulticall(w)
@@ -1384,7 +1390,7 @@ describe("a ticket an identical exit displaced", () => {
 		expect(leaves).toEqual([fresh.wit[0]!.leafId, fresh.wit[1]!.leafId])
 
 		// Another payer's settle of c0 at b2's free leaf lands in the block c1's read pins, so that read gives c1 b0's
-		// leaf, which c0's read took.
+		// leaf, which c0's earlier read named too: the simulation drops c0, paid by then, and c1 settles there.
 		const raced = await setup()
 		const outsider = toHex(0xf5n, { size: 32 })
 		const answer = raced.reader.request.getMockImplementation()!
@@ -1397,7 +1403,10 @@ describe("a ticket an identical exit displaced", () => {
 			}
 			return answer(q)
 		})
-		expect(await settleBatch(raced.c, [c0, c1], raced.l1)).toEqual([{ kind: "already", tx: outsider }, { kind: "refused" }])
+		const [first, second] = await settleBatch(raced.c, [c0, c1], raced.l1)
+		expect([first, second?.kind]).toEqual([{ kind: "already", tx: outsider }, "collected"])
+		const once = (raced.writeContract.mock.calls[0]![0] as Batch).args[0] as Call3[]
+		expect(once.map((x) => leafOf(decodeFunctionData({ abi: PROCESSOR_PORTAL_ABI, data: x.callData })))).toEqual([raced.wit[0]!.leafId])
 	})
 })
 
