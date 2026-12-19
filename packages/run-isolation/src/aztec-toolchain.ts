@@ -4,7 +4,7 @@
  */
 import { accessSync, constants, readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
-import { join, resolve } from "node:path"
+import { isAbsolute, join } from "node:path"
 
 /** bridge-core's manifest holds the pin; `scripts/ci-cd/aztec-line.test.ts` holds every other Aztec declaration to it. */
 const PIN_MANIFEST = new URL("../../bridge-core/package.json", import.meta.url)
@@ -32,12 +32,14 @@ export interface ToolchainOptions {
 }
 
 /**
- * The toolchain root: `AZTEC_HOME` made absolute when set and non-empty (as the shell's `${AZTEC_HOME:-…}`
- * reads it), else `<home>/.aztec/versions/<aztecPin()>`. Resolves only; {@link requireToolchain} checks.
+ * The toolchain root: `AZTEC_HOME` when set and non-empty (as the shell's `${AZTEC_HOME:-…}` reads it),
+ * else `<home>/.aztec/versions/<aztecPin()>`. Resolves only; {@link requireToolchain} checks.
+ * @throws Error when `AZTEC_HOME` is relative: children inherit it and resolve it from their own directory
  */
 export function toolchainRoot({ env = process.env, home = homedir() }: ToolchainOptions = {}): string {
 	const set = env.AZTEC_HOME
-	return set ? resolve(set) : join(home, ".aztec", "versions", aztecPin())
+	if (set && !isAbsolute(set)) throw new Error(`AZTEC_HOME must be an absolute path, not ${JSON.stringify(set)}`)
+	return set || join(home, ".aztec", "versions", aztecPin())
 }
 
 function isDirectory(path: string): boolean {

@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { dirname, join } from "node:path"
 import { aztecPin, requireToolchain, toolchainRoot } from "./aztec-toolchain.ts"
 
 const PIN = JSON.parse(readFileSync(join(import.meta.dir, "../../bridge-core/package.json"), "utf8")).dependencies["@aztec-labs/aztec.js"]
@@ -24,9 +24,11 @@ function stubRoot(name: string, tools: string[]): string {
 }
 
 describe("toolchainRoot", () => {
-	test("is AZTEC_HOME made absolute when set; an empty AZTEC_HOME counts as unset", () => {
+	test("is AZTEC_HOME when set, which must be absolute; an empty AZTEC_HOME counts as unset", () => {
 		expect(toolchainRoot({ env: { AZTEC_HOME: "/opt/aztec" }, home: "/h" })).toBe("/opt/aztec")
-		expect(toolchainRoot({ env: { AZTEC_HOME: "rel/aztec" }, home: "/h" })).toBe(resolve("rel/aztec"))
+		expect(() => toolchainRoot({ env: { AZTEC_HOME: "rel/aztec" }, home: "/h" })).toThrow(
+			'AZTEC_HOME must be an absolute path, not "rel/aztec"',
+		)
 		expect(toolchainRoot({ env: { AZTEC_HOME: "" }, home: "/h" })).toBe(`/h/.aztec/versions/${PIN}`)
 	})
 
@@ -46,9 +48,12 @@ describe("requireToolchain", () => {
 		expect(() => requireToolchain(["bin/aztec-nargo"], { env: {}, home })).toThrow(
 			`no Aztec toolchain at ${fallback} (AZTEC_HOME is unset, so this is the default for the pinned ${PIN}); set AZTEC_HOME to a ${PIN} toolchain root`,
 		)
-		expect(() => requireToolchain(["bin/aztec-nargo", "bin/aztec-anvil"], { env: { AZTEC_HOME: full } })).toThrow(
-			`the Aztec toolchain at ${full} lacks bin/aztec-anvil (AZTEC_HOME is ${full})`,
-		)
+		// A tool that is absent, not executable, or a directory is missing alike.
+		writeFileSync(join(full, "bin/bb"), "", { mode: 0o644 })
+		mkdirSync(join(full, "bin/aztec"))
+		expect(() =>
+			requireToolchain(["bin/aztec-nargo", "bin/aztec-anvil", "bin/bb", "bin/aztec"], { env: { AZTEC_HOME: full } }),
+		).toThrow(`the Aztec toolchain at ${full} lacks bin/aztec-anvil, bin/bb, bin/aztec (AZTEC_HOME is ${full})`)
 		// An aztec-up install home, which holds the toolchain under versions/<pin>.
 		const install = stubRoot("install", [`versions/${PIN}/bin/aztec-nargo`])
 		expect(() => requireToolchain(["bin/aztec-nargo"], { env: { AZTEC_HOME: install } })).toThrow(
