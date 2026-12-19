@@ -21,7 +21,7 @@ bash scripts/enclave/build-enclave.sh --check ~/.cache/pp/enclave-build
 The script builds the builder image, then runs the whole image build and `nitro-cli build-enclave` inside it,
 on a Docker daemon of its own and a fresh volume. The host's Docker and its caches never reach the result. The
 build context is `git archive HEAD`; `--dirty` builds the working tree instead. A build takes about 3 minutes on
-a GitHub runner and needs about 6 GB of disk and a Docker daemon that may run `--privileged` containers.
+a GitHub runner and needs about 6 GB of disk, `jq`, and a Docker daemon that may run `--privileged` containers.
 
 `--check` fails unless the measured PCRs equal `measurements.json`. `--measure <eif>` measures an existing EIF
 with the builder's `nitro-cli`, without building. Two builds of one commit give equal PCRs and equal EIF
@@ -29,10 +29,11 @@ sections except the metadata section, which records build time and host details 
 
 ## Changing the image
 
-A change to anything the build reads changes the PCRs: the files here, `@pp/tee-enclave` or `@pp/tee-policy`
-sources, any workspace manifest, `bun.lock`, `bunfig.toml` or `patches/`. `enclave.yml` runs on each of them.
-Rebuild, then copy the new `measurements.json` from the output directory over this one in the same commit.
+A change to anything the build reads can change the PCRs: the files here, `@pp/tee-enclave` or `@pp/tee-policy`
+sources, any workspace manifest, `bun.lock`, `bunfig.toml`, `patches/` or a `.gitattributes`. `enclave.yml` runs
+on each of them and fails when the PCRs move. Rebuild, then copy the new `measurements.json` from the output
+directory over this one in the same commit.
 
 `scripts/ci-cd/enclave-image.test.ts` pins the workflow's filter to what the Dockerfile copies and to what the
-image's sources load, the base images to digests, and `start.sh`'s checks to before the app starts. A source
-that stops serving a pinned input fails the nightly rebuild before a pull request meets it.
+image's sources load, every pulled image to a digest, the PCR comparison, and `start.sh`'s checks to before the
+app starts. A source that stops serving a pinned input fails the nightly rebuild before a pull request meets it.

@@ -5,8 +5,8 @@ import { join } from "node:path"
 /**
  * Third-party code says where it came from. Every file under `src/tee/`, the Oxide mocks, any other L1 file that says
  * `Copied from`, every TypeScript source of the enclave packages but the few this repository wrote, and any other
- * workspace TypeScript file that says `Copied from`, and every file of the enclave image but its builder and
- * measurements (`enclave/`, `scripts/enclave/build-enclave.sh`), opens with its SPDX line and
+ * workspace TypeScript file that says `Copied from`, and every file of the enclave image but its builder,
+ * measurements and README (`enclave/`, `scripts/enclave/build-enclave.sh`), opens with its SPDX line and
  * `Copied from <name> (<repo URL>) commit <sha>,`, states that licence again, says `unmodified` or `Changed:`, and
  * points only at LICENSE files that exist. Root `NOTICE` has a paragraph for the repository it was copied from, naming
  * that commit, and one for every other GitHub repository the file cites as an upstream; every repository path NOTICE
@@ -26,7 +26,7 @@ const AUTHORED_ENCLAVE = /^enclave\/(builder\/|measurements\.json$|README\.md$)/
 const COPIED = /Copied from \S+ \((?:https:\/\/)?github\.com\/([\w-]+\/[\w.-]+)\) commit ([0-9a-f]{7,40}),/
 const CITED = /github\.com\/([\w-]+)\/([\w.-]+)/g
 const LICENSE_REF = /see (\S+\/LICENSE(?:\.[\w-]+)?)(?![\w-])/g
-const NOTICE_PATH = /(?:contracts|packages)\/[\w./{},-]+/g
+const NOTICE_PATH = /(?<![\w-])(?:contracts|packages|enclave|scripts)\/[\w./{},-]+/g
 
 /** The file's leading `//` or `#` comment block after any shebang, one space between lines. */
 function headerOf(source: string): string {
@@ -130,9 +130,10 @@ describe("provenanceProblems", () => {
 	})
 
 	test("missingNoticePaths expands braces and drops sentence punctuation", () => {
-		const text = "see contracts/a/LICENSE.\nand contracts/b/{One,Two}.sol, contracts/c/LICENSE.Extra and packages/d/src/."
-		const have = new Set(["contracts/a/LICENSE", "contracts/b/One.sol", "contracts/c/LICENSE.Extra"])
-		expect(missingNoticePaths(text, (p) => have.has(p))).toEqual(["contracts/b/Two.sol", "packages/d/src/"])
+		const text =
+			"see contracts/a/LICENSE.\nand contracts/b/{One,Two}.sol, contracts/c/LICENSE.Extra, packages/d/src/, packages/tee-enclave/x/ and scripts/e/f.sh."
+		const have = new Set(["contracts/a/LICENSE", "contracts/b/One.sol", "contracts/c/LICENSE.Extra", "packages/tee-enclave/x/"])
+		expect(missingNoticePaths(text, (p) => have.has(p))).toEqual(["contracts/b/Two.sol", "packages/d/src/", "scripts/e/f.sh"])
 	})
 })
 

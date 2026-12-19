@@ -17,7 +17,7 @@
 # (sha256 per EIF section), builder.json (tool versions and the blobs hash), source.json (HEAD, dirty flag,
 # `git status --porcelain`), describe-eif.json, nitro-build.json, build.log and dockerd.log. Two builds of one
 # source agree on all of them but describe-eif.json, nitro-build.json, the logs, the EIF's metadata section and
-# so the EIF's own sha256. Needs bash, git and a Docker daemon that may run --privileged containers.
+# so the EIF's own sha256. Needs bash, git, jq and a Docker daemon that may run --privileged containers.
 # ENCLAVE_BUILD_PREFIX (default pp-enclave) names the builder image and the run's container and volume; the
 # script removes exactly that container and volume, on success and on failure.
 set -euo pipefail
@@ -73,7 +73,6 @@ outer() {
 	local prefix=${ENCLAVE_BUILD_PREFIX:-pp-enclave}
 	local run_id
 	run_id=$(date -u +%Y%m%dT%H%M%S)-$$
-	builder_image=$prefix-builder
 	container=$prefix-run-$run_id
 	volume=$prefix-dockerd-$run_id
 
@@ -83,32 +82,44 @@ outer() {
 	[[ $common_dir == "$repo"/* ]] || mounts+=(-v "$common_dir:$common_dir:ro")
 	[[ -z $eif ]] || mounts+=(-v "$eif:/in/enclave.eif:ro")
 
-	docker build --quiet --tag "$builder_image" --file "$repo/enclave/builder/Dockerfile" "$repo/enclave/builder" >/dev/null
+	# The run uses the image id this build printed, never the tag, which a concurrent run may move.
+	local builder_id
+	builder_id=$(docker build --quiet --tag "$prefix-builder" --file "$repo/enclave/builder/Dockerfile" "$repo/enclave/builder")
 
+	# The trap alone removes the container (no --rm, which would race it), then the volume the container held.
 	trap 'docker rm -f "$container" >/dev/null 2>&1 || true; docker volume rm "$volume" >/dev/null 2>&1 || true' EXIT
 	trap 'exit 143' TERM
 	trap 'exit 130' INT
-	docker volume create "$volume" >/dev/null
 	# In the background so a TERM or INT reaches the traps above while the build runs.
 	if [[ -n $eif ]]; then
-		# Reading an EIF needs no dockerd, so no privilege.
-		docker run --rm --name "$container" "${mounts[@]}" -w "$repo" \
-			"$builder_image" bash "$repo/scripts/enclave/build-enclave.sh" --inside --measure &
+		# Reading an EIF needs no dockerd, so no privilege and no volume.
+		docker run --name "$container" "${mounts[@]}" -w "$repo" \
+			"$builder_id" bash "$repo/scripts/enclave/build-enclave.sh" --inside --measure &
 	else
-		docker run --rm --privileged --name "$container" -v "$volume:/var/lib/docker" "${mounts[@]}" -w "$repo" \
-			"$builder_image" bash "$repo/scripts/enclave/build-enclave.sh" --inside "${flags[@]}" &
+		docker volume create "$volume" >/dev/null
+		docker run --privileged --name "$container" -v "$volume:/var/lib/docker" "${mounts[@]}" -w "$repo" \
+			"$builder_id" bash "$repo/scripts/enclave/build-enclave.sh" --inside "${flags[@]}" &
 	fi
 	wait $!
-	echo "Measured ${eif:-$output_dir/enclave.eif}: PCR0 $(jq -r .PCR0 "$output_dir/measurements.json")"
+	local pcr0
+	pcr0=$(jq -r -e .PCR0 "$output_dir/measurements.json")
+	echo "Measured ${eif:-$output_dir/enclave.eif}: PCR0 $pcr0"
 	((check == 0)) || check_measurements "$output_dir/measurements.json" "$repo/enclave/measurements.json"
 }
 
 # The PCRs a build or an EIF gave against the committed ones: a change to anything the image holds moves PCR0,
-# and the commit that makes it records the new values.
+# and the commit that makes it records the new values. jq reads each file whole and must find exactly one value,
+# so an empty, padded or doubled file fails instead of comparing equal.
 check_measurements() {
-	local measured=$1 committed=$2
-	diff <(jq -S . "$committed") <(jq -S . "$measured") ||
+	local measured=$1 committed=$2 got want
+	got=$(jq -S -e -s 'select(length == 1) | .[0] |
+		select(keys == ["PCR0", "PCR1", "PCR2"] and all(.[]; type == "string" and test("^[0-9a-f]{96}$")))' "$measured") ||
+		fail "$measured does not hold exactly PCR0..2 as 96 hex digits"
+	want=$(jq -S -e -s 'select(length == 1) | .[0]' "$committed") || fail "$committed is not one JSON value"
+	[[ $got == "$want" ]] || {
+		diff <(echo "$want") <(echo "$got") >&2 || true
 		fail "the measured PCRs differ from enclave/measurements.json (above: committed, then measured)"
+	}
 	echo "enclave: 3 PCRs match enclave/measurements.json"
 }
 
@@ -182,7 +193,7 @@ export_context() {
 	if ((dirty)); then
 		git ls-files -z --cached --others --exclude-standard |
 			while IFS= read -r -d '' path; do
-				[[ -e $path || -L $path ]] && printf '%s\0' "$path"
+				if [[ -e $path || -L $path ]]; then printf '%s\0' "$path"; fi
 			done |
 			tar --null --no-recursion -T - -cf - | tar -xf - -C "$dest"
 	else
@@ -277,6 +288,8 @@ inner() {
 	fi
 }
 
+# Sourced, the script only defines its functions.
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 if [[ ${1:-} == --inside ]]; then
 	shift
 	inner "$@"

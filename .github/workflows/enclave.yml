@@ -47,9 +47,10 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
           # The pushed branch too, so every push compares with its own `before`. Pull requests ignore it.
           base: ${{ github.ref }}
-          # Positive-only, no `!` negations. Everything the image's build reads: its two workspaces, every
-          # workspace manifest and the root install files (the frozen install reads them all), the Dockerfile's
-          # other COPY sources, the builder and the build script. Pinned by
+          # Positive-only, no `!` negations. Everything the image's build reads: its two workspaces' sources,
+          # every workspace manifest and the root install files (the frozen install reads them all), the
+          # Dockerfile's other COPY sources, the builder, the build script, and the attributes `git archive`
+          # applies to the context (eol). Pinned by
           # scripts/ci-cd/behavior-gating.test.ts and scripts/ci-cd/enclave-image.test.ts.
           filters: |
             enclave:
@@ -63,6 +64,7 @@ jobs:
               - 'bun.lock'
               - 'bunfig.toml'
               - 'patches/**'
+              - '**/.gitattributes'
               - '.github/workflows/enclave.yml'
       - name: Override for manual dispatch
         if: github.event_name == 'workflow_dispatch'
@@ -95,7 +97,7 @@ jobs:
             ${{ runner.temp }}/enclave/enclave.eif
             ${{ runner.temp }}/enclave/*.json
             ${{ runner.temp }}/enclave/image.id
-            ${{ runner.temp }}/enclave/build.log
+            ${{ runner.temp }}/enclave/*.log
           if-no-files-found: warn
           retention-days: 90
 
@@ -135,6 +137,13 @@ jobs:
           sparse-checkout: scripts/ci-cd/aggregate-status.sh
           sparse-checkout-cone-mode: false
       - name: Aggregate results
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          RUN: ${{ needs.changes.outputs.enclave }}
+          BUILD: ${{ needs.build.result }}
+          REMEASURE: ${{ needs.remeasure.result }}
         run: |
-          bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.enclave }}" "${{ needs.build.result }}"
-          bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.enclave }}" "${{ needs.remeasure.result }}"
+          fail=0
+          bash scripts/ci-cd/aggregate-status.sh "$CHANGES" "$RUN" "$BUILD" || fail=1
+          bash scripts/ci-cd/aggregate-status.sh "$CHANGES" "$RUN" "$REMEASURE" || fail=1
+          exit "$fail"
