@@ -1,0 +1,300 @@
+# The enclave image's package store: each directory under /app/node_modules/.bun, sorted bytewise, then a tab and
+# its marks. Written by scripts/enclave/build-enclave.sh, whose --check fails when a build's store differs from
+# this file. The mark net names a package whose own .js, .mjs or .cjs files match this extended regular expression:
+# node:(net|http|https|http2|tls|dgram)|(require\(|from )["'](net|http|https|http2|tls|dgram|ws)["']|\bfetch\(|new WebSocket\(
+# The mark loaded names a package that enclave/load-trace.txt gives the verdict code.
+@adraffy+ens-normalize@1.10.1	
+@adraffy+ens-normalize@1.11.1	
+@aws+lambda-invoke-store@0.3.0	
+@aws-sdk+checksums@3.1000.28	
+@aws-sdk+client-s3@3.1111.0	
+@aws-sdk+core@3.977.8	
+@aws-sdk+credential-provider-env@3.972.69	
+@aws-sdk+credential-provider-http@3.972.71	
+@aws-sdk+credential-provider-ini@3.973.14	
+@aws-sdk+credential-provider-login@3.972.76	
+@aws-sdk+credential-provider-node@3.972.80	
+@aws-sdk+credential-provider-process@3.972.69	
+@aws-sdk+credential-provider-sso@3.973.13	
+@aws-sdk+credential-provider-web-identity@3.972.75	
+@aws-sdk+middleware-sdk-s3@3.972.74	
+@aws-sdk+nested-clients@3.997.43	
+@aws-sdk+signature-v4-multi-region@3.996.45	
+@aws-sdk+token-providers@3.1111.0	
+@aws-sdk+types@3.974.4	
+@aws-sdk+xml-builder@3.972.39	
+@aztec-foundation+bb.js@6.0.0	net,loaded
+@aztec-foundation+l1-artifacts@6.0.0	net
+@aztec-foundation+noir-noirc_abi@6.0.0	net,loaded
+@aztec-foundation+noir-types@6.0.0	
+@aztec-labs+aztec.js@6.0.0+c1edb6f0433b9698	loaded
+@aztec-labs+blob-lib@6.0.0+759ce506b1ed1a42	loaded
+@aztec-labs+constants@6.0.0+759ce506b1ed1a42	loaded
+@aztec-labs+entrypoints@6.0.0+c1edb6f0433b9698	
+@aztec-labs+ethereum@6.0.0+b8eb9240a518b680	net,loaded
+@aztec-labs+foundation@6.0.0+759ce506b1ed1a42	net,loaded
+@aztec-labs+protocol-contracts@6.0.0+c1edb6f0433b9698	
+@aztec-labs+standard-contracts@6.0.0+c1edb6f0433b9698	
+@aztec-labs+stdlib@6.0.0+c1edb6f0433b9698	net,loaded
+@crate-crypto+node-eth-kzg-linux-x64-gnu@0.10.0	
+@crate-crypto+node-eth-kzg@0.10.0	
+@google-cloud+paginator@5.0.2	
+@google-cloud+projectify@4.0.0	
+@google-cloud+promisify@4.0.0	
+@google-cloud+storage@7.22.0+759ce506b1ed1a42	
+@hapi+bourne@3.0.0	
+@hpke+common@1.13.0	loaded
+@hpke+core@1.9.0	loaded
+@iarna+toml@2.2.5	
+@koa+cors@5.0.0	
+@msgpackr-extract+msgpackr-extract-linux-x64@3.0.4	loaded
+@noble+ciphers@1.3.0	
+@noble+curves@1.2.0	
+@noble+curves@1.7.0	loaded
+@noble+curves@1.9.1	
+@noble+hashes@1.3.2	net
+@noble+hashes@1.6.0	net,loaded
+@noble+hashes@1.8.0	net,loaded
+@noble+hashes@2.3.0	
+@nodable+entities@3.0.0	
+@pinojs+redact@0.4.0	loaded
+@scure+base@1.2.6	
+@scure+bip32@1.7.0	
+@scure+bip39@1.6.0	
+@scure+bip39@2.3.0	
+@smithy+core@3.33.2	net
+@smithy+credential-provider-imds@4.5.2	net
+@smithy+fetch-http-handler@5.7.2	net
+@smithy+node-http-handler@4.11.2	net
+@smithy+signature-v4@5.7.2	
+@smithy+types@4.17.2	
+@tootallnate+once@2.0.1	
+@types+caseless@0.12.5	
+@types+node@22.7.5	
+@types+node@24.13.3	
+@types+request@2.48.13	
+@types+tough-cookie@4.0.5	
+abitype@1.2.3+04797b9f99485e45	
+abort-controller@3.0.0	
+abstract-leveldown@7.2.0	
+accepts@1.3.8	
+aes-js@4.0.0-beta.5	
+agent-base@6.0.2+759ce506b1ed1a42	net
+agent-base@7.1.4	net
+anynum@1.0.1	
+arrify@2.0.1	
+async-retry@1.3.3	
+asynckit@0.4.0	
+atomic-sleep@1.0.0	loaded
+axios@1.21.1+302f8eed98f6f908	net
+base64-js@1.5.1	
+bignumber.js@9.3.1	
+bn.js@4.12.5	
+bn.js@5.2.5	
+bowser@2.14.1	
+brorand@1.1.0	
+buffer-equal-constant-time@1.0.1	
+buffer@6.0.3	
+bytes@3.1.2	
+cache-content-type@1.0.1	
+call-bind-apply-helpers@1.0.2	
+call-bound@1.0.4	
+catering@2.1.1	
+co-body@6.2.0	
+co@4.6.0	
+colorette@2.0.20	loaded
+combined-stream@1.0.8	
+comlink@4.4.2	loaded
+commander@12.1.0	
+compressible@2.0.18	
+content-disposition@0.5.4	
+content-type@1.0.5	
+cookies@0.9.1	net
+copy-to@2.0.1	
+dateformat@4.6.3	loaded
+debug@4.4.3+759ce506b1ed1a42	
+deep-equal@1.0.1	
+delayed-stream@1.0.0	
+delegates@1.0.0	
+depd@1.1.2	
+depd@2.0.0	
+destroy@1.2.0	
+detect-libc@2.1.2	loaded
+detect-node@2.1.0	loaded
+dotenv@16.6.1	
+dunder-proto@1.0.1	
+duplexify@4.1.3	net
+ecdsa-sig-formatter@1.0.11	
+ee-first@1.1.1	
+elliptic@6.6.1	
+encodeurl@1.0.2	
+end-of-stream@1.4.5	loaded
+es-define-property@1.0.1	
+es-errors@1.3.0	
+es-object-atoms@1.1.2	
+es-set-tostringtag@2.1.0	
+escape-html@1.0.3	
+event-target-shim@5.0.1	
+eventemitter3@5.0.1	
+extend@3.0.2	
+fast-copy@4.0.4	loaded
+fast-safe-stringify@2.1.1	loaded
+fast-xml-builder@1.3.1	
+fast-xml-parser@5.11.0	
+follow-redirects@1.16.3+302f8eed98f6f908	net
+form-data@2.5.6	net
+form-data@4.0.6	net
+fresh@0.5.2	
+function-bind@1.1.2	
+gaxios@6.7.1+759ce506b1ed1a42	net
+gcp-metadata@6.1.1+759ce506b1ed1a42	
+generator-function@2.0.1	
+get-intrinsic@1.3.0	
+get-proto@1.0.1	
+google-auth-library@9.15.1+759ce506b1ed1a42	
+google-logging-utils@0.0.2	
+gopd@1.2.0	
+graceful-fs@4.2.11	loaded
+gtoken@7.1.0+759ce506b1ed1a42	
+has-flag@4.0.0	
+has-symbols@1.1.0	
+has-tostringtag@1.0.2	
+hash.js@1.1.7	loaded
+hasown@2.0.4	
+help-me@5.0.0	
+hmac-drbg@1.0.1	
+html-entities@2.6.0	
+http-assert@1.5.0	
+http-errors@1.8.1	
+http-errors@2.0.1	
+http-proxy-agent@5.0.0+759ce506b1ed1a42	net
+https-proxy-agent@5.0.1+759ce506b1ed1a42	net
+https-proxy-agent@7.0.6+759ce506b1ed1a42	net
+iconv-lite@0.4.24	
+idb-keyval@6.3.0	
+ieee754@1.2.1	
+inflation@2.1.0	
+inherits@2.0.4	loaded
+is-buffer@2.0.5	
+is-generator-function@1.1.2	
+is-regex@1.2.1	
+is-stream@2.0.1	
+is-unsafe@2.0.0	
+isows@1.0.7+cb72dcd9952e90a1	net
+joycon@3.1.1	
+json-bigint@1.0.0	
+json-stringify-deterministic@1.0.12	loaded
+jwa@2.0.1	
+jws@4.0.1	
+keygrip@1.1.0	
+koa-bodyparser@4.4.1	
+koa-compose@4.1.0	
+koa-compress@5.2.2	
+koa-convert@2.0.0	
+koa-is-json@1.0.0	
+koa-router@13.1.1+759ce506b1ed1a42	net
+koa@2.16.4+759ce506b1ed1a42	net
+level-concat-iterator@3.1.0	
+level-supports@2.1.0	
+leveldown@6.1.1	
+lodash.chunk@4.2.0	loaded
+lodash.clonedeepwith@4.5.0	
+lodash.isequal@4.5.0	
+lodash.omit@4.18.0	
+lodash.pickby@4.6.0	
+lodash.times@4.3.2	loaded
+math-intrinsics@1.1.0	
+media-typer@0.3.0	
+mime-db@1.52.0	
+mime-types@2.1.35	
+mime@3.0.0	
+minimalistic-assert@1.0.1	loaded
+minimalistic-crypto-utils@1.0.1	
+minimist@1.2.8	
+ms@2.1.3	
+msgpackr-extract@3.0.4	loaded
+msgpackr@1.12.1	loaded
+napi-macros@2.0.0	
+negotiator@0.6.3	
+negotiator@1.0.0	
+node-addon-api@5.1.0	
+node-fetch@2.7.0	net
+node-gyp-build-optional-packages@5.2.2	loaded
+node-gyp-build@4.8.4	loaded
+object-inspect@1.13.4	
+on-exit-leak-free@2.1.2	loaded
+on-finished@2.4.1	
+once@1.4.0	loaded
+only@0.0.2	
+ox@0.14.45+04797b9f99485e45	net
+p-limit@3.1.0	
+pako@2.2.0	loaded
+parseurl@1.3.3	
+path-expression-matcher@1.6.2	
+path-to-regexp@6.3.0	
+pino-abstract-transport@2.0.0	loaded
+pino-abstract-transport@3.0.0	loaded
+pino-pretty@13.1.3	loaded
+pino-std-serializers@7.1.0	net,loaded
+pino@9.14.0	net,loaded
+process-warning@5.1.0	
+proper-lockfile@4.1.2	loaded
+proxy-from-env@2.1.0	
+pump@3.0.4	loaded
+qs@6.15.3	
+queue-microtask@1.2.3	
+quick-format-unescaped@4.0.4	loaded
+raw-body@2.5.3	
+readable-stream@3.6.2	
+real-require@0.2.0	loaded
+retry-request@7.0.2+759ce506b1ed1a42	
+retry@0.12.0	loaded
+retry@0.13.1	
+safe-buffer@5.1.2	
+safe-buffer@5.2.1	
+safe-regex-test@1.1.0	
+safe-stable-stringify@2.5.0	loaded
+safer-buffer@2.1.2	
+secp256k1@5.0.1	loaded
+secure-json-parse@4.1.0	loaded
+setprototypeof@1.2.0	
+sha3@2.1.4	loaded
+side-channel-list@1.0.1	
+side-channel-map@1.0.1	
+side-channel-weakmap@1.0.2	
+side-channel@1.1.1	
+signal-exit@3.0.7	loaded
+sonic-boom@4.2.1	loaded
+split2@4.2.0	loaded
+statuses@1.5.0	
+statuses@2.0.2	
+stream-events@1.0.5	
+stream-shift@1.0.3	
+string_decoder@1.1.1	
+strip-json-comments@5.0.3	
+strnum@2.4.2	
+stubs@3.0.0	
+supports-color@7.2.0	
+teeny-request@9.0.0+759ce506b1ed1a42	net
+thread-stream@3.2.0	loaded
+toidentifier@1.0.1	
+tr46@0.0.3	
+tslib@2.7.0	
+tslib@2.8.1	
+tsscmp@1.0.6	
+type-is@1.6.18	
+typescript@6.0.3	net
+undici-types@6.19.8	
+undici-types@7.18.2	
+undici@6.29.1	net
+unpipe@1.0.0	
+util-deprecate@1.0.2	
+uuid@9.0.1	
+vary@1.1.2	
+webidl-conversions@3.0.1	
+whatwg-url@5.0.0	
+wrappy@1.0.2	loaded
+xml-naming@0.3.0	
+ylru@1.4.0	
+yocto-queue@0.1.0	
+zod@4.6.7	loaded

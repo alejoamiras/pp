@@ -93,6 +93,8 @@ describe("enclave image", () => {
 		const others = [
 			"enclave/builder/Dockerfile",
 			"enclave/measurements.json",
+			"enclave/closure.txt",
+			"enclave/load-trace.txt",
 			"scripts/enclave/build-enclave.sh",
 			".gitattributes",
 			"packages/tee-enclave/.gitattributes",

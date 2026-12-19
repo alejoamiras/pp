@@ -1,0 +1,91 @@
+/**
+ * The enclave image's package store against the lockfile, the load trace and the Dockerfile's prune: the store is
+ * the production install of `@pp/tee-enclave` without PRUNED, each pruned package is one the trace never opened, and
+ * the build's own closure check passes only on an exact match.
+ */
+import { describe, expect, test } from "bun:test"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { isPruned, PRUNED, productionClosure, prunedGlobs, prunes, storeIdentity } from "./enclave-closure"
+
+const ROOT = join(import.meta.dir, "..", "..")
+const read = (path: string) => readFileSync(join(ROOT, path), "utf8")
+
+/** A list file's `dir<TAB>value` lines, comments dropped, in file order. */
+const rows = (path: string): [string, string][] =>
+	read(path)
+		.split("\n")
+		.filter((line) => line !== "" && !line.startsWith("#"))
+		.map((line) => {
+			const [dir = "", value = "", ...rest] = line.split("\t")
+			if (rest.length > 0) throw new Error(`${path}: more than two fields in ${line}`)
+			return [dir, value]
+		})
+
+const nameOf = (identity: string) => identity.slice(0, identity.lastIndexOf("@"))
+const bytewise = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
+
+const closure = rows("enclave/closure.txt")
+const trace = new Map(rows("enclave/load-trace.txt"))
+
+/** Runs the build script's own closure comparison; true when it reports a match. */
+function closureCheck(dir: string, built: string | undefined, committed: string): boolean {
+	const builtPath = join(dir, "built.txt")
+	rmSync(builtPath, { force: true })
+	if (built !== undefined) writeFileSync(builtPath, built)
+	writeFileSync(join(dir, "committed.txt"), committed)
+	const script = 'source scripts/enclave/build-enclave.sh && check_closure "$1" "$2"'
+	const r = Bun.spawnSync(["bash", "-c", script, "check", builtPath, join(dir, "committed.txt")], { cwd: ROOT })
+	return r.exitCode === 0 && r.stdout.toString().includes("enclave: the package store matches enclave/closure.txt")
+}
+
+describe("enclave package store", () => {
+	test("the Dockerfile deletes the store entries of PRUNED, and every link to them, and checks both", () => {
+		const dockerfile = read("enclave/Dockerfile")
+		const globs = (pattern: RegExp) => pattern.exec(dockerfile)?.[1]?.trim().split(/\s+/)
+		expect(globs(/cd node_modules\/\.bun; \\\n\s*rm -rf ([^;]+);/)).toEqual(prunedGlobs())
+		expect(globs(/if ls -d ([^;]+?) 2>\/dev\/null/)).toEqual(prunedGlobs())
+		const links = /links="([^"]+)"/.exec(dockerfile)?.[1]?.split(" -o ")
+		expect(links).toEqual(PRUNED.map((p) => `-path */node_modules/${p}`))
+	})
+
+	test("closure.txt lists, sorted bytewise, packages the lockfile resolves for @pp/tee-enclave, and none of PRUNED", () => {
+		const lock = Bun.JSONC.parse(read("bun.lock")) as Parameters<typeof productionClosure>[0]
+		const allowed = productionClosure(lock, "packages/tee-enclave")
+		const dirs = closure.map(([dir]) => dir)
+		expect(dirs.length).toBeGreaterThan(0)
+		expect(dirs).toEqual([...dirs].sort(bytewise))
+		expect(dirs.filter((d) => !allowed.has(storeIdentity(d)))).toEqual([])
+		expect(dirs.filter((d) => isPruned(nameOf(storeIdentity(d))))).toEqual([])
+		const names = [...allowed].map(nameOf)
+		expect(PRUNED.filter((entry) => !names.some((n) => prunes(entry, n)))).toEqual([])
+	})
+
+	test("the load trace opened no file of a pruned package, and closure.txt marks loaded what it opened", () => {
+		const pruned = [...trace].filter(([dir]) => isPruned(nameOf(storeIdentity(dir))))
+		expect(PRUNED.filter((entry) => !pruned.some(([dir]) => prunes(entry, nameOf(storeIdentity(dir)))))).toEqual([])
+		expect(pruned.filter(([, verdict]) => verdict !== "none")).toEqual([])
+		expect([...trace.values()].filter((v) => v !== "code" && v !== "none")).toEqual([])
+		expect(closure.filter(([dir]) => !trace.has(dir))).toEqual([])
+		for (const [dir, marks] of closure) {
+			expect(["", "net", "loaded", "net,loaded"], dir).toContain(marks)
+			expect(marks.endsWith("loaded"), dir).toBe(trace.get(dir) === "code")
+		}
+	})
+
+	test("the closure check passes only on an exact match", () => {
+		const dir = mkdtempSync(join(tmpdir(), "enclave-closure-"))
+		try {
+			const list = "# header\na@1.0.0\tnet\nb@2.0.0\t\n"
+			expect(closureCheck(dir, list, list), "equal lists").toBe(true)
+			expect(closureCheck(dir, list.replace("\tnet", "\tnet,loaded"), list), "a new mark").toBe(false)
+			expect(closureCheck(dir, `${list}c@3.0.0\t\n`, list), "a new package").toBe(false)
+			expect(closureCheck(dir, list.replace("b@2.0.0", "b@2.0.1"), list), "a version bump").toBe(false)
+			expect(closureCheck(dir, "", ""), "an empty build list").toBe(false)
+			expect(closureCheck(dir, undefined, list), "no build list").toBe(false)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+})

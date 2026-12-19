@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { basename, dirname, join, posix, relative } from "node:path"
 import { type Catalogs, catalogName, resolveSpec } from "../catalog"
 import { selectorTarget } from "./override-selector"
+import { identity, keyNames, type ResolvedLock, resolveKey, runtimeDeps, runtimeSpecs, type Specs } from "./lockfile"
 
 /**
  * One Aztec line per install. The line publishes on two version tracks: every `@aztec-labs/*`
@@ -24,7 +25,6 @@ const STANDARDS = "@aztec-foundation/aztec-standards"
 /** The standards pin's source: labelled-token profiles the stock Token as its gate baseline. */
 const STANDARDS_SOURCE = "packages/labelled-token/package.json"
 
-type Specs = Record<string, string>
 type Overrides = { [selector: string]: string | Overrides }
 type Manifest = {
 	name?: string
@@ -54,20 +54,6 @@ function expectedVersion(name: string): string | undefined {
 	if (name.startsWith("@aztec-labs/")) return LABS
 	if (name.startsWith("@aztec-foundation/")) return FOUNDATION
 	return undefined
-}
-
-/** The package names along a lockfile key, outermost first: `a/@s/b` is `a` then `@s/b`. */
-function keyNames(key: string): string[] {
-	const parts = key.split("/")
-	const names: string[] = []
-	for (let i = 0; i < parts.length; i++) names.push(parts[i].startsWith("@") ? `${parts[i]}/${parts[++i]}` : parts[i])
-	return names
-}
-
-/** A `name@version` identity split after the name, so a `workspace:` path holding `@` stays in the version. */
-function identity(id: string): { name: string; version: string } {
-	const at = id.indexOf("@", id.startsWith("@") ? 1 : 0)
-	return { name: id.slice(0, at), version: id.slice(at + 1) }
 }
 
 /**
@@ -224,11 +210,6 @@ test("the manifest scan reads every section a package installs from", () => {
 const CLOSURE_ROOTS = ["@pp/asp-bot", "@pp/bridge-core", "@pp/bridge-spec", "@pp/pool-client", "@pp/label-paths"]
 
 type Workspace = { dir: string; manifest: Manifest }
-type LockDeps = { dependencies?: Specs; optionalDependencies?: Specs; peerDependencies?: Specs }
-type ResolvedLock = { packages: Record<string, [string, string?, LockDeps?, string?]> }
-
-const runtimeSpecs = (m: LockDeps | undefined): Specs => ({ ...m?.dependencies, ...m?.optionalDependencies, ...m?.peerDependencies })
-const runtimeDeps = (m: LockDeps | undefined) => Object.keys(runtimeSpecs(m))
 
 /**
  * The workspace a dependency of the workspace in `fromDir` names: the target of a `workspace:` alias,
@@ -269,16 +250,6 @@ const viemSpecs = (section: Specs | undefined) =>
 	Object.entries(section ?? {}).flatMap(([name, spec]) =>
 		name === "viem" ? [spec] : spec.startsWith("npm:viem@") ? [spec.slice("npm:viem@".length)] : [],
 	)
-
-/** The lockfile key `dep` resolves to from the package at `key`: the nearest nesting first, then the hoisted copy. */
-function resolveKey(lock: ResolvedLock, key: string, dep: string): string | undefined {
-	const names = keyNames(key)
-	for (let n = names.length; n >= 0; n--) {
-		const candidate = [...names.slice(0, n), dep].join("/")
-		if (candidate in lock.packages) return candidate
-	}
-	return undefined
-}
 
 /** Every viem version the closure's workspaces resolve, their devDependencies included; any workspace reached ends that path. */
 function viemReached(lock: ResolvedLock, workspaces: Map<string, Workspace>, members: Set<string>): Set<string> {

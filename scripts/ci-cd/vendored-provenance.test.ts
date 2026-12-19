@@ -40,7 +40,7 @@ const AUTHORED_TS = [
 ]
 const ENCLAVE = ["enclave", "scripts/enclave/build-enclave.sh"]
 /** Files under ENCLAVE this repository wrote; every other file there is vendored. */
-const AUTHORED_ENCLAVE = /^enclave\/(builder\/|measurements\.json$|README\.md$)/
+const AUTHORED_ENCLAVE = /^enclave\/(builder\/|measurements\.json$|closure\.txt$|load-trace\.txt$|README\.md$)/
 
 const COPIED = /Copied from \S+ \((?:https:\/\/)?github\.com\/([\w-]+\/[\w.-]+)\) commit ([0-9a-f]{7,40}),/
 const CITED = /github\.com\/([\w-]+)\/([\w.-]+)/g
