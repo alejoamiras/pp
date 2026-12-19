@@ -258,7 +258,8 @@ export async function exitTicketsInTx(c: ExitContext, tx: Hex, group: readonly T
  * to the node's proposed tip, optionally only those paying `payee`, ordered by block. One chain-tips
  * answer gives both that tip and the finalized block, so both are of one branch; every page is anchored
  * at the tip's hash, so a backend without it fails the read. `finalized` is capped at the tip: every
- * event at or below it is in the answer and is final.
+ * event at or below it is in the answer and is final, and carries the finalized block as its anchor, so a
+ * later reorg of the tip leaves it readable.
  * @throws BridgeClientError `RPC_INCONSISTENT` when the tips name no proposed block or no finalized one
  */
 export async function exitTicketEvents(
@@ -276,10 +277,18 @@ export async function exitTicketEvents(
 	const all: Found[] = []
 	for (const kind of ["ragequit", "public"] as const) all.push(...(await found(c, kind, from, anchor)))
 	const token = AztecAddress.fromStringUnsafe(c.deployment.token)
+	const final = finalAnchor(tips.finalized.block, anchor.number)
 	const events = all
 		.filter((f) => AztecAddress.fromStringUnsafe(f.body.token).equals(token) && (!a.payee || isAddressEqual(f.body.payee, a.payee)))
+		.map((f) => (final && f.block <= final.number ? { ...f, anchor: final } : f))
 		.sort((x, y) => x.block - y.block)
 	return { events, finalized: Math.min(finalized, anchor.number) }
+}
+
+/** The finalized block, when it is below the tip and named by hash; at or above it, the tip is itself final. */
+function finalAnchor(block: { number: number; hash?: string }, tip: number): EffectPin | undefined {
+	if (block.number >= tip || !block.hash) return undefined
+	return { number: block.number, hash: BlockHash.fromString(block.hash).toString() }
 }
 
 /** Ticket events grouped by transaction, in the order each transaction first appears. */
@@ -421,6 +430,16 @@ const consumedAt = (c: ExitContext, w: ExitWitness, at: ExitPin) => outboxAt(c, 
 const paidAt = async (c: ExitContext, t: ExitTicket, at: ExitPin) =>
 	(await viewAt(c, at, c.deployment.portal, PROCESSOR_PORTAL_ABI, "exitPaid", [ticketExitId(t)])) === true
 
+/**
+ * Another group member's proof at `at`. A member whose transaction the node no longer holds, as after a reorg of an
+ * unfinalized block, has no canonical leaf there, so it neither frees nor takes one.
+ */
+const memberProof = (c: ExitContext, x: ExitTicket, at: ExitPin) =>
+	proofOf(c, x, at).catch((e: unknown) => {
+		if (e instanceof BridgeClientError && e.code === "TICKET_NOT_FOUND") return undefined
+		throw e
+	})
+
 const sameTicket = (a: ExitTicket, b: ExitTicket) =>
 	a.l2TxHash.toLowerCase() === b.l2TxHash.toLowerCase() && a.messageIndexInTx === b.messageIndexInTx
 
@@ -451,7 +470,11 @@ async function settleWitness(c: ExitContext, t: ExitTicket, at: ExitPin): Promis
 	const displaced: ExitTicket[] = []
 	const free: ExitProof[] = []
 	for (const x of await identicalGroup(c, t)) {
-		const w = await proofOf(c, x, at)
+		if (sameTicket(x, t)) {
+			displaced.push(x)
+			continue
+		}
+		const w = await memberProof(c, x, at)
 		if (!w) continue
 		const [paid, consumed] = await Promise.all([paidAt(c, x, at), consumedAt(c, w, at)])
 		if (!paid && consumed) displaced.push(x)

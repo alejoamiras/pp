@@ -38,19 +38,22 @@ import { describe, expect, it, onTestFinished, vi } from "vitest"
 import { DEPLOYMENT, HUB, payeeOf, PORTAL, SENDER } from "../test/client-fakes"
 import { l1Reader } from "./bridge-client"
 import type { ClientDeployment } from "./deployment"
-import type { Anchoring, EffectPin } from "../chain/tx-effect"
+import { type Anchoring, type EffectPin, PinHeaderMissingError } from "../chain/tx-effect"
 import { BridgeClientError } from "./errors"
 import { exitState, exitStatus } from "./exits"
 import {
 	assertExitPayee,
+	byTransaction,
 	type Cosign,
 	type ExitContext,
 	exitMessageHash,
 	exitReads,
 	exitTicketEvents,
 	exitTickets,
+	exitTicketsInTx,
 	ragequitPayload,
 	settle,
+	type TicketEvent,
 	walletSend,
 } from "./exits-chain"
 import { PROCESSOR_PORTAL_ABI } from "../factory-abi"
@@ -115,6 +118,7 @@ const settledFor = (t: ExitTicket, w: { epoch: bigint; leafId: bigint }, tx: Has
 })
 
 const TIP_HASH = toHex(0x7en, { size: 32 })
+const FINAL_HASH = toHex(0xf1n, { size: 32 })
 const zeroHash = toHex(0n, { size: 32 })
 const TX_A = toHex(0xaan, { size: 32 })
 const TX_B = toHex(0xbbn, { size: 32 })
@@ -276,7 +280,7 @@ async function world(
 		getCheckpointsData: vi.fn(async (_q: unknown) => checkpoints),
 		getChainTips: vi.fn(async () => ({
 			proposed: { number: state.tip, hash: TIP_HASH },
-			finalized: { block: { number: state.finalized, hash: zeroHash }, checkpoint: { number: 1, hash: zeroHash } },
+			finalized: { block: { number: state.finalized, hash: FINAL_HASH }, checkpoint: { number: 1, hash: zeroHash } },
 		})),
 	}
 	const zero = toHex(0n, { size: 32 })
@@ -429,6 +433,13 @@ describe("exit tickets", () => {
 		expect(effects.anchored).toHaveBeenCalledWith({ number: state.tip, hash: TIP_HASH }, TxHash.fromString(TX_A), expect.anything())
 		state.anchoring = "not_in_block"
 		await expect(exitTickets(c, {})).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		// A node with no header for the anchor is inconsistent; any other failure of the proof is passed on as it is.
+		state.anchoring = "ok"
+		effects.anchored.mockRejectedValueOnce(new PinHeaderMissingError(state.tip))
+		await expect(exitTickets(c, {})).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		const down = new Error("node unreachable")
+		effects.anchored.mockRejectedValueOnce(down)
+		await expect(exitTickets(c, {})).rejects.toBe(down)
 	})
 
 	it("decodes both ticket events as the hub emits them, keeps the deployment's token, and gives each identical exit its own message", async () => {
@@ -489,6 +500,21 @@ describe("exit tickets", () => {
 		expect((await exitTicketEvents(c, {})).finalized).toBe(6)
 		node.getChainTips.mockResolvedValueOnce({ proposed: { number: 6, hash: TIP_HASH } } as never)
 		await expect(exitTicketEvents(c, {})).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+	})
+
+	it("anchors an event the finalized block holds at that block, so a reorg of the listing's tip leaves it readable", async () => {
+		const { c, state, effects } = await world()
+		state.finalized = 5
+		const { events } = await exitTicketEvents(c, {})
+		expect(events.map((e) => [e.tx, e.anchor.hash])).toEqual([
+			[TX_A, FINAL_HASH],
+			[TX_B, TIP_HASH],
+			[TX_B, TIP_HASH],
+			[TX_B, TIP_HASH],
+		])
+		effects.anchored.mockImplementation(async (pin: EffectPin) => (pin.hash === TIP_HASH ? "not_ancestor" : "ok"))
+		const [[tx, group]] = byTransaction(events) as [[Hex, TicketEvent[]]]
+		expect((await exitTicketsInTx(c, tx, group)).map((t) => t.kind)).toEqual(["ragequit"])
 	})
 
 	it("anchors a second page of events as it anchors the first", async () => {
@@ -858,12 +884,12 @@ describe("exit tickets", () => {
 		expect((await exitState(exitReads(c), b2!)).status).toBe("ready")
 	})
 
-	it("reads an exit as ready, with no event scan, while the pinned header's Outbox has not consumed its leaf, even with an event for its pair", async () => {
+	it("reads an exit as ready, with no event scan, while the pinned header's portal has not paid its exit id, even with an event for it", async () => {
 		const { c, state, reader } = await world()
 		state.posted = true
 		const [ragequit] = await exitTickets(c, {})
 		const w = await witnessOf(c, ragequit!)
-		// An event for the exact pair that the pinned header's own state has not consumed comes from another branch.
+		// An event for an exit id that the pinned header's own state has not paid comes from another branch.
 		state.settled.push(settledFor(ragequit!, w!, toHex(0xf2n, { size: 32 }), 250n))
 		expect(await status(c, ragequit!)).toBe("ready")
 		expect(await decided(c, ragequit!)).toBe("ready")
@@ -1365,6 +1391,22 @@ describe("a ticket an identical exit displaced", () => {
 		await settle(c, b2!, l1)
 		expect(leafOf(writeContract.mock.calls[0]![0])).toBe(w0.leafId)
 		expect([await status(c, b0!), await status(c, b2!)]).toEqual(["settled", "settled"])
+	})
+
+	it("settles at the free leaf when another member's transaction drops between the group's listing and its proof", async () => {
+		const { c, state, l1, writeContract, node } = await world({ quartet: true })
+		state.posted = true
+		const [b0, b2] = await identical(c)
+		const [w0, w2] = [(await witnessOf(c, b0!))!, (await witnessOf(c, b2!))!]
+		paidAt(state, b0!, w2)
+		state.settled.push(settledFor(b0!, w2, toHex(0xf3n, { size: 32 }), 250n))
+		const read = node.getTxReceipt.getMockImplementation()!
+		let reads = 0
+		node.getTxReceipt.mockImplementation(async (h, o) =>
+			h.toString() === TX_C && reads++ > 0 ? ({ status: TxStatus.DROPPED, txHash: h } as never) : read(h, o),
+		)
+		await settle(c, b2!, l1)
+		expect(leafOf(writeContract.mock.calls[0]![0])).toBe(w0.leafId)
 	})
 
 	it("gives the k-th displaced ticket of a batch the k-th free leaf, and sends one settle at a leaf two reads named", async () => {

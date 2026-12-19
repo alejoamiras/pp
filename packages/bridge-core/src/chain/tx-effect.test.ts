@@ -112,6 +112,10 @@ describe("effectAnchorer", () => {
 		await expect(fresh.anchored(pin, hash, receipt({ txEffect: effect }))).rejects.toBeInstanceOf(PinHeaderMissingError)
 		headers.set(pin.hash, ten)
 		expect(await fresh.anchored(pin, hash, receipt({ txEffect: effect }))).toBe("ok")
+		// A header that hashes to the pin's hash at another height is not the pin's.
+		await expect(
+			effectAnchorer(node).anchored({ number: 9, hash: pin.hash }, hash, receipt({ txEffect: effect })),
+		).rejects.toBeInstanceOf(PinHeaderMissingError)
 		// A pin object changed in place names another pin, whose header is read anew.
 		const moving = { ...pin }
 		const reused = effectAnchorer(node)
