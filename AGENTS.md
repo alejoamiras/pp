@@ -19,7 +19,7 @@ How to work in this repository, for people and agents. [`README.md`](README.md) 
 | [`packages/local-stack`](packages/local-stack/README.md) | `@pp/local-stack`: `bun run demo`, one anvil carrying the Aztec local network and the pool, with its manifest and heartbeat. |
 | [`packages/asp-bot`](packages/asp-bot/README.md) | `@pp/asp-bot`: posts the ASP root to the Aztec registry and serves the snapshots, as a child process group. |
 | [`packages/pool-client`](packages/pool-client/README.md) | `@pp/pool-client`: Privacy Pools v2 notes and a checked one-input spend to a processor, in Node, Bun and the browser; never submits. `@pp/pool-client/testing` seeds a running `pp-env up`. |
-| [`packages/run-isolation`](packages/run-isolation/README.md) | `@pp/run-isolation`: the primitives a local run uses to own its ports and processes: the host port registry and its lock, group-leader children that end with the process that spawned them and their teardown, and `./process-group`, which tells a running group from one of unreaped zombies. Node-only, no dependencies. |
+| [`packages/run-isolation`](packages/run-isolation/README.md) | `@pp/run-isolation`: the primitives a local run uses to own its ports and processes: the host port registry and its lock, group-leader children that end with the process that spawned them and their teardown, `./process-group`, which tells a running group from one of unreaped zombies, and `./aztec-toolchain`, where every local run finds the Aztec toolchain. Node-only, no dependencies. |
 | [`packages/sepolia-fork`](packages/sepolia-fork/README.md) | `@pp/sepolia-fork`: the bridge's Ethereum side against the real Sepolia pool and Aztec testnet Inbox, on an anvil fork it owns at a pinned block, with the pins checked on the fork and live. |
 | [`packages/tee-enclave`](packages/tee-enclave/README.md) | `@pp/tee-enclave`: the Nitro enclave runtime, vendored from Oxide: framed RPC, HPKE-sealed requests and responses, the boot attestation, the worker pool over the enclave keys, the libsecp256k1 signer and its budget. It answers only `getAttestation`; no other workspace may depend on it. |
 | [`packages/tee-policy`](packages/tee-policy/README.md) | `@pp/tee-policy`: the enclave's verification set, vendored from Oxide: Merkle membership, tx-effect hints and their proof against a constrained anchor or archive root. No Node or Bun import, so an enclave and a wallet run the same code. |
@@ -36,8 +36,9 @@ repository.
 - **Bun 1.4.2** (`package.json#packageManager`, the `setup-bun` action). `bun.lock` is lockfile v3, which the
   scoped `overrides` entry needs.
 - **Aztec 6.0.0.** `@aztec-labs/*` and `@aztec-foundation/*` are exact-pinned; the CLI lives at
-  `~/.aztec/versions/6.0.0/`. Call that path, never `~/.aztec/current`, which other tools repoint.
-  [`UPDATE.md`](UPDATE.md) lists what a bump touches.
+  `~/.aztec/versions/6.0.0/`, or wherever `AZTEC_HOME` points. Find it through
+  [`@pp/run-isolation/aztec-toolchain`](packages/run-isolation/README.md), never `~/.aztec/current`,
+  which other tools repoint. [`UPDATE.md`](UPDATE.md) lists what a bump touches.
 - **Foundry 1.7.1 and halmos 0.3.3** for the L1 suites. Newer Foundry fails every halmos proof
   (setUp goes through a cheatcode halmos 0.3.3 lacks), so keep these two on your `PATH` for
   `contracts/bridge/evm`. The forge that Aztec bundles is used only to build the sandbox's

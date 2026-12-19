@@ -3,19 +3,18 @@
  *  when nothing changed, and the only thing that keeps a stale checkout's mocks current. */
 import { execFileSync } from "node:child_process"
 import { existsSync } from "node:fs"
-import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { aztecPin } from "./local-network"
+import { toolchainRoot } from "@pp/run-isolation/aztec-toolchain"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const PACKAGE_ROOT = resolve(here, "..", "..")
 const EVM_ROOT = resolve(PACKAGE_ROOT, "..", "..", "contracts", "bridge", "evm")
 
-/** The forge the pinned Aztec toolchain bundles, so the sandbox and the L1 deploy agree on a
- *  compiler; PATH's forge is the fallback for a machine without that toolchain. */
+/** The forge the Aztec toolchain bundles, so the sandbox and the L1 deploy agree on a compiler;
+ *  PATH's forge is the fallback for a machine without that toolchain. */
 function forgeBin(): string {
-	const bundled = join(homedir(), ".aztec", "versions", aztecPin(), "internal-bin", "forge")
+	const bundled = join(toolchainRoot(), "internal-bin", "forge")
 	return existsSync(bundled) ? bundled : "forge"
 }
 

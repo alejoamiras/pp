@@ -19,6 +19,7 @@ import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, posix, resolve } from "node:path"
+import { requireToolchain } from "@pp/run-isolation/aztec-toolchain"
 
 export const ROOT = join(import.meta.dir, "..", "..")
 export const MANIFEST = "contracts/crates.json"
@@ -247,7 +248,7 @@ function nargoTest(m: Manifest, name: string): void {
 		return
 	}
 	const { filter, floor: min } = gate
-	const home = process.env.AZTEC_HOME ?? join(homedir(), ".aztec/versions", aztecVersion(m))
+	const home = requireToolchain(["bin/aztec-nargo"])
 	const run = spawnSync(join(home, "bin/aztec-nargo"), ["test", "--force", ...(filter ? [filter] : [])], {
 		cwd: join(ROOT, crate.path),
 		encoding: "utf8",

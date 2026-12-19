@@ -24,9 +24,8 @@ contracts_dir="$top/contracts"
 bridge_core="$top/packages/bridge-core"
 crates() { (cd "$top" && bun scripts/ci-cd/crates.ts "$@"); }
 
-AZTEC_HOME="${AZTEC_HOME:-$HOME/.aztec/versions/$(crates aztec-version)}"
+AZTEC_HOME="$(bun "$top/packages/run-isolation/src/aztec-toolchain-cli.ts" node_modules/.bin/aztec node_modules/.bin/bb bin/aztec-nargo)"
 AZTEC="$AZTEC_HOME/node_modules/.bin/aztec"
-[ -x "$AZTEC" ] || { echo "aztec CLI not found at $AZTEC — run: aztec-up install $(crates aztec-version)" >&2; exit 1; }
 
 export PATH="$AZTEC_HOME/bin:$AZTEC_HOME/node_modules/.bin:$PATH"
 export NARGO="$AZTEC_HOME/bin/aztec-nargo"

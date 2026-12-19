@@ -26,7 +26,7 @@ outer() {
 inner() {
 	local rc=0
 	[ "$(bun --version)" = "1.4.2" ] || fail "bun is $(bun --version), not 1.4.2"
-	[ -x "$HOME/.aztec/versions/6.0.0/bin/aztec-anvil" ] || fail "no Aztec 6.0.0 anvil under $HOME/.aztec"
+	bun packages/run-isolation/src/aztec-toolchain-cli.ts bin/aztec-anvil >/dev/null || fail "no Aztec anvil in the toolchain pp-env runs"
 	[ -d "$HOME/.cache/ms-playwright" ] || fail "no Playwright browsers under $HOME/.cache/ms-playwright"
 	curl --max-time 3 -sS -o /dev/null http://1.1.1.1 || rc=$?
 	[ "$rc" -eq 7 ] || fail "curl to 1.1.1.1 exited $rc; expected 7, a connect error"

@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { requireToolchain } from "@pp/run-isolation/aztec-toolchain"
 import { checkedForge } from "./toolchain.ts"
 
 export { checkedForge, forgeBin } from "./toolchain.ts"
@@ -17,8 +18,11 @@ export function cleanEnv(extra: Record<string, string> = {}): Record<string, str
 	return { ...env, ...extra }
 }
 
+const ANVIL = "bin/aztec-anvil"
+
+/** `PP_ANVIL`, else the anvil in `@pp/run-isolation/aztec-toolchain`'s root, which must hold it. */
 export function anvilBin(): string {
-	return process.env.PP_ANVIL ?? join(homedir(), ".aztec/versions/6.0.0/bin/aztec-anvil")
+	return process.env.PP_ANVIL ?? join(requireToolchain([ANVIL]), ANVIL)
 }
 
 export type RunOptions = { cwd?: string; env?: Record<string, string> }

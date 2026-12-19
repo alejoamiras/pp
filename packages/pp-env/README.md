@@ -79,10 +79,10 @@ development host (192 cores, load about 115) the check costs each process about 
 hashes forge before it reads a key and keeps its own copy under its run root; `deployPoolOn` checks that
 copy again and runs only its own.
 
-Not checked here: the forge and anvil Aztec bundles under `~/.aztec/versions/6.0.0/` (the local stack's
-`aztec-anvil`, another binary, and the sandbox's deploy builds), which the Aztec version pins; the solc
-forge installs into `~/.svm`; and the bridge's own keyless builds, which take forge from `PATH`: the
-`contracts/bridge/evm` suites, `bun run demo:prepare` (or its `FORGE`) and the sandbox's build where
+Not checked here: the forge and anvil Aztec bundles in `@pp/run-isolation/aztec-toolchain`'s root (the
+local stack's `aztec-anvil`, another binary, and the sandbox's deploy builds), which the Aztec version
+pins; the solc forge installs into `~/.svm`; and the bridge's own keyless builds, which take forge from
+`PATH`: the `contracts/bridge/evm` suites, `bun run demo:prepare` (or its `FORGE`) and the sandbox's build where
 Aztec's forge is missing.
 
 ## Layout

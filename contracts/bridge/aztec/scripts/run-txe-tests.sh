@@ -26,9 +26,8 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"          # contracts/bridge/aztec
 repo_root="$(cd "$here/../../.." && pwd)"
 crates() { (cd "$repo_root" && bun scripts/ci-cd/crates.ts "$@"); }
-AZTEC_HOME="${AZTEC_HOME:-$HOME/.aztec/versions/$(crates aztec-version)}"
+AZTEC_HOME="$(bun "$repo_root/packages/run-isolation/src/aztec-toolchain-cli.ts" bin/aztec-nargo)"
 NARGO="$AZTEC_HOME/bin/aztec-nargo"
-[ -x "$NARGO" ] || { echo "aztec-nargo not found at $NARGO" >&2; exit 1; }
 
 crate="token_bridge_hub"
 if [ "${1:-}" = "--crate" ]; then
