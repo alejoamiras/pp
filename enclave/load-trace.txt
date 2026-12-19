@@ -1,5 +1,5 @@
 # Which packages of the enclave image's store the running enclave opens. One line per directory under
-# /app/node_modules/.bun of the image built from d5b0c4d9 (PCR0 2d1d075f, before any package was removed), sorted
+# /app/node_modules/.bun of the image built from ae44b98a (PCR0 2d1d075f, before any package was removed), sorted
 # bytewise, then a tab and the verdict:
 #   code  the process opened at least one .js, .mjs, .cjs, .node or .wasm file of the package
 #   none  the process opened no file of the package

@@ -1,6 +1,7 @@
 # The enclave image's package store: each directory under /app/node_modules/.bun, sorted bytewise, then a tab and
 # its marks. Written by scripts/enclave/build-enclave.sh, whose --check fails when a build's store differs from
-# this file. The mark net names a package whose own .js, .mjs or .cjs files match this extended regular expression:
+# this file. The mark net names a package whose own .js, .mjs or .cjs files match this extended regular expression, a
+# heuristic rather than a boundary:
 # node:(net|http|https|http2|tls|dgram)|(require\(|from )["'](net|http|https|http2|tls|dgram|ws)["']|\bfetch\(|new WebSocket\(
 # The mark loaded names a package that enclave/load-trace.txt gives the verdict code.
 @adraffy+ens-normalize@1.10.1	

@@ -27,6 +27,7 @@ const nameOf = (identity: string) => identity.slice(0, identity.lastIndexOf("@")
 const bytewise = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 
 const closure = rows("enclave/closure.txt")
+const allowed = productionClosure(Bun.JSONC.parse(read("bun.lock")) as Parameters<typeof productionClosure>[0], "packages/tee-enclave")
 const trace = new Map(rows("enclave/load-trace.txt"))
 
 /** Runs the build script's own closure comparison; true when it reports a match. */
@@ -46,13 +47,17 @@ describe("enclave package store", () => {
 		const globs = (pattern: RegExp) => pattern.exec(dockerfile)?.[1]?.trim().split(/\s+/)
 		expect(globs(/cd node_modules\/\.bun; \\\n\s*rm -rf ([^;]+);/)).toEqual(prunedGlobs())
 		expect(globs(/if ls -d ([^;]+?) 2>\/dev\/null/)).toEqual(prunedGlobs())
-		const links = /links="([^"]+)"/.exec(dockerfile)?.[1]?.split(" -o ")
-		expect(links).toEqual(PRUNED.map((p) => `-path */node_modules/${p}`))
+		const patterns = (name: string) => new RegExp(`${name}="([^"]+)"`).exec(dockerfile)?.[1]?.split(" -o ")
+		expect(patterns("links")).toEqual(PRUNED.map((p) => `-path */node_modules/${p}`))
+		const scoped = PRUNED.filter((p) => p.endsWith("/*"))
+		expect(patterns("scopes")).toEqual(scoped.map((p) => `-path */node_modules/${p.slice(0, -2)}`))
+		// The whole tree: the install links a workspace's own dependencies under /app/packages/*/node_modules.
+		expect(dockerfile).toContain("find /app -xtype l \\( $links \\) -delete; \\\n")
+		expect(dockerfile).toContain("find /app -type d -empty \\( $scopes \\) -delete; \\\n")
+		expect(dockerfile).toContain("if find /app \\( $scopes -o $links \\) | grep .; then echo 'pruned links remain' >&2; exit 1; fi\n")
 	})
 
 	test("closure.txt lists, sorted bytewise, packages the lockfile resolves for @pp/tee-enclave, and none of PRUNED", () => {
-		const lock = Bun.JSONC.parse(read("bun.lock")) as Parameters<typeof productionClosure>[0]
-		const allowed = productionClosure(lock, "packages/tee-enclave")
 		const dirs = closure.map(([dir]) => dir)
 		expect(dirs.length).toBeGreaterThan(0)
 		expect(dirs).toEqual([...dirs].sort(bytewise))
@@ -66,6 +71,9 @@ describe("enclave package store", () => {
 		const pruned = [...trace].filter(([dir]) => isPruned(nameOf(storeIdentity(dir))))
 		expect(PRUNED.filter((entry) => !pruned.some(([dir]) => prunes(entry, nameOf(storeIdentity(dir)))))).toEqual([])
 		expect(pruned.filter(([, verdict]) => verdict !== "none")).toEqual([])
+		// A bumped pruned package needs a trace of its own version.
+		const traced = new Set(pruned.map(([dir]) => storeIdentity(dir)))
+		expect([...allowed].filter((id) => isPruned(nameOf(id)) && !traced.has(id))).toEqual([])
 		expect([...trace.values()].filter((v) => v !== "code" && v !== "none")).toEqual([])
 		expect(closure.filter(([dir]) => !trace.has(dir))).toEqual([])
 		for (const [dir, marks] of closure) {

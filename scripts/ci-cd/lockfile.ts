@@ -1,4 +1,4 @@
-/** Reading `bun.lock` (lockfile v2): its package keys, identities and runtime edges. */
+/** Reading `bun.lock` (lockfile v3): its package keys, identities and runtime edges. */
 
 export type Specs = Record<string, string>
 export type LockDeps = { dependencies?: Specs; optionalDependencies?: Specs; peerDependencies?: Specs }

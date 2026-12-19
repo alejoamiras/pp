@@ -26,7 +26,8 @@ set -euo pipefail
 # sha256 over the sorted paths and file hashes of /usr/share/nitro_enclaves/blobs in the builder image.
 readonly EXPECTED_NITRO_BLOBS_SHA256=86907be390cb2d6d008a0d4aefe867795625bc23cd93b6360b510bb9b71b4c3c
 
-# A package's own .js, .mjs or .cjs files matching this (grep -E) load a network module or call fetch or WebSocket.
+# A text match (grep -E) on a package's own .js, .mjs or .cjs files for network modules, fetch and WebSocket. A
+# heuristic, not a boundary: a computed specifier, a Bun API or a minified form can open a socket without matching.
 readonly NET_PATTERN=$'node:(net|http|https|http2|tls|dgram)|(require\\(|from )["\'](net|http|https|http2|tls|dgram|ws)["\']|\\bfetch\\(|new WebSocket\\('
 
 fail() {
@@ -247,11 +248,13 @@ list_closure() {
 	cat <<HEADER
 # The enclave image's package store: each directory under /app/node_modules/.bun, sorted bytewise, then a tab and
 # its marks. Written by scripts/enclave/build-enclave.sh, whose --check fails when a build's store differs from
-# this file. The mark net names a package whose own .js, .mjs or .cjs files match this extended regular expression:
+# this file. The mark net names a package whose own .js, .mjs or .cjs files match this extended regular expression, a
+# heuristic rather than a boundary:
 # $NET_PATTERN
 # The mark loaded names a package that enclave/load-trace.txt gives the verdict code.
 HEADER
 	docker run --rm --network none --entrypoint sh "$tag" -c '
+		set -eu
 		cd /app/node_modules/.bun
 		for d in *@*; do
 			if grep -rqE --include="*.js" --include="*.mjs" --include="*.cjs" -e "$1" "$d/node_modules"; then m=net; else m=; fi

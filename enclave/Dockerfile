@@ -117,16 +117,18 @@ RUN find node_modules/.bun -path '*/bb.js/build/*' \( -name bb -o -name nodejs_m
     find packages -name '*.test.ts' -delete && \
     rm -rf packages/tee-enclave/src/testing
 
-# Packages the production install brings in that no file the image runs loads (enclave/load-trace.txt): delete them
-# and every link to them, so no path can reach their code. PRUNED in scripts/ci-cd/enclave-closure.ts lists them.
+# Packages the production install brings in that no file the image runs loads (enclave/load-trace.txt): delete them,
+# every link to them anywhere under /app (a workspace's own node_modules included) and their emptied scope directories. PRUNED in scripts/ci-cd/enclave-closure.ts lists them.
 RUN --network=none set -eu; \
     cd node_modules/.bun; \
     rm -rf @zk-kit+* ethers@* poseidon-lite@* viem@* ws@*; \
     if ls -d @zk-kit+* ethers@* poseidon-lite@* viem@* ws@* 2>/dev/null | grep .; then echo 'pruned store entries remain' >&2; exit 1; fi; \
     set -f; \
     links="-path */node_modules/@zk-kit/* -o -path */node_modules/ethers -o -path */node_modules/poseidon-lite -o -path */node_modules/viem -o -path */node_modules/ws"; \
-    find /app/node_modules -xtype l \( $links \) -delete; \
-    if find /app/node_modules \( $links \) | grep .; then echo 'links to pruned packages remain' >&2; exit 1; fi
+    scopes="-path */node_modules/@zk-kit"; \
+    find /app -xtype l \( $links \) -delete; \
+    find /app -type d -empty \( $scopes \) -delete; \
+    if find /app \( $scopes -o $links \) | grep .; then echo 'pruned links remain' >&2; exit 1; fi
 
 # ---------- Stage 3: runtime ----------
 FROM oven/bun:1.4.2-slim@sha256:cb3bbbb08e13a4a2ff400f24c7a2a1d5efa83f6ef8544d52d95a519631e2fc61 AS runtime
@@ -172,7 +174,7 @@ RUN --network=none set -eu; \
     cd /app/packages/tee-enclave; \
     bun -e "require('secp256k1/bindings.js').publicKeyCreate(Buffer.alloc(32, 1), false); console.log('libsecp256k1 native binding OK')"; \
     bun -e "const { Barretenberg, BarretenbergSync, BackendType } = await import('@aztec-foundation/bb.js'); const bb = await Barretenberg.new({ backend: BackendType.Wasm, threads: 1, skipSrsInit: true }); await BarretenbergSync.initSingleton({ backend: BackendType.Wasm }); await bb.destroy(); console.log('bb.js WASM OK')"; \
-    bun -e "const g = new Bun.Glob('**/*.ts'); for (const dir of ['/app/packages/tee-enclave/src', '/app/packages/tee-policy/src']) for (const f of g.scanSync(dir)) if (!['main.ts', 'worker-entry.ts'].includes(f)) await import(dir + '/' + f); console.log('module graph OK without the pruned packages')"
+    bun -e "const g = new Bun.Glob('**/*.ts'); const entries = ['/app/packages/tee-enclave/src/main.ts', '/app/packages/tee-enclave/src/worker-entry.ts']; for (const dir of ['/app/packages/tee-enclave/src', '/app/packages/tee-policy/src']) for (const f of g.scanSync(dir)) if (!entries.includes(dir + '/' + f)) await import(dir + '/' + f); console.log('module graph OK without the pruned packages')"
 
 COPY --chmod=755 enclave/start.sh /app/start.sh
 ENTRYPOINT []
