@@ -7,7 +7,7 @@
  */
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { labelledTokenArtifact } from "@pp/bridge-core/artifacts"
-import { hubTokenConstructor, hubTokenInstance } from "@pp/bridge-core/hub-token-address"
+import { hubTokenConstructor, hubTokenInstance } from "@pp/bridge-spec/aztec/hub-token-address"
 import type { TestnetDeployment } from "./schema.ts"
 
 type Pinned = Pick<Required<TestnetDeployment>, "pool" | "bridge" | "expected">

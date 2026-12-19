@@ -2,7 +2,8 @@
  * The `TokenBridgeHub` instance for one L1 factory, from values alone: a universal deploy (deployer
  * zero) salted with the factory address as a field, initialized by `constructor(token_class_id,
  * l1_factory, asp_registry)`, under the class `artifact` builds. Imports no artifact itself, so Node
- * loads it as it is (the web build does) and a caller may derive under another tree's class.
+ * loads it as it is through its own subpath (the web build does; the `./aztec` barrel's imports carry no
+ * extension) and a caller may derive under another tree's class.
  */
 import type { ContractArtifact } from "@aztec-labs/aztec.js/abi"
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"

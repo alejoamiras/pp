@@ -129,6 +129,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@aztec-labs/aztec.js": "6.0.0",
+        "@aztec-labs/constants": "6.0.0",
         "@aztec-labs/foundation": "6.0.0",
         "@aztec-labs/stdlib": "6.0.0",
         "@noble/hashes": "catalog:",
@@ -336,6 +337,7 @@
         "zod": "catalog:",
       },
       "devDependencies": {
+        "@pp/bridge-spec": "workspace:*",
         "@types/node": "catalog:",
         "typescript": "catalog:",
         "vitest": "catalog:",
@@ -366,6 +368,7 @@
         "@nulo-sh/wallet-crypto": "catalog:",
         "@pp/asp-bot": "workspace:*",
         "@pp/bridge-core": "workspace:*",
+        "@pp/bridge-spec": "workspace:*",
         "@pp/l1-http": "workspace:*",
         "@pp/label-paths": "workspace:*",
         "@pp/labelled-token": "workspace:*",

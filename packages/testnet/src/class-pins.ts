@@ -9,7 +9,7 @@
 import type { ContractInstanceWithAddress } from "@aztec-labs/aztec.js/contracts"
 import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
-import { hubInstance } from "@pp/bridge-core/hub-address"
+import { hubInstance } from "@pp/bridge-spec/aztec/hub-address"
 import type { TestnetDeployment } from "./schema.ts"
 
 type Pinned = Pick<Required<TestnetDeployment>, "bridge" | "expected">

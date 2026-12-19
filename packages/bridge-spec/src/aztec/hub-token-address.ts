@@ -4,7 +4,8 @@
  * registry)` with the factory-attested words, under the class id the hub was constructed with. Only
  * the constructor's encoding comes from an artifact, so a deployment made under an earlier token class
  * still derives on a tree whose class has moved. Relative imports carry their extension so Node loads
- * this module as it is (the web build does).
+ * this module as it is through its own subpath (the web build does; the `./aztec` barrel's imports carry
+ * no extension).
  */
 import { type ContractArtifact, type FunctionAbi, getAllFunctionAbis } from "@aztec-labs/aztec.js/abi"
 import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"

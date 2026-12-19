@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs"
 import { cpus } from "node:os"
 import { type ContractArtifact, EventSelector, loadContractArtifact } from "@aztec-labs/aztec.js/abi"
 import { Contract, type ContractFunctionInteraction } from "@aztec-labs/aztec.js/contracts"
-import { toWord, utf8, wordToNoirString } from "@pp/bridge-core"
+import { toWord, utf8, wordToNoirString } from "@pp/bridge-spec/aztec"
 import {
 	assertNothingLeft,
 	connectL2,

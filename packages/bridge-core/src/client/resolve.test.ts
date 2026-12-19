@@ -1,3 +1,4 @@
+import { bridgeMessageKey } from "@pp/bridge-spec/aztec"
 import {
 	BaseError,
 	ContractFunctionRevertedError,
@@ -14,7 +15,6 @@ import {
 import { describe, expect, it, vi } from "vitest"
 import { PROCESSOR_PORTAL_ABI } from "../factory-abi"
 import { headRequest } from "../test/client-fakes"
-import { bridgeMessageKey } from "./messages"
 import { bridgedReceipts, type ResolverClient, type ResolverDeployment, resolveNullifier, revertCause } from "./resolve"
 
 const D: ResolverDeployment = {

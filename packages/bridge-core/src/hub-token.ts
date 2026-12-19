@@ -5,18 +5,9 @@
  */
 import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import type { ContractInstanceWithAddress } from "@aztec-labs/aztec.js/contracts"
+import { type HubTokenWords, hubTokenConstructor, hubTokenInstance } from "@pp/bridge-spec/aztec"
 import { labelledTokenArtifact } from "./artifacts"
 import { committedClassIds } from "./committed-classes"
-import { type HubTokenWords, hubTokenConstructor, hubTokenInstance } from "./hub-token-address"
-
-export {
-	type HubTokenParams,
-	type HubTokenWords,
-	hubTokenConstructor,
-	hubTokenConstructorArgs,
-	hubTokenInstance,
-	hubTokenSalt,
-} from "./hub-token-address"
 
 /**
  * `tokenClassId` and `registry` are the ones the hub was constructed with (the manifest's). A class

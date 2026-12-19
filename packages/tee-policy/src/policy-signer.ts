@@ -1,0 +1,111 @@
+/**
+ * What a client asks the enclave policy to sign, and what it answers: plain data, parsed into verified forms by the
+ * policy before any rule reads it. The hashed parts (`LinkCore`, `ValidityV1`) are defined in `@pp/bridge-spec/aztec`.
+ */
+import type { L1_TO_L2_MSG_TREE_HEIGHT, ARCHIVE_HEIGHT } from "@aztec-labs/constants"
+import type { Fr } from "@aztec-labs/foundation/curves/bn254"
+import type { GrumpkinScalar } from "@aztec-labs/foundation/curves/grumpkin"
+import type { MembershipWitness } from "@aztec-labs/foundation/trees"
+import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import type { CompleteAddress } from "@aztec-labs/stdlib/contract"
+import type { PublicKeys } from "@aztec-labs/stdlib/keys"
+import type { BlockHeader } from "@aztec-labs/stdlib/tx"
+import type { LinkCore, ValidityV1 } from "@pp/bridge-spec/aztec"
+import type { ArchivedTxEffectsHints, TxEffectsAtAnchorHints } from "./hints"
+
+type Hex = `0x${string}`
+/** An L1 address. */
+type Address = `0x${string}`
+
+/** A block header proven into an archive. */
+export type ArchiveWitness = { header: BlockHeader; witness: MembershipWitness<typeof ARCHIVE_HEIGHT> }
+
+/** An L1→L2 message's leaf in the message tree of the header it is proven against; the policy rebuilds the leaf. */
+export type L1ToL2Witness = { leafIndex: bigint; witness: MembershipWitness<typeof L1_TO_L2_MSG_TREE_HEIGHT> }
+
+/** An enclave key's `register_signer` message, in some block of the archive the signature binds. */
+export type RegistrationWitness = { header: BlockHeader; archive: ArchiveWitness; leaf: L1ToL2Witness }
+
+/** What a contract address is derived from; the policy applies the fixed constructor selector itself. */
+export type InstancePreimage = {
+	salt: Fr
+	deployer: AztecAddress
+	contractClassId: Fr
+	publicKeys: PublicKeys
+	constructorArgs: Fr[]
+}
+
+export type TokenMetadata = { name: string; symbol: string; decimals: number }
+
+/** What authenticates `LinkCore`'s Aztec side: the factory's `register` message and the hub's and registry's preimages. */
+export type LinkProof = {
+	erc20: Address
+	metadata: TokenMetadata
+	register: L1ToL2Witness
+	hubPreimage: InstancePreimage
+	aspRegistryPreimage: InstancePreimage
+}
+
+/** A label's path in the ASP tree; depth 0 is refused, as the token refuses it. */
+export type LabelPath = { index: number; depth: number; siblings: Fr[] }
+export type AspMembership = { label: Fr; path: LabelPath }
+
+/** Spend authority over the owner's notes: today the master nullifier-hiding key, which proves `npkMHash`. */
+export type BinderWitness = { kind: "masterNhk"; nhkM: GrumpkinScalar }
+
+export type SpentNote = {
+	owner: CompleteAddress
+	label: Fr
+	value: bigint
+	randomness: Fr
+	binder: BinderWitness
+	/** The transaction that created the note, its relation to the anchor and its S1's signer registration. */
+	creation: { tx: TxEffectsAtAnchorHints; reg: RegistrationWitness }
+}
+
+export type CreatedNote = { owner: AztecAddress; label: Fr; value: bigint; randomness: Fr }
+
+/** A claim of an L1 deposit, its message proven at the request's anchor. */
+export type ClaimInput = {
+	salt: Fr
+	recipient: AztecAddress
+	label: Fr
+	changePrecommitment: Fr
+	nullifier: Fr
+	amount: bigint
+	message: L1ToL2Witness
+}
+
+/** One exit message: one or two labelled parts whose amounts sum to the message's. */
+export type ExitEntry = { kind: "screened" | "ragequit"; payee: Address; parts: { label: Fr; amount: bigint }[] }
+
+export type ValidityRequestV1 = {
+	core: LinkCore
+	proof: LinkProof
+	anchor: BlockHeader
+	kind: "claims" | "screened" | "ragequit"
+	spends: SpentNote[]
+	claims: ClaimInput[]
+	outputs: CreatedNote[]
+	exits: ExitEntry[]
+	/** Screened requests only. `liveness` has no fixed form yet: it follows how the registry authenticates a record. */
+	asp?: { liveness: unknown; members: AspMembership[] }
+}
+
+export type SettleRequestV2 = {
+	core: LinkCore
+	checkpointNumber: bigint
+	archiveRoot: Hex
+	tx: ArchivedTxEffectsHints
+	indexInTx: number
+	anchor: ArchiveWitness
+	reg: RegistrationWitness
+}
+
+/** A settle co-signature; a repeated request gets the first answer, with the checkpoint it was made for. */
+export type SettleV2 = { signature: Hex; exitId: Hex; checkpointNumber: bigint }
+
+export interface PolicySigner {
+	signValidity(req: ValidityRequestV1): Promise<ValidityV1>
+	cosignSettle(req: SettleRequestV2): Promise<SettleV2>
+}

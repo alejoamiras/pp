@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
-import type { Hex } from "viem"
+import { type Hex, recoverAddress } from "viem"
 import { describe, expect, it } from "vitest"
 import {
 	birthId,
@@ -23,6 +23,21 @@ import {
 	siloedRequestSealedValidity,
 	siloedRequestValidity,
 } from "./birth"
+import {
+	completedNoteHash,
+	labelledNoteHash,
+	messageNullifier,
+	noteCompletionLogTag,
+	noteHashNonce,
+	noteNullifier,
+	siloedNoteHash,
+	siloedNullifier,
+	siloedPrivateLogTag,
+	uniqueNoteHash,
+} from "./aztec/notes"
+import { decodeValidityLogsV1, encodeValidityPayloadV1, validityLogsV1, validitySiloedTagV1 } from "./aztec/da"
+import { type LinkCore, linkHashV1, linkPreimageV1 } from "./aztec/link"
+import { type ValidityV1, validityDigestV1, validityPreimageV1 } from "./aztec/validity"
 import { deriveClaimKey, deriveClaimSalt } from "./claim"
 import { deriveTokenClaimSecret, tokenClaimSecretHash } from "./claim-secret"
 import {
@@ -64,6 +79,11 @@ const FLOORS: Record<string, number> = {
 	request: 12,
 	sealedRequest: 14,
 	noteCommitment: 18,
+	noteHash: 18,
+	messageNullifier: 14,
+	logTag: 14,
+	linkHash: 16,
+	validity: 16,
 }
 const TS_REJECTION_CODES = [
 	"SecretHashOutOfRange",
@@ -280,6 +300,83 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 	it("noteCommitment", async () => {
 		await forEachRowAsync("noteCommitment", async (r, at) => {
 			expect(await noteCommitment({ owner: b(r.owner), label: b(r.label), randomness: b(r.randomness) }), at).toBe(b(r.commitment))
+		})
+	})
+
+	it("noteHash", async () => {
+		await forEachRowAsync("noteHash", async (r, at) => {
+			const [contract, commitment, noteHash, nullifier] = [aztec(r.contract), b(r.commitment), b(r.noteHash), b(r.nullifier)]
+			const note = { label: b(r.label), randomness: b(r.randomness), storageSlot: b(r.storageSlot), value: b(r.value) }
+			expect(await noteCommitment({ owner: b(r.owner), label: note.label, randomness: note.randomness }), at).toBe(commitment)
+			expect(await completedNoteHash({ storageSlot: note.storageSlot, commitment, value: note.value }), at).toBe(noteHash)
+			expect(await labelledNoteHash({ owner: aztec(r.owner), ...note }), at).toBe(noteHash)
+			expect(await siloedNoteHash({ contract, noteHash }), at).toBe(b(r.siloedNoteHash))
+			expect(await noteHashNonce({ firstNullifier: b(r.firstNullifier), noteIndex: r.noteIndex as number }), at).toBe(b(r.nonce))
+			expect(await uniqueNoteHash({ noteNonce: b(r.nonce), siloedNoteHash: b(r.siloedNoteHash) }), at).toBe(b(r.uniqueNoteHash))
+			expect(await noteNullifier({ uniqueNoteHash: b(r.uniqueNoteHash), nhkApp: b(r.nhkApp) }), at).toBe(nullifier)
+			expect(await siloedNullifier({ contract, nullifier }), at).toBe(b(r.siloedNullifier))
+			expect(await noteCompletionLogTag({ commitment }), at).toBe(b(r.completionLogTag))
+		})
+	})
+
+	it("messageNullifier", async () => {
+		await forEachRowAsync("messageNullifier", async (r, at) => {
+			const nullifier = await messageNullifier({ messageHash: b(r.messageHash), secret: b(r.secret) })
+			expect(nullifier, at).toBe(b(r.nullifier))
+			expect(await siloedNullifier({ contract: aztec(r.contract), nullifier }), at).toBe(b(r.siloedNullifier))
+		})
+	})
+
+	it("logTag", async () => {
+		await forEachRowAsync("logTag", async (r, at) => {
+			expect(await siloedPrivateLogTag({ contract: aztec(r.contract), tag: b(r.tag) }), at).toBe(b(r.siloedTag))
+		})
+	})
+
+	it("linkHash", () => {
+		forEachRow("linkHash", (r, at) => {
+			const c: LinkCore = {
+				chainId: b(r.chainId),
+				rollupVersion: b(r.rollupVersion),
+				teeRegistry: s(r.teeRegistry),
+				teeL2Recipient: s(r.teeL2Recipient),
+				hub: s(r.hub),
+				token: s(r.token),
+				portal: s(r.portal),
+			}
+			expect(toHex(linkPreimageV1(c)), at).toBe(r.preimage)
+			expect(linkHashV1(c), at).toBe(r.linkHash)
+		})
+	})
+
+	it("validity", async () => {
+		const hex = (v: bigint) => `0x${v.toString(16).padStart(64, "0")}`
+		await forEachRowAsync("validity", async (r, at) => {
+			const v: ValidityV1 = {
+				linkHash: s(r.linkHash),
+				anchorBlockHash: s(r.anchorBlockHash),
+				requiredNullifiers: r.requiredNullifiers as Hex[],
+				siloedNoteHashes: r.siloedNoteHashes as Hex[],
+				exitMessageHashes: r.exitMessageHashes as Hex[],
+				signer: s(r.signer),
+				registrationLeafIndex: b(r.registrationLeafIndex),
+				signature: s(r.signature),
+			}
+			expect(toHex(validityPreimageV1(v)), at).toBe(r.preimage)
+			expect(validityDigestV1(v), at).toBe(r.digest)
+			expect((await recoverAddress({ hash: s(r.digest), signature: v.signature })).toLowerCase(), at).toBe(r.signer)
+			expect(encodeValidityPayloadV1(v).map(hex), at).toEqual(r.payload)
+			const logs = await validityLogsV1(v)
+			expect(logs[0]?.map(hex), at).toEqual(r.header)
+			const tag = await validitySiloedTagV1(s(r.token))
+			expect(hex(tag), at).toBe(r.siloedTag)
+			expect(
+				await decodeValidityLogsV1(
+					logs.map((l) => [tag, ...l.slice(1)]),
+					s(r.token),
+				),
+				at,
+			).toEqual(v)
 		})
 	})
 })

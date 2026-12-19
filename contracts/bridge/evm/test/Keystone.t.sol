@@ -12,11 +12,12 @@ import {FakeRegistry, FakeRollup} from "./mocks/AztecFakes.sol";
 import {newStubTee} from "./mocks/StubTeeRegistry.sol";
 
 /// KEYSTONE (Solidity leg) for the any-ERC-20 generation. Three values the L1 factory commits must
-/// equal what bridge-core (TS) and the Noir hub/keystone crate compute independently:
+/// equal what the TS packages and the Noir hub/keystone crate compute independently:
 ///   - the portal address: an OZ immutable-args clone at CREATE2(salt = bytes32(uint160(token)));
 ///   - the `register` content hash the factory sends through the Inbox;
 ///   - the public registration secret hash (Poseidon2, computed by Noir/TS, pinned here as a literal).
-/// The other legs: packages/bridge-core/src/{portal-address,register-hash}.test.ts and
+/// The other legs: packages/bridge-core/src/portal-address.test.ts,
+/// packages/bridge-spec/src/aztec/register-hash.test.ts and
 /// contracts/bridge/aztec/keystone/src/main.nr. A drift in any leg strands deposits of that token.
 contract KeystoneTest is Test {
     address constant FACTORY = 0x3333333333333333333333333333333333333333;

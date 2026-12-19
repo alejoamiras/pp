@@ -22,6 +22,8 @@ export type SpecErrorCode =
 	| "InvalidSignature"
 	| "InvalidAddress"
 	| "InvalidKey"
+	| "LengthOutOfRange"
+	| "DaMalformed"
 
 /**
  * A rejected input. For a secret input (signature, claim key, salt, spent commitment, birth secret)
@@ -85,6 +87,20 @@ export function word(v: bigint): Uint8Array {
 		x >>= 8n
 	}
 	return out
+}
+
+/** Exactly 32 bytes of 0x-hex, or `FieldOutOfRange` naming `field`. */
+export function bytes32(v: string, field: string): Uint8Array {
+	const b = hexBytes(v, 32)
+	if (b === undefined) throw new SpecRangeError("FieldOutOfRange", field, String(v))
+	return b
+}
+
+/** A nonzero 20-byte address as 0x-hex, or `InvalidAddress` naming `field`. */
+export function addressBytes(v: string, field: string): Uint8Array {
+	const b = hexBytes(v, 20)
+	if (b === undefined || bytesToBigInt(b) === 0n) throw new SpecRangeError("InvalidAddress", field, String(v))
+	return b
 }
 
 export function concat(parts: readonly Uint8Array[]): Uint8Array {

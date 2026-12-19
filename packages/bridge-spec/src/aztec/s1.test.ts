@@ -1,0 +1,151 @@
+import { MAX_PRIVATE_LOGS_PER_CALL } from "@aztec-labs/constants"
+import { encodeAbiParameters, type Hex, keccak256, sha256, toHex as viemHex } from "viem"
+import { describe, expect, it } from "vitest"
+import { BN254_P, SpecRangeError, toHex, word } from "../fields"
+import { tagWord } from "../tags"
+import {
+	decodeValidityLogsV1,
+	decodeValidityPayloadV1,
+	encodeValidityPayloadV1,
+	VALIDITY_DA_TAG_V1,
+	VALIDITY_DA_TAG_V1_ASCII,
+	validityLogsV1,
+	validitySiloedTagV1,
+} from "./da"
+import { LINK_V1, LINK_V1_ASCII, type LinkCore, linkHashV1, linkPreimageV1 } from "./link"
+import { VALIDITY_V1, VALIDITY_V1_ASCII, type ValidityV1, validityDigestV1, validityPreimageV1 } from "./validity"
+
+const f = (s: string): Hex => toHex(word(BigInt(keccak256(viemHex(s))) % BN254_P))
+const fields = (s: string, n: number): Hex[] => Array.from({ length: n }, (_, i) => f(`${s}${i}`))
+const TOKEN = f("token")
+
+const core: LinkCore = {
+	chainId: 11155111n,
+	rollupVersion: 2n ** 32n - 1n,
+	teeRegistry: "0x00000000000000000000000000000000000000aa",
+	teeL2Recipient: f("recipient"),
+	hub: f("hub"),
+	token: TOKEN,
+	portal: "0xffffffffffffffffffffffffffffffffffffffff",
+}
+
+const record = (n: readonly [number, number, number]): ValidityV1 => ({
+	linkHash: linkHashV1(core),
+	anchorBlockHash: f("anchor"),
+	requiredNullifiers: fields("n", n[0]),
+	siloedNoteHashes: fields("h", n[1]),
+	exitMessageHashes: fields("e", n[2]),
+	signer: "0x1234567890abcdef1234567890abcdef12345678",
+	registrationLeafIndex: 2n ** 64n - 1n,
+	signature: `0x${"ff".repeat(64)}1c`,
+})
+
+const refused = (code: string, field?: string) => expect.objectContaining({ code, ...(field ? { field } : {}) })
+
+describe("tags", () => {
+	it("are their ASCII read as big-endian words", () => {
+		for (const [hex, ascii] of [
+			[LINK_V1, LINK_V1_ASCII],
+			[VALIDITY_V1, VALIDITY_V1_ASCII],
+			[VALIDITY_DA_TAG_V1, VALIDITY_DA_TAG_V1_ASCII],
+		] as const)
+			expect(BigInt(hex)).toBe(tagWord(ascii))
+	})
+})
+
+describe("linkHashV1", () => {
+	it("is the sha256 of abi.encode of the tag and the seven fields", () => {
+		const types = ["bytes32", "uint256", "uint256", "address", "bytes32", "bytes32", "bytes32", "address"].map((type) => ({ type }))
+		const abi = encodeAbiParameters(types, [
+			LINK_V1,
+			core.chainId,
+			core.rollupVersion,
+			core.teeRegistry,
+			core.teeL2Recipient,
+			core.hub,
+			core.token,
+			core.portal,
+		])
+		expect(toHex(linkPreimageV1(core))).toBe(abi)
+		expect(linkHashV1(core)).toBe(sha256(abi))
+	})
+
+	it("refuses a zero or out-of-field Aztec address, a zero L1 address and chain id 0", () => {
+		expect(() => linkHashV1({ ...core, hub: toHex(word(0n)) })).toThrow(refused("InvalidAddress", "hub"))
+		expect(() => linkHashV1({ ...core, token: toHex(word(BN254_P)) })).toThrow(refused("FieldOutOfRange", "token"))
+		expect(() => linkHashV1({ ...core, portal: `0x${"00".repeat(20)}` })).toThrow(refused("InvalidAddress", "portal"))
+		expect(() => linkHashV1({ ...core, chainId: 0n })).toThrow(refused("FieldOutOfRange", "chainId"))
+	})
+})
+
+describe("validityDigestV1", () => {
+	it("hashes each list as the sha256 of its words, the empty list as sha256 of nothing", () => {
+		const r = record([2, 0, 1])
+		const list = (xs: readonly Hex[]) => sha256(xs.length ? `0x${xs.map((x) => x.slice(2)).join("")}` : "0x")
+		const abi = encodeAbiParameters(
+			Array.from({ length: 6 }, () => ({ type: "bytes32" })),
+			[VALIDITY_V1, r.linkHash, r.anchorBlockHash, list(r.requiredNullifiers), list(r.siloedNoteHashes), list(r.exitMessageHashes)],
+		)
+		expect(toHex(validityPreimageV1(r))).toBe(abi)
+		expect(validityDigestV1(r)).toBe(sha256(abi))
+	})
+
+	it("refuses an empty or oversized list and an item outside the field", () => {
+		expect(() => validityDigestV1(record([0, 0, 0]))).toThrow(refused("LengthOutOfRange", "requiredNullifiers"))
+		expect(() => validityDigestV1(record([1, 65, 0]))).toThrow(refused("LengthOutOfRange", "siloedNoteHashes"))
+		expect(() => validityDigestV1(record([1, 0, 9]))).toThrow(refused("LengthOutOfRange", "exitMessageHashes"))
+		const r = { ...record([1, 0, 0]), requiredNullifiers: [toHex(word(BN254_P))] }
+		expect(() => validityDigestV1(r)).toThrow(refused("FieldOutOfRange", "requiredNullifiers[0]"))
+	})
+})
+
+/** The logs as a transaction's effect shows them: the token's tag siloed, among other contracts' logs. */
+async function effect(r: ValidityV1): Promise<bigint[][]> {
+	const tag = await validitySiloedTagV1(TOKEN)
+	const logs = (await validityLogsV1(r)).map((l) => [tag, ...l.slice(1)])
+	return [[BigInt(VALIDITY_DA_TAG_V1), 1n], ...logs, [tag - 1n, 7n]]
+}
+
+describe("validity DA", () => {
+	it("round-trips the smallest and the largest S1 within one call's log budget", async () => {
+		for (const [n, logs] of [
+			[[1, 0, 0], 2],
+			[[64, 64, 8], 11],
+		] as const) {
+			const r = record(n)
+			expect(decodeValidityPayloadV1(encodeValidityPayloadV1(r))).toEqual(r)
+			const emitted = await validityLogsV1(r)
+			expect(emitted).toHaveLength(logs)
+			expect(emitted.length).toBeLessThanOrEqual(MAX_PRIVATE_LOGS_PER_CALL)
+			expect(emitted.every((l) => l.length <= 16)).toBe(true)
+			expect(await decodeValidityLogsV1(await effect(r), TOKEN)).toEqual(r)
+		}
+	})
+
+	it("refuses a missing header, an extra log under the tag, a reorder, a short chunk and a forged hash", async () => {
+		const logs = await effect(record([20, 3, 1]))
+		const tagged = logs.slice(1, -1)
+		const cases: [string, bigint[][], string][] = [
+			["missing", [], "header"],
+			["extra", [...tagged, tagged[1] as bigint[]], "chunkCount"],
+			["reordered", [0, 2, 1, 3].map((i) => tagged[i] as bigint[]), "payloadHash"],
+			["short", tagged.map((l, i) => (i === 2 ? l.slice(0, -1) : l)), "chunk[1]"],
+			["forged", [[...(tagged[0] as bigint[]).slice(0, 4), 1n], ...tagged.slice(1)], "payloadHash"],
+		]
+		for (const [, l, field] of cases) await expect(decodeValidityLogsV1(l, TOKEN)).rejects.toThrow(refused("DaMalformed", field))
+	})
+
+	it("refuses a payload that no record encodes to", () => {
+		const p = encodeValidityPayloadV1(record([1, 0, 0]))
+		const swap = (i: number, v: bigint) => p.map((x, j) => (j === i ? v : x))
+		for (const [bad, field] of [
+			[swap(0, 2n ** 128n), "linkHash"],
+			[swap(3, 0n), "signer"],
+			[swap(9, 256n), "v"],
+			[swap(10, 0n), "requiredNullifiers"],
+			[[...p, 0n], "payload"],
+		] as const)
+			expect(() => decodeValidityPayloadV1(bad)).toThrow(refused("DaMalformed", field))
+		expect(() => encodeValidityPayloadV1({ ...record([1, 0, 0]), signature: "0x1c" })).toThrow(SpecRangeError)
+	})
+})

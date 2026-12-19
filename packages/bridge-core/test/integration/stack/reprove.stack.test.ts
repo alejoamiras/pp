@@ -1,6 +1,6 @@
 import { hexToBigInt, parseAbi } from "viem"
+import { bridgeMessageKey } from "@pp/bridge-spec/aztec"
 import { describe, expect, it } from "vitest"
-import { bridgeMessageKey } from "../../../src/client/messages"
 import { rollupEndpointsOf } from "../../../src/generation-bindings"
 import { advanceChainTime, owner } from "./support/actors"
 import { submitKit } from "./support/submit-kit"
