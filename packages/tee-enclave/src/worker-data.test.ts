@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/worker_data.test.ts.
-// Changed: Jest to Vitest; file name, imports and formatting; openEncryptedPayload takes no domain.
+// Changed: Jest to Vitest; file name, imports and formatting; openEncryptedPayload takes no domain; the session takes a
+// cosigner, which opening and sealing never call.
 
 import { sealRequest } from "./encryption"
 
@@ -30,8 +31,8 @@ describe("enclave key material worker round trip", () => {
 	it("opens requests sealed to the original public key with the cloned CryptoKey, and seals readable responses", async () => {
 		const material = await createEnclaveKeyMaterial(STUB_ATTESTATION_PROVIDER)
 		const workerData = structuredClone(toWorkerData(material, new SignatureBudget(10)))
-		const { material: cloned, budget } = fromWorkerData(workerData)
-		const session = new EnclaveSession(cloned, budget)
+		const { material: cloned } = fromWorkerData(workerData)
+		const session = new EnclaveSession(cloned, { cosign: () => Promise.reject(new Error("unused")) })
 
 		const sealed = await sealRequest(material.encryptionKeypair.publicKey, Buffer.from("ping"))
 		const opened = await session.openEncryptedPayload(sealed.wirePayload)

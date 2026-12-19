@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/rpc.test.ts.
 // Changed: Jest to Vitest; file name, imports and formatting; the portal-link and disclosed-domain cases are dropped
-// with the signing methods, and deny-all and malformed-request cases take their place.
+// with the signing methods, and deny-all and malformed-request cases take their place; every error is a code; the
+// connection bound has a case.
 
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 
@@ -13,9 +14,10 @@ import { AttestationDataSchema } from "./attestation/attestation-data"
 import { ENCRYPTED_OUTER_METHOD } from "./codec"
 import { sealRequest } from "./encryption"
 import { FrameReader, MAX_MESSAGE_SIZE, frame } from "./framing"
-import { type EnclaveDispatcher, EnclaveSession, processFrame, startRpcServer } from "./rpc"
-import { SignatureBudget } from "./signature-budget"
+import { type EnclaveDispatcher, EnclaveSession, type ServerLimits, processFrame, startRpcServer } from "./rpc"
 import { createEnclaveKeyMaterial } from "./worker-data"
+
+const UNUSED_COSIGNER = { cosign: () => Promise.reject(new Error("unused")) }
 
 // Sends raw bytes to a real loopback server and returns the parsed response frame.
 function roundTrip(port: number, bytes: Buffer): Promise<unknown> {
@@ -41,8 +43,8 @@ describe("startRpcServer framing robustness", () => {
 		server = undefined
 	})
 
-	async function listen(dispatcher: EnclaveDispatcher): Promise<number> {
-		server = startRpcServer((payload) => processFrame(dispatcher, payload), { port: 0, host: "127.0.0.1" })
+	async function listen(dispatcher: EnclaveDispatcher, limits?: ServerLimits): Promise<number> {
+		server = startRpcServer((payload) => processFrame(dispatcher, payload), { port: 0, host: "127.0.0.1" }, undefined, limits)
 		await new Promise<void>((resolve) => server!.once("listening", resolve))
 		return (server!.address() as net.AddressInfo).port
 	}
@@ -52,32 +54,54 @@ describe("startRpcServer framing robustness", () => {
 		const oversized = "x".repeat(MAX_MESSAGE_SIZE + 1024)
 		const dispatcher: EnclaveDispatcher = {
 			isPlaintextAllowed: () => true,
+			isSealedAllowed: () => true,
 			handle: () => Promise.resolve(oversized),
 			openEncryptedPayload: () => Promise.reject(new Error("unused")),
 		}
 		const port = await listen(dispatcher)
 		const res = await roundTrip(port, frame(JSON.stringify({ method: "getAttestation" })))
-		expect(res).toEqual({ ok: false, error: "response too large" })
+		expect(res).toEqual({ ok: false, error: "UNAVAILABLE" })
 	})
 
 	it("answers a frame header over the size cap with an error before reading its body", async () => {
 		const dispatcher: EnclaveDispatcher = {
 			isPlaintextAllowed: () => true,
+			isSealedAllowed: () => true,
 			handle: () => Promise.reject(new Error("unused")),
 			openEncryptedPayload: () => Promise.reject(new Error("unused")),
 		}
 		const port = await listen(dispatcher)
 		const header = Buffer.alloc(4)
 		header.writeUInt32BE(MAX_MESSAGE_SIZE + 1, 0)
-		expect(await roundTrip(port, header)).toEqual({
-			ok: false,
-			error: `message too large: ${MAX_MESSAGE_SIZE + 1} > ${MAX_MESSAGE_SIZE}`,
-		})
+		expect(await roundTrip(port, header)).toEqual({ ok: false, error: "REQUEST_MALFORMED" })
+	})
+
+	it("answers a connection past the cap BUSY, closes an idle one, then serves again", async () => {
+		const dispatcher: EnclaveDispatcher = {
+			isPlaintextAllowed: () => true,
+			isSealedAllowed: () => true,
+			handle: () => Promise.resolve("served"),
+			openEncryptedPayload: () => Promise.reject(new Error("unused")),
+		}
+		const port = await listen(dispatcher, { maxConnections: 2, idleMs: 300 })
+		const idle = await Promise.all(
+			[0, 1].map(
+				() =>
+					new Promise<net.Socket>((resolve) => {
+						const socket = net.connect(port, "127.0.0.1", () => resolve(socket))
+					}),
+			),
+		)
+		const closed = idle.map((socket) => new Promise((resolve) => socket.once("close", resolve)))
+		expect(await roundTrip(port, frame(JSON.stringify({ method: "getAttestation" })))).toEqual({ ok: false, error: "BUSY" })
+		await Promise.all(closed)
+		expect(await roundTrip(port, frame(JSON.stringify({ method: "getAttestation" })))).toEqual({ ok: true, result: "served" })
 	})
 
 	it("round-trips a normal small response", async () => {
 		const dispatcher: EnclaveDispatcher = {
 			isPlaintextAllowed: () => true,
+			isSealedAllowed: () => true,
 			handle: () => Promise.resolve({ hello: "world" }),
 			openEncryptedPayload: () => Promise.reject(new Error("unused")),
 		}
@@ -106,7 +130,7 @@ describe("EnclaveSession deny-all method table", () => {
 
 	async function newSession() {
 		const material = await createEnclaveKeyMaterial(STUB_ATTESTATION_PROVIDER)
-		return { session: new EnclaveSession(material, new SignatureBudget(10)), material }
+		return { session: new EnclaveSession(material, UNUSED_COSIGNER), material }
 	}
 
 	async function plaintext(session: EnclaveDispatcher, request: object) {
@@ -124,52 +148,51 @@ describe("EnclaveSession deny-all method table", () => {
 
 	it.each(REFUSED)("refuses %s in plaintext", async (method) => {
 		const { session } = await newSession()
-		expect(await plaintext(session, { method, params: {} })).toEqual({ ok: false, error: `Unknown RPC method: ${method}` })
+		expect(await plaintext(session, { method, params: {} })).toEqual({ ok: false, error: "METHOD_REFUSED" })
 	})
 
 	it.each(REFUSED)("refuses %s sealed", async (method) => {
 		const { session, material } = await newSession()
-		expect(await sealed(session, material, { method, params: {} })).toEqual({
-			ok: false,
-			error: `Unknown RPC method: ${method}`,
-		})
+		expect(await sealed(session, material, { method, params: {} })).toEqual({ ok: false, error: "METHOD_REFUSED" })
 	})
 
 	it.each([
-		["text that is not JSON", "{", undefined],
-		["JSON that is not an object", "null", undefined],
-		["an array", "[]", undefined],
-		["an encrypted envelope without a payload", '{"method":"encrypted"}', "Unknown RPC method: encrypted"],
-		["a payload too short to hold the sender key", '{"method":"encrypted","payload":"AAAA"}', "encrypted payload too short"],
-		["a sender key that is not a point", `{"method":"encrypted","payload":"${Buffer.alloc(80, 4).toString("base64")}"}`, undefined],
+		["text that is not JSON", "{", "REQUEST_MALFORMED"],
+		["JSON that is not an object", "null", "REQUEST_MALFORMED"],
+		["an array", "[]", "REQUEST_MALFORMED"],
+		["an encrypted envelope without a payload", '{"method":"encrypted"}', "METHOD_REFUSED"],
+		["a payload too short to hold the sender key", '{"method":"encrypted","payload":"AAAA"}', "REQUEST_MALFORMED"],
+		[
+			"a sender key that is not a point",
+			`{"method":"encrypted","payload":"${Buffer.alloc(80, 4).toString("base64")}"}`,
+			"REQUEST_MALFORMED",
+		],
 	])("answers %s with an error response", async (_, body, error) => {
 		const { session } = await newSession()
-		expect(JSON.parse(await processFrame(session, Buffer.from(body)))).toEqual({ ok: false, error: error ?? expect.any(String) })
+		expect(JSON.parse(await processFrame(session, Buffer.from(body)))).toEqual({ ok: false, error })
 	})
 
 	it("refuses an encrypted request inside an encrypted one, and getAttestation with params", async () => {
 		const { session, material } = await newSession()
 		const inner = await sealRequest(material.encryptionKeypair.publicKey, Buffer.from('{"method":"getAttestation"}'))
 		const nested = { method: ENCRYPTED_OUTER_METHOD, payload: inner.wirePayload.toString("base64") }
-		expect(await sealed(session, material, nested)).toEqual({ ok: false, error: "encrypted-in-encrypted requests are not allowed" })
+		expect(await sealed(session, material, nested)).toEqual({ ok: false, error: "METHOD_REFUSED" })
 		for (const res of [
 			await plaintext(session, { method: "getAttestation", params: {} }),
 			await sealed(session, material, { method: "getAttestation", params: {} }),
 		])
-			expect(res).toEqual({ ok: false, error: expect.any(String) })
+			expect(res).toEqual({ ok: false, error: "REQUEST_MALFORMED" })
 	})
 
 	it("refuses a method in plaintext that the dispatcher keeps to sealed requests", async () => {
 		const { session } = await newSession()
 		const sealedOnly: EnclaveDispatcher = {
 			isPlaintextAllowed: () => false,
+			isSealedAllowed: () => true,
 			handle: (method, params) => session.handle(method, params),
 			openEncryptedPayload: (payload) => session.openEncryptedPayload(payload),
 		}
-		expect(await plaintext(sealedOnly, { method: "getAttestation" })).toEqual({
-			ok: false,
-			error: "method not allowed in plaintext: getAttestation",
-		})
+		expect(await plaintext(sealedOnly, { method: "getAttestation" })).toEqual({ ok: false, error: "METHOD_REFUSED" })
 	})
 
 	it("answers getAttestation in plaintext and sealed", async () => {

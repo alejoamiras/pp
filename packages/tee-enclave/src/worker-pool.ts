@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/worker_pool.ts.
-// Changed: file name, imports and formatting; the default entry is worker-entry.ts, which Bun runs from source.
+// Changed: file name, imports and formatting; the default entry is worker-entry.ts, which Bun runs from source; a
+// worker's settle co-signature ask is answered by the pool's `cosign`, on the main thread.
+
+import type { SettleV2 } from "@pp/tee-policy/policy-signer"
+import type { CosignExitV2 } from "@pp/tee-policy/settle"
 
 import { Worker } from "node:worker_threads"
 
+import type { CosignAnswer, CosignAsk } from "./cosigner"
 import { logEnclaveError } from "./rpc"
 import type { EnclaveWorkerData } from "./worker-data"
 
@@ -14,12 +19,16 @@ interface PendingRequest {
 
 /** Pool → worker: one request frame. */
 export interface WorkerRequest {
+	kind: "request"
 	id: number
 	payload: Uint8Array
 }
 
-/** Worker → pool: `ready` once after boot, then one `response` per request id. */
-export type WorkerPoolMessage = { kind: "ready" } | { kind: "response"; id: number; response: string }
+/** Worker → pool: `ready` once after boot, then one `response` per request id, and any co-signature asks. */
+export type WorkerPoolMessage = { kind: "ready" } | { kind: "response"; id: number; response: string } | CosignAsk
+
+/** The main thread's settle signer; it throws when it signs nothing. */
+export type Cosign = (c: CosignExitV2, checkpointNumber: bigint) => SettleV2
 
 /**
  * Pool of request workers, each holding a signer over the shared enclave key material.
@@ -39,6 +48,7 @@ export class WorkerPool {
 		private readonly size: number,
 		private readonly workerData: EnclaveWorkerData,
 		private readonly entry: URL = new URL("./worker-entry.ts", import.meta.url),
+		private readonly cosign?: Cosign,
 	) {
 		if (size < 1) {
 			throw new Error(`worker pool size must be >= 1, got ${size}`)
@@ -62,7 +72,7 @@ export class WorkerPool {
 		return new Promise((resolve, reject) => {
 			const id = this.nextId++
 			this.pending.set(id, { resolve, reject })
-			worker.postMessage({ id, payload } satisfies WorkerRequest)
+			worker.postMessage({ kind: "request", id, payload } satisfies WorkerRequest)
 		})
 	}
 
@@ -88,6 +98,15 @@ export class WorkerPool {
 		return best
 	}
 
+	private answer({ id, cosign, checkpointNumber }: CosignAsk): CosignAnswer {
+		try {
+			return { kind: "cosigned", id, settle: this.cosign?.(cosign, checkpointNumber) }
+		} catch (err) {
+			logEnclaveError("cosign", err)
+			return { kind: "cosigned", id }
+		}
+	}
+
 	/** Resolves once the worker signals ready; rejects if it exits first. */
 	private spawn(): Promise<void> {
 		return new Promise<void>((resolve, reject) => {
@@ -98,6 +117,10 @@ export class WorkerPool {
 					this.workers.push(worker)
 					this.load.set(worker, 0)
 					resolve()
+					return
+				}
+				if (msg.kind === "cosign") {
+					worker.postMessage(this.answer(msg))
 					return
 				}
 				const req = this.pending.get(msg.id)

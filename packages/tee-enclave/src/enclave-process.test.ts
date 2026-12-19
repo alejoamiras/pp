@@ -1,0 +1,107 @@
+import { Buffer32 } from "@aztec-labs/foundation/buffer"
+import { keccak256 } from "@aztec-labs/foundation/crypto/keccak"
+import { recoverAddress } from "@aztec-labs/foundation/crypto/secp256k1-signer"
+import { Signature } from "@aztec-labs/foundation/eth-signature"
+import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
+import { SYNTHETIC_CORE as CORE, nextCheckpoint, settleWorld } from "@pp/tee-policy/fixtures/synthetic"
+import { SettleV2Schema } from "@pp/tee-policy/requests"
+import { checkSettle, cosignExitDigestV2 } from "@pp/tee-policy/settle"
+
+import { type ChildProcess, spawn } from "node:child_process"
+import { randomBytes } from "node:crypto"
+import * as net from "node:net"
+import { fileURLToPath } from "node:url"
+
+import { afterAll, beforeAll, describe, expect, it } from "vitest"
+
+import { AttestationDataSchema } from "./attestation/attestation-data"
+import { ENCRYPTED_OUTER_METHOD, RESPONSE_FLOOR_BYTES } from "./codec"
+import { FrameReader, frame } from "./framing"
+
+const ENTRY = fileURLToPath(new URL("./testing/mock-enclave.ts", import.meta.url))
+
+/** One request frame to the enclave on `port`, and its response frame's text. */
+function roundTrip(port: number, bytes: Buffer): Promise<string> {
+	return new Promise((resolve, reject) => {
+		const reader = new FrameReader()
+		const client = net.connect(port, "127.0.0.1", () => client.write(bytes))
+		client.on("data", (chunk) => {
+			const frames = reader.push(chunk)
+			if (frames.length > 0) {
+				client.end()
+				resolve(frames[0]!.toString("utf8"))
+			}
+		})
+		client.on("error", reject)
+	})
+}
+
+const call = (port: number, method: string, params?: unknown) => roundTrip(port, frame(jsonStringify({ method, params })))
+
+/**
+ * The enclave as a child process in its own process group, on a port the OS picks; everything it writes is kept.
+ * Teardown kills that group only.
+ */
+async function startEnclave(): Promise<{ child: ChildProcess; port: number; output: () => string }> {
+	const child = spawn(process.execPath, [ENTRY], {
+		detached: true,
+		env: { ...process.env, OXIDE_TEE_LISTEN_PORT: "0" },
+		stdio: ["ignore", "pipe", "pipe"],
+	})
+	let output = ""
+	const port = await new Promise<number>((resolve, reject) => {
+		const take = (chunk: Buffer) => {
+			output += chunk.toString("utf8")
+			const listening = /listening on 127\.0\.0\.1:(\d+)/.exec(output)
+			if (listening) resolve(Number(listening[1]))
+		}
+		child.stdout!.on("data", take)
+		child.stderr!.on("data", take)
+		child.once("exit", (code) => reject(new Error(`enclave exited ${code}: ${output}`)))
+	})
+	return { child, port, output: () => output }
+}
+
+describe("the enclave as a child process", () => {
+	let enclave: Awaited<ReturnType<typeof startEnclave>>
+
+	beforeAll(async () => {
+		enclave = await startEnclave()
+	}, 60_000)
+
+	afterAll(() => {
+		if (enclave?.child.pid) process.kill(-enclave.child.pid, "SIGKILL")
+	})
+
+	it("signs with the attested key, and one exit asked on two workers at once signs once", async () => {
+		const { userData } = await AttestationDataSchema.parseAsync(JSON.parse(await call(enclave.port, "getAttestation")).result)
+		const attested = keccak256(Buffer.concat([userData.publicKeyX.toBuffer(), userData.publicKeyY.toBuffer()])).subarray(12)
+		const w = await settleWorld(CORE)
+		// In flight together, the two go to the two idle workers; each would sign its own checkpoint without one memo.
+		const answers = await Promise.all([w.request, await nextCheckpoint(w)].map((r) => call(enclave.port, "cosignSettle", r)))
+		expect(answers[1]).toBe(answers[0])
+		const settle = SettleV2Schema.parse(JSON.parse(answers[0]!).result)
+		const digest = Buffer32.fromString(cosignExitDigestV2(await checkSettle(w.request)))
+		expect(recoverAddress(digest, Signature.fromString(settle.signature)).toBuffer().equals(attested)).toBe(true)
+	}, 60_000)
+
+	it("never writes or answers a byte of a request, and answers each bad one with a code of one size", async () => {
+		const canary = `canary${randomBytes(8).toString("hex")}`
+		const { request } = await settleWorld(CORE)
+		const bad = [
+			frame(`{"method":"cosignSettle","params":"${canary}`),
+			frame(jsonStringify({ method: canary })),
+			frame(jsonStringify({ method: "cosignSettle", params: { ...request, core: { ...request.core, hub: canary } } })),
+			frame(jsonStringify({ method: "cosignSettle", params: { ...request, archiveRoot: `0x${canary}` } })),
+			frame(jsonStringify({ method: "getAttestation", params: canary })),
+			frame(jsonStringify({ method: ENCRYPTED_OUTER_METHOD, payload: Buffer.from(canary.repeat(8)).toString("base64") })),
+		]
+		for (const bytes of bad) {
+			const answer = await roundTrip(enclave.port, bytes)
+			expect(answer).toHaveLength(RESPONSE_FLOOR_BYTES)
+			expect(JSON.parse(answer)).toEqual({ ok: false, error: expect.stringMatching(/^[A-Z0-9_]+$/) })
+			expect(answer).not.toContain(canary)
+		}
+		expect(enclave.output()).not.toContain(canary)
+	}, 60_000)
+})

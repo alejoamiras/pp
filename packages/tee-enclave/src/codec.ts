@@ -1,24 +1,55 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/oxide-lib-tee/src/codec.ts.
-// Changed: file name, imports and formatting; the method table holds only getAttestation, so decoding refuses every
-// other method name; the envelopes carry no portal link or disclosed domain.
+// Changed: file name, imports and formatting; the method table holds getAttestation and cosignSettle, each with a
+// request size cap, so decoding refuses every other method name; the envelopes carry no portal link or disclosed domain;
+// an error response carries one code from a closed set, never a message, and every response is padded to a floor.
 
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
+import type { SettleRefusal } from "@pp/tee-policy/refusals"
+import { SettleRequestV2Schema, SettleV2Schema } from "@pp/tee-policy/requests"
+import { SettleRefusedError } from "@pp/tee-policy/settle"
 
 import { z } from "zod"
 
 import { AttestationDataSchema } from "./attestation/attestation-data"
 
+/** Every request a settle can legally be, its largest under 94 KB, fits; a test builds that largest one. */
+export const SETTLE_REQUEST_MAX_BYTES = 128 * 1024
+
 /**
- * Per-method param + result schemas. The dispatcher on the enclave side re-parses params with
- * the method-specific schema (envelope keeps params as `unknown` so we can route first).
+ * Per-method param + result schemas, and the most bytes a request frame for the method may hold. The dispatcher on
+ * the enclave side re-parses params with the method-specific schema (envelope keeps params as `unknown` so we can
+ * route first), and only once the frame is within the method's cap.
  *
- * Deny by default: `decodeRequest` refuses any method this table does not own, so the enclave
- * answers only the bootstrap until a method is added here with its handler.
+ * Deny by default: `decodeRequest` refuses any method this table does not own.
  */
 export const RPC_METHODS = {
-	getAttestation: { params: z.undefined(), result: AttestationDataSchema },
+	getAttestation: { params: z.undefined(), result: AttestationDataSchema, maxBytes: 1024 },
+	cosignSettle: { params: SettleRequestV2Schema, result: SettleV2Schema, maxBytes: SETTLE_REQUEST_MAX_BYTES },
 } as const
+
+/**
+ * What an error response can say besides a policy refusal: the request is not one the table parses, names no method
+ * it may call on that channel, met a full enclave, or met a fault of the enclave's own.
+ */
+export const RPC_ERRORS = ["REQUEST_MALFORMED", "METHOD_REFUSED", "BUSY", "UNAVAILABLE"] as const
+
+export type RpcErrorCode = (typeof RPC_ERRORS)[number]
+export type ResponseError = RpcErrorCode | SettleRefusal
+
+/** An error whose code is all a response says about it. */
+export class RpcError extends Error {
+	constructor(readonly code: RpcErrorCode) {
+		super(code)
+		this.name = "RpcError"
+	}
+}
+
+/** The one code a response gives for `err`; anything not raised as a code is the enclave's own fault. */
+export function errorCode(err: unknown): ResponseError {
+	if (err instanceof RpcError || err instanceof SettleRefusedError) return err.code
+	return "UNAVAILABLE"
+}
 
 export type RpcMethod = keyof typeof RPC_METHODS
 
@@ -27,10 +58,10 @@ export type RpcMethod = keyof typeof RPC_METHODS
 export type RpcParams<M extends RpcMethod> = z.output<(typeof RPC_METHODS)[M]["params"]>
 
 /**
- * Outer envelope. `getAttestation` is the bootstrap RPC and goes plaintext (the response is the
- * public attestation that the client verifies before encrypting anything else). Every other
- * method ships under `{ method: "encrypted", payload: <base64> }` — the inner request + response
- * are HPKE-sealed to the enclave's P-256 pubkey, so the operator only ever sees ciphertext.
+ * Outer envelope. `getAttestation` (the public attestation a client verifies before encrypting anything) and
+ * `cosignSettle` (whose inputs and answer are public) go plaintext. A method with private inputs ships under
+ * `{ method: "encrypted", payload: <base64> }`: the inner request and response are HPKE-sealed to the enclave's
+ * P-256 key, so the operator only ever sees ciphertext.
  */
 export const ENCRYPTED_OUTER_METHOD = "encrypted"
 
@@ -47,14 +78,19 @@ export type DecodedRequest = { kind: "plaintext"; method: RpcMethod; params: unk
 // Async-parse path: some sub-schemas (e.g. CompleteAddress) hydrate via async transforms,
 // so the whole pipeline must use `parseAsync`. The transport layer is already async.
 export async function decodeRequest(json: string): Promise<DecodedRequest> {
-	const env = await RpcRequestEnvelopeSchema.parseAsync(JSON.parse(json))
+	let env: z.output<typeof RpcRequestEnvelopeSchema>
+	try {
+		env = await RpcRequestEnvelopeSchema.parseAsync(JSON.parse(json))
+	} catch {
+		throw new RpcError("REQUEST_MALFORMED")
+	}
 	if (env.method === ENCRYPTED_OUTER_METHOD && "payload" in env) {
 		return { kind: "encrypted", payload: Buffer.from(env.payload, "base64") }
 	}
 	if (!Object.hasOwn(RPC_METHODS, env.method)) {
-		throw new Error(`Unknown RPC method: ${env.method}`)
+		throw new RpcError("METHOD_REFUSED")
 	}
-	// The plaintext path is reserved for getAttestation; the dispatcher rejects everything else.
+	// Which channel admits which method is the dispatcher's to decide.
 	return {
 		kind: "plaintext",
 		method: env.method as RpcMethod,
@@ -62,33 +98,33 @@ export async function decodeRequest(json: string): Promise<DecodedRequest> {
 	}
 }
 
+/**
+ * Every response shorter than this is padded to it with JSON whitespace, so a co-signature and each refusal are one
+ * size; the largest of them is under 400 bytes.
+ */
+export const RESPONSE_FLOOR_BYTES = 512
+
+const padded = (json: string): string => json.padEnd(RESPONSE_FLOOR_BYTES, " ")
+
 export function encodeOkResponse(result: unknown): string {
-	return jsonStringify({ ok: true, result })
+	return padded(jsonStringify({ ok: true, result }))
 }
 
 export function encodeEncryptedResponse(ciphertext: Buffer): string {
-	return jsonStringify({ ok: true, ciphertext: ciphertext.toString("base64") })
+	return padded(jsonStringify({ ok: true, ciphertext: ciphertext.toString("base64") }))
 }
 
-// Wire error messages are capped so a caller cannot amplify a malformed request into a giant reply
-// (a long ZodError lists one issue per bad element).
-const MAX_ERROR_MESSAGE_CHARS = 4096
-
+/** The error response for `error`: its code alone, so no request byte or enclave detail reaches the caller. */
 export function encodeErrorResponse(error: unknown): string {
-	let message: string
-	try {
-		const raw = error instanceof Error ? error.message : String(error)
-		message = raw.length > MAX_ERROR_MESSAGE_CHARS ? `${raw.slice(0, MAX_ERROR_MESSAGE_CHARS)}… [truncated]` : raw
-	} catch {
-		// Materializing the message can itself throw: a multi-hundred-MB ZodError message overflows
-		// V8's max string length, so reading `.message` raises ERR_STRING_TOO_LONG. Fall back instead.
-		message = "error message too large"
-	}
-	return jsonStringify({ ok: false, error: message })
+	return padded(jsonStringify({ ok: false, error: errorCode(error) }))
 }
 
 // Re-parse the params blob with the method-specific schema (the request envelope leaves params
 // as `unknown` so dispatch can pick the right schema).
 export async function parseParams<M extends RpcMethod>(method: M, params: unknown): Promise<RpcParams<M>> {
-	return (await RPC_METHODS[method].params.parseAsync(params)) as RpcParams<M>
+	try {
+		return (await RPC_METHODS[method].params.parseAsync(params)) as RpcParams<M>
+	} catch {
+		throw new RpcError("REQUEST_MALFORMED")
+	}
 }

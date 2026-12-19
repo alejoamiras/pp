@@ -28,6 +28,7 @@ import type {
 	LinkProof,
 	RegistrationWitness,
 	SettleRequestV2,
+	SettleV2,
 	SpentNote,
 	ValidityRequestV1,
 } from "./policy-signer"
@@ -114,6 +115,11 @@ export const SettleRequestV2Schema = zodFor<SettleRequestV2>()(
 		anchor: ArchiveWitnessSchema,
 		reg: RegistrationWitnessSchema,
 	}),
+)
+
+/** The enclave's answer to a settle request: a 65-byte `r ‖ s ‖ v` signature over the co-signature's digest. */
+export const SettleV2Schema = zodFor<SettleV2>()(
+	z.object({ signature: hex(65, "signature"), exitId: word("exitId"), checkpointNumber: uint }),
 )
 
 const InstancePreimageSchema = zodFor<InstancePreimage>()(
