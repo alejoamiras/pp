@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, enclave/debian.sources.
+# Changed: the snapshot date. Only the Rust stage, on a bookworm base, uses it.
+
+Types: deb
+URIs: http://snapshot.debian.org/archive/debian/20261210T000000Z/
+Suites: bookworm bookworm-updates
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+Check-Valid-Until: no
+
+Types: deb
+URIs: http://snapshot.debian.org/archive/debian-security/20261210T000000Z/
+Suites: bookworm-security
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+Check-Valid-Until: no
