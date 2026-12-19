@@ -271,7 +271,7 @@ export async function exitTickets(c: ExitContext, a: { payee?: Address; fromBloc
 	return out
 }
 
-type OutboxView = "getRoots" | "hasMessageBeenConsumedAtEpoch"
+type OutboxView = "getRoots"
 
 /** A view of `to` at `at`'s hash (EIP-1898), so the state read is that header's whichever backend serves it. */
 async function viewAt(c: ExitContext, at: ExitPin, to: Address, abi: Abi, functionName: string, args: readonly unknown[] = []) {
@@ -442,8 +442,8 @@ const paysTicket = (t: ExitTicket, e: { payee?: Address; amount?: bigint; label?
 	e.payee !== undefined && isAddressEqual(e.payee, t.payee) && e.amount === t.amount && e.label === (t.kind === "ragequit" ? t.label : 0n)
 
 /**
- * The chain reads `exitState` and `settleWith` run on: the Outbox's consumed flag at the witness's `(epoch, leafId)`,
- * and the portal's `ExitSettled` under the ticket's exit id.
+ * The chain reads `exitState` and `settleWith` run on: the portal's `exitPaid` and its `ExitSettled`, both under
+ * the ticket's exit id.
  */
 export function exitReads(c: ExitContext): ExitReads<ExitProof> {
 	const d = c.deployment
@@ -474,7 +474,7 @@ export function exitReads(c: ExitContext): ExitReads<ExitProof> {
 			await assertCanonical(c, log.blockNumber, log.blockHash)
 			return log.transactionHash
 		},
-		consumed: (w, at) => outboxAt(c, at, "hasMessageBeenConsumedAtEpoch", [w.epoch, w.leafId]),
+		paid: async (t, at) => (await viewAt(c, at, d.portal, PROCESSOR_PORTAL_ABI, "exitPaid", [ticketExitId(t)])) === true,
 	}
 }
 

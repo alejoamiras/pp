@@ -206,6 +206,8 @@ async function world(o: { twin?: boolean; split?: boolean; alone?: boolean; empt
 		/** The block each co-signature read (portal, rollup) named. */
 		cosignCalls: [] as unknown[],
 		consumed: new Set<string>(),
+		/** The exit ids the portal has paid. */
+		paid: new Set<Hex>(),
 		settled: [] as Settled[],
 		/** The Aztec node's finalized block and its latest, which every ticket event read is anchored at. */
 		finalized: 0,
@@ -281,7 +283,18 @@ async function world(o: { twin?: boolean; split?: boolean; alone?: boolean; empt
 		if (args?.[0] !== PROVEN) throw new Error(`archiveAt(${args?.[0]}), not the proven checkpoint`)
 		return encodeFunctionResult({ abi: ROLLUP_READS, functionName, result: ARCHIVE })
 	}
+	/** The portal's `exitPaid`, read as a decision's own state read; `undefined` for any other call. */
+	const paidRead = (to: Address, data: Hex, block: unknown) => {
+		const read = isAddressEqual(to, PORTAL) ? decodeFunctionData({ abi: PROCESSOR_PORTAL_ABI, data }) : undefined
+		if (read?.functionName !== "exitPaid") return undefined
+		state.calls.push(block)
+		if (state.reorgOnCall) state.fork += 1n
+		const [id] = read.args as [Hex]
+		return encodeFunctionResult({ abi: PROCESSOR_PORTAL_ABI, functionName: "exitPaid", result: state.paid.has(id) })
+	}
 	const outbox = ([{ to, data }, block]: readonly unknown[] & [{ to: Address; data: Hex }, unknown]) => {
+		const paid = paidRead(to, data, block)
+		if (paid) return paid
 		if (isAddressEqual(to, PORTAL) || isAddressEqual(to, ROLLUP)) {
 			state.cosignCalls.push(block)
 			return cosignRead(to, data)
@@ -343,6 +356,7 @@ async function world(o: { twin?: boolean; split?: boolean; alone?: boolean; empt
 		const tx = toHex(0xe0n + BigInt(state.settled.length), { size: 32 })
 		state.head += 1n
 		state.consumed.add(`${epochOf}:${leafId}`)
+		state.paid.add(exitId)
 		const paid = { payee, amount, label: call.functionName === "settleRagequit" ? label : 0n }
 		state.settled.push({ exitId, epoch: epochOf, leafId, tx, block: state.head, ...paid })
 		return tx
@@ -384,6 +398,12 @@ async function endpoint(answer: (method: string) => object) {
 const witnessOf = async (c: ExitContext, t: ExitTicket) => {
 	const reads = exitReads(c)
 	return reads.witness(t, await reads.pin())
+}
+
+/** What the portal's settle of `t` at `w`'s leaf leaves behind, without its event. */
+const paidAt = (state: { consumed: Set<string>; paid: Set<Hex> }, t: ExitTicket, w: { epoch: bigint; leafId: bigint }) => {
+	state.consumed.add(`${w.epoch}:${w.leafId}`)
+	state.paid.add(exitIdOf(t.l2TxHash, t.messageIndexInTx))
 }
 
 describe("exit tickets", () => {
@@ -747,7 +767,7 @@ describe("exit tickets", () => {
 		state.posted = true
 		const [ragequit] = await exitTickets(c, {})
 		const w = await witnessOf(c, ragequit!)
-		state.consumed.add(`${w!.epoch}:${w!.leafId}`)
+		paidAt(state, ragequit!, w!)
 		state.settled.push(settledFor(ragequit!, w!, toHex(0xf2n, { size: 32 }), 250n))
 		expect(await decided(c, ragequit!)).toBe("settled")
 		const named = reader.request.mock.calls.filter(([r]) => r.method === "eth_getBlockByNumber").map(([r]) => r.params[0])
@@ -762,7 +782,7 @@ describe("exit tickets", () => {
 		state.posted = true
 		const [ragequit] = await exitTickets(c, {})
 		const w = await witnessOf(c, ragequit!)
-		state.consumed.add(`${w!.epoch}:${w!.leafId}`)
+		paidAt(state, ragequit!, w!)
 		state.settled.push({ ...settledFor(ragequit!, w!, toHex(0xf2n, { size: 32 }), 250n), payee: undefined as never })
 		await expect(decided(c, ragequit!)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 	})
@@ -773,7 +793,7 @@ describe("exit tickets", () => {
 		state.head = 25_000n
 		const [ragequit] = await exitTickets(c, {})
 		const w = await witnessOf(c, ragequit!)
-		state.consumed.add(`${w!.epoch}:${w!.leafId}`)
+		paidAt(state, ragequit!, w!)
 		state.settled.push(settledFor(ragequit!, w!, toHex(0xf2n, { size: 32 }), 250n))
 		expect(await decided(c, ragequit!)).toBe("settled")
 		expect(reader.getLogs).toHaveBeenCalledOnce()
@@ -781,23 +801,37 @@ describe("exit tickets", () => {
 		expect(headers.length > 0 && headers.every(([r]) => r.params[1] === false)).toBe(true)
 	})
 
-	it("reads proving until an Outbox root covers the ticket, then ready, and settled only under its own exit id, at whichever leaf", async () => {
+	it("reads proving until an Outbox root covers the ticket, then ready, and settled only once the portal paid its own exit id", async () => {
 		const { c, state } = await world()
 		const [ragequit] = await exitTickets(c, {})
 		expect(await status(c, ragequit!)).toBe("proving")
 		state.posted = true
 		expect(await status(c, ragequit!)).toBe("ready")
 		const w = await witnessOf(c, ragequit!)
-		// The same payee, amount and label at the ticket's own leaf, under another message's exit id.
+		// Another exit id paid at the ticket's own leaf leaves the ticket unpaid.
 		const another = exitIdOf(ragequit!.l2TxHash, ragequit!.messageIndexInTx + 1)
+		state.consumed.add(`${w!.epoch}:${w!.leafId}`)
+		state.paid.add(another)
 		state.settled.push({ ...settledFor(ragequit!, w!, toHex(0xf1n, { size: 32 }), 250n), exitId: another })
 		expect(await status(c, ragequit!)).toBe("ready")
-		state.consumed.add(`${w!.epoch}:${w!.leafId}`)
+		paidAt(state, ragequit!, { ...w!, leafId: w!.leafId + 1n })
 		expect(await status(c, ragequit!)).toBe("settled")
 		// The settle path names the transaction, so it needs the event under the ticket's exit id.
 		await expect(decided(c, ragequit!)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 		state.settled.push(settledFor(ragequit!, { ...w!, leafId: w!.leafId + 1n }, toHex(0xf2n, { size: 32 }), 250n))
 		expect(await decided(c, ragequit!)).toBe("settled")
+	})
+
+	it("reads two identical exits each by its own exit id when one is paid at the other's leaf", async () => {
+		const { c, state } = await world()
+		state.posted = true
+		const [b0, b2] = (await exitTickets(c, {})).filter((t) => t.kind === "public" && BigInt(t.payee) === BigInt(OUT.payee))
+		const w2 = (await witnessOf(c, b2!))!
+		paidAt(state, b0!, w2)
+		state.settled.push(settledFor(b0!, w2, toHex(0xf3n, { size: 32 }), 250n))
+		expect([await status(c, b0!), await status(c, b2!)]).toEqual(["settled", "ready"])
+		expect(await exitState(exitReads(c), b0!)).toEqual({ status: "settled", tx: toHex(0xf3n, { size: 32 }) })
+		expect((await exitState(exitReads(c), b2!)).status).toBe("ready")
 	})
 
 	it("reads an exit as ready, with no event scan, while the pinned header's Outbox has not consumed its leaf, even with an event for its pair", async () => {
@@ -821,7 +855,7 @@ describe("exit tickets", () => {
 		expect(state.calls.length).toBeGreaterThan(1)
 		expect(state.calls).toEqual(state.calls.map(() => ({ blockHash: toHex(300n, { size: 32 }) })))
 		const w = await witnessOf(c, ragequit!)
-		state.consumed.add(`${w!.epoch}:${w!.leafId}`)
+		paidAt(state, ragequit!, w!)
 		state.settled.push(settledFor(ragequit!, w!, toHex(0xf2n, { size: 32 }), 250n))
 		expect(await decided(c, ragequit!)).toBe("settled")
 		expect(reader.getLogs.mock.calls.map(([q]) => q.toBlock)).toEqual([300n])
@@ -841,7 +875,7 @@ describe("exit tickets", () => {
 		state.posted = true
 		const [ragequit] = await exitTickets(c, {})
 		const w = await witnessOf(c, ragequit!)
-		state.consumed.add(`${w!.epoch}:${w!.leafId}`)
+		paidAt(state, ragequit!, w!)
 		state.settled.push({ ...settledFor(ragequit!, w!, toHex(0xf2n, { size: 32 }), 250n), ...change })
 		await expect(decided(c, ragequit!)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 	})
@@ -862,7 +896,7 @@ describe("exit tickets", () => {
 			const [t] = await exitTickets(c, {})
 			if (settledIn !== undefined) {
 				const w = await witnessOf(c, t!)
-				state.consumed.add(`${w!.epoch}:${w!.leafId}`)
+				paidAt(state, t!, w!)
 				state.settled.push(settledFor(t!, w!, toHex(0xf2n, { size: 32 }), settledIn))
 			}
 			reader.request.mockClear()
@@ -1099,7 +1133,7 @@ function withMulticall(w: Awaited<ReturnType<typeof world>>, o: { refuse?: numbe
 	}
 	// The portal pays a leaf once and an exit id once.
 	const paid = (l: { exitId: Hex; epoch: bigint; leafId: bigint }) =>
-		state.consumed.has(`${l.epoch}:${l.leafId}`) || state.settled.some((s) => s.exitId === l.exitId)
+		state.consumed.has(`${l.epoch}:${l.leafId}`) || state.paid.has(l.exitId)
 	const calls = (call: Batch) => call.args[0] as Call3[]
 	reader.simulateContract.mockImplementation((async (call: Batch) => {
 		if (call.functionName !== "aggregate3") return {}
@@ -1119,6 +1153,7 @@ function withMulticall(w: Awaited<ReturnType<typeof world>>, o: { refuse?: numbe
 			const l = leaf(x.callData)
 			if (skipped.has(n) || paid(l)) continue
 			state.consumed.add(`${l.epoch}:${l.leafId}`)
+			state.paid.add(l.exitId)
 			state.settled.push({ ...l, tx, block: state.head })
 		}
 		return tx
@@ -1168,7 +1203,7 @@ describe("settleBatch", () => {
 		const [paid, refused, unpaid] = tickets as [ExitTicket, ExitTicket, ExitTicket]
 		const w = (await witnessOf(c, paid))!
 		const other = toHex(0xf2n, { size: 32 })
-		state.consumed.add(`${w.epoch}:${w.leafId}`)
+		paidAt(state, paid, w)
 		state.settled.push(settledFor(paid, w, other, 250n))
 		const outcomes = await settleBatch(c, tickets, l1)
 		const signed = cosigner.signExit.mock.calls.map(([x]) => (x as CosignExitV2).exitId)
@@ -1269,7 +1304,7 @@ describe("settleBatch", () => {
 			async (w: World) => {
 				const x = (await witnessOf(w.c, w.tickets[1]!))!
 				w.reader.waitForTransactionReceipt.mockImplementationOnce(async ({ hash }: { hash: Hash }) => {
-					w.state.consumed.add(`${x.epoch}:${x.leafId}`)
+					paidAt(w.state, w.tickets[1]!, x)
 					return receiptAt(w.state, hash)
 				})
 			},

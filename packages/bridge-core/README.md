@@ -81,8 +81,8 @@ Exits: `exitTickets` reads the hub's `RagequitTicket` and `PublicExitTicket` eve
 manifest's token and matches each to its own Outbox message, so identical exits in one transaction
 settle separately. A ticket's exit id is `exitIdOf(l2TxHash, messageIndexInTx)` (`@pp/bridge-spec/cosign`),
 never its content; the portal pays each id once, at whichever Outbox leaf carries its message.
-`exitStatus` reads whether the Outbox consumed the witness's `(epoch, leafId)`, and `settle` names the
-`ExitSettled` under the ticket's exit id. The portal pays an exit only with a co-signature by a key its
+`exitStatus` reads the portal's `exitPaid` for the ticket's exit id, so of two identical exits each
+reports its own status whichever leaf paid it, and `settle` names the `ExitSettled` under that exit id. The portal pays an exit only with a co-signature by a key its
 `TEE_REGISTRY` holds, so `createBridgeClient` takes a `cosigner` (an `ExitCosigner`, such as
 `@pp/tee-signer`'s `LocalEnclave` on the local stack); each settle has it sign the ticket's cosign v2
 digest, over its message and exit id, against the proven checkpoint and archive root read at the

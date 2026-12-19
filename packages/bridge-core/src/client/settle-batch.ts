@@ -110,7 +110,7 @@ async function readOutcomes(c: ExitContext, sent: readonly Live[], hash: Hash, o
 	for (const [n, x] of sent.entries()) {
 		const r = reads?.[n]
 		if (r?.tx) outcomes[x.i] = { kind: same(r.tx, hash) ? "collected" : "already", tx: r.tx }
-		else if (r && !r.consumed && !replaced) outcomes[x.i] = { kind: "failed", tx: hash }
+		else if (r && !r.paid && !replaced) outcomes[x.i] = { kind: "failed", tx: hash }
 		else outcomes[x.i] = { kind: "uncertain", tx: hash }
 	}
 }
