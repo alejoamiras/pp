@@ -533,12 +533,19 @@ describe("exit tickets", () => {
 		await expect(exitTicketEvents(c, {})).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 		effects.ancestor.mockResolvedValueOnce({ getBlockNumber: () => 4 } as never)
 		await expect(exitTicketEvents(c, {})).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		effects.ancestor.mockRejectedValueOnce(new PinHeaderMissingError(state.tip))
+		await expect(exitTicketEvents(c, {})).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 		const tips = (finalized: { number: number; hash: string }) => ({
 			proposed: { number: state.tip, hash: TIP_HASH },
 			finalized: { block: finalized, checkpoint: { number: 1, hash: zeroHash } },
 		})
 		node.getChainTips.mockResolvedValueOnce(tips({ number: state.tip, hash: FINAL_HASH }) as never)
 		await expect(exitTicketEvents(c, {})).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		// Even when the listing holds no event, as for a payee with none.
+		node.getChainTips.mockResolvedValueOnce(tips({ number: state.tip, hash: FINAL_HASH }) as never)
+		await expect(exitTicketEvents(c, { payee: "0x000000000000000000000000000000000000dEaD" })).rejects.toMatchObject({
+			code: "RPC_INCONSISTENT",
+		})
 		node.getChainTips.mockResolvedValueOnce(tips({ number: 5, hash: "" }) as never)
 		await expect(exitTicketEvents(c, {})).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 	})

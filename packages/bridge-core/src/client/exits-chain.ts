@@ -272,9 +272,8 @@ export async function exitTicketEvents(
 	if (!tips?.proposed?.hash || typeof tips.proposed.number !== "number" || typeof finalized !== "number") {
 		throw new BridgeClientError("RPC_INCONSISTENT")
 	}
-	// An honest node names every block but the genesis by hash.
-	if (finalized > 0 && !tips.finalized.block.hash) throw new BridgeClientError("RPC_INCONSISTENT")
 	const anchor = { number: tips.proposed.number, hash: BlockHash.fromString(tips.proposed.hash) }
+	assertOneBranch(tips.finalized.block, anchor)
 	const from = a.fromBlock === undefined ? undefined : BlockNumber(Number(a.fromBlock))
 	// One kind after the other: a listing is one request at a time, and a failure stops it.
 	const all: Found[] = []
@@ -289,22 +288,28 @@ export async function exitTicketEvents(
 }
 
 /**
+ * What a tips answer can state without a read: an honest node names every block but the genesis by hash, and its
+ * finalized block at the tip's height is the tip.
+ * @throws BridgeClientError `RPC_INCONSISTENT` otherwise
+ */
+function assertOneBranch(block: { number: number; hash: string }, tip: { number: number; hash: BlockHash }): void {
+	if (block.number > 0 && !block.hash) throw new BridgeClientError("RPC_INCONSISTENT")
+	if (block.number === tip.number && block.hash && !BlockHash.fromString(block.hash).equals(tip.hash))
+		throw new BridgeClientError("RPC_INCONSISTENT")
+}
+
+/**
  * The finalized block as an anchor once it is proven in the tip's archive; at or above the tip, the tip is itself
  * final and stays the anchor.
- * @throws BridgeClientError `RPC_INCONSISTENT` when the block is not an ancestor of the tip, or is the tip's height
- * under another hash
+ * @throws BridgeClientError `RPC_INCONSISTENT` when the block is not an ancestor of the tip
  */
 async function finalAnchor(
 	c: ExitContext,
 	block: { number: number; hash: string },
 	tip: { number: number; hash: BlockHash },
 ): Promise<EffectPin | undefined> {
-	if (block.number > tip.number || !block.hash) return undefined
+	if (block.number >= tip.number || !block.hash) return undefined
 	const hash = BlockHash.fromString(block.hash)
-	if (block.number === tip.number) {
-		if (!hash.equals(tip.hash)) throw new BridgeClientError("RPC_INCONSISTENT")
-		return undefined
-	}
 	const header = await c.effects.ancestor({ number: tip.number, hash: tip.hash.toString() }, hash).catch((e: unknown) => {
 		if (e instanceof PinHeaderMissingError) return "absent" as const
 		throw e
