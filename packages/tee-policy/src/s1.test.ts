@@ -1,3 +1,5 @@
+import type { ValidityV1 } from "@pp/bridge-spec/aztec/validity"
+import vectors from "@pp/bridge-spec/vectors/v1.json" with { type: "json" }
 import { describe, expect, it, vi } from "vitest"
 import { SYNTHETIC_CORE as CORE, privateLog, seededSigner, settleWorld } from "../fixtures/synthetic"
 import { oneS1, s1Signer } from "./s1"
@@ -73,6 +75,14 @@ describe("oneS1", () => {
 			["r at n", sig(N, s, "1b")],
 		] as const)
 			expect(s1Signer({ ...s1, signature: bad }), what).toBeUndefined()
+	})
+
+	it("takes exactly the S1 signatures the spec's vectors mark taken, as discovery does", () => {
+		expect(vectors.validitySignature.length).toBe(9)
+		for (const [i, { accepted, registrationLeafIndex, ...row }] of vectors.validitySignature.entries()) {
+			const s1 = { ...row, registrationLeafIndex: BigInt(registrationLeafIndex) } as ValidityV1
+			expect(s1Signer(s1) !== undefined, `validitySignature[${i}]`).toBe(accepted)
+		}
 	})
 
 	it("takes S1 only when the key it publishes is the key that signed it", async () => {

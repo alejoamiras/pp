@@ -672,6 +672,43 @@ async function validityCases(fresh: string) {
 }
 
 /**
+ * One S1 under signatures every reader must agree on, each marked whether readers take it. Readers verify `r ‖ s`
+ * under the published key and never recover, so the same `r ‖ s` with the other `v` is taken. Every reader refuses
+ * the high-`s` twin, `v` 0 and 29, `r` or `s` zero, `r` at `n`, and a key other than the signer's. The middle row is
+ * taken, so a flipped signature there fails every suite.
+ */
+async function validitySignatureCases(fresh: string) {
+	const { key, token: _, registrationLeafIndex, ...body } = validityDraw(seeded("validitySignature", 0, fresh), [2, 1, 1])
+	const signature = await signHash({ hash: validityDigestV1(body), privateKey: key, to: "hex" })
+	const signerKey = `0x${privateKeyToAccount(key).publicKey.slice(4)}` as Hex
+	const stranger = `0x${privateKeyToAccount(seeded("validitySignature.stranger", 0, fresh).privateKey()).publicKey.slice(4)}` as Hex
+	const r = BigInt(signature.slice(0, 66))
+	const s = BigInt(`0x${signature.slice(66, 130)}`)
+	const v = Number.parseInt(signature.slice(130), 16)
+	const other = v === 27 ? 28 : 27
+	const sig = (r: bigint, s: bigint, v: number) =>
+		`0x${r.toString(16).padStart(64, "0")}${s.toString(16).padStart(64, "0")}${v.toString(16).padStart(2, "0")}` as Hex
+	const rows: [Hex, Hex, boolean][] = [
+		[sig(r, s, v), signerKey, true],
+		[sig(r, SECP256K1_N - s, other), signerKey, false],
+		[sig(r, s, 0), signerKey, false],
+		[sig(r, s, 29), signerKey, false],
+		[sig(r, s, other), signerKey, true],
+		[sig(0n, s, v), signerKey, false],
+		[sig(r, 0n, v), signerKey, false],
+		[sig(SECP256K1_N, s, v), signerKey, false],
+		[sig(r, s, v), stranger, false],
+	]
+	return rows.map(([signature, signerKey, accepted]) => ({
+		...body,
+		signerKey,
+		registrationLeafIndex: h32(registrationLeafIndex),
+		signature,
+		accepted,
+	}))
+}
+
+/**
  * The key the real Nitro attestation in `contracts/bridge/evm/test/fixtures` binds. `NitroRealFixture` registers it
  * through `TeeRegistry` and checks the message `_recordTee` sends against `registerSigner[0]`.
  */
@@ -767,6 +804,7 @@ async function buildSections(fresh: string) {
 		logTag: await logTag(fresh),
 		linkHash: linkCases(fresh),
 		validity: await validityCases(fresh),
+		validitySignature: await validitySignatureCases(fresh),
 		registerSigner: await registerSignerCases(fresh),
 	}
 }

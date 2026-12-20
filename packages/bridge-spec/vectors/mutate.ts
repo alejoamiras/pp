@@ -43,6 +43,7 @@ const WIRE_TARGET: Record<string, string> = {
 	logTag: "siloedTag",
 	linkHash: "linkHash",
 	validity: "digest",
+	validitySignature: "signature",
 	registerSigner: "leaf",
 }
 
@@ -241,6 +242,9 @@ const NR_SECTION_OF: Record<string, string> = {
 	v1_note_hash: "noteHash",
 	v1_message_nullifier: "messageNullifier",
 	v1_log_tag: "logTag",
+	v1_validity_record: "validity",
+	v1_validity_signature: "validitySignature",
+	v1_register_signer: "registerSigner",
 }
 
 /** Copies keystone and its path dependencies (no target/) so the generated module can be swapped. */

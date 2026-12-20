@@ -1,6 +1,7 @@
 import type { SpecErrorCode } from "../src/fields"
 import { BN254_P, U128_MAX, U160_LIMIT } from "../src/fields"
 import { circomPoseidon2 } from "../src/hash"
+import { encodeValidityPayloadV1 } from "../src/aztec/da"
 import { combineRoots, MAX_DEPTH } from "../src/lean-imt"
 
 /** Which implementations can even hold the input: Solidity's `address` and Noir's `Field`/`u128` cannot hold some. */
@@ -19,6 +20,7 @@ export type Rejection = {
 		| "birthLabel"
 		| "combineRoots"
 		| "combinedPath"
+		| "decodeValidityPayload"
 	langs: readonly Lang[]
 	/** Every number a 32-byte hex word (a payee too, since one case is ≥ 2^160); `index` and `depth` integers. */
 	args: Readonly<Record<string, string | number | readonly string[]>>
@@ -46,6 +48,25 @@ const POOL_SIBLING = 0x5678n
 const POOL_SUB_ROOT = circomPoseidon2(0x1234n, POOL_SIBLING)
 const BIRTH_ROOT = 0xb127n
 const COMBINED = w(combineRoots(POOL_SUB_ROOT, BIRTH_ROOT))
+
+// A well-formed S1 payload; each validity rejection breaks one of its fields. The decoder checks shape, not the
+// signature, so the key need not be on the curve.
+const S1_PAYLOAD = encodeValidityPayloadV1({
+	kind: "screened",
+	linkHash: w(0x1111n),
+	anchorBlockHash: w(0x2222n),
+	signerKey: `0x${"33".repeat(64)}`,
+	registrationLeafIndex: 5n,
+	signature: `0x${"44".repeat(64)}1b`,
+	requiredNullifiers: [w(1n)],
+	siloedNoteHashes: [w(2n)],
+	exitMessageHashes: [],
+})
+/** The payload with field `at` set to `value`, every field a 32-byte hex word. */
+const s1Payload = (edits: Record<number, bigint> = {}, tail: readonly bigint[] = []) => ({
+	payload: [...S1_PAYLOAD.map((v, i) => edits[i] ?? v), ...tail].map(w),
+})
+const H128 = 1n << 128n
 
 export const REJECTIONS: readonly Rejection[] = [
 	{ name: "data_secret_hash_zero", fn: "bridgeData", langs: TS_SOL, args: { secretHash: w(0n) }, error: "SecretHashOutOfRange" },
@@ -177,4 +198,20 @@ export const REJECTIONS: readonly Rejection[] = [
 		args: { index: 0, depth: 1, siblings: siblings(POOL_SIBLING), side: 1, other: w(0n) },
 		error: "ZeroRoot",
 	},
+	...(
+		[
+			["s1_short", { payload: S1_PAYLOAD.slice(0, 16).map(w) }],
+			["s1_link_half_2_128", s1Payload({ 0: H128 })],
+			["s1_kind_zero", s1Payload({ 3: 0n })],
+			["s1_kind_four", s1Payload({ 3: 4n })],
+			["s1_key_zero", s1Payload({ 4: 0n, 5: 0n, 6: 0n, 7: 0n })],
+			["s1_key_half_2_128", s1Payload({ 6: H128 })],
+			["s1_index_2_64", s1Payload({ 8: 1n << 64n })],
+			["s1_r_half_2_128", s1Payload({ 9: H128 })],
+			["s1_v_256", s1Payload({ 13: 256n })],
+			["s1_no_required_nullifier", { payload: [...S1_PAYLOAD.slice(0, 14), 0n, 1n, 2n, 0n].map(w) }],
+			["s1_nullifiers_65", s1Payload({ 14: 65n })],
+			["s1_trailing_field", s1Payload({}, [0n])],
+		] as const
+	).map(([name, args]): Rejection => ({ name, fn: "decodeValidityPayload", langs: TS_NR, args, error: "DaMalformed" })),
 ]

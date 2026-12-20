@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
-import { encodeFunctionData, type Hex, hexToBigInt, parseAbi, parseSignature, recoverAddress, recoverPublicKey } from "viem"
+import { secp256k1 } from "@noble/curves/secp256k1"
+import { encodeFunctionData, type Hex, hexToBigInt, hexToBytes, parseAbi, parseSignature, recoverAddress, recoverPublicKey } from "viem"
 import { publicKeyToAddress } from "viem/accounts"
 import { describe, expect, it } from "vitest"
 import {
@@ -36,10 +37,10 @@ import {
 	siloedPrivateLogTag,
 	uniqueNoteHash,
 } from "./aztec/notes"
-import { decodeValidityLogsV1, encodeValidityPayloadV1, validityLogsV1, validitySiloedTagV1 } from "./aztec/da"
+import { decodeValidityLogsV1, decodeValidityPayloadV1, encodeValidityPayloadV1, validityLogsV1, validitySiloedTagV1 } from "./aztec/da"
 import { type LinkCore, linkHashV1, linkPreimageV1 } from "./aztec/link"
 import { registerSecretHash, registerSignerContent, registerSignerLeaf, registerSignerPreimage } from "./aztec/register-signer"
-import { type ValidityKind, type ValidityV1, validityDigestV1, validityPreimageV1 } from "./aztec/validity"
+import { canonicalSignatureV1, type ValidityKind, type ValidityV1, validityDigestV1, validityPreimageV1 } from "./aztec/validity"
 import { deriveClaimKey, deriveClaimSalt } from "./claim"
 import { deriveTokenClaimSecret, tokenClaimSecretHash } from "./claim-secret"
 import {
@@ -69,7 +70,7 @@ const FLOORS: Record<string, number> = {
 	in: 73,
 	out: 69,
 	ragequit: 71,
-	rejections: 37,
+	rejections: 49,
 	hash1: 20,
 	hash2: 19,
 	commitment: 17,
@@ -88,6 +89,7 @@ const FLOORS: Record<string, number> = {
 	logTag: 14,
 	linkHash: 16,
 	validity: 18,
+	validitySignature: 9,
 	registerSigner: 12,
 }
 const TS_REJECTION_CODES = [
@@ -103,6 +105,7 @@ const TS_REJECTION_CODES = [
 	"ZeroRoot",
 	"NotMember",
 	"SideOutOfRange",
+	"DaMalformed",
 ]
 
 type Row = Record<string, string | number | string[] | readonly string[]>
@@ -138,6 +141,7 @@ const REJECT: Record<string, (a: Row) => unknown> = {
 	combineRoots: (a) => combineRoots(b(a.pool), b(a.birth)),
 	combinedPath: (a) => combinedPath(pathOf(a), a.side as Side, b(a.other)),
 	birthLabel: (a) => birthLabel({ token: aztec(a.token), owner: aztec(a.owner), amount: b(a.amount), birthSecret: b(a.birthSecret) }),
+	decodeValidityPayload: (a) => decodeValidityPayloadV1((a.payload as string[]).map(BigInt)),
 }
 
 function codeOf(f: () => unknown): string {
@@ -354,20 +358,22 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 		})
 	})
 
+	const validityOf = (r: Row): ValidityV1 => ({
+		kind: r.kind as ValidityKind,
+		linkHash: s(r.linkHash),
+		anchorBlockHash: s(r.anchorBlockHash),
+		requiredNullifiers: r.requiredNullifiers as Hex[],
+		siloedNoteHashes: r.siloedNoteHashes as Hex[],
+		exitMessageHashes: r.exitMessageHashes as Hex[],
+		signerKey: s(r.signerKey),
+		registrationLeafIndex: b(r.registrationLeafIndex),
+		signature: s(r.signature),
+	})
+
 	it("validity", async () => {
 		const hex = (v: bigint) => `0x${v.toString(16).padStart(64, "0")}`
 		await forEachRowAsync("validity", async (r, at) => {
-			const v: ValidityV1 = {
-				kind: r.kind as ValidityKind,
-				linkHash: s(r.linkHash),
-				anchorBlockHash: s(r.anchorBlockHash),
-				requiredNullifiers: r.requiredNullifiers as Hex[],
-				siloedNoteHashes: r.siloedNoteHashes as Hex[],
-				exitMessageHashes: r.exitMessageHashes as Hex[],
-				signerKey: s(r.signerKey),
-				registrationLeafIndex: b(r.registrationLeafIndex),
-				signature: s(r.signature),
-			}
+			const v = validityOf(r)
 			expect(toHex(validityPreimageV1(v)), at).toBe(r.preimage)
 			expect(validityDigestV1(v), at).toBe(r.digest)
 			const sig = parseSignature(v.signature)
@@ -387,6 +393,20 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 				),
 				at,
 			).toEqual(v)
+		})
+	})
+
+	// Readers verify r ‖ s under the published key without recovering it: the rule `s1Signer` and discovery share.
+	it("validitySignature", () => {
+		forEachRow("validitySignature", (r, at) => {
+			const v = validityOf(r)
+			const rs = canonicalSignatureV1(v.signature)
+			const key = hexToBytes(`0x04${v.signerKey.slice(2)}`)
+			const verifies =
+				rs !== undefined &&
+				secp256k1.verify(new secp256k1.Signature(rs.r, rs.s), hexToBytes(validityDigestV1(v)), key, { lowS: true, prehash: false })
+			expect(verifies, at).toBe((r as unknown as { accepted: boolean }).accepted)
+			expect(decodeValidityPayloadV1(encodeValidityPayloadV1(v)), at).toEqual(v)
 		})
 	})
 
