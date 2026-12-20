@@ -7,6 +7,7 @@ import { GrumpkinScalar } from "@aztec-labs/foundation/curves/grumpkin"
 import { Signature } from "@aztec-labs/foundation/eth-signature"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
+import { type ContractArtifact, loadContractArtifact } from "@aztec-labs/stdlib/abi"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { CompleteAddress } from "@aztec-labs/stdlib/contract"
 import { PublicKeys } from "@aztec-labs/stdlib/keys"
@@ -14,6 +15,7 @@ import { GasFees } from "@aztec-labs/stdlib/gas"
 import { AppendOnlyTreeSnapshot } from "@aztec-labs/stdlib/trees"
 import { BlockHeader, GlobalVariables, PartialStateReference, StateReference } from "@aztec-labs/stdlib/tx"
 import { BlockNumber, TreeLeafIndex } from "@aztec-labs/foundation/branded-types"
+import { claimsWorld, expectedLists } from "@pp/tee-policy/fixtures/claims-world"
 import { SYNTHETIC_CORE, largestSettleRequest, settleWorld } from "@pp/tee-policy/fixtures/synthetic"
 import type { InstancePreimage, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
 import { VALIDITY_REFUSALS, ValidityRefusedError } from "@pp/tee-policy/refusals"
@@ -236,6 +238,14 @@ const request = (shape: StubShape) => stubValidityRequest(shape)
 const hexOf = (n: bigint) => new Fr(n).toString()
 /** About `bytes` of `[{},{},…]`, the shape `JSON.parse` grows most. */
 const emptyObjects = (bytes: number) => `[${"{},".repeat(Math.floor(bytes / 3) - 1)}{}]`
+
+const artifact = (path: string): ContractArtifact =>
+	loadContractArtifact(JSON.parse(readFileSync(new URL(`../../../contracts/bridge/aztec/${path}`, import.meta.url), "utf8")))
+/** The deployed classes the claims world proves its link against. */
+const CLASSES = {
+	hub: artifact("token_bridge_hub/target/token_bridge_hub_contract-TokenBridgeHub.json"),
+	token: artifact("labelled_token/target/labelled_token-LabelledToken.json"),
+}
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -532,15 +542,20 @@ describe("an enclave process whose attestation would outgrow the sealed floor", 
 })
 
 describe("an enclave process under the image's policy", () => {
-	it("answers a sealed validity request as a fault, in the sealed size, signing nothing", async () => {
+	it("signs a valid claims request over the lists the client derives, and refuses one whose mint does not match", async () => {
 		const enclave = await startChildEnclave({ PP_TEE_MOCK_SIGNATURE_LIMIT: "1" })
-		const { callSealed } = await sealedClient(enclave.port)
-		const answer = await callSealed("signValidity", await stubValidityRequest({ nullifiers: [5n] }))
-		expect(answer).toBe(sealedError("UNAVAILABLE"))
-		// The key's one signature is still there for a settle.
-		const settle = JSON.parse(await call(enclave.port, "cosignSettle", (await settleWorld(SYNTHETIC_CORE)).request))
-		expect(SettleV2Schema.parse(settle.result)).toBeDefined()
-	}, 60_000)
+		const { signer, callSealed } = await sealedClient(enclave.port)
+		const w = await claimsWorld(CLASSES)
+		const [first] = w.request.outputs
+		const wrong = { ...w.request, outputs: [{ ...first!, value: first!.value + 1n }] }
+		expect(await callSealed("signValidity", wrong)).toBe(sealedError("S1_CLAIM_OUTPUT"))
+		// The refusal spent nothing: the key's one signature signs the valid request.
+		const { signature, signer: answeredBy, ...body } = signed((await callSealed("signValidity", w.request))!)
+		expect(body).toMatchObject({ ...(await expectedLists(w)), anchorBlockHash: (await w.anchor.hash()).toString() })
+		expect(answeredBy).toBe(`0x${signer.toString("hex")}`)
+		const recovered = recoverAddress(Buffer32.fromString(validityDigestV1(body)), Signature.fromString(signature))
+		expect(recovered.toBuffer().equals(signer)).toBe(true)
+	}, 120_000)
 })
 
 /**
