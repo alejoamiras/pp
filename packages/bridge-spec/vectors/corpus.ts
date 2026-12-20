@@ -7,12 +7,18 @@ import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { BlockHeader } from "@aztec-labs/stdlib/tx"
 import { sha256 } from "@noble/hashes/sha2"
-import { type Hex, parseSignature, serializeCompactSignature, signatureToCompactSignature } from "viem"
+import { type Hex, hexToBytes, parseSignature, serializeCompactSignature, signatureToCompactSignature } from "viem"
 import { privateKeyToAccount, sign as signHash } from "viem/accounts"
-import { encodeValidityPayloadV1, validityLogsV1, validitySiloedTagV1 } from "../src/aztec/da"
+import {
+	encodeValidityPayloadV1,
+	VALIDITY_FIELDS_PER_LOG,
+	validityLogsV1,
+	validityPayloadHashV1,
+	validitySiloedTagV1,
+} from "../src/aztec/da"
 import { type LinkCore, linkHashV1, linkPreimageV1 } from "../src/aztec/link"
 import { registerSecretHash, registerSignerContent, registerSignerLeaf, registerSignerPreimage } from "../src/aztec/register-signer"
-import { type ValidityBodyV1, validityDigestV1, validityPreimageV1 } from "../src/aztec/validity"
+import { VALIDITY_V1, type ValidityBodyV1, validityDigestV1, validityPreimageV1 } from "../src/aztec/validity"
 import {
 	birthId,
 	birthLabel,
@@ -673,6 +679,169 @@ async function validityCases(fresh: string) {
 }
 
 /**
+ * One S1 under signatures every reader must agree on, each marked whether readers take it. Readers verify `r ‖ s`
+ * under the published key and never recover, so the same `r ‖ s` with the other `v` is taken. Every reader refuses
+ * the high-`s` twin, `v` 0 and 29, `r` or `s` zero, `r` at `n`, and a key other than the signer's. The middle row is
+ * taken, so a flipped signature there fails every suite. The first row is a fixed key and body whose rebuilt point has
+ * `x = r + n`: `R.x mod n` equals `r`, `R.x` does not, and readers refuse it.
+ */
+async function validitySignatureCases(fresh: string) {
+	const { key, token: _, registrationLeafIndex, ...body } = validityDraw(seeded("validitySignature", 0, fresh), [2, 1, 1])
+	const signature = await signHash({ hash: validityDigestV1(body), privateKey: key, to: "hex" })
+	const signerKey = `0x${privateKeyToAccount(key).publicKey.slice(4)}` as Hex
+	const stranger = `0x${privateKeyToAccount(seeded("validitySignature.stranger", 0, fresh).privateKey()).publicKey.slice(4)}` as Hex
+	const r = BigInt(signature.slice(0, 66))
+	const s = BigInt(`0x${signature.slice(66, 130)}`)
+	const v = Number.parseInt(signature.slice(130), 16)
+	const other = v === 27 ? 28 : 27
+	const sig = (r: bigint, s: bigint, v: number) =>
+		`0x${r.toString(16).padStart(64, "0")}${s.toString(16).padStart(64, "0")}${v.toString(16).padStart(2, "0")}` as Hex
+	const rows: [Hex, Hex, boolean][] = [
+		[sig(r, s, v), signerKey, true],
+		[sig(r, SECP256K1_N - s, other), signerKey, false],
+		[sig(r, s, 0), signerKey, false],
+		[sig(r, s, 29), signerKey, false],
+		[sig(r, s, other), signerKey, true],
+		[sig(0n, s, v), signerKey, false],
+		[sig(r, 0n, v), signerKey, false],
+		[sig(SECP256K1_N, s, v), signerKey, false],
+		[sig(r, s, v), stranger, false],
+	]
+	const wrapped = {
+		kind: "screened" as const,
+		linkHash: h32(0x11n),
+		anchorBlockHash: h32(0x22n),
+		requiredNullifiers: [h32(0x33n)],
+		siloedNoteHashes: [h32(0x44n)],
+		exitMessageHashes: [],
+		signerKey: R_X_PAST_N_KEY,
+		registrationLeafIndex: h32(0n),
+		signature: sig(2n, 1n, 27),
+		accepted: false,
+	}
+	return [
+		wrapped,
+		...rows.map(([signature, signerKey, accepted]) => ({
+			...body,
+			signerKey,
+			registrationLeafIndex: h32(registrationLeafIndex),
+			signature,
+			accepted,
+		})),
+	]
+}
+
+/** A key under which `r = 2, s = 1` over `wrapped`'s digest rebuilds a point with `x = n + 2`. */
+const R_X_PAST_N_KEY: Hex =
+	"0x679b7d74a52c7a24ff88220647a822240cd2d315c49dfffd2eaf7b3c3dcec295bf9a85051194a3c2a7a416db0f692218efc5c62a0143f25d88cdfe0c8575e792"
+
+/** `output_refusal`'s verdicts: taken, or the first check that refused. */
+export const DISCOVERY_REFUSALS = {
+	taken: 0,
+	da: 1,
+	link: 2,
+	listing: 3,
+	nullifiers: 4,
+	exits: 5,
+	registration: 6,
+	signature: 7,
+} as const
+
+/** The L1→L2 tree's height: a registration index at or past `2^36` is in no tree. */
+const L1_TO_L2_TREE_HEIGHT = 36n
+
+/**
+ * One protected output under its transaction's S1, as a PXE pinned to a link and TEE registry reads it: the first
+ * check it fails, in discovery's order, or `taken`. The S1 lists the output once and is signed by a key the pinned
+ * registry registered at its index; each row changes one thing. The index is a locator outside the digest, so an S1
+ * moved to another index keeps its signature and fails registration. Each row's `header` is the S1 header after its
+ * tag, the payload's own unless the row changes it. The middle row is refused, so a flipped verdict there fails every
+ * suite.
+ */
+async function validityDiscoveryCases(fresh: string) {
+	const s = seeded("validityDiscovery", 0, fresh)
+	const { key, token: _, registrationLeafIndex: __, ...body } = validityDraw(s, [2, 2, 1])
+	const index = bytesToBigInt(s.bytes()) % (1n << L1_TO_L2_TREE_HEIGHT)
+	const core = {
+		teeRegistry: addr(s.payee()),
+		chainId: (bytesToBigInt(s.bytes()) % ACTOR_MAX) + 1n,
+		teeL2Recipient: h32(s.nonZeroField()),
+		rollupVersion: bytesToBigInt(s.bytes()) % (ACTOR_MAX + 1n),
+	}
+	const publicKey = (k: Hex) => `0x${privateKeyToAccount(k).publicKey.slice(4)}` as Hex
+	const signerKey = publicKey(key)
+	const strangerKey = publicKey(seeded("validityDiscovery.stranger", 0, fresh).privateKey())
+	const leaf = async (k: Hex) => (await registerSignerLeaf(core, hexToBytes(k), index)).toString() as Hex
+	const signature = await signHash({ hash: validityDigestV1(body), privateKey: key, to: "hex" })
+	const r = signature.slice(0, 66)
+	const sv = BigInt(`0x${signature.slice(66, 130)}`)
+	const v = Number.parseInt(signature.slice(130), 16)
+	const other = (v === 27 ? 28 : 27).toString(16)
+	const record = { ...body, signerKey, registrationLeafIndex: index, signature }
+	const base = {
+		payload: encodeValidityPayloadV1(record).map(h32),
+		teeRegistry: core.teeRegistry,
+		teeL2Recipient: core.teeL2Recipient,
+		linkHash: body.linkHash,
+		chainId: h32(core.chainId),
+		rollupVersion: h32(core.rollupVersion),
+		siloedNoteHash: body.siloedNoteHashes[1] as Hex,
+		nullifiers: [h32(s.field()), ...body.requiredNullifiers, h32(s.field())],
+		exits: [h32(s.field()), ...body.exitMessageHashes],
+		registeredLeaf: await leaf(signerKey),
+		registeredIndex: h32(index),
+		rootMatches: true,
+	}
+	const payload = (change: Partial<typeof record>) => encodeValidityPayloadV1({ ...record, ...change }).map(h32)
+	const R = DISCOVERY_REFUSALS
+	const own = await headerOf(base.payload)
+	const U32_MAX = h32((1n << 32n) - 1n)
+	const rows: [string, Partial<typeof base & { header: Hex[] }>, number][] = [
+		["taken", {}, R.taken],
+		["taken_other_v", { payload: payload({ signature: `${signature.slice(0, 130)}${other}` as Hex }) }, R.taken],
+		["no_s1", { payload: [] }, R.da],
+		["s1_trailing_field", { payload: [...base.payload, h32(1n)] }, R.da],
+		["header_other_version", { header: [h32(BigInt(own[0]) + 1n), own[1], own[2], own[3]] as Hex[] }, R.da],
+		["header_count_zero", { header: [own[0], h32(0n), own[2], own[3]] as Hex[] }, R.da],
+		["header_count_past_chunks", { header: [own[0], h32(BigInt(own[1]) + 1n), own[2], own[3]] as Hex[] }, R.da],
+		["header_length_other", { header: [own[0], own[1], h32(BigInt(own[2]) - 1n), own[3]] as Hex[] }, R.da],
+		["header_hash_other", { header: [own[0], own[1], own[2], h32(BigInt(own[3]) ^ 1n)] as Hex[] }, R.da],
+		["header_count_u32_max", { header: [own[0], U32_MAX, own[2], own[3]] as Hex[] }, R.da],
+		["header_length_u32_max", { header: [own[0], own[1], U32_MAX, own[3]] as Hex[] }, R.da],
+		["other_link", { linkHash: h32(BigInt(body.linkHash) ^ 1n) }, R.link],
+		["unlisted", { siloedNoteHash: h32(s.field()) }, R.listing],
+		["listed_twice", { payload: payload({ siloedNoteHashes: [base.siloedNoteHash, base.siloedNoteHash] }) }, R.listing],
+		["required_nullifier_missing", { nullifiers: base.nullifiers.filter((n) => n !== body.requiredNullifiers[0]) }, R.nullifiers],
+		["required_nullifier_zero", { payload: payload({ requiredNullifiers: [...body.requiredNullifiers, h32(0n)] }) }, R.nullifiers],
+		["exit_missing", { exits: base.exits.slice(0, 1) }, R.exits],
+		["exit_zero", { payload: payload({ exitMessageHashes: [...body.exitMessageHashes, h32(0n)] }) }, R.exits],
+		["other_registry", { teeRegistry: addr(BigInt(core.teeRegistry) ^ 1n) }, R.registration],
+		["other_recipient", { teeL2Recipient: h32(BigInt(core.teeL2Recipient) ^ 1n) }, R.registration],
+		["other_chain", { chainId: h32(core.chainId + 1n) }, R.registration],
+		["other_version", { rollupVersion: h32(core.rollupVersion + 1n) }, R.registration],
+		["other_index", { payload: payload({ registrationLeafIndex: index ^ 1n }) }, R.registration],
+		["index_past_tree", { payload: payload({ registrationLeafIndex: index + (1n << L1_TO_L2_TREE_HEIGHT) }) }, R.registration],
+		["stale_root", { rootMatches: false }, R.registration],
+		["high_s", { payload: payload({ signature: `${r}${h32(SECP256K1_N - sv).slice(2)}${other}` as Hex }) }, R.signature],
+		["body_changed", { payload: payload({ anchorBlockHash: h32(BigInt(body.anchorBlockHash) ^ 1n) }) }, R.signature],
+		["registered_stranger", { payload: payload({ signerKey: strangerKey }), registeredLeaf: await leaf(strangerKey) }, R.signature],
+	]
+	return Promise.all(
+		rows.map(async ([name, change, refusal]) => {
+			const row = { ...base, ...change }
+			return { name, ...row, header: change.header ?? (await headerOf(row.payload)), refusal: `0x0${refusal}` as Hex }
+		}),
+	)
+}
+
+/** The S1 header after its tag, as `validityLogsV1` writes it for `payload`. */
+async function headerOf(payload: readonly Hex[]): Promise<Hex[]> {
+	const p = payload.map(BigInt)
+	const count = BigInt(Math.ceil(p.length / VALIDITY_FIELDS_PER_LOG))
+	return [BigInt(VALIDITY_V1), count, BigInt(p.length), await validityPayloadHashV1(p)].map(h32)
+}
+
+/**
  * The key the real Nitro attestation in `contracts/bridge/evm/test/fixtures` binds. `NitroRealFixture` registers it
  * through `TeeRegistry` and checks the message `_recordTee` sends against `registerSigner[0]`.
  */
@@ -807,7 +976,9 @@ async function buildSections(fresh: string) {
 		logTag: await logTag(fresh),
 		linkHash: linkCases(fresh),
 		validity: await validityCases(fresh),
+		validitySignature: await validitySignatureCases(fresh),
 		registerSigner: await registerSignerCases(fresh),
+		validityDiscovery: await validityDiscoveryCases(fresh),
 		blockHeader: await blockHeaderCases(fresh),
 	}
 }

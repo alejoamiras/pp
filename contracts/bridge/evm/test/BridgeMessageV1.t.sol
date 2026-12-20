@@ -45,7 +45,7 @@ contract BridgeMessageV1Test is Test {
     uint256 internal constant IN = 73;
     uint256 internal constant OUT = 69;
     uint256 internal constant RAGEQUIT = 71;
-    uint256 internal constant REJECTIONS = 37;
+    uint256 internal constant REJECTIONS = 50;
     uint256 internal constant SOL_REJECTIONS = 21;
 
     // A section's rows, decoded by `_rows` in one cheatcode call: every call is handed the whole file, so its cost

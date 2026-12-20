@@ -7,7 +7,19 @@ import { describe, expect, test } from "bun:test"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { isPruned, PRUNED, productionClosure, prunedGlobs, prunes, storeIdentity } from "./enclave-closure"
+import {
+	imageKeeps,
+	isPruned,
+	PRUNED,
+	packageOf,
+	productionClosure,
+	prunedGlobs,
+	prunes,
+	RUNTIME_LOADS,
+	runtimeLoads,
+	storeIdentity,
+	unsafeSites,
+} from "./enclave-closure"
 
 const ROOT = join(import.meta.dir, "..", "..")
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8")
@@ -80,6 +92,167 @@ describe("enclave package store", () => {
 			expect(["", "net", "loaded", "net,loaded"], dir).toContain(marks)
 			expect(marks.endsWith("loaded"), dir).toBe(trace.get(dir) === "code")
 		}
+	})
+
+	test("nothing the image runs, its packages' files included, imports a pruned package other than as a type, and its own run-time loads are the listed ones", async () => {
+		// The Dockerfile's module-graph check finds the same thing, but only inside an image build.
+		const entrypoints = ["packages/tee-enclave/src", "packages/tee-policy/src"].flatMap((dir) =>
+			[...new Bun.Glob("**/*.ts").scanSync(join(ROOT, dir))]
+				.map((f) => `${dir}/${f}`)
+				.filter(imageKeeps)
+				.map((f) => join(ROOT, f)),
+		)
+		const pruned: string[] = []
+		const own = new Set<string>()
+		let fromPackages = 0
+		const build = await Bun.build({
+			entrypoints,
+			target: "bun",
+			throw: false,
+			plugins: [
+				{
+					name: "pruned-imports",
+					setup(b) {
+						b.onResolve({ filter: /.*/ }, ({ path, importer }) => {
+							if (importer.includes("/node_modules/")) fromPackages++
+							if (isPruned(packageOf(path))) pruned.push(`${importer.slice(ROOT.length + 1)} imports ${path}`)
+							return undefined
+						})
+						b.onLoad({ filter: /\.ts$/ }, ({ path }) => {
+							if (!path.includes("/node_modules/")) own.add(path)
+							return undefined
+						})
+					},
+				},
+			],
+		})
+		expect(build.logs.map(String)).toEqual([])
+		expect(fromPackages).toBeGreaterThan(0)
+		expect(pruned).toEqual([])
+		// The bundler follows static imports only: what the image's own sources load past them is listed and checked.
+		const loads = Object.fromEntries(
+			[...own]
+				.map((path) => [path.slice(ROOT.length + 1), runtimeLoads(readFileSync(path, "utf8"))] as const)
+				.filter(([, found]) => found.length > 0),
+		)
+		expect(loads).toEqual(RUNTIME_LOADS)
+		expect(unsafeSites(RUNTIME_LOADS, (file) => entrypoints.includes(join(ROOT, file)))).toEqual([])
+	})
+
+	test("every way a source can load past the bundler is a site, and only the pinned shapes are read as targets", () => {
+		const unpinned: Record<string, string> = {
+			"namespace createRequire": 'import * as mod from "node:module"\nconst r = mod.createRequire(import.meta.url)\nr("viem")',
+			"renamed createRequire": 'import { createRequire as mk } from "node:module"\nconst r = mk(import.meta.url)\nr("viem")',
+			"typed binding":
+				'import { createRequire } from "node:module"\nconst req: NodeRequire = createRequire(import.meta.url)\nreq("viem")',
+			"aliased require": "const r = require\nr(x)",
+			"nested createRequire": 'import { createRequire } from "node:module"\ncreateRequire(pathToFileURL(f))(x)',
+			"import.meta.require": "import.meta.require(d)",
+			"module.require": "module.require(d)",
+			"require.resolve": "require.resolve(d)",
+			"process.dlopen": "process.dlopen(m, p)",
+			"require with a space": "require (d)",
+			"import with a space": "await import (d)",
+			"URL with a trailing comma": 'new URL("./x.ts", import.meta.url,)',
+			"URL with a comment": 'new URL("./x.ts", /* here */ import.meta.url)',
+			"globalThis.URL": 'new globalThis.URL("./x.ts", import.meta.url)',
+			resolveSync: 'Bun.resolveSync("viem", import.meta.dir)',
+			"Worker on a path": 'new Worker("./w.ts")',
+			"a comment inside the call": 'const load = createRequire(import.meta.url)\nload(/* "ws" */ name)',
+			"a string mention": 'const s = "require(x)"',
+			"an exported require": 'export const x = require("viem")',
+			"an exported createRequire":
+				'import { createRequire } from "node:module"\nexport const r = createRequire(import.meta.url)\nr("viem")',
+			"an exported destructured require": "export const { require: r } = module\nr(d)",
+			"an exported string mention": 'export const s = "require(x)"',
+			"an exported default require": 'export default require("viem")',
+			"an exported computed import": "export const p = import(d)",
+			"an exported default import": 'export default await import("viem")',
+			"an exported Worker": 'export const w = new Worker("./w.ts")',
+			"an exported URL": 'export const u = new URL("./x.ts", import.meta.url)',
+			"an exported resolveSync": 'export const s = Bun.resolveSync("viem", import.meta.dir)',
+			"an exported import.meta.require": "export const m = import.meta.require(d)",
+			"an exported dlopen": "export const h = process.dlopen(m, p)",
+			"import.meta.resolve": "const p = import.meta.resolve(d)",
+			"Bun.resolve": 'const p = await Bun.resolve("viem", import.meta.dir)',
+			"Bun.resolve by key": 'const p = await Bun["resolve"]("viem", import.meta.dir)',
+			"Module._resolveFilename": "const p = Module._resolveFilename(d, null)",
+			"child_process fork": 'import { fork } from "node:child_process"\nfork("./x.ts")',
+		}
+		const missed = Object.entries(unpinned).filter(([, source]) => runtimeLoads(source).length === 0)
+		expect(missed.map(([form]) => form)).toEqual([])
+		expect(runtimeLoads('new URL("./x.ts", import.meta.url,)')).toEqual(["url ./x.ts"])
+		expect(runtimeLoads(unpinned["an exported createRequire"] ?? "")).toContain("unrecognized createRequire")
+		expect(runtimeLoads('const load = createRequire(import.meta.url)\nload(/* "ws" */ name)')).toEqual([
+			"createRequire load",
+			"unrecognized load",
+		])
+		const pinned = [
+			'import { createRequire } from "node:module"',
+			'import { Worker } from "node:worker_threads"',
+			"const requireCjs = createRequire(import.meta.url)",
+			'const native = requireCjs("secp256k1/bindings.js")',
+			'const entry = new URL("./worker-entry.ts", import.meta.url).href',
+			"new Worker(entry)",
+		].join("\n")
+		expect(runtimeLoads(pinned)).toEqual([
+			"createRequire requireCjs",
+			"require secp256k1/bindings.js",
+			"url ./worker-entry.ts",
+			"worker entry",
+		])
+		const none = [
+			'import { join } from "node:path"',
+			'import type { Hex } from "viem"',
+			'export { createRequire } from "node:module"',
+			'export * as path from "node:path"',
+			'const site = new URL("https://example.org")',
+			"join(a, b)",
+		]
+		expect(runtimeLoads(none.join("\n"))).toEqual([])
+	})
+
+	test("a listed site is refused unless it requires a package no PRUNED entry covers or resolves to a source the image runs", () => {
+		const runs = (file: string) => file === "packages/p/src/entry.ts"
+		const listed = {
+			"packages/p/src/a.ts": [
+				"createRequire load",
+				"require secp256k1/bindings.js",
+				"require ./bindings.js",
+				"require /usr/lib/x.node",
+				"require viem",
+				"require @zk-kit/eddsa-poseidon",
+				"url ./entry.ts",
+				"url ./other.ts",
+				"worker entry",
+				"unrecognized require",
+			],
+		}
+		expect(unsafeSites(listed, runs)).toEqual([
+			"packages/p/src/a.ts: require ./bindings.js",
+			"packages/p/src/a.ts: require /usr/lib/x.node",
+			"packages/p/src/a.ts: require viem",
+			"packages/p/src/a.ts: require @zk-kit/eddsa-poseidon",
+			"packages/p/src/a.ts: url ./other.ts",
+			"packages/p/src/a.ts: unrecognized require",
+		])
+		expect(packageOf("@zk-kit/eddsa-poseidon/dist/x.js")).toBe("@zk-kit/eddsa-poseidon")
+		expect(isPruned(packageOf("ethers/lib/x.js"))).toBe(true)
+	})
+
+	test("the image keeps every source but test files and the enclave's src/testing, as the Dockerfile deletes them", () => {
+		const files = [
+			"packages/tee-enclave/src/a.ts",
+			"packages/tee-enclave/src/a.test.ts",
+			"packages/tee-enclave/src/testing/b.ts",
+			"packages/tee-policy/src/c.test.ts",
+			"packages/tee-policy/src/testing/d.ts",
+		]
+		expect(files.filter(imageKeeps)).toEqual(["packages/tee-enclave/src/a.ts", "packages/tee-policy/src/testing/d.ts"])
+		const deletes = read("enclave/Dockerfile")
+		expect(deletes).toContain("find packages -name '*.test.ts' -delete")
+		expect(deletes).toContain("rm -rf packages/tee-enclave/src/testing")
+		expect([...deletes.matchAll(/rm -rf packages\/\S+/g)].map((m) => m[0])).toEqual(["rm -rf packages/tee-enclave/src/testing"])
 	})
 
 	test("the closure check passes only on an exact match", () => {

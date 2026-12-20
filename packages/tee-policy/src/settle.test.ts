@@ -76,7 +76,7 @@ const CASES: Negative[] = [
 	{ code: "S2_S1_INVALID", why: "S1's signature is the malleated twin of its key's", world: { signature: malleated } },
 	{
 		code: "S2_S1_INVALID",
-		why: "S1's signature takes the 0/1 parity form, which recovers the same key",
+		why: "S1's signature takes the 0/1 parity form, outside v's 27 or 28",
 		world: { signature: (h) => `${h.slice(0, 130)}0${Number.parseInt(h.slice(130), 16) - 27}` as Hex },
 	},
 	{

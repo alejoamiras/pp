@@ -16,7 +16,7 @@ export const SETTLE_REFUSALS = [
 	"S2_S1_MANY",
 	/** The logs under that tag are not one S1, and do not start with two complete ones. */
 	"S2_S1_MALFORMED",
-	/** S1's signature does not verify, recovers a key other than the one S1 publishes, or its `linkHash` is not `core`'s. */
+	/** S1's signature is not canonical or does not verify under the key S1 publishes, or its `linkHash` is not `core`'s. */
 	"S2_S1_INVALID",
 	/** `reg` does not prove S1's signer's `register_signer` leaf in a block of `archiveRoot`. */
 	"S2_SIGNER_UNREGISTERED",
@@ -71,8 +71,8 @@ export const SPEND_REFUSALS = [
 	/** The logs under that tag are not one S1, and do not start with two complete ones. */
 	"S1_INPUT_S1_MALFORMED",
 	/**
-	 * The creating S1's signature is not canonical or recovers no key, recovers a key other than the one the S1 publishes,
-	 * or its `linkHash` is not this request's.
+	 * The creating S1's signature is not canonical or does not verify under the key the S1 publishes, or its `linkHash` is
+	 * not this request's.
 	 */
 	"S1_INPUT_S1_INVALID",
 	/** `creation.reg` does not prove that key's `register_signer` leaf in the L1→L2 tree of a block of the anchor's archive. */
