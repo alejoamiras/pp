@@ -16,7 +16,7 @@ export const SETTLE_REFUSALS = [
 	"S2_S1_MANY",
 	/** The logs under that tag are not one S1, and do not start with two complete ones. */
 	"S2_S1_MALFORMED",
-	/** S1's signature does not verify, or its `linkHash` is not `core`'s. */
+	/** S1's signature does not verify, recovers a key other than the one S1 publishes, or its `linkHash` is not `core`'s. */
 	"S2_S1_INVALID",
 	/** `reg` does not prove S1's signer's `register_signer` leaf in a block of `archiveRoot`. */
 	"S2_SIGNER_UNREGISTERED",
@@ -24,6 +24,8 @@ export const SETTLE_REFUSALS = [
 	"S2_NULLIFIERS",
 	/** `anchor` is not S1's anchor block, or is not in `archiveRoot`. */
 	"S2_ANCHOR",
+	/** S1 is screened and T's block is later than S1's anchor block plus `SPEND_WINDOW`. */
+	"S2_EXPIRED",
 	/** T carries the message more times than S1's exits list it. */
 	"S2_EXIT_COUNT",
 ] as const
@@ -68,7 +70,10 @@ export const SPEND_REFUSALS = [
 	"S1_INPUT_S1_MANY",
 	/** The logs under that tag are not one S1, and do not start with two complete ones. */
 	"S1_INPUT_S1_MALFORMED",
-	/** The creating S1's signature is not canonical or recovers no key, or its `linkHash` is not this request's. */
+	/**
+	 * The creating S1's signature is not canonical or recovers no key, recovers a key other than the one the S1 publishes,
+	 * or its `linkHash` is not this request's.
+	 */
 	"S1_INPUT_S1_INVALID",
 	/** `creation.reg` does not prove that key's `register_signer` leaf in the L1→L2 tree of a block of the anchor's archive. */
 	"S1_INPUT_SIGNER",
@@ -81,6 +86,8 @@ export const SPEND_REFUSALS = [
 	"S1_INPUT_NULLIFIERS",
 	/** `creation.s1Anchor` is not the creating S1's anchor block, or is not in the anchor's archive. */
 	"S1_INPUT_ANCHOR",
+	/** The creating S1 is screened and the creating tx's block is later than its anchor block plus `SPEND_WINDOW`. */
+	"S1_INPUT_EXPIRED",
 ] as const
 
 /** The checks of a claims request's claims (`./claims`), in the order it makes them. */

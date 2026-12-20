@@ -91,6 +91,7 @@ COPY packages/bridge-spec/src/fields.ts /app/packages/bridge-spec/src/fields.ts
 COPY packages/bridge-spec/src/hash.ts /app/packages/bridge-spec/src/hash.ts
 COPY packages/bridge-spec/src/lean-imt-path.ts /app/packages/bridge-spec/src/lean-imt-path.ts
 COPY packages/bridge-spec/src/note-commitment.ts /app/packages/bridge-spec/src/note-commitment.ts
+COPY packages/bridge-spec/src/spend-window.ts /app/packages/bridge-spec/src/spend-window.ts
 COPY packages/bridge-spec/src/tags.ts /app/packages/bridge-spec/src/tags.ts
 COPY packages/tee-enclave/package.json /app/packages/tee-enclave/package.json
 COPY packages/tee-enclave/src /app/packages/tee-enclave/src

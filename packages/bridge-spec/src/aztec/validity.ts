@@ -1,18 +1,47 @@
 import { MAX_L2_TO_L1_MSGS_PER_TX, MAX_NOTE_HASHES_PER_TX, MAX_NULLIFIERS_PER_TX } from "@aztec-labs/constants"
 import { sha256 } from "@noble/hashes/sha2"
+import { Buffer32 } from "@aztec-labs/foundation/buffer"
+import { keccak256 } from "@aztec-labs/foundation/crypto/keccak"
+import { recoverPublicKey } from "@aztec-labs/foundation/crypto/secp256k1-signer"
+import { Signature } from "@aztec-labs/foundation/eth-signature"
 import type { Address, Hex } from "viem"
-import { BN254_P, bytes32, bytesToBigInt, concat, SpecRangeError, toHex } from "../fields"
+import { BN254_P, bytes32, bytesToBigInt, concat, SpecRangeError, toHex, word } from "../fields"
+import { SPEND_WINDOW } from "../spend-window"
+
+export { SPEND_WINDOW }
 
 /** `pp.bridge.validity.v1` read as a big-endian integer; normative as hex, like `TAGS`. */
 export const VALIDITY_V1: Hex = "0x000000000000000000000070702e6272696467652e76616c69646974792e7631"
 export const VALIDITY_V1_ASCII = "pp.bridge.validity.v1"
 
 /**
- * What one validity signature (S1) covers for one transaction and token: the deployment's `linkHash`, the anchor
- * block, and three lists of field elements: the nullifiers the transaction must emit (at least one), the siloed note
- * hashes of its outputs and the hashes of its L2→L1 exit messages. Each list is bounded by Aztec's per-tx maximum.
+ * The kinds of protected transaction an S1 covers, each one word in the digest and the payload. A transaction is of one
+ * kind: claims only, screened (transfers and screened exits), or ragequit only.
+ */
+export const VALIDITY_KINDS = { screened: 1n, ragequit: 2n, claims: 3n } as const
+export type ValidityKind = keyof typeof VALIDITY_KINDS
+
+/**
+ * Whether an S1 of `kind` anchored at `anchorTimestamp` is spent by a transaction landing at `txTimestamp`: only a
+ * screened S1 expires, and the bound is inclusive, as the protocol checks `expiration_timestamp >= block timestamp`.
+ */
+export const validityExpiredV1 = (kind: ValidityKind, anchorTimestamp: bigint, txTimestamp: bigint): boolean =>
+	kind === "screened" && txTimestamp > anchorTimestamp + SPEND_WINDOW
+
+/** `kind`'s word, or `FieldOutOfRange` naming `kind`. */
+export function validityKindWord(kind: ValidityKind): bigint {
+	const w = typeof kind === "string" && Object.hasOwn(VALIDITY_KINDS, kind) ? VALIDITY_KINDS[kind] : undefined
+	if (w === undefined) throw new SpecRangeError("FieldOutOfRange", "kind")
+	return w
+}
+
+/**
+ * What one validity signature (S1) covers for one transaction and token: its kind, the deployment's `linkHash`, the
+ * anchor block, and three lists of field elements: the nullifiers the transaction must emit (at least one), the siloed
+ * note hashes of its outputs and the hashes of its L2→L1 exit messages. Each list is bounded by Aztec's per-tx maximum.
  */
 export type ValidityBodyV1 = {
+	kind: ValidityKind
 	linkHash: Hex
 	anchorBlockHash: Hex
 	requiredNullifiers: readonly Hex[]
@@ -21,12 +50,13 @@ export type ValidityBodyV1 = {
 }
 
 /**
- * A published S1: the body, the enclave key that signed it (an L1 address), the L1→L2 tree index of that key's
- * registration message and the 65-byte `r ‖ s ‖ v` signature over `validityDigestV1(body)`. The signature covers
- * the body only: a reader recovers the signer and proves its registration, and uses `signer` and
- * `registrationLeafIndex` only to find that proof.
+ * A published S1: the body, the 64-byte secp256k1 key `x ‖ y` that signed it, the L1→L2 tree index of that key's
+ * registration message and the 65-byte `r ‖ s ‖ v` signature over `validityDigestV1(body)`. The signature covers the
+ * body only: a reader checks that the signature recovers to `signerKey`, then proves `signerKey`'s registration with a
+ * witness of its own. `registrationLeafIndex` is unsigned and only locates that registration for a reader that cannot
+ * search the tree; no reader trusts it.
  */
-export type ValidityV1 = ValidityBodyV1 & { signer: Address; registrationLeafIndex: bigint; signature: Hex }
+export type ValidityV1 = ValidityBodyV1 & { signerKey: Hex; registrationLeafIndex: bigint; signature: Hex }
 
 /** Each list's bounds, in the order the digest and the DA payload take them. */
 export const VALIDITY_LISTS = [
@@ -51,13 +81,15 @@ export function validityList(b: ValidityBodyV1, l: (typeof VALIDITY_LISTS)[numbe
 }
 
 /**
- * The 192-byte preimage `abi.encode(VALIDITY_V1, linkHash, anchorBlockHash, H(requiredNullifiers),
- * H(siloedNoteHashes), H(exitMessageHashes))`, where `H` is the `sha256` of the list's 32-byte words in order (an
- * empty list hashes the empty string). `linkHash` is a full `sha256`; every other word is a field element.
+ * The 224-byte preimage `abi.encode(VALIDITY_V1, kind, linkHash, anchorBlockHash, H(requiredNullifiers),
+ * H(siloedNoteHashes), H(exitMessageHashes))`, where `kind` is its `VALIDITY_KINDS` word and `H` is the `sha256` of the
+ * list's 32-byte words in order (an empty list hashes the empty string). `linkHash` is a full `sha256`; every other
+ * word is a field element.
  */
 export function validityPreimageV1(b: ValidityBodyV1): Uint8Array {
 	return concat([
 		bytes32(VALIDITY_V1, "tag"),
+		word(validityKindWord(b.kind)),
 		bytes32(b.linkHash, "linkHash"),
 		fieldBytes(b.anchorBlockHash, "anchorBlockHash"),
 		...VALIDITY_LISTS.map((l) => sha256(concat(validityList(b, l)))),
@@ -66,3 +98,30 @@ export function validityPreimageV1(b: ValidityBodyV1): Uint8Array {
 
 /** The digest an enclave signs for one transaction: the full `sha256` of the preimage, signed raw like S2. */
 export const validityDigestV1 = (b: ValidityBodyV1): Hex => toHex(sha256(validityPreimageV1(b)))
+
+/** 65 bytes `r ‖ s ‖ v` with `v ∈ {27, 28}`, the only form every reader takes; `recoverPublicKey` refuses a high `s`. */
+const SIGNATURE = /^0x[0-9a-f]{128}(1b|1c)$/i
+
+/**
+ * The S1 to publish from a signed body: the key that `signature` recovers to over the body's digest, in place of the
+ * signer's address, and the registration index the publisher found for it. Recovery goes through
+ * `@aztec-labs/foundation` because the enclave loads this module and ships no `viem`.
+ * @throws SpecRangeError `IndexOutOfRange` for an index outside [0, 2^64), the body's own code for a body the digest
+ * refuses, and `InvalidSignature` when the signature is not in the canonical form or does not recover to `signer`
+ */
+export function publishedValidityV1(
+	signed: ValidityBodyV1 & { signer: Address; signature: Hex },
+	registrationLeafIndex: bigint,
+): ValidityV1 {
+	const { signer, signature, ...body } = signed
+	if (typeof registrationLeafIndex !== "bigint" || registrationLeafIndex < 0n || registrationLeafIndex >= 1n << 64n)
+		throw new SpecRangeError("IndexOutOfRange", "registrationLeafIndex", String(registrationLeafIndex))
+	const digest = validityDigestV1(body)
+	let key: Buffer | undefined
+	try {
+		if (SIGNATURE.test(signature)) key = recoverPublicKey(Buffer32.fromString(digest), Signature.fromString(signature)).subarray(1)
+	} catch {}
+	if (key === undefined || `0x${keccak256(key).subarray(12).toString("hex")}` !== signer.toLowerCase())
+		throw new SpecRangeError("InvalidSignature", "signature")
+	return { ...body, signerKey: `0x${key.toString("hex")}`, registrationLeafIndex, signature }
+}
