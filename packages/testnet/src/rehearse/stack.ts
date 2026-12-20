@@ -4,7 +4,8 @@
  * `verify-deployment --bot`, `open`, `verify-deployment` refused and `--opened --bot` passing on the
  * opened entries. Then a second generation on the same target, as a redeploy runs it: its own file,
  * `deploy` and `verify-deployment` while the first bot runs, its bot beside that one, `open`, the canary
- * with its shield, and `pause` of the first generation alone. All through the real CLIs with
+ * with its shield up to its settle ({@link settleChecks}), and `pause` of the first generation alone. Each
+ * `deploy` binds the stack's own enclave registry. All through the real CLIs with
  * `--rehearse` and anvil's well-known keys, never the key file; then each generation's gas against the
  * budgets. The bots and the canary reach the stack's ASP through a recording front, and the run lists
  * every request each made.
@@ -37,7 +38,8 @@ import { addGas, budgetCheck, gasBySender } from "./gas"
 import { type Recorded, type Recorder, startRecorder } from "./recorder"
 import { type Event, startCli, untilEvent } from "./runner"
 import { assertNoKeyIn, expectedOf, loadScratch, must, promote, refuses, type Scratch, writeScratch } from "./scratch"
-import { STACK_STEPS, stepsOf } from "./steps"
+import { burnsOf, canaryToEnd, expectAll, settleChecks } from "./settles"
+import { CANARY_STEP, STACK_STEPS, stepsOf } from "./steps"
 
 const OWN = fileURLToPath(new URL("../../deployments/testnet-own.json", import.meta.url))
 const ANVIL_MNEMONIC = "test test test test test test test test test test test junk"
@@ -386,16 +388,13 @@ async function fundSponsor(s: Scratch, l2Secret: Hex, previous: string[]): Promi
 type ReportCheck = { windowLeftSec: string; poolRootParity: boolean; rootTimeParity: boolean }
 
 /**
- * The canary must exit 0; its report stays in its run dir for a failure. A pass's run dir is deleted with
- * the rest, so its summary is logged here and returned.
+ * The canary must run every step to its settle and end as {@link settleChecks} holds it; its report stays in its run
+ * dir for a failure. A passing part's run dir is deleted with the rest, so its summary is logged here and returned.
  */
 async function canary(s: Scratch, post: Event): Promise<CanarySummary> {
-	const events = await must(s, "canary", [s.file, "--min-sequence", String(post.sequence), "--post", String(post.txHash)])
-	const report = events.find((e) => e.event === "canary-report")
-	if (report?.exitClass !== "PASS") throw new Error(`the canary reported ${String(report?.exitClass)}`)
-	const text = readFileSync(String(report.path), "utf8")
-	s.outputs.push(text)
-	const { oneTx, checks } = JSON.parse(text) as { oneTx: boolean; checks: ReportCheck[] }
+	const run = await canaryToEnd(s, [s.file, "--min-sequence", String(post.sequence), "--post", String(post.txHash)])
+	expectAll("the canary", settleChecks(run, burnsOf(run.report)), run.report)
+	const { oneTx, checks } = run.report as { oneTx: boolean; checks: ReportCheck[] }
 	const summary = {
 		oneTx,
 		windowLeftSec: checks.map((c) => c.windowLeftSec),
@@ -480,7 +479,7 @@ export async function stackRehearsal(manifestPath: string, log: (line: string) =
 			await openedWithBot(g2.s)
 		})
 		mark("canary")
-		const canaryRun = await step("canary on generation 2", () => canary(g2.s, g2Bot.ready))
+		const canaryRun = await step(CANARY_STEP, () => canary(g2.s, g2Bot.ready))
 		mark("pause, bots stop")
 		const pauseFrom = await l1.getBlockNumber()
 		await step("pause generation 1; generation 2 stays open, its births counted", async () => {

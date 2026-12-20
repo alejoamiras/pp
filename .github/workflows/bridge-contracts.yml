@@ -84,10 +84,13 @@ jobs:
               - 'packages/bridge-core/package.json'
               - 'packages/label-paths/src/**'
               - 'packages/label-paths/package.json'
-              # testnet's creation-code test, which the forge job runs, and what it loads.
+              # testnet's creation-code test and deploy's registry test, which the forge job runs, and what they load.
               - 'packages/testnet/creation-codes.json'
               - 'packages/testnet/src/creation.ts'
               - 'packages/testnet/src/creation.test.ts'
+              - 'packages/testnet/src/cli.test.ts'
+              - 'packages/testnet/src/cli/deploy.ts'
+              - 'packages/testnet/src/guards.ts'
               - 'packages/testnet/src/test-support.ts'
               - 'packages/testnet/src/keyfile.ts'
               - 'packages/testnet/src/errors.ts'

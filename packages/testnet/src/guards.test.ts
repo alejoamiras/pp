@@ -24,6 +24,7 @@ import { generateKey, keyFilePath } from "./keyfile"
 import { redact } from "./redact"
 import { scratchHome, writeKeyFile } from "./test-support"
 import { toStackManifest } from "./manifest"
+import { serializeStackManifest, type TeeRegistryReader } from "@pp/bridge-core"
 import { loopback } from "./network"
 import { configuredTarget, parseDeployment, requireSections, serializeDeployment, type TestnetDeployment } from "./schema"
 
@@ -165,8 +166,44 @@ describe("the guards", () => {
 		expect(() => assertDeployable({ expected: recorded.expected })).toThrow(refusedBy("expected"))
 	})
 
-	it("names no enclave registry on any chain, so no generation is deployed bound to one that cannot co-sign", () => {
-		for (const chainId of [11155111, 31337]) expect(() => teeRegistryFor(chainId)).toThrow(refusedBy("enclave"))
+	it("binds no enclave registry off the local stack, and on it the stack generation's own, only while it holds a key", async () => {
+		const [implementation, registry, tee] = [
+			"0x00000000000000000000000000000000000000c1",
+			addressOf(generatePrivateKey()),
+			addressOf(generatePrivateKey()),
+		]
+		const reads: string[] = []
+		const l1 = (held: boolean) =>
+			({
+				readContract: async (q: { address: Address; functionName: string; args?: [Address] }) => {
+					reads.push(`${q.functionName}@${q.address}`)
+					if (q.functionName === "IMPLEMENTATION") return implementation
+					if (q.functionName === "TEE_REGISTRY") return registry
+					return held && q.args?.[0] === tee
+				},
+				getContractEvents: async (q: { address: Address }) => {
+					reads.push(`TEEAdded@${q.address}`)
+					return [{ args: { tee } }]
+				},
+			}) as unknown as TeeRegistryReader
+		const enclave = (message: RegExp) => ({ name: "GuardError", guard: "enclave", message: expect.stringMatching(message) })
+		for (const mode of [LIVE, FORK]) await expect(teeRegistryFor(mode, l1(true))).rejects.toMatchObject(enclave(/chain 11155111/))
+		const noGeneration: Mode = { kind: "rehearse", manifest: stackManifest(own.network) }
+		await expect(teeRegistryFor(noGeneration, l1(true))).rejects.toMatchObject(enclave(/has no generation/))
+		expect(reads).toEqual([])
+		const path = join(scratchHome(), "stack.json")
+		writeFileSync(path, serializeStackManifest(toStackManifest(own)))
+		const stack: Mode = { kind: "rehearse", manifest: path }
+		await expect(teeRegistryFor(stack, l1(false))).rejects.toMatchObject(enclave(/holds no registered key/))
+		reads.length = 0
+		expect(await teeRegistryFor(stack, l1(true))).toBe(registry)
+		const factory = requireSections(own, ["bridge"]).bridge.factory
+		expect(reads).toEqual([
+			`IMPLEMENTATION@${factory}`,
+			`TEE_REGISTRY@${implementation}`,
+			`TEEAdded@${registry}`,
+			`isTeeRegistered@${registry}`,
+		])
 	})
 
 	it("lets only the measured image's PCR0 be pinned outside a local rehearsal, and never a TEST-ONLY one", () => {

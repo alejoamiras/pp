@@ -651,7 +651,7 @@ describe("CI behavior-gating guard", () => {
 	})
 
 	// Both suites skip without the forge artifacts, and this is the one job that builds them.
-	test("the forge job runs every artifact pin behind its artifact checks, and its filter covers the creation list", () => {
+	test("the forge job runs every artifact pin and the deploy registry test behind its artifact checks, and its filter covers both", () => {
 		const step = workflow("_bridge-contracts.yml").jobs.forge.steps.find((s: Step) => s.name?.startsWith("ABI pins"))
 		const lines: string[] = step.run
 			.trim()
@@ -660,6 +660,7 @@ describe("CI behavior-gating guard", () => {
 		const runs = [
 			"bun run --cwd packages/bridge-core test -- factory-abi",
 			"bun run --cwd packages/testnet test -- src/creation.test.ts",
+			`bun run --cwd packages/testnet test -- src/cli.test.ts -t "deploy's enclave registry"`,
 		]
 		const lastCheck = lines.findLastIndex((l) => l.startsWith("test -f "))
 		for (const run of runs) expect(lines.indexOf(run), run).toBeGreaterThan(lastCheck)
@@ -669,6 +670,9 @@ describe("CI behavior-gating guard", () => {
 			"packages/testnet/creation-codes.json",
 			"packages/testnet/src/creation.ts",
 			"packages/testnet/src/creation.test.ts",
+			"packages/testnet/src/cli.test.ts",
+			"packages/testnet/src/cli/deploy.ts",
+			"packages/testnet/src/guards.ts",
 		])
 			expect(contracts, path).toContain(path)
 	})
