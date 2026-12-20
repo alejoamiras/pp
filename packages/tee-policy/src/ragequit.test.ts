@@ -149,6 +149,21 @@ describe("checkValidity, ragequit", () => {
 				"S1_UNBALANCED",
 			],
 			["a payee that is the portal", { ...r, exits: [{ ...exit!, payee: r.core.portal }] }, "S1_EXIT_PAYEE"],
+			[
+				"another account's key for a note T0 does not hold",
+				changed({ heldAt: [] }).then((q) => ({
+					...q,
+					spends: [
+						{ ...q.spends[0]!, binder: { kind: "masterNhk", nhkM: deriveMasterNullifierHidingSecretKey(fixtureSecretKey(1)) } },
+					],
+				})),
+				"S1_BINDER",
+			],
+			[
+				"an unregistered key's S1 that does not list the note",
+				changed({ signer: "pp.fixture.unregistered.v1", listed: () => [Fr.random()] }),
+				"S1_INPUT_SIGNER",
+			],
 			["a zero payee", { ...r, exits: [{ ...exit!, payee: `0x${"0".repeat(40)}` }] }, "S1_EXIT_PAYEE"],
 		]
 		const got = await Promise.all(cases.map(async ([, req]) => refusal(await req)))
