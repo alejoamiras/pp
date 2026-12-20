@@ -3,16 +3,15 @@
  * `archiveRoot`, which the portal checks is `archiveAt(checkpointNumber)` before it pays, so nothing is taken on the
  * client's word but the request's shape. A refusal names the first check that fails, in `SETTLE_REFUSALS`' order.
  */
-import { ARCHIVE_HEIGHT } from "@aztec-labs/constants"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
-import { MembershipWitness } from "@aztec-labs/foundation/trees"
 import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
 import { ACTOR_NUMBER_MAX, registerSignerLeaf } from "@pp/bridge-spec/aztec/register-signer"
 import type { ValidityV1 } from "@pp/bridge-spec/aztec/validity"
 import { type CosignExitV2, exitIdOf } from "@pp/bridge-spec/cosign"
+import { inArchive } from "./archive"
 import { derive, publicInput } from "./constrained"
-import { verifyBlockHeaderInArchive, verifyL1ToL2MessageMembership } from "./membership"
-import type { ArchiveWitness, SettleRequestV2 } from "./policy-signer"
+import { verifyL1ToL2MessageMembership } from "./membership"
+import type { SettleRequestV2 } from "./policy-signer"
 import type { SettleRefusal } from "./refusals"
 import { type OneS1, oneS1, s1Signer } from "./s1"
 import { verifyAndDecodeArchivedTxEffects } from "./verify-and-decode-tx-effects"
@@ -62,10 +61,6 @@ function rootOf(req: SettleRequestV2): Root {
 		return refuse("S2_TX_NOT_IN_ARCHIVE")
 	}
 }
-
-/** `w`'s header proven into `root` at the leaf its block number names. */
-const inArchive = (w: ArchiveWitness, root: Root) =>
-	verifyBlockHeaderInArchive(w.header, new MembershipWitness(ARCHIVE_HEIGHT, BigInt(w.header.getBlockNumber()), w.siblingPath), root)
 
 /** T's effect, proven into a block of `root`. */
 async function provenTx(req: SettleRequestV2, root: Root) {
