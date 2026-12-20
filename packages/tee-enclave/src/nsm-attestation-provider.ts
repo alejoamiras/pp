@@ -36,7 +36,7 @@ export class NsmAttestationProvider implements AttestationProvider {
 				else if (document.length === 0) reject(new Error("nsm-attest printed no document"))
 				else resolve(document)
 			})
-			// Kept for the close handler: a helper that exits unread breaks the pipe, and its exit status comes first.
+			// Kept for the close handler: a helper that exits unread can break the pipe, and its exit status comes first.
 			proc.stdin.on("error", (err: NodeJS.ErrnoException) => {
 				inputError = err
 			})

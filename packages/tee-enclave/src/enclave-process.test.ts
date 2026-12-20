@@ -12,7 +12,7 @@ import { randomBytes } from "node:crypto"
 import * as net from "node:net"
 import { fileURLToPath } from "node:url"
 
-import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest"
+import { afterAll, beforeAll, describe, expect, it } from "vitest"
 
 import { AttestationDataSchema } from "./attestation/attestation-data"
 import { SETTLE_REFUSALS } from "@pp/tee-policy/refusals"
@@ -57,6 +57,15 @@ function callOrClosed(port: number, method: string, params?: unknown): Promise<s
 	})
 }
 
+/** Every enclave this file spawns, reaped at its end whether or not it ever listened. */
+const spawned = new Set<ChildProcess>()
+
+afterAll(() => {
+	for (const child of spawned) {
+		if (child.exitCode === null && child.signalCode === null && child.pid) process.kill(-child.pid, "SIGKILL")
+	}
+})
+
 /**
  * The enclave as a child process in its own process group, on a port the OS picks; everything it writes is kept.
  * Teardown kills that group only.
@@ -67,6 +76,7 @@ async function startEnclave(env: Record<string, string> = {}): Promise<{ child: 
 		env: { ...process.env, ...env, OXIDE_TEE_LISTEN_PORT: "0" },
 		stdio: ["ignore", "pipe", "pipe"],
 	})
+	spawned.add(child)
 	let output = ""
 	const port = await new Promise<number>((resolve, reject) => {
 		const take = (chunk: Buffer) => {
@@ -87,10 +97,6 @@ describe("the enclave as a child process", () => {
 	beforeAll(async () => {
 		enclave = await startEnclave()
 	}, 60_000)
-
-	afterAll(() => {
-		if (enclave?.child.pid) process.kill(-enclave.child.pid, "SIGKILL")
-	})
 
 	it("signs with the attested key, and one exit asked on two workers at once signs once", async () => {
 		const { userData } = await AttestationDataSchema.parseAsync(JSON.parse(await call(enclave.port, "getAttestation")).result)
@@ -134,9 +140,6 @@ describe("an enclave whose key may sign once", () => {
 	it("signs one exit, then ends the process at the next instead of signing it", async () => {
 		const enclave = await startEnclave({ PP_TEE_MOCK_SIGNATURE_LIMIT: "1" })
 		const { child } = enclave
-		onTestFinished(() => {
-			if (child.exitCode === null && child.signalCode === null && child.pid) process.kill(-child.pid, "SIGKILL")
-		})
 		// `close` follows the last of its output, so the log line below is in by then.
 		const closed = new Promise<number | null>((resolve) => child.once("close", resolve))
 		const [first, second] = await Promise.all([settleWorld(CORE), settleWorld(CORE)])
