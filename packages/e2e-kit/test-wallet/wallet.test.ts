@@ -20,3 +20,11 @@ describe("TestWallet.importSeed", () => {
 		expect(keys.nhkOf(dedicated.toString())?.equals(deriveMasterNullifierHidingSecretKey(secretKey))).toBe(true)
 	})
 })
+
+describe("TestWallet.sealValidityRequest", () => {
+	it("is a full-profile method: a plain wallet refuses the call", () => {
+		const wallet = new TestWallet(...([{}, {}, {}, {}] as unknown as ConstructorParameters<typeof TestWallet>))
+		expect(wallet.profile).toBe("plain")
+		expect(() => wallet.sealValidityRequest("{}", "0x01")).toThrow("Unsupported wallet method: sealValidityRequest")
+	})
+})

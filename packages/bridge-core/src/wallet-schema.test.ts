@@ -44,6 +44,7 @@ describe("wallet schema", () => {
 			{ ...ok, responseKey: `0x${"cd".repeat(17)}` },
 			{ ok: true, payload: ok.payload },
 			{ ok: "true", payload: ok.payload, responseKey: ok.responseKey },
+			{ payload: ok.payload, responseKey: ok.responseKey },
 		]
 		for (const r of refused) expect(SealValidityResultSchema.safeParse(r).success, JSON.stringify(r)).toBe(false)
 	})

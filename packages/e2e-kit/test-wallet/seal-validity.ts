@@ -1,8 +1,8 @@
 /**
  * `sealValidityRequest`, wallet side. The page sends a validity request with no `binder` on any spend and the enclave's
  * L1 address; the wallet checks the enclave against its own pin, asks for consent, fills each spend's `nhkM` and seals
- * the whole request to the enclave's registered key. The checks run in the closed list's order, and none before
- * consent reads the wallet's accounts.
+ * the whole request to the enclave's registered key. Its checks run in the closed list's order, the pin's one read
+ * standing for the pin's codes, and none before consent reads the wallet's accounts.
  */
 import type { GrumpkinScalar } from "@aztec-labs/foundation/curves/grumpkin"
 import type { Fr } from "@aztec-labs/foundation/curves/bn254"
@@ -20,7 +20,6 @@ export type ConsentRequest = { accounts: string[]; tee: Address; operation: "sig
 
 export interface SealValidityDeps {
 	pin: DeploymentTeePin | null
-	/** @throws when the node cannot answer; the call then fails as a transport fault, not a refusal */
 	endpoints(): Promise<RollupEndpoints>
 	readPin(i: TeePinInput, tee: Address): Promise<TeePinResult>
 	consent(c: ConsentRequest): Promise<boolean>
@@ -37,8 +36,9 @@ export interface SealValidityDeps {
 export class BridgeKeys {
 	readonly #nhk = new Map<string, GrumpkinScalar>()
 
+	/** Keeps `account`'s nhkM only when `dedicated` is `true` itself; a seed's field comes from untyped JSON. */
 	keep(account: string, secretKey: Fr, dedicated: boolean): void {
-		if (dedicated) this.#nhk.set(account, deriveMasterNullifierHidingSecretKey(secretKey))
+		if (dedicated === true) this.#nhk.set(account, deriveMasterNullifierHidingSecretKey(secretKey))
 	}
 
 	nhkOf(account: string): GrumpkinScalar | undefined {
@@ -72,8 +72,9 @@ async function requestOf(draft: string): Promise<ValidityRequestV1 | undefined> 
 
 /**
  * Seals `draft`, with each spend's `nhkM` filled, as `{"method":"signValidity","params":…}` to the key `tee` registered
- * under the wallet's pin, or refuses with the first code that applies.
- * @throws only when the node or the sealer fails, which is a transport fault rather than an answer about the request
+ * under the wallet's pin, or refuses with the code of the first check that fails.
+ * @throws whatever a dependency throws (the node, the wallet's PXE, the consent prompt, the sealer): a fault in the
+ *   call, not an answer about the request
  */
 export async function sealValidity(draft: string, tee: string, d: SealValidityDeps): Promise<SealValidityResult> {
 	const request = await requestOf(draft)

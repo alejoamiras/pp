@@ -2,9 +2,10 @@ import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { CompleteAddress } from "@aztec-labs/stdlib/contract"
 import { deriveMasterNullifierHidingSecretKey } from "@aztec-labs/stdlib/keys"
 import { TEE_PIN_REFUSALS, type TeePinResult } from "@pp/bridge-core/tee-pin"
-import type { WalletRefusal } from "@pp/bridge-core/wallet-schema"
+import { SealValidityResultSchema, type WalletRefusal } from "@pp/bridge-core/wallet-schema"
 import { syntheticValidityDraft } from "@pp/tee-policy/fixtures/synthetic"
 import { ValidityRequestV1Schema } from "@pp/tee-policy/requests"
+import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import type { Hex } from "viem"
 import { beforeAll, describe, expect, it } from "vitest"
 import { BridgeKeys, type SealValidityDeps, sealValidity } from "./seal-validity"
@@ -28,12 +29,19 @@ beforeAll(async () => {
 
 /** A wallet whose every step answers as given and logs each call it gets, in order. */
 function wallet(
-	over: Partial<{ pin: SealValidityDeps["pin"]; key: TeePinResult; consent: boolean; held: string[]; dedicated: boolean }> = {},
+	over: Partial<{
+		pin: SealValidityDeps["pin"]
+		key: TeePinResult
+		consent: boolean
+		held: string[]
+		dedicated: boolean
+		keys: BridgeKeys
+	}> = {},
 ) {
 	const calls: string[] = []
 	const sealed: { recipient?: { x: Uint8Array; y: Uint8Array }; plaintext?: string } = {}
-	const keys = new BridgeKeys()
-	keys.keep(owner.address.toString(), secretKey, over.dedicated ?? true)
+	const keys = over.keys ?? new BridgeKeys()
+	if (!over.keys) keys.keep(owner.address.toString(), secretKey, over.dedicated ?? true)
 	const deps: SealValidityDeps = {
 		pin: "pin" in over ? (over.pin ?? null) : PIN,
 		endpoints: async () => {
@@ -71,11 +79,8 @@ const text = () => JSON.stringify(draft)
 describe("sealValidity", () => {
 	it("fills each spend's nhkM after consent and seals the whole request to the registered key", async () => {
 		const w = wallet()
-		await expect(sealValidity(text(), TEE, w.deps)).resolves.toEqual({
-			ok: true,
-			payload: "0xabcd",
-			responseKey: `0x${"ef".repeat(16)}`,
-		})
+		const result = await sealValidity(text(), TEE, w.deps)
+		expect(SealValidityResultSchema.parse(result)).toEqual({ ok: true, payload: "0xabcd", responseKey: `0x${"ef".repeat(16)}` })
 		expect(w.calls).toEqual(["endpoints", `readPin ${TEE} 1`, `consent ${owner.address} ${TEE} signValidity`, "held", "nhkOf", "seal"])
 		expect(w.sealed.recipient).toEqual({ x: new Uint8Array(32).fill(0x11), y: new Uint8Array(32).fill(0x22) })
 		const inner = JSON.parse(w.sealed.plaintext!)
@@ -85,14 +90,50 @@ describe("sealValidity", () => {
 		expect(request.spends.map((s) => s.binder.nhkM.toString())).toEqual([deriveMasterNullifierHidingSecretKey(secretKey).toString()])
 	})
 
+	it("seals each owner's own nhkM in a request of several spends and owners, and nothing if one owner is not dedicated", async () => {
+		const other = await CompleteAddress.random()
+		const otherSecret = new Fr(6n)
+		const [a] = draft.spends as Record<string, unknown>[]
+		const [b] = (await syntheticValidityDraft(other)).spends as Record<string, unknown>[]
+		const several = JSON.stringify({ ...draft, spends: [a, { ...b, label: word("03") }, { ...a, label: word("04") }] })
+		const keys = new BridgeKeys()
+		keys.keep(owner.address.toString(), secretKey, true)
+		keys.keep(other.address.toString(), otherSecret, true)
+		const held = [owner.address.toString(), other.address.toString()]
+		const w = wallet({ keys, held })
+		expect((await sealValidity(several, TEE, w.deps)).ok).toBe(true)
+		expect(w.calls).toContain(`consent ${owner.address},${other.address} ${TEE} signValidity`)
+		const sealed = await ValidityRequestV1Schema.parseAsync(JSON.parse(w.sealed.plaintext!).params)
+		const nhk = (k: Fr) => deriveMasterNullifierHidingSecretKey(k).toString()
+		expect(sealed.spends.map((s) => s.binder.nhkM.toString())).toEqual([nhk(secretKey), nhk(otherSecret), nhk(secretKey)])
+		const drafted = await ValidityRequestV1Schema.parseAsync({
+			...JSON.parse(several),
+			spends: sealed.spends.map((s, i) => ({ ...JSON.parse(several).spends[i], binder: JSON.parse(jsonStringify(s.binder)) })),
+		})
+		expect(jsonStringify(sealed)).toBe(jsonStringify(drafted))
+
+		const half = new BridgeKeys()
+		half.keep(owner.address.toString(), secretKey, true)
+		half.keep(other.address.toString(), otherSecret, false)
+		const refused = wallet({ keys: half, held })
+		await expect(sealValidity(several, TEE, refused.deps)).resolves.toEqual(refusal("ACCOUNT_NOT_DEDICATED"))
+		expect(refused.calls).not.toContain("seal")
+	})
+
 	it("refuses a draft that is not a request without binders, or an enclave that is not an address, before anything else", async () => {
 		const spends = draft.spends as Record<string, unknown>[]
 		const drafts = [
 			"not json",
 			"[]",
+			"null",
+			"42",
+			JSON.stringify({ ...draft, spends: undefined }),
 			JSON.stringify({ ...draft, spends: spends.map((s) => ({ ...s, binder: { kind: "masterNhk", nhkM: word("00") } })) }),
+			JSON.stringify({ ...draft, spends: spends.map((s) => ({ ...s, binder: null })) }),
 			JSON.stringify({ ...draft, spends: [null] }),
 			JSON.stringify({ ...draft, anchor: undefined }),
+			// A field element at or above the modulus makes the schema's parser throw rather than report an issue.
+			JSON.stringify({ ...draft, spends: spends.map((s) => ({ ...s, label: word("ff") })) }),
 		]
 		for (const d of drafts) {
 			const w = wallet({ pin: null })
@@ -118,9 +159,9 @@ describe("sealValidity", () => {
 	})
 
 	it("reads no account before consent, and seals nothing for an account it does not hold or did not import for the bridge", async () => {
-		const denied = wallet({ consent: false })
+		const denied = wallet({ consent: false, held: [], dedicated: false })
 		await expect(sealValidity(text(), TEE, denied.deps)).resolves.toEqual(refusal("CONSENT_DENIED"))
-		expect(denied.calls.at(-1)).toMatch(/^consent /)
+		expect(denied.calls).toEqual(["endpoints", `readPin ${TEE} 1`, `consent ${owner.address} ${TEE} signValidity`])
 		const notHeld = wallet({ held: [] })
 		await expect(sealValidity(text(), TEE, notHeld.deps)).resolves.toEqual(refusal("ACCOUNT_NOT_HELD"))
 		expect(notHeld.calls.at(-1)).toBe("held")
@@ -139,7 +180,9 @@ describe("sealValidity", () => {
 		const keys = new BridgeKeys()
 		keys.keep("a", secretKey, false)
 		keys.keep("b", secretKey, true)
+		keys.keep("c", secretKey, "true" as unknown as boolean)
 		expect(keys.nhkOf("a")).toBeUndefined()
+		expect(keys.nhkOf("c")).toBeUndefined()
 		expect(keys.nhkOf("b")?.equals(deriveMasterNullifierHidingSecretKey(secretKey))).toBe(true)
 		expect(JSON.stringify(keys)).toBe("{}")
 		expect(Object.keys(keys)).toEqual([])
