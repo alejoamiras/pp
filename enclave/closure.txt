@@ -3,7 +3,8 @@
 # this file. The mark net names a package whose own .js, .mjs or .cjs files match this extended regular expression, a
 # heuristic rather than a boundary:
 # node:(net|http|https|http2|tls|dgram)|(require\(|from )["'](net|http|https|http2|tls|dgram|ws)["']|\bfetch\(|new WebSocket\(
-# The mark loaded names a package that enclave/load-trace.txt gives the verdict code.
+# The mark loaded names a package that enclave/load-trace.txt gives the verdict code. It is copied from that recorded
+# trace, not measured by this build, so --check compares it with the trace and not with what the image loads.
 @adraffy+ens-normalize@1.10.1	
 @adraffy+ens-normalize@1.11.1	
 @aws+lambda-invoke-store@0.3.0	
