@@ -154,6 +154,8 @@ test("the stack guard keeps Barretenberg out of the page's first chunks and cryp
 		[REQUESTS, [SYNC]],
 	])
 	expect(barretenbergLeaks(chunks({}), rawFirst, REQUESTS)).toEqual([`${REQUESTS} imports ${SYNC} statically`])
+	const rawOnly = new Map([[`${REQUESTS}?raw`, []]])
+	expect(barretenbergLeaks(chunks({}), rawOnly, REQUESTS)).toEqual([`${REQUESTS} is not in the module graph`])
 })
 
 const ARTIFACT = resolveExportedAsset("@aztec-labs/noir-contracts.js", "artifacts/sponsored_fpc_contract-SponsoredFPC", {

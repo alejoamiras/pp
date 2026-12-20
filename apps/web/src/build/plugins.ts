@@ -179,9 +179,10 @@ export function barretenbergLeaks(chunks: readonly ChunkView[], imports: StaticI
 		if (!initial.has(c.fileName)) continue
 		for (const id of c.moduleIds) if (atLoad(located(id))) leaks.push(`${c.fileName} holds ${id}`)
 	}
-	// A query spelling (`?raw`) names the adapter's file without its imports, so every spelling is walked.
+	// A query spelling (`?raw`) names the adapter's file without its imports: every spelling is walked, and only the
+	// plain one shows the adapter is in the graph.
 	const adapters = [...imports.keys()].filter((id) => located(id) === requestAdapter)
-	if (adapters.length === 0) return [...leaks, `${requestAdapter} is not in the module graph`]
+	if (!adapters.some((id) => fileOf(id) === bare(id))) return [...leaks, `${requestAdapter} is not in the module graph`]
 	for (const adapter of adapters)
 		for (const id of staticGraph(imports, adapter))
 			if (CRYPTO_SYNC.test(located(id))) leaks.push(`${requestAdapter} imports ${id} statically`)
