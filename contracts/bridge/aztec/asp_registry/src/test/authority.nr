@@ -1,8 +1,9 @@
 use crate::AspRootRegistry::{self, BirthIntakeChanged, ListSizes, PosterChanged, RootPosted, RootRecord};
 use crate::test::utils::{BIRTH_ROOT, current, event_logs, post_at, post_kept_at, POOL_ROOT, raw_sizes, setup, sizes};
+use crate::update_lock::{update_delay_of, UPDATE_DELAY};
 use pp_hash::hash_2;
 use aztec::{
-    protocol::{address::AztecAddress, traits::ToField},
+    protocol::{address::AztecAddress, constants::CONTRACT_INSTANCE_REGISTRY_CONTRACT_ADDRESS, traits::ToField},
     test::helpers::test_environment::TestEnvironment,
 };
 
@@ -14,6 +15,16 @@ unconstrained fn constructor_rejects_zero_admin() {
         deployer,
         AspRootRegistry::interface().constructor(AztecAddress::zero(), deployer, deployer),
     );
+}
+
+#[test]
+unconstrained fn constructor_locks_class_updates() {
+    let s = setup();
+    let delay = s.env.public_context_at(
+        CONTRACT_INSTANCE_REGISTRY_CONTRACT_ADDRESS,
+        |context| update_delay_of(context, s.registry),
+    );
+    assert_eq(delay, UPDATE_DELAY);
 }
 
 #[test(should_fail_with = "Attempted to emit duplicate nullifier")]

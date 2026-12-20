@@ -1,5 +1,6 @@
 birth_intake_at_anchor_rejects_unset
 birth_intake_at_anchor_returns_anchor_value
+constructor_locks_class_updates
 constructor_rejects_second_call
 constructor_rejects_zero_admin
 live_roots_accepts_any_age
