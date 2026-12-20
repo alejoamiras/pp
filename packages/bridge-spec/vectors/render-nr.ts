@@ -432,13 +432,20 @@ const SECTION_TESTS: Record<string, (s: Sections) => string> = {
 				'        assert(ours == leaf, f"registerSigner[{i}]");',
 			].join("\n"),
 		),
-	// A payload prefix long enough to hold the anchor's place, whatever words follow it.
+	// A payload prefix long enough to hold the anchor's and the kind's places, whatever words follow them. Whether the
+	// case is screened comes from its kind's name, so the token's screened check is held to the word the spec writes.
 	validityAnchor: (s) =>
 		sectionTest(
 			"validity_anchor",
-			`([Field; ${ANCHOR_WINDOW}], Field)`,
-			s.validity.map((c) => tuple([`[${c.payload.slice(0, ANCHOR_WINDOW).map(n).join(", ")}]`, n(c.anchorBlockHash)])),
-			'        let (prefix, anchor) = cases[i];\n        assert(prefix[VALIDITY_ANCHOR_INDEX] == anchor, f"validity[{i}]");',
+			`([Field; ${ANCHOR_WINDOW}], Field, bool)`,
+			s.validity.map((c) =>
+				tuple([`[${c.payload.slice(0, ANCHOR_WINDOW).map(n).join(", ")}]`, n(c.anchorBlockHash), String(c.kind === "screened")]),
+			),
+			[
+				"        let (prefix, anchor, screened) = cases[i];",
+				'        assert(prefix[VALIDITY_ANCHOR_INDEX] == anchor, f"validity[{i}]");',
+				'        assert((prefix[VALIDITY_KIND_INDEX] == VALIDITY_KIND_SCREENED) == screened, f"validity[{i}]");',
+			].join("\n"),
 		),
 	blockHeader: (s) =>
 		sectionTest(
@@ -519,7 +526,7 @@ use pp_hash::validity_da::{
 };
 use aztec::protocol::abis::block_header::BlockHeader;
 use aztec::protocol::traits::Hash;
-use pp_hash::validity_da::VALIDITY_ANCHOR_INDEX;
+use pp_hash::validity_da::{VALIDITY_ANCHOR_INDEX, VALIDITY_KIND_INDEX, VALIDITY_KIND_SCREENED};
 
 /// A transaction's private logs publishing \`payload\` under \`siloed_tag\`: its header, then its chunks in order.
 unconstrained fn s1_logs(

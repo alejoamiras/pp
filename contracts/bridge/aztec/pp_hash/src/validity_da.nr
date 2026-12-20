@@ -22,6 +22,10 @@ pub global MAX_VALIDITY_PAYLOAD: u32 = MAX_VALIDITY_CHUNKS * VALIDITY_FIELDS_PER
 pub global VALIDITY_HEADER_LEN: u32 = 4;
 /// Where `encodeValidityPayloadV1` puts the S1's `anchorBlockHash`.
 pub global VALIDITY_ANCHOR_INDEX: u32 = 2;
+/// Where `encodeValidityPayloadV1` puts the S1's kind word.
+pub global VALIDITY_KIND_INDEX: u32 = 3;
+/// `VALIDITY_KINDS`'s word for a screened S1, the one kind whose transaction must land within its window.
+pub global VALIDITY_KIND_SCREENED: Field = 1;
 
 pub fn validity_payload_hash(payload: BoundedVec<Field, MAX_VALIDITY_PAYLOAD>) -> Field {
     poseidon2_hash_subarray_with_separator(payload.storage(), payload.len(), DOM_SEP__PP_VALIDITY_PAYLOAD)
