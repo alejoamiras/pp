@@ -55,19 +55,26 @@ const poolSchema = z
 	.strict()
 
 /**
- * The origin of a local signer's HTTP front: plain http on 127.0.0.1 or localhost (the front binds 127.0.0.1 and
- * answers only those Host names), an explicit port, and nothing else.
+ * `input` when it is exactly a loopback page origin, as a browser writes one in an Origin header: `http://localhost:<port>`
+ * or `http://127.0.0.1:<port>`, the port 1 to 65535 without leading zeros, with no path, slash, query or credentials.
+ * The one rule for a local signer's front, the origin it admits, and the stack CLI's `--page-origin`.
  */
-const signerOrigin = httpUrl.refine((url) => {
-	const u = new URL(url)
-	return (
-		u.protocol === "http:" &&
-		(u.hostname === "127.0.0.1" || u.hostname === "localhost") &&
-		u.port !== "" &&
-		u.origin === url.replace(/\/$/, "") &&
-		u.pathname === "/"
-	)
-}, "expected http://127.0.0.1:<port> or http://localhost:<port>, with no path, query or credentials")
+export function loopbackOrigin(input: string): string | undefined {
+	let u: URL
+	try {
+		u = new URL(input)
+	} catch {
+		return undefined
+	}
+	const loopback = u.protocol === "http:" && (u.hostname === "localhost" || u.hostname === "127.0.0.1")
+	return loopback && u.port !== "" && Number(u.port) >= 1 && u.origin === input ? input : undefined
+}
+
+/** The origin of a local signer's HTTP front, which binds 127.0.0.1 and answers only those two Host names. */
+const signerOrigin = httpUrl.refine(
+	(url) => loopbackOrigin(url) !== undefined,
+	"expected http://127.0.0.1:<port> or http://localhost:<port>, with no path, query or credentials",
+)
 
 const bridgeSchema = z
 	.object({

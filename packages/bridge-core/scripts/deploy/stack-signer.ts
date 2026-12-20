@@ -8,18 +8,18 @@ import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { claimPort, releasePorts } from "@pp/run-isolation/ports"
 import type { TeeKeys } from "@pp/tee-signer"
 import { boundedHttp } from "@pp/l1-http"
-import { type Account, type Address, createPublicClient, type Hex, keccak256, parseAbi } from "viem"
+import { type Account, type Address, createPublicClient, type Hex, keccak256 } from "viem"
 import { type ArchiveGuard, frame, type LocalSigner, startLocalSigner } from "../local-signer"
 import { L1_READ_TIMEOUT_MS } from "../../src/client/timing"
+import { rollupEndpointsOf } from "../../src/generation-bindings"
 import { CHAIN_ID } from "../sandbox/constants"
+import { createNode } from "../script-bootstrap"
 import { isLoopbackRpc, type LocalEnclaveRegistration, registerLocalEnclave } from "./local-tee"
-
-const PORTAL_READS = parseAbi(["function ROLLUP() view returns (address)"])
 
 export type StackSignerOptions = {
 	l1Rpc: string
-	/** The generation's portal, whose rollup the host proves settle archives against. */
-	portal: Address
+	/** The Aztec node whose rollup the host proves settle archives against: the one a generation deployed after it pins. */
+	aztecNode: string
 	teeRegistry: Address
 	/** A funded account that sends the registration. */
 	account: Account
@@ -36,7 +36,7 @@ export type StackSignerDeps = {
 	claimPort: (runId: string, service: string) => Promise<number>
 	releasePorts: (runId: string) => Promise<void>
 	chainId: (l1Rpc: string) => Promise<number>
-	rollup: (l1Rpc: string, portal: Address) => Promise<Address>
+	rollup: (aztecNode: string) => Promise<Address>
 	start: (
 		g: ArchiveGuard,
 		listen: net.ListenOptions,
@@ -92,7 +92,7 @@ const DEPS: StackSignerDeps = {
 	claimPort: (runId, service) => claimPort(runId, service),
 	releasePorts,
 	chainId: (l1Rpc) => client(l1Rpc).getChainId(),
-	rollup: (l1Rpc, portal) => client(l1Rpc).readContract({ address: portal, abi: PORTAL_READS, functionName: "ROLLUP" }),
+	rollup: async (aztecNode) => (await rollupEndpointsOf(createNode(aztecNode))).rollup,
 	start: (g, listen, o) => startLocalSigner(g, listen, o),
 	attest: attestedKeys,
 	register: registerLocalEnclave,
@@ -110,7 +110,7 @@ export async function startStackSigner(o: StackSignerOptions, d: StackSignerDeps
 	if (chainId !== CHAIN_ID) throw new Error(`a stack signer serves chain ${CHAIN_ID} only, not ${chainId}`)
 	const guard: ArchiveGuard = {
 		reader: client(o.l1Rpc),
-		rollup: await d.rollup(o.l1Rpc, o.portal),
+		rollup: await d.rollup(o.aztecNode),
 		teeRegistries: [o.teeRegistry],
 	}
 	const port = await d.claimPort(o.runId, "tee-signer")

@@ -7,6 +7,7 @@ import { PROCESSOR_PORTAL_ABI } from "../factory-abi"
 import { CLAIM_KEY, foreignError, SIGNATURE } from "../test/client-fakes"
 import { guarded, innermostSource, isUserRejection, translate } from "./boundary"
 import { BridgeClientError } from "./errors"
+import { PolicySignerRefused, SignerUnreachable } from "./policy-signer"
 
 const MAPPED: Record<PoolClientErrorCode, object> = {
 	SIGNATURE_INVALID: { code: "SPEND_MISMATCH", source: "SIGNATURE_INVALID" },
@@ -138,6 +139,12 @@ describe("error boundary", () => {
 		expect(translate(new PoolClientError("BRAND_NEW" as never, "x"))).toMatchObject({ code: "RPC_FAILED", source: "BRAND_NEW" })
 		expect(translate(new PoolClientError("brand new" as never, "x"))).toMatchObject({ code: "RPC_FAILED", source: "PoolClientError" })
 		expect(translate(new SpecRangeError("bad code" as never, "f"))).toMatchObject({ code: "SPEND_MISMATCH", source: "SpecRangeError" })
+	})
+
+	it("carries a policy signer's refusal code as the source, so the page can say it in plain words", () => {
+		expect(translate(new PolicySignerRefused("CAP_REACHED"))).toMatchObject({ code: "RPC_FAILED", source: "CAP_REACHED" })
+		expect(translate(new PolicySignerRefused("not an identifier"))).toMatchObject({ code: "RPC_FAILED", source: "PolicySignerRefused" })
+		expect(translate(new SignerUnreachable())).toMatchObject({ code: "RPC_FAILED", source: "SignerUnreachable" })
 	})
 
 	it("refuses detail values outside each field's allowed set, and translate still never throws", () => {

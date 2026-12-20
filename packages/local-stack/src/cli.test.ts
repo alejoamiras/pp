@@ -28,9 +28,14 @@ const fakeStack = (stopped: string[]): CliStack => ({
 })
 
 describe("demo CLI", () => {
-	test("auto-approval is on unless --no-auto-approve", () => {
-		expect([parseArgs(["demo"]), parseArgs(["demo", "--no-auto-approve", "--keep"])]).toEqual([
+	test("auto-approval is on unless --no-auto-approve, and a repeated flag means what it says once", () => {
+		expect([
+			parseArgs(["demo"]),
+			parseArgs(["demo", "--no-auto-approve", "--keep"]),
+			parseArgs(["demo", "--keep", "--keep", "--no-auto-approve", "--no-auto-approve"]),
+		]).toEqual([
 			{ keep: false, autoApprove: true },
+			{ keep: true, autoApprove: false },
 			{ keep: true, autoApprove: false },
 		])
 	})
@@ -53,7 +58,12 @@ describe("demo CLI", () => {
 			["demo", "--experimental", "--page-origin", "http://example.org:5173"],
 			["demo", "--experimental", "--page-origin", "http://localhost"],
 			["demo", "--experimental", "--page-origin", "http://localhost:5173/"],
+			["demo", "--experimental", "--page-origin", "http://localhost:0"],
+			["demo", "--experimental", "--page-origin", "http://localhost:99999"],
+			["demo", "--experimental", "--page-origin", "http://localhost:80"],
+			["demo", "--experimental", "--page-origin", "http://localhost:05173"],
 			["demo", "--experimental", "--page-origin", origin, "--page-origin", origin],
+			["demo", "--experimental", "--experimental", "--page-origin", origin],
 		])
 			expect(parseArgs(args), args.join(" ")).toBeUndefined()
 		const asked: unknown[] = []

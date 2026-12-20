@@ -64,9 +64,9 @@ export type StartStackOptions = {
 	 */
 	signal?: AbortSignal
 	/**
-	 * Default off. On, the experimental local generation: after the bridge step the stand-in enclave starts behind a
-	 * loopback HTTP front that answers `pageOrigin` only, registers on the generation's enclave registry, and the
-	 * manifest names it as `bridge.signer`. Its signer serves chain 31337 only.
+	 * Default off. On, the experimental local generation: before the bridge step the stand-in enclave starts behind a
+	 * loopback HTTP front that answers `pageOrigin` only and registers, alone, on the enclave registry the generation then
+	 * binds, and the manifest names it as `bridge.signer`. Its signer serves chain 31337 only.
 	 */
 	experimental?: { pageOrigin: string }
 	/** Progress for the CLI; a throw aborts the boot. */
@@ -228,15 +228,26 @@ export type BootFaults = {
 
 type Booted = { runId: string; runDir: string; net: LocalNetwork; pool: PoolEnv }
 
+/** The experimental generation's enclave registry, holding its signer's key alone, and that signer's front. */
+type Signed = { teeRegistry: Address; url: string }
+
+const bridgeChain = (b: Booted) => ({ l1Rpc: b.net.anvilUrl, aztecNode: b.net.nodeUrl, deployerKey: anvilKey(BRIDGE_DEPLOYER_INDEX) })
+
 /**
  * Deploys the generation with entries paused, hands its PXE to the teardown the moment it exists,
  * and opens entries only after the read-back agrees. Blocks come from the orchestrator's own mine:
  * the heartbeat starts after the manifest.
  */
-async function bridgeStep(o: StartStackOptions, faults: BootFaults, b: Booted, teardown: Teardown): Promise<StackBridgeBlock> {
-	const chain = { l1Rpc: b.net.anvilUrl, aztecNode: b.net.nodeUrl, deployerKey: anvilKey(BRIDGE_DEPLOYER_INDEX) }
+async function bridgeStep(
+	o: StartStackOptions,
+	faults: BootFaults,
+	b: Booted,
+	teardown: Teardown,
+	signed: Signed | undefined,
+): Promise<StackBridgeBlock> {
+	const chain = bridgeChain(b)
 	// Before the generation: it predicts its factory from this key's nonce, which these sends move.
-	const teeRegistry = await deployLocalTeeRegistry(chain)
+	const teeRegistry = signed?.teeRegistry ?? (await deployLocalTeeRegistry(chain))
 	const u = await deployBridgeGeneration({
 		...chain,
 		chainId: STACK_CHAIN_ID,
@@ -251,7 +262,7 @@ async function bridgeStep(o: StartStackOptions, faults: BootFaults, b: Booted, t
 	teardown.push("bridge deployer", () => u.stop())
 	try {
 		const block = await openBridgeEntries(u, faults.bridgeExpectations?.(u.expected) ?? u.expected)
-		return { ...block, ...localTeePin(teeRegistry) }
+		return { ...block, ...localTeePin(teeRegistry), ...(signed ? { signer: { url: signed.url } } : {}) }
 	} catch (err) {
 		await faults.onBridgeFailure?.(u)
 		throw err
@@ -293,26 +304,23 @@ async function bootChains(o: StartStackOptions, ran: Ran, runId: string, teardow
 }
 
 /**
- * The experimental generation's signer, registered on the bridge's enclave registry from the bridge deployer's account
- * and torn down by its own process group; the bridge block it returns names its front.
+ * The experimental generation's enclave registry, holding no dev enclave key, and its signer, registered there from the
+ * bridge deployer's account and torn down by its own process group. Runs before the bridge step: a generation deploys
+ * only onto a registry that already holds a key.
  */
-async function signerStep(
-	experimental: { pageOrigin: string },
-	b: Booted,
-	bridge: StackBridgeBlock,
-	teardown: Teardown,
-): Promise<StackBridgeBlock> {
-	if (!bridge.teeRegistry) throw new Error("the bridge step pinned no enclave registry to register the signer on")
+async function signerStep(experimental: { pageOrigin: string }, b: Booted, teardown: Teardown): Promise<Signed> {
+	const chain = bridgeChain(b)
+	const teeRegistry = await deployLocalTeeRegistry(chain, { devEnclave: false })
 	const signer = await startStackSigner({
-		l1Rpc: b.net.anvilUrl,
-		portal: bridge.portal,
-		teeRegistry: bridge.teeRegistry,
-		account: privateKeyToAccount(anvilKey(BRIDGE_DEPLOYER_INDEX)),
+		l1Rpc: chain.l1Rpc,
+		aztecNode: chain.aztecNode,
+		teeRegistry,
+		account: privateKeyToAccount(chain.deployerKey),
 		runId: `${b.runId}-signer`,
 		origin: experimental.pageOrigin,
 	})
 	teardown.push("signer", () => signer.close())
-	return { ...bridge, signer: { url: signer.url } }
+	return { teeRegistry, url: signer.url }
 }
 
 /**
@@ -367,23 +375,23 @@ export async function bootStack(o: StartStackOptions, faults: BootFaults): Promi
 		const client = createPublicClient({ transport: http(b.net.anvilUrl), ccipRead: false })
 		await assertReady(client, b.net.nodeUrl, b.pool, o.signal)
 		const policy = o.heartbeat === false ? undefined : await firstBeat(client, b.net.nodeUrl, o.signal)
-		const opened = await runStep(
-			o,
-			ran,
-			"bridge",
-			() => bridgeStep(o, faults, b, teardown),
-			() => {},
-		)
 		const experimental = o.experimental
-		const bridge = experimental
+		const signed = experimental
 			? await runStep(
 					o,
 					ran,
 					"signer",
-					() => signerStep(experimental, b, opened, teardown),
+					() => signerStep(experimental, b, teardown),
 					() => {},
 				)
-			: opened
+			: undefined
+		const bridge = await runStep(
+			o,
+			ran,
+			"bridge",
+			() => bridgeStep(o, faults, b, teardown, signed),
+			() => {},
+		)
 		const seeded = await runStep(
 			o,
 			ran,

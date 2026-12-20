@@ -11,6 +11,7 @@
  */
 import * as http from "node:http"
 import * as net from "node:net"
+import { loopbackOrigin } from "../src/stack-manifest"
 import { type ArchiveGuard, answerOf, DEADLINE_MS, frame, type Live, MAX_CONNECTIONS, MAX_FRAME_BYTES, refusalFrame } from "./local-signer"
 
 /** The port to bind on 127.0.0.1, 0 for one the OS picks, and the one page origin the front answers. */
@@ -23,28 +24,34 @@ const PATH = "/rpc"
 /** How long a browser may reuse a granted preflight; every POST is checked on its own regardless. */
 const PREFLIGHT_MAX_AGE_S = 60
 
-/** `origin` if it is exactly `http://localhost:<port>` or `http://127.0.0.1:<port>`. */
+/** `origin` if it is a loopback page origin (`loopbackOrigin`). */
 function pageOrigin(origin: string): string {
-	const u = URL.parse(origin)
-	const loopback = u?.protocol === "http:" && (u.hostname === "localhost" || u.hostname === "127.0.0.1") && u.port !== ""
-	if (!loopback || u.origin !== origin)
+	if (loopbackOrigin(origin) === undefined)
 		throw new Error(`the HTTP front answers one http://localhost:<port> or http://127.0.0.1:<port> origin, not ${origin}`)
 	return origin
 }
 
-/** The value of the header `name`, in lower case, when `req` carries it exactly once. */
+/** Every value `req` carries for the header `name` (`name` in lower case), in order. */
+const valuesOf = (req: http.IncomingMessage, name: string): string[] =>
+	req.rawHeaders.filter((_, i) => i % 2 === 1 && req.rawHeaders[i - 1]!.toLowerCase() === name)
+
+/** The value of the header `name` when `req` carries it exactly once. */
 function single(req: http.IncomingMessage, name: string): string | undefined {
-	const values = req.rawHeaders.filter((_, i) => i % 2 === 1 && req.rawHeaders[i - 1]!.toLowerCase() === name)
+	const values = valuesOf(req, name)
 	return values.length === 1 ? values[0] : undefined
 }
 
-/** Whether `req` asks to POST JSON from `origin`, and nothing more. */
+/**
+ * Whether `req` asks to POST JSON from `origin`, and nothing more. A repeated `Access-Control-Request-Headers` is
+ * refused as hardening: no browser repeats it, and reading only one of two would grant what the other asks.
+ */
 function grantsPreflight(req: http.IncomingMessage, origin: string): boolean {
-	const asked = single(req, "access-control-request-headers")
+	const asked = valuesOf(req, "access-control-request-headers")
 	return (
 		single(req, "origin") === origin &&
 		single(req, "access-control-request-method") === "POST" &&
-		(asked === undefined || asked.split(",").every((h) => h.trim().toLowerCase() === "content-type"))
+		asked.length <= 1 &&
+		(asked[0] ?? "content-type").split(",").every((h) => h.trim().toLowerCase() === "content-type")
 	)
 }
 

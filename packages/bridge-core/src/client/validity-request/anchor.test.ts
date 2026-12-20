@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { BlockHeader } from "@aztec-labs/stdlib/tx"
-import { type AnchorNode, S1_ANCHOR_MARGIN, S1_RETRY_MARGIN, S1AnchorStale, s1Anchor, s1AnchorNumber, withS1AnchorRetry } from "./anchor"
+import { type AnchorNode, S1_ANCHOR_MARGIN, S1AnchorStale, s1Anchor, s1AnchorNumber, withS1Anchor } from "./anchor"
 
 const STALE = new Error("Assertion failed: Last archive block number is smaller than the block number we want to prove against")
 const MISMATCH = new Error("Assertion failed: S1 anchor not in this transaction's archive")
@@ -33,40 +33,36 @@ describe("the S1 anchor a page picks", () => {
 		await expect(s1Anchor(node, 2, [160n])).rejects.toMatchObject({ code: "MESSAGE_NOT_IN_ANCHOR" })
 	})
 
-	it("is retried once, deeper, when the wallet could not prove it, and the retry's result is the send's", async () => {
-		for (const first of [STALE, MISMATCH]) {
-			const margins: number[] = []
-			const sent = await withS1AnchorRetry(async (margin) => {
-				margins.push(margin)
-				if (margins.length === 1) throw first
-				return "landed"
+	it("fails a send once, in plain words, when the wallet cannot prove it or does not hold the claims' messages yet, and asks for nothing again", async () => {
+		const BEHIND = new Error("No L1 to L2 message found for message hash 0x0a")
+		for (const cause of [STALE, MISMATCH, new Error("wrapped", { cause: BEHIND })]) {
+			let sends = 0
+			const failure = withS1Anchor(async () => {
+				sends++
+				throw cause
 			})
-			expect(sent).toBe("landed")
-			expect(margins).toEqual([S1_ANCHOR_MARGIN, S1_RETRY_MARGIN])
+			await expect(failure).rejects.toBeInstanceOf(S1AnchorStale)
+			await expect(failure).rejects.toThrow(/nothing was sent.*no funds moved.*finish syncing.*try again/is)
+			await expect(failure).rejects.toMatchObject({ cause })
+			expect(sends).toBe(1)
 		}
+		expect(await withS1Anchor(async () => "landed")).toBe("landed")
 	})
 
-	it("after a second failure says in plain words that nothing was sent and how to recover", async () => {
-		const margins: number[] = []
-		const failure = withS1AnchorRetry(async (margin) => {
-			margins.push(margin)
-			throw STALE
-		})
-		await expect(failure).rejects.toBeInstanceOf(S1AnchorStale)
-		await expect(failure).rejects.toThrow(/nothing was sent.*no funds moved.*finish syncing.*try again/is)
-		expect(margins).toEqual([S1_ANCHOR_MARGIN, S1_RETRY_MARGIN])
-	})
-
-	it("passes any other failure through on the first attempt, unretried", async () => {
-		let attempts = 0
-		const other = new Error("the enclave signer refused: CAP_REACHED")
-		await expect(
-			withS1AnchorRetry(async () => {
-				attempts++
-				throw other
-			}),
-		).rejects.toBe(other)
-		expect(attempts).toBe(1)
+	it("passes any other failure through as it is, a message another claim already consumed included", async () => {
+		for (const other of [
+			new Error("No non-nullified L1 to L2 message found for message hash 0x0a"),
+			new Error("the enclave signer refused: CAP_REACHED"),
+		]) {
+			let sends = 0
+			await expect(
+				withS1Anchor(async () => {
+					sends++
+					throw other
+				}),
+			).rejects.toBe(other)
+			expect(sends).toBe(1)
+		}
 	})
 })
 

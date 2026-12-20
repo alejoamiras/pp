@@ -9,8 +9,8 @@ export function plannedSteps(o: StepOptions): StepName[] {
 	return [
 		"network",
 		"pool",
-		"bridge",
 		...(o.experimental ? (["signer"] as const) : []),
+		"bridge",
 		"seed",
 		...(o.bot === false ? [] : (["bot"] as const)),
 		"manifest",

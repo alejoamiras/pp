@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process"
 import { basename, delimiter, resolve } from "node:path"
 import { describe, expect, it } from "vitest"
-import { parseStackManifest, requireBlocks, type StackManifest, serializeStackManifest } from "./stack-manifest"
+import { loopbackOrigin, parseStackManifest, requireBlocks, type StackManifest, serializeStackManifest } from "./stack-manifest"
 import { DEBUG_MODE_PCR0_HASH } from "./tee-hashes"
 
 const evm = (n: number) => `0x${n.toString(16).padStart(40, "0")}` as const
@@ -220,6 +220,27 @@ describe("stack manifest", () => {
 		}
 	})
 
+	it("takes as a loopback origin only http://localhost:<port> or http://127.0.0.1:<port>, port 1 to 65535, written as a browser writes it", () => {
+		for (const ok of ["http://localhost:1", "http://127.0.0.1:5173", "http://localhost:65535"]) expect(loopbackOrigin(ok), ok).toBe(ok)
+		for (const bad of [
+			"http://localhost",
+			"http://localhost:0",
+			"http://localhost:65536",
+			"http://localhost:99999",
+			"http://localhost:80",
+			"http://localhost:05173",
+			"http://localhost:5173/",
+			"http://LOCALHOST:5173",
+			"https://localhost:5173",
+			"http://[::1]:5173",
+			"http://u@localhost:5173",
+			"http://localhost:5173/rpc",
+			"null",
+			"",
+		])
+			expect(loopbackOrigin(bad), bad).toBeUndefined()
+	})
+
 	it("names a local signer only on chain 31337, beside an enclave pin, at a loopback origin it can bind", () => {
 		const withSigner = (url: string, from: StackManifest = PINNED) => ({
 			...decoded(from),
@@ -235,6 +256,8 @@ describe("stack manifest", () => {
 			["no port", withSigner("http://127.0.0.1"), /bridge\.signer\.url/],
 			["a path", withSigner("http://127.0.0.1:19004/rpc"), /bridge\.signer\.url/],
 			["credentials", withSigner("http://u:p@127.0.0.1:19004"), /bridge\.signer\.url/],
+			["a trailing slash", withSigner("http://127.0.0.1:19004/"), /bridge\.signer\.url/],
+			["port 0", withSigner("http://127.0.0.1:0"), /bridge\.signer\.url/],
 			[
 				"another key",
 				{

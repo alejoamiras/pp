@@ -2,11 +2,13 @@ import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 import { afterEach, describe, expect, it } from "vitest"
+import { ticketExitId } from "./exits-chain"
 import {
 	cosignSettle,
 	httpSigner,
 	PolicySignerRefused,
 	policyExitCosigner,
+	refusalWords,
 	SignerUnreachable,
 	type SignerTransport,
 	signerAddress,
@@ -63,12 +65,41 @@ describe("the policy signer client", () => {
 		])
 	})
 
-	it("names a front that refuses the call, or is not there, as unreachable", async () => {
+	it("names a front that refuses the call, cuts its answer short or is not there as unreachable, a page origin it was not started for among the causes", async () => {
 		const s = await serve((_req, _body, res) => res.writeHead(403).end("no"))
 		server = s.server
-		await expect(httpSigner(s.url)("{}")).rejects.toMatchObject({ status: 403 })
+		const refused = httpSigner(s.url)("{}")
+		await expect(refused).rejects.toMatchObject({ status: 403 })
+		await expect(refused).rejects.toThrow(/page origin/)
 		await closeServer(s.server)
-		await expect(httpSigner(s.url)("{}")).rejects.toBeInstanceOf(SignerUnreachable)
+		const absent = httpSigner(s.url)("{}")
+		await expect(absent).rejects.toBeInstanceOf(SignerUnreachable)
+		await expect(absent).rejects.toThrow(/not be running.*another page origin/)
+		const cut = await serve((req, _body, res) => {
+			res.writeHead(200, { "content-length": "100" })
+			res.write("{")
+			setTimeout(() => req.socket.destroy(), 20)
+		})
+		server = cut.server
+		await expect(httpSigner(cut.url)("{}")).rejects.toBeInstanceOf(SignerUnreachable)
+	})
+
+	it("names an answer that is not JSON as malformed, whichever request it answers", async () => {
+		const notJson: SignerTransport = async () => "<html>"
+		await expect(signerAddress(notJson)).rejects.toMatchObject({ code: "RESPONSE_MALFORMED" })
+		await expect(cosignSettle(notJson, {} as never)).rejects.toMatchObject({ code: "RESPONSE_MALFORMED" })
+		const sealed = { payload: new Uint8Array([1]), responseKey: new Uint8Array(16) }
+		const envelope = fakeTransport({ encrypted: { ok: true, ciphertext: "AAAA" } })
+		await expect(signValiditySealed(envelope.t, sealed, async () => new TextEncoder().encode("<html>"))).rejects.toMatchObject({
+			code: "RESPONSE_MALFORMED",
+		})
+	})
+
+	it("says in plain words what a refusal leaves the user to do, and names any other code as it is", () => {
+		expect(refusalWords("CAP_REACHED")).toMatch(/nothing was sent.*still yours.*next key/is)
+		expect(refusalWords("ARCHIVE_UNPROVEN")).toMatch(/try again/)
+		expect(refusalWords("S2_S1_MISSING")).toBe("S2_S1_MISSING")
+		expect(new PolicySignerRefused("CAP_REACHED").message).toContain(refusalWords("CAP_REACHED"))
 	})
 
 	it("reads the enclave's signing address from its attested key", async () => {
@@ -94,21 +125,37 @@ describe("the policy signer client", () => {
 		expect(await signValiditySealed(host.t, sealed, open)).toEqual({ ok: false, error: "BUSY" })
 	})
 
-	it("co-signs an exit only for the request it built, and names a refusal by its code", async () => {
-		const exitId = `0x${"ab".repeat(32)}`
+	it("co-signs an exit only for the request it built, takes only an answer for that ticket at that checkpoint or an earlier one, and names a refusal by its code", async () => {
+		const ticket = { l2TxHash: `0x${"11".repeat(32)}`, messageIndexInTx: 2 } as never
+		const exitId = ticketExitId(ticket)
 		const signature = `0x${"cd".repeat(65)}`
 		const built: unknown[] = []
 		const settleRequest = async (t: unknown, at: unknown) => {
 			built.push([t, at])
-			return { core: { exitId } } as never
+			return { checkpointNumber: 5n } as never
 		}
+		const answering = (result: object) => policyExitCosigner(fakeTransport({ cosignSettle: { ok: true, result } }).t, settleRequest)
 		const ok = fakeTransport({ cosignSettle: { ok: true, result: { checkpointNumber: "5", exitId, signature } } })
-		const cosigner = policyExitCosigner(ok.t, settleRequest)
-		expect(await cosigner.cosignTicket("ticket" as never, "pin" as never)).toEqual({ checkpointNumber: 5n, exitId, signature })
-		expect(built).toEqual([["ticket", "pin"]])
-		expect(ok.sent).toEqual([{ method: "cosignSettle", params: { core: { exitId } } }])
+		expect(await policyExitCosigner(ok.t, settleRequest).cosignTicket(ticket, "pin" as never)).toEqual({
+			checkpointNumber: 5n,
+			exitId,
+			signature,
+		})
+		expect(built).toEqual([[ticket, "pin"]])
+		expect(ok.sent).toEqual([{ method: "cosignSettle", params: { checkpointNumber: "5" } }])
+		// A repeat of an exit gets the enclave's first answer, made at the checkpoint the first request named.
+		expect((await answering({ checkpointNumber: "4", exitId, signature }).cosignTicket(ticket, "pin" as never)).checkpointNumber).toBe(
+			4n,
+		)
+		for (const result of [
+			{ checkpointNumber: "5", exitId: `0x${"ab".repeat(32)}`, signature },
+			{ checkpointNumber: "6", exitId, signature },
+		])
+			await expect(answering(result).cosignTicket(ticket, "pin" as never), JSON.stringify(result)).rejects.toMatchObject({
+				code: "RESPONSE_MISMATCH",
+			})
 		const unproven = policyExitCosigner(fakeTransport({ cosignSettle: { ok: false, error: "ARCHIVE_UNPROVEN" } }).t, settleRequest)
-		await expect(unproven.cosignTicket("ticket" as never, "pin" as never)).rejects.toMatchObject({
+		await expect(unproven.cosignTicket(ticket, "pin" as never)).rejects.toMatchObject({
 			code: "ARCHIVE_UNPROVEN",
 			message: expect.stringContaining("try again"),
 		})

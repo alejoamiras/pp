@@ -14,18 +14,19 @@ import { receiptFor } from "../../../src/chain/tx-effect"
 import type { ClaimDraft } from "../../../src/client/claim"
 import { type Cosign, settleData } from "../../../src/client/exits-chain"
 import { bridgeNode } from "../../../src/client/node-transport"
-import { httpSigner } from "../../../src/client/policy-signer"
+import { httpSigner, type SignerTransport } from "../../../src/client/policy-signer"
 import { s1In, settlePublicParts, settleRequestFor } from "../../../src/client/settle-request"
 import { readTeePin, teePinInputOf } from "../../../src/client/tee-pin"
 import {
 	claimsValidityRequest,
 	claimsWithS1,
-	S1_ANCHOR_MARGIN,
-	S1_RETRY_MARGIN,
+	claimsAnchor,
+	S1AnchorStale,
 	VALIDITY_ANCHOR_SLOT,
+	VALIDITY_PAYLOAD_SLOT,
 	type ValidityLink,
 	validityLinkOf,
-	withS1AnchorRetry,
+	withS1Anchor,
 } from "../../../src/client/validity-request"
 import { rollupEndpointsOf } from "../../../src/generation-bindings"
 import { withOneOutputSeed } from "../../../src/output-seed"
@@ -86,6 +87,10 @@ async function expectClaimsPublished(link: ValidityLink, holder: AztecAddress, d
 	expect(unique).toEqual(effect.noteHashes.map((h) => h.toString()))
 }
 
+/** The fields of `payload`'s S1 capsule: the signed S1 it publishes. */
+const s1CapsuleOf = (payload: ExecutionPayload) =>
+	payload.capsules.find((c) => c.storageSlot.equals(VALIDITY_PAYLOAD_SLOT))?.data.map((f) => f.toString())
+
 /** `payload` with its S1 anchor hint one block earlier than the block its S1 names, which no archive proves. */
 function anchorHintOneBlockEarlier(payload: ExecutionPayload): ExecutionPayload {
 	const capsules = payload.capsules.map((c) =>
@@ -105,7 +110,7 @@ describe("the policy signer, out of process", () => {
 		})
 	})
 	it.skipIf(!k.m.bridge.signer)(
-		"AP1 claims a page sends, anchored behind the tip and sealed by the page to the stack's signer through its front, land every output on the one retry after an attempt whose S1 anchor the transaction cannot prove",
+		"AP1 claims a page sends, anchored behind the tip and sealed by the page to the stack's signer through its front: a send whose S1 anchor the transaction cannot prove fails once in plain words, and the repeat at that anchor and seed asks the enclave for the same body and lands every output",
 		async () => {
 			await k.timed("AP1", async () => {
 				const { client, session, holder, receipts } = await k.bridged(100n, [40n, 30n])
@@ -123,16 +128,35 @@ describe("the policy signer, out of process", () => {
 				)
 				const drafts = await Promise.all(receipts.map((r) => client.claimInput(session, r)))
 				const front = httpSigner(k.m.bridge.signer!.url, { origin: STACK_X_PAGE_ORIGIN })
-				const margins: number[] = []
-				const receipt = await withS1AnchorRetry(async (margin) => {
-					margins.push(margin)
-					const o = { node, reader: k.chain, link, signer: front, encKey: key.encKey, token, claims, drafts, seed, margin }
-					const payload = await claimsWithS1({ ...o, recipient: holder.address })
-					return send(k.dev(), holder.address, margins.length === 1 ? anchorHintOneBlockEarlier(payload) : payload)
-				})
-				expect(margins).toEqual([S1_ANCHOR_MARGIN, S1_RETRY_MARGIN])
-				// The retry spent every claim, so the failed attempt spent none of them: it landed nothing.
+				const asked: string[] = []
+				const counted: SignerTransport = async (payload) => {
+					asked.push(JSON.parse(payload).method)
+					return front(payload)
+				}
+				const anchor = await claimsAnchor(node, link, drafts)
+				const o = { node, reader: k.chain, link, signer: counted, encKey: key.encKey, token, claims, drafts, seed, anchor }
+				const first = await claimsWithS1({ ...o, recipient: holder.address })
+				await expect(withS1Anchor(() => send(k.dev(), holder.address, anchorHintOneBlockEarlier(first)))).rejects.toBeInstanceOf(
+					S1AnchorStale,
+				)
+				expect(asked).toEqual(["encrypted"])
+				// The same body, whose repeat the enclave's memo answers without counting it again (TP6).
+				const repeat = await claimsWithS1({ ...o, recipient: holder.address })
+				expect(s1CapsuleOf(repeat)).toEqual(s1CapsuleOf(first))
+				const receipt = await withS1Anchor(() => send(k.dev(), holder.address, repeat))
+				// The repeat spent every claim, so the failed send spent none of them: it landed nothing.
 				await expectClaimsPublished(link, holder.address, drafts, receipt.txHash)
+			})
+		},
+	)
+	it.skipIf(!k.m.bridge.signer)(
+		"AP2 the experimental generation's enclave registry holds the stack's signer and refuses the dev enclave key",
+		async () => {
+			await k.timed("AP2", async () => {
+				const pin = teePinInputOf(k.m, await rollupEndpointsOf(bridgeNode(k.m.aztecNode)))!
+				expect((await readTeePin(pin, signer.address)).ok).toBe(true)
+				const dev = privateKeyToAccount(DEV_ENCLAVE_KEY).address
+				expect(await readTeePin(pin, dev)).toEqual({ ok: false, refusal: "TEE_NOT_REGISTERED" })
 			})
 		},
 	)

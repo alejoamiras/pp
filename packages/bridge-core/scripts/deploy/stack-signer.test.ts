@@ -4,7 +4,6 @@ import { describe, expect, it } from "vitest"
 import type { ArchiveGuard } from "../local-signer"
 import { type StackSignerDeps, startStackSigner } from "./stack-signer"
 
-const PORTAL: Address = "0x00000000000000000000000000000000000b0001"
 const ROLLUP: Address = "0x00000000000000000000000000000000000a0001"
 const REGISTRY: Address = "0x00000000000000000000000000000000000c0001"
 const ENCLAVE: Address = "0x00000000000000000000000000000000000e0001"
@@ -12,7 +11,7 @@ const KEYS = { pubKeyX: "0x01", pubKeyY: "0x02", encPubKeyX: "0x03", encPubKeyY:
 const ACCOUNT = { address: "0x00000000000000000000000000000000000d0001" } as unknown as Account
 const OPTIONS = {
 	l1Rpc: "http://127.0.0.1:18545",
-	portal: PORTAL,
+	aztecNode: "http://127.0.0.1:18080",
 	teeRegistry: REGISTRY,
 	account: ACCOUNT,
 	runId: "stack-1-signer",
@@ -33,8 +32,8 @@ function fakes(o: { chainId?: number; registerFails?: boolean } = {}) {
 			calls.push("chainId")
 			return o.chainId ?? 31337
 		},
-		rollup: async () => {
-			calls.push("rollup")
+		rollup: async (aztecNode) => {
+			calls.push(`rollup ${aztecNode}`)
 			return ROLLUP
 		},
 		start: async (g, listen, opts) => {
@@ -55,14 +54,14 @@ function fakes(o: { chainId?: number; registerFails?: boolean } = {}) {
 }
 
 describe("the stack's enclave signer", () => {
-	it("starts behind a loopback HTTP front for the page's origin, registers its own key, and names the front", async () => {
+	it("starts behind a loopback HTTP front for the page's origin, guards the rollup the node follows, registers its own key, and names the front", async () => {
 		const f = fakes()
 		const s = await startStackSigner(OPTIONS, f.deps)
 		expect(s).toMatchObject({ url: "http://127.0.0.1:19004", address: ENCLAVE, pid: 4242 })
 		expect(f.guard()).toMatchObject({ rollup: ROLLUP, teeRegistries: [REGISTRY] })
 		expect(f.calls).toEqual([
 			"chainId",
-			"rollup",
+			"rollup http://127.0.0.1:18080",
 			"claim stack-1-signer tee-signer",
 			"start 127.0.0.1:0 19004 http://localhost:5173",
 			"attest 40001",

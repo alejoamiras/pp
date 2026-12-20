@@ -4,6 +4,7 @@ import { POOL_VAULT_ERRORS_ABI, PoolClientError, spendRevertCode } from "@pp/poo
 import { decodeErrorResult, type Hex } from "viem"
 import { PORTAL_FACTORY_ABI, PROCESSOR_PORTAL_ABI } from "../factory-abi"
 import { BridgeClientError, isSpendCheckName, rebuildError, type StaleRootCode } from "./errors"
+import { PolicySignerRefused } from "./policy-signer"
 
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 
@@ -211,6 +212,9 @@ function translateOrThrow(e: unknown): BridgeClientError {
 	if (e instanceof BridgeClientError) return rebuildError(e)
 	if (e instanceof PoolClientError) return fromPool(e)
 	if (e instanceof SpecRangeError) return new BridgeClientError("SPEND_MISMATCH", { source: identifier(e.code) ?? "SpecRangeError" })
+	// The refusal's code, which `refusalWords` turns into plain words for the page.
+	if (e instanceof PolicySignerRefused)
+		return new BridgeClientError("RPC_FAILED", { source: identifier(e.code) ?? "PolicySignerRefused" })
 	const reverted = contractRevert(e)
 	if (reverted) return new BridgeClientError("SIMULATION_REVERTED", reverted)
 	const name = e instanceof Error ? kindOf(e) : undefined

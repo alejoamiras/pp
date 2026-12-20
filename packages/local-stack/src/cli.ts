@@ -1,3 +1,4 @@
+import { loopbackOrigin } from "@pp/bridge-core/stack-manifest"
 import { AttachRefused, refuseAttach } from "./attach.ts"
 import { newRunId } from "./run-dir.ts"
 
@@ -36,14 +37,12 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
 
 const FLAGS = new Set(["--keep", "--no-auto-approve", "--experimental"])
 
-/** The origin a page on this host is served from, as the signer's front compares it: no path, an explicit port. */
-const PAGE_ORIGIN = /^http:\/\/(localhost|127\.0\.0\.1):\d{1,5}$/
-
 export type CliArgs = { keep: boolean; autoApprove: boolean; experimental?: { pageOrigin: string } }
 
 /**
- * Parses `demo [--keep] [--no-auto-approve] [--experimental --page-origin <origin>]`, where the two experimental flags
- * come together and the origin is a loopback page origin; undefined for anything else.
+ * Parses `demo [--keep] [--no-auto-approve] [--experimental --page-origin <origin>]`; undefined for anything else. The
+ * default flags parse as they always have, a repeat included. The two experimental flags come together, once each, and
+ * the origin is a loopback page origin (`loopbackOrigin`).
  */
 export function parseArgs(args: readonly string[]): CliArgs | undefined {
 	const [command, ...rest] = args
@@ -51,9 +50,10 @@ export function parseArgs(args: readonly string[]): CliArgs | undefined {
 	const at = rest.indexOf("--page-origin")
 	const origin = at === -1 ? undefined : rest[at + 1]
 	const flags = at === -1 ? rest : [...rest.slice(0, at), ...rest.slice(at + 2)]
-	if (flags.some((f) => !FLAGS.has(f)) || new Set(flags).size !== flags.length) return undefined
-	const experimental = flags.includes("--experimental")
-	if (experimental !== (at !== -1) || (at !== -1 && !PAGE_ORIGIN.test(origin ?? ""))) return undefined
+	if (flags.some((f) => !FLAGS.has(f))) return undefined
+	const experimental = flags.filter((f) => f === "--experimental").length
+	if (experimental > 1 || (experimental === 1) !== (at !== -1)) return undefined
+	if (at !== -1 && loopbackOrigin(origin ?? "") === undefined) return undefined
 	const parsed = { keep: flags.includes("--keep"), autoApprove: !flags.includes("--no-auto-approve") }
 	return origin === undefined ? parsed : { ...parsed, experimental: { pageOrigin: origin } }
 }

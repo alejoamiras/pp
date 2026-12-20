@@ -63,18 +63,26 @@ export type ClaimsWithS1Input = {
 	drafts: readonly ClaimDraft[]
 	recipient: AztecAddress
 	seed: Fr
-	margin?: number
+	/** The header to anchor at, for a repeat of a failed send; else `claimsAnchor`'s. */
+	anchor?: BlockHeader
 }
 
+/** The header a page anchors `drafts`' S1 at: `s1Anchor` over every message the request proves. */
+export const claimsAnchor = (
+	node: AnchorNode,
+	link: Pick<ValidityLink, "registerIndex">,
+	drafts: readonly Pick<ClaimDraft, "leafIndex">[],
+	margin = S1_ANCHOR_MARGIN,
+): Promise<BlockHeader> => s1Anchor(node, margin, [link.registerIndex, ...drafts.map((d) => d.leafIndex)])
+
 /**
- * `o.claims` publishing their S1, for a page that never simulates: the request is anchored `margin` blocks behind the
- * node's tip, or at the first block holding every message it proves (`s1Anchor`), and sealed by the page. Send the
- * result through `withS1AnchorRetry`, which picks the margin.
+ * `o.claims` publishing their S1, for a page that never simulates: the request is anchored at `o.anchor` or
+ * `claimsAnchor`'s header, and sealed by the page. Send the result once, through `withS1Anchor`. After a failed send, a
+ * repeat with the same `seed` and `anchor` asks the enclave for the same body, which it answers without counting.
  * @throws as `s1Anchor`, `claimsValidityRequest` and `payloadWithS1`
  */
 export async function claimsWithS1(o: ClaimsWithS1Input): Promise<ExecutionPayload> {
-	const leaves = [o.link.registerIndex, ...o.drafts.map((d) => d.leafIndex)]
-	const anchor = await s1Anchor(o.node, o.margin ?? S1_ANCHOR_MARGIN, leaves)
+	const anchor = o.anchor ?? (await claimsAnchor(o.node, o.link, o.drafts))
 	const request = await claimsValidityRequest(o.node, o.link, o.drafts, { recipient: o.recipient, seed: o.seed, anchor })
 	const sealed = await sealForEnclave(o.encKey, request)
 	return payloadWithS1({ ...o, sealed, request, payload: o.claims, anchor })

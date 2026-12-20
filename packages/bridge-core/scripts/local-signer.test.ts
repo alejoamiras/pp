@@ -449,6 +449,8 @@ describe("the local host's HTTP front", () => {
 			"http://localhost",
 			"https://localhost:5173",
 			"http://localhost:5173/",
+			"http://localhost:0",
+			"http://localhost:05173",
 			"http://LOCALHOST:5173",
 			"http://[::1]:5173",
 			"http://10.0.0.2:5173",
@@ -549,6 +551,9 @@ describe("the local host's HTTP front", () => {
 			{ "Access-Control-Request-Method": undefined },
 			{ "Access-Control-Request-Method": "PUT" },
 			{ "Access-Control-Request-Headers": "content-type, authorization" },
+			// Hardening: no browser repeats this header, but a repeat is refused as a repeated Host is.
+			{ "Access-Control-Request-Headers": "content-type\r\nAccess-Control-Request-Headers: authorization" },
+			{ "Access-Control-Request-Headers": "content-type\r\nAccess-Control-Request-Headers: content-type" },
 		]
 		for (const headers of refused) {
 			const r = await preflight(headers)

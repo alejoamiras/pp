@@ -5,6 +5,7 @@
  * it is public data.
  */
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
+import { exitIdOf } from "@pp/bridge-spec/cosign"
 import type { SettleRequestV2, SignedValidityV1 } from "@pp/tee-policy/policy-signer"
 import { SettleV2Schema } from "@pp/tee-policy/requests"
 import { openResponse } from "@pp/tee-seal"
@@ -13,35 +14,48 @@ import type { Cosign } from "./exits-chain"
 import type { ExitPin } from "./exits"
 import type { ExitTicket } from "./types"
 
-/** What the signer answered: its result, or the code it, or its host, refused with. */
+/**
+ * What the signer answered: its result, or the code it, or its host, refused with. An answer that is neither throws
+ * `PolicySignerRefused` `RESPONSE_MALFORMED` instead.
+ */
 export type SignerAnswer<T> = { ok: true; result: T } | { ok: false; error: string }
 
 /** One request's JSON payload in, the signer's JSON answer out. */
 export type SignerTransport = (payload: string) => Promise<string>
 
-/** The signer could not be asked: its front refused the call with `status`, or did not answer at all. */
+/**
+ * The signer could not be asked: its front refused the call with `status`, or did not answer in full. A browser reports
+ * a front that refuses its page origin as no answer at all, so both name that cause beside a stack that is not running.
+ */
 export class SignerUnreachable extends Error {
 	constructor(readonly status?: number) {
 		super(
 			status === undefined
-				? "the enclave signer did not answer; check that the local stack is running"
-				: `the enclave signer's front refused the call (HTTP ${status})`,
+				? "the enclave signer did not answer: the local stack may not be running, or was started for another page origin than this one"
+				: `the enclave signer's front refused the call (HTTP ${status}): it answers the one page origin the local stack was started for, which may not be this one`,
 		)
 		this.name = "SignerUnreachable"
 	}
 }
 
-/** Plain words for the refusals a user can act on; any other code is named as it is. */
 const REFUSAL_WORDS: Record<string, string> = {
 	ARCHIVE_UNPROVEN: "the exit's checkpoint is proven but not yet final on Ethereum; try again in a minute",
 	BUSY: "the enclave signer is busy; try again in a moment",
 	UNAVAILABLE: "the enclave signer could not reach its chain; try again in a moment",
+	CAP_REACHED:
+		"this deposit has used all its signing attempts under the enclave signer's current key, so it can't be claimed right now. Nothing was sent and your deposit is still yours: only you can claim it. Claim it again once the enclave signer moves to its next key",
 }
 
-/** The signer refused a request; `code` is the enclave's or its host's. */
+/**
+ * Plain words for a refusal code a user can act on, saying what they can still do; any other code as it is. A page
+ * reads the code from `PolicySignerRefused.code`, or from a bridge client error's `source`.
+ */
+export const refusalWords = (code: string): string => REFUSAL_WORDS[code] ?? code
+
+/** The signer refused a request; `code` is the enclave's or its host's, or `RESPONSE_MALFORMED` / `RESPONSE_MISMATCH`. */
 export class PolicySignerRefused extends Error {
 	constructor(readonly code: string) {
-		super(`the enclave signer refused: ${REFUSAL_WORDS[code] ?? code}`)
+		super(`the enclave signer refused: ${refusalWords(code)}`)
 		this.name = "PolicySignerRefused"
 	}
 }
@@ -62,13 +76,26 @@ export function httpSigner(url: string, o: { origin?: string; fetch?: typeof fet
 			throw new SignerUnreachable()
 		}
 		if (!response.ok) throw new SignerUnreachable(response.status)
-		return response.text()
+		try {
+			return await response.text()
+		} catch {
+			throw new SignerUnreachable()
+		}
+	}
+}
+
+/** `text` as JSON. @throws PolicySignerRefused `RESPONSE_MALFORMED` when it is not */
+function parsed(text: string): SignerAnswer<unknown> & Record<string, unknown> {
+	try {
+		return JSON.parse(text)
+	} catch {
+		throw new PolicySignerRefused("RESPONSE_MALFORMED")
 	}
 }
 
 /** Integers go out as the host's own JSON writes them: `JSON.stringify` throws on a bigint. */
 const ask = async (t: SignerTransport, body: object): Promise<SignerAnswer<unknown> & Record<string, unknown>> =>
-	JSON.parse(await t(jsonStringify(body)))
+	parsed(await t(jsonStringify(body)))
 
 /** Base64 both ways without `Buffer`, which a page has no global for. */
 const toBase64 = (bytes: Uint8Array): string => {
@@ -100,6 +127,7 @@ export type SealedValidity = { payload: Uint8Array; responseKey: Uint8Array }
 /**
  * The S1 for a sealed validity request, or the refusal: the host's in the clear, the enclave's opened with the
  * request's response key. `open` is the envelope's opener; tests replace it.
+ * @throws PolicySignerRefused `RESPONSE_MALFORMED` when the answer or what it opens to is not an answer
  */
 export async function signValiditySealed(
 	t: SignerTransport,
@@ -108,23 +136,27 @@ export async function signValiditySealed(
 ): Promise<SignerAnswer<SignedValidityV1>> {
 	const answer = await ask(t, { method: "encrypted", payload: toBase64(sealed.payload) })
 	if (!answer.ok) return { ok: false, error: answer.error }
-	if (typeof answer.ciphertext !== "string") return { ok: false, error: "RESPONSE_MALFORMED" }
+	if (typeof answer.ciphertext !== "string") throw new PolicySignerRefused("RESPONSE_MALFORMED")
 	let ciphertext: Uint8Array
 	try {
 		ciphertext = fromBase64(answer.ciphertext)
 	} catch {
-		return { ok: false, error: "RESPONSE_MALFORMED" }
+		throw new PolicySignerRefused("RESPONSE_MALFORMED")
 	}
 	const inner = await open(sealed.responseKey, ciphertext)
-	return JSON.parse(new TextDecoder().decode(inner))
+	return parsed(new TextDecoder().decode(inner)) as SignerAnswer<SignedValidityV1>
 }
 
-/** The co-signature for `req`, or the refusal; an answer that is no co-signature is `RESPONSE_MALFORMED`. */
+/**
+ * The co-signature for `req`, or the refusal.
+ * @throws PolicySignerRefused `RESPONSE_MALFORMED` when the answer is no co-signature
+ */
 export async function cosignSettle(t: SignerTransport, req: SettleRequestV2): Promise<SignerAnswer<Cosign>> {
 	const answer = await ask(t, { method: "cosignSettle", params: req })
 	if (!answer.ok) return { ok: false, error: answer.error }
-	const parsed = await SettleV2Schema.safeParseAsync(answer.result)
-	return parsed.success ? { ok: true, result: parsed.data } : { ok: false, error: "RESPONSE_MALFORMED" }
+	const cosign = await SettleV2Schema.safeParseAsync(answer.result)
+	if (!cosign.success) throw new PolicySignerRefused("RESPONSE_MALFORMED")
+	return { ok: true, result: cosign.data }
 }
 
 /** A co-signer that has the policy check each exit: it builds the settle request from public data and sends it. */
@@ -132,8 +164,11 @@ export type PolicyExitCosigner = { cosignTicket(t: ExitTicket, at: ExitPin): Pro
 
 /**
  * The policy co-signer behind `t`. `settleRequest` builds the request for a ticket at the pinned L1 block
- * (`settleRequestFor` with the client's node, reader and deployment).
- * @throws PolicySignerRefused with the enclave's or host's code, or when the answer is not the request's exit
+ * (`settleRequestFor` with the client's node, reader and deployment). The answer must be the ticket's exit at the
+ * request's checkpoint or an earlier one: the enclave answers a repeated exit with its first co-signature, made at the
+ * checkpoint the first request named.
+ * @throws PolicySignerRefused with the enclave's or host's code; `RESPONSE_MISMATCH` when the answer is another exit's or
+ *   a later checkpoint's
  */
 export function policyExitCosigner(
 	t: SignerTransport,
@@ -141,8 +176,12 @@ export function policyExitCosigner(
 ): PolicyExitCosigner {
 	return {
 		async cosignTicket(ticket, at) {
-			const answer = await cosignSettle(t, await settleRequest(ticket, at))
+			const req = await settleRequest(ticket, at)
+			const answer = await cosignSettle(t, req)
 			if (!answer.ok) throw new PolicySignerRefused(answer.error)
+			const exitId = exitIdOf(ticket.l2TxHash, ticket.messageIndexInTx)
+			if (answer.result.exitId.toLowerCase() !== exitId.toLowerCase() || answer.result.checkpointNumber > req.checkpointNumber)
+				throw new PolicySignerRefused("RESPONSE_MISMATCH")
 			return answer.result
 		},
 	}
