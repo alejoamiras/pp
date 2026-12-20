@@ -3,8 +3,8 @@ import { fakeRepo, liveRepo, type Repo, reached, SOURCE, TEST } from "./import-g
 
 /**
  * A ragequit never consults the ASP: no source of the policy or the enclave runtime loads the ASP module, directly or
- * through another file, unless it is named here. Only the screened path of S1 may join, and its ragequit branch then
- * joins `packages/tee-policy/src/ragequit.test.ts`, which proves at run time that no call reaches the module.
+ * through another file, unless it is named here. Only the screened path of S1 may join, and the code that joins it
+ * brings a run-time test that a ragequit makes no call into the module.
  */
 const ASP = "packages/tee-policy/src/asp.ts"
 export const ASP_CALLERS: readonly string[] = []

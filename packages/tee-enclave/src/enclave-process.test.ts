@@ -40,16 +40,43 @@ function roundTrip(port: number, bytes: Buffer): Promise<string> {
 
 const call = (port: number, method: string, params?: unknown) => roundTrip(port, frame(jsonStringify({ method, params })))
 
+/** As `call`, but `undefined` when the enclave closes the connection without answering. */
+function callOrClosed(port: number, method: string, params?: unknown): Promise<string | undefined> {
+	return new Promise((resolve) => {
+		const reader = new FrameReader()
+		const client = net.connect(port, "127.0.0.1", () => client.write(frame(jsonStringify({ method, params }))))
+		client.on("data", (chunk) => {
+			const frames = reader.push(chunk)
+			if (frames.length > 0) {
+				client.end()
+				resolve(frames[0]!.toString("utf8"))
+			}
+		})
+		client.on("close", () => resolve(undefined))
+		client.on("error", () => resolve(undefined))
+	})
+}
+
+/** Every enclave this file spawns, reaped at its end whether or not it ever listened. */
+const spawned = new Set<ChildProcess>()
+
+afterAll(() => {
+	for (const child of spawned) {
+		if (child.exitCode === null && child.signalCode === null && child.pid) process.kill(-child.pid, "SIGKILL")
+	}
+})
+
 /**
  * The enclave as a child process in its own process group, on a port the OS picks; everything it writes is kept.
  * Teardown kills that group only.
  */
-async function startEnclave(): Promise<{ child: ChildProcess; port: number; output: () => string }> {
+async function startEnclave(env: Record<string, string> = {}): Promise<{ child: ChildProcess; port: number; output: () => string }> {
 	const child = spawn(process.execPath, [ENTRY], {
 		detached: true,
-		env: { ...process.env, OXIDE_TEE_LISTEN_PORT: "0" },
+		env: { ...process.env, ...env, OXIDE_TEE_LISTEN_PORT: "0" },
 		stdio: ["ignore", "pipe", "pipe"],
 	})
+	spawned.add(child)
 	let output = ""
 	const port = await new Promise<number>((resolve, reject) => {
 		const take = (chunk: Buffer) => {
@@ -70,10 +97,6 @@ describe("the enclave as a child process", () => {
 	beforeAll(async () => {
 		enclave = await startEnclave()
 	}, 60_000)
-
-	afterAll(() => {
-		if (enclave?.child.pid) process.kill(-enclave.child.pid, "SIGKILL")
-	})
 
 	it("signs with the attested key, and one exit asked on two workers at once signs once", async () => {
 		const { userData } = await AttestationDataSchema.parseAsync(JSON.parse(await call(enclave.port, "getAttestation")).result)
@@ -110,5 +133,21 @@ describe("the enclave as a child process", () => {
 			expect(answer).not.toContain(canary)
 		}
 		expect(enclave.output()).not.toContain(canary)
+	}, 60_000)
+})
+
+describe("an enclave whose key may sign once", () => {
+	it("signs one exit, then ends the process at the next instead of signing it", async () => {
+		const enclave = await startEnclave({ PP_TEE_MOCK_SIGNATURE_LIMIT: "1" })
+		const { child } = enclave
+		// `close` follows the last of its output, so the log line below is in by then.
+		const closed = new Promise<number | null>((resolve) => child.once("close", resolve))
+		const [first, second] = await Promise.all([settleWorld(CORE), settleWorld(CORE)])
+		expect(SettleV2Schema.parse(JSON.parse(await call(enclave.port, "cosignSettle", first.request)).result)).toBeDefined()
+		const answer = await callOrClosed(enclave.port, "cosignSettle", second.request)
+		expect(await closed).toBe(1)
+		expect(enclave.output()).toContain("signature budget exhausted")
+		// No answer, or a refusal: never a signature.
+		expect(answer === undefined ? undefined : JSON.parse(answer).result).toBeUndefined()
 	}, 60_000)
 })
