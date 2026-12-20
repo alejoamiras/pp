@@ -560,9 +560,11 @@ describe("an enclave process under the image's policy", () => {
 
 /**
  * What the memory test lets the enclave grow by: every connection's frame, held twice while its chunks are joined, and,
- * for each worker, whose heap keeps the pages of its largest parses, the pool's in-flight bytes held as the request and
- * its parse at about 7 times its size. At four workers the test grew by 1.4 to 1.96 GB; without the structural cap on the
- * sealed request, by 2.6 to 2.9 GB, and without the pool's bound, by 4.3 GB.
+ * for each worker, the pool's in-flight bytes held as the request and its parse at about 7 times its size. It holds
+ * because each thread collects its heap at request boundaries: JavaScriptCore caps no heap, and when garbage waited on
+ * the collector the test grew by 1.35 to 1.93 GB on identical input, and by 2.58 GB once under load. Collecting, it grows
+ * by 0.86 to 1.15 GB, under CPU contention too. Before that change, without the structural cap on the sealed request it
+ * grew by 2.6 to 2.9 GB, and without the pool's bound by 4.3 GB.
  */
 const MEMORY_GROWTH_MAX = 2 * SERVER_LIMITS.maxConnections * MAX_MESSAGE_SIZE + MAX_REQUEST_WORKERS * 8 * IN_FLIGHT_BYTES_MAX
 
