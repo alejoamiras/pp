@@ -1,34 +1,22 @@
-import { L1_TO_L2_MSG_TREE_HEIGHT } from "@aztec-labs/constants"
 import { flipSignature } from "@aztec-labs/foundation/crypto/secp256k1-signer"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { GrumpkinScalar } from "@aztec-labs/foundation/curves/grumpkin"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { Signature } from "@aztec-labs/foundation/eth-signature"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
-import { SiblingPath } from "@aztec-labs/foundation/trees"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
-import { computeAppNullifierHidingKey, deriveMasterNullifierHidingSecretKey } from "@aztec-labs/stdlib/keys"
+import { deriveMasterNullifierHidingSecretKey } from "@aztec-labs/stdlib/keys"
 import { ragequitContentV1 } from "@pp/bridge-spec"
-import {
-	labelledNoteHash,
-	noteHashNonce,
-	noteNullifier,
-	siloedNoteHash,
-	siloedNullifier,
-	uniqueNoteHash,
-} from "@pp/bridge-spec/aztec/notes"
 import { SPEND_WINDOW } from "@pp/bridge-spec/aztec/validity"
 import { fixtureSecretKey } from "@pp/tee-policy/fixtures"
-import { METADATA, REGISTER_AT, registerMessage } from "@pp/tee-policy/fixtures/claims-world"
 import { type RagequitChange, type RagequitWorld, ragequitWorld } from "@pp/tee-policy/fixtures/ragequit-world"
 import { headerAt, SYNTHETIC_CORE, seededSigner } from "@pp/tee-policy/fixtures/synthetic"
 import type { CreatedNote, ExitEntry, SpentNote, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
 import { ValidityRefusedError } from "@pp/tee-policy/refusals"
-import { ValidityRequestV1Schema } from "@pp/tee-policy/requests"
-import { decodeTxEffectHint } from "@pp/tee-policy/tx-effect-hint"
 import { checkValidity } from "@pp/tee-policy/validity"
 import { describe, expect, it } from "vitest"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../../artifacts"
+import { codeOf, errorOf, linkOf, nodeOver, simulationOf as transferSimulation, wire, yieldingFirst } from "../../test/spend-world"
 import {
 	type RagequitRequestInput,
 	ragequitValidityRequest,
@@ -42,110 +30,23 @@ const CLASSES = { hub: tokenBridgeHubArtifact, token: labelledTokenArtifact }
 const LATER = 3n * 365n * 86_400n
 const UNREGISTERED = "pp.fixture.unregistered.v1"
 
-/** `r` as the enclave parses it from the wire. */
-const wire = (r: unknown) => ValidityRequestV1Schema.parseAsync(JSON.parse(jsonStringify(r)))
-
-const errorOf = (p: Promise<unknown>) =>
-	p.then(
-		() => undefined,
-		(e: unknown) => e,
-	)
-
-/** The builder's code, the policy's code behind a `POLICY_REFUSED`, or how anything else was thrown. */
-const codeOf = (p: Promise<unknown>) =>
-	errorOf(p).then((e) => {
-		if (e === undefined) return undefined
-		if (!(e instanceof ValidityRequestError)) return `threw ${e}`
-		return e.code === "POLICY_REFUSED" ? `POLICY_REFUSED ${e.refusal}` : e.code
-	})
-
-const attempt = <T>(f: () => Promise<T>): Promise<T | undefined> => f().catch(() => undefined)
-const defined = <T>(xs: readonly (T | undefined)[]): T[] => xs.filter((x): x is T => x !== undefined)
-
-/** A node that holds the world's L1→L2 tree at every block, each answer read after `during` runs. */
-function nodeOver(w: RagequitWorld, during: () => void = () => {}): WitnessNode {
-	return {
-		getL1ToL2MessageMembershipWitness: async () => {
-			during()
-			return [
-				REGISTER_AT,
-				new SiblingPath(
-					L1_TO_L2_MSG_TREE_HEIGHT,
-					w.l1ToL2.path(REGISTER_AT).map((f) => f.toBuffer()),
-				),
-			]
-		},
-	}
-}
-
-/** `n`'s siloed hash as a `private_balances` note, through the chain's own derivation. */
-async function siloedOf(n: Pick<CreatedNote, "owner" | "label" | "value" | "randomness">, token: AztecAddress) {
-	const fields = { owner: n.owner, label: n.label.toBigInt(), value: n.value, randomness: n.randomness.toBigInt(), storageSlot: 10n }
-	return siloedNoteHash({ contract: token, noteHash: await labelledNoteHash(fields) })
-}
-
-/** The nullifier spending `s` under its binder's key, or undefined when its creating transaction does not hold it. */
-async function spendOf(s: SpentNote, token: AztecAddress): Promise<Fr | undefined> {
-	const t0 = decodeTxEffectHint(s.creation.tx.txEffectsHints.txEffect)
-	const first = t0.nullifiers[0]!.toBigInt()
-	const siloed = await siloedOf({ ...s, owner: s.owner.address }, token)
-	for (const [noteIndex, h] of t0.noteHashes.entries()) {
-		const unique = await uniqueNoteHash({
-			noteNonce: await noteHashNonce({ firstNullifier: first, noteIndex }),
-			siloedNoteHash: siloed,
-		})
-		if (unique !== h.toBigInt()) continue
-		const nhkApp = (await computeAppNullifierHidingKey(s.binder.nhkM, token)).toBigInt()
-		return new Fr(await siloedNullifier({ contract: token, nullifier: await noteNullifier({ uniqueNoteHash: unique, nhkApp }) }))
-	}
-	return undefined
-}
-
 type Parts = { spends: readonly SpentNote[]; outputs: readonly CreatedNote[]; exits: readonly ExitEntry[] }
 
-/**
- * What a simulation of a transaction making `p` reports, derived as the chain derives it: a fresh first nullifier, each
- * spend's nullifier, each output's hash made unique under its index's nonce (or, with `siloed`, not yet), and the hub's
- * message to the portal for each exit part. A part the chain could not make leaves no effect.
- */
-async function simulationOf(core: ValidityRequestV1["core"], p: Parts, siloed = false): Promise<SimulatedEffects> {
-	const token = AztecAddress.fromStringUnsafe(core.token)
-	const first = Fr.random()
-	const spent = await Promise.all(p.spends.map((s) => attempt(() => spendOf(s, token))))
-	const written = p.outputs.map((o, noteIndex) =>
-		attempt(async () => {
-			const siloedNoteHash = await siloedOf(o, token)
-			if (siloed) return new Fr(siloedNoteHash)
-			return new Fr(
-				await uniqueNoteHash({ noteNonce: await noteHashNonce({ firstNullifier: first.toBigInt(), noteIndex }), siloedNoteHash }),
-			)
-		}),
+/** What a simulation of a transaction making `p` reports: the hub's message to the portal for each exit part. */
+const simulationOf = (core: ValidityRequestV1["core"], p: Parts, siloed = false) =>
+	transferSimulation(
+		core,
+		{
+			spends: p.spends,
+			outputs: p.outputs,
+			contents: p.exits.flatMap((e) =>
+				e.parts.map((part) => () => ragequitContentV1({ payee: e.payee, amount: part.amount, label: part.label.toBigInt() })),
+			),
+		},
+		siloed,
 	)
-	const contractAddress = AztecAddress.fromStringUnsafe(core.hub)
-	const recipient = EthAddress.fromString(core.portal)
-	const sent = p.exits.flatMap((e) =>
-		e.parts.map((part) =>
-			attempt(async () => {
-				const content = new Fr(ragequitContentV1({ payee: e.payee, amount: part.amount, label: part.label.toBigInt() }))
-				return { contractAddress, message: { recipient, content } }
-			}),
-		),
-	)
-	return {
-		nullifiers: [first, ...defined(spent)],
-		noteHashes: defined(await Promise.all(written)),
-		l2ToL1Msgs: defined(await Promise.all(sent)),
-	}
-}
 
 type Edit = Partial<RagequitRequestInput & Parts> & { node?: WitnessNode; link?: ValidityLink }
-
-/** The link of `w`'s deployment, with its `register` message. */
-async function linkOf(w: RagequitWorld) {
-	const { register, ...proof } = w.request.proof
-	const registerKey = await registerMessage(w.core, w.core.portal, METADATA)
-	return { core: w.core, proof, registerKey, registerIndex: register.leafIndex }
-}
 
 /** The builder over `w`'s link and node, for `w`'s request with `edit`'s parts and, unless given, a simulation of them. */
 async function build(w: RagequitWorld, edit: Edit = {}) {
@@ -304,10 +205,12 @@ describe("ragequitValidityRequest", () => {
 					...link,
 					core: {
 						...link.core,
-						toJSON: () => {
-							throw new Error(beyond)
-						},
-					} as ValidityLink["core"],
+						hub: {
+							toJSON: () => {
+								throw new Error(beyond)
+							},
+						} as unknown as ValidityLink["core"]["hub"],
+					},
 				},
 			},
 		]
@@ -336,6 +239,38 @@ describe("ragequitValidityRequest", () => {
 		for (const effects of Object.values(simulated)) effects.length = 0
 		const built = await pending
 		expect([built.spends[0]!.value, built.outputs[0]!.value]).toEqual([w.request.spends[0]!.value, w.request.outputs[0]!.value])
+	})
+
+	it("reads the simulation's effects once, through their elements, so a later change of the caller's is not what it checks", async () => {
+		const w = await ragequitWorld(CLASSES)
+		const sim = await simulationOf(w.core, w.request)
+		const given = [sim.nullifiers[0]!, Fr.random()]
+		const read = given.map((n) => n.toBigInt())
+		const nullifiers = Object.assign(given, { map: () => read })
+		const link = await linkOf(w)
+		const { spends, outputs, exits } = w.request
+		const pending = ragequitValidityRequest(nodeOver(w), link, spends, {
+			outputs,
+			exits,
+			anchor: w.anchor,
+			simulated: { ...sim, nullifiers },
+		})
+		read[1] = sim.nullifiers[1]!.toBigInt()
+		expect(await codeOf(pending)).toBe("INPUT_INVALID")
+	})
+
+	it("reads every entry of the simulation's arrays, whatever their own iterator yields, and refuses one that is not an array", async () => {
+		const w = await ragequitWorld(CLASSES)
+		const sim = await simulationOf(w.core, w.request)
+		const { nullifiers: n, noteHashes: h, l2ToL1Msgs: m } = sim
+		const edits: Edit[] = [
+			{ simulated: { ...sim, nullifiers: yieldingFirst([...n, Fr.random()], n.length) } },
+			{ simulated: { ...sim, noteHashes: yieldingFirst([...h, Fr.random()], h.length) } },
+			{ simulated: { ...sim, l2ToL1Msgs: yieldingFirst([...m, m[0]!], m.length) } },
+			{ simulated: { ...sim, noteHashes: {} as unknown as Fr[] } },
+			{ simulated: { ...sim, noteHashes: "" as unknown as Fr[] } },
+		]
+		expect(await Promise.all(edits.map((e) => codeOf(build(w, e))))).toEqual(edits.map(() => "INPUT_INVALID"))
 	})
 
 	it("refuses exactly what the policy refuses, over the world's changes and edits, when the simulation makes the request's parts", async () => {

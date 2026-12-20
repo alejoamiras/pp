@@ -25,10 +25,12 @@ const VALIDITY_REQUEST_FAILURES = [
 	 */
 	"NOT_IN_ANCHOR",
 	/**
-	 * A ragequit's simulation reports an output it holds no note hash for: a note the same transaction created and
-	 * spent, whose creation no transaction proves. The caller splits the transaction.
+	 * A spending request's simulation reports an output it holds no note hash for: a note the same transaction created
+	 * and spent, whose creation no transaction proves. The caller splits the transaction.
 	 */
 	"PENDING_SPEND",
+	/** A screened spend's label has no path among the caller's: the ASP record the request carries does not list it. */
+	"ASP_PATH_MISSING",
 	/** The shared policy refuses the assembled request; the error's `refusal` is the policy's own code. */
 	"POLICY_REFUSED",
 	/**
