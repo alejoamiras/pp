@@ -58,7 +58,7 @@ const SEALED_REQUEST_MAX_BYTES = largestCap(SEALED_METHODS)
 // what a parse can hold before it runs.
 /** A sealed envelope has four of them; a text with this few parses to a handful of values. */
 const ENVELOPE_STRUCTURE_MAX = 8
-/** The largest request the schema takes has 103,622; this admits more than twice that. */
+/** The largest request a wallet writes has 104,201; this admits more than twice that. */
 export const SEALED_REQUEST_STRUCTURE_MAX = 262_144
 
 /** Whether `frame` holds at most `max` of the bytes that open a JSON value or separate two. */

@@ -128,15 +128,17 @@ function widestHeader(): BlockHeader {
 }
 
 /**
- * The largest request the schema takes: every list at its bound, each spend with the widest creation hints, every
- * header and integer at its widest. The schema bounds spends and claims apart, so this is larger than any request the policy passes.
+ * The largest request a wallet writes, as `jsonStringify` encodes it: every list at its bound, each spend with the
+ * widest creation hints, every header and integer at its widest and hashed, the longest kind. The schema bounds spends
+ * and claims apart, so this is larger than any request the policy passes.
  */
 async function largestValidityRequest(): Promise<ValidityRequestV1> {
 	const widest = new Fr(Fr.MODULUS - 1n)
-	const [uint, u64, root] = [10n ** 78n - 1n, 2n ** 64n - 1n, Fr.MODULUS - 1n]
+	const [uint, u64, u256, root] = [10n ** 78n - 1n, 2n ** 64n - 1n, 2n ** 256n - 1n, Fr.MODULUS - 1n]
 	const settle = largestSettleRequest((await settleWorld(SYNTHETIC_CORE)).request)
 	const base = await largestAnswerRequest()
 	const header = widestHeader()
+	await header.hash()
 	const archived = { header, siblingPath: settle.anchor.siblingPath }
 	const spend = {
 		owner: await CompleteAddress.random(),
@@ -162,7 +164,9 @@ async function largestValidityRequest(): Promise<ValidityRequestV1> {
 	}
 	return {
 		...base,
+		core: { ...base.core, chainId: u256, rollupVersion: u256 },
 		anchor: header,
+		kind: "screened",
 		proof: { ...base.proof, metadata: { ...base.proof.metadata, decimals: 255 } },
 		spends: Array.from({ length: MAX_NULLIFIERS_PER_TX }, () => spend),
 		claims: base.claims.map((c) => ({ ...c, amount: uint })),
@@ -385,7 +389,7 @@ describe("signValidity in a session", () => {
 		expect(new Set(outcomes.map(({ response }) => response.length)).size).toBe(1)
 	})
 
-	it("takes the largest request the schema takes, sealed in one frame, and refuses one past either cap undecoded", async () => {
+	it("takes the largest request a wallet writes, sealed in one frame, and refuses one past either cap undecoded", async () => {
 		const { seal, send, budget, checkValidity } = await enclave()
 		const largest = await largestValidityRequest()
 		const inner = jsonStringify({ method: "signValidity", params: largest })
@@ -542,7 +546,7 @@ describe("an enclave process under the image's policy", () => {
 /**
  * What the memory test lets the enclave grow by: every connection's frame, held twice while its chunks are joined, and,
  * for each worker, whose heap keeps the pages of its largest parses, the pool's in-flight bytes held as the request and
- * its parse at about 7 times its size. At four workers the test grew by 1.3 to 1.9 GB; without the structural cap on the
+ * its parse at about 7 times its size. At four workers the test grew by 1.4 to 1.96 GB; without the structural cap on the
  * sealed request, by 2.6 to 2.9 GB, and without the pool's bound, by 4.3 GB.
  */
 const MEMORY_GROWTH_MAX = 2 * SERVER_LIMITS.maxConnections * MAX_MESSAGE_SIZE + MAX_REQUEST_WORKERS * 8 * IN_FLIGHT_BYTES_MAX

@@ -19,8 +19,10 @@ import { SignedValidityV1Schema } from "./policy-signer"
 export const SETTLE_REQUEST_MAX_BYTES = 128 * 1024
 
 /**
- * Every request the validity schema takes fits, its largest just over 6 MiB; sealed and base64-encoded, a request at
- * this cap still fits one frame. A test builds that largest request, and fails when the schema outgrows the cap.
+ * Every request a wallet writes fits: its largest, as `jsonStringify` encodes it, is just over 6 MiB. The schema also
+ * takes keys it drops and other encodings of a witness, which this cap and the structural one bound without fitting.
+ * Sealed and base64-encoded, a request at this cap still fits one frame. A test builds that largest request, and fails
+ * when the schema outgrows the cap.
  */
 export const VALIDITY_REQUEST_MAX_BYTES = (13 * 1024 * 1024) / 2
 

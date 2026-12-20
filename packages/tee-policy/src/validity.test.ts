@@ -75,6 +75,14 @@ function onTheWire(req: ValidityRequestV1, changes: readonly (readonly [readonly
 
 const word = (n: bigint) => n.toString(16).padStart(64, "0")
 
+/** `wire` with every field-width hex string in upper case. */
+function fieldsInUpperCase(wire: unknown): unknown {
+	if (typeof wire === "string") return /^0x[0-9a-f]{64}$/.test(wire) ? `0x${wire.slice(2).toUpperCase()}` : wire
+	if (Array.isArray(wire)) return wire.map(fieldsInUpperCase)
+	if (wire === null || typeof wire !== "object") return wire
+	return Object.fromEntries(Object.entries(wire).map(([k, v]) => [k, fieldsInUpperCase(v)]))
+}
+
 describe("checkValidity, claims", () => {
 	it("signs a batch of claims: each message's siloed nullifier and each mint's siloed note hash, as the client derives them", async () => {
 		const w = await world(3)
@@ -262,7 +270,7 @@ describe("checkValidity, claims", () => {
 		])
 	})
 
-	it("parses every header the SDK writes, hashed or not, to the same header", async () => {
+	it("parses every header the SDK writes, hashed or not and its fields in either case, to the same header", async () => {
 		const written = await Promise.all(
 			Array.from({ length: 4 }, async (_, i) => {
 				const h = BlockHeader.random()
@@ -272,8 +280,10 @@ describe("checkValidity, claims", () => {
 		)
 		expect(written.some(({ wire }) => "_cachedHash" in wire)).toBe(true)
 		const bytes = (h: BlockHeader) => h.toBuffer().toString("hex")
-		const parsed = await Promise.all(written.map(async ({ wire }) => bytes(await BlockHeaderSchema.parseAsync(wire))))
-		expect(parsed).toEqual(written.map(({ h }) => bytes(h)))
+		const parsed = await Promise.all(
+			written.flatMap(({ wire }) => [wire, fieldsInUpperCase(wire)]).map(async (w) => bytes(await BlockHeaderSchema.parseAsync(w))),
+		)
+		expect(parsed).toEqual(written.flatMap(({ h }) => [bytes(h), bytes(h)]))
 	})
 
 	it("parses each word in its one spelling, and no request holding a string longer than any field's", async () => {
@@ -294,6 +304,7 @@ describe("checkValidity, claims", () => {
 			["a slot number in an address's width", ["anchor", "globalVariables", "slotNumber"], `0x${"0".repeat(39)}5`],
 			["a slot number as a JSON number", ["anchor", "globalVariables", "slotNumber"], 5],
 			["a decimal word off its path", ["anchor", "timestamp"], "x"],
+			["a decimal word's path below a key off it", ["anchor", "extra"], { globalVariables: { timestamp: "1" } }],
 			["a decimal word's path spelled as one key", ["anchor", "globalVariables.timestamp"], "x"],
 			["an address's hex off the coinbase's path", ["anchor", "lastArchive", "coinbase"], `0x${"1".repeat(40)}`],
 			["a coinbase in upper case", ["anchor", "globalVariables", "coinbase"], `0x${"AB".repeat(20)}`],
@@ -309,7 +320,7 @@ describe("checkValidity, claims", () => {
 		expect(Object.fromEntries(rows.map(([name], i) => [name, parsed[i]]))).toEqual(
 			Object.fromEntries(rows.map(([name]) => [name, false])),
 		)
-		// An own `__proto__` key only JSON text can make; assigning one sets the prototype instead.
+		// An own `__proto__` key, as `JSON.parse` makes one; assigning one sets the prototype instead.
 		const proto = JSON.parse(jsonStringify(req).replace('"anchor":{', '"anchor":{"__proto__":"x",'))
 		expect(Object.hasOwn(proto.anchor, "__proto__")).toBe(true)
 		expect((await ValidityRequestV1Schema.safeParseAsync(proto)).success, "a header string under __proto__").toBe(false)
