@@ -19,7 +19,8 @@ import type { InstancePreimage, ValidityRequestV1 } from "./policy-signer"
 import { CLAIM_REFUSALS, KIND_REFUSALS, LINK_REFUSALS, ValidityRefusedError } from "./refusals"
 import { BlockHeaderSchema, MAX_WIRE_STRING } from "./bounds"
 import { CompleteAddressSchema, SettleRequestV2Schema, SpentNoteSchema, ValidityRequestV1Schema } from "./requests"
-import { checkValidity, PRIVATE_BALANCES_SLOT } from "./validity"
+import { PRIVATE_BALANCES_SLOT } from "./notes"
+import { checkValidity } from "./validity"
 
 type Hex = `0x${string}`
 
@@ -131,7 +132,7 @@ describe("checkValidity, claims", () => {
 		const spendBeside = { ...r, spends: [spend!] }
 		expect((await onTheWire(spendBeside)).success, "the spend row parses").toBe(true)
 		const cases: [string, ValidityRequestV1, string][] = [
-			["a ragequit", { ...r, kind: "ragequit" }, "S1_KIND_UNSIGNED"],
+			["a ragequit of claims", { ...r, kind: "ragequit" }, "S1_KIND_PARTS"],
 			["a screened request", { ...r, kind: "screened" }, "S1_KIND_UNSIGNED"],
 			["no claim", { ...r, claims: [], outputs: [] }, "S1_KIND_PARTS"],
 			["a spend beside the claims", spendBeside, "S1_KIND_PARTS"],

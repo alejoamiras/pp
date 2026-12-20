@@ -2,13 +2,11 @@
  * What `fixtures:check` holds a recording to, offline. Each check returns problems as text and throws nothing, so
  * one run names every problem of every file. A problem names a recording and a check, never a value from it.
  */
-import { ARCHIVE_HEIGHT } from "@aztec-labs/constants"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import type { GrumpkinScalar } from "@aztec-labs/foundation/curves/grumpkin"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
-import { MembershipWitness } from "@aztec-labs/foundation/trees"
+import { inArchive as foldIn } from "../src/archive"
 import { publicInput } from "../src/constrained"
-import { verifyBlockHeaderInArchive } from "../src/membership"
 import type { ArchiveWitness, SettleRequestV2, ValidityRequestV1 } from "../src/policy-signer"
 import type { SettleRefusal } from "../src/refusals"
 import { checkSettle, SettleRefusedError } from "../src/settle"
@@ -26,12 +24,7 @@ async function holds(what: string, check: () => Promise<unknown>): Promise<strin
 	}
 }
 
-const inArchive = (w: ArchiveWitness, root: Fr) =>
-	verifyBlockHeaderInArchive(
-		w.header,
-		new MembershipWitness(ARCHIVE_HEIGHT, BigInt(w.header.getBlockNumber()), w.siblingPath),
-		publicInput(root, "the archive root the request names"),
-	)
+const inArchive = (w: ArchiveWitness, root: Fr) => foldIn(w, publicInput(root, "the archive root the request names"))
 
 const TX = "tx is not in archiveRoot"
 const MESSAGE = "tx has no message at indexInTx"

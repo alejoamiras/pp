@@ -33,13 +33,13 @@ type Hex = `0x${string}`
 export type Classes = { hub: ContractArtifact; token: ContractArtifact }
 
 const FACTORY = "0xfac0000000000000000000000000000000000fac"
-const ERC20 = "0xe200000000000000000000000000000000000e20"
-const PORTAL = "0xb0b0000000000000000000000000000000000b0b"
+export const ERC20 = "0xe200000000000000000000000000000000000e20"
+export const PORTAL = "0xb0b0000000000000000000000000000000000b0b"
 const TOKEN_CLASS = new Fr(0x70c1n)
 const REGISTRY = new Fr(0x5e6n)
 export const METADATA = { nameWord: toWord(utf8("Synthetic Dollar")), symbolWord: toWord(utf8("SYD")), decimals: 6 }
 /** The register message's leaf, and the first claim's; later claims take the following leaves. */
-const REGISTER_AT = 3n
+export const REGISTER_AT = 3n
 const FIRST_CLAIM_AT = 10n
 
 /** One deposit a claim spends: its pool fields and who claims it. */
@@ -74,7 +74,7 @@ async function deposit(i: number): Promise<Deposit> {
 }
 
 /** The hub for `FACTORY` and the token it derives for `ERC20`, at the addresses the compiled classes give. */
-async function deployment(classes: Classes) {
+export async function deployment(classes: Classes) {
 	const hubArgs = [TOKEN_CLASS, Fr.fromHexString(FACTORY), REGISTRY]
 	const hub = await hubInstance(classes.hub, { tokenClassId: TOKEN_CLASS.toString(), factory: FACTORY, registry: REGISTRY.toString() })
 	const hubPreimage: InstancePreimage = {
@@ -104,7 +104,7 @@ async function deployment(classes: Classes) {
 }
 
 /** The factory's `register` message for `ERC20`, naming `portal` and `m`. */
-async function registerMessage(core: LinkCore, portal: Hex, m: typeof METADATA): Promise<Fr> {
+export async function registerMessage(core: LinkCore, portal: Hex, m: typeof METADATA): Promise<Fr> {
 	const content = Fr.fromHexString(await registerContentHash(ERC20, portal, m.nameWord, m.symbolWord, m.decimals))
 	return new L1ToL2Message(
 		new L1Actor(EthAddress.fromString(FACTORY), Number(core.chainId)),

@@ -107,10 +107,12 @@ export type WorldChange = {
 	regAt?: bigint
 }
 
-const headerAt = (block: number, fields: Parameters<typeof BlockHeader.empty>[0] = {}) =>
+/** An empty header for `block`, with `fields` set. */
+export const headerAt = (block: number, fields: Parameters<typeof BlockHeader.empty>[0] = {}) =>
 	BlockHeader.empty({ globalVariables: GlobalVariables.empty({ blockNumber: BlockNumber(block) }), ...fields })
 
-const leafOf = async (h: BlockHeader) => new Fr((await h.hash()).toBuffer())
+/** `h`'s leaf in the archive: its hash. */
+export const leafOf = async (h: BlockHeader) => new Fr((await h.hash()).toBuffer())
 
 /** The public exit T makes: 25 to a fixed payee, its message at index 1. */
 export const EXIT = { payee: "0x00000000000000000000000000000000000000Ee", amount: 25n, indexInTx: 1 } as const
