@@ -333,13 +333,16 @@ describe("validityLinkOf", () => {
 describe("publishedS1", () => {
 	const REGISTRY = "0x7e00000000000000000000000000000000000007"
 
+	/** A world's request, and the S1 `privateKey` signs for it. */
 	async function signedBy(privateKey: Hex) {
-		const body = (await expectedBody(await oneRecipientWorld())) as ValidityBodyV1
+		const w = await oneRecipientWorld()
+		const body = (await expectedBody(w)) as ValidityBodyV1
 		const signature = await sign({ hash: validityDigestV1(body), privateKey, to: "hex" })
-		return { ...body, signer: privateKeyToAccount(privateKey).address, signature }
+		return { request: w.request, signed: { ...body, signer: privateKeyToAccount(privateKey).address, signature } }
 	}
+	type Signed = Awaited<ReturnType<typeof signedBy>>["signed"]
 	/** What the transaction publishes for `signed`: the key in place of the address, and the registration's leaf. */
-	const published = ({ signer: _, ...s }: Awaited<ReturnType<typeof signedBy>>, privateKey: Hex, registrationLeafIndex: bigint) => ({
+	const published = ({ signer: _, ...s }: Signed, privateKey: Hex, registrationLeafIndex: bigint) => ({
 		...s,
 		signerKey: `0x${privateKeyToAccount(privateKey).publicKey.slice(4)}`,
 		registrationLeafIndex,
@@ -349,25 +352,26 @@ describe("publishedS1", () => {
 
 	it("adds the signer's registration leaf, and refuses a signature by another key or an unregistered signer", async () => {
 		const privateKey = generatePrivateKey()
-		const signed = await signedBy(privateKey)
+		const { signed, request } = await signedBy(privateKey)
 		const registered = readerOf(`0x${"ab".repeat(32)}`, 41n)
-		expect(await publishedS1(registered, REGISTRY, signed)).toEqual(published(signed, privateKey, 41n))
+		expect(await publishedS1(registered, REGISTRY, signed, request)).toEqual(published(signed, privateKey, 41n))
 		// The signer's address is not published, so its spelling is not either.
 		const named = { ...signed, signer: `0X${signed.signer.slice(2)}` as Hex }
-		expect(await publishedS1(registered, REGISTRY, named)).toEqual(published(signed, privateKey, 41n))
+		expect(await publishedS1(registered, REGISTRY, named, request)).toEqual(published(signed, privateKey, 41n))
 		const other = privateKeyToAccount(generatePrivateKey()).address
-		expect(await codeOf(publishedS1(registered, REGISTRY, { ...signed, signer: other }))).toBe("S1_INVALID")
-		expect(await codeOf(publishedS1(readerOf(`0x${"00".repeat(32)}`, 0n), REGISTRY, signed))).toBe("SIGNER_UNREGISTERED")
+		expect(await codeOf(publishedS1(registered, REGISTRY, { ...signed, signer: other }, request))).toBe("S1_INVALID")
+		expect(await codeOf(publishedS1(readerOf(`0x${"00".repeat(32)}`, 0n), REGISTRY, signed, request))).toBe("SIGNER_UNREGISTERED")
 	})
 
 	it("refuses a body out of the wire format's ranges and a leaf outside the L1→L2 tree, and returns the body it checked", async () => {
-		const signed = await signedBy(generatePrivateKey())
+		const { signed, request } = await signedBy(generatePrivateKey())
 		const key = `0x${"ab".repeat(32)}` as Hex
 		const registered = readerOf(key, 41n)
-		expect(await codeOf(publishedS1(registered, REGISTRY, { ...signed, linkHash: `0x${"ff".repeat(33)}` }))).toBe("S1_INVALID")
+		expect(await codeOf(publishedS1(registered, REGISTRY, { ...signed, linkHash: `0x${"ff".repeat(33)}` }, request))).toBe("S1_INVALID")
 		const tree = 1n << BigInt(L1_TO_L2_MSG_TREE_HEIGHT)
-		for (const index of [-1n, tree]) expect(await codeOf(publishedS1(readerOf(key, index), REGISTRY, signed))).toBe("NODE_INCONSISTENT")
-		expect((await publishedS1(readerOf(key, tree - 1n), REGISTRY, signed)).registrationLeafIndex).toBe(tree - 1n)
+		for (const index of [-1n, tree])
+			expect(await codeOf(publishedS1(readerOf(key, index), REGISTRY, signed, request))).toBe("NODE_INCONSISTENT")
+		expect((await publishedS1(readerOf(key, tree - 1n), REGISTRY, signed, request)).registrationLeafIndex).toBe(tree - 1n)
 		const changed = { ...signed, requiredNullifiers: [...signed.requiredNullifiers] }
 		const changing = {
 			readContract: async () => {
@@ -375,11 +379,20 @@ describe("publishedS1", () => {
 				return [key, 41n]
 			},
 		} as unknown as Parameters<typeof publishedS1>[0]
-		expect((await publishedS1(changing, REGISTRY, changed)).requiredNullifiers).toEqual(signed.requiredNullifiers)
+		expect((await publishedS1(changing, REGISTRY, changed, request)).requiredNullifiers).toEqual(signed.requiredNullifiers)
+	})
+
+	it("refuses a valid S1 that answers another request, or a request the policy refuses", async () => {
+		const privateKey = generatePrivateKey()
+		const { signed, request } = await signedBy(privateKey)
+		const registered = readerOf(`0x${"ab".repeat(32)}`, 41n)
+		const { request: another } = await signedBy(privateKey)
+		expect(await codeOf(publishedS1(registered, REGISTRY, signed, another))).toBe("S1_INVALID")
+		expect(await codeOf(publishedS1(registered, REGISTRY, signed, { ...request, kind: "screened" }))).toBe("S1_INVALID")
 	})
 
 	it("refuses a response of another shape", async () => {
-		const signed = await signedBy(generatePrivateKey())
+		const { signed, request } = await signedBy(generatePrivateKey())
 		const registered = readerOf(`0x${"ab".repeat(32)}`, 41n)
 		const { requiredNullifiers: _, ...listless } = signed
 		const shapes: unknown[] = [
@@ -390,6 +403,6 @@ describe("publishedS1", () => {
 			{ ...signed, kind: "transfer" },
 			null,
 		]
-		for (const shape of shapes) expect(await codeOf(publishedS1(registered, REGISTRY, shape as never))).toBe("S1_INVALID")
+		for (const shape of shapes) expect(await codeOf(publishedS1(registered, REGISTRY, shape as never, request))).toBe("S1_INVALID")
 	})
 })

@@ -29,7 +29,14 @@ import { decodeTxEffectHint } from "@pp/tee-policy/tx-effect-hint"
 import { checkValidity } from "@pp/tee-policy/validity"
 import { describe, expect, it } from "vitest"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../../artifacts"
-import { type RagequitRequestInput, ragequitValidityRequest, type SimulatedEffects, ValidityRequestError, type WitnessNode } from "."
+import {
+	type RagequitRequestInput,
+	ragequitValidityRequest,
+	type SimulatedEffects,
+	type ValidityLink,
+	ValidityRequestError,
+	type WitnessNode,
+} from "."
 
 const CLASSES = { hub: tokenBridgeHubArtifact, token: labelledTokenArtifact }
 const LATER = 3n * 365n * 86_400n
@@ -131,7 +138,7 @@ async function simulationOf(core: ValidityRequestV1["core"], p: Parts, siloed = 
 	}
 }
 
-type Edit = Partial<RagequitRequestInput & Parts> & { node?: WitnessNode }
+type Edit = Partial<RagequitRequestInput & Parts> & { node?: WitnessNode; link?: ValidityLink }
 
 /** The link of `w`'s deployment, with its `register` message. */
 async function linkOf(w: RagequitWorld) {
@@ -142,7 +149,7 @@ async function linkOf(w: RagequitWorld) {
 
 /** The builder over `w`'s link and node, for `w`'s request with `edit`'s parts and, unless given, a simulation of them. */
 async function build(w: RagequitWorld, edit: Edit = {}) {
-	const link = await linkOf(w)
+	const link = edit.link ?? (await linkOf(w))
 	const { spends = w.request.spends, outputs = w.request.outputs, exits = w.request.exits, anchor = w.anchor } = edit
 	const simulated = edit.simulated ?? (await simulationOf(w.core, { spends, outputs, exits }))
 	return ragequitValidityRequest(edit.node ?? nodeOver(w), link, spends, { outputs, exits, anchor, simulated })
@@ -246,6 +253,7 @@ describe("ragequitValidityRequest", () => {
 		const [out] = w.request.outputs as [CreatedNote]
 		const beyond = `0x${"f".repeat(64)}`
 		const nhkM = { toJSON: () => beyond } as unknown as GrumpkinScalar
+		const link = await linkOf(w)
 		let reads = 0
 		const node = {
 			getL1ToL2MessageMembershipWitness: async () => {
@@ -276,6 +284,32 @@ describe("ragequitValidityRequest", () => {
 			{ spends: [], simulated: undefined },
 			{ exits: [], simulated: undefined },
 			{ exits: [{ ...w.request.exits[0]!, kind: "screened" }], simulated: undefined },
+			{
+				exits: [{ ...w.request.exits[0]!, parts: [...w.request.exits[0]!.parts, ...w.request.exits[0]!.parts] }],
+				simulated: undefined,
+			},
+			// A caller's object that throws this module's own error is still a fresh refusal, naming nothing it carried.
+			{
+				spends: [
+					{
+						...spend,
+						get value(): bigint {
+							throw Object.assign(new ValidityRequestError("PENDING_SPEND"), { message: beyond })
+						},
+					},
+				],
+			},
+			{
+				link: {
+					...link,
+					core: {
+						...link.core,
+						toJSON: () => {
+							throw new Error(beyond)
+						},
+					} as ValidityLink["core"],
+				},
+			},
 		]
 		for (const edit of cases) {
 			const e = await errorOf(build(w, { simulated: sim, node, ...edit }))

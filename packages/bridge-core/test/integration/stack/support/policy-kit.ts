@@ -219,7 +219,7 @@ async function linkOn(k: Kit) {
 async function signedS1(k: Kit, signer: ValiditySigner, request: ValidityRequestV1, what: string) {
 	const answer = await signer.signValidity(request)
 	if (!answer.ok) throw new Error(`the policy signer refused ${what}: ${answer.error}`)
-	return publishedS1(k.chain, request.core.teeRegistry, answer.result)
+	return publishedS1(k.chain, request.core.teeRegistry, answer.result, request)
 }
 
 type Bridged = Awaited<ReturnType<Kit["bridged"]>>

@@ -54,27 +54,25 @@ const effectsOf = (s: SimulatedEffects): Effects => ({
 	})),
 })
 
-/** A throw that is not already a refusal of this module, as `INPUT_INVALID`: its message may hold an input. */
-function refused(e: unknown): never {
-	if (e instanceof ValidityRequestError) throw e
-	return fail("INPUT_INVALID")
-}
-
-/** `f`'s result, any throw `refused`. */
+/**
+ * `f`'s result; any throw, a `ValidityRequestError` included, is a fresh `INPUT_INVALID`: `f` reads the caller's
+ * objects, and what they throw may hold an input.
+ */
 function inRangeNow<T>(f: () => T): T {
 	try {
 		return f()
-	} catch (e) {
-		return refused(e)
+	} catch {
+		return fail("INPUT_INVALID")
 	}
 }
 
-/** `f`'s result, any throw `refused`. */
+/** `f`'s result; a throw that is not already a refusal of this module is `INPUT_INVALID`: its message may hold an input. */
 async function inRange<T>(f: () => Promise<T>): Promise<T> {
 	try {
 		return await f()
 	} catch (e) {
-		return refused(e)
+		if (e instanceof ValidityRequestError) throw e
+		return fail("INPUT_INVALID")
 	}
 }
 
@@ -176,7 +174,7 @@ async function policySigns(request: ValidityRequestV1): Promise<ValidityRequestV
  * and that transaction's S1 anchor and its signer's registration strictly before it. The token does not yet check that
  * the transaction's own anchor descends from `o.anchor`.
  * @throws ValidityRequestError `INPUT_INVALID` for a part the wire format refuses or out of its ranges, no spend or
- *   exit, an exit not of kind `ragequit`, or a simulation the spends, outputs or exits do not match (naming no value);
+ *   exit, an exit not of kind `ragequit` or not of one part, or a simulation the spends, outputs or exits do not match (naming no value);
  *   `PENDING_SPEND`;
  *   `POLICY_REFUSED` with the policy's code; `MESSAGE_NOT_IN_ANCHOR` and `NODE_INCONSISTENT` for the register
  *   witness; a failed node read throws as the node does
@@ -188,21 +186,20 @@ export async function ragequitValidityRequest(
 	o: RagequitRequestInput,
 ): Promise<ValidityRequestV1> {
 	// Copied before the first await, so what is checked is what the request carries.
-	const { wire, anchor, linked, simulated } = inRangeNow(() => ({
-		wire: jsonStringify({ spends, outputs: o.outputs, exits: o.exits }),
-		anchor: BlockHeader.fromBuffer(o.anchor.toBuffer()),
-		linked: copyOf(link),
-		simulated: effectsOf(o.simulated),
-	}))
-	const { core, proof, registerKey, registerIndex } = linked
-	const parts = JSON.parse(wire) as Pick<ValidityRequestV1, "spends" | "outputs" | "exits">
-	const unread = { ...proof, register: MembershipWitness.empty(L1_TO_L2_MSG_TREE_HEIGHT) }
-	const draft = await parsed(jsonStringify({ core, proof: unread, anchor, kind: "ragequit", claims: [], ...parts }))
+	const { wire, anchor, registerKey, registerIndex, simulated } = inRangeNow(() => {
+		const { core, proof, registerKey, registerIndex } = copyOf(link)
+		const anchor = BlockHeader.fromBuffer(o.anchor.toBuffer())
+		const unread = { ...proof, register: MembershipWitness.empty(L1_TO_L2_MSG_TREE_HEIGHT) }
+		const draft = { core, proof: unread, anchor, kind: "ragequit", spends, claims: [], outputs: o.outputs, exits: o.exits }
+		return { wire: jsonStringify(draft), anchor, registerKey, registerIndex, simulated: effectsOf(o.simulated) }
+	})
+	const draft = await parsed(wire)
 	// The policy refuses these too; refused here, they cost no node read.
-	if (!draft.spends.length || !draft.exits.length || draft.exits.some((e) => e.kind !== "ragequit")) return fail("INPUT_INVALID")
-	const token = AztecAddress.fromStringUnsafe(core.token)
+	const ragequits = draft.exits.every((e) => e.kind === "ragequit" && e.parts.length === 1)
+	if (!draft.spends.length || !draft.exits.length || !ragequits) return fail("INPUT_INVALID")
+	const token = AztecAddress.fromStringUnsafe(draft.core.token)
 	await inRange(async () => {
-		exitsSent(draft.exits, simulated, core)
+		exitsSent(draft.exits, simulated, draft.core)
 		await spendsMade(draft.spends, simulated, token)
 		await outputsWritten(draft.outputs, simulated, token)
 	})

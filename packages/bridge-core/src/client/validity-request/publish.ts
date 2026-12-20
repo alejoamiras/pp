@@ -4,8 +4,9 @@ import { sha256ToField } from "@aztec-labs/foundation/crypto/sha256"
 import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { Capsule, type ExecutionPayload, mergeExecutionPayloads } from "@aztec-labs/stdlib/tx"
 import { encodeValidityPayloadV1, VALIDITY_FIELDS_PER_LOG } from "@pp/bridge-spec/aztec/da"
-import { publishedValidityV1, type ValidityV1 } from "@pp/bridge-spec/aztec/validity"
-import type { SignedValidityV1 } from "@pp/tee-policy/policy-signer"
+import { publishedValidityV1, VALIDITY_LISTS, type ValidityBodyV1, type ValidityV1 } from "@pp/bridge-spec/aztec/validity"
+import type { SignedValidityV1, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
+import { checkValidity } from "@pp/tee-policy/validity"
 import type { Address, Hex, PublicClient } from "viem"
 import { labelledTokenArtifact } from "../../artifacts"
 import { callPayload } from "../payload"
@@ -42,20 +43,35 @@ function publishable(signed: SignedValidityV1): { s1: ValidityV1; signer: Addres
 	}
 }
 
+/** `s1`'s body is `body`, field by field and item by item, whatever the spelling of its words. */
+function sameBody(s1: ValidityV1, body: ValidityBodyV1): boolean {
+	const same = (a: string, b: string) => BigInt(a) === BigInt(b)
+	if (s1.kind !== body.kind || !same(s1.linkHash, body.linkHash) || !same(s1.anchorBlockHash, body.anchorBlockHash)) return false
+	return VALIDITY_LISTS.every(({ key: k }) => s1[k].length === body[k].length && s1[k].every((h, i) => same(h, body[k][i]!)))
+}
+
+/** The body the shared policy signs for `request`; `undefined` when it refuses it. */
+const bodyFor = (request: ValidityRequestV1): Promise<ValidityBodyV1 | undefined> => checkValidity(request).catch(() => undefined)
+
 /**
  * `signed` as the transaction publishes it (`publishedValidityV1`): the key its signature recovers, which must be the
- * signer it names, and that signer's registration leaf on `teeRegistry`, read on L1. The result is built from a copy, so
- * it is what was checked whatever the caller changes during the read.
- * @throws ValidityRequestError `S1_INVALID` for another shape, a body or signature out of the wire format's ranges, or
- *   another signer; `SIGNER_UNREGISTERED`; `NODE_INCONSISTENT` for a leaf index outside the L1→L2 tree (negative, or at
+ * signer it names, and that signer's registration leaf on `teeRegistry`, read on L1. Its body must be the one the
+ * shared policy signs for `request`, the request it answers: a valid S1 for another request would publish lists the
+ * transaction does not make. The result is built from a copy, so it is what was checked whatever the caller changes
+ * during the reads.
+ * @throws ValidityRequestError `S1_INVALID` for another shape, a body or signature out of the wire format's ranges,
+ *   another signer, or another body than `request`'s; `SIGNER_UNREGISTERED`; `NODE_INCONSISTENT` for a leaf index outside the L1→L2 tree (negative, or at
  *   or past 2^L1_TO_L2_MSG_TREE_HEIGHT); a failed L1 read throws as the reader does
  */
 export async function publishedS1(
 	reader: Pick<PublicClient, "readContract">,
 	teeRegistry: Address,
 	signed: SignedValidityV1,
+	request: ValidityRequestV1,
 ): Promise<ValidityV1> {
 	const { s1, signer } = publishable(signed) ?? fail("S1_INVALID")
+	const body = (await bodyFor(request)) ?? fail("S1_INVALID")
+	if (!sameBody(s1, body)) return fail("S1_INVALID")
 	const { index } = await registrationMessageOf(reader, teeRegistry, signer)
 	return { ...s1, registrationLeafIndex: index }
 }
