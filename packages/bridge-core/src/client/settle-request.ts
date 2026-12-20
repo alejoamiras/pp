@@ -167,7 +167,7 @@ export async function s1In(effect: Pick<TxEffect, "privateLogs">, token: Hex): P
 	return "s1" in found ? found.s1 : fail(S1_PROBLEM[found.problem])
 }
 
-/** The address of the key that signed S1, by the policy's rule; S1's own `signer` field is never read. */
+/** The address of the key that signed S1 and that S1 publishes, by the policy's rule. */
 const signerOf = (s1: ValidityV1): Address => s1Signer(s1)?.address ?? fail("S1_INVALID")
 
 /**

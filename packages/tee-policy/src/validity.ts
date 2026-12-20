@@ -66,6 +66,7 @@ export async function checkValidity(req: ValidityRequestV1): Promise<ValidityBod
 	const outputs = await Promise.all(req.outputs.map((o) => siloedOutput(o, link.token)))
 	checkConservation({ inputs: claims.map((c) => c.input), outputs, exits: [] })
 	return {
+		kind: req.kind,
 		linkHash: link.linkHash,
 		anchorBlockHash: (await req.anchor.hash()).toString() as Hex,
 		requiredNullifiers: claims.map((c) => word(c.input.nullifier)),

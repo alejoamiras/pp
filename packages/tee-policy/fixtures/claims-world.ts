@@ -212,6 +212,7 @@ export async function expectedLists(w: ClaimsWorld) {
 /** The whole body the client expects signed for `w.request`: its link and anchor, `expectedLists`, and no exits. */
 export async function expectedBody(w: ClaimsWorld) {
 	return {
+		kind: "claims",
 		linkHash: linkHashV1(w.core),
 		anchorBlockHash: (await w.anchor.hash()).toString(),
 		...(await expectedLists(w)),

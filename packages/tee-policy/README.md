@@ -17,7 +17,7 @@ module, so the enclave and a wallet run the same code. `scripts/ci-cd/tee-fence.
 | `./settle` | `checkSettle`: the S2 checks over a `SettleRequestV2`, from public data alone |
 | `./validity` | `checkValidity`: the S1 checks over a `ValidityRequestV1`, and the body an enclave signs once they hold; claims requests only so far |
 | `./s1` | `oneS1` and `s1Signer`: the one S1 among a tx's logs, and the key that signed it |
-| `./refusals` | the code of each check the policy refuses a settle or validity request at; `S2_EXPIRED` is reserved, and no check produces it yet |
+| `./refusals` | the code of each check the policy refuses a settle or validity request at; a screened S1 whose transaction lands past its spend window is `S2_EXPIRED` |
 | `./fixtures` | the recording schema, the list of recordings, the ones still pending and the fixture accounts |
 | `./fixtures/synthetic` | Merkle trees and `register_signer` leaves built as the chain builds them, for tests whose requests must fold |
 

@@ -11,7 +11,7 @@ import { decodeValidityLogsV1, validitySiloedTagV1 } from "@pp/bridge-spec/aztec
 import { type ValidityV1, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
 
 /** What the enclave signs for a validity body the policy passes, reached through this package because the enclave names no other. */
-export { type ValidityBodyV1, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
+export { VALIDITY_KINDS, type ValidityBodyV1, type ValidityKind, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
 
 type Hex = `0x${string}`
 
@@ -61,6 +61,11 @@ export function canonicalSigner(digest: Hex, signature: Hex): { publicKey: Buffe
 	}
 }
 
-/** The key that signed S1, as `canonicalSigner` recovers it. S1's own `signer` field is unsigned, so it is never read. */
-export const s1Signer = (s1: ValidityV1): { publicKey: Buffer; address: Hex } | undefined =>
-	canonicalSigner(validityDigestV1(s1), s1.signature)
+/**
+ * The key that signed S1, as `canonicalSigner` recovers it, and only when it is the key S1 publishes: a reader that
+ * checks the published key alone, as discovery does, must reach the same key.
+ */
+export function s1Signer(s1: ValidityV1): { publicKey: Buffer; address: Hex } | undefined {
+	const signer = canonicalSigner(validityDigestV1(s1), s1.signature)
+	return signer && `0x${signer.publicKey.toString("hex")}` === s1.signerKey.toLowerCase() ? signer : undefined
+}

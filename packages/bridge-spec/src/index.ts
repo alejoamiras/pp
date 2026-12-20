@@ -13,7 +13,7 @@ export {
 export type { CosignExitV2, L2ToL1Message } from "./cosign"
 export { bridgeDataV1, bridgeContentV1, exitContentV1, ragequitContentV1, sha256ToField } from "./encode"
 export type { BridgeContent, ExitContent, RagequitContent } from "./encode"
-export { MAX_OBSERVATION_LAG } from "./aztec/asp-record"
+export { MAX_OBSERVATION_LAG, SPEND_WINDOW } from "./aztec/asp-record"
 export { BN254_P, U128_MAX, SpecRangeError } from "./fields"
 export { validityLogCountV1 } from "./validity-count"
 export type { ValidityListCounts } from "./validity-count"

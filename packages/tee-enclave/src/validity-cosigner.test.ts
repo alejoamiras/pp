@@ -12,6 +12,7 @@ type Hex = `0x${string}`
 const word = (n: number): Hex => `0x${n.toString(16).padStart(64, "0")}`
 const upper = (h: Hex): Hex => `0x${h.slice(2).toUpperCase()}`
 const body = (nullifiers: Hex[], salt = 0): ValidityBodyV1 => ({
+	kind: "claims",
 	linkHash: word(1),
 	anchorBlockHash: word(2),
 	requiredNullifiers: nullifiers,

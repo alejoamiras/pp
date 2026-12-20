@@ -213,10 +213,15 @@ A validity signature (S1) covers one transaction and token. Both digests are ful
 
 - `linkHashV1 = sha256(abi.encode(LINK_V1, chainId, rollupVersion, teeRegistry, teeL2Recipient, hub, token,
   portal))`. The three Aztec addresses are nonzero field elements; `chainId` starts at 1.
-- `validityDigestV1 = sha256(abi.encode(VALIDITY_V1, linkHash, anchorBlockHash, H(requiredNullifiers),
-  H(siloedNoteHashes), H(exitMessageHashes)))`. `H` is the `sha256` of a list's words, `sha256("")` when empty.
+- `validityDigestV1 = sha256(abi.encode(VALIDITY_V1, kind, linkHash, anchorBlockHash, H(requiredNullifiers),
+  H(siloedNoteHashes), H(exitMessageHashes)))`. `kind` is the transaction's kind as one word: screened 1,
+  ragequit 2, claims 3 (`VALIDITY_KINDS`). `H` is the `sha256` of a list's words, `sha256("")` when empty.
   The lists hold field elements: 1 to 64 nullifiers, up to 64 note hashes and up to 8 exit message hashes.
-- The enclave signs the digest raw, 65 bytes `r ‖ s ‖ v`, as it signs an exit.
+- The enclave signs the digest raw, 65 bytes `r ‖ s ‖ v`, as it signs an exit. The published record carries the
+  signing key's 64 bytes `x ‖ y` in place of its address; `publishedValidityV1` builds it from the enclave's answer
+  and refuses a signature that does not recover to the named signer.
+- Only a screened S1 expires: its transaction must land by `anchor.timestamp + SPEND_WINDOW` (600 s, inclusive,
+  as the protocol checks a transaction's expiry), which `validityExpiredV1` states once for every reader.
 
 The token publishes an S1 as private logs under the raw tag `pp.bridge.validity.da.v1`, which the protocol
 silos by the token (`validitySiloedTagV1`). In effect order, the logs under that tag are a header and then
@@ -225,8 +230,9 @@ the payload's chunks:
 - The header is `[tag, VALIDITY_V1, chunkCount, payloadLength, payloadHash]`, where `payloadHash` is
   `poseidon2(payload)` under the separator `"pvp1"`.
 - Each chunk holds up to 15 payload fields, at most 15 chunks per call.
-- The payload is `linkHash` as high and low 128 bits, `anchorBlockHash`, `signer`, `registrationLeafIndex`,
-  `r` high and low, `s` high and low, `v`, then each list as its length followed by its items.
+- The payload is `linkHash` as high and low 128 bits, `anchorBlockHash`, the kind's word, the signer key's four
+  128-bit halves (`x` then `y`, high first), `registrationLeafIndex`, `r` high and low, `s` high and low, `v`, then
+  each list as its length followed by its items: 18 fields for the smallest S1 (3 logs), 153 for the largest (12).
 
 `decodeValidityLogsV1` refuses the transaction (`DaMalformed`) unless every log under the tag is that header
 and exactly its chunks, with exact lengths and a matching hash, and unless the payload decodes to one record.

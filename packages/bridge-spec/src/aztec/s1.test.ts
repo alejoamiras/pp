@@ -1,5 +1,6 @@
 import { MAX_L2_TO_L1_MSGS_PER_TX, MAX_NOTE_HASHES_PER_TX, MAX_NULLIFIERS_PER_TX, MAX_PRIVATE_LOGS_PER_CALL } from "@aztec-labs/constants"
 import { encodeAbiParameters, type Hex, keccak256, sha256, toHex as viemHex } from "viem"
+import { privateKeyToAccount, sign } from "viem/accounts"
 import { describe, expect, it } from "vitest"
 import { BN254_P, type SpecRangeError, toHex, word } from "../fields"
 import { tagWord } from "../tags"
@@ -15,7 +16,18 @@ import {
 } from "./da"
 import { validityLogCountV1 } from "../validity-count"
 import { LINK_V1, LINK_V1_ASCII, type LinkCore, linkHashV1, linkPreimageV1 } from "./link"
-import { VALIDITY_V1, VALIDITY_V1_ASCII, type ValidityV1, validityDigestV1, validityPreimageV1 } from "./validity"
+import {
+	publishedValidityV1,
+	SPEND_WINDOW,
+	VALIDITY_KINDS,
+	VALIDITY_V1,
+	VALIDITY_V1_ASCII,
+	type ValidityKind,
+	type ValidityV1,
+	validityDigestV1,
+	validityExpiredV1,
+	validityPreimageV1,
+} from "./validity"
 
 const f = (s: string): Hex => toHex(word(BigInt(keccak256(viemHex(s))) % BN254_P))
 const fields = (s: string, n: number): Hex[] => Array.from({ length: n }, (_, i) => f(`${s}${i}`))
@@ -31,13 +43,14 @@ const core: LinkCore = {
 	portal: "0xffffffffffffffffffffffffffffffffffffffff",
 }
 
-const record = (n: readonly [number, number, number]): ValidityV1 => ({
+const record = (n: readonly [number, number, number], kind: ValidityKind = "screened"): ValidityV1 => ({
+	kind,
 	linkHash: linkHashV1(core),
 	anchorBlockHash: f("anchor"),
 	requiredNullifiers: fields("n", n[0]),
 	siloedNoteHashes: fields("h", n[1]),
 	exitMessageHashes: fields("e", n[2]),
-	signer: "0x1234567890abcdef1234567890abcdef12345678",
+	signerKey: `0x${"ff".repeat(16)}${"00".repeat(15)}01${"7f".repeat(32)}`,
 	registrationLeafIndex: 2n ** 64n - 1n,
 	signature: `0x${"ff".repeat(64)}1c`,
 })
@@ -85,11 +98,27 @@ describe("validityDigestV1", () => {
 		const r = record([2, 0, 1])
 		const list = (xs: readonly Hex[]) => sha256(xs.length ? `0x${xs.map((x) => x.slice(2)).join("")}` : "0x")
 		const abi = encodeAbiParameters(
-			Array.from({ length: 6 }, () => ({ type: "bytes32" })),
-			[VALIDITY_V1, r.linkHash, r.anchorBlockHash, list(r.requiredNullifiers), list(r.siloedNoteHashes), list(r.exitMessageHashes)],
+			Array.from({ length: 7 }, () => ({ type: "bytes32" })),
+			[
+				VALIDITY_V1,
+				toHex(word(1n)),
+				r.linkHash,
+				r.anchorBlockHash,
+				list(r.requiredNullifiers),
+				list(r.siloedNoteHashes),
+				list(r.exitMessageHashes),
+			],
 		)
 		expect(toHex(validityPreimageV1(r))).toBe(abi)
 		expect(validityDigestV1(r)).toBe(sha256(abi))
+	})
+
+	it("signs the kind as its own word, so the same lists under another kind are another digest", () => {
+		expect(VALIDITY_KINDS).toEqual({ screened: 1n, ragequit: 2n, claims: 3n })
+		const words = (["screened", "ragequit", "claims"] as const).map((k) => validityPreimageV1(record([1, 0, 0], k)).subarray(32, 64))
+		expect(words.map((w) => toHex(w))).toEqual([1n, 2n, 3n].map((k) => toHex(word(k))))
+		expect(new Set((["screened", "ragequit", "claims"] as const).map((k) => validityDigestV1(record([1, 0, 0], k)))).size).toBe(3)
+		expect(() => validityDigestV1({ ...record([1, 0, 0]), kind: "exit" as never })).toThrow(refused("FieldOutOfRange", "kind"))
 	})
 
 	it("refuses an empty or oversized list and an item outside the field", () => {
@@ -111,8 +140,8 @@ async function effect(r: ValidityV1): Promise<bigint[][]> {
 describe("validity DA", () => {
 	it("round-trips the smallest and the largest S1 within one call's log budget", async () => {
 		for (const [n, logs] of [
-			[[1, 0, 0], 2],
-			[[64, 64, 8], 11],
+			[[1, 0, 0], 3],
+			[[64, 64, 8], 12],
 		] as const) {
 			const r = record(n)
 			expect(decodeValidityPayloadV1(encodeValidityPayloadV1(r))).toEqual(r)
@@ -167,18 +196,21 @@ describe("validity DA", () => {
 		for (const [bad, field] of [
 			[swap(0, 2n ** 128n), "linkHash"],
 			[swap(2, BN254_P), "anchorBlockHash"],
-			[swap(3, 0n), "signer"],
-			[swap(3, 2n ** 160n), "signer"],
-			[swap(4, 2n ** 64n), "registrationLeafIndex"],
-			[swap(5, 2n ** 128n), "r"],
-			[swap(8, 2n ** 128n), "s"],
-			[swap(9, 256n), "v"],
-			[swap(10, 0n), "requiredNullifiers"],
-			[swap(10, 65n), "requiredNullifiers"],
-			[swap(11, BN254_P), "requiredNullifiers"],
-			[swap(12, 65n), "siloedNoteHashes"],
-			[swap(13, 9n), "exitMessageHashes"],
-			[p.slice(0, 12), "payload"],
+			[swap(3, 0n), "kind"],
+			[swap(3, 4n), "kind"],
+			[swap(4, 2n ** 128n), "signerKey"],
+			[swap(7, 2n ** 128n), "signerKey"],
+			[[...p.slice(0, 4), 0n, 0n, 0n, 0n, ...p.slice(8)], "signerKey"],
+			[swap(8, 2n ** 64n), "registrationLeafIndex"],
+			[swap(9, 2n ** 128n), "r"],
+			[swap(12, 2n ** 128n), "s"],
+			[swap(13, 256n), "v"],
+			[swap(14, 0n), "requiredNullifiers"],
+			[swap(14, 65n), "requiredNullifiers"],
+			[swap(15, BN254_P), "requiredNullifiers"],
+			[swap(16, 65n), "siloedNoteHashes"],
+			[swap(17, 9n), "exitMessageHashes"],
+			[p.slice(0, 16), "payload"],
 			[[...p, 0n], "payload"],
 		] as const)
 			expect(() => decodeValidityPayloadV1(bad), field).toThrow(refused("DaMalformed", field))
@@ -199,8 +231,56 @@ describe("validity DA", () => {
 		expect(() => encodeValidityPayloadV1({ ...record([1, 0, 0]), registrationLeafIndex: 2n ** 64n })).toThrow(
 			refused("IndexOutOfRange", "registrationLeafIndex"),
 		)
+		for (const signerKey of [`0x${"11".repeat(63)}`, `0x${"00".repeat(64)}`] as const)
+			expect(() => encodeValidityPayloadV1({ ...record([1, 0, 0]), signerKey })).toThrow(refused("InvalidKey", "signerKey"))
 		const hashErr = await validityPayloadHashV1([1n, BN254_P]).catch((e: SpecRangeError) => e)
 		expect(hashErr).toEqual(refused("FieldOutOfRange", "payload[1]"))
 		expect((hashErr as SpecRangeError).value).toBeUndefined()
+	})
+})
+
+describe("validityExpiredV1", () => {
+	const ANCHOR = 1_700_000_000n
+	it("expires a screened S1 past anchor + SPEND_WINDOW, as the protocol's inclusive bound, and no other kind", () => {
+		expect(SPEND_WINDOW).toBe(600n)
+		expect(validityExpiredV1("screened", ANCHOR, ANCHOR + SPEND_WINDOW)).toBe(false)
+		expect(validityExpiredV1("screened", ANCHOR, ANCHOR + SPEND_WINDOW + 1n)).toBe(true)
+		for (const kind of ["ragequit", "claims"] as const) expect(validityExpiredV1(kind, ANCHOR, ANCHOR + 10n ** 9n), kind).toBe(false)
+	})
+})
+
+describe("publishedValidityV1", () => {
+	const account = privateKeyToAccount(`0x${"42".repeat(32)}`)
+	const signed = async (kind: ValidityKind) => {
+		const { signerKey: _, registrationLeafIndex: __, signature: ___, ...body } = record([2, 1, 1], kind)
+		return {
+			...body,
+			signer: account.address,
+			signature: await sign({ hash: validityDigestV1(body), privateKey: `0x${"42".repeat(32)}`, to: "hex" }),
+		}
+	}
+
+	it("puts the key that signed the body in the record, with the registration index", async () => {
+		const s = await signed("ragequit")
+		const r = publishedValidityV1(s, 9n)
+		expect(r.signerKey).toBe(`0x${account.publicKey.slice(4)}`)
+		expect(r).toEqual({ ...s, signer: undefined, signerKey: r.signerKey, registrationLeafIndex: 9n } as unknown as ValidityV1)
+		expect(Object.keys(r)).not.toContain("signer")
+		expect(decodeValidityPayloadV1(encodeValidityPayloadV1(r))).toEqual(r)
+	})
+
+	it("refuses a signature in a form readers refuse, whose key is not the named signer's, or that signs another body", async () => {
+		const s = await signed("screened")
+		const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n
+		const sig = s.signature
+		const malleated =
+			`${sig.slice(0, 66)}${(N - BigInt(`0x${sig.slice(66, 130)}`)).toString(16).padStart(64, "0")}${sig.endsWith("1b") ? "1c" : "1b"}` as Hex
+		for (const bad of [
+			{ ...s, signer: "0x1234567890abcdef1234567890abcdef12345678" as const },
+			{ ...s, kind: "claims" as const },
+			{ ...s, signature: malleated },
+			{ ...s, signature: `${sig.slice(0, 130)}0${Number.parseInt(sig.slice(130), 16) - 27}` as Hex },
+		])
+			expect(() => publishedValidityV1(bad, 9n)).toThrow(refused("InvalidSignature", "signature"))
 	})
 })

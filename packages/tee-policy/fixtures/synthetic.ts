@@ -35,7 +35,15 @@ import {
 	TxEffect,
 } from "@aztec-labs/stdlib/tx"
 import { exitContentV1, l2ToL1MessageHash } from "@pp/bridge-spec"
-import { type LinkCore, linkHashV1, type ValidityV1, validityDigestV1, validityLogsV1, validitySiloedTagV1 } from "@pp/bridge-spec/aztec"
+import {
+	type LinkCore,
+	linkHashV1,
+	type ValidityKind,
+	type ValidityV1,
+	validityDigestV1,
+	validityLogsV1,
+	validitySiloedTagV1,
+} from "@pp/bridge-spec/aztec"
 import { registerSignerLeaf } from "@pp/bridge-spec/aztec/register-signer"
 import { MAX_TX_EFFECTS_TREE_DEPTH } from "../src/hints"
 import type { InstancePreimage, SettleRequestV2, SpentNote, ValidityRequestV1 } from "../src/policy-signer"
@@ -99,16 +107,20 @@ export type WorldChange = {
 	signature?: (signed: Hex) => Hex
 	/** The seed of the key that signs S1; only `REGISTERED_SIGNER`'s is registered. */
 	signer?: string
-	/** S1's unsigned `signer` field. */
-	signerField?: Hex
+	/** The key S1 publishes, 64 bytes `x ‖ y`; by default the one that signs it. */
+	signerKeyField?: Buffer
+	/** S1's kind; by default `screened`. */
+	kind?: ValidityKind
+	/** Seconds from the anchor block's timestamp to T's; both are 0 by default. */
+	landsAfter?: bigint
 	/** The archive leaf T's header sits at; T is block 3. */
 	tAt?: bigint
 	/** The L1→L2 tree position of the registration leaf, which the registry made for index 5. */
 	regAt?: bigint
 }
 
-const headerAt = (block: number, fields: Parameters<typeof BlockHeader.empty>[0] = {}) =>
-	BlockHeader.empty({ globalVariables: GlobalVariables.empty({ blockNumber: BlockNumber(block) }), ...fields })
+const headerAt = (block: number, fields: Parameters<typeof BlockHeader.empty>[0] = {}, timestamp = 0n) =>
+	BlockHeader.empty({ globalVariables: GlobalVariables.empty({ blockNumber: BlockNumber(block), timestamp }), ...fields })
 
 const leafOf = async (h: BlockHeader) => new Fr((await h.hash()).toBuffer())
 
@@ -118,6 +130,7 @@ export const EXIT = { payee: "0x00000000000000000000000000000000000000Ee", amoun
 /** S1 over T's burn and exit, and its logs under the token's tag. */
 async function signedS1(core: LinkCore, anchor: BlockHeader, nullifiers: Fr[], exit: Fr, change: WorldChange) {
 	const body = {
+		kind: change.kind ?? ("screened" as const),
 		linkHash: linkHashV1(core),
 		anchorBlockHash: (await anchor.hash()).toString() as Hex,
 		requiredNullifiers: (change.required ?? ((n) => n))(nullifiers).map((n) => n.toString() as Hex),
@@ -126,7 +139,8 @@ async function signedS1(core: LinkCore, anchor: BlockHeader, nullifiers: Fr[], e
 	}
 	const signer = seededSigner(change.signer ?? REGISTERED_SIGNER)
 	const signature = (change.signature ?? ((h) => h))(signer.sign(validityDigestV1(body)))
-	const s1: ValidityV1 = { ...body, signer: change.signerField ?? signer.address, registrationLeafIndex: 5n, signature }
+	const signerKey = `0x${(change.signerKeyField ?? signer.publicKey).toString("hex")}` as Hex
+	const s1: ValidityV1 = { ...body, signerKey, registrationLeafIndex: 5n, signature }
 	const tag = await validitySiloedTagV1(core.token)
 	return { s1, logs: (await validityLogsV1(s1)).map((l) => privateLog([tag, ...l.slice(1)])) }
 }
@@ -174,7 +188,7 @@ export async function settleWorld(core: LinkCore, change: WorldChange = {}) {
 		[],
 	)
 	const effects = await computeTxEffectMembershipWitness([before!, t, after!], 1)
-	const tBlock = headerAt(3, { txEffectsTreeRoot: effects.root })
+	const tBlock = headerAt(3, { txEffectsTreeRoot: effects.root }, change.landsAfter ?? 0n)
 	const key = await registerSignerLeaf(core, seededSigner(REGISTERED_SIGNER).publicKey, 5n)
 	const regAt = change.regAt ?? 5n
 	const l1ToL2 = await sparseTree(L1_TO_L2_MSG_TREE_HEIGHT, new Map([[regAt, key]]))

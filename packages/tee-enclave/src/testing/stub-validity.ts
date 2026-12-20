@@ -26,6 +26,7 @@ export const STUB_POLICY: EnclavePolicy = {
 		if (req.claims.some((c) => c.amount === REFUSED_AMOUNT)) throw new ValidityRefusedError(VALIDITY_REFUSALS[0])
 		if (req.claims.some((c) => c.amount === FAULT_AMOUNT)) throw new Error(`the stand-in check failed: ${req.claims[0]!.salt}`)
 		return {
+			kind: req.kind,
 			linkHash: word(0x11n),
 			anchorBlockHash: word(0x22n),
 			requiredNullifiers: req.claims.map((c) => c.nullifier.toString() as Hex),
