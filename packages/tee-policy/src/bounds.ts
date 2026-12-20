@@ -35,7 +35,7 @@ function stringsFit(v: unknown): boolean {
 export const withFittingStrings = <S extends z.ZodType>(schema: S) =>
 	z.unknown().refine(stringsFit, `a string is longer than ${MAX_WIRE_STRING} characters`).pipe(schema)
 
-/** `bytes` of hex in exactly `2 * bytes` digits behind `0x`, the one spelling `jsonStringify` writes. */
+/** `bytes` of hex in exactly `2 * bytes` digits behind `0x`, the width `jsonStringify` writes; case changes no value. */
 export const canonical = (bytes: number, field: string) =>
 	z.string().regex(new RegExp(`^0x[0-9a-fA-F]{${bytes * 2}}$`), `${field} must be ${bytes} bytes of hex`)
 
@@ -51,38 +51,84 @@ const U128_LIMIT = 2n ** 128n
 const digitsBelow = (limit: bigint) => String(limit - 1n).length
 const count = (n: number) => Number.isSafeInteger(n) && n >= 0
 
-/** The header's decimal words, each held to its width's digits below; every other header string is hex. */
-const DECIMAL_WORDS = new Set(["timestamp", "feePerDaGas", "feePerL2Gas", "nextAvailableLeafIndex"])
-/** A field's hex or an L1 address's, in the one spelling `jsonStringify` writes. */
-const HEADER_HEX = /^0x([0-9a-fA-F]{64}|[0-9a-fA-F]{40})$/
+/** What a header string at a path must be, where it is not a field's hex. */
+type Rule = "decimal" | "address"
+type Paths = ReadonlyMap<string, Paths | Rule>
 
+/**
+ * The header paths whose strings are not a field's hex, by exact key: the decimal words, held to their widths' digits
+ * below, and the coinbase, an L1 address. Every other header string is a field's hex.
+ */
+const SPECIAL: Paths = new Map<string, Paths | Rule>([
+	[
+		"globalVariables",
+		new Map<string, Paths | Rule>([
+			["timestamp", "decimal"],
+			["coinbase", "address"],
+			[
+				"gasFees",
+				new Map<string, Rule>([
+					["feePerDaGas", "decimal"],
+					["feePerL2Gas", "decimal"],
+				]),
+			],
+		]),
+	],
+])
+/** A field's hex in the width `jsonStringify` writes; case changes no field's value. */
+const FIELD_HEX = /^0x[0-9a-fA-F]{64}$/
+/** An L1 address as `jsonStringify` writes it, lower case: the SDK reads a mixed-case one as a checksum. */
+const ADDRESS_HEX = /^0x[0-9a-f]{40}$/
+
+/**
+ * Whether every string in `header` has the form its path calls for, every own key included. The walk follows
+ * `SPECIAL` by exact key while it can and holds every other string to a field's hex, so it is linear in the header's
+ * size however long or deep its keys.
+ */
 function headerStringsCanonical(header: unknown): boolean {
-	const pending: [string, unknown][] = [["", header]]
+	const pending: [Paths | Rule | undefined, unknown][] = [[SPECIAL, header]]
 	while (pending.length > 0) {
-		const [key, x] = pending.pop()!
-		if (typeof x === "string" && !DECIMAL_WORDS.has(key) && !HEADER_HEX.test(x)) return false
-		if (x !== null && typeof x === "object") for (const entry of Object.entries(x)) pending.push(entry)
+		const [at, x] = pending.pop()!
+		if (typeof x === "string" && !stringFits(at, x)) return false
+		if (x !== null && typeof x === "object") for (const [k, y] of Object.entries(x)) pending.push([below(at, k), y])
 	}
 	return true
 }
 
-/** A tree snapshot whose leaf count is a number, or a decimal of a safe integer's digits. */
-const snapshot = z.looseObject({ nextAvailableLeafIndex: z.union([z.number(), decimalOf(String(Number.MAX_SAFE_INTEGER).length)]) })
+/** Whether `x` has the form `at` calls for; a decimal word's digits are its own schema's to bound. */
+const stringFits = (at: Paths | Rule | undefined, x: string): boolean =>
+	at === "decimal" || (at === "address" ? ADDRESS_HEX : FIELD_HEX).test(x)
 
-/** The header's words held to their spellings and widths before `BlockHeader.schema` converts any of them. */
+/** Where key `k` under `at` leads in `SPECIAL`, if anywhere. */
+const below = (at: Paths | Rule | undefined, k: string): Paths | Rule | undefined => (typeof at === "object" ? at.get(k) : undefined)
+
+/** A tree snapshot whose leaf count is a number, the only form the SDK writes. */
+const snapshot = z.looseObject({ nextAvailableLeafIndex: z.number() })
+
+/**
+ * The header's words held to their spellings and widths before `BlockHeader.schema` converts any of them. The strings
+ * are walked on the raw value, since `z.looseObject` drops an own `__proto__` key before a refinement would see it.
+ */
 const headerWords = z
-	.looseObject({
-		lastArchive: snapshot,
-		state: z.looseObject({
-			l1ToL2MessageTree: snapshot,
-			partial: z.looseObject({ noteHashTree: snapshot, nullifierTree: snapshot, publicDataTree: snapshot }),
+	.unknown()
+	.refine(headerStringsCanonical, "a header string is not the decimal or hex its path calls for")
+	.pipe(
+		z.looseObject({
+			lastArchive: snapshot,
+			state: z.looseObject({
+				l1ToL2MessageTree: snapshot,
+				partial: z.looseObject({ noteHashTree: snapshot, nullifierTree: snapshot, publicDataTree: snapshot }),
+			}),
+			globalVariables: z.looseObject({
+				slotNumber: z.string(),
+				timestamp: decimalOf(digitsBelow(U64_LIMIT)),
+				gasFees: z.looseObject({
+					feePerDaGas: decimalOf(digitsBelow(U128_LIMIT)),
+					feePerL2Gas: decimalOf(digitsBelow(U128_LIMIT)),
+				}),
+			}),
 		}),
-		globalVariables: z.looseObject({
-			timestamp: decimalOf(digitsBelow(U64_LIMIT)),
-			gasFees: z.looseObject({ feePerDaGas: decimalOf(digitsBelow(U128_LIMIT)), feePerL2Gas: decimalOf(digitsBelow(U128_LIMIT)) }),
-		}),
-	})
-	.refine(headerStringsCanonical, "a header string is neither a decimal word nor a field's or address's hex")
+	)
 
 /**
  * A block header whose every word hashes: the timestamp a u64, the gas fees u128s and each number a count.

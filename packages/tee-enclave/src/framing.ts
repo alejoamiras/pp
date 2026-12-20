@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/oxide-lib-tee/src/framing.ts.
-// Changed: file name, imports and formatting only.
+// Changed: file name, imports and formatting; the comment on MAX_MESSAGE_SIZE names this repository's largest request.
 
 // Length-prefixed framing for vsock RPC. Wire: [4-byte BE length][JSON payload].
 // Ported verbatim from ~/nitro-enclave/packages/common/src/vsock.ts (uses Buffer here).
 
-// Sized to admit the largest legal signTokenOperation — 64 spends whose tx effect hints each carry the maximum
-// 1166 fields (~5.7 MB of JSON, ~7.9 MB sealed + base64) — with headroom.
+// Sized to admit a signValidity request at its cap (VALIDITY_REQUEST_MAX_BYTES, 6.5 MiB of JSON) sealed, base64-encoded
+// and enveloped, 9,087,807 bytes with the length prefix, with headroom.
 export const MAX_MESSAGE_SIZE = 9 * 1024 * 1024
 
 export function frame(payload: Buffer | string): Buffer {

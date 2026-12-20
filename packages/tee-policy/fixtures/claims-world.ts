@@ -209,26 +209,29 @@ export async function expectedLists(w: ClaimsWorld) {
 }
 
 /**
- * `w.request` with one of each part a claims request refuses: a spend whose creation a settle world proves, an exit
- * and a signed ASP record. Every part parses; no check reads one yet.
+ * `w.request` with one of each part a claims request refuses: two spends, one under each anchor relation, an exit and a
+ * signed ASP record. The spends' creation witnesses are a settle world's and do not fold to `w.request`'s anchor: every
+ * part parses, and no check reads one yet.
  */
 export async function withEveryPart(w: ClaimsWorld): Promise<ValidityRequestV1> {
 	const { request: settled } = await settleWorld(SYNTHETIC_CORE)
 	const label = w.request.claims[0]!.label
-	const spend: SpentNote = {
+	const spend = async (anchorRelation: SpentNote["creation"]["tx"]["anchorRelation"], randomness: bigint): Promise<SpentNote> => ({
 		owner: await CompleteAddress.random(),
 		label,
 		value: 5n,
-		randomness: new Fr(0x5e7n),
+		randomness: new Fr(randomness),
 		binder: { kind: "masterNhk", nhkM: new GrumpkinScalar(0x6b3n) },
-		creation: { tx: { anchorRelation: { kind: "txBlockIsAnchor" }, txEffectsHints: settled.tx.txEffectsHints }, reg: settled.reg },
-	}
+		creation: { tx: { anchorRelation, txEffectsHints: settled.tx.txEffectsHints }, reg: settled.reg, s1Anchor: settled.anchor },
+	})
+	const ancestor = { kind: "txBlockIsAncestorOfAnchor" as const, archiveMembershipWitness: settled.tx.archiveMembershipWitness }
+	const spends = [await spend({ kind: "txBlockIsAnchor" }, 0x5e7n), await spend(ancestor, 0x5e8n)]
 	const record = { sequence: 1n, poolRoot: 2n, birthRoot: 3n, l1Block: 4n, rootTime: 5n, root: 6n, priorRoot: 7n }
 	const binding = { chainId: w.core.chainId, rollupVersion: w.core.rollupVersion, registry: w.core.hub }
 	const signature = seededSigner("pp.fixture.asp.signer.v1").sign(aspRecordDigestV1(binding, record, 8n))
 	return {
 		...w.request,
-		spends: [spend],
+		spends,
 		exits: [{ kind: "ragequit", payee: "0x00000000000000000000000000000000000000ee", parts: [{ label, amount: 1n }] }],
 		asp: { liveness: { record, signedAt: 8n, signature }, members: [{ label, path: { index: 0, depth: 1, siblings: [new Fr(9n)] } }] },
 	}

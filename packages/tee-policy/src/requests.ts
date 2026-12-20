@@ -172,7 +172,7 @@ export const SpentNoteSchema = zodFor<SpentNote>()(
 		value: uint,
 		randomness: fr,
 		binder: z.object({ kind: z.literal("masterNhk"), nhkM: fq }),
-		creation: z.object({ tx: TxEffectsAtAnchorHintsSchema, reg: RegistrationWitnessSchema }),
+		creation: z.object({ tx: TxEffectsAtAnchorHintsSchema, reg: RegistrationWitnessSchema, s1Anchor: ArchiveWitnessSchema }),
 	}),
 )
 

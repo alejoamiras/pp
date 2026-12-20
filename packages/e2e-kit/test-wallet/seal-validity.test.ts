@@ -111,6 +111,13 @@ describe("sealValidity", () => {
 			spends: sealed.spends.map((s, i) => ({ ...JSON.parse(several).spends[i], binder: JSON.parse(jsonStringify(s.binder)) })),
 		})
 		expect(jsonStringify(sealed)).toBe(jsonStringify(drafted))
+		// The wallet adds each spend's binder and nothing else: every other word, `s1Anchor`'s path included, is the draft's.
+		// A hashed SDK header serializes its cached hash promise as `_cachedHash: {}`; the wallet's re-parsed headers have none.
+		const words = (json: string) => JSON.parse(json, (k, v) => (k === "_cachedHash" ? undefined : v))
+		const { spends: sealedSpends, ...sealedRest } = words(JSON.stringify(JSON.parse(w.sealed.plaintext!).params))
+		const { spends: draftSpends, ...draftRest } = words(several)
+		expect(sealedRest).toEqual(draftRest)
+		expect(sealedSpends.map(({ binder: _, ...s }: Record<string, unknown>) => s)).toEqual(draftSpends)
 
 		const half = new BridgeKeys()
 		half.keep(owner.address.toString(), secretKey, true)
@@ -132,6 +139,10 @@ describe("sealValidity", () => {
 			JSON.stringify({ ...draft, spends: spends.map((s) => ({ ...s, binder: null })) }),
 			JSON.stringify({ ...draft, spends: [null] }),
 			JSON.stringify({ ...draft, anchor: undefined }),
+			JSON.stringify({
+				...draft,
+				spends: spends.map((s) => ({ ...s, creation: { ...(s.creation as object), s1Anchor: undefined } })),
+			}),
 			// A field element at or above the modulus makes the schema's parser throw rather than report an issue.
 			JSON.stringify({ ...draft, spends: spends.map((s) => ({ ...s, label: word("ff") })) }),
 		]
