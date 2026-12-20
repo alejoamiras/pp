@@ -11,8 +11,7 @@ import {IRegistry} from "@aztec/governance/interfaces/IRegistry.sol";
 import {Errors} from "../src/tee/Errors.sol";
 import {INitroValidator} from "../src/tee/TEERegistrationLib.sol";
 import {TeeRegistry} from "../src/tee/TeeRegistry.sol";
-import {CertManager} from "../src/tee/nitro/CertManager.sol";
-import {NitroValidator} from "../src/tee/nitro/NitroValidator.sol";
+import {ICertManager} from "../src/tee/nitro/ICertManager.sol";
 import {CapturingInbox, FakeRegistry, FakeRollup} from "./mocks/AztecFakes.sol";
 
 /// A real AWS Nitro attestation, recorded from a TEST-ONLY enclave image, registered through the vendored
@@ -24,8 +23,8 @@ contract NitroRealFixtureTest is Test {
     uint256 internal constant VERSION = 4242;
     bytes32 internal constant HUB = bytes32(uint256(0x4b));
 
-    CertManager internal certs;
-    NitroValidator internal validator;
+    ICertManagerViews internal certs;
+    INitroValidator internal validator;
     TeeRegistry internal registry;
     CapturingInbox internal inbox;
     IRegistry internal rollups;
@@ -54,8 +53,8 @@ contract NitroRealFixtureTest is Test {
         }
 
         vm.warp(validationTime);
-        certs = new CertManager();
-        validator = new NitroValidator(certs);
+        certs = _deployCertManager();
+        validator = INitroValidator(vm.deployCode("NitroValidator.sol:NitroValidator", abi.encode(certs)));
         inbox = new CapturingInbox();
         rollups = IRegistry(address(new FakeRegistry(address(new FakeRollup(address(inbox), address(0))))));
         registry = _registryPinning(keccak256(pcr0));
@@ -69,7 +68,7 @@ contract NitroRealFixtureTest is Test {
         _stage();
         _register(registry, keys);
         assertTrue(registry.isTeeRegistered(tee));
-        INitroValidator.Ptrs memory ptrs = INitroValidator(address(validator)).validateAttestation(tbs, signature);
+        INitroValidator.Ptrs memory ptrs = validator.validateAttestation(tbs, signature);
         assertEq(ptrs.timestamp, vm.parseJsonUint(json, ".attestation.timestampMs"), "signed timestamp");
 
         bytes32 digest = vm.parseJsonBytes32(json, ".golden.digest");
@@ -184,7 +183,7 @@ contract NitroRealFixtureTest is Test {
     /// certificate is already verified, verified afresh, or used to verify the attestation's signature.
     function test_expiredLeafCertificate_isRefused() public {
         bytes32 parent = _stageCerts();
-        CertManager freshCerts = new CertManager();
+        ICertManagerViews freshCerts = _deployCertManager();
         for (uint256 i = 1; i < cabundle.length; ++i) {
             freshCerts.verifyCACert(cabundle[i], keccak256(cabundle[i - 1]));
         }
@@ -209,7 +208,7 @@ contract NitroRealFixtureTest is Test {
     }
 
     function _registryPinning(bytes32 pcr0Hash) internal returns (TeeRegistry) {
-        return new TeeRegistry(pcr0Hash, certs, INitroValidator(address(validator)), rollups, VERSION, HUB);
+        return new TeeRegistry(pcr0Hash, certs, validator, rollups, VERSION, HUB);
     }
 
     /// cabundle[0] is the root `CertManager` pins at construction; each later certificate is checked against the one
@@ -231,4 +230,15 @@ contract NitroRealFixtureTest is Test {
     function _register(TeeRegistry r, bytes32[4] memory k) internal {
         r.registerTee(tbs, signature, k[0], k[1], k[2], k[3]);
     }
+
+    /// From its artifact, as the deploy does: the suite runs the bytecode the nitro compiler profile gives.
+    function _deployCertManager() internal returns (ICertManagerViews) {
+        return ICertManagerViews(vm.deployCode("CertManager.sol:CertManager"));
+    }
+}
+
+/// The vendored `CertManager`'s views this suite reads, beyond `ICertManager`.
+interface ICertManagerViews is ICertManager {
+    function ROOT_CA_CERT_HASH() external view returns (bytes32);
+    function getVerified(bytes32 certHash) external view returns (VerifiedCert memory);
 }

@@ -65,6 +65,9 @@ jobs:
       - name: expected deployed code matches the build
         run: bun packages/bridge-core/scripts/expected-code.ts --check
 
+      - name: deployable contracts within EIP-170 and EIP-3860
+        run: bun packages/bridge-core/scripts/check-contract-sizes.ts
+
       - name: forge test (hermetic)
         working-directory: contracts/bridge/evm
         run: forge test --no-match-contract Fork --no-match-test '^invariant_'
