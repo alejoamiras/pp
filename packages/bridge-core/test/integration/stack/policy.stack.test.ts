@@ -1,9 +1,20 @@
+import { Fr } from "@aztec-labs/foundation/curves/bn254"
+import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import { computeNoteHashNonce, computeUniqueNoteHash } from "@aztec-labs/stdlib/hash"
+import { s1Signer } from "@pp/tee-policy/s1"
+import { DEV_ENCLAVE_KEY } from "@pp/tee-signer"
+import { privateKeyToAccount } from "viem/accounts"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { receiptFor } from "../../../src/chain/tx-effect"
 import { type Cosign, type ExitProof, settleData } from "../../../src/client/exits-chain"
-import { settlePublicParts, settleRequestFor } from "../../../src/client/settle-request"
+import { bridgeNode } from "../../../src/client/node-transport"
+import { s1In, settlePublicParts, settleRequestFor } from "../../../src/client/settle-request"
 import type { ExitTicket } from "../../../src/client/types"
-import { sender } from "./support/actors"
-import { exitKit, freshPayee } from "./support/exit-kit"
+import { claimsValidityRequest, publishedS1, validityLinkOf, withS1 } from "../../../src/client/validity-request"
+import { rollupEndpointsOf } from "../../../src/generation-bindings"
+import { withOneOutputSeed } from "../../../src/output-seed"
+import { send, sender } from "./support/actors"
+import { exitKit, freshPayee, oneTransaction } from "./support/exit-kit"
 import { type PolicySigner, policySigner, withoutS1 } from "./support/policy-kit"
 import { standInRagequits } from "./support/stand-in-s1"
 
@@ -32,7 +43,52 @@ async function cosignEach(c: Context, tickets: readonly ExitTicket[], proofs: re
 }
 
 describe("the policy signer, out of process", () => {
-	it.todo("TP1 deposit, claim, transfer and a two-label exit_private_pair settle on the signer's S1 and S2")
+	it("TP1 claims: two bridged notes claimed in one transaction publish the signer's sealed S1, which lists exactly the transaction's claim nullifiers and notes", async () => {
+		await k.timed("TP1", async () => {
+			const { session, client, holder, receipts } = await k.bridged(100n, [40n, 30n])
+			const dev = k.dev()
+			const node = bridgeNode(k.m.aztecNode)
+			const token = AztecAddress.fromStringUnsafe(k.m.bridge.token)
+			const seed = Fr.random()
+			const claims = withOneOutputSeed(
+				oneTransaction(await Promise.all(receipts.map((r) => client.claimPayload(session, r)))),
+				token,
+				seed,
+			)
+			const anchor = (await dev.wallet.simulateTx(claims, { from: holder.address })).publicInputs.constants.anchorBlockHeader
+			const { rollupVersion } = await rollupEndpointsOf(node)
+			const link = await validityLinkOf({ manifest: k.m, rollupVersion, reader: k.chain, node })
+			const drafts = await Promise.all(receipts.map((r) => client.claimInput(session, r)))
+			const request = await claimsValidityRequest(node, link, drafts, { recipient: holder.address, seed, anchor })
+			const answer = await signer.signValidity(request)
+			if (!answer.ok) throw new Error(`the policy signer refused the claims: ${answer.error}`)
+			const s1 = await publishedS1(k.chain, link.core.teeRegistry, answer.result)
+			const receipt = await send(dev, holder.address, await withS1(claims, token, s1))
+
+			// Read back from the chain: the S1 the transaction published, its signer, and the effects it lists.
+			const effect = (await receiptFor(node, receipt.txHash))?.txEffect
+			if (!effect) throw new Error("the node has no effect for the claim transaction")
+			const published = await s1In(effect, link.core.token)
+			const signedBy = s1Signer(published)?.address.toLowerCase()
+			expect(signedBy).toBe(signer.address.toLowerCase())
+			expect(signedBy).not.toBe(privateKeyToAccount(DEV_ENCLAVE_KEY).address.toLowerCase())
+			const spent = new Set(effect.nullifiers.map((n) => n.toString()))
+			expect(published.requiredNullifiers).toHaveLength(2)
+			for (const n of published.requiredNullifiers) expect(spent.has(n)).toBe(true)
+			const nonces = await Promise.all(effect.noteHashes.map((_, j) => computeNoteHashNonce(effect.nullifiers[0]!, j)))
+			const unique = await Promise.all(
+				effect.noteHashes.map(async (h, j) => {
+					const listed = await Promise.all(
+						published.siloedNoteHashes.map((s) => computeUniqueNoteHash(nonces[j]!, Fr.fromHexString(s))),
+					)
+					return listed.some((u) => u.equals(h))
+				}),
+			)
+			expect(published.siloedNoteHashes).toHaveLength(effect.noteHashes.length)
+			expect(unique).toEqual(effect.noteHashes.map(() => true))
+		})
+	})
+	it.todo("TP1 transfer and a two-label exit_private_pair settle on the signer's S1 and S2")
 	it.todo("TP2 a de-listed label's transfer is refused S1, and its ragequit settles")
 
 	it("TP3 an honest exit that published no S1 is refused S2 by the policy signer, and nothing settles", async () => {

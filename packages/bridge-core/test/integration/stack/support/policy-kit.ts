@@ -1,19 +1,24 @@
 /**
  * The policy suite's signer: the stand-in enclave behind the local host (`scripts/local-signer.ts`), registered on the
- * attached stack's enclave registry, and the client's half of its framed requests.
+ * attached stack's enclave registry, and the client's half of its framed requests, a validity request sealed as a
+ * wallet seals one.
  */
 import * as net from "node:net"
 import { L1_TO_L2_MSG_TREE_HEIGHT } from "@aztec-labs/constants"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
-import type { SettleRequestV2 } from "@pp/tee-policy/policy-signer"
+import type { SettleRequestV2, SignedValidityV1, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
 import { SettleV2Schema } from "@pp/tee-policy/requests"
-import { type Address, createPublicClient, type Hex, http, keccak256, parseAbi } from "viem"
+import { openResponse, sealRequest } from "@pp/tee-seal"
+import { type Address, createPublicClient, type Hex, hexToBytes, http, keccak256, parseAbi } from "viem"
 import { registerLocalEnclave } from "../../../../scripts/deploy/local-tee"
 import { startLocalSigner } from "../../../../scripts/local-signer"
 import { anvilAccount } from "@pp/pool-client/testing"
 import type { Cosign } from "../../../../src/client/exits-chain"
+import { bridgeNode } from "../../../../src/client/node-transport"
 import type { SettlePublicParts } from "../../../../src/client/settle-request"
+import { readTeePin, teePinInputOf } from "../../../../src/client/tee-pin"
+import { rollupEndpointsOf } from "../../../../src/generation-bindings"
 import { fundedIndex, oweBeats } from "./actors"
 import type { AttachedStack } from "./stack"
 
@@ -92,6 +97,23 @@ export async function startPolicySigner(m: AttachedStack, o: { signatureLimit?: 
 			return answer.ok ? { ok: true, result: await SettleV2Schema.parseAsync(answer.result) } : answer
 		}
 		/**
+		 * `req`'s S1, or the code it was refused with: sealed, as a wallet seals it, to the encryption key the registry
+		 * holds for this signer, so only after `register`. The host sees the ciphertext alone.
+		 */
+		async function signValidity(req: ValidityRequestV1): Promise<Answer<SignedValidityV1>> {
+			const pin = teePinInputOf(m, await rollupEndpointsOf(bridgeNode(m.aztecNode)))
+			if (!pin) throw new Error("the attached stack's manifest pins no enclave")
+			const key = await readTeePin(pin, address)
+			if (!key.ok) throw new Error(`the signer's pin reads ${key.refusal}`)
+			const plaintext = new TextEncoder().encode(`{"method":"signValidity","params":${jsonStringify(req)}}`)
+			const sealed = await sealRequest({ x: hexToBytes(key.encKey.x), y: hexToBytes(key.encKey.y) }, plaintext)
+			const envelope = jsonStringify({ method: "encrypted", payload: Buffer.from(sealed.payload).toString("base64") })
+			const outer = JSON.parse(await roundTrip(signer.port, frame(envelope)))
+			if (!outer.ok) return outer
+			const inner = await openResponse(sealed.responseKey, Buffer.from(outer.ciphertext, "base64"))
+			return JSON.parse(new TextDecoder().decode(inner))
+		}
+		/**
 		 * `req`'s co-signature once the host takes its archive. The host reads the rollup at L1's finalized block, two
 		 * behind the latest on the stack's anvil, and an idle stack mines nothing: a checkpoint proven in the newest block
 		 * stays unfinalized until more work comes. So each refusal for an unproven archive first owes the heartbeat beats.
@@ -104,7 +126,16 @@ export async function startPolicySigner(m: AttachedStack, o: { signatureLimit?: 
 				await new Promise((r) => setTimeout(r, 2_000))
 			}
 		}
-		return { address, port: signer.port, pid: signer.pid, register, cosignSettle, cosignSettleOnceFinal, close: signer.close }
+		return {
+			address,
+			port: signer.port,
+			pid: signer.pid,
+			register,
+			signValidity,
+			cosignSettle,
+			cosignSettleOnceFinal,
+			close: signer.close,
+		}
 	} catch (err) {
 		await signer.close()
 		throw err

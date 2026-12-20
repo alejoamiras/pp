@@ -77,6 +77,7 @@
 	},
 	"devDependencies": {
 		"@pp/label-paths": "workspace:*",
+		"@pp/tee-seal": "workspace:*",
 		"@types/node": "catalog:",
 		"fast-check": "catalog:",
 		"typescript": "catalog:",

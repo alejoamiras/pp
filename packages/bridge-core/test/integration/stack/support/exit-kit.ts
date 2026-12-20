@@ -125,10 +125,10 @@ export function exitKit(name: string) {
 
 	/**
 	 * One owner's deposit of `deposit`, bridged as `values` to one fresh account, each bridge spending
-	 * the change of the one before, so every bridged note carries the deposit's label. The account
-	 * claims them all in one sponsored transaction, after its own sponsored deployment.
+	 * the change of the one before, so every bridged note carries the deposit's label. Returns once
+	 * every bridge is claimable and the account is deployed, sponsored.
 	 */
-	async function claimed(deposit: bigint, values: readonly bigint[]) {
+	async function bridged(deposit: bigint, values: readonly bigint[]) {
 		const o: Owner = await owner(m, seed, [deposit])
 		const session: BridgeSession = await sessionOf(m, o)
 		const c = client()
@@ -144,8 +144,15 @@ export function exitKit(name: string) {
 		}
 		for (const r of receipts) await c.waitClaimable(r)
 		await holder.deploy()
-		await send(dev, holder.address, oneTransaction(await Promise.all(receipts.map((r) => c.claimPayload(session, r)))))
-		return { o, session, client: c, holder, label: o.notes[0]!.label }
+		return { o, session, client: c, holder, receipts, label: o.notes[0]!.label }
+	}
+
+	/** `bridged`'s notes, all claimed in one sponsored transaction. */
+	async function claimed(deposit: bigint, values: readonly bigint[]) {
+		const { receipts, ...rest } = await bridged(deposit, values)
+		const claims = await Promise.all(receipts.map((r) => rest.client.claimPayload(rest.session, r)))
+		await send(dev, rest.holder.address, oneTransaction(claims))
+		return rest
 	}
 
 	/** One sponsored transaction from `holder` holding one `ragequit` per amount, all under `label` to `payee`, and one seed. */
@@ -197,5 +204,20 @@ export function exitKit(name: string) {
 		}
 	}
 
-	return { m, seed, chain, dev: () => dev, client, clientWith, claimed, ragequit, until, intoLaterEpoch, balanceOf, timed, ...reads(m) }
+	return {
+		m,
+		seed,
+		chain,
+		dev: () => dev,
+		client,
+		clientWith,
+		bridged,
+		claimed,
+		ragequit,
+		until,
+		intoLaterEpoch,
+		balanceOf,
+		timed,
+		...reads(m),
+	}
 }

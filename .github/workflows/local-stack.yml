@@ -74,6 +74,8 @@ jobs:
               - 'packages/tee-policy/src/**'
               - 'packages/tee-policy/fixtures/*.ts'
               - 'packages/tee-policy/package.json'
+              - 'packages/tee-seal/src/**'
+              - 'packages/tee-seal/package.json'
               - 'packages/bridge-spec/vectors/v1.json'
               - 'packages/bridge-spec/vectors/cosign-v2.json'
               - 'packages/pool-client/src/**'
