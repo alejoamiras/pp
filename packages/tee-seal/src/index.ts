@@ -1,9 +1,9 @@
 /**
  * The client half of the enclave's request envelope, for a wallet or a page: RFC 9180 base mode with
  * DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and AES-128-GCM. A request travels as `enc (65 bytes) ‖ ciphertext+tag`
- * under the AAD `oxide-tee/v1/req`. The response key is the request context's 16-byte export under
- * `oxide-tee/v1/response`, and a response travels as `nonce (12 bytes) ‖ ciphertext+tag` under the AAD
- * `oxide-tee/v1/resp`. `@pp/tee-enclave` keeps its own copy of these constants, and its parity test opens what this
+ * under the AAD `pp.bridge.v1/req`. The response key is the request context's 16-byte export under
+ * `pp.bridge.v1/response`, and a response travels as `nonce (12 bytes) ‖ ciphertext+tag` under the AAD
+ * `pp.bridge.v1/resp`. `@pp/tee-enclave` keeps its own copy of these constants, and its parity test opens what this
  * seals and seals what this opens, so the two cannot drift apart unnoticed.
  */
 import { OpenError } from "@hpke/core"

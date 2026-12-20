@@ -4,7 +4,7 @@ import { OpenError, openResponse, RESPONSE_KEY_BYTES, sealRequest } from "./inde
 
 const suite = new CipherSuite({ kem: new DhkemP256HkdfSha256(), kdf: new HkdfSha256(), aead: new Aes128Gcm() })
 const utf8 = (s: string) => new TextEncoder().encode(s)
-const REQ = utf8("oxide-tee/v1/req")
+const REQ = utf8("pp.bridge.v1/req")
 
 /** A response as the enclave seals one: a fresh nonce, then the plaintext sealed under the response key. */
 async function respond(responseKey: Uint8Array, plaintext: Uint8Array): Promise<Uint8Array> {
@@ -12,7 +12,7 @@ async function respond(responseKey: Uint8Array, plaintext: Uint8Array): Promise<
 	const aead = suite.aead.createEncryptionContext(responseKey.slice().buffer)
 	return new Uint8Array([
 		...nonce,
-		...new Uint8Array(await aead.seal(nonce.buffer, plaintext.slice().buffer, utf8("oxide-tee/v1/resp").buffer)),
+		...new Uint8Array(await aead.seal(nonce.buffer, plaintext.slice().buffer, utf8("pp.bridge.v1/resp").buffer)),
 	])
 }
 
@@ -33,13 +33,13 @@ describe("sealRequest and openResponse", () => {
 		expect(payload[0]).toBe(4)
 
 		const ctx = await suite.createRecipientContext({ recipientKey: pair.privateKey, enc: payload.slice(0, 65).buffer })
-		expect(new Uint8Array(await ctx.open(payload.slice(65).buffer, utf8("oxide-tee/v1/req").buffer))).toEqual(plaintext)
-		expect(new Uint8Array(await ctx.export(utf8("oxide-tee/v1/response").buffer, 16))).toEqual(responseKey)
+		expect(new Uint8Array(await ctx.open(payload.slice(65).buffer, utf8("pp.bridge.v1/req").buffer))).toEqual(plaintext)
+		expect(new Uint8Array(await ctx.export(utf8("pp.bridge.v1/response").buffer, 16))).toEqual(responseKey)
 
 		const nonce = crypto.getRandomValues(new Uint8Array(12))
 		const sealed = await suite.aead
 			.createEncryptionContext(responseKey.slice().buffer)
-			.seal(nonce.buffer, utf8("ok").buffer, utf8("oxide-tee/v1/resp").buffer)
+			.seal(nonce.buffer, utf8("ok").buffer, utf8("pp.bridge.v1/resp").buffer)
 		expect(await openResponse(responseKey, new Uint8Array([...nonce, ...new Uint8Array(sealed)]))).toEqual(utf8("ok"))
 	})
 

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/worker_data.ts.
-// Changed: file name, imports and formatting only.
+// Changed: file name, imports and formatting; the signing key is drawn from node:crypto.
 
 import { Buffer32 } from "@aztec-labs/foundation/buffer"
+
+import { randomBytes } from "node:crypto"
 
 import type { AttestationData } from "./attestation/attestation-data"
 import { computeAttestationUserData } from "./attestation/user-data"
@@ -25,7 +27,7 @@ export interface EnclaveKeyMaterial {
 
 /** Generate fresh enclave keys and fetch the attestation committing to them. */
 export async function createEnclaveKeyMaterial(attestationProvider: AttestationProvider): Promise<EnclaveKeyMaterial> {
-	const signingKey = Buffer32.random()
+	const signingKey = Buffer32.fromBuffer(randomBytes(32))
 	const publicKey = secpPublicKeyFromPrivateKey(signingKey)
 	const encryptionKeypair = await generateEncryptionKeypair()
 	const userData = {

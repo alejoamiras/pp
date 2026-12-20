@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/oxide-lib-tee/src/encryption.ts.
-// Changed: file name, imports and formatting; the optional request domain is caller-supplied canonical bytes instead of
-// a PortalDomain; responses are framed nonce ‖ ciphertext+tag, the nonce drawn per response; a response that does not
-// open throws OpenError.
+// Changed: file name, imports and formatting; the HPKE labels carry our domain tag; the optional request domain is
+// caller-supplied canonical bytes instead of a PortalDomain; responses are framed nonce ‖ ciphertext+tag, the nonce
+// drawn per response; a response that does not open throws OpenError.
 
 // HPKE wrapper for E2E encryption between client and enclave.
 //
@@ -16,10 +16,10 @@ import { Buffer32 } from "@aztec-labs/foundation/buffer"
 
 import { Aes128Gcm, type CipherSuite, CipherSuite as CipherSuiteImpl, DhkemP256HkdfSha256, HkdfSha256, OpenError } from "@hpke/core"
 
-const REQUEST_AAD_WITHOUT_DOMAIN = new TextEncoder().encode("oxide-tee/v1/req")
-const REQUEST_AAD_WITH_DOMAIN_PREFIX = new TextEncoder().encode("oxide-tee/v1/req-domain")
-const RESPONSE_EXPORT_LABEL = new TextEncoder().encode("oxide-tee/v1/response")
-const RESPONSE_AAD = new TextEncoder().encode("oxide-tee/v1/resp")
+const REQUEST_AAD_WITHOUT_DOMAIN = new TextEncoder().encode("pp.bridge.v1/req")
+const REQUEST_AAD_WITH_DOMAIN_PREFIX = new TextEncoder().encode("pp.bridge.v1/req-domain")
+const RESPONSE_EXPORT_LABEL = new TextEncoder().encode("pp.bridge.v1/response")
+const RESPONSE_AAD = new TextEncoder().encode("pp.bridge.v1/resp")
 // AES-128-GCM key size.
 const RESPONSE_KEY_BYTES = 16
 // AES-128-GCM nonce (Nn) and tag sizes.

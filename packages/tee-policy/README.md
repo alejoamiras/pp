@@ -16,7 +16,7 @@ module, so the enclave and a wallet run the same code. `scripts/ci-cd/tee-fence.
 | `./requests` | the zod schemas `ValidityRequestV1` and `SettleRequestV2` are parsed with, shape and size only; the Aztec schemas they reuse bound no string, so the transport bounds a request's size |
 | `./settle` | `checkSettle`: the S2 checks over a `SettleRequestV2`, from public data alone |
 | `./s1` | `oneS1` and `s1Signer`: the one S1 among a tx's logs, and the key that signed it |
-| `./refusals` | the code of each check the policy refuses a settle request at, and of each conservation check |
+| `./refusals` | the code of each check the policy refuses a settle request at, and of each conservation check; `S2_EXPIRED` is reserved, and no check produces it yet |
 | `./fixtures` | the recording schema, the list of recordings, the ones still pending and the fixture accounts |
 | `./fixtures/synthetic` | Merkle trees and `register_signer` leaves built as the chain builds them, for tests whose requests must fold |
 
@@ -37,9 +37,9 @@ window before the anchor and not after it; the record's `rootTime` is at most `M
 and not after it; `root` is the lists' root; and every member's label proves, by a path of depth 1 or more, against
 the root the first member matched, the record's `root` or a non-zero `priorRoot`, as the token's `check_labels` does.
 The key and the window are the caller's, from the registry's preimage. A ragequit never calls it:
-`src/ragequit.test.ts` counts its calls through a ragequit's conservation and settle, and
 `scripts/ci-cd/asp-reach.test.ts` keeps it out of the reach of every policy and enclave source but the ones it names
-(none yet). No method calls it yet, so it is not exported.
+(none yet), and the code that first calls it brings a run-time test that a ragequit does not. No method calls it yet,
+so it is not exported.
 
 Test: `bun run --cwd packages/tee-policy test` (Vitest on Bun; real Barretenberg hashes, no network). The nightly
 `tee-policy-properties` suite runs the conservation and settle properties at ten times their pull-request runs.
@@ -52,5 +52,7 @@ form of a recording that parses, matches its listed method and verdict, and whos
 accounts' keys (derived from public seeds); that a settle request's effect, anchor and registration headers fold to
 the archive root it names, and each spend's creating effect to its anchor; and that every listed recording is a file
 or pending, never both. A refused recording may break only the hint its rule names. No other value is scanned for
-keys, `asp.liveness` included: recordings are made only on the local stack with fixture accounts. S1's contents and
-the L1→L2 leaves are the policy's checks, not this one's.
+keys, `asp.liveness` included: recordings are made only on the local stack with fixture accounts. It then replays
+each settle recording through `checkSettle`, which must give the recorded verdict and code, so S1's contents and the
+L1→L2 leaves are checked through the policy itself; a `signValidity` recording fails until that method exists. Once
+`S1_EMITTED` (`fixtures/pending.ts`) is set, every name still pending fails too.

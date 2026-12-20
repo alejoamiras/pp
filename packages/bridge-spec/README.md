@@ -254,6 +254,9 @@ from a 131,073-leaf tree) copied into the corpus.
 | `claimKey`, `claimSalt` | 7 (one signature in three forms), 8 | TS |
 | `claimSecretHash` | 8 | TS, Noir |
 | `birth` | 12 | TS, Noir (the siloed nullifier through the protocol's silo helper) |
+| `request` | 12: a request's label, nullifier, key hash, validity and completion, plain and siloed; birth secret and key at 1 and p − 1, eight drawn | TS, Noir |
+| `sealedRequest` | 14: a sealed request's secret, label, key hash, validity and ephemeral nullifier, plain and siloed; the shared secret and the ephemeral x at 0, 1 and p − 1, eight drawn | TS, Noir |
+| `registerSigner` | 12: `register_signer` leaves; the first is the key of the real Nitro attestation as `NitroRealFixture`'s registry sends it, then the largest chain id, rollup version, registry, recipient and index Aztec's actors hold, then drawn keys | TS, Solidity (the first, through `TeeRegistry`) |
 | `noteCommitment` | 18: 0, 1 and p − 1 for each input, a small fixed row, eight drawn | TS, Noir |
 | `noteHash` | 18: the anchor (labelled_token's frozen note), 0, 1 and the maximum for slot, value and note index, p − 1 for contract, first nullifier and nhkApp, five drawn | TS, Noir |
 | `messageNullifier` | 14: 0, 1 and p − 1 for the message hash and the secret, contract p − 1, six drawn | TS, Noir |

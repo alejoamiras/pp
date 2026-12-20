@@ -5,9 +5,9 @@
 import { Aes128Gcm, CipherSuite, DhkemP256HkdfSha256, HkdfSha256 } from "@hpke/core"
 
 const utf8 = (s: string) => new TextEncoder().encode(s)
-export const REQUEST_AAD = utf8("oxide-tee/v1/req")
-export const RESPONSE_EXPORT_LABEL = utf8("oxide-tee/v1/response")
-export const RESPONSE_AAD = utf8("oxide-tee/v1/resp")
+export const REQUEST_AAD = utf8("pp.bridge.v1/req")
+export const RESPONSE_EXPORT_LABEL = utf8("pp.bridge.v1/response")
+export const RESPONSE_AAD = utf8("pp.bridge.v1/resp")
 export const ENC_BYTES = 65
 export const NONCE_BYTES = 12
 export const TAG_BYTES = 16

@@ -347,18 +347,19 @@ async function ragequitAll(c: CanaryContext, h: Holder, bridged: bigint): Promis
 const ownerBalance = (c: CanaryContext) =>
 	c.l1.readContract({ address: c.d.pool.asset, abi: erc20Abi, functionName: "balanceOf", args: [c.payee] })
 
-/** Steps 11 and 12, then the owner's balance delta against what the burns carried, and that against the bridge. */
+/** The burns against the bridge, then steps 11 and 12, then the owner's balance delta against what the burns carried. */
 async function exitAll(c: CanaryContext, bridged: bigint): Promise<void> {
+	const burned = total(c.burns.map((b) => b.amount ?? 0n))
+	// Hardening: the holder is fresh and the sweep burns every label the wallet counted to zero, so the
+	// burns carry exactly what was bridged; anything less is a note left behind. Checked before the settles,
+	// so it holds even when a settle cannot run.
+	if (burned !== bridged) throw new CanaryError("FAILED", "SWEEP_INCOMPLETE", `the burns carried ${burned} of the bridged ${bridged}`)
 	// Read before any ticket can be settled: none is until its epoch is proven.
 	const before = await ownerBalance(c)
 	await epochThenSettle(c, await burnTickets(c))
 	const delta = (await ownerBalance(c)) - before
-	const burned = total(c.burns.map((b) => b.amount ?? 0n))
 	c.report.set("balanceDelta", delta)
 	if (delta !== burned) throw new CanaryError("FAILED", "BALANCE_DELTA", `the owner received ${delta}, the burns carried ${burned}`)
-	// Hardening: the holder is fresh and the sweep burns every label the wallet counted to zero, so the
-	// burns carry exactly what was bridged; anything less is a note left behind.
-	if (burned !== bridged) throw new CanaryError("FAILED", "SWEEP_INCOMPLETE", `the burns carried ${burned} of the bridged ${bridged}`)
 }
 
 /** Steps 1 to 12; step 13, the report, is the caller's on every outcome. */

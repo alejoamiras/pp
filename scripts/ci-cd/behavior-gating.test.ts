@@ -651,7 +651,7 @@ describe("CI behavior-gating guard", () => {
 	})
 
 	// The pin suites skip without the forge artifacts or anvil, and this is the one job that has both.
-	test("the forge job runs every artifact pin behind its artifact checks, and its filter covers the creation list", () => {
+	test("the forge job runs every artifact pin and the deploy registry test behind its artifact checks, and its filter covers both", () => {
 		const step = workflow("_bridge-contracts.yml").jobs.forge.steps.find((s: Step) => s.name?.startsWith("ABI pins"))
 		const lines: string[] = step.run
 			.trim()
@@ -661,6 +661,7 @@ describe("CI behavior-gating guard", () => {
 			"bun run --cwd packages/bridge-core test -- factory-abi",
 			"bun run --cwd packages/bridge-core test -- tee-pin",
 			"bun run --cwd packages/testnet test -- src/creation.test.ts",
+			"bun run --cwd packages/testnet test -- src/cli-deploy.test.ts",
 		]
 		const checks = [
 			"test -f contracts/bridge/evm/out/PortalFactory.sol/PortalFactory.json",
@@ -677,11 +678,21 @@ describe("CI behavior-gating guard", () => {
 		expect(at("forge build"), "the job builds").toBeGreaterThanOrEqual(0)
 		expect(pinCheck, "expected-code.json is checked against the build").toBeGreaterThan(at("forge build"))
 		expect(pinCheck, "before the tests that read it").toBeLessThan(steps.findIndex((s) => s.name?.startsWith("ABI pins")))
+		expect(
+			at("bun packages/bridge-core/scripts/check-contract-sizes.ts"),
+			"contract sizes are checked against the build",
+		).toBeGreaterThan(at("forge build"))
 		const contracts = filtersOf("bridge-contracts.yml").contracts
 		for (const path of [
 			"packages/testnet/creation-codes.json",
-			"packages/testnet/src/creation.ts",
-			"packages/testnet/src/creation.test.ts",
+			"packages/testnet/src/**",
+			"packages/testnet/deployments/**",
+			"packages/sepolia-fork/src/**",
+			"packages/sepolia-fork/package.json",
+			"packages/asp-bot/src/**",
+			"packages/asp-bot/package.json",
+			"packages/pp-env/toolchain.json",
+			"packages/pp-env/package.json",
 		])
 			expect(contracts, path).toContain(path)
 	})
