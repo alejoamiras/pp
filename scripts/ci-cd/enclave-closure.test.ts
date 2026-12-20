@@ -166,6 +166,18 @@ describe("enclave package store", () => {
 			"an exported destructured require": "export const { require: r } = module\nr(d)",
 			"an exported string mention": 'export const s = "require(x)"',
 			"an exported default require": 'export default require("viem")',
+			"an exported computed import": "export const p = import(d)",
+			"an exported default import": 'export default await import("viem")',
+			"an exported Worker": 'export const w = new Worker("./w.ts")',
+			"an exported URL": 'export const u = new URL("./x.ts", import.meta.url)',
+			"an exported resolveSync": 'export const s = Bun.resolveSync("viem", import.meta.dir)',
+			"an exported import.meta.require": "export const m = import.meta.require(d)",
+			"an exported dlopen": "export const h = process.dlopen(m, p)",
+			"import.meta.resolve": "const p = import.meta.resolve(d)",
+			"Bun.resolve": 'const p = await Bun.resolve("viem", import.meta.dir)',
+			"Bun.resolve by key": 'const p = await Bun["resolve"]("viem", import.meta.dir)',
+			"Module._resolveFilename": "const p = Module._resolveFilename(d, null)",
+			"child_process fork": 'import { fork } from "node:child_process"\nfork("./x.ts")',
 		}
 		const missed = Object.entries(unpinned).filter(([, source]) => runtimeLoads(source).length === 0)
 		expect(missed.map(([form]) => form)).toEqual([])

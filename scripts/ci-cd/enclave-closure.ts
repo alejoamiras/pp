@@ -74,7 +74,8 @@ function splitArguments(args: string): string[] {
 const STRING = /^(["'])([^"'\n]*)\1$/
 
 /** Where a token can start a load the bundler does not follow, or reach a function that does. */
-const LOADER = /\bcreateRequire\b|\brequire\b|\bimport\s*\(|\bimport\.meta\.require\b|\bdlopen\b|\bresolveSync\b|\bWorker\b|\bURL\b/g
+const LOADER =
+	/\bcreateRequire\b|\brequire\b|\bimport\s*\(|\bimport\.meta\.(?:require|resolve)\b|\bdlopen\b|\bresolveSync\b|\bBun\s*(?:\.\s*|\[\s*["'`])resolve\b|\b_resolveFilename\b|\bfork\b|\bWorker\b|\bURL\b/g
 
 /** The arguments of the call that follows `at`, or undefined when no call follows. */
 function callAfter(js: string, at: number): string[] | undefined {
@@ -118,7 +119,7 @@ function siteOf(js: string, at: number, token: string): string | undefined {
 	const args = callAfter(js, end)
 	if (token === "URL") return urlSite(args)
 	if (token === "Worker") return args === undefined ? "unrecognized Worker" : `worker ${args[0] ?? ""}`
-	return `unrecognized ${token.replace(/\s+/g, "")}`
+	return `unrecognized ${token.replace(/\s+/g, "").replace(/\[["'`]/, ".")}`
 }
 
 /** How each mention of `name`, a function `createRequire` made, reads: its definition is read with it. */
@@ -135,12 +136,11 @@ const transpiler = new Bun.Transpiler({ loader: "ts" })
 
 /**
  * Every site in `source` where a load the bundler does not follow can start, in source order, read from the source
- * as Bun transpiles it (comments and types gone): `createRequire <name>` for `const <name> =
+ * as Bun transpiles it (comments and types gone): `createRequire <name>` for a line `const <name> =
  * createRequire(import.meta.url)`, `require <target>` for a call of that function on a string literal, `url
  * <target>` for a `URL(<string>, import.meta.url)`, `worker <argument>` for a `Worker(...)`, and `unrecognized
- * <token>` for any other occurrence of `createRequire`, `require`, `import(`, `import.meta.require`, `dlopen`,
- * `resolveSync`, `Worker`, `URL` or such a function, a string's included. Names an import or export declaration
- * brings in under their own name do not count; renamed ones do.
+ * <token>` for any other match of LOADER or mention of such a function, a string's included. On a DECLARATION line a
+ * name brought in under its own name does not count; a renamed one does.
  */
 export function runtimeLoads(source: string): string[] {
 	const js = transpiler.transformSync(source)
