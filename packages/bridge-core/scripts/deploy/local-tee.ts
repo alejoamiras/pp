@@ -7,13 +7,13 @@
 import { DEV_ENCLAVE_KEY, LOCAL_PCR0, LocalEnclave, mockAttestation } from "@pp/tee-signer"
 import { type Address, type Hex, keccak256, pad, stringToHex } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
+import { isLoopbackUrl as isLoopbackRpc } from "../../src/stack-manifest"
+import type { TeePin } from "../../src/client/tee-pin"
 import type { L1Ctx } from "../l1-ctx"
 import { CHAIN_ID, sandboxChain } from "../sandbox/constants"
 import { deployEvm, writeL1 } from "../sandbox/l1"
 import { evmAbi, missingEvmArtifacts } from "../script-artifacts"
 import { createL1Clients, createNode } from "../script-bootstrap"
-
-const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["127.0.0.1", "localhost", "[::1]"])
 
 const DEPLOYED = ["MockCertManager", "MockNitroValidator", "TeeRegistry"] as const
 
@@ -23,9 +23,11 @@ export const missingLocalTeeArtifacts = (): string[] => missingEvmArtifacts(DEPL
 /** The registration message's L2 recipient: the registry refuses zero, and nothing on a local stack consumes the message. */
 export const LOCAL_TEE_L2_RECIPIENT: Hex = pad(stringToHex("pp local tee"), { size: 32 })
 
-/** Whether `url` parses and names a loopback host (`URL` keeps an IPv6 host's brackets). Reads nothing. */
-export function isLoopbackRpc(url: string): boolean {
-	return URL.canParse(url) && LOOPBACK_HOSTS.has(new URL(url).hostname)
+export { isLoopbackRpc }
+
+/** The enclave pin a local manifest carries for a registry {@link deployLocalTeeRegistry} deployed. */
+export function localTeePin(teeRegistry: Address): TeePin {
+	return { teeRegistry: teeRegistry.toLowerCase() as Address, pcr0Hash: keccak256(LOCAL_PCR0), teeL2Recipient: LOCAL_TEE_L2_RECIPIENT }
 }
 
 export type LocalTeeOptions = { l1Rpc: string; aztecNode: string; deployerKey: Hex }

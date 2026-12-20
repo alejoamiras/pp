@@ -650,7 +650,7 @@ describe("CI behavior-gating guard", () => {
 		}
 	})
 
-	// Both suites skip without the forge artifacts, and this is the one job that builds them.
+	// The pin suites skip without the forge artifacts or anvil, and this is the one job that has both.
 	test("the forge job runs every artifact pin behind its artifact checks, and its filter covers the creation list", () => {
 		const step = workflow("_bridge-contracts.yml").jobs.forge.steps.find((s: Step) => s.name?.startsWith("ABI pins"))
 		const lines: string[] = step.run
@@ -659,11 +659,24 @@ describe("CI behavior-gating guard", () => {
 			.filter((l: string) => !l.trim().startsWith("#"))
 		const runs = [
 			"bun run --cwd packages/bridge-core test -- factory-abi",
+			"bun run --cwd packages/bridge-core test -- tee-pin",
 			"bun run --cwd packages/testnet test -- src/creation.test.ts",
 		]
-		const lastCheck = lines.findLastIndex((l) => l.startsWith("test -f "))
-		for (const run of runs) expect(lines.indexOf(run), run).toBeGreaterThan(lastCheck)
-		expect(lines[0], "the checks come first").toMatch(/^test -f contracts\/bridge\/evm\/out\/PortalFactory\.sol\//)
+		const checks = [
+			"test -f contracts/bridge/evm/out/PortalFactory.sol/PortalFactory.json",
+			"test -f contracts/bridge/evm/out/ProcessorPortalImpl.sol/ProcessorPortalImpl.json",
+			"test -f contracts/bridge/evm/out/TeeRegistry.sol/TeeRegistry.json",
+			"test -f contracts/bridge/evm/out/AztecFakes.sol/FakeRollup.json",
+			"command -v anvil",
+		]
+		expect(lines.slice(0, checks.length), "the checks come first").toEqual(checks)
+		for (const run of runs) expect(lines.indexOf(run), run).toBeGreaterThanOrEqual(checks.length)
+		const steps: Step[] = workflow("_bridge-contracts.yml").jobs.forge.steps
+		const at = (run: string) => steps.findIndex((s) => s.run?.trim() === run)
+		const pinCheck = at("bun packages/bridge-core/scripts/expected-code.ts --check")
+		expect(at("forge build"), "the job builds").toBeGreaterThanOrEqual(0)
+		expect(pinCheck, "expected-code.json is checked against the build").toBeGreaterThan(at("forge build"))
+		expect(pinCheck, "before the tests that read it").toBeLessThan(steps.findIndex((s) => s.name?.startsWith("ABI pins")))
 		const contracts = filtersOf("bridge-contracts.yml").contracts
 		for (const path of [
 			"packages/testnet/creation-codes.json",

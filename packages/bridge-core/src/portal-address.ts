@@ -27,6 +27,11 @@ export function portalInitCode(implementation: string, erc20: string): Hex {
 	return concatHex(["0x61", `0x${runtimeLength}`, PROXY_PREFIX, impl, PROXY_SUFFIX, args])
 }
 
+/** The runtime code the clone for `erc20` behind `implementation` holds once created: its initcode after the 10-byte loader. */
+export function portalRuntimeCode(implementation: string, erc20: string): Hex {
+	return `0x${portalInitCode(implementation, erc20).slice(2 + 20)}`
+}
+
 /** `bytes32(uint256(uint160(erc20)))` — the factory's salt. */
 export function portalSalt(erc20: string): Hex {
 	return pad(assertAddress(erc20, "erc20"), { size: 32 })
