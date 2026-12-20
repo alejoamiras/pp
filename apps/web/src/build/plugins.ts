@@ -330,8 +330,9 @@ function outputText(f: Rolldown.OutputBundle[string]): string {
 
 /**
  * Fails the bundle when it holds a file of the package outside its client half: in its module graph (reachable code,
- * even if tree-shaken, means an import path exists), as an asset copied by `new URL(…, import.meta.url)` or CSS
- * `url()`, or inlined as a data URL (under the size limit, or by `?inline`). Returns the module ids and assets it read.
+ * even if tree-shaken, means an import path exists), or as an asset copied by `new URL(…, import.meta.url)` or CSS
+ * `url()`; and when a copy of its code (`src/`) is inlined as a data URL, under the size limit or by `?inline`. Returns
+ * the module ids and assets it read.
  */
 function checkSealBundle(ctx: Rolldown.PluginContext, bundle: Rolldown.OutputBundle, root: string, seal: SealPackage) {
 	const outputs = Object.values(bundle)

@@ -503,6 +503,7 @@ interface Watching {
 
 test("a watch rebuild after a page-only edit passes, though Vite reuses the worker it built the first time", async () => {
 	const dir = scratchDir("seal-watch")
+	let watcher: Watching | undefined
 	try {
 		const app = {
 			"index.html": '<!doctype html><script type="module" src="/src/main.ts"></script>',
@@ -516,7 +517,7 @@ test("a watch rebuild after a page-only edit passes, though Vite reuses the work
 		}
 		const seal = sealGuard(join(dir, "seal"))
 		const ends: string[] = []
-		const watcher = (await build({
+		watcher = (await build({
 			configFile: false,
 			root: dir,
 			logLevel: "silent",
@@ -534,25 +535,42 @@ test("a watch rebuild after a page-only edit passes, though Vite reuses the work
 		const before = ends.length
 		writeFileSync(join(dir, "src", "main.ts"), `${CLIENT}\n${WORKER}\nconsole.log("edited")\n`)
 		await vi.waitFor(() => expect(ends.length).toBeGreaterThan(before), { timeout: 20_000 })
-		await watcher.close()
 		expect(ends.filter((e) => e !== "built")).toEqual([])
 	} finally {
+		await watcher?.close()
 		rmSync(dir, { recursive: true, force: true })
 	}
 }, 60_000)
 
-test("in the page's own config no plugin's generateBundle runs after the seal guard's", async () => {
-	const config = await resolveConfig({ configFile: join(APP_ROOT, "vite.config.ts"), logLevel: "silent" }, "build", "production")
-	const at = config.plugins.findIndex((p) => p.name === "pp:seal-guard")
-	expect(at).toBeGreaterThan(-1)
-	const postOrdered = (p: Plugin) => {
-		const hook = p.generateBundle
-		return typeof hook === "object" && hook !== null && "order" in hook && hook.order === "post"
+/** The names of the plugins after `name` in `plugins` whose generateBundle is ordered "post", so runs after it. */
+function postOrderedAfter(plugins: readonly Plugin[], name: string): string[] {
+	const at = plugins.findIndex((p) => p.name === name)
+	expect(at, name).toBeGreaterThan(-1)
+	return plugins
+		.slice(at + 1)
+		.filter((p) => {
+			const hook = p.generateBundle
+			return typeof hook === "object" && hook !== null && "order" in hook && hook.order === "post"
+		})
+		.map((p) => p.name)
+}
+
+test("in the page's own config, for the page and its workers, no generateBundle ordered post runs after the seal guard's", async () => {
+	const modes: Record<string, Record<string, string>> = {
+		production: {},
+		testnet: { PP_DEPLOYMENT: join(APP_ROOT, "src", "build", "fixtures", "testnet-own.json") },
 	}
-	expect(
-		config.plugins
-			.slice(at + 1)
-			.filter(postOrdered)
-			.map((p) => p.name),
-	).toEqual([])
+	for (const [mode, env] of Object.entries(modes)) {
+		// The config reads its target from the environment: only this mode's variables are set.
+		for (const key of Object.keys(process.env)) if (key.startsWith("PP_")) vi.stubEnv(key, undefined)
+		for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value)
+		try {
+			const config = await resolveConfig({ configFile: join(APP_ROOT, "vite.config.ts"), logLevel: "silent" }, "build", mode)
+			expect(postOrderedAfter(config.plugins, "pp:seal-guard"), mode).toEqual([])
+			const worker = await config.worker.plugins([])
+			expect(postOrderedAfter(worker.plugins, "pp:seal-guard-worker"), mode).toEqual([])
+		} finally {
+			vi.unstubAllEnvs()
+		}
+	}
 }, 60_000)
