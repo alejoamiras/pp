@@ -16,10 +16,10 @@ import { Buffer32 } from "@aztec-labs/foundation/buffer"
 
 import { Aes128Gcm, type CipherSuite, CipherSuite as CipherSuiteImpl, DhkemP256HkdfSha256, HkdfSha256, OpenError } from "@hpke/core"
 
-const REQUEST_AAD_WITHOUT_DOMAIN = new TextEncoder().encode("oxide-tee/v1/req")
-const REQUEST_AAD_WITH_DOMAIN_PREFIX = new TextEncoder().encode("oxide-tee/v1/req-domain")
-const RESPONSE_EXPORT_LABEL = new TextEncoder().encode("oxide-tee/v1/response")
-const RESPONSE_AAD = new TextEncoder().encode("oxide-tee/v1/resp")
+const REQUEST_AAD_WITHOUT_DOMAIN = new TextEncoder().encode("pp.bridge.v1/req")
+const REQUEST_AAD_WITH_DOMAIN_PREFIX = new TextEncoder().encode("pp.bridge.v1/req-domain")
+const RESPONSE_EXPORT_LABEL = new TextEncoder().encode("pp.bridge.v1/response")
+const RESPONSE_AAD = new TextEncoder().encode("pp.bridge.v1/resp")
 // AES-128-GCM key size.
 const RESPONSE_KEY_BYTES = 16
 // AES-128-GCM nonce (Nn) and tag sizes.

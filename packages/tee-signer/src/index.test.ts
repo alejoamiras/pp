@@ -87,7 +87,7 @@ describe("LocalEnclave", () => {
 	it("binds its keys into the attestation user data over the 140-byte packed preimage the registry hashes", () => {
 		const k = enclave.keys
 		const preimage = new Uint8Array([
-			...utf8("oxide-tee/v1"),
+			...utf8("pp.bridge.v1"),
 			...[k.pubKeyX, k.pubKeyY, k.encPubKeyX, k.encPubKeyY].flatMap((w) => [...Buffer.from(w.slice(2), "hex")]),
 		])
 		expect(preimage.length).toBe(140)

@@ -12,7 +12,7 @@ import { isHex } from "@aztec-labs/foundation/string"
 import { z } from "zod"
 
 /// 12 bytes ASCII. Must match `TEERegistrationLib.ATTESTATION_USER_DATA_DOMAIN`.
-export const ATTESTATION_USER_DATA_DOMAIN = Buffer.from("oxide-tee/v1", "ascii")
+export const ATTESTATION_USER_DATA_DOMAIN = Buffer.from("pp.bridge.v1", "ascii")
 
 export interface UserData {
 	/** Secp256k1 pubkey X coordinate (32 bytes BE). */
