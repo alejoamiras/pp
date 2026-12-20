@@ -10,7 +10,8 @@ import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { deriveMasterNullifierHidingSecretKey } from "@aztec-labs/stdlib/keys"
-import type { BlockHeader, TxHash } from "@aztec-labs/stdlib/tx"
+import { type BlockHeader, type Tx, type TxHash, TxStatus } from "@aztec-labs/stdlib/tx"
+import { waitForTx } from "@aztec-labs/aztec.js/node"
 import { deriveNuloAccountKeys } from "@nulo-sh/wallet-crypto"
 import { noteHashNonce, uniqueNoteHash } from "@pp/bridge-spec/aztec/notes"
 import { spendNullifier } from "@pp/tee-policy/binder"
@@ -40,6 +41,7 @@ import {
 	outputsOf,
 	publishedS1,
 	ragequitValidityRequest,
+	type SimulatedEffects,
 	validityLinkOf,
 	withS1,
 } from "../../../../src/client/validity-request"
@@ -306,6 +308,13 @@ async function spentNotes(
 
 type Simulation = { publicInputs: { getNonEmptyNullifiers(): Fr[] } }
 
+/** What a simulation or a proof reports of its transaction's effects, as the builder reads them. */
+const effectsOf = (p: Tx["data"]): SimulatedEffects => ({
+	nullifiers: p.getNonEmptyNullifiers(),
+	noteHashes: p.getNonEmptyNoteHashes(),
+	l2ToL1Msgs: p.getNonEmptyL2ToL1Msgs(),
+})
+
 /**
  * Ragequits of `amounts` under `label` to `payee`, sent from `holder` in one sponsored transaction that publishes
  * `signer`'s S1 for them, funded from `notes`; the transaction's tickets in message order, and the notes `holder` holds
@@ -329,15 +338,14 @@ export async function ragequitWithS1(
 		payee: o.payee,
 		parts: [{ label: new Fr(o.label), amount }],
 	}))
-	const { publicInputs: p } = simulation
-	const simulated = {
-		nullifiers: p.getNonEmptyNullifiers(),
-		noteHashes: p.getNonEmptyNoteHashes(),
-		l2ToL1Msgs: p.getNonEmptyL2ToL1Msgs(),
-	}
-	const request = await ragequitValidityRequest(node, link, spends, { outputs, exits, anchor, simulated })
+	const parts = { outputs, exits, anchor }
+	const request = await ragequitValidityRequest(node, link, spends, { ...parts, simulated: effectsOf(simulation.publicInputs) })
 	const s1 = await signedS1(k, signer, request, "the ragequits")
-	const receipt = await send(dev, o.holder.address, await sponsored(await withS1(calls, token, s1)))
+	// The proof picks its notes again; the exact transaction sent must make the parts S1 lists, or its exits never settle.
+	const proven = await o.holder.prove(await sponsored(await withS1(calls, token, s1)))
+	await ragequitValidityRequest(node, link, spends, { ...parts, simulated: effectsOf(proven.tx.data) })
+	await dev.node.sendTx(proven.tx)
+	const receipt = await waitForTx(dev.node, proven.txHash, { waitForStatus: TxStatus.PROPOSED })
 	const left = o.notes.filter((s) => !spends.some((p) => p.randomness.equals(s.note.randomness)))
 	return {
 		tickets: await ticketsOf(k, receipt.txHash, o.payee, o.amounts.length),
@@ -360,9 +368,9 @@ export async function ticketsOf(k: Kit, tx: TxHash, payee: Address, count: numbe
  * The address of the key that signed the S1 in `req`'s transaction effect, the one the co-signer checks, and whether it
  * is the dev key's: a case reads it back so an exit that settles is known to carry the out-of-process signer's S1.
  */
-export async function exitS1Signer(k: Kit, req: SettleRequestV2): Promise<{ address: string; dev: boolean }> {
+export async function exitS1Signer(req: SettleRequestV2): Promise<{ address: string; dev: boolean }> {
 	const effect = decodeTxEffectHint(req.tx.txEffectsHints.txEffect)
-	const address = s1Signer(await s1In(effect, k.m.bridge.token as Hex))?.address.toLowerCase()
+	const address = s1Signer(await s1In(effect, req.core.token))?.address.toLowerCase()
 	if (!address) throw new Error("the exit's S1 recovers no key")
 	return { address, dev: address === privateKeyToAccount(DEV_ENCLAVE_KEY).address.toLowerCase() }
 }

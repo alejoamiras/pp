@@ -108,7 +108,7 @@ describe("the policy signer, out of process", () => {
 			const proofs = await Promise.all(tickets.map(async (t) => (await k.witness(t))!))
 			const requests = await Promise.all(tickets.map((t, i) => settleRequestFor(c, t, proofs[i]!.at)))
 			const s1By = { address: signer.address.toLowerCase(), dev: false }
-			for (const req of requests) expect(await exitS1Signer(k, req)).toEqual(s1By)
+			for (const req of requests) expect(await exitS1Signer(req)).toEqual(s1By)
 			const cosigns = await cosignEach(requests)
 			expect(cosigns[0]!.exitId).not.toBe(cosigns[1]!.exitId)
 

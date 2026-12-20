@@ -181,9 +181,23 @@ describe("ragequitValidityRequest", () => {
 			["the spend's nullifier only as the transaction's own", { simulated: { ...sim, nullifiers: [spent, first] } }, "INPUT_INVALID"],
 			["a spend under a key the simulation did not use", { spends: [other], simulated: sim }, "INPUT_INVALID"],
 			["the same spend twice", { spends: [spend, spend] }, "INPUT_INVALID"],
+			["a nullifier no spend accounts for", { simulated: { ...sim, nullifiers: [...sim.nullifiers, Fr.random()] } }, "INPUT_INVALID"],
+			["the spend's nullifier made twice", { simulated: { ...sim, nullifiers: [first, spent, spent] } }, "INPUT_INVALID"],
 		]
 		const got = await Promise.all(cases.map(([, edit]) => codeOf(build(w, edit))))
 		expect(Object.fromEntries(cases.map(([name], i) => [name, got[i]]))).toEqual(Object.fromEntries(cases.map(([n, , c]) => [n, c])))
+	})
+
+	it("refuses outputs the simulation writes in another order", async () => {
+		const w = await ragequitWorld(CLASSES)
+		const [out] = w.request.outputs as [CreatedNote]
+		const split = [
+			{ ...out, value: 10n },
+			{ ...out, value: 5n, randomness: new Fr(0x5917n) },
+		]
+		const sim = await simulationOf(w.core, { ...w.request, outputs: split })
+		expect((await build(w, { outputs: split, simulated: sim })).outputs).toHaveLength(2)
+		expect(await codeOf(build(w, { outputs: [...split].reverse(), simulated: sim }))).toBe("INPUT_INVALID")
 	})
 
 	it("refuses exits the simulation does not send: the hub's ragequit message to the portal for each, in order", async () => {
@@ -245,6 +259,23 @@ describe("ragequitValidityRequest", () => {
 			{ outputs: [{ ...out, value: -1n }] },
 			{ spends: [{ ...spend, value: 2n ** 128n }] },
 			{ simulated: { ...sim, noteHashes: [...sim.noteHashes, ...Array.from({ length: 64 }, () => Fr.random())] } },
+			{
+				spends: [
+					{
+						...spend,
+						binder: {
+							kind: "masterNhk",
+							get nhkM(): GrumpkinScalar {
+								throw new Error(beyond)
+							},
+						},
+					},
+				],
+			},
+			// The policy refuses these too, after the node read; with a simulation that makes them, only the builder can stop it.
+			{ spends: [], simulated: undefined },
+			{ exits: [], simulated: undefined },
+			{ exits: [{ ...w.request.exits[0]!, kind: "screened" }], simulated: undefined },
 		]
 		for (const edit of cases) {
 			const e = await errorOf(build(w, { simulated: sim, node, ...edit }))
@@ -259,13 +290,15 @@ describe("ragequitValidityRequest", () => {
 		const spends = [{ ...w.request.spends[0]! }]
 		const outputs = [{ ...w.request.outputs[0]! }]
 		const { nullifiers, noteHashes, l2ToL1Msgs } = await simulationOf(w.core, w.request)
-		const simulated = { nullifiers: [...nullifiers], noteHashes: [...noteHashes], l2ToL1Msgs: [...l2ToL1Msgs] }
+		const messages = l2ToL1Msgs.map((m) => ({ ...m, message: { ...m.message } }))
+		const simulated = { nullifiers: [...nullifiers], noteHashes: [...noteHashes], l2ToL1Msgs: messages }
 		const node = nodeOver(w, () => {
 			spends[0]!.value = 1n
 			outputs[0]!.value = 1n
 		})
 		const input = { outputs, exits: w.request.exits, anchor: w.anchor, simulated }
 		const pending = ragequitValidityRequest(node, await linkOf(w), spends, input)
+		simulated.l2ToL1Msgs[0]!.message.content = Fr.random()
 		for (const effects of Object.values(simulated)) effects.length = 0
 		const built = await pending
 		expect([built.spends[0]!.value, built.outputs[0]!.value]).toEqual([w.request.spends[0]!.value, w.request.outputs[0]!.value])
