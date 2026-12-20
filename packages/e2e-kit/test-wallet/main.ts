@@ -4,6 +4,7 @@
  */
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { WalletSchema } from "@aztec-labs/aztec.js/wallet"
+import { registerWalletSchema } from "@pp/bridge-core/wallet-schema"
 import { openResponse } from "@pp/tee-seal"
 import { bytesToHex, hexToBytes } from "viem"
 import { walletEndpoint } from "./endpoint"
@@ -29,10 +30,9 @@ let booting: Promise<TestWallet> | undefined
 function boot(): Promise<TestWallet> {
 	booting ??= (async () => {
 		// The patches extend the SDK's WalletSchema singleton, which the handler consults per call: a
-		// `plain` wallet never loads them, so its transport answers the wallet-specific RPCs with an unknown method.
+		// `plain` wallet never applies them, so its transport answers the wallet-specific RPCs with an unknown method.
 		if (profile !== "plain") {
 			await import("@nulo-sh/wallet-sdk-schema-patch/register")
-			const { registerWalletSchema } = await import("@pp/bridge-core/wallet-schema")
 			registerWalletSchema(WalletSchema)
 		}
 		const { TestWallet } = await import("./wallet")
