@@ -48,7 +48,7 @@
 		"viem": "catalog:"
 	},
 	"devDependencies": {
-		"@noble/curves": "1.7.0",
+		"@noble/curves": "catalog:",
 		"@types/node": "catalog:",
 		"fast-check": "catalog:",
 		"typescript": "catalog:",
