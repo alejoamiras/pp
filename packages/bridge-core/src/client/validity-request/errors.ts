@@ -1,3 +1,5 @@
+import type { ValidityRefusal } from "@pp/tee-policy/refusals"
+
 const VALIDITY_REQUEST_FAILURES = [
 	/** The manifest names no bridge, pins no enclave (`teeRegistry`, `teeL2Recipient`), or records no `registryArgs`. */
 	"MANIFEST_INCOMPLETE",
@@ -27,6 +29,8 @@ const VALIDITY_REQUEST_FAILURES = [
 	 * spent, whose creation no transaction proves. The caller splits the transaction.
 	 */
 	"PENDING_SPEND",
+	/** The shared policy refuses the assembled request; the error's `refusal` is the policy's own code. */
+	"POLICY_REFUSED",
 	/**
 	 * The signed S1's signature recovers no key, or another key than the one it names; or a spent note's creating
 	 * transaction published not exactly one well-formed S1 for the link.
@@ -45,8 +49,12 @@ export type ValidityRequestFailure = (typeof VALIDITY_REQUEST_FAILURES)[number]
 
 /** Why a validity request could not be built, or a signed S1 published, from what the chains hold. */
 export class ValidityRequestError extends Error {
-	constructor(readonly code: ValidityRequestFailure) {
-		super(`validity request: ${code}`)
+	constructor(
+		readonly code: ValidityRequestFailure,
+		/** With `POLICY_REFUSED`, the policy's refusal code, which names a check and never a value. */
+		readonly refusal?: ValidityRefusal,
+	) {
+		super(refusal ? `validity request: ${code} (${refusal})` : `validity request: ${code}`)
 		this.name = "ValidityRequestError"
 	}
 }

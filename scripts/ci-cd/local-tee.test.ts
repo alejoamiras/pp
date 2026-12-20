@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { edgesOf, fakeRepo, liveRepo, type Repo, reached, unresolvedEdges } from "./import-graph"
+import { dirname, join } from "node:path"
+import { bareSpec, edgesOf, fakeRepo, liveRepo, type Repo, reached, unresolvedEdges } from "./import-graph"
 
 /**
  * The local stack's enclave registry registers any key against mock attestation contracts, and the dev enclave key
@@ -40,9 +41,14 @@ export function leaks(repo: Repo, dir: string): string[] {
 	]
 }
 
-/** Every source that imports `target`. */
-export const importersOf = (repo: Repo, target: string): string[] =>
-	repo.sources.filter((f) => edgesOf(repo, f).some((e) => e.target === target))
+/** Every source that imports `target`, or a relative path to it that no longer resolves. */
+export function importersOf(repo: Repo, target: string): string[] {
+	const stem = target.replace(/\.tsx?$/, "")
+	const dangling = (f: string, spec: string) => spec.startsWith(".") && join(dirname(f), spec).replace(/\.(m?js|tsx?)$/, "") === stem
+	return repo.sources.filter((f) =>
+		edgesOf(repo, f).some((e) => e.target === target || (e.target === undefined && dangling(f, bareSpec(e.spec)))),
+	)
+}
 
 test("leaks flags the signer, a mock named in reach and an import the walk cannot follow", () => {
 	const key = `0x${"ab".repeat(32)}`
@@ -82,13 +88,15 @@ test("the walk sees the local stack reach both, through bridge-core's export", (
 	expect([...stack].some((f) => f.startsWith(TEE_SIGNER))).toBe(true)
 })
 
-test("no file imports the stand-in S1, and importersOf sees an importer", () => {
+test("the stand-in S1 is gone and nothing imports it; importersOf sees an importer, with or without the file", () => {
+	expect(live.fileAt(STAND_IN_S1)).toBeUndefined()
 	expect(importersOf(live, STAND_IN_S1)).toEqual([])
 	const user = "packages/bridge-core/test/integration/stack/policy.stack.test.ts"
-	const repo = fakeRepo({
+	const files = {
 		"packages/bridge-core/package.json": JSON.stringify({ name: "@pp/bridge-core" }),
-		[STAND_IN_S1]: "export const s1 = 1",
-		[user]: `import "./support/stand-in-s1"`,
-	})
-	expect(importersOf(repo, STAND_IN_S1)).toEqual([user])
+		[user]: `import "./support/stand-in-s1"\nimport "./support/stand-in-s1-kit"`,
+	}
+	expect(importersOf(fakeRepo({ ...files, [STAND_IN_S1]: "export const s1 = 1" }), STAND_IN_S1)).toEqual([user])
+	expect(importersOf(fakeRepo(files), STAND_IN_S1)).toEqual([user])
+	expect(importersOf(fakeRepo({ ...files, [user]: `import "./support/stand-in-s1-kit"` }), STAND_IN_S1)).toEqual([])
 })

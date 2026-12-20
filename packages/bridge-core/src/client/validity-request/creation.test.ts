@@ -22,12 +22,20 @@ const codeOf = (p: Promise<unknown>) =>
 		(e) => (e instanceof ValidityRequestError ? e.code : `threw ${e}`),
 	)
 
-type Lies = { txBlock?: number; txPath?: boolean; archiveLeaf?: (n: bigint) => bigint; l1ToL2Index?: bigint; numbered?: number }
+type Lies = {
+	txBlock?: number
+	txPath?: boolean
+	archiveLeaf?: (n: bigint) => bigint
+	l1ToL2Index?: bigint
+	numbered?: number
+	/** The block the receipt names for T0. */
+	t0In?: BlockHeader
+}
 
 /** A node over `w`'s chain: blocks 2 to 4 and the anchor, T0 in block 3 or the anchor, each answer bent by `lies`. */
 function nodeOver(w: RagequitWorld, inAnchor = false, lies: Lies = {}): CreationNode {
 	const blocks = [w.block2, w.block3, w.block4, w.anchor]
-	const t0Block = inAnchor ? w.anchor : w.block3
+	const t0Block = lies.t0In ?? (inAnchor ? w.anchor : w.block3)
 	const hints = w.request.spends[0]!.creation.tx.txEffectsHints
 	const find = async (hash: { equals(o: unknown): boolean }) => {
 		for (const b of blocks) if (hash.equals(await b.hash())) return b
@@ -111,6 +119,13 @@ describe("creationOf", () => {
 			const other = await ragequitWorld(CLASSES, change)
 			expect(await codeOf(prove(other))).toBe(code)
 		}
+	})
+
+	it("refuses a genesis anchor, whose own block cannot prove a registration before it", async () => {
+		const w = await ragequitWorld(CLASSES, { inAnchor: true })
+		const { lastArchive, state, txEffectsTreeRoot, globalVariables } = w.anchor
+		const genesis = headerAt(0, { lastArchive, state, txEffectsTreeRoot }, globalVariables.timestamp)
+		expect(await codeOf(prove(w, { node: nodeOver(w, true, { t0In: genesis }), anchor: genesis }))).toBe("NOT_IN_ANCHOR")
 	})
 
 	it("refuses a signer the registry does not hold for this link, or whose registration is not in the archive's last block", async () => {

@@ -68,10 +68,10 @@ describe("the policy signer's recovery, out of process", () => {
 			const {
 				tickets: [ticket],
 			} = await ragequitWithS1(k, first, { holder, notes, label, payee, amounts: [10n] })
-			expect(await exitS1Signer(k, ticket!)).toEqual({ address: first.address.toLowerCase(), dev: false })
 			await k.until(client, ticket!, "ready")
 			const proof = (await k.witness(ticket!))!
 			const request = await settleRequestFor(c, ticket!, proof.at)
+			expect(await exitS1Signer(k, request)).toEqual({ address: first.address.toLowerCase(), dev: false })
 			await first.close()
 			await expect(first.cosignSettle(request)).rejects.toThrow()
 
@@ -105,10 +105,12 @@ describe("the policy signer's recovery, out of process", () => {
 			const firstTx = await ragequitWithS1(k, s1s, { holder, notes, label, payee, amounts })
 			const secondTx = await ragequitWithS1(k, s1s, { holder, notes: firstTx.notes, label, payee, amounts })
 			const tickets = [...firstTx.tickets, ...secondTx.tickets]
-			expect(await exitS1Signer(k, tickets[5]!)).toEqual({ address: s1s.address.toLowerCase(), dev: false })
 			for (const t of tickets) await k.until(client, t, "ready")
 			const proofs = await Promise.all(tickets.map(async (t) => (await k.witness(t))!))
 			const requests = await Promise.all(tickets.map((t, i) => settleRequestFor(c, t, proofs[i]!.at)))
+			// Both transactions' S1s, as each settle request carries them.
+			const s1By = { address: s1s.address.toLowerCase(), dev: false }
+			for (const req of requests) expect(await exitS1Signer(k, req)).toEqual(s1By)
 			const cosigns: Cosign[] = []
 			for (const [i, req] of requests.slice(0, 5).entries())
 				cosigns.push(cosigned(await capped.cosignSettleOnceFinal(req), `exit ${i}`))

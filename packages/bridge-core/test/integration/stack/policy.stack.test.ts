@@ -2,15 +2,15 @@ import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { computeNoteHashNonce, computeUniqueNoteHash } from "@aztec-labs/stdlib/hash"
 import { claimNullifier } from "@pp/bridge-spec/aztec"
 import { siloedNullifier } from "@pp/bridge-spec/aztec/notes"
+import type { SettleRequestV2 } from "@pp/tee-policy/policy-signer"
 import { s1Signer } from "@pp/tee-policy/s1"
 import { DEV_ENCLAVE_KEY } from "@pp/tee-signer"
 import { privateKeyToAccount } from "viem/accounts"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { receiptFor } from "../../../src/chain/tx-effect"
-import { type Cosign, type ExitProof, settleData } from "../../../src/client/exits-chain"
+import { type Cosign, settleData } from "../../../src/client/exits-chain"
 import { bridgeNode } from "../../../src/client/node-transport"
 import { s1In, settlePublicParts, settleRequestFor } from "../../../src/client/settle-request"
-import type { ExitTicket } from "../../../src/client/types"
 import { sender } from "./support/actors"
 import { exitKit, freshPayee } from "./support/exit-kit"
 import { claimedWithS1, exitS1Signer, type PolicySigner, policySigner, ragequitWithS1, withoutS1 } from "./support/policy-kit"
@@ -26,13 +26,11 @@ afterAll(async () => {
 	await signer?.close()
 })
 
-type Context = Awaited<ReturnType<typeof k.settleContext>>
-
-/** Each ticket's co-signature from the policy signer, against its proof's pin. */
-async function cosignEach(c: Context, tickets: readonly ExitTicket[], proofs: readonly ExitProof[]): Promise<Cosign[]> {
+/** Each request's co-signature from the policy signer. */
+async function cosignEach(requests: readonly SettleRequestV2[]): Promise<Cosign[]> {
 	const cosigns: Cosign[] = []
-	for (const [i, t] of tickets.entries()) {
-		const answer = await signer.cosignSettleOnceFinal(await settleRequestFor(c, t, proofs[i]!.at))
+	for (const [i, req] of requests.entries()) {
+		const answer = await signer.cosignSettleOnceFinal(req)
 		if (!answer.ok) throw new Error(`the policy signer refused ticket ${i}: ${answer.error}`)
 		cosigns.push(answer.result)
 	}
@@ -106,10 +104,12 @@ describe("the policy signer, out of process", () => {
 			const payee = freshPayee()
 			const c = await k.settleContext()
 			const { tickets } = await ragequitWithS1(k, signer, { holder, notes, label, payee, amounts: [10n, 10n] })
-			expect(await exitS1Signer(k, tickets[0]!)).toEqual({ address: signer.address.toLowerCase(), dev: false })
 			for (const t of tickets) await k.until(client, t, "ready")
 			const proofs = await Promise.all(tickets.map(async (t) => (await k.witness(t))!))
-			const cosigns = await cosignEach(c, tickets, proofs)
+			const requests = await Promise.all(tickets.map((t, i) => settleRequestFor(c, t, proofs[i]!.at)))
+			const s1By = { address: signer.address.toLowerCase(), dev: false }
+			for (const req of requests) expect(await exitS1Signer(k, req)).toEqual(s1By)
+			const cosigns = await cosignEach(requests)
 			expect(cosigns[0]!.exitId).not.toBe(cosigns[1]!.exitId)
 
 			const l1 = await sender(k.m)

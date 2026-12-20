@@ -130,9 +130,10 @@ async function registrationAt(
  * The anchor rule: the anchor's archive holds only earlier blocks, so T0 must be the anchor block or earlier, and T0's
  * S1 anchor and its signer's registration strictly earlier. The key's registration is read on L1 at the reader's latest
  * block, so a key whose message the registry replaced since is refused here although an older one would prove.
- * @throws ValidityRequestError `NOT_IN_ANCHOR`; `S1_INVALID` when T0 published not exactly one well-formed S1 for
- *   `core`, or its signature recovers no key; `SIGNER_UNREGISTERED`; `MESSAGE_NOT_IN_ANCHOR` when the registration is
- *   not in the archive's last block; `NODE_INCONSISTENT`; a failed read throws as the node or reader does
+ * @throws ValidityRequestError `NOT_IN_ANCHOR`, for a genesis anchor too; `S1_INVALID` when T0 published not exactly
+ *   one well-formed S1 for `core`, or its signature recovers no key; `SIGNER_UNREGISTERED`; `MESSAGE_NOT_IN_ANCHOR`
+ *   when the registration is not in the archive's last block; `NODE_INCONSISTENT`; a failed read throws as the node or
+ *   reader does
  */
 export async function creationOf(
 	node: CreationNode,
@@ -143,6 +144,8 @@ export async function creationOf(
 ): Promise<SpentNote["creation"]> {
 	const link = { ...core }
 	const at = await atOf(anchor)
+	// Genesis has no transaction and no earlier block to hold a registration.
+	if (at.header.getBlockNumber() === 0) return fail("NOT_IN_ANCHOR")
 	const { tx, effect } = await txAt(node, at, t0)
 	const { s1, signer } = await creatingS1(effect, link)
 	const reg = await registrationAt(node, reader, at, link, signer)

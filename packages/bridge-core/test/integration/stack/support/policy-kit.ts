@@ -10,12 +10,13 @@ import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { deriveMasterNullifierHidingSecretKey } from "@aztec-labs/stdlib/keys"
-import { type BlockHeader, TxHash } from "@aztec-labs/stdlib/tx"
+import type { BlockHeader, TxHash } from "@aztec-labs/stdlib/tx"
 import { deriveNuloAccountKeys } from "@nulo-sh/wallet-crypto"
 import { noteHashNonce, uniqueNoteHash } from "@pp/bridge-spec/aztec/notes"
 import { spendNullifier } from "@pp/tee-policy/binder"
 import { siloedLabelledNote } from "@pp/tee-policy/notes"
 import { s1Signer } from "@pp/tee-policy/s1"
+import { decodeTxEffectHint } from "@pp/tee-policy/tx-effect-hint"
 import { DEV_ENCLAVE_KEY } from "@pp/tee-signer"
 import { privateKeyToAccount } from "viem/accounts"
 import type { CreatedNote, ExitEntry, SettleRequestV2, SignedValidityV1, SpentNote, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
@@ -287,7 +288,13 @@ async function spentNotes(
 	const token = AztecAddress.fromStringUnsafe(core.token)
 	const { secretKey } = await deriveNuloAccountKeys(Fr.fromHexString(holder.secret))
 	const nhkM = deriveMasterNullifierHidingSecretKey(secretKey)
-	const spent = new Set(simulation.publicInputs.getNonEmptyNullifiers().map((n) => n.toBigInt()))
+	// The first nullifier is the transaction's own, drawn again at send; it spends no note.
+	const spent = new Set(
+		simulation.publicInputs
+			.getNonEmptyNullifiers()
+			.slice(1)
+			.map((n) => n.toBigInt()),
+	)
 	const out: SpentNote[] = []
 	for (const s of notes) {
 		if (!spent.has(await spendNullifier(nhkM, token, await uniqueIn(node, s, token)))) continue
@@ -297,7 +304,7 @@ async function spentNotes(
 	return out
 }
 
-type Simulation = { publicInputs: { getNonEmptyNullifiers(): Fr[]; getNonEmptyNoteHashes(): Fr[] } }
+type Simulation = { publicInputs: { getNonEmptyNullifiers(): Fr[] } }
 
 /**
  * Ragequits of `amounts` under `label` to `payee`, sent from `holder` in one sponsored transaction that publishes
@@ -323,7 +330,11 @@ export async function ragequitWithS1(
 		parts: [{ label: new Fr(o.label), amount }],
 	}))
 	const { publicInputs: p } = simulation
-	const simulated = { nullifiers: p.getNonEmptyNullifiers(), noteHashes: p.getNonEmptyNoteHashes() }
+	const simulated = {
+		nullifiers: p.getNonEmptyNullifiers(),
+		noteHashes: p.getNonEmptyNoteHashes(),
+		l2ToL1Msgs: p.getNonEmptyL2ToL1Msgs(),
+	}
 	const request = await ragequitValidityRequest(node, link, spends, { outputs, exits, anchor, simulated })
 	const s1 = await signedS1(k, signer, request, "the ragequits")
 	const receipt = await send(dev, o.holder.address, await sponsored(await withS1(calls, token, s1)))
@@ -346,12 +357,11 @@ export async function ticketsOf(k: Kit, tx: TxHash, payee: Address, count: numbe
 }
 
 /**
- * The address of the key that signed the S1 `t`'s transaction published, as the settle check recovers it, and whether
- * it is the dev key's: a case reads it back so an exit that settles is known to carry the out-of-process signer's S1.
+ * The address of the key that signed the S1 in `req`'s transaction effect, the one the co-signer checks, and whether it
+ * is the dev key's: a case reads it back so an exit that settles is known to carry the out-of-process signer's S1.
  */
-export async function exitS1Signer(k: Kit, t: ExitTicket): Promise<{ address: string; dev: boolean }> {
-	const effect = (await receiptFor(bridgeNode(k.m.aztecNode), TxHash.fromString(t.l2TxHash)))?.txEffect
-	if (!effect) throw new Error(`the node has no effect for the exit's transaction ${t.l2TxHash}`)
+export async function exitS1Signer(k: Kit, req: SettleRequestV2): Promise<{ address: string; dev: boolean }> {
+	const effect = decodeTxEffectHint(req.tx.txEffectsHints.txEffect)
 	const address = s1Signer(await s1In(effect, k.m.bridge.token as Hex))?.address.toLowerCase()
 	if (!address) throw new Error("the exit's S1 recovers no key")
 	return { address, dev: address === privateKeyToAccount(DEV_ENCLAVE_KEY).address.toLowerCase() }

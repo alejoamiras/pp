@@ -1,23 +1,31 @@
-import { ARCHIVE_HEIGHT } from "@aztec-labs/constants"
+import { L1_TO_L2_MSG_TREE_HEIGHT } from "@aztec-labs/constants"
 import type { Fr } from "@aztec-labs/foundation/curves/bn254"
+import type { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { BlockHeader } from "@aztec-labs/stdlib/tx"
+import { ragequitContentV1 } from "@pp/bridge-spec"
 import { noteHashNonce, uniqueNoteHash } from "@pp/bridge-spec/aztec/notes"
 import { spendNullifier } from "@pp/tee-policy/binder"
-import { derive, publicInput } from "@pp/tee-policy/constrained"
-import { verifyBlockHeaderInArchive } from "@pp/tee-policy/membership"
 import { siloedLabelledNote } from "@pp/tee-policy/notes"
-import type { ArchiveWitness, CreatedNote, ExitEntry, SpentNote, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
+import type { CreatedNote, ExitEntry, SpentNote, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
+import { ValidityRefusedError } from "@pp/tee-policy/refusals"
 import { ValidityRequestV1Schema } from "@pp/tee-policy/requests"
-import { verifyAndDecodeTxEffectsAtAnchor } from "@pp/tee-policy/verify-and-decode-tx-effects"
-import { fail } from "./errors"
+import { decodeTxEffectHint } from "@pp/tee-policy/tx-effect-hint"
+import { checkValidity } from "@pp/tee-policy/validity"
+import { fail, ValidityRequestError } from "./errors"
 import { copyOf, type ValidityLink } from "./link"
 import { type WitnessNode, witnessAt } from "./witness"
 
-/** What a transaction's simulation reports of its own effects: its nullifiers, the first one first, and its note hashes. */
-export type SimulatedEffects = { nullifiers: readonly Fr[]; noteHashes: readonly Fr[] }
+/** One L2→L1 message a simulation reports, with the contract that sent it. */
+export type SimulatedMessage = { contractAddress: AztecAddress; message: { recipient: EthAddress; content: Fr } }
+
+/**
+ * What a transaction's simulation reports of its own effects: its nullifiers (the first is the transaction's own, drawn
+ * again at send), its note hashes and its L2→L1 messages, each in the transaction's order.
+ */
+export type SimulatedEffects = { nullifiers: readonly Fr[]; noteHashes: readonly Fr[]; l2ToL1Msgs: readonly SimulatedMessage[] }
 
 export type RagequitRequestInput = {
 	/** The protected outputs the simulation reports (`outputsOf`): the spent notes' change. */
@@ -29,36 +37,28 @@ export type RagequitRequestInput = {
 	simulated: SimulatedEffects
 }
 
-/** The caller's parts as the enclave parses them: a copy, refused as `INPUT_INVALID` when the wire format would refuse it. */
-async function parsed(wire: string): Promise<ValidityRequestV1> {
-	const r = await ValidityRequestV1Schema.safeParseAsync(JSON.parse(wire))
-	return r.success ? r.data : fail("INPUT_INVALID")
-}
-
-/** T0's effect, proven at the anchor, once `creation` was built at it; `NOT_IN_ANCHOR` otherwise. */
-async function createdAt(spend: SpentNote, anchor: BlockHeader) {
-	const at = publicInput(anchor, "the anchor the client simulated its spend at")
-	const archive = derive(at, (h) => h.lastArchive.root)
-	const inArchive = (w: ArchiveWitness) =>
-		verifyBlockHeaderInArchive(
-			w.header,
-			new MembershipWitness(ARCHIVE_HEIGHT, BigInt(w.header.getBlockNumber()), w.siblingPath),
-			archive,
-		)
+/** `f`'s result; a throw that is not already a refusal of this module becomes `INPUT_INVALID`, naming no value. */
+async function inRange<T>(f: () => Promise<T>): Promise<T> {
 	try {
-		await Promise.all([inArchive(spend.creation.s1Anchor), inArchive(spend.creation.reg.archive)])
-		return await verifyAndDecodeTxEffectsAtAnchor(spend.creation.tx, at)
-	} catch {
-		return fail("NOT_IN_ANCHOR")
+		return await f()
+	} catch (e) {
+		if (e instanceof ValidityRequestError) throw e
+		return fail("INPUT_INVALID")
 	}
 }
 
-/** The nullifier spending `spend` emits: its unique hash is the one T0's note hashes hold under their own nonces. */
-async function nullifierOf(spend: SpentNote, anchor: BlockHeader, token: AztecAddress): Promise<bigint> {
-	const t0 = await createdAt(spend, anchor)
+/** The caller's parts as the enclave parses them: a copy, refused as `INPUT_INVALID` when the wire format would refuse it. */
+async function parsed(wire: string): Promise<ValidityRequestV1> {
+	const r = await inRange(() => ValidityRequestV1Schema.safeParseAsync(JSON.parse(wire)))
+	return r.success ? r.data : fail("INPUT_INVALID")
+}
+
+/** The nullifier spending `spend` emits: its unique hash is the one its creating transaction holds under its own nonce. */
+async function nullifierOf(spend: SpentNote, token: AztecAddress): Promise<bigint> {
+	const t0 = decodeTxEffectHint(spend.creation.tx.txEffectsHints.txEffect)
 	const note = { owner: spend.owner.address, label: spend.label.toBigInt(), value: spend.value, randomness: spend.randomness.toBigInt() }
 	const siloed = await siloedLabelledNote(note, token)
-	const first = t0.nullifiers[0]?.toBigInt() ?? fail("NOT_IN_ANCHOR")
+	const first = t0.nullifiers[0]?.toBigInt() ?? fail("INPUT_INVALID")
 	for (const [noteIndex, h] of t0.noteHashes.entries()) {
 		const unique = await uniqueNoteHash({
 			noteNonce: await noteHashNonce({ firstNullifier: first, noteIndex }),
@@ -69,40 +69,89 @@ async function nullifierOf(spend: SpentNote, anchor: BlockHeader, token: AztecAd
 	return fail("INPUT_INVALID")
 }
 
-/**
- * Whether the simulation's note hashes hold `output`: siloed, or made unique under its index's nonce from the first
- * nullifier, as a simulation reports them before or after the kernel applies the nonces.
- */
-async function written(output: CreatedNote, simulated: SimulatedEffects, token: AztecAddress): Promise<boolean> {
-	const first = simulated.nullifiers[0]?.toBigInt()
-	if (first === undefined) return false
-	const n = { owner: output.owner, label: output.label.toBigInt(), value: output.value, randomness: output.randomness.toBigInt() }
-	const siloed = await siloedLabelledNote(n, token)
-	if (simulated.noteHashes.some((h) => h.toBigInt() === siloed)) return true
-	for (const [noteIndex, h] of simulated.noteHashes.entries()) {
-		const unique = await uniqueNoteHash({
-			noteNonce: await noteHashNonce({ firstNullifier: first, noteIndex }),
-			siloedNoteHash: siloed,
-		})
-		if (unique === h.toBigInt()) return true
+/** Each spend's nullifier is one the transaction makes besides its own, and no note is spent twice. */
+async function spendsMade(spends: readonly SpentNote[], simulated: SimulatedEffects, token: AztecAddress): Promise<void> {
+	const made = new Set(simulated.nullifiers.slice(1).map((n) => n.toBigInt()))
+	const spent = new Set<bigint>()
+	for (const s of spends) {
+		const nullifier = await nullifierOf(s, token)
+		if (!made.has(nullifier) || spent.has(nullifier)) fail("INPUT_INVALID")
+		spent.add(nullifier)
 	}
-	return false
+}
+
+/** `n`'s hash at `noteIndex` of the transaction's note hashes: siloed, or made unique under that index's nonce. */
+async function heldAt(n: CreatedNote, noteIndex: number, h: Fr, first: bigint, token: AztecAddress): Promise<boolean> {
+	const note = { owner: n.owner, label: n.label.toBigInt(), value: n.value, randomness: n.randomness.toBigInt() }
+	const siloed = await siloedLabelledNote(note, token)
+	if (h.toBigInt() === siloed) return true
+	return (
+		h.toBigInt() ===
+		(await uniqueNoteHash({ noteNonce: await noteHashNonce({ firstNullifier: first, noteIndex }), siloedNoteHash: siloed }))
+	)
+}
+
+/**
+ * The transaction's note hashes are exactly the outputs, one each: an output it holds no hash for was created and spent
+ * by it (`PENDING_SPEND`), and a hash no output accounts for is a note the S1 would not list (`INPUT_INVALID`).
+ */
+async function outputsWritten(outputs: readonly CreatedNote[], simulated: SimulatedEffects, token: AztecAddress): Promise<void> {
+	const first = simulated.nullifiers[0]?.toBigInt() ?? fail("INPUT_INVALID")
+	const free = new Set(simulated.noteHashes.keys())
+	for (const out of outputs) {
+		let found: number | undefined
+		for (const j of free) if (await heldAt(out, j, simulated.noteHashes[j]!, first, token)) found ??= j
+		if (found === undefined) fail("PENDING_SPEND")
+		free.delete(found!)
+	}
+	if (free.size > 0) fail("INPUT_INVALID")
+}
+
+/** The transaction's L2→L1 messages are the exits' and only those, in order: the hub's ragequit message to the portal for each part. */
+function exitsSent(exits: readonly ExitEntry[], simulated: SimulatedEffects, core: ValidityRequestV1["core"]): void {
+	const hub = AztecAddress.fromStringUnsafe(core.hub)
+	const portal = core.portal.toLowerCase()
+	const sent = exits.flatMap((e) =>
+		e.parts.map((p) => ragequitContentV1({ payee: e.payee, amount: p.amount, label: p.label.toBigInt() })),
+	)
+	if (simulated.l2ToL1Msgs.length !== sent.length) fail("INPUT_INVALID")
+	for (const [i, content] of sent.entries()) {
+		const { contractAddress, message } = simulated.l2ToL1Msgs[i]!
+		const ours = contractAddress.equals(hub) && message.recipient.toString().toLowerCase() === portal
+		if (!ours || message.content.toBigInt() !== content) fail("INPUT_INVALID")
+	}
+}
+
+/** `request`, once the shared policy signs it; a refusal is `POLICY_REFUSED` with the policy's code. */
+async function policySigns(request: ValidityRequestV1): Promise<ValidityRequestV1> {
+	try {
+		await checkValidity(request)
+		return request
+	} catch (e) {
+		throw e instanceof ValidityRefusedError
+			? new ValidityRequestError("POLICY_REFUSED", e.code)
+			: new ValidityRequestError("INPUT_INVALID")
+	}
 }
 
 /**
  * The request for the S1 of a transaction whose only effects are ragequits: it spends `spends`, writes `o.outputs` as
  * their change and sends `o.exits`. Each spend is a note its owner holds, resolved by the caller with its `nhkM` and its
- * creation proven at `o.anchor` (`creationOf`); its nullifier must be one the simulation reports. A note created in
- * the same transaction and spent by it leaves no note hash and no nullifier, so no transaction proves its creation: an
- * output the simulation reports but whose note hash it does not hold is refused, and the caller splits the transaction.
+ * creation proven at `o.anchor` (`creationOf`).
  *
- * The anchor rule is claims': `o.anchor` is the header the simulation used, each spend's creation and its S1's anchor
- * are at or before it, and the token does not yet check that the transaction's own anchor descends from it.
- * @throws ValidityRequestError `INPUT_INVALID` for no spend or exit, a part the wire format refuses, a spend the
- *   simulation does not make (its nullifier under its binder), two spends of one note, or an exit that is not one
- *   ragequit part;
- *   `PENDING_SPEND`; `NOT_IN_ANCHOR` for a creation proven at another anchor; `MESSAGE_NOT_IN_ANCHOR` and
- *   `NODE_INCONSISTENT` for the register witness; a failed node read throws as the node does
+ * The builder checks what only the client sees, the simulation: each spend's nullifier is one the transaction makes
+ * besides its own first one, the transaction's note hashes are exactly the outputs, and its L2→L1 messages are exactly
+ * the exits' parts, in order. A note the same transaction creates and spends leaves no note hash and no nullifier, so no
+ * transaction proves its creation: its output is refused and the caller splits the transaction. Everything else is the
+ * policy's, which the builder runs on the request before returning it, so it returns only a request the policy signs.
+ *
+ * The anchor rule: `o.anchor` is the header the simulation used; each spend's creating transaction is at or before it,
+ * and that transaction's S1 anchor and its signer's registration strictly before it. The token does not yet check that
+ * the transaction's own anchor descends from `o.anchor`.
+ * @throws ValidityRequestError `INPUT_INVALID` for a part the wire format refuses or out of its ranges, or a
+ *   simulation the spends, outputs or exits do not match (naming no value); `PENDING_SPEND`;
+ *   `POLICY_REFUSED` with the policy's code; `MESSAGE_NOT_IN_ANCHOR` and `NODE_INCONSISTENT` for the register
+ *   witness; a failed node read throws as the node does
  */
 export async function ragequitValidityRequest(
 	node: WitnessNode,
@@ -114,20 +163,17 @@ export async function ragequitValidityRequest(
 	const wire = jsonStringify({ spends, outputs: o.outputs, exits: o.exits })
 	const anchor = BlockHeader.fromBuffer(o.anchor.toBuffer())
 	const { core, proof, registerKey, registerIndex } = copyOf(link)
-	const simulated = { nullifiers: [...o.simulated.nullifiers], noteHashes: [...o.simulated.noteHashes] }
+	const { nullifiers, noteHashes, l2ToL1Msgs } = o.simulated
+	const simulated: SimulatedEffects = { nullifiers: [...nullifiers], noteHashes: [...noteHashes], l2ToL1Msgs: [...l2ToL1Msgs] }
 	const parts = JSON.parse(wire) as Pick<ValidityRequestV1, "spends" | "outputs" | "exits">
-	const register = await witnessAt(node, anchor, registerKey, registerIndex)
-	const request = await parsed(jsonStringify({ core, proof: { ...proof, register }, anchor, kind: "ragequit", claims: [], ...parts }))
-	const oneRagequit = (e: ExitEntry) => e.kind === "ragequit" && e.parts.length === 1
-	if (request.spends.length === 0 || request.exits.length === 0 || !request.exits.every(oneRagequit)) return fail("INPUT_INVALID")
+	const unread = { ...proof, register: MembershipWitness.empty(L1_TO_L2_MSG_TREE_HEIGHT) }
+	const draft = await parsed(jsonStringify({ core, proof: unread, anchor, kind: "ragequit", claims: [], ...parts }))
 	const token = AztecAddress.fromStringUnsafe(core.token)
-	const made = new Set(simulated.nullifiers.map((n) => n.toBigInt()))
-	const spent = new Set<bigint>()
-	for (const s of request.spends) {
-		const nullifier = await nullifierOf(s, request.anchor, token)
-		if (!made.has(nullifier) || spent.has(nullifier)) return fail("INPUT_INVALID")
-		spent.add(nullifier)
-	}
-	for (const out of request.outputs) if (!(await written(out, simulated, token))) return fail("PENDING_SPEND")
-	return request
+	await inRange(async () => {
+		exitsSent(draft.exits, simulated, core)
+		await spendsMade(draft.spends, simulated, token)
+		await outputsWritten(draft.outputs, simulated, token)
+	})
+	const register = await witnessAt(node, anchor, registerKey, registerIndex)
+	return policySigns({ ...draft, proof: { ...draft.proof, register } })
 }
