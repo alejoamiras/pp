@@ -80,8 +80,21 @@ const resultOf = (r: unknown): unknown => (r as { result?: unknown }).result ?? 
 
 /** `holder`'s private balance rows, `[label, value]`, first page, read through `d`'s own wallet. */
 export async function labelRows(d: Device, holder: AztecAddress): Promise<[bigint, bigint][]> {
+	return rowsOf(d, holder, "private_balances_by_label")
+}
+
+/** `labelRows` over `holder`'s public notes: shield births and paid requests. */
+export async function publicNoteRows(d: Device, holder: AztecAddress): Promise<[bigint, bigint][]> {
+	return rowsOf(d, holder, "public_note_balances_by_label")
+}
+
+async function rowsOf(
+	d: Device,
+	holder: AztecAddress,
+	view: "private_balances_by_label" | "public_note_balances_by_label",
+): Promise<[bigint, bigint][]> {
 	const token = await Contract.at(d.token, labelledTokenArtifact, d.wallet as never)
-	const page = resultOf(await token.methods.private_balances_by_label(holder, 0).simulate({ from: holder } as never)) as
+	const page = resultOf(await token.methods[view](holder, 0).simulate({ from: holder } as never)) as
 		| { storage?: unknown[]; len?: bigint | number }
 		| unknown[]
 	const rows = (Array.isArray(page) ? page : (page.storage ?? []).slice(0, Number(page.len ?? 0))) as [bigint, bigint][]

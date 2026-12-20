@@ -12,5 +12,6 @@
 	"transfer_private_labels": 15000,
 	"transfer_private_pair": 145000,
 	"unshield": 52000,
-	"unshield_pair": 97000
+	"unshield_pair": 97000,
+	"unshield_public_notes": 39000
 }

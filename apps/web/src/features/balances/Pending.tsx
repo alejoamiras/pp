@@ -16,7 +16,8 @@ export const busyReasonId = (reason: string | undefined): string | undefined => 
 const TITLE: Record<TxAction, (amount: string) => string> = {
 	transferPrivate: (a) => `Sending ${a} privately`,
 	unshield: (a) => `Unshielding ${a}`,
-	shield: (a) => `Shielding ${a} into a new label`,
+	unshieldPublicNotes: (a) => `Unshielding ${a} from public notes`,
+	shield: (a) => `Shielding ${a} into a public note`,
 	ragequit: (a) => `Leaving to Ethereum with ${a}`,
 	exitPublic: (a) => `Withdrawing ${a} to Ethereum`,
 	exitPrivate: (a) => `Withdrawing ${a} to Ethereum`,
@@ -64,8 +65,8 @@ function noticeNext(n: LandedNotice): string {
 	if (n.action === "exitPrivate") return "Nothing needs sending again: collect it on Ethereum from Exits once its epoch is proven."
 	if (n.action === "shield")
 		return n.recipient !== undefined && n.recipient !== n.from
-			? "Nothing needs sending again: the recipient sees a new label that reads Not enabled yet until the allow list includes it."
-			: "Nothing needs sending again: the new label reads Not enabled yet until the allow list includes it."
+			? "Nothing needs sending again: the recipient sees it under Public notes."
+			: "Nothing needs sending again: it shows under Public notes."
 	return "Nothing needs sending again: the amount went to your public balance."
 }
 
@@ -102,6 +103,7 @@ export function LandedNotices({ account }: { account: AztecAddress }) {
 const EXPIRED_NOUN: Record<TxAction, string> = {
 	transferPrivate: "send",
 	unshield: "unshield",
+	unshieldPublicNotes: "unshield",
 	shield: "shield",
 	ragequit: "exit",
 	exitPublic: "withdrawal",
@@ -150,18 +152,5 @@ export function PendingAmount({ value, delta }: { value: bigint; delta: bigint }
 			)}
 			<Amount value={shown > 0n ? shown : 0n} decimals={decimals} symbol={symbol} />
 		</span>
-	)
-}
-
-/** The label a pending shield creates, unknown until it is read: a dashed row with no chip and no actions. */
-export function NewLabelPending({ delta }: { delta: bigint }) {
-	return (
-		<li data-testid="new-label-pending" className="grid gap-2 rounded-row border border-dashed border-edge px-3 py-2.5">
-			<div className="flex flex-wrap items-center justify-between gap-2.5">
-				<span className="text-meta font-semibold text-ink-2">New label</span>
-				<PendingAmount value={0n} delta={delta} />
-			</div>
-			<p className="text-xs text-ink-3">It shows with its own label once the shield lands and the page reads it.</p>
-		</li>
 	)
 }

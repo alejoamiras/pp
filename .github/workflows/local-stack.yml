@@ -310,10 +310,10 @@ jobs:
           CASES: |
             {
               "test/integration/births.integration.test.ts": [
-                "B1 a shield's label is ABSENT until the bot posts its birth, then ACTIVE, and spends on the bot's path",
+                "B1 a shield's label is ABSENT until the bot posts its birth, then ACTIVE, and its public note fails a checked transfer on the bot's path and unshields",
                 "B2 the bot's log, snapshots and ready fields carry no birth secret, owner or intake key",
-                "B3 a shield alice pays to bob is approved as alice's birth and spends from bob's note",
-                "Q1 a paid request's label is ABSENT until the bot admits it, then ACTIVE, and spends on the bot's path, while an unpaid one stays out",
+                "B3 a shield alice pays to bob is approved as alice's birth and lands as bob's public note, which unshields to bob's public balance",
+                "Q1 a paid request's label is ABSENT until the bot admits it, then ACTIVE, and its public note fails a checked transfer on the bot's path and unshields, while an unpaid one stays out",
                 "Q2 the bot's log carries no payment key or amount, and refuses no request",
                 "Q3 unpaid requests add no read and no label derivation to the birth scan",
                 "R1 after the bot posts a revocation, a transfer under the revoked label fails check_label and one under a live label lands"

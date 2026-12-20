@@ -12,7 +12,7 @@ import { deployAccountIfAbsent, deriveInstance, registerHub, registerHubToken } 
 const FACTORY = "0x3333333333333333333333333333333333333333"
 const ASP_REGISTRY = `0x${"0".repeat(61)}ab1`
 /** The committed LabelledToken class — the same pin as noir-artifact-classids.test.ts. */
-const TOKEN_CLASS_ID = "0x0ae36e4c12620851ddcd69959a32c1b80011b0ca907762787501dcc80b2998e8"
+const TOKEN_CLASS_ID = "0x0013e0085d63db535e4928781dbc5e5f6aad90f900f3fc8e0899a557ed36c4e1"
 const ERC20 = "0x00000000000000000000000000000000000e2c20"
 const HUB_SALT = `0x${"0".repeat(24)}${FACTORY.slice(2)}`
 

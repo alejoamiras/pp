@@ -21,7 +21,19 @@ import { labelledTokenArtifact } from "../../src/index"
 import { announcements, nullifiersOf, type Shielded, shield, shieldDebits } from "./births"
 import { land, prove } from "./internals"
 import { deployRegistry, type Registry, type Tree, tree } from "./registry"
-import { attach, balance, type Deployed, type Device, deployStage, labels, publicBalance, seeded, sendOpts, values } from "./token"
+import {
+	attach,
+	balance,
+	type Deployed,
+	type Device,
+	deployStage,
+	labels,
+	publicBalance,
+	publicNoteLabels,
+	publicNoteValues,
+	seeded,
+	sendOpts,
+} from "./token"
 
 const L = 0x1abe1n
 const INTAKE_WINDOW = 1800n
@@ -135,10 +147,11 @@ describe("births", () => {
 		)
 		expect(await publicBalance(alice.token, alice.from)).toBe(35n)
 		await settled(
-			() => labels(alice.token, alice.from),
+			() => publicNoteLabels(alice.token, alice.from),
 			(v) => v.some(([l, b]) => l === label && b === 25n),
 			"the birth note",
 		)
+		expect((await labels(alice.token, alice.from)).some(([l]) => l === label)).toBe(false)
 		born = { label, secret: a.secret }
 	})
 
@@ -197,7 +210,7 @@ describe("births", () => {
 		expect(actor.address.toString()).toBe(to.toString())
 		const { token } = await attach({ wallet: peer.wallet, from: to, fee: peer.fee }, deployed)
 		const [row] = await settled(
-			() => labels(token, to),
+			() => publicNoteLabels(token, to),
 			(v) => v.length === 1,
 			"the recipient's note",
 		)
@@ -205,39 +218,34 @@ describe("births", () => {
 		expect(amount).toBe(5n)
 		const debits = await shieldDebits(base.node, deployed.token.address, receipt.txHash)
 		expect(debits.map((d) => [d.owner.toString(), d.amount])).toEqual([[alice.from.toString(), 5n]])
-		expect((await labels(alice.token, alice.from)).some(([l]) => l === label)).toBe(false)
+		expect((await publicNoteLabels(alice.token, alice.from)).some(([l]) => l === label)).toBe(false)
 	})
 })
 
 describe("births: approval", () => {
 	let approved: Tree
 
-	test("a birth label spends only once the birth tree admits it, and then pays another device", async () => {
+	test("a birth note is a public note: no protected spend selects it, admitted or not, and it unshields to its owner's public balance", async () => {
 		approved = tree([born.label, 0xb1abe1n], BIRTH_SIDE)
 		await heartbeat()
 		const pay = () => seed(alice.token.methods.transfer_private(bob.from, 10n, born.label, approved.path(born.label, LIVE.root)))
 		await expect(pay().simulate({ from: alice.from } as never)).rejects.toThrow(/NotMember/)
 		birthRoot = approved.root
 		await heartbeat()
-		await pay().send(sendOpts(alice) as never)
-		await settled(
-			() => values(bob.token, bob.from, born.label),
-			(v) => v.length === 1 && v[0] === 10n,
-			"bob's birth note",
-		)
-		expect(await labels(bob.token, bob.from)).toContainEqual([born.label, 10n])
-		expect(await values(alice.token, alice.from, born.label)).toEqual([15n])
+		await expect(pay().simulate({ from: alice.from } as never)).rejects.toThrow(/Balance too low/)
+		const before = await publicBalance(alice.token, alice.from)
+		await alice.token.methods.unshield_public_notes(10n, born.label).send(sendOpts(alice) as never)
+		await settledPublic(alice, before + 10n)
+		expect(await publicNoteValues(alice.token, alice.from, born.label)).toEqual([15n])
 	})
 
-	test("a birth-note unshield reverts once a post retires its root, though only pool_root changed, and its note stays spendable", async () => {
+	test("a public-note unshield reads no root, so a post that retires the root it was proven under does not revert it", async () => {
 		await heartbeat()
-		const proven = await prove(bob, seed(bob.token.methods.unshield(4n, born.label, approved.path(born.label, LIVE.root))))
-		expect((await base.node.simulatePublicCalls(proven.tx, false)).revertReason).toBeUndefined()
+		const before = await publicBalance(alice.token, alice.from)
+		const proven = await prove(alice, alice.token.methods.unshield_public_notes(4n, born.label))
 		await registry.post(LIVE_NEXT.root, birthRoot)
-		expect((await land(base.node, proven)).executionResult).toBe(TxExecutionResult.REVERTED)
-		expect(await publicBalance(bob.token, bob.from)).toBe(34n)
-		expect(await values(bob.token, bob.from, born.label)).toEqual([10n])
-		await seed(bob.token.methods.unshield(10n, born.label, approved.path(born.label, LIVE_NEXT.root))).send(sendOpts(bob) as never)
-		await settledPublic(bob, 44n)
+		expect((await land(base.node, proven)).executionResult).toBe(TxExecutionResult.SUCCESS)
+		await settledPublic(alice, before + 4n)
+		expect(await publicNoteValues(alice.token, alice.from, born.label)).toEqual([11n])
 	})
 })

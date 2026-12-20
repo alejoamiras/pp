@@ -57,6 +57,9 @@ const PORT_ACTIONS: Record<keyof AztecPort, readonly AztecAction[]> = {
 	openRequest: ["openRequest", "requestCodes"],
 	payRequest: ["payRequest", "publicBalance"],
 	requestCodes: ["requestCodes"],
+	publicNotesByLabel: ["publicNotes"],
+	publicNoteValues: ["publicNoteValues"],
+	unshieldPublicNotes: ["unshieldPublicNotes", "publicNoteValues"],
 }
 
 /** `port` behind the dispatch check; `allowed` is read at each call, so a new grant applies at once. */
@@ -83,5 +86,8 @@ export function guardAztec(port: AztecPort, allowed: (action: AztecAction) => bo
 		openRequest: guard("openRequest"),
 		payRequest: guard("payRequest"),
 		requestCodes: guard("requestCodes"),
+		publicNotesByLabel: guard("publicNotesByLabel"),
+		publicNoteValues: guard("publicNoteValues"),
+		unshieldPublicNotes: guard("unshieldPublicNotes"),
 	}
 }

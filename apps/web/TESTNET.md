@@ -212,8 +212,8 @@ entries differ:
   the cadence like an addition, up to about 10 minutes. No list ages out, so the bot sends no
   heartbeat and posts nothing while the lists stay the same. While the operator's root moves faster
   than the bot can match, a due change goes out with the last root it matched, which can leave a newer
-  approval for a later post. Until that post, a deposit approved since the last one shows as "Not found in the latest list" ("Not enabled
-  yet" once shielded), and Send and Unshield stay closed for it.
+  approval for a later post. Until that post, a deposit approved since the last one shows as "Not found in the latest list",
+  and Send and Unshield stay closed for it.
 - The own pool's bot batches the same way, at most once every 2 minutes of Aztec chain time
   (`botListCadenceSec: 120` in `testnet-own-g7.json`): a label approved or shielded within 2 minutes of
   its last change post waits for the next. Chain time moves in 72-second slots, so a shield's label
@@ -354,8 +354,7 @@ browser, Nulo proves the claim and the exits, and no browser run has been timed.
 counts the time you spend in your wallets.
 
 One wait is the allow list on Aztec. Until the bot posts a root that holds a newly approved label,
-Send and Unshield stay closed for it, and it reads "Not found in the latest list" ("Not enabled yet"
-once shielded). The allow-list rows below were measured while the bot waited for Sepolia finality:
+Send and Unshield stay closed for it, and it reads "Not found in the latest list". The allow-list rows below were measured while the bot waited for Sepolia finality:
 about 18 minutes after an approval, longer on pool1 while the operator's root kept changing. The bot
 no longer waits, and should post within about 10 minutes of the operator's last root update (an
 estimate; no canary run has timed it yet); while updates come faster than the selected block's lag

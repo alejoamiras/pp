@@ -1,6 +1,6 @@
 /**
- * The fixture world's first state: the look board's example data (two pool notes, three Aztec labels,
- * a public balance, an allow list posted four minutes ago). Amounts are in base units of a 6-decimal
+ * The fixture world's first state: the look board's example data (two pool notes, two private Aztec labels,
+ * a shield's public note, a public balance, an allow list posted four minutes ago). Amounts are in base units of a 6-decimal
  * token. Labels and Aztec addresses are field elements, so each is below the BN254 modulus.
  */
 import { type Address, checksumAddress, type Hash } from "viem"
@@ -125,6 +125,8 @@ export interface WorldState {
 	selected: "owner" | "sender"
 	notes: FixtureNote[]
 	aztecNotes: AztecNote[]
+	/** Shield births and paid requests: the token's `public_notes`, which no protected spend selects. Absent in a world stored before them. */
+	publicNotes?: AztecNote[]
 	publicBalances: { owner: AztecAddress; amount: bigint }[]
 	bridges: FixtureBridge[]
 	exits: FixtureExit[]
@@ -181,9 +183,9 @@ export function seedWorld(chainId: number): WorldState {
 		aztecNotes: [
 			{ owner: a, label: LABELS.active, value: unit(25) },
 			{ owner: a, label: LABELS.active, value: unit(15) },
-			{ owner: a, label: LABELS.shielded, value: unit(12, 50) },
 			{ owner: a, label: LABELS.revoked, value: unit(6) },
 		],
+		publicNotes: [{ owner: a, label: LABELS.shielded, value: unit(12, 50) }],
 		publicBalances: [{ owner: a, amount: unit(15) }],
 		bridges: [],
 		exits: [],

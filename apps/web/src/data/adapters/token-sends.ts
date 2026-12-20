@@ -3,7 +3,8 @@
  * label's path comes from the latest record right before the send is built, and a label the list does
  * not hold, or a record with no list, sends nothing. Each spend then goes out like every
  * other Aztec send, through `sendThroughWallet`. The check, the payloads and the send stay apart, so a
- * caller can put a checked call into a payload of its own. A shield spends no label, so it reads no path.
+ * caller can put a checked call into a payload of its own. A shield spends no label, and an unshield of public notes
+ * spends none the list admits, so neither reads a path.
  */
 import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Contract } from "@aztec-labs/aztec.js/contracts"
@@ -32,6 +33,8 @@ export interface TokenSendDeps {
 	sponsoredFpc: AztecAddress
 	/** A label's note values as the connected wallet reports them when called. */
 	notes: AztecPort["notesByLabel"]
+	/** A label's public note values as the connected wallet reports them when called. */
+	publicNotes: AztecPort["publicNoteValues"]
 	/** The account's public balance as the connected wallet reports it when called. */
 	publicBalance: AztecPort["publicBalance"]
 	/** The registry whose birth intake a shield announces to. */
@@ -244,10 +247,13 @@ export function spendPayloads(d: Pick<TokenSendDeps, "sponsoredFpc"> & { token: 
 		},
 		shield: (wallet: Wallet, a: { to: AztecAddress; amount: bigint }): Promise<ExecutionPayload> =>
 			token(wallet).methods.shield(sdk(a.to), a.amount).request({ fee }),
+		/** Writes no protected output, so it carries no seed. */
+		unshieldPublicNotes: (wallet: Wallet, a: { amount: bigint; label: bigint }): Promise<ExecutionPayload> =>
+			token(wallet).methods.unshield_public_notes(a.amount, new Fr(a.label)).request({ fee }),
 	}
 }
 
-type TokenSend = "transferPrivate" | "transferLabels" | "transferPair" | "unshield" | "shield"
+type TokenSend = "transferPrivate" | "transferLabels" | "transferPair" | "unshield" | "shield" | "unshieldPublicNotes"
 
 /**
  * Each part's label notes, read after the checks' wait, so notes spent or arrived meanwhile (from another tab)
@@ -266,7 +272,7 @@ function assertRecipient(to: AztecAddress): void {
 
 export function stackTokenSends(
 	d: TokenSendDeps,
-): Pick<AztecPort, "transferPrivate" | "transferBatch" | "unshield" | "unshieldBatch" | "shield"> {
+): Pick<AztecPort, "transferPrivate" | "transferBatch" | "unshield" | "unshieldBatch" | "shield" | "unshieldPublicNotes"> {
 	const payloads = spendPayloads({ token: d.aztec.deployment.token, sponsoredFpc: d.sponsoredFpc })
 	const send = async (
 		action: TokenSend,
@@ -334,6 +340,12 @@ export function stackTokenSends(
 			if ((await d.publicBalance(from)) < amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
 			await assertIntakeOpen(d.aztec.node, d.registry)
 			return send("shield", from, on, (wallet) => payloads.shield(wallet, { to, amount }))
+		},
+		unshieldPublicNotes: async (from, a, on) => {
+			// The token refuses a zero amount, and notes that cannot cover it, only in the wallet's simulation, past the handoff.
+			if (a.amount <= 0n) throw new BridgeFailure("AMOUNT_INVALID")
+			assertSpendable(await d.publicNotes(from, a.label), a.amount)
+			return send("unshieldPublicNotes", from, on, (wallet) => payloads.unshieldPublicNotes(wallet, a))
 		},
 	}
 }

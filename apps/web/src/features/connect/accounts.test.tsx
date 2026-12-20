@@ -5,7 +5,7 @@ import { messageOf } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { SHIELD_ELSEWHERE } from "../actions/SpendDialogs"
 import { STAGE_COPY } from "../../data/pending"
-import { labelRow, noteRow, renderApp, sections, signIn } from "../../test-utils/app"
+import { labelRow, noteRow, publicNoteRow, renderApp, sections, signIn } from "../../test-utils/app"
 import { shortHex } from "../../ui"
 
 afterEach(cleanup)
@@ -35,7 +35,8 @@ describe("several Aztec accounts", () => {
 		expect([tab(A).textContent, tab(B).textContent]).toEqual([`Fixture account·${shortHex(A)}`, `Fixture savings·${shortHex(B)}`])
 		expect([tab(A).getAttribute("aria-pressed"), tab(B).getAttribute("aria-pressed")]).toEqual(["true", "false"])
 		const panel = screen.getByTestId("connect-panel")
-		expect(await screen.findAllByTestId("label-row")).toHaveLength(3)
+		expect(await screen.findAllByTestId("label-row")).toHaveLength(2)
+		expect(await screen.findAllByTestId("public-note-row")).toHaveLength(1)
 
 		await app.user.click(tab(B))
 		expect([panel.dataset.account, tab(B).getAttribute("aria-pressed")]).toEqual([B, "true"])
@@ -53,10 +54,11 @@ describe("several Aztec accounts", () => {
 		expect(screen.getByTestId("connect-panel").dataset.account).toBe(A)
 	})
 
-	test("a shield to the other account is one tap, says what it links, adds no row here and shows on that tab", async () => {
+	test("a shield to the other account is one tap, says what it links, adds no row here and shows among that tab's public notes", async () => {
 		const app = renderApp()
 		await connectBoth(app)
 		const rows = (await screen.findAllByTestId("label-row")).length
+		const notes = (await screen.findAllByTestId("public-note-row")).length
 		const shield = () => within(screen.getByTestId("public-row")).getByRole("button", { name: "Shield" })
 		await waitFor(() => expect(shield().getAttribute("aria-disabled")).not.toBe("true"))
 		await app.user.click(shield())
@@ -69,17 +71,21 @@ describe("several Aztec accounts", () => {
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		await app.user.click(dialog.getByRole("button", { name: "Shield" }))
 		await dialog.findByText(/^Shielded\. The recipient sees/)
-		const born = app.control.state().balances.filter((b) => b.owner === B)
+		const born = app.control.state().publicNotes.filter((b) => b.owner === B)
 		expect(born.map((b) => b.value)).toEqual(["5000000"])
+		expect(app.control.state().balances.filter((b) => b.owner === B)).toEqual([])
 
 		await app.user.click(dialog.getByRole("button", { name: "Close" }))
-		expect(screen.getAllByTestId("label-row")).toHaveLength(rows)
+		expect([screen.getAllByTestId("label-row").length, screen.getAllByTestId("public-note-row").length]).toEqual([rows, notes])
 		await app.user.click(tab(B))
-		await waitFor(() => expect(labelRow(BigInt(born[0]?.label ?? "")).getByText("Not enabled yet")).toBeDefined())
+		const row = await waitFor(() => publicNoteRow(BigInt(born[0]?.label ?? "")))
+		row.getByText("5")
+		expect(row.getAllByRole("button").map((b) => b.textContent)).toEqual(["Unshield"])
+		expect(screen.queryAllByTestId("label-row")).toEqual([])
 	})
 
 	test.each([
-		["to this account shows a pending new label and private total", false],
+		["to this account shows a pending new public note and public notes total", false],
 		["to the other account shows only the public debit as pending", true],
 	])("a shield %s while the wallet holds it", async (_, other) => {
 		const app = renderApp()
@@ -97,9 +103,11 @@ describe("several Aztec accounts", () => {
 		await app.user.click(dialog.getByRole("button", { name: "Close" }))
 		expect([
 			within(screen.getByTestId("public-row")).queryByText("−5 pending") !== null,
-			screen.queryByTestId("new-label-pending") !== null,
-			screen.queryByText(/ private, pending$/) !== null,
+			screen.queryByTestId("new-public-note-pending") !== null,
+			screen.queryByText(/ in public notes, pending$/) !== null,
 		]).toEqual([true, !other, !other])
+		// A shield's note is never private: the private total does not move.
+		expect(screen.queryByText(/ private, pending$/)).toBeNull()
 	})
 
 	test("a private send to the other account is one tap, and the funds show on that account's tab", async () => {

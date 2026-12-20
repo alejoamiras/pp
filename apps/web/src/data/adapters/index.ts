@@ -24,7 +24,7 @@ import { browserTimer } from "../timer"
 import { walletWaits } from "../wallet-waits"
 import type { HeldWallet, RealConnector } from "../wallet/connector"
 import { loadRealConnector } from "../wallet/load"
-import type { AztecDeps } from "./aztec"
+import type { AztecDeps, AztecViews } from "./aztec"
 import { stackClock } from "./clock"
 import { type InjectedWallet, stackL1 } from "./l1"
 import { readToken } from "./token"
@@ -64,7 +64,7 @@ let connector: RealConnector | null = null
 const loadConnector = loadOnce(() => loadRealConnector(stageManifest(deployment.stage, deployment), waits).then((c) => (connector = c)))
 const current = (): HeldWallet | null => connector?.current() ?? null
 
-type AztecSide = { deps: AztecDeps; port: Pick<AztecPort, "balancesByLabel" | "notesByLabel" | "publicBalance"> }
+type AztecSide = { deps: AztecDeps; port: AztecViews }
 const aztecChunk = () => importChunk(import("./aztec"))
 const loadAztec = loadOnce(
 	(): Promise<AztecSide> =>
@@ -121,7 +121,7 @@ const loadExits = loadOnce(
 		}),
 )
 
-type SendSide = Pick<AztecPort, "transferPrivate" | "transferBatch" | "unshield" | "unshieldBatch" | "shield">
+type SendSide = Pick<AztecPort, "transferPrivate" | "transferBatch" | "unshield" | "unshieldBatch" | "shield" | "unshieldPublicNotes">
 const loadSends = loadOnce(
 	(): Promise<SendSide> =>
 		Promise.all([importChunk(import("./token-sends")), loadAztec()]).then(([m, side]) =>
@@ -130,6 +130,7 @@ const loadSends = loadOnce(
 				allowList,
 				sponsoredFpc: deployment.sponsoredFpc,
 				notes: (owner, label) => side.port.notesByLabel(owner, label),
+				publicNotes: (owner, label) => side.port.publicNoteValues(owner, label),
 				publicBalance: (owner) => side.port.publicBalance(owner),
 				registry,
 			}),
@@ -181,6 +182,9 @@ const aztec: AztecPort = {
 	openRequest: async (from, on) => (await loadRequests()).openRequest(from, on),
 	payRequest: async (from, a, on) => (await loadRequests()).payRequest(from, a, on),
 	requestCodes: async (owner) => (await loadRequests()).requestCodes(owner),
+	publicNotesByLabel: async (owner) => (await loadAztec()).port.publicNotesByLabel(owner),
+	publicNoteValues: async (owner, label) => (await loadAztec()).port.publicNoteValues(owner, label),
+	unshieldPublicNotes: async (from, a, on) => (await loadSends()).unshieldPublicNotes(from, a, on),
 }
 /**
  * `read` on the loaded exits. A read asked for before a `forget` it reaches the exits after is

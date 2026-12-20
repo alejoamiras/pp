@@ -30,8 +30,9 @@ function grantAt(stage: Stage) {
 		granted: manifest.capabilities.map((c) => (c.type === "accounts" ? { ...c, accounts: [{ item: ME }] } : c)),
 	})
 }
-/** The port over a registry whose birth intake is whatever the rig's node reads. */
-const sendsOf = (d: Omit<TokenSendDeps, "registry">) => stackTokenSends({ ...d, registry: REGISTRY })
+/** The port over a registry whose birth intake is whatever the rig's node reads, and over enough public notes unless `d` says otherwise. */
+const sendsOf = (d: Omit<TokenSendDeps, "registry" | "publicNotes"> & Partial<Pick<TokenSendDeps, "publicNotes">>) =>
+	stackTokenSends({ publicNotes: ENOUGH, ...d, registry: REGISTRY })
 /** More public balance than any test shields. */
 const PUBLIC = async () => 1000n
 const ACTIVE: LabelCheck = { state: "ACTIVE", path: { index: 1, depth: 1, siblings: [7n, ...Array(18).fill(0n)] } }
@@ -411,6 +412,54 @@ describe("the shield", () => {
 		])
 		expect([neverHanded.mock.calls, paused.wallet.sendTx.mock.calls]).toEqual([[], []])
 		await expect(shield(rig("2c"), unchecked(), on(), async () => 5n)).resolves.toMatchObject({ status: "success" })
+	})
+})
+
+describe("the unshield of public notes", () => {
+	test("sends unshield_public_notes(amount, label) paid by the SponsoredFPC, reading the label's public notes and no allow list before the handoff", async () => {
+		const r = rig("2c")
+		const list = { current: vi.fn(), check: vi.fn() }
+		const order: string[] = []
+		const publicNotes = vi.fn(async () => {
+			order.push("public notes")
+			return [5n, 2n]
+		})
+		const sends = sendsOf({ aztec: r.aztec, allowList: list, sponsoredFpc: FPC, notes: vi.fn(), publicBalance: PUBLIC, publicNotes })
+		const unshieldNotes = (amount: bigint, handoff = () => void order.push("handoff")) =>
+			sends.unshieldPublicNotes(ME, { amount, label: 77n }, on(handoff))
+		r.wallet.sendTx.mockImplementation(async () => {
+			order.push("send")
+			return { txHash: { toString: () => at("dd") } }
+		})
+		await expect(unshieldNotes(6n)).resolves.toMatchObject({ status: "success" })
+		expect(order).toEqual(["public notes", "handoff", "send"])
+		expect(publicNotes).toHaveBeenCalledWith(ME, 77n)
+		const payload = r.wallet.sendTx.mock.calls[0]?.[0] as ExecutionPayload
+		expect(payload.calls.map((c) => [c.to.toString(), c.name])).toEqual([
+			[FPC, "sponsor_unconditionally"],
+			[TOKEN, "unshield_public_notes"],
+		])
+		expect(payload.calls[1]?.args.map((a) => a.toBigInt())).toEqual([6n, 77n])
+		expect(payload.feePayer?.toString()).toBe(FPC)
+		expect(payload.capsules, "it writes no protected output").toEqual([])
+		expect([list.current, list.check].map((f) => f.mock.calls.length)).toEqual([0, 0])
+
+		// The token refuses these only in the wallet's simulation, past the handoff, so the page refuses them first.
+		const neverHanded = vi.fn()
+		await expect(unshieldNotes(8n, neverHanded)).rejects.toMatchObject({ code: "OVER_NOTE_CAP" })
+		await expect(unshieldNotes(0n, neverHanded)).rejects.toMatchObject({ code: "AMOUNT_INVALID" })
+		expect([neverHanded.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([0, 1])
+		const ungranted = rig("2b")
+		await expect(
+			sendsOf({
+				aztec: ungranted.aztec,
+				allowList: list,
+				sponsoredFpc: FPC,
+				notes: ENOUGH,
+				publicBalance: PUBLIC,
+			}).unshieldPublicNotes(ME, { amount: 1n, label: 77n }, on()),
+		).rejects.toMatchObject({ code: "NOT_GRANTED" })
+		expect(ungranted.wallet.sendTx).not.toHaveBeenCalled()
 	})
 })
 
