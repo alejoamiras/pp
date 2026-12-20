@@ -23,12 +23,16 @@ const addr = (n: number) => getAddress(`0x${n.toString(16).padStart(40, "0")}`)
 const deployBlock = 5_000_000n
 const CAP = 250n
 
-type Answer = "served" | "refused" | "429" | "-32005"
-type Stub = { tooMany?: number; retryAfter?: string; limitExceeded?: boolean }
+type Answer = "served" | "refused" | "429" | "-32005" | "over-cap"
+type Stub = { tooMany?: number; retryAfter?: string; limitExceeded?: boolean; overCapWiderThan?: bigint }
+
+/** An answer one byte past `@pp/l1-http`'s 10 MiB cap; never parsed. */
+const OVER_CAP_BODY = new Uint8Array(10 * 1024 * 1024 + 1)
 
 /**
  * A JSON-RPC chain that refuses log ranges wider than {@link CAP} with -32602. It answers the first `tooMany` log
- * reads with a 429 (with `retryAfter` as its Retry-After), or, with `limitExceeded`, every log read with -32005.
+ * reads with a 429 (with `retryAfter` as its Retry-After), or, with `limitExceeded`, every log read with -32005; a range
+ * wider than `overCapWiderThan` gets an answer over the cap.
  */
 function cappedChain(o: Stub = {}) {
 	const served: [bigint, bigint][] = []
@@ -40,6 +44,8 @@ function cappedChain(o: Stub = {}) {
 		if (o.limitExceeded) return ["-32005", { error: { code: -32005, message: "limit exceeded" } }]
 		const from = BigInt(filter.fromBlock)
 		const to = BigInt(filter.toBlock)
+		if (to - from + 1n > (o.overCapWiderThan ?? to - from + 1n))
+			return ["over-cap", new Response(OVER_CAP_BODY, { headers: { "content-type": "application/json" } })]
 		if (to - from + 1n > CAP) return ["refused", { error: { code: -32602, message: "invalid params" } }]
 		served.push([from, to])
 		return ["served", { result: [] }]
@@ -117,6 +123,20 @@ test("the SDK splits a refused log window until the node serves it, covering the
 		expect(ranges.every(([from, to]) => to - from + 1n <= CAP)).toBe(true)
 		expect(ranges[0]?.[0]).toBe(deployBlock)
 		expect(ranges.at(-1)?.[1]).toBe(deployBlock + 1_999n)
+		expect(ranges.every(([from], i) => i === 0 || from === (ranges[i - 1]?.[1] ?? 0n) + 1n)).toBe(true)
+	} finally {
+		await chain.stop()
+	}
+})
+
+test("the SDK splits a log window answered over l1-http's cap, which it asks for once", async () => {
+	const chain = cappedChain({ overCapWiderThan: 500n })
+	try {
+		await depositsOver(chain, 1_000n)
+		expect(chain.count("over-cap")).toBe(1)
+		const ranges = chain.served.toSorted(([a], [b]) => (a < b ? -1 : 1))
+		expect(ranges[0]?.[0]).toBe(deployBlock)
+		expect(ranges.at(-1)?.[1]).toBe(deployBlock + 999n)
 		expect(ranges.every(([from], i) => i === 0 || from === (ranges[i - 1]?.[1] ?? 0n) + 1n)).toBe(true)
 	} finally {
 		await chain.stop()
