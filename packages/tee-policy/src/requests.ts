@@ -47,7 +47,8 @@ const canonical = (bytes: number, field: string) =>
 	z.string().regex(new RegExp(`^0x[0-9a-fA-F]{${bytes * 2}}$`), `${field} must be ${bytes} bytes of hex`)
 
 const hex = (bytes: number, field: string) => canonical(bytes, field).transform((v) => v as `0x${string}`)
-const address = (field: string) => hex(20, field)
+/** An L1 address in one form, lower-case, whatever case it arrives in: checksum parsers refuse mixed case they cannot verify. */
+const address = (field: string) => canonical(20, field).transform((v) => v.toLowerCase() as `0x${string}`)
 const word = (field: string) => hex(32, field)
 
 // The Aztec schemas these pipe into take hex of any length, zero-padding a short one and ignoring bytes past the end.
@@ -60,9 +61,11 @@ const uint = z
 	.regex(/^(0|[1-9][0-9]{0,77})$/, "an integer must be decimal digits without a sign or leading zeros")
 	.transform(BigInt)
 
+/** Keys whose incoming viewing key is a Grumpkin point, as an address derivation adds it to one. */
 export const PublicKeysSchema = z
 	.object({ npkMHash: fr, ivpkM: canonical(64, "ivpkM").pipe(schemas.Point), ovpkMHash: fr, tpkMHash: fr, mspkMHash: fr, fbpkMHash: fr })
 	.transform(PublicKeys.from)
+	.refine((k) => k.ivpkM.isOnCurve(), "ivpkM is not a Grumpkin point")
 
 export const CompleteAddressSchema = canonical(CompleteAddress.SIZE_IN_BYTES, "a complete address").pipe(CompleteAddress.schema)
 
@@ -91,9 +94,34 @@ export const LinkCoreSchema = zodFor<LinkCore>()(
 		.refine(linkable, "core is no link"),
 )
 
+const U64_LIMIT = 2n ** 64n
+const U128_LIMIT = 2n ** 128n
+const count = (n: number) => Number.isSafeInteger(n) && n >= 0
+
+/**
+ * A block header whose every word hashes: the timestamp a u64, the gas fees u128s and each number a count.
+ * `BlockHeader.schema` takes any bigint and number there, and hashing one out of range throws.
+ */
+export const BlockHeaderSchema = BlockHeader.schema.refine((h) => {
+	const g = h.globalVariables
+	const trees = [
+		h.lastArchive,
+		h.state.l1ToL2MessageTree,
+		h.state.partial.noteHashTree,
+		h.state.partial.nullifierTree,
+		h.state.partial.publicDataTree,
+	]
+	return (
+		g.timestamp >= 0n &&
+		g.timestamp < U64_LIMIT &&
+		[g.gasFees.feePerDaGas, g.gasFees.feePerL2Gas].every((fee) => fee >= 0n && fee < U128_LIMIT) &&
+		[g.blockNumber, g.slotNumber, ...trees.map((t) => t.nextAvailableLeafIndex)].every((n) => count(Number(n)))
+	)
+}, "a block header word is out of its range")
+
 export const ArchiveWitnessSchema = zodFor<ArchiveWitness>()(
 	z.object({
-		header: BlockHeader.schema,
+		header: BlockHeaderSchema,
 		siblingPath: boundedArray(fr, ARCHIVE_HEIGHT, "archive siblingPath", { exact: true }).transform(
 			(path) => path as ArchiveWitness["siblingPath"],
 		),
@@ -219,7 +247,7 @@ export const ValidityRequestV1Schema = zodFor<ValidityRequestV1>()(
 	z.object({
 		core: LinkCoreSchema,
 		proof: LinkProofSchema,
-		anchor: BlockHeader.schema,
+		anchor: BlockHeaderSchema,
 		kind: z.enum(["claims", "screened", "ragequit"]),
 		spends: boundedArray(SpentNoteSchema, MAX_NULLIFIERS_PER_TX, "spends"),
 		claims: boundedArray(ClaimInputSchema, MAX_NULLIFIERS_PER_TX, "claims"),

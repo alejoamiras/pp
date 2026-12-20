@@ -95,6 +95,8 @@ export async function checkLink(core: LinkCore, proof: LinkProof, anchor: BlockH
 		"S1 binds the anchor, which every reader proves into an archive L1 holds",
 	)
 	const { metadata: m } = proof
+	// The factory writes each word as 31 bytes behind a zero byte, and the hub's `word_to_str` takes no wider word.
+	if (![m.nameWord, m.symbolWord].every((w) => w.startsWith("0x00"))) refuse("S1_LINK_REGISTER")
 	const content = Fr.fromHexString(await registerContentHash(proof.erc20, core.portal, m.nameWord, m.symbolWord, m.decimals))
 	const register = new L1ToL2Message(
 		new L1Actor(EthAddress.fromField(factory), chainId),

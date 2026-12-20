@@ -1,6 +1,6 @@
 /**
  * What a client asks the enclave policy to sign, and what it answers: plain data, parsed into verified forms by the
- * policy before any rule reads it. The hashed parts (`LinkCore`, `ValidityV1`) are defined in `@pp/bridge-spec/aztec`.
+ * policy before any rule reads it. The hashed parts (`LinkCore`, `ValidityBodyV1`) are defined in `@pp/bridge-spec/aztec`.
  */
 import type { L1_TO_L2_MSG_TREE_HEIGHT, ARCHIVE_HEIGHT } from "@aztec-labs/constants"
 import type { Fr } from "@aztec-labs/foundation/curves/bn254"
@@ -10,7 +10,7 @@ import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import type { CompleteAddress } from "@aztec-labs/stdlib/contract"
 import type { PublicKeys } from "@aztec-labs/stdlib/keys"
 import type { BlockHeader } from "@aztec-labs/stdlib/tx"
-import type { HubTokenWords, LinkCore, ValidityV1 } from "@pp/bridge-spec/aztec"
+import type { HubTokenWords, LinkCore, ValidityBodyV1 } from "@pp/bridge-spec/aztec"
 import type { SignedAspRecordV1 } from "@pp/bridge-spec/aztec/asp-record"
 import type { ArchivedTxEffectsHints, TxEffectsAtAnchorHints } from "./hints"
 
@@ -120,7 +120,13 @@ export type SettleRequestV2 = {
 /** A settle co-signature; a repeated request gets the first answer, with the checkpoint it was made for. */
 export type SettleV2 = { signature: Hex; exitId: Hex; checkpointNumber: bigint }
 
+/**
+ * A signed S1 as the enclave returns it: the body, the enclave key's L1 address, and the 65-byte `r ‖ s ‖ v` signature
+ * over `validityDigestV1(body)` with low `s` and `v` 27 or 28. The client adds `registrationLeafIndex` to publish it.
+ */
+export type SignedValidityV1 = ValidityBodyV1 & { signer: Address; signature: Hex }
+
 export interface PolicySigner {
-	signValidity(req: ValidityRequestV1): Promise<ValidityV1>
+	signValidity(req: ValidityRequestV1): Promise<SignedValidityV1>
 	cosignSettle(req: SettleRequestV2): Promise<SettleV2>
 }

@@ -37,13 +37,14 @@ function contentOf(c: ClaimInput): Fr {
 }
 
 /**
- * Checks each claim's message against `link`'s anchor, in order.
- * @throws ValidityRefusedError `S1_CLAIM_MESSAGE` for the first claim whose message is not in the tree
+ * Checks each claim's recipient and message against `link`'s anchor, in order.
+ * @throws ValidityRefusedError with the code of the first check that fails, in `CLAIM_REFUSALS`' order
  */
 export async function checkClaims(claims: readonly ClaimInput[], link: Constrained<Link>): Promise<ClaimFlow[]> {
 	const root = derive(link, (l) => l.l1ToL2Root)
 	const flows: ClaimFlow[] = []
 	for (const c of claims) {
+		if (!(await c.recipient.isValid())) refuse("S1_CLAIM_RECIPIENT")
 		const secret = deriveTokenClaimSecret(c.salt, c.recipient)
 		const message = await new L1ToL2Message(
 			new L1Actor(link.portal, link.chainId),

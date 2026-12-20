@@ -34,7 +34,7 @@ const ERC20 = "0xe200000000000000000000000000000000000e20"
 const PORTAL = "0xb0b0000000000000000000000000000000000b0b"
 const TOKEN_CLASS = new Fr(0x70c1n)
 const REGISTRY = new Fr(0x5e6n)
-const METADATA = { nameWord: toWord(utf8("Synthetic Dollar")), symbolWord: toWord(utf8("SYD")), decimals: 6 }
+export const METADATA = { nameWord: toWord(utf8("Synthetic Dollar")), symbolWord: toWord(utf8("SYD")), decimals: 6 }
 /** The register message's leaf, and the first claim's; later claims take the following leaves. */
 const REGISTER_AT = 3n
 const FIRST_CLAIM_AT = 10n
@@ -55,6 +55,8 @@ export type ClaimsChange = {
 	sentFrom?: { portal: Hex; chainId: bigint }
 	/** The portal the factory's `register` message names. */
 	registeredPortal?: Hex
+	/** The words the factory's `register` message names, and the request carries; the token stays the one `METADATA` derives. */
+	registeredMetadata?: typeof METADATA
 }
 
 async function deposit(i: number): Promise<Deposit> {
@@ -98,9 +100,9 @@ async function deployment(classes: Classes) {
 	return { core, hubArgs, hubPreimage }
 }
 
-/** The factory's `register` message for `ERC20`, naming `portal`. */
-async function registerMessage(core: LinkCore, portal: Hex): Promise<Fr> {
-	const content = Fr.fromHexString(await registerContentHash(ERC20, portal, METADATA.nameWord, METADATA.symbolWord, METADATA.decimals))
+/** The factory's `register` message for `ERC20`, naming `portal` and `m`. */
+async function registerMessage(core: LinkCore, portal: Hex, m: typeof METADATA): Promise<Fr> {
+	const content = Fr.fromHexString(await registerContentHash(ERC20, portal, m.nameWord, m.symbolWord, m.decimals))
 	return new L1ToL2Message(
 		new L1Actor(EthAddress.fromString(FACTORY), Number(core.chainId)),
 		new L2Actor(AztecAddress.fromStringUnsafe(core.hub), Number(core.rollupVersion)),
@@ -141,7 +143,8 @@ async function anchorOver(leaves: ReadonlyMap<bigint, Fr>) {
 export async function claimsWorld(classes: Classes, deposits: Deposit[] | number = 1, change: ClaimsChange = {}) {
 	const made = typeof deposits === "number" ? await Promise.all(Array.from({ length: deposits }, (_, i) => deposit(i))) : deposits
 	const { core, hubArgs, hubPreimage } = await deployment(classes)
-	const register = await registerMessage(core, change.registeredPortal ?? PORTAL)
+	const metadata = change.registeredMetadata ?? METADATA
+	const register = await registerMessage(core, change.registeredPortal ?? PORTAL, metadata)
 	const keys = await bridgeKeys(core, made, change.sentFrom ?? { portal: PORTAL, chainId: core.chainId })
 	const { anchor, witness } = await anchorOver(
 		new Map([[REGISTER_AT, register], ...keys.map((k, i) => [FIRST_CLAIM_AT + BigInt(i), k] as [bigint, Fr])]),
@@ -164,7 +167,7 @@ export async function claimsWorld(classes: Classes, deposits: Deposit[] | number
 	const aspRegistryPreimage = { ...hubPreimage, constructorArgs: [Fr.ZERO, Fr.ZERO, Fr.ZERO] }
 	const request: ValidityRequestV1 = {
 		core,
-		proof: { erc20: ERC20, metadata: METADATA, register: witness(REGISTER_AT), hubPreimage, aspRegistryPreimage },
+		proof: { erc20: ERC20, metadata, register: witness(REGISTER_AT), hubPreimage, aspRegistryPreimage },
 		anchor,
 		kind: "claims",
 		spends: [],

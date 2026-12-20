@@ -1,13 +1,20 @@
 import { readFileSync } from "node:fs"
+import { L1_TO_L2_MSG_TREE_HEIGHT } from "@aztec-labs/constants"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
+import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { type ContractArtifact, FunctionSelector, getAllFunctionAbis, loadContractArtifact } from "@aztec-labs/stdlib/abi"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import { computeContractAddressFromInstance, computeInitializationHashFromEncodedArgs } from "@aztec-labs/stdlib/contract"
+import { PublicKeys } from "@aztec-labs/stdlib/keys"
 import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
+import { toWord, utf8 } from "@pp/bridge-spec/aztec/register-hash"
 import { describe, expect, it } from "vitest"
-import { type ClaimsChange, claimsWorld, type Deposit, expectedLists } from "../fixtures/claims-world"
+import { type ClaimsChange, type ClaimsWorld, claimsWorld, type Deposit, expectedLists, METADATA } from "../fixtures/claims-world"
+import { slotOf } from "../fixtures/wire"
 import { HUB_CONSTRUCTOR, TOKEN_CONSTRUCTOR } from "./link"
-import type { ValidityRequestV1 } from "./policy-signer"
+import type { InstancePreimage, ValidityRequestV1 } from "./policy-signer"
 import { CLAIM_REFUSALS, KIND_REFUSALS, LINK_REFUSALS, ValidityRefusedError } from "./refusals"
+import { ValidityRequestV1Schema } from "./requests"
 import { checkValidity, PRIVATE_BALANCES_SLOT } from "./validity"
 
 type Hex = `0x${string}`
@@ -31,6 +38,38 @@ const constructorSelector = async (artifact: ContractArtifact) => {
 	const c = getAllFunctionAbis(artifact).find((f) => f.name === "constructor")!
 	return (await FunctionSelector.fromNameAndParameters(c.name, c.parameters)).toString()
 }
+
+/** `r` with a hub preimage changed by `change`, and `core.hub` moved to wherever the changed preimage derives. */
+async function rehomed(r: ValidityRequestV1, change: Partial<InstancePreimage>): Promise<ValidityRequestV1> {
+	const p = { ...r.proof.hubPreimage, ...change }
+	const hub = await computeContractAddressFromInstance({
+		version: 2,
+		salt: p.salt,
+		deployer: p.deployer,
+		originalContractClassId: p.contractClassId,
+		initializationHash: await computeInitializationHashFromEncodedArgs(HUB_CONSTRUCTOR, p.constructorArgs),
+		immutablesHash: Fr.ZERO,
+		publicKeys: p.publicKeys,
+	})
+	return { ...r, core: { ...r.core, hub: hub.toString() as Hex }, proof: { ...r.proof, hubPreimage: p } }
+}
+
+/** An address no Grumpkin point has for its x. */
+async function pointless(): Promise<AztecAddress> {
+	for (let x = 1n; ; x++) {
+		const a = AztecAddress.fromBigIntUnsafe(x)
+		if (!(await a.isValid())) return a
+	}
+}
+
+/** `w.request` as the wallet sends it, changed at each path, and parsed as the enclave parses it. */
+function onTheWire(w: ClaimsWorld, changes: readonly (readonly [readonly (string | number)[], unknown])[] = []) {
+	const wire = JSON.parse(jsonStringify(w.request))
+	for (const [path, value] of changes) slotOf(wire, [...path]).set(value)
+	return ValidityRequestV1Schema.safeParseAsync(wire)
+}
+
+const word = (n: bigint) => n.toString(16).padStart(64, "0")
 
 describe("checkValidity, claims", () => {
 	it("signs a batch of claims: each message's siloed nullifier and each mint's siloed note hash, as the client derives them", async () => {
@@ -63,15 +102,24 @@ describe("checkValidity, claims", () => {
 		const registeredElsewhere = await world(w.deposits, { registeredPortal: "0x00000000000000000000000000000000000b0b0b" })
 		const zeroLabel = await world([{ ...w.deposits[0]!, label: 0n }])
 		const twin = await world([w.deposits[0]!, { ...w.deposits[0]!, nullifier: w.deposits[0]!.nullifier + 1n }])
+		const wide = { ...METADATA, nameWord: `0x01${METADATA.nameWord.slice(4)}` as Hex }
+		const widelyRegistered = await world(w.deposits, { registeredMetadata: wide })
+		const [factory, preimage] = [w.hubArgs[1]!, r.proof.hubPreimage]
+		const otherWord = toWord(utf8("Other"))
 		const exit = {
 			kind: "screened" as const,
 			payee: "0x00000000000000000000000000000000000000ee" as Hex,
 			parts: [{ label: c0.label, amount: 1n }],
 		}
+		const hubWith = (change: Partial<InstancePreimage>): ValidityRequestV1 => ({
+			...r,
+			proof: { ...r.proof, hubPreimage: { ...preimage, ...change } },
+		})
 		const cases: [string, ValidityRequestV1, string][] = [
 			["a ragequit", { ...r, kind: "ragequit" }, "S1_KIND_UNSIGNED"],
 			["a screened request", { ...r, kind: "screened" }, "S1_KIND_UNSIGNED"],
 			["no claim", { ...r, claims: [], outputs: [] }, "S1_KIND_PARTS"],
+			["a spend beside the claims", { ...r, spends: [{} as ValidityRequestV1["spends"][0]] }, "S1_KIND_PARTS"],
 			["an exit beside the claims", { ...r, exits: [exit] }, "S1_KIND_PARTS"],
 			["an ASP part beside the claims", { ...r, asp: { liveness: undefined as never, members: [] } }, "S1_KIND_PARTS"],
 			["a rollup version no actor names", { ...r, core: { ...r.core, rollupVersion: 2n ** 53n } }, "S1_LINK_MALFORMED"],
@@ -81,16 +129,18 @@ describe("checkValidity, claims", () => {
 				"S1_LINK_HUB",
 			],
 			[
-				"a factory word past an L1 address",
-				{
-					...r,
-					proof: {
-						...r.proof,
-						hubPreimage: { ...r.proof.hubPreimage, constructorArgs: [w.hubArgs[0]!, new Fr(1n << 160n), w.hubArgs[2]!] },
-					},
-				},
+				"a factory word past an L1 address, under the hub it derives",
+				await rehomed(r, { constructorArgs: [w.hubArgs[0]!, new Fr(factory.toBigInt() + (1n << 160n)), w.hubArgs[2]!] }),
 				"S1_LINK_HUB",
 			],
+			["a hub preimage by another deployer", hubWith({ deployer: other }), "S1_LINK_HUB"],
+			["a hub preimage of another class", hubWith({ contractClassId: new Fr(0xc1a55n) }), "S1_LINK_HUB"],
+			["a hub preimage under other keys", hubWith({ publicKeys: await PublicKeys.random() }), "S1_LINK_HUB"],
+			["a hub for another token class", hubWith({ constructorArgs: [new Fr(1n), factory, w.hubArgs[2]!] }), "S1_LINK_HUB"],
+			["a hub for another registry", hubWith({ constructorArgs: [w.hubArgs[0]!, factory, new Fr(1n)] }), "S1_LINK_HUB"],
+			["another chain", { ...r, core: { ...r.core, chainId: 1n } }, "S1_LINK_REGISTER"],
+			["another rollup", { ...r, core: { ...r.core, rollupVersion: 2n } }, "S1_LINK_REGISTER"],
+			["a chain no actor names", { ...r, core: { ...r.core, chainId: 2n ** 53n } }, "S1_LINK_MALFORMED"],
 			[
 				"a portal the factory did not register",
 				{ ...r, core: { ...r.core, portal: "0x00000000000000000000000000000000000b0b0b" } },
@@ -98,11 +148,20 @@ describe("checkValidity, claims", () => {
 			],
 			["a registration naming another portal", registeredElsewhere.request, "S1_LINK_REGISTER"],
 			["other metadata", { ...r, proof: { ...r.proof, metadata: { ...r.proof.metadata, decimals: 18 } } }, "S1_LINK_REGISTER"],
+			["another ERC-20", { ...r, proof: { ...r.proof, erc20: "0x00000000000000000000000000000000000e2000" } }, "S1_LINK_REGISTER"],
+			["another name", { ...r, proof: { ...r.proof, metadata: { ...METADATA, nameWord: otherWord } } }, "S1_LINK_REGISTER"],
+			["another symbol", { ...r, proof: { ...r.proof, metadata: { ...METADATA, symbolWord: otherWord } } }, "S1_LINK_REGISTER"],
+			["a registered word wider than the factory writes", widelyRegistered.request, "S1_LINK_REGISTER"],
 			["the registration at another leaf", { ...r, proof: { ...r.proof, register: c0.message } }, "S1_LINK_REGISTER"],
 			["a token the hub does not derive", { ...r, core: { ...r.core, token: other.toString() as Hex } }, "S1_LINK_TOKEN"],
+			["a claim to no address", { ...r, claims: [c0, { ...c1, recipient: await pointless() }] }, "S1_CLAIM_RECIPIENT"],
 			["a claim by another recipient", { ...r, claims: [{ ...c0, recipient: other }, c1] }, "S1_CLAIM_MESSAGE"],
 			["a claim under another label", { ...r, claims: [c0, { ...c1, label: new Fr(c1.label.toBigInt() + 1n) }] }, "S1_CLAIM_MESSAGE"],
 			["a claim of another amount", { ...r, claims: [{ ...c0, amount: c0.amount + 1n }, c1] }, "S1_CLAIM_MESSAGE"],
+			["a claim past a u128", { ...r, claims: [{ ...c0, amount: 2n ** 128n }, c1] }, "S1_CLAIM_MESSAGE"],
+			["a claim under another salt", { ...r, claims: [{ ...c0, salt: new Fr(c0.salt.toBigInt() + 1n) }, c1] }, "S1_CLAIM_MESSAGE"],
+			["a claim of another nullifier", { ...r, claims: [{ ...c0, nullifier: new Fr(1n) }, c1] }, "S1_CLAIM_MESSAGE"],
+			["a claim of another change", { ...r, claims: [c0, { ...c1, changePrecommitment: new Fr(1n) }] }, "S1_CLAIM_MESSAGE"],
 			["a claim of no amount", { ...r, claims: [{ ...c0, amount: 0n }, c1] }, "S1_CLAIM_MESSAGE"],
 			["a claim at another claim's leaf", { ...r, claims: [{ ...c0, message: c1.message }, c1] }, "S1_CLAIM_MESSAGE"],
 			["messages from another portal", sentElsewhere.request, "S1_CLAIM_MESSAGE"],
@@ -123,5 +182,23 @@ describe("checkValidity, claims", () => {
 		for (const [name, req, code] of cases) expect(await refusal(req), name).toBe(code)
 		const named = new Set(cases.map(([, , code]) => code))
 		for (const code of [...KIND_REFUSALS, ...LINK_REFUSALS, ...CLAIM_REFUSALS]) expect(named, `a case for ${code}`).toContain(code)
+	})
+
+	it("signs what the wallet sent, in whatever case its L1 addresses arrive, and parses no word its hashes cannot take", async () => {
+		const w = await world(2)
+		const body = await checkValidity(w.request)
+		for (const changes of [[], [[["core", "portal"], "0xb0b0000000000000000000000000000000000b0B"]]] as const) {
+			const parsed = await onTheWire(w, changes)
+			expect(parsed.success).toBe(true)
+			expect(await checkValidity(parsed.data!)).toEqual(body)
+		}
+		const leafPastTree = Buffer.from(JSON.parse(jsonStringify(w.request)).claims[0].message, "base64")
+		leafPastTree.write(word(2n ** BigInt(L1_TO_L2_MSG_TREE_HEIGHT)), 0, "hex")
+		const unparsed: [string, (string | number)[], unknown][] = [
+			["a leaf past its tree", ["claims", 0, "message"], leafPastTree.toString("base64")],
+			["a timestamp past a u64", ["anchor", "globalVariables", "timestamp"], String(2n ** 64n)],
+			["an incoming viewing key off the curve", ["proof", "hubPreimage", "publicKeys", "ivpkM"], `0x${word(1n)}${word(1n)}`],
+		]
+		for (const [name, path, value] of unparsed) expect((await onTheWire(w, [[path, value]])).success, name).toBe(false)
 	})
 })

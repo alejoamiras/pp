@@ -17,18 +17,18 @@ type Hex = `0x${string}`
 /** `LabelledToken`'s `private_balances`, the slot of every note the policy lists; a test pins it to the artifact. */
 export const PRIVATE_BALANCES_SLOT = 10n
 
-const U128_MAX = 2n ** 128n - 1n
-
 const refuse = (code: ValidityRefusal): never => {
 	throw new ValidityRefusedError(code)
 }
 
 const word = (v: bigint): Hex => new Fr(v).toString() as Hex
 
-/** `o`'s siloed note hash as the token inserts it into `private_balances`; a value past u128 is no note. */
+/**
+ * `o`'s siloed note hash as the token inserts it into `private_balances`. Each output is a claim's mint by then, so its
+ * value is that claim's amount, which its message content holds to 1..2^128−1.
+ */
 async function siloedOutput(o: CreatedNote, token: AztecAddress) {
 	const value = o.value
-	if (value > U128_MAX) refuse("S1_VALUE_RANGE")
 	const label = o.label.toBigInt()
 	const noteHash = await labelledNoteHash({
 		owner: o.owner,

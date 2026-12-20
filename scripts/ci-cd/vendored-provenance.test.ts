@@ -44,6 +44,7 @@ const AUTHORED_TS = [
 	"packages/tee-policy/src/settle.ts",
 	"packages/tee-policy/src/settle.test.ts",
 	"packages/tee-policy/src/validity.ts",
+	"packages/tee-policy/src/validity.property.test.ts",
 	"packages/tee-policy/src/validity.test.ts",
 ]
 const ENCLAVE = ["enclave", "scripts/enclave/build-enclave.sh"]

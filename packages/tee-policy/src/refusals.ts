@@ -46,7 +46,10 @@ export const LINK_REFUSALS = [
 	"S1_LINK_MALFORMED",
 	/** The hub's preimage does not derive `core.hub`, or its second argument is no L1 address. */
 	"S1_LINK_HUB",
-	/** No `register` message from the hub's factory, naming `core.portal`, is in the anchor's L1→L2 tree. */
+	/**
+	 * No `register` message from the hub's factory, naming `core.portal`, is in the anchor's L1→L2 tree, or a metadata
+	 * word is wider than the 31 bytes the factory writes.
+	 */
 	"S1_LINK_REGISTER",
 	/** The hub derives another token than `core.token` from that message. */
 	"S1_LINK_TOKEN",
@@ -54,6 +57,8 @@ export const LINK_REFUSALS = [
 
 /** The checks of a claims request's claims (`./claims`), in the order it makes them. */
 export const CLAIM_REFUSALS = [
+	/** A recipient is no Grumpkin point's x: the token mints to no address it cannot deliver to. */
+	"S1_CLAIM_RECIPIENT",
 	/** A claim's bridge message, from `core.portal` to `core.hub` under the recipient's secret, is not in the anchor's L1→L2 tree. */
 	"S1_CLAIM_MESSAGE",
 	/** The outputs are not the claims' mints, one for each claim in order, to its recipient under its label and amount. */

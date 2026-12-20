@@ -4,6 +4,7 @@ import * as fc from "fast-check"
 import { beforeAll, describe, expect, it } from "vitest"
 import { propertyParams } from "../../../vitest.base"
 import { nextCheckpoint, SYNTHETIC_CORE as CORE, type SettleWorld, settleWorld } from "../fixtures/synthetic"
+import { DECIMAL, type Leaf, leaves, nameOf } from "../fixtures/wire"
 import type { SettleRequestV2 } from "./policy-signer"
 import { SETTLE_REFUSALS, type SettleRefusal } from "./refusals"
 import { SettleRequestV2Schema } from "./requests"
@@ -18,26 +19,6 @@ async function refusalOf(r: SettleRequestV2): Promise<SettleRefusal | undefined>
 		if (err instanceof SettleRefusedError) return err.code
 		throw err
 	}
-}
-
-/** A wire leaf by its path; in a base64 buffer (a membership witness: its index, then each sibling), one 32-byte word. */
-type Leaf = { path: (string | number)[]; word?: number }
-
-const HEX = /^0x[0-9a-f]+$/i
-const DECIMAL = /^\d+$/
-
-const nameOf = ({ path, word }: Leaf) => path.join(".") + (word === undefined ? "" : `#${word}`)
-
-/** The wire leaves of a request. A string that is neither hex nor decimal must be base64 of whole 32-byte words. */
-function leaves(v: unknown, path: (string | number)[] = []): Leaf[] {
-	if (typeof v === "string" && !HEX.test(v) && !DECIMAL.test(v)) {
-		const bytes = Buffer.from(v, "base64")
-		if (bytes.length === 0 || bytes.toString("base64") !== v || bytes.length % 32 !== 0)
-			throw new Error(`unscanned leaf ${path.join(".")}`)
-		return Array.from({ length: bytes.length / 32 }, (_, word) => ({ path, word }))
-	}
-	if (v === null || typeof v !== "object") return [{ path }]
-	return Object.entries(v).flatMap(([k, x]) => leaves(x, [...path, Array.isArray(v) ? Number(k) : k]))
 }
 
 /** `wire` with `leaf` changed to another value of its kind: a word in its last byte, re-encoded to the same length. */

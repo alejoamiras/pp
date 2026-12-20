@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/oxide-lib-tee/src/types.ts.
 // Changed: only the tx-effect hints, the membership-witness schemas and the helpers they use are kept; file name,
-// imports and formatting; an eslint directive became a plain comment; `membershipWitnessSchema` is exported.
+// imports and formatting; an eslint directive became a plain comment; `membershipWitnessSchema` is exported and refuses a
+// leaf index past its tree.
 
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { MIN_TX_BLOB_FIELDS } from "@aztec-labs/blob-lib/encoding"
@@ -73,7 +74,9 @@ function fixedSizeBufferSchema(expectedBytes: number, field: string) {
 }
 
 export const membershipWitnessSchema = <N extends number>(height: N, field: string) =>
-	fixedSizeBufferSchema(LEAF_INDEX_BYTES + height * Fr.SIZE_IN_BYTES, field).transform((buf) => MembershipWitness.fromBuffer(buf, height))
+	fixedSizeBufferSchema(LEAF_INDEX_BYTES + height * Fr.SIZE_IN_BYTES, field)
+		.transform((buf) => MembershipWitness.fromBuffer(buf, height))
+		.refine((w) => w.leafIndex < 2n ** BigInt(height), `${field} leaf index must be below 2^${height}`)
 
 const siblingPathSchema = <N extends number>(height: N, field: string) =>
 	fixedSizeBufferSchema(VECTOR_COUNT_BYTES + height * Fr.SIZE_IN_BYTES, field)
