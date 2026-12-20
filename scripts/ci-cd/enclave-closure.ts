@@ -1,3 +1,4 @@
+import { dirname, join } from "node:path"
 import { type LockDeps, type ResolvedLock, resolveKey, runtimeDeps } from "./lockfile"
 
 /**
@@ -32,91 +33,138 @@ export const SPEC_FILES = [
 export const PRUNED = ["@zk-kit/*", "ethers", "viem", "ws"]
 
 /**
- * The loads the image's own sources make at run time past what a bundler follows, by file, as `runtimeLoads` reads
- * them. Each new one joins this list in its own change; a `require` target must be a package no PRUNED entry covers,
- * and a `url` target a source the image runs.
+ * Every site in the image's own sources where a load the bundler does not follow can start, by file, as
+ * `runtimeLoads` reads them. Each new one joins this list in its own change. A `require` target is a package path no
+ * PRUNED entry covers, never a relative or absolute path; a `url` target is a source the image runs.
  */
 export const RUNTIME_LOADS: Readonly<Record<string, readonly string[]>> = {
-	"packages/tee-enclave/src/libsecp256k1-signer.ts": ["require secp256k1/bindings.js"],
-	"packages/tee-enclave/src/worker-pool.ts": ["url ./worker-entry.ts"],
+	"packages/tee-enclave/src/libsecp256k1-signer.ts": ["createRequire requireCjs", "require secp256k1/bindings.js"],
+	"packages/tee-enclave/src/worker-pool.ts": ["url ./worker-entry.ts", "worker this.entry"],
 }
 
-/** A quoted string, whose parentheses do not count, or a parenthesis. */
-const TOKEN = /(["'`])(?:\\.|(?!\1)[^\\])*\1|[()]/g
+/** A quoted string, whose brackets and commas do not count, or a bracket or a comma. */
+const TOKEN = /(["'`])(?:\\.|(?!\1)[^\\])*\1|[()[\]{},]/g
 
 /** The text between the parenthesis that opens at `open` and the one that closes it. */
 function argumentsAt(source: string, open: number): string {
 	let depth = 0
 	for (const m of source.slice(open).matchAll(TOKEN)) {
-		if (m[0] === "(") depth++
-		else if (m[0] === ")" && --depth === 0) return source.slice(open + 1, open + (m.index as number))
+		if ("([{".includes(m[0])) depth++
+		else if (")]}".includes(m[0]) && --depth === 0) return source.slice(open + 1, open + (m.index as number))
 	}
 	return source.slice(open + 1)
 }
 
-const STRING = /^\s*(["'])([^"'\n]*)\1\s*$/
-
-/** The load one call that `opener` starts makes, as `runtimeLoads` names it, or undefined for none. */
-function loadOf(opener: string, args: string): string | undefined {
-	if (opener === "new URL(") {
-		const base = args.lastIndexOf(",")
-		if (base === -1 || args.slice(base + 1).trim() !== "import.meta.url") return undefined
-		const url = STRING.exec(args.slice(0, base))?.[2]
-		return url === undefined ? "computed" : `url ${url}`
+/** `args` split at its top-level commas, each part trimmed. */
+function splitArguments(args: string): string[] {
+	const parts: string[] = []
+	let depth = 0
+	let from = 0
+	for (const m of args.matchAll(TOKEN)) {
+		if ("([{".includes(m[0])) depth++
+		else if (")]}".includes(m[0])) depth--
+		else if (m[0] === "," && depth === 0) {
+			parts.push(args.slice(from, m.index))
+			from = (m.index as number) + 1
+		}
 	}
-	const target = STRING.exec(args)?.[2]
-	if (target === undefined) return "computed"
-	return opener === "import(" || opener === "require(" ? undefined : `require ${target}`
+	return [...parts, args.slice(from)].map((p) => p.trim())
 }
 
-/**
- * How a mention of the loader `name` at `at` in `js` reads: `unrecognized <name>` unless it is a call that
- * `runtimeLoads` reads, or the definition of a `createRequire` result. A loader passed on, aliased or reached through
- * an object loads a target this cannot establish.
- */
-function mentionOf(js: string, at: number, name: string, loaders: readonly string[]): string | undefined {
-	const after = js.slice(at + name.length)
-	const called = after.startsWith("(")
-	const read =
-		name === "createRequire"
-			? called
-			: loaders.includes(name)
-				? called || after.startsWith(" = createRequire(")
-				: name === "require" && called && js[at - 1] !== "."
-	return read ? undefined : `unrecognized ${name}`
+const STRING = /^(["'])([^"'\n]*)\1$/
+
+/** Where a token can start a load the bundler does not follow, or reach a function that does. */
+const LOADER = /\bcreateRequire\b|\brequire\b|\bimport\s*\(|\bimport\.meta\.require\b|\bdlopen\b|\bresolveSync\b|\bWorker\b|\bURL\b/g
+
+/** The arguments of the call that follows `at`, or undefined when no call follows. */
+function callAfter(js: string, at: number): string[] | undefined {
+	const open = js.slice(at).search(/\S/) + at
+	return js[open] === "(" ? splitArguments(argumentsAt(js, open)) : undefined
+}
+
+/** Whether `at` lies in an import or export declaration, which only names what the code then uses. */
+function inDeclaration(js: string, at: number): boolean {
+	const line = js.slice(js.lastIndexOf("\n", at) + 1, at)
+	return /^(?:import|export)\s[^(]*$/.test(line)
+}
+
+/** How a `URL` call reads: a load only when it resolves against `import.meta.url`. */
+function urlSite(args: string[] | undefined): string | undefined {
+	if (args === undefined) return "unrecognized URL"
+	if (!args.slice(1).includes("import.meta.url")) return undefined
+	const url = STRING.exec(args[0] ?? "")?.[2]
+	return url === undefined ? "unrecognized URL" : `url ${url}`
+}
+
+/** How `createRequire` at `at` reads: only `const <name> = createRequire(import.meta.url)` names a site. */
+function createRequireSite(js: string, at: number): string {
+	const bound = /(?:^|[\s;])(?:const|let|var) (\w+) = $/.exec(js.slice(Math.max(0, at - 80), at))?.[1]
+	const plain = /^createRequire\(import\.meta\.url\)(?!\s*\()/.test(js.slice(at))
+	return bound !== undefined && plain ? `createRequire ${bound}` : "unrecognized createRequire"
+}
+
+/** How the occurrence of `token` at `at` reads, as `runtimeLoads` names it. */
+function siteOf(js: string, at: number, token: string): string | undefined {
+	const end = at + token.length
+	if (inDeclaration(js, at)) return /^\s+as\b/.test(js.slice(end)) ? `unrecognized ${token}` : undefined
+	if (token === "createRequire") return createRequireSite(js, at)
+	const args = callAfter(js, end)
+	if (token === "URL") return urlSite(args)
+	if (token === "Worker") return args === undefined ? "unrecognized Worker" : `worker ${args[0] ?? ""}`
+	return `unrecognized ${token.replace(/\s+/g, "")}`
+}
+
+/** How each mention of `name`, a function `createRequire` made, reads: its definition is read with it. */
+function mentionsOf(js: string, name: string): [number, string][] {
+	return [...js.matchAll(new RegExp(`\\b${name}\\b`, "g"))].flatMap((m) => {
+		const at = m.index as number
+		if (js.startsWith(" = createRequire(", at + name.length)) return []
+		const target = STRING.exec(callAfter(js, at + name.length)?.join(",") ?? "")?.[2]
+		return [[at, target === undefined ? `unrecognized ${name}` : `require ${target}`]]
+	})
 }
 
 const transpiler = new Bun.Transpiler({ loader: "ts" })
 
 /**
- * What `source` loads at run time that a bundler does not follow, in source order: `require <target>` for each call of
- * a function `createRequire` made, `url <target>` for each `new URL(<target>, import.meta.url)`, `computed` for one of
- * those, a `require` or an `import()` whose target is not a string literal, and `unrecognized <name>` for any other
- * mention of `createRequire`, `require`, `dlopen` or a function `createRequire` made. It reads the source as Bun
- * transpiles it, so comments, types and import declarations do not count; a literal `require` or `import()` is the
- * bundler's to follow.
+ * Every site in `source` where a load the bundler does not follow can start, in source order, read from the source
+ * as Bun transpiles it (comments and types gone): `createRequire <name>` for `const <name> =
+ * createRequire(import.meta.url)`, `require <target>` for a call of that function on a string literal, `url
+ * <target>` for a `URL(<string>, import.meta.url)`, `worker <argument>` for a `Worker(...)`, and `unrecognized
+ * <token>` for any other occurrence of `createRequire`, `require`, `import(`, `import.meta.require`, `dlopen`,
+ * `resolveSync`, `Worker`, `URL` or such a function, a string's included. Names an import or export declaration
+ * brings in under their own name do not count; renamed ones do.
  */
 export function runtimeLoads(source: string): string[] {
-	const js = transpiler.transformSync(source).replace(/^import [^;]*;$/gm, "")
-	const loaders = [...js.matchAll(/\b(\w+) = createRequire\(/g)].map((m) => m[1] as string)
-	const opener = [
-		"createRequire\\([^()]*\\)\\(",
-		...loaders.map((n) => `\\b${n}\\(`),
-		"\\bimport\\(",
-		"(?<![\\w.])require\\(",
-		"\\bnew URL\\(",
-	]
-	const calls = [...js.matchAll(new RegExp(opener.join("|"), "g"))].flatMap((m) => {
-		const load = loadOf(m[0], argumentsAt(js, (m.index as number) + m[0].length - 1))
-		return load === undefined ? [] : [[m.index as number, load] as const]
+	const js = transpiler.transformSync(source)
+	const sites = [...js.matchAll(LOADER)].flatMap((m) => {
+		const site = siteOf(js, m.index as number, m[0])
+		return site === undefined ? [] : [[m.index as number, site] as [number, string]]
 	})
-	const names = new RegExp(`\\b(?:${["createRequire", "require", "dlopen", ...loaders].join("|")})\\b`, "g")
-	const mentions = [...js.matchAll(names)].flatMap((m) => {
-		const mention = mentionOf(js, m.index as number, m[0], loaders)
-		return mention === undefined ? [] : [[m.index as number, mention] as const]
-	})
-	return [...calls, ...mentions].sort(([a], [b]) => a - b).map(([, load]) => load)
+	const named = sites.flatMap(([, site]) => (site.startsWith("createRequire ") ? [site.slice(14)] : []))
+	return [...sites, ...named.flatMap((name) => mentionsOf(js, name))].sort(([a], [b]) => a - b).map(([, site]) => site)
 }
+
+/** The entries of `pinned` this module refuses as listed sites; `runs` says whether a repository file is a source the image runs. */
+export function unsafeSites(pinned: Readonly<Record<string, readonly string[]>>, runs: (file: string) => boolean): string[] {
+	return Object.entries(pinned).flatMap(([file, sites]) =>
+		sites
+			.filter((site) => {
+				const [kind = "", target = ""] = site.split(/ (.*)/s)
+				if (kind === "require") return /^[./]/.test(target) || isPruned(packageOf(target))
+				if (kind === "url") return !runs(join(dirname(file), target))
+				return kind !== "createRequire" && kind !== "worker"
+			})
+			.map((site) => `${file}: ${site}`),
+	)
+}
+
+/** The package a bare specifier names. */
+export const packageOf = (spec: string) =>
+	spec
+		.split("/")
+		.slice(0, spec.startsWith("@") ? 2 : 1)
+		.join("/")
 
 /**
  * Whether the enclave image keeps the repository file `file` among the sources it runs: the Dockerfile deletes every

@@ -6,17 +6,19 @@
 import { describe, expect, test } from "bun:test"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { join } from "node:path"
 import {
 	imageKeeps,
 	isPruned,
 	PRUNED,
+	packageOf,
 	productionClosure,
 	prunedGlobs,
 	prunes,
 	RUNTIME_LOADS,
 	runtimeLoads,
 	storeIdentity,
+	unsafeSites,
 } from "./enclave-closure"
 
 const ROOT = join(import.meta.dir, "..", "..")
@@ -100,11 +102,6 @@ describe("enclave package store", () => {
 				.filter(imageKeeps)
 				.map((f) => join(ROOT, f)),
 		)
-		const packageOf = (spec: string) =>
-			spec
-				.split("/")
-				.slice(0, spec.startsWith("@") ? 2 : 1)
-				.join("/")
 		const pruned: string[] = []
 		const own = new Set<string>()
 		let fromPackages = 0
@@ -139,46 +136,87 @@ describe("enclave package store", () => {
 				.filter(([, found]) => found.length > 0),
 		)
 		expect(loads).toEqual(RUNTIME_LOADS)
-		const unsafe = Object.entries(RUNTIME_LOADS).flatMap(([file, targets]) =>
-			targets.filter((t) =>
-				t.startsWith("require ") ? isPruned(packageOf(t.slice(8))) : !entrypoints.includes(join(ROOT, dirname(file), t.slice(4))),
-			),
-		)
-		expect(unsafe).toEqual([])
+		expect(unsafeSites(RUNTIME_LOADS, (file) => entrypoints.includes(join(ROOT, file)))).toEqual([])
 	})
 
-	test("a run-time load is read as its literal target, a computed one as unknown, and any other use of a loader as unrecognized", () => {
-		const source = [
-			'import { createRequire } from "node:module"',
-			"// require(target) in a comment, and /* module.require(x) */",
-			"const load = createRequire(import.meta.url)",
-			'const pruned = load("viem")',
-			'const x: typeof import("ws") = load(name)',
-			'const chained = createRequire(import.meta.url)("ethers")',
-			"await import(base + name)",
-			"require(name)",
-			'new Worker(new URL("./entry.ts", import.meta.url))',
-			"new Worker(new URL(join(dir, name), import.meta.url))",
-			'new URL("https://example.org")',
-			'await import("static-is-bundled")',
-			"const alias = load",
-			"module.require(name)",
-			"const req = require",
-			"process.dlopen(handle, path)",
-		].join("\n")
-		expect(runtimeLoads(source)).toEqual([
-			"require viem",
-			"computed",
-			"require ethers",
-			"computed",
-			"computed",
-			"url ./entry.ts",
-			"computed",
+	test("every way a source can load past the bundler is a site, and only the pinned shapes are read as targets", () => {
+		const unpinned: Record<string, string> = {
+			"namespace createRequire": 'import * as mod from "node:module"\nconst r = mod.createRequire(import.meta.url)\nr("viem")',
+			"renamed createRequire": 'import { createRequire as mk } from "node:module"\nconst r = mk(import.meta.url)\nr("viem")',
+			"typed binding":
+				'import { createRequire } from "node:module"\nconst req: NodeRequire = createRequire(import.meta.url)\nreq("viem")',
+			"aliased require": "const r = require\nr(x)",
+			"nested createRequire": 'import { createRequire } from "node:module"\ncreateRequire(pathToFileURL(f))(x)',
+			"import.meta.require": "import.meta.require(d)",
+			"module.require": "module.require(d)",
+			"require.resolve": "require.resolve(d)",
+			"process.dlopen": "process.dlopen(m, p)",
+			"require with a space": "require (d)",
+			"import with a space": "await import (d)",
+			"URL with a trailing comma": 'new URL("./x.ts", import.meta.url,)',
+			"URL with a comment": 'new URL("./x.ts", /* here */ import.meta.url)',
+			"globalThis.URL": 'new globalThis.URL("./x.ts", import.meta.url)',
+			resolveSync: 'Bun.resolveSync("viem", import.meta.dir)',
+			"Worker on a path": 'new Worker("./w.ts")',
+			"a comment inside the call": 'const load = createRequire(import.meta.url)\nload(/* "ws" */ name)',
+			"a string mention": 'const s = "require(x)"',
+		}
+		const missed = Object.entries(unpinned).filter(([, source]) => runtimeLoads(source).length === 0)
+		expect(missed.map(([form]) => form)).toEqual([])
+		expect(runtimeLoads('new URL("./x.ts", import.meta.url,)')).toEqual(["url ./x.ts"])
+		expect(runtimeLoads('const load = createRequire(import.meta.url)\nload(/* "ws" */ name)')).toEqual([
+			"createRequire load",
 			"unrecognized load",
-			"computed",
-			"unrecognized require",
-			"unrecognized dlopen",
 		])
+		const pinned = [
+			'import { createRequire } from "node:module"',
+			'import { Worker } from "node:worker_threads"',
+			"const requireCjs = createRequire(import.meta.url)",
+			'const native = requireCjs("secp256k1/bindings.js")',
+			'const entry = new URL("./worker-entry.ts", import.meta.url).href',
+			"new Worker(entry)",
+		].join("\n")
+		expect(runtimeLoads(pinned)).toEqual([
+			"createRequire requireCjs",
+			"require secp256k1/bindings.js",
+			"url ./worker-entry.ts",
+			"worker entry",
+		])
+		const none = [
+			'import { join } from "node:path"',
+			'import type { Hex } from "viem"',
+			'const site = new URL("https://example.org")',
+			"join(a, b)",
+		]
+		expect(runtimeLoads(none.join("\n"))).toEqual([])
+	})
+
+	test("a listed site is refused unless it requires a package no PRUNED entry covers or resolves to a source the image runs", () => {
+		const runs = (file: string) => file === "packages/p/src/entry.ts"
+		const listed = {
+			"packages/p/src/a.ts": [
+				"createRequire load",
+				"require secp256k1/bindings.js",
+				"require ./bindings.js",
+				"require /usr/lib/x.node",
+				"require viem",
+				"require @zk-kit/eddsa-poseidon",
+				"url ./entry.ts",
+				"url ./other.ts",
+				"worker entry",
+				"unrecognized require",
+			],
+		}
+		expect(unsafeSites(listed, runs)).toEqual([
+			"packages/p/src/a.ts: require ./bindings.js",
+			"packages/p/src/a.ts: require /usr/lib/x.node",
+			"packages/p/src/a.ts: require viem",
+			"packages/p/src/a.ts: require @zk-kit/eddsa-poseidon",
+			"packages/p/src/a.ts: url ./other.ts",
+			"packages/p/src/a.ts: unrecognized require",
+		])
+		expect(packageOf("@zk-kit/eddsa-poseidon/dist/x.js")).toBe("@zk-kit/eddsa-poseidon")
+		expect(isPruned(packageOf("ethers/lib/x.js"))).toBe(true)
 	})
 
 	test("the image keeps every source but test files and the enclave's src/testing, as the Dockerfile deletes them", () => {
