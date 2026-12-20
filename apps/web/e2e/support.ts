@@ -105,6 +105,31 @@ export function releaseHeld(frame: Frame): Promise<number> {
 	})
 }
 
+/** Imports into `frame`'s wallet the account `secret` derives at salt 1, for the bridge; its address. */
+export function addDedicatedAccount(frame: Frame, secret: `0x${string}`): Promise<string> {
+	return frame.evaluate((s) => {
+		const control = window.__ppTestWallet
+		if (!control) throw new Error("the wallet frame exposes no __ppTestWallet")
+		return control.addAccount(s, "1", true)
+	}, secret)
+}
+
+/** Runs `method` of `frame`'s wallet control hook with `args`, all of them JSON. */
+export function inWallet<M extends "completeAddress" | "sealValidityRequest" | "openResponse" | "consents" | "denyNextConsent">(
+	frame: Frame,
+	method: M,
+	...args: Parameters<TestWalletControl[M]>
+): Promise<Awaited<ReturnType<TestWalletControl[M]>>> {
+	return frame.evaluate(
+		([m, a]) => {
+			const control = window.__ppTestWallet
+			if (!control) throw new Error("the wallet frame exposes no __ppTestWallet")
+			return (control[m] as (...x: unknown[]) => unknown)(...a)
+		},
+		[method, args] as const,
+	) as Promise<Awaited<ReturnType<TestWalletControl[M]>>>
+}
+
 /** Arms the session frame's wallet: its next grant leaves out the contract scope. */
 export function declineNextGrant(frame: Frame): Promise<void> {
 	return frame.evaluate(() => {

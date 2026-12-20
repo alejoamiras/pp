@@ -18,7 +18,12 @@ import { SponsoredFPCContract } from "@aztec-labs/noir-contracts.js/SponsoredFPC
 import { type ExecutionPayload, PendingTxReceipt, type Tx } from "@aztec-labs/stdlib/tx"
 import { EmbeddedWallet } from "@aztec-labs/wallets/embedded"
 import { deriveNuloAccountKeys } from "@nulo-sh/wallet-crypto"
+import { rollupEndpointsOf } from "@pp/bridge-core/generation-bindings"
+import { type DeploymentTeePin, readTeePin } from "@pp/bridge-core/tee-pin"
+import type { SealValidityResult } from "@pp/bridge-core/wallet-schema"
+import { sealRequest } from "@pp/tee-seal"
 import type { Seed, TestWalletIdentity, TestWalletProfile } from "./profile"
+import { BridgeKeys, type ConsentRequest, sealValidity } from "./seal-validity"
 
 const unsupported = (method: string) => new Error(`Unsupported wallet method: ${method}`)
 
@@ -36,7 +41,11 @@ export class TestWallet extends EmbeddedWallet {
 	/** Every transaction handed to the node since this wallet booted, in order. */
 	readonly submitted: SubmittedTx[] = []
 	profile: TestWalletProfile = "plain"
+	/** Every consent this wallet was asked for, in order; the suite reads them through the control hook. */
+	readonly consents: ConsentRequest[] = []
 	private readonly registeredTokens = new Set<string>()
+	private readonly bridgeKeys = new BridgeKeys()
+	private teePin: DeploymentTeePin | null = null
 	private imported = 0
 
 	static async createFor(profile: TestWalletProfile, identity: TestWalletIdentity): Promise<TestWallet> {
@@ -44,6 +53,7 @@ export class TestWallet extends EmbeddedWallet {
 		const wallet = await TestWallet.create(identity.nodeUrl, { ephemeral: true, pxe: { proverEnabled: false } })
 		wallet.observeSubmissions()
 		wallet.profile = profile
+		wallet.teePin = identity.tee && identity.l1Rpc !== null ? { ...identity.tee, l1Rpc: identity.l1Rpc } : null
 		// A wallet on a network with a sponsor knows the SponsoredFPC — a dApp names it as payer and
 		// never registers it. The local network pre-deploys it at the protocol salt.
 		const sponsor = await getContractInstanceFromInstantiationParams(SponsoredFPCContract.artifact, {
@@ -53,12 +63,17 @@ export class TestWallet extends EmbeddedWallet {
 		return wallet
 	}
 
-	/** Registers the Schnorr account a seed derives to; the suite deployed it in Node. */
+	/** Registers the Schnorr account a seed derives to; the suite deployed it in Node. Only a `dedicated` seed's
+	 *  account can have its key sealed to the enclave. */
 	async importSeed(seed: Seed): Promise<AztecAddress> {
 		const { signingKey, secretKey } = await deriveNuloAccountKeys(Fr.fromHexString(seed.secret))
 		const manager = await this.createSchnorrAccount(secretKey, new Fr(BigInt(seed.salt)), signingKey, `actor-${++this.imported}`)
+		this.bridgeKeys.keep(manager.address.toString(), secretKey, seed.dedicated === true)
 		return manager.address
 	}
+
+	/** Armed by the suite: the next consent is refused, as a user who declines the prompt. One shot. */
+	denyNextConsent = false
 
 	/** Armed by the suite: the next grant answers without any contract scope — what a user who
 	 *  declines the token prompt leaves the dApp with. One shot. */
@@ -103,6 +118,34 @@ export class TestWallet extends EmbeddedWallet {
 
 	grantPublicAuthwit(): Promise<string> {
 		throw unsupported("grantPublicAuthwit")
+	}
+
+	/** The complete address of an account this wallet holds, as `CompleteAddress.toString()` writes it. */
+	async completeAddressOf(address: string): Promise<string> {
+		const found = (await this.pxe.getRegisteredAccounts()).find((a) => a.address.toString() === address)
+		if (!found) throw new Error(`test wallet: no account ${address}`)
+		return found.toString()
+	}
+
+	sealValidityRequest(draft: string, tee: string): Promise<SealValidityResult> {
+		if (this.profile !== "full") throw unsupported("sealValidityRequest")
+		return sealValidity(draft, tee, {
+			pin: this.teePin,
+			endpoints: () => rollupEndpointsOf(this.aztecNode),
+			readPin: (i, enclave) => readTeePin(i, enclave),
+			consent: (c) => this.consent(c),
+			held: async () => (await this.getAccounts()).map((a) => a.item.toString()),
+			nhkOf: (account) => this.bridgeKeys.nhkOf(account),
+			seal: sealRequest,
+		})
+	}
+
+	/** The suite stands in for the user: every request is recorded, and approved unless a denial is armed. */
+	private consent(c: ConsentRequest): Promise<boolean> {
+		this.consents.push(c)
+		const denied = this.denyNextConsent
+		this.denyNextConsent = false
+		return Promise.resolve(!denied)
 	}
 
 	/** The hand-off to the node is where the fees are final — the SDK completes them after `sendTx`'s
