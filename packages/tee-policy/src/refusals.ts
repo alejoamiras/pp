@@ -125,7 +125,7 @@ export const CONSERVATION_REFUSALS = [
 
 /** The exits' messages (`./exits`). */
 export const EXIT_REFUSALS = [
-	/** An exit's payee is the portal, which the hub refuses. */
+	/** An exit's payee is zero or the portal, both of which the hub refuses. */
 	"S1_EXIT_PAYEE",
 ] as const
 

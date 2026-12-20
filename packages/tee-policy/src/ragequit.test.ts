@@ -108,6 +108,7 @@ describe("checkValidity, ragequit", () => {
 				"S1_UNBALANCED",
 			],
 			["a payee that is the portal", { ...r, exits: [{ ...exit!, payee: r.core.portal }] }, "S1_EXIT_PAYEE"],
+			["a zero payee", { ...r, exits: [{ ...exit!, payee: `0x${"0".repeat(40)}` }] }, "S1_EXIT_PAYEE"],
 		]
 		const got = await Promise.all(cases.map(async ([, req]) => refusal(await req)))
 		expect(Object.fromEntries(cases.map(([name], i) => [name, got[i]]))).toEqual(
