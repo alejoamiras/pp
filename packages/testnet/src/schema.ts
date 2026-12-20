@@ -158,6 +158,8 @@ const bridgeSchema = z
 		hub: word,
 		token: word,
 		registry: word,
+		/** The ASP registry's constructor arguments as deployed; the validity link derives its address from them. */
+		registryArgs: z.object({ admin: word, poster: word, birthIntake: word }).strict().optional(),
 		deployBlock: decimal,
 		/** The token's decimals and its name and symbol words as the factory registered them; `token` commits to all three. */
 		decimals: z.number().int().min(0).max(255),

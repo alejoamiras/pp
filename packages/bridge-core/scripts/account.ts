@@ -181,7 +181,9 @@ const patching = new WeakSet<object>()
  * Runs `send` through the wallet up to its proof and returns the transaction it would have broadcast.
  * The wallet's own path (its simulation, gas estimate, fee options and authwits) builds the proof; the
  * proof is taken from its PXE, a protected member of aztec.js's `BaseWallet` that the `Wallet`
- * interface does not offer: re-check it on every `@aztec-labs` bump. One call per wallet at a time.
+ * interface does not offer: re-check it on every `@aztec-labs` bump. Nothing else may prove on the wallet
+ * while it runs: the patch catches every proof the PXE makes until `send` returns, so another send's
+ * proof would be taken here and never broadcast, and a second `proveOnly` is refused.
  * @throws whatever `send` throws before its proof; Error when it returns without proving, or when
  * another `proveOnly` is running on the same wallet
  */

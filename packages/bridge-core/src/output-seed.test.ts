@@ -2,7 +2,7 @@ import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { Capsule, ExecutionPayload } from "@aztec-labs/stdlib/tx"
 import { describe, expect, it } from "vitest"
-import { OUTPUT_SEED_SLOT, outputSeedCapsule, withOneOutputSeed } from "./output-seed"
+import { OUTPUT_SEED_SLOT, outputRandomness, outputSeedCapsule, withOneOutputSeed } from "./output-seed"
 
 const TOKEN = AztecAddress.fromStringUnsafe(`0x00${"42".repeat(31)}`)
 const OTHER = AztecAddress.fromStringUnsafe(`0x00${"43".repeat(31)}`)
@@ -45,5 +45,16 @@ describe("withOneOutputSeed", () => {
 		])
 		expect(one.feePayer).toBe(OTHER)
 		expect(withOneOutputSeed(new ExecutionPayload([], [], []), TOKEN).capsules).toHaveLength(1)
+	})
+})
+
+describe("outputRandomness", () => {
+	// Pinned, so a changed separator or a swapped `[seed, k]` fails here; the stack's TP1 holds it to the token's own
+	// notes, whose hashes the S1 it signs must list.
+	it("is poseidon2 of [seed, k] under the token's separator, and refuses a zero seed", async () => {
+		expect((await outputRandomness(new Fr(0x5eedn), 2)).toString()).toBe(
+			"0x2a81bfd3e2f1b927e0dadef6a3fc84224fb6e879ca3154f96846911e6b978b86",
+		)
+		expect(() => outputRandomness(Fr.ZERO, 0)).toThrow(/zero output seed/)
 	})
 })

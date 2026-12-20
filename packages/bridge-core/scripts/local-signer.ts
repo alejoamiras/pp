@@ -204,11 +204,17 @@ export function listeningPort(output: NodeJS.ReadableStream): Promise<number> {
 
 /**
  * Starts the stand-in enclave as a watched child group, so it ends with this process however that dies, on a port the
- * OS picks, and the host in front of it on `listen`. `close` stops the host, then ends that group and waits for it;
- * every call returns that one promise.
+ * OS picks, and the host in front of it on `listen`. `signatureLimit` caps what its key signs, less the enclave's
+ * downward jitter of up to a tenth (none below 10); the first signature past the cap is refused and ends the enclave.
+ * `close` stops the host, then ends that group and waits for it; every call returns that one promise.
  */
-export async function startLocalSigner(g: ArchiveGuard, listen: net.ListenOptions): Promise<LocalSigner> {
-	const env = { PATH: process.env.PATH, HOME: process.env.HOME, OXIDE_TEE_LISTEN_PORT: "0" }
+export async function startLocalSigner(
+	g: ArchiveGuard,
+	listen: net.ListenOptions,
+	o: { signatureLimit?: number } = {},
+): Promise<LocalSigner> {
+	const limit = o.signatureLimit === undefined ? {} : { PP_TEE_MOCK_SIGNATURE_LIMIT: String(o.signatureLimit) }
+	const env = { PATH: process.env.PATH, HOME: process.env.HOME, OXIDE_TEE_LISTEN_PORT: "0", ...limit }
 	// Bun would otherwise read a .env in the working directory into the enclave's environment.
 	const args = ["--no-env-file", MOCK_ENCLAVE]
 	const enclave = own(spawnWatched(process.execPath, args, { stdio: ["ignore", "pipe", "inherit"], env }))
