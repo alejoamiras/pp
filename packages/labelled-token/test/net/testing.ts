@@ -42,6 +42,8 @@ export {
 	deployStage,
 	labels,
 	publicBalance,
+	publicNoteLabels,
+	publicNoteValues,
 	seeded,
 	sendOpts,
 	stubArtifact,

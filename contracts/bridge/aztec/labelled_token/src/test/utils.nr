@@ -183,6 +183,27 @@ pub unconstrained fn assert_labels<let N: u32>(
     }
 }
 
+pub unconstrained fn public_labels(s: Setup, owner: AztecAddress) -> BoundedVec<(Field, u128), 16> {
+    s.env.execute_utility(LabelledToken::at(s.token).public_note_balances_by_label(owner, 0))
+}
+
+pub unconstrained fn public_note_balance(s: Setup, owner: AztecAddress) -> u128 {
+    s.env.execute_utility(LabelledToken::at(s.token).balance_of_public_notes(owner))
+}
+
+/// `owner`'s public notes hold exactly these `(label, balance)` entries, in this order.
+pub unconstrained fn assert_public_labels<let N: u32>(
+    s: Setup,
+    owner: AztecAddress,
+    want: [(Field, u128); N],
+) {
+    let got = public_labels(s, owner);
+    assert_eq(got.len(), N);
+    for i in 0..N {
+        assert(got.get(i) == want[i]);
+    }
+}
+
 /// The tag an event with this signature carries as its log's first field.
 pub fn event_tag<let N: u32>(signature: str<N>) -> Field {
     compute_log_tag(EventSelector::from_signature(signature).to_field(), DOM_SEP__EVENT_LOG_TAG)

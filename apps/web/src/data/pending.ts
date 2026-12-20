@@ -6,11 +6,15 @@
 import type { AztecAddress } from "./stack-types"
 import type { TxAction } from "./tx"
 
-/** One balance a send moves; `new-label` is the label a shield creates, unknown until it is read. */
+/**
+ * One balance a send moves: a private label, the public balance, or a label's public notes; `new-public-note` is the
+ * label a shield or a payment creates among the public notes, unknown until it is read.
+ */
 export type Change =
 	| { kind: "label"; label: bigint; delta: bigint }
 	| { kind: "public"; delta: bigint }
-	| { kind: "new-label"; delta: bigint }
+	| { kind: "public-note"; label: bigint; delta: bigint }
+	| { kind: "new-public-note"; delta: bigint }
 
 /**
  * `wallet`: the wallet holds the request, which covers the user's approval and its proving, since the
@@ -31,8 +35,8 @@ export interface Activity {
 	stopped?: boolean
 }
 
-/** The two balance reads a send's changes show on. */
-export type BalanceRead = "balances" | "public"
+/** The balance reads a send's changes show on, each its query's key. */
+export type BalanceRead = "balances" | "public" | "public-notes"
 
 /** What a send in flight is waiting on, for the dialog and the balances' status line alike. */
 export const STAGE_COPY: Record<Stage, { title: string; body: string }> = {
@@ -47,7 +51,10 @@ export const STAGE_COPY: Record<Stage, { title: string; body: string }> = {
 
 type At = { label: bigint }
 
-/** The balances `action` moves; a private send's recipient is another account, so only the label falls. */
+/**
+ * The balances `action` moves; a private send's recipient is another account, so only the label falls. A shield's
+ * and a payment's new public note is the sender's only when it pays itself, which the dialog knows and this does not.
+ */
 export function changesOf(action: TxAction, amount: bigint, at?: At): Change[] {
 	const label = (delta: bigint): Change[] => (at ? [{ kind: "label", ...at, delta }] : [])
 	switch (action) {
@@ -57,20 +64,22 @@ export function changesOf(action: TxAction, amount: bigint, at?: At): Change[] {
 			return label(-amount)
 		case "unshield":
 			return [...label(-amount), { kind: "public", delta: amount }]
+		case "unshieldPublicNotes":
+			return [...(at ? [{ kind: "public-note" as const, ...at, delta: -amount }] : []), { kind: "public", delta: amount }]
 		case "shield":
+		case "payRequest":
 			return [
 				{ kind: "public", delta: -amount },
-				{ kind: "new-label", delta: amount },
+				{ kind: "new-public-note", delta: amount },
 			]
 		case "exitPublic":
-		case "payRequest":
 			return [{ kind: "public", delta: -amount }]
 		case "openRequest":
 			return []
 	}
 }
 
-const readOf = (c: Change): BalanceRead => (c.kind === "public" ? "public" : "balances")
+const readOf = (c: Change): BalanceRead => (c.kind === "public" ? "public" : c.kind === "label" ? "balances" : "public-notes")
 
 /** The changes still to show on `account`'s balances: none once stopped, and none on a read that landed after the send. */
 function unread(activity: Activity | null, account: AztecAddress | null): readonly Change[] {
@@ -78,17 +87,26 @@ function unread(activity: Activity | null, account: AztecAddress | null): readon
 	return activity.changes.filter((c) => !activity.read?.includes(readOf(c)))
 }
 
+/** One balance on screen: a private label, a label's public notes, the public balance, or a new public note. */
+export type Target = At | { publicNote: bigint } | "public" | "new-public-note"
+
 /** The pending change to one of `account`'s balances, `0n` when none. */
-export function pendingDelta(activity: Activity | null, account: AztecAddress | null, of: At | "public" | "new-label"): bigint {
+export function pendingDelta(activity: Activity | null, account: AztecAddress | null, of: Target): bigint {
 	return unread(activity, account).reduce((sum, c) => (matches(c, of) ? sum + c.delta : sum), 0n)
 }
 
-/** The pending change to `account`'s private total: every label it moves, the one a shield creates included. */
+/** The pending change to `account`'s private total: every private label it moves. */
 export function pendingPrivate(activity: Activity | null, account: AztecAddress | null): bigint {
-	return unread(activity, account).reduce((sum, c) => (c.kind === "public" ? sum : sum + c.delta), 0n)
+	return unread(activity, account).reduce((sum, c) => (c.kind === "label" ? sum + c.delta : sum), 0n)
 }
 
-function matches(c: Change, of: At | "public" | "new-label"): boolean {
+/** The pending change to `account`'s public notes total, the new label's included. */
+export function pendingPublicNotes(activity: Activity | null, account: AztecAddress | null): bigint {
+	return unread(activity, account).reduce((sum, c) => (readOf(c) === "public-notes" ? sum + c.delta : sum), 0n)
+}
+
+function matches(c: Change, of: Target): boolean {
 	if (typeof of === "string") return c.kind === of
+	if ("publicNote" in of) return c.kind === "public-note" && c.label === of.publicNote
 	return c.kind === "label" && c.label === of.label
 }

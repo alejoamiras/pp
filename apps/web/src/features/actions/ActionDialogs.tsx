@@ -1,22 +1,25 @@
 import { useApp } from "../../app/context"
-import { useBalances, usePublicBalance } from "../../app/queries"
+import { useBalances, usePublicBalance, usePublicNotes } from "../../app/queries"
 import type { AztecAddress } from "../../data/stack-types"
 import type { HomeAction } from "../balances/AztecPanel"
+import type { LabelAction } from "../balances/LabelRow"
 import { LabelExitDialog, RagequitDialog, WithdrawDialog } from "./ExitDialogs"
 import { ExitLabelsDialog, UnshieldLabelsDialog } from "./LabelsDialogs"
 import { PayRequestDialog, RequestDialog } from "./RequestDialogs"
 import { SendDialog } from "./SendDialog"
-import { LabelSendDialog, ShieldDialog, UnshieldDialog } from "./SpendDialogs"
+import { LabelSendDialog, ShieldDialog, UnshieldDialog, UnshieldPublicNotesDialog } from "./SpendDialogs"
 
-type LabelHomeAction = Extract<HomeAction, { label: bigint }>
+type LabelHomeAction = Extract<HomeAction, { kind: LabelAction }>
+type PublicNoteHomeAction = Extract<HomeAction, { kind: "unshield-public-notes" }>
 type PublicHomeAction = Exclude<
 	HomeAction,
-	LabelHomeAction | { kind: "send" } | { kind: "unshield-labels" } | { kind: "exit-labels" } | { kind: "request" }
+	{ label: bigint } | { kind: "send" } | { kind: "unshield-labels" } | { kind: "exit-labels" } | { kind: "request" }
 >
 type DialogProps<A> = { account: AztecAddress; action: A; onClose(): void }
 
 /** The dialog for one Home action, from `account`: the one the panel showed when the action was clicked. */
 export function ActionDialogs({ account, action, onClose }: { account: AztecAddress; action: HomeAction; onClose(): void }) {
+	if (action.kind === "unshield-public-notes") return <PublicNoteActionDialog account={account} action={action} onClose={onClose} />
 	if ("label" in action) return <LabelActionDialog account={account} action={action} onClose={onClose} />
 	if (action.kind === "send") return <SendDialog account={account} onClose={onClose} />
 	if (action.kind === "unshield-labels") return <UnshieldLabelsDialog account={account} onClose={onClose} />
@@ -49,6 +52,15 @@ function LabelActionDialog({ account, action, onClose }: DialogProps<LabelHomeAc
 		case "exit":
 			return <LabelExitDialog account={account} balance={balance} onClose={onClose} />
 	}
+}
+
+/** Observes the public notes only: they are a set apart, which no label action reads. */
+function PublicNoteActionDialog({ account, action, onClose }: DialogProps<PublicNoteHomeAction>) {
+	const { aztec, refusal } = useApp()
+	const refused = refusal("publicNotes") !== null
+	const listed = spendable(usePublicNotes(aztec, account, !refused), refused)
+	const balance = { label: action.label, balance: listed?.find((b) => b.label === action.label)?.balance ?? 0n }
+	return <UnshieldPublicNotesDialog account={account} balance={balance} onClose={onClose} />
 }
 
 /** Observes the public balance only. */

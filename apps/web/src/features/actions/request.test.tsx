@@ -8,7 +8,7 @@ import { BN254_P } from "../../data/parse"
 import { formatRequestCode } from "../../data/request-code"
 import type { AztecPort } from "../../data/ports"
 import type { AztecAddress } from "../../data/stack-types"
-import { connectAztec, renderApp, seededStore } from "../../test-utils/app"
+import { connectAztec, publicNoteRow, renderApp, seededStore } from "../../test-utils/app"
 import { CODE_PRIVACY, FIND_CODE_MS, PAYMENT_PUBLIC } from "./RequestDialogs"
 
 /** Every pending record the page held, as each render saw it, and what each send was run with. */
@@ -71,7 +71,7 @@ async function pay(app: ReturnType<typeof renderApp>, code: string, amount = "5"
 }
 
 describe("payment requests", () => {
-	test("an opened request shows its code as text, waits in the list with Copy, and turns Paid once paid from a public balance", async () => {
+	test("an opened request shows its code as text, waits in the list with Copy, and turns Paid once paid from a public balance, its note among the public notes", async () => {
 		const app = renderApp()
 		await connectAztec(app.user)
 		await screen.findByText("No payment requests yet")
@@ -98,9 +98,16 @@ describe("payment requests", () => {
 		// The exact amount paid, beside "Paid", as the token logged it.
 		expect(rowElement.querySelector("span:has(> small)")?.textContent).toBe("1.234567USDC")
 		expect(row.queryByRole("button", { name: "Copy code" })).toBeNull()
-		const { publicBalances, balances, requests } = app.control.state()
+		const { publicBalances, balances, publicNotes, requests } = app.control.state()
 		expect([publicBalances, requests.map((r) => r.paid)]).toEqual([[{ owner: ME, amount: "13765433" }], [true]])
-		expect(balances.filter((b) => b.value === "1234567")).toHaveLength(1)
+		// The paid note is a public note under a label of its own, never a private label a Send could take.
+		const paid = publicNotes.filter((b) => b.value === "1234567")
+		expect(paid.map((b) => b.owner)).toEqual([ME])
+		expect(balances.filter((b) => b.value === "1234567")).toEqual([])
+		const label = BigInt(paid[0]?.label ?? "0")
+		const note = await waitFor(() => publicNoteRow(label))
+		expect(note.getAllByRole("button").map((b) => b.textContent)).toEqual(["Unshield"])
+		expect(screen.queryAllByTestId("label-row").map((r) => r.dataset.label)).not.toContain(label.toString())
 	})
 
 	test("an entry delivered to this account that does not open for it gets no row and no Copy code; this account's own request still shows", async () => {

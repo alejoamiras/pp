@@ -5,7 +5,8 @@ import { withRoot } from "../../test-utils/record"
 import type { PoolNoteView } from "../../data/stack-types"
 import { AllowListError, BridgeFailure, messageOf } from "../../data/errors"
 import { LABELS } from "../../data/fixtures/seed"
-import { clickSignIn, connectAztec, labelRow, noteRow, renderApp, signIn } from "../../test-utils/app"
+import { clickSignIn, connectAztec, labelRow, noteRow, publicNoteRow, renderApp, signIn } from "../../test-utils/app"
+import { PUBLIC_NOTES_LINE } from "./PublicNotes"
 
 afterEach(cleanup)
 
@@ -116,17 +117,16 @@ describe("home", () => {
 		const app = renderApp()
 		await connectAztec(app.user)
 		expect(await allowLine("Allow list #128")).toBe("Allow list #128 posted 4 min ago (chain time)")
-		// A bridged label dropped from the list and a fresh shield not yet in it read the same.
-		for (const label of [LABELS.revoked, LABELS.shielded]) {
-			const row = labelRow(label)
-			row.getByText("Not enabled yet")
-			expect(reasonOf(row.getByRole("button", { name: "Send from this label" }))).toBe(
-				"Send and Unshield open once the label is in the allow list",
-			)
-			expect(isDisabled(row.getByRole("button", { name: "Unshield" }))).toBe(true)
-			expect(isDisabled(row.getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
-			row.getByRole("button", { name: "Check again" })
-		}
+		// A bridged label dropped from the list; a shield not yet in it is no private label at all.
+		const row = labelRow(LABELS.revoked)
+		row.getByText("Not enabled yet")
+		expect(reasonOf(row.getByRole("button", { name: "Send from this label" }))).toBe(
+			"Send and Unshield open once the label is in the allow list",
+		)
+		expect(isDisabled(row.getByRole("button", { name: "Unshield" }))).toBe(true)
+		expect(isDisabled(row.getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
+		row.getByRole("button", { name: "Check again" })
+		expect(screen.queryAllByTestId("label-row").map((r) => r.dataset.label)).not.toContain(LABELS.shielded.toString())
 		expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name: "Send from this label" }))).toBe(false)
 
 		// No record ages out: half an hour of chain time later the same list still opens a spend.
@@ -135,6 +135,26 @@ describe("home", () => {
 		expect(await allowLine("Allow list #128")).toBe("Allow list #128 posted 34 min ago (chain time)")
 		labelRow(LABELS.active).getByText("Enabled")
 		expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name: "Unshield" }))).toBe(false)
+	})
+
+	test("a public note's row offers Unshield alone, never Send, Withdraw or ragequit, even once the list admits its label", async () => {
+		const app = renderApp()
+		await connectAztec(app.user)
+		const section = within(await screen.findByTestId("public-notes"))
+		section.getByText(PUBLIC_NOTES_LINE)
+		expect(section.getByText(/USDC in public notes$/).parentElement?.textContent).toMatch(/^12\.5\s*USDC in public notes$/)
+		const offered = () =>
+			publicNoteRow(LABELS.shielded)
+				.getAllByRole("button")
+				.map((b) => [b.textContent, isDisabled(b)])
+		expect(offered()).toEqual([["Unshield", false]])
+		act(() => app.control.approveBirths())
+		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
+		expect(await allowLine("Allow list #129")).toMatch(/^Allow list #129 posted/)
+		expect(offered()).toEqual([["Unshield", false]])
+		for (const name of [/Send/, /Withdraw/, /Leave to Ethereum/])
+			expect(publicNoteRow(LABELS.shielded).queryByRole("button", { name })).toBeNull()
+		expect(screen.queryAllByTestId("label-row").map((r) => r.dataset.label)).not.toContain(LABELS.shielded.toString())
 	})
 
 	test("a reset list reads as being reset and closes every spend with no Check again; Refresh after the next post opens them", async () => {

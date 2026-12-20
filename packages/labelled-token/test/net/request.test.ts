@@ -29,7 +29,18 @@ import { nullifiersOf } from "./births"
 import { land, prove } from "./internals"
 import { deployRegistry, type Registry, tree } from "./registry"
 import { openRequest, payRequest, requestCodes, requestLabelOf, requestPaid } from "./requests"
-import { attach, type Deployed, type Device, deployStage, labels, publicBalance, seeded, sendOpts, values } from "./token"
+import {
+	attach,
+	type Deployed,
+	type Device,
+	deployStage,
+	labels,
+	publicBalance,
+	publicNoteLabels,
+	publicNoteValues,
+	seeded,
+	sendOpts,
+} from "./token"
 
 const L = 0x1abe1n
 const LIVE = tree([L])
@@ -73,7 +84,7 @@ async function fund(h: Holder, amount: bigint) {
 /** Resolves once the recipient's device holds exactly the notes paid so far. */
 const recipientSees = () =>
 	settled(
-		() => labels(recipient.token, recipient.from),
+		() => publicNoteLabels(recipient.token, recipient.from),
 		(v) => v.length === paidNotes.length,
 		`the recipient's ${paidNotes.length} request notes`,
 	)
@@ -233,30 +244,33 @@ describe("requests", () => {
 		expect(sorted(await recipientSees())).toEqual(sorted(paidNotes))
 	})
 
-	test("a fresh PXE holding only the recipient's keys finds every paid note's label and amount, and spends one once its label is admitted", async () => {
+	test("a fresh PXE holding only the recipient's keys finds every paid note's label and amount as a public note, and unshields one, admitted or not", async () => {
 		const fresh = await connectPeer(nodeUrl)
 		const { address } = await actorAccount(fresh.wallet, recipientSecret)
 		expect(address.toString()).toBe(recipient.from.toString())
 		const d = { wallet: fresh.wallet, from: address, fee: fresh.fee }
 		const again = { ...d, ...(await attach(d, deployed)) }
 		const found = await settled(
-			() => labels(again.token, address),
+			() => publicNoteLabels(again.token, address),
 			(v) => v.length === paidNotes.length,
 			"the fresh PXE's request notes",
 		)
 		expect(sorted(found)).toEqual(sorted(paidNotes))
 
+		expect(await labels(again.token, address)).toEqual([])
+
 		const [label] = paidNotes[0] as [bigint, bigint]
 		const admitted = tree([label], BIRTH_SIDE)
 		await heartbeat(admitted.root)
-		await seed(again.token.methods.transfer_private(payer.from, 12n, label, admitted.path(label, LIVE.root))).send(
-			sendOpts(again) as never,
-		)
+		const send = () => seed(again.token.methods.transfer_private(payer.from, 12n, label, admitted.path(label, LIVE.root)))
+		await expect(send().simulate({ from: address } as never)).rejects.toThrow(/Balance too low/)
+		const before = await publicBalance(again.token, address)
+		await again.token.methods.unshield_public_notes(12n, label).send(sendOpts(again) as never)
 		await settled(
-			() => values(payer.token, payer.from, label),
-			(v) => v.length === 1 && v[0] === 12n,
-			"the payer's note under the request's label",
+			() => publicBalance(again.token, address),
+			(v) => v === before + 12n,
+			"the recipient's public balance",
 		)
-		expect(await values(again.token, address, label)).toEqual([18n])
+		expect(await publicNoteValues(again.token, address, label)).toEqual([18n])
 	})
 })

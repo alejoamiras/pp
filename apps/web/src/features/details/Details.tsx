@@ -21,6 +21,7 @@ const ACTIONS: { action: AztecAction; name: string }[] = [
 	{ action: "unshield", name: "Unshield" },
 	{ action: "exitPublic", name: "Withdraw to Ethereum" },
 	{ action: "shield", name: "Shield" },
+	{ action: "unshieldPublicNotes", name: "Unshield public notes" },
 ]
 
 const H3 = "text-cap font-bold tracking-[0.06em] text-ink-3 uppercase"

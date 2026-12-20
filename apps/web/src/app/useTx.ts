@@ -48,10 +48,12 @@ const heldCode = (u: Unsettled | undefined): UiCode | null => (u ? (u.txHash ? "
 /** A wallet that never answers a read must not hold every send: past this, the pending change is dropped unread. */
 export const READ_WAIT_MS = 30_000
 
+const BALANCE_READS: ReadonlySet<unknown> = new Set<BalanceRead>(["balances", "public", "public-notes"])
+
 /** Which of `from`'s balance reads `q` is, if any. */
 function balanceRead(q: Query, from: AztecAddress): BalanceRead | null {
 	const [scope, account, kind] = q.queryKey
-	return scope === "aztec" && account === from && (kind === "balances" || kind === "public") ? kind : null
+	return scope === "aztec" && account === from && BALANCE_READS.has(kind) ? (kind as BalanceRead) : null
 }
 
 /** What the page shows of a send besides its stage: the user stopped it, or one of its balances was read. */

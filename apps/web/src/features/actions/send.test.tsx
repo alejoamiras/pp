@@ -23,7 +23,7 @@ const EXTRA = [0x1001n, 0x1002n, 0x1003n, 0x1004n, 0x1005n, 0x1006n] as const
 const usdc = (n: number) => BigInt(Math.round(n * 1e6))
 const disabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled
 
-/** The seed (Enabled 40 in 2 notes, Not enabled yet 12.5, Not found 6) and more Enabled labels, each from its notes: `EXTRA`, then from 0x1101. */
+/** The seed (Enabled 40 in 2 notes, Not enabled yet 6; its shield's 12.5 is a public note, which no Send reads) and more Enabled labels, each from its notes: `EXTRA`, then from 0x1101. */
 const withLabels = (notes: readonly (readonly number[])[]) =>
 	seededStore((s) => {
 		notes.forEach((values, i) => {
@@ -189,10 +189,8 @@ describe("the Send dialog", () => {
 		await dialog.findByText("Up to 99 USDC.")
 		const room = within(dialog.getByTestId("send-room"))
 		room.getByText("A label pays at most its 8 largest notes in one send.")
-		expect(room.getAllByTestId("left-out").map((r) => r.lastElementChild?.textContent)).toEqual([
-			"12.5 USDC: Not enabled yet",
-			"6 USDC: Not enabled yet",
-		])
+		// The seed's shield, a public note, is no label a Send can take or leave out.
+		expect(room.getAllByTestId("left-out").map((r) => r.lastElementChild?.textContent)).toEqual(["6 USDC: Not enabled yet"])
 		await fill(app, dialog, "99")
 		const preview = within(dialog.getByTestId("send-preview"))
 		preview.getByText("2 approvals in your wallet, about 3 min")

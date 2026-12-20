@@ -1,8 +1,9 @@
 /**
  * A payment request on a stack build, against the local stack, between the wallet's two accounts: one opens
  * a request and reads its code back through the wallet, the other pays it from its public balance, and the
- * first sees the request paid and the paid note under a new label that turns Enabled once the bot admits it.
- * Payer: anvil's dev accounts and the SponsoredFPC. Estimated 100 to 150 s, the actors' setup not counted.
+ * first sees the request paid and the paid note among its public notes, offering Unshield alone, which moves
+ * it to its public balance. Payer: anvil's dev accounts and the SponsoredFPC. Estimated 100 to 150 s, the
+ * actors' setup not counted.
  */
 import { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
 import { TxHash } from "@aztec-labs/aztec.js/tx"
@@ -15,10 +16,10 @@ import { seededStack } from "./stack"
 import { amountOf, bridgeAndClaim, stepLog, submitted, walletCalls, watchPage } from "./support"
 
 test.use({ family: "request", cells: 2, spares: 0 })
-test.skip(({ run }) => run.mode !== "stack", "the sandbox build has no bot to admit the paid note; the unit suite covers the fixture world")
+test.skip(({ run }) => run.mode !== "stack", "the sandbox build pays requests in the fixture world, which the unit suite covers")
 
-/** The claim's waits are the shield spec's, and so is `approved`, the bot's admission bound. */
-const WAIT = { claimable: 60_000, claimed: 90_000, active: 30_000, sent: 60_000, read: 30_000, approved: 180_000 }
+/** The claim's waits are the shield spec's. */
+const WAIT = { claimable: 60_000, claimed: 90_000, active: 30_000, sent: 60_000, read: 30_000 }
 const step = stepLog("request-spec")
 
 const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
@@ -27,9 +28,10 @@ const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 // back through the wallet's private events and match it to its opening, if the code another account pastes
 // does not pay that request from its public balance, if the recipient's list does not read the payment and
 // its exact amount from the node, if a second payment of the paid code is not refused as paid before anything
-// is sent, or if the recipient's wallet never finds the completed note or the bot never admits its label.
-// The unit suite fakes the wallet and the node, and the token's network suite drives no page or grant.
-test("one account requests a payment, the other pays the code from its public balance, and the first sees it paid under a new label that turns Enabled", async ({
+// is sent, if the recipient's wallet never finds the completed note among its public notes, if that note
+// shows as a private label or offers any action but Unshield, or if its unshield does not reach the public
+// balance. The unit suite fakes the wallet and the node, and the token's network suite drives no page or grant.
+test("one account requests a payment, the other pays the code from its public balance, and the first sees it paid among its public notes and unshields it to its public balance", async ({
 	page,
 	run,
 	actor,
@@ -107,6 +109,7 @@ test("one account requests a payment, the other pays the code from its public ba
 	await expect(requestRow).toContainText("Waiting for payment")
 	expect(logReads, "the row's status was read from the page, where the second payment's reads are counted").toBeGreaterThan(0)
 	await expect(page.getByTestId("label-row"), "an open request holds no note yet").toHaveCount(0)
+	await expect(page.getByTestId("public-note-row"), "nor any public note").toHaveCount(0)
 
 	await switchTo(payer ?? "")
 	await publicRow.getByRole("button", { name: "Pay a request" }).click()
@@ -150,23 +153,24 @@ test("one account requests a payment, the other pays the code from its public ba
 	await expect(amountOf(requestRow), "the exact amount the payment logged").toHaveText(
 		new RegExp(`^${literal(plainAmount(paid, s.decimals))}\\s*${literal(s.symbol)}$`),
 	)
-	const born = page.getByTestId("label-row")
+	const born = page.getByTestId("public-note-row")
 	await expect(born).toHaveCount(1, { timeout: WAIT.read })
 	await expect(amountOf(born)).toHaveText(shown(paid))
+	await expect(born.getByRole("button"), "a paid note offers no private spend").toHaveText(["Unshield"])
+	await expect(page.getByTestId("label-row"), "the payment adds no private label").toHaveCount(0)
 	step("payment read on the recipient's tab")
-	// The bot may admit before the page's first read, so a correct build can skip "Not enabled yet".
-	const seen = new Set<string | null>()
-	await expect
-		.poll(
-			async () => {
-				const state = await born.getAttribute("data-state")
-				seen.add(state)
-				return state
-			},
-			{ timeout: WAIT.approved, intervals: [250] },
-		)
-		.toBe("ACTIVE")
-	await expect(born).toContainText("Enabled")
-	step(`paid label enabled, states seen: ${[...seen].join(" → ")}`)
+
+	await born.getByRole("button", { name: "Unshield" }).click()
+	await dialog.getByRole("button", { name: "All" }).click()
+	step("start")
+	await dialog.getByRole("button", { name: "Unshield", exact: true }).click()
+	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })
+	step("paid note unshielded")
+	await dialog.getByRole("button", { name: "Close" }).click()
+	await expect(amountOf(publicRow), "the recipient's public balance holds the payment").toHaveText(shown(paid), { timeout: WAIT.read })
+	await expect(born).toHaveCount(0, { timeout: WAIT.read })
+	const all = await submitted(frame)
+	expect(all, "the recipient's unshield went out once more").toHaveLength(5)
+	expect((await node.getTxReceipt(TxHash.fromString(all[4]?.hash ?? ""))).hasExecutionSucceeded(), "the unshield succeeded").toBe(true)
 	await watch.clean()
 })

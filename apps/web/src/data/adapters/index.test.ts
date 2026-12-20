@@ -64,15 +64,20 @@ const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> 
 				if (err) throw err
 				return { node: {} }
 			},
-			stackAztec: () => ({ notesByLabel: async () => [5n] }),
+			stackAztec: () => ({ notesByLabel: async () => [5n], publicNoteValues: async () => [6n] }),
 			readReceipt: async () => ({ status: "success" }),
 		},
 	},
 	"token-sends": {
 		path: "./token-sends",
 		module: {
-			stackTokenSends: () => ({
+			stackTokenSends: (d: { publicNotes(owner: unknown, label: bigint): Promise<bigint[]> }) => ({
 				shield: async () => ({ status: "success" }),
+				// Reads the public notes it was handed, which must be the aztec chunk's public view.
+				unshieldPublicNotes: async (from: unknown, a: { label: bigint }) => ({
+					status: "success",
+					notes: await d.publicNotes(from, a.label),
+				}),
 				transferBatch: async (_from: unknown, a: unknown) => {
 					batchSeen = structuredClone(a)
 					return { status: "success" }
@@ -147,6 +152,12 @@ test.each([
 		read: "a shield",
 		call: (s: DataSource) => s.aztec.shield(OWNER, { to: OWNER, amount: 1n }, {} as never),
 		loaded: { status: "success" },
+	},
+	{
+		chunk: "token-sends",
+		read: "an unshield of public notes",
+		call: (s: DataSource) => s.aztec.unshieldPublicNotes(OWNER, { amount: 1n, label: 1n }, {} as never),
+		loaded: { status: "success", notes: [6n] },
 	},
 	{ chunk: "requests", read: "a request's codes", call: (s: DataSource) => s.aztec.requestCodes(OWNER), loaded: [] },
 	{ chunk: "requests", read: "a request's status", call: (s: DataSource) => s.receipts.requestStatus(1n), loaded: { status: "waiting" } },

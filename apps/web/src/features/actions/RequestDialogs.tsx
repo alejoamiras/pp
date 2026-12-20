@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 import type { Hex } from "viem"
 import { useApp } from "../../app/context"
-import { requestCodesQuery, useRequestCodes } from "../../app/queries"
+import { requestCodesQuery, requestsKey, useRequestCodes } from "../../app/queries"
 import { codeOf, REQUEST_CODE_MESSAGES } from "../../data/errors"
 import { inputPrompt } from "../../data/parse"
 import { changesOf } from "../../data/pending"
@@ -13,7 +13,7 @@ import { ActionButton, Callout, CopyButton, Field, labelHex, shortHex } from "..
 import { ActionShell, AmountField, bound, useAction, useAmount, useFactsOf, useSendClosed } from "./shared"
 
 export const CODE_PRIVACY =
-	"The code does not show your address or your label. Timing or the amount can still link the payment to you if you later exit or unshield it."
+	"The code does not show your address or your label. Timing or the amount can still link the payment to you when you unshield it."
 
 export const PAYMENT_PUBLIC = "Public: your address and the amount. The recipient stays private."
 
@@ -130,7 +130,7 @@ export function RequestDialog({ account, onClose }: { account: AztecAddress; onC
 	return (
 		<ActionShell
 			title="Request a payment"
-			description="Creates a code that anyone can pay from a public balance. The payment arrives as a private note under a new label, which waits for the allow list."
+			description="Creates a code that anyone can pay from a public balance. The payment arrives under Public notes, with a new label; Unshield moves it to your public balance."
 			action="request"
 			state={act.state}
 			onClose={onClose}
@@ -151,6 +151,7 @@ export function RequestDialog({ account, onClose }: { account: AztecAddress; onC
 /** Pays a pasted code from the public balance, at most `available`. */
 export function PayRequestDialog({ account, amount: available, onClose }: { account: AztecAddress; amount: bigint; onClose(): void }) {
 	const { aztec, live, source } = useApp()
+	const client = useQueryClient()
 	const [text, setText] = useState("")
 	const parsed = parseRequestCode(text, source.deployment.token)
 	const amount = useAmount(available)
@@ -163,17 +164,20 @@ export function PayRequestDialog({ account, amount: available, onClose }: { acco
 		const { code } = parsed
 		const summary = [facts.amount(value), { key: "request", term: "Request", value: shortHex(labelHex(code.commitment)), mono: true }]
 		const on = bound(live, account, act)
-		const r = { action: "payRequest", summary, amount: value, changes: changesOf("payRequest", value) } as const
+		// The new note is this account's only when it pays one of its own requests, as its listed codes tell.
+		const own = client.getQueryData<OpenedRequest[]>(requestsKey(account))?.some((o) => o.commitment === code.commitment) === true
+		const changes = changesOf("payRequest", value).filter((c) => own || c.kind !== "new-public-note")
+		const r = { action: "payRequest", summary, amount: value, changes } as const
 		if (on) void act.send(r, (guard) => aztec.payRequest(account, { code, amount: value }, guard(on)))
 	}
 	return (
 		<ActionShell
 			title="Pay a request"
-			description="Pays a request code from your public balance. The recipient receives it privately, under a new label."
+			description="Pays a request code from your public balance. The recipient stays private and receives it under Public notes, with a new label."
 			action="pay-request"
 			state={act.state}
 			onClose={onClose}
-			done="Paid. The recipient's wallet finds the payment; its label waits for the allow list."
+			done="Paid. The recipient's wallet finds it under Public notes."
 		>
 			<Field
 				label="Request code"
