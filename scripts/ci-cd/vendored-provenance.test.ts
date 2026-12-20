@@ -25,6 +25,7 @@ const AUTHORED_TS = [
 	"packages/tee-enclave/src/enclave-process.test.ts",
 	"packages/tee-enclave/src/encryption.test.ts",
 	"packages/tee-enclave/src/key-source.test.ts",
+	"packages/tee-enclave/src/nsm-attestation-provider.test.ts",
 	"packages/tee-enclave/src/seal-parity.test.ts",
 	"packages/tee-enclave/src/testing/mock-enclave.ts",
 	"packages/tee-policy/src/asp.ts",
