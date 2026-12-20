@@ -9,8 +9,12 @@ import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
-import type { TxHash } from "@aztec-labs/stdlib/tx"
-import type { CreatedNote, SettleRequestV2, SignedValidityV1, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
+import { computeAppNullifierHidingKey, deriveMasterNullifierHidingSecretKey } from "@aztec-labs/stdlib/keys"
+import type { BlockHeader, TxHash } from "@aztec-labs/stdlib/tx"
+import { deriveNuloAccountKeys } from "@nulo-sh/wallet-crypto"
+import { noteHashNonce, noteNullifier, siloedNullifier, uniqueNoteHash } from "@pp/bridge-spec/aztec/notes"
+import { siloedLabelledNote } from "@pp/tee-policy/notes"
+import type { CreatedNote, ExitEntry, SettleRequestV2, SignedValidityV1, SpentNote, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
 import { SettleV2Schema } from "@pp/tee-policy/requests"
 import { openResponse, sealRequest } from "@pp/tee-seal"
 import { type Address, createPublicClient, type Hex, hexToBytes, http, keccak256, parseAbi } from "viem"
@@ -21,10 +25,22 @@ import type { Cosign } from "../../../../src/client/exits-chain"
 import { bridgeNode } from "../../../../src/client/node-transport"
 import type { SettlePublicParts } from "../../../../src/client/settle-request"
 import { readTeePin, teePinInputOf } from "../../../../src/client/tee-pin"
-import { claimsValidityRequest, outputsOf, publishedS1, validityLinkOf, withS1 } from "../../../../src/client/validity-request"
+import { receiptFor } from "../../../../src/chain/tx-effect"
+import { sponsored } from "../../../../src/client/payload"
+import type { ExitTicket } from "../../../../src/client/types"
+import {
+	type CreationNode,
+	claimsValidityRequest,
+	creationOf,
+	outputsOf,
+	publishedS1,
+	type ValidityLink,
+	validityLinkOf,
+	withS1,
+} from "../../../../src/client/validity-request"
 import { rollupEndpointsOf } from "../../../../src/generation-bindings"
 import { withOneOutputSeed } from "../../../../src/output-seed"
-import { fundedIndex, oweBeats, send } from "./actors"
+import { type Account, fundedIndex, oweBeats, send } from "./actors"
 import { type exitKit, oneTransaction } from "./exit-kit"
 import type { AttachedStack } from "./stack"
 
@@ -179,36 +195,154 @@ export function withoutS1(parts: Omit<SettlePublicParts, "effect">): SettleReque
  */
 export type StoredNote = { note: CreatedNote; t0: TxHash }
 
-/**
- * `k.bridged`'s notes, claimed in one sponsored transaction that publishes `signer`'s S1 for it. The simulation's
- * outputs must be the request's (claim i mints output i under the transaction's seed), or the case fails here.
- */
-export async function claimedWithS1(
-	k: ReturnType<typeof exitKit>,
-	signer: Pick<PolicySigner, "signValidity">,
-	deposit: bigint,
-	values: readonly bigint[],
-) {
-	const { receipts, ...rest } = await k.bridged(deposit, values)
-	const { client, session, holder } = rest
-	const dev = k.dev()
-	const token = AztecAddress.fromStringUnsafe(k.m.bridge.token)
-	const seed = Fr.random()
-	const calls = oneTransaction(await Promise.all(receipts.map((r) => client.claimPayload(session, r))))
-	const claims = withOneOutputSeed(calls, token, seed)
-	const simulation = await dev.wallet.simulateTx(claims, { from: holder.address })
-	const anchor = simulation.publicInputs.constants.anchorBlockHeader
+type Kit = ReturnType<typeof exitKit>
+type ValiditySigner = Pick<PolicySigner, "signValidity">
+
+/** The sponsor's payment, three claims or ragequits, and the S1's publication fill an entrypoint's five calls. */
+const CALLS_PER_TX = 3
+
+/** The link of every validity request on the kit's stack. */
+async function linkOn(k: Kit) {
 	const node = bridgeNode(k.m.aztecNode)
 	const { rollupVersion } = await rollupEndpointsOf(node)
-	const link = await validityLinkOf({ manifest: k.m, rollupVersion, reader: k.chain, node })
+	return { node, link: await validityLinkOf({ manifest: k.m, rollupVersion, reader: k.chain, node }) }
+}
+
+/** `signer`'s S1 for `request`, as the transaction publishes it. */
+async function signedS1(k: Kit, signer: ValiditySigner, request: ValidityRequestV1, what: string) {
+	const answer = await signer.signValidity(request)
+	if (!answer.ok) throw new Error(`the policy signer refused ${what}: ${answer.error}`)
+	return publishedS1(k.chain, request.core.teeRegistry, answer.result)
+}
+
+type Bridged = Awaited<ReturnType<Kit["bridged"]>>
+
+/** One sponsored transaction claiming `receipts`, which publishes `signer`'s S1 for it. */
+async function claimTx(k: Kit, signer: ValiditySigner, b: Omit<Bridged, "receipts">, receipts: Bridged["receipts"]) {
+	const { client, session, holder } = b
+	const token = AztecAddress.fromStringUnsafe(k.m.bridge.token)
+	const seed = Fr.random()
+	const claims = withOneOutputSeed(oneTransaction(await Promise.all(receipts.map((r) => client.claimPayload(session, r)))), token, seed)
+	const simulation = await k.dev().wallet.simulateTx(claims, { from: holder.address })
+	const anchor = simulation.publicInputs.constants.anchorBlockHeader
+	const { node, link } = await linkOn(k)
 	const drafts = await Promise.all(receipts.map((r) => client.claimInput(session, r)))
 	const request = await claimsValidityRequest(node, link, drafts, { recipient: holder.address, seed, anchor })
-	const reported = outputsOf(simulation, token)
-	if (jsonStringify(reported) !== jsonStringify(request.outputs)) throw new Error("the simulation wrote other outputs than the request")
-	const answer = await signer.signValidity(request)
-	if (!answer.ok) throw new Error(`the policy signer refused the claims: ${answer.error}`)
-	const s1 = await publishedS1(k.chain, link.core.teeRegistry, answer.result)
-	const receipt = await send(dev, holder.address, await withS1(claims, token, s1))
+	if (jsonStringify(outputsOf(simulation, token)) !== jsonStringify(request.outputs))
+		throw new Error("the simulation wrote other outputs than the request")
+	const s1 = await signedS1(k, signer, request, "the claims")
+	const receipt = await send(k.dev(), holder.address, await withS1(claims, token, s1))
 	const notes: StoredNote[] = request.outputs.map((note) => ({ note, t0: receipt.txHash }))
-	return { ...rest, link, drafts, receipt, notes }
+	return { link, drafts, receipt, notes }
+}
+
+/**
+ * `k.bridged`'s notes, claimed in transactions of up to three claims, each publishing `signer`'s S1 for it. Each
+ * simulation's outputs must be its request's (claim i mints output i under the transaction's seed), or the case fails.
+ */
+export async function claimedWithS1(k: Kit, signer: ValiditySigner, deposit: bigint, values: readonly bigint[]) {
+	const { receipts, ...rest } = await k.bridged(deposit, values)
+	const txs: Awaited<ReturnType<typeof claimTx>>[] = []
+	for (let i = 0; i < receipts.length; i += CALLS_PER_TX) txs.push(await claimTx(k, signer, rest, receipts.slice(i, i + CALLS_PER_TX)))
+	return { ...rest, link: txs[0]!.link, txs, notes: txs.flatMap((t) => t.notes) }
+}
+
+/** `note`'s unique hash in its creating transaction: the one index of T0's note hashes that holds it under its nonce. */
+async function uniqueIn(node: CreationNode, s: StoredNote, token: AztecAddress): Promise<bigint> {
+	const effect = (await receiptFor(node, s.t0))?.txEffect
+	const first = effect?.nullifiers[0]?.toBigInt()
+	if (!effect || first === undefined) throw new Error(`the node has no effect for the note's transaction ${s.t0}`)
+	const n = s.note
+	const siloed = await siloedLabelledNote(
+		{ owner: n.owner, label: n.label.toBigInt(), value: n.value, randomness: n.randomness.toBigInt() },
+		token,
+	)
+	for (const [noteIndex, h] of effect.noteHashes.entries()) {
+		const unique = await uniqueNoteHash({
+			noteNonce: await noteHashNonce({ firstNullifier: first, noteIndex }),
+			siloedNoteHash: siloed,
+		})
+		if (unique === h.toBigInt()) return unique
+	}
+	throw new Error("the note's creating transaction does not hold it")
+}
+
+/**
+ * The stored notes a simulated transaction spends, each with its creation proven at `anchor`. A note is spent when its
+ * nullifier, which only the holder's `nhkM` derives, is one of the transaction's. Test-only: a wallet resolves its own.
+ */
+async function spentNotes(
+	k: Kit,
+	holder: Account,
+	notes: readonly StoredNote[],
+	simulation: { publicInputs: { getNonEmptyNullifiers(): Fr[] } },
+	anchor: BlockHeader,
+	core: ValidityRequestV1["core"],
+): Promise<SpentNote[]> {
+	const node = bridgeNode(k.m.aztecNode)
+	const token = AztecAddress.fromStringUnsafe(core.token)
+	const { secretKey } = await deriveNuloAccountKeys(Fr.fromHexString(holder.secret))
+	const nhkM = deriveMasterNullifierHidingSecretKey(secretKey)
+	const nhkApp = (await computeAppNullifierHidingKey(nhkM, token)).toBigInt()
+	const spent = new Set(simulation.publicInputs.getNonEmptyNullifiers().map((n) => n.toBigInt()))
+	const out: SpentNote[] = []
+	for (const s of notes) {
+		const nullifier = await noteNullifier({ uniqueNoteHash: await uniqueIn(node, s, token), nhkApp })
+		if (!spent.has(await siloedNullifier({ contract: token, nullifier }))) continue
+		const creation = await creationOf(node, k.chain, core, s.t0, anchor)
+		out.push({ ...s.note, owner: holder.completeAddress, binder: { kind: "masterNhk", nhkM }, creation })
+	}
+	return out
+}
+
+/** What the ragequit request builder takes besides the node and the link. */
+export type RagequitRequestInput = { spends: SpentNote[]; outputs: CreatedNote[]; exits: ExitEntry[]; anchor: BlockHeader }
+
+/** STUB at the S1 format boundary: the ragequit request builder lands with the S1 format change. */
+const ragequitRequest = async (_node: CreationNode, _link: ValidityLink, _input: RagequitRequestInput): Promise<ValidityRequestV1> => {
+	throw new Error("the ragequit request builder is not in this tree yet")
+}
+
+/**
+ * Ragequits of `amounts` under `label` to `payee`, sent from `holder` in one sponsored transaction that publishes
+ * `signer`'s S1 for them, funded from `notes`; the transaction's tickets in message order, and the notes `holder` holds
+ * after it. Each ragequit of one transaction must spend a note created before it.
+ */
+export async function ragequitWithS1(
+	k: Kit,
+	signer: ValiditySigner,
+	o: { holder: Account; notes: readonly StoredNote[]; label: bigint; payee: Address; amounts: readonly bigint[] },
+) {
+	const dev = k.dev()
+	const token = AztecAddress.fromStringUnsafe(k.m.bridge.token)
+	const calls = await k.ragequitCalls(o.payee, o.label, o.amounts)
+	const simulation = await dev.wallet.simulateTx(await sponsored(calls), { from: o.holder.address })
+	const anchor = simulation.publicInputs.constants.anchorBlockHeader
+	const { node, link } = await linkOn(k)
+	const spends = await spentNotes(k, o.holder, o.notes, simulation, anchor, link.core)
+	const outputs = outputsOf(simulation, token)
+	const exits: ExitEntry[] = o.amounts.map((amount) => ({
+		kind: "ragequit",
+		payee: o.payee,
+		parts: [{ label: new Fr(o.label), amount }],
+	}))
+	const request = await ragequitRequest(node, link, { spends, outputs, exits, anchor })
+	const s1 = await signedS1(k, signer, request, "the ragequits")
+	const receipt = await send(dev, o.holder.address, await sponsored(await withS1(calls, token, s1)))
+	const left = o.notes.filter((s) => !spends.some((p) => p.randomness.equals(s.note.randomness)))
+	return {
+		tickets: await ticketsOf(k, receipt.txHash, o.payee, o.amounts.length),
+		notes: [...left, ...outputs.map((note) => ({ note, t0: receipt.txHash }))],
+	}
+}
+
+/** The `count` tickets to `payee` that transaction `tx` sent, in message order. */
+export async function ticketsOf(k: Kit, tx: TxHash, payee: Address, count: number): Promise<ExitTicket[]> {
+	const hash = tx.toString().toLowerCase()
+	const tickets = (await k.client().exitTickets({ payee }))
+		.filter((t) => t.l2TxHash.toLowerCase() === hash)
+		.sort((a, b) => a.messageIndexInTx - b.messageIndexInTx)
+	if (tickets.map((t) => t.messageIndexInTx).join() !== [...Array(count).keys()].join())
+		throw new Error(`the transaction's tickets sit at [${tickets.map((t) => t.messageIndexInTx)}], not one per amount`)
+	return tickets
 }

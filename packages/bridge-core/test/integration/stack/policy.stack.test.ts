@@ -43,7 +43,9 @@ async function cosignEach(c: Context, tickets: readonly ExitTicket[], proofs: re
 describe("the policy signer, out of process", () => {
 	it("TP1 claims: two bridged notes claimed in one transaction publish the signer's sealed S1, which lists exactly the transaction's claim nullifiers and notes", async () => {
 		await k.timed("TP1", async () => {
-			const { holder, link, drafts, receipt } = await claimedWithS1(k, signer, 100n, [40n, 30n])
+			const { holder, link, txs } = await claimedWithS1(k, signer, 100n, [40n, 30n])
+			expect(txs).toHaveLength(1)
+			const { drafts, receipt } = txs[0]!
 			const node = bridgeNode(k.m.aztecNode)
 
 			// Read back from the chain: the S1 the transaction published, its signer, and the effects it lists.
@@ -81,7 +83,7 @@ describe("the policy signer, out of process", () => {
 
 	it("TP3 an honest exit that published no S1 is refused S2 by the policy signer, and nothing settles", async () => {
 		await k.timed("TP3", async () => {
-			const { client, holder, label } = await k.claimed(100n, [40n])
+			const { client, holder, label } = await claimedWithS1(k, signer, 100n, [40n])
 			const payee = freshPayee()
 			await k.ragequit(holder, payee, label, [10n])
 			const [ticket, ...rest] = await client.exitTickets({ payee })
@@ -100,7 +102,8 @@ describe("the policy signer, out of process", () => {
 
 	it("TP4 two identical exits each settle once on the policy signer's S2; a third settle of either exit id reverts at either leaf; a failed settle rolls back, then settles", async () => {
 		await k.timed("TP4", async () => {
-			const { client, holder, label } = await k.claimed(100n, [40n])
+			// Each ragequit spends a note of its own, created before the transaction.
+			const { client, holder, label } = await claimedWithS1(k, signer, 100n, [10n, 10n])
 			const payee = freshPayee()
 			const c = await k.settleContext()
 			const tickets = await standInRagequits(k, c, { holder: holder.address, label, payee, amounts: [10n, 10n] })

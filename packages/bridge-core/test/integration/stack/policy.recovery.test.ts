@@ -5,7 +5,7 @@ import { settleRequestFor } from "../../../src/client/settle-request"
 import type { ExitTicket } from "../../../src/client/types"
 import { sender } from "./support/actors"
 import { exitKit, freshPayee } from "./support/exit-kit"
-import { type Answer, type PolicySigner, policySigner, startPolicySigner } from "./support/policy-kit"
+import { type Answer, claimedWithS1, type PolicySigner, policySigner, startPolicySigner } from "./support/policy-kit"
 import { standInRagequits } from "./support/stand-in-s1"
 
 const k = exitKit("policy-recovery")
@@ -55,7 +55,7 @@ describe("the policy signer's recovery, out of process", () => {
 	it("TR3 a stopped signer answers nothing; its restart with a new key co-signs an exit that landed before it, whose settle reverts until that key registers, then pays", async () => {
 		await k.timed("TR3", async () => {
 			const first = await kept(policySigner(k.m))
-			const { client, holder, label } = await k.claimed(100n, [40n])
+			const { client, holder, label } = await claimedWithS1(k, first, 100n, [40n])
 			const payee = freshPayee()
 			const c = await k.settleContext()
 			const [ticket] = await standInRagequits(k, c, { holder: holder.address, label, payee, amounts: [10n] })
@@ -84,7 +84,10 @@ describe("the policy signer's recovery, out of process", () => {
 	it("TR4 a key with a budget of 5 co-signs five exits and dies at the sixth; requests then fail closed, its five settle, and a new key settles the sixth", async () => {
 		await k.timed("TR4", async () => {
 			const capped = await kept(policySigner(k.m, { signatureLimit: 5 }))
-			const { client, holder, label } = await k.claimed(100n, [40n])
+			// S1s spend a key's budget too; another key signs them, so the capped key's five signatures are all S2s.
+			const s1s = await kept(policySigner(k.m))
+			// Six notes of 5 in two claim transactions: each ragequit spends a note of its own, created before it.
+			const { client, holder, label } = await claimedWithS1(k, s1s, 100n, [5n, 5n, 5n, 5n, 5n, 5n])
 			const payee = freshPayee()
 			const c = await k.settleContext()
 			const exits = { holder: holder.address, label, payee }
