@@ -122,7 +122,8 @@ export const SERVER_LIMITS: ServerLimits = { maxConnections: 64, deadlineMs: 30_
 
 /**
  * Request bytes a thread counts between two collections of its heap: about one largest sealed request, a 6.5 MiB
- * validity request sealed into an 8.7 MiB frame, so requests smaller than that share a collection.
+ * validity request sealed into an 8.7 MiB frame. A collection took 6 to 8 ms on the main thread and 18 to 28 ms on a
+ * worker (means; up to 39 and 87 ms under CPU contention), so smaller requests share one.
  */
 export const COLLECT_EVERY_BYTES = 8 * 1024 * 1024
 
