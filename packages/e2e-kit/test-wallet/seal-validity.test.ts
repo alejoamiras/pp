@@ -132,6 +132,10 @@ describe("sealValidity", () => {
 			JSON.stringify({ ...draft, spends: spends.map((s) => ({ ...s, binder: null })) }),
 			JSON.stringify({ ...draft, spends: [null] }),
 			JSON.stringify({ ...draft, anchor: undefined }),
+			JSON.stringify({
+				...draft,
+				spends: spends.map((s) => ({ ...s, creation: { ...(s.creation as object), s1Anchor: undefined } })),
+			}),
 			// A field element at or above the modulus makes the schema's parser throw rather than report an issue.
 			JSON.stringify({ ...draft, spends: spends.map((s) => ({ ...s, label: word("ff") })) }),
 		]

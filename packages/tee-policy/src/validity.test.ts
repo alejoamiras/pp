@@ -105,6 +105,7 @@ describe("checkValidity, claims", () => {
 		const registeredElsewhere = await world(w.deposits, { registeredPortal: "0x00000000000000000000000000000000000b0b0b" })
 		const zeroLabel = await world([{ ...w.deposits[0]!, label: 0n }])
 		const twin = await world([w.deposits[0]!, { ...w.deposits[0]!, nullifier: w.deposits[0]!.nullifier + 1n }])
+		const [spend] = (await withEveryPart(w)).spends
 		const wide = { ...METADATA, nameWord: `0x01${METADATA.nameWord.slice(4)}` as Hex }
 		const widelyRegistered = await world(w.deposits, { registeredMetadata: wide })
 		const [factory, preimage] = [w.hubArgs[1]!, r.proof.hubPreimage]
@@ -122,7 +123,7 @@ describe("checkValidity, claims", () => {
 			["a ragequit", { ...r, kind: "ragequit" }, "S1_KIND_UNSIGNED"],
 			["a screened request", { ...r, kind: "screened" }, "S1_KIND_UNSIGNED"],
 			["no claim", { ...r, claims: [], outputs: [] }, "S1_KIND_PARTS"],
-			["a spend beside the claims", { ...r, spends: [{} as ValidityRequestV1["spends"][0]] }, "S1_KIND_PARTS"],
+			["a spend beside the claims", { ...r, spends: [spend!] }, "S1_KIND_PARTS"],
 			["an exit beside the claims", { ...r, exits: [exit] }, "S1_KIND_PARTS"],
 			["an ASP part beside the claims", { ...r, asp: { liveness: undefined as never, members: [] } }, "S1_KIND_PARTS"],
 			["a rollup version no actor names", { ...r, core: { ...r.core, rollupVersion: 2n ** 53n } }, "S1_LINK_MALFORMED"],
@@ -231,8 +232,8 @@ describe("checkValidity, claims", () => {
 		const { request: settle } = await settleWorld(SYNTHETIC_CORE)
 		const tx = ["spends", 0, "creation", "tx", "txEffectsHints"] as const
 		const overLong = "x".repeat(MAX_WIRE_STRING + 1)
-		// Every row parsed before the field and length bounds: the SDK reads a short decimal as a field, a leaf count in
-		// leading zeros as its value, and drops a key no schema names.
+		// Every row parsed before the field, width and length bounds: the SDK reads a short decimal or an address's hex as a
+		// field, a number as a slot, a leaf count in leading zeros as its value, and drops a key no schema names.
 		const rows: [string, (string | number)[], unknown][] = [
 			["a header field in decimal", ["anchor", "lastArchive", "root"], "1"],
 			[
@@ -240,6 +241,9 @@ describe("checkValidity, claims", () => {
 				["anchor", "state", "partial", "noteHashTree", "nextAvailableLeafIndex"],
 				"00000000000000000005",
 			],
+			["a header field in an address's width", ["anchor", "lastArchive", "root"], `0x${"1".repeat(40)}`],
+			["a slot number in an address's width", ["anchor", "globalVariables", "slotNumber"], `0x${"0".repeat(39)}5`],
+			["a slot number as a JSON number", ["anchor", "globalVariables", "slotNumber"], 5],
 			["a tx effect field in decimal", [...tx, "txEffect", "txHash"], "1"],
 			["a tx sibling in decimal", [...tx, "siblingPath", 0], "1"],
 			["an over-long string at a path no schema names", ["memo"], overLong],

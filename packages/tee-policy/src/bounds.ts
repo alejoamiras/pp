@@ -53,14 +53,16 @@ const count = (n: number) => Number.isSafeInteger(n) && n >= 0
 
 /** The header's decimal words, each held to its width's digits below; every other header string is hex. */
 const DECIMAL_WORDS = new Set(["timestamp", "feePerDaGas", "feePerL2Gas", "nextAvailableLeafIndex"])
-/** A field's hex or an L1 address's, in the one spelling `jsonStringify` writes. */
-const HEADER_HEX = /^0x([0-9a-fA-F]{64}|[0-9a-fA-F]{40})$/
+/** A field's hex and an L1 address's, each in the one spelling `jsonStringify` writes. */
+const FIELD_HEX = /^0x[0-9a-fA-F]{64}$/
+const ADDRESS_HEX = /^0x[0-9a-fA-F]{40}$/
 
 function headerStringsCanonical(header: unknown): boolean {
 	const pending: [string, unknown][] = [["", header]]
 	while (pending.length > 0) {
 		const [key, x] = pending.pop()!
-		if (typeof x === "string" && !DECIMAL_WORDS.has(key) && !HEADER_HEX.test(x)) return false
+		const hex = key === "coinbase" ? ADDRESS_HEX : FIELD_HEX
+		if (typeof x === "string" && !DECIMAL_WORDS.has(key) && !hex.test(x)) return false
 		if (x !== null && typeof x === "object") for (const entry of Object.entries(x)) pending.push(entry)
 	}
 	return true
@@ -78,11 +80,12 @@ const headerWords = z
 			partial: z.looseObject({ noteHashTree: snapshot, nullifierTree: snapshot, publicDataTree: snapshot }),
 		}),
 		globalVariables: z.looseObject({
+			slotNumber: z.string(),
 			timestamp: decimalOf(digitsBelow(U64_LIMIT)),
 			gasFees: z.looseObject({ feePerDaGas: decimalOf(digitsBelow(U128_LIMIT)), feePerL2Gas: decimalOf(digitsBelow(U128_LIMIT)) }),
 		}),
 	})
-	.refine(headerStringsCanonical, "a header string is neither a decimal word nor a field's or address's hex")
+	.refine(headerStringsCanonical, "a header string is neither a decimal word nor its field's or the coinbase's hex")
 
 /**
  * A block header whose every word hashes: the timestamp a u64, the gas fees u128s and each number a count.

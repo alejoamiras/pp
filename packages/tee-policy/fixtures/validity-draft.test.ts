@@ -22,4 +22,18 @@ describe("syntheticValidityDraft", () => {
 		expect(parsed.error).toBeUndefined()
 		expect(String(parsed.data?.spends[0]?.owner)).toBe(owner.toString())
 	})
+
+	it("refuses a spend without its S1's anchor, at that path", async () => {
+		const draft = await syntheticValidityDraft(await CompleteAddress.random())
+		const nhkM: string = JSON.parse(jsonStringify(GrumpkinScalar.random()))
+		const spends = (draft.spends as { creation: Record<string, unknown> }[]).map(
+			({ creation: { s1Anchor: _, ...creation }, ...s }) => ({
+				...s,
+				creation,
+				binder: { kind: "masterNhk", nhkM },
+			}),
+		)
+		const parsed = await ValidityRequestV1Schema.safeParseAsync({ ...draft, spends })
+		expect(parsed.error?.issues.map((i) => i.path.join("."))).toEqual(["spends.0.creation.s1Anchor"])
+	})
 })

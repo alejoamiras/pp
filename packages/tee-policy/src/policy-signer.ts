@@ -74,8 +74,13 @@ export type SpentNote = {
 	value: bigint
 	randomness: Fr
 	binder: BinderWitness
-	/** The transaction that created the note, its relation to the anchor and its S1's signer registration. */
-	creation: { tx: TxEffectsAtAnchorHints; reg: RegistrationWitness }
+	/** The transaction that created the note, its relation to the anchor, and its S1's signer registration and anchor. */
+	creation: {
+		tx: TxEffectsAtAnchorHints
+		reg: RegistrationWitness
+		/** Proves the header the creating transaction's S1 is anchored at is a block in the spend anchor's archive. */
+		s1Anchor: ArchiveWitness
+	}
 }
 
 export type CreatedNote = { owner: AztecAddress; label: Fr; value: bigint; randomness: Fr }
