@@ -5,6 +5,7 @@ import {
 	appendRow,
 	assertSpend,
 	DEPLOYER_FLOOR_WEI,
+	HeldLedger,
 	initLedger,
 	LEDGER_HEADER,
 	type LedgerRow,
@@ -34,7 +35,8 @@ describe("the spend ledger", () => {
 	})
 
 	it("refuses a ledger that is not one", () => {
-		expect(() => parseLedger("", "l")).toThrow(/ledger header/)
+		expect(() => parseLedger("x\n", "l")).toThrow(/ledger header/)
+		expect(() => parseLedger(text([row("reserve", 1, 1n)]).slice(0, -1), "l")).toThrow(/does not end with a newline/)
 		expect(() => parseLedger(text([row("receipt", 1, 1n)]), "l")).toThrow(/which no earlier row reserves/)
 		expect(() => parseLedger(text([row("reserve", 1, 1n), row("reserve", 1, 1n)]), "l")).toThrow(/a second time/)
 		expect(() => parseLedger(text([row("reserve", 1, 1n), row("receipt", 1, 1n), row("receipt", 1, 1n)]), "l")).toThrow(
@@ -42,6 +44,17 @@ describe("the spend ledger", () => {
 		)
 		expect(() => parseLedger(`${LEDGER_HEADER}\nx\ty\n`, "l")).toThrow(/line 2 does not have 6/)
 		expect(() => parseLedger(text([{ ...row("reserve", 1, 1n), wei: -1n }]), "l")).toThrow(/malformed/)
+	})
+
+	it("is held through one descriptor that refuses rows it had read going away", () => {
+		const path = join(scratchHome(), "sepolia-spend.tsv")
+		initLedger(path)
+		const held = HeldLedger.open(path)
+		held.append(row("reserve", 1, 5n))
+		expect(held.rows().map((r) => r.kind)).toEqual(["reserve"])
+		writeFileSync(path, text([]))
+		expect(() => held.rows()).toThrow(/changed under the run/)
+		held.close()
 	})
 
 	it("holds the cap and the floor before each send", () => {

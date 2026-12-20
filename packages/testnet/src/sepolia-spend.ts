@@ -3,7 +3,7 @@
  * broadcast and one `receipt` row once it mines. Nothing rewrites or truncates it, and a missing or malformed ledger
  * refuses the run rather than reading as zero spend.
  */
-import { closeSync, constants, fstatSync, fsyncSync, openSync, readFileSync, writeSync } from "node:fs"
+import { closeSync, constants, fstatSync, fsyncSync, openSync, readSync, writeSync } from "node:fs"
 import { type Hash, isHash } from "viem"
 import { GuardError } from "./errors"
 
@@ -36,8 +36,8 @@ function parseRow(line: string, at: string): LedgerRow {
  * @throws GuardError `ledger` naming the line
  */
 export function parseLedger(text: string, path: string): LedgerRow[] {
-	const lines = text.split("\n")
-	if (lines.at(-1) === "") lines.pop()
+	if (!text.endsWith("\n")) throw new GuardError("ledger", `${path} does not end with a newline: its last row may be cut off`)
+	const lines = text.slice(0, -1).split("\n")
 	if (lines[0] !== LEDGER_HEADER) throw new GuardError("ledger", `${path} does not start with the ledger header`)
 	const seen = { reserve: new Set<string>(), receipt: new Set<string>() }
 	return lines.slice(1).map((line, i) => {
@@ -119,17 +119,75 @@ export function openLedger(path: string, uid: number = process.getuid?.() ?? -1)
 		if (st.uid !== uid) throw new GuardError("ledger", `${path} belongs to uid ${st.uid}, not this user`)
 		if ((st.mode & 0o022) !== 0) throw new GuardError("ledger", `${path} is writable by group or others`)
 		if (st.nlink !== 1) throw new GuardError("ledger", `${path} has ${st.nlink} hard links`)
-		return { fd, rows: parseLedger(readFileSync(fd, "utf8"), path) }
+		return { fd, rows: parseLedger(readAll(fd), path) }
 	} catch (e) {
 		closeSync(fd)
 		throw e
 	}
 }
 
-/** Appends one row in one write and syncs it; the caller re-reads before the next. */
-export function appendRow(fd: number, row: LedgerRow): void {
-	writeSync(fd, `${[row.utc, row.run, row.step, row.kind, row.tx, row.wei.toString()].join("\t")}\n`)
+/** The whole file through `fd`, from byte 0 whatever the descriptor's offset. */
+function readAll(fd: number): string {
+	const buf = Buffer.alloc(fstatSync(fd).size)
+	for (let at = 0; at < buf.length; ) {
+		const n = readSync(fd, buf, at, buf.length - at, at)
+		if (n === 0) throw new GuardError("ledger", "the ledger shrank while it was read")
+		at += n
+	}
+	return buf.toString("utf8")
+}
+
+const lineOf = (row: LedgerRow) => `${[row.utc, row.run, row.step, row.kind, row.tx, row.wei.toString()].join("\t")}\n`
+
+/** Writes all of `text` at the end and syncs it, or throws: a short write never passes for a whole row. */
+function appendText(fd: number, text: string): void {
+	const buf = Buffer.from(text, "utf8")
+	for (let at = 0; at < buf.length; ) at += writeSync(fd, buf, at, buf.length - at)
 	fsyncSync(fd)
+}
+
+/** Appends one row, whole, and syncs it. */
+export function appendRow(fd: number, row: LedgerRow): void {
+	appendText(fd, lineOf(row))
+}
+
+/**
+ * The ledger as one run holds it: one descriptor from open to close, so every check reads and every row lands in the
+ * same file, and each read must extend the last, so nothing rewrites what the run has seen.
+ */
+export class HeldLedger {
+	private seen: string
+	private constructor(
+		readonly path: string,
+		private readonly fd: number,
+	) {
+		this.seen = readAll(fd)
+	}
+
+	/** @throws GuardError `ledger` as {@link openLedger} */
+	static open(path: string): HeldLedger {
+		const { fd } = openLedger(path)
+		return new HeldLedger(path, fd)
+	}
+
+	/** Every row, read again; @throws GuardError `ledger` when the file no longer starts with what was read before */
+	rows(): LedgerRow[] {
+		const text = readAll(this.fd)
+		if (!text.startsWith(this.seen)) throw new GuardError("ledger", `${this.path} changed under the run: rows it had read are gone`)
+		this.seen = text
+		return parseLedger(text, this.path)
+	}
+
+	append(row: LedgerRow): void {
+		this.rows()
+		const line = lineOf(row)
+		appendText(this.fd, line)
+		this.seen += line
+	}
+
+	close(): void {
+		closeSync(this.fd)
+	}
 }
 
 /**
@@ -147,8 +205,7 @@ export function initLedger(path: string): void {
 		)
 	}
 	try {
-		writeSync(fd, `${LEDGER_HEADER}\n`)
-		fsyncSync(fd)
+		appendText(fd, `${LEDGER_HEADER}\n`)
 	} finally {
 		closeSync(fd)
 	}

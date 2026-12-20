@@ -21,7 +21,8 @@ const OPTIONS = { attestation: { type: "string" }, ledger: { type: "string" } } 
  * @throws GuardError for a refusal, Error for a failure
  */
 export async function teeRegister(argv: string[], measured: Hex, env: NodeJS.ProcessEnv): Promise<number> {
-	const { file, mode, values } = cliArgs(argv, OPTIONS)
+	const { file, mode, values, rest } = cliArgs(argv, OPTIONS)
+	if (rest.length) throw new GuardError("argv", `unexpected arguments: ${rest.join(" ")}`)
 	if (mode.kind === "rehearse") throw new GuardError("argv", "tee-register rehearses on a loopback anvil with --rehearse-fork")
 	if (!values.attestation) throw new GuardError("argv", "--attestation <dir> names the enclave's attestation.cose and rpc_result.json")
 	if (!values.ledger) throw new GuardError("argv", "--ledger <file> names the program's spend ledger; it has no default")
@@ -35,7 +36,6 @@ export async function teeRegister(argv: string[], measured: Hex, env: NodeJS.Pro
 	assertRegistryPcr0(mode, e.attestation.pcrs.PCR0, measured)
 	const targets = await checkedTargets(g.l1, g.d as Full, e.attestation.pcrs.PCR0)
 	const t = BigInt(Math.floor(e.attestation.timestampMs / 1000))
-	assertDeadline(t, (await g.l1.getBlock({ blockTag: "latest" })).timestamp, 1, true)
 	const registered = () =>
 		g.l1.readContract({ address: targets.registry, abi: TEE_REGISTRY_ABI, functionName: "isTeeRegistered", args: [e.tee] })
 	if (await registered()) {
@@ -43,11 +43,9 @@ export async function teeRegister(argv: string[], measured: Hex, env: NodeJS.Pro
 		return 0
 	}
 	const txs = await planRegistration(g.l1, targets, e)
-	const key = readKeys(RUN_KEYS["tee-register"], mode, { env }, l1AddressOf).L1_DEPLOYER_KEY as Hex
-	const account = privateKeyToAccount(key)
-	if (account.address.toLowerCase() !== g.d.expected.l1Deployer.toLowerCase())
-		throw new GuardError("account", `the deployer key is for ${account.address}, the file expects ${g.d.expected.l1Deployer}`)
-	const io = keyedSendIo(g, account, values.ledger, "tee-register", logLine)
+	assertDeadline(t, (await g.l1.getBlock({ blockTag: "latest" })).timestamp, txs.length, true)
+	const signer = () => privateKeyToAccount(readKeys(RUN_KEYS["tee-register"], mode, { env }, l1AddressOf).L1_DEPLOYER_KEY as Hex)
+	const io = keyedSendIo(g, signer, values.ledger, "tee-register", logLine)
 	const receipts = await sendAll({ ...io, before: (k, left, latest) => assertDeadline(t, latest.timestamp, left, k === 0) }, txs)
 	if (!(await registered())) throw new Error(`registerTee mined, yet the registry does not hold ${e.tee}`)
 	report("tee-registered", {

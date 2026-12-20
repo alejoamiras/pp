@@ -1,6 +1,14 @@
-import { decodeFunctionData, encodeErrorResult, type Hex } from "viem"
+import {
+	decodeFunctionData,
+	encodeAbiParameters,
+	encodeErrorResult,
+	encodeEventTopics,
+	type Hex,
+	parseAbi,
+	type TransactionReceipt,
+} from "viem"
 import { describe, expect, it } from "vitest"
-import { assertRejectionThenSettle, type Exit, parseExit } from "./cosign-settle"
+import { assertRejectionThenSettle, assertSettled, type Exit, parseExit } from "./cosign-settle"
 import { PORTAL_ABI, type TeeTargets } from "./tee-targets"
 
 const PORTAL = "0x00000000000000000000000000000000000000a1"
@@ -73,5 +81,65 @@ describe("cosign-settle's checks before the key", () => {
 			guard: "exit",
 			message: expect.stringMatching(why),
 		})
+	})
+})
+
+describe("cosign-settle's checks on a failed request", () => {
+	it("takes a request that fails without reverting for no answer, never for a rejection", async () => {
+		const down = {
+			call: async () => {
+				throw Object.assign(new Error("HTTP request failed: 502"), { name: "HttpRequestError" })
+			},
+			readContract: async () => false,
+		}
+		await expect(assertRejectionThenSettle(down as never, t, PORTAL, exit)).rejects.toThrow(/HTTP request failed/)
+	})
+})
+
+describe("cosign-settle's checks after the send", () => {
+	const ASSET = "0x00000000000000000000000000000000000000e5"
+	const events = parseAbi([
+		"event ExitSettled(address indexed payee, uint256 amount, uint256 indexed label, bytes32 indexed exitId, uint256 epoch, uint256 leafId)",
+		"event Transfer(address indexed from, address indexed to, uint256 value)",
+	])
+	const settledLog = (amount = BigInt(exit.amount)) => ({
+		address: PORTAL,
+		topics: encodeEventTopics({
+			abi: events,
+			eventName: "ExitSettled",
+			args: { payee: exit.payee as Hex, label: 0n, exitId: exit.cosign.exitId as Hex },
+		}),
+		data: encodeAbiParameters([{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }], [amount, 7n, 3n]),
+	})
+	const transferLog = (amount = BigInt(exit.amount)) => ({
+		address: ASSET,
+		topics: encodeEventTopics({ abi: events, eventName: "Transfer", args: { from: PORTAL, to: exit.payee as Hex } }),
+		data: encodeAbiParameters([{ type: "uint256" }], [amount]),
+	})
+	const receipt = (logs: object[]) => ({ blockNumber: 9n, logs }) as unknown as TransactionReceipt
+	/** `paid` is exitPaid at the settle's block; the replay reverts ExitAlreadyPaid unless `replay` says otherwise. */
+	const chain = (paid = true, replay: "reverts" | "succeeds" | "fails" = "reverts") => ({
+		readContract: async () => paid,
+		call: async () => {
+			if (replay === "succeeds") return { data: "0x" }
+			if (replay === "fails") throw Object.assign(new Error("timeout"), { name: "TimeoutError" })
+			const data = encodeErrorResult({ abi: PORTAL_ABI, errorName: "ExitAlreadyPaid", args: [exit.cosign.exitId as Hex] })
+			throw Object.assign(new Error("execution reverted"), { cause: { data } })
+		},
+	})
+	const settle = (c: ReturnType<typeof chain>, logs: object[]) => assertSettled(c as never, PORTAL, ASSET, PORTAL, exit, receipt(logs))
+
+	it("holds when the receipt pays this exit, exitPaid holds and a replay reverts", async () => {
+		expect(await settle(chain(), [settledLog(), transferLog()])).toEqual({ replay: "ExitAlreadyPaid" })
+	})
+
+	it.each([
+		["no transfer to the payee", chain(), [settledLog()], /no single transfer/],
+		["an event for another amount", chain(), [settledLog(1n), transferLog()], /no single ExitSettled/],
+		["exitPaid false at the settle's block", chain(false), [settledLog(), transferLog()], /exitPaid/],
+		["a replay that goes through", chain(true, "succeeds"), [settledLog(), transferLog()], /does not revert/],
+		["a replay whose request fails", chain(true, "fails"), [settledLog(), transferLog()], /timeout/],
+	] as const)("fails on %s", async (_, c, logs, why) => {
+		await expect(settle(c, [...logs])).rejects.toThrow(why)
 	})
 })

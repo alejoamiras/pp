@@ -19,6 +19,9 @@ const refuse = (why: string): never => {
 	throw new GuardError("attestation", why)
 }
 
+/** Arrays and maps {@link readCbor} read with an indefinite length, which NitroValidator takes for the document only. */
+const INDEFINITE = new WeakSet<object>()
+
 /**
  * CBOR (RFC 8949) as an NSM attestation uses it, read strictly: a map key is a text string or an integer and appears
  * once; the only tag is COSE_Sign1's (18), and only on the outermost item when `cose`; text keeps a leading byte-order
@@ -57,9 +60,13 @@ export function readCbor(bytes: Uint8Array, cose: boolean): Cbor {
 		const items: Cbor[] = []
 		while ((bytes[at] ?? refuse("cbor: truncated")) !== 0xff) items.push(item())
 		at++
-		if (major === 4) return items
-		if (items.length % 2) refuse("cbor: odd map")
-		return entries(Array.from({ length: items.length / 2 }, (_, k) => [items[2 * k], items[2 * k + 1]] as [Cbor, Cbor]))
+		if (items.length % 2 && major === 5) refuse("cbor: odd map")
+		const value =
+			major === 4
+				? items
+				: entries(Array.from({ length: items.length / 2 }, (_, k) => [items[2 * k], items[2 * k + 1]] as [Cbor, Cbor]))
+		INDEFINITE.add(value)
+		return value
 	}
 	const definite = (major: number, n: number, outermost: boolean): Cbor => {
 		switch (major) {
@@ -129,6 +136,34 @@ export type NitroAttestation = {
 
 const asBytes = (v: Cbor | undefined, what: string): Uint8Array => (v instanceof Uint8Array ? v : refuse(`${what} is not a byte string`))
 
+/** `NitroValidator.ATTESTATION_TBS_PREFIX`'s preimage: the Sig_structure's head and context, ES384's protected header, no AAD. */
+export const ATTESTATION_TBS_PREFIX: Hex = "0x846a5369676e61747572653144a101382240"
+
+/** The document's keys NitroValidator reads, each with the type it requires; any other key reverts there. */
+const DOCUMENT_KEYS: Record<string, (v: Cbor) => boolean> = {
+	module_id: (v) => typeof v === "string",
+	digest: (v) => typeof v === "string",
+	timestamp: (v) => typeof v === "number",
+	certificate: (v) => v instanceof Uint8Array,
+	public_key: (v) => v === null || v instanceof Uint8Array,
+	user_data: (v) => v === null || v instanceof Uint8Array,
+	nonce: (v) => v === null || v instanceof Uint8Array,
+	cabundle: (v) => Array.isArray(v) && !INDEFINITE.has(v) && v.every((c) => c instanceof Uint8Array),
+	pcrs: (v) => v instanceof Map && !INDEFINITE.has(v) && [...v].every(([k, b], i) => k === i && b instanceof Uint8Array),
+}
+
+/**
+ * The document as NitroValidator parses it on chain: only its keys, each of its type, a definite cabundle of byte
+ * strings, and a definite pcrs map keyed 0, 1, 2… in order. A document it would revert on is refused before any gas.
+ */
+function assertDocumentProfile(doc: Map<Cbor, Cbor>): void {
+	for (const [k, v] of doc) {
+		const check = typeof k === "string" ? DOCUMENT_KEYS[k] : undefined
+		if (!check) refuse(`the document has the key ${String(k)}, which NitroValidator refuses`)
+		else if (!check(v)) refuse(`the document's ${String(k)} is not of the form NitroValidator reads`)
+	}
+}
+
 /**
  * The document's fields and what `registerTee` takes, read without verifying the signature; the registry verifies it.
  * @throws GuardError `attestation` for anything but a COSE_Sign1 over an NSM document with PCR0..2, a certificate, a
@@ -143,6 +178,7 @@ export function parseAttestation(cose: Uint8Array): NitroAttestation {
 	const body = asBytes(payload, "the payload")
 	const doc = readCbor(body, false)
 	if (!(doc instanceof Map)) refuse("the attestation's payload is not a map")
+	assertDocumentProfile(doc as Map<Cbor, Cbor>)
 	const get = (k: string) => (doc as Map<Cbor, Cbor>).get(k)
 	const moduleId = get("module_id")
 	const timestamp = get("timestamp")
@@ -159,6 +195,10 @@ export function parseAttestation(cose: Uint8Array): NitroAttestation {
 	if (!Array.isArray(bundle) || bundle.length === 0) refuse("cabundle is missing or empty")
 	const userData = asBytes(get("user_data"), "user_data")
 	if (userData.length !== 32) refuse("user_data is not 32 bytes")
+	const tbs = toHex(sigStructure(prot, body))
+	if (!tbs.startsWith(ATTESTATION_TBS_PREFIX)) refuse("the protected header is not ES384's alone, which NitroValidator requires")
+	const sig = asBytes(signature, "the signature")
+	if (sig.length !== 96) refuse(`the signature is ${sig.length} bytes, not ES384's 96`)
 	return {
 		moduleId: moduleId as string,
 		timestampMs: timestamp as number,
@@ -166,8 +206,8 @@ export function parseAttestation(cose: Uint8Array): NitroAttestation {
 		certificate: toHex(asBytes(get("certificate"), "certificate")),
 		cabundle: (bundle as Cbor[]).map((c, i) => toHex(asBytes(c, `cabundle[${i}]`))),
 		userData: toHex(userData),
-		tbs: toHex(sigStructure(prot, body)),
-		signature: toHex(asBytes(signature, "the signature")),
+		tbs,
+		signature: toHex(sig),
 	}
 }
 

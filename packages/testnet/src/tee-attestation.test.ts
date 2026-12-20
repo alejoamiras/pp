@@ -3,7 +3,14 @@ import { fileURLToPath } from "node:url"
 import { keccak256 } from "viem"
 import { describe, expect, it } from "vitest"
 import { GuardError } from "./errors"
-import { ATTESTATION_USER_DATA_DOMAIN, attestedEnclave, parseAttestation, readCbor, userDataOf } from "./tee-attestation"
+import {
+	ATTESTATION_TBS_PREFIX,
+	ATTESTATION_USER_DATA_DOMAIN,
+	attestedEnclave,
+	parseAttestation,
+	readCbor,
+	userDataOf,
+} from "./tee-attestation"
 
 const fixture = (name: string) => {
 	const rpc = JSON.parse(readFileSync(fileURLToPath(new URL(`../fixtures/${name}.rpc-result.json`, import.meta.url)), "utf8"))
@@ -42,6 +49,32 @@ describe("a real attestation", () => {
 		)
 	})
 
+	describe("refuses what NitroValidator would revert on, before any gas", () => {
+		const { cose } = fixture("nitro-run3")
+		const [prot, , payload, sig] = readCbor(cose, true) as [Uint8Array, unknown, Uint8Array, Uint8Array]
+		const head = (major: number, n: number) =>
+			n < 24 ? [(major << 5) | n] : n < 256 ? [(major << 5) | 24, n] : [(major << 5) | 25, n >> 8, n & 0xff]
+		const bstr = (b: Uint8Array) => [...head(2, b.length), ...b]
+		const sign1 = (p = prot, body = payload, s = sig) => new Uint8Array([0xd2, 0x84, ...bstr(p), 0xa0, ...bstr(body), ...bstr(s)])
+		const pcrsAt = Buffer.from(payload).indexOf(Buffer.from("dpcrs", "latin1")) + 5
+		const reKeyed = Uint8Array.from(payload)
+		reKeyed[pcrsAt + 1 + 1 + 2 + 48] = 0x11
+		it.each([
+			["the recording as it is", sign1(), undefined],
+			[
+				"a document key it does not read",
+				new Uint8Array([...sign1(prot, new Uint8Array([...payload.subarray(0, -1), 0x64, ...Buffer.from("xtra"), 0xf6, 0xff]))]),
+				/key xtra/,
+			],
+			["pcrs keyed out of order", sign1(prot, reKeyed), /pcrs is not of the form/],
+			["another protected header", sign1(new Uint8Array([0xa1, 0x01, 0x26])), /not ES384's alone/],
+			["a 95-byte signature", sign1(prot, payload, sig.subarray(1)), /95 bytes, not ES384's 96/],
+		] as const)("%s", (_, doc, why) => {
+			if (why) expect(() => parseAttestation(doc)).toThrow(why)
+			else expect(parseAttestation(doc).tbs.startsWith(ATTESTATION_TBS_PREFIX)).toBe(true)
+		})
+	})
+
 	it("binds the contract's domain", () => {
 		const lib = readFileSync(
 			fileURLToPath(new URL("../../../contracts/bridge/evm/src/tee/TEERegistrationLib.sol", import.meta.url)),
@@ -50,6 +83,14 @@ describe("a real attestation", () => {
 		expect(lib).toMatch(
 			new RegExp(`ATTESTATION_USER_DATA_DOMAIN = bytes12\\("${ATTESTATION_USER_DATA_DOMAIN.replace(/\./g, "\\.")}"\\)`),
 		)
+	})
+
+	it("binds NitroValidator's Sig_structure prefix", () => {
+		const validator = readFileSync(
+			fileURLToPath(new URL("../../../contracts/bridge/evm/src/tee/nitro/NitroValidator.sol", import.meta.url)),
+			"utf8",
+		)
+		expect(validator).toContain(`ATTESTATION_TBS_PREFIX = ${keccak256(ATTESTATION_TBS_PREFIX)};`)
 	})
 })
 

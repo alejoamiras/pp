@@ -1,13 +1,12 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { type Hash, type Hex, keccak256, type TransactionReceipt } from "viem"
 import { withFileLock } from "@pp/run-isolation/lock"
+import { type Hash, type Hex, keccak256, type TransactionReceipt } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { describe, expect, it } from "vitest"
-import { GuardError } from "./errors"
 import { anvilKey } from "./rehearse/local-chain"
 import { appendRow, initLedger, openLedger, parseLedger } from "./sepolia-spend"
-import { BASE_FEE_STOP_WEI, type KeyedTx, MAX_FEE_WEI, PENDING_BLOCKS, type SendIo, sendAll } from "./tee-send"
+import { BASE_FEE_STOP_WEI, CONFIRMATIONS, type KeyedTx, MAX_FEE_WEI, PENDING_BLOCKS, type SendIo, sendAll } from "./tee-send"
 import { scratchHome } from "./test-support"
 
 const account = privateKeyToAccount(anvilKey(0))
@@ -17,6 +16,7 @@ const txs: KeyedTx[] = [
 	{ step: "two", to: TO, data: "0x02", gas: 200_000n },
 ]
 const ETH = 10n ** 18n
+const blockHash = (n: bigint, fork = 0) => keccak256(`0x${n.toString(16).padStart(8, "0")}${fork.toString(16).padStart(2, "0")}`)
 
 type Chain = {
 	block: bigint
@@ -27,11 +27,24 @@ type Chain = {
 	reverts: Set<string>
 	simulateFails: boolean
 	receipts: Map<string, TransactionReceipt>
+	/** Heights whose canonical block is another than the one a receipt names. */
+	orphaned: Set<bigint>
 	sent: Hex[]
+	keyReads: number
 }
 
+const receiptAt = (hash: Hash, block: bigint, status: "success" | "reverted" = "success", fork = 0): TransactionReceipt =>
+	({
+		transactionHash: hash,
+		blockNumber: block,
+		blockHash: blockHash(block, fork),
+		gasUsed: 21_000n,
+		effectiveGasPrice: 150_000_000n,
+		status,
+	}) as TransactionReceipt
+
 /** An io over an in-memory chain whose block number moves on each read, so confirmations and timeouts pass at once. */
-function fakeIo(over: Partial<Chain> = {}): { io: SendIo; chain: Chain; ledger: string } {
+function fakeIo(over: Partial<Chain> = {}, signerOf = () => account): { io: SendIo; chain: Chain; ledger: string } {
 	const chain: Chain = {
 		block: 100n,
 		baseFee: 100_000_000n,
@@ -41,31 +54,29 @@ function fakeIo(over: Partial<Chain> = {}): { io: SendIo; chain: Chain; ledger: 
 		reverts: new Set(),
 		simulateFails: false,
 		receipts: new Map(),
+		orphaned: new Set(),
 		sent: [],
+		keyReads: 0,
 		...over,
 	}
 	const ledger = join(scratchHome(), "spend.tsv")
 	initLedger(ledger)
-	const receipt = (hash: Hash, step: string): TransactionReceipt =>
-		({
-			transactionHash: hash,
-			blockNumber: chain.block,
-			gasUsed: 21_000n,
-			effectiveGasPrice: 150_000_000n,
-			status: chain.reverts.has(step) ? "reverted" : "success",
-		}) as TransactionReceipt
 	const l1 = {
-		getBlock: async () => ({ number: chain.block, timestamp: 1_000n + chain.block, baseFeePerGas: chain.baseFee }),
+		getBlock: async (q: { blockNumber?: bigint }) =>
+			q.blockNumber === undefined
+				? { number: chain.block, timestamp: 1_000n + chain.block, baseFeePerGas: chain.baseFee }
+				: { number: q.blockNumber, hash: blockHash(q.blockNumber, chain.orphaned.has(q.blockNumber) ? 1 : 0) },
 		getBlockNumber: async () => chain.block++,
 		getBalance: async () => chain.balance,
-		getTransactionCount: async ({ blockTag }: { blockTag: string }) => chain.sent.length + (blockTag === "pending" ? chain.pending : 0),
+		getTransactionCount: async ({ blockTag }: { blockTag?: string }) =>
+			chain.sent.length + (blockTag === "pending" ? chain.pending : 0),
 		getTransactionReceipt: async ({ hash }: { hash: Hash }) => {
 			const r = chain.receipts.get(hash)
 			if (!r) throw new Error("not found")
 			return r
 		},
 		call: async () => {
-			if (chain.simulateFails) throw new Error("execution reverted")
+			if (chain.simulateFails) throw new Error("execution reverted\nat some depth")
 			return { data: "0x" }
 		},
 	} as unknown as SendIo["l1"]
@@ -77,10 +88,14 @@ function fakeIo(over: Partial<Chain> = {}): { io: SendIo; chain: Chain; ledger: 
 			expect(rows.at(-1), "the reserve row precedes the broadcast").toMatchObject({ kind: "reserve", tx: hash })
 			chain.sent.push(signed)
 			const step = txs[chain.sent.length - 1]?.step ?? ""
-			if (chain.mines) chain.receipts.set(hash, receipt(hash, step))
+			if (chain.mines) chain.receipts.set(hash, receiptAt(hash, chain.block, chain.reverts.has(step) ? "reverted" : "success"))
 			return hash
 		},
-		account,
+		from: account.address,
+		signer: () => {
+			chain.keyReads++
+			return signerOf()
+		},
 		chainId: 11155111,
 		ledger,
 		run: "n3-test",
@@ -93,10 +108,10 @@ function fakeIo(over: Partial<Chain> = {}): { io: SendIo; chain: Chain; ledger: 
 const rowsOf = (ledger: string) => parseLedger(readFileSync(ledger, "utf8"), ledger).map((r) => `${r.step}:${r.kind}`)
 
 describe("the keyed send loop", () => {
-	it("reserves each transaction at its ceiling before broadcasting it, and records its receipt before the next", async () => {
-		const { io, ledger } = fakeIo()
+	it("reserves each transaction at its ceiling before broadcasting it, and records its confirmed receipt before the next", async () => {
+		const { io, chain, ledger } = fakeIo()
 		const receipts = await sendAll(io, txs)
-		expect(receipts.map((r) => r.status)).toEqual(["success", "success"])
+		expect([receipts.map((r) => r.status), chain.keyReads]).toEqual([["success", "success"], 1])
 		const rows = parseLedger(readFileSync(ledger, "utf8"), ledger)
 		expect(rows.map((r) => `${r.step}:${r.kind}:${r.wei}`)).toEqual([
 			`one:reserve:${100_000n * MAX_FEE_WEI}`,
@@ -111,10 +126,24 @@ describe("the keyed send loop", () => {
 		["simulate", { simulateFails: true }],
 		["gas", { pending: 1 }],
 		["spend", { balance: ETH + 100_000n * MAX_FEE_WEI }],
-	] as const)("refuses %s before signing anything", async (guard, over) => {
+	] as const)("refuses %s before reading the key or signing anything", async (guard, over) => {
 		const { io, chain, ledger } = fakeIo(over)
 		await expect(sendAll(io, txs)).rejects.toMatchObject({ guard })
-		expect([chain.sent.length, rowsOf(ledger)]).toEqual([0, []])
+		expect([chain.keyReads, chain.sent.length, rowsOf(ledger)]).toEqual([0, 0, []])
+	})
+
+	it("refuses a key for another account than the file's, before signing", async () => {
+		const { io, chain } = fakeIo({}, () => privateKeyToAccount(anvilKey(1)))
+		await expect(sendAll(io, txs)).rejects.toMatchObject({ guard: "account" })
+		expect([chain.keyReads, chain.sent.length]).toEqual([1, 0])
+	})
+
+	it("refuses while another run holds the ledger's lock, reading no key", async () => {
+		const { io, chain, ledger } = fakeIo()
+		const inner = await withFileLock(`${ledger}.lock`, { staleMs: 60_000, waitMs: 1_000 }, () =>
+			sendAll(io, txs).catch((e: unknown) => e),
+		)
+		expect([inner?.value, chain.keyReads, chain.sent.length]).toEqual([expect.objectContaining({ guard: "ledger" }), 0, 0])
 	})
 
 	it("ends the run on a revert with its receipt recorded, and sends nothing after it", async () => {
@@ -123,31 +152,38 @@ describe("the keyed send loop", () => {
 		expect([chain.sent.length, rowsOf(ledger)]).toEqual([1, ["one:reserve", "one:receipt"]])
 	})
 
-	it("stops on a send unmined after the pending window, which refuses the next run until it mines", async () => {
+	it("counts no receipt whose block a reorganization replaced, and waits for the canonical one", async () => {
+		const { io, chain, ledger } = fakeIo({ mines: false })
+		const broadcast = io.broadcast
+		io.broadcast = async (signed) => {
+			const hash = await broadcast(signed)
+			const first = receiptAt(hash, chain.block)
+			chain.receipts.set(hash, { ...first, gasUsed: 1n })
+			chain.orphaned.add(first.blockNumber)
+			// The reorganized chain carries it two blocks later, at another gas figure.
+			setTimeout(() => chain.receipts.set(hash, receiptAt(hash, first.blockNumber + 2n)), 5)
+			return hash
+		}
+		const [receipt] = await sendAll(io, [txs[0] as KeyedTx])
+		expect(receipt?.gasUsed).toBe(21_000n)
+		expect(parseLedger(readFileSync(ledger, "utf8"), ledger).map((r) => r.wei)).toEqual([
+			100_000n * MAX_FEE_WEI,
+			21_000n * 150_000_000n,
+		])
+	})
+
+	it("stops on a send unmined after the pending window, which refuses the next run until it mines and confirms", async () => {
 		const { io, chain, ledger } = fakeIo({ mines: false })
 		await expect(sendAll(io, txs)).rejects.toMatchObject({ guard: "gas" })
 		expect(chain.block).toBeGreaterThanOrEqual(100n + PENDING_BLOCKS)
-		const err = await sendAll(io, txs).catch((e: unknown) => e)
-		expect([err instanceof GuardError && err.guard, chain.sent.length, rowsOf(ledger)]).toEqual(["ledger", 1, ["one:reserve"]])
+		await expect(sendAll(io, txs)).rejects.toMatchObject({ guard: "ledger" })
+		expect([chain.keyReads, chain.sent.length, rowsOf(ledger)]).toEqual([1, 1, ["one:reserve"]])
 		const hash = keccak256(chain.sent[0] as Hex)
-		chain.receipts.set(hash, {
-			transactionHash: hash,
-			blockNumber: chain.block,
-			gasUsed: 1n,
-			effectiveGasPrice: 1n,
-		} as TransactionReceipt)
+		chain.receipts.set(hash, receiptAt(hash, chain.block + CONFIRMATIONS))
 		chain.mines = true
 		chain.sent.length = 0
 		await sendAll(io, [txs[1] as KeyedTx])
 		expect(rowsOf(ledger)).toEqual(["one:reserve", "reconcile:receipt", "two:reserve", "two:receipt"])
-	})
-
-	it("refuses while another run holds the ledger's lock, sending nothing", async () => {
-		const { io, chain, ledger } = fakeIo()
-		const inner = await withFileLock(`${ledger}.lock`, { staleMs: 60_000, waitMs: 1_000 }, () =>
-			sendAll(io, txs).catch((e: unknown) => e),
-		)
-		expect([inner?.value, chain.sent.length, rowsOf(ledger)]).toEqual([expect.objectContaining({ guard: "ledger" }), 0, []])
 	})
 
 	it("counts a reserve another run left against the cap, at its full ceiling", async () => {

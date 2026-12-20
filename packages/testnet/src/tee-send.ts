@@ -1,9 +1,9 @@
 /**
  * The keyed send loop `tee-register` and `cosign-settle` share. Each transaction is simulated, priced by a fixed fee
  * policy, checked against the ledger's cap and the deployer's floor with nothing of the sender's in flight, signed
- * here, reserved in the ledger, and only then broadcast; its receipt and two confirmations come before the next.
+ * here, reserved in the ledger, and only then broadcast; its receipt counts once two confirmations deep on the
+ * canonical chain, before the next is checked. The first transaction's checks all run before the key is read.
  */
-import { closeSync } from "node:fs"
 import { withFileLock } from "@pp/run-isolation/lock"
 import {
 	type Address,
@@ -15,8 +15,8 @@ import {
 	type PublicClient,
 	type TransactionReceipt,
 } from "viem"
-import { GuardError } from "./errors"
-import { appendRow, assertSpend, type LedgerRow, openLedger, programSpend } from "./sepolia-spend"
+import { firstLine, GuardError } from "./errors"
+import { assertSpend, HeldLedger, type LedgerRow, programSpend } from "./sepolia-spend"
 
 /** EIP-1559, explicit: a 0.1 gwei tip under a 0.25 gwei cap, and no send while the base fee is above 0.15 gwei. */
 export const TIP_WEI = 100_000_000n
@@ -30,17 +30,22 @@ export const CONFIRMATIONS = 2n
 
 export type KeyedTx = { step: string; to: Address; data: Hex; gas: bigint }
 
+type Head = { number: bigint; timestamp: bigint; baseFeePerGas?: bigint | null }
+
 export type SendIo = {
 	/** Reads: the run's read endpoint. */
 	l1: Pick<PublicClient, "getBlock" | "getBlockNumber" | "getBalance" | "getTransactionCount" | "getTransactionReceipt" | "call">
 	/** Broadcasts a signed transaction through the send endpoint and returns the hash it answers. */
 	broadcast: (signed: Hex) => Promise<Hash>
-	account: LocalAccount
+	/** The deployment file's sender, which every check before the key read uses. */
+	from: Address
+	/** Reads the key; called once, after the first transaction's checks, inside the ledger's lock. */
+	signer: () => LocalAccount
 	chainId: number
 	ledger: string
 	run: string
 	/** Before transaction `k`, with `left` transactions to go counting this one: the caller's own deadline, if any. */
-	before?: (k: number, left: number, latest: { number: bigint; timestamp: bigint }) => void
+	before?: (k: number, left: number, latest: Head) => void
 	pollMs?: number
 	log: (line: string) => void
 	now?: () => Date
@@ -52,15 +57,6 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 export const remainingCeiling = (txs: readonly KeyedTx[], k: number): bigint =>
 	txs.slice(k).reduce((sum, t) => sum + t.gas * MAX_FEE_WEI, 0n)
 
-function withLedger<T>(io: SendIo, f: (fd: number, rows: LedgerRow[]) => T): T {
-	const { fd, rows } = openLedger(io.ledger)
-	try {
-		return f(fd, rows)
-	} finally {
-		closeSync(fd)
-	}
-}
-
 const row = (io: SendIo, step: string, kind: LedgerRow["kind"], tx: Hash, wei: bigint): LedgerRow => ({
 	utc: (io.now?.() ?? new Date()).toISOString(),
 	run: io.run,
@@ -70,26 +66,47 @@ const row = (io: SendIo, step: string, kind: LedgerRow["kind"], tx: Hash, wei: b
 	wei,
 })
 
+const receiptOf = (io: SendIo, hash: Hash) => io.l1.getTransactionReceipt({ hash }).catch(() => undefined)
+
 /**
- * Settles every reserve the ledger holds without a receipt: one that mined gets its receipt row; one that has not
- * stays an obligation, and the run stops before sending anything more.
- * @throws GuardError `ledger` naming the transaction still open
+ * `hash`'s receipt once it is `CONFIRMATIONS` deep and its block is still the canonical one at its height. A receipt
+ * that a reorganization takes away is waited for again; none within `PENDING_BLOCKS` of `from` stops the run.
+ * @throws GuardError `gas` naming the transaction, which stays an obligation
  */
-export async function reconcile(io: SendIo): Promise<void> {
-	const open = withLedger(io, (_fd, rows) => programSpend(rows).open)
-	for (const tx of open) {
-		const receipt = await io.l1.getTransactionReceipt({ hash: tx }).catch(() => undefined)
-		if (!receipt)
+async function settled(io: SendIo, hash: Hash, from: bigint): Promise<TransactionReceipt> {
+	for (;;) {
+		const receipt = await receiptOf(io, hash)
+		const tip = await io.l1.getBlockNumber()
+		if (receipt && tip >= receipt.blockNumber + CONFIRMATIONS) {
+			const block = await io.l1.getBlock({ blockNumber: receipt.blockNumber })
+			if (block.hash === receipt.blockHash) return receipt
+		}
+		if (!receipt && tip >= from + PENDING_BLOCKS)
+			throw new GuardError("gas", `${hash} is unmined after ${PENDING_BLOCKS} blocks: it stays an obligation; nothing more is sent`)
+		await sleep(io.pollMs ?? 3_000)
+	}
+}
+
+/**
+ * Settles every reserve the ledger holds without a receipt: one that mined gets its receipt row once confirmed; one
+ * that has not stays an obligation, and the run stops before sending anything more.
+ * @throws GuardError `ledger` naming the transaction still open, or `gas` as {@link settled}
+ */
+async function reconcile(io: SendIo, ledger: HeldLedger): Promise<void> {
+	for (const tx of programSpend(ledger.rows()).open) {
+		const first = await receiptOf(io, tx)
+		if (!first)
 			throw new GuardError(
 				"ledger",
 				`${tx} is reserved in the ledger and has no receipt: it is an obligation; resolve it before any send`,
 			)
-		withLedger(io, (fd) => appendRow(fd, row(io, "reconcile", "receipt", tx, receipt.gasUsed * receipt.effectiveGasPrice)))
+		const receipt = await settled(io, tx, first.blockNumber)
+		ledger.append(row(io, "reconcile", "receipt", tx, receipt.gasUsed * receipt.effectiveGasPrice))
 		io.log(`reconciled ${tx}: mined in block ${receipt.blockNumber}`)
 	}
 }
 
-/** The signed bytes say what was asked: this chain, this nonce and target, no value, the policy's fees and gas. */
+/** The signed bytes say what was asked: this chain, nonce, target and data, no value or access list, the policy's fees. */
 function assertSigned(signed: Hex, io: SendIo, tx: KeyedTx, nonce: number): void {
 	const s = parseTransaction(signed)
 	const ok =
@@ -97,52 +114,64 @@ function assertSigned(signed: Hex, io: SendIo, tx: KeyedTx, nonce: number): void
 		s.chainId === io.chainId &&
 		s.nonce === nonce &&
 		s.to?.toLowerCase() === tx.to.toLowerCase() &&
+		(s.data ?? "0x").toLowerCase() === tx.data.toLowerCase() &&
 		(s.value ?? 0n) === 0n &&
+		(s.accessList ?? []).length === 0 &&
 		s.gas === tx.gas &&
 		s.maxFeePerGas === MAX_FEE_WEI &&
 		s.maxPriorityFeePerGas === TIP_WEI
 	if (!ok) throw new Error(`the signed ${tx.step} transaction is not the one asked for`)
 }
 
-async function mined(io: SendIo, hash: Hash, from: bigint): Promise<TransactionReceipt> {
-	for (;;) {
-		const receipt = await io.l1.getTransactionReceipt({ hash }).catch(() => undefined)
-		if (receipt) return receipt
-		if ((await io.l1.getBlockNumber()) >= from + PENDING_BLOCKS)
-			throw new GuardError("gas", `${hash} is unmined after ${PENDING_BLOCKS} blocks: it stays an obligation; nothing more is sent`)
-		await sleep(io.pollMs ?? 3_000)
-	}
-}
-
-async function confirmed(io: SendIo, block: bigint): Promise<void> {
-	while ((await io.l1.getBlockNumber()) < block + CONFIRMATIONS) await sleep(io.pollMs ?? 3_000)
-}
-
-/** One transaction's checks, all against the latest block: deadline, base fee, simulation, nonce, cap and floor. */
-async function preflight(io: SendIo, txs: readonly KeyedTx[], k: number): Promise<number> {
-	const tx = txs[k] as KeyedTx
-	if (tx.gas <= 0n || tx.gas > TX_GAS_CAP) throw new Error(`${tx.step}'s gas limit ${tx.gas} is outside (0, 2^24]`)
+/** The latest block, after the caller's deadline for `txs[k]`, refused when its base fee is above the stop. */
+async function latestHead(io: SendIo, txs: readonly KeyedTx[], k: number): Promise<Head> {
 	const latest = await io.l1.getBlock({ blockTag: "latest" })
 	io.before?.(k, txs.length - k, latest)
 	const base = latest.baseFeePerGas
 	if (base === null || base === undefined || base > BASE_FEE_STOP_WEI)
 		throw new GuardError("fees", `the latest base fee ${base ?? "unknown"} wei is above ${BASE_FEE_STOP_WEI}; nothing more is sent`)
-	await io.l1.call({ account: io.account.address, to: tx.to, data: tx.data, gas: tx.gas, blockNumber: latest.number }).catch((e) => {
-		throw new GuardError(
-			"simulate",
-			`${tx.step} would revert at block ${latest.number}: ${e instanceof Error ? e.message.split("\n")[0] : String(e)}`,
-		)
+	return latest
+}
+
+/** One transaction's checks against one latest block: deadline, base fee, simulation, nothing open, nonce, cap and floor. */
+async function preflight(io: SendIo, ledger: HeldLedger, txs: readonly KeyedTx[], k: number): Promise<number> {
+	const tx = txs[k] as KeyedTx
+	if (tx.gas <= 0n || tx.gas > TX_GAS_CAP) throw new Error(`${tx.step}'s gas limit ${tx.gas} is outside (0, 2^24]`)
+	const blockNumber = (await latestHead(io, txs, k)).number
+	await io.l1.call({ account: io.from, to: tx.to, data: tx.data, gas: tx.gas, blockNumber }).catch((e) => {
+		throw new GuardError("simulate", `${tx.step} would revert at block ${blockNumber}: ${firstLine(e)}`)
 	})
-	await reconcile(io)
+	const rows = ledger.rows()
+	const open = programSpend(rows).open
+	if (open.length) throw new GuardError("ledger", `${open.join(", ")} is reserved with no receipt; nothing more is sent`)
 	const [nonce, pending] = await Promise.all([
-		io.l1.getTransactionCount({ address: io.account.address, blockTag: "latest" }),
-		io.l1.getTransactionCount({ address: io.account.address, blockTag: "pending" }),
+		io.l1.getTransactionCount({ address: io.from, blockNumber }),
+		io.l1.getTransactionCount({ address: io.from, blockTag: "pending" }),
 	])
 	if (pending !== nonce)
 		throw new GuardError("gas", `the sender has ${pending - nonce} transaction(s) in flight (nonce ${nonce}, pending ${pending})`)
-	const balance = await io.l1.getBalance({ address: io.account.address, blockTag: "latest" })
-	withLedger(io, (_fd, rows) => assertSpend({ rows, balance, remainingCeiling: remainingCeiling(txs, k) }))
+	const balance = await io.l1.getBalance({ address: io.from, blockNumber })
+	assertSpend({ rows, balance, remainingCeiling: remainingCeiling(txs, k) })
 	return nonce
+}
+
+/** Signs `txs[k]` at `nonce`, checks the bytes, and holds the deadline and the fee stop once more before the broadcast. */
+async function signed(io: SendIo, account: LocalAccount, txs: readonly KeyedTx[], k: number, nonce: number): Promise<Hex> {
+	const tx = txs[k] as KeyedTx
+	const raw = await account.signTransaction({
+		type: "eip1559",
+		chainId: io.chainId,
+		nonce,
+		to: tx.to,
+		data: tx.data,
+		gas: tx.gas,
+		value: 0n,
+		maxFeePerGas: MAX_FEE_WEI,
+		maxPriorityFeePerGas: TIP_WEI,
+	})
+	assertSigned(raw, io, tx, nonce)
+	await latestHead(io, txs, k)
+	return raw
 }
 
 /** How long a run's ledger lock may go unrenewed before another host's run takes it; a dead holder's on this host goes at once. */
@@ -151,46 +180,46 @@ const LEDGER_LOCK_STALE_MS = 120_000
 const LEDGER_LOCK_WAIT_MS = 1_000
 
 /**
- * Sends `txs` in order, each after its checks, and returns their receipts, holding `<ledger>.lock` throughout so two
- * runs never both pass the cap on the same spend. A reverted transaction keeps its receipt row and ends the run.
+ * Sends `txs` in order, each after its checks, and returns their confirmed receipts, holding `<ledger>.lock` and one
+ * descriptor of the ledger throughout so two runs never both pass the cap on the same spend. The key is read once the
+ * first transaction's checks pass. A reverted transaction keeps its receipt row and ends the run.
  * @throws GuardError `ledger` while another run holds the lock; `fees`, `gas`, `ledger`, `simulate`, `spend` or the
- * caller's own, before the transaction it names is signed; Error for a revert, naming its hash
+ * caller's own before the transaction it names is signed; `account` when the key is not `from`'s; `gas` for a send
+ * left unmined; Error for a revert, naming its hash
  */
 export async function sendAll(io: SendIo, txs: readonly KeyedTx[]): Promise<TransactionReceipt[]> {
-	const held = await withFileLock(`${io.ledger}.lock`, { staleMs: LEDGER_LOCK_STALE_MS, waitMs: LEDGER_LOCK_WAIT_MS }, () =>
-		sendLocked(io, txs),
-	)
+	const held = await withFileLock(`${io.ledger}.lock`, { staleMs: LEDGER_LOCK_STALE_MS, waitMs: LEDGER_LOCK_WAIT_MS }, async () => {
+		const ledger = HeldLedger.open(io.ledger)
+		try {
+			return await sendHeld(io, ledger, txs)
+		} finally {
+			ledger.close()
+		}
+	})
 	if (!held) throw new GuardError("ledger", `another run holds ${io.ledger}.lock; rerun once it ends`)
 	return held.value
 }
 
-async function sendLocked(io: SendIo, txs: readonly KeyedTx[]): Promise<TransactionReceipt[]> {
+async function sendHeld(io: SendIo, ledger: HeldLedger, txs: readonly KeyedTx[]): Promise<TransactionReceipt[]> {
+	await reconcile(io, ledger)
+	let nonce = await preflight(io, ledger, txs, 0)
+	const account = io.signer()
+	if (account.address.toLowerCase() !== io.from.toLowerCase())
+		throw new GuardError("account", `the deployer key is for ${account.address}, the file expects ${io.from}`)
 	const receipts: TransactionReceipt[] = []
 	for (const [k, tx] of txs.entries()) {
-		const nonce = await preflight(io, txs, k)
-		const signed = await io.account.signTransaction({
-			type: "eip1559",
-			chainId: io.chainId,
-			nonce,
-			to: tx.to,
-			data: tx.data,
-			gas: tx.gas,
-			value: 0n,
-			maxFeePerGas: MAX_FEE_WEI,
-			maxPriorityFeePerGas: TIP_WEI,
-		})
-		assertSigned(signed, io, tx, nonce)
-		const hash = keccak256(signed)
+		if (k > 0) nonce = await preflight(io, ledger, txs, k)
+		const raw = await signed(io, account, txs, k, nonce)
+		const hash = keccak256(raw)
 		const from = await io.l1.getBlockNumber()
-		withLedger(io, (fd) => appendRow(fd, row(io, tx.step, "reserve", hash, tx.gas * MAX_FEE_WEI)))
+		ledger.append(row(io, tx.step, "reserve", hash, tx.gas * MAX_FEE_WEI))
 		io.log(`${tx.step}: reserved ${hash} (nonce ${nonce}, gas ${tx.gas})`)
-		const answered = await io.broadcast(signed)
+		const answered = await io.broadcast(raw)
 		if (answered.toLowerCase() !== hash.toLowerCase()) throw new Error(`the send endpoint answered ${answered} for ${hash}`)
-		const receipt = await mined(io, hash, from)
-		withLedger(io, (fd) => appendRow(fd, row(io, tx.step, "receipt", hash, receipt.gasUsed * receipt.effectiveGasPrice)))
+		const receipt = await settled(io, hash, from)
+		ledger.append(row(io, tx.step, "receipt", hash, receipt.gasUsed * receipt.effectiveGasPrice))
 		if (receipt.status !== "success") throw new Error(`${tx.step} reverted in ${hash} (block ${receipt.blockNumber})`)
-		io.log(`${tx.step}: mined ${hash} in block ${receipt.blockNumber}, gas ${receipt.gasUsed}`)
-		await confirmed(io, receipt.blockNumber)
+		io.log(`${tx.step}: mined ${hash} in block ${receipt.blockNumber}, gas ${receipt.gasUsed}, ${CONFIRMATIONS} confirmations`)
 		receipts.push(receipt)
 	}
 	return receipts

@@ -45,6 +45,8 @@ export const PORTAL_ABI = parseAbi([
 	"error UnregisteredSigner(address signer)",
 	"error CosignRejected()",
 	"error ExitAlreadyPaid(bytes32 exitId)",
+	"function exitPaid(bytes32 exitId) view returns (bool)",
+	"event ExitSettled(address indexed payee, uint256 amount, uint256 indexed label, bytes32 indexed exitId, uint256 epoch, uint256 leafId)",
 	"error ExceedsReserve(uint256 outstanding, uint256 amount)",
 	"error UnknownCheckpoint(uint256 checkpointNumber)",
 	"error UnprovenCheckpoint(uint256 checkpointNumber, uint256 proven)",

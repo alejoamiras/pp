@@ -3,7 +3,19 @@
  * and a checkpoint the co-signature does not cover, whose `eth_call` must fail on the signer before the real settle is
  * sent; the leaf is consumed before the co-signature is checked, so that is the only rejection observable.
  */
-import { type Address, decodeErrorResult, encodeFunctionData, type Hex, isAddress, isHex, type PublicClient } from "viem"
+import {
+	type Address,
+	decodeErrorResult,
+	encodeFunctionData,
+	type Hex,
+	isAddress,
+	isAddressEqual,
+	isHex,
+	parseAbi,
+	parseEventLogs,
+	type PublicClient,
+	type TransactionReceipt,
+} from "viem"
 import { z } from "zod"
 import { GuardError } from "./errors"
 import type { KeyedTx } from "./tee-send"
@@ -61,17 +73,25 @@ export function settleData(e: Exit, checkpointNumber: string = e.cosign.checkpoi
 
 export const settleTx = (portal: Address, e: Exit): KeyedTx => ({ step: "settle", to: portal, data: settleData(e), gas: SETTLE_GAS })
 
-/** The first revert data along `e`'s cause chain, where viem nests the endpoint's answer. */
-function revertData(e: unknown): Hex | undefined {
+/** viem's names for an endpoint's answer that the call reverted, as opposed to a failed request. */
+const REVERTS = new Set(["ExecutionRevertedError", "RawContractError", "ContractFunctionRevertedError"])
+
+/** The revert along `e`'s cause chain, where viem nests the endpoint's answer: its data when it carries any. */
+function revertIn(e: unknown): { data?: Hex } | undefined {
+	let reverted = false
 	for (let c: unknown = e, depth = 0; c && depth < 16; c = (c as { cause?: unknown }).cause, depth++) {
 		const d = (c as { data?: unknown }).data
 		const raw = typeof d === "string" ? d : (d as { data?: unknown } | undefined)?.data
-		if (typeof raw === "string" && isHex(raw) && raw.length >= 10) return raw
+		if (typeof raw === "string" && isHex(raw) && raw.length >= 10) return { data: raw }
+		reverted ||= REVERTS.has((c as { name?: unknown }).name as string)
 	}
-	return undefined
+	return reverted ? {} : undefined
 }
 
-/** The revert of `eth_call(data)` decoded against the portal's errors, or `undefined` when it does not revert. */
+/**
+ * The revert of `eth_call(data)` decoded against the portal's errors, or `undefined` when it does not revert.
+ * @throws the call's own error when it failed without reverting (a timeout, a refused request), which is no answer
+ */
 export async function revertOf(
 	l1: Pick<PublicClient, "call">,
 	from: Address,
@@ -82,15 +102,58 @@ export async function revertOf(
 		await l1.call({ account: from, to, data })
 		return undefined
 	} catch (e) {
-		const raw = revertData(e)
-		if (!raw) return { name: "unknown", args: [] }
+		const r = revertIn(e)
+		if (!r) throw e
+		if (!r.data) return { name: "revert without data", args: [] }
 		try {
-			const r = decodeErrorResult({ abi: PORTAL_ABI, data: raw })
-			return { name: r.errorName, args: r.args ?? [] }
+			const decoded = decodeErrorResult({ abi: PORTAL_ABI, data: r.data })
+			return { name: decoded.errorName, args: decoded.args ?? [] }
 		} catch {
-			return { name: raw.slice(0, 10), args: [] }
+			return { name: r.data.slice(0, 10), args: [] }
 		}
 	}
+}
+
+const TRANSFER = parseAbi(["event Transfer(address indexed from, address indexed to, uint256 value)"])
+
+/**
+ * The confirmed settle paid this exit: its receipt holds the portal's `ExitSettled` for the payee, amount and exit id
+ * and the asset's transfer of exactly the amount from the portal to the payee, `exitPaid` holds at its block, and
+ * replaying the exit reverts.
+ * @throws Error naming what the receipt or the chain does not show
+ */
+export async function assertSettled(
+	l1: Pick<PublicClient, "call" | "readContract">,
+	portal: Address,
+	asset: Address,
+	from: Address,
+	e: Exit,
+	receipt: TransactionReceipt,
+): Promise<{ replay: string }> {
+	const amount = BigInt(e.amount)
+	const settledLog = parseEventLogs({ abi: PORTAL_ABI, eventName: "ExitSettled", logs: receipt.logs }).filter(
+		(l) => isAddressEqual(l.address, portal) && l.args.exitId === e.cosign.exitId,
+	)
+	const [s] = settledLog
+	if (settledLog.length !== 1 || !s || !isAddressEqual(s.args.payee, e.payee as Address) || s.args.amount !== amount)
+		throw new Error(`the settle's receipt holds no single ExitSettled for ${e.cosign.exitId} paying ${amount} to ${e.payee}`)
+	const transfers = parseEventLogs({ abi: TRANSFER, eventName: "Transfer", logs: receipt.logs }).filter(
+		(l) => isAddressEqual(l.address, asset) && isAddressEqual(l.args.from, portal),
+	)
+	const [t] = transfers
+	if (transfers.length !== 1 || !t || !isAddressEqual(t.args.to, e.payee as Address) || t.args.value !== amount)
+		throw new Error(`the settle's receipt holds no single transfer of ${amount} from the portal to ${e.payee}`)
+	const paid = await l1.readContract({
+		address: portal,
+		abi: PORTAL_ABI,
+		functionName: "exitPaid",
+		args: [e.cosign.exitId as Hex],
+		blockNumber: receipt.blockNumber,
+	})
+	if (!paid) throw new Error(`exitPaid(${e.cosign.exitId}) is false at the settle's block ${receipt.blockNumber}`)
+	const replay = await revertOf(l1, from, portal, settleData(e))
+	if (!replay) throw new Error("replaying the settled exit does not revert")
+	return { replay: replay.name }
 }
 
 /**
