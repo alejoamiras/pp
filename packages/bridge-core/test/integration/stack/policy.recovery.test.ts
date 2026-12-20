@@ -88,9 +88,10 @@ describe("the policy signer's recovery, out of process", () => {
 			const payee = freshPayee()
 			const c = await k.settleContext()
 			const exits = { holder: holder.address, label, payee }
+			// The sponsor's payment, three ragequits and the S1's publication fill an entrypoint's five calls.
 			const tickets = [
-				...(await standInRagequits(k, c, { ...exits, amounts: [5n, 5n, 5n, 5n] })),
-				...(await standInRagequits(k, c, { ...exits, amounts: [5n, 5n] })),
+				...(await standInRagequits(k, c, { ...exits, amounts: [5n, 5n, 5n] })),
+				...(await standInRagequits(k, c, { ...exits, amounts: [5n, 5n, 5n] })),
 			]
 			for (const t of tickets) await k.until(client, t, "ready")
 			const proofs = await Promise.all(tickets.map(async (t) => (await k.witness(t))!))
