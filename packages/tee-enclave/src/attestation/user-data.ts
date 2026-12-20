@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/oxide-lib-tee/src/attestation/user_data.ts.
-// Changed: file name, imports and formatting only.
+// Changed: file name, imports and formatting; our domain tag; the domain is a parameter, as in our library.
 
-// TS mirror of `TEERegistrationLib._userDataDigest` in
-// `l1-contracts/src/core/lib/TEERegistrationLib.sol`.
+// TS mirror of `TEERegistrationLib._userDataDigest` in `contracts/bridge/evm/src/tee/TEERegistrationLib.sol`.
 import { Buffer32 } from "@aztec-labs/foundation/buffer"
 import { sha256 } from "@aztec-labs/foundation/crypto/sha256"
 import { zodFor } from "@aztec-labs/foundation/schemas"
@@ -25,9 +24,9 @@ export interface UserData {
 	encPubKeyY: Buffer32
 }
 
-export function serializeUserData(userData: UserData): Buffer {
+export function serializeUserData(userData: UserData, domain: Buffer = ATTESTATION_USER_DATA_DOMAIN): Buffer {
 	return Buffer.concat([
-		ATTESTATION_USER_DATA_DOMAIN,
+		domain,
 		userData.publicKeyX.toBuffer(),
 		userData.publicKeyY.toBuffer(),
 		userData.encPubKeyX.toBuffer(),
@@ -36,12 +35,11 @@ export function serializeUserData(userData: UserData): Buffer {
 }
 
 /**
- * Compute the SHA-256 commitment the enclave is expected to publish in `user_data`. Pass the
- * result as `expectedUserData` to `verifyNitroAttestation`, or compare it directly to a parsed
- * Nitro attestation's `user_data` field. `verifyTeeAttestation` calls this internally.
+ * The SHA-256 commitment the enclave publishes as its attestation's `user_data`, which `TeeRegistry` recomputes from
+ * the registered keys. `domain` is 12 bytes; only a test passes another than the deployed one.
  */
-export function computeAttestationUserData(userData: UserData): Buffer {
-	return sha256(serializeUserData(userData))
+export function computeAttestationUserData(userData: UserData, domain: Buffer = ATTESTATION_USER_DATA_DOMAIN): Buffer {
+	return sha256(serializeUserData(userData, domain))
 }
 
 // TODO(alvaro): `schemas.Buffer32` upstream is `z.string().transform(Buffer32.fromString)`. `Buffer32.fromString`
