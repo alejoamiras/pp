@@ -19,7 +19,7 @@ import { CompleteAddress } from "@aztec-labs/stdlib/contract"
 import { PublicKeys } from "@aztec-labs/stdlib/keys"
 import { type LinkCore, linkPreimageV1 } from "@pp/bridge-spec/aztec/link"
 import { z } from "zod"
-import { BlockHeaderSchema } from "./header"
+import { BlockHeaderSchema, canonical, fq, fr, withFittingStrings } from "./bounds"
 import { ArchivedTxEffectsHintsSchema, boundedArray, membershipWitnessSchema, TxEffectsAtAnchorHintsSchema } from "./hints"
 import type {
 	ArchiveWitness,
@@ -43,17 +43,12 @@ export const LABEL_PATH_MAX_SIBLINGS = 19
  */
 export const CONSTRUCTOR_ARGS = { hub: 3, aspRegistry: 3 } as const
 
-const canonical = (bytes: number, field: string) =>
-	z.string().regex(new RegExp(`^0x[0-9a-fA-F]{${bytes * 2}}$`), `${field} must be ${bytes} bytes of hex`)
-
 const hex = (bytes: number, field: string) => canonical(bytes, field).transform((v) => v as `0x${string}`)
 /** An L1 address in one form, lower-case, whatever case it arrives in: checksum parsers refuse mixed case they cannot verify. */
 const address = (field: string) => canonical(20, field).transform((v) => v.toLowerCase() as `0x${string}`)
 const word = (field: string) => hex(32, field)
 
 // The Aztec schemas these pipe into take hex of any length, zero-padding a short one and ignoring bytes past the end.
-const fr = canonical(32, "a field").pipe(schemas.Fr)
-const fq = canonical(32, "an Fq").pipe(schemas.Fq)
 const aztecAddress = canonical(32, "an Aztec address").pipe(AztecAddress.schema)
 /** A decimal integer below 10^78, as `jsonStringify` writes a bigint; `schemas.BigInt` takes "" and negatives. */
 const uint = z
@@ -126,20 +121,22 @@ export const RegistrationWitnessSchema = zodFor<RegistrationWitness>()(
 /** The portal pays only from a checkpoint from 1 on, and its checkpoint number is a uint256. */
 const checkpoint = uint.refine((n) => n >= 1n && n < 2n ** 256n, "a checkpoint number is from 1 to 2^256 - 1")
 
-export const SettleRequestV2Schema = zodFor<SettleRequestV2>()(
-	z.object({
-		core: LinkCoreSchema,
-		checkpointNumber: checkpoint,
-		archiveRoot: word("archiveRoot"),
-		tx: ArchivedTxEffectsHintsSchema,
-		indexInTx: z
-			.number()
-			.int()
-			.min(0)
-			.max(MAX_L2_TO_L1_MSGS_PER_TX - 1),
-		anchor: ArchiveWitnessSchema,
-		reg: RegistrationWitnessSchema,
-	}),
+export const SettleRequestV2Schema = withFittingStrings(
+	zodFor<SettleRequestV2>()(
+		z.object({
+			core: LinkCoreSchema,
+			checkpointNumber: checkpoint,
+			archiveRoot: word("archiveRoot"),
+			tx: ArchivedTxEffectsHintsSchema,
+			indexInTx: z
+				.number()
+				.int()
+				.min(0)
+				.max(MAX_L2_TO_L1_MSGS_PER_TX - 1),
+			anchor: ArchiveWitnessSchema,
+			reg: RegistrationWitnessSchema,
+		}),
+	),
 )
 
 /** The enclave's answer to a settle request: a 65-byte `r ‖ s ‖ v` signature over the co-signature's digest. */
@@ -168,7 +165,7 @@ const LinkProofSchema = zodFor<LinkProof>()(
 	}),
 )
 
-const SpentNoteSchema = zodFor<SpentNote>()(
+export const SpentNoteSchema = zodFor<SpentNote>()(
 	z.object({
 		owner: CompleteAddressSchema,
 		label: fr,
@@ -232,18 +229,20 @@ const AspMembershipSchema = z.object({
 })
 
 /** Spends and claims each emit a nullifier, so together they, and the labels they prove live, fit one tx's. */
-export const ValidityRequestV1Schema = zodFor<ValidityRequestV1>()(
-	z.object({
-		core: LinkCoreSchema,
-		proof: LinkProofSchema,
-		anchor: BlockHeaderSchema,
-		kind: z.enum(["claims", "screened", "ragequit"]),
-		spends: boundedArray(SpentNoteSchema, MAX_NULLIFIERS_PER_TX, "spends"),
-		claims: boundedArray(ClaimInputSchema, MAX_NULLIFIERS_PER_TX, "claims"),
-		outputs: boundedArray(CreatedNoteSchema, MAX_NOTE_HASHES_PER_TX, "outputs"),
-		exits: boundedArray(ExitEntrySchema, MAX_L2_TO_L1_MSGS_PER_TX, "exits"),
-		asp: z
-			.object({ liveness: AspLivenessSchema, members: boundedArray(AspMembershipSchema, MAX_NULLIFIERS_PER_TX, "asp members") })
-			.optional(),
-	}),
+export const ValidityRequestV1Schema = withFittingStrings(
+	zodFor<ValidityRequestV1>()(
+		z.object({
+			core: LinkCoreSchema,
+			proof: LinkProofSchema,
+			anchor: BlockHeaderSchema,
+			kind: z.enum(["claims", "screened", "ragequit"]),
+			spends: boundedArray(SpentNoteSchema, MAX_NULLIFIERS_PER_TX, "spends"),
+			claims: boundedArray(ClaimInputSchema, MAX_NULLIFIERS_PER_TX, "claims"),
+			outputs: boundedArray(CreatedNoteSchema, MAX_NOTE_HASHES_PER_TX, "outputs"),
+			exits: boundedArray(ExitEntrySchema, MAX_L2_TO_L1_MSGS_PER_TX, "exits"),
+			asp: z
+				.object({ liveness: AspLivenessSchema, members: boundedArray(AspMembershipSchema, MAX_NULLIFIERS_PER_TX, "asp members") })
+				.optional(),
+		}),
+	),
 )

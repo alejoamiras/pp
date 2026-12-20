@@ -10,13 +10,14 @@ import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
 import { toWord, utf8 } from "@pp/bridge-spec/aztec/register-hash"
 import { describe, expect, it } from "vitest"
 import { type ClaimsChange, claimsWorld, type Deposit, expectedLists, METADATA, withEveryPart } from "../fixtures/claims-world"
-import { SYNTHETIC_CORE, settleWorld } from "../fixtures/synthetic"
+import { largestSettleRequest, SYNTHETIC_CORE, settleWorld } from "../fixtures/synthetic"
 import { slotOf } from "../fixtures/wire"
 import { TxEffectsAtAnchorHintsSchema } from "./hints"
 import { HUB_CONSTRUCTOR, TOKEN_CONSTRUCTOR } from "./link"
 import type { InstancePreimage, ValidityRequestV1 } from "./policy-signer"
 import { CLAIM_REFUSALS, KIND_REFUSALS, LINK_REFUSALS, ValidityRefusedError } from "./refusals"
-import { CompleteAddressSchema, SettleRequestV2Schema, ValidityRequestV1Schema } from "./requests"
+import { MAX_WIRE_STRING } from "./bounds"
+import { CompleteAddressSchema, SettleRequestV2Schema, SpentNoteSchema, ValidityRequestV1Schema } from "./requests"
 import { checkValidity, PRIVATE_BALANCES_SLOT } from "./validity"
 
 type Hex = `0x${string}`
@@ -225,7 +226,45 @@ describe("checkValidity, claims", () => {
 		for (const [name, req, path, value] of unparsed) expect((await onTheWire(req, [[path, value]])).success, name).toBe(false)
 	})
 
-	it("leaves no address check running once a request has failed to parse", async () => {
+	it("parses each word in its one spelling, and no request holding a string longer than any field's", async () => {
+		const req = await withEveryPart(await world(1))
+		const { request: settle } = await settleWorld(SYNTHETIC_CORE)
+		const tx = ["spends", 0, "creation", "tx", "txEffectsHints"] as const
+		const overLong = "x".repeat(MAX_WIRE_STRING + 1)
+		// Every row parsed before the field and length bounds: the SDK reads a short decimal as a field, a leaf count in
+		// leading zeros as its value, and drops a key no schema names.
+		const rows: [string, (string | number)[], unknown][] = [
+			["a header field in decimal", ["anchor", "lastArchive", "root"], "1"],
+			[
+				"a header leaf count in leading zeros",
+				["anchor", "state", "partial", "noteHashTree", "nextAvailableLeafIndex"],
+				"00000000000000000005",
+			],
+			["a tx effect field in decimal", [...tx, "txEffect", "txHash"], "1"],
+			["a tx sibling in decimal", [...tx, "siblingPath", 0], "1"],
+			["an over-long string at a path no schema names", ["memo"], overLong],
+		]
+		const parsed = await Promise.all(rows.map(async ([, path, value]) => (await onTheWire(req, [[path, value]])).success))
+		expect(Object.fromEntries(rows.map(([name], i) => [name, parsed[i]]))).toEqual(
+			Object.fromEntries(rows.map(([name]) => [name, false])),
+		)
+		const settleWire = JSON.parse(jsonStringify(settle))
+		expect(
+			(await SettleRequestV2Schema.safeParseAsync({ ...settleWire, memo: overLong }).catch(() => ({ success: false }))).success,
+		).toBe(false)
+	})
+
+	it("caps strings just past the longest one a request carries", async () => {
+		const longest = (v: unknown): number =>
+			typeof v === "string" ? v.length : v !== null && typeof v === "object" ? Math.max(0, ...Object.values(v).map(longest)) : 0
+		const { request: settle } = await settleWorld(SYNTHETIC_CORE)
+		const wire = (v: unknown) => JSON.parse(jsonStringify(v))
+		const measured = Math.max(longest(wire(largestSettleRequest(settle))), longest(wire(await withEveryPart(await world(2)))))
+		expect(measured).toBe(1580)
+		expect(MAX_WIRE_STRING).toBeGreaterThan(measured)
+	})
+
+	it("raises no unhandled rejection when a request with an underivable address fails on a later field", async () => {
 		const req = await withEveryPart(await world(1))
 		const owner = req.spends[0]!.owner
 		const unheard: unknown[] = []
@@ -255,6 +294,10 @@ describe("checkValidity, claims", () => {
 		expect(() => TxEffectsAtAnchorHintsSchema.parse(wire(req.spends[0]!.creation.tx))).not.toThrow()
 		expect(() => TxEffectsAtAnchorHintsSchema.parse(wire({ ...req.spends[0]!.creation.tx, anchorRelation: ancestor }))).not.toThrow()
 		expect(() => SettleRequestV2Schema.parse(wire(settle))).not.toThrow()
+		expect(() => SpentNoteSchema.omit({ owner: true }).parse(wire(req.spends[0]))).not.toThrow()
+		const inObjectForm = wire(req)
+		inObjectForm.claims[0].message = { type: "Buffer", data: [...Buffer.from(inObjectForm.claims[0].message, "base64")] }
+		expect(() => ValidityRequestV1Schema.parse({ ...inObjectForm, spends: [] })).not.toThrow()
 		expect(() => CompleteAddressSchema.parse(req.spends[0]!.owner.toString())).toThrow(/asynchronous|Promise|async/i)
 	})
 })

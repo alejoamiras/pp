@@ -3,7 +3,7 @@
 // Changed: only the tx-effect hints, the membership-witness schemas and the helpers they use are kept; file name,
 // imports and formatting; an eslint directive became a plain comment; `membershipWitnessSchema` is exported and refuses a
 // leaf index past its tree; a tx's block header parses through `BlockHeaderSchema`, which refuses words no hash takes;
-// a tx's leaf index is a decimal held to its tree's digits, then to the tree.
+// a tx's leaf index is a decimal held to its tree's digits, then to the tree; every field is hex in its one spelling.
 
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { MIN_TX_BLOB_FIELDS } from "@aztec-labs/blob-lib/encoding"
@@ -24,7 +24,7 @@ import { NullifierLeafPreimage, NullifierMembershipWitness } from "@aztec-labs/s
 import type { BlockHeader } from "@aztec-labs/stdlib/tx"
 
 import { z } from "zod"
-import { BlockHeaderSchema, decimalOf } from "./header"
+import { BlockHeaderSchema, decimalOf, fr } from "./bounds"
 
 // ---------------------------------------------------------------------------
 // Zod schema helpers used to encode the types below for the enclave RPC.
@@ -130,20 +130,16 @@ export interface TxEffectHintData {
 
 export const TxEffectHintDataSchema = zodFor<TxEffectHintData>()(
 	z.object({
-		txStartMarker: schemas.Fr,
-		txHash: schemas.Fr,
-		transactionFee: schemas.Fr,
-		noteHashes: boundedArray(schemas.Fr, MAX_NOTE_HASHES_PER_TX, "noteHashes"),
-		nullifiers: boundedArray(schemas.Fr, MAX_NULLIFIERS_PER_TX, "nullifiers"),
-		l2ToL1Msgs: boundedArray(schemas.Fr, MAX_L2_TO_L1_MSGS_PER_TX, "l2ToL1Msgs"),
-		privateLogs: boundedArray(
-			boundedArray(schemas.Fr, PRIVATE_LOG_SIZE_IN_FIELDS, "privateLog"),
-			MAX_PRIVATE_LOGS_PER_TX,
-			"privateLogs",
-		),
-		publicDataWritesHash: schemas.Fr,
-		publicLogsHash: schemas.Fr,
-		contractClassLogHash: schemas.Fr,
+		txStartMarker: fr,
+		txHash: fr,
+		transactionFee: fr,
+		noteHashes: boundedArray(fr, MAX_NOTE_HASHES_PER_TX, "noteHashes"),
+		nullifiers: boundedArray(fr, MAX_NULLIFIERS_PER_TX, "nullifiers"),
+		l2ToL1Msgs: boundedArray(fr, MAX_L2_TO_L1_MSGS_PER_TX, "l2ToL1Msgs"),
+		privateLogs: boundedArray(boundedArray(fr, PRIVATE_LOG_SIZE_IN_FIELDS, "privateLog"), MAX_PRIVATE_LOGS_PER_TX, "privateLogs"),
+		publicDataWritesHash: fr,
+		publicLogsHash: fr,
+		contractClassLogHash: fr,
 	}),
 )
 
@@ -166,7 +162,7 @@ export const TxEffectsHintsSchema = zodFor<TxEffectsHints>()(
 		leafIndex: decimalOf(String(TX_EFFECTS_LEAVES - 1n).length)
 			.transform(BigInt)
 			.refine((i) => i < TX_EFFECTS_LEAVES, "a tx's leaf index is past its tree"),
-		siblingPath: boundedArray(schemas.Fr, MAX_TX_EFFECTS_TREE_DEPTH, "siblingPath"),
+		siblingPath: boundedArray(fr, MAX_TX_EFFECTS_TREE_DEPTH, "siblingPath"),
 	}),
 )
 
