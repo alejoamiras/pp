@@ -44,13 +44,39 @@ function clampRetryAfter(headers: Headers, maxS: number): Headers {
 	return clamped
 }
 
+/**
+ * What a successful `eth_getLogs` answer over the cap becomes: the JSON-RPC error a provider gives a log answer too
+ * large to send. viem does not retry it, and the pool SDK splits the range on it, which no error raised here could make
+ * it do: the SDK tests errors by the classes of its own copy of viem.
+ */
+const OVER_CAP_LOGS = {
+	code: -32602,
+	message: `eth_getLogs answer over the client's ${MAX_BODY_BYTES / 1024 / 1024} MiB cap`,
+}
+
+/** The id of `body` when it is one JSON-RPC 2.0 `eth_getLogs` request with a number or string id; else undefined. */
+function getLogsId(body: unknown): number | string | undefined {
+	if (typeof body !== "string") return undefined
+	try {
+		const req = JSON.parse(body) as unknown
+		if (typeof req !== "object" || req === null || Array.isArray(req)) return undefined
+		const { jsonrpc, method, id } = req as { jsonrpc?: unknown; method?: unknown; id?: unknown }
+		if (jsonrpc !== "2.0" || method !== "eth_getLogs") return undefined
+		return typeof id === "number" || typeof id === "string" ? id : undefined
+	} catch {
+		return undefined
+	}
+}
+
 /** Statuses in 200–599 whose answer has no body: a Response built with one, even empty, throws. */
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([204, 205, 304])
 
 /**
  * The whole body, refused as viem refuses it: an announced length past the cap before reading, else at the cap. An
  * abort of `signal` cancels the read itself, so the bound holds even where a runtime leaves the body open on abort, and
- * rejects with the signal's reason, which viem reads as its timeout.
+ * rejects with the signal's reason, which viem reads as its timeout. An abort that lands before or during the cancel
+ * of an over-cap body rejects with that reason too, never with the cap's error, which an `eth_getLogs` answer would
+ * turn into a range-limit error answer.
  */
 async function readBody(
 	res: Response & { body: ReadableStream<Uint8Array> },
@@ -58,7 +84,8 @@ async function readBody(
 ): Promise<Uint8Array<ArrayBuffer>> {
 	const announced = res.headers.get("content-length")
 	if (announced && Number(announced) > MAX_BODY_BYTES) {
-		await res.body.cancel().catch(() => {})
+		await res.body.cancel(signal?.reason).catch(() => {})
+		signal?.throwIfAborted()
 		throw new ResponseBodyTooLargeError({ maxSize: MAX_BODY_BYTES, size: Number(announced) })
 	}
 	const reader = res.body.getReader()
@@ -76,7 +103,8 @@ async function readBody(
 			if (done) break
 			size += value.byteLength
 			if (size > MAX_BODY_BYTES) {
-				await reader.cancel().catch(() => {})
+				await reader.cancel(signal?.reason).catch(() => {})
+				signal?.throwIfAborted()
 				throw new ResponseBodyTooLargeError({ maxSize: MAX_BODY_BYTES, size })
 			}
 			chunks.push(value)
@@ -97,7 +125,10 @@ async function readBody(
  * `fetch`, resolving only once the whole body is read. viem clears its request timeout when `fetch` resolves and reads
  * the body after it, so a body that stalls after its headers would hold the read, and every read queued behind it, for
  * good; read here, the body is inside that timeout, whose abort ends the read. A Retry-After past `maxRetryAfterS` is
- * clamped to it. For a viem `http` that {@link boundedHttp} cannot build, as another copy of viem's: its `fetchFn`.
+ * clamped to it. A body over the cap is refused, except that a successful answer over the cap to one JSON-RPC 2.0
+ * `eth_getLogs` request becomes a -32602 error answer with its id; the request is read from a string `init.body`, as
+ * viem's `http` passes it. For a viem `http` that {@link boundedHttp} cannot build, as another copy of viem's: its
+ * `fetchFn`.
  */
 export function boundedFetch(maxRetryAfterS = MAX_RETRY_AFTER_S) {
 	return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -107,7 +138,14 @@ export function boundedFetch(maxRetryAfterS = MAX_RETRY_AFTER_S) {
 			await res.body?.cancel().catch(() => {})
 			return new Response(null, meta)
 		}
-		return new Response(await readBody(res as Response & { body: ReadableStream<Uint8Array> }, init?.signal), meta)
+		try {
+			return new Response(await readBody(res as Response & { body: ReadableStream<Uint8Array> }, init?.signal), meta)
+		} catch (e) {
+			// An error status keeps viem's backoff: only a successful answer over the cap is the range's fault.
+			const id = res.ok && e instanceof ResponseBodyTooLargeError ? getLogsId(init?.body) : undefined
+			if (id === undefined) throw e
+			return Response.json({ jsonrpc: "2.0", id, error: OVER_CAP_LOGS })
+		}
 	}
 }
 
@@ -115,9 +153,10 @@ export function boundedFetch(maxRetryAfterS = MAX_RETRY_AFTER_S) {
  * viem's `http` at `url` with every wait on an answer bounded: each attempt, its body included, within `timeout`; a body
  * within 10 MiB, refused on its announced length before any of it is read; a retry's Retry-After within
  * `maxRetryAfterS`. Every answer with a status in 200–599 reaches viem as viem's own fetch would have delivered it, so
- * viem's errors and retries are unchanged. A read that never answers fails after `retryCount + 1` timeouts and viem's
- * backoff between them (about 4 × `timeout` + 1 s at the defaults); a retry after an error answer that names a
- * Retry-After waits up to `maxRetryAfterS` instead of the backoff.
+ * viem's errors and retries are unchanged, but for one: a successful `eth_getLogs` answer over the cap reaches it as a
+ * -32602 error answer, which viem does not retry and a log scan can split its range on. A read that never answers
+ * fails after `retryCount + 1` timeouts and viem's backoff between them (about 4 × `timeout` + 1 s at the defaults); a
+ * retry after an error answer that names a Retry-After waits up to `maxRetryAfterS` instead of the backoff.
  *
  * Two limits. A per-request `signal` (viem's `request(args, { signal })`) replaces viem's timer, so such a read is
  * bounded by that signal alone. An answer whose status lies outside 200–599 cannot be rebuilt as a Response; it reaches
