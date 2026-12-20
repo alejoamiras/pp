@@ -127,20 +127,49 @@ async function l2For(o: DeployBridgeOptions, wallet: Wallet, node: AztecNode): P
 	}
 }
 
-/** The deployer is the registry's admin; poster and intake come from the caller (the bot's accounts). */
-async function deployRegistry(l2: L2Ctx, r: NonNullable<DeployBridgeOptions["registry"]>): Promise<ContractBase> {
-	const args = [l2.from, AztecAddress.fromStringUnsafe(r.poster), AztecAddress.fromStringUnsafe(r.birthIntake)]
-	const sent = await Contract.deploy(l2.wallet, aspRootRegistryArtifact, args).send(l2.deployOpts as never)
-	return (sent as unknown as { contract: ContractBase }).contract
+/**
+ * The deployer is the registry's admin; poster and intake come from the caller (the bot's accounts). Returns the
+ * constructor arguments too, which the manifest records: the registry's own views read the current roles.
+ */
+async function deployRegistry(l2: L2Ctx, r: NonNullable<DeployBridgeOptions["registry"]>) {
+	const args = { admin: lc(l2.from.toString()), poster: lc(r.poster), birthIntake: lc(r.birthIntake) }
+	const encoded = [args.admin, args.poster, args.birthIntake].map((a) => AztecAddress.fromStringUnsafe(a))
+	const sent = await Contract.deploy(l2.wallet, aspRootRegistryArtifact, encoded).send(l2.deployOpts as never)
+	return { contract: (sent as unknown as { contract: ContractBase }).contract, args }
 }
 
-type Deployed = { gen: GenerationRecord; block: StackBridgeBlock; registry?: ContractBase }
+/**
+ * The fields of the bridge block a generation deploy writes; the enclave pin is added by whoever pins the enclave. Every
+ * record of a deploy (the testnet candidate's allowlist among them) must take each of them.
+ */
+export const DEPLOYED_BRIDGE_FIELDS = [
+	"factory",
+	"portal",
+	"hub",
+	"token",
+	"registry",
+	"registryArgs",
+	"deployBlock",
+	"decimals",
+	"nameWord",
+	"symbolWord",
+] as const satisfies readonly (keyof StackBridgeBlock)[]
+
+type DeployedBridgeBlock = Pick<StackBridgeBlock, (typeof DEPLOYED_BRIDGE_FIELDS)[number]>
+
+/** `b`, refused by the compiler when it has a top-level key `DEPLOYED_BRIDGE_FIELDS` lacks, a spread one included. */
+const deployedBlock = <T extends DeployedBridgeBlock>(
+	b: T & (Exclude<keyof T, (typeof DEPLOYED_BRIDGE_FIELDS)[number]> extends never ? unknown : never),
+): DeployedBridgeBlock => b
+
+type Deployed = { gen: GenerationRecord; block: DeployedBridgeBlock; registry?: ContractBase }
 
 async function deployOnto(o: DeployBridgeOptions, l1: L1Ctx, l2: L2Ctx): Promise<Deployed> {
 	const info = await l2.node.getNodeInfo()
 	const registryL1 = lc(info.l1ContractAddresses.registryAddress.toString())
 	const deployBlock = await l1.pub.getBlockNumber()
-	const registry = o.registry ? await deployRegistry(l2, o.registry) : undefined
+	const deployed = o.registry ? await deployRegistry(l2, o.registry) : undefined
+	const registry = deployed?.contract
 	const aspRegistry = registry ? lc(registry.address.toString()) : (NO_ASP_REGISTRY as Hex)
 	const journal = openDeployJournal(join(o.dataDir, "journal.jsonl"), {
 		l1ChainId: o.chainId,
@@ -157,17 +186,18 @@ async function deployOnto(o: DeployBridgeOptions, l1: L1Ctx, l2: L2Ctx): Promise
 	}
 	const gen = await deployGeneration(l1, l2, inputs, journal)
 	const token = await preCreateToken(l1, l2, gen, o.pool.asset, journal)
-	const block = {
+	const block = deployedBlock({
 		factory: gen.l1.factory,
 		portal: token.portal as Address,
 		hub: lc(gen.l2.hub.address),
 		token: lc(token.l2Token),
 		registry: aspRegistry,
+		...(deployed ? { registryArgs: deployed.args } : {}),
 		deployBlock,
 		decimals: token.decimals,
 		nameWord: token.nameWord as Hex,
 		symbolWord: token.symbolWord as Hex,
-	}
+	})
 	return { gen, block, ...(registry ? { registry } : {}) }
 }
 

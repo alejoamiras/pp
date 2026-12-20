@@ -4,7 +4,16 @@ import { boundedHttp } from "@pp/l1-http"
 import { type Address, createPublicClient, type Hash, type Hex, type WalletClient } from "viem"
 import type { StackManifest } from "../stack-manifest"
 import { guarded, translate } from "./boundary"
-import { abortable, type ClaimNode, claimCall, claimPayload, type WaitClaimableOptions, waitClaimable } from "./claim"
+import {
+	abortable,
+	type ClaimDraft,
+	type ClaimNode,
+	claimCall,
+	claimInputOf,
+	claimPayload,
+	type WaitClaimableOptions,
+	waitClaimable,
+} from "./claim"
 import {
 	batchCapOf,
 	type ClientDeployment,
@@ -86,6 +95,12 @@ export interface BridgeClient {
 	 * into one transaction that pays once through the SponsoredFPC. Never log it: it carries the claim salt.
 	 */
 	claimCall(s: BridgeSession, r: BridgeReceipt): Promise<ExecutionPayload>
+	/**
+	 * What `claimCall` sends for `r`, for the claims S1 request (`@pp/bridge-core/validity-request`) of the transaction
+	 * that carries it. Never log it: it carries the claim salt.
+	 * @throws BridgeClientError `NOTE_NOT_FOUND`, `OPENING_MISMATCH`, as `claimCall`
+	 */
+	claimInput(s: BridgeSession, r: BridgeReceipt): Promise<ClaimDraft>
 	/**
 	 * `recipient`'s unclaimed bridges of the session's notes, from chain data alone, each `mined` until its
 	 * message can be consumed on Aztec and `claimable` after, as `records` reads a journal record.
@@ -267,6 +282,7 @@ export function bridgeClientOver(
 		},
 		claimPayload: async (s, r) => claimPayload(await deployment(), s, r),
 		claimCall: async (s, r) => claimCall(await deployment(), s, r),
+		claimInput: async (s, r) => claimInputOf(await deployment(), s, r),
 		recover: async (s, recipient) => recover(await recordsContext(), s, recipient),
 		records: async (s) => records(await recordsContext(), s),
 		ragequitPayload: (a) => payload(() => ({ payee: a.payee, amount: a.amount, label: a.label }), ragequitPayload),

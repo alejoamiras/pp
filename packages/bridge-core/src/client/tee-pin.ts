@@ -263,7 +263,9 @@ const l1Reader = (l1Rpc: string): TeePinReader =>
  * The encryption key `tee` registered in the pinned registry, read from `i.l1Rpc` at its latest block and checked as this
  * module's header describes. The deployment and the pin must come from a source the wallet trusts: runtime code and
  * immutables show what a contract runs, not what its constructor wrote to storage, so the registry must be the deployment
- * the pin names, with the validator and certificate manager it was built with.
+ * the pin names, with the validator and certificate manager it was built with. `i.l1Rpc` must be an RPC the wallet
+ * trusts to answer from the chain: the key itself is a storage read (`eth_call`), which the code and immutable checks
+ * do not authenticate, and whatever key it returns is the one the wallet seals to.
  * @param connect the reader for `i.l1Rpc`; every read goes through it, so `local` and the reads share one URL. Tests
  *   stand in a reader of their own.
  * @returns a refusal for a failed read, an answer no node sends, or anything the chain answers that the pin does not

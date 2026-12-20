@@ -42,7 +42,11 @@ export const CASE_GROUPS = {
 		"M2",
 		"M3",
 		"M4",
+		"TP3",
+		"TP4",
 	],
+	/** The policy signer's cases, end to end; the bridge group gates each as it lands. */
+	policy: ["TP1", "TP2", "TP3", "TP4", "TP5", "TP6"],
 	"local-stack": ["L1"],
 } as const satisfies Record<string, readonly string[]>
 
