@@ -5,8 +5,15 @@ import { settleRequestFor } from "../../../src/client/settle-request"
 import type { ExitTicket } from "../../../src/client/types"
 import { sender } from "./support/actors"
 import { exitKit, freshPayee } from "./support/exit-kit"
-import { type Answer, claimedWithS1, type PolicySigner, policySigner, startPolicySigner } from "./support/policy-kit"
-import { standInRagequits } from "./support/stand-in-s1"
+import {
+	type Answer,
+	claimedWithS1,
+	exitS1Signer,
+	type PolicySigner,
+	policySigner,
+	ragequitWithS1,
+	startPolicySigner,
+} from "./support/policy-kit"
 
 const k = exitKit("policy-recovery")
 const signers: PolicySigner[] = []
@@ -55,10 +62,13 @@ describe("the policy signer's recovery, out of process", () => {
 	it("TR3 a stopped signer answers nothing; its restart with a new key co-signs an exit that landed before it, whose settle reverts until that key registers, then pays", async () => {
 		await k.timed("TR3", async () => {
 			const first = await kept(policySigner(k.m))
-			const { client, holder, label } = await claimedWithS1(k, first, 100n, [40n])
+			const { client, holder, label, notes } = await claimedWithS1(k, first, 100n, [40n])
 			const payee = freshPayee()
 			const c = await k.settleContext()
-			const [ticket] = await standInRagequits(k, c, { holder: holder.address, label, payee, amounts: [10n] })
+			const {
+				tickets: [ticket],
+			} = await ragequitWithS1(k, first, { holder, notes, label, payee, amounts: [10n] })
+			expect(await exitS1Signer(k, ticket!)).toEqual({ address: first.address.toLowerCase(), dev: false })
 			await k.until(client, ticket!, "ready")
 			const proof = (await k.witness(ticket!))!
 			const request = await settleRequestFor(c, ticket!, proof.at)
@@ -87,15 +97,15 @@ describe("the policy signer's recovery, out of process", () => {
 			// S1s spend a key's budget too; another key signs them, so the capped key's five signatures are all S2s.
 			const s1s = await kept(policySigner(k.m))
 			// Six notes of 5 in two claim transactions: each ragequit spends a note of its own, created before it.
-			const { client, holder, label } = await claimedWithS1(k, s1s, 100n, [5n, 5n, 5n, 5n, 5n, 5n])
+			const { client, holder, label, notes } = await claimedWithS1(k, s1s, 100n, [5n, 5n, 5n, 5n, 5n, 5n])
 			const payee = freshPayee()
 			const c = await k.settleContext()
-			const exits = { holder: holder.address, label, payee }
 			// The sponsor's payment, three ragequits and the S1's publication fill an entrypoint's five calls.
-			const tickets = [
-				...(await standInRagequits(k, c, { ...exits, amounts: [5n, 5n, 5n] })),
-				...(await standInRagequits(k, c, { ...exits, amounts: [5n, 5n, 5n] })),
-			]
+			const amounts = [5n, 5n, 5n]
+			const firstTx = await ragequitWithS1(k, s1s, { holder, notes, label, payee, amounts })
+			const secondTx = await ragequitWithS1(k, s1s, { holder, notes: firstTx.notes, label, payee, amounts })
+			const tickets = [...firstTx.tickets, ...secondTx.tickets]
+			expect(await exitS1Signer(k, tickets[5]!)).toEqual({ address: s1s.address.toLowerCase(), dev: false })
 			for (const t of tickets) await k.until(client, t, "ready")
 			const proofs = await Promise.all(tickets.map(async (t) => (await k.witness(t))!))
 			const requests = await Promise.all(tickets.map((t, i) => settleRequestFor(c, t, proofs[i]!.at)))

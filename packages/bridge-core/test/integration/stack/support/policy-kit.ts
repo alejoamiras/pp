@@ -9,11 +9,15 @@ import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
-import { computeAppNullifierHidingKey, deriveMasterNullifierHidingSecretKey } from "@aztec-labs/stdlib/keys"
-import type { BlockHeader, TxHash } from "@aztec-labs/stdlib/tx"
+import { deriveMasterNullifierHidingSecretKey } from "@aztec-labs/stdlib/keys"
+import { type BlockHeader, TxHash } from "@aztec-labs/stdlib/tx"
 import { deriveNuloAccountKeys } from "@nulo-sh/wallet-crypto"
-import { noteHashNonce, noteNullifier, siloedNullifier, uniqueNoteHash } from "@pp/bridge-spec/aztec/notes"
+import { noteHashNonce, uniqueNoteHash } from "@pp/bridge-spec/aztec/notes"
+import { spendNullifier } from "@pp/tee-policy/binder"
 import { siloedLabelledNote } from "@pp/tee-policy/notes"
+import { s1Signer } from "@pp/tee-policy/s1"
+import { DEV_ENCLAVE_KEY } from "@pp/tee-signer"
+import { privateKeyToAccount } from "viem/accounts"
 import type { CreatedNote, ExitEntry, SettleRequestV2, SignedValidityV1, SpentNote, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
 import { SettleV2Schema } from "@pp/tee-policy/requests"
 import { openResponse, sealRequest } from "@pp/tee-seal"
@@ -23,7 +27,7 @@ import { startLocalSigner } from "../../../../scripts/local-signer"
 import { anvilAccount } from "@pp/pool-client/testing"
 import type { Cosign } from "../../../../src/client/exits-chain"
 import { bridgeNode } from "../../../../src/client/node-transport"
-import type { SettlePublicParts } from "../../../../src/client/settle-request"
+import { type SettlePublicParts, s1In } from "../../../../src/client/settle-request"
 import { readTeePin, teePinInputOf } from "../../../../src/client/tee-pin"
 import { receiptFor } from "../../../../src/chain/tx-effect"
 import { sponsored } from "../../../../src/client/payload"
@@ -34,7 +38,7 @@ import {
 	creationOf,
 	outputsOf,
 	publishedS1,
-	type ValidityLink,
+	ragequitValidityRequest,
 	validityLinkOf,
 	withS1,
 } from "../../../../src/client/validity-request"
@@ -275,7 +279,7 @@ async function spentNotes(
 	k: Kit,
 	holder: Account,
 	notes: readonly StoredNote[],
-	simulation: { publicInputs: { getNonEmptyNullifiers(): Fr[] } },
+	simulation: Simulation,
 	anchor: BlockHeader,
 	core: ValidityRequestV1["core"],
 ): Promise<SpentNote[]> {
@@ -283,25 +287,17 @@ async function spentNotes(
 	const token = AztecAddress.fromStringUnsafe(core.token)
 	const { secretKey } = await deriveNuloAccountKeys(Fr.fromHexString(holder.secret))
 	const nhkM = deriveMasterNullifierHidingSecretKey(secretKey)
-	const nhkApp = (await computeAppNullifierHidingKey(nhkM, token)).toBigInt()
 	const spent = new Set(simulation.publicInputs.getNonEmptyNullifiers().map((n) => n.toBigInt()))
 	const out: SpentNote[] = []
 	for (const s of notes) {
-		const nullifier = await noteNullifier({ uniqueNoteHash: await uniqueIn(node, s, token), nhkApp })
-		if (!spent.has(await siloedNullifier({ contract: token, nullifier }))) continue
+		if (!spent.has(await spendNullifier(nhkM, token, await uniqueIn(node, s, token)))) continue
 		const creation = await creationOf(node, k.chain, core, s.t0, anchor)
 		out.push({ ...s.note, owner: holder.completeAddress, binder: { kind: "masterNhk", nhkM }, creation })
 	}
 	return out
 }
 
-/** What the ragequit request builder takes besides the node and the link. */
-export type RagequitRequestInput = { spends: SpentNote[]; outputs: CreatedNote[]; exits: ExitEntry[]; anchor: BlockHeader }
-
-/** STUB at the S1 format boundary: the ragequit request builder lands with the S1 format change. */
-const ragequitRequest = async (_node: CreationNode, _link: ValidityLink, _input: RagequitRequestInput): Promise<ValidityRequestV1> => {
-	throw new Error("the ragequit request builder is not in this tree yet")
-}
+type Simulation = { publicInputs: { getNonEmptyNullifiers(): Fr[]; getNonEmptyNoteHashes(): Fr[] } }
 
 /**
  * Ragequits of `amounts` under `label` to `payee`, sent from `holder` in one sponsored transaction that publishes
@@ -326,7 +322,9 @@ export async function ragequitWithS1(
 		payee: o.payee,
 		parts: [{ label: new Fr(o.label), amount }],
 	}))
-	const request = await ragequitRequest(node, link, { spends, outputs, exits, anchor })
+	const { publicInputs: p } = simulation
+	const simulated = { nullifiers: p.getNonEmptyNullifiers(), noteHashes: p.getNonEmptyNoteHashes() }
+	const request = await ragequitValidityRequest(node, link, spends, { outputs, exits, anchor, simulated })
 	const s1 = await signedS1(k, signer, request, "the ragequits")
 	const receipt = await send(dev, o.holder.address, await sponsored(await withS1(calls, token, s1)))
 	const left = o.notes.filter((s) => !spends.some((p) => p.randomness.equals(s.note.randomness)))
@@ -345,4 +343,16 @@ export async function ticketsOf(k: Kit, tx: TxHash, payee: Address, count: numbe
 	if (tickets.map((t) => t.messageIndexInTx).join() !== [...Array(count).keys()].join())
 		throw new Error(`the transaction's tickets sit at [${tickets.map((t) => t.messageIndexInTx)}], not one per amount`)
 	return tickets
+}
+
+/**
+ * The address of the key that signed the S1 `t`'s transaction published, as the settle check recovers it, and whether
+ * it is the dev key's: a case reads it back so an exit that settles is known to carry the out-of-process signer's S1.
+ */
+export async function exitS1Signer(k: Kit, t: ExitTicket): Promise<{ address: string; dev: boolean }> {
+	const effect = (await receiptFor(bridgeNode(k.m.aztecNode), TxHash.fromString(t.l2TxHash)))?.txEffect
+	if (!effect) throw new Error(`the node has no effect for the exit's transaction ${t.l2TxHash}`)
+	const address = s1Signer(await s1In(effect, k.m.bridge.token as Hex))?.address.toLowerCase()
+	if (!address) throw new Error("the exit's S1 recovers no key")
+	return { address, dev: address === privateKeyToAccount(DEV_ENCLAVE_KEY).address.toLowerCase() }
 }

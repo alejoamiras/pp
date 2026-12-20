@@ -13,8 +13,7 @@ import { s1In, settlePublicParts, settleRequestFor } from "../../../src/client/s
 import type { ExitTicket } from "../../../src/client/types"
 import { sender } from "./support/actors"
 import { exitKit, freshPayee } from "./support/exit-kit"
-import { claimedWithS1, type PolicySigner, policySigner, withoutS1 } from "./support/policy-kit"
-import { standInRagequits } from "./support/stand-in-s1"
+import { claimedWithS1, exitS1Signer, type PolicySigner, policySigner, ragequitWithS1, withoutS1 } from "./support/policy-kit"
 
 const k = exitKit("policy")
 let signer: PolicySigner
@@ -103,10 +102,11 @@ describe("the policy signer, out of process", () => {
 	it("TP4 two identical exits each settle once on the policy signer's S2; a third settle of either exit id reverts at either leaf; a failed settle rolls back, then settles", async () => {
 		await k.timed("TP4", async () => {
 			// Each ragequit spends a note of its own, created before the transaction.
-			const { client, holder, label } = await claimedWithS1(k, signer, 100n, [10n, 10n])
+			const { client, holder, label, notes } = await claimedWithS1(k, signer, 100n, [10n, 10n])
 			const payee = freshPayee()
 			const c = await k.settleContext()
-			const tickets = await standInRagequits(k, c, { holder: holder.address, label, payee, amounts: [10n, 10n] })
+			const { tickets } = await ragequitWithS1(k, signer, { holder, notes, label, payee, amounts: [10n, 10n] })
+			expect(await exitS1Signer(k, tickets[0]!)).toEqual({ address: signer.address.toLowerCase(), dev: false })
 			for (const t of tickets) await k.until(client, t, "ready")
 			const proofs = await Promise.all(tickets.map(async (t) => (await k.witness(t))!))
 			const cosigns = await cosignEach(c, tickets, proofs)
