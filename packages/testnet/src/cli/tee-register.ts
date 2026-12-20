@@ -1,6 +1,7 @@
 // tee-register <deployment file> --attestation <dir> --ledger <file> [--rehearse-fork <url>]
-// Registers an enclave's key on the TeeRegistry the file's portal binds, with the deployer's key: stages each
-// certificate CertManager has not cached, the attestation's hash and its COSE signature, then calls registerTee.
+// Registers an enclave's key on the TeeRegistry the file's portal binds, or on the file's standalone one (its tee
+// section), with the deployer's key: stages each certificate CertManager has not cached, the attestation's hash and
+// its COSE signature, then calls registerTee. Every read behind a send is on the file's send endpoint.
 // <dir> holds the enclave's attestation.cose and rpc_result.json. Deploys nothing. Before the key read it refuses a
 // PCR0 other than enclave/measurements.json's or a TEST-ONLY one, a contract off its pin, a missing ledger, and a
 // start later than 30 minutes after the attestation; before each send it holds the fee policy, the ledger's cap and

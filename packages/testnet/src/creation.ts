@@ -24,9 +24,13 @@ export const creationCodeHash = (code: Hex): Hex => keccak256(stripMetadata(code
  */
 export type CreationPin = { hash: Hex; size: number }
 
+/** Every contract a keyed run creates from the checkout's build. */
+export const CREATED = ["PortalFactory", "CertManager", "NitroValidator", "TeeRegistry"] as const
+export type Created = (typeof CREATED)[number]
+
 /** The pin of every contract a keyed run broadcasts. */
 export const CREATION_CODES = JSON.parse(readFileSync(fileURLToPath(new URL("../creation-codes.json", import.meta.url)), "utf8")) as Record<
-	"PortalFactory",
+	Created,
 	CreationPin
 >
 

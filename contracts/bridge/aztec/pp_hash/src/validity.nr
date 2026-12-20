@@ -4,8 +4,8 @@
 //! returning `false` or `none`, never by failing, so one hostile transaction cannot stop a reader that loops over many.
 
 use crate::validity_da::{
-    MAX_VALIDITY_CHUNKS, MAX_VALIDITY_PAYLOAD, VALIDITY_FIELDS_PER_LOG, VALIDITY_HEADER_LEN, VALIDITY_V1,
-    validity_payload_hash,
+    MAX_VALIDITY_CHUNKS, MAX_VALIDITY_PAYLOAD, VALIDITY_ANCHOR_INDEX, VALIDITY_FIELDS_PER_LOG, VALIDITY_HEADER_LEN,
+    VALIDITY_KIND_INDEX, VALIDITY_KIND_SCREENED, VALIDITY_V1, validity_payload_hash,
 };
 use aztec::hash::{compute_l1_to_l2_message_hash, compute_secret_hash};
 use aztec::protocol::{
@@ -21,8 +21,7 @@ use aztec::protocol::{
 /// The payload's fixed fields, before its three length-prefixed lists.
 pub global VALIDITY_FIXED_LEN: u32 = 14;
 
-/// The kind words `VALIDITY_KINDS` names: screened, ragequit, claims.
-global KIND_SCREENED: Field = 1;
+/// The kind words `VALIDITY_KINDS` names after screened (`VALIDITY_KIND_SCREENED`): ragequit, then claims.
 global KIND_CLAIMS: Field = 3;
 
 /// The secp256k1 group order `n`, and `n / 2` rounded down, as 128-bit halves.
@@ -103,7 +102,8 @@ pub unconstrained fn decode_validity_payload(p: BoundedVec<Field, MAX_VALIDITY_P
     for i in [0, 1, 4, 5, 6, 7, 9, 10, 11, 12] {
         ok &= fits_u128(at(i));
     }
-    ok &= (at(3) == KIND_SCREENED) | (at(3) == KIND_SCREENED + 1) | (at(3) == KIND_CLAIMS);
+    let kind = at(VALIDITY_KIND_INDEX);
+    ok &= (kind == VALIDITY_KIND_SCREENED) | (kind == VALIDITY_KIND_SCREENED + 1) | (kind == KIND_CLAIMS);
     ok &= (at(4) != 0) | (at(5) != 0) | (at(6) != 0) | (at(7) != 0);
     ok &= fits_u64(at(8));
     ok &= (at(13) as u8) as Field == at(13);
@@ -115,8 +115,8 @@ pub unconstrained fn decode_validity_payload(p: BoundedVec<Field, MAX_VALIDITY_P
         Option::some(
             ValidityRecord {
                 link_hash: [at(0), at(1)],
-                anchor_block_hash: at(2),
-                kind: at(3),
+                anchor_block_hash: at(VALIDITY_ANCHOR_INDEX),
+                kind,
                 key: [at(4), at(5), at(6), at(7)],
                 registration_leaf_index: at(8),
                 r: [at(9), at(10)],
@@ -389,7 +389,8 @@ unconstrained fn registered<Env>(
 /// `version` and `l1_to_l2_root` come from the reader's synced header. The key is on the curve once registered, so the
 /// signature, whose verification assumes it, runs last.
 ///
-/// The S1's anchor is not checked: the token's `emit_validity` proves it is a block of the transaction's own chain.
+/// The S1's anchor is not checked: the token's `emit_validity` proves it is a block of the transaction's own chain,
+/// and for a screened S1 expires the transaction `SPEND_WINDOW` after that block's time, so none lands later.
 pub unconstrained fn output_refusal<Env>(
     pin: DiscoveryPin,
     siloed_note_hash: Field,

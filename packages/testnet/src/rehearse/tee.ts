@@ -1,6 +1,6 @@
 /**
- * Rehearsal part `tee`: `tee-register` and `cosign-settle` through their command bodies on a bare anvil this run owns,
- * at Sepolia's chain id with genesis at N3a run 3's attestation time, so CertManager verifies that attestation's real
+ * Rehearsal part `tee`: `deploy-tee-registry`, `tee-register` and `cosign-settle` through their command bodies on a
+ * bare anvil this run owns, at Sepolia's chain id with genesis at N3a run 3's attestation time, so CertManager verifies that attestation's real
  * certificate chain inside its validity window (the leaf's starts 3 s before the attestation). The real TeeRegistry, CertManager and NitroValidator; the forge test
  * fakes for the rollup, Inbox, Outbox and pool. Keys are anvil's well-known ones in a scratch key file: the testnet
  * key file is never read. Needs `contracts/bridge/evm/out` at the committed build.
@@ -9,7 +9,10 @@
  * bind the `nitro-run3.measurements.json` fixture as the measured image, and the same attestation under the committed
  * file is refused. A settle needs a co-signature from a registered key, which only an enclave holds, so the settle
  * case plants an anvil key as registered and the portal's reserve by storage writes, each read back through its
- * getter; every contract keeps its pinned code.
+ * getter; every contract keeps its pinned code. The standalone case deploys a second registry with
+ * `deploy-tee-registry`, promotes its candidate `tee` section into a file without a bridge, and registers run 3's
+ * attestation there. Its anvil's blocks hold the creations' gas limits; it enforces no 2^24 cap, so admission past 2^24
+ * is not shown here.
  */
 import { closeSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
@@ -18,7 +21,7 @@ import { fileURLToPath } from "node:url"
 import { predictPortal } from "@pp/bridge-core/portal-address"
 import { cosignExitDigestV2, l2ToL1MessageHash } from "@pp/bridge-spec/cosign"
 import { exitContentV1 } from "@pp/bridge-spec/encode"
-import { releasePorts, rowsOwnedBy } from "@pp/run-isolation/ports"
+import { claimPort, releasePorts, rowsOwnedBy } from "@pp/run-isolation/ports"
 import { CleanupStack } from "@pp/run-isolation/process"
 import {
 	type Abi,
@@ -37,7 +40,9 @@ import {
 	type WalletClient,
 } from "viem"
 import { privateKeyToAccount, serializeSignature, sign } from "viem/accounts"
+import { runDir } from "../cli/common"
 import { cosignSettle } from "../cli/cosign-settle-run"
+import { deployTeeRegistry } from "../cli/deploy-tee-registry-run"
 import { parseExit, revertOf, settleData } from "../cosign-settle"
 import { teeRegister } from "../cli/tee-register-run"
 import { buildMismatch, FORGE_OUT } from "../creation"
@@ -49,6 +54,7 @@ import { initLedger, openLedger } from "../sepolia-spend"
 import { attestedEnclave } from "../tee-attestation"
 import { measuredPcr0, pcr0Hash } from "../tee-pins"
 import { anvilKey, type LocalChain, startLocalAnvil, startMiner } from "./local-chain"
+import { type RpcProxy, startRpcProxy } from "./rpc-proxy"
 
 const FIXTURES = fileURLToPath(new URL("../../fixtures/", import.meta.url))
 const OWN = fileURLToPath(new URL("../../deployments/testnet-own.json", import.meta.url))
@@ -57,6 +63,9 @@ const RUN3 = attestedEnclave(RUN3_REPLY, new Uint8Array(Buffer.from(RUN3_REPLY.a
 const RUN3_T = BigInt(Math.floor(RUN3.attestation.timestampMs / 1000))
 const RUN3_PCR0 = measuredPcr0(join(FIXTURES, "nitro-run3.measurements.json"))
 const HUB = pad("0x0b1d", { size: 32 })
+const STANDALONE_RECIPIENT = pad("0x0c1d", { size: 32 })
+/** A block gas limit that holds the largest creation's gas limit. */
+const BLOCK_GAS_LIMIT = 60_000_000n
 const AMOUNT = 1_000_000n
 const BASE_FEE = 100_000_000n
 
@@ -76,6 +85,8 @@ const READS = parseAbi([
 type Ctx = {
 	dir: string
 	chain: LocalChain
+	/** The read endpoint the commands' files name: a recording front for the same anvil, so reads and sends part. */
+	front: RpcProxy
 	l1: PublicClient
 	wallet: WalletClient
 	env: NodeJS.ProcessEnv
@@ -159,7 +170,7 @@ function scratchDeployment(c: Ctx, s: Stack): string {
 	const word = (n: number) => pad(numberToHex(n), { size: 32 })
 	const d = {
 		...target,
-		network: { ...own.network, l1ChainId: SEPOLIA, ...pick(s), l1Rpc: c.chain.url, l1SendRpc: c.chain.url },
+		network: { ...own.network, l1ChainId: SEPOLIA, ...pick(s), l1Rpc: c.front.url, l1SendRpc: c.chain.url },
 		expected: { ...expected, l1Deployer: privateKeyToAccount(anvilKey(0)).address },
 		pool: { ...own.pool, poolVault: s.vault, asset: s.token, deployBlock: "1" },
 		bridge: {
@@ -180,6 +191,12 @@ function scratchDeployment(c: Ctx, s: Stack): string {
 	writeFileSync(file, JSON.stringify(d, null, 2))
 	return file
 }
+
+/** The commands read through the front and send to the anvil itself, as a live file's `l1Rpc` and `l1SendRpc` part. */
+const fork = (c: Ctx) => ["--rehearse-fork", c.front.url, "--rehearse-fork-send", c.chain.url]
+
+/** The only reads a command makes on `l1Rpc`: the guards' check that it serves the chain and is the pinned anvil. */
+const GUARD_READS = new Set(["eth_chainId", "web3_clientVersion"])
 
 const pick = (s: Stack) => ({
 	rollup: s.rollup,
@@ -215,16 +232,56 @@ const ledgerRows = (c: Ctx): string[] => {
 	return rows.map((r) => `${r.step}:${r.kind}:${r.wei}`)
 }
 
+/** The own target's file with this chain's network and endpoints and no pool or bridge: a standalone registry's. */
+function standaloneDeployment(c: Ctx, s: Stack, tee?: unknown): string {
+	const own = JSON.parse(readFileSync(OWN, "utf8"))
+	const { bridge: _bridge, pool: _pool, ...target } = own
+	const { lifetimeCap: _cap, ...expected } = own.expected
+	const d = {
+		...target,
+		network: { ...own.network, l1ChainId: SEPOLIA, ...pick(s), l1Rpc: c.front.url, l1SendRpc: c.chain.url },
+		expected: { ...expected, l1Deployer: privateKeyToAccount(anvilKey(0)).address, teeL2Recipient: STANDALONE_RECIPIENT },
+		...(tee === undefined ? {} : { tee }),
+	}
+	parseDeployment(d)
+	const file = join(c.dir, tee === undefined ? "testnet-tee-standalone.json" : "testnet-tee-standalone-promoted.json")
+	writeFileSync(file, JSON.stringify(d, null, 2))
+	return file
+}
+
+/** deploy-tee-registry's three creations, its candidate promoted into the file, and run 3 registered on that registry. */
+async function standaloneCases(c: Ctx, s: Stack): Promise<string[]> {
+	const mode = { kind: "rehearse-fork" as const, url: c.front.url }
+	const deployArgv = (file: string) => [file, "--ledger", c.ledger, ...fork(c)]
+	const before = ledgerRows(c).length
+	const bare = standaloneDeployment(c, s)
+	const runs = process.env.PP_TESTNET_RUN_ROOT
+	process.env.PP_TESTNET_RUN_ROOT = join(c.dir, "runs")
+	try {
+		if ((await deployTeeRegistry(deployArgv(bare), RUN3_PCR0, c.env)) !== 0) throw new Error("deploy-tee-registry did not finish")
+		const dir = runDir(parseDeployment(JSON.parse(readFileSync(bare, "utf8"))), "deploy-tee-registry", mode)
+		const { tee } = JSON.parse(readFileSync(join(dir, "candidate-tee.json"), "utf8")) as { tee: { registry: Address } }
+		const deployed = ledgerRows(c).slice(before)
+		if (deployed.length !== 6) throw new Error(`deploy-tee-registry wrote ${deployed.length} ledger rows, not three sends' 6`)
+		const out = [`standalone: deployed CertManager, NitroValidator and TeeRegistry ${tee.registry}; ${deployed.join(" ")}`]
+		const file = standaloneDeployment(c, s, tee)
+		const argv = [file, "--attestation", attestationDir(c, "nitro-run3"), "--ledger", c.ledger, ...fork(c)]
+		if ((await teeRegister(argv, RUN3_PCR0, c.env)) !== 0) throw new Error("tee-register on the standalone registry did not finish")
+		if (!(await c.l1.readContract({ address: tee.registry, abi: READS, functionName: "isTeeRegistered", args: [RUN3.tee] })))
+			throw new Error(`the standalone registry does not hold ${RUN3.tee}`)
+		const sent = (ledgerRows(c).length - before - deployed.length) / 2
+		if (sent !== 7) throw new Error(`tee-register sent ${sent} transactions on the standalone registry, not 7`)
+		out.push(`standalone: registered ${RUN3.tee} in ${sent} transactions`)
+		out.push(`standalone, a second deploy: ${await refused("journal", () => deployTeeRegistry(deployArgv(bare), RUN3_PCR0, c.env))}`)
+		return out
+	} finally {
+		if (runs === undefined) delete process.env.PP_TESTNET_RUN_ROOT
+		else process.env.PP_TESTNET_RUN_ROOT = runs
+	}
+}
+
 async function registerCases(c: Ctx, file: string, s: Stack): Promise<string[]> {
-	const argv = (fixture: string) => [
-		file,
-		"--attestation",
-		attestationDir(c, fixture),
-		"--ledger",
-		c.ledger,
-		"--rehearse-fork",
-		c.chain.url,
-	]
+	const argv = (fixture: string) => [file, "--attestation", attestationDir(c, fixture), "--ledger", c.ledger, ...fork(c)]
 	const out: string[] = []
 	out.push(`run 2: ${await refused("attestation", () => teeRegister(argv("nitro-run2.TEST-ONLY-PCR0"), RUN3_PCR0, c.env))}`)
 	out.push(`run 3, committed image: ${await refused("enclave", () => teeRegister(argv("nitro-run3"), measuredPcr0(), c.env))}`)
@@ -236,6 +293,7 @@ async function registerCases(c: Ctx, file: string, s: Stack): Promise<string[]> 
 	if (!(await c.l1.readContract({ address: s.registry, abi: READS, functionName: "isTeeRegistered", args: [tee] })))
 		throw new Error(`the registry does not hold ${tee}`)
 	const rows = ledgerRows(c)
+	if (rows.length !== 14) throw new Error(`tee-register wrote ${rows.length} ledger rows, not seven sends' 14`)
 	out.push(`run 3, its image: registered ${tee} in ${rows.length / 2} transactions, chain time +${t0 - RUN3_T}..+${t1 - RUN3_T} s`)
 	for (const r of rows) out.push(`  ${r}`)
 	if ((await teeRegister(argv("nitro-run3"), RUN3_PCR0, c.env)) !== 0 || ledgerRows(c).length !== rows.length)
@@ -289,7 +347,7 @@ async function settleCase(c: Ctx, file: string, s: Stack): Promise<string[]> {
 	}
 	const exitFile = join(c.dir, "exit.json")
 	writeFileSync(exitFile, JSON.stringify(exit))
-	const argv = [file, "--exit", exitFile, "--ledger", c.ledger, "--rehearse-fork", c.chain.url]
+	const argv = [file, "--exit", exitFile, "--ledger", c.ledger, ...fork(c)]
 	const out = [`settle, committed image: ${await refused("pins", () => cosignSettle(argv, measuredPcr0(), c.env))}`]
 	const before = ledgerRows(c).length
 	if ((await cosignSettle(argv, RUN3_PCR0, c.env)) !== 0) throw new Error("cosign-settle did not finish")
@@ -302,6 +360,13 @@ async function settleCase(c: Ctx, file: string, s: Stack): Promise<string[]> {
 		`settle, its image: ${AMOUNT} paid to ${payee}, co-signed by the planted ${signer}, a replay reverts ExitAlreadyPaid; ${ledgerRows(c).slice(before).join(" ")}`,
 	)
 	return out
+}
+
+/** Every read the three commands made on `l1Rpc` was a guard's: the rest went where they send. */
+function readsOnSendEndpoint(c: Ctx): string {
+	const off = [...new Set(c.front.methods)].filter((m) => !GUARD_READS.has(m))
+	if (off.length) throw new Error(`a command read ${off.join(", ")} on l1Rpc, not on its send endpoint`)
+	return `l1Rpc served the commands only the guards' ${[...new Set(c.front.methods)].join(" and ")} (${c.front.methods.length} calls)`
 }
 
 async function onChain(c: Omit<Ctx, "l1" | "wallet" | "env" | "ledger">): Promise<string[]> {
@@ -319,7 +384,8 @@ async function onChain(c: Omit<Ctx, "l1" | "wallet" | "env" | "ledger">): Promis
 	const miner = await startMiner(c.chain.rpc, 500)
 	miner.holdBaseFee(BASE_FEE)
 	try {
-		return [...(await registerCases(ctx, file, s)), ...(await settleCase(ctx, file, s))]
+		const out = [...(await registerCases(ctx, file, s)), ...(await standaloneCases(ctx, s)), ...(await settleCase(ctx, file, s))]
+		return [...out, readsOnSendEndpoint(ctx)]
 	} finally {
 		await miner.stop()
 	}
@@ -334,9 +400,11 @@ export async function teeRehearsal(log: (line: string) => void): Promise<{ outco
 	const cleanup = new CleanupStack()
 	cleanup.push(() => releasePorts(runId))
 	try {
-		const args = ["--timestamp", String(RUN3_T), "--block-base-fee-per-gas", String(BASE_FEE)]
+		const args = ["--timestamp", String(RUN3_T), "--block-base-fee-per-gas", String(BASE_FEE), "--gas-limit", String(BLOCK_GAS_LIMIT)]
 		const chain = await startLocalAnvil({ runId, service: "tee-anvil", dir, cleanup, chainId: SEPOLIA, args })
-		const outcome = await onChain({ dir, chain, log })
+		const front = await startRpcProxy(chain.url, await claimPort(runId, "tee-read-front"))
+		cleanup.push(() => front.close())
+		const outcome = await onChain({ dir, chain, front, log })
 		for (const line of outcome) log(`[tee] ${line}`)
 		await cleanup.run()
 		if (rowsOwnedBy(runId) !== 0) throw new Error(`${runId} still holds port rows`)

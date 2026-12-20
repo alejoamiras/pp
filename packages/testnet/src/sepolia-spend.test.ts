@@ -70,6 +70,18 @@ describe("the spend ledger", () => {
 		held.close()
 	})
 
+	it("refuses, before writing a byte, a row that would make the ledger unreadable, such as a second reserve of a hash", () => {
+		const path = join(scratchHome(), "sepolia-spend.tsv")
+		initLedger(path)
+		const held = HeldLedger.open(path)
+		held.append(row("reserve", 1, 5n))
+		const before = readFileSync(path)
+		expect(() => held.append(row("reserve", 1, 5n))).toThrow(/reserves .* a second time/)
+		expect(readFileSync(path).equals(before), "the file is byte-identical").toBe(true)
+		expect(held.rows().map((r) => r.kind)).toEqual(["reserve"])
+		held.close()
+	})
+
 	it("refuses a ledger that a save renamed over the held one, keeping the same rows", () => {
 		const path = join(scratchHome(), "sepolia-spend.tsv")
 		initLedger(path)
