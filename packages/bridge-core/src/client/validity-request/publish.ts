@@ -3,7 +3,7 @@ import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { sha256ToField } from "@aztec-labs/foundation/crypto/sha256"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
-import { Capsule, type ExecutionPayload, mergeExecutionPayloads } from "@aztec-labs/stdlib/tx"
+import { type BlockHeader, Capsule, type ExecutionPayload, mergeExecutionPayloads } from "@aztec-labs/stdlib/tx"
 import { encodeValidityPayloadV1, VALIDITY_FIELDS_PER_LOG } from "@pp/bridge-spec/aztec/da"
 import { publishedValidityV1, VALIDITY_LISTS, type ValidityBodyV1, type ValidityV1 } from "@pp/bridge-spec/aztec/validity"
 import type { SignedValidityV1, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
@@ -94,6 +94,13 @@ export async function publishedS1(
 /** `VALIDITY_PAYLOAD_CAPSULE` of `labelled_token/src/validity.nr`. */
 export const VALIDITY_PAYLOAD_SLOT: Fr = sha256ToField([Buffer.from("PP_LABELLED_TOKEN::VALIDITY_PAYLOAD")])
 
+/**
+ * `VALIDITY_ANCHOR_CAPSULE` of `labelled_token/src/validity.nr`: the number of the block an S1 is anchored at. The token
+ * proves the header at that number against the transaction's own archive and publishes the S1 only if that header
+ * hashes to its `anchorBlockHash`.
+ */
+export const VALIDITY_ANCHOR_SLOT: Fr = sha256ToField([Buffer.from("PP_LABELLED_TOKEN::VALIDITY_ANCHOR")])
+
 /** `MAX_VALIDITY_PAYLOAD` of `pp_hash/src/validity_da.nr`: the capsule's `BoundedVec` holds this many fields. */
 const MAX_VALIDITY_PAYLOAD = (MAX_PRIVATE_LOGS_PER_CALL - 1) * VALIDITY_FIELDS_PER_LOG
 
@@ -115,11 +122,29 @@ export function validityCapsule(token: AztecAddress, s1: ValidityV1): Capsule {
 }
 
 /**
- * `payload` with `s1` published: its capsule, and an `emit_validity` call after the payload's own calls. Readers take
- * one S1 per transaction under the token's tag, so a payload publishes at most one.
- * @throws as `validityCapsule`
+ * `payload` with `s1` published: its payload capsule, the number of `anchor` in the anchor capsule, and an
+ * `emit_validity` call after the payload's own calls. `anchor` is the header `s1` was requested at, so the number the
+ * token proves is that of the block `s1` names. `payload`, `s1` and `anchor` are read once, before the first await,
+ * and `anchor` is hashed afresh from a copy. Readers take one S1 per transaction under the token's tag, so a payload
+ * publishes at most one.
+ * @throws as `validityCapsule`; when `anchor` does not hash to `s1`'s `anchorBlockHash`; when `payload` already
+ *   carries a validity capsule for `token`, which the token would read in place of these
  */
-export async function withS1(payload: ExecutionPayload, token: AztecAddress, s1: ValidityV1): Promise<ExecutionPayload> {
-	const emit = await callPayload(labelledTokenArtifact, token, "emit_validity", [], [validityCapsule(token, s1)])
-	return mergeExecutionPayloads([payload, emit])
+export async function withS1(
+	payload: ExecutionPayload,
+	token: AztecAddress,
+	s1: ValidityV1,
+	anchor: BlockHeader,
+): Promise<ExecutionPayload> {
+	const reserved = (c: Capsule) =>
+		c.contractAddress.equals(token) && (c.storageSlot.equals(VALIDITY_PAYLOAD_SLOT) || c.storageSlot.equals(VALIDITY_ANCHOR_SLOT))
+	const own = mergeExecutionPayloads([payload])
+	if (own.capsules.some(reserved)) throw new Error("the payload already carries an S1 for this token")
+	const published = validityCapsule(token, s1)
+	const named = BigInt(s1.anchorBlockHash)
+	const header = anchor.clone()
+	if ((await header.hash()).toBigInt() !== named) throw new Error("the anchor header is not the S1's anchor")
+	const number = new Capsule(token, VALIDITY_ANCHOR_SLOT, [new Fr(header.getBlockNumber())])
+	const emit = await callPayload(labelledTokenArtifact, token, "emit_validity", [], [published, number])
+	return mergeExecutionPayloads([own, emit])
 }
