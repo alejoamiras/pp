@@ -15,9 +15,17 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { AttestationDataSchema } from "./attestation/attestation-data"
 import { ENCRYPTED_OUTER_METHOD, RESPONSE_FLOOR_BYTES, RPC_ERRORS } from "./codec"
 import { frame } from "./framing"
-import { type ChildEnclave, call, callOrClosed, reapChildEnclaves, roundTrip, startChildEnclave } from "./testing/child-enclave"
+import {
+	type ChildEnclave,
+	call,
+	callOrClosed,
+	REAP_TIMEOUT_MS,
+	reapChildEnclaves,
+	roundTrip,
+	startChildEnclave,
+} from "./testing/child-enclave"
 
-afterAll(reapChildEnclaves)
+afterAll(reapChildEnclaves, REAP_TIMEOUT_MS)
 
 describe("the enclave as a child process", () => {
 	let enclave: ChildEnclave
