@@ -5,11 +5,12 @@
  * creations will take; the send loop signs each only at the nonce that puts it there.
  */
 import { readFileSync } from "node:fs"
-import { type Abi, type Address, encodeDeployData, getContractAddress, type Hex } from "viem"
-import { FORGE_OUT, forgeArtifact } from "./creation"
+import { type Abi, type Address, encodeDeployData, getContractAddress, type Hex, size } from "viem"
+import { CREATION_CODES, creationCodeHash, FORGE_OUT, forgeArtifact } from "./creation"
+import { GuardError } from "./errors"
 import type { TestnetDeployment } from "./schema"
 import { addressWord, type PinnedRuntime, pcr0Hash, runtimeProblem, uintWord } from "./tee-pins"
-import type { KeyedTx } from "./tee-send"
+import type { KeyedCreation } from "./tee-send"
 
 /**
  * Each creation's gas limit. Sepolia's eth_call simulation needed 32,740,405, 29,433,689 and 16,712,441 at block
@@ -20,19 +21,24 @@ import type { KeyedTx } from "./tee-send"
  */
 export const TEE_CREATION_GAS = { CertManager: 34_400_000n, NitroValidator: 31_000_000n, TeeRegistry: 17_600_000n } as const
 
-export type TeePlan = { certManager: Address; nitroValidator: Address; registry: Address; txs: KeyedTx[] }
+export type TeePlan = { certManager: Address; nitroValidator: Address; registry: Address; txs: KeyedCreation[] }
 
 type Network = Pick<TestnetDeployment["network"], "l1Registry" | "inbox" | "rollupVersion">
 
 /**
  * The three creations at `nonce`, `nonce + 1` and `nonce + 2` from `from`, each with the check its simulation's
- * returned runtime must pass: the pinned code holding every immutable the plan gives it.
+ * returned runtime must pass: the pinned code holding every immutable the plan gives it. Each creation code is held to
+ * `creation-codes.json` as read for encoding, so the bytes checked are the bytes signed.
+ * @throws GuardError `build` for an artifact off its pin
  */
 export function planTeeDeploy(p: { from: Address; nonce: number; pcr0: Hex; network: Network; l2Recipient: Hex; out?: string }): TeePlan {
 	const at = (k: number) => getContractAddress({ from: p.from, nonce: BigInt(p.nonce + k) })
 	const [certManager, nitroValidator, registry] = [at(0), at(1), at(2)]
 	const creation = (step: string, name: PinnedRuntime & keyof typeof TEE_CREATION_GAS, k: number, args: readonly unknown[]) => {
 		const a = JSON.parse(readFileSync(forgeArtifact(name, p.out ?? FORGE_OUT), "utf8")) as { abi: Abi; bytecode: { object: Hex } }
+		const [hash, bytes] = [creationCodeHash(a.bytecode.object), size(a.bytecode.object)]
+		if (hash !== CREATION_CODES[name].hash || bytes !== CREATION_CODES[name].size)
+			throw new GuardError("build", `${name}'s creation code is ${hash} (${bytes} bytes), committed ${CREATION_CODES[name].hash}`)
 		const expected = IMMUTABLES[name]({ certManager, nitroValidator, network: p.network, l2Recipient: p.l2Recipient, pcr0: p.pcr0 })
 		return {
 			step,
@@ -41,7 +47,7 @@ export function planTeeDeploy(p: { from: Address; nonce: number; pcr0: Hex; netw
 			gas: TEE_CREATION_GAS[name],
 			creates: at(k),
 			check: (code: Hex) => runtimeProblem(name, code, expected),
-		} satisfies KeyedTx
+		} satisfies KeyedCreation
 	}
 	const txs = [
 		creation("cert-manager", "CertManager", 0, []),

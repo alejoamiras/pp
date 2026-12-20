@@ -1,10 +1,14 @@
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
 import { type Address, decodeDeployData, getAddress, getContractAddress, type Hex, size, toHex } from "viem"
 import { describe, expect, it } from "vitest"
 import { forgeArtifact } from "./creation"
+import type { TestnetDeployment } from "./schema"
 import { planTeeDeploy, TEE_CREATION_GAS } from "./tee-deploy"
 import { addressWord, pcr0Hash, RUNTIME_PINS, type RuntimePin, uintWord } from "./tee-pins"
 import { TX_GAS_CAP } from "./tee-send"
+import { checkedRegistry } from "./tee-targets"
+import { scratchHome } from "./test-support"
 
 const FROM: Address = "0x7473c0B7E59440401ec33A0b2b9263C98D92e270"
 const PCR0: Hex = `0x${"d9".repeat(48)}`
@@ -75,6 +79,51 @@ describe("the TEE registry's creations", () => {
 			expect(nv?.(deployed("NitroValidator", { certManager: addressWord(plan.registry) }))).toMatch(/certManager at byte/)
 			expect(tr?.(deployed("TeeRegistry", { ...registry, L2_RECIPIENT: `0x${"0c".repeat(32)}` }))).toMatch(/L2_RECIPIENT at byte/)
 			expect(cm?.("0x")).toMatch(/CertManager's code is 0 bytes/)
+		},
+	)
+
+	it.skipIf(!existsSync(forgeArtifact("TeeRegistry")))("refuses build for an artifact off its pin as read for encoding", () => {
+		const out = join(scratchHome(), "out")
+		for (const name of ["CertManager", "NitroValidator", "TeeRegistry"]) {
+			const a = artifact(name)
+			const code = a.bytecode.object
+			if (name === "NitroValidator") a.bytecode.object = `${code.slice(0, 10)}${code[10] === "0" ? "1" : "0"}${code.slice(11)}` as Hex
+			mkdirSync(dirname(forgeArtifact(name, out)), { recursive: true })
+			writeFileSync(forgeArtifact(name, out), JSON.stringify(a))
+		}
+		expect(() => planTeeDeploy({ from: FROM, nonce: 7, pcr0: PCR0, network, l2Recipient: RECIPIENT, out })).toThrow(
+			expect.objectContaining({ guard: "build", message: expect.stringMatching(/^build: NitroValidator's creation code is /) }),
+		)
+	})
+
+	it.skipIf(!existsSync(forgeArtifact("TeeRegistry")))(
+		"are checked after the deploy at the last receipt's block, which a backend lagging at latest still answers",
+		async () => {
+			const plan = planTeeDeploy({ from: FROM, nonce: 7, pcr0: PCR0, network, l2Recipient: RECIPIENT })
+			const code: Record<Address, Hex> = {
+				[plan.certManager]: deployed("CertManager", {}),
+				[plan.nitroValidator]: deployed("NitroValidator", { certManager: addressWord(plan.certManager) }),
+				[plan.registry]: deployed("TeeRegistry", {
+					TEE_CERT_MANAGER: addressWord(plan.certManager),
+					TEE_NITRO_VALIDATOR: addressWord(plan.nitroValidator),
+					INBOX: addressWord(network.inbox),
+					ROLLUP_VERSION: uintWord(679261766n),
+					L2_RECIPIENT: RECIPIENT,
+					PCR0_HASH: pcr0Hash(PCR0),
+				}),
+			}
+			// "0x" at latest is no RPC error, so nothing retries it: only the pinned block's answer can be trusted.
+			const lagging = {
+				getCode: async ({ address, blockNumber }: { address: Address; blockNumber?: bigint }) =>
+					blockNumber === 50n ? code[address] : "0x",
+				readContract: async () => {
+					throw new Error("not read")
+				},
+			} as unknown as Parameters<typeof checkedRegistry>[0]
+			const at = { registry: plan.registry, certManager: plan.certManager, nitroValidator: plan.nitroValidator }
+			const n = network as unknown as TestnetDeployment["network"]
+			await expect(checkedRegistry(lagging, n, at, RECIPIENT, PCR0, 50n)).resolves.toEqual(at)
+			await expect(checkedRegistry(lagging, n, at, RECIPIENT, PCR0)).rejects.toMatchObject({ guard: "pins" })
 		},
 	)
 })

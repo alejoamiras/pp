@@ -34,19 +34,23 @@ export const TX_GAS_CAP = 16_777_216n
 export const PENDING_BLOCKS = 10n
 export const CONFIRMATIONS = 2n
 
+/** A call of the loop, within 2^24 gas. */
+export type KeyedCall = { step: string; to: Address; data: Hex; gas: bigint }
+
 /**
- * One transaction of the loop. A creation has no recipient (`to: null`) and names the address `creates` that its nonce
- * must put it at, since later creations' constructors name it. `check` says what is wrong with what the simulation
- * returns, a creation's runtime code, or nothing.
+ * A creation of the loop: no recipient, at the address `creates` its nonce must put it at, since later creations'
+ * constructors name it, and `check` saying what is wrong with the runtime code its simulation returns, or nothing.
  */
-export type KeyedTx = {
+export type KeyedCreation = {
 	step: string
-	to: Address | null
+	to: null
 	data: Hex
 	gas: bigint
-	creates?: Address
-	check?: (returned: Hex) => string | undefined
+	creates: Address
+	check: (runtime: Hex) => string | undefined
 }
+
+export type KeyedTx = KeyedCall | KeyedCreation
 
 type Head = { number: bigint; timestamp: bigint; baseFeePerGas?: bigint | null; gasLimit?: bigint }
 
@@ -64,6 +68,8 @@ export type SendIo = {
 	run: string
 	/** Before transaction `k`, with `left` transactions to go counting this one: the caller's own deadline, if any. */
 	before?: (k: number, left: number, latest: Head) => void
+	/** Inside the lock, once earlier sends are settled and before the first check: the caller's refusal from the ledger's rows. */
+	admit?: (rows: readonly LedgerRow[]) => void
 	pollMs?: number
 	log: (line: string) => void
 	now?: () => Date
@@ -209,7 +215,7 @@ async function simulate(io: SendIo, tx: KeyedTx, blockNumber: bigint): Promise<v
 	const { data } = await io.l1.call({ account: io.from, ...target, data: tx.data, gas: tx.gas, blockNumber }).catch((e) => {
 		throw new GuardError("simulate", `${tx.step} would revert at block ${blockNumber}: ${firstLine(e)}`)
 	})
-	const problem = tx.check?.(data ?? "0x")
+	const problem = tx.to === null ? tx.check(data ?? "0x") : undefined
 	if (problem) throw new GuardError("simulate", `${tx.step} at block ${blockNumber}: ${problem}`)
 }
 
@@ -232,7 +238,7 @@ async function preflight(io: SendIo, ledger: HeldLedger, txs: readonly KeyedTx[]
 	if (pending !== nonce)
 		throw new GuardError("gas", `the sender has ${pending - nonce} transaction(s) in flight (nonce ${nonce}, pending ${pending})`)
 	const at = getContractAddress({ from: io.from, nonce: BigInt(nonce) })
-	if (tx.creates && !isAddressEqual(at, tx.creates))
+	if (tx.to === null && !isAddressEqual(at, tx.creates))
 		throw new GuardError(
 			"gas",
 			`nonce ${nonce} would create ${tx.step} at ${at}, not the planned ${tx.creates}: another send moved the sender's nonce`,
@@ -316,6 +322,7 @@ async function broadcast(io: SendIo, raw: Hex, tx: KeyedTx, hash: Hash): Promise
 
 async function sendHeld(io: SendIo, ledger: HeldLedger, txs: readonly KeyedTx[]): Promise<TransactionReceipt[]> {
 	await reconcile(io, ledger)
+	io.admit?.(ledger.rows())
 	let nonce = await preflight(io, ledger, txs, 0)
 	const account = io.signer()
 	if (account.address.toLowerCase() !== io.from.toLowerCase())

@@ -18,6 +18,7 @@ import { forgeBin } from "./forge"
 import { foundryDigest } from "@pp/pp-env/toolchain"
 import { NODE_INFO, nodeInfo } from "./rehearse/node-stub"
 import { configuredTarget } from "./schema"
+import { initLedger } from "./sepolia-spend"
 import { scratchHome, writeKeyFile } from "./test-support"
 import { AFTER_KEY_READ } from "./errors"
 
@@ -383,6 +384,8 @@ describe("every key-reading CLI on a fork", () => {
 	it("refuses an L1 that is not the pinned anvil before opening the key file", async () => {
 		const home = scratchHome()
 		const [bare, full] = [deploymentFile(home, { pool: false }), deploymentFile(home, { pool: true })]
+		const ledger = join(home, "spend.tsv")
+		initLedger(ledger)
 		answers.web3_clientVersion = "Geth/v1.14.0"
 		onTestFinished(() => {
 			answers.web3_clientVersion = ANVIL_CLIENT_VERSION
@@ -395,6 +398,8 @@ describe("every key-reading CLI on a fork", () => {
 			["verify-deployment", [full, "--pool-only"]],
 			["pause", [full, "--factory", addr(18)]],
 			["fund-sponsor", [bare, "--to", "sponsor", "--deposit-only", "--fee-asset-handler", FEE_HANDLER]],
+			["deploy-tee-registry", [bare, "--ledger", ledger]],
+			["tee-register", [full, "--attestation", home, "--ledger", ledger]],
 		]
 		const results = await Promise.all(
 			runs.map(async ([name, args]) => [name, await cli(name, [...args, "--rehearse-fork", rpc], home)]),

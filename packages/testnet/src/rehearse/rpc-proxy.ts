@@ -21,7 +21,8 @@ export type ProxyRules = {
 
 export type Dropped = { hash: Hash; nonce: number }
 
-export type RpcProxy = LoopbackServer & { rules: ProxyRules; dropped: Dropped[] }
+/** `methods` lists every call's method, in order, answered by a rule or forwarded. */
+export type RpcProxy = LoopbackServer & { rules: ProxyRules; dropped: Dropped[]; methods: string[] }
 
 type Call = { jsonrpc: "2.0"; id: unknown; method: string; params?: unknown[] }
 type Rewritten = { forward: Call; adjust?: (result: Hex) => Hex } | { result: unknown }
@@ -52,9 +53,11 @@ function rewrite(call: Call, rules: ProxyRules, dropped: Dropped[]): Rewritten {
 export async function startRpcProxy(upstream: string, port: number): Promise<RpcProxy> {
 	const rules: ProxyRules = {}
 	const dropped: Dropped[] = []
+	const methods: string[] = []
 	const server = await serveJsonRpc(
 		port,
 		eachCall(async (call: Call) => {
+			methods.push(call.method)
 			const r = rewrite(call, rules, dropped)
 			if ("result" in r) return { jsonrpc: "2.0", id: call.id, result: r.result }
 			const res = await fetch(upstream, {
@@ -66,5 +69,5 @@ export async function startRpcProxy(upstream: string, port: number): Promise<Rpc
 			return r.adjust && typeof body.result === "string" ? { ...body, result: r.adjust(body.result) } : body
 		}),
 	)
-	return { ...server, rules, dropped }
+	return { ...server, rules, dropped, methods }
 }

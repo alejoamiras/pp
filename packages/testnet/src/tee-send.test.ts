@@ -1,9 +1,19 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { withFileLock } from "@pp/run-isolation/lock"
-import { getContractAddress, type Hash, type Hex, keccak256, parseTransaction, type TransactionReceipt } from "viem"
+import {
+	getContractAddress,
+	type Hash,
+	type Hex,
+	InvalidInputRpcError,
+	keccak256,
+	parseTransaction,
+	RpcRequestError,
+	type TransactionReceipt,
+} from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { describe, expect, it } from "vitest"
+import { GuardError } from "./errors"
 import { anvilKey } from "./rehearse/local-chain"
 import { appendRow, initLedger, openLedger, parseLedger } from "./sepolia-spend"
 import {
@@ -51,7 +61,9 @@ type Chain = {
 	/** What a simulation returns: a creation's runtime code. */
 	callData: Hex
 	/** The send endpoint's error for every broadcast, when set. */
-	broadcastError?: string
+	broadcastError?: Error
+	/** Every broadcast asked of the endpoint, answered or not. */
+	attempts: Hex[]
 }
 
 const receiptAt = (hash: Hash, block: bigint, status: "success" | "reverted" = "success", fork = 0): TransactionReceipt =>
@@ -80,6 +92,7 @@ function fakeIo(over: Partial<Chain> = {}, signerOf = () => account): { io: Send
 		keyReads: 0,
 		gasLimit: 60_000_000n,
 		callData: "0x",
+		attempts: [],
 		...over,
 	}
 	const ledger = join(scratchHome(), "spend.tsv")
@@ -113,7 +126,8 @@ function fakeIo(over: Partial<Chain> = {}, signerOf = () => account): { io: Send
 			const hash = keccak256(signed)
 			const rows = parseLedger(readFileSync(ledger, "utf8"), ledger)
 			expect(rows.at(-1), "the reserve row precedes the broadcast").toMatchObject({ kind: "reserve", tx: hash })
-			if (chain.broadcastError) throw new Error(chain.broadcastError)
+			chain.attempts.push(signed)
+			if (chain.broadcastError) throw chain.broadcastError
 			chain.sent.push(signed)
 			const step = txs[chain.sent.length - 1]?.step ?? ""
 			if (chain.mines) chain.receipts.set(hash, receiptAt(hash, chain.block, chain.reverts.has(step) ? "reverted" : "success"))
@@ -346,16 +360,37 @@ describe("creations in the keyed send loop", () => {
 	})
 
 	it("stops when the send endpoint refuses the gas limit, never retrying with less; the reserve stays an obligation", async () => {
-		const { io, chain, ledger } = fakeIo({
-			callData: RUNTIME,
-			broadcastError: "transaction gas limit too high (cap: 16777216, tx: 16777217)",
-		})
+		// The error as viem's client raises geth's -32000 answer.
+		const refusal = new InvalidInputRpcError(
+			new RpcRequestError({
+				body: { method: "eth_sendRawTransaction" },
+				error: { code: -32000, message: "transaction gas limit too high (cap: 16777216, tx: 16777217)" },
+				url: "http://127.0.0.1:1",
+			}),
+		)
+		const { io, chain, ledger } = fakeIo({ callData: RUNTIME, broadcastError: refusal })
 		await expect(sendAll(io, [creation(TX_GAS_CAP + 1n)])).rejects.toMatchObject({
 			guard: "gas",
 			message: expect.stringMatching(/refused .*gas limit.*not retried/),
 		})
-		expect([chain.sent.length, rowsOf(ledger)]).toEqual([0, ["create:reserve"]])
+		expect([chain.attempts.length, chain.sent.length, rowsOf(ledger)]).toEqual([1, 0, ["create:reserve"]])
 		chain.broadcastError = undefined
 		await expect(sendAll(io, [creation(TX_GAS_CAP + 1n)])).rejects.toMatchObject({ guard: "ledger" })
+	})
+
+	it("refuses what the caller admits no more once the lock is held, reserving and signing nothing", async () => {
+		const { io, chain, ledger } = fakeIo({ callData: RUNTIME })
+		const earlier = (rows: readonly { run: string }[]) => rows.some((r) => r.run.startsWith("deploy-tee-registry-"))
+		expect(earlier(openLedger(ledger).rows), "the caller's check before the lock passes").toBe(false)
+		// Another deploy's rows land between that check and the lock.
+		const { fd } = openLedger(ledger)
+		const tx = `0x${"dd".repeat(32)}` as Hash
+		appendRow(fd, { utc: "2026-12-20T14:00:00Z", run: "deploy-tee-registry-x", step: "create", kind: "reserve", tx, wei: 1n })
+		appendRow(fd, { utc: "2026-12-20T14:00:01Z", run: "deploy-tee-registry-x", step: "create", kind: "receipt", tx, wei: 1n })
+		const admit = (rows: readonly { run: string }[]) => {
+			if (earlier(rows)) throw new GuardError("journal", "another deploy holds the ledger")
+		}
+		await expect(sendAll({ ...io, admit }, [creation(1_000_000n)])).rejects.toMatchObject({ guard: "journal" })
+		expect([chain.keyReads, chain.attempts.length, rowsOf(ledger)]).toEqual([0, 0, ["create:reserve", "create:receipt"]])
 	})
 })

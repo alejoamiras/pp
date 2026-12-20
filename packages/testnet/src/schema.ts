@@ -23,6 +23,8 @@ const word = z
 	.string()
 	.regex(/^0x[0-9a-fA-F]{64}$/, "expected a 32-byte 0x hex word")
 	.transform((a) => a as Hex)
+/** BN254's scalar field modulus: an Aztec address is a field element below it. */
+const FIELD_MODULUS = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n
 const selector = z
 	.string()
 	.regex(/^0x[0-9a-fA-F]{8}$/, "expected a 4-byte 0x hex selector")
@@ -87,7 +89,10 @@ const expectedSchema = z
 		 * The Aztec address a standalone TEE registry's registrations name as their L1→L2 message's recipient: its
 		 * `L2_RECIPIENT` immutable. No L2 contract consumes the message; verifiers prove it from the registry's state.
 		 */
-		teeL2Recipient: word.refine((w) => !/^0x0{64}$/.test(w), "the zero word names no L2 recipient").optional(),
+		teeL2Recipient: word
+			.refine((w) => !/^0x0{64}$/.test(w), "the zero word names no L2 recipient")
+			.refine((w) => BigInt(w) < FIELD_MODULUS, "an L2 recipient is a field element below BN254's modulus, as the Inbox requires")
+			.optional(),
 	})
 	.strict()
 

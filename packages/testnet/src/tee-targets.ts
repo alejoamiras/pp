@@ -64,8 +64,14 @@ const refuse = (why: string): never => {
 	throw new GuardError("pins", why)
 }
 
-async function pinned(l1: Reader, name: PinnedRuntime, address: Address, expected: Record<string, Hex>): Promise<void> {
-	const code = await l1.getCode({ address })
+async function pinned(
+	l1: Reader,
+	name: PinnedRuntime,
+	address: Address,
+	expected: Record<string, Hex>,
+	blockNumber?: bigint,
+): Promise<void> {
+	const code = await l1.getCode({ address, blockNumber })
 	if (!code || code === "0x") refuse(`${name} at ${address} has no code`)
 	const problem = runtimeProblem(name, code as Hex, expected)
 	if (problem) refuse(`${problem} (at ${address})`)
@@ -104,7 +110,8 @@ export async function checkedTargets(l1: Reader, d: Full, pcr0: Hex): Promise<Te
 
 /**
  * The TeeRegistry, NitroValidator and CertManager at `at`, each on its pin: the registry naming those two, the file's
- * Inbox and rollup version, `l2Recipient`, and the hash of `pcr0`; NitroValidator naming that CertManager.
+ * Inbox and rollup version, `l2Recipient`, and the hash of `pcr0`; NitroValidator naming that CertManager. Read at
+ * `blockNumber` when given, which a lagging backend answers or errors on rather than serve a head without the code.
  * @throws GuardError `pins`
  */
 export async function checkedRegistry(
@@ -113,17 +120,24 @@ export async function checkedRegistry(
 	at: RegistryTargets,
 	l2Recipient: Hex,
 	pcr0: Hex,
+	blockNumber?: bigint,
 ): Promise<RegistryTargets> {
-	await pinned(l1, "TeeRegistry", at.registry, {
-		TEE_CERT_MANAGER: addressWord(at.certManager),
-		TEE_NITRO_VALIDATOR: addressWord(at.nitroValidator),
-		INBOX: addressWord(n.inbox),
-		ROLLUP_VERSION: uintWord(BigInt(n.rollupVersion)),
-		L2_RECIPIENT: l2Recipient,
-		PCR0_HASH: pcr0Hash(pcr0),
-	})
-	await pinned(l1, "NitroValidator", at.nitroValidator, { certManager: addressWord(at.certManager) })
-	await pinned(l1, "CertManager", at.certManager, {})
+	await pinned(
+		l1,
+		"TeeRegistry",
+		at.registry,
+		{
+			TEE_CERT_MANAGER: addressWord(at.certManager),
+			TEE_NITRO_VALIDATOR: addressWord(at.nitroValidator),
+			INBOX: addressWord(n.inbox),
+			ROLLUP_VERSION: uintWord(BigInt(n.rollupVersion)),
+			L2_RECIPIENT: l2Recipient,
+			PCR0_HASH: pcr0Hash(pcr0),
+		},
+		blockNumber,
+	)
+	await pinned(l1, "NitroValidator", at.nitroValidator, { certManager: addressWord(at.certManager) }, blockNumber)
+	await pinned(l1, "CertManager", at.certManager, {}, blockNumber)
 	return at
 }
 

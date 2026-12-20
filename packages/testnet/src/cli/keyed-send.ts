@@ -32,7 +32,8 @@ export function keyedSendIo(
 	const send = createPublicClient({ transport: l1Bounded(sendRpcOf(g.d)), ccipRead: false })
 	return {
 		l1: g.l1,
-		broadcast: (signed) => send.request({ method: "eth_sendRawTransaction", params: [signed] }) as Promise<Hash>,
+		// Never retried, as viem's own sendRawTransaction: a send is attempted once, and its reserve says so.
+		broadcast: (signed) => send.request({ method: "eth_sendRawTransaction", params: [signed] }, { retryCount: 0 }) as Promise<Hash>,
 		from: g.d.expected.l1Deployer as Address,
 		signer,
 		chainId: SEPOLIA,

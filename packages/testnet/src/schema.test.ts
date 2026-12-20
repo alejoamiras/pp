@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { basename, delimiter, dirname, resolve } from "node:path"
 import { expect, it } from "vitest"
+import { numberToHex, pad } from "viem"
 import { MAX_LIST_CADENCE_SEC } from "@pp/asp-bot"
 import { generationName, MAX_BOT_LIST_CADENCE_SEC, parseDeployment, serializeDeployment, TEE_FIELDS } from "./schema"
 
@@ -147,4 +148,9 @@ it("takes a standalone TEE registry's section beside its L2 recipient, and never
 	)
 	const zero = { ...standalone, expected: { ...target.expected, teeL2Recipient: `0x${"00".repeat(32)}` } }
 	expect(() => parseDeployment(zero)).toThrow(/expected.teeL2Recipient: the zero word names no L2 recipient/)
+	// The Inbox takes a recipient up to BN254's modulus less one.
+	const r = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n
+	const at = (w: bigint) => ({ ...standalone, expected: { ...target.expected, teeL2Recipient: pad(numberToHex(w), { size: 32 }) } })
+	expect(parseDeployment(at(r - 1n)).expected?.teeL2Recipient).toBe(pad(numberToHex(r - 1n), { size: 32 }))
+	expect(() => parseDeployment(at(r))).toThrow(/expected.teeL2Recipient: an L2 recipient is a field element below BN254's modulus/)
 })
