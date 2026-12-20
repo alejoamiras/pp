@@ -38,6 +38,10 @@ const NOIR_ROWS: Record<string, number> = {
 	v1_message_nullifier: 14,
 	v1_log_tag: 14,
 	v1_validity_da: 18,
+	v1_validity_record: 18,
+	v1_validity_signature: 10,
+	v1_register_signer: 12,
+	v1_validity_discovery: 28,
 	v1_validity_anchor: 18,
 	v1_block_header: 5,
 }
@@ -52,6 +56,7 @@ const NOIR_REJECTION_CODES = [
 	"SiblingOutOfRange",
 	"ZeroRoot",
 	"NotMember",
+	"DaMalformed",
 ]
 const MIN_REJECTION_TESTS = 13
 

@@ -5,6 +5,7 @@
 pub mod birth;
 mod circom_poseidon;
 mod test;
+pub mod validity;
 pub mod validity_da;
 
 use aztec::protocol::traits::{Deserialize, Serialize};

@@ -1,3 +1,6 @@
+import type { Hex } from "viem"
+import { encodeValidityPayloadV1 } from "../src/aztec/da"
+import { VALIDITY_KINDS, type ValidityKind, type ValidityV1 } from "../src/aztec/validity"
 import type { Corpus } from "./corpus"
 import type { Rejection } from "./rejections"
 
@@ -11,6 +14,17 @@ const path = (p: { index: number; depth: number; siblings: readonly string[] }) 
 
 // Unconstrained: the same functions run as Brillig, so section loops need no unrolling. nargo-check.ts pins this line.
 const NOIR_LOOP = "    for i in 0..cases.len() {"
+
+/** A 32-byte hex word as a Noir byte array. */
+const bytes32 = (hex: string) => `[${(hex.slice(2).match(/../g) ?? []).map((b) => `0x${b}`).join(", ")}]`
+/** A 64-byte key `x ‖ y` as its four 128-bit halves. */
+const keyHalves = (key: string) => `[${[0, 1, 2, 3].map((i) => n(`0x${key.slice(2 + 32 * i, 34 + 32 * i)}`)).join(", ")}]`
+/** A 32-byte hex word as its two 128-bit halves. */
+const halves = (hex: string) => `[${n(`0x${hex.slice(2, 34)}`)}, ${n(`0x${hex.slice(34, 66)}`)}]`
+const payloadOf = (xs: readonly (string | bigint)[]) =>
+	`BoundedVec::<Field, MAX_VALIDITY_PAYLOAD>::from_array([${xs.map((x) => n(`0x${BigInt(x).toString(16)}`)).join(", ")}])`
+type ValidityRow = Omit<ValidityV1, "registrationLeafIndex"> & { registrationLeafIndex: string }
+const recordOf = (r: ValidityRow): ValidityV1 => ({ ...r, registrationLeafIndex: BigInt(r.registrationLeafIndex) })
 
 function sectionTest(name: string, type: string, rows: readonly string[], body: string): string {
 	return [
@@ -300,6 +314,124 @@ const SECTION_TESTS: Record<string, (s: Sections) => string> = {
 				'        assert(compute_siloed_private_log_first_field(AztecAddress::from_field(token), VALIDITY_DA_TAG_V1) == siloed_tag, f"validity[{i}]");',
 			].join("\n"),
 		),
+	// A reader's view of each published S1: the record its logs decode to, its digest, its signature under its key.
+	validityRecord: (s) =>
+		sectionTest(
+			"validity_record",
+			"(BoundedVec<Field, MAX_VALIDITY_PAYLOAD>, [Field; 5], Field, [u8; 32], [Field; 4], Field, Field)",
+			s.validity.map((c) =>
+				tuple([
+					payloadOf(c.payload),
+					`[${c.header.map(n).join(", ")}]`,
+					n(c.siloedTag),
+					bytes32(c.digest),
+					keyHalves(c.signerKey),
+					n(c.registrationLeafIndex),
+					String(VALIDITY_KINDS[c.kind as ValidityKind]),
+				]),
+			),
+			[
+				"        let (payload, header, siloed_tag, digest, key, index, kind) = cases[i];",
+				'        let record = decode_validity_payload(payload).expect(f"validity[{i}]");',
+				'        assert(record.kind == kind, f"validity[{i}]");',
+				'        assert(record.key == key, f"validity[{i}]");',
+				'        assert(record.registration_leaf_index == index, f"validity[{i}]");',
+				'        assert(validity_digest_v1(record) == digest, f"validity[{i}]");',
+				'        assert(signature_verifies(record.key, record.r, record.s, record.v, digest), f"validity[{i}]");',
+				"        let mut logs = s1_logs(siloed_tag, [header[1], header[2], header[3], header[4]], payload);",
+				"        // A log under another tag is not the S1's.",
+				"        logs[MAX_PRIVATE_LOGS_PER_TX - 1] = PrivateLog::new([siloed_tag + 1; PRIVATE_LOG_SIZE_IN_FIELDS], 3);",
+				'        assert(validity_payload_from_logs(logs, siloed_tag).expect(f"validity[{i}]") == payload, f"validity[{i}]");',
+			].join("\n"),
+		),
+	// Readers take a signature by verifying r ‖ s under the published key, never by recovering it.
+	validitySignature: (s) =>
+		sectionTest(
+			"validity_signature",
+			"(BoundedVec<Field, MAX_VALIDITY_PAYLOAD>, bool)",
+			s.validitySignature.map((c) =>
+				tuple([payloadOf(encodeValidityPayloadV1(recordOf(c as unknown as ValidityRow))), String(c.accepted)]),
+			),
+			[
+				"        let (payload, accepted) = cases[i];",
+				'        let record = decode_validity_payload(payload).expect(f"validitySignature[{i}]");',
+				"        let digest = validity_digest_v1(record);",
+				'        assert(signature_verifies(record.key, record.r, record.s, record.v, digest) == accepted, f"validitySignature[{i}]");',
+			].join("\n"),
+		),
+	// Discovery's verdict on one output under its transaction's S1, over an L1→L2 tree holding one registration.
+	validityDiscovery: (s) =>
+		sectionTest(
+			"validity_discovery",
+			"(BoundedVec<Field, MAX_VALIDITY_PAYLOAD>, [Field; VALIDITY_HEADER_LEN], Field, Field, [Field; 2], Field, Field, Field, BoundedVec<Field, MAX_NULLIFIERS_PER_TX>, BoundedVec<Field, MAX_L2_TO_L1_MSGS_PER_TX>, Field, Field, bool, u8)",
+			s.validityDiscovery.map((c) =>
+				tuple([
+					payloadOf(c.payload),
+					`[${c.header.map(n).join(", ")}]`,
+					n(c.teeRegistry),
+					n(c.teeL2Recipient),
+					halves(c.linkHash),
+					n(c.chainId),
+					n(c.rollupVersion),
+					n(c.siloedNoteHash),
+					`BoundedVec::<Field, MAX_NULLIFIERS_PER_TX>::from_array([${c.nullifiers.map(n).join(", ")}])`,
+					`BoundedVec::<Field, MAX_L2_TO_L1_MSGS_PER_TX>::from_array([${c.exits.map(n).join(", ")}])`,
+					n(c.registeredLeaf),
+					n(c.registeredIndex),
+					String(c.rootMatches),
+					String(Number(c.refusal)),
+				]),
+			),
+			[
+				"        let (payload, header, registry, recipient, link_hash, chain_id, version, note, nullifiers, exits, leaf, index, root_matches, refusal) =",
+				"            cases[i];",
+				"        let siloed_tag = compute_siloed_private_log_first_field(AztecAddress::from_field(0x70), VALIDITY_DA_TAG_V1);",
+				"        let mut effect = TxEffect::empty();",
+				"        if payload.len() > 0 {",
+				"            effect.private_logs = s1_logs(siloed_tag, header, payload);",
+				"        }",
+				"        for k in 0..nullifiers.len() {",
+				"            effect.nullifiers[k] = nullifiers.get(k);",
+				"        }",
+				"        for k in 0..exits.len() {",
+				"            effect.l2_to_l1_msgs[k] = exits.get(k);",
+				"        }",
+				"        let path = [0; L1_TO_L2_MSG_TREE_HEIGHT];",
+				"        let root = root_from_sibling_path(leaf, index, path) + if root_matches { 0 } else { 1 };",
+				"        let witness_of = |l: Field| if l == leaf { Option::some((index, path)) } else { Option::none() };",
+				"        let pin = DiscoveryPin {",
+				"            tee_registry: EthAddress::from_field(registry),",
+				"            tee_l2_recipient: AztecAddress::from_field(recipient),",
+				"            link_hash,",
+				"        };",
+				"        let verdict = output_refusal(pin, note, effect, siloed_tag, chain_id, version, root, witness_of);",
+				'        assert(verdict == refusal, f"validityDiscovery[{i}]");',
+			].join("\n"),
+		),
+	registerSigner: (s) =>
+		sectionTest(
+			"register_signer",
+			"([Field; 4], Field, Field, Field, Field, Field, Field, Field)",
+			s.registerSigner.map((c) =>
+				tuple([
+					keyHalves(`0x${c.publicKeyX.slice(2)}${c.publicKeyY.slice(2)}` as Hex),
+					...[c.teeRegistry, c.chainId, c.teeL2Recipient, c.rollupVersion, c.index, c.content, c.leaf].map(n),
+				]),
+			),
+			[
+				"        let (key, registry, chain_id, recipient, version, index, content, leaf) = cases[i];",
+				'        assert(register_signer_content(key) == content, f"registerSigner[{i}]");',
+				"        let ours = register_signer_leaf(",
+				"            EthAddress::from_field(registry),",
+				"            chain_id,",
+				"            AztecAddress::from_field(recipient),",
+				"            version,",
+				"            key,",
+				"            index,",
+				"        );",
+				'        assert(ours == leaf, f"registerSigner[{i}]");',
+			].join("\n"),
+		),
 	// A payload prefix long enough to hold the anchor's place, whatever words follow it.
 	validityAnchor: (s) =>
 		sectionTest(
@@ -329,6 +461,7 @@ const REJECTION_CALLS: Partial<Record<Rejection["fn"], (r: Rejection) => string>
 	ragequitContent: (r) => `ragequit_content_v1(${wordPayee(r)}, ${arg(r, "amount")}, ${arg(r, "label")})`,
 	leanImtRoot: (r) => `lean_imt_root(${arg(r, "leaf")}, ${path(r.args as never)})`,
 	assertLeanImtMember: (r) => `assert_lean_imt_member(${arg(r, "leaf")}, ${path(r.args as never)}, ${arg(r, "root")})`,
+	decodeValidityPayload: (r) => `decode_validity_payload(${payloadOf(r.args.payload as string[])}).expect(f"DaMalformed")`,
 }
 
 export const rejectionTestName = (r: Rejection, i: number) => `v1_rejection_${String(i).padStart(2, "0")}_${r.name}`
@@ -354,12 +487,19 @@ const HEADER = `// Generated by packages/bridge-spec/vectors/gen.ts from the cor
 use aztec::hash::{compute_l1_to_l2_message_nullifier, compute_secret_hash, compute_siloed_nullifier};
 use aztec::note::partial_note::DOM_SEP__NOTE_COMPLETION_LOG_TAG;
 use aztec::note::utils::{compute_note_hash, compute_note_nullifier};
+use aztec::protocol::abis::private_log::PrivateLog;
 use aztec::protocol::address::{AztecAddress, EthAddress};
+use aztec::protocol::blob_data::TxEffect;
+use aztec::protocol::constants::{
+    L1_TO_L2_MSG_TREE_HEIGHT, MAX_L2_TO_L1_MSGS_PER_TX, MAX_NULLIFIERS_PER_TX, MAX_PRIVATE_LOGS_PER_TX,
+    PRIVATE_LOG_SIZE_IN_FIELDS,
+};
 use aztec::protocol::hash::{
     compute_log_tag, compute_note_hash_nonce, compute_siloed_note_hash, compute_siloed_private_log_first_field,
     compute_unique_note_hash,
 };
-use aztec::protocol::traits::{Deserialize, FromField};
+use aztec::protocol::merkle_tree::root::root_from_sibling_path;
+use aztec::protocol::traits::{Deserialize, Empty, FromField};
 use bridge_message::{
     bridge_content_v1, exit_content_v1, PP_BRIDGE_IN_V1, PP_BRIDGE_OUT_V1, PP_BRIDGE_RAGEQUIT_V1, ragequit_content_v1,
 };
@@ -369,6 +509,10 @@ use pp_hash::birth::{
     birth_id, birth_label, birth_nullifier, note_commitment, request_completion, request_ephemeral_nullifier,
     request_key_hash, request_label, request_nullifier, request_sealed_validity, request_secret, request_validity,
 };
+use pp_hash::validity::{
+    decode_validity_payload, DiscoveryPin, output_refusal, register_signer_content, register_signer_leaf,
+    signature_verifies, validity_digest_v1, validity_payload_from_logs,
+};
 use pp_hash::validity_da::{
     MAX_VALIDITY_CHUNKS, MAX_VALIDITY_PAYLOAD, VALIDITY_DA_TAG_V1, VALIDITY_FIELDS_PER_LOG, VALIDITY_HEADER_LEN,
     validity_chunk, validity_chunk_count, validity_header,
@@ -376,6 +520,35 @@ use pp_hash::validity_da::{
 use aztec::protocol::abis::block_header::BlockHeader;
 use aztec::protocol::traits::Hash;
 use pp_hash::validity_da::VALIDITY_ANCHOR_INDEX;
+
+/// A transaction's private logs publishing \`payload\` under \`siloed_tag\`: its header, then its chunks in order.
+unconstrained fn s1_logs(
+    siloed_tag: Field,
+    header: [Field; VALIDITY_HEADER_LEN],
+    payload: BoundedVec<Field, MAX_VALIDITY_PAYLOAD>,
+) -> [PrivateLog; MAX_PRIVATE_LOGS_PER_TX] {
+    let mut logs: [PrivateLog; MAX_PRIVATE_LOGS_PER_TX] = [PrivateLog::empty(); MAX_PRIVATE_LOGS_PER_TX];
+    let mut h = [0; PRIVATE_LOG_SIZE_IN_FIELDS];
+    h[0] = siloed_tag;
+    for k in 0..VALIDITY_HEADER_LEN {
+        h[k + 1] = header[k];
+    }
+    logs[0] = PrivateLog::new(h, 1 + VALIDITY_HEADER_LEN);
+    for c in 0..MAX_VALIDITY_CHUNKS {
+        let chunk = validity_chunk(payload, c);
+        if chunk.len() > 0 {
+            let mut f = [0; PRIVATE_LOG_SIZE_IN_FIELDS];
+            f[0] = siloed_tag;
+            for k in 0..VALIDITY_FIELDS_PER_LOG {
+                if k < chunk.len() {
+                    f[k + 1] = chunk.get_unchecked(k);
+                }
+            }
+            logs[1 + c] = PrivateLog::new(f, 1 + chunk.len());
+        }
+    }
+    logs
+}
 `
 
 export function renderNoir(s: Sections): string {
@@ -399,6 +572,10 @@ export function renderNoir(s: Sections): string {
 		"messageNullifier",
 		"logTag",
 		"validityDa",
+		"validityRecord",
+		"validitySignature",
+		"registerSigner",
+		"validityDiscovery",
 		"validityAnchor",
 		"blockHeader",
 	]

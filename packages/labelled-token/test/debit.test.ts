@@ -137,7 +137,9 @@ describe("private debit", () => {
 
 	test("no other code pushes a raw nullifier", () => {
 		const token = compact(all.get(TOKEN) ?? "")
-		expect(uses(all, "push_nullifier_unsafe")).toHaveLength(RAW_NULLIFIERS.length)
+		// The test stub's one push gives a test transaction a nullifier its S1 can require; the stub deploys nowhere.
+		const others = uses(all, "push_nullifier_unsafe").filter((u) => u !== "bridge_stub/src/main.nr:mint_with_validity")
+		expect(others).toHaveLength(RAW_NULLIFIERS.length)
 		const pushed = [...token.matchAll(/\bself\.context\.push_nullifier_unsafe\((.*?)\);/g)].map((m) => m[1])
 		expect(pushed).toEqual(RAW_NULLIFIERS.map(compact))
 	})
