@@ -18,7 +18,7 @@ use aztec::{
     protocol::{
         address::AztecAddress,
         hash::{compute_siloed_note_hash, compute_siloed_private_log_first_field},
-        traits::{FromField, Packable},
+        traits::{FromField, Packable, ToField},
     },
     utils::array::{subarray, subbvec},
 };
@@ -211,6 +211,15 @@ unconstrained fn output_taken(
     }
 }
 
+/// Whether an `OUTPUT_MSG_TYPE_ID` message names an owner other than `scope`. Its nullifier needs the owner's key,
+/// which a sync of `scope` alone cannot read, so going on would fail the sync.
+unconstrained fn names_another_owner(
+    msg_content: BoundedVec<Field, MAX_MESSAGE_CONTENT_LEN>,
+    scope: AztecAddress,
+) -> bool {
+    (msg_content.len() != 0) & (msg_content.get_unchecked(0) != scope.to_field())
+}
+
 /// Every check refuses by returning, never by failing, so one hostile transaction cannot stop a sync.
 pub unconstrained fn handle_message(
     contract_address: AztecAddress,
@@ -218,9 +227,9 @@ pub unconstrained fn handle_message(
     msg_metadata: u64,
     msg_content: BoundedVec<Field, MAX_MESSAGE_CONTENT_LEN>,
     resolved_tx: ResolvedTx,
-    _scope: AztecAddress,
+    scope: AztecAddress,
 ) {
-    if msg_type_id == OUTPUT_MSG_TYPE_ID {
+    if (msg_type_id == OUTPUT_MSG_TYPE_ID) & !names_another_owner(msg_content, scope) {
         let pin = load_discovery_pin(contract_address);
         let taken = if pin.is_none() {
             note_unpinned_discovery(contract_address);

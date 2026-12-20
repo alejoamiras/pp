@@ -1,9 +1,11 @@
 // Discovery under a pin: the writer's refusals, and what the handler stores. Every check's verdict on a crafted S1 is
 // pinned by keystone's `v1_validity_discovery`; these tests run the handler and its oracles against real transactions.
 use crate::{
+    discovery::handle_message,
+    discovery_pin::unpinned_discovery_ran,
     LabelledToken,
     note::LabelledNote,
-    outputs::DOM_SEP__PP_OUTPUT_RANDOMNESS,
+    outputs::{DOM_SEP__PP_OUTPUT_RANDOMNESS, OUTPUT_MSG_TYPE_ID},
     test::{
         paths::{BIRTH_ROOT, POOL_PATHS, POOL_ROOT},
         utils::{balance, L, mint, post_now, public_note_balance, ragequit, SEED, setup, Setup, unshield},
@@ -11,12 +13,16 @@ use crate::{
     validity::VALIDITY_PAYLOAD_CAPSULE,
 };
 use aztec::{
-    note::note_interface::NoteHash,
+    messages::processing::ResolvedTx,
+    note::note_interface::{NoteHash, NoteType},
     oracle::capsules,
     protocol::{
         address::{AztecAddress, EthAddress},
-        hash::{compute_siloed_note_hash, compute_siloed_nullifier, poseidon2_hash_with_separator},
-        traits::FromField,
+        hash::{
+            compute_note_hash_nonce, compute_siloed_note_hash, compute_siloed_nullifier, compute_unique_note_hash,
+            poseidon2_hash_with_separator,
+        },
+        traits::{FromField, Packable, ToField},
     },
 };
 use bridge_stub::BridgeStub;
@@ -171,4 +177,34 @@ unconstrained fn discovery_pin_holds_a_repeated_pin() {
     pin(s, LINK);
     pin(s, LINK);
     assert_eq(s.env.execute_utility(LabelledToken::at(s.token).discovery_pin()), Option::some(pin_of(LINK)));
+}
+
+/// An output message delivered under the user's scope that names another account of the same wallet, with a note hash
+/// the transaction carries. A sync of the user alone cannot read that account's nullifier key; the TXE holds every
+/// account in scope, so the test sees the skip as the handler not reaching discovery at all.
+#[test]
+unconstrained fn discovery_skips_an_output_message_naming_another_owner() {
+    let s = setup();
+    let slot = LabelledToken::storage_layout().private_balances.slot;
+    let note = LabelledNote { label: L, value: 5 };
+    let first_nullifier = 0x7e64;
+    let siloed = compute_siloed_note_hash(s.token, note.compute_note_hash(s.admin, slot, 0x7e65));
+    let mut content = BoundedVec::new();
+    content.push(s.admin.to_field());
+    content.push(slot);
+    content.push(0x7e65);
+    content.extend_from_array(note.pack());
+    let tx = ResolvedTx {
+        tx_hash: 0x7e66,
+        unique_note_hashes_in_tx: BoundedVec::from_array([
+            compute_unique_note_hash(compute_note_hash_nonce(first_nullifier, 0), siloed),
+        ]),
+        first_nullifier_in_tx: first_nullifier,
+        block_number: 1,
+        block_hash: 0,
+    };
+    s.env.utility_context_at(s.token, |_| {
+        handle_message(s.token, OUTPUT_MSG_TYPE_ID, LabelledNote::get_id() as u64, content, tx, s.user);
+        assert(!unpinned_discovery_ran(s.token));
+    });
 }
