@@ -19,6 +19,7 @@
 	},
 	"devDependencies": {
 		"@aztec-labs/stdlib": "6.0.0",
+		"@pp/run-isolation": "workspace:*",
 		"@pp/tee-seal": "workspace:*",
 		"@types/node": "catalog:",
 		"@types/secp256k1": "4.0.7",
