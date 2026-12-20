@@ -83,11 +83,22 @@ async function settleAtOn(m: Stack, t: ExitTicket, leafOf: ExitTicket): Promise<
 	return hash
 }
 
+/** One `ragequit` call per amount, all under `label` to `payee`, with one output seed and no fee payment. */
+async function ragequitCallsOn(m: Stack, payee: Address, label: bigint, amounts: readonly bigint[]): Promise<ExecutionPayload> {
+	const hub = AztecAddress.fromStringUnsafe(m.bridge.hub)
+	const token = AztecAddress.fromStringUnsafe(m.bridge.token)
+	const calls = await Promise.all(
+		amounts.map((a) => callPayload(tokenBridgeHubArtifact, hub, "ragequit", [token, EthAddress.fromString(payee), a, new Fr(label)])),
+	)
+	return withOneOutputSeed(mergeExecutionPayloads(calls), token)
+}
+
 /** The kit's reads and sends that need only the stack. */
 const reads = (m: Stack) => ({
 	settleContext: () => settleContextOn(m),
 	witness: (t: ExitTicket) => witnessOn(m, t),
 	settleAt: (t: ExitTicket, leafOf: ExitTicket) => settleAtOn(m, t, leafOf),
+	ragequitCalls: (payee: Address, label: bigint, amounts: readonly bigint[]) => ragequitCallsOn(m, payee, label, amounts),
 })
 
 /** One exit file's setup on the attached stack: a device its hooks start and stop, and the fixtures its cases share. */
@@ -139,14 +150,7 @@ export function exitKit(name: string) {
 
 	/** One sponsored transaction from `holder` holding one `ragequit` per amount, all under `label` to `payee`, and one seed. */
 	async function ragequit(holder: Account, payee: Address, label: bigint, amounts: readonly bigint[]) {
-		const hub = AztecAddress.fromStringUnsafe(m.bridge.hub)
-		const token = AztecAddress.fromStringUnsafe(m.bridge.token)
-		const calls = await Promise.all(
-			amounts.map((a) =>
-				callPayload(tokenBridgeHubArtifact, hub, "ragequit", [token, EthAddress.fromString(payee), a, new Fr(label)]),
-			),
-		)
-		return send(dev, holder.address, await sponsored(withOneOutputSeed(mergeExecutionPayloads(calls), token)))
+		return send(dev, holder.address, await sponsored(await ragequitCallsOn(m, payee, label, amounts)))
 	}
 
 	/** Polls `t`'s status until it is `want`; returns every status read, in order, without repeats. */
