@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { afterEach, beforeEach, expect, it } from "vitest"
-import { metadataLeaks } from "./check-l1-metadata"
+import { metadataLeaks, REQUIRED } from "./check-l1-metadata"
 
 const CHECKOUT = "/work/checkout"
 let out: string
@@ -18,14 +18,14 @@ function artifact(path: string, body: object): void {
 	writeFileSync(join(out, path), JSON.stringify(body))
 }
 function bridge(name: string, code = "0x6080"): void {
-	const meta = { settings: { compilationTarget: { [`src/${name}.sol`]: name }, remappings: ["@aztec/=node_modules/x/"] } }
+	const source = REQUIRED.find((r) => r.name === name)?.source ?? `src/${name}.sol`
+	const meta = { settings: { compilationTarget: { [source]: name }, remappings: ["@aztec/=node_modules/x/"] } }
 	artifact(`${name}.sol/${name}.json`, { rawMetadata: JSON.stringify(meta), bytecode: { object: code } })
 }
 const astOnly = (absolutePath: string) => ({ ast: { absolutePath }, abi: [], bytecode: { object: "0x" } })
 
 it("flags a checkout path, an absolute remapping context or a foreign absolute target, and only in metadata", () => {
-	bridge("PortalFactory")
-	bridge("ProcessorPortalImpl")
+	for (const { name } of REQUIRED) bridge(name)
 	artifact("Errors.sol/Errors.json", { rawMetadata: `{"sources":{"${CHECKOUT}/x/Errors.sol":{}}}` })
 	artifact("Hash.sol/Hash.json", { rawMetadata: '{"settings":{"remappings":["/ctx/:@a/=node_modules/a/","@b/=C:\\\\store\\\\"]}}' })
 	artifact("IERC20.sol/IERC20.json", astOnly("lib/x/IERC20.sol"))
@@ -39,6 +39,7 @@ it("flags a checkout path, an absolute remapping context or a foreign absolute t
 
 it("fails an out/ without the bridge's compiled artifacts or a contract's metadata, so it cannot pass having read nothing", () => {
 	bridge("PortalFactory", "0x")
+	for (const name of ["TeeRegistry", "NitroValidator", "CertManager"]) bridge(name)
 	artifact("Errors.sol/Errors.json", { abi: [{ type: "error" }], bytecode: { object: "0x" } })
 	artifact("IERC20.sol/IERC20.json", astOnly(`${CHECKOUT}/x/IERC20.sol`))
 	expect(metadataLeaks(out, [CHECKOUT])).toEqual([
