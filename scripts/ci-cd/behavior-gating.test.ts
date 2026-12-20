@@ -607,13 +607,39 @@ describe("CI behavior-gating guard", () => {
 		const wf = workflow("web.yml")
 		expect(wf.jobs.changes.outputs.web).toBe("${{ steps.override.outputs.full || steps.filter.outputs.web }}")
 		for (const job of ["build", "e2e"]) expect(wf.jobs[job].if, job).toBe("needs.changes.outputs.web == 'true'")
-		expect(wf.jobs.status.needs, "web-status waits on exactly the gate's jobs").toEqual(["changes", "build", "e2e"])
+		expect(wf.jobs.status.needs, "web-status waits on exactly the gate's jobs").toEqual(["changes", "build", "e2e", "e2e-experimental"])
 		// Every shard runs the kit's planner over the same spec list, so the shards are disjoint and complete.
 		const shards: number[] = wf.jobs.e2e.strategy.matrix.shard
 		expect(shards).toEqual(shards.map((_, i) => i + 1))
 		const suite = wf.jobs.e2e.steps.find((step: { name?: string }) => step.name === "Browser suite")
 		expect(suite.run).toBe('bun run --cwd apps/web e2e --shard="$SHARD/$SHARDS"')
 		expect(suite.env.SHARDS).toBe("${{ strategy.job-total }}")
+	})
+
+	// The experimental generation boots a stack of its own; only this job runs its browser suite, and web-status counts it.
+	test("web runs the experimental browser suite in a job of its own, gated by its own filter and counted by web-status", () => {
+		const wf = workflow("web.yml")
+		const x = wf.jobs["e2e-experimental"]
+		expect(wf.jobs.changes.outputs.experimental).toBe("${{ steps.override.outputs.full || steps.filter.outputs.experimental }}")
+		expect([x.needs, x.if]).toEqual([["changes"], "needs.changes.outputs.experimental == 'true'"])
+		const suite = x.steps.find((step: Step & { name?: string }) => step.name === "Browser suite (experimental)")
+		expect(suite.run).toBe("bun run --cwd apps/web e2e:experimental")
+		const scripts = JSON.parse(readFileSync(join(ROOT, "apps/web/package.json"), "utf8")).scripts
+		expect(scripts["e2e:experimental"]).toBe(
+			"PP_E2E_MODE=stack PP_E2E_EXPERIMENTAL=1 bun run --cwd ../../packages/e2e-kit test:browser",
+		)
+		// The same app on a stack the same kit boots, so web's paths, and the enclave code its signer runs as a child process.
+		const filters = filtersOf("web.yml")
+		const enclave = ["packages/tee-enclave/src/**", "packages/tee-enclave/package.json"]
+		expect(filters["experimental"]).toEqual([...(filters["web"] ?? []), ...enclave])
+		for (const [name, job] of Object.entries(wf.jobs) as [string, { steps?: Step[] }][])
+			if (name !== "e2e-experimental") expect(JSON.stringify(job.steps ?? []), name).not.toContain("e2e:experimental")
+		const aggregate = wf.jobs.status.steps.find((step: Step & { name?: string }) => step.name === "Aggregate results")
+		expect(aggregate.env).toMatchObject({
+			RUN_X: "${{ needs.changes.outputs.experimental }}",
+			E2E_X: "${{ needs.e2e-experimental.result }}",
+		})
+		expect(aggregate.run).toContain('aggregate-status.sh "$CHANGES" "$RUN_X" "$E2E_X"')
 	})
 
 	// The workflows that build an artifact from the commit: a moved action could change what they build or check.
@@ -741,7 +767,7 @@ describe("CI behavior-gating guard", () => {
 				/build: its if reads no filter/,
 			],
 		]
-		expect(expectJobsCoverTheirActions("web.yml", web())).toBe(2)
+		expect(expectJobsCoverTheirActions("web.yml", web())).toBe(3)
 		for (const [what, edit, message] of refusals) {
 			const wf = web()
 			edit(wf)

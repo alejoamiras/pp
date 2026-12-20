@@ -11,7 +11,10 @@
  * Once the group is gone, `down` fails while any of them is still held or the CLI logged a failed
  * teardown, and keeps `stack.pid` until that check passes.
  *
- *   bun scripts/e2e/stack.ts up <state-dir>     bun scripts/e2e/stack.ts down <state-dir>
+ * `up --page-origin <origin>` boots the experimental generation instead, whose enclave signer's front admits that page
+ * origin alone (local-stack's `--experimental`).
+ *
+ *   bun scripts/e2e/stack.ts up <state-dir> [--page-origin <origin>]     bun scripts/e2e/stack.ts down <state-dir>
  */
 import { spawn } from "node:child_process"
 import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs"
@@ -71,11 +74,12 @@ async function checkedManifest(path: string): Promise<{ manifest: StackManifest;
 	return { manifest, rollupVersion: info.rollupVersion }
 }
 
-async function up(stateDir: string): Promise<void> {
+async function up(stateDir: string, pageOrigin: string | undefined): Promise<void> {
 	const f = files(stateDir)
 	mkdirSync(dirname(f.walletHandle), { recursive: true })
 	const out = openSync(f.log, "w")
-	const child = spawn(process.execPath, [CLI, "demo", "--keep"], { detached: true, stdio: ["ignore", out, out] })
+	const experimental = pageOrigin === undefined ? [] : ["--experimental", "--page-origin", pageOrigin]
+	const child = spawn(process.execPath, [CLI, "demo", "--keep", ...experimental], { detached: true, stdio: ["ignore", out, out] })
 	closeSync(out)
 	const pgid = child.pid
 	if (pgid === undefined) throw new Error("stack: the CLI did not start")
@@ -110,7 +114,9 @@ async function up(stateDir: string): Promise<void> {
 	console.log(`[e2e] stack up (pgid ${pgid}) — PP_STACK_MANIFEST=${stackRun({ stateDir }).manifestPath}`)
 }
 
-const [command, stateDir] = process.argv.slice(2)
-if ((command !== "up" && command !== "down") || !stateDir) throw new Error("usage: bun scripts/e2e/stack.ts up|down <state-dir>")
+const USAGE = "usage: bun scripts/e2e/stack.ts up <state-dir> [--page-origin <origin>] | down <state-dir>"
+const [command, stateDir, ...rest] = process.argv.slice(2)
+const pageOrigin = command === "up" && rest[0] === "--page-origin" && rest.length === 2 ? rest[1] : undefined
+if ((command !== "up" && command !== "down") || !stateDir || (rest.length > 0 && pageOrigin === undefined)) throw new Error(USAGE)
 const f = files(stateDir)
-await (command === "up" ? up(stateDir) : stopStack(f, CLI, STOP_GRACE_MS, SETTLE_MS))
+await (command === "up" ? up(stateDir, pageOrigin) : stopStack(f, CLI, STOP_GRACE_MS, SETTLE_MS))

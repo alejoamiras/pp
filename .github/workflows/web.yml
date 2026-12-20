@@ -2,7 +2,8 @@ name: Web
 
 # PR gate for the web app (apps/web): typecheck, unit and component tests, the production build, its
 # preview and server headers and the stack-build guard; then the browser suite, which boots the
-# local stack, builds the app against its manifest and drives the built bundle through the e2e kit.
+# local stack, builds the app against its manifest and drives the built bundle through the e2e kit;
+# beside it, the experimental browser suite, which does the same on the experimental generation.
 #
 # NO `branches:` filter, deliberately: see pr-quick.yml.
 
@@ -33,6 +34,7 @@ jobs:
       pull-requests: read
     outputs:
       web: ${{ steps.override.outputs.full || steps.filter.outputs.web }}
+      experimental: ${{ steps.override.outputs.full || steps.filter.outputs.experimental }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -105,6 +107,62 @@ jobs:
               - '.github/actions/ppv2-fetch/**'
               - '.github/actions/bridge-evm-build/**'
               - '.github/actions/setup-foundry/**'
+            # The experimental suite's: web's list, since it builds and drives the same app on a stack the
+            # same kit boots, and the enclave code the experimental stack's signer runs as a child process,
+            # which no import walk reaches.
+            experimental:
+              - 'apps/web/**'
+              - 'packages/e2e-kit/**'
+              - 'packages/bridge-core/src/**'
+              - 'packages/bridge-core/scripts/**'
+              - 'packages/bridge-core/package.json'
+              - 'packages/bridge-spec/src/**'
+              - 'packages/bridge-spec/package.json'
+              - 'packages/tee-signer/src/**'
+              - 'packages/tee-signer/package.json'
+              - 'packages/tee-policy/src/**'
+              - 'packages/tee-policy/fixtures/*.ts'
+              - 'packages/tee-policy/package.json'
+              - 'packages/tee-seal/src/**'
+              - 'packages/tee-seal/package.json'
+              - 'packages/bridge-spec/vectors/v1.json'
+              - 'packages/pool-client/src/**'
+              - 'packages/pool-client/package.json'
+              - 'packages/pool-client/test/support/**'
+              - 'packages/label-paths/src/**'
+              - 'packages/label-paths/package.json'
+              - 'packages/run-isolation/src/**'
+              - 'packages/run-isolation/package.json'
+              - 'packages/l1-http/src/**'
+              - 'packages/l1-http/package.json'
+              - 'packages/testnet/src/**'
+              - 'packages/testnet/package.json'
+              - 'packages/sepolia-fork/src/**'
+              - 'packages/sepolia-fork/package.json'
+              - 'packages/local-stack/src/**'
+              - 'packages/local-stack/package.json'
+              - 'packages/pp-env/**'
+              - 'packages/asp-bot/src/**'
+              - 'packages/asp-bot/package.json'
+              - 'packages/labelled-token/src/**'
+              - 'packages/labelled-token/package.json'
+              - 'packages/labelled-token/test/net/testing.ts'
+              - 'contracts/bridge/**'
+              - 'package.json'
+              - 'bun.lock'
+              - 'bunfig.toml'
+              - 'vitest.base.ts'
+              - 'scripts/shard-plan.ts'
+              - 'patches/**'
+              - '.github/workflows/web.yml'
+              - '.github/actions/setup-aztec/**'
+              - '.github/actions/setup-bun/**'
+              - '.github/actions/setup-playwright/**'
+              - '.github/actions/ppv2-fetch/**'
+              - '.github/actions/bridge-evm-build/**'
+              - '.github/actions/setup-foundry/**'
+              - 'packages/tee-enclave/src/**'
+              - 'packages/tee-enclave/package.json'
       - name: Override for manual dispatch
         if: github.event_name == 'workflow_dispatch'
         id: override
@@ -205,10 +263,48 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # The claim's S1 on the experimental generation, whose enclave signer's front admits this run's app
+  # origin alone: its own runner and stack, beside the shards. It must finish within the slowest
+  # shard's time, so it never makes the check longer.
+  e2e-experimental:
+    name: Browser suite (experimental)
+    needs: [changes]
+    if: needs.changes.outputs.experimental == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: ./.github/actions/setup-aztec
+      - uses: ./.github/actions/ppv2-fetch
+      - uses: ./.github/actions/bridge-evm-build
+      - uses: ./.github/actions/setup-playwright
+      - name: Browser suite (experimental)
+        env:
+          PP_E2E_STATE_DIR: ${{ runner.temp }}/web-e2e
+        run: bun run --cwd apps/web e2e:experimental
+      - name: Upload the Playwright report and logs on failure
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: web-e2e-experimental
+          path: |
+            ${{ runner.temp }}/web-e2e/playwright-report
+            ${{ runner.temp }}/web-e2e/test-results
+            ${{ runner.temp }}/web-e2e/*.log
+            ${{ runner.temp }}/web-e2e/stack.json
+            ~/.cache/pp/bridge-sandbox/logs/*.log
+            ~/.cache/pp/asp-bot/logs/*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
   status:
     name: web-status
     if: always()
-    needs: [changes, build, e2e]
+    needs: [changes, build, e2e, e2e-experimental]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -225,8 +321,11 @@ jobs:
           RUN: ${{ needs.changes.outputs.web }}
           BUILD: ${{ needs.build.result }}
           E2E: ${{ needs.e2e.result }}
+          RUN_X: ${{ needs.changes.outputs.experimental }}
+          E2E_X: ${{ needs.e2e-experimental.result }}
         run: |
           fail=0
           bash scripts/ci-cd/aggregate-status.sh "$CHANGES" "$RUN" "$BUILD" || fail=1
           bash scripts/ci-cd/aggregate-status.sh "$CHANGES" "$RUN" "$E2E" || fail=1
+          bash scripts/ci-cd/aggregate-status.sh "$CHANGES" "$RUN_X" "$E2E_X" || fail=1
           exit "$fail"

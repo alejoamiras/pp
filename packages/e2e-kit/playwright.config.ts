@@ -9,6 +9,8 @@ const here = fileURLToPath(new URL(".", import.meta.url))
 const realWallet = process.env.PP_E2E_WALLET === "real"
 /** The web app under test; `agent.sh` builds it and runs this config only once it exists. */
 const appRoot = fileURLToPath(new URL("../../apps/web/", import.meta.url))
+/** The specs that need the experimental generation, which only an experimental run boots and lists. */
+const EXPERIMENTAL_SPECS = "experimental"
 
 /** POSIX single quotes: Playwright runs each webServer command through a shell, and a path may hold spaces, quotes or `$`. */
 const q = (path: string) => `'${path.replaceAll("'", `'\\''`)}'`
@@ -38,7 +40,8 @@ function hostFlags(port: number | string): string {
  * recorded duration through `shard-reporter.ts`.
  */
 export default defineConfig({
-	testDir: process.env.PP_E2E_SPECS ?? `${appRoot}e2e`,
+	testDir: process.env.PP_E2E_SPECS ?? `${appRoot}e2e${env.experimental ? `/${EXPERIMENTAL_SPECS}` : ""}`,
+	testIgnore: env.experimental ? [] : [`**/${EXPERIMENTAL_SPECS}/**`],
 	globalSetup: `${here}global-setup.ts`,
 	workers: 1,
 	fullyParallel: false,

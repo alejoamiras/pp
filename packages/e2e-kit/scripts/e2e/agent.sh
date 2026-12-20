@@ -13,6 +13,9 @@
 # checkout without the app stops after the wallet build, which still proves the network boots and
 # the wallet bundles against it.
 #
+# PP_E2E_EXPERIMENTAL=1, in stack mode only, boots the experimental generation, whose enclave signer's front admits
+# this run's app origin alone, and runs the specs under `apps/web/e2e/experimental`, which no other run lists.
+#
 # Iterating: PP_E2E_KEEP=1 leaves the network and the builds alive and prints the attach line;
 # PP_E2E_ATTACH=<that state dir> reuses them (PP_E2E_REBUILD=1 to rebuild).
 # Every process this script starts is its own process group; the trap stops exactly those groups.
@@ -30,6 +33,12 @@ KEEP=""
 case "$MODE" in
   sandbox|stack) ;;
   *) echo "[e2e] FATAL: PP_E2E_MODE is '$MODE'; use sandbox or stack" >&2; exit 2 ;;
+esac
+EXPERIMENTAL="${PP_E2E_EXPERIMENTAL:-}"
+case "$EXPERIMENTAL" in
+  "") ;;
+  1) [ "$MODE" = stack ] || { echo "[e2e] FATAL: PP_E2E_EXPERIMENTAL=1 needs PP_E2E_MODE=stack" >&2; exit 2; } ;;
+  *) echo "[e2e] FATAL: PP_E2E_EXPERIMENTAL is '$EXPERIMENTAL'; use 1 or leave it unset" >&2; exit 2 ;;
 esac
 
 # A state dir's browser ports go back only once no stack.pid names a stack it may still own: an
@@ -181,7 +190,9 @@ boot_stack() {
   # Set first: an interrupt mid-boot must still stop the group `up` has already started.
   STACK_BOOTED=1
   # A failed `up` has ended its group or left the record `down` retries.
-  bun scripts/e2e/stack.ts up "$STATE_DIR" || { log "FATAL: the local stack did not come up — see $STATE_DIR/stack.log"; tail -40 "$STATE_DIR/stack.log" >&2; exit 2; }
+  local origin=()
+  if [ "$EXPERIMENTAL" = 1 ]; then origin=(--page-origin "$APP_ORIGIN"); fi
+  bun scripts/e2e/stack.ts up "$STATE_DIR" "${origin[@]}" || { log "FATAL: the local stack did not come up — see $STATE_DIR/stack.log"; tail -40 "$STATE_DIR/stack.log" >&2; exit 2; }
 }
 
 build_wallet() {
@@ -245,7 +256,7 @@ if [ "$rebuild" = 1 ] || [ ! -d "$APP_DIST/assets" ]; then build_app; else log "
 
 log "running playwright ($*)"
 set +e
-PP_E2E_MODE="$MODE" PP_SANDBOX_ARTIFACTS="$ARTIFACTS" PP_APP_PORT="$APP_PORT" PP_APP_DIST="$APP_DIST" \
+PP_E2E_MODE="$MODE" PP_E2E_EXPERIMENTAL="$EXPERIMENTAL" PP_SANDBOX_ARTIFACTS="$ARTIFACTS" PP_APP_PORT="$APP_PORT" PP_APP_DIST="$APP_DIST" \
 PP_TEST_WALLET_PORT_PLAIN="$WALLET_PORT_PLAIN" PP_TEST_WALLET_PORT_FULL="$WALLET_PORT_FULL" \
 PP_TEST_WALLET_DIST="$WALLET_DIST" PP_WEB_WALLETS="$WEB_WALLETS" PP_E2E_STATE_DIR="$STATE_DIR" \
 NODE_OPTIONS="--import $KIT_DIR/node-json-imports.mjs ${NODE_OPTIONS:-}" \
