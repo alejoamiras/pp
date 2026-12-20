@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { withFileLock } from "@pp/run-isolation/lock"
 import {
+	type Address,
 	getContractAddress,
 	type Hash,
 	type Hex,
@@ -21,6 +22,7 @@ import {
 	BASE_FEE_STOP_WEI,
 	CONFIRMATIONS,
 	type KeyedTx,
+	LAG_POLLS,
 	MAX_FEE_WEI,
 	PENDING_BLOCKS,
 	reconcileOnly,
@@ -76,6 +78,14 @@ type Chain = {
 	lag: { head: number; nonce: number; pending: number; tip: number }
 	/** Headers read by number name no parent, while the latest one names the last mined block. */
 	noParents?: boolean
+	/** The balance a backend on a stale fork answers by number, missing a charge. */
+	staleBalance?: bigint
+	/** The base fee of a stale head. */
+	staleBaseFee?: bigint
+	/** How far ahead a backend on another fork counts the sender's nonce by number, holding a send this chain lacks. */
+	staleNonceAhead?: number
+	/** A transaction's sender other than the deployer, by hash. */
+	foreign?: Map<string, Address>
 }
 
 const receiptAt = (hash: Hash, block: bigint, status: "success" | "reverted" = "success", fork = 0): TransactionReceipt =>
@@ -101,12 +111,17 @@ function chainBlocks(chain: Chain) {
 		baseFeePerGas: BASE_FEE,
 	})
 	const byHash = new Map<string, ReturnType<typeof header>>()
+	/** The height of each head served, for the reads pinned to its hash. */
+	const heights = new Map<string, bigint>()
 	const latest = () => {
 		const stale = chain.lag.head > 0 && chain.lastMined !== undefined
 		if (stale) chain.lag.head--
 		const number = stale ? (chain.lastMined as bigint) - 1n : chain.block
 		const parent = chain.noParents ? { parentHash: blockHash(chain.lastMined ?? 0n) } : {}
-		return { number, timestamp: 1_000n + number, baseFeePerGas: chain.baseFee, gasLimit: chain.gasLimit, ...parent }
+		const baseFeePerGas = stale ? (chain.staleBaseFee ?? chain.baseFee) : chain.baseFee
+		const hash = blockHash(number, fork(number))
+		heights.set(hash, number)
+		return { number, hash, timestamp: 1_000n + number, baseFeePerGas, gasLimit: chain.gasLimit, ...parent }
 	}
 	const byNumber = (h: bigint) => {
 		const other = chain.split !== undefined && chain.block < chain.split && chain.lastMined !== undefined && h > chain.lastMined
@@ -120,16 +135,22 @@ function chainBlocks(chain: Chain) {
 		if (!known) throw new Error(`block ${q.blockHash} not found`)
 		return known
 	}
-	return { getBlock }
+	return { getBlock, heightOf: (hash: Hash) => heights.get(hash) }
 }
 
 /** The sender's count: a backend behind the last mined block, while `lag` lasts or at an earlier block, counts without it. */
-function countOf(chain: Chain, q: { blockTag?: string; blockNumber?: bigint }): number {
+function countOf(
+	chain: Chain,
+	q: { blockTag?: string; blockNumber?: bigint; blockHash?: Hash },
+	heightOf: (h: Hash) => bigint | undefined,
+): number {
 	const behind = chain.sent.length - (chain.lastMined === undefined ? 0 : 1)
 	if (q.blockTag === "pending") return chain.lag.pending-- > 0 ? behind : chain.sent.length + chain.pending
 	if (chain.lag.nonce-- > 0) return behind
-	const earlier = q.blockNumber !== undefined && chain.lastMined !== undefined && q.blockNumber < chain.lastMined
-	return earlier ? behind : chain.sent.length
+	const at = q.blockHash === undefined ? q.blockNumber : heightOf(q.blockHash)
+	const earlier = at !== undefined && chain.lastMined !== undefined && at < chain.lastMined
+	const fork = q.blockHash === undefined ? (chain.staleNonceAhead ?? 0) : 0
+	return (earlier ? behind : chain.sent.length) + fork
 }
 
 /** An io over an in-memory chain whose block number moves on each read, so confirmations and timeouts pass at once. */
@@ -158,8 +179,16 @@ function fakeIo(over: Partial<Chain> = {}, signerOf = () => account): { io: Send
 	const l1 = {
 		getBlock: blocks.getBlock,
 		getBlockNumber: async () => (chain.lag.tip-- > 0 ? chain.block++ - 50n : chain.block++),
-		getBalance: async () => chain.balance,
-		getTransactionCount: (q: { blockTag?: string; blockNumber?: bigint }) => countOf(chain, q),
+		getBalance: async (q: { blockNumber?: bigint; blockHash?: Hash }) =>
+			q.blockHash === undefined ? (chain.staleBalance ?? chain.balance) : chain.balance,
+		getTransaction: async ({ hash }: { hash: Hash }) => {
+			const signed = chain.sent.find((s) => keccak256(s) === hash)
+			const foreign = chain.foreign?.get(hash)
+			if (!signed && !foreign && !chain.receipts.has(hash)) throw new Error("transaction not found")
+			// A receipt the fake never broadcast stands for a send before its count began.
+			return { hash, from: foreign ?? account.address, nonce: signed ? parseTransaction(signed).nonce : -1 }
+		},
+		getTransactionCount: (q: { blockTag?: string; blockNumber?: bigint; blockHash?: Hash }) => countOf(chain, q, blocks.heightOf),
 		getTransactionReceipt: async ({ hash }: { hash: Hash }) => {
 			const r = chain.receipts.get(hash)
 			if (!r) throw new Error("not found")
@@ -180,7 +209,10 @@ function fakeIo(over: Partial<Chain> = {}, signerOf = () => account): { io: Send
 			if (chain.broadcastError) throw chain.broadcastError
 			chain.sent.push(signed)
 			const step = txs[chain.sent.length - 1]?.step ?? ""
-			if (chain.mines) chain.receipts.set(hash, receiptAt(hash, chain.block, chain.reverts.has(step) ? "reverted" : "success"))
+			const p = parseTransaction(signed)
+			const created = p.to ? {} : { contractAddress: getContractAddress({ from: account.address, nonce: BigInt(p.nonce ?? 0) }) }
+			const mined = { ...receiptAt(hash, chain.block, chain.reverts.has(step) ? "reverted" : "success"), ...created }
+			if (chain.mines) chain.receipts.set(hash, mined)
 			if (chain.mines) chain.lastMined = chain.block
 			return hash
 		},
@@ -272,7 +304,9 @@ describe("the keyed send loop", () => {
 			return hash
 		}
 		await expect(sendAll(io, txs)).rejects.toMatchObject({ guard: "gas" })
-		expect(chain.block, "stopped at the pending window, not the poll bound").toBeLessThanOrEqual(100n + PENDING_BLOCKS + 2n)
+		expect(chain.block, "stopped LAG_POLLS misses past the pending window, not at the poll bound").toBeLessThanOrEqual(
+			100n + PENDING_BLOCKS + BigInt(LAG_POLLS) + 2n,
+		)
 		await expect(sendAll(io, txs)).rejects.toMatchObject({ guard: "gas", message: expect.stringMatching(/no canonical receipt/) })
 		expect([chain.sent.length, rowsOf(ledger)]).toEqual([1, ["one:reserve"]])
 	})
@@ -366,9 +400,10 @@ describe("the keyed send loop", () => {
 	})
 
 	it("counts a reserve another run left against the cap, at its full ceiling", async () => {
-		const { io, ledger } = fakeIo({ balance: 100n * ETH })
+		const { io, ledger, chain } = fakeIo({ balance: 100n * ETH })
 		const { fd } = openLedger(ledger)
 		const open = `0x${"ee".repeat(32)}` as Hash
+		chain.receipts.set(open, receiptAt(open, chain.block))
 		appendRow(fd, { utc: "2026-12-20T14:00:00Z", run: "other", step: "big", kind: "reserve", tx: open, wei: 799_990_000_000_000_000n })
 		appendRow(fd, { utc: "2026-12-20T14:00:01Z", run: "other", step: "big", kind: "receipt", tx: open, wei: 799_990_000_000_000_000n })
 		await expect(sendAll(io, txs)).rejects.toMatchObject({ guard: "spend" })
@@ -546,5 +581,99 @@ describe("creations in the keyed send loop", () => {
 		} as SendIo["l1"]
 		await sendAll(io, [txs[0] as KeyedTx])
 		expect(rowsOf(ledger)).toEqual(["one:reserve", "one:receipt"])
+	})
+
+	it("carries the floor across runs from the ledger: a later run waits out a backend behind the last one's send", async () => {
+		const { io, chain } = fakeIo()
+		await sendAll(io, [txs[0] as KeyedTx])
+		chain.lag = { head: 3, nonce: 3, pending: 3, tip: 0 }
+		await sendAll({ ...io, run: "n3-test-later" }, [txs[1] as KeyedTx])
+		expect(chain.sent.map((s) => parseTransaction(s).nonce)).toEqual([0, 1])
+	})
+
+	it("refuses a ledger whose last send is not the deployer's, before reading the key", async () => {
+		const { io, chain, ledger } = fakeIo()
+		const { fd } = openLedger(ledger)
+		const other = `0x${"cc".repeat(32)}` as Hash
+		appendRow(fd, { utc: "2026-12-20T14:00:00Z", run: "other", step: "one", kind: "reserve", tx: other, wei: 1n })
+		appendRow(fd, { utc: "2026-12-20T14:00:01Z", run: "other", step: "one", kind: "receipt", tx: other, wei: 1n })
+		chain.receipts.set(other, receiptAt(other, chain.block))
+		chain.foreign = new Map([[other, "0x00000000000000000000000000000000000000f0"]])
+		await expect(sendAll(io, [txs[0] as KeyedTx])).rejects.toMatchObject({
+			guard: "ledger",
+			message: expect.stringMatching(/not the deployer/),
+		})
+		expect(chain.keyReads).toBe(0)
+	})
+
+	it("reconcileOnly gives the floor the ledger's last send sets", async () => {
+		const { io, chain } = fakeIo()
+		await sendAll(io, [txs[0] as KeyedTx])
+		expect(await reconcileOnly(io)).toEqual({ block: chain.lastMined, nonce: 1, exact: false })
+	})
+
+	it("holds the floor to the balance at the checked head's hash, never a stale fork's answer missing a charge", async () => {
+		const { io, chain } = fakeIo({ balance: ETH, staleBalance: 2n * ETH })
+		await expect(sendAll(io, [txs[0] as KeyedTx])).rejects.toMatchObject({ guard: "spend" })
+		expect(chain.keyReads).toBe(0)
+	})
+
+	it("reads the nonce at the checked head's hash, never another fork's count by number", async () => {
+		const { io, chain } = fakeIo({ staleNonceAhead: 1 })
+		await sendAll(io, txs)
+		expect(chain.sent.map((s) => parseTransaction(s).nonce)).toEqual([0, 1])
+	})
+
+	it("applies the fee stop to the fresh head only, not to a stale one it waits out", async () => {
+		const { io, chain } = fakeIo({ staleBaseFee: 200_000_000n })
+		lagging(io, chain, { head: 2, nonce: 0, pending: 0, tip: 0 })
+		expect((await sendAll(io, txs)).map((r) => r.status)).toEqual(["success", "success"])
+	})
+
+	it("holds the fee stop after signing to a head at or past the checked one, never a stale one", async () => {
+		let chain: Chain | undefined
+		const signer = () =>
+			({
+				...account,
+				signTransaction: async (tx: Parameters<typeof account.signTransaction>[0]) => {
+					const raw = await account.signTransaction(tx)
+					if (chain) chain.lag.head = 1
+					return raw
+				},
+			}) as typeof account
+		const made = fakeIo({ staleBaseFee: 200_000_000n }, signer)
+		chain = made.chain
+		expect((await sendAll(made.io, txs)).map((r) => r.status)).toEqual(["success", "success"])
+	})
+
+	it("waits for a head at or past the block the caller planned at, before reading the key", async () => {
+		const { io, chain } = fakeIo()
+		await expect(sendAll(io, txs, { block: chain.block + 1_000n })).rejects.toMatchObject({
+			guard: "gas",
+			message: expect.stringMatching(/stays behind/),
+		})
+		expect([chain.keyReads, chain.sent.length]).toEqual([0, 0])
+	})
+
+	it("stops on a missing receipt only after LAG_POLLS misses past the pending window, not on one lagging poll", async () => {
+		const { io, chain, ledger } = fakeIo({ mines: false })
+		const landing = chain.block + PENDING_BLOCKS + 4n
+		const receipt = io.l1.getTransactionReceipt
+		io.l1 = {
+			...io.l1,
+			getTransactionReceipt: async (q: { hash: Hash }) => {
+				if (chain.block >= landing && !chain.receipts.has(q.hash)) chain.receipts.set(q.hash, receiptAt(q.hash, landing))
+				return receipt(q)
+			},
+		} as SendIo["l1"]
+		await sendAll(io, [txs[0] as KeyedTx])
+		expect(rowsOf(ledger)).toEqual(["one:reserve", "one:receipt"])
+	})
+
+	it("logs each creation's address as soon as its receipt confirms", async () => {
+		const { io } = fakeIo({ callData: RUNTIME })
+		const lines: string[] = []
+		await sendAll({ ...io, log: (l) => lines.push(l) }, [creation(1_000_000n)])
+		expect(lines.some((l) => l.includes(`created ${getContractAddress({ from: account.address, nonce: 0n })}`))).toBe(true)
 	})
 })

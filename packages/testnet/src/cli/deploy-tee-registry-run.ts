@@ -72,6 +72,7 @@ export async function deployTeeRegistry(argv: string[], measured: Hex, env: Node
 		receipts,
 		l2Recipient,
 		measured,
+		io.pollMs,
 	)
 	const candidate = writeCandidate(
 		runDir(g.d, DEPLOY_RUN, mode),

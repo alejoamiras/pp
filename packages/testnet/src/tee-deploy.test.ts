@@ -117,10 +117,14 @@ describe("the TEE registry's creations", () => {
 			}
 			const LAST: Hex = `0x${"4b".repeat(32)}`
 			// A backend lagging at latest answers "0x", which is no RPC error: only the receipt's canonical block is asked.
-			const reader = (codeAt: Record<Address, Hex>) =>
+			const reads: Address[] = []
+			const reader = (codeAt: Record<Address, Hex>, lagging = new Set<Address>()) =>
 				({
-					getCode: async (q: { address: Address; blockHash?: Hex; requireCanonical?: boolean }) =>
-						q.blockHash === LAST && q.requireCanonical ? codeAt[q.address] : "0x",
+					getCode: async (q: { address: Address; blockHash?: Hex; requireCanonical?: boolean }) => {
+						reads.push(q.address)
+						if (lagging.delete(q.address)) throw new Error(`block not found: hash ${q.blockHash}`)
+						return q.blockHash === LAST && q.requireCanonical ? codeAt[q.address] : "0x"
+					},
 					readContract: async () => {
 						throw new Error("not read")
 					},
@@ -139,6 +143,16 @@ describe("the TEE registry's creations", () => {
 			expect([failure instanceof GuardError, (failure as Error).message]).toEqual([
 				false,
 				expect.stringMatching(/^the three creations mined, yet at block 0x4b.*L2_RECIPIENT at byte/),
+			])
+			expect(reads.filter((a) => a === plan.registry)).toHaveLength(2)
+			reads.length = 0
+			const lag = new Set([plan.registry, plan.certManager])
+			await expect(deployedRegistry(reader(code, lag), n, plan, receipts, RECIPIENT, PCR0, 0)).resolves.toEqual({
+				...at,
+				deployBlock: 100n,
+			})
+			expect([plan.registry, plan.nitroValidator, plan.certManager].map((a) => reads.filter((r) => r === a).length)).toEqual([
+				2, 1, 2,
 			])
 			const moved = receipts.map((r, k) => (k === 1 ? { ...r, contractAddress: plan.registry } : r))
 			await expect(deployedRegistry(reader(code), n, plan, moved, RECIPIENT, PCR0)).rejects.toThrow(/not the planned/)

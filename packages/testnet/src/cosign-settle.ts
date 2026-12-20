@@ -19,6 +19,7 @@ import {
 } from "viem"
 import { z } from "zod"
 import { GuardError } from "./errors"
+import { reread } from "./reread"
 import type { KeyedTx } from "./tee-send"
 import { PORTAL_ABI, TEE_REGISTRY_ABI, type TeeTargets } from "./tee-targets"
 
@@ -101,7 +102,7 @@ function revertIn(e: unknown): { data?: Hex } | undefined {
 
 /**
  * The revert of `eth_call(data)` decoded against the portal's errors, or `undefined` when it does not revert: at the
- * latest block, or at the canonical block `blockHash` when given.
+ * latest block, or at the canonical block `blockHash` when given, re-read while a backend lacks it.
  * @throws the call's own error when it failed without reverting (a timeout, a refused request), which is no answer
  */
 export async function revertOf(
@@ -110,9 +111,16 @@ export async function revertOf(
 	to: Address,
 	data: Hex,
 	blockHash?: Hash,
+	pollMs = 3_000,
 ): Promise<{ name: string; args: readonly unknown[] } | undefined> {
+	if (!blockHash) return decodedRevert(() => l1.call({ account: from, to, data }))
+	return reread(() => decodedRevert(() => l1.call({ account: from, to, data, blockHash, requireCanonical: true })), pollMs)
+}
+
+/** The revert `call` meets, decoded against the portal's errors, or `undefined`; any other failure is rethrown. */
+async function decodedRevert(call: () => Promise<unknown>): Promise<{ name: string; args: readonly unknown[] } | undefined> {
 	try {
-		await (blockHash ? l1.call({ account: from, to, data, blockHash, requireCanonical: true }) : l1.call({ account: from, to, data }))
+		await call()
 		return undefined
 	} catch (e) {
 		const r = revertIn(e)
@@ -132,8 +140,8 @@ const TRANSFER = parseAbi(["event Transfer(address indexed from, address indexed
 /**
  * The confirmed settle paid this exit: its receipt holds the portal's `ExitSettled` for the payee, amount and exit id
  * and the asset's transfer of exactly the amount from the portal to the payee, `exitPaid` holds at its block, and
- * replaying the exit reverts.
- * @throws Error naming what the receipt or the chain does not show
+ * replaying the exit reverts there; both reads are at the receipt's block hash, re-read while a backend lacks it.
+ * @throws Error naming what the receipt or the chain does not show; a read's error, as {@link reread}
  */
 export async function assertSettled(
 	l1: Pick<PublicClient, "call" | "readContract">,
@@ -142,6 +150,7 @@ export async function assertSettled(
 	from: Address,
 	e: Exit,
 	receipt: TransactionReceipt,
+	pollMs = 3_000,
 ): Promise<{ replay: string }> {
 	const amount = BigInt(e.amount)
 	const settledLog = parseEventLogs({ abi: PORTAL_ABI, eventName: "ExitSettled", logs: receipt.logs }).filter(
@@ -156,16 +165,20 @@ export async function assertSettled(
 	const [t] = transfers
 	if (transfers.length !== 1 || !t || !isAddressEqual(t.args.to, e.payee as Address) || t.args.value !== amount)
 		throw new Error(`the settle's receipt holds no single transfer of ${amount} from the portal to ${e.payee}`)
-	const paid = await l1.readContract({
-		address: portal,
-		abi: PORTAL_ABI,
-		functionName: "exitPaid",
-		args: [e.cosign.exitId as Hex],
-		blockHash: receipt.blockHash,
-		requireCanonical: true,
-	})
+	const paid = await reread(
+		() =>
+			l1.readContract({
+				address: portal,
+				abi: PORTAL_ABI,
+				functionName: "exitPaid",
+				args: [e.cosign.exitId as Hex],
+				blockHash: receipt.blockHash,
+				requireCanonical: true,
+			}),
+		pollMs,
+	)
 	if (!paid) throw new Error(`exitPaid(${e.cosign.exitId}) is false at the settle's block ${receipt.blockNumber}`)
-	const replay = await revertOf(l1, from, portal, settleData(e), receipt.blockHash)
+	const replay = await revertOf(l1, from, portal, settleData(e), receipt.blockHash, pollMs)
 	if (!replay) throw new Error("replaying the settled exit does not revert")
 	return { replay: replay.name }
 }

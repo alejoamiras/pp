@@ -111,6 +111,7 @@ export async function deployedRegistry(
 	receipts: readonly Pick<TransactionReceipt, "transactionHash" | "contractAddress" | "blockNumber" | "blockHash">[],
 	l2Recipient: Hex,
 	pcr0: Hex,
+	pollMs = 3_000,
 ): Promise<RegistryTargets & { deployBlock: bigint }> {
 	if (receipts.length !== plan.txs.length) throw new Error(`${receipts.length} receipts for ${plan.txs.length} creations`)
 	for (const [k, r] of receipts.entries()) {
@@ -120,7 +121,8 @@ export async function deployedRegistry(
 	}
 	const { registry, certManager, nitroValidator } = plan
 	const last = receipts.at(-1) as (typeof receipts)[number]
-	await checkedRegistry(l1, n, { registry, certManager, nitroValidator }, l2Recipient, pcr0, last.blockHash).catch((e) => {
+	const at = { registry, certManager, nitroValidator }
+	await checkedRegistry(l1, n, at, l2Recipient, pcr0, last.blockHash, pollMs).catch((e) => {
 		throw new Error(`the three creations mined, yet at block ${last.blockHash}: ${e instanceof Error ? e.message : String(e)}`)
 	})
 	return { registry, certManager, nitroValidator, deployBlock: (receipts[0] as (typeof receipts)[number]).blockNumber }

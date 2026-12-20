@@ -38,17 +38,20 @@ export async function teeRegister(argv: string[], measured: Hex, env: NodeJS.Pro
 	const t = BigInt(Math.floor(e.attestation.timestampMs / 1000))
 	const signer = () => privateKeyToAccount(readKeys(RUN_KEYS["tee-register"], mode, { env }, l1AddressOf).L1_DEPLOYER_KEY as Hex)
 	const io = keyedSendIo({ d: g.d, l1 }, signer, values.ledger, "tee-register", logLine)
-	// Settles an earlier run's sends first, so a registration it left unconfirmed counts before anything is planned.
-	await reconcileOnly(io)
-	if (await registeredConfirmed(l1, targets.registry, e.tee, io.pollMs)) {
+	// Settles an earlier run's sends first, so a registration it left unconfirmed counts before anything is planned, and
+	// reads the registry and the plan at one confirmed block at or past every send the ledger holds.
+	const floor = await reconcileOnly(io)
+	const confirmed = await registeredConfirmed(l1, targets.registry, e.tee, floor.block, io.pollMs)
+	if (confirmed.registered) {
 		report("tee-registered", { tee: e.tee, registry: targets.registry, sent: 0 })
 		return 0
 	}
-	const txs = await planRegistration(l1, targets, e)
+	const txs = await planRegistration(l1, targets, e, confirmed.at, io.pollMs)
 	assertDeadline(t, (await l1.getBlock({ blockTag: "latest" })).timestamp, txs.length, true)
-	const receipts = await sendAll({ ...io, before: (k, left, latest) => assertDeadline(t, latest.timestamp, left, k === 0) }, txs)
+	const before = (k: number, left: number, latest: { timestamp: bigint }) => assertDeadline(t, latest.timestamp, left, k === 0)
+	const receipts = await sendAll({ ...io, before }, txs, { block: confirmed.block })
 	const last = receipts.at(-1)
-	if (!last || !(await isRegistered(l1, targets.registry, e.tee, last)))
+	if (!last || !(await isRegistered(l1, targets.registry, e.tee, last, io.pollMs)))
 		throw new Error(`registerTee mined, yet the registry does not hold ${e.tee}`)
 	report("tee-registered", {
 		tee: e.tee,

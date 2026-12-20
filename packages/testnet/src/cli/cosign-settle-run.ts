@@ -33,11 +33,10 @@ export async function cosignSettle(argv: string[], measured: Hex, env: NodeJS.Pr
 	const deployer = g.d.expected.l1Deployer as Address
 	const { rejectedSigner } = await assertRejectionThenSettle(l1, targets, deployer, exit)
 	const signer = () => privateKeyToAccount(readKeys(RUN_KEYS["cosign-settle"], mode, { env }, l1AddressOf).L1_DEPLOYER_KEY as Hex)
-	const [receipt] = await sendAll(keyedSendIo({ d: g.d, l1 }, signer, values.ledger, "cosign-settle", logLine), [
-		settleTx(targets.portal, exit),
-	])
+	const io = keyedSendIo({ d: g.d, l1 }, signer, values.ledger, "cosign-settle", logLine)
+	const [receipt] = await sendAll(io, [settleTx(targets.portal, exit)])
 	if (!receipt) throw new Error("the settle sent nothing")
-	const { replay } = await assertSettled(l1, targets.portal, g.d.pool.asset as Address, deployer, exit, receipt)
+	const { replay } = await assertSettled(l1, targets.portal, g.d.pool.asset as Address, deployer, exit, receipt, io.pollMs)
 	report("cosign-settled", { tx: receipt.transactionHash, payee: exit.payee, amount: exit.amount, rejectedSigner, replay })
 	return 0
 }

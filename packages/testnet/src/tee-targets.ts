@@ -7,6 +7,7 @@
 import { portalRuntimeCode } from "@pp/bridge-core/portal-address"
 import { type Address, getContractAddress, type Hash, type Hex, parseAbi, type PublicClient } from "viem"
 import { GuardError } from "./errors"
+import { reread } from "./reread"
 import { portalPinsProblem } from "./portal-pins"
 import { requireSections, type TestnetDeployment } from "./schema"
 import { addressWord, pcr0Hash, type PinnedRuntime, runtimeProblem, uintWord } from "./tee-pins"
@@ -64,8 +65,17 @@ const refuse = (why: string): never => {
 	throw new GuardError("pins", why)
 }
 
-async function pinned(l1: Reader, name: PinnedRuntime, address: Address, expected: Record<string, Hex>, blockHash?: Hash): Promise<void> {
-	const code = await l1.getCode(blockHash ? { address, blockHash, requireCanonical: true } : { address })
+async function pinned(
+	l1: Reader,
+	name: PinnedRuntime,
+	address: Address,
+	expected: Record<string, Hex>,
+	blockHash?: Hash,
+	pollMs = 3_000,
+): Promise<void> {
+	const code = await (blockHash
+		? reread(() => l1.getCode({ address, blockHash, requireCanonical: true }), pollMs)
+		: l1.getCode({ address }))
 	if (!code || code === "0x") refuse(`${name} at ${address} has no code`)
 	const problem = runtimeProblem(name, code as Hex, expected)
 	if (problem) refuse(`${problem} (at ${address})`)
@@ -106,8 +116,8 @@ export async function checkedTargets(l1: Reader, d: Full, pcr0: Hex): Promise<Te
  * The TeeRegistry, NitroValidator and CertManager at `at`, each on its pin: the registry naming those two, the file's
  * Inbox and rollup version, `l2Recipient`, and the hash of `pcr0`; NitroValidator naming that CertManager. Read at the
  * canonical block `blockHash` when given, which a lagging backend answers or errors on rather than serve a head without
- * the code.
- * @throws GuardError `pins`
+ * the code, and is re-read on that error, `pollMs` apart; a code mismatch is never read again.
+ * @throws GuardError `pins`; a read's error, as {@link reread}
  */
 export async function checkedRegistry(
 	l1: Reader,
@@ -116,6 +126,7 @@ export async function checkedRegistry(
 	l2Recipient: Hex,
 	pcr0: Hex,
 	blockHash?: Hash,
+	pollMs = 3_000,
 ): Promise<RegistryTargets> {
 	await pinned(
 		l1,
@@ -130,9 +141,10 @@ export async function checkedRegistry(
 			PCR0_HASH: pcr0Hash(pcr0),
 		},
 		blockHash,
+		pollMs,
 	)
-	await pinned(l1, "NitroValidator", at.nitroValidator, { certManager: addressWord(at.certManager) }, blockHash)
-	await pinned(l1, "CertManager", at.certManager, {}, blockHash)
+	await pinned(l1, "NitroValidator", at.nitroValidator, { certManager: addressWord(at.certManager) }, blockHash, pollMs)
+	await pinned(l1, "CertManager", at.certManager, {}, blockHash, pollMs)
 	return at
 }
 
