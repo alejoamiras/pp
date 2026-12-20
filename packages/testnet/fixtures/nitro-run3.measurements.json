@@ -1,0 +1,6 @@
+{
+	"PCR0": "d996ddde637abb58264e820b755e4e7682ff52f352fe0ed6a9ba51a63bd8e27b4f2c6315d54af2f3ee85924794f5cae0",
+	"PCR1": "4b4d5b3661b3efc12920900c80e126e4ce783c522de6c02a2a5bf7af3a2b9327b86776f188e4be1c1c404a129dbda493",
+	"PCR2": "dc3198208b735f34c21f800c32a2a1fcb793bd83e003a5b419504e5caf2445bfb684b5862cd445673e7abd32ebafd1b4",
+	"source": "enclave/measurements.json at ae3ca689, the image whose attestation is nitro-run3.rpc-result.json; bound only by the tee rehearsal, never by a command"
+}

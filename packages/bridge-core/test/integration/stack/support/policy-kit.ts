@@ -126,22 +126,27 @@ export async function startPolicySigner(m: AttachedStack, o: { signatureLimit?: 
 			return answer.ok ? { ok: true, result: await SettleV2Schema.parseAsync(answer.result) } : answer
 		}
 		/**
-		 * `req`'s S1, or the code it was refused with: sealed, as a wallet seals it, to the encryption key the registry
-		 * holds for this signer, so only after `register`. The host sees the ciphertext alone.
+		 * `req` sealed once, as a wallet seals it, to the encryption key the registry holds for this signer, so only after
+		 * `register`. Each call of the result sends that same ciphertext, which the host alone sees, and opens the answer:
+		 * `req`'s S1, or the code it was refused with.
 		 */
-		async function signValidity(req: ValidityRequestV1): Promise<Answer<SignedValidityV1>> {
+		async function sealValidity(req: ValidityRequestV1): Promise<() => Promise<Answer<SignedValidityV1>>> {
 			const pin = teePinInputOf(m, await rollupEndpointsOf(bridgeNode(m.aztecNode)))
 			if (!pin) throw new Error("the attached stack's manifest pins no enclave")
 			const key = await readTeePin(pin, address)
 			if (!key.ok) throw new Error(`the signer's pin reads ${key.refusal}`)
 			const plaintext = new TextEncoder().encode(`{"method":"signValidity","params":${jsonStringify(req)}}`)
 			const sealed = await sealRequest({ x: hexToBytes(key.encKey.x), y: hexToBytes(key.encKey.y) }, plaintext)
-			const envelope = jsonStringify({ method: "encrypted", payload: Buffer.from(sealed.payload).toString("base64") })
-			const outer = JSON.parse(await roundTrip(signer.port, frame(envelope)))
-			if (!outer.ok) return outer
-			const inner = await openResponse(sealed.responseKey, Buffer.from(outer.ciphertext, "base64"))
-			return JSON.parse(new TextDecoder().decode(inner))
+			const envelope = frame(jsonStringify({ method: "encrypted", payload: Buffer.from(sealed.payload).toString("base64") }))
+			return async () => {
+				const outer = JSON.parse(await roundTrip(signer.port, envelope))
+				if (!outer.ok) return outer
+				const inner = await openResponse(sealed.responseKey, Buffer.from(outer.ciphertext, "base64"))
+				return JSON.parse(new TextDecoder().decode(inner))
+			}
 		}
+		/** `req`'s S1, or the code it was refused with, sealed afresh (`sealValidity`). */
+		const signValidity = async (req: ValidityRequestV1) => (await sealValidity(req))()
 		/**
 		 * `req`'s co-signature once the host takes its archive. The host reads the rollup at L1's finalized block, two
 		 * behind the latest on the stack's anvil, and an idle stack mines nothing: a checkpoint proven in the newest block
@@ -160,6 +165,7 @@ export async function startPolicySigner(m: AttachedStack, o: { signatureLimit?: 
 			port: signer.port,
 			pid: signer.pid,
 			register,
+			sealValidity,
 			signValidity,
 			cosignSettle,
 			cosignSettleOnceFinal,

@@ -1,0 +1,106 @@
+/** `tee-register`'s plan and deadline: what still needs a transaction, and when the attestation is too old to try. */
+import { type Address, encodeFunctionData, type Hex, keccak256, type PublicClient, zeroHash } from "viem"
+import { GuardError } from "./errors"
+import type { AttestedEnclave } from "./tee-attestation"
+import { CONFIRMATIONS, type KeyedTx } from "./tee-send"
+import { CERT_MANAGER_ABI, NITRO_VALIDATOR_ABI, TEE_REGISTRY_ABI, type TeeTargets } from "./tee-targets"
+
+/** Gas limits: ×1.15 of the largest receipts measured against these contracts, under EIP-7825's 2^24. */
+export const REGISTER_GAS = {
+	verifyTeeCACert: 16_100_000n,
+	verifyTeeClientCert: 15_700_000n,
+	verifyTeeAttestationHash: 11_100_000n,
+	verifyTeeAttestationSig: 14_000_000n,
+	// 641,876 against a capturing inbox; the real Inbox's tree insert is not in that figure, so the limit leaves room.
+	registerTee: 1_500_000n,
+} as const
+
+/** The latest block a receipt's confirmations make final: `tip − CONFIRMATIONS`, never below genesis. */
+export const confirmedBlock = (tip: bigint): bigint => (tip > CONFIRMATIONS ? tip - CONFIRMATIONS : 0n)
+
+/**
+ * Whether the registry holds `tee` at `blockNumber`: by default the latest confirmed block, so a registration a
+ * reorganization may still take back does not count; after a send, the confirmed last receipt's block, which a
+ * lagging endpoint's `tip − CONFIRMATIONS` may not yet reach.
+ */
+export async function isRegistered(
+	l1: Pick<PublicClient, "readContract" | "getBlockNumber">,
+	registry: Address,
+	tee: Address,
+	blockNumber?: bigint,
+): Promise<boolean> {
+	const at = blockNumber ?? confirmedBlock(await l1.getBlockNumber())
+	return l1.readContract({ address: registry, abi: TEE_REGISTRY_ABI, functionName: "isTeeRegistered", args: [tee], blockNumber: at })
+}
+
+/** The registry takes an attestation for 3,600 s of chain time: start by +30 min, and leave 300 s of margin. */
+export const START_BY_S = 1_800n
+export const FINISH_BY_S = 3_300n
+/** Chain time each remaining transaction is allowed: its receipt and two confirmations. */
+export const PER_TX_S = 60n
+
+/**
+ * Refuses a start past the attestation's time `t` + 30 min, and a transaction whose `left` transactions, this one
+ * included, would end past `t` + 55 min, by the latest block's timestamp.
+ * @throws GuardError `time`
+ */
+export function assertDeadline(t: bigint, latest: bigint, left: number, first: boolean): void {
+	if (first && latest > t + START_BY_S)
+		throw new GuardError("time", `chain time ${latest} is past the attestation's ${t} + ${START_BY_S} s; attest again`)
+	if (latest + BigInt(left) * PER_TX_S > t + FINISH_BY_S)
+		throw new GuardError(
+			"time",
+			`${left} transaction(s) left at chain time ${latest} would end past the attestation's ${t} + ${FINISH_BY_S} s`,
+		)
+}
+
+const tx = (t: TeeTargets, step: string, fn: keyof typeof REGISTER_GAS, args: readonly unknown[]): KeyedTx => ({
+	step,
+	to: t.registry,
+	data: encodeFunctionData({ abi: TEE_REGISTRY_ABI, functionName: fn, args } as Parameters<typeof encodeFunctionData>[0]),
+	gas: REGISTER_GAS[fn],
+})
+
+/**
+ * The transactions that register `e`, in order: each certificate below the root that CertManager has not cached, the
+ * leaf, the attestation's hash and signature unless NitroValidator holds them, then `registerTee`.
+ * @throws GuardError `attestation` when cabundle[0] is not CertManager's root, or the attestation is staged against
+ * another leaf
+ */
+export async function planRegistration(l1: Pick<PublicClient, "readContract">, t: TeeTargets, e: AttestedEnclave): Promise<KeyedTx[]> {
+	const a = e.attestation
+	const cached = async (cert: Hex) =>
+		(await l1.readContract({ address: t.certManager, abi: CERT_MANAGER_ABI, functionName: "verified", args: [keccak256(cert)] })) !==
+		"0x"
+	const root = await l1.readContract({ address: t.certManager, abi: CERT_MANAGER_ABI, functionName: "ROOT_CA_CERT_HASH" })
+	if (keccak256(a.cabundle[0] as Hex) !== root)
+		throw new GuardError("attestation", `cabundle[0] is not CertManager's pinned root ${root}`)
+	const txs: KeyedTx[] = []
+	for (let i = 1; i < a.cabundle.length; i++) {
+		const cert = a.cabundle[i] as Hex
+		if (!(await cached(cert))) txs.push(tx(t, `ca-cert-${i}`, "verifyTeeCACert", [cert, keccak256(a.cabundle[i - 1] as Hex)]))
+	}
+	const leafHash = keccak256(a.certificate)
+	if (!(await cached(a.certificate)))
+		txs.push(tx(t, "client-cert", "verifyTeeClientCert", [a.certificate, keccak256(a.cabundle.at(-1) as Hex)]))
+	const tbsHash = keccak256(a.tbs)
+	const staged = await l1.readContract({
+		address: t.nitroValidator,
+		abi: NITRO_VALIDATOR_ABI,
+		functionName: "attestationSha384",
+		args: [tbsHash],
+	})
+	if (staged === "0x") txs.push(tx(t, "attestation-hash", "verifyTeeAttestationHash", [a.tbs]))
+	const leaf = await l1.readContract({
+		address: t.nitroValidator,
+		abi: NITRO_VALIDATOR_ABI,
+		functionName: "verifiedAttestationLeaf",
+		args: [tbsHash],
+	})
+	if (leaf === zeroHash) txs.push(tx(t, "attestation-sig", "verifyTeeAttestationSig", [tbsHash, a.signature, leafHash]))
+	else if (leaf !== leafHash)
+		throw new GuardError("attestation", `NitroValidator verified this attestation against leaf ${leaf}, not ${leafHash}`)
+	const k = e.keys
+	txs.push(tx(t, "register", "registerTee", [a.tbs, a.signature, k.publicKeyX, k.publicKeyY, k.encPubKeyX, k.encPubKeyY]))
+	return txs
+}

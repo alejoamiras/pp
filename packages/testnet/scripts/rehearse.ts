@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// bun run --cwd packages/testnet rehearse [fork | send-faults | pool1 | stack | canary-failures | pause]
+// bun run --cwd packages/testnet rehearse [fork | send-faults | pool1 | stack | canary-failures | pause | tee]
 // bun run --cwd packages/testnet rehearse stack canary-failures   (each in turn on one stack)
 // bun run --cwd packages/testnet rehearse <part> --list   (its step count, for every part but pause; loads no part)
 // Rehearses the testnet commands, never against a live network and never with the key file. Part `fork`
@@ -9,7 +9,8 @@
 // requests recorded at a loopback front to a stand-in. Parts `stack`
 // and `canary-failures` run on the local stack at `PP_STACK_MANIFEST`, or boot one through bridge-core's
 // with-stack, which stops it and checks it left nothing behind. Part `pause` runs the guardian's failure
-// and recovery cases on bare local anvils with anvil's well-known keys.
+// and recovery cases on bare local anvils with anvil's well-known keys. Part `tee` runs `tee-register` and
+// `cosign-settle` on a bare anvil at Sepolia's chain id against N3a run 3's recorded attestation.
 import { spawnSync } from "node:child_process"
 import { verifiedCheckout } from "@pp/pp-env/verified-checkout"
 import { dirname, join } from "node:path"
@@ -46,6 +47,7 @@ const PARTS: Record<string, () => Promise<Part>> = {
 		return (log) => canaryFailuresRehearsal(manifest as string, log)
 	},
 	pause: async () => (await import("../src/rehearse/pause")).pauseRehearsal,
+	tee: async () => (await import("../src/rehearse/tee")).teeRehearsal,
 }
 
 const bigints = (_k: string, v: unknown) => (typeof v === "bigint" ? v.toString() : v)
@@ -74,9 +76,9 @@ if (process.env.SEED !== undefined) {
 	console.error("refused: SEED is set, which makes Aztec's randomness predictable; unset it")
 	process.exit(2)
 }
-// Every part but pause loads pp-env's entries, here or in the stack with-stack boots, and they evaluate the
+// Every part but pause and tee loads pp-env's entries, here or in the stack with-stack boots, and they evaluate the
 // fetched SDKs as they load: the checkout is verified before either.
-if (part !== "pause") await verifiedCheckout()
+if (part !== "pause" && part !== "tee") await verifiedCheckout()
 const self = fileURLToPath(import.meta.url)
 if (ON_STACK.has(part) && !manifest) {
 	const withStack = join(dirname(fileURLToPath(import.meta.resolve("@pp/bridge-core"))), "..", "scripts", "with-stack.ts")

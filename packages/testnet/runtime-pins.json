@@ -1,0 +1,41 @@
+{
+	"TeeRegistry": {
+		"length": 10639,
+		"zeroedHash": "0x7ac045b8b0b7e6e6a42f317fde1c48a5e4e7eb05a57a50d94abad36948a76072",
+		"immutables": {
+			"TEE_CERT_MANAGER": [[1428, 32], [2604, 32], [3275, 32]],
+			"TEE_NITRO_VALIDATOR": [[1093, 32], [2662, 32], [3131, 32], [3326, 32]],
+			"INBOX": [[2357, 32], [6467, 32]],
+			"ROLLUP_VERSION": [[579, 32], [6553, 32]],
+			"L2_RECIPIENT": [[2268, 32], [6516, 32]],
+			"PCR0_HASH": [[2492, 32], [3201, 32]]
+		}
+	},
+	"CertManager": {
+		"length": 20601,
+		"zeroedHash": "0x37ba02bc3f401bd81ff342aa4298b79fd5e4eb3d991d95238cfce88febb015a1",
+		"immutables": {}
+	},
+	"NitroValidator": {
+		"length": 18898,
+		"zeroedHash": "0x5043e0a414c9c4544dba154fd257c645a99fe82326b02e95362205be9e5156e5",
+		"immutables": {
+			"certManager": [[460, 32], [3081, 32], [5216, 32], [5415, 32]]
+		}
+	},
+	"ProcessorPortalImpl": {
+		"length": 16520,
+		"zeroedHash": "0x078e567dc802f0e07387038b4a79fd25f75872990a717c0d2e4a6c4afb5fb66d",
+		"immutables": {
+			"FACTORY": [[652, 32], [6638, 32], [9260, 32]],
+			"INBOX": [[2386, 32], [7449, 32]],
+			"OUTBOX": [[463, 32], [11820, 32]],
+			"ROLLUP": [[2019, 32], [14106, 32], [14234, 32]],
+			"ROLLUP_VERSION": [[337, 32], [7536, 32], [11661, 32]],
+			"L2_HUB": [[1255, 32], [7499, 32], [11624, 32]],
+			"POOL": [[1477, 32], [7116, 32]],
+			"TEE_REGISTRY": [[2251, 32], [14664, 32], [14736, 32]],
+			"SELF": [[4133, 32]]
+		}
+	}
+}

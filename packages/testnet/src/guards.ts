@@ -71,6 +71,20 @@ function assertForkEndpoints(n: TestnetDeployment["network"], mode: Mode & { kin
 		throw new GuardError("transport", `a fork rehearsal sends only to ${send}, which argv names, not ${n.l1SendRpc ?? n.l1Rpc}`)
 }
 
+/**
+ * A live command that sends on Sepolia's publicnode reads there too, so every read behind a send comes from the
+ * endpoint the send goes to; a fork's endpoints are {@link assertForkEndpoints}' loopback ones.
+ * @throws GuardError `transport`
+ */
+export function assertReadsOnSendRpc(d: TestnetDeployment, mode: Mode): void {
+	if (mode.kind !== "live") return
+	if (d.network.l1Rpc !== d.network.l1SendRpc)
+		throw new GuardError(
+			"transport",
+			`this command reads where it sends: l1Rpc ${d.network.l1Rpc} must be l1SendRpc ${d.network.l1SendRpc ?? "(none)"}`,
+		)
+}
+
 /** An operator's ASP is its pinned API in a live run, and a loopback stand-in in a rehearsal. */
 function assertOperatorAsp(d: TestnetDeployment, mode: Mode): void {
 	if (d.target === "own" || !d.pool) return

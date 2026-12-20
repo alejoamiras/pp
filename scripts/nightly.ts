@@ -435,7 +435,7 @@ export const SUITES: Suite[] = [
 		cwd: "packages/bridge-core",
 		command: ["bun", "run", "test:integration:recovery"],
 		passed: vitestPassed,
-		expected: 2,
+		expected: 3,
 	},
 	// packages/testnet owns the part `pause`: the guardian's failure and recovery cases and `deploy`'s
 	// stale-build refusal, all at once, each on a bare local anvil with anvil's well-known keys. It lasts as
