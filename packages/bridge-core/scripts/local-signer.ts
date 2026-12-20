@@ -2,7 +2,8 @@
  * The local host in front of an enclave child process. It forwards each framed request unchanged, but answers a settle
  * request itself, before the enclave sees it, unless the portal would take its archive and the deployment's registry
  * set holds its registry: a settle the portal would refuse spends no signature. Local chains only: the enclave it
- * starts attests with a stand-in no verifier accepts, and its local port serves this host and binds loopback.
+ * starts attests with a stand-in no verifier accepts, and its local port serves this host and binds loopback. Its HTTP
+ * front (`local-signer-http.ts`) answers the same requests for one page on this machine.
  */
 import * as net from "node:net"
 import { fileURLToPath } from "node:url"
@@ -11,17 +12,18 @@ import type { SettleRequestV2 } from "@pp/tee-policy/policy-signer"
 import { SettleRequestV2Schema } from "@pp/tee-policy/requests"
 import type { Address, Hex } from "viem"
 import { type ExitReader, ROLLUP_READS, viewAt } from "../src/client/exits-chain"
+import type { HttpFront, HttpFrontOptions } from "./local-signer-http"
 
 /**
  * The enclave's own limits, held here too so the host buffers, parses and answers no more than the enclave would; a
  * test holds the host's refusals to the enclave's response size.
  */
-const MAX_FRAME_BYTES = 9 * 1024 * 1024
+export const MAX_FRAME_BYTES = 9 * 1024 * 1024
 const SETTLE_REQUEST_MAX_BYTES = 128 * 1024
 const RESPONSE_FLOOR_BYTES = 512
-const MAX_CONNECTIONS = 64
+export const MAX_CONNECTIONS = 64
 /** Every connection to the host, and every forward to the enclave, ends this long after it opens. */
-const DEADLINE_MS = 30_000
+export const DEADLINE_MS = 30_000
 
 /** The enclave entry with the stand-in attestation; the image deletes it, so only a local host can start it. */
 const MOCK_ENCLAVE = fileURLToPath(new URL("../../tee-enclave/src/testing/mock-enclave.ts", import.meta.url))
@@ -59,14 +61,15 @@ export async function guardSettle(g: ArchiveGuard, req: SettleArchive): Promise<
 	}
 }
 
-const frame = (payload: Buffer): Buffer => {
+export const frame = (payload: Buffer): Buffer => {
 	const out = Buffer.alloc(4 + payload.length)
 	out.writeUInt32BE(payload.length, 0)
 	payload.copy(out, 4)
 	return out
 }
 
-const refusalFrame = (code: HostRefusal) => frame(Buffer.from(JSON.stringify({ ok: false, error: code }).padEnd(RESPONSE_FLOOR_BYTES, " ")))
+export const refusalFrame = (code: HostRefusal) =>
+	frame(Buffer.from(JSON.stringify({ ok: false, error: code }).padEnd(RESPONSE_FLOOR_BYTES, " ")))
 
 /** `socket`'s first frame, header included; `undefined` if it ends or closes first, or declares more than the cap. */
 function firstFrame(socket: net.Socket): Promise<Buffer | undefined> {
@@ -127,16 +130,25 @@ async function refusalOf(g: ArchiveGuard, payload: Buffer): Promise<HostRefusal 
 	}
 }
 
-/** What the host's close reaches: every open socket, the enclave's included, and whether a forward may start. */
-type Live = { sockets: Set<net.Socket>; closing: boolean }
+/** What a front's close reaches: every open socket, the enclave's included, and whether a forward may start. */
+export type Live = { sockets: Set<net.Socket>; closing: boolean }
+
+/**
+ * The framed answer to the request frame `framed`: the host's own refusal, else the enclave's response; `undefined`
+ * when the front is closing, since no forward may start then.
+ */
+export async function answerOf(g: ArchiveGuard, enclavePort: number, framed: Buffer, live: Live): Promise<Buffer | undefined> {
+	const refused = await refusalOf(g, framed.subarray(4))
+	if (refused) return refusalFrame(refused)
+	return live.closing ? undefined : forward(enclavePort, framed, live.sockets)
+}
 
 /** Answers `socket`'s one request: refused here, or by the enclave unless the host is closing. */
 async function answer(g: ArchiveGuard, enclavePort: number, socket: net.Socket, live: Live): Promise<void> {
 	const framed = await firstFrame(socket)
 	if (!framed) return void socket.end(refusalFrame("REQUEST_MALFORMED"))
-	const refused = await refusalOf(g, framed.subarray(4))
-	if (refused) return void socket.end(refusalFrame(refused))
-	if (!live.closing) socket.end(await forward(enclavePort, framed, live.sockets))
+	const answered = await answerOf(g, enclavePort, framed, live)
+	if (answered) socket.end(answered)
 }
 
 export type Host = { server: net.Server; close: () => Promise<void> }
@@ -204,34 +216,46 @@ export function listeningPort(output: NodeJS.ReadableStream): Promise<number> {
 
 /**
  * Starts the stand-in enclave as a watched child group, so it ends with this process however that dies, on a port the
- * OS picks, and the host in front of it on `listen`. `signatureLimit` caps what its key signs, less the enclave's
- * downward jitter of up to a tenth (none below 10); the first signature past the cap is refused and ends the enclave.
- * `close` stops the host, then ends that group and waits for it; every call returns that one promise.
+ * OS picks, and the host in front of it on `listen`; with `http`, also the HTTP front in front of the same enclave, whose
+ * origin is `httpUrl`. `signatureLimit` caps what its key signs, less the enclave's downward jitter of up to a tenth
+ * (none below 10); the first signature past the cap is refused and ends the enclave. `close` stops the fronts, then
+ * ends that group and waits for it; every call returns that one promise.
+ * @throws Error when the enclave or a front fails to start, a refused `http` origin or port included; nothing it started
+ * is left running
  */
 export async function startLocalSigner(
 	g: ArchiveGuard,
 	listen: net.ListenOptions,
-	o: { signatureLimit?: number } = {},
-): Promise<LocalSigner> {
+	o: { signatureLimit?: number; http?: HttpFrontOptions } = {},
+): Promise<LocalSigner & { httpUrl?: string }> {
 	const limit = o.signatureLimit === undefined ? {} : { PP_TEE_MOCK_SIGNATURE_LIMIT: String(o.signatureLimit) }
 	const env = { PATH: process.env.PATH, HOME: process.env.HOME, OXIDE_TEE_LISTEN_PORT: "0", ...limit }
 	// Bun would otherwise read a .env in the working directory into the enclave's environment.
 	const args = ["--no-env-file", MOCK_ENCLAVE]
 	const enclave = own(spawnWatched(process.execPath, args, { stdio: ["ignore", "pipe", "inherit"], env }))
 	const stop = () => killGroup(enclave, 2_000)
+	const fronts: { close: () => Promise<void> }[] = []
 	let host: Host
+	let front: HttpFront | undefined
 	try {
 		const stopped = enclave.exited.then(() => Promise.reject(new Error(`the enclave stopped: ${enclave.exitReason()}`)))
-		host = startHost(g, await Promise.race([listeningPort(enclave.child.stdout!), stopped]), listen)
+		const enclavePort = await Promise.race([listeningPort(enclave.child.stdout!), stopped])
+		host = startHost(g, enclavePort, listen)
+		fronts.push(host)
 		await new Promise<void>((resolve, reject) => host.server.once("listening", resolve).once("error", reject))
+		// Loaded on demand: the front imports this module, so a static import would make the two a cycle.
+		if (o.http) front = await (await import("./local-signer-http")).startHttpFront(g, enclavePort, o.http)
+		if (front) fronts.push(front)
 	} catch (err) {
+		await Promise.all(fronts.map((f) => f.close()))
 		await stop()
 		throw err
 	}
 	let closed: Promise<void> | undefined
 	const close = () => {
-		closed ??= host.close().then(async () => void (await stop()))
+		closed ??= Promise.all(fronts.map((f) => f.close())).then(async () => void (await stop()))
 		return closed
 	}
-	return { port: (host.server.address() as net.AddressInfo).port, pid: enclave.child.pid!, close }
+	const port = (host.server.address() as net.AddressInfo).port
+	return { port, pid: enclave.child.pid!, close, ...(front && { httpUrl: front.url }) }
 }

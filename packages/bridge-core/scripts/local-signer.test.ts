@@ -15,6 +15,7 @@ import { decodeFunctionData, encodeFunctionResult, type Hex } from "viem"
 import { afterEach, describe, expect, it } from "vitest"
 import { ROLLUP_READS } from "../src/client/exits-chain"
 import { type ArchiveGuard, guardSettle, type HostRefusal, listeningPort, startHost, startLocalSigner } from "./local-signer"
+import { startHttpFront } from "./local-signer-http"
 
 const ZERO: Hex = `0x${"00".repeat(32)}`
 const FINALIZED = { number: "0x20", hash: `0x${"f1".repeat(32)}` as Hex }
@@ -139,6 +140,20 @@ async function sendAndStay(port: number, bytes: Buffer) {
 	closers.push(() => client.destroy())
 	await once(client, "connect")
 }
+
+/** Whether a connection to `host`:`port` opens within 2 s. */
+const connects = (port: number, host: string) =>
+	new Promise<boolean>((resolve) => {
+		const socket = net.connect({ port, host, timeout: 2_000 })
+		const done = (opened: boolean) => {
+			socket.destroy()
+			resolve(opened)
+		}
+		socket
+			.once("connect", () => done(true))
+			.once("error", () => done(false))
+			.once("timeout", () => done(false))
+	})
 
 /** `g` with every L1 read held until `release` is called; `started` counts the reads begun. */
 function heldReads(g: ArchiveGuard) {
@@ -350,6 +365,265 @@ describe("the local host's archive guard", () => {
 	}, 30_000)
 })
 
+const ORIGIN = "http://localhost:5173"
+const ATTEST = JSON.stringify({ method: "getAttestation" })
+const MAX_FRAME_BYTES = 9 * 1024 * 1024
+
+type Reply = { status: number; headers: Record<string, string>; body: string }
+
+/** The reply at the start of `bytes`, once its head and the body its Content-Length declares have all arrived. */
+function replyIn(bytes: Buffer): Reply | undefined {
+	const end = bytes.indexOf("\r\n\r\n")
+	if (end === -1) return undefined
+	const [status = "", ...lines] = bytes.subarray(0, end).toString().split("\r\n")
+	const headers = Object.fromEntries(lines.map((l) => [l.slice(0, l.indexOf(":")).toLowerCase(), l.slice(l.indexOf(":") + 1).trim()]))
+	const length = Number(headers["content-length"] ?? 0)
+	if (bytes.length < end + 4 + length) return undefined
+	return { status: Number(status.split(" ")[1]), headers, body: bytes.subarray(end + 4, end + 4 + length).toString() }
+}
+
+/** Sends `bytes` on a fresh connection to `port` and reads one reply, which may come before the request is whole. */
+function exchange(port: number, bytes: Buffer): Promise<Reply> {
+	return new Promise((resolve, reject) => {
+		let held = Buffer.alloc(0)
+		const client = net.connect(port, "127.0.0.1", () => client.write(bytes))
+		client.on("error", () => {})
+		client.on("data", (chunk) => {
+			held = Buffer.concat([held, chunk])
+			const reply = replyIn(held)
+			if (!reply) return
+			resolve(reply)
+			client.destroy()
+		})
+		client.once("close", () => reject(new Error(`the connection closed before a whole reply: ${held}`)))
+	})
+}
+
+/**
+ * An HTTP/1.1 request as a page sends one: a POST of `body` to /rpc from `ORIGIN`. Each of `headers` replaces the
+ * page's own, and an undefined one drops it.
+ */
+function request(port: number, body: string, headers: Record<string, string | undefined> = {}, line = "POST /rpc HTTP/1.1") {
+	const all = {
+		Host: `127.0.0.1:${port}`,
+		Origin: ORIGIN,
+		"Content-Type": "application/json",
+		"Content-Length": String(Buffer.byteLength(body)),
+		...headers,
+	}
+	const head = [line, ...Object.entries(all).flatMap(([k, v]) => (v === undefined ? [] : [`${k}: ${v}`]))]
+	return Buffer.from(`${head.join("\r\n")}\r\n\r\n${body}`)
+}
+
+const call = (port: number, body: string, headers?: Record<string, string | undefined>, line?: string) =>
+	exchange(port, request(port, body, headers, line))
+
+/** A request that declares a body and sends none, so only a reply made before reading one arrives. */
+const bodiless = (port: number, headers: Record<string, string | undefined> = {}, line?: string) =>
+	call(port, "", { "Content-Length": "64", ...headers }, line)
+
+/** The front on a port the OS picks, for `ORIGIN`, in front of `enclavePort`; closed after the test. */
+async function httpFront(enclavePort: number, g: ArchiveGuard = guardOf({ proven: 7n, roots: new Map() })) {
+	const front = await startHttpFront(g, enclavePort, { port: 0, origin: ORIGIN })
+	closers.push(front.close)
+	return { url: front.url, port: Number(new URL(front.url).port) }
+}
+
+describe("the local host's HTTP front", () => {
+	it("binds 127.0.0.1 alone, on the port the OS picks, and names its own origin", async () => {
+		const enclave = await countingEnclave()
+		const { url, port } = await httpFront(enclave.port)
+		const parsed = new URL(url)
+		expect([parsed.protocol, parsed.hostname, parsed.pathname, parsed.origin]).toEqual(["http:", "127.0.0.1", "/", url])
+		expect(port).toBeGreaterThan(0)
+		expect(await connects(port, "127.0.0.1")).toBe(true)
+		// Linux routes all of 127/8 to loopback, so a wildcard bind would take this connection.
+		expect(await connects(port, "127.0.0.2")).toBe(false)
+		expect(await connects(port, "::1")).toBe(false)
+	})
+
+	it("refuses an origin option other than http://localhost:<port> or http://127.0.0.1:<port>, and a port out of range", async () => {
+		const enclave = await countingEnclave()
+		const g = guardOf({ proven: 7n, roots: new Map() })
+		const origins = [
+			"http://localhost",
+			"https://localhost:5173",
+			"http://localhost:5173/",
+			"http://LOCALHOST:5173",
+			"http://[::1]:5173",
+			"http://10.0.0.2:5173",
+			"http://app.localhost:5173",
+			"http://u@localhost:5173",
+			"null",
+			"*",
+		]
+		for (const origin of origins) await expect(startHttpFront(g, enclave.port, { port: 0, origin }), origin).rejects.toThrow(origin)
+		for (const port of [-1, 65_536, 1.5, Number.NaN])
+			await expect(startHttpFront(g, enclave.port, { port, origin: ORIGIN }), String(port)).rejects.toThrow("port")
+		const own = await startHttpFront(g, enclave.port, { port: 0, origin: "http://127.0.0.1:5173" })
+		await own.close()
+	})
+
+	it("refuses a Host other than 127.0.0.1:<port> or localhost:<port>, a rebound name included, before reading a body", async () => {
+		const enclave = await countingEnclave()
+		const { port } = await httpFront(enclave.port)
+		const hosts = [
+			`rebound.example:${port}`,
+			`127.0.0.1:${port}.rebound.example`,
+			"127.0.0.1",
+			`localhost:${port + 1}`,
+			`[::1]:${port}`,
+			`LOCALHOST:${port}`,
+			undefined,
+		]
+		for (const Host of hosts) expect((await bodiless(port, { Host })).status, String(Host)).toBe(403)
+		const twice = request(port, "", { "Content-Length": "64", Host: `127.0.0.1:${port}\r\nHost: rebound.example` })
+		expect((await exchange(port, twice)).status).toBe(403)
+		expect(enclave.state.connections).toBe(0)
+		for (const Host of [`127.0.0.1:${port}`, `localhost:${port}`])
+			expect((await call(port, ATTEST, { Host })).body).toBe("answered by the enclave")
+	})
+
+	it("refuses a POST without a JSON content type, parameters allowed, before reading a body", async () => {
+		const enclave = await countingEnclave()
+		const { port } = await httpFront(enclave.port)
+		const types = [undefined, "text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x", "application/jsonx"]
+		for (const type of types) expect((await bodiless(port, { "Content-Type": type })).status, String(type)).toBe(415)
+		expect(enclave.state.connections).toBe(0)
+		for (const type of ["application/json; charset=utf-8", "Application/JSON"])
+			expect((await call(port, ATTEST, { "Content-Type": type })).body).toBe("answered by the enclave")
+	})
+
+	it("refuses a POST from any Origin but the configured one, or none, before reading a body", async () => {
+		const enclave = await countingEnclave()
+		const { port } = await httpFront(enclave.port)
+		const origins = [undefined, "http://localhost:5174", "http://127.0.0.1:5173", `${ORIGIN}/`, "null", "http://rebound.example"]
+		for (const Origin of origins) expect((await bodiless(port, { Origin })).status, String(Origin)).toBe(403)
+		expect(enclave.state.connections).toBe(0)
+	})
+
+	it("serves POST and OPTIONS on /rpc alone", async () => {
+		const enclave = await countingEnclave()
+		const { port } = await httpFront(enclave.port)
+		const lines: [string, number][] = [
+			["GET /rpc HTTP/1.1", 405],
+			["PUT /rpc HTTP/1.1", 405],
+			["DELETE /rpc HTTP/1.1", 405],
+			["GET / HTTP/1.1", 404],
+			["POST / HTTP/1.1", 404],
+			["POST /rpc/ HTTP/1.1", 404],
+			["POST /rpc?x=1 HTTP/1.1", 404],
+			[`POST http://127.0.0.1:${port}/rpc HTTP/1.1`, 404],
+			["OPTIONS / HTTP/1.1", 404],
+		]
+		for (const [line, status] of lines) expect((await bodiless(port, {}, line)).status, line).toBe(status)
+		expect(enclave.state.connections).toBe(0)
+	})
+
+	it("grants a preflight for a JSON POST to the configured Origin at a valid Host alone, without credentials", async () => {
+		const enclave = await countingEnclave()
+		const { port } = await httpFront(enclave.port)
+		const asked = {
+			"Access-Control-Request-Method": "POST",
+			"Access-Control-Request-Headers": "content-type",
+			"Content-Type": undefined,
+			"Content-Length": undefined,
+		}
+		const preflight = (headers: Record<string, string | undefined> = {}) =>
+			call(port, "", { ...asked, ...headers }, "OPTIONS /rpc HTTP/1.1")
+		const granted = await preflight()
+		expect(granted.status).toBe(204)
+		expect(granted.headers).toMatchObject({
+			"access-control-allow-origin": ORIGIN,
+			"access-control-allow-methods": "POST",
+			"access-control-allow-headers": "content-type",
+			vary: "Origin",
+		})
+		expect(Number(granted.headers["access-control-max-age"])).toBeGreaterThan(0)
+		expect(Number(granted.headers["access-control-max-age"])).toBeLessThanOrEqual(600)
+		expect(granted.headers["access-control-allow-credentials"]).toBeUndefined()
+		const refused = [
+			{ Origin: undefined },
+			{ Origin: "http://localhost:5174" },
+			{ Host: `rebound.example:${port}` },
+			{ "Access-Control-Request-Method": undefined },
+			{ "Access-Control-Request-Method": "PUT" },
+			{ "Access-Control-Request-Headers": "content-type, authorization" },
+		]
+		for (const headers of refused) {
+			const r = await preflight(headers)
+			expect([r.status, r.headers["access-control-allow-origin"]], JSON.stringify(headers)).toEqual([403, undefined])
+		}
+	})
+
+	it("forwards an allowed POST's payload as the host frames it, and returns the enclave's answer with the page's CORS headers", async () => {
+		const enclave = await countingEnclave()
+		const { port } = await httpFront(enclave.port)
+		for (const payload of [ATTEST, JSON.stringify({ method: "encrypted", payload: "AAAA" })]) {
+			enclave.seen.length = 0
+			const r = await call(port, payload)
+			expect(r).toMatchObject({ status: 200, body: "answered by the enclave" })
+			expect(r.headers).toMatchObject({
+				"access-control-allow-origin": ORIGIN,
+				vary: "Origin",
+				"content-type": "application/json",
+				"cache-control": "no-store",
+			})
+			expect(r.headers["access-control-allow-credentials"]).toBeUndefined()
+			expect(Buffer.concat(enclave.seen).equals(frame(payload))).toBe(true)
+		}
+	})
+
+	it("answers a settle request itself where the host would, and forwards an honest one", async () => {
+		const { request: honest } = await settleWorld(CORE)
+		const enclave = await countingEnclave()
+		const { port } = await httpFront(enclave.port, guardOf({ proven: 7n, roots: new Map([[7n, honest.archiveRoot]]) }))
+		const settleBody = (params: unknown, pad = "") => jsonStringify({ method: "cosignSettle", params }) + pad
+		const elsewhere = { ...honest, core: { ...honest.core, teeRegistry: "0x7e00000000000000000000000000000000000008" } }
+		const refused = await call(port, settleBody(elsewhere))
+		expect(refused).toMatchObject({ status: 200, body: refusal("REGISTRY_REFUSED") })
+		expect(refused.headers["access-control-allow-origin"]).toBe(ORIGIN)
+		expect((await call(port, settleBody(honest, " ".repeat(128 * 1024)))).body).toBe(refusal("REQUEST_MALFORMED"))
+		expect(enclave.seen).toHaveLength(0)
+		expect((await call(port, settleBody(honest))).body).toBe("answered by the enclave")
+		expect(Buffer.concat(enclave.seen).equals(settleFrame(honest))).toBe(true)
+	})
+
+	it("answers 413 to a body past the frame cap, declared or streamed, before the rest arrives, and forwards one at the cap", async () => {
+		const enclave = await countingEnclave()
+		const { port } = await httpFront(enclave.port)
+		expect((await call(port, "x".repeat(MAX_FRAME_BYTES))).body).toBe("answered by the enclave")
+		const declared = await bodiless(port, { "Content-Length": String(MAX_FRAME_BYTES + 1) })
+		expect([declared.status, declared.headers["access-control-allow-origin"]]).toEqual([413, ORIGIN])
+		const chunk = `${(MAX_FRAME_BYTES + 1).toString(16)}\r\n${"x".repeat(MAX_FRAME_BYTES + 1)}\r\n`
+		const streamed = await exchange(port, request(port, chunk, { "Content-Length": undefined, "Transfer-Encoding": "chunked" }))
+		expect(streamed.status).toBe(413)
+		expect(enclave.state.connections).toBe(1)
+	}, 30_000)
+
+	it("answers BUSY past 64 requests in flight, with the page's CORS headers, and answers again once they are done", async () => {
+		const { request: honest } = await settleWorld(CORE)
+		const g = guardOf({ proven: 7n, roots: new Map([[7n, honest.archiveRoot]]) })
+		const held = heldReads(g)
+		const enclave = await countingEnclave()
+		const { port } = await httpFront(enclave.port, g)
+		const settling = request(port, jsonStringify({ method: "cosignSettle", params: honest }))
+		const waiting = Array.from({ length: 64 }, () => exchange(port, settling))
+		await until(() => held.state.started === 64)
+		const busy = await call(port, ATTEST)
+		expect([busy.status, busy.body, busy.headers["access-control-allow-origin"]]).toEqual([200, refusal("BUSY"), ORIGIN])
+		held.release()
+		expect(new Set((await Promise.all(waiting)).map((r) => r.body))).toEqual(new Set(["answered by the enclave"]))
+		// A slot frees once its client's close reaches the front, a moment after the client has its answer.
+		let answer = refusal("BUSY")
+		for (let i = 0; i < 100 && answer === refusal("BUSY"); i++) {
+			answer = (await call(port, ATTEST)).body
+			if (answer === refusal("BUSY")) await sleep(20)
+		}
+		expect(answer).toBe("answered by the enclave")
+	}, 30_000)
+})
+
 describe("the local signer: the host in front of the enclave child process", () => {
 	it("refuses at the enclave's response size, then co-signs an honest request with the attested key", async () => {
 		const w = await settleWorld(CORE)
@@ -374,6 +648,7 @@ describe("the local signer: the host in front of the enclave child process", () 
 
 	it("closes once, however often asked, with a client connected that sends nothing, and leaves no enclave process", async () => {
 		const signer = await startLocalSigner(guardOf({ proven: 7n, roots: new Map() }), LOOPBACK)
+		expect(signer).not.toHaveProperty("httpUrl")
 		const idle = net.connect(signer.port, "127.0.0.1")
 		await once(idle, "connect")
 		closers.push(() => idle.destroy())
@@ -383,5 +658,25 @@ describe("the local signer: the host in front of the enclave child process", () 
 		expect(closed).toBe(true)
 		expect(() => process.kill(-signer.pid, 0)).toThrow()
 		await signer.close()
+	}, 60_000)
+
+	it("serves the same enclave through an HTTP front when asked, and closes both fronts, then the enclave", async () => {
+		const signer = await startLocalSigner(guardOf({ proven: 7n, roots: new Map() }), LOOPBACK, {
+			http: { port: 0, origin: ORIGIN },
+		})
+		closers.push(signer.close)
+		const httpPort = Number(new URL(signer.httpUrl ?? "").port)
+		const byHttp = await call(httpPort, ATTEST)
+		expect(byHttp.headers["access-control-allow-origin"]).toBe(ORIGIN)
+		const byTcp = JSON.parse(await roundTrip(signer.port, frame(ATTEST)))
+		expect(JSON.parse(byHttp.body)).toMatchObject({ ok: true, result: { userData: byTcp.result.userData } })
+		const idle = net.connect(httpPort, "127.0.0.1")
+		await once(idle, "connect")
+		closers.push(() => idle.destroy())
+		const first = signer.close()
+		expect(signer.close()).toBe(first)
+		expect(await Promise.race([first.then(() => true), sleep(5_000).then(() => false)])).toBe(true)
+		expect([await connects(signer.port, "127.0.0.1"), await connects(httpPort, "127.0.0.1")]).toEqual([false, false])
+		expect(() => process.kill(-signer.pid, 0)).toThrow()
 	}, 60_000)
 })
