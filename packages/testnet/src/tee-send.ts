@@ -74,9 +74,14 @@ export const SETTLE_POLLS = 600
 /** Every transaction's intrinsic gas: no real receipt reports less. */
 const INTRINSIC_GAS = 21_000n
 
-/** What EIP-1559 charges the policy's transaction in a block of base fee `base`; `undefined` without one. */
-const priceAt = (base: bigint | null | undefined): bigint | undefined =>
-	base === null || base === undefined ? undefined : base + TIP_WEI < MAX_FEE_WEI ? base + TIP_WEI : MAX_FEE_WEI
+/**
+ * What EIP-1559 charges the policy's transaction in a block of base fee `base`; `undefined` without one, or for a base
+ * fee above the fee cap, at which no block can include it.
+ */
+function priceAt(base: bigint | null | undefined): bigint | undefined {
+	if (base === null || base === undefined || base < 0n || base > MAX_FEE_WEI) return undefined
+	return base + TIP_WEI < MAX_FEE_WEI ? base + TIP_WEI : MAX_FEE_WEI
+}
 
 /**
  * Whether `receipt` sits in the canonical block at its height: a block the endpoint returns, whose hash is the one the

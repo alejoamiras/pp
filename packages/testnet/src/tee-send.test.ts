@@ -202,6 +202,23 @@ describe("the keyed send loop", () => {
 		expect([chain.sent.length, rowsOf(ledger)]).toEqual([1, ["one:reserve"]])
 	})
 
+	it("refuses a receipt from a block whose base fee is above the fee cap, which could not include it", async () => {
+		const { io, chain, ledger } = fakeIo({ mines: false })
+		const broadcast = io.broadcast
+		io.broadcast = async (signed) => {
+			const hash = await broadcast(signed)
+			chain.receipts.set(hash, { ...receiptAt(hash, chain.block), effectiveGasPrice: MAX_FEE_WEI })
+			return hash
+		}
+		const getBlock = io.l1.getBlock
+		io.l1.getBlock = (async (q: { blockNumber?: bigint }) => {
+			const block = await getBlock(q as never)
+			return q.blockNumber === undefined ? block : { ...block, baseFeePerGas: MAX_FEE_WEI + 1n }
+		}) as typeof getBlock
+		await expect(sendAll(io, txs)).rejects.toThrow(/rule out/)
+		expect(rowsOf(ledger)).toEqual(["one:reserve"])
+	})
+
 	it("counts a receipt naming no block, whose block the endpoint cannot find, as none", async () => {
 		const { io, chain, ledger } = fakeIo({ mines: false })
 		const broadcast = io.broadcast

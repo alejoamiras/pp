@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url"
 import { type Hex, keccak256, zeroHash } from "viem"
 import { describe, expect, it } from "vitest"
 import { attestedEnclave } from "./tee-attestation"
-import { assertDeadline, FINISH_BY_S, PER_TX_S, planRegistration, START_BY_S } from "./tee-register"
+import { assertDeadline, confirmedBlock, FINISH_BY_S, isRegistered, PER_TX_S, planRegistration, START_BY_S } from "./tee-register"
 import type { TeeTargets } from "./tee-targets"
 
 const rpc = JSON.parse(readFileSync(fileURLToPath(new URL("../fixtures/nitro-run3.rpc-result.json", import.meta.url)), "utf8"))
@@ -72,5 +72,29 @@ describe("tee-register's deadline", () => {
 		const run = () => assertDeadline(t0, latest, left, first)
 		if (holds) expect(run).not.toThrow()
 		else expect(run).toThrow(expect.objectContaining({ guard: "time" }))
+	})
+})
+
+describe("tee-register's registration read", () => {
+	it("reads at the latest confirmed block, never below genesis", () => {
+		expect([0n, 1n, 2n, 3n].map(confirmedBlock)).toEqual([0n, 0n, 0n, 1n])
+	})
+
+	it("reads at a confirmed receipt's block when given one, which a lagging head's confirmed block does not reach", async () => {
+		// Registered from block 9; the endpoint's head lags at 10, two confirmations short of 9 + 2.
+		const at: (bigint | undefined)[] = []
+		const l1 = {
+			getBlockNumber: async () => 10n,
+			readContract: async ({ blockNumber }: { blockNumber?: bigint }) => {
+				at.push(blockNumber)
+				return (blockNumber ?? 0n) >= 9n
+			},
+		}
+		const tee = "0x00000000000000000000000000000000000000ee"
+		expect([await isRegistered(l1 as never, t.registry, tee), await isRegistered(l1 as never, t.registry, tee, 9n)]).toEqual([
+			false,
+			true,
+		])
+		expect(at).toEqual([8n, 9n])
 	})
 })
