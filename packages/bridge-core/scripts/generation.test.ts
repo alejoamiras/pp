@@ -576,6 +576,24 @@ describe("deployGeneration — the hub's class-update lock", () => {
 			).not.toContain("hub-deployed")
 		}
 	})
+
+	it("fails the read-back of a resumed run whose journal is complete, when the hub has lost its lock", async () => {
+		const clean = fakeChain(5n)
+		const full = openDeployJournal(join(dir, "full.jsonl"))
+		answerReads(clean)
+		const reference = await deployGeneration(clean.l1, clean.l2, inputs, full)
+		for (const [hubLock, error] of [
+			["unlocked", /hub .*update delay unset/],
+			["updating", /hub .*class update is scheduled/],
+		] as const) {
+			const resumed = fakeChain(6n, 5n, { factoryHub: reference.l2.hub.address, hubLock })
+			const journal = openDeployJournal(join(dir, `resumed-${hubLock}.jsonl`))
+			for (const step of full.steps) journal.append(step)
+			answerReads(resumed)
+			await expect(deployGeneration(resumed.l1, resumed.l2, inputs, journal), hubLock).rejects.toThrow(error)
+			expect(journal.steps, hubLock).toEqual(full.steps)
+		}
+	})
 })
 
 describe("preCreateToken", () => {
