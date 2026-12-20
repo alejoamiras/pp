@@ -42,7 +42,8 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The header and statement texts are deliberate pins: any edit to an exempt push must edit its record.
 # `shield`, `open_request` and `pay_request` are private entrypoints, so they run as the token: a
 # request's validity, its completion and its ephemeral key's nullifier are the token's own. The tests
-# push from the token's address in TXE.
+# push from the token's address in TXE. The test stub's `mint_with_validity` is a private entrypoint
+# too, so its nullifier is siloed under the stub's address.
 EXEMPTIONS=()
 declare -A EXEMPT_CRATE=() EXEMPT_FILE=() EXEMPT_HEAD=() EXEMPT_STMT=() EXEMPT_ONCE=()
 
@@ -77,6 +78,9 @@ exempt request_twin_test labelled_token src/test/request.nr \
 	'#[test(should_fail_with = "Attempted to emit duplicate siloed nullifier")] unconstrained fn pay_request_failure_second_payment_under_one_ephemeral_key() {' \
 	's.env.private_context_at(s.token, |context| context.push_nullifier_unsafe(twin_validity));' \
 	pay_request_failure_second_payment_under_one_ephemeral_key
+exempt stub_validity_nullifier bridge_stub src/main.nr \
+	'#[external("private")] fn mint_with_validity(token: AztecAddress, to: AztecAddress, amount: u128, label: Field, nullifier: Field) {' \
+	'self.context.push_nullifier_unsafe(nullifier);'
 
 # Removes comments (nested block comments included, as Noir nests them) and hex-encodes each string
 # literal's contents, raw strings (`r#"…"#`) included, in one string-aware pass, so neither a comment
