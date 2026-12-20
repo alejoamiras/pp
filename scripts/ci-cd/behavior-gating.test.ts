@@ -659,6 +659,7 @@ describe("CI behavior-gating guard", () => {
 			.filter((l: string) => !l.trim().startsWith("#"))
 		const runs = [
 			"bun run --cwd packages/bridge-core test -- factory-abi",
+			"bun run --cwd packages/bridge-core test -- tee-pin",
 			"bun run --cwd packages/testnet test -- src/creation.test.ts",
 		]
 		const lastCheck = lines.findLastIndex((l) => l.startsWith("test -f "))

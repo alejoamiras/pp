@@ -7,9 +7,16 @@
  */
 import type { Address, Hex } from "viem"
 import z from "zod"
+import { DEBUG_MODE_PCR0_HASH } from "./tee-hashes"
 
-const LOCAL_CHAIN_ID = 31337
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"])
+/** The chain id every local stack's L1 answers; only it, over a loopback URL, may run mocks and well-known keys. */
+export const LOCAL_CHAIN_ID = 31337
+const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["127.0.0.1", "localhost", "[::1]"])
+
+/** Whether `url` parses and names a loopback host (`URL` keeps an IPv6 host's brackets). Reads nothing. */
+export function isLoopbackUrl(url: string): boolean {
+	return URL.canParse(url) && LOOPBACK_HOSTS.has(new URL(url).hostname)
+}
 
 const evmAddress = z
 	.string()
@@ -59,8 +66,30 @@ const bridgeSchema = z
 		decimals: z.number().int().min(0).max(255),
 		nameWord: word,
 		symbolWord: word,
+		/**
+		 * The generation's enclave pin, all three or none: the registry its portal names, the PCR0 hash that registry must
+		 * pin, and the Aztec recipient of its registration messages. A wallet seals nothing to an enclave without them.
+		 */
+		teeRegistry: evmAddress.optional(),
+		pcr0Hash: word.optional(),
+		teeL2Recipient: aztecAddress.optional(),
 	})
 	.strict()
+	.superRefine((b, ctx) => {
+		const pin = { teeRegistry: b.teeRegistry, pcr0Hash: b.pcr0Hash, teeL2Recipient: b.teeL2Recipient }
+		const given = Object.values(pin).filter((v) => v !== undefined).length
+		if (given !== 0 && given !== 3)
+			ctx.addIssue({
+				code: "custom",
+				path: ["teeRegistry"],
+				message: "teeRegistry, pcr0Hash and teeL2Recipient come together or not at all",
+			})
+		for (const [key, value] of Object.entries(pin))
+			if (value !== undefined && /^0x0+$/.test(value))
+				ctx.addIssue({ code: "custom", path: [key], message: `${key} must not be zero` })
+		if (b.pcr0Hash?.toLowerCase() === DEBUG_MODE_PCR0_HASH)
+			ctx.addIssue({ code: "custom", path: ["pcr0Hash"], message: "pcr0Hash is the debug image's, whose memory the host reads" })
+	})
 
 const botSchema = z.object({ url: httpUrl, poster: aztecAddress, birthIntake: aztecAddress }).strict()
 

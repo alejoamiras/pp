@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { parseStackManifest, requireBlocks, type StackManifest, serializeStackManifest } from "./stack-manifest"
+import { DEBUG_MODE_PCR0_HASH } from "./tee-hashes"
 
 const evm = (n: number) => `0x${n.toString(16).padStart(40, "0")}` as const
 const aztec = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as const
@@ -37,6 +38,16 @@ const FULL: StackManifest = {
 	artifacts: { baseUrl: "http://[::1]:19003/artifacts" },
 }
 
+const PINNED: StackManifest = {
+	...FULL,
+	bridge: {
+		...(FULL.bridge as NonNullable<StackManifest["bridge"]>),
+		teeRegistry: evm(15),
+		pcr0Hash: aztec(16),
+		teeL2Recipient: aztec(17),
+	},
+}
+
 /** What a reader gets: the serialized text, decoded. */
 const decoded = (m: StackManifest) => JSON.parse(serializeStackManifest(m)) as Record<string, unknown>
 
@@ -44,6 +55,7 @@ describe("stack manifest", () => {
 	it.each([
 		["full", FULL],
 		["pool-only", POOL_ONLY],
+		["enclave-pinned", PINNED],
 	])("a %s manifest survives a round trip unchanged", (_name, m) => {
 		const text = serializeStackManifest(m)
 		expect(text.endsWith("}\n")).toBe(true)
@@ -140,6 +152,18 @@ describe("stack manifest", () => {
 		["a scheme that starts with https", { ...decoded(POOL_ONLY), chainId: 11155111, l1Rpc: "httpsx://rpc.example.org" }, "l1Rpc:"],
 	])("refuses %s, naming the field", (_name, json, field) => {
 		expect(() => parseStackManifest(json)).toThrow(field)
+	})
+
+	it.each([
+		["part of the enclave pin", { pcr0Hash: undefined }, "bridge.teeRegistry: teeRegistry, pcr0Hash and teeL2Recipient come together"],
+		["a zero registry", { teeRegistry: evm(0) }, "bridge.teeRegistry: teeRegistry must not be zero"],
+		["a zero PCR0 hash", { pcr0Hash: aztec(0) }, "bridge.pcr0Hash: pcr0Hash must not be zero"],
+		["the debug image's PCR0 hash", { pcr0Hash: DEBUG_MODE_PCR0_HASH }, "bridge.pcr0Hash: pcr0Hash is the debug image's"],
+	])("refuses %s", (_name, change, message) => {
+		const bridge = Object.fromEntries(
+			Object.entries({ ...(decoded(PINNED).bridge as object), ...change }).filter(([, v]) => v !== undefined),
+		)
+		expect(() => parseStackManifest({ ...decoded(PINNED), bridge })).toThrow(message)
 	})
 
 	it("names a malformed Aztec address and a non-loopback URL together", () => {

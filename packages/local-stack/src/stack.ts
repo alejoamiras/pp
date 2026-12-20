@@ -9,7 +9,7 @@ import {
 	type StackBridgeBlock,
 	type UnopenedBridge,
 } from "@pp/bridge-core/deploy"
-import { deployLocalTeeRegistry } from "@pp/bridge-core/local-tee"
+import { deployLocalTeeRegistry, localTeePin } from "@pp/bridge-core/local-tee"
 import { anvilKey, type LocalNetwork, startLocalNetwork } from "@pp/bridge-core/sandbox"
 import { type PoolEnv, startPoolEnv } from "@pp/pp-env"
 import { type Address, createPublicClient, http, type PublicClient } from "viem"
@@ -237,7 +237,8 @@ async function bridgeStep(o: StartStackOptions, faults: BootFaults, b: Booted, t
 	})
 	teardown.push("bridge deployer", () => u.stop())
 	try {
-		return await openBridgeEntries(u, faults.bridgeExpectations?.(u.expected) ?? u.expected)
+		const block = await openBridgeEntries(u, faults.bridgeExpectations?.(u.expected) ?? u.expected)
+		return { ...block, ...localTeePin(teeRegistry) }
 	} catch (err) {
 		await faults.onBridgeFailure?.(u)
 		throw err
