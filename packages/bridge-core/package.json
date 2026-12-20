@@ -32,7 +32,12 @@
 			"browser": null,
 			"default": "./scripts/deploy/local-tee.ts"
 		},
+		"./stack-signer": {
+			"browser": null,
+			"default": "./scripts/deploy/stack-signer.ts"
+		},
 		"./settle-request": "./src/client/settle-request.ts",
+		"./policy-signer": "./src/client/policy-signer.ts",
 		"./validity-request": "./src/client/validity-request/index.ts",
 		"./tee-pin": "./src/client/tee-pin.ts",
 		"./generation-bindings": "./src/generation-bindings.ts",
@@ -71,13 +76,13 @@
 		"@pp/pool-client": "workspace:*",
 		"@pp/run-isolation": "workspace:*",
 		"@pp/tee-policy": "workspace:*",
+		"@pp/tee-seal": "workspace:*",
 		"@pp/tee-signer": "workspace:*",
 		"viem": "catalog:",
 		"zod": "catalog:"
 	},
 	"devDependencies": {
 		"@pp/label-paths": "workspace:*",
-		"@pp/tee-seal": "workspace:*",
 		"@types/node": "catalog:",
 		"fast-check": "catalog:",
 		"typescript": "catalog:",

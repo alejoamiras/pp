@@ -11,8 +11,10 @@ import {
 } from "@pp/bridge-core/deploy"
 import { deployLocalTeeRegistry, localTeePin } from "@pp/bridge-core/local-tee"
 import { anvilKey, type LocalNetwork, startLocalNetwork } from "@pp/bridge-core/sandbox"
+import { startStackSigner } from "@pp/bridge-core/stack-signer"
 import { type PoolEnv, startPoolEnv } from "@pp/pp-env"
 import { type Address, createPublicClient, http, type PublicClient } from "viem"
+import { privateKeyToAccount } from "viem/accounts"
 import { BRIDGE_DEPLOYER_INDEX, POOL_DEPLOYER_INDEX } from "./accounts.ts"
 import { refuseAttach } from "./attach.ts"
 import { BeatPolicy, type ChainView, type L1Tx } from "./beat-policy.ts"
@@ -24,6 +26,7 @@ import { nodeInfo, nodeRpc } from "./node-rpc.ts"
 import { assertPrerequisites } from "./prerequisites.ts"
 import { createRunDir, newRunId, RUNS_DIR, removeRunDir, writeAtomic } from "./run-dir.ts"
 import { type Seeded, seedPool } from "./seed.ts"
+import { plannedSteps, type StepName } from "./steps.ts"
 import { Teardown } from "./teardown.ts"
 
 export const STACK_CHAIN_ID = 31337
@@ -34,7 +37,7 @@ const LATE_BEAT_MS = 180_000
 const STOP_WAIT_MS = 60_000
 /** Covers the post's inclusion after its read; a local post lands about 150 s of chain time later. */
 const BOT_INCLUSION_MARGIN_SEC = 300
-export type StepName = "network" | "pool" | "bridge" | "seed" | "bot" | "manifest" | "heartbeat"
+export type { StepName } from "./steps.ts"
 
 export type StartStackOptions = {
 	/** Defaults to a fresh `stack-<pid>-<time>`; a chosen one must be unique on the host (see the README's teardown notes). */
@@ -60,6 +63,12 @@ export type StartStackOptions = {
 	 * end first, since neither harness can be cancelled mid-start.
 	 */
 	signal?: AbortSignal
+	/**
+	 * Default off. On, the experimental local generation: after the bridge step the stand-in enclave starts behind a
+	 * loopback HTTP front that answers `pageOrigin` only, registers on the generation's enclave registry, and the
+	 * manifest names it as `bridge.signer`. Its signer serves chain 31337 only.
+	 */
+	experimental?: { pageOrigin: string }
 	/** Progress for the CLI; a throw aborts the boot. */
 	onStep?: (s: { step: StepName; seconds: number }) => void | Promise<void>
 }
@@ -83,11 +92,15 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
 	if (signal?.aborted) throw signal.reason ?? new Error("aborted")
 }
 
-async function runStep<T>(o: StartStackOptions, step: StepName, start: () => Promise<T>, register: (h: T) => void): Promise<T> {
+/** The steps a boot has run, in order. */
+type Ran = StepName[]
+
+async function runStep<T>(o: StartStackOptions, ran: Ran, step: StepName, start: () => Promise<T>, register: (h: T) => void): Promise<T> {
 	throwIfAborted(o.signal)
 	const t0 = performance.now()
 	const handle = await start()
 	register(handle)
+	ran.push(step)
 	throwIfAborted(o.signal)
 	await o.onStep?.({ step, seconds: (performance.now() - t0) / 1000 })
 	throwIfAborted(o.signal)
@@ -245,11 +258,12 @@ async function bridgeStep(o: StartStackOptions, faults: BootFaults, b: Booted, t
 	}
 }
 
-async function bootChains(o: StartStackOptions, runId: string, teardown: Teardown): Promise<Booted> {
+async function bootChains(o: StartStackOptions, ran: Ran, runId: string, teardown: Teardown): Promise<Booted> {
 	const runDir = await createRunDir(o.runsDir ?? RUNS_DIR, runId)
 	teardown.push("run dir", () => removeRunDir(runDir))
 	const net = await runStep(
 		o,
+		ran,
 		"network",
 		// Checked with no await before the harness reads the same variables.
 		() => {
@@ -263,6 +277,7 @@ async function bootChains(o: StartStackOptions, runId: string, teardown: Teardow
 	console.log(`[stack] pool starting on ${net.anvilUrl}`)
 	const pool = await runStep(
 		o,
+		ran,
 		"pool",
 		() =>
 			startPoolEnv({
@@ -275,6 +290,29 @@ async function bootChains(o: StartStackOptions, runId: string, teardown: Teardow
 		(p) => teardown.push("pool", () => p.stop()),
 	)
 	return { runId, runDir, net, pool }
+}
+
+/**
+ * The experimental generation's signer, registered on the bridge's enclave registry from the bridge deployer's account
+ * and torn down by its own process group; the bridge block it returns names its front.
+ */
+async function signerStep(
+	experimental: { pageOrigin: string },
+	b: Booted,
+	bridge: StackBridgeBlock,
+	teardown: Teardown,
+): Promise<StackBridgeBlock> {
+	if (!bridge.teeRegistry) throw new Error("the bridge step pinned no enclave registry to register the signer on")
+	const signer = await startStackSigner({
+		l1Rpc: b.net.anvilUrl,
+		portal: bridge.portal,
+		teeRegistry: bridge.teeRegistry,
+		account: privateKeyToAccount(anvilKey(BRIDGE_DEPLOYER_INDEX)),
+		runId: `${b.runId}-signer`,
+		origin: experimental.pageOrigin,
+	})
+	teardown.push("signer", () => signer.close())
+	return { ...bridge, signer: { url: signer.url } }
 }
 
 /**
@@ -323,19 +361,32 @@ export async function bootStack(o: StartStackOptions, faults: BootFaults): Promi
 	assertPrerequisites()
 	const runId = o.runId ?? newRunId()
 	const teardown = new Teardown()
+	const ran: Ran = []
 	try {
-		const b = await bootChains(o, runId, teardown)
+		const b = await bootChains(o, ran, runId, teardown)
 		const client = createPublicClient({ transport: http(b.net.anvilUrl), ccipRead: false })
 		await assertReady(client, b.net.nodeUrl, b.pool, o.signal)
 		const policy = o.heartbeat === false ? undefined : await firstBeat(client, b.net.nodeUrl, o.signal)
-		const bridge = await runStep(
+		const opened = await runStep(
 			o,
+			ran,
 			"bridge",
 			() => bridgeStep(o, faults, b, teardown),
 			() => {},
 		)
+		const experimental = o.experimental
+		const bridge = experimental
+			? await runStep(
+					o,
+					ran,
+					"signer",
+					() => signerStep(experimental, b, opened, teardown),
+					() => {},
+				)
+			: opened
 		const seeded = await runStep(
 			o,
+			ran,
 			"seed",
 			() => seedPool(b.pool),
 			() => {},
@@ -346,6 +397,7 @@ export async function bootStack(o: StartStackOptions, faults: BootFaults): Promi
 				? undefined
 				: await runStep(
 						o,
+						ran,
 						"bot",
 						() => botStep(o, b, bridge, client),
 						(h) => teardown.push("bot", () => h.stop()),
@@ -354,6 +406,7 @@ export async function bootStack(o: StartStackOptions, faults: BootFaults): Promi
 		const manifestPath = join(b.runDir, "manifest.json")
 		await runStep(
 			o,
+			ran,
 			"manifest",
 			() => writeAtomic(manifestPath, serializeStackManifest(manifest)),
 			() => teardown.push("manifest", () => rm(manifestPath, { force: true })),
@@ -361,10 +414,13 @@ export async function bootStack(o: StartStackOptions, faults: BootFaults): Promi
 		if (policy)
 			await runStep(
 				o,
+				ran,
 				"heartbeat",
 				async () => beatEvery(o.heartbeatMs ?? HEARTBEAT_MS, b.net.nodeUrl, policy),
 				(hb) => teardown.push("heartbeat", () => hb.stop()),
 			)
+		const planned = plannedSteps(o)
+		if (ran.join() !== planned.join()) throw new Error(`the boot ran ${ran.join(", ")}, not ${planned.join(", ")}`)
 		return { runId, manifestPath, manifest, pool: b.pool, seeded, stop: () => teardown.run() }
 	} catch (err) {
 		await teardown.run().catch((e: unknown) => console.warn(`[stack] ${runId}: teardown after a failed boot also failed`, e))

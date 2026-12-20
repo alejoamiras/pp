@@ -2,6 +2,15 @@
  * The client's half of S1: the validity request a wallet seals to the enclave, built from the chains and the claims
  * it sends, and the signed S1 published in the same transaction (the token's two capsules and an `emit_validity` call).
  */
+export {
+	type AnchorNode,
+	S1_ANCHOR_MARGIN,
+	S1_RETRY_MARGIN,
+	S1AnchorStale,
+	s1Anchor,
+	s1AnchorNumber,
+	withS1AnchorRetry,
+} from "./anchor"
 export { claimsValidityRequest } from "./claims"
 export { type CreationNode, creationOf } from "./creation"
 export { type ValidityRequestFailure, ValidityRequestError } from "./errors"
@@ -18,4 +27,11 @@ export type { SimulatedEffects, SimulatedMessage } from "./effects"
 export { type RagequitRequestInput, ragequitValidityRequest } from "./ragequit"
 export { type ScreenedRequestInput, screenedValidityRequest } from "./screened"
 export { publishedS1, VALIDITY_ANCHOR_SLOT, VALIDITY_PAYLOAD_SLOT, validityCapsule, withS1 } from "./publish"
+export {
+	type ClaimsWithS1Input,
+	claimsWithS1,
+	type PayloadWithS1Input,
+	payloadWithS1,
+	sealForEnclave,
+} from "./signed-payload"
 export type { WitnessNode } from "./witness"

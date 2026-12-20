@@ -1,0 +1,81 @@
+import type { Fr } from "@aztec-labs/foundation/curves/bn254"
+import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
+import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import type { BlockHeader, ExecutionPayload } from "@aztec-labs/stdlib/tx"
+import type { ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
+import { sealRequest } from "@pp/tee-seal"
+import { hexToBytes, type PublicClient } from "viem"
+import type { ClaimDraft } from "../claim"
+import { PolicySignerRefused, type SealedValidity, type SignerTransport, signValiditySealed } from "../policy-signer"
+import type { TeeKey } from "../tee-pin"
+import { type AnchorNode, S1_ANCHOR_MARGIN, s1Anchor } from "./anchor"
+import { claimsValidityRequest } from "./claims"
+import type { ValidityLink } from "./link"
+import { publishedS1, withS1 } from "./publish"
+import type { WitnessNode } from "./witness"
+
+/**
+ * `request` sealed as a wallet seals it, a `signValidity` call, to `encKey`: the enclave key the generation's pin reads
+ * (`readTeePin`), so the host in front of the enclave sees only ciphertext. `seal` is tee-seal's; tests replace it.
+ */
+export async function sealForEnclave(
+	encKey: TeeKey["encKey"],
+	request: ValidityRequestV1,
+	seal: typeof sealRequest = sealRequest,
+): Promise<SealedValidity> {
+	const plaintext = new TextEncoder().encode(`{"method":"signValidity","params":${jsonStringify(request)}}`)
+	return seal({ x: hexToBytes(encKey.x), y: hexToBytes(encKey.y) }, plaintext)
+}
+
+export type PayloadWithS1Input = {
+	signer: SignerTransport
+	/** `request`, sealed by the page (`sealForEnclave`) or by the wallet (`sealValidityRequest`). */
+	sealed: SealedValidity
+	request: ValidityRequestV1
+	reader: Pick<PublicClient, "readContract">
+	token: AztecAddress
+	payload: ExecutionPayload
+	/** The header `request` was built at. */
+	anchor: BlockHeader
+}
+
+/**
+ * `o.payload` publishing the enclave's S1 for `o.request`, once checked against the request and the enclave registry
+ * (`publishedS1`).
+ * @throws PolicySignerRefused with the enclave's or host's code; as `publishedS1` and `withS1`
+ */
+export async function payloadWithS1(o: PayloadWithS1Input): Promise<ExecutionPayload> {
+	const answer = await signValiditySealed(o.signer, o.sealed)
+	if (!answer.ok) throw new PolicySignerRefused(answer.error)
+	const s1 = await publishedS1(o.reader, o.request.core.teeRegistry, answer.result, o.request)
+	return withS1(o.payload, o.token, s1, o.anchor)
+}
+
+export type ClaimsWithS1Input = {
+	node: WitnessNode & AnchorNode
+	reader: Pick<PublicClient, "readContract">
+	link: ValidityLink
+	signer: SignerTransport
+	encKey: TeeKey["encKey"]
+	token: AztecAddress
+	/** The claim calls, carrying `seed` as their one output seed. */
+	claims: ExecutionPayload
+	drafts: readonly ClaimDraft[]
+	recipient: AztecAddress
+	seed: Fr
+	margin?: number
+}
+
+/**
+ * `o.claims` publishing their S1, for a page that never simulates: the request is anchored `margin` blocks behind the
+ * node's tip, or at the first block holding every message it proves (`s1Anchor`), and sealed by the page. Send the
+ * result through `withS1AnchorRetry`, which picks the margin.
+ * @throws as `s1Anchor`, `claimsValidityRequest` and `payloadWithS1`
+ */
+export async function claimsWithS1(o: ClaimsWithS1Input): Promise<ExecutionPayload> {
+	const leaves = [o.link.registerIndex, ...o.drafts.map((d) => d.leafIndex)]
+	const anchor = await s1Anchor(o.node, o.margin ?? S1_ANCHOR_MARGIN, leaves)
+	const request = await claimsValidityRequest(o.node, o.link, o.drafts, { recipient: o.recipient, seed: o.seed, anchor })
+	const sealed = await sealForEnclave(o.encKey, request)
+	return payloadWithS1({ ...o, sealed, request, payload: o.claims, anchor })
+}

@@ -7,6 +7,7 @@ bun run demo:prepare  # once per worktree (networked): the pool's checkout and t
 bun run demo          # boot (about 97 s), print how to reach it, tear down
 bun run demo --keep   # boot and hold until SIGINT, SIGTERM or SIGHUP
 bun run demo --no-auto-approve  # the mock ASP approves only what a caller asks it to
+bun run demo --experimental --page-origin http://localhost:<port>  # the experimental generation (below)
 bun run demo:smoke    # with the kept stack's PP_STACK_MANIFEST: bridge, claim, ragequit and settle once
 ```
 
@@ -21,7 +22,15 @@ gives it two approved notes of 100. By default the mock ASP also approves
 every later deposit it can bind to its commitment, so a deposit made from the page turns approved
 without a test or a person approving it; it posts those roots from a postman key on the mnemonic's
 second account path, which pp-env funds and grants the postman role. `--no-auto-approve` turns that off for suites that approve
-labels themselves: both `with-stack.ts` scripts pass it. The `bot` step starts `@pp/asp-bot` as
+labels themselves: both `with-stack.ts` scripts pass it.
+
+`--experimental --page-origin <origin>` boots the experimental generation, and both flags go together. After the
+`bridge` step a `signer` step starts the stand-in enclave behind its local host
+(`@pp/bridge-core/stack-signer`). The enclave runs in a process group the stack owns. The host gets a loopback HTTP
+front on a port claimed as `<runId>-signer`, which admits that one page origin. The step registers the enclave's own
+key on the generation's enclave registry and writes the front's origin to the manifest as `bridge.signer.url`. It
+refuses any chain but 31337. Without the flag nothing changes: `src/manifest-default.test.ts` pins the default
+manifest byte for byte, and `src/steps.test.ts` pins the step list. The `bot` step starts `@pp/asp-bot` as
 `<runId>-bot` on the bridge's ASP registry, whose poster and intake it derives from the run id, and
 approves the births of the bridge's labelled token. It finishes only once the first post has
 landed, and the manifest's `bot` block names its snapshot URL. Before starting the bot it mines one

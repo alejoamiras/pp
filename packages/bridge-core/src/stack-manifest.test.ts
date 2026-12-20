@@ -58,6 +58,11 @@ const RECORDED: StackManifest = {
 	},
 }
 
+const SIGNED: StackManifest = {
+	...PINNED,
+	bridge: { ...(PINNED.bridge as NonNullable<StackManifest["bridge"]>), signer: { url: "http://127.0.0.1:19004" } },
+}
+
 /** What a reader gets: the serialized text, decoded. */
 const decoded = (m: StackManifest) => JSON.parse(serializeStackManifest(m)) as Record<string, unknown>
 
@@ -67,6 +72,7 @@ describe("stack manifest", () => {
 		["pool-only", POOL_ONLY],
 		["enclave-pinned", PINNED],
 		["registry-recorded", RECORDED],
+		["local-signer", SIGNED],
 	])("a %s manifest survives a round trip unchanged", (_name, m) => {
 		const text = serializeStackManifest(m)
 		expect(text.endsWith("}\n")).toBe(true)
@@ -212,6 +218,33 @@ describe("stack manifest", () => {
 			const bridge = { ...(decoded(RECORDED).bridge as object), registryArgs }
 			expect(() => parseStackManifest({ ...decoded(RECORDED), bridge })).toThrow(/bridge\.registryArgs/)
 		}
+	})
+
+	it("names a local signer only on chain 31337, beside an enclave pin, at a loopback origin it can bind", () => {
+		const withSigner = (url: string, from: StackManifest = PINNED) => ({
+			...decoded(from),
+			bridge: { ...(decoded(from).bridge as object), signer: { url } },
+		})
+		expect(parseStackManifest(withSigner("http://localhost:19004")).bridge?.signer?.url).toBe("http://localhost:19004")
+		const refused: [string, Record<string, unknown>, RegExp][] = [
+			["another chain", { ...withSigner("http://127.0.0.1:19004"), chainId: 11155111 }, /bridge\.signer: .*chain 31337/],
+			["no enclave pin", withSigner("http://127.0.0.1:19004", FULL), /bridge\.signer: .*enclave pin/],
+			["IPv6 loopback", withSigner("http://[::1]:19004"), /bridge\.signer\.url/],
+			["another host", withSigner("http://10.0.0.2:19004"), /bridge\.signer\.url/],
+			["https", withSigner("https://127.0.0.1:19004"), /bridge\.signer\.url/],
+			["no port", withSigner("http://127.0.0.1"), /bridge\.signer\.url/],
+			["a path", withSigner("http://127.0.0.1:19004/rpc"), /bridge\.signer\.url/],
+			["credentials", withSigner("http://u:p@127.0.0.1:19004"), /bridge\.signer\.url/],
+			[
+				"another key",
+				{
+					...withSigner("http://127.0.0.1:19004"),
+					bridge: { ...(decoded(SIGNED).bridge as object), signer: { url: "http://127.0.0.1:19004", origin: "x" } },
+				},
+				/bridge\.signer/,
+			],
+		]
+		for (const [name, m, message] of refused) expect(() => parseStackManifest(m), name).toThrow(message)
 	})
 
 	it("accepts a remote URL off chain 31337", () => {

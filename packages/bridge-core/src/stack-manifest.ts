@@ -54,6 +54,21 @@ const poolSchema = z
 	})
 	.strict()
 
+/**
+ * The origin of a local signer's HTTP front: plain http on 127.0.0.1 or localhost (the front binds 127.0.0.1 and
+ * answers only those Host names), an explicit port, and nothing else.
+ */
+const signerOrigin = httpUrl.refine((url) => {
+	const u = new URL(url)
+	return (
+		u.protocol === "http:" &&
+		(u.hostname === "127.0.0.1" || u.hostname === "localhost") &&
+		u.port !== "" &&
+		u.origin === url.replace(/\/$/, "") &&
+		u.pathname === "/"
+	)
+}, "expected http://127.0.0.1:<port> or http://localhost:<port>, with no path, query or credentials")
+
 const bridgeSchema = z
 	.object({
 		factory: evmAddress,
@@ -78,9 +93,13 @@ const bridgeSchema = z
 		teeRegistry: evmAddress.optional(),
 		pcr0Hash: word.optional(),
 		teeL2Recipient: aztecAddress.optional(),
+		/** The experimental local generation's enclave signer, which a page on this host reaches; never off chain 31337. */
+		signer: z.object({ url: signerOrigin }).strict().optional(),
 	})
 	.strict()
 	.superRefine((b, ctx) => {
+		if (b.signer && b.teeRegistry === undefined)
+			ctx.addIssue({ code: "custom", path: ["signer"], message: "a local signer needs the generation's enclave pin" })
 		const pin = { teeRegistry: b.teeRegistry, pcr0Hash: b.pcr0Hash, teeL2Recipient: b.teeL2Recipient }
 		const given = Object.values(pin).filter((v) => v !== undefined).length
 		if (given !== 0 && given !== 3)
@@ -130,6 +149,8 @@ export const stackManifestSchema = z
 	})
 	.strict()
 	.superRefine((m, ctx) => {
+		if (m.bridge?.signer && m.chainId !== LOCAL_CHAIN_ID)
+			ctx.addIssue({ code: "custom", path: ["bridge", "signer"], message: `a local signer serves chain ${LOCAL_CHAIN_ID} only` })
 		if (m.chainId !== LOCAL_CHAIN_ID) return
 		for (const { path, url } of urlsOf(m)) {
 			// The field's own check already reported a URL that does not parse.
