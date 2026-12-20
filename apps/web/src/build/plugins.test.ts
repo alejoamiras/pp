@@ -2,9 +2,9 @@ import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:
 import { dirname, join, sep } from "node:path"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { resolveExportedAsset } from "@nulo-sh/resolve-asset"
-import { build, createLogger, type Plugin } from "vite"
+import { build, createLogger, type Plugin, resolveConfig } from "vite"
 import { expect, test, vi } from "vitest"
-import { scratchDir } from "../../scripts/proc"
+import { APP_ROOT, scratchDir } from "../../scripts/proc"
 import { REGISTERED } from "../data/registered-artifacts"
 import { HEADER_FILE, securityHeaders } from "./headers"
 import {
@@ -442,6 +442,10 @@ test("a real build passes the client half and fails on any other file of the pac
 	const hashed = 'import { recipient } from "../linked/src/testing.ts#x"\nconsole.log(recipient)'
 	await expect(sealedBuild(hashed, {}, { preserveSymlinks: true })).rejects.toThrow(/linked[\\/]src[\\/]testing\.ts#x/)
 	expect(await sealedBuild('import { label } from "../seal/src/index.ts#x"\nconsole.log(label)')).toContainEqual(passedWith(0))
+	// The package's own documents are not its code: an ordinary file with the same bytes, inlined, passes.
+	const docs = "Notes on sealing that the package keeps beside its code.\n"
+	const ordinary = { "seal/docs.txt": docs, "src/ordinary.txt": docs }
+	expect(await sealedBuild('console.log(new URL("./ordinary.txt", import.meta.url).href)', ordinary)).toContainEqual(passedWith(0))
 }, 60_000)
 
 test("a real build of the package's own client half, with its dependencies, passes the guard on the real package", async () => {
@@ -479,10 +483,6 @@ test("a real build checks every worker, nested ones included, and fails a page w
 	await expect(sealedBuild(CLIENT, {}, { plugins: [late] })).rejects.toThrow(
 		/did not check these workers or scripts:\n {2}assets\/late\.js/,
 	)
-	// One guard across two builds: the first build's worker, under the same file name, vouches for nothing in the second.
-	const seal = sealGuard(sealPackageRoot())
-	await sealedBuild(WORKER, { "src/w.ts": CLIENT }, { seal })
-	await expect(sealedBuild(WORKER, { "src/w.ts": CLIENT }, { seal, guardWorkers: false })).rejects.toThrow(/did not check/)
 }, 60_000)
 
 test("check:stack-build takes the seal guard's line, and refuses a missing one or a stack-mode build that checked no worker", () => {
@@ -494,3 +494,65 @@ test("check:stack-build takes the seal guard's line, and refuses a missing one o
 	for (const spoof of [SEAL_GUARD_PASSED, `dist/assets/${SEAL_GUARD_PASSED}-abc.js  0.02 kB`, `${line(5)} and more`])
 		expect(() => sealGuardLine(spoof, "local", false), spoof).toThrow("the local build passed but the seal guard never reported")
 })
+
+/** What a watch build reports: each build's end, or its error. */
+interface Watching {
+	on(event: "event", listener: (e: { code: string; error?: Error; result?: { close(): unknown } }) => void): unknown
+	close(): Promise<void>
+}
+
+test("a watch rebuild after a page-only edit passes, though Vite reuses the worker it built the first time", async () => {
+	const dir = scratchDir("seal-watch")
+	try {
+		const app = {
+			"index.html": '<!doctype html><script type="module" src="/src/main.ts"></script>',
+			"seal/src/index.ts": 'export const label = "client"',
+			"src/main.ts": `${CLIENT}\n${WORKER}`,
+			"src/w.ts": CLIENT,
+		}
+		for (const [path, text] of Object.entries(app)) {
+			mkdirSync(dirname(join(dir, path)), { recursive: true })
+			writeFileSync(join(dir, path), `${text}\n`)
+		}
+		const seal = sealGuard(join(dir, "seal"))
+		const ends: string[] = []
+		const watcher = (await build({
+			configFile: false,
+			root: dir,
+			logLevel: "silent",
+			build: { outDir: join(dir, "dist"), watch: {} },
+			worker: { format: "es", plugins: () => [seal.worker()] },
+			plugins: [seal.page],
+		})) as unknown as Watching
+		watcher.on("event", (e) => {
+			if (e.code === "BUNDLE_END") ends.push("built")
+			if (e.code === "ERROR") ends.push(`failed: ${e.error?.message}`)
+			e.result?.close()
+		})
+		// A watcher may rebuild more than once for one write; every build must pass.
+		await vi.waitFor(() => expect(ends.length).toBeGreaterThan(0), { timeout: 20_000 })
+		const before = ends.length
+		writeFileSync(join(dir, "src", "main.ts"), `${CLIENT}\n${WORKER}\nconsole.log("edited")\n`)
+		await vi.waitFor(() => expect(ends.length).toBeGreaterThan(before), { timeout: 20_000 })
+		await watcher.close()
+		expect(ends.filter((e) => e !== "built")).toEqual([])
+	} finally {
+		rmSync(dir, { recursive: true, force: true })
+	}
+}, 60_000)
+
+test("in the page's own config no plugin's generateBundle runs after the seal guard's", async () => {
+	const config = await resolveConfig({ configFile: join(APP_ROOT, "vite.config.ts"), logLevel: "silent" }, "build", "production")
+	const at = config.plugins.findIndex((p) => p.name === "pp:seal-guard")
+	expect(at).toBeGreaterThan(-1)
+	const postOrdered = (p: Plugin) => {
+		const hook = p.generateBundle
+		return typeof hook === "object" && hook !== null && "order" in hook && hook.order === "post"
+	}
+	expect(
+		config.plugins
+			.slice(at + 1)
+			.filter(postOrdered)
+			.map((p) => p.name),
+	).toEqual([])
+}, 60_000)

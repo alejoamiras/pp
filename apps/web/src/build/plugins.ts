@@ -282,7 +282,8 @@ export function sealLeaks(ids: Iterable<string>, sealRoot: string, real: (path: 
 		const file = fileOf(id)
 		if (file === undefined) return false
 		const rel = relative(sealRoot, real(file))
-		return !(rel === ".." || rel.startsWith(`..${sep}`)) && !SEAL_CLIENT_HALF.includes(posix(rel))
+		const outside = rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)
+		return !outside && !SEAL_CLIENT_HALF.includes(posix(rel))
 	})
 }
 
@@ -294,7 +295,7 @@ function packageFiles(dir: string): string[] {
 	})
 }
 
-/** A file shorter than this is too short to recognise by its bytes. */
+/** A file shorter than this is too short to recognise by its bytes; the package has none outside its client half. */
 const RECOGNISABLE_BYTES = 32
 /** The outputs an inlined asset lands in, as a data URL. */
 const TEXT_OUTPUT = /\.(m?js|cjs|css|html)$/
@@ -305,12 +306,16 @@ const WORKER_QUERY = /[?&](?:worker|sharedworker)(?:&|$)/
 
 interface SealPackage {
 	root: string
-	/** Each file outside the client half, by the base64 of its bytes: how Vite inlines a copy of it as a data URL. */
+	/**
+	 * Each file of the package's code (`src/`) outside the client half, by the base64 of its bytes: how Vite inlines a
+	 * copy of it as a data URL. Only code: the package's documents and manifests may share their bytes with ordinary
+	 * files, and a copy inlined by bytes carries no path to judge.
+	 */
 	inlined: readonly { file: string; base64: string }[]
 }
 
 function sealPackage(sealRoot: string): SealPackage {
-	const inlined = packageFiles(sealRoot)
+	const inlined = packageFiles(join(sealRoot, "src"))
 		.filter((f) => !SEAL_CLIENT_HALF.includes(posix(relative(sealRoot, f))))
 		.map((file) => ({ file, bytes: readFileSync(file) }))
 		.filter(({ bytes }) => bytes.length >= RECOGNISABLE_BYTES)
@@ -372,8 +377,10 @@ const SEAL_REPORT =
  * Fails any build that holds a file of `@pp/tee-seal` outside its client half (`checkSealBundle`). A worker is a
  * separate build the page's module list never shows, so `worker` goes in `worker.plugins` and records what it checked;
  * `page` then refuses a worker it names (`?worker`, inline or not) whose entry no worker guard checked, and a script
- * in its bundle with no source file that no worker guard emitted, so a worker built without the guard fails too. Both
- * run after every other plugin's `generateBundle`, so they see what those emit.
+ * in its bundle with no source file that no worker guard emitted, so a worker built without the guard fails too. The
+ * records last for the guard's life: a watch rebuild reuses the workers it built before without running their
+ * plugins again. Both halves order `generateBundle` "post", so they see what every plugin's normal-order hook
+ * emits; a later plugin that also orders "post" would run after them, and the page's config has none.
  */
 export function sealGuard(sealRoot = sealPackageRoot()): { page: Plugin; worker: () => Plugin } {
 	const seal = sealPackage(sealRoot)
@@ -408,9 +415,6 @@ export function sealGuard(sealRoot = sealPackageRoot()): { page: Plugin; worker:
 		configResolved(config) {
 			root = config.root
 			logger = config.logger
-		},
-		buildStart() {
-			for (const set of Object.values(checked)) set.clear()
 		},
 		generateBundle: {
 			order: "post",
