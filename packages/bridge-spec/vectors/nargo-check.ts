@@ -42,6 +42,8 @@ const NOIR_ROWS: Record<string, number> = {
 	v1_validity_signature: 10,
 	v1_register_signer: 12,
 	v1_validity_discovery: 28,
+	v1_validity_anchor: 18,
+	v1_block_header: 5,
 }
 const SECTION_TESTS = ["v1_tags", ...Object.keys(NOIR_ROWS)]
 const NOIR_REJECTION_CODES = [

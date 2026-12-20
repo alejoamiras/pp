@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { MAX_L2_TO_L1_MSGS_PER_TX, MAX_NULLIFIERS_PER_TX } from "@aztec-labs/constants"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import { BlockHeader } from "@aztec-labs/stdlib/tx"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { encodeFunctionData, type Hex, hexToBigInt, hexToBytes, parseAbi, parseSignature, recoverAddress, recoverPublicKey } from "viem"
 import { publicKeyToAddress } from "viem/accounts"
@@ -106,6 +107,7 @@ const FLOORS: Record<string, number> = {
 	validitySignature: 10,
 	registerSigner: 12,
 	validityDiscovery: 28,
+	blockHeader: 5,
 }
 const TS_REJECTION_CODES = [
 	"SecretHashOutOfRange",
@@ -487,6 +489,18 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 			expect(registerSignerContent(key).toString(), at).toBe(r.content)
 			expect(r.secretHash, at).toBe(secretHash)
 			expect((await registerSignerLeaf(core, key, b(r.index))).toString(), at).toBe(r.leaf)
+		})
+	})
+
+	// An S1's `anchorBlockHash` is `BlockHeader.hash()`: the token proves the same hash in its transaction's archive.
+	it("blockHeader", async () => {
+		await forEachRowAsync("blockHeader", async (r, at) => {
+			const header = BlockHeader.fromFields((r.fields as string[]).map((f) => new Fr(b(f))))
+			expect(
+				header.toFields().map((f) => f.toBigInt()),
+				at,
+			).toEqual((r.fields as string[]).map(b))
+			expect((await header.hash()).toBigInt(), at).toBe(b(r.hash))
 		})
 	})
 })

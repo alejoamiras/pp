@@ -11,3 +11,12 @@ pub global VALIDITY_PAYLOAD_CAPSULE: Field = sha256_to_field("PP_LABELLED_TOKEN:
 pub unconstrained fn load_validity_payload(token: AztecAddress) -> Option<BoundedVec<Field, MAX_VALIDITY_PAYLOAD>> {
     capsules::load(token, VALIDITY_PAYLOAD_CAPSULE, AztecAddress::zero())
 }
+
+/// Capsule slot, unscoped, of the S1 anchor's block number (a `u32`). `emit_validity` proves that block's header hash
+/// equals the payload's `anchorBlockHash`, so the number is only a hint.
+pub global VALIDITY_ANCHOR_CAPSULE: Field = sha256_to_field("PP_LABELLED_TOKEN::VALIDITY_ANCHOR".as_bytes());
+
+/// The S1 anchor's block number, if the client left one.
+pub unconstrained fn load_validity_anchor(token: AztecAddress) -> Option<u32> {
+    capsules::load(token, VALIDITY_ANCHOR_CAPSULE, AztecAddress::zero())
+}

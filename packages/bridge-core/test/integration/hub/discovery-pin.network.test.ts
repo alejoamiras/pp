@@ -12,7 +12,9 @@ import { Contract } from "@aztec-labs/aztec.js/contracts"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { TxStatus } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
+import { BlockNumber } from "@aztec-labs/foundation/branded-types"
 import { siloNullifier } from "@aztec-labs/stdlib/hash"
+import { ExecutionPayload } from "@aztec-labs/stdlib/tx"
 import {
 	type LinkCore,
 	linkHashV1,
@@ -34,7 +36,7 @@ import { actorAccount, connectL2, connectPeer, createActor, freshActorSecret, ty
 import { createL1Clients } from "../../../scripts/script-bootstrap"
 import { labelledTokenArtifact } from "../../../src/artifacts"
 import { DiscoveryPinError, pinDiscovery } from "../../../src/client/discovery-pin"
-import { validityCapsule } from "../../../src/client/validity-request"
+import { withS1 } from "../../../src/client/validity-request"
 import { outputRandomness, outputSeedCapsule } from "../../../src/output-seed"
 import { untilConsumable, type World } from "./hub-net"
 
@@ -155,10 +157,13 @@ describe("discovery pin on a local network", () => {
 			{ owner: holder, label: L, value: 7n, randomness: (await outputRandomness(seed, 0)).toBigInt() },
 			token,
 		)
+		const at = (await base.node.getBlockNumber()) - 1
+		const anchor = (await base.node.getBlockData({ number: BlockNumber(at) }))?.header
+		if (!anchor) throw new Error(`the node has no block ${at}`)
 		const body = {
 			kind: "screened" as const,
 			linkHash: linkHashV1(link),
-			anchorBlockHash: word(0xa7n),
+			anchorBlockHash: word(await anchor.hash()),
 			requiredNullifiers: [word(await siloNullifier(stub, new Fr(REQUIRED)))],
 			siloedNoteHashes: [word(listed)],
 			exitMessageHashes: [],
@@ -169,9 +174,10 @@ describe("discovery pin on a local network", () => {
 			registrationLeafIndex: index,
 			signature: await sign({ hash: validityDigestV1(body), privateKey: signerKey, to: "hex" }),
 		}
+		const { capsules } = await withS1(ExecutionPayload.empty(), token, s1, anchor)
 		await minter.methods
 			.mint_with_validity(token, holder, 7n, L, REQUIRED)
-			.with({ capsules: [outputSeedCapsule(token, seed), validityCapsule(token, s1)] })
+			.with({ capsules: [outputSeedCapsule(token, seed), ...capsules] })
 			.send(minting.opts as never)
 
 		// Synced before any pin: both outputs stored unchecked, so this PXE can never pin the token.

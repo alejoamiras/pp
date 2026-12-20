@@ -10,7 +10,7 @@ use crate::{
         paths::{BIRTH_ROOT, POOL_PATHS, POOL_ROOT},
         utils::{balance, L, mint, post_now, public_note_balance, ragequit, SEED, setup, Setup, unshield},
     },
-    validity::VALIDITY_PAYLOAD_CAPSULE,
+    validity::{VALIDITY_ANCHOR_CAPSULE, VALIDITY_PAYLOAD_CAPSULE},
 };
 use aztec::{
     messages::processing::ResolvedTx,
@@ -22,7 +22,7 @@ use aztec::{
             compute_note_hash_nonce, compute_siloed_note_hash, compute_siloed_nullifier, compute_unique_note_hash,
             poseidon2_hash_with_separator,
         },
-        traits::{FromField, Packable, ToField},
+        traits::{FromField, Hash, Packable, ToField},
     },
 };
 use bridge_stub::BridgeStub;
@@ -32,20 +32,84 @@ use pp_hash::{
 };
 
 global LINK: [Field; 2] = [0x11, 0x22];
-/// Anvil's first key, as 128-bit halves `x` high, `x` low, `y` high, `y` low. Its private key, which every local
-/// toolchain publishes, signs `DIGEST` as `R ‖ S ‖ V`: viem's `sign({ hash: DIGEST, privateKey })` reproduces them.
+/// Anvil's first key, as 128-bit halves `x` high, `x` low, `y` high, `y` low. Every local toolchain publishes its
+/// private key, `d`, which `sign` uses.
 global KEY: [Field; 4] = [
     0x8318535b54105d4a7aae60c08fc45f96, 0x87181b4fdfc625bd1a753fa7397fed75, 0x3547f11ca8696646f2f3acb08e31016a,
     0xfac23e630c5d11f59f61fef57b0d2aa5,
 ];
-/// The digest of the S1 `mint_under_s1` publishes. It holds while the TXE deploys the same addresses.
-global DIGEST: [u8; 32] = [
-    0x4e, 0x92, 0x4a, 0x68, 0x56, 0x4b, 0x1d, 0xe3, 0x17, 0x11, 0xf3, 0xbb, 0xad, 0x75, 0x35, 0xf2, 0x94, 0x7a, 0x46,
-    0x94, 0x32, 0x14, 0xf1, 0x4d, 0x10, 0xe2, 0xf4, 0x22, 0x07, 0x24, 0xc9, 0x3d,
-];
-global R: [Field; 2] = [0x3061303e134c366ede44dfd13e0b868e, 0x209ac6b54293cacdf66eb1e1b0571eb0];
-global S: [Field; 2] = [0x6ad4f010f37dceae4d0b83862ed53a5c, 0xeccaeec090d30ac530f47227a4c25ec3];
-global V: Field = 27;
+/// secp256k1's group order `n`, `n / 2` rounded down, the generator's `x`, and `x · d` mod `n`, as 64-bit limbs, most
+/// significant first.
+global ORDER: [u128; 4] = [0xffffffffffffffff, 0xfffffffffffffffe, 0xbaaedce6af48a03b, 0xbfd25e8cd0364141];
+global HALF_ORDER: [u128; 4] = [0x7fffffffffffffff, 0xffffffffffffffff, 0x5d576e7357a4501d, 0xdfe92f46681b20a0];
+global GX: [u128; 4] = [0x79be667ef9dcbbac, 0x55a06295ce870b07, 0x029bfcdb2dce28d9, 0x59f2815b16f81798];
+global GX_D: [u128; 4] = [0x466a4381da2ba8ed, 0xb13d588cfd033a35, 0x9e1bd69a2328f9fc, 0xfa0ecf80b6ebbc94];
+global LIMB: u128 = 0x10000000000000000;
+
+/// `a + b` mod 2^256, and whether it carried past 2^256.
+unconstrained fn add_limbs(a: [u128; 4], b: [u128; 4]) -> ([u128; 4], bool) {
+    let mut out = [0; 4];
+    let mut carry = 0;
+    for j in 0..4 {
+        let sum = a[3 - j] + b[3 - j] + carry;
+        out[3 - j] = sum % LIMB;
+        carry = sum / LIMB;
+    }
+    (out, carry != 0)
+}
+
+/// `a - b` mod 2^256.
+unconstrained fn sub_limbs(a: [u128; 4], b: [u128; 4]) -> [u128; 4] {
+    let mut out = [0; 4];
+    let mut borrow = 0;
+    for j in 0..4 {
+        let taken = b[3 - j] + borrow;
+        if a[3 - j] >= taken {
+            out[3 - j] = a[3 - j] - taken;
+            borrow = 0;
+        } else {
+            out[3 - j] = a[3 - j] + LIMB - taken;
+            borrow = 1;
+        }
+    }
+    out
+}
+
+unconstrained fn below(a: [u128; 4], b: [u128; 4]) -> bool {
+    let mut decided = false;
+    let mut less = false;
+    for i in 0..4 {
+        if !decided & (a[i] != b[i]) {
+            decided = true;
+            less = a[i] < b[i];
+        }
+    }
+    less
+}
+
+unconstrained fn halves(x: [u128; 4]) -> [Field; 2] {
+    [(x[0] * LIMB + x[1]) as Field, (x[2] * LIMB + x[3]) as Field]
+}
+
+/// `KEY`'s ECDSA signature of `digest` as `r`, `s` and `v`, with nonce 1, a test's shortcut: `r` is the generator's
+/// `x` and `s` is `digest + r · d` mod `n`, made low as every S1 reader requires, which flips the nonce point and `v`.
+unconstrained fn sign(digest: [u8; 32]) -> ([Field; 2], [Field; 2], Field) {
+    let mut z = [0; 4];
+    for i in 0..32 {
+        z[i / 8] = z[i / 8] * 256 + digest[i] as u128;
+    }
+    if !below(z, ORDER) {
+        z = sub_limbs(z, ORDER);
+    }
+    let (sum, carried) = add_limbs(z, GX_D);
+    let mut s = if carried | !below(sum, ORDER) { sub_limbs(sum, ORDER) } else { sum };
+    let mut v = 27;
+    if below(HALF_ORDER, s) {
+        s = sub_limbs(ORDER, s);
+        v = 28;
+    }
+    (halves(GX), halves(s), v)
+}
 
 unconstrained fn registry() -> EthAddress {
     EthAddress::from_field(0x7e61)
@@ -86,36 +150,50 @@ unconstrained fn pinned_discovery_drops_an_output_without_an_s1() {
 }
 
 /// Registers `KEY` with `recipient()` under `registry()`, pins `LINK` with `pinned`, then mints 10 of `L` to the user
-/// in a transaction whose S1 lists that output, requires the nullifier the stub pushes and carries `r ‖ s ‖ v`.
-unconstrained fn mint_under_s1(s: Setup, pinned: AztecAddress, r: [Field; 2], sv: [Field; 2], v: Field) {
+/// in a transaction whose S1, anchored at the latest block, lists that output and requires the nullifier the stub
+/// pushes. Signed by `KEY` when `signed`; otherwise it carries `r = s = 1`, canonical and no signature under `KEY`.
+unconstrained fn mint_under_s1(s: Setup, pinned: AztecAddress, signed: bool) {
     let index = s.env.send_l1_to_l2_message(register_signer_content(KEY), 0, registry(), recipient());
     s.env.execute_utility(LabelledToken::at(s.token).store_discovery_pin(registry(), pinned, LINK));
     let nullifier = 0x5e1f;
     let required = compute_siloed_nullifier(s.stub, nullifier);
     let listed = first_output(s, s.user, 10);
-    let payload: BoundedVec<Field, MAX_VALIDITY_PAYLOAD> = BoundedVec::from_array([
-        LINK[0], LINK[1], 0xa7, 1, KEY[0], KEY[1], KEY[2], KEY[3], index, r[0], r[1], sv[0], sv[1], v, 1, required, 1,
-        listed, 0,
-    ]);
-    let digest = validity_digest_v1(decode_validity_payload(payload).unwrap());
-    assert_eq(digest, DIGEST, "the S1 drifted from DIGEST: sign its new digest with KEY's private key");
+    let (number, anchor) = s.env.utility_context(|context| {
+        let header = context.block_header();
+        (header.block_number(), header.hash())
+    });
+    let s1 = |r: [Field; 2], sv: [Field; 2], v: Field| -> BoundedVec<Field, MAX_VALIDITY_PAYLOAD> {
+        BoundedVec::from_array([
+            LINK[0], LINK[1], anchor, 1, KEY[0], KEY[1], KEY[2], KEY[3], index, r[0], r[1], sv[0], sv[1], v, 1,
+            required, 1, listed, 0,
+        ])
+    };
+    let unsigned = ([0, 1], [0, 1], 27);
+    let (r, sv, v) = if signed {
+        sign(validity_digest_v1(decode_validity_payload(s1(unsigned.0, unsigned.1, unsigned.2)).unwrap()))
+    } else {
+        unsigned
+    };
+    let payload = s1(r, sv, v);
     let token = s.token;
-    s.env.utility_context_at(token, |_| capsules::store(token, VALIDITY_PAYLOAD_CAPSULE, payload, AztecAddress::zero()));
+    s.env.utility_context_at(token, |_| {
+        capsules::store(token, VALIDITY_PAYLOAD_CAPSULE, payload, AztecAddress::zero());
+        capsules::store(token, VALIDITY_ANCHOR_CAPSULE, number, AztecAddress::zero());
+    });
     s.env.call_private(s.user, BridgeStub::at(s.stub).mint_with_validity(token, s.user, 10, L, nullifier));
 }
 
 #[test]
 unconstrained fn pinned_discovery_takes_an_output_its_s1_vouches_for() {
     let s = setup();
-    mint_under_s1(s, recipient(), R, S, V);
+    mint_under_s1(s, recipient(), true);
     assert_eq(balance(s, s.user), 10);
 }
 
-/// The same S1 with `r = s = 1`: canonical, and no signature of it under `KEY`.
 #[test]
 unconstrained fn pinned_discovery_drops_an_output_whose_s1_signature_fails() {
     let s = setup();
-    mint_under_s1(s, recipient(), [0, 1], [0, 1], 27);
+    mint_under_s1(s, recipient(), false);
     assert_eq(balance(s, s.user), 0);
 }
 
@@ -124,7 +202,7 @@ unconstrained fn pinned_discovery_drops_an_output_whose_s1_signature_fails() {
 unconstrained fn pinned_discovery_drops_an_output_whose_s1_key_the_pin_does_not_register() {
     let mut s = setup();
     let elsewhere = s.env.create_light_account();
-    mint_under_s1(s, elsewhere, R, S, V);
+    mint_under_s1(s, elsewhere, true);
     assert_eq(balance(s, s.user), 0);
 }
 
@@ -132,7 +210,7 @@ unconstrained fn pinned_discovery_drops_an_output_whose_s1_key_the_pin_does_not_
 #[test]
 unconstrained fn pinned_discovery_still_stores_public_notes() {
     let s = setup();
-    mint_under_s1(s, recipient(), R, S, V);
+    mint_under_s1(s, recipient(), true);
     post_now(s, POOL_ROOT, BIRTH_ROOT);
     unshield(s, s.user, 10, L, POOL_PATHS[0]);
     s.env.call_private(s.user, LabelledToken::at(s.token).shield(s.user, 8));

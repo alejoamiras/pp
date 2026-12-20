@@ -5,6 +5,7 @@
 import { MAX_NOTE_HASHES_PER_TX } from "@aztec-labs/constants"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import { BlockHeader } from "@aztec-labs/stdlib/tx"
 import { sha256 } from "@noble/hashes/sha2"
 import { type Hex, hexToBytes, parseSignature, serializeCompactSignature, signatureToCompactSignature } from "viem"
 import { privateKeyToAccount, sign as signHash } from "viem/accounts"
@@ -857,6 +858,45 @@ type RegisterSignerDraw = Pick<LinkCore, "teeRegistry" | "chainId" | "teeL2Recip
 }
 
 /**
+ * Each `BlockHeader.toFields()` position narrower than a field, at the narrower of its TS and Noir types: the tree
+ * snapshots' next leaf indices (TS: safe integers), the block and slot numbers (TS: u32), the timestamp (Noir: u64),
+ * the coinbase (160 bits) and the two gas fees (Noir: u128). Every other position takes any field.
+ */
+const SAFE_LIMIT = BigInt(Number.MAX_SAFE_INTEGER) + 1n
+const HEADER_LIMITS: Readonly<Record<number, bigint>> = {
+	1: SAFE_LIMIT,
+	3: SAFE_LIMIT,
+	5: SAFE_LIMIT,
+	7: SAFE_LIMIT,
+	9: SAFE_LIMIT,
+	14: 1n << 32n,
+	15: 1n << 32n,
+	16: 1n << 64n,
+	17: U160_LIMIT,
+	19: 1n << 128n,
+	20: 1n << 128n,
+}
+
+/** A header's fields and `BlockHeader.hash()`: what an S1 carries as `anchorBlockHash` and an archive holds as a leaf. */
+async function blockHeaderRow(fields: readonly bigint[]) {
+	const header = BlockHeader.fromFields(fields.map((f) => new Fr(f)))
+	const back = header.toFields().map((f) => f.toBigInt())
+	if (back.some((f, i) => f !== fields[i])) throw new Error("a drawn block header does not round-trip through its fields")
+	return { fields: fields.map(h32), hash: h32((await header.hash()).toBigInt()) }
+}
+
+/** The empty header, every position at its largest value, then drawn headers. */
+async function blockHeaderCases(fresh: string) {
+	const length = BlockHeader.empty().toFields().length
+	const limit = (i: number) => HEADER_LIMITS[i] ?? P
+	const drawn = range(3).map((k) => {
+		const s = seeded("blockHeader", k, fresh)
+		return range(length).map((i) => bytesToBigInt(s.bytes()) % limit(i))
+	})
+	return Promise.all([range(length).map(() => 0n), range(length).map((i) => limit(i) - 1n), ...drawn].map(blockHeaderRow))
+}
+
+/**
  * `register_signer` leaves: the Nitro fixture's key as `NitroRealFixture`'s registry sends it (recipient `0x4b`, rollup
  * version 4242), the largest chain id, rollup version, registry, recipient and index Aztec's actors hold, then drawn keys.
  */
@@ -939,6 +979,7 @@ async function buildSections(fresh: string) {
 		validitySignature: await validitySignatureCases(fresh),
 		registerSigner: await registerSignerCases(fresh),
 		validityDiscovery: await validityDiscoveryCases(fresh),
+		blockHeader: await blockHeaderCases(fresh),
 	}
 }
 

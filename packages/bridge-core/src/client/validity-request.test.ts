@@ -1,4 +1,8 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { L1_TO_L2_MSG_TREE_HEIGHT } from "@aztec-labs/constants"
+import { BlockNumber } from "@aztec-labs/foundation/branded-types"
+import { sha256ToField } from "@aztec-labs/foundation/crypto/sha256"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { SiblingPath } from "@aztec-labs/foundation/trees"
 import { type ContractArtifact, FunctionSelector, getAllFunctionAbis } from "@aztec-labs/stdlib/abi"
@@ -9,7 +13,8 @@ import {
 	computeInitializationHashFromEncodedArgs,
 } from "@aztec-labs/stdlib/contract"
 import { PublicKeys } from "@aztec-labs/stdlib/keys"
-import { type ValidityBodyV1, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
+import { Capsule, ExecutionPayload } from "@aztec-labs/stdlib/tx"
+import { publishedValidityV1, type ValidityBodyV1, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
 import { type ClaimsWorld, claimsWorld, type Deposit, expectedBody } from "@pp/tee-policy/fixtures/claims-world"
 import type { L1ToL2Witness } from "@pp/tee-policy/policy-signer"
 import { checkValidity } from "@pp/tee-policy/validity"
@@ -21,16 +26,21 @@ import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../artifacts"
 import { outputRandomness } from "../output-seed"
 import type { RegistryClient } from "../factory-registry"
 import type { ClaimDraft } from "./claim"
+import { callPayload } from "./payload"
 import {
 	ASP_REGISTRY_CONSTRUCTOR,
 	claimsValidityRequest,
 	HUB_CONSTRUCTOR,
 	publishedS1,
+	VALIDITY_ANCHOR_SLOT,
+	VALIDITY_PAYLOAD_SLOT,
+	validityCapsule,
 	type ValidityLink,
 	type ValidityLinkContext,
 	ValidityRequestError,
 	validityLinkOf,
 	type WitnessNode,
+	withS1,
 } from "./validity-request"
 
 const CLASSES = { hub: tokenBridgeHubArtifact, token: labelledTokenArtifact }
@@ -413,5 +423,66 @@ describe("publishedS1", () => {
 			null,
 		]
 		for (const shape of shapes) expect(await codeOf(publishedS1(registered, REGISTRY, shape as never, request))).toBe("S1_INVALID")
+	})
+})
+
+describe("withS1", () => {
+	const TOKEN = AztecAddress.fromBigIntUnsafe(0x70c3n)
+	const OTHER = AztecAddress.fromBigIntUnsafe(0x07e5n)
+	/** A world, and the S1 its request was signed for, which names `w.anchor`. */
+	async function anchored() {
+		const w = await oneRecipientWorld()
+		const body = (await expectedBody(w)) as ValidityBodyV1
+		const privateKey = generatePrivateKey()
+		const signature = await sign({ hash: validityDigestV1(body), privateKey, to: "hex" })
+		const signer = privateKeyToAccount(privateKey).address
+		return { w, s1: publishedValidityV1({ ...body, signer, signature }, 0n) }
+	}
+
+	it("binds the anchor capsule's slot to the token's source", () => {
+		const nr = readFileSync(join(import.meta.dirname, "../../../../contracts/bridge/aztec/labelled_token/src/validity.nr"), "utf8")
+		const name = /VALIDITY_ANCHOR_CAPSULE: Field = sha256_to_field\("([^"]+)"/.exec(nr)?.[1]
+		expect(name).toBe("PP_LABELLED_TOKEN::VALIDITY_ANCHOR")
+		expect(VALIDITY_ANCHOR_SLOT.equals(sha256ToField([Buffer.from(name as string)]))).toBe(true)
+	})
+
+	it("names the block of the header the S1 was requested at, beside the S1 as given, after the payload's calls", async () => {
+		const { w, s1 } = await anchored()
+		const given = structuredClone(s1)
+		const own = await callPayload(labelledTokenArtifact, OTHER, "open_request", [])
+		const pending = withS1(own, TOKEN, s1, w.anchor)
+		s1.registrationLeafIndex += 1n
+		own.capsules.push(new Capsule(TOKEN, VALIDITY_ANCHOR_SLOT, [new Fr(9)]))
+		const published = await pending
+		const at = (slot: Fr) => published.capsules.filter((c) => c.contractAddress.equals(TOKEN) && c.storageSlot.equals(slot))
+		expect(at(VALIDITY_ANCHOR_SLOT).map((c) => c.data.map((f) => f.toBigInt()))).toEqual([[BigInt(w.anchor.getBlockNumber())]])
+		expect(at(VALIDITY_PAYLOAD_SLOT)).toEqual([validityCapsule(TOKEN, given)])
+		// The token loads both capsules with a zero scope, which an unscoped capsule maps to.
+		expect(
+			at(VALIDITY_PAYLOAD_SLOT)
+				.concat(at(VALIDITY_ANCHOR_SLOT))
+				.map((c) => c.scope),
+		).toEqual([undefined, undefined])
+		expect(published.calls.map((c) => [c.to.toString(), c.name])).toEqual([
+			[OTHER.toString(), "open_request"],
+			[TOKEN.toString(), "emit_validity"],
+		])
+	})
+
+	it("refuses a header that does not hash to the S1's anchor, whatever hash it cached", async () => {
+		const { w, s1 } = await anchored()
+		const next = w.anchor.clone()
+		await next.hash()
+		next.globalVariables.blockNumber = BlockNumber(6)
+		await expect(withS1(ExecutionPayload.empty(), TOKEN, s1, next)).rejects.toThrow("the anchor header is not the S1's anchor")
+	})
+
+	it.each([
+		["payload", VALIDITY_PAYLOAD_SLOT],
+		["anchor", VALIDITY_ANCHOR_SLOT],
+	])("refuses a payload that already carries the token's %s capsule", async (_, slot) => {
+		const { w, s1 } = await anchored()
+		const carrying = new ExecutionPayload([], [], [new Capsule(TOKEN, slot, [new Fr(1)])])
+		await expect(withS1(carrying, TOKEN, s1, w.anchor)).rejects.toThrow("the payload already carries an S1 for this token")
 	})
 })
