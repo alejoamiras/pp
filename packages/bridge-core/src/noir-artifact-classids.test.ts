@@ -26,7 +26,7 @@ const PINS = [
 		// The token class every hub derives; the hub's keystone vectors and the manifest pin it too.
 		name: "LabelledToken",
 		path: join(CONTRACTS, "labelled_token", "target", "labelled_token-LabelledToken.json"),
-		classId: "0x29f731976ac84657ad742379bb08d0e961cc1a44aebfe7cb85eb754ad79a75c2",
+		classId: "0x156875989b98626105fadf6e6b343939c7a8dd07c16036b382bd5c5a47149248",
 	},
 	{
 		name: "AspRootRegistry",

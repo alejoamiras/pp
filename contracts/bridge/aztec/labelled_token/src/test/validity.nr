@@ -1,12 +1,17 @@
-use crate::{LabelledToken, test::utils::{setup, Setup}, validity::{VALIDITY_ANCHOR_CAPSULE, VALIDITY_PAYLOAD_CAPSULE}};
+use crate::{
+    LabelledToken,
+    test::utils::{setup, Setup},
+    validity::{publish_validity, VALIDITY_ANCHOR_CAPSULE, VALIDITY_PAYLOAD_CAPSULE},
+};
+use asp_registry::label_check::SPEND_WINDOW;
 use aztec::{
     oracle::capsules,
     protocol::{address::AztecAddress, hash::compute_siloed_private_log_first_field, traits::Hash},
     test::helpers::txe_oracles::get_last_tx_effects,
 };
 use pp_hash::validity_da::{
-    MAX_VALIDITY_PAYLOAD, VALIDITY_ANCHOR_INDEX, VALIDITY_DA_TAG_V1, VALIDITY_FIELDS_PER_LOG, validity_chunk,
-    validity_chunk_count, validity_header,
+    MAX_VALIDITY_PAYLOAD, VALIDITY_ANCHOR_INDEX, VALIDITY_DA_TAG_V1, VALIDITY_FIELDS_PER_LOG, VALIDITY_KIND_INDEX,
+    VALIDITY_KIND_SCREENED, validity_chunk, validity_chunk_count, validity_header,
 };
 
 unconstrained fn store_payload(s: Setup, payload: BoundedVec<Field, MAX_VALIDITY_PAYLOAD>) {
@@ -184,4 +189,91 @@ unconstrained fn emit_validity_failure_payload_ends_before_anchor() {
     store_anchor(s, number);
     store_payload(s, payload_of_len(VALIDITY_ANCHOR_INDEX, hash));
     s.env.call_private(s.user, LabelledToken::at(s.token).emit_validity());
+}
+
+#[test(should_fail_with = "Attempted to read past end of BoundedVec")]
+unconstrained fn emit_validity_failure_payload_ends_before_kind() {
+    let s = setup();
+    let (number, hash) = latest(s);
+    store_anchor(s, number);
+    store_payload(s, payload_of_len(VALIDITY_KIND_INDEX, hash));
+    s.env.call_private(s.user, LabelledToken::at(s.token).emit_validity());
+}
+
+/// The latest block's number, hash and timestamp.
+unconstrained fn latest_at(s: Setup) -> (u32, Field, u64) {
+    s.env.utility_context(|context| {
+        let header = context.block_header();
+        (header.block_number(), header.hash(), header.timestamp())
+    })
+}
+
+/// A 14-field payload of kind `kind` anchored at block `number` with hash `hash`, with that number stored.
+unconstrained fn of_kind(s: Setup, kind: Field, number: u32, hash: Field) -> BoundedVec<Field, MAX_VALIDITY_PAYLOAD> {
+    store_anchor(s, number);
+    let mut payload = payload_of_len(14, hash);
+    payload.set(VALIDITY_KIND_INDEX, kind);
+    payload
+}
+
+/// The expiration of a transaction at the latest block that publishes `payload` and sets nothing else, through the
+/// code `emit_validity` runs.
+unconstrained fn expiration_publishing(s: Setup, payload: BoundedVec<Field, MAX_VALIDITY_PAYLOAD>) -> u64 {
+    store_payload(s, payload);
+    let token = s.token;
+    s.env.private_context_at(token, |context| {
+        publish_validity(context, token);
+        context.finish().expiration_timestamp
+    })
+}
+
+/// The expiration of a transaction at the latest block that sets none.
+unconstrained fn unbounded(s: Setup) -> u64 {
+    s.env.private_context_at(s.token, |context| context.finish().expiration_timestamp)
+}
+
+// A later spend of a screened S1's outputs requires its transaction to have landed within `SPEND_WINDOW` of the S1's
+// anchor, so the transaction expires then: one whose S1 is anchored more than a window before its own anchor cannot
+// land at all.
+#[test]
+unconstrained fn screened_s1_expires_window_after_its_anchor() {
+    let s = setup();
+    let (number, hash, at) = latest_at(s);
+    s.env.mine_block_at(at + SPEND_WINDOW + 1);
+    let expiration = expiration_publishing(s, of_kind(s, VALIDITY_KIND_SCREENED, number, hash));
+    assert_eq(expiration, at + SPEND_WINDOW);
+    assert(expiration < s.env.last_block_timestamp(), "expires before its own anchor");
+}
+
+#[test]
+unconstrained fn screened_s1_at_transaction_anchor_expires_window_after_it() {
+    let s = setup();
+    let (number, hash, at) = latest_at(s);
+    assert_eq(expiration_publishing(s, of_kind(s, VALIDITY_KIND_SCREENED, number, hash)), at + SPEND_WINDOW);
+}
+
+// The window only lowers the transaction's expiration: an earlier one stays.
+#[test]
+unconstrained fn screened_s1_keeps_an_earlier_expiration() {
+    let s = setup();
+    let (number, hash, at) = latest_at(s);
+    store_payload(s, of_kind(s, VALIDITY_KIND_SCREENED, number, hash));
+    let token = s.token;
+    let expiration = s.env.private_context_at(token, |context| {
+        context.set_expiration_timestamp(at + 1);
+        publish_validity(context, token);
+        context.finish().expiration_timestamp
+    });
+    assert_eq(expiration, at + 1);
+}
+
+// Only a screened S1 expires: a ragequit's or a claims S1 (words 2 and 3) leaves the transaction's expiration as it was.
+#[test]
+unconstrained fn ragequit_and_claims_s1s_set_no_expiration() {
+    let s = setup();
+    let (number, hash, at) = latest_at(s);
+    s.env.mine_block_at(at + SPEND_WINDOW + 1);
+    let none = unbounded(s);
+    assert_eq(expiration_publishing(s, of_kind(s, 2, number, hash)), none);
+    assert_eq(expiration_publishing(s, of_kind(s, 3, number, hash)), none);
 }
