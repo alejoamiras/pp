@@ -1,7 +1,7 @@
 import type { Address } from "viem"
 import { useApp } from "../../app/context"
 import { type BatchPick, type BatchRun, claimOut, type Failure, readyChunk } from "../../data/bridge-machine"
-import { SPONSORED_CALLS_PER_TX } from "../../data/chunks"
+import { CLAIMS_PER_TX } from "../../data/chunks"
 import { messageOf, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
 import { pickActions } from "../../data/model"
 import { parseAztecAddress } from "../../data/parse"
@@ -178,7 +178,7 @@ function BatchActions({ batch }: { batch: BatchRun }) {
 	const { bridge } = useApp()
 	const claimReason = useClaimReason()
 	const allowed = bridge.screen.actions
-	const claimable = allowed.includes("claim") ? readyChunk(batch.picks, SPONSORED_CALLS_PER_TX) : []
+	const claimable = allowed.includes("claim") ? readyChunk(batch.picks, CLAIMS_PER_TX) : []
 	const open = batch.running ? [] : batch.picks.filter((p) => pickActions(p).includes("send-rest"))
 	const claiming = !allowed.includes("send-rest")
 	if (claimable.length === 0 && open.length === 0) return null

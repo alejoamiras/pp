@@ -1,5 +1,5 @@
 import { type BatchRun, type BridgeMachine, claimOut, type Failure, type Offer, readyChunk, reselects } from "./bridge-machine"
-import { SPONSORED_CALLS_PER_TX } from "./chunks"
+import { CLAIMS_PER_TX } from "./chunks"
 import { pickActions } from "./model"
 
 /** A button the bridge screen may offer. */
@@ -47,7 +47,7 @@ function batchActions(b: BatchRun): readonly ScreenAction[] {
 	const has = (a: "send-rest" | "check" | "retry") => b.picks.some((p) => pickActions(p).includes(a))
 	const sends = !b.running && !claimOut(b)
 	const actions: ScreenAction[] = []
-	if (!b.running && readyChunk(b.picks, SPONSORED_CALLS_PER_TX).length > 0) actions.push("claim")
+	if (!b.running && readyChunk(b.picks, CLAIMS_PER_TX).length > 0) actions.push("claim")
 	if (sends && has("send-rest")) actions.push("send-rest")
 	if (has("check")) actions.push("check")
 	if (sends && has("retry")) actions.push("retry")

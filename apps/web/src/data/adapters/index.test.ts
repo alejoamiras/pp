@@ -31,6 +31,7 @@ const mocked = vi.hoisted(() => ({
 			botUrl: "http://127.0.0.1:9",
 		} as Record<string, unknown> | null,
 	},
+	claimsPublishS1: false,
 }))
 vi.mock("../../target", () => mocked)
 /** The stack's L1 reads; a case sets `call` to answer the factory's `registrationOf`. */

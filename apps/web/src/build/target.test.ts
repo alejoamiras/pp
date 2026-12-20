@@ -3,7 +3,7 @@ import { join } from "node:path"
 import { afterAll, describe, expect, test } from "vitest"
 import { bunRun, envWithout, scratchDir } from "../../scripts/proc"
 import { A20, A32, BOT_SENTINELS, MANIFEST } from "./fixtures/stack-manifest"
-import { attempt, demoSenderModule, type PublicTarget, resolveTarget, type TargetEnv } from "./target"
+import { attempt, claimS1Module, demoSenderModule, type PublicTarget, resolveTarget, type TargetEnv } from "./target"
 
 /** One distinct value per field the handle holds but the bundle must never carry. */
 const SENTINELS = {
@@ -142,6 +142,25 @@ describe("the build target", () => {
 		// Only a target that carries the sender bundles the real one.
 		const modules = [withSender(MANIFEST, SENDER), withSender(remote, SENDER), { stack: null }].map(demoSenderModule)
 		expect(modules).toEqual(["demo-sender.ts", "demo-sender.stub.ts", "demo-sender.stub.ts"])
+	})
+
+	// Fails if a manifest naming the enclave signer builds a page without what sealing a claim's S1 needs, if one naming
+	// only the pin carries it into a default build, or if a signer without the registry's arguments builds at all.
+	test("carries the enclave pin, the ASP registry's arguments and the signer only where the manifest names the signer", () => {
+		const pin = { teeRegistry: A20("1e"), pcr0Hash: A32("3c"), teeL2Recipient: A32("1d") }
+		const registryArgs = { admin: A32("1a"), poster: A32("1b"), birthIntake: A32("1c") }
+		const signer = { url: "http://127.0.0.1:40109" }
+		const sealing = { ...MANIFEST, bridge: { ...MANIFEST.bridge, ...pin, registryArgs, signer } }
+		const pinned = { ...MANIFEST, bridge: { ...MANIFEST.bridge, ...pin, registryArgs } }
+		expect(stack(sealing).stack?.manifest.bridge).toEqual(sealing.bridge)
+		expect(stack(pinned).stack?.manifest.bridge).toEqual(MANIFEST.bridge)
+		const { registryArgs: _args, ...argless } = sealing.bridge
+		expect(() => stack({ ...sealing, bridge: argless })).toThrow(/build target: .* names an enclave signer without/)
+		expect([stack(sealing), stack(pinned), { stack: null }].map(claimS1Module)).toEqual([
+			"claim-s1.ts",
+			"claim-s1.stub.ts",
+			"claim-s1.stub.ts",
+		])
 	})
 
 	test("refuses a stack manifest the schema, the target's URL rule or the build mode does not accept", () => {

@@ -10,7 +10,7 @@ import { getAddress, isAddress } from "viem"
 import { z } from "zod"
 // The config runs under Node, which cannot load `@pp/bridge-core`'s barrel (its imports carry no
 // extensions); this module is self-contained and isomorphic.
-import { parseStackManifest, requireBlocks } from "@pp/bridge-core/stack-manifest"
+import { parseStackManifest, requireBlocks, type StackManifest } from "@pp/bridge-core/stack-manifest"
 import { isLocalStack } from "../data/local-chain"
 
 export type DataMode = "fixtures" | "stack"
@@ -45,6 +45,15 @@ export interface StackManifestJson {
 		readonly decimals: number
 		readonly nameWord: string
 		readonly symbolWord: string
+		/**
+		 * The rest: only where the manifest names the enclave signer a page on this host reaches, the experimental
+		 * local generation, whose claims publish an S1 the page seals to that signer.
+		 */
+		readonly registryArgs?: { readonly admin: string; readonly poster: string; readonly birthIntake: string }
+		readonly teeRegistry?: string
+		readonly pcr0Hash?: string
+		readonly teeL2Recipient?: string
+		readonly signer?: { readonly url: string }
 	}
 }
 
@@ -190,6 +199,31 @@ export const demoSenderModule = (t: Pick<PublicTarget, "stack">): string => (t.s
 export const exitCosignerModule = (t: Pick<PublicTarget, "stack">): string =>
 	t.stack?.demoSender ? "exit-cosigner.ts" : "exit-cosigner.stub.ts"
 
+/** The file `#claim-s1` names: the page's S1 sealing only for a target whose manifest names the enclave signer. */
+export const claimS1Module = (t: Pick<PublicTarget, "stack">): string =>
+	t.stack?.manifest.bridge.signer ? "claim-s1.ts" : "claim-s1.stub.ts"
+
+type Bridge = NonNullable<StackManifest["bridge"]>
+
+/**
+ * The manifest's enclave signer with what the page needs to seal a claims S1 to it: the generation's enclave pin and
+ * the ASP registry's constructor arguments, which the request's link proves. None when it names no signer.
+ */
+function signerFields(file: string, b: Bridge): Partial<StackManifestJson["bridge"]> {
+	if (!b.signer) return {}
+	if (!isPublicHttpUrl(b.signer.url)) fail(file, `bridge.signer.url is not ${URL_RULE}`)
+	const { registryArgs: r, teeRegistry, pcr0Hash, teeL2Recipient } = b
+	if (!r || !teeRegistry || !pcr0Hash || !teeL2Recipient)
+		fail(file, "names an enclave signer without the enclave pin or the ASP registry's constructor arguments")
+	return {
+		registryArgs: { admin: r.admin, poster: r.poster, birthIntake: r.birthIntake },
+		teeRegistry,
+		pcr0Hash,
+		teeL2Recipient,
+		signer: { url: b.signer.url },
+	}
+}
+
 /** The manifest's public fields by name. */
 function stackTarget(file: string, sponsoredFpc: string | undefined, demoSender: string | undefined): StackTarget {
 	const json = readJson(file)
@@ -228,6 +262,7 @@ function stackTarget(file: string, sponsoredFpc: string | undefined, demoSender:
 				decimals: b.decimals,
 				nameWord: b.nameWord,
 				symbolWord: b.symbolWord,
+				...signerFields(file, b),
 			},
 		},
 		botUrl: m.bot.url,

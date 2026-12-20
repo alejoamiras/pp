@@ -1,12 +1,19 @@
 import { validityLogCountV1 } from "@pp/bridge-spec"
 import type { RagequitChunks } from "./stack-types"
 import { BridgeFailure } from "./errors"
+import { claimsPublishS1 } from "../target"
 
 /** `burn_for_exit` consumes at most this many notes per call. */
 export const MAX_NOTES_PER_BURN = 8
 
 /** `sponsoredBatch`'s bound on app calls: the account entrypoint runs five, and the SponsoredFPC's payment is one. */
 export const SPONSORED_CALLS_PER_TX = 4
+
+/** Claims one sponsored transaction carries: one fewer where they publish an S1, whose `emit_validity` is an app call too. */
+export const claimsPerTx = (publishS1: boolean): number => SPONSORED_CALLS_PER_TX - (publishS1 ? 1 : 0)
+
+/** This build's `claimsPerTx`. */
+export const CLAIMS_PER_TX = claimsPerTx(claimsPublishS1)
 
 const desc = (a: bigint, b: bigint) => (a > b ? -1 : a < b ? 1 : 0)
 

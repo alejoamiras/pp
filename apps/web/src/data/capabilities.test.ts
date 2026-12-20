@@ -50,3 +50,27 @@ describe("the stage manifests", () => {
 		expect(JSON.stringify(m)).not.toContain("*")
 	})
 })
+
+describe("claims that publish an S1", () => {
+	// Fails if a build whose claims publish an S1 connects without the token's `emit_validity`, which its claim calls and
+	// the wallet would refuse, or if a build without one asks for it.
+	test("ask for the token's emit_validity in both send buckets, beside the claim, and nothing else changes", () => {
+		const emit = fn(T.token, "emit_validity")
+		const s1 = { ...T, claimS1: true }
+		for (const stage of ["2a", "2e"] as const) {
+			const plain = stageManifest(stage, T)
+			const sealing = stageManifest(stage, s1)
+			const [, , sim, sent] = plain.capabilities
+			expect(sealing.capabilities).toEqual(
+				plain.capabilities.map((c) =>
+					c === sim
+						? { ...sim, transactions: { scope: [...A.slice(0, 1), emit, ...sim.transactions.scope.slice(1)] } }
+						: c === sent
+							? { ...sent, scope: [...A.slice(0, 1), emit, ...sent.scope.slice(1)] }
+							: c,
+				),
+			)
+			expect(JSON.stringify(plain)).not.toContain("emit_validity")
+		}
+	})
+})

@@ -11,8 +11,8 @@ import type { AztecAddress, BridgeRecordView, PoolNoteView } from "./stack-types
 import type { Refusal } from "./actions"
 import type { BatchPick, BatchRun, BridgedPick, BridgeEvent, Drift, Failure, PickPatch } from "./bridge-machine"
 import { offerFor, RESUBMITS, readyChunk } from "./bridge-machine"
-import { SPONSORED_CALLS_PER_TX } from "./chunks"
-import { BridgeFailure, claimedOf, codeOf, isUserRejection, isWalletRefusal, type UiCode } from "./errors"
+import { CLAIMS_PER_TX } from "./chunks"
+import { BridgeFailure, claimedOf, codeOf, isUserRejection, isWalletRefusal, NothingSent, type UiCode } from "./errors"
 import { parseAztecAddress } from "./parse"
 import type { Attempt, BatchOutcome, BatchPort, ClaimHooks, Deployment, Proved, Sent, Session, SubmitHooks, Timer } from "./ports"
 import { checkAttempt, type Found, type PriorKind, priorAttempt } from "./reconcile"
@@ -648,12 +648,15 @@ function startClaim(st: State, record: BridgeRecordView, ctx: LiveContext, dispa
 }
 
 function claimOutcome(st: State, err: unknown, c: ClaimContext, handedOff: boolean): BridgeEvent {
-	// Past the handoff, only a trusted refusal shape is a no; anything else may hide a claim that went out.
-	if (handedOff) return isWalletRefusal(err) ? { type: "claim-declined" } : { type: "claim-pending", txHash: null }
-	if (isUserRejection(err)) return { type: "claim-declined" }
+	// Past the handoff, only a trusted refusal shape, or a failure the adapter proved sent nothing, is a no; anything
+	// else may hide a claim that went out.
+	const unsent = err instanceof NothingSent
+	if (handedOff && !unsent) return isWalletRefusal(err) ? { type: "claim-declined" } : { type: "claim-pending", txHash: null }
+	const cause = unsent ? err.failure : err
+	if (isUserRejection(cause)) return { type: "claim-declined" }
 	const stopped = stoppedBefore(st, claimCurrent(c, st.deps.context()))
 	if (stopped !== null) return failure(stopped, "claiming", { offer: "claim" })
-	return failure(codeOf(err) ?? "CLAIM_FAILED", "claiming", { offer: "claim" })
+	return failure(codeOf(cause) ?? "CLAIM_FAILED", "claiming", { offer: "claim" })
 }
 
 function sentOutcome(sent: Sent): BridgeEvent {
@@ -1199,7 +1202,7 @@ const noteClaimed =
  * no other send starts and no other bridge replaces the screen until the chunk settles.
  */
 async function claimBatch(st: State, picks: readonly BatchPick[], dispatch: Dispatch, signal: AbortSignal): Promise<void> {
-	const card = readyChunk(picks, SPONSORED_CALLS_PER_TX).filter((p) => !st.claims.has(p.record.id))
+	const card = readyChunk(picks, CLAIMS_PER_TX).filter((p) => !st.claims.has(p.record.id))
 	const [lead] = card
 	if (!lead || st.chunk.running) return
 	if (batchRunning(st)) return dispatch({ type: "refused", code: "IN_FLIGHT" })

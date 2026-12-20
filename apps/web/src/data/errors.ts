@@ -16,6 +16,7 @@ export type AppCode =
 	| "WALLET_REJECTED"
 	| "CLAIM_REVERTED"
 	| "CLAIM_FAILED"
+	| ClaimS1Code
 	| "NOT_GRANTED"
 	| "SPONSOR_EMPTY"
 	| "AZTEC_NOT_CONNECTED"
@@ -68,6 +69,15 @@ export type AppCode =
 	| "EVENTS_UNREADABLE"
 	| DepositCode
 	| "UNKNOWN"
+
+/** Why a claim whose transaction publishes an S1 stopped with nothing sent: its anchor, or the enclave signer's answer. */
+export type ClaimS1Code =
+	| "CLAIM_ANCHOR_STALE"
+	| "SIGNER_UNREACHABLE"
+	| "SIGNER_BUSY"
+	| "SIGNER_CAP_REACHED"
+	| "SIGNER_REFUSED"
+	| "SIGNER_UNPINNED"
 
 /** Why a deposit was refused before any wallet prompt, or stopped at one of its steps. */
 export type DepositCode =
@@ -141,6 +151,14 @@ const MESSAGES: Record<UiCode, string> = {
 	WALLET_REJECTED: "The wallet declined; nothing was sent.",
 	CLAIM_REVERTED: "The claim reverted on Aztec.",
 	CLAIM_FAILED: "The claim did not go through. Try again.",
+	CLAIM_ANCHOR_STALE:
+		"Your Aztec wallet is behind the network, so it could not prove this claim, and nothing was sent. Let your wallet finish syncing, then claim again.",
+	SIGNER_UNREACHABLE: "The bridge's enclave signer did not answer, so nothing was sent. Try again in a moment.",
+	SIGNER_BUSY: "The bridge's enclave signer is busy or cannot reach its chain right now, so nothing was sent. Try again in a moment.",
+	SIGNER_CAP_REACHED:
+		"This deposit has used all its signing attempts under the enclave signer's current key, so it can't be claimed right now. Nothing was sent and your deposit is still yours: only you can claim it. Claim it again once the enclave signer moves to its next key.",
+	SIGNER_REFUSED: "The bridge's enclave signer refused this claim, or answered for another, so nothing was sent. Try again later.",
+	SIGNER_UNPINNED: "The bridge's enclave signer is not the one this app's deployment pins, so nothing was sent. Reload the page.",
 	NOT_GRANTED: "Your Aztec wallet did not allow this action. Connect again and allow it.",
 	SPONSOR_EMPTY: "The fee sponsor is out of funds right now, so this was not sent. Try again later.",
 	AZTEC_NOT_CONNECTED: "Connect your Aztec wallet first.",
