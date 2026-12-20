@@ -681,7 +681,7 @@ async function validityCases(fresh: string) {
  * One S1 under signatures every reader must agree on, each marked whether readers take it. Readers verify `r ‖ s`
  * under the published key and never recover, so the same `r ‖ s` with the other `v` is taken. Every reader refuses
  * the high-`s` twin, `v` 0 and 29, `r` or `s` zero, `r` at `n`, and a key other than the signer's. The middle row is
- * taken, so a flipped signature there fails every suite. The last row is a fixed key and body whose rebuilt point has
+ * taken, so a flipped signature there fails every suite. The first row is a fixed key and body whose rebuilt point has
  * `x = r + n`: `R.x mod n` equals `r`, `R.x` does not, and readers refuse it.
  */
 async function validitySignatureCases(fresh: string) {
@@ -719,6 +719,7 @@ async function validitySignatureCases(fresh: string) {
 		accepted: false,
 	}
 	return [
+		wrapped,
 		...rows.map(([signature, signerKey, accepted]) => ({
 			...body,
 			signerKey,
@@ -726,7 +727,6 @@ async function validitySignatureCases(fresh: string) {
 			signature,
 			accepted,
 		})),
-		wrapped,
 	]
 }
 
