@@ -13,8 +13,8 @@ vi.mock("node:child_process", async (importOriginal) => {
 
 const { NsmAttestationProvider } = await import("./nsm-attestation-provider")
 
-/** A helper that prints `stdout` and exits 0, after its stdin takes the write or fails it with EPIPE. */
-function helper(stdout: string, stdinFails: boolean) {
+/** A helper that prints `stdout` and exits `code`, after its stdin takes the write or fails it with EPIPE. */
+function helper(stdout: string, stdinFails: boolean, code = 0) {
 	const proc = Object.assign(new EventEmitter(), {
 		stdout: new PassThrough(),
 		stderr: new PassThrough(),
@@ -22,8 +22,8 @@ function helper(stdout: string, stdinFails: boolean) {
 			write: (_chunk, _encoding, done) => done(stdinFails ? Object.assign(new Error("write EPIPE"), { code: "EPIPE" }) : null),
 		}),
 	})
-	proc.stdin.on("finish", () => proc.emit("close", 0))
-	proc.stdin.on("error", () => setImmediate(() => proc.emit("close", 0)))
+	proc.stdin.on("finish", () => proc.emit("close", code))
+	proc.stdin.on("error", () => setImmediate(() => proc.emit("close", code)))
 	if (stdout) proc.stdout.write(stdout)
 	return proc
 }
@@ -48,5 +48,10 @@ describe("the NSM attestation provider", () => {
 	it("refuses a document from a helper whose user data could not be written", async () => {
 		fake.next = () => helper("document", true)
 		await expect(attest()).rejects.toThrow("did not take user_data: EPIPE")
+	})
+
+	it("reports a failed helper's exit before a failed write of the user data", async () => {
+		fake.next = () => helper("", true, 3)
+		await expect(attest()).rejects.toThrow("nsm-attest exited 3")
 	})
 })
