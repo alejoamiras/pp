@@ -675,11 +675,11 @@ test("a real build checks every worker, nested ones included, and fails a page w
 	await expect(sealedBuild(WORKER, { "src/w.ts": RECIPIENT })).rejects.toThrow(REFUSED)
 	await expect(sealedBuild(WORKER, { ...RE_EXPORTS, "src/w.ts": SHAKEN })).rejects.toThrow(REFUSED)
 	await expect(sealedBuild(WORKER, { "src/w.ts": NESTED, "src/v.ts": RECIPIENT })).rejects.toThrow(REFUSED)
-	const unguarded = sealedBuild(WORKER, { "src/w.ts": CLIENT }, { guardWorkers: false })
 	const inlineNested = { "src/w.ts": 'import V from "./v.ts?worker&inline"\nnew V()', "src/v.ts": CLIENT }
 	await expect(sealedBuild(WORKER, inlineNested, { guardWorkers: "outer" })).rejects.toThrow(
 		/seal guard did not check [\s\S]*v\.ts\?worker&inline/,
 	)
+	const unguarded = sealedBuild(WORKER, { "src/w.ts": CLIENT }, { guardWorkers: false })
 	await expect(unguarded).rejects.toThrow(/did not check these workers or scripts:\n {2}assets\/w-/)
 	for (const query of ["worker&inline", "sharedworker&inline", "worker"]) {
 		const main = `import W from "./w.ts?${query}"\nnew W()`
