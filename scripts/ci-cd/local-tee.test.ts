@@ -7,7 +7,7 @@ import { edgesOf, fakeRepo, liveRepo, type Repo, reached, unresolvedEdges } from
  * one module that deploys the mocks and registers the key, and `@pp/tee-signer` holds the key. This walks the imports
  * of every non-test source of the testnet and sepolia-fork packages (what the walk follows, and what it does not, is
  * in `import-graph.ts`) and refuses either module in reach, a reached file naming a mock contract or the key, and an
- * import the walk cannot follow. The local signer, which starts the enclave's test entry, and the policy suite's
+ * import the walk cannot follow. The local signer, which starts the enclave's test entry, and the policy suites'
  * kit and stand-in S1, signed with the dev key, are refused in reach the same way.
  */
 const LOCAL_TEE = "packages/bridge-core/scripts/deploy/local-tee.ts"
@@ -20,9 +20,9 @@ const LOCAL_ONLY = [
 	`${STACK_SUPPORT}stand-in-s1.ts`,
 ]
 const LOCAL_ONLY_DIRS = [TEE_SIGNER, "packages/tee-enclave/src/testing/"]
-/** The stand-in S1 and the one file that may import it. */
+/** The stand-in S1 and the policy suites, the only files that may import it. */
 const STAND_IN_S1 = `${STACK_SUPPORT}stand-in-s1.ts`
-const STAND_IN_USER = "packages/bridge-core/test/integration/stack/policy.stack.test.ts"
+const STAND_IN_USERS = ["policy.stack.test.ts", "policy.recovery.test.ts"].map((f) => `packages/bridge-core/test/integration/stack/${f}`)
 const PUBLIC_PATHS = ["packages/testnet/", "packages/sepolia-fork/"]
 
 /** The dev key as `@pp/tee-signer` declares it, or undefined when the declaration no longer matches. */
@@ -88,15 +88,16 @@ test("the walk sees the local stack reach both, through bridge-core's export", (
 	expect([...stack].some((f) => f.startsWith(TEE_SIGNER))).toBe(true)
 })
 
-test("only the policy suite imports the stand-in S1, and importersOf sees a second importer", () => {
-	expect(importersOf(live, STAND_IN_S1)).toEqual([STAND_IN_USER])
+test("only the policy suites import the stand-in S1, and importersOf sees another importer", () => {
+	expect(importersOf(live, STAND_IN_S1).toSorted()).toEqual(STAND_IN_USERS.toSorted())
+	const user = STAND_IN_USERS[0]!
 	const repo = fakeRepo({
 		"packages/bridge-core/package.json": JSON.stringify({ name: "@pp/bridge-core" }),
 		[STAND_IN_S1]: "export const s1 = 1",
-		[STAND_IN_USER]: `import "./support/stand-in-s1"`,
+		[user]: `import "./support/stand-in-s1"`,
 		"packages/bridge-core/test/integration/stack/exit.stack.test.ts": `import "./support/stand-in-s1"`,
 	})
-	expect(importersOf(repo, STAND_IN_S1).sort()).toEqual(
-		["packages/bridge-core/test/integration/stack/exit.stack.test.ts", STAND_IN_USER].sort(),
+	expect(importersOf(repo, STAND_IN_S1).toSorted()).toEqual(
+		["packages/bridge-core/test/integration/stack/exit.stack.test.ts", user].toSorted(),
 	)
 })

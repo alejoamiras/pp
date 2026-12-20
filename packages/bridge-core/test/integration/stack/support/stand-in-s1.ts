@@ -1,8 +1,9 @@
 /**
  * STAND-IN, local development only: an S1 signed with the public dev enclave key, which the local registry
  * registers, for the exits of a transaction the policy signer cannot yet sign an S1 for. It lets the out-of-process
- * signer's settle check run on a real exit; it is deleted once that signer signs exit S1s itself. Only
- * `policy.stack.test.ts` may import it, which `scripts/ci-cd/local-tee.test.ts` checks.
+ * signer's settle check run on a real exit; it is deleted once that signer signs exit S1s itself. Only the policy
+ * suites (`policy.stack.test.ts`, `policy.recovery.test.ts`) may import it, which `scripts/ci-cd/local-tee.test.ts`
+ * checks.
  */
 import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import type { ExecutionPayload } from "@aztec-labs/stdlib/tx"
@@ -11,7 +12,12 @@ import { type ValidityBodyV1, type ValidityV1, validityDigestV1 } from "@pp/brid
 import { DEV_ENCLAVE_KEY } from "@pp/tee-signer"
 import { type Address, createPublicClient, type Hex, http, parseAbi } from "viem"
 import { privateKeyToAccount, sign } from "viem/accounts"
-import type { Device } from "./actors"
+import { exitMessageHash } from "../../../../src/client/exits-chain"
+import { sponsored } from "../../../../src/client/payload"
+import type { ExitTicket } from "../../../../src/client/types"
+import { type Device, send } from "./actors"
+import type { exitKit } from "./exit-kit"
+import { withS1 } from "./policy-kit"
 import type { AttachedStack } from "./stack"
 
 const REGISTRY_READS = parseAbi([
@@ -91,4 +97,37 @@ export async function standInS1(o: {
 export async function devSigned(body: ValidityBodyV1, registrationLeafIndex: bigint): Promise<ValidityV1> {
 	const signature = await sign({ hash: validityDigestV1(body), privateKey: DEV_ENCLAVE_KEY, to: "hex" })
 	return { ...body, signer: DEV.address, registrationLeafIndex, signature }
+}
+
+type ExitKit = ReturnType<typeof exitKit>
+type SettleContext = Awaited<ReturnType<ExitKit["settleContext"]>>
+
+/**
+ * STAND-IN: ragequits of `amounts` under `label` to `payee`, sent from `holder` in one transaction that publishes a
+ * stand-in S1 for them all, and that transaction's tickets in message order.
+ */
+export async function standInRagequits(
+	k: ExitKit,
+	c: SettleContext,
+	o: { holder: AztecAddress; label: bigint; payee: Address; amounts: readonly bigint[] },
+): Promise<ExitTicket[]> {
+	const dev = k.dev()
+	const exit = (amount: bigint) => ({ kind: "ragequit" as const, token: k.m.bridge.token, payee: o.payee, amount, label: o.label })
+	const calls = await k.ragequitCalls(o.payee, o.label, o.amounts)
+	const s1 = await standInS1({
+		m: k.m,
+		dev,
+		from: o.holder,
+		payload: await sponsored(calls),
+		rollupVersion: c.deployment.rollupVersion,
+		exitMessageHashes: o.amounts.map((a) => exitMessageHash(c.deployment, exit(a)).toString() as Hex),
+	})
+	const receipt = await send(dev, o.holder, await sponsored(await withS1(calls, dev.token, s1)))
+	const tx = receipt.txHash.toString().toLowerCase()
+	const tickets = (await k.client().exitTickets({ payee: o.payee }))
+		.filter((t) => t.l2TxHash.toLowerCase() === tx)
+		.sort((a, b) => a.messageIndexInTx - b.messageIndexInTx)
+	if (tickets.map((t) => t.messageIndexInTx).join() !== o.amounts.map((_, i) => i).join())
+		throw new Error(`the transaction's tickets sit at [${tickets.map((t) => t.messageIndexInTx)}], not one per amount`)
+	return tickets
 }

@@ -425,6 +425,18 @@ export const SUITES: Suite[] = [
 			count: rehearseListedAll(ON_STACK_PARTS),
 		},
 	},
+	// packages/bridge-core owns the cases: the policy signer's recovery on one stack that its with-stack boots and stops,
+	// each case starting and stopping its own signers. Not bounded here, and unlisted: the stack is a set of detached
+	// groups, and `vitest list` runs the setup that attaches to it. The stack deploys the bridge from its L1 build.
+	{
+		name: "policy-recovery",
+		tools: ["aztec", "foundry", "pool"],
+		prepare: [...L1_BUILD],
+		cwd: "packages/bridge-core",
+		command: ["bun", "run", "test:integration:recovery"],
+		passed: vitestPassed,
+		expected: 2,
+	},
 	// packages/testnet owns the part `pause`: the guardian's failure and recovery cases and `deploy`'s
 	// stale-build refusal, all at once, each on a bare local anvil with anvil's well-known keys. It lasts as
 	// long as its longest case, the CLI's 30-minute finality budget. Not bounded here: each case runs the CLI
@@ -478,6 +490,7 @@ export const JOBS: Job[] = [
 	{ name: "long-idle", minutes: 50, suites: ["local-stack-long-idle"] },
 	{ name: "pause-rehearsal", minutes: 45, suites: ["testnet-pause-rehearsal"] },
 	{ name: "stack-rehearsal", minutes: 45, suites: ["testnet-stack-rehearsal"] },
+	{ name: "policy-recovery", minutes: 30, suites: ["policy-recovery"] },
 	// 30 tests in about 21 minutes, its local network's boot included.
 	{ name: "labelled-token-net", minutes: 30, suites: ["labelled-token-net"] },
 	{ name: "real-wallet", minutes: 20, suites: ["real-wallet"] },

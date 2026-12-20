@@ -1,14 +1,11 @@
-import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
-import type { Address, Hex } from "viem"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
-import { type Cosign, type ExitProof, exitMessageHash, settleData } from "../../../src/client/exits-chain"
-import { sponsored } from "../../../src/client/payload"
+import { type Cosign, type ExitProof, settleData } from "../../../src/client/exits-chain"
 import { settlePublicParts, settleRequestFor } from "../../../src/client/settle-request"
 import type { ExitTicket } from "../../../src/client/types"
-import { send, sender } from "./support/actors"
+import { sender } from "./support/actors"
 import { exitKit, freshPayee } from "./support/exit-kit"
-import { type PolicySigner, policySigner, withoutS1, withS1 } from "./support/policy-kit"
-import { standInS1 } from "./support/stand-in-s1"
+import { type PolicySigner, policySigner, withoutS1 } from "./support/policy-kit"
+import { standInRagequits } from "./support/stand-in-s1"
 
 const k = exitKit("policy")
 let signer: PolicySigner
@@ -22,28 +19,6 @@ afterAll(async () => {
 })
 
 type Context = Awaited<ReturnType<typeof k.settleContext>>
-
-/**
- * Two identical ragequits of 10 under `label` to `payee`, sent from `holder` in one transaction that publishes the
- * stand-in S1 for both, and their tickets in message order.
- */
-async function identicalExits(c: Context, holder: AztecAddress, label: bigint, payee: Address): Promise<ExitTicket[]> {
-	const dev = k.dev()
-	const message = exitMessageHash(c.deployment, { kind: "ragequit", token: k.m.bridge.token, payee, amount: 10n, label })
-	const calls = await k.ragequitCalls(payee, label, [10n, 10n])
-	const s1 = await standInS1({
-		m: k.m,
-		dev,
-		from: holder,
-		payload: await sponsored(calls),
-		rollupVersion: c.deployment.rollupVersion,
-		exitMessageHashes: [message.toString() as Hex, message.toString() as Hex],
-	})
-	await send(dev, holder, await sponsored(await withS1(calls, dev.token, s1)))
-	const tickets = (await k.client().exitTickets({ payee })).sort((a, b) => a.messageIndexInTx - b.messageIndexInTx)
-	expect(tickets.map((t) => t.messageIndexInTx)).toEqual([0, 1])
-	return tickets
-}
 
 /** Each ticket's co-signature from the policy signer, against its proof's pin. */
 async function cosignEach(c: Context, tickets: readonly ExitTicket[], proofs: readonly ExitProof[]): Promise<Cosign[]> {
@@ -84,7 +59,7 @@ describe("the policy signer, out of process", () => {
 			const { client, holder, label } = await k.claimed(100n, [40n])
 			const payee = freshPayee()
 			const c = await k.settleContext()
-			const tickets = await identicalExits(c, holder.address, label, payee)
+			const tickets = await standInRagequits(k, c, { holder: holder.address, label, payee, amounts: [10n, 10n] })
 			for (const t of tickets) await k.until(client, t, "ready")
 			const proofs = await Promise.all(tickets.map(async (t) => (await k.witness(t))!))
 			const cosigns = await cosignEach(c, tickets, proofs)
