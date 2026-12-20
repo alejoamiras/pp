@@ -1,32 +1,24 @@
 import { L1_TO_L2_MSG_TREE_HEIGHT } from "@aztec-labs/constants"
-import type { Fr } from "@aztec-labs/foundation/curves/bn254"
-import type { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { BlockHeader } from "@aztec-labs/stdlib/tx"
 import { ragequitContentV1 } from "@pp/bridge-spec"
-import { noteHashNonce, uniqueNoteHash } from "@pp/bridge-spec/aztec/notes"
-import { spendNullifier } from "@pp/tee-policy/binder"
-import { siloedLabelledNote } from "@pp/tee-policy/notes"
 import type { CreatedNote, ExitEntry, SpentNote, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
-import { ValidityRefusedError } from "@pp/tee-policy/refusals"
-import { ValidityRequestV1Schema } from "@pp/tee-policy/requests"
-import { decodeTxEffectHint } from "@pp/tee-policy/tx-effect-hint"
-import { checkValidity } from "@pp/tee-policy/validity"
-import { type Effects, effectsOf } from "./effects"
-import { fail, ValidityRequestError } from "./errors"
+import {
+	effectsOf,
+	inRange,
+	inRangeNow,
+	messagesSent,
+	outputsWritten,
+	parsed,
+	policySigns,
+	type SimulatedEffects,
+	spendsMade,
+} from "./effects"
+import { fail } from "./errors"
 import { copyOf, type ValidityLink } from "./link"
 import { type WitnessNode, witnessAt } from "./witness"
-
-/** One L2→L1 message a simulation reports, with the contract that sent it. */
-export type SimulatedMessage = { contractAddress: AztecAddress; message: { recipient: EthAddress; content: Fr } }
-
-/**
- * What a transaction's simulation reports of its own effects: its nullifiers (the first is the transaction's own, drawn
- * again at send), its note hashes and its L2→L1 messages, each in the transaction's order.
- */
-export type SimulatedEffects = { nullifiers: readonly Fr[]; noteHashes: readonly Fr[]; l2ToL1Msgs: readonly SimulatedMessage[] }
 
 export type RagequitRequestInput = {
 	/** The protected outputs the simulation reports (`outputsOf`): the spent notes' change. */
@@ -38,110 +30,9 @@ export type RagequitRequestInput = {
 	simulated: SimulatedEffects
 }
 
-/**
- * `f`'s result; any throw, a `ValidityRequestError` included, is a fresh `INPUT_INVALID`: `f` reads the caller's
- * objects, and what they throw may hold an input.
- */
-function inRangeNow<T>(f: () => T): T {
-	try {
-		return f()
-	} catch {
-		return fail("INPUT_INVALID")
-	}
-}
-
-/** `f`'s result; a throw that is not already a refusal of this module is `INPUT_INVALID`: its message may hold an input. */
-async function inRange<T>(f: () => Promise<T>): Promise<T> {
-	try {
-		return await f()
-	} catch (e) {
-		if (e instanceof ValidityRequestError) throw e
-		return fail("INPUT_INVALID")
-	}
-}
-
-/** The caller's parts as the enclave parses them: a copy, refused as `INPUT_INVALID` when the wire format would refuse it. */
-async function parsed(wire: string): Promise<ValidityRequestV1> {
-	const r = await inRange(() => ValidityRequestV1Schema.safeParseAsync(JSON.parse(wire)))
-	return r.success ? r.data : fail("INPUT_INVALID")
-}
-
-/** The nullifier spending `spend` emits: its unique hash is the one its creating transaction holds under its own nonce. */
-async function nullifierOf(spend: SpentNote, token: AztecAddress): Promise<bigint> {
-	const t0 = decodeTxEffectHint(spend.creation.tx.txEffectsHints.txEffect)
-	const note = { owner: spend.owner.address, label: spend.label.toBigInt(), value: spend.value, randomness: spend.randomness.toBigInt() }
-	const siloed = await siloedLabelledNote(note, token)
-	const first = t0.nullifiers[0]?.toBigInt() ?? fail("INPUT_INVALID")
-	for (const [noteIndex, h] of t0.noteHashes.entries()) {
-		const unique = await uniqueNoteHash({
-			noteNonce: await noteHashNonce({ firstNullifier: first, noteIndex }),
-			siloedNoteHash: siloed,
-		})
-		if (unique === h.toBigInt()) return spendNullifier(spend.binder.nhkM, token, unique)
-	}
-	return fail("INPUT_INVALID")
-}
-
-/** The nullifiers the transaction makes besides its own first one are exactly the spends', each once. */
-async function spendsMade(spends: readonly SpentNote[], simulated: Effects, token: AztecAddress): Promise<void> {
-	const made = new Set(simulated.nullifiers.slice(1))
-	if (made.size !== simulated.nullifiers.length - 1) fail("INPUT_INVALID")
-	for (const s of spends) if (!made.delete(await nullifierOf(s, token))) fail("INPUT_INVALID")
-	if (made.size > 0) fail("INPUT_INVALID")
-}
-
-/** `n`'s hash at `noteIndex` of the transaction's note hashes: siloed, or made unique under that index's nonce. */
-async function heldAt(n: CreatedNote, noteIndex: number, h: bigint, first: bigint, token: AztecAddress): Promise<boolean> {
-	const note = { owner: n.owner, label: n.label.toBigInt(), value: n.value, randomness: n.randomness.toBigInt() }
-	const siloed = await siloedLabelledNote(note, token)
-	if (h === siloed) return true
-	return h === (await uniqueNoteHash({ noteNonce: await noteHashNonce({ firstNullifier: first, noteIndex }), siloedNoteHash: siloed }))
-}
-
-/**
- * The transaction's note hashes are exactly the outputs, one each and in order: an output it holds no hash for was
- * created and spent by it (`PENDING_SPEND`), and a hash no output accounts for is a note the S1 would not list.
- */
-async function outputsWritten(outputs: readonly CreatedNote[], simulated: Effects, token: AztecAddress): Promise<void> {
-	const first = simulated.nullifiers[0] ?? fail("INPUT_INVALID")
-	const free = new Set(simulated.noteHashes.keys())
-	let last = -1
-	for (const out of outputs) {
-		let found: number | undefined
-		for (const j of free) if (await heldAt(out, j, simulated.noteHashes[j]!, first, token)) found ??= j
-		if (found === undefined) return fail("PENDING_SPEND")
-		if (found < last) fail("INPUT_INVALID")
-		free.delete(found)
-		last = found
-	}
-	if (free.size > 0) fail("INPUT_INVALID")
-}
-
-/** The transaction's L2→L1 messages are the exits' and only those, in order: the hub's ragequit message to the portal for each part. */
-function exitsSent(exits: readonly ExitEntry[], simulated: Effects, core: ValidityRequestV1["core"]): void {
-	const hub = AztecAddress.fromStringUnsafe(core.hub).toString().toLowerCase()
-	const portal = core.portal.toLowerCase()
-	const sent = exits.flatMap((e) =>
-		e.parts.map((p) => ragequitContentV1({ payee: e.payee, amount: p.amount, label: p.label.toBigInt() })),
-	)
-	if (simulated.messages.length !== sent.length) fail("INPUT_INVALID")
-	for (const [i, content] of sent.entries()) {
-		const m = simulated.messages[i]!
-		if (m.sender !== hub || m.recipient !== portal || m.content !== content) fail("INPUT_INVALID")
-	}
-}
-
-/** `request`, once the shared policy signs it; a refusal is `POLICY_REFUSED` with the policy's code. */
-async function policySigns(request: ValidityRequestV1): Promise<ValidityRequestV1> {
-	try {
-		await checkValidity(request)
-		return request
-	} catch (e) {
-		throw e instanceof ValidityRefusedError
-			? new ValidityRequestError("POLICY_REFUSED", e.code)
-			: new ValidityRequestError("INPUT_INVALID")
-	}
-}
+/** The hub's ragequit message content for each part of `exits`, in order. */
+const contentsOf = (exits: readonly ExitEntry[]): bigint[] =>
+	exits.flatMap((e) => e.parts.map((p) => ragequitContentV1({ payee: e.payee, amount: p.amount, label: p.label.toBigInt() })))
 
 /**
  * The request for the S1 of a transaction whose only effects are ragequits: it spends `spends`, writes `o.outputs` as
@@ -183,7 +74,7 @@ export async function ragequitValidityRequest(
 	if (!draft.spends.length || !draft.exits.length || !ragequits) return fail("INPUT_INVALID")
 	const token = AztecAddress.fromStringUnsafe(draft.core.token)
 	await inRange(async () => {
-		exitsSent(draft.exits, simulated, draft.core)
+		messagesSent(contentsOf(draft.exits), simulated, draft.core)
 		await spendsMade(draft.spends, simulated, token)
 		await outputsWritten(draft.outputs, simulated, token)
 	})
