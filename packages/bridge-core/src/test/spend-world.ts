@@ -108,6 +108,14 @@ export type SimulatedParts = {
 	sides?: SideEffects
 }
 
+/** `xs`'s entries, in an array whose own iterator yields only the first `shown` of them. */
+export const yieldingFirst = <T>(xs: readonly T[], shown: number): T[] =>
+	Object.assign([...xs], {
+		*[Symbol.iterator]() {
+			yield* xs.slice(0, shown)
+		},
+	})
+
 const randoms = (n: number) => Array.from({ length: n }, () => Fr.random())
 
 /**

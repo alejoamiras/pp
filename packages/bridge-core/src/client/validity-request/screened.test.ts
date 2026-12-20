@@ -8,7 +8,7 @@ import { seededSigner } from "@pp/tee-policy/fixtures/synthetic"
 import type { AspLiveness, CreatedNote, SpentNote, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../../artifacts"
-import { codeOf, errorOf, linkOf, nodeOver, type SideEffects, simulationOf, wire } from "../../test/spend-world"
+import { codeOf, errorOf, linkOf, nodeOver, type SideEffects, simulationOf, wire, yieldingFirst } from "../../test/spend-world"
 import type { SimulatedEffects } from "./effects"
 import { ValidityRequestError } from "./errors"
 import { type ScreenedRequestInput, screenedValidityRequest } from "./screened"
@@ -191,6 +191,7 @@ describe("screenedValidityRequest", () => {
 		let reads = 0
 		const node = nodeOver(w, () => reads++)
 		const many = (n: number) => Array.from({ length: n }, () => Fr.random())
+		const sent = await simulationOf(w.core, { spends: w.request.spends, outputs, contents: [() => 1n] })
 		const cases: [string, Edit, string][] = [
 			["no nullifier for the spend", { simulated: { ...sim, nullifiers: others } }, "INPUT_INVALID"],
 			[
@@ -210,6 +211,26 @@ describe("screenedValidityRequest", () => {
 				"INPUT_INVALID",
 			],
 			["a message to the portal", { messages: [() => 1n] }, "INPUT_INVALID"],
+			[
+				"the spend's nullifier made twice, the second past what the array's iterator yields",
+				{ simulated: { ...sim, nullifiers: yieldingFirst([...sim.nullifiers, spent], sim.nullifiers.length) } },
+				"INPUT_INVALID",
+			],
+			[
+				"the recipient's note held twice, the second past what the array's iterator yields",
+				{
+					simulated: {
+						...siloed,
+						noteHashes: yieldingFirst([...siloed.noteHashes, siloed.noteHashes[0]!], siloed.noteHashes.length),
+					},
+				},
+				"INPUT_INVALID",
+			],
+			[
+				"a message the array's iterator does not yield",
+				{ simulated: { ...sim, l2ToL1Msgs: yieldingFirst(sent.l2ToL1Msgs, 0) } },
+				"INPUT_INVALID",
+			],
 			["no spend", { spends: [] }, "INPUT_INVALID"],
 			[
 				"65 nullifiers",

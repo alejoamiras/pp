@@ -38,33 +38,30 @@ function primitive<T extends "bigint" | "string">(v: unknown, type: T): T extend
 	return v as T extends "bigint" ? bigint : string
 }
 
-/** `xs` when a transaction holds no more than `max` of them, as the policy's transaction-effect schema allows. */
-function atMost<T>(xs: T[], max: number): T[] {
-	if (xs.length > max) throw new RangeError("more effects than a transaction holds")
-	return xs
+/**
+ * `f` of each of `xs`'s entries, read once by index up to a length read once, which must be a count of at most `max`,
+ * as the policy's transaction-effect schema allows. `xs` must be an array; its iterator and methods are never called,
+ * so what is copied is every entry it holds.
+ */
+function entriesOf<T, U>(xs: readonly T[], max: number, f: (x: T) => U): U[] {
+	if (!Array.isArray(xs)) throw new TypeError("not an array")
+	const n: unknown = xs.length
+	if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0 || n > max)
+		throw new RangeError("not a count of effects a transaction holds")
+	const out: U[] = []
+	for (let i = 0; i < n; i++) out.push(f(xs[i] as T))
+	return out
 }
 
-/**
- * `s` in fresh arrays of primitives, each no longer than a transaction holds: `Array.from` builds them itself, so no
- * array of the caller's is kept.
- */
+/** `s` in fresh arrays of primitives, each no longer than a transaction holds; no array of the caller's is kept. */
 export const effectsOf = (s: SimulatedEffects): Effects => ({
-	nullifiers: atMost(
-		Array.from(s.nullifiers, (n) => primitive(n.toBigInt(), "bigint")),
-		MAX_NULLIFIERS_PER_TX,
-	),
-	noteHashes: atMost(
-		Array.from(s.noteHashes, (h) => primitive(h.toBigInt(), "bigint")),
-		MAX_NOTE_HASHES_PER_TX,
-	),
-	messages: atMost(
-		Array.from(s.l2ToL1Msgs, ({ contractAddress, message }) => ({
-			sender: primitive(contractAddress.toString(), "string").toLowerCase(),
-			recipient: primitive(message.recipient.toString(), "string").toLowerCase(),
-			content: primitive(message.content.toBigInt(), "bigint"),
-		})),
-		MAX_L2_TO_L1_MSGS_PER_TX,
-	),
+	nullifiers: entriesOf(s.nullifiers, MAX_NULLIFIERS_PER_TX, (n) => primitive(n.toBigInt(), "bigint")),
+	noteHashes: entriesOf(s.noteHashes, MAX_NOTE_HASHES_PER_TX, (h) => primitive(h.toBigInt(), "bigint")),
+	messages: entriesOf(s.l2ToL1Msgs, MAX_L2_TO_L1_MSGS_PER_TX, ({ contractAddress, message }) => ({
+		sender: primitive(contractAddress.toString(), "string").toLowerCase(),
+		recipient: primitive(message.recipient.toString(), "string").toLowerCase(),
+		content: primitive(message.content.toBigInt(), "bigint"),
+	})),
 })
 
 /**

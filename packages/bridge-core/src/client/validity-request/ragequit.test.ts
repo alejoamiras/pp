@@ -16,7 +16,7 @@ import { ValidityRefusedError } from "@pp/tee-policy/refusals"
 import { checkValidity } from "@pp/tee-policy/validity"
 import { describe, expect, it } from "vitest"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../../artifacts"
-import { codeOf, errorOf, linkOf, nodeOver, simulationOf as transferSimulation, wire } from "../../test/spend-world"
+import { codeOf, errorOf, linkOf, nodeOver, simulationOf as transferSimulation, wire, yieldingFirst } from "../../test/spend-world"
 import {
 	type RagequitRequestInput,
 	ragequitValidityRequest,
@@ -247,9 +247,30 @@ describe("ragequitValidityRequest", () => {
 		const given = [sim.nullifiers[0]!, Fr.random()]
 		const read = given.map((n) => n.toBigInt())
 		const nullifiers = Object.assign(given, { map: () => read })
-		const pending = build(w, { simulated: { ...sim, nullifiers } })
+		const link = await linkOf(w)
+		const { spends, outputs, exits } = w.request
+		const pending = ragequitValidityRequest(nodeOver(w), link, spends, {
+			outputs,
+			exits,
+			anchor: w.anchor,
+			simulated: { ...sim, nullifiers },
+		})
 		read[1] = sim.nullifiers[1]!.toBigInt()
 		expect(await codeOf(pending)).toBe("INPUT_INVALID")
+	})
+
+	it("reads every entry of the simulation's arrays, whatever their own iterator yields, and refuses one that is not an array", async () => {
+		const w = await ragequitWorld(CLASSES)
+		const sim = await simulationOf(w.core, w.request)
+		const { nullifiers: n, noteHashes: h, l2ToL1Msgs: m } = sim
+		const edits: Edit[] = [
+			{ simulated: { ...sim, nullifiers: yieldingFirst([...n, Fr.random()], n.length) } },
+			{ simulated: { ...sim, noteHashes: yieldingFirst([...h, Fr.random()], h.length) } },
+			{ simulated: { ...sim, l2ToL1Msgs: yieldingFirst([...m, m[0]!], m.length) } },
+			{ simulated: { ...sim, noteHashes: {} as unknown as Fr[] } },
+			{ simulated: { ...sim, noteHashes: "" as unknown as Fr[] } },
+		]
+		expect(await Promise.all(edits.map((e) => codeOf(build(w, e))))).toEqual(edits.map(() => "INPUT_INVALID"))
 	})
 
 	it("refuses exactly what the policy refuses, over the world's changes and edits, when the simulation makes the request's parts", async () => {
