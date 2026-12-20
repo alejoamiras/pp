@@ -28,7 +28,7 @@ await main(async () => {
 	assertDeployable(d)
 	const mismatch = deployBuildMismatch(mode, process.env)
 	if (mismatch) throw new GuardError("build", `the forge build is not the committed one: ${mismatch}`)
-	const teeRegistry = teeRegistryFor(d.network.l1ChainId)
+	const teeRegistry = await teeRegistryFor(mode, l1)
 	const { L1_DEPLOYER_KEY, L2_DEPLOYER_SECRET } = readKeys(RUN_KEYS.deploy, mode, { env: process.env }, l1AddressOf)
 	const deployerKey = L1_DEPLOYER_KEY as `0x${string}`
 	const l2Secret = L2_DEPLOYER_SECRET as `0x${string}`

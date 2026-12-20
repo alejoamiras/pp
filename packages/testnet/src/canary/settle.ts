@@ -28,10 +28,11 @@ export async function burnTickets(c: ExitContext, reads = TICKET_READS): Promise
 }
 
 /**
- * Waits for an Outbox root to cover every ticket, within one shared budget, then settles each and checks
- * what the portal paid. Each settled burn enters the report as it settles.
+ * Names the burns `tickets` cover, then waits for an Outbox root to cover every ticket, within one shared budget,
+ * then settles each and checks what the portal paid. Each settled burn enters the report as it settles.
  */
 export async function epochThenSettle(c: ExitContext, tickets: readonly ExitTicket[]): Promise<void> {
+	report("tickets", { burns: tickets.map((t) => t.l2TxHash).join(" ") })
 	await c.report.step("epochProof", async () => {
 		const t0 = performance.now()
 		const deadline = Date.now() + c.epochProofBudgetMs

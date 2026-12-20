@@ -15,6 +15,7 @@ import { PORTAL_FACTORY_ABI } from "../../src/factory-abi"
 import type { L1Ctx } from "../l1-ctx"
 import { type ExpectedBindings, rollupEndpointsOf } from "../../src/generation-bindings"
 import { hubTokenFor } from "../../src/hub-l2"
+import { registeredTee } from "../../src/tee-registry"
 import type { StackManifest } from "../../src/stack-manifest"
 import { openDeployJournal } from "../deploy-manifest"
 import { type AztecNode, deployGeneration, type GenerationRecord, type L2Ctx, NO_ASP_REGISTRY, preCreateToken } from "../generation"
@@ -50,7 +51,7 @@ export type DeployBridgeOptions = {
 	guardian?: Address
 	/** The ASP registry's operators; absent, the hub and its token get the zero registry. */
 	registry?: { poster: Hex; birthIntake: Hex }
-	/** The enclave registry every portal of the generation takes exit co-signatures from. */
+	/** The enclave registry every portal of the generation takes exit co-signatures from; it must hold a key already. */
 	teeRegistry: Address
 	/** Only an orchestrator passes this, before its heartbeat runs; absent, blocks come from beats. */
 	forceBlock?: () => Promise<void>
@@ -181,8 +182,12 @@ export function deployerWalletOptions(o: Pick<DeployBridgeOptions, "aztecNode" |
 /**
  * Deploys a generation and pre-creates the pool asset's portal, with entries paused. The deployer's
  * PXE is stopped before this rejects; on success the caller owns `stop()` from the moment it returns.
+ * @throws Error before the PXE starts and before any send when `teeRegistry` holds no registered key ({@link registeredTee})
  */
 export async function deployBridgeGeneration(o: DeployBridgeOptions): Promise<UnopenedBridge> {
+	const l1 = l1For(o)
+	// Before the PXE starts and before any send, the deployer's account and the ASP registry included.
+	await registeredTee(l1.pub, o.teeRegistry)
 	const node = createNode(o.aztecNode)
 	const wallet = (await createL2Wallet(deployerWalletOptions(o))) as unknown as Wallet
 	let stopped: Promise<void> | undefined
@@ -191,7 +196,6 @@ export async function deployBridgeGeneration(o: DeployBridgeOptions): Promise<Un
 		return stopped
 	}
 	try {
-		const l1 = l1For(o)
 		const l2 = await l2For(o, wallet, node)
 		const { gen, block, registry } = await deployOnto(o, l1, l2)
 		const expected: ExpectedBindings = {
