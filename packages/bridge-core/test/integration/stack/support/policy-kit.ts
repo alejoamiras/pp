@@ -24,7 +24,7 @@ import { labelledTokenArtifact } from "../../../../src/artifacts"
 import type { Cosign } from "../../../../src/client/exits-chain"
 import { callPayload } from "../../../../src/client/payload"
 import type { SettlePublicParts } from "../../../../src/client/settle-request"
-import { fundedIndex, sender } from "./actors"
+import { fundedIndex, oweBeats } from "./actors"
 import type { AttachedStack } from "./stack"
 
 /** `VALIDITY_PAYLOAD_CAPSULE` of `labelled_token/src/validity.nr`. */
@@ -110,16 +110,13 @@ export async function startPolicySigner(m: AttachedStack, o: { signatureLimit?: 
 		/**
 		 * `req`'s co-signature once the host takes its archive. The host reads the rollup at L1's finalized block, two
 		 * behind the latest on the stack's anvil, and an idle stack mines nothing: a checkpoint proven in the newest block
-		 * stays unfinalized until more work comes. So each refusal for an unproven archive first sends an Ethereum
-		 * transfer, which owes the heartbeat two beats.
+		 * stays unfinalized until more work comes. So each refusal for an unproven archive first owes the heartbeat beats.
 		 */
 		async function cosignSettleOnceFinal(req: SettleRequestV2): Promise<Answer<Cosign>> {
-			const l1 = await sender(m)
 			for (const end = Date.now() + FINAL_WAIT_MS; ; ) {
 				const answer = await cosignSettle(req)
 				if (answer.ok || answer.error !== "ARCHIVE_UNPROVEN" || Date.now() > end) return answer
-				const hash = await l1.sendTransaction({ account: l1.account!, chain: l1.chain, to: l1.account!.address, value: 0n })
-				await reader.waitForTransactionReceipt({ hash })
+				await oweBeats(m)
 				await new Promise((r) => setTimeout(r, 2_000))
 			}
 		}

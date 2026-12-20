@@ -21,7 +21,7 @@ import { LOCAL_TIMING } from "../../../../src/client/timing"
 import type { BridgeReceipt, ExitStatus, ExitTicket } from "../../../../src/client/types"
 import { withOneOutputSeed } from "../../../../src/output-seed"
 import { memoryStore } from "../../../../src/test/client-fakes"
-import { type Account, account, type Device, device, type Owner, owner, seedOf, send, sender, sessionOf } from "./actors"
+import { type Account, account, type Device, device, type Owner, oweBeats, owner, seedOf, send, sender, sessionOf } from "./actors"
 import { attached, l1Client } from "./stack"
 
 /** Each status poll waits this long; the heartbeat ticks every 2 s. */
@@ -174,12 +174,10 @@ export function exitKit(name: string) {
 			const tip = await dev.node.getBlockData(await dev.node.getBlockNumber())
 			return Math.floor(Number(tip?.header.globalVariables.slotNumber) / Number(epochDuration))
 		}
-		const l1 = await sender(m)
 		for (let i = 0; i < 20; i++) {
 			if ((await tipEpoch()) > epoch) return
 			const before = await dev.node.getBlockNumber()
-			const hash = await l1.sendTransaction({ account: l1.account!, chain: l1.chain, to: l1.account!.address, value: 0n })
-			await chain.waitForTransactionReceipt({ hash })
+			await oweBeats(m)
 			for (let j = 0; (await dev.node.getBlockNumber()) <= before; j++) {
 				if (j === 60) throw new Error("no Aztec block followed an Ethereum transfer within 60 s")
 				await new Promise((r) => setTimeout(r, POLL_MS))
