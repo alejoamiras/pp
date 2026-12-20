@@ -84,9 +84,10 @@ describe("enclave package store", () => {
 
 	test("nothing the image runs, its packages' files included, imports a pruned package other than as a type, and its own run-time loads are the listed ones", async () => {
 		// The Dockerfile's module-graph check finds the same thing, but only inside an image build.
+		// The Dockerfile deletes every test file and the enclave's `src/testing`, and nothing else.
 		const entrypoints = ["packages/tee-enclave/src", "packages/tee-policy/src"].flatMap((dir) =>
 			[...new Bun.Glob("**/*.ts").scanSync(join(ROOT, dir))]
-				.filter((f) => !f.endsWith(".test.ts") && !f.startsWith("testing/"))
+				.filter((f) => !f.endsWith(".test.ts") && !(dir === "packages/tee-enclave/src" && f.startsWith("testing/")))
 				.map((f) => join(ROOT, dir, f)),
 		)
 		const packageOf = (spec: string) =>
