@@ -389,6 +389,15 @@ describe("publishedS1", () => {
 		const { request: another } = await signedBy(privateKey)
 		expect(await codeOf(publishedS1(registered, REGISTRY, signed, another))).toBe("S1_INVALID")
 		expect(await codeOf(publishedS1(registered, REGISTRY, signed, { ...request, kind: "screened" }))).toBe("S1_INVALID")
+		// Checked against the request as given, whatever the caller changes once the call is made.
+		const live = { ...request }
+		const pending = publishedS1(registered, REGISTRY, signed, live)
+		live.outputs = []
+		expect((await pending).siloedNoteHashes).toEqual(signed.siloedNoteHashes)
+		const stale: typeof request = { ...request, outputs: [] }
+		const later = publishedS1(registered, REGISTRY, signed, stale)
+		stale.outputs = request.outputs
+		expect(await codeOf(later)).toBe("S1_INVALID")
 	})
 
 	it("refuses a response of another shape", async () => {
