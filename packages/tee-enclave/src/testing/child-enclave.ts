@@ -1,10 +1,10 @@
 // The mock enclave as a child process, and its wire, for the test files that drive it. The image deletes `src/testing/`.
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
-import { killGroup, type OwnedChild, own } from "@pp/run-isolation/process"
 
 import { type ChildProcess, spawn } from "node:child_process"
 import { readFileSync, rmSync, statSync } from "node:fs"
 import * as net from "node:net"
+import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 
 import { FrameReader, frame } from "../framing"
@@ -73,10 +73,74 @@ function stillThere(ring: Ring): boolean {
  */
 export const NO_NATIVE_BB: Record<string, string> = { BB_BINARY_PATH: fileURLToPath(new URL("./no-native-bb", import.meta.url)) }
 
-/** How long an enclave gets to end on SIGTERM before its group is killed. */
+/** How long an enclave's group gets to end on SIGTERM before it is killed. */
 const REAP_GRACE_MS = 5_000
 
-const spawned = new Set<OwnedChild>()
+type Spawned = { child: ChildProcess; exited: Promise<void> }
+
+const spawned = new Set<Spawned>()
+
+const running = ({ child }: Spawned) => child.exitCode === null && child.signalCode === null
+
+function exitedWithin({ exited }: Spawned, ms: number): Promise<boolean> {
+	return new Promise((resolve) => {
+		const timer = setTimeout(() => resolve(false), Math.max(0, ms))
+		void exited.then(() => {
+			clearTimeout(timer)
+			resolve(true)
+		})
+	})
+}
+
+/** Whether `pid` names a live process; EPERM still means one exists. */
+function exists(pid: number): boolean {
+	try {
+		process.kill(pid, 0)
+		return true
+	} catch (err) {
+		return (err as NodeJS.ErrnoException).code === "EPERM"
+	}
+}
+
+/**
+ * Signals group `pgid`, whose leader had pid `pgid`. Once that leader has exited a live member keeps the number reserved,
+ * so a process holding it since is a stranger and the group is left alone.
+ */
+function signalGroup(enclave: Spawned, pgid: number, signal: NodeJS.Signals): void {
+	if (!running(enclave) && exists(pgid)) return
+	try {
+		process.kill(-pgid, signal)
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err
+	}
+}
+
+async function groupGoneBy(pgid: number, deadline: number): Promise<boolean> {
+	for (;;) {
+		try {
+			process.kill(-pgid, 0)
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code === "ESRCH") return true
+		}
+		if (performance.now() >= deadline) return false
+		await sleep(20)
+	}
+}
+
+/**
+ * Ends `enclave`'s group: SIGTERM to the enclave alone, then to whatever of its group outlives it, SIGKILL past the grace.
+ * A deliberate copy of @pp/run-isolation's killGroup order: the fence keeps tee-enclave from importing that workspace.
+ */
+async function stopGroup(enclave: Spawned, pgid: number): Promise<void> {
+	const deadline = performance.now() + REAP_GRACE_MS
+	if (running(enclave)) enclave.child.kill("SIGTERM")
+	const leaderGone = await exitedWithin(enclave, REAP_GRACE_MS)
+	if (leaderGone) signalGroup(enclave, pgid, "SIGTERM")
+	if (leaderGone && (await groupGoneBy(pgid, deadline))) return
+	signalGroup(enclave, pgid, "SIGKILL")
+	await exitedWithin(enclave, REAP_GRACE_MS)
+	await groupGoneBy(pgid, performance.now() + REAP_GRACE_MS)
+}
 
 /**
  * Stops every enclave `startChildEnclave` spawned, each by its process group, for a file's `afterAll`: SIGTERM first, so
@@ -86,10 +150,12 @@ const spawned = new Set<OwnedChild>()
  */
 export async function reapChildEnclaves(): Promise<Ring[]> {
 	const left = await Promise.all(
-		[...spawned].map(async (owned) => {
-			spawned.delete(owned)
-			const rings = owned.child.pid === undefined ? [] : ringsOf(owned.child.pid)
-			await killGroup(owned, REAP_GRACE_MS)
+		[...spawned].map(async (enclave) => {
+			spawned.delete(enclave)
+			const pgid = enclave.child.pid
+			if (pgid === undefined) return []
+			const rings = ringsOf(pgid)
+			await stopGroup(enclave, pgid)
 			const stale = rings.filter(stillThere)
 			for (const ring of stale) rmSync(ring.path, { force: true })
 			return stale
@@ -108,7 +174,7 @@ export async function startChildEnclave(env: Record<string, string> = {}): Promi
 		env: { ...process.env, ...env, OXIDE_TEE_LISTEN_PORT: "0" },
 		stdio: ["ignore", "pipe", "pipe"],
 	})
-	spawned.add(own(child))
+	spawned.add({ child, exited: new Promise((resolve) => child.once("exit", () => resolve())) })
 	let output = ""
 	const port = await new Promise<number>((resolve, reject) => {
 		const take = (chunk: Buffer) => {

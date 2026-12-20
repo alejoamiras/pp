@@ -1,5 +1,3 @@
-import { groupAlive } from "@pp/run-isolation/process-group"
-
 import { existsSync, statSync } from "node:fs"
 import { setTimeout as sleep } from "node:timers/promises"
 
@@ -8,6 +6,15 @@ import { describe, expect, it } from "vitest"
 import { type Ring, reapChildEnclaves, ringsOf, startChildEnclave } from "./testing/child-enclave"
 
 const RINGS_MS = 20_000
+
+const groupGone = (pgid: number) => {
+	try {
+		process.kill(-pgid, 0)
+		return false
+	} catch (err) {
+		return (err as NodeJS.ErrnoException).code === "ESRCH"
+	}
+}
 
 const present = (ring: Ring) => {
 	try {
@@ -39,6 +46,6 @@ describe.skipIf(!existsSync("/proc/self/maps"))("reaping a child enclave", () =>
 
 		expect(leftBehind, "rings the stopped enclave left for the reaper to remove").toEqual([])
 		expect(rings.filter(present)).toEqual([])
-		expect(groupAlive(pid)).toBe(false)
+		expect(groupGone(pid)).toBe(true)
 	}, 60_000)
 })
