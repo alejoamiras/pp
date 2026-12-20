@@ -15,7 +15,7 @@ import { CanaryError } from "../report"
 import type { OpenedRequest } from "../token"
 import { REQUEST_AMOUNT } from "./amounts"
 import type { CanaryContext } from "./context"
-import { type Holder, landed, sendProven, until, waitApproved } from "./l2"
+import { type Holder, landed, proveAndLand, sendProven, until, waitApproved } from "./l2"
 
 /** One `RequestPaid` log, its addresses as integers. */
 export type PaidLog = { commitment: bigint; payer: bigint; amount: bigint; ephX: bigint; intake: bigint }
@@ -61,8 +61,8 @@ async function paidLogs(node: AztecNode, token: AztecAddress, txHash: TxHash): P
 }
 
 /**
- * Opens a request to the holder, pays `REQUEST_AMOUNT` into it from the holder's public balance, and waits for
- * the paid note in the wallet and for a root that approves its label.
+ * Opens a request to the holder, pays `REQUEST_AMOUNT` into it from the holder's public balance, waits for the paid
+ * public note in the wallet and for a root that approves its label, then unshields the note back to the public balance.
  * @throws CanaryError `REQUEST_PAID` when `requestProblems` finds any; `NOTES_NOT_SYNCED` or `BIRTH_ROOT_TIMEOUT`
  *   when the wallet or the bot never catches up
  */
@@ -91,10 +91,11 @@ export async function payOwnRequest(c: CanaryContext, h: Holder): Promise<void> 
 	if (problems.length) throw new CanaryError("FAILED", "REQUEST_PAID", problems.join("; "))
 	report("request-paid", { label: code.label, txHash: payment.txHash.toString(), expiryOffsetSec: expiryOffset(payment) })
 	await until(
-		() => h.token.labels(),
+		() => h.token.publicNotes(),
 		(rs) => rs.some((r) => r.label === code.label && r.balance === REQUEST_AMOUNT),
 		"NOTES_NOT_SYNCED",
 		"the paid request's note never showed in the wallet",
 	)
 	await waitApproved(c, code.label, "requestRoot", "request")
+	await proveAndLand(c, h, "requestUnshield", await h.token.unshieldPublicNotes(REQUEST_AMOUNT, code.label))
 }

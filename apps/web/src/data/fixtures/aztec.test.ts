@@ -122,12 +122,16 @@ describe("the fixture Aztec port", () => {
 
 	test("a batch pays every label's part in one transaction, and a fault or a revert at inclusion leaves every label as it was", async () => {
 		const w = createWorld({ chainId: 31337, storage: null })
-		approveBirths(w)
+		const second = 0x5ecdn
+		w.update((s) => {
+			s.aztecNotes.push({ owner: ACCOUNTS.aztec, label: second, value: 12_500_000n })
+			s.allowList.pool.push(second)
+		})
 		const aztec = fixtureAztec(w)
 		const [from, to] = [ACCOUNTS.aztec, ACCOUNTS.aztec2]
 		const sends = [
 			{ label: LABELS.active, amount: 30_000_000n },
-			{ label: LABELS.shielded, amount: 2_000_000n },
+			{ label: second, amount: 2_000_000n },
 		]
 		const before = structuredClone(w.s.aztecNotes)
 		w.update((s) => void s.faults.fail.push({ op: "transferPrivate", code: "REVERTED" }))
@@ -137,24 +141,79 @@ describe("the fixture Aztec port", () => {
 		// The later label leaves the list after the handoff, before the wallet proves: its check fails, so no part applies.
 		const revoke = () =>
 			w.update((s) => {
-				s.allowList.birth = s.allowList.birth.filter((l) => l !== LABELS.shielded)
+				s.allowList.pool = s.allowList.pool.filter((l) => l !== second)
 			})
 		await expect(aztec.transferBatch(from, { to, sends }, { epoch: 0, handoff: revoke })).resolves.toMatchObject({ status: "reverted" })
 		expect(w.s.aztecNotes).toEqual(before)
-		approveBirths(w)
-		w.update((s) => void s.allowList.birth.push(LABELS.shielded))
+		w.update((s) => void s.allowList.pool.push(second))
 		await expect(aztec.transferBatch(from, { to, sends }, { epoch: 0, handoff: () => {} })).resolves.toMatchObject({
 			status: "success",
 		})
 		const held = (owner: typeof from) => w.s.aztecNotes.filter((n) => n.owner === owner).map((n) => [n.label, n.value])
 		expect(held(to)).toEqual([
 			[LABELS.active, 30_000_000n],
-			[LABELS.shielded, 2_000_000n],
+			[second, 2_000_000n],
 		])
 		expect(held(from)).toEqual([
 			[LABELS.revoked, 6_000_000n],
 			[LABELS.active, 10_000_000n],
-			[LABELS.shielded, 10_500_000n],
+			[second, 10_500_000n],
 		])
+	})
+})
+
+describe("the fixture's public notes", () => {
+	const hooks = (handoff = vi.fn()) => ({ epoch: 0, handoff })
+
+	test("a shield and a payment land among the recipient's public notes, never its private labels, and the bot still admits their labels", async () => {
+		const w = createWorld({ chainId: 31337, storage: null })
+		const aztec = fixtureAztec(w)
+		const [me, other] = [ACCOUNTS.aztec, ACCOUNTS.aztec2]
+		const privateBefore = await aztec.balancesByLabel(other)
+		await aztec.shield(me, { to: other, amount: 4_000_000n }, hooks())
+		await aztec.openRequest(other, hooks())
+		const request = w.s.requests?.[0]
+		if (!request?.ephX) throw new Error("the opening kept no code")
+		const code = { commitment: request.commitment, key: request.key, ephX: request.ephX }
+		await aztec.payRequest(me, { code, amount: 3_000_000n }, hooks())
+		const born = await aztec.publicNotesByLabel(other)
+		expect(born.rows.map((r) => r.balance).sort()).toEqual([3_000_000n, 4_000_000n])
+		expect(born.rows.map((r) => r.label)).toContain(request.label)
+		expect(await aztec.balancesByLabel(other)).toEqual(privateBefore)
+		expect(w.s.allowList.pendingBirths).toEqual(expect.arrayContaining(born.rows.map((r) => r.label)))
+	})
+
+	test("no private spend can take a public note, even once the list admits its label", async () => {
+		const w = createWorld({ chainId: 31337, storage: null })
+		approveBirths(w)
+		const aztec = fixtureAztec(w)
+		const owner = ACCOUNTS.aztec
+		const handoff = vi.fn()
+		const at = { to: ACCOUNTS.aztec2, payee: ACCOUNTS.sender, amount: 1n, label: LABELS.shielded }
+		for (const op of ["transferPrivate", "unshield", "exitPrivate"] as const)
+			await expect(aztec[op](owner, at, hooks(handoff)), op).rejects.toMatchObject({ code: "OVER_NOTE_CAP" })
+		await expect(aztec.ragequit(owner, at, hooks(handoff))).rejects.toMatchObject({ code: "NO_EXACT_CHUNKS" })
+		expect(handoff).not.toHaveBeenCalled()
+		expect(await aztec.publicNoteValues(owner, LABELS.shielded)).toEqual([12_500_000n])
+	})
+
+	test("their unshield moves the amount to the public balance and keeps the change under the label; a zero or uncovered amount sends nothing", async () => {
+		const w = createWorld({ chainId: 31337, storage: null })
+		const aztec = fixtureAztec(w)
+		const owner = ACCOUNTS.aztec
+		const handoff = vi.fn()
+		const unshield = (amount: bigint) => aztec.unshieldPublicNotes(owner, { amount, label: LABELS.shielded }, hooks(handoff))
+		await expect(unshield(0n)).rejects.toMatchObject({ code: "AMOUNT_INVALID" })
+		await expect(unshield(12_500_001n)).rejects.toMatchObject({ code: "OVER_NOTE_CAP" })
+		expect([handoff.mock.calls.length, w.s.sent.aztec]).toEqual([0, 0])
+		const pub = await aztec.publicBalance(owner)
+		await expect(unshield(10_000_000n)).resolves.toMatchObject({ status: "success" })
+		expect(await aztec.publicNoteValues(owner, LABELS.shielded)).toEqual([2_500_000n])
+		expect(await aztec.publicBalance(owner)).toBe(pub + 10_000_000n)
+		w.update((s) => void s.faults.fail.push({ op: "unshieldPublicNotes", code: "REVERTED" }))
+		await expect(unshield(2_500_000n)).resolves.toMatchObject({ status: "reverted" })
+		expect(await aztec.publicNoteValues(owner, LABELS.shielded)).toEqual([2_500_000n])
+		await expect(unshield(2_500_000n)).resolves.toMatchObject({ status: "success" })
+		expect((await aztec.publicNotesByLabel(owner)).rows).toEqual([])
 	})
 })

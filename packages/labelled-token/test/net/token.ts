@@ -92,3 +92,18 @@ export async function values(token: Contract, owner: AztecAddress, label: bigint
 	const page = resultOf<unknown>(await token.methods.private_notes_by_label(owner, label, 0).simulate({ from: owner } as never))
 	return entries(page).map((v) => BigInt(v as bigint))
 }
+
+/** `labels` over `owner`'s public notes: shield births and paid requests. */
+export async function publicNoteLabels(token: Contract, owner: AztecAddress): Promise<[bigint, bigint][]> {
+	const page = resultOf<unknown>(await token.methods.public_note_balances_by_label(owner, 0).simulate({ from: owner } as never))
+	return entries(page).map((e) => {
+		const [label, sum] = Object.values(e as object) as [bigint, bigint]
+		return [BigInt(label), BigInt(sum)]
+	})
+}
+
+/** `values` over `owner`'s public notes. */
+export async function publicNoteValues(token: Contract, owner: AztecAddress, label: bigint): Promise<bigint[]> {
+	const page = resultOf<unknown>(await token.methods.public_notes_by_label(owner, label, 0).simulate({ from: owner } as never))
+	return entries(page).map((v) => BigInt(v as bigint))
+}

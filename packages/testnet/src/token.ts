@@ -27,6 +27,12 @@ export type TokenView = {
 	labels(): Promise<LabelRow[]>
 	/** The values of the account's `label` notes, largest first. */
 	values(label: bigint): Promise<bigint[]>
+	/** Every label of the account's public notes (shield births, paid requests), with its balance. */
+	publicNotes(): Promise<LabelRow[]>
+	/** The account's public balance. */
+	publicBalance(): Promise<bigint>
+	/** A move of `amount` of the account's `label` public notes to its public balance; it reads no root. */
+	unshieldPublicNotes(amount: bigint, label: bigint): Promise<ExecutionPayload>
 	transfer(to: AztecAddress, amount: bigint, label: bigint, path: LabelPath): Promise<ExecutionPayload>
 	unshield(amount: bigint, label: bigint, path: LabelPath): Promise<ExecutionPayload>
 	/** A shield of the account's public `amount` into a note for `to`. */
@@ -76,15 +82,21 @@ export function tokenView(wallet: unknown, token: AztecAddress, owner: AztecAddr
 	const call = (name: string, ...args: unknown[]) => request(name, args, [])
 	/** A call that writes the token's protected outputs, so its transaction carries a fresh output seed. */
 	const spend = (name: string, ...args: unknown[]) => request(name, args, [outputSeedCapsule(token)])
+	const labelRows = (name: string) =>
+		allPages(async (start) => {
+			const rows = await view(name, owner, start)
+			return rows.map((e) => {
+				const [label, balance] = Object.values(e as object) as [bigint, bigint]
+				return { label: BigInt(label), balance: BigInt(balance) }
+			})
+		}, LABELS_PER_PAGE)
 	return {
-		labels: () =>
-			allPages(async (start) => {
-				const rows = await view("private_balances_by_label", owner, start)
-				return rows.map((e) => {
-					const [label, balance] = Object.values(e as object) as [bigint, bigint]
-					return { label: BigInt(label), balance: BigInt(balance) }
-				})
-			}, LABELS_PER_PAGE),
+		labels: () => labelRows("private_balances_by_label"),
+		publicNotes: () => labelRows("public_note_balances_by_label"),
+		publicBalance: async () => {
+			const r = await (methods.balance_of_public as Methods[string])(owner).simulate({ from: owner })
+			return BigInt((r && typeof r === "object" && "result" in r ? (r as { result: unknown }).result : r) as bigint)
+		},
 		values: (label) =>
 			allPages(
 				async (start) => (await view("private_notes_by_label", owner, new Fr(label), start)).map((v) => BigInt(v as bigint)),
@@ -93,6 +105,7 @@ export function tokenView(wallet: unknown, token: AztecAddress, owner: AztecAddr
 		transfer: (to, amount, label, path) => spend("transfer_private", to, amount, new Fr(label), pathArg(path)),
 		unshield: (amount, label, path) => spend("unshield", amount, new Fr(label), pathArg(path)),
 		shield: (to, amount) => call("shield", to, amount),
+		unshieldPublicNotes: (amount, label) => call("unshield_public_notes", amount, new Fr(label)),
 		openRequest: () => call("open_request"),
 		payRequest: (code, amount) => call("pay_request", new Fr(code.commitment), new Fr(code.key), new Fr(code.ephX), amount),
 		requests: async () => {

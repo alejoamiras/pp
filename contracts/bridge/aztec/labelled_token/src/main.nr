@@ -3,21 +3,25 @@ mod discovery;
 pub mod note;
 pub mod outputs;
 pub mod parts;
+pub mod public_notes;
 mod test;
 pub mod validity;
 
 use aztec::macros::aztec;
 
-/// A token whose every private note carries a deposit label. Value enters a note only through the
-/// bridge's mint (a pool label) or a shield (a new birth label), and the bridge's ragequit burn reads
-/// no registry, so a holder can always leave with the notes its wallet can find. The leading `::` names the crate,
+/// A token whose every private note carries a deposit label. Value enters `private_balances` only through the bridge's
+/// mint (a pool label), and `public_notes` only from public balances, through a shield or a paid request (a new birth
+/// label). The bridge's ragequit burn reads no registry, so a holder can always leave with the `private_balances` notes
+/// its wallet can find; `public_notes` go back to the public balance. The leading `::` names the crate,
 /// which the imported `aztec` macro shadows.
 #[aztec(::aztec::macros::AztecConfig::new().custom_message_handler(crate::discovery::handle_message))]
 pub contract LabelledToken {
     use crate::{
         balance_set::{delivery, LabelledBalanceSet, LABELS_PER_PAGE, MAX_LABELS, VALUES_PER_PAGE},
+        discovery::{public_note_hash, public_note_nullifier},
         note::{PartialLabelledNote, self_delivery},
         parts::LabelPart,
+        public_notes::PublicNoteSet,
         validity::load_validity_payload,
     };
     use asp_registry::{AspRootRegistry, update_lock::lock_class_updates};
@@ -35,8 +39,13 @@ pub contract LabelledToken {
             functions::{external, initializer, internal, only_self, view},
             storage::storage,
         },
+        messages::{discovery::NoteHashAndNullifier, logs::note::MAX_NOTE_PACKED_LEN},
         oracle::{random::random, shared_secret::get_shared_secret},
-        protocol::{address::AztecAddress, traits::{Deserialize, FromField, Packable, Serialize}},
+        protocol::{
+            address::AztecAddress,
+            hash::{compute_siloed_note_hash, compute_unique_note_hash},
+            traits::{Deserialize, FromField, Packable, Serialize},
+        },
         state_vars::{Map, Owned, PublicImmutable, PublicMutable, StateVariable},
         utils::point::point_from_x_coord_and_sign,
     };
@@ -124,6 +133,7 @@ pub contract LabelledToken {
         config: PublicImmutable<Config, Context>,
         private_balances: Owned<LabelledBalanceSet<Context>, Context>,
         public_balances: Map<AztecAddress, PublicMutable<u128, Context>, Context>,
+        public_notes: Owned<PublicNoteSet<Context>, Context>,
     }
 
     /// The hub derives this token's address from these arguments, so their order and types are
@@ -292,10 +302,9 @@ pub contract LabelledToken {
         self.emit(Transfer { from: PRIVATE_ADDRESS_MAGIC_VALUE, to: owner, amount });
     }
 
-    /// Moves `amount` of the caller's public balance into a note for `to` under a new birth label, and
+    /// Moves `amount` of the caller's public balance into a public note for `to` under a new birth label, and
     /// announces the label to the registry's birth intake. The label, the debit, the birth nullifier
-    /// and the announcement name the caller; only the note goes to `to`. The note spends once the
-    /// registry's root admits its label; it can be ragequit at any time.
+    /// and the announcement name the caller; only the note goes to `to`, whose way out is `unshield_public_notes`.
     #[external("private")]
     fn shield(to: AztecAddress, amount: u128) {
         // The note, the birth nullifier and the announcement must revert with the public debit.
@@ -320,12 +329,12 @@ pub contract LabelledToken {
         assert(intake.is_valid(), "invalid intake");
         // A first note from the caller to `to` carries a handshake that `to`'s address tags, in the same
         // transaction as the debit that names the caller: whoever knows `to` can link the two.
-        self.storage.private_balances.at(to).add_birth(label, amount);
+        self.storage.public_notes.at(to).add(label, amount, delivery());
         let _ = expire_at_anchor(self.context, INTAKE_WINDOW);
         self.emit(BirthAnnouncement { label, secret, owner: payer, amount }).deliver_to(intake, delivery());
     }
 
-    /// Opens a request to pay the caller: a note under a new birth label whose amount its payer sets later.
+    /// Opens a request to pay the caller: a public note under a new birth label whose amount its payer sets later.
     /// Returns the commitment; the code a payer needs is the commitment, the payment key and `E.x`, delivered
     /// back in `RequestOpened`. None of them reveals the caller or the label, though a root post that adds
     /// only the label's leaf can tie it to the payment. Nothing goes to the registry's birth intake: the
@@ -390,14 +399,29 @@ pub contract LabelledToken {
             self.context,
         );
         assert(current == intake, "intake changed");
-        PartialLabelledNote { commitment }.complete(
-            self.context,
-            self.storage.private_balances.get_storage_slot(),
-            amount,
-        );
+        PartialLabelledNote { commitment }.complete(self.context, self.storage.public_notes.get_storage_slot(), amount);
         self.internal._debit_public(payer, amount);
         self.emit(RequestPaid { commitment, payer, amount, eph_x, intake });
         self.emit(Transfer { from: payer, to: PRIVATE_ADDRESS_MAGIC_VALUE, amount });
+    }
+
+    /// Moves `amount` of the caller's `label` public notes to its public balance; the change stays in `public_notes`.
+    /// No label check: all of their value entered from public balances.
+    #[external("private")]
+    fn unshield_public_notes(amount: u128, label: Field) {
+        // The spend, its change and the queued credit must revert together.
+        assert_revertible(self.context);
+        assert(amount != 0, "zero amount");
+        let owner = self.msg_sender();
+        self.storage.public_notes.at(owner).sub(label, amount);
+        self.enqueue_self.finish_unshield_public_notes(owner, amount);
+    }
+
+    #[external("public")]
+    #[only_self]
+    fn finish_unshield_public_notes(owner: AztecAddress, amount: u128) {
+        self.internal._credit_public(owner, amount);
+        self.emit(Transfer { from: PRIVATE_ADDRESS_MAGIC_VALUE, to: owner, amount });
     }
 
     #[external("public")]
@@ -561,6 +585,94 @@ pub contract LabelledToken {
         start: u32,
     ) -> BoundedVec<u128, VALUES_PER_PAGE> {
         self.storage.private_balances.at(owner).values_of(label, start)
+    }
+
+    /// Every public note of `owner`, all labels.
+    #[external("utility")]
+    unconstrained fn balance_of_public_notes(owner: AztecAddress) -> u128 {
+        self.storage.public_notes.at(owner).balance_of()
+    }
+
+    /// `(label, balance)` per distinct label of `owner`'s public notes, from the `start`-th label.
+    #[external("utility")]
+    unconstrained fn public_note_balances_by_label(
+        owner: AztecAddress,
+        start: u32,
+    ) -> BoundedVec<(Field, u128), LABELS_PER_PAGE> {
+        self.storage.public_notes.at(owner).labels(start)
+    }
+
+    /// The values of `owner`'s `label` public notes, largest first, from the `start`-th.
+    #[external("utility")]
+    unconstrained fn public_notes_by_label(
+        owner: AztecAddress,
+        label: Field,
+        start: u32,
+    ) -> BoundedVec<u128, VALUES_PER_PAGE> {
+        self.storage.public_notes.at(owner).values_of(label, start)
+    }
+
+    // ── Discovery ─────────────────────────────────────────────────────────────────────────
+    // Sync's compute functions for standard and partial note messages. Defining all three replaces the ones `#[aztec]`
+    // generates for every note type, which would store a `LabelledNote` in any slot a message names.
+
+    #[contract_library_method]
+    pub(crate) unconstrained fn _compute_note_hash(
+        packed_note: BoundedVec<Field, MAX_NOTE_PACKED_LEN>,
+        owner: AztecAddress,
+        storage_slot: Field,
+        note_type_id: Field,
+        contract_address: AztecAddress,
+        randomness: Field,
+    ) -> Option<Field> {
+        public_note_hash(packed_note, owner, storage_slot, note_type_id, contract_address, randomness)
+    }
+
+    #[contract_library_method]
+    pub(crate) unconstrained fn _compute_note_nullifier(
+        unique_note_hash: Field,
+        packed_note: BoundedVec<Field, MAX_NOTE_PACKED_LEN>,
+        owner: AztecAddress,
+        storage_slot: Field,
+        note_type_id: Field,
+        contract_address: AztecAddress,
+        randomness: Field,
+    ) -> Option<Field> {
+        public_note_nullifier(
+            unique_note_hash,
+            packed_note,
+            owner,
+            storage_slot,
+            note_type_id,
+            contract_address,
+            randomness,
+        )
+    }
+
+    #[contract_library_method]
+    #[allow(dead_code)]
+    unconstrained fn _compute_note_hash_and_nullifier(
+        packed_note: BoundedVec<Field, MAX_NOTE_PACKED_LEN>,
+        owner: AztecAddress,
+        storage_slot: Field,
+        note_type_id: Field,
+        contract_address: AztecAddress,
+        randomness: Field,
+        note_nonce: Field,
+    ) -> Option<NoteHashAndNullifier> {
+        _compute_note_hash(packed_note, owner, storage_slot, note_type_id, contract_address, randomness).map(|note_hash| {
+            let unique = compute_unique_note_hash(note_nonce, compute_siloed_note_hash(contract_address, note_hash));
+            let inner_nullifier = _compute_note_nullifier(
+                unique,
+                packed_note,
+                owner,
+                storage_slot,
+                note_type_id,
+                contract_address,
+                randomness,
+            );
+            NoteHashAndNullifier { note_hash, inner_nullifier }
+        })
     }
 
     // ── Preconditions ──────────────────────────────────────────────────────────────────────

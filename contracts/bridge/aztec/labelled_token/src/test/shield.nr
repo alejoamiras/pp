@@ -6,8 +6,9 @@ use crate::{
     test::{
         paths::{BIRTH_ROOT, POOL_PATHS, POOL_ROOT},
         utils::{
-            assert_labels, assert_public_logs, balance, event_tag, exit_checked, L, labels, mint, post, post_now,
-            public_balance, ragequit, setup, Setup, setup_with_registry, transfer, unshield,
+            assert_public_labels, assert_public_logs, balance, event_tag, exit_checked, L, mint, post, post_now,
+            public_balance, public_labels, public_note_balance, ragequit, setup, Setup, setup_with_registry, transfer,
+            unshield,
         },
     },
 };
@@ -125,7 +126,8 @@ unconstrained fn shield_creates_birth_note() {
     let b = births.get(0);
     assert((b.owner == s.user) & (b.amount == 40));
     assert_eq(b.label, birth_label(s.token, s.user, 40, b.secret));
-    assert_labels(s, s.user, [(b.label, 40)]);
+    assert_public_labels(s, s.user, [(b.label, 40)]);
+    assert_eq(balance(s, s.user), 0);
     let siloed = compute_siloed_nullifier(s.token, birth_nullifier(s.user, b.secret));
     assert(effects.nullifiers.any(|n| n == siloed));
 }
@@ -149,8 +151,8 @@ unconstrained fn shield_to_other_delivers_to_recipient() {
     assert_eq(public_balance(s, s.user), 20);
     assert((b.owner == s.user) & (b.amount == 30));
     assert_eq(b.label, birth_label(s.token, s.user, 30, b.secret));
-    assert_labels(s, to, [(b.label, 30)]);
-    assert_eq(labels(s, s.user).len(), 0);
+    assert_public_labels(s, to, [(b.label, 30)]);
+    assert_eq(public_labels(s, s.user).len(), 0);
     let siloed = compute_siloed_nullifier(s.token, birth_nullifier(s.user, b.secret));
     assert(effects.nullifiers.any(|n| n == siloed));
 }
@@ -172,8 +174,8 @@ unconstrained fn shield_labels_differ_for_identical_shields() {
     let s = funded();
     let (a, b) = (born(s, 20), born(s, 20));
     assert(a.label != b.label);
-    assert_eq(labels(s, s.user).len(), 2);
-    assert_eq(balance(s, s.user), 40);
+    assert_eq(public_labels(s, s.user).len(), 2);
+    assert_eq(public_note_balance(s, s.user), 40);
 }
 
 // A shield cannot draw its own secret twice in TXE, so the repeat is the same nullifier pushed again
@@ -220,25 +222,24 @@ unconstrained fn debit_for_shield_failure_not_self() {
     s.env.call_public(s.user, LabelledToken::at(s.token).debit_for_shield(s.user, 1, 0));
 }
 
-#[test]
-unconstrained fn check_accepts_birth_path() {
+// The label check passes once the root admits the birth, and the transfer still finds no note: protected spends draw
+// on `private_balances` alone.
+#[test(should_fail_with = "Balance too low")]
+unconstrained fn transfer_private_failure_admitted_birth_note() {
     let s = funded();
     let b = born(s, 20);
     let (root, path) = solo(b.label);
     repost(s, 2, POOL_ROOT, root);
     transfer(s, s.user, s.admin, 15, b.label, path);
-    assert_labels(s, s.admin, [(b.label, 15)]);
-    assert_labels(s, s.user, [(b.label, 5)]);
 }
 
-#[test]
-unconstrained fn burn_checked_for_exit_accepts_birth_label() {
+#[test(should_fail_with = "Balance too low")]
+unconstrained fn burn_checked_for_exit_failure_admitted_birth_note() {
     let s = funded();
     let b = born(s, 20);
     let (root, path) = solo(b.label);
     repost(s, 2, POOL_ROOT, root);
     exit_checked(s, s.user, 15, b.label, path);
-    assert_labels(s, s.user, [(b.label, 5)]);
 }
 
 #[test(should_fail_with = "NotMember")]
@@ -248,14 +249,23 @@ unconstrained fn transfer_private_failure_birth_label_not_yet_approved() {
     transfer(s, s.user, s.admin, 20, b.label, solo(b.label).1);
 }
 
+// The way out needs no admission: back to the public balance, in parts.
 #[test]
-unconstrained fn shielded_note_ragequits_while_pending() {
+unconstrained fn shielded_note_unshields_while_pending() {
+    let s = funded();
+    let b = born(s, 20);
+    s.env.call_private(s.user, LabelledToken::at(s.token).unshield_public_notes(15, b.label));
+    assert_public_labels(s, s.user, [(b.label, 5)]);
+    s.env.call_private(s.user, LabelledToken::at(s.token).unshield_public_notes(5, b.label));
+    assert_eq(public_note_balance(s, s.user), 0);
+    assert_eq(public_balance(s, s.user), 50);
+}
+
+#[test(should_fail_with = "Balance too low")]
+unconstrained fn ragequit_failure_birth_note() {
     let s = funded();
     let b = born(s, 20);
     ragequit(s, s.user, 15, b.label);
-    assert_labels(s, s.user, [(b.label, 5)]);
-    ragequit(s, s.user, 5, b.label);
-    assert_eq(balance(s, s.user), 0);
 }
 
 // An empty birth list's zero root is hashed into the registry root as a sibling, never as a leaf.
@@ -267,16 +277,16 @@ unconstrained fn check_failure_empty_birth_list() {
     transfer(s, s.user, s.admin, 20, b.label, solo(b.label).1);
 }
 
-// A birth label the poster lists in the pool subtree spends through a pool-side path.
-#[test]
-unconstrained fn transfer_private_accepts_birth_note_pool_path() {
+// A birth label the poster lists in the pool subtree passes the check through a pool-side path, and the transfer still
+// finds no note to spend.
+#[test(should_fail_with = "Balance too low")]
+unconstrained fn transfer_private_failure_birth_note_pool_path() {
     let s = funded();
     let b = born(s, 20);
     let mut siblings = [0; MAX_DEPTH];
     siblings[0] = BIRTH_ROOT;
     repost(s, 2, hash_1([b.label]), BIRTH_ROOT);
     transfer(s, s.user, s.admin, 20, b.label, LabelPath { index: 0, depth: 1, siblings });
-    assert_labels(s, s.admin, [(b.label, 20)]);
 }
 
 // The birth nullifier shares the token's nullifier space with every protocol and aztec-nr nullifier.

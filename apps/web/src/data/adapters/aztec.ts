@@ -392,23 +392,32 @@ async function tokenAs(d: AztecDeps, owner: AztecAddress): Promise<Contract> {
  */
 export const noteValues = (values: readonly unknown[]): bigint[] => values.map(parseU128).filter((v): v is bigint => v !== null && v > 0n)
 
+/** The token's views the page reads. */
+export type AztecViews = Pick<AztecPort, "balancesByLabel" | "notesByLabel" | "publicNotesByLabel" | "publicNoteValues" | "publicBalance">
+
 /** The token's views over the live connection. */
-export function stackAztec(d: AztecDeps): Pick<AztecPort, "balancesByLabel" | "notesByLabel" | "publicBalance"> {
+export function stackAztec(d: AztecDeps): AztecViews {
+	/** `view`'s `(label, balance)` rows for `owner`, read to the page bound. */
+	const labels = async (owner: AztecAddress, view: "private_balances_by_label" | "public_note_balances_by_label") => {
+		const token = await tokenAs(d, owner)
+		const from = sdk(owner)
+		const page = async (start: number) => entries(await token.methods[view](from, start).simulate({ from }))
+		const { items, complete } = await readAllPages(page, BALANCES_PAGE)
+		return { rows: items.map((r) => parseBalanceRow(fields(r))).filter((b): b is LabelBalance => b !== null), complete }
+	}
+	/** `view`'s values of `owner`'s `label` notes. */
+	const values = async (owner: AztecAddress, label: bigint, view: "private_notes_by_label" | "public_notes_by_label") => {
+		const token = await tokenAs(d, owner)
+		const from = sdk(owner)
+		const page = async (start: number) => entries(await token.methods[view](from, label, start).simulate({ from }))
+		// Notes come largest first and a spend takes at most the first few, so a cut list loses none it uses.
+		return noteValues((await readAllPages(page, NOTES_PAGE)).items)
+	}
 	return {
-		async balancesByLabel(owner) {
-			const token = await tokenAs(d, owner)
-			const from = sdk(owner)
-			const page = async (start: number) => entries(await token.methods.private_balances_by_label(from, start).simulate({ from }))
-			const { items, complete } = await readAllPages(page, BALANCES_PAGE)
-			return { rows: items.map((r) => parseBalanceRow(fields(r))).filter((b): b is LabelBalance => b !== null), complete }
-		},
-		async notesByLabel(owner, label) {
-			const token = await tokenAs(d, owner)
-			const from = sdk(owner)
-			const page = async (start: number) => entries(await token.methods.private_notes_by_label(from, label, start).simulate({ from }))
-			// Notes come largest first and a burn takes at most the first few, so a cut list loses none it uses.
-			return noteValues((await readAllPages(page, NOTES_PAGE)).items)
-		},
+		balancesByLabel: (owner) => labels(owner, "private_balances_by_label"),
+		notesByLabel: (owner, label) => values(owner, label, "private_notes_by_label"),
+		publicNotesByLabel: (owner) => labels(owner, "public_note_balances_by_label"),
+		publicNoteValues: (owner, label) => values(owner, label, "public_notes_by_label"),
 		async publicBalance(owner) {
 			const token = await tokenAs(d, owner)
 			const from = sdk(owner)

@@ -2,7 +2,7 @@ import { type ReactNode, useRef, useState } from "react"
 import { type Address, type Hex, isAddressEqual } from "viem"
 import { type App, useApp } from "../../app/context"
 import { useLive } from "../../app/live"
-import { useLabelNotes } from "../../app/queries"
+import { type NoteSet, useLabelNotes } from "../../app/queries"
 import { spendCap } from "../../data/chunks"
 import { BridgeFailure, codeOf, messageOf, PAYEE_MESSAGES, RECIPIENT_MESSAGE, revertCopy, type UiCode } from "../../data/errors"
 import { accountName } from "../../data/wallet/types"
@@ -185,13 +185,13 @@ export function bound(live: App["live"], account: AztecAddress, act: { fail(code
 }
 
 /**
- * The most one spend of `balance`'s label can move (`spendCap`), from the label's notes: `max` for the
+ * The most one spend of `balance`'s label can move (`spendCap`), from the label's notes in `set`: `max` for the
  * form, never above the balance, which is read apart and can lag the notes; `cap` is null until they
  * are read, and `blocked` says why the spend waits meanwhile. The port checks again before the handoff.
  */
-export function useSpendCap(account: AztecAddress, balance: LabelBalance) {
+export function useSpendCap(account: AztecAddress, balance: LabelBalance, set: NoteSet = "private") {
 	const { aztec } = useApp()
-	const notes = useLabelNotes(aztec, account, balance.label)
+	const notes = useLabelNotes(aztec, account, balance.label, set)
 	const cap = notes.data ? spendCap(notes.data) : null
 	const short = cap !== null && cap < balance.balance
 	const blocked = notes.isError ? "We could not read this label's notes." : cap === null ? "Reading this label's notes…" : null

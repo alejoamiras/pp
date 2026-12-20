@@ -161,6 +161,7 @@ describe("every check comes before the first write", () => {
 			"transfer_private_pair",
 			"unshield",
 			"unshield_pair",
+			"unshield_public_notes",
 		])
 	})
 

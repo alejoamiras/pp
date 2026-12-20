@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest"
 import { ProviderError } from "./errors"
 import { SPEND_WINDOW } from "@pp/label-paths"
-import { beforeHandoffOutcome, PUBLIC_STEP, pastDeadline, pastExpiry, REVERT_HOLDS, revertVerdict, sentOutcome } from "./tx"
+import { beforeHandoffOutcome, DELIVERS, PUBLIC_STEP, pastDeadline, pastExpiry, REVERT_HOLDS, revertVerdict, sentOutcome } from "./tx"
 
 const HASH = `0x${"dd".repeat(32)}` as const
 
@@ -19,6 +19,17 @@ describe("an Aztec action's outcome", () => {
 			{ ok: false, code: "PUBLIC_WITHDRAW_REVERTED", txHash: HASH },
 		])
 		expect(beforeHandoffOutcome(new ProviderError(4001, "User rejected the request."))).toEqual({ ok: false, code: "WALLET_REJECTED" })
+	})
+
+	test("an unshield of public notes reverts under its own code, waits behind a reverted shield as an unshield does, and holds nothing itself", () => {
+		expect(sentOutcome("unshieldPublicNotes", { txHash: HASH, status: "reverted", block: 9 })).toEqual({
+			ok: false,
+			code: "UNSHIELD_PUBLIC_NOTES_REVERTED",
+			txHash: HASH,
+		})
+		expect([DELIVERS.has("unshieldPublicNotes"), REVERT_HOLDS.shield?.closes.unshieldPublicNotes]).toEqual([true, "WAIT_FINALITY"])
+		// Its public step only credits, checking no root: a revert of it, or of a label's unshield, closes no unshield of public notes.
+		expect([REVERT_HOLDS.unshieldPublicNotes, REVERT_HOLDS.unshield?.closes.unshieldPublicNotes]).toEqual([undefined, undefined])
 	})
 
 	test("a reverted answer for a send with no public step reads as unconfirmed with its hash; a revert's finality wait is a public step's", () => {

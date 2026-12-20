@@ -61,6 +61,9 @@ export type AztecAction =
 	| "openRequest"
 	| "payRequest"
 	| "requestCodes"
+	| "publicNotes"
+	| "publicNoteValues"
+	| "unshieldPublicNotes"
 
 /** The app's own contracts, the only ones it registers with the wallet. */
 export type AppContract = "hub" | "token"
@@ -94,6 +97,9 @@ const ACTIONS: Record<AztecAction, ActionSpec> = {
 	openRequest: { stage: "2c", contract: "token", fn: "open_request", kind: "send", registers: TOKEN },
 	payRequest: { stage: "2c", contract: "token", fn: "pay_request", kind: "send", registers: TOKEN },
 	requestCodes: { stage: "2c", contract: "token", fn: "RequestOpened", kind: "events", registers: TOKEN },
+	publicNotes: { stage: "2c", contract: "token", fn: "public_note_balances_by_label", kind: "utility", registers: TOKEN },
+	publicNoteValues: { stage: "2c", contract: "token", fn: "public_notes_by_label", kind: "utility", registers: TOKEN },
+	unshieldPublicNotes: { stage: "2c", contract: "token", fn: "unshield_public_notes", kind: "send", registers: TOKEN },
 	exitPublic: { stage: "2d", contract: "hub", fn: "exit_public", kind: "send", registers: BOTH },
 	exitPrivate: { stage: "2e", contract: "hub", fn: "exit_private", kind: "send", registers: BOTH },
 	exitPrivatePair: { stage: "2e", contract: "hub", fn: "exit_private_pair", kind: "send", registers: BOTH },

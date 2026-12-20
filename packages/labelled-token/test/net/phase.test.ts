@@ -1,4 +1,4 @@
-// `shield` and `unshield` refuse to run before `end_setup`, where their effects would not revert with
+// `shield`, `unshield` and `unshield_public_notes` refuse to run before `end_setup`, where their effects would not revert with
 // their public step. TXE marks every top-level call revertible and bypasses the account entrypoint, so only a
 // real fee-payment call can put it in the setup phase.
 import type { Contract, ContractFunctionInteraction } from "@aztec-labs/aztec.js/contracts"
@@ -7,7 +7,7 @@ import { mergeExecutionPayloads } from "@aztec-labs/aztec.js/tx"
 import { connectL2, connectPeer, createActor, freshActorSecret, settled } from "@pp/bridge-core/sandbox"
 import { beforeAll, describe, expect, inject, test } from "vitest"
 import { deployRegistry, type Registry, tree } from "./registry"
-import { attach, balance, type Deployed, type Device, deployStage, seeded, sendOpts } from "./token"
+import { attach, balance, type Deployed, type Device, deployStage, publicNoteLabels, seeded, sendOpts } from "./token"
 
 const L = 0x1abe1n
 const LIVE = tree([L])
@@ -17,6 +17,7 @@ const nodeUrl = inject("nodeUrl")
 let deployed: Deployed
 let registry: Registry
 let holder: Device & { stub: Contract; token: Contract }
+let publicLabel: bigint
 
 const seed = (call: ContractFunctionInteraction) => seeded(call, deployed.token.address)
 
@@ -43,6 +44,14 @@ beforeAll(async () => {
 		(v) => v === 5n,
 		"the change",
 	)
+	// A public note for `unshield_public_notes` to spend.
+	await holder.token.methods.shield(holder.from, 1n).send(sendOpts(holder) as never)
+	const rows = await settled(
+		() => publicNoteLabels(holder.token, holder.from),
+		(r) => r.length === 1,
+		"the shield's public note",
+	)
+	publicLabel = rows[0]?.[0] as bigint
 })
 
 /** `sponsor` with `call` run ahead of it, before the sponsor ends the setup phase. */
@@ -76,6 +85,16 @@ describe("phase", () => {
 		const app = seed(holder.stub.methods.mint(deployed.token.address, holder.from, 1n, L))
 		await expect(
 			app.simulate({ from: holder.from, fee: { ...holder.fee, paymentMethod: runInSetup(sponsor, shield) } } as never),
+		).rejects.toThrow(/setup phase/)
+	})
+
+	test('a public-note unshield run as a setup-phase call fails in simulation with "setup phase"', async () => {
+		const unshield = holder.token.methods.unshield_public_notes(1n, publicLabel)
+		await unshield.simulate({ from: holder.from, fee: holder.fee } as never)
+		const sponsor = holder.fee.paymentMethod as FeePaymentMethod
+		const app = seed(holder.stub.methods.mint(deployed.token.address, holder.from, 1n, L))
+		await expect(
+			app.simulate({ from: holder.from, fee: { ...holder.fee, paymentMethod: runInSetup(sponsor, unshield) } } as never),
 		).rejects.toThrow(/setup phase/)
 	})
 })

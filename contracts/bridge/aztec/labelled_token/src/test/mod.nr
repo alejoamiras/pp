@@ -7,6 +7,7 @@ mod outputs;
 mod pair;
 pub mod paths;
 mod public;
+mod public_notes;
 mod request;
 mod shield;
 mod transfer;

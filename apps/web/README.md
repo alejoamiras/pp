@@ -8,7 +8,9 @@ transaction; a send packs labels by their notes, and two of them whose notes all
 call; an unshield or a withdrawal takes up to four, two to a pair call while their total fits the
 token's amounts, so a withdrawal leaves one ticket per call), shields to this account or another (saying first what a
 payment to another address links), leaves to Ethereum by label (ragequit), withdraws the public
-balance to Ethereum, and collects exits on Ethereum.
+balance to Ethereum, and collects exits on Ethereum. A shield's note and a paid request's land among the
+account's public notes, apart from its private labels: no private send, withdrawal or ragequit can take
+them, and their one action is an unshield back to the public balance.
 
 Every screen runs on an in-memory fixture world behind the data ports in `src/data/ports.ts`. The
 fixture world keeps chain time (it moves only with blocks) and is driven from tests and the browser
@@ -19,8 +21,8 @@ stack instead through `src/data/adapters/`: Ethereum reads through the stack's R
 and sends through the injected wallet, chain time from both chains, the asset's decimals and symbol
 as the manifest pins them and the factory's registration confirms them, the pool notes by label through pool-client with one worker prover
 per page, the bridge and its claim through bridge-core's client, the Aztec balances by label, the
-public balance, the private send, the unshield, the shield, the ragequit and both withdrawals to
-Ethereum through the connected wallet, and the exit tickets, their status and their collection
+public balance and the public notes, the private send, both unshields, the shield, the ragequit and both
+withdrawals to Ethereum through the connected wallet, and the exit tickets, their status and their collection
 through bridge-core's client. The allow list is the registry's record and its time read at one Aztec
 block, with each label checked against the bot's snapshot of that record's lists in one Web Worker
 (see below). A private send, an unshield or a withdrawal from a label checks its labels again right

@@ -47,6 +47,25 @@ export function useBalancesCut(aztec: AztecPort, account: AztecAddress | null, e
 	return useQuery({ ...balances(aztec, account, enabled), select: (b) => !b.complete }).data === true
 }
 
+export const publicNotesKey = (account: AztecAddress | null) => ["aztec", account, "public-notes"] as const
+
+const publicNotes = (aztec: AztecPort, account: AztecAddress | null, enabled: boolean) =>
+	queryOptions({
+		queryKey: publicNotesKey(account),
+		queryFn: () => aztec.publicNotesByLabel(account as AztecAddress),
+		enabled: enabled && account !== null,
+	})
+
+/** The account's public notes by label, as `useBalances` reads its private ones. */
+export function usePublicNotes(aztec: AztecPort, account: AztecAddress | null, enabled: boolean) {
+	return useQuery({ ...publicNotes(aztec, account, enabled), select: (b) => b.rows })
+}
+
+/** Whether the account holds more labels of public notes than the page could read. */
+export function usePublicNotesCut(aztec: AztecPort, account: AztecAddress | null, enabled: boolean): boolean {
+	return useQuery({ ...publicNotes(aztec, account, enabled), select: (b) => !b.complete }).data === true
+}
+
 export function usePublicBalance(aztec: AztecPort, account: AztecAddress | null, enabled: boolean) {
 	return useQuery({
 		queryKey: ["aztec", account, "public"],
@@ -108,13 +127,21 @@ export function useRequestStatus(source: DataSource, commitment: bigint) {
 	})
 }
 
-export const labelNotesKey = (account: AztecAddress, label: bigint) => ["aztec", account, "notes", label.toString()] as const
+/** Which of the token's sets a label's notes are read from: its private balances, or its public notes. */
+export type NoteSet = "private" | "public"
 
-const labelNotes = (aztec: AztecPort, account: AztecAddress, label: bigint, enabled = true) =>
-	queryOptions({ queryKey: labelNotesKey(account, label), queryFn: () => aztec.notesByLabel(account, label), enabled })
+export const labelNotesKey = (account: AztecAddress, label: bigint, set: NoteSet = "private") =>
+	["aztec", account, set === "public" ? "public-note-values" : "notes", label.toString()] as const
 
-export function useLabelNotes(aztec: AztecPort, account: AztecAddress, label: bigint) {
-	return useQuery(labelNotes(aztec, account, label))
+const labelNotes = (aztec: AztecPort, account: AztecAddress, label: bigint, enabled = true, set: NoteSet = "private") =>
+	queryOptions({
+		queryKey: labelNotesKey(account, label, set),
+		queryFn: () => (set === "public" ? aztec.publicNoteValues(account, label) : aztec.notesByLabel(account, label)),
+		enabled,
+	})
+
+export function useLabelNotes(aztec: AztecPort, account: AztecAddress, label: bigint, set: NoteSet = "private") {
+	return useQuery(labelNotes(aztec, account, label, true, set))
 }
 
 /** Each label's notes under the key `useLabelNotes` reads, so a dialog and a row share one read; `enabled[i]` gates label i. */
