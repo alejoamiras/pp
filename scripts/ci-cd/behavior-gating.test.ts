@@ -678,6 +678,10 @@ describe("CI behavior-gating guard", () => {
 		expect(at("forge build"), "the job builds").toBeGreaterThanOrEqual(0)
 		expect(pinCheck, "expected-code.json is checked against the build").toBeGreaterThan(at("forge build"))
 		expect(pinCheck, "before the tests that read it").toBeLessThan(steps.findIndex((s) => s.name?.startsWith("ABI pins")))
+		expect(
+			at("bun packages/bridge-core/scripts/check-contract-sizes.ts"),
+			"contract sizes are checked against the build",
+		).toBeGreaterThan(at("forge build"))
 		const contracts = filtersOf("bridge-contracts.yml").contracts
 		for (const path of [
 			"packages/testnet/creation-codes.json",
