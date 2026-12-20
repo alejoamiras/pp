@@ -82,6 +82,10 @@ describe("the frame's endpoint", () => {
 		const carried = await endpoint({ ...CONSENT_DENIED, detail: undefined })
 		expect(await carried.appCall("{}", "0x01")).toMatchObject({ result: CONSENT_DENIED })
 		await expect(carried.sealValidityRequest("{}", "0x01")).resolves.toEqual(CONSENT_DENIED)
+		// JSON hands toJSON the property's key; the handler serializes the answer as its envelope's `result`.
+		const keyed = await endpoint({ toJSON: (key: string) => (key === "result" ? CONSENT_DENIED : { ok: "neither" }) })
+		expect(await keyed.appCall("{}", "0x01")).toMatchObject({ result: CONSENT_DENIED })
+		await expect(keyed.sealValidityRequest("{}", "0x01")).resolves.toEqual(CONSENT_DENIED)
 		const e = await endpoint({ ok: false, refusal: "CONSENT_DENIED", detail: "free text" })
 		await expect(e.sealValidityRequest("{}", "0x01")).rejects.toThrow()
 	})

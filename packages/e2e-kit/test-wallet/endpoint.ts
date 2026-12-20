@@ -28,8 +28,9 @@ async function dispatch(wallet: unknown, type: string, args: unknown[]): Promise
 	if (!schemaHasMethod(schema, type)) throw new Error(`Unknown wallet method: ${type}`)
 	const parsed = await parseWithOptionals(args, getSchemaParameters(schema[type]))
 	const answer = await (wallet as Record<string, (...a: unknown[]) => Promise<unknown>>)[type](...parsed)
-	// The handler sends the answer as JSON, so the app's side checks what survives that, not the wallet's object.
-	return getSchemaReturnType(schema[type]).parseAsync(JSON.parse(jsonStringify(answer)))
+	// The handler sends the answer as JSON, as its envelope's `result`, so the app's side checks what survives that.
+	const { result } = JSON.parse(jsonStringify({ result: answer })) as { result: unknown }
+	return getSchemaReturnType(schema[type]).parseAsync(result)
 }
 
 export function walletEndpoint(config: IframeConnectionConfig, callbacks: IframeConnectionCallbacks, chainInfo: ChainInfo) {
