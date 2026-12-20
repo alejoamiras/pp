@@ -120,5 +120,8 @@ it("holds every pinned contract to DEPLOYED", () => {
 			REPO,
 			DEPLOYED.filter((f) => !f.startsWith("TeeRegistry.sol/")),
 		),
-	).toEqual(["TeeRegistry: pinned in packages/bridge-core/src/client/expected-code.json, but not on DEPLOYED"])
+	).toEqual([
+		"TeeRegistry: pinned in packages/testnet/creation-codes.json, but not on DEPLOYED",
+		"TeeRegistry: pinned in packages/bridge-core/src/client/expected-code.json, but not on DEPLOYED",
+	])
 })

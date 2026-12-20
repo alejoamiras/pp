@@ -4,13 +4,13 @@ import type { Address, Hex } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { l1AddressOf } from "../accounts"
 import { assertRejectionThenSettle, assertSettled, parseExit, settleTx } from "../cosign-settle"
-import { assertReadsOnSendRpc, assertRegistryPcr0, GuardError, readKeys } from "../guards"
+import { assertRegistryPcr0, GuardError, readKeys } from "../guards"
 import { RUN_KEYS } from "../keys"
 import { openLedger } from "../sepolia-spend"
 import { sendAll } from "../tee-send"
 import { checkedTargets, type Full } from "../tee-targets"
 import { cliArgs, guarded, logLine, report } from "./common"
-import { keyedSendIo } from "./keyed-send"
+import { keyedSendIo, sendReads } from "./keyed-send"
 
 const OPTIONS = { exit: { type: "string" }, ledger: { type: "string" } } as const
 
@@ -27,15 +27,16 @@ export async function cosignSettle(argv: string[], measured: Hex, env: NodeJS.Pr
 	closeSync(openLedger(values.ledger).fd)
 	const exit = parseExit(JSON.parse(readFileSync(values.exit, "utf8")))
 	const g = await guarded(file, mode, ["expected", "pool", "bridge"] as const, false)
-	assertReadsOnSendRpc(g.d, mode)
+	const l1 = sendReads(g.d)
 	assertRegistryPcr0(mode, measured, measured)
-	const targets = await checkedTargets(g.l1, g.d as Full, measured)
+	const targets = await checkedTargets(l1, g.d as Full, measured)
 	const deployer = g.d.expected.l1Deployer as Address
-	const { rejectedSigner } = await assertRejectionThenSettle(g.l1, targets, deployer, exit)
+	const { rejectedSigner } = await assertRejectionThenSettle(l1, targets, deployer, exit)
 	const signer = () => privateKeyToAccount(readKeys(RUN_KEYS["cosign-settle"], mode, { env }, l1AddressOf).L1_DEPLOYER_KEY as Hex)
-	const [receipt] = await sendAll(keyedSendIo(g, signer, values.ledger, "cosign-settle", logLine), [settleTx(targets.portal, exit)])
+	const io = keyedSendIo({ d: g.d, l1 }, signer, values.ledger, "cosign-settle", logLine)
+	const [receipt] = await sendAll(io, [settleTx(targets.portal, exit)])
 	if (!receipt) throw new Error("the settle sent nothing")
-	const { replay } = await assertSettled(g.l1, targets.portal, g.d.pool.asset as Address, deployer, exit, receipt)
+	const { replay } = await assertSettled(l1, targets.portal, g.d.pool.asset as Address, deployer, exit, receipt, io.pollMs)
 	report("cosign-settled", { tx: receipt.transactionHash, payee: exit.payee, amount: exit.amount, rejectedSigner, replay })
 	return 0
 }
