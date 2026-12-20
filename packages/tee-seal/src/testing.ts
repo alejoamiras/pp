@@ -1,6 +1,7 @@
 /**
  * The enclave's half of the envelope, for a test that stands in for an enclave whose private key it holds. A wallet or
- * a page never bundles it: only end-to-end specs and `@pp/tee-enclave`'s parity test may import it.
+ * a page never bundles it: only end-to-end specs, `@pp/tee-enclave`'s parity test and this package's own tests may
+ * import it.
  */
 import { OpenError } from "@hpke/core"
 import { buffer, ENC_BYTES, NONCE_BYTES, REQUEST_AAD, RESPONSE_AAD, RESPONSE_EXPORT_LABEL, RESPONSE_KEY_BYTES, suite } from "./envelope"

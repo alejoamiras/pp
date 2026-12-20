@@ -2,9 +2,10 @@
  * The local stack under a stack-mode run. `up` starts local-stack's CLI with `--keep` as a process
  * group of its own, logging to `<state>/stack.log`, and returns once the stack is ready, having
  * written `<state>/stack.json` (the group, the manifest, the seeded accounts' anvil indices) and
- * `<state>/wallet/handle.json` (the three fields the test wallet build reads). `down` ends that group
- * only while it is still the one this state dir started, which `<state>/stack.pid` records from the
- * moment of the spawn (`scripts/e2e/stack-owner.ts`). SIGTERM lets the CLI tear down every group it
+ * `<state>/wallet/handle.json` (what the test wallet build reads: the node, the chain, the L1 RPC
+ * and the enclave pin). `down` ends that group only while it is still the one this state dir
+ * started, which `<state>/stack.pid` records from the moment of the spawn
+ * (`scripts/e2e/stack-owner.ts`). SIGTERM lets the CLI tear down every group it
  * started in order, so the grace is long; SIGKILL is the last resort, and those groups still end with the CLI.
  * Once the stack is ready `up` also writes `<state>/stack-owned.json`, the ports its services hold.
  * Once the group is gone, `down` fails while any of them is still held or the CLI logged a failed

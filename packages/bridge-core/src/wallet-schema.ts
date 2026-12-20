@@ -7,8 +7,9 @@ import { z } from "zod"
 import { TEE_PIN_REFUSALS } from "./client/tee-pin"
 
 /**
- * Why a wallet sealed nothing, in the order it checks. Every code before `CONSENT_DENIED` is decided without looking at
- * the wallet's accounts, so a page learns nothing about them before the user consents.
+ * Why a wallet sealed nothing. The wallet's own checks run in this order; the enclave pin's six codes come from one read
+ * of L1, which answers with whichever of them it meets first. Every code before `CONSENT_DENIED` is decided without
+ * looking at the wallet's accounts, so a page learns nothing about them before the user consents.
  */
 export const WALLET_REFUSALS = [
 	/** The draft is not a validity request without binders, or the enclave is not an address. */
@@ -26,7 +27,6 @@ export const WALLET_REFUSALS = [
 
 export type WalletRefusal = (typeof WALLET_REFUSALS)[number]
 
-/** The method's name on `WalletSchema`. */
 export const SEAL_VALIDITY_REQUEST = "sealValidityRequest"
 
 const hexBytes = z.string().regex(/^0x(?:[0-9a-f]{2})+$/, "lower-case hex bytes")

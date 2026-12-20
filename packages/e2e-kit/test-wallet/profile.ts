@@ -23,7 +23,7 @@ export interface TestWalletIdentity {
 	appOrigin: string
 	/** The L1 RPC the wallet checks its enclave pin through; `null` when the run names none. */
 	l1Rpc: string | null
-	/** The local stack's enclave pin; `null` when the run pins none, and every seal then refuses `PIN_MISSING`. */
+	/** The local stack's enclave pin; `null` when the run pins none, and every well-formed request then refuses `PIN_MISSING`. */
 	tee: Omit<DeploymentTeePin, "l1Rpc"> | null
 }
 
