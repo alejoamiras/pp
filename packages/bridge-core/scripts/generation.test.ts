@@ -70,6 +70,7 @@ const DEPLOYER = "0x7777777777777777777777777777777777777777" as const
 // A key the enclave registry logged and still holds.
 const TEE = "0x7171717171717171717171717171717171717171" as const
 const DEPLOYER_L2 = `0x${"7".padStart(64, "0")}`
+const ASP_REGISTRY = `0x${"a5".padStart(64, "0")}`
 const inputs = {
 	registry: "0x1111111111111111111111111111111111111111",
 	pool: "0x2222222222222222222222222222222222222222",
@@ -92,6 +93,8 @@ interface ChainOptions {
 	keyless?: boolean
 	/** What the protocol's instance registry holds for the hub: its constructor's lock unless set. */
 	hubLock?: "locked" | "unlocked" | "updating"
+	/** What it holds for the ASP registry at `ASP_REGISTRY`, which `inputs` does not name unless a test passes it. */
+	aspRegistryLock?: "locked" | "unlocked" | "updating"
 }
 
 const HUB_LOCKS = {
@@ -105,18 +108,29 @@ const HUB_LOCKS = {
 
 /**
  * The instance registry's storage: `lock` for every hub the chain carries (one the node was asked for as a contract,
- * or a crashed run's), zero elsewhere. A read of any other contract's storage fails, so a misdirected read cannot pass.
+ * or a crashed run's), each of `fixed` for its own address, zero elsewhere. A read of any other contract's storage
+ * fails, so a misdirected read cannot pass.
  */
-function registryStorage(lock: DelayedPublicMutableValues, hubs: readonly string[]) {
+function registryStorage(
+	lock: DelayedPublicMutableValues,
+	hubs: readonly string[],
+	fixed: Record<string, DelayedPublicMutableValues> = {},
+) {
 	const lookedUp = new Set<string>(hubs)
+	/** `values`' field at `slot` when `slot` is in `address`'s update entry. */
+	const fieldAt = async (address: string, values: DelayedPublicMutableValues, slot: Fr) => {
+		const { delayedPublicMutableSlot } = await DelayedPublicMutableValuesWithHash.getContractUpdateSlots(
+			AztecAddress.fromStringUnsafe(address),
+		)
+		const offset = slot.toBigInt() - delayedPublicMutableSlot.toBigInt()
+		return offset >= 0n && offset < BigInt(DELAYED_PUBLIC_MUTABLE_VALUES_LEN) ? (values.toFields()[Number(offset)] as Fr) : undefined
+	}
 	const read = async (_block: "latest", contract: AztecAddress, slot: Fr) => {
 		if (!contract.equals(ProtocolContractAddress.ContractInstanceRegistry)) throw new Error(`unexpected storage read on ${contract}`)
-		for (const address of lookedUp) {
-			const { delayedPublicMutableSlot } = await DelayedPublicMutableValuesWithHash.getContractUpdateSlots(
-				AztecAddress.fromStringUnsafe(address),
-			)
-			const offset = slot.toBigInt() - delayedPublicMutableSlot.toBigInt()
-			if (offset >= 0n && offset < BigInt(DELAYED_PUBLIC_MUTABLE_VALUES_LEN)) return lock.toFields()[Number(offset)] as Fr
+		const entries = [...Object.entries(fixed), ...[...lookedUp].map((address) => [address, lock] as const)]
+		for (const [address, values] of entries) {
+			const field = await fieldAt(address, values, slot)
+			if (field) return field
 		}
 		return Fr.ZERO
 	}
@@ -213,7 +227,11 @@ function fakeChain(startNonce: bigint, predictedAt = startNonce, opts: ChainOpti
 				},
 			}) as never,
 	)
-	const storage = registryStorage(HUB_LOCKS[opts.hubLock ?? "locked"], opts.factoryHub ? [opts.factoryHub] : [])
+	const storage = registryStorage(
+		HUB_LOCKS[opts.hubLock ?? "locked"],
+		opts.factoryHub ? [opts.factoryHub] : [],
+		opts.aspRegistryLock ? { [ASP_REGISTRY]: HUB_LOCKS[opts.aspRegistryLock] } : {},
+	)
 	const l2 = {
 		wallet: freshWallet(),
 		node: {
@@ -622,6 +640,50 @@ describe("deployGeneration — the hub's class-update lock", () => {
 			answerReads(resumed)
 			await expect(deployGeneration(resumed.l1, resumed.l2, inputs, journal), hubLock).rejects.toThrow(error)
 			expect(journal.steps, hubLock).toEqual(full.steps)
+		}
+	})
+})
+
+// Every other test passes `NO_ASP_REGISTRY`, which the fake answers as unlocked: those runs pass only if it is never read.
+describe("deployGeneration — the ASP registry's class-update lock", () => {
+	const dir = mkdtempSync(join(tmpdir(), "generation-asp-lock-"))
+	afterAll(() => rmSync(dir, { recursive: true, force: true }))
+	beforeEach(() => vi.clearAllMocks())
+	const withRegistry = { ...inputs, aspRegistry: ASP_REGISTRY }
+
+	it("binds a locked ASP registry into the hub it deploys", async () => {
+		const chain = fakeChain(5n, 5n, { aspRegistryLock: "locked" })
+		answerReads(chain)
+		const record = await deployGeneration(chain.l1, chain.l2, withRegistry, openDeployJournal(join(dir, "locked.jsonl")))
+		expect([record.l2.aspRegistry, record.l2.hub.constructorArgs[2]]).toEqual([ASP_REGISTRY, ASP_REGISTRY])
+	})
+
+	it("refuses an ASP registry without its constructor's lock, or with a class update scheduled, before any send, on a resume too", async () => {
+		const { publishContractClass } = await import("@aztec-labs/aztec.js/deployment")
+		const clean = fakeChain(5n, 5n, { aspRegistryLock: "locked" })
+		const resumed = openDeployJournal(join(dir, "resume.jsonl"))
+		answerReads(clean)
+		await deployGeneration(clean.l1, clean.l2, withRegistry, resumed)
+		for (const [aspRegistryLock, error] of [
+			["unlocked", /ASP registry .*update delay unset/],
+			["updating", /ASP registry .*class update is scheduled/],
+		] as const) {
+			for (const [name, journal] of [
+				["fresh", openDeployJournal(join(dir, `${aspRegistryLock}.jsonl`))],
+				["resumed", resumed],
+			] as const) {
+				const label = `${aspRegistryLock} ${name}`
+				vi.mocked(publishContractClass).mockClear()
+				const chain = fakeChain(5n, 5n, { aspRegistryLock })
+				answerReads(chain)
+				const steps = journal.steps.length
+				await expect(deployGeneration(chain.l1, chain.l2, withRegistry, journal), label).rejects.toThrow(error)
+				expect([vi.mocked(publishContractClass).mock.calls.length, chain.deployed.length, journal.steps.length], label).toEqual([
+					0,
+					0,
+					steps,
+				])
+			}
 		}
 	})
 })

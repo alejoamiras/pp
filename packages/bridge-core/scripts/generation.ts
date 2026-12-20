@@ -370,11 +370,14 @@ async function assertGeneration(l1: L1Ctx, l2: L2Ctx, record: GenerationRecord):
 
 /**
  * Deploys a generation, or resumes one from `journal`, and reads it back.
- * @throws Error before any send, on a resume too, when `inputs.teeRegistry` holds no registered key ({@link registeredTee})
+ * @throws Error before any send, on a resume too, when `inputs.teeRegistry` holds no registered key ({@link registeredTee}),
+ * or when a non-zero `inputs.aspRegistry` lacks its constructor's class-update lock ({@link assertClassLocked})
  */
 export async function deployGeneration(l1: L1Ctx, l2: L2Ctx, inputs: GenerationInputs, journal: DeployJournal): Promise<GenerationRecord> {
 	const aspRegistry = validAspRegistry(inputs.aspRegistry)
 	await registeredTee(l1.pub, inputs.teeRegistry)
+	// Every token's checked spends read the registry's storage, so its class is as much the generation's as the hub's.
+	if (aspRegistry !== NO_ASP_REGISTRY) await assertClassLocked(l2.node, aspRegistry, "ASP registry")
 	const { tokenClassId } = await publishClasses(l2, journal)
 	const predicted = await predictFactory(l1, journal, inputs.teeRegistry)
 	const args = hubConstructorArgs(tokenClassId, predicted.factory, aspRegistry)
