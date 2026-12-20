@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest"
-import { codeOf, isUserRejection, isWalletRefusal, ProviderError, providerCode, REFUSAL_SHAPES } from "./errors"
+import { WALLET_REFUSALS } from "@pp/bridge-core/wallet-schema"
+import { codeOf, isUserRejection, isWalletRefusal, ProviderError, providerCode, REFUSAL_SHAPES, WALLET_REFUSAL_MESSAGES } from "./errors"
 
 /** The released wallet's Reject, as wallet-sdk 6.0.0's extension transport throws it; the trace id varies. */
 const envelope = (walletErrorCode: string, code = 4001, over: Record<string, unknown> = {}) =>
@@ -63,5 +64,15 @@ describe("reading a failure before the handoff", () => {
 		const said = (message: string) => isUserRejection(new Error(message))
 		expect([said("MetaMask: User denied transaction signature."), said("execution reverted")]).toEqual([true, false])
 		expect([4001, 4100, 4200, 4900, 4901, 4002].map((code) => providerCode({ code }))).toEqual([4001, 4100, 4200, 4900, 4901, null])
+	})
+})
+
+describe("the wallet's seal refusals", () => {
+	test("each have a sentence of the page's own, and the table names exactly the closed list", () => {
+		expect(Object.keys(WALLET_REFUSAL_MESSAGES)).toEqual([...WALLET_REFUSALS])
+		for (const [code, message] of Object.entries(WALLET_REFUSAL_MESSAGES)) {
+			expect(message, code).not.toMatch(/[A-Z0-9]+_[A-Z0-9_]+/)
+			expect(message, code).toMatch(/\.$/)
+		}
 	})
 })

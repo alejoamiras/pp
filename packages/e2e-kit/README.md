@@ -37,7 +37,8 @@ network's artifacts, both builds, logs, traces. `PP_E2E_KEEP=1` keeps the networ
 demo:prepare` once per worktree, Foundry 1.7.1 or `FORGE` pointing at it). `stack.ts up` writes
 `<state>/stack.json` (the CLI's process group, the manifest path, the circuits directory the CLI
 printed, the anvil indices of the stack's seeded pool user and bridge sender; never a key) and
-`<state>/wallet/handle.json`, the node, chain and rollup version the test wallet builds from. The
+`<state>/wallet/handle.json`, the node, chain and rollup version the test wallet builds from, with the L1 RPC
+and the enclave pin it checks before it seals anything. The
 app's own server gets that circuits directory as `PP_CIRCUITS_DIR`, and `up` fails at a ready line
 the circuits line did not precede. From the spawn on, `<state>/stack.pid` records the
 group and its leader's start time. `stack.ts down` stops that group (SIGTERM to the CLI that leads
@@ -92,7 +93,10 @@ takes the next unused actor, a retry takes a spare, and no actor is reused.
 
 - `plain`: a stock wallet-sdk wallet. Wallet-specific RPCs answer `Unknown wallet method`.
 - `full`: loads `@nulo-sh/wallet-sdk-schema-patch` and answers `registerToken` and
-  `isTokenRegistered`.
+  `isTokenRegistered`, then registers `@pp/bridge-core/wallet-schema` and answers `sealValidityRequest`:
+  in the closed list's order it checks the draft, its own enclave pin against L1, the consent and the
+  accounts, then seals the request with each spend's `nhkM`. Only an account imported with `dedicated`
+  keeps an `nhkM`, in memory only.
 
 Each profile is served on its own loopback origin from the same build. The SDK's discovery probe
 tells wallet frames apart by origin alone, so same-origin profiles answer each other's probe.
@@ -102,9 +106,11 @@ The wallet accepts only the app id `pp` and the sandbox's chain. Only the app or
 
 ## Control hook
 
-`window.__ppTestWallet` on the wallet origin: `addAccount`, `calls`, `submitted`, `failNext`,
-`holdNext` (park until `release`), `swallowNext` (run, never answer), `dropNextSubmission` (record
-the transaction at the node hand-off, never forward it) and `declineNextGrant`.
+`window.__ppTestWallet` on the wallet origin: `addAccount` (`dedicated` for the bridge), `calls`, `submitted`,
+`failNext`, `holdNext` (park until `release`), `swallowNext` (run, never answer), `dropNextSubmission` (record
+the transaction at the node hand-off, never forward it), `declineNextGrant`, `denyNextConsent`, `consents`,
+`completeAddress`, `sealValidityRequest` and `openResponse`. `sealValidityRequest` reaches the wallet through the
+`getWallet` the SDK's handler holds (`endpoint.ts`), so it runs the method an app's call runs.
 
 ## Blocks come on demand
 
