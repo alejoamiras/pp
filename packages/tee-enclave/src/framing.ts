@@ -6,7 +6,7 @@
 // Ported verbatim from ~/nitro-enclave/packages/common/src/vsock.ts (uses Buffer here).
 
 // Sized to admit a signValidity request at its cap (VALIDITY_REQUEST_MAX_BYTES, 6.5 MiB of JSON) sealed, base64-encoded
-// and enveloped, 9,087,807 bytes, with headroom.
+// and enveloped, 9,087,807 bytes with the length prefix, with headroom.
 export const MAX_MESSAGE_SIZE = 9 * 1024 * 1024
 
 export function frame(payload: Buffer | string): Buffer {

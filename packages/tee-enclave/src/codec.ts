@@ -21,8 +21,8 @@ export const SETTLE_REQUEST_MAX_BYTES = 128 * 1024
 /**
  * Every request a wallet writes fits: its largest, as `jsonStringify` encodes it, is just over 6 MiB. The schema also
  * takes keys it drops and other encodings of a witness, which this cap and the structural one bound without fitting.
- * Sealed and base64-encoded, a request at this cap still fits one frame. A test builds that largest request, and fails
- * when the schema outgrows the cap.
+ * Sealed and base64-encoded, a request at this cap still fits one frame. A test checks that the largest request fits
+ * both caps and, sealed, one frame.
  */
 export const VALIDITY_REQUEST_MAX_BYTES = (13 * 1024 * 1024) / 2
 
