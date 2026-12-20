@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
+import { MAX_L2_TO_L1_MSGS_PER_TX, MAX_NULLIFIERS_PER_TX } from "@aztec-labs/constants"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { BlockHeader } from "@aztec-labs/stdlib/tx"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
-import { encodeFunctionData, type Hex, hexToBigInt, parseAbi, parseSignature, recoverAddress, recoverPublicKey } from "viem"
+import { encodeFunctionData, type Hex, hexToBigInt, hexToBytes, parseAbi, parseSignature, recoverAddress, recoverPublicKey } from "viem"
 import { publicKeyToAddress } from "viem/accounts"
 import { describe, expect, it } from "vitest"
 import {
@@ -37,10 +38,24 @@ import {
 	siloedPrivateLogTag,
 	uniqueNoteHash,
 } from "./aztec/notes"
-import { decodeValidityLogsV1, encodeValidityPayloadV1, validityLogsV1, validitySiloedTagV1 } from "./aztec/da"
+import {
+	decodeValidityLogsV1,
+	decodeValidityPayloadV1,
+	encodeValidityPayloadV1,
+	VALIDITY_FIELDS_PER_LOG,
+	validityLogsV1,
+	validitySiloedTagV1,
+} from "./aztec/da"
 import { type LinkCore, linkHashV1, linkPreimageV1 } from "./aztec/link"
 import { registerSecretHash, registerSignerContent, registerSignerLeaf, registerSignerPreimage } from "./aztec/register-signer"
-import { type ValidityKind, type ValidityV1, validityDigestV1, validityPreimageV1 } from "./aztec/validity"
+import {
+	canonicalSignatureV1,
+	signatureVerifiesV1,
+	type ValidityKind,
+	type ValidityV1,
+	validityDigestV1,
+	validityPreimageV1,
+} from "./aztec/validity"
 import { deriveClaimKey, deriveClaimSalt } from "./claim"
 import { deriveTokenClaimSecret, tokenClaimSecretHash } from "./claim-secret"
 import {
@@ -70,7 +85,7 @@ const FLOORS: Record<string, number> = {
 	in: 73,
 	out: 69,
 	ragequit: 71,
-	rejections: 37,
+	rejections: 50,
 	hash1: 20,
 	hash2: 19,
 	commitment: 17,
@@ -89,7 +104,9 @@ const FLOORS: Record<string, number> = {
 	logTag: 14,
 	linkHash: 16,
 	validity: 18,
+	validitySignature: 10,
 	registerSigner: 12,
+	validityDiscovery: 28,
 	blockHeader: 5,
 }
 const TS_REJECTION_CODES = [
@@ -105,9 +122,10 @@ const TS_REJECTION_CODES = [
 	"ZeroRoot",
 	"NotMember",
 	"SideOutOfRange",
+	"DaMalformed",
 ]
 
-type Row = Record<string, string | number | string[] | readonly string[]>
+type Row = Record<string, string | number | boolean | string[] | readonly string[]>
 const VECTORS_PATH = process.env.BRIDGE_SPEC_VECTORS ?? resolve(__dirname, "../vectors/v1.json")
 const V = JSON.parse(readFileSync(VECTORS_PATH, "utf8")) as Record<string, Row[]> & { counts: Record<string, number> }
 
@@ -140,6 +158,7 @@ const REJECT: Record<string, (a: Row) => unknown> = {
 	combineRoots: (a) => combineRoots(b(a.pool), b(a.birth)),
 	combinedPath: (a) => combinedPath(pathOf(a), a.side as Side, b(a.other)),
 	birthLabel: (a) => birthLabel({ token: aztec(a.token), owner: aztec(a.owner), amount: b(a.amount), birthSecret: b(a.birthSecret) }),
+	decodeValidityPayload: (a) => decodeValidityPayloadV1((a.payload as string[]).map(BigInt)),
 }
 
 function codeOf(f: () => unknown): string {
@@ -356,20 +375,22 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 		})
 	})
 
+	const validityOf = (r: Row): ValidityV1 => ({
+		kind: r.kind as ValidityKind,
+		linkHash: s(r.linkHash),
+		anchorBlockHash: s(r.anchorBlockHash),
+		requiredNullifiers: r.requiredNullifiers as Hex[],
+		siloedNoteHashes: r.siloedNoteHashes as Hex[],
+		exitMessageHashes: r.exitMessageHashes as Hex[],
+		signerKey: s(r.signerKey),
+		registrationLeafIndex: b(r.registrationLeafIndex),
+		signature: s(r.signature),
+	})
+
 	it("validity", async () => {
 		const hex = (v: bigint) => `0x${v.toString(16).padStart(64, "0")}`
 		await forEachRowAsync("validity", async (r, at) => {
-			const v: ValidityV1 = {
-				kind: r.kind as ValidityKind,
-				linkHash: s(r.linkHash),
-				anchorBlockHash: s(r.anchorBlockHash),
-				requiredNullifiers: r.requiredNullifiers as Hex[],
-				siloedNoteHashes: r.siloedNoteHashes as Hex[],
-				exitMessageHashes: r.exitMessageHashes as Hex[],
-				signerKey: s(r.signerKey),
-				registrationLeafIndex: b(r.registrationLeafIndex),
-				signature: s(r.signature),
-			}
+			const v = validityOf(r)
 			expect(toHex(validityPreimageV1(v)), at).toBe(r.preimage)
 			expect(validityDigestV1(v), at).toBe(r.digest)
 			const sig = parseSignature(v.signature)
@@ -389,6 +410,66 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 				),
 				at,
 			).toEqual(v)
+		})
+	})
+
+	// Readers verify r ‖ s under the published key without recovering it: the rule `s1Signer` and discovery share.
+	const signedUnderKey = (v: ValidityV1) => {
+		const rs = canonicalSignatureV1(v.signature)
+		return rs !== undefined && signatureVerifiesV1(validityDigestV1(v), rs, v.signerKey)
+	}
+	it("validitySignature", () => {
+		forEachRow("validitySignature", (r, at) => {
+			const v = validityOf(r)
+			expect(signedUnderKey(v), at).toBe((r as unknown as { accepted: boolean }).accepted)
+			expect(decodeValidityPayloadV1(encodeValidityPayloadV1(v)), at).toEqual(v)
+		})
+	})
+
+	// The token the keystone's discovery rows emit under; an empty payload means the transaction published no S1 logs.
+	const DISCOVERY_TOKEN: Hex = `0x${"70".padStart(64, "0")}`
+	const discoveryRecord = async (header: bigint[], payload: bigint[]): Promise<ValidityV1 | undefined> => {
+		const tag = await validitySiloedTagV1(DISCOVERY_TOKEN)
+		const chunks: bigint[][] = []
+		for (let i = 0; i < payload.length; i += VALIDITY_FIELDS_PER_LOG)
+			chunks.push([tag, ...payload.slice(i, i + VALIDITY_FIELDS_PER_LOG)])
+		const logs = payload.length === 0 ? [] : [[tag, ...header], ...chunks]
+		try {
+			return await decodeValidityLogsV1(logs, DISCOVERY_TOKEN)
+		} catch {
+			return undefined
+		}
+	}
+	const registeredIn = async (r: Row, v: ValidityV1) => {
+		const core = {
+			teeRegistry: s(r.teeRegistry),
+			chainId: b(r.chainId),
+			teeL2Recipient: s(r.teeL2Recipient),
+			rollupVersion: b(r.rollupVersion),
+		}
+		const leaf = async () => (await registerSignerLeaf(core, hexToBytes(v.signerKey), v.registrationLeafIndex)).toString()
+		const atWitness = v.registrationLeafIndex === b(r.registeredIndex)
+		return v.registrationLeafIndex < 1n << 36n && atWitness && r.rootMatches === true && (await leaf()) === r.registeredLeaf
+	}
+	// Discovery's verdict from the spec's readers, check by check in its order: the first refusal, or 0 when taken.
+	async function discoveryVerdict(r: Row): Promise<number> {
+		const list = (k: string) => (r[k] as Hex[]).map(b)
+		// A transaction effect's arrays, zero-padded as the protocol pads them.
+		const padded = (k: string, n: number) => [...list(k), ...Array<bigint>(n - list(k).length).fill(0n)]
+		const within = (items: readonly Hex[], set: bigint[]) => items.every((x) => b(x) !== 0n && set.includes(b(x)))
+		const v = await discoveryRecord(list("header"), list("payload"))
+		if (v === undefined) return 1
+		if (v.linkHash !== s(r.linkHash)) return 2
+		if (v.siloedNoteHashes.filter((h) => b(h) === b(r.siloedNoteHash)).length !== 1) return 3
+		if (!within(v.requiredNullifiers, padded("nullifiers", MAX_NULLIFIERS_PER_TX))) return 4
+		if (!within(v.exitMessageHashes, padded("exits", MAX_L2_TO_L1_MSGS_PER_TX))) return 5
+		if (!(await registeredIn(r, v))) return 6
+		return signedUnderKey(v) ? 0 : 7
+	}
+
+	it("validityDiscovery", async () => {
+		await forEachRowAsync("validityDiscovery", async (r, at) => {
+			expect(await discoveryVerdict(r), at).toBe(Number(r.refusal))
 		})
 	})
 

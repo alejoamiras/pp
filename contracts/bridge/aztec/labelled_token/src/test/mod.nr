@@ -1,5 +1,6 @@
 mod burn;
 mod check;
+mod discovery;
 mod labels;
 mod metadata;
 mod mint;

@@ -1,5 +1,6 @@
 pub mod balance_set;
 mod discovery;
+pub mod discovery_pin;
 pub mod note;
 pub mod outputs;
 pub mod parts;
@@ -19,6 +20,7 @@ pub contract LabelledToken {
     use crate::{
         balance_set::{delivery, LabelledBalanceSet, LABELS_PER_PAGE, MAX_LABELS, VALUES_PER_PAGE},
         discovery::{public_note_hash, public_note_nullifier},
+        discovery_pin::{load_discovery_pin, unpinned_discovery_ran, write_discovery_pin},
         note::{PartialLabelledNote, self_delivery},
         parts::LabelPart,
         public_notes::PublicNoteSet,
@@ -42,7 +44,7 @@ pub contract LabelledToken {
         messages::{discovery::NoteHashAndNullifier, logs::note::MAX_NOTE_PACKED_LEN},
         oracle::{random::random, shared_secret::get_shared_secret},
         protocol::{
-            address::AztecAddress,
+            address::{AztecAddress, EthAddress},
             hash::{compute_siloed_note_hash, compute_unique_note_hash},
             traits::{Deserialize, FromField, Hash, Packable, Serialize},
         },
@@ -54,6 +56,7 @@ pub contract LabelledToken {
         birth_id, birth_label, birth_nullifier, request_ephemeral_nullifier, request_key_hash, request_label,
         request_secret,
     };
+    use pp_hash::validity::DiscoveryPin;
     use pp_hash::validity_da::{
         MAX_VALIDITY_CHUNKS, VALIDITY_ANCHOR_INDEX, VALIDITY_DA_TAG_V1, validity_chunk, validity_chunk_count,
         validity_header,
@@ -624,6 +627,33 @@ pub contract LabelledToken {
         start: u32,
     ) -> BoundedVec<u128, VALUES_PER_PAGE> {
         self.storage.public_notes.at(owner).values_of(label, start)
+    }
+
+    /// Pins this PXE's discovery of the token's protected outputs to S1s of the link with hash `link_hash` (high and
+    /// low 128 bits), signed by a key `tee_registry` registered with `tee_l2_recipient`. Written once: a second write
+    /// of the same pin holds, any other fails, and nothing unpins. Fails once discovery has handled an output without
+    /// a pin, since that output was stored unchecked; a utility call syncs the token for each scope it is given first,
+    /// so the wallet calls this with no scopes, before anything else syncs the token.
+    #[external("utility")]
+    unconstrained fn store_discovery_pin(tee_registry: EthAddress, tee_l2_recipient: AztecAddress, link_hash: [Field; 2]) {
+        assert(
+            ((link_hash[0] as u128) as Field == link_hash[0]) & ((link_hash[1] as u128) as Field == link_hash[1]),
+            "discovery pin link hash half out of range",
+        );
+        let pin = DiscoveryPin { tee_registry, tee_l2_recipient, link_hash };
+        let stored = load_discovery_pin(self.address);
+        if stored.is_some() {
+            assert(stored.unwrap() == pin, "discovery pin differs");
+        } else {
+            assert(!unpinned_discovery_ran(self.address), "token synced before discovery pin");
+            write_discovery_pin(self.address, pin);
+        }
+    }
+
+    /// The pin `store_discovery_pin` wrote, if any.
+    #[external("utility")]
+    unconstrained fn discovery_pin() -> Option<DiscoveryPin> {
+        load_discovery_pin(self.address)
     }
 
     // ── Discovery ─────────────────────────────────────────────────────────────────────────

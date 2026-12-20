@@ -136,6 +136,7 @@
         "@aztec-labs/constants": "6.0.0",
         "@aztec-labs/foundation": "6.0.0",
         "@aztec-labs/stdlib": "6.0.0",
+        "@noble/curves": "catalog:",
         "@noble/hashes": "catalog:",
         "@zk-kit/lean-imt": "2.2.4",
         "poseidon-lite": "0.3.0",
@@ -451,6 +452,7 @@
   "catalog": {
     "@biomejs/biome": "2.5.13",
     "@hpke/core": "1.9.0",
+    "@noble/curves": "1.7.0",
     "@noble/hashes": "1.8.0",
     "@nulo-sh/resolve-asset": "0.3.0",
     "@nulo-sh/wallet-crypto": "0.3.0",
