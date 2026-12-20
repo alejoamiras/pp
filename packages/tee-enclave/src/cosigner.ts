@@ -125,6 +125,28 @@ export class ValidityCosigner {
 	}
 }
 
+/** The main thread's signers, `SettleCosigner` and `ValidityCosigner`; each throws when it signs nothing for a fault. */
+export type MainSigners = {
+	cosign(c: CosignExitV2, checkpointNumber: bigint): SettleV2
+	signValidity(body: ValidityBodyV1): ValiditySignature | "CAP_REACHED"
+}
+
+/**
+ * The main thread's answer to `ask`: what `signers` signed, `CAP_REACHED`, or nothing when one throws, which `onFault`
+ * hears. Runs synchronously, so two asks are never answered at once.
+ */
+export function answerAsk(signers: MainSigners | undefined, ask: CosignAsk, onFault: (stage: string, err: unknown) => void): CosignAnswer {
+	const { id } = ask
+	try {
+		if (ask.kind === "cosign") return { kind: "cosigned", id, result: signers?.cosign(ask.cosign, ask.checkpointNumber) }
+		const signed = signers?.signValidity(ask.body)
+		return signed === "CAP_REACHED" ? { kind: "cosigned", id, error: signed } : { kind: "cosigned", id, result: signed }
+	} catch (err) {
+		onFault("cosign", err)
+		return { kind: "cosigned", id }
+	}
+}
+
 /** A worker's `Cosigner`: each ask goes to the main thread's signers and waits for its answer. */
 export class PortCosigner implements Cosigner {
 	#next = 0

@@ -3,13 +3,9 @@
 // Changed: file name, imports and formatting; the default entry is worker-entry.ts, which Bun runs from source; a
 // worker's settle and validity signature asks are answered by the pool's `signers`, on the main thread; no worker signs.
 
-import type { ValidityBodyV1 } from "@pp/bridge-spec/aztec/validity"
-import type { SettleV2 } from "@pp/tee-policy/policy-signer"
-import type { CosignExitV2 } from "@pp/tee-policy/settle"
-
 import { Worker } from "node:worker_threads"
 
-import type { CosignAnswer, CosignAsk, ValiditySignature } from "./cosigner"
+import { answerAsk, type CosignAsk, type MainSigners } from "./cosigner"
 import { logEnclaveError } from "./rpc"
 import type { EnclaveWorkerData } from "./worker-data"
 
@@ -27,12 +23,6 @@ export interface WorkerRequest {
 
 /** Worker → pool: `ready` once after boot, then one `response` per request id, and any co-signature asks. */
 export type WorkerPoolMessage = { kind: "ready" } | { kind: "response"; id: number; response: string } | CosignAsk
-
-/** The main thread's signers, `SettleCosigner` and `ValidityCosigner`; each throws when it signs nothing for a fault. */
-export type MainSigners = {
-	cosign(c: CosignExitV2, checkpointNumber: bigint): SettleV2
-	signValidity(body: ValidityBodyV1): ValiditySignature | "CAP_REACHED"
-}
 
 /**
  * Pool of request workers over the shared enclave key material; the signatures they ask for are made by the pool's
@@ -103,18 +93,6 @@ export class WorkerPool {
 		return best
 	}
 
-	private answer(ask: CosignAsk): CosignAnswer {
-		const { id } = ask
-		try {
-			if (ask.kind === "cosign") return { kind: "cosigned", id, result: this.signers?.cosign(ask.cosign, ask.checkpointNumber) }
-			const signed = this.signers?.signValidity(ask.body)
-			return signed === "CAP_REACHED" ? { kind: "cosigned", id, error: signed } : { kind: "cosigned", id, result: signed }
-		} catch (err) {
-			logEnclaveError("cosign", err)
-			return { kind: "cosigned", id }
-		}
-	}
-
 	/** Resolves once the worker signals ready; rejects if it exits first. */
 	private spawn(): Promise<void> {
 		return new Promise<void>((resolve, reject) => {
@@ -128,7 +106,7 @@ export class WorkerPool {
 					return
 				}
 				if (msg.kind === "cosign" || msg.kind === "validity") {
-					worker.postMessage(this.answer(msg))
+					worker.postMessage(answerAsk(this.signers, msg, logEnclaveError))
 					return
 				}
 				const req = this.pending.get(msg.id)

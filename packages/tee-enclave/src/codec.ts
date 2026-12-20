@@ -18,8 +18,11 @@ import { SignedValidityV1Schema } from "./policy-signer"
 /** Every request a settle can legally be, its largest under 94 KB, fits; a test builds that largest one. */
 export const SETTLE_REQUEST_MAX_BYTES = 128 * 1024
 
-/** Every request a validity check can take fits: a test builds the largest the schema admits and measures it. */
-export const VALIDITY_REQUEST_MAX_BYTES = 8 * 1024 * 1024
+/**
+ * Every request the validity schema takes fits, its largest just under 5.8 MiB; sealed and base64-encoded, a request at
+ * this cap still fits one frame. A test builds that largest request.
+ */
+export const VALIDITY_REQUEST_MAX_BYTES = 6 * 1024 * 1024
 
 /**
  * Per-method param + result schemas, and the most bytes a request frame for the method may hold. The dispatcher on
@@ -112,10 +115,10 @@ export async function decodeRequest(json: string): Promise<DecodedRequest> {
 export const RESPONSE_FLOOR_BYTES = 512
 
 /**
- * The floor of a sealed response's inner JSON: above the largest answer a sealed method gives (a validity body with
- * every list full, or an attestation), so the ciphertext's length does not show the host what was answered.
+ * The floor of a sealed response's inner JSON, so the ciphertext's length does not show the host what was answered: above
+ * the largest validity answer (every list full, under 10 KB) and an attestation answer for a document up to 16 KiB.
  */
-export const SEALED_RESPONSE_FLOOR_BYTES = 16 * 1024
+export const SEALED_RESPONSE_FLOOR_BYTES = 24 * 1024
 
 const padded = (json: string, floor = RESPONSE_FLOOR_BYTES): string => json.padEnd(floor, " ")
 

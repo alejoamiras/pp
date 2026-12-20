@@ -1,6 +1,7 @@
 // A local enclave: `main.ts`'s runtime, its attestation a stand-in that commits to the same user data. The image deletes
 // `src/testing/`, so no measured image can start it. `OXIDE_TEE_LISTEN_PORT=0` binds a port the OS picks, which the
-// listening line names; `PP_TEE_MOCK_SIGNATURE_LIMIT` caps the signatures its key makes.
+// listening line names; `PP_TEE_MOCK_SIGNATURE_LIMIT` caps the signatures its key makes; `PP_TEE_MOCK_STUB_POLICY=1` runs
+// its workers under the stand-in validity policy (stub-validity.ts).
 import { MAX_SIGNATURES_PER_KEY } from "../signature-budget"
 import { startEnclave } from "../start"
 
@@ -9,7 +10,9 @@ export const MOCK_ATTESTATION_PREFIX = Buffer.from("pp.tee-enclave.mock-attestat
 
 const limit = Number(process.env.PP_TEE_MOCK_SIGNATURE_LIMIT ?? MAX_SIGNATURES_PER_KEY)
 
-startEnclave({ attest: (userData) => Promise.resolve(Buffer.concat([MOCK_ATTESTATION_PREFIX, userData])) }, 2, limit).catch(() => {
+const entry = process.env.PP_TEE_MOCK_STUB_POLICY === "1" ? new URL("./stub-policy-worker.ts", import.meta.url) : undefined
+
+startEnclave({ attest: (userData) => Promise.resolve(Buffer.concat([MOCK_ATTESTATION_PREFIX, userData])) }, 2, limit, entry).catch(() => {
 	console.error("[oxide-tee enclave] fatal")
 	process.exit(1)
 })
