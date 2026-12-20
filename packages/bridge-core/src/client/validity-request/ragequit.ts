@@ -14,6 +14,7 @@ import { ValidityRefusedError } from "@pp/tee-policy/refusals"
 import { ValidityRequestV1Schema } from "@pp/tee-policy/requests"
 import { decodeTxEffectHint } from "@pp/tee-policy/tx-effect-hint"
 import { checkValidity } from "@pp/tee-policy/validity"
+import { type Effects, effectsOf } from "./effects"
 import { fail, ValidityRequestError } from "./errors"
 import { copyOf, type ValidityLink } from "./link"
 import { type WitnessNode, witnessAt } from "./witness"
@@ -36,23 +37,6 @@ export type RagequitRequestInput = {
 	anchor: BlockHeader
 	simulated: SimulatedEffects
 }
-
-/** A simulation's effects as plain values, copied in one synchronous step so no later change of the caller's reaches them. */
-type Effects = {
-	nullifiers: bigint[]
-	noteHashes: bigint[]
-	messages: { sender: string; recipient: string; content: bigint }[]
-}
-
-const effectsOf = (s: SimulatedEffects): Effects => ({
-	nullifiers: s.nullifiers.map((n) => n.toBigInt()),
-	noteHashes: s.noteHashes.map((h) => h.toBigInt()),
-	messages: s.l2ToL1Msgs.map(({ contractAddress, message }) => ({
-		sender: contractAddress.toString().toLowerCase(),
-		recipient: message.recipient.toString().toLowerCase(),
-		content: message.content.toBigInt(),
-	})),
-})
 
 /**
  * `f`'s result; any throw, a `ValidityRequestError` included, is a fresh `INPUT_INVALID`: `f` reads the caller's

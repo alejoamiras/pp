@@ -340,6 +340,17 @@ describe("ragequitValidityRequest", () => {
 		expect([built.spends[0]!.value, built.outputs[0]!.value]).toEqual([w.request.spends[0]!.value, w.request.outputs[0]!.value])
 	})
 
+	it("reads the simulation's effects once, through their elements, so a later change of the caller's is not what it checks", async () => {
+		const w = await ragequitWorld(CLASSES)
+		const sim = await simulationOf(w.core, w.request)
+		const given = [sim.nullifiers[0]!, Fr.random()]
+		const read = given.map((n) => n.toBigInt())
+		const nullifiers = Object.assign(given, { map: () => read })
+		const pending = build(w, { simulated: { ...sim, nullifiers } })
+		read[1] = sim.nullifiers[1]!.toBigInt()
+		expect(await codeOf(pending)).toBe("INPUT_INVALID")
+	})
+
 	it("refuses exactly what the policy refuses, over the world's changes and edits, when the simulation makes the request's parts", async () => {
 		type Case = [
 			string,
