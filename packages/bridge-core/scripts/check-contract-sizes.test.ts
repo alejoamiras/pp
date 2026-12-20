@@ -73,7 +73,7 @@ it("refuses an artifact it cannot size, and passes one that defines no contract"
 	compiled("NoCode.sol/NoCode.json", { "src/NoCode.sol": "NoCode" })
 	compiled("NoCreation.sol/NoCreation.json", { "src/NoCreation.sol": "NoCreation" }, undefined, "0x60")
 	compiled("NoRuntime.sol/NoRuntime.json", { "src/NoRuntime.sol": "NoRuntime" }, "0x60")
-	compiled("NoPrefix.sol/NoPrefix.json", { "src/NoPrefix.sol": "NoPrefix" }, "0x60", "6060")
+	compiled("NoPrefix.sol/NoPrefix.json", { "src/NoPrefix.sol": "NoPrefix" }, "0x60", "ff0x60")
 	compiled("Odd.sol/Odd.json", { "src/Odd.sol": "Odd" }, "0x60", "0x606")
 	compiled("NotHex.sol/NotHex.json", { "src/NotHex.sol": "NotHex" }, "0x60", "0xzz")
 	compiled("Two.sol/Two.json", { "src/Two.sol": "Two", "src/Other.sol": "Other" }, "0x60", "0x60")
