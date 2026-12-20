@@ -22,13 +22,11 @@ const malleated = (h: Hex) => flipSignature(Signature.fromString(h)).toString() 
 
 /** One derived negative: a change to the coherent world, or to the request it makes. */
 type Negative = { code: SettleRefusal; why: string; world?: WorldChange; request?: (r: SettleRequestV2) => SettleRequestV2 }
-/** A code no request can be refused with yet, and why. */
-type Pending = { code: SettleRefusal; pending: string }
 
 /** BN254's modulus: no Aztec address is this large. */
 const P = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n
 
-const CASES: (Negative | Pending)[] = [
+const CASES: Negative[] = [
 	{
 		code: "S2_LINK_MALFORMED",
 		why: "core's token is no Aztec address",
@@ -107,10 +105,6 @@ const CASES: (Negative | Pending)[] = [
 		why: "S1's anchor block is proven by a path that folds to another root",
 		request: (r) => ({ ...r, anchor: { ...r.anchor, siblingPath: bump(r.anchor.siblingPath) } }),
 	},
-	{
-		code: "S2_EXPIRED",
-		pending: "S1 carries no kind and only a screened S1 expires, so no request can be told expired until the wire format says which",
-	},
 	{ code: "S2_EXIT_COUNT", why: "T sends the exit twice and S1 lists it once", world: { messages: (m) => [m, m] } },
 	{ code: "S2_EXIT_COUNT", why: "the request names a message of T that S1 does not list", request: (r) => ({ ...r, indexInTx: 0 }) },
 ]
@@ -134,19 +128,17 @@ describe("settle policy", () => {
 		expect(ids).toEqual([0, 1].map((i) => exitIdOf(w.t.txHash.toString() as Hex, i)))
 	})
 
-	it("names every refusal code: a derived negative for each, or the reason it has none yet", () => {
+	it("names every refusal code with a derived negative", () => {
 		expect([...new Set(CASES.map((c) => c.code))].sort()).toEqual([...SETTLE_REFUSALS].sort())
 	})
 
 	for (const c of CASES) {
-		if ("pending" in c) it.todo(`refuses ${c.code}: pending, ${c.pending}`)
-		else
-			it(`refuses ${c.code} when ${c.why}`, async () => {
-				const w = await settleWorld(CORE, c.world)
-				await expect(checkSettle((c.request ?? ((r) => r))(w.request))).rejects.toMatchObject({
-					name: "SettleRefusedError",
-					code: c.code,
-				})
+		it(`refuses ${c.code} when ${c.why}`, async () => {
+			const w = await settleWorld(CORE, c.world)
+			await expect(checkSettle((c.request ?? ((r) => r))(w.request))).rejects.toMatchObject({
+				name: "SettleRefusedError",
+				code: c.code,
 			})
+		})
 	}
 })

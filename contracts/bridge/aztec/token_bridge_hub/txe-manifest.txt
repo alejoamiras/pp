@@ -72,3 +72,4 @@ exit_public_failure_portal_payee
 exit_public_failure_wide_payee
 exit_public_failure_unregistered_token
 exit_public_failure_over_balance
+hub_and_token_lock_class_updates

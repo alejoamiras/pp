@@ -1,17 +1,17 @@
 /**
  * The client half of the enclave's request envelope, for a wallet or a page: RFC 9180 base mode with
  * DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and AES-128-GCM. A request travels as `enc (65 bytes) ‖ ciphertext+tag`
- * under the AAD `oxide-tee/v1/req`. The response key is the request context's 16-byte export under
- * `oxide-tee/v1/response`, and a response travels as `nonce (12 bytes) ‖ ciphertext+tag` under the AAD
- * `oxide-tee/v1/resp`. `@pp/tee-enclave` keeps its own copy of these constants, and its parity test opens what this
+ * under the AAD `pp.bridge.v1/req`. The response key is the request context's 16-byte export under
+ * `pp.bridge.v1/response`, and a response travels as `nonce (12 bytes) ‖ ciphertext+tag` under the AAD
+ * `pp.bridge.v1/resp`. `@pp/tee-enclave` keeps its own copy of these constants, and its parity test opens what this
  * seals and seals what this opens, so the two cannot drift apart unnoticed.
  */
 import { Aes128Gcm, CipherSuite, DhkemP256HkdfSha256, HkdfSha256, OpenError } from "@hpke/core"
 
 const utf8 = (s: string) => new TextEncoder().encode(s)
-const REQUEST_AAD = utf8("oxide-tee/v1/req")
-const RESPONSE_EXPORT_LABEL = utf8("oxide-tee/v1/response")
-const RESPONSE_AAD = utf8("oxide-tee/v1/resp")
+const REQUEST_AAD = utf8("pp.bridge.v1/req")
+const RESPONSE_EXPORT_LABEL = utf8("pp.bridge.v1/response")
+const RESPONSE_AAD = utf8("pp.bridge.v1/resp")
 const ENC_BYTES = 65
 const NONCE_BYTES = 12
 const TAG_BYTES = 16

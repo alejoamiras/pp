@@ -5,7 +5,7 @@
  * `finalized`, which the bot still posts; a self-transfer the node refuses, which ends the canary red
  * before any burn; an Outbox that shows no root, so the canary exits 3, then `canary --settle` over every
  * burn it listed; a canary interrupted once its public exit landed, then `canary --settle` over that burn;
- * an interrupted canary, then `pause`.
+ * an interrupted canary, then `pause`. Each `--settle` is held to {@link settleChecks}.
  */
 import { randomBytes } from "node:crypto"
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -19,8 +19,11 @@ import { finalizedAt, outboxWithoutRoots, refuseSendWhile, startRpcProxy } from 
 import { type Event, eventsOf, startCli, untilEvent } from "./runner"
 import { assertNoKeyIn, expectedOf, loadScratch, must, type Scratch, writeScratch } from "./scratch"
 import { AMOUNTS, deployBridge, type StackRun, stackFile, stackRun, startBot, stopBot } from "./stack"
-import { CANARY_FAILURES_STEPS, stepsOf } from "./steps"
+import { burnsOf, type CanaryRun, canaryToEnd, expectAll, sameHashes, settleChecks } from "./settles"
+import { CANARY_FAILURES_STEPS, EXIT_3_SETTLE_STEP, INTERRUPTED_SETTLE_STEP, stepsOf, TESTNET_COSIGNS } from "./steps"
 
+/** What a `--settle` run did with the burns it was given; {@link settleChecks} holds it to that. */
+const SETTLED = TESTNET_COSIGNS ? "settled each" : "refused each without a cosigner"
 /** A rehearsal's exit 3: three or so 15 s polls of an Outbox that never shows a root. */
 const EXIT_3_BUDGET_MS = 40_000
 const CANARY_MS = 20 * 60_000
@@ -47,26 +50,6 @@ type Ctx = StackRun & {
 	refuse: { root?: string }
 }
 
-type CanaryRun = { code: number | null; events: Event[]; report: Record<string, unknown> }
-
-/** Throws naming each check that failed, with what the run showed. */
-function expectAll(what: string, checks: Record<string, boolean>, shown: unknown): void {
-	const failed = Object.entries(checks).flatMap(([name, ok]) => (ok ? [] : [name]))
-	if (failed.length) throw new Error(`${what}: failed ${failed.join("; ")}\n${JSON.stringify(shown, null, 2)}`)
-}
-
-const sameHashes = (a: readonly unknown[], b: readonly unknown[]) =>
-	a.length === b.length &&
-	[...a]
-		.map((h) => String(h).toLowerCase())
-		.sort()
-		.join() ===
-		[...b]
-			.map((h) => String(h).toLowerCase())
-			.sort()
-			.join()
-
-const burnsOf = (report: Record<string, unknown>) => ((report.burns ?? []) as { txHash: string }[]).map((b) => b.txHash)
 const listedOf = (events: Event[]) =>
 	String(events.find((e) => e.event === "unsettled")?.burns ?? "")
 		.split(" ")
@@ -233,7 +216,7 @@ async function refusedSelfTransfer(c: Ctx): Promise<void> {
 	c.s.log(`[${c.s.tag}] the canary exited 1 (UNRESOLVED_SEND) after ${sends.length} sends, with no burn`)
 }
 
-/** No Outbox root within a short budget: exit 3 listing every burn; then `canary --settle` settles each one on the real Outbox. */
+/** No Outbox root within a short budget: exit 3 listing every burn; then `canary --settle` of each on the real Outbox ({@link settleChecks}). */
 async function exit3ThenSettle(c: Ctx): Promise<void> {
 	const env = { ...c.s.env, PP_TESTNET_EPOCH_PROOF_BUDGET_MS: String(EXIT_3_BUDGET_MS) }
 	const run = await canaryRun(c, "canary-exit-3", { variant: c.files.outbox, env })
@@ -250,12 +233,9 @@ async function exit3ThenSettle(c: Ctx): Promise<void> {
 		},
 		run.report,
 	)
-	const events = await must(c.s, "canary", [c.s.file, "--settle", ...listed])
-	const report = events.find((e) => e.event === "canary-report")
-	const settled = events.filter((e) => e.event === "settled").map((e) => e.l2TxHash)
-	expectAll("canary --settle", { PASS: report?.exitClass === "PASS", "each listed burn settled": sameHashes(settled, listed) }, events)
-	c.s.outputs.push(readFileSync(String(report?.path), "utf8"))
-	c.s.log(`[${c.s.tag}] the canary exited 3 listing ${listed.length} burns; --settle settled each`)
+	const settle = await canaryToEnd(c.s, [c.s.file, "--settle", ...listed])
+	expectAll("canary --settle", settleChecks(settle, listed), settle.report)
+	c.s.log(`[${c.s.tag}] the canary exited 3 listing ${listed.length} burns; --settle ${SETTLED}`)
 }
 
 /** Runs a canary until the send `step` lands, then interrupts it; returns the run and that send's hash. */
@@ -281,9 +261,8 @@ async function interruptedAt(c: Ctx, name: string, step: string): Promise<{ run:
 }
 
 /**
- * SIGINT once the public exit has landed: the report lists its burn unsettled, and `canary --settle` of
- * the listed burns settles it through the exit's own settle, which its `ExitSettled`, under its exit id with label 0,
- * shows.
+ * SIGINT once the public exit has landed: the report lists its burn unsettled, then `canary --settle` of the listed
+ * burns ({@link settleChecks}).
  */
 async function interruptedExitThenSettle(c: Ctx): Promise<void> {
 	const { run, landed } = await interruptedAt(c, "canary-interrupted-exit", "exitPublic")
@@ -300,16 +279,9 @@ async function interruptedExitThenSettle(c: Ctx): Promise<void> {
 		},
 		run.report,
 	)
-	const events = await must(c.s, "canary", [c.s.file, "--settle", ...listed])
-	const report = events.find((e) => e.event === "canary-report")
-	const settled = events.filter((e) => e.event === "settled").map((e) => e.l2TxHash)
-	expectAll(
-		"canary --settle of the exit",
-		{ PASS: report?.exitClass === "PASS", "each listed burn settled": sameHashes(settled, listed) },
-		events,
-	)
-	c.s.outputs.push(readFileSync(String(report?.path), "utf8"))
-	c.s.log(`[${c.s.tag}] the canary interrupted at its public exit listed ${listed.length} burns; --settle settled each`)
+	const settle = await canaryToEnd(c.s, [c.s.file, "--settle", ...listed])
+	expectAll("canary --settle of the exit", settleChecks(settle, listed), settle.report)
+	c.s.log(`[${c.s.tag}] the canary interrupted at its public exit listed ${listed.length} burns; --settle ${SETTLED}`)
 }
 
 /** SIGINT once a ragequit burn has landed: the report lists every burn unsettled; `pause` then pauses the entries. */
@@ -350,8 +322,8 @@ export async function canaryFailuresRehearsal(manifestPath: string, log: (line: 
 		const cases = {
 			approvalBeforeFinality: await timed("approval before finality", () => approvalBeforeFinality(c)),
 			refusedSelfTransfer: await timed("refused self-transfer", () => refusedSelfTransfer(c)),
-			exit3ThenSettle: await timed("exit 3, then --settle", () => exit3ThenSettle(c)),
-			interruptedExitThenSettle: await timed("interrupted at an exit, then --settle", () => interruptedExitThenSettle(c)),
+			exit3ThenSettle: await timed(EXIT_3_SETTLE_STEP, () => exit3ThenSettle(c)),
+			interruptedExitThenSettle: await timed(INTERRUPTED_SETTLE_STEP, () => interruptedExitThenSettle(c)),
 			interruptedThenPause: await timed("interrupted, then pause", () => interruptedThenPause(c)),
 		}
 		await step("bot stops", () => stopBot(r.s, c.bot))

@@ -30,6 +30,27 @@ describe("expiry", () => {
 		expect(part(token, "shield", "{")).toContain("expire_at_anchor(self.context, INTAKE_WINDOW)")
 	})
 
+	// The screened entry points, each with the debit that proves its labels: every one reaches `live_roots` and its
+	// `SPEND_WINDOW` through the debit, which no branch skips. A screened path that stops reading the registry at its
+	// anchor must set the expiry itself, and this list fails until it says how.
+	test("is SPEND_WINDOW on every screened entry point, through its debit's label check", () => {
+		expect(labelCheck.match(/\bglobal SPEND_WINDOW\b[^;]*;/g)).toEqual(["global SPEND_WINDOW: u64 = 600;"])
+		const single = ["burn_checked_for_exit", "pay_label", "transfer_private", "unshield"]
+		const pair = ["burn_checked_pair", "transfer_private_pair", "unshield_pair"]
+		expect(callers(all, "_checked_debit")).toEqual(single.map((f) => `${TOKEN}:${f}`))
+		expect(callers(all, "_checked_debit_pair")).toEqual(pair.map((f) => `${TOKEN}:${f}`))
+		for (const f of single) expect(statements(token, f, "self\\.internal\\._checked_debit"), f).toBe(1)
+		for (const f of pair) expect(statements(token, f, "self\\.internal\\._checked_debit_pair"), f).toBe(1)
+		// The probe crate is the registry's test harness, deployed by no generation.
+		const deployed = (name: string) => callers(all, name).filter((c) => !c.startsWith("asp_registry_probe/"))
+		expect(deployed("check_label")).toEqual([`${LABEL_CHECK}:check_labels`, `${TOKEN}:_checked_debit`])
+		expect(deployed("check_labels")).toEqual([`${TOKEN}:_checked_debit_pair`])
+		expect(statements(token, "_checked_debit", "check_label")).toBe(1)
+		expect(statements(token, "_checked_debit_pair", "check_labels")).toBe(1)
+		// Generic, so `statements` cannot find it by name: its first statement is the one check.
+		expect(labelCheck).toMatch(/\bfn check_labels<[^{]*\{ let root = check_label\(context, registry, labels\[0\], paths\[0\]\);/)
+	})
+
 	test("is set by every function that reads the registry at the anchor, except the request pair", () => {
 		expect(callers(all, "get_anchor_block_header", "public_storage_historical_read", "historical_public_storage_read")).toEqual([
 			`${LABEL_CHECK}:birth_intake_at_anchor`,

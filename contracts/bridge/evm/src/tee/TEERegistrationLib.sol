@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, l1-contracts/src/core/lib/TEERegistrationLib.sol.
-// Changed: import paths only.
+// Changed: import paths; the attestation domain is this bridge's own, and the registry passes it in so a test can
+// register an attestation recorded under an earlier one.
 pragma solidity >=0.8.27;
 import {ICertManager} from "./nitro/ICertManager.sol";
 import {CborElement, LibCborElement} from "./nitro/CborDecode.sol";
@@ -32,7 +33,7 @@ interface INitroValidator {
 }
 
 library TEERegistrationLib {
-  bytes12 internal constant ATTESTATION_USER_DATA_DOMAIN = bytes12("oxide-tee/v1");
+  bytes12 internal constant ATTESTATION_USER_DATA_DOMAIN = bytes12("pp.bridge.v1");
 
   bytes32 internal constant DEBUG_MODE_PCR0_HASH = 0xc980e59163ce244bb4bb6211f48c7b46f88a4f40943e84eb99bdc41e129bd293;
 
@@ -100,7 +101,8 @@ library TEERegistrationLib {
     uint256 _maxAttestationAge,
     bytes calldata _attestationTbs,
     bytes calldata _signature,
-    TEEKeys memory _keys
+    TEEKeys memory _keys,
+    bytes12 _domain
   ) internal returns (bytes32 pcr0Hash) {
     require(isOnCurveSecp256k1(_keys.pubKeyX, _keys.pubKeyY), Errors.TEERegistration__OffCurveTEEPubKey());
     INitroValidator.Ptrs memory ptrs = _validator.validateAttestation(_attestationTbs, _signature);
@@ -111,7 +113,8 @@ library TEERegistrationLib {
       ptrs,
       UserDataBinding({
         pubKeyX: _keys.pubKeyX, pubKeyY: _keys.pubKeyY, encPubKeyX: _keys.encPubKeyX, encPubKeyY: _keys.encPubKeyY
-      })
+      }),
+      _domain
     );
   }
 
@@ -156,22 +159,23 @@ library TEERegistrationLib {
   function _validateUserData(
     bytes calldata _attestationTbs,
     INitroValidator.Ptrs memory _ptrs,
-    UserDataBinding memory _binding
+    UserDataBinding memory _binding,
+    bytes12 _domain
   ) private pure {
     if (_ptrs.userData.isNull() || _ptrs.userData.length() != 32) {
       revert Errors.TEERegistration__InvalidTEERegistrationUserData();
     }
 
-    bytes32 expectedUserData = _userDataDigest(_binding);
+    bytes32 expectedUserData = _userDataDigest(_binding, _domain);
     bytes memory actualUserDataBytes = sliceCalldata(_attestationTbs, _ptrs.userData.start(), 32);
     bytes32 actualUserData = bytes32(actualUserDataBytes);
     require(actualUserData == expectedUserData, Errors.TEERegistration__InvalidTEERegistrationUserData());
   }
 
-  function _userDataDigest(UserDataBinding memory _binding) private pure returns (bytes32) {
+  function _userDataDigest(UserDataBinding memory _binding, bytes12 _domain) private pure returns (bytes32) {
     return sha256(
       abi.encodePacked(
-        ATTESTATION_USER_DATA_DOMAIN, _binding.pubKeyX, _binding.pubKeyY, _binding.encPubKeyX, _binding.encPubKeyY
+        _domain, _binding.pubKeyX, _binding.pubKeyY, _binding.encPubKeyX, _binding.encPubKeyY
       )
     );
   }

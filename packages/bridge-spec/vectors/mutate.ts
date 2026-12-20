@@ -324,6 +324,8 @@ export const FORGE_TESTS = [
 			"test_alteredDocumentOrSignature_isRefused()",
 			"test_unapprovedPcr0_isRefused()",
 			"test_keysOtherThanAttested_areRefused()",
+			"test_deployedDomain_refusesTheRecording()",
+			"test_deployedDomain_givesTheSharedVector()",
 			"test_attestationPastMaxAge_isRefused()",
 			"test_expiredLeafCertificate_isRefused()",
 		].map((t) => `test/NitroRealFixture.t.sol:NitroRealFixtureTest:${t}`),

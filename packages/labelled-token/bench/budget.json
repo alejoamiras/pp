@@ -2,6 +2,7 @@
 	"burn_checked_for_exit": 54000,
 	"burn_checked_pair": 99000,
 	"burn_for_exit": 41000,
+	"emit_validity": 25000,
 	"mint_from_bridge": 9000,
 	"open_request": 13000,
 	"pay_label": 78000,

@@ -3,7 +3,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { homedir } from "node:os"
 import { dirname } from "node:path"
-import { parseStackManifest } from "@pp/bridge-core"
+import { PORTAL_FACTORY_ABI, PROCESSOR_PORTAL_ABI, parseStackManifest, registeredTee, type TeeRegistryReader } from "@pp/bridge-core"
 import { ANVIL_CLIENT_VERSION } from "@pp/sepolia-fork/anvil"
 import { type Address, type Hex, isAddressEqual } from "viem"
 import { mnemonicToAccount } from "viem/accounts"
@@ -162,16 +162,28 @@ export function assertDeployable(d: { bridge?: unknown; expected: { lifetimeCap?
 }
 
 /**
- * The enclave registry a generation's portals would take exit co-signatures from. No registry on any chain this CLI
- * serves holds an enclave key yet, and a portal bound to one that holds none pays no exit, so every chain is refused;
- * the local stack's mock registry, which registers any key, deploys only through bridge-core's `local-tee`.
+ * The enclave registry a generation's portals would take exit co-signatures from. On Sepolia and its forks there is
+ * none: no registry there holds an enclave key yet. A `--rehearse` run binds the one the stack's own generation binds,
+ * read from that generation's implementation, so this CLI never deploys a registry or a key of its own. Either way it
+ * refuses a registry that holds no key, since a generation bound to one pays no exit.
  * @throws GuardError `enclave`
  */
-export function teeRegistryFor(chainId: number): Address {
-	throw new GuardError(
-		"enclave",
-		`no enclave registry on chain ${chainId} holds a signer's key, so no exit of a generation deployed now could pay`,
-	)
+export async function teeRegistryFor(mode: Mode, l1: TeeRegistryReader): Promise<Address> {
+	if (mode.kind !== "rehearse")
+		throw new GuardError(
+			"enclave",
+			`no enclave registry on chain ${chainOf(mode)} holds a signer's key, so no exit of a generation deployed now could pay`,
+		)
+	const bridge = parseStackManifest(JSON.parse(readFileSync(mode.manifest, "utf8"))).bridge
+	if (!bridge) throw new GuardError("enclave", `the stack manifest ${mode.manifest} has no generation whose enclave registry to bind`)
+	const implementation = await l1.readContract({ address: bridge.factory, abi: PORTAL_FACTORY_ABI, functionName: "IMPLEMENTATION" })
+	const registry = await l1.readContract({ address: implementation, abi: PROCESSOR_PORTAL_ABI, functionName: "TEE_REGISTRY" })
+	try {
+		await registeredTee(l1, registry)
+	} catch (e) {
+		throw new GuardError("enclave", firstLine(e))
+	}
+	return registry
 }
 
 /**

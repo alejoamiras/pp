@@ -84,13 +84,19 @@ jobs:
               - 'packages/bridge-core/package.json'
               - 'packages/label-paths/src/**'
               - 'packages/label-paths/package.json'
-              # testnet's creation-code test, which the forge job runs, and what it loads.
+              # testnet's creation-code test and deploy's registry test, which the forge job runs, and what they
+              # load: the registry test drives the real deploy CLI, which loads most of the package.
               - 'packages/testnet/creation-codes.json'
-              - 'packages/testnet/src/creation.ts'
-              - 'packages/testnet/src/creation.test.ts'
-              - 'packages/testnet/src/test-support.ts'
-              - 'packages/testnet/src/keyfile.ts'
-              - 'packages/testnet/src/errors.ts'
+              - 'packages/testnet/src/**'
+              - 'packages/testnet/deployments/**'
+              # The other workspace inputs those CLIs load: the fork guard's pinned anvil, the bot's account
+              # helpers, and pp-env's manifest and the toolchain pins it reads.
+              - 'packages/sepolia-fork/src/**'
+              - 'packages/sepolia-fork/package.json'
+              - 'packages/asp-bot/src/**'
+              - 'packages/asp-bot/package.json'
+              - 'packages/pp-env/toolchain.json'
+              - 'packages/pp-env/package.json'
               - 'packages/testnet/vitest.config.ts'
               - 'packages/testnet/package.json'
               - 'vitest.base.ts'
