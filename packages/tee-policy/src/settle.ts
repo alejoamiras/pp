@@ -122,7 +122,7 @@ export async function checkSettle(req: SettleRequestV2): Promise<CosignExitV2> {
 	// Hardening: S1's codec already refuses an empty required list, so this length check fires only if that changes.
 	if (s1.requiredNullifiers.length === 0 || !s1.requiredNullifiers.every((n) => spent.has(BigInt(n)))) refuse("S2_NULLIFIERS")
 	await anchored(req, root, s1)
-	// S1 carries no kind, and only a screened S1 expires, so no expiry is checked: `S2_EXPIRED` is never given.
+	// S1 carries no kind, and only a screened S1 expires, so S2 checks no expiry.
 	const sent = effect.l2ToL1Msgs.map((m) => m.toBigInt())
 	if (countOf(sent, message.toBigInt()) > countOf(s1.exitMessageHashes.map(BigInt), message.toBigInt())) refuse("S2_EXIT_COUNT")
 	return {

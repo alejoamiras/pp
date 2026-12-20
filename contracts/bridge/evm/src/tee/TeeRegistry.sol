@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, l1-contracts/src/core/TeeRegistry.sol.
-// Changed: import paths, and the generated constants library replaced by its one constant.
+// Changed: import paths, the generated constants library replaced by its one constant, and the attestation domain read
+// through `_userDataDomain`.
 pragma solidity >=0.8.27;
 import {IRollup} from "@aztec/core/interfaces/IRollup.sol";
 import {IInbox} from "@aztec/core/interfaces/messagebridge/IInbox.sol";
@@ -119,10 +120,16 @@ contract TeeRegistry is ITeeRegistry {
       pubKeyX: _teePubKeyX, pubKeyY: _teePubKeyY, encPubKeyX: _encPubKeyX, encPubKeyY: _encPubKeyY
     });
     bytes32 pcr0Hash = TEERegistrationLib.validateAttestation(
-      TEE_NITRO_VALIDATOR, TEE_ATTESTATION_MAX_AGE, _attestationTbs, _signature, keys
+      TEE_NITRO_VALIDATOR, TEE_ATTESTATION_MAX_AGE, _attestationTbs, _signature, keys, _userDataDomain()
     );
     require(pcr0Hash == PCR0_HASH, Errors.TEERegistration__UnapprovedTEEPcr0(pcr0Hash));
     (key, index) = _recordTee(keys);
+  }
+
+  /// The domain every attestation's `user_data` commits to. Only tests override it, to register an attestation
+  /// recorded under an earlier domain.
+  function _userDataDomain() internal pure virtual returns (bytes12) {
+    return TEERegistrationLib.ATTESTATION_USER_DATA_DOMAIN;
   }
 
   function isTeeRegistered(address _tee) public view override(ITeeRegistry) returns (bool) {

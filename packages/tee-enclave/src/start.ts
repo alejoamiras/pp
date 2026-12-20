@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/start.ts.
 // Changed: file name, imports and formatting; the doc says when the returned promise settles; the main thread holds the
-// settle signer and its memo, and exits once the signature budget is spent; the worker count is a parameter; the
-// listening log names the bound port; a socket error is logged as its code.
+// settle signer and its memo, and exits once the signature budget is spent; the worker count and the signature limit
+// are parameters; the listening log names the bound port; a socket error is logged as its code.
 
 // Enclave-runtime entry point. `main.ts` wires `NsmAttestationProvider` and calls `startEnclave(provider)`.
 import type { AttestationProvider } from "./attestation-provider"
@@ -13,7 +13,7 @@ import { availableParallelism } from "node:os"
 import { SettleCosigner } from "./cosigner"
 import { Secp256k1Signer } from "./libsecp256k1-signer"
 import { startRpcServer } from "./rpc"
-import { SignatureBudget } from "./signature-budget"
+import { MAX_SIGNATURES_PER_KEY, SignatureBudget } from "./signature-budget"
 import { SignerWithBudget } from "./signer-with-budget"
 import { createEnclaveKeyMaterial, toWorkerData } from "./worker-data"
 import { WorkerPool } from "./worker-pool"
@@ -25,14 +25,18 @@ const LISTEN_PORT = parseInt(process.env.OXIDE_TEE_LISTEN_PORT ?? "5001", 10)
  * start the TCP RPC server on loopback. Resolves once the workers are ready and the server is told to listen, before
  * it is listening; a server error, a failed listen included, exits the process.
  */
-export async function startEnclave(attestationProvider: AttestationProvider, workerCount = availableParallelism()): Promise<void> {
+export async function startEnclave(
+	attestationProvider: AttestationProvider,
+	workerCount = availableParallelism(),
+	signatureLimit = MAX_SIGNATURES_PER_KEY,
+): Promise<void> {
 	const material = await createEnclaveKeyMaterial(attestationProvider)
 	const { userData } = material.attestation
 	console.log(
 		`[oxide-tee enclave] generated keys ` + `secp256k1Pub=(${userData.publicKeyX.toString()}, ${userData.publicKeyY.toString()})`,
 	)
 
-	const budget = SignatureBudget.create()
+	const budget = SignatureBudget.create(signatureLimit)
 	console.log(`[oxide-tee enclave] signature budget: ${budget.effectiveLimit}`)
 	// The first signature past the budget is refused, and it ends the process, the key with it.
 	const spent = SignatureBudget.fromWorkerData(budget.toWorkerData(), () => {

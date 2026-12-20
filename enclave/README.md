@@ -11,7 +11,7 @@ repository. `measurements.json` holds the values of the current tree, and CI fai
 | `nsm-attest/` | The helpers that fetch an attestation from the NSM device and describe the PCRs, vendored from Oxide. |
 | `builder/Dockerfile` | The builder: Amazon Linux 2023 by digest, `nitro-cli` 1.5.0 and its kernel blobs from the AL2023 RPMs, and a pinned Docker, buildx and BuildKit. |
 | `measurements.json` | PCR0, PCR1 and PCR2 of the image this tree builds. |
-| `closure.txt` | Every package in the image's store, marked `net` when its own JavaScript files match a text pattern for network use (a heuristic, not a boundary), and `loaded` when the recorded trace opened its code. |
+| `closure.txt` | Every package in the image's store, marked `net` when its own JavaScript files match a text pattern for network use (a heuristic, not a boundary), and `loaded` when the recorded trace opened its code: copied from `load-trace.txt`, not measured by the build. |
 | `load-trace.txt` | Which packages a traced run of the enclave opened, the method and the requests it served. The Dockerfile deletes the production install's packages that no file the image runs loads; `PRUNED` in `scripts/ci-cd/enclave-closure.ts` names them. |
 
 ## Build

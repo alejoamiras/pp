@@ -37,9 +37,9 @@ window before the anchor and not after it; the record's `rootTime` is at most `M
 and not after it; `root` is the lists' root; and every member's label proves, by a path of depth 1 or more, against
 the root the first member matched, the record's `root` or a non-zero `priorRoot`, as the token's `check_labels` does.
 The key and the window are the caller's, from the registry's preimage. A ragequit never calls it:
-`src/ragequit.test.ts` counts its calls through a ragequit's conservation and settle, and
 `scripts/ci-cd/asp-reach.test.ts` keeps it out of the reach of every policy and enclave source but the ones it names
-(none yet). No method calls it yet, so it is not exported.
+(none yet), and the code that first calls it brings a run-time test that a ragequit does not. No method calls it yet,
+so it is not exported.
 
 Test: `bun run --cwd packages/tee-policy test` (Vitest on Bun; real Barretenberg hashes, no network). The nightly
 `tee-policy-properties` suite runs the conservation and settle properties at ten times their pull-request runs.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/libsecp256k1_signer.ts.
-// Changed: file name, imports and formatting; `SecpPublicKey` is declared here, copied from
+// Changed: file name, imports and formatting; no `random()` constructor; `SecpPublicKey` is declared here, copied from
 // yarn-project/oxide-lib-tee/src/types.ts.
 
 import { Buffer32 } from "@aztec-labs/foundation/buffer"
@@ -73,9 +73,5 @@ export class Secp256k1Signer {
 		const r = Buffer32.fromBuffer(Buffer.from(signature.subarray(0, 32)))
 		const s = Buffer32.fromBuffer(Buffer.from(signature.subarray(32, 64)))
 		return new Signature(r, s, recid ? 28 : 27)
-	}
-
-	static random(): Secp256k1Signer {
-		return new Secp256k1Signer(Buffer32.random())
 	}
 }
