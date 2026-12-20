@@ -6,6 +6,7 @@ import type { BridgeClientErrorCode, StaleRootCode } from "./stack-types"
 import type { PayeeRefusal } from "./parse"
 import type { RequestCodeRefusal } from "./request-code"
 import type { WalletKind } from "./wallet/types"
+import type { WalletRefusal } from "@pp/bridge-core/wallet-schema"
 
 /** Outcomes the app names itself, beside bridge-core's closed set. */
 export type AppCode =
@@ -264,6 +265,24 @@ export const PAYEE_MESSAGES: Record<PayeeRefusal, string> = {
 }
 
 export const RECIPIENT_MESSAGE = "Enter an Aztec address: 0x followed by 64 hex digits."
+
+/** Why the wallet sealed nothing for the enclave, each with what to do next; the wallet's code is never shown. */
+export const WALLET_REFUSAL_MESSAGES: Record<WalletRefusal, string> = {
+	INVALID_REQUEST: "Your wallet could not read this page's request, so it sealed nothing. Reload the page, then try again.",
+	PIN_MISSING: "Your wallet has no enclave pinned for this bridge, so it sealed nothing. Use a wallet set up for this bridge.",
+	L1_UNAVAILABLE:
+		"Your wallet could not check the enclave on Ethereum, so it sealed nothing. Check its Ethereum connection, then try again.",
+	DEPLOYMENT_MISMATCH:
+		"The bridge on Ethereum is not the one your wallet is set up for, so it sealed nothing. Use this bridge's own app and wallet setup.",
+	CODE_MISMATCH: "A contract behind the enclave does not run the bridge's code, so your wallet sealed nothing. Do not try again.",
+	PCR0_REFUSED: "The enclave registry trusts an enclave build your wallet does not, so it sealed nothing. Do not try again.",
+	TEE_NOT_REGISTERED: "The enclave this page named is not registered, so your wallet sealed nothing. Reload the page, then try again.",
+	ENC_KEY_INVALID: "The enclave's registered key is not one your wallet accepts, so it sealed nothing. Do not try again.",
+	CONSENT_DENIED: "You declined in your wallet, so nothing was sent. Try again when you are ready.",
+	ACCOUNT_NOT_HELD: "The connected wallet does not hold this note's account. Connect the wallet that holds it.",
+	ACCOUNT_NOT_DEDICATED:
+		"This account was not added to your wallet for the bridge, so its key stays in the wallet. Use an account added for the bridge.",
+}
 
 /** Why a pasted request code is refused, each with what to do instead. */
 export const REQUEST_CODE_MESSAGES: Record<RequestCodeRefusal, string> = {

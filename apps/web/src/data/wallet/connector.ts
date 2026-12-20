@@ -7,9 +7,10 @@
 import type { ChainInfo } from "@aztec-labs/aztec.js/account"
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
-import type { AppCapabilities, Wallet } from "@aztec-labs/aztec.js/wallet"
+import { type AppCapabilities, type Wallet, WalletSchema } from "@aztec-labs/aztec.js/wallet"
 import { hashToEmoji } from "@aztec-labs/wallet-sdk/crypto"
 import { type PendingConnection, WalletManager, type WalletProvider } from "@aztec-labs/wallet-sdk/manager"
+import { registerWalletSchema } from "@pp/bridge-core/wallet-schema"
 import type { PublicTarget } from "../../build/target"
 import type { FunctionScope, Manifest } from "../capabilities"
 import { isUserRejection, providerCode } from "../errors"
@@ -29,6 +30,10 @@ import {
 	type WalletKind,
 	type WalletOption,
 } from "./types"
+
+// The SDK's wallet proxy forwards only the methods WalletSchema names and checks each answer against it, so the
+// entry must be there before any connection exists; this chunk is the only one that loads the SDK.
+registerWalletSchema(WalletSchema)
 
 /** The app id every wallet sees; the test wallet refuses any other. */
 export const APP_ID = "pp"
