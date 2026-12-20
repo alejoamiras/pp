@@ -10,7 +10,10 @@ import { MembershipWitness } from "@aztec-labs/foundation/trees"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { CompleteAddress } from "@aztec-labs/stdlib/contract"
 import { PublicKeys } from "@aztec-labs/stdlib/keys"
-import { BlockHeader } from "@aztec-labs/stdlib/tx"
+import { GasFees } from "@aztec-labs/stdlib/gas"
+import { AppendOnlyTreeSnapshot } from "@aztec-labs/stdlib/trees"
+import { BlockHeader, GlobalVariables, PartialStateReference, StateReference } from "@aztec-labs/stdlib/tx"
+import { BlockNumber, TreeLeafIndex } from "@aztec-labs/foundation/branded-types"
 import { SYNTHETIC_CORE, largestSettleRequest, settleWorld } from "@pp/tee-policy/fixtures/synthetic"
 import type { InstancePreimage, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
 import { VALIDITY_REFUSALS, ValidityRefusedError } from "@pp/tee-policy/refusals"
@@ -91,6 +94,13 @@ async function stubValidityRequest(shape: StubShape): Promise<ValidityRequestV1>
 	}
 }
 
+/** How many of `text`'s bytes open a JSON value or separate two, as the sealed request's structural cap counts them. */
+function structuralBytes(text: string): number {
+	let n = 0
+	for (let i = 0; i < text.length; i++) if ("{[,:".includes(text[i]!)) n++
+	return n
+}
+
 /** The request whose answer is the largest a validity body can be: every list at its per-transaction bound. */
 function largestAnswerRequest(): Promise<ValidityRequestV1> {
 	const n = (k: number, from: bigint) => Array.from({ length: k }, (_, i) => Fr.MODULUS - 1n - from - BigInt(i))
@@ -101,15 +111,33 @@ function largestAnswerRequest(): Promise<ValidityRequestV1> {
 	})
 }
 
+/** A header whose every word is at the widest the schema takes: each decimal at its width, each count the largest safe one. */
+function widestHeader(): BlockHeader {
+	const count = Number.MAX_SAFE_INTEGER
+	const snapshot = new AppendOnlyTreeSnapshot(new Fr(Fr.MODULUS - 1n), TreeLeafIndex(count))
+	const u128 = 2n ** 128n - 1n
+	return BlockHeader.empty({
+		lastArchive: snapshot,
+		state: new StateReference(snapshot, new PartialStateReference(snapshot, snapshot, snapshot)),
+		globalVariables: GlobalVariables.empty({
+			blockNumber: BlockNumber(count),
+			timestamp: 2n ** 64n - 1n,
+			gasFees: new GasFees(u128, u128),
+		}),
+	})
+}
+
 /**
  * The largest request the schema takes: every list at its bound, each spend with the widest creation hints, every
- * integer at its widest. The schema bounds spends and claims apart, so this is larger than any request the policy passes.
+ * header and integer at its widest. The schema bounds spends and claims apart, so this is larger than any request the policy passes.
  */
 async function largestValidityRequest(): Promise<ValidityRequestV1> {
 	const widest = new Fr(Fr.MODULUS - 1n)
 	const [uint, u64, root] = [10n ** 78n - 1n, 2n ** 64n - 1n, Fr.MODULUS - 1n]
 	const settle = largestSettleRequest((await settleWorld(SYNTHETIC_CORE)).request)
 	const base = await largestAnswerRequest()
+	const header = widestHeader()
+	const archived = { header, siblingPath: settle.anchor.siblingPath }
 	const spend = {
 		owner: await CompleteAddress.random(),
 		label: widest,
@@ -122,9 +150,10 @@ async function largestValidityRequest(): Promise<ValidityRequestV1> {
 					kind: "txBlockIsAncestorOfAnchor" as const,
 					archiveMembershipWitness: settle.tx.archiveMembershipWitness,
 				},
-				txEffectsHints: settle.tx.txEffectsHints,
+				txEffectsHints: { ...settle.tx.txEffectsHints, txBlockHeader: header },
 			},
-			reg: settle.reg,
+			reg: { ...settle.reg, archive: archived },
+			s1Anchor: archived,
 		},
 	}
 	const member = {
@@ -133,6 +162,7 @@ async function largestValidityRequest(): Promise<ValidityRequestV1> {
 	}
 	return {
 		...base,
+		anchor: header,
 		proof: { ...base.proof, metadata: { ...base.proof.metadata, decimals: 255 } },
 		spends: Array.from({ length: MAX_NULLIFIERS_PER_TX }, () => spend),
 		claims: base.claims.map((c) => ({ ...c, amount: uint })),
@@ -362,6 +392,7 @@ describe("signValidity in a session", () => {
 		await expect(ValidityRequestV1Schema.parseAsync(JSON.parse(inner).params)).resolves.toBeDefined()
 		const cap = RPC_METHODS.signValidity.maxBytes
 		expect(inner.length).toBeLessThanOrEqual(cap)
+		expect(structuralBytes(inner)).toBeLessThanOrEqual(SEALED_REQUEST_STRUCTURE_MAX)
 		const sealed = await seal(inner + " ".repeat(cap - inner.length))
 		expect(frame(sealed.outer).length).toBeLessThanOrEqual(MAX_MESSAGE_SIZE)
 		expect(signed((await send(sealed)).inner).requiredNullifiers).toHaveLength(largest.claims.length)
