@@ -14,6 +14,14 @@ const STUB_ATTESTATION_PROVIDER = {
 	attest: (userData: Buffer) => Promise.resolve(Buffer.concat([Buffer.from("stub-attestation:"), userData])),
 }
 
+/** Every value reachable from `root` through plain objects and arrays, with each typed array's buffer. */
+function* reachable(root: unknown): Generator<unknown> {
+	yield root
+	if (ArrayBuffer.isView(root)) yield root.buffer
+	else if (root !== null && typeof root === "object" && [Object.prototype, Array.prototype].includes(Object.getPrototypeOf(root)))
+		for (const value of Object.values(root)) yield* reachable(value)
+}
+
 describe("enclave key material worker round trip", () => {
 	// `workerData` crosses thread boundaries via the structured clone algorithm; `structuredClone`
 	// applies the same one, so this covers what workers actually receive.
@@ -21,11 +29,12 @@ describe("enclave key material worker round trip", () => {
 		const material = await createEnclaveKeyMaterial(STUB_ATTESTATION_PROVIDER)
 		const { material: cloned } = fromWorkerData(structuredClone(toWorkerData(material)))
 
-		// Workers sign nothing: neither the key's bytes nor the budget's shared counter reaches them.
+		// Workers sign nothing: neither the key's bytes nor the budget's shared counter reaches them. A view clones its whole
+		// buffer, so the buffers are searched, not the views.
 		const key = material.signingKey.toBuffer()
-		for (const value of Object.values(structuredClone(toWorkerData(material)))) {
-			if (value instanceof Uint8Array) expect(Buffer.from(value).includes(key)).toBe(false)
+		for (const value of reachable(structuredClone(toWorkerData(material)))) {
 			expect(value).not.toBeInstanceOf(SharedArrayBuffer)
+			if (value instanceof ArrayBuffer) expect(Buffer.from(value).includes(key)).toBe(false)
 		}
 		expect("signingKey" in cloned).toBe(false)
 		expect(cloned.attestation.attestation.equals(material.attestation.attestation)).toBe(true)
