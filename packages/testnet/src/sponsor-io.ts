@@ -1,4 +1,5 @@
 /** The chain side of a top-up: the L1 sends through the deployer's send path, and the claim on L2. */
+import { L1_LOG_WINDOW } from "@pp/l1-http"
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { computeSecretHash } from "@aztec-labs/aztec.js/crypto"
 import { generateClaimSecret } from "@aztec-labs/aztec.js/ethereum"
@@ -30,8 +31,6 @@ import type { DepositSeen, TopUpIo } from "./sponsor-run"
 
 /** A send the send endpoint took must show on the read endpoint by then, or the run stops. */
 const VISIBLE_WITHIN_MS = 60_000
-/** Blocks per log query, under every pinned endpoint's range limit. */
-const LOG_WINDOW = 5_000n
 /** The longest one run waits for the claim's message to enter the node's tree, or for a claim to settle. */
 const MESSAGE_WAIT_MS = 30 * 60_000
 const MESSAGE_POLL_MS = 5_000
@@ -137,8 +136,8 @@ export function l1Io(s: L1Side): Omit<TopUpIo, "journal" | "l2" | "report"> {
 		},
 		async findDeposit(j, upTo) {
 			const toBlock = upTo === "latest" ? await s.l1.getBlockNumber({ cacheTime: 0 }) : upTo
-			for (let from = BigInt(j.fromBlock); from <= toBlock; from += LOG_WINDOW) {
-				const to = from + LOG_WINDOW - 1n < toBlock ? from + LOG_WINDOW - 1n : toBlock
+			for (let from = BigInt(j.fromBlock); from <= toBlock; from += L1_LOG_WINDOW) {
+				const to = from + L1_LOG_WINDOW - 1n < toBlock ? from + L1_LOG_WINDOW - 1n : toBlock
 				for (const seen of depositsIn(c, j, await s.l1.getLogs({ address: c.portal, fromBlock: from, toBlock: to }))) {
 					// Anyone can copy a deposit's public arguments; only the deployer's transaction at the journal's nonce is this one.
 					const tx = await s.l1.getTransaction({ hash: seen.txHash })

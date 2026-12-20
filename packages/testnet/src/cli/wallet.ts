@@ -15,8 +15,8 @@ export const sendRpcOf = (d: TestnetDeployment): string => d.network.l1SendRpc ?
 
 /**
  * A read transport over `url`, redirects refused, every wait held to bridge-core's L1 read bound: these CLIs make its
- * reads. The largest honest answer is verify-inputs' Inbox scan, 833 KB for 773 logs over 10,000 Sepolia blocks
- * (2026-12-02): 6.7 s at 1 Mbit/s.
+ * reads. The largest honest answer measured is verify-inputs' Inbox scan, 833 KB for 773 logs over 10,000 Sepolia
+ * blocks (2026-12-02), ten of today's log windows: 6.7 s at 1 Mbit/s.
  */
 export const l1Bounded = (url: string) => boundedHttp(url, { timeout: L1_READ_TIMEOUT_MS, redirect: "error" })
 

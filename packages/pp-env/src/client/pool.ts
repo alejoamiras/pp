@@ -1,3 +1,4 @@
+import { L1_LOG_WINDOW } from "@pp/l1-http"
 import {
 	ASPClient,
 	ASPRegistryInteractor,
@@ -74,6 +75,7 @@ export function contracts(config: ClientConfig, wallet: LocalWallet, merkleServi
 	const rpcInteractor = new ViemRPCInteractor({
 		publicClient: sdkViem<SdkPublicClient>(publicClient),
 		minFromBlock: deploymentBlock,
+		chunkSize: L1_LOG_WINDOW,
 	})
 	const walletInteractor = new ViemWalletInteractor({ walletClient: sdkViem<SdkWalletClient>(wallet), expectedChainId: config.chainId })
 	const aspRegistryInteractor = new ASPRegistryInteractor({ rpcInteractor, contractAddress: d.aspRegistry })

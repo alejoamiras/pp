@@ -278,6 +278,7 @@
         "pp-env": "./src/cli.ts",
       },
       "dependencies": {
+        "@pp/l1-http": "workspace:*",
         "@pp/pool-client": "workspace:*",
         "@pp/run-isolation": "workspace:*",
         "viem": "catalog:pool",
