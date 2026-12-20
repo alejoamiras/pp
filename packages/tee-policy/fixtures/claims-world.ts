@@ -6,14 +6,17 @@
 import { L1_TO_L2_MSG_TREE_HEIGHT } from "@aztec-labs/constants"
 import { BlockNumber, TreeLeafIndex } from "@aztec-labs/foundation/branded-types"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
+import { GrumpkinScalar } from "@aztec-labs/foundation/curves/grumpkin"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
 import type { ContractArtifact } from "@aztec-labs/stdlib/abi"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import { CompleteAddress } from "@aztec-labs/stdlib/contract"
 import { computeSecretHash } from "@aztec-labs/stdlib/hash"
 import { L1Actor, L1ToL2Message, L2Actor } from "@aztec-labs/stdlib/messaging"
 import { AppendOnlyTreeSnapshot } from "@aztec-labs/stdlib/trees"
 import { BlockHeader, GlobalVariables, PartialStateReference, StateReference } from "@aztec-labs/stdlib/tx"
+import { aspRecordDigestV1 } from "@pp/bridge-spec/aztec/asp-record"
 import { bridgeMessageKey, claimNullifier, type LinkCore, labelledNoteHash, siloedNoteHash, siloedNullifier } from "@pp/bridge-spec/aztec"
 import { hubInstance } from "@pp/bridge-spec/aztec/hub-address"
 import { hubTokenConstructor, hubTokenInstance } from "@pp/bridge-spec/aztec/hub-token-address"
@@ -21,8 +24,8 @@ import { registerContentHash, toWord, utf8 } from "@pp/bridge-spec/aztec/registe
 import { registerSecretHash } from "@pp/bridge-spec/aztec/register-signer"
 import { deriveTokenClaimSecret } from "@pp/bridge-spec/claim-secret"
 import { changeCommitment } from "@pp/bridge-spec/hash"
-import type { ClaimInput, CreatedNote, InstancePreimage, ValidityRequestV1 } from "../src/policy-signer"
-import { sparseTree } from "./synthetic"
+import type { ClaimInput, CreatedNote, InstancePreimage, SpentNote, ValidityRequestV1 } from "../src/policy-signer"
+import { SYNTHETIC_CORE, seededSigner, settleWorld, sparseTree } from "./synthetic"
 
 type Hex = `0x${string}`
 
@@ -203,4 +206,30 @@ export async function expectedLists(w: ClaimsWorld) {
 		}),
 	)
 	return { requiredNullifiers, siloedNoteHashes }
+}
+
+/**
+ * `w.request` with one of each part a claims request refuses: a spend whose creation a settle world proves, an exit
+ * and a signed ASP record. Every part parses; no check reads one yet.
+ */
+export async function withEveryPart(w: ClaimsWorld): Promise<ValidityRequestV1> {
+	const { request: settled } = await settleWorld(SYNTHETIC_CORE)
+	const label = w.request.claims[0]!.label
+	const spend: SpentNote = {
+		owner: await CompleteAddress.random(),
+		label,
+		value: 5n,
+		randomness: new Fr(0x5e7n),
+		binder: { kind: "masterNhk", nhkM: new GrumpkinScalar(0x6b3n) },
+		creation: { tx: { anchorRelation: { kind: "txBlockIsAnchor" }, txEffectsHints: settled.tx.txEffectsHints }, reg: settled.reg },
+	}
+	const record = { sequence: 1n, poolRoot: 2n, birthRoot: 3n, l1Block: 4n, rootTime: 5n, root: 6n, priorRoot: 7n }
+	const binding = { chainId: w.core.chainId, rollupVersion: w.core.rollupVersion, registry: w.core.hub }
+	const signature = seededSigner("pp.fixture.asp.signer.v1").sign(aspRecordDigestV1(binding, record, 8n))
+	return {
+		...w.request,
+		spends: [spend],
+		exits: [{ kind: "ragequit", payee: "0x00000000000000000000000000000000000000ee", parts: [{ label, amount: 1n }] }],
+		asp: { liveness: { record, signedAt: 8n, signature }, members: [{ label, path: { index: 0, depth: 1, siblings: [new Fr(9n)] } }] },
+	}
 }

@@ -9,7 +9,7 @@ import { PublicKeys } from "@aztec-labs/stdlib/keys"
 import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
 import { toWord, utf8 } from "@pp/bridge-spec/aztec/register-hash"
 import { describe, expect, it } from "vitest"
-import { type ClaimsChange, type ClaimsWorld, claimsWorld, type Deposit, expectedLists, METADATA } from "../fixtures/claims-world"
+import { type ClaimsChange, claimsWorld, type Deposit, expectedLists, METADATA, withEveryPart } from "../fixtures/claims-world"
 import { slotOf } from "../fixtures/wire"
 import { HUB_CONSTRUCTOR, TOKEN_CONSTRUCTOR } from "./link"
 import type { InstancePreimage, ValidityRequestV1 } from "./policy-signer"
@@ -62,11 +62,11 @@ async function pointless(): Promise<AztecAddress> {
 	}
 }
 
-/** `w.request` as the wallet sends it, changed at each path, and parsed as the enclave parses it. */
-function onTheWire(w: ClaimsWorld, changes: readonly (readonly [readonly (string | number)[], unknown])[] = []) {
-	const wire = JSON.parse(jsonStringify(w.request))
+/** `req` as the wallet sends it, changed at each path, and parsed as the enclave parses it: a parse that throws refuses. */
+function onTheWire(req: ValidityRequestV1, changes: readonly (readonly [readonly (string | number)[], unknown])[] = []) {
+	const wire = JSON.parse(jsonStringify(req))
 	for (const [path, value] of changes) slotOf(wire, [...path]).set(value)
-	return ValidityRequestV1Schema.safeParseAsync(wire)
+	return ValidityRequestV1Schema.safeParseAsync(wire).catch(() => ({ success: false as const, data: undefined }))
 }
 
 const word = (n: bigint) => n.toString(16).padStart(64, "0")
@@ -188,17 +188,31 @@ describe("checkValidity, claims", () => {
 		const w = await world(2)
 		const body = await checkValidity(w.request)
 		for (const changes of [[], [[["core", "portal"], "0xb0b0000000000000000000000000000000000b0B"]]] as const) {
-			const parsed = await onTheWire(w, changes)
+			const parsed = await onTheWire(w.request, changes)
 			expect(parsed.success).toBe(true)
 			expect(await checkValidity(parsed.data!)).toEqual(body)
 		}
 		const leafPastTree = Buffer.from(JSON.parse(jsonStringify(w.request)).claims[0].message, "base64")
 		leafPastTree.write(word(2n ** BigInt(L1_TO_L2_MSG_TREE_HEIGHT)), 0, "hex")
-		const unparsed: [string, (string | number)[], unknown][] = [
-			["a leaf past its tree", ["claims", 0, "message"], leafPastTree.toString("base64")],
-			["a timestamp past a u64", ["anchor", "globalVariables", "timestamp"], String(2n ** 64n)],
-			["an incoming viewing key off the curve", ["proof", "hubPreimage", "publicKeys", "ivpkM"], `0x${word(1n)}${word(1n)}`],
+		const everyPart = await withEveryPart(w)
+		expect((await onTheWire(everyPart)).success).toBe(true)
+		const owner = everyPart.spends[0]!.owner
+		const atInfinity = "00".repeat(64)
+		const ownerAtInfinity = owner.toString().replace(owner.publicKeys.ivpkM.toBuffer().toString("hex"), atInfinity)
+		const spend = ["spends", 0] as const
+		const unparsed: [string, ValidityRequestV1, (string | number)[], unknown][] = [
+			["a leaf past its tree", w.request, ["claims", 0, "message"], leafPastTree.toString("base64")],
+			["a timestamp past a u64", w.request, ["anchor", "globalVariables", "timestamp"], String(2n ** 64n)],
+			["a viewing key off the curve", w.request, ["proof", "hubPreimage", "publicKeys", "ivpkM"], `0x${word(1n)}${word(1n)}`],
+			["a viewing key at infinity", w.request, ["proof", "hubPreimage", "publicKeys", "ivpkM"], `0x${atInfinity}`],
+			["a spend owner's viewing key at infinity", everyPart, [...spend, "owner"], ownerAtInfinity],
+			[
+				"a spend's transaction block before time",
+				everyPart,
+				[...spend, "creation", "tx", "txEffectsHints", "txBlockHeader", "globalVariables", "timestamp"],
+				"-1",
+			],
 		]
-		for (const [name, path, value] of unparsed) expect((await onTheWire(w, [[path, value]])).success, name).toBe(false)
+		for (const [name, req, path, value] of unparsed) expect((await onTheWire(req, [[path, value]])).success, name).toBe(false)
 	})
 })

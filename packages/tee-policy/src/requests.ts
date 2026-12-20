@@ -17,9 +17,9 @@ import { schemas, zodFor } from "@aztec-labs/foundation/schemas"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { CompleteAddress } from "@aztec-labs/stdlib/contract"
 import { PublicKeys } from "@aztec-labs/stdlib/keys"
-import { BlockHeader } from "@aztec-labs/stdlib/tx"
 import { type LinkCore, linkPreimageV1 } from "@pp/bridge-spec/aztec/link"
 import { z } from "zod"
+import { BlockHeaderSchema } from "./header"
 import { ArchivedTxEffectsHintsSchema, boundedArray, membershipWitnessSchema, TxEffectsAtAnchorHintsSchema } from "./hints"
 import type {
 	ArchiveWitness,
@@ -61,12 +61,16 @@ const uint = z
 	.regex(/^(0|[1-9][0-9]{0,77})$/, "an integer must be decimal digits without a sign or leading zeros")
 	.transform(BigInt)
 
-/** Keys whose incoming viewing key is a Grumpkin point, as an address derivation adds it to one. */
+/**
+ * Keys whose incoming viewing key is a finite Grumpkin point, as an address derivation adds it to one: `isOnCurve`
+ * also holds for the point at infinity, whose encoding is all zeros.
+ */
 export const PublicKeysSchema = z
 	.object({ npkMHash: fr, ivpkM: canonical(64, "ivpkM").pipe(schemas.Point), ovpkMHash: fr, tpkMHash: fr, mspkMHash: fr, fbpkMHash: fr })
 	.transform(PublicKeys.from)
-	.refine((k) => k.ivpkM.isOnCurve(), "ivpkM is not a Grumpkin point")
+	.refine((k) => !k.ivpkM.isInfinite && k.ivpkM.isOnCurve(), "ivpkM is not a finite Grumpkin point")
 
+/** An address whose keys derive it: `CompleteAddress.schema` validates it, and throws on keys no derivation takes. */
 export const CompleteAddressSchema = canonical(CompleteAddress.SIZE_IN_BYTES, "a complete address").pipe(CompleteAddress.schema)
 
 const linkable = (core: LinkCore): boolean => {
@@ -93,31 +97,6 @@ export const LinkCoreSchema = zodFor<LinkCore>()(
 		})
 		.refine(linkable, "core is no link"),
 )
-
-const U64_LIMIT = 2n ** 64n
-const U128_LIMIT = 2n ** 128n
-const count = (n: number) => Number.isSafeInteger(n) && n >= 0
-
-/**
- * A block header whose every word hashes: the timestamp a u64, the gas fees u128s and each number a count.
- * `BlockHeader.schema` takes any bigint and number there, and hashing one out of range throws.
- */
-export const BlockHeaderSchema = BlockHeader.schema.refine((h) => {
-	const g = h.globalVariables
-	const trees = [
-		h.lastArchive,
-		h.state.l1ToL2MessageTree,
-		h.state.partial.noteHashTree,
-		h.state.partial.nullifierTree,
-		h.state.partial.publicDataTree,
-	]
-	return (
-		g.timestamp >= 0n &&
-		g.timestamp < U64_LIMIT &&
-		[g.gasFees.feePerDaGas, g.gasFees.feePerL2Gas].every((fee) => fee >= 0n && fee < U128_LIMIT) &&
-		[g.blockNumber, g.slotNumber, ...trees.map((t) => t.nextAvailableLeafIndex)].every((n) => count(Number(n)))
-	)
-}, "a block header word is out of its range")
 
 export const ArchiveWitnessSchema = zodFor<ArchiveWitness>()(
 	z.object({

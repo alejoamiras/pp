@@ -2,7 +2,7 @@
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/oxide-lib-tee/src/types.ts.
 // Changed: only the tx-effect hints, the membership-witness schemas and the helpers they use are kept; file name,
 // imports and formatting; an eslint directive became a plain comment; `membershipWitnessSchema` is exported and refuses a
-// leaf index past its tree.
+// leaf index past its tree; a tx's block header parses through `BlockHeaderSchema`, which refuses words no hash takes.
 
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { MIN_TX_BLOB_FIELDS } from "@aztec-labs/blob-lib/encoding"
@@ -20,9 +20,10 @@ import {
 import { schemas, zodFor } from "@aztec-labs/foundation/schemas"
 import { MembershipWitness, SiblingPath } from "@aztec-labs/foundation/trees"
 import { NullifierLeafPreimage, NullifierMembershipWitness } from "@aztec-labs/stdlib/trees"
-import { BlockHeader } from "@aztec-labs/stdlib/tx"
+import type { BlockHeader } from "@aztec-labs/stdlib/tx"
 
 import { z } from "zod"
+import { BlockHeaderSchema } from "./header"
 
 // ---------------------------------------------------------------------------
 // Zod schema helpers used to encode the types below for the enclave RPC.
@@ -158,7 +159,7 @@ export interface TxEffectsHints {
 
 export const TxEffectsHintsSchema = zodFor<TxEffectsHints>()(
 	z.object({
-		txBlockHeader: BlockHeader.schema,
+		txBlockHeader: BlockHeaderSchema,
 		txEffect: TxEffectHintDataSchema,
 		leafIndex: schemas.BigInt,
 		siblingPath: boundedArray(schemas.Fr, MAX_TX_EFFECTS_TREE_DEPTH, "siblingPath"),
