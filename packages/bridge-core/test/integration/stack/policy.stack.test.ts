@@ -11,6 +11,8 @@ import { receiptFor } from "../../../src/chain/tx-effect"
 import { type Cosign, settleData } from "../../../src/client/exits-chain"
 import { bridgeNode } from "../../../src/client/node-transport"
 import { s1In, settlePublicParts, settleRequestFor } from "../../../src/client/settle-request"
+import { claimsValidityRequest, validityLinkOf } from "../../../src/client/validity-request"
+import { rollupEndpointsOf } from "../../../src/generation-bindings"
 import { sender } from "./support/actors"
 import { exitKit, freshPayee } from "./support/exit-kit"
 import { claimedWithS1, exitS1Signer, type PolicySigner, policySigner, ragequitWithS1, withoutS1 } from "./support/policy-kit"
@@ -140,5 +142,37 @@ describe("the policy signer, out of process", () => {
 	})
 
 	it.todo("TP5 a label swap, and a ragequit under a label other than its input's, are refused S1")
-	it.todo("TP6 a zero-input request is refused S1, and a repeated or replayed request spends no budget")
+	it("TP6 a zero-input request is refused S1, and a repeated or replayed request spends no budget", async () => {
+		await k.timed("TP6", async () => {
+			// Two signatures: the third distinct body ends the key, so the second's success shows what came before it spent.
+			const capped = await policySigner(k.m, { signatureLimit: 2 })
+			try {
+				const { client, session, holder, receipts } = await k.bridged(100n, [40n])
+				const node = bridgeNode(k.m.aztecNode)
+				const { rollupVersion } = await rollupEndpointsOf(node)
+				const link = await validityLinkOf({ manifest: k.m, rollupVersion, reader: k.chain, node })
+				const drafts = [await client.claimInput(session, receipts[0]!)]
+				const anchor = (await k.dev().node.getBlockData("latest"))!.header
+				// One claim under three seeds: three bodies the policy signs, each minting other randomness.
+				const [a, b, c] = await Promise.all(
+					[0, 1, 2].map(() =>
+						claimsValidityRequest(node, link, drafts, { recipient: holder.address, seed: Fr.random(), anchor }),
+					),
+				)
+
+				expect(await capped.signValidity({ ...a!, claims: [] })).toEqual({ ok: false, error: "S1_KIND_PARTS" })
+				const sendA = await capped.sealValidity(a!)
+				const first = await sendA()
+				expect(first.ok).toBe(true)
+				expect(await sendA()).toEqual(first)
+				expect(await capped.signValidity(a!)).toEqual(first)
+				const second = await capped.signValidity(b!)
+				expect(second.ok).toBe(true)
+				expect(second).not.toEqual(first)
+				expect(await capped.signValidity(c!)).toEqual({ ok: false, error: "UNAVAILABLE" })
+			} finally {
+				await capped.close()
+			}
+		})
+	})
 })
