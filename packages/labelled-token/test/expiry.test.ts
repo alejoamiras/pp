@@ -7,18 +7,24 @@ import { callers, part, sources, statements } from "./noir-source"
 // spend, `INTAKE_WINDOW` for a shield. A request opening announces nothing and keeps the wallet's default
 // expiry: a code sealed to a rotated intake fails at payment, where `finish_pay_request` checks the intake.
 // One helper sets that expiry; each function that reads at the anchor is named here with how it meets the rule.
+// A screened S1 binds its transaction too: a later spend of its outputs requires it to have landed within
+// `SPEND_WINDOW` of the S1's own anchor, so `publish_validity` expires it then, from the header it proved.
 
 const AZTEC = join(import.meta.dirname, "../../../contracts/bridge/aztec")
 const LABEL_CHECK = "asp_registry/src/label_check.nr"
 const TOKEN = "labelled_token/src/main.nr"
+const VALIDITY = "labelled_token/src/validity.nr"
 
 describe("expiry", () => {
 	const all = sources(AZTEC)
 	const labelCheck = all.get(LABEL_CHECK) ?? ""
 	const token = all.get(TOKEN) ?? ""
 
-	test("is set only by expire_at_anchor, to the anchor plus the window its caller names", () => {
-		expect(callers(all, "set_expiration_timestamp")).toEqual([`${LABEL_CHECK}:expire_at_anchor`])
+	test("is set only by expire_at_anchor, to the anchor plus the window its caller names, and publish_validity", () => {
+		expect(callers(all, "set_expiration_timestamp")).toEqual([`${LABEL_CHECK}:expire_at_anchor`, `${VALIDITY}:publish_validity`])
+		expect(part(all.get(VALIDITY) ?? "", "publish_validity", "{")).toContain(
+			"if payload.get(VALIDITY_KIND_INDEX) == VALIDITY_KIND_SCREENED { context.set_expiration_timestamp(anchor_header.timestamp() + SPEND_WINDOW); }",
+		)
 		expect(part(labelCheck, "expire_at_anchor", "{")?.trim()).toBe(
 			"let anchor = context.get_anchor_block_header().timestamp(); context.set_expiration_timestamp(anchor + window); anchor",
 		)
