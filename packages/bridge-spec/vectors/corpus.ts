@@ -598,6 +598,7 @@ type ValidityDraw = ValidityBodyV1 & { key: Hex; registrationLeafIndex: bigint; 
 function validityDraw(s: ReturnType<typeof seeded>, n: readonly [number, number, number]): ValidityDraw {
 	const list = (k: number) => range(k).map(() => h32(s.field()))
 	return {
+		kind: "screened",
 		linkHash: h32(bytesToBigInt(s.bytes())),
 		anchorBlockHash: h32(s.field()),
 		requiredNullifiers: list(n[0]),
@@ -609,19 +610,24 @@ function validityDraw(s: ReturnType<typeof seeded>, n: readonly [number, number,
 	}
 }
 
-/** A drawn S1, signed by its key, with its digest, its DA payload and header, and its token's siloed tag. */
+/**
+ * A drawn S1, signed by its key, with its digest, the key's address and its 64 bytes as the record carries them, its
+ * DA payload and header, and its token's siloed tag.
+ */
 async function validityRow(d: ValidityDraw) {
 	const { key, token, registrationLeafIndex, ...body } = d
 	const digest = validityDigestV1(body)
 	const signature = await signHash({ hash: digest, privateKey: key, to: "hex" })
-	const signer = privateKeyToAccount(key).address.toLowerCase() as Hex
-	const record = { ...body, signer, registrationLeafIndex, signature }
+	const account = privateKeyToAccount(key)
+	const signerKey = `0x${account.publicKey.slice(4)}` as Hex
+	const record = { ...body, signerKey, registrationLeafIndex, signature }
 	const [header] = await validityLogsV1(record)
 	return {
 		...body,
 		preimage: toHex(validityPreimageV1(body)),
 		digest,
-		signer,
+		signer: account.address.toLowerCase() as Hex,
+		signerKey,
 		registrationLeafIndex: h32(registrationLeafIndex),
 		signature,
 		token,
@@ -632,8 +638,9 @@ async function validityRow(d: ValidityDraw) {
 }
 
 /**
- * S1 shapes: the smallest and largest lists, payloads of exactly one chunk (15 fields), one field more and exactly two
- * chunks, extreme anchors, link hashes and registration indices, a field-maximum item, then drawn sizes.
+ * S1 shapes: the smallest and largest lists, payloads of exactly two chunks (30 fields), one field more and exactly
+ * three chunks, every kind, extreme anchors, link hashes and registration indices, a field-maximum item, then drawn
+ * sizes.
  */
 async function validityCases(fresh: string) {
 	const base = validityDraw(seeded("validity.base", 0, fresh), [2, 1, 1])
@@ -641,12 +648,14 @@ async function validityCases(fresh: string) {
 		[
 			[1, 0, 0],
 			[64, 64, 8],
-			[2, 0, 0],
-			[3, 0, 0],
-			[17, 0, 0],
+			[13, 0, 0],
+			[14, 0, 0],
+			[28, 0, 0],
 		] as const
 	).map((n, i) => validityDraw(seeded("validity.sized", i, fresh), n))
 	const edges: Partial<ValidityDraw>[] = [
+		{ kind: "ragequit" },
+		{ kind: "claims" },
 		{ anchorBlockHash: h32(0n) },
 		{ anchorBlockHash: h32(P - 1n) },
 		{ linkHash: h32(0n) },

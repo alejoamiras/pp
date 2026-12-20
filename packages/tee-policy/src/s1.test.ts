@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { SYNTHETIC_CORE as CORE, privateLog, settleWorld } from "../fixtures/synthetic"
+import { SYNTHETIC_CORE as CORE, privateLog, seededSigner, settleWorld } from "../fixtures/synthetic"
 import { oneS1, s1Signer } from "./s1"
 
 const decodes = vi.hoisted(() => ({ calls: 0 }))
@@ -52,5 +52,12 @@ describe("oneS1", () => {
 		// Each recovers the same key through `Signature.fromString`, which reads `v` from everything after `r ‖ s`.
 		for (const tail of [`00${v}`, `000000${v}`, `${v}zz`])
 			expect(s1Signer({ ...s1, signature: `${rs}${tail}` as `0x${string}` }), tail).toBeUndefined()
+	})
+
+	it("takes S1 only when the key it publishes is the key that signed it", async () => {
+		const { s1 } = await settleWorld(CORE)
+		expect(s1Signer(s1)?.publicKey.toString("hex")).toBe(s1.signerKey.slice(2))
+		const stranger = `0x${seededSigner("pp.fixture.settle.stranger.v1").publicKey.toString("hex")}` as const
+		expect(s1Signer({ ...s1, signerKey: stranger })).toBeUndefined()
 	})
 })

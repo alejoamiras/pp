@@ -188,11 +188,6 @@ describe("settle request", () => {
 		expect(await checkSettle(req)).toMatchObject({ teeRegistry: TEE, messageHash: w.exit.toString() })
 	})
 
-	it("builds the registration of the key that signed S1, whatever S1's unsigned signer field names", async () => {
-		const { w, c, ticket } = await world({ chain: { signerField: "0x00000000000000000000000000000000000005e1" } })
-		expect(await canonical(await settleRequestFor(c, ticket, AT))).toBe(await canonical(w.request))
-	})
-
 	it("refuses with the code of the part that cannot be built, or that the node's witnesses do not prove", async () => {
 		const cases: [Change, SettleRequestFailure][] = [
 			[{ unmined: true }, "TX_NOT_FOUND"],
@@ -209,6 +204,13 @@ describe("settle request", () => {
 			// them.
 			[{ chain: { signature: (h) => flipSignature(Signature.fromString(h)).toString() as Hex } }, "S1_INVALID"],
 			[{ chain: { signature: (h) => `${h.slice(0, 130)}0${Number.parseInt(h.slice(130), 16) - 27}` as Hex } }, "S1_INVALID"],
+			// A stranger signs and S1 publishes the registered key: the client never looks up a key S1 does not carry.
+			[
+				{ chain: { signer: "pp.fixture.settle.stranger.v1", signerKeyField: seededSigner(REGISTERED_SIGNER).publicKey } },
+				"S1_INVALID",
+			],
+			// The registered key signs and S1 publishes another: the client takes no key S1 does not carry.
+			[{ chain: { signerKeyField: seededSigner("pp.fixture.settle.stranger.v1").publicKey } }, "S1_INVALID"],
 			[{ anchorUnknown: true }, "ANCHOR_NOT_IN_ARCHIVE"],
 			[{ inArchive: (n) => n !== 2 }, "ANCHOR_NOT_IN_ARCHIVE"],
 			[{ registered: false }, "SIGNER_UNREGISTERED"],

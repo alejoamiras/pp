@@ -98,6 +98,7 @@ export async function checkValidity(req: ValidityRequestV1): Promise<ValidityBod
 	const exits = req.exits.map((e) => e.parts.map((p) => ({ label: p.label.toBigInt(), value: p.amount })))
 	checkConservation({ inputs, outputs, exits })
 	return {
+		kind: req.kind,
 		linkHash: link.linkHash,
 		anchorBlockHash: (await req.anchor.hash()).toString() as Hex,
 		requiredNullifiers: inputs.map((i) => word(i.nullifier)),

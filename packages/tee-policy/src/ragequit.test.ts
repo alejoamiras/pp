@@ -6,13 +6,14 @@ import { GrumpkinScalar } from "@aztec-labs/foundation/curves/grumpkin"
 import { Signature } from "@aztec-labs/foundation/eth-signature"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
 import { L1_TO_L2_MSG_TREE_HEIGHT } from "@aztec-labs/constants"
+import { SPEND_WINDOW } from "@pp/bridge-spec/aztec/validity"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { CompleteAddress } from "@aztec-labs/stdlib/contract"
 import { derivePublicKeyFromSecretKey, deriveMasterNullifierHidingSecretKey, hashPublicKey, PublicKeys } from "@aztec-labs/stdlib/keys"
 import { describe, expect, it } from "vitest"
 import { fixtureSecretKey } from "../fixtures/accounts"
 import { type RagequitChange, ragequitWorld } from "../fixtures/ragequit-world"
-import { headerAt, SYNTHETIC_CORE } from "../fixtures/synthetic"
+import { headerAt, SYNTHETIC_CORE, seededSigner } from "../fixtures/synthetic"
 import type { SpentNote, ValidityRequestV1 } from "./policy-signer"
 import { EXIT_REFUSALS, RAGEQUIT_REFUSALS, SPEND_REFUSALS, ValidityRefusedError } from "./refusals"
 import { checkValidity } from "./validity"
@@ -55,6 +56,9 @@ describe("checkValidity, ragequit", () => {
 			{ amounts: [40n] },
 			{ amounts: [10n, 15n] },
 			{ required: (n) => [n[0]!] },
+			{ creationKind: "screened", creationLandsAfter: SPEND_WINDOW },
+			{ creationKind: "claims", creationLandsAfter: 3n * 365n * 86_400n },
+			{ creationKind: "ragequit", creationLandsAfter: 3n * 365n * 86_400n },
 		]
 		const worlds = await Promise.all(changes.map(world))
 		const bodies = await Promise.all(worlds.map((w) => checkValidity(w.request)))
@@ -114,6 +118,11 @@ describe("checkValidity, ragequit", () => {
 			["T0 with an S1 missing a chunk", changed({ logs: (l) => l.slice(0, -1) }), "S1_INPUT_S1_MALFORMED"],
 			["an S1 for another link", changed({ s1Core: () => SYNTHETIC_CORE }), "S1_INPUT_S1_INVALID"],
 			["an S1 signed with its key's malleated twin", changed({ signature: malleated }), "S1_INPUT_S1_INVALID"],
+			[
+				"an S1 the registered key signs that publishes another key",
+				changed({ signerKey: seededSigner("pp.fixture.unregistered.v1").publicKey }),
+				"S1_INPUT_S1_INVALID",
+			],
 			["an S1 by an unregistered key", changed({ signer: "pp.fixture.unregistered.v1" }), "S1_INPUT_SIGNER"],
 			[
 				"a registration from a block outside the archive",
@@ -139,6 +148,16 @@ describe("checkValidity, ragequit", () => {
 				"an S1 anchor witness that does not fold",
 				withCreation({ s1Anchor: { ...spend.creation.s1Anchor, siblingPath: spend.creation.reg.archive.siblingPath } }),
 				"S1_INPUT_ANCHOR",
+			],
+			[
+				"a screened S1 whose transaction landed one second past its window",
+				changed({ creationKind: "screened", creationLandsAfter: SPEND_WINDOW + 1n }),
+				"S1_INPUT_EXPIRED",
+			],
+			[
+				"a screened S1 whose transaction, in the anchor block itself, landed one second past its window",
+				changed({ inAnchor: true, creationKind: "screened", creationLandsAfter: SPEND_WINDOW + 1n }),
+				"S1_INPUT_EXPIRED",
 			],
 			["spends of two owners", { ...co.request, spends: [...co.request.spends, co.coSpend!] }, "S1_RAGEQUIT_OWNER"],
 			["change to another owner", { ...r, outputs: [{ ...out!, owner: await AztecAddress.random() }] }, "S1_RAGEQUIT_OWNER"],
@@ -175,5 +194,6 @@ describe("checkValidity, ragequit", () => {
 		)
 		const named = new Set(cases.map(([, , code]) => code))
 		for (const code of [...SPEND_REFUSALS, ...RAGEQUIT_REFUSALS, ...EXIT_REFUSALS]) expect(named, `a case for ${code}`).toContain(code)
-	})
+		// Each case builds its own chain world.
+	}, 30_000)
 })

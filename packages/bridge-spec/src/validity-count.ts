@@ -6,7 +6,7 @@
 import type { VALIDITY_LISTS } from "./aztec/validity"
 
 /** `encodeValidityPayloadV1`'s fields before its lists. */
-const FIXED = 10
+const FIXED = 14
 /** A private log's 16 fields, less its tag. */
 const FIELDS_PER_LOG = 15
 

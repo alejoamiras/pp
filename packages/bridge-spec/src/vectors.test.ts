@@ -3,7 +3,8 @@ import { resolve } from "node:path"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { BlockHeader } from "@aztec-labs/stdlib/tx"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
-import { encodeFunctionData, type Hex, hexToBigInt, parseAbi, parseSignature, recoverAddress } from "viem"
+import { encodeFunctionData, type Hex, hexToBigInt, parseAbi, parseSignature, recoverAddress, recoverPublicKey } from "viem"
+import { publicKeyToAddress } from "viem/accounts"
 import { describe, expect, it } from "vitest"
 import {
 	birthId,
@@ -39,7 +40,7 @@ import {
 import { decodeValidityLogsV1, encodeValidityPayloadV1, validityLogsV1, validitySiloedTagV1 } from "./aztec/da"
 import { type LinkCore, linkHashV1, linkPreimageV1 } from "./aztec/link"
 import { registerSecretHash, registerSignerContent, registerSignerLeaf, registerSignerPreimage } from "./aztec/register-signer"
-import { type ValidityV1, validityDigestV1, validityPreimageV1 } from "./aztec/validity"
+import { type ValidityKind, type ValidityV1, validityDigestV1, validityPreimageV1 } from "./aztec/validity"
 import { deriveClaimKey, deriveClaimSalt } from "./claim"
 import { deriveTokenClaimSecret, tokenClaimSecretHash } from "./claim-secret"
 import {
@@ -87,7 +88,7 @@ const FLOORS: Record<string, number> = {
 	messageNullifier: 14,
 	logTag: 14,
 	linkHash: 16,
-	validity: 16,
+	validity: 18,
 	registerSigner: 12,
 	blockHeader: 5,
 }
@@ -359,12 +360,13 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 		const hex = (v: bigint) => `0x${v.toString(16).padStart(64, "0")}`
 		await forEachRowAsync("validity", async (r, at) => {
 			const v: ValidityV1 = {
+				kind: r.kind as ValidityKind,
 				linkHash: s(r.linkHash),
 				anchorBlockHash: s(r.anchorBlockHash),
 				requiredNullifiers: r.requiredNullifiers as Hex[],
 				siloedNoteHashes: r.siloedNoteHashes as Hex[],
 				exitMessageHashes: r.exitMessageHashes as Hex[],
-				signer: s(r.signer),
+				signerKey: s(r.signerKey),
 				registrationLeafIndex: b(r.registrationLeafIndex),
 				signature: s(r.signature),
 			}
@@ -373,6 +375,8 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 			const sig = parseSignature(v.signature)
 			expect(hexToBigInt(sig.s) <= SECP256K1_HALF_N && (sig.v === 27n || sig.v === 28n), `${at} canonical`).toBe(true)
 			expect((await recoverAddress({ hash: s(r.digest), signature: v.signature })).toLowerCase(), at).toBe(r.signer)
+			expect(`0x${(await recoverPublicKey({ hash: s(r.digest), signature: v.signature })).slice(4)}`, at).toBe(r.signerKey)
+			expect(publicKeyToAddress(`0x04${v.signerKey.slice(2)}`).toLowerCase(), at).toBe(r.signer)
 			expect(encodeValidityPayloadV1(v).map(hex), at).toEqual(r.payload)
 			const logs = await validityLogsV1(v)
 			expect(logs[0]?.map(hex), at).toEqual(r.header)

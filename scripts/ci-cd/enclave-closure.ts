@@ -20,6 +20,7 @@ export const SPEC_FILES = [
 	"packages/bridge-spec/src/hash.ts",
 	"packages/bridge-spec/src/lean-imt-path.ts",
 	"packages/bridge-spec/src/note-commitment.ts",
+	"packages/bridge-spec/src/spend-window.ts",
 	"packages/bridge-spec/src/tags.ts",
 ]
 

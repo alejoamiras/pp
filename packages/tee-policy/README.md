@@ -17,7 +17,7 @@ module, so the enclave and a wallet run the same code. `scripts/ci-cd/tee-fence.
 | `./settle` | `checkSettle`: the S2 checks over a `SettleRequestV2`, from public data alone |
 | `./validity` | `checkValidity`: the S1 checks over a `ValidityRequestV1`, and the body an enclave signs once they hold; claims and ragequit requests so far |
 | `./s1` | `oneS1` and `s1Signer`: the one S1 among a tx's logs, and the key that signed it |
-| `./refusals` | the code of each check the policy refuses a settle or validity request at; `S2_EXPIRED` is reserved, and no check produces it yet |
+| `./refusals` | the code of each check the policy refuses a settle or validity request at; a screened S1 whose transaction lands past its spend window is `S2_EXPIRED` |
 | `./fixtures` | the recording schema, the list of recordings, the ones still pending and the fixture accounts |
 | `./fixtures/synthetic` | Merkle trees and `register_signer` leaves built as the chain builds them, for tests whose requests must fold |
 
@@ -50,11 +50,11 @@ proves where each spent note came from, in order:
 - the signer's `register_signer` leaf is in the L1→L2 tree of a block of the archive;
 - the S1 lists the note's siloed hash once, and the transaction holds its unique hash at exactly one index;
 - the S1's required nullifiers are all among the transaction's;
-- `creation.s1Anchor` is the S1's anchor block, in the anchor's archive.
+- `creation.s1Anchor` is the S1's anchor block, in the anchor's archive;
+- a screened S1's transaction landed within its window (`S1_INPUT_EXPIRED`), as S2 holds the transaction it settles.
 
-The S1's expiry is not checked, because S1 carries no kind and only a screened S1 expires. `src/exits.ts` makes each
-exit's message as the hub sends it, and refuses a zero payee or the portal. Conservation per label holds each exit's
-label to the burned notes' label.
+`src/exits.ts` makes each exit's message as the hub sends it, and refuses a zero payee or the portal. Conservation per
+label holds each exit's label to the burned notes' label.
 
 `src/asp.ts` checks a screened request's ASP part (D7 (b), timed): the record is one the registry's ASP key signed at
 Aztec time `signedAt`, bound to the chain, the rollup version and the registry; `signedAt` is at most the registry's

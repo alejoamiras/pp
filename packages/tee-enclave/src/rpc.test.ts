@@ -166,7 +166,7 @@ describe("startRpcServer framing robustness", () => {
 		expect(await served(port)).toEqual({ ok: true, result: "served" })
 	})
 
-	it("closes a connection by its deadline, whether it drips a frame or keeps its end open after the answer", async () => {
+	it("closes a connection by its deadline while it drips a frame, and once its answer is flushed though it keeps its end open", async () => {
 		const port = await listen(SERVING, { maxConnections: 1, deadlineMs: 300 })
 		const drip = net.connect(port, "127.0.0.1")
 		drip.on("error", () => {})
@@ -174,7 +174,7 @@ describe("startRpcServer framing robustness", () => {
 		const dripping = setInterval(() => drip.writable && drip.write(Buffer.from([0])), 50)
 		await new Promise((resolve) => drip.once("close", resolve))
 		clearInterval(dripping)
-		// Half-open: the client keeps its end open after the server's, so only the deadline frees the slot.
+		// Half-open: the client keeps its end open after the server's, and the server closes its own once the answer is out.
 		const lingering = net.connect({ port, host: "127.0.0.1", allowHalfOpen: true }, () =>
 			lingering.write(frame(JSON.stringify({ method: "getAttestation" }))),
 		)
@@ -182,8 +182,14 @@ describe("startRpcServer framing robustness", () => {
 		lingering.on("error", () => {}).on("data", (chunk: Buffer) => answer.push(chunk))
 		await once(lingering, "end")
 		expect(Buffer.concat(answer).length).toBe(4 + 512)
-		expect(await roundTrip(port, frame(JSON.stringify({ method: "getAttestation" })))).toEqual({ ok: false, error: "BUSY" })
-		expect(await served(port)).toEqual({ ok: true, result: "served" })
+		// Asked well before the deadline, which would otherwise be what frees the slot.
+		const getAttestation = frame(JSON.stringify({ method: "getAttestation" }))
+		let next = await roundTrip(port, getAttestation)
+		for (let i = 0; i < 10 && (next as { error?: string }).error === "BUSY"; i++) {
+			await new Promise((r) => setTimeout(r, 10))
+			next = await roundTrip(port, getAttestation)
+		}
+		expect(next).toEqual({ ok: true, result: "served" })
 		lingering.destroy()
 	})
 

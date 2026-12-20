@@ -30,7 +30,10 @@ const SETTLE_REQUEST_FAILURES = [
 	"S1_MANY",
 	/** The logs under the tag are not one S1, nor two complete ones. */
 	"S1_MALFORMED",
-	/** S1's signature is not in the form the portal recovers (`v ∈ {27, 28}`, `s ≤ n/2`), or recovers no key. */
+	/**
+	 * S1's signature is not in the form the portal recovers (`v ∈ {27, 28}`, `s ≤ n/2`), recovers no key, or recovers a
+	 * key other than the one S1 publishes.
+	 */
 	"S1_INVALID",
 	/** S1's anchor block is unknown to the node or not in the proven archive. */
 	"ANCHOR_NOT_IN_ARCHIVE",
@@ -167,7 +170,7 @@ export async function s1In(effect: Pick<TxEffect, "privateLogs">, token: Hex): P
 	return "s1" in found ? found.s1 : fail(S1_PROBLEM[found.problem])
 }
 
-/** The address of the key that signed S1, by the policy's rule; S1's own `signer` field is never read. */
+/** The address of the key that signed S1 and that S1 publishes, by the policy's rule. */
 const signerOf = (s1: ValidityV1): Address => s1Signer(s1)?.address ?? fail("S1_INVALID")
 
 /**
