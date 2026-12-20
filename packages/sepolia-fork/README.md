@@ -50,7 +50,7 @@ A run:
 8. tears down, and fails if any process group, port row (the mock ASP's included), data or fixture
    directory is left.
 
-The whole run has a 30-minute deadline; past it, it fails and tears down. `run --prepare-only` stops after
+The whole run has a 50-minute deadline; past it, it fails and tears down. `run --prepare-only` stops after
 step 6. A pass means compatible at the pinned block. Failures name their kind: `endpoint` (it no longer
 serves the block: use another), `pin` (the endpoint or the fork disagrees with a pin), `live` (the deployment
 moved after the pinned block: refresh the pins as `src/pins.ts` describes).

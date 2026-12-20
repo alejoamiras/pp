@@ -42,7 +42,10 @@ multiplies the bound: `laggingTolerant` retries a block read up to 3 more times.
 - An answer whose status lies outside 200–599 cannot be rebuilt as a `Response`. It reaches viem as an
   `HttpRequestError` without its status, which viem retries.
 
-`L1_LOG_WINDOW` is the widest `eth_getLogs` block range a log scan asks for; every L1 log scan in the repository
-windows by it.
+`L1_LOG_WINDOW` is the widest `eth_getLogs` block range a log scan asks for. Every L1 log scan in the repository
+windows by it but one: bridge-core's `registeredTee` reads an enclave registry's `TEEAdded` logs from block 0 in one
+request. That holds only on a short local chain: testnet's deploy calls `teeRegistryFor` first, which refuses every
+mode but a rehearsal on a local stack's anvil (Sepolia and its forks included), and local-stack deploys on its own
+chain. A registry on a public chain needs a deploy block to scan from first.
 
 `@pp/l1-http/testing` (Bun and Node only) holds the local JSON-RPC server these tests use, with a stalled-body answer.

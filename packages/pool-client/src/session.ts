@@ -1,3 +1,4 @@
+import { L1_LOG_WINDOW } from "@pp/l1-http"
 import { type Account, type Address, type Chain, type PublicClient, type Transport, toHex, type WalletClient } from "viem"
 import { pinnedOriginHttpClient } from "./http.ts"
 import type { Keys } from "./keys.ts"
@@ -62,6 +63,7 @@ function contracts(pool: PoolConfig, publicClient: PublicClient, merkleService: 
 	const rpcInteractor = new ViemRPCInteractor({
 		publicClient: publicClient as unknown as SdkPublicClient,
 		minFromBlock: pool.deployBlock,
+		chunkSize: L1_LOG_WINDOW,
 	})
 	const writes = wallet
 		? {
