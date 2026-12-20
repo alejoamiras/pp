@@ -184,13 +184,15 @@ describe("claimsValidityRequest", () => {
 		const drafts = draftsOf(w)
 		const link = linkOf(w)
 		const salt = drafts[1]!.claimSalt
-		const [registry, args] = [link.core.teeRegistry, [...link.proof.hubPreimage.constructorArgs]]
+		const { constructorArgs, publicKeys } = link.proof.hubPreimage
+		const [registry, args, keys] = [link.core.teeRegistry, [...constructorArgs], publicKeys.toBuffer()]
 		const inner = nodeOver(w)
 		const node: WitnessNode = {
 			getL1ToL2MessageMembershipWitness: (block, key) => {
 				drafts[1]!.claimSalt = Fr.MODULUS + 1n
 				link.core.teeRegistry = "0x0000000000000000000000000000000000000bad"
 				link.proof.hubPreimage.constructorArgs.pop()
+				link.proof.hubPreimage.publicKeys.npkMHash = new Fr(7n)
 				return inner.getL1ToL2MessageMembershipWitness(block, key)
 			},
 		}
@@ -200,7 +202,8 @@ describe("claimsValidityRequest", () => {
 			anchor: w.anchor,
 		})
 		expect(built.claims[1]!.salt.toBigInt()).toBe(salt)
-		expect([built.core.teeRegistry, built.proof.hubPreimage.constructorArgs]).toEqual([registry, args])
+		const hub = built.proof.hubPreimage
+		expect([built.core.teeRegistry, hub.constructorArgs, hub.publicKeys.toBuffer()]).toEqual([registry, args, keys])
 	})
 
 	it("derives the hub and the ASP registry as the compiled classes do", async () => {
@@ -369,7 +372,14 @@ describe("publishedS1", () => {
 		const signed = await signedBy(generatePrivateKey())
 		const registered = readerOf(`0x${"ab".repeat(32)}`, 41n)
 		const { requiredNullifiers: _, ...listless } = signed
-		const shapes = [listless, { ...signed, siloedNoteHashes: [1n] }, { ...signed, signature: { r: 1n, s: 1n, v: 27n } }, null]
+		const shapes: unknown[] = [
+			listless,
+			{ ...signed, siloedNoteHashes: [1n] },
+			{ ...signed, signature: { r: 1n, s: 1n, v: 27n } },
+			null,
+		]
+		const upper = (h: string) => `0X${h.slice(2)}`
+		shapes.push({ ...signed, signer: upper(signed.signer) }, { ...signed, signature: upper(signed.signature) })
 		for (const shape of shapes) expect(await codeOf(publishedS1(registered, REGISTRY, shape as never))).toBe("S1_INVALID")
 	})
 })

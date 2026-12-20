@@ -14,6 +14,7 @@ import {
 	computeInitializationHashFromEncodedArgs,
 } from "@aztec-labs/stdlib/contract"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
+import { PublicKeys } from "@aztec-labs/stdlib/keys"
 import { BlockHeader, Capsule, type ExecutionPayload, mergeExecutionPayloads } from "@aztec-labs/stdlib/tx"
 import { encodeValidityPayloadV1, VALIDITY_FIELDS_PER_LOG } from "@pp/bridge-spec/aztec/da"
 import type { ValidityV1 } from "@pp/bridge-spec/aztec/validity"
@@ -176,9 +177,13 @@ function registerOf(r: Registration): Pick<ValidityLink, "registerKey" | "regist
 
 export type WitnessNode = Pick<AztecNode, "getL1ToL2MessageMembershipWitness">
 
-const copyPreimage = (p: InstancePreimage): InstancePreimage => ({ ...p, constructorArgs: [...p.constructorArgs] })
+const copyPreimage = (p: InstancePreimage): InstancePreimage => ({
+	...p,
+	publicKeys: PublicKeys.fromBuffer(p.publicKeys.toBuffer()),
+	constructorArgs: [...p.constructorArgs],
+})
 
-/** `l` with every object and list of its own copied; fields, addresses and keys are values. */
+/** `l` with every object and list of its own copied, public keys included; fields and addresses are values. */
 const copyOf = (l: ValidityLink): ValidityLink => ({
 	core: { ...l.core },
 	proof: {
@@ -281,7 +286,7 @@ const isStrings = (v: unknown): v is Hex[] => Array.isArray(v) && v.every(isStri
 
 /**
  * A copy of `signed`'s wire fields, lists included, and the key its signature recovers to by the portal's rule, once that is the key
- * it names; `undefined` for any other shape, a body out of the wire format's ranges, or another key. The copy is what
+ * it names; `undefined` for any other shape, a body or signer the validity payload does not encode, or another key. The copy is what
  * the caller gets back, whatever it changes during a later read.
  */
 function checkedS1(signed: SignedValidityV1): { s: SignedValidityV1; signer: Address } | undefined {
@@ -291,6 +296,8 @@ function checkedS1(signed: SignedValidityV1): { s: SignedValidityV1; signer: Add
 		if (![r, n, e].every(isStrings) || ![named, signature, linkHash, anchorBlockHash].every(isString)) return undefined
 		const lists = { requiredNullifiers: [...r], siloedNoteHashes: [...n], exitMessageHashes: [...e] }
 		const s: SignedValidityV1 = { linkHash, anchorBlockHash, ...lists, signer: named, signature }
+		// The transaction publishes what the payload encodes, so a body it refuses is refused here, by the same rule.
+		encodeValidityPayloadV1({ ...s, registrationLeafIndex: 0n })
 		const signer = s1Signer({ ...s, registrationLeafIndex: 0n })?.address
 		return signer && signer.toLowerCase() === named.toLowerCase() ? { s, signer: signer as Address } : undefined
 	} catch {
