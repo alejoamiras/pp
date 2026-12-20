@@ -81,7 +81,7 @@ export interface BundleFile {
 export function fixtureLeaks(moduleIds: Iterable<string>, files: Iterable<BundleFile>, fixturesDir: string): string[] {
 	const prefix = fixturesDir.endsWith(sep) ? fixturesDir : `${fixturesDir}${sep}`
 	const leaks: string[] = []
-	for (const id of moduleIds) if (id.replace(/^\0/, "").startsWith(prefix)) leaks.push(`module ${id}`)
+	for (const id of moduleIds) if (located(id).startsWith(prefix)) leaks.push(`module ${id}`)
 	for (const f of files) if (f.text.includes(FIXTURE_MARKER)) leaks.push(`${f.fileName} names ${FIXTURE_MARKER}`)
 	return leaks
 }
@@ -105,6 +105,8 @@ const BUILD_DERIVATION = /[\\/]src[\\/]build[\\/]sponsored-fpc\.ts$/
 const STACK_PACKAGES = /[\\/](packages[\\/]|@pp[\\/])(local-stack|pp-env)[\\/]/
 
 const bare = (id: string): string => id.replace(/^\0/, "")
+/** Where a module id or copied file lives, so a query, a hash or a link reads as the file itself. */
+const located = (id: string, real: (path: string) => string = realPath): string => real(fileOf(id) ?? bare(id))
 
 /** The chunks a page loads before any dynamic import: the entries and their static imports, transitively. */
 function initialChunks(chunks: readonly ChunkView[]): Set<string> {
@@ -128,11 +130,11 @@ function initialChunks(chunks: readonly ChunkView[]): Set<string> {
 export function buildOnlyLeaks(moduleIds: Iterable<string>, chunks: readonly ChunkView[], sessionEntry: string): string[] {
 	const refused = (id: string) =>
 		BUILD_DERIVATION.test(id) || STACK_PACKAGES.test(id) || (CONTRACT_ARTIFACTS.test(id) && !SESSION_ONLY.test(id))
-	const leaks = [...moduleIds].filter((id) => refused(bare(id))).map((id) => `module ${id}`)
+	const leaks = [...moduleIds].filter((id) => refused(located(id))).map((id) => `module ${id}`)
 	const initial = initialChunks(chunks)
 	for (const c of chunks) {
-		if (c.facadeModuleId === sessionEntry && !initial.has(c.fileName)) continue
-		for (const id of c.moduleIds) if (SESSION_ONLY.test(bare(id))) leaks.push(`${c.fileName} holds ${id}`)
+		if (c.facadeModuleId !== null && located(c.facadeModuleId) === sessionEntry && !initial.has(c.fileName)) continue
+		for (const id of c.moduleIds) if (SESSION_ONLY.test(located(id))) leaks.push(`${c.fileName} holds ${id}`)
 	}
 	return leaks
 }
@@ -169,11 +171,12 @@ export function barretenbergLeaks(chunks: readonly ChunkView[], imports: StaticI
 	const leaks: string[] = []
 	for (const c of chunks) {
 		if (!initial.has(c.fileName)) continue
-		for (const id of c.moduleIds) if (atLoad(bare(id))) leaks.push(`${c.fileName} holds ${id}`)
+		for (const id of c.moduleIds) if (atLoad(located(id))) leaks.push(`${c.fileName} holds ${id}`)
 	}
-	if (!imports.has(requestAdapter)) return [...leaks, `${requestAdapter} is not in the module graph`]
-	for (const id of staticGraph(imports, requestAdapter))
-		if (CRYPTO_SYNC.test(bare(id))) leaks.push(`${requestAdapter} imports ${id} statically`)
+	const adapter = [...imports.keys()].find((id) => located(id) === requestAdapter)
+	if (adapter === undefined) return [...leaks, `${requestAdapter} is not in the module graph`]
+	for (const id of staticGraph(imports, adapter))
+		if (CRYPTO_SYNC.test(located(id))) leaks.push(`${requestAdapter} imports ${id} statically`)
 	return leaks
 }
 
@@ -196,35 +199,48 @@ function readOutput(dir: string): BundleFile[] {
 }
 
 /**
- * Fails a stack build whose module graph holds any file under `src/data/fixtures/` (reachable code,
- * even if tree-shaken, means an import path exists), whose bundle holds build-only code outside what
- * `buildOnlyLeaks` allows or Barretenberg where `barretenbergLeaks` refuses it, or whose written output
- * names the fixture marker. The output directory is read back rather than the bundle, because Vite
- * copies `public/` beside the bundle and the scan must cover everything that ships. A worker is a
- * separate build: `worker` goes in `worker.plugins` and applies the fixture and build-only rules to
- * each worker's graph and bundle (Barretenberg is the page's rule alone, as the prover worker starts
- * it), and `page` refuses a worker or script that no worker half checked, as `sealGuard` does.
+ * Fails a stack build that holds a fixture file or build-only code (`fixtureLeaks`, `buildOnlyLeaks`) in its module graph,
+ * copied as an asset or inlined as a data URL, or output naming the fixture marker, or that loads Barretenberg where
+ * `barretenbergLeaks` refuses it. The page's written output is read back, as Vite copies `public/` beside the bundle. A
+ * worker is a separate build: `worker` goes in `worker.plugins` and applies every rule but Barretenberg's (the prover
+ * worker starts it), and both halves refuse what no worker half checked, as `sealGuard`'s do.
  */
 export function stackBuildGuard(appRoot: string): { page: Plugin; worker: () => Plugin } {
-	const fixturesDir = join(appRoot, "src", "data", "fixtures")
-	const sessionEntry = join(appRoot, "src", "data", "adapters", "session.ts")
-	const requestAdapter = join(appRoot, "src", "data", "adapters", "requests.ts")
-	const checked = workerRecord()
-	const worker = (): Plugin => ({
-		name: "pp:stack-build-guard-worker",
-		apply: "build",
-		generateBundle: {
-			order: "post",
-			handler(_options, bundle) {
-				const ids = [...this.getModuleIds()]
-				const files = Object.values(bundle).map((f) => ({ fileName: f.fileName, text: outputText(f) }))
-				const leaks = [...fixtureLeaks(ids, files, fixturesDir), ...buildOnlyLeaks(ids, chunkViews(bundle), sessionEntry)]
-				if (leaks.length > 0) this.error(`a stack build's worker ships fixture or build-time-only code:\n  ${leaks.join("\n  ")}`)
-				recordWorker(checked, bundle)
+	const app = realPath(appRoot)
+	const fixturesDir = join(app, "src", "data", "fixtures")
+	const sessionEntry = join(app, "src", "data", "adapters", "session.ts")
+	const requestAdapter = join(app, "src", "data", "adapters", "requests.ts")
+	const derivation = join(app, "src", "build", "sponsored-fpc.ts")
+	const inlined = inlineForms([...(existsSync(fixturesDir) ? packageFiles(fixturesDir) : []), derivation].filter(existsSync))
+	const codeLeaks = (paths: string[], chunks: readonly ChunkView[], files: BundleFile[]) => [
+		...fixtureLeaks(paths, files, fixturesDir),
+		...inlinedCopies(files, inlined),
+		...buildOnlyLeaks(paths, chunks, sessionEntry),
+	]
+	const checked = workerRecord("stack-build guard")
+	const worker = (): Plugin => {
+		let root = ""
+		return {
+			name: "pp:stack-build-guard-worker",
+			apply: "build",
+			configResolved(config) {
+				root = config.root
 			},
-		},
-	})
+			generateBundle: {
+				order: "post",
+				handler(_options, bundle) {
+					const ids = [...this.getModuleIds()]
+					const leaks = codeLeaks([...ids, ...copiedFiles(bundle, root)], chunkViews(bundle), bundleFiles(bundle))
+					if (leaks.length > 0)
+						this.error(`a stack build's worker ships fixture or build-time-only code:\n  ${leaks.join("\n  ")}`)
+					refuseUnchecked(this, ids, bundle, checked)
+					recordWorker(checked, bundle)
+				},
+			},
+		}
+	}
 	let logger: Logger | undefined
+	let root = ""
 	let outDir = ""
 	let ids: string[] = []
 	let imports: StaticImports = new Map()
@@ -234,6 +250,7 @@ export function stackBuildGuard(appRoot: string): { page: Plugin; worker: () => 
 		apply: "build",
 		configResolved(config) {
 			logger = config.logger
+			root = config.root
 			outDir = resolve(config.root, config.build.outDir)
 		},
 		generateBundle(_options, bundle) {
@@ -242,18 +259,13 @@ export function stackBuildGuard(appRoot: string): { page: Plugin; worker: () => 
 			chunks = chunkViews(bundle)
 		},
 		writeBundle(options, bundle) {
-			const assets = Object.values(bundle).flatMap((f) => (f.type === "asset" ? [f] : []))
-			const unchecked = uncheckedWorkers(ids, assets, checked)
-			if (unchecked.length > 0)
-				this.error(`the stack-build guard did not check these workers or scripts:\n  ${unchecked.join("\n  ")}`)
+			refuseUnchecked(this, ids, bundle, checked)
 			const files = readOutput(options.dir ?? outDir)
-			const leaks = fixtureLeaks(ids, files, fixturesDir)
-			if (leaks.length > 0) this.error(`stack build ships fixture code:\n  ${leaks.join("\n  ")}`)
-			const buildOnly = buildOnlyLeaks(ids, chunks, sessionEntry)
-			if (buildOnly.length > 0) this.error(`stack build ships build-time-only code:\n  ${buildOnly.join("\n  ")}`)
+			const leaks = codeLeaks([...ids, ...copiedFiles(bundle, root)], chunks, files)
+			if (leaks.length > 0) this.error(`stack build ships fixture or build-time-only code:\n  ${leaks.join("\n  ")}`)
 			const early = barretenbergLeaks(chunks, imports, requestAdapter)
 			if (early.length > 0) this.error(`stack build loads Barretenberg before it is needed:\n  ${early.join("\n  ")}`)
-			const workers = assets.filter((a) => checked.chunks.has(a.fileName)).length
+			const workers = Object.values(bundle).filter((f) => f.type === "asset" && checked.chunks.has(f.fileName)).length
 			logger?.info(
 				`${GUARD_PASSED}: ${ids.length} modules, ${chunks.length} chunks, ${workers} worker scripts, ${files.length} files, no fixture module, no ${FIXTURE_MARKER}, no build-only code outside the session chunk, no Barretenberg at load or in the request adapter's static imports`,
 			)
@@ -303,9 +315,8 @@ function fileOf(id: string): string | undefined {
  */
 export function sealLeaks(ids: Iterable<string>, sealRoot: string, real: (path: string) => string = (p) => p): string[] {
 	return [...ids].filter((id) => {
-		const file = fileOf(id)
-		if (file === undefined) return false
-		const rel = relative(sealRoot, real(file))
+		if (fileOf(id) === undefined) return false
+		const rel = relative(sealRoot, located(id, real))
 		const outside = rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)
 		return !outside && !SEAL_CLIENT_HALF.includes(posix(rel))
 	})
@@ -319,12 +330,12 @@ function packageFiles(dir: string): string[] {
 	})
 }
 
-/** A file shorter than this is too short to recognise by its bytes; the package has none outside its client half. */
+/** A file shorter than this is too short to recognise by its bytes; neither guard's files have any that matter. */
 const RECOGNISABLE_BYTES = 32
 /** The outputs an inlined asset lands in, as a data URL. */
 const TEXT_OUTPUT = /\.(m?js|cjs|css|html)$/
-/** A built script; one with no source file of its own came out of a worker build or a plugin. */
-const SCRIPT = /\.[cm]?js$/
+/** A script; one a build carries as an asset can start a worker that no guard built. */
+const SCRIPT = /\.[cm]?js$/i
 /** Vite's own test for an import that builds a worker (`?worker`, `?sharedworker`, either `&inline`). */
 const WORKER_QUERY = /[?&](?:worker|sharedworker)(?:&|$)/
 
@@ -335,16 +346,32 @@ interface SealPackage {
 	 * copy of it as a data URL. Only code: the package's documents and manifests may share their bytes with ordinary
 	 * files, and a copy inlined by bytes carries no path to judge.
 	 */
-	inlined: readonly { file: string; base64: string }[]
+	inlined: readonly InlineForm[]
 }
 
-function sealPackage(sealRoot: string): SealPackage {
-	const inlined = packageFiles(join(sealRoot, "src"))
-		.filter((f) => !SEAL_CLIENT_HALF.includes(posix(relative(sealRoot, f))))
+interface InlineForm {
+	file: string
+	base64: string
+}
+
+/** Each of `files` long enough to recognise, by the base64 of its bytes: how Vite inlines a copy as a data URL. */
+function inlineForms(files: readonly string[]): InlineForm[] {
+	return files
 		.map((file) => ({ file, bytes: readFileSync(file) }))
 		.filter(({ bytes }) => bytes.length >= RECOGNISABLE_BYTES)
 		.map(({ file, bytes }) => ({ file, base64: bytes.toString("base64") }))
-	return { root: realPath(sealRoot), inlined }
+}
+
+/** Each text output in `files` that holds an inlined copy of a file in `forms`. */
+function inlinedCopies(files: readonly BundleFile[], forms: readonly InlineForm[]): string[] {
+	return files
+		.filter((f) => TEXT_OUTPUT.test(f.fileName))
+		.flatMap((f) => forms.filter((c) => f.text.includes(c.base64)).map((c) => `${f.fileName} holds ${c.file} inline`))
+}
+
+function sealPackage(sealRoot: string): SealPackage {
+	const code = packageFiles(join(sealRoot, "src")).filter((f) => !SEAL_CLIENT_HALF.includes(posix(relative(sealRoot, f))))
+	return { root: realPath(sealRoot), inlined: inlineForms(code) }
 }
 
 function outputText(f: Rolldown.OutputBundle[string]): string {
@@ -352,55 +379,61 @@ function outputText(f: Rolldown.OutputBundle[string]): string {
 	return typeof f.source === "string" ? f.source : Buffer.from(f.source).toString("latin1")
 }
 
+function bundleFiles(bundle: Rolldown.OutputBundle): BundleFile[] {
+	return Object.values(bundle).map((f) => ({ fileName: f.fileName, text: outputText(f) }))
+}
+
+/** The files the bundle's assets were copied from (`new URL(…, import.meta.url)`, CSS `url()`), resolved against `root`. */
+function copiedFiles(bundle: Rolldown.OutputBundle, root: string): string[] {
+	return Object.values(bundle).flatMap((f) => (f.type === "asset" ? f.originalFileNames.map((n) => resolve(root, n)) : []))
+}
+
 /**
  * Fails the bundle when it holds a file of the package outside its client half: in its module graph (reachable code,
  * even if tree-shaken, means an import path exists), or as an asset copied by `new URL(…, import.meta.url)` or CSS
  * `url()`; and when a copy of its code (`src/`) is inlined as a data URL, under the size limit or by `?inline`. Returns
- * the module ids and assets it read.
+ * the module ids it read.
  */
 function checkSealBundle(ctx: Rolldown.PluginContext, bundle: Rolldown.OutputBundle, root: string, seal: SealPackage) {
-	const outputs = Object.values(bundle)
-	const assets = outputs.flatMap((f) => (f.type === "asset" ? [f] : []))
 	const ids = [...ctx.getModuleIds()]
-	const copies = assets.flatMap((a) => a.originalFileNames.map((n) => resolve(root, n)))
-	const leaks = sealLeaks([...ids, ...copies], seal.root, realPath)
-	for (const f of outputs.filter((o) => TEXT_OUTPUT.test(o.fileName))) {
-		const text = outputText(f)
-		for (const { file, base64 } of seal.inlined) if (text.includes(base64)) leaks.push(`${f.fileName} holds ${file} inline`)
-	}
+	const leaks = [
+		...sealLeaks([...ids, ...copiedFiles(bundle, root)], seal.root, realPath),
+		...inlinedCopies(bundleFiles(bundle), seal.inlined),
+	]
 	if (leaks.length > 0) ctx.error(`the build holds @pp/tee-seal beyond its client half:\n  ${leaks.join("\n  ")}`)
-	return { ids, assets }
+	return ids
 }
 
-/** What worker builds checked during one page build. */
+/** What a guard's worker halves checked, for the guard's life. */
 interface WorkerRecord {
+	guard: string
 	/** The real file of each worker entry. */
 	entries: Set<string>
-	/** Each worker build's chunks, the worker scripts. */
+	/** Each worker build's chunks: the only scripts a build that starts workers may carry as assets. */
 	chunks: Set<string>
-	/** Everything worker builds emitted; it reaches the page's bundle as assets with no source file of their own. */
-	outputs: Set<string>
 }
 
-function workerRecord(): WorkerRecord {
-	return { entries: new Set(), chunks: new Set(), outputs: new Set() }
+function workerRecord(guard: string): WorkerRecord {
+	return { guard, entries: new Set(), chunks: new Set() }
 }
 
 function recordWorker(checked: WorkerRecord, bundle: Rolldown.OutputBundle): void {
 	for (const f of Object.values(bundle)) {
-		checked.outputs.add(f.fileName)
 		if (f.type !== "chunk") continue
 		checked.chunks.add(f.fileName)
-		if (f.isEntry && f.facadeModuleId) checked.entries.add(realPath(fileOf(f.facadeModuleId) ?? f.facadeModuleId))
+		if (f.isEntry && f.facadeModuleId) checked.entries.add(located(f.facadeModuleId))
 	}
 }
 
-/** The workers the page builds and the scripts it carries that no worker guard checked. */
-function uncheckedWorkers(ids: readonly string[], assets: readonly Rolldown.OutputAsset[], checked: WorkerRecord): string[] {
-	const named = ids.filter((id) => WORKER_QUERY.test(id))
-	const unbuilt = named.filter((id) => !checked.entries.has(realPath(fileOf(id) ?? id)))
-	const scripts = assets.filter((a) => a.originalFileNames.length === 0 && SCRIPT.test(a.fileName))
-	return [...unbuilt, ...scripts.filter((a) => !checked.outputs.has(a.fileName)).map((a) => a.fileName)]
+/**
+ * Fails a build that names a worker (`?worker`, inline or not) whose entry no worker half checked, or carries a script
+ * asset that is not a checked worker's chunk: a copied or emitted script can start a worker that no guard built.
+ */
+function refuseUnchecked(ctx: Rolldown.PluginContext, ids: readonly string[], bundle: Rolldown.OutputBundle, checked: WorkerRecord) {
+	const unbuilt = ids.filter((id) => WORKER_QUERY.test(id) && !checked.entries.has(located(id)))
+	const scripts = Object.values(bundle).filter((f) => f.type === "asset" && SCRIPT.test(f.fileName) && !checked.chunks.has(f.fileName))
+	const unchecked = [...unbuilt, ...scripts.map((f) => f.fileName)]
+	if (unchecked.length > 0) ctx.error(`the ${checked.guard} did not check these workers or scripts:\n  ${unchecked.join("\n  ")}`)
 }
 
 /** The seal guard's report for a page build. */
@@ -414,15 +447,15 @@ const SEAL_REPORT =
 /**
  * Fails any build that holds a file of `@pp/tee-seal` outside its client half (`checkSealBundle`). A worker is a
  * separate build the page's module list never shows, so `worker` goes in `worker.plugins` and records what it checked;
- * `page` then refuses a worker it names (`?worker`, inline or not) whose entry no worker guard checked, and a script
- * in its bundle with no source file that no worker guard emitted, so a worker built without the guard fails too. The
- * records last for the guard's life: a watch rebuild reuses the workers it built before without running their
- * plugins again. Both halves order `generateBundle` "post", so they see what every plugin's normal-order hook
- * emits; a later plugin that also orders "post" would run after them, and the page's config has none.
+ * every build then refuses a worker or script that no worker half checked (`refuseUnchecked`), so a worker built
+ * without the guard fails too, at any depth. The records last for the guard's life: a watch rebuild reuses the workers
+ * it built before without running their plugins again. Both halves order `generateBundle` "post", so they see what
+ * every plugin's normal-order hook emits; a later plugin that also orders "post" would run after them, and the page's
+ * config has none.
  */
 export function sealGuard(sealRoot = sealPackageRoot()): { page: Plugin; worker: () => Plugin } {
 	const seal = sealPackage(sealRoot)
-	const checked = workerRecord()
+	const checked = workerRecord("seal guard")
 	const worker = (): Plugin => {
 		let root = ""
 		return {
@@ -434,7 +467,7 @@ export function sealGuard(sealRoot = sealPackageRoot()): { page: Plugin; worker:
 			generateBundle: {
 				order: "post",
 				handler(_options, bundle) {
-					checkSealBundle(this, bundle, root, seal)
+					refuseUnchecked(this, checkSealBundle(this, bundle, root, seal), bundle, checked)
 					recordWorker(checked, bundle)
 				},
 			},
@@ -452,9 +485,9 @@ export function sealGuard(sealRoot = sealPackageRoot()): { page: Plugin; worker:
 		generateBundle: {
 			order: "post",
 			handler(_options, bundle) {
-				const { ids, assets } = checkSealBundle(this, bundle, root, seal)
-				const unchecked = uncheckedWorkers(ids, assets, checked)
-				if (unchecked.length > 0) this.error(`the seal guard did not check these workers or scripts:\n  ${unchecked.join("\n  ")}`)
+				const ids = checkSealBundle(this, bundle, root, seal)
+				refuseUnchecked(this, ids, bundle, checked)
+				const assets = Object.values(bundle).filter((f) => f.type === "asset")
 				logger?.info(sealReport(ids.length, assets.filter((a) => checked.chunks.has(a.fileName)).length, assets.length))
 			},
 		},
