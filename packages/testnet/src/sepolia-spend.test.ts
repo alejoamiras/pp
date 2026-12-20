@@ -1,0 +1,78 @@
+import { chmodSync, linkSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { describe, expect, it } from "vitest"
+import {
+	appendRow,
+	assertSpend,
+	DEPLOYER_FLOOR_WEI,
+	initLedger,
+	LEDGER_HEADER,
+	type LedgerRow,
+	openLedger,
+	PROGRAM_CAP_WEI,
+	parseLedger,
+	programSpend,
+} from "./sepolia-spend"
+import { scratchHome } from "./test-support"
+
+const tx = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as const
+const row = (kind: LedgerRow["kind"], n: number, wei: bigint): LedgerRow => ({
+	utc: "2026-12-20T14:00:00Z",
+	run: "n3",
+	step: `s${n}`,
+	kind,
+	tx: tx(n),
+	wei,
+})
+const text = (rows: LedgerRow[]) =>
+	[LEDGER_HEADER, ...rows.map((r) => [r.utc, r.run, r.step, r.kind, r.tx, r.wei].join("\t")), ""].join("\n")
+
+describe("the spend ledger", () => {
+	it("counts receipts, and a reserve without one at its maximum", () => {
+		const rows = parseLedger(text([row("reserve", 1, 100n), row("receipt", 1, 60n), row("reserve", 2, 50n)]), "l")
+		expect(programSpend(rows)).toEqual({ spent: 110n, unreconciled: 50n, open: [tx(2)] })
+	})
+
+	it("refuses a ledger that is not one", () => {
+		expect(() => parseLedger("", "l")).toThrow(/ledger header/)
+		expect(() => parseLedger(text([row("receipt", 1, 1n)]), "l")).toThrow(/which no earlier row reserves/)
+		expect(() => parseLedger(text([row("reserve", 1, 1n), row("reserve", 1, 1n)]), "l")).toThrow(/a second time/)
+		expect(() => parseLedger(text([row("reserve", 1, 1n), row("receipt", 1, 1n), row("receipt", 1, 1n)]), "l")).toThrow(
+			/second receipt/,
+		)
+		expect(() => parseLedger(`${LEDGER_HEADER}\nx\ty\n`, "l")).toThrow(/line 2 does not have 6/)
+		expect(() => parseLedger(text([{ ...row("reserve", 1, 1n), wei: -1n }]), "l")).toThrow(/malformed/)
+	})
+
+	it("holds the cap and the floor before each send", () => {
+		const rows = [row("reserve", 1, 10n ** 17n)]
+		const balance = DEPLOYER_FLOOR_WEI + 10n ** 17n + 10n ** 16n
+		expect(() => assertSpend({ rows, balance, remainingCeiling: 10n ** 16n })).not.toThrow()
+		expect(() => assertSpend({ rows, balance, remainingCeiling: 10n ** 16n + 1n })).toThrow(/under the floor/)
+		expect(() => assertSpend({ rows: [row("reserve", 1, PROGRAM_CAP_WEI)], balance: 10n ** 20n, remainingCeiling: 1n })).toThrow(
+			/passes the cap/,
+		)
+	})
+
+	it("is created once, opened only as this user's private regular file, and appended to", () => {
+		const dir = scratchHome()
+		const path = join(dir, "sepolia-spend.tsv")
+		expect(() => openLedger(path)).toThrow(/a missing ledger is a refusal/)
+		initLedger(path)
+		expect(() => initLedger(path)).toThrow(/never overwritten/)
+		const { fd, rows } = openLedger(path)
+		expect(rows).toEqual([])
+		appendRow(fd, row("reserve", 1, 5n))
+		expect(readFileSync(path, "utf8")).toBe(text([row("reserve", 1, 5n)]))
+		chmodSync(path, 0o620)
+		expect(() => openLedger(path)).toThrow(/writable by group or others/)
+		chmodSync(path, 0o600)
+		const link = join(dir, "link.tsv")
+		symlinkSync(path, link)
+		expect(() => openLedger(link)).toThrow(/cannot be opened \(ELOOP\)/)
+		linkSync(path, join(dir, "hard.tsv"))
+		expect(() => openLedger(path)).toThrow(/2 hard links/)
+		writeFileSync(join(dir, "bad.tsv"), "utc\n", { mode: 0o600 })
+		expect(() => openLedger(join(dir, "bad.tsv"))).toThrow(/ledger header/)
+	})
+})
