@@ -6,8 +6,8 @@
 import { describe, expect, test } from "bun:test"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
-import { isPruned, PRUNED, productionClosure, prunedGlobs, prunes, storeIdentity } from "./enclave-closure"
+import { dirname, join } from "node:path"
+import { isPruned, PRUNED, productionClosure, prunedGlobs, prunes, RUNTIME_LOADS, runtimeLoads, storeIdentity } from "./enclave-closure"
 
 const ROOT = join(import.meta.dir, "..", "..")
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8")
@@ -82,7 +82,7 @@ describe("enclave package store", () => {
 		}
 	})
 
-	test("nothing the image runs, its packages' files included, imports a pruned package other than as a type", async () => {
+	test("nothing the image runs, its packages' files included, imports a pruned package other than as a type, and its own run-time loads are the listed ones", async () => {
 		// The Dockerfile's module-graph check finds the same thing, but only inside an image build.
 		const entrypoints = ["packages/tee-enclave/src", "packages/tee-policy/src"].flatMap((dir) =>
 			[...new Bun.Glob("**/*.ts").scanSync(join(ROOT, dir))]
@@ -95,6 +95,7 @@ describe("enclave package store", () => {
 				.slice(0, spec.startsWith("@") ? 2 : 1)
 				.join("/")
 		const pruned: string[] = []
+		const own = new Set<string>()
 		let fromPackages = 0
 		const build = await Bun.build({
 			entrypoints,
@@ -109,6 +110,10 @@ describe("enclave package store", () => {
 							if (isPruned(packageOf(path))) pruned.push(`${importer.slice(ROOT.length + 1)} imports ${path}`)
 							return undefined
 						})
+						b.onLoad({ filter: /\.ts$/ }, ({ path }) => {
+							if (!path.includes("/node_modules/")) own.add(path)
+							return undefined
+						})
 					},
 				},
 			],
@@ -116,6 +121,43 @@ describe("enclave package store", () => {
 		expect(build.logs.map(String)).toEqual([])
 		expect(fromPackages).toBeGreaterThan(0)
 		expect(pruned).toEqual([])
+		// The bundler follows static imports only: what the image's own sources load past them is listed and checked.
+		const loads = Object.fromEntries(
+			[...own]
+				.map((path) => [path.slice(ROOT.length + 1), runtimeLoads(readFileSync(path, "utf8"))] as const)
+				.filter(([, found]) => found.length > 0),
+		)
+		expect(loads).toEqual(RUNTIME_LOADS)
+		const unsafe = Object.entries(RUNTIME_LOADS).flatMap(([file, targets]) =>
+			targets.filter((t) =>
+				t.startsWith("require ") ? isPruned(packageOf(t.slice(8))) : !entrypoints.includes(join(ROOT, dirname(file), t.slice(4))),
+			),
+		)
+		expect(unsafe).toEqual([])
+	})
+
+	test("a run-time load is read as its literal target, and a computed one as unknown", () => {
+		const source = [
+			"const load = createRequire(import.meta.url)",
+			'const pruned = load("viem")',
+			'const x: typeof import("ws") = load(name)',
+			'const chained = createRequire(import.meta.url)("ethers")',
+			"await import(base + name)",
+			"require(name)",
+			'new Worker(new URL("./entry.ts", import.meta.url))',
+			"new Worker(new URL(join(dir, name), import.meta.url))",
+			'new URL("https://example.org")',
+			'await import("static-is-bundled")',
+		].join("\n")
+		expect(runtimeLoads(source)).toEqual([
+			"require viem",
+			"computed",
+			"require ethers",
+			"computed",
+			"computed",
+			"url ./entry.ts",
+			"computed",
+		])
 	})
 
 	test("the closure check passes only on an exact match", () => {

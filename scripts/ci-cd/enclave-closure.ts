@@ -31,6 +31,58 @@ export const SPEC_FILES = [
  */
 export const PRUNED = ["@zk-kit/*", "ethers", "viem", "ws"]
 
+/**
+ * The loads the image's own sources make at run time past what a bundler follows, by file, as `runtimeLoads` reads
+ * them. Each new one joins this list in its own change; a `require` target must be a package no PRUNED entry covers,
+ * and a `url` target a source the image runs.
+ */
+export const RUNTIME_LOADS: Readonly<Record<string, readonly string[]>> = {
+	"packages/tee-enclave/src/libsecp256k1-signer.ts": ["require secp256k1/bindings.js"],
+	"packages/tee-enclave/src/worker-pool.ts": ["url ./worker-entry.ts"],
+}
+
+/** A quoted string, whose parentheses do not count, or a parenthesis. */
+const TOKEN = /(["'`])(?:\\.|(?!\1)[^\\])*\1|[()]/g
+
+/** The text between the parenthesis that opens at `open` and the one that closes it. */
+function argumentsAt(source: string, open: number): string {
+	let depth = 0
+	for (const m of source.slice(open).matchAll(TOKEN)) {
+		if (m[0] === "(") depth++
+		else if (m[0] === ")" && --depth === 0) return source.slice(open + 1, open + (m.index as number))
+	}
+	return source.slice(open + 1)
+}
+
+const STRING = /^\s*(["'])([^"'\n]*)\1\s*$/
+
+/** The load one call that `opener` starts makes, as `runtimeLoads` names it, or undefined for none. */
+function loadOf(opener: string, args: string): string | undefined {
+	if (opener === "new URL(") {
+		const base = args.lastIndexOf(",")
+		if (base === -1 || args.slice(base + 1).trim() !== "import.meta.url") return undefined
+		const url = STRING.exec(args.slice(0, base))?.[2]
+		return url === undefined ? "computed" : `url ${url}`
+	}
+	const target = STRING.exec(args)?.[2]
+	if (target === undefined) return "computed"
+	return opener === "import(" || opener === "require(" ? undefined : `require ${target}`
+}
+
+/**
+ * What `source` loads at run time that a bundler does not follow, in source order: `require <target>` for each call of
+ * a function `createRequire` made, `url <target>` for each `new URL(<target>, import.meta.url)`, and `computed` for
+ * one of those, a `require` or an `import()` whose target is not a string literal. A literal `require` or `import()`
+ * is the bundler's to follow, and `typeof import(...)` is a type.
+ */
+export function runtimeLoads(source: string): string[] {
+	const loaders = [...source.matchAll(/\b(\w+)\s*=\s*createRequire\(/g)].map((m) => `\\b${m[1]}\\(`)
+	const opener = ["createRequire\\([^()]*\\)\\(", ...loaders, "(?<!typeof )\\bimport\\(", "(?<![\\w.])require\\(", "\\bnew URL\\("]
+	return [...source.matchAll(new RegExp(opener.join("|"), "g"))].flatMap(
+		(m) => loadOf(m[0], argumentsAt(source, (m.index as number) + m[0].length - 1)) ?? [],
+	)
+}
+
 /** Whether the PRUNED entry `entry` covers the package `name`. */
 export const prunes = (entry: string, name: string) => (entry.endsWith("/*") ? name.startsWith(entry.slice(0, -1)) : name === entry)
 
