@@ -82,6 +82,42 @@ describe("enclave package store", () => {
 		}
 	})
 
+	test("nothing the image runs, its packages' files included, imports a pruned package other than as a type", async () => {
+		// The Dockerfile's module-graph check finds the same thing, but only inside an image build.
+		const entrypoints = ["packages/tee-enclave/src", "packages/tee-policy/src"].flatMap((dir) =>
+			[...new Bun.Glob("**/*.ts").scanSync(join(ROOT, dir))]
+				.filter((f) => !f.endsWith(".test.ts") && !f.startsWith("testing/"))
+				.map((f) => join(ROOT, dir, f)),
+		)
+		const packageOf = (spec: string) =>
+			spec
+				.split("/")
+				.slice(0, spec.startsWith("@") ? 2 : 1)
+				.join("/")
+		const pruned: string[] = []
+		let fromPackages = 0
+		const build = await Bun.build({
+			entrypoints,
+			target: "bun",
+			throw: false,
+			plugins: [
+				{
+					name: "pruned-imports",
+					setup(b) {
+						b.onResolve({ filter: /.*/ }, ({ path, importer }) => {
+							if (importer.includes("/node_modules/")) fromPackages++
+							if (isPruned(packageOf(path))) pruned.push(`${importer.slice(ROOT.length + 1)} imports ${path}`)
+							return undefined
+						})
+					},
+				},
+			],
+		})
+		expect(build.logs.map(String)).toEqual([])
+		expect(fromPackages).toBeGreaterThan(0)
+		expect(pruned).toEqual([])
+	})
+
 	test("the closure check passes only on an exact match", () => {
 		const dir = mkdtempSync(join(tmpdir(), "enclave-closure-"))
 		try {

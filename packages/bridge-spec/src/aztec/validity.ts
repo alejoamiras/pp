@@ -6,8 +6,8 @@ import { recoverPublicKey } from "@aztec-labs/foundation/crypto/secp256k1-signer
 import { Signature } from "@aztec-labs/foundation/eth-signature"
 import { invert, mod } from "@noble/curves/abstract/modular"
 import { secp256k1 } from "@noble/curves/secp256k1"
-import { type Address, type Hex, hexToBytes } from "viem"
-import { BN254_P, bytes32, bytesToBigInt, concat, SpecRangeError, toHex, word } from "../fields"
+import type { Address, Hex } from "viem"
+import { BN254_P, bytes32, bytesToBigInt, concat, hexBytes, SpecRangeError, toHex, word } from "../fields"
 import { SPEND_WINDOW } from "../spend-window"
 
 export { SPEND_WINDOW }
@@ -119,14 +119,17 @@ export function canonicalSignatureV1(signature: string): { r: bigint; s: bigint 
 /**
  * Whether `r ‖ s` verifies over `digest` under the uncompressed key `signerKey` (`x ‖ y`) as every S1 reader verifies:
  * ECDSA with low `s`, and the point it rebuilds has `x` exactly `r`. ECDSA alone compares `R.x mod n`, which also
- * takes `R.x = r + n`; Noir's verifier refuses that, so this does too. False for a key off the curve.
+ * takes `R.x = r + n`; Noir's verifier refuses that, so this does too. False for a key off the curve or a digest that
+ * is not 32 bytes.
  */
 export function signatureVerifiesV1(digest: Hex, rs: { r: bigint; s: bigint }, signerKey: Hex): boolean {
 	const n = secp256k1.CURVE.n
+	const message = hexBytes(digest, 32)
+	if (message === undefined) return false
 	try {
 		const key = secp256k1.ProjectivePoint.fromHex(`04${signerKey.slice(2)}`)
 		const sig = new secp256k1.Signature(rs.r, rs.s)
-		if (!secp256k1.verify(sig, hexToBytes(digest), key.toRawBytes(false), { lowS: true, prehash: false })) return false
+		if (!secp256k1.verify(sig, message, key.toRawBytes(false), { lowS: true, prehash: false })) return false
 		const w = invert(rs.s, n)
 		const point = secp256k1.ProjectivePoint.BASE.multiplyAndAddUnsafe(key, mod(BigInt(digest) * w, n), mod(rs.r * w, n))
 		return point !== undefined && point.toAffine().x === rs.r
