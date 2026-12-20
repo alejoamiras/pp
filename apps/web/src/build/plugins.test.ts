@@ -264,6 +264,8 @@ const workerApp = (main: string, files: Record<string, string>) => ({
 const FIXTURE_IN_WORKER = 'import { fixture } from "./data/fixtures/index.ts"\nconsole.log(fixture)'
 const SYNC_IN_WORKER = 'import { h } from "../node_modules/@aztec-labs/foundation/dest/crypto/sync/index.js"\nconsole.log(h)'
 const INLINE = 'import W from "./w.ts?worker&inline"\nnew W()'
+const STARTS_ITSELF = 'import W from "./w.ts?worker"\nnew W()'
+const NAMES_ITSELF = 'import Self from "./w.ts?worker"\nconsole.log(Self)'
 const SESSION_FILES = {
 	"src/data/adapters/session.ts": `import a from ${JSON.stringify(ARTIFACT)}\nexport const name = a.name`,
 	"src/w.ts": lazyImport("./data/adapters/session.ts"),
@@ -276,8 +278,7 @@ test("a real stack build passes workers that hold Barretenberg, start workers or
 	await expect(guardedBuild(workerApp(WORKER, { "src/w.ts": NESTED, "src/v.ts": SYNC_IN_WORKER }))).resolves.toBeUndefined()
 	await expect(guardedBuild(workerApp(INLINE, { "src/w.ts": NESTED, "src/v.ts": SYNC_IN_WORKER }))).resolves.toBeUndefined()
 	await expect(guardedBuild(workerApp(WORKER, SESSION_FILES))).resolves.toBeUndefined()
-	const self = { "src/w.ts": 'import Self from "./w.ts?worker"\nconsole.log(Self)' }
-	await expect(guardedBuild(workerApp('import W from "./w.ts?worker"\nnew W()', self))).resolves.toBeUndefined()
+	await expect(guardedBuild(workerApp(STARTS_ITSELF, { "src/w.ts": NAMES_ITSELF }))).resolves.toBeUndefined()
 }, 60_000)
 
 test("a real stack build fails a worker that holds fixture or build-only code, however the worker reaches it", async () => {
@@ -286,6 +287,7 @@ test("a real stack build fails a worker that holds fixture or build-only code, h
 		[WORKER, { "src/w.ts": FIXTURE_IN_WORKER.replace("index.ts", "index.ts?x") }, /module .*fixtures[\\/]index\.ts\?x/],
 		[WORKER, { "src/w.ts": NESTED, "src/v.ts": FIXTURE_IN_WORKER }, /module .*fixtures[\\/]index\.ts/],
 		[INLINE, { "src/w.ts": FIXTURE_IN_WORKER }, /module .*fixtures[\\/]index\.ts/],
+		[STARTS_ITSELF, { "src/w.ts": `${FIXTURE_IN_WORKER}\n${NAMES_ITSELF}` }, /module .*fixtures[\\/]index\.ts/],
 		[
 			WORKER,
 			{ "src/m.ts": 'export { fixture } from "./data/fixtures/index.ts"\nexport const used = 1', "src/w.ts": SHAKEN },
@@ -702,8 +704,8 @@ test("a real build checks every worker, nested ones included, and fails a page w
 	expect(logged).toContainEqual(passedWith(1))
 	expect(sealGuardLine(logged.join("\n"), "local", true)).toMatch(/^local: seal guard passed \(page modules \d+, worker scripts 1,/)
 	expect(await sealedBuild(WORKER, { "src/w.ts": NESTED, "src/v.ts": CLIENT })).toContainEqual(passedWith(2))
-	const self = { "src/w.ts": `${CLIENT}\nimport Self from "./w.ts?worker"\nconsole.log(Self)` }
-	expect(await sealedBuild('import W from "./w.ts?worker"\nnew W()', self)).toContainEqual(passedWith(1))
+	expect(await sealedBuild(STARTS_ITSELF, { "src/w.ts": `${CLIENT}\n${NAMES_ITSELF}` })).toContainEqual(passedWith(1))
+	await expect(sealedBuild(STARTS_ITSELF, { "src/w.ts": `${RECIPIENT}\n${NAMES_ITSELF}` })).rejects.toThrow(REFUSED)
 	const linkedWorker = { "src/w.ts": 'import { recipient } from "../linked/src/testing.ts"\nconsole.log(recipient)' }
 	await expect(sealedBuild(WORKER, linkedWorker, { preserveSymlinks: true })).rejects.toThrow(/linked[\\/]src[\\/]testing\.ts/)
 	const copies = { "src/w.ts": 'console.log(new URL("./dependency.js", import.meta.url).href)', "src/dependency.js": "console.log(1)" }
