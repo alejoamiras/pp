@@ -369,12 +369,16 @@ async function simulate(io: SendIo, tx: KeyedTx, head: { number: bigint; hash: H
 	if (problem) throw new GuardError("simulate", `${tx.step} at block ${head.number}: ${problem}`)
 }
 
-/** The sender's nonce at block `blockHash`; nothing when a backend lacks that block. */
-const nonceAt = (io: SendIo, blockHash: Hash): Promise<number | undefined> =>
-	io.l1.getTransactionCount({ address: io.from, blockHash }).catch((e) => {
+/** `read`'s answer; nothing when a backend lacks the block it names. */
+const unlessMissing = <T>(read: Promise<T>): Promise<T | undefined> =>
+	read.catch((e) => {
 		if (retryableRead(e)) return undefined
 		throw e
 	})
+
+/** The sender's nonce at block `blockHash`; nothing when a backend lacks that block. */
+const nonceAt = (io: SendIo, blockHash: Hash): Promise<number | undefined> =>
+	unlessMissing(io.l1.getTransactionCount({ address: io.from, blockHash }))
 
 /**
  * What one head shows of the floor: the sender's nonce at its hash and the pending count, and the block
@@ -387,9 +391,11 @@ async function viewAt(io: SendIo, head: Head, floor: Floor) {
 	const none = { nonce: undefined, pending: undefined, confirmed: undefined, fresh: false }
 	if (head.number < floor.block || typeof head.hash !== "string") return none
 	const meets = (n: number | undefined) => n !== undefined && (floor.exact ? n === floor.nonce : n >= floor.nonce)
-	const counts = await Promise.all([nonceAt(io, head.hash), io.l1.getTransactionCount({ address: io.from, blockTag: "pending" })])
-	const [nonce, pending] = counts
-	if (nonce === undefined) return none
+	const [nonce, pending] = await Promise.all([
+		nonceAt(io, head.hash),
+		unlessMissing(io.l1.getTransactionCount({ address: io.from, blockTag: "pending" })),
+	])
+	if (nonce === undefined || pending === undefined) return none
 	const confirmed = meets(nonce) && pending >= nonce ? await confirmedBelow(io.l1, head, floor.block) : undefined
 	const fresh = confirmed !== undefined && meets(await nonceAt(io, confirmed.hash))
 	return { nonce, pending, confirmed, fresh }

@@ -99,6 +99,8 @@ type Chain = {
 	forked?: { reads: number; preCharge: bigint; credit: bigint }
 	/** The height of every balance read by hash. */
 	balanceReads: bigint[]
+	/** Pending-count reads a backend answers with a missing header, each counted down as it is read. */
+	pendingMisses?: number
 }
 
 const receiptAt = (hash: Hash, block: bigint, status: "success" | "reverted" = "success", fork = 0): TransactionReceipt =>
@@ -190,6 +192,10 @@ function countOf(
 	heightOf: (h: Hash) => bigint | undefined,
 ): number {
 	const behind = chain.sent.length - (chain.lastMined === undefined ? 0 : 1)
+	if (q.blockTag === "pending" && (chain.pendingMisses ?? 0) > 0) {
+		chain.pendingMisses = (chain.pendingMisses ?? 0) - 1
+		throw new Error("header not found")
+	}
 	if (q.blockTag === "pending") return chain.lag.pending-- > 0 ? behind : chain.sent.length + chain.pending
 	if (chain.lag.nonce-- > 0) return behind
 	const at = q.blockHash === undefined ? q.blockNumber : heightOf(q.blockHash)
@@ -709,6 +715,12 @@ describe("creations in the keyed send loop", () => {
 		}
 		await expect(sendAll(io, txs)).rejects.toMatchObject({ guard: "spend" })
 		expect([chain.sent.length, chain.forked?.reads]).toEqual([1, 0])
+	})
+
+	it("waits out a pending count a backend answers with a missing header, as it does the nonce", async () => {
+		const { io, chain } = fakeIo({ pendingMisses: 2 })
+		expect((await sendAll(io, txs)).map((r) => r.status)).toEqual(["success", "success"])
+		expect(chain.pendingMisses).toBe(0)
 	})
 
 	it("applies the fee stop to the fresh head only, not to a stale one it waits out", async () => {
