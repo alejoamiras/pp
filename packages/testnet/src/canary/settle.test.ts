@@ -1,6 +1,6 @@
 import { type ExitTicket, PROCESSOR_PORTAL_ABI, ticketExitId } from "@pp/bridge-core"
 import { type Address, encodeAbiParameters, encodeEventTopics, type Hex, type Log } from "viem"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { CanaryReport } from "../report"
 import { scratchHome } from "../test-support"
 import { type ExitContext, unsettledOf } from "./context"
@@ -87,11 +87,14 @@ describe("canary --settle", () => {
 		expect(unsettledOf({ burns, settled: new Set([h(10)]) })).toEqual([h(3), h(2)])
 	})
 
-	it("settles every listed burn with a ticket, then fails naming the burn without one", async () => {
+	it("names the burns it found tickets for, settles each, then fails naming the burn without one", async () => {
 		const ch = chain()
 		ch.tickets.push(exitTicket(1))
-		const run = await ch.settle([h(1), h(2)])
+		const out: string[] = []
+		const write = vi.spyOn(process.stdout, "write").mockImplementation((line) => out.push(String(line)) > 0)
+		const run = await ch.settle([h(1), h(2)]).finally(() => write.mockRestore())
 		expect([run.outcome, [...run.settled], ch.sends()]).toEqual(["TICKET_NOT_FOUND", [h(1)], 1])
+		expect(out.filter((l) => l.includes('"event":"tickets"'))).toEqual([`{"event":"tickets","burns":"${h(1)}"}\n`])
 	})
 
 	it("ends a later --settle of the same list on the chain's state, whether the missing ticket appeared or not", async () => {
