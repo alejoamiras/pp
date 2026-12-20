@@ -190,6 +190,7 @@ export async function ragequitWorld(classes: Classes, change: RagequitChange = {
 	const { owner, nhkM, siloed, fields } = await ownedNote(0, 0x5eedn, token)
 	const co = change.coOwner ? await ownedNote(1, 0xc0n, token) : undefined
 	const heldAt = change.heldAt ?? [NOTE_AT]
+	if (co && heldAt.includes(CO_NOTE_AT)) throw new Error(`index ${CO_NOTE_AT} holds the second owner's note`)
 	const held = new Map([...heldAt.map((i) => [i, siloed] as const), ...(co ? [[CO_NOTE_AT, co.siloed] as const] : [])])
 
 	const block2 = headerAt(2)

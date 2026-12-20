@@ -33,7 +33,10 @@ const malleated = (h: Hex) => flipSignature(Signature.fromString(h)).toString() 
 /** `spend`'s owner with its `npkMHash` replaced by the hash of the point at infinity, the public half of a zero `nhkM`. */
 async function ownerAtInfinity(spend: SpentNote) {
 	const npkMHash = await hashPublicKey(await derivePublicKeyFromSecretKey(GrumpkinScalar.ZERO))
-	return await CompleteAddress.fromPublicKeysAndPartialAddress(PublicKeys.from({ ...spend.owner.publicKeys, npkMHash }), new Fr(1n))
+	return await CompleteAddress.fromPublicKeysAndPartialAddress(
+		PublicKeys.from({ ...spend.owner.publicKeys, npkMHash }),
+		spend.owner.partialAddress,
+	)
 }
 
 const refusal = (req: ValidityRequestV1): Promise<string | undefined> =>
