@@ -16,7 +16,7 @@ module, so the enclave and a wallet run the same code. `scripts/ci-cd/tee-fence.
 | `./requests` | the zod schemas `ValidityRequestV1` and `SettleRequestV2` are parsed with, shape and size only; the Aztec schemas they reuse bound no string, so the transport bounds a request's size |
 | `./settle` | `checkSettle`: the S2 checks over a `SettleRequestV2`, from public data alone |
 | `./s1` | `oneS1` and `s1Signer`: the one S1 among a tx's logs, and the key that signed it |
-| `./refusals` | the code of each check the policy refuses a settle request at, and of each conservation check |
+| `./refusals` | the code of each check the policy refuses a settle request at, and of each conservation check; `S2_EXPIRED` is reserved, and no check produces it yet |
 | `./fixtures` | the recording schema, the list of recordings, the ones still pending and the fixture accounts |
 | `./fixtures/synthetic` | Merkle trees and `register_signer` leaves built as the chain builds them, for tests whose requests must fold |
 
