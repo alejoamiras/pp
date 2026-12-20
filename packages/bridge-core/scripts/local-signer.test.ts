@@ -80,9 +80,23 @@ const listening = (server: net.Server) =>
 // Last registered, first closed: a stand-in enclave's server waits for its connections, which the host in front of it
 // closes only when it closes itself.
 const closers: (() => unknown)[] = []
-afterEach(async () => {
-	for (const close of closers.splice(0).reverse()) await close()
-})
+
+/** Runs and empties `list`, last registered first, every closer though some throw; then throws what they threw. */
+async function closeAll(list: (() => unknown)[]): Promise<void> {
+	const errors: unknown[] = []
+	for (const close of list.splice(0).reverse()) {
+		try {
+			await close()
+		} catch (e) {
+			errors.push(e)
+		}
+	}
+	if (errors.length === 1) throw errors[0]
+	if (errors.length > 1) throw new AggregateError(errors, `${errors.length} closers failed`)
+}
+
+// Past the slowest closer's own bounds, so each reports its own failure: a group's 5 s, then a run directory's 20 s.
+afterEach(() => closeAll(closers), 35_000)
 
 const LOOPBACK = { port: 0, host: "127.0.0.1" }
 
@@ -177,6 +191,27 @@ function heldReads(g: ArchiveGuard) {
 	}
 	return { release, state }
 }
+
+describe("the suite's own cleanup", () => {
+	it("runs every closer, last registered first, though some throw, then throws what they threw", async () => {
+		const ran: string[] = []
+		const one = [() => ran.push("a"), () => Promise.reject(new Error("b failed")), () => ran.push("c")]
+		await expect(closeAll(one)).rejects.toThrow("b failed")
+		expect([ran, one]).toEqual([["c", "a"], []])
+		ran.length = 0
+		const two = [
+			() => {
+				throw new Error("a failed")
+			},
+			() => ran.push("b"),
+			() => Promise.reject(new Error("c failed")),
+		]
+		const thrown = await closeAll(two).catch((e: unknown) => e)
+		expect(thrown).toBeInstanceOf(AggregateError)
+		expect((thrown as AggregateError).errors.map((e: Error) => e.message)).toEqual(["c failed", "a failed"])
+		expect(ran).toEqual(["b"])
+	})
+})
 
 describe("the local host's archive guard", () => {
 	/** `chain` sees the honest request's root. */
