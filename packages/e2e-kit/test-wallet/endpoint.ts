@@ -1,8 +1,8 @@
 /**
  * The frame's wallet endpoint. The SDK's handler answers an app's calls through `callbacks.getWallet`, and the suite's
  * control hook answers `sealValidityRequest` through that same function and the same steps, taken with the SDK's own
- * helpers: the method must be on `WalletSchema` and its arguments pass its parameter schema; the answer then passes its
- * result schema, as the app's side of the SDK checks it.
+ * helpers: the method must be on `WalletSchema` and its arguments pass its parameter schema; the answer, carried as the
+ * handler sends it, then passes its result schema, as the app's side of the SDK checks it.
  */
 import type { ChainInfo } from "@aztec-labs/aztec.js/account"
 import { WalletSchema } from "@aztec-labs/aztec.js/wallet"
@@ -28,7 +28,8 @@ async function dispatch(wallet: unknown, type: string, args: unknown[]): Promise
 	if (!schemaHasMethod(schema, type)) throw new Error(`Unknown wallet method: ${type}`)
 	const parsed = await parseWithOptionals(args, getSchemaParameters(schema[type]))
 	const answer = await (wallet as Record<string, (...a: unknown[]) => Promise<unknown>>)[type](...parsed)
-	return getSchemaReturnType(schema[type]).parseAsync(answer)
+	// The handler sends the answer as JSON, so the app's side checks what survives that, not the wallet's object.
+	return getSchemaReturnType(schema[type]).parseAsync(JSON.parse(jsonStringify(answer)))
 }
 
 export function walletEndpoint(config: IframeConnectionConfig, callbacks: IframeConnectionCallbacks, chainInfo: ChainInfo) {

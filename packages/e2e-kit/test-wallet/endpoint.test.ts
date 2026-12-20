@@ -69,8 +69,19 @@ describe("the frame's endpoint", () => {
 		expect(e.wallet[SEAL_VALIDITY_REQUEST]).not.toHaveBeenCalled()
 	})
 
-	it("rejects an answer the method's result schema refuses, as the app's side of the SDK does", async () => {
+	it("refuses an argument the method's parameter schema refuses, before the wallet sees it", async () => {
 		registerWalletSchema(WalletSchema)
+		const e = await endpoint()
+		expect(await e.appCall({}, "0x01")).toMatchObject({ error: expect.any(String) })
+		await expect(e.sealValidityRequest({} as never, "0x01")).rejects.toThrow()
+		expect(e.wallet[SEAL_VALIDITY_REQUEST]).not.toHaveBeenCalled()
+	})
+
+	it("checks the answer as the app receives it, carried as JSON, and rejects one the result schema refuses", async () => {
+		registerWalletSchema(WalletSchema)
+		const carried = await endpoint({ ...CONSENT_DENIED, detail: undefined })
+		expect(await carried.appCall("{}", "0x01")).toMatchObject({ result: CONSENT_DENIED })
+		await expect(carried.sealValidityRequest("{}", "0x01")).resolves.toEqual(CONSENT_DENIED)
 		const e = await endpoint({ ok: false, refusal: "CONSENT_DENIED", detail: "free text" })
 		await expect(e.sealValidityRequest("{}", "0x01")).rejects.toThrow()
 	})
