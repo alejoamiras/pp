@@ -33,7 +33,7 @@
 			"default": "./scripts/deploy/local-tee.ts"
 		},
 		"./settle-request": "./src/client/settle-request.ts",
-		"./validity-request": "./src/client/validity-request.ts",
+		"./validity-request": "./src/client/validity-request/index.ts",
 		"./tee-pin": "./src/client/tee-pin.ts",
 		"./generation-bindings": "./src/generation-bindings.ts",
 		"./wallet-schema": "./src/wallet-schema.ts"
