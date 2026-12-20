@@ -6,7 +6,7 @@ use crate::{
     outputs::DOM_SEP__PP_OUTPUT_RANDOMNESS,
     test::{
         paths::{BIRTH_ROOT, POOL_PATHS, POOL_ROOT},
-        utils::{balance, L, mint, post_now, public_note_balance, SEED, setup, Setup, unshield},
+        utils::{balance, L, mint, post_now, public_note_balance, ragequit, SEED, setup, Setup, unshield},
     },
     validity::VALIDITY_PAYLOAD_CAPSULE,
 };
@@ -34,12 +34,12 @@ global KEY: [Field; 4] = [
 ];
 /// The digest of the S1 `mint_under_s1` publishes. It holds while the TXE deploys the same addresses.
 global DIGEST: [u8; 32] = [
-    0x5b, 0x49, 0x1f, 0xf8, 0x7b, 0xb5, 0x7a, 0x86, 0x40, 0x31, 0x3c, 0x73, 0x0e, 0x31, 0x6e, 0xaf, 0x1f, 0x62, 0xc7,
-    0x42, 0x52, 0x12, 0xf5, 0x6a, 0x4f, 0x14, 0xfe, 0x12, 0x54, 0x15, 0x14, 0xb6,
+    0x4e, 0x92, 0x4a, 0x68, 0x56, 0x4b, 0x1d, 0xe3, 0x17, 0x11, 0xf3, 0xbb, 0xad, 0x75, 0x35, 0xf2, 0x94, 0x7a, 0x46,
+    0x94, 0x32, 0x14, 0xf1, 0x4d, 0x10, 0xe2, 0xf4, 0x22, 0x07, 0x24, 0xc9, 0x3d,
 ];
-global R: [Field; 2] = [0xcc29aed2fec14a08902613f2eae17406, 0x5662389669a9c42e92ef8aa49dabff4c];
-global S: [Field; 2] = [0x178a42301b6e58d211706d330557bb63, 0x8a15dd18ca711d1806e9af7ce99caff9];
-global V: Field = 28;
+global R: [Field; 2] = [0x3061303e134c366ede44dfd13e0b868e, 0x209ac6b54293cacdf66eb1e1b0571eb0];
+global S: [Field; 2] = [0x6ad4f010f37dceae4d0b83862ed53a5c, 0xeccaeec090d30ac530f47227a4c25ec3];
+global V: Field = 27;
 
 unconstrained fn registry() -> EthAddress {
     EthAddress::from_field(0x7e61)
@@ -53,10 +53,8 @@ unconstrained fn pin_of(link: [Field; 2]) -> DiscoveryPin {
     DiscoveryPin { tee_registry: registry(), tee_l2_recipient: recipient(), link_hash: link }
 }
 
-unconstrained fn pin(s: Setup, link: [Field; 2], owner: AztecAddress) {
-    s.env.execute_utility(
-        LabelledToken::at(s.token).store_discovery_pin(registry(), recipient(), link, BoundedVec::from_array([owner])),
-    );
+unconstrained fn pin(s: Setup, link: [Field; 2]) {
+    s.env.execute_utility(LabelledToken::at(s.token).store_discovery_pin(registry(), recipient(), link));
 }
 
 /// The siloed hash of the transaction's first protected output, `value` of label `L` to `owner`.
@@ -76,7 +74,7 @@ unconstrained fn unpinned_discovery_stores_an_output_without_an_s1() {
 #[test]
 unconstrained fn pinned_discovery_drops_an_output_without_an_s1() {
     let s = setup();
-    pin(s, LINK, s.user);
+    pin(s, LINK);
     mint(s, s.user, 10, L);
     assert_eq(balance(s, s.user), 0);
 }
@@ -85,9 +83,7 @@ unconstrained fn pinned_discovery_drops_an_output_without_an_s1() {
 /// in a transaction whose S1 lists that output, requires the nullifier the stub pushes and carries `r ‖ s ‖ v`.
 unconstrained fn mint_under_s1(s: Setup, pinned: AztecAddress, r: [Field; 2], sv: [Field; 2], v: Field) {
     let index = s.env.send_l1_to_l2_message(register_signer_content(KEY), 0, registry(), recipient());
-    s.env.execute_utility(
-        LabelledToken::at(s.token).store_discovery_pin(registry(), pinned, LINK, BoundedVec::from_array([s.user])),
-    );
+    s.env.execute_utility(LabelledToken::at(s.token).store_discovery_pin(registry(), pinned, LINK));
     let nullifier = 0x5e1f;
     let required = compute_siloed_nullifier(s.stub, nullifier);
     let listed = first_output(s, s.user, 10);
@@ -130,33 +126,49 @@ unconstrained fn pinned_discovery_drops_an_output_whose_s1_key_the_pin_does_not_
 #[test]
 unconstrained fn pinned_discovery_still_stores_public_notes() {
     let s = setup();
-    mint(s, s.user, 50, L);
+    mint_under_s1(s, recipient(), R, S, V);
     post_now(s, POOL_ROOT, BIRTH_ROOT);
-    unshield(s, s.user, 50, L, POOL_PATHS[0]);
-    pin(s, LINK, s.user);
-    s.env.call_private(s.user, LabelledToken::at(s.token).shield(s.user, 40));
-    assert_eq(public_note_balance(s, s.user), 40);
+    unshield(s, s.user, 10, L, POOL_PATHS[0]);
+    s.env.call_private(s.user, LabelledToken::at(s.token).shield(s.user, 8));
+    assert_eq(public_note_balance(s, s.user), 8);
     assert_eq(balance(s, s.user), 0);
 }
 
-#[test(should_fail_with = "protected notes predate the discovery pin")]
-unconstrained fn discovery_pin_refuses_an_owner_holding_a_protected_note() {
+#[test(should_fail_with = "token synced before discovery pin")]
+unconstrained fn discovery_pin_refuses_after_unpinned_discovery_stored_an_output() {
     let s = setup();
     mint(s, s.user, 10, L);
-    pin(s, LINK, s.user);
+    pin(s, LINK);
+}
+
+/// Spending every output leaves no note, but the outputs were still handled without a pin.
+#[test(should_fail_with = "token synced before discovery pin")]
+unconstrained fn discovery_pin_refuses_after_unpinned_discovery_even_with_no_note_left() {
+    let s = setup();
+    mint(s, s.user, 10, L);
+    assert_eq(balance(s, s.user), 10);
+    ragequit(s, s.user, 10, L);
+    assert_eq(balance(s, s.user), 0);
+    pin(s, LINK);
+}
+
+#[test(should_fail_with = "discovery pin link hash half out of range")]
+unconstrained fn discovery_pin_refuses_a_link_hash_half_past_128_bits() {
+    let s = setup();
+    pin(s, [0x100000000000000000000000000000000, 0]);
 }
 
 #[test(should_fail_with = "discovery pin differs")]
 unconstrained fn discovery_pin_refuses_a_different_second_pin() {
     let s = setup();
-    pin(s, LINK, s.user);
-    pin(s, [LINK[0], LINK[1] + 1], s.user);
+    pin(s, LINK);
+    pin(s, [LINK[0], LINK[1] + 1]);
 }
 
 #[test]
 unconstrained fn discovery_pin_holds_a_repeated_pin() {
     let s = setup();
-    pin(s, LINK, s.user);
-    pin(s, LINK, s.user);
+    pin(s, LINK);
+    pin(s, LINK);
     assert_eq(s.env.execute_utility(LabelledToken::at(s.token).discovery_pin()), Option::some(pin_of(LINK)));
 }

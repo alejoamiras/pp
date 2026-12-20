@@ -20,7 +20,7 @@ pub contract LabelledToken {
     use crate::{
         balance_set::{delivery, LabelledBalanceSet, LABELS_PER_PAGE, MAX_LABELS, VALUES_PER_PAGE},
         discovery::{public_note_hash, public_note_nullifier},
-        discovery_pin::{load_discovery_pin, MAX_PIN_OWNERS, write_discovery_pin},
+        discovery_pin::{load_discovery_pin, unpinned_discovery_ran, write_discovery_pin},
         note::{PartialLabelledNote, self_delivery},
         parts::LabelPart,
         public_notes::PublicNoteSet,
@@ -617,27 +617,21 @@ pub contract LabelledToken {
 
     /// Pins this PXE's discovery of the token's protected outputs to S1s of the link with hash `link_hash` (high and
     /// low 128 bits), signed by a key `tee_registry` registered with `tee_l2_recipient`. Written once: a second write
-    /// of the same pin holds, any other fails, and nothing unpins. Fails while any of `owners` holds a protected note,
-    /// which an earlier sync stored without these checks; the PXE syncs the token right before this runs, so the
-    /// caller passes every account it syncs.
+    /// of the same pin holds, any other fails, and nothing unpins. Fails once discovery has handled an output without
+    /// a pin, since that output was stored unchecked; a utility call syncs the token for each scope it is given first,
+    /// so the wallet calls this with no scopes, before anything else syncs the token.
     #[external("utility")]
-    unconstrained fn store_discovery_pin(
-        tee_registry: EthAddress,
-        tee_l2_recipient: AztecAddress,
-        link_hash: [Field; 2],
-        owners: BoundedVec<AztecAddress, MAX_PIN_OWNERS>,
-    ) {
+    unconstrained fn store_discovery_pin(tee_registry: EthAddress, tee_l2_recipient: AztecAddress, link_hash: [Field; 2]) {
+        assert(
+            ((link_hash[0] as u128) as Field == link_hash[0]) & ((link_hash[1] as u128) as Field == link_hash[1]),
+            "discovery pin link hash half out of range",
+        );
         let pin = DiscoveryPin { tee_registry, tee_l2_recipient, link_hash };
         let stored = load_discovery_pin(self.address);
         if stored.is_some() {
-            assert(stored.unwrap() == pin, "discovery pin differs: reset this wallet's data for the token");
+            assert(stored.unwrap() == pin, "discovery pin differs");
         } else {
-            for i in 0..owners.len() {
-                assert(
-                    !self.storage.private_balances.at(owners.get(i)).holds_any(),
-                    "protected notes predate the discovery pin: reset this wallet's data for the token",
-                );
-            }
+            assert(!unpinned_discovery_ran(self.address), "token synced before discovery pin");
             write_discovery_pin(self.address, pin);
         }
     }

@@ -22,7 +22,7 @@ use aztec::{
     },
     utils::array::{subarray, subbvec},
 };
-use crate::discovery_pin::load_discovery_pin;
+use crate::discovery_pin::{load_discovery_pin, note_unpinned_discovery};
 use aztec::protocol::logging::warn_log_format;
 use pp_hash::{
     validity::{
@@ -223,6 +223,7 @@ pub unconstrained fn handle_message(
     if msg_type_id == OUTPUT_MSG_TYPE_ID {
         let pin = load_discovery_pin(contract_address);
         let taken = if pin.is_none() {
+            note_unpinned_discovery(contract_address);
             true
         } else {
             output_taken(contract_address, pin.unwrap_unchecked(), resolved_tx.tx_hash, msg_metadata, msg_content)
