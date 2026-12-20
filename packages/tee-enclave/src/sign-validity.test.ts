@@ -15,7 +15,7 @@ import { GasFees } from "@aztec-labs/stdlib/gas"
 import { AppendOnlyTreeSnapshot } from "@aztec-labs/stdlib/trees"
 import { BlockHeader, GlobalVariables, PartialStateReference, StateReference } from "@aztec-labs/stdlib/tx"
 import { BlockNumber, TreeLeafIndex } from "@aztec-labs/foundation/branded-types"
-import { claimsWorld, expectedLists } from "@pp/tee-policy/fixtures/claims-world"
+import { claimsWorld, expectedBody } from "@pp/tee-policy/fixtures/claims-world"
 import { SYNTHETIC_CORE, largestSettleRequest, settleWorld } from "@pp/tee-policy/fixtures/synthetic"
 import type { InstancePreimage, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
 import { VALIDITY_REFUSALS, ValidityRefusedError } from "@pp/tee-policy/refusals"
@@ -551,7 +551,7 @@ describe("an enclave process under the image's policy", () => {
 		expect(await callSealed("signValidity", wrong)).toBe(sealedError("S1_CLAIM_OUTPUT"))
 		// The refusal spent nothing: the key's one signature signs the valid request.
 		const { signature, signer: answeredBy, ...body } = signed((await callSealed("signValidity", w.request))!)
-		expect(body).toMatchObject({ ...(await expectedLists(w)), anchorBlockHash: (await w.anchor.hash()).toString() })
+		expect(body).toEqual(await expectedBody(w))
 		expect(answeredBy).toBe(`0x${signer.toString("hex")}`)
 		const recovered = recoverAddress(Buffer32.fromString(validityDigestV1(body)), Signature.fromString(signature))
 		expect(recovered.toBuffer().equals(signer)).toBe(true)
