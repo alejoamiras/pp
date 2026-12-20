@@ -256,6 +256,7 @@ describe("signValidity in a session", () => {
 		expect(inner).toHaveLength(SEALED_RESPONSE_FLOOR_BYTES)
 		const { signer: address, signature, ...body } = signed(inner)
 		expect(body.requiredNullifiers).toEqual([hexOf(5n)])
+		expect(body.kind).toBe("claims")
 		expect(address).toBe(signer.address.toString())
 		const sig = Signature.fromString(signature)
 		expect([27, 28]).toContain(sig.v)
@@ -356,7 +357,7 @@ describe("signValidity in a session", () => {
 		)
 	})
 
-	it("answers the body's five fields and the signature, in one size, whatever else the check returns", async () => {
+	it("answers the body's six fields and the signature, in one size, whatever else the check returns", async () => {
 		const extra: EnclavePolicy = {
 			...STUB_POLICY,
 			checkValidity: async (r) => ({ ...(await STUB_POLICY.checkValidity(r)), x: "x".repeat(30_000) }) as never,
@@ -364,7 +365,30 @@ describe("signValidity in a session", () => {
 		const { inner } = await (await enclave({ policy: extra })).ask(await request({ nullifiers: [5n] }))
 		expect(inner).toHaveLength(SEALED_RESPONSE_FLOOR_BYTES)
 		expect(Object.keys(JSON.parse(inner).result).sort()).toEqual(
-			["anchorBlockHash", "exitMessageHashes", "linkHash", "requiredNullifiers", "signature", "signer", "siloedNoteHashes"].sort(),
+			[
+				"anchorBlockHash",
+				"exitMessageHashes",
+				"kind",
+				"linkHash",
+				"requiredNullifiers",
+				"signature",
+				"signer",
+				"siloedNoteHashes",
+			].sort(),
+		)
+	})
+
+	it("signs the kind its policy check returns, not the kind the request names", async () => {
+		const ragequit: EnclavePolicy = {
+			...STUB_POLICY,
+			checkValidity: async (r) => ({ ...(await STUB_POLICY.checkValidity(r)), kind: "ragequit" }),
+		}
+		const { ask, signer } = await enclave({ policy: ragequit })
+		const { inner } = await ask(await request({ nullifiers: [5n] }))
+		const { signer: _, signature, ...body } = signed(inner)
+		expect(body.kind).toBe("ragequit")
+		expect(recoverAddress(Buffer32.fromString(validityDigestV1(body)), Signature.fromString(signature)).equals(signer.address)).toBe(
+			true,
 		)
 	})
 

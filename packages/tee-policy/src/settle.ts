@@ -6,7 +6,7 @@
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
 import { ACTOR_NUMBER_MAX, registerSignerLeaf } from "@pp/bridge-spec/aztec/register-signer"
-import type { ValidityV1 } from "@pp/bridge-spec/aztec/validity"
+import { type ValidityV1, validityExpiredV1 } from "@pp/bridge-spec/aztec/validity"
 import { type CosignExitV2, exitIdOf } from "@pp/bridge-spec/cosign"
 import { inArchive } from "./archive"
 import { derive, publicInput } from "./constrained"
@@ -62,15 +62,15 @@ function rootOf(req: SettleRequestV2): Root {
 	}
 }
 
-/** T's effect, proven into a block of `root`. */
+/** T's effect and its block's header, both proven into `root`. */
 async function provenTx(req: SettleRequestV2, root: Root) {
 	const { archiveMembershipWitness: w, txEffectsHints: hints } = req.tx
 	// The verifier folds the header at whatever leaf the witness names; a block's only leaf is its number.
 	if (w.leafIndex !== BigInt(hints.txBlockHeader.getBlockNumber())) return refuse("S2_TX_NOT_IN_ARCHIVE")
-	return (await or("S2_TX_NOT_IN_ARCHIVE", () => verifyAndDecodeArchivedTxEffects(req.tx, root))).txEffect
+	return or("S2_TX_NOT_IN_ARCHIVE", () => verifyAndDecodeArchivedTxEffects(req.tx, root))
 }
 
-type Proven = Awaited<ReturnType<typeof provenTx>>
+type Proven = Awaited<ReturnType<typeof provenTx>>["txEffect"]
 
 /** T's one S1 for the request's link, and the key that signed it. */
 async function authenticS1(req: SettleRequestV2, effect: Proven, link: Hex) {
@@ -93,10 +93,10 @@ const registered = (req: SettleRequestV2, root: Root, publicKey: Buffer) =>
 		)
 	})
 
-/** `anchor` is S1's anchor block, proven into `root`. */
-async function anchored(req: SettleRequestV2, root: Root, s1: ValidityV1): Promise<void> {
+/** `anchor` is S1's anchor block, proven into `root`; returns its header. */
+async function anchored(req: SettleRequestV2, root: Root, s1: ValidityV1) {
 	if (BigInt((await req.anchor.header.hash()).toString()) !== BigInt(s1.anchorBlockHash)) return refuse("S2_ANCHOR")
-	await or("S2_ANCHOR", () => inArchive(req.anchor, root))
+	return or("S2_ANCHOR", () => inArchive(req.anchor, root))
 }
 
 const countOf = (xs: readonly bigint[], x: bigint): number => xs.filter((y) => y === x).length
@@ -109,15 +109,16 @@ const countOf = (xs: readonly bigint[], x: bigint): number => xs.filter((y) => y
 export async function checkSettle(req: SettleRequestV2): Promise<CosignExitV2> {
 	const link = linkOf(req.core)
 	const root = rootOf(req)
-	const effect = await provenTx(req, root)
+	const { txEffect: effect, txBlockHeader } = await provenTx(req, root)
 	const message = effect.l2ToL1Msgs[req.indexInTx] ?? refuse("S2_NO_MESSAGE")
 	const { s1, publicKey } = await authenticS1(req, effect, link)
 	await registered(req, root, publicKey)
 	const spent = new Set(effect.nullifiers.map((n) => n.toBigInt()))
 	// Hardening: S1's codec already refuses an empty required list, so this length check fires only if that changes.
 	if (s1.requiredNullifiers.length === 0 || !s1.requiredNullifiers.every((n) => spent.has(BigInt(n)))) refuse("S2_NULLIFIERS")
-	await anchored(req, root, s1)
-	// S1 carries no kind, and only a screened S1 expires, so S2 checks no expiry.
+	const anchor = await anchored(req, root, s1)
+	// Both timestamps are proven under `root`, so the bound trusts no signer-supplied deadline.
+	if (validityExpiredV1(s1.kind, anchor.globalVariables.timestamp, txBlockHeader.globalVariables.timestamp)) refuse("S2_EXPIRED")
 	const sent = effect.l2ToL1Msgs.map((m) => m.toBigInt())
 	if (countOf(sent, message.toBigInt()) > countOf(s1.exitMessageHashes.map(BigInt), message.toBigInt())) refuse("S2_EXIT_COUNT")
 	return {

@@ -4,9 +4,18 @@ import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { computeSiloedPrivateLogFirstField } from "@aztec-labs/stdlib/hash"
 import type { Hex } from "viem"
-import { addressBytes, assertField, BN254_P, bytes32, bytesToBigInt, hexBytes, SpecRangeError, toHex, word } from "../fields"
+import { assertField, BN254_P, bytes32, bytesToBigInt, hexBytes, SpecRangeError, toHex, word } from "../fields"
 import { aztecAddressBytes } from "./link"
-import { fieldBytes, VALIDITY_LISTS, VALIDITY_V1, type ValidityV1, validityList } from "./validity"
+import {
+	fieldBytes,
+	VALIDITY_KINDS,
+	VALIDITY_LISTS,
+	VALIDITY_V1,
+	type ValidityKind,
+	type ValidityV1,
+	validityKindWord,
+	validityList,
+} from "./validity"
 
 /** `pp.bridge.validity.da.v1` read as a big-endian integer: the raw tag the token emits every S1 log under. */
 export const VALIDITY_DA_TAG_V1: Hex = "0x000000000000000070702e6272696467652e76616c69646974792e64612e7631"
@@ -20,13 +29,21 @@ export const VALIDITY_FIELDS_PER_LOG = PRIVATE_LOG_SIZE_IN_FIELDS - 1
 
 const HALF = 1n << 128n
 const U64_LIMIT = 1n << 64n
-const FIXED = 10
+const FIXED = 14
 const HEADER_LENGTH = 5
 
+/** `signerKey`'s 64 bytes as its four 128-bit halves `x` high, `x` low, `y` high, `y` low; the zero key is refused. */
+function keyHalves(signerKey: Hex): bigint[] {
+	const key = hexBytes(signerKey, 64)
+	if (key === undefined || key.every((b) => b === 0)) throw new SpecRangeError("InvalidKey", "signerKey")
+	return [0, 16, 32, 48].map((at) => bytesToBigInt(key.subarray(at, at + 16)))
+}
+
 /**
- * The payload's fields, in order: `linkHash` as its high and low 128 bits, `anchorBlockHash`, `signer`,
- * `registrationLeafIndex`, `r` high and low, `s` high and low, `v`, then each list of `VALIDITY_LISTS` as its length
- * followed by its items. Every value fits its field exactly once, so a payload decodes to one record and back.
+ * The payload's fields, in order: `linkHash` as its high and low 128 bits, `anchorBlockHash`, the kind's word, the
+ * signer key's four 128-bit halves (`x` then `y`, high first), `registrationLeafIndex`, `r` high and low, `s` high and
+ * low, `v`, then each list of `VALIDITY_LISTS` as its length followed by its items. Every value fits its field exactly
+ * once, so a payload decodes to one record and back.
  */
 export function encodeValidityPayloadV1(v: ValidityV1): bigint[] {
 	const sig = hexBytes(v.signature, 65)
@@ -41,7 +58,8 @@ export function encodeValidityPayloadV1(v: ValidityV1): bigint[] {
 		linkHash / HALF,
 		linkHash % HALF,
 		bytesToBigInt(fieldBytes(v.anchorBlockHash, "anchorBlockHash")),
-		bytesToBigInt(addressBytes(v.signer, "signer")),
+		validityKindWord(v.kind),
+		...keyHalves(v.signerKey),
 		index,
 		r / HALF,
 		r % HALF,
@@ -63,6 +81,8 @@ function below(v: bigint | undefined, limit: bigint, what: string): bigint {
 
 const hexWord = (v: bigint): Hex => toHex(word(v))
 
+const KIND_OF = new Map<bigint, ValidityKind>(Object.entries(VALIDITY_KINDS).map(([k, w]) => [w, k as ValidityKind]))
+
 /** Reads one length-prefixed list at `at`, returning its items and the next position. */
 function readList(p: readonly bigint[], at: number, l: (typeof VALIDITY_LISTS)[number]): [Hex[], number] {
 	const n = Number(below(p[at], BigInt(l.max) + 1n, l.key))
@@ -74,8 +94,10 @@ function readList(p: readonly bigint[], at: number, l: (typeof VALIDITY_LISTS)[n
 export function decodeValidityPayloadV1(p: readonly bigint[]): ValidityV1 {
 	if (p.length < FIXED + VALIDITY_LISTS.length) throw new SpecRangeError("DaMalformed", "payload")
 	const half = (i: number, what: string) => below(p[i], HALF, what)
-	const signer = below(p[3], 1n << 160n, "signer")
-	if (signer === 0n) throw new SpecRangeError("DaMalformed", "signer")
+	const kind = KIND_OF.get(p[3] as bigint)
+	if (kind === undefined) throw new SpecRangeError("DaMalformed", "kind")
+	const key = [4, 5, 6, 7].map((i) => half(i, "signerKey"))
+	if (key.every((h) => h === 0n)) throw new SpecRangeError("DaMalformed", "signerKey")
 	const lists: Hex[][] = []
 	let at = FIXED
 	for (const l of VALIDITY_LISTS) {
@@ -84,13 +106,14 @@ export function decodeValidityPayloadV1(p: readonly bigint[]): ValidityV1 {
 		at = next
 	}
 	if (at !== p.length) throw new SpecRangeError("DaMalformed", "payload")
-	const sig = [half(5, "r") * HALF + half(6, "r"), half(7, "s") * HALF + half(8, "s")]
+	const sig = [half(9, "r") * HALF + half(10, "r"), half(11, "s") * HALF + half(12, "s")]
 	return {
+		kind,
 		linkHash: hexWord(half(0, "linkHash") * HALF + half(1, "linkHash")),
 		anchorBlockHash: hexWord(below(p[2], BN254_P, "anchorBlockHash")),
-		signer: `0x${signer.toString(16).padStart(40, "0")}`,
-		registrationLeafIndex: below(p[4], U64_LIMIT, "registrationLeafIndex"),
-		signature: `${hexWord(sig[0] as bigint)}${hexWord(sig[1] as bigint).slice(2)}${below(p[9], 256n, "v").toString(16).padStart(2, "0")}`,
+		signerKey: `0x${key.map((h) => h.toString(16).padStart(32, "0")).join("")}`,
+		registrationLeafIndex: below(p[8], U64_LIMIT, "registrationLeafIndex"),
+		signature: `${hexWord(sig[0] as bigint)}${hexWord(sig[1] as bigint).slice(2)}${below(p[13], 256n, "v").toString(16).padStart(2, "0")}`,
 		requiredNullifiers: lists[0] as Hex[],
 		siloedNoteHashes: lists[1] as Hex[],
 		exitMessageHashes: lists[2] as Hex[],
