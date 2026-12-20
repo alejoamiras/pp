@@ -1,5 +1,5 @@
 import { MAX_L2_TO_L1_MSGS_PER_TX, MAX_NOTE_HASHES_PER_TX, MAX_NULLIFIERS_PER_TX } from "@aztec-labs/constants"
-import type { ValidityBodyV1 } from "@pp/tee-policy/s1"
+import { VALIDITY_KINDS, type ValidityBodyV1, type ValidityKind } from "@pp/tee-policy/s1"
 import type { PolicySigner, SettleRequestV2, SettleV2, SignedValidityV1, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
 import { SETTLE_REFUSALS, VALIDITY_REFUSALS, ValidityRefusedError } from "@pp/tee-policy/refusals"
 import { type CosignExitV2, SettleRefusedError, checkSettle } from "@pp/tee-policy/settle"
@@ -22,6 +22,7 @@ const words = (min: number, max: number) => z.array(hex(32)).min(min).max(max)
 /** The enclave's answer to `signValidity`, each list within its per-transaction bound. */
 export const SignedValidityV1Schema = zodFor<SignedValidityV1>()(
 	z.object({
+		kind: z.enum(Object.keys(VALIDITY_KINDS) as [ValidityKind, ...ValidityKind[]]),
 		linkHash: hex(32),
 		anchorBlockHash: hex(32),
 		requiredNullifiers: words(1, MAX_NULLIFIERS_PER_TX),
@@ -78,11 +79,11 @@ export class EnclavePolicySigner implements PolicySigner {
 		return this.cosigner.cosign(cosign, req.checkpointNumber)
 	}
 
-	/** Signs and answers the five fields of the body, whatever else the check returns. */
+	/** Signs and answers the six fields of the body, whatever else the check returns. */
 	async signValidity(req: ValidityRequestV1): Promise<SignedValidityV1> {
 		const checked = await refusingOnly(() => this.policy.checkValidity(req), isValidityRefusal)
-		const { linkHash, anchorBlockHash, requiredNullifiers, siloedNoteHashes, exitMessageHashes } = checked
-		const body: ValidityBodyV1 = { linkHash, anchorBlockHash, requiredNullifiers, siloedNoteHashes, exitMessageHashes }
+		const { kind, linkHash, anchorBlockHash, requiredNullifiers, siloedNoteHashes, exitMessageHashes } = checked
+		const body: ValidityBodyV1 = { kind, linkHash, anchorBlockHash, requiredNullifiers, siloedNoteHashes, exitMessageHashes }
 		return { ...body, ...(await this.cosigner.signValidity(body)) }
 	}
 }

@@ -4,9 +4,10 @@ import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { Signature } from "@aztec-labs/foundation/eth-signature"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
+import { SPEND_WINDOW } from "@pp/bridge-spec/aztec/validity"
 import { exitIdOf } from "@pp/bridge-spec/cosign"
 import { describe, expect, it } from "vitest"
-import { SYNTHETIC_CORE as CORE, settleWorld, type WorldChange } from "../fixtures/synthetic"
+import { SYNTHETIC_CORE as CORE, seededSigner, settleWorld, type WorldChange } from "../fixtures/synthetic"
 import type { SettleRequestV2 } from "./policy-signer"
 import { SETTLE_REFUSALS, type SettleRefusal } from "./refusals"
 import { SettleRequestV2Schema } from "./requests"
@@ -80,6 +81,16 @@ const CASES: Negative[] = [
 	},
 	{
 		code: "S2_S1_INVALID",
+		why: "S1 publishes a registered key other than the one that signed it",
+		world: { signer: "pp.fixture.settle.stranger.v1", signerKeyField: seededSigner("pp.fixture.settle.signer.v1").publicKey },
+	},
+	{
+		code: "S2_S1_INVALID",
+		why: "the registered key signs S1 and S1 publishes another key",
+		world: { signerKeyField: seededSigner("pp.fixture.settle.stranger.v1").publicKey },
+	},
+	{
+		code: "S2_S1_INVALID",
 		why: "S1 was signed for another link",
 		request: (r) => ({ ...r, core: { ...r.core, hub: `0x${"0c".repeat(32)}` } }),
 	},
@@ -105,6 +116,11 @@ const CASES: Negative[] = [
 		why: "S1's anchor block is proven by a path that folds to another root",
 		request: (r) => ({ ...r, anchor: { ...r.anchor, siblingPath: bump(r.anchor.siblingPath) } }),
 	},
+	{
+		code: "S2_EXPIRED",
+		why: "T lands one second past a screened S1's anchor plus the spend window",
+		world: { kind: "screened", landsAfter: SPEND_WINDOW + 1n },
+	},
 	{ code: "S2_EXIT_COUNT", why: "T sends the exit twice and S1 lists it once", world: { messages: (m) => [m, m] } },
 	{ code: "S2_EXIT_COUNT", why: "the request names a message of T that S1 does not list", request: (r) => ({ ...r, indexInTx: 0 }) },
 ]
@@ -122,10 +138,23 @@ describe("settle policy", () => {
 		expect(await checkSettle(await SettleRequestV2Schema.parseAsync(JSON.parse(jsonStringify(w.request))))).toEqual(expected)
 	})
 
-	it("co-signs each of two identical exits S1 lists twice under its own id, and ignores S1's unsigned signer field", async () => {
-		const w = await settleWorld(CORE, { messages: (m) => [m, m], exits: (m) => [m, m], signerField: `0x${"5e".repeat(20)}` })
+	it("co-signs each of two identical exits S1 lists twice under its own id", async () => {
+		const w = await settleWorld(CORE, { messages: (m) => [m, m], exits: (m) => [m, m] })
 		const ids = await Promise.all([0, 1].map(async (indexInTx) => (await checkSettle({ ...w.request, indexInTx })).exitId))
 		expect(ids).toEqual([0, 1].map((i) => exitIdOf(w.t.txHash.toString() as Hex, i)))
+	})
+
+	it("holds only a screened S1 to its window, as inclusively as the protocol, and never a ragequit or claims S1", async () => {
+		const settles = async (world: WorldChange) => checkSettle((await settleWorld(CORE, world)).request)
+		await expect(settles({ kind: "screened", landsAfter: SPEND_WINDOW })).resolves.toBeDefined()
+		await expect(settles({ kind: "screened", landsAfter: SPEND_WINDOW + 1n })).rejects.toMatchObject({ code: "S2_EXPIRED" })
+		const years = 3n * 365n * 86_400n
+		for (const kind of ["ragequit", "claims"] as const) await expect(settles({ kind, landsAfter: years }), kind).resolves.toBeDefined()
+	})
+
+	it("refuses an expired S1 as expired even when T also sends its exit more often than S1 lists it", async () => {
+		const w = await settleWorld(CORE, { kind: "screened", landsAfter: SPEND_WINDOW + 1n, messages: (m) => [m, m] })
+		await expect(checkSettle(w.request)).rejects.toMatchObject({ code: "S2_EXPIRED" })
 	})
 
 	it("names every refusal code with a derived negative", () => {

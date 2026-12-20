@@ -11,6 +11,7 @@ import {
 	MAX_SUBTREE_DEPTH,
 	POOL_SIDE,
 	type Side,
+	SPEND_WINDOW,
 } from "@pp/bridge-spec"
 
 /** The leaf sets behind one registry record. Leaves are tree leaves, `hash_1(label)`, as the ASP serves them. */
@@ -39,10 +40,8 @@ export type RootRecord = {
  */
 export type LabelState = "ACTIVE" | "ABSENT" | "STALE_ROOT"
 
-// Mirrors of `asp_registry/src/label_check.nr`, pinned to it by a test; the lag is bridge-spec's.
-export { MAX_OBSERVATION_LAG }
-/** Seconds from its anchor block to a checked spend's expiry. */
-export const SPEND_WINDOW = 600n
+// Mirrors of `asp_registry/src/label_check.nr`, pinned to it by a test; the lag and the spend window are bridge-spec's.
+export { MAX_OBSERVATION_LAG, SPEND_WINDOW }
 /** Seconds from its anchor block to the expiry of a shield or a request opening. */
 export const INTAKE_WINDOW = 1800n
 /** Leaves per list, the registry's `MAX_LIST_SIZE`. */

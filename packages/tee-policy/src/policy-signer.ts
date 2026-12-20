@@ -127,7 +127,8 @@ export type SettleV2 = { signature: Hex; exitId: Hex; checkpointNumber: bigint }
 
 /**
  * A signed S1 as the enclave returns it: the body, the enclave key's L1 address, and the 65-byte `r ‖ s ‖ v` signature
- * over `validityDigestV1(body)` with low `s` and `v` 27 or 28. The client adds `registrationLeafIndex` to publish it.
+ * over `validityDigestV1(body)` with low `s` and `v` 27 or 28. The client publishes it with `publishedValidityV1`, which
+ * puts the recovered 64-byte key in place of the address and adds `registrationLeafIndex`.
  */
 export type SignedValidityV1 = ValidityBodyV1 & { signer: Address; signature: Hex }
 

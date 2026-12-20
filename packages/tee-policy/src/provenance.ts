@@ -2,7 +2,7 @@
  * Input provenance: a spent note was created by a transaction T0 at or before the operation's anchor, under an S1 an
  * enclave registered for this link signed, which listed the note. By induction every accepted input descends from
  * claims through enclave-checked operations. A refusal names the first check that fails, in `SPEND_REFUSALS`'
- * order; S1's expiry is not checked, since S1 carries no kind and only a screened S1 expires.
+ * order. A screened creating S1 holds T0 to its window, as S2 holds the transaction it settles.
  */
 import type { Fr } from "@aztec-labs/foundation/curves/bn254"
 import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
@@ -10,9 +10,9 @@ import type { BlockHeader } from "@aztec-labs/stdlib/tx"
 import type { LinkCore } from "@pp/bridge-spec/aztec/link"
 import { noteHashNonce, uniqueNoteHash } from "@pp/bridge-spec/aztec/notes"
 import { registerSignerLeaf } from "@pp/bridge-spec/aztec/register-signer"
-import type { ValidityV1 } from "@pp/bridge-spec/aztec/validity"
+import { type ValidityV1, validityExpiredV1 } from "@pp/bridge-spec/aztec/validity"
 import { inArchive } from "./archive"
-import { type Constrained, derive } from "./constrained"
+import { type Constrained, derive, markConstrained } from "./constrained"
 import { verifyL1ToL2MessageMembership } from "./membership"
 import { siloedLabelledNote } from "./notes"
 import type { SpentNote } from "./policy-signer"
@@ -113,11 +113,11 @@ function requiredInTx(s1: ValidityV1, nullifiers: readonly Fr[]): void {
 	if (s1.requiredNullifiers.length === 0 || !s1.requiredNullifiers.every((n) => spent.has(BigInt(n)))) refuse("S1_INPUT_NULLIFIERS")
 }
 
-/** `creation.s1Anchor` is S1's anchor block, proven into the anchor's archive. */
-async function s1Anchored(spend: SpentNote, s1: ValidityV1, anchor: Constrained<BlockHeader>): Promise<void> {
+/** `creation.s1Anchor` is S1's anchor block, proven into the anchor's archive; returns its header. */
+async function s1Anchored(spend: SpentNote, s1: ValidityV1, anchor: Constrained<BlockHeader>) {
 	const w = spend.creation.s1Anchor
 	if (BigInt((await w.header.hash()).toString()) !== BigInt(s1.anchorBlockHash)) refuse("S1_INPUT_ANCHOR")
-	await or("S1_INPUT_ANCHOR", () =>
+	return await or("S1_INPUT_ANCHOR", () =>
 		inArchive(
 			w,
 			derive(anchor, (h) => h.lastArchive.root),
@@ -125,10 +125,16 @@ async function s1Anchored(spend: SpentNote, s1: ValidityV1, anchor: Constrained<
 	)
 }
 
+/** T0 landed within its S1's window, when that S1 is screened; T0's block is the one `creatingTx` proved. */
+function landedInWindow(spend: SpentNote, s1: ValidityV1, s1Anchor: Constrained<BlockHeader>): void {
+	const t0 = markConstrained(spend.creation.tx.txEffectsHints.txBlockHeader, "creatingTx proved it at or before the anchor")
+	if (validityExpiredV1(s1.kind, s1Anchor.globalVariables.timestamp, t0.globalVariables.timestamp)) refuse("S1_INPUT_EXPIRED")
+}
+
 /**
  * The spent note's unique hash, once its creation is proven: T0 at or before the anchor, T0's one S1 signed by a key
  * registered before the anchor for this link, the note listed by S1 and held once by T0, S1's required nullifiers spent
- * by T0, and S1's anchor in the anchor's archive.
+ * by T0, S1's anchor in the anchor's archive, and T0 within a screened S1's window.
  * @throws ValidityRefusedError with the code of the first check that fails
  */
 export async function checkProvenance(spend: SpentNote, op: Operation, anchor: Constrained<BlockHeader>): Promise<bigint> {
@@ -137,6 +143,6 @@ export async function checkProvenance(spend: SpentNote, op: Operation, anchor: C
 	await registered(spend, op, anchor, publicKey)
 	const unique = await listedNote(spend, effect, s1, op.token)
 	requiredInTx(s1, effect.nullifiers)
-	await s1Anchored(spend, s1, anchor)
+	landedInWindow(spend, s1, await s1Anchored(spend, s1, anchor))
 	return unique
 }

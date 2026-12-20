@@ -13,7 +13,7 @@ import { PortCosigner, SettleCosigner, settleMemoKey } from "./cosigner"
 import { sealRequest } from "./encryption"
 import { Secp256k1Signer } from "./libsecp256k1-signer"
 import { ENCLAVE_POLICY, EnclavePolicySigner } from "./policy-signer"
-import { EnclaveSession, processFrame } from "./rpc"
+import { EnclaveSession, PLAINTEXT_STRUCTURE_MAX, processFrame } from "./rpc"
 import { SignatureBudget } from "./signature-budget"
 import { SignerWithBudget } from "./signer-with-budget"
 import { createEnclaveKeyMaterial } from "./worker-data"
@@ -94,6 +94,7 @@ describe("cosignSettle", () => {
 		const { ask, budget, frameOf } = await enclave()
 		const largest = frameOf(largestSettleRequest(w.request))
 		expect(largest.length).toBeLessThanOrEqual(RPC_METHODS.cosignSettle.maxBytes)
+		expect([...largest.toString()].filter((c) => "{[,:".includes(c)).length).toBeLessThanOrEqual(PLAINTEXT_STRUCTURE_MAX)
 		await expect(SettleRequestV2Schema.parseAsync(JSON.parse(largest.toString()).params)).resolves.toBeDefined()
 		const pad = " ".repeat(RPC_METHODS.cosignSettle.maxBytes)
 		expect(await ask(w.request, pad)).toBe(refusal("REQUEST_MALFORMED"))

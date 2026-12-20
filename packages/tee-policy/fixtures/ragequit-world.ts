@@ -15,7 +15,15 @@ import type { PrivateLog } from "@aztec-labs/stdlib/logs"
 import { AppendOnlyTreeSnapshot } from "@aztec-labs/stdlib/trees"
 import { type BlockHeader, computeTxEffectMembershipWitness, PartialStateReference, StateReference, TxEffect } from "@aztec-labs/stdlib/tx"
 import { l2ToL1MessageHash, ragequitContentV1 } from "@pp/bridge-spec"
-import { type LinkCore, linkHashV1, type ValidityV1, validityDigestV1, validityLogsV1, validitySiloedTagV1 } from "@pp/bridge-spec/aztec"
+import {
+	type LinkCore,
+	linkHashV1,
+	type ValidityKind,
+	type ValidityV1,
+	validityDigestV1,
+	validityLogsV1,
+	validitySiloedTagV1,
+} from "@pp/bridge-spec/aztec"
 import {
 	labelledNoteHash,
 	noteHashNonce,
@@ -29,7 +37,7 @@ import type { ArchiveWitness, CreatedNote, ExitEntry, SpentNote, ValidityRequest
 import { toTxEffectHintData } from "../src/tx-effect-hint"
 import { fixtureSecretKey } from "./accounts"
 import { type Classes, deployment, ERC20, METADATA, REGISTER_AT, registerMessage } from "./claims-world"
-import { headerAt, leafOf, privateLog, REGISTERED_SIGNER, seededSigner, sparseTree } from "./synthetic"
+import { ANCHOR_TIME, headerAt, leafOf, privateLog, REGISTERED_SIGNER, seededSigner, sparseTree } from "./synthetic"
 
 type Hex = `0x${string}`
 
@@ -55,6 +63,12 @@ export type RagequitChange = {
 	required?: (nullifiers: Fr[]) => Fr[]
 	/** The seed of the key that signs the creating S1; only `REGISTERED_SIGNER`'s is registered. */
 	signer?: string
+	/** The key the creating S1 publishes, 64 bytes `x ‖ y`; by default the one that signs it. */
+	signerKey?: Buffer
+	/** The creating S1's kind; `screened` by default. */
+	creationKind?: ValidityKind
+	/** Seconds from the creating S1's anchor block, at `ANCHOR_TIME`, to T0's block; 12 by default. */
+	creationLandsAfter?: bigint
 	/** The creating S1's signature, from the one its key makes. */
 	signature?: (signature: Hex) => Hex
 	/** The link the creating S1 names; the deployment's by default. */
@@ -97,6 +111,7 @@ async function ownedNote(account: number, randomness: bigint, token: AztecAddres
 /** S1 for the operation that created the note, and its logs under the token's tag. */
 async function creatingS1(core: LinkCore, s1Anchor: BlockHeader, nullifiers: Fr[], siloed: Fr, change: RagequitChange) {
 	const body = {
+		kind: change.creationKind ?? ("screened" as const),
 		linkHash: linkHashV1((change.s1Core ?? ((c) => c))(core)),
 		anchorBlockHash: (await s1Anchor.hash()).toString() as Hex,
 		requiredNullifiers: (change.required ?? ((n) => n))(nullifiers).map((n) => n.toString() as Hex),
@@ -106,7 +121,7 @@ async function creatingS1(core: LinkCore, s1Anchor: BlockHeader, nullifiers: Fr[
 	const signer = seededSigner(change.signer ?? REGISTERED_SIGNER)
 	const s1: ValidityV1 = {
 		...body,
-		signer: signer.address,
+		signerKey: `0x${(change.signerKey ?? signer.publicKey).toString("hex")}`,
 		registrationLeafIndex: SIGNER_AT,
 		signature: (change.signature ?? ((s) => s))(signer.sign(validityDigestV1(body))),
 	}
@@ -167,6 +182,7 @@ async function expectedBody(w: { core: LinkCore; anchor: BlockHeader; nhkM: Grum
 		new Fr(await clientSiloedNote({ ...o, label: o.label.toBigInt(), randomness: o.randomness.toBigInt() }, token)).toString(),
 	)
 	return {
+		kind: "ragequit",
 		linkHash: linkHashV1(w.core),
 		anchorBlockHash: (await w.anchor.hash()).toString(),
 		requiredNullifiers: [new Fr(nullifier).toString()],
@@ -176,6 +192,12 @@ async function expectedBody(w: { core: LinkCore; anchor: BlockHeader; nhkM: Grum
 		),
 	}
 }
+
+/** T0's block time: `creationLandsAfter` past the creating S1's anchor block, at `ANCHOR_TIME`. */
+const t0LandedAt = (change: RagequitChange): bigint => ANCHOR_TIME + (change.creationLandsAfter ?? 12n)
+
+/** The spending anchor's time: T0's when T0 is in it, else three years on, so only T0's own time keeps S1 in its window. */
+const spentAt = (change: RagequitChange, landed: bigint): bigint => (change.inAnchor ? landed : landed + 3n * 365n * 86_400n)
 
 /**
  * One chain where every part of a ragequit folds. Fixture account 0 owns a note of `VALUE` under `LABEL`, created by
@@ -193,17 +215,18 @@ export async function ragequitWorld(classes: Classes, change: RagequitChange = {
 	if (co && heldAt.includes(CO_NOTE_AT)) throw new Error(`index ${CO_NOTE_AT} holds the second owner's note`)
 	const held = new Map([...heldAt.map((i) => [i, siloed] as const), ...(co ? [[CO_NOTE_AT, co.siloed] as const] : [])])
 
-	const block2 = headerAt(2)
+	const block2 = headerAt(2, {}, ANCHOR_TIME)
+	const landed = t0LandedAt(change)
 	const s1Anchor = (change.s1Anchor ?? ((h) => h))(block2)
 	const listed = { ...change, listed: (h: Fr) => [...(change.listed ?? ((x: Fr) => [x]))(h), ...(co ? [co.siloed] : [])] }
 	const signed = (nullifiers: Fr[]) => creatingS1(core, s1Anchor, nullifiers, siloed, listed).then(change.logs ?? ((l) => l))
 	const { t0, txs, nullifiers } = await creatingTx(held, signed)
 	const effects = await computeTxEffectMembershipWitness(txs, 1)
 	const t0Root = { txEffectsTreeRoot: effects.root }
-	const block3 = headerAt(3, change.inAnchor ? {} : t0Root)
+	const block3 = headerAt(3, change.inAnchor ? {} : t0Root, landed)
 
 	const l1ToL2 = await l1ToL2Of(core)
-	const block4 = headerAt(4, { state: l1ToL2.state })
+	const block4 = headerAt(4, { state: l1ToL2.state }, landed)
 	const block3At = change.archivedAt ?? 3n
 	const archive = await sparseTree(
 		ARCHIVE_HEIGHT,
@@ -214,7 +237,7 @@ export async function ragequitWorld(classes: Classes, change: RagequitChange = {
 		]),
 	)
 	const lastArchive = new AppendOnlyTreeSnapshot(archive.root, TreeLeafIndex(5))
-	const anchor = headerAt(5, { lastArchive, state: l1ToL2.state, ...(change.inAnchor ? t0Root : {}) })
+	const anchor = headerAt(5, { lastArchive, state: l1ToL2.state, ...(change.inAnchor ? t0Root : {}) }, spentAt(change, landed))
 	const at = (h: BlockHeader): ArchiveWitness => ({ header: h, siblingPath: archive.path(BigInt(h.getBlockNumber())) as never })
 	const l1ToL2At = (i: bigint) => new MembershipWitness(L1_TO_L2_MSG_TREE_HEIGHT, i, l1ToL2.tree.path(i) as never)
 
