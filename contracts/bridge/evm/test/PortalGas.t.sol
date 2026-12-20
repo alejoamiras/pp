@@ -5,6 +5,7 @@ import {Epoch} from "@aztec/core/libraries/TimeLib.sol";
 
 import {IPrivacyPoolVault} from "../src/interfaces/IPrivacyPoolVault.sol";
 import {PortalFixture} from "./helpers/PortalFixture.sol";
+import {CosignV2} from "../src/libraries/CosignV2.sol";
 import {PlainERC20} from "./mocks/MetadataERC20s.sol";
 
 /// The metered portal calls `.gas-snapshot` pins. The fakes stand in for the Inbox, the Outbox and
@@ -37,22 +38,18 @@ contract PortalGasTest is PortalFixture {
         portal.bridgeFromPool(proof, _notes(), SECRET_HASH);
     }
 
+    // Each settle's co-signature is built unmetered: signing and hashing it are the test's work, not the settle's.
     function test_gas_settleRagequit() public {
-        portal.settleRagequit(
-            PAYEE,
-            1000,
-            0x1abe1,
-            Epoch.wrap(1),
-            1,
-            0,
-            new bytes32[](0),
-            _ragequitCosign(address(portal), PAYEE, 1000, 0x1abe1, EXIT_ID)
-        );
+        vm.pauseGasMetering();
+        CosignV2.Cosign memory cosign = _ragequitCosign(address(portal), PAYEE, 1000, 0x1abe1, EXIT_ID);
+        vm.resumeGasMetering();
+        portal.settleRagequit(PAYEE, 1000, 0x1abe1, Epoch.wrap(1), 1, 0, new bytes32[](0), cosign);
     }
 
     function test_gas_settlePublicExit() public {
-        portal.settlePublicExit(
-            PAYEE, 1000, Epoch.wrap(1), 1, 0, new bytes32[](0), _exitCosign(address(portal), PAYEE, 1000, EXIT_ID)
-        );
+        vm.pauseGasMetering();
+        CosignV2.Cosign memory cosign = _exitCosign(address(portal), PAYEE, 1000, EXIT_ID);
+        vm.resumeGasMetering();
+        portal.settlePublicExit(PAYEE, 1000, Epoch.wrap(1), 1, 0, new bytes32[](0), cosign);
     }
 }

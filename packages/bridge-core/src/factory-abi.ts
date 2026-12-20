@@ -242,3 +242,27 @@ export const PROCESSOR_PORTAL_ABI = [
 	{ type: "error", name: "ECDSAInvalidSignatureLength", inputs: [{ name: "length", type: "uint256" }] },
 	{ type: "error", name: "ECDSAInvalidSignatureS", inputs: [{ name: "s", type: "bytes32" }] },
 ] as const
+
+/** The enclave registry's reads a deploy makes: the keys it logged, and whether it still holds one. */
+export const TEE_REGISTRY_ABI = [
+	{
+		type: "function",
+		name: "isTeeRegistered",
+		stateMutability: "view",
+		inputs: [{ name: "_tee", type: "address" }],
+		outputs: [{ name: "", type: "bool" }],
+	},
+	{
+		type: "event",
+		name: "TEEAdded",
+		inputs: [
+			{ name: "tee", type: "address", indexed: true },
+			{ name: "pubKeyX", type: "bytes32", indexed: false },
+			{ name: "pubKeyY", type: "bytes32", indexed: false },
+			{ name: "encPubKeyX", type: "bytes32", indexed: false },
+			{ name: "encPubKeyY", type: "bytes32", indexed: false },
+			{ name: "messageKey", type: "bytes32", indexed: false },
+			{ name: "index", type: "uint256", indexed: false },
+		],
+	},
+] as const

@@ -6,3 +6,9 @@ import { RECORDINGS } from "./schema"
  * neither a file nor a name here.
  */
 export const PENDING: readonly string[] = RECORDINGS.map((r) => r.name)
+
+/**
+ * Whether a token emits S1 yet. Set it once one does: from then on every name still in {@link PENDING} fails
+ * `fixtures:check`, so the suite cannot stay green over recordings nobody made.
+ */
+export const S1_EMITTED = false

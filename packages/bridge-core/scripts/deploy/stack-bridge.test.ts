@@ -1,6 +1,16 @@
 import { createPublicClient, custom } from "viem"
-import { describe, expect, it } from "vitest"
-import { deployerChain, deployerWalletOptions } from "./stack-bridge"
+import { describe, expect, it, vi } from "vitest"
+import { createL2Wallet, createNode } from "../script-bootstrap"
+import { deployBridgeGeneration, deployerChain, deployerWalletOptions } from "./stack-bridge"
+
+// The registry check reads through the L1 public client alone; the PXE and node must never start.
+const logged: unknown[] = []
+vi.mock("../script-bootstrap", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../script-bootstrap")>()),
+	createL1Clients: () => ({ pub: { getContractEvents: async () => logged, readContract: async () => true }, wallet: {} }),
+	createL2Wallet: vi.fn(),
+	createNode: vi.fn(),
+}))
 
 describe("deployerChain", () => {
 	it("prices the deployer's sends by the fees it is given, never the endpoint's suggested tip", async () => {
@@ -32,5 +42,21 @@ describe("deployerWalletOptions", () => {
 			sandboxKeysOnly: true,
 			dataDirectory: "/run/data/pxe",
 		})
+	})
+})
+
+describe("deployBridgeGeneration", () => {
+	it("refuses an enclave registry that holds no key before it starts the PXE or sends", async () => {
+		const o = {
+			l1Rpc: "http://127.0.0.1:9",
+			aztecNode: "http://127.0.0.1:1",
+			chainId: 31337,
+			pool: { poolVault: `0x${"11".repeat(20)}`, asset: `0x${"12".repeat(20)}` },
+			deployerKey: `0x${"01".repeat(32)}`,
+			teeRegistry: `0x${"7e".repeat(20)}`,
+			dataDir: "/nonexistent",
+		} as const
+		await expect(deployBridgeGeneration(o)).rejects.toThrow(/registry 0x(7e){20} holds no registered key/)
+		expect([vi.mocked(createL2Wallet).mock.calls.length, vi.mocked(createNode).mock.calls.length]).toEqual([0, 0])
 	})
 })

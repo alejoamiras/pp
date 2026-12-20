@@ -2,11 +2,12 @@ import { existsSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
-import { PORTAL_FACTORY_ABI, PROCESSOR_PORTAL_ABI } from "./factory-abi"
+import { PORTAL_FACTORY_ABI, PROCESSOR_PORTAL_ABI, TEE_REGISTRY_ABI } from "./factory-abi"
 
 const OUT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "contracts", "bridge", "evm", "out")
 const FACTORY_ARTIFACT = join(OUT, "PortalFactory.sol", "PortalFactory.json")
 const PORTAL_ARTIFACT = join(OUT, "ProcessorPortalImpl.sol", "ProcessorPortalImpl.json")
+const TEE_REGISTRY_ARTIFACT = join(OUT, "TeeRegistry.sol", "TeeRegistry.json")
 
 type AbiParam = { name: string; type: string; indexed?: boolean; components?: AbiParam[] }
 type AbiEntry = { type: string; name?: string; stateMutability?: string; inputs?: AbiParam[]; outputs?: AbiParam[] }
@@ -39,12 +40,19 @@ function expectPinned(ours: readonly AbiEntry[], artifactPath: string) {
 	}
 }
 
-describe.skipIf(!existsSync(FACTORY_ARTIFACT) || !existsSync(PORTAL_ARTIFACT))("factory-abi pin (forge artifacts)", () => {
-	it("PORTAL_FACTORY_ABI matches the compiled PortalFactory", () => {
-		expectPinned(PORTAL_FACTORY_ABI as unknown as readonly AbiEntry[], FACTORY_ARTIFACT)
-	})
+describe.skipIf([FACTORY_ARTIFACT, PORTAL_ARTIFACT, TEE_REGISTRY_ARTIFACT].some((p) => !existsSync(p)))(
+	"factory-abi pin (forge artifacts)",
+	() => {
+		it("PORTAL_FACTORY_ABI matches the compiled PortalFactory", () => {
+			expectPinned(PORTAL_FACTORY_ABI as unknown as readonly AbiEntry[], FACTORY_ARTIFACT)
+		})
 
-	it("PROCESSOR_PORTAL_ABI matches the compiled ProcessorPortalImpl", () => {
-		expectPinned(PROCESSOR_PORTAL_ABI as unknown as readonly AbiEntry[], PORTAL_ARTIFACT)
-	})
-})
+		it("PROCESSOR_PORTAL_ABI matches the compiled ProcessorPortalImpl", () => {
+			expectPinned(PROCESSOR_PORTAL_ABI as unknown as readonly AbiEntry[], PORTAL_ARTIFACT)
+		})
+
+		it("TEE_REGISTRY_ABI matches the compiled TeeRegistry", () => {
+			expectPinned(TEE_REGISTRY_ABI as unknown as readonly AbiEntry[], TEE_REGISTRY_ARTIFACT)
+		})
+	},
+)

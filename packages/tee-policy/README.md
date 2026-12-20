@@ -16,7 +16,7 @@ module, so the enclave and a wallet run the same code. `scripts/ci-cd/tee-fence.
 | `./requests` | the zod schemas `ValidityRequestV1` and `SettleRequestV2` are parsed with, shape and size only; the Aztec schemas they reuse bound no string, so the transport bounds a request's size |
 | `./settle` | `checkSettle`: the S2 checks over a `SettleRequestV2`, from public data alone |
 | `./s1` | `oneS1` and `s1Signer`: the one S1 among a tx's logs, and the key that signed it |
-| `./refusals` | the code of each check the policy refuses a settle request at, and of each conservation check |
+| `./refusals` | the code of each check the policy refuses a settle request at, and of each conservation check; `S2_EXPIRED` is reserved, and no check produces it yet |
 | `./fixtures` | the recording schema, the list of recordings, the ones still pending and the fixture accounts |
 | `./fixtures/synthetic` | Merkle trees and `register_signer` leaves built as the chain builds them, for tests whose requests must fold |
 
@@ -52,5 +52,7 @@ form of a recording that parses, matches its listed method and verdict, and whos
 accounts' keys (derived from public seeds); that a settle request's effect, anchor and registration headers fold to
 the archive root it names, and each spend's creating effect to its anchor; and that every listed recording is a file
 or pending, never both. A refused recording may break only the hint its rule names. No other value is scanned for
-keys, `asp.liveness` included: recordings are made only on the local stack with fixture accounts. S1's contents and
-the L1→L2 leaves are the policy's checks, not this one's.
+keys, `asp.liveness` included: recordings are made only on the local stack with fixture accounts. It then replays
+each settle recording through `checkSettle`, which must give the recorded verdict and code, so S1's contents and the
+L1→L2 leaves are checked through the policy itself; a `signValidity` recording fails until that method exists. Once
+`S1_EMITTED` (`fixtures/pending.ts`) is set, every name still pending fails too.
