@@ -142,6 +142,9 @@ it("takes a standalone TEE registry's section beside its L2 recipient, and never
 	expect(() => parseDeployment({ ...standalone, expected: target.expected })).toThrow(
 		/expected.teeL2Recipient: a standalone TEE registry names the L2 recipient its registrations go to/,
 	)
+	expect(() => parseDeployment({ ...g7, expected: standalone.expected })).toThrow(
+		/expected.teeL2Recipient: a bridge's registry sends to its hub; only a standalone registry names a recipient/,
+	)
 	const zero = { ...standalone, expected: { ...target.expected, teeL2Recipient: `0x${"00".repeat(32)}` } }
 	expect(() => parseDeployment(zero)).toThrow(/expected.teeL2Recipient: the zero word names no L2 recipient/)
 })

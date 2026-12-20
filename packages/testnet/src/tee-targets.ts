@@ -1,14 +1,14 @@
 /**
- * The contracts `tee-register` and `cosign-settle` act on, found from the deployment file's portal and held to their
- * pins before any key is read: the portal is its factory's clone of the implementation, and the implementation,
- * TeeRegistry, CertManager and NitroValidator each run the pinned code with every immutable the value the file and
- * the image name.
+ * The contracts `tee-register` and `cosign-settle` act on, held to their pins before any key is read. Through a portal:
+ * the portal is its factory's clone of the implementation, and the implementation, TeeRegistry, CertManager and
+ * NitroValidator each run the pinned code with every immutable the value the file and the image name. On a standalone
+ * registry, which only `tee-register` takes: the file's TeeRegistry, CertManager and NitroValidator, the same way.
  */
 import { portalRuntimeCode } from "@pp/bridge-core/portal-address"
 import { type Address, getContractAddress, type Hex, parseAbi, type PublicClient } from "viem"
 import { GuardError } from "./errors"
 import { portalPinsProblem } from "./portal-pins"
-import type { TestnetDeployment } from "./schema"
+import { requireSections, type TestnetDeployment } from "./schema"
 import { addressWord, pcr0Hash, type PinnedRuntime, runtimeProblem, uintWord } from "./tee-pins"
 
 export const TEE_REGISTRY_ABI = parseAbi([
@@ -55,7 +55,9 @@ export const PORTAL_ABI = parseAbi([
 ])
 
 export type Full = TestnetDeployment & Required<Pick<TestnetDeployment, "expected" | "pool" | "bridge">>
-export type TeeTargets = { portal: Address; implementation: Address; registry: Address; certManager: Address; nitroValidator: Address }
+export type Standalone = TestnetDeployment & Required<Pick<TestnetDeployment, "expected" | "tee">>
+export type RegistryTargets = { registry: Address; certManager: Address; nitroValidator: Address }
+export type TeeTargets = RegistryTargets & { portal: Address; implementation: Address }
 type Reader = Pick<PublicClient, "getCode" | "readContract">
 
 const refuse = (why: string): never => {
@@ -96,15 +98,47 @@ export async function checkedTargets(l1: Reader, d: Full, pcr0: Hex): Promise<Te
 	})
 	const certManager = await l1.readContract({ address: registry, abi: TEE_REGISTRY_ABI, functionName: "TEE_CERT_MANAGER" })
 	const nitroValidator = await l1.readContract({ address: registry, abi: TEE_REGISTRY_ABI, functionName: "TEE_NITRO_VALIDATOR" })
-	await pinned(l1, "TeeRegistry", registry, {
-		TEE_CERT_MANAGER: addressWord(certManager),
-		TEE_NITRO_VALIDATOR: addressWord(nitroValidator),
+	await checkedRegistry(l1, n, { registry, certManager, nitroValidator }, d.bridge.hub, pcr0)
+	return { portal, implementation, registry, certManager, nitroValidator }
+}
+
+/**
+ * The TeeRegistry, NitroValidator and CertManager at `at`, each on its pin: the registry naming those two, the file's
+ * Inbox and rollup version, `l2Recipient`, and the hash of `pcr0`; NitroValidator naming that CertManager.
+ * @throws GuardError `pins`
+ */
+export async function checkedRegistry(
+	l1: Reader,
+	n: TestnetDeployment["network"],
+	at: RegistryTargets,
+	l2Recipient: Hex,
+	pcr0: Hex,
+): Promise<RegistryTargets> {
+	await pinned(l1, "TeeRegistry", at.registry, {
+		TEE_CERT_MANAGER: addressWord(at.certManager),
+		TEE_NITRO_VALIDATOR: addressWord(at.nitroValidator),
 		INBOX: addressWord(n.inbox),
 		ROLLUP_VERSION: uintWord(BigInt(n.rollupVersion)),
-		L2_RECIPIENT: d.bridge.hub,
+		L2_RECIPIENT: l2Recipient,
 		PCR0_HASH: pcr0Hash(pcr0),
 	})
-	await pinned(l1, "NitroValidator", nitroValidator, { certManager: addressWord(certManager) })
-	await pinned(l1, "CertManager", certManager, {})
-	return { portal, implementation, registry, certManager, nitroValidator }
+	await pinned(l1, "NitroValidator", at.nitroValidator, { certManager: addressWord(at.certManager) })
+	await pinned(l1, "CertManager", at.certManager, {})
+	return at
+}
+
+/**
+ * Where `tee-register` registers: the registry the file's portal binds, or the file's standalone registry under its
+ * `expected.teeL2Recipient`.
+ * @throws GuardError `pins`; Error for a file that names neither, or a bridge without its pool
+ */
+export async function registrationTargets(
+	l1: Reader,
+	d: TestnetDeployment & Required<Pick<TestnetDeployment, "expected">>,
+	pcr0: Hex,
+): Promise<RegistryTargets> {
+	if (d.bridge) return checkedTargets(l1, requireSections(d, ["pool", "bridge"]) as Full, pcr0)
+	if (!d.tee) throw new Error("deployment file has no bridge or tee section")
+	const { registry, certManager, nitroValidator } = d.tee
+	return checkedRegistry(l1, d.network, { registry, certManager, nitroValidator }, d.expected.teeL2Recipient as Hex, pcr0)
 }

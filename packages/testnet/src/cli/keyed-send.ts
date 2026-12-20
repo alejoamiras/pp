@@ -1,11 +1,24 @@
+import { PUBLIC_CHAIN_TIMING } from "@pp/bridge-core"
 import { type Address, createPublicClient, type Hash, type LocalAccount, type PublicClient } from "viem"
 import { SEPOLIA } from "../network"
 import type { TestnetDeployment } from "../schema"
 import type { SendIo } from "../tee-send"
-import { l1Bounded, sendRpcOf } from "./wallet"
+import { l1Bounded, l1Chain, l1Read, sendRpcOf } from "./wallet"
 
 /**
- * The send loop's io for a keyed command: reads on the guarded read endpoint, broadcasts to the file's send endpoint,
+ * A keyed command's reads, on the file's send endpoint, which the guards hold to the mode's chain: every read behind a
+ * send comes from where the send goes, while `l1Rpc` may stay an archive that keeps logs back to a pool's deploy block.
+ */
+export const sendReads = (d: TestnetDeployment): PublicClient =>
+	createPublicClient({
+		chain: l1Chain(d),
+		transport: l1Read(sendRpcOf(d)),
+		pollingInterval: PUBLIC_CHAIN_TIMING.pollingIntervalMs,
+		ccipRead: false,
+	}) as PublicClient
+
+/**
+ * The send loop's io for a keyed command: reads on `g.l1`, {@link sendReads}' client, broadcasts to the file's send endpoint,
  * the file's L1 deployer as the sender on Sepolia's id (a fork rehearsal's anvil serves the same), `signer` read only
  * once the first transaction's checks pass, rows under `<command>-<UTC time>`.
  */

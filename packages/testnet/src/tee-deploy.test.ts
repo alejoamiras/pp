@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs"
-import { type Address, decodeDeployData, getContractAddress, type Hex, size, toHex } from "viem"
+import { type Address, decodeDeployData, getAddress, getContractAddress, type Hex, size, toHex } from "viem"
 import { describe, expect, it } from "vitest"
 import { forgeArtifact } from "./creation"
 import { planTeeDeploy, TEE_CREATION_GAS } from "./tee-deploy"
@@ -51,7 +51,7 @@ describe("the TEE registry's creations", () => {
 				decodeDeployData({ abi: artifact(name).abi, bytecode: artifact(name).bytecode.object, data: plan.txs[k]?.data as Hex }).args
 			expect(plan.txs[0]?.data).toBe(artifact("CertManager").bytecode.object)
 			expect(args("NitroValidator", 1)).toEqual([at[0]])
-			expect(args("TeeRegistry", 2)).toEqual([pcr0Hash(PCR0), at[0], at[1], network.l1Registry, 679261766n, RECIPIENT])
+			expect(args("TeeRegistry", 2)).toEqual([pcr0Hash(PCR0), at[0], at[1], getAddress(network.l1Registry), 679261766n, RECIPIENT])
 			expect(size(plan.txs[2]?.data as Hex)).toBe(size(artifact("TeeRegistry").bytecode.object) + 6 * 32)
 		},
 	)

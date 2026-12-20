@@ -2,5 +2,17 @@
 	"PortalFactory": {
 		"hash": "0x31fd2974bdb6f5ed9e60994ea9a20962411624886d6cb27604ea177a419d6bab",
 		"size": 30080
+	},
+	"CertManager": {
+		"hash": "0xb6ef4ddae015b72430350c6330d3ecfd9d878631474ae80a86b9894aaef295da",
+		"size": 21386
+	},
+	"NitroValidator": {
+		"hash": "0xa6db7a8e7c7d153ac1c48bdc9f7e09da5ed547c9d156d22a8c600944461804d2",
+		"size": 19051
+	},
+	"TeeRegistry": {
+		"hash": "0x6c4b653dfafde12b03d99630398625bfcc83a823fe072901e63223268f772605",
+		"size": 12812
 	}
 }

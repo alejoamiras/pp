@@ -83,6 +83,11 @@ const expectedSchema = z
 		birthIntake: word,
 		tokenClassId: word,
 		amounts: amountsSchema,
+		/**
+		 * The Aztec address a standalone TEE registry's registrations name as their L1→L2 message's recipient: its
+		 * `L2_RECIPIENT` immutable. No L2 contract consumes the message; verifiers prove it from the registry's state.
+		 */
+		teeL2Recipient: word.refine((w) => !/^0x0{64}$/.test(w), "the zero word names no L2 recipient").optional(),
 	})
 	.strict()
 
@@ -170,6 +175,19 @@ const bridgeSchema = z
 	})
 	.strict()
 
+/**
+ * A TEE registry no portal binds, which `deploy-tee-registry` creates and `tee-register` registers an enclave on: its
+ * CertManager and NitroValidator, and the block of the first creation.
+ */
+const teeSchema = z
+	.object({
+		registry: evmAddress,
+		certManager: evmAddress,
+		nitroValidator: evmAddress,
+		deployBlock: decimal,
+	})
+	.strict()
+
 /** `target`, or `<target>-g<n>` for a later generation: the name a generation's runs and bot go by. */
 export const generationName = (d: { target: string; generation?: number | undefined }): string =>
 	d.generation === undefined ? d.target : `${d.target}-g${d.generation}`
@@ -177,6 +195,7 @@ export const generationName = (d: { target: string; generation?: number | undefi
 /** What a candidate section may carry: exactly its schema's fields. */
 export const POOL_FIELDS: readonly string[] = Object.keys(poolSchema.shape)
 export const BRIDGE_FIELDS: readonly string[] = Object.keys(bridgeSchema.shape)
+export const TEE_FIELDS: readonly string[] = Object.keys(teeSchema.shape)
 
 /** `pool1` is the operator's poolId 1, which the operator's own app calls "V8". */
 export const TARGETS = ["own", "pool1"] as const
@@ -198,10 +217,17 @@ export const deploymentSchema = z
 		operator: operatorSchema.optional(),
 		pool: poolSchema.optional(),
 		bridge: bridgeSchema.optional(),
+		/** A standalone TEE registry; a file with a bridge registers on the one its portal binds instead. */
+		tee: teeSchema.optional(),
 	})
 	.strict()
 	.superRefine((d, ctx) => {
 		const issue = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message })
+		if (d.tee && d.bridge) issue(["tee"], "a file names a bridge or a standalone TEE registry, not both")
+		if (d.tee && d.expected?.teeL2Recipient === undefined)
+			issue(["expected", "teeL2Recipient"], "a standalone TEE registry names the L2 recipient its registrations go to")
+		if (d.bridge && d.expected?.teeL2Recipient !== undefined)
+			issue(["expected", "teeL2Recipient"], "a bridge's registry sends to its hub; only a standalone registry names a recipient")
 		if (d.target === "own") ownIssues(d, issue)
 		else operatorIssues(d, issue)
 	})
@@ -260,7 +286,7 @@ function ownIssues(d: Draft, issue: (path: (string | number)[], message: string)
 }
 
 export type TestnetDeployment = z.output<typeof deploymentSchema>
-export type Section = "expected" | "operator" | "pool" | "bridge"
+export type Section = "expected" | "operator" | "pool" | "bridge" | "tee"
 
 /**
  * Validates a decoded deployment file (the value of `JSON.parse`).
@@ -275,9 +301,9 @@ export function parseDeployment(json: unknown): TestnetDeployment {
 	return r.data
 }
 
-/** The target as configured: a deployment file without the `pool` and `bridge` sections its runs add. */
-export function configuredTarget<T extends { pool?: unknown; bridge?: unknown }>(d: T): Omit<T, "pool" | "bridge"> {
-	const { pool: _pool, bridge: _bridge, ...target } = d
+/** The target as configured: a deployment file without the `pool`, `bridge` and `tee` sections its runs add. */
+export function configuredTarget<T extends { pool?: unknown; bridge?: unknown; tee?: unknown }>(d: T): Omit<T, "pool" | "bridge" | "tee"> {
+	const { pool: _pool, bridge: _bridge, tee: _tee, ...target } = d
 	return target
 }
 

@@ -3,7 +3,7 @@ import { type Address, encodeFunctionData, type Hex, keccak256, type PublicClien
 import { GuardError } from "./errors"
 import type { AttestedEnclave } from "./tee-attestation"
 import { CONFIRMATIONS, type KeyedTx } from "./tee-send"
-import { CERT_MANAGER_ABI, NITRO_VALIDATOR_ABI, TEE_REGISTRY_ABI, type TeeTargets } from "./tee-targets"
+import { CERT_MANAGER_ABI, NITRO_VALIDATOR_ABI, TEE_REGISTRY_ABI, type RegistryTargets } from "./tee-targets"
 
 /** Gas limits: ×1.15 of the largest receipts measured against these contracts, under EIP-7825's 2^24. */
 export const REGISTER_GAS = {
@@ -54,7 +54,7 @@ export function assertDeadline(t: bigint, latest: bigint, left: number, first: b
 		)
 }
 
-const tx = (t: TeeTargets, step: string, fn: keyof typeof REGISTER_GAS, args: readonly unknown[]): KeyedTx => ({
+const tx = (t: RegistryTargets, step: string, fn: keyof typeof REGISTER_GAS, args: readonly unknown[]): KeyedTx => ({
 	step,
 	to: t.registry,
 	data: encodeFunctionData({ abi: TEE_REGISTRY_ABI, functionName: fn, args } as Parameters<typeof encodeFunctionData>[0]),
@@ -67,7 +67,7 @@ const tx = (t: TeeTargets, step: string, fn: keyof typeof REGISTER_GAS, args: re
  * @throws GuardError `attestation` when cabundle[0] is not CertManager's root, or the attestation is staged against
  * another leaf
  */
-export async function planRegistration(l1: Pick<PublicClient, "readContract">, t: TeeTargets, e: AttestedEnclave): Promise<KeyedTx[]> {
+export async function planRegistration(l1: Pick<PublicClient, "readContract">, t: RegistryTargets, e: AttestedEnclave): Promise<KeyedTx[]> {
 	const a = e.attestation
 	const cached = async (cert: Hex) =>
 		(await l1.readContract({ address: t.certManager, abi: CERT_MANAGER_ABI, functionName: "verified", args: [keccak256(cert)] })) !==

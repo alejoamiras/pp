@@ -1,14 +1,16 @@
 /**
- * The keyed send loop `tee-register` and `cosign-settle` share. Each transaction is simulated, priced by a fixed fee
- * policy, checked against the ledger's cap and the deployer's floor with nothing of the sender's in flight, signed
+ * The keyed send loop `deploy-tee-registry`, `tee-register` and `cosign-settle` share. Each transaction is simulated,
+ * priced by a fixed fee policy, checked against the ledger's cap and the deployer's floor with nothing of the sender's in flight, signed
  * here, reserved in the ledger, and only then broadcast; its receipt counts once two confirmations deep on the
  * canonical chain, before the next is checked. The first transaction's checks all run before the key is read.
  */
 import { withFileLock } from "@pp/run-isolation/lock"
 import {
 	type Address,
+	getContractAddress,
 	type Hash,
 	type Hex,
+	isAddressEqual,
 	keccak256,
 	type LocalAccount,
 	parseTransaction,
@@ -22,15 +24,31 @@ import { assertSpend, HeldLedger, type LedgerRow, programSpend } from "./sepolia
 export const TIP_WEI = 100_000_000n
 export const MAX_FEE_WEI = 250_000_000n
 export const BASE_FEE_STOP_WEI = 150_000_000n
-/** EIP-7825's per-transaction gas cap. */
+/**
+ * EIP-7825's per-transaction gas cap, which holds every call. Under EIP-8037 it caps execution gas only, and gas past it
+ * pays state gas from a reservoir, so a creation may carry more: the loop holds a creation within the latest block's gas
+ * limit instead.
+ */
 export const TX_GAS_CAP = 16_777_216n
 /** Blocks a send may stay unmined before the run stops with it as an obligation. */
 export const PENDING_BLOCKS = 10n
 export const CONFIRMATIONS = 2n
 
-export type KeyedTx = { step: string; to: Address; data: Hex; gas: bigint }
+/**
+ * One transaction of the loop. A creation has no recipient (`to: null`) and names the address `creates` that its nonce
+ * must put it at, since later creations' constructors name it. `check` says what is wrong with what the simulation
+ * returns, a creation's runtime code, or nothing.
+ */
+export type KeyedTx = {
+	step: string
+	to: Address | null
+	data: Hex
+	gas: bigint
+	creates?: Address
+	check?: (returned: Hex) => string | undefined
+}
 
-type Head = { number: bigint; timestamp: bigint; baseFeePerGas?: bigint | null }
+type Head = { number: bigint; timestamp: bigint; baseFeePerGas?: bigint | null; gasLimit?: bigint }
 
 export type SendIo = {
 	/** Reads: the run's read endpoint. */
@@ -157,14 +175,15 @@ export async function reconcileOnly(io: SendIo): Promise<void> {
 	await held(io, (ledger) => reconcile(io, ledger))
 }
 
-/** The signed bytes say what was asked: this chain, nonce, target and data, no value or access list, the policy's fees. */
+/** The signed bytes say what was asked: this chain, nonce, target (none for a creation) and data, no value or access list, the policy's fees. */
 function assertSigned(signed: Hex, io: SendIo, tx: KeyedTx, nonce: number): void {
 	const s = parseTransaction(signed)
+	const target = tx.to === null ? s.to === undefined || s.to === null : s.to?.toLowerCase() === tx.to.toLowerCase()
 	const ok =
 		s.type === "eip1559" &&
 		s.chainId === io.chainId &&
 		s.nonce === nonce &&
-		s.to?.toLowerCase() === tx.to.toLowerCase() &&
+		target &&
 		(s.data ?? "0x").toLowerCase() === tx.data.toLowerCase() &&
 		(s.value ?? 0n) === 0n &&
 		(s.accessList ?? []).length === 0 &&
@@ -184,14 +203,25 @@ async function latestHead(io: SendIo, txs: readonly KeyedTx[], k: number): Promi
 	return latest
 }
 
-/** One transaction's checks against one latest block: deadline, base fee, simulation, nothing open, nonce, cap and floor. */
-async function preflight(io: SendIo, ledger: HeldLedger, txs: readonly KeyedTx[], k: number): Promise<number> {
-	const tx = txs[k] as KeyedTx
-	if (tx.gas <= 0n || tx.gas > TX_GAS_CAP) throw new Error(`${tx.step}'s gas limit ${tx.gas} is outside (0, 2^24]`)
-	const blockNumber = (await latestHead(io, txs, k)).number
-	await io.l1.call({ account: io.from, to: tx.to, data: tx.data, gas: tx.gas, blockNumber }).catch((e) => {
+/** The simulation at the gas limit, at `blockNumber`, and what it returns held to the transaction's check. */
+async function simulate(io: SendIo, tx: KeyedTx, blockNumber: bigint): Promise<void> {
+	const target = tx.to === null ? {} : { to: tx.to }
+	const { data } = await io.l1.call({ account: io.from, ...target, data: tx.data, gas: tx.gas, blockNumber }).catch((e) => {
 		throw new GuardError("simulate", `${tx.step} would revert at block ${blockNumber}: ${firstLine(e)}`)
 	})
+	const problem = tx.check?.(data ?? "0x")
+	if (problem) throw new GuardError("simulate", `${tx.step} at block ${blockNumber}: ${problem}`)
+}
+
+/** One transaction's checks against one latest block: deadline, base fee, gas limit, simulation, nothing open, nonce, cap and floor. */
+async function preflight(io: SendIo, ledger: HeldLedger, txs: readonly KeyedTx[], k: number): Promise<number> {
+	const tx = txs[k] as KeyedTx
+	if (tx.gas <= 0n || (tx.to !== null && tx.gas > TX_GAS_CAP)) throw new Error(`${tx.step}'s gas limit ${tx.gas} is outside (0, 2^24]`)
+	const head = await latestHead(io, txs, k)
+	if (tx.to === null && (head.gasLimit === undefined || tx.gas > head.gasLimit))
+		throw new GuardError("gas", `${tx.step}'s gas limit ${tx.gas} is above the latest block's ${head.gasLimit ?? "unknown"}`)
+	const blockNumber = head.number
+	await simulate(io, tx, blockNumber)
 	const rows = ledger.rows()
 	const open = programSpend(rows).open
 	if (open.length) throw new GuardError("ledger", `${open.join(", ")} is reserved with no receipt; nothing more is sent`)
@@ -201,6 +231,12 @@ async function preflight(io: SendIo, ledger: HeldLedger, txs: readonly KeyedTx[]
 	])
 	if (pending !== nonce)
 		throw new GuardError("gas", `the sender has ${pending - nonce} transaction(s) in flight (nonce ${nonce}, pending ${pending})`)
+	const at = getContractAddress({ from: io.from, nonce: BigInt(nonce) })
+	if (tx.creates && !isAddressEqual(at, tx.creates))
+		throw new GuardError(
+			"gas",
+			`nonce ${nonce} would create ${tx.step} at ${at}, not the planned ${tx.creates}: another send moved the sender's nonce`,
+		)
 	const balance = await io.l1.getBalance({ address: io.from, blockNumber })
 	assertSpend({ rows, balance, remainingCeiling: remainingCeiling(txs, k) })
 	return nonce
@@ -213,7 +249,7 @@ async function signed(io: SendIo, account: LocalAccount, txs: readonly KeyedTx[]
 		type: "eip1559",
 		chainId: io.chainId,
 		nonce,
-		to: tx.to,
+		...(tx.to === null ? {} : { to: tx.to }),
 		data: tx.data,
 		gas: tx.gas,
 		value: 0n,
@@ -255,6 +291,29 @@ async function held<T>(io: SendIo, run: (ledger: HeldLedger) => Promise<T>): Pro
 	return out.value
 }
 
+/** A send endpoint's refusal of a gas limit, in geth's, reth's and anvil's words. */
+const GAS_LIMIT_REFUSED =
+	/gas limit too high|intrinsic gas too high|gas limit reached|exceeds block gas limit|exceeds max transaction gas limit|exceeds the limit allowed for the block/i
+
+/**
+ * Broadcasts `raw`. An endpoint that refuses its gas limit stops the run: nothing is retried with less gas, and the
+ * reserve stays an obligation until the owner resolves it.
+ * @throws GuardError `gas` for that refusal; the endpoint's error otherwise
+ */
+async function broadcast(io: SendIo, raw: Hex, tx: KeyedTx, hash: Hash): Promise<Hash> {
+	try {
+		return await io.broadcast(raw)
+	} catch (e) {
+		const text = e instanceof Error ? `${e.message} ${(e as { details?: unknown }).details ?? ""}` : String(e)
+		if (!GAS_LIMIT_REFUSED.test(text)) throw e
+		throw new GuardError(
+			"gas",
+			`the send endpoint refused ${tx.step}'s gas limit ${tx.gas}: ${firstLine(e)}; it is not retried with less gas, and ${hash} ` +
+				"stays reserved, an obligation to resolve before any send",
+		)
+	}
+}
+
 async function sendHeld(io: SendIo, ledger: HeldLedger, txs: readonly KeyedTx[]): Promise<TransactionReceipt[]> {
 	await reconcile(io, ledger)
 	let nonce = await preflight(io, ledger, txs, 0)
@@ -270,7 +329,7 @@ async function sendHeld(io: SendIo, ledger: HeldLedger, txs: readonly KeyedTx[])
 		const reserved = tx.gas * MAX_FEE_WEI
 		ledger.append(row(io, tx.step, "reserve", hash, reserved))
 		io.log(`${tx.step}: reserved ${hash} (nonce ${nonce}, gas ${tx.gas})`)
-		const answered = await io.broadcast(raw)
+		const answered = await broadcast(io, raw, tx, hash)
 		if (answered.toLowerCase() !== hash.toLowerCase()) throw new Error(`the send endpoint answered ${answered} for ${hash}`)
 		const receipt = await settled(io, hash, from, reserved)
 		ledger.append(row(io, tx.step, "receipt", hash, receipt.gasUsed * receipt.effectiveGasPrice))
