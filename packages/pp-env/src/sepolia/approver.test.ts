@@ -178,9 +178,9 @@ const policy = (o: Partial<{ maxValue: bigint; valueCap: bigint; labelCap: numbe
 
 test("approves a stranger, and past the label cap reads only the owners' deposits, still approving theirs", async () => {
 	const calls: Call[] = []
-	// Block 6000 is past the first 5,000-block chunk, so the cap reached in that chunk switches the filter.
-	const deposits = [deposit(1, stranger(1)), deposit(2, OWNER, { block: 6000 }), deposit(3, stranger(3), { block: 6000 })]
-	const client = fakeClient(deposits, { head: () => 6000, calls })
+	// Block 1500 is past the first 1,000-block window, so the cap reached in that window switches the filter.
+	const deposits = [deposit(1, stranger(1)), deposit(2, OWNER, { block: 1500 }), deposit(3, stranger(3), { block: 1500 })]
+	const client = fakeClient(deposits, { head: () => 1500, calls })
 	const lines: string[] = []
 	const anyDepositor = policy({ labelCap: 1 })
 	const approver = createApprover({

@@ -116,21 +116,39 @@ describe("the entries", () => {
 describe("the deploy block", () => {
 	const D = 5_000_000n
 	const pool = { poolVault: a(6), keystore: a(7), entrypoint: a(8), aspRegistry: a(9), asset: a(10), deployBlock: D }
-	const chain = (o: { codeAt?: Address; logsAt?: bigint | null; pruned?: boolean; head?: bigint; logsFail?: boolean } = {}) =>
+	const ranges: [bigint, bigint][] = []
+	const chain = (
+		o: { codeAt?: Address; logsAt?: bigint | null; pruned?: boolean; head?: bigint; logsFail?: boolean; pendingFirst?: boolean } = {},
+	) =>
 		({
 			getCode: async ({ address }: { address: Address }) => {
 				if (o.pruned) throw new Error("pruned history unavailable")
 				return address === o.codeAt ? "0x60806040" : address === pool.keystore ? "0x" : undefined
 			},
 			getBlockNumber: async () => o.head ?? D + 20_000n,
-			getLogs: async () => {
+			getLogs: async ({ fromBlock, toBlock }: { fromBlock: bigint; toBlock: bigint }) => {
+				ranges.push([fromBlock, toBlock])
 				if (o.logsFail) throw new Error("range too large\nmore")
-				return o.logsAt === undefined ? [] : [{ blockNumber: o.logsAt }]
+				if (o.logsAt === null || (o.pendingFirst && fromBlock === D)) return [{ blockNumber: null }]
+				return o.logsAt !== undefined && o.logsAt >= fromBlock && o.logsAt <= toBlock ? [{ blockNumber: o.logsAt }] : []
 			},
 		}) as unknown as PublicClient
 
 	it("passes when no pool contract predates it and the vault's Initialized log is served from it", async () => {
 		await expect(checkDeployBlock(chain({ logsAt: D + 3n }), pool)).resolves.toBe(D + 3n)
+	})
+
+	it("looks for the Initialized log one log window at a time across 10,000 blocks, and stops at it", async () => {
+		ranges.length = 0
+		await expect(checkDeployBlock(chain({ logsAt: D + 1_500n }), pool)).resolves.toBe(D + 1_500n)
+		expect(ranges).toEqual([
+			[D, D + 999n],
+			[D + 1_000n, D + 1_999n],
+		])
+		ranges.length = 0
+		await expect(checkDeployBlock(chain({ logsAt: D + 10_000n }), pool)).rejects.toThrow(/in blocks 5000000 to 5009999$/)
+		expect(ranges).toHaveLength(10)
+		expect(ranges.at(-1)).toEqual([D + 9_000n, D + 9_999n])
 	})
 
 	it("refuses an older keystore, a pruned endpoint, a missing Initialized log and block 0", async () => {
@@ -142,6 +160,10 @@ describe("the deploy block", () => {
 			/serves no logs from block 5000000: range too large$/,
 		)
 		await expect(checkDeployBlock(chain({ logsAt: null }), pool)).rejects.toThrow(/no Initialized log/)
+		// The first log found decides: one without a block number refuses, though a later window holds a mined one.
+		await expect(checkDeployBlock(chain({ logsAt: D + 1_500n, pendingFirst: true }), pool)).rejects.toThrow(
+			/no Initialized log in blocks 5000000 to 5000999$/,
+		)
 		await expect(checkDeployBlock(chain({ head: D + 10_000n }), pool)).rejects.toThrow(/in blocks 5000000 to 5009999$/)
 		await expect(checkDeployBlock(chain({ head: D + 5n }), pool)).rejects.toThrow(/in blocks 5000000 to 5000005$/)
 	})

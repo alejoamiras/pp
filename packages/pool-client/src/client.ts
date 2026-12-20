@@ -1,3 +1,4 @@
+import { L1_LOG_WINDOW } from "@pp/l1-http"
 import {
 	type Address,
 	createPublicClient,
@@ -64,7 +65,6 @@ export const toNoteView = (n: Note): PoolNoteView => ({
 	status: STATUS[n.status],
 })
 
-const LOG_WINDOW = 10_000n
 const word = (n: bigint) => toHex(n, { size: 32 }) as SdkHex
 
 function deepFreeze<T>(v: T): T {
@@ -304,8 +304,8 @@ export async function freshHead(client: Pick<PublicClient, "request">): Promise<
 
 async function changeOpeningOf(nullifier: bigint, pool: PoolConfig, publicClient: PublicClient, keys: SpendKeys): Promise<ChangeOpening> {
 	const latest = await freshHead(publicClient)
-	for (let from = pool.deployBlock; from <= latest; from += LOG_WINDOW) {
-		const to = from + LOG_WINDOW - 1n < latest ? from + LOG_WINDOW - 1n : latest
+	for (let from = pool.deployBlock; from <= latest; from += L1_LOG_WINDOW) {
+		const to = from + L1_LOG_WINDOW - 1n < latest ? from + L1_LOG_WINDOW - 1n : latest
 		const logs = await publicClient.getLogs({ address: pool.poolVault, event: POOL_VAULT_EVENTS_ABI[0], fromBlock: from, toBlock: to })
 		const hit = logs.find((l) => l.args.nullifierHashes?.includes(nullifier))
 		if (hit === undefined) continue

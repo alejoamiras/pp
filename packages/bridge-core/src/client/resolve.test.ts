@@ -55,12 +55,12 @@ function client(o: { head: bigint; log?: Awaited<ReturnType<typeof bridgedLog>>;
 
 describe("resolveNullifier", () => {
 	it("finds a copy that landed in an earlier block than the user's own transaction, across log windows", async () => {
-		const { c, getLogs } = client({ head: 25_000n, log: await bridgedLog(12_000n, INTENT.secretHash) })
+		const { c, getLogs } = client({ head: 2_500n, log: await bridgedLog(1_200n, INTENT.secretHash) })
 		const r = await resolveNullifier(c, D, INTENT, false)
 		expect(r).toMatchObject({ kind: "bridged", receipt: { l1TxHash: COPY, leafIndex: 5n, amount: 70n, asset: D.asset } })
 		expect(getLogs.mock.calls.map(([q]) => [q.fromBlock, q.toBlock])).toEqual([
-			[100n, 10_099n],
-			[10_100n, 20_099n],
+			[100n, 1_099n],
+			[1_100n, 2_099n],
 		])
 	})
 
@@ -83,11 +83,11 @@ describe("resolveNullifier", () => {
 	it("ignores a removed log, and splits a scan one block past a window without overlap", async () => {
 		const removed = { ...(await bridgedLog(150n, INTENT.secretHash)), removed: true }
 		expect(await resolveNullifier(client({ head: 200n, log: removed }).c, D, INTENT, false)).toEqual({ kind: "open" })
-		const { c, getLogs } = client({ head: D.deployBlock + 10_000n })
+		const { c, getLogs } = client({ head: D.deployBlock + 1_000n })
 		await resolveNullifier(c, D, INTENT, false)
 		expect(getLogs.mock.calls.map(([q]) => [q.fromBlock, q.toBlock])).toEqual([
-			[100n, 10_099n],
-			[10_100n, 10_100n],
+			[100n, 1_099n],
+			[1_100n, 1_100n],
 		])
 	})
 })

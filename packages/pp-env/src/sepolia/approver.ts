@@ -1,3 +1,4 @@
+import { L1_LOG_WINDOW } from "@pp/l1-http"
 import {
 	type Account,
 	type Address,
@@ -32,8 +33,6 @@ const REGISTRY_ABI = parseAbi([
 ])
 /** The registry requires a non-empty content id and never reads it. */
 const CID = toHex("pp-env/sepolia mock ASP")
-/** Blocks per log query: inside what public Sepolia endpoints serve in one call. */
-const CHUNK = 5_000n
 /** A root post can wait out a congested Sepolia; viem's 3-minute default cannot. */
 const RECEIPT_TIMEOUT_MS = 10 * 60_000
 
@@ -189,7 +188,7 @@ export function createDepositScanner(o: ScannerOptions): DepositScanner {
 	return {
 		async scan(head) {
 			while (next <= head) {
-				const toBlock = next + CHUNK - 1n < head ? next + CHUNK - 1n : head
+				const toBlock = next + L1_LOG_WINDOW - 1n < head ? next + L1_LOG_WINDOW - 1n : head
 				const d: Draft = { labels: [], seen: new Set(), nonOwnerValue, counts: { ...counts } }
 				for (const l of await read(next, toBlock)) await consider(l, d)
 				queued = [...queued, ...d.labels]
