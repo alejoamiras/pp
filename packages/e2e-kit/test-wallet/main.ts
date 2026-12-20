@@ -3,7 +3,10 @@
  * (10 s) always finds it; the wallet itself — a PXE — is created on the first secure message.
  */
 import { Fr } from "@aztec-labs/aztec.js/fields"
-import { IframeConnectionHandler } from "@aztec-labs/wallet-sdk/iframe/handlers"
+import { WalletSchema } from "@aztec-labs/aztec.js/wallet"
+import { openResponse } from "@pp/tee-seal"
+import { bytesToHex, hexToBytes } from "viem"
+import { walletEndpoint } from "./endpoint"
 import { APP_ID, parseProfile, type Seed } from "./profile"
 import type { TestWallet } from "./wallet"
 
@@ -25,9 +28,13 @@ const logger = {
 let booting: Promise<TestWallet> | undefined
 function boot(): Promise<TestWallet> {
 	booting ??= (async () => {
-		// The patch extends the SDK's WalletSchema singleton, which the handler consults per call: a
-		// `plain` wallet never loads it, so its transport answers the wallet-specific RPCs with an unknown method.
-		if (profile !== "plain") await import("@nulo-sh/wallet-sdk-schema-patch/register")
+		// The patches extend the SDK's WalletSchema singleton, which the handler consults per call: a
+		// `plain` wallet never loads them, so its transport answers the wallet-specific RPCs with an unknown method.
+		if (profile !== "plain") {
+			await import("@nulo-sh/wallet-sdk-schema-patch/register")
+			const { registerWalletSchema } = await import("@pp/bridge-core/wallet-schema")
+			registerWalletSchema(WalletSchema)
+		}
 		const { TestWallet } = await import("./wallet")
 		const wallet = await TestWallet.createFor(profile, identity)
 		for (const seed of window.__ppTestWalletSeeds ?? []) line("info", `imported ${(await wallet.importSeed(seed)).toString()}`)
@@ -121,7 +128,7 @@ function assertSandboxChain(chainInfo: unknown): void {
 	}
 }
 
-const handler = new IframeConnectionHandler(
+const { handler, sealValidityRequest } = walletEndpoint(
 	{
 		walletId: `test-wallet-${profile}`,
 		walletName: `Test wallet (${profile})`,
@@ -137,6 +144,7 @@ const handler = new IframeConnectionHandler(
 			return boot().then(traced)
 		},
 	},
+	{ chainId: new Fr(identity.l1ChainId), version: new Fr(identity.rollupVersion) },
 )
 handler.start()
 document.getElementById("profile")!.textContent = profile
@@ -144,7 +152,8 @@ document.getElementById("profile")!.textContent = profile
 window.__ppTestWallet = {
 	profile,
 	ready: () => boot().then(() => undefined),
-	addAccount: async (secret, salt = "1") => (await boot()).importSeed({ secret, salt } as Seed).then((a) => a.toString()),
+	addAccount: async (secret, salt = "1", dedicated = false) =>
+		(await boot()).importSeed({ secret, salt, dedicated } as Seed).then((a) => a.toString()),
 	accounts: async () => (await boot()).getAccounts().then((list) => list.map((a) => a.item.toString())),
 	calls: () => ({ ...calls }),
 	submitted: async () => (await boot()).submitted.map((t) => ({ ...t, feeLimit: t.feeLimit.toString() })),
@@ -168,4 +177,12 @@ window.__ppTestWallet = {
 	declineNextGrant: async () => {
 		;(await boot()).declineNextGrant = true
 	},
+	denyNextConsent: async () => {
+		;(await boot()).denyNextConsent = true
+	},
+	consents: async () => (await boot()).consents.map((c) => ({ ...c, accounts: [...c.accounts] })),
+	completeAddress: async (address) => (await boot()).completeAddressOf(address),
+	sealValidityRequest,
+	openResponse: async (responseKey, response) =>
+		bytesToHex(await openResponse(hexToBytes(responseKey as `0x${string}`), hexToBytes(response as `0x${string}`))),
 }

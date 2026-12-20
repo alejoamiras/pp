@@ -1,0 +1,95 @@
+/**
+ * `sealValidityRequest`, wallet side. The page sends a validity request with no `binder` on any spend and the enclave's
+ * L1 address; the wallet checks the enclave against its own pin, asks for consent, fills each spend's `nhkM` and seals
+ * the whole request to the enclave's registered key. The checks run in the closed list's order, and none before
+ * consent reads the wallet's accounts.
+ */
+import type { GrumpkinScalar } from "@aztec-labs/foundation/curves/grumpkin"
+import type { Fr } from "@aztec-labs/foundation/curves/bn254"
+import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
+import { deriveMasterNullifierHidingSecretKey } from "@aztec-labs/stdlib/keys"
+import type { DeploymentTeePin, RollupEndpoints, TeePinInput, TeePinResult } from "@pp/bridge-core/tee-pin"
+import type { SealValidityResult, WalletRefusal } from "@pp/bridge-core/wallet-schema"
+import type { ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
+import { ValidityRequestV1Schema } from "@pp/tee-policy/requests"
+import type { P256Point, SealedRequest } from "@pp/tee-seal"
+import { type Address, bytesToHex, getAddress, hexToBytes } from "viem"
+
+/** What the user is asked to allow: these accounts' keys go, sealed, to this enclave for this operation. */
+export type ConsentRequest = { accounts: string[]; tee: Address; operation: "signValidity" }
+
+export interface SealValidityDeps {
+	pin: DeploymentTeePin | null
+	/** @throws when the node cannot answer; the call then fails as a transport fault, not a refusal */
+	endpoints(): Promise<RollupEndpoints>
+	readPin(i: TeePinInput, tee: Address): Promise<TeePinResult>
+	consent(c: ConsentRequest): Promise<boolean>
+	/** Every account the wallet holds, as `AztecAddress.toString()` writes it. */
+	held(): Promise<string[]>
+	nhkOf(account: string): GrumpkinScalar | undefined
+	seal(recipient: P256Point, plaintext: Uint8Array): Promise<SealedRequest>
+}
+
+/**
+ * The `nhkM` of each account imported for the bridge, kept in memory only and never serialized. An account imported
+ * any other way leaves nothing here, so it can never be sealed.
+ */
+export class BridgeKeys {
+	readonly #nhk = new Map<string, GrumpkinScalar>()
+
+	keep(account: string, secretKey: Fr, dedicated: boolean): void {
+		if (dedicated) this.#nhk.set(account, deriveMasterNullifierHidingSecretKey(secretKey))
+	}
+
+	nhkOf(account: string): GrumpkinScalar | undefined {
+		return this.#nhk.get(account)
+	}
+}
+
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/
+const ZERO_NHK = `0x${"00".repeat(32)}`
+const refuse = (refusal: WalletRefusal): SealValidityResult => ({ ok: false, refusal })
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
+
+/** The draft as a request, its binders zero; `undefined` when it is not a request, or a spend already carries one. */
+async function requestOf(draft: string): Promise<ValidityRequestV1 | undefined> {
+	let raw: unknown
+	try {
+		raw = JSON.parse(draft)
+	} catch {
+		return undefined
+	}
+	if (!isRecord(raw) || !Array.isArray(raw.spends) || !raw.spends.every((s) => isRecord(s) && !("binder" in s))) return undefined
+	const spends = raw.spends.map((s) => ({ ...s, binder: { kind: "masterNhk", nhkM: ZERO_NHK } }))
+	try {
+		const parsed = await ValidityRequestV1Schema.safeParseAsync({ ...raw, spends })
+		return parsed.success ? parsed.data : undefined
+	} catch {
+		// Some of the schema's members throw on input their parser does not expect instead of reporting an issue.
+		return undefined
+	}
+}
+
+/**
+ * Seals `draft`, with each spend's `nhkM` filled, as `{"method":"signValidity","params":…}` to the key `tee` registered
+ * under the wallet's pin, or refuses with the first code that applies.
+ * @throws only when the node or the sealer fails, which is a transport fault rather than an answer about the request
+ */
+export async function sealValidity(draft: string, tee: string, d: SealValidityDeps): Promise<SealValidityResult> {
+	const request = await requestOf(draft)
+	if (!request || !ADDRESS.test(tee)) return refuse("INVALID_REQUEST")
+	if (!d.pin) return refuse("PIN_MISSING")
+	const enclave = getAddress(tee)
+	const key = await d.readPin({ ...d.pin, endpoints: await d.endpoints() }, enclave)
+	if (!key.ok) return refuse(key.refusal)
+	const accounts = [...new Set(request.spends.map((s) => s.owner.address.toString()))]
+	if (!(await d.consent({ accounts, tee: enclave, operation: "signValidity" }))) return refuse("CONSENT_DENIED")
+	const held = new Set(await d.held())
+	if (!accounts.every((a) => held.has(a))) return refuse("ACCOUNT_NOT_HELD")
+	const nhk = new Map(accounts.map((a) => [a, d.nhkOf(a)]))
+	if ([...nhk.values()].includes(undefined)) return refuse("ACCOUNT_NOT_DEDICATED")
+	const spends = request.spends.map((s) => ({ ...s, binder: { kind: "masterNhk" as const, nhkM: nhk.get(s.owner.address.toString())! } }))
+	const plaintext = new TextEncoder().encode(`{"method":"signValidity","params":${jsonStringify({ ...request, spends })}}`)
+	const sealed = await d.seal({ x: hexToBytes(key.encKey.x), y: hexToBytes(key.encKey.y) }, plaintext)
+	return { ok: true, payload: bytesToHex(sealed.payload), responseKey: bytesToHex(sealed.responseKey) }
+}

@@ -1,5 +1,7 @@
+import type { DeploymentTeePin } from "@pp/bridge-core/tee-pin"
+
 /** The wallet shapes the suite connects the app to: `plain` is a stock wallet-sdk wallet, `full` also
- *  answers the Nulo wallet's token-registration RPCs. */
+ *  answers the Nulo wallet's token-registration RPCs and this repository's `sealValidityRequest`. */
 export type TestWalletProfile = "plain" | "full"
 
 export const PROFILES: readonly TestWalletProfile[] = ["plain", "full"]
@@ -19,10 +21,16 @@ export interface TestWalletIdentity {
 	l1ChainId: number
 	rollupVersion: number
 	appOrigin: string
+	/** The L1 RPC the wallet checks its enclave pin through; `null` when the run names none. */
+	l1Rpc: string | null
+	/** The local stack's enclave pin; `null` when the run pins none, and every seal then refuses `PIN_MISSING`. */
+	tee: Omit<DeploymentTeePin, "l1Rpc"> | null
 }
 
 /** An actor the suite created in Node: the same Nulo derivation runs here, so the address matches. */
 export interface Seed {
 	secret: `0x${string}`
 	salt: string
+	/** Imported for the bridge: only such an account's `nhkM` can be sealed to the enclave. */
+	dedicated?: boolean
 }

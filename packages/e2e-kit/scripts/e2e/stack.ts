@@ -18,6 +18,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseStackManifest, type StackManifest } from "@pp/bridge-core/stack-manifest"
 import { ANVIL_ACCOUNTS, anvilKey } from "@pp/bridge-core/sandbox"
+import { teePinOf } from "@pp/bridge-core/tee-pin"
 import { getAddress } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { type StackRun, stackRun, stackRunFile } from "../../env"
@@ -89,7 +90,9 @@ async function up(stateDir: string): Promise<void> {
 		const { manifest, rollupVersion } = await checkedManifest(manifestPath)
 		const account = (address: string) => ({ address: getAddress(address), index: anvilIndexOf(address) })
 		const run: StackRun = { pgid, manifestPath, circuitsDir, accounts: { user: account(user), sender: account(sender) } }
-		const handle = { nodeUrl: manifest.aztecNode, l1ChainId: manifest.chainId, rollupVersion }
+		const pin = teePinOf(manifest)
+		const tee = pin ? { deployment: pin.deployment, pin: pin.pin } : null
+		const handle = { nodeUrl: manifest.aztecNode, l1ChainId: manifest.chainId, rollupVersion, l1Rpc: manifest.l1Rpc, tee }
 		writeFileSync(f.walletHandle, JSON.stringify(handle))
 		writeFileSync(f.run, JSON.stringify(run, null, 2))
 		writeFileSync(f.owned, JSON.stringify(ownedPorts(loopbackPorts([handle, manifest])), null, 2))

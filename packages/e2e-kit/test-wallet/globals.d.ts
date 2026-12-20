@@ -1,10 +1,13 @@
 import type { Seed, TestWalletIdentity, TestWalletProfile } from "./profile"
+import type { SealValidityResult } from "@pp/bridge-core/wallet-schema"
+import type { ConsentRequest } from "./seal-validity"
 
 /** The suite's control surface, reached through the wallet frame. */
 export interface TestWalletControl {
 	profile: TestWalletProfile
 	ready: () => Promise<void>
-	addAccount: (secret: `0x${string}`, salt?: string) => Promise<string>
+	/** Imports a seed's account; only a `dedicated` one can have its key sealed to the enclave. */
+	addAccount: (secret: `0x${string}`, salt?: string, dedicated?: boolean) => Promise<string>
 	accounts: () => Promise<string[]>
 	/** How many times each wallet method was called since this frame loaded (`sendTx`, `createAuthWit`, …). */
 	calls: () => Record<string, number>
@@ -25,6 +28,16 @@ export interface TestWalletControl {
 	dropNextSubmission: () => Promise<void>
 	/** The next capability prompt grants no contract scope — a declined token grant. One shot. */
 	declineNextGrant: () => Promise<void>
+	/** The next consent prompt is declined. One shot. */
+	denyNextConsent: () => Promise<void>
+	/** Every consent the wallet was asked for since it booted, in order. */
+	consents: () => Promise<ConsentRequest[]>
+	/** The complete address (`CompleteAddress.toString()`) of an account the wallet holds. */
+	completeAddress: (address: string) => Promise<string>
+	/** The wallet method an app's `sealValidityRequest` reaches, through the getWallet the SDK's handler holds. */
+	sealValidityRequest: (draft: string, tee: string) => Promise<SealValidityResult>
+	/** Opens, in this browser, a response sealed under a request's response key; both and the result are hex. */
+	openResponse: (responseKey: string, response: string) => Promise<string>
 }
 
 declare global {
