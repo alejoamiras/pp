@@ -39,7 +39,15 @@ import { EnclaveSession, PLAINTEXT_STRUCTURE_MAX, SEALED_REQUEST_STRUCTURE_MAX, 
 import { MAX_REQUEST_WORKERS } from "./start"
 import { SignatureBudget } from "./signature-budget"
 import { SignerWithBudget } from "./signer-with-budget"
-import { call, reapChildEnclaves, roundTripOrClosed, startChildEnclave } from "./testing/child-enclave"
+import {
+	call,
+	NO_NATIVE_BB,
+	REAP_TIMEOUT_MS,
+	reapChildEnclaves,
+	ringsOf,
+	roundTripOrClosed,
+	startChildEnclave,
+} from "./testing/child-enclave"
 import { FAULT_AMOUNT, REFUSED_AMOUNT, STUB_POLICY } from "./testing/stub-validity"
 import { createEnclaveKeyMaterial } from "./worker-data"
 import { IN_FLIGHT_BYTES_MAX } from "./worker-pool"
@@ -501,7 +509,7 @@ async function sealedClient(port: number) {
 	return { signer, sealedFrame, callSealed }
 }
 
-afterAll(reapChildEnclaves)
+afterAll(reapChildEnclaves, REAP_TIMEOUT_MS)
 
 describe("signValidity in an enclave process under the stand-in policy", () => {
 	let port: number
@@ -607,8 +615,15 @@ const peakRss = (pid: number) => Number(/VmHWM:\s+(\d+) kB/.exec(readFileSync(`/
 const currentRss = (pid: number) => Number(/VmRSS:\s+(\d+) kB/.exec(readFileSync(`/proc/${pid}/status`, "utf8"))![1]) * 1024
 
 describe.skipIf(process.platform !== "linux")("an enclave process under requests built to fill its memory", () => {
+	/** An enclave as the image runs it, without native bb: every thread hashes in Wasm, in-process, so its memory is the image's. */
+	const imageEnclave = async () => {
+		const enclave = await startChildEnclave({ ...NO_NATIVE_BB, PP_TEE_MOCK_STUB_POLICY: "1", PP_TEE_MOCK_WORKERS: "" })
+		expect(ringsOf(enclave.child.pid!), "a native bb server, which the image does not have").toEqual([])
+		return enclave
+	}
+
 	it(`holds its growth under ${(MEMORY_GROWTH_MAX / 2 ** 30).toFixed(1)} GiB through bursts of 64 of the largest amplifying requests`, async () => {
-		const enclave = await startChildEnclave({ PP_TEE_MOCK_STUB_POLICY: "1", PP_TEE_MOCK_WORKERS: "" })
+		const enclave = await imageEnclave()
 		expect(Number(/(\d+) request workers ready/.exec(enclave.output())![1])).toBeLessThanOrEqual(MAX_REQUEST_WORKERS)
 		const pid = enclave.child.pid!
 		const { sealedFrame } = await sealedClient(enclave.port)
@@ -643,7 +658,7 @@ describe.skipIf(process.platform !== "linux")("an enclave process under requests
 	}, 300_000)
 
 	it(`holds its growth under ${(MEMORY_GROWTH_MAX / 2 ** 30).toFixed(1)} GiB through floods of the largest plaintext parses and of small sealed requests`, async () => {
-		const enclave = await startChildEnclave({ PP_TEE_MOCK_STUB_POLICY: "1", PP_TEE_MOCK_WORKERS: "" })
+		const enclave = await imageEnclave()
 		const pid = enclave.child.pid!
 		const { sealedFrame } = await sealedClient(enclave.port)
 		// Within both plaintext caps: nearly the structure the cap allows, then the longest strings the schema takes.
