@@ -3,7 +3,7 @@
 // Changed: file name, imports and formatting; the doc says when the returned promise settles; the main thread holds the
 // settle and validity signers and their memos over one budget, and exits once the budget is spent; the worker count,
 // the signature limit and the worker entry are parameters; the listening log names the bound port; a socket error is
-// logged as its code.
+// logged as its code; the enclave does not start when a sealed attestation answer would outgrow the sealed floor.
 
 // Enclave-runtime entry point. `main.ts` wires `NsmAttestationProvider` and calls `startEnclave(provider)`.
 import type { AttestationProvider } from "./attestation-provider"
@@ -11,6 +11,7 @@ import type { AttestationProvider } from "./attestation-provider"
 import type { AddressInfo } from "node:net"
 import { availableParallelism } from "node:os"
 
+import { SEALED_RESPONSE_FLOOR_BYTES, encodeOkResponse } from "./codec"
 import { SettleCosigner, ValidityCosigner } from "./cosigner"
 import { Secp256k1Signer } from "./libsecp256k1-signer"
 import { startRpcServer } from "./rpc"
@@ -33,6 +34,10 @@ export async function startEnclave(
 	workerEntry?: URL,
 ): Promise<void> {
 	const material = await createEnclaveKeyMaterial(attestationProvider)
+	// Past the floor, a sealed attestation answer would be told apart from every other sealed answer by its size.
+	if (encodeOkResponse(material.attestation, SEALED_RESPONSE_FLOOR_BYTES).length > SEALED_RESPONSE_FLOOR_BYTES) {
+		throw new Error("the attestation outgrows the sealed response floor")
+	}
 	const { userData } = material.attestation
 	console.log(
 		`[oxide-tee enclave] generated keys ` + `secp256k1Pub=(${userData.publicKeyX.toString()}, ${userData.publicKeyY.toString()})`,

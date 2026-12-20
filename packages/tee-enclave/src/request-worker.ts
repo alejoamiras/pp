@@ -30,9 +30,11 @@ export async function serveWorker(port: MessagePort, policy: EnclavePolicy): Pro
 			cosigner.answer(msg)
 			return
 		}
-		// processFrame never throws; every request gets exactly one response message.
-		void processFrame(session, Buffer.from(msg.payload)).then((response) =>
-			port.postMessage({ kind: "response", id: msg.id, response } satisfies WorkerPoolMessage),
+		// processFrame never throws; every request gets exactly one response message. The answer keeps the id alone, not
+		// the message, so the request's bytes can go once they are read.
+		const { id, payload } = msg
+		void processFrame(session, Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength)).then((response) =>
+			port.postMessage({ kind: "response", id, response } satisfies WorkerPoolMessage),
 		)
 	})
 	port.postMessage({ kind: "ready" })

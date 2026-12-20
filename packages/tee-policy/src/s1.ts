@@ -10,6 +10,9 @@ import type { PrivateLog } from "@aztec-labs/stdlib/logs"
 import { decodeValidityLogsV1, validitySiloedTagV1 } from "@pp/bridge-spec/aztec/da"
 import { type ValidityV1, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
 
+/** What the enclave signs for a validity body the policy passes, reached through this package because the enclave names no other. */
+export { type ValidityBodyV1, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
+
 type Hex = `0x${string}`
 
 /** One S1, or why the logs under the token's validity tag are not one. */

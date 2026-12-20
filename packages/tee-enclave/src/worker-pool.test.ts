@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/worker_pool.test.ts.
 // Changed: Jest to Vitest; file name, imports and formatting; cases added: a request in flight at close, a co-signature
-// ask the main thread signs or throws on, and one sealed request answered by two workers
-// of the real entry, booted with an empty CRS directory.
+// ask the main thread signs or throws on, the bound on request bytes in flight, and one sealed request answered by two
+// workers of the real entry, booted with an empty CRS directory.
 
 import { mkdtempSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -10,7 +10,7 @@ import { join } from "node:path"
 
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest"
 
-import { ENCRYPTED_OUTER_METHOD } from "./codec"
+import { ENCRYPTED_OUTER_METHOD, RpcError, encodeErrorResponse } from "./codec"
 import { sealRequest } from "./encryption"
 import { SignatureBudget } from "./signature-budget"
 import { type EnclaveWorkerData, createEnclaveKeyMaterial, toWorkerData } from "./worker-data"
@@ -73,10 +73,20 @@ describe("WorkerPool", () => {
 				expect([await pool.dispatch(Buffer.from("cosign")), await pool.dispatch(Buffer.from("validity"))]).toEqual(expected)
 				await pool.close()
 			}
-			expect(error.mock.calls).toEqual([["[oxide-tee enclave] cosign error: Error"], ["[oxide-tee enclave] cosign error: Error"]])
+			expect(error.mock.calls).toEqual([["[oxide-tee enclave] cosign error: Error"], ["[oxide-tee enclave] validity error: Error"]])
 		} finally {
 			error.mockRestore()
 		}
+	})
+
+	it("answers BUSY, without a worker, a request whose bytes would pass the bound in flight, until an answer frees them", async () => {
+		pool = new WorkerPool(1, NO_WORKER_DATA, TEST_ENTRY, undefined, 20)
+		await pool.start()
+		const slow = pool.dispatch(Buffer.from("sleep:200"))
+		expect(await pool.dispatch(Buffer.from("twelve-bytes"))).toBe(encodeErrorResponse(new RpcError("BUSY")))
+		expect(await pool.dispatch(Buffer.from("eleven-byte"))).toBe("ELEVEN-BYTE")
+		expect(await slow).toBe("SLEEP:200")
+		expect(await pool.dispatch(Buffer.from("twelve-bytes"))).toBe("TWELVE-BYTES")
 	})
 
 	it("rejects new requests once closed", async () => {

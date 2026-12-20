@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/worker_data.test.ts.
 // Changed: Jest to Vitest; file name, imports and formatting; openEncryptedPayload takes no domain; the session takes a
-// cosigner, which opening and sealing never call.
+// cosigner, which opening and sealing never call; the worker data holds no signing key.
 
 import { sealRequest } from "./encryption"
 
@@ -22,7 +22,8 @@ describe("enclave key material worker round trip", () => {
 		const material = await createEnclaveKeyMaterial(STUB_ATTESTATION_PROVIDER)
 		const { material: cloned } = fromWorkerData(structuredClone(toWorkerData(material, new SignatureBudget(10))))
 
-		expect(cloned.signingKey.toString()).toBe(material.signingKey.toString())
+		expect(Object.keys(structuredClone(toWorkerData(material, new SignatureBudget(10))))).not.toContain("signingKey")
+		expect("signingKey" in cloned).toBe(false)
 		expect(cloned.attestation.attestation.equals(material.attestation.attestation)).toBe(true)
 		expect(cloned.attestation.userData).toEqual(material.attestation.userData)
 		expect(cloned.encryptionKeypair.publicKey).toEqual(material.encryptionKeypair.publicKey)

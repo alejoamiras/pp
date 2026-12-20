@@ -1,5 +1,5 @@
 import { Buffer32 } from "@aztec-labs/foundation/buffer"
-import { type ValidityBodyV1, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
+import { type ValidityBodyV1, validityDigestV1 } from "@pp/tee-policy/s1"
 import type { SettleV2 } from "@pp/tee-policy/policy-signer"
 import { type CosignExitV2, cosignExitDigestV2 } from "@pp/tee-policy/settle"
 
@@ -61,14 +61,9 @@ export class SettleCosigner {
 export const MAX_DIGESTS_PER_NULLIFIER = 4
 
 /**
- * Signed bodies remembered, oldest evicted first: about 200 bytes each, so the memo stays near 13 MB. A repeat of an
- * evicted body is signed again, which spends budget and counts again against each of its nullifiers' caps.
- */
-export const VALIDITY_MEMO_MAX = 65_536
-
-/**
- * Nullifiers whose count is kept, least recently signed evicted first: about 120 bytes each, near 31 MB. An evicted
- * nullifier's count starts again from zero, which takes this many newer nullifiers, each in a body the policy passed.
+ * Nullifiers whose count is kept, least recently signed evicted first: about 220 bytes each, near 58 MB. An evicted
+ * nullifier's count starts again from zero. Only a new signature adds counts (the memo answers a repeat), so evicting
+ * one takes this many newer nullifiers in bodies the policy passed, at least 4,096 signatures of the budget.
  */
 export const NULLIFIER_COUNTS_MAX = 262_144
 
@@ -84,17 +79,20 @@ function setNewest<V>(map: Map<string, V>, key: string, value: V, max: number): 
 
 /**
  * The enclave's only validity signer, on the main thread beside `SettleCosigner`, with which it shares one budget. A
- * repeat of a body gets the first answer and spends nothing. A body is signed only while each of its required
- * nullifiers is under `MAX_DIGESTS_PER_NULLIFIER`; the check and the count happen in the same synchronous step as the
- * signature, and only for a body the policy passed, so a request it refuses never takes a nullifier's slot.
+ * repeat of a body gets the first answer and spends nothing, for as long as the key lives: the memo keeps one entry per
+ * signature, about 230 bytes each, so the budget bounds it, near 230 MB at `MAX_SIGNATURES_PER_KEY`. A body is signed
+ * only while each of its required nullifiers is under `MAX_DIGESTS_PER_NULLIFIER`; the check and the count happen in
+ * the same synchronous step as the signature, and only for a body the policy passed, so a request it refuses never
+ * takes a nullifier's slot.
  */
 export class ValidityCosigner {
-	readonly #memo = new Map<string, ValiditySignature>()
+	/** Digest to signature; the signer is the one key's, so it is not stored. */
+	readonly #memo = new Map<string, Hex>()
 	readonly #counts = new Map<string, number>()
 
 	constructor(
 		private readonly signer: SignerWithBudget,
-		private readonly limits = { memo: VALIDITY_MEMO_MAX, nullifiers: NULLIFIER_COUNTS_MAX },
+		private readonly countsMax = NULLIFIER_COUNTS_MAX,
 	) {}
 
 	/**
@@ -105,15 +103,15 @@ export class ValidityCosigner {
 		// The digest refuses a list item that is not a 32-byte field, so the lower-cased nullifiers below are canonical, and
 		// an empty nullifier list, so no body escapes the cap.
 		const digest = validityDigestV1(body)
+		const signer = this.signer.address.toString() as Hex
 		const known = this.#memo.get(digest)
-		if (known) return known
+		if (known) return { signer, signature: known }
 		const nullifiers = [...new Set(body.requiredNullifiers.map((n) => n.toLowerCase()))]
 		if (nullifiers.some((n) => (this.#counts.get(n) ?? 0) >= MAX_DIGESTS_PER_NULLIFIER)) return "CAP_REACHED"
 		const signature = this.signer.sign(Buffer32.fromString(digest)).toString() as Hex
-		const signed = { signer: this.signer.address.toString() as Hex, signature }
-		setNewest(this.#memo, digest, signed, this.limits.memo)
-		for (const n of nullifiers) setNewest(this.#counts, n, (this.#counts.get(n) ?? 0) + 1, this.limits.nullifiers)
-		return signed
+		this.#memo.set(digest, signature)
+		for (const n of nullifiers) setNewest(this.#counts, n, (this.#counts.get(n) ?? 0) + 1, this.countsMax)
+		return { signer, signature }
 	}
 
 	/** How many bodies requiring `nullifier` were signed and are still counted. */
@@ -143,7 +141,7 @@ export function answerAsk(signers: MainSigners | undefined, ask: CosignAsk, onFa
 		const signed = signers?.signValidity(ask.body)
 		return signed === "CAP_REACHED" ? { kind: "cosigned", id, error: signed } : { kind: "cosigned", id, result: signed }
 	} catch (err) {
-		onFault("cosign", err)
+		onFault(ask.kind, err)
 		return { kind: "cosigned", id }
 	}
 }
@@ -175,7 +173,12 @@ export class PortCosigner implements Cosigner {
 		return new Promise((resolve, reject) => {
 			const id = this.#next++
 			this.#pending.set(id, { resolve, reject })
-			this.post(make(id))
+			try {
+				this.post(make(id))
+			} catch (err) {
+				this.#pending.delete(id)
+				reject(err)
+			}
 		})
 	}
 }

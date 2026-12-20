@@ -1,7 +1,8 @@
 import { MAX_L2_TO_L1_MSGS_PER_TX, MAX_NOTE_HASHES_PER_TX, MAX_NULLIFIERS_PER_TX } from "@aztec-labs/constants"
-import type { ValidityBodyV1 } from "@pp/bridge-spec/aztec/validity"
+import type { ValidityBodyV1 } from "@pp/tee-policy/s1"
 import type { SettleRequestV2, SettleV2, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
-import { type CosignExitV2, checkSettle } from "@pp/tee-policy/settle"
+import { SETTLE_REFUSALS, VALIDITY_REFUSALS, ValidityRefusedError } from "@pp/tee-policy/refusals"
+import { type CosignExitV2, SettleRefusedError, checkSettle } from "@pp/tee-policy/settle"
 
 import { zodFor } from "@aztec-labs/foundation/schemas"
 import { z } from "zod"
@@ -55,6 +56,25 @@ export interface PolicySigner {
 	signValidity(req: ValidityRequestV1): Promise<SignedValidityV1>
 }
 
+/** Anything a check throws but a refusal of its own method: the enclave's fault, whose code is `UNAVAILABLE`. */
+export class PolicyFault extends Error {
+	override name = "PolicyFault"
+}
+
+const isSettleRefusal = (err: unknown) => err instanceof SettleRefusedError && (SETTLE_REFUSALS as readonly string[]).includes(err.code)
+const isValidityRefusal = (err: unknown) =>
+	err instanceof ValidityRefusedError && (VALIDITY_REFUSALS as readonly string[]).includes(err.code)
+
+/** `check`'s result; a throw that `isRefusal` does not take reaches the caller as a `PolicyFault`, never as its code. */
+async function refusingOnly<T>(check: () => Promise<T>, isRefusal: (err: unknown) => boolean): Promise<T> {
+	try {
+		return await check()
+	} catch (err) {
+		if (isRefusal(err)) throw err
+		throw new PolicyFault()
+	}
+}
+
 /**
  * The dispatcher's one signer: each method runs its check in the worker, then asks the main thread's signer, which
  * alone holds the key and its memos.
@@ -66,11 +86,15 @@ export class EnclavePolicySigner implements PolicySigner {
 	) {}
 
 	async cosignSettle(req: SettleRequestV2): Promise<SettleV2> {
-		return this.cosigner.cosign(await this.policy.checkSettle(req), req.checkpointNumber)
+		const cosign = await refusingOnly(() => this.policy.checkSettle(req), isSettleRefusal)
+		return this.cosigner.cosign(cosign, req.checkpointNumber)
 	}
 
+	/** Signs and answers the five fields of the body, whatever else the check returns. */
 	async signValidity(req: ValidityRequestV1): Promise<SignedValidityV1> {
-		const body = await this.policy.checkValidity(req)
+		const checked = await refusingOnly(() => this.policy.checkValidity(req), isValidityRefusal)
+		const { linkHash, anchorBlockHash, requiredNullifiers, siloedNoteHashes, exitMessageHashes } = checked
+		const body: ValidityBodyV1 = { linkHash, anchorBlockHash, requiredNullifiers, siloedNoteHashes, exitMessageHashes }
 		return { ...body, ...(await this.cosigner.signValidity(body)) }
 	}
 }

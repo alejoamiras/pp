@@ -4,124 +4,26 @@ import { recoverAddress } from "@aztec-labs/foundation/crypto/secp256k1-signer"
 import { Signature } from "@aztec-labs/foundation/eth-signature"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { SYNTHETIC_CORE as CORE, nextCheckpoint, settleWorld } from "@pp/tee-policy/fixtures/synthetic"
+import { SETTLE_REFUSALS } from "@pp/tee-policy/refusals"
 import { SettleV2Schema } from "@pp/tee-policy/requests"
 import { checkSettle, cosignExitDigestV2 } from "@pp/tee-policy/settle"
 
-import { type ChildProcess, spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import * as net from "node:net"
-import { fileURLToPath } from "node:url"
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 
 import { AttestationDataSchema } from "./attestation/attestation-data"
-import { SETTLE_REFUSALS } from "@pp/tee-policy/refusals"
-import { validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
-import { openResponse, sealRequest } from "@pp/tee-seal"
+import { ENCRYPTED_OUTER_METHOD, RESPONSE_FLOOR_BYTES, RPC_ERRORS } from "./codec"
+import { frame } from "./framing"
+import { type ChildEnclave, call, callOrClosed, reapChildEnclaves, roundTrip, startChildEnclave } from "./testing/child-enclave"
 
-import { ENCRYPTED_OUTER_METHOD, RESPONSE_FLOOR_BYTES, RPC_ERRORS, SEALED_RESPONSE_FLOOR_BYTES } from "./codec"
-import { MAX_DIGESTS_PER_NULLIFIER } from "./cosigner"
-import { FrameReader, frame } from "./framing"
-import { SignedValidityV1Schema } from "./policy-signer"
-import { type StubShape, stubValidityRequest } from "./testing/stub-validity"
-
-const ENTRY = fileURLToPath(new URL("./testing/mock-enclave.ts", import.meta.url))
-
-/** One request frame to the enclave on `port`, and its response frame's text. */
-function roundTrip(port: number, bytes: Buffer): Promise<string> {
-	return new Promise((resolve, reject) => {
-		const reader = new FrameReader()
-		const client = net.connect(port, "127.0.0.1", () => client.write(bytes))
-		client.on("data", (chunk) => {
-			const frames = reader.push(chunk)
-			if (frames.length > 0) {
-				client.end()
-				resolve(frames[0]!.toString("utf8"))
-			}
-		})
-		client.on("error", reject)
-	})
-}
-
-const call = (port: number, method: string, params?: unknown) => roundTrip(port, frame(jsonStringify({ method, params })))
-
-/** As `roundTrip`, but `undefined` when the enclave closes the connection without answering. */
-function roundTripOrClosed(port: number, bytes: Buffer): Promise<string | undefined> {
-	return new Promise((resolve) => {
-		const reader = new FrameReader()
-		const client = net.connect(port, "127.0.0.1", () => client.write(bytes))
-		client.on("data", (chunk) => {
-			const frames = reader.push(chunk)
-			if (frames.length > 0) {
-				client.end()
-				resolve(frames[0]!.toString("utf8"))
-			}
-		})
-		client.on("close", () => resolve(undefined))
-		client.on("error", () => resolve(undefined))
-	})
-}
-
-const callOrClosed = (port: number, method: string, params?: unknown) => roundTripOrClosed(port, frame(jsonStringify({ method, params })))
-
-/**
- * A client of the enclave on `port` that seals each call with `@pp/tee-seal`, the wallet's sealer, to the encryption key
- * the enclave attests. A call resolves the opened answer, or `undefined` when the enclave closes without answering.
- */
-async function sealedClient(port: number) {
-	const { userData } = await AttestationDataSchema.parseAsync(JSON.parse(await call(port, "getAttestation")).result)
-	const point = { x: new Uint8Array(userData.encPubKeyX.toBuffer()), y: new Uint8Array(userData.encPubKeyY.toBuffer()) }
-	const signer = keccak256(Buffer.concat([userData.publicKeyX.toBuffer(), userData.publicKeyY.toBuffer()])).subarray(12)
-	const callSealed = async (method: string, params?: unknown) => {
-		const { payload, responseKey } = await sealRequest(point, new TextEncoder().encode(jsonStringify({ method, params })))
-		const outer = jsonStringify({ method: ENCRYPTED_OUTER_METHOD, payload: Buffer.from(payload).toString("base64") })
-		const answer = await roundTripOrClosed(port, frame(outer))
-		if (answer === undefined) return undefined
-		const ciphertext = new Uint8Array(Buffer.from(JSON.parse(answer).ciphertext, "base64"))
-		return Buffer.from(await openResponse(responseKey, ciphertext)).toString()
-	}
-	return { signer, callSealed }
-}
-
-/** Every enclave this file spawns, reaped at its end whether or not it ever listened. */
-const spawned = new Set<ChildProcess>()
-
-afterAll(() => {
-	for (const child of spawned) {
-		if (child.exitCode === null && child.signalCode === null && child.pid) process.kill(-child.pid, "SIGKILL")
-	}
-})
-
-/**
- * The enclave as a child process in its own process group, on a port the OS picks; everything it writes is kept.
- * Teardown kills that group only.
- */
-async function startEnclave(env: Record<string, string> = {}): Promise<{ child: ChildProcess; port: number; output: () => string }> {
-	const child = spawn(process.execPath, [ENTRY], {
-		detached: true,
-		env: { ...process.env, ...env, OXIDE_TEE_LISTEN_PORT: "0" },
-		stdio: ["ignore", "pipe", "pipe"],
-	})
-	spawned.add(child)
-	let output = ""
-	const port = await new Promise<number>((resolve, reject) => {
-		const take = (chunk: Buffer) => {
-			output += chunk.toString("utf8")
-			const listening = /listening on 127\.0\.0\.1:(\d+)\r?\n/.exec(output)
-			if (listening) resolve(Number(listening[1]))
-		}
-		child.stdout!.on("data", take)
-		child.stderr!.on("data", take)
-		child.once("exit", (code) => reject(new Error(`enclave exited ${code}: ${output}`)))
-	})
-	return { child, port, output: () => output }
-}
+afterAll(reapChildEnclaves)
 
 describe("the enclave as a child process", () => {
-	let enclave: Awaited<ReturnType<typeof startEnclave>>
+	let enclave: ChildEnclave
 
 	beforeAll(async () => {
-		enclave = await startEnclave()
+		enclave = await startChildEnclave()
 	}, 60_000)
 
 	it("signs with the attested key, and one exit asked on two workers at once signs once", async () => {
@@ -164,7 +66,7 @@ describe("the enclave as a child process", () => {
 
 describe("an enclave whose key may sign once", () => {
 	it("signs one exit, then ends the process at the next instead of signing it", async () => {
-		const enclave = await startEnclave({ PP_TEE_MOCK_SIGNATURE_LIMIT: "1" })
+		const enclave = await startChildEnclave({ PP_TEE_MOCK_SIGNATURE_LIMIT: "1" })
 		const { child } = enclave
 		// `close` follows the last of its output, so the log line below is in by then.
 		const closed = new Promise<number | null>((resolve) => child.once("close", resolve))
@@ -175,61 +77,5 @@ describe("an enclave whose key may sign once", () => {
 		expect(enclave.output()).toContain("signature budget exhausted")
 		// No answer, or a refusal: never a signature.
 		expect(answer === undefined ? undefined : JSON.parse(answer).result).toBeUndefined()
-	}, 60_000)
-})
-
-describe("signValidity in an enclave under the stand-in policy", () => {
-	let enclave: Awaited<ReturnType<typeof startEnclave>>
-	let client: Awaited<ReturnType<typeof sealedClient>>
-
-	beforeAll(async () => {
-		enclave = await startEnclave({ PP_TEE_MOCK_STUB_POLICY: "1" })
-		client = await sealedClient(enclave.port)
-	}, 60_000)
-
-	const ask = async (shape: StubShape) => (await client.callSealed("signValidity", await stubValidityRequest(shape)))!
-
-	it("signs a request the wallet sealed, with the attested key, over the body it answers", async () => {
-		const answer = await ask({ nullifiers: [5n], outputs: [6n], exits: 1 })
-		expect(answer).toHaveLength(SEALED_RESPONSE_FLOOR_BYTES)
-		const { signer, signature, ...body } = SignedValidityV1Schema.parse(JSON.parse(answer).result)
-		expect(signer).toBe(`0x${client.signer.toString("hex")}`)
-		const recovered = recoverAddress(Buffer32.fromString(validityDigestV1(body)), Signature.fromString(signature))
-		expect(recovered.toBuffer().equals(client.signer)).toBe(true)
-	}, 60_000)
-
-	it("signs one nullifier's cap of bodies and no more when more are asked on two workers at once", async () => {
-		const shapes = Array.from({ length: MAX_DIGESTS_PER_NULLIFIER + 4 }, (_, i) => ({ nullifiers: [77n], outputs: [BigInt(i)] }))
-		const answers = await Promise.all([...shapes, shapes[0]!].map(ask))
-		const signed = answers.filter((a) => JSON.parse(a).ok)
-		expect(new Set(signed.map((a) => JSON.parse(a).result.signature)).size).toBe(MAX_DIGESTS_PER_NULLIFIER)
-		expect(answers.filter((a) => JSON.parse(a).error === "CAP_REACHED")).toHaveLength(answers.length - signed.length)
-	}, 60_000)
-})
-
-describe("an enclave under the stand-in policy whose key may sign its cap and one more", () => {
-	it("answers a cap hit and an exhausted budget apart, and writes or answers no byte of the request", async () => {
-		const enclave = await startEnclave({
-			PP_TEE_MOCK_STUB_POLICY: "1",
-			PP_TEE_MOCK_SIGNATURE_LIMIT: String(MAX_DIGESTS_PER_NULLIFIER + 1),
-		})
-		const closed = new Promise<number | null>((resolve) => enclave.child.once("close", resolve))
-		const { callSealed } = await sealedClient(enclave.port)
-		const canary = randomBytes(31).toString("hex")
-		const answers: (string | undefined)[] = []
-		const ask = async (shape: StubShape) => {
-			const answer = await callSealed("signValidity", {
-				...(await stubValidityRequest({ ...shape, salt: BigInt(`0x${canary}`) })),
-				canary,
-			})
-			answers.push(answer)
-			return answer === undefined ? "closed" : (JSON.parse(answer).error ?? "signed")
-		}
-		for (let i = 0; i < MAX_DIGESTS_PER_NULLIFIER; i++) expect(await ask({ nullifiers: [5n], outputs: [BigInt(i)] })).toBe("signed")
-		expect(await ask({ nullifiers: [5n], outputs: [99n] })).toBe("CAP_REACHED")
-		expect(await ask({ nullifiers: [6n] })).toBe("signed")
-		expect(["UNAVAILABLE", "closed"]).toContain(await ask({ nullifiers: [7n] }))
-		expect(await closed).toBe(1)
-		for (const text of [...answers, enclave.output()]) expect(text ?? "").not.toContain(canary)
 	}, 60_000)
 })

@@ -1,17 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/worker_pool.ts.
 // Changed: file name, imports and formatting; the default entry is worker-entry.ts, which Bun runs from source; a
-// worker's settle and validity signature asks are answered by the pool's `signers`, on the main thread; no worker signs.
+// worker's settle and validity signature asks are answered by the pool's `signers`, on the main thread; no worker signs;
+// the request bytes in flight are bounded, a request past the bound answered BUSY.
 
 import { Worker } from "node:worker_threads"
 
+import { RpcError, encodeErrorResponse } from "./codec"
 import { answerAsk, type CosignAsk, type MainSigners } from "./cosigner"
 import { logEnclaveError } from "./rpc"
 import type { EnclaveWorkerData } from "./worker-data"
 
+/**
+ * The most request bytes the workers hold at once; a request past it is answered `BUSY` before a worker sees it.
+ * `JSON.parse` holds up to about 30 times its input (arrays of empty objects, measured on Bun 1.4.2), so this keeps the
+ * parsed requests in flight near 1 GB, whatever their shape, and admits five of the largest a schema takes.
+ */
+export const IN_FLIGHT_BYTES_MAX = 32 * 1024 * 1024
+
 interface PendingRequest {
 	resolve: (response: string) => void
 	reject: (err: Error) => void
+	bytes: number
 }
 
 /** Pool → worker: one request frame. */
@@ -38,12 +48,14 @@ export class WorkerPool {
 	private readonly load = new Map<Worker, number>()
 	private nextId = 0
 	private closed = false
+	private inFlightBytes = 0
 
 	constructor(
 		private readonly size: number,
 		private readonly workerData: EnclaveWorkerData,
 		private readonly entry: URL = new URL("./worker-entry.ts", import.meta.url),
 		private readonly signers?: MainSigners,
+		private readonly maxInFlightBytes = IN_FLIGHT_BYTES_MAX,
 	) {
 		if (size < 1) {
 			throw new Error(`worker pool size must be >= 1, got ${size}`)
@@ -63,10 +75,14 @@ export class WorkerPool {
 		if (!worker) {
 			return Promise.reject(new Error("worker pool is not started"))
 		}
+		if (this.inFlightBytes + payload.length > this.maxInFlightBytes) {
+			return Promise.resolve(encodeErrorResponse(new RpcError("BUSY")))
+		}
+		this.inFlightBytes += payload.length
 		this.load.set(worker, this.load.get(worker)! + 1)
 		return new Promise((resolve, reject) => {
 			const id = this.nextId++
-			this.pending.set(id, { resolve, reject })
+			this.pending.set(id, { resolve, reject, bytes: payload.length })
 			worker.postMessage({ kind: "request", id, payload } satisfies WorkerRequest)
 		})
 	}
@@ -114,6 +130,7 @@ export class WorkerPool {
 					return
 				}
 				this.pending.delete(msg.id)
+				this.inFlightBytes -= req.bytes
 				this.load.set(worker, this.load.get(worker)! - 1)
 				req.resolve(msg.response)
 			})

@@ -4,7 +4,9 @@
 // plaintext only, and signValidity, sealed only, each signing method through one policy signer, and refuses any other
 // method; a sealed response is padded to its own floor; LocalTeeSigner, PortalLink, PortalDomain, the
 // disclosed-domain checks and ANCHOR_HEADER are gone; params are parsed against the method table, once the frame is
-// within the method's size cap; the server bounds its open connections and in-flight requests and closes each
+// within the method's size cap, a frame past the plaintext cap is parsed only if it is shaped as a sealed envelope, and a
+// sealed request past the sealed cap is refused before it is decoded; the server bounds its open connections and
+// in-flight requests and closes each
 // connection by a deadline; errors reach the wire as codes only, and stderr as a stage and a class name.
 
 import {
@@ -25,7 +27,7 @@ import { FrameReader, frame } from "./framing"
 
 import * as net from "node:net"
 
-import type { EnclaveKeyMaterial } from "./worker-data"
+import type { WorkerKeyMaterial } from "./worker-data"
 
 export interface EnclaveDispatcher {
 	handle(method: RpcMethod, params: unknown): Promise<unknown>
@@ -42,10 +44,33 @@ const PLAINTEXT_METHODS: ReadonlySet<RpcMethod> = new Set(["getAttestation", "co
 /** Methods a sealed request may carry. A validity request holds the user's notes and keys, so it travels sealed only. */
 const SEALED_METHODS: ReadonlySet<RpcMethod> = new Set(["getAttestation", "signValidity"])
 
+const largestCap = (methods: ReadonlySet<RpcMethod>) => Math.max(...[...methods].map((m) => RPC_METHODS[m].maxBytes))
+/** A frame past this can only be a sealed envelope. */
+const PLAINTEXT_REQUEST_MAX_BYTES = largestCap(PLAINTEXT_METHODS)
+/** A sealed request past this is refused before it is decoded. */
+const SEALED_REQUEST_MAX_BYTES = largestCap(SEALED_METHODS)
+/**
+ * The most `{`, `[`, `,` and `:` bytes a frame past the plaintext cap may hold. A sealed envelope has four, and a text
+ * with this few parses to a handful of values, so `JSON.parse`, which holds up to about 30 times its input for arrays
+ * of empty objects, costs no more than the frame's own strings.
+ */
+const ENVELOPE_STRUCTURE_MAX = 8
+
+/** Whether `frame` holds at most `max` of the bytes that open a JSON value or separate two. */
+function fewStructural(frame: Buffer, max: number): boolean {
+	let n = 0
+	for (const byte of [0x7b, 0x5b, 0x2c, 0x3a]) {
+		for (let i = frame.indexOf(byte); i !== -1; i = frame.indexOf(byte, i + 1)) {
+			if (++n > max) return false
+		}
+	}
+	return true
+}
+
 /** Per-worker dispatcher over the shared enclave key material; every signature comes through `signer`. */
 export class EnclaveSession implements EnclaveDispatcher {
 	constructor(
-		private readonly material: EnclaveKeyMaterial,
+		private readonly material: WorkerKeyMaterial,
 		private readonly signer: PolicySigner,
 	) {}
 
@@ -189,6 +214,9 @@ function withinCap(method: RpcMethod, bytes: number): void {
 }
 
 async function dispatchFrame(dispatcher: EnclaveDispatcher, payload: Buffer): Promise<string> {
+	if (payload.length > PLAINTEXT_REQUEST_MAX_BYTES && !fewStructural(payload, ENVELOPE_STRUCTURE_MAX)) {
+		throw new RpcError("REQUEST_MALFORMED")
+	}
 	const req = await decodeRequest(payload.toString("utf8"))
 	if (req.kind === "plaintext") {
 		if (!dispatcher.isPlaintextAllowed(req.method)) throw new RpcError("METHOD_REFUSED")
@@ -196,16 +224,17 @@ async function dispatchFrame(dispatcher: EnclaveDispatcher, payload: Buffer): Pr
 		const result = await dispatcher.handle(req.method, req.params)
 		return encodeOkResponse(result)
 	}
-	const opened = await dispatcher.openEncryptedPayload(req.payload).catch(() => {
+	// Only what is used after an await is kept across it, so the frame and the plaintext go once they are read.
+	const { innerPlaintext, sealResponse } = await dispatcher.openEncryptedPayload(req.payload).catch(() => {
 		throw new RpcError("REQUEST_MALFORMED")
 	})
-	const innerResponseJson = await dispatchInner(dispatcher, opened.innerPlaintext)
-	const sealed = await opened.sealResponse(Buffer.from(innerResponseJson, "utf8"))
-	return encodeEncryptedResponse(sealed)
+	const innerResponseJson = await dispatchInner(dispatcher, innerPlaintext)
+	return encodeEncryptedResponse(await sealResponse(Buffer.from(innerResponseJson, "utf8")))
 }
 
 async function dispatchInner(dispatcher: EnclaveDispatcher, innerPlaintext: Buffer): Promise<string> {
 	try {
+		if (innerPlaintext.length > SEALED_REQUEST_MAX_BYTES) throw new RpcError("REQUEST_MALFORMED")
 		const inner = await decodeRequest(innerPlaintext.toString("utf8"))
 		if (inner.kind !== "plaintext" || !dispatcher.isSealedAllowed(inner.method)) throw new RpcError("METHOD_REFUSED")
 		withinCap(inner.method, innerPlaintext.length)

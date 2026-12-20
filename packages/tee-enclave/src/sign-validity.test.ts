@@ -1,45 +1,161 @@
+import { L1_TO_L2_MSG_TREE_HEIGHT, MAX_L2_TO_L1_MSGS_PER_TX, MAX_NOTE_HASHES_PER_TX, MAX_NULLIFIERS_PER_TX } from "@aztec-labs/constants"
 import { Buffer32 } from "@aztec-labs/foundation/buffer"
+import { keccak256 } from "@aztec-labs/foundation/crypto/keccak"
 import { recoverAddress } from "@aztec-labs/foundation/crypto/secp256k1-signer"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
+import { GrumpkinScalar } from "@aztec-labs/foundation/curves/grumpkin"
 import { Signature } from "@aztec-labs/foundation/eth-signature"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
-import { validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
-import { VALIDITY_REFUSALS } from "@pp/tee-policy/refusals"
-import { ValidityRequestV1Schema } from "@pp/tee-policy/requests"
+import { MembershipWitness } from "@aztec-labs/foundation/trees"
+import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import { CompleteAddress } from "@aztec-labs/stdlib/contract"
+import { PublicKeys } from "@aztec-labs/stdlib/keys"
+import { BlockHeader } from "@aztec-labs/stdlib/tx"
+import { SYNTHETIC_CORE, largestSettleRequest, settleWorld } from "@pp/tee-policy/fixtures/synthetic"
+import type { InstancePreimage, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
+import { VALIDITY_REFUSALS, ValidityRefusedError } from "@pp/tee-policy/refusals"
+import { LABEL_PATH_MAX_SIBLINGS, MAX_EXIT_PARTS, SettleV2Schema, ValidityRequestV1Schema } from "@pp/tee-policy/requests"
+import { validityDigestV1 } from "@pp/tee-policy/s1"
+import { SettleRefusedError } from "@pp/tee-policy/settle"
 import { openResponse, sealRequest } from "@pp/tee-seal"
 
 import { randomBytes } from "node:crypto"
+import { readFileSync } from "node:fs"
 
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 
-import { ENCRYPTED_OUTER_METHOD, RESPONSE_FLOOR_BYTES, RPC_METHODS, SEALED_RESPONSE_FLOOR_BYTES } from "./codec"
+import { AttestationDataSchema } from "./attestation/attestation-data"
+import { ENCRYPTED_OUTER_METHOD, RESPONSE_FLOOR_BYTES, RPC_METHODS, RpcError, SEALED_RESPONSE_FLOOR_BYTES } from "./codec"
 import { MAX_DIGESTS_PER_NULLIFIER, PortCosigner, ValidityCosigner, answerAsk } from "./cosigner"
 import { MAX_MESSAGE_SIZE, frame } from "./framing"
 import { Secp256k1Signer } from "./libsecp256k1-signer"
-import { EnclavePolicySigner, SignedValidityV1Schema } from "./policy-signer"
-import { EnclaveSession, processFrame } from "./rpc"
+import { type EnclavePolicy, EnclavePolicySigner, SignedValidityV1Schema } from "./policy-signer"
+import { EnclaveSession, SERVER_LIMITS, processFrame } from "./rpc"
 import { SignatureBudget } from "./signature-budget"
 import { SignerWithBudget } from "./signer-with-budget"
-import {
-	FAULT_AMOUNT,
-	REFUSED_AMOUNT,
-	STUB_POLICY,
-	type StubShape,
-	largestAnswerRequest,
-	largestValidityRequest,
-	stubValidityRequest,
-} from "./testing/stub-validity"
+import { call, reapChildEnclaves, roundTripOrClosed, startChildEnclave } from "./testing/child-enclave"
+import { FAULT_AMOUNT, REFUSED_AMOUNT, STUB_POLICY } from "./testing/stub-validity"
 import { createEnclaveKeyMaterial } from "./worker-data"
+import { IN_FLIGHT_BYTES_MAX } from "./worker-pool"
+
+type Hex = `0x${string}`
+
+const word = (n: bigint): Hex => `0x${n.toString(16).padStart(64, "0")}`
+
+const witness = () => new MembershipWitness(L1_TO_L2_MSG_TREE_HEIGHT, 0n, Array(L1_TO_L2_MSG_TREE_HEIGHT).fill(Fr.ZERO) as never)
+
+async function preimage(): Promise<InstancePreimage> {
+	return {
+		salt: Fr.random(),
+		deployer: await AztecAddress.random(),
+		contractClassId: Fr.random(),
+		publicKeys: await PublicKeys.random(),
+		constructorArgs: [Fr.random(), Fr.random(), Fr.random()],
+	}
+}
+
+/** What a stand-in request holds: its claims' nullifiers and amounts, its outputs' randomness, how many exits. */
+type StubShape = { nullifiers: bigint[]; amount?: bigint; outputs?: bigint[]; exits?: number; salt?: bigint }
+
+/** A request the schema takes and `STUB_POLICY` reads as `shape` says; `salt` lands in every claim and nowhere in the body. */
+async function stubValidityRequest(shape: StubShape): Promise<ValidityRequestV1> {
+	const recipient = await AztecAddress.random()
+	return {
+		core: SYNTHETIC_CORE,
+		proof: {
+			erc20: "0xe200000000000000000000000000000000000e20",
+			metadata: { nameWord: word(0x5359n), symbolWord: word(0x53n), decimals: 6 },
+			register: witness(),
+			hubPreimage: await preimage(),
+			aspRegistryPreimage: await preimage(),
+		},
+		anchor: BlockHeader.empty(),
+		kind: "claims",
+		spends: [],
+		claims: shape.nullifiers.map((n) => ({
+			salt: new Fr(shape.salt ?? 7n),
+			recipient,
+			label: new Fr(1000n),
+			changePrecommitment: new Fr(3n),
+			nullifier: new Fr(n),
+			amount: shape.amount ?? 25n,
+			message: witness(),
+		})),
+		outputs: (shape.outputs ?? []).map((r) => ({ owner: recipient, label: new Fr(1000n), value: 5n, randomness: new Fr(r) })),
+		exits: Array.from({ length: shape.exits ?? 0 }, (_, i) => ({
+			kind: "ragequit" as const,
+			payee: "0x00000000000000000000000000000000000000Ee",
+			parts: [{ label: new Fr(BigInt(2000 + i)), amount: 1n }],
+		})),
+	}
+}
+
+/** The request whose answer is the largest a validity body can be: every list at its per-transaction bound. */
+function largestAnswerRequest(): Promise<ValidityRequestV1> {
+	const n = (k: number, from: bigint) => Array.from({ length: k }, (_, i) => Fr.MODULUS - 1n - from - BigInt(i))
+	return stubValidityRequest({
+		nullifiers: n(MAX_NULLIFIERS_PER_TX, 0n),
+		outputs: n(MAX_NOTE_HASHES_PER_TX, 1000n),
+		exits: MAX_L2_TO_L1_MSGS_PER_TX,
+	})
+}
+
+/**
+ * The largest request the schema takes: every list at its bound, each spend with the widest creation hints, every
+ * integer at its widest. The schema bounds spends and claims apart, so this is larger than any request the policy passes.
+ */
+async function largestValidityRequest(): Promise<ValidityRequestV1> {
+	const widest = new Fr(Fr.MODULUS - 1n)
+	const [uint, u64, root] = [10n ** 78n - 1n, 2n ** 64n - 1n, Fr.MODULUS - 1n]
+	const settle = largestSettleRequest((await settleWorld(SYNTHETIC_CORE)).request)
+	const base = await largestAnswerRequest()
+	const spend = {
+		owner: await CompleteAddress.random(),
+		label: widest,
+		value: uint,
+		randomness: widest,
+		binder: { kind: "masterNhk" as const, nhkM: GrumpkinScalar.random() },
+		creation: {
+			tx: {
+				anchorRelation: {
+					kind: "txBlockIsAncestorOfAnchor" as const,
+					archiveMembershipWitness: settle.tx.archiveMembershipWitness,
+				},
+				txEffectsHints: settle.tx.txEffectsHints,
+			},
+			reg: settle.reg,
+		},
+	}
+	const member = {
+		label: widest,
+		path: { index: Number.MAX_SAFE_INTEGER, depth: LABEL_PATH_MAX_SIBLINGS, siblings: Array(LABEL_PATH_MAX_SIBLINGS).fill(widest) },
+	}
+	return {
+		...base,
+		proof: { ...base.proof, metadata: { ...base.proof.metadata, decimals: 255 } },
+		spends: Array.from({ length: MAX_NULLIFIERS_PER_TX }, () => spend),
+		claims: base.claims.map((c) => ({ ...c, amount: uint })),
+		outputs: base.outputs.map((o) => ({ ...o, value: uint })),
+		exits: base.exits.map((e) => ({ ...e, parts: Array(MAX_EXIT_PARTS).fill({ ...e.parts[0]!, amount: uint }) })),
+		asp: {
+			liveness: {
+				record: { sequence: u64, poolRoot: root, birthRoot: root, l1Block: u64, rootTime: u64, root, priorRoot: root },
+				signedAt: u64,
+				signature: `0x${"ff".repeat(65)}`,
+			},
+			members: Array.from({ length: MAX_NULLIFIERS_PER_TX }, () => member),
+		},
+	}
+}
 
 /** secp256k1's group order over two: a low-s signature's `s` is at most this. */
 const HALF_N = 0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0n
 
 /**
- * A session under `STUB_POLICY` whose worker-side cosigner is answered by the main thread's `answerAsk`, as the pool
- * answers it; the attestation document is `documentBytes` long. Requests go in sealed by `@pp/tee-seal`, the wallet's
- * sealer.
+ * A session under `policy` whose worker-side cosigner is answered by the main thread's `answerAsk`, as the pool answers
+ * it; the attestation document is `documentBytes` long. Requests go in sealed by `@pp/tee-seal`, the wallet's sealer.
  */
-async function enclave({ limit = 10, documentBytes = 0 } = {}) {
+async function enclave({ limit = 10, documentBytes = 0, policy = STUB_POLICY as EnclavePolicy } = {}) {
 	const material = await createEnclaveKeyMaterial({
 		attest: (userData) => Promise.resolve(Buffer.concat([userData, Buffer.alloc(Math.max(0, documentBytes - userData.length))])),
 	})
@@ -56,7 +172,8 @@ async function enclave({ limit = 10, documentBytes = 0 } = {}) {
 	const port: PortCosigner = new PortCosigner((ask) =>
 		queueMicrotask(() => port.answer(answerAsk(main, ask, (stage) => faults.push(stage)))),
 	)
-	const session = new EnclaveSession(material, new EnclavePolicySigner(STUB_POLICY, port))
+	const checked = { ...policy, checkValidity: vi.fn(policy.checkValidity) }
+	const session = new EnclaveSession(material, new EnclavePolicySigner(checked, port))
 	const { publicKey } = material.encryptionKeypair
 	const point = { x: new Uint8Array(publicKey.x.toBuffer()), y: new Uint8Array(publicKey.y.toBuffer()) }
 
@@ -74,23 +191,25 @@ async function enclave({ limit = 10, documentBytes = 0 } = {}) {
 	}
 	const ask = async (params: unknown, method = "signValidity", pad = "") => send(await seal(jsonStringify({ method, params }) + pad))
 
-	return { material, budget, signer, validity, faults, session, seal, send, ask }
+	return { material, budget, signer, validity, faults, session, checkValidity: checked.checkValidity, seal, send, ask }
 }
 
+const plainError = (code: string) => JSON.stringify({ ok: false, error: code }).padEnd(RESPONSE_FLOOR_BYTES, " ")
 const sealedError = (code: string) => JSON.stringify({ ok: false, error: code }).padEnd(SEALED_RESPONSE_FLOOR_BYTES, " ")
 const signed = (inner: string) => SignedValidityV1Schema.parse(JSON.parse(inner).result)
 const request = (shape: StubShape) => stubValidityRequest(shape)
 const hexOf = (n: bigint) => new Fr(n).toString()
+/** About `bytes` of `[{},{},…]`, the shape `JSON.parse` grows most. */
+const emptyObjects = (bytes: number) => `[${"{},".repeat(Math.floor(bytes / 3) - 1)}{}]`
 
 afterEach(() => vi.restoreAllMocks())
 
-describe("signValidity", () => {
+describe("signValidity in a session", () => {
 	it("signs the body the policy returns, with the enclave's key over its digest, low s, for one unit", async () => {
 		const { ask, budget, signer } = await enclave()
 		const { inner } = await ask(await request({ nullifiers: [5n], outputs: [6n], exits: 1 }))
 		expect(inner).toHaveLength(SEALED_RESPONSE_FLOOR_BYTES)
-		const s1 = signed(inner)
-		const { signer: address, signature, ...body } = s1
+		const { signer: address, signature, ...body } = signed(inner)
 		expect(body.requiredNullifiers).toEqual([hexOf(5n)])
 		expect(address).toBe(signer.address.toString())
 		const sig = Signature.fromString(signature)
@@ -100,12 +219,12 @@ describe("signValidity", () => {
 		expect(budget.remaining()).toBe(9)
 	})
 
-	it("refuses an unsealed request before reading it, and spends nothing", async () => {
-		const { session, budget, validity } = await enclave()
+	it("refuses an unsealed request without checking it, and spends nothing", async () => {
+		const { session, budget, checkValidity } = await enclave()
 		const params = await request({ nullifiers: [5n] })
 		const text = await processFrame(session, Buffer.from(jsonStringify({ method: "signValidity", params })))
-		expect(text).toBe(JSON.stringify({ ok: false, error: "METHOD_REFUSED" }).padEnd(RESPONSE_FLOOR_BYTES, " "))
-		expect([budget.remaining(), validity.size.memo]).toEqual([10, 0])
+		expect(text).toBe(plainError("METHOD_REFUSED"))
+		expect([budget.remaining(), checkValidity.mock.calls.length]).toEqual([10, 0])
 	})
 
 	it("answers a replayed ciphertext and a fresh repeat with the first signature, for one unit", async () => {
@@ -116,6 +235,19 @@ describe("signValidity", () => {
 		expect((await send(sealed)).inner).toBe(first.inner)
 		expect((await ask(req)).inner).toBe(first.inner)
 		expect([budget.remaining(), validity.countOf(hexOf(5n))]).toEqual([9, 1])
+	})
+
+	it("answers every recorded ciphertext, replayed in the order signed, for nothing once the budget is spent", async () => {
+		const { seal, send, budget, validity } = await enclave({ limit: 6 })
+		const sealed = await Promise.all(
+			[1n, 2n, 3n, 4n, 5n, 6n].map(async (n) =>
+				seal(jsonStringify({ method: "signValidity", params: await request({ nullifiers: [n] }) })),
+			),
+		)
+		const first = []
+		for (const s of sealed) first.push((await send(s)).inner)
+		for (let pass = 0; pass < 2; pass++) for (const [i, s] of sealed.entries()) expect((await send(s)).inner).toBe(first[i])
+		expect([budget.remaining(), ...[1n, 2n, 3n, 4n, 5n, 6n].map((n) => validity.countOf(hexOf(n)))]).toEqual([0, 1, 1, 1, 1, 1, 1])
 	})
 
 	it("signs at most its cap of bodies requiring one nullifier, then answers CAP_REACHED and spends nothing", async () => {
@@ -149,6 +281,45 @@ describe("signValidity", () => {
 		expect(validity.countOf(hexOf(x))).toBe(1)
 	})
 
+	it("answers UNAVAILABLE when a check throws anything but its own method's refusal, and spends nothing", async () => {
+		const wrong = [
+			new SettleRefusedError("S2_NULLIFIERS" as never),
+			new RpcError("CAP_REACHED"),
+			new ValidityRefusedError("0xdeadbeef" as never),
+			new Error("a fault"),
+		]
+		for (const err of wrong) {
+			const throws = { ...STUB_POLICY, checkValidity: () => Promise.reject(err), checkSettle: () => Promise.reject(err) }
+			const { ask, budget, session } = await enclave({ policy: throws })
+			expect((await ask(await request({ nullifiers: [5n] }))).inner).toBe(sealedError("UNAVAILABLE"))
+			const settle = jsonStringify({ method: "cosignSettle", params: (await settleWorld(SYNTHETIC_CORE)).request })
+			const expected = err instanceof SettleRefusedError ? plainError("S2_NULLIFIERS") : plainError("UNAVAILABLE")
+			expect(await processFrame(session, Buffer.from(settle))).toBe(expected)
+			expect(budget.remaining()).toBe(10)
+		}
+		const syncRefusal = {
+			...STUB_POLICY,
+			checkValidity: () => {
+				throw new ValidityRefusedError(VALIDITY_REFUSALS[0])
+			},
+		}
+		expect((await (await enclave({ policy: syncRefusal })).ask(await request({ nullifiers: [5n] }))).inner).toBe(
+			sealedError(VALIDITY_REFUSALS[0]),
+		)
+	})
+
+	it("answers the body's five fields and the signature, in one size, whatever else the check returns", async () => {
+		const extra: EnclavePolicy = {
+			...STUB_POLICY,
+			checkValidity: async (r) => ({ ...(await STUB_POLICY.checkValidity(r)), x: "x".repeat(30_000) }) as never,
+		}
+		const { inner } = await (await enclave({ policy: extra })).ask(await request({ nullifiers: [5n] }))
+		expect(inner).toHaveLength(SEALED_RESPONSE_FLOOR_BYTES)
+		expect(Object.keys(JSON.parse(inner).result).sort()).toEqual(
+			["anchorBlockHash", "exitMessageHashes", "linkHash", "requiredNullifiers", "signature", "signer", "siloedNoteHashes"].sort(),
+		)
+	})
+
 	it("answers every outcome, and an attestation of a 16 KiB document, in one size", async () => {
 		const { ask, budget } = await enclave({ limit: MAX_DIGESTS_PER_NULLIFIER + 2, documentBytes: 16 * 1024 })
 		const outcomes = [
@@ -180,8 +351,8 @@ describe("signValidity", () => {
 		expect(new Set(outcomes.map(({ response }) => response.length)).size).toBe(1)
 	})
 
-	it("takes the largest request the schema takes, sealed in one frame, and refuses one past the cap unread", async () => {
-		const { ask, seal, send, budget } = await enclave()
+	it("takes the largest request the schema takes, sealed in one frame, and refuses one past the cap undecoded", async () => {
+		const { seal, send, budget, checkValidity } = await enclave()
 		const largest = await largestValidityRequest()
 		const inner = jsonStringify({ method: "signValidity", params: largest })
 		await expect(ValidityRequestV1Schema.parseAsync(JSON.parse(inner).params)).resolves.toBeDefined()
@@ -190,9 +361,20 @@ describe("signValidity", () => {
 		const sealed = await seal(inner + " ".repeat(cap - inner.length))
 		expect(frame(sealed.outer).length).toBeLessThanOrEqual(MAX_MESSAGE_SIZE)
 		expect(signed((await send(sealed)).inner).requiredNullifiers).toHaveLength(largest.claims.length)
-		expect((await ask(largest, "signValidity", " ".repeat(cap - inner.length + 1))).inner).toBe(sealedError("REQUEST_MALFORMED"))
-		expect(budget.remaining()).toBe(9)
+		const parse = vi.spyOn(JSON, "parse")
+		const past = inner + " ".repeat(cap - inner.length + 1)
+		expect((await send(await seal(past))).inner).toBe(sealedError("REQUEST_MALFORMED"))
+		expect(parse.mock.calls.some(([text]) => text === past)).toBe(false)
+		expect([budget.remaining(), checkValidity.mock.calls.length]).toEqual([9, 1])
 	}, 60_000)
+
+	it("parses a frame past the plaintext cap only if it is shaped as a sealed envelope", async () => {
+		const { session } = await enclave()
+		const parse = vi.spyOn(JSON, "parse")
+		const amplifying = `{"method":"getAttestation","params":${emptyObjects(256 * 1024)}}`
+		expect(await processFrame(session, Buffer.from(amplifying))).toBe(plainError("REQUEST_MALFORMED"))
+		expect(parse.mock.calls.some(([text]) => text === amplifying)).toBe(false)
+	})
 
 	it("answers a cap hit and an exhausted budget with different codes, and never a byte of the request", async () => {
 		const errors = vi.spyOn(console, "error").mockImplementation(() => {})
@@ -205,10 +387,146 @@ describe("signValidity", () => {
 			answers.push(inner, response)
 			return JSON.parse(inner).error
 		}
+		// The stand-in's fault carries the salt in its message; only the class name may reach stderr.
+		expect(await askWith({ nullifiers: [4n], amount: FAULT_AMOUNT })).toBe("UNAVAILABLE")
 		for (let i = 0; i < MAX_DIGESTS_PER_NULLIFIER; i++) await askWith({ nullifiers: [5n], outputs: [BigInt(i)] })
 		expect(await askWith({ nullifiers: [5n], outputs: [99n] })).toBe("CAP_REACHED")
 		expect(await askWith({ nullifiers: [6n] })).toBeUndefined()
 		expect(await askWith({ nullifiers: [7n] })).toBe("UNAVAILABLE")
+		expect(errors.mock.calls.flat().map(String)).toContain("[oxide-tee enclave] inner error: PolicyFault")
 		for (const text of [...answers, ...errors.mock.calls.flat().map(String)]) expect(text).not.toContain(canary)
 	})
+})
+
+/** A client of the child enclave on `port` that seals with the wallet's sealer to the encryption key the enclave attests. */
+async function sealedClient(port: number) {
+	const { userData } = await AttestationDataSchema.parseAsync(JSON.parse(await call(port, "getAttestation")).result)
+	const point = { x: new Uint8Array(userData.encPubKeyX.toBuffer()), y: new Uint8Array(userData.encPubKeyY.toBuffer()) }
+	const signer = keccak256(Buffer.concat([userData.publicKeyX.toBuffer(), userData.publicKeyY.toBuffer()])).subarray(12)
+	/** The frame for `inner` sealed to the enclave, and a send of it that resolves the opened answer, `BUSY`, or `undefined` if closed. */
+	const sealedFrame = async (inner: string) => {
+		const { payload, responseKey } = await sealRequest(point, new TextEncoder().encode(inner))
+		const bytes = frame(jsonStringify({ method: ENCRYPTED_OUTER_METHOD, payload: Buffer.from(payload).toString("base64") }))
+		return async () => {
+			const answer = await roundTripOrClosed(port, bytes)
+			if (answer === undefined) return undefined
+			const outer = JSON.parse(answer)
+			if (!outer.ok) return outer.error as string
+			return Buffer.from(await openResponse(responseKey, new Uint8Array(Buffer.from(outer.ciphertext, "base64")))).toString()
+		}
+	}
+	const callSealed = async (method: string, params?: unknown) => (await sealedFrame(jsonStringify({ method, params })))()
+	return { signer, sealedFrame, callSealed }
+}
+
+afterAll(reapChildEnclaves)
+
+describe("signValidity in an enclave process under the stand-in policy", () => {
+	let port: number
+	let client: Awaited<ReturnType<typeof sealedClient>>
+
+	beforeAll(async () => {
+		;({ port } = await startChildEnclave({ PP_TEE_MOCK_STUB_POLICY: "1" }))
+		client = await sealedClient(port)
+	}, 60_000)
+
+	const ask = async (shape: StubShape) => (await client.callSealed("signValidity", await stubValidityRequest(shape)))!
+
+	it("signs a request the wallet sealed, with the attested key, over the body it answers", async () => {
+		const answer = await ask({ nullifiers: [5n], outputs: [6n], exits: 1 })
+		expect(answer).toHaveLength(SEALED_RESPONSE_FLOOR_BYTES)
+		const { signer, signature, ...body } = SignedValidityV1Schema.parse(JSON.parse(answer).result)
+		expect(signer).toBe(`0x${client.signer.toString("hex")}`)
+		const recovered = recoverAddress(Buffer32.fromString(validityDigestV1(body)), Signature.fromString(signature))
+		expect(recovered.toBuffer().equals(client.signer)).toBe(true)
+	}, 60_000)
+
+	it("signs one nullifier's cap of bodies and no more when more are asked on two workers at once", async () => {
+		const shapes = Array.from({ length: MAX_DIGESTS_PER_NULLIFIER + 4 }, (_, i) => ({ nullifiers: [77n], outputs: [BigInt(i)] }))
+		const answers = await Promise.all([...shapes, shapes[0]!].map(ask))
+		const signedAnswers = answers.filter((a) => JSON.parse(a).ok)
+		expect(new Set(signedAnswers.map((a) => JSON.parse(a).result.signature)).size).toBe(MAX_DIGESTS_PER_NULLIFIER)
+		expect(answers.filter((a) => JSON.parse(a).error === "CAP_REACHED")).toHaveLength(answers.length - signedAnswers.length)
+	}, 60_000)
+})
+
+describe("an enclave process under the stand-in policy whose key may sign its cap and one more", () => {
+	it("shares one budget across methods, answers a cap hit and an exhausted budget apart, and leaks no request byte", async () => {
+		const enclave = await startChildEnclave({
+			PP_TEE_MOCK_STUB_POLICY: "1",
+			PP_TEE_MOCK_SIGNATURE_LIMIT: String(MAX_DIGESTS_PER_NULLIFIER + 1),
+		})
+		const closed = new Promise<number | null>((resolve) => enclave.child.once("close", resolve))
+		const { callSealed } = await sealedClient(enclave.port)
+		const canary = randomBytes(31).toString("hex")
+		const answers: (string | undefined)[] = []
+		const ask = async (shape: StubShape) => {
+			const answer = await callSealed("signValidity", {
+				...(await stubValidityRequest({ ...shape, salt: BigInt(`0x${canary}`) })),
+				canary,
+			})
+			answers.push(answer)
+			return answer === undefined ? "closed" : (JSON.parse(answer).error ?? "signed")
+		}
+		expect(await ask({ nullifiers: [4n], amount: FAULT_AMOUNT })).toBe("UNAVAILABLE")
+		for (let i = 0; i < MAX_DIGESTS_PER_NULLIFIER; i++) expect(await ask({ nullifiers: [5n], outputs: [BigInt(i)] })).toBe("signed")
+		expect(await ask({ nullifiers: [5n], outputs: [99n] })).toBe("CAP_REACHED")
+		// The last unit goes to a settle: the two methods spend one budget.
+		const settle = JSON.parse(await call(enclave.port, "cosignSettle", (await settleWorld(SYNTHETIC_CORE)).request))
+		expect(SettleV2Schema.parse(settle.result)).toBeDefined()
+		expect(["UNAVAILABLE", "closed"]).toContain(await ask({ nullifiers: [7n] }))
+		expect(await closed).toBe(1)
+		for (const text of [...answers, enclave.output()]) expect(text ?? "").not.toContain(canary)
+	}, 60_000)
+})
+
+describe("an enclave process whose attestation would outgrow the sealed floor", () => {
+	it("does not start", async () => {
+		await expect(startChildEnclave({ PP_TEE_MOCK_ATTESTATION_BYTES: String(20 * 1024) })).rejects.toThrow("fatal")
+	}, 60_000)
+})
+
+describe("an enclave process under the image's policy", () => {
+	it("answers a sealed validity request as a fault, in the sealed size, signing nothing", async () => {
+		const enclave = await startChildEnclave({ PP_TEE_MOCK_SIGNATURE_LIMIT: "1" })
+		const { callSealed } = await sealedClient(enclave.port)
+		const answer = await callSealed("signValidity", await stubValidityRequest({ nullifiers: [5n] }))
+		expect(answer).toBe(sealedError("UNAVAILABLE"))
+		// The key's one signature is still there for a settle.
+		const settle = JSON.parse(await call(enclave.port, "cosignSettle", (await settleWorld(SYNTHETIC_CORE)).request))
+		expect(SettleV2Schema.parse(settle.result)).toBeDefined()
+	}, 60_000)
+})
+
+/**
+ * What the memory test lets the enclave grow by: every connection's frame, held twice while its chunks are joined, and
+ * the pool's in-flight bytes at the 30 times their size that `JSON.parse` holds for the worst shape. Without the pool's
+ * bound the test grew by 4.3 GB; with it, by 1.3 to 1.7 GB.
+ */
+const MEMORY_GROWTH_MAX = 2 * SERVER_LIMITS.maxConnections * MAX_MESSAGE_SIZE + 30 * IN_FLIGHT_BYTES_MAX
+
+/** The resident set's high-water mark of process `pid`, in bytes, from Linux's `/proc`. */
+const peakRss = (pid: number) => Number(/VmHWM:\s+(\d+) kB/.exec(readFileSync(`/proc/${pid}/status`, "utf8"))![1]) * 1024
+const currentRss = (pid: number) => Number(/VmRSS:\s+(\d+) kB/.exec(readFileSync(`/proc/${pid}/status`, "utf8"))![1]) * 1024
+
+describe.skipIf(process.platform !== "linux")("an enclave process under requests built to fill its memory", () => {
+	it(`holds its growth under ${(MEMORY_GROWTH_MAX / 2 ** 30).toFixed(1)} GiB while 64 connections each send the largest amplifying request`, async () => {
+		const enclave = await startChildEnclave({ PP_TEE_MOCK_STUB_POLICY: "1" })
+		const pid = enclave.child.pid!
+		const { sealedFrame } = await sealedClient(enclave.port)
+		// A request the policy passes, carrying an extra key the schema strips: the parse holds its tree for the whole check.
+		const params = jsonStringify(await stubValidityRequest({ nullifiers: [5n] }))
+		const prefix = `{"method":"signValidity","params":{"junk":`
+		const room = RPC_METHODS.signValidity.maxBytes - prefix.length - params.length - 2
+		const inner = `${prefix}${emptyObjects(room)},${params.slice(1)}}`
+		expect(inner.length).toBeLessThanOrEqual(RPC_METHODS.signValidity.maxBytes)
+		const send = await sealedFrame(inner)
+		const before = currentRss(pid)
+		const answers = await Promise.all(Array.from({ length: 64 }, () => send()))
+		const growth = peakRss(pid) - before
+		const codes = answers.map((a) => (a === undefined ? "closed" : a === "BUSY" ? a : (JSON.parse(a).error ?? "signed")))
+		expect(new Set(codes)).toEqual(new Set(["signed", "BUSY"]))
+		expect(growth).toBeLessThan(MEMORY_GROWTH_MAX)
+		expect(await send()).toMatch(/"ok":true/)
+	}, 120_000)
 })

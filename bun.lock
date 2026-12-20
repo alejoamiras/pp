@@ -317,7 +317,6 @@
         "@aztec-labs/constants": "6.0.0",
         "@aztec-labs/foundation": "6.0.0",
         "@hpke/core": "catalog:",
-        "@pp/bridge-spec": "workspace:*",
         "@pp/tee-policy": "workspace:*",
         "secp256k1": "5.0.1",
         "zod": "catalog:",
