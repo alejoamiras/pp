@@ -35,6 +35,10 @@ Wrappers that spread the transport (`laggingTolerant`, pool-client's `recordingH
 `BOUNDED_HTTP_KEY`. Each caller pins its transport's key and timeout in a test. A wrapper that retries on its own
 multiplies the bound: `laggingTolerant` retries a block read up to 3 more times.
 
+`boundedFetch(maxRetryAfterS?)` is the `fetch` that `boundedHttp` gives viem: body read and capped within the attempt's
+timeout, Retry-After clamped. Pass it as `fetchFn` to a viem `http` that `boundedHttp` cannot build, such as one from
+another copy of viem; that transport keeps the `timeout` and `retryCount` its caller sets.
+
 ## Limits
 
 - A per-request `signal` (viem's `request(args, { signal })`) replaces viem's timer, so such a read is bounded by that
