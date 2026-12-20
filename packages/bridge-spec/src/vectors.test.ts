@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
+import { MAX_L2_TO_L1_MSGS_PER_TX, MAX_NULLIFIERS_PER_TX } from "@aztec-labs/constants"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { encodeFunctionData, type Hex, hexToBigInt, hexToBytes, parseAbi, parseSignature, recoverAddress, recoverPublicKey } from "viem"
@@ -104,7 +105,7 @@ const FLOORS: Record<string, number> = {
 	validity: 18,
 	validitySignature: 10,
 	registerSigner: 12,
-	validityDiscovery: 22,
+	validityDiscovery: 28,
 }
 const TS_REJECTION_CODES = [
 	"SecretHashOutOfRange",
@@ -445,18 +446,21 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 			rollupVersion: b(r.rollupVersion),
 		}
 		const leaf = async () => (await registerSignerLeaf(core, hexToBytes(v.signerKey), v.registrationLeafIndex)).toString()
-		return v.registrationLeafIndex < 1n << 36n && r.rootMatches === true && (await leaf()) === r.registeredLeaf
+		const atWitness = v.registrationLeafIndex === b(r.registeredIndex)
+		return v.registrationLeafIndex < 1n << 36n && atWitness && r.rootMatches === true && (await leaf()) === r.registeredLeaf
 	}
 	// Discovery's verdict from the spec's readers, check by check in its order: the first refusal, or 0 when taken.
 	async function discoveryVerdict(r: Row): Promise<number> {
 		const list = (k: string) => (r[k] as Hex[]).map(b)
+		// A transaction effect's arrays, zero-padded as the protocol pads them.
+		const padded = (k: string, n: number) => [...list(k), ...Array<bigint>(n - list(k).length).fill(0n)]
 		const within = (items: readonly Hex[], set: bigint[]) => items.every((x) => b(x) !== 0n && set.includes(b(x)))
 		const v = await discoveryRecord(list("header"), list("payload"))
 		if (v === undefined) return 1
 		if (v.linkHash !== s(r.linkHash)) return 2
 		if (v.siloedNoteHashes.filter((h) => b(h) === b(r.siloedNoteHash)).length !== 1) return 3
-		if (!within(v.requiredNullifiers, list("nullifiers"))) return 4
-		if (!within(v.exitMessageHashes, list("exits"))) return 5
+		if (!within(v.requiredNullifiers, padded("nullifiers", MAX_NULLIFIERS_PER_TX))) return 4
+		if (!within(v.exitMessageHashes, padded("exits", MAX_L2_TO_L1_MSGS_PER_TX))) return 5
 		if (!(await registeredIn(r, v))) return 6
 		return signedUnderKey(v) ? 0 : 7
 	}
