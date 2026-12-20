@@ -13,7 +13,7 @@ import {
 const ok = { ok: true, payload: `0x${"ab".repeat(80)}`, responseKey: `0x${"cd".repeat(16)}` }
 
 describe("wallet schema", () => {
-	it("refuses with one closed list, checked in this order", () => {
+	it("refuses with one closed list, the wallet's own checks in order and the pin's codes in between", () => {
 		expect(WALLET_REFUSALS).toEqual([
 			"INVALID_REQUEST",
 			"PIN_MISSING",

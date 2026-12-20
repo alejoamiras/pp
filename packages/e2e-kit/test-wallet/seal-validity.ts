@@ -30,8 +30,8 @@ export interface SealValidityDeps {
 }
 
 /**
- * The `nhkM` of each account imported for the bridge, kept in memory only and never serialized. An account imported
- * any other way leaves nothing here, so it can never be sealed.
+ * The `nhkM` of each account imported for the bridge, kept in memory only; it leaves this store only inside the
+ * plaintext `sealValidity` seals. An account imported any other way leaves nothing here, so it can never be sealed.
  */
 export class BridgeKeys {
 	readonly #nhk = new Map<string, GrumpkinScalar>()
