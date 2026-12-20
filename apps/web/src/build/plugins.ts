@@ -125,12 +125,18 @@ function initialChunks(chunks: readonly ChunkView[]): Set<string> {
  * Build-time-only code in a stack bundle. The derivation, the stack's own packages and every contract
  * artifact are refused anywhere in the module graph (reachable code, even if tree-shaken, means an import path exists),
  * except the SponsoredFPC artifact, which may sit only in the chunk `sessionEntry` heads and only
- * while no entry reaches that chunk statically: the page then fetches it at sign-in, never at load.
+ * while no entry reaches that chunk statically: the page then fetches it at sign-in, never at load. A file in `copies`
+ * reaches no chunk, so none of them is allowed as a copy.
  */
-export function buildOnlyLeaks(moduleIds: Iterable<string>, chunks: readonly ChunkView[], sessionEntry: string): string[] {
-	const refused = (id: string) =>
-		BUILD_DERIVATION.test(id) || STACK_PACKAGES.test(id) || (CONTRACT_ARTIFACTS.test(id) && !SESSION_ONLY.test(id))
-	const leaks = [...moduleIds].filter((id) => refused(located(id))).map((id) => `module ${id}`)
+export function buildOnlyLeaks(
+	moduleIds: Iterable<string>,
+	chunks: readonly ChunkView[],
+	sessionEntry: string,
+	copies: Iterable<string> = [],
+): string[] {
+	const buildOnly = (id: string) => BUILD_DERIVATION.test(id) || STACK_PACKAGES.test(id) || CONTRACT_ARTIFACTS.test(id)
+	const leaks = [...moduleIds].filter((id) => buildOnly(located(id)) && !SESSION_ONLY.test(located(id))).map((id) => `module ${id}`)
+	for (const file of copies) if (buildOnly(located(file))) leaks.push(`module ${file}`)
 	const initial = initialChunks(chunks)
 	for (const c of chunks) {
 		if (c.facadeModuleId !== null && located(c.facadeModuleId) === sessionEntry && !initial.has(c.fileName)) continue
@@ -212,10 +218,10 @@ export function stackBuildGuard(appRoot: string): { page: Plugin; worker: () => 
 	const requestAdapter = join(app, "src", "data", "adapters", "requests.ts")
 	const derivation = join(app, "src", "build", "sponsored-fpc.ts")
 	const inlined = inlineForms([...(existsSync(fixturesDir) ? packageFiles(fixturesDir) : []), derivation].filter(existsSync))
-	const codeLeaks = (paths: string[], chunks: readonly ChunkView[], files: BundleFile[]) => [
-		...fixtureLeaks(paths, files, fixturesDir),
+	const codeLeaks = (ids: string[], copies: string[], chunks: readonly ChunkView[], files: BundleFile[]) => [
+		...fixtureLeaks([...ids, ...copies], files, fixturesDir),
 		...inlinedCopies(files, inlined),
-		...buildOnlyLeaks(paths, chunks, sessionEntry),
+		...buildOnlyLeaks(ids, chunks, sessionEntry, copies),
 	]
 	const checked = workerRecord("stack-build guard")
 	const worker = (): Plugin => {
@@ -230,7 +236,7 @@ export function stackBuildGuard(appRoot: string): { page: Plugin; worker: () => 
 				order: "post",
 				handler(_options, bundle) {
 					const ids = [...this.getModuleIds()]
-					const leaks = codeLeaks([...ids, ...copiedFiles(bundle, root)], chunkViews(bundle), bundleFiles(bundle))
+					const leaks = codeLeaks(ids, copiedFiles(bundle, root), chunkViews(bundle), bundleFiles(bundle))
 					if (leaks.length > 0)
 						this.error(`a stack build's worker ships fixture or build-time-only code:\n  ${leaks.join("\n  ")}`)
 					refuseUnchecked(this, ids, bundle, checked)
@@ -261,7 +267,7 @@ export function stackBuildGuard(appRoot: string): { page: Plugin; worker: () => 
 		writeBundle(options, bundle) {
 			refuseUnchecked(this, ids, bundle, checked)
 			const files = readOutput(options.dir ?? outDir)
-			const leaks = codeLeaks([...ids, ...copiedFiles(bundle, root)], chunks, files)
+			const leaks = codeLeaks(ids, copiedFiles(bundle, root), chunks, files)
 			if (leaks.length > 0) this.error(`stack build ships fixture or build-time-only code:\n  ${leaks.join("\n  ")}`)
 			const early = barretenbergLeaks(chunks, imports, requestAdapter)
 			if (early.length > 0) this.error(`stack build loads Barretenberg before it is needed:\n  ${early.join("\n  ")}`)

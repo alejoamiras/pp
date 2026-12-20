@@ -1,9 +1,9 @@
 import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { dirname, join, sep } from "node:path"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
-import { resolveExportedAsset } from "@nulo-sh/resolve-asset"
+import { resolveExportedAsset, resolvePackageAsset } from "@nulo-sh/resolve-asset"
 import { build, createLogger, type Plugin, resolveConfig } from "vite"
-import { expect, test, vi } from "vitest"
+import { expect, onTestFinished, test, vi } from "vitest"
 import { APP_ROOT, scratchDir } from "../../scripts/proc"
 import { REGISTERED } from "../data/registered-artifacts"
 import { MANIFEST } from "./fixtures/stack-manifest"
@@ -244,6 +244,7 @@ const LARGE = `export const pad = "${"x".repeat(5000)}"`
 const workerApp = (main: string, files: Record<string, string>) => ({
 	"node_modules/@aztec-labs/foundation/dest/crypto/sync/index.js": "export const h = 1",
 	"node_modules/@aztec-labs/noir-contracts.js/artifacts/token_contract-Token.json": '{ "name": "Token" }',
+	"node_modules/@aztec-labs/noir-contracts.js/artifacts/sponsored_fpc_contract-SponsoredFPC.json": JSON.stringify({ pad: LARGE }),
 	"packages/local-stack/src/accounts.ts": 'export const sender = "stack"',
 	"packages/local-stack/src/stack.ts": LARGE,
 	"packages/pp-env/src/index.ts": 'export const env = "env"',
@@ -344,6 +345,13 @@ test("a real stack build fails a worker that holds fixture or build-only code, h
 	)
 	await expect(page('console.log(new URL("./data/fixtures/index.ts", import.meta.url).href)')).rejects.toThrow(
 		new RegExp(`${pageRefused.source}assets/index-[\\w-]+\\.js holds .*fixtures[\\\\/]index\\.ts inline`),
+	)
+	// A copied artifact reaches no chunk, so the session chunk's allowance never applies to it.
+	const fpcCopy =
+		'console.log(new URL("../node_modules/@aztec-labs/noir-contracts.js/artifacts/sponsored_fpc_contract-SponsoredFPC.json", import.meta.url).href)'
+	await expect(page(fpcCopy)).rejects.toThrow(new RegExp(`${pageRefused.source}module .*sponsored_fpc_contract-SponsoredFPC\\.json`))
+	await expect(guardedBuild(workerApp(WORKER, { "src/w.ts": fpcCopy }))).rejects.toThrow(
+		new RegExp(`${WORKER_REFUSED.source}module .*sponsored_fpc_contract-SponsoredFPC\\.json`),
 	)
 	const derivation = {
 		"src/build/sponsored-fpc.ts": "export const derived = () => 'a build-time derivation'",
@@ -775,17 +783,18 @@ function postOrderedAfter(plugins: readonly Plugin[], name: string): string[] {
 
 test("in the page's own config, for the page and its workers, no generateBundle ordered post runs after the seal guard's", async () => {
 	const work = scratchDir("config-order")
+	onTestFinished(() => rmSync(work, { recursive: true, force: true }))
 	writeFileSync(join(work, "manifest.json"), JSON.stringify(MANIFEST))
-	const modes: Record<string, Record<string, string>> = {
-		production: {},
-		testnet: { PP_DEPLOYMENT: join(APP_ROOT, "src", "build", "fixtures", "testnet-own.json") },
-		sandbox: {
-			PP_DATA: "stack",
-			PP_STACK_MANIFEST: join(work, "manifest.json"),
-			PP_WEB_WALLETS: "http://127.0.0.1:40101/?profile=plain",
-		},
-	}
-	for (const [mode, env] of Object.entries(modes)) {
+	const wallets = { PP_WEB_WALLETS: "http://127.0.0.1:40101/?profile=plain" }
+	const handle = resolvePackageAsset("@pp/e2e-kit", "fixtures/build-artifacts/handle.json", { from: import.meta.url })
+	// Each mode, its variables, and whether its data comes from a stack.
+	const modes: [string, Record<string, string>, boolean][] = [
+		["production", {}, false],
+		["testnet", { PP_DEPLOYMENT: join(APP_ROOT, "src", "build", "fixtures", "testnet-own.json") }, true],
+		["sandbox", { ...wallets, PP_SANDBOX_ARTIFACTS: dirname(handle) }, false],
+		["sandbox", { ...wallets, PP_DATA: "stack", PP_STACK_MANIFEST: join(work, "manifest.json") }, true],
+	]
+	for (const [mode, env, stack] of modes) {
 		// The config reads its target from the environment: only this mode's variables are set.
 		for (const key of Object.keys(process.env)) if (key.startsWith("PP_")) vi.stubEnv(key, undefined)
 		for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value)
@@ -794,14 +803,12 @@ test("in the page's own config, for the page and its workers, no generateBundle 
 			expect(postOrderedAfter(config.plugins, "pp:seal-guard"), mode).toEqual([])
 			const worker = await config.worker.plugins([])
 			expect(postOrderedAfter(worker.plugins, "pp:seal-guard-worker"), mode).toEqual([])
-			// Stack modes guard their workers too.
 			expect(
 				worker.plugins.some((p) => p.name === "pp:stack-build-guard-worker"),
 				mode,
-			).toBe(mode !== "production")
+			).toBe(stack)
 		} finally {
 			vi.unstubAllEnvs()
 		}
 	}
-	rmSync(work, { recursive: true, force: true })
 }, 60_000)
