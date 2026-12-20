@@ -124,9 +124,11 @@ export function validityCapsule(token: AztecAddress, s1: ValidityV1): Capsule {
 /**
  * `payload` with `s1` published: its payload capsule, the number of `anchor` in the anchor capsule, and an
  * `emit_validity` call after the payload's own calls. `anchor` is the header `s1` was requested at, so the number the
- * token proves is that of the block `s1` names. Readers take one S1 per transaction under the token's tag, so a payload
+ * token proves is that of the block `s1` names. `s1` and `anchor` are read once, before the first await, from a copy
+ * of `anchor` whose hash is computed afresh. Readers take one S1 per transaction under the token's tag, so a payload
  * publishes at most one.
- * @throws as `validityCapsule`, and when `anchor` does not hash to `s1`'s `anchorBlockHash`
+ * @throws as `validityCapsule`; when `anchor` does not hash to `s1`'s `anchorBlockHash`; when `payload` already
+ *   carries a validity capsule for `token`, which the token would read in place of these
  */
 export async function withS1(
 	payload: ExecutionPayload,
@@ -134,8 +136,14 @@ export async function withS1(
 	s1: ValidityV1,
 	anchor: BlockHeader,
 ): Promise<ExecutionPayload> {
-	if ((await anchor.hash()).toBigInt() !== BigInt(s1.anchorBlockHash)) throw new Error("the anchor header is not the S1's anchor")
-	const number = new Capsule(token, VALIDITY_ANCHOR_SLOT, [new Fr(anchor.getBlockNumber())])
-	const emit = await callPayload(labelledTokenArtifact, token, "emit_validity", [], [validityCapsule(token, s1), number])
+	const reserved = (c: Capsule) =>
+		c.contractAddress.equals(token) && (c.storageSlot.equals(VALIDITY_PAYLOAD_SLOT) || c.storageSlot.equals(VALIDITY_ANCHOR_SLOT))
+	if (payload.capsules.some(reserved)) throw new Error("the payload already carries an S1 for this token")
+	const published = validityCapsule(token, s1)
+	const named = BigInt(s1.anchorBlockHash)
+	const header = anchor.clone()
+	if ((await header.hash()).toBigInt() !== named) throw new Error("the anchor header is not the S1's anchor")
+	const number = new Capsule(token, VALIDITY_ANCHOR_SLOT, [new Fr(header.getBlockNumber())])
+	const emit = await callPayload(labelledTokenArtifact, token, "emit_validity", [], [published, number])
 	return mergeExecutionPayloads([payload, emit])
 }
