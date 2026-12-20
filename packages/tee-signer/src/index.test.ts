@@ -3,6 +3,8 @@ import vectors from "@pp/bridge-spec/vectors/cosign-v2.json"
 import { cosignExitDigestV2 } from "@pp/bridge-spec/cosign"
 import { type Address, bytesToHex, type Hex, hexToBigInt, parseSignature, recoverAddress, size, slice } from "viem"
 import { privateKeyToAddress } from "viem/accounts"
+import { readFileSync } from "node:fs"
+
 import { describe, expect, it } from "vitest"
 import { attestationUserData, DEV_ENCLAVE_ENC_POINT, DEV_ENCLAVE_KEY, LOCAL_PCR0, LocalEnclave, mockAttestation } from "./index"
 
@@ -14,6 +16,10 @@ const inputOf = (c: (typeof vectors.cases)[number]) => ({
 	exitId: c.exitId as Hex,
 })
 const utf8 = (s: string) => new TextEncoder().encode(s)
+
+// A real Nitro recording's keys, and sha256(`pp.bridge.v1` ‖ them); `NitroRealFixture.t.sol` and the enclave pin it too.
+const RECORDING = new URL("../../../contracts/bridge/evm/test/fixtures/nitro-run2.TEST-ONLY-PCR0.json", import.meta.url)
+const DEPLOYED_DOMAIN_VECTOR = "0xe4241a4f0006a81ea91e6b2b63c0a823e8e25e497f1b93c11c82a8201bb9c9a2"
 
 describe("LocalEnclave", () => {
 	const enclave = new LocalEnclave(DEV_ENCLAVE_KEY)
@@ -92,6 +98,17 @@ describe("LocalEnclave", () => {
 		])
 		expect(preimage.length).toBe(140)
 		expect(attestationUserData(k)).toBe(bytesToHex(sha256(preimage)))
+	})
+
+	it("binds a real recording's keys to the vector the registry and the enclave pin", () => {
+		const { userData } = JSON.parse(readFileSync(RECORDING, "utf8")).attestation
+		const keys = {
+			pubKeyX: userData.publicKeyX,
+			pubKeyY: userData.publicKeyY,
+			encPubKeyX: userData.encPubKeyX,
+			encPubKeyY: userData.encPubKeyY,
+		}
+		expect(attestationUserData(keys)).toBe(DEPLOYED_DOMAIN_VECTOR)
 	})
 
 	it("lays the mock attestation out as PCR0 then user data, at the offsets the mock validator is given", () => {
