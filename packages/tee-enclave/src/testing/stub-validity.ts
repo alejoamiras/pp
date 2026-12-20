@@ -3,13 +3,16 @@
 import { L1_TO_L2_MSG_TREE_HEIGHT, MAX_L2_TO_L1_MSGS_PER_TX, MAX_NOTE_HASHES_PER_TX, MAX_NULLIFIERS_PER_TX } from "@aztec-labs/constants"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
+import { GrumpkinScalar } from "@aztec-labs/foundation/curves/grumpkin"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import { CompleteAddress } from "@aztec-labs/stdlib/contract"
 import { PublicKeys } from "@aztec-labs/stdlib/keys"
 import { BlockHeader } from "@aztec-labs/stdlib/tx"
 import type { ValidityBodyV1 } from "@pp/bridge-spec/aztec/validity"
-import { SYNTHETIC_CORE } from "@pp/tee-policy/fixtures/synthetic"
+import { SYNTHETIC_CORE, largestSettleRequest, settleWorld } from "@pp/tee-policy/fixtures/synthetic"
 import type { InstancePreimage, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
 import { VALIDITY_REFUSALS, ValidityRefusedError } from "@pp/tee-policy/refusals"
+import { LABEL_PATH_MAX_SIBLINGS, MAX_EXIT_PARTS } from "@pp/tee-policy/requests"
 import { checkSettle } from "@pp/tee-policy/settle"
 
 import type { EnclavePolicy } from "../policy-signer"
@@ -97,4 +100,52 @@ export function largestAnswerRequest(): Promise<ValidityRequestV1> {
 		outputs: n(MAX_NOTE_HASHES_PER_TX, 1000n),
 		exits: MAX_L2_TO_L1_MSGS_PER_TX,
 	})
+}
+
+/**
+ * The largest request the schema takes: every list at its bound, each spend with the widest creation hints, every
+ * integer at its widest. The schema bounds spends and claims apart, so this is larger than any request the policy passes.
+ */
+export async function largestValidityRequest(): Promise<ValidityRequestV1> {
+	const widest = new Fr(Fr.MODULUS - 1n)
+	const [uint, u64, root] = [10n ** 78n - 1n, 2n ** 64n - 1n, Fr.MODULUS - 1n]
+	const settle = largestSettleRequest((await settleWorld(SYNTHETIC_CORE)).request)
+	const base = await largestAnswerRequest()
+	const spend = {
+		owner: await CompleteAddress.random(),
+		label: widest,
+		value: uint,
+		randomness: widest,
+		binder: { kind: "masterNhk" as const, nhkM: GrumpkinScalar.random() },
+		creation: {
+			tx: {
+				anchorRelation: {
+					kind: "txBlockIsAncestorOfAnchor" as const,
+					archiveMembershipWitness: settle.tx.archiveMembershipWitness,
+				},
+				txEffectsHints: settle.tx.txEffectsHints,
+			},
+			reg: settle.reg,
+		},
+	}
+	const member = {
+		label: widest,
+		path: { index: Number.MAX_SAFE_INTEGER, depth: LABEL_PATH_MAX_SIBLINGS, siblings: Array(LABEL_PATH_MAX_SIBLINGS).fill(widest) },
+	}
+	return {
+		...base,
+		proof: { ...base.proof, metadata: { ...base.proof.metadata, decimals: 255 } },
+		spends: Array.from({ length: MAX_NULLIFIERS_PER_TX }, () => spend),
+		claims: base.claims.map((c) => ({ ...c, amount: uint })),
+		outputs: base.outputs.map((o) => ({ ...o, value: uint })),
+		exits: base.exits.map((e) => ({ ...e, parts: Array(MAX_EXIT_PARTS).fill({ ...e.parts[0]!, amount: uint }) })),
+		asp: {
+			liveness: {
+				record: { sequence: u64, poolRoot: root, birthRoot: root, l1Block: u64, rootTime: u64, root, priorRoot: root },
+				signedAt: u64,
+				signature: `0x${"ff".repeat(65)}`,
+			},
+			members: Array.from({ length: MAX_NULLIFIERS_PER_TX }, () => member),
+		},
+	}
 }
