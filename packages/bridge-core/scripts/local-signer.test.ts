@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process"
 import { once } from "node:events"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import * as net from "node:net"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -651,6 +651,23 @@ renameSync(ready + ".tmp", ready)
 setInterval(() => {}, 1_000)
 `
 
+const PROC = existsSync("/proc/self/stat")
+
+/** Whether, within `ms`, no process's command line names `path`; a watched group's launcher carries its registry's. */
+async function noneNames(path: string, ms: number): Promise<boolean> {
+	const named = () =>
+		readdirSync("/proc").some((pid) => {
+			if (!/^\d+$/.test(pid)) return false
+			try {
+				return readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(path)
+			} catch {
+				return false
+			}
+		})
+	for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) if (!named()) return true
+	return !named()
+}
+
 /** The services `runId` holds in the port registry at `registry`. */
 const rowsOf = (registry: string, runId: string) =>
 	existsSync(registry)
@@ -696,27 +713,49 @@ describe("the local signer: the host in front of the enclave child process", () 
 		await signer.close()
 	}, 60_000)
 
-	it("frees the port rows it was given once the process that started it dies by SIGKILL, and leaves no enclave", async () => {
-		const scratch = join(homedir(), ".cache/pp/bridge-core-tests")
-		mkdirSync(scratch, { recursive: true })
-		const run = mkdtempSync(join(scratch, "signer-sigkill-"))
-		closers.push(() => rmSync(run, { recursive: true, force: true }))
-		const [registry, ready, script] = ["ports.md", "ready", "parent.ts"].map((f) => join(run, f)) as [string, string, string]
-		writeFileSync(script, KILLED_PARENT)
-		const runId = `local-signer-sigkill-${process.pid}`
-		const parent = spawn(process.execPath, ["--no-env-file", script, runId, ready], {
-			env: { ...process.env, PP_PORTS_REGISTRY: registry },
-			stdio: "ignore",
-		})
-		closers.push(() => parent.kill("SIGKILL"))
-		await until(() => existsSync(ready))
-		const pgid = Number(readFileSync(ready, "utf8"))
-		closers.push(() => signalGroup(pgid, "SIGKILL"))
-		expect(rowsOf(registry, runId)).toEqual(["tee-signer"])
-		parent.kill("SIGKILL")
-		expect(await groupGone(pgid, 15_000)).toBe(true)
-		expect(rowsOf(registry, runId)).toEqual([])
-	}, 60_000)
+	it.skipIf(!PROC)(
+		"frees the port rows it was given once the process that started it dies by SIGKILL, and leaves no enclave",
+		async () => {
+			const scratch = join(homedir(), ".cache/pp/bridge-core-tests")
+			mkdirSync(scratch, { recursive: true })
+			const run = mkdtempSync(join(scratch, "signer-sigkill-"))
+			// Runs last. A launcher still alive may yet release into the registry under `run`, which makes `run` again: so
+			// `run` goes only once no process names it.
+			closers.push(async () => {
+				if (!(await noneNames(run, 20_000))) throw new Error(`a process still names ${run}; left in place`)
+				rmSync(run, { recursive: true, force: true })
+			})
+			const [registry, ready, script] = ["ports.md", "ready", "parent.ts"].map((f) => join(run, f)) as [string, string, string]
+			writeFileSync(script, KILLED_PARENT)
+			const runId = `local-signer-sigkill-${process.pid}`
+			const parent = spawn(process.execPath, ["--no-env-file", script, runId, ready], {
+				env: { ...process.env, PP_PORTS_REGISTRY: registry },
+				stdio: "ignore",
+			})
+			const exited = once(parent, "exit")
+			// A no-op once it has exited: the handle is gone, so no signal reaches a recycled pid.
+			closers.push(async () => {
+				parent.kill("SIGKILL")
+				await exited
+			})
+			await until(() => existsSync(ready) || parent.exitCode !== null || parent.signalCode !== null)
+			expect(existsSync(ready)).toBe(true)
+			// Signalled only while seen alive: a group seen gone may already be someone else's number.
+			let live: number | undefined = Number(readFileSync(ready, "utf8"))
+			const pgid = live
+			closers.push(async () => {
+				if (live === undefined) return
+				signalGroup(live, "SIGKILL")
+				await groupGone(live, 5_000)
+			})
+			expect(rowsOf(registry, runId)).toEqual(["tee-signer"])
+			parent.kill("SIGKILL")
+			expect(await groupGone(pgid, 15_000)).toBe(true)
+			live = undefined
+			expect(rowsOf(registry, runId)).toEqual([])
+		},
+		60_000,
+	)
 
 	it("serves the same enclave through an HTTP front when asked, and closes both fronts, then the enclave", async () => {
 		const signer = await startLocalSigner(guardOf({ proven: 7n, roots: new Map() }), LOOPBACK, {

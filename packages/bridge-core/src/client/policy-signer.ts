@@ -139,7 +139,7 @@ export type SealedValidity = { payload: Uint8Array; responseKey: Uint8Array }
  * The S1 for a sealed validity request, or the refusal: the host's in the clear, the enclave's opened with the
  * request's response key. `open` is the envelope's opener; tests replace it.
  * @throws PolicySignerRefused `RESPONSE_MALFORMED` when the answer is not an answer, its ciphertext does not open, or
- *   what it opens to is not an answer or names no result
+ *   what it opens to is not an answer or its result is not an object
  */
 export async function signValiditySealed(
 	t: SignerTransport,
@@ -156,8 +156,10 @@ export async function signValiditySealed(
 		throw new PolicySignerRefused("RESPONSE_MALFORMED")
 	}
 	const opened = parsed(new TextDecoder().decode(inner))
-	if (opened.ok && (typeof opened.result !== "object" || opened.result === null)) throw new PolicySignerRefused("RESPONSE_MALFORMED")
-	return opened as SignerAnswer<SignedValidityV1>
+	if (!opened.ok) return { ok: false, error: opened.error }
+	const { result } = opened
+	if (typeof result !== "object" || result === null || Array.isArray(result)) throw new PolicySignerRefused("RESPONSE_MALFORMED")
+	return { ok: true, result: result as SignedValidityV1 }
 }
 
 /**

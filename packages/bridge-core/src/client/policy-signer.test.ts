@@ -123,12 +123,21 @@ describe("the policy signer client", () => {
 			throw new Error("the response key does not open this ciphertext")
 		}
 		await expect(signValiditySealed(envelope.t, sealed, undecryptable)).rejects.toMatchObject({ code: "RESPONSE_MALFORMED" })
-		for (const inner of ['{"ok":true}', '{"ok":true,"result":null}', '{"ok":true,"result":7}', "null", '{"ok":false}']) {
+		for (const inner of [
+			'{"ok":true}',
+			'{"ok":true,"result":null}',
+			'{"ok":true,"result":7}',
+			'{"ok":true,"result":[]}',
+			"null",
+			'{"ok":false}',
+		]) {
 			const opens = async () => new TextEncoder().encode(inner)
 			await expect(signValiditySealed(envelope.t, sealed, opens), inner).rejects.toMatchObject({ code: "RESPONSE_MALFORMED" })
 		}
-		const refusedInside = async () => new TextEncoder().encode('{"ok":false,"error":"CAP_REACHED"}')
-		expect(await signValiditySealed(envelope.t, sealed, refusedInside)).toEqual({ ok: false, error: "CAP_REACHED" })
+		const refusedInside = async () => new TextEncoder().encode('{"ok":false,"error":"CAP_REACHED","result":{"s1":1},"note":"x"}')
+		expect(await signValiditySealed(envelope.t, sealed, refusedInside)).toStrictEqual({ ok: false, error: "CAP_REACHED" })
+		const signedInside = async () => new TextEncoder().encode('{"ok":true,"result":{"s1":1},"error":"CAP_REACHED","note":"x"}')
+		expect(await signValiditySealed(envelope.t, sealed, signedInside)).toStrictEqual({ ok: true, result: { s1: 1 } })
 	})
 
 	it("says in plain words what a refusal leaves the user to do, and names any other code as it is", () => {
