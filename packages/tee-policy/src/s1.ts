@@ -7,8 +7,9 @@ import { keccak256 } from "@aztec-labs/foundation/crypto/keccak"
 import { recoverPublicKey } from "@aztec-labs/foundation/crypto/secp256k1-signer"
 import { Signature } from "@aztec-labs/foundation/eth-signature"
 import type { PrivateLog } from "@aztec-labs/stdlib/logs"
+import { secp256k1 } from "@noble/curves/secp256k1"
 import { decodeValidityLogsV1, validitySiloedTagV1 } from "@pp/bridge-spec/aztec/da"
-import { type ValidityV1, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
+import { canonicalSignatureV1, type ValidityV1, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
 
 /** What the enclave signs for a validity body the policy passes, reached through this package because the enclave names no other. */
 export { VALIDITY_KINDS, type ValidityBodyV1, type ValidityKind, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
@@ -61,11 +62,23 @@ export function canonicalSigner(digest: Hex, signature: Hex): { publicKey: Buffe
 	}
 }
 
+const KEY = /^0x[0-9a-f]{128}$/i
+
 /**
- * The key that signed S1, as `canonicalSigner` recovers it, and only when it is the key S1 publishes: a reader that
- * checks the published key alone, as discovery does, must reach the same key.
+ * The key S1 publishes, and its L1 address, when S1's signature is canonical (`canonicalSignatureV1`) and verifies
+ * under that key. Nothing is recovered, so `v` is a range-checked byte and nothing more. Discovery has no recovery
+ * either and applies the same rule, so the two accept exactly the same S1s.
  */
 export function s1Signer(s1: ValidityV1): { publicKey: Buffer; address: Hex } | undefined {
-	const signer = canonicalSigner(validityDigestV1(s1), s1.signature)
-	return signer && `0x${signer.publicKey.toString("hex")}` === s1.signerKey.toLowerCase() ? signer : undefined
+	const rs = canonicalSignatureV1(s1.signature)
+	if (rs === undefined || !KEY.test(s1.signerKey)) return undefined
+	const publicKey = Buffer.from(s1.signerKey.slice(2), "hex")
+	const digest = Buffer.from(validityDigestV1(s1).slice(2), "hex")
+	try {
+		const point = Buffer.concat([Buffer.from([4]), publicKey])
+		if (!secp256k1.verify(new secp256k1.Signature(rs.r, rs.s), digest, point, { lowS: true, prehash: false })) return undefined
+	} catch {
+		return undefined
+	}
+	return { publicKey, address: `0x${keccak256(publicKey).subarray(12).toString("hex")}` }
 }

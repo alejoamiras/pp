@@ -343,6 +343,7 @@
         "@aztec-labs/constants": "6.0.0",
         "@aztec-labs/foundation": "6.0.0",
         "@aztec-labs/stdlib": "6.0.0",
+        "@noble/curves": "1.7.0",
         "@pp/bridge-spec": "workspace:*",
         "zod": "catalog:",
       },

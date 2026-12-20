@@ -52,9 +52,9 @@ export type ValidityBodyV1 = {
 /**
  * A published S1: the body, the 64-byte secp256k1 key `x ‖ y` that signed it, the L1→L2 tree index of that key's
  * registration message and the 65-byte `r ‖ s ‖ v` signature over `validityDigestV1(body)`. The signature covers the
- * body only: a reader checks that the signature recovers to `signerKey`, then proves `signerKey`'s registration with a
- * witness of its own. `registrationLeafIndex` is unsigned and only locates that registration for a reader that cannot
- * search the tree; no reader trusts it.
+ * body only: a reader verifies `r ‖ s` under `signerKey`, then proves `signerKey`'s registration with a witness of its
+ * own. `registrationLeafIndex` is unsigned and only locates that registration for a reader that cannot search the
+ * tree; no reader trusts it.
  */
 export type ValidityV1 = ValidityBodyV1 & { signerKey: Hex; registrationLeafIndex: bigint; signature: Hex }
 
@@ -99,12 +99,25 @@ export function validityPreimageV1(b: ValidityBodyV1): Uint8Array {
 /** The digest an enclave signs for one transaction: the full `sha256` of the preimage, signed raw like S2. */
 export const validityDigestV1 = (b: ValidityBodyV1): Hex => toHex(sha256(validityPreimageV1(b)))
 
-/** 65 bytes `r ‖ s ‖ v` with `v ∈ {27, 28}`, the only form every reader takes; `recoverPublicKey` refuses a high `s`. */
 const SIGNATURE = /^0x[0-9a-f]{128}(1b|1c)$/i
+const SECP256K1_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n
+
+/**
+ * `r` and `s` of a signature in the one form every S1 reader takes: 65 bytes `r ‖ s ‖ v`, `r` and `s` in [1, n),
+ * `s ≤ n/2`, and `v` 27 or 28. Readers verify `r ‖ s` under the published key and never recover it, so `v` is
+ * checked for range only.
+ */
+export function canonicalSignatureV1(signature: string): { r: bigint; s: bigint } | undefined {
+	if (!SIGNATURE.test(signature)) return undefined
+	const r = BigInt(`0x${signature.slice(2, 66)}`)
+	const s = BigInt(`0x${signature.slice(66, 130)}`)
+	return r > 0n && r < SECP256K1_N && s > 0n && s <= SECP256K1_N / 2n ? { r, s } : undefined
+}
 
 /**
  * The S1 to publish from a signed body: the key that `signature` recovers to over the body's digest, in place of the
- * signer's address, and the registration index the publisher found for it. Recovery goes through
+ * signer's address, and the registration index the publisher found for it. Only the publisher recovers, to learn the
+ * key from the enclave's answer; readers verify under the key it publishes. Recovery goes through
  * `@aztec-labs/foundation` because the enclave loads this module and ships no `viem`.
  * @throws SpecRangeError `IndexOutOfRange` for an index outside [0, 2^64), the body's own code for a body the digest
  * refuses, and `InvalidSignature` when the signature is not in the canonical form or does not recover to `signer`
@@ -119,7 +132,8 @@ export function publishedValidityV1(
 	const digest = validityDigestV1(body)
 	let key: Buffer | undefined
 	try {
-		if (SIGNATURE.test(signature)) key = recoverPublicKey(Buffer32.fromString(digest), Signature.fromString(signature)).subarray(1)
+		if (canonicalSignatureV1(signature))
+			key = recoverPublicKey(Buffer32.fromString(digest), Signature.fromString(signature)).subarray(1)
 	} catch {}
 	if (key === undefined || `0x${keccak256(key).subarray(12).toString("hex")}` !== signer.toLowerCase())
 		throw new SpecRangeError("InvalidSignature", "signature")

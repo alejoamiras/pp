@@ -44,14 +44,35 @@ describe("oneS1", () => {
 		expect(await run([...broken, ...complete])).toEqual({ problem: "malformed" })
 	})
 
-	it("takes S1's signature only in the 65-byte form the portal recovers", async () => {
+	it("takes S1's signature only as exactly 65 bytes r ‖ s ‖ v", async () => {
 		const { s1 } = await settleWorld(CORE)
 		const rs = s1.signature.slice(0, 130)
 		const v = s1.signature.slice(130)
 		expect(s1Signer(s1)).toBeDefined()
-		// Each recovers the same key through `Signature.fromString`, which reads `v` from everything after `r ‖ s`.
+		// Each keeps a valid r ‖ s and puts more than one byte after it.
 		for (const tail of [`00${v}`, `000000${v}`, `${v}zz`])
 			expect(s1Signer({ ...s1, signature: `${rs}${tail}` as `0x${string}` }), tail).toBeUndefined()
+	})
+
+	it("checks S1's signature against the key it publishes, reading v only as 27 or 28", async () => {
+		const { s1 } = await settleWorld(CORE)
+		const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n
+		const rs = s1.signature.slice(0, 130)
+		const r = BigInt(`0x${rs.slice(2, 66)}`)
+		const s = BigInt(`0x${rs.slice(66)}`)
+		const sig = (r: bigint, s: bigint, v: string) =>
+			`0x${r.toString(16).padStart(64, "0")}${s.toString(16).padStart(64, "0")}${v}` as `0x${string}`
+		const other = s1.signature.endsWith("1b") ? "1c" : "1b"
+		expect(s1Signer({ ...s1, signature: sig(r, s, other) })?.publicKey.toString("hex")).toBe(s1.signerKey.slice(2))
+		for (const [what, bad] of [
+			["the high-s twin", sig(r, N - s, other)],
+			["v 0", sig(r, s, "00")],
+			["v 29", sig(r, s, "1d")],
+			["r 0", sig(0n, s, "1b")],
+			["s 0", sig(r, 0n, "1b")],
+			["r at n", sig(N, s, "1b")],
+		] as const)
+			expect(s1Signer({ ...s1, signature: bad }), what).toBeUndefined()
 	})
 
 	it("takes S1 only when the key it publishes is the key that signed it", async () => {

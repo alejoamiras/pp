@@ -200,8 +200,8 @@ describe("settle request", () => {
 			[{ chain: { logs: (l) => [...l, ...l] } }, "S1_MANY"],
 			[{ chain: { logs: (l) => [...l, l[0]!] } }, "S1_MALFORMED"],
 			[{ chain: { signature: () => `0x${"00".repeat(64)}1b` } }, "S1_INVALID"],
-			// The malleated twin (s → n − s, v flipped) and the 0/1 parity form recover the same key, but the portal refuses
-			// them.
+			// The malleated twin (s → n − s, v flipped) verifies under the same key but breaks s ≤ n/2; the 0/1 parity form
+			// breaks v's range.
 			[{ chain: { signature: (h) => flipSignature(Signature.fromString(h)).toString() as Hex } }, "S1_INVALID"],
 			[{ chain: { signature: (h) => `${h.slice(0, 130)}0${Number.parseInt(h.slice(130), 16) - 27}` as Hex } }, "S1_INVALID"],
 			// A stranger signs and S1 publishes the registered key: the client never looks up a key S1 does not carry.
