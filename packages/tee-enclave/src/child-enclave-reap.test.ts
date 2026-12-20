@@ -1,11 +1,13 @@
 import { existsSync, statSync } from "node:fs"
 import { setTimeout as sleep } from "node:timers/promises"
 
-import { describe, expect, it } from "vitest"
+import { afterAll, describe, expect, it } from "vitest"
 
 import { type Ring, reapChildEnclaves, ringsOf, startChildEnclave } from "./testing/child-enclave"
 
 const RINGS_MS = 20_000
+
+afterAll(reapChildEnclaves)
 
 const groupGone = (pgid: number) => {
 	try {
@@ -47,5 +49,19 @@ describe.skipIf(!existsSync("/proc/self/maps"))("reaping a child enclave", () =>
 		expect(leftBehind, "rings the stopped enclave left for the reaper to remove").toEqual([])
 		expect(rings.filter(present)).toEqual([])
 		expect(groupGone(pid)).toBe(true)
+	}, 60_000)
+
+	it("removes, by inode, the rings of an enclave whose group was killed long before the reap", async () => {
+		const { child } = await startChildEnclave()
+		const pid = child.pid as number
+		const rings = await ringsOnceMapped(pid)
+		expect(rings.length, "bb.js started no native server for the enclave, so nothing here can leak").toBeGreaterThan(0)
+		process.kill(-pid, "SIGKILL")
+		await sleep(3_000)
+
+		const removed = await reapChildEnclaves()
+
+		expect(removed.map((r) => r.path).sort()).toEqual(rings.map((r) => r.path).sort())
+		expect(rings.filter(present)).toEqual([])
 	}, 60_000)
 })

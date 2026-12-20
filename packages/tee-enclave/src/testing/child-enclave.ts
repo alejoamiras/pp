@@ -73,21 +73,34 @@ function stillThere(ring: Ring): boolean {
  */
 export const NO_NATIVE_BB: Record<string, string> = { BB_BINARY_PATH: fileURLToPath(new URL("./no-native-bb", import.meta.url)) }
 
-/** How long an enclave's group gets to end on SIGTERM before it is killed. */
-const REAP_GRACE_MS = 5_000
+/** How long an enclave gets to end on SIGTERM before its group is killed. */
+const REAP_GRACE_MS = 4_000
+/** How long an exited enclave's group gets to empty, its `bb` servers removing their rings, before it is killed. */
+const GROUP_GRACE_MS = 2_000
+/** How long SIGKILL gets to empty a group. */
+const KILL_SETTLE_MS = 1_000
+/** How long a reap waits for a stopped enclave's group to settle; with REAP_GRACE_MS, inside a hook's default 10 s. */
+const SETTLED_MS = GROUP_GRACE_MS + KILL_SETTLE_MS + 1_000
 
-type Spawned = { child: ChildProcess; exited: Promise<void> }
+/** How an enclave's group ended: the rings left behind and then removed, or `undefined` if it outlived SIGKILL. */
+type Settled = { pgid: number; stale: Ring[] | undefined }
 
+/** A spawned enclave, the rings it was seen to map while it ran, and its group's end once the enclave has exited. */
+type Spawned = { child: ChildProcess; rings: Map<string, Ring>; exited: Promise<void>; settled: Promise<Settled> }
+
+/** The enclaves still running. */
 const spawned = new Set<Spawned>()
+/** Every enclave spawned since the last reap, early exits included. */
+const unreaped: Spawned[] = []
 
 const running = ({ child }: Spawned) => child.exitCode === null && child.signalCode === null
 
-function exitedWithin({ exited }: Spawned, ms: number): Promise<boolean> {
+function within<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
 	return new Promise((resolve) => {
-		const timer = setTimeout(() => resolve(false), Math.max(0, ms))
-		void exited.then(() => {
+		const timer = setTimeout(() => resolve(undefined), Math.max(0, ms))
+		void promise.then((value) => {
 			clearTimeout(timer)
-			resolve(true)
+			resolve(value)
 		})
 	})
 }
@@ -99,6 +112,14 @@ function exists(pid: number): boolean {
 		return true
 	} catch (err) {
 		return (err as NodeJS.ErrnoException).code === "EPERM"
+	}
+}
+
+function killGroupNow(pgid: number): void {
+	try {
+		process.kill(-pgid, "SIGKILL")
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err
 	}
 }
 
@@ -114,49 +135,64 @@ async function groupGoneBy(pgid: number, deadline: number): Promise<boolean> {
 	}
 }
 
-/**
- * Ends `enclave`'s group: SIGTERM to the enclave alone, whose native `bb` servers watch for their parent's death and then
- * remove their rings, and SIGKILL to whatever of the group outlives the grace. The group never gets a graceful signal,
- * which would reach `bb` while its caller may still hash; the fence keeps @pp/run-isolation's killGroup out of
- * tee-enclave, so this copy of its order is deliberate.
- */
-async function stopGroup(enclave: Spawned, pgid: number): Promise<void> {
-	const deadline = performance.now() + REAP_GRACE_MS
-	if (running(enclave)) enclave.child.kill("SIGTERM")
-	if ((await exitedWithin(enclave, REAP_GRACE_MS)) && (await groupGoneBy(pgid, deadline))) return
-	// Once the enclave has exited a live member keeps the number reserved, so a process holding it since is a stranger.
-	if (running(enclave) || !exists(pgid)) {
-		try {
-			process.kill(-pgid, "SIGKILL")
-		} catch (err) {
-			if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err
-		}
-	}
-	await exitedWithin(enclave, REAP_GRACE_MS)
-	await groupGoneBy(pgid, performance.now() + REAP_GRACE_MS)
+/** Adds the rings `enclave` maps now; only while it runs, when its pid cannot name a stranger. */
+function record(enclave: Spawned): void {
+	if (!running(enclave)) return
+	for (const ring of ringsOf(enclave.child.pid as number)) enclave.rings.set(ring.path, ring)
 }
 
 /**
- * Stops every enclave `startChildEnclave` spawned, each with its process group, for a file's `afterAll`: SIGTERM to the
- * enclave, so each native `bb` bb.js started for it ends with it and removes its own shared-memory rings, and SIGKILL
- * only past the grace.
- * Resolves with the rings an enclave left and this then removed, by inode, as hardening: none when every enclave ended
- * on SIGTERM.
+ * Ends the group of an enclave that has just exited. Its native `bb` servers watch for their parent's death and remove
+ * their rings, so the group gets the grace to empty, then SIGKILL; it never gets a graceful signal, which would reach
+ * `bb` while its caller may still hash. Then removes, by inode, any recorded ring still there, as hardening. The fence
+ * keeps @pp/run-isolation's killGroup out of tee-enclave, so this copy of its order is deliberate.
+ */
+async function settle(pgid: number, rings: Ring[]): Promise<Settled> {
+	if (!(await groupGoneBy(pgid, performance.now() + GROUP_GRACE_MS))) {
+		// With its leader gone a live member keeps the number reserved, so a process holding it since is a stranger.
+		if (!exists(pgid)) killGroupNow(pgid)
+		if (!(await groupGoneBy(pgid, performance.now() + KILL_SETTLE_MS))) return { pgid, stale: undefined }
+	}
+	const stale = rings.filter(stillThere)
+	for (const ring of stale) rmSync(ring.path, { force: true })
+	return { pgid, stale }
+}
+
+/** Tracks `child` from its spawn: its group is settled the moment it exits, whenever and however that is. */
+function track(child: ChildProcess): Spawned {
+	const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()))
+	const rings = new Map<string, Ring>()
+	const pgid = child.pid as number
+	const enclave: Spawned = { child, rings, exited, settled: exited.then(() => settle(pgid, [...rings.values()])) }
+	void exited.then(() => spawned.delete(enclave))
+	spawned.add(enclave)
+	unreaped.push(enclave)
+	return enclave
+}
+
+/** SIGTERM to the enclave alone; SIGKILL to its group only past the grace, while the enclave still holds its number. */
+async function stop(enclave: Spawned): Promise<void> {
+	record(enclave)
+	enclave.child.kill("SIGTERM")
+	await within(enclave.exited, REAP_GRACE_MS)
+	if (running(enclave)) killGroupNow(enclave.child.pid as number)
+}
+
+/**
+ * Stops every enclave `startChildEnclave` spawned that still runs, for a file's `afterAll`, then collects how each
+ * enclave's group ended since the last reap: SIGTERM to the enclave, so each native `bb` bb.js started for it ends with
+ * it and removes its own shared-memory rings, and SIGKILL only past the grace. Resolves with the recorded rings a group
+ * left and its settling then removed, by inode, as hardening: none when every `bb` ended on its own. Rejects naming each
+ * group that outlived SIGKILL, whose rings are left in place.
  */
 export async function reapChildEnclaves(): Promise<Ring[]> {
-	const left = await Promise.all(
-		[...spawned].map(async (enclave) => {
-			spawned.delete(enclave)
-			const pgid = enclave.child.pid
-			if (pgid === undefined) return []
-			const rings = ringsOf(pgid)
-			await stopGroup(enclave, pgid)
-			const stale = rings.filter(stillThere)
-			for (const ring of stale) rmSync(ring.path, { force: true })
-			return stale
-		}),
+	await Promise.all([...spawned].filter(running).map(stop))
+	const ended = await Promise.all(
+		unreaped.splice(0).map(async (e) => (await within(e.settled, SETTLED_MS)) ?? { pgid: e.child.pid as number, stale: undefined }),
 	)
-	return left.flat()
+	const stuck = ended.filter((e) => e.stale === undefined).map((e) => e.pgid)
+	if (stuck.length > 0) throw new Error(`process groups ${stuck.join(", ")} outlived SIGKILL; their rings are left in place`)
+	return ended.flatMap((e) => e.stale ?? [])
 }
 
 /**
@@ -169,7 +205,7 @@ export async function startChildEnclave(env: Record<string, string> = {}): Promi
 		env: { ...process.env, ...env, OXIDE_TEE_LISTEN_PORT: "0" },
 		stdio: ["ignore", "pipe", "pipe"],
 	})
-	spawned.add({ child, exited: new Promise((resolve) => child.once("exit", () => resolve())) })
+	const enclave = child.pid === undefined ? undefined : track(child)
 	let output = ""
 	const port = await new Promise<number>((resolve, reject) => {
 		const take = (chunk: Buffer) => {
@@ -181,5 +217,7 @@ export async function startChildEnclave(env: Record<string, string> = {}): Promi
 		child.stderr!.on("data", take)
 		child.once("exit", (code) => reject(new Error(`enclave exited ${code}: ${output}`)))
 	})
+	// Its threads have started their native servers by the time it listens.
+	if (enclave) record(enclave)
 	return { child, port, output: () => output }
 }
