@@ -6,6 +6,7 @@
 	"exports": {
 		"./constrained": "./src/constrained.ts",
 		"./fixtures": "./fixtures/index.ts",
+		"./fixtures/claims-world": "./fixtures/claims-world.ts",
 		"./fixtures/synthetic": "./fixtures/synthetic.ts",
 		"./hints": "./src/hints.ts",
 		"./membership": "./src/membership.ts",

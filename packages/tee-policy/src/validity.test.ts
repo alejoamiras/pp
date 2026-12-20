@@ -7,10 +7,9 @@ import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { computeContractAddressFromInstance, computeInitializationHashFromEncodedArgs } from "@aztec-labs/stdlib/contract"
 import { PublicKeys } from "@aztec-labs/stdlib/keys"
 import { BlockHeader } from "@aztec-labs/stdlib/tx"
-import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
 import { toWord, utf8 } from "@pp/bridge-spec/aztec/register-hash"
 import { describe, expect, it } from "vitest"
-import { type ClaimsChange, claimsWorld, type Deposit, expectedLists, METADATA, withEveryPart } from "../fixtures/claims-world"
+import { type ClaimsChange, claimsWorld, type Deposit, expectedBody, METADATA, withEveryPart } from "../fixtures/claims-world"
 import { largestSettleRequest, SYNTHETIC_CORE, settleWorld } from "../fixtures/synthetic"
 import { slotOf } from "../fixtures/wire"
 import { TxEffectsAtAnchorHintsSchema } from "./hints"
@@ -87,12 +86,7 @@ describe("checkValidity, claims", () => {
 	it("signs a batch of claims: each message's siloed nullifier and each mint's siloed note hash, as the client derives them", async () => {
 		const w = await world(3)
 		const body = await checkValidity(w.request)
-		expect(body).toEqual({
-			linkHash: linkHashV1(w.core),
-			anchorBlockHash: (await w.anchor.hash()).toString(),
-			...(await expectedLists(w)),
-			exitMessageHashes: [],
-		})
+		expect(body).toEqual(await expectedBody(w))
 	})
 
 	it("derives the hub and token as the compiled classes do, and lists notes in their balance slot", async () => {
