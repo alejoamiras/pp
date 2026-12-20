@@ -5,21 +5,40 @@
  * creations will take; the send loop signs each only at the nonce that puts it there.
  */
 import { readFileSync } from "node:fs"
-import { type Abi, type Address, encodeDeployData, getContractAddress, type Hex, size } from "viem"
+import { type Abi, type Address, encodeDeployData, getContractAddress, type Hex, isAddressEqual, size, type TransactionReceipt } from "viem"
 import { CREATION_CODES, creationCodeHash, FORGE_OUT, forgeArtifact } from "./creation"
 import { GuardError } from "./errors"
+import type { LedgerRow } from "./sepolia-spend"
 import type { TestnetDeployment } from "./schema"
 import { addressWord, type PinnedRuntime, pcr0Hash, runtimeProblem, uintWord } from "./tee-pins"
-import type { KeyedCreation } from "./tee-send"
+import type { KeyedCreation, SendIo } from "./tee-send"
+import { checkedRegistry, type RegistryTargets } from "./tee-targets"
 
 /**
  * Each creation's gas limit. Sepolia's eth_call simulation needed 32,740,405, 29,433,689 and 16,712,441 at block
  * 12,377,787 (2026-12-20), almost all of it EIP-8037 state gas (1,530 per code byte, 183,600 per new account), which
- * the code's size fixes; each limit sits about 5% above. CertManager's and NitroValidator's pass EIP-7825's 2^24 and
- * take EIP-8037's state reservoir, so they stand only where the chain admits such a transaction: an endpoint that
- * refuses one stops the run.
+ * the code's size fixes; each limit sits about 5% above. All three pass EIP-7825's 2^24 (TeeRegistry's measured total
+ * does not, its limit does) and take EIP-8037's state reservoir, so they stand only where the chain admits such a
+ * transaction: an endpoint that refuses one stops the run.
  */
 export const TEE_CREATION_GAS = { CertManager: 34_400_000n, NitroValidator: 31_000_000n, TeeRegistry: 17_600_000n } as const
+
+/** The run name `deploy-tee-registry` writes its ledger rows under, before its UTC time. */
+export const DEPLOY_RUN = "deploy-tee-registry"
+
+/**
+ * One deploy per ledger: a reserve an earlier deploy wrote, landed or not, makes another the owner's call. Only a
+ * reserve marks one: every broadcast follows its reserve, while a deploy's run name also stamps the receipts it
+ * reconciles for other commands' earlier sends.
+ * @throws GuardError `journal`
+ */
+export function assertNoEarlierDeploy(rows: readonly LedgerRow[]): void {
+	const earlier = rows.find((r) => r.kind === "reserve" && r.run.startsWith(`${DEPLOY_RUN}-`))
+	if (earlier) throw new GuardError("journal", `the ledger holds ${earlier.run}'s ${earlier.step}: another deploy is the owner's call`)
+}
+
+/** `io` with the one-deploy rule checked again inside the ledger lock, where the ledger's rows are final. */
+export const withDeployAdmit = (io: SendIo): SendIo => ({ ...io, admit: assertNoEarlierDeploy })
 
 export type TeePlan = { certManager: Address; nitroValidator: Address; registry: Address; txs: KeyedCreation[] }
 
@@ -78,4 +97,31 @@ const IMMUTABLES: Record<keyof typeof TEE_CREATION_GAS, (p: Planned) => Record<s
 		L2_RECIPIENT: p.l2Recipient,
 		PCR0_HASH: pcr0Hash(p.pcr0),
 	}),
+}
+
+/**
+ * The deployed registry, once each receipt created its planned address and the three runtimes hold their pins at the last
+ * receipt's block, read by its hash as a canonical block: what the run's candidate records.
+ * @throws Error for any mismatch: after the sends it is a failure, not a refusal, and no candidate is written
+ */
+export async function deployedRegistry(
+	l1: Parameters<typeof checkedRegistry>[0],
+	n: TestnetDeployment["network"],
+	plan: TeePlan,
+	receipts: readonly Pick<TransactionReceipt, "transactionHash" | "contractAddress" | "blockNumber" | "blockHash">[],
+	l2Recipient: Hex,
+	pcr0: Hex,
+): Promise<RegistryTargets & { deployBlock: bigint }> {
+	if (receipts.length !== plan.txs.length) throw new Error(`${receipts.length} receipts for ${plan.txs.length} creations`)
+	for (const [k, r] of receipts.entries()) {
+		const planned = plan.txs[k]?.creates as Address
+		if (!r.contractAddress || !isAddressEqual(r.contractAddress, planned))
+			throw new Error(`${r.transactionHash} created ${r.contractAddress ?? "nothing"}, not the planned ${planned}`)
+	}
+	const { registry, certManager, nitroValidator } = plan
+	const last = receipts.at(-1) as (typeof receipts)[number]
+	await checkedRegistry(l1, n, { registry, certManager, nitroValidator }, l2Recipient, pcr0, last.blockHash).catch((e) => {
+		throw new Error(`the three creations mined, yet at block ${last.blockHash}: ${e instanceof Error ? e.message : String(e)}`)
+	})
+	return { registry, certManager, nitroValidator, deployBlock: (receipts[0] as (typeof receipts)[number]).blockNumber }
 }

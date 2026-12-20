@@ -131,9 +131,23 @@ async function canonical(io: SendIo, hash: Hash, reserved: bigint, receipt: Tran
 }
 
 /**
- * `hash`'s receipt once it is `CONFIRMATIONS` deep and its block is still the canonical one at its height. A receipt
- * off the canonical chain counts as none: a reorganization's is waited for again, and none canonical within
- * `PENDING_BLOCKS` of `from`, or within `SETTLE_POLLS` polls, stops the run.
+ * Whether the header `CONFIRMATIONS` above `receipt`'s block, read by number, descends from that block through parent
+ * hashes, each link read by hash. A load-balanced endpoint can answer the receipt from one backend and the tip from
+ * another on a different fork; only an unbroken chain of hashes puts the confirmations on the receipt's own fork.
+ */
+async function linked(io: SendIo, receipt: TransactionReceipt): Promise<boolean> {
+	let header = await io.l1.getBlock({ blockNumber: receipt.blockNumber + CONFIRMATIONS }).catch(() => undefined)
+	for (let k = 1n; header && k < CONFIRMATIONS; k++)
+		header = await io.l1.getBlock({ blockHash: header.parentHash }).catch(() => undefined)
+	const parent: unknown = header?.parentHash
+	return typeof parent === "string" && parent.toLowerCase() === receipt.blockHash.toLowerCase()
+}
+
+/**
+ * `hash`'s receipt once it is `CONFIRMATIONS` deep, its block still the canonical one at its height, and the header
+ * that deep {@link linked} to it. A receipt off the canonical chain counts as none: a reorganization's is waited for
+ * again, as is a link a lagging backend breaks; none canonical within `PENDING_BLOCKS` of `from`, or none confirmed
+ * within `SETTLE_POLLS` polls, stops the run. The send itself is never repeated.
  * @throws GuardError `gas` naming the transaction, which stays an obligation; Error as {@link canonical}
  */
 async function settled(io: SendIo, hash: Hash, from: bigint, reserved: bigint): Promise<TransactionReceipt> {
@@ -141,7 +155,7 @@ async function settled(io: SendIo, hash: Hash, from: bigint, reserved: bigint): 
 		const receipt = await receiptOf(io, hash)
 		const tip = await io.l1.getBlockNumber()
 		const onChain = receipt !== undefined && (await canonical(io, hash, reserved, receipt))
-		if (onChain && tip >= receipt.blockNumber + CONFIRMATIONS) return receipt
+		if (onChain && tip >= receipt.blockNumber + CONFIRMATIONS && (await linked(io, receipt))) return receipt
 		if ((!onChain && tip >= from + PENDING_BLOCKS) || poll >= SETTLE_POLLS)
 			throw new GuardError(
 				"gas",

@@ -5,7 +5,7 @@
  * registry, which only `tee-register` takes: the file's TeeRegistry, CertManager and NitroValidator, the same way.
  */
 import { portalRuntimeCode } from "@pp/bridge-core/portal-address"
-import { type Address, getContractAddress, type Hex, parseAbi, type PublicClient } from "viem"
+import { type Address, getContractAddress, type Hash, type Hex, parseAbi, type PublicClient } from "viem"
 import { GuardError } from "./errors"
 import { portalPinsProblem } from "./portal-pins"
 import { requireSections, type TestnetDeployment } from "./schema"
@@ -64,14 +64,8 @@ const refuse = (why: string): never => {
 	throw new GuardError("pins", why)
 }
 
-async function pinned(
-	l1: Reader,
-	name: PinnedRuntime,
-	address: Address,
-	expected: Record<string, Hex>,
-	blockNumber?: bigint,
-): Promise<void> {
-	const code = await l1.getCode({ address, blockNumber })
+async function pinned(l1: Reader, name: PinnedRuntime, address: Address, expected: Record<string, Hex>, blockHash?: Hash): Promise<void> {
+	const code = await l1.getCode(blockHash ? { address, blockHash, requireCanonical: true } : { address })
 	if (!code || code === "0x") refuse(`${name} at ${address} has no code`)
 	const problem = runtimeProblem(name, code as Hex, expected)
 	if (problem) refuse(`${problem} (at ${address})`)
@@ -110,8 +104,9 @@ export async function checkedTargets(l1: Reader, d: Full, pcr0: Hex): Promise<Te
 
 /**
  * The TeeRegistry, NitroValidator and CertManager at `at`, each on its pin: the registry naming those two, the file's
- * Inbox and rollup version, `l2Recipient`, and the hash of `pcr0`; NitroValidator naming that CertManager. Read at
- * `blockNumber` when given, which a lagging backend answers or errors on rather than serve a head without the code.
+ * Inbox and rollup version, `l2Recipient`, and the hash of `pcr0`; NitroValidator naming that CertManager. Read at the
+ * canonical block `blockHash` when given, which a lagging backend answers or errors on rather than serve a head without
+ * the code.
  * @throws GuardError `pins`
  */
 export async function checkedRegistry(
@@ -120,7 +115,7 @@ export async function checkedRegistry(
 	at: RegistryTargets,
 	l2Recipient: Hex,
 	pcr0: Hex,
-	blockNumber?: bigint,
+	blockHash?: Hash,
 ): Promise<RegistryTargets> {
 	await pinned(
 		l1,
@@ -134,10 +129,10 @@ export async function checkedRegistry(
 			L2_RECIPIENT: l2Recipient,
 			PCR0_HASH: pcr0Hash(pcr0),
 		},
-		blockNumber,
+		blockHash,
 	)
-	await pinned(l1, "NitroValidator", at.nitroValidator, { certManager: addressWord(at.certManager) }, blockNumber)
-	await pinned(l1, "CertManager", at.certManager, {}, blockNumber)
+	await pinned(l1, "NitroValidator", at.nitroValidator, { certManager: addressWord(at.certManager) }, blockHash)
+	await pinned(l1, "CertManager", at.certManager, {}, blockHash)
 	return at
 }
 

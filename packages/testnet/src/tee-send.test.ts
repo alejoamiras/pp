@@ -14,6 +14,7 @@ import {
 import { privateKeyToAccount } from "viem/accounts"
 import { describe, expect, it } from "vitest"
 import { GuardError } from "./errors"
+import { withDeployAdmit } from "./tee-deploy"
 import { anvilKey } from "./rehearse/local-chain"
 import { appendRow, initLedger, openLedger, parseLedger } from "./sepolia-spend"
 import {
@@ -64,6 +65,13 @@ type Chain = {
 	broadcastError?: Error
 	/** Every broadcast asked of the endpoint, answered or not. */
 	attempts: Hex[]
+	/** The block the last mined send landed in. */
+	lastMined?: bigint
+	/**
+	 * While the chain is below this block, a tip backend on another fork serves the headers above the last mined block:
+	 * they descend from another block at its height than the one the receipt names.
+	 */
+	split?: bigint
 }
 
 const receiptAt = (hash: Hash, block: bigint, status: "success" | "reverted" = "success", fork = 0): TransactionReceipt =>
@@ -97,15 +105,28 @@ function fakeIo(over: Partial<Chain> = {}, signerOf = () => account): { io: Send
 	}
 	const ledger = join(scratchHome(), "spend.tsv")
 	initLedger(ledger)
+	const fork = (h: bigint) => (chain.orphaned.has(h) ? 1 : 0)
+	const header = (h: bigint, other: boolean) => ({
+		number: h,
+		hash: blockHash(h, other ? 2 : fork(h)),
+		parentHash: blockHash(h - 1n, other ? 2 : fork(h - 1n)),
+		baseFeePerGas: BASE_FEE,
+	})
+	const byHash = new Map<string, ReturnType<typeof header>>()
 	const l1 = {
-		getBlock: async (q: { blockNumber?: bigint }) =>
-			q.blockNumber === undefined
-				? { number: chain.block, timestamp: 1_000n + chain.block, baseFeePerGas: chain.baseFee, gasLimit: chain.gasLimit }
-				: {
-						number: q.blockNumber,
-						hash: blockHash(q.blockNumber, chain.orphaned.has(q.blockNumber) ? 1 : 0),
-						baseFeePerGas: BASE_FEE,
-					},
+		getBlock: async (q: { blockNumber?: bigint; blockHash?: Hash }) => {
+			if (q.blockHash !== undefined) {
+				const known = byHash.get(q.blockHash)
+				if (!known) throw new Error(`block ${q.blockHash} not found`)
+				return known
+			}
+			if (q.blockNumber === undefined)
+				return { number: chain.block, timestamp: 1_000n + chain.block, baseFeePerGas: chain.baseFee, gasLimit: chain.gasLimit }
+			const h = q.blockNumber
+			const other = chain.split !== undefined && chain.block < chain.split && chain.lastMined !== undefined && h > chain.lastMined
+			for (let k = 0n; k <= CONFIRMATIONS; k++) byHash.set(header(h - k, other).hash, header(h - k, other))
+			return header(h, other)
+		},
 		getBlockNumber: async () => chain.block++,
 		getBalance: async () => chain.balance,
 		getTransactionCount: async ({ blockTag }: { blockTag?: string }) =>
@@ -131,6 +152,7 @@ function fakeIo(over: Partial<Chain> = {}, signerOf = () => account): { io: Send
 			chain.sent.push(signed)
 			const step = txs[chain.sent.length - 1]?.step ?? ""
 			if (chain.mines) chain.receipts.set(hash, receiptAt(hash, chain.block, chain.reverts.has(step) ? "reverted" : "success"))
+			if (chain.mines) chain.lastMined = chain.block
 			return hash
 		},
 		from: account.address,
@@ -392,5 +414,41 @@ describe("creations in the keyed send loop", () => {
 		}
 		await expect(sendAll({ ...io, admit }, [creation(1_000_000n)])).rejects.toMatchObject({ guard: "journal" })
 		expect([chain.keyReads, chain.attempts.length, rowsOf(ledger)]).toEqual([0, 0, ["create:reserve", "create:receipt"]])
+	})
+
+	it("lets a deploy settle another command's mined reserve and go on, and refuses one after an earlier deploy's reserve", async () => {
+		const { io, chain, ledger } = fakeIo({ callData: RUNTIME })
+		const { fd } = openLedger(ledger)
+		const open = `0x${"ee".repeat(32)}` as Hash
+		appendRow(fd, {
+			utc: "2026-12-20T14:00:00Z",
+			run: "tee-register-x",
+			step: "one",
+			kind: "reserve",
+			tx: open,
+			wei: 100_000n * MAX_FEE_WEI,
+		})
+		chain.receipts.set(open, receiptAt(open, chain.block))
+		// Reconciling that reserve writes its receipt under the deploy's own run name, which is no deploy.
+		const deploy = withDeployAdmit({ ...io, run: "deploy-tee-registry-test" })
+		expect((await sendAll(deploy, [creation(1_000_000n)])).map((r) => r.status)).toEqual(["success"])
+		expect(rowsOf(ledger)).toEqual(["one:reserve", "reconcile:receipt", "create:reserve", "create:receipt"])
+		const later = withDeployAdmit({ ...io, run: "deploy-tee-registry-later" })
+		await expect(sendAll(later, [creation(1_000_000n, 1n)])).rejects.toMatchObject({ guard: "journal" })
+		expect([chain.keyReads, chain.attempts.length]).toEqual([1, 1])
+	})
+
+	it.each([
+		["a creation", () => creation(1_000_000n)],
+		["a call, as tee-register's and cosign-settle's", () => txs[0] as KeyedTx],
+	] as const)("never counts %s's confirmations across forks: a tip off the receipt's fork is waited out", async (_kind, tx) => {
+		const { io, chain, ledger } = fakeIo({ callData: RUNTIME, split: 1_000_000n })
+		const step = tx().step
+		await expect(sendAll(io, [tx()])).rejects.toMatchObject({ guard: "gas", message: expect.stringMatching(/no canonical receipt/) })
+		expect([chain.attempts.length, rowsOf(ledger)], "never resent; the reserve stays").toEqual([1, [`${step}:reserve`]])
+		const converging = fakeIo({ callData: RUNTIME, split: 120n })
+		expect((await sendAll(converging.io, [tx()])).map((r) => r.status)).toEqual(["success"])
+		expect(converging.chain.block, "it waited for the views to meet").toBeGreaterThanOrEqual(120n)
+		expect([converging.chain.attempts.length, rowsOf(converging.ledger)]).toEqual([1, [`${step}:reserve`, `${step}:receipt`]])
 	})
 })

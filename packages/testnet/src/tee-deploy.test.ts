@@ -4,10 +4,10 @@ import { type Address, decodeDeployData, getAddress, getContractAddress, type He
 import { describe, expect, it } from "vitest"
 import { forgeArtifact } from "./creation"
 import type { TestnetDeployment } from "./schema"
-import { planTeeDeploy, TEE_CREATION_GAS } from "./tee-deploy"
+import { GuardError } from "./errors"
+import { deployedRegistry, planTeeDeploy, TEE_CREATION_GAS } from "./tee-deploy"
 import { addressWord, pcr0Hash, RUNTIME_PINS, type RuntimePin, uintWord } from "./tee-pins"
 import { TX_GAS_CAP } from "./tee-send"
-import { checkedRegistry } from "./tee-targets"
 import { scratchHome } from "./test-support"
 
 const FROM: Address = "0x7473c0B7E59440401ec33A0b2b9263C98D92e270"
@@ -32,11 +32,13 @@ function deployed(name: "CertManager" | "NitroValidator" | "TeeRegistry", words:
 }
 
 describe("the TEE registry's creations", () => {
-	it("each carry a gas limit above Sepolia's measured simulation, two of them past 2^24 into EIP-8037's reservoir", () => {
+	it("each carry a gas limit above Sepolia's measured simulation, all three past 2^24 into EIP-8037's reservoir", () => {
 		const measured = { CertManager: 32_740_405n, NitroValidator: 29_433_689n, TeeRegistry: 16_712_441n }
 		for (const [name, gas] of Object.entries(measured))
 			expect(TEE_CREATION_GAS[name as keyof typeof measured], name).toBeGreaterThan(gas)
-		expect([TEE_CREATION_GAS.CertManager, TEE_CREATION_GAS.NitroValidator].every((g) => g > TX_GAS_CAP)).toBe(true)
+		// TeeRegistry's measured total is under 2^24; its limit, with the headroom, is not.
+		expect(Object.values(TEE_CREATION_GAS).every((g) => g > TX_GAS_CAP)).toBe(true)
+		expect(measured.TeeRegistry).toBeLessThan(TX_GAS_CAP)
 	})
 
 	// The build is forge's output, which only the contracts job and a prepared checkout have.
@@ -97,33 +99,49 @@ describe("the TEE registry's creations", () => {
 	})
 
 	it.skipIf(!existsSync(forgeArtifact("TeeRegistry")))(
-		"are checked after the deploy at the last receipt's block, which a backend lagging at latest still answers",
+		"are checked after the deploy at the last receipt's block hash, a mismatch failing the run rather than refusing it",
 		async () => {
 			const plan = planTeeDeploy({ from: FROM, nonce: 7, pcr0: PCR0, network, l2Recipient: RECIPIENT })
+			const words = {
+				TEE_CERT_MANAGER: addressWord(plan.certManager),
+				TEE_NITRO_VALIDATOR: addressWord(plan.nitroValidator),
+				INBOX: addressWord(network.inbox),
+				ROLLUP_VERSION: uintWord(679261766n),
+				L2_RECIPIENT: RECIPIENT,
+				PCR0_HASH: pcr0Hash(PCR0),
+			}
 			const code: Record<Address, Hex> = {
 				[plan.certManager]: deployed("CertManager", {}),
 				[plan.nitroValidator]: deployed("NitroValidator", { certManager: addressWord(plan.certManager) }),
-				[plan.registry]: deployed("TeeRegistry", {
-					TEE_CERT_MANAGER: addressWord(plan.certManager),
-					TEE_NITRO_VALIDATOR: addressWord(plan.nitroValidator),
-					INBOX: addressWord(network.inbox),
-					ROLLUP_VERSION: uintWord(679261766n),
-					L2_RECIPIENT: RECIPIENT,
-					PCR0_HASH: pcr0Hash(PCR0),
-				}),
+				[plan.registry]: deployed("TeeRegistry", words),
 			}
-			// "0x" at latest is no RPC error, so nothing retries it: only the pinned block's answer can be trusted.
-			const lagging = {
-				getCode: async ({ address, blockNumber }: { address: Address; blockNumber?: bigint }) =>
-					blockNumber === 50n ? code[address] : "0x",
-				readContract: async () => {
-					throw new Error("not read")
-				},
-			} as unknown as Parameters<typeof checkedRegistry>[0]
-			const at = { registry: plan.registry, certManager: plan.certManager, nitroValidator: plan.nitroValidator }
+			const LAST: Hex = `0x${"4b".repeat(32)}`
+			// A backend lagging at latest answers "0x", which is no RPC error: only the receipt's canonical block is asked.
+			const reader = (codeAt: Record<Address, Hex>) =>
+				({
+					getCode: async (q: { address: Address; blockHash?: Hex; requireCanonical?: boolean }) =>
+						q.blockHash === LAST && q.requireCanonical ? codeAt[q.address] : "0x",
+					readContract: async () => {
+						throw new Error("not read")
+					},
+				}) as unknown as Parameters<typeof deployedRegistry>[0]
+			const receipts = plan.txs.map((t, k) => ({
+				transactionHash: `0x${String(k).repeat(64)}` as Hex,
+				contractAddress: t.creates,
+				blockNumber: 100n + BigInt(k),
+				blockHash: k === 2 ? LAST : (`0x${"5c".repeat(32)}` as Hex),
+			}))
 			const n = network as unknown as TestnetDeployment["network"]
-			await expect(checkedRegistry(lagging, n, at, RECIPIENT, PCR0, 50n)).resolves.toEqual(at)
-			await expect(checkedRegistry(lagging, n, at, RECIPIENT, PCR0)).rejects.toMatchObject({ guard: "pins" })
+			const at = { registry: plan.registry, certManager: plan.certManager, nitroValidator: plan.nitroValidator }
+			await expect(deployedRegistry(reader(code), n, plan, receipts, RECIPIENT, PCR0)).resolves.toEqual({ ...at, deployBlock: 100n })
+			const off = { ...code, [plan.registry]: deployed("TeeRegistry", { ...words, L2_RECIPIENT: `0x${"0c".repeat(32)}` }) }
+			const failure = await deployedRegistry(reader(off), n, plan, receipts, RECIPIENT, PCR0).catch((e: unknown) => e)
+			expect([failure instanceof GuardError, (failure as Error).message]).toEqual([
+				false,
+				expect.stringMatching(/^the three creations mined, yet at block 0x4b.*L2_RECIPIENT at byte/),
+			])
+			const moved = receipts.map((r, k) => (k === 1 ? { ...r, contractAddress: plan.registry } : r))
+			await expect(deployedRegistry(reader(code), n, plan, moved, RECIPIENT, PCR0)).rejects.toThrow(/not the planned/)
 		},
 	)
 })

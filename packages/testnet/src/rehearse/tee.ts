@@ -244,7 +244,7 @@ function standaloneDeployment(c: Ctx, s: Stack, tee?: unknown): string {
 		...(tee === undefined ? {} : { tee }),
 	}
 	parseDeployment(d)
-	const file = join(c.dir, "testnet-tee-standalone.json")
+	const file = join(c.dir, tee === undefined ? "testnet-tee-standalone.json" : "testnet-tee-standalone-promoted.json")
 	writeFileSync(file, JSON.stringify(d, null, 2))
 	return file
 }
