@@ -91,7 +91,7 @@ jobs:
       # The hand-written ABI consts bridge-core ships to the browser, and the creation-code list a keyed
       # testnet deploy refuses to broadcast without, are pinned against the forge artifacts by vitest —
       # which the unit-test job runs WITHOUT artifacts (they skip). This is the one place both exist.
-      # deploy's registry refusal runs past its build check, so its CLI test runs here too.
+      # deploy's registry refusal runs past its build check, so its CLI test, a file of its own, runs here too.
       - name: ABI pins (bridge-core ↔ forge artifacts)
         run: |
           # The pin suites skip when the artifacts are absent; here that would be a silent pass.
@@ -100,7 +100,7 @@ jobs:
           test -f contracts/bridge/evm/out/TeeRegistry.sol/TeeRegistry.json
           bun run --cwd packages/bridge-core test -- factory-abi
           bun run --cwd packages/testnet test -- src/creation.test.ts
-          bun run --cwd packages/testnet test -- src/cli.test.ts -t "deploy's enclave registry"
+          bun run --cwd packages/testnet test -- src/cli-deploy.test.ts
 
   # contracts/crates.json decides which Noir gates run on which crate; a new crate is one entry there.
   # The matrices carry no `if:`: an empty one fails its job instead of skipping it green.

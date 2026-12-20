@@ -660,7 +660,7 @@ describe("CI behavior-gating guard", () => {
 		const runs = [
 			"bun run --cwd packages/bridge-core test -- factory-abi",
 			"bun run --cwd packages/testnet test -- src/creation.test.ts",
-			`bun run --cwd packages/testnet test -- src/cli.test.ts -t "deploy's enclave registry"`,
+			"bun run --cwd packages/testnet test -- src/cli-deploy.test.ts",
 		]
 		const lastCheck = lines.findLastIndex((l) => l.startsWith("test -f "))
 		for (const run of runs) expect(lines.indexOf(run), run).toBeGreaterThan(lastCheck)
@@ -675,6 +675,7 @@ describe("CI behavior-gating guard", () => {
 			"packages/asp-bot/src/**",
 			"packages/asp-bot/package.json",
 			"packages/pp-env/toolchain.json",
+			"packages/pp-env/package.json",
 		])
 			expect(contracts, path).toContain(path)
 	})

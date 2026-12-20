@@ -5,7 +5,7 @@
  */
 /**
  * Whether the testnet CLIs co-sign a settle. They cannot yet: the canary's bridge client has no cosigner, so its first
- * settle stops with `COSIGNER_MISSING` before it reads or sends. Until then each step below where a settle would pay
+ * settle stops with `COSIGNER_MISSING` before it signs or sends. Until then each step below where a settle would pay
  * asserts that refusal instead, and is named for it; set this once the canary signs, and each must pay again.
  */
 export const TESTNET_COSIGNS = false

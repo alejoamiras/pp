@@ -65,7 +65,7 @@ const PERMISSIONED_ABI = parseAbi(["function ACCESS_ROUTER() view returns (addre
 export const AMOUNTS = { debit: 100n, note: 100n, bridge: 10n, shield: 2n }
 const BOT_READY_MS = 15 * 60_000
 
-/** What a passing canary's report records of the one-transaction claim, the spend windows left and the parities. */
+/** What the canary's report records of the one-transaction claim, the spend windows left and the parities. */
 export type CanarySummary = { oneTx: boolean; windowLeftSec: string[]; parity: boolean }
 
 type RoleGas = Partial<Record<FundedRole, bigint>>

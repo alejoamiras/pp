@@ -11,7 +11,6 @@ import { ANVIL_CLIENT_VERSION } from "@pp/sepolia-fork/anvil"
 import { encodeAbiParameters, maxUint256, toFunctionSelector } from "viem"
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest"
-import { buildMismatch } from "./creation"
 import { FEE_FLOOR_WEI, needOf, pauseHeadroomShort } from "./funding"
 import { isKeyValue, KEY_NAMES, keyFilePath } from "./keyfile"
 import { loopback } from "./network"
@@ -642,54 +641,6 @@ describe("an operator target", () => {
 				/refused: operator: target pool1 uses the operator's pool and ASP; this command serves the own pool/.test(r.out),
 			]).toEqual([2, true])
 	}, 60_000)
-})
-
-describe("deploy's enclave registry", () => {
-	// deploy checks the forge build before the registry, so this runs only beside the committed build.
-	it.skipIf(buildMismatch() !== undefined)(
-		"refuses a rehearsal whose stack generation binds a registry holding no key, before reading one",
-		async () => {
-			const home = scratchHome()
-			const [implementation, registry] = [addr(50), addr(51)]
-			const reads: Record<string, string> = {
-				[`${BRIDGE.factory}:${toFunctionSelector("IMPLEMENTATION()")}`]: asWord(implementation),
-				[`${implementation}:${toFunctionSelector("TEE_REGISTRY()")}`]: asWord(registry),
-			}
-			const answered = {
-				eth_chainId: "0x7a69",
-				[NODE_INFO]: nodeInfo({ ...OWN.network, l1ChainId: 31337 }),
-				eth_call: ([c]: [{ to: string; data: string }]) => reads[`${c.to.toLowerCase()}:${c.data.slice(0, 10)}`],
-				eth_getLogs: [],
-			}
-			Object.assign(answers, answered)
-			onTestFinished(() => {
-				for (const k of Object.keys(answered)) delete answers[k]
-				answers.eth_chainId = "0xaa36a7"
-			})
-			seen.length = 0
-			const network = { ...OWN.network, l1ChainId: 31337, l1Rpc: rpc, l1SendRpc: undefined, aztecNode: rpc }
-			const pool = { poolVault: addr(11), entrypoint: addr(12), aspRegistry: addr(13), keystore: addr(14), asset: addr(15) }
-			const file = join(home, "stack-deploy.json")
-			const { bridge: _committed, pool: _pool, ...target } = OWN
-			const { lifetimeCap: _cap, ...expected } = OWN.expected
-			writeFileSync(file, JSON.stringify({ ...target, network, expected, pool: { ...OWN.pool, ...pool } }))
-			const manifest = join(home, "stack.json")
-			const { factoryTx: _tx, ...bridge } = BRIDGE
-			const stackPool = { ...pool, deployBlock: "1", aspApiUrl: loopback(OWN.network.aspPort) }
-			writeFileSync(manifest, JSON.stringify({ version: 1, chainId: 31337, l1Rpc: rpc, aztecNode: rpc, pool: stackPool, bridge }))
-			const r = await cli("deploy", [file, "--rehearse", manifest], home)
-			expect(
-				[
-					r.code,
-					/refused: enclave: the enclave registry 0x0+33 holds no registered key/.test(r.out),
-					r.out.includes("(after the key read)"),
-				],
-				r.out,
-			).toEqual([2, true, false])
-			expect([seen.includes("eth_getLogs"), seen.filter((m) => m.startsWith("eth_send"))]).toEqual([true, []])
-		},
-		60_000,
-	)
 })
 
 describe("the demo accounts", () => {
