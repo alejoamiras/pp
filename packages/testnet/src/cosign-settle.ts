@@ -7,6 +7,7 @@ import {
 	type Address,
 	decodeErrorResult,
 	encodeFunctionData,
+	type Hash,
 	type Hex,
 	isAddress,
 	isAddressEqual,
@@ -99,7 +100,8 @@ function revertIn(e: unknown): { data?: Hex } | undefined {
 }
 
 /**
- * The revert of `eth_call(data)` decoded against the portal's errors, or `undefined` when it does not revert.
+ * The revert of `eth_call(data)` decoded against the portal's errors, or `undefined` when it does not revert: at the
+ * latest block, or at the canonical block `blockHash` when given.
  * @throws the call's own error when it failed without reverting (a timeout, a refused request), which is no answer
  */
 export async function revertOf(
@@ -107,9 +109,10 @@ export async function revertOf(
 	from: Address,
 	to: Address,
 	data: Hex,
+	blockHash?: Hash,
 ): Promise<{ name: string; args: readonly unknown[] } | undefined> {
 	try {
-		await l1.call({ account: from, to, data })
+		await (blockHash ? l1.call({ account: from, to, data, blockHash, requireCanonical: true }) : l1.call({ account: from, to, data }))
 		return undefined
 	} catch (e) {
 		const r = revertIn(e)
@@ -158,10 +161,11 @@ export async function assertSettled(
 		abi: PORTAL_ABI,
 		functionName: "exitPaid",
 		args: [e.cosign.exitId as Hex],
-		blockNumber: receipt.blockNumber,
+		blockHash: receipt.blockHash,
+		requireCanonical: true,
 	})
 	if (!paid) throw new Error(`exitPaid(${e.cosign.exitId}) is false at the settle's block ${receipt.blockNumber}`)
-	const replay = await revertOf(l1, from, portal, settleData(e))
+	const replay = await revertOf(l1, from, portal, settleData(e), receipt.blockHash)
 	if (!replay) throw new Error("replaying the settled exit does not revert")
 	return { replay: replay.name }
 }

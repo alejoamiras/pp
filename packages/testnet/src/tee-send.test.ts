@@ -72,6 +72,10 @@ type Chain = {
 	 * they descend from another block at its height than the one the receipt names.
 	 */
 	split?: bigint
+	/** Reads a backend behind the last mined block answers, each counted down as it is read. */
+	lag: { head: number; nonce: number; pending: number; tip: number }
+	/** Headers read by number name no parent, while the latest one names the last mined block. */
+	noParents?: boolean
 }
 
 const receiptAt = (hash: Hash, block: bigint, status: "success" | "reverted" = "success", fork = 0): TransactionReceipt =>
@@ -83,6 +87,50 @@ const receiptAt = (hash: Hash, block: bigint, status: "success" | "reverted" = "
 		effectiveGasPrice: PRICE,
 		status,
 	}) as TransactionReceipt
+
+/**
+ * The fake chain's blocks: the latest head (behind the last mined block while `lag.head` lasts), headers by number
+ * (another fork's above the last mined block while `split` holds), and their parents by hash.
+ */
+function chainBlocks(chain: Chain) {
+	const fork = (h: bigint) => (chain.orphaned.has(h) ? 1 : 0)
+	const header = (h: bigint, other: boolean) => ({
+		number: h,
+		hash: blockHash(h, other ? 2 : fork(h)),
+		parentHash: blockHash(h - 1n, other ? 2 : fork(h - 1n)),
+		baseFeePerGas: BASE_FEE,
+	})
+	const byHash = new Map<string, ReturnType<typeof header>>()
+	const latest = () => {
+		const stale = chain.lag.head > 0 && chain.lastMined !== undefined
+		if (stale) chain.lag.head--
+		const number = stale ? (chain.lastMined as bigint) - 1n : chain.block
+		const parent = chain.noParents ? { parentHash: blockHash(chain.lastMined ?? 0n) } : {}
+		return { number, timestamp: 1_000n + number, baseFeePerGas: chain.baseFee, gasLimit: chain.gasLimit, ...parent }
+	}
+	const byNumber = (h: bigint) => {
+		const other = chain.split !== undefined && chain.block < chain.split && chain.lastMined !== undefined && h > chain.lastMined
+		for (let k = 0n; k <= CONFIRMATIONS; k++) byHash.set(header(h - k, other).hash, header(h - k, other))
+		const { parentHash: _parent, ...orphan } = header(h, other)
+		return chain.noParents ? orphan : header(h, other)
+	}
+	const getBlock = async (q: { blockNumber?: bigint; blockHash?: Hash }) => {
+		if (q.blockHash === undefined) return q.blockNumber === undefined ? latest() : byNumber(q.blockNumber)
+		const known = byHash.get(q.blockHash)
+		if (!known) throw new Error(`block ${q.blockHash} not found`)
+		return known
+	}
+	return { getBlock }
+}
+
+/** The sender's count: a backend behind the last mined block, while `lag` lasts or at an earlier block, counts without it. */
+function countOf(chain: Chain, q: { blockTag?: string; blockNumber?: bigint }): number {
+	const behind = chain.sent.length - (chain.lastMined === undefined ? 0 : 1)
+	if (q.blockTag === "pending") return chain.lag.pending-- > 0 ? behind : chain.sent.length + chain.pending
+	if (chain.lag.nonce-- > 0) return behind
+	const earlier = q.blockNumber !== undefined && chain.lastMined !== undefined && q.blockNumber < chain.lastMined
+	return earlier ? behind : chain.sent.length
+}
 
 /** An io over an in-memory chain whose block number moves on each read, so confirmations and timeouts pass at once. */
 function fakeIo(over: Partial<Chain> = {}, signerOf = () => account): { io: SendIo; chain: Chain; ledger: string } {
@@ -101,36 +149,17 @@ function fakeIo(over: Partial<Chain> = {}, signerOf = () => account): { io: Send
 		gasLimit: 60_000_000n,
 		callData: "0x",
 		attempts: [],
+		lag: { head: 0, nonce: 0, pending: 0, tip: 0 },
 		...over,
 	}
 	const ledger = join(scratchHome(), "spend.tsv")
 	initLedger(ledger)
-	const fork = (h: bigint) => (chain.orphaned.has(h) ? 1 : 0)
-	const header = (h: bigint, other: boolean) => ({
-		number: h,
-		hash: blockHash(h, other ? 2 : fork(h)),
-		parentHash: blockHash(h - 1n, other ? 2 : fork(h - 1n)),
-		baseFeePerGas: BASE_FEE,
-	})
-	const byHash = new Map<string, ReturnType<typeof header>>()
+	const blocks = chainBlocks(chain)
 	const l1 = {
-		getBlock: async (q: { blockNumber?: bigint; blockHash?: Hash }) => {
-			if (q.blockHash !== undefined) {
-				const known = byHash.get(q.blockHash)
-				if (!known) throw new Error(`block ${q.blockHash} not found`)
-				return known
-			}
-			if (q.blockNumber === undefined)
-				return { number: chain.block, timestamp: 1_000n + chain.block, baseFeePerGas: chain.baseFee, gasLimit: chain.gasLimit }
-			const h = q.blockNumber
-			const other = chain.split !== undefined && chain.block < chain.split && chain.lastMined !== undefined && h > chain.lastMined
-			for (let k = 0n; k <= CONFIRMATIONS; k++) byHash.set(header(h - k, other).hash, header(h - k, other))
-			return header(h, other)
-		},
-		getBlockNumber: async () => chain.block++,
+		getBlock: blocks.getBlock,
+		getBlockNumber: async () => (chain.lag.tip-- > 0 ? chain.block++ - 50n : chain.block++),
 		getBalance: async () => chain.balance,
-		getTransactionCount: async ({ blockTag }: { blockTag?: string }) =>
-			chain.sent.length + (blockTag === "pending" ? chain.pending : 0),
+		getTransactionCount: (q: { blockTag?: string; blockNumber?: bigint }) => countOf(chain, q),
 		getTransactionReceipt: async ({ hash }: { hash: Hash }) => {
 			const r = chain.receipts.get(hash)
 			if (!r) throw new Error("not found")
@@ -450,5 +479,72 @@ describe("creations in the keyed send loop", () => {
 		expect((await sendAll(converging.io, [tx()])).map((r) => r.status)).toEqual(["success"])
 		expect(converging.chain.block, "it waited for the views to meet").toBeGreaterThanOrEqual(120n)
 		expect([converging.chain.attempts.length, rowsOf(converging.ledger)]).toEqual([1, [`${step}:reserve`, `${step}:receipt`]])
+	})
+
+	/** `io` whose endpoint falls behind as `lag` says once the first send is out. */
+	const lagging = (io: SendIo, chain: Chain, lag: Chain["lag"]) => {
+		const broadcast = io.broadcast
+		io.broadcast = async (signed) => {
+			const hash = await broadcast(signed)
+			if (chain.sent.length === 1) chain.lag = lag
+			return hash
+		}
+	}
+
+	it("waits for a head past a send it reconciled before reading the nonce, never signing at that send's nonce", async () => {
+		const { io, chain, ledger } = fakeIo({ lag: { head: 3, nonce: 0, pending: 6, tip: 0 } })
+		const { fd } = openLedger(ledger)
+		const earlier = `0x${"ee".repeat(32)}` as Hash
+		appendRow(fd, { utc: "2026-12-20T14:00:00Z", run: "other", step: "one", kind: "reserve", tx: earlier, wei: 100_000n * MAX_FEE_WEI })
+		chain.receipts.set(earlier, receiptAt(earlier, chain.block))
+		chain.sent.push("0x00")
+		chain.lastMined = chain.block
+		await sendAll(io, [txs[0] as KeyedTx])
+		expect(parseTransaction(chain.sent[1] as Hex).nonce).toBe(1)
+	})
+
+	it("waits out a nonce read behind the last confirmed send rather than sign the next send at its nonce", async () => {
+		const { io, chain } = fakeIo()
+		lagging(io, chain, { head: 0, nonce: 2, pending: 2, tip: 0 })
+		await sendAll(io, txs)
+		expect(chain.sent.map((s) => parseTransaction(s).nonce)).toEqual([0, 1])
+	})
+
+	it("waits out a backend behind the first creation before the second, orphaning nothing", async () => {
+		const { io, chain } = fakeIo({ callData: RUNTIME })
+		lagging(io, chain, { head: 2, nonce: 0, pending: 2, tip: 0 })
+		const receipts = await sendAll(io, [creation(1_000_000n, 0n), creation(1_000_000n, 1n)])
+		expect([receipts.map((r) => r.status), chain.sent.map((s) => parseTransaction(s).nonce)]).toEqual([
+			["success", "success"],
+			[0, 1],
+		])
+	})
+
+	it("refuses, before any reserve, an endpoint that stays behind the last confirmed send", async () => {
+		const { io, chain, ledger } = fakeIo()
+		lagging(io, chain, { head: 1_000, nonce: 0, pending: 0, tip: 0 })
+		await expect(sendAll(io, txs)).rejects.toMatchObject({ guard: "gas", message: expect.stringMatching(/behind/) })
+		expect([chain.attempts.length, rowsOf(ledger)]).toEqual([1, ["one:reserve", "one:receipt"]])
+	})
+
+	it("never links through a header that names no parent, which would read the latest block instead", async () => {
+		const { io, ledger } = fakeIo({ noParents: true })
+		await expect(sendAll(io, [txs[0] as KeyedTx])).rejects.toMatchObject({ guard: "gas" })
+		expect(rowsOf(ledger)).toEqual(["one:reserve"])
+	})
+
+	it("starts the pending window at the checked head, not at a tip a lagging backend reads low", async () => {
+		const { io, chain, ledger } = fakeIo({ mines: false, lag: { head: 0, nonce: 0, pending: 0, tip: 1 } })
+		const landing = chain.block + 5n
+		const receipt = io.l1.getTransactionReceipt
+		io.l1 = {
+			...io.l1,
+			getTransactionReceipt: async (q: { hash: Hash }) => {
+				if (chain.block >= landing && !chain.receipts.has(q.hash)) chain.receipts.set(q.hash, receiptAt(q.hash, landing))
+				return receipt(q)
+			},
+		} as SendIo["l1"]
+		await sendAll(io, [txs[0] as KeyedTx])
+		expect(rowsOf(ledger)).toEqual(["one:reserve", "one:receipt"])
 	})
 })

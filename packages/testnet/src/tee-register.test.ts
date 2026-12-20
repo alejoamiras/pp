@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
-import { type Hex, keccak256, zeroHash } from "viem"
+import { type Hash, type Hex, keccak256, zeroHash } from "viem"
 import { describe, expect, it } from "vitest"
 import { attestedEnclave } from "./tee-attestation"
-import { assertDeadline, confirmedBlock, FINISH_BY_S, isRegistered, PER_TX_S, planRegistration, START_BY_S } from "./tee-register"
+import { assertDeadline, FINISH_BY_S, isRegistered, PER_TX_S, planRegistration, registeredConfirmed, START_BY_S } from "./tee-register"
 import type { TeeTargets } from "./tee-targets"
 
 const rpc = JSON.parse(readFileSync(fileURLToPath(new URL("../fixtures/nitro-run3.rpc-result.json", import.meta.url)), "utf8"))
@@ -76,25 +76,42 @@ describe("tee-register's deadline", () => {
 })
 
 describe("tee-register's registration read", () => {
-	it("reads at the latest confirmed block, never below genesis", () => {
-		expect([0n, 1n, 2n, 3n].map(confirmedBlock)).toEqual([0n, 0n, 0n, 1n])
-	})
-
-	it("reads at a confirmed receipt's block when given one, which a lagging head's confirmed block does not reach", async () => {
-		// Registered from block 9; the endpoint's head lags at 10, two confirmations short of 9 + 2.
-		const at: (bigint | undefined)[] = []
+	const tee = "0x00000000000000000000000000000000000000ee"
+	const h = (n: number): Hash => `0x${n.toString(16).padStart(64, "0")}`
+	/**
+	 * A load-balanced endpoint: its head and the parents it serves by hash are the canonical chain's (hashes h(10), h(9),
+	 * h(8)), while reads by number reach a backend on a stale fork that answers `stale`; by hash, the canonical answer is
+	 * `canonical`, given only for a canonical block.
+	 */
+	const endpoint = (stale: boolean, canonical: boolean, missing = 0) => {
+		const at: unknown[] = []
 		const l1 = {
 			getBlockNumber: async () => 10n,
-			readContract: async ({ blockNumber }: { blockNumber?: bigint }) => {
-				at.push(blockNumber)
-				return (blockNumber ?? 0n) >= 9n
+			getBlock: async (q: { blockHash?: Hash; blockTag?: string }) => {
+				if (q.blockHash === undefined) return { number: 10n, hash: h(10), parentHash: h(9) }
+				if (q.blockHash === h(9) && missing-- > 0) throw new Error("block not found")
+				const n = Number(BigInt(q.blockHash))
+				return { number: BigInt(n), hash: q.blockHash, parentHash: h(n - 1) }
+			},
+			readContract: async (q: { blockNumber?: bigint; blockHash?: Hash; requireCanonical?: boolean }) => {
+				at.push(q.blockHash ?? q.blockNumber)
+				return q.blockHash === undefined ? stale : canonical && q.requireCanonical === true
 			},
 		}
-		const tee = "0x00000000000000000000000000000000000000ee"
-		expect([await isRegistered(l1 as never, t.registry, tee), await isRegistered(l1 as never, t.registry, tee, 9n)]).toEqual([
-			false,
-			true,
-		])
-		expect(at).toEqual([8n, 9n])
+		return { l1: l1 as never, at }
+	}
+
+	it("counts a registration only at the canonical block two below the head, linked by hash, never a stale fork's", async () => {
+		const e = endpoint(true, false)
+		expect(await registeredConfirmed(e.l1, t.registry, tee, 0)).toBe(false)
+		expect(e.at).toEqual([h(8)])
+		const waits = endpoint(false, true, 2)
+		expect(await registeredConfirmed(waits.l1, t.registry, tee, 0), "a missing link is waited for").toBe(true)
+	})
+
+	it("reads after a send at the confirmed receipt's canonical block hash, which a stale fork's number does not reach", async () => {
+		const e = endpoint(false, true)
+		expect(await isRegistered(e.l1, t.registry, tee, { blockHash: h(9) })).toBe(true)
+		expect(e.at).toEqual([h(9)])
 	})
 })

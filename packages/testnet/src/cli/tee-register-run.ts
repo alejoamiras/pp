@@ -8,7 +8,7 @@ import { assertRegistryPcr0, GuardError, readKeys } from "../guards"
 import { RUN_KEYS } from "../keys"
 import { openLedger } from "../sepolia-spend"
 import { attestedEnclave } from "../tee-attestation"
-import { assertDeadline, isRegistered, planRegistration } from "../tee-register"
+import { assertDeadline, isRegistered, planRegistration, registeredConfirmed } from "../tee-register"
 import { reconcileOnly, sendAll } from "../tee-send"
 import { registrationTargets } from "../tee-targets"
 import { cliArgs, guarded, logLine, report } from "./common"
@@ -40,7 +40,7 @@ export async function teeRegister(argv: string[], measured: Hex, env: NodeJS.Pro
 	const io = keyedSendIo({ d: g.d, l1 }, signer, values.ledger, "tee-register", logLine)
 	// Settles an earlier run's sends first, so a registration it left unconfirmed counts before anything is planned.
 	await reconcileOnly(io)
-	if (await isRegistered(l1, targets.registry, e.tee)) {
+	if (await registeredConfirmed(l1, targets.registry, e.tee, io.pollMs)) {
 		report("tee-registered", { tee: e.tee, registry: targets.registry, sent: 0 })
 		return 0
 	}
@@ -48,7 +48,7 @@ export async function teeRegister(argv: string[], measured: Hex, env: NodeJS.Pro
 	assertDeadline(t, (await l1.getBlock({ blockTag: "latest" })).timestamp, txs.length, true)
 	const receipts = await sendAll({ ...io, before: (k, left, latest) => assertDeadline(t, latest.timestamp, left, k === 0) }, txs)
 	const last = receipts.at(-1)
-	if (!last || !(await isRegistered(l1, targets.registry, e.tee, last.blockNumber)))
+	if (!last || !(await isRegistered(l1, targets.registry, e.tee, last)))
 		throw new Error(`registerTee mined, yet the registry does not hold ${e.tee}`)
 	report("tee-registered", {
 		tee: e.tee,

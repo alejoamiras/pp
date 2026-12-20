@@ -147,6 +147,26 @@ describe("cosign-settle's checks after the send", () => {
 	})
 	const settle = (c: ReturnType<typeof chain>, logs: object[]) => assertSettled(c as never, PORTAL, ASSET, PORTAL, exit, receipt(logs))
 
+	it("reads exitPaid and the replay at the receipt's canonical block hash, which a stale backend does not serve", async () => {
+		const at: unknown[] = []
+		const R: Hex = `0x${"9b".repeat(32)}`
+		// A backend behind the payment answers by number or at latest: exitPaid false, and the replay passes.
+		const stale = {
+			readContract: async (q: { blockNumber?: bigint; blockHash?: Hex; requireCanonical?: boolean }) => {
+				at.push(q.blockHash ?? q.blockNumber)
+				return q.blockHash === R && q.requireCanonical === true
+			},
+			call: async (q: { blockHash?: Hex; requireCanonical?: boolean }) => {
+				at.push(q.blockHash ?? "latest")
+				if (q.blockHash !== R || q.requireCanonical !== true) return { data: "0x" }
+				throw rpcError(encodeErrorResult({ abi: PORTAL_ABI, errorName: "ExitAlreadyPaid", args: [exit.cosign.exitId as Hex] }))
+			},
+		}
+		const paid = { blockNumber: 9n, blockHash: R, logs: [settledLog(), transferLog()] } as unknown as TransactionReceipt
+		const r = await assertSettled(stale as never, PORTAL, ASSET, PORTAL, exit, paid)
+		expect([r.replay, at]).toEqual(["ExitAlreadyPaid", [R, R]])
+	})
+
 	it("holds when the receipt pays this exit, exitPaid holds and a replay reverts", async () => {
 		expect(await settle(chain(), [settledLog(), transferLog()])).toEqual({ replay: "ExitAlreadyPaid" })
 	})

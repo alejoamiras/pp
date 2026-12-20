@@ -1,8 +1,8 @@
 /** `tee-register`'s plan and deadline: what still needs a transaction, and when the attestation is too old to try. */
-import { type Address, encodeFunctionData, type Hex, keccak256, type PublicClient, zeroHash } from "viem"
+import { type Address, encodeFunctionData, type Hex, keccak256, type PublicClient, type TransactionReceipt, zeroHash } from "viem"
 import { GuardError } from "./errors"
 import type { AttestedEnclave } from "./tee-attestation"
-import { CONFIRMATIONS, type KeyedTx } from "./tee-send"
+import { confirmedHash, type KeyedTx } from "./tee-send"
 import { CERT_MANAGER_ABI, NITRO_VALIDATOR_ABI, TEE_REGISTRY_ABI, type RegistryTargets } from "./tee-targets"
 
 /** Gas limits: ×1.15 of the largest receipts measured against these contracts, under EIP-7825's 2^24. */
@@ -15,22 +15,38 @@ export const REGISTER_GAS = {
 	registerTee: 1_500_000n,
 } as const
 
-/** The latest block a receipt's confirmations make final: `tip − CONFIRMATIONS`, never below genesis. */
-export const confirmedBlock = (tip: bigint): bigint => (tip > CONFIRMATIONS ? tip - CONFIRMATIONS : 0n)
-
 /**
- * Whether the registry holds `tee` at `blockNumber`: by default the latest confirmed block, so a registration a
- * reorganization may still take back does not count; after a send, the confirmed last receipt's block, which a
- * lagging endpoint's `tip − CONFIRMATIONS` may not yet reach.
+ * Whether the registry holds `tee` at `at`, read by its block hash as a canonical block: a backend on another fork, or
+ * behind it, cannot answer a read at that number in its place.
  */
 export async function isRegistered(
-	l1: Pick<PublicClient, "readContract" | "getBlockNumber">,
+	l1: Pick<PublicClient, "readContract">,
 	registry: Address,
 	tee: Address,
-	blockNumber?: bigint,
+	at: Pick<TransactionReceipt, "blockHash">,
 ): Promise<boolean> {
-	const at = blockNumber ?? confirmedBlock(await l1.getBlockNumber())
-	return l1.readContract({ address: registry, abi: TEE_REGISTRY_ABI, functionName: "isTeeRegistered", args: [tee], blockNumber: at })
+	return l1.readContract({
+		address: registry,
+		abi: TEE_REGISTRY_ABI,
+		functionName: "isTeeRegistered",
+		args: [tee],
+		blockHash: at.blockHash,
+		requireCanonical: true,
+	})
+}
+
+/**
+ * Whether the registry holds `tee` at the latest confirmed block, `CONFIRMATIONS` below the head by parent hash, so a
+ * registration a reorganization may still take back, or a stale fork's, does not count.
+ * @throws GuardError `gas` as {@link confirmedHash}
+ */
+export async function registeredConfirmed(
+	l1: Pick<PublicClient, "readContract" | "getBlock">,
+	registry: Address,
+	tee: Address,
+	pollMs = 3_000,
+): Promise<boolean> {
+	return isRegistered(l1, registry, tee, { blockHash: await confirmedHash(l1, pollMs) })
 }
 
 /** The registry takes an attestation for 3,600 s of chain time: start by +30 min, and leave 300 s of margin. */

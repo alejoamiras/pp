@@ -33,6 +33,8 @@ export const TX_GAS_CAP = 16_777_216n
 /** Blocks a send may stay unmined before the run stops with it as an obligation. */
 export const PENDING_BLOCKS = 10n
 export const CONFIRMATIONS = 2n
+/** Reads that a backend behind the run's confirmed sends answers stale are re-read this many times before the run stops. */
+export const LAG_POLLS = 20
 
 /** A call of the loop, within 2^24 gas. */
 export type KeyedCall = { step: string; to: Address; data: Hex; gas: bigint }
@@ -136,11 +138,35 @@ async function canonical(io: SendIo, hash: Hash, reserved: bigint, receipt: Tran
  * another on a different fork; only an unbroken chain of hashes puts the confirmations on the receipt's own fork.
  */
 async function linked(io: SendIo, receipt: TransactionReceipt): Promise<boolean> {
-	let header = await io.l1.getBlock({ blockNumber: receipt.blockNumber + CONFIRMATIONS }).catch(() => undefined)
-	for (let k = 1n; header && k < CONFIRMATIONS; k++)
-		header = await io.l1.getBlock({ blockHash: header.parentHash }).catch(() => undefined)
+	let header: Linked | undefined = await io.l1.getBlock({ blockNumber: receipt.blockNumber + CONFIRMATIONS }).catch(() => undefined)
+	for (let k = 1n; header && k < CONFIRMATIONS; k++) header = await parentOf(io.l1, header)
 	const parent: unknown = header?.parentHash
 	return typeof parent === "string" && parent.toLowerCase() === receipt.blockHash.toLowerCase()
+}
+
+/** What a link reads of a header: its own hash and its parent's. */
+type Linked = { hash?: Hash | null; parentHash?: unknown }
+
+/** `block`'s parent, read by hash; none for a block that names no parent, since a read with no hash is the latest block. */
+async function parentOf(l1: Pick<PublicClient, "getBlock">, block: Linked): Promise<Linked | undefined> {
+	if (typeof block.parentHash !== "string") return undefined
+	return l1.getBlock({ blockHash: block.parentHash as Hash }).catch(() => undefined)
+}
+
+/**
+ * The hash of the block `CONFIRMATIONS` below the latest head, reached through parent hashes read by hash, so a state
+ * read there is on the head's own fork. A broken link is re-read, `pollMs` apart.
+ * @throws GuardError `gas` when no head links that deep after `polls` reads
+ */
+export async function confirmedHash(l1: Pick<PublicClient, "getBlock">, pollMs = 3_000, polls = LAG_POLLS): Promise<Hash> {
+	for (let poll = 1; ; poll++) {
+		let block: Linked | undefined = await l1.getBlock({ blockTag: "latest" }).catch(() => undefined)
+		for (let k = 0n; block && k < CONFIRMATIONS; k++) block = await parentOf(l1, block)
+		if (typeof block?.hash === "string") return block.hash
+		if (poll >= polls)
+			throw new GuardError("gas", `the read endpoint's head links to no block ${CONFIRMATIONS} below it by hash after ${polls} reads`)
+		await sleep(pollMs)
+	}
 }
 
 /**
@@ -170,7 +196,9 @@ async function settled(io: SendIo, hash: Hash, from: bigint, reserved: bigint): 
  * that has not stays an obligation, and the run stops before sending anything more.
  * @throws GuardError `ledger` naming the transaction still open, or as {@link settled}
  */
-async function reconcile(io: SendIo, ledger: HeldLedger): Promise<void> {
+/** Settles the ledger's open reserves; returns the highest block a settled one confirmed in, or 0. */
+async function reconcile(io: SendIo, ledger: HeldLedger): Promise<bigint> {
+	let highest = 0n
 	const rows = ledger.rows()
 	for (const tx of programSpend(rows).open) {
 		const reserved = rows.find((r) => r.kind === "reserve" && r.tx.toLowerCase() === tx.toLowerCase())?.wei ?? 0n
@@ -183,7 +211,9 @@ async function reconcile(io: SendIo, ledger: HeldLedger): Promise<void> {
 		const receipt = await settled(io, tx, first.blockNumber, reserved)
 		ledger.append(row(io, "reconcile", "receipt", tx, receipt.gasUsed * receipt.effectiveGasPrice))
 		io.log(`reconciled ${tx}: mined in block ${receipt.blockNumber}`)
+		if (receipt.blockNumber > highest) highest = receipt.blockNumber
 	}
+	return highest
 }
 
 /**
@@ -233,11 +263,42 @@ async function simulate(io: SendIo, tx: KeyedTx, blockNumber: bigint): Promise<v
 	if (problem) throw new GuardError("simulate", `${tx.step} at block ${blockNumber}: ${problem}`)
 }
 
-/** One transaction's checks against one latest block: deadline, base fee, gas limit, simulation, nothing open, nonce, cap and floor. */
-async function preflight(io: SendIo, ledger: HeldLedger, txs: readonly KeyedTx[], k: number): Promise<number> {
+/** What the run's confirmed sends imply every read shows: their highest block, and the next nonce once one is sent. */
+type Floor = { block: bigint; nonce?: number }
+
+/**
+ * The latest head, the sender's nonce at it and its pending count, once they show every send the run confirmed: a head
+ * at or past `floor.block`, the nonce after the last send, and a pending count no lower. A load-balanced endpoint can
+ * answer from a backend behind them, and a view that misses a confirmed send would sign at its nonce.
+ * @throws GuardError `gas` when the view has not caught up after {@link LAG_POLLS} reads, before anything is reserved
+ */
+async function freshView(io: SendIo, txs: readonly KeyedTx[], k: number, floor: Floor) {
+	for (let poll = 1; ; poll++) {
+		const head = await latestHead(io, txs, k)
+		const [nonce, pending] =
+			head.number < floor.block
+				? [undefined, undefined]
+				: await Promise.all([
+						io.l1.getTransactionCount({ address: io.from, blockNumber: head.number }),
+						io.l1.getTransactionCount({ address: io.from, blockTag: "pending" }),
+					])
+		if (nonce !== undefined && pending !== undefined && (floor.nonce ?? nonce) === nonce && pending >= nonce)
+			return { head, nonce, pending }
+		if (poll >= LAG_POLLS)
+			throw new GuardError(
+				"gas",
+				`the read endpoint stays behind the run's confirmed sends (head ${head.number} for block ${floor.block}, nonce ` +
+					`${nonce ?? "unread"} for ${floor.nonce ?? "any"}, pending ${pending ?? "unread"}); nothing more is sent`,
+			)
+		await sleep(io.pollMs ?? 3_000)
+	}
+}
+
+/** One transaction's checks against one latest block: deadline, base fee, a fresh view, gas limit, simulation, nothing open, nonce, cap and floor. */
+async function preflight(io: SendIo, ledger: HeldLedger, txs: readonly KeyedTx[], k: number, floor: Floor) {
 	const tx = txs[k] as KeyedTx
 	if (tx.gas <= 0n || (tx.to !== null && tx.gas > TX_GAS_CAP)) throw new Error(`${tx.step}'s gas limit ${tx.gas} is outside (0, 2^24]`)
-	const head = await latestHead(io, txs, k)
+	const { head, nonce, pending } = await freshView(io, txs, k, floor)
 	if (tx.to === null && (head.gasLimit === undefined || tx.gas > head.gasLimit))
 		throw new GuardError("gas", `${tx.step}'s gas limit ${tx.gas} is above the latest block's ${head.gasLimit ?? "unknown"}`)
 	const blockNumber = head.number
@@ -245,10 +306,6 @@ async function preflight(io: SendIo, ledger: HeldLedger, txs: readonly KeyedTx[]
 	const rows = ledger.rows()
 	const open = programSpend(rows).open
 	if (open.length) throw new GuardError("ledger", `${open.join(", ")} is reserved with no receipt; nothing more is sent`)
-	const [nonce, pending] = await Promise.all([
-		io.l1.getTransactionCount({ address: io.from, blockNumber }),
-		io.l1.getTransactionCount({ address: io.from, blockTag: "pending" }),
-	])
 	if (pending !== nonce)
 		throw new GuardError("gas", `the sender has ${pending - nonce} transaction(s) in flight (nonce ${nonce}, pending ${pending})`)
 	const at = getContractAddress({ from: io.from, nonce: BigInt(nonce) })
@@ -259,7 +316,7 @@ async function preflight(io: SendIo, ledger: HeldLedger, txs: readonly KeyedTx[]
 		)
 	const balance = await io.l1.getBalance({ address: io.from, blockNumber })
 	assertSpend({ rows, balance, remainingCeiling: remainingCeiling(txs, k) })
-	return nonce
+	return { nonce, head: blockNumber }
 }
 
 /** Signs `txs[k]` at `nonce`, checks the bytes, and holds the deadline and the fee stop once more before the broadcast. */
@@ -335,18 +392,21 @@ async function broadcast(io: SendIo, raw: Hex, tx: KeyedTx, hash: Hash): Promise
 }
 
 async function sendHeld(io: SendIo, ledger: HeldLedger, txs: readonly KeyedTx[]): Promise<TransactionReceipt[]> {
-	await reconcile(io, ledger)
+	let floor: Floor = { block: await reconcile(io, ledger) }
 	io.admit?.(ledger.rows())
-	let nonce = await preflight(io, ledger, txs, 0)
+	let checked = await preflight(io, ledger, txs, 0, floor)
 	const account = io.signer()
 	if (account.address.toLowerCase() !== io.from.toLowerCase())
 		throw new GuardError("account", `the deployer key is for ${account.address}, the file expects ${io.from}`)
 	const receipts: TransactionReceipt[] = []
 	for (const [k, tx] of txs.entries()) {
-		if (k > 0) nonce = await preflight(io, ledger, txs, k)
+		if (k > 0) checked = await preflight(io, ledger, txs, k, floor)
+		const { nonce } = checked
 		const raw = await signed(io, account, txs, k, nonce)
 		const hash = keccak256(raw)
-		const from = await io.l1.getBlockNumber()
+		// The pending window starts no earlier than the checked head, whatever a lagging tip says.
+		const tip = await io.l1.getBlockNumber()
+		const from = tip > checked.head ? tip : checked.head
 		const reserved = tx.gas * MAX_FEE_WEI
 		ledger.append(row(io, tx.step, "reserve", hash, reserved))
 		io.log(`${tx.step}: reserved ${hash} (nonce ${nonce}, gas ${tx.gas})`)
@@ -357,6 +417,7 @@ async function sendHeld(io: SendIo, ledger: HeldLedger, txs: readonly KeyedTx[])
 		if (receipt.status !== "success") throw new Error(`${tx.step} reverted in ${hash} (block ${receipt.blockNumber})`)
 		io.log(`${tx.step}: mined ${hash} in block ${receipt.blockNumber}, gas ${receipt.gasUsed}, ${CONFIRMATIONS} confirmations`)
 		receipts.push(receipt)
+		floor = { block: receipt.blockNumber > floor.block ? receipt.blockNumber : floor.block, nonce: nonce + 1 }
 	}
 	return receipts
 }
