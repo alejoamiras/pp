@@ -42,6 +42,7 @@
 		"@aztec-labs/constants": "6.0.0",
 		"@aztec-labs/foundation": "6.0.0",
 		"@aztec-labs/stdlib": "6.0.0",
+		"@noble/curves": "catalog:",
 		"@noble/hashes": "catalog:",
 		"@zk-kit/lean-imt": "2.2.4",
 		"poseidon-lite": "0.3.0",

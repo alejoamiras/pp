@@ -25,6 +25,7 @@ pub contract BridgeStub {
         comptime { FunctionSelector::from_signature("burn_for_exit((Field),u128,Field)") };
     global BURN_PUBLIC_FOR_EXIT: FunctionSelector =
         comptime { FunctionSelector::from_signature("burn_public_for_exit((Field),u128)") };
+    global EMIT_VALIDITY: FunctionSelector = comptime { FunctionSelector::from_signature("emit_validity()") };
     global BURN_CHECKED_FOR_EXIT: FunctionSelector = comptime {
         FunctionSelector::from_signature("burn_checked_for_exit((Field),u128,Field,(u32,u8,[Field;19]))")
     };
@@ -41,6 +42,19 @@ pub contract BridgeStub {
             MINT_FROM_BRIDGE,
             [to.to_field(), amount as Field, label],
         );
+    }
+
+    /// `mint`, then the token's `emit_validity`, in one transaction that also nullifies `nullifier`: an S1 a test
+    /// writes can then require a nullifier the transaction holds.
+    #[external("private")]
+    fn mint_with_validity(token: AztecAddress, to: AztecAddress, amount: u128, label: Field, nullifier: Field) {
+        self.context.push_nullifier_unsafe(nullifier);
+        let _ = self.context.call_private_function(
+            token,
+            MINT_FROM_BRIDGE,
+            [to.to_field(), amount as Field, label],
+        );
+        let _ = self.context.call_private_function(token, EMIT_VALIDITY, []);
     }
 
     #[external("private")]
