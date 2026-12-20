@@ -335,7 +335,7 @@ export const SUITES: Suite[] = [
 		cwd: "packages/tee-policy",
 		argv: ["bun", "run", "test", "src/conservation.property.test.ts", "src/settle.property.test.ts", "src/validity.property.test.ts"],
 		minutes: 4,
-		expected: 12,
+		expected: 13,
 		env: { FC_RUNS_SCALE: "10" },
 	}),
 	// packages/sepolia-fork owns the cases: the bridge's L1 side against the live Sepolia pool and Aztec
