@@ -86,7 +86,8 @@ removes every port row and directory it made.
   takes its randomness from a seed the client leaves in the unscoped capsule `OUTPUT_SEED_CAPSULE` (`outputs.nr`;
   `@pp/bridge-core`'s `outputSeedCapsule`), drawn fresh for each transaction: its k-th such note, counted
   across every call frame of the token in the transaction, takes `poseidon2([seed, k], "pvr1")`. A call
-  without the seed, or with a zero seed, fails. These notes travel under the token's own message type,
+  without the seed, or with a zero seed, fails in the client that proves it. The seed is read through an oracle,
+  so the proof does not bind it: the S1 that lists the outputs' hashes does. These notes travel under the token's own message type,
   which its handler (`discovery.nr`) stores only as a `LabelledNote` in `private_balances`. A shield's note
   keeps aztec's own randomness and message, and a paid request's note the randomness its opening drew.
 - **First contact.** A handshake opens at a (sender, recipient) pair's first constrained delivery and
