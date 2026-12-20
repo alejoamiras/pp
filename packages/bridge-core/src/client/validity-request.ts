@@ -14,16 +14,16 @@ import {
 	computeInitializationHashFromEncodedArgs,
 } from "@aztec-labs/stdlib/contract"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
-import { type BlockHeader, Capsule, type ExecutionPayload, mergeExecutionPayloads } from "@aztec-labs/stdlib/tx"
+import { BlockHeader, Capsule, type ExecutionPayload, mergeExecutionPayloads } from "@aztec-labs/stdlib/tx"
 import { encodeValidityPayloadV1, VALIDITY_FIELDS_PER_LOG } from "@pp/bridge-spec/aztec/da"
 import type { ValidityV1 } from "@pp/bridge-spec/aztec/validity"
 import { publicInput } from "@pp/tee-policy/constrained"
 import { verifyL1ToL2MessageMembership } from "@pp/tee-policy/membership"
 import type { InstancePreimage, L1ToL2Witness, LinkProof, SignedValidityV1, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
 import { s1Signer } from "@pp/tee-policy/s1"
-import { type Address, parseAbi, type PublicClient } from "viem"
+import { type Address, type Hex, parseAbi, type PublicClient } from "viem"
 import { labelledTokenArtifact } from "../artifacts"
-import { type RegistryClient, readRegistration } from "../factory-registry"
+import { type Registration, type RegistryClient, readRegistration } from "../factory-registry"
 import { outputRandomness } from "../output-seed"
 import type { StackManifest } from "../stack-manifest"
 import type { ClaimDraft } from "./claim"
@@ -163,14 +163,36 @@ export async function validityLinkOf(c: ValidityLinkContext): Promise<ValidityLi
 			hubPreimage,
 			aspRegistryPreimage,
 		},
-		registerKey: Fr.fromHexString(registration.registerKey),
-		registerIndex: isLeafIndex(registration.registerIndex) ? registration.registerIndex : fail("NODE_INCONSISTENT"),
+		...registerOf(registration),
 	}
+}
+
+/** The factory's register message and its leaf, once both are values the L1→L2 tree can hold. */
+function registerOf(r: Registration): Pick<ValidityLink, "registerKey" | "registerIndex"> {
+	const key = WORD.test(r.registerKey) && isField(BigInt(r.registerKey))
+	if (!key || typeof r.registerIndex !== "bigint" || !isLeafIndex(r.registerIndex)) return fail("NODE_INCONSISTENT")
+	return { registerKey: Fr.fromHexString(r.registerKey), registerIndex: r.registerIndex }
 }
 
 export type WitnessNode = Pick<AztecNode, "getL1ToL2MessageMembershipWitness">
 
+const copyPreimage = (p: InstancePreimage): InstancePreimage => ({ ...p, constructorArgs: [...p.constructorArgs] })
+
+/** `l` with every object and list of its own copied; fields, addresses and keys are values. */
+const copyOf = (l: ValidityLink): ValidityLink => ({
+	core: { ...l.core },
+	proof: {
+		erc20: l.proof.erc20,
+		metadata: { ...l.proof.metadata },
+		hubPreimage: copyPreimage(l.proof.hubPreimage),
+		aspRegistryPreimage: copyPreimage(l.proof.aspRegistryPreimage),
+	},
+	registerKey: l.registerKey,
+	registerIndex: l.registerIndex,
+})
+
 const isField = (v: bigint) => v >= 0n && v < Fr.MODULUS
+const WORD = /^0x[0-9a-fA-F]{64}$/
 const AMOUNT_LIMIT = 1n << 128n
 /** One past the last leaf of the L1→L2 message tree. */
 const LEAF_INDEX_LIMIT = 1n << BigInt(L1_TO_L2_MSG_TREE_HEIGHT)
@@ -221,8 +243,9 @@ export async function claimsValidityRequest(
 ): Promise<ValidityRequestV1> {
 	// Everything is checked and converted before the first read, so what was checked is what the request carries,
 	// whatever the caller changes while a read is pending.
-	const { recipient, seed, anchor } = o
-	const { core, proof, registerKey, registerIndex } = { ...link, proof: { ...link.proof } }
+	const { recipient, seed } = o
+	const anchor = BlockHeader.fromBuffer(o.anchor.toBuffer())
+	const { core, proof, registerKey, registerIndex } = copyOf(link)
 	if (claims.length === 0 || seed.isZero() || !claims.every(draftInRange)) return fail("INPUT_INVALID")
 	const converted = claims.map((c) => ({
 		salt: new Fr(c.claimSalt),
@@ -253,6 +276,28 @@ export async function claimsValidityRequest(
 	}
 }
 
+const isString = (v: unknown): v is string => typeof v === "string"
+const isStrings = (v: unknown): v is Hex[] => Array.isArray(v) && v.every(isString)
+
+/**
+ * A copy of `signed`'s wire fields, lists included, and the key its signature recovers to by the portal's rule, once that is the key
+ * it names; `undefined` for any other shape, a body out of the wire format's ranges, or another key. The copy is what
+ * the caller gets back, whatever it changes during a later read.
+ */
+function checkedS1(signed: SignedValidityV1): { s: SignedValidityV1; signer: Address } | undefined {
+	try {
+		const { requiredNullifiers: r, siloedNoteHashes: n, exitMessageHashes: e, signer: named, signature } = signed
+		const { linkHash, anchorBlockHash } = signed
+		if (![r, n, e].every(isStrings) || ![named, signature, linkHash, anchorBlockHash].every(isString)) return undefined
+		const lists = { requiredNullifiers: [...r], siloedNoteHashes: [...n], exitMessageHashes: [...e] }
+		const s: SignedValidityV1 = { linkHash, anchorBlockHash, ...lists, signer: named, signature }
+		const signer = s1Signer({ ...s, registrationLeafIndex: 0n })?.address
+		return signer && signer.toLowerCase() === named.toLowerCase() ? { s, signer: signer as Address } : undefined
+	} catch {
+		return undefined
+	}
+}
+
 const REGISTRY_READS = parseAbi(["function $registrationMessages(address) view returns (bytes32 key, uint256 index)"])
 
 /**
@@ -267,21 +312,7 @@ export async function publishedS1(
 	teeRegistry: Address,
 	signed: SignedValidityV1,
 ): Promise<ValidityV1> {
-	// A copy, lists included: the body recovered from is the body returned, whatever the caller changes during the read.
-	const s: SignedValidityV1 = {
-		...signed,
-		requiredNullifiers: [...signed.requiredNullifiers],
-		siloedNoteHashes: [...signed.siloedNoteHashes],
-		exitMessageHashes: [...signed.exitMessageHashes],
-	}
-	let recovered: string | undefined
-	try {
-		recovered = s1Signer({ ...s, registrationLeafIndex: 0n })?.address
-	} catch {
-		return fail("S1_INVALID")
-	}
-	const signer = (recovered ?? fail("S1_INVALID")) as Address
-	if (signer.toLowerCase() !== s.signer.toLowerCase()) fail("S1_INVALID")
+	const { s, signer } = checkedS1(signed) ?? fail("S1_INVALID")
 	const [key, index] = await reader.readContract({
 		address: teeRegistry,
 		abi: REGISTRY_READS,

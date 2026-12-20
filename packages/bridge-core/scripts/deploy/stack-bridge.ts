@@ -157,6 +157,11 @@ export const DEPLOYED_BRIDGE_FIELDS = [
 
 type DeployedBridgeBlock = Pick<StackBridgeBlock, (typeof DEPLOYED_BRIDGE_FIELDS)[number]>
 
+/** `b`, refused by the compiler when it has a top-level key `DEPLOYED_BRIDGE_FIELDS` lacks, a spread one included. */
+const deployedBlock = <T extends DeployedBridgeBlock>(
+	b: T & (Exclude<keyof T, (typeof DEPLOYED_BRIDGE_FIELDS)[number]> extends never ? unknown : never),
+): DeployedBridgeBlock => b
+
 type Deployed = { gen: GenerationRecord; block: DeployedBridgeBlock; registry?: ContractBase }
 
 async function deployOnto(o: DeployBridgeOptions, l1: L1Ctx, l2: L2Ctx): Promise<Deployed> {
@@ -181,7 +186,7 @@ async function deployOnto(o: DeployBridgeOptions, l1: L1Ctx, l2: L2Ctx): Promise
 	}
 	const gen = await deployGeneration(l1, l2, inputs, journal)
 	const token = await preCreateToken(l1, l2, gen, o.pool.asset, journal)
-	const block: DeployedBridgeBlock = {
+	const block = deployedBlock({
 		factory: gen.l1.factory,
 		portal: token.portal as Address,
 		hub: lc(gen.l2.hub.address),
@@ -192,7 +197,7 @@ async function deployOnto(o: DeployBridgeOptions, l1: L1Ctx, l2: L2Ctx): Promise
 		decimals: token.decimals,
 		nameWord: token.nameWord as Hex,
 		symbolWord: token.symbolWord as Hex,
-	}
+	})
 	return { gen, block, ...(registry ? { registry } : {}) }
 }
 

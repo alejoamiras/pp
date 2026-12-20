@@ -182,20 +182,25 @@ describe("claimsValidityRequest", () => {
 	it("builds from what it checked, whatever the caller changes while a read is pending", async () => {
 		const w = await oneRecipientWorld()
 		const drafts = draftsOf(w)
+		const link = linkOf(w)
 		const salt = drafts[1]!.claimSalt
+		const [registry, args] = [link.core.teeRegistry, [...link.proof.hubPreimage.constructorArgs]]
 		const inner = nodeOver(w)
 		const node: WitnessNode = {
 			getL1ToL2MessageMembershipWitness: (block, key) => {
 				drafts[1]!.claimSalt = Fr.MODULUS + 1n
+				link.core.teeRegistry = "0x0000000000000000000000000000000000000bad"
+				link.proof.hubPreimage.constructorArgs.pop()
 				return inner.getL1ToL2MessageMembershipWitness(block, key)
 			},
 		}
-		const built = await claimsValidityRequest(node, linkOf(w), drafts, {
+		const built = await claimsValidityRequest(node, link, drafts, {
 			recipient: w.deposits[0]!.recipient,
 			seed: SEED,
 			anchor: w.anchor,
 		})
 		expect(built.claims[1]!.salt.toBigInt()).toBe(salt)
+		expect([built.core.teeRegistry, built.proof.hubPreimage.constructorArgs]).toEqual([registry, args])
 	})
 
 	it("derives the hub and the ASP registry as the compiled classes do", async () => {
@@ -265,7 +270,7 @@ describe("validityLinkOf", () => {
 			reader: { readContract: async () => registration } as unknown as RegistryClient,
 			node: { getContract: async (a) => held.get(a.toString()) },
 		}
-		return { c, hub, token, registry, roles, hubArgs, held }
+		return { c, hub, token, registry, roles, hubArgs, held, registration }
 	}
 
 	it("links the deployment: the hub's and the registry's deploy-time arguments, checked against the node's instances", async () => {
@@ -310,6 +315,16 @@ describe("validityLinkOf", () => {
 		const { registryArgs: _, ...unrecorded } = b
 		expect(await codeOf(validityLinkOf({ ...c, manifest: { ...c.manifest, bridge: unrecorded } }))).toBe("MANIFEST_INCOMPLETE")
 	})
+
+	it("refuses a factory register message or leaf the L1→L2 tree cannot hold", async () => {
+		const { c, registration } = await deployment()
+		const reading = (r: Partial<typeof registration>) =>
+			validityLinkOf({ ...c, reader: { readContract: async () => ({ ...registration, ...r }) } as unknown as RegistryClient })
+		const tree = 1n << BigInt(L1_TO_L2_MSG_TREE_HEIGHT)
+		expect((await reading({ registerIndex: tree - 1n })).registerIndex).toBe(tree - 1n)
+		const outside = [{ registerIndex: -1n }, { registerIndex: tree }, { registerKey: `0x${Fr.MODULUS.toString(16)}` }]
+		for (const r of [...outside, { registerKey: `0x${"0c".repeat(31)}` }]) expect(await codeOf(reading(r))).toBe("NODE_INCONSISTENT")
+	})
 })
 
 describe("publishedS1", () => {
@@ -348,5 +363,13 @@ describe("publishedS1", () => {
 			},
 		} as unknown as Parameters<typeof publishedS1>[0]
 		expect((await publishedS1(changing, REGISTRY, changed)).requiredNullifiers).toEqual(signed.requiredNullifiers)
+	})
+
+	it("refuses a response of another shape", async () => {
+		const signed = await signedBy(generatePrivateKey())
+		const registered = readerOf(`0x${"ab".repeat(32)}`, 41n)
+		const { requiredNullifiers: _, ...listless } = signed
+		const shapes = [listless, { ...signed, siloedNoteHashes: [1n] }, { ...signed, signature: { r: 1n, s: 1n, v: 27n } }, null]
+		for (const shape of shapes) expect(await codeOf(publishedS1(registered, REGISTRY, shape as never))).toBe("S1_INVALID")
 	})
 })
