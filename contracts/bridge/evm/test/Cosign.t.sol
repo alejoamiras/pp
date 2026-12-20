@@ -172,7 +172,7 @@ contract CosignTest is PortalFixture {
         Vm.Wallet memory w = vm.createWallet(key);
         bytes32 x = bytes32(w.publicKeyX);
         bytes32 y = bytes32(w.publicKeyY);
-        bytes32 userData = sha256(abi.encodePacked(bytes12("oxide-tee/v1"), x, y, bytes32(0), bytes32(0)));
+        bytes32 userData = sha256(abi.encodePacked(bytes12("pp.bridge.v1"), x, y, bytes32(0), bytes32(0)));
         validator.setRegistrationPtrs(uint64(block.timestamp * 1000), 0, 48);
         teeRegistry.registerTee(abi.encodePacked(PCR0, userData), "", x, y, bytes32(0), bytes32(0));
     }

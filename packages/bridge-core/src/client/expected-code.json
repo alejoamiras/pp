@@ -112,8 +112,8 @@
 		}
 	},
 	"TeeRegistry": {
-		"length": 10608,
-		"zeroedHash": "0x03da19b5c02225e5995b9cb8c7e6f5b4d426dcc387ea36575237be279f41ac62",
+		"length": 10639,
+		"zeroedHash": "0x7ac045b8b0b7e6e6a42f317fde1c48a5e4e7eb05a57a50d94abad36948a76072",
 		"immutables": {
 			"TEE_CERT_MANAGER": [
 				[
@@ -125,7 +125,7 @@
 					32
 				],
 				[
-					3268,
+					3275,
 					32
 				]
 			],
@@ -139,11 +139,11 @@
 					32
 				],
 				[
-					3133,
+					3131,
 					32
 				],
 				[
-					3319,
+					3326,
 					32
 				]
 			],
@@ -153,7 +153,7 @@
 					32
 				],
 				[
-					6402,
+					6467,
 					32
 				]
 			],
@@ -163,7 +163,7 @@
 					32
 				],
 				[
-					6488,
+					6553,
 					32
 				]
 			],
@@ -173,7 +173,7 @@
 					32
 				],
 				[
-					6451,
+					6516,
 					32
 				]
 			],
@@ -183,44 +183,44 @@
 					32
 				],
 				[
-					3194,
+					3201,
 					32
 				]
 			]
 		}
 	},
 	"NitroValidator": {
-		"length": 40033,
-		"zeroedHash": "0x168910eadceedcfedcdd9f12dc196ffd33edfe6ee8256f9d6aaf05625abe9f5f",
+		"length": 18898,
+		"zeroedHash": "0x5043e0a414c9c4544dba154fd257c645a99fe82326b02e95362205be9e5156e5",
 		"immutables": {
 			"certManager": [
 				[
-					2133,
+					460,
 					32
 				],
 				[
-					9768,
+					3081,
 					32
 				],
 				[
-					12770,
+					5216,
 					32
 				],
 				[
-					12961,
+					5415,
 					32
 				]
 			]
 		}
 	},
 	"CertManager": {
-		"length": 43854,
-		"zeroedHash": "0x2bbfab5ca224f41ac0132720675990742e5feecf5bb7e3e51f17ae408bd46894",
+		"length": 20601,
+		"zeroedHash": "0x37ba02bc3f401bd81ff342aa4298b79fd5e4eb3d991d95238cfce88febb015a1",
 		"immutables": {}
 	},
 	"MockNitroValidator": {
 		"length": 5207,
-		"zeroedHash": "0x2e92017db1e270bc27c98581c6f8e4892001ae14bbe145a5cdd3736c74f6ee41",
+		"zeroedHash": "0x6be92602ef9b2dc61820051a86830ecae393bda4f708b70b1a3104088b44df41",
 		"immutables": {},
 		"localOnly": true
 	},

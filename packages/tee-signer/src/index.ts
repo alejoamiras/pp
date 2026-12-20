@@ -27,8 +27,8 @@ export const DEV_ENCLAVE_ENC_POINT = {
 	y: "0x952ce3d77f9a66d380cecbfbfbae1fb5a7ad7b414403f405990ec06d62fc836e",
 } as const satisfies { x: Hex; y: Hex }
 
-/** `TEERegistrationLib.ATTESTATION_USER_DATA_DOMAIN`: `bytes12("oxide-tee/v1")`, kept from upstream. */
-const USER_DATA_DOMAIN: Hex = stringToHex("oxide-tee/v1", { size: 12 })
+/** `TEERegistrationLib.ATTESTATION_USER_DATA_DOMAIN`: `bytes12("pp.bridge.v1")`. */
+const USER_DATA_DOMAIN: Hex = stringToHex("pp.bridge.v1", { size: 12 })
 
 export type TeeKeys = { pubKeyX: Hex; pubKeyY: Hex; encPubKeyX: Hex; encPubKeyY: Hex }
 

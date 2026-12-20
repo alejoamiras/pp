@@ -50,12 +50,12 @@ function artifact(file: string, name = file): { abi: Abi; bytecode: Hex } {
 	return { abi: j.abi as Abi, bytecode: j.bytecode.object as Hex }
 }
 
-/** An anvil on chain `chainId` at a claimed loopback port, with no code-size limit (the real Nitro contracts exceed it). */
+/** An anvil on chain `chainId` at a claimed loopback port, under mainnet's code-size limits. */
 export async function startAnvil(chainId: number, cleanup: CleanupStack): Promise<string> {
 	const runId = `bridge-core-tee-pin-${process.pid}`
 	const service = `tee-pin-anvil-${chainId}`
 	const port = await claimPort(runId, service)
-	const args = ["--host", "127.0.0.1", "--port", String(port), "--chain-id", String(chainId), "--disable-code-size-limit"]
+	const args = ["--host", "127.0.0.1", "--port", String(port), "--chain-id", String(chainId)]
 	const log = join(homedir(), ".cache", "pp", "bridge-core", "logs", `${runId}-${chainId}-anvil.log`)
 	const row = { port, service, owner: runId }
 	// Pushed before the spawn, so the row goes even when the spawn throws; the stack pops it after the kill below.

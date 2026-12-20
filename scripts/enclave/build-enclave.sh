@@ -251,7 +251,8 @@ list_closure() {
 # this file. The mark net names a package whose own .js, .mjs or .cjs files match this extended regular expression, a
 # heuristic rather than a boundary:
 # $NET_PATTERN
-# The mark loaded names a package that enclave/load-trace.txt gives the verdict code.
+# The mark loaded names a package that enclave/load-trace.txt gives the verdict code. It is copied from that recorded
+# trace, not measured by this build, so --check compares it with the trace and not with what the image loads.
 HEADER
 	docker run --rm --network none --entrypoint sh "$tag" -c '
 		set -eu
