@@ -154,6 +154,11 @@ describe("checkValidity, ragequit", () => {
 				changed({ creationKind: "screened", creationLandsAfter: SPEND_WINDOW + 1n }),
 				"S1_INPUT_EXPIRED",
 			],
+			[
+				"a screened S1 whose transaction, in the anchor block itself, landed one second past its window",
+				changed({ inAnchor: true, creationKind: "screened", creationLandsAfter: SPEND_WINDOW + 1n }),
+				"S1_INPUT_EXPIRED",
+			],
 			["spends of two owners", { ...co.request, spends: [...co.request.spends, co.coSpend!] }, "S1_RAGEQUIT_OWNER"],
 			["change to another owner", { ...r, outputs: [{ ...out!, owner: await AztecAddress.random() }] }, "S1_RAGEQUIT_OWNER"],
 			["the same spend twice", { ...r, spends: [spend, spend] }, "S1_NULLIFIER_REPEATED"],

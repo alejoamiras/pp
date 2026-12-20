@@ -196,6 +196,9 @@ async function expectedBody(w: { core: LinkCore; anchor: BlockHeader; nhkM: Grum
 /** T0's block time: `creationLandsAfter` past the creating S1's anchor block, at `ANCHOR_TIME`. */
 const t0LandedAt = (change: RagequitChange): bigint => ANCHOR_TIME + (change.creationLandsAfter ?? 12n)
 
+/** The spending anchor's time: T0's when T0 is in it, else three years on, so only T0's own time keeps S1 in its window. */
+const spentAt = (change: RagequitChange, landed: bigint): bigint => (change.inAnchor ? landed : landed + 3n * 365n * 86_400n)
+
 /**
  * One chain where every part of a ragequit folds. Fixture account 0 owns a note of `VALUE` under `LABEL`, created by
  * T0, the second of three txs in block 3, under an S1 anchored at block 2 that the registered key signed for the
@@ -234,7 +237,7 @@ export async function ragequitWorld(classes: Classes, change: RagequitChange = {
 		]),
 	)
 	const lastArchive = new AppendOnlyTreeSnapshot(archive.root, TreeLeafIndex(5))
-	const anchor = headerAt(5, { lastArchive, state: l1ToL2.state, ...(change.inAnchor ? t0Root : {}) }, landed)
+	const anchor = headerAt(5, { lastArchive, state: l1ToL2.state, ...(change.inAnchor ? t0Root : {}) }, spentAt(change, landed))
 	const at = (h: BlockHeader): ArchiveWitness => ({ header: h, siblingPath: archive.path(BigInt(h.getBlockNumber())) as never })
 	const l1ToL2At = (i: bigint) => new MembershipWitness(L1_TO_L2_MSG_TREE_HEIGHT, i, l1ToL2.tree.path(i) as never)
 
