@@ -45,7 +45,7 @@ Nargo build a second `aztec` crate. A mismatched toolchain fails with a flood of
 selects it:
 
 ```bash
-scripts/compile.sh            # AZTEC_HOME defaults to ~/.aztec/versions/<the crates' aztec-nr tag>
+scripts/compile.sh            # AZTEC_HOME defaults to ~/.aztec/versions/<the @aztec-labs/aztec.js pin>
 scripts/compile.sh --check    # CI: a rebuild must reproduce the committed class id (program hash) and ABI
 ```
 

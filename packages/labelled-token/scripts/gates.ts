@@ -15,6 +15,7 @@ import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { resolvePackageAsset } from "@nulo-sh/resolve-asset"
+import { requireToolchain } from "@pp/run-isolation/aztec-toolchain"
 
 /** Gates per function name. */
 export type Gates = Record<string, number>
@@ -35,7 +36,7 @@ export const TARGETS = [
 
 /** Profiles one artifact. The CLI reads every JSON in its directory, so the artifact is copied alone. */
 export function profile(artifact: string): Gates {
-	const home = process.env.AZTEC_HOME ?? join(homedir(), ".aztec/versions/6.0.0")
+	const home = requireToolchain(["node_modules/.bin/aztec"])
 	const cache = join(homedir(), ".cache/pp")
 	mkdirSync(cache, { recursive: true })
 	const dir = mkdtempSync(join(cache, "gates-"))

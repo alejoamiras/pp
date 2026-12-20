@@ -281,7 +281,7 @@ by independent code (RFC 5869, WebCrypto HKDF, viem `encodeAbiParameters`); thos
 | `vectors:cosign:check` | unit tests (`cosign-v2.json` equals a fresh generation) |
 | `vectors:mutate -- --suite ts`, `-- --suite cosign-ts` | unit tests |
 | `vectors:mutate -- --suite sol`, `-- --suite cosign-sol` | forge (needs Foundry 1.7.1 on `PATH`) |
-| `vectors:nargo`, `vectors:mutate -- --suite nr` | nargo (needs `~/.aztec/versions/6.0.0`) |
+| `vectors:nargo`, `vectors:mutate -- --suite nr` | nargo (needs the Aztec toolchain: `AZTEC_HOME`, else `~/.aztec/versions/<pin>`) |
 
 Each night, `bun packages/bridge-spec/vectors/fresh.ts` builds corpora from four consecutive seeds
 (`FC_SEED`, `FC_RUNS_SCALE=4`), which redraw the seeded rows and the fixed edge rows' other fields,

@@ -12,8 +12,8 @@ import { randomBytes, randomInt } from "node:crypto"
 import { accessSync, constants, existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import { createServer } from "node:net"
 import { homedir } from "node:os"
-import { delimiter, dirname, join, resolve } from "node:path"
-import { fileURLToPath } from "node:url"
+import { delimiter, dirname, join } from "node:path"
+import { missingTools, requireToolchain } from "@pp/run-isolation/aztec-toolchain"
 import { groupAlive } from "@pp/run-isolation/process-group"
 import { claimRows, PortClaimConflict, type RowRef, registeredPorts, registryPath, releaseRows, rowsOwnedBy } from "@pp/run-isolation/ports"
 import { killGroup, type OwnedChild, spawnOwned } from "@pp/run-isolation/process"
@@ -21,9 +21,6 @@ import { ANVIL_ACCOUNTS } from "./constants"
 
 export { killGroup, type OwnedChild } from "@pp/run-isolation/process"
 export { PortClaimConflict, registeredPorts } from "@pp/run-isolation/ports"
-
-const here = dirname(fileURLToPath(import.meta.url))
-const PACKAGE_ROOT = resolve(here, "..", "..")
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -152,16 +149,6 @@ async function claimSandboxPorts(runId: string): Promise<SandboxPorts> {
 
 // ─── Toolchain ───────────────────────────────────────────────────────────────
 
-/** The `@aztec-labs/aztec.js` pin this package declares — the toolchain version that matches it. */
-export function aztecPin(): string {
-	const pkg = JSON.parse(readFileSync(join(PACKAGE_ROOT, "package.json"), "utf8")) as { dependencies?: Record<string, string> }
-	const pin = pkg.dependencies?.["@aztec-labs/aztec.js"]
-	if (typeof pin !== "string" || pin.length === 0) {
-		throw new Error("packages/bridge-core/package.json declares no @aztec-labs/aztec.js — cannot locate the matching toolchain")
-	}
-	return pin
-}
-
 function isExecutable(p: string): boolean {
 	try {
 		accessSync(p, constants.X_OK)
@@ -180,21 +167,19 @@ interface Toolchain {
 }
 
 /**
- * The pinned root is usable only as a COMPLETE toolchain: `@aztec-labs/ethereum` resolves forge/anvil
+ * The root is usable only as a COMPLETE toolchain: `@aztec-labs/ethereum` resolves forge/anvil
  * from `~/.aztec/current` ahead of PATH, so a partial install would silently deploy L1 with
  * whatever version another agent's `aztec-up` last pointed that symlink at.
  */
+const TOOLS = ["bin/aztec-anvil", "node_modules/.bin/aztec", "internal-bin/forge", "internal-bin/anvil"] as const
+
 function resolveToolchain(root: string): Toolchain {
+	const missing = missingTools(root, TOOLS)
+	if (missing.length > 0) throw new Error(`aztec toolchain at ${root} is incomplete (missing ${missing.join(", ")})`)
 	const tool = {
 		anvilBin: join(root, "bin", "aztec-anvil"),
 		aztecBin: join(root, "node_modules", ".bin", "aztec"),
 		internalBin: join(root, "internal-bin"),
-	}
-	const missing = [tool.anvilBin, tool.aztecBin, join(tool.internalBin, "forge"), join(tool.internalBin, "anvil")].filter(
-		(p) => !isExecutable(p),
-	)
-	if (missing.length > 0) {
-		throw new Error(`aztec toolchain at ${root} is incomplete (missing ${missing.join(", ")}) — run: aztec-up install ${aztecPin()}`)
 	}
 	const aztecEntry = join(dirname(realpathSync(tool.aztecBin)), "..", "dest", "bin", "index.js")
 	if (!existsSync(aztecEntry)) throw new Error(`aztec toolchain at ${root} has no CLI entry at ${aztecEntry}`)
@@ -480,7 +465,7 @@ function attachedNetwork(): LocalNetwork | undefined {
 export interface StartLocalNetworkOptions {
 	/** Names the data directory and the registry rows this run owns. */
 	runId: string
-	/** Defaults to the installed toolchain matching this package's `@aztec-labs/aztec.js` pin. */
+	/** Defaults to `@pp/run-isolation/aztec-toolchain`'s root: `AZTEC_HOME`, else the installed pinned version. */
 	toolchainRoot?: string
 	/** Default true: SIGINT, SIGTERM and SIGHUP stop the network and exit 130. A host that owns other
 	 *  services passes false and calls `stop` in its own teardown order. */
@@ -524,7 +509,7 @@ export async function startLocalNetwork(opts: StartLocalNetworkOptions): Promise
 	if (runLeftovers({ runId: opts.runId, dirs: [], pgids: [] }).length > 0) {
 		throw new Error(`run id ${opts.runId} already owns registry rows; another run is using it`)
 	}
-	const tool = resolveToolchain(opts.toolchainRoot ?? join(homedir(), ".aztec", "versions", aztecPin()))
+	const tool = resolveToolchain(opts.toolchainRoot ?? requireToolchain(TOOLS))
 	const dataDir = join(SANDBOX_CACHE_DIR, opts.runId)
 	const tmpDir = join(SANDBOX_TMP_ROOT, randomBytes(4).toString("hex"))
 	assertSocketRoom(tmpDir)

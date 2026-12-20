@@ -18,7 +18,7 @@ package keeps a pin of its own:
   the commit of every tag the crates reach, aztec-nr's own dependencies included, which
   `bun scripts/ci-cd/crates.ts check-pins` lists after a build; the committed `target/*.json`), and
   so does the toolchain at
-  `~/.aztec/versions/6.0.0`. The Nulo
+  `~/.aztec/versions/6.0.0` (or `AZTEC_HOME`). The Nulo
   wallet's packages sit at `0.3.0`, whose Aztec peers are exact labs `6.0.0` pins.
 - **`@aztec-foundation/*` at `6.0.0`** (`bb.js`, `l1-artifacts`, `noir-acvm_js`,
   `noir-noirc_abi`): the version the locked `@aztec-labs/aztec.js` requires.
@@ -98,10 +98,10 @@ lockfile and in the TXE server's. The hub's class ids depend on these inputs.
   `publish_contract_instance_for_public_execution`, which the running network must still route. The
   TXE cannot exercise it; the hub network suite (`test:hub`) and the sandbox's first-time
   registration flows are the canaries.
-- **Two toolchain readers, one version.** `packages/bridge-core/scripts/sandbox/local-network.ts`
-  boots `aztec start --local-network` from `~/.aztec/versions/<@aztec-labs/aztec.js pin>`, while
-  `compile.sh`, `nargo.sh` and `run-txe-tests.sh` default `AZTEC_HOME` to the crates' aztec-nr tag.
-  `scripts/ci-cd/crates.test.ts` fails while the two differ.
+- **One toolchain, two version sources.** `@pp/run-isolation/aztec-toolchain` resolves the toolchain
+  every local run uses, the sandbox, the contract scripts, the gates and pp-env's anvil: `AZTEC_HOME`,
+  else `~/.aztec/versions/<@aztec-labs/aztec.js pin>`. The crates compile aztec-nr at their own tag,
+  which must name the same version: `scripts/ci-cd/crates.test.ts` fails while the two differ.
 - **`LabelledToken` constructor arity**: five parameters, the minter (the hub) and the ASP registry
   last. The hub's `derive_token` and `register_token` and `src/hub-token.ts` all pin it.
 
