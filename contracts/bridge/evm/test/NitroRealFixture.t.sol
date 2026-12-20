@@ -22,6 +22,10 @@ contract NitroRealFixtureTest is Test {
     string internal constant FIXTURE = "test/fixtures/nitro-run2.TEST-ONLY-PCR0.json";
     uint256 internal constant VERSION = 4242;
     bytes32 internal constant HUB = bytes32(uint256(0x4b));
+    /// The paths the deploy tools read, so the fixture runs the code they deploy.
+    string internal constant CERT_MANAGER = "out/CertManager.sol/CertManager.json";
+    string internal constant NITRO_VALIDATOR = "out/NitroValidator.sol/NitroValidator.json";
+    uint256 internal constant EIP170_LIMIT = 24_576;
 
     ICertManagerViews internal certs;
     INitroValidator internal validator;
@@ -54,7 +58,8 @@ contract NitroRealFixtureTest is Test {
 
         vm.warp(validationTime);
         certs = _deployCertManager();
-        validator = INitroValidator(vm.deployCode("NitroValidator.sol:NitroValidator", abi.encode(certs)));
+        validator = INitroValidator(vm.deployCode(NITRO_VALIDATOR, abi.encode(certs)));
+        assertLe(address(validator).code.length, EIP170_LIMIT, "NitroValidator over EIP-170");
         inbox = new CapturingInbox();
         rollups = IRegistry(address(new FakeRegistry(address(new FakeRollup(address(inbox), address(0))))));
         registry = _registryPinning(keccak256(pcr0));
@@ -233,7 +238,9 @@ contract NitroRealFixtureTest is Test {
 
     /// From its artifact, as the deploy does: the suite runs the bytecode the nitro compiler profile gives.
     function _deployCertManager() internal returns (ICertManagerViews) {
-        return ICertManagerViews(vm.deployCode("CertManager.sol:CertManager"));
+        ICertManagerViews deployed = ICertManagerViews(vm.deployCode(CERT_MANAGER));
+        assertLe(address(deployed).code.length, EIP170_LIMIT, "CertManager over EIP-170");
+        return deployed;
     }
 }
 
