@@ -1,5 +1,8 @@
+import { spawnSync } from "node:child_process"
+import { basename, delimiter, resolve } from "node:path"
 import { describe, expect, it } from "vitest"
 import { parseStackManifest, requireBlocks, type StackManifest, serializeStackManifest } from "./stack-manifest"
+import { DEBUG_MODE_PCR0_HASH } from "./tee-hashes"
 
 const evm = (n: number) => `0x${n.toString(16).padStart(40, "0")}` as const
 const aztec = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as const
@@ -37,6 +40,16 @@ const FULL: StackManifest = {
 	artifacts: { baseUrl: "http://[::1]:19003/artifacts" },
 }
 
+const PINNED: StackManifest = {
+	...FULL,
+	bridge: {
+		...(FULL.bridge as NonNullable<StackManifest["bridge"]>),
+		teeRegistry: evm(15),
+		pcr0Hash: aztec(16),
+		teeL2Recipient: aztec(17),
+	},
+}
+
 /** What a reader gets: the serialized text, decoded. */
 const decoded = (m: StackManifest) => JSON.parse(serializeStackManifest(m)) as Record<string, unknown>
 
@@ -44,6 +57,7 @@ describe("stack manifest", () => {
 	it.each([
 		["full", FULL],
 		["pool-only", POOL_ONLY],
+		["enclave-pinned", PINNED],
 	])("a %s manifest survives a round trip unchanged", (_name, m) => {
 		const text = serializeStackManifest(m)
 		expect(text.endsWith("}\n")).toBe(true)
@@ -142,6 +156,37 @@ describe("stack manifest", () => {
 		expect(() => parseStackManifest(json)).toThrow(field)
 	})
 
+	it.each([
+		...(
+			[
+				["teeRegistry"],
+				["pcr0Hash"],
+				["teeL2Recipient"],
+				["teeRegistry", "pcr0Hash"],
+				["teeRegistry", "teeL2Recipient"],
+				["pcr0Hash", "teeL2Recipient"],
+			] as const
+		).map((left): [string, Record<string, undefined>, string] => [
+			`an enclave pin without ${left.join(" and ")}`,
+			Object.fromEntries(left.map((k) => [k, undefined])),
+			"bridge.teeRegistry: teeRegistry, pcr0Hash and teeL2Recipient come together",
+		]),
+		["a zero registry", { teeRegistry: evm(0) }, "bridge.teeRegistry: teeRegistry must not be zero"],
+		["a zero PCR0 hash", { pcr0Hash: aztec(0) }, "bridge.pcr0Hash: pcr0Hash must not be zero"],
+		["a zero L2 recipient", { teeL2Recipient: aztec(0) }, "bridge.teeL2Recipient: teeL2Recipient must not be zero"],
+		["the debug image's PCR0 hash", { pcr0Hash: DEBUG_MODE_PCR0_HASH }, "bridge.pcr0Hash: pcr0Hash is the debug image's"],
+		[
+			"the debug image's PCR0 hash in capitals",
+			{ pcr0Hash: `0x${DEBUG_MODE_PCR0_HASH.slice(2).toUpperCase()}` },
+			"bridge.pcr0Hash: pcr0Hash is the debug image's",
+		],
+	])("refuses %s", (_name, change, message) => {
+		const bridge = Object.fromEntries(
+			Object.entries({ ...(decoded(PINNED).bridge as object), ...change }).filter(([, v]) => v !== undefined),
+		)
+		expect(() => parseStackManifest({ ...decoded(PINNED), bridge })).toThrow(message)
+	})
+
 	it("names a malformed Aztec address and a non-loopback URL together", () => {
 		const both = {
 			...decoded(FULL),
@@ -161,4 +206,28 @@ describe("stack manifest", () => {
 		expect(() => requireBlocks(POOL_ONLY, ["bridge", "bot"])).toThrow("no bridge, bot blocks")
 		expect(requireBlocks(FULL, ["bridge", "bot", "artifacts"]).bridge.hub).toBe(aztec(8))
 	})
+})
+
+// apps/web's Vite config loads this entry under native Node, which strips types only and needs each relative
+// specifier to name a real file; Bun and vitest forgive an extensionless one.
+it("native Node loads the entry by its package name", () => {
+	// `bun --bun` puts a `node` that runs Bun first on PATH, in a `bun-node-*` directory.
+	const PATH = (process.env.PATH ?? "")
+		.split(delimiter)
+		.filter((dir) => !basename(dir).startsWith("bun-node-"))
+		.join(delimiter)
+	const load = [
+		'if (process.versions.bun) throw new Error("the node on PATH runs Bun")',
+		'const m = await import("@pp/bridge-core/stack-manifest")',
+		'console.log(Object.keys(m).sort().join(","))',
+	].join("; ")
+	const node = spawnSync("node", ["--input-type=module", "-e", load], {
+		cwd: resolve(__dirname, ".."),
+		env: { ...process.env, PATH },
+		encoding: "utf8",
+		timeout: 30_000,
+	})
+	if (node.error) throw new Error(`could not run node, which this test requires on PATH: ${node.error.message}`)
+	expect(node.status, node.stderr).toBe(0)
+	expect(node.stdout.trim().split(",")).toEqual(expect.arrayContaining(["parseStackManifest", "isLoopbackUrl"]))
 })

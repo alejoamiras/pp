@@ -60,6 +60,11 @@ jobs:
       - name: artifact metadata carries no checkout path
         run: bun packages/bridge-core/scripts/check-l1-metadata.ts
 
+      # The wallet compares deployed code against expected-code.json, so the file must be this
+      # build's.
+      - name: expected deployed code matches the build
+        run: bun packages/bridge-core/scripts/expected-code.ts --check
+
       - name: forge test (hermetic)
         working-directory: contracts/bridge/evm
         run: forge test --no-match-contract Fork --no-match-test '^invariant_'
@@ -88,17 +93,21 @@ jobs:
           pipx install "halmos==$(cat contracts/bridge/evm/halmos.version)"
           bash contracts/bridge/evm/scripts/check-halmos.sh
 
-      # The hand-written ABI consts bridge-core ships to the browser, and the creation-code list a keyed
-      # testnet deploy refuses to broadcast without, are pinned against the forge artifacts by vitest —
-      # which the unit-test job runs WITHOUT artifacts (they skip). This is the one place both exist.
-      # deploy's registry refusal runs past its build check, so its CLI test, a file of its own, runs here too.
+      # The hand-written ABI consts bridge-core ships to the browser, the creation-code list a keyed
+      # testnet deploy refuses to broadcast without, and the wallet's TEE pin read against contracts
+      # deployed on anvil are pinned to the forge artifacts by vitest — which the unit-test job runs
+      # WITHOUT artifacts (they skip). This is the one place both exist. deploy's registry refusal runs
+      # past its build check, so its CLI test, a file of its own, runs here too.
       - name: ABI pins (bridge-core ↔ forge artifacts)
         run: |
-          # The pin suites skip when the artifacts are absent; here that would be a silent pass.
+          # The pin suites skip without the artifacts or anvil; here that would be a silent pass.
           test -f contracts/bridge/evm/out/PortalFactory.sol/PortalFactory.json
           test -f contracts/bridge/evm/out/ProcessorPortalImpl.sol/ProcessorPortalImpl.json
           test -f contracts/bridge/evm/out/TeeRegistry.sol/TeeRegistry.json
+          test -f contracts/bridge/evm/out/AztecFakes.sol/FakeRollup.json
+          command -v anvil
           bun run --cwd packages/bridge-core test -- factory-abi
+          bun run --cwd packages/bridge-core test -- tee-pin
           bun run --cwd packages/testnet test -- src/creation.test.ts
           bun run --cwd packages/testnet test -- src/cli-deploy.test.ts
 

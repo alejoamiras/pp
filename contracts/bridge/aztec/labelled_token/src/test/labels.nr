@@ -310,3 +310,19 @@ unconstrained fn labels_unused_slot_is_not_checked() {
     assert_labels(s, s.user, [(L, 30)]);
     assert_labels(s, s.admin, [(L, 20), (POOL_LABELS[2], 40)]);
 }
+
+/// The send that publishes the most private logs: every slot used, each with change, to a recipient that is a first
+/// contact. `apps/web`'s `chunks.ts` budgets a transaction's logs from these counts: a log per note written, and
+/// a first contact adds one per delivery and one more.
+#[test]
+unconstrained fn labels_eight_slots_first_contact_logs() {
+    let mut s = setup();
+    let fill = mint_slots(s, [1; 8]);
+    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    let to = s.env.create_light_account();
+    pay(s, to, fill);
+    assert_eq(get_last_tx_effects().private_logs.len(), 8 + 8 + 9);
+    let fill = mint_slots(s, [1; 8]);
+    pay(s, to, fill);
+    assert_eq(get_last_tx_effects().private_logs.len(), 8 + 8);
+}

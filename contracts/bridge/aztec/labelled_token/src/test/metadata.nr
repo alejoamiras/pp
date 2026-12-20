@@ -1,5 +1,9 @@
 use crate::{LabelledToken, test::utils::{DECIMALS, NAME, setup, SYMBOL}};
-use aztec::{protocol::address::AztecAddress, test::helpers::test_environment::TestEnvironment};
+use asp_registry::update_lock::{update_delay_of, UPDATE_DELAY};
+use aztec::{
+    protocol::{address::AztecAddress, constants::CONTRACT_INSTANCE_REGISTRY_CONTRACT_ADDRESS},
+    test::helpers::test_environment::TestEnvironment,
+};
 use compressed_string::FieldCompressedString;
 
 #[test]
@@ -23,4 +27,15 @@ unconstrained fn constructor_failure_zero_minter() {
         AztecAddress::zero(),
     );
     let _ = env.deploy("LabelledToken").with_public_initializer(admin, init);
+}
+
+#[test]
+unconstrained fn constructor_locks_class_updates() {
+    let s = setup();
+    let token = s.token;
+    let delay = s.env.public_context_at(
+        CONTRACT_INSTANCE_REGISTRY_CONTRACT_ADDRESS,
+        |context| update_delay_of(context, token),
+    );
+    assert_eq(delay, UPDATE_DELAY);
 }

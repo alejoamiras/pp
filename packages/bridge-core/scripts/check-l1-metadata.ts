@@ -11,8 +11,17 @@ import { join, posix, relative, win32 } from "node:path"
 import { fileURLToPath } from "node:url"
 import { EVM_ROOT } from "./gen-remappings"
 
-/** Contracts whose artifacts must be present, with code, under their root-relative name, so the scan cannot pass vacuously. */
-export const REQUIRED = ["PortalFactory", "ProcessorPortalImpl"]
+/**
+ * Contracts whose artifacts must be present, with code, compiled from their source, so the scan cannot pass vacuously:
+ * the bridge's two, and the enclave contracts whose code the wallet compares with `src/client/expected-code.json`.
+ */
+export const REQUIRED = [
+	{ name: "PortalFactory", source: "src/PortalFactory.sol" },
+	{ name: "ProcessorPortalImpl", source: "src/ProcessorPortalImpl.sol" },
+	{ name: "TeeRegistry", source: "src/tee/TeeRegistry.sol" },
+	{ name: "NitroValidator", source: "src/tee/nitro/NitroValidator.sol" },
+	{ name: "CertManager", source: "src/tee/nitro/CertManager.sol" },
+] as const
 
 type Metadata = { sources?: object; settings?: { compilationTarget?: Record<string, string>; remappings?: string[] } }
 type Artifact = { rawMetadata?: unknown; ast?: { absolutePath?: string }; abi?: unknown[]; bytecode?: { object?: string } }
@@ -47,7 +56,7 @@ function inspect(file: string, artifact: Artifact, needles: readonly string[]): 
 }
 
 function requiredProblems(out: string, files: readonly string[]): string[] {
-	return REQUIRED.flatMap((name) => {
+	return REQUIRED.flatMap(({ name, source }) => {
 		const file = `${name}.sol/${name}.json`
 		if (!files.includes(file)) return [`${file}: missing`]
 		const artifact: Artifact = JSON.parse(readFileSync(join(out, file), "utf8"))
@@ -55,8 +64,8 @@ function requiredProblems(out: string, files: readonly string[]): string[] {
 			typeof artifact.rawMetadata === "string"
 				? (JSON.parse(artifact.rawMetadata) as Metadata).settings?.compilationTarget
 				: undefined
-		const ok = target?.[`src/${name}.sol`] === name && (artifact.bytecode?.object?.length ?? 0) > 2
-		return ok ? [] : [`${file}: not src/${name}.sol's compiled ${name}`]
+		const ok = target?.[source] === name && (artifact.bytecode?.object?.length ?? 0) > 2
+		return ok ? [] : [`${file}: not ${source}'s compiled ${name}`]
 	})
 }
 

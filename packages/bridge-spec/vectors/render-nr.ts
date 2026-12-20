@@ -270,6 +270,36 @@ const SECTION_TESTS: Record<string, (s: Sections) => string> = {
 			s.logTag.map((c) => tuple([c.tag, c.contract, c.siloedTag].map(n))),
 			'        let (tag, app, siloed) = cases[i];\n        assert(compute_siloed_private_log_first_field(AztecAddress::from_field(app), tag) == siloed, f"logTag[{i}]");',
 		),
+	validityDa: (s) =>
+		sectionTest(
+			"validity_da",
+			"(BoundedVec<Field, MAX_VALIDITY_PAYLOAD>, [Field; 5], Field, Field)",
+			s.validity.map((c) =>
+				tuple([
+					`BoundedVec::from_array([${c.payload.map(n).join(", ")}])`,
+					`[${c.header.map(n).join(", ")}]`,
+					n(c.token),
+					n(c.siloedTag),
+				]),
+			),
+			[
+				"        let (payload, header, token, siloed_tag) = cases[i];",
+				'        assert(header[0] == VALIDITY_DA_TAG_V1, f"validity[{i}]");',
+				"        let ours = validity_header(payload);",
+				"        for k in 0..VALIDITY_HEADER_LEN {",
+				'            assert(ours[k] == header[k + 1], f"validity[{i}]");',
+				"        }",
+				"        let mut joined: BoundedVec<Field, MAX_VALIDITY_PAYLOAD> = BoundedVec::new();",
+				"        for c in 0..MAX_VALIDITY_CHUNKS {",
+				"            let chunk = validity_chunk(payload, c);",
+				"            let left = if payload.len() > c * VALIDITY_FIELDS_PER_LOG { payload.len() - c * VALIDITY_FIELDS_PER_LOG } else { 0 };",
+				'            assert(chunk.len() == if left < VALIDITY_FIELDS_PER_LOG { left } else { VALIDITY_FIELDS_PER_LOG }, f"validity[{i}]");',
+				"            joined.extend_from_bounded_vec(chunk);",
+				"        }",
+				'        assert(joined == payload, f"validity[{i}]");',
+				'        assert(compute_siloed_private_log_first_field(AztecAddress::from_field(token), VALIDITY_DA_TAG_V1) == siloed_tag, f"validity[{i}]");',
+			].join("\n"),
+		),
 }
 
 const arg = (r: Rejection, k: string) => n(r.args[k] as string)
@@ -316,6 +346,7 @@ export function noirTestNames(s: Sections): string[] {
 		"note_hash",
 		"message_nullifier",
 		"log_tag",
+		"validity_da",
 	]
 	return [...sections.map((x) => `v1_${x}`), ...s.rejections.flatMap((r, i) => (r.langs.includes("nr") ? [rejectionTestName(r, i)] : []))]
 }
@@ -342,6 +373,10 @@ use pp_hash::birth::{
     birth_id, birth_label, birth_nullifier, note_commitment, request_completion, request_ephemeral_nullifier,
     request_key_hash, request_label, request_nullifier, request_sealed_validity, request_secret, request_validity,
 };
+use pp_hash::validity_da::{
+    MAX_VALIDITY_CHUNKS, MAX_VALIDITY_PAYLOAD, VALIDITY_DA_TAG_V1, VALIDITY_FIELDS_PER_LOG, VALIDITY_HEADER_LEN,
+    validity_chunk, validity_chunk_count, validity_header,
+};
 `
 
 export function renderNoir(s: Sections): string {
@@ -364,6 +399,7 @@ export function renderNoir(s: Sections): string {
 		"noteHash",
 		"messageNullifier",
 		"logTag",
+		"validityDa",
 	]
 	const tests = order.map((k) => (SECTION_TESTS[k] as (s: Sections) => string)(s))
 	return `${HEADER}\n${[...tests, ...rejectionTests(s)].join("\n\n")}\n`

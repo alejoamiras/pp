@@ -21,6 +21,7 @@ const DECLARED = [
 	"constructor",
 	"debit_for_shield",
 	"decimals",
+	"emit_validity",
 	"finish_checked_burn",
 	"finish_pay_request",
 	"finish_unshield",
