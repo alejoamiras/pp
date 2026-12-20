@@ -188,8 +188,8 @@ export async function confirmedHash(
 }
 
 /**
- * The block `CONFIRMATIONS` parents below `head`, walked by hash, when it is at or past `minBlock`: a state read there is
- * on the head's own fork, and holds nothing a reorganization within the confirmation depth can take back.
+ * The block `CONFIRMATIONS` parents below `head`, walked by hash, when its height is at or past `minBlock`: a state read
+ * there is on the head's own fork. Its height alone says nothing of which transactions it holds.
  */
 async function confirmedBelow(
 	l1: Pick<PublicClient, "getBlock">,
@@ -260,13 +260,21 @@ async function reconcile(io: SendIo, ledger: HeldLedger): Promise<bigint> {
  */
 export type Floor = { block: bigint; nonce: number; exact: boolean }
 
-/** `hash`'s transaction and receipt as `l1` serves them, or nothing while it serves either not. */
+/**
+ * `hash`'s transaction and receipt as `l1` serves them, or nothing while it serves either not.
+ * @throws GuardError `ledger` when either answer names another hash, as {@link canonical} refuses another receipt: an
+ * earlier send of the deployer would set a lower floor (hardening)
+ */
 async function servedSend(l1: NonNullable<SendIo["history"]>, hash: Hash) {
 	const [tx, receipt] = await Promise.all([
 		l1.getTransaction({ hash }).catch(() => undefined),
 		l1.getTransactionReceipt({ hash }).catch(() => undefined),
 	])
-	return tx && receipt ? { tx, receipt } : undefined
+	if (!tx || !receipt) return undefined
+	for (const named of [tx.hash, receipt.transactionHash])
+		if (named.toLowerCase() !== hash.toLowerCase())
+			throw new GuardError("ledger", `an endpoint answered ${named} for the ledger's last send ${hash}`)
+	return { tx, receipt }
 }
 
 /** `hash`'s transaction and receipt from the read endpoint, read again while a backend behind it lacks them. */
@@ -361,27 +369,30 @@ async function simulate(io: SendIo, tx: KeyedTx, head: { number: bigint; hash: H
 	if (problem) throw new GuardError("simulate", `${tx.step} at block ${head.number}: ${problem}`)
 }
 
+/** The sender's nonce at block `blockHash`; nothing when a backend lacks that block. */
+const nonceAt = (io: SendIo, blockHash: Hash): Promise<number | undefined> =>
+	io.l1.getTransactionCount({ address: io.from, blockHash }).catch((e) => {
+		if (retryableRead(e)) return undefined
+		throw e
+	})
+
 /**
- * What one head shows of the floor: the nonce at its hash, the pending count, and the block {@link CONFIRMATIONS}
- * parents below it once that block is at or past `floor.block`, so it holds every send the ledger confirmed; nothing
- * for a head below the floor.
+ * What one head shows of the floor: the sender's nonce at its hash and the pending count, and the block
+ * {@link CONFIRMATIONS} parents below it, walked by hash. The view is fresh when the head's height is at or past
+ * `floor.block`, its nonce meets the floor (at least `floor.nonce`, exactly it when `floor.exact`) with a pending count
+ * no lower, and that confirmed block's height is at or past `floor.block` and its own nonce, read at its hash, meets
+ * the floor too. A nonce is what shows a block holds the ledger's sends: a fork can hold the last one at another height.
  */
 async function viewAt(io: SendIo, head: Head, floor: Floor) {
 	const none = { nonce: undefined, pending: undefined, confirmed: undefined, fresh: false }
 	if (head.number < floor.block || typeof head.hash !== "string") return none
-	const blockHash = head.hash
-	const counts = await Promise.all([
-		io.l1.getTransactionCount({ address: io.from, blockHash }),
-		io.l1.getTransactionCount({ address: io.from, blockTag: "pending" }),
-	]).catch((e) => {
-		if (retryableRead(e)) return undefined
-		throw e
-	})
-	if (!counts) return none
+	const meets = (n: number | undefined) => n !== undefined && (floor.exact ? n === floor.nonce : n >= floor.nonce)
+	const counts = await Promise.all([nonceAt(io, head.hash), io.l1.getTransactionCount({ address: io.from, blockTag: "pending" })])
 	const [nonce, pending] = counts
-	const caught = (floor.exact ? nonce === floor.nonce : nonce >= floor.nonce) && pending >= nonce
-	const confirmed = caught ? await confirmedBelow(io.l1, head, floor.block) : undefined
-	return { nonce, pending, confirmed, fresh: confirmed !== undefined }
+	if (nonce === undefined) return none
+	const confirmed = meets(nonce) && pending >= nonce ? await confirmedBelow(io.l1, head, floor.block) : undefined
+	const fresh = confirmed !== undefined && meets(await nonceAt(io, confirmed.hash))
+	return { nonce, pending, confirmed, fresh }
 }
 
 /**

@@ -253,9 +253,11 @@ broadcast is attempted once: the send endpoint's answer, an error included, is t
 signing. Every send of the deployer key goes through the ledger, which sets each run's floor: the block of its last
 send and the nonce after it, read from the chain by that transaction's hash (one sent by another address refuses,
 `ledger`). The send endpoint keeps recent history only, so once it has read that transaction 20 times without it,
-`l1Rpc`, the read pool, is asked for it once, and neither serving it refuses (`ledger`); nothing else is read there. Before each signature the read endpoint must show the floor and every send the run confirmed: a head at or
+`l1Rpc`, the read pool, is asked for it once, and neither serving it, or an answer naming another hash, refuses
+(`ledger`); nothing else is read there. Before each signature the read endpoint must show the floor and every send the run confirmed: a head at or
 past its block whose block two parents below, walked by hash, is too, the sender's nonce at that head's hash at least
-the floor's (exactly the one after the run's own last send), and a pending count no lower. The simulation reads at the
+the floor's (exactly the one after the run's own last send), and a pending count no lower; the nonce at that confirmed
+block's hash must meet the floor as well, since a fork can hold the last send at another height. The simulation reads at the
 same hash, and the balance floor takes the lower of the balance there and two parents below, so a credit a short
 reorganization can take back never pays for a send. A load-balanced backend
 behind them is re-read, up to 20 times, so no send is signed at a nonce already used; the deadline and the fee stop are

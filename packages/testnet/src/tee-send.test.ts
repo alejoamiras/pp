@@ -91,6 +91,12 @@ type Chain = {
 	credit?: bigint
 	/** Latest heads a backend serves at the last mined block itself, each counted down as it is read. */
 	shallow?: number
+	/**
+	 * Latest heads a backend on another fork serves, each counted down as it is read: that fork holds the last mined send
+	 * a block later, so its block at the send's height lacks it and its balance there is `preCharge` higher; its head's is
+	 * `credit` higher.
+	 */
+	forked?: { reads: number; preCharge: bigint; credit: bigint }
 	/** The height of every balance read by hash. */
 	balanceReads: bigint[]
 }
@@ -148,13 +154,33 @@ function chainBlocks(chain: Chain) {
 		const { parentHash: _parent, ...orphan } = header(h, other)
 		return chain.noParents ? orphan : header(h, other)
 	}
+	/** Hashes of the other fork's blocks, and of its block at the last mined height, which lacks that send. */
+	const onFork = new Set<string>()
+	const lacking = new Set<string>()
+	const forkHead = () => {
+		const mined = chain.lastMined
+		if (!chain.forked || chain.forked.reads <= 0 || mined === undefined) return undefined
+		chain.forked.reads--
+		const at = (n: bigint, parentHash: Hash) => ({ number: n, hash: blockHash(n, 5), parentHash, baseFeePerGas: BASE_FEE })
+		const base = at(mined, blockHash(mined - 1n, fork(mined - 1n)))
+		const next = at(mined + 1n, base.hash)
+		const top = at(mined + 2n, next.hash)
+		for (const b of [base, next, top]) byHash.set(b.hash, b) && onFork.add(b.hash)
+		lacking.add(base.hash)
+		return { ...top, timestamp: 1_000n + top.number, gasLimit: chain.gasLimit }
+	}
 	const getBlock = async (q: { blockNumber?: bigint; blockHash?: Hash }) => {
-		if (q.blockHash === undefined) return q.blockNumber === undefined ? latest() : byNumber(q.blockNumber)
+		if (q.blockHash === undefined) return q.blockNumber === undefined ? (forkHead() ?? latest()) : byNumber(q.blockNumber)
 		const known = byHash.get(q.blockHash)
 		if (!known) throw new Error(`block ${q.blockHash} not found`)
 		return known
 	}
-	return { getBlock, heightOf: (hash: Hash) => heights.get(hash) ?? byHash.get(hash)?.number }
+	return {
+		getBlock,
+		heightOf: (hash: Hash) => heights.get(hash) ?? byHash.get(hash)?.number,
+		onFork: (hash: Hash) => onFork.has(hash),
+		lacking: (hash: Hash) => lacking.has(hash),
+	}
 }
 
 /** The sender's count: a backend behind the last mined block, while `lag` lasts or at an earlier block, counts without it. */
@@ -202,6 +228,8 @@ function fakeIo(over: Partial<Chain> = {}, signerOf = () => account): { io: Send
 		getBalance: async (q: { blockNumber?: bigint; blockHash?: Hash }) => {
 			if (q.blockHash === undefined) return chain.staleBalance ?? chain.balance
 			chain.balanceReads.push(blocks.heightOf(q.blockHash) ?? -1n)
+			const f = chain.forked
+			if (f && blocks.onFork(q.blockHash)) return chain.balance + (blocks.lacking(q.blockHash) ? f.preCharge : f.credit)
 			return chain.balance + (chain.credited?.has(q.blockHash) ? (chain.credit ?? 0n) : 0n)
 		},
 		getTransaction: async ({ hash }: { hash: Hash }) => {
@@ -211,7 +239,8 @@ function fakeIo(over: Partial<Chain> = {}, signerOf = () => account): { io: Send
 			// A receipt the fake never broadcast stands for a send before its count began.
 			return { hash, from: foreign ?? account.address, nonce: signed ? parseTransaction(signed).nonce : -1 }
 		},
-		getTransactionCount: (q: { blockTag?: string; blockNumber?: bigint; blockHash?: Hash }) => countOf(chain, q, blocks.heightOf),
+		getTransactionCount: async (q: { blockTag?: string; blockNumber?: bigint; blockHash?: Hash }) =>
+			q.blockHash !== undefined && blocks.lacking(q.blockHash) ? chain.sent.length - 1 : countOf(chain, q, blocks.heightOf),
 		getTransactionReceipt: async ({ hash }: { hash: Hash }) => {
 			const r = chain.receipts.get(hash)
 			if (!r) throw new Error("not found")
@@ -668,6 +697,20 @@ describe("creations in the keyed send loop", () => {
 		expect(chain.balanceReads.every((h) => h >= first)).toBe(true)
 	})
 
+	it("takes no balance at a block two below the head that lacks the ledger's last send, as on a fork holding it a block later", async () => {
+		const { io, chain } = fakeIo()
+		const broadcast = io.broadcast
+		io.broadcast = async (signed) => {
+			const hash = await broadcast(signed)
+			const left = ETH + 200_000n * MAX_FEE_WEI - 1n
+			if (chain.sent.length === 1)
+				Object.assign(chain, { balance: left, forked: { reads: 3, preCharge: ETH / 100n, credit: ETH / 100n } })
+			return hash
+		}
+		await expect(sendAll(io, txs)).rejects.toMatchObject({ guard: "spend" })
+		expect([chain.sent.length, chain.forked?.reads]).toEqual([1, 0])
+	})
+
 	it("applies the fee stop to the fresh head only, not to a stale one it waits out", async () => {
 		const { io, chain } = fakeIo({ staleBaseFee: 200_000_000n })
 		lagging(io, chain, { head: 2, nonce: 0, pending: 0, tip: 0 })
@@ -751,5 +794,23 @@ describe("creations in the keyed send loop", () => {
 		const later = { ...io, run: "n3-test-later", l1: forgetting(io.l1, old), history: forgetting(io.l1, old) }
 		await expect(sendAll(later, [txs[1] as KeyedTx])).rejects.toMatchObject({ guard: "ledger" })
 		expect([chain.keyReads, chain.sent.length]).toEqual([1, 1])
+	})
+
+	it("refuses a ledger lookup answered with another send's transaction or receipt, before the key", async () => {
+		const { io, chain } = fakeIo()
+		const [first, last] = (await sendAll(io, txs)) as TransactionReceipt[]
+		const asked = (last as TransactionReceipt).transactionHash
+		const earlier = (first as TransactionReceipt).transactionHash
+		const swapped = {
+			...io.l1,
+			getTransaction: async (q: { hash: Hash }) => io.l1.getTransaction({ hash: q.hash === asked ? earlier : q.hash }),
+			getTransactionReceipt: async (q: { hash: Hash }) => io.l1.getTransactionReceipt({ hash: q.hash === asked ? earlier : q.hash }),
+		} as SendIo["l1"]
+		const later = { ...io, run: "n3-test-later", l1: swapped }
+		await expect(sendAll(later, [txs[0] as KeyedTx])).rejects.toMatchObject({
+			guard: "ledger",
+			message: expect.stringMatching(/answered/),
+		})
+		expect([chain.keyReads, chain.sent.length]).toEqual([1, 2])
 	})
 })
