@@ -62,7 +62,7 @@ export const SPEND_REFUSALS = [
 	"S1_BINDER",
 	/** The creating tx's effect, recomputed from the hints, is not in the anchor block or a block of its archive. */
 	"S1_INPUT_TX",
-	/** No S1 header under the token's validity tag is in the creating tx's private logs. */
+	/** No private log of the creating tx is under the token's validity tag. */
 	"S1_INPUT_S1_MISSING",
 	/** The logs under that tag start with two complete S1s, whatever follows them. */
 	"S1_INPUT_S1_MANY",
@@ -77,7 +77,7 @@ export const SPEND_REFUSALS = [
 	 * is its unique hash; a note field outside the token's ranges hashes to no listed note.
 	 */
 	"S1_INPUT_NOTE",
-	/** The creating S1's required nullifiers are empty, or not all among the creating tx's. */
+	/** The creating S1's required nullifiers are not all among the creating tx's; an empty list does not decode as an S1. */
 	"S1_INPUT_NULLIFIERS",
 	/** `creation.s1Anchor` is not the creating S1's anchor block, or is not in the anchor's archive. */
 	"S1_INPUT_ANCHOR",

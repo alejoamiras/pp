@@ -1,10 +1,14 @@
 import { readFileSync } from "node:fs"
 import { type ContractArtifact, loadContractArtifact } from "@aztec-labs/stdlib/abi"
+import { flipSignature } from "@aztec-labs/foundation/crypto/secp256k1-signer"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
+import { GrumpkinScalar } from "@aztec-labs/foundation/curves/grumpkin"
+import { Signature } from "@aztec-labs/foundation/eth-signature"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
-import { ARCHIVE_HEIGHT } from "@aztec-labs/constants"
-import { deriveMasterNullifierHidingSecretKey } from "@aztec-labs/stdlib/keys"
+import { L1_TO_L2_MSG_TREE_HEIGHT } from "@aztec-labs/constants"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import { CompleteAddress } from "@aztec-labs/stdlib/contract"
+import { derivePublicKeyFromSecretKey, deriveMasterNullifierHidingSecretKey, hashPublicKey, PublicKeys } from "@aztec-labs/stdlib/keys"
 import { describe, expect, it } from "vitest"
 import { fixtureSecretKey } from "../fixtures/accounts"
 import { type RagequitChange, ragequitWorld } from "../fixtures/ragequit-world"
@@ -22,6 +26,16 @@ const CLASSES = {
 }
 const world = (change?: RagequitChange) => ragequitWorld(CLASSES, change)
 
+type Hex = `0x${string}`
+
+const malleated = (h: Hex) => flipSignature(Signature.fromString(h)).toString() as Hex
+
+/** `spend`'s owner with its `npkMHash` replaced by the hash of the point at infinity, the public half of a zero `nhkM`. */
+async function ownerAtInfinity(spend: SpentNote) {
+	const npkMHash = await hashPublicKey(await derivePublicKeyFromSecretKey(GrumpkinScalar.ZERO))
+	return await CompleteAddress.fromPublicKeysAndPartialAddress(PublicKeys.from({ ...spend.owner.publicKeys, npkMHash }), new Fr(1n))
+}
+
 const refusal = (req: ValidityRequestV1): Promise<string | undefined> =>
 	checkValidity(req).then(
 		() => undefined,
@@ -29,11 +43,19 @@ const refusal = (req: ValidityRequestV1): Promise<string | undefined> =>
 	)
 
 describe("checkValidity, ragequit", () => {
-	it("signs a ragequit: the spend's nullifier under its owner's key, the change's hash and the exit's message", async () => {
-		const w = await world()
-		const body = await checkValidity(w.request)
-		expect(body).toMatchObject(w.expected)
-		expect(body.anchorBlockHash).toBe((await w.anchor.hash()).toString())
+	it("signs a ragequit: the spend's nullifier under its owner's key, the change's hash and each exit's message", async () => {
+		const changes: RagequitChange[] = [
+			{},
+			{ heldAt: [0] },
+			{ heldAt: [2] },
+			{ inAnchor: true },
+			{ amounts: [40n] },
+			{ amounts: [10n, 15n] },
+			{ required: (n) => [n[0]!] },
+		]
+		const worlds = await Promise.all(changes.map(world))
+		const bodies = await Promise.all(worlds.map((w) => checkValidity(w.request)))
+		expect(bodies).toEqual(worlds.map((w) => w.expected))
 	})
 
 	it("refuses each part that breaks a rule, with that rule's code", async () => {
@@ -46,29 +68,39 @@ describe("checkValidity, ragequit", () => {
 		const withCreation = (change: Partial<SpentNote["creation"]>) => withSpend({ creation: { ...spend.creation, ...change } })
 		const hints = spend.creation.tx.txEffectsHints
 		const changed = async (change: RagequitChange) => (await world(change)).request
-		const reordered = new MembershipWitness(ARCHIVE_HEIGHT, 4n, w.archive.path(4n) as never)
+		const co = await world({ coOwner: true })
+		const otherBlock = { header: w.block3, siblingPath: w.archive.path(3n) as never }
+		const message = new MembershipWitness(L1_TO_L2_MSG_TREE_HEIGHT, 0n, Array(L1_TO_L2_MSG_TREE_HEIGHT).fill(Fr.ZERO) as never)
+		const claim = {
+			salt: Fr.ZERO,
+			recipient: w.owner.address,
+			label: spend.label,
+			changePrecommitment: Fr.ZERO,
+			nullifier: Fr.ZERO,
+			amount: 1n,
+			message,
+		}
+		const record = { sequence: 1n, poolRoot: 1n, birthRoot: 1n, l1Block: 1n, rootTime: 1n, root: 1n, priorRoot: 1n }
+		const liveness = { record, signedAt: 1n, signature: `0x${"11".repeat(65)}` as Hex }
 		const cases: [string, ValidityRequestV1 | Promise<ValidityRequestV1>, string][] = [
 			["a screened request", { ...r, kind: "screened" }, "S1_KIND_UNSIGNED"],
 			["no spend", { ...r, spends: [] }, "S1_KIND_PARTS"],
 			["no exit", { ...r, exits: [] }, "S1_KIND_PARTS"],
 			["a screened exit", { ...r, exits: [{ ...exit!, kind: "screened" }] }, "S1_KIND_PARTS"],
 			["an exit of two parts", { ...r, exits: [{ ...exit!, parts: [...exit!.parts, ...exit!.parts] }] }, "S1_KIND_PARTS"],
-			["an ASP part", { ...r, asp: { liveness: undefined as never, members: [] } }, "S1_KIND_PARTS"],
+			["a claim beside the spends", { ...r, claims: [claim] }, "S1_KIND_PARTS"],
+			["an ASP part", { ...r, asp: { liveness, members: [] } }, "S1_KIND_PARTS"],
 			[
 				"another account's key",
 				withSpend({ binder: { kind: "masterNhk", nhkM: deriveMasterNullifierHidingSecretKey(fixtureSecretKey(1)) } }),
 				"S1_BINDER",
 			],
 			[
-				"T0's header at another block's leaf",
-				withCreation({
-					tx: {
-						...spend.creation.tx,
-						anchorRelation: { kind: "txBlockIsAncestorOfAnchor", archiveMembershipWitness: reordered },
-					},
-				}),
-				"S1_INPUT_TX",
+				"a zero key, for an owner that commits to its point",
+				withSpend({ owner: await ownerAtInfinity(spend), binder: { kind: "masterNhk", nhkM: GrumpkinScalar.ZERO } }),
+				"S1_BINDER",
 			],
+			["T0's block at an archive leaf that is not its number", changed({ archivedAt: 1n }), "S1_INPUT_TX"],
 			[
 				"T0's effect at another leaf",
 				withCreation({ tx: { ...spend.creation.tx, txEffectsHints: { ...hints, leafIndex: hints.leafIndex + 1n } } }),
@@ -78,6 +110,7 @@ describe("checkValidity, ragequit", () => {
 			["T0 with two S1s", changed({ logs: (l) => [...l, ...l] }), "S1_INPUT_S1_MANY"],
 			["T0 with an S1 missing a chunk", changed({ logs: (l) => l.slice(0, -1) }), "S1_INPUT_S1_MALFORMED"],
 			["an S1 for another link", changed({ s1Core: () => SYNTHETIC_CORE }), "S1_INPUT_S1_INVALID"],
+			["an S1 signed with its key's malleated twin", changed({ signature: malleated }), "S1_INPUT_S1_INVALID"],
 			["an S1 by an unregistered key", changed({ signer: "pp.fixture.unregistered.v1" }), "S1_INPUT_SIGNER"],
 			[
 				"a registration from a block outside the archive",
@@ -92,14 +125,22 @@ describe("checkValidity, ragequit", () => {
 			["a note T0 holds at two indices", changed({ heldAt: [1, 2] }), "S1_INPUT_NOTE"],
 			["a note of another value", withSpend({ value: spend.value + 1n }), "S1_INPUT_NOTE"],
 			["an S1 whose required nullifiers T0 did not spend", changed({ required: () => [Fr.random()] }), "S1_INPUT_NULLIFIERS"],
+			[
+				"an S1 requiring one nullifier T0 spent and one it did not",
+				changed({ required: (n) => [n[0]!, Fr.random()] }),
+				"S1_INPUT_NULLIFIERS",
+			],
 			["an S1 anchored outside the archive", changed({ s1Anchor: () => headerAt(6) }), "S1_INPUT_ANCHOR"],
+			["an S1 anchor witness of another archived block", withCreation({ s1Anchor: otherBlock }), "S1_INPUT_ANCHOR"],
 			[
 				"an S1 anchor witness that does not fold",
 				withCreation({ s1Anchor: { ...spend.creation.s1Anchor, siblingPath: spend.creation.reg.archive.siblingPath } }),
 				"S1_INPUT_ANCHOR",
 			],
+			["spends of two owners", { ...co.request, spends: [...co.request.spends, co.coSpend!] }, "S1_RAGEQUIT_OWNER"],
 			["change to another owner", { ...r, outputs: [{ ...out!, owner: await AztecAddress.random() }] }, "S1_RAGEQUIT_OWNER"],
 			["the same spend twice", { ...r, spends: [spend, spend] }, "S1_NULLIFIER_REPEATED"],
+			["the same change twice", { ...r, outputs: [out!, out!] }, "S1_OUTPUT_REPEATED"],
 			["change past a note's value", { ...r, outputs: [{ ...out!, value: 2n ** 128n }] }, "S1_VALUE_RANGE"],
 			["change that does not balance", { ...r, outputs: [{ ...out!, value: out!.value + 1n }] }, "S1_UNBALANCED"],
 			[

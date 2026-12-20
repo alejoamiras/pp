@@ -1,7 +1,7 @@
 /**
  * Input provenance: a spent note was created by a transaction T0 at or before the operation's anchor, under an S1 an
  * enclave registered for this link signed, which listed the note. By induction every accepted input descends from
- * claims through enclave-checked operations. A refusal names the first check that fails, in `PROVENANCE_REFUSALS`'
+ * claims through enclave-checked operations. A refusal names the first check that fails, in `SPEND_REFUSALS`'
  * order; S1's expiry is not checked, since S1 carries no kind and only a screened S1 expires.
  */
 import type { Fr } from "@aztec-labs/foundation/curves/bn254"
@@ -29,7 +29,6 @@ const refuse = (code: ValidityRefusal): never => {
 	throw new ValidityRefusedError(code)
 }
 
-/** `check`, with any failure read as `code`. */
 const or = <T>(code: ValidityRefusal, check: () => Promise<T>): Promise<T> => check().catch(() => refuse(code))
 
 const S1_PROBLEM: Record<Extract<OneS1, { problem: unknown }>["problem"], ValidityRefusal> = {
@@ -63,7 +62,7 @@ async function creatingS1(effect: Effect, op: Operation) {
 
 /**
  * `creation.reg` proves the key's `register_signer` leaf in the L1→L2 tree of a block of the anchor's archive; the tree
- * only grows, so the leaf is in the anchor's tree too.
+ * only grows, so the leaf is in the anchor's tree too. A key registered in the anchor block itself counts from the next.
  */
 const registered = (spend: SpentNote, op: Operation, anchor: Constrained<BlockHeader>, publicKey: Buffer) =>
 	or("S1_INPUT_SIGNER", async () => {
@@ -108,7 +107,7 @@ const listedNote = (spend: SpentNote, effect: Effect, s1: ValidityV1, token: Azt
 		return held[0]!
 	})
 
-/** S1's required nullifiers are a non-empty subset of T0's, so S1 is the one T0 spent its inputs under. */
+/** S1's required nullifiers are among T0's, so S1 is the one T0 spent its inputs under; the decoder refuses an empty list. */
 function requiredInTx(s1: ValidityV1, nullifiers: readonly Fr[]): void {
 	const spent = new Set(nullifiers.map((n) => n.toBigInt()))
 	if (s1.requiredNullifiers.length === 0 || !s1.requiredNullifiers.every((n) => spent.has(BigInt(n)))) refuse("S1_INPUT_NULLIFIERS")

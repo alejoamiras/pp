@@ -67,7 +67,7 @@ The key and the window are the caller's, from the registry's preimage. A ragequi
 so it is not exported.
 
 Test: `bun run --cwd packages/tee-policy test` (Vitest on Bun; real Barretenberg hashes, no network). The nightly
-`tee-policy-properties` suite runs the conservation and settle properties at ten times their pull-request runs.
+`tee-policy-properties` suite runs the conservation, settle and validity properties at ten times their pull-request runs.
 
 **Fixtures.** `fixtures/<name>.json` holds one recording: a request a local stack produced and the verdict the
 policy must give it (`accepted`, or `refused` with a code from `./refusals`). `RECORDINGS` lists every one, and
