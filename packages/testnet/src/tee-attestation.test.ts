@@ -7,6 +7,7 @@ import {
 	ATTESTATION_TBS_PREFIX,
 	ATTESTATION_USER_DATA_DOMAIN,
 	attestedEnclave,
+	type Cbor,
 	parseAttestation,
 	readCbor,
 	userDataOf,
@@ -72,6 +73,70 @@ describe("a real attestation", () => {
 		] as const)("%s", (_, doc, why) => {
 			if (why) expect(() => parseAttestation(doc)).toThrow(why)
 			else expect(parseAttestation(doc).tbs.startsWith(ATTESTATION_TBS_PREFIX)).toBe(true)
+		})
+	})
+
+	describe("holds validateAttestation's bounds, each at its edge and one past it", () => {
+		const { cose } = fixture("nitro-run3")
+		const [prot, , payload, sig] = readCbor(cose, true) as [Uint8Array, unknown, Uint8Array, Uint8Array]
+		const doc = readCbor(payload, false) as Map<Cbor, Cbor>
+		const head = (major: number, n: number): number[] => {
+			if (n < 24) return [(major << 5) | n]
+			const width = n < 2 ** 8 ? 1 : n < 2 ** 16 ? 2 : n < 2 ** 32 ? 4 : 8
+			const bytes = [...Array(width)].map((_, i) => Number((BigInt(n) >> BigInt(8 * (width - 1 - i))) & 0xffn))
+			return [(major << 5) | (24 + Math.log2(width)), ...bytes]
+		}
+		const atom = (v: Cbor): number[] => {
+			if (v === null) return [0xf6]
+			if (typeof v === "number") return head(0, v)
+			if (typeof v === "string") return [...head(3, Buffer.byteLength(v)), ...Buffer.from(v)]
+			if (v instanceof Uint8Array) return [...head(2, v.length), ...v]
+			throw new Error(`no encoding for ${String(v)}`)
+		}
+		const encode = (v: Cbor): number[] => {
+			if (Array.isArray(v)) return [...head(4, v.length), ...v.flatMap(encode)]
+			if (v instanceof Map) return [...head(5, v.size), ...[...v].flatMap(([k, x]) => [...encode(k), ...encode(x)])]
+			return atom(v)
+		}
+		const zeros = (n: number) => new Uint8Array(n)
+		const pcrs = doc.get("pcrs") as Map<Cbor, Cbor>
+		const withPcrs = (count: number, extra = 48) =>
+			new Map([...Array(count)].map((_, i) => [i, i < 3 ? (pcrs.get(i) as Uint8Array) : zeros(extra)] as [Cbor, Cbor]))
+		const bundle = doc.get("cabundle") as Uint8Array[]
+		const parse = (key: string, value: Cbor) => {
+			const body = new Uint8Array(encode(new Map([...doc, [key, value]])))
+			const sign1 = [0xd2, 0x84, ...encode(prot), 0xa0, ...encode(body), ...encode(sig)]
+			return () => parseAttestation(new Uint8Array(sign1))
+		}
+		const refused = /not of the form NitroValidator reads/
+		// NitroValidator.validateAttestation: pcrs 1..32 entries of 32, 48 or 64 bytes; public_key null or 1..1024 bytes;
+		// user_data and nonce null or at most 512; each cabundle certificate 1..1024 bytes.
+		it.each([
+			["32 pcrs", "pcrs", withPcrs(32), undefined],
+			["33 pcrs", "pcrs", withPcrs(33), refused],
+			["a 32-byte PCR3", "pcrs", withPcrs(4, 32), undefined],
+			["a 31-byte PCR3", "pcrs", withPcrs(4, 31), refused],
+			["a 33-byte PCR3", "pcrs", withPcrs(4, 33), refused],
+			["a 64-byte PCR3", "pcrs", withPcrs(4, 64), undefined],
+			["a 65-byte PCR3", "pcrs", withPcrs(4, 65), refused],
+			["no public_key", "public_key", null, undefined],
+			["a 1-byte public_key", "public_key", zeros(1), undefined],
+			["an empty public_key", "public_key", zeros(0), refused],
+			["a 1024-byte public_key", "public_key", zeros(1024), undefined],
+			["a 1025-byte public_key", "public_key", zeros(1025), refused],
+			["a 512-byte nonce", "nonce", zeros(512), undefined],
+			["a 513-byte nonce", "nonce", zeros(513), refused],
+			["a 512-byte user_data, then the commitment's 32", "user_data", zeros(512), /user_data is not 32 bytes/],
+			["a 513-byte user_data", "user_data", zeros(513), refused],
+			["a 1-byte certificate in the cabundle", "cabundle", [zeros(1), ...bundle.slice(1)], undefined],
+			["an empty certificate in the cabundle", "cabundle", [zeros(0), ...bundle.slice(1)], refused],
+			["a 1024-byte certificate in the cabundle", "cabundle", [zeros(1024), ...bundle.slice(1)], undefined],
+			["a 1025-byte certificate in the cabundle", "cabundle", [zeros(1025), ...bundle.slice(1)], refused],
+			["the key constructor", "constructor", 1, /key constructor/],
+			["the key __proto__", "__proto__", 1, /key __proto__/],
+		] as const)("%s", (_, key, value, why) => {
+			if (why) expect(parse(key, value as Cbor)).toThrow(why)
+			else expect(parse(key, value as Cbor)().tbs.startsWith(ATTESTATION_TBS_PREFIX)).toBe(true)
 		})
 	})
 

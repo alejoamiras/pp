@@ -3,8 +3,10 @@ import {
 	encodeAbiParameters,
 	encodeErrorResult,
 	encodeEventTopics,
+	ExecutionRevertedError,
 	type Hex,
 	parseAbi,
+	RpcRequestError,
 	type TransactionReceipt,
 } from "viem"
 import { describe, expect, it } from "vitest"
@@ -25,6 +27,11 @@ const exit: Exit = {
 	rejectionCheckpoint: "13",
 }
 const t = { portal: PORTAL, registry: "0x00000000000000000000000000000000000000d4" } as unknown as TeeTargets
+/** An endpoint's JSON-RPC error as viem raises it: `code` 3 is a revert, which viem classifies; others it leaves raw. */
+const rpcError = (data: Hex, code = 3) => {
+	const raw = new RpcRequestError({ body: {}, error: { code, message: "execution reverted", data }, url: "http://127.0.0.1" })
+	return code === 3 ? new ExecutionRevertedError({ cause: raw }) : raw
+}
 
 describe("cosign-settle's exit file", () => {
 	it("takes the documented shape", () => {
@@ -56,7 +63,7 @@ function l1(o: Answers) {
 			const { args } = decodeFunctionData({ abi: PORTAL_ABI, data })
 			const cosign = args?.[6] as { checkpointNumber: bigint }
 			const answer = cosign.checkpointNumber === 13n ? answers.rejection : answers.settle
-			if (answer) throw Object.assign(new Error("execution reverted"), { cause: { data: answer } })
+			if (answer) throw rpcError(answer)
 			return { data: "0x" }
 		},
 		readContract: async () => o.registered ?? false,
@@ -94,6 +101,17 @@ describe("cosign-settle's checks on a failed request", () => {
 		}
 		await expect(assertRejectionThenSettle(down as never, t, PORTAL, exit)).rejects.toThrow(/HTTP request failed/)
 	})
+
+	it("takes an endpoint error carrying data that viem does not classify as a revert for no answer", async () => {
+		const rejection = encodeErrorResult({ abi: PORTAL_ABI, errorName: "UnregisteredSigner", args: [SIGNER] })
+		const odd = {
+			call: async () => {
+				throw rpcError(rejection, -32000)
+			},
+			readContract: async () => false,
+		}
+		await expect(assertRejectionThenSettle(odd as never, t, PORTAL, exit)).rejects.toBeInstanceOf(RpcRequestError)
+	})
 })
 
 describe("cosign-settle's checks after the send", () => {
@@ -124,13 +142,27 @@ describe("cosign-settle's checks after the send", () => {
 			if (replay === "succeeds") return { data: "0x" }
 			if (replay === "fails") throw Object.assign(new Error("timeout"), { name: "TimeoutError" })
 			const data = encodeErrorResult({ abi: PORTAL_ABI, errorName: "ExitAlreadyPaid", args: [exit.cosign.exitId as Hex] })
-			throw Object.assign(new Error("execution reverted"), { cause: { data } })
+			throw rpcError(data)
 		},
 	})
 	const settle = (c: ReturnType<typeof chain>, logs: object[]) => assertSettled(c as never, PORTAL, ASSET, PORTAL, exit, receipt(logs))
 
 	it("holds when the receipt pays this exit, exitPaid holds and a replay reverts", async () => {
 		expect(await settle(chain(), [settledLog(), transferLog()])).toEqual({ replay: "ExitAlreadyPaid" })
+	})
+
+	it("holds for an exit file that writes the exit id in upper case", async () => {
+		const upper = parseExit({ ...exit, cosign: { ...exit.cosign, exitId: `0x${"AB".repeat(32)}` } })
+		const log = {
+			...settledLog(),
+			topics: encodeEventTopics({
+				abi: events,
+				eventName: "ExitSettled",
+				args: { payee: exit.payee as Hex, label: 0n, exitId: `0x${"ab".repeat(32)}` },
+			}),
+		}
+		const r = await assertSettled(chain() as never, PORTAL, ASSET, PORTAL, upper, receipt([log, transferLog()]))
+		expect([upper.cosign.exitId, r.replay]).toEqual([`0x${"ab".repeat(32)}`, "ExitAlreadyPaid"])
 	})
 
 	it.each([

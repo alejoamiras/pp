@@ -25,7 +25,11 @@ import { PORTAL_ABI, TEE_REGISTRY_ABI, type TeeTargets } from "./tee-targets"
 export const SETTLE_GAS = 1_000_000n
 
 const decimal = z.string().regex(/^(0|[1-9][0-9]{0,76})$/)
-const word = z.string().refine((v) => isHex(v) && v.length === 66, "a 32-byte word")
+// Lower-cased once here: the receipt's topics and the chain's answers are lower-case hex.
+const word = z
+	.string()
+	.refine((v) => isHex(v) && v.length === 66, "a 32-byte word")
+	.transform((v) => v.toLowerCase())
 const address = z.string().refine((v) => isAddress(v, { strict: false }), "an address")
 const signature = z.string().refine((v) => isHex(v) && v.length === 132, "a 65-byte signature")
 
@@ -76,16 +80,22 @@ export const settleTx = (portal: Address, e: Exit): KeyedTx => ({ step: "settle"
 /** viem's names for an endpoint's answer that the call reverted, as opposed to a failed request. */
 const REVERTS = new Set(["ExecutionRevertedError", "RawContractError", "ContractFunctionRevertedError"])
 
-/** The revert along `e`'s cause chain, where viem nests the endpoint's answer: its data when it carries any. */
+/**
+ * The revert along `e`'s cause chain, where viem nests the endpoint's answer, with the first revert data the chain
+ * carries. Data alone proves nothing: a failed request carries the endpoint's own, so only a chain viem classified as
+ * a revert counts.
+ */
 function revertIn(e: unknown): { data?: Hex } | undefined {
 	let reverted = false
+	let data: Hex | undefined
 	for (let c: unknown = e, depth = 0; c && depth < 16; c = (c as { cause?: unknown }).cause, depth++) {
 		const d = (c as { data?: unknown }).data
 		const raw = typeof d === "string" ? d : (d as { data?: unknown } | undefined)?.data
-		if (typeof raw === "string" && isHex(raw) && raw.length >= 10) return { data: raw }
+		if (!data && typeof raw === "string" && isHex(raw) && raw.length >= 10) data = raw
 		reverted ||= REVERTS.has((c as { name?: unknown }).name as string)
 	}
-	return reverted ? {} : undefined
+	if (!reverted) return undefined
+	return data ? { data } : {}
 }
 
 /**
@@ -132,7 +142,7 @@ export async function assertSettled(
 ): Promise<{ replay: string }> {
 	const amount = BigInt(e.amount)
 	const settledLog = parseEventLogs({ abi: PORTAL_ABI, eventName: "ExitSettled", logs: receipt.logs }).filter(
-		(l) => isAddressEqual(l.address, portal) && l.args.exitId === e.cosign.exitId,
+		(l) => isAddressEqual(l.address, portal) && l.args.exitId.toLowerCase() === e.cosign.exitId.toLowerCase(),
 	)
 	const [s] = settledLog
 	if (settledLog.length !== 1 || !s || !isAddressEqual(s.args.payee, e.payee as Address) || s.args.amount !== amount)

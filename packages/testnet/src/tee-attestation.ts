@@ -139,26 +139,40 @@ const asBytes = (v: Cbor | undefined, what: string): Uint8Array => (v instanceof
 /** `NitroValidator.ATTESTATION_TBS_PREFIX`'s preimage: the Sig_structure's head and context, ES384's protected header, no AAD. */
 export const ATTESTATION_TBS_PREFIX: Hex = "0x846a5369676e61747572653144a101382240"
 
-/** The document's keys NitroValidator reads, each with the type it requires; any other key reverts there. */
-const DOCUMENT_KEYS: Record<string, (v: Cbor) => boolean> = {
-	module_id: (v) => typeof v === "string",
-	digest: (v) => typeof v === "string",
-	timestamp: (v) => typeof v === "number",
-	certificate: (v) => v instanceof Uint8Array,
-	public_key: (v) => v === null || v instanceof Uint8Array,
-	user_data: (v) => v === null || v instanceof Uint8Array,
-	nonce: (v) => v === null || v instanceof Uint8Array,
-	cabundle: (v) => Array.isArray(v) && !INDEFINITE.has(v) && v.every((c) => c instanceof Uint8Array),
-	pcrs: (v) => v instanceof Map && !INDEFINITE.has(v) && [...v].every(([k, b], i) => k === i && b instanceof Uint8Array),
-}
+const bytesIn = (v: Cbor, min: number, max: number) => v instanceof Uint8Array && v.length >= min && v.length <= max
+const nullOr = (v: Cbor, min: number, max: number) => v === null || bytesIn(v, min, max)
+const PCR_LENGTHS = new Set([32, 48, 64])
+const isPcrs = (v: Cbor) =>
+	v instanceof Map &&
+	!INDEFINITE.has(v) &&
+	v.size >= 1 &&
+	v.size <= 32 &&
+	[...v].every(([k, b], i) => k === i && b instanceof Uint8Array && PCR_LENGTHS.has(b.length))
 
 /**
- * The document as NitroValidator parses it on chain: only its keys, each of its type, a definite cabundle of byte
- * strings, and a definite pcrs map keyed 0, 1, 2… in order. A document it would revert on is refused before any gas.
+ * The document's keys NitroValidator reads, each with the type and the bounds `validateAttestation` requires; any other
+ * key reverts there. A map, so a key such as `constructor` finds nothing.
+ */
+const DOCUMENT_KEYS: ReadonlyMap<string, (v: Cbor) => boolean> = new Map([
+	["module_id", (v: Cbor) => typeof v === "string"],
+	["digest", (v: Cbor) => typeof v === "string"],
+	["timestamp", (v: Cbor) => typeof v === "number"],
+	["certificate", (v: Cbor) => v instanceof Uint8Array],
+	["public_key", (v: Cbor) => nullOr(v, 1, 1024)],
+	["user_data", (v: Cbor) => nullOr(v, 0, 512)],
+	["nonce", (v: Cbor) => nullOr(v, 0, 512)],
+	["cabundle", (v: Cbor) => Array.isArray(v) && !INDEFINITE.has(v) && v.every((c) => bytesIn(c, 1, 1024))],
+	["pcrs", isPcrs],
+])
+
+/**
+ * The document as NitroValidator parses it on chain: only its keys, each of its type and within its bounds, a definite
+ * cabundle of 1..1024-byte certificates, and a definite pcrs map of 1..32 entries keyed 0, 1, 2… in order, each 32, 48 or
+ * 64 bytes. A document it would revert on is refused before any gas.
  */
 function assertDocumentProfile(doc: Map<Cbor, Cbor>): void {
 	for (const [k, v] of doc) {
-		const check = typeof k === "string" ? DOCUMENT_KEYS[k] : undefined
+		const check = typeof k === "string" ? DOCUMENT_KEYS.get(k) : undefined
 		if (!check) refuse(`the document has the key ${String(k)}, which NitroValidator refuses`)
 		else if (!check(v)) refuse(`the document's ${String(k)} is not of the form NitroValidator reads`)
 	}

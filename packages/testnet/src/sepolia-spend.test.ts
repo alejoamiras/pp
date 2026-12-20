@@ -1,4 +1,4 @@
-import { chmodSync, linkSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, linkSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 import {
@@ -54,6 +54,20 @@ describe("the spend ledger", () => {
 		expect(held.rows().map((r) => r.kind)).toEqual(["reserve"])
 		writeFileSync(path, text([]))
 		expect(() => held.rows()).toThrow(/changed under the run/)
+		held.close()
+	})
+
+	it("refuses a ledger that a save renamed over the held one, keeping the same rows", () => {
+		const path = join(scratchHome(), "sepolia-spend.tsv")
+		initLedger(path)
+		const held = HeldLedger.open(path)
+		held.append(row("reserve", 1, 5n))
+		const copy = `${path}.save`
+		writeFileSync(copy, readFileSync(path), { mode: 0o600 })
+		renameSync(copy, path)
+		expect(() => held.rows()).toThrow(/replaced under the run/)
+		expect(() => held.append(row("receipt", 1, 4n))).toThrow(/replaced under the run/)
+		expect(openLedger(path).rows.map((r) => r.kind)).toEqual(["reserve"])
 		held.close()
 	})
 

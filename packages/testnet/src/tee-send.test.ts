@@ -6,7 +6,17 @@ import { privateKeyToAccount } from "viem/accounts"
 import { describe, expect, it } from "vitest"
 import { anvilKey } from "./rehearse/local-chain"
 import { appendRow, initLedger, openLedger, parseLedger } from "./sepolia-spend"
-import { BASE_FEE_STOP_WEI, CONFIRMATIONS, type KeyedTx, MAX_FEE_WEI, PENDING_BLOCKS, type SendIo, sendAll } from "./tee-send"
+import {
+	BASE_FEE_STOP_WEI,
+	CONFIRMATIONS,
+	type KeyedTx,
+	MAX_FEE_WEI,
+	PENDING_BLOCKS,
+	reconcileOnly,
+	SETTLE_POLLS,
+	type SendIo,
+	sendAll,
+} from "./tee-send"
 import { scratchHome } from "./test-support"
 
 const account = privateKeyToAccount(anvilKey(0))
@@ -170,6 +180,58 @@ describe("the keyed send loop", () => {
 			100_000n * MAX_FEE_WEI,
 			21_000n * 150_000_000n,
 		])
+	})
+
+	it("counts a receipt that stays off the canonical chain as none, and stops at the pending window with the lock released", async () => {
+		const { io, chain, ledger } = fakeIo({ mines: false })
+		const broadcast = io.broadcast
+		io.broadcast = async (signed) => {
+			const hash = await broadcast(signed)
+			chain.receipts.set(hash, receiptAt(hash, chain.block))
+			chain.orphaned.add(chain.block)
+			return hash
+		}
+		await expect(sendAll(io, txs)).rejects.toMatchObject({ guard: "gas" })
+		expect(chain.block, "stopped at the pending window, not the poll bound").toBeLessThanOrEqual(100n + PENDING_BLOCKS + 2n)
+		await expect(sendAll(io, txs)).rejects.toMatchObject({ guard: "gas", message: expect.stringMatching(/no canonical receipt/) })
+		expect([chain.sent.length, rowsOf(ledger)]).toEqual([1, ["one:reserve"]])
+	})
+
+	it("stops after its poll bound when the read endpoint's head stalls", async () => {
+		const { io, chain, ledger } = fakeIo()
+		let reads = 0
+		io.l1.getBlockNumber = async () => {
+			reads++
+			return chain.block
+		}
+		await expect(sendAll(io, txs)).rejects.toMatchObject({ guard: "gas" })
+		expect([reads, rowsOf(ledger)]).toEqual([SETTLE_POLLS + 1, ["one:reserve"]])
+	})
+
+	it.each([
+		["another transaction's receipt", { transactionHash: `0x${"ab".repeat(32)}` as Hash }, /answered 0xabab.*'s receipt for/],
+		["a receipt costing more than its reservation", { gasUsed: 100_001n, effectiveGasPrice: MAX_FEE_WEI }, /costs more than/],
+	] as const)("refuses %s, leaving the send an obligation", async (_, wrong, why) => {
+		const { io, chain, ledger } = fakeIo({ mines: false })
+		const broadcast = io.broadcast
+		io.broadcast = async (signed) => {
+			const hash = await broadcast(signed)
+			chain.receipts.set(hash, { ...receiptAt(hash, chain.block), ...wrong })
+			return hash
+		}
+		await expect(sendAll(io, txs)).rejects.toThrow(why)
+		expect(rowsOf(ledger)).toEqual(["one:reserve"])
+	})
+
+	it("settles an earlier run's open reserve for a command that sends nothing, and refuses one still unmined", async () => {
+		const { io, chain, ledger } = fakeIo()
+		const { fd } = openLedger(ledger)
+		const open = `0x${"ee".repeat(32)}` as Hash
+		appendRow(fd, { utc: "2026-12-20T14:00:00Z", run: "other", step: "one", kind: "reserve", tx: open, wei: 100_000n * MAX_FEE_WEI })
+		await expect(reconcileOnly(io)).rejects.toMatchObject({ guard: "ledger" })
+		chain.receipts.set(open, receiptAt(open, chain.block))
+		await reconcileOnly(io)
+		expect([chain.keyReads, rowsOf(ledger)]).toEqual([0, ["one:reserve", "reconcile:receipt"]])
 	})
 
 	it("stops on a send unmined after the pending window, which refuses the next run until it mines and confirms", async () => {

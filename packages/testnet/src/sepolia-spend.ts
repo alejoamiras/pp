@@ -3,7 +3,7 @@
  * broadcast and one `receipt` row once it mines. Nothing rewrites or truncates it, and a missing or malformed ledger
  * refuses the run rather than reading as zero spend.
  */
-import { closeSync, constants, fstatSync, fsyncSync, openSync, readSync, writeSync } from "node:fs"
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSync, writeSync } from "node:fs"
 import { type Hash, isHash } from "viem"
 import { GuardError } from "./errors"
 
@@ -153,7 +153,8 @@ export function appendRow(fd: number, row: LedgerRow): void {
 
 /**
  * The ledger as one run holds it: one descriptor from open to close, so every check reads and every row lands in the
- * same file, and each read must extend the last, so nothing rewrites what the run has seen.
+ * same file, which must still be the one at its path, and each read must extend the last, so nothing rewrites what
+ * the run has seen.
  */
 export class HeldLedger {
 	private seen: string
@@ -170,8 +171,16 @@ export class HeldLedger {
 		return new HeldLedger(path, fd)
 	}
 
-	/** Every row, read again; @throws GuardError `ledger` when the file no longer starts with what was read before */
+	/**
+	 * Every row, read again.
+	 * @throws GuardError `ledger` when the path no longer names the held file (an editor's save renames a new one over
+	 * it) or the file no longer starts with what was read before; the run stops rather than reopen
+	 */
 	rows(): LedgerRow[] {
+		const held = fstatSync(this.fd)
+		const atPath = lstatSync(this.path, { throwIfNoEntry: false })
+		if (!atPath || atPath.dev !== held.dev || atPath.ino !== held.ino || held.nlink !== 1)
+			throw new GuardError("ledger", `${this.path} was replaced under the run: the rows it holds are not the ones read`)
 		const text = readAll(this.fd)
 		if (!text.startsWith(this.seen)) throw new GuardError("ledger", `${this.path} changed under the run: rows it had read are gone`)
 		this.seen = text

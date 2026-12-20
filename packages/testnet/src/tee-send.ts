@@ -68,21 +68,39 @@ const row = (io: SendIo, step: string, kind: LedgerRow["kind"], tx: Hash, wei: b
 
 const receiptOf = (io: SendIo, hash: Hash) => io.l1.getTransactionReceipt({ hash }).catch(() => undefined)
 
+/** Polls one settle may take, whatever the chain does: a read endpoint whose head stalls still ends the run. */
+export const SETTLE_POLLS = 600
+
+/**
+ * `receipt` is `hash`'s, costs no more than its reservation, and its block is the canonical one at its height.
+ * @throws Error when the endpoint answers another transaction's receipt or one costing more than gas × maxFee
+ */
+async function canonical(io: SendIo, hash: Hash, reserved: bigint, receipt: TransactionReceipt): Promise<boolean> {
+	if (receipt.transactionHash.toLowerCase() !== hash.toLowerCase())
+		throw new Error(`the read endpoint answered ${receipt.transactionHash}'s receipt for ${hash}: it stays an obligation`)
+	if (receipt.gasUsed * receipt.effectiveGasPrice > reserved)
+		throw new Error(`${hash}'s receipt costs more than its ${reserved} wei reservation: it stays an obligation`)
+	const block = await io.l1.getBlock({ blockNumber: receipt.blockNumber }).catch(() => undefined)
+	return block?.hash === receipt.blockHash
+}
+
 /**
  * `hash`'s receipt once it is `CONFIRMATIONS` deep and its block is still the canonical one at its height. A receipt
- * that a reorganization takes away is waited for again; none within `PENDING_BLOCKS` of `from` stops the run.
- * @throws GuardError `gas` naming the transaction, which stays an obligation
+ * off the canonical chain counts as none: a reorganization's is waited for again, and none canonical within
+ * `PENDING_BLOCKS` of `from`, or within `SETTLE_POLLS` polls, stops the run.
+ * @throws GuardError `gas` naming the transaction, which stays an obligation; Error as {@link canonical}
  */
-async function settled(io: SendIo, hash: Hash, from: bigint): Promise<TransactionReceipt> {
-	for (;;) {
+async function settled(io: SendIo, hash: Hash, from: bigint, reserved: bigint): Promise<TransactionReceipt> {
+	for (let poll = 1; ; poll++) {
 		const receipt = await receiptOf(io, hash)
 		const tip = await io.l1.getBlockNumber()
-		if (receipt && tip >= receipt.blockNumber + CONFIRMATIONS) {
-			const block = await io.l1.getBlock({ blockNumber: receipt.blockNumber })
-			if (block.hash === receipt.blockHash) return receipt
-		}
-		if (!receipt && tip >= from + PENDING_BLOCKS)
-			throw new GuardError("gas", `${hash} is unmined after ${PENDING_BLOCKS} blocks: it stays an obligation; nothing more is sent`)
+		const onChain = receipt !== undefined && (await canonical(io, hash, reserved, receipt))
+		if (onChain && tip >= receipt.blockNumber + CONFIRMATIONS) return receipt
+		if ((!onChain && tip >= from + PENDING_BLOCKS) || poll >= SETTLE_POLLS)
+			throw new GuardError(
+				"gas",
+				`${hash} has no canonical receipt ${CONFIRMATIONS} deep: it stays an obligation; nothing more is sent`,
+			)
 		await sleep(io.pollMs ?? 3_000)
 	}
 }
@@ -90,20 +108,31 @@ async function settled(io: SendIo, hash: Hash, from: bigint): Promise<Transactio
 /**
  * Settles every reserve the ledger holds without a receipt: one that mined gets its receipt row once confirmed; one
  * that has not stays an obligation, and the run stops before sending anything more.
- * @throws GuardError `ledger` naming the transaction still open, or `gas` as {@link settled}
+ * @throws GuardError `ledger` naming the transaction still open, or as {@link settled}
  */
 async function reconcile(io: SendIo, ledger: HeldLedger): Promise<void> {
-	for (const tx of programSpend(ledger.rows()).open) {
+	const rows = ledger.rows()
+	for (const tx of programSpend(rows).open) {
+		const reserved = rows.find((r) => r.kind === "reserve" && r.tx.toLowerCase() === tx.toLowerCase())?.wei ?? 0n
 		const first = await receiptOf(io, tx)
 		if (!first)
 			throw new GuardError(
 				"ledger",
 				`${tx} is reserved in the ledger and has no receipt: it is an obligation; resolve it before any send`,
 			)
-		const receipt = await settled(io, tx, first.blockNumber)
+		const receipt = await settled(io, tx, first.blockNumber, reserved)
 		ledger.append(row(io, "reconcile", "receipt", tx, receipt.gasUsed * receipt.effectiveGasPrice))
 		io.log(`reconciled ${tx}: mined in block ${receipt.blockNumber}`)
 	}
+}
+
+/**
+ * Holds `<ledger>.lock` and settles the ledger's open reserves, for a command that finds its work already done and
+ * sends nothing: it reports only once no obligation of an earlier run is left open.
+ * @throws GuardError `ledger` while another run holds the lock, or as {@link reconcile}
+ */
+export async function reconcileOnly(io: SendIo): Promise<void> {
+	await held(io, (ledger) => reconcile(io, ledger))
 }
 
 /** The signed bytes say what was asked: this chain, nonce, target and data, no value or access list, the policy's fees. */
@@ -188,16 +217,20 @@ const LEDGER_LOCK_WAIT_MS = 1_000
  * left unmined; Error for a revert, naming its hash
  */
 export async function sendAll(io: SendIo, txs: readonly KeyedTx[]): Promise<TransactionReceipt[]> {
-	const held = await withFileLock(`${io.ledger}.lock`, { staleMs: LEDGER_LOCK_STALE_MS, waitMs: LEDGER_LOCK_WAIT_MS }, async () => {
+	return held(io, (ledger) => sendHeld(io, ledger, txs))
+}
+
+async function held<T>(io: SendIo, run: (ledger: HeldLedger) => Promise<T>): Promise<T> {
+	const out = await withFileLock(`${io.ledger}.lock`, { staleMs: LEDGER_LOCK_STALE_MS, waitMs: LEDGER_LOCK_WAIT_MS }, async () => {
 		const ledger = HeldLedger.open(io.ledger)
 		try {
-			return await sendHeld(io, ledger, txs)
+			return await run(ledger)
 		} finally {
 			ledger.close()
 		}
 	})
-	if (!held) throw new GuardError("ledger", `another run holds ${io.ledger}.lock; rerun once it ends`)
-	return held.value
+	if (!out) throw new GuardError("ledger", `another run holds ${io.ledger}.lock; rerun once it ends`)
+	return out.value
 }
 
 async function sendHeld(io: SendIo, ledger: HeldLedger, txs: readonly KeyedTx[]): Promise<TransactionReceipt[]> {
@@ -212,11 +245,12 @@ async function sendHeld(io: SendIo, ledger: HeldLedger, txs: readonly KeyedTx[])
 		const raw = await signed(io, account, txs, k, nonce)
 		const hash = keccak256(raw)
 		const from = await io.l1.getBlockNumber()
-		ledger.append(row(io, tx.step, "reserve", hash, tx.gas * MAX_FEE_WEI))
+		const reserved = tx.gas * MAX_FEE_WEI
+		ledger.append(row(io, tx.step, "reserve", hash, reserved))
 		io.log(`${tx.step}: reserved ${hash} (nonce ${nonce}, gas ${tx.gas})`)
 		const answered = await io.broadcast(raw)
 		if (answered.toLowerCase() !== hash.toLowerCase()) throw new Error(`the send endpoint answered ${answered} for ${hash}`)
-		const receipt = await settled(io, hash, from)
+		const receipt = await settled(io, hash, from, reserved)
 		ledger.append(row(io, tx.step, "receipt", hash, receipt.gasUsed * receipt.effectiveGasPrice))
 		if (receipt.status !== "success") throw new Error(`${tx.step} reverted in ${hash} (block ${receipt.blockNumber})`)
 		io.log(`${tx.step}: mined ${hash} in block ${receipt.blockNumber}, gas ${receipt.gasUsed}, ${CONFIRMATIONS} confirmations`)
