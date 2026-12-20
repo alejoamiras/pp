@@ -34,9 +34,12 @@ export type SettleRefusal = (typeof SETTLE_REFUSALS)[number]
 
 /** Whether a request's parts fit its kind (`./validity`). */
 export const KIND_REFUSALS = [
-	/** A kind this policy signs no S1 for yet: only claims. */
+	/** A kind this policy signs no S1 for yet: screened. */
 	"S1_KIND_UNSIGNED",
-	/** The parts do not fit the kind: a claims request holds claims only, with no spend, exit or ASP part. */
+	/**
+	 * The parts do not fit the kind: a claims request holds claims only, with no spend, exit or ASP part; a ragequit
+	 * holds spends and exits, every exit a ragequit of one part, with no claim or ASP part.
+	 */
 	"S1_KIND_PARTS",
 ] as const
 
@@ -55,6 +58,33 @@ export const LINK_REFUSALS = [
 	"S1_LINK_TOKEN",
 ] as const
 
+/** Each spend's binder (`./binder`), then its provenance (`./provenance`) in the order that makes its checks. */
+export const SPEND_REFUSALS = [
+	/** The spend's `nhkM` is not its owner's: `hash(nhkM·G)` is not the `npkMHash` the owner's address commits to. */
+	"S1_BINDER",
+	/** The creating tx's effect, recomputed from the hints, is not in the anchor block or a block of its archive. */
+	"S1_INPUT_TX",
+	/** No private log of the creating tx is under the token's validity tag. */
+	"S1_INPUT_S1_MISSING",
+	/** The logs under that tag start with two complete S1s, whatever follows them. */
+	"S1_INPUT_S1_MANY",
+	/** The logs under that tag are not one S1, and do not start with two complete ones. */
+	"S1_INPUT_S1_MALFORMED",
+	/** The creating S1's signature is not canonical or recovers no key, or its `linkHash` is not this request's. */
+	"S1_INPUT_S1_INVALID",
+	/** `creation.reg` does not prove that key's `register_signer` leaf in the L1→L2 tree of a block of the anchor's archive. */
+	"S1_INPUT_SIGNER",
+	/**
+	 * The note's siloed hash is not listed once in the creating S1, or not exactly one of the creating tx's note hashes
+	 * is its unique hash; a note field outside the token's ranges hashes to no listed note.
+	 */
+	"S1_INPUT_NOTE",
+	/** The creating S1's required nullifiers are not all among the creating tx's; an empty list does not decode as an S1. */
+	"S1_INPUT_NULLIFIERS",
+	/** `creation.s1Anchor` is not the creating S1's anchor block, or is not in the anchor's archive. */
+	"S1_INPUT_ANCHOR",
+] as const
+
 /** The checks of a claims request's claims (`./claims`), in the order it makes them. */
 export const CLAIM_REFUSALS = [
 	/** A recipient is no Grumpkin point's x: the token mints to no address it cannot deliver to. */
@@ -63,6 +93,15 @@ export const CLAIM_REFUSALS = [
 	"S1_CLAIM_MESSAGE",
 	/** The outputs are not the claims' mints, one for each claim in order, to its recipient under its label and amount. */
 	"S1_CLAIM_OUTPUT",
+] as const
+
+/** A ragequit's own rule (`./validity`). */
+export const RAGEQUIT_REFUSALS = [
+	/**
+	 * The spends have more than one owner, or an output is not owned by theirs: a ragequit burns its caller's notes and
+	 * returns the change to them, so any other output would move value without the ASP check.
+	 */
+	"S1_RAGEQUIT_OWNER",
 ] as const
 
 /** Conservation's checks of a validity request (`./conservation`), in the order it makes them. */
@@ -84,6 +123,12 @@ export const CONSERVATION_REFUSALS = [
 	"S1_VALUE_RANGE",
 	/** Some label's inputs are not its outputs plus its exit parts. */
 	"S1_UNBALANCED",
+] as const
+
+/** The exits' messages (`./exits`). */
+export const EXIT_REFUSALS = [
+	/** An exit's payee is zero or the portal, both of which the hub refuses. */
+	"S1_EXIT_PAYEE",
 ] as const
 
 /** The ASP check of a screened request (`./asp`), in the order it makes them. */
@@ -111,7 +156,16 @@ export const ASP_REFUSALS = [
 ] as const
 
 /** Why the policy refuses a validity request, in the order `checkValidity` checks. No enclave method answers with these yet. */
-export const VALIDITY_REFUSALS = [...KIND_REFUSALS, ...LINK_REFUSALS, ...CLAIM_REFUSALS, ...CONSERVATION_REFUSALS, ...ASP_REFUSALS] as const
+export const VALIDITY_REFUSALS = [
+	...KIND_REFUSALS,
+	...LINK_REFUSALS,
+	...SPEND_REFUSALS,
+	...CLAIM_REFUSALS,
+	...RAGEQUIT_REFUSALS,
+	...CONSERVATION_REFUSALS,
+	...EXIT_REFUSALS,
+	...ASP_REFUSALS,
+] as const
 
 export type ValidityRefusal = (typeof VALIDITY_REFUSALS)[number]
 

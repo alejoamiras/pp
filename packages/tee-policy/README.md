@@ -15,7 +15,7 @@ module, so the enclave and a wallet run the same code. `scripts/ci-cd/tee-fence.
 | `./policy-signer` | `PolicySigner` and the request and answer types of its two methods |
 | `./requests` | the zod schemas `ValidityRequestV1` and `SettleRequestV2` are parsed with, shape and size only; the Aztec schemas they reuse bound no string, so the transport bounds a request's size |
 | `./settle` | `checkSettle`: the S2 checks over a `SettleRequestV2`, from public data alone |
-| `./validity` | `checkValidity`: the S1 checks over a `ValidityRequestV1`, and the body an enclave signs once they hold; claims requests only so far |
+| `./validity` | `checkValidity`: the S1 checks over a `ValidityRequestV1`, and the body an enclave signs once they hold; claims and ragequit requests so far |
 | `./s1` | `oneS1` and `s1Signer`: the one S1 among a tx's logs, and the key that signed it |
 | `./refusals` | the code of each check the policy refuses a settle or validity request at; a screened S1 whose transaction lands past its spend window is `S2_EXPIRED` |
 | `./fixtures` | the recording schema, the list of recordings, the ones still pending and the fixture accounts |
@@ -33,14 +33,28 @@ so no input counts twice; output hashes are distinct, an exit message has one or
 amounts in 1..2^128−1.
 
 `src/validity.ts` runs a validity request's checks in order and derives the S1 body from what they checked, never from
-the request's word. It signs claims requests only: a ragequit or screened request is refused as a kind it does not sign
+the request's word. It signs claims and ragequit requests; a screened request is refused as a kind it does not sign
 yet. `src/link.ts` derives `core.hub` from the hub's preimage under the hub's fixed constructor selector, proves the
 factory's `register` message for the ERC-20, its metadata and `core.portal` in the anchor's L1→L2 tree, and derives
 `core.token` from that message as the hub does. `src/claims.ts` rebuilds each claim's bridge message from
 `core.portal` to `core.hub` under the secret its recipient derives and proves it in the same tree; each claim then spends
 the hub-siloed message nullifier and mints one note to its recipient, in order. The body lists those nullifiers, the
 mints' siloed note hashes in `private_balances`, and no exit. The anchor itself is the request's: S1 binds its hash,
-and every reader proves it into an archive L1 holds. No enclave method calls it yet.
+and every reader proves it into an archive L1 holds. The enclave's `signValidity` runs it.
+
+A ragequit spends notes of one owner and returns the change to them. `src/binder.ts` holds each spend's `nhkM` to
+the `npkMHash` its owner's address commits to, and derives the nullifier the token emits for it. `src/provenance.ts`
+proves where each spent note came from, in order:
+- its creating transaction is in the anchor block or a block of its archive;
+- that transaction carries exactly one S1 for the token, signed canonically for this request's link;
+- the signer's `register_signer` leaf is in the L1→L2 tree of a block of the archive;
+- the S1 lists the note's siloed hash once, and the transaction holds its unique hash at exactly one index;
+- the S1's required nullifiers are all among the transaction's;
+- `creation.s1Anchor` is the S1's anchor block, in the anchor's archive.
+
+The creating S1's expiry is not checked here; only S2 holds a screened S1 to its window. `src/exits.ts` makes each
+exit's message as the hub sends it, and refuses a zero payee or the portal. Conservation per label holds each exit's
+label to the burned notes' label.
 
 `src/asp.ts` checks a screened request's ASP part (D7 (b), timed): the record is one the registry's ASP key signed at
 Aztec time `signedAt`, bound to the chain, the rollup version and the registry; `signedAt` is at most the registry's
@@ -53,7 +67,7 @@ The key and the window are the caller's, from the registry's preimage. A ragequi
 so it is not exported.
 
 Test: `bun run --cwd packages/tee-policy test` (Vitest on Bun; real Barretenberg hashes, no network). The nightly
-`tee-policy-properties` suite runs the conservation and settle properties at ten times their pull-request runs.
+`tee-policy-properties` suite runs the conservation, settle and validity properties at ten times their pull-request runs.
 
 **Fixtures.** `fixtures/<name>.json` holds one recording: a request a local stack produced and the verdict the
 policy must give it (`accepted`, or `refused` with a code from `./refusals`). `RECORDINGS` lists every one, and
