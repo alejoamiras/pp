@@ -451,7 +451,8 @@ pub contract LabelledToken {
     /// The S1's anchor must be a block of this transaction's own chain: the header at the number in
     /// `VALIDITY_ANCHOR_CAPSULE`, this transaction's anchor or a block its archive holds, must hash to the payload's
     /// `anchorBlockHash`. A transaction proven on a branch that dropped the S1's anchor therefore cannot be built, and
-    /// no output is minted under an S1 that no canonical archive can confirm.
+    /// no output is minted under an S1 that no canonical archive can confirm. A screened S1's transaction expires
+    /// `SPEND_WINDOW` after that anchor's time, so none lands where a later spend of its outputs would refuse it.
     #[external("private")]
     fn emit_validity() {
         publish_validity(self.context, self.address);
