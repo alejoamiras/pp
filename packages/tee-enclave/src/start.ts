@@ -4,7 +4,7 @@
 // settle and validity signers and their memos over one budget, and exits once the budget is spent; the worker count,
 // the signature limit and the worker entry are parameters; the listening log names the bound port; a socket error is
 // logged as its code; the enclave does not start when a sealed attestation answer would outgrow the sealed floor; the
-// worker count is capped.
+// worker count is capped; the main thread collects its heap once a turn after requests settle.
 
 // Enclave-runtime entry point. `main.ts` wires `NsmAttestationProvider` and calls `startEnclave(provider)`.
 import type { AttestationProvider } from "./attestation-provider"
@@ -15,7 +15,7 @@ import { availableParallelism } from "node:os"
 import { SEALED_RESPONSE_FLOOR_BYTES, encodeOkResponse } from "./codec"
 import { SettleCosigner, ValidityCosigner } from "./cosigner"
 import { Secp256k1Signer } from "./libsecp256k1-signer"
-import { startRpcServer } from "./rpc"
+import { collectGarbage, startRpcServer } from "./rpc"
 import { MAX_SIGNATURES_PER_KEY, SignatureBudget } from "./signature-budget"
 import { SignerWithBudget } from "./signer-with-budget"
 import { createEnclaveKeyMaterial, toWorkerData } from "./worker-data"
@@ -29,6 +29,18 @@ const LISTEN_PORT = parseInt(process.env.OXIDE_TEE_LISTEN_PORT ?? "5001", 10)
  * requests the caps admit grew it by at most 1.96 GB (measured), the frames the connections buffer most of that.
  */
 export const MAX_REQUEST_WORKERS = 4
+
+let collectionQueued = false
+
+/** Queues one collection of the main thread's heap for the next turn, however many requests settle in this one. */
+function queueCollection(): void {
+	if (collectionQueued) return
+	collectionQueued = true
+	setImmediate(() => {
+		collectionQueued = false
+		collectGarbage()
+	})
+}
 
 /**
  * Boot the enclave runtime: generate ephemeral keys, fetch the boot attestation, spawn the request worker pool, and
@@ -69,7 +81,7 @@ export async function startEnclave(
 	console.log(`[oxide-tee enclave] ${workerCount} request workers ready`)
 
 	const server = startRpcServer(
-		(payload) => pool.dispatch(payload),
+		(payload) => pool.dispatch(payload).finally(queueCollection),
 		{ host: "127.0.0.1", port: LISTEN_PORT },
 		(err) => console.error("[oxide-tee enclave] socket error:", (err as NodeJS.ErrnoException).code ?? "unknown"),
 	)

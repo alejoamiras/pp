@@ -7,7 +7,8 @@
 // within the method's size cap, a frame past the plaintext cap is parsed only if it is shaped as a sealed envelope, and a
 // sealed request past the sealed cap is refused before it is decoded; the server bounds its open connections and
 // in-flight requests and closes each
-// connection by a deadline; errors reach the wire as codes only, and stderr as a stage and a class name.
+// connection by a deadline; errors reach the wire as codes only, and stderr as a stage and a class name; a thread can
+// collect its heap synchronously, for the request boundaries that keep the enclave's memory bounded.
 
 import {
 	RPC_METHODS,
@@ -118,6 +119,14 @@ export type ServerLimits = { maxConnections: number; deadlineMs: number }
  * sockets, buffered frames and in-flight requests together.
  */
 export const SERVER_LIMITS: ServerLimits = { maxConnections: 64, deadlineMs: 30_000 }
+
+/**
+ * A synchronous full collection of this thread's heap. JavaScriptCore caps no heap (Bun ignores a worker's
+ * `resourceLimits`), so a finished request's frames and parse stay resident until the collector runs, which CPU
+ * contention can put off for several requests; collecting at request boundaries is what holds each thread to the
+ * requests it is serving.
+ */
+export const collectGarbage = (): void => (globalThis as unknown as { Bun: { gc(sync: boolean): void } }).Bun.gc(true)
 
 /**
  * Bind a framed-RPC server to a socket. Every connection carries one request frame, gets one
