@@ -38,8 +38,9 @@ that follow.
 
 ## Entries
 
-- `.` ([`src/index.ts`](src/index.ts)): the artifact and its type. Browser-safe; nothing Node-only is
-  reachable from it.
+- `.` ([`src/index.ts`](src/index.ts)): the artifact and its type, and `validityAnchorCapsule(token, n)`, the
+  capsule `emit_validity` reads the S1 anchor's block number from (at `VALIDITY_ANCHOR_SLOT`; it refuses an `n` that
+  is not a `u32`). Browser-safe; nothing Node-only is reachable from it.
 - `./testing` ([`test/net/testing.ts`](test/net/testing.ts)): helpers for another package's network
   suite, run under Bun like this package's own: deploy the token with its test minter and a real
   registry, post roots, move the birth intake, shield, and read the announcement, the `ShieldDebited`
