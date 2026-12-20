@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test"
-import { realpathSync } from "node:fs"
-import { dirname } from "node:path"
+import { readFileSync, realpathSync } from "node:fs"
+import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createWalletClient, getAddress, http, parseAbiItem, toHex } from "viem"
-import { MerkleService, PoseidonHashService } from "#ppv2/evm-sdk"
+import { MerkleService, PoseidonHashService, ViemRPCInteractor } from "#ppv2/evm-sdk"
 import { privateKeyToAccount } from "viem/accounts"
 import { foundry } from "viem/chains"
 import { contracts } from "../../src/client/pool.ts"
+import { SDK_VIEM_PATH, sdkViemBuild } from "../../src/client/sdk-viem.ts"
 import { checkout } from "../../src/env/checkout.ts"
 import { anvilKey, USER_INDEX } from "../../src/env/harness/anvil.ts"
 
@@ -15,34 +16,46 @@ import { anvilKey, USER_INDEX } from "../../src/env/harness/anvil.ts"
 const sdkDist = fileURLToPath(import.meta.resolve("#ppv2/evm-sdk"))
 const sdkViemPath = realpathSync(Bun.resolveSync("viem", dirname(sdkDist)))
 const sdkViem = (await import(sdkViemPath)) as typeof import("viem")
+/** The SDK's own test of an error (private in its types): whether it splits the range. */
+const sdkChecks = ViemRPCInteractor as unknown as { isProviderLimitError(e: unknown): boolean }
 
 const addr = (n: number) => getAddress(`0x${n.toString(16).padStart(40, "0")}`)
 const deployBlock = 5_000_000n
 const CAP = 250n
 
-/** A JSON-RPC chain that refuses log ranges wider than {@link CAP} with -32602 and answers `tooMany` 429s first. */
-function cappedChain(tooMany = 0) {
+type Answer = "served" | "refused" | "429" | "-32005"
+type Stub = { tooMany?: number; retryAfter?: string; limitExceeded?: boolean }
+
+/**
+ * A JSON-RPC chain that refuses log ranges wider than {@link CAP} with -32602. It answers the first `tooMany` log
+ * reads with a 429 (with `retryAfter` as its Retry-After), or, with `limitExceeded`, every log read with -32005.
+ */
+function cappedChain(o: Stub = {}) {
 	const served: [bigint, bigint][] = []
-	let limited = 0
+	const reads: { at: number; answer: Answer }[] = []
+	const count = (answer: Answer) => reads.filter((r) => r.answer === answer).length
+	const logs = ([filter]: [{ fromBlock: string; toBlock: string }]): [Answer, Response | object] => {
+		if (count("429") < (o.tooMany ?? 0))
+			return ["429", new Response("rate limited", { status: 429, headers: o.retryAfter ? { "retry-after": o.retryAfter } : {} })]
+		if (o.limitExceeded) return ["-32005", { error: { code: -32005, message: "limit exceeded" } }]
+		const from = BigInt(filter.fromBlock)
+		const to = BigInt(filter.toBlock)
+		if (to - from + 1n > CAP) return ["refused", { error: { code: -32602, message: "invalid params" } }]
+		served.push([from, to])
+		return ["served", { result: [] }]
+	}
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
 		async fetch(req) {
 			const { id, method, params } = (await req.json()) as { id: number; method: string; params?: unknown[] }
-			const result = (r: unknown) => Response.json({ jsonrpc: "2.0", id, result: r })
-			if (method === "eth_chainId") return result(toHex(foundry.id))
-			if (method === "eth_blockNumber") return result(toHex(deployBlock + 10_000n))
-			if (method !== "eth_getLogs") return Response.json({ jsonrpc: "2.0", id, error: { code: -32601, message: method } })
-			if (limited < tooMany) {
-				limited++
-				return new Response("rate limited", { status: 429 })
-			}
-			const [filter] = params as [{ fromBlock: string; toBlock: string }]
-			const from = BigInt(filter.fromBlock)
-			const to = BigInt(filter.toBlock)
-			if (to - from + 1n > CAP) return Response.json({ jsonrpc: "2.0", id, error: { code: -32602, message: "invalid params" } })
-			served.push([from, to])
-			return result([])
+			const reply = (body: object) => Response.json({ jsonrpc: "2.0", id, ...body })
+			if (method === "eth_chainId") return reply({ result: toHex(foundry.id) })
+			if (method === "eth_blockNumber") return reply({ result: toHex(deployBlock + 10_000n) })
+			if (method !== "eth_getLogs") return reply({ error: { code: -32601, message: method } })
+			const [answer, body] = logs(params as [{ fromBlock: string; toBlock: string }])
+			reads.push({ at: performance.now(), answer })
+			return body instanceof Response ? body : reply(body)
 		},
 	})
 	const rpcUrl = `http://127.0.0.1:${server.port}`
@@ -54,19 +67,30 @@ function cappedChain(tooMany = 0) {
 		circuitsDir: checkout().circuits,
 	}
 	const wallet = createWalletClient({ chain: foundry, transport: http(rpcUrl), account: privateKeyToAccount(anvilKey(USER_INDEX)) })
-	return { served, config, wallet, stop: () => server.stop(true) }
+	return { served, reads, count, config, wallet, stop: () => server.stop(true) }
 }
 
-const contractsOn = async (chain: ReturnType<typeof cappedChain>) =>
+type Chain = ReturnType<typeof cappedChain>
+const contractsOn = async (chain: Chain) =>
 	contracts(chain.config, chain.wallet, new MerkleService({ hashService: await PoseidonHashService.create() }))
-const vaultOf = async (chain: ReturnType<typeof cappedChain>) => (await contractsOn(chain)).poolVaultInteractor
+/** The vault's deposits over `blocks` blocks from the deploy block: one log window of the SDK's scan. */
+const depositsOver = async (chain: Chain, blocks: bigint) =>
+	(await contractsOn(chain)).poolVaultInteractor.getDepositedEvents(toHex(deployBlock), toHex(deployBlock + blocks - 1n))
+const msSince = (t0: number) => performance.now() - t0
 
-test("pp-env's SDK-facing viem is the one the SDK's build imports", async () => {
-	const { SDK_VIEM_PATH } = await import("../../src/client/sdk-viem.ts")
+test("pp-env's SDK-facing viem is the module the SDK's build imports", () => {
 	expect(realpathSync(SDK_VIEM_PATH)).toBe(sdkViemPath)
+	expect(sdkViemBuild).toBe(sdkViem as never)
+	expect((sdkViemBuild as unknown as typeof sdkViem).InvalidParamsRpcError).toBe(sdkViem.InvalidParamsRpcError)
 })
 
-test("a range the node refuses with -32602 reaches the SDK as its own viem's error class", async () => {
+test("the SDK's viem maps its entry in the shape sdk-viem.ts reads", () => {
+	const manifest = JSON.parse(readFileSync(join(dirname(dirname(sdkViemPath)), "package.json"), "utf8"))
+	expect(Object.keys(manifest.exports["."])).toEqual(["types", "import", "default"])
+	expect(manifest.exports["."].import).toBe("./_esm/index.js")
+})
+
+test("a range the node refuses with -32602 reaches the SDK as an error it splits on", async () => {
 	const chain = cappedChain()
 	try {
 		const { rpcInteractor } = await contractsOn(chain)
@@ -76,8 +100,8 @@ test("a range the node refuses with -32602 reaches the SDK as its own viem's err
 			() => undefined,
 			(e: unknown) => e,
 		)
-		// What the SDK's own check reads: the transport's error, kept as the cause.
-		expect((err as { cause?: unknown } | undefined)?.cause).toBeInstanceOf(sdkViem.InvalidParamsRpcError)
+		expect(err).toBeDefined()
+		expect(sdkChecks.isProviderLimitError(err)).toBe(true)
 	} finally {
 		await chain.stop()
 	}
@@ -86,7 +110,8 @@ test("a range the node refuses with -32602 reaches the SDK as its own viem's err
 test("the SDK splits a refused log window until the node serves it, covering the span once", async () => {
 	const chain = cappedChain()
 	try {
-		await (await vaultOf(chain)).getDepositedEvents(toHex(deployBlock), toHex(deployBlock + 1_999n))
+		await depositsOver(chain, 2_000n)
+		expect(chain.count("refused")).toBeGreaterThanOrEqual(1)
 		const ranges = chain.served.toSorted(([a], [b]) => (a < b ? -1 : 1))
 		expect(ranges.every(([from, to]) => to - from + 1n <= CAP)).toBe(true)
 		expect(ranges[0]?.[0]).toBe(deployBlock)
@@ -98,16 +123,80 @@ test("the SDK splits a refused log window until the node serves it, covering the
 })
 
 test(
-	"the SDK backs off a rate limit that outlasts the transport's own retries",
+	"the SDK waits out a rate limit that outlasts the transport's retry",
 	async () => {
-		// viem's transport retries a 429 three times; the fourth reaches the SDK, which waits and asks again.
-		const chain = cappedChain(4)
+		const chain = cappedChain({ tooMany: 4 })
 		try {
-			await (await vaultOf(chain)).getDepositedEvents(toHex(deployBlock), toHex(deployBlock + 99n))
+			await depositsOver(chain, 100n)
 			expect(chain.served).toEqual([[deployBlock, deployBlock + 99n]])
+			expect(chain.count("429")).toBe(4)
+			const lastLimited = chain.reads.filter((r) => r.answer === "429").at(-1)?.at ?? Number.NaN
+			const served = chain.reads.find((r) => r.answer === "served")?.at ?? Number.NaN
+			// The transport's own retry waits 150 ms; only the SDK's wait (1 s, then 2 s) spans this gap.
+			expect(served - lastLimited).toBeGreaterThanOrEqual(900)
 		} finally {
 			await chain.stop()
 		}
 	},
 	{ timeout: 15_000 },
+)
+
+test(
+	"a persistent 429 costs a log window at most 8 requests and 8 s",
+	async () => {
+		const chain = cappedChain({ tooMany: Number.POSITIVE_INFINITY })
+		try {
+			const t0 = performance.now()
+			const err = await depositsOver(chain, 100n).then(
+				() => undefined,
+				(e: unknown) => e,
+			)
+			const ms = msSince(t0)
+			expect(err).toBeDefined()
+			// 4 SDK attempts of 2 requests: 4 × 150 ms of transport backoff, then 1 + 2 + 3 s of the SDK's.
+			expect(chain.count("429")).toBe(8)
+			expect(ms).toBeLessThan(8_000)
+		} finally {
+			await chain.stop()
+		}
+	},
+	{ timeout: 30_000 },
+)
+
+test(
+	"a Retry-After of an hour holds the transport's retry for 5 s at most",
+	async () => {
+		const chain = cappedChain({ tooMany: 1, retryAfter: "3600" })
+		try {
+			const t0 = performance.now()
+			await depositsOver(chain, 100n)
+			expect(chain.served).toHaveLength(1)
+			expect(msSince(t0)).toBeLessThan(7_000)
+		} finally {
+			await chain.stop()
+		}
+	},
+	{ timeout: 15_000 },
+)
+
+test(
+	"a persistent -32005 costs 2 requests a split, down to one block",
+	async () => {
+		const chain = cappedChain({ limitExceeded: true })
+		try {
+			const t0 = performance.now()
+			const err = await depositsOver(chain, 100n).then(
+				() => undefined,
+				(e: unknown) => e,
+			)
+			const ms = msSince(t0)
+			expect(err).toBeDefined()
+			// The SDK halves 100 blocks to 1 before it gives up (8 ranges); the transport retries -32005 once each.
+			expect(chain.count("-32005")).toBe(16)
+			expect(ms).toBeLessThan(3_000)
+		} finally {
+			await chain.stop()
+		}
+	},
+	{ timeout: 30_000 },
 )
