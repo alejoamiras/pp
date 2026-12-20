@@ -190,32 +190,32 @@
 		}
 	},
 	"NitroValidator": {
-		"length": 40033,
-		"zeroedHash": "0x168910eadceedcfedcdd9f12dc196ffd33edfe6ee8256f9d6aaf05625abe9f5f",
+		"length": 18898,
+		"zeroedHash": "0x5043e0a414c9c4544dba154fd257c645a99fe82326b02e95362205be9e5156e5",
 		"immutables": {
 			"certManager": [
 				[
-					2133,
+					460,
 					32
 				],
 				[
-					9768,
+					3081,
 					32
 				],
 				[
-					12770,
+					5216,
 					32
 				],
 				[
-					12961,
+					5415,
 					32
 				]
 			]
 		}
 	},
 	"CertManager": {
-		"length": 43854,
-		"zeroedHash": "0x2bbfab5ca224f41ac0132720675990742e5feecf5bb7e3e51f17ae408bd46894",
+		"length": 20601,
+		"zeroedHash": "0x37ba02bc3f401bd81ff342aa4298b79fd5e4eb3d991d95238cfce88febb015a1",
 		"immutables": {}
 	},
 	"MockNitroValidator": {

@@ -64,7 +64,7 @@ export function sizeProblems(sized: readonly Sized[], deployed: readonly string[
 	return [...over, ...unchecked]
 }
 
-/** Names passed as a literal to an artifact loader a deploy path uses: `deployEvm(l1, "X")`, `forgeArtifact("X")`, … */
+/** Names passed as a literal to an artifact loader a deploy path uses: `deployEvm(l1, "<Name>")`, `forgeArtifact("<Name>")`, … */
 const LOADER_CALL = /\b(?:deployEvm|evmArtifact|forgeArtifact|artifact)\((?:[^()"]*,\s*)?"([A-Z][A-Za-z0-9_]*)"/g
 
 /** The source trees that deploy from `contracts/bridge/evm/out`, tests excluded. */
