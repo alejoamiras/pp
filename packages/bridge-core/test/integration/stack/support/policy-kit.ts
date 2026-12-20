@@ -24,7 +24,7 @@ import { labelledTokenArtifact } from "../../../../src/artifacts"
 import type { Cosign } from "../../../../src/client/exits-chain"
 import { callPayload } from "../../../../src/client/payload"
 import type { SettlePublicParts } from "../../../../src/client/settle-request"
-import { fundedIndex } from "./actors"
+import { fundedIndex, sender } from "./actors"
 import type { AttachedStack } from "./stack"
 
 /** `VALIDITY_PAYLOAD_CAPSULE` of `labelled_token/src/validity.nr`. */
@@ -36,7 +36,7 @@ const MAX_VALIDITY_PAYLOAD = (MAX_PRIVATE_LOGS_PER_CALL - 1) * VALIDITY_FIELDS_P
 /** A signer's answer: what it signed, or the code it refused with (its own or its host's). */
 export type Answer<T> = { ok: true; result: T } | { ok: false; error: string }
 
-/** Longer than the heartbeat takes to mine the two L1 blocks that make a proven archive final. */
+/** Longer than the heartbeat takes, once owed beats, to mine the two L1 blocks that make a proven archive final. */
 const FINAL_WAIT_MS = 60_000
 
 const PORTAL_READS = parseAbi(["function ROLLUP() view returns (address)"])
@@ -108,13 +108,19 @@ export async function startPolicySigner(m: AttachedStack, o: { signatureLimit?: 
 			return answer.ok ? { ok: true, result: await SettleV2Schema.parseAsync(answer.result) } : answer
 		}
 		/**
-		 * `req`'s co-signature once the host takes its archive: the host reads the rollup at L1's finalized block, which
-		 * on the stack's anvil trails the latest by two, so an archive proven since then is refused until it is final.
+		 * `req`'s co-signature once the host takes its archive. The host reads the rollup at L1's finalized block, two
+		 * behind the latest on the stack's anvil, and an idle stack mines nothing: a checkpoint proven in the newest block
+		 * stays unfinalized until more work comes. So each refusal for an unproven archive first sends an Ethereum
+		 * transfer, which owes the heartbeat two beats.
 		 */
 		async function cosignSettleOnceFinal(req: SettleRequestV2): Promise<Answer<Cosign>> {
-			for (const end = Date.now() + FINAL_WAIT_MS; ; await new Promise((r) => setTimeout(r, 1_000))) {
+			const l1 = await sender(m)
+			for (const end = Date.now() + FINAL_WAIT_MS; ; ) {
 				const answer = await cosignSettle(req)
 				if (answer.ok || answer.error !== "ARCHIVE_UNPROVEN" || Date.now() > end) return answer
+				const hash = await l1.sendTransaction({ account: l1.account!, chain: l1.chain, to: l1.account!.address, value: 0n })
+				await reader.waitForTransactionReceipt({ hash })
+				await new Promise((r) => setTimeout(r, 2_000))
 			}
 		}
 		return { address, port: signer.port, pid: signer.pid, register, cosignSettle, cosignSettleOnceFinal, close: signer.close }
