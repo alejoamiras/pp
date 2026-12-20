@@ -24,9 +24,10 @@ import { WorkerPool } from "./worker-pool"
 const LISTEN_PORT = parseInt(process.env.OXIDE_TEE_LISTEN_PORT ?? "5001", 10)
 
 /**
- * The most request workers the enclave runs, whatever its vCPU count. A worker's heap keeps the pages of its largest
- * parses, so the memory the enclave needs grows with this: at 4 workers, bursts of 64 connections sending the largest
- * requests the caps admit grew it by at most 1.96 GB (measured), the frames the connections buffer most of that.
+ * The most request workers the enclave runs, whatever its vCPU count. The memory the enclave needs grows with this: at 4
+ * workers, bursts of 64 connections sending the largest requests the caps admit grew it by at most 910 MiB (measured,
+ * under CPU contention too), each worker's heap peaking at 56 to 115 MiB and the frames the connections buffer most of
+ * the rest.
  */
 export const MAX_REQUEST_WORKERS = 4
 

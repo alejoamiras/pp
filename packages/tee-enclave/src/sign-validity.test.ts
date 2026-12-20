@@ -35,7 +35,7 @@ import { MAX_DIGESTS_PER_NULLIFIER, PortCosigner, ValidityCosigner, answerAsk } 
 import { MAX_MESSAGE_SIZE, frame } from "./framing"
 import { Secp256k1Signer } from "./libsecp256k1-signer"
 import { type EnclavePolicy, EnclavePolicySigner, SignedValidityV1Schema } from "./policy-signer"
-import { EnclaveSession, SEALED_REQUEST_STRUCTURE_MAX, SERVER_LIMITS, processFrame } from "./rpc"
+import { EnclaveSession, PLAINTEXT_STRUCTURE_MAX, SEALED_REQUEST_STRUCTURE_MAX, SERVER_LIMITS, processFrame } from "./rpc"
 import { MAX_REQUEST_WORKERS } from "./start"
 import { SignatureBudget } from "./signature-budget"
 import { SignerWithBudget } from "./signer-with-budget"
@@ -445,12 +445,16 @@ describe("signValidity in a session", () => {
 		expect([budget.remaining(), checkValidity.mock.calls.length]).toEqual([9, 1])
 	}, 60_000)
 
-	it("parses a frame past the plaintext cap only if it is shaped as a sealed envelope", async () => {
+	it("parses a frame only within its structure cap: past the plaintext cap a sealed envelope's, within it the plaintext one", async () => {
 		const { session } = await enclave()
 		const parse = vi.spyOn(JSON, "parse")
 		const amplifying = `{"method":"getAttestation","params":${emptyObjects(256 * 1024)}}`
-		expect(await processFrame(session, Buffer.from(amplifying))).toBe(plainError("REQUEST_MALFORMED"))
-		expect(parse.mock.calls.some(([text]) => text === amplifying)).toBe(false)
+		const small = `{"method":"cosignSettle","params":${emptyObjects(3 * PLAINTEXT_STRUCTURE_MAX)}}`
+		expect(small.length).toBeLessThanOrEqual(RPC_METHODS.cosignSettle.maxBytes)
+		for (const text of [amplifying, small]) {
+			expect(await processFrame(session, Buffer.from(text))).toBe(plainError("REQUEST_MALFORMED"))
+			expect(parse.mock.calls.some(([parsed]) => parsed === text)).toBe(false)
+		}
 	})
 
 	it("answers a cap hit and an exhausted budget with different codes, and never a byte of the request", async () => {
@@ -480,17 +484,18 @@ async function sealedClient(port: number) {
 	const { userData } = await AttestationDataSchema.parseAsync(JSON.parse(await call(port, "getAttestation")).result)
 	const point = { x: new Uint8Array(userData.encPubKeyX.toBuffer()), y: new Uint8Array(userData.encPubKeyY.toBuffer()) }
 	const signer = keccak256(Buffer.concat([userData.publicKeyX.toBuffer(), userData.publicKeyY.toBuffer()])).subarray(12)
-	/** The frame for `inner` sealed to the enclave, and a send of it that resolves the opened answer, `BUSY`, or `undefined` if closed. */
+	/** A send of `inner` sealed to the enclave that resolves the opened answer, `BUSY`, or `undefined` if closed; `bytes` is its frame. */
 	const sealedFrame = async (inner: string) => {
 		const { payload, responseKey } = await sealRequest(point, new TextEncoder().encode(inner))
 		const bytes = frame(jsonStringify({ method: ENCRYPTED_OUTER_METHOD, payload: Buffer.from(payload).toString("base64") }))
-		return async () => {
+		const send = async () => {
 			const answer = await roundTripOrClosed(port, bytes)
 			if (answer === undefined) return undefined
 			const outer = JSON.parse(answer)
 			if (!outer.ok) return outer.error as string
 			return Buffer.from(await openResponse(responseKey, new Uint8Array(Buffer.from(outer.ciphertext, "base64")))).toString()
 		}
+		return Object.assign(send, { bytes })
 	}
 	const callSealed = async (method: string, params?: unknown) => (await sealedFrame(jsonStringify({ method, params })))()
 	return { signer, sealedFrame, callSealed }
@@ -584,9 +589,13 @@ describe("an enclave process under the image's policy", () => {
 
 /**
  * What the memory test lets the enclave grow by: every connection's frame, held twice while its chunks are joined, and,
- * for each worker, whose heap keeps the pages of its largest parses, the pool's in-flight bytes held as the request and
- * its parse at about 7 times its size. At four workers the test grew by 1.4 to 1.96 GB; without the structural cap on the
- * sealed request, by 2.6 to 2.9 GB, and without the pool's bound, by 4.3 GB.
+ * for each worker, the pool's in-flight bytes held as the request and its parse at about 7 times its size. JavaScriptCore
+ * caps no heap: the bound holds because each thread collects its heap after every `COLLECT_EVERY_BYTES` of requests and
+ * answers, which bounds its garbage by what was live at its last collection and what the requests since allocated (see
+ * `collectionBudget`); the parse factor and the resident pages are measured. When garbage waited on the collector, the
+ * test grew by 1.32 to 1.81 GiB on identical input and by 2.41 and 2.89 GiB under load; collecting, by 802 to 910 MiB,
+ * under CPU contention too, and the floods below by at most 233 MiB. Before, without the structural cap on the sealed
+ * request it grew by 2.4 to 2.7 GiB, and without the pool's bound by 4.0 GiB.
  */
 const MEMORY_GROWTH_MAX = 2 * SERVER_LIMITS.maxConnections * MAX_MESSAGE_SIZE + MAX_REQUEST_WORKERS * 8 * IN_FLIGHT_BYTES_MAX
 
@@ -631,5 +640,42 @@ describe.skipIf(process.platform !== "linux")("an enclave process under requests
 		expect(codes).toEqual(new Set(["signed", "BUSY"]))
 		expect(growth).toBeLessThan(MEMORY_GROWTH_MAX)
 		expect(await sends[0]!()).toMatch(/"ok":true/)
+	}, 300_000)
+
+	it(`holds its growth under ${(MEMORY_GROWTH_MAX / 2 ** 30).toFixed(1)} GiB through floods of the largest plaintext parses and of small sealed requests`, async () => {
+		const enclave = await startChildEnclave({ PP_TEE_MOCK_STUB_POLICY: "1", PP_TEE_MOCK_WORKERS: "" })
+		const pid = enclave.child.pid!
+		const { sealedFrame } = await sealedClient(enclave.port)
+		// Within both plaintext caps: nearly the structure the cap allows, then the longest strings the schema takes.
+		const cap = RPC_METHODS.cosignSettle.maxBytes
+		const head = `{"method":"cosignSettle","params":{"junk":[${"{},".repeat(PLAINTEXT_STRUCTURE_MAX / 2 - 200)}{}],"fill":[`
+		const tail = "]}}"
+		const piece = `"${"x".repeat(WIRE_STRING_MAX)}"`
+		const room = cap - head.length - tail.length
+		const fill = Array<string>(Math.floor((room + 1) / (piece.length + 1)))
+			.fill(piece)
+			.join(",")
+		const plaintext = frame(`${head}${fill}${" ".repeat(room - fill.length)}${tail}`)
+		// Answered with a padded sealed response over a hundred times its size.
+		const sealed = (await sealedFrame(jsonStringify({ method: "getAttestation" }))).bytes
+		const before = currentRss(pid)
+		const codes = new Set<string | undefined>()
+		for (const [bytes, count] of [
+			[plaintext, 2048],
+			[sealed, 20_000],
+		] as const) {
+			let sent = 0
+			await Promise.all(
+				Array.from({ length: 64 }, async () => {
+					while (sent++ < count) {
+						const answer = await roundTripOrClosed(enclave.port, bytes)
+						codes.add(answer && (JSON.parse(answer).error ?? "answered"))
+					}
+				}),
+			)
+		}
+		const growth = peakRss(pid) - before
+		expect([...codes].filter((code) => code !== "BUSY").sort()).toEqual(["REQUEST_MALFORMED", "answered"])
+		expect(growth).toBeLessThan(MEMORY_GROWTH_MAX)
 	}, 300_000)
 })
