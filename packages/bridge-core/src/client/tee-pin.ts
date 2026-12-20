@@ -256,7 +256,7 @@ function readerFor(l1Rpc: string, connect: (l1Rpc: string) => TeePinReader): Tee
 }
 
 /** A reader for `l1Rpc`: every attempt bounded, CCIP-read off. */
-export const l1Reader = (l1Rpc: string): TeePinReader =>
+const l1Reader = (l1Rpc: string): TeePinReader =>
 	createPublicClient({ transport: boundedHttp(l1Rpc, { timeout: L1_READ_TIMEOUT_MS }), ccipRead: false })
 
 /**
