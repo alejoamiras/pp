@@ -88,3 +88,6 @@ export const noteRow = (commitment: bigint) => within(byData("note-row", "commit
 
 /** One Aztec label's row, scoped for `within`. */
 export const labelRow = (label: bigint) => within(byData("label-row", "label", label))
+
+/** One label's public notes row, scoped for `within`. */
+export const publicNoteRow = (label: bigint) => within(byData("public-note-row", "label", label))

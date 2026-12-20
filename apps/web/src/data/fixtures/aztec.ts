@@ -2,7 +2,8 @@
  * The fixture token and hub on Aztec. The views page by `start` and their answers go through the same
  * parsers a wallet's would; the sends apply the contracts' rules the screens depend on: a checked spend
  * needs an ACTIVE label, a spend takes at most 8 notes, a ragequit only an exact chunk, a request is
- * paid once and only with its key.
+ * paid once and only with its key, and a shield's or a payment's note lands among the public notes, which
+ * only their unshield spends.
  */
 import { type Address, type Hex, keccak256 } from "viem"
 import type { AztecAddress } from "../stack-types"
@@ -19,14 +20,22 @@ import { type AztecNote, L1_BLOCK_SECONDS, L1_BLOCKS_PER_AZTEC_BLOCK, type World
 import type { World } from "./world"
 
 const desc = (a: AztecNote, b: AztecNote) => (a.value > b.value ? -1 : a.value < b.value ? 1 : 0)
-const ofLabel = (w: World, owner: AztecAddress, label: bigint) => w.s.aztecNotes.filter((n) => n.owner === owner && n.label === label)
+const inLabel = (notes: readonly AztecNote[], owner: AztecAddress, label: bigint) =>
+	notes.filter((n) => n.owner === owner && n.label === label)
+const ofLabel = (w: World, owner: AztecAddress, label: bigint) => inLabel(w.s.aztecNotes, owner, label)
 /** As the wallet lists them, as the stack port reads them before a spend. */
 const noteValues = (w: World, owner: AztecAddress, label: bigint) => ofLabel(w, owner, label).map((n) => n.value)
+/** The token's `public_notes`; a world stored before them holds none. */
+const publicNotesOf = (s: WorldState): readonly AztecNote[] => s.publicNotes ?? []
+/** Adds `note` to the public notes; inside `update` only. */
+function addPublicNote(s: WorldState, note: AztecNote): void {
+	s.publicNotes = [...publicNotesOf(s), note]
+}
 
-/** `private_balances_by_label(owner, start)`: raw `(label, balance)` pairs, as a wallet answers. */
-function balancesView(w: World, owner: AztecAddress, start: number): unknown[][] {
+/** `private_balances_by_label` and `public_note_balances_by_label` over `notes`: raw `(label, balance)` pairs, as a wallet answers. */
+function balancesView(notes: readonly AztecNote[], owner: AztecAddress, start: number): unknown[][] {
 	const totals = new Map<bigint, [bigint, bigint]>()
-	for (const n of w.s.aztecNotes) {
+	for (const n of notes) {
 		if (n.owner !== owner) continue
 		const t = totals.get(n.label) ?? [n.label, 0n]
 		t[1] += n.value
@@ -35,9 +44,9 @@ function balancesView(w: World, owner: AztecAddress, start: number): unknown[][]
 	return [...totals.values()].slice(start, start + BALANCES_PAGE)
 }
 
-/** `private_notes_by_label(owner, label, start)`: note values, largest first. */
-function notesView(w: World, owner: AztecAddress, label: bigint, start: number): unknown[] {
-	return ofLabel(w, owner, label)
+/** `private_notes_by_label` and `public_notes_by_label` over `notes`: note values, largest first. */
+function notesView(notes: readonly AztecNote[], owner: AztecAddress, label: bigint, start: number): unknown[] {
+	return inLabel(notes, owner, label)
 		.sort(desc)
 		.map((n) => n.value)
 		.slice(start, start + NOTES_PAGE)
@@ -140,7 +149,7 @@ function assertPayable(w: World, from: AztecAddress, { code, amount }: Parameter
 	if (request?.key !== code.key || request.ephX !== code.ephX) throw new BridgeFailure("REQUEST_UNKNOWN")
 }
 
-/** The payment's public step: the payer's debit, the note completed under the request's label, which waits for approval. */
+/** The payment's public step: the payer's debit, and the note completed among the recipient's public notes under the request's label. */
 function payRequest(w: World, from: AztecAddress, commitment: bigint, amount: bigint): string | null {
 	const request = w.s.requests?.find((r) => r.commitment === commitment)
 	if (!request || request.paid) return "request already paid"
@@ -150,15 +159,21 @@ function payRequest(w: World, from: AztecAddress, commitment: bigint, amount: bi
 	addPublic(w, from, -amount)
 	w.update((s) => {
 		request.paid = { payer: from, amount }
-		s.aztecNotes.push({ owner: request.owner, label: request.label, value: amount })
+		addPublicNote(s, { owner: request.owner, label: request.label, value: amount })
 		s.allowList.pendingBirths.push(request.label)
 	})
 	return null
 }
 
 /** The largest notes of one label until `amount`, at most 8, and the change; or a revert reason. Changes nothing. */
-function pick(w: World, owner: AztecAddress, label: bigint, amount: bigint): { gone: Set<AztecNote>; change: bigint } | string {
-	const picked = ofLabel(w, owner, label).sort(desc).slice(0, MAX_NOTES_PER_BURN)
+function pick(
+	w: World,
+	owner: AztecAddress,
+	label: bigint,
+	amount: bigint,
+	notes: readonly AztecNote[] = w.s.aztecNotes,
+): { gone: Set<AztecNote>; change: bigint } | string {
+	const picked = inLabel(notes, owner, label).sort(desc).slice(0, MAX_NOTES_PER_BURN)
 	let sum = 0n
 	let used = 0
 	for (const n of picked) {
@@ -355,18 +370,63 @@ function requestSends(w: World): Pick<AztecPort, "openRequest" | "payRequest" | 
 	}
 }
 
+/** The rows of `notes()` by label, through the parser a wallet's answer goes through. */
+async function labelRows(notes: () => readonly AztecNote[], owner: AztecAddress) {
+	const { items, complete } = await readAllPages(async (start) => balancesView(notes(), owner, start), BALANCES_PAGE)
+	return { rows: items.map(parseBalanceRow).filter((b): b is LabelBalance => b !== null), complete }
+}
+
+async function labelValues(notes: () => readonly AztecNote[], owner: AztecAddress, label: bigint) {
+	const { items } = await readAllPages(async (start) => notesView(notes(), owner, label, start), NOTES_PAGE)
+	return items.map(parseU128).filter((v): v is bigint => v !== null)
+}
+
+/**
+ * The token's `public_notes`, read and spent: its unshield, as the stack port's, refuses before the handoff what the
+ * notes cannot cover, and its transaction moves the amount to the public balance, the change staying under the label.
+ */
+function publicNoteSends(w: World): Pick<AztecPort, "publicNotesByLabel" | "publicNoteValues" | "unshieldPublicNotes"> {
+	return {
+		async publicNotesByLabel(owner) {
+			await readGate(w, "publicNotesByLabel")
+			return labelRows(() => publicNotesOf(w.s), owner)
+		},
+		async publicNoteValues(owner, label) {
+			await readGate(w, "publicNoteValues")
+			return labelValues(() => publicNotesOf(w.s), owner, label)
+		},
+		async unshieldPublicNotes(from, { amount, label }, on) {
+			if (amount <= 0n) throw new BridgeFailure("AMOUNT_INVALID")
+			assertSpendable(
+				inLabel(publicNotesOf(w.s), from, label).map((n) => n.value),
+				amount,
+			)
+			on.handoff()
+			return send(w, "unshieldPublicNotes", on, () => {
+				const picked = pick(w, from, label, amount, publicNotesOf(w.s))
+				if (typeof picked === "string") return picked
+				w.update((s) => {
+					s.publicNotes = publicNotesOf(s).filter((n) => !picked.gone.has(n))
+					if (picked.change > 0n) addPublicNote(s, { owner: from, label, value: picked.change })
+					creditPublic(s, from, amount)
+				})
+				return null
+			})
+		},
+	}
+}
+
 export function fixtureAztec(w: World): AztecPort {
 	return {
 		async balancesByLabel(owner) {
 			await readGate(w, "balancesByLabel")
-			const { items, complete } = await readAllPages(async (start) => balancesView(w, owner, start), BALANCES_PAGE)
-			return { rows: items.map(parseBalanceRow).filter((b): b is LabelBalance => b !== null), complete }
+			return labelRows(() => w.s.aztecNotes, owner)
 		},
 		async notesByLabel(owner, label) {
 			await readGate(w, "notesByLabel")
-			const { items } = await readAllPages(async (start) => notesView(w, owner, label, start), NOTES_PAGE)
-			return items.map(parseU128).filter((v): v is bigint => v !== null)
+			return labelValues(() => w.s.aztecNotes, owner, label)
 		},
+		...publicNoteSends(w),
 		async publicBalance(owner) {
 			await readGate(w, "publicBalance")
 			return publicOf(w, owner)
@@ -406,7 +466,7 @@ export function fixtureAztec(w: World): AztecPort {
 				const label = BigInt(w.nextHex(31)) % BN254_P
 				addPublic(w, from, -amount)
 				w.update((s) => {
-					s.aztecNotes.push({ owner: to, label, value: amount })
+					addPublicNote(s, { owner: to, label, value: amount })
 					s.allowList.pendingBirths.push(label)
 				})
 				return null

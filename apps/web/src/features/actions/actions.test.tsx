@@ -10,7 +10,7 @@ import { STAGE_COPY } from "../../data/pending"
 import type { AztecReceipt } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import { target } from "../../target"
-import { connectAztec, labelRow, memoryStore, receiptsReading, renderApp, signIn } from "../../test-utils/app"
+import { connectAztec, labelRow, memoryStore, publicNoteRow, receiptsReading, renderApp, signIn } from "../../test-utils/app"
 import { TX_STATUS_ID } from "../balances/Pending"
 import { UNREAD } from "./shared"
 
@@ -845,8 +845,8 @@ describe("the action dialogs", () => {
 	})
 })
 
-const SHIELDED_HERE = "Shielded. The new label reads Not enabled yet until the allow list includes it, then Enabled."
-const SHIELDED_THERE = "Shielded. The recipient sees a new label that reads Not enabled yet until the allow list includes it."
+const SHIELDED_HERE = "Shielded. It shows under Public notes."
+const SHIELDED_THERE = "Shielded. The recipient sees it under Public notes."
 
 describe("the shield dialog", () => {
 	const openShield = async (app: ReturnType<typeof renderApp>) => {
@@ -908,7 +908,7 @@ describe("the shield dialog", () => {
 		const send = labelRow(LABELS.active).getByRole("button", { name: "Send from this label", hidden: true })
 		await waitFor(() => expect(send.getAttribute("aria-describedby")).toBe(TX_STATUS_ID))
 		expect(document.getElementById(TX_STATUS_ID)?.textContent).toMatch(
-			/^Shielding 5 USDC into a new label.*Other Aztec actions wait until it lands\.$/,
+			/^Shielding 5 USDC into a public note.*Other Aztec actions wait until it lands\.$/,
 		)
 	})
 
@@ -976,45 +976,63 @@ describe("the shield dialog", () => {
 		expect(app.control.state().sent.aztec).toBe(sent)
 	})
 
-	test("a new label reads Not enabled yet, then Enabled at the next refetch after approval, with no Refresh", async () => {
-		// Only intervals are faked, and they still advance with real time, so the wallet, the dialog and waitFor run as usual.
-		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"], shouldAdvanceTime: true })
-		onTestFinished(() => void vi.useRealTimers())
-		let reads = 0
+	test("a shield to this account lands among the public notes, never as a private label, and its Unshield moves part back to the public balance", async () => {
+		let release = () => {}
+		const held = new Promise<void>((r) => {
+			release = r
+		})
+		const calls: unknown[] = []
 		const app = renderApp({
-			poll: 6_000,
 			patch: (s) => ({
 				...s,
-				allowList: {
-					...s.allowList,
-					current: () => {
-						reads++
-						return s.allowList.current()
+				aztec: {
+					...s.aztec,
+					unshieldPublicNotes: async (from, a, on) => {
+						calls.push([from, a])
+						await held
+						return s.aztec.unshieldPublicNotes(from, a, on)
 					},
 				},
 			}),
 		})
 		await connectAztec(app.user)
-		const before = new Set((await screen.findAllByTestId("label-row")).map((r) => r.dataset.label))
+		const labels = (await screen.findAllByTestId("label-row")).map((r) => r.dataset.label)
+		const notes = new Set((await screen.findAllByTestId("public-note-row")).map((r) => r.dataset.label))
 		const dialog = await openShield(app)
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		await app.user.click(dialog.getByRole("button", { name: "Shield" }))
 		await dialog.findByText(SHIELDED_HERE)
 		await app.user.click(dialog.getByRole("button", { name: "Close" }))
 		const label = await waitFor(() => {
-			const born = screen.getAllByTestId("label-row").find((r) => !before.has(r.dataset.label))
+			const born = screen.getAllByTestId("public-note-row").find((r) => !notes.has(r.dataset.label))
 			expect(born).toBeDefined()
 			return BigInt(born?.dataset.label ?? "")
 		})
-		await waitFor(() => labelRow(label).getByText("Not enabled yet"))
-		expect(disabled(labelRow(label).getByRole("button", { name: "Send from this label" }))).toBe(true)
-
-		const seen = reads
+		// The bot still admits its label, which opens no private spend: it never becomes a label row.
 		act(() => app.control.approveBirths())
-		await act(() => vi.advanceTimersByTimeAsync(6_000))
-		await waitFor(() => labelRow(label).getByText("Enabled"))
-		expect(reads).toBeGreaterThan(seen)
-		await app.user.click(labelRow(label).getByRole("button", { name: "Send from this label" }))
-		within(await screen.findByTestId("action-dialog")).getByRole("heading", { name: "Send from this label" })
+		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
+		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
+		expect(screen.getAllByTestId("label-row").map((r) => r.dataset.label)).toEqual(labels)
+
+		await app.user.click(publicNoteRow(label).getByRole("button", { name: "Unshield" }))
+		const unshield = within(await screen.findByTestId("action-dialog"))
+		unshield.getByRole("heading", { name: "Unshield public notes" })
+		await app.user.type(unshield.getByLabelText(/Amount/), "3")
+		await app.user.click(unshield.getByRole("button", { name: "Unshield" }))
+		await waitFor(() => expect(calls).toEqual([[ACCOUNTS.aztec, { amount: 3_000_000n, label }]]))
+		// The page behind the open dialog is hidden from the accessibility tree.
+		const page = screen.getByTestId("connect-panel")
+		expect([within(page).getByTestId("public-row").textContent, publicNoteRow(label).getByText("−3 pending")]).toEqual([
+			expect.stringContaining("+3 pending"),
+			expect.anything(),
+		])
+		await act(async () => release())
+		await unshield.findByText(
+			"Unshielded. The amount is in your public balance on Aztec, where you can shield it again or pay a request with it.",
+		)
+		await app.user.click(unshield.getByRole("button", { name: "Close" }))
+		await waitFor(() => expect(within(screen.getByTestId("public-row")).getByText("13")).toBeDefined())
+		publicNoteRow(label).getByText("2")
+		expect(screen.queryByText(/pending$/)).toBeNull()
 	})
 })

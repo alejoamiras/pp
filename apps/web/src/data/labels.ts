@@ -1,10 +1,10 @@
 /**
- * What a label's allow-list state means on screen. ABSENT is the snapshot server's claim, while ACTIVE
- * is proved by a path to the posted root. One snapshot also cannot tell a label never approved from
- * one dropped, nor a fresh shield waiting for approval from a bridged label. So an absent label reads
- * as not enabled yet, never as revoked or removed, with a fresh read offered and no advice to leave:
- * an absence alone never recommends a public exit. Leaving to Ethereum never reads the allow list, so
- * ragequit stays open in every state.
+ * What a private label's allow-list state means on screen. ABSENT is the snapshot server's claim, while ACTIVE
+ * is proved by a path to the posted root. One snapshot also cannot tell a label never approved from one
+ * dropped. So an absent label reads as not enabled yet, never as revoked or removed, with a fresh read
+ * offered and no advice to leave: an absence alone never recommends a public exit. Leaving to Ethereum
+ * never reads the allow list, so ragequit stays open in every state. A shield's or a paid request's
+ * label never reaches here: its notes are public notes, which no protected spend selects.
  */
 import type { LabelState } from "./stack-types"
 import type { Tone } from "../ui"

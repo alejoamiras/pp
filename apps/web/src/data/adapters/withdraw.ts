@@ -23,7 +23,7 @@ import type { AztecAddress, LabelPath } from "../stack-types"
 import { type AztecDeps, boundTo, sendThroughWallet, sponsoredBatch } from "./aztec"
 import { checkedSend, labelPart, pathArg, type TokenSendDeps } from "./token-sends"
 
-export interface WithdrawDeps extends Omit<TokenSendDeps, "registry"> {
+export interface WithdrawDeps extends Omit<TokenSendDeps, "registry" | "publicNotes"> {
 	/** Builds `exit_public` and `exit_private` with bridge-core's refusals; nothing on it writes. */
 	client: Pick<BridgeClient, "exitPublicPayload" | "exitPrivatePayload">
 }

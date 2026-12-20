@@ -7,16 +7,18 @@ const T = { hub: at(0xa1), token: at(0xb2), sponsoredFpc: at(0xc3) }
 const fn = (contract: AztecAddress, f: string) => ({ contract, function: f })
 const sponsor = fn(T.sponsoredFpc, "sponsor_unconditionally")
 const views = [fn(T.token, "private_balances_by_label"), fn(T.token, "private_notes_by_label")]
+/** From 2c on, the token's public notes: a shield's or a paid request's, apart from the private balances. */
+const publicNoteViews = [...views, fn(T.token, "public_note_balances_by_label"), fn(T.token, "public_notes_by_label")]
 
 const events = { type: "data", privateEvents: { contracts: [T.token] } }
 
-const manifest = (simulated: object[], sent: object[], data: object[] = [events]) => ({
+const manifest = (simulated: object[], sent: object[], data: object[] = [events], utilities: object[] = publicNoteViews) => ({
 	version: "1.0",
 	metadata: { name: "pp", version: "0.1.0" },
 	capabilities: [
 		{ type: "accounts", canGet: true, canCreateAuthWit: false },
 		{ type: "contracts", contracts: [T.hub, T.token], canRegister: true, canGetMetadata: true },
-		{ type: "simulation", transactions: { scope: [...simulated, sponsor] }, utilities: { scope: views } },
+		{ type: "simulation", transactions: { scope: [...simulated, sponsor] }, utilities: { scope: utilities } },
 		{ type: "transaction", scope: [...sent, sponsor] },
 		...data,
 	],
@@ -30,15 +32,15 @@ const B = [
 	fn(T.token, "unshield"),
 	fn(T.token, "unshield_pair"),
 ]
-const C = [fn(T.token, "shield"), fn(T.token, "open_request"), fn(T.token, "pay_request")]
+const C = [fn(T.token, "shield"), fn(T.token, "open_request"), fn(T.token, "pay_request"), fn(T.token, "unshield_public_notes")]
 const D = [fn(T.hub, "exit_public")]
 const E = [fn(T.hub, "exit_private"), fn(T.hub, "exit_private_pair")]
 const PUBLIC = fn(T.token, "balance_of_public")
 
 describe("the stage manifests", () => {
 	test.each([
-		["2a", manifest(A, A, [])],
-		["2b", manifest([...A, PUBLIC, ...B], [...A, ...B], [])],
+		["2a", manifest(A, A, [], views)],
+		["2b", manifest([...A, PUBLIC, ...B], [...A, ...B], [], views)],
 		["2c", manifest([...A, PUBLIC, ...B, ...C], [...A, ...B, ...C])],
 		["2d", manifest([...A, PUBLIC, ...B, ...C, ...D], [...A, ...B, ...C, ...D])],
 		["2e", manifest([...A, PUBLIC, ...B, ...C, ...D, ...E], [...A, ...B, ...C, ...D, ...E])],

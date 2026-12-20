@@ -9,7 +9,7 @@ import { settled } from "../../../scripts/sandbox/context"
 import { labelledTokenArtifact } from "../../../src/artifacts"
 import { callPayload, sponsored } from "../../../src/client/payload"
 import { outputSeedCapsule } from "../../../src/output-seed"
-import { account, labelRows, publicBalance, send } from "./support/actors"
+import { account, labelRows, publicBalance, publicNoteRows, send } from "./support/actors"
 import { exitKit } from "./support/exit-kit"
 
 const k = exitKit("births")
@@ -32,9 +32,19 @@ describe("births", () => {
 		return null
 	}
 	const token = AztecAddress.fromStringUnsafe(k.m.bridge.token)
-	/** A sponsored call of the token's: a spend carries its transaction's output seed, a shield none. */
-	const tokenCall = (name: "unshield" | "shield" | "transfer_private", args: unknown[]): Promise<ExecutionPayload> =>
-		callPayload(labelledTokenArtifact, token, name, args, name === "shield" ? [] : [outputSeedCapsule(token)]).then(sponsored)
+	/** A sponsored call of the token's: a protected spend carries its transaction's output seed; a shield and a public-note
+	 * unshield write no protected output and carry none. */
+	const tokenCall = (
+		name: "unshield" | "shield" | "transfer_private" | "unshield_public_notes",
+		args: unknown[],
+	): Promise<ExecutionPayload> =>
+		callPayload(
+			labelledTokenArtifact,
+			token,
+			name,
+			args,
+			name === "shield" || name === "unshield_public_notes" ? [] : [outputSeedCapsule(token)],
+		).then(sponsored)
 
 	/**
 	 * The bot's path for `label` once the record at the tip and the bot's latest snapshot hold the same
@@ -54,7 +64,7 @@ describe("births", () => {
 		return (await settled(read, (p) => p !== null, what, APPROVAL_MS)) as LabelPath
 	}
 
-	it("BT1 a bridged note unshields, shields back under a birth label the stack's bot approves, and the born note passes a checked transfer", async () => {
+	it("BT1 a bridged note unshields, shields back under a birth label the stack's bot approves, and the born public note fails a checked transfer and unshields back", async () => {
 		await k.timed("BT1", async () => {
 			const { holder, label } = await k.claimed(100n, [60n])
 			const dev = k.dev()
@@ -66,17 +76,13 @@ describe("births", () => {
 
 			const shield = await send(dev, from, await tokenCall("shield", [from, 25n]))
 			const rows = await settled(
-				() => labelRows(dev, from),
-				(r) => r.some(([l]) => l !== label),
+				() => publicNoteRows(dev, from),
+				(r) => r.length > 0,
 				"the born note",
 			)
-			const born = rows.find(([l]) => l !== label)?.[0] as bigint
-			expect(new Map(rows)).toEqual(
-				new Map([
-					[label, 35n],
-					[born, 25n],
-				]),
-			)
+			const born = rows[0]?.[0] as bigint
+			expect(rows).toEqual([[born, 25n]])
+			expect(await labelRows(dev, from)).toEqual([[label, 35n]])
 			expect(await publicBalance(dev, from)).toBe(0n)
 
 			// The record current at the shield's own block cannot hold the birth that block made.
@@ -97,14 +103,17 @@ describe("births", () => {
 				.with({ capsules: [outputSeedCapsule(token)] })
 			await expect(wrongly.simulate({ from } as never)).rejects.toThrow(/NotMember/)
 
-			await send(dev, from, await tokenCall("transfer_private", [to, 25n, new Fr(born), pathArg(path)]))
+			// The right path passes the label check, and the transfer still finds no note: a protected spend draws on the
+			// private balance alone.
+			const rightly = (await Contract.at(dev.token, labelledTokenArtifact, dev.wallet as never)).methods
+				.transfer_private(to, 25n, born, pathArg(path))
+				.with({ capsules: [outputSeedCapsule(token)] })
+			await expect(rightly.simulate({ from } as never)).rejects.toThrow(/Balance too low/)
+
+			await send(dev, from, await tokenCall("unshield_public_notes", [25n, new Fr(born)]))
+			expect(await publicNoteRows(dev, from)).toEqual([])
+			expect(await publicBalance(dev, from)).toBe(25n)
 			expect(await labelRows(dev, from)).toEqual([[label, 35n]])
-			const received = await settled(
-				() => labelRows(dev, to),
-				(r) => r.length > 0,
-				"the recipient's born note",
-			)
-			expect(received).toEqual([[born, 25n]])
 		})
 	})
 })

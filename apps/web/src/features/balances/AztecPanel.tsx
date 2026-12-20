@@ -5,11 +5,12 @@ import { messageOf } from "../../data/errors"
 import { listPost } from "../../data/list-post"
 import { accountName } from "../../data/wallet/types"
 import { chainAge, REPOSTED_ON_CHANGE } from "../../data/model"
-import { pendingDelta, pendingPrivate } from "../../data/pending"
+import { pendingPrivate } from "../../data/pending"
 import { ActionButton, Amount, Callout, Disclosure, EmptyState, Loading, Panel, StateBadge, shortHex, type Tone } from "../../ui"
 import { AztecConnect } from "../connect/AztecConnect"
 import { type LabelAction, LabelRow, LabelRowSkeleton } from "./LabelRow"
-import { busyReasonId, ExpiredNotices, LandedNotices, NewLabelPending, TxStatus } from "./Pending"
+import { busyReasonId, ExpiredNotices, LandedNotices, TxStatus } from "./Pending"
+import { PublicNotes } from "./PublicNotes"
 import { type PublicAction, PublicRow } from "./PublicRow"
 import { useLabelsReason, useRequestReason, useSendReason, WALLET_READ_FAILED } from "./reasons"
 import { Requests } from "./Requests"
@@ -17,10 +18,11 @@ import { Requests } from "./Requests"
 /**
  * What an action is on, never what it can spend: its dialog reads that from the live balances. `send`,
  * `unshield-labels` and `exit-labels` pay from whichever labels they take; `request` opens a payment request to
- * the account.
+ * the account; `unshield-public-notes` spends one label's public notes.
  */
 export type HomeAction =
 	| { kind: LabelAction; label: bigint }
+	| { kind: "unshield-public-notes"; label: bigint }
 	| { kind: PublicAction }
 	| { kind: "send" }
 	| { kind: "unshield-labels" }
@@ -94,9 +96,8 @@ function AllowListLine() {
 }
 
 function PrivateBalances({ account, onAction }: { account: AztecAddress; onAction(a: HomeAction): void }) {
-	const { source, aztec, refusal, refresh, tx } = useApp()
+	const { source, aztec, refusal, refresh } = useApp()
 	const refused = refusal("balances")
-	const born = pendingDelta(tx.activity, account, "new-label")
 	const balances = useBalances(aztec, account, refused === null)
 	const cut = useBalancesCut(aztec, account, refused === null)
 	const allow = useAllowList(source, true)
@@ -125,7 +126,7 @@ function PrivateBalances({ account, onAction }: { account: AztecAddress; onActio
 				</div>
 			</Callout>
 		)
-	if (balances.data.length === 0 && born === 0n)
+	if (balances.data.length === 0)
 		return <EmptyState title="No private balance on this account yet">Bridge a note from the pool to start.</EmptyState>
 	return (
 		<>
@@ -144,7 +145,6 @@ function PrivateBalances({ account, onAction }: { account: AztecAddress; onActio
 						onCheckAgain={checkAgain}
 					/>
 				))}
-				{born === 0n ? null : <NewLabelPending delta={born} />}
 			</ul>
 		</>
 	)
@@ -246,6 +246,7 @@ function Balances({ account, onAction }: { account: AztecAddress; onAction(a: Ho
 			<Disclosure title="Notes" data-testid="notes">
 				<PrivateBalances account={account} onAction={onAction} />
 			</Disclosure>
+			<PublicNotes account={account} onUnshield={(label) => onAction({ kind: "unshield-public-notes", label })} />
 			<p className={CAP}>Public</p>
 			<PublicRow
 				amount={pubRefused ? undefined : pub.data}

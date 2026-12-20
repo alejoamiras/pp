@@ -7,13 +7,23 @@ import { codeOf, isUserRejection, type UiCode } from "./errors"
 import type { Hex } from "viem"
 import type { AztecReceipt, Sent } from "./ports"
 
-export type TxAction = "transferPrivate" | "unshield" | "shield" | "ragequit" | "exitPublic" | "exitPrivate" | "openRequest" | "payRequest"
+export type TxAction =
+	| "transferPrivate"
+	| "unshield"
+	| "unshieldPublicNotes"
+	| "shield"
+	| "ragequit"
+	| "exitPublic"
+	| "exitPrivate"
+	| "openRequest"
+	| "payRequest"
 
 /** Whether each action's transaction has a public step, read from the contracts' enqueues: only such a transaction can revert. */
 export const PUBLIC_STEP: Readonly<Record<TxAction, boolean>> = {
 	transferPrivate: false,
 	openRequest: false,
 	unshield: true,
+	unshieldPublicNotes: true,
 	shield: true,
 	ragequit: true,
 	exitPublic: true,
@@ -24,6 +34,7 @@ export const PUBLIC_STEP: Readonly<Record<TxAction, boolean>> = {
 /** What a reverted send of each action says; any other action reads `TX_REVERTED`. */
 const REVERTED: Partial<Record<TxAction, UiCode>> = {
 	unshield: "UNSHIELD_REVERTED",
+	unshieldPublicNotes: "UNSHIELD_PUBLIC_NOTES_REVERTED",
 	exitPrivate: "WITHDRAW_REVERTED",
 	exitPublic: "PUBLIC_WITHDRAW_REVERTED",
 }
@@ -101,11 +112,19 @@ export const pastExpiry = (expiresAt: bigint, slotSeconds: number, checkpointed:
  * What a reverted shield holds page-wide, with claims, until its block is final. A send, a shield and a request
  * opening make constrained deliveries from the account (the recipient's note, the shield's note and announcement,
  * the opening's announcement); until the revert is final, one to the shield's recipient or to the intake can fail on
- * the device that proved the shield. Unshield and private exit deliver only change, and a claim its mint, each to its
- * owner unconstrained (`self_delivery`), so none of them can fail that way: they are held so that one wait closes every
- * action `WAIT_FINALITY` names. An exact-chunk ragequit makes no delivery, and a payment's note is completed in public.
+ * the device that proved the shield. Both unshields and the private exit deliver only change, and a claim its mint,
+ * each to its owner unconstrained (`self_delivery`), so none of them can fail that way: they are held so that one wait
+ * closes every action `WAIT_FINALITY` names. An exact-chunk ragequit makes no delivery, and a payment's note is
+ * completed in public.
  */
-export const DELIVERS: ReadonlySet<TxAction> = new Set(["transferPrivate", "unshield", "exitPrivate", "shield", "openRequest"])
+export const DELIVERS: ReadonlySet<TxAction> = new Set([
+	"transferPrivate",
+	"unshield",
+	"unshieldPublicNotes",
+	"exitPrivate",
+	"shield",
+	"openRequest",
+])
 
 /**
  * What a kept revert closes until it can no longer land, each closed action with the code it shows. It ends once
@@ -131,6 +150,8 @@ const closing = (actions: Iterable<TxAction>, code: UiCode) => Object.fromEntrie
  *   which would pay the same payee again;
  * - a public exit's burn fails over the public balance: a public exit from that account, whose retry shares nothing
  *   with it, so both could pay the payee.
+ * An unshield of public notes holds nothing: its public step only credits, checking no root, and a retry that lands
+ * beside it moves only more of the owner's own value to the owner's own public balance.
  */
 export const REVERT_HOLDS: Readonly<Partial<Record<TxAction, RevertHold>>> = {
 	shield: { closes: closing(DELIVERS, "WAIT_FINALITY"), timed: false, own: false, claims: true },

@@ -161,6 +161,8 @@ describe("dispatch", () => {
 			["exitPrivateBatch", ["exitPrivate", "exitPrivatePair", "notes"]],
 			["openRequest", ["openRequest", "requestCodes"]],
 			["payRequest", ["payRequest", "publicBalance"]],
+			// Reads the label's public notes for the cap before the handoff; no allow list, as no label check applies.
+			["unshieldPublicNotes", ["unshieldPublicNotes", "publicNoteValues"]],
 		]
 		for (const [member, actions] of needs)
 			for (const withheld of actions) {
@@ -225,6 +227,9 @@ describe("the contracts an action's call registers", () => {
 		["openRequest", "2c"],
 		["payRequest", "2c"],
 		["requestCodes", "2c"],
+		["publicNotes", "2c"],
+		["publicNoteValues", "2c"],
+		["unshieldPublicNotes", "2c"],
 	])("a full grant at every stage leaves %s as it was: allowed from stage %s on", (action, from) => {
 		const got = STAGES.map((s) => dispatchRefusal(grantAt(s), action, s, T))
 		expect(got).toEqual(STAGES.map((s) => (s >= from ? null : "STAGE_UNSUPPORTED")))

@@ -21,7 +21,7 @@ const PAYEE = ACCOUNTS.sender
 const usdc = (n: number) => BigInt(Math.round(n * 1e6))
 const disabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled
 
-/** The seed (Enabled 40 in 2 notes, Not enabled yet 12.5 and 6) and more Enabled labels, one note each, as `EXTRA`. */
+/** The seed (Enabled 40 in 2 notes, Not enabled yet 6) and more Enabled labels, one note each, as `EXTRA`. */
 const withLabels = (values: readonly number[]) =>
 	seededStore((s) => {
 		values.forEach((v, i) => {
