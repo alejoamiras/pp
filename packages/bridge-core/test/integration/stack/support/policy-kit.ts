@@ -87,20 +87,21 @@ async function attestedKeys(port: number) {
 }
 
 /**
- * The stand-in enclave and its host, started for the attached stack and registered on its enclave registry, so the
- * portal takes what it co-signs. Its host admits a settle only under the archive the rollup proved by L1's finalized
- * block, and only for this registry. `close` stops the host and the enclave's process group.
+ * The stand-in enclave and its host, started for the attached stack with a new key, which the portal takes only once
+ * `register` puts it on the stack's enclave registry. Its host admits a settle only under the archive the rollup proved
+ * by L1's finalized block, and only for this registry. `signatureLimit` caps its key's signatures (`startLocalSigner`).
+ * `close` stops the host and the enclave's process group, `pid` its leader.
  */
-export async function policySigner(m: AttachedStack) {
+export async function startPolicySigner(m: AttachedStack, o: { signatureLimit?: number } = {}) {
 	const teeRegistry = m.bridge.teeRegistry
 	if (!teeRegistry) throw new Error("the attached stack's manifest pins no enclave registry")
 	const reader = createPublicClient({ transport: http(m.l1Rpc), ccipRead: false })
 	const rollup = await reader.readContract({ address: m.bridge.portal, abi: PORTAL_READS, functionName: "ROLLUP" })
-	const signer = await startLocalSigner({ reader, rollup, teeRegistries: [teeRegistry] }, { host: "127.0.0.1", port: 0 })
+	const signer = await startLocalSigner({ reader, rollup, teeRegistries: [teeRegistry] }, { host: "127.0.0.1", port: 0 }, o)
 	try {
 		const { keys, address } = await attestedKeys(signer.port)
-		const account = anvilAccount(await fundedIndex(m))
-		await registerLocalEnclave({ l1Rpc: m.l1Rpc, account, teeRegistry, keys, address })
+		const register = async () =>
+			registerLocalEnclave({ l1Rpc: m.l1Rpc, account: anvilAccount(await fundedIndex(m)), teeRegistry, keys, address })
 		/** `req`'s co-signature, or the code it was refused with. */
 		async function cosignSettle(req: SettleRequestV2): Promise<Answer<Cosign>> {
 			const answer = JSON.parse(await roundTrip(signer.port, frame(jsonStringify({ method: "cosignSettle", params: req }))))
@@ -116,14 +117,26 @@ export async function policySigner(m: AttachedStack) {
 				if (answer.ok || answer.error !== "ARCHIVE_UNPROVEN" || Date.now() > end) return answer
 			}
 		}
-		return { address, port: signer.port, cosignSettle, cosignSettleOnceFinal, close: signer.close }
+		return { address, port: signer.port, pid: signer.pid, register, cosignSettle, cosignSettleOnceFinal, close: signer.close }
 	} catch (err) {
 		await signer.close()
 		throw err
 	}
 }
 
-export type PolicySigner = Awaited<ReturnType<typeof policySigner>>
+/** `startPolicySigner`'s signer, registered. */
+export async function policySigner(m: AttachedStack, o: { signatureLimit?: number } = {}) {
+	const signer = await startPolicySigner(m, o)
+	try {
+		await signer.register()
+		return signer
+	} catch (err) {
+		await signer.close()
+		throw err
+	}
+}
+
+export type PolicySigner = Awaited<ReturnType<typeof startPolicySigner>>
 
 /**
  * A settle request whose S1 parts are placeholders: the public parts of a transaction that published no S1, as a
