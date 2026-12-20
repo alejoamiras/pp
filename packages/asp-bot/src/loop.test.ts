@@ -5,6 +5,7 @@ import type { L1Block, PostArgs } from "./decide"
 import { NO_BIRTHS } from "./births/reader"
 import { fixed } from "./error-text"
 import { type Ports, Poster } from "./loop"
+import { RecordSigner, type SignedRecord } from "./record-signer"
 import { MAX_HELD_PER_SEQUENCE, respond, SnapshotBook } from "./server"
 import { EMPTY_RECORD, recordAfter } from "../test/fake-registry"
 
@@ -1948,5 +1949,103 @@ describe("keep_prior", () => {
 		t.ports.birthLeaves = births(b)
 		expect((await fresh.tick()).post).toBe(true)
 		expect([t.s.record.poolRoot, t.s.record.birthRoot, t.keep()]).toEqual([root(set1), root(b), 0n])
+	})
+})
+
+describe("record signing (D7 timed)", () => {
+	const BINDING = { chainId: 31337n, rollupVersion: 1n, registry: `0x${"0a".repeat(31)}01` as const }
+	const signing = (listCadenceSec = 0n, stopping?: () => boolean) => {
+		const c = chain()
+		const lines: Record<string, unknown>[] = []
+		c.ports.log = (event, f) => {
+			c.s.logs.push(event)
+			lines.push({ event, ...f })
+		}
+		let posts = 0
+		const post = c.ports.post
+		c.ports.post = (a, sent) => {
+			posts++
+			return post(a, sent)
+		}
+		const signed: SignedRecord[] = []
+		const signer = new RecordSigner(
+			{
+				privateKey: `0x${"5e".repeat(31)}01`,
+				binding: BINDING,
+				cadenceSec: 300n,
+				windowSec: 600n,
+				inclusionMarginSec: 144n,
+				checkpointLagSec: 60n,
+			},
+			(r) => signed.push(r),
+		)
+		const bot = new Poster(c.ports, new SnapshotBook(), {
+			self: SELF,
+			inclusionMarginSec: 144n,
+			listCadenceSec,
+			signer,
+			...(stopping ? { stopping } : {}),
+		})
+		return { ...c, bot, signed, lines, posts: () => posts, last: () => signed.at(-1)?.signed.record }
+	}
+
+	it("signs its own observation at the tip's time, as another account's poster too, and never the registry's prior", async () => {
+		const t = signing()
+		expect((await t.bot.tick()).post).toBe(true)
+		expect(t.last()).toMatchObject({ root: combineRoots(root(set1), 0n), priorRoot: 0n, l1Block: 10n, rootTime: 900n })
+		expect(t.signed[0]!.signed.signedAt).toBe(1_000n)
+		// The registry's record now names a prior this process never signed, and another account posts.
+		t.s.record = { ...t.s.record, priorRoot: 0x77n }
+		t.s.poster = 0xbadn
+		t.s.aztecTime += 300n
+		t.s.l1 = { number: 11n, hash: "0x0b", timestamp: 1_200n }
+		expect(await t.bot.tick()).toEqual({ post: false, reason: "not_poster" })
+		expect([t.signed.length, t.last()!.priorRoot, t.last()!.l1Block]).toEqual([2, 0n, 11n])
+		expect([t.last()!.sequence, t.posts()]).toEqual([t.s.record.sequence, 1])
+		// A change signs at once, births included, and keeps the last signed root as its prior over an addition.
+		const births = [aspLeaf(70n)]
+		t.ports.birthLeaves = async () => ({ leaves: births, counts: NO_BIRTHS })
+		t.advance(root(set2), set2)
+		expect(await t.bot.tick()).toEqual({ post: false, reason: "not_poster" })
+		expect([t.last()!.root, t.last()!.priorRoot]).toEqual([combineRoots(root(set2), root(births)), combineRoots(root(set1), 0n)])
+		expect([t.signed.at(-1)!.lists.birth, t.posts()]).toEqual([births, 1])
+	})
+
+	it("fails a tick whose birth read rejects at the births step, with a reason or none, signer or not", async () => {
+		for (const reason of [undefined, new Error("down")]) {
+			const t = signing()
+			t.ports.birthLeaves = async () => Promise.reject(reason)
+			expect(await t.bot.tick()).toEqual({ post: false, reason: "error" })
+			expect(t.lines.filter((l) => l.event === "tick_failed").map((l) => l.step)).toEqual(["births"])
+			expect(t.signed).toEqual([])
+		}
+		const { ports } = chain()
+		ports.birthLeaves = async () => Promise.reject(undefined)
+		expect(await new Poster(ports, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n }).tick()).toEqual({
+			post: false,
+			reason: "error",
+		})
+	})
+
+	it("signs nothing once teardown has begun", async () => {
+		let stop = false
+		const t = signing(0n, () => stop)
+		t.ports.birthLeaves = async () => {
+			stop = true
+			return { leaves: [], counts: NO_BIRTHS }
+		}
+		await t.bot.tick()
+		expect(t.signed).toEqual([])
+	})
+
+	it("signs no set matched on an earlier tick", async () => {
+		const t = signing(600n)
+		expect((await t.bot.tick()).post).toBe(true)
+		// Ethereum moved, but the API still serves the old set: the held set at its old block is all the tick has.
+		t.s.aztecTime += 400n
+		t.s.chainRoot = root(set2)
+		t.s.l1 = { number: 12n, hash: "0x0c", timestamp: 1_300n }
+		await t.bot.tick()
+		expect(t.signed).toHaveLength(1)
 	})
 })

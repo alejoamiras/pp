@@ -2,7 +2,14 @@ import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { CompleteAddress } from "@aztec-labs/stdlib/contract"
 import { describe, expect, it } from "vitest"
 import { SYNTHETIC_CORE, settleWorld } from "../fixtures/synthetic"
-import { CompleteAddressSchema, LinkCoreSchema, PublicKeysSchema, SettleRequestV2Schema, SettleV2Schema } from "./requests"
+import {
+	AspLivenessSchema,
+	CompleteAddressSchema,
+	LinkCoreSchema,
+	PublicKeysSchema,
+	SettleRequestV2Schema,
+	SettleV2Schema,
+} from "./requests"
 
 const json = (v: unknown) => JSON.parse(jsonStringify(v))
 
@@ -57,5 +64,37 @@ describe("request schemas", () => {
 		const settle = { signature: `0x${"11".repeat(65)}`, exitId: `0x${"22".repeat(32)}` }
 		const takes = (n: bigint) => SettleV2Schema.safeParse({ ...settle, checkpointNumber: n.toString() }).success
 		expect([0n, 1n, 2n ** 256n - 1n, 2n ** 256n].map(takes)).toEqual([false, true, true, false])
+	})
+})
+
+describe("the ASP part's schema", () => {
+	const p = 21888242871839275222246405745257275088548364400416034343698204186575808495617n
+	const record = { sequence: "7", poolRoot: "1", birthRoot: "0", l1Block: "100", rootTime: "1800000000", root: "2", priorRoot: "0" }
+	const liveness = { record, signedAt: "1800000060", signature: `0x${"11".repeat(64)}1b` }
+
+	it("takes a signed record with each word in its range and a 65-byte signature", () => {
+		expect(AspLivenessSchema.parse(liveness)).toEqual({
+			record: { sequence: 7n, poolRoot: 1n, birthRoot: 0n, l1Block: 100n, rootTime: 1_800_000_000n, root: 2n, priorRoot: 0n },
+			signedAt: 1_800_000_060n,
+			signature: liveness.signature,
+		})
+	})
+
+	it("refuses a u64 word past 2^64 - 1, a root at p and a short signature", () => {
+		const bad: [string, unknown][] = [
+			["sequence", { ...liveness, record: { ...record, sequence: (2n ** 64n).toString() } }],
+			["l1Block", { ...liveness, record: { ...record, l1Block: (2n ** 64n).toString() } }],
+			["rootTime", { ...liveness, record: { ...record, rootTime: (2n ** 64n).toString() } }],
+			["signedAt", { ...liveness, signedAt: (2n ** 64n).toString() }],
+			["poolRoot", { ...liveness, record: { ...record, poolRoot: p.toString() } }],
+			["birthRoot", { ...liveness, record: { ...record, birthRoot: p.toString() } }],
+			["root", { ...liveness, record: { ...record, root: p.toString() } }],
+			["priorRoot", { ...liveness, record: { ...record, priorRoot: p.toString() } }],
+			["signature", { ...liveness, signature: `0x${"11".repeat(64)}` }],
+		]
+		for (const [why, v] of bad) expect(AspLivenessSchema.safeParse(v).success, why).toBe(false)
+		expect(AspLivenessSchema.safeParse({ ...liveness, record: { ...record, sequence: (2n ** 64n - 1n).toString() } }).success).toBe(
+			true,
+		)
 	})
 })

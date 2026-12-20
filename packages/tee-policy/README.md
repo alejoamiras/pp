@@ -13,7 +13,7 @@ module, so the enclave and a wallet run the same code. `scripts/ci-cd/tee-fence.
 | `./verify-and-decode-tx-effects` | `verifyAndDecodeTxEffectsAtAnchor`, `verifyAndDecodeArchivedTxEffects`, `verifyTxEffectInBlock` |
 | `./hints` | the hint types and their zod schemas, each array and buffer bounded before it is parsed |
 | `./policy-signer` | `PolicySigner` and the request and answer types of its two methods |
-| `./requests` | the zod schemas `ValidityRequestV1` and `SettleRequestV2` are parsed with, shape and size only; `asp.liveness` has no form yet, so the transport must bound a request's size |
+| `./requests` | the zod schemas `ValidityRequestV1` and `SettleRequestV2` are parsed with, shape and size only; the Aztec schemas they reuse bound no string, so the transport bounds a request's size |
 | `./settle` | `checkSettle`: the S2 checks over a `SettleRequestV2`, from public data alone |
 | `./s1` | `oneS1` and `s1Signer`: the one S1 among a tx's logs, and the key that signed it |
 | `./refusals` | the code of each check the policy refuses a settle request at, and of each conservation check |
@@ -30,6 +30,16 @@ It reads syntax, not types: a cast to a type that carries the brand without nami
 equal created notes plus exit parts. Each input carries the nullifier that consumes it, and the nullifiers are distinct,
 so no input counts twice; output hashes are distinct, an exit message has one or two parts, labels are in 1..p−1 and
 amounts in 1..2^128−1. No method calls it yet, so it is not exported.
+
+`src/asp.ts` checks a screened request's ASP part (D7 (b), timed): the record is one the registry's ASP key signed at
+Aztec time `signedAt`, bound to the chain, the rollup version and the registry; `signedAt` is at most the registry's
+window before the anchor and not after it; the record's `rootTime` is at most `MAX_OBSERVATION_LAG` before `signedAt`
+and not after it; `root` is the lists' root; and every member's label proves, by a path of depth 1 or more, against
+the root the first member matched, the record's `root` or a non-zero `priorRoot`, as the token's `check_labels` does.
+The key and the window are the caller's, from the registry's preimage. A ragequit never calls it:
+`src/ragequit.test.ts` counts its calls through a ragequit's conservation and settle, and
+`scripts/ci-cd/asp-reach.test.ts` keeps it out of the reach of every policy and enclave source but the ones it names
+(none yet). No method calls it yet, so it is not exported.
 
 Test: `bun run --cwd packages/tee-policy test` (Vitest on Bun; real Barretenberg hashes, no network). The nightly
 `tee-policy-properties` suite runs the conservation and settle properties at ten times their pull-request runs.

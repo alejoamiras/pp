@@ -52,6 +52,9 @@ jobs:
       - name: Co-signature vectors are current
         run: bun run --cwd packages/bridge-spec vectors:cosign:check
 
+      - name: ASP record vectors are current
+        run: bun run --cwd packages/bridge-spec vectors:asp:check
+
       - name: Wire-format vector mutation (TS)
         run: bun run --cwd packages/bridge-spec vectors:mutate -- --suite ts
 

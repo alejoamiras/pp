@@ -9,6 +9,7 @@ import { aspLeaf, buildLeanImt } from "@pp/bridge-spec"
 import type { RootRecord } from "@pp/label-paths"
 import { MAX_OBSERVATION_LAG } from "@pp/label-paths"
 import { claimRows, PortClaimConflict, releaseNamed } from "@pp/run-isolation/ports"
+import { privateKeyToAddress } from "viem/accounts"
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 import { DEFAULT_USER_AGENT, fetchLeaves } from "./asp"
 import { NO_BIRTHS } from "./births/reader"
@@ -22,8 +23,11 @@ import {
 	type StandaloneBotConfig,
 	scopedLeaves,
 	scopedRoot,
+	signedSink,
+	signerConfigOf,
 	trackPosts,
 } from "./standalone"
+import type { SignedRecord } from "./record-signer"
 import { EMPTY_RECORD, recordAfter } from "../test/fake-registry"
 
 vi.mock("@pp/run-isolation/ports", async (load) => {
@@ -32,6 +36,8 @@ vi.mock("@pp/run-isolation/ports", async (load) => {
 })
 
 const ENTRYPOINT = "0xeb3e3961008952348445513e418ad6f43c23ca9a"
+const ASP_KEY = `0x${"5e".repeat(31)}01` as const
+const ASP_SIGNER = privateKeyToAddress(ASP_KEY)
 const LEAVES = [aspLeaf(11n), aspLeaf(22n), aspLeaf(33n)]
 
 /** Answers 404 unless the query names the pool. */
@@ -292,6 +298,75 @@ describe("the standalone bot", () => {
 		it("takes chain id 1, and refuses an entrypoint with a prefix or given as an array", () => {
 			expect(check({}, { chainId: 1 })).not.toThrow()
 			for (const entrypoint of [`a${ENTRYPOINT}`, [ENTRYPOINT]]) expect(check({}, { entrypoint })).toThrow("entrypoint")
+		})
+
+		it("signs as the deployment's ASP key, every 300 s and with a 60 s checkpoint lag unless set", () => {
+			const c = config({ aspSigner: ASP_SIGNER, aspWindowSec: 900, rollupVersion: 7 })
+			expect(signerConfigOf(c, { poster: Fr.random(), aspSigner: ASP_KEY })).toEqual({
+				privateKey: ASP_KEY,
+				binding: { chainId: 11_155_111n, rollupVersion: 7n, registry: c.deployment.registry },
+				cadenceSec: 300n,
+				windowSec: 900n,
+				inclusionMarginSec: 300n,
+				checkpointLagSec: 60n,
+			})
+			expect(signerConfigOf(config(), { poster: Fr.random() })).toBeNull()
+		})
+
+		it("takes an ASP key only beside the deployment's signer it derives, with a window its schedule fits", () => {
+			const signing =
+				(d: Record<string, unknown>, o: Partial<StandaloneBotConfig> = {}, aspSigner: unknown = ASP_KEY) =>
+				() =>
+					checkStandaloneConfig(
+						{ ...config({ aspSigner: ASP_SIGNER, aspWindowSec: 661, rollupVersion: 1, ...d } as never), ...o },
+						{ poster: Fr.random(), ...(aspSigner === null ? {} : { aspSigner: aspSigner as `0x${string}` }) },
+					)
+			expect(signing({})).not.toThrow()
+			expect(
+				signing({ aspSigner: ASP_SIGNER.toLowerCase(), rollupVersion: 0 }, { checkpointLagSec: 0, signCadenceSec: 360 }),
+			).not.toThrow()
+			const refused: [Record<string, unknown>, Partial<StandaloneBotConfig>, unknown, string][] = [
+				[
+					{ aspWindowSec: 660 },
+					{},
+					ASP_KEY,
+					"deployment.aspWindowSec 660 must exceed signCadenceSec 300 + inclusionMarginSec 300 + checkpointLagSec 60 = 660: " +
+						"lower signCadenceSec, inclusionMarginSec or checkpointLagSec, or use a deployment.aspWindowSec above 660",
+				],
+				[{}, { signCadenceSec: 0 }, ASP_KEY, "signCadenceSec must be"],
+				[{}, { signCadenceSec: 1.5 }, ASP_KEY, "signCadenceSec must be"],
+				[{}, { checkpointLagSec: -1 }, ASP_KEY, "checkpointLagSec must be"],
+				[{ aspWindowSec: 2 ** 32 }, {}, ASP_KEY, "deployment.aspWindowSec must be"],
+				[{ aspWindowSec: undefined }, {}, ASP_KEY, "deployment.aspWindowSec is required"],
+				[{ rollupVersion: undefined }, {}, ASP_KEY, "deployment.rollupVersion is required"],
+				[{ rollupVersion: -1 }, {}, ASP_KEY, "deployment.rollupVersion must be"],
+				[{ aspSigner: `${ASP_SIGNER}00` }, {}, ASP_KEY, "deployment.aspSigner must be"],
+				[{ aspSigner: undefined }, {}, ASP_KEY, "secrets.aspSigner is required"],
+				[{}, {}, null, "secrets.aspSigner is required"],
+				[{}, {}, `0x${"5e".repeat(32)}`, "secrets.aspSigner is not the key of"],
+				[{}, {}, `0x${"00".repeat(32)}`, "privateKey must be"],
+				[{}, {}, ASP_KEY.slice(0, -2), "privateKey must be"],
+			]
+			for (const [d, o, key, message] of refused) {
+				expect(signing(d, o, key), message).toThrow(message)
+				const body = typeof key === "string" ? key.slice(2, 18) : ASP_KEY.slice(2, 18)
+				expect(() => signing(d, o, key)()).toThrow(expect.objectContaining({ message: expect.not.stringContaining(body) }))
+			}
+			// Without an ASP key, a window or rollup version given is still range-checked.
+			expect(check({}, { aspWindowSec: 0 })).toThrow("deployment.aspWindowSec must be")
+			expect(check({}, { rollupVersion: -1 })).toThrow("deployment.rollupVersion must be")
+			expect(check({}, { aspWindowSec: 600, rollupVersion: 0 })).not.toThrow()
+		})
+
+		it("hands each signed record to onSigned until the abort, and none after", () => {
+			const got: SignedRecord[] = []
+			const stop = new AbortController()
+			const sink = signedSink({ signal: stop.signal, onSigned: (r) => got.push(r) })
+			const [a, b] = [{ n: 1 }, { n: 2 }] as unknown as SignedRecord[]
+			sink(a!)
+			stop.abort()
+			sink(b!)
+			expect(got).toEqual([a])
 		})
 
 		it("takes over the row a dead bot left on a free port", async () => {

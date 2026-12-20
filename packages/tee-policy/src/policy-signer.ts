@@ -11,6 +11,7 @@ import type { CompleteAddress } from "@aztec-labs/stdlib/contract"
 import type { PublicKeys } from "@aztec-labs/stdlib/keys"
 import type { BlockHeader } from "@aztec-labs/stdlib/tx"
 import type { HubTokenWords, LinkCore, ValidityV1 } from "@pp/bridge-spec/aztec"
+import type { SignedAspRecordV1 } from "@pp/bridge-spec/aztec/asp-record"
 import type { ArchivedTxEffectsHints, TxEffectsAtAnchorHints } from "./hints"
 
 type Hex = `0x${string}`
@@ -58,6 +59,12 @@ export type LinkProof = {
 export type LabelPath = { index: number; depth: number; siblings: Fr[] }
 export type AspMembership = { label: Fr; path: LabelPath }
 
+/**
+ * The ASP record a screened request is checked against (D7 (b), timed): the registry's record as its ASP key signed it
+ * at Aztec time `signedAt`. The key and the window it is taken in come from the registry's preimage, never from here.
+ */
+export type AspLiveness = SignedAspRecordV1
+
 /** Spend authority over the owner's notes: today the master nullifier-hiding key, which proves `npkMHash`. */
 export type BinderWitness = { kind: "masterNhk"; nhkM: GrumpkinScalar }
 
@@ -96,8 +103,8 @@ export type ValidityRequestV1 = {
 	claims: ClaimInput[]
 	outputs: CreatedNote[]
 	exits: ExitEntry[]
-	/** Screened requests only. `liveness` has no fixed form yet: it follows how the registry authenticates a record. */
-	asp?: { liveness: unknown; members: AspMembership[] }
+	/** Screened requests only: the signed record, and each label it proves live, against one of the record's roots. */
+	asp?: { liveness: AspLiveness; members: AspMembership[] }
 }
 
 export type SettleRequestV2 = {

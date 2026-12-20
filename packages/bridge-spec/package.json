@@ -10,12 +10,15 @@
 		"./aztec/link": "./src/aztec/link.ts",
 		"./aztec/register-signer": "./src/aztec/register-signer.ts",
 		"./aztec/validity": "./src/aztec/validity.ts",
+		"./aztec/asp-record": "./src/aztec/asp-record.ts",
 		"./aztec/hub-address": "./src/aztec/hub-address.ts",
 		"./aztec/hub-token-address": "./src/aztec/hub-token-address.ts",
 		"./claim-secret": "./src/claim-secret.ts",
 		"./birth": "./src/birth.ts",
 		"./note-commitment": "./src/note-commitment.ts",
 		"./cosign": "./src/cosign.ts",
+		"./hash": "./src/hash.ts",
+		"./lean-imt-path": "./src/lean-imt-path.ts",
 		"./vectors/v1.json": "./vectors/v1.json",
 		"./vectors/cosign-v2.json": "./vectors/cosign-v2.json"
 	},
@@ -27,7 +30,9 @@
 		"vectors:mutate": "bun vectors/mutate.ts",
 		"vectors:nargo": "bun vectors/nargo-check.ts",
 		"vectors:cosign": "bun vectors/cosign-gen.ts",
-		"vectors:cosign:check": "bun vectors/cosign-gen.ts --check"
+		"vectors:cosign:check": "bun vectors/cosign-gen.ts --check",
+		"vectors:asp": "bun vectors/asp-record-gen.ts",
+		"vectors:asp:check": "bun vectors/asp-record-gen.ts --check"
 	},
 	"dependencies": {
 		"@aztec-labs/aztec.js": "6.0.0",

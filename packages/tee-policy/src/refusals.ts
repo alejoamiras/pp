@@ -32,11 +32,8 @@ export const SETTLE_REFUSALS = [
 
 export type SettleRefusal = (typeof SETTLE_REFUSALS)[number]
 
-/**
- * Why the policy refuses a validity request, in the order its checks run. Only conservation's checks exist so far;
- * no enclave method answers with these yet.
- */
-export const VALIDITY_REFUSALS = [
+/** Conservation's checks of a validity request (`./conservation`), in the order it makes them. */
+export const CONSERVATION_REFUSALS = [
 	/**
 	 * More inputs, outputs or exit messages than one tx has nullifiers, note hashes or messages for, or an exit message
 	 * of more parts than a pair exit's.
@@ -55,6 +52,36 @@ export const VALIDITY_REFUSALS = [
 	/** Some label's inputs are not its outputs plus its exit parts. */
 	"S1_UNBALANCED",
 ] as const
+
+/** The ASP check of a screened request (`./asp`), in the order it makes them. */
+export const ASP_REFUSALS = [
+	/** A screened request carries no ASP part. */
+	"S1_ASP_MISSING",
+	/** The registry's window is 0, or does not fit a u32. */
+	"S1_ASP_WINDOW",
+	/** A record word is out of its range, or `root` is 0 or not `combineRoots(poolRoot, birthRoot)`. */
+	"S1_ASP_RECORD",
+	/** The signature is not in its canonical form, or recovers another key than the registry's for this binding. */
+	"S1_ASP_SIGNATURE",
+	/** `signedAt` is after the anchor, or more than the registry's window before it. */
+	"S1_ASP_STALE",
+	/** `rootTime` is after `signedAt`, or more than `MAX_OBSERVATION_LAG` before it. */
+	"S1_ASP_OBSERVATION",
+	/** No member. */
+	"S1_ASP_NO_MEMBER",
+	/** A member's label is 0, or not below the field modulus. */
+	"S1_ASP_LABEL",
+	/** A member's path has depth 0, or is not a path the circuit takes. */
+	"S1_ASP_PATH",
+	/** The first member proves neither live root, or another member does not prove the root the first one matched. */
+	"S1_ASP_NOT_MEMBER",
+] as const
+
+/**
+ * Why the policy refuses a validity request. Conservation's and the ASP check's exist so far; no enclave method
+ * answers with these yet.
+ */
+export const VALIDITY_REFUSALS = [...CONSERVATION_REFUSALS, ...ASP_REFUSALS] as const
 
 export type ValidityRefusal = (typeof VALIDITY_REFUSALS)[number]
 

@@ -13,6 +13,7 @@ export {
 export type { CosignExitV2, L2ToL1Message } from "./cosign"
 export { bridgeDataV1, bridgeContentV1, exitContentV1, ragequitContentV1, sha256ToField } from "./encode"
 export type { BridgeContent, ExitContent, RagequitContent } from "./encode"
+export { MAX_OBSERVATION_LAG } from "./aztec/asp-record"
 export { BN254_P, U128_MAX, SpecRangeError } from "./fields"
 export type { SpecErrorCode } from "./fields"
 export { aspLeaf, changeCommitment, circomPoseidon1, circomPoseidon2 } from "./hash"
