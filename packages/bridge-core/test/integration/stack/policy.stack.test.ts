@@ -1,5 +1,7 @@
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
+import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { computeNoteHashNonce, computeUniqueNoteHash } from "@aztec-labs/stdlib/hash"
+import { Capsule, ExecutionPayload, type TxHash } from "@aztec-labs/stdlib/tx"
 import { claimNullifier } from "@pp/bridge-spec/aztec"
 import { siloedNullifier } from "@pp/bridge-spec/aztec/notes"
 import type { SettleRequestV2 } from "@pp/tee-policy/policy-signer"
@@ -7,21 +9,35 @@ import { s1Signer } from "@pp/tee-policy/s1"
 import { DEV_ENCLAVE_KEY } from "@pp/tee-signer"
 import { privateKeyToAccount } from "viem/accounts"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { STACK_X_PAGE_ORIGIN } from "../../../scripts/stack-x"
 import { receiptFor } from "../../../src/chain/tx-effect"
+import type { ClaimDraft } from "../../../src/client/claim"
 import { type Cosign, settleData } from "../../../src/client/exits-chain"
 import { bridgeNode } from "../../../src/client/node-transport"
+import { httpSigner } from "../../../src/client/policy-signer"
 import { s1In, settlePublicParts, settleRequestFor } from "../../../src/client/settle-request"
-import { claimsValidityRequest, validityLinkOf } from "../../../src/client/validity-request"
+import { readTeePin, teePinInputOf } from "../../../src/client/tee-pin"
+import {
+	claimsValidityRequest,
+	claimsWithS1,
+	S1_ANCHOR_MARGIN,
+	S1_RETRY_MARGIN,
+	VALIDITY_ANCHOR_SLOT,
+	type ValidityLink,
+	validityLinkOf,
+	withS1AnchorRetry,
+} from "../../../src/client/validity-request"
 import { rollupEndpointsOf } from "../../../src/generation-bindings"
-import { sender } from "./support/actors"
-import { exitKit, freshPayee } from "./support/exit-kit"
-import { claimedWithS1, exitS1Signer, type PolicySigner, policySigner, ragequitWithS1, withoutS1 } from "./support/policy-kit"
+import { withOneOutputSeed } from "../../../src/output-seed"
+import { send, sender } from "./support/actors"
+import { exitKit, freshPayee, oneTransaction } from "./support/exit-kit"
+import { claimedWithS1, exitS1Signer, type PolicySigner, policySigner, ragequitWithS1, suiteSigner, withoutS1 } from "./support/policy-kit"
 
 const k = exitKit("policy")
 let signer: PolicySigner
 
 beforeAll(async () => {
-	signer = await policySigner(k.m)
+	signer = await suiteSigner(k.m)
 })
 
 afterAll(async () => {
@@ -39,44 +55,87 @@ async function cosignEach(requests: readonly SettleRequestV2[]): Promise<Cosign[
 	return cosigns
 }
 
+/**
+ * The S1 `tx` published, read back from the chain: signed by the suite's signer, listing exactly `drafts`' hub-siloed
+ * claim nullifiers, in claim order and each spent by `tx`, and every note hash `tx` wrote, in order.
+ */
+async function expectClaimsPublished(link: ValidityLink, holder: AztecAddress, drafts: readonly ClaimDraft[], tx: TxHash) {
+	const effect = (await receiptFor(bridgeNode(k.m.aztecNode), tx))?.txEffect
+	if (!effect) throw new Error("the node has no effect for the claim transaction")
+	const published = await s1In(effect, link.core.token)
+	const signedBy = s1Signer(published)?.address.toLowerCase()
+	expect(signedBy).toBe(signer.address.toLowerCase())
+	expect(signedBy).not.toBe(privateKeyToAccount(DEV_ENCLAVE_KEY).address.toLowerCase())
+	const claimed = await Promise.all(
+		drafts.map(async (d) => {
+			const inner = await claimNullifier(link.core.hub, d.messageKey, d.claimSalt, holder.toString())
+			return new Fr(await siloedNullifier({ contract: inner.contractAddress, nullifier: inner.nullifier.toBigInt() })).toString()
+		}),
+	)
+	expect(new Set(claimed).size).toBe(drafts.length)
+	expect(published.requiredNullifiers).toEqual(claimed)
+	const spent = new Set(effect.nullifiers.map((n) => n.toString()))
+	for (const n of claimed) expect(spent.has(n)).toBe(true)
+	// The transaction's j-th note hash is the S1's j-th siloed note hash under the j-th nonce: claim i minted output i.
+	expect(published.siloedNoteHashes).toHaveLength(effect.noteHashes.length)
+	const unique = await Promise.all(
+		published.siloedNoteHashes.map(async (h, j) =>
+			(await computeUniqueNoteHash(await computeNoteHashNonce(effect.nullifiers[0]!, j), Fr.fromHexString(h))).toString(),
+		),
+	)
+	expect(unique).toEqual(effect.noteHashes.map((h) => h.toString()))
+}
+
+/** `payload` with its S1 anchor hint one block earlier than the block its S1 names, which no archive proves. */
+function anchorHintOneBlockEarlier(payload: ExecutionPayload): ExecutionPayload {
+	const capsules = payload.capsules.map((c) =>
+		c.storageSlot.equals(VALIDITY_ANCHOR_SLOT)
+			? new Capsule(c.contractAddress, c.storageSlot, [new Fr(c.data[0]!.toBigInt() - 1n)])
+			: c,
+	)
+	return new ExecutionPayload(payload.calls, payload.authWitnesses, capsules, payload.extraHashedArgs, payload.feePayer)
+}
+
 describe("the policy signer, out of process", () => {
 	it("TP1 claims: two bridged notes claimed in one transaction publish the signer's sealed S1, which lists exactly the transaction's claim nullifiers and notes", async () => {
 		await k.timed("TP1", async () => {
 			const { holder, link, txs } = await claimedWithS1(k, signer, 100n, [40n, 30n])
 			expect(txs).toHaveLength(1)
-			const { drafts, receipt } = txs[0]!
-			const node = bridgeNode(k.m.aztecNode)
-
-			// Read back from the chain: the S1 the transaction published, its signer, and the effects it lists.
-			const effect = (await receiptFor(node, receipt.txHash))?.txEffect
-			if (!effect) throw new Error("the node has no effect for the claim transaction")
-			const published = await s1In(effect, link.core.token)
-			const signedBy = s1Signer(published)?.address.toLowerCase()
-			expect(signedBy).toBe(signer.address.toLowerCase())
-			expect(signedBy).not.toBe(privateKeyToAccount(DEV_ENCLAVE_KEY).address.toLowerCase())
-			// Each claim's hub-siloed message nullifier, derived from its own salt and message, in claim order.
-			const claimed = await Promise.all(
-				drafts.map(async (d) => {
-					const inner = await claimNullifier(link.core.hub, d.messageKey, d.claimSalt, holder.address.toString())
-					return new Fr(
-						await siloedNullifier({ contract: inner.contractAddress, nullifier: inner.nullifier.toBigInt() }),
-					).toString()
-				}),
-			)
-			expect(new Set(claimed).size).toBe(2)
-			expect(published.requiredNullifiers).toEqual(claimed)
-			const spent = new Set(effect.nullifiers.map((n) => n.toString()))
-			for (const n of claimed) expect(spent.has(n)).toBe(true)
-			// The transaction's j-th note hash is the S1's j-th siloed note hash under the j-th nonce: claim i minted output i.
-			expect(published.siloedNoteHashes).toHaveLength(effect.noteHashes.length)
-			const unique = await Promise.all(
-				published.siloedNoteHashes.map(async (h, j) =>
-					(await computeUniqueNoteHash(await computeNoteHashNonce(effect.nullifiers[0]!, j), Fr.fromHexString(h))).toString(),
-				),
-			)
-			expect(unique).toEqual(effect.noteHashes.map((h) => h.toString()))
+			await expectClaimsPublished(link, holder.address, txs[0]!.drafts, txs[0]!.receipt.txHash)
 		})
 	})
+	it.skipIf(!k.m.bridge.signer)(
+		"AP1 claims a page sends, anchored behind the tip and sealed by the page to the stack's signer through its front, land every output on the one retry after an attempt whose S1 anchor the transaction cannot prove",
+		async () => {
+			await k.timed("AP1", async () => {
+				const { client, session, holder, receipts } = await k.bridged(100n, [40n, 30n])
+				const node = bridgeNode(k.m.aztecNode)
+				const endpoints = await rollupEndpointsOf(node)
+				const link = await validityLinkOf({ manifest: k.m, rollupVersion: endpoints.rollupVersion, reader: k.chain, node })
+				const key = await readTeePin(teePinInputOf(k.m, endpoints)!, signer.address)
+				if (!key.ok) throw new Error(`the signer's pin reads ${key.refusal}`)
+				const token = AztecAddress.fromStringUnsafe(k.m.bridge.token)
+				const seed = Fr.random()
+				const claims = withOneOutputSeed(
+					oneTransaction(await Promise.all(receipts.map((r) => client.claimPayload(session, r)))),
+					token,
+					seed,
+				)
+				const drafts = await Promise.all(receipts.map((r) => client.claimInput(session, r)))
+				const front = httpSigner(k.m.bridge.signer!.url, { origin: STACK_X_PAGE_ORIGIN })
+				const margins: number[] = []
+				const receipt = await withS1AnchorRetry(async (margin) => {
+					margins.push(margin)
+					const o = { node, reader: k.chain, link, signer: front, encKey: key.encKey, token, claims, drafts, seed, margin }
+					const payload = await claimsWithS1({ ...o, recipient: holder.address })
+					return send(k.dev(), holder.address, margins.length === 1 ? anchorHintOneBlockEarlier(payload) : payload)
+				})
+				expect(margins).toEqual([S1_ANCHOR_MARGIN, S1_RETRY_MARGIN])
+				// The retry spent every claim, so the failed attempt spent none of them: it landed nothing.
+				await expectClaimsPublished(link, holder.address, drafts, receipt.txHash)
+			})
+		},
+	)
 	it.todo("TP1 transfer and a two-label exit_private_pair settle on the signer's S1 and S2")
 	it.todo("TP2 a de-listed label's transfer is refused S1, and its ragequit settles")
 

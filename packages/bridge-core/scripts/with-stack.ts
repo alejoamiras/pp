@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 /**
- * `bun scripts/with-stack.ts <command>…`: boots one local stack (`bun run demo --keep`) in its own
+ * `bun scripts/with-stack.ts [--experimental] <command>…`: boots one local stack (`bun run demo --keep`, with
+ * `--experimental` the experimental generation, its signer front admitting `STACK_X_PAGE_ORIGIN`) in its own
  * process group, runs each command in turn through `bash -c` in a group of its own with only
  * `PP_STACK_MANIFEST` added, stops the stack and checks it left nothing behind. Exits with the
  * first failing command's code, 1 when the stack fails to boot or anything leaves residue, 2
@@ -20,23 +21,28 @@ import { constants, homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
+import { registryPath } from "@pp/run-isolation/ports"
 import { killGroup, type OwnedChild, own } from "@pp/run-isolation/process"
 import { groupAlive, groupGone, groupMembers } from "@pp/run-isolation/process-group"
+import { STACK_X_PAGE_ORIGIN } from "./stack-x"
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..")
 const CACHE = join(homedir(), ".cache", "pp")
-const REGISTRY = join(homedir(), ".agents", "ports.md")
 const READY_MS = 15 * 60_000
 const STOP_MS = 120_000
 const GRACE_MS = 5_000
 const SETTLE_MS = 3_000
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const
 /** Registry owners that belong to a stack run: its own rows and those of the services it starts. */
-const OWNER_SUFFIXES = ["", "-pool", "-bot"]
+const OWNER_SUFFIXES = ["", "-pool", "-bot", "-signer"]
 
 /** Test seam: a JSON argv standing in for the boot. No auto-approval: the stack suite approves its own labels. */
-const bootArgv = (): string[] =>
-	process.env.PP_WITH_STACK_BOOT ? JSON.parse(process.env.PP_WITH_STACK_BOOT) : ["bun", "run", "demo", "--keep", "--no-auto-approve"]
+const bootArgv = (experimental: boolean): string[] => [
+	...(process.env.PP_WITH_STACK_BOOT
+		? JSON.parse(process.env.PP_WITH_STACK_BOOT)
+		: ["bun", "run", "demo", "--keep", "--no-auto-approve"]),
+	...(experimental ? ["--experimental", "--page-origin", STACK_X_PAGE_ORIGIN] : []),
+]
 
 type Run = {
 	child: ChildProcess
@@ -75,9 +81,10 @@ const portRefuses = (port: number) =>
 	})
 
 function portsOwnedBy(runId: string): number[] {
-	if (!runId || !existsSync(REGISTRY)) return []
+	const registry = registryPath()
+	if (!runId || !existsSync(registry)) return []
 	const owners = new Set(OWNER_SUFFIXES.map((s) => `${runId}${s}`))
-	return readFileSync(REGISTRY, "utf8")
+	return readFileSync(registry, "utf8")
 		.split("\n")
 		.map((l) => l.split("|").map((c) => c.trim()))
 		.filter((c) => /^\d+$/.test(c[1] ?? "") && owners.has(c[3] ?? ""))
@@ -174,14 +181,16 @@ function onSignals(run: Run): { interrupted: Promise<never>; dispose: () => void
 }
 
 async function main(argv: readonly string[]): Promise<number> {
-	const commands = argv[0] === "--" ? argv.slice(1) : argv
+	const experimental = argv[0] === "--experimental"
+	const rest = experimental ? argv.slice(1) : argv
+	const commands = rest[0] === "--" ? rest.slice(1) : rest
 	if (commands.length === 0) {
-		console.error("usage: bun scripts/with-stack.ts <command>…")
+		console.error("usage: bun scripts/with-stack.ts [--experimental] <command>…")
 		return 2
 	}
 	// The stack under test is the one this run boots, never one an outer shell attached to.
 	const env = { ...process.env, PP_STACK_MANIFEST: undefined }
-	const [cmd, ...args] = bootArgv()
+	const [cmd, ...args] = bootArgv(experimental)
 	const child = spawn(cmd!, args, { cwd: ROOT, detached: true, stdio: ["ignore", "pipe", "inherit"], env })
 	const run: Run = { child, stack: own(child), pgid: child.pid!, runId: "", leaks: [] }
 	const signals = onSignals(run)

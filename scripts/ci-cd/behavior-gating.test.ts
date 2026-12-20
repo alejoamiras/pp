@@ -817,6 +817,20 @@ describe("CI behavior-gating guard", () => {
 		expect(check.run).toContain('check-cases.ts bridge "${reports[@]}"')
 	})
 
+	// The experimental generation boots a stack of its own; the default stack's jobs never pass --experimental.
+	test("local-stack runs the experimental stack's policy and app-path cases in a job of its own, checked by name", () => {
+		const jobs = workflow("local-stack.yml").jobs
+		const x = jobs["stack-x"]
+		expect(x.needs).toBe("changes")
+		expect(x.if).toBe("needs.changes.outputs.stack == 'true'")
+		const run = x.steps.find((s: { name?: string }) => s.name === "Policy and app-path cases")
+		expect(run.run).toContain("bun run test:integration:stack --experimental test/integration/stack/policy.stack.test.ts")
+		expect(run.run).toContain('check-cases.ts stack-x "$GITHUB_WORKSPACE/stack-x.json"')
+		expect(jobs.status.needs).toContain("stack-x")
+		for (const [name, job] of Object.entries(jobs) as [string, { steps?: { run?: string }[] }][])
+			if (name !== "stack-x") expect(JSON.stringify(job.steps ?? []), name).not.toContain("--experimental")
+	})
+
 	// The job's guard compares the report with this list, so a file or case the list misses fails only
 	// after a stack boot; here it fails in seconds, as does a pinned title its file no longer holds.
 	test("local-stack runs every asp-bot integration file and pins each file's cases", () => {
