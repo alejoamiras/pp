@@ -263,6 +263,9 @@ async function stop(enclave: Spawned): Promise<void> {
 	}
 }
 
+/** The reap under way, if any. */
+let reaping: Promise<Ring[]> | undefined
+
 /**
  * Stops every enclave `startChildEnclave` spawned that still runs, for a file's `afterAll`, then collects how each
  * enclave's group ended since the last reap: SIGTERM to the enclave, so each native `bb` bb.js started for it ends with
@@ -270,14 +273,23 @@ async function stop(enclave: Spawned): Promise<void> {
  * left and its settling then removed, by inode, as hardening: none when every `bb` ended on its own. Rejects naming each
  * group that did not end on its own, and the rings it may have left.
  */
-export async function reapChildEnclaves(): Promise<Ring[]> {
+export function reapChildEnclaves(): Promise<Ring[]> {
+	// A reap called while one runs shares it, so no enclave is collected twice or dropped.
+	reaping ??= reap().finally(() => {
+		reaping = undefined
+	})
+	return reaping
+}
+
+async function reap(): Promise<Ring[]> {
 	await Promise.all([...spawned].filter(running).map(stop))
 	const ended = await Promise.all(
 		[...unreaped].map(async (e) => {
 			const pgid = e.child.pid as number
 			const settled = await within(e.settled, SETTLED_MS)
 			// One that has not settled stays for the next reap to collect.
-			if (settled) unreaped.splice(unreaped.indexOf(e), 1)
+			const i = unreaped.indexOf(e)
+			if (settled && i >= 0) unreaped.splice(i, 1)
 			const outcome = settled ?? {
 				pgid,
 				removed: [],
