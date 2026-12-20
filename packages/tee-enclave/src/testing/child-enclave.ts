@@ -102,19 +102,6 @@ function exists(pid: number): boolean {
 	}
 }
 
-/**
- * Signals group `pgid`, whose leader had pid `pgid`. Once that leader has exited a live member keeps the number reserved,
- * so a process holding it since is a stranger and the group is left alone.
- */
-function signalGroup(enclave: Spawned, pgid: number, signal: NodeJS.Signals): void {
-	if (!running(enclave) && exists(pgid)) return
-	try {
-		process.kill(-pgid, signal)
-	} catch (err) {
-		if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err
-	}
-}
-
 async function groupGoneBy(pgid: number, deadline: number): Promise<boolean> {
 	for (;;) {
 		try {
@@ -128,23 +115,31 @@ async function groupGoneBy(pgid: number, deadline: number): Promise<boolean> {
 }
 
 /**
- * Ends `enclave`'s group: SIGTERM to the enclave alone, then to whatever of its group outlives it, SIGKILL past the grace.
- * A deliberate copy of @pp/run-isolation's killGroup order: the fence keeps tee-enclave from importing that workspace.
+ * Ends `enclave`'s group: SIGTERM to the enclave alone, whose native `bb` servers watch for their parent's death and then
+ * remove their rings, and SIGKILL to whatever of the group outlives the grace. The group never gets a graceful signal,
+ * which would reach `bb` while its caller may still hash; the fence keeps @pp/run-isolation's killGroup out of
+ * tee-enclave, so this copy of its order is deliberate.
  */
 async function stopGroup(enclave: Spawned, pgid: number): Promise<void> {
 	const deadline = performance.now() + REAP_GRACE_MS
 	if (running(enclave)) enclave.child.kill("SIGTERM")
-	const leaderGone = await exitedWithin(enclave, REAP_GRACE_MS)
-	if (leaderGone) signalGroup(enclave, pgid, "SIGTERM")
-	if (leaderGone && (await groupGoneBy(pgid, deadline))) return
-	signalGroup(enclave, pgid, "SIGKILL")
+	if ((await exitedWithin(enclave, REAP_GRACE_MS)) && (await groupGoneBy(pgid, deadline))) return
+	// Once the enclave has exited a live member keeps the number reserved, so a process holding it since is a stranger.
+	if (running(enclave) || !exists(pgid)) {
+		try {
+			process.kill(-pgid, "SIGKILL")
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err
+		}
+	}
 	await exitedWithin(enclave, REAP_GRACE_MS)
 	await groupGoneBy(pgid, performance.now() + REAP_GRACE_MS)
 }
 
 /**
- * Stops every enclave `startChildEnclave` spawned, each by its process group, for a file's `afterAll`: SIGTERM first, so
- * each native `bb` bb.js started in the group removes its own shared-memory rings, and SIGKILL only past the grace.
+ * Stops every enclave `startChildEnclave` spawned, each with its process group, for a file's `afterAll`: SIGTERM to the
+ * enclave, so each native `bb` bb.js started for it ends with it and removes its own shared-memory rings, and SIGKILL
+ * only past the grace.
  * Resolves with the rings an enclave left and this then removed, by inode, as hardening: none when every enclave ended
  * on SIGTERM.
  */
