@@ -1,6 +1,6 @@
 import { chmodSync, linkSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import {
 	appendRow,
 	assertSpend,
@@ -15,6 +15,19 @@ import {
 	programSpend,
 } from "./sepolia-spend"
 import { scratchHome } from "./test-support"
+
+/** Runs once inside the next fsync, between a row's write and the ledger's check after it. */
+const onSync = vi.hoisted(() => ({ hook: undefined as (() => void) | undefined }))
+vi.mock("node:fs", async (original) => {
+	const fs = await original<typeof import("node:fs")>()
+	const fsyncSync: typeof fs.fsyncSync = (fd) => {
+		const hook = onSync.hook
+		onSync.hook = undefined
+		hook?.()
+		fs.fsyncSync(fd)
+	}
+	return { ...fs, default: { ...fs, fsyncSync }, fsyncSync }
+})
 
 const tx = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as const
 const row = (kind: LedgerRow["kind"], n: number, wei: bigint): LedgerRow => ({
@@ -68,6 +81,19 @@ describe("the spend ledger", () => {
 		expect(() => held.rows()).toThrow(/replaced under the run/)
 		expect(() => held.append(row("receipt", 1, 4n))).toThrow(/replaced under the run/)
 		expect(openLedger(path).rows.map((r) => r.kind)).toEqual(["reserve"])
+		held.close()
+	})
+
+	it("refuses a row whose file a save replaced while it was written, so no broadcast follows it", () => {
+		const path = join(scratchHome(), "sepolia-spend.tsv")
+		initLedger(path)
+		const held = HeldLedger.open(path)
+		onSync.hook = () => {
+			writeFileSync(`${path}.save`, text([]), { mode: 0o600 })
+			renameSync(`${path}.save`, path)
+		}
+		expect(() => held.append(row("reserve", 1, 5n))).toThrow(/replaced under the run/)
+		expect(openLedger(path).rows).toEqual([])
 		held.close()
 	})
 

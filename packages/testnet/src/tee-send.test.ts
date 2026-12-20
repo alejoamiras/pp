@@ -16,6 +16,7 @@ import {
 	SETTLE_POLLS,
 	type SendIo,
 	sendAll,
+	TIP_WEI,
 } from "./tee-send"
 import { scratchHome } from "./test-support"
 
@@ -26,6 +27,9 @@ const txs: KeyedTx[] = [
 	{ step: "two", to: TO, data: "0x02", gas: 200_000n },
 ]
 const ETH = 10n ** 18n
+const BASE_FEE = 100_000_000n
+/** What a block at the fake chain's base fee charges the fee policy's transactions. */
+const PRICE = BASE_FEE + TIP_WEI
 const blockHash = (n: bigint, fork = 0) => keccak256(`0x${n.toString(16).padStart(8, "0")}${fork.toString(16).padStart(2, "0")}`)
 
 type Chain = {
@@ -49,7 +53,7 @@ const receiptAt = (hash: Hash, block: bigint, status: "success" | "reverted" = "
 		blockNumber: block,
 		blockHash: blockHash(block, fork),
 		gasUsed: 21_000n,
-		effectiveGasPrice: 150_000_000n,
+		effectiveGasPrice: PRICE,
 		status,
 	}) as TransactionReceipt
 
@@ -57,7 +61,7 @@ const receiptAt = (hash: Hash, block: bigint, status: "success" | "reverted" = "
 function fakeIo(over: Partial<Chain> = {}, signerOf = () => account): { io: SendIo; chain: Chain; ledger: string } {
 	const chain: Chain = {
 		block: 100n,
-		baseFee: 100_000_000n,
+		baseFee: BASE_FEE,
 		balance: 2n * ETH,
 		pending: 0,
 		mines: true,
@@ -75,7 +79,11 @@ function fakeIo(over: Partial<Chain> = {}, signerOf = () => account): { io: Send
 		getBlock: async (q: { blockNumber?: bigint }) =>
 			q.blockNumber === undefined
 				? { number: chain.block, timestamp: 1_000n + chain.block, baseFeePerGas: chain.baseFee }
-				: { number: q.blockNumber, hash: blockHash(q.blockNumber, chain.orphaned.has(q.blockNumber) ? 1 : 0) },
+				: {
+						number: q.blockNumber,
+						hash: blockHash(q.blockNumber, chain.orphaned.has(q.blockNumber) ? 1 : 0),
+						baseFeePerGas: BASE_FEE,
+					},
 		getBlockNumber: async () => chain.block++,
 		getBalance: async () => chain.balance,
 		getTransactionCount: async ({ blockTag }: { blockTag?: string }) =>
@@ -125,9 +133,9 @@ describe("the keyed send loop", () => {
 		const rows = parseLedger(readFileSync(ledger, "utf8"), ledger)
 		expect(rows.map((r) => `${r.step}:${r.kind}:${r.wei}`)).toEqual([
 			`one:reserve:${100_000n * MAX_FEE_WEI}`,
-			`one:receipt:${21_000n * 150_000_000n}`,
+			`one:receipt:${21_000n * PRICE}`,
 			`two:reserve:${200_000n * MAX_FEE_WEI}`,
-			`two:receipt:${21_000n * 150_000_000n}`,
+			`two:receipt:${21_000n * PRICE}`,
 		])
 	})
 
@@ -176,10 +184,7 @@ describe("the keyed send loop", () => {
 		}
 		const [receipt] = await sendAll(io, [txs[0] as KeyedTx])
 		expect(receipt?.gasUsed).toBe(21_000n)
-		expect(parseLedger(readFileSync(ledger, "utf8"), ledger).map((r) => r.wei)).toEqual([
-			100_000n * MAX_FEE_WEI,
-			21_000n * 150_000_000n,
-		])
+		expect(parseLedger(readFileSync(ledger, "utf8"), ledger).map((r) => r.wei)).toEqual([100_000n * MAX_FEE_WEI, 21_000n * PRICE])
 	})
 
 	it("counts a receipt that stays off the canonical chain as none, and stops at the pending window with the lock released", async () => {
@@ -197,6 +202,23 @@ describe("the keyed send loop", () => {
 		expect([chain.sent.length, rowsOf(ledger)]).toEqual([1, ["one:reserve"]])
 	})
 
+	it("counts a receipt naming no block, whose block the endpoint cannot find, as none", async () => {
+		const { io, chain, ledger } = fakeIo({ mines: false })
+		const broadcast = io.broadcast
+		io.broadcast = async (signed) => {
+			const hash = await broadcast(signed)
+			chain.receipts.set(hash, { ...receiptAt(hash, chain.block), blockHash: undefined } as unknown as TransactionReceipt)
+			return hash
+		}
+		const getBlock = io.l1.getBlock
+		io.l1.getBlock = (async (q: { blockNumber?: bigint }) => {
+			if (q.blockNumber !== undefined) throw new Error("block not found")
+			return getBlock(q as never)
+		}) as typeof getBlock
+		await expect(sendAll(io, txs)).rejects.toMatchObject({ guard: "gas" })
+		expect(rowsOf(ledger)).toEqual(["one:reserve"])
+	})
+
 	it("stops after its poll bound when the read endpoint's head stalls", async () => {
 		const { io, chain, ledger } = fakeIo()
 		let reads = 0
@@ -210,7 +232,10 @@ describe("the keyed send loop", () => {
 
 	it.each([
 		["another transaction's receipt", { transactionHash: `0x${"ab".repeat(32)}` as Hash }, /answered 0xabab.*'s receipt for/],
-		["a receipt costing more than its reservation", { gasUsed: 100_001n, effectiveGasPrice: MAX_FEE_WEI }, /costs more than/],
+		["a receipt using more gas than the signed limit", { gasUsed: 100_001n }, /100001 gas at .* rule out/],
+		["a receipt using less than the intrinsic gas", { gasUsed: 0n }, /0 gas at .* rule out/],
+		["a receipt charging no price", { effectiveGasPrice: 0n }, /at 0 wei, .* rule out/],
+		["a receipt charging other than its block's base fee and the tip", { effectiveGasPrice: PRICE + 1n }, /rule out/],
 	] as const)("refuses %s, leaving the send an obligation", async (_, wrong, why) => {
 		const { io, chain, ledger } = fakeIo({ mines: false })
 		const broadcast = io.broadcast

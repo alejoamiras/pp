@@ -187,11 +187,13 @@ export class HeldLedger {
 		return parseLedger(text, this.path)
 	}
 
+	/** Appends `row`, then holds the path's check again, so a row the caller acts on is in the file still at the path. */
 	append(row: LedgerRow): void {
 		this.rows()
 		const line = lineOf(row)
 		appendText(this.fd, line)
 		this.seen += line
+		this.rows()
 	}
 
 	close(): void {

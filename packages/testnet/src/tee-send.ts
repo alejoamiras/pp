@@ -71,17 +71,34 @@ const receiptOf = (io: SendIo, hash: Hash) => io.l1.getTransactionReceipt({ hash
 /** Polls one settle may take, whatever the chain does: a read endpoint whose head stalls still ends the run. */
 export const SETTLE_POLLS = 600
 
+/** Every transaction's intrinsic gas: no real receipt reports less. */
+const INTRINSIC_GAS = 21_000n
+
+/** What EIP-1559 charges the policy's transaction in a block of base fee `base`; `undefined` without one. */
+const priceAt = (base: bigint | null | undefined): bigint | undefined =>
+	base === null || base === undefined ? undefined : base + TIP_WEI < MAX_FEE_WEI ? base + TIP_WEI : MAX_FEE_WEI
+
 /**
- * `receipt` is `hash`'s, costs no more than its reservation, and its block is the canonical one at its height.
- * @throws Error when the endpoint answers another transaction's receipt or one costing more than gas × maxFee
+ * Whether `receipt` sits in the canonical block at its height: a block the endpoint returns, whose hash is the one the
+ * receipt names. A canonical receipt must also charge between the intrinsic gas and the reserved limit, at exactly the
+ * price that block's base fee and the signed fee policy imply.
+ * @throws Error when the endpoint answers another transaction's receipt, or a canonical one charging what the signed
+ * transaction and its block rule out; the send stays an obligation either way
  */
 async function canonical(io: SendIo, hash: Hash, reserved: bigint, receipt: TransactionReceipt): Promise<boolean> {
 	if (receipt.transactionHash.toLowerCase() !== hash.toLowerCase())
 		throw new Error(`the read endpoint answered ${receipt.transactionHash}'s receipt for ${hash}: it stays an obligation`)
-	if (receipt.gasUsed * receipt.effectiveGasPrice > reserved)
-		throw new Error(`${hash}'s receipt costs more than its ${reserved} wei reservation: it stays an obligation`)
 	const block = await io.l1.getBlock({ blockNumber: receipt.blockNumber }).catch(() => undefined)
-	return block?.hash === receipt.blockHash
+	const at: unknown = block?.hash
+	const named: unknown = receipt.blockHash
+	if (typeof at !== "string" || typeof named !== "string" || at.toLowerCase() !== named.toLowerCase()) return false
+	const { gasUsed, effectiveGasPrice } = receipt
+	if (gasUsed < INTRINSIC_GAS || gasUsed * MAX_FEE_WEI > reserved || effectiveGasPrice !== priceAt(block?.baseFeePerGas))
+		throw new Error(
+			`${hash}'s receipt charges ${gasUsed} gas at ${effectiveGasPrice} wei, which its ${reserved} wei reservation and ` +
+				`block ${receipt.blockNumber}'s base fee rule out: it stays an obligation`,
+		)
+	return true
 }
 
 /**

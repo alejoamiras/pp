@@ -9,7 +9,7 @@ import { RUN_KEYS } from "../keys"
 import { openLedger } from "../sepolia-spend"
 import { attestedEnclave } from "../tee-attestation"
 import { assertDeadline, planRegistration } from "../tee-register"
-import { reconcileOnly, sendAll } from "../tee-send"
+import { CONFIRMATIONS, reconcileOnly, sendAll } from "../tee-send"
 import { checkedTargets, type Full, TEE_REGISTRY_ABI } from "../tee-targets"
 import { cliArgs, guarded, logLine, report } from "./common"
 import { keyedSendIo } from "./keyed-send"
@@ -36,14 +36,23 @@ export async function teeRegister(argv: string[], measured: Hex, env: NodeJS.Pro
 	assertRegistryPcr0(mode, e.attestation.pcrs.PCR0, measured)
 	const targets = await checkedTargets(g.l1, g.d as Full, e.attestation.pcrs.PCR0)
 	const t = BigInt(Math.floor(e.attestation.timestampMs / 1000))
-	const registered = () =>
-		g.l1.readContract({ address: targets.registry, abi: TEE_REGISTRY_ABI, functionName: "isTeeRegistered", args: [e.tee] })
+	// Read at the confirmations a receipt needs, so a registration a reorganization may still take back does not count.
+	const registered = async () =>
+		g.l1.readContract({
+			address: targets.registry,
+			abi: TEE_REGISTRY_ABI,
+			functionName: "isTeeRegistered",
+			args: [e.tee],
+			blockNumber: (await g.l1.getBlockNumber()) - CONFIRMATIONS,
+		})
 	const signer = () => privateKeyToAccount(readKeys(RUN_KEYS["tee-register"], mode, { env }, l1AddressOf).L1_DEPLOYER_KEY as Hex)
 	const io = keyedSendIo(g, signer, values.ledger, "tee-register", logLine)
 	if (await registered()) {
 		await reconcileOnly(io)
-		report("tee-registered", { tee: e.tee, registry: targets.registry, sent: 0 })
-		return 0
+		if (await registered()) {
+			report("tee-registered", { tee: e.tee, registry: targets.registry, sent: 0 })
+			return 0
+		}
 	}
 	const txs = await planRegistration(g.l1, targets, e)
 	assertDeadline(t, (await g.l1.getBlock({ blockTag: "latest" })).timestamp, txs.length, true)
