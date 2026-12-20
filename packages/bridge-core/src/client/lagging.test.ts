@@ -1,3 +1,5 @@
+import { boundedHttp } from "@pp/l1-http"
+import { rpcServers } from "@pp/l1-http/testing"
 import { createPublicClient, custom } from "viem"
 import { describe, expect, it, onTestFinished, vi } from "vitest"
 import { foreignError } from "../test/client-fakes"
@@ -111,4 +113,31 @@ describe("lagging-backend retries", () => {
 		expect(await result).toBe("ok")
 		expect(at.slice(1).map((t, i) => t - at[i]!)).toEqual([40, 40])
 	})
+})
+
+/**
+ * testnet's `reread` takes these words, in an error's message or details anywhere along its cause chain, for a backend
+ * that lacks the block a read named, and reads again. A copy: a change to that pattern is checked here by hand.
+ */
+const REREAD_MISSING_BLOCK =
+	/block not found|header (?:for hash \S+ )?not found|unknown block|not currently canonical|non-?canonical|block at (?:hash|number) \S+ could not be found/i
+
+it("reads an eth_getLogs answer over l1-http's cap once, as neither a lagging backend's nor a missing block's", async () => {
+	const servers = rpcServers()
+	onTestFinished(() => servers.close())
+	let requests = 0
+	const url = await servers.serve((_, res) => {
+		requests++
+		res.writeHead(200, { "content-type": "application/json", "content-length": String(11 * 1024 * 1024) }).write("{")
+	})
+	const client = createPublicClient({ transport: laggingTolerant(boundedHttp(url, { timeout: 10_000 }), 1), ccipRead: false })
+	const err = await client.getLogs({ fromBlock: 1n, toBlock: 1_000n }).catch((e: unknown) => e)
+	expect(err).toMatchObject({ code: -32602 })
+	expect(isLagging(err)).toBe(false)
+	expect(requests).toBe(1)
+	for (let c: unknown = err; typeof c === "object" && c !== null; c = (c as { cause?: unknown }).cause) {
+		const { name, message, details } = c as { name?: unknown; message?: unknown; details?: unknown }
+		expect(name).not.toBe("BlockNotFoundError")
+		expect(`${String(message)} ${String(details)}`).not.toMatch(REREAD_MISSING_BLOCK)
+	}
 })

@@ -44,6 +44,26 @@ function clampRetryAfter(headers: Headers, maxS: number): Headers {
 	return clamped
 }
 
+/**
+ * What an `eth_getLogs` answer over the cap becomes: the JSON-RPC error a provider gives a log answer too large to send.
+ * viem does not retry it, and the pool SDK splits the range on it, which no error raised here could make it do: the SDK
+ * tests errors by the classes of its own copy of viem.
+ */
+const OVER_CAP_LOGS = { code: -32602, message: `eth_getLogs answer over the client's ${MAX_BODY_BYTES / 1024 / 1024} MiB cap` }
+
+/** The id of `body` when it is one JSON-RPC `eth_getLogs` request with a number or string id; else undefined. */
+function getLogsId(body: unknown): number | string | undefined {
+	if (typeof body !== "string") return undefined
+	try {
+		const req = JSON.parse(body) as unknown
+		if (typeof req !== "object" || req === null || Array.isArray(req)) return undefined
+		const { method, id } = req as { method?: unknown; id?: unknown }
+		return method === "eth_getLogs" && (typeof id === "number" || typeof id === "string") ? id : undefined
+	} catch {
+		return undefined
+	}
+}
+
 /** Statuses in 200–599 whose answer has no body: a Response built with one, even empty, throws. */
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([204, 205, 304])
 
@@ -97,7 +117,9 @@ async function readBody(
  * `fetch`, resolving only once the whole body is read. viem clears its request timeout when `fetch` resolves and reads
  * the body after it, so a body that stalls after its headers would hold the read, and every read queued behind it, for
  * good; read here, the body is inside that timeout, whose abort ends the read. A Retry-After past `maxRetryAfterS` is
- * clamped to it. For a viem `http` that {@link boundedHttp} cannot build, as another copy of viem's: its `fetchFn`.
+ * clamped to it. A body over the cap is refused, except that one JSON-RPC `eth_getLogs` request's answer over the cap
+ * becomes a -32602 error answer with its id. For a viem `http` that {@link boundedHttp} cannot build, as another copy of
+ * viem's: its `fetchFn`.
  */
 export function boundedFetch(maxRetryAfterS = MAX_RETRY_AFTER_S) {
 	return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -107,7 +129,13 @@ export function boundedFetch(maxRetryAfterS = MAX_RETRY_AFTER_S) {
 			await res.body?.cancel().catch(() => {})
 			return new Response(null, meta)
 		}
-		return new Response(await readBody(res as Response & { body: ReadableStream<Uint8Array> }, init?.signal), meta)
+		try {
+			return new Response(await readBody(res as Response & { body: ReadableStream<Uint8Array> }, init?.signal), meta)
+		} catch (e) {
+			const id = e instanceof ResponseBodyTooLargeError ? getLogsId(init?.body) : undefined
+			if (id === undefined) throw e
+			return Response.json({ jsonrpc: "2.0", id, error: OVER_CAP_LOGS })
+		}
 	}
 }
 
@@ -115,7 +143,8 @@ export function boundedFetch(maxRetryAfterS = MAX_RETRY_AFTER_S) {
  * viem's `http` at `url` with every wait on an answer bounded: each attempt, its body included, within `timeout`; a body
  * within 10 MiB, refused on its announced length before any of it is read; a retry's Retry-After within
  * `maxRetryAfterS`. Every answer with a status in 200–599 reaches viem as viem's own fetch would have delivered it, so
- * viem's errors and retries are unchanged. A read that never answers fails after `retryCount + 1` timeouts and viem's
+ * viem's errors and retries are unchanged, but for one: an `eth_getLogs` answer over the cap reaches it as a -32602 error
+ * answer, which viem does not retry and a log scan can split its range on. A read that never answers fails after `retryCount + 1` timeouts and viem's
  * backoff between them (about 4 × `timeout` + 1 s at the defaults); a retry after an error answer that names a
  * Retry-After waits up to `maxRetryAfterS` instead of the backoff.
  *

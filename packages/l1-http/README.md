@@ -31,6 +31,12 @@ body is read, and anything else past the cap is refused at the cap. An abort can
 not the runtime closes the stream. Every answer with a status in 200–599 reaches viem as viem's own fetch would deliver
 it, so viem's errors and retry rules are unchanged.
 
+One answer differs: an `eth_getLogs` answer over the cap, to a single JSON-RPC request with a number or string id,
+reaches viem as a `-32602` error answer carrying that id, the code a provider gives a log answer too large to send.
+viem does not retry it, so the oversized answer is fetched once, and the pool SDK splits the block range on it. A
+scanner that reads fixed windows fails on it as it failed on the refused body. A batch, any other method and a body
+that is not JSON-RPC are refused as before.
+
 Wrappers that spread the transport (`laggingTolerant`, pool-client's `recordingHeads`) keep its `key`,
 `BOUNDED_HTTP_KEY`. Each caller pins its transport's key and timeout in a test. A wrapper that retries on its own
 multiplies the bound: `laggingTolerant` retries a block read up to 3 more times.
