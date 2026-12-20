@@ -1,3 +1,4 @@
+import { L1_LOG_WINDOW } from "@pp/l1-http"
 import type { Address, Hash, Hex, PublicClient } from "viem"
 import { BaseError, ContractFunctionRevertedError, decodeEventLog, getAbiItem, hexToBigInt, isHex, RawContractError } from "viem"
 import { bridgeMessageKey, type MessageEndpoints } from "@pp/bridge-spec/aztec"
@@ -43,9 +44,6 @@ export async function freshHead(c: Pick<PublicClient, "request">): Promise<bigin
 	return hexToBigInt(await c.request({ method: "eth_blockNumber" }))
 }
 
-/** Log queries stay within what public RPCs accept. */
-const LOG_WINDOW = 10_000n
-
 /** `query`'s unremoved logs from `from` to `head`, in fixed windows; stops at the first window holding any if `first`. */
 export async function windowedLogs<L extends { removed: boolean }>(
 	from: bigint,
@@ -54,8 +52,8 @@ export async function windowedLogs<L extends { removed: boolean }>(
 	query: (fromBlock: bigint, toBlock: bigint) => Promise<L[]>,
 ): Promise<L[]> {
 	const found: L[] = []
-	for (let lo = from; lo <= head; lo += LOG_WINDOW) {
-		const hi = lo + LOG_WINDOW - 1n < head ? lo + LOG_WINDOW - 1n : head
+	for (let lo = from; lo <= head; lo += L1_LOG_WINDOW) {
+		const hi = lo + L1_LOG_WINDOW - 1n < head ? lo + L1_LOG_WINDOW - 1n : head
 		found.push(...(await query(lo, hi)).filter((l) => !l.removed))
 		if (first && found.length) break
 	}

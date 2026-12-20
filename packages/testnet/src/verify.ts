@@ -2,6 +2,7 @@
  * The read-only checks `verify-deployment` and `seed` run. Each returns what it compared, or throws a
  * `VerifyError` naming the first disagreement; none signs or writes.
  */
+import { L1_LOG_WINDOW } from "@pp/l1-http"
 import {
 	type Address,
 	decodeAbiParameters,
@@ -117,8 +118,6 @@ export async function checkDepositDebit(
 }
 
 const INITIALIZED = parseAbiItem("event Initialized(uint64 version)")
-/** The widest `eth_getLogs` range both pinned L1 endpoints accept. */
-const LOG_WINDOW = 10_000n
 
 /**
  * Discovery starts at `deployBlock`, so no pool event may precede it and the endpoint must serve logs
@@ -138,7 +137,7 @@ export async function checkDeployBlock(l1: PublicClient, p: PoolBindings & { dep
 		if (code !== undefined && code !== "0x") throw new VerifyError("deploy block", `the ${name} ${address} has code at block ${before}`)
 	}
 	const head = await l1.getBlockNumber()
-	const toBlock = p.deployBlock + LOG_WINDOW - 1n < head ? p.deployBlock + LOG_WINDOW - 1n : head
+	const toBlock = p.deployBlock + L1_LOG_WINDOW - 1n < head ? p.deployBlock + L1_LOG_WINDOW - 1n : head
 	const logs = await l1.getLogs({ address: p.poolVault, event: INITIALIZED, fromBlock: p.deployBlock, toBlock }).catch((e: unknown) => {
 		throw new VerifyError("deploy block", `the endpoint serves no logs from block ${p.deployBlock}: ${firstLine(e)}`)
 	})

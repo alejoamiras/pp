@@ -56,6 +56,7 @@
 		"up": "bun src/cli.ts up"
 	},
 	"dependencies": {
+		"@pp/l1-http": "workspace:*",
 		"@pp/pool-client": "workspace:*",
 		"@pp/run-isolation": "workspace:*",
 		"viem": "catalog:pool"

@@ -10,6 +10,13 @@ const MAX_BODY_BYTES = 10 * 1024 * 1024
  */
 const MAX_RETRY_AFTER_S = 5
 
+/**
+ * The widest `eth_getLogs` block range a log scan asks a pinned L1 endpoint for: the largest the keyless Sepolia gateway
+ * was measured to serve on 2026-12-20. It refused 5,000 and 10,000 blocks with `-32602 invalid params`, a limit its
+ * documentation does not list.
+ */
+export const L1_LOG_WINDOW = 1_000n
+
 /** The `key` of every {@link boundedHttp} transport, kept by wrappers that spread the transport: a caller's pin reads it. */
 export const BOUNDED_HTTP_KEY = "bounded-http"
 

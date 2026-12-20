@@ -136,13 +136,13 @@ describe("the deploy block", () => {
 	it("refuses an older keystore, a pruned endpoint, a missing Initialized log and block 0", async () => {
 		await expect(checkDeployBlock(chain({ codeAt: a(7), logsAt: D }), pool)).rejects.toThrow(/keystore .* has code at block 4999999/)
 		await expect(checkDeployBlock(chain({ pruned: true }), pool)).rejects.toThrow(/serves no state at block 4999999/)
-		await expect(checkDeployBlock(chain(), pool)).rejects.toThrow(/no Initialized log in blocks 5000000 to 5009999/)
+		await expect(checkDeployBlock(chain(), pool)).rejects.toThrow(/no Initialized log in blocks 5000000 to 5000999/)
 		await expect(checkDeployBlock(chain({ logsAt: 1n }), { ...pool, deployBlock: 0n })).rejects.toThrow(/scan from genesis/)
 		await expect(checkDeployBlock(chain({ logsFail: true }), pool)).rejects.toThrow(
 			/serves no logs from block 5000000: range too large$/,
 		)
 		await expect(checkDeployBlock(chain({ logsAt: null }), pool)).rejects.toThrow(/no Initialized log/)
-		await expect(checkDeployBlock(chain({ head: D + 10_000n }), pool)).rejects.toThrow(/in blocks 5000000 to 5009999$/)
+		await expect(checkDeployBlock(chain({ head: D + 1_000n }), pool)).rejects.toThrow(/in blocks 5000000 to 5000999$/)
 		await expect(checkDeployBlock(chain({ head: D + 5n }), pool)).rejects.toThrow(/in blocks 5000000 to 5000005$/)
 	})
 })

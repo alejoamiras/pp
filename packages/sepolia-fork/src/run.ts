@@ -14,8 +14,12 @@ import { ENDPOINT_RETRIES, hostOf, httpRpc, type Rpc } from "./rpc.ts"
 import { assertFork } from "./writer.ts"
 
 export const RUNS_DIR = join(homedir(), ".cache/pp/fork/runs")
-/** The whole run, preflight to teardown; past it the run fails and tears down whatever it started. */
-export const RUN_DEADLINE_MS = 10 * 60_000
+/**
+ * The whole run, preflight to teardown; past it the run fails and tears down whatever it started. The user's sync
+ * reads the pool's logs from its deployment in 1,000-block windows, about 1,270 per scan: 2 minutes at 10,000-block
+ * windows, so about 20 at today's.
+ */
+export const RUN_DEADLINE_MS = 30 * 60_000
 const SETTLE_MS = 5_000
 const noop = () => {}
 

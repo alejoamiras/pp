@@ -42,4 +42,7 @@ multiplies the bound: `laggingTolerant` retries a block read up to 3 more times.
 - An answer whose status lies outside 200–599 cannot be rebuilt as a `Response`. It reaches viem as an
   `HttpRequestError` without its status, which viem retries.
 
+`L1_LOG_WINDOW` is the widest `eth_getLogs` block range a log scan asks for; every L1 log scan in the repository
+windows by it.
+
 `@pp/l1-http/testing` (Bun and Node only) holds the local JSON-RPC server these tests use, with a stalled-body answer.

@@ -57,7 +57,7 @@ describe("findDeposit", () => {
 			log({ block: 160n, tx: W(0xd0), key: W(0xd1), index: 2n, address: A(0xee) }),
 			log({ block: 170n, tx: W(0xd8), key: W(0xd9), index: 3n, amount: 1n }),
 			log({ block: 180n, tx: W(0xe0), key: W(0xe1), index: 4n }),
-			log({ block: 5_200n, tx: W(0xf0), key: W(0xf1), index: 5n }),
+			log({ block: 1_200n, tx: W(0xf0), key: W(0xf1), index: 5n }),
 		]
 		const txs: Record<Hex, { from: Address; nonce: number }> = {
 			[W(0xc0)]: { from: OTHER, nonce: 9 },
@@ -71,7 +71,7 @@ describe("findDeposit", () => {
 				return logs.filter((l) => l.blockNumber >= fromBlock && l.blockNumber <= toBlock)
 			},
 			getTransaction: async ({ hash }: { hash: Hex }) => txs[hash],
-			getBlockNumber: async () => 5_300n,
+			getBlockNumber: async () => 1_300n,
 		} as unknown as PublicClient
 		const io = l1Io({
 			l1,
@@ -80,12 +80,12 @@ describe("findDeposit", () => {
 			deployer: DEPLOYER,
 			c: { portal: PORTAL, fee: A(1), handler: A(2), inbox: A(3), mintAmount: 1000n },
 		})
-		expect(await io.findDeposit(J, 5_199n)).toBeUndefined()
+		expect(await io.findDeposit(J, 1_199n)).toBeUndefined()
 		expect(windows).toEqual([
-			[100n, 5_099n],
-			[5_100n, 5_199n],
+			[100n, 1_099n],
+			[1_100n, 1_199n],
 		])
-		expect(await io.findDeposit(J, "latest")).toEqual({ txHash: W(0xf0), key: W(0xf1), index: 5n, block: 5_200n })
+		expect(await io.findDeposit(J, "latest")).toEqual({ txHash: W(0xf0), key: W(0xf1), index: 5n, block: 1_200n })
 	})
 })
 
