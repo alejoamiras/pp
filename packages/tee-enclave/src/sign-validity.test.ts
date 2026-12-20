@@ -511,10 +511,13 @@ describe("an enclave process under the image's policy", () => {
 /**
  * What the memory test lets the enclave grow by: every connection's frame, held twice while its chunks are joined, and,
  * for each worker, whose heap keeps the pages of its largest parses, the pool's in-flight bytes held as the request and
- * its parse at about 7 times its size. At four workers the test grew by 1.2 to 1.4 GB; without the structural cap on the
+ * its parse at about 7 times its size. At four workers the test grew by 1.3 to 1.9 GB; without the structural cap on the
  * sealed request, by 2.6 to 2.9 GB, and without the pool's bound, by 4.3 GB.
  */
 const MEMORY_GROWTH_MAX = 2 * SERVER_LIMITS.maxConnections * MAX_MESSAGE_SIZE + MAX_REQUEST_WORKERS * 8 * IN_FLIGHT_BYTES_MAX
+
+/** The longest string a request may hold (`MAX_WIRE_STRING` in tee-policy); a longer one is refused before the check. */
+const WIRE_STRING_MAX = 2048
 
 /** The resident set's high-water mark of process `pid`, in bytes, from Linux's `/proc`. */
 const peakRss = (pid: number) => Number(/VmHWM:\s+(\d+) kB/.exec(readFileSync(`/proc/${pid}/status`, "utf8"))![1]) * 1024
@@ -528,14 +531,20 @@ describe.skipIf(process.platform !== "linux")("an enclave process under requests
 		const { sealedFrame } = await sealedClient(enclave.port)
 		// A request the policy passes, carrying an extra key the schema strips: the parse holds its tree for the whole check.
 		const params = jsonStringify(await stubValidityRequest({ nullifiers: [5n] }))
-		// Each passes the structural cap by a little and fills the byte cap with one string: the most a parse can hold.
-		const tiny = SEALED_REQUEST_STRUCTURE_MAX - 400
+		// Each stays just under the structural cap and fills the byte cap with the longest strings the schema takes: the
+		// most a parse can hold that the policy then checks.
+		const cap = RPC_METHODS.signValidity.maxBytes
+		const tiny = SEALED_REQUEST_STRUCTURE_MAX - 400 - Math.ceil(cap / (WIRE_STRING_MAX + 3))
 		const shapes = [`[${"{},".repeat(tiny / 2 - 1)}{}]`, `${"[".repeat(tiny)}${"]".repeat(tiny)}`]
+		const piece = `"${"x".repeat(WIRE_STRING_MAX)}"`
 		const sends = await Promise.all(
 			shapes.map((junk) => {
-				const head = `{"method":"signValidity","params":{"junk":${junk},"fill":"`
-				const fill = "x".repeat(RPC_METHODS.signValidity.maxBytes - head.length - params.length - 4)
-				return sealedFrame(`${head}${fill}",${params.slice(1)}}`)
+				const [head, tail] = [`{"method":"signValidity","params":{"junk":${junk},"fill":[`, `],${params.slice(1)}}`]
+				const room = cap - head.length - tail.length
+				const fill = Array<string>(Math.floor((room + 1) / (piece.length + 1)))
+					.fill(piece)
+					.join(",")
+				return sealedFrame(`${head}${fill}${" ".repeat(room - fill.length)}${tail}`)
 			}),
 		)
 		const before = currentRss(pid)
