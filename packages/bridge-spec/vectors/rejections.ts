@@ -27,7 +27,7 @@ export type Rejection = {
 	error: SpecErrorCode
 }
 
-const w = (v: bigint) => `0x${v.toString(16).padStart(64, "0")}`
+const w = (v: bigint): `0x${string}` => `0x${v.toString(16).padStart(64, "0")}`
 const P = BN254_P
 const ALL: readonly Lang[] = ["ts", "sol", "nr"]
 const TS_SOL: readonly Lang[] = ["ts", "sol"]
@@ -55,9 +55,9 @@ const S1_PAYLOAD = encodeValidityPayloadV1({
 	kind: "screened",
 	linkHash: w(0x1111n),
 	anchorBlockHash: w(0x2222n),
-	signerKey: `0x${"33".repeat(64)}`,
+	signerKey: `0x${"33".repeat(64)}` as const,
 	registrationLeafIndex: 5n,
-	signature: `0x${"44".repeat(64)}1b`,
+	signature: `0x${"44".repeat(64)}1b` as const,
 	requiredNullifiers: [w(1n)],
 	siloedNoteHashes: [w(2n)],
 	exitMessageHashes: [],

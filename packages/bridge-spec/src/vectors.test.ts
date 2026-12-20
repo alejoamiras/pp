@@ -91,6 +91,7 @@ const FLOORS: Record<string, number> = {
 	validity: 18,
 	validitySignature: 9,
 	registerSigner: 12,
+	validityDiscovery: 20,
 }
 const TS_REJECTION_CODES = [
 	"SecretHashOutOfRange",
@@ -108,7 +109,7 @@ const TS_REJECTION_CODES = [
 	"DaMalformed",
 ]
 
-type Row = Record<string, string | number | string[] | readonly string[]>
+type Row = Record<string, string | number | boolean | string[] | readonly string[]>
 const VECTORS_PATH = process.env.BRIDGE_SPEC_VECTORS ?? resolve(__dirname, "../vectors/v1.json")
 const V = JSON.parse(readFileSync(VECTORS_PATH, "utf8")) as Record<string, Row[]> & { counts: Record<string, number> }
 
@@ -407,6 +408,51 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 				secp256k1.verify(new secp256k1.Signature(rs.r, rs.s), hexToBytes(validityDigestV1(v)), key, { lowS: true, prehash: false })
 			expect(verifies, at).toBe((r as unknown as { accepted: boolean }).accepted)
 			expect(decodeValidityPayloadV1(encodeValidityPayloadV1(v)), at).toEqual(v)
+		})
+	})
+
+	const discoveryRecord = (payload: bigint[]): ValidityV1 | undefined => {
+		try {
+			return payload.length === 0 ? undefined : decodeValidityPayloadV1(payload)
+		} catch {
+			return undefined
+		}
+	}
+	const signedUnderKey = (v: ValidityV1) => {
+		const rs = canonicalSignatureV1(v.signature)
+		const key = hexToBytes(`0x04${v.signerKey.slice(2)}`)
+		return (
+			rs !== undefined &&
+			secp256k1.verify(new secp256k1.Signature(rs.r, rs.s), hexToBytes(validityDigestV1(v)), key, { lowS: true, prehash: false })
+		)
+	}
+	const registeredIn = async (r: Row, v: ValidityV1) => {
+		const core = {
+			teeRegistry: s(r.teeRegistry),
+			chainId: b(r.chainId),
+			teeL2Recipient: s(r.teeL2Recipient),
+			rollupVersion: b(r.rollupVersion),
+		}
+		const leaf = async () => (await registerSignerLeaf(core, hexToBytes(v.signerKey), v.registrationLeafIndex)).toString()
+		return v.registrationLeafIndex < 1n << 36n && r.rootMatches === true && (await leaf()) === r.registeredLeaf
+	}
+	// Discovery's verdict from the spec's readers, check by check in its order: the first refusal, or 0 when taken.
+	async function discoveryVerdict(r: Row): Promise<number> {
+		const list = (k: string) => (r[k] as Hex[]).map(b)
+		const within = (items: readonly Hex[], set: bigint[]) => items.every((x) => b(x) !== 0n && set.includes(b(x)))
+		const v = discoveryRecord(list("payload"))
+		if (v === undefined) return 1
+		if (v.linkHash !== s(r.linkHash)) return 2
+		if (v.siloedNoteHashes.filter((h) => b(h) === b(r.siloedNoteHash)).length !== 1) return 3
+		if (!within(v.requiredNullifiers, list("nullifiers"))) return 4
+		if (!within(v.exitMessageHashes, list("exits"))) return 5
+		if (!(await registeredIn(r, v))) return 6
+		return signedUnderKey(v) ? 0 : 7
+	}
+
+	it("validityDiscovery", async () => {
+		await forEachRowAsync("validityDiscovery", async (r, at) => {
+			expect(await discoveryVerdict(r), at).toBe(Number(r.refusal))
 		})
 	})
 

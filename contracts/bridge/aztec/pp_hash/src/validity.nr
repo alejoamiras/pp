@@ -11,8 +11,11 @@ use aztec::hash::{compute_l1_to_l2_message_hash, compute_secret_hash};
 use aztec::protocol::{
     abis::private_log::PrivateLog,
     address::{AztecAddress, EthAddress},
-    constants::{MAX_L2_TO_L1_MSGS_PER_TX, MAX_NOTE_HASHES_PER_TX, MAX_NULLIFIERS_PER_TX},
+    blob_data::TxEffect,
+    constants::{L1_TO_L2_MSG_TREE_HEIGHT, MAX_L2_TO_L1_MSGS_PER_TX, MAX_NOTE_HASHES_PER_TX, MAX_NULLIFIERS_PER_TX},
     hash::sha256_to_field,
+    merkle_tree::root::root_from_sibling_path,
+    traits::{Deserialize, Serialize},
 };
 
 /// The payload's fixed fields, before its three length-prefixed lists.
@@ -294,4 +297,122 @@ pub unconstrained fn register_signer_leaf(
         compute_secret_hash([0]),
         index,
     )
+}
+
+/// What a PXE takes a token's protected outputs under: S1s of one link, signed by a key that link's TEE registry
+/// registered with its L2 recipient.
+#[derive(Deserialize, Eq, Serialize)]
+pub struct DiscoveryPin {
+    pub tee_registry: EthAddress,
+    pub tee_l2_recipient: AztecAddress,
+    /// `linkHashV1`'s high and low 128 bits.
+    pub link_hash: [Field; 2],
+}
+
+/// `output_refusal`'s verdicts: taken, or the first check refused.
+pub global OUTPUT_TAKEN: u8 = 0;
+pub global REFUSED_DA: u8 = 1;
+pub global REFUSED_LINK: u8 = 2;
+pub global REFUSED_LISTING: u8 = 3;
+pub global REFUSED_NULLIFIERS: u8 = 4;
+pub global REFUSED_EXITS: u8 = 5;
+pub global REFUSED_REGISTRATION: u8 = 6;
+pub global REFUSED_SIGNATURE: u8 = 7;
+
+/// A registration witness lookup: the leaf's index and sibling path in the L1→L2 tree, if it holds the leaf.
+pub type RegistrationWitness = Option<(Field, [Field; L1_TO_L2_MSG_TREE_HEIGHT])>;
+
+/// Whether every item is nonzero and in `set`: a transaction effect pads its arrays with zeros, so a zero item would
+/// match padding.
+unconstrained fn all_within<let M: u32, let N: u32>(items: BoundedVec<Field, M>, set: [Field; N]) -> bool {
+    let mut ok = true;
+    for i in 0..M {
+        if i < items.len() {
+            let item = items.get_unchecked(i);
+            let mut found = false;
+            for j in 0..N {
+                found |= set[j] == item;
+            }
+            ok &= (item != 0) & found;
+        }
+    }
+    ok
+}
+
+unconstrained fn count_of<let M: u32>(items: BoundedVec<Field, M>, x: Field) -> u32 {
+    let mut count = 0;
+    for i in 0..M {
+        if (i < items.len()) & (items.get_unchecked(i) == x) {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// Whether the L1→L2 tree with root `root` holds `pin`'s registration of `s1`'s key at `s1`'s index: the leaf is
+/// rebuilt at that index and its witness folded from it, so the index the S1 names is checked, never trusted.
+unconstrained fn registered<Env>(
+    pin: DiscoveryPin,
+    s1: ValidityRecord,
+    chain_id: Field,
+    version: Field,
+    root: Field,
+    witness_of: unconstrained fn[Env](Field) -> RegistrationWitness,
+) -> bool {
+    let index = s1.registration_leaf_index;
+    // Folding takes the index's low bits only, and fails on an index past the tree.
+    if (index as u64) < (1 << L1_TO_L2_MSG_TREE_HEIGHT as u64) {
+        let leaf = register_signer_leaf(pin.tee_registry, chain_id, pin.tee_l2_recipient, version, s1.key, index);
+        let witness = witness_of(leaf);
+        witness.is_some() & (root_from_sibling_path(leaf, index, witness.unwrap_unchecked().1) == root)
+    } else {
+        false
+    }
+}
+
+/// The first check a protected output with siloed note hash `siloed_note_hash` fails under the S1 its transaction
+/// `effect` publishes under `siloed_tag`, or `OUTPUT_TAKEN`. In order: the S1 reads as `decodeValidityLogsV1` reads
+/// it; its link hash is the pinned one; it lists the output exactly once; its required nullifiers and its exits are
+/// all among the effect's; the pinned registry registered its key with the pinned recipient at its index, by a
+/// witness from `witness_of` that folds to `l1_to_l2_root`; and its signature verifies under that key. `chain_id`,
+/// `version` and `l1_to_l2_root` come from the reader's synced header. The key is on the curve once registered, so the
+/// signature, whose verification assumes it, runs last.
+///
+/// The S1's anchor is not checked: the token's `emit_validity` proves it is a block of the transaction's own chain.
+pub unconstrained fn output_refusal<Env>(
+    pin: DiscoveryPin,
+    siloed_note_hash: Field,
+    effect: TxEffect,
+    siloed_tag: Field,
+    chain_id: Field,
+    version: Field,
+    l1_to_l2_root: Field,
+    witness_of: unconstrained fn[Env](Field) -> RegistrationWitness,
+) -> u8 {
+    let payload = validity_payload_from_logs(effect.private_logs, siloed_tag);
+    let record = if payload.is_some() {
+        decode_validity_payload(payload.unwrap_unchecked())
+    } else {
+        Option::none()
+    };
+    if record.is_none() {
+        REFUSED_DA
+    } else {
+        let s1 = record.unwrap_unchecked();
+        if s1.link_hash != pin.link_hash {
+            REFUSED_LINK
+        } else if count_of(s1.siloed_note_hashes, siloed_note_hash) != 1 {
+            REFUSED_LISTING
+        } else if !all_within(s1.required_nullifiers, effect.nullifiers) {
+            REFUSED_NULLIFIERS
+        } else if !all_within(s1.exit_message_hashes, effect.l2_to_l1_msgs) {
+            REFUSED_EXITS
+        } else if !registered(pin, s1, chain_id, version, l1_to_l2_root, witness_of) {
+            REFUSED_REGISTRATION
+        } else if !signature_verifies(s1.key, s1.r, s1.s, s1.v, validity_digest_v1(s1)) {
+            REFUSED_SIGNATURE
+        } else {
+            OUTPUT_TAKEN
+        }
+    }
 }

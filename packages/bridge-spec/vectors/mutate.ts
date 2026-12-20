@@ -45,6 +45,7 @@ const WIRE_TARGET: Record<string, string> = {
 	validity: "digest",
 	validitySignature: "signature",
 	registerSigner: "leaf",
+	validityDiscovery: "refusal",
 }
 
 /**
@@ -245,6 +246,7 @@ const NR_SECTION_OF: Record<string, string> = {
 	v1_validity_record: "validity",
 	v1_validity_signature: "validitySignature",
 	v1_register_signer: "registerSigner",
+	v1_validity_discovery: "validityDiscovery",
 }
 
 /** Copies keystone and its path dependencies (no target/) so the generated module can be swapped. */
