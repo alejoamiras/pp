@@ -45,26 +45,58 @@ export type ChildEnclave = { child: ChildProcess; port: number; output: () => st
 /** A shared-memory ring of bb.js's native sync server, with the inode its caller maps, so only that file is ever removed. */
 export type Ring = { path: string; inode: number }
 
-/** The rings `pid` shares with the native `bb` processes bb.js started for it: each is named for its caller. */
+const code = (err: unknown) => (err as NodeJS.ErrnoException).code
+const reason = (err: unknown) => (err instanceof Error ? err.message : String(err))
+
+/**
+ * The rings `pid` shares with the native `bb` processes bb.js started for it: each is named for its caller. None once
+ * `pid` has gone; throws when its maps cannot be read.
+ */
 export function ringsOf(pid: number): Ring[] {
+	let maps: string
 	try {
-		const rings = new Map<string, number>()
-		for (const line of readFileSync(`/proc/${pid}/maps`, "utf8").split("\n")) {
-			const [, , , , inode, path] = line.trim().split(/\s+/)
-			if (path?.startsWith(`/dev/shm/bb-sync-${pid}-`)) rings.set(path, Number(inode))
-		}
-		return [...rings].map(([path, inode]) => ({ path, inode }))
-	} catch {
-		return []
+		maps = readFileSync(`/proc/${pid}/maps`, "utf8")
+	} catch (err) {
+		if (code(err) === "ENOENT") return []
+		throw err
+	}
+	const rings = new Map<string, number>()
+	for (const line of maps.split("\n")) {
+		const [, , , , inode, path] = line.trim().split(/\s+/)
+		if (path?.startsWith(`/dev/shm/bb-sync-${pid}-`)) rings.set(path, Number(inode))
+	}
+	return [...rings].map(([path, inode]) => ({ path, inode }))
+}
+
+/** Whether `ring.path` still names the file recorded; another file there since is not ours. A failed check says why. */
+function check(ring: Ring): "there" | "gone" | string {
+	try {
+		return statSync(ring.path).ino === ring.inode ? "there" : "gone"
+	} catch (err) {
+		return code(err) === "ENOENT" ? "gone" : `${ring.path} (${reason(err)})`
 	}
 }
 
-function stillThere(ring: Ring): boolean {
-	try {
-		return statSync(ring.path).ino === ring.inode
-	} catch {
-		return false
+const present = (rings: Map<string, Ring>) => [...rings.values()].filter((r) => check(r) !== "gone")
+
+/** Removes, by inode, each of `rings` still there: the rings removed, and each it could not check or remove. */
+function removeStale(rings: Map<string, Ring>): { removed: Ring[]; failed: string[] } {
+	const removed: Ring[] = []
+	const failed: string[] = []
+	for (const ring of rings.values()) {
+		const state = check(ring)
+		if (state !== "there") {
+			if (state !== "gone") failed.push(state)
+			continue
+		}
+		try {
+			rmSync(ring.path)
+			removed.push(ring)
+		} catch (err) {
+			if (code(err) !== "ENOENT") failed.push(`${ring.path} (${reason(err)})`)
+		}
 	}
+	return { removed, failed }
 }
 
 /**
@@ -84,11 +116,20 @@ const SETTLED_MS = GROUP_GRACE_MS + KILL_SETTLE_MS + 1_000
 /** The timeout a file's `afterAll(reapChildEnclaves, …)` needs: a reap can take its grace and then its settling. */
 export const REAP_TIMEOUT_MS = REAP_GRACE_MS + SETTLED_MS + 5_000
 
-/** How an enclave's group ended: the recorded rings it left and settling removed, and what, if anything, went wrong. */
-type Settled = { pgid: number; stale: Ring[]; problem?: string }
+/** How an enclave's group ended: the recorded rings settling removed, and what, if anything, went wrong. */
+type Settled = { pgid: number; removed: Ring[]; problem?: string }
 
-/** A spawned enclave, the rings it was seen to map while it ran, and its group's end once the enclave has exited. */
-type Spawned = { child: ChildProcess; rings: Map<string, Ring>; exited: Promise<void>; settled: Promise<Settled> }
+/**
+ * A spawned enclave: the rings it was seen to map while it ran, what went wrong stopping or reading it, and its group's
+ * end once it has exited.
+ */
+type Spawned = {
+	child: ChildProcess
+	rings: Map<string, Ring>
+	problems: string[]
+	exited: Promise<void>
+	settled: Promise<Settled>
+}
 
 /** The enclaves still running. */
 const spawned = new Set<Spawned>()
@@ -151,43 +192,48 @@ const unrecorded = (pgid: number) => `any other /dev/shm/bb-sync-${pgid}-* is le
 /** Adds the rings `enclave` maps now; only while it runs, when its pid cannot name a stranger. */
 function record(enclave: Spawned): void {
 	if (!running(enclave)) return
-	for (const ring of ringsOf(enclave.child.pid as number)) enclave.rings.set(ring.path, ring)
+	try {
+		for (const ring of ringsOf(enclave.child.pid as number)) enclave.rings.set(ring.path, ring)
+	} catch (err) {
+		enclave.problems.push(`could not read its rings: ${reason(err)}`)
+	}
 }
 
 /**
  * Ends the group of an enclave that has just exited. Its native `bb` servers watch for their parent's death and remove
- * their rings, so the group gets the grace to empty; a group that outlives it gets SIGKILL and counts as a problem,
- * since a `bb` that needed it may have left rings nothing recorded. The group never gets a graceful signal, which would
- * reach `bb` while its caller may still hash. Once the group is gone, removes by inode any recorded ring still there,
- * as hardening; a group that outlives SIGKILL keeps them. The fence keeps @pp/run-isolation's killGroup out of
+ * their rings, so the group gets the grace to empty; what is left then gets SIGKILL. The group never gets a graceful
+ * signal, which would reach `bb` while its caller may still hash. The fence keeps @pp/run-isolation's killGroup out of
  * tee-enclave, so this copy of its order is deliberate.
+ */
+async function endGroup(pgid: number): Promise<"gone" | "killed" | "outlived"> {
+	if (await groupGoneBy(pgid, performance.now() + GROUP_GRACE_MS)) return "gone"
+	// With its leader gone, a member, even a zombie, keeps the number reserved, so no process can hold that pid; one
+	// that does means this group has ended and the number is someone else's.
+	if (exists(pgid)) return "gone"
+	killGroupNow(pgid)
+	return (await groupGoneBy(pgid, performance.now() + KILL_SETTLE_MS)) ? "killed" : "outlived"
+}
+
+/**
+ * Ends an exited enclave's group, then removes by inode, as hardening, each recorded ring still there. A group that
+ * needed SIGKILL is a problem, since a `bb` that did may have left rings nothing recorded; one that outlives it keeps
+ * its rings. Every problem names the rings removed or left.
  */
 async function settle(pgid: number, recorded: Map<string, Ring>): Promise<Settled> {
 	try {
-		let problem: string | undefined
-		// With its leader gone, a member, even a zombie, keeps the number reserved, so no process can hold that pid; one
-		// that does means this group has ended and the number is someone else's.
-		if (!(await groupGoneBy(pgid, performance.now() + GROUP_GRACE_MS)) && !exists(pgid)) {
-			killGroupNow(pgid)
-			if (!(await groupGoneBy(pgid, performance.now() + KILL_SETTLE_MS))) {
-				return {
-					pgid,
-					stale: [],
-					problem: `outlived SIGKILL; left in place: ${named([...recorded.values()].filter(stillThere))}; ${unrecorded(pgid)}`,
-				}
-			}
-			problem = "needed SIGKILL after its enclave exited"
+		const end = await endGroup(pgid)
+		if (end === "outlived") {
+			return { pgid, removed: [], problem: `outlived SIGKILL; left in place: ${named(present(recorded))}; ${unrecorded(pgid)}` }
 		}
-		const stale = [...recorded.values()].filter(stillThere)
-		for (const ring of stale) rmSync(ring.path, { force: true })
-		return { pgid, stale, problem: problem && `${problem}; removed ${named(stale)}; ${unrecorded(pgid)}` }
+		const { removed, failed } = removeStale(recorded)
+		const notes = [
+			...(end === "killed" ? ["needed SIGKILL after its enclave exited"] : []),
+			...(failed.length > 0 ? [`could not check or remove ${failed.join(", ")}`] : []),
+		]
+		if (notes.length === 0) return { pgid, removed }
+		return { pgid, removed, problem: `${notes.join("; ")}; removed ${named(removed)}; ${unrecorded(pgid)}` }
 	} catch (err) {
-		const reason = err instanceof Error ? err.message : "settling failed"
-		return {
-			pgid,
-			stale: [],
-			problem: `${reason}; left in place: ${named([...recorded.values()].filter(stillThere))}; ${unrecorded(pgid)}`,
-		}
+		return { pgid, removed: [], problem: `${reason(err)}; left in place: ${named(present(recorded))}; ${unrecorded(pgid)}` }
 	}
 }
 
@@ -196,7 +242,7 @@ function track(child: ChildProcess): Spawned {
 	const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()))
 	const rings = new Map<string, Ring>()
 	const pgid = child.pid as number
-	const enclave: Spawned = { child, rings, exited, settled: exited.then(() => settle(pgid, rings)) }
+	const enclave: Spawned = { child, rings, problems: [], exited, settled: exited.then(() => settle(pgid, rings)) }
 	void exited.then(() => spawned.delete(enclave))
 	spawned.add(enclave)
 	unreaped.push(enclave)
@@ -206,9 +252,15 @@ function track(child: ChildProcess): Spawned {
 /** SIGTERM to the enclave alone; SIGKILL to its group only past the grace, while the enclave still holds its number. */
 async function stop(enclave: Spawned): Promise<void> {
 	record(enclave)
-	enclave.child.kill("SIGTERM")
-	await within(enclave.exited, REAP_GRACE_MS)
-	if (running(enclave)) killGroupNow(enclave.child.pid as number)
+	try {
+		enclave.child.kill("SIGTERM")
+		await within(enclave.exited, REAP_GRACE_MS)
+		if (!running(enclave)) return
+		killGroupNow(enclave.child.pid as number)
+		enclave.problems.push("outlasted SIGTERM and needed SIGKILL")
+	} catch (err) {
+		enclave.problems.push(`could not be stopped: ${reason(err)}`)
+	}
 }
 
 /**
@@ -221,18 +273,20 @@ async function stop(enclave: Spawned): Promise<void> {
 export async function reapChildEnclaves(): Promise<Ring[]> {
 	await Promise.all([...spawned].filter(running).map(stop))
 	const ended = await Promise.all(
-		unreaped.splice(0).map(
-			async (e): Promise<Settled> =>
-				(await within(e.settled, SETTLED_MS)) ?? {
-					pgid: e.child.pid as number,
-					stale: [],
-					problem: `did not settle in time; left in place: ${named([...e.rings.values()].filter(stillThere))}; ${unrecorded(e.child.pid as number)}`,
-				},
-		),
+		unreaped.splice(0).map(async (e) => {
+			const pgid = e.child.pid as number
+			const settled = (await within(e.settled, SETTLED_MS)) ?? {
+				pgid,
+				removed: [],
+				problem: `did not settle in time; recorded ${named(present(e.rings))}, which settling may still remove; ${unrecorded(pgid)}`,
+			}
+			const problems = [...e.problems, ...(settled.problem ? [settled.problem] : [])]
+			return { ...settled, problems }
+		}),
 	)
-	const problems = ended.flatMap((e) => (e.problem ? [`group ${e.pgid} ${e.problem}`] : []))
+	const problems = ended.flatMap((e) => (e.problems.length > 0 ? [`group ${e.pgid} ${e.problems.join("; ")}`] : []))
 	if (problems.length > 0) throw new Error(`child enclaves not reaped cleanly: ${problems.join(" | ")}`)
-	return ended.flatMap((e) => e.stale)
+	return ended.flatMap((e) => e.removed)
 }
 
 /**
