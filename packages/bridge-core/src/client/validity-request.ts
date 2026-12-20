@@ -8,7 +8,11 @@ import { sha256ToField } from "@aztec-labs/foundation/crypto/sha256"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
 import { FunctionSelector } from "@aztec-labs/stdlib/abi"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
-import { computeContractAddressFromInstance, computeInitializationHashFromEncodedArgs } from "@aztec-labs/stdlib/contract"
+import {
+	type ContractInstanceWithAddress,
+	computeContractAddressFromInstance,
+	computeInitializationHashFromEncodedArgs,
+} from "@aztec-labs/stdlib/contract"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import { type BlockHeader, Capsule, type ExecutionPayload, mergeExecutionPayloads } from "@aztec-labs/stdlib/tx"
 import { encodeValidityPayloadV1, VALIDITY_FIELDS_PER_LOG } from "@pp/bridge-spec/aztec/da"
@@ -26,8 +30,10 @@ import type { ClaimDraft } from "./claim"
 import { callPayload } from "./payload"
 
 const VALIDITY_REQUEST_FAILURES = [
-	/** The manifest pins no enclave (`teeRegistry`, `teeL2Recipient`) or names no ASP registry's poster and intake (`bot`). */
+	/** The manifest names no bridge, pins no enclave (`teeRegistry`, `teeL2Recipient`), or records no `registryArgs`. */
 	"MANIFEST_INCOMPLETE",
+	/** The claims are empty, the seed is zero, or a draft's field is out of its range; the error names none of them. */
+	"INPUT_INVALID",
 	/** The factory holds no registration of the pool's asset: no hub took the asset yet. */
 	"NOT_REGISTERED",
 	/** The node has no instance at the hub, the token or the ASP registry. */
@@ -40,7 +46,10 @@ const VALIDITY_REQUEST_FAILURES = [
 	"S1_INVALID",
 	/** The enclave registry holds no registration message for the key that signed the S1. */
 	"SIGNER_UNREGISTERED",
-	/** The node's answers contradict each other: an instance that does not derive its address, a witness at another leaf or one that folds to another root. */
+	/**
+	 * The node or the L1 RPC answered what no chain holds: an instance that does not derive its address, a witness at
+	 * another leaf or one that folds to another root, a registration leaf past the tree.
+	 */
 	"NODE_INCONSISTENT",
 ] as const
 
@@ -73,27 +82,35 @@ export type ValidityLink = Pick<ValidityRequestV1, "core"> & {
 	registerIndex: bigint
 }
 
+type Bridge = NonNullable<StackManifest["bridge"]>
+
+/** What the link reads of a manifest; a `StackManifest` is one. */
+export type ValidityManifest = Pick<StackManifest, "chainId"> & {
+	pool: Pick<StackManifest["pool"], "asset">
+	bridge?: Pick<Bridge, "factory" | "portal" | "hub" | "token" | "registry" | "registryArgs" | "teeRegistry" | "teeL2Recipient">
+}
+
 export type ValidityLinkContext = {
 	/** The deployment; its TEE pin must be one `readTeePin` accepted, since `core` takes the pin's values unread. */
-	manifest: StackManifest
+	manifest: ValidityManifest
 	/** The rollup's version, as the node reports it (`rollupEndpointsOf`). */
 	rollupVersion: bigint
 	reader: RegistryClient
 	node: Pick<AztecNode, "getContract">
 }
 
-/**
- * The preimage of the instance at `address`, once the node's instance derives that address and was initialized by
- * `selector` over `args` with no immutables, as the policy derives every address of the link.
- */
-async function preimageAt(
-	c: ValidityLinkContext,
-	address: AztecAddress,
-	selector: FunctionSelector,
-	args: Fr[],
-): Promise<InstancePreimage> {
+/** The node's instance at `address`, once it derives that address. */
+async function instanceAt(c: ValidityLinkContext, address: AztecAddress): Promise<ContractInstanceWithAddress> {
 	const instance = (await c.node.getContract(address)) ?? fail("INSTANCE_NOT_FOUND")
 	if (!(await computeContractAddressFromInstance(instance)).equals(address)) fail("NODE_INCONSISTENT")
+	return instance
+}
+
+/**
+ * `instance`'s preimage, once it was initialized by `selector` over `args` with no immutables, as the policy derives
+ * every address of the link.
+ */
+async function preimageOf(instance: ContractInstanceWithAddress, selector: FunctionSelector, args: Fr[]): Promise<InstancePreimage> {
 	const initializationHash = await computeInitializationHashFromEncodedArgs(selector, args)
 	if (!instance.initializationHash.equals(initializationHash) || !instance.immutablesHash.isZero()) fail("INSTANCE_MISMATCH")
 	return {
@@ -109,25 +126,27 @@ async function preimageAt(
  * The link of every validity request on `c.manifest`'s deployment. `core` is the manifest's, with the pinned enclave
  * registry and its Aztec recipient. The factory's registration of the pool's asset, read on L1, gives the token's
  * words and the register message. The hub's preimage takes the token's class from the node's token instance and the
- * factory and ASP registry from the manifest; the ASP registry's takes its deployer as admin, and the bot's poster and
- * intake. Each preimage is checked against the node's instance, so a wrong argument fails here, not in the enclave.
+ * factory and ASP registry from the manifest; the ASP registry's takes the constructor arguments the manifest recorded
+ * at deploy (`registryArgs`), never its current roles. Each preimage is checked against the node's instance, which
+ * must derive its own address, so a wrong argument fails here, not in the enclave.
  * @throws ValidityRequestError `MANIFEST_INCOMPLETE`, `NOT_REGISTERED`, `INSTANCE_NOT_FOUND`, `INSTANCE_MISMATCH`,
  *   `NODE_INCONSISTENT`; a failed L1 or node read throws as the reader or node does
  */
 export async function validityLinkOf(c: ValidityLinkContext): Promise<ValidityLink> {
-	const { bridge: b, bot } = c.manifest
-	if (!b?.teeRegistry || !b.teeL2Recipient || !bot) return fail("MANIFEST_INCOMPLETE")
+	const b = c.manifest.bridge
+	if (!b?.teeRegistry || !b.teeL2Recipient || !b.registryArgs) return fail("MANIFEST_INCOMPLETE")
+	const r = b.registryArgs
 	const registration = (await readRegistration(c.reader, b.factory, c.manifest.pool.asset)) ?? fail("NOT_REGISTERED")
 	const [hub, token, registry] = [b.hub, b.token, b.registry].map((a) => AztecAddress.fromStringUnsafe(a)) as [
 		AztecAddress,
 		AztecAddress,
 		AztecAddress,
 	]
-	const tokenClassId = ((await c.node.getContract(token)) ?? fail("INSTANCE_NOT_FOUND")).originalContractClassId
-	const hubPreimage = await preimageAt(c, hub, HUB_CONSTRUCTOR, [tokenClassId, new Fr(BigInt(b.factory)), registry.toField()])
-	const admin = ((await c.node.getContract(registry)) ?? fail("INSTANCE_NOT_FOUND")).deployer
-	const intake = [bot.poster, bot.birthIntake].map((a) => AztecAddress.fromStringUnsafe(a).toField())
-	const aspRegistryPreimage = await preimageAt(c, registry, ASP_REGISTRY_CONSTRUCTOR, [admin.toField(), ...intake])
+	const tokenClassId = (await instanceAt(c, token)).originalContractClassId
+	const hubArgs = [tokenClassId, new Fr(BigInt(b.factory)), registry.toField()]
+	const hubPreimage = await preimageOf(await instanceAt(c, hub), HUB_CONSTRUCTOR, hubArgs)
+	const registryArgs = [r.admin, r.poster, r.birthIntake].map((a) => AztecAddress.fromStringUnsafe(a).toField())
+	const aspRegistryPreimage = await preimageOf(await instanceAt(c, registry), ASP_REGISTRY_CONSTRUCTOR, registryArgs)
 	return {
 		core: {
 			chainId: BigInt(c.manifest.chainId),
@@ -151,6 +170,20 @@ export async function validityLinkOf(c: ValidityLinkContext): Promise<ValidityLi
 
 export type WitnessNode = Pick<AztecNode, "getL1ToL2MessageMembershipWitness">
 
+const isField = (v: bigint) => v >= 0n && v < Fr.MODULUS
+const AMOUNT_LIMIT = 1n << 128n
+const LEAF_INDEX_LIMIT = 1n << 64n
+
+/** Whether every field of `d` converts without an error, which would carry its value, the claim salt among them. */
+const draftInRange = (d: ClaimDraft): boolean =>
+	[d.claimSalt, d.label, d.changePrecommitment, d.nullifier].every(isField) &&
+	d.amount > 0n &&
+	d.amount < AMOUNT_LIMIT &&
+	d.leafIndex >= 0n &&
+	d.leafIndex < LEAF_INDEX_LIMIT &&
+	/^0x[0-9a-fA-F]{64}$/.test(d.messageKey) &&
+	isField(BigInt(d.messageKey))
+
 /** `key`'s leaf in `anchor`'s L1→L2 tree, at `index` and folding to the anchor's root. */
 async function witnessAt(node: WitnessNode, anchor: BlockHeader, key: Fr, index: bigint): Promise<L1ToL2Witness> {
 	const found = (await node.getL1ToL2MessageMembershipWitness({ hash: await anchor.hash() }, key)) ?? fail("MESSAGE_NOT_IN_ANCHOR")
@@ -166,11 +199,17 @@ async function witnessAt(node: WitnessNode, anchor: BlockHeader, key: Fr, index:
  * seed `o.seed`: claim `i` mints the transaction's output `i`, with `outputRandomness(o.seed, i)`. The transaction
  * must carry exactly that seed (`withOneOutputSeed`) and these claims in this order, or the S1 lists other notes.
  *
- * The anchor rule: `o.anchor` is a block header the node holds, normally the one the transaction is simulated at.
- * The policy reads only its L1→L2 root, in which the register message and each claim's message must be; nothing ties
- * it to the transaction's own anchor. It must be a block every reader can prove into a later proven archive: a settle
- * of the transaction's exits, and each later spend of its notes, prove the S1's anchor there.
- * @throws ValidityRequestError `MESSAGE_NOT_IN_ANCHOR`, `NODE_INCONSISTENT`; a failed node read throws as the node does
+ * The anchor rule: `o.anchor` is a block header the node holds, in whose L1→L2 tree the register message and each
+ * claim's message must be; the policy reads nothing else of it. Readers then prove it again:
+ * - a settle of the transaction's exits names a proven archive, which must hold the anchor's header;
+ * - a later spend of its notes proves the header in the spend anchor's `lastArchive`, so the S1's anchor must be a
+ *   block strictly before the spend's anchor.
+ *
+ * The token does not check that the transaction's own anchor descends from `o.anchor`. So take the header the
+ * transaction's simulation used, just before it is sent: if that block left the chain before the wallet proves, and
+ * the transaction landed on the new branch, its notes could never be spent under the policy.
+ * @throws ValidityRequestError `INPUT_INVALID` before any read; `MESSAGE_NOT_IN_ANCHOR`, `NODE_INCONSISTENT`; a failed
+ *   node read throws as the node does
  */
 export async function claimsValidityRequest(
 	node: WitnessNode,
@@ -178,6 +217,7 @@ export async function claimsValidityRequest(
 	claims: readonly ClaimDraft[],
 	o: { recipient: AztecAddress; seed: Fr; anchor: BlockHeader },
 ): Promise<ValidityRequestV1> {
+	if (claims.length === 0 || o.seed.isZero() || !claims.every(draftInRange)) return fail("INPUT_INVALID")
 	const register = await witnessAt(node, o.anchor, link.registerKey, link.registerIndex)
 	const inputs = await Promise.all(
 		claims.map(async (c) => ({
@@ -215,14 +255,21 @@ const REGISTRY_READS = parseAbi(["function $registrationMessages(address) view r
 /**
  * `signed` as the transaction publishes it: with its signer's registration leaf on `teeRegistry`, read on L1.
  * The signer is the key the signature recovers by the portal's rule, and must be the one `signed` names.
- * @throws ValidityRequestError `S1_INVALID`, `SIGNER_UNREGISTERED`; a failed L1 read throws as the reader does
+ * @throws ValidityRequestError `S1_INVALID` for a body or signature out of the wire format's ranges as well;
+ *   `SIGNER_UNREGISTERED`; `NODE_INCONSISTENT` for a leaf index past 2^64; a failed L1 read throws as the reader does
  */
 export async function publishedS1(
 	reader: Pick<PublicClient, "readContract">,
 	teeRegistry: Address,
 	signed: SignedValidityV1,
 ): Promise<ValidityV1> {
-	const signer = s1Signer({ ...signed, registrationLeafIndex: 0n })?.address ?? fail("S1_INVALID")
+	let recovered: string | undefined
+	try {
+		recovered = s1Signer({ ...signed, registrationLeafIndex: 0n })?.address
+	} catch {
+		return fail("S1_INVALID")
+	}
+	const signer = (recovered ?? fail("S1_INVALID")) as Address
 	if (signer.toLowerCase() !== signed.signer.toLowerCase()) fail("S1_INVALID")
 	const [key, index] = await reader.readContract({
 		address: teeRegistry,
@@ -231,6 +278,7 @@ export async function publishedS1(
 		args: [signer],
 	})
 	if (BigInt(key) === 0n) fail("SIGNER_UNREGISTERED")
+	if (index >= LEAF_INDEX_LIMIT) fail("NODE_INCONSISTENT")
 	return { ...signed, registrationLeafIndex: index }
 }
 

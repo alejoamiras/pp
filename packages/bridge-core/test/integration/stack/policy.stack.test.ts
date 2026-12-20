@@ -1,6 +1,8 @@
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { computeNoteHashNonce, computeUniqueNoteHash } from "@aztec-labs/stdlib/hash"
+import { claimNullifier } from "@pp/bridge-spec/aztec"
+import { siloedNullifier } from "@pp/bridge-spec/aztec/notes"
 import { s1Signer } from "@pp/tee-policy/s1"
 import { DEV_ENCLAVE_KEY } from "@pp/tee-signer"
 import { privateKeyToAccount } from "viem/accounts"
@@ -72,20 +74,27 @@ describe("the policy signer, out of process", () => {
 			const signedBy = s1Signer(published)?.address.toLowerCase()
 			expect(signedBy).toBe(signer.address.toLowerCase())
 			expect(signedBy).not.toBe(privateKeyToAccount(DEV_ENCLAVE_KEY).address.toLowerCase())
-			const spent = new Set(effect.nullifiers.map((n) => n.toString()))
-			expect(published.requiredNullifiers).toHaveLength(2)
-			for (const n of published.requiredNullifiers) expect(spent.has(n)).toBe(true)
-			const nonces = await Promise.all(effect.noteHashes.map((_, j) => computeNoteHashNonce(effect.nullifiers[0]!, j)))
-			const unique = await Promise.all(
-				effect.noteHashes.map(async (h, j) => {
-					const listed = await Promise.all(
-						published.siloedNoteHashes.map((s) => computeUniqueNoteHash(nonces[j]!, Fr.fromHexString(s))),
-					)
-					return listed.some((u) => u.equals(h))
+			// Each claim's hub-siloed message nullifier, derived from its own salt and message, in claim order.
+			const claimed = await Promise.all(
+				drafts.map(async (d) => {
+					const inner = await claimNullifier(link.core.hub, d.messageKey, d.claimSalt, holder.address.toString())
+					return new Fr(
+						await siloedNullifier({ contract: inner.contractAddress, nullifier: inner.nullifier.toBigInt() }),
+					).toString()
 				}),
 			)
+			expect(new Set(claimed).size).toBe(2)
+			expect(published.requiredNullifiers).toEqual(claimed)
+			const spent = new Set(effect.nullifiers.map((n) => n.toString()))
+			for (const n of claimed) expect(spent.has(n)).toBe(true)
+			// The transaction's j-th note hash is the S1's j-th siloed note hash under the j-th nonce: claim i minted output i.
 			expect(published.siloedNoteHashes).toHaveLength(effect.noteHashes.length)
-			expect(unique).toEqual(effect.noteHashes.map(() => true))
+			const unique = await Promise.all(
+				published.siloedNoteHashes.map(async (h, j) =>
+					(await computeUniqueNoteHash(await computeNoteHashNonce(effect.nullifiers[0]!, j), Fr.fromHexString(h))).toString(),
+				),
+			)
+			expect(unique).toEqual(effect.noteHashes.map((h) => h.toString()))
 		})
 	})
 	it.todo("TP1 transfer and a two-label exit_private_pair settle on the signer's S1 and S2")
