@@ -53,6 +53,7 @@ export default defineConfig(async ({ mode, isPreview }): Promise<UserConfig> => 
 				...(parseDataMode(process.env) === "stack" ? await stackDerivations() : {}),
 			})
 	const seal = sealGuard()
+	const stack = target.dataMode === "stack" ? stackBuildGuard(root) : undefined
 	const bufferShim = resolvePackageAsset("vite-plugin-node-polyfills", "shims/buffer/dist/index.js", { from: import.meta.url })
 	return {
 		root,
@@ -88,7 +89,7 @@ export default defineConfig(async ({ mode, isPreview }): Promise<UserConfig> => 
 			dedupe: ["@aztec-foundation/noir-noirc_abi", "@aztec-foundation/noir-acvm_js"],
 		},
 		optimizeDeps: { exclude: ["@aztec-foundation/bb.js", "@aztec-foundation/noir-acvm_js", "@aztec-foundation/noir-noirc_abi"] },
-		worker: { format: "es", plugins: () => [seal.worker()] },
+		worker: { format: "es", plugins: () => [...(stack ? [stack.worker()] : []), seal.worker()] },
 		plugins: [
 			react(),
 			tailwindcss(),
@@ -100,7 +101,7 @@ export default defineConfig(async ({ mode, isPreview }): Promise<UserConfig> => 
 			registrationSizeGuard(REGISTERED.extension),
 			seal.page,
 			...(testnet ? [emitTarget(target)] : []),
-			...(target.dataMode === "stack" ? [stackBuildGuard(root)] : []),
+			...(stack ? [stack.page] : []),
 		],
 	}
 })
