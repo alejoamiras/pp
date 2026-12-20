@@ -10,12 +10,14 @@ import type { SettleRequestV2 } from "../src/policy-signer"
 import type { SettleRefusal } from "../src/refusals"
 import { LABEL_PATH_MAX_SIBLINGS } from "../src/requests"
 import { fixtureNhkMs } from "./accounts"
-import { canonicalText, fileProblems, foreignKeys, listProblems, settleHintProblems } from "./check"
-import { PENDING } from "./pending"
-import { RECORDINGS, type RecordingSpec } from "./schema"
+import { canonicalText, fileProblems, foreignKeys, listProblems, pendingProblems, replayProblems, settleHintProblems } from "./check"
+import { PENDING, S1_EMITTED } from "./pending"
+import { type Recording, RECORDINGS, type RecordingSpec } from "./schema"
 import { SYNTHETIC_CORE, settleWorld } from "./synthetic"
 
 const DIR = import.meta.dirname
+/** The committed recordings, read once so the suite's title can say how many it checks. */
+const FILES = readdirSync(DIR).filter((f) => f.endsWith(".json"))
 
 /** A settle request whose every part folds to its root, from the shared synthetic world. */
 const settleRequest = async (): Promise<SettleRequestV2> => (await settleWorld(SYNTHETIC_CORE)).request
@@ -26,15 +28,48 @@ const bump = (path: readonly Fr[]) => [path[0]!.add(Fr.ONE), ...path.slice(1)] a
 const SPEC: RecordingSpec = { name: "s2-exit-private", method: "cosignSettle", expect: "accepted" }
 
 describe("fixtures:check", () => {
-	it("passes the committed fixtures: each file checks, and the list names every recording", async () => {
-		const names = readdirSync(DIR).filter((f) => f.endsWith(".json"))
-		const problems = await Promise.all(names.map((f) => fileProblems(f.slice(0, -5), readFileSync(join(DIR, f), "utf8"), RECORDINGS)))
+	// With no recording made, this checks the list alone; the title says so rather than "passes the fixtures".
+	it(`checks and replays the ${FILES.length} committed recordings; ${PENDING.length} of ${RECORDINGS.length} are pending`, async () => {
+		console.info(
+			`fixtures:check: ${FILES.length} recorded, ${PENDING.length} of ${RECORDINGS.length} pending, S1_EMITTED=${S1_EMITTED}`,
+		)
+		const problems = await Promise.all(FILES.map((f) => fileProblems(f.slice(0, -5), readFileSync(join(DIR, f), "utf8"), RECORDINGS)))
 		const listed = listProblems(
-			names.map((f) => f.slice(0, -5)),
+			FILES.map((f) => f.slice(0, -5)),
 			PENDING,
 			RECORDINGS,
 		)
-		expect([...problems.flat(), ...listed]).toEqual([])
+		expect([...problems.flat(), ...listed, ...pendingProblems(PENDING, S1_EMITTED)]).toEqual([])
+	})
+
+	it("replays a settle recording through checkSettle: its verdict and rule must be the policy's", async () => {
+		const good = await settleRequest()
+		const settle = (request: SettleRequestV2, verdict: { expect: "accepted" } | { expect: "refused"; rule: SettleRefusal }) =>
+			({ name: "s2-replayed", method: "cosignSettle", ...verdict, request }) as Recording
+		const elsewhere = { ...good, anchor: { ...good.anchor, siblingPath: bump(good.anchor.siblingPath) } }
+		expect(await replayProblems(settle(good, { expect: "accepted" }))).toEqual([])
+		expect(await replayProblems(settle(elsewhere, { expect: "refused", rule: "S2_ANCHOR" }))).toEqual([])
+		expect(await replayProblems(settle(good, { expect: "refused", rule: "S2_ANCHOR" }))).toEqual([
+			"s2-replayed expects S2_ANCHOR, checkSettle accepted it",
+		])
+		expect(await replayProblems(settle(elsewhere, { expect: "accepted" }))).toEqual([
+			"s2-replayed expects acceptance, checkSettle refused it with S2_ANCHOR",
+		])
+		expect(await replayProblems(settle(elsewhere, { expect: "refused", rule: "S2_NULLIFIERS" }))).toEqual([
+			"s2-replayed expects S2_NULLIFIERS, checkSettle refused it with S2_ANCHOR",
+		])
+		const validity = { name: "s1-replayed", method: "signValidity", expect: "accepted", request: {} } as Recording
+		expect(await replayProblems(validity)).toEqual(["s1-replayed cannot replay: no signValidity implementation exists yet"])
+	})
+
+	it("fails every name still pending once S1_EMITTED is set, and none before", () => {
+		const [a, b] = RECORDINGS.map((r) => r.name) as [string, string]
+		expect(pendingProblems([a, b], false)).toEqual([])
+		expect(pendingProblems([], true)).toEqual([])
+		expect(pendingProblems([a, b], true)).toEqual([
+			`${a} is still pending, but a token emits S1`,
+			`${b} is still pending, but a token emits S1`,
+		])
 	})
 
 	it("parses a settle recording back to itself, and finds no problem in one whose hints fold to its root", async () => {
@@ -81,7 +116,10 @@ describe("fixtures:check", () => {
 		}
 		const elsewhere = { ...good, anchor: { ...good.anchor, siblingPath: bump(good.anchor.siblingPath) } }
 		expect(await problems("S2_ANCHOR", elsewhere)).toEqual([])
-		expect(await problems("S2_S1_MISSING", elsewhere)).toEqual(["s2-refused: anchor is not in archiveRoot"])
+		expect(await problems("S2_S1_MISSING", elsewhere)).toEqual([
+			"s2-refused: anchor is not in archiveRoot",
+			"s2-refused expects S2_S1_MISSING, checkSettle refused it with S2_ANCHOR",
+		])
 		const outside = {
 			...good,
 			tx: {
@@ -102,8 +140,12 @@ describe("fixtures:check", () => {
 		expect(await fileProblems("s2-ragequit", text, [SPEC])).toEqual(["s2-ragequit names another recording"])
 		const refused = await canonicalText({ ...JSON.parse(text), expect: "refused", rule: "S2_S1_MISSING" })
 		const breaks = [`${SPEC.name} does not match its spec's method or verdict`]
-		expect(await fileProblems(SPEC.name, refused, [SPEC])).toEqual(breaks)
-		expect(await fileProblems(SPEC.name, refused, [{ ...SPEC, expect: "refused", rule: "S2_NULLIFIERS" }])).toEqual(breaks)
+		const accepted = `${SPEC.name} expects S2_S1_MISSING, checkSettle accepted it`
+		expect(await fileProblems(SPEC.name, refused, [SPEC])).toEqual([...breaks, accepted])
+		expect(await fileProblems(SPEC.name, refused, [{ ...SPEC, expect: "refused", rule: "S2_NULLIFIERS" }])).toEqual([
+			...breaks,
+			accepted,
+		])
 		expect(await fileProblems(SPEC.name, text, [{ ...SPEC, method: "signValidity" }])).toEqual(breaks)
 		expect(await fileProblems(SPEC.name, "{}", [SPEC])).toEqual([`${SPEC.name} does not parse as a recording`])
 	})

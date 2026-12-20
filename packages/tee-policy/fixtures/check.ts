@@ -11,6 +11,7 @@ import { publicInput } from "../src/constrained"
 import { verifyBlockHeaderInArchive } from "../src/membership"
 import type { ArchiveWitness, SettleRequestV2, ValidityRequestV1 } from "../src/policy-signer"
 import type { SettleRefusal } from "../src/refusals"
+import { checkSettle, SettleRefusedError } from "../src/settle"
 import { verifyAndDecodeArchivedTxEffects, verifyAndDecodeTxEffectsAtAnchor } from "../src/verify-and-decode-tx-effects"
 import { fixtureNhkMs } from "./accounts"
 import { type Recording, RecordingSchema, type RecordingSpec } from "./schema"
@@ -76,6 +77,27 @@ export async function validityHintProblems(req: ValidityRequestV1): Promise<stri
 	return each.flat()
 }
 
+/**
+ * The recording's verdict against the policy itself: `checkSettle` must accept an accepted settle recording and
+ * refuse a refused one with its rule. No `signValidity` implementation exists yet, so such a recording cannot replay.
+ */
+export async function replayProblems(r: Recording): Promise<string[]> {
+	if (r.method === "signValidity") return [`${r.name} cannot replay: no signValidity implementation exists yet`]
+	try {
+		await checkSettle(r.request)
+	} catch (e) {
+		if (!(e instanceof SettleRefusedError)) return [`${r.name}: checkSettle failed outside its refusals`]
+		if (r.expect === "accepted") return [`${r.name} expects acceptance, checkSettle refused it with ${e.code}`]
+		return e.code === r.rule ? [] : [`${r.name} expects ${r.rule}, checkSettle refused it with ${e.code}`]
+	}
+	return r.expect === "accepted" ? [] : [`${r.name} expects ${r.rule}, checkSettle accepted it`]
+}
+
+/** Each name still pending once a token emits S1, when nothing should be. */
+export function pendingProblems(pending: readonly string[], s1Emitted: boolean): string[] {
+	return s1Emitted ? pending.map((n) => `${n} is still pending, but a token emits S1`) : []
+}
+
 /** The names that break the list: listed twice, recorded but unknown, pending but recorded, or neither recorded nor pending. */
 export function listProblems(recorded: readonly string[], pending: readonly string[], specs: readonly RecordingSpec[]): string[] {
 	const known = new Set(specs.map((s) => s.name))
@@ -127,7 +149,7 @@ export function foreignKeys(keys: readonly GrumpkinScalar[]): number {
 	return keys.filter((k) => !allowed.some((a) => a.equals(k))).length
 }
 
-/** Every problem of one fixture file `name`.json with contents `text`. */
+/** Every problem of one fixture file `name`.json with contents `text`, its replay through the policy included. */
 export async function fileProblems(name: string, text: string, specs: readonly RecordingSpec[]): Promise<string[]> {
 	let r: Recording
 	try {
@@ -149,5 +171,6 @@ export async function fileProblems(name: string, text: string, specs: readonly R
 		),
 		...keyProblems(text, canonical, r),
 		...hints.map((p) => `${name}: ${p}`),
+		...(await replayProblems(r)),
 	]
 }
