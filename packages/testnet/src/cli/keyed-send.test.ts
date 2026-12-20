@@ -49,3 +49,21 @@ it("broadcasts once: an endpoint's 500, which a read would retry, is the send's 
 	await expect(io.broadcast("0x02")).rejects.toThrow()
 	expect(send.asked).toEqual(["eth_sendRawTransaction"])
 })
+
+it("asks l1Rpc, the read pool, only for history: the ledger's last send once the send endpoint has forgotten it", async () => {
+	const archive = endpoint(1)
+	const send = endpoint(2)
+	const d = {
+		network: { l1ChainId: 11155111, l1Rpc: archive.url, l1SendRpc: send.url },
+		expected: { l1Deployer: "0x7473c0B7E59440401ec33A0b2b9263C98D92e270" },
+	} as unknown as TestnetDeployment & { expected: { l1Deployer: string } }
+	const io = keyedSendIo(
+		{ d, l1: sendReads(d) },
+		() => ({}) as LocalAccount,
+		"unused",
+		"test",
+		() => {},
+	)
+	await io.history?.getTransactionReceipt({ hash: `0x${"ab".repeat(32)}` }).catch(() => undefined)
+	expect([archive.asked, send.asked]).toEqual([["eth_getTransactionReceipt"], []])
+})

@@ -20,7 +20,8 @@ export const sendReads = (d: TestnetDeployment): PublicClient =>
 /**
  * The send loop's io for a keyed command: reads on `g.l1`, {@link sendReads}' client, broadcasts to the file's send endpoint,
  * the file's L1 deployer as the sender on Sepolia's id (a fork rehearsal's anvil serves the same), `signer` read only
- * once the first transaction's checks pass, rows under `<command>-<UTC time>`.
+ * once the first transaction's checks pass, rows under `<command>-<UTC time>`. `l1Rpc`, the read pool, is asked only
+ * for the ledger's last send once the send endpoint, which keeps recent history only, no longer serves it.
  */
 export function keyedSendIo(
 	g: { d: TestnetDeployment & { expected: { l1Deployer: string } }; l1: PublicClient },
@@ -30,8 +31,10 @@ export function keyedSendIo(
 	log: (line: string) => void,
 ): SendIo {
 	const send = createPublicClient({ transport: l1Bounded(sendRpcOf(g.d)), ccipRead: false })
+	const history = createPublicClient({ chain: l1Chain(g.d), transport: l1Read(g.d.network.l1Rpc), ccipRead: false })
 	return {
 		l1: g.l1,
+		history,
 		// Never retried, as viem's own sendRawTransaction: a send is attempted once, and its reserve says so.
 		broadcast: (signed) => send.request({ method: "eth_sendRawTransaction", params: [signed] }, { retryCount: 0 }) as Promise<Hash>,
 		from: g.d.expected.l1Deployer as Address,
