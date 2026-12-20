@@ -12,8 +12,6 @@ import {Errors} from "../src/tee/Errors.sol";
 import {INitroValidator} from "../src/tee/TEERegistrationLib.sol";
 import {TeeRegistry} from "../src/tee/TeeRegistry.sol";
 import {ICertManager} from "../src/tee/nitro/ICertManager.sol";
-import {CertManager} from "../src/tee/nitro/CertManager.sol";
-import {NitroValidator} from "../src/tee/nitro/NitroValidator.sol";
 import {CapturingInbox, FakeRegistry, FakeRollup} from "./mocks/AztecFakes.sol";
 import {MockNitroValidator} from "./mocks/MockNitroValidator.sol";
 
@@ -26,11 +24,15 @@ contract NitroRealFixtureTest is Test {
     string internal constant FIXTURE = "test/fixtures/nitro-run2.TEST-ONLY-PCR0.json";
     uint256 internal constant VERSION = 4242;
     bytes32 internal constant HUB = bytes32(uint256(0x4b));
+    /// The paths the deploy tools read, so the fixture runs the code they deploy.
+    string internal constant CERT_MANAGER = "out/CertManager.sol/CertManager.json";
+    string internal constant NITRO_VALIDATOR = "out/NitroValidator.sol/NitroValidator.json";
+    uint256 internal constant EIP170_LIMIT = 24_576;
     /// sha256(`pp.bridge.v1` ‖ the recording's four key words); the enclave's and tee-signer's tests pin it too.
     bytes32 internal constant DEPLOYED_DOMAIN_VECTOR = 0xe4241a4f0006a81ea91e6b2b63c0a823e8e25e497f1b93c11c82a8201bb9c9a2;
 
-    CertManager internal certs;
-    NitroValidator internal validator;
+    ICertManagerViews internal certs;
+    INitroValidator internal validator;
     TeeRegistry internal registry;
     CapturingInbox internal inbox;
     IRegistry internal rollups;
@@ -59,8 +61,9 @@ contract NitroRealFixtureTest is Test {
         }
 
         vm.warp(validationTime);
-        certs = new CertManager();
-        validator = new NitroValidator(certs);
+        certs = _deployCertManager();
+        validator = INitroValidator(vm.deployCode(NITRO_VALIDATOR, abi.encode(certs)));
+        assertLe(address(validator).code.length, EIP170_LIMIT, "NitroValidator over EIP-170");
         inbox = new CapturingInbox();
         rollups = IRegistry(address(new FakeRegistry(address(new FakeRollup(address(inbox), address(0))))));
         registry = _registryPinning(keccak256(pcr0));
@@ -74,7 +77,7 @@ contract NitroRealFixtureTest is Test {
         _stage();
         _register(registry, keys);
         assertTrue(registry.isTeeRegistered(tee));
-        INitroValidator.Ptrs memory ptrs = INitroValidator(address(validator)).validateAttestation(tbs, signature);
+        INitroValidator.Ptrs memory ptrs = validator.validateAttestation(tbs, signature);
         assertEq(ptrs.timestamp, vm.parseJsonUint(json, ".attestation.timestampMs"), "signed timestamp");
 
         bytes32 digest = vm.parseJsonBytes32(json, ".golden.digest");
@@ -211,7 +214,7 @@ contract NitroRealFixtureTest is Test {
     /// certificate is already verified, verified afresh, or used to verify the attestation's signature.
     function test_expiredLeafCertificate_isRefused() public {
         bytes32 parent = _stageCerts();
-        CertManager freshCerts = new CertManager();
+        ICertManagerViews freshCerts = _deployCertManager();
         for (uint256 i = 1; i < cabundle.length; ++i) {
             freshCerts.verifyCACert(cabundle[i], keccak256(cabundle[i - 1]));
         }
@@ -236,7 +239,7 @@ contract NitroRealFixtureTest is Test {
     }
 
     function _registryPinning(bytes32 pcr0Hash) internal returns (TeeRegistry) {
-        return new RecordedDomainTeeRegistry(pcr0Hash, certs, INitroValidator(address(validator)), rollups, VERSION, HUB);
+        return new RecordedDomainTeeRegistry(pcr0Hash, certs, validator, rollups, VERSION, HUB);
     }
 
     /// cabundle[0] is the root `CertManager` pins at construction; each later certificate is checked against the one
@@ -258,6 +261,19 @@ contract NitroRealFixtureTest is Test {
     function _register(TeeRegistry r, bytes32[4] memory k) internal {
         r.registerTee(tbs, signature, k[0], k[1], k[2], k[3]);
     }
+
+    /// From its artifact, as the deploy does: the suite runs the bytecode the nitro compiler profile gives.
+    function _deployCertManager() internal returns (ICertManagerViews) {
+        ICertManagerViews deployed = ICertManagerViews(vm.deployCode(CERT_MANAGER));
+        assertLe(address(deployed).code.length, EIP170_LIMIT, "CertManager over EIP-170");
+        return deployed;
+    }
+}
+
+/// The vendored `CertManager`'s views this suite reads, beyond `ICertManager`.
+interface ICertManagerViews is ICertManager {
+    function ROOT_CA_CERT_HASH() external view returns (bytes32);
+    function getVerified(bytes32 certHash) external view returns (VerifiedCert memory);
 }
 
 /// Binds the domain the fixture was recorded under. Test-only, until the fixture is re-recorded under the bridge's own.
