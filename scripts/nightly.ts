@@ -460,7 +460,7 @@ export const SUITES: Suite[] = [
 		cwd: "packages/labelled-token",
 		command: ["bun", "run", "test:net"],
 		passed: vitestPassed,
-		expected: 31,
+		expected: 32,
 	},
 	// The enclave image rebuilt from scratch: its base images, Debian snapshots, crates, npm tarballs and RPMs are
 	// all fetched again by pin, so a source that stops serving the pinned bytes fails here before a pull request.

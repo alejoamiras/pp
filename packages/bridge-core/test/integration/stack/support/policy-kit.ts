@@ -238,7 +238,7 @@ async function claimTx(k: Kit, signer: ValiditySigner, b: Omit<Bridged, "receipt
 	if (jsonStringify(outputsOf(simulation, token)) !== jsonStringify(request.outputs))
 		throw new Error("the simulation wrote other outputs than the request")
 	const s1 = await signedS1(k, signer, request, "the claims")
-	const receipt = await send(k.dev(), holder.address, await withS1(claims, token, s1))
+	const receipt = await send(k.dev(), holder.address, await withS1(claims, token, s1, anchor))
 	const notes: StoredNote[] = request.outputs.map((note) => ({ note, t0: receipt.txHash }))
 	return { link, drafts, receipt, notes }
 }
@@ -342,7 +342,7 @@ export async function ragequitWithS1(
 	const request = await ragequitValidityRequest(node, link, spends, { ...parts, simulated: effectsOf(simulation.publicInputs) })
 	const s1 = await signedS1(k, signer, request, "the ragequits")
 	// The proof picks its notes again; the exact transaction sent must make the parts S1 lists, or its exits never settle.
-	const proven = await o.holder.prove(await sponsored(await withS1(calls, token, s1)))
+	const proven = await o.holder.prove(await sponsored(await withS1(calls, token, s1, anchor)))
 	await ragequitValidityRequest(node, link, spends, { ...parts, simulated: effectsOf(proven.tx.data) })
 	await dev.node.sendTx(proven.tx)
 	const receipt = await waitForTx(dev.node, proven.txHash, { waitForStatus: TxStatus.PROPOSED })

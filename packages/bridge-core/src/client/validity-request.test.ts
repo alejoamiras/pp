@@ -1,4 +1,8 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { L1_TO_L2_MSG_TREE_HEIGHT } from "@aztec-labs/constants"
+import { BlockNumber } from "@aztec-labs/foundation/branded-types"
+import { sha256ToField } from "@aztec-labs/foundation/crypto/sha256"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { SiblingPath } from "@aztec-labs/foundation/trees"
 import { type ContractArtifact, FunctionSelector, getAllFunctionAbis } from "@aztec-labs/stdlib/abi"
@@ -9,7 +13,8 @@ import {
 	computeInitializationHashFromEncodedArgs,
 } from "@aztec-labs/stdlib/contract"
 import { PublicKeys } from "@aztec-labs/stdlib/keys"
-import { type ValidityBodyV1, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
+import { BlockHeader, ExecutionPayload, GlobalVariables } from "@aztec-labs/stdlib/tx"
+import { publishedValidityV1, type ValidityBodyV1, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
 import { type ClaimsWorld, claimsWorld, type Deposit, expectedBody } from "@pp/tee-policy/fixtures/claims-world"
 import type { L1ToL2Witness } from "@pp/tee-policy/policy-signer"
 import { checkValidity } from "@pp/tee-policy/validity"
@@ -26,11 +31,14 @@ import {
 	claimsValidityRequest,
 	HUB_CONSTRUCTOR,
 	publishedS1,
+	VALIDITY_ANCHOR_SLOT,
+	VALIDITY_PAYLOAD_SLOT,
 	type ValidityLink,
 	type ValidityLinkContext,
 	ValidityRequestError,
 	validityLinkOf,
 	type WitnessNode,
+	withS1,
 } from "./validity-request"
 
 const CLASSES = { hub: tokenBridgeHubArtifact, token: labelledTokenArtifact }
@@ -413,5 +421,40 @@ describe("publishedS1", () => {
 			null,
 		]
 		for (const shape of shapes) expect(await codeOf(publishedS1(registered, REGISTRY, shape as never, request))).toBe("S1_INVALID")
+	})
+})
+
+describe("withS1", () => {
+	const TOKEN = AztecAddress.fromBigIntUnsafe(0x70c3n)
+	/** A world, and the S1 its request was signed for, which names `w.anchor`. */
+	async function anchored() {
+		const w = await oneRecipientWorld()
+		const body = (await expectedBody(w)) as ValidityBodyV1
+		const privateKey = generatePrivateKey()
+		const signature = await sign({ hash: validityDigestV1(body), privateKey, to: "hex" })
+		const signer = privateKeyToAccount(privateKey).address
+		return { w, s1: publishedValidityV1({ ...body, signer, signature }, 0n) }
+	}
+
+	it("binds the anchor capsule's slot to the token's source", () => {
+		const nr = readFileSync(join(import.meta.dirname, "../../../../contracts/bridge/aztec/labelled_token/src/validity.nr"), "utf8")
+		const name = /VALIDITY_ANCHOR_CAPSULE: Field = sha256_to_field\("([^"]+)"/.exec(nr)?.[1]
+		expect(name).toBe("PP_LABELLED_TOKEN::VALIDITY_ANCHOR")
+		expect(VALIDITY_ANCHOR_SLOT.equals(sha256ToField([Buffer.from(name as string)]))).toBe(true)
+	})
+
+	it("names the block of the header the S1 was requested at, beside the S1, before emit_validity", async () => {
+		const { w, s1 } = await anchored()
+		const published = await withS1(ExecutionPayload.empty(), TOKEN, s1, w.anchor)
+		const at = (slot: Fr) => published.capsules.filter((c) => c.contractAddress.equals(TOKEN) && c.storageSlot.equals(slot))
+		expect(at(VALIDITY_ANCHOR_SLOT).map((c) => c.data.map((f) => f.toBigInt()))).toEqual([[BigInt(w.anchor.getBlockNumber())]])
+		expect(at(VALIDITY_PAYLOAD_SLOT)).toHaveLength(1)
+		expect(published.calls.map((c) => [c.to.toString(), c.name])).toEqual([[TOKEN.toString(), "emit_validity"]])
+	})
+
+	it("refuses a header the S1 is not anchored at", async () => {
+		const { w, s1 } = await anchored()
+		const next = BlockHeader.empty({ ...w.anchor, globalVariables: GlobalVariables.empty({ blockNumber: BlockNumber(6) }) })
+		await expect(withS1(ExecutionPayload.empty(), TOKEN, s1, next)).rejects.toThrow("the anchor header is not the S1's anchor")
 	})
 })
