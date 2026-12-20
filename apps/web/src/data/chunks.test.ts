@@ -1,3 +1,4 @@
+import { validityLogCountV1 } from "@pp/bridge-spec"
 import { describe, expect, test } from "vitest"
 import {
 	ACCOUNT_INIT_NULLIFIERS,
@@ -13,7 +14,9 @@ import {
 	sendsAsPair,
 	singleCallAmounts,
 	TX_NULLIFIER_BUDGET,
+	TX_PRIVATE_LOG_BUDGET,
 	txNullifiers,
+	txPrivateLogs,
 	worstHandshakes,
 } from "./chunks"
 
@@ -103,6 +106,30 @@ describe("the nullifier rule", () => {
 			true,
 			false,
 		])
+	})
+})
+
+describe("the private-log rule", () => {
+	// labelled_token's TXE `labels_eight_slots_first_contact_logs`: 25 logs before any S1.
+	test("counts a send's deliveries as the token's widest send measures them, then its S1", () => {
+		const widest = parts([8, 1, 1])
+		const s1 = validityLogCountV1({
+			requiredNullifiers: txNullifiers(widest, worstHandshakes(widest), ACCOUNT_INIT_NULLIFIERS),
+			siloedNoteHashes: 16,
+			exitMessageHashes: 0,
+		})
+		expect(txPrivateLogs(widest)).toBe(25 + s1)
+	})
+
+	test("never binds before the nullifier rule: every send it lets through fits, S1 included", () => {
+		for (let count = 1; count <= 8; count++)
+			for (let notes = 1; notes <= 8; notes++)
+				for (const change of [0, 1] as const) {
+					const shape = parts([count, notes, change])
+					if (txNullifiers(shape, worstHandshakes(shape), ACCOUNT_INIT_NULLIFIERS) > TX_NULLIFIER_BUDGET) continue
+					expect(txPrivateLogs(shape), `${count}x${notes}+${change}`).toBeLessThanOrEqual(TX_PRIVATE_LOG_BUDGET)
+					expect(fitsOneTx(shape)).toBe(true)
+				}
 	})
 })
 

@@ -2,6 +2,7 @@ pub mod balance_set;
 pub mod note;
 pub mod parts;
 mod test;
+pub mod validity;
 
 use aztec::macros::aztec;
 
@@ -14,8 +15,9 @@ pub contract LabelledToken {
         balance_set::{delivery, LabelledBalanceSet, LABELS_PER_PAGE, MAX_LABELS, VALUES_PER_PAGE},
         note::{PartialLabelledNote, self_delivery},
         parts::LabelPart,
+        validity::load_validity_payload,
     };
-    use asp_registry::AspRootRegistry;
+    use asp_registry::{AspRootRegistry, update_lock::lock_class_updates};
     use asp_registry::label_check::{
         assert_live, birth_intake_at_anchor, check_label, check_labels, expire_at_anchor, INTAKE_WINDOW, LabelPath,
     };
@@ -39,6 +41,9 @@ pub contract LabelledToken {
     use pp_hash::birth::{
         birth_id, birth_label, birth_nullifier, request_ephemeral_nullifier, request_key_hash, request_label,
         request_secret,
+    };
+    use pp_hash::validity_da::{
+        MAX_VALIDITY_CHUNKS, VALIDITY_DA_TAG_V1, validity_chunk, validity_chunk_count, validity_header,
     };
 
     /// The private side of a public balance change in `Transfer`, as in aztec-standards.
@@ -134,6 +139,7 @@ pub contract LabelledToken {
         self.storage.symbol.initialize(FieldCompressedString::from_string(symbol));
         self.storage.decimals.initialize(decimals);
         self.storage.config.initialize(Config { minter, registry });
+        lock_class_updates(self.context);
     }
 
     /// Mints a note under the pool label `label` to `to`. No public state: the amount stays private. The note
@@ -412,6 +418,29 @@ pub contract LabelledToken {
         self.internal._debit_public(from, amount);
         self.internal._credit_public(to, amount);
         self.emit(Transfer { from, to, amount });
+    }
+
+    /// Publishes the S1 the client left in capsule `VALIDITY_PAYLOAD_CAPSULE`, laid out as `validityLogsV1`: a header
+    /// and the payload's chunks, all from this one call. Any account may publish one; readers check its signature. A
+    /// transaction carries at most one: decoders refuse a second header under the tag.
+    #[external("private")]
+    fn emit_validity() {
+        // Safety: data availability only. Readers check what is published as an S1 on its own (its signature over the
+        // body, its signer's registration, its lists against this transaction), so another payload passes only as an
+        // S1 those checks accept.
+        let loaded = unsafe { load_validity_payload(self.address) };
+        assert(loaded.is_some(), "no validity payload");
+        let payload = loaded.unwrap();
+        assert(payload.len() != 0, "empty validity payload");
+        let mut header = BoundedVec::new();
+        header.extend_from_array(validity_header(payload));
+        self.context.emit_private_log_unsafe(VALIDITY_DA_TAG_V1, header);
+        let count = validity_chunk_count(payload);
+        for c in 0..MAX_VALIDITY_CHUNKS {
+            if c < count {
+                self.context.emit_private_log_unsafe(VALIDITY_DA_TAG_V1, validity_chunk(payload, c));
+            }
+        }
     }
 
     /// Burns `amount` of `from`'s public balance for the bridge's exit.

@@ -23,6 +23,7 @@ import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { fromWord, hubInstance, hubSalt } from "@pp/bridge-spec/aztec"
 import { type Address, getContractAddress, type Hex } from "viem"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../src/artifacts"
+import { assertClassLocked } from "../src/class-lock"
 import { committedClassIds } from "../src/committed-classes"
 import { PORTAL_FACTORY_ABI } from "../src/factory-abi"
 import { type Registration, readRegistration } from "../src/factory-registry"
@@ -316,6 +317,7 @@ async function adoptLandedHub(l2: L2Ctx, instance: ContractInstanceWithAddress, 
 	assertSame(landed.currentContractClassId.toString(), instance.currentContractClassId.toString(), "landed hub class id")
 	assertSame(landed.initializationHash.toString(), instance.initializationHash.toString(), "landed hub initializationHash")
 	assertSame(landed.salt.toString(), instance.salt.toString(), "landed hub salt")
+	await assertClassLocked(l2.node, instance.address.toString(), "landed hub")
 	console.log(`  TokenBridgeHub: ${instance.address.toString()} (adopted — it landed before the journal was written)`)
 	journal.append({ kind: "hub-deployed", hub: instance.address.toString(), salt: salt.toString(), txHash: undefined })
 	return true
@@ -344,6 +346,7 @@ async function deployHub(
 	).send(l2.deployOpts as never)) as unknown as { receipt: { txHash: unknown } }
 	const deployed = await l2.node.getContract(instance.address)
 	if (!deployed) throw new Error(`hub ${instance.address.toString()} is not deployed at its derived address — the salt or args diverged`)
+	await assertClassLocked(l2.node, instance.address.toString(), "deployed hub")
 	console.log(`  TokenBridgeHub: ${instance.address.toString()}`)
 	journal.append({ kind: "hub-deployed", hub: instance.address.toString(), salt: salt.toString(), txHash: String(sent.receipt.txHash) })
 }
@@ -356,11 +359,12 @@ async function assertGeneration(l1: L1Ctx, l2: L2Ctx, record: GenerationRecord):
 		record.l2.hub.address,
 		"factory.L2_HUB",
 	)
+	await assertClassLocked(l2.node, record.l2.hub.address, "hub")
 	const hub = await registerHub(l2.wallet, record.l2.hub)
 	if ((await hubTokenFor(hub, "0x0000000000000000000000000000000000000000", l2.from.toString())) !== undefined) {
 		throw new Error("hub token_for(0x0) answered a non-zero token — the hub is not the freshly-constructed one")
 	}
-	console.log("  ✓ factory.L2_HUB, hub.token_for")
+	console.log("  ✓ factory.L2_HUB, hub class-update lock, hub.token_for")
 }
 
 export async function deployGeneration(l1: L1Ctx, l2: L2Ctx, inputs: GenerationInputs, journal: DeployJournal): Promise<GenerationRecord> {

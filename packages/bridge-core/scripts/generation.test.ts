@@ -4,10 +4,19 @@ import { join } from "node:path"
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { Contract, type ContractInstanceWithAddress } from "@aztec-labs/aztec.js/contracts"
 import { Fr } from "@aztec-labs/aztec.js/fields"
+import { ProtocolContractAddress } from "@aztec-labs/protocol-contracts"
+import {
+	DELAYED_PUBLIC_MUTABLE_VALUES_LEN,
+	DelayedPublicMutableValues,
+	DelayedPublicMutableValuesWithHash,
+	ScheduledDelayChange,
+	ScheduledValueChange,
+} from "@aztec-labs/stdlib/delayed-public-mutable"
 import { getContractAddress } from "viem"
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest"
 import type { L1Ctx } from "./l1-ctx"
 import { toWord } from "@pp/bridge-spec/aztec"
+import { UPDATE_DELAY } from "../src/class-lock"
 import { openDeployJournal } from "./deploy-manifest"
 import { deriveHubInstance } from "./script-l2"
 
@@ -77,6 +86,37 @@ interface ChainOptions {
 	publishedClasses?: Set<string>
 	/** The hub a factory this chain did not deploy was constructed with, as a crashed earlier run left it. */
 	factoryHub?: string
+	/** What the protocol's instance registry holds for the hub: its constructor's lock unless set. */
+	hubLock?: "locked" | "unlocked" | "updating"
+}
+
+const HUB_LOCKS = {
+	locked: new DelayedPublicMutableValues(ScheduledValueChange.empty(1), new ScheduledDelayChange(86_400n, UPDATE_DELAY, 1_000n)),
+	unlocked: DelayedPublicMutableValues.empty(1),
+	updating: new DelayedPublicMutableValues(
+		new ScheduledValueChange([Fr.ZERO], [new Fr(7n)], 2n ** 32n - 1n),
+		new ScheduledDelayChange(86_400n, UPDATE_DELAY, 1_000n),
+	),
+}
+
+/**
+ * The instance registry's storage: `lock` for every hub the chain carries (one the node was asked for as a contract,
+ * or a crashed run's), zero elsewhere. A read of any other contract's storage fails, so a misdirected read cannot pass.
+ */
+function registryStorage(lock: DelayedPublicMutableValues, hubs: readonly string[]) {
+	const lookedUp = new Set<string>(hubs)
+	const read = async (_block: "latest", contract: AztecAddress, slot: Fr) => {
+		if (!contract.equals(ProtocolContractAddress.ContractInstanceRegistry)) throw new Error(`unexpected storage read on ${contract}`)
+		for (const address of lookedUp) {
+			const { delayedPublicMutableSlot } = await DelayedPublicMutableValuesWithHash.getContractUpdateSlots(
+				AztecAddress.fromStringUnsafe(address),
+			)
+			const offset = slot.toBigInt() - delayedPublicMutableSlot.toBigInt()
+			if (offset >= 0n && offset < BigInt(DELAYED_PUBLIC_MUTABLE_VALUES_LEN)) return lock.toFields()[Number(offset)] as Fr
+		}
+		return Fr.ZERO
+	}
+	return { lookedUp, read }
 }
 
 type Read = { address: string; functionName: string }
@@ -166,10 +206,15 @@ function fakeChain(startNonce: bigint, predictedAt = startNonce, opts: ChainOpti
 				},
 			}) as never,
 	)
+	const storage = registryStorage(HUB_LOCKS[opts.hubLock ?? "locked"], opts.factoryHub ? [opts.factoryHub] : [])
 	const l2 = {
 		wallet: freshWallet(),
 		node: {
-			getContract: vi.fn(async () => hub),
+			getContract: vi.fn(async (address: AztecAddress) => {
+				storage.lookedUp.add(address.toString())
+				return hub
+			}),
+			getPublicStorageAt: vi.fn(storage.read),
 			getNodeInfo: vi.fn(async () => ({
 				rollupVersion: Number(ROLLUP.version),
 				l1ContractAddresses: { rollupAddress: ROLLUP.address, inboxAddress: ROLLUP.inbox, outboxAddress: ROLLUP.outbox },
@@ -303,7 +348,7 @@ describe("deployGeneration — crash-resume at every journalled step", () => {
 		answerReads(clean)
 		const reference = await deployGeneration(clean.l1, clean.l2, inputs, full)
 
-		for (let crashAfter = 1; crashAfter < full.steps.length; crashAfter++) {
+		for (let crashAfter = 1; crashAfter <= full.steps.length; crashAfter++) {
 			const partial = openDeployJournal(join(dir, `crash-${crashAfter}.jsonl`))
 			for (const step of full.steps.slice(0, crashAfter)) partial.append(step)
 			// The chain state after the crash: every L1 deploy that was journalled has consumed its nonce.
@@ -495,11 +540,59 @@ describe("deployGeneration — crash-resume at every journalled step", () => {
 		const adopted = ours.journal.steps.find((st) => st.kind === "hub-deployed")
 		expect(adopted && adopted.kind === "hub-deployed" ? adopted.txHash : "missing").toBeUndefined()
 
+		// Our preimage without the constructor's class-update lock is not ours either.
+		const unlocked = fakeChain(6n, 5n, { landedHub: instance, factoryHub: reference.l2.hub.address, hubLock: "unlocked" })
+		const unlockedJournal = openDeployJournal(join(dir, "hub-landed-unlocked.jsonl"))
+		for (const step of cleanJournal.steps.filter((s) => s.kind !== "hub-deployed")) unlockedJournal.append(step)
+		answerReads(unlocked)
+		await expect(deployGeneration(unlocked.l1, unlocked.l2, inputs, unlockedJournal)).rejects.toThrow(/landed hub .*update delay unset/)
+		expect(unlockedJournal.steps.map((s) => s.kind)).not.toContain("hub-deployed")
+
 		// Another contract at the derived address, constructed with arguments of its own, is refused.
 		const foreignHub = resumed({ ...instance, initializationHash: Fr.random() }, "foreign")
 		await expect(deployGeneration(foreignHub.chain.l1, foreignHub.chain.l2, inputs, foreignHub.journal)).rejects.toThrow(
 			/landed hub initializationHash/,
 		)
+	})
+})
+
+describe("deployGeneration — the hub's class-update lock", () => {
+	const dir = mkdtempSync(join(tmpdir(), "generation-lock-"))
+	afterAll(() => rmSync(dir, { recursive: true, force: true }))
+
+	it("fails the read-back of a deployed hub without its constructor's lock, or with a class update scheduled", async () => {
+		for (const [hubLock, error] of [
+			["unlocked", /hub .*update delay unset/],
+			["updating", /hub .*class update is scheduled/],
+		] as const) {
+			const chain = fakeChain(5n, 5n, { hubLock })
+			const journal = openDeployJournal(join(dir, `${hubLock}.jsonl`))
+			answerReads(chain)
+			await expect(deployGeneration(chain.l1, chain.l2, inputs, journal), hubLock).rejects.toThrow(error)
+			// A resumed run would otherwise take the journalled hub as its own.
+			expect(
+				journal.steps.map((s) => s.kind),
+				hubLock,
+			).not.toContain("hub-deployed")
+		}
+	})
+
+	it("fails the read-back of a resumed run whose journal is complete, when the hub has lost its lock", async () => {
+		const clean = fakeChain(5n)
+		const full = openDeployJournal(join(dir, "full.jsonl"))
+		answerReads(clean)
+		const reference = await deployGeneration(clean.l1, clean.l2, inputs, full)
+		for (const [hubLock, error] of [
+			["unlocked", /hub .*update delay unset/],
+			["updating", /hub .*class update is scheduled/],
+		] as const) {
+			const resumed = fakeChain(6n, 5n, { factoryHub: reference.l2.hub.address, hubLock })
+			const journal = openDeployJournal(join(dir, `resumed-${hubLock}.jsonl`))
+			for (const step of full.steps) journal.append(step)
+			answerReads(resumed)
+			await expect(deployGeneration(resumed.l1, resumed.l2, inputs, journal), hubLock).rejects.toThrow(error)
+			expect(journal.steps, hubLock).toEqual(full.steps)
+		}
 	})
 })
 
