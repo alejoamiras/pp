@@ -117,6 +117,10 @@ impl LabelledBalanceSet<&mut PrivateContext> {
 }
 
 impl LabelledBalanceSet<UtilityContext> {
+    pub unconstrained fn holds_any(self) -> bool {
+        self.set.view_notes(NoteViewerOptions::new().set_limit(1)).len() != 0
+    }
+
     pub unconstrained fn balance_of(self) -> u128 {
         self.fold_notes(0 as u128, |total: u128, note: LabelledNote| total + note.value)
     }

@@ -1,0 +1,162 @@
+// Discovery under a pin: the writer's refusals, and what the handler stores. Every check's verdict on a crafted S1 is
+// pinned by keystone's `v1_validity_discovery`; these tests run the handler and its oracles against real transactions.
+use crate::{
+    LabelledToken,
+    note::LabelledNote,
+    outputs::DOM_SEP__PP_OUTPUT_RANDOMNESS,
+    test::{
+        paths::{BIRTH_ROOT, POOL_PATHS, POOL_ROOT},
+        utils::{balance, L, mint, post_now, public_note_balance, SEED, setup, Setup, unshield},
+    },
+    validity::VALIDITY_PAYLOAD_CAPSULE,
+};
+use aztec::{
+    note::note_interface::NoteHash,
+    oracle::capsules,
+    protocol::{
+        address::{AztecAddress, EthAddress},
+        hash::{compute_siloed_note_hash, compute_siloed_nullifier, poseidon2_hash_with_separator},
+        traits::FromField,
+    },
+};
+use bridge_stub::BridgeStub;
+use pp_hash::{
+    validity::{decode_validity_payload, DiscoveryPin, register_signer_content, validity_digest_v1},
+    validity_da::MAX_VALIDITY_PAYLOAD,
+};
+
+global LINK: [Field; 2] = [0x11, 0x22];
+/// Anvil's first key, as 128-bit halves `x` high, `x` low, `y` high, `y` low. Its private key, which every local
+/// toolchain publishes, signs `DIGEST` as `R ‖ S ‖ V`: viem's `sign({ hash: DIGEST, privateKey })` reproduces them.
+global KEY: [Field; 4] = [
+    0x8318535b54105d4a7aae60c08fc45f96, 0x87181b4fdfc625bd1a753fa7397fed75, 0x3547f11ca8696646f2f3acb08e31016a,
+    0xfac23e630c5d11f59f61fef57b0d2aa5,
+];
+/// The digest of the S1 `mint_under_s1` publishes. It holds while the TXE deploys the same addresses.
+global DIGEST: [u8; 32] = [
+    0x5b, 0x49, 0x1f, 0xf8, 0x7b, 0xb5, 0x7a, 0x86, 0x40, 0x31, 0x3c, 0x73, 0x0e, 0x31, 0x6e, 0xaf, 0x1f, 0x62, 0xc7,
+    0x42, 0x52, 0x12, 0xf5, 0x6a, 0x4f, 0x14, 0xfe, 0x12, 0x54, 0x15, 0x14, 0xb6,
+];
+global R: [Field; 2] = [0xcc29aed2fec14a08902613f2eae17406, 0x5662389669a9c42e92ef8aa49dabff4c];
+global S: [Field; 2] = [0x178a42301b6e58d211706d330557bb63, 0x8a15dd18ca711d1806e9af7ce99caff9];
+global V: Field = 28;
+
+unconstrained fn registry() -> EthAddress {
+    EthAddress::from_field(0x7e61)
+}
+
+unconstrained fn recipient() -> AztecAddress {
+    AztecAddress::from_field(0x7e62)
+}
+
+unconstrained fn pin_of(link: [Field; 2]) -> DiscoveryPin {
+    DiscoveryPin { tee_registry: registry(), tee_l2_recipient: recipient(), link_hash: link }
+}
+
+unconstrained fn pin(s: Setup, link: [Field; 2], owner: AztecAddress) {
+    s.env.execute_utility(
+        LabelledToken::at(s.token).store_discovery_pin(registry(), recipient(), link, BoundedVec::from_array([owner])),
+    );
+}
+
+/// The siloed hash of the transaction's first protected output, `value` of label `L` to `owner`.
+unconstrained fn first_output(s: Setup, owner: AztecAddress, value: u128) -> Field {
+    let slot = LabelledToken::storage_layout().private_balances.slot;
+    let randomness = poseidon2_hash_with_separator([SEED, 0], DOM_SEP__PP_OUTPUT_RANDOMNESS);
+    compute_siloed_note_hash(s.token, LabelledNote { label: L, value }.compute_note_hash(owner, slot, randomness))
+}
+
+#[test]
+unconstrained fn unpinned_discovery_stores_an_output_without_an_s1() {
+    let s = setup();
+    mint(s, s.user, 10, L);
+    assert_eq(balance(s, s.user), 10);
+}
+
+#[test]
+unconstrained fn pinned_discovery_drops_an_output_without_an_s1() {
+    let s = setup();
+    pin(s, LINK, s.user);
+    mint(s, s.user, 10, L);
+    assert_eq(balance(s, s.user), 0);
+}
+
+/// Registers `KEY` with `recipient()` under `registry()`, pins `LINK` with `pinned`, then mints 10 of `L` to the user
+/// in a transaction whose S1 lists that output, requires the nullifier the stub pushes and carries `r ‖ s ‖ v`.
+unconstrained fn mint_under_s1(s: Setup, pinned: AztecAddress, r: [Field; 2], sv: [Field; 2], v: Field) {
+    let index = s.env.send_l1_to_l2_message(register_signer_content(KEY), 0, registry(), recipient());
+    s.env.execute_utility(
+        LabelledToken::at(s.token).store_discovery_pin(registry(), pinned, LINK, BoundedVec::from_array([s.user])),
+    );
+    let nullifier = 0x5e1f;
+    let required = compute_siloed_nullifier(s.stub, nullifier);
+    let listed = first_output(s, s.user, 10);
+    let payload: BoundedVec<Field, MAX_VALIDITY_PAYLOAD> = BoundedVec::from_array([
+        LINK[0], LINK[1], 0xa7, 1, KEY[0], KEY[1], KEY[2], KEY[3], index, r[0], r[1], sv[0], sv[1], v, 1, required, 1,
+        listed, 0,
+    ]);
+    let digest = validity_digest_v1(decode_validity_payload(payload).unwrap());
+    assert_eq(digest, DIGEST, "the S1 drifted from DIGEST: sign its new digest with KEY's private key");
+    let token = s.token;
+    s.env.utility_context_at(token, |_| capsules::store(token, VALIDITY_PAYLOAD_CAPSULE, payload, AztecAddress::zero()));
+    s.env.call_private(s.user, BridgeStub::at(s.stub).mint_with_validity(token, s.user, 10, L, nullifier));
+}
+
+#[test]
+unconstrained fn pinned_discovery_takes_an_output_its_s1_vouches_for() {
+    let s = setup();
+    mint_under_s1(s, recipient(), R, S, V);
+    assert_eq(balance(s, s.user), 10);
+}
+
+/// The same S1 with `r = s = 1`: canonical, and no signature of it under `KEY`.
+#[test]
+unconstrained fn pinned_discovery_drops_an_output_whose_s1_signature_fails() {
+    let s = setup();
+    mint_under_s1(s, recipient(), [0, 1], [0, 1], 27);
+    assert_eq(balance(s, s.user), 0);
+}
+
+/// The registry registered `KEY` with another recipient than the pinned one.
+#[test]
+unconstrained fn pinned_discovery_drops_an_output_whose_s1_key_the_pin_does_not_register() {
+    let mut s = setup();
+    let elsewhere = s.env.create_light_account();
+    mint_under_s1(s, elsewhere, R, S, V);
+    assert_eq(balance(s, s.user), 0);
+}
+
+/// A pin leaves public notes alone: their messages are standard note messages, which the handler never sees.
+#[test]
+unconstrained fn pinned_discovery_still_stores_public_notes() {
+    let s = setup();
+    mint(s, s.user, 50, L);
+    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    unshield(s, s.user, 50, L, POOL_PATHS[0]);
+    pin(s, LINK, s.user);
+    s.env.call_private(s.user, LabelledToken::at(s.token).shield(s.user, 40));
+    assert_eq(public_note_balance(s, s.user), 40);
+    assert_eq(balance(s, s.user), 0);
+}
+
+#[test(should_fail_with = "protected notes predate the discovery pin")]
+unconstrained fn discovery_pin_refuses_an_owner_holding_a_protected_note() {
+    let s = setup();
+    mint(s, s.user, 10, L);
+    pin(s, LINK, s.user);
+}
+
+#[test(should_fail_with = "discovery pin differs")]
+unconstrained fn discovery_pin_refuses_a_different_second_pin() {
+    let s = setup();
+    pin(s, LINK, s.user);
+    pin(s, [LINK[0], LINK[1] + 1], s.user);
+}
+
+#[test]
+unconstrained fn discovery_pin_holds_a_repeated_pin() {
+    let s = setup();
+    pin(s, LINK, s.user);
+    pin(s, LINK, s.user);
+    assert_eq(s.env.execute_utility(LabelledToken::at(s.token).discovery_pin()), Option::some(pin_of(LINK)));
+}
