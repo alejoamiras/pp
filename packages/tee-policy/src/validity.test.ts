@@ -120,12 +120,13 @@ describe("checkValidity, claims", () => {
 			...r,
 			proof: { ...r.proof, hubPreimage: { ...preimage, ...change } },
 		})
-		expect((await onTheWire({ ...r, spends: [spend!] })).success, "the spend row parses").toBe(true)
+		const spendBeside = { ...r, spends: [spend!] }
+		expect((await onTheWire(spendBeside)).success, "the spend row parses").toBe(true)
 		const cases: [string, ValidityRequestV1, string][] = [
 			["a ragequit", { ...r, kind: "ragequit" }, "S1_KIND_UNSIGNED"],
 			["a screened request", { ...r, kind: "screened" }, "S1_KIND_UNSIGNED"],
 			["no claim", { ...r, claims: [], outputs: [] }, "S1_KIND_PARTS"],
-			["a spend beside the claims", { ...r, spends: [spend!] }, "S1_KIND_PARTS"],
+			["a spend beside the claims", spendBeside, "S1_KIND_PARTS"],
 			["an exit beside the claims", { ...r, exits: [exit] }, "S1_KIND_PARTS"],
 			["an ASP part beside the claims", { ...r, asp: { liveness: undefined as never, members: [] } }, "S1_KIND_PARTS"],
 			["a rollup version no actor names", { ...r, core: { ...r.core, rollupVersion: 2n ** 53n } }, "S1_LINK_MALFORMED"],
@@ -236,17 +237,43 @@ describe("checkValidity, claims", () => {
 		expect(parsed.error?.issues.map((i) => i.path.join("."))).toEqual(["spends.1.creation.s1Anchor"])
 	})
 
-	it("parses every header the SDK writes, hashed or not", async () => {
-		const headers = await Promise.all(
+	it("walks header keys nested deep, or long and many, in linear time, holding their strings to a field's hex", async () => {
+		const header = () => JSON.parse(jsonStringify(BlockHeader.random()))
+		const deep = (leaf: unknown) => {
+			let node: unknown = { leaf }
+			for (let i = 0; i < 20_000; i++) node = { x: node }
+			return { ...header(), extra: node }
+		}
+		const long = (leaf: unknown) => {
+			let node: unknown = [...Array.from({ length: 28_000 }, () => 1), leaf]
+			for (let i = 0; i < 28; i++) node = { [String(i).padStart(MAX_WIRE_STRING, "k")]: node }
+			return { ...header(), extra: node }
+		}
+		const started = performance.now()
+		const fields = await Promise.all(
+			[deep, long].map(async (at) => (await BlockHeaderSchema.safeParseAsync(at(`0x${word(1n)}`))).success),
+		)
+		// A walk that copied the path at every node took 4 s on the deep header; a linear one takes milliseconds.
+		expect(performance.now() - started).toBeLessThan(1000)
+		const decimals = await Promise.all([deep, long].map(async (at) => (await BlockHeaderSchema.safeParseAsync(at("1"))).success))
+		expect([fields, decimals]).toEqual([
+			[true, true],
+			[false, false],
+		])
+	})
+
+	it("parses every header the SDK writes, hashed or not, to the same header", async () => {
+		const written = await Promise.all(
 			Array.from({ length: 4 }, async (_, i) => {
 				const h = BlockHeader.random()
 				if (i % 2 === 1) await h.hash()
-				return JSON.parse(jsonStringify(h))
+				return { h, wire: JSON.parse(jsonStringify(h)) }
 			}),
 		)
-		expect(headers.some((h) => "_cachedHash" in h)).toBe(true)
-		const parsed = await Promise.all(headers.map(async (h) => (await BlockHeaderSchema.safeParseAsync(h)).success))
-		expect(parsed).toEqual(headers.map(() => true))
+		expect(written.some(({ wire }) => "_cachedHash" in wire)).toBe(true)
+		const bytes = (h: BlockHeader) => h.toBuffer().toString("hex")
+		const parsed = await Promise.all(written.map(async ({ wire }) => bytes(await BlockHeaderSchema.parseAsync(wire))))
+		expect(parsed).toEqual(written.map(({ h }) => bytes(h)))
 	})
 
 	it("parses each word in its one spelling, and no request holding a string longer than any field's", async () => {
@@ -269,6 +296,7 @@ describe("checkValidity, claims", () => {
 			["a decimal word off its path", ["anchor", "timestamp"], "x"],
 			["a decimal word's path spelled as one key", ["anchor", "globalVariables.timestamp"], "x"],
 			["an address's hex off the coinbase's path", ["anchor", "lastArchive", "coinbase"], `0x${"1".repeat(40)}`],
+			["a coinbase in upper case", ["anchor", "globalVariables", "coinbase"], `0x${"AB".repeat(20)}`],
 			["a header leaf count as a decimal string", ["anchor", "lastArchive", "nextAvailableLeafIndex"], "5"],
 			["an S1 anchor's header field in decimal", ["spends", 0, "creation", "s1Anchor", "header", "lastArchive", "root"], "1"],
 			["an S1 anchor's sibling in decimal", ["spends", 0, "creation", "s1Anchor", "siblingPath", 0], "1"],
@@ -281,6 +309,10 @@ describe("checkValidity, claims", () => {
 		expect(Object.fromEntries(rows.map(([name], i) => [name, parsed[i]]))).toEqual(
 			Object.fromEntries(rows.map(([name]) => [name, false])),
 		)
+		// An own `__proto__` key only JSON text can make; assigning one sets the prototype instead.
+		const proto = JSON.parse(jsonStringify(req).replace('"anchor":{', '"anchor":{"__proto__":"x",'))
+		expect(Object.hasOwn(proto.anchor, "__proto__")).toBe(true)
+		expect((await ValidityRequestV1Schema.safeParseAsync(proto)).success, "a header string under __proto__").toBe(false)
 		const settleWire = JSON.parse(jsonStringify(settle))
 		expect(
 			(await SettleRequestV2Schema.safeParseAsync({ ...settleWire, memo: overLong }).catch(() => ({ success: false }))).success,
