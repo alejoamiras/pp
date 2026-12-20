@@ -1,20 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/oxide-lib-tee/src/codec.ts.
-// Changed: file name, imports and formatting; the method table holds getAttestation and cosignSettle, each with a
-// request size cap, so decoding refuses every other method name; the envelopes carry no portal link or disclosed domain;
-// an error response carries one code from a closed set, never a message, and every response is padded to a floor.
+// Changed: file name, imports and formatting; the method table holds getAttestation, cosignSettle and signValidity,
+// each with a request size cap, so decoding refuses every other method name; the envelopes carry no portal link or
+// disclosed domain; an error response carries one code from a closed set, never a message, and every response is padded
+// to a floor, a sealed one to a higher floor.
 
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
-import type { SettleRefusal } from "@pp/tee-policy/refusals"
-import { SettleRequestV2Schema, SettleV2Schema } from "@pp/tee-policy/requests"
+import { type SettleRefusal, type ValidityRefusal, ValidityRefusedError } from "@pp/tee-policy/refusals"
+import { SettleRequestV2Schema, SettleV2Schema, ValidityRequestV1Schema } from "@pp/tee-policy/requests"
 import { SettleRefusedError } from "@pp/tee-policy/settle"
 
 import { z } from "zod"
 
 import { AttestationDataSchema } from "./attestation/attestation-data"
+import { SignedValidityV1Schema } from "./policy-signer"
 
 /** Every request a settle can legally be, its largest under 94 KB, fits; a test builds that largest one. */
 export const SETTLE_REQUEST_MAX_BYTES = 128 * 1024
+
+/** Every request a validity check can take fits: a test builds the largest the schema admits and measures it. */
+export const VALIDITY_REQUEST_MAX_BYTES = 8 * 1024 * 1024
 
 /**
  * Per-method param + result schemas, and the most bytes a request frame for the method may hold. The dispatcher on
@@ -26,16 +31,18 @@ export const SETTLE_REQUEST_MAX_BYTES = 128 * 1024
 export const RPC_METHODS = {
 	getAttestation: { params: z.undefined(), result: AttestationDataSchema, maxBytes: 1024 },
 	cosignSettle: { params: SettleRequestV2Schema, result: SettleV2Schema, maxBytes: SETTLE_REQUEST_MAX_BYTES },
+	signValidity: { params: ValidityRequestV1Schema, result: SignedValidityV1Schema, maxBytes: VALIDITY_REQUEST_MAX_BYTES },
 } as const
 
 /**
  * What an error response can say besides a policy refusal: the request is not one the table parses, names no method
- * it may call on that channel, met a full enclave, or met a fault of the enclave's own.
+ * it may call on that channel, met a full enclave, met a fault of the enclave's own, or asks for a validity body whose
+ * nullifier has its fill of signed bodies (a limit of the enclave's, not a verdict on the request).
  */
-export const RPC_ERRORS = ["REQUEST_MALFORMED", "METHOD_REFUSED", "BUSY", "UNAVAILABLE"] as const
+export const RPC_ERRORS = ["REQUEST_MALFORMED", "METHOD_REFUSED", "BUSY", "UNAVAILABLE", "CAP_REACHED"] as const
 
 export type RpcErrorCode = (typeof RPC_ERRORS)[number]
-export type ResponseError = RpcErrorCode | SettleRefusal
+export type ResponseError = RpcErrorCode | SettleRefusal | ValidityRefusal
 
 /** An error whose code is all a response says about it. */
 export class RpcError extends Error {
@@ -47,7 +54,7 @@ export class RpcError extends Error {
 
 /** The one code a response gives for `err`; anything not raised as a code is the enclave's own fault. */
 export function errorCode(err: unknown): ResponseError {
-	if (err instanceof RpcError || err instanceof SettleRefusedError) return err.code
+	if (err instanceof RpcError || err instanceof SettleRefusedError || err instanceof ValidityRefusedError) return err.code
 	return "UNAVAILABLE"
 }
 
@@ -59,7 +66,7 @@ export type RpcParams<M extends RpcMethod> = z.output<(typeof RPC_METHODS)[M]["p
 
 /**
  * Outer envelope. `getAttestation` (the public attestation a client verifies before encrypting anything) and
- * `cosignSettle` (whose inputs and answer are public) go plaintext. A method with private inputs ships under
+ * `cosignSettle` (whose inputs and answer are public) go plaintext. A method with private inputs (`signValidity`) ships under
  * `{ method: "encrypted", payload: <base64> }`: the inner request and response are HPKE-sealed to the enclave's
  * P-256 key, so the operator only ever sees ciphertext.
  */
@@ -104,10 +111,16 @@ export async function decodeRequest(json: string): Promise<DecodedRequest> {
  */
 export const RESPONSE_FLOOR_BYTES = 512
 
-const padded = (json: string): string => json.padEnd(RESPONSE_FLOOR_BYTES, " ")
+/**
+ * The floor of a sealed response's inner JSON: above the largest answer a sealed method gives (a validity body with
+ * every list full, or an attestation), so the ciphertext's length does not show the host what was answered.
+ */
+export const SEALED_RESPONSE_FLOOR_BYTES = 16 * 1024
 
-export function encodeOkResponse(result: unknown): string {
-	return padded(jsonStringify({ ok: true, result }))
+const padded = (json: string, floor = RESPONSE_FLOOR_BYTES): string => json.padEnd(floor, " ")
+
+export function encodeOkResponse(result: unknown, floor = RESPONSE_FLOOR_BYTES): string {
+	return padded(jsonStringify({ ok: true, result }), floor)
 }
 
 export function encodeEncryptedResponse(ciphertext: Buffer): string {
@@ -115,8 +128,8 @@ export function encodeEncryptedResponse(ciphertext: Buffer): string {
 }
 
 /** The error response for `error`: its code alone, so no request byte or enclave detail reaches the caller. */
-export function encodeErrorResponse(error: unknown): string {
-	return padded(jsonStringify({ ok: false, error: errorCode(error) }))
+export function encodeErrorResponse(error: unknown, floor = RESPONSE_FLOOR_BYTES): string {
+	return padded(jsonStringify({ ok: false, error: errorCode(error) }), floor)
 }
 
 // Re-parse the params blob with the method-specific schema (the request envelope leaves params

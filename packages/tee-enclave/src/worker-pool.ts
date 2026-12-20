@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/worker_pool.ts.
 // Changed: file name, imports and formatting; the default entry is worker-entry.ts, which Bun runs from source; a
-// worker's settle co-signature ask is answered by the pool's `cosign`, on the main thread; no worker signs.
+// worker's settle and validity signature asks are answered by the pool's `signers`, on the main thread; no worker signs.
 
+import type { ValidityBodyV1 } from "@pp/bridge-spec/aztec/validity"
 import type { SettleV2 } from "@pp/tee-policy/policy-signer"
 import type { CosignExitV2 } from "@pp/tee-policy/settle"
 
 import { Worker } from "node:worker_threads"
 
-import type { CosignAnswer, CosignAsk } from "./cosigner"
+import type { CosignAnswer, CosignAsk, ValiditySignature } from "./cosigner"
 import { logEnclaveError } from "./rpc"
 import type { EnclaveWorkerData } from "./worker-data"
 
@@ -27,12 +28,15 @@ export interface WorkerRequest {
 /** Worker → pool: `ready` once after boot, then one `response` per request id, and any co-signature asks. */
 export type WorkerPoolMessage = { kind: "ready" } | { kind: "response"; id: number; response: string } | CosignAsk
 
-/** The main thread's settle signer; it throws when it signs nothing. */
-export type Cosign = (c: CosignExitV2, checkpointNumber: bigint) => SettleV2
+/** The main thread's signers, `SettleCosigner` and `ValidityCosigner`; each throws when it signs nothing for a fault. */
+export type MainSigners = {
+	cosign(c: CosignExitV2, checkpointNumber: bigint): SettleV2
+	signValidity(body: ValidityBodyV1): ValiditySignature | "CAP_REACHED"
+}
 
 /**
- * Pool of request workers over the shared enclave key material; the settle signatures they ask for are made by the
- * pool's `cosign`, on the main thread.
+ * Pool of request workers over the shared enclave key material; the signatures they ask for are made by the pool's
+ * `signers`, on the main thread, one ask at a time.
  *
  * Every request goes straight to the worker with the fewest outstanding requests, tagged with an
  * id the worker echoes back in its response. Workers are assumed alive for the process lifetime:
@@ -49,7 +53,7 @@ export class WorkerPool {
 		private readonly size: number,
 		private readonly workerData: EnclaveWorkerData,
 		private readonly entry: URL = new URL("./worker-entry.ts", import.meta.url),
-		private readonly cosign?: Cosign,
+		private readonly signers?: MainSigners,
 	) {
 		if (size < 1) {
 			throw new Error(`worker pool size must be >= 1, got ${size}`)
@@ -99,9 +103,12 @@ export class WorkerPool {
 		return best
 	}
 
-	private answer({ id, cosign, checkpointNumber }: CosignAsk): CosignAnswer {
+	private answer(ask: CosignAsk): CosignAnswer {
+		const { id } = ask
 		try {
-			return { kind: "cosigned", id, settle: this.cosign?.(cosign, checkpointNumber) }
+			if (ask.kind === "cosign") return { kind: "cosigned", id, result: this.signers?.cosign(ask.cosign, ask.checkpointNumber) }
+			const signed = this.signers?.signValidity(ask.body)
+			return signed === "CAP_REACHED" ? { kind: "cosigned", id, error: signed } : { kind: "cosigned", id, result: signed }
 		} catch (err) {
 			logEnclaveError("cosign", err)
 			return { kind: "cosigned", id }
@@ -120,7 +127,7 @@ export class WorkerPool {
 					resolve()
 					return
 				}
-				if (msg.kind === "cosign") {
+				if (msg.kind === "cosign" || msg.kind === "validity") {
 					worker.postMessage(this.answer(msg))
 					return
 				}

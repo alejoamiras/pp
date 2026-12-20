@@ -32,7 +32,8 @@ describe("enclave key material worker round trip", () => {
 		const material = await createEnclaveKeyMaterial(STUB_ATTESTATION_PROVIDER)
 		const workerData = structuredClone(toWorkerData(material, new SignatureBudget(10)))
 		const { material: cloned } = fromWorkerData(workerData)
-		const session = new EnclaveSession(cloned, { cosign: () => Promise.reject(new Error("unused")) })
+		const unused = () => Promise.reject(new Error("unused"))
+		const session = new EnclaveSession(cloned, { cosignSettle: unused, signValidity: unused })
 
 		const sealed = await sealRequest(material.encryptionKeypair.publicKey, Buffer.from("ping"))
 		const opened = await session.openEncryptedPayload(sealed.wirePayload)

@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/rpc.ts.
-// Changed: file name, imports and formatting; the session answers getAttestation, plaintext or sealed, and
-// cosignSettle, plaintext only, and refuses any other method; LocalTeeSigner, PortalLink, PortalDomain, the
+// Changed: file name, imports and formatting; the session answers getAttestation, plaintext or sealed, cosignSettle,
+// plaintext only, and signValidity, sealed only, each signing method through one policy signer, and refuses any other
+// method; a sealed response is padded to its own floor; LocalTeeSigner, PortalLink, PortalDomain, the
 // disclosed-domain checks and ANCHOR_HEADER are gone; params are parsed against the method table, once the frame is
 // within the method's size cap; the server bounds its open connections and in-flight requests and closes each
 // connection by a deadline; errors reach the wire as codes only, and stderr as a stage and a class name.
-
-import { checkSettle } from "@pp/tee-policy/settle"
 
 import {
 	RPC_METHODS,
 	type RpcMethod,
 	RpcError,
+	SEALED_RESPONSE_FLOOR_BYTES,
 	decodeRequest,
 	encodeEncryptedResponse,
 	encodeErrorResponse,
@@ -19,7 +19,7 @@ import {
 	errorCode,
 	parseParams,
 } from "./codec"
-import type { Cosigner } from "./cosigner"
+import type { PolicySigner } from "./policy-signer"
 import { openRequest } from "./encryption"
 import { FrameReader, frame } from "./framing"
 
@@ -39,14 +39,14 @@ export interface EnclaveDispatcher {
 
 /** Methods whose inputs and answers are public, so clients call them without encryption. */
 const PLAINTEXT_METHODS: ReadonlySet<RpcMethod> = new Set(["getAttestation", "cosignSettle"])
-/** Methods a sealed request may carry. */
-const SEALED_METHODS: ReadonlySet<RpcMethod> = new Set(["getAttestation"])
+/** Methods a sealed request may carry. A validity request holds the user's notes and keys, so it travels sealed only. */
+const SEALED_METHODS: ReadonlySet<RpcMethod> = new Set(["getAttestation", "signValidity"])
 
-/** Per-worker dispatcher over the shared enclave key material; every settle signature comes from `cosigner`. */
+/** Per-worker dispatcher over the shared enclave key material; every signature comes through `signer`. */
 export class EnclaveSession implements EnclaveDispatcher {
 	constructor(
 		private readonly material: EnclaveKeyMaterial,
-		private readonly cosigner: Cosigner,
+		private readonly signer: PolicySigner,
 	) {}
 
 	isPlaintextAllowed(method: RpcMethod): boolean {
@@ -69,10 +69,8 @@ export class EnclaveSession implements EnclaveDispatcher {
 			await parseParams(method, rawParams)
 			return this.material.attestation
 		}
-		if (method === "cosignSettle") {
-			const req = await parseParams(method, rawParams)
-			return this.cosigner.cosign(await checkSettle(req), req.checkpointNumber)
-		}
+		if (method === "cosignSettle") return this.signer.cosignSettle(await parseParams(method, rawParams))
+		if (method === "signValidity") return this.signer.signValidity(await parseParams(method, rawParams))
 		// Unreachable while every table method has a branch; refuses rather than falls through if the table grows.
 		method satisfies never
 		throw new RpcError("METHOD_REFUSED")
@@ -212,10 +210,10 @@ async function dispatchInner(dispatcher: EnclaveDispatcher, innerPlaintext: Buff
 		if (inner.kind !== "plaintext" || !dispatcher.isSealedAllowed(inner.method)) throw new RpcError("METHOD_REFUSED")
 		withinCap(inner.method, innerPlaintext.length)
 		const result = await dispatcher.handle(inner.method, inner.params)
-		return encodeOkResponse(result)
+		return encodeOkResponse(result, SEALED_RESPONSE_FLOOR_BYTES)
 	} catch (err) {
 		logEnclaveError("inner", err)
-		return encodeErrorResponse(err)
+		return encodeErrorResponse(err, SEALED_RESPONSE_FLOOR_BYTES)
 	}
 }
 

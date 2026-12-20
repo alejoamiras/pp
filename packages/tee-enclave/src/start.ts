@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/start.ts.
 // Changed: file name, imports and formatting; the doc says when the returned promise settles; the main thread holds the
-// settle signer and its memo, and exits once the signature budget is spent; the worker count and the signature limit
-// are parameters; the listening log names the bound port; a socket error is logged as its code.
+// settle and validity signers and their memos over one budget, and exits once the budget is spent; the worker count,
+// the signature limit and the worker entry are parameters; the listening log names the bound port; a socket error is
+// logged as its code.
 
 // Enclave-runtime entry point. `main.ts` wires `NsmAttestationProvider` and calls `startEnclave(provider)`.
 import type { AttestationProvider } from "./attestation-provider"
@@ -10,7 +11,7 @@ import type { AttestationProvider } from "./attestation-provider"
 import type { AddressInfo } from "node:net"
 import { availableParallelism } from "node:os"
 
-import { SettleCosigner } from "./cosigner"
+import { SettleCosigner, ValidityCosigner } from "./cosigner"
 import { Secp256k1Signer } from "./libsecp256k1-signer"
 import { startRpcServer } from "./rpc"
 import { MAX_SIGNATURES_PER_KEY, SignatureBudget } from "./signature-budget"
@@ -29,6 +30,7 @@ export async function startEnclave(
 	attestationProvider: AttestationProvider,
 	workerCount = availableParallelism(),
 	signatureLimit = MAX_SIGNATURES_PER_KEY,
+	workerEntry?: URL,
 ): Promise<void> {
 	const material = await createEnclaveKeyMaterial(attestationProvider)
 	const { userData } = material.attestation
@@ -43,9 +45,13 @@ export async function startEnclave(
 		console.error("[oxide-tee enclave] signature budget exhausted; shutting down")
 		setImmediate(() => process.exit(1))
 	})
-	const cosigner = new SettleCosigner(new SignerWithBudget(new Secp256k1Signer(material.signingKey), spent))
+	const signer = new SignerWithBudget(new Secp256k1Signer(material.signingKey), spent)
+	const [settles, validity] = [new SettleCosigner(signer), new ValidityCosigner(signer)]
 
-	const pool = new WorkerPool(workerCount, toWorkerData(material, budget), undefined, (c, n) => cosigner.cosign(c, n))
+	const pool = new WorkerPool(workerCount, toWorkerData(material, budget), workerEntry, {
+		cosign: (c, n) => settles.cosign(c, n),
+		signValidity: (body) => validity.sign(body),
+	})
 	await pool.start()
 	console.log(`[oxide-tee enclave] ${workerCount} request workers ready`)
 
