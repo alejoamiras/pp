@@ -6,6 +6,7 @@ import { type ContractArtifact, FunctionSelector, getAllFunctionAbis, loadContra
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { computeContractAddressFromInstance, computeInitializationHashFromEncodedArgs } from "@aztec-labs/stdlib/contract"
 import { PublicKeys } from "@aztec-labs/stdlib/keys"
+import { BlockHeader } from "@aztec-labs/stdlib/tx"
 import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
 import { toWord, utf8 } from "@pp/bridge-spec/aztec/register-hash"
 import { describe, expect, it } from "vitest"
@@ -16,7 +17,7 @@ import { TxEffectsAtAnchorHintsSchema } from "./hints"
 import { HUB_CONSTRUCTOR, TOKEN_CONSTRUCTOR } from "./link"
 import type { InstancePreimage, ValidityRequestV1 } from "./policy-signer"
 import { CLAIM_REFUSALS, KIND_REFUSALS, LINK_REFUSALS, ValidityRefusedError } from "./refusals"
-import { MAX_WIRE_STRING } from "./bounds"
+import { BlockHeaderSchema, MAX_WIRE_STRING } from "./bounds"
 import { CompleteAddressSchema, SettleRequestV2Schema, SpentNoteSchema, ValidityRequestV1Schema } from "./requests"
 import { checkValidity, PRIVATE_BALANCES_SLOT } from "./validity"
 
@@ -74,6 +75,14 @@ function onTheWire(req: ValidityRequestV1, changes: readonly (readonly [readonly
 
 const word = (n: bigint) => n.toString(16).padStart(64, "0")
 
+/** `wire` with every field-width hex string in upper case. */
+function fieldsInUpperCase(wire: unknown): unknown {
+	if (typeof wire === "string") return /^0x[0-9a-f]{64}$/.test(wire) ? `0x${wire.slice(2).toUpperCase()}` : wire
+	if (Array.isArray(wire)) return wire.map(fieldsInUpperCase)
+	if (wire === null || typeof wire !== "object") return wire
+	return Object.fromEntries(Object.entries(wire).map(([k, v]) => [k, fieldsInUpperCase(v)]))
+}
+
 describe("checkValidity, claims", () => {
 	it("signs a batch of claims: each message's siloed nullifier and each mint's siloed note hash, as the client derives them", async () => {
 		const w = await world(3)
@@ -105,6 +114,7 @@ describe("checkValidity, claims", () => {
 		const registeredElsewhere = await world(w.deposits, { registeredPortal: "0x00000000000000000000000000000000000b0b0b" })
 		const zeroLabel = await world([{ ...w.deposits[0]!, label: 0n }])
 		const twin = await world([w.deposits[0]!, { ...w.deposits[0]!, nullifier: w.deposits[0]!.nullifier + 1n }])
+		const [spend] = (await withEveryPart(w)).spends
 		const wide = { ...METADATA, nameWord: `0x01${METADATA.nameWord.slice(4)}` as Hex }
 		const widelyRegistered = await world(w.deposits, { registeredMetadata: wide })
 		const [factory, preimage] = [w.hubArgs[1]!, r.proof.hubPreimage]
@@ -118,11 +128,13 @@ describe("checkValidity, claims", () => {
 			...r,
 			proof: { ...r.proof, hubPreimage: { ...preimage, ...change } },
 		})
+		const spendBeside = { ...r, spends: [spend!] }
+		expect((await onTheWire(spendBeside)).success, "the spend row parses").toBe(true)
 		const cases: [string, ValidityRequestV1, string][] = [
 			["a ragequit", { ...r, kind: "ragequit" }, "S1_KIND_UNSIGNED"],
 			["a screened request", { ...r, kind: "screened" }, "S1_KIND_UNSIGNED"],
 			["no claim", { ...r, claims: [], outputs: [] }, "S1_KIND_PARTS"],
-			["a spend beside the claims", { ...r, spends: [{} as ValidityRequestV1["spends"][0]] }, "S1_KIND_PARTS"],
+			["a spend beside the claims", spendBeside, "S1_KIND_PARTS"],
 			["an exit beside the claims", { ...r, exits: [exit] }, "S1_KIND_PARTS"],
 			["an ASP part beside the claims", { ...r, asp: { liveness: undefined as never, members: [] } }, "S1_KIND_PARTS"],
 			["a rollup version no actor names", { ...r, core: { ...r.core, rollupVersion: 2n ** 53n } }, "S1_LINK_MALFORMED"],
@@ -226,13 +238,61 @@ describe("checkValidity, claims", () => {
 		for (const [name, req, path, value] of unparsed) expect((await onTheWire(req, [[path, value]])).success, name).toBe(false)
 	})
 
+	it("refuses a request any of whose spends lacks its S1's anchor, at that spend", async () => {
+		const wire = JSON.parse(jsonStringify(await withEveryPart(await world(1))))
+		wire.spends[1].creation.s1Anchor = undefined
+		const parsed = await ValidityRequestV1Schema.safeParseAsync(wire)
+		expect(parsed.error?.issues.map((i) => i.path.join("."))).toEqual(["spends.1.creation.s1Anchor"])
+	})
+
+	it("walks header keys nested deep, or long and many, in linear time, holding their strings to a field's hex", async () => {
+		const header = () => JSON.parse(jsonStringify(BlockHeader.random()))
+		const deep = (leaf: unknown) => {
+			let node: unknown = { leaf }
+			for (let i = 0; i < 20_000; i++) node = { x: node }
+			return { ...header(), extra: node }
+		}
+		const long = (leaf: unknown) => {
+			let node: unknown = [...Array.from({ length: 28_000 }, () => 1), leaf]
+			for (let i = 0; i < 28; i++) node = { [String(i).padStart(MAX_WIRE_STRING, "k")]: node }
+			return { ...header(), extra: node }
+		}
+		const started = performance.now()
+		const fields = await Promise.all(
+			[deep, long].map(async (at) => (await BlockHeaderSchema.safeParseAsync(at(`0x${word(1n)}`))).success),
+		)
+		// A walk that copied the path at every node took 4 s on the deep header; a linear one takes milliseconds.
+		expect(performance.now() - started).toBeLessThan(1000)
+		const decimals = await Promise.all([deep, long].map(async (at) => (await BlockHeaderSchema.safeParseAsync(at("1"))).success))
+		expect([fields, decimals]).toEqual([
+			[true, true],
+			[false, false],
+		])
+	})
+
+	it("parses every header the SDK writes, hashed or not and its fields in either case, to the same header", async () => {
+		const written = await Promise.all(
+			Array.from({ length: 4 }, async (_, i) => {
+				const h = BlockHeader.random()
+				if (i % 2 === 1) await h.hash()
+				return { h, wire: JSON.parse(jsonStringify(h)) }
+			}),
+		)
+		expect(written.some(({ wire }) => "_cachedHash" in wire)).toBe(true)
+		const bytes = (h: BlockHeader) => h.toBuffer().toString("hex")
+		const parsed = await Promise.all(
+			written.flatMap(({ wire }) => [wire, fieldsInUpperCase(wire)]).map(async (w) => bytes(await BlockHeaderSchema.parseAsync(w))),
+		)
+		expect(parsed).toEqual(written.flatMap(({ h }) => [bytes(h), bytes(h)]))
+	})
+
 	it("parses each word in its one spelling, and no request holding a string longer than any field's", async () => {
 		const req = await withEveryPart(await world(1))
 		const { request: settle } = await settleWorld(SYNTHETIC_CORE)
 		const tx = ["spends", 0, "creation", "tx", "txEffectsHints"] as const
 		const overLong = "x".repeat(MAX_WIRE_STRING + 1)
-		// Every row parsed before the field and length bounds: the SDK reads a short decimal as a field, a leaf count in
-		// leading zeros as its value, and drops a key no schema names.
+		// Every row parsed before the field, width and length bounds: the SDK reads a short decimal or an address's hex as a
+		// field, a number as a slot, a leaf count in leading zeros as its value, and drops a key no schema names.
 		const rows: [string, (string | number)[], unknown][] = [
 			["a header field in decimal", ["anchor", "lastArchive", "root"], "1"],
 			[
@@ -240,6 +300,17 @@ describe("checkValidity, claims", () => {
 				["anchor", "state", "partial", "noteHashTree", "nextAvailableLeafIndex"],
 				"00000000000000000005",
 			],
+			["a header field in an address's width", ["anchor", "lastArchive", "root"], `0x${"1".repeat(40)}`],
+			["a slot number in an address's width", ["anchor", "globalVariables", "slotNumber"], `0x${"0".repeat(39)}5`],
+			["a slot number as a JSON number", ["anchor", "globalVariables", "slotNumber"], 5],
+			["a decimal word off its path", ["anchor", "timestamp"], "x"],
+			["a decimal word's path below a key off it", ["anchor", "extra"], { globalVariables: { timestamp: "1" } }],
+			["a decimal word's path spelled as one key", ["anchor", "globalVariables.timestamp"], "x"],
+			["an address's hex off the coinbase's path", ["anchor", "lastArchive", "coinbase"], `0x${"1".repeat(40)}`],
+			["a coinbase in upper case", ["anchor", "globalVariables", "coinbase"], `0x${"AB".repeat(20)}`],
+			["a header leaf count as a decimal string", ["anchor", "lastArchive", "nextAvailableLeafIndex"], "5"],
+			["an S1 anchor's header field in decimal", ["spends", 0, "creation", "s1Anchor", "header", "lastArchive", "root"], "1"],
+			["an S1 anchor's sibling in decimal", ["spends", 0, "creation", "s1Anchor", "siblingPath", 0], "1"],
 			["a tx effect field in decimal", [...tx, "txEffect", "txHash"], "1"],
 			["a tx sibling in decimal", [...tx, "siblingPath", 0], "1"],
 			["an over-long string at a path no schema names", ["memo"], overLong],
@@ -249,6 +320,10 @@ describe("checkValidity, claims", () => {
 		expect(Object.fromEntries(rows.map(([name], i) => [name, parsed[i]]))).toEqual(
 			Object.fromEntries(rows.map(([name]) => [name, false])),
 		)
+		// An own `__proto__` key, as `JSON.parse` makes one; assigning one sets the prototype instead.
+		const proto = JSON.parse(jsonStringify(req).replace('"anchor":{', '"anchor":{"__proto__":"x",'))
+		expect(Object.hasOwn(proto.anchor, "__proto__")).toBe(true)
+		expect((await ValidityRequestV1Schema.safeParseAsync(proto)).success, "a header string under __proto__").toBe(false)
 		const settleWire = JSON.parse(jsonStringify(settle))
 		expect(
 			(await SettleRequestV2Schema.safeParseAsync({ ...settleWire, memo: overLong }).catch(() => ({ success: false }))).success,
