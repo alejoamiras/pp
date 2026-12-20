@@ -102,7 +102,8 @@ export class ValidityCosigner {
 	 * @throws Error once the budget is spent, with nothing remembered or counted
 	 */
 	sign(body: ValidityBodyV1): ValiditySignature | "CAP_REACHED" {
-		// The digest refuses a list item that is not a 32-byte field, so the lower-cased nullifiers below are canonical.
+		// The digest refuses a list item that is not a 32-byte field, so the lower-cased nullifiers below are canonical, and
+		// an empty nullifier list, so no body escapes the cap.
 		const digest = validityDigestV1(body)
 		const known = this.#memo.get(digest)
 		if (known) return known

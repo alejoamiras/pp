@@ -53,6 +53,12 @@ describe("ValidityCosigner", () => {
 		expect([validity.countOf(word(1)), validity.countOf(word(2)), validity.countOf(word(3))]).toEqual([2, 0, 1])
 	})
 
+	it("signs no body that requires no nullifier", () => {
+		const { validity, budget } = cosigner(10)
+		expect(() => validity.sign(body([]))).toThrow("requiredNullifiers")
+		expect([budget.remaining(), validity.size.memo]).toEqual([10, 0])
+	})
+
 	it("remembers and counts nothing for a body the spent budget refuses", () => {
 		const { validity } = cosigner(1)
 		validity.sign(body([word(1)]))
