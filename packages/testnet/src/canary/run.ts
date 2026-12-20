@@ -32,6 +32,7 @@ import { birthShortfall, liveBirthLogs, watchFields, watchLists } from "../watch
 import type { CanaryContext } from "./context"
 import { errorName } from "../errors"
 import { EXIT_AMOUNT, REQUEST_AMOUNT, shieldOf } from "./amounts"
+import { remainderProblem } from "./remainder"
 import type { Burn } from "./exits"
 import { type Holder, landed, proveAndLand, sendProven, spendLabel, until, waitApproved } from "./l2"
 import { payOwnRequest } from "./request"
@@ -242,13 +243,13 @@ export async function deployAndClaim(c: CanaryContext, h: Holder, s: BridgeSessi
 }
 
 /**
- * Step 7's birth: the one label besides `poolLabel` the holder holds, once its wallet has found the
- * shielded note. The account is fresh, so nothing else can have reached it.
+ * Step 7's birth: the one label of the holder's public notes, once its wallet has found the shielded note. The account
+ * is fresh, so nothing else can have reached it.
  */
-async function bornLabel(h: Holder, poolLabel: bigint): Promise<bigint> {
-	const isBorn = (r: { label: bigint; balance: bigint }) => r.label !== poolLabel && r.balance > 0n
+async function bornLabel(h: Holder): Promise<bigint> {
+	const isBorn = (r: { label: bigint; balance: bigint }) => r.balance > 0n
 	const rows = await until(
-		() => h.token.labels(),
+		() => h.token.publicNotes(),
 		(rs) => rs.some(isBorn),
 		"NOTES_NOT_SYNCED",
 		"the shielded note never showed in the wallet",
@@ -259,8 +260,8 @@ async function bornLabel(h: Holder, poolLabel: bigint): Promise<bigint> {
 }
 
 /**
- * Steps 6 and 7: a checked self-transfer of the pool label; then unshield, shield, the birth root and a
- * checked spend of the birth, and the request the holder opens and pays itself. The unshield leaves
+ * Steps 6 and 7: a checked self-transfer of the pool label; then unshield, shield, the birth root and the birth's
+ * public note unshielded back, and the request the holder opens, pays itself and unshields back. The unshield leaves
  * `REQUEST_AMOUNT` public for the payment and `EXIT_AMOUNT` for step 8.
  */
 async function checkedSpends(c: CanaryContext, h: Holder, poolLabel: bigint, post: BlockRef): Promise<void> {
@@ -274,9 +275,9 @@ async function checkedSpends(c: CanaryContext, h: Holder, poolLabel: bigint, pos
 			h.token.unshield(amount + REQUEST_AMOUNT + EXIT_AMOUNT, poolLabel, path),
 		)
 		await proveAndLand(c, h, "shield", await h.token.shield(self, amount))
-		const born = await bornLabel(h, poolLabel)
+		const born = await bornLabel(h)
 		await waitApproved(c, born, "birthRoot", "birth")
-		await spendLabel(c, h, "birthTransfer", { label: born, post }, (path) => h.token.transfer(self, 1n, born, path))
+		await proveAndLand(c, h, "birthUnshield", await h.token.unshieldPublicNotes(amount, born))
 	})
 	await c.report.step("request", () => payOwnRequest(c, h))
 }
@@ -331,11 +332,17 @@ async function burnOnce(c: CanaryContext, h: Holder, label: bigint, amount: bigi
 }
 
 /**
+ * The shield's and the request's value, back in the holder's public balance, where it stays: no policy co-signs
+ * `exit_public` on this generation, so public value has no exit to L1 (item 8 revisits it).
+ */
+const keptPublic = (c: CanaryContext) => shieldOf(c.d.expected.amounts) + REQUEST_AMOUNT
+
+/**
  * Step 10: once the wallet shows every note (its transfers to itself keep the bridged total, less what
- * the exits burned), the whole private balance to the owner, label by label.
+ * the exits burned and what stays public), the whole private balance to the owner, label by label.
  */
 async function ragequitAll(c: CanaryContext, h: Holder, bridged: bigint): Promise<void> {
-	const left = bridged - total(c.burns.map((b) => b.amount ?? 0n))
+	const left = bridged - total(c.burns.map((b) => b.amount ?? 0n)) - keptPublic(c)
 	const rows = await until(
 		() => h.token.labels(),
 		(rs) => total(rs.map((r) => r.balance)) === left,
@@ -349,13 +356,14 @@ async function ragequitAll(c: CanaryContext, h: Holder, bridged: bigint): Promis
 const ownerBalance = (c: CanaryContext) =>
 	c.l1.readContract({ address: c.d.pool.asset, abi: erc20Abi, functionName: "balanceOf", args: [c.payee] })
 
-/** The burns against the bridge, then steps 11 and 12, then the owner's balance delta against what the burns carried. */
-async function exitAll(c: CanaryContext, bridged: bigint): Promise<void> {
+/** The burns and the public remainder against the bridge, then steps 11 and 12, then the owner's balance delta against what the burns carried. */
+async function exitAll(c: CanaryContext, h: Holder, bridged: bigint): Promise<void> {
 	const burned = total(c.burns.map((b) => b.amount ?? 0n))
-	// Hardening: the holder is fresh and the sweep burns every label the wallet counted to zero, so the
-	// burns carry exactly what was bridged; anything less is a note left behind. Checked before the settles,
-	// so it holds even when a settle cannot run.
-	if (burned !== bridged) throw new CanaryError("FAILED", "SWEEP_INCOMPLETE", `the burns carried ${burned} of the bridged ${bridged}`)
+	// Hardening: the holder is fresh and the sweep burns every label the wallet counted to zero, so the burns and
+	// the public remainder carry exactly what was bridged; anything less is a note left behind. Checked before the
+	// settles, so it holds even when a settle cannot run.
+	const problem = remainderProblem({ bridged, burned, publicLeft: await h.token.publicBalance(), publicExpected: keptPublic(c) })
+	if (problem) throw new CanaryError("FAILED", problem.code, problem.detail)
 	// Read before any ticket can be settled: none is until its epoch is proven.
 	const before = await ownerBalance(c)
 	await epochThenSettle(c, await burnTickets(c))
@@ -378,7 +386,7 @@ export async function runCanary(c: CanaryContext): Promise<void> {
 		await c.report.step("exitPublic", () => exitPublic(c, h))
 		await c.report.step("exitPrivate", () => exitPrivate(c, h, note.label, post))
 		await c.report.step("ragequit", () => ragequitAll(c, h, bridged.receipt.amount))
-		await exitAll(c, bridged.receipt.amount)
+		await exitAll(c, h, bridged.receipt.amount)
 	} finally {
 		stopFinality()
 		await h.device.stop()

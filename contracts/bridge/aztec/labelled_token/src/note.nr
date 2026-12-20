@@ -19,8 +19,8 @@ use aztec::{
 };
 use pp_hash::birth::{note_commitment, request_completion, request_sealed_validity};
 
-/// `value` under a deposit `label`. Only the bridge's mint (a pool label), a shield and a request (each a
-/// new birth label) choose a label; every other output copies it from the notes it spends.
+/// `value` under a deposit `label`. Only the bridge's mint chooses a label (a pool label); every other output copies it
+/// from the notes it spends.
 ///
 /// The hash is the two rounds a partial note takes, so a note completed in public is indistinguishable
 /// from one written in private: the first commits to everything but `value`, the second adds the slot and
@@ -60,6 +60,45 @@ impl NoteHash for LabelledNote {
     }
 }
 
+/// A `LabelledNote` that public code paid for: a shield's birth or a paid request, each under a new birth label. Same
+/// fields, hash and nullifier; its own type id and slot (`public_notes`) keep it out of `private_balances`, whose notes
+/// only the output handler stores.
+#[derive(Deserialize, Eq, Packable, Serialize)]
+#[custom_note]
+pub struct PublicLabelledNote {
+    pub label: Field,
+    pub value: u128,
+}
+
+impl PublicLabelledNote {
+    fn as_labelled(self) -> LabelledNote {
+        LabelledNote { label: self.label, value: self.value }
+    }
+}
+
+impl NoteHash for PublicLabelledNote {
+    fn compute_note_hash(self, owner: AztecAddress, storage_slot: Field, randomness: Field) -> Field {
+        self.as_labelled().compute_note_hash(owner, storage_slot, randomness)
+    }
+
+    fn compute_nullifier(
+        self,
+        context: &mut PrivateContext,
+        owner: AztecAddress,
+        note_hash_for_nullification: Field,
+    ) -> Field {
+        self.as_labelled().compute_nullifier(context, owner, note_hash_for_nullification)
+    }
+
+    unconstrained fn compute_nullifier_unconstrained(
+        self,
+        owner: AztecAddress,
+        note_hash_for_nullification: Field,
+    ) -> Option<Field> {
+        self.as_labelled().compute_nullifier_unconstrained(owner, note_hash_for_nullification)
+    }
+}
+
 /// How a request opening, a spend's change or a bridge mint reaches its own owner. Unconstrained, so the prover picks the
 /// ciphertext and tag: a modified prover can tag a message for any account, not only itself, since anyone
 /// can make any account a handshake partner, and can leave the message out. An address-derived secret, as
@@ -69,7 +108,7 @@ pub(crate) fn self_delivery(owner: AztecAddress) -> OnchainUnconstrainedDelivery
     MessageDelivery::onchain_unconstrained().with_sender(owner).via_address_derived_secret()
 }
 
-/// The private fields a request's delivery carries; packs as `LabelledNote`'s leading fields.
+/// The private fields a request's delivery carries; packs as `PublicLabelledNote`'s leading fields, and completes as one.
 #[derive(Packable)]
 struct LabelledPartialContent {
     label: Field,
@@ -77,11 +116,11 @@ struct LabelledPartialContent {
 
 impl NoteType for LabelledPartialContent {
     fn get_id() -> Field {
-        LabelledNote::get_id()
+        PublicLabelledNote::get_id()
     }
 }
 
-/// A `LabelledNote` whose owner and label are fixed in private and whose value is set once, in
+/// A `PublicLabelledNote` whose owner and label are fixed in private and whose value is set once, in
 /// public, by whoever proves the request's payment key in private.
 #[derive(Deserialize, Eq, Packable, Serialize)]
 pub struct PartialLabelledNote {

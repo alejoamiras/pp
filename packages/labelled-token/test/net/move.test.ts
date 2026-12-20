@@ -10,7 +10,19 @@ import { beforeAll, describe, expect, inject, test } from "vitest"
 import { land, prove } from "./internals"
 import { deployRegistry, type Registry, type Tree, tree } from "./registry"
 import { requestCodes } from "./requests"
-import { attach, balance, type Deployed, type Device, deployStage, labels, publicBalance, seeded, sendOpts, values } from "./token"
+import {
+	attach,
+	balance,
+	type Deployed,
+	type Device,
+	deployStage,
+	labels,
+	publicBalance,
+	publicNoteLabels,
+	seeded,
+	sendOpts,
+	values,
+} from "./token"
 
 const L = 0x1abe1n
 const SPEND_WINDOW = 600n
@@ -172,9 +184,14 @@ describe("move: anchor vs inclusion", () => {
 			(v) => v.join() === [19n, 10n].join(),
 			"label L after the transfer, the unshield and the ragequit",
 		)
-		// What each early action delivered: the shield's note beside L's 29, the transfer's note to bob, and the
-		// opened request.
-		await settledBalance(racer, 33n)
+		// What each early action delivered: L's 29 alone in the private balance, the shield's note among the public
+		// notes, the transfer's note to bob, and the opened request.
+		await settledBalance(racer, 29n)
+		await settled(
+			() => publicNoteLabels(racer.token, racer.from),
+			(rows) => rows.length === 1 && rows[0]?.[1] === 4n,
+			"the shield's public note",
+		)
 		await settledBalance(bob, bobBefore + 5n)
 		await settled(
 			() => requestCodes(racer.wallet, deployed.token.address, racer.from),

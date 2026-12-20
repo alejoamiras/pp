@@ -19,6 +19,8 @@ import {
 	type Deployed,
 	deployStage,
 	labels,
+	publicNoteLabels,
+	publicNoteValues,
 	type OpenedRequest,
 	openRequests,
 	payRequest,
@@ -72,6 +74,16 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		return parseAspSnapshot(await res.json())
 	}
 	const seed = (call: ContractFunctionInteraction) => seeded(call, deployed.token.address)
+	/** `h` moves `amount` of its `label` public notes to its public balance, then waits for the credit. */
+	const unshieldPublicNotes = async (h: Holder, amount: bigint, label: bigint) => {
+		const before = await publicBalance(h.token, h.from)
+		await h.token.methods.unshield_public_notes(amount, label).send(sendOpts(h) as never)
+		await settled(
+			() => publicBalance(h.token, h.from),
+			(v) => v === before + amount,
+			"the public-note unshield",
+		)
+	}
 	const record = (at?: number): Promise<RootRecord> =>
 		readRootRecord({ aztecNode: manifest.aztecNode, registry, ...(at === undefined ? {} : { at }) })
 
@@ -136,15 +148,16 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		}
 	})
 
-	it("B1 a shield's label is ABSENT until the bot posts its birth, then ACTIVE, and spends on the bot's path", async () => {
+	it("B1 a shield's label is ABSENT until the bot posts its birth, then ACTIVE, and its public note fails a checked transfer on the bot's path and unshields", async () => {
 		const { receipt } = await shield(alice, base.node, 25n)
 		expect(receipt.executionResult).toBe(TxExecutionResult.SUCCESS)
 		const notes = await settled(
-			() => labels(alice.token, alice.from),
-			(v) => v.some(([l]) => l !== POOL_LABEL),
+			() => publicNoteLabels(alice.token, alice.from),
+			(v) => v.length > 0,
 			"alice's birth note",
 		)
-		born = notes.find(([l]) => l !== POOL_LABEL)?.[0] as bigint
+		born = notes[0]?.[0] as bigint
+		expect((await labels(alice.token, alice.from)).some(([l]) => l === born)).toBe(false)
 
 		// The record current at the shield's own block cannot hold a birth that block created.
 		const shieldBlock = Number(receipt.blockNumber)
@@ -165,12 +178,12 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 
 		const path = pathFor(snap, born)
 		if (!path) throw new Error("no birth path in the bot's snapshot")
-		await seed(alice.token.methods.transfer_private(bob.from, 10n, born, pathArg(path))).send(sendOpts(alice) as never)
-		await settled(
-			() => values(bob.token, bob.from, born),
-			(v) => v.length === 1 && v[0] === 10n,
-			"bob's birth note",
-		)
+		// The bot's path passes the label check, and the transfer finds no note: a protected spend draws on the private
+		// balance alone.
+		const send = seed(alice.token.methods.transfer_private(bob.from, 10n, born, pathArg(path)))
+		await expect(send.simulate({ from: alice.from } as never)).rejects.toThrow(/Balance too low/)
+		await unshieldPublicNotes(alice, 10n, born)
+		expect(await publicNoteValues(alice.token, alice.from, born)).toEqual([15n])
 	})
 
 	it("B2 the bot's log, snapshots and ready fields carry no birth secret, owner or intake key", async () => {
@@ -216,7 +229,7 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		expect(text.includes("birth_refused"), "the bot refused a birth").toBe(false)
 	})
 
-	it("Q1 a paid request's label is ABSENT until the bot admits it, then ACTIVE, and spends on the bot's path, while an unpaid one stays out", async () => {
+	it("Q1 a paid request's label is ABSENT until the bot admits it, then ACTIVE, and its public note fails a checked transfer on the bot's path and unshields, while an unpaid one stays out", async () => {
 		const held = await balance(bob.token, bob.from)
 		await seed(bob.stub.methods.mint(deployed.token.address, bob.from, PAID, POOL_LABEL)).send(sendOpts(bob) as never)
 		await settled(
@@ -256,18 +269,16 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		expect(labelState(after, snap, paid.label)).toBe("ACTIVE")
 
 		await settled(
-			() => labels(alice.token, alice.from),
+			() => publicNoteLabels(alice.token, alice.from),
 			(v) => v.some(([l, b]) => l === paid.label && b === PAID),
 			"alice's paid request note",
 		)
 		const path = pathFor(snap, paid.label)
 		if (!path) throw new Error("no birth path for the paid request")
-		await seed(alice.token.methods.transfer_private(bob.from, 10n, paid.label, pathArg(path))).send(sendOpts(alice) as never)
-		await settled(
-			() => values(bob.token, bob.from, paid.label),
-			(v) => v.length === 1 && v[0] === 10n,
-			"bob's note under the paid request's label",
-		)
+		const send = seed(alice.token.methods.transfer_private(bob.from, 10n, paid.label, pathArg(path)))
+		await expect(send.simulate({ from: alice.from } as never)).rejects.toThrow(/Balance too low/)
+		await unshieldPublicNotes(alice, 10n, paid.label)
+		expect(await publicNoteValues(alice.token, alice.from, paid.label)).toEqual([PAID - 10n])
 	})
 
 	it("Q2 the bot's log carries no payment key or amount, and refuses no request", async () => {
@@ -337,19 +348,18 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		expect([after.receipts, after.derived, after.leaves]).toEqual([0, 0, before.leaves])
 	})
 
-	it("B3 a shield alice pays to bob is approved as alice's birth and spends from bob's note", async () => {
-		// Bob already holds labels from the cases above; the shield's is the one he did not.
-		const held = new Set((await labels(bob.token, bob.from)).map(([l]) => l))
+	it("B3 a shield alice pays to bob is approved as alice's birth and lands as bob's public note, which unshields to bob's public balance", async () => {
+		const held = new Set((await publicNoteLabels(bob.token, bob.from)).map(([l]) => l))
 		const { receipt } = await shield(alice, base.node, 5n, bob.from)
 		expect(receipt.executionResult).toBe(TxExecutionResult.SUCCESS)
 		const rows = await settled(
-			() => labels(bob.token, bob.from),
+			() => publicNoteLabels(bob.token, bob.from),
 			(v) => v.some(([l]) => !held.has(l)),
 			"bob's shielded note",
 		)
 		const paid = rows.find(([l]) => !held.has(l))?.[0] as bigint
-		expect(await values(bob.token, bob.from, paid)).toEqual([5n])
-		expect((await labels(alice.token, alice.from)).some(([l]) => l === paid)).toBe(false)
+		expect(await publicNoteValues(bob.token, bob.from, paid)).toEqual([5n])
+		expect((await publicNoteLabels(alice.token, alice.from)).some(([l]) => l === paid)).toBe(false)
 		const snap = await settled(
 			() => snapshot("latest"),
 			(s) => s.birthLeaves.includes(aspLeaf(paid)),
@@ -358,12 +368,10 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		)
 		const path = pathFor(snap, paid)
 		if (!path) throw new Error("no birth path for bob's note")
-		await seed(bob.token.methods.transfer_private(alice.from, 2n, paid, pathArg(path))).send(sendOpts(bob) as never)
-		await settled(
-			() => values(alice.token, alice.from, paid),
-			(v) => v.length === 1 && v[0] === 2n,
-			"alice's note from bob",
-		)
+		const send = seed(bob.token.methods.transfer_private(alice.from, 2n, paid, pathArg(path)))
+		await expect(send.simulate({ from: bob.from } as never)).rejects.toThrow(/Balance too low/)
+		await unshieldPublicNotes(bob, 2n, paid)
+		expect(await publicNoteValues(bob.token, bob.from, paid)).toEqual([3n])
 	})
 
 	it("R1 after the bot posts a revocation, a transfer under the revoked label fails check_label and one under a live label lands", async () => {

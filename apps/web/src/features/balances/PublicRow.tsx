@@ -60,7 +60,7 @@ export function PublicRow({
 				</span>
 			</div>
 			<p className="text-xs text-ink-3">
-				Shield creates a new label that waits for approval. Withdrawing from here shows no label on Ethereum. Paying a request shows
+				Shield creates a public note under a new label. Withdrawing from here shows no label on Ethereum. Paying a request shows
 				your address and the amount, never the recipient.
 			</p>
 		</div>

@@ -4,15 +4,16 @@ import { clean, compact, functions, literal, sources, uses } from "./noir-source
 
 // A private debit nullifies notes and must give the excess back to their owner under the same label.
 // `LabelledBalanceSet::sub`, and `sub_pair` for two parts, do both, and every step of each is pinned here.
-// Only `balance_set.nr` builds or empties a note set, production code names none of the aztec-nr note calls
-// listed below, and the token pushes no raw nullifier but its four, so no debit skips the balance check or
-// sends the change elsewhere.
+// Only `balance_set.nr` and `public_notes.nr` build or empty a note set, each over its own note type, so a protected
+// debit never selects a public note. Production code names none of the aztec-nr note calls listed below, and the
+// token pushes no raw nullifier but its four, so no debit skips the balance check or sends the change elsewhere.
 // Credits, who is paid and how much, are not pinned here.
 
 const SET = "labelled_token/src/balance_set.nr"
 const TOKEN = "labelled_token/src/main.nr"
 const VIEWS = "labelled_token/src/test/views.nr"
 const OUTPUTS = "labelled_token/src/outputs.nr"
+const PUBLIC = "labelled_token/src/public_notes.nr"
 
 // `insert_output`'s body, which `add` and `add_own` write through.
 const INSERT_OUTPUT = `
@@ -93,11 +94,14 @@ describe("private debit", () => {
 		return { signature: compact(`${f.head} ${signature}`.trim()), body: compact(set.slice(f.open + 1, f.close)) }
 	}
 
-	test("only balance_set.nr reaches a note set, and only sub and sub_pair take notes out of one", () => {
-		expect(uses(all, "pop_notes")).toEqual([`${SET}:try_sub`])
+	test("only balance_set.nr and public_notes.nr reach a note set, and only their subs take notes out of one", () => {
+		expect(uses(all, "pop_notes")).toEqual([`${SET}:try_sub`, `${PUBLIC}:sub`])
+		expect(compact(all.get(PUBLIC) ?? "").match(/pub struct PublicNoteSet<Context>\{[^}]*\}/)?.[0]).toBe(
+			"pub struct PublicNoteSet<Context>{set:PrivateSet<PublicLabelledNote,Context>,owner:AztecAddress}",
+		)
 		expect(uses(all, "try_sub").sort()).toEqual([`${SET}:`, `${SET}:sub`, `${SET}:sub_pair`, `${SET}:sub_pair`])
 		// The one test helper that writes notes straight into a set, private to its test module.
-		expect(uses(all, "PrivateSet").sort()).toEqual([`${SET}:`, `${SET}:new`, `${VIEWS}:credit_labels`])
+		expect(uses(all, "PrivateSet").sort()).toEqual([`${SET}:`, `${SET}:new`, `${PUBLIC}:`, `${PUBLIC}:new`, `${VIEWS}:credit_labels`])
 		expect(
 			functions(all.get(VIEWS) ?? "")
 				.find((f) => f.name === "credit_labels")

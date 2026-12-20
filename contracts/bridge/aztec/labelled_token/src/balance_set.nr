@@ -73,12 +73,6 @@ impl LabelledBalanceSet<&mut PrivateContext> {
         }
     }
 
-    /// Credits a shield's birth note: no S1 covers a shield, so it takes `create_note`'s randomness and the standard
-    /// note message. `amount` is never zero.
-    pub fn add_birth(self, label: Field, amount: u128) {
-        self.set.insert(LabelledNote { label, value: amount }).deliver(delivery());
-    }
-
     /// Spends `amount` of `label`: with `sub_pair`, the set's only debit, so a spend's change always
     /// returns to its owner under the same label. Fails with "Balance too low" unless at most `MAX_NOTES`
     /// notes cover it.

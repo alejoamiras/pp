@@ -28,6 +28,7 @@ export type AppCode =
 	| "NO_SENDER"
 	| "TX_REVERTED"
 	| "UNSHIELD_REVERTED"
+	| "UNSHIELD_PUBLIC_NOTES_REVERTED"
 	| "WITHDRAW_REVERTED"
 	| "PUBLIC_WITHDRAW_REVERTED"
 	| "TX_DROPPED"
@@ -153,6 +154,8 @@ const MESSAGES: Record<UiCode, string> = {
 	TX_REVERTED: "The transaction reverted on Aztec. Refresh your balances, then try again.",
 	UNSHIELD_REVERTED:
 		"The unshield reverted, which can happen when the allow list changes before it lands. The fee was sponsored. Until its block is final or its deadline has passed, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. Unshield and Withdraw from a label wait until then; try again after that if your balances do not show it.",
+	UNSHIELD_PUBLIC_NOTES_REVERTED:
+		"The unshield of your public notes reverted. The fee was sponsored. Refresh your balances: if they do not show it, try again.",
 	WITHDRAW_REVERTED:
 		"The withdrawal reverted, which can happen when the allow list changes before it lands. The fee was sponsored. Until its block is final or its deadline has passed, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. Unshield, Withdraw from a label and Withdraw to Ethereum from your public balance wait until then; try again after that if your balances do not show it.",
 	PUBLIC_WITHDRAW_REVERTED:

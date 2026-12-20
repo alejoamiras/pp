@@ -412,8 +412,8 @@ export interface AztecPort {
 	 */
 	unshieldBatch(from: AztecAddress, a: { sends: readonly LabelSend[] }, on: AztecSendHooks): Promise<Sent>
 	/**
-	 * Public balance into a new birth note for `to` under a fresh label; it spends no label, so no path is
-	 * read. The label, the public debit and the announcement name `from`; only the note goes to `to`.
+	 * Public balance into a public note for `to` under a fresh birth label (`publicNotesByLabel`); it spends no label,
+	 * so no path is read. The label, the public debit and the announcement name `from`; only the note goes to `to`.
 	 * @throws before the handoff, `RECIPIENT_INVALID` for a `to` off the curve, `OVER_PUBLIC_BALANCE`
 	 *   when the public balance, read again, is below `amount`, and `INTAKE_PAUSED` when the registry's
 	 *   birth intake reads zero
@@ -467,6 +467,20 @@ export interface AztecPort {
 	 * @throws `EVENTS_UNREADABLE` when the wallet answers in a shape aztec.js refuses
 	 */
 	requestCodes(owner: AztecAddress): Promise<OpenedRequest[]>
+	/**
+	 * Shield births and paid requests, by label. No protected spend selects these notes, so they never show in
+	 * `balancesByLabel`; their one way out is `unshieldPublicNotes`.
+	 */
+	publicNotesByLabel(owner: AztecAddress): Promise<LabelBalances>
+	/** A label's public note values, largest first. */
+	publicNoteValues(owner: AztecAddress, label: bigint): Promise<bigint[]>
+	/**
+	 * Moves `amount` of the label's public notes to the public balance, under `from`; the change stays a public note of
+	 * the label. No label check applies, so no path is read.
+	 * @throws before the handoff, `AMOUNT_INVALID` for an amount of zero or less, and `OVER_NOTE_CAP` when the label's
+	 *   8 largest public notes, read again, cannot cover `amount`
+	 */
+	unshieldPublicNotes(from: AztecAddress, a: { amount: bigint; label: bigint }, on: AztecSendHooks): Promise<Sent>
 }
 
 /** Identical exits in one transaction differ only by their message index. */

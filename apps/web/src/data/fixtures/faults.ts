@@ -26,11 +26,11 @@ import type { World } from "./world"
  *   (lands, and reads uncertain with its hash) and `REVERTED`; `holdDeposits` keeps each step's request with
  *   the wallet until `answerDeposits`, and `holdHandoffs` keeps each step before its handoff until
  *   `releaseHandoffs`. `landed`, its check for the note, takes the reads' faults, as does Start again's pinned read.
- * - The reads `balancesByLabel`, `notesByLabel`, `publicBalance`, `notes` (the pool's), `tickets`,
- *   `requestCodes` and `requestStatus` (`readGate`): throw the code; `hangNext` holds the next call
+ * - The reads `balancesByLabel`, `notesByLabel`, `publicNotesByLabel`, `publicNoteValues`, `publicBalance`, `notes`
+ *   (the pool's), `tickets`, `requestCodes` and `requestStatus` (`readGate`): throw the code; `hangNext` holds the next call
  *   forever, as a page still loading. `requestCodes` with `EVENTS_UNREADABLE` is a wallet whose answer
  *   aztec.js refuses.
- * - `openRequest` and `payRequest` take the token calls' faults.
+ * - `openRequest`, `payRequest` and `unshieldPublicNotes` take the token calls' faults.
  */
 export const FIXTURE_OPS = [
 	"open",
@@ -41,6 +41,7 @@ export const FIXTURE_OPS = [
 	"claim",
 	"transferPrivate",
 	"unshield",
+	"unshieldPublicNotes",
 	"shield",
 	"ragequit",
 	"exitPublic",
@@ -51,6 +52,8 @@ export const FIXTURE_OPS = [
 	"register",
 	"balancesByLabel",
 	"notesByLabel",
+	"publicNotesByLabel",
+	"publicNoteValues",
 	"publicBalance",
 	"notes",
 	"tickets",

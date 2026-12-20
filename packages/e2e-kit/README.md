@@ -137,8 +137,8 @@ browser process or the `real-wallet/` directory of the run survives. Playwright'
 `real-wallet: 8/8 passed as expected`, or `real-wallet: N passed, expected 8` when the count differs,
 which `bun run nightly real-wallet` (the suite in `scripts/nightly.ts`) requires at 8/8: boot, connects,
 claims, ragequits, withdraws, pays the other
-account, pays it from two labels in one transaction, and a bridge of four notes claimed with one
-approval. The Aztec side is the
+account, shields into a public note that no Send takes and unshields it back, and a bridge of four
+notes claimed with one approval. The Aztec side is the
 wallet, approved in its own windows; the Ethereum side is the kit's injected wallet, signing as the
 stack's seeded accounts.
 

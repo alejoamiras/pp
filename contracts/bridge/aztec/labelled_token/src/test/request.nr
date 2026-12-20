@@ -7,8 +7,8 @@ use crate::{
     test::{
         paths::{BIRTH_ROOT, POOL_PATHS, POOL_ROOT},
         utils::{
-            assert_labels, assert_public_logs, balance, event_tag, exit_checked, L, labels, mint, post, post_now,
-            public_balance, ragequit, setup, Setup, transfer, unshield,
+            assert_public_labels, assert_public_logs, balance, event_tag, exit_checked, L, labels, mint, post, post_now,
+            public_balance, public_labels, public_note_balance, ragequit, setup, Setup, transfer, unshield,
         },
     },
 };
@@ -163,6 +163,7 @@ unconstrained fn open_request_commits_and_announces_nothing() {
     assert(!effects.nullifiers.any(|n| n == ephemeral));
     assert_eq(balance(s, recipient), 0);
     assert_eq(labels(s, recipient).len(), 0);
+    assert_eq(public_labels(s, recipient).len(), 0);
     // The intake never receives the code, and has no handshake to scan.
     assert_eq(codes_of(s, s.admin).len(), 0);
     assert_eq(intake_secrets(s).len(), 0);
@@ -268,7 +269,8 @@ unconstrained fn pay_request_lands_under_the_label_the_intake_derives() {
     assert_eq(public_balance(s, s.user), 20);
     assert_eq(derived_label(s, s.admin, code.eph_x), code.label);
     assert(derived_label(s, s.user, code.eph_x) != code.label);
-    assert_labels(s, recipient, [(code.label, 30)]);
+    assert_public_labels(s, recipient, [(code.label, 30)]);
+    assert_eq(balance(s, recipient), 0);
 }
 
 // The payment's public effects name the payer, the amount, the commitment and `E.x`, never the recipient, the label or
@@ -279,7 +281,7 @@ unconstrained fn pay_request_reveals_payer_amount_commitment_and_ephemeral_key_o
     let code = open(s, recipient);
     pay(s, s.user, code, 30);
     let effects = get_last_tx_effects();
-    let slot = LabelledToken::storage_layout().private_balances.slot;
+    let slot = LabelledToken::storage_layout().public_notes.slot;
     let c = code.commitment;
     assert_public_logs(
         s,
@@ -307,7 +309,7 @@ unconstrained fn pay_request_by_any_code_holder() {
     let other = second_payer(s);
     pay(s, other, code, 15);
     assert_eq(public_balance(s, other), 5);
-    assert_eq(balance(s, recipient), 15);
+    assert_eq(public_note_balance(s, recipient), 15);
 }
 
 // A request is paid once.
@@ -419,18 +421,30 @@ unconstrained fn open_request_failure_paused_intake() {
     let _ = open(s, recipient);
 }
 
-// Until the registry's root admits the label, the note can only leave.
+unconstrained fn unshield_public_notes(s: Setup, from: AztecAddress, amount: u128, label: Field) {
+    s.env.call_private(from, LabelledToken::at(s.token).unshield_public_notes(amount, label));
+}
+
+// Until the registry's root admits the label, the label check refuses before any note is selected.
 #[test(should_fail_with = "NotMember")]
 unconstrained fn paid_note_failure_transfer_before_admission() {
     let (s, recipient, label) = paid();
     transfer(s, recipient, s.admin, 10, label, solo(label).1);
 }
 
+// The paid note is a public note: its way out, admitted or not, is the public balance.
 #[test]
-unconstrained fn paid_note_ragequits_before_admission() {
+unconstrained fn paid_note_unshields_before_admission() {
+    let (s, recipient, label) = paid();
+    unshield_public_notes(s, recipient, 30, label);
+    assert_eq(public_balance(s, recipient), 30);
+    assert_eq(public_note_balance(s, recipient), 0);
+}
+
+#[test(should_fail_with = "Balance too low")]
+unconstrained fn paid_note_failure_ragequit() {
     let (s, recipient, label) = paid();
     ragequit(s, recipient, 30, label);
-    assert_eq(balance(s, recipient), 0);
 }
 
 /// As `paid`, with the registry's root admitting the request's label.
@@ -441,52 +455,42 @@ unconstrained fn admitted() -> (Setup, AztecAddress, Field, LabelPath) {
     (s, recipient, label, path)
 }
 
-// Once admitted, the completed note itself transfers, unshields and exits under the label check.
-#[test]
-unconstrained fn paid_note_transfers_once_admitted() {
+// Admission passes the label check, and a protected spend still finds no note: it draws on `private_balances` alone.
+#[test(should_fail_with = "Balance too low")]
+unconstrained fn paid_note_failure_transfer_once_admitted() {
     let (s, recipient, label, path) = admitted();
     transfer(s, recipient, s.admin, 10, label, path);
-    assert_labels(s, s.admin, [(label, 10)]);
-    assert_labels(s, recipient, [(label, 20)]);
-}
-
-#[test]
-unconstrained fn paid_note_unshields_once_admitted() {
-    let (s, recipient, label, path) = admitted();
-    unshield(s, recipient, 30, label, path);
-    assert_eq(public_balance(s, recipient), 30);
-    assert_eq(balance(s, recipient), 0);
-}
-
-#[test]
-unconstrained fn paid_note_exits_checked_once_admitted() {
-    let (s, recipient, label, path) = admitted();
-    exit_checked(s, recipient, 30, label, path);
-    assert_eq(balance(s, recipient), 0);
-}
-
-/// `recipient` splits the paid note into eight notes of 1 and one of 22, all under its label.
-unconstrained fn nine_notes() -> (Setup, AztecAddress, Field, LabelPath) {
-    let (s, recipient, label, path) = admitted();
-    for _ in 0..8 {
-        transfer(s, recipient, recipient, 1, label, path);
-    }
-    assert_labels(s, recipient, [(label, 30)]);
-    (s, recipient, label, path)
-}
-
-// The eight-note cap holds for the paid label; its notes after the first split are ordinary change.
-#[test]
-unconstrained fn paid_note_spend_within_eight_notes() {
-    let (s, recipient, label, path) = nine_notes();
-    transfer(s, recipient, s.admin, 29, label, path);
-    assert_eq(balance(s, recipient), 1);
 }
 
 #[test(should_fail_with = "Balance too low")]
-unconstrained fn paid_note_failure_spend_of_nine_notes() {
-    let (s, recipient, label, path) = nine_notes();
-    transfer(s, recipient, s.admin, 30, label, path);
+unconstrained fn paid_note_failure_checked_unshield_once_admitted() {
+    let (s, recipient, label, path) = admitted();
+    unshield(s, recipient, 30, label, path);
+}
+
+#[test(should_fail_with = "Balance too low")]
+unconstrained fn paid_note_failure_exit_checked_once_admitted() {
+    let (s, recipient, label, path) = admitted();
+    exit_checked(s, recipient, 30, label, path);
+}
+
+// The change of a partial unshield stays a public note under the label, and the parts sum to the payment.
+#[test]
+unconstrained fn paid_note_unshields_in_parts() {
+    let (s, recipient, label) = paid();
+    for _ in 0..8 {
+        unshield_public_notes(s, recipient, 1, label);
+    }
+    assert_public_labels(s, recipient, [(label, 22)]);
+    unshield_public_notes(s, recipient, 22, label);
+    assert_eq(public_balance(s, recipient), 30);
+}
+
+#[test(should_fail_with = "Balance too low")]
+unconstrained fn paid_note_failure_unshield_past_the_payment() {
+    let (s, recipient, label) = paid();
+    unshield_public_notes(s, recipient, 8, label);
+    unshield_public_notes(s, recipient, 23, label);
 }
 
 // Every nullifier the token pushes for a request lives in its own domain.

@@ -19,7 +19,7 @@ import {
 } from "./shared"
 
 export const SHIELD_ELSEWHERE =
-	"The first payment from this account to an address shows on chain that this account paid it, to anyone who knows that address. Shielding to this account, then sending privately in a second, separate transaction, avoids that link, though the recipient can still narrow the label to the shields approved with it."
+	"The first payment from this account to an address shows on chain that this account paid it, to anyone who knows that address."
 
 interface Props {
 	account: AztecAddress
@@ -112,7 +112,46 @@ export function UnshieldDialog({ account, balance, onClose }: Props) {
 	)
 }
 
-/** Moves public balance into a new private label, which waits for approval, for this account or another. */
+/**
+ * Moves part of a label's public notes, a shield's or a paid request's, to the account's public balance: the only
+ * way out the token gives them.
+ */
+export function UnshieldPublicNotesDialog({ account, balance, onClose }: Props) {
+	const { aztec, live } = useApp()
+	const spend = useSpendCap(account, balance, "public")
+	const amount = useAmount(spend.max)
+	const act = useAction(account)
+	const facts = useFactsOf()
+	const closed = useSendClosed(account)("unshieldPublicNotes")
+	const send = () => {
+		if (amount.amount === null) return
+		const a = { amount: amount.amount, label: balance.label }
+		const summary = [facts.label(a.label), facts.amount(a.amount), { key: "to", term: "To", value: "Your public balance" }]
+		const on = bound(live, account, act)
+		const changes = changesOf("unshieldPublicNotes", a.amount, a)
+		const r = { action: "unshieldPublicNotes", summary, amount: a.amount, changes } as const
+		if (on) void act.send(r, (guard) => aztec.unshieldPublicNotes(account, a, guard(on)))
+	}
+	return (
+		<ActionShell
+			title="Unshield public notes"
+			description="Moves part of this label's public notes to your public balance on Aztec, where it carries no label."
+			action="unshield-public-notes"
+			state={act.state}
+			onClose={onClose}
+			done="Unshielded. The amount is in your public balance; withdraw it to Ethereum from there."
+		>
+			<LabelChip label={balance.label} />
+			<AmountField field={amount} />
+			<SpendCapNote spend={spend} />
+			<ActionButton variant="primary" disabledReason={closed ?? spend.blocked ?? undefined} prompt={amount.prompt} onClick={send}>
+				Unshield
+			</ActionButton>
+		</ActionShell>
+	)
+}
+
+/** Moves public balance into a public note under a new label, for this account or another. */
 export function ShieldDialog({ account, amount: available, onClose }: { account: AztecAddress; amount: bigint; onClose(): void }) {
 	const { aztec, live } = useApp()
 	const { to, setTo, recipient, error: toError, prompt: toPrompt } = useRecipient(account)
@@ -127,24 +166,24 @@ export function ShieldDialog({ account, amount: available, onClose }: { account:
 		const summary = [
 			facts.amount(value),
 			other ? { key: "to", term: "To", value: recipient, mono: true } : { key: "to", term: "To", value: "This account" },
-			{ key: "into", term: "Into", value: "A new private label" },
+			{ key: "into", term: "Into", value: "A public note under a new label" },
 		]
 		const on = bound(live, account, act)
-		const changes = changesOf("shield", value).filter((c) => !other || c.kind !== "new-label")
+		const changes = changesOf("shield", value).filter((c) => !other || c.kind !== "new-public-note")
 		const r = { action: "shield", summary, amount: value, changes, recipient } as const
 		if (on) void act.send(r, (guard) => aztec.shield(account, { to: recipient, amount: value }, guard(on)))
 	}
 	return (
 		<ActionShell
 			title="Shield"
-			description="Moves public balance into a new private label. The label cannot be sent or unshielded until the allow list approves it; leaving to Ethereum never waits for the list."
+			description="Moves public balance into a public note under a new label. Unshield moves it back to a public balance; it cannot leave through the protected exit to Ethereum."
 			action="shield"
 			state={act.state}
 			onClose={onClose}
 			done={({ request }) =>
 				request.recipient !== account
-					? "Shielded. The recipient sees a new label that reads Not enabled yet until the allow list includes it."
-					: "Shielded. The new label reads Not enabled yet until the allow list includes it, then Enabled."
+					? "Shielded. The recipient sees it under Public notes."
+					: "Shielded. It shows under Public notes."
 			}
 		>
 			<Field label="To on Aztec" value={to} onValue={setTo} error={toError} hint="This account unless you choose another." />
