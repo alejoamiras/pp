@@ -187,10 +187,15 @@ export class HeldLedger {
 		return parseLedger(text, this.path)
 	}
 
-	/** Appends `row`, then holds the path's check again, so a row the caller acts on is in the file still at the path. */
+	/**
+	 * Appends `row` once the ledger with it still parses, then holds the path's check again, so a row the caller acts on
+	 * is in the file still at the path. A row the ledger would refuse writes nothing.
+	 * @throws GuardError `ledger`, the file unchanged, for a row {@link parseLedger} refuses after the rows it holds
+	 */
 	append(row: LedgerRow): void {
 		this.rows()
 		const line = lineOf(row)
+		parseLedger(this.seen + line, this.path)
 		appendText(this.fd, line)
 		this.seen += line
 		this.rows()

@@ -4,7 +4,9 @@ import { concat, type Hex, keccak256, numberToHex, size } from "viem"
 import { describe, expect, it } from "vitest"
 import {
 	buildMismatch,
+	CREATED,
 	CREATION_CODES,
+	type Created,
 	checkedForgeOut,
 	creationCodeHash,
 	deployBuildMismatch,
@@ -48,21 +50,26 @@ describe("the build deploy checks", () => {
 	it.skipIf(!existsSync(artifact("PortalFactory")))(
 		"refuses a stale checkout even beside a good copy, since the checkout is what broadcasts",
 		() => {
-			const real = readFileSync(artifact("PortalFactory"), "utf8")
-			const parsed = JSON.parse(real) as { bytecode: { object: string } }
-			const code = parsed.bytecode.object
-			parsed.bytecode.object = `${code.slice(0, 10)}${code[10] === "0" ? "1" : "0"}${code.slice(11)}`
-			const root = scratchHome()
-			const out = (name: string, text: string) => {
-				const dir = join(root, name)
-				mkdirSync(dirname(artifact("PortalFactory", dir)), { recursive: true })
-				writeFileSync(artifact("PortalFactory", dir), text)
-				return dir
+			const flipped = (name: Created) => {
+				const parsed = JSON.parse(readFileSync(artifact(name), "utf8")) as { bytecode: { object: string } }
+				const code = parsed.bytecode.object
+				parsed.bytecode.object = `${code.slice(0, 10)}${code[10] === "0" ? "1" : "0"}${code.slice(11)}`
+				return JSON.stringify(parsed)
 			}
-			const [good, stale] = [out("good", real), out("stale", JSON.stringify(parsed))]
+			const root = scratchHome()
+			// Every pinned contract's artifact, with `stale`'s code flipped by one nibble.
+			const out = (dir: string, stale?: Created) => {
+				for (const name of CREATED) {
+					mkdirSync(dirname(artifact(name, join(root, dir))), { recursive: true })
+					writeFileSync(artifact(name, join(root, dir)), name === stale ? flipped(name) : readFileSync(artifact(name), "utf8"))
+				}
+				return join(root, dir)
+			}
+			const [good, stale] = [out("good"), out("stale", "PortalFactory")]
 			const rehearse = { kind: "rehearse" }
 			expect(deployBuildMismatch(rehearse, { PP_TESTNET_FORGE_OUT: good }, stale)).toMatch(/^PortalFactory: /)
 			expect(deployBuildMismatch(rehearse, { PP_TESTNET_FORGE_OUT: stale }, good)).toMatch(/^PortalFactory: /)
+			expect(deployBuildMismatch(rehearse, {}, out("stale-tee", "NitroValidator"))).toMatch(/^NitroValidator: /)
 			expect(deployBuildMismatch({ kind: "live" }, { PP_TESTNET_FORGE_OUT: stale }, good)).toBeUndefined()
 			expect(deployBuildMismatch(rehearse, { PP_TESTNET_FORGE_OUT: good }, good)).toBeUndefined()
 		},
