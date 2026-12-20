@@ -39,7 +39,7 @@ import { EnclaveSession, SEALED_REQUEST_STRUCTURE_MAX, SERVER_LIMITS, processFra
 import { MAX_REQUEST_WORKERS } from "./start"
 import { SignatureBudget } from "./signature-budget"
 import { SignerWithBudget } from "./signer-with-budget"
-import { call, reapChildEnclaves, roundTripOrClosed, startChildEnclave } from "./testing/child-enclave"
+import { call, NO_NATIVE_BB, reapChildEnclaves, ringsOf, roundTripOrClosed, startChildEnclave } from "./testing/child-enclave"
 import { FAULT_AMOUNT, REFUSED_AMOUNT, STUB_POLICY } from "./testing/stub-validity"
 import { createEnclaveKeyMaterial } from "./worker-data"
 import { IN_FLIGHT_BYTES_MAX } from "./worker-pool"
@@ -575,9 +575,11 @@ const currentRss = (pid: number) => Number(/VmRSS:\s+(\d+) kB/.exec(readFileSync
 
 describe.skipIf(process.platform !== "linux")("an enclave process under requests built to fill its memory", () => {
 	it(`holds its growth under ${(MEMORY_GROWTH_MAX / 2 ** 30).toFixed(1)} GiB through bursts of 64 of the largest amplifying requests`, async () => {
-		const enclave = await startChildEnclave({ PP_TEE_MOCK_STUB_POLICY: "1", PP_TEE_MOCK_WORKERS: "" })
+		// The image has no native bb, so every thread hashes in Wasm, in-process, and the figure is the image's.
+		const enclave = await startChildEnclave({ ...NO_NATIVE_BB, PP_TEE_MOCK_STUB_POLICY: "1", PP_TEE_MOCK_WORKERS: "" })
 		expect(Number(/(\d+) request workers ready/.exec(enclave.output())![1])).toBeLessThanOrEqual(MAX_REQUEST_WORKERS)
 		const pid = enclave.child.pid!
+		expect(ringsOf(pid), "a native bb server, which the image does not have").toEqual([])
 		const { sealedFrame } = await sealedClient(enclave.port)
 		// A request the policy passes, carrying an extra key the schema strips: the parse holds its tree for the whole check.
 		const params = jsonStringify(await stubValidityRequest({ nullifiers: [5n] }))
