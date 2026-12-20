@@ -24,8 +24,6 @@ export const SETTLE_REFUSALS = [
 	"S2_NULLIFIERS",
 	/** `anchor` is not S1's anchor block, or is not in `archiveRoot`. */
 	"S2_ANCHOR",
-	/** T's block is later than S1's expiry allows. */
-	"S2_EXPIRED",
 	/** T carries the message more times than S1's exits list it. */
 	"S2_EXIT_COUNT",
 ] as const
