@@ -41,3 +41,6 @@ packages/bridge-core/sandbox-deploy/
 packages/e2e-kit/.e2e-state/
 packages/e2e-kit/test-results/
 packages/e2e-kit/playwright-report/
+
+# the nightly workflow's checkout of its own actions, inside the tree it tests
+/.nightly-ci/
