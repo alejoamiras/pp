@@ -9,7 +9,7 @@
 import { InboxAbi } from "@aztec-foundation/l1-artifacts/InboxAbi"
 import { OutboxAbi } from "@aztec-foundation/l1-artifacts/OutboxAbi"
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
-import { Contract, type ContractBase } from "@aztec-labs/aztec.js/contracts"
+import { Contract, type ContractBase, type ContractFunctionInteraction } from "@aztec-labs/aztec.js/contracts"
 import { publishContractClass } from "@aztec-labs/aztec.js/deployment"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { TxStatus } from "@aztec-labs/aztec.js/tx"
@@ -27,6 +27,7 @@ import { aspRootRegistryArtifact } from "../../../src/asp-registry-artifact"
 import type { L1Ctx } from "../../../scripts/l1-ctx"
 import { deriveHubTokenInstance } from "../../../src/hub-token"
 import { l1ToL2MessageReadiness } from "../../../src/l1-to-l2-readiness"
+import { outputSeedCapsule } from "../../../src/output-seed"
 import { createL1Clients, createL2Wallet } from "../../../scripts/script-bootstrap"
 import { sponsoredFpcFee } from "../../../scripts/script-l2"
 import { anvilKey, FEE_CEILING, sandboxChain } from "../../../scripts/sandbox/constants"
@@ -250,7 +251,13 @@ export async function sendDeposit(world: World, recipient: AztecAddress, d: Depo
 	return sendToHub(world, world.portal, content, await claimSecretHash(d.claimSalt, recipient))
 }
 
-/** `claim_from_pool` for `d` at leaf `index`, as `h`, unsent. */
+/**
+ * `call` with a fresh output seed for `token`: a transaction that writes the token's protected outputs carries one,
+ * however many of its calls write them.
+ */
+export const seeded = (call: ContractFunctionInteraction, token: AztecAddress) => call.with({ capsules: [outputSeedCapsule(token)] })
+
+/** `claim_from_pool` for `d` at leaf `index`, as `h`, unsent and unseeded, so several can share one transaction's seed. */
 export function claimCall(h: Holder, world: World, d: Deposit, index: bigint) {
 	return h.hub.methods.claim_from_pool(
 		world.token,
@@ -264,7 +271,9 @@ export function claimCall(h: Holder, world: World, d: Deposit, index: bigint) {
 }
 
 export function claim(h: Holder, world: World, d: Deposit, index: bigint) {
-	return claimCall(h, world, d, index).send(h.opts as never) as Promise<{ receipt: { txHash: { toString(): string } } }>
+	return seeded(claimCall(h, world, d, index), world.token).send(h.opts as never) as Promise<{
+		receipt: { txHash: { toString(): string } }
+	}>
 }
 
 /** `owner`'s private balance of one label, read through the holder's own wallet. */
@@ -297,17 +306,17 @@ const pathArg = (path: LabelPath) => ({ index: path.index, depth: path.depth, si
 
 /** Moves `amount` of one label's notes to the holder's public balance, checked against `path`. */
 export function unshield(h: Holder, amount: bigint, label: bigint, path: LabelPath) {
-	return h.token.methods.unshield(amount, new Fr(label), pathArg(path)).send(h.opts as never)
+	return seeded(h.token.methods.unshield(amount, new Fr(label), pathArg(path)), h.token.address).send(h.opts as never)
 }
 
-/** The token's private transfer of `amount` of one label's notes to `to`, checked against `path`. */
+/** The token's private transfer of `amount` of one label's notes to `to`, checked against `path`, seeded. */
 export function transferPrivate(h: Holder, to: AztecAddress, amount: bigint, label: bigint, path: LabelPath) {
-	return h.token.methods.transfer_private(to, amount, new Fr(label), pathArg(path))
+	return seeded(h.token.methods.transfer_private(to, amount, new Fr(label), pathArg(path)), h.token.address)
 }
 
-/** The hub's private exit of `amount` of one label's notes to `payee`, checked against `path`. */
+/** The hub's private exit of `amount` of one label's notes to `payee`, checked against `path`, seeded. */
 export function exitPrivate(h: Holder, world: World, payee: unknown, amount: bigint, label: bigint, path: LabelPath) {
-	return h.hub.methods.exit_private(world.token, payee, amount, new Fr(label), pathArg(path))
+	return seeded(h.hub.methods.exit_private(world.token, payee, amount, new Fr(label), pathArg(path)), world.token)
 }
 
 /** The holder as a prover: its wallet, account and the fee its sends pay. */

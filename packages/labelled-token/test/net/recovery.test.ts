@@ -1,12 +1,12 @@
 // A (sender, recipient) pair's handshake is shared by every app and reused whatever its kind, and a
 // restored device rediscovers only the announced, non-interactive ones.
-import type { Contract } from "@aztec-labs/aztec.js/contracts"
+import type { Contract, ContractFunctionInteraction } from "@aztec-labs/aztec.js/contracts"
 import { actorAccount, connectL2, connectPeer, createActor, freshActorSecret, settled } from "@pp/bridge-core/sandbox"
 import { beforeAll, describe, expect, inject, test } from "vitest"
 import { handshakeResponder } from "./handshake"
 import { importHandshake } from "./internals"
 import { deployRegistry, type Registry, tree } from "./registry"
-import { attach, balance, type Deployed, type Device, deployStage, sendOpts } from "./token"
+import { attach, balance, type Deployed, type Device, deployStage, seeded, sendOpts } from "./token"
 
 const L = 0x1abe1n
 const POOL = tree([L])
@@ -19,6 +19,7 @@ let secret: `0x${string}`
 let holder: Device
 let mine: { stub: Contract; token: Contract }
 const responder = handshakeResponder()
+const seed = (call: ContractFunctionInteraction) => seeded(call, deployed.token.address)
 
 beforeAll(async () => {
 	const base = await connectL2(nodeUrl)
@@ -67,19 +68,19 @@ describe("leaving from a restored device", () => {
 		if (!signer) throw new Error("no handshake was signed")
 		// The mint reaches the holder under its own secret; the exact send to itself leaves no change, so its one
 		// note goes out under the pair's interactive handshake.
-		await mine.stub.methods.mint(deployed.token.address, holder.from, 40n, L).send(sendOpts(holder) as never)
+		await seed(mine.stub.methods.mint(deployed.token.address, holder.from, 40n, L)).send(sendOpts(holder) as never)
 		await registry.post(POOL.root, BIRTH.root)
 		await settled(
 			() => balance(mine.token, holder.from),
 			(v) => v === 40n,
 			"the minted balance",
 		)
-		await mine.token.methods.transfer_private(holder.from, 40n, L, POOL.path(L, BIRTH.root)).send(sendOpts(holder) as never)
+		await seed(mine.token.methods.transfer_private(holder.from, 40n, L, POOL.path(L, BIRTH.root))).send(sendOpts(holder) as never)
 
 		const restored = await restoredDevice()
 		await stays(() => balance(restored.token, restored.device.from), 0n)
 		await expect(
-			restored.stub.methods.ragequit(deployed.token.address, 40n, L).simulate({ from: restored.device.from } as never),
+			seed(restored.stub.methods.ragequit(deployed.token.address, 40n, L)).simulate({ from: restored.device.from } as never),
 		).rejects.toThrow(/Balance too low/)
 
 		await importHandshake(restored.device.wallet, restored.device.from, signer)
@@ -88,7 +89,7 @@ describe("leaving from a restored device", () => {
 			(v) => v === 40n,
 			"balance after the import",
 		)
-		await restored.stub.methods.ragequit(deployed.token.address, 40n, L).send(sendOpts(restored.device) as never)
+		await seed(restored.stub.methods.ragequit(deployed.token.address, 40n, L)).send(sendOpts(restored.device) as never)
 		await settled(
 			() => balance(restored.token, restored.device.from),
 			(v) => v === 0n,

@@ -11,7 +11,7 @@ import { SponsoredFeePaymentMethod } from "@aztec-labs/aztec.js/fee"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
-import { labelledTokenArtifact } from "@pp/bridge-core/artifacts"
+import { labelledTokenArtifact, outputSeedCapsule, withOneOutputSeed } from "@pp/bridge-core/artifacts"
 import { provesAgainst } from "@pp/label-paths"
 import { registeredBy } from "../capabilities"
 import { assertOneTx, assertSpendable, inPairs, MAX_EXIT_LABELS_PER_TX, MAX_LABELS_PER_TX, sendsAsPair } from "../chunks"
@@ -183,10 +183,12 @@ export const labelPart = (a: { amount: bigint; label: bigint }, path: LabelPath)
 
 /**
  * The token's sends as payloads paid by the SponsoredFPC; the label spends carry a path `checkedPath`
- * read. Building one asks nothing of `wallet`; it only carries the contract handle.
+ * read, and each spend's payload one fresh output seed for the token. Building one asks nothing of `wallet`; it
+ * only carries the contract handle.
  */
 export function spendPayloads(d: Pick<TokenSendDeps, "sponsoredFpc"> & { token: AztecAddress }) {
 	const fee = { paymentMethod: new SponsoredFeePaymentMethod(sdk(d.sponsoredFpc)) }
+	const spent = () => ({ fee, capsules: [outputSeedCapsule(sdk(d.token))] })
 	const token = (wallet: Wallet) => Contract.at(sdk(d.token), labelledTokenArtifact, wallet)
 	return {
 		transferPrivate: (
@@ -194,7 +196,7 @@ export function spendPayloads(d: Pick<TokenSendDeps, "sponsoredFpc"> & { token: 
 			a: { to: AztecAddress; amount: bigint; label: bigint },
 			path: LabelPath,
 		): Promise<ExecutionPayload> =>
-			token(wallet).methods.transfer_private(sdk(a.to), a.amount, new Fr(a.label), pathArg(path)).request({ fee }),
+			token(wallet).methods.transfer_private(sdk(a.to), a.amount, new Fr(a.label), pathArg(path)).request(spent()),
 		/** Part `i` pays from slot `i` on `paths[i]`; the slots past the parts carry a zero amount, which the token skips. */
 		transferLabels: (
 			wallet: Wallet,
@@ -208,7 +210,7 @@ export function spendPayloads(d: Pick<TokenSendDeps, "sponsoredFpc"> & { token: 
 			const amounts = slot((i) => parts[i]?.amount, 0n)
 			const labels = slot((i) => (parts[i] ? new Fr(parts[i].label) : undefined), Fr.ZERO)
 			const args = slot((i) => (paths[i] ? pathArg(paths[i]) : undefined), unused)
-			return token(wallet).methods.transfer_private_labels(sdk(to), amounts, labels, args).request({ fee })
+			return token(wallet).methods.transfer_private_labels(sdk(to), amounts, labels, args).request(spent())
 		},
 		/** Both parts in one `transfer_private_pair`, part `i` on `paths[i]`. */
 		transferPair: (
@@ -222,12 +224,12 @@ export function spendPayloads(d: Pick<TokenSendDeps, "sponsoredFpc"> & { token: 
 					sdk(to),
 					parts.map((a, i) => labelPart(a, paths[i] as LabelPath)),
 				)
-				.request({ fee }),
+				.request(spent()),
 		unshield: (wallet: Wallet, a: { amount: bigint; label: bigint }, path: LabelPath): Promise<ExecutionPayload> =>
-			token(wallet).methods.unshield(a.amount, new Fr(a.label), pathArg(path)).request({ fee }),
+			token(wallet).methods.unshield(a.amount, new Fr(a.label), pathArg(path)).request(spent()),
 		/**
 		 * Part `i` on `paths[i]`, behind one sponsored payment, in the calls `inPairs` groups: two parts to an
-		 * `unshield_pair`, any other to `unshield`. Each call credits its parts' total.
+		 * `unshield_pair`, any other to `unshield`. Each call credits its parts' total; the calls share one seed.
 		 */
 		unshieldLabels: async (
 			wallet: Wallet,
@@ -238,7 +240,7 @@ export function spendPayloads(d: Pick<TokenSendDeps, "sponsoredFpc"> & { token: 
 			const calls: ExecutionPayload[] = []
 			for (const [one, two] of inPairs(parts.map((a, i) => labelPart(a, paths[i] as LabelPath))))
 				calls.push(await (two ? methods.unshield_pair([one, two]) : methods.unshield(one.amount, one.label, one.path)).request())
-			return sponsoredBatch(d.sponsoredFpc, calls)
+			return withOneOutputSeed(await sponsoredBatch(d.sponsoredFpc, calls), sdk(d.token))
 		},
 		shield: (wallet: Wallet, a: { to: AztecAddress; amount: bigint }): Promise<ExecutionPayload> =>
 			token(wallet).methods.shield(sdk(a.to), a.amount).request({ fee }),

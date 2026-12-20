@@ -10,6 +10,7 @@
 	},
 	"dependencies": {
 		"@aztec-foundation/bb.js": "6.0.0",
+		"@aztec-labs/constants": "6.0.0",
 		"@aztec-labs/foundation": "6.0.0",
 		"@hpke/core": "catalog:",
 		"@pp/tee-policy": "workspace:*",
@@ -17,6 +18,7 @@
 		"zod": "catalog:"
 	},
 	"devDependencies": {
+		"@aztec-labs/stdlib": "6.0.0",
 		"@pp/tee-seal": "workspace:*",
 		"@types/node": "catalog:",
 		"@types/secp256k1": "4.0.7",

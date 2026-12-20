@@ -2,7 +2,7 @@
 // and the payer's private step must meet the opening at its anchor. TXE shares one PXE and anchors at the
 // latest block, so neither shows there.
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
-import type { Contract } from "@aztec-labs/aztec.js/contracts"
+import type { Contract, ContractFunctionInteraction } from "@aztec-labs/aztec.js/contracts"
 import { TxExecutionResult } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { BIRTH_SIDE } from "@pp/bridge-spec"
@@ -29,7 +29,7 @@ import { nullifiersOf } from "./births"
 import { land, prove } from "./internals"
 import { deployRegistry, type Registry, tree } from "./registry"
 import { openRequest, payRequest, requestCodes, requestLabelOf, requestPaid } from "./requests"
-import { attach, type Deployed, type Device, deployStage, labels, publicBalance, sendOpts, values } from "./token"
+import { attach, type Deployed, type Device, deployStage, labels, publicBalance, seeded, sendOpts, values } from "./token"
 
 const L = 0x1abe1n
 const LIVE = tree([L])
@@ -56,12 +56,13 @@ async function holder(peer: { wallet: Wallet; fee: Record<string, unknown> }, se
 }
 
 const heartbeat = (birth = 0n) => registry.post(LIVE.root, birth)
+const seed = (call: ContractFunctionInteraction) => seeded(call, deployed.token.address)
 
 /** `h` holds `amount` publicly, unshielded from a pool note. */
 async function fund(h: Holder, amount: bigint) {
-	await h.stub.methods.mint(deployed.token.address, h.from, amount, L).send(sendOpts(h) as never)
+	await seed(h.stub.methods.mint(deployed.token.address, h.from, amount, L)).send(sendOpts(h) as never)
 	await heartbeat()
-	await h.token.methods.unshield(amount, L, LIVE.path(L, 0n)).send(sendOpts(h) as never)
+	await seed(h.token.methods.unshield(amount, L, LIVE.path(L, 0n))).send(sendOpts(h) as never)
 	await settled(
 		() => publicBalance(h.token, h.from),
 		(v) => v === amount,
@@ -248,7 +249,9 @@ describe("requests", () => {
 		const [label] = paidNotes[0] as [bigint, bigint]
 		const admitted = tree([label], BIRTH_SIDE)
 		await heartbeat(admitted.root)
-		await again.token.methods.transfer_private(payer.from, 12n, label, admitted.path(label, LIVE.root)).send(sendOpts(again) as never)
+		await seed(again.token.methods.transfer_private(payer.from, 12n, label, admitted.path(label, LIVE.root))).send(
+			sendOpts(again) as never,
+		)
 		await settled(
 			() => values(payer.token, payer.from, label),
 			(v) => v.length === 1 && v[0] === 12n,

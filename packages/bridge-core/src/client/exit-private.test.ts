@@ -5,7 +5,7 @@ import vectors from "@pp/bridge-spec/vectors/v1.json" with { type: "json" }
 import { type Address, getAddress, toHex } from "viem"
 import { beforeAll, describe, expect, it } from "vitest"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../artifacts"
-import { DEPLOYMENT, HUB, payeeOf, PORTAL } from "../test/client-fakes"
+import { DEPLOYMENT, expectSeedFor, HUB, payeeOf, PORTAL } from "../test/client-fakes"
 import type { ClientDeployment } from "./deployment"
 import { type ExitPrivateNode, exitPrivatePayload } from "./exit-private"
 import { sponsoredFpcAddress } from "./payload"
@@ -65,6 +65,7 @@ describe("exitPrivatePayload", () => {
 			...PATH.siblings,
 		])
 		expect(p.feePayer?.equals(await sponsoredFpcAddress())).toBe(true)
+		expectSeedFor(p, TOKEN)
 	})
 
 	it("takes label 1, the lowest a label can be", async () => {

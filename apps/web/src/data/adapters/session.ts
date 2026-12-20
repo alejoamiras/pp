@@ -26,6 +26,7 @@ import {
 	prepareBridgeSpend,
 	type SubmitOptions,
 	sponsoredFpcAddress,
+	withOneOutputSeed,
 } from "@pp/bridge-core"
 import { type ArtifactSource, PoolClientError, type PoolClientErrorCode, secretDerivationTypedData } from "@pp/pool-client"
 import { createArtifacts } from "@pp/pool-client/circuits"
@@ -404,8 +405,10 @@ async function claimBatch(c: Ctx, ids: readonly string[], on: ClaimHooks, { from
 	// limit the wallet will declare is unknown until it builds the transaction, so only an empty sponsor is refused.
 	await c.client.checkSponsor(0n)
 	const parts = await Promise.all(known.map((k) => c.client.claimCall(c.s, k.receipt)))
-	// The SponsoredFPC a single claim pays through, from bridge-core's own derivation.
-	const payload = await sponsoredBatch(appAddress((await sponsoredFpcAddress()).toString()), parts)
+	// The SponsoredFPC a single claim pays through, from bridge-core's own derivation. Each claim brought its own
+	// output seed; the transaction carries one.
+	const batch = await sponsoredBatch(appAddress((await sponsoredFpcAddress()).toString()), parts)
+	const payload = withOneOutputSeed(batch, SdkAddress.fromStringUnsafe(c.deps.aztec.deployment.token))
 	return sendThroughWallet(c.deps.aztec, { epoch: on.epoch, from, payload, contracts: registeredBy("claim"), handoff: on.handoff })
 }
 

@@ -1,16 +1,16 @@
 {
-	"burn_checked_for_exit": 48935,
-	"burn_checked_pair": 89413,
-	"burn_for_exit": 36907,
+	"burn_checked_for_exit": 48912,
+	"burn_checked_pair": 89386,
+	"burn_for_exit": 36884,
 	"emit_validity": 22740,
-	"mint_from_bridge": 7921,
+	"mint_from_bridge": 7895,
 	"open_request": 11415,
-	"pay_label": 70369,
+	"pay_label": 70324,
 	"pay_request": 9660,
-	"shield": 53132,
-	"transfer_private": 71281,
+	"shield": 53396,
+	"transfer_private": 71236,
 	"transfer_private_labels": 10820,
-	"transfer_private_pair": 131369,
-	"unshield": 47256,
-	"unshield_pair": 87767
+	"transfer_private_pair": 131302,
+	"unshield": 47233,
+	"unshield_pair": 87740
 }

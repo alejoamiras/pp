@@ -12,6 +12,7 @@ import { guarded } from "./boundary"
 import type { ClientDeployment } from "./deployment"
 import { BridgeClientError } from "./errors"
 import { assertExitPayee } from "./exits-chain"
+import { outputSeedCapsule } from "../output-seed"
 import { callPayload, sponsored } from "./payload"
 
 export type ExitPrivateNode = Pick<AztecNode, "getContract" | "getPublicStorageAt">
@@ -65,7 +66,11 @@ export function exitPrivatePayload(
 		if (a.path.depth === 0) throw new SpecRangeError("DepthOutOfRange", "depth", "0")
 		await assertPrivateExitStage(d, c.node)
 		const path = { index: a.path.index, depth: a.path.depth, siblings: [...a.path.siblings] }
-		const args = [AztecAddress.fromStringUnsafe(d.token), EthAddress.fromString(a.payee), a.amount, new Fr(a.label), path]
-		return sponsored(await callPayload(tokenBridgeHubArtifact, AztecAddress.fromStringUnsafe(d.hub), "exit_private", args))
+		const token = AztecAddress.fromStringUnsafe(d.token)
+		const args = [token, EthAddress.fromString(a.payee), a.amount, new Fr(a.label), path]
+		const call = callPayload(tokenBridgeHubArtifact, AztecAddress.fromStringUnsafe(d.hub), "exit_private", args, [
+			outputSeedCapsule(token),
+		])
+		return sponsored(await call)
 	})
 }

@@ -45,6 +45,7 @@ import { BridgeClientError } from "./errors"
 import { allPages, type ExitPin, type ExitReads, type ExitWitness, messageIndices, settledAt, settleWith } from "./exits"
 import { type EffectAnchorer, type EffectPin, namesTx, PinHeaderMissingError, receiptFor } from "../chain/tx-effect"
 import { BlockNotServedError, isNotServed, retryLagging } from "./lagging"
+import { outputSeedCapsule } from "../output-seed"
 import { callPayload, sponsored } from "./payload"
 import { publicEventsPage } from "./public-events"
 import { windowedLogs } from "./resolve"
@@ -154,8 +155,10 @@ export function ragequitPayload(d: ClientDeployment, a: { payee: Address; amount
 	return guarded(async () => {
 		ragequitContentV1(a)
 		assertExitPayee(d.portal, a.payee)
-		const args = [AztecAddress.fromStringUnsafe(d.token), EthAddress.fromString(a.payee), a.amount, new Fr(a.label)]
-		return sponsored(await callPayload(tokenBridgeHubArtifact, AztecAddress.fromStringUnsafe(d.hub), "ragequit", args))
+		const token = AztecAddress.fromStringUnsafe(d.token)
+		const args = [token, EthAddress.fromString(a.payee), a.amount, new Fr(a.label)]
+		const call = callPayload(tokenBridgeHubArtifact, AztecAddress.fromStringUnsafe(d.hub), "ragequit", args, [outputSeedCapsule(token)])
+		return sponsored(await call)
 	})
 }
 

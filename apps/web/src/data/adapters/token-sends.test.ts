@@ -2,6 +2,7 @@ import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
+import { OUTPUT_SEED_SLOT } from "@pp/bridge-core"
 import { BIRTH_INTAKE_SLOT } from "@pp/label-paths"
 import { describe, expect, test, vi } from "vitest"
 import { withRoot } from "../../test-utils/record"
@@ -379,6 +380,7 @@ describe("the shield", () => {
 		])
 		expect(payload.calls[1]?.args.map((a) => a.toBigInt())).toEqual([BigInt(YOU), 5n])
 		expect(payload.feePayer?.toString()).toBe(FPC)
+		expect(payload.capsules, "a shield writes no protected output").toEqual([])
 		expect([list.current, list.check].map((f) => f.mock.calls.length)).toEqual([0, 0])
 
 		const refused = rig("2c")
@@ -665,6 +667,26 @@ describe("a batch of label sends", () => {
 			...parts.map((p) => [p.amount, p.label, p.label, 1n, 1n]),
 			2 * lone.length,
 		])
+	})
+
+	test("each spend's transaction carries one output seed for the token, fresh per transaction, however many calls it batches", async () => {
+		const r = batchRig()
+		await r.sends.transferPrivate(ME, { to: YOU, amount: 1n, label: 5n }, on())
+		await r.sends.unshield(ME, { amount: 1n, label: 5n }, on())
+		await r.sends.transferBatch(ME, { to: YOU, sends: [part(5n), part(6n)] }, on())
+		await r.sends.transferBatch(ME, { to: YOU, sends: [part(5n), part(6n), part(7n)] }, on())
+		await r.sends.unshieldBatch(ME, { sends: [part(5n), part(6n), part(7n)] }, on())
+		const payloads = r.wallet.sendTx.mock.calls.map(([p]) => p)
+		expect(payloads.map((p) => p.calls.slice(1).map((c) => c.name))).toEqual([
+			["transfer_private"],
+			["unshield"],
+			["transfer_private_pair"],
+			["transfer_private_labels"],
+			["unshield_pair", "unshield"],
+		])
+		const seeds = payloads.map((p) => p.capsules.map((c) => [c.contractAddress.toString(), c.storageSlot.toString(), c.data.length]))
+		expect(seeds).toEqual(payloads.map(() => [[TOKEN, OUTPUT_SEED_SLOT.toString(), 1]]))
+		expect(new Set(payloads.map((p) => p.capsules[0]?.data[0]?.toString())).size).toBe(payloads.length)
 	})
 
 	test("an unshield pair whose total would pass a u128 goes as two single calls", async () => {

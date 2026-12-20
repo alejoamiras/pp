@@ -16,8 +16,10 @@ import {
 	TransactionReceiptNotFoundError,
 	type WalletClient,
 } from "viem"
-import { vi } from "vitest"
+import type { ExecutionPayload } from "@aztec-labs/stdlib/tx"
+import { expect, vi } from "vitest"
 import { PROCESSOR_PORTAL_ABI } from "../factory-abi"
+import { OUTPUT_SEED_SLOT } from "../output-seed"
 import { predictPortal } from "../portal-address"
 import type { StackManifest } from "../stack-manifest"
 import type { KeyValueStore } from "../client/journal"
@@ -312,4 +314,14 @@ export async function offCurveAddress(): Promise<AztecAddress> {
 		const a = AztecAddress.fromBigIntUnsafe(x)
 		if (!(await a.isValid())) return a
 	}
+}
+
+/** `p` carries exactly one capsule: a nonzero output seed for `token`, which the token's protected outputs need. */
+export function expectSeedFor(p: ExecutionPayload, token: string): void {
+	expect(p.capsules).toHaveLength(1)
+	const [seed] = p.capsules
+	expect(seed?.contractAddress.toString()).toBe(AztecAddress.fromStringUnsafe(token).toString())
+	expect(seed?.storageSlot.equals(OUTPUT_SEED_SLOT)).toBe(true)
+	expect(seed?.data).toHaveLength(1)
+	expect(seed?.data[0]?.isZero()).toBe(false)
 }

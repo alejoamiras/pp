@@ -19,7 +19,8 @@ import { FrameReader, MAX_MESSAGE_SIZE, frame } from "./framing"
 import { type EnclaveDispatcher, EnclaveSession, type ServerLimits, logEnclaveError, processFrame, startRpcServer } from "./rpc"
 import { createEnclaveKeyMaterial } from "./worker-data"
 
-const UNUSED_COSIGNER = { cosign: () => Promise.reject(new Error("unused")) }
+const unused = () => Promise.reject(new Error("unused"))
+const UNUSED_SIGNER = { cosignSettle: unused, signValidity: unused }
 
 // Sends raw bytes to a real loopback server and returns the parsed response frame.
 function roundTrip(port: number, bytes: Buffer): Promise<unknown> {
@@ -273,7 +274,7 @@ describe("EnclaveSession deny-all method table", () => {
 
 	async function newSession() {
 		const material = await createEnclaveKeyMaterial(STUB_ATTESTATION_PROVIDER)
-		return { session: new EnclaveSession(material, UNUSED_COSIGNER), material }
+		return { session: new EnclaveSession(material, UNUSED_SIGNER), material }
 	}
 
 	async function plaintext(session: EnclaveDispatcher, request: object) {
