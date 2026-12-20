@@ -7,6 +7,7 @@ import {
 	dependencyTarget,
 	type Edge,
 	edgesOf,
+	type Manifest,
 	fakeRepo,
 	liveRepo,
 	namesWorkspace,
@@ -119,37 +120,56 @@ export function pathBypasses(repo: Repo): string[] {
 	)
 }
 
-const NAMES_SEAL_TESTING = /tee-seal\/(src\/)?testing/i
-const leaves = (v: unknown): string[] =>
-	typeof v === "string" ? [v] : typeof v === "object" && v !== null ? Object.values(v).flatMap(leaves) : []
+/** `tee-seal`, then `testing` later in the same string or line, however the path between them is spelled. */
+const NAMES_SEAL_TESTING = /tee-seal\b[^\n"'`]*?\btesting/i
+/** The manifest fields a resolver reads to map a specifier to a file: Bun's, Vite's and TypeScript's. */
+const RESOLUTION_FIELDS = [
+	"exports",
+	"imports",
+	"main",
+	"module",
+	"browser",
+	"jsnext:main",
+	"jsnext",
+	"react-native",
+	"types",
+	"typings",
+	"typesVersions",
+] as const
+/** tee-seal's resolution fields as reviewed: the client half at `.`, the test recipient only at `./testing`. */
+const SEAL_RESOLUTION = { exports: { ".": "./src/index.ts", "./testing": "./src/testing.ts" } }
+const resolution = (m: Manifest) =>
+	JSON.stringify(Object.fromEntries(RESOLUTION_FIELDS.flatMap((f) => (f in m ? [[f, (m as Record<string, unknown>)[f]]] : []))))
 
 /**
  * Rule 7: what reaches the test recipient without an import the walk sees. A string naming it in any source but the
- * loaders, tee-seal and this fence (a bundler alias, a literal path); any other manifest naming it (an `imports` or
- * `exports` entry); a dependency on `@pp/tee-seal` under another name; and a tee-seal `exports` or `imports` entry, under
- * any condition, other than `./testing` that maps to it.
+ * loaders, tee-seal, configs and this fence (a literal path); any config naming tee-seal at all (an alias, a `paths`
+ * entry); any other manifest whose resolution fields name tee-seal, or that names the recipient elsewhere; a dependency
+ * on `@pp/tee-seal` under another name; and tee-seal's own resolution fields once they differ from `SEAL_RESOLUTION`.
  */
 export function sealTestingNamed(repo: Repo): string[] {
+	const configs = new Set(repo.configs)
 	const sources = repo.sources
-		.filter((f) => !f.startsWith(`${SEAL_DIR}/`) && f !== FENCE && !mayLoadSealTesting(f))
+		.filter((f) => !f.startsWith(`${SEAL_DIR}/`) && f !== FENCE && !configs.has(f) && !mayLoadSealTesting(f))
 		.filter((f) => NAMES_SEAL_TESTING.test(repo.read(f)))
 		.map((f) => `${f} names the test recipient`)
-	const manifests = [".", ...repo.workspaces.filter((d) => d !== SEAL_DIR)]
-		.filter((d) => NAMES_SEAL_TESTING.test(JSON.stringify(repo.manifest(d))))
-		.map((d) => `${posix.join(d, "package.json")} names the test recipient`)
+	const named = repo.configs.filter((f) => /tee-seal/i.test(repo.read(f))).map((f) => `${f} names tee-seal`)
+	const manifests = [".", ...repo.workspaces.filter((d) => d !== SEAL_DIR)].flatMap((d) => {
+		const m = repo.manifest(d)
+		const file = posix.join(d, "package.json")
+		if (/tee-seal/i.test(resolution(m))) return [`${file} resolves a specifier into tee-seal`]
+		return NAMES_SEAL_TESTING.test(JSON.stringify(m)) ? [`${file} names the test recipient`] : []
+	})
 	const aliases = [".", ...repo.workspaces].flatMap((d) =>
 		dependencies(repo, d, DEP_SECTIONS, (target, key) => target === SEAL_NAME && key !== SEAL_NAME).map(
 			(line) => `${line} names ${SEAL_NAME} under another name`,
 		),
 	)
-	const own = repo.manifest(SEAL_DIR) as { exports?: unknown; imports?: unknown }
-	const entries = [own.exports, own.imports].flatMap((field) =>
-		typeof field === "object" && field !== null ? Object.entries(field) : field === undefined ? [] : [[".", field] as const],
-	)
-	const mapped = entries
-		.filter(([key, entry]) => key !== "./testing" && leaves(entry).some((t) => repo.fileAt(posix.join(SEAL_DIR, t)) === SEAL_TESTING))
-		.map(([key]) => `${SEAL_DIR}/package.json maps "${key}" to the test recipient`)
-	return [...sources, ...manifests, ...aliases, ...mapped]
+	const pinned = resolution(repo.manifest(SEAL_DIR)) === JSON.stringify(SEAL_RESOLUTION)
+	const own = pinned
+		? []
+		: [`${SEAL_DIR}/package.json resolves imports other than as reviewed; check what it lends, then SEAL_RESOLUTION`]
+	return [...sources, ...named, ...manifests, ...aliases, ...own]
 }
 
 /** The dependencies in `sections` of the manifest in `dir` that `keep` holds for, as `<manifest> <section> "<key>": "<value>"`. */
@@ -235,7 +255,7 @@ describe("the fence's checks catch a violation", () => {
 		"apps/web/package.json": manifest("@pp/web"),
 		"apps/web/src/main.ts": `import { x } from "@pp/tee-policy/x"\nimport { o } from "@pp/other/nested"\nexport { x, o }`,
 		"scripts/check.ts": `import { x } from "../packages/tee-policy/src/x"\nexport { x }`,
-		"packages/tee-seal/package.json": manifest("@pp/tee-seal", { exports: { "./x": "./src/x.ts", "./testing": "./src/testing.ts" } }),
+		"packages/tee-seal/package.json": JSON.stringify({ name: SEAL_NAME, ...SEAL_RESOLUTION }),
 		"packages/tee-seal/src/x.ts": `import { CipherSuite } from "@hpke/core"\nimport { y } from "./y"\nexport { CipherSuite, y }`,
 		"packages/tee-seal/src/y.ts": "export const y = 1",
 		"packages/tee-seal/src/testing.ts": `import { y } from "./y"\nexport const t = y`,
@@ -320,15 +340,25 @@ describe("the fence's checks catch a violation", () => {
 			"packages/other/src/index.ts": "export const i = 1",
 			"packages/other/src/d.ts": "export const d = 1",
 			"packages/other/src/d/index.ts": "export const i = 1",
-			"packages/other/src/w.ts": [`import "./d/"`, `import "./d"`, `import "./d.ts/"`, `import "./"`, `import "@pp/other/x/"`].join(
-				"\n",
-			),
+			"packages/other/src/w.ts": [
+				`import "./d/"`,
+				`import "./d"`,
+				`import "./d.ts/"`,
+				`import "./"`,
+				`import "@pp/other/x/"`,
+				`import "./d.js/"`,
+				`import "././d.js/"`,
+				`import "./w/"`,
+			].join("\n"),
 		})
 		expect(edgesOf(repo, "packages/other/src/w.ts").map((e) => e.target)).toEqual([
 			"packages/other/src/d/index.ts",
 			"packages/other/src/d.ts",
 			"packages/other/src/d.ts",
 			"packages/other/src/index.ts",
+			undefined,
+			"packages/other/src/d.ts",
+			"packages/other/src/d.ts",
 			undefined,
 		])
 	})
@@ -361,9 +391,28 @@ describe("the fence's checks catch a violation", () => {
 		})
 		expect(sealTestingNamed(repo).sort()).toEqual([
 			`apps/web/package.json devDependencies "seal": "workspace:@pp/tee-seal" names @pp/tee-seal under another name`,
-			"apps/web/vite.config.ts names the test recipient",
-			"packages/other/package.json names the test recipient",
-			`packages/tee-seal/package.json maps "." to the test recipient`,
+			"apps/web/vite.config.ts names tee-seal",
+			"packages/other/package.json resolves a specifier into tee-seal",
+			"packages/tee-seal/package.json resolves imports other than as reviewed; check what it lends, then SEAL_RESOLUTION",
+		])
+	})
+
+	test("rule 7 fails closed: any spelling in a string, any config naming tee-seal, any change to tee-seal's resolution", () => {
+		const repo = fakeRepo({
+			...base,
+			"apps/web/src/s.ts": `export const p = "../../../packages/tee-seal/src/./testing.ts"`,
+			"apps/web/tsconfig.json": JSON.stringify({ compilerOptions: { paths: { "#t/*": ["../../packages/tee-seal/src/*"] } } }),
+			"packages/other/package.json": manifest("@pp/other", { imports: { "#t/*": "@pp/tee-seal/*" } }),
+			"packages/tee-seal/package.json": manifest("@pp/tee-seal", {
+				exports: { ".": "./src/x.ts", "./x/*": "./src/*.ts", "./testing": "./src/testing.ts" },
+				main: "./src/testing.ts",
+			}),
+		})
+		expect(sealTestingNamed(repo).sort()).toEqual([
+			"apps/web/src/s.ts names the test recipient",
+			"apps/web/tsconfig.json names tee-seal",
+			"packages/other/package.json resolves a specifier into tee-seal",
+			"packages/tee-seal/package.json resolves imports other than as reviewed; check what it lends, then SEAL_RESOLUTION",
 		])
 	})
 
@@ -568,6 +617,7 @@ describe("the live repository", () => {
 
 	test("only end-to-end specs, the enclave's parity test and tee-seal's own tests load @pp/tee-seal/testing", () => {
 		expect(repo.sources).toContain(SEAL_TESTING)
+		expect(repo.configs).toEqual(expect.arrayContaining(["bunfig.toml", "apps/web/tsconfig.json", "apps/web/vite.config.ts"]))
 		expect(sealTestingConsumers(repo)).toEqual([])
 		expect(sealTestingNamed(repo)).toEqual([])
 	})

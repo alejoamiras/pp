@@ -15,6 +15,8 @@ const REAL_ROOT = realpathSync(ROOT)
 export const SOURCE = /\.(ts|tsx|mts)$/
 /** Tests and tool configs: neither ships in a package's runtime. */
 export const TEST = /\.(test|spec)\.(tsx?|mts)$|\.config\.m?ts$/
+/** A file whose settings can point a specifier at another file: a TypeScript, Bun, Vite or Vitest config. */
+export const CONFIG = /(^|\/)(tsconfig[^/]*\.json|jsconfig[^/]*\.json|bunfig\.toml|vitest\.base\.ts|[^/]*\.config\.m?[jt]s)$/
 export const DEP_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const
 /** The conditions a Bun process matches; an exports object takes the first of its keys among them, so key order decides. */
 const CONDITIONS = new Set(["bun", "node", "import", "default"])
@@ -26,6 +28,8 @@ export type Manifest = { name?: string; exports?: unknown } & Partial<Record<(ty
 export interface Repo {
 	/** Every TypeScript source under `packages/`, `apps/` and `scripts/`, repository-relative. */
 	sources: string[]
+	/** Every config file `CONFIG` matches, anywhere in the repository, repository-relative. */
+	configs: string[]
 	/** Every workspace directory, `packages/<name>` or `apps/<name>`. */
 	workspaces: string[]
 	read(path: string): string
@@ -42,13 +46,16 @@ export interface Repo {
 export type Edge = { spec: string; local: boolean; target?: string }
 
 /**
- * The file a relative import of `base` loads: the path, then the path with each extension, then its directory's index. A
- * trailing slash asks for a directory, so Bun skips the extensions, though it still loads a file the path names.
+ * The file a relative import of `spelled` loads: the path, then the path with each extension, then its directory's
+ * index. A JavaScript extension is swapped for each TypeScript one. A trailing slash asks for a directory, so Bun
+ * appends no extension, though it still loads a file the path names and still makes that swap.
  */
-function resolveFile(repo: Repo, base: string, directory: boolean): string | undefined {
+function resolveFile(repo: Repo, spelled: string, directory: boolean): string | undefined {
+	const base = spelled.replace(/\/+$/, "")
 	const stem = base.replace(/\.(m?js|jsx)$/, "")
+	const extended = directory && stem === base ? [] : EXTENSIONS.map((e) => `${stem}.${e}`)
 	const index = EXTENSIONS.map((e) => join(base, `index.${e}`))
-	for (const candidate of directory ? [base, ...index] : [base, ...EXTENSIONS.map((e) => `${stem}.${e}`), ...index]) {
+	for (const candidate of [base, ...extended, ...index]) {
 		const file = repo.fileAt(candidate)
 		if (file !== undefined) return file
 	}
@@ -162,16 +169,16 @@ function caseVariant(dir: string, name: string): string | undefined {
 
 /** The working tree: tracked and untracked-not-ignored sources, read from disk. */
 export function liveRepo(): Repo {
-	const ls = Bun.spawnSync(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "packages", "apps", "scripts"], {
-		cwd: ROOT,
-	})
+	const ls = Bun.spawnSync(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: ROOT })
+	const files = ls.stdout
+		.toString()
+		.split("\0")
+		.filter((f) => f !== "" && !f.includes("node_modules/") && existsSync(join(ROOT, f)))
 	const texts = new Map<string, string>()
 	const manifests = new Map<string, Manifest>()
 	return {
-		sources: ls.stdout
-			.toString()
-			.split("\0")
-			.filter((f) => SOURCE.test(f) && !f.includes("node_modules/") && existsSync(join(ROOT, f))),
+		sources: files.filter((f) => SOURCE.test(f) && /^(packages|apps|scripts)\//.test(f)),
+		configs: files.filter((f) => CONFIG.test(f)),
 		workspaces: [...new Bun.Glob("{packages,apps}/*/package.json").scanSync({ cwd: ROOT })].map((m) => dirname(m)).sort(),
 		read: (path) => {
 			if (!texts.has(path)) texts.set(path, readFileSync(join(ROOT, path), "utf8"))
@@ -212,6 +219,7 @@ export function fakeRepo(files: Record<string, string>, links: Record<string, st
 	}
 	return {
 		sources: Object.keys(files).filter((f) => SOURCE.test(f)),
+		configs: Object.keys(files).filter((f) => CONFIG.test(f)),
 		workspaces: Object.keys(files)
 			.filter((f) => f.endsWith("/package.json"))
 			.map((m) => dirname(m)),
