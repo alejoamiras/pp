@@ -15,6 +15,7 @@
 		"./s1": "./src/s1.ts",
 		"./settle": "./src/settle.ts",
 		"./tx-effect-hint": "./src/tx-effect-hint.ts",
+		"./validity": "./src/validity.ts",
 		"./verify-and-decode-tx-effects": "./src/verify-and-decode-tx-effects.ts"
 	},
 	"scripts": {

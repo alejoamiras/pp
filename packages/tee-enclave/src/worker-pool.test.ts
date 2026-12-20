@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/worker_pool.test.ts.
 // Changed: Jest to Vitest; file name, imports and formatting; cases added: a request in flight at close, a co-signature
-// ask the main thread signs or throws on, and one sealed request answered by two workers
-// of the real entry, booted with an empty CRS directory.
+// ask the main thread signs or throws on, the bound on request bytes in flight, a request a worker cannot be sent, and
+// one sealed request answered by two workers of the real entry, booted with an empty CRS directory.
 
 import { mkdtempSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { Worker } from "node:worker_threads"
 
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest"
 
-import { ENCRYPTED_OUTER_METHOD } from "./codec"
+import { ENCRYPTED_OUTER_METHOD, RpcError, encodeErrorResponse } from "./codec"
 import { sealRequest } from "./encryption"
-import { SignatureBudget } from "./signature-budget"
 import { type EnclaveWorkerData, createEnclaveKeyMaterial, toWorkerData } from "./worker-data"
 import { WorkerPool } from "./worker-pool"
 
@@ -55,28 +55,48 @@ describe("WorkerPool", () => {
 		await rejected
 	})
 
-	it("answers a worker's co-signature ask with the main thread's signature, or with none when it throws", async () => {
+	it("answers a worker's signature asks with the main thread's signature, a cap's code, or nothing when it throws", async () => {
 		const settle = { signature: "0x01", exitId: "0x02", checkpointNumber: 1n } as never
+		const validity = { signer: "0x03", signature: "0x04" } as const
+		const exhausted = () => {
+			throw new Error("signature budget exhausted")
+		}
 		const error = vi.spyOn(console, "error").mockImplementation(() => {})
 		try {
-			for (const [cosign, expected] of [
-				[() => settle, "SIGNED"],
-				[
-					() => {
-						throw new Error("signature budget exhausted")
-					},
-					"UNSIGNED",
-				],
+			for (const [signers, expected] of [
+				[{ cosign: () => settle, signValidity: () => validity }, ["SIGNED", "SIGNED"]],
+				[{ cosign: () => settle, signValidity: () => "CAP_REACHED" as const }, ["SIGNED", "UNSIGNED CAP_REACHED"]],
+				[{ cosign: exhausted, signValidity: exhausted }, ["UNSIGNED", "UNSIGNED"]],
 			] as const) {
-				pool = new WorkerPool(1, NO_WORKER_DATA, TEST_ENTRY, cosign)
+				pool = new WorkerPool(1, NO_WORKER_DATA, TEST_ENTRY, signers)
 				await pool.start()
-				expect(await pool.dispatch(Buffer.from("cosign"))).toBe(expected)
+				expect([await pool.dispatch(Buffer.from("cosign")), await pool.dispatch(Buffer.from("validity"))]).toEqual(expected)
 				await pool.close()
 			}
-			expect(error.mock.calls).toEqual([["[oxide-tee enclave] cosign error: Error"]])
+			expect(error.mock.calls).toEqual([["[oxide-tee enclave] cosign error: Error"], ["[oxide-tee enclave] validity error: Error"]])
 		} finally {
 			error.mockRestore()
 		}
+	})
+
+	it("answers BUSY, without a worker, a request whose bytes would pass the bound in flight, until an answer frees them", async () => {
+		pool = new WorkerPool(1, NO_WORKER_DATA, TEST_ENTRY, undefined, 20)
+		await pool.start()
+		const slow = pool.dispatch(Buffer.from("sleep:200"))
+		expect(await pool.dispatch(Buffer.from("twelve-bytes"))).toBe(encodeErrorResponse(new RpcError("BUSY")))
+		expect(await pool.dispatch(Buffer.from("eleven-byte"))).toBe("ELEVEN-BYTE")
+		expect(await slow).toBe("SLEEP:200")
+		expect(await pool.dispatch(Buffer.from("twelve-bytes"))).toBe("TWELVE-BYTES")
+	})
+
+	it("rejects a request it cannot send to a worker, and holds none of its bytes", async () => {
+		pool = new WorkerPool(1, NO_WORKER_DATA, TEST_ENTRY, undefined, 20)
+		await pool.start()
+		vi.spyOn(Worker.prototype, "postMessage").mockImplementationOnce(() => {
+			throw new Error("not cloneable")
+		})
+		await expect(pool.dispatch(Buffer.from("twelve-bytes"))).rejects.toThrow("not cloneable")
+		expect(await pool.dispatch(Buffer.from("twelve-bytes"))).toBe("TWELVE-BYTES")
 	})
 
 	it("rejects new requests once closed", async () => {
@@ -110,7 +130,7 @@ describe("WorkerPool", () => {
 		onTestFinished(() => rmSync(crs, { recursive: true, force: true }))
 		vi.stubEnv("CRS_PATH", crs)
 		const material = await createEnclaveKeyMaterial({ attest: (userData) => Promise.resolve(userData) })
-		pool = new WorkerPool(2, toWorkerData(material, new SignatureBudget(10)))
+		pool = new WorkerPool(2, toWorkerData(material))
 		await pool.start()
 		expect(readdirSync(crs)).toEqual([])
 		const sealed = await sealRequest(material.encryptionKeypair.publicKey, Buffer.from('{"method":"getAttestation"}'))

@@ -30,6 +30,39 @@ export const SETTLE_REFUSALS = [
 
 export type SettleRefusal = (typeof SETTLE_REFUSALS)[number]
 
+/** Whether a request's parts fit its kind (`./validity`). */
+export const KIND_REFUSALS = [
+	/** A kind this policy signs no S1 for yet: only claims. */
+	"S1_KIND_UNSIGNED",
+	/** The parts do not fit the kind: a claims request holds claims only, with no spend, exit or ASP part. */
+	"S1_KIND_PARTS",
+] as const
+
+/** The link check of a validity request (`./link`), in the order it makes them. */
+export const LINK_REFUSALS = [
+	/** A chain id or rollup version no Aztec actor can name. */
+	"S1_LINK_MALFORMED",
+	/** The hub's preimage does not derive `core.hub`, or its second argument is no L1 address. */
+	"S1_LINK_HUB",
+	/**
+	 * No `register` message from the hub's factory, naming `core.portal`, is in the anchor's L1→L2 tree, or a metadata
+	 * word is wider than the 31 bytes the factory writes.
+	 */
+	"S1_LINK_REGISTER",
+	/** The hub derives another token than `core.token` from that message. */
+	"S1_LINK_TOKEN",
+] as const
+
+/** The checks of a claims request's claims (`./claims`), in the order it makes them. */
+export const CLAIM_REFUSALS = [
+	/** A recipient is no Grumpkin point's x: the token mints to no address it cannot deliver to. */
+	"S1_CLAIM_RECIPIENT",
+	/** A claim's bridge message, from `core.portal` to `core.hub` under the recipient's secret, is not in the anchor's L1→L2 tree. */
+	"S1_CLAIM_MESSAGE",
+	/** The outputs are not the claims' mints, one for each claim in order, to its recipient under its label and amount. */
+	"S1_CLAIM_OUTPUT",
+] as const
+
 /** Conservation's checks of a validity request (`./conservation`), in the order it makes them. */
 export const CONSERVATION_REFUSALS = [
 	/**
@@ -75,11 +108,8 @@ export const ASP_REFUSALS = [
 	"S1_ASP_NOT_MEMBER",
 ] as const
 
-/**
- * Why the policy refuses a validity request. Conservation's and the ASP check's exist so far; no enclave method
- * answers with these yet.
- */
-export const VALIDITY_REFUSALS = [...CONSERVATION_REFUSALS, ...ASP_REFUSALS] as const
+/** Why the policy refuses a validity request, in the order `checkValidity` checks. No enclave method answers with these yet. */
+export const VALIDITY_REFUSALS = [...KIND_REFUSALS, ...LINK_REFUSALS, ...CLAIM_REFUSALS, ...CONSERVATION_REFUSALS, ...ASP_REFUSALS] as const
 
 export type ValidityRefusal = (typeof VALIDITY_REFUSALS)[number]
 

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/oxide-lib-tee/src/types.ts.
 // Changed: only the tx-effect hints, the membership-witness schemas and the helpers they use are kept; file name,
-// imports and formatting; an eslint directive became a plain comment; `membershipWitnessSchema` is exported.
+// imports and formatting; an eslint directive became a plain comment; `membershipWitnessSchema` is exported and refuses a
+// leaf index past its tree; a tx's block header parses through `BlockHeaderSchema`, which refuses words no hash takes;
+// a tx's leaf index is a decimal held to its tree's digits, then to the tree; every field is hex in its one spelling.
 
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { MIN_TX_BLOB_FIELDS } from "@aztec-labs/blob-lib/encoding"
@@ -19,9 +21,10 @@ import {
 import { schemas, zodFor } from "@aztec-labs/foundation/schemas"
 import { MembershipWitness, SiblingPath } from "@aztec-labs/foundation/trees"
 import { NullifierLeafPreimage, NullifierMembershipWitness } from "@aztec-labs/stdlib/trees"
-import { BlockHeader } from "@aztec-labs/stdlib/tx"
+import type { BlockHeader } from "@aztec-labs/stdlib/tx"
 
 import { z } from "zod"
+import { BlockHeaderSchema, decimalOf, fr } from "./bounds"
 
 // ---------------------------------------------------------------------------
 // Zod schema helpers used to encode the types below for the enclave RPC.
@@ -73,7 +76,9 @@ function fixedSizeBufferSchema(expectedBytes: number, field: string) {
 }
 
 export const membershipWitnessSchema = <N extends number>(height: N, field: string) =>
-	fixedSizeBufferSchema(LEAF_INDEX_BYTES + height * Fr.SIZE_IN_BYTES, field).transform((buf) => MembershipWitness.fromBuffer(buf, height))
+	fixedSizeBufferSchema(LEAF_INDEX_BYTES + height * Fr.SIZE_IN_BYTES, field)
+		.transform((buf) => MembershipWitness.fromBuffer(buf, height))
+		.refine((w) => w.leafIndex < 2n ** BigInt(height), `${field} leaf index must be below 2^${height}`)
 
 const siblingPathSchema = <N extends number>(height: N, field: string) =>
 	fixedSizeBufferSchema(VECTOR_COUNT_BYTES + height * Fr.SIZE_IN_BYTES, field)
@@ -99,6 +104,7 @@ export const archiveMembershipWitnessSchema = membershipWitnessSchema(ARCHIVE_HE
 
 /** Deepest leaf of a block's tx effects tree: a whole checkpoint of minimum-size txs, paired greedily. */
 export const MAX_TX_EFFECTS_TREE_DEPTH = Math.ceil(Math.log2((BLOBS_PER_CHECKPOINT * FIELDS_PER_BLOB) / MIN_TX_BLOB_FIELDS))
+const TX_EFFECTS_LEAVES = 2n ** BigInt(MAX_TX_EFFECTS_TREE_DEPTH)
 
 /**
  * The effects of a tx as the wallet sends them to the enclave. The enclave does not read the public data writes, the
@@ -124,20 +130,16 @@ export interface TxEffectHintData {
 
 export const TxEffectHintDataSchema = zodFor<TxEffectHintData>()(
 	z.object({
-		txStartMarker: schemas.Fr,
-		txHash: schemas.Fr,
-		transactionFee: schemas.Fr,
-		noteHashes: boundedArray(schemas.Fr, MAX_NOTE_HASHES_PER_TX, "noteHashes"),
-		nullifiers: boundedArray(schemas.Fr, MAX_NULLIFIERS_PER_TX, "nullifiers"),
-		l2ToL1Msgs: boundedArray(schemas.Fr, MAX_L2_TO_L1_MSGS_PER_TX, "l2ToL1Msgs"),
-		privateLogs: boundedArray(
-			boundedArray(schemas.Fr, PRIVATE_LOG_SIZE_IN_FIELDS, "privateLog"),
-			MAX_PRIVATE_LOGS_PER_TX,
-			"privateLogs",
-		),
-		publicDataWritesHash: schemas.Fr,
-		publicLogsHash: schemas.Fr,
-		contractClassLogHash: schemas.Fr,
+		txStartMarker: fr,
+		txHash: fr,
+		transactionFee: fr,
+		noteHashes: boundedArray(fr, MAX_NOTE_HASHES_PER_TX, "noteHashes"),
+		nullifiers: boundedArray(fr, MAX_NULLIFIERS_PER_TX, "nullifiers"),
+		l2ToL1Msgs: boundedArray(fr, MAX_L2_TO_L1_MSGS_PER_TX, "l2ToL1Msgs"),
+		privateLogs: boundedArray(boundedArray(fr, PRIVATE_LOG_SIZE_IN_FIELDS, "privateLog"), MAX_PRIVATE_LOGS_PER_TX, "privateLogs"),
+		publicDataWritesHash: fr,
+		publicLogsHash: fr,
+		contractClassLogHash: fr,
 	}),
 )
 
@@ -155,10 +157,12 @@ export interface TxEffectsHints {
 
 export const TxEffectsHintsSchema = zodFor<TxEffectsHints>()(
 	z.object({
-		txBlockHeader: BlockHeader.schema,
+		txBlockHeader: BlockHeaderSchema,
 		txEffect: TxEffectHintDataSchema,
-		leafIndex: schemas.BigInt,
-		siblingPath: boundedArray(schemas.Fr, MAX_TX_EFFECTS_TREE_DEPTH, "siblingPath"),
+		leafIndex: decimalOf(String(TX_EFFECTS_LEAVES - 1n).length)
+			.transform(BigInt)
+			.refine((i) => i < TX_EFFECTS_LEAVES, "a tx's leaf index is past its tree"),
+		siblingPath: boundedArray(fr, MAX_TX_EFFECTS_TREE_DEPTH, "siblingPath"),
 	}),
 )
 

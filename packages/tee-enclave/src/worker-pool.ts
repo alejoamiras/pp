@@ -1,20 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/worker_pool.ts.
 // Changed: file name, imports and formatting; the default entry is worker-entry.ts, which Bun runs from source; a
-// worker's settle co-signature ask is answered by the pool's `cosign`, on the main thread; no worker signs.
-
-import type { SettleV2 } from "@pp/tee-policy/policy-signer"
-import type { CosignExitV2 } from "@pp/tee-policy/settle"
+// worker's settle and validity signature asks are answered by the pool's `signers`, on the main thread; no worker signs;
+// the request bytes in flight are bounded, a request past the bound answered BUSY.
 
 import { Worker } from "node:worker_threads"
 
-import type { CosignAnswer, CosignAsk } from "./cosigner"
+import { RpcError, encodeErrorResponse } from "./codec"
+import { answerAsk, type CosignAsk, type MainSigners } from "./cosigner"
 import { logEnclaveError } from "./rpc"
 import type { EnclaveWorkerData } from "./worker-data"
+
+/**
+ * The most request bytes the workers hold at once; a request past it is answered `BUSY` before a worker sees it. A
+ * request the structural caps in rpc.ts admit parses to at most about 7 times its size (measured on Bun 1.4.2), so the
+ * requests in flight hold under 250 MB parsed. It admits four of the largest request the schema takes, sealed, and
+ * three at the 6 MiB cap.
+ */
+export const IN_FLIGHT_BYTES_MAX = 32 * 1024 * 1024
 
 interface PendingRequest {
 	resolve: (response: string) => void
 	reject: (err: Error) => void
+	bytes: number
 }
 
 /** Pool → worker: one request frame. */
@@ -27,12 +35,9 @@ export interface WorkerRequest {
 /** Worker → pool: `ready` once after boot, then one `response` per request id, and any co-signature asks. */
 export type WorkerPoolMessage = { kind: "ready" } | { kind: "response"; id: number; response: string } | CosignAsk
 
-/** The main thread's settle signer; it throws when it signs nothing. */
-export type Cosign = (c: CosignExitV2, checkpointNumber: bigint) => SettleV2
-
 /**
- * Pool of request workers over the shared enclave key material; the settle signatures they ask for are made by the
- * pool's `cosign`, on the main thread.
+ * Pool of request workers over the shared enclave key material; the signatures they ask for are made by the pool's
+ * `signers`, on the main thread, one ask at a time.
  *
  * Every request goes straight to the worker with the fewest outstanding requests, tagged with an
  * id the worker echoes back in its response. Workers are assumed alive for the process lifetime:
@@ -44,12 +49,14 @@ export class WorkerPool {
 	private readonly load = new Map<Worker, number>()
 	private nextId = 0
 	private closed = false
+	private inFlightBytes = 0
 
 	constructor(
 		private readonly size: number,
 		private readonly workerData: EnclaveWorkerData,
 		private readonly entry: URL = new URL("./worker-entry.ts", import.meta.url),
-		private readonly cosign?: Cosign,
+		private readonly signers?: MainSigners,
+		private readonly maxInFlightBytes = IN_FLIGHT_BYTES_MAX,
 	) {
 		if (size < 1) {
 			throw new Error(`worker pool size must be >= 1, got ${size}`)
@@ -69,11 +76,22 @@ export class WorkerPool {
 		if (!worker) {
 			return Promise.reject(new Error("worker pool is not started"))
 		}
+		if (this.inFlightBytes + payload.length > this.maxInFlightBytes) {
+			return Promise.resolve(encodeErrorResponse(new RpcError("BUSY")))
+		}
+		this.inFlightBytes += payload.length
 		this.load.set(worker, this.load.get(worker)! + 1)
 		return new Promise((resolve, reject) => {
 			const id = this.nextId++
-			this.pending.set(id, { resolve, reject })
-			worker.postMessage({ kind: "request", id, payload } satisfies WorkerRequest)
+			this.pending.set(id, { resolve, reject, bytes: payload.length })
+			try {
+				worker.postMessage({ kind: "request", id, payload } satisfies WorkerRequest)
+			} catch (err) {
+				this.pending.delete(id)
+				this.inFlightBytes -= payload.length
+				this.load.set(worker, this.load.get(worker)! - 1)
+				reject(err)
+			}
 		})
 	}
 
@@ -99,15 +117,6 @@ export class WorkerPool {
 		return best
 	}
 
-	private answer({ id, cosign, checkpointNumber }: CosignAsk): CosignAnswer {
-		try {
-			return { kind: "cosigned", id, settle: this.cosign?.(cosign, checkpointNumber) }
-		} catch (err) {
-			logEnclaveError("cosign", err)
-			return { kind: "cosigned", id }
-		}
-	}
-
 	/** Resolves once the worker signals ready; rejects if it exits first. */
 	private spawn(): Promise<void> {
 		return new Promise<void>((resolve, reject) => {
@@ -120,8 +129,8 @@ export class WorkerPool {
 					resolve()
 					return
 				}
-				if (msg.kind === "cosign") {
-					worker.postMessage(this.answer(msg))
+				if (msg.kind === "cosign" || msg.kind === "validity") {
+					worker.postMessage(answerAsk(this.signers, msg, logEnclaveError))
 					return
 				}
 				const req = this.pending.get(msg.id)
@@ -129,6 +138,7 @@ export class WorkerPool {
 					return
 				}
 				this.pending.delete(msg.id)
+				this.inFlightBytes -= req.bytes
 				this.load.set(worker, this.load.get(worker)! - 1)
 				req.resolve(msg.response)
 			})

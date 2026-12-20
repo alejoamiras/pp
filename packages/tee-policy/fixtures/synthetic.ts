@@ -279,7 +279,12 @@ export function largestSettleRequest(r: SettleRequestV2): SettleRequestV2 {
 		l2ToL1Msgs: n(MAX_L2_TO_L1_MSGS_PER_TX),
 		privateLogs: Array.from({ length: MAX_PRIVATE_LOGS_PER_TX }, () => n(PRIVATE_LOG_SIZE_IN_FIELDS)),
 	}
-	const txEffectsHints = { ...h, txEffect, leafIndex: 2n ** 64n - 1n, siblingPath: n(MAX_TX_EFFECTS_TREE_DEPTH) }
+	const txEffectsHints = {
+		...h,
+		txEffect,
+		leafIndex: 2n ** BigInt(MAX_TX_EFFECTS_TREE_DEPTH) - 1n,
+		siblingPath: n(MAX_TX_EFFECTS_TREE_DEPTH),
+	}
 	return { ...r, checkpointNumber: 2n ** 256n - 1n, tx: { ...r.tx, txEffectsHints } }
 }
 

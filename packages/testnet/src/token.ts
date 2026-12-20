@@ -4,9 +4,9 @@ import { Contract } from "@aztec-labs/aztec.js/contracts"
 import { SponsoredFeePaymentMethod } from "@aztec-labs/aztec.js/fee"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
-import type { ExecutionPayload } from "@aztec-labs/stdlib/tx"
+import type { Capsule, ExecutionPayload } from "@aztec-labs/stdlib/tx"
 import { eventMeta } from "@pp/asp-bot"
-import { sponsoredFpcAddress } from "@pp/bridge-core"
+import { outputSeedCapsule, sponsoredFpcAddress } from "@pp/bridge-core"
 import { labelledTokenArtifact } from "@pp/bridge-core/artifacts"
 import type { LabelPath } from "@pp/label-paths"
 
@@ -68,10 +68,14 @@ export function tokenView(wallet: unknown, token: AztecAddress, owner: AztecAddr
 	const methods = Contract.at(token, labelledTokenArtifact, wallet as never).methods as unknown as Methods
 	const view = async (name: string, ...args: unknown[]) =>
 		rowsOf(await (methods[name] as Methods[string])(...args).simulate({ from: owner }))
-	const call = async (name: string, ...args: unknown[]) =>
+	const request = async (name: string, args: unknown[], capsules: Capsule[]) =>
 		(methods[name] as Methods[string])(...args).request({
 			fee: { paymentMethod: new SponsoredFeePaymentMethod(await sponsoredFpcAddress()) },
+			capsules,
 		})
+	const call = (name: string, ...args: unknown[]) => request(name, args, [])
+	/** A call that writes the token's protected outputs, so its transaction carries a fresh output seed. */
+	const spend = (name: string, ...args: unknown[]) => request(name, args, [outputSeedCapsule(token)])
 	return {
 		labels: () =>
 			allPages(async (start) => {
@@ -86,8 +90,8 @@ export function tokenView(wallet: unknown, token: AztecAddress, owner: AztecAddr
 				async (start) => (await view("private_notes_by_label", owner, new Fr(label), start)).map((v) => BigInt(v as bigint)),
 				VALUES_PER_PAGE,
 			),
-		transfer: (to, amount, label, path) => call("transfer_private", to, amount, new Fr(label), pathArg(path)),
-		unshield: (amount, label, path) => call("unshield", amount, new Fr(label), pathArg(path)),
+		transfer: (to, amount, label, path) => spend("transfer_private", to, amount, new Fr(label), pathArg(path)),
+		unshield: (amount, label, path) => spend("unshield", amount, new Fr(label), pathArg(path)),
 		shield: (to, amount) => call("shield", to, amount),
 		openRequest: () => call("open_request"),
 		payRequest: (code, amount) => call("pay_request", new Fr(code.commitment), new Fr(code.key), new Fr(code.ephX), amount),

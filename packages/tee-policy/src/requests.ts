@@ -17,9 +17,9 @@ import { schemas, zodFor } from "@aztec-labs/foundation/schemas"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { CompleteAddress } from "@aztec-labs/stdlib/contract"
 import { PublicKeys } from "@aztec-labs/stdlib/keys"
-import { BlockHeader } from "@aztec-labs/stdlib/tx"
 import { type LinkCore, linkPreimageV1 } from "@pp/bridge-spec/aztec/link"
 import { z } from "zod"
+import { BlockHeaderSchema, canonical, fq, fr, withFittingStrings } from "./bounds"
 import { ArchivedTxEffectsHintsSchema, boundedArray, membershipWitnessSchema, TxEffectsAtAnchorHintsSchema } from "./hints"
 import type {
 	ArchiveWitness,
@@ -37,19 +37,18 @@ import type {
 
 /** `[Field; MAX_DEPTH]` in `pp_hash::LabelPath`; a test pins it to `@pp/bridge-spec`'s `MAX_DEPTH`. */
 export const LABEL_PATH_MAX_SIBLINGS = 19
-/** The hub's and the ASP registry's constructors each take three fields. */
-export const CONSTRUCTOR_ARGS = 3
-
-const canonical = (bytes: number, field: string) =>
-	z.string().regex(new RegExp(`^0x[0-9a-fA-F]{${bytes * 2}}$`), `${field} must be ${bytes} bytes of hex`)
+/**
+ * How many fields each preimage's constructor takes: the hub's `(token_class_id, l1_factory, asp_registry)`, and the
+ * registry's three until its constructor also takes the ASP key and window.
+ */
+export const CONSTRUCTOR_ARGS = { hub: 3, aspRegistry: 3 } as const
 
 const hex = (bytes: number, field: string) => canonical(bytes, field).transform((v) => v as `0x${string}`)
-const address = (field: string) => hex(20, field)
+/** An L1 address in one form, lower-case, whatever case it arrives in: checksum parsers refuse mixed case they cannot verify. */
+const address = (field: string) => canonical(20, field).transform((v) => v.toLowerCase() as `0x${string}`)
 const word = (field: string) => hex(32, field)
 
 // The Aztec schemas these pipe into take hex of any length, zero-padding a short one and ignoring bytes past the end.
-const fr = canonical(32, "a field").pipe(schemas.Fr)
-const fq = canonical(32, "an Fq").pipe(schemas.Fq)
 const aztecAddress = canonical(32, "an Aztec address").pipe(AztecAddress.schema)
 /** A decimal integer below 10^78, as `jsonStringify` writes a bigint; `schemas.BigInt` takes "" and negatives. */
 const uint = z
@@ -57,11 +56,27 @@ const uint = z
 	.regex(/^(0|[1-9][0-9]{0,77})$/, "an integer must be decimal digits without a sign or leading zeros")
 	.transform(BigInt)
 
+/**
+ * Keys whose incoming viewing key is a finite Grumpkin point, as an address derivation adds it to one: `isOnCurve`
+ * also holds for the point at infinity, whose encoding is all zeros.
+ */
 export const PublicKeysSchema = z
 	.object({ npkMHash: fr, ivpkM: canonical(64, "ivpkM").pipe(schemas.Point), ovpkMHash: fr, tpkMHash: fr, mspkMHash: fr, fbpkMHash: fr })
 	.transform(PublicKeys.from)
+	.refine((k) => !k.ivpkM.isInfinite && k.ivpkM.isOnCurve(), "ivpkM is not a finite Grumpkin point")
 
-export const CompleteAddressSchema = canonical(CompleteAddress.SIZE_IN_BYTES, "a complete address").pipe(CompleteAddress.schema)
+/**
+ * An address whose keys derive it. Deriving it is the one asynchronous check the request schemas make, and it settles
+ * here, as an issue: a sibling field that fails synchronously ends the parse without awaiting it.
+ */
+export const CompleteAddressSchema = canonical(CompleteAddress.SIZE_IN_BYTES, "a complete address").transform(async (hex, ctx) => {
+	try {
+		return await CompleteAddress.fromString(hex)
+	} catch {
+		ctx.addIssue({ code: "custom", message: "a complete address's keys must derive it" })
+		return z.NEVER
+	}
+})
 
 const linkable = (core: LinkCore): boolean => {
 	try {
@@ -90,7 +105,7 @@ export const LinkCoreSchema = zodFor<LinkCore>()(
 
 export const ArchiveWitnessSchema = zodFor<ArchiveWitness>()(
 	z.object({
-		header: BlockHeader.schema,
+		header: BlockHeaderSchema,
 		siblingPath: boundedArray(fr, ARCHIVE_HEIGHT, "archive siblingPath", { exact: true }).transform(
 			(path) => path as ArchiveWitness["siblingPath"],
 		),
@@ -106,20 +121,22 @@ export const RegistrationWitnessSchema = zodFor<RegistrationWitness>()(
 /** The portal pays only from a checkpoint from 1 on, and its checkpoint number is a uint256. */
 const checkpoint = uint.refine((n) => n >= 1n && n < 2n ** 256n, "a checkpoint number is from 1 to 2^256 - 1")
 
-export const SettleRequestV2Schema = zodFor<SettleRequestV2>()(
-	z.object({
-		core: LinkCoreSchema,
-		checkpointNumber: checkpoint,
-		archiveRoot: word("archiveRoot"),
-		tx: ArchivedTxEffectsHintsSchema,
-		indexInTx: z
-			.number()
-			.int()
-			.min(0)
-			.max(MAX_L2_TO_L1_MSGS_PER_TX - 1),
-		anchor: ArchiveWitnessSchema,
-		reg: RegistrationWitnessSchema,
-	}),
+export const SettleRequestV2Schema = withFittingStrings(
+	zodFor<SettleRequestV2>()(
+		z.object({
+			core: LinkCoreSchema,
+			checkpointNumber: checkpoint,
+			archiveRoot: word("archiveRoot"),
+			tx: ArchivedTxEffectsHintsSchema,
+			indexInTx: z
+				.number()
+				.int()
+				.min(0)
+				.max(MAX_L2_TO_L1_MSGS_PER_TX - 1),
+			anchor: ArchiveWitnessSchema,
+			reg: RegistrationWitnessSchema,
+		}),
+	),
 )
 
 /** The enclave's answer to a settle request: a 65-byte `r ‖ s ‖ v` signature over the co-signature's digest. */
@@ -127,27 +144,28 @@ export const SettleV2Schema = zodFor<SettleV2>()(
 	z.object({ signature: hex(65, "signature"), exitId: word("exitId"), checkpointNumber: checkpoint }),
 )
 
-const InstancePreimageSchema = zodFor<InstancePreimage>()(
-	z.object({
-		salt: fr,
-		deployer: aztecAddress,
-		contractClassId: fr,
-		publicKeys: PublicKeysSchema,
-		constructorArgs: boundedArray(fr, CONSTRUCTOR_ARGS, "constructorArgs", { exact: true }),
-	}),
-)
+const instancePreimage = (args: number) =>
+	zodFor<InstancePreimage>()(
+		z.object({
+			salt: fr,
+			deployer: aztecAddress,
+			contractClassId: fr,
+			publicKeys: PublicKeysSchema,
+			constructorArgs: boundedArray(fr, args, "constructorArgs", { exact: true }),
+		}),
+	)
 
 const LinkProofSchema = zodFor<LinkProof>()(
 	z.object({
 		erc20: address("erc20"),
 		metadata: z.object({ nameWord: word("nameWord"), symbolWord: word("symbolWord"), decimals: z.number().int().min(0).max(255) }),
 		register: L1ToL2WitnessSchema,
-		hubPreimage: InstancePreimageSchema,
-		aspRegistryPreimage: InstancePreimageSchema,
+		hubPreimage: instancePreimage(CONSTRUCTOR_ARGS.hub),
+		aspRegistryPreimage: instancePreimage(CONSTRUCTOR_ARGS.aspRegistry),
 	}),
 )
 
-const SpentNoteSchema = zodFor<SpentNote>()(
+export const SpentNoteSchema = zodFor<SpentNote>()(
 	z.object({
 		owner: CompleteAddressSchema,
 		label: fr,
@@ -211,18 +229,20 @@ const AspMembershipSchema = z.object({
 })
 
 /** Spends and claims each emit a nullifier, so together they, and the labels they prove live, fit one tx's. */
-export const ValidityRequestV1Schema = zodFor<ValidityRequestV1>()(
-	z.object({
-		core: LinkCoreSchema,
-		proof: LinkProofSchema,
-		anchor: BlockHeader.schema,
-		kind: z.enum(["claims", "screened", "ragequit"]),
-		spends: boundedArray(SpentNoteSchema, MAX_NULLIFIERS_PER_TX, "spends"),
-		claims: boundedArray(ClaimInputSchema, MAX_NULLIFIERS_PER_TX, "claims"),
-		outputs: boundedArray(CreatedNoteSchema, MAX_NOTE_HASHES_PER_TX, "outputs"),
-		exits: boundedArray(ExitEntrySchema, MAX_L2_TO_L1_MSGS_PER_TX, "exits"),
-		asp: z
-			.object({ liveness: AspLivenessSchema, members: boundedArray(AspMembershipSchema, MAX_NULLIFIERS_PER_TX, "asp members") })
-			.optional(),
-	}),
+export const ValidityRequestV1Schema = withFittingStrings(
+	zodFor<ValidityRequestV1>()(
+		z.object({
+			core: LinkCoreSchema,
+			proof: LinkProofSchema,
+			anchor: BlockHeaderSchema,
+			kind: z.enum(["claims", "screened", "ragequit"]),
+			spends: boundedArray(SpentNoteSchema, MAX_NULLIFIERS_PER_TX, "spends"),
+			claims: boundedArray(ClaimInputSchema, MAX_NULLIFIERS_PER_TX, "claims"),
+			outputs: boundedArray(CreatedNoteSchema, MAX_NOTE_HASHES_PER_TX, "outputs"),
+			exits: boundedArray(ExitEntrySchema, MAX_L2_TO_L1_MSGS_PER_TX, "exits"),
+			asp: z
+				.object({ liveness: AspLivenessSchema, members: boundedArray(AspMembershipSchema, MAX_NULLIFIERS_PER_TX, "asp members") })
+				.optional(),
+		}),
+	),
 )

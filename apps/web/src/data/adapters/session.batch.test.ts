@@ -2,7 +2,15 @@ import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
-import { type BatchItem, type BridgeClient, type BridgeReceipt, type openBridgeSession, sponsoredFpcAddress } from "@pp/bridge-core"
+import {
+	type BatchItem,
+	type BridgeClient,
+	type BridgeReceipt,
+	OUTPUT_SEED_SLOT,
+	type openBridgeSession,
+	outputSeedCapsule,
+	sponsoredFpcAddress,
+} from "@pp/bridge-core"
 import type { Address, Hash, Hex } from "viem"
 import { describe, expect, test, vi } from "vitest"
 import type { StackManifestJson } from "../../build/target"
@@ -126,11 +134,12 @@ async function rig() {
 		} as never,
 		current: () => held,
 	}
+	/** As bridge-core builds a claim: unpaid, with an output seed of its own for the token. */
 	const claimPart = (n: bigint) =>
 		new ExecutionPayload(
 			[{ to: SdkAddress.fromStringUnsafe(HUB), name: "claim_from_pool", args: [new Fr(n)] } as never],
 			[],
-			[],
+			[outputSeedCapsule(SdkAddress.fromStringUnsafe(TOKEN))],
 			[],
 			undefined,
 		)
@@ -269,6 +278,8 @@ describe("the stack session's batches", () => {
 			[HUB, "claim_from_pool"],
 			[HUB, "claim_from_pool"],
 		])
+		const seeds = payload?.capsules.map((c) => [parseAztecAddress(c.contractAddress), c.storageSlot.toString()])
+		expect(seeds, "one output seed for the transaction, not one per claim").toEqual([[TOKEN, OUTPUT_SEED_SLOT.toString()]])
 		expect(r.sends).toHaveLength(1)
 	})
 

@@ -1,9 +1,9 @@
-use crate::LabelledToken;
+use crate::{LabelledToken, outputs::OUTPUT_SEED_CAPSULE};
 use asp_registry::{AspRootRegistry, label_check::LabelPath};
 use aztec::{
     ephemeral::EphemeralArray,
     event::EventSelector,
-    oracle::message_processing::get_tx_effects,
+    oracle::{capsules, message_processing::get_tx_effects},
     protocol::{
         address::AztecAddress, constants::DOM_SEP__EVENT_LOG_TAG, hash::compute_log_tag, traits::ToField,
     },
@@ -16,6 +16,8 @@ pub global SYMBOL: str<31> = "lUSD000000000000000000000000000";
 pub global DECIMALS: u8 = 6;
 
 pub global L: Field = 0x1abe1;
+/// The output seed every test transaction draws from, unless a test stores its own.
+pub global SEED: Field = 0x5eed;
 pub global K: Field = 0x2abe1;
 
 pub struct Setup {
@@ -58,7 +60,19 @@ unconstrained fn deploy_token(
     let stub = env.deploy("@bridge_stub/BridgeStub").without_initializer();
     let init = LabelledToken::interface().constructor(NAME, SYMBOL, DECIMALS, stub, registry);
     let token = env.deploy("LabelledToken").with_public_initializer(admin, init);
+    store_seed(env, token, SEED);
     Setup { env, admin, poster, user, stub, registry, token }
+}
+
+/// Leaves `seed` as `token`'s output seed for every later transaction. A client draws a fresh one per transaction;
+/// a test may keep one, since its outputs only need to differ within a transaction.
+pub unconstrained fn store_seed(env: TestEnvironment, token: AztecAddress, seed: Field) {
+    env.utility_context_at(token, |_| capsules::store(token, OUTPUT_SEED_CAPSULE, seed, AztecAddress::zero()));
+}
+
+/// Removes `token`'s output seed.
+pub unconstrained fn drop_seed(env: TestEnvironment, token: AztecAddress) {
+    env.utility_context_at(token, |_| capsules::delete(token, OUTPUT_SEED_CAPSULE, AztecAddress::zero()));
 }
 
 /// A posting time far enough past genesis that any freshness window around it is in the future.
