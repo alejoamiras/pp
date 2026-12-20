@@ -3,7 +3,7 @@ import { AztecAddress as SdkAddress, EthAddress } from "@aztec-labs/aztec.js/add
 import { Contract } from "@aztec-labs/aztec.js/contracts"
 import { SponsoredFeePaymentMethod } from "@aztec-labs/aztec.js/fee"
 import { Fr } from "@aztec-labs/aztec.js/fields"
-import { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
+import { Capsule, ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { OUTPUT_SEED_SLOT, outputSeedCapsule } from "@pp/bridge-core"
 import { tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
@@ -48,8 +48,11 @@ type Exit = {
 	witness?: boolean
 	capsule?: boolean
 	hashedArgs?: boolean
-	/** The private exit's output seed, which bridge-core adds for the token, made for the hub, twice, or left out. */
-	seed?: "hub" | "twice" | "none"
+	/**
+	 * The private exit's output seed, which bridge-core adds for the token: made for the hub, twice, left out, or made
+	 * as `outputSeedCapsule` never makes it (another slot, a zero seed, two fields, a scope).
+	 */
+	seed?: "hub" | "twice" | "none" | "slot" | "zero" | "wide" | "scoped"
 }
 
 const changed = (c: FunctionCall, patch: Partial<FunctionCall>): FunctionCall =>
@@ -59,6 +62,11 @@ const changed = (c: FunctionCall, patch: Partial<FunctionCall>): FunctionCall =>
 function exitSeeds(fn: "exit_public" | "exit_private", token: AztecAddress, w: Exit) {
 	if (fn === "exit_public" || w.seed === "none") return []
 	const seed = () => outputSeedCapsule(sdk(w.seed === "hub" ? HUB : token))
+	const made = (slot: Fr, data: Fr[], scope?: SdkAddress) => [new Capsule(sdk(token), slot, data, scope)]
+	if (w.seed === "slot") return made(OUTPUT_SEED_SLOT.add(Fr.ONE), [Fr.random()])
+	if (w.seed === "zero") return made(OUTPUT_SEED_SLOT, [Fr.ZERO])
+	if (w.seed === "wide") return made(OUTPUT_SEED_SLOT, [Fr.random(), Fr.random()])
+	if (w.seed === "scoped") return made(OUTPUT_SEED_SLOT, [Fr.random()], sdk(ME))
 	return w.seed === "twice" ? [seed(), seed()] : [seed()]
 }
 
@@ -161,6 +169,10 @@ describe("withdrawals to Ethereum", () => {
 			["the output seed made for the hub", { seed: "hub" }],
 			["a second output seed", { seed: "twice" }],
 			["no output seed", { seed: "none" }],
+			["an output seed at another slot", { seed: "slot" }],
+			["a zero output seed", { seed: "zero" }],
+			["an output seed of two fields", { seed: "wide" }],
+			["a scoped output seed", { seed: "scoped" }],
 		]
 		// The batch at its widest, every part wrong: an extra input is refused though the batch would drop it, and an extra
 		// call before the batch would pass the entrypoint's limit.

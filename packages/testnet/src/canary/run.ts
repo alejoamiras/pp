@@ -193,9 +193,11 @@ const sponsorHolds = (c: CanaryContext, proven: ProvenTx) => c.client.checkSpons
 /**
  * The fallback once the one transaction failed definitively: the deploy, then the claim from the deployed account.
  * The deploy goes out through the wallet, which proves and sends in one call, so only the claim is checked first.
+ * The claim is a new draft, with a new output seed: the joint transaction's notes may already have been seen.
  */
-async function claimApart(c: CanaryContext, h: Holder, payload: Awaited<ReturnType<CanaryContext["client"]["claimPayload"]>>) {
+async function claimApart(c: CanaryContext, h: Holder, s: BridgeSession, r: BridgeReceipt) {
 	await h.account.deploy()
+	const payload = await c.client.claimPayload(s, r)
 	const t0 = performance.now()
 	const proven = await h.account.prove(payload)
 	const provingMs = performance.now() - t0
@@ -219,7 +221,7 @@ export async function deployAndClaim(c: CanaryContext, h: Holder, s: BridgeSessi
 		c.report.set("oneTx", false)
 		c.report.set("oneTxError", `PROVE_${errorName(e)}`)
 		c.log(`deploy and claim failed before its broadcast (${errorName(e)}); deploying, then claiming`)
-		return claimApart(c, h, payload)
+		return claimApart(c, h, s, r)
 	}
 	const provingMs = performance.now() - t0
 	await sponsorHolds(c, proven)
@@ -236,7 +238,7 @@ export async function deployAndClaim(c: CanaryContext, h: Holder, s: BridgeSessi
 	}
 	c.report.set("oneTxError", "REVERTED")
 	c.log(`deploy and claim reverted in L2 tx ${out.txHash}; deploying, then claiming`)
-	await claimApart(c, h, payload)
+	await claimApart(c, h, s, r)
 }
 
 /**

@@ -151,4 +151,22 @@ describe("the canary's deploy-and-claim step", () => {
 			expect([account.deploy.mock.calls.length, account.prove.mock.calls.length]).toEqual(apart ? [1, 1] : [0, 0])
 		}
 	})
+
+	// The split's claim is a new proof, so it takes a new draft and with it a new output seed: the first draft's notes
+	// may already have been seen in a transaction that failed or reverted.
+	it("proves the split's claim from a fresh draft, never the one the joint transaction carried", async () => {
+		let drafts = 0
+		const client = {
+			checkSponsor: vi.fn(async () => {}),
+			claimPayload: vi.fn(async () => ({ draft: ++drafts })),
+		}
+		const account = {
+			proveDeployAndClaim: vi.fn(async (_draft: unknown) => Promise.reject(new Error("no proof"))),
+			deploy: vi.fn(async () => {}),
+			prove: vi.fn(async (_draft: unknown) => Promise.reject(new Error("stop after the proof"))),
+		}
+		const c = { client, report: { set: vi.fn(), push: vi.fn(), flush: vi.fn() }, log: () => {} } as never
+		await expect(deployAndClaim(c, { account } as never, {} as never, {} as never)).rejects.toThrow("stop after the proof")
+		expect([account.proveDeployAndClaim.mock.calls[0]?.[0], account.prove.mock.calls[0]?.[0]]).toEqual([{ draft: 1 }, { draft: 2 }])
+	})
 })

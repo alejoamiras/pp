@@ -143,6 +143,12 @@ describe("private debit", () => {
 		const found = functions(outputs).filter((f) => f.name === "insert_output")
 		expect(found).toHaveLength(1)
 		const f = found[0] as (typeof found)[number]
+		const signature = outputs.slice(outputs.lastIndexOf("fn insert_output", f.open), f.open)
+		expect(compact(`${f.head} ${signature}`.trim())).toBe(
+			compact(
+				"pub fn insert_output<D>(context: &mut PrivateContext, owner: AztecAddress, storage_slot: Field, note: LabelledNote, delivery: D) where D: MessageDeliveryBuilder,",
+			),
+		)
 		expect(compact(outputs.slice(f.open + 1, f.close))).toBe(compact(INSERT_OUTPUT))
 	})
 

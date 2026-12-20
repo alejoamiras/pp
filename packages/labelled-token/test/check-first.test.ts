@@ -1,6 +1,6 @@
 import { join } from "node:path"
 import { describe, expect, test } from "vitest"
-import { bodies, compact, literal, sources } from "./noir-source"
+import { bodies, compact, functions, literal, sources } from "./noir-source"
 
 // A contract function makes every check that can fail (an assert, a storage or registry read, a label's
 // proof, an address's validity, a nullifier's existence, a consumed L1-to-L2 message, or a call to a
@@ -156,6 +156,24 @@ describe("every check comes before the first write", () => {
 			"unshield",
 			"unshield_pair",
 		])
+	})
+
+	// The exemption holds only while the seed read stays this: the capsule, its two checks, the shared index.
+	test("and the exempt seed read checks only the transaction's capsule", () => {
+		const outputs = all.get("labelled_token/src/outputs.nr") ?? ""
+		const read = functions(outputs).filter((f) => f.name === "next_output_randomness")
+		expect(read).toHaveLength(1)
+		const f = read[0] as (typeof read)[number]
+		expect(compact(outputs.slice(f.open + 1, f.close))).toBe(
+			compact(`let seed: Option<Field> = capsules::load(token, OUTPUT_SEED_CAPSULE, AztecAddress::zero());
+				assert(seed.is_some(), ${literal("no output seed")});
+				let seed = seed.unwrap();
+				assert(seed != 0, ${literal("zero output seed")});
+				let index = TransientValue::at(OUTPUT_INDEX_SLOT);
+				let k: Field = index.read().unwrap_or(0);
+				index.store(k + 1);
+				poseidon2_hash_with_separator([seed, k], DOM_SEP__PP_OUTPUT_RANDOMNESS)`),
+		)
 	})
 
 	// Checked arithmetic is no call, so the rule cannot see it: the two pair sums that can overflow are pinned
