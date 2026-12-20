@@ -21,6 +21,13 @@ import {
 
 export { RESPONSE_KEY_BYTES }
 
+/**
+ * What the test recipient's `openRequest` and `sealResponse` carry in their bodies, so a bundle that holds either one
+ * holds this string and a page's build can be checked for it. Nothing in this module uses it, so a bundle of the client
+ * half drops it.
+ */
+export const TEST_RECIPIENT_MARK = "pp-test-recipient:tests-only"
+
 /** A P-256 public key as its big-endian affine coordinates, 32 bytes each, as the enclave registry stores it. */
 export type P256Point = { x: Uint8Array; y: Uint8Array }
 
