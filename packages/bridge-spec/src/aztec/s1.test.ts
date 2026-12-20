@@ -118,7 +118,10 @@ describe("validityDigestV1", () => {
 		const words = (["screened", "ragequit", "claims"] as const).map((k) => validityPreimageV1(record([1, 0, 0], k)).subarray(32, 64))
 		expect(words.map((w) => toHex(w))).toEqual([1n, 2n, 3n].map((k) => toHex(word(k))))
 		expect(new Set((["screened", "ragequit", "claims"] as const).map((k) => validityDigestV1(record([1, 0, 0], k)))).size).toBe(3)
-		expect(() => validityDigestV1({ ...record([1, 0, 0]), kind: "exit" as never })).toThrow(refused("FieldOutOfRange", "kind"))
+		for (const kind of ["exit", ["screened"], { toString: () => "screened" }])
+			expect(() => validityDigestV1({ ...record([1, 0, 0]), kind: kind as never }), String(kind)).toThrow(
+				refused("FieldOutOfRange", "kind"),
+			)
 	})
 
 	it("refuses an empty or oversized list and an item outside the field", () => {
@@ -216,6 +219,14 @@ describe("validity DA", () => {
 			expect(() => decodeValidityPayloadV1(bad), field).toThrow(refused("DaMalformed", field))
 	})
 
+	it("refuses a payload in the earlier layout, whose fourth field held the signer's address", () => {
+		const r = record([2, 1, 1])
+		const now = encodeValidityPayloadV1(r)
+		const address = BigInt(keccak256(r.signerKey).slice(-40).padStart(40, "0").replace(/^/, "0x"))
+		const earlier = [...now.slice(0, 3), address, now[8]!, ...now.slice(9)]
+		expect(() => decodeValidityPayloadV1(earlier)).toThrow(refused("DaMalformed", "kind"))
+	})
+
 	it("refuses an unencodable record and an out-of-field hash input without echoing the value", async () => {
 		const sig = `0x${"ab".repeat(64)}` as const
 		const err = (() => {
@@ -282,5 +293,13 @@ describe("publishedValidityV1", () => {
 			{ ...s, signature: `${sig.slice(0, 130)}0${Number.parseInt(sig.slice(130), 16) - 27}` as Hex },
 		])
 			expect(() => publishedValidityV1(bad, 9n)).toThrow(refused("InvalidSignature", "signature"))
+	})
+
+	it("refuses an index the payload cannot carry, and names a malformed body's own field rather than the signature", async () => {
+		const s = await signed("screened")
+		for (const index of [-1n, 2n ** 64n])
+			expect(() => publishedValidityV1(s, index), String(index)).toThrow(refused("IndexOutOfRange", "registrationLeafIndex"))
+		expect(() => publishedValidityV1({ ...s, kind: "exit" as never }, 9n)).toThrow(refused("FieldOutOfRange", "kind"))
+		expect(() => publishedValidityV1({ ...s, requiredNullifiers: [] }, 9n)).toThrow(refused("LengthOutOfRange", "requiredNullifiers"))
 	})
 })

@@ -111,13 +111,16 @@ export type WorldChange = {
 	signerKeyField?: Buffer
 	/** S1's kind; by default `screened`. */
 	kind?: ValidityKind
-	/** Seconds from the anchor block's timestamp to T's; both are 0 by default. */
+	/** Seconds from the anchor block's timestamp, `ANCHOR_TIME`, to T's; 0 by default. */
 	landsAfter?: bigint
 	/** The archive leaf T's header sits at; T is block 3. */
 	tAt?: bigint
 	/** The L1→L2 tree position of the registration leaf, which the registry made for index 5. */
 	regAt?: bigint
 }
+
+/** The anchor block's timestamp: far from 0, so a check that drops it reads another bound. */
+export const ANCHOR_TIME = 1_700_000_000n
 
 export const headerAt = (block: number, fields: Parameters<typeof BlockHeader.empty>[0] = {}, timestamp = 0n) =>
 	BlockHeader.empty({ globalVariables: GlobalVariables.empty({ blockNumber: BlockNumber(block), timestamp }), ...fields })
@@ -169,7 +172,7 @@ async function archiveOf(anchor: BlockHeader, tBlock: BlockHeader, tAt: bigint, 
 export async function settleWorld(core: LinkCore, change: WorldChange = {}) {
 	const [before, after, drawn] = await Promise.all([0, 1, 2].map(() => TxEffect.random({ maxEffects: 2, numPublicCallsPerTx: 0 })))
 	const exit = Fr.fromHexString(l2ToL1MessageHash({ ...core, content: exitContentV1({ payee: EXIT.payee, amount: EXIT.amount }) }))
-	const anchor = headerAt(2)
+	const anchor = headerAt(2, {}, ANCHOR_TIME)
 	const nullifiers = [Fr.random(), Fr.random()]
 	const { s1, logs } = await signedS1(core, anchor, nullifiers, exit, change)
 	const unrelated = privateLog([await validitySiloedTagV1(`0x${"0de1".padStart(64, "0")}`), 1n, 2n])
@@ -188,7 +191,7 @@ export async function settleWorld(core: LinkCore, change: WorldChange = {}) {
 		[],
 	)
 	const effects = await computeTxEffectMembershipWitness([before!, t, after!], 1)
-	const tBlock = headerAt(3, { txEffectsTreeRoot: effects.root }, change.landsAfter ?? 0n)
+	const tBlock = headerAt(3, { txEffectsTreeRoot: effects.root }, ANCHOR_TIME + (change.landsAfter ?? 0n))
 	const key = await registerSignerLeaf(core, seededSigner(REGISTERED_SIGNER).publicKey, 5n)
 	const regAt = change.regAt ?? 5n
 	const l1ToL2 = await sparseTree(L1_TO_L2_MSG_TREE_HEIGHT, new Map([[regAt, key]]))

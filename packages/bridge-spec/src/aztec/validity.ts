@@ -30,7 +30,7 @@ export const validityExpiredV1 = (kind: ValidityKind, anchorTimestamp: bigint, t
 
 /** `kind`'s word, or `FieldOutOfRange` naming `kind`. */
 export function validityKindWord(kind: ValidityKind): bigint {
-	const w = Object.hasOwn(VALIDITY_KINDS, kind) ? VALIDITY_KINDS[kind] : undefined
+	const w = typeof kind === "string" && Object.hasOwn(VALIDITY_KINDS, kind) ? VALIDITY_KINDS[kind] : undefined
 	if (w === undefined) throw new SpecRangeError("FieldOutOfRange", "kind")
 	return w
 }
@@ -52,7 +52,9 @@ export type ValidityBodyV1 = {
 /**
  * A published S1: the body, the 64-byte secp256k1 key `x ‖ y` that signed it, the L1→L2 tree index of that key's
  * registration message and the 65-byte `r ‖ s ‖ v` signature over `validityDigestV1(body)`. The signature covers the
- * body only, so a reader checks the signature against `signerKey` and `signerKey`'s registration at the index.
+ * body only: a reader checks that the signature recovers to `signerKey`, then proves `signerKey`'s registration with a
+ * witness of its own. `registrationLeafIndex` is unsigned and only locates that registration for a reader that cannot
+ * search the tree; no reader trusts it.
  */
 export type ValidityV1 = ValidityBodyV1 & { signerKey: Hex; registrationLeafIndex: bigint; signature: Hex }
 
@@ -104,18 +106,20 @@ const SIGNATURE = /^0x[0-9a-f]{128}(1b|1c)$/i
  * The S1 to publish from a signed body: the key that `signature` recovers to over the body's digest, in place of the
  * signer's address, and the registration index the publisher found for it. Recovery goes through
  * `@aztec-labs/foundation` because the enclave loads this module and ships no `viem`.
- * @throws SpecRangeError `InvalidSignature` when the signature is not in the canonical form or does not recover to
- * `signer` over this body
+ * @throws SpecRangeError `IndexOutOfRange` for an index outside [0, 2^64), the body's own code for a body the digest
+ * refuses, and `InvalidSignature` when the signature is not in the canonical form or does not recover to `signer`
  */
 export function publishedValidityV1(
 	signed: ValidityBodyV1 & { signer: Address; signature: Hex },
 	registrationLeafIndex: bigint,
 ): ValidityV1 {
 	const { signer, signature, ...body } = signed
+	if (typeof registrationLeafIndex !== "bigint" || registrationLeafIndex < 0n || registrationLeafIndex >= 1n << 64n)
+		throw new SpecRangeError("IndexOutOfRange", "registrationLeafIndex", String(registrationLeafIndex))
+	const digest = validityDigestV1(body)
 	let key: Buffer | undefined
 	try {
-		if (SIGNATURE.test(signature))
-			key = recoverPublicKey(Buffer32.fromString(validityDigestV1(body)), Signature.fromString(signature)).subarray(1)
+		if (SIGNATURE.test(signature)) key = recoverPublicKey(Buffer32.fromString(digest), Signature.fromString(signature)).subarray(1)
 	} catch {}
 	if (key === undefined || `0x${keccak256(key).subarray(12).toString("hex")}` !== signer.toLowerCase())
 		throw new SpecRangeError("InvalidSignature", "signature")

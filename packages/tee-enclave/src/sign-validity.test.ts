@@ -378,6 +378,20 @@ describe("signValidity in a session", () => {
 		)
 	})
 
+	it("signs the kind its policy check returns, not the kind the request names", async () => {
+		const ragequit: EnclavePolicy = {
+			...STUB_POLICY,
+			checkValidity: async (r) => ({ ...(await STUB_POLICY.checkValidity(r)), kind: "ragequit" }),
+		}
+		const { ask, signer } = await enclave({ policy: ragequit })
+		const { inner } = await ask(await request({ nullifiers: [5n] }))
+		const { signer: _, signature, ...body } = signed(inner)
+		expect(body.kind).toBe("ragequit")
+		expect(recoverAddress(Buffer32.fromString(validityDigestV1(body)), Signature.fromString(signature)).equals(signer.address)).toBe(
+			true,
+		)
+	})
+
 	it("answers every outcome, and an attestation of a 16 KiB document, in one size", async () => {
 		const { ask, budget } = await enclave({ limit: MAX_DIGESTS_PER_NULLIFIER + 2, documentBytes: 16 * 1024 })
 		const outcomes = [

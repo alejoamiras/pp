@@ -209,6 +209,8 @@ describe("settle request", () => {
 				{ chain: { signer: "pp.fixture.settle.stranger.v1", signerKeyField: seededSigner(REGISTERED_SIGNER).publicKey } },
 				"S1_INVALID",
 			],
+			// The registered key signs and S1 publishes another: the client takes no key S1 does not carry.
+			[{ chain: { signerKeyField: seededSigner("pp.fixture.settle.stranger.v1").publicKey } }, "S1_INVALID"],
 			[{ anchorUnknown: true }, "ANCHOR_NOT_IN_ARCHIVE"],
 			[{ inArchive: (n) => n !== 2 }, "ANCHOR_NOT_IN_ARCHIVE"],
 			[{ registered: false }, "SIGNER_UNREGISTERED"],

@@ -86,6 +86,11 @@ const CASES: Negative[] = [
 	},
 	{
 		code: "S2_S1_INVALID",
+		why: "the registered key signs S1 and S1 publishes another key",
+		world: { signerKeyField: seededSigner("pp.fixture.settle.stranger.v1").publicKey },
+	},
+	{
+		code: "S2_S1_INVALID",
 		why: "S1 was signed for another link",
 		request: (r) => ({ ...r, core: { ...r.core, hub: `0x${"0c".repeat(32)}` } }),
 	},
@@ -145,6 +150,11 @@ describe("settle policy", () => {
 		await expect(settles({ kind: "screened", landsAfter: SPEND_WINDOW + 1n })).rejects.toMatchObject({ code: "S2_EXPIRED" })
 		const years = 3n * 365n * 86_400n
 		for (const kind of ["ragequit", "claims"] as const) await expect(settles({ kind, landsAfter: years }), kind).resolves.toBeDefined()
+	})
+
+	it("refuses an expired S1 as expired even when T also sends its exit more often than S1 lists it", async () => {
+		const w = await settleWorld(CORE, { kind: "screened", landsAfter: SPEND_WINDOW + 1n, messages: (m) => [m, m] })
+		await expect(checkSettle(w.request)).rejects.toMatchObject({ code: "S2_EXPIRED" })
 	})
 
 	it("names every refusal code with a derived negative", () => {

@@ -30,7 +30,10 @@ const SETTLE_REQUEST_FAILURES = [
 	"S1_MANY",
 	/** The logs under the tag are not one S1, nor two complete ones. */
 	"S1_MALFORMED",
-	/** S1's signature is not in the form the portal recovers (`v ∈ {27, 28}`, `s ≤ n/2`), or recovers no key. */
+	/**
+	 * S1's signature is not in the form the portal recovers (`v ∈ {27, 28}`, `s ≤ n/2`), recovers no key, or recovers a
+	 * key other than the one S1 publishes.
+	 */
 	"S1_INVALID",
 	/** S1's anchor block is unknown to the node or not in the proven archive. */
 	"ANCHOR_NOT_IN_ARCHIVE",

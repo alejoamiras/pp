@@ -236,7 +236,7 @@ the payload's chunks:
 
 `decodeValidityLogsV1` refuses the transaction (`DaMalformed`) unless every log under the tag is that header
 and exactly its chunks, with exact lengths and a matching hash, and unless the payload decodes to one record.
-`validityLogCountV1` (the package root, which loads nothing from `aztec/`, so a page can import it at startup)
+`validityLogCountV1` (the package root, which loads nothing that loads `@aztec-labs/*`, so a page can import it at startup)
 gives the number of logs from the lists' sizes alone. Keystone's `validity` vectors bind
 `pp_hash::validity_da`, the layout the token's `emit_validity` publishes, to the header and chunks here.
 
@@ -268,7 +268,7 @@ from a 131,073-leaf tree) copied into the corpus.
 | `messageNullifier` | 14: 0, 1 and p − 1 for the message hash and the secret, contract p − 1, six drawn | TS, Noir |
 | `logTag` | 14: 0, 1 and p − 1 for the tag and the contract, seven drawn | TS, Noir |
 | `linkHash` | 16: a fixed row, the bounds of each word, five drawn | TS |
-| `validity` | 16: the smallest and largest lists, one-chunk and two-chunk payload edges, extreme anchors, link hashes and leaf indices, three drawn; each signed, with its DA payload and header | TS |
+| `validity` | 18: the smallest and largest lists, two-chunk and three-chunk payload edges, every kind, extreme anchors, link hashes and leaf indices, three drawn; each signed, with its signer key, DA payload and header | TS |
 
 Plus `counts` and `noirTests` (the generated Noir test names). Each suite writes its required
 sections, sizes and rejection names by hand, so a generator that drops a vector together with its

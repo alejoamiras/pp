@@ -50,11 +50,11 @@ proves where each spent note came from, in order:
 - the signer's `register_signer` leaf is in the L1→L2 tree of a block of the archive;
 - the S1 lists the note's siloed hash once, and the transaction holds its unique hash at exactly one index;
 - the S1's required nullifiers are all among the transaction's;
-- `creation.s1Anchor` is the S1's anchor block, in the anchor's archive.
+- `creation.s1Anchor` is the S1's anchor block, in the anchor's archive;
+- a screened S1's transaction landed within its window (`S1_INPUT_EXPIRED`), as S2 holds the transaction it settles.
 
-The creating S1's expiry is not checked here; only S2 holds a screened S1 to its window. `src/exits.ts` makes each
-exit's message as the hub sends it, and refuses a zero payee or the portal. Conservation per label holds each exit's
-label to the burned notes' label.
+`src/exits.ts` makes each exit's message as the hub sends it, and refuses a zero payee or the portal. Conservation per
+label holds each exit's label to the burned notes' label.
 
 `src/asp.ts` checks a screened request's ASP part (D7 (b), timed): the record is one the registry's ASP key signed at
 Aztec time `signedAt`, bound to the chain, the rollup version and the registry; `signedAt` is at most the registry's
