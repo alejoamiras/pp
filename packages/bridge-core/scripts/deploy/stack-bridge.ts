@@ -138,7 +138,26 @@ async function deployRegistry(l2: L2Ctx, r: NonNullable<DeployBridgeOptions["reg
 	return { contract: (sent as unknown as { contract: ContractBase }).contract, args }
 }
 
-type Deployed = { gen: GenerationRecord; block: StackBridgeBlock; registry?: ContractBase }
+/**
+ * The fields of the bridge block a generation deploy writes; the enclave pin is added by whoever pins the enclave. Every
+ * record of a deploy (the testnet candidate's allowlist among them) must take each of them.
+ */
+export const DEPLOYED_BRIDGE_FIELDS = [
+	"factory",
+	"portal",
+	"hub",
+	"token",
+	"registry",
+	"registryArgs",
+	"deployBlock",
+	"decimals",
+	"nameWord",
+	"symbolWord",
+] as const satisfies readonly (keyof StackBridgeBlock)[]
+
+type DeployedBridgeBlock = Pick<StackBridgeBlock, (typeof DEPLOYED_BRIDGE_FIELDS)[number]>
+
+type Deployed = { gen: GenerationRecord; block: DeployedBridgeBlock; registry?: ContractBase }
 
 async function deployOnto(o: DeployBridgeOptions, l1: L1Ctx, l2: L2Ctx): Promise<Deployed> {
 	const info = await l2.node.getNodeInfo()
@@ -162,7 +181,7 @@ async function deployOnto(o: DeployBridgeOptions, l1: L1Ctx, l2: L2Ctx): Promise
 	}
 	const gen = await deployGeneration(l1, l2, inputs, journal)
 	const token = await preCreateToken(l1, l2, gen, o.pool.asset, journal)
-	const block = {
+	const block: DeployedBridgeBlock = {
 		factory: gen.l1.factory,
 		portal: token.portal as Address,
 		hub: lc(gen.l2.hub.address),

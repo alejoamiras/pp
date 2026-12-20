@@ -2,7 +2,7 @@
  * The client's half of S1: the validity request a wallet seals to the enclave, built from the chains and the claims
  * it sends, and the signed S1 published in the same transaction (the token's capsule and an `emit_validity` call).
  */
-import { MAX_PRIVATE_LOGS_PER_CALL } from "@aztec-labs/constants"
+import { L1_TO_L2_MSG_TREE_HEIGHT, MAX_PRIVATE_LOGS_PER_CALL } from "@aztec-labs/constants"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { sha256ToField } from "@aztec-labs/foundation/crypto/sha256"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
@@ -48,7 +48,7 @@ const VALIDITY_REQUEST_FAILURES = [
 	"SIGNER_UNREGISTERED",
 	/**
 	 * The node or the L1 RPC answered what no chain holds: an instance that does not derive its address, a witness at
-	 * another leaf or one that folds to another root, a registration leaf past the tree.
+	 * another leaf or one that folds to another root, a leaf index outside the L1→L2 tree.
 	 */
 	"NODE_INCONSISTENT",
 ] as const
@@ -164,7 +164,7 @@ export async function validityLinkOf(c: ValidityLinkContext): Promise<ValidityLi
 			aspRegistryPreimage,
 		},
 		registerKey: Fr.fromHexString(registration.registerKey),
-		registerIndex: registration.registerIndex,
+		registerIndex: isLeafIndex(registration.registerIndex) ? registration.registerIndex : fail("NODE_INCONSISTENT"),
 	}
 }
 
@@ -172,15 +172,17 @@ export type WitnessNode = Pick<AztecNode, "getL1ToL2MessageMembershipWitness">
 
 const isField = (v: bigint) => v >= 0n && v < Fr.MODULUS
 const AMOUNT_LIMIT = 1n << 128n
-const LEAF_INDEX_LIMIT = 1n << 64n
+/** One past the last leaf of the L1→L2 message tree. */
+const LEAF_INDEX_LIMIT = 1n << BigInt(L1_TO_L2_MSG_TREE_HEIGHT)
+const isLeafIndex = (i: bigint) => i >= 0n && i < LEAF_INDEX_LIMIT
 
 /** Whether every field of `d` converts without an error, which would carry its value, the claim salt among them. */
 const draftInRange = (d: ClaimDraft): boolean =>
 	[d.claimSalt, d.label, d.changePrecommitment, d.nullifier].every(isField) &&
+	d.label !== 0n &&
 	d.amount > 0n &&
 	d.amount < AMOUNT_LIMIT &&
-	d.leafIndex >= 0n &&
-	d.leafIndex < LEAF_INDEX_LIMIT &&
+	isLeafIndex(d.leafIndex) &&
 	/^0x[0-9a-fA-F]{64}$/.test(d.messageKey) &&
 	isField(BigInt(d.messageKey))
 
@@ -217,31 +219,32 @@ export async function claimsValidityRequest(
 	claims: readonly ClaimDraft[],
 	o: { recipient: AztecAddress; seed: Fr; anchor: BlockHeader },
 ): Promise<ValidityRequestV1> {
-	if (claims.length === 0 || o.seed.isZero() || !claims.every(draftInRange)) return fail("INPUT_INVALID")
-	const register = await witnessAt(node, o.anchor, link.registerKey, link.registerIndex)
+	// Everything is checked and converted before the first read, so what was checked is what the request carries,
+	// whatever the caller changes while a read is pending.
+	const { recipient, seed, anchor } = o
+	const { core, proof, registerKey, registerIndex } = { ...link, proof: { ...link.proof } }
+	if (claims.length === 0 || seed.isZero() || !claims.every(draftInRange)) return fail("INPUT_INVALID")
+	const converted = claims.map((c) => ({
+		salt: new Fr(c.claimSalt),
+		recipient,
+		label: new Fr(c.label),
+		changePrecommitment: new Fr(c.changePrecommitment),
+		nullifier: new Fr(c.nullifier),
+		amount: c.amount,
+		key: Fr.fromHexString(c.messageKey),
+		leafIndex: c.leafIndex,
+	}))
+	const register = await witnessAt(node, anchor, registerKey, registerIndex)
 	const inputs = await Promise.all(
-		claims.map(async (c) => ({
-			salt: new Fr(c.claimSalt),
-			recipient: o.recipient,
-			label: new Fr(c.label),
-			changePrecommitment: new Fr(c.changePrecommitment),
-			nullifier: new Fr(c.nullifier),
-			amount: c.amount,
-			message: await witnessAt(node, o.anchor, Fr.fromHexString(c.messageKey), c.leafIndex),
-		})),
+		converted.map(async ({ key, leafIndex, ...c }) => ({ ...c, message: await witnessAt(node, anchor, key, leafIndex) })),
 	)
 	const outputs = await Promise.all(
-		claims.map(async (c, i) => ({
-			owner: o.recipient,
-			label: new Fr(c.label),
-			value: c.amount,
-			randomness: await outputRandomness(o.seed, i),
-		})),
+		converted.map(async (c, i) => ({ owner: recipient, label: c.label, value: c.amount, randomness: await outputRandomness(seed, i) })),
 	)
 	return {
-		core: link.core,
-		proof: { ...link.proof, register },
-		anchor: o.anchor,
+		core,
+		proof: { ...proof, register },
+		anchor,
 		kind: "claims",
 		spends: [],
 		claims: inputs,
@@ -256,21 +259,29 @@ const REGISTRY_READS = parseAbi(["function $registrationMessages(address) view r
  * `signed` as the transaction publishes it: with its signer's registration leaf on `teeRegistry`, read on L1.
  * The signer is the key the signature recovers by the portal's rule, and must be the one `signed` names.
  * @throws ValidityRequestError `S1_INVALID` for a body or signature out of the wire format's ranges as well;
- *   `SIGNER_UNREGISTERED`; `NODE_INCONSISTENT` for a leaf index past 2^64; a failed L1 read throws as the reader does
+ *   `SIGNER_UNREGISTERED`; `NODE_INCONSISTENT` for a leaf index outside the L1→L2 tree (negative, or at or past
+ *   2^L1_TO_L2_MSG_TREE_HEIGHT); a failed L1 read throws as the reader does
  */
 export async function publishedS1(
 	reader: Pick<PublicClient, "readContract">,
 	teeRegistry: Address,
 	signed: SignedValidityV1,
 ): Promise<ValidityV1> {
+	// A copy, lists included: the body recovered from is the body returned, whatever the caller changes during the read.
+	const s: SignedValidityV1 = {
+		...signed,
+		requiredNullifiers: [...signed.requiredNullifiers],
+		siloedNoteHashes: [...signed.siloedNoteHashes],
+		exitMessageHashes: [...signed.exitMessageHashes],
+	}
 	let recovered: string | undefined
 	try {
-		recovered = s1Signer({ ...signed, registrationLeafIndex: 0n })?.address
+		recovered = s1Signer({ ...s, registrationLeafIndex: 0n })?.address
 	} catch {
 		return fail("S1_INVALID")
 	}
 	const signer = (recovered ?? fail("S1_INVALID")) as Address
-	if (signer.toLowerCase() !== signed.signer.toLowerCase()) fail("S1_INVALID")
+	if (signer.toLowerCase() !== s.signer.toLowerCase()) fail("S1_INVALID")
 	const [key, index] = await reader.readContract({
 		address: teeRegistry,
 		abi: REGISTRY_READS,
@@ -278,8 +289,8 @@ export async function publishedS1(
 		args: [signer],
 	})
 	if (BigInt(key) === 0n) fail("SIGNER_UNREGISTERED")
-	if (index >= LEAF_INDEX_LIMIT) fail("NODE_INCONSISTENT")
-	return { ...signed, registrationLeafIndex: index }
+	if (!isLeafIndex(index)) fail("NODE_INCONSISTENT")
+	return { ...s, registrationLeafIndex: index }
 }
 
 /** `VALIDITY_PAYLOAD_CAPSULE` of `labelled_token/src/validity.nr`. */

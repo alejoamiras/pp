@@ -159,6 +159,43 @@ describe("claimsValidityRequest", () => {
 			expect((e as ValidityRequestError).code).toBe("INPUT_INVALID")
 			expect(String(e)).not.toContain(salt.toString(16))
 		}
+		const tree = 1n << BigInt(L1_TO_L2_MSG_TREE_HEIGHT)
+		const out: Partial<ClaimDraft>[] = [
+			{ label: 0n },
+			{ label: Fr.MODULUS },
+			{ changePrecommitment: Fr.MODULUS },
+			{ nullifier: -1n },
+			{ amount: 0n },
+			{ amount: 1n << 128n },
+			{ leafIndex: -1n },
+			{ leafIndex: tree },
+			{ messageKey: "0x12" },
+			{ messageKey: `0x${Fr.MODULUS.toString(16).padStart(64, "0")}` },
+		]
+		const code = (change: Partial<ClaimDraft>) => codeOf(claimsValidityRequest(unread, linkOf(w), [d0, { ...d1, ...change }], o))
+		for (const change of out) expect(await code(change), Object.keys(change)[0]).toBe("INPUT_INVALID")
+		// The bounds themselves pass the input check and reach the node.
+		for (const change of [{ amount: (1n << 128n) - 1n }, { leafIndex: tree - 1n }, { label: 1n }])
+			expect(String(await refusal([d0, { ...d1, ...change }]))).toContain("read")
+	})
+
+	it("builds from what it checked, whatever the caller changes while a read is pending", async () => {
+		const w = await oneRecipientWorld()
+		const drafts = draftsOf(w)
+		const salt = drafts[1]!.claimSalt
+		const inner = nodeOver(w)
+		const node: WitnessNode = {
+			getL1ToL2MessageMembershipWitness: (block, key) => {
+				drafts[1]!.claimSalt = Fr.MODULUS + 1n
+				return inner.getL1ToL2MessageMembershipWitness(block, key)
+			},
+		}
+		const built = await claimsValidityRequest(node, linkOf(w), drafts, {
+			recipient: w.deposits[0]!.recipient,
+			seed: SEED,
+			anchor: w.anchor,
+		})
+		expect(built.claims[1]!.salt.toBigInt()).toBe(salt)
 	})
 
 	it("derives the hub and the ASP registry as the compiled classes do", async () => {
@@ -255,7 +292,7 @@ describe("validityLinkOf", () => {
 	})
 
 	it("refuses a node instance that does not derive its address, a rotated role, and a manifest without the deploy record", async () => {
-		const { c, hub, token, held } = await deployment()
+		const { c, hub, token, held, roles } = await deployment()
 		const lying = (i: ContractInstanceWithAddress) => ({
 			...c,
 			node: { getContract: async (a: AztecAddress) => (a.equals(i.address) ? { ...i, salt: new Fr(99n) } : held.get(a.toString())) },
@@ -263,10 +300,13 @@ describe("validityLinkOf", () => {
 		expect(await codeOf(validityLinkOf(lying(hub)))).toBe("NODE_INCONSISTENT")
 		expect(await codeOf(validityLinkOf(lying(token)))).toBe("NODE_INCONSISTENT")
 		const b = c.manifest.bridge!
-		const rotated = { ...b.registryArgs!, poster: (await AztecAddress.random()).toString() as Hex }
-		expect(await codeOf(validityLinkOf({ ...c, manifest: { ...c.manifest, bridge: { ...b, registryArgs: rotated } } }))).toBe(
-			"INSTANCE_MISMATCH",
-		)
+		const rotated = (await AztecAddress.random()).toString() as Hex
+		// The bot's current roles are never read: the deploy record alone links the registry.
+		const current = { ...c.manifest, bot: { url: "http://127.0.0.1:1", poster: rotated, birthIntake: rotated } }
+		expect((await validityLinkOf({ ...c, manifest: current })).proof.aspRegistryPreimage.constructorArgs).toEqual(roles)
+		// A record that names other roles than the registry was deployed with does not derive it.
+		const misrecorded = { ...b, registryArgs: { ...b.registryArgs!, poster: rotated } }
+		expect(await codeOf(validityLinkOf({ ...c, manifest: { ...c.manifest, bridge: misrecorded } }))).toBe("INSTANCE_MISMATCH")
 		const { registryArgs: _, ...unrecorded } = b
 		expect(await codeOf(validityLinkOf({ ...c, manifest: { ...c.manifest, bridge: unrecorded } }))).toBe("MANIFEST_INCOMPLETE")
 	})
@@ -292,11 +332,21 @@ describe("publishedS1", () => {
 		expect(await codeOf(publishedS1(readerOf(`0x${"00".repeat(32)}`, 0n), REGISTRY, signed))).toBe("SIGNER_UNREGISTERED")
 	})
 
-	it("refuses a signed body out of the wire format's ranges, and a leaf index past 2^64", async () => {
+	it("refuses a body out of the wire format's ranges and a leaf outside the L1→L2 tree, and returns the body it checked", async () => {
 		const signed = await signedBy(generatePrivateKey())
-		const registered = readerOf(`0x${"ab".repeat(32)}`, 41n)
-		expect(await codeOf(publishedS1(registered, REGISTRY, { ...signed, signature: "0x12" }))).toBe("S1_INVALID")
+		const key = `0x${"ab".repeat(32)}` as Hex
+		const registered = readerOf(key, 41n)
 		expect(await codeOf(publishedS1(registered, REGISTRY, { ...signed, linkHash: `0x${"ff".repeat(33)}` }))).toBe("S1_INVALID")
-		expect(await codeOf(publishedS1(readerOf(`0x${"ab".repeat(32)}`, 1n << 64n), REGISTRY, signed))).toBe("NODE_INCONSISTENT")
+		const tree = 1n << BigInt(L1_TO_L2_MSG_TREE_HEIGHT)
+		for (const index of [-1n, tree]) expect(await codeOf(publishedS1(readerOf(key, index), REGISTRY, signed))).toBe("NODE_INCONSISTENT")
+		expect((await publishedS1(readerOf(key, tree - 1n), REGISTRY, signed)).registrationLeafIndex).toBe(tree - 1n)
+		const changed = { ...signed, requiredNullifiers: [...signed.requiredNullifiers] }
+		const changing = {
+			readContract: async () => {
+				changed.requiredNullifiers.push(changed.requiredNullifiers[0]!)
+				return [key, 41n]
+			},
+		} as unknown as Parameters<typeof publishedS1>[0]
+		expect((await publishedS1(changing, REGISTRY, changed)).requiredNullifiers).toEqual(signed.requiredNullifiers)
 	})
 })

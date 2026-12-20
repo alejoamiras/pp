@@ -25,8 +25,9 @@ import { redact } from "./redact"
 import { scratchHome, writeKeyFile } from "./test-support"
 import { toStackManifest } from "./manifest"
 import { serializeStackManifest, type TeeRegistryReader } from "@pp/bridge-core"
+import { DEPLOYED_BRIDGE_FIELDS } from "@pp/bridge-core/deploy"
 import { loopback } from "./network"
-import { configuredTarget, parseDeployment, requireSections, serializeDeployment, type TestnetDeployment } from "./schema"
+import { BRIDGE_FIELDS, configuredTarget, parseDeployment, requireSections, serializeDeployment, type TestnetDeployment } from "./schema"
 
 const DIR = fileURLToPath(new URL("../deployments/", import.meta.url))
 // Sorted: Bun's readdirSync returns the filesystem's own order, which differs between hosts.
@@ -153,6 +154,12 @@ describe("the deployment file", () => {
 			poster: expected?.botPoster,
 			birthIntake: expected?.birthIntake,
 		})
+		const registryArgs = { admin: word, poster: `0x${"22".repeat(32)}` as Hex, birthIntake: `0x${"12".repeat(32)}` as Hex }
+		expect(toStackManifest({ ...d, bridge: { ...d.bridge!, registryArgs } }).bridge?.registryArgs).toEqual(registryArgs)
+	})
+
+	it("takes every field a generation deploy writes into the bridge candidate", () => {
+		expect(DEPLOYED_BRIDGE_FIELDS.filter((f) => !BRIDGE_FIELDS.includes(f))).toEqual([])
 	})
 })
 
