@@ -24,7 +24,7 @@ export const REQUIRED = [
 ] as const
 
 type Metadata = { sources?: object; settings?: { compilationTarget?: Record<string, string>; remappings?: string[] } }
-type Artifact = { rawMetadata?: unknown; ast?: { absolutePath?: string }; abi?: unknown[]; bytecode?: { object?: string } }
+export type Artifact = { rawMetadata?: unknown; ast?: { absolutePath?: string }; abi?: unknown[]; bytecode?: { object?: string } }
 
 const isAbsolute = (p: string) => posix.isAbsolute(p) || win32.isAbsolute(p)
 
@@ -40,7 +40,7 @@ function absoluteNames({ sources, settings }: Metadata): string[] {
 }
 
 /** A file that defines no contract (`forge build --ast` writes one per such file): no metadata, no code, no ABI. */
-const astOnly = (a: Artifact) => a.ast !== undefined && a.bytecode?.object === "0x" && a.abi?.length === 0
+export const astOnly = (a: Artifact) => a.ast !== undefined && a.bytecode?.object === "0x" && a.abi?.length === 0
 
 function inspect(file: string, artifact: Artifact, needles: readonly string[]): string[] {
 	const raw = artifact.rawMetadata
