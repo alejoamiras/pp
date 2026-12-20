@@ -2,7 +2,8 @@
 // `src/testing/`, so no measured image can start it. `OXIDE_TEE_LISTEN_PORT=0` binds a port the OS picks, which the
 // listening line names; `PP_TEE_MOCK_SIGNATURE_LIMIT` caps the signatures its key makes; `PP_TEE_MOCK_STUB_POLICY=1` runs
 // its workers under the stand-in validity policy (stub-validity.ts); `PP_TEE_MOCK_ATTESTATION_BYTES` pads the stand-in
-// document to that many bytes.
+// document to that many bytes; `PP_TEE_MOCK_WORKERS` sets the worker count (2 if unset, the runtime's default if
+// empty). A boot failure's message, which holds no request byte, is printed with the fatal line.
 import { MAX_SIGNATURES_PER_KEY } from "../signature-budget"
 import { startEnclave } from "../start"
 
@@ -20,7 +21,10 @@ const attest = (userData: Buffer) => {
 	return Promise.resolve(Buffer.concat([document, Buffer.alloc(Math.max(0, documentBytes - document.length))]))
 }
 
-startEnclave({ attest }, 2, limit, entry).catch(() => {
-	console.error("[oxide-tee enclave] fatal")
+const workersSet = process.env.PP_TEE_MOCK_WORKERS
+const workers = workersSet === undefined ? 2 : workersSet === "" ? undefined : Number(workersSet)
+
+startEnclave({ attest }, workers, limit, entry).catch((err) => {
+	console.error(`[oxide-tee enclave] fatal: ${err instanceof Error ? err.message : "unknown"}`)
 	process.exit(1)
 })

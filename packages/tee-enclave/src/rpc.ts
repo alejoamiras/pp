@@ -45,19 +45,24 @@ const PLAINTEXT_METHODS: ReadonlySet<RpcMethod> = new Set(["getAttestation", "co
 const SEALED_METHODS: ReadonlySet<RpcMethod> = new Set(["getAttestation", "signValidity"])
 
 const largestCap = (methods: ReadonlySet<RpcMethod>) => Math.max(...[...methods].map((m) => RPC_METHODS[m].maxBytes))
-/** A frame past this can only be a sealed envelope. */
+/**
+ * A frame past this can only be a sealed envelope; any other is refused `REQUEST_MALFORMED` before its method is read,
+ * an unsealed `signValidity` included.
+ */
 const PLAINTEXT_REQUEST_MAX_BYTES = largestCap(PLAINTEXT_METHODS)
 /** A sealed request past this is refused before it is decoded. */
 const SEALED_REQUEST_MAX_BYTES = largestCap(SEALED_METHODS)
-/**
- * The most `{`, `[`, `,` and `:` bytes a frame past the plaintext cap may hold. A sealed envelope has four, and a text
- * with this few parses to a handful of values, so `JSON.parse`, which holds up to about 30 times its input for arrays
- * of empty objects, costs no more than the frame's own strings.
- */
+
+// `JSON.parse` holds a text of tiny values (`[{},{},…]`, `[[[…]]]`) at up to about 40 times its size, measured on Bun
+// 1.4.2, against about 7 times for a request of field strings. Counting the bytes that open or separate values bounds
+// what a parse can hold before it runs.
+/** A sealed envelope has four of them; a text with this few parses to a handful of values. */
 const ENVELOPE_STRUCTURE_MAX = 8
+/** The largest request the schema takes has 97,606; this admits more than twice that. */
+export const SEALED_REQUEST_STRUCTURE_MAX = 262_144
 
 /** Whether `frame` holds at most `max` of the bytes that open a JSON value or separate two. */
-function fewStructural(frame: Buffer, max: number): boolean {
+function structuralAtMost(frame: Buffer, max: number): boolean {
 	let n = 0
 	for (const byte of [0x7b, 0x5b, 0x2c, 0x3a]) {
 		for (let i = frame.indexOf(byte); i !== -1; i = frame.indexOf(byte, i + 1)) {
@@ -214,7 +219,7 @@ function withinCap(method: RpcMethod, bytes: number): void {
 }
 
 async function dispatchFrame(dispatcher: EnclaveDispatcher, payload: Buffer): Promise<string> {
-	if (payload.length > PLAINTEXT_REQUEST_MAX_BYTES && !fewStructural(payload, ENVELOPE_STRUCTURE_MAX)) {
+	if (payload.length > PLAINTEXT_REQUEST_MAX_BYTES && !structuralAtMost(payload, ENVELOPE_STRUCTURE_MAX)) {
 		throw new RpcError("REQUEST_MALFORMED")
 	}
 	const req = await decodeRequest(payload.toString("utf8"))
@@ -234,7 +239,9 @@ async function dispatchFrame(dispatcher: EnclaveDispatcher, payload: Buffer): Pr
 
 async function dispatchInner(dispatcher: EnclaveDispatcher, innerPlaintext: Buffer): Promise<string> {
 	try {
-		if (innerPlaintext.length > SEALED_REQUEST_MAX_BYTES) throw new RpcError("REQUEST_MALFORMED")
+		if (innerPlaintext.length > SEALED_REQUEST_MAX_BYTES || !structuralAtMost(innerPlaintext, SEALED_REQUEST_STRUCTURE_MAX)) {
+			throw new RpcError("REQUEST_MALFORMED")
+		}
 		const inner = await decodeRequest(innerPlaintext.toString("utf8"))
 		if (inner.kind !== "plaintext" || !dispatcher.isSealedAllowed(inner.method)) throw new RpcError("METHOD_REFUSED")
 		withinCap(inner.method, innerPlaintext.length)

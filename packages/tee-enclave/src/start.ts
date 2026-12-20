@@ -3,7 +3,8 @@
 // Changed: file name, imports and formatting; the doc says when the returned promise settles; the main thread holds the
 // settle and validity signers and their memos over one budget, and exits once the budget is spent; the worker count,
 // the signature limit and the worker entry are parameters; the listening log names the bound port; a socket error is
-// logged as its code; the enclave does not start when a sealed attestation answer would outgrow the sealed floor.
+// logged as its code; the enclave does not start when a sealed attestation answer would outgrow the sealed floor; the
+// worker count is capped.
 
 // Enclave-runtime entry point. `main.ts` wires `NsmAttestationProvider` and calls `startEnclave(provider)`.
 import type { AttestationProvider } from "./attestation-provider"
@@ -23,13 +24,20 @@ import { WorkerPool } from "./worker-pool"
 const LISTEN_PORT = parseInt(process.env.OXIDE_TEE_LISTEN_PORT ?? "5001", 10)
 
 /**
+ * The most request workers the enclave runs, whatever its vCPU count. A worker's heap keeps the pages of its largest
+ * parses, so the memory the enclave needs grows with this: at 4 workers, bursts of 64 connections sending the largest
+ * requests the caps admit grew it by at most 1.4 GB (measured), the frames the connections buffer most of that.
+ */
+export const MAX_REQUEST_WORKERS = 4
+
+/**
  * Boot the enclave runtime: generate ephemeral keys, fetch the boot attestation, spawn the request worker pool, and
  * start the TCP RPC server on loopback. Resolves once the workers are ready and the server is told to listen, before
  * it is listening; a server error, a failed listen included, exits the process.
  */
 export async function startEnclave(
 	attestationProvider: AttestationProvider,
-	workerCount = availableParallelism(),
+	workerCount = Math.min(availableParallelism(), MAX_REQUEST_WORKERS),
 	signatureLimit = MAX_SIGNATURES_PER_KEY,
 	workerEntry?: URL,
 ): Promise<void> {
@@ -53,7 +61,7 @@ export async function startEnclave(
 	const signer = new SignerWithBudget(new Secp256k1Signer(material.signingKey), spent)
 	const [settles, validity] = [new SettleCosigner(signer), new ValidityCosigner(signer)]
 
-	const pool = new WorkerPool(workerCount, toWorkerData(material, budget), workerEntry, {
+	const pool = new WorkerPool(workerCount, toWorkerData(material), workerEntry, {
 		cosign: (c, n) => settles.cosign(c, n),
 		signValidity: (body) => validity.sign(body),
 	})

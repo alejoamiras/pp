@@ -12,9 +12,10 @@ import { logEnclaveError } from "./rpc"
 import type { EnclaveWorkerData } from "./worker-data"
 
 /**
- * The most request bytes the workers hold at once; a request past it is answered `BUSY` before a worker sees it.
- * `JSON.parse` holds up to about 30 times its input (arrays of empty objects, measured on Bun 1.4.2), so this keeps the
- * parsed requests in flight near 1 GB, whatever their shape, and admits five of the largest a schema takes.
+ * The most request bytes the workers hold at once; a request past it is answered `BUSY` before a worker sees it. A
+ * request the structural caps in rpc.ts admit parses to at most about 7 times its size (measured on Bun 1.4.2), so the
+ * requests in flight hold under 250 MB parsed. It admits four of the largest request the schema takes, sealed, and
+ * three at the 6 MiB cap.
  */
 export const IN_FLIGHT_BYTES_MAX = 32 * 1024 * 1024
 
@@ -83,7 +84,14 @@ export class WorkerPool {
 		return new Promise((resolve, reject) => {
 			const id = this.nextId++
 			this.pending.set(id, { resolve, reject, bytes: payload.length })
-			worker.postMessage({ kind: "request", id, payload } satisfies WorkerRequest)
+			try {
+				worker.postMessage({ kind: "request", id, payload } satisfies WorkerRequest)
+			} catch (err) {
+				this.pending.delete(id)
+				this.inFlightBytes -= payload.length
+				this.load.set(worker, this.load.get(worker)! - 1)
+				reject(err)
+			}
 		})
 	}
 

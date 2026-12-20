@@ -45,7 +45,14 @@ const spawned = new Set<ChildProcess>()
 /** Kills every enclave `startChildEnclave` spawned that is still running, by its process group; for a file's `afterAll`. */
 export function reapChildEnclaves(): void {
 	for (const child of spawned) {
-		if (child.exitCode === null && child.signalCode === null && child.pid) process.kill(-child.pid, "SIGKILL")
+		if (child.exitCode === null && child.signalCode === null && child.pid) {
+			try {
+				process.kill(-child.pid, "SIGKILL")
+			} catch (err) {
+				// It may have exited since the check.
+				if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err
+			}
+		}
 	}
 }
 

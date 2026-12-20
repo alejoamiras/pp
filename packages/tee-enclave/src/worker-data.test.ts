@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/worker_data.test.ts.
 // Changed: Jest to Vitest; file name, imports and formatting; openEncryptedPayload takes no domain; the session takes a
-// cosigner, which opening and sealing never call; the worker data holds no signing key.
+// cosigner, which opening and sealing never call; the worker data holds no signing key and no budget.
 
 import { sealRequest } from "./encryption"
 
 import { describe, expect, it } from "vitest"
 
 import { EnclaveSession } from "./rpc"
-import { SignatureBudget } from "./signature-budget"
 import { createEnclaveKeyMaterial, fromWorkerData, toWorkerData } from "./worker-data"
 
 const STUB_ATTESTATION_PROVIDER = {
@@ -20,9 +19,14 @@ describe("enclave key material worker round trip", () => {
 	// applies the same one, so this covers what workers actually receive.
 	it("survives the workerData structured clone", async () => {
 		const material = await createEnclaveKeyMaterial(STUB_ATTESTATION_PROVIDER)
-		const { material: cloned } = fromWorkerData(structuredClone(toWorkerData(material, new SignatureBudget(10))))
+		const { material: cloned } = fromWorkerData(structuredClone(toWorkerData(material)))
 
-		expect(Object.keys(structuredClone(toWorkerData(material, new SignatureBudget(10))))).not.toContain("signingKey")
+		// Workers sign nothing: neither the key's bytes nor the budget's shared counter reaches them.
+		const key = material.signingKey.toBuffer()
+		for (const value of Object.values(structuredClone(toWorkerData(material)))) {
+			if (value instanceof Uint8Array) expect(Buffer.from(value).includes(key)).toBe(false)
+			expect(value).not.toBeInstanceOf(SharedArrayBuffer)
+		}
 		expect("signingKey" in cloned).toBe(false)
 		expect(cloned.attestation.attestation.equals(material.attestation.attestation)).toBe(true)
 		expect(cloned.attestation.userData).toEqual(material.attestation.userData)
@@ -31,7 +35,7 @@ describe("enclave key material worker round trip", () => {
 
 	it("opens requests sealed to the original public key with the cloned CryptoKey, and seals readable responses", async () => {
 		const material = await createEnclaveKeyMaterial(STUB_ATTESTATION_PROVIDER)
-		const workerData = structuredClone(toWorkerData(material, new SignatureBudget(10)))
+		const workerData = structuredClone(toWorkerData(material))
 		const { material: cloned } = fromWorkerData(workerData)
 		const unused = () => Promise.reject(new Error("unused"))
 		const session = new EnclaveSession(cloned, { cosignSettle: unused, signValidity: unused })

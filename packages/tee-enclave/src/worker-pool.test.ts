@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/worker_pool.test.ts.
 // Changed: Jest to Vitest; file name, imports and formatting; cases added: a request in flight at close, a co-signature
-// ask the main thread signs or throws on, the bound on request bytes in flight, and one sealed request answered by two
-// workers of the real entry, booted with an empty CRS directory.
+// ask the main thread signs or throws on, the bound on request bytes in flight, a request a worker cannot be sent, and
+// one sealed request answered by two workers of the real entry, booted with an empty CRS directory.
 
 import { mkdtempSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { Worker } from "node:worker_threads"
 
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest"
 
 import { ENCRYPTED_OUTER_METHOD, RpcError, encodeErrorResponse } from "./codec"
 import { sealRequest } from "./encryption"
-import { SignatureBudget } from "./signature-budget"
 import { type EnclaveWorkerData, createEnclaveKeyMaterial, toWorkerData } from "./worker-data"
 import { WorkerPool } from "./worker-pool"
 
@@ -89,6 +89,16 @@ describe("WorkerPool", () => {
 		expect(await pool.dispatch(Buffer.from("twelve-bytes"))).toBe("TWELVE-BYTES")
 	})
 
+	it("rejects a request it cannot send to a worker, and holds none of its bytes", async () => {
+		pool = new WorkerPool(1, NO_WORKER_DATA, TEST_ENTRY, undefined, 20)
+		await pool.start()
+		vi.spyOn(Worker.prototype, "postMessage").mockImplementationOnce(() => {
+			throw new Error("not cloneable")
+		})
+		await expect(pool.dispatch(Buffer.from("twelve-bytes"))).rejects.toThrow("not cloneable")
+		expect(await pool.dispatch(Buffer.from("twelve-bytes"))).toBe("TWELVE-BYTES")
+	})
+
 	it("rejects new requests once closed", async () => {
 		pool = new WorkerPool(1, NO_WORKER_DATA, TEST_ENTRY)
 		await pool.start()
@@ -120,7 +130,7 @@ describe("WorkerPool", () => {
 		onTestFinished(() => rmSync(crs, { recursive: true, force: true }))
 		vi.stubEnv("CRS_PATH", crs)
 		const material = await createEnclaveKeyMaterial({ attest: (userData) => Promise.resolve(userData) })
-		pool = new WorkerPool(2, toWorkerData(material, new SignatureBudget(10)))
+		pool = new WorkerPool(2, toWorkerData(material))
 		await pool.start()
 		expect(readdirSync(crs)).toEqual([])
 		const sealed = await sealRequest(material.encryptionKeypair.publicKey, Buffer.from('{"method":"getAttestation"}'))

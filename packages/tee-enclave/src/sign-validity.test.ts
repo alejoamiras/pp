@@ -30,7 +30,8 @@ import { MAX_DIGESTS_PER_NULLIFIER, PortCosigner, ValidityCosigner, answerAsk } 
 import { MAX_MESSAGE_SIZE, frame } from "./framing"
 import { Secp256k1Signer } from "./libsecp256k1-signer"
 import { type EnclavePolicy, EnclavePolicySigner, SignedValidityV1Schema } from "./policy-signer"
-import { EnclaveSession, SERVER_LIMITS, processFrame } from "./rpc"
+import { EnclaveSession, SEALED_REQUEST_STRUCTURE_MAX, SERVER_LIMITS, processFrame } from "./rpc"
+import { MAX_REQUEST_WORKERS } from "./start"
 import { SignatureBudget } from "./signature-budget"
 import { SignerWithBudget } from "./signer-with-budget"
 import { call, reapChildEnclaves, roundTripOrClosed, startChildEnclave } from "./testing/child-enclave"
@@ -282,21 +283,24 @@ describe("signValidity in a session", () => {
 	})
 
 	it("answers UNAVAILABLE when a check throws anything but its own method's refusal, and spends nothing", async () => {
-		const wrong = [
-			new SettleRefusedError("S2_NULLIFIERS" as never),
-			new RpcError("CAP_REACHED"),
-			new ValidityRefusedError("0xdeadbeef" as never),
-			new Error("a fault"),
-		]
-		for (const err of wrong) {
-			const throws = { ...STUB_POLICY, checkValidity: () => Promise.reject(err), checkSettle: () => Promise.reject(err) }
-			const { ask, budget, session } = await enclave({ policy: throws })
+		const fault = () => [new RpcError("CAP_REACHED"), new Error("a fault")]
+		const forValidity = [new SettleRefusedError("S2_NULLIFIERS"), new ValidityRefusedError("0xdeadbeef" as never)]
+		const forSettle = [new ValidityRefusedError(VALIDITY_REFUSALS[0]), new SettleRefusedError("0xdeadbeef" as never)]
+		for (const err of [...forValidity, ...fault()]) {
+			const { ask, budget } = await enclave({ policy: { ...STUB_POLICY, checkValidity: () => Promise.reject(err) } })
 			expect((await ask(await request({ nullifiers: [5n] }))).inner).toBe(sealedError("UNAVAILABLE"))
-			const settle = jsonStringify({ method: "cosignSettle", params: (await settleWorld(SYNTHETIC_CORE)).request })
-			const expected = err instanceof SettleRefusedError ? plainError("S2_NULLIFIERS") : plainError("UNAVAILABLE")
-			expect(await processFrame(session, Buffer.from(settle))).toBe(expected)
 			expect(budget.remaining()).toBe(10)
 		}
+		const settle = jsonStringify({ method: "cosignSettle", params: (await settleWorld(SYNTHETIC_CORE)).request })
+		for (const err of [...forSettle, ...fault()]) {
+			const { session, budget } = await enclave({ policy: { ...STUB_POLICY, checkSettle: () => Promise.reject(err) } })
+			expect(await processFrame(session, Buffer.from(settle))).toBe(plainError("UNAVAILABLE"))
+			expect(budget.remaining()).toBe(10)
+		}
+		const settleRefusal = { ...STUB_POLICY, checkSettle: () => Promise.reject(new SettleRefusedError("S2_NULLIFIERS")) }
+		expect(await processFrame((await enclave({ policy: settleRefusal })).session, Buffer.from(settle))).toBe(
+			plainError("S2_NULLIFIERS"),
+		)
 		const syncRefusal = {
 			...STUB_POLICY,
 			checkValidity: () => {
@@ -351,7 +355,7 @@ describe("signValidity in a session", () => {
 		expect(new Set(outcomes.map(({ response }) => response.length)).size).toBe(1)
 	})
 
-	it("takes the largest request the schema takes, sealed in one frame, and refuses one past the cap undecoded", async () => {
+	it("takes the largest request the schema takes, sealed in one frame, and refuses one past either cap undecoded", async () => {
 		const { seal, send, budget, checkValidity } = await enclave()
 		const largest = await largestValidityRequest()
 		const inner = jsonStringify({ method: "signValidity", params: largest })
@@ -365,6 +369,10 @@ describe("signValidity in a session", () => {
 		const past = inner + " ".repeat(cap - inner.length + 1)
 		expect((await send(await seal(past))).inner).toBe(sealedError("REQUEST_MALFORMED"))
 		expect(parse.mock.calls.some(([text]) => text === past)).toBe(false)
+		// Far under the byte cap, but with more structure than the cap on it allows.
+		const tree = `{"method":"signValidity","params":${emptyObjects((3 * SEALED_REQUEST_STRUCTURE_MAX) / 2)}}`
+		expect((await send(await seal(tree))).inner).toBe(sealedError("REQUEST_MALFORMED"))
+		expect(parse.mock.calls.some(([text]) => text === tree)).toBe(false)
 		expect([budget.remaining(), checkValidity.mock.calls.length]).toEqual([9, 1])
 	}, 60_000)
 
@@ -482,7 +490,9 @@ describe("an enclave process under the stand-in policy whose key may sign its ca
 
 describe("an enclave process whose attestation would outgrow the sealed floor", () => {
 	it("does not start", async () => {
-		await expect(startChildEnclave({ PP_TEE_MOCK_ATTESTATION_BYTES: String(20 * 1024) })).rejects.toThrow("fatal")
+		await expect(startChildEnclave({ PP_TEE_MOCK_ATTESTATION_BYTES: String(20 * 1024) })).rejects.toThrow(
+			"fatal: the attestation outgrows the sealed response floor",
+		)
 	}, 60_000)
 })
 
@@ -499,34 +509,44 @@ describe("an enclave process under the image's policy", () => {
 })
 
 /**
- * What the memory test lets the enclave grow by: every connection's frame, held twice while its chunks are joined, and
- * the pool's in-flight bytes at the 30 times their size that `JSON.parse` holds for the worst shape. Without the pool's
- * bound the test grew by 4.3 GB; with it, by 1.3 to 1.7 GB.
+ * What the memory test lets the enclave grow by: every connection's frame, held twice while its chunks are joined, and,
+ * for each worker, whose heap keeps the pages of its largest parses, the pool's in-flight bytes held as the request and
+ * its parse at about 7 times its size. At four workers the test grew by 1.2 to 1.4 GB; without the structural cap on the
+ * sealed request, by 2.6 to 2.9 GB, and without the pool's bound, by 4.3 GB.
  */
-const MEMORY_GROWTH_MAX = 2 * SERVER_LIMITS.maxConnections * MAX_MESSAGE_SIZE + 30 * IN_FLIGHT_BYTES_MAX
+const MEMORY_GROWTH_MAX = 2 * SERVER_LIMITS.maxConnections * MAX_MESSAGE_SIZE + MAX_REQUEST_WORKERS * 8 * IN_FLIGHT_BYTES_MAX
 
 /** The resident set's high-water mark of process `pid`, in bytes, from Linux's `/proc`. */
 const peakRss = (pid: number) => Number(/VmHWM:\s+(\d+) kB/.exec(readFileSync(`/proc/${pid}/status`, "utf8"))![1]) * 1024
 const currentRss = (pid: number) => Number(/VmRSS:\s+(\d+) kB/.exec(readFileSync(`/proc/${pid}/status`, "utf8"))![1]) * 1024
 
 describe.skipIf(process.platform !== "linux")("an enclave process under requests built to fill its memory", () => {
-	it(`holds its growth under ${(MEMORY_GROWTH_MAX / 2 ** 30).toFixed(1)} GiB while 64 connections each send the largest amplifying request`, async () => {
-		const enclave = await startChildEnclave({ PP_TEE_MOCK_STUB_POLICY: "1" })
+	it(`holds its growth under ${(MEMORY_GROWTH_MAX / 2 ** 30).toFixed(1)} GiB through bursts of 64 of the largest amplifying requests`, async () => {
+		const enclave = await startChildEnclave({ PP_TEE_MOCK_STUB_POLICY: "1", PP_TEE_MOCK_WORKERS: "" })
+		expect(Number(/(\d+) request workers ready/.exec(enclave.output())![1])).toBeLessThanOrEqual(MAX_REQUEST_WORKERS)
 		const pid = enclave.child.pid!
 		const { sealedFrame } = await sealedClient(enclave.port)
 		// A request the policy passes, carrying an extra key the schema strips: the parse holds its tree for the whole check.
 		const params = jsonStringify(await stubValidityRequest({ nullifiers: [5n] }))
-		const prefix = `{"method":"signValidity","params":{"junk":`
-		const room = RPC_METHODS.signValidity.maxBytes - prefix.length - params.length - 2
-		const inner = `${prefix}${emptyObjects(room)},${params.slice(1)}}`
-		expect(inner.length).toBeLessThanOrEqual(RPC_METHODS.signValidity.maxBytes)
-		const send = await sealedFrame(inner)
+		// Each passes the structural cap by a little and fills the byte cap with one string: the most a parse can hold.
+		const tiny = SEALED_REQUEST_STRUCTURE_MAX - 400
+		const shapes = [`[${"{},".repeat(tiny / 2 - 1)}{}]`, `${"[".repeat(tiny)}${"]".repeat(tiny)}`]
+		const sends = await Promise.all(
+			shapes.map((junk) => {
+				const head = `{"method":"signValidity","params":{"junk":${junk},"fill":"`
+				const fill = "x".repeat(RPC_METHODS.signValidity.maxBytes - head.length - params.length - 4)
+				return sealedFrame(`${head}${fill}",${params.slice(1)}}`)
+			}),
+		)
 		const before = currentRss(pid)
-		const answers = await Promise.all(Array.from({ length: 64 }, () => send()))
+		const codes = new Set<string | undefined>()
+		for (let burst = 0; burst < 4; burst++) {
+			for (const a of await Promise.all(Array.from({ length: 64 }, () => sends[burst % 2]!())))
+				codes.add(a === "BUSY" ? a : a && (JSON.parse(a).error ?? "signed"))
+		}
 		const growth = peakRss(pid) - before
-		const codes = answers.map((a) => (a === undefined ? "closed" : a === "BUSY" ? a : (JSON.parse(a).error ?? "signed")))
-		expect(new Set(codes)).toEqual(new Set(["signed", "BUSY"]))
+		expect(codes).toEqual(new Set(["signed", "BUSY"]))
 		expect(growth).toBeLessThan(MEMORY_GROWTH_MAX)
-		expect(await send()).toMatch(/"ok":true/)
-	}, 120_000)
+		expect(await sends[0]!()).toMatch(/"ok":true/)
+	}, 300_000)
 })
