@@ -14,6 +14,7 @@ const TOKEN = "labelled_token/src/main.nr"
 const VIEWS = "labelled_token/src/test/views.nr"
 const OUTPUTS = "labelled_token/src/outputs.nr"
 const PUBLIC = "labelled_token/src/public_notes.nr"
+const PUBLIC_TEST = "labelled_token/src/test/public_notes.nr"
 
 // `insert_output`'s body, which `add` and `add_own` write through.
 const INSERT_OUTPUT = `
@@ -100,13 +101,25 @@ describe("private debit", () => {
 			"pub struct PublicNoteSet<Context>{set:PrivateSet<PublicLabelledNote,Context>,owner:AztecAddress}",
 		)
 		expect(uses(all, "try_sub").sort()).toEqual([`${SET}:`, `${SET}:sub`, `${SET}:sub_pair`, `${SET}:sub_pair`])
-		// The one test helper that writes notes straight into a set, private to its test module.
-		expect(uses(all, "PrivateSet").sort()).toEqual([`${SET}:`, `${SET}:new`, `${PUBLIC}:`, `${PUBLIC}:new`, `${VIEWS}:credit_labels`])
-		expect(
-			functions(all.get(VIEWS) ?? "")
-				.find((f) => f.name === "credit_labels")
-				?.head.trim(),
-		).toBe("unconstrained")
+		// The two test helpers that write notes straight into a set, each private to its test module.
+		expect(uses(all, "PrivateSet").sort()).toEqual([
+			`${SET}:`,
+			`${SET}:new`,
+			`${PUBLIC}:`,
+			`${PUBLIC}:new`,
+			`${PUBLIC_TEST}:write_notes`,
+			`${VIEWS}:credit_labels`,
+		])
+		for (const [file, name] of [
+			[VIEWS, "credit_labels"],
+			[PUBLIC_TEST, "write_notes"],
+		] as const)
+			expect(
+				functions(all.get(file) ?? "")
+					.find((f) => f.name === name)
+					?.head.trim(),
+				name,
+			).toBe("unconstrained")
 		expect(NOTE_PRIMITIVES.flatMap((p) => uses(all, p))).toEqual([])
 		const s = compact(set)
 		// The set never leaves the module: every use of the field is one of these three calls on `self` or a read

@@ -178,18 +178,35 @@ unconstrained fn deliver_through_sync<let N: u32>(
     });
 }
 
+/// Writes `notes` at `slot` for `owner` straight into the token's storage, in one transaction of the token: the
+/// module's one way into a note set.
+unconstrained fn write_notes<Note, let N: u32>(
+    s: Setup,
+    owner: AztecAddress,
+    slot: Field,
+    notes: [Note; N],
+) -> BoundedVec<NoteMessage<Note>, N>
+where
+    Note: NoteType + NoteHash + Eq + Packable,
+{
+    s.env.private_context_at(s.token, |context| {
+        let set = PrivateSet::new(context, slot, owner);
+        let mut out = BoundedVec::new();
+        for i in 0..N {
+            out.push(set.insert(notes[i]));
+        }
+        out
+    })
+}
+
 /// Writes `note` at `slot` for `owner` in a transaction of the token, then delivers its message through sync.
 unconstrained fn written_then_synced_public(s: Setup, owner: AztecAddress, slot: Field, note: PublicLabelledNote) {
-    let randomness = s.env.private_context_at(s.token, |context| {
-        PrivateSet::new(context, slot, owner).insert(note).get_new_note().randomness
-    });
+    let randomness = write_notes(s, owner, slot, [note]).get(0).get_new_note().randomness;
     deliver_through_sync(s, owner, encode_private_note_message(note, owner, slot, randomness));
 }
 
 unconstrained fn written_then_synced_labelled(s: Setup, owner: AztecAddress, slot: Field, note: LabelledNote) {
-    let randomness = s.env.private_context_at(s.token, |context| {
-        PrivateSet::new(context, slot, owner).insert(note).get_new_note().randomness
-    });
+    let randomness = write_notes(s, owner, slot, [note]).get(0).get_new_note().randomness;
     deliver_through_sync(s, owner, encode_private_note_message(note, owner, slot, randomness));
 }
 
@@ -212,18 +229,11 @@ unconstrained fn sync_pipeline_stores_a_public_note_and_drops_every_other_pairin
     assert_eq(balance(s, dropped), 0);
 }
 
-/// `owner` holds `n` public notes of one unit under `label`, written straight into `public_notes`: no entry point
+/// `owner` holds nine public notes of one unit under `label`, written straight into `public_notes`: no entry point
 /// gives one label more than one public note at a time.
-unconstrained fn plant_public_notes(s: Setup, owner: AztecAddress, label: Field, n: u32) {
+unconstrained fn plant_nine_public_notes(s: Setup, owner: AztecAddress, label: Field) {
     let slot = LabelledToken::storage_layout().public_notes.slot;
-    let written: BoundedVec<NoteMessage<PublicLabelledNote>, 16> = s.env.private_context_at(s.token, |context| {
-        let set = PrivateSet::new(context, slot, owner);
-        let mut out = BoundedVec::new();
-        for _ in 0..n {
-            out.push(set.insert(PublicLabelledNote { label, value: 1 }));
-        }
-        out
-    });
+    let written = write_notes(s, owner, slot, [PublicLabelledNote { label, value: 1 }; 9]);
     for m in 0..written.len() {
         s.env.discover_note_at(s.token, written.get(m));
     }
@@ -233,7 +243,7 @@ unconstrained fn plant_public_notes(s: Setup, owner: AztecAddress, label: Field,
 #[test]
 unconstrained fn unshield_public_notes_within_eight_notes() {
     let s = setup();
-    plant_public_notes(s, s.user, L, 9);
+    plant_nine_public_notes(s, s.user, L);
     unshield_public_notes(s, s.user, 8, L);
     assert_eq(public_balance(s, s.user), 8);
     assert_eq(public_note_balance(s, s.user), 1);
@@ -243,6 +253,6 @@ unconstrained fn unshield_public_notes_within_eight_notes() {
 #[test(should_fail_with = "Balance too low")]
 unconstrained fn unshield_public_notes_failure_nine_notes() {
     let s = setup();
-    plant_public_notes(s, s.user, L, 9);
+    plant_nine_public_notes(s, s.user, L);
     unshield_public_notes(s, s.user, 9, L);
 }
