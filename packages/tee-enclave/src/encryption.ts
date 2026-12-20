@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/oxide-lib-tee/src/encryption.ts.
-// Changed: file name, imports and formatting; the optional request domain is caller-supplied canonical bytes instead of
-// a PortalDomain; responses are framed nonce ‖ ciphertext+tag, the nonce drawn per response; a response that does not
-// open throws OpenError.
+// Changed: file name, imports and formatting; the HPKE labels carry our domain tag; the optional request domain is
+// caller-supplied canonical bytes instead of a PortalDomain; responses are framed nonce ‖ ciphertext+tag, the nonce
+// drawn per response; a response that does not open throws OpenError.
 
 // HPKE wrapper for E2E encryption between client and enclave.
 //
