@@ -1,5 +1,6 @@
 pub mod label_check;
 mod test;
+pub mod update_lock;
 
 // The latest ASP roots on Aztec, attested by one poster: `pool_root` is Ethereum's ASP root at
 // `l1_block` (checkable there), `birth_root` approves labels born on Aztec (checkable nowhere), and

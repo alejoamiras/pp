@@ -24,9 +24,14 @@ notes spent, or two changes) and, with outside knowledge of the notes, narrow th
 `register_token` is the hub's only registration entrypoint; its consume and publish run on the
 local network (`test:hub`), since the TXE cannot publish. `claim_secret` and `register_hash` are the shared derivation libraries; `keystone` pins
 them against their TypeScript and Solidity mirrors. `bridge_message` (the v1 bridge contents)
-and `pp_hash` (circom Poseidon, label paths, birth hashes) implement the wire format that
+and `pp_hash` (circom Poseidon, label paths, birth hashes, the S1's DA layout) implement the wire format that
 [`packages/bridge-spec`](../../../packages/bridge-spec/README.md) specifies; keystone runs its
 generated `src/vectors_v1.nr` against them.
+
+Each hub and token constructor sets its instance's class-update delay to about ten years
+(`asp_registry::update_lock`). Only an instance can schedule its own class update, and none of these
+contracts has a call that does; the generation deploy refuses a hub without the lock or with an update
+scheduled (`@pp/bridge-core`'s `assertClassLocked`).
 
 `labelled_token` is the token every note of which carries a deposit label; its
 surface, budgets and network suite are described in [`@pp/labelled-token`](../../../packages/labelled-token/README.md).

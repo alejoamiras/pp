@@ -10,5 +10,6 @@ mod request;
 mod shield;
 mod transfer;
 mod unshield_pair;
+mod validity;
 pub mod utils;
 mod views;

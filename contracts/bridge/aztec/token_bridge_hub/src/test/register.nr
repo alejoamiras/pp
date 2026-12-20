@@ -3,7 +3,10 @@ use crate::test::utils::{
     register_a, send_register_message, send_register_message_from, setup, SYMBOL_A, SYMBOL_B, word,
 };
 use crate::TokenBridgeHub;
-use aztec::protocol::{address::{AztecAddress, EthAddress}, traits::FromField};
+use asp_registry::update_lock::{update_delay_of, UPDATE_DELAY};
+use aztec::protocol::{
+    address::{AztecAddress, EthAddress}, constants::CONTRACT_INSTANCE_REGISTRY_CONTRACT_ADDRESS, traits::FromField,
+};
 use labelled_token::LabelledToken;
 
 global ERC20: EthAddress = ERC20_A;
@@ -132,6 +135,21 @@ unconstrained fn two_tokens_register_independently() {
     assert(h.env.view_public(TokenBridgeHub::at(h.hub).portal_for(b)) == PORTAL_B);
     assert(h.env.view_public(LabelledToken::at(a).decimals()) == DECIMALS);
     assert(h.env.view_public(LabelledToken::at(b).decimals()) == 6);
+}
+
+// The token's lock comes from its constructor, run as `register_token` runs it: after the hub published the
+// instance, which the registry requires of whoever sets a delay.
+#[test]
+unconstrained fn hub_and_token_lock_class_updates() {
+    let h = setup();
+    let token = register_a(h);
+    let hub = h.hub;
+    let (hub_delay, token_delay) = h.env.public_context_at(
+        CONTRACT_INSTANCE_REGISTRY_CONTRACT_ADDRESS,
+        |context| (update_delay_of(context, hub), update_delay_of(context, token)),
+    );
+    assert_eq(hub_delay, UPDATE_DELAY);
+    assert_eq(token_delay, UPDATE_DELAY);
 }
 
 #[test]

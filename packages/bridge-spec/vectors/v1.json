@@ -7154,6 +7154,7 @@
 		"v1_note_hash",
 		"v1_message_nullifier",
 		"v1_log_tag",
+		"v1_validity_da",
 		"v1_rejection_04_in_amount_zero",
 		"v1_rejection_06_out_payee_zero",
 		"v1_rejection_07_out_payee_2_160",

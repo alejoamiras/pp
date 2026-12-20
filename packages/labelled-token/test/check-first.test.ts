@@ -141,6 +141,7 @@ describe("every check comes before the first write", () => {
 			"burn_checked_for_exit",
 			"burn_checked_pair",
 			"burn_for_exit",
+			"emit_validity",
 			"mint_from_bridge",
 			"open_request",
 			"pay_label",

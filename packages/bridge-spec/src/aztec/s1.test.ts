@@ -1,4 +1,4 @@
-import { MAX_PRIVATE_LOGS_PER_CALL } from "@aztec-labs/constants"
+import { MAX_L2_TO_L1_MSGS_PER_TX, MAX_NOTE_HASHES_PER_TX, MAX_NULLIFIERS_PER_TX, MAX_PRIVATE_LOGS_PER_CALL } from "@aztec-labs/constants"
 import { encodeAbiParameters, type Hex, keccak256, sha256, toHex as viemHex } from "viem"
 import { describe, expect, it } from "vitest"
 import { BN254_P, type SpecRangeError, toHex, word } from "../fields"
@@ -13,6 +13,7 @@ import {
 	validityPayloadHashV1,
 	validitySiloedTagV1,
 } from "./da"
+import { validityLogCountV1 } from "../validity-count"
 import { LINK_V1, LINK_V1_ASCII, type LinkCore, linkHashV1, linkPreimageV1 } from "./link"
 import { VALIDITY_V1, VALIDITY_V1_ASCII, type ValidityV1, validityDigestV1, validityPreimageV1 } from "./validity"
 
@@ -120,6 +121,17 @@ describe("validity DA", () => {
 			expect(emitted.length).toBeLessThanOrEqual(MAX_PRIVATE_LOGS_PER_CALL)
 			expect(emitted.every((l) => l.length <= 16)).toBe(true)
 			expect(await decodeValidityLogsV1(await effect(r), TOKEN)).toEqual(r)
+		}
+	})
+
+	it("counts the logs an S1 publishes from its list sizes alone, at every payload length the lists allow", async () => {
+		// One more listed item is one more payload field, so this walks every chunk boundary up to the largest S1.
+		for (let total = 1; total <= MAX_NULLIFIERS_PER_TX + MAX_NOTE_HASHES_PER_TX + MAX_L2_TO_L1_MSGS_PER_TX; total++) {
+			const nullifiers = Math.min(MAX_NULLIFIERS_PER_TX, total)
+			const hashes = Math.min(MAX_NOTE_HASHES_PER_TX, total - nullifiers)
+			const counts = { requiredNullifiers: nullifiers, siloedNoteHashes: hashes, exitMessageHashes: total - nullifiers - hashes }
+			const logs = (await validityLogsV1(record([nullifiers, hashes, total - nullifiers - hashes]))).length
+			expect(validityLogCountV1(counts), String(total)).toBe(logs)
 		}
 	})
 
