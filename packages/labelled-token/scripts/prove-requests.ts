@@ -26,7 +26,7 @@ import {
 import { labelledTokenArtifact } from "../src/index"
 import { prove } from "../test/net/internals"
 import { deployRegistry, tree } from "../test/net/registry"
-import { balance, type Device, deployOpts, publicBalance, sendOpts, stubArtifact } from "../test/net/token"
+import { balance, type Device, deployOpts, publicBalance, seeded, sendOpts, stubArtifact } from "../test/net/token"
 
 const SAMPLES = 5
 const L = 0x1abe1n
@@ -108,15 +108,16 @@ async function bench(nodeUrl: string, gen6: ContractArtifact) {
 	const t7 = Contract.at(seven.instance.address, labelledTokenArtifact, d.wallet)
 
 	// A public balance in each token: a mint under the pool label, then an unshield checked against the posted root.
+	// Generation 6 reads no output seed and ignores the capsule.
 	await registry.post(POOL.root, BIRTH.root)
 	for (const t of [t6, t7]) {
-		await s.methods.mint(t.address, d.from, 1_000n, L).send(sendOpts(d) as never)
+		await seeded(s.methods.mint(t.address, d.from, 1_000n, L), t.address).send(sendOpts(d) as never)
 		await settled(
 			() => balance(t, d.from),
 			(v) => v === 1_000n,
 			"the actor's labelled balance",
 		)
-		await t.methods.unshield(1_000n, L, POOL.path(L, BIRTH.root)).send(sendOpts(d) as never)
+		await seeded(t.methods.unshield(1_000n, L, POOL.path(L, BIRTH.root)), t.address).send(sendOpts(d) as never)
 		await settled(
 			() => publicBalance(t, d.from),
 			(v) => v === 1_000n,

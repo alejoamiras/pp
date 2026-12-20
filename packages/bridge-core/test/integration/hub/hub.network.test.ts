@@ -38,6 +38,7 @@ import {
 	proverOf,
 	publicBalance,
 	registerToken,
+	seeded,
 	sendDeposit,
 	unshield,
 	untilConsumable,
@@ -149,9 +150,8 @@ describe("the hub on a local network", () => {
 
 	it("N2: the ragequit burns exactly, sends the v1 content, publishes its ticket, and the portal consumes it from the real Outbox", async () => {
 		const started = Date.now()
-		const sent = (await holder.hub.methods
-			.ragequit(world.token, EthAddress.fromString(PAYEE), EXITED, new Fr(d.label))
-			.send(holder.opts as never)) as unknown as { receipt: { txHash: TxHash } }
+		const exit = seeded(holder.hub.methods.ragequit(world.token, EthAddress.fromString(PAYEE), EXITED, new Fr(d.label)), world.token)
+		const sent = (await exit.send(holder.opts as never)) as unknown as { receipt: { txHash: TxHash } }
 		const txHash = sent.receipt.txHash
 		const left = BRIDGED - EXITED
 		expect(
@@ -192,7 +192,9 @@ describe("the hub on a local network", () => {
 			["label 0", EthAddress.fromString(PAYEE), 1n, 0n, /LabelOutOfRange/],
 		]
 		for (const [name, payee, amount, label, refusal] of cases) {
-			const attempt = holder.hub.methods.ragequit(world.token, payee, amount, new Fr(label)).send(holder.opts as never)
+			const attempt = seeded(holder.hub.methods.ragequit(world.token, payee, amount, new Fr(label)), world.token).send(
+				holder.opts as never,
+			)
 			await expect(attempt, name).rejects.toThrow(refusal)
 			expect(await labelBalance(holder, d.label), name).toBe(before)
 		}
@@ -346,7 +348,7 @@ describe("the hub on a local network", () => {
 		}
 		const early = [
 			["transfer", transferPrivate(holder, holder.address, 10n, d.label, under(now))],
-			["claim", claimCall(holder, world, extra, index)],
+			["claim", seeded(claimCall(holder, world, extra, index), world.token)],
 		] as const
 		const proofs = []
 		for (const [name, call] of early) {
@@ -377,7 +379,11 @@ describe("the hub on a local network", () => {
 			const sent: Awaited<ReturnType<typeof sendDeposit>>[] = []
 			for (const x of ds) sent.push(await sendDeposit(world, claimer.address, x))
 			for (const { leaf } of sent) await untilConsumable(world, leaf)
-			const [a, b, c] = ds.map((x, i) => claimCall(claimer, world, x, sent[i]?.index ?? -1n))
+			// `a` alone, then `b` and `c` in one transaction, which carries one output seed, on `b`.
+			const [a, b, c] = ds.map((x, i) => {
+				const call = claimCall(claimer, world, x, sent[i]?.index ?? -1n)
+				return i === 2 ? call : seeded(call, world.token)
+			})
 			await a?.send(claimer.opts as never)
 			await new BatchCall(claimer.wallet, [b, c] as never).send(claimer.opts as never)
 			const restored = await newHolder(world, secret, false)
@@ -398,10 +404,10 @@ describe("the hub on a local network", () => {
 			const x = newDeposit(25n)
 			const { leaf, index } = await sendDeposit(world, claimer.address, x)
 			await untilConsumable(world, leaf)
-			const claimed = await prove(proverOf(claimer), claimCall(claimer, world, x, index))
+			const claimed = await prove(proverOf(claimer), seeded(claimCall(claimer, world, x, index), world.token))
 			const exited = await prove(
 				proverOf(claimer),
-				claimer.hub.methods.ragequit(world.token, EthAddress.fromString(PAYEE), 10n, new Fr(first.label)),
+				seeded(claimer.hub.methods.ragequit(world.token, EthAddress.fromString(PAYEE), 10n, new Fr(first.label)), world.token),
 			)
 			for (const p of [claimed, exited]) expect((await land(world.base.node, p)).executionResult).toBe(TxExecutionResult.SUCCESS)
 			const tags = async (p: Proven) =>

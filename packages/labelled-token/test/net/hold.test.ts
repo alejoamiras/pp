@@ -1,11 +1,11 @@
 import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
-import type { Contract } from "@aztec-labs/aztec.js/contracts"
+import type { Contract, ContractFunctionInteraction } from "@aztec-labs/aztec.js/contracts"
 import type { Tx } from "@aztec-labs/aztec.js/tx"
 import { computeFeePayerBalanceLeafSlot } from "@aztec-labs/protocol-contracts/fee-juice"
 import { actorAccount, connectL2, connectPeer, createActor, freshActorSecret, type L2Base, settled } from "@pp/bridge-core/sandbox"
 import { beforeAll, describe, expect, inject, test } from "vitest"
 import { captureSentTxs } from "./internals"
-import { attach, balance, type Deployed, type Device, deployStage, labels, sendOpts, values } from "./token"
+import { attach, balance, type Deployed, type Device, deployStage, labels, seeded, sendOpts, values } from "./token"
 
 const L = 0x1abe1n
 const nodeUrl = inject("nodeUrl")
@@ -32,6 +32,7 @@ beforeAll(async () => {
 	holderSends = captureSentTxs(holder.wallet)
 })
 
+const seed = (call: ContractFunctionInteraction) => seeded(call, deployed.token.address)
 const settledBalance = (token: Contract, owner: AztecAddress, want: bigint) =>
 	settled(
 		() => balance(token, owner),
@@ -55,21 +56,21 @@ async function expectNoPublicTrace(tx: Tx | undefined) {
 
 describe("stage A on a local network", () => {
 	test("a private bridge mint found with no registered sender, a partial and an exact burn, the change found by a restored device", async () => {
-		await mine.stub.methods.mint(deployed.token.address, holder.from, 100n, L).send(sendOpts(holder) as never)
+		await seed(mine.stub.methods.mint(deployed.token.address, holder.from, 100n, L)).send(sendOpts(holder) as never)
 		expect(await holder.wallet.getAddressBook()).toEqual([])
 		await settledBalance(mine.token, holder.from, 100n)
 		expect(await labels(mine.token, holder.from)).toEqual([[L, 100n]])
 		expect(await values(mine.token, holder.from, L)).toEqual([100n])
 		await expectNoPublicTrace(holderSends.at(-1))
 
-		await mine.stub.methods.mint(deployed.token.address, holder.from, 50n, L).send(sendOpts(holder) as never)
+		await seed(mine.stub.methods.mint(deployed.token.address, holder.from, 50n, L)).send(sendOpts(holder) as never)
 		await settledBalance(mine.token, holder.from, 150n)
 		// Largest first: 95 spends the 100 note and returns 5 as change.
-		await mine.stub.methods.ragequit(deployed.token.address, 95n, L).send(sendOpts(holder) as never)
+		await seed(mine.stub.methods.ragequit(deployed.token.address, 95n, L)).send(sendOpts(holder) as never)
 		await settledBalance(mine.token, holder.from, 55n)
 		const [chunk] = await values(mine.token, holder.from, L)
 		expect(chunk).toBe(50n)
-		await mine.stub.methods.ragequit(deployed.token.address, chunk, L).send(sendOpts(holder) as never)
+		await seed(mine.stub.methods.ragequit(deployed.token.address, chunk, L)).send(sendOpts(holder) as never)
 		await settledBalance(mine.token, holder.from, 5n)
 
 		const restored = await connectPeer(nodeUrl)
@@ -99,7 +100,7 @@ describe("stage A on a local network", () => {
 		await new Promise((r) => setTimeout(r, 20_000))
 		const idle = { l1: await l1Block(), l2: await l2Block() }
 		expect(idle.l2).toEqual(before.l2)
-		await mine.stub.methods.mint(deployed.token.address, holder.from, 1n, L).send(sendOpts(holder) as never)
+		await seed(mine.stub.methods.mint(deployed.token.address, holder.from, 1n, L)).send(sendOpts(holder) as never)
 		const after = { l1: await l1Block(), l2: await l2Block() }
 		console.log(
 			`[time] idle 20 s: l1 ${before.l1.number}→${idle.l1.number} (+${idle.l1.timestamp - before.l1.timestamp}s), l2 ${before.l2.number}→${idle.l2.number}; one tx: l1 +${after.l1.number - idle.l1.number} blocks (+${after.l1.timestamp - idle.l1.timestamp}s), l2 +${after.l2.number - idle.l2.number} blocks (+${after.l2.timestamp - idle.l2.timestamp}s)`,

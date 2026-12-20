@@ -12,7 +12,7 @@ import {
 } from "@aztec-labs/stdlib/abi"
 import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { getContractInstanceFromInstantiationParams } from "@aztec-labs/stdlib/contract"
-import { ExecutionPayload, mergeExecutionPayloads } from "@aztec-labs/stdlib/tx"
+import { type Capsule, ExecutionPayload, mergeExecutionPayloads } from "@aztec-labs/stdlib/tx"
 import { onceFulfilled } from "./once"
 
 /** The canonical SponsoredFPC's address, derived from its artifact and salt as the local network and testnet deploy it. */
@@ -32,10 +32,17 @@ export async function sponsored(p: ExecutionPayload): Promise<ExecutionPayload> 
 }
 
 /**
- * One call to `name` on `to`, its arguments encoded against `artifact`, as aztec.js would build it without a wallet.
+ * One call to `name` on `to`, its arguments encoded against `artifact`, as aztec.js would build it without a wallet,
+ * with `capsules` for its execution.
  * @throws Error `Unknown function <name>` when the artifact has no such private, utility or public function
  */
-export async function callPayload(artifact: ContractArtifact, to: AztecAddress, name: string, args: unknown[]): Promise<ExecutionPayload> {
+export async function callPayload(
+	artifact: ContractArtifact,
+	to: AztecAddress,
+	name: string,
+	args: unknown[],
+	capsules: Capsule[] = [],
+): Promise<ExecutionPayload> {
 	// A public function sits in `functions` only behind `public_dispatch`; its own ABI is in the non-dispatch list.
 	const fn = getAllFunctionAbis(artifact).find((f) => f.name === name)
 	if (!fn) throw new Error(`Unknown function ${name}`)
@@ -49,5 +56,5 @@ export async function callPayload(artifact: ContractArtifact, to: AztecAddress, 
 		args: encodeArguments(fn, args),
 		returnType: getFunctionReturnType(fn),
 	})
-	return new ExecutionPayload([call], [], [])
+	return new ExecutionPayload([call], [], capsules)
 }

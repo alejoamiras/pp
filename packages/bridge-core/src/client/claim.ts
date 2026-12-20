@@ -9,6 +9,7 @@ import { tokenBridgeHubArtifact } from "../artifacts"
 import { l1ToL2MessageReadiness, type MessageReadinessNode } from "../l1-to-l2-readiness"
 import { guarded } from "./boundary"
 import { BridgeClientError } from "./errors"
+import { outputSeedCapsule } from "../output-seed"
 import { callPayload, sponsored } from "./payload"
 import { type SessionPool, useSession } from "./session"
 import type { BridgeReceipt } from "./types"
@@ -105,8 +106,10 @@ export function claimCall(d: ClaimDeployment, s: unknown, r: BridgeReceipt): Pro
 		const opening = await session.pool.changeOpening(nullifier)
 		if (changeCommitment(opening.precommitment, opening.label) !== committed) throw new BridgeClientError("OPENING_MISMATCH")
 		const claimSalt = deriveClaimSalt(secrets.claimKey, spent)
-		const args = [AztecAddress.fromStringUnsafe(d.token), amount, nullifier, opening.precommitment, opening.label, claimSalt, leafIndex]
-		return callPayload(tokenBridgeHubArtifact, AztecAddress.fromStringUnsafe(d.hub), "claim_from_pool", args)
+		const token = AztecAddress.fromStringUnsafe(d.token)
+		const args = [token, amount, nullifier, opening.precommitment, opening.label, claimSalt, leafIndex]
+		const hub = AztecAddress.fromStringUnsafe(d.hub)
+		return callPayload(tokenBridgeHubArtifact, hub, "claim_from_pool", args, [outputSeedCapsule(token)])
 	})
 }
 

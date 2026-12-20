@@ -1,5 +1,7 @@
 pub mod balance_set;
+mod discovery;
 pub mod note;
+pub mod outputs;
 pub mod parts;
 mod test;
 pub mod validity;
@@ -8,8 +10,9 @@ use aztec::macros::aztec;
 
 /// A token whose every private note carries a deposit label. Value enters a note only through the
 /// bridge's mint (a pool label) or a shield (a new birth label), and the bridge's ragequit burn reads
-/// no registry, so a holder can always leave with the notes its wallet can find.
-#[aztec]
+/// no registry, so a holder can always leave with the notes its wallet can find. The leading `::` names the crate,
+/// which the imported `aztec` macro shadows.
+#[aztec(::aztec::macros::AztecConfig::new().custom_message_handler(crate::discovery::handle_message))]
 pub contract LabelledToken {
     use crate::{
         balance_set::{delivery, LabelledBalanceSet, LABELS_PER_PAGE, MAX_LABELS, VALUES_PER_PAGE},
@@ -317,7 +320,7 @@ pub contract LabelledToken {
         assert(intake.is_valid(), "invalid intake");
         // A first note from the caller to `to` carries a handshake that `to`'s address tags, in the same
         // transaction as the debit that names the caller: whoever knows `to` can link the two.
-        self.storage.private_balances.at(to).add(label, amount);
+        self.storage.private_balances.at(to).add_birth(label, amount);
         let _ = expire_at_anchor(self.context, INTAKE_WINDOW);
         self.emit(BirthAnnouncement { label, secret, owner: payer, amount }).deliver_to(intake, delivery());
     }

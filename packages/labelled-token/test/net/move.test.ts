@@ -1,6 +1,6 @@
 // Checked spends between devices, and anchor-time checks against inclusion-time state: TXE proves
 // and includes at one block, so only a live network can move the registry between the two.
-import type { Contract } from "@aztec-labs/aztec.js/contracts"
+import type { Contract, ContractFunctionInteraction } from "@aztec-labs/aztec.js/contracts"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { TxExecutionResult } from "@aztec-labs/aztec.js/tx"
 import { createAztecNodeDebugClient } from "@aztec-labs/stdlib/interfaces/client"
@@ -10,7 +10,7 @@ import { beforeAll, describe, expect, inject, test } from "vitest"
 import { land, prove } from "./internals"
 import { deployRegistry, type Registry, type Tree, tree } from "./registry"
 import { requestCodes } from "./requests"
-import { attach, balance, type Deployed, type Device, deployStage, labels, publicBalance, sendOpts, values } from "./token"
+import { attach, balance, type Deployed, type Device, deployStage, labels, publicBalance, seeded, sendOpts, values } from "./token"
 
 const L = 0x1abe1n
 const SPEND_WINDOW = 600n
@@ -58,11 +58,12 @@ const settledBalance = (h: Holder, want: bigint) =>
 		(v) => v === want,
 		`balance ${want}`,
 	)
-const mint = (h: Holder, amount: bigint) => h.stub.methods.mint(deployed.token.address, h.from, amount, L).send(sendOpts(h) as never)
+const seed = (call: ContractFunctionInteraction) => seeded(call, deployed.token.address)
+const mint = (h: Holder, amount: bigint) => seed(h.stub.methods.mint(deployed.token.address, h.from, amount, L)).send(sendOpts(h) as never)
 const transfer = (h: Holder, to: Holder, amount: bigint, pool: Tree = LIVE) =>
-	h.token.methods.transfer_private(to.from, amount, L, pool.path(L, BIRTH.root))
-const unshield = (h: Holder, amount: bigint) => h.token.methods.unshield(amount, L, LIVE.path(L, BIRTH.root))
-const ragequit = (h: Holder, amount: bigint) => h.stub.methods.ragequit(deployed.token.address, amount, L)
+	seed(h.token.methods.transfer_private(to.from, amount, L, pool.path(L, BIRTH.root)))
+const unshield = (h: Holder, amount: bigint) => seed(h.token.methods.unshield(amount, L, LIVE.path(L, BIRTH.root)))
+const ragequit = (h: Holder, amount: bigint) => seed(h.stub.methods.ragequit(deployed.token.address, amount, L))
 
 describe("move: discovery", () => {
 	test("Bob finds (L, pool, 20) with no registered sender, Alice keeps (L, pool, 30), and Bob re-spends L", async () => {
@@ -129,7 +130,7 @@ describe("move: anchor vs inclusion", () => {
 		}
 		/** Proves an unshield under the record with birth root `from`, posts `to`, and lands it reverted; returns its block. */
 		const revertUnder = async (from: Tree, to: Tree) => {
-			const p = await prove(racer, racer.token.methods.unshield(15n, L, LIVE.path(L, from.root)))
+			const p = await prove(racer, seed(racer.token.methods.unshield(15n, L, LIVE.path(L, from.root))))
 			await registry.post(LIVE.root, to.root)
 			const r = await land(base.node, p)
 			expect(r.executionResult).toBe(TxExecutionResult.REVERTED)
@@ -139,7 +140,7 @@ describe("move: anchor vs inclusion", () => {
 			{
 				name: "transfer",
 				revert: async () => reverted,
-				call: () => racer.token.methods.transfer_private(bob.from, 5n, L, LIVE.path(L, BIRTH_NEXT.root)),
+				call: () => seed(racer.token.methods.transfer_private(bob.from, 5n, L, LIVE.path(L, BIRTH_NEXT.root))),
 			},
 			{ name: "shield", revert: () => revertUnder(BIRTH_NEXT, BIRTH), call: () => racer.token.methods.shield(racer.from, 4n) },
 			{ name: "request opening", revert: () => revertUnder(BIRTH, BIRTH_NEXT), call: () => racer.token.methods.open_request() },
@@ -158,7 +159,7 @@ describe("move: anchor vs inclusion", () => {
 
 		// Then two more spends that make change, each proven once the one before lands.
 		for (const [name, call] of [
-			["unshield", racer.token.methods.unshield(10n, L, next)],
+			["unshield", seed(racer.token.methods.unshield(10n, L, next))],
 			["partial ragequit", ragequit(racer, 10n)],
 		] as const) {
 			const p = await prove(racer, call)
