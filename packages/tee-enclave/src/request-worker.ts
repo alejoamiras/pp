@@ -2,7 +2,7 @@
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/worker_entry.ts.
 // Changed: file name, imports and formatting; Barretenberg boots without a structured reference string; the session's
 // signatures are asked of the main thread, and a worker signs nothing itself; the policy is a parameter, and
-// worker-entry.ts runs the image's; a worker collects its heap after every so many request bytes.
+// worker-entry.ts runs the image's; a worker collects its heap after every so many bytes of requests and answers.
 
 import { BackendType, Barretenberg, BarretenbergSync } from "@aztec-foundation/bb.js"
 
@@ -31,7 +31,8 @@ export async function serveWorker(port: MessagePort, policy: EnclavePolicy): Pro
 
 /**
  * Answers each request on `port` with `dispatcher`, and hands each cosign answer to `cosigner`. Every request gets
- * exactly one response; `collect` runs through one `collectionBudget` over the bytes of the requests answered.
+ * exactly one response; `collect` runs through one `collectionBudget` over the bytes of each request answered and of
+ * its answer.
  */
 export function serveRequests(
 	port: MessagePort,
@@ -45,12 +46,13 @@ export function serveRequests(
 			cosigner.answer(msg)
 			return
 		}
-		// processFrame never throws. The answer keeps the id alone, not the message, so the request's bytes can go once
-		// they are read.
+		// processFrame never throws. The answer keeps the id and a byte count, not the message, so the request's bytes
+		// can go once they are read. The count is the buffer the request arrived in, which can be larger than its view.
 		const { id, payload } = msg
+		const held = payload.buffer.byteLength
 		void processFrame(dispatcher, Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength)).then((response) => {
 			port.postMessage({ kind: "response", id, response } satisfies WorkerPoolMessage)
-			taken(payload.byteLength)
+			taken(held + response.length)
 		})
 	})
 }

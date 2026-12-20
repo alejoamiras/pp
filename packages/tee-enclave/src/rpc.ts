@@ -4,11 +4,12 @@
 // plaintext only, and signValidity, sealed only, each signing method through one policy signer, and refuses any other
 // method; a sealed response is padded to its own floor; LocalTeeSigner, PortalLink, PortalDomain, the
 // disclosed-domain checks and ANCHOR_HEADER are gone; params are parsed against the method table, once the frame is
-// within the method's size cap, a frame past the plaintext cap is parsed only if it is shaped as a sealed envelope, and a
-// sealed request past the sealed cap is refused before it is decoded; the server bounds its open connections and
-// in-flight requests and closes each
-// connection by a deadline; errors reach the wire as codes only, and stderr as a stage and a class name; the server, and
-// each worker through the same budget, collects its heap after every so many request bytes.
+// within the method's size cap, a frame past the plaintext cap is parsed only if it is shaped as a sealed envelope, a
+// smaller one only if its structure is within the plaintext cap, and a sealed request past the sealed cap is refused
+// before it is decoded; the server bounds its open connections and in-flight requests, stops reading a connection once
+// its frame is read, closes it once its answer is flushed and closes each connection by a deadline; errors reach the
+// wire as codes only, and stderr as a stage and a class name; the server, and each worker through the same budget,
+// collects its heap after every so many bytes of requests and answers.
 
 import {
 	RPC_METHODS,
@@ -61,6 +62,12 @@ const SEALED_REQUEST_MAX_BYTES = largestCap(SEALED_METHODS)
 const ENVELOPE_STRUCTURE_MAX = 8
 /** The largest request a wallet writes has 104,201; this admits more than twice that. */
 export const SEALED_REQUEST_STRUCTURE_MAX = 262_144
+/**
+ * For a frame within the plaintext cap. The largest settle request the schema takes (`largestSettleRequest` in
+ * `@pp/tee-policy`, serialized as a wallet sends it, which cosign-settle.test.ts checks against this) has 1,574; this
+ * admits more than twice that.
+ */
+export const PLAINTEXT_STRUCTURE_MAX = 4096
 
 /** Whether `frame` holds at most `max` of the bytes that open a JSON value or separate two. */
 function structuralAtMost(frame: Buffer, max: number): boolean {
@@ -121,9 +128,10 @@ export type ServerLimits = { maxConnections: number; deadlineMs: number }
 export const SERVER_LIMITS: ServerLimits = { maxConnections: 64, deadlineMs: 30_000 }
 
 /**
- * Request bytes a thread counts between two collections of its heap: about one largest sealed request, a 6.5 MiB
- * validity request sealed into an 8.7 MiB frame. A collection took 6 to 8 ms on the main thread and 18 to 28 ms on a
- * worker (means; up to 39 and 87 ms under CPU contention), so smaller requests share one.
+ * Bytes of requests and answers a thread counts between two collections of its heap: about one largest sealed request,
+ * a 6.5 MiB validity request sealed into an 8.7 MiB frame, so smaller requests share a collection. A collection took
+ * 6 to 10 ms on the main thread and 18 to 22 ms on a worker on average, 25 to 27 and 50 to 59 ms under CPU contention,
+ * and single ones up to 90 and 139 ms.
  */
 export const COLLECT_EVERY_BYTES = 8 * 1024 * 1024
 
@@ -135,16 +143,18 @@ export const COLLECT_EVERY_BYTES = 8 * 1024 * 1024
 export const collectGarbage = (): void => (globalThis as unknown as { Bun: { gc(sync: boolean): void } }).Bun.gc(true)
 
 /**
- * Returns a counter of request bytes that calls `collect` each time the count reaches another `COLLECT_EVERY_BYTES`.
- * Counting bytes, not waiting for idleness, collects however a thread's requests overlap and however they end, so
- * between two collections a thread's garbage is what was live at the first plus what those bytes allocate.
+ * Returns a counter of bytes that calls `collect` each time the count reaches another `COLLECT_EVERY_BYTES`, carrying
+ * the excess toward the next. Counting bytes, not waiting for idleness, collects however a thread's requests overlap and
+ * however they end: between two collections a thread's garbage is what was live at the first, plus what the requests
+ * counted since allocated (under `COLLECT_EVERY_BYTES`, and the one that crossed it), plus what requests still open
+ * allocated.
  */
 export function collectionBudget(collect: () => void = collectGarbage): (bytes: number) => void {
 	let since = 0
 	return (bytes) => {
 		since += bytes
 		if (since < COLLECT_EVERY_BYTES) return
-		since = 0
+		since -= COLLECT_EVERY_BYTES
 		collect()
 	}
 }
@@ -153,7 +163,8 @@ export function collectionBudget(collect: () => void = collectGarbage): (bytes: 
  * Bind a framed-RPC server to a socket. Every connection carries one request frame, gets one
  * response frame, then closes — matches the round-trip pattern the client transport expects.
  * A connection past `limits.maxConnections` is answered `BUSY` and closed. `collect` runs through one
- * `collectionBudget` over every byte the connections receive, of frames answered or closed early alike.
+ * `collectionBudget` over every byte the connections receive, of frames answered or closed early alike, and every
+ * byte of the answers they are sent.
  */
 export function startRpcServer(
 	handleRequest: FrameHandler,
@@ -202,13 +213,16 @@ function serveOne(socket: net.Socket, handleRequest: FrameHandler, answered: () 
 			frames = reader.push(chunk)
 		} catch {
 			handled = true
-			sendErrorAndClose(socket, new RpcError("REQUEST_MALFORMED"))
+			socket.pause()
+			sendErrorAndClose(socket, new RpcError("REQUEST_MALFORMED"), taken)
 			answered()
 			return
 		}
 		if (frames.length === 0) return
 		handled = true
-		respond(socket, handleRequest, frames[0]!)
+		// Nothing past the frame is read; the connection closes once its answer is flushed.
+		socket.pause()
+		respond(socket, handleRequest, frames[0]!, taken)
 			.catch((err) => {
 				logEnclaveError("respond", err)
 				socket.destroy()
@@ -217,7 +231,7 @@ function serveOne(socket: net.Socket, handleRequest: FrameHandler, answered: () 
 	})
 }
 
-async function respond(socket: net.Socket, handleRequest: FrameHandler, payload: Buffer): Promise<void> {
+async function respond(socket: net.Socket, handleRequest: FrameHandler, payload: Buffer, taken: (bytes: number) => void): Promise<void> {
 	let response: string
 	try {
 		response = await handleRequest(payload)
@@ -233,8 +247,8 @@ async function respond(socket: net.Socket, handleRequest: FrameHandler, payload:
 		logEnclaveError("frame", err)
 		framed = frame(encodeErrorResponse(new RpcError("UNAVAILABLE")))
 	}
-	socket.write(framed)
-	socket.end()
+	taken(framed.length)
+	socket.end(framed, () => socket.destroy())
 }
 
 /** Dispatch one request frame against a session and encode the response. Never throws. */
@@ -253,9 +267,8 @@ function withinCap(method: RpcMethod, bytes: number): void {
 }
 
 async function dispatchFrame(dispatcher: EnclaveDispatcher, payload: Buffer): Promise<string> {
-	if (payload.length > PLAINTEXT_REQUEST_MAX_BYTES && !structuralAtMost(payload, ENVELOPE_STRUCTURE_MAX)) {
-		throw new RpcError("REQUEST_MALFORMED")
-	}
+	const structureMax = payload.length > PLAINTEXT_REQUEST_MAX_BYTES ? ENVELOPE_STRUCTURE_MAX : PLAINTEXT_STRUCTURE_MAX
+	if (!structuralAtMost(payload, structureMax)) throw new RpcError("REQUEST_MALFORMED")
 	const req = await decodeRequest(payload.toString("utf8"))
 	if (req.kind === "plaintext") {
 		if (!dispatcher.isPlaintextAllowed(req.method)) throw new RpcError("METHOD_REFUSED")
@@ -287,13 +300,11 @@ async function dispatchInner(dispatcher: EnclaveDispatcher, innerPlaintext: Buff
 	}
 }
 
-function sendErrorAndClose(socket: net.Socket, err: unknown): void {
+function sendErrorAndClose(socket: net.Socket, err: unknown, taken: (bytes: number) => void): void {
 	logEnclaveError("frame", err)
-	try {
-		socket.write(frame(encodeErrorResponse(err)))
-	} finally {
-		socket.end()
-	}
+	const framed = frame(encodeErrorResponse(err))
+	taken(framed.length)
+	socket.end(framed, () => socket.destroy())
 }
 
 /**
