@@ -12,6 +12,7 @@ import {
 	type Repo,
 	reached,
 	SOURCE,
+	TEST,
 	unresolvedEdges,
 } from "./import-graph"
 import { SPEC_FILES } from "./enclave-closure"
@@ -23,7 +24,9 @@ import { SPEC_FILES } from "./enclave-closure"
  * `scripts/` included) loads its files, and what its runtime sources load stays inside it and `@pp/tee-policy`. What the
  * walk follows, and what it does not, is in `import-graph.ts`; an import it cannot follow in either package's reach
  * fails the fence. `@pp/tee-seal` is the client half of the enclave's envelope that a wallet page bundles, so its
- * sources load nothing beyond themselves and npm packages, and no Node or Bun module.
+ * sources load nothing beyond themselves and npm packages, and no Node or Bun module. `@pp/tee-seal/testing`, the
+ * recipient half a test holds in an enclave's place, is loaded only by end-to-end specs, the enclave's parity test and
+ * tee-seal's own tests.
  */
 const POLICY = "packages/tee-policy/"
 const SEAL_SRC = "packages/tee-seal/src/"
@@ -73,6 +76,21 @@ export function sealProblems(repo: Repo): string[] {
 		),
 		...unresolvedEdges(repo, files),
 	]
+}
+
+const SEAL_TESTING = "packages/tee-seal/src/testing.ts"
+const SEAL_TESTING_LOADERS = [/^apps\/web\/e2e\/[^/]+\.spec\.ts$/, /^packages\/tee-enclave\/src\/seal-parity\.test\.ts$/]
+
+/** Rule 5: every source but an end-to-end spec, the enclave's parity test and tee-seal's own tests that loads its test recipient. */
+export function sealTestingConsumers(repo: Repo): string[] {
+	const may = (f: string) => SEAL_TESTING_LOADERS.some((r) => r.test(f)) || (f.startsWith(SEAL_SRC) && TEST.test(f))
+	return repo.sources
+		.filter((f) => !may(f))
+		.flatMap((file) =>
+			edgesOf(repo, file)
+				.filter(({ target }) => target === SEAL_TESTING)
+				.map(({ spec }) => `${file} imports ${spec}`),
+		)
 }
 
 /** The dependencies in `sections` of the manifest in `dir` that `keep` holds for, as `<manifest> <section> "<key>": "<value>"`. */
@@ -158,16 +176,45 @@ describe("the fence's checks catch a violation", () => {
 		"apps/web/package.json": manifest("@pp/web"),
 		"apps/web/src/main.ts": `import { x } from "@pp/tee-policy/x"\nimport { o } from "@pp/other/nested"\nexport { x, o }`,
 		"scripts/check.ts": `import { x } from "../packages/tee-policy/src/x"\nexport { x }`,
-		"packages/tee-seal/package.json": manifest("@pp/tee-seal"),
+		"packages/tee-seal/package.json": manifest("@pp/tee-seal", { exports: { "./x": "./src/x.ts", "./testing": "./src/testing.ts" } }),
 		"packages/tee-seal/src/x.ts": `import { CipherSuite } from "@hpke/core"\nimport { y } from "./y"\nexport { CipherSuite, y }`,
 		"packages/tee-seal/src/y.ts": "export const y = 1",
-		"packages/tee-seal/src/x.test.ts": `import { test } from "bun:test"\ntest("t", () => {})`,
+		"packages/tee-seal/src/testing.ts": `import { y } from "./y"\nexport const t = y`,
+		"packages/tee-seal/src/x.test.ts": `import { test } from "bun:test"\nimport { t } from "./testing"\ntest("t", () => t)`,
+		"apps/web/e2e/seal.spec.ts": `import { t } from "@pp/tee-seal/testing"\nexport { t }`,
+		"packages/tee-enclave/src/seal-parity.test.ts": `import { t } from "@pp/tee-seal/testing"\nexport { t }`,
 	}
 
 	test("a clean layout passes all three, nested export conditions followed", () => {
 		const repo = fakeRepo(base)
 		expect(reached(repo, "apps/web/")).toContain("packages/other/src/x.ts")
-		expect([...policyProblems(repo), ...enclaveConsumers(repo), ...enclaveReach(repo), ...sealProblems(repo)]).toEqual([])
+		expect([
+			...policyProblems(repo),
+			...enclaveConsumers(repo),
+			...enclaveReach(repo),
+			...sealProblems(repo),
+			...sealTestingConsumers(repo),
+		]).toEqual([])
+	})
+
+	test("rule 5: the page, any other package, a non-spec e2e file or tee-seal's own sources loading the test recipient", () => {
+		const repo = fakeRepo({
+			...base,
+			"apps/web/src/main.ts": `import { t } from "@pp/tee-seal/testing"\nexport { t }`,
+			"apps/web/e2e/support.ts": `export { t } from "@pp/tee-seal/testing"`,
+			"apps/web/e2e/nested/deep.spec.ts": `import "@pp/tee-seal/testing"`,
+			"packages/other/src/x.test.ts": `import { t } from "../../tee-seal/src/testing"\nexport { t }`,
+			"packages/tee-enclave/src/other.test.ts": `import "@pp/tee-seal/testing"`,
+			"packages/tee-seal/src/x.ts": `import { t } from "./testing"\nexport { t }`,
+		})
+		expect(sealTestingConsumers(repo).sort()).toEqual([
+			"apps/web/e2e/nested/deep.spec.ts imports @pp/tee-seal/testing",
+			"apps/web/e2e/support.ts imports @pp/tee-seal/testing",
+			"apps/web/src/main.ts imports @pp/tee-seal/testing",
+			"packages/other/src/x.test.ts imports ../../tee-seal/src/testing",
+			"packages/tee-enclave/src/other.test.ts imports @pp/tee-seal/testing",
+			"packages/tee-seal/src/x.ts imports ./testing",
+		])
 	})
 
 	test("rule 4: a Node or Bun import, a workspace file, or an import the walk cannot follow, in tee-seal's reach", () => {
@@ -363,6 +410,11 @@ describe("the live repository", () => {
 	test("@pp/tee-seal loads nothing beyond its own sources and npm packages, and no Node or Bun module", () => {
 		expect(reached(repo, SEAL_SRC).size).toBeGreaterThan(0)
 		expect(sealProblems(repo)).toEqual([])
+	})
+
+	test("only end-to-end specs, the enclave's parity test and tee-seal's own tests load @pp/tee-seal/testing", () => {
+		expect(repo.sources).toContain(SEAL_TESTING)
+		expect(sealTestingConsumers(repo)).toEqual([])
 	})
 
 	test("SPEC_FILES is exactly what the policy's sources load from bridge-spec, so the image copies no file it never runs", () => {
