@@ -160,10 +160,17 @@ describe("enclave package store", () => {
 			"Worker on a path": 'new Worker("./w.ts")',
 			"a comment inside the call": 'const load = createRequire(import.meta.url)\nload(/* "ws" */ name)',
 			"a string mention": 'const s = "require(x)"',
+			"an exported require": 'export const x = require("viem")',
+			"an exported createRequire":
+				'import { createRequire } from "node:module"\nexport const r = createRequire(import.meta.url)\nr("viem")',
+			"an exported destructured require": "export const { require: r } = module\nr(d)",
+			"an exported string mention": 'export const s = "require(x)"',
+			"an exported default require": 'export default require("viem")',
 		}
 		const missed = Object.entries(unpinned).filter(([, source]) => runtimeLoads(source).length === 0)
 		expect(missed.map(([form]) => form)).toEqual([])
 		expect(runtimeLoads('new URL("./x.ts", import.meta.url,)')).toEqual(["url ./x.ts"])
+		expect(runtimeLoads(unpinned["an exported createRequire"] ?? "")).toContain("unrecognized createRequire")
 		expect(runtimeLoads('const load = createRequire(import.meta.url)\nload(/* "ws" */ name)')).toEqual([
 			"createRequire load",
 			"unrecognized load",
@@ -185,6 +192,8 @@ describe("enclave package store", () => {
 		const none = [
 			'import { join } from "node:path"',
 			'import type { Hex } from "viem"',
+			'export { createRequire } from "node:module"',
+			'export * as path from "node:path"',
 			'const site = new URL("https://example.org")',
 			"join(a, b)",
 		]

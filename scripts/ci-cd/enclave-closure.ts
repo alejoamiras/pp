@@ -82,10 +82,17 @@ function callAfter(js: string, at: number): string[] | undefined {
 	return js[open] === "(" ? splitArguments(argumentsAt(js, open)) : undefined
 }
 
-/** Whether `at` lies in an import or export declaration, which only names what the code then uses. */
+/**
+ * A whole line of Bun's printed output that only binds or re-exports names: `import` of a default, a namespace or a
+ * name list from a module, `export *` from a module, or an export list. Nothing in one can run a load.
+ */
+const DECLARATION =
+	/^(?:import\s+(?:[\w$]+\s*,\s*)?(?:\*\s*as\s+[\w$]+|\{[\w$\s,]*\})\s*from\s*"[^"\n]*"|import\s+[\w$]+\s+from\s*"[^"\n]*"|export\s*\*(?:\s*as\s+[\w$]+)?\s*from\s*"[^"\n]*"|export\s*\{[\w$\s,]*\}(?:\s*from\s*"[^"\n]*")?);$/
+
+/** Whether `at` lies on a DECLARATION line. */
 function inDeclaration(js: string, at: number): boolean {
-	const line = js.slice(js.lastIndexOf("\n", at) + 1, at)
-	return /^(?:import|export)\s[^(]*$/.test(line)
+	const next = js.indexOf("\n", at)
+	return DECLARATION.test(js.slice(js.lastIndexOf("\n", at) + 1, next === -1 ? undefined : next))
 }
 
 /** How a `URL` call reads: a load only when it resolves against `import.meta.url`. */
@@ -96,9 +103,9 @@ function urlSite(args: string[] | undefined): string | undefined {
 	return url === undefined ? "unrecognized URL" : `url ${url}`
 }
 
-/** How `createRequire` at `at` reads: only `const <name> = createRequire(import.meta.url)` names a site. */
+/** How `createRequire` at `at` reads: only a line `const <name> = createRequire(import.meta.url)`, never exported, names a site. */
 function createRequireSite(js: string, at: number): string {
-	const bound = /(?:^|[\s;])(?:const|let|var) (\w+) = $/.exec(js.slice(Math.max(0, at - 80), at))?.[1]
+	const bound = /^(?:const|let|var) (\w+) = $/.exec(js.slice(js.lastIndexOf("\n", at) + 1, at))?.[1]
 	const plain = /^createRequire\(import\.meta\.url\)(?!\s*\()/.test(js.slice(at))
 	return bound !== undefined && plain ? `createRequire ${bound}` : "unrecognized createRequire"
 }
