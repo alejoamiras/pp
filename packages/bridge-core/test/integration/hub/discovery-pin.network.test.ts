@@ -163,7 +163,7 @@ describe("discovery pin on a local network", () => {
 		const body = {
 			kind: "screened" as const,
 			linkHash: linkHashV1(link),
-			anchorBlockHash: word(await anchor.hash()),
+			anchorBlockHash: word(BigInt((await anchor.hash()).toString())),
 			requiredNullifiers: [word(await siloNullifier(stub, new Fr(REQUIRED)))],
 			siloedNoteHashes: [word(listed)],
 			exitMessageHashes: [],
