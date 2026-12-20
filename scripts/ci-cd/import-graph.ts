@@ -65,8 +65,12 @@ function exportOf(repo: Repo, name: string, sub: string): string | undefined {
 	return target !== undefined && repo.isFile(join(dir, target)) ? join(dir, target) : undefined
 }
 
-/** A relative or `@pp/*` specifier without the `?query` or `#hash` a bundler or Bun accepts on it: both load the same file. */
-const bareSpec = (spec: string) => (spec.startsWith(".") || spec.startsWith("@pp/") ? spec.replace(/[?#].*$/, "") : spec)
+/**
+ * A relative or `@pp/*` specifier without the `?query`, `#hash` or trailing slash Bun accepts on it, all of which load
+ * the same file.
+ */
+export const bareSpec = (spec: string) =>
+	spec.startsWith(".") || spec.startsWith("@pp/") ? spec.replace(/[?#].*$/, "").replace(/(.)\/+$/, "$1") : spec
 
 function edgeOf(repo: Repo, file: string, spec: string): Edge {
 	const path = bareSpec(spec)
