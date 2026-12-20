@@ -13,13 +13,20 @@ import { z } from "zod"
  */
 export const MAX_WIRE_STRING = 2048
 
-/** Whether no string anywhere in `v` is longer than `MAX_WIRE_STRING`; a walk, not recursion, so nesting costs no stack. */
+/**
+ * Whether no string anywhere in `v`, keys included, is longer than `MAX_WIRE_STRING`. A loop over an explicit stack:
+ * neither nesting nor a long array costs call stack.
+ */
 function stringsFit(v: unknown): boolean {
 	const pending = [v]
 	while (pending.length > 0) {
 		const x = pending.pop()
 		if (typeof x === "string" && x.length > MAX_WIRE_STRING) return false
-		if (x !== null && typeof x === "object") pending.push(...Object.values(x))
+		if (x === null || typeof x !== "object") continue
+		for (const [key, y] of Object.entries(x)) {
+			if (key.length > MAX_WIRE_STRING) return false
+			pending.push(y)
+		}
 	}
 	return true
 }
@@ -54,7 +61,7 @@ function headerStringsCanonical(header: unknown): boolean {
 	while (pending.length > 0) {
 		const [key, x] = pending.pop()!
 		if (typeof x === "string" && !DECIMAL_WORDS.has(key) && !HEADER_HEX.test(x)) return false
-		if (x !== null && typeof x === "object") pending.push(...Object.entries(x))
+		if (x !== null && typeof x === "object") for (const entry of Object.entries(x)) pending.push(entry)
 	}
 	return true
 }

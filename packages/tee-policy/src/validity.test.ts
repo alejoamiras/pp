@@ -243,6 +243,7 @@ describe("checkValidity, claims", () => {
 			["a tx effect field in decimal", [...tx, "txEffect", "txHash"], "1"],
 			["a tx sibling in decimal", [...tx, "siblingPath", 0], "1"],
 			["an over-long string at a path no schema names", ["memo"], overLong],
+			["an over-long key no schema names", [overLong], 1],
 		]
 		const parsed = await Promise.all(rows.map(async ([, path, value]) => (await onTheWire(req, [[path, value]])).success))
 		expect(Object.fromEntries(rows.map(([name], i) => [name, parsed[i]]))).toEqual(
