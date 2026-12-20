@@ -37,7 +37,14 @@ import {
 	siloedPrivateLogTag,
 	uniqueNoteHash,
 } from "./aztec/notes"
-import { decodeValidityLogsV1, decodeValidityPayloadV1, encodeValidityPayloadV1, validityLogsV1, validitySiloedTagV1 } from "./aztec/da"
+import {
+	decodeValidityLogsV1,
+	decodeValidityPayloadV1,
+	encodeValidityPayloadV1,
+	VALIDITY_FIELDS_PER_LOG,
+	validityLogsV1,
+	validitySiloedTagV1,
+} from "./aztec/da"
 import { type LinkCore, linkHashV1, linkPreimageV1 } from "./aztec/link"
 import { registerSecretHash, registerSignerContent, registerSignerLeaf, registerSignerPreimage } from "./aztec/register-signer"
 import { canonicalSignatureV1, type ValidityKind, type ValidityV1, validityDigestV1, validityPreimageV1 } from "./aztec/validity"
@@ -70,7 +77,7 @@ const FLOORS: Record<string, number> = {
 	in: 73,
 	out: 69,
 	ragequit: 71,
-	rejections: 49,
+	rejections: 50,
 	hash1: 20,
 	hash2: 19,
 	commitment: 17,
@@ -91,7 +98,7 @@ const FLOORS: Record<string, number> = {
 	validity: 18,
 	validitySignature: 9,
 	registerSigner: 12,
-	validityDiscovery: 20,
+	validityDiscovery: 22,
 }
 const TS_REJECTION_CODES = [
 	"SecretHashOutOfRange",
@@ -411,9 +418,16 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 		})
 	})
 
-	const discoveryRecord = (payload: bigint[]): ValidityV1 | undefined => {
+	// The token the keystone's discovery rows emit under; an empty payload means the transaction published no S1 logs.
+	const DISCOVERY_TOKEN: Hex = `0x${"70".padStart(64, "0")}`
+	const discoveryRecord = async (header: bigint[], payload: bigint[]): Promise<ValidityV1 | undefined> => {
+		const tag = await validitySiloedTagV1(DISCOVERY_TOKEN)
+		const chunks: bigint[][] = []
+		for (let i = 0; i < payload.length; i += VALIDITY_FIELDS_PER_LOG)
+			chunks.push([tag, ...payload.slice(i, i + VALIDITY_FIELDS_PER_LOG)])
+		const logs = payload.length === 0 ? [] : [[tag, ...header], ...chunks]
 		try {
-			return payload.length === 0 ? undefined : decodeValidityPayloadV1(payload)
+			return await decodeValidityLogsV1(logs, DISCOVERY_TOKEN)
 		} catch {
 			return undefined
 		}
@@ -440,7 +454,7 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 	async function discoveryVerdict(r: Row): Promise<number> {
 		const list = (k: string) => (r[k] as Hex[]).map(b)
 		const within = (items: readonly Hex[], set: bigint[]) => items.every((x) => b(x) !== 0n && set.includes(b(x)))
-		const v = discoveryRecord(list("payload"))
+		const v = await discoveryRecord(list("header"), list("payload"))
 		if (v === undefined) return 1
 		if (v.linkHash !== s(r.linkHash)) return 2
 		if (v.siloedNoteHashes.filter((h) => b(h) === b(r.siloedNoteHash)).length !== 1) return 3

@@ -63,7 +63,7 @@ unconstrained fn fits_u32(x: Field) -> bool {
 }
 
 /// The list of at most `M` items, at least `min`, whose length field is `p[at]`; whether it reads, and where the next
-/// list starts.
+/// list starts. Each bound is checked before the next uses the length: u32 arithmetic on an unchecked one overflows.
 unconstrained fn read_list<let M: u32>(
     p: BoundedVec<Field, MAX_VALIDITY_PAYLOAD>,
     at: u32,
@@ -77,7 +77,10 @@ unconstrained fn read_list<let M: u32>(
         ok = fits_u32(n);
         if ok {
             let n = n as u32;
-            ok = (n >= min) & (n <= M) & (at + 1 + n <= p.len());
+            ok = (n >= min) & (n <= M);
+            if ok {
+                ok = at + 1 + n <= p.len();
+            }
             if ok {
                 for j in 0..M {
                     if j < n {
@@ -131,7 +134,8 @@ pub unconstrained fn decode_validity_payload(p: BoundedVec<Field, MAX_VALIDITY_P
 
 /// The payload one transaction's private logs publish under `siloed_tag`, as `decodeValidityLogsV1` reads them: every
 /// log under the tag must be the one header or one of its chunks, in order, each of its exact length, and the payload
-/// must hash to the header's hash. None otherwise, a missing header included.
+/// must hash to the header's hash. None otherwise, a missing header included. The header's count and length are
+/// checked one bound at a time before any arithmetic uses them, since u32 arithmetic on unchecked values overflows.
 pub unconstrained fn validity_payload_from_logs<let L: u32>(
     logs: [PrivateLog; L],
     siloed_tag: Field,
@@ -152,8 +156,13 @@ pub unconstrained fn validity_payload_from_logs<let L: u32>(
                     count = h[2] as u32;
                     length = h[3] as u32;
                     hash = h[4];
-                    ok &= (count >= 1) & (count <= MAX_VALIDITY_CHUNKS) & (length <= count * VALIDITY_FIELDS_PER_LOG);
-                    ok &= (length + VALIDITY_FIELDS_PER_LOG - 1) / VALIDITY_FIELDS_PER_LOG == count;
+                    ok = (count >= 1) & (count <= MAX_VALIDITY_CHUNKS);
+                    if ok {
+                        ok = length <= count * VALIDITY_FIELDS_PER_LOG;
+                    }
+                    if ok {
+                        ok = (length + VALIDITY_FIELDS_PER_LOG - 1) / VALIDITY_FIELDS_PER_LOG == count;
+                    }
                 }
             } else if ok & (seen <= count) {
                 let left = length - payload.len();
@@ -172,7 +181,9 @@ pub unconstrained fn validity_payload_from_logs<let L: u32>(
             seen += 1;
         }
     }
-    ok &= (seen == 1 + count) & (count != 0);
+    if ok {
+        ok = (seen == 1 + count) & (count != 0);
+    }
     if ok {
         ok = validity_payload_hash(payload) == hash;
     }

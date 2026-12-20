@@ -363,10 +363,11 @@ const SECTION_TESTS: Record<string, (s: Sections) => string> = {
 	validityDiscovery: (s) =>
 		sectionTest(
 			"validity_discovery",
-			"(BoundedVec<Field, MAX_VALIDITY_PAYLOAD>, Field, Field, [Field; 2], Field, Field, Field, BoundedVec<Field, MAX_NULLIFIERS_PER_TX>, BoundedVec<Field, MAX_L2_TO_L1_MSGS_PER_TX>, Field, Field, bool, u8)",
+			"(BoundedVec<Field, MAX_VALIDITY_PAYLOAD>, [Field; VALIDITY_HEADER_LEN], Field, Field, [Field; 2], Field, Field, Field, BoundedVec<Field, MAX_NULLIFIERS_PER_TX>, BoundedVec<Field, MAX_L2_TO_L1_MSGS_PER_TX>, Field, Field, bool, u8)",
 			s.validityDiscovery.map((c) =>
 				tuple([
 					payloadOf(c.payload),
+					`[${c.header.map(n).join(", ")}]`,
 					n(c.teeRegistry),
 					n(c.teeL2Recipient),
 					halves(c.linkHash),
@@ -382,12 +383,12 @@ const SECTION_TESTS: Record<string, (s: Sections) => string> = {
 				]),
 			),
 			[
-				"        let (payload, registry, recipient, link_hash, chain_id, version, note, nullifiers, exits, leaf, index, root_matches, refusal) =",
+				"        let (payload, header, registry, recipient, link_hash, chain_id, version, note, nullifiers, exits, leaf, index, root_matches, refusal) =",
 				"            cases[i];",
 				"        let siloed_tag = compute_siloed_private_log_first_field(AztecAddress::from_field(0x70), VALIDITY_DA_TAG_V1);",
 				"        let mut effect = TxEffect::empty();",
 				"        if payload.len() > 0 {",
-				"            effect.private_logs = s1_logs(siloed_tag, validity_header(payload), payload);",
+				"            effect.private_logs = s1_logs(siloed_tag, header, payload);",
 				"        }",
 				"        for k in 0..nullifiers.len() {",
 				"            effect.nullifiers[k] = nullifiers.get(k);",

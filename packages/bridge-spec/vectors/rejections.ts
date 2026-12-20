@@ -212,6 +212,7 @@ export const REJECTIONS: readonly Rejection[] = [
 			["s1_no_required_nullifier", { payload: [...S1_PAYLOAD.slice(0, 14), 0n, 1n, 2n, 0n].map(w) }],
 			["s1_nullifiers_65", s1Payload({ 14: 65n })],
 			["s1_trailing_field", s1Payload({}, [0n])],
+			["s1_nullifiers_u32_max", s1Payload({ 14: (1n << 32n) - 1n })],
 		] as const
 	).map(([name, args]): Rejection => ({ name, fn: "decodeValidityPayload", langs: TS_NR, args, error: "DaMalformed" })),
 ]

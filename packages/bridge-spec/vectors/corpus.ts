@@ -8,10 +8,16 @@ import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { sha256 } from "@noble/hashes/sha2"
 import { type Hex, hexToBytes, parseSignature, serializeCompactSignature, signatureToCompactSignature } from "viem"
 import { privateKeyToAccount, sign as signHash } from "viem/accounts"
-import { encodeValidityPayloadV1, validityLogsV1, validitySiloedTagV1 } from "../src/aztec/da"
+import {
+	encodeValidityPayloadV1,
+	VALIDITY_FIELDS_PER_LOG,
+	validityLogsV1,
+	validityPayloadHashV1,
+	validitySiloedTagV1,
+} from "../src/aztec/da"
 import { type LinkCore, linkHashV1, linkPreimageV1 } from "../src/aztec/link"
 import { registerSecretHash, registerSignerContent, registerSignerLeaf, registerSignerPreimage } from "../src/aztec/register-signer"
-import { type ValidityBodyV1, validityDigestV1, validityPreimageV1 } from "../src/aztec/validity"
+import { VALIDITY_V1, type ValidityBodyV1, validityDigestV1, validityPreimageV1 } from "../src/aztec/validity"
 import {
 	birthId,
 	birthLabel,
@@ -727,8 +733,9 @@ const L1_TO_L2_TREE_HEIGHT = 36n
  * One protected output under its transaction's S1, as a PXE pinned to a link and TEE registry reads it: the first
  * check it fails, in discovery's order, or `taken`. The S1 lists the output once and is signed by a key the pinned
  * registry registered at its index; each row changes one thing. The index is a locator outside the digest, so an S1
- * moved to another index keeps its signature and fails registration. The middle row is refused, so a flipped verdict
- * there fails every suite.
+ * moved to another index keeps its signature and fails registration. Each row's `header` is the S1 header after its
+ * tag, the payload's own unless the row changes it. The middle row is refused, so a flipped verdict there fails every
+ * suite.
  */
 async function validityDiscoveryCases(fresh: string) {
 	const s = seeded("validityDiscovery", 0, fresh)
@@ -766,11 +773,15 @@ async function validityDiscoveryCases(fresh: string) {
 	}
 	const payload = (change: Partial<typeof record>) => encodeValidityPayloadV1({ ...record, ...change }).map(h32)
 	const R = DISCOVERY_REFUSALS
-	const rows: [string, Partial<typeof base>, number][] = [
+	const own = await headerOf(base.payload)
+	const U32_MAX = h32((1n << 32n) - 1n)
+	const rows: [string, Partial<typeof base & { header: Hex[] }>, number][] = [
 		["taken", {}, R.taken],
 		["taken_other_v", { payload: payload({ signature: `${signature.slice(0, 130)}${other}` as Hex }) }, R.taken],
 		["no_s1", { payload: [] }, R.da],
 		["s1_trailing_field", { payload: [...base.payload, h32(1n)] }, R.da],
+		["header_count_u32_max", { header: [own[0], U32_MAX, own[2], own[3]] as Hex[] }, R.da],
+		["header_length_u32_max", { header: [own[0], own[1], U32_MAX, own[3]] as Hex[] }, R.da],
 		["other_link", { linkHash: h32(BigInt(body.linkHash) ^ 1n) }, R.link],
 		["unlisted", { siloedNoteHash: h32(s.field()) }, R.listing],
 		["listed_twice", { payload: payload({ siloedNoteHashes: [base.siloedNoteHash, base.siloedNoteHash] }) }, R.listing],
@@ -788,7 +799,19 @@ async function validityDiscoveryCases(fresh: string) {
 		["body_changed", { payload: payload({ anchorBlockHash: h32(BigInt(body.anchorBlockHash) ^ 1n) }) }, R.signature],
 		["registered_stranger", { payload: payload({ signerKey: strangerKey }), registeredLeaf: await leaf(strangerKey) }, R.signature],
 	]
-	return rows.map(([name, change, refusal]) => ({ name, ...base, ...change, refusal: `0x0${refusal}` as Hex }))
+	return Promise.all(
+		rows.map(async ([name, change, refusal]) => {
+			const row = { ...base, ...change }
+			return { name, ...row, header: change.header ?? (await headerOf(row.payload)), refusal: `0x0${refusal}` as Hex }
+		}),
+	)
+}
+
+/** The S1 header after its tag, as `validityLogsV1` writes it for `payload`. */
+async function headerOf(payload: readonly Hex[]): Promise<Hex[]> {
+	const p = payload.map(BigInt)
+	const count = BigInt(Math.ceil(p.length / VALIDITY_FIELDS_PER_LOG))
+	return [BigInt(VALIDITY_V1), count, BigInt(p.length), await validityPayloadHashV1(p)].map(h32)
 }
 
 /**
