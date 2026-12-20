@@ -59,6 +59,7 @@ const QUOTED_ENCLAVE_PATH = /["'`][^"'`\n]*?(tee-enclave\/src\/[\w./-]+)[^"'`\n]
 const PATH_DATA: readonly string[] = [
 	"scripts/ci-cd/asp-reach.test.ts",
 	"scripts/ci-cd/enclave-image.test.ts",
+	"scripts/ci-cd/local-tee.test.ts",
 	"scripts/ci-cd/tee-fence.test.ts",
 	"scripts/ci-cd/vendored-provenance.test.ts",
 ]

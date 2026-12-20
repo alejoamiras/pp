@@ -1,6 +1,6 @@
 export { type BridgeClient, createBridgeClient } from "./bridge-client"
 export { MAX_NOTES_PER_BURN, ragequitChunks } from "./chunks"
-export type { WaitClaimableOptions } from "./claim"
+export type { ClaimDraft, WaitClaimableOptions } from "./claim"
 export {
 	BridgeClientError,
 	type BridgeClientErrorCode,

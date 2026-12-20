@@ -11,7 +11,7 @@ import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { deriveStorageSlotInMap } from "@aztec-labs/stdlib/hash"
 import { createPublicClient, createTestClient, http } from "viem"
 import { balanceOf } from "../../../../scripts/sandbox/context"
-import { chainOf, type Device, device as stackDevice } from "../../../../scripts/stack-actors"
+import { chainOf, type Device, sender, device as stackDevice } from "../../../../scripts/stack-actors"
 import { labelledTokenArtifact } from "../../../../src/artifacts"
 import { type AttachedStack, scratch } from "./stack"
 
@@ -47,6 +47,16 @@ export async function device(m: AttachedStack, name: string, o: { knowsFpc?: boo
 			}
 		},
 	}
+}
+
+/**
+ * A mined Ethereum self-transfer from the bridge sender: work the heartbeat owes two beats, so an idle stack, which mines
+ * nothing, moves both chains on.
+ */
+export async function oweBeats(m: AttachedStack): Promise<void> {
+	const l1 = await sender(m)
+	const hash = await l1.sendTransaction({ account: l1.account!, chain: l1.chain, to: l1.account!.address, value: 0n })
+	await createPublicClient({ transport: http(m.l1Rpc), ccipRead: false }).waitForTransactionReceipt({ hash })
 }
 
 /**

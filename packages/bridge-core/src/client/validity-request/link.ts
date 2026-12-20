@@ -1,0 +1,141 @@
+import { Fr } from "@aztec-labs/foundation/curves/bn254"
+import { FunctionSelector } from "@aztec-labs/stdlib/abi"
+import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import {
+	type ContractInstanceWithAddress,
+	computeContractAddressFromInstance,
+	computeInitializationHashFromEncodedArgs,
+} from "@aztec-labs/stdlib/contract"
+import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
+import { PublicKeys } from "@aztec-labs/stdlib/keys"
+import type { InstancePreimage, LinkProof, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
+import { type Registration, type RegistryClient, readRegistration } from "../../factory-registry"
+import type { StackManifest } from "../../stack-manifest"
+import { fail } from "./errors"
+import { isField, isLeafIndex, WORD } from "./ranges"
+
+/** `TokenBridgeHub`'s `constructor(ContractClassId, EthAddress, AztecAddress)`; a test pins it to the artifact. */
+export const HUB_CONSTRUCTOR = FunctionSelector.fromString("0x88522613")
+/** `AspRootRegistry`'s `constructor(AztecAddress, AztecAddress, AztecAddress)`; a test pins it to the artifact. */
+export const ASP_REGISTRY_CONSTRUCTOR = FunctionSelector.fromString("0x88522613")
+
+/**
+ * Every part of a validity request's link that does not depend on its anchor: `core`, and `proof` but the register
+ * message's witness, which `claimsValidityRequest` takes at the anchor from `registerKey` and `registerIndex`.
+ */
+export type ValidityLink = Pick<ValidityRequestV1, "core"> & {
+	proof: Omit<LinkProof, "register">
+	registerKey: Fr
+	registerIndex: bigint
+}
+
+type Bridge = NonNullable<StackManifest["bridge"]>
+
+/** What the link reads of a manifest; a `StackManifest` is one. */
+export type ValidityManifest = Pick<StackManifest, "chainId"> & {
+	pool: Pick<StackManifest["pool"], "asset">
+	bridge?: Pick<Bridge, "factory" | "portal" | "hub" | "token" | "registry" | "registryArgs" | "teeRegistry" | "teeL2Recipient">
+}
+
+export type ValidityLinkContext = {
+	/** The deployment; its TEE pin must be one `readTeePin` accepted, since `core` takes the pin's values unread. */
+	manifest: ValidityManifest
+	/** The rollup's version, as the node reports it (`rollupEndpointsOf`). */
+	rollupVersion: bigint
+	reader: RegistryClient
+	node: Pick<AztecNode, "getContract">
+}
+
+/** The node's instance at `address`, once it derives that address. */
+async function instanceAt(c: ValidityLinkContext, address: AztecAddress): Promise<ContractInstanceWithAddress> {
+	const instance = (await c.node.getContract(address)) ?? fail("INSTANCE_NOT_FOUND")
+	if (!(await computeContractAddressFromInstance(instance)).equals(address)) fail("NODE_INCONSISTENT")
+	return instance
+}
+
+/**
+ * `instance`'s preimage, once it was initialized by `selector` over `args` with no immutables, as the policy derives
+ * every address of the link.
+ */
+async function preimageOf(instance: ContractInstanceWithAddress, selector: FunctionSelector, args: Fr[]): Promise<InstancePreimage> {
+	const initializationHash = await computeInitializationHashFromEncodedArgs(selector, args)
+	if (!instance.initializationHash.equals(initializationHash) || !instance.immutablesHash.isZero()) fail("INSTANCE_MISMATCH")
+	return {
+		salt: instance.salt,
+		deployer: instance.deployer,
+		contractClassId: instance.originalContractClassId,
+		publicKeys: instance.publicKeys,
+		constructorArgs: args,
+	}
+}
+
+/**
+ * The link of every validity request on `c.manifest`'s deployment. `core` is the manifest's, with the pinned enclave
+ * registry and its Aztec recipient. The factory's registration of the pool's asset, read on L1, gives the token's
+ * words and the register message. The hub's preimage takes the token's class from the node's token instance and the
+ * factory and ASP registry from the manifest; the ASP registry's takes the constructor arguments the manifest recorded
+ * at deploy (`registryArgs`), never its current roles. Each preimage is checked against the node's instance, which
+ * must derive its own address, so a wrong argument fails here, not in the enclave.
+ * @throws ValidityRequestError `MANIFEST_INCOMPLETE`, `NOT_REGISTERED`, `INSTANCE_NOT_FOUND`, `INSTANCE_MISMATCH`,
+ *   `NODE_INCONSISTENT`; a failed L1 or node read throws as the reader or node does
+ */
+export async function validityLinkOf(c: ValidityLinkContext): Promise<ValidityLink> {
+	const b = c.manifest.bridge
+	if (!b?.teeRegistry || !b.teeL2Recipient || !b.registryArgs) return fail("MANIFEST_INCOMPLETE")
+	const r = b.registryArgs
+	const registration = (await readRegistration(c.reader, b.factory, c.manifest.pool.asset)) ?? fail("NOT_REGISTERED")
+	const [hub, token, registry] = [b.hub, b.token, b.registry].map((a) => AztecAddress.fromStringUnsafe(a)) as [
+		AztecAddress,
+		AztecAddress,
+		AztecAddress,
+	]
+	const tokenClassId = (await instanceAt(c, token)).originalContractClassId
+	const hubArgs = [tokenClassId, new Fr(BigInt(b.factory)), registry.toField()]
+	const hubPreimage = await preimageOf(await instanceAt(c, hub), HUB_CONSTRUCTOR, hubArgs)
+	const registryArgs = [r.admin, r.poster, r.birthIntake].map((a) => AztecAddress.fromStringUnsafe(a).toField())
+	const aspRegistryPreimage = await preimageOf(await instanceAt(c, registry), ASP_REGISTRY_CONSTRUCTOR, registryArgs)
+	return {
+		core: {
+			chainId: BigInt(c.manifest.chainId),
+			rollupVersion: c.rollupVersion,
+			teeRegistry: b.teeRegistry,
+			teeL2Recipient: b.teeL2Recipient,
+			hub: b.hub,
+			token: b.token,
+			portal: b.portal,
+		},
+		proof: {
+			erc20: c.manifest.pool.asset,
+			metadata: { nameWord: registration.nameWord, symbolWord: registration.symbolWord, decimals: registration.decimals },
+			hubPreimage,
+			aspRegistryPreimage,
+		},
+		...registerOf(registration),
+	}
+}
+
+/** The factory's register message and its leaf, once both are values the L1→L2 tree can hold. */
+function registerOf(r: Registration): Pick<ValidityLink, "registerKey" | "registerIndex"> {
+	const key = WORD.test(r.registerKey) && isField(BigInt(r.registerKey))
+	if (!key || typeof r.registerIndex !== "bigint" || !isLeafIndex(r.registerIndex)) return fail("NODE_INCONSISTENT")
+	return { registerKey: Fr.fromHexString(r.registerKey), registerIndex: r.registerIndex }
+}
+
+const copyPreimage = (p: InstancePreimage): InstancePreimage => ({
+	...p,
+	publicKeys: PublicKeys.fromBuffer(p.publicKeys.toBuffer()),
+	constructorArgs: [...p.constructorArgs],
+})
+
+/** `l` with every object and list of its own copied, public keys included; fields and addresses are values. */
+export const copyOf = (l: ValidityLink): ValidityLink => ({
+	core: { ...l.core },
+	proof: {
+		erc20: l.proof.erc20,
+		metadata: { ...l.proof.metadata },
+		hubPreimage: copyPreimage(l.proof.hubPreimage),
+		aspRegistryPreimage: copyPreimage(l.proof.aspRegistryPreimage),
+	},
+	registerKey: l.registerKey,
+	registerIndex: l.registerIndex,
+})

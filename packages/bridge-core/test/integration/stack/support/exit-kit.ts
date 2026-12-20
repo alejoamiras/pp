@@ -21,7 +21,7 @@ import { LOCAL_TIMING } from "../../../../src/client/timing"
 import type { BridgeReceipt, ExitStatus, ExitTicket } from "../../../../src/client/types"
 import { withOneOutputSeed } from "../../../../src/output-seed"
 import { memoryStore } from "../../../../src/test/client-fakes"
-import { type Account, account, type Device, device, type Owner, owner, seedOf, send, sender, sessionOf } from "./actors"
+import { type Account, account, type Device, device, type Owner, oweBeats, owner, seedOf, send, sender, sessionOf } from "./actors"
 import { attached, l1Client } from "./stack"
 
 /** Each status poll waits this long; the heartbeat ticks every 2 s. */
@@ -83,11 +83,22 @@ async function settleAtOn(m: Stack, t: ExitTicket, leafOf: ExitTicket): Promise<
 	return hash
 }
 
+/** One `ragequit` call per amount, all under `label` to `payee`, with one output seed and no fee payment. */
+async function ragequitCallsOn(m: Stack, payee: Address, label: bigint, amounts: readonly bigint[]): Promise<ExecutionPayload> {
+	const hub = AztecAddress.fromStringUnsafe(m.bridge.hub)
+	const token = AztecAddress.fromStringUnsafe(m.bridge.token)
+	const calls = await Promise.all(
+		amounts.map((a) => callPayload(tokenBridgeHubArtifact, hub, "ragequit", [token, EthAddress.fromString(payee), a, new Fr(label)])),
+	)
+	return withOneOutputSeed(mergeExecutionPayloads(calls), token)
+}
+
 /** The kit's reads and sends that need only the stack. */
 const reads = (m: Stack) => ({
 	settleContext: () => settleContextOn(m),
 	witness: (t: ExitTicket) => witnessOn(m, t),
 	settleAt: (t: ExitTicket, leafOf: ExitTicket) => settleAtOn(m, t, leafOf),
+	ragequitCalls: (payee: Address, label: bigint, amounts: readonly bigint[]) => ragequitCallsOn(m, payee, label, amounts),
 })
 
 /** One exit file's setup on the attached stack: a device its hooks start and stop, and the fixtures its cases share. */
@@ -114,10 +125,10 @@ export function exitKit(name: string) {
 
 	/**
 	 * One owner's deposit of `deposit`, bridged as `values` to one fresh account, each bridge spending
-	 * the change of the one before, so every bridged note carries the deposit's label. The account
-	 * claims them all in one sponsored transaction, after its own sponsored deployment.
+	 * the change of the one before, so every bridged note carries the deposit's label. Returns once
+	 * every bridge is claimable and the account is deployed, sponsored.
 	 */
-	async function claimed(deposit: bigint, values: readonly bigint[]) {
+	async function bridged(deposit: bigint, values: readonly bigint[]) {
 		const o: Owner = await owner(m, seed, [deposit])
 		const session: BridgeSession = await sessionOf(m, o)
 		const c = client()
@@ -133,20 +144,20 @@ export function exitKit(name: string) {
 		}
 		for (const r of receipts) await c.waitClaimable(r)
 		await holder.deploy()
-		await send(dev, holder.address, oneTransaction(await Promise.all(receipts.map((r) => c.claimPayload(session, r)))))
-		return { o, session, client: c, holder, label: o.notes[0]!.label }
+		return { o, session, client: c, holder, receipts, label: o.notes[0]!.label }
+	}
+
+	/** `bridged`'s notes, all claimed in one sponsored transaction. */
+	async function claimed(deposit: bigint, values: readonly bigint[]) {
+		const { receipts, ...rest } = await bridged(deposit, values)
+		const claims = await Promise.all(receipts.map((r) => rest.client.claimPayload(rest.session, r)))
+		await send(dev, rest.holder.address, oneTransaction(claims))
+		return rest
 	}
 
 	/** One sponsored transaction from `holder` holding one `ragequit` per amount, all under `label` to `payee`, and one seed. */
 	async function ragequit(holder: Account, payee: Address, label: bigint, amounts: readonly bigint[]) {
-		const hub = AztecAddress.fromStringUnsafe(m.bridge.hub)
-		const token = AztecAddress.fromStringUnsafe(m.bridge.token)
-		const calls = await Promise.all(
-			amounts.map((a) =>
-				callPayload(tokenBridgeHubArtifact, hub, "ragequit", [token, EthAddress.fromString(payee), a, new Fr(label)]),
-			),
-		)
-		return send(dev, holder.address, await sponsored(withOneOutputSeed(mergeExecutionPayloads(calls), token)))
+		return send(dev, holder.address, await sponsored(await ragequitCallsOn(m, payee, label, amounts)))
 	}
 
 	/** Polls `t`'s status until it is `want`; returns every status read, in order, without repeats. */
@@ -170,12 +181,10 @@ export function exitKit(name: string) {
 			const tip = await dev.node.getBlockData(await dev.node.getBlockNumber())
 			return Math.floor(Number(tip?.header.globalVariables.slotNumber) / Number(epochDuration))
 		}
-		const l1 = await sender(m)
 		for (let i = 0; i < 20; i++) {
 			if ((await tipEpoch()) > epoch) return
 			const before = await dev.node.getBlockNumber()
-			const hash = await l1.sendTransaction({ account: l1.account!, chain: l1.chain, to: l1.account!.address, value: 0n })
-			await chain.waitForTransactionReceipt({ hash })
+			await oweBeats(m)
 			for (let j = 0; (await dev.node.getBlockNumber()) <= before; j++) {
 				if (j === 60) throw new Error("no Aztec block followed an Ethereum transfer within 60 s")
 				await new Promise((r) => setTimeout(r, POLL_MS))
@@ -195,5 +204,20 @@ export function exitKit(name: string) {
 		}
 	}
 
-	return { m, seed, chain, dev: () => dev, client, clientWith, claimed, ragequit, until, intoLaterEpoch, balanceOf, timed, ...reads(m) }
+	return {
+		m,
+		seed,
+		chain,
+		dev: () => dev,
+		client,
+		clientWith,
+		bridged,
+		claimed,
+		ragequit,
+		until,
+		intoLaterEpoch,
+		balanceOf,
+		timed,
+		...reads(m),
+	}
 }

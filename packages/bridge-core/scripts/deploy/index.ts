@@ -2,6 +2,7 @@
 export { BindingMismatchError, type ExpectedBindings } from "../../src/generation-bindings"
 export { type DeployStep, readDeployJournal } from "../deploy-manifest"
 export {
+	DEPLOYED_BRIDGE_FIELDS,
 	type DeployBridgeOptions,
 	deployBridgeGeneration,
 	entriesPaused,

@@ -50,6 +50,14 @@ const PINNED: StackManifest = {
 	},
 }
 
+const RECORDED: StackManifest = {
+	...PINNED,
+	bridge: {
+		...(PINNED.bridge as NonNullable<StackManifest["bridge"]>),
+		registryArgs: { admin: aztec(18), poster: aztec(11), birthIntake: aztec(12) },
+	},
+}
+
 /** What a reader gets: the serialized text, decoded. */
 const decoded = (m: StackManifest) => JSON.parse(serializeStackManifest(m)) as Record<string, unknown>
 
@@ -58,6 +66,7 @@ describe("stack manifest", () => {
 		["full", FULL],
 		["pool-only", POOL_ONLY],
 		["enclave-pinned", PINNED],
+		["registry-recorded", RECORDED],
 	])("a %s manifest survives a round trip unchanged", (_name, m) => {
 		const text = serializeStackManifest(m)
 		expect(text.endsWith("}\n")).toBe(true)
@@ -194,6 +203,15 @@ describe("stack manifest", () => {
 			bridge: { ...(decoded(FULL).bridge as object), token: `0x${"cd".repeat(31)}` },
 		}
 		expect(() => parseStackManifest(both)).toThrow(/bridge\.token: expected a 32-byte.*l1Rpc: chain 31337 needs a loopback/)
+	})
+
+	it("refuses a registry record without every role, with another key, or with a role off the field", () => {
+		const args = (decoded(RECORDED).bridge as { registryArgs: Record<string, string> }).registryArgs
+		const { birthIntake: _, ...short } = args
+		for (const registryArgs of [short, { ...args, owner: aztec(19) }, { ...args, poster: `0x${"ff".repeat(32)}` }]) {
+			const bridge = { ...(decoded(RECORDED).bridge as object), registryArgs }
+			expect(() => parseStackManifest({ ...decoded(RECORDED), bridge })).toThrow(/bridge\.registryArgs/)
+		}
 	})
 
 	it("accepts a remote URL off chain 31337", () => {

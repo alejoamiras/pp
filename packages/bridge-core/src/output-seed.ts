@@ -1,6 +1,7 @@
 /** The capsule every transaction that writes a token's protected outputs carries. */
 import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
+import { poseidon2HashWithSeparator } from "@aztec-labs/foundation/crypto/poseidon"
 import { sha256ToField } from "@aztec-labs/foundation/crypto/sha256"
 import { Capsule, ExecutionPayload } from "@aztec-labs/stdlib/tx"
 
@@ -28,4 +29,19 @@ export function withOneOutputSeed(payload: ExecutionPayload, token: AztecAddress
 	const others = payload.capsules.filter((c) => !(c.contractAddress.equals(token) && c.storageSlot.equals(OUTPUT_SEED_SLOT)))
 	const capsules = [...others, outputSeedCapsule(token, seed)]
 	return new ExecutionPayload(payload.calls, payload.authWitnesses, capsules, payload.extraHashedArgs, payload.feePayer)
+}
+
+/** `DOM_SEP__PP_OUTPUT_RANDOMNESS` of `labelled_token/src/outputs.nr`: the ASCII word "pvr1". */
+export const OUTPUT_RANDOMNESS_SEPARATOR = 0x70767231
+
+/**
+ * The randomness the token gives the `k`-th protected output a transaction writes under `seed`, counting from 0 across
+ * every call frame of that token: `next_output_randomness` of `labelled_token/src/outputs.nr`. A claims-only
+ * transaction writes claim `i`'s minted note as output `i`.
+ * @throws on a zero seed, which the token refuses, or a `k` that is not a non-negative safe integer
+ */
+export function outputRandomness(seed: Fr, k: number): Promise<Fr> {
+	if (seed.isZero()) throw new Error("zero output seed")
+	if (!Number.isSafeInteger(k) || k < 0) throw new Error(`output index ${k} is not a non-negative integer`)
+	return poseidon2HashWithSeparator([seed, new Fr(k)], OUTPUT_RANDOMNESS_SEPARATOR)
 }
