@@ -300,7 +300,24 @@ const SECTION_TESTS: Record<string, (s: Sections) => string> = {
 				'        assert(compute_siloed_private_log_first_field(AztecAddress::from_field(token), VALIDITY_DA_TAG_V1) == siloed_tag, f"validity[{i}]");',
 			].join("\n"),
 		),
+	// A payload prefix long enough to hold the anchor's place, whatever words follow it.
+	validityAnchor: (s) =>
+		sectionTest(
+			"validity_anchor",
+			`([Field; ${ANCHOR_WINDOW}], Field)`,
+			s.validity.map((c) => tuple([`[${c.payload.slice(0, ANCHOR_WINDOW).map(n).join(", ")}]`, n(c.anchorBlockHash)])),
+			'        let (prefix, anchor) = cases[i];\n        assert(prefix[VALIDITY_ANCHOR_INDEX] == anchor, f"validity[{i}]");',
+		),
+	blockHeader: (s) =>
+		sectionTest(
+			"block_header",
+			`([Field; ${s.blockHeader[0]?.fields.length ?? 0}], Field)`,
+			s.blockHeader.map((c) => tuple([`[${c.fields.map(n).join(", ")}]`, n(c.hash)])),
+			'        let (fields, hash) = cases[i];\n        assert(BlockHeader::deserialize(fields).hash() == hash, f"blockHeader[{i}]");',
+		),
 }
+
+const ANCHOR_WINDOW = 8
 
 const arg = (r: Rejection, k: string) => n(r.args[k] as string)
 const wordPayee = (r: Rejection) => `EthAddress::deserialize([${arg(r, "payee")}])`
@@ -377,6 +394,9 @@ use pp_hash::validity_da::{
     MAX_VALIDITY_CHUNKS, MAX_VALIDITY_PAYLOAD, VALIDITY_DA_TAG_V1, VALIDITY_FIELDS_PER_LOG, VALIDITY_HEADER_LEN,
     validity_chunk, validity_chunk_count, validity_header,
 };
+use aztec::protocol::abis::block_header::BlockHeader;
+use aztec::protocol::traits::Hash;
+use pp_hash::validity_da::VALIDITY_ANCHOR_INDEX;
 `
 
 export function renderNoir(s: Sections): string {
@@ -400,6 +420,8 @@ export function renderNoir(s: Sections): string {
 		"messageNullifier",
 		"logTag",
 		"validityDa",
+		"validityAnchor",
+		"blockHeader",
 	]
 	const tests = order.map((k) => (SECTION_TESTS[k] as (s: Sections) => string)(s))
 	return `${HEADER}\n${[...tests, ...rejectionTests(s)].join("\n\n")}\n`

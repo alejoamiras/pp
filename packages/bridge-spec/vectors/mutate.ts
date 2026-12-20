@@ -44,6 +44,7 @@ const WIRE_TARGET: Record<string, string> = {
 	linkHash: "linkHash",
 	validity: "digest",
 	registerSigner: "leaf",
+	blockHeader: "hash",
 }
 
 /**
@@ -241,6 +242,7 @@ const NR_SECTION_OF: Record<string, string> = {
 	v1_note_hash: "noteHash",
 	v1_message_nullifier: "messageNullifier",
 	v1_log_tag: "logTag",
+	v1_block_header: "blockHeader",
 }
 
 /** Copies keystone and its path dependencies (no target/) so the generated module can be swapped. */
