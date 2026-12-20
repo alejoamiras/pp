@@ -8,10 +8,11 @@ import { checkSettle, cosignExitDigestV2 } from "@pp/tee-policy/settle"
 
 import { describe, expect, it } from "vitest"
 
-import { ENCRYPTED_OUTER_METHOD, RESPONSE_FLOOR_BYTES, RPC_METHODS } from "./codec"
+import { ENCRYPTED_OUTER_METHOD, RESPONSE_FLOOR_BYTES, RPC_METHODS, SEALED_RESPONSE_FLOOR_BYTES } from "./codec"
 import { PortCosigner, SettleCosigner, settleMemoKey } from "./cosigner"
 import { sealRequest } from "./encryption"
 import { Secp256k1Signer } from "./libsecp256k1-signer"
+import { ENCLAVE_POLICY, EnclavePolicySigner } from "./policy-signer"
 import { EnclaveSession, processFrame } from "./rpc"
 import { SignatureBudget } from "./signature-budget"
 import { SignerWithBudget } from "./signer-with-budget"
@@ -25,13 +26,17 @@ async function enclave(limit = 10) {
 	const budget = new SignatureBudget(limit)
 	const signer = new Secp256k1Signer(material.signingKey)
 	const cosigner = new SettleCosigner(new SignerWithBudget(signer, budget))
-	const session = new EnclaveSession(material, { cosign: async (c, n) => cosigner.cosign(c, n) })
+	const unused = () => Promise.reject(new Error("unused"))
+	const session = new EnclaveSession(
+		material,
+		new EnclavePolicySigner(ENCLAVE_POLICY, { cosign: async (c, n) => cosigner.cosign(c, n), signValidity: unused }),
+	)
 	const frameOf = (request: unknown, pad = "") => Buffer.from(jsonStringify({ method: "cosignSettle", params: request }) + pad)
 	const ask = (request: unknown, pad?: string) => processFrame(session, frameOf(request, pad))
 	return { material, budget, signer, cosigner, session, frameOf, ask }
 }
 
-const refusal = (code: string) => JSON.stringify({ ok: false, error: code }).padEnd(RESPONSE_FLOOR_BYTES, " ")
+const refusal = (code: string, floor = RESPONSE_FLOOR_BYTES) => JSON.stringify({ ok: false, error: code }).padEnd(floor, " ")
 
 describe("cosignSettle", () => {
 	it("co-signs a settle the policy passes, the signature recovering to the enclave's key, for one unit", async () => {
@@ -102,7 +107,7 @@ describe("cosignSettle", () => {
 		const body = jsonStringify({ method: ENCRYPTED_OUTER_METHOD, payload: seal.wirePayload.toString("base64") })
 		const outer = JSON.parse(await processFrame(session, Buffer.from(body)))
 		const inner = (await seal.openResponse(Buffer.from(outer.ciphertext, "base64"))).toString()
-		expect(inner).toBe(refusal("METHOD_REFUSED"))
+		expect(inner).toBe(refusal("METHOD_REFUSED", SEALED_RESPONSE_FLOOR_BYTES))
 		expect(budget.remaining()).toBe(10)
 	})
 

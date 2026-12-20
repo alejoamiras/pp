@@ -1,18 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/worker_data.test.ts.
 // Changed: Jest to Vitest; file name, imports and formatting; openEncryptedPayload takes no domain; the session takes a
-// cosigner, which opening and sealing never call.
+// cosigner, which opening and sealing never call; the worker data holds no signing key and no budget.
 
 import { sealRequest } from "./encryption"
 
 import { describe, expect, it } from "vitest"
 
 import { EnclaveSession } from "./rpc"
-import { SignatureBudget } from "./signature-budget"
 import { createEnclaveKeyMaterial, fromWorkerData, toWorkerData } from "./worker-data"
 
 const STUB_ATTESTATION_PROVIDER = {
 	attest: (userData: Buffer) => Promise.resolve(Buffer.concat([Buffer.from("stub-attestation:"), userData])),
+}
+
+/** Every value reachable from `root` through plain objects and arrays, with each typed array's buffer. */
+function* reachable(root: unknown): Generator<unknown> {
+	yield root
+	if (ArrayBuffer.isView(root)) yield root.buffer
+	else if (root !== null && typeof root === "object" && [Object.prototype, Array.prototype].includes(Object.getPrototypeOf(root)))
+		for (const value of Object.values(root)) yield* reachable(value)
 }
 
 describe("enclave key material worker round trip", () => {
@@ -20,9 +27,16 @@ describe("enclave key material worker round trip", () => {
 	// applies the same one, so this covers what workers actually receive.
 	it("survives the workerData structured clone", async () => {
 		const material = await createEnclaveKeyMaterial(STUB_ATTESTATION_PROVIDER)
-		const { material: cloned } = fromWorkerData(structuredClone(toWorkerData(material, new SignatureBudget(10))))
+		const { material: cloned } = fromWorkerData(structuredClone(toWorkerData(material)))
 
-		expect(cloned.signingKey.toString()).toBe(material.signingKey.toString())
+		// Workers sign nothing: neither the key's bytes nor the budget's shared counter reaches them. A view clones its whole
+		// buffer, so the buffers are searched, not the views.
+		const key = material.signingKey.toBuffer()
+		for (const value of reachable(structuredClone(toWorkerData(material)))) {
+			expect(value).not.toBeInstanceOf(SharedArrayBuffer)
+			if (value instanceof ArrayBuffer) expect(Buffer.from(value).includes(key)).toBe(false)
+		}
+		expect("signingKey" in cloned).toBe(false)
 		expect(cloned.attestation.attestation.equals(material.attestation.attestation)).toBe(true)
 		expect(cloned.attestation.userData).toEqual(material.attestation.userData)
 		expect(cloned.encryptionKeypair.publicKey).toEqual(material.encryptionKeypair.publicKey)
@@ -30,9 +44,10 @@ describe("enclave key material worker round trip", () => {
 
 	it("opens requests sealed to the original public key with the cloned CryptoKey, and seals readable responses", async () => {
 		const material = await createEnclaveKeyMaterial(STUB_ATTESTATION_PROVIDER)
-		const workerData = structuredClone(toWorkerData(material, new SignatureBudget(10)))
+		const workerData = structuredClone(toWorkerData(material))
 		const { material: cloned } = fromWorkerData(workerData)
-		const session = new EnclaveSession(cloned, { cosign: () => Promise.reject(new Error("unused")) })
+		const unused = () => Promise.reject(new Error("unused"))
+		const session = new EnclaveSession(cloned, { cosignSettle: unused, signValidity: unused })
 
 		const sealed = await sealRequest(material.encryptionKeypair.publicKey, Buffer.from("ping"))
 		const opened = await session.openEncryptedPayload(sealed.wirePayload)
