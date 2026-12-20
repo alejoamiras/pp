@@ -46,8 +46,8 @@ test("native Node loads every entry with the exports Bun sees, by import and by 
 	}
 }, 60_000)
 
-// Node, unlike Bun, keeps each realpath its own module instance: the SDK's error checks hold only if
-// the client is built from the viem its build imports there too.
+// Each copy of viem is its own module instance under Node as under Bun, and Node resolves the SDK's build on
+// its own: the SDK's error checks must hold for this client there too.
 test("under native Node, the SDK splits on a -32602 from the client pp-env builds it", async () => {
 	const { code, stdout, stderr } = await node(
 		`import { createServer } from "node:http"

@@ -76,7 +76,8 @@ const contractsOn = async (chain: Chain) =>
 /** The vault's deposits over `blocks` blocks from the deploy block: one log window of the SDK's scan. */
 const depositsOver = async (chain: Chain, blocks: bigint) =>
 	(await contractsOn(chain)).poolVaultInteractor.getDepositedEvents(toHex(deployBlock), toHex(deployBlock + blocks - 1n))
-const msSince = (t0: number) => performance.now() - t0
+/** From the stub's first log read until now: the reads' cost, without the client's setup or Poseidon's start. */
+const sinceFirstRead = (chain: Chain) => performance.now() - (chain.reads[0]?.at ?? Number.NaN)
 
 test("pp-env's SDK-facing viem is the module the SDK's build imports", () => {
 	expect(realpathSync(SDK_VIEM_PATH)).toBe(sdkViemPath)
@@ -142,20 +143,20 @@ test(
 )
 
 test(
-	"a persistent 429 costs a log window at most 8 requests and 8 s",
+	"a persistent 429 costs a log window 8 requests and under 9 s",
 	async () => {
 		const chain = cappedChain({ tooMany: Number.POSITIVE_INFINITY })
 		try {
-			const t0 = performance.now()
 			const err = await depositsOver(chain, 100n).then(
 				() => undefined,
 				(e: unknown) => e,
 			)
-			const ms = msSince(t0)
+			const ms = sinceFirstRead(chain)
 			expect(err).toBeDefined()
-			// 4 SDK attempts of 2 requests: 4 × 150 ms of transport backoff, then 1 + 2 + 3 s of the SDK's.
+			// 4 SDK attempts of 2 requests: 4 × 150 ms of transport backoff and 1 + 2 + 3 s of the SDK's, 6.6 s in all
+			// (16 requests and 10.2 s at viem's 3 retries).
 			expect(chain.count("429")).toBe(8)
-			expect(ms).toBeLessThan(8_000)
+			expect(ms).toBeLessThan(9_000)
 		} finally {
 			await chain.stop()
 		}
@@ -168,10 +169,12 @@ test(
 	async () => {
 		const chain = cappedChain({ tooMany: 1, retryAfter: "3600" })
 		try {
-			const t0 = performance.now()
 			await depositsOver(chain, 100n)
-			expect(chain.served).toHaveLength(1)
-			expect(msSince(t0)).toBeLessThan(7_000)
+			expect(chain.reads.map((r) => r.answer)).toEqual(["429", "served"])
+			const [limited, served] = chain.reads.map((r) => r.at) as [number, number]
+			// The clamped 5 s: not viem's 150 ms backoff, which a dropped header would leave, and not the hour.
+			expect(served - limited).toBeGreaterThanOrEqual(4_500)
+			expect(served - limited).toBeLessThan(7_000)
 		} finally {
 			await chain.stop()
 		}
@@ -184,16 +187,16 @@ test(
 	async () => {
 		const chain = cappedChain({ limitExceeded: true })
 		try {
-			const t0 = performance.now()
 			const err = await depositsOver(chain, 100n).then(
 				() => undefined,
 				(e: unknown) => e,
 			)
-			const ms = msSince(t0)
+			const ms = sinceFirstRead(chain)
 			expect(err).toBeDefined()
-			// The SDK halves 100 blocks to 1 before it gives up (8 ranges); the transport retries -32005 once each.
+			// The SDK halves 100 blocks to 1 before it gives up (8 ranges); the transport retries -32005 once each after
+			// 150 ms, 1.2 s in all (8.4 s at viem's 3 retries).
 			expect(chain.count("-32005")).toBe(16)
-			expect(ms).toBeLessThan(3_000)
+			expect(ms).toBeLessThan(4_000)
 		} finally {
 			await chain.stop()
 		}
