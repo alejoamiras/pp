@@ -27,6 +27,8 @@ describe("immutablesOf", () => {
 
 	it("refuses code of another length, another byte outside the immutables, or two reads of one immutable that disagree", () => {
 		expect(immutablesOf(bytesToHex(new Uint8Array([...code(1, 2), 0])), expected)).toBeUndefined()
+		expect(immutablesOf(bytesToHex(code(1, 2).subarray(1)), expected)).toBeUndefined()
+		expect(immutablesOf("0x", expected)).toBeUndefined()
 		expect(immutablesOf(bytesToHex(code(1, 2, 1, 0xef)), expected)).toBeUndefined()
 		expect(immutablesOf(bytesToHex(code(1, 2, 3)), expected)).toBeUndefined()
 	})

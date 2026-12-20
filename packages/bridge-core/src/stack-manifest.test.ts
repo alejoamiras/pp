@@ -155,10 +155,29 @@ describe("stack manifest", () => {
 	})
 
 	it.each([
-		["part of the enclave pin", { pcr0Hash: undefined }, "bridge.teeRegistry: teeRegistry, pcr0Hash and teeL2Recipient come together"],
+		...(
+			[
+				["teeRegistry"],
+				["pcr0Hash"],
+				["teeL2Recipient"],
+				["teeRegistry", "pcr0Hash"],
+				["teeRegistry", "teeL2Recipient"],
+				["pcr0Hash", "teeL2Recipient"],
+			] as const
+		).map((left): [string, Record<string, undefined>, string] => [
+			`an enclave pin without ${left.join(" and ")}`,
+			Object.fromEntries(left.map((k) => [k, undefined])),
+			"bridge.teeRegistry: teeRegistry, pcr0Hash and teeL2Recipient come together",
+		]),
 		["a zero registry", { teeRegistry: evm(0) }, "bridge.teeRegistry: teeRegistry must not be zero"],
 		["a zero PCR0 hash", { pcr0Hash: aztec(0) }, "bridge.pcr0Hash: pcr0Hash must not be zero"],
+		["a zero L2 recipient", { teeL2Recipient: aztec(0) }, "bridge.teeL2Recipient: teeL2Recipient must not be zero"],
 		["the debug image's PCR0 hash", { pcr0Hash: DEBUG_MODE_PCR0_HASH }, "bridge.pcr0Hash: pcr0Hash is the debug image's"],
+		[
+			"the debug image's PCR0 hash in capitals",
+			{ pcr0Hash: `0x${DEBUG_MODE_PCR0_HASH.slice(2).toUpperCase()}` },
+			"bridge.pcr0Hash: pcr0Hash is the debug image's",
+		],
 	])("refuses %s", (_name, change, message) => {
 		const bridge = Object.fromEntries(
 			Object.entries({ ...(decoded(PINNED).bridge as object), ...change }).filter(([, v]) => v !== undefined),
