@@ -20,6 +20,7 @@ const VENDORED_TS = ["packages/tee-policy/src", "packages/tee-enclave/src"]
 /** Sources under VENDORED_TS this repository wrote; every other file there is vendored. */
 const AUTHORED_TS = [
 	"packages/tee-enclave/src/attestation/user-data.test.ts",
+	"packages/tee-enclave/src/child-enclave-reap.test.ts",
 	"packages/tee-enclave/src/cosign-settle.test.ts",
 	"packages/tee-enclave/src/cosigner.ts",
 	"packages/tee-enclave/src/enclave-process.test.ts",

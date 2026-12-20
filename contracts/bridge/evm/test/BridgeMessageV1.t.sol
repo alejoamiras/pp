@@ -48,6 +48,50 @@ contract BridgeMessageV1Test is Test {
     uint256 internal constant REJECTIONS = 37;
     uint256 internal constant SOL_REJECTIONS = 21;
 
+    // A section's rows, decoded by `_rows` in one cheatcode call: every call is handed the whole file, so its cost
+    // grows with the file's size, and a call per field would multiply that by the section's rows and fields.
+    struct TagRow {
+        string ascii;
+        string name;
+        bytes32 value;
+    }
+
+    struct DataRow {
+        bytes data;
+        bytes32 secretHash;
+    }
+
+    struct InRow {
+        uint256 amount;
+        uint256 changeCommitment;
+        bytes32 content;
+        uint256 nullifier;
+        bytes preimage;
+    }
+
+    struct OutRow {
+        uint256 amount;
+        bytes32 content;
+        address payee;
+        bytes preimage;
+    }
+
+    struct RagequitRow {
+        uint256 amount;
+        bytes32 content;
+        uint256 label;
+        address payee;
+        bytes preimage;
+    }
+
+    string internal constant TAG_ROW = "TagRow(string ascii,string name,bytes32 value)";
+    string internal constant DATA_ROW = "DataRow(bytes data,bytes32 secretHash)";
+    string internal constant IN_ROW =
+        "InRow(uint256 amount,uint256 changeCommitment,bytes32 content,uint256 nullifier,bytes preimage)";
+    string internal constant OUT_ROW = "OutRow(uint256 amount,bytes32 content,address payee,bytes preimage)";
+    string internal constant RAGEQUIT_ROW =
+        "RagequitRow(uint256 amount,bytes32 content,uint256 label,address payee,bytes preimage)";
+
     BridgeMessageV1Harness internal h;
     string internal json;
 
@@ -64,8 +108,8 @@ contract BridgeMessageV1Test is Test {
         return string.concat(section, "[", vm.toString(i), "]");
     }
 
-    function _uint(string memory section, uint256 i, string memory field) internal view returns (uint256) {
-        return vm.parseJsonUint(json, _key(section, i, field));
+    function _rows(string memory section, string memory rowType) internal view returns (bytes memory) {
+        return vm.parseJsonTypeArray(json, string.concat(".", section), rowType);
     }
 
     function test_counts() public view {
@@ -86,41 +130,43 @@ contract BridgeMessageV1Test is Test {
             BridgeMessageV1.PP_BRIDGE_OUT_V1,
             BridgeMessageV1.PP_BRIDGE_RAGEQUIT_V1
         ];
+        TagRow[] memory rows = abi.decode(_rows("tags", TAG_ROW), (TagRow[]));
         for (uint256 i = 0; i < TAGS; i++) {
-            assertEq(tags[i], vm.parseJsonBytes32(json, _key("tags", i, "value")), _at("tags", i));
+            assertEq(tags[i], rows[i].value, _at("tags", i));
         }
     }
 
     function test_data() public view {
+        DataRow[] memory rows = abi.decode(_rows("data", DATA_ROW), (DataRow[]));
         for (uint256 i = 0; i < DATA; i++) {
-            bytes32 secretHash = vm.parseJsonBytes32(json, _key("data", i, "secretHash"));
-            assertEq(h.bridgeData(secretHash), vm.parseJsonBytes(json, _key("data", i, "data")), _at("data", i));
+            assertEq(h.bridgeData(rows[i].secretHash), rows[i].data, _at("data", i));
         }
     }
 
     function test_in() public view {
+        InRow[] memory rows = abi.decode(_rows("in", IN_ROW), (InRow[]));
         for (uint256 i = 0; i < IN; i++) {
-            (uint256 n, uint256 c, uint256 a) = (_uint("in", i, "nullifier"), _uint("in", i, "changeCommitment"), _uint("in", i, "amount"));
-            assertEq(h.bridgeContentPreimage(n, c, a), vm.parseJsonBytes(json, _key("in", i, "preimage")), _at("in", i));
-            assertEq(h.bridgeContent(n, c, a), vm.parseJsonBytes32(json, _key("in", i, "content")), _at("in", i));
+            InRow memory r = rows[i];
+            assertEq(h.bridgeContentPreimage(r.nullifier, r.changeCommitment, r.amount), r.preimage, _at("in", i));
+            assertEq(h.bridgeContent(r.nullifier, r.changeCommitment, r.amount), r.content, _at("in", i));
         }
     }
 
     function test_out() public view {
+        OutRow[] memory rows = abi.decode(_rows("out", OUT_ROW), (OutRow[]));
         for (uint256 i = 0; i < OUT; i++) {
-            (address payee, uint256 a) = (vm.parseJsonAddress(json, _key("out", i, "payee")), _uint("out", i, "amount"));
-            assertEq(h.exitContentPreimage(payee, a), vm.parseJsonBytes(json, _key("out", i, "preimage")), _at("out", i));
-            assertEq(h.exitContent(payee, a), vm.parseJsonBytes32(json, _key("out", i, "content")), _at("out", i));
+            OutRow memory r = rows[i];
+            assertEq(h.exitContentPreimage(r.payee, r.amount), r.preimage, _at("out", i));
+            assertEq(h.exitContent(r.payee, r.amount), r.content, _at("out", i));
         }
     }
 
     function test_ragequit() public view {
+        RagequitRow[] memory rows = abi.decode(_rows("ragequit", RAGEQUIT_ROW), (RagequitRow[]));
         for (uint256 i = 0; i < RAGEQUIT; i++) {
-            address payee = vm.parseJsonAddress(json, _key("ragequit", i, "payee"));
-            (uint256 a, uint256 label) = (_uint("ragequit", i, "amount"), _uint("ragequit", i, "label"));
-            bytes memory pre = vm.parseJsonBytes(json, _key("ragequit", i, "preimage"));
-            assertEq(h.ragequitContentPreimage(payee, a, label), pre, _at("ragequit", i));
-            assertEq(h.ragequitContent(payee, a, label), vm.parseJsonBytes32(json, _key("ragequit", i, "content")), _at("ragequit", i));
+            RagequitRow memory r = rows[i];
+            assertEq(h.ragequitContentPreimage(r.payee, r.amount, r.label), r.preimage, _at("ragequit", i));
+            assertEq(h.ragequitContent(r.payee, r.amount, r.label), r.content, _at("ragequit", i));
         }
     }
 
