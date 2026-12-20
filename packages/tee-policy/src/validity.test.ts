@@ -10,11 +10,13 @@ import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
 import { toWord, utf8 } from "@pp/bridge-spec/aztec/register-hash"
 import { describe, expect, it } from "vitest"
 import { type ClaimsChange, claimsWorld, type Deposit, expectedLists, METADATA, withEveryPart } from "../fixtures/claims-world"
+import { SYNTHETIC_CORE, settleWorld } from "../fixtures/synthetic"
 import { slotOf } from "../fixtures/wire"
+import { TxEffectsAtAnchorHintsSchema } from "./hints"
 import { HUB_CONSTRUCTOR, TOKEN_CONSTRUCTOR } from "./link"
 import type { InstancePreimage, ValidityRequestV1 } from "./policy-signer"
 import { CLAIM_REFUSALS, KIND_REFUSALS, LINK_REFUSALS, ValidityRefusedError } from "./refusals"
-import { ValidityRequestV1Schema } from "./requests"
+import { CompleteAddressSchema, SettleRequestV2Schema, ValidityRequestV1Schema } from "./requests"
 import { checkValidity, PRIVATE_BALANCES_SLOT } from "./validity"
 
 type Hex = `0x${string}`
@@ -206,6 +208,13 @@ describe("checkValidity, claims", () => {
 			["a viewing key off the curve", w.request, ["proof", "hubPreimage", "publicKeys", "ivpkM"], `0x${word(1n)}${word(1n)}`],
 			["a viewing key at infinity", w.request, ["proof", "hubPreimage", "publicKeys", "ivpkM"], `0x${atInfinity}`],
 			["a spend owner's viewing key at infinity", everyPart, [...spend, "owner"], ownerAtInfinity],
+			["a timestamp in more digits than a u64 has", w.request, ["anchor", "globalVariables", "timestamp"], `${"0".repeat(100_000)}1`],
+			[
+				"a spend's tx leaf in more digits than its tree has",
+				everyPart,
+				[...spend, "creation", "tx", "txEffectsHints", "leafIndex"],
+				"9".repeat(100_000),
+			],
 			[
 				"a spend's transaction block before time",
 				everyPart,
@@ -214,5 +223,38 @@ describe("checkValidity, claims", () => {
 			],
 		]
 		for (const [name, req, path, value] of unparsed) expect((await onTheWire(req, [[path, value]])).success, name).toBe(false)
+	})
+
+	it("leaves no address check running once a request has failed to parse", async () => {
+		const req = await withEveryPart(await world(1))
+		const owner = req.spends[0]!.owner
+		const unheard: unknown[] = []
+		const listen = (e: unknown) => unheard.push(e)
+		process.on("unhandledRejection", listen)
+		try {
+			// The owner's keys derive no address, and a later field fails synchronously, before that check settles.
+			const parsed = await onTheWire(req, [
+				[["spends", 0, "owner"], owner.toString().replace(owner.publicKeys.ivpkM.toBuffer().toString("hex"), "00".repeat(64))],
+				[["claims", 0, "salt"], `0x${"ff".repeat(32)}`],
+			])
+			expect(parsed.success).toBe(false)
+			await new Promise((settled) => setTimeout(settled, 500))
+		} finally {
+			process.off("unhandledRejection", listen)
+		}
+		expect(unheard).toEqual([])
+	})
+
+	it("checks every request part but a complete address synchronously, so no other check can outlive a failed parse", async () => {
+		// A synchronous parse throws at the first promise any check returns, SDK schemas' included.
+		const wire = (v: unknown) => JSON.parse(jsonStringify(v))
+		const req = await withEveryPart(await world(1))
+		const { request: settle } = await settleWorld(SYNTHETIC_CORE)
+		const ancestor = { kind: "txBlockIsAncestorOfAnchor", archiveMembershipWitness: settle.tx.archiveMembershipWitness }
+		expect(() => ValidityRequestV1Schema.parse(wire({ ...req, spends: [] }))).not.toThrow()
+		expect(() => TxEffectsAtAnchorHintsSchema.parse(wire(req.spends[0]!.creation.tx))).not.toThrow()
+		expect(() => TxEffectsAtAnchorHintsSchema.parse(wire({ ...req.spends[0]!.creation.tx, anchorRelation: ancestor }))).not.toThrow()
+		expect(() => SettleRequestV2Schema.parse(wire(settle))).not.toThrow()
+		expect(() => CompleteAddressSchema.parse(req.spends[0]!.owner.toString())).toThrow(/asynchronous|Promise|async/i)
 	})
 })

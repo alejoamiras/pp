@@ -100,6 +100,25 @@ async function outcome(wire: unknown): Promise<string> {
 	)
 }
 
+/** The outcomes of `b` with each edge value at each leaf, one change at a time; a raw throw names its change. */
+async function sweep(key: string, b: Base): Promise<Set<string>> {
+	const seen = new Set<string>()
+	// A witness's later siblings parse and hash as its first does.
+	for (const leaf of b.at.filter((l) => (l.word ?? 0) <= 1)) {
+		for (const value of edgesOf(slotOf(b.wire, leaf.path).value, leaf)) {
+			const changed = structuredClone(b.wire)
+			apply(changed, { leaf, value })
+			const shown = value instanceof Uint8Array ? Buffer.from(value).toString("hex") : String(value)
+			seen.add(
+				await outcome(changed).catch((e: unknown) => {
+					throw new Error(`${key} ${nameOf(leaf)} = ${shown}: ${e}`)
+				}),
+			)
+		}
+	}
+	return seen
+}
+
 function baseOf(wire: unknown): Base {
 	const at = leaves(wire, [], new Set(["kind"]))
 	const hasAsp = slotOf(wire, ["asp"]).value !== undefined
@@ -120,12 +139,11 @@ describe("validity policy properties", () => {
 		bases.everyPart = baseOf(JSON.parse(jsonStringify(await withEveryPart(w))))
 	})
 
-	// Each base names outcomes its runs must reach, so a generator that stops reaching a stage fails here.
 	const cases = [
-		["claims", "a claims request", ["signed", "unparsed", "S1_LINK_REGISTER", "S1_CLAIM_MESSAGE", "S1_CLAIM_OUTPUT"]],
-		["everyPart", "a request with a spend, an exit and an ASP part", ["unparsed", "S1_KIND_PARTS"]],
+		["claims", "a claims request"],
+		["everyPart", "a request with a spend, an exit and an ASP part"],
 	] as const
-	for (const [key, base, reached] of cases) {
+	for (const [key, base] of cases) {
 		const name = `signs or refuses every request the schema takes near ${base}, and throws nothing else`
 		const runs = propertyParams(import.meta.url, name, 150, 120_000)
 		it(
@@ -137,7 +155,6 @@ describe("validity policy properties", () => {
 					return anyLike(slotOf(b.wire, leaf.path).value, leaf).map((value): Change => ({ leaf, value }))
 				})
 				const sized = fc.record({ r: fc.constantFrom(...b.resizes), at: fc.nat() }).map(({ r, at }): Resize => ({ ...r, at }))
-				const seen = new Set<string>()
 				await fc.assert(
 					fc.asyncProperty(
 						fc.array(change, { minLength: 1, maxLength: 3 }),
@@ -146,30 +163,25 @@ describe("validity policy properties", () => {
 							const changed = structuredClone(b.wire)
 							for (const c of changes) apply(changed, c)
 							for (const s of sizes.toSorted((x, y) => Number(x.op === "omit") - Number(y.op === "omit"))) resize(changed, s)
-							seen.add(await outcome(changed))
+							await outcome(changed)
 						},
 					),
 					runs.fc,
 				)
-				if (runs.fc.path === undefined) for (const o of reached) expect(seen, `a run reaches ${o}`).toContain(o)
 			},
 			runs.testTimeout,
 		)
 	}
 
-	it("signs or refuses every request one edge value away from either base", async () => {
+	// Each base names outcomes its sweep must reach, so a sweep that stops reaching a stage fails here.
+	const reached: Record<string, string[]> = {
+		claims: ["signed", "unparsed", "S1_LINK_REGISTER", "S1_CLAIM_MESSAGE", "S1_CLAIM_OUTPUT"],
+		everyPart: ["unparsed", "S1_KIND_PARTS", "S1_KIND_UNSIGNED"],
+	}
+	it("signs or refuses every request one edge value away from either base, reaching each stage", async () => {
 		for (const [key, b] of Object.entries(bases)) {
-			// A witness's later siblings parse and hash as its first does.
-			for (const leaf of b.at.filter((l) => (l.word ?? 0) <= 1)) {
-				for (const value of edgesOf(slotOf(b.wire, leaf.path).value, leaf)) {
-					const changed = structuredClone(b.wire)
-					apply(changed, { leaf, value })
-					await outcome(changed).catch((e: unknown) => {
-						const shown = value instanceof Uint8Array ? Buffer.from(value).toString("hex") : String(value)
-						throw new Error(`${key} ${nameOf(leaf)} = ${shown}: ${e}`)
-					})
-				}
-			}
+			const seen = await sweep(key, b)
+			for (const o of reached[key]!) expect(seen, `${key} reaches ${o}`).toContain(o)
 		}
 	}, 300_000)
 

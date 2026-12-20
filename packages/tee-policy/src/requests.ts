@@ -70,8 +70,18 @@ export const PublicKeysSchema = z
 	.transform(PublicKeys.from)
 	.refine((k) => !k.ivpkM.isInfinite && k.ivpkM.isOnCurve(), "ivpkM is not a finite Grumpkin point")
 
-/** An address whose keys derive it: `CompleteAddress.schema` validates it, and throws on keys no derivation takes. */
-export const CompleteAddressSchema = canonical(CompleteAddress.SIZE_IN_BYTES, "a complete address").pipe(CompleteAddress.schema)
+/**
+ * An address whose keys derive it. Deriving it is the one asynchronous check the request schemas make, and it settles
+ * here, as an issue: a sibling field that fails synchronously ends the parse without awaiting it.
+ */
+export const CompleteAddressSchema = canonical(CompleteAddress.SIZE_IN_BYTES, "a complete address").transform(async (hex, ctx) => {
+	try {
+		return await CompleteAddress.fromString(hex)
+	} catch {
+		ctx.addIssue({ code: "custom", message: "a complete address's keys must derive it" })
+		return z.NEVER
+	}
+})
 
 const linkable = (core: LinkCore): boolean => {
 	try {

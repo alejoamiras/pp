@@ -2,7 +2,8 @@
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/oxide-lib-tee/src/types.ts.
 // Changed: only the tx-effect hints, the membership-witness schemas and the helpers they use are kept; file name,
 // imports and formatting; an eslint directive became a plain comment; `membershipWitnessSchema` is exported and refuses a
-// leaf index past its tree; a tx's block header parses through `BlockHeaderSchema`, which refuses words no hash takes.
+// leaf index past its tree; a tx's block header parses through `BlockHeaderSchema`, which refuses words no hash takes;
+// a tx's leaf index is a decimal held to its tree's digits, then to the tree.
 
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { MIN_TX_BLOB_FIELDS } from "@aztec-labs/blob-lib/encoding"
@@ -23,7 +24,7 @@ import { NullifierLeafPreimage, NullifierMembershipWitness } from "@aztec-labs/s
 import type { BlockHeader } from "@aztec-labs/stdlib/tx"
 
 import { z } from "zod"
-import { BlockHeaderSchema } from "./header"
+import { BlockHeaderSchema, decimalOf } from "./header"
 
 // ---------------------------------------------------------------------------
 // Zod schema helpers used to encode the types below for the enclave RPC.
@@ -103,6 +104,7 @@ export const archiveMembershipWitnessSchema = membershipWitnessSchema(ARCHIVE_HE
 
 /** Deepest leaf of a block's tx effects tree: a whole checkpoint of minimum-size txs, paired greedily. */
 export const MAX_TX_EFFECTS_TREE_DEPTH = Math.ceil(Math.log2((BLOBS_PER_CHECKPOINT * FIELDS_PER_BLOB) / MIN_TX_BLOB_FIELDS))
+const TX_EFFECTS_LEAVES = 2n ** BigInt(MAX_TX_EFFECTS_TREE_DEPTH)
 
 /**
  * The effects of a tx as the wallet sends them to the enclave. The enclave does not read the public data writes, the
@@ -161,7 +163,9 @@ export const TxEffectsHintsSchema = zodFor<TxEffectsHints>()(
 	z.object({
 		txBlockHeader: BlockHeaderSchema,
 		txEffect: TxEffectHintDataSchema,
-		leafIndex: schemas.BigInt,
+		leafIndex: decimalOf(String(TX_EFFECTS_LEAVES - 1n).length)
+			.transform(BigInt)
+			.refine((i) => i < TX_EFFECTS_LEAVES, "a tx's leaf index is past its tree"),
 		siblingPath: boundedArray(schemas.Fr, MAX_TX_EFFECTS_TREE_DEPTH, "siblingPath"),
 	}),
 )
