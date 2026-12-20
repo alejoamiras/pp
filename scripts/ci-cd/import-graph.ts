@@ -113,9 +113,12 @@ export function edgesOf(repo: Repo, file: string): Edge[] {
 	return edges
 }
 
-/** Every repo file the non-test sources under `dir` (with its trailing slash) load, transitively, `dir`'s own included. */
-export function reached(repo: Repo, dir: string): Set<string> {
-	const queue = repo.sources.filter((f) => f.startsWith(dir) && !TEST.test(f))
+/**
+ * Every repo file the sources under `dir` (with its trailing slash) load, transitively, `dir`'s own included. Its tests
+ * and tool configs start the walk only with `tests`.
+ */
+export function reached(repo: Repo, dir: string, o: { tests?: boolean } = {}): Set<string> {
+	const queue = repo.sources.filter((f) => f.startsWith(dir) && (o.tests === true || !TEST.test(f)))
 	const seen = new Set<string>()
 	for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
 		if (seen.has(file)) continue

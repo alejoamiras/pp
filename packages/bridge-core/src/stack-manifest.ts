@@ -54,6 +54,29 @@ const poolSchema = z
 	})
 	.strict()
 
+/**
+ * `input` when it is exactly a loopback page origin, as a browser writes one in an Origin header: `http://localhost:<port>`
+ * or `http://127.0.0.1:<port>`, the port 1 to 65535 without leading zeros, with no path, slash, query or credentials.
+ * Port 80 is excluded: a browser leaves the default port out of an Origin, so `:80` never matches one exactly.
+ * The one rule for a local signer's front, the origin it admits, and the stack CLI's `--page-origin`.
+ */
+export function loopbackOrigin(input: string): string | undefined {
+	let u: URL
+	try {
+		u = new URL(input)
+	} catch {
+		return undefined
+	}
+	const loopback = u.protocol === "http:" && (u.hostname === "localhost" || u.hostname === "127.0.0.1")
+	return loopback && u.port !== "" && Number(u.port) >= 1 && u.origin === input ? input : undefined
+}
+
+/** The origin of a local signer's HTTP front, which binds 127.0.0.1 and answers only those two Host names. */
+const signerOrigin = httpUrl.refine(
+	(url) => loopbackOrigin(url) !== undefined,
+	"expected http://127.0.0.1:<port> or http://localhost:<port>, with no path, query or credentials",
+)
+
 const bridgeSchema = z
 	.object({
 		factory: evmAddress,
@@ -78,9 +101,13 @@ const bridgeSchema = z
 		teeRegistry: evmAddress.optional(),
 		pcr0Hash: word.optional(),
 		teeL2Recipient: aztecAddress.optional(),
+		/** The experimental local generation's enclave signer, which a page on this host reaches; never off chain 31337. */
+		signer: z.object({ url: signerOrigin }).strict().optional(),
 	})
 	.strict()
 	.superRefine((b, ctx) => {
+		if (b.signer && b.teeRegistry === undefined)
+			ctx.addIssue({ code: "custom", path: ["signer"], message: "a local signer needs the generation's enclave pin" })
 		const pin = { teeRegistry: b.teeRegistry, pcr0Hash: b.pcr0Hash, teeL2Recipient: b.teeL2Recipient }
 		const given = Object.values(pin).filter((v) => v !== undefined).length
 		if (given !== 0 && given !== 3)
@@ -130,6 +157,8 @@ export const stackManifestSchema = z
 	})
 	.strict()
 	.superRefine((m, ctx) => {
+		if (m.bridge?.signer && m.chainId !== LOCAL_CHAIN_ID)
+			ctx.addIssue({ code: "custom", path: ["bridge", "signer"], message: `a local signer serves chain ${LOCAL_CHAIN_ID} only` })
 		if (m.chainId !== LOCAL_CHAIN_ID) return
 		for (const { path, url } of urlsOf(m)) {
 			// The field's own check already reported a URL that does not parse.

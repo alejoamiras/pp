@@ -1028,6 +1028,21 @@ describe("settle", () => {
 		},
 	)
 
+	it("settles under a policy co-signer with its co-signature for the ticket at the witness's header, and asks no blind signature", async () => {
+		const { c, state, reader, l1, writeContract, cosigner } = await world()
+		state.posted = true
+		const t = (await exitTickets(c, {}))[0]!
+		const w = await witnessOf(c, t)
+		const exitId = exitIdOf(t.l2TxHash, t.messageIndexInTx)
+		const cosign = { checkpointNumber: PROVEN + 1n, exitId, signature: `0x${"ee".repeat(65)}` as Hex }
+		const cosignTicket = vi.fn(async (_t: ExitTicket, _at: unknown) => cosign)
+		await settle({ ...c, cosigner: { cosignTicket } }, t, l1)
+		expect(cosignTicket.mock.calls).toEqual([[t, w!.at]])
+		expect(cosigner.signExit).not.toHaveBeenCalled()
+		expect(reader.simulateContract).toHaveBeenCalledWith(expect.objectContaining({ args: expect.arrayContaining([cosign]) }))
+		expect(writeContract).toHaveBeenCalledOnce()
+	})
+
 	it("co-signs and settles each ticket of one transaction under the exit id of its own message index, identical exits included", async () => {
 		const { c, state, l1, writeContract, cosigner } = await world()
 		state.posted = true

@@ -1,7 +1,8 @@
+import { loopbackOrigin } from "@pp/bridge-core/stack-manifest"
 import { AttachRefused, refuseAttach } from "./attach.ts"
 import { newRunId } from "./run-dir.ts"
 
-const USAGE = "usage: bun run demo [--keep] [--no-auto-approve]"
+const USAGE = "usage: bun run demo [--keep] [--no-auto-approve] [--experimental --page-origin http://localhost:<port>]"
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const
 
 type StepLine = { step: string; seconds: number }
@@ -17,7 +18,13 @@ export type CliStack = {
 }
 
 export type CliDeps = {
-	startStack(o: { runId: string; signal: AbortSignal; autoApprove: boolean; onStep: (s: StepLine) => void }): Promise<CliStack>
+	startStack(o: {
+		runId: string
+		signal: AbortSignal
+		autoApprove: boolean
+		experimental?: { pageOrigin: string }
+		onStep: (s: StepLine) => void
+	}): Promise<CliStack>
 	newRunId(): string
 	env: Record<string, string | undefined>
 	log(line: string): void
@@ -28,13 +35,27 @@ export type CliDeps = {
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
-const FLAGS = new Set(["--keep", "--no-auto-approve"])
+const FLAGS = new Set(["--keep", "--no-auto-approve", "--experimental"])
 
-/** Parses `demo [--keep] [--no-auto-approve]`; undefined for anything else. */
-export function parseArgs(args: readonly string[]): { keep: boolean; autoApprove: boolean } | undefined {
-	const [command, ...flags] = args
-	if (command !== "demo" || flags.some((f) => !FLAGS.has(f))) return undefined
-	return { keep: flags.includes("--keep"), autoApprove: !flags.includes("--no-auto-approve") }
+export type CliArgs = { keep: boolean; autoApprove: boolean; experimental?: { pageOrigin: string } }
+
+/**
+ * Parses `demo [--keep] [--no-auto-approve] [--experimental --page-origin <origin>]`; undefined for anything else. The
+ * default flags parse as they always have, a repeat included. The two experimental flags come together, once each, and
+ * the origin is a loopback page origin (`loopbackOrigin`).
+ */
+export function parseArgs(args: readonly string[]): CliArgs | undefined {
+	const [command, ...rest] = args
+	if (command !== "demo") return undefined
+	const at = rest.indexOf("--page-origin")
+	const origin = at === -1 ? undefined : rest[at + 1]
+	const flags = at === -1 ? rest : [...rest.slice(0, at), ...rest.slice(at + 2)]
+	if (flags.some((f) => !FLAGS.has(f))) return undefined
+	const experimental = flags.filter((f) => f === "--experimental").length
+	if (experimental > 1 || (experimental === 1) !== (at !== -1)) return undefined
+	if (at !== -1 && loopbackOrigin(origin ?? "") === undefined) return undefined
+	const parsed = { keep: flags.includes("--keep"), autoApprove: !flags.includes("--no-auto-approve") }
+	return origin === undefined ? parsed : { ...parsed, experimental: { pageOrigin: origin } }
 }
 
 /**
@@ -71,6 +92,7 @@ export async function runCli(args: readonly string[], deps: CliDeps): Promise<nu
 			runId,
 			signal: abort.signal,
 			autoApprove: parsed.autoApprove,
+			...(parsed.experimental ? { experimental: parsed.experimental } : {}),
 			onStep: (s) => deps.log(`[stack] ${s.step} up in ${s.seconds.toFixed(1)} s`),
 		})
 	} catch (err) {

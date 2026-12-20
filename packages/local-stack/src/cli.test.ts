@@ -28,11 +28,56 @@ const fakeStack = (stopped: string[]): CliStack => ({
 })
 
 describe("demo CLI", () => {
-	test("auto-approval is on unless --no-auto-approve", () => {
-		expect([parseArgs(["demo"]), parseArgs(["demo", "--no-auto-approve", "--keep"])]).toEqual([
+	test("auto-approval is on unless --no-auto-approve, and a repeated flag means what it says once", () => {
+		expect([
+			parseArgs(["demo"]),
+			parseArgs(["demo", "--no-auto-approve", "--keep"]),
+			parseArgs(["demo", "--keep", "--keep", "--no-auto-approve", "--no-auto-approve"]),
+		]).toEqual([
 			{ keep: false, autoApprove: true },
 			{ keep: true, autoApprove: false },
+			{ keep: true, autoApprove: false },
 		])
+	})
+
+	test("the experimental generation needs --experimental with a loopback page origin, and only then is asked for", async () => {
+		const origin = "http://localhost:5173"
+		expect(parseArgs(["demo", "--keep", "--experimental", "--page-origin", origin])).toEqual({
+			keep: true,
+			autoApprove: true,
+			experimental: { pageOrigin: origin },
+		})
+		expect(parseArgs(["demo", "--experimental", "--page-origin", "http://127.0.0.1:4173"])?.experimental).toEqual({
+			pageOrigin: "http://127.0.0.1:4173",
+		})
+		for (const args of [
+			["demo", "--experimental"],
+			["demo", "--page-origin", origin],
+			["demo", "--experimental", "--page-origin"],
+			["demo", "--experimental", "--page-origin", "https://localhost:5173"],
+			["demo", "--experimental", "--page-origin", "http://example.org:5173"],
+			["demo", "--experimental", "--page-origin", "http://localhost"],
+			["demo", "--experimental", "--page-origin", "http://localhost:5173/"],
+			["demo", "--experimental", "--page-origin", "http://localhost:0"],
+			["demo", "--experimental", "--page-origin", "http://localhost:99999"],
+			["demo", "--experimental", "--page-origin", "http://localhost:80"],
+			["demo", "--experimental", "--page-origin", "http://localhost:05173"],
+			["demo", "--experimental", "--page-origin", origin, "--page-origin", origin],
+			["demo", "--experimental", "--experimental", "--page-origin", origin],
+		])
+			expect(parseArgs(args), args.join(" ")).toBeUndefined()
+		const asked: unknown[] = []
+		const h = harness(async (o) => {
+			asked.push(o)
+			throw new Error("stop here")
+		})
+		await runCli(["demo"], h.deps)
+		await runCli(["demo", "--experimental", "--page-origin", origin], h.deps)
+		expect(asked.map((o) => Object.keys(o as object).sort())).toEqual([
+			["autoApprove", "onStep", "runId", "signal"],
+			["autoApprove", "experimental", "onStep", "runId", "signal"],
+		])
+		expect((asked[1] as { experimental: unknown }).experimental).toEqual({ pageOrigin: origin })
 	})
 
 	test("bad arguments and set attach variables exit 2 before anything starts", async () => {

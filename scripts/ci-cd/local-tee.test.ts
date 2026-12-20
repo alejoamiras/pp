@@ -8,13 +8,17 @@ import { bareSpec, edgesOf, fakeRepo, liveRepo, type Repo, reached, unresolvedEd
  * one module that deploys the mocks and registers the key, and `@pp/tee-signer` holds the key. This walks the imports
  * of every non-test source of the testnet and sepolia-fork packages (what the walk follows, and what it does not, is
  * in `import-graph.ts`) and refuses either module in reach, a reached file naming a mock contract or the key, and an
- * import the walk cannot follow. The local signer, which starts the enclave's test entry, and the policy suites' kit
- * are refused in reach the same way.
+ * import the walk cannot follow. The local signer, which starts the enclave's test entry, its HTTP front and the policy
+ * suites' kit are refused in reach the same way. The HTTP front answers a web page on this machine, so it is also kept
+ * out of what an enclave image, a page's envelope or the wire format loads, and out of every testnet source: none of
+ * those, tests included, reaches it, names it in a string, or imports anything the walk cannot follow.
  */
 const LOCAL_TEE = "packages/bridge-core/scripts/deploy/local-tee.ts"
 const TEE_SIGNER = "packages/tee-signer/"
 const STACK_SUPPORT = "packages/bridge-core/test/integration/stack/support/"
-const LOCAL_ONLY = [LOCAL_TEE, "packages/bridge-core/scripts/local-signer.ts", `${STACK_SUPPORT}policy-kit.ts`]
+const HTTP_FRONT = "packages/bridge-core/scripts/local-signer-http.ts"
+const LOCAL_ONLY = [LOCAL_TEE, "packages/bridge-core/scripts/local-signer.ts", HTTP_FRONT, `${STACK_SUPPORT}policy-kit.ts`]
+const FRONT_FREE = ["packages/tee-enclave/", "packages/tee-policy/", "packages/tee-seal/", "packages/bridge-spec/", "packages/testnet/src/"]
 const LOCAL_ONLY_DIRS = [TEE_SIGNER, "packages/tee-enclave/src/testing/"]
 /** The dev-key-signed S1 the policy suites once used, which nothing may import again. */
 const STAND_IN_S1 = `${STACK_SUPPORT}stand-in-s1.ts`
@@ -39,6 +43,22 @@ export function leaks(repo: Repo, dir: string): string[] {
 		...files.flatMap((f) => named.filter((name) => repo.read(f).includes(name)).map((name) => `${f} names ${name}`)),
 		...unresolvedEdges(repo, files),
 	]
+}
+
+/**
+ * Where the sources under each of `FRONT_FREE`, tests included, reach the HTTP front, name it in a string, or import
+ * what the walk cannot follow.
+ */
+export function frontReach(repo: Repo): string[] {
+	const name = HTTP_FRONT.slice(HTTP_FRONT.lastIndexOf("/") + 1, -".ts".length)
+	return FRONT_FREE.flatMap((dir) => {
+		const files = [...reached(repo, dir, { tests: true })]
+		return [
+			...(files.includes(HTTP_FRONT) ? [`${HTTP_FRONT} is in reach of ${dir}`] : []),
+			...files.filter((f) => f.startsWith(dir) && repo.read(f).includes(name)).map((f) => `${f} names ${name}`),
+			...unresolvedEdges(repo, files),
+		]
+	})
 }
 
 /** Every source that imports `target`, or a relative path to it that no longer resolves. */
@@ -74,6 +94,32 @@ test("leaks flags the signer, a mock named in reach and an import the walk canno
 	])
 })
 
+test("frontReach flags the HTTP front reached, by any path and from a test, or named, and an import the walk cannot follow", () => {
+	const repo = fakeRepo({
+		"packages/bridge-core/package.json": JSON.stringify({
+			name: "@pp/bridge-core",
+			exports: { "./front": "./scripts/local-signer-http.ts" },
+		}),
+		[HTTP_FRONT]: "export const front = 1",
+		"packages/bridge-core/scripts/local-signer.ts": `export const start = () => import("./local-signer-http")`,
+		"packages/tee-enclave/src/x.test.ts": `import "../../bridge-core/scripts/local-signer-http"`,
+		"packages/tee-policy/src/x.ts": `import "../../bridge-core/scripts/local-signer"`,
+		"packages/tee-seal/src/x.ts": `export const host = "../../bridge-core/scripts/local-signer-http.ts"`,
+		"packages/bridge-spec/src/x.ts": `import "./gone"`,
+		"packages/testnet/src/cli.ts": `import "@pp/bridge-core/front"`,
+		"packages/testnet/src/clean.ts": "export const c = 1",
+		"packages/local-stack/src/up.ts": `import "../../bridge-core/scripts/local-signer-http"`,
+	})
+	expect(frontReach(repo).sort()).toEqual([
+		`${HTTP_FRONT} is in reach of packages/tee-enclave/`,
+		`${HTTP_FRONT} is in reach of packages/tee-policy/`,
+		`${HTTP_FRONT} is in reach of packages/testnet/src/`,
+		"packages/bridge-spec/src/x.ts imports ./gone, which the walk cannot resolve",
+		"packages/tee-enclave/src/x.test.ts names local-signer-http",
+		"packages/tee-seal/src/x.ts names local-signer-http",
+	])
+})
+
 const live = liveRepo()
 
 test("the testnet and sepolia-fork packages reach neither the mock enclave registry nor the dev enclave key", () => {
@@ -99,4 +145,11 @@ test("the stand-in S1 is gone and nothing imports it; importersOf sees an import
 	expect(importersOf(fakeRepo({ ...files, [STAND_IN_S1]: "export const s1 = 1" }), STAND_IN_S1)).toEqual([user])
 	expect(importersOf(fakeRepo(files), STAND_IN_S1)).toEqual([user])
 	expect(importersOf(fakeRepo({ ...files, [user]: `import "./support/stand-in-s1-kit"` }), STAND_IN_S1)).toEqual([])
+})
+
+test("nothing an enclave image, a page's envelope, the wire format or testnet loads reaches the HTTP front, which the local signer loads", () => {
+	expect(live.fileAt(HTTP_FRONT)).toBe(HTTP_FRONT)
+	expect(edgesOf(live, "packages/bridge-core/scripts/local-signer.ts").map((e) => e.target)).toContain(HTTP_FRONT)
+	for (const dir of FRONT_FREE) expect(reached(live, dir, { tests: true }).size, dir).toBeGreaterThan(0)
+	expect(frontReach(live)).toEqual([])
 })

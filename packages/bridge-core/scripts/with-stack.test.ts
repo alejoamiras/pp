@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process"
-import { existsSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -9,18 +9,23 @@ import { groupGone, groupMembers } from "@pp/run-isolation/process-group"
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ids: string[] = []
 const runDir = (id: string) => join(homedir(), ".cache", "pp", "runs", id)
+/** A registry of the tests' own, so a row a fake stack leaves never reaches the host's. */
+const registryDir = join(homedir(), ".cache", "pp", `wstest-registry-${process.pid}`)
+const REGISTRY = join(registryDir, "ports.md")
 
 afterEach(() => {
 	for (const id of ids.splice(0)) rmSync(runDir(id), { recursive: true, force: true })
+	rmSync(registryDir, { recursive: true, force: true })
 })
 
 /** Runs with-stack over the fake stack; `onLine` sees its output and can signal it. */
 function withStack(mode: string, commands: string[], onLine?: (line: string, pid: number) => void) {
 	const id = `wstest-${process.pid}-${Math.random().toString(36).slice(2, 8)}`
 	ids.push(id)
+	mkdirSync(registryDir, { recursive: true })
 	const boot = JSON.stringify(["bun", join(HERE, "fixtures", "fake-stack.ts"), id, mode])
 	const child = spawn("bun", [join(HERE, "with-stack.ts"), ...commands], {
-		env: { ...process.env, PP_WITH_STACK_BOOT: boot },
+		env: { ...process.env, PP_WITH_STACK_BOOT: boot, PP_PORTS_REGISTRY: REGISTRY },
 		stdio: ["ignore", "pipe", "pipe"],
 	})
 	let output = ""
@@ -114,6 +119,23 @@ describe("with-stack", () => {
 		const r = await withStack("early-exit", ["true"])
 		expect(r.code).toBe(1)
 		expect(r.output).toContain(`residue: dir ${runDir(r.id)}`)
+	}, 30_000)
+
+	it("boots the experimental generation at the suite's page origin on --experimental, and the default stack without it", async () => {
+		const experimental = await withStack("ready", ["--experimental", "--", "true"])
+		expect(experimental.code).toBe(0)
+		expect(experimental.output).toContain("[stack] args --experimental --page-origin http://localhost:1\n")
+		const plain = await withStack("ready", ["true"])
+		expect(plain.code).toBe(0)
+		expect(plain.output).toContain("[stack] args \n")
+	}, 30_000)
+
+	it("reports a registry row the stack's signer left behind", async () => {
+		const r = await withStack("leak-signer", ["true"])
+		expect(r.code).toBe(1)
+		const row = readFileSync(REGISTRY, "utf8").match(new RegExp(`\\| (\\d+) \\| tee-signer \\| ${r.id}-signer \\|`))
+		expect(row).not.toBeNull()
+		expect(r.output).toContain(`residue: registry row ${row![1]}`)
 	}, 30_000)
 
 	it("drops a leading --, exits with the failing command's code, and reports what a stack leaked", async () => {

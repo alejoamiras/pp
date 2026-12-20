@@ -28,6 +28,7 @@ import { exitStatus } from "./exits"
 import {
 	type ExitContext,
 	type ExitCosigner,
+	type PolicyExitCosigner,
 	type ExitNode,
 	type ExitReader,
 	exitReads,
@@ -173,7 +174,7 @@ export function createBridgeClient(a: {
 	manifest: StackManifest
 	journal: KeyValueStore
 	timing?: ClientTiming
-	cosigner?: ExitCosigner
+	cosigner?: ExitCosigner | PolicyExitCosigner
 }): BridgeClient {
 	const timing = clientTiming(a.timing)
 	try {
@@ -212,7 +213,7 @@ export const l1Reader = (url: string, timing: ClientTiming) =>
 export function bridgeClientOver(
 	manifest: StackManifest,
 	io: ClientIo,
-	o: { timing?: ClientTiming; cosigner?: ExitCosigner } = {},
+	o: { timing?: ClientTiming; cosigner?: ExitCosigner | PolicyExitCosigner } = {},
 ): BridgeClient {
 	const timing = clientTiming(o.timing)
 	const named = namedDeployment(manifest)
