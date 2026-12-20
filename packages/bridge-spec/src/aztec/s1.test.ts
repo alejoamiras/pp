@@ -9,11 +9,11 @@ import {
 	encodeValidityPayloadV1,
 	VALIDITY_DA_TAG_V1,
 	VALIDITY_DA_TAG_V1_ASCII,
-	validityLogCountV1,
 	validityLogsV1,
 	validityPayloadHashV1,
 	validitySiloedTagV1,
 } from "./da"
+import { validityLogCountV1 } from "../validity-count"
 import { LINK_V1, LINK_V1_ASCII, type LinkCore, linkHashV1, linkPreimageV1 } from "./link"
 import { VALIDITY_V1, VALIDITY_V1_ASCII, type ValidityV1, validityDigestV1, validityPreimageV1 } from "./validity"
 

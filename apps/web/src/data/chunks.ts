@@ -1,4 +1,4 @@
-import { validityLogCountV1 } from "@pp/bridge-spec/aztec/da"
+import { validityLogCountV1 } from "@pp/bridge-spec"
 import type { RagequitChunks } from "./stack-types"
 import { BridgeFailure } from "./errors"
 

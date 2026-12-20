@@ -1,4 +1,4 @@
-import { validityLogCountV1 } from "@pp/bridge-spec/aztec/da"
+import { validityLogCountV1 } from "@pp/bridge-spec"
 import { describe, expect, test } from "vitest"
 import {
 	ACCOUNT_INIT_NULLIFIERS,
