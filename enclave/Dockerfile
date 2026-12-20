@@ -80,13 +80,17 @@ COPY packages/tee-policy/src /app/packages/tee-policy/src
 COPY packages/bridge-spec/src/aztec/asp-record.ts /app/packages/bridge-spec/src/aztec/asp-record.ts
 COPY packages/bridge-spec/src/aztec/da.ts /app/packages/bridge-spec/src/aztec/da.ts
 COPY packages/bridge-spec/src/aztec/link.ts /app/packages/bridge-spec/src/aztec/link.ts
+COPY packages/bridge-spec/src/aztec/notes.ts /app/packages/bridge-spec/src/aztec/notes.ts
+COPY packages/bridge-spec/src/aztec/register-hash.ts /app/packages/bridge-spec/src/aztec/register-hash.ts
 COPY packages/bridge-spec/src/aztec/register-signer.ts /app/packages/bridge-spec/src/aztec/register-signer.ts
 COPY packages/bridge-spec/src/aztec/validity.ts /app/packages/bridge-spec/src/aztec/validity.ts
+COPY packages/bridge-spec/src/claim-secret.ts /app/packages/bridge-spec/src/claim-secret.ts
 COPY packages/bridge-spec/src/cosign.ts /app/packages/bridge-spec/src/cosign.ts
 COPY packages/bridge-spec/src/encode.ts /app/packages/bridge-spec/src/encode.ts
 COPY packages/bridge-spec/src/fields.ts /app/packages/bridge-spec/src/fields.ts
 COPY packages/bridge-spec/src/hash.ts /app/packages/bridge-spec/src/hash.ts
 COPY packages/bridge-spec/src/lean-imt-path.ts /app/packages/bridge-spec/src/lean-imt-path.ts
+COPY packages/bridge-spec/src/note-commitment.ts /app/packages/bridge-spec/src/note-commitment.ts
 COPY packages/bridge-spec/src/tags.ts /app/packages/bridge-spec/src/tags.ts
 COPY packages/tee-enclave/package.json /app/packages/tee-enclave/package.json
 COPY packages/tee-enclave/src /app/packages/tee-enclave/src

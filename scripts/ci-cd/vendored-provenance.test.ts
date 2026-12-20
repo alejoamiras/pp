@@ -30,9 +30,12 @@ const AUTHORED_TS = [
 	"packages/tee-enclave/src/testing/mock-enclave.ts",
 	"packages/tee-policy/src/asp.ts",
 	"packages/tee-policy/src/asp.test.ts",
+	"packages/tee-policy/src/bounds.ts",
+	"packages/tee-policy/src/claims.ts",
 	"packages/tee-policy/src/conservation.property.test.ts",
 	"packages/tee-policy/src/conservation.test.ts",
 	"packages/tee-policy/src/conservation.ts",
+	"packages/tee-policy/src/link.ts",
 	"packages/tee-policy/src/policy-signer.ts",
 	"packages/tee-policy/src/policy-signer.test.ts",
 	"packages/tee-policy/src/refusals.ts",
@@ -43,6 +46,9 @@ const AUTHORED_TS = [
 	"packages/tee-policy/src/settle.property.test.ts",
 	"packages/tee-policy/src/settle.ts",
 	"packages/tee-policy/src/settle.test.ts",
+	"packages/tee-policy/src/validity.ts",
+	"packages/tee-policy/src/validity.property.test.ts",
+	"packages/tee-policy/src/validity.test.ts",
 ]
 const ENCLAVE = ["enclave", "scripts/enclave/build-enclave.sh"]
 /** Files under ENCLAVE this repository wrote; every other file there is vendored. */

@@ -15,8 +15,9 @@ module, so the enclave and a wallet run the same code. `scripts/ci-cd/tee-fence.
 | `./policy-signer` | `PolicySigner` and the request and answer types of its two methods |
 | `./requests` | the zod schemas `ValidityRequestV1` and `SettleRequestV2` are parsed with, shape and size only; the Aztec schemas they reuse bound no string, so the transport bounds a request's size |
 | `./settle` | `checkSettle`: the S2 checks over a `SettleRequestV2`, from public data alone |
+| `./validity` | `checkValidity`: the S1 checks over a `ValidityRequestV1`, and the body an enclave signs once they hold; claims requests only so far |
 | `./s1` | `oneS1` and `s1Signer`: the one S1 among a tx's logs, and the key that signed it |
-| `./refusals` | the code of each check the policy refuses a settle request at, and of each conservation check; `S2_EXPIRED` is reserved, and no check produces it yet |
+| `./refusals` | the code of each check the policy refuses a settle or validity request at; `S2_EXPIRED` is reserved, and no check produces it yet |
 | `./fixtures` | the recording schema, the list of recordings, the ones still pending and the fixture accounts |
 | `./fixtures/synthetic` | Merkle trees and `register_signer` leaves built as the chain builds them, for tests whose requests must fold |
 
@@ -29,7 +30,17 @@ It reads syntax, not types: a cast to a type that carries the brand without nami
 `src/conservation.ts` checks a validity request's per-label conservation: within each label, spent notes and claims
 equal created notes plus exit parts. Each input carries the nullifier that consumes it, and the nullifiers are distinct,
 so no input counts twice; output hashes are distinct, an exit message has one or two parts, labels are in 1..p−1 and
-amounts in 1..2^128−1. No method calls it yet, so it is not exported.
+amounts in 1..2^128−1.
+
+`src/validity.ts` runs a validity request's checks in order and derives the S1 body from what they checked, never from
+the request's word. It signs claims requests only: a ragequit or screened request is refused as a kind it does not sign
+yet. `src/link.ts` derives `core.hub` from the hub's preimage under the hub's fixed constructor selector, proves the
+factory's `register` message for the ERC-20, its metadata and `core.portal` in the anchor's L1→L2 tree, and derives
+`core.token` from that message as the hub does. `src/claims.ts` rebuilds each claim's bridge message from
+`core.portal` to `core.hub` under the secret its recipient derives and proves it in the same tree; each claim then spends
+the hub-siloed message nullifier and mints one note to its recipient, in order. The body lists those nullifiers, the
+mints' siloed note hashes in `private_balances`, and no exit. The anchor itself is the request's: S1 binds its hash,
+and every reader proves it into an archive L1 holds. No enclave method calls it yet.
 
 `src/asp.ts` checks a screened request's ASP part (D7 (b), timed): the record is one the registry's ASP key signed at
 Aztec time `signedAt`, bound to the chain, the rollup version and the registry; `signedAt` is at most the registry's
