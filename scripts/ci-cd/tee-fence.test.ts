@@ -22,8 +22,9 @@ import { SPEC_FILES } from "./enclave-closure"
  * runtime one image holds, so no other manifest (the root's included) depends on it, no source outside it (tests and
  * `scripts/` included) loads its files, and what its runtime sources load stays inside it and `@pp/tee-policy`. What the
  * walk follows, and what it does not, is in `import-graph.ts`; an import it cannot follow in either package's reach
- * fails the fence. `@pp/tee-seal` is the client half of the enclave's envelope that a wallet page bundles, so its
- * sources load nothing beyond themselves and npm packages, and no Node or Bun module.
+ * fails the fence. A spawned path is one the walk cannot follow, so a source naming an enclave file in a string is
+ * checked apart, against `PATH_LOADS`. `@pp/tee-seal` is the client half of the enclave's envelope that a wallet page
+ * bundles, so its sources load nothing beyond themselves and npm packages, and no Node or Bun module.
  */
 const POLICY = "packages/tee-policy/"
 const SEAL_SRC = "packages/tee-seal/src/"
@@ -35,6 +36,37 @@ const ENCLAVE_NAME = "@pp/tee-enclave"
 const RUNTIME_SECTIONS = ["dependencies", "optionalDependencies", "peerDependencies"] as const
 /** What rule 3 lets the enclave's runtime sections name. */
 const ENCLAVE_MAY_NAME = new Set([ENCLAVE_NAME, "@pp/tee-policy"])
+
+/**
+ * The sources outside the enclave allowed to name one of its files by path, as a spawn or a `new URL` does, and the
+ * files each names. Only a file under `TESTING`, which the image deletes, may be named.
+ */
+const PATH_LOADS: Readonly<Record<string, readonly string[]>> = {
+	"packages/bridge-core/scripts/local-signer.ts": ["tee-enclave/src/testing/mock-enclave.ts"],
+}
+const TESTING = "tee-enclave/src/testing/"
+/** A quoted string naming an enclave source; a comment naming one loads nothing. */
+const QUOTED_ENCLAVE_PATH = /["'`][^"'`\n]*?(tee-enclave\/src\/[\w./-]+)[^"'`\n]*["'`]/g
+/** CI-gating sources name enclave files as data to check, never to run. */
+const CI = "scripts/ci-cd/"
+
+/** Each enclave file `file` names in a string. */
+const enclavePathsIn = (repo: Repo, file: string) => [...repo.read(file).matchAll(QUOTED_ENCLAVE_PATH)].map((m) => m[1] as string)
+
+/** The enclave files sources name by path beyond `PATH_LOADS`, and the listed ones that are not under `TESTING`. */
+export function pathConsumers(repo: Repo, allowed: Readonly<Record<string, readonly string[]>> = PATH_LOADS): string[] {
+	const named = repo.sources
+		.filter((f) => !f.startsWith(ENCLAVE) && !f.startsWith(CI))
+		.flatMap((file) =>
+			enclavePathsIn(repo, file)
+				.filter((path) => !(allowed[file] ?? []).includes(path))
+				.map((path) => `${file} names ${path} by path`),
+		)
+	const shipped = Object.entries(allowed).flatMap(([file, paths]) =>
+		paths.filter((p) => !p.startsWith(TESTING)).map((p) => `${file} may name ${p}, which the image keeps`),
+	)
+	return [...named, ...shipped]
+}
 
 const forbiddenInPolicy = (spec: string) =>
 	isBuiltin(spec) || spec.startsWith("bun:") || ["tee-enclave", "tee-signer"].some((n) => namesWorkspace(spec, n))
@@ -289,6 +321,25 @@ describe("the fence's checks catch a violation", () => {
 		])
 	})
 
+	test("rule 2, by path: a source naming an enclave file in a string, unless it is listed and the image deletes it", () => {
+		const repo = fakeRepo({
+			...base,
+			"packages/other/src/spawn.ts": `const e = new URL("../../tee-enclave/src/main.ts", import.meta.url)\nexport { e }`,
+			"packages/other/src/host.ts": `spawn("bun", ["packages/tee-enclave/src/testing/stand-in.ts"])`,
+			"packages/other/src/note.ts": "// mirrors yarn-project/tee-enclave/src/rpc.ts\nexport const n = 1",
+			"scripts/ci-cd/list.ts": `export const F = ["packages/tee-enclave/src/rpc.ts"]`,
+		})
+		expect(pathConsumers(repo, {}).sort()).toEqual([
+			"packages/other/src/host.ts names tee-enclave/src/testing/stand-in.ts by path",
+			"packages/other/src/spawn.ts names tee-enclave/src/main.ts by path",
+		])
+		const listed = {
+			"packages/other/src/host.ts": ["tee-enclave/src/testing/stand-in.ts"],
+			"packages/other/src/spawn.ts": ["tee-enclave/src/main.ts"],
+		}
+		expect(pathConsumers(repo, listed)).toEqual(["packages/other/src/spawn.ts may name tee-enclave/src/main.ts, which the image keeps"])
+	})
+
 	test("rule 3: an enclave dependency, alias or load beyond itself and the policy, or a load the walk cannot follow", () => {
 		const repo = fakeRepo({
 			...base,
@@ -354,6 +405,11 @@ describe("the live repository", () => {
 
 	test("no other manifest or source depends on or loads @pp/tee-enclave", () => {
 		expect(enclaveConsumers(repo)).toEqual([])
+	})
+
+	test("no source outside the enclave names one of its files by path, beyond PATH_LOADS, and each listed path is still named", () => {
+		expect(pathConsumers(repo)).toEqual([])
+		for (const [file, paths] of Object.entries(PATH_LOADS)) expect(enclavePathsIn(repo, file), file).toEqual(paths)
 	})
 
 	test("@pp/tee-enclave declares and loads no workspace but itself and @pp/tee-policy", () => {
