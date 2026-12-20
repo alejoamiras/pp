@@ -16,7 +16,8 @@
 		"test": "bun --bun vitest run",
 		"pins": "bun scripts/pins.ts",
 		"pins:check": "bun scripts/pins.ts --check",
-		"rehearse": "bun scripts/rehearse.ts"
+		"rehearse": "bun scripts/rehearse.ts",
+		"pins:runtime": "bun scripts/runtime-pins.ts"
 	},
 	"dependencies": {
 		"@aztec-labs/accounts": "6.0.0",

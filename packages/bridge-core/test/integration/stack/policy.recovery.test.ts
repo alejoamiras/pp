@@ -1,9 +1,15 @@
 import { setTimeout as sleep } from "node:timers/promises"
+import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import { readRootRecord } from "@pp/label-paths"
+import type { Hex } from "viem"
 import { afterAll, describe, expect, it } from "vitest"
+import { SANDBOX_ACTOR_SECRET } from "../../../scripts/sandbox/l2"
+import { aspRootRegistryArtifact } from "../../../src/asp-registry-artifact"
 import { type Cosign, type ExitProof, settleData } from "../../../src/client/exits-chain"
+import { callPayload, sponsored } from "../../../src/client/payload"
 import { settleRequestFor } from "../../../src/client/settle-request"
 import type { ExitTicket } from "../../../src/client/types"
-import { sender } from "./support/actors"
+import { type Account, account, send, sender } from "./support/actors"
 import { exitKit, freshPayee } from "./support/exit-kit"
 import {
 	type Answer,
@@ -43,6 +49,32 @@ async function settle(c: Context, t: ExitTicket, proof: ExitProof, cosign: Cosig
 	return (await k.chain.waitForTransactionReceipt({ hash })).status
 }
 
+/** The stack's ASP registry record now. */
+const aspRecord = () => readRootRecord({ aztecNode: k.m.aztecNode, registry: k.m.bridge.registry as Hex })
+
+let admin: Promise<Account> | undefined
+
+/** The ASP registry's admin, the stack's deployer, held once in the kit's device, which then knows the registry too. */
+function registryAdmin(): Promise<Account> {
+	admin ??= (async () => {
+		const dev = k.dev()
+		const a = await account(dev, SANDBOX_ACTOR_SECRET)
+		expect(a.address.toString().toLowerCase()).toBe(k.m.bridge.registryArgs?.admin)
+		const instance = await dev.node.getContract(AztecAddress.fromStringUnsafe(k.m.bridge.registry))
+		if (!instance) throw new Error(`the node does not serve the ASP registry ${k.m.bridge.registry}`)
+		await dev.wallet.registerContract(instance, aspRootRegistryArtifact)
+		return a
+	})()
+	return admin
+}
+
+/** Hands the ASP registry's poster role to `next`, which clears its record. */
+async function setPoster(next: Hex): Promise<void> {
+	const registry = AztecAddress.fromStringUnsafe(k.m.bridge.registry)
+	const call = await callPayload(aspRootRegistryArtifact, registry, "set_poster", [AztecAddress.fromStringUnsafe(next)])
+	await send(k.dev(), (await registryAdmin()).address, await sponsored(call))
+}
+
 /** Waits for the process group `pid` leads to be gone. */
 async function groupEnds(pid: number): Promise<void> {
 	for (const end = Date.now() + 10_000; ; await sleep(200)) {
@@ -57,7 +89,39 @@ async function groupEnds(pid: number): Promise<void> {
 
 describe("the policy signer's recovery, out of process", () => {
 	it.todo("TR1 a wallet restored from keys alone rediscovers its notes and their S1s from the node, then exits")
-	it.todo("TR2 with the label's ASP record cleared, a ragequit still settles")
+	it("TR2 with the ASP record cleared and no poster able to post one, a ragequit still settles", async () => {
+		await k.timed("TR2", async () => {
+			const poster = k.m.bot?.poster
+			if (!poster) throw new Error("the attached stack runs no ASP bot to restore as poster")
+			const signer = await kept(policySigner(k.m))
+			const { client, holder, label, notes } = await claimedWithS1(k, signer, 100n, [40n])
+			const posted = await aspRecord()
+			expect(posted.root).not.toBe(0n)
+			try {
+				// A random address holds no key: until the bot's account is poster again, nothing can post.
+				await setPoster((await AztecAddress.random()).toString().toLowerCase() as Hex)
+				const cleared = await aspRecord()
+				expect(cleared).toMatchObject({ poolRoot: 0n, birthRoot: 0n, root: 0n, priorRoot: 0n })
+				expect(cleared.sequence).toBeGreaterThan(posted.sequence)
+
+				const payee = freshPayee()
+				const c = await k.settleContext()
+				const {
+					tickets: [ticket],
+				} = await ragequitWithS1(k, signer, { holder, notes, label, payee, amounts: [10n] })
+				await k.until(client, ticket!, "ready")
+				const proof = (await k.witness(ticket!))!
+				const cosign = cosigned(await signer.cosignSettleOnceFinal(await settleRequestFor(c, ticket!, proof.at)), "the ragequit")
+				expect(await settle(c, ticket!, proof, cosign)).toBe("success")
+				expect(await k.balanceOf(payee)).toBe(10n)
+				expect(await client.exitStatus(ticket!)).toBe("settled")
+				// The same cleared record throughout: no root existed from the ragequit to its settle.
+				expect(await aspRecord()).toEqual(cleared)
+			} finally {
+				await setPoster(poster)
+			}
+		})
+	})
 
 	it("TR3 a stopped signer answers nothing; its restart with a new key co-signs an exit that landed before it, whose settle reverts until that key registers, then pays", async () => {
 		await k.timed("TR3", async () => {

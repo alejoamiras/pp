@@ -31,15 +31,25 @@ const returnsWord = (word: Hex): Hex => `0x7f${word.slice(2)}60005260206000f3`
 
 export type LocalChain = { url: string; rpc: Rpc; owned: OwnedChild }
 
-export type ChainOptions = { runId: string; service: string; dir: string; cleanup: CleanupStack }
+export type ChainOptions = {
+	runId: string
+	service: string
+	dir: string
+	cleanup: CleanupStack
+	/** The chain id anvil serves; the local one by default. */
+	chainId?: number
+	/** Further anvil flags, such as a genesis timestamp. */
+	args?: readonly string[]
+}
 
 /** Anvil 1.7.1 on a port claimed under `runId`, as its own process group, with its teardown on `cleanup`. */
 export async function startLocalAnvil(o: ChainOptions): Promise<LocalChain> {
 	const anvil = await resolveAnvil()
+	const chainId = o.chainId ?? LOCAL
 	const port = await claimPort(o.runId, o.service)
 	const owned = spawnOwned(
 		anvil,
-		["--host", "127.0.0.1", "--port", String(port), "--chain-id", String(LOCAL)],
+		["--host", "127.0.0.1", "--port", String(port), "--chain-id", String(chainId), ...(o.args ?? [])],
 		join(o.dir, `${o.service}.log`),
 		{ PATH: process.env.PATH ?? "", HOME: o.dir },
 		{ release: [{ port, service: o.service, owner: o.runId }] },
@@ -52,8 +62,8 @@ export async function startLocalAnvil(o: ChainOptions): Promise<LocalChain> {
 	for (const deadline = Date.now() + 60_000; ; ) {
 		if (owned.hasExited()) throw new Error(`${o.service} exited before it served: ${owned.exitReason()}`)
 		const id = await rpc<Hex>("eth_chainId").catch(() => undefined)
-		if (id !== undefined && Number(id) === LOCAL) return { url, rpc, owned }
-		if (id !== undefined) throw new Error(`${o.service} serves chain ${Number(id)}, not ${LOCAL}`)
+		if (id !== undefined && Number(id) === chainId) return { url, rpc, owned }
+		if (id !== undefined) throw new Error(`${o.service} serves chain ${Number(id)}, not ${chainId}`)
 		if (Date.now() > deadline) throw new Error(`${o.service} did not serve within 60 s`)
 		await Bun.sleep(100)
 	}

@@ -30,7 +30,7 @@ export const CREATION_CODES = JSON.parse(readFileSync(fileURLToPath(new URL("../
 	CreationPin
 >
 
-const FORGE_OUT = fileURLToPath(new URL("../../../contracts/bridge/evm/out/", import.meta.url))
+export const FORGE_OUT = fileURLToPath(new URL("../../../contracts/bridge/evm/out/", import.meta.url))
 
 /** The forge artifact for `name` under `out`; by default the one `@pp/bridge-core`'s deploy loads. */
 export const forgeArtifact = (name: string, out = FORGE_OUT): string => join(out, `${name}.sol`, `${name}.json`)

@@ -44,6 +44,7 @@ export const CASE_GROUPS = {
 		"M4",
 		"TP3",
 		"TP4",
+		"TP6",
 	],
 	/** The policy signer's cases, end to end; the bridge group gates each as it lands. */
 	policy: ["TP1", "TP2", "TP3", "TP4", "TP5", "TP6"],

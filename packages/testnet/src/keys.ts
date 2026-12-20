@@ -17,6 +17,8 @@ export const RUN_KEYS = {
 	"seed-demo": spec("CANARY_OWNER_KEY", "DEMO_OWNER_KEY"),
 	canary: spec("CANARY_OWNER_KEY", "CANARY_SENDER_KEY"),
 	"canary-settle": spec("CANARY_SENDER_KEY"),
+	"tee-register": spec("L1_DEPLOYER_KEY"),
+	"cosign-settle": spec("L1_DEPLOYER_KEY"),
 } as const satisfies Record<string, readonly KeySpec[]>
 
 export type KeyedRun = keyof typeof RUN_KEYS
