@@ -33,7 +33,7 @@ pub unconstrained fn load_validity_anchor(token: AztecAddress) -> Option<u32> {
 /// `validityLogsV1`, once its anchor is proved a block of this transaction's own chain. A screened S1's transaction
 /// expires `SPEND_WINDOW` after that anchor's time, the latest a later spend of its outputs accepts it as landed
 /// (`validityExpiredV1`); the label check bounds it only by the transaction's own anchor.
-pub fn publish_validity(context: &mut PrivateContext, token: AztecAddress) {
+pub(crate) fn publish_validity(context: &mut PrivateContext, token: AztecAddress) {
     // Safety: data availability only. Readers check what is published as an S1 on its own (its signature over the
     // body, its signer's registration, its lists against this transaction), so another payload passes only as an
     // S1 those checks accept. Its anchor, and a screened S1's window, are also bound here, below.

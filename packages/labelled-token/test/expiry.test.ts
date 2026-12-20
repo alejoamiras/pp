@@ -1,6 +1,6 @@
 import { join } from "node:path"
 import { describe, expect, test } from "vitest"
-import { callers, part, sources, statements } from "./noir-source"
+import { callers, literal, part, sources, statements, topLevel } from "./noir-source"
 
 // A transaction that reads the registry at its anchor must land within a window of it, or an old proof
 // keeps announcing to a rotated intake or spending against a retired root: `SPEND_WINDOW` for a checked
@@ -22,9 +22,17 @@ describe("expiry", () => {
 
 	test("is set only by expire_at_anchor, to the anchor plus the window its caller names, and publish_validity", () => {
 		expect(callers(all, "set_expiration_timestamp")).toEqual([`${LABEL_CHECK}:expire_at_anchor`, `${VALIDITY}:publish_validity`])
-		expect(part(all.get(VALIDITY) ?? "", "publish_validity", "{")).toContain(
+		// The header proved against the S1's anchor, then the screened bound from that header's time: these statements
+		// exactly, once and none nested, so no branch or closure skips the bound and no other header's time sets it.
+		const publish = part(all.get(VALIDITY) ?? "", "publish_validity", "{") ?? ""
+		const bound = [
+			"let anchor_header = context.get_block_header_at(anchor.unwrap());",
+			`assert( anchor_header.hash() == payload.get(VALIDITY_ANCHOR_INDEX), ${literal("S1 anchor not in this transaction's archive")}, );`,
 			"if payload.get(VALIDITY_KIND_INDEX) == VALIDITY_KIND_SCREENED { context.set_expiration_timestamp(anchor_header.timestamp() + SPEND_WINDOW); }",
-		)
+		].join(" ")
+		expect(publish.split(bound)).toHaveLength(2)
+		const at = publish.indexOf(bound)
+		expect(topLevel(publish).slice(at, at + bound.length)).toBe(topLevel(bound))
 		expect(part(labelCheck, "expire_at_anchor", "{")?.trim()).toBe(
 			"let anchor = context.get_anchor_block_header().timestamp(); context.set_expiration_timestamp(anchor + window); anchor",
 		)

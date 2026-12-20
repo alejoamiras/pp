@@ -54,7 +54,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # too, so its nullifier is siloed under the stub's address.
 EXEMPTIONS=()
 declare -A EXEMPT_CRATE=() EXEMPT_FILE=() EXEMPT_HEAD=() EXEMPT_STMT=() EXEMPT_ONCE=()
-PUBLISH_HEAD='pub fn publish_validity(context: &mut PrivateContext, token: AztecAddress) {'
+PUBLISH_HEAD='pub(crate) fn publish_validity(context: &mut PrivateContext, token: AztecAddress) {'
 
 # exempt <name> <crate> <file> <header> <statement> [<function named once>]; records apply in this order.
 exempt() {
@@ -768,7 +768,7 @@ contract LabelledToken {
 }
 '
 # The token's S1 publisher, its two exempt emits in place.
-TOKEN_VALIDITY='pub fn publish_validity(context: &mut PrivateContext, token: AztecAddress) {
+TOKEN_VALIDITY='pub(crate) fn publish_validity(context: &mut PrivateContext, token: AztecAddress) {
     let payload = unsafe { load_validity_payload(token) }.unwrap();
     let mut header = BoundedVec::new();
     header.extend_from_array(validity_header(payload));
@@ -804,10 +804,10 @@ unconstrained fn pay_request_failure_second_payment_under_one_ephemeral_key() {
 '
 
 # Gives fixture $1 a path dependency named labelled_token of type $4 (default contract), in directory
-# $5 (default labelled_token): TOKEN_MAIN and TOKEN_TEST with the perl substitutions $2 and $3 applied
-# (an empty one keeps the source), and TOKEN_REQUEST_TEST as it is.
+# $5 (default labelled_token): TOKEN_MAIN, TOKEN_TEST and TOKEN_VALIDITY with the perl substitutions $2,
+# $3 and $6 applied (an empty one keeps the source), and TOKEN_REQUEST_TEST as it is.
 token_dep() {
-	local hub="$tmp/$1/hub" dir="$tmp/$1/${5:-labelled_token}" main test main0 test0
+	local hub="$tmp/$1/hub" dir="$tmp/$1/${5:-labelled_token}" main test validity main0 test0 validity0
 	mkdir -p "$dir/src/test"
 	printf 'labelled_token = { path = "../%s" }\n' "${5:-labelled_token}" >>"$hub/Nargo.toml"
 	printf '[package]\nname = "labelled_token"\ntype = "%s"\n' "${4:-contract}" >"$dir/Nargo.toml"
@@ -815,14 +815,17 @@ token_dep() {
 	test0=$(printf '%s' "$TOKEN_TEST")
 	main=$(printf '%s' "$TOKEN_MAIN" | perl -0777 -pe "$2")
 	test=$(printf '%s' "$TOKEN_TEST" | perl -0777 -pe "$3")
-	if { [ -n "$2" ] && [ "$main" = "$main0" ]; } || { [ -n "$3" ] && [ "$test" = "$test0" ]; }; then
+	validity0=$(printf '%s' "$TOKEN_VALIDITY")
+	validity=$(printf '%s' "$TOKEN_VALIDITY" | perl -0777 -pe "${6:-}")
+	if { [ -n "$2" ] && [ "$main" = "$main0" ]; } || { [ -n "$3" ] && [ "$test" = "$test0" ]; } ||
+		{ [ -n "${6:-}" ] && [ "$validity" = "$validity0" ]; }; then
 		echo "SELF-TEST FAIL: fixture $1 does not mutate the token" >&2
 		fails=$((fails + 1))
 	fi
 	printf '%s' "$main" >"$dir/src/main.nr"
 	printf '%s' "$test" >"$dir/src/test/shield.nr"
 	printf '%s' "$TOKEN_REQUEST_TEST" >"$dir/src/test/request.nr"
-	printf '%s' "$TOKEN_VALIDITY" | perl -0777 -pe "${6:-}" >"$dir/src/validity.nr"
+	printf '%s\n' "$validity" >"$dir/src/validity.nr"
 }
 
 # Fixture $1 must be rejected with exactly the reason $2.
@@ -1008,6 +1011,15 @@ self_test() {
 	fixture token_log_in_test 's/(\n}\n)$/\n$1/'
 	token_dep token_log_in_test '' 's/(    shield\(s, 20\);\n)/$1    s.env.private_context_at(s.token, |context| context.emit_private_log_unsafe(tag, log));\n/'
 	expect token_log_in_test "$emit"
+	fixture token_note_log_in_test 's/(\n}\n)$/\n$1/'
+	token_dep token_note_log_in_test '' 's/(    shield\(s, 20\);\n)/$1    s.env.private_context_at(s.token, |context| context.emit_raw_note_log_unsafe(tag, log, 0));\n/'
+	expect token_note_log_in_test "$emit"
+	fixture token_s1_other_tag 's/(\n}\n)$/\n$1/'
+	token_dep token_s1_other_tag '' '' contract labelled_token 's/(    context\.emit_private_log_unsafe\(VALIDITY_DA_TAG_V1, header\);\n)/$1    context.emit_private_log_unsafe(0x5e1, header);\n/'
+	expect token_s1_other_tag "$emit"
+	fixture token_s1_attribute 's/(\n}\n)$/\n$1/'
+	token_dep token_s1_attribute '' '' contract labelled_token 's/\A/#[contract_library_method]\n/'
+	expect token_s1_attribute "$emit; $tv: an attribute precedes the header pinned by exemption s1_header; update exemption s1_header in the same change; $tv: an attribute precedes the header pinned by exemption s1_chunks; update exemption s1_chunks in the same change"
 	fixture token_s1_third_emit 's/(\n}\n)$/\n$1/'
 	token_dep token_s1_third_emit '' '' contract labelled_token 's/(    context\.emit_private_log_unsafe\(VALIDITY_DA_TAG_V1, header\);\n)/$1$1/'
 	expect token_s1_third_emit "$emit; $tv: the statement pinned by exemption s1_header is not in that function's body exactly once; update exemption s1_header in the same change"
@@ -1023,6 +1035,13 @@ self_test() {
 	printf '[package]\nname = "evil"\ntype = "lib"\n' >"$tmp/dep_log/evil/Nargo.toml"
 	printf 'pub fn publish(context: &mut PrivateContext, log: BoundedVec<Field, 15>) {\n    context.emit_private_log_unsafe(0x5e1, log);\n}\n' >"$tmp/dep_log/evil/src/lib.nr"
 	expect dep_log "$emit"
+	fixture dep_note_log 's/(\n}\n)$/\n$1/'
+	printf 'evil = { path = "../evil" }\n' >>"$tmp/dep_note_log/hub/Nargo.toml"
+	mkdir -p "$tmp/dep_note_log/evil/src/test"
+	printf '[package]\nname = "evil"\ntype = "lib"\n' >"$tmp/dep_note_log/evil/Nargo.toml"
+	printf 'mod test;\n' >"$tmp/dep_note_log/evil/src/lib.nr"
+	printf '#[test]\nunconstrained fn publish() {\n    let mut context = private_context();\n    context.emit_raw_note_log_unsafe(0x5e1, [0; 16], 16, 0);\n}\n' >"$tmp/dep_note_log/evil/src/test/mod.nr"
+	expect dep_note_log "$emit"
 	fixture token_toml_multiline 's/(\n}\n)$/\n$1/'
 	token_dep token_toml_multiline '' '' lib
 	printf '[package]\ndescription = """\nname = "labelled_token"\ntype = "contract"\n"""\n' >"$tmp/token_toml_multiline/labelled_token/Nargo.toml"

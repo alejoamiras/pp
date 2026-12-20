@@ -191,6 +191,15 @@ unconstrained fn emit_validity_failure_payload_ends_before_anchor() {
     s.env.call_private(s.user, LabelledToken::at(s.token).emit_validity());
 }
 
+#[test(should_fail_with = "Attempted to read past end of BoundedVec")]
+unconstrained fn emit_validity_failure_payload_ends_before_kind() {
+    let s = setup();
+    let (number, hash) = latest(s);
+    store_anchor(s, number);
+    store_payload(s, payload_of_len(VALIDITY_KIND_INDEX, hash));
+    s.env.call_private(s.user, LabelledToken::at(s.token).emit_validity());
+}
+
 /// The latest block's number, hash and timestamp.
 unconstrained fn latest_at(s: Setup) -> (u32, Field, u64) {
     s.env.utility_context(|context| {
@@ -241,6 +250,21 @@ unconstrained fn screened_s1_at_transaction_anchor_expires_window_after_it() {
     let s = setup();
     let (number, hash, at) = latest_at(s);
     assert_eq(expiration_publishing(s, of_kind(s, VALIDITY_KIND_SCREENED, number, hash)), at + SPEND_WINDOW);
+}
+
+// The window only lowers the transaction's expiration: an earlier one stays.
+#[test]
+unconstrained fn screened_s1_keeps_an_earlier_expiration() {
+    let s = setup();
+    let (number, hash, at) = latest_at(s);
+    store_payload(s, of_kind(s, VALIDITY_KIND_SCREENED, number, hash));
+    let token = s.token;
+    let expiration = s.env.private_context_at(token, |context| {
+        context.set_expiration_timestamp(at + 1);
+        publish_validity(context, token);
+        context.finish().expiration_timestamp
+    });
+    assert_eq(expiration, at + 1);
 }
 
 // Only a screened S1 expires: a ragequit's or a claims S1 (words 2 and 3) leaves the transaction's expiration as it was.
