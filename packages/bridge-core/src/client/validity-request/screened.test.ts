@@ -166,6 +166,13 @@ describe("screenedValidityRequest", () => {
 				expect([name, await wire(await build(w, { outputs, simulated }))]).toEqual([name, expected])
 			}
 		}
+		const siloed = await simulationOf(w.core, { spends: w.request.spends, outputs, contents: [] }, true)
+		const full = (n: number) => Array.from({ length: n }, () => Fr.random())
+		const fullest = {
+			nullifiers: [...siloed.nullifiers, ...full(64 - siloed.nullifiers.length)],
+			noteHashes: [...full(64 - siloed.noteHashes.length), ...siloed.noteHashes],
+		}
+		expect(await wire(await build(w, { outputs, simulated: { ...siloed, ...fullest } }))).toEqual(expected)
 		const reordered = await simulationOf(w.core, { spends: w.request.spends, outputs: [...outputs].reverse(), contents: [] })
 		expect((await build(w, { outputs, simulated: reordered })).outputs).toEqual(outputs)
 	})
@@ -178,9 +185,12 @@ describe("screenedValidityRequest", () => {
 		const spent = sim.nullifiers[3]!
 		const others = sim.nullifiers.filter((n) => n !== spent)
 		const siloed = await simulationOf(w.core, { spends: w.request.spends, outputs, contents: [] }, true)
+		// The whole note to the recipient: one output, whose siloed hash past index 63 needs no nonce to match.
+		const whole = { ...outputs[0]!, value: 40n }
+		const alone = await simulationOf(w.core, { spends: w.request.spends, outputs: [whole], contents: [] }, true)
 		let reads = 0
 		const node = nodeOver(w, () => reads++)
-		const many = Array.from({ length: 64 }, () => Fr.random())
+		const many = (n: number) => Array.from({ length: n }, () => Fr.random())
 		const cases: [string, Edit, string][] = [
 			["no nullifier for the spend", { simulated: { ...sim, nullifiers: others } }, "INPUT_INVALID"],
 			[
@@ -202,8 +212,13 @@ describe("screenedValidityRequest", () => {
 			["a message to the portal", { messages: [() => 1n] }, "INPUT_INVALID"],
 			["no spend", { spends: [] }, "INPUT_INVALID"],
 			[
-				"more note hashes than a transaction holds",
-				{ simulated: { ...sim, noteHashes: [...sim.noteHashes, ...many] } },
+				"65 nullifiers",
+				{ simulated: { ...sim, nullifiers: [...sim.nullifiers, ...many(65 - sim.nullifiers.length)] } },
+				"INPUT_INVALID",
+			],
+			[
+				"65 note hashes, the one output's siloed hash last",
+				{ outputs: [whole], simulated: { ...alone, noteHashes: [...many(64), ...alone.noteHashes] } },
 				"INPUT_INVALID",
 			],
 		]

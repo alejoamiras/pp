@@ -2,6 +2,7 @@
  * What every spending request's builder checks before the policy sees it: the caller's parts copied and parsed as the
  * enclave parses them, and the simulation the client alone sees held to those parts.
  */
+import { MAX_L2_TO_L1_MSGS_PER_TX, MAX_NOTE_HASHES_PER_TX, MAX_NULLIFIERS_PER_TX } from "@aztec-labs/constants"
 import type { Fr } from "@aztec-labs/foundation/curves/bn254"
 import type { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
@@ -37,15 +38,33 @@ function primitive<T extends "bigint" | "string">(v: unknown, type: T): T extend
 	return v as T extends "bigint" ? bigint : string
 }
 
-/** `s` in fresh arrays of primitives: `Array.from` builds them itself, so no array of the caller's is kept. */
+/** `xs` when a transaction holds no more than `max` of them, as the policy's transaction-effect schema allows. */
+function atMost<T>(xs: T[], max: number): T[] {
+	if (xs.length > max) throw new RangeError("more effects than a transaction holds")
+	return xs
+}
+
+/**
+ * `s` in fresh arrays of primitives, each no longer than a transaction holds: `Array.from` builds them itself, so no
+ * array of the caller's is kept.
+ */
 export const effectsOf = (s: SimulatedEffects): Effects => ({
-	nullifiers: Array.from(s.nullifiers, (n) => primitive(n.toBigInt(), "bigint")),
-	noteHashes: Array.from(s.noteHashes, (h) => primitive(h.toBigInt(), "bigint")),
-	messages: Array.from(s.l2ToL1Msgs, ({ contractAddress, message }) => ({
-		sender: primitive(contractAddress.toString(), "string").toLowerCase(),
-		recipient: primitive(message.recipient.toString(), "string").toLowerCase(),
-		content: primitive(message.content.toBigInt(), "bigint"),
-	})),
+	nullifiers: atMost(
+		Array.from(s.nullifiers, (n) => primitive(n.toBigInt(), "bigint")),
+		MAX_NULLIFIERS_PER_TX,
+	),
+	noteHashes: atMost(
+		Array.from(s.noteHashes, (h) => primitive(h.toBigInt(), "bigint")),
+		MAX_NOTE_HASHES_PER_TX,
+	),
+	messages: atMost(
+		Array.from(s.l2ToL1Msgs, ({ contractAddress, message }) => ({
+			sender: primitive(contractAddress.toString(), "string").toLowerCase(),
+			recipient: primitive(message.recipient.toString(), "string").toLowerCase(),
+			content: primitive(message.content.toBigInt(), "bigint"),
+		})),
+		MAX_L2_TO_L1_MSGS_PER_TX,
+	),
 })
 
 /**

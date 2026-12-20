@@ -133,16 +133,23 @@ const bigintIn = (v: unknown, within: (v: bigint) => boolean): bigint => (typeof
 /**
  * `l` with every object and list of its own copied, public keys included, and the register message's key and index
  * read once into fresh values; addresses are values.
- * @throws ValidityRequestError `INPUT_INVALID` when the key is not a field or the index not a leaf of the L1→L2 tree
+ * @throws ValidityRequestError a fresh `INPUT_INVALID`, naming no value, when the key is not a field, the index not a
+ *   leaf of the L1→L2 tree, or reading `l` throws
  */
-export const copyOf = (l: ValidityLink): ValidityLink => ({
-	core: { ...l.core },
-	proof: {
-		erc20: l.proof.erc20,
-		metadata: { ...l.proof.metadata },
-		hubPreimage: copyPreimage(l.proof.hubPreimage),
-		aspRegistryPreimage: copyPreimage(l.proof.aspRegistryPreimage),
-	},
-	registerKey: new Fr(bigintIn(l.registerKey.toBigInt(), isField)),
-	registerIndex: bigintIn(l.registerIndex, isLeafIndex),
-})
+export function copyOf(l: ValidityLink): ValidityLink {
+	try {
+		return {
+			core: { ...l.core },
+			proof: {
+				erc20: l.proof.erc20,
+				metadata: { ...l.proof.metadata },
+				hubPreimage: copyPreimage(l.proof.hubPreimage),
+				aspRegistryPreimage: copyPreimage(l.proof.aspRegistryPreimage),
+			},
+			registerKey: new Fr(bigintIn(l.registerKey.toBigInt(), isField)),
+			registerIndex: bigintIn(l.registerIndex, isLeafIndex),
+		}
+	} catch {
+		return fail("INPUT_INVALID")
+	}
+}
