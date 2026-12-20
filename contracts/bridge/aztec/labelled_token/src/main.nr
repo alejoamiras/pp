@@ -22,7 +22,7 @@ pub contract LabelledToken {
         note::{PartialLabelledNote, self_delivery},
         parts::LabelPart,
         public_notes::PublicNoteSet,
-        validity::{load_validity_anchor, load_validity_payload},
+        validity::publish_validity,
     };
     use asp_registry::{AspRootRegistry, update_lock::lock_class_updates};
     use asp_registry::label_check::{
@@ -44,7 +44,7 @@ pub contract LabelledToken {
         protocol::{
             address::AztecAddress,
             hash::{compute_siloed_note_hash, compute_unique_note_hash},
-            traits::{Deserialize, FromField, Hash, Packable, Serialize},
+            traits::{Deserialize, FromField, Packable, Serialize},
         },
         state_vars::{Map, Owned, PublicImmutable, PublicMutable, StateVariable},
         utils::point::point_from_x_coord_and_sign,
@@ -53,10 +53,6 @@ pub contract LabelledToken {
     use pp_hash::birth::{
         birth_id, birth_label, birth_nullifier, request_ephemeral_nullifier, request_key_hash, request_label,
         request_secret,
-    };
-    use pp_hash::validity_da::{
-        MAX_VALIDITY_CHUNKS, VALIDITY_ANCHOR_INDEX, VALIDITY_DA_TAG_V1, validity_chunk, validity_chunk_count,
-        validity_header,
     };
 
     /// The private side of a public balance change in `Transfer`, as in aztec-standards.
@@ -458,30 +454,7 @@ pub contract LabelledToken {
     /// no output is minted under an S1 that no canonical archive can confirm.
     #[external("private")]
     fn emit_validity() {
-        // Safety: data availability only. Readers check what is published as an S1 on its own (its signature over the
-        // body, its signer's registration, its lists against this transaction), so another payload passes only as an
-        // S1 those checks accept. Its anchor alone is also checked here, below.
-        let loaded = unsafe { load_validity_payload(self.address) };
-        assert(loaded.is_some(), "no validity payload");
-        let payload = loaded.unwrap();
-        assert(payload.len() != 0, "empty validity payload");
-        // Safety: a hint. The header is proved at that number, and its hash must be the payload's anchor.
-        let anchor = unsafe { load_validity_anchor(self.address) };
-        assert(anchor.is_some(), "no validity anchor");
-        let anchor_header = self.context.get_block_header_at(anchor.unwrap());
-        assert(
-            anchor_header.hash() == payload.get(VALIDITY_ANCHOR_INDEX),
-            "S1 anchor not in this transaction's archive",
-        );
-        let mut header = BoundedVec::new();
-        header.extend_from_array(validity_header(payload));
-        self.context.emit_private_log_unsafe(VALIDITY_DA_TAG_V1, header);
-        let count = validity_chunk_count(payload);
-        for c in 0..MAX_VALIDITY_CHUNKS {
-            if c < count {
-                self.context.emit_private_log_unsafe(VALIDITY_DA_TAG_V1, validity_chunk(payload, c));
-            }
-        }
+        publish_validity(self.context, self.address);
     }
 
     /// Burns `amount` of `from`'s public balance for the bridge's exit.
