@@ -6,6 +6,7 @@ import { type ContractArtifact, FunctionSelector, getAllFunctionAbis, loadContra
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { computeContractAddressFromInstance, computeInitializationHashFromEncodedArgs } from "@aztec-labs/stdlib/contract"
 import { PublicKeys } from "@aztec-labs/stdlib/keys"
+import { BlockHeader } from "@aztec-labs/stdlib/tx"
 import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
 import { toWord, utf8 } from "@pp/bridge-spec/aztec/register-hash"
 import { describe, expect, it } from "vitest"
@@ -16,7 +17,7 @@ import { TxEffectsAtAnchorHintsSchema } from "./hints"
 import { HUB_CONSTRUCTOR, TOKEN_CONSTRUCTOR } from "./link"
 import type { InstancePreimage, ValidityRequestV1 } from "./policy-signer"
 import { CLAIM_REFUSALS, KIND_REFUSALS, LINK_REFUSALS, ValidityRefusedError } from "./refusals"
-import { MAX_WIRE_STRING } from "./bounds"
+import { BlockHeaderSchema, MAX_WIRE_STRING } from "./bounds"
 import { CompleteAddressSchema, SettleRequestV2Schema, SpentNoteSchema, ValidityRequestV1Schema } from "./requests"
 import { checkValidity, PRIVATE_BALANCES_SLOT } from "./validity"
 
@@ -119,6 +120,7 @@ describe("checkValidity, claims", () => {
 			...r,
 			proof: { ...r.proof, hubPreimage: { ...preimage, ...change } },
 		})
+		expect((await onTheWire({ ...r, spends: [spend!] })).success, "the spend row parses").toBe(true)
 		const cases: [string, ValidityRequestV1, string][] = [
 			["a ragequit", { ...r, kind: "ragequit" }, "S1_KIND_UNSIGNED"],
 			["a screened request", { ...r, kind: "screened" }, "S1_KIND_UNSIGNED"],
@@ -227,6 +229,26 @@ describe("checkValidity, claims", () => {
 		for (const [name, req, path, value] of unparsed) expect((await onTheWire(req, [[path, value]])).success, name).toBe(false)
 	})
 
+	it("refuses a request any of whose spends lacks its S1's anchor, at that spend", async () => {
+		const wire = JSON.parse(jsonStringify(await withEveryPart(await world(1))))
+		wire.spends[1].creation.s1Anchor = undefined
+		const parsed = await ValidityRequestV1Schema.safeParseAsync(wire)
+		expect(parsed.error?.issues.map((i) => i.path.join("."))).toEqual(["spends.1.creation.s1Anchor"])
+	})
+
+	it("parses every header the SDK writes, hashed or not", async () => {
+		const headers = await Promise.all(
+			Array.from({ length: 4 }, async (_, i) => {
+				const h = BlockHeader.random()
+				if (i % 2 === 1) await h.hash()
+				return JSON.parse(jsonStringify(h))
+			}),
+		)
+		expect(headers.some((h) => "_cachedHash" in h)).toBe(true)
+		const parsed = await Promise.all(headers.map(async (h) => (await BlockHeaderSchema.safeParseAsync(h)).success))
+		expect(parsed).toEqual(headers.map(() => true))
+	})
+
 	it("parses each word in its one spelling, and no request holding a string longer than any field's", async () => {
 		const req = await withEveryPart(await world(1))
 		const { request: settle } = await settleWorld(SYNTHETIC_CORE)
@@ -244,6 +266,12 @@ describe("checkValidity, claims", () => {
 			["a header field in an address's width", ["anchor", "lastArchive", "root"], `0x${"1".repeat(40)}`],
 			["a slot number in an address's width", ["anchor", "globalVariables", "slotNumber"], `0x${"0".repeat(39)}5`],
 			["a slot number as a JSON number", ["anchor", "globalVariables", "slotNumber"], 5],
+			["a decimal word off its path", ["anchor", "timestamp"], "x"],
+			["a decimal word's path spelled as one key", ["anchor", "globalVariables.timestamp"], "x"],
+			["an address's hex off the coinbase's path", ["anchor", "lastArchive", "coinbase"], `0x${"1".repeat(40)}`],
+			["a header leaf count as a decimal string", ["anchor", "lastArchive", "nextAvailableLeafIndex"], "5"],
+			["an S1 anchor's header field in decimal", ["spends", 0, "creation", "s1Anchor", "header", "lastArchive", "root"], "1"],
+			["an S1 anchor's sibling in decimal", ["spends", 0, "creation", "s1Anchor", "siblingPath", 0], "1"],
 			["a tx effect field in decimal", [...tx, "txEffect", "txHash"], "1"],
 			["a tx sibling in decimal", [...tx, "siblingPath", 0], "1"],
 			["an over-long string at a path no schema names", ["memo"], overLong],

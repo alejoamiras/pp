@@ -111,6 +111,13 @@ describe("sealValidity", () => {
 			spends: sealed.spends.map((s, i) => ({ ...JSON.parse(several).spends[i], binder: JSON.parse(jsonStringify(s.binder)) })),
 		})
 		expect(jsonStringify(sealed)).toBe(jsonStringify(drafted))
+		// The wallet adds each spend's binder and nothing else: every other word, `s1Anchor`'s path included, is the draft's.
+		// A hashed SDK header serializes its cached hash promise as `_cachedHash: {}`; the wallet's re-parsed headers have none.
+		const words = (json: string) => JSON.parse(json, (k, v) => (k === "_cachedHash" ? undefined : v))
+		const { spends: sealedSpends, ...sealedRest } = words(JSON.stringify(JSON.parse(w.sealed.plaintext!).params))
+		const { spends: draftSpends, ...draftRest } = words(several)
+		expect(sealedRest).toEqual(draftRest)
+		expect(sealedSpends.map(({ binder: _, ...s }: Record<string, unknown>) => s)).toEqual(draftSpends)
 
 		const half = new BridgeKeys()
 		half.keep(owner.address.toString(), secretKey, true)

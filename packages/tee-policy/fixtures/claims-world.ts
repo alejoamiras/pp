@@ -209,9 +209,9 @@ export async function expectedLists(w: ClaimsWorld) {
 }
 
 /**
- * `w.request` with one of each part a claims request refuses: two spends whose creations a settle world proves, one in
- * the anchor block and one in an ancestor of it, an exit and a signed ASP record. Every part parses; no check reads one
- * yet.
+ * `w.request` with one of each part a claims request refuses: two spends, one under each anchor relation, an exit and a
+ * signed ASP record. The spends' creation witnesses are a settle world's and do not fold to `w.request`'s anchor: every
+ * part parses, and no check reads one yet.
  */
 export async function withEveryPart(w: ClaimsWorld): Promise<ValidityRequestV1> {
 	const { request: settled } = await settleWorld(SYNTHETIC_CORE)
