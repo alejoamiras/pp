@@ -22,9 +22,11 @@ import { SPEC_FILES } from "./enclave-closure"
  * runtime one image holds, so no other manifest (the root's included) depends on it, no source outside it (tests and
  * `scripts/` included) loads its files, and what its runtime sources load stays inside it and `@pp/tee-policy`. What the
  * walk follows, and what it does not, is in `import-graph.ts`; an import it cannot follow in either package's reach
- * fails the fence.
+ * fails the fence. `@pp/tee-seal` is the client half of the enclave's envelope that a wallet page bundles, so its
+ * sources load nothing beyond themselves and npm packages, and no Node or Bun module.
  */
 const POLICY = "packages/tee-policy/"
+const SEAL_SRC = "packages/tee-seal/src/"
 const POLICY_SRC = "packages/tee-policy/src/"
 const SPEC_NAME = "@pp/bridge-spec"
 const ENCLAVE = "packages/tee-enclave/"
@@ -55,6 +57,20 @@ export function policyProblems(repo: Repo): string[] {
 					.filter(({ spec }) => forbiddenInPolicy(spec))
 					.map(({ spec }) => `${file} imports ${spec}`),
 			),
+		...unresolvedEdges(repo, files),
+	]
+}
+
+/** Rule 4: what `@pp/tee-seal`'s sources load beyond themselves, and any Node or Bun import or unfollowed one among them. */
+export function sealProblems(repo: Repo): string[] {
+	const files = [...reached(repo, SEAL_SRC)]
+	return [
+		...files.filter((f) => !f.startsWith(SEAL_SRC)).map((f) => `${f} is in reach of ${SEAL_SRC}`),
+		...files.flatMap((file) =>
+			edgesOf(repo, file)
+				.filter(({ spec }) => isBuiltin(spec) || spec.startsWith("bun:"))
+				.map(({ spec }) => `${file} imports ${spec}`),
+		),
 		...unresolvedEdges(repo, files),
 	]
 }
@@ -142,12 +158,35 @@ describe("the fence's checks catch a violation", () => {
 		"apps/web/package.json": manifest("@pp/web"),
 		"apps/web/src/main.ts": `import { x } from "@pp/tee-policy/x"\nimport { o } from "@pp/other/nested"\nexport { x, o }`,
 		"scripts/check.ts": `import { x } from "../packages/tee-policy/src/x"\nexport { x }`,
+		"packages/tee-seal/package.json": manifest("@pp/tee-seal"),
+		"packages/tee-seal/src/x.ts": `import { CipherSuite } from "@hpke/core"\nimport { y } from "./y"\nexport { CipherSuite, y }`,
+		"packages/tee-seal/src/y.ts": "export const y = 1",
+		"packages/tee-seal/src/x.test.ts": `import { test } from "bun:test"\ntest("t", () => {})`,
 	}
 
 	test("a clean layout passes all three, nested export conditions followed", () => {
 		const repo = fakeRepo(base)
 		expect(reached(repo, "apps/web/")).toContain("packages/other/src/x.ts")
-		expect([...policyProblems(repo), ...enclaveConsumers(repo), ...enclaveReach(repo)]).toEqual([])
+		expect([...policyProblems(repo), ...enclaveConsumers(repo), ...enclaveReach(repo), ...sealProblems(repo)]).toEqual([])
+	})
+
+	test("rule 4: a Node or Bun import, a workspace file, or an import the walk cannot follow, in tee-seal's reach", () => {
+		const repo = fakeRepo({
+			...base,
+			"packages/tee-seal/src/y.ts": [
+				`import { webcrypto } from "node:crypto"`,
+				`import { dlopen } from "bun:ffi"`,
+				`import { o } from "@pp/other/x"`,
+				`import "./gone"`,
+				"export const y = [webcrypto, dlopen, o]",
+			].join("\n"),
+		})
+		expect(sealProblems(repo).sort()).toEqual([
+			"packages/other/src/x.ts is in reach of packages/tee-seal/src/",
+			"packages/tee-seal/src/y.ts imports ./gone, which the walk cannot resolve",
+			"packages/tee-seal/src/y.ts imports bun:ffi",
+			"packages/tee-seal/src/y.ts imports node:crypto",
+		])
 	})
 
 	test("the walk takes an export's first matching condition and follows literal import() and require()", () => {
@@ -319,6 +358,11 @@ describe("the live repository", () => {
 
 	test("@pp/tee-enclave declares and loads no workspace but itself and @pp/tee-policy", () => {
 		expect(enclaveReach(repo)).toEqual([])
+	})
+
+	test("@pp/tee-seal loads nothing beyond its own sources and npm packages, and no Node or Bun module", () => {
+		expect(reached(repo, SEAL_SRC).size).toBeGreaterThan(0)
+		expect(sealProblems(repo)).toEqual([])
 	})
 
 	test("SPEC_FILES is exactly what the policy's sources load from bridge-spec, so the image copies no file it never runs", () => {

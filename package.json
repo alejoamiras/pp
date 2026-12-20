@@ -7,6 +7,7 @@
 	],
 	"catalog": {
 		"@biomejs/biome": "2.5.13",
+		"@hpke/core": "1.9.0",
 		"@nulo-sh/resolve-asset": "0.3.0",
 		"@nulo-sh/wallet-crypto": "0.3.0",
 		"@noble/hashes": "1.8.0",

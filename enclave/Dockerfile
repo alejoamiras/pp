@@ -71,6 +71,7 @@ COPY packages/pp-env/package.json /app/packages/pp-env/package.json
 COPY packages/run-isolation/package.json /app/packages/run-isolation/package.json
 COPY packages/sepolia-fork/package.json /app/packages/sepolia-fork/package.json
 COPY packages/tee-signer/package.json /app/packages/tee-signer/package.json
+COPY packages/tee-seal/package.json /app/packages/tee-seal/package.json
 COPY packages/testnet/package.json /app/packages/testnet/package.json
 COPY packages/tee-policy/package.json /app/packages/tee-policy/package.json
 COPY packages/tee-policy/src /app/packages/tee-policy/src

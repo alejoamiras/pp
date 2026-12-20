@@ -315,12 +315,13 @@
       "dependencies": {
         "@aztec-foundation/bb.js": "6.0.0",
         "@aztec-labs/foundation": "6.0.0",
-        "@hpke/core": "1.9.0",
+        "@hpke/core": "catalog:",
         "@pp/tee-policy": "workspace:*",
         "secp256k1": "5.0.1",
         "zod": "catalog:",
       },
       "devDependencies": {
+        "@pp/tee-seal": "workspace:*",
         "@types/node": "catalog:",
         "@types/secp256k1": "4.0.7",
         "typescript": "catalog:",
@@ -342,6 +343,18 @@
       "devDependencies": {
         "@types/node": "catalog:",
         "fast-check": "catalog:",
+        "typescript": "catalog:",
+        "vitest": "catalog:",
+      },
+    },
+    "packages/tee-seal": {
+      "name": "@pp/tee-seal",
+      "version": "0.1.0",
+      "dependencies": {
+        "@hpke/core": "catalog:",
+      },
+      "devDependencies": {
+        "@types/bun": "catalog:",
         "typescript": "catalog:",
         "vitest": "catalog:",
       },
@@ -429,6 +442,7 @@
   },
   "catalog": {
     "@biomejs/biome": "2.5.13",
+    "@hpke/core": "1.9.0",
     "@noble/hashes": "1.8.0",
     "@nulo-sh/resolve-asset": "0.3.0",
     "@nulo-sh/wallet-crypto": "0.3.0",
@@ -906,6 +920,8 @@
     "@pp/tee-enclave": ["@pp/tee-enclave@workspace:packages/tee-enclave"],
 
     "@pp/tee-policy": ["@pp/tee-policy@workspace:packages/tee-policy"],
+
+    "@pp/tee-seal": ["@pp/tee-seal@workspace:packages/tee-seal"],
 
     "@pp/tee-signer": ["@pp/tee-signer@workspace:packages/tee-signer"],
 
