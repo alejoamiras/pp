@@ -2,6 +2,7 @@
  * The read-only checks `verify-deployment` and `seed` run. Each returns what it compared, or throws a
  * `VerifyError` naming the first disagreement; none signs or writes.
  */
+import { L1_LOG_WINDOW } from "@pp/l1-http"
 import {
 	type Address,
 	decodeAbiParameters,
@@ -117,14 +118,15 @@ export async function checkDepositDebit(
 }
 
 const INITIALIZED = parseAbiItem("event Initialized(uint64 version)")
-/** The widest `eth_getLogs` range both pinned L1 endpoints accept. */
-const LOG_WINDOW = 10_000n
+/** How far from the deploy block the vault's `Initialized` log is looked for. */
+const INITIALIZED_SPAN = 10_000n
 
 /**
  * Discovery starts at `deployBlock`, so no pool event may precede it and the endpoint must serve logs
  * from it. None of vault, keystore and entrypoint has code at `deployBlock − 1`, so none can have
- * emitted an event before it; the vault's `Initialized` log comes back within a log window from it,
- * so the endpoint holds that history and answers it rather than an empty list.
+ * emitted an event before it; the vault's `Initialized` log comes back within {@link INITIALIZED_SPAN} blocks
+ * of it, read one log window at a time, so the endpoint holds that history and answers it rather than an
+ * empty list.
  * @returns the block of the vault's first `Initialized` log
  */
 export async function checkDeployBlock(l1: PublicClient, p: PoolBindings & { deployBlock: bigint }): Promise<bigint> {
@@ -138,14 +140,19 @@ export async function checkDeployBlock(l1: PublicClient, p: PoolBindings & { dep
 		if (code !== undefined && code !== "0x") throw new VerifyError("deploy block", `the ${name} ${address} has code at block ${before}`)
 	}
 	const head = await l1.getBlockNumber()
-	const toBlock = p.deployBlock + LOG_WINDOW - 1n < head ? p.deployBlock + LOG_WINDOW - 1n : head
-	const logs = await l1.getLogs({ address: p.poolVault, event: INITIALIZED, fromBlock: p.deployBlock, toBlock }).catch((e: unknown) => {
-		throw new VerifyError("deploy block", `the endpoint serves no logs from block ${p.deployBlock}: ${firstLine(e)}`)
-	})
-	const at = logs[0]?.blockNumber
-	if (at === undefined || at === null)
-		throw new VerifyError("deploy block", `the vault has no Initialized log in blocks ${p.deployBlock} to ${toBlock}`)
-	return at
+	const last = p.deployBlock + INITIALIZED_SPAN - 1n < head ? p.deployBlock + INITIALIZED_SPAN - 1n : head
+	for (let fromBlock = p.deployBlock; fromBlock <= last; fromBlock += L1_LOG_WINDOW) {
+		const toBlock = fromBlock + L1_LOG_WINDOW - 1n < last ? fromBlock + L1_LOG_WINDOW - 1n : last
+		const logs = await l1.getLogs({ address: p.poolVault, event: INITIALIZED, fromBlock, toBlock }).catch((e: unknown) => {
+			throw new VerifyError("deploy block", `the endpoint serves no logs from block ${fromBlock}: ${firstLine(e)}`)
+		})
+		if (logs.length === 0) continue
+		const at = logs[0]?.blockNumber
+		if (at === undefined || at === null)
+			throw new VerifyError("deploy block", `the vault has no Initialized log in blocks ${p.deployBlock} to ${toBlock}`)
+		return at
+	}
+	throw new VerifyError("deploy block", `the vault has no Initialized log in blocks ${p.deployBlock} to ${last}`)
 }
 
 const FACTORY_ARGS = [

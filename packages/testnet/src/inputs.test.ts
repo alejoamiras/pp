@@ -64,11 +64,11 @@ function fakeL1(rollup: string, calls: unknown[], finalized = 999_900n) {
 }
 
 describe("the endpoint probes", () => {
-	it("L1: asks for 10,000 blocks of logs ending five behind head and calls by canonical block hash", async () => {
+	it("L1: asks for 1,000 blocks of logs ending five behind head and calls by canonical block hash", async () => {
 		const calls: unknown[] = []
 		expect(await probeL1(fakeL1(own.network.rollup, calls), own)).toMatchObject({ ok: true })
 		expect(calls).toEqual([
-			["logs", { address: own.network.inbox, fromBlock: 989_996n, toBlock: 999_995n }],
+			["logs", { address: own.network.inbox, fromBlock: 998_996n, toBlock: 999_995n }],
 			["call", expect.objectContaining({ params: [expect.anything(), { blockHash: HASH, requireCanonical: true }] })],
 		])
 		expect(await probeL1(fakeL1("0x000000000000000000000000000000000000dEaD", []), own)).toMatchObject({

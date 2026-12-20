@@ -2,6 +2,7 @@
  * The checks `verify-inputs` runs before any key is used: the lockfile, the forge binary and its
  * settings, the creation code and class ids every run deploys, and the endpoints' read support.
  */
+import { L1_LOG_WINDOW } from "@pp/l1-http"
 import { spawnSync } from "node:child_process"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -101,19 +102,18 @@ export async function checkClassIds(): Promise<CheckResult> {
 }
 
 const REGISTRY_ABI = parseAbi(["function getCanonicalRollup() view returns (address)"])
-/** The widest log range a run asks for, ending a few blocks behind head. */
-export const LOG_SPAN = 10_000n
+/** The probe's log range ends this many blocks behind head. */
 const HEAD_LAG = 5n
 
 /**
- * The L1 endpoint answers what the runs need: a {@link LOG_SPAN}-block log range, an `eth_call` by block
+ * The L1 endpoint answers what the runs need: a {@link L1_LOG_WINDOW}-block log range, an `eth_call` by block
  * hash with `requireCanonical`, and the `finalized` tag.
  */
 export async function probeL1(l1: PublicClient, d: TestnetDeployment): Promise<CheckResult> {
 	try {
 		const head = await l1.getBlockNumber()
 		const toBlock = head - HEAD_LAG
-		const logs = await l1.getLogs({ address: d.network.inbox, fromBlock: toBlock - LOG_SPAN + 1n, toBlock })
+		const logs = await l1.getLogs({ address: d.network.inbox, fromBlock: toBlock - L1_LOG_WINDOW + 1n, toBlock })
 		const block = await l1.getBlock({ blockNumber: toBlock })
 		const data = encodeFunctionData({ abi: REGISTRY_ABI, functionName: "getCanonicalRollup" })
 		const raw = (await l1.request({
@@ -127,7 +127,7 @@ export async function probeL1(l1: PublicClient, d: TestnetDeployment): Promise<C
 		if (!isAddressEqual(rollup, d.network.rollup)) return fail("l1-probe", `the registry's canonical rollup is ${rollup}`)
 		const finalized = await l1.getBlock({ blockTag: "finalized" })
 		if (finalized.number > head) return fail("l1-probe", `finalized ${finalized.number} is past head ${head}`)
-		return pass("l1-probe", `head ${head}, ${logs.length} inbox logs over ${LOG_SPAN} blocks, finalized ${finalized.number}`)
+		return pass("l1-probe", `head ${head}, ${logs.length} inbox logs over ${L1_LOG_WINDOW} blocks, finalized ${finalized.number}`)
 	} catch (e) {
 		return fail("l1-probe", firstLine(e))
 	}
