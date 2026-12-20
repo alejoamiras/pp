@@ -2,7 +2,8 @@ import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
 import { describe, expect, it, onTestFinished } from "vitest"
 import { anvilKey } from "../sandbox/constants"
-import { deployLocalTeeRegistry, isLoopbackRpc } from "./local-tee"
+import { LOCAL_PCR0_HASH } from "../../src/tee-hashes"
+import { deployLocalTeeRegistry, isLoopbackRpc, LOCAL_TEE_L2_RECIPIENT, localTeePin } from "./local-tee"
 
 type Call = { id: number; method: string }
 
@@ -57,5 +58,14 @@ describe("deployLocalTeeRegistry", () => {
 		await expect(deploy(local.url)).rejects.toThrow()
 		expect(local.methods[0]).toBe("eth_chainId")
 		expect(local.methods).toContain("aztec_getNodeInfo")
+	})
+
+	it("pins the registry it deploys to the local PCR0 hash the wallet allows only on the local stack", () => {
+		const registry = "0x00000000000000000000000000000000000000AB"
+		expect(localTeePin(registry)).toEqual({
+			teeRegistry: registry.toLowerCase(),
+			pcr0Hash: LOCAL_PCR0_HASH,
+			teeL2Recipient: LOCAL_TEE_L2_RECIPIENT,
+		})
 	})
 })

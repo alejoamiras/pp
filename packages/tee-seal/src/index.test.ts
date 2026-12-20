@@ -93,7 +93,9 @@ describe("sealRequest and openResponse", () => {
 		const { point } = await recipient()
 		const { responseKey } = await sealRequest(point, utf8("x"))
 		const response = await respond(responseKey, utf8("ok"))
-		await expect(openResponse(responseKey, response.slice(0, 27))).rejects.toThrow(/shorter than a nonce and a tag/)
+		const short = openResponse(responseKey, response.slice(0, 27))
+		await expect(short).rejects.toThrow(OpenError)
+		await expect(short).rejects.toThrow(/shorter than a nonce and a tag/)
 		// The nonce, the ciphertext and the tag.
 		for (const at of [0, 12, response.length - 1]) {
 			const altered = response.slice()
