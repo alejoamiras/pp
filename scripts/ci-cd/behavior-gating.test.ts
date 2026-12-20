@@ -671,7 +671,9 @@ describe("CI behavior-gating guard", () => {
 			"packages/testnet/src/**",
 			"packages/testnet/deployments/**",
 			"packages/sepolia-fork/src/**",
+			"packages/sepolia-fork/package.json",
 			"packages/asp-bot/src/**",
+			"packages/asp-bot/package.json",
 			"packages/pp-env/toolchain.json",
 		])
 			expect(contracts, path).toContain(path)
