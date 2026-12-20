@@ -65,7 +65,7 @@ jobs:
       - name: expected deployed code matches the build
         run: bun packages/bridge-core/scripts/expected-code.ts --check
 
-      - name: deployable contracts within EIP-170 and EIP-3860
+      - name: deployable runtime within EIP-170, creation code within EIP-3860
         run: bun packages/bridge-core/scripts/check-contract-sizes.ts
 
       - name: forge test (hermetic)

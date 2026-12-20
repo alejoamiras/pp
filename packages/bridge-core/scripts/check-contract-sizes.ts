@@ -4,7 +4,7 @@
  * when an artifact on `DEPLOYED` is missing or compiled from outside the roots; or when a contract the pins name is
  * not on `DEPLOYED`. Constructor arguments add their ABI encoding to the initcode at deploy, so a deployed contract's
  * initcode margin must cover them. `forge build --sizes` cannot be the gate: it refuses Aztec's `Governance` and the
- * invariant handlers, which nothing deploys. Run after `forge build`.
+ * invariant handlers, which no deploy path deploys. Run after `forge build`.
  */
 import { readdirSync, readFileSync } from "node:fs"
 import { join, relative } from "node:path"
@@ -48,8 +48,9 @@ export type Sized = { file: string; name: string; source: string; runtime: numbe
 type Code = { object?: string; linkReferences?: object }
 type Compiled = Omit<Artifact, "bytecode"> & { bytecode?: Code; deployedBytecode?: Code }
 
-const codeSize = (hex: unknown) =>
-	typeof hex === "string" && hex.startsWith("0x") && hex.length % 2 === 0 ? (hex.length - 2) / 2 : undefined
+/** Hex bytes, where a library's address may still be the 20-byte placeholder solc leaves unlinked. */
+const CODE = /^0x(?:[0-9a-fA-F]{2}|__\$[0-9a-f]{34}\$__)*$/
+const codeSize = (hex: unknown) => (typeof hex === "string" && CODE.test(hex) ? (hex.length - 2) / 2 : undefined)
 const links = (code: Code | undefined) => Object.keys(code?.linkReferences ?? {}).length > 0
 
 function sizeOne(file: string, a: Compiled): Sized | undefined | string {

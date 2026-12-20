@@ -29,7 +29,7 @@ a source outside this root by its absolute path, which would make the bytecode d
 bun packages/bridge-core/scripts/gen-remappings.ts        # writes remappings.txt and the node_modules/ link
 (cd contracts/bridge/evm && forge build && forge test --no-match-contract Fork)
 bun packages/bridge-core/scripts/check-l1-metadata.ts      # no artifact's metadata names this checkout
-bun packages/bridge-core/scripts/check-contract-sizes.ts   # every deployable contract under EIP-170 and EIP-3860
+bun packages/bridge-core/scripts/check-contract-sizes.ts   # deployable runtime under EIP-170, creation code under EIP-3860
 bash contracts/bridge/evm/scripts/check-gas.sh             # .gas-snapshot within 2%, every case ran
 bash contracts/bridge/evm/scripts/check-halmos.sh          # every proof, by name, and the harness check
 bash contracts/bridge/evm/scripts/check-invariant.sh       # invariant campaigns, with their reach checked
