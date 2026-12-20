@@ -8,7 +8,15 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { FrameReader, MAX_MESSAGE_SIZE, frame } from "./framing"
 import { serveRequests } from "./request-worker"
-import { COLLECT_EVERY_BYTES, type EnclaveDispatcher, SERVER_LIMITS, collectionBudget, processFrame, startRpcServer } from "./rpc"
+import {
+	COLLECT_EVERY_BYTES,
+	type EnclaveDispatcher,
+	SERVER_LIMITS,
+	collectGarbage,
+	collectionBudget,
+	processFrame,
+	startRpcServer,
+} from "./rpc"
 import type { WorkerPoolMessage } from "./worker-pool"
 
 const SENDING_CLIENT = fileURLToPath(new URL("./testing/sending-client.ts", import.meta.url))
@@ -30,12 +38,16 @@ function dispatcher(handle: () => Promise<unknown> = () => Promise.resolve("serv
 }
 
 describe("a collection budget", () => {
-	it("carries the bytes past the threshold toward the next collection", () => {
+	it("collects once per crossing and carries only the remainder past it", () => {
 		const collect = vi.fn()
 		const taken = collectionBudget(collect)
 		taken(COLLECT_EVERY_BYTES + 1)
 		taken(COLLECT_EVERY_BYTES - 1)
 		expect(collect).toHaveBeenCalledTimes(2)
+		taken(COLLECT_EVERY_BYTES - 1)
+		taken(COLLECT_EVERY_BYTES + 1)
+		taken(COLLECT_EVERY_BYTES - 1)
+		expect(collect).toHaveBeenCalledTimes(3)
 	})
 })
 
@@ -45,10 +57,10 @@ describe("a request worker's collections", () => {
 		for (const port of ports.splice(0)) port.close()
 	})
 
-	function serve(d: EnclaveDispatcher) {
+	function serve(d: EnclaveDispatcher, collect: () => void = vi.fn(), onRequest?: (payload: Uint8Array) => void) {
 		const { port1, port2 } = new MessageChannel()
 		ports.push(port1, port2)
-		const collect = vi.fn()
+		if (onRequest) port1.on("message", (msg: { kind: string; payload: Uint8Array }) => msg.kind === "request" && onRequest(msg.payload))
 		serveRequests(port1, d, { answer: () => {} }, collect)
 		const waiting = new Map<number, (response: string) => void>()
 		port2.on("message", (msg: WorkerPoolMessage) => {
@@ -79,6 +91,22 @@ describe("a request worker's collections", () => {
 		expect(collect).not.toHaveBeenCalled()
 		await ask(small())
 		expect(collect).toHaveBeenCalledTimes(1)
+	})
+
+	it("holds no request through the collection its answer triggers", async () => {
+		let request: WeakRef<Uint8Array> | undefined
+		const freed: boolean[] = []
+		// A task later, so the reference made on arrival no longer keeps the request; the answer crosses the threshold alone.
+		const late = dispatcher(() => new Promise((resolve) => setTimeout(() => resolve("x".repeat(COLLECT_EVERY_BYTES)), 5)))
+		const collect = () => {
+			collectGarbage()
+			freed.push(request!.deref() === undefined)
+		}
+		const { ask } = serve(late, collect, (payload) => {
+			request = new WeakRef(payload)
+		})
+		await ask(small())
+		expect(freed).toEqual([true])
 	})
 })
 
@@ -130,18 +158,15 @@ describe("the server's collections", () => {
 		await vi.waitFor(() => expect(collect).toHaveBeenCalledTimes(1))
 	})
 
-	it("reads nothing a client sends past its frame, answered or refused", async () => {
+	it("collects nothing for what a client sends past its frame, and closes the connection once it is answered or refused", async () => {
 		const collect = vi.fn()
-		// The answer waits long enough for a server still reading to take in what follows the frame.
-		const port = await listen(
-			collect,
-			dispatcher(() => new Promise((resolve) => setTimeout(() => resolve("served"), 300))),
-		)
+		const handle = vi.fn(() => new Promise<unknown>((resolve) => setTimeout(() => resolve("served"), 300)))
+		// The answer waits long enough for a server still reading to take in what the client sends after its frame.
+		const port = await listen(collect, dispatcher(handle))
 		const clients = ["answered", "refused"].map((kind) =>
 			spawn(process.execPath, [SENDING_CLIENT, String(port), kind, String(COLLECT_EVERY_BYTES)], { stdio: "ignore" }),
 		)
-		await Promise.all(clients.map((client) => once(client, "exit")))
-		await new Promise((r) => setTimeout(r, 50))
-		expect(collect).not.toHaveBeenCalled()
+		const exits = await Promise.all(clients.map(async (client) => (await once(client, "exit"))[0]))
+		expect([exits, handle.mock.calls.length, collect.mock.calls.length]).toEqual([[0, 0], 1, 0])
 	})
 })

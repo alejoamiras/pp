@@ -127,6 +127,8 @@ export type ServerLimits = { maxConnections: number; deadlineMs: number }
  */
 export const SERVER_LIMITS: ServerLimits = { maxConnections: 64, deadlineMs: 30_000 }
 
+const BUSY_FRAME = frame(encodeErrorResponse(new RpcError("BUSY")))
+
 /**
  * Bytes of requests and answers a thread counts between two collections of its heap: about one largest sealed request,
  * a 6.5 MiB validity request sealed into an 8.7 MiB frame, so smaller requests share a collection. A collection took
@@ -143,18 +145,18 @@ export const COLLECT_EVERY_BYTES = 8 * 1024 * 1024
 export const collectGarbage = (): void => (globalThis as unknown as { Bun: { gc(sync: boolean): void } }).Bun.gc(true)
 
 /**
- * Returns a counter of bytes that calls `collect` each time the count reaches another `COLLECT_EVERY_BYTES`, carrying
- * the excess toward the next. Counting bytes, not waiting for idleness, collects however a thread's requests overlap and
- * however they end: between two collections a thread's garbage is what was live at the first, plus what the requests
- * counted since allocated (under `COLLECT_EVERY_BYTES`, and the one that crossed it), plus what requests still open
- * allocated.
+ * Returns a counter of bytes that calls `collect` once whenever the count reaches `COLLECT_EVERY_BYTES`, keeping only the
+ * remainder past the last whole multiple: one collection reclaims what any number of them allocated. Counting bytes, not
+ * waiting for idleness, collects however a thread's requests overlap and however they end: between two collections a
+ * thread's garbage is what was live at the first, plus what the requests counted since allocated (under
+ * `COLLECT_EVERY_BYTES`, and the one that crossed it), plus what requests still open allocated.
  */
 export function collectionBudget(collect: () => void = collectGarbage): (bytes: number) => void {
 	let since = 0
 	return (bytes) => {
 		since += bytes
 		if (since < COLLECT_EVERY_BYTES) return
-		since -= COLLECT_EVERY_BYTES
+		since %= COLLECT_EVERY_BYTES
 		collect()
 	}
 }
@@ -179,7 +181,8 @@ export function startRpcServer(
 		// Before anything is written: an error event with no listener would end the process.
 		socket.on("error", (err) => onError?.(err))
 		if (open >= limits.maxConnections) {
-			socket.end(frame(encodeErrorResponse(new RpcError("BUSY"))), () => socket.destroy())
+			taken(BUSY_FRAME.length)
+			socket.end(BUSY_FRAME, () => socket.destroy())
 			return
 		}
 		open++
