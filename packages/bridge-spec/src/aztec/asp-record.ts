@@ -13,13 +13,6 @@ export const ASP_RECORD_V1_ASCII = "pp.bridge.asp.record.v1"
  */
 export const MAX_OBSERVATION_LAG = 1800n
 
-/**
- * Seconds from its anchor block to a checked spend's expiry: the token sets every screened call's expiry to
- * `anchor + SPEND_WINDOW`, and a reader of a screened S1 holds its landing block to the same bound. The registry's
- * `label_check.nr` global; `@pp/label-paths` pins it there.
- */
-export const SPEND_WINDOW = 600n
-
 const U64_MAX = (1n << 64n) - 1n
 const U256_MAX = (1n << 256n) - 1n
 

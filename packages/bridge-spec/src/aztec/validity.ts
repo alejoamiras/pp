@@ -6,7 +6,7 @@ import { recoverPublicKey } from "@aztec-labs/foundation/crypto/secp256k1-signer
 import { Signature } from "@aztec-labs/foundation/eth-signature"
 import type { Address, Hex } from "viem"
 import { BN254_P, bytes32, bytesToBigInt, concat, SpecRangeError, toHex, word } from "../fields"
-import { SPEND_WINDOW } from "./asp-record"
+import { SPEND_WINDOW } from "../spend-window"
 
 export { SPEND_WINDOW }
 
