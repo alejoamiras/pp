@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { basename, delimiter, dirname, resolve } from "node:path"
 import { expect, it } from "vitest"
 import { MAX_LIST_CADENCE_SEC } from "@pp/asp-bot"
-import { generationName, MAX_BOT_LIST_CADENCE_SEC, parseDeployment, serializeDeployment } from "./schema"
+import { generationName, MAX_BOT_LIST_CADENCE_SEC, parseDeployment, serializeDeployment, TEE_FIELDS } from "./schema"
 
 const IMPORT =
 	/^(?:import|export)\s+(?!type\b)(?:\{[^}]*\}|\*(?:\s+as\s+\w+)?|\w+(?:\s*,\s*\{[^}]*\})?)\s+from\s+"([^"]+)"|^import\s+"([^"]+)"/gm
@@ -122,4 +122,26 @@ it("takes own g2's mockAsp block, and refuses a non-positive bound, maxValue pas
 	expect(() => parseDeployment({ ...file("testnet-pool1"), mockAsp: g2.mockAsp })).toThrow(
 		"mockAsp: an operator's pool runs no mock ASP of ours",
 	)
+})
+
+it("takes a standalone TEE registry's section beside its L2 recipient, and never beside a bridge", () => {
+	const g7 = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-own-g7.json"), "utf8"))
+	const { bridge, ...target } = g7
+	const recipient = `0x${"0b".repeat(32)}`
+	const tee = {
+		registry: "0x00000000000000000000000000000000000000a1",
+		certManager: "0x00000000000000000000000000000000000000a2",
+		nitroValidator: "0x00000000000000000000000000000000000000a3",
+		deployBlock: "12377800",
+	}
+	const standalone = { ...target, expected: { ...target.expected, teeL2Recipient: recipient }, tee }
+	const parsed = parseDeployment(standalone)
+	expect([parsed.tee, parsed.expected?.teeL2Recipient]).toEqual([{ ...tee, deployBlock: 12_377_800n }, recipient])
+	expect(TEE_FIELDS).toEqual(Object.keys(tee))
+	expect(() => parseDeployment({ ...standalone, bridge })).toThrow(/tee: a file names a bridge or a standalone TEE registry, not both/)
+	expect(() => parseDeployment({ ...standalone, expected: target.expected })).toThrow(
+		/expected.teeL2Recipient: a standalone TEE registry names the L2 recipient its registrations go to/,
+	)
+	const zero = { ...standalone, expected: { ...target.expected, teeL2Recipient: `0x${"00".repeat(32)}` } }
+	expect(() => parseDeployment(zero)).toThrow(/expected.teeL2Recipient: the zero word names no L2 recipient/)
 })

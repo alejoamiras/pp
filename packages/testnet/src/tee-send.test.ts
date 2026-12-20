@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { withFileLock } from "@pp/run-isolation/lock"
-import { type Hash, type Hex, keccak256, type TransactionReceipt } from "viem"
+import { getContractAddress, type Hash, type Hex, keccak256, parseTransaction, type TransactionReceipt } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { describe, expect, it } from "vitest"
 import { anvilKey } from "./rehearse/local-chain"
@@ -17,6 +17,7 @@ import {
 	type SendIo,
 	sendAll,
 	TIP_WEI,
+	TX_GAS_CAP,
 } from "./tee-send"
 import { scratchHome } from "./test-support"
 
@@ -45,6 +46,12 @@ type Chain = {
 	orphaned: Set<bigint>
 	sent: Hex[]
 	keyReads: number
+	/** The latest block's gas limit, which bounds a creation's. */
+	gasLimit: bigint
+	/** What a simulation returns: a creation's runtime code. */
+	callData: Hex
+	/** The send endpoint's error for every broadcast, when set. */
+	broadcastError?: string
 }
 
 const receiptAt = (hash: Hash, block: bigint, status: "success" | "reverted" = "success", fork = 0): TransactionReceipt =>
@@ -71,6 +78,8 @@ function fakeIo(over: Partial<Chain> = {}, signerOf = () => account): { io: Send
 		orphaned: new Set(),
 		sent: [],
 		keyReads: 0,
+		gasLimit: 60_000_000n,
+		callData: "0x",
 		...over,
 	}
 	const ledger = join(scratchHome(), "spend.tsv")
@@ -78,7 +87,7 @@ function fakeIo(over: Partial<Chain> = {}, signerOf = () => account): { io: Send
 	const l1 = {
 		getBlock: async (q: { blockNumber?: bigint }) =>
 			q.blockNumber === undefined
-				? { number: chain.block, timestamp: 1_000n + chain.block, baseFeePerGas: chain.baseFee }
+				? { number: chain.block, timestamp: 1_000n + chain.block, baseFeePerGas: chain.baseFee, gasLimit: chain.gasLimit }
 				: {
 						number: q.blockNumber,
 						hash: blockHash(q.blockNumber, chain.orphaned.has(q.blockNumber) ? 1 : 0),
@@ -95,7 +104,7 @@ function fakeIo(over: Partial<Chain> = {}, signerOf = () => account): { io: Send
 		},
 		call: async () => {
 			if (chain.simulateFails) throw new Error("execution reverted\nat some depth")
-			return { data: "0x" }
+			return { data: chain.callData }
 		},
 	} as unknown as SendIo["l1"]
 	const io: SendIo = {
@@ -104,6 +113,7 @@ function fakeIo(over: Partial<Chain> = {}, signerOf = () => account): { io: Send
 			const hash = keccak256(signed)
 			const rows = parseLedger(readFileSync(ledger, "utf8"), ledger)
 			expect(rows.at(-1), "the reserve row precedes the broadcast").toMatchObject({ kind: "reserve", tx: hash })
+			if (chain.broadcastError) throw new Error(chain.broadcastError)
 			chain.sent.push(signed)
 			const step = txs[chain.sent.length - 1]?.step ?? ""
 			if (chain.mines) chain.receipts.set(hash, receiptAt(hash, chain.block, chain.reverts.has(step) ? "reverted" : "success"))
@@ -297,5 +307,55 @@ describe("the keyed send loop", () => {
 		appendRow(fd, { utc: "2026-12-20T14:00:00Z", run: "other", step: "big", kind: "reserve", tx: open, wei: 799_990_000_000_000_000n })
 		appendRow(fd, { utc: "2026-12-20T14:00:01Z", run: "other", step: "big", kind: "receipt", tx: open, wei: 799_990_000_000_000_000n })
 		await expect(sendAll(io, txs)).rejects.toMatchObject({ guard: "spend" })
+	})
+})
+
+describe("creations in the keyed send loop", () => {
+	const RUNTIME: Hex = "0x6001600055"
+	const creation = (gas: bigint, nonce = 0n): KeyedTx => ({
+		step: "create",
+		to: null,
+		data: "0x6080",
+		gas,
+		creates: getContractAddress({ from: account.address, nonce }),
+		check: (code) => (code === RUNTIME ? undefined : `returns ${code}, not the pinned runtime`),
+	})
+
+	it("signs a creation with no recipient and gas above 2^24, which EIP-8037's state reservoir pays for", async () => {
+		const { io, chain } = fakeIo({ callData: RUNTIME })
+		const gas = TX_GAS_CAP + 1n
+		expect((await sendAll(io, [creation(gas)])).map((r) => r.status)).toEqual(["success"])
+		const signed = parseTransaction(chain.sent[0] as Hex)
+		expect([signed.to, signed.gas, signed.data]).toEqual([undefined, gas, "0x6080"])
+	})
+
+	it.each([
+		["gas", "a creation above the latest block's gas limit", creation(60_000_001n), {}],
+		["gas", "a creation whose nonce no longer puts it at its planned address", creation(1_000_000n, 1n), {}],
+		["simulate", "a creation whose simulation returns other code than its pin", creation(1_000_000n), { callData: "0x00" as Hex }],
+	] as const)("refuses %s for %s, before reading the key", async (guard, _case, tx, over) => {
+		const { io, chain, ledger } = fakeIo({ callData: RUNTIME, ...over })
+		await expect(sendAll(io, [tx])).rejects.toMatchObject({ guard })
+		expect([chain.keyReads, chain.sent.length, rowsOf(ledger)]).toEqual([0, 0, []])
+	})
+
+	it("keeps a call within 2^24", async () => {
+		const { io, chain } = fakeIo()
+		await expect(sendAll(io, [{ step: "big", to: TO, data: "0x01", gas: TX_GAS_CAP + 1n }])).rejects.toThrow(/outside \(0, 2\^24\]/)
+		expect(chain.keyReads).toBe(0)
+	})
+
+	it("stops when the send endpoint refuses the gas limit, never retrying with less; the reserve stays an obligation", async () => {
+		const { io, chain, ledger } = fakeIo({
+			callData: RUNTIME,
+			broadcastError: "transaction gas limit too high (cap: 16777216, tx: 16777217)",
+		})
+		await expect(sendAll(io, [creation(TX_GAS_CAP + 1n)])).rejects.toMatchObject({
+			guard: "gas",
+			message: expect.stringMatching(/refused .*gas limit.*not retried/),
+		})
+		expect([chain.sent.length, rowsOf(ledger)]).toEqual([0, ["create:reserve"]])
+		chain.broadcastError = undefined
+		await expect(sendAll(io, [creation(TX_GAS_CAP + 1n)])).rejects.toMatchObject({ guard: "ledger" })
 	})
 })
