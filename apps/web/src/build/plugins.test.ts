@@ -149,6 +149,11 @@ test("the stack guard keeps Barretenberg out of the page's first chunks and cryp
 	expect(barretenbergLeaks(chunks({}), graph([NOTE_COMMITMENT, BIRTH]), REQUESTS)).toEqual([`${REQUESTS} imports ${SYNC} statically`])
 	expect(barretenbergLeaks(chunks({}), graph([NOTE_COMMITMENT]), REQUESTS)).toEqual([])
 	expect(barretenbergLeaks(chunks({}), new Map(), REQUESTS)).toEqual([`${REQUESTS} is not in the module graph`])
+	const rawFirst = new Map([
+		[`${REQUESTS}?raw`, []],
+		[REQUESTS, [SYNC]],
+	])
+	expect(barretenbergLeaks(chunks({}), rawFirst, REQUESTS)).toEqual([`${REQUESTS} imports ${SYNC} statically`])
 })
 
 const ARTIFACT = resolveExportedAsset("@aztec-labs/noir-contracts.js", "artifacts/sponsored_fpc_contract-SponsoredFPC", {
@@ -165,7 +170,7 @@ const SHAKEN = 'import { used } from "./m.ts"\nconsole.log(used)'
  * An app of `files`, named under its root with `src/main.ts` as the page's entry, built with the guard alone: its page
  * half, and its worker half on every worker (`"outer"`: on the first worker build alone, not those it starts), followed
  * there by `workerPlugins`; `plugins` follow the page half. `linked` builds through a link to the app's directory, which
- * `preserveSymlinks` leaves unresolved in every id.
+ * `preserveSymlinks` leaves unresolved in every id; `links` makes each path a link to its target.
  */
 async function guardedBuild(
 	files: Record<string, string>,
@@ -175,6 +180,7 @@ async function guardedBuild(
 		plugins = [] as Plugin[],
 		linked = false,
 		preserveSymlinks = false,
+		links = {} as Record<string, string>,
 	} = {},
 ): Promise<void> {
 	const dir = scratchDir("guard-build")
@@ -185,6 +191,7 @@ async function guardedBuild(
 			mkdirSync(dirname(join(dir, path)), { recursive: true })
 			writeFileSync(join(dir, path), `${text}\n`)
 		}
+		for (const [path, target] of Object.entries(links)) symlinkSync(target, join(dir, path))
 		if (linked) symlinkSync(dir, root)
 		const guard = stackBuildGuard(root)
 		let workerBuilds = 0
@@ -269,11 +276,14 @@ test("a real stack build passes workers that hold Barretenberg, start workers or
 	await expect(guardedBuild(workerApp(WORKER, { "src/w.ts": NESTED, "src/v.ts": SYNC_IN_WORKER }))).resolves.toBeUndefined()
 	await expect(guardedBuild(workerApp(INLINE, { "src/w.ts": NESTED, "src/v.ts": SYNC_IN_WORKER }))).resolves.toBeUndefined()
 	await expect(guardedBuild(workerApp(WORKER, SESSION_FILES))).resolves.toBeUndefined()
+	const self = { "src/w.ts": 'import Self from "./w.ts?worker"\nconsole.log(Self)' }
+	await expect(guardedBuild(workerApp('import W from "./w.ts?worker"\nnew W()', self))).resolves.toBeUndefined()
 }, 60_000)
 
 test("a real stack build fails a worker that holds fixture or build-only code, however the worker reaches it", async () => {
 	const reached: [string, Record<string, string>, RegExp][] = [
 		[WORKER, { "src/w.ts": FIXTURE_IN_WORKER }, /module .*src[\\/]data[\\/]fixtures[\\/]index\.ts/],
+		[WORKER, { "src/w.ts": FIXTURE_IN_WORKER.replace("index.ts", "index.ts?x") }, /module .*fixtures[\\/]index\.ts\?x/],
 		[WORKER, { "src/w.ts": NESTED, "src/v.ts": FIXTURE_IN_WORKER }, /module .*fixtures[\\/]index\.ts/],
 		[INLINE, { "src/w.ts": FIXTURE_IN_WORKER }, /module .*fixtures[\\/]index\.ts/],
 		[
@@ -338,7 +348,7 @@ test("a real stack build fails a worker that holds fixture or build-only code, h
 		await expect(guardedBuild(workerApp(main, files)), JSON.stringify(files)).rejects.toThrow(
 			new RegExp(`${WORKER_REFUSED.source}[\\s\\S]*${leak.source}`),
 		)
-	const page = (main: string) => guardedBuild(workerApp(main, {}))
+	const page = (main: string, files: Record<string, string> = {}) => guardedBuild(workerApp(main, files))
 	const pageRefused = /stack build ships fixture or build-time-only code:\n {2}/
 	await expect(page('console.log(new URL("./data/fixtures/world.ts", import.meta.url).href)')).rejects.toThrow(
 		new RegExp(`${pageRefused.source}module .*fixtures[\\\\/]world\\.ts`),
@@ -346,6 +356,8 @@ test("a real stack build fails a worker that holds fixture or build-only code, h
 	await expect(page('console.log(new URL("./data/fixtures/index.ts", import.meta.url).href)')).rejects.toThrow(
 		new RegExp(`${pageRefused.source}assets/index-[\\w-]+\\.js holds .*fixtures[\\\\/]index\\.ts inline`),
 	)
+	const css = { "src/s.css": '.x { background: url("./data/fixtures/world.ts") }' }
+	await expect(page('import "./s.css"', css)).rejects.toThrow(new RegExp(`${pageRefused.source}module .*fixtures[\\\\/]world\\.ts`))
 	// A copied artifact reaches no chunk, so the session chunk's allowance never applies to it.
 	const fpcCopy =
 		'console.log(new URL("../node_modules/@aztec-labs/noir-contracts.js/artifacts/sponsored_fpc_contract-SponsoredFPC.json", import.meta.url).href)'
@@ -386,6 +398,7 @@ test("a real stack build fails a worker or script that no worker half checked, a
 		)
 	const nested = { "src/w.ts": NESTED, "src/v.ts": SYNC_IN_WORKER }
 	await expect(guardedBuild(workerApp(WORKER, nested), { guardWorkers: "outer" })).rejects.toThrow(/did not check [\s\S]*assets\/v-/)
+	await expect(guardedBuild(workerApp(INLINE, nested), { guardWorkers: "outer" })).rejects.toThrow(/did not check [\s\S]*assets\/v-/)
 	const inlineNested = { "src/w.ts": 'import V from "./v.ts?worker&inline"\nnew V()', "src/v.ts": SYNC_IN_WORKER }
 	await expect(guardedBuild(workerApp(WORKER, inlineNested), { guardWorkers: "outer" })).rejects.toThrow(
 		/did not check [\s\S]*v\.ts\?worker&inline/,
@@ -414,7 +427,20 @@ test("a stack build through a link to the app's directory reads every file where
 		await expect(guardedBuild(workerApp(WORKER, SESSION_FILES), linked)).resolves.toBeUndefined()
 		await expect(guardedBuild(workerApp(WORKER, { "src/w.ts": FIXTURE_IN_WORKER }), linked)).rejects.toThrow(WORKER_REFUSED)
 		await expect(guardedBuild(workerApp(WORKER, copied), linked)).rejects.toThrow(/module .*fixtures[\\/]world\.ts/)
+		await expect(guardedBuild(sessionApp(true), linked)).resolves.toBeUndefined()
+		const early = requestsApp(`import { h } from ${SYNC_FROM_ADAPTER}\nexport const name = h`)
+		await expect(guardedBuild(early, linked)).rejects.toThrow(/Barretenberg before it is needed:[\s\S]*statically/)
 	}
+	const relinked = {
+		"fixtures-real/index.ts": 'export const fixture = "fixture"',
+		"src/data/adapters/requests.ts": 'export const name = "requests"',
+		"src/main.ts": [WORKER, lazyImport("./data/adapters/requests.ts")].join("\n"),
+		"src/w.ts": FIXTURE_IN_WORKER,
+	}
+	const links = { "src/data/fixtures": "../../fixtures-real" }
+	await expect(guardedBuild(relinked, { links })).rejects.toThrow(
+		new RegExp(`${WORKER_REFUSED.source}module .*fixtures-real[\\\\/]index\\.ts`),
+	)
 }, 60_000)
 
 type Hook = ((...args: unknown[]) => unknown) | { handler: (...args: unknown[]) => unknown } | undefined
@@ -676,6 +702,10 @@ test("a real build checks every worker, nested ones included, and fails a page w
 	expect(logged).toContainEqual(passedWith(1))
 	expect(sealGuardLine(logged.join("\n"), "local", true)).toMatch(/^local: seal guard passed \(page modules \d+, worker scripts 1,/)
 	expect(await sealedBuild(WORKER, { "src/w.ts": NESTED, "src/v.ts": CLIENT })).toContainEqual(passedWith(2))
+	const self = { "src/w.ts": `${CLIENT}\nimport Self from "./w.ts?worker"\nconsole.log(Self)` }
+	expect(await sealedBuild('import W from "./w.ts?worker"\nnew W()', self)).toContainEqual(passedWith(1))
+	const linkedWorker = { "src/w.ts": 'import { recipient } from "../linked/src/testing.ts"\nconsole.log(recipient)' }
+	await expect(sealedBuild(WORKER, linkedWorker, { preserveSymlinks: true })).rejects.toThrow(/linked[\\/]src[\\/]testing\.ts/)
 	const copies = { "src/w.ts": 'console.log(new URL("./dependency.js", import.meta.url).href)', "src/dependency.js": "console.log(1)" }
 	await expect(sealedBuild(WORKER, copies, { inlineLimit: 0 })).rejects.toThrow(
 		/seal guard did not check these workers or scripts:\n {2}assets\/dependency-[\w-]+\.js/,

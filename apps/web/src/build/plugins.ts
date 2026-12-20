@@ -179,10 +179,12 @@ export function barretenbergLeaks(chunks: readonly ChunkView[], imports: StaticI
 		if (!initial.has(c.fileName)) continue
 		for (const id of c.moduleIds) if (atLoad(located(id))) leaks.push(`${c.fileName} holds ${id}`)
 	}
-	const adapter = [...imports.keys()].find((id) => located(id) === requestAdapter)
-	if (adapter === undefined) return [...leaks, `${requestAdapter} is not in the module graph`]
-	for (const id of staticGraph(imports, adapter))
-		if (CRYPTO_SYNC.test(located(id))) leaks.push(`${requestAdapter} imports ${id} statically`)
+	// A query spelling (`?raw`) names the adapter's file without its imports, so every spelling is walked.
+	const adapters = [...imports.keys()].filter((id) => located(id) === requestAdapter)
+	if (adapters.length === 0) return [...leaks, `${requestAdapter} is not in the module graph`]
+	for (const adapter of adapters)
+		for (const id of staticGraph(imports, adapter))
+			if (CRYPTO_SYNC.test(located(id))) leaks.push(`${requestAdapter} imports ${id} statically`)
 	return leaks
 }
 
@@ -213,7 +215,7 @@ function readOutput(dir: string): BundleFile[] {
  */
 export function stackBuildGuard(appRoot: string): { page: Plugin; worker: () => Plugin } {
 	const app = realPath(appRoot)
-	const fixturesDir = join(app, "src", "data", "fixtures")
+	const fixturesDir = realPath(join(app, "src", "data", "fixtures"))
 	const sessionEntry = join(app, "src", "data", "adapters", "session.ts")
 	const requestAdapter = join(app, "src", "data", "adapters", "requests.ts")
 	const derivation = join(app, "src", "build", "sponsored-fpc.ts")
@@ -239,8 +241,8 @@ export function stackBuildGuard(appRoot: string): { page: Plugin; worker: () => 
 					const leaks = codeLeaks(ids, copiedFiles(bundle, root), chunkViews(bundle), bundleFiles(bundle))
 					if (leaks.length > 0)
 						this.error(`a stack build's worker ships fixture or build-time-only code:\n  ${leaks.join("\n  ")}`)
-					refuseUnchecked(this, ids, bundle, checked)
 					recordWorker(checked, bundle)
+					refuseUnchecked(this, ids, bundle, checked)
 				},
 			},
 		}
@@ -433,7 +435,8 @@ function recordWorker(checked: WorkerRecord, bundle: Rolldown.OutputBundle): voi
 
 /**
  * Fails a build that names a worker (`?worker`, inline or not) whose entry no worker half checked, or carries a script
- * asset that is not a checked worker's chunk: a copied or emitted script can start a worker that no guard built.
+ * asset that is not a checked worker's chunk: a copied or emitted script can start a worker that no guard built. A
+ * worker half records its own bundle first, so a worker that names itself counts as checked.
  */
 function refuseUnchecked(ctx: Rolldown.PluginContext, ids: readonly string[], bundle: Rolldown.OutputBundle, checked: WorkerRecord) {
 	const unbuilt = ids.filter((id) => WORKER_QUERY.test(id) && !checked.entries.has(located(id)))
@@ -473,8 +476,9 @@ export function sealGuard(sealRoot = sealPackageRoot()): { page: Plugin; worker:
 			generateBundle: {
 				order: "post",
 				handler(_options, bundle) {
-					refuseUnchecked(this, checkSealBundle(this, bundle, root, seal), bundle, checked)
+					const ids = checkSealBundle(this, bundle, root, seal)
 					recordWorker(checked, bundle)
+					refuseUnchecked(this, ids, bundle, checked)
 				},
 			},
 		}
