@@ -8,12 +8,13 @@ on TCP loopback (`OXIDE_TEE_LISTEN_PORT`, default 5001) for a vsock bridge besid
 | File | What |
 |---|---|
 | `framing.ts` | `[4-byte length][payload]` frames, capped at 9 MiB |
-| `codec.ts` | the method table (`getAttestation`, `cosignSettle`), each method's request cap, and the envelopes; every other name is refused at decode; an error response is one code from a closed set, and every response is padded to a 512-byte floor, so a settle answer and each refusal are one size |
+| `codec.ts` | the method table (`getAttestation`, `cosignSettle`, `signValidity`), each method's request cap, and the envelopes; every other name is refused at decode; an error response is one code from a closed set; every plaintext response is padded to a 512-byte floor and every sealed one to 24 KiB, so a signature and each refusal are one size |
 | `encryption.ts` | HPKE (P-256, HKDF-SHA256, AES-128-GCM) requests, optionally bound to caller-supplied domain bytes; responses framed nonce ‖ ciphertext+tag, the nonce drawn per response |
-| `rpc.ts` | plaintext and sealed dispatch (`cosignSettle` plaintext only); never throws; at most 64 connections, each holding its slot until it has closed and been answered, and each closed 30 s after it opens |
-| `cosigner.ts` | the settle memo and the one settle signer, on the main thread; a worker's asks reach it through the pool |
+| `rpc.ts` | plaintext and sealed dispatch (`cosignSettle` plaintext only, `signValidity` sealed only); never throws; at most 64 connections, each holding its slot until it has closed and been answered, and each closed 30 s after it opens |
+| `policy-signer.ts` | the policy the image runs, `@pp/tee-policy`'s `checkSettle` and `checkValidity`, on the workers; a refusal keeps its code, and anything else a check throws is answered `UNAVAILABLE` |
+| `cosigner.ts` | the settle memo, the validity signer's cap of 4 signed bodies per nullifier, and the one key that signs both, on the main thread; a worker's asks reach it through the pool |
 | `worker-pool.ts`, `worker-entry.ts`, `worker-data.ts` | the workers, each booting Barretenberg (WASM) over the shared keys; a worker that dies takes the process down |
-| `libsecp256k1-signer.ts`, `signature-budget.ts`, `signer-with-budget.ts` | the native secp256k1 signer and the cross-worker cap on its signatures |
+| `libsecp256k1-signer.ts`, `signature-budget.ts`, `signer-with-budget.ts` | the native secp256k1 signer and the cap its settle and validity signatures share; the first signature past it ends the process |
 
 The enclave image runs everything here, so the package exports nothing. No other workspace may depend on or import it,
 and its runtime sources load no workspace but `@pp/tee-policy` (`scripts/ci-cd/tee-fence.test.ts`). The signer loads `secp256k1/bindings.js`
