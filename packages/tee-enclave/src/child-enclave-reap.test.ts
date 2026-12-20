@@ -3,11 +3,11 @@ import { setTimeout as sleep } from "node:timers/promises"
 
 import { afterAll, describe, expect, it } from "vitest"
 
-import { type Ring, reapChildEnclaves, ringsOf, startChildEnclave } from "./testing/child-enclave"
+import { type Ring, REAP_TIMEOUT_MS, reapChildEnclaves, ringsOf, startChildEnclave } from "./testing/child-enclave"
 
 const RINGS_MS = 20_000
 
-afterAll(reapChildEnclaves)
+afterAll(reapChildEnclaves, REAP_TIMEOUT_MS)
 
 const groupGone = (pgid: number) => {
 	try {
@@ -61,7 +61,8 @@ describe.skipIf(!existsSync("/proc/self/maps"))("reaping a child enclave", () =>
 
 		const removed = await reapChildEnclaves()
 
-		expect(removed.map((r) => r.path).sort()).toEqual(rings.map((r) => r.path).sort())
+		const byPath = (a: Ring, b: Ring) => a.path.localeCompare(b.path)
+		expect(removed.toSorted(byPath)).toEqual(rings.toSorted(byPath))
 		expect(rings.filter(present)).toEqual([])
 	}, 60_000)
 })

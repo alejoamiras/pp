@@ -39,7 +39,15 @@ import { EnclaveSession, PLAINTEXT_STRUCTURE_MAX, SEALED_REQUEST_STRUCTURE_MAX, 
 import { MAX_REQUEST_WORKERS } from "./start"
 import { SignatureBudget } from "./signature-budget"
 import { SignerWithBudget } from "./signer-with-budget"
-import { call, NO_NATIVE_BB, reapChildEnclaves, ringsOf, roundTripOrClosed, startChildEnclave } from "./testing/child-enclave"
+import {
+	call,
+	NO_NATIVE_BB,
+	REAP_TIMEOUT_MS,
+	reapChildEnclaves,
+	ringsOf,
+	roundTripOrClosed,
+	startChildEnclave,
+} from "./testing/child-enclave"
 import { FAULT_AMOUNT, REFUSED_AMOUNT, STUB_POLICY } from "./testing/stub-validity"
 import { createEnclaveKeyMaterial } from "./worker-data"
 import { IN_FLIGHT_BYTES_MAX } from "./worker-pool"
@@ -477,7 +485,7 @@ async function sealedClient(port: number) {
 	return { signer, sealedFrame, callSealed }
 }
 
-afterAll(reapChildEnclaves)
+afterAll(reapChildEnclaves, REAP_TIMEOUT_MS)
 
 describe("signValidity in an enclave process under the stand-in policy", () => {
 	let port: number
