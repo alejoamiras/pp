@@ -22,6 +22,7 @@ import {
 	emitTarget,
 	previewSecurityHeaders,
 	registrationSizeGuard,
+	sealGuard,
 	stackBuildGuard,
 } from "./src/build/plugins.ts"
 import { sponsoredFpcAddress } from "./src/build/sponsored-fpc.ts"
@@ -51,6 +52,7 @@ export default defineConfig(async ({ mode, isPreview }): Promise<UserConfig> => 
 				committedHandle: resolvePackageAsset("@pp/e2e-kit", "fixtures/build-artifacts/handle.json", { from: import.meta.url }),
 				...(parseDataMode(process.env) === "stack" ? await stackDerivations() : {}),
 			})
+	const seal = sealGuard()
 	const bufferShim = resolvePackageAsset("vite-plugin-node-polyfills", "shims/buffer/dist/index.js", { from: import.meta.url })
 	return {
 		root,
@@ -86,7 +88,7 @@ export default defineConfig(async ({ mode, isPreview }): Promise<UserConfig> => 
 			dedupe: ["@aztec-foundation/noir-noirc_abi", "@aztec-foundation/noir-acvm_js"],
 		},
 		optimizeDeps: { exclude: ["@aztec-foundation/bb.js", "@aztec-foundation/noir-acvm_js", "@aztec-foundation/noir-noirc_abi"] },
-		worker: { format: "es" },
+		worker: { format: "es", plugins: () => [seal.worker()] },
 		plugins: [
 			react(),
 			tailwindcss(),
@@ -96,6 +98,7 @@ export default defineConfig(async ({ mode, isPreview }): Promise<UserConfig> => 
 			bufferSubpathAlias(bufferShim),
 			emitSecurityHeaders(target),
 			registrationSizeGuard(REGISTERED.extension),
+			seal.page,
 			...(testnet ? [emitTarget(target)] : []),
 			...(target.dataMode === "stack" ? [stackBuildGuard(root)] : []),
 		],
