@@ -7,13 +7,14 @@
  * sentinel each), and the demo sender is in the local stack build alone: its sentinel and address
  * there, neither anywhere else, and the dev account's key and the anvil mnemonic in no build at all.
  * The testnet build must carry no value of the file's `expected` section and connect to its node and
- * L1 RPC alone.
+ * L1 RPC alone. No build carries the mark of the test recipient that only end-to-end specs and tests may load.
  */
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { ANVIL_MNEMONIC, anvilKey } from "@pp/bridge-core/sandbox"
 import { DEMO_SENDER_ADDRESS, DEMO_SENDER_INDEX } from "@pp/local-stack/accounts"
+import { TEST_RECIPIENT_MARK } from "@pp/tee-seal"
 import { DEV_ENCLAVE_ENC_POINT, DEV_ENCLAVE_KEY } from "@pp/tee-signer"
 import { securityHeaders } from "../src/build/headers.ts"
 import { GUARD_PASSED, TARGET_FILE } from "../src/build/plugins.ts"
@@ -176,6 +177,8 @@ async function build(kind: Kind, work: string): Promise<string | null> {
 	const files = outputOf(dist)
 	checkDemoSender(kind, files)
 	checkExitCosigner(kind, files)
+	const recipient = holding(files, TEST_RECIPIENT_MARK)
+	if (recipient.length > 0) throw new Error(`the ${kind} build carries the test recipient's mark: ${recipient.join(", ")}`)
 	if (kind === "fixture") return null
 	const line = out.split("\n").find((l) => l.includes(GUARD_PASSED))
 	if (!line) throw new Error(`the ${kind} stack build passed but the fixture guard never reported:\n${out}`)
@@ -198,6 +201,7 @@ async function main(): Promise<void> {
 		)
 		console.log("demo sender: sentinel and address in the local stack build only; no build holds its key or the anvil mnemonic")
 		console.log("exit cosigner: sentinel, dev enclave key and encryption point in the local stack build only")
+		console.log("test recipient: its mark in no build")
 	} finally {
 		rmSync(work, { recursive: true, force: true })
 	}

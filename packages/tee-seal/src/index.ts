@@ -6,34 +6,33 @@
  * `pp.bridge.v1/resp`. `@pp/tee-enclave` keeps its own copy of these constants, and its parity test opens what this
  * seals and seals what this opens, so the two cannot drift apart unnoticed.
  */
-import { Aes128Gcm, CipherSuite, DhkemP256HkdfSha256, HkdfSha256, OpenError } from "@hpke/core"
+import { OpenError } from "@hpke/core"
+import {
+	buffer,
+	ENC_BYTES,
+	NONCE_BYTES,
+	REQUEST_AAD,
+	RESPONSE_AAD,
+	RESPONSE_EXPORT_LABEL,
+	RESPONSE_KEY_BYTES,
+	suite,
+	TAG_BYTES,
+} from "./envelope"
 
-const utf8 = (s: string) => new TextEncoder().encode(s)
-const REQUEST_AAD = utf8("pp.bridge.v1/req")
-const RESPONSE_EXPORT_LABEL = utf8("pp.bridge.v1/response")
-const RESPONSE_AAD = utf8("pp.bridge.v1/resp")
-const ENC_BYTES = 65
-const NONCE_BYTES = 12
-const TAG_BYTES = 16
+export { RESPONSE_KEY_BYTES }
 
-/** The length of the key that opens a request's response: AES-128. */
-export const RESPONSE_KEY_BYTES = 16
+/**
+ * What the test recipient's `openRequest` and `sealResponse` carry in their bodies, so a bundle that holds either one
+ * holds this string and a page's build can be checked for it. Nothing in this module uses it, so a bundle of the client
+ * half drops it.
+ */
+export const TEST_RECIPIENT_MARK = "pp-test-recipient:tests-only"
 
 /** A P-256 public key as its big-endian affine coordinates, 32 bytes each, as the enclave registry stores it. */
 export type P256Point = { x: Uint8Array; y: Uint8Array }
 
 /** What a sealed request yields: the bytes to send, and the key that alone opens its response. */
 export type SealedRequest = { payload: Uint8Array; responseKey: Uint8Array }
-
-const suite = new CipherSuite({ kem: new DhkemP256HkdfSha256(), kdf: new HkdfSha256(), aead: new Aes128Gcm() })
-
-// A fresh ArrayBuffer of exactly `bytes`. Not `bytes.slice().buffer`: a Node Buffer's slice is a view of its backing
-// store, so that would hand the cipher the whole store.
-function buffer(bytes: Uint8Array): ArrayBuffer {
-	const out = new Uint8Array(bytes.byteLength)
-	out.set(bytes)
-	return out.buffer
-}
 
 /**
  * Seals `plaintext` to `recipient` under a fresh ephemeral key.

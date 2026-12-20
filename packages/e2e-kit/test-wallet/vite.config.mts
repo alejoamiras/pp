@@ -30,7 +30,20 @@ function identity(): TestWalletIdentity {
 		throw new Error(`handle.json names L1 chain ${String(l1ChainId)}, expected ${SANDBOX_L1_CHAIN_ID}`)
 	if (!Number.isSafeInteger(rollupVersion) || (rollupVersion as number) < 0)
 		throw new Error("handle.json: rollupVersion is not a non-negative integer")
-	return { nodeUrl, l1ChainId, rollupVersion: rollupVersion as number, appOrigin: new URL(appOrigin).origin }
+	return { nodeUrl, l1ChainId, rollupVersion: rollupVersion as number, appOrigin: new URL(appOrigin).origin, ...teePinOf(handle) }
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
+
+/** The enclave pin the local stack's handle carries; a sandbox handle has neither field. The wallet checks the pin
+ *  itself against L1 before it seals anything, so only its shape is checked here. */
+function teePinOf(handle: unknown): Pick<TestWalletIdentity, "l1Rpc" | "tee"> {
+	const { l1Rpc = null, tee = null } = (handle ?? {}) as Record<string, unknown>
+	if (l1Rpc !== null && (typeof l1Rpc !== "string" || !URL.canParse(l1Rpc))) throw new Error("handle.json: l1Rpc is not a URL")
+	if (tee === null) return { l1Rpc, tee: null }
+	if (l1Rpc === null || !isRecord(tee) || !isRecord(tee.deployment) || !isRecord(tee.pin))
+		throw new Error("handle.json: tee is not { deployment, pin } beside an l1Rpc")
+	return { l1Rpc, tee: { deployment: tee.deployment, pin: tee.pin } as TestWalletIdentity["tee"] }
 }
 
 /** The encrypted SQLite-OPFS store's worker resolves `sqlite3.wasm` at runtime through emscripten's
@@ -60,13 +73,14 @@ function sqliteWasmEmit(): Plugin {
 
 const id = identity()
 const nodeOrigin = new URL(id.nodeUrl).origin
-/** Framed by the app only; talks to itself and the sandbox node only. */
+const l1Origin = id.l1Rpc === null ? "" : ` ${new URL(id.l1Rpc).origin}`
+/** Framed by the app only; talks to itself, the sandbox node and, for its enclave pin, the run's L1 only. */
 const csp = [
 	"default-src 'self'",
 	"script-src 'self' 'wasm-unsafe-eval'",
 	"worker-src 'self' blob:",
 	"style-src 'self' 'unsafe-inline'",
-	`connect-src 'self' ${nodeOrigin} data: blob:`,
+	`connect-src 'self' ${nodeOrigin}${l1Origin} data: blob:`,
 	"object-src 'none'",
 	"base-uri 'self'",
 	`frame-ancestors ${id.appOrigin}`,

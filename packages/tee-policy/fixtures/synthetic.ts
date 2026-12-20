@@ -18,8 +18,12 @@ import { keccak256 } from "@aztec-labs/foundation/crypto/keccak"
 import { publicKeyFromPrivateKey, signMessage } from "@aztec-labs/foundation/crypto/secp256k1-signer"
 import { sha256 } from "@aztec-labs/foundation/crypto/sha256"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
+import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
+import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import type { CompleteAddress } from "@aztec-labs/stdlib/contract"
 import { computeMerkleHash } from "@aztec-labs/stdlib/hash"
+import { PublicKeys } from "@aztec-labs/stdlib/keys"
 import { PrivateLog } from "@aztec-labs/stdlib/logs"
 import { AppendOnlyTreeSnapshot } from "@aztec-labs/stdlib/trees"
 import {
@@ -34,7 +38,7 @@ import { exitContentV1, l2ToL1MessageHash } from "@pp/bridge-spec"
 import { type LinkCore, linkHashV1, type ValidityV1, validityDigestV1, validityLogsV1, validitySiloedTagV1 } from "@pp/bridge-spec/aztec"
 import { registerSignerLeaf } from "@pp/bridge-spec/aztec/register-signer"
 import { MAX_TX_EFFECTS_TREE_DEPTH } from "../src/hints"
-import type { SettleRequestV2 } from "../src/policy-signer"
+import type { InstancePreimage, SettleRequestV2, SpentNote, ValidityRequestV1 } from "../src/policy-signer"
 import { toTxEffectHintData } from "../src/tx-effect-hint"
 
 type Hex = `0x${string}`
@@ -275,6 +279,58 @@ export function largestSettleRequest(r: SettleRequestV2): SettleRequestV2 {
 		l2ToL1Msgs: n(MAX_L2_TO_L1_MSGS_PER_TX),
 		privateLogs: Array.from({ length: MAX_PRIVATE_LOGS_PER_TX }, () => n(PRIVATE_LOG_SIZE_IN_FIELDS)),
 	}
-	const txEffectsHints = { ...h, txEffect, leafIndex: 2n ** 64n - 1n, siblingPath: n(MAX_TX_EFFECTS_TREE_DEPTH) }
+	const txEffectsHints = {
+		...h,
+		txEffect,
+		leafIndex: 2n ** BigInt(MAX_TX_EFFECTS_TREE_DEPTH) - 1n,
+		siblingPath: n(MAX_TX_EFFECTS_TREE_DEPTH),
+	}
 	return { ...r, checkpointNumber: 2n ** 256n - 1n, tx: { ...r.tx, txEffectsHints } }
+}
+
+/** A validity request before the wallet adds each spend's binder. */
+type ValidityDraft = Omit<ValidityRequestV1, "spends"> & { spends: Omit<SpentNote, "binder">[] }
+
+/**
+ * The wire JSON, as `jsonStringify` writes it, of a `claims` request with one spend, owned by `owner`, that has no
+ * `binder` key; `ValidityRequestV1Schema` takes it once that spend has one. Every value is well-formed, but the parts
+ * are not consistent with each other, so it serves tests of the request's shape and never the policy's verdict.
+ */
+export async function syntheticValidityDraft(owner: CompleteAddress): Promise<Record<string, unknown>> {
+	const w = await settleWorld(SYNTHETIC_CORE)
+	const preimage: InstancePreimage = {
+		salt: Fr.ZERO,
+		deployer: AztecAddress.ZERO,
+		contractClassId: Fr.ZERO,
+		publicKeys: PublicKeys.default(),
+		constructorArgs: [Fr.ZERO, Fr.ZERO, Fr.ZERO],
+	}
+	const draft: ValidityDraft = {
+		core: w.core,
+		proof: {
+			erc20: `0x${"e2".repeat(20)}`,
+			metadata: { nameWord: `0x${"00".repeat(32)}`, symbolWord: `0x${"00".repeat(32)}`, decimals: 18 },
+			register: w.request.reg.leaf,
+			hubPreimage: preimage,
+			aspRegistryPreimage: preimage,
+		},
+		anchor: w.tBlock,
+		kind: "claims",
+		spends: [
+			{
+				owner,
+				label: new Fr(1n),
+				value: EXIT.amount,
+				randomness: new Fr(2n),
+				creation: {
+					tx: { anchorRelation: { kind: "txBlockIsAnchor" }, txEffectsHints: w.request.tx.txEffectsHints },
+					reg: w.request.reg,
+				},
+			},
+		],
+		claims: [],
+		outputs: [],
+		exits: [],
+	}
+	return JSON.parse(jsonStringify(draft))
 }

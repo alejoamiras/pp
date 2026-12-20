@@ -51,6 +51,8 @@
         "@pp/e2e-kit": "workspace:*",
         "@pp/local-stack": "workspace:*",
         "@pp/run-isolation": "workspace:*",
+        "@pp/tee-policy": "workspace:*",
+        "@pp/tee-seal": "workspace:*",
         "@pp/testnet": "workspace:*",
         "@testing-library/dom": "^10.4.1",
         "@testing-library/react": "^16.3.3",
@@ -166,6 +168,8 @@
         "@nulo-sh/wallet-crypto": "catalog:",
         "@nulo-sh/wallet-sdk-schema-patch": "0.3.0",
         "@pp/bridge-core": "workspace:*",
+        "@pp/tee-policy": "workspace:*",
+        "@pp/tee-seal": "workspace:*",
         "viem": "catalog:",
       },
       "devDependencies": {
