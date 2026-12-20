@@ -28,6 +28,9 @@ import { BridgeFailure, type ClaimS1Code, type UiCode } from "../errors"
 import { loadOnce } from "../lazy"
 import type { AztecAddress } from "../stack-types"
 
+/** In every build whose manifest names the enclave signer and in no other: the bundle check's positive control. */
+export const CLAIM_S1_SENTINEL = "pp-claim-s1:signer-builds-only"
+
 type Anchor = Awaited<ReturnType<typeof claimsAnchor>>
 type Node = ClaimsWithS1Input["node"] & Parameters<typeof validityLinkOf>[0]["node"] & Parameters<typeof rollupEndpointsOf>[0]
 
@@ -110,9 +113,10 @@ export const staleAnchor = (err: unknown): Promise<BridgeFailure | undefined> =>
 export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readContract">, o: SealerSeams = {}): ClaimSealer | undefined {
 	const url = m.bridge?.signer?.url
 	if (url === undefined) return undefined
+	if (m.bridge === undefined) throw new Error(`${CLAIM_S1_SENTINEL}: the manifest names a signer and no bridge`)
 	const node: Node = o.node ?? bridgeNode(m.aztecNode)
 	const signer = o.signer ?? httpSigner(url)
-	const token = SdkAddress.fromStringUnsafe(m.bridge?.token ?? "")
+	const token = SdkAddress.fromStringUnsafe(m.bridge.token)
 	const endpoints = loadOnce(() => rollupEndpointsOf(node))
 	const link =
 		o.link ??
