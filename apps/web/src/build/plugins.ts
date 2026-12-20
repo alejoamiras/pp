@@ -200,18 +200,36 @@ function readOutput(dir: string): BundleFile[] {
  * even if tree-shaken, means an import path exists), whose bundle holds build-only code outside what
  * `buildOnlyLeaks` allows or Barretenberg where `barretenbergLeaks` refuses it, or whose written output
  * names the fixture marker. The output directory is read back rather than the bundle, because Vite
- * copies `public/` beside the bundle and the scan must cover everything that ships.
+ * copies `public/` beside the bundle and the scan must cover everything that ships. A worker is a
+ * separate build: `worker` goes in `worker.plugins` and applies the fixture and build-only rules to
+ * each worker's graph and bundle (Barretenberg is the page's rule alone, as the prover worker starts
+ * it), and `page` refuses a worker or script that no worker half checked, as `sealGuard` does.
  */
-export function stackBuildGuard(appRoot: string): Plugin {
+export function stackBuildGuard(appRoot: string): { page: Plugin; worker: () => Plugin } {
 	const fixturesDir = join(appRoot, "src", "data", "fixtures")
 	const sessionEntry = join(appRoot, "src", "data", "adapters", "session.ts")
 	const requestAdapter = join(appRoot, "src", "data", "adapters", "requests.ts")
+	const checked = workerRecord()
+	const worker = (): Plugin => ({
+		name: "pp:stack-build-guard-worker",
+		apply: "build",
+		generateBundle: {
+			order: "post",
+			handler(_options, bundle) {
+				const ids = [...this.getModuleIds()]
+				const files = Object.values(bundle).map((f) => ({ fileName: f.fileName, text: outputText(f) }))
+				const leaks = [...fixtureLeaks(ids, files, fixturesDir), ...buildOnlyLeaks(ids, chunkViews(bundle), sessionEntry)]
+				if (leaks.length > 0) this.error(`a stack build's worker ships fixture or build-time-only code:\n  ${leaks.join("\n  ")}`)
+				recordWorker(checked, bundle)
+			},
+		},
+	})
 	let logger: Logger | undefined
 	let outDir = ""
 	let ids: string[] = []
 	let imports: StaticImports = new Map()
 	let chunks: ChunkView[] = []
-	return {
+	const page: Plugin = {
 		name: "pp:stack-build-guard",
 		apply: "build",
 		configResolved(config) {
@@ -223,7 +241,11 @@ export function stackBuildGuard(appRoot: string): Plugin {
 			imports = new Map(ids.map((id) => [id, this.getModuleInfo(id)?.importedIds ?? []]))
 			chunks = chunkViews(bundle)
 		},
-		writeBundle(options) {
+		writeBundle(options, bundle) {
+			const assets = Object.values(bundle).flatMap((f) => (f.type === "asset" ? [f] : []))
+			const unchecked = uncheckedWorkers(ids, assets, checked)
+			if (unchecked.length > 0)
+				this.error(`the stack-build guard did not check these workers or scripts:\n  ${unchecked.join("\n  ")}`)
 			const files = readOutput(options.dir ?? outDir)
 			const leaks = fixtureLeaks(ids, files, fixturesDir)
 			if (leaks.length > 0) this.error(`stack build ships fixture code:\n  ${leaks.join("\n  ")}`)
@@ -231,11 +253,13 @@ export function stackBuildGuard(appRoot: string): Plugin {
 			if (buildOnly.length > 0) this.error(`stack build ships build-time-only code:\n  ${buildOnly.join("\n  ")}`)
 			const early = barretenbergLeaks(chunks, imports, requestAdapter)
 			if (early.length > 0) this.error(`stack build loads Barretenberg before it is needed:\n  ${early.join("\n  ")}`)
+			const workers = assets.filter((a) => checked.chunks.has(a.fileName)).length
 			logger?.info(
-				`${GUARD_PASSED}: ${ids.length} modules, ${chunks.length} chunks, ${files.length} files, no fixture module, no ${FIXTURE_MARKER}, no build-only code outside the session chunk, no Barretenberg at load or in the request adapter's static imports`,
+				`${GUARD_PASSED}: ${ids.length} modules, ${chunks.length} chunks, ${workers} worker scripts, ${files.length} files, no fixture module, no ${FIXTURE_MARKER}, no build-only code outside the session chunk, no Barretenberg at load or in the request adapter's static imports`,
 			)
 		},
 	}
+	return { page, worker }
 }
 
 /** Starts the seal guard's report; `sealGuardLine` reads the whole report back. */
@@ -358,6 +382,19 @@ interface WorkerRecord {
 	outputs: Set<string>
 }
 
+function workerRecord(): WorkerRecord {
+	return { entries: new Set(), chunks: new Set(), outputs: new Set() }
+}
+
+function recordWorker(checked: WorkerRecord, bundle: Rolldown.OutputBundle): void {
+	for (const f of Object.values(bundle)) {
+		checked.outputs.add(f.fileName)
+		if (f.type !== "chunk") continue
+		checked.chunks.add(f.fileName)
+		if (f.isEntry && f.facadeModuleId) checked.entries.add(realPath(fileOf(f.facadeModuleId) ?? f.facadeModuleId))
+	}
+}
+
 /** The workers the page builds and the scripts it carries that no worker guard checked. */
 function uncheckedWorkers(ids: readonly string[], assets: readonly Rolldown.OutputAsset[], checked: WorkerRecord): string[] {
 	const named = ids.filter((id) => WORKER_QUERY.test(id))
@@ -385,7 +422,7 @@ const SEAL_REPORT =
  */
 export function sealGuard(sealRoot = sealPackageRoot()): { page: Plugin; worker: () => Plugin } {
 	const seal = sealPackage(sealRoot)
-	const checked: WorkerRecord = { entries: new Set(), chunks: new Set(), outputs: new Set() }
+	const checked = workerRecord()
 	const worker = (): Plugin => {
 		let root = ""
 		return {
@@ -398,12 +435,7 @@ export function sealGuard(sealRoot = sealPackageRoot()): { page: Plugin; worker:
 				order: "post",
 				handler(_options, bundle) {
 					checkSealBundle(this, bundle, root, seal)
-					for (const f of Object.values(bundle)) {
-						checked.outputs.add(f.fileName)
-						if (f.type !== "chunk") continue
-						checked.chunks.add(f.fileName)
-						if (f.isEntry && f.facadeModuleId) checked.entries.add(realPath(fileOf(f.facadeModuleId) ?? f.facadeModuleId))
-					}
+					recordWorker(checked, bundle)
 				},
 			},
 		}

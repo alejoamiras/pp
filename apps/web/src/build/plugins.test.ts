@@ -146,10 +146,16 @@ const ARTIFACT = resolveExportedAsset("@aztec-labs/noir-contracts.js", "artifact
 })
 
 const lazyImport = (path: string) => `import(${JSON.stringify(path)}).then((m) => console.log(m.name))`
+const WORKER = 'new Worker(new URL("./w.ts", import.meta.url), { type: "module" }).postMessage(1)'
+const NESTED = 'new Worker(new URL("./v.ts", import.meta.url), { type: "module" }).postMessage(1)'
 
-/** An app of `files`, named under its root with `src/main.ts` as the page's entry, built with the guard alone. */
-async function guardedBuild(files: Record<string, string>): Promise<void> {
+/**
+ * An app of `files`, named under its root with `src/main.ts` as the page's entry, built with the guard alone: its page
+ * half, and its worker half on every worker unless `guardWorkers` is false, followed there by `workerPlugins`.
+ */
+async function guardedBuild(files: Record<string, string>, { guardWorkers = true, workerPlugins = [] as Plugin[] } = {}): Promise<void> {
 	const dir = scratchDir("guard-build")
+	const guard = stackBuildGuard(dir)
 	try {
 		writeFileSync(join(dir, "index.html"), '<!doctype html><script type="module" src="/src/main.ts"></script>')
 		for (const [path, text] of Object.entries(files)) {
@@ -161,7 +167,8 @@ async function guardedBuild(files: Record<string, string>): Promise<void> {
 			root: dir,
 			logLevel: "silent",
 			build: { outDir: join(dir, "dist") },
-			plugins: [stackBuildGuard(dir)],
+			worker: { format: "es", plugins: () => [...(guardWorkers ? [guard.worker()] : []), ...workerPlugins] },
+			plugins: [guard.page],
 		})
 	} finally {
 		rmSync(dir, { recursive: true, force: true })
@@ -202,6 +209,52 @@ test("a real build fails when the request adapter imports crypto/sync statically
 	).resolves.toBeUndefined()
 }, 60_000)
 
+/** A page that starts `w.ts` as a worker, beside a fixture module, a stack package and a crypto/sync stand-in. */
+const workerApp = (main: string, files: Record<string, string>) => ({
+	"node_modules/@aztec-labs/foundation/dest/crypto/sync/index.js": "export const h = 1",
+	"packages/local-stack/src/accounts.ts": 'export const sender = "stack"',
+	"src/data/fixtures/index.ts": 'export const fixture = "fixture"',
+	"src/data/adapters/requests.ts": 'export const name = "requests"',
+	"src/main.ts": [main, lazyImport("./data/adapters/requests.ts")].join("\n"),
+	...files,
+})
+const FIXTURE_IN_WORKER = 'import { fixture } from "./data/fixtures/index.ts"\nconsole.log(fixture)'
+
+test("a real stack build checks every worker for fixture and build-only code, and fails a worker that skipped the guard", async () => {
+	// Barretenberg is the page's rule alone: a worker may hold it from its start.
+	const sync = 'import { h } from "../node_modules/@aztec-labs/foundation/dest/crypto/sync/index.js"\nconsole.log(h)'
+	await expect(guardedBuild(workerApp(WORKER, { "src/w.ts": sync }))).resolves.toBeUndefined()
+	await expect(guardedBuild(workerApp(WORKER, { "src/w.ts": NESTED, "src/v.ts": sync }))).resolves.toBeUndefined()
+	const fixture = /worker ships fixture or build-time-only code:\n {2}module .*src[\\/]data[\\/]fixtures[\\/]index\.ts/
+	await expect(guardedBuild(workerApp(WORKER, { "src/w.ts": FIXTURE_IN_WORKER }))).rejects.toThrow(fixture)
+	await expect(guardedBuild(workerApp(WORKER, { "src/w.ts": NESTED, "src/v.ts": FIXTURE_IN_WORKER }))).rejects.toThrow(fixture)
+	const inline = 'import W from "./w.ts?worker&inline"\nnew W()'
+	await expect(guardedBuild(workerApp(inline, { "src/w.ts": FIXTURE_IN_WORKER }))).rejects.toThrow(fixture)
+	const marker = { "src/w.ts": "Object.assign(globalThis, { __ppFixtures: 1 })" }
+	await expect(guardedBuild(workerApp(inline, marker))).rejects.toThrow(/w-[\w-]+\.js names __ppFixtures/)
+	const stack = 'import { sender } from "../packages/local-stack/src/accounts.ts"\nconsole.log(sender)'
+	await expect(guardedBuild(workerApp(WORKER, { "src/w.ts": stack }))).rejects.toThrow(
+		/build-time-only code:\n {2}module .*packages[\\/]local-stack[\\/]src[\\/]accounts\.ts/,
+	)
+	const artifact = `import a from ${JSON.stringify(ARTIFACT)}\nconsole.log(a.name)`
+	await expect(guardedBuild(workerApp(WORKER, { "src/w.ts": artifact }))).rejects.toThrow(
+		/build-time-only code:\n {2}assets\/w-[\w-]+\.js holds .*sponsored_fpc_contract-SponsoredFPC\.json/,
+	)
+	// A script another plugin emits into the worker's bundle is the worker's: the worker half records it.
+	const late: Plugin = {
+		name: "late",
+		enforce: "post",
+		generateBundle() {
+			this.emitFile({ type: "asset", fileName: "assets/late.js", source: "console.log(1)" })
+		},
+	}
+	await expect(guardedBuild(workerApp(WORKER, { "src/w.ts": sync }), { workerPlugins: [late] })).resolves.toBeUndefined()
+	const unguarded = guardedBuild(workerApp(WORKER, { "src/w.ts": sync }), { guardWorkers: false })
+	await expect(unguarded).rejects.toThrow(/stack-build guard did not check these workers or scripts:\n {2}assets\/w-/)
+	const named = guardedBuild(workerApp(inline, { "src/w.ts": sync }), { guardWorkers: false })
+	await expect(named).rejects.toThrow(/stack-build guard did not check these workers or scripts:\n {2}.*src[\\/]w\.ts\?worker&inline/)
+}, 120_000)
+
 type Hook = ((...args: unknown[]) => unknown) | { handler: (...args: unknown[]) => unknown } | undefined
 
 /** Calls a plugin hook the way the bundler does, with `ctx` as its `this`. */
@@ -218,7 +271,7 @@ test("a stack build fails when a file copied beside the bundle (as from public/)
 		mkdirSync(join(dir, "assets"))
 		writeFileSync(join(dir, "index.html"), html)
 		writeFileSync(join(dir, "assets", "copied.txt"), "window.__ppFixtures = 1")
-		const guard = stackBuildGuard("/app")
+		const guard = stackBuildGuard("/app").page
 		const ctx = {
 			getModuleIds: () => [join("/app", "src", "main.tsx")][Symbol.iterator](),
 			getModuleInfo: () => ({ importedIds: [] }),
@@ -228,7 +281,7 @@ test("a stack build fails when a file copied beside the bundle (as from public/)
 		}
 		run(guard.configResolved, ctx, { root: "/app", build: { outDir: dir }, logger: { info() {} } })
 		// The bundle holds only the page; the copied file exists on disk alone, as Vite's public copy leaves it.
-		const bundle = { "index.html": { type: "asset", fileName: "index.html", source: html } }
+		const bundle = { "index.html": { type: "asset", fileName: "index.html", originalFileNames: ["index.html"], source: html } }
 		run(guard.generateBundle, ctx, {}, bundle)
 		expect(() => run(guard.writeBundle, ctx, { dir }, bundle)).toThrow("assets/copied.txt names __ppFixtures")
 	} finally {
@@ -277,9 +330,9 @@ test("a clean stack build passes the guard, which logs it, reads the directory t
 	try {
 		writeFileSync(join(dir, "index.html"), "<!doctype html>")
 		writeFileSync(join(other, "copied.txt"), "window.__ppFixtures = 1")
-		const bundle = { "index.html": { type: "asset", fileName: "index.html", source: "" } }
+		const bundle = { "index.html": { type: "asset", fileName: "index.html", originalFileNames: ["index.html"], source: "" } }
 		const guarded = (ids: string[]) => {
-			const guard = stackBuildGuard("/app")
+			const guard = stackBuildGuard("/app").page
 			const info = vi.fn()
 			const ctx = {
 				getModuleIds: () => ids[Symbol.iterator](),
@@ -353,8 +406,6 @@ test("the seal guard's root is the real package, holding its entry and every cli
 	for (const f of SEAL_CLIENT_HALF) expect(existsSync(join(root, f)), f).toBe(true)
 })
 
-const WORKER = 'new Worker(new URL("./w.ts", import.meta.url), { type: "module" }).postMessage(1)'
-const NESTED = 'new Worker(new URL("./v.ts", import.meta.url), { type: "module" }).postMessage(1)'
 const CLIENT = 'import { label } from "../seal/src/index.ts"\nconsole.log(label)'
 const RECIPIENT = 'import { recipient } from "../seal/src/testing.ts"\nconsole.log(recipient)'
 /** A module that re-exports the recipient beside a value the importer uses: the bundle tree-shakes the recipient away. */
