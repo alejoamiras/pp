@@ -378,7 +378,9 @@ jobs:
           persist-credentials: false
 
       # Pins the hub's two consume sites (_bind, claim_from_pool), none in its path dependencies,
-      # and claim_from_pool's dataflow, so no claim becomes a bearer instrument. --self-test first:
+      # and claim_from_pool's dataflow, so no claim becomes a bearer instrument; and the token's
+      # publish_validity as the one emitter under a caller-chosen tag, so every S1 log carries the
+      # anchor proof and a screened S1's window. --self-test first:
       # it replays crafted regressions, so a guard whose own parser has broken fails here rather
       # than reporting a clean scan of a source it can no longer read.
       - name: check-sole-consumer (self-test)
