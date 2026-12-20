@@ -52,5 +52,7 @@ form of a recording that parses, matches its listed method and verdict, and whos
 accounts' keys (derived from public seeds); that a settle request's effect, anchor and registration headers fold to
 the archive root it names, and each spend's creating effect to its anchor; and that every listed recording is a file
 or pending, never both. A refused recording may break only the hint its rule names. No other value is scanned for
-keys, `asp.liveness` included: recordings are made only on the local stack with fixture accounts. S1's contents and
-the L1→L2 leaves are the policy's checks, not this one's.
+keys, `asp.liveness` included: recordings are made only on the local stack with fixture accounts. It then replays
+each settle recording through `checkSettle`, which must give the recorded verdict and code, so S1's contents and the
+L1→L2 leaves are checked through the policy itself; a `signValidity` recording fails until that method exists. Once
+`S1_EMITTED` (`fixtures/pending.ts`) is set, every name still pending fails too.

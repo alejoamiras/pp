@@ -37,22 +37,35 @@ export async function canaryToEnd(s: Scratch, args: readonly string[]): Promise<
 	return { code: r.code, events: r.events, report: JSON.parse(text) as Record<string, unknown> }
 }
 
+/** The hashes the run's last `event` line lists in its space-separated `burns`. */
+const listedIn = (run: CanaryRun, event: string) =>
+	String(run.events.findLast((e) => e.event === event)?.burns ?? "")
+		.split(" ")
+		.filter(Boolean)
+
 /**
- * What a canary run that reached a settle must show of `burns`. With a cosigner: a pass that settled each. Without: exit
- * 1 with `COSIGNER_MISSING` once its settle step ran, none settled, and each listed unsettled for a later `--settle`.
+ * What a canary run that reached a settle must show of `burns`: a ticket for each, then, with a cosigner, a pass that
+ * settled each, in its report and its output alike; without one, exit 1 with `COSIGNER_MISSING` once its settle step
+ * ran, none settled, and each listed unsettled in its report and its output for a later `--settle`.
  */
 export function settleChecks(run: CanaryRun, burns: readonly string[], cosigns = TESTNET_COSIGNS): Record<string, boolean> {
 	const r = run.report
-	const settled = ((r.settles ?? []) as { l2TxHash: string }[]).map((t) => t.l2TxHash)
-	const burned = { "a burn": burns.length > 0 }
+	const reported = ((r.settles ?? []) as { l2TxHash: string }[]).map((t) => t.l2TxHash)
+	const printed = run.events.filter((e) => e.event === "settled").map((e) => e.l2TxHash)
+	const reached = { "a burn": burns.length > 0, "a ticket for each burn": sameHashes(listedIn(run, "tickets"), burns) }
 	if (cosigns)
-		return { ...burned, "exit 0": run.code === 0, PASS: r.exitClass === "PASS", "each burn settled": sameHashes(settled, burns) }
+		return {
+			...reached,
+			"exit 0": run.code === 0,
+			PASS: r.exitClass === "PASS",
+			"each burn settled": sameHashes(reported, burns) && sameHashes(printed, burns),
+		}
 	return {
-		...burned,
+		...reached,
 		"exit 1": run.code === 1,
 		"error class COSIGNER_MISSING": r.exitClass === "FAILED" && r.errorClass === "COSIGNER_MISSING",
 		"its settle step ran": typeof (r.steps as Record<string, unknown> | undefined)?.settle === "number",
-		"nothing settled": settled.length === 0 && !run.events.some((e) => e.event === "settled"),
-		"each burn listed unsettled": sameHashes((r.unsettled ?? []) as string[], burns),
+		"nothing settled": reported.length === 0 && printed.length === 0,
+		"each burn listed unsettled": sameHashes((r.unsettled ?? []) as string[], burns) && sameHashes(listedIn(run, "unsettled"), burns),
 	}
 }

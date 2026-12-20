@@ -32,6 +32,7 @@ import { sendGasLimit } from "../src/l1-gas"
 import { hubTokenFor } from "../src/hub-l2"
 import { deriveHubTokenInstance } from "../src/hub-token"
 import { l1ToL2MessageReadiness } from "../src/l1-to-l2-readiness"
+import { registeredTee } from "../src/tee-registry"
 import type { SendOpts } from "../src/hub-l2"
 import type { ManifestToken } from "../src/manifest-v2"
 import type { DeployJournal, DeployStep, DeployStepKind } from "./deploy-manifest"
@@ -363,8 +364,13 @@ async function assertGeneration(l1: L1Ctx, l2: L2Ctx, record: GenerationRecord):
 	console.log("  ✓ factory.L2_HUB, hub.token_for")
 }
 
+/**
+ * Deploys a generation, or resumes one from `journal`, and reads it back.
+ * @throws Error before any send, on a resume too, when `inputs.teeRegistry` holds no registered key ({@link registeredTee})
+ */
 export async function deployGeneration(l1: L1Ctx, l2: L2Ctx, inputs: GenerationInputs, journal: DeployJournal): Promise<GenerationRecord> {
 	const aspRegistry = validAspRegistry(inputs.aspRegistry)
+	await registeredTee(l1.pub, inputs.teeRegistry)
 	const { tokenClassId } = await publishClasses(l2, journal)
 	const predicted = await predictFactory(l1, journal, inputs.teeRegistry)
 	const args = hubConstructorArgs(tokenClassId, predicted.factory, aspRegistry)

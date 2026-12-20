@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest"
 import { localCosigner } from "./local-cosigner"
 
 describe("localCosigner", () => {
-	it("signs with the dev enclave key on chain 31337 over loopback, and refuses another chain or a remote RPC", () => {
+	it("builds the dev enclave key's signer on chain 31337 over loopback, and refuses another chain or a remote RPC", () => {
 		const signer = localCosigner({ chainId: 31337, l1Rpc: "http://127.0.0.1:8545" }) as unknown as { address: string }
 		expect(signer.address).toBe(privateKeyToAddress(DEV_ENCLAVE_KEY))
 		expect(() => localCosigner({ chainId: 11155111, l1Rpc: "http://127.0.0.1:8545" })).toThrow(/not 11155111/)

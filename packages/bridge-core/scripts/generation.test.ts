@@ -58,6 +58,8 @@ function freshWallet() {
 type FakeWallet = ReturnType<typeof freshWallet>
 
 const DEPLOYER = "0x7777777777777777777777777777777777777777" as const
+// A key the enclave registry logged and still holds.
+const TEE = "0x7171717171717171717171717171717171717171" as const
 const DEPLOYER_L2 = `0x${"7".padStart(64, "0")}`
 const inputs = {
 	registry: "0x1111111111111111111111111111111111111111",
@@ -77,6 +79,8 @@ interface ChainOptions {
 	publishedClasses?: Set<string>
 	/** The hub a factory this chain did not deploy was constructed with, as a crashed earlier run left it. */
 	factoryHub?: string
+	/** The enclave registry logged no key: every deploy must stop before it sends. */
+	keyless?: boolean
 }
 
 type Read = { address: string; functionName: string }
@@ -112,6 +116,8 @@ function chainReads(
 		...overrides,
 	}
 	return async ({ address, functionName }: Read) => {
+		// Every registry holds the key it logged; `ChainOptions.keyless` logs none.
+		if (functionName === "isTeeRegistered") return true
 		const at = address.toLowerCase()
 		const contract = at === chain.factory() ? "factory" : at === chain.implementation() ? "implementation" : at
 		const answer = answers[`${contract}.${functionName}`]
@@ -152,6 +158,7 @@ function fakeChain(startNonce: bigint, predictedAt = startNonce, opts: ChainOpti
 				contractAddress: `0x${hash.slice(-40)}`,
 			})),
 			readContract: vi.fn((read: Read) => chainReads({ factory, implementation, factoryHub: () => factoryHub })(read)),
+			getContractEvents: vi.fn(async () => (opts.keyless ? [] : [{ args: { tee: TEE } }])),
 		},
 	}
 	// The node answers a hub only once one is on chain: seeded by `landedHub`, or put there by the
@@ -215,6 +222,29 @@ describe("deployGeneration — crash-resume at every journalled step", () => {
 		expect(record.l2.hub.constructorArgs).toEqual([record.l2.tokenClassId, chain.expected.factory(), NO_ASP_REGISTRY])
 		expect(record.l2.aspRegistry).toBe(`0x${"0".repeat(64)}`)
 		expect(chain.deployed).toHaveLength(1)
+	})
+
+	it("refuses an enclave registry that holds no key before it publishes or deploys anything, on a resume too", async () => {
+		const { publishContractClass } = await import("@aztec-labs/aztec.js/deployment")
+		const clean = fakeChain(5n)
+		const resumed = openDeployJournal(join(dir, "keyless-resume.jsonl"))
+		answerReads(clean)
+		await deployGeneration(clean.l1, clean.l2, inputs, resumed)
+		for (const [name, journal] of [
+			["fresh", openDeployJournal(join(dir, "keyless.jsonl"))],
+			["resumed", resumed],
+		] as const) {
+			vi.mocked(publishContractClass).mockClear()
+			const chain = fakeChain(5n, 5n, { keyless: true })
+			answerReads(chain)
+			const steps = journal.steps.length
+			await expect(deployGeneration(chain.l1, chain.l2, inputs, journal), name).rejects.toThrow(/holds no registered key/)
+			expect([vi.mocked(publishContractClass).mock.calls.length, chain.deployed.length, journal.steps.length], name).toEqual([
+				0,
+				0,
+				steps,
+			])
+		}
 	})
 
 	it("refuses a malformed ASP registry before it publishes or deploys anything", async () => {

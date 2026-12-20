@@ -15,7 +15,6 @@ import { PORTAL_FACTORY_ABI } from "../../src/factory-abi"
 import type { L1Ctx } from "../l1-ctx"
 import { type ExpectedBindings, rollupEndpointsOf } from "../../src/generation-bindings"
 import { hubTokenFor } from "../../src/hub-l2"
-import { registeredTee } from "../../src/tee-registry"
 import type { StackManifest } from "../../src/stack-manifest"
 import { openDeployJournal } from "../deploy-manifest"
 import { type AztecNode, deployGeneration, type GenerationRecord, type L2Ctx, NO_ASP_REGISTRY, preCreateToken } from "../generation"
@@ -182,7 +181,7 @@ export function deployerWalletOptions(o: Pick<DeployBridgeOptions, "aztecNode" |
 /**
  * Deploys a generation and pre-creates the pool asset's portal, with entries paused. The deployer's
  * PXE is stopped before this rejects; on success the caller owns `stop()` from the moment it returns.
- * @throws Error before any send when `teeRegistry` holds no registered key ({@link registeredTee})
+ * @throws Error before any send when `teeRegistry` holds no registered key (`deployGeneration`)
  */
 export async function deployBridgeGeneration(o: DeployBridgeOptions): Promise<UnopenedBridge> {
 	const node = createNode(o.aztecNode)
@@ -194,7 +193,6 @@ export async function deployBridgeGeneration(o: DeployBridgeOptions): Promise<Un
 	}
 	try {
 		const l1 = l1For(o)
-		await registeredTee(l1.pub, o.teeRegistry)
 		const l2 = await l2For(o, wallet, node)
 		const { gen, block, registry } = await deployOnto(o, l1, l2)
 		const expected: ExpectedBindings = {

@@ -45,18 +45,30 @@ const PATH_LOADS: Readonly<Record<string, readonly string[]>> = {
 	"packages/bridge-core/scripts/local-signer.ts": ["tee-enclave/src/testing/mock-enclave.ts"],
 }
 const TESTING = "tee-enclave/src/testing/"
-/** A quoted string naming an enclave source; a comment naming one loads nothing. */
+/**
+ * A quoted string naming an enclave source. The scan is textual, so a quoted name inside a comment counts too, which
+ * errs toward a listing; a bare name in a comment does not.
+ */
 const QUOTED_ENCLAVE_PATH = /["'`][^"'`\n]*?(tee-enclave\/src\/[\w./-]+)[^"'`\n]*["'`]/g
-/** CI-gating sources name enclave files as data to check, never to run. */
-const CI = "scripts/ci-cd/"
+/** The CI-gating sources that name enclave files as data they check, never to run; each must still name one. */
+const PATH_DATA: readonly string[] = [
+	"scripts/ci-cd/asp-reach.test.ts",
+	"scripts/ci-cd/enclave-image.test.ts",
+	"scripts/ci-cd/tee-fence.test.ts",
+	"scripts/ci-cd/vendored-provenance.test.ts",
+]
 
 /** Each enclave file `file` names in a string. */
 const enclavePathsIn = (repo: Repo, file: string) => [...repo.read(file).matchAll(QUOTED_ENCLAVE_PATH)].map((m) => m[1] as string)
 
 /** The enclave files sources name by path beyond `PATH_LOADS`, and the listed ones that are not under `TESTING`. */
-export function pathConsumers(repo: Repo, allowed: Readonly<Record<string, readonly string[]>> = PATH_LOADS): string[] {
+export function pathConsumers(
+	repo: Repo,
+	allowed: Readonly<Record<string, readonly string[]>> = PATH_LOADS,
+	data: readonly string[] = PATH_DATA,
+): string[] {
 	const named = repo.sources
-		.filter((f) => !f.startsWith(ENCLAVE) && !f.startsWith(CI))
+		.filter((f) => !f.startsWith(ENCLAVE) && !data.includes(f))
 		.flatMap((file) =>
 			enclavePathsIn(repo, file)
 				.filter((path) => !(allowed[file] ?? []).includes(path))
@@ -321,23 +333,34 @@ describe("the fence's checks catch a violation", () => {
 		])
 	})
 
-	test("rule 2, by path: a source naming an enclave file in a string, unless it is listed and the image deletes it", () => {
+	test("rule 2, by path: a source, a CI script included unless it is data, names an enclave file in a string only when listed and the image deletes it", () => {
 		const repo = fakeRepo({
 			...base,
 			"packages/other/src/spawn.ts": `const e = new URL("../../tee-enclave/src/main.ts", import.meta.url)\nexport { e }`,
 			"packages/other/src/host.ts": `spawn("bun", ["packages/tee-enclave/src/testing/stand-in.ts"])`,
 			"packages/other/src/note.ts": "// mirrors yarn-project/tee-enclave/src/rpc.ts\nexport const n = 1",
+			"packages/other/src/quoted.ts": `// see "tee-enclave/src/rpc.ts"\nexport const q = 1`,
 			"scripts/ci-cd/list.ts": `export const F = ["packages/tee-enclave/src/rpc.ts"]`,
+			"scripts/ci-cd/run.ts": `spawn("bun", ["packages/tee-enclave/src/main.ts"])`,
 		})
-		expect(pathConsumers(repo, {}).sort()).toEqual([
+		const data = ["scripts/ci-cd/list.ts"]
+		expect(pathConsumers(repo, {}, data).sort()).toEqual([
 			"packages/other/src/host.ts names tee-enclave/src/testing/stand-in.ts by path",
+			"packages/other/src/quoted.ts names tee-enclave/src/rpc.ts by path",
 			"packages/other/src/spawn.ts names tee-enclave/src/main.ts by path",
+			"scripts/ci-cd/run.ts names tee-enclave/src/main.ts by path",
 		])
 		const listed = {
 			"packages/other/src/host.ts": ["tee-enclave/src/testing/stand-in.ts"],
+			"packages/other/src/quoted.ts": ["tee-enclave/src/rpc.ts"],
 			"packages/other/src/spawn.ts": ["tee-enclave/src/main.ts"],
+			"scripts/ci-cd/run.ts": ["tee-enclave/src/main.ts"],
 		}
-		expect(pathConsumers(repo, listed)).toEqual(["packages/other/src/spawn.ts may name tee-enclave/src/main.ts, which the image keeps"])
+		expect(pathConsumers(repo, listed, data)).toEqual([
+			"packages/other/src/quoted.ts may name tee-enclave/src/rpc.ts, which the image keeps",
+			"packages/other/src/spawn.ts may name tee-enclave/src/main.ts, which the image keeps",
+			"scripts/ci-cd/run.ts may name tee-enclave/src/main.ts, which the image keeps",
+		])
 	})
 
 	test("rule 3: an enclave dependency, alias or load beyond itself and the policy, or a load the walk cannot follow", () => {
@@ -410,6 +433,7 @@ describe("the live repository", () => {
 	test("no source outside the enclave names one of its files by path, beyond PATH_LOADS, and each listed path is still named", () => {
 		expect(pathConsumers(repo)).toEqual([])
 		for (const [file, paths] of Object.entries(PATH_LOADS)) expect(enclavePathsIn(repo, file), file).toEqual(paths)
+		for (const file of PATH_DATA) expect(enclavePathsIn(repo, file).length, file).toBeGreaterThan(0)
 	})
 
 	test("@pp/tee-enclave declares and loads no workspace but itself and @pp/tee-policy", () => {
