@@ -498,9 +498,10 @@ export const JOBS: Job[] = [
 	{ name: "enclave-reproducible", minutes: 20, suites: ["enclave-reproducible"] },
 	{
 		name: "short-suites",
-		// The bounded suites' bounds sum to 63 minutes and sepolia-fork's own deadline is 50; at their measured times all
-		// thirteen took about 9 before the log scans went to 1,000-block windows, which put sepolia-fork alone near 40.
-		minutes: 113,
+		// 63 minutes for the bounded suites' bounds, 33 for sepolia-fork's own deadline, and 11 for what has no bound:
+		// bridge-l1-fuzz-invariant (449 s at most, measured) and the two suites' L1 builds (sepolia-fork's 46 s), with a
+		// quarter in hand. At their measured times all thirteen take about 40.
+		minutes: 107,
 		suites: [
 			"bridge-l1-fuzz-invariant",
 			"label-paths-properties",

@@ -146,8 +146,11 @@ export async function checkDeployBlock(l1: PublicClient, p: PoolBindings & { dep
 		const logs = await l1.getLogs({ address: p.poolVault, event: INITIALIZED, fromBlock, toBlock }).catch((e: unknown) => {
 			throw new VerifyError("deploy block", `the endpoint serves no logs from block ${fromBlock}: ${firstLine(e)}`)
 		})
+		if (logs.length === 0) continue
 		const at = logs[0]?.blockNumber
-		if (at !== undefined && at !== null) return at
+		if (at === undefined || at === null)
+			throw new VerifyError("deploy block", `the vault has no Initialized log in blocks ${p.deployBlock} to ${toBlock}`)
+		return at
 	}
 	throw new VerifyError("deploy block", `the vault has no Initialized log in blocks ${p.deployBlock} to ${last}`)
 }

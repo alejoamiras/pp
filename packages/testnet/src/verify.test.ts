@@ -117,7 +117,9 @@ describe("the deploy block", () => {
 	const D = 5_000_000n
 	const pool = { poolVault: a(6), keystore: a(7), entrypoint: a(8), aspRegistry: a(9), asset: a(10), deployBlock: D }
 	const ranges: [bigint, bigint][] = []
-	const chain = (o: { codeAt?: Address; logsAt?: bigint | null; pruned?: boolean; head?: bigint; logsFail?: boolean } = {}) =>
+	const chain = (
+		o: { codeAt?: Address; logsAt?: bigint | null; pruned?: boolean; head?: bigint; logsFail?: boolean; pendingFirst?: boolean } = {},
+	) =>
 		({
 			getCode: async ({ address }: { address: Address }) => {
 				if (o.pruned) throw new Error("pruned history unavailable")
@@ -127,7 +129,7 @@ describe("the deploy block", () => {
 			getLogs: async ({ fromBlock, toBlock }: { fromBlock: bigint; toBlock: bigint }) => {
 				ranges.push([fromBlock, toBlock])
 				if (o.logsFail) throw new Error("range too large\nmore")
-				if (o.logsAt === null) return [{ blockNumber: null }]
+				if (o.logsAt === null || (o.pendingFirst && fromBlock === D)) return [{ blockNumber: null }]
 				return o.logsAt !== undefined && o.logsAt >= fromBlock && o.logsAt <= toBlock ? [{ blockNumber: o.logsAt }] : []
 			},
 		}) as unknown as PublicClient
@@ -158,6 +160,10 @@ describe("the deploy block", () => {
 			/serves no logs from block 5000000: range too large$/,
 		)
 		await expect(checkDeployBlock(chain({ logsAt: null }), pool)).rejects.toThrow(/no Initialized log/)
+		// The first log found decides: one without a block number refuses, though a later window holds a mined one.
+		await expect(checkDeployBlock(chain({ logsAt: D + 1_500n, pendingFirst: true }), pool)).rejects.toThrow(
+			/no Initialized log in blocks 5000000 to 5000999$/,
+		)
 		await expect(checkDeployBlock(chain({ head: D + 10_000n }), pool)).rejects.toThrow(/in blocks 5000000 to 5009999$/)
 		await expect(checkDeployBlock(chain({ head: D + 5n }), pool)).rejects.toThrow(/in blocks 5000000 to 5000005$/)
 	})
