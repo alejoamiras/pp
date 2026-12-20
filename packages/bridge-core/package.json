@@ -32,7 +32,10 @@
 			"browser": null,
 			"default": "./scripts/deploy/local-tee.ts"
 		},
-		"./settle-request": "./src/client/settle-request.ts"
+		"./settle-request": "./src/client/settle-request.ts",
+		"./tee-pin": "./src/client/tee-pin.ts",
+		"./generation-bindings": "./src/generation-bindings.ts",
+		"./wallet-schema": "./src/wallet-schema.ts"
 	},
 	"scripts": {
 		"typecheck": "tsc --noEmit -p tsconfig.scripts.json",
