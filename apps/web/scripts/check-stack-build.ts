@@ -7,7 +7,8 @@
  * sentinel each), and the demo sender is in the local stack build alone: its sentinel and address
  * there, neither anywhere else, and the dev account's key and the anvil mnemonic in no build at all.
  * The testnet build must carry no value of the file's `expected` section and connect to its node and
- * L1 RPC alone. No build carries the mark of the test recipient that only end-to-end specs and tests may load.
+ * L1 RPC alone. No build carries the mark of the test recipient that only end-to-end specs and tests may load, and
+ * the seal guard reports from every build, with the page's workers among what it checked in each stack-mode one.
  */
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -17,7 +18,7 @@ import { DEMO_SENDER_ADDRESS, DEMO_SENDER_INDEX } from "@pp/local-stack/accounts
 import { TEST_RECIPIENT_MARK } from "@pp/tee-seal"
 import { DEV_ENCLAVE_ENC_POINT, DEV_ENCLAVE_KEY } from "@pp/tee-signer"
 import { securityHeaders } from "../src/build/headers.ts"
-import { GUARD_PASSED, TARGET_FILE } from "../src/build/plugins.ts"
+import { GUARD_PASSED, SEAL_GUARD_PASSED, TARGET_FILE } from "../src/build/plugins.ts"
 import { sponsoredFpcAddress } from "../src/build/sponsored-fpc.ts"
 import { testnetTarget } from "../src/build/testnet.ts"
 import { DEMO_SENDER_SENTINEL } from "../src/data/adapters/demo-sender.ts"
@@ -166,7 +167,15 @@ function command(kind: Kind, work: string, dist: string): { args: string[]; env:
 	}
 }
 
-async function build(kind: Kind, work: string): Promise<string | null> {
+/** The seal guard's line from a build's output; a stack-mode build must have checked at least one worker script. */
+function sealLine(kind: Kind, out: string): string {
+	const line = out.split("\n").find((l) => l.includes(SEAL_GUARD_PASSED))
+	if (!line) throw new Error(`the ${kind} build passed but the seal guard never reported:\n${out}`)
+	if (kind !== "fixture" && /worker scripts 0\b/.test(line)) throw new Error(`the ${kind} build's seal guard checked no worker: ${line}`)
+	return `${kind}: ${line.trim()}`
+}
+
+async function build(kind: Kind, work: string): Promise<string[]> {
 	const dist = join(work, kind, "dist")
 	const { args, env } = command(kind, work, dist)
 	const run = bunRun(args, { env, capture: true })
@@ -179,12 +188,13 @@ async function build(kind: Kind, work: string): Promise<string | null> {
 	checkExitCosigner(kind, files)
 	const recipient = holding(files, TEST_RECIPIENT_MARK)
 	if (recipient.length > 0) throw new Error(`the ${kind} build carries the test recipient's mark: ${recipient.join(", ")}`)
-	if (kind === "fixture") return null
+	const seal = sealLine(kind, out)
+	if (kind === "fixture") return [seal]
 	const line = out.split("\n").find((l) => l.includes(GUARD_PASSED))
 	if (!line) throw new Error(`the ${kind} stack build passed but the fixture guard never reported:\n${out}`)
 	if (kind === "testnet") await checkTestnetOutput(dist, files)
 	else checkStackOutput(dist, files, kind === "local" ? LOCAL_MANIFEST : REMOTE_MANIFEST)
-	return `${kind}: ${line.trim()}`
+	return [seal, `${kind}: ${line.trim()}`]
 }
 
 async function main(): Promise<void> {
@@ -194,14 +204,14 @@ async function main(): Promise<void> {
 		const results = await Promise.allSettled((["local", "remote", "testnet", "fixture"] as const).map((k) => build(k, work)))
 		const failed = results.find((r) => r.status === "rejected")
 		if (failed) throw failed.reason
-		for (const r of results) if (r.status === "fulfilled" && r.value) console.log(r.value)
+		for (const r of results) if (r.status === "fulfilled") for (const line of r.value) console.log(line)
 		console.log("stack-build sentinels: no bot account in the output; connect-src names the ASP API and the bot")
 		console.log(
 			"testnet build: its receipt and header set are its target's; connect-src names the node and the L1 RPC alone; no expected value or description in the output",
 		)
 		console.log("demo sender: sentinel and address in the local stack build only; no build holds its key or the anvil mnemonic")
 		console.log("exit cosigner: sentinel, dev enclave key and encryption point in the local stack build only")
-		console.log("test recipient: its mark in no build")
+		console.log("test recipient: its mark in no build; the seal guard passed every build, page and workers")
 	} finally {
 		rmSync(work, { recursive: true, force: true })
 	}

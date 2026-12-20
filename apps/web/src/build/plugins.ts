@@ -1,7 +1,9 @@
-import { readdirSync, readFileSync } from "node:fs"
-import { join, relative, resolve, sep } from "node:path"
+import { readdirSync, readFileSync, realpathSync } from "node:fs"
+import { createRequire } from "node:module"
+import { isAbsolute, join, relative, resolve, sep } from "node:path"
 import type { ContractArtifact } from "@aztec-labs/aztec.js/abi"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
+import { resolvePackageRoot } from "@nulo-sh/resolve-asset"
 import type { Logger, Plugin, Rolldown } from "vite"
 import { HEADER_FILE, parseHeaderFile, type SecurityHeaders, securityHeaders } from "./headers.ts"
 import type { PublicTarget } from "./target.ts"
@@ -235,6 +237,99 @@ export function stackBuildGuard(appRoot: string): Plugin {
 			)
 		},
 	}
+}
+
+/** Printed by the seal guard once a page build and every worker in it passed; `check:stack-build` requires it. */
+export const SEAL_GUARD_PASSED = "seal guard passed"
+
+/** The files of `@pp/tee-seal` a build may hold, relative to its root: the half that seals requests and opens responses. */
+export const SEAL_CLIENT_HALF: readonly string[] = ["src/index.ts", "src/envelope.ts"]
+
+/** `@pp/tee-seal`'s real root, found from its own entry, which must be a client-half file. */
+export function sealPackageRoot(): string {
+	const from = import.meta.url
+	const root = realpathSync(resolvePackageRoot("@pp/tee-seal", { from }))
+	const entry = relative(root, realpathSync(createRequire(from).resolve("@pp/tee-seal")))
+		.split(sep)
+		.join("/")
+	if (!SEAL_CLIENT_HALF.includes(entry)) throw new Error(`@pp/tee-seal's entry ${entry} is not one of ${SEAL_CLIENT_HALF.join(", ")}`)
+	return root
+}
+
+function realPath(path: string): string {
+	try {
+		return realpathSync(path)
+	} catch {
+		return path
+	}
+}
+
+/**
+ * The paths in `paths` that name a file under `sealRoot` outside `SEAL_CLIENT_HALF`. A path's virtual prefix and
+ * query are dropped and the rest passed through `real` first, so every spelling of one file (an alias, a link, a
+ * query) is judged by where the file lives.
+ */
+export function sealLeaks(paths: Iterable<string>, sealRoot: string, real: (path: string) => string = (p) => p): string[] {
+	return [...paths].filter((id) => {
+		const rel = relative(sealRoot, real(bare(id).replace(/\?.*$/, "")))
+		const outside = rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)
+		return !outside && !SEAL_CLIENT_HALF.includes(rel.split(sep).join("/"))
+	})
+}
+
+/**
+ * Fails any build that holds a file of `@pp/tee-seal` outside its client half: in its module graph (reachable code,
+ * even if tree-shaken, means an import path exists) or copied into its output as an asset (`new URL(…,
+ * import.meta.url)`). A worker is a separate build the page's module list never shows, so `worker` goes in
+ * `worker.plugins` and records the scripts it checked; `page` then refuses any built script in its bundle that no
+ * worker guard checked, so a worker built without the guard fails too.
+ */
+export function sealGuard(sealRoot = sealPackageRoot()): { page: Plugin; worker: () => Plugin } {
+	const realRoot = realPath(sealRoot)
+	const checked = new Set<string>()
+	const check = (ctx: Rolldown.PluginContext, bundle: Rolldown.OutputBundle, root: string) => {
+		const assets = Object.values(bundle).filter((f) => f.type === "asset")
+		const ids = [...ctx.getModuleIds()]
+		const copies = assets.flatMap((a) => a.originalFileNames.map((n) => resolve(root, n)))
+		const leaks = sealLeaks([...ids, ...copies], realRoot, realPath)
+		if (leaks.length > 0) ctx.error(`the build holds @pp/tee-seal beyond its client half:\n  ${leaks.join("\n  ")}`)
+		return { ids, assets }
+	}
+	const worker = (): Plugin => {
+		let root = ""
+		return {
+			name: "pp:seal-guard-worker",
+			apply: "build",
+			configResolved(config) {
+				root = config.root
+			},
+			generateBundle(_options, bundle) {
+				check(this, bundle, root)
+				for (const f of Object.values(bundle)) if (f.type === "chunk") checked.add(f.fileName)
+			},
+		}
+	}
+	let root = ""
+	let logger: Logger | undefined
+	const page: Plugin = {
+		name: "pp:seal-guard",
+		apply: "build",
+		configResolved(config) {
+			root = config.root
+			logger = config.logger
+		},
+		generateBundle(_options, bundle) {
+			const { ids, assets } = check(this, bundle, root)
+			// A built worker script reaches the page's bundle as an asset with no source file of its own.
+			const scripts = assets.filter((a) => a.originalFileNames.length === 0 && /\.m?js$/.test(a.fileName))
+			const unchecked = scripts.filter((a) => !checked.has(a.fileName)).map((a) => a.fileName)
+			if (unchecked.length > 0) this.error(`the seal guard did not check these worker scripts:\n  ${unchecked.join("\n  ")}`)
+			logger?.info(
+				`${SEAL_GUARD_PASSED} (page modules ${ids.length}, worker scripts ${scripts.length}, assets ${assets.length}): none of @pp/tee-seal beyond its client half`,
+			)
+		},
+	}
+	return { page, worker }
 }
 
 /**

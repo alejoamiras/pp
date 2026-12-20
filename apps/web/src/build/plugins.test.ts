@@ -1,8 +1,8 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { dirname, join, sep } from "node:path"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { resolveExportedAsset } from "@nulo-sh/resolve-asset"
-import { build } from "vite"
+import { build, createLogger } from "vite"
 import { expect, test, vi } from "vitest"
 import { scratchDir } from "../../scripts/proc"
 import { REGISTERED } from "../data/registered-artifacts"
@@ -19,6 +19,11 @@ import {
 	oversizedRegistrations,
 	previewSecurityHeaders,
 	registrationSizeGuard,
+	SEAL_CLIENT_HALF,
+	SEAL_GUARD_PASSED,
+	sealGuard,
+	sealLeaks,
+	sealPackageRoot,
 	stackBuildGuard,
 	TARGET_FILE,
 } from "./plugins"
@@ -313,3 +318,88 @@ test("the registration size guard fails a build over the measured size and passe
 	expect(() => start.call(ctx)).toThrow(/exceeds the largest size measured to register/)
 	expect(() => (registrationSizeGuard(sent).buildStart as (this: unknown) => void).call(ctx)).not.toThrow()
 })
+
+test("the seal guard refuses every file of the package outside its client half, however its path is spelled", () => {
+	const seal = join("/repo", "packages", "seal")
+	const linked = join("/repo", "apps", "web", "node_modules", "@pp", "seal")
+	const real = (p: string) => (p.startsWith(linked) ? seal + p.slice(linked.length) : p)
+	const recipient = join(seal, "src", "testing.ts")
+	const allowed = [join(seal, "src", "index.ts"), join(seal, "src", "envelope.ts"), join(linked, "src", "index.ts")]
+	const outside = [join("/repo", "packages", "sealed", "src", "testing.ts"), join(seal, "..", "other", "a.ts")]
+	expect(sealLeaks([...allowed, ...outside], seal, real)).toEqual([])
+	const spellings = [recipient, `\0${recipient}?commonjs-proxy`, `${recipient}?raw`, join(linked, "src", "testing.ts")]
+	const others = [join(seal, "src", "other.ts"), join(seal, "package.json"), join(seal, "envelope.ts"), join(seal, "..x")]
+	expect(sealLeaks([...spellings, ...others], seal, real)).toEqual([...spellings, ...others])
+})
+
+test("the seal guard's root is the real package, holding its entry and every client-half file", () => {
+	const root = sealPackageRoot()
+	expect(root.split(sep).slice(-2)).toEqual(["packages", "tee-seal"])
+	for (const f of SEAL_CLIENT_HALF) expect(existsSync(join(root, f)), f).toBe(true)
+})
+
+const WORKER = 'new Worker(new URL("./w.ts", import.meta.url), { type: "module" }).postMessage(1)'
+
+/**
+ * Builds an app whose page entry is `main`, beside a package at `seal/` laid out like the real one, with the seal
+ * guard on the page and, unless `guardWorkers` is false, on its workers. `split-` is an alias that ends inside the
+ * package's name, and `linked/` a link to the package that `preserveSymlinks` leaves unresolved. Returns what the
+ * guard logged.
+ */
+async function sealedBuild(
+	main: string,
+	files: Record<string, string> = {},
+	{ guardWorkers = true, preserveSymlinks = false } = {},
+): Promise<string[]> {
+	const dir = scratchDir("seal-build")
+	try {
+		const app: Record<string, string> = {
+			"index.html": '<!doctype html><script type="module" src="/src/main.ts"></script>',
+			"seal/src/index.ts": 'export { label } from "./envelope.ts"',
+			"seal/src/envelope.ts": 'export const label = "client"',
+			"seal/src/testing.ts": 'export const recipient = "tests"',
+			"src/main.ts": main,
+			...files,
+		}
+		for (const [path, text] of Object.entries(app)) {
+			mkdirSync(dirname(join(dir, path)), { recursive: true })
+			writeFileSync(join(dir, path), `${text}\n`)
+		}
+		symlinkSync(join(dir, "seal"), join(dir, "linked"))
+		const seal = sealGuard(join(dir, "seal"))
+		const customLogger = createLogger("silent")
+		const info = vi.spyOn(customLogger, "info")
+		await build({
+			configFile: false,
+			root: dir,
+			customLogger,
+			build: { outDir: join(dir, "dist"), assetsInlineLimit: 0 },
+			resolve: { alias: [{ find: /^split-/, replacement: join(dir, "se") }], preserveSymlinks },
+			worker: { format: "es", plugins: () => (guardWorkers ? [seal.worker()] : []) },
+			plugins: [seal.page],
+		})
+		return info.mock.calls.map(([line]) => line)
+	} finally {
+		rmSync(dir, { recursive: true, force: true })
+	}
+}
+
+test("a real build passes the client half in the page and a worker, and fails on any other file of the package", async () => {
+	const client = 'import { label } from "../seal/src/index.ts"\nconsole.log(label)'
+	const passed = await sealedBuild(`${client}\n${WORKER}`, { "src/w.ts": client })
+	expect(passed).toContainEqual(expect.stringMatching(new RegExp(`^${SEAL_GUARD_PASSED} \\(page modules \\d+, worker scripts 1,`)))
+	const refused = /beyond its client half:\n {2}.*seal[\\/]src[\\/]testing\.ts/
+	const recipient = 'import { recipient } from "../seal/src/testing.ts"\nconsole.log(recipient)'
+	await expect(sealedBuild(recipient)).rejects.toThrow(refused)
+	await expect(sealedBuild('import { recipient } from "split-al/src/testing.ts"\nconsole.log(recipient)')).rejects.toThrow(refused)
+	await expect(sealedBuild('console.log(new URL("../seal/src/testing.ts", import.meta.url).href)')).rejects.toThrow(refused)
+	await expect(sealedBuild(WORKER, { "src/w.ts": recipient })).rejects.toThrow(refused)
+	const linked = sealedBuild(
+		'import { recipient } from "../linked/src/testing.ts"\nconsole.log(recipient)',
+		{},
+		{ preserveSymlinks: true },
+	)
+	await expect(linked).rejects.toThrow(/beyond its client half:\n {2}.*linked[\\/]src[\\/]testing\.ts/)
+	const unguarded = sealedBuild(WORKER, { "src/w.ts": client }, { guardWorkers: false })
+	await expect(unguarded).rejects.toThrow(/did not check these worker scripts:\n {2}assets\/w-/)
+}, 60_000)
