@@ -1,3 +1,4 @@
+import { L1_LOG_WINDOW } from "@pp/l1-http"
 import { createPublicClient, custom, http, type PublicClient, toHex } from "viem"
 import { expect, it } from "vitest"
 import { deriveKeys } from "../../src/keys.ts"
@@ -36,14 +37,14 @@ it("builds a read-only session with no wallet and without touching the network",
 const deployBlock = 5_000_000n
 
 /** A chain whose history below the deploy block is pruned, as public Sepolia nodes serve it. */
-function prunedChain() {
-	const reads: { address?: string; fromBlock?: string }[] = []
+function prunedChain(head = deployBlock + 100n) {
+	const reads: { address?: string; fromBlock?: string; toBlock?: string }[] = []
 	const transport = custom({
 		request: async ({ method, params }) => {
 			if (method === "eth_chainId") return toHex(pool.chainId)
-			if (method === "eth_blockNumber") return toHex(deployBlock + 100n)
+			if (method === "eth_blockNumber") return toHex(head)
 			if (method !== "eth_getLogs") throw new Error(`unexpected ${method}`)
-			const [filter] = params as [{ address?: string; fromBlock?: string }]
+			const [filter] = params as [{ address?: string; fromBlock?: string; toBlock?: string }]
 			reads.push(filter)
 			if (BigInt(filter.fromBlock ?? 0) < deployBlock) throw new Error("pruned history unavailable")
 			return []
@@ -64,14 +65,20 @@ async function sessionOn(publicClient: PublicClient) {
 	return { owner, sdk }
 }
 
-it("starts note discovery at the pool's deploy block, never at genesis", async () => {
-	const { reads, publicClient } = prunedChain()
+it("starts note discovery at the pool's deploy block, never at genesis, reading at most one log window a request", async () => {
+	const { reads, publicClient } = prunedChain(deployBlock + 2_499n)
 	const { sdk } = await sessionOn(publicClient)
 	// Its own floor as well as the RPC adapter's: the SDK's fallback never fires for a cursor at 0x0.
 	expect(sdk.noteManager.getSyncCursor()).toBe(toHex(deployBlock))
 	await sdk.session.discoverNotes()
 	const vault = reads.filter((r) => r.address?.toLowerCase() === pool.poolVault)
 	expect(vault[0]?.fromBlock).toBe(toHex(deployBlock))
+	expect(vault.some((r) => r.toBlock === toHex(deployBlock + 2_499n))).toBe(true)
+	const widest = reads.reduce(
+		(w, r) => (r.toBlock?.startsWith("0x") && r.fromBlock ? Math.max(w, Number(BigInt(r.toBlock) - BigInt(r.fromBlock)) + 1) : w),
+		0,
+	)
+	expect(widest).toBe(Number(L1_LOG_WINDOW))
 })
 
 it("floors the SDK's rescan from block 0, taken when no ASP snapshot is served, at the deploy block", async () => {

@@ -256,22 +256,22 @@ describe("pool-client against pp-env up", () => {
 		await expect(ask(client)).rejects.toMatchObject({ code: "ARTIFACT_MISMATCH", circuit: "transact_1x1", file: "verificationKey" })
 	})
 
-	it("10. finds a spend's change through log windows of at most 10,000 blocks up to the head, and only a change of its own", async () => {
+	it("10. finds a spend's change through log windows of at most 1,000 blocks up to the head, and only a change of its own", async () => {
 		await expect(client13.changeOpening(1n)).rejects.toMatchObject({ code: "NULLIFIER_NOT_FOUND" })
 		const client12 = await open(u12.address, u12.signature)
 		await expect(client12.changeOpening(first.nullifier)).rejects.toMatchObject({ code: "NULLIFIER_NOT_FOUND" })
 
-		await seed.mine(10_000)
+		await seed.mine(1_000)
 		const s = await reloaded.prepareSpend({ note: late.commitment, amount: 3n, processor: stubA, data: DATA })
 		await seed.submit(stubA, s, SUBMITTER)
 		rest = s.change
 		const head = hexToBigInt(await seed.client.request({ method: "eth_blockNumber" }))
 		// Nothing mines unasked, so the spend is the head block, which opens the second window.
-		const windowed = await open(u13.address, u13.signature, { deployBlock: head - 10_000n })
+		const windowed = await open(u13.address, u13.signature, { deployBlock: head - 1_000n })
 		vaultLogRanges.length = 0
 		expect(await windowed.changeOpening(s.nullifier)).toEqual(s.change)
 		expect(vaultLogRanges).toEqual([
-			[head - 10_000n, head - 1n],
+			[head - 1_000n, head - 1n],
 			[head, head],
 		])
 	})
