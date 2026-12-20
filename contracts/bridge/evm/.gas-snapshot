@@ -1,4 +1,4 @@
 PortalGasTest:test_gas_bridgeFromPool() (gas: 225779)
 PortalGasTest:test_gas_createPortal_freshToken() (gas: 295324)
-PortalGasTest:test_gas_settlePublicExit() (gas: 157937)
-PortalGasTest:test_gas_settleRagequit() (gas: 158787)
+PortalGasTest:test_gas_settlePublicExit() (gas: 134523)
+PortalGasTest:test_gas_settleRagequit() (gas: 135148)
