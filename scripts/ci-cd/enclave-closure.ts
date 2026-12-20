@@ -70,18 +70,59 @@ function loadOf(opener: string, args: string): string | undefined {
 }
 
 /**
+ * How a mention of the loader `name` at `at` in `js` reads: `unrecognized <name>` unless it is a call that
+ * `runtimeLoads` reads, or the definition of a `createRequire` result. A loader passed on, aliased or reached through
+ * an object loads a target this cannot establish.
+ */
+function mentionOf(js: string, at: number, name: string, loaders: readonly string[]): string | undefined {
+	const after = js.slice(at + name.length)
+	const called = after.startsWith("(")
+	const read =
+		name === "createRequire"
+			? called
+			: loaders.includes(name)
+				? called || after.startsWith(" = createRequire(")
+				: name === "require" && called && js[at - 1] !== "."
+	return read ? undefined : `unrecognized ${name}`
+}
+
+const transpiler = new Bun.Transpiler({ loader: "ts" })
+
+/**
  * What `source` loads at run time that a bundler does not follow, in source order: `require <target>` for each call of
- * a function `createRequire` made, `url <target>` for each `new URL(<target>, import.meta.url)`, and `computed` for
- * one of those, a `require` or an `import()` whose target is not a string literal. A literal `require` or `import()`
- * is the bundler's to follow, and `typeof import(...)` is a type.
+ * a function `createRequire` made, `url <target>` for each `new URL(<target>, import.meta.url)`, `computed` for one of
+ * those, a `require` or an `import()` whose target is not a string literal, and `unrecognized <name>` for any other
+ * mention of `createRequire`, `require`, `dlopen` or a function `createRequire` made. It reads the source as Bun
+ * transpiles it, so comments, types and import declarations do not count; a literal `require` or `import()` is the
+ * bundler's to follow.
  */
 export function runtimeLoads(source: string): string[] {
-	const loaders = [...source.matchAll(/\b(\w+)\s*=\s*createRequire\(/g)].map((m) => `\\b${m[1]}\\(`)
-	const opener = ["createRequire\\([^()]*\\)\\(", ...loaders, "(?<!typeof )\\bimport\\(", "(?<![\\w.])require\\(", "\\bnew URL\\("]
-	return [...source.matchAll(new RegExp(opener.join("|"), "g"))].flatMap(
-		(m) => loadOf(m[0], argumentsAt(source, (m.index as number) + m[0].length - 1)) ?? [],
-	)
+	const js = transpiler.transformSync(source).replace(/^import [^;]*;$/gm, "")
+	const loaders = [...js.matchAll(/\b(\w+) = createRequire\(/g)].map((m) => m[1] as string)
+	const opener = [
+		"createRequire\\([^()]*\\)\\(",
+		...loaders.map((n) => `\\b${n}\\(`),
+		"\\bimport\\(",
+		"(?<![\\w.])require\\(",
+		"\\bnew URL\\(",
+	]
+	const calls = [...js.matchAll(new RegExp(opener.join("|"), "g"))].flatMap((m) => {
+		const load = loadOf(m[0], argumentsAt(js, (m.index as number) + m[0].length - 1))
+		return load === undefined ? [] : [[m.index as number, load] as const]
+	})
+	const names = new RegExp(`\\b(?:${["createRequire", "require", "dlopen", ...loaders].join("|")})\\b`, "g")
+	const mentions = [...js.matchAll(names)].flatMap((m) => {
+		const mention = mentionOf(js, m.index as number, m[0], loaders)
+		return mention === undefined ? [] : [[m.index as number, mention] as const]
+	})
+	return [...calls, ...mentions].sort(([a], [b]) => a - b).map(([, load]) => load)
 }
+
+/**
+ * Whether the enclave image keeps the repository file `file` among the sources it runs: the Dockerfile deletes every
+ * test file and the enclave's `src/testing`, and nothing else.
+ */
+export const imageKeeps = (file: string) => !file.endsWith(".test.ts") && !file.startsWith("packages/tee-enclave/src/testing/")
 
 /** Whether the PRUNED entry `entry` covers the package `name`. */
 export const prunes = (entry: string, name: string) => (entry.endsWith("/*") ? name.startsWith(entry.slice(0, -1)) : name === entry)

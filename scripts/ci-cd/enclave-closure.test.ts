@@ -7,7 +7,17 @@ import { describe, expect, test } from "bun:test"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { isPruned, PRUNED, productionClosure, prunedGlobs, prunes, RUNTIME_LOADS, runtimeLoads, storeIdentity } from "./enclave-closure"
+import {
+	imageKeeps,
+	isPruned,
+	PRUNED,
+	productionClosure,
+	prunedGlobs,
+	prunes,
+	RUNTIME_LOADS,
+	runtimeLoads,
+	storeIdentity,
+} from "./enclave-closure"
 
 const ROOT = join(import.meta.dir, "..", "..")
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8")
@@ -84,11 +94,11 @@ describe("enclave package store", () => {
 
 	test("nothing the image runs, its packages' files included, imports a pruned package other than as a type, and its own run-time loads are the listed ones", async () => {
 		// The Dockerfile's module-graph check finds the same thing, but only inside an image build.
-		// The Dockerfile deletes every test file and the enclave's `src/testing`, and nothing else.
 		const entrypoints = ["packages/tee-enclave/src", "packages/tee-policy/src"].flatMap((dir) =>
 			[...new Bun.Glob("**/*.ts").scanSync(join(ROOT, dir))]
-				.filter((f) => !f.endsWith(".test.ts") && !(dir === "packages/tee-enclave/src" && f.startsWith("testing/")))
-				.map((f) => join(ROOT, dir, f)),
+				.map((f) => `${dir}/${f}`)
+				.filter(imageKeeps)
+				.map((f) => join(ROOT, f)),
 		)
 		const packageOf = (spec: string) =>
 			spec
@@ -137,8 +147,10 @@ describe("enclave package store", () => {
 		expect(unsafe).toEqual([])
 	})
 
-	test("a run-time load is read as its literal target, and a computed one as unknown", () => {
+	test("a run-time load is read as its literal target, a computed one as unknown, and any other use of a loader as unrecognized", () => {
 		const source = [
+			'import { createRequire } from "node:module"',
+			"// require(target) in a comment, and /* module.require(x) */",
 			"const load = createRequire(import.meta.url)",
 			'const pruned = load("viem")',
 			'const x: typeof import("ws") = load(name)',
@@ -149,6 +161,10 @@ describe("enclave package store", () => {
 			"new Worker(new URL(join(dir, name), import.meta.url))",
 			'new URL("https://example.org")',
 			'await import("static-is-bundled")',
+			"const alias = load",
+			"module.require(name)",
+			"const req = require",
+			"process.dlopen(handle, path)",
 		].join("\n")
 		expect(runtimeLoads(source)).toEqual([
 			"require viem",
@@ -158,7 +174,26 @@ describe("enclave package store", () => {
 			"computed",
 			"url ./entry.ts",
 			"computed",
+			"unrecognized load",
+			"computed",
+			"unrecognized require",
+			"unrecognized dlopen",
 		])
+	})
+
+	test("the image keeps every source but test files and the enclave's src/testing, as the Dockerfile deletes them", () => {
+		const files = [
+			"packages/tee-enclave/src/a.ts",
+			"packages/tee-enclave/src/a.test.ts",
+			"packages/tee-enclave/src/testing/b.ts",
+			"packages/tee-policy/src/c.test.ts",
+			"packages/tee-policy/src/testing/d.ts",
+		]
+		expect(files.filter(imageKeeps)).toEqual(["packages/tee-enclave/src/a.ts", "packages/tee-policy/src/testing/d.ts"])
+		const deletes = read("enclave/Dockerfile")
+		expect(deletes).toContain("find packages -name '*.test.ts' -delete")
+		expect(deletes).toContain("rm -rf packages/tee-enclave/src/testing")
+		expect([...deletes.matchAll(/rm -rf packages\/\S+/g)].map((m) => m[0])).toEqual(["rm -rf packages/tee-enclave/src/testing"])
 	})
 
 	test("the closure check passes only on an exact match", () => {
