@@ -39,7 +39,7 @@ const NOIR_ROWS: Record<string, number> = {
 	v1_log_tag: 14,
 	v1_validity_da: 18,
 	v1_validity_record: 18,
-	v1_validity_signature: 9,
+	v1_validity_signature: 10,
 	v1_register_signer: 12,
 	v1_validity_discovery: 22,
 }

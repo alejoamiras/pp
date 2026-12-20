@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
-import { secp256k1 } from "@noble/curves/secp256k1"
 import { encodeFunctionData, type Hex, hexToBigInt, hexToBytes, parseAbi, parseSignature, recoverAddress, recoverPublicKey } from "viem"
 import { publicKeyToAddress } from "viem/accounts"
 import { describe, expect, it } from "vitest"
@@ -47,7 +46,14 @@ import {
 } from "./aztec/da"
 import { type LinkCore, linkHashV1, linkPreimageV1 } from "./aztec/link"
 import { registerSecretHash, registerSignerContent, registerSignerLeaf, registerSignerPreimage } from "./aztec/register-signer"
-import { canonicalSignatureV1, type ValidityKind, type ValidityV1, validityDigestV1, validityPreimageV1 } from "./aztec/validity"
+import {
+	canonicalSignatureV1,
+	signatureVerifiesV1,
+	type ValidityKind,
+	type ValidityV1,
+	validityDigestV1,
+	validityPreimageV1,
+} from "./aztec/validity"
 import { deriveClaimKey, deriveClaimSalt } from "./claim"
 import { deriveTokenClaimSecret, tokenClaimSecretHash } from "./claim-secret"
 import {
@@ -96,7 +102,7 @@ const FLOORS: Record<string, number> = {
 	logTag: 14,
 	linkHash: 16,
 	validity: 18,
-	validitySignature: 9,
+	validitySignature: 10,
 	registerSigner: 12,
 	validityDiscovery: 22,
 }
@@ -405,15 +411,14 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 	})
 
 	// Readers verify r ‖ s under the published key without recovering it: the rule `s1Signer` and discovery share.
+	const signedUnderKey = (v: ValidityV1) => {
+		const rs = canonicalSignatureV1(v.signature)
+		return rs !== undefined && signatureVerifiesV1(validityDigestV1(v), rs, v.signerKey)
+	}
 	it("validitySignature", () => {
 		forEachRow("validitySignature", (r, at) => {
 			const v = validityOf(r)
-			const rs = canonicalSignatureV1(v.signature)
-			const key = hexToBytes(`0x04${v.signerKey.slice(2)}`)
-			const verifies =
-				rs !== undefined &&
-				secp256k1.verify(new secp256k1.Signature(rs.r, rs.s), hexToBytes(validityDigestV1(v)), key, { lowS: true, prehash: false })
-			expect(verifies, at).toBe((r as unknown as { accepted: boolean }).accepted)
+			expect(signedUnderKey(v), at).toBe((r as unknown as { accepted: boolean }).accepted)
 			expect(decodeValidityPayloadV1(encodeValidityPayloadV1(v)), at).toEqual(v)
 		})
 	})
@@ -431,14 +436,6 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 		} catch {
 			return undefined
 		}
-	}
-	const signedUnderKey = (v: ValidityV1) => {
-		const rs = canonicalSignatureV1(v.signature)
-		const key = hexToBytes(`0x04${v.signerKey.slice(2)}`)
-		return (
-			rs !== undefined &&
-			secp256k1.verify(new secp256k1.Signature(rs.r, rs.s), hexToBytes(validityDigestV1(v)), key, { lowS: true, prehash: false })
-		)
 	}
 	const registeredIn = async (r: Row, v: ValidityV1) => {
 		const core = {

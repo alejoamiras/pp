@@ -681,7 +681,8 @@ async function validityCases(fresh: string) {
  * One S1 under signatures every reader must agree on, each marked whether readers take it. Readers verify `r ‖ s`
  * under the published key and never recover, so the same `r ‖ s` with the other `v` is taken. Every reader refuses
  * the high-`s` twin, `v` 0 and 29, `r` or `s` zero, `r` at `n`, and a key other than the signer's. The middle row is
- * taken, so a flipped signature there fails every suite.
+ * taken, so a flipped signature there fails every suite. The last row is a fixed key and body whose rebuilt point has
+ * `x = r + n`: `R.x mod n` equals `r`, `R.x` does not, and readers refuse it.
  */
 async function validitySignatureCases(fresh: string) {
 	const { key, token: _, registrationLeafIndex, ...body } = validityDraw(seeded("validitySignature", 0, fresh), [2, 1, 1])
@@ -705,14 +706,33 @@ async function validitySignatureCases(fresh: string) {
 		[sig(SECP256K1_N, s, v), signerKey, false],
 		[sig(r, s, v), stranger, false],
 	]
-	return rows.map(([signature, signerKey, accepted]) => ({
-		...body,
-		signerKey,
-		registrationLeafIndex: h32(registrationLeafIndex),
-		signature,
-		accepted,
-	}))
+	const wrapped = {
+		kind: "screened" as const,
+		linkHash: h32(0x11n),
+		anchorBlockHash: h32(0x22n),
+		requiredNullifiers: [h32(0x33n)],
+		siloedNoteHashes: [h32(0x44n)],
+		exitMessageHashes: [],
+		signerKey: R_X_PAST_N_KEY,
+		registrationLeafIndex: h32(0n),
+		signature: sig(2n, 1n, 27),
+		accepted: false,
+	}
+	return [
+		...rows.map(([signature, signerKey, accepted]) => ({
+			...body,
+			signerKey,
+			registrationLeafIndex: h32(registrationLeafIndex),
+			signature,
+			accepted,
+		})),
+		wrapped,
+	]
 }
+
+/** A key under which `r = 2, s = 1` over `wrapped`'s digest rebuilds a point with `x = n + 2`. */
+const R_X_PAST_N_KEY: Hex =
+	"0x679b7d74a52c7a24ff88220647a822240cd2d315c49dfffd2eaf7b3c3dcec295bf9a85051194a3c2a7a416db0f692218efc5c62a0143f25d88cdfe0c8575e792"
 
 /** `output_refusal`'s verdicts: taken, or the first check that refused. */
 export const DISCOVERY_REFUSALS = {

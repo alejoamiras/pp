@@ -78,7 +78,7 @@ describe("oneS1", () => {
 	})
 
 	it("takes exactly the S1 signatures the spec's vectors mark taken, as discovery does", () => {
-		expect(vectors.validitySignature.length).toBe(9)
+		expect(vectors.validitySignature.length).toBe(10)
 		for (const [i, { accepted, registrationLeafIndex, ...row }] of vectors.validitySignature.entries()) {
 			const s1 = { ...row, registrationLeafIndex: BigInt(registrationLeafIndex) } as ValidityV1
 			expect(s1Signer(s1) !== undefined, `validitySignature[${i}]`).toBe(accepted)
