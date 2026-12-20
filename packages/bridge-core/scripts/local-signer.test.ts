@@ -1,7 +1,12 @@
+import { spawn } from "node:child_process"
 import { once } from "node:events"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import * as net from "node:net"
+import { homedir } from "node:os"
+import { join } from "node:path"
 import { PassThrough } from "node:stream"
 import { setTimeout as sleep } from "node:timers/promises"
+import { fileURLToPath } from "node:url"
 import { Buffer32 } from "@aztec-labs/foundation/buffer"
 import { keccak256 } from "@aztec-labs/foundation/crypto/keccak"
 import { recoverAddress } from "@aztec-labs/foundation/crypto/secp256k1-signer"
@@ -11,6 +16,7 @@ import type { SettleRequestV2 } from "@pp/tee-policy/policy-signer"
 import { SYNTHETIC_CORE as CORE, settleWorld } from "@pp/tee-policy/fixtures/synthetic"
 import { SettleV2Schema } from "@pp/tee-policy/requests"
 import { checkSettle, cosignExitDigestV2 } from "@pp/tee-policy/settle"
+import { groupGone, signalGroup } from "@pp/run-isolation/process-group"
 import { decodeFunctionData, encodeFunctionResult, type Hex } from "viem"
 import { afterEach, describe, expect, it } from "vitest"
 import { ROLLUP_READS } from "../src/client/exits-chain"
@@ -629,6 +635,31 @@ describe("the local host's HTTP front", () => {
 	}, 30_000)
 })
 
+// A parent that claims one row in a private registry, starts a signer that releases it, and idles until killed.
+const KILLED_PARENT = `
+import { renameSync, writeFileSync } from "node:fs"
+import { claimPort } from ${JSON.stringify(fileURLToPath(new URL("../../run-isolation/src/ports.ts", import.meta.url)))}
+import { startLocalSigner } from ${JSON.stringify(fileURLToPath(new URL("./local-signer.ts", import.meta.url)))}
+const [runId, ready] = process.argv.slice(2)
+const port = await claimPort(runId, "tee-signer")
+const reader = { request: async () => { throw new Error("no chain") } }
+const guard = { rollup: "0x00000000000000000000000000000000000a0001", teeRegistries: [], reader }
+const release = [{ port, service: "tee-signer", owner: runId }]
+const signer = await startLocalSigner(guard, { host: "127.0.0.1", port: 0 }, { release })
+writeFileSync(ready + ".tmp", String(signer.pid))
+renameSync(ready + ".tmp", ready)
+setInterval(() => {}, 1_000)
+`
+
+/** The services `runId` holds in the port registry at `registry`. */
+const rowsOf = (registry: string, runId: string) =>
+	existsSync(registry)
+		? readFileSync(registry, "utf8")
+				.split("\n")
+				.filter((l) => l.split("|")[3]?.trim() === runId)
+				.map((l) => l.split("|")[2]?.trim())
+		: []
+
 describe("the local signer: the host in front of the enclave child process", () => {
 	it("refuses at the enclave's response size, then co-signs an honest request with the attested key", async () => {
 		const w = await settleWorld(CORE)
@@ -663,6 +694,28 @@ describe("the local signer: the host in front of the enclave child process", () 
 		expect(closed).toBe(true)
 		expect(() => process.kill(-signer.pid, 0)).toThrow()
 		await signer.close()
+	}, 60_000)
+
+	it("frees the port rows it was given once the process that started it dies by SIGKILL, and leaves no enclave", async () => {
+		const scratch = join(homedir(), ".cache/pp/bridge-core-tests")
+		mkdirSync(scratch, { recursive: true })
+		const run = mkdtempSync(join(scratch, "signer-sigkill-"))
+		closers.push(() => rmSync(run, { recursive: true, force: true }))
+		const [registry, ready, script] = ["ports.md", "ready", "parent.ts"].map((f) => join(run, f)) as [string, string, string]
+		writeFileSync(script, KILLED_PARENT)
+		const runId = `local-signer-sigkill-${process.pid}`
+		const parent = spawn(process.execPath, ["--no-env-file", script, runId, ready], {
+			env: { ...process.env, PP_PORTS_REGISTRY: registry },
+			stdio: "ignore",
+		})
+		closers.push(() => parent.kill("SIGKILL"))
+		await until(() => existsSync(ready))
+		const pgid = Number(readFileSync(ready, "utf8"))
+		closers.push(() => signalGroup(pgid, "SIGKILL"))
+		expect(rowsOf(registry, runId)).toEqual(["tee-signer"])
+		parent.kill("SIGKILL")
+		expect(await groupGone(pgid, 15_000)).toBe(true)
+		expect(rowsOf(registry, runId)).toEqual([])
 	}, 60_000)
 
 	it("serves the same enclave through an HTTP front when asked, and closes both fronts, then the enclave", async () => {

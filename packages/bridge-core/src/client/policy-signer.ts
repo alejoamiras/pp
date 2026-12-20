@@ -50,7 +50,7 @@ const REFUSAL_WORDS: Record<string, string> = {
  * Plain words for a refusal code a user can act on, saying what they can still do; any other code as it is. A page
  * reads the code from `PolicySignerRefused.code`, or from a bridge client error's `source`.
  */
-export const refusalWords = (code: string): string => REFUSAL_WORDS[code] ?? code
+export const refusalWords = (code: string): string => (Object.hasOwn(REFUSAL_WORDS, code) ? (REFUSAL_WORDS[code] as string) : code)
 
 /** The signer refused a request; `code` is the enclave's or its host's, or `RESPONSE_MALFORMED` / `RESPONSE_MISMATCH`. */
 export class PolicySignerRefused extends Error {
@@ -84,18 +84,29 @@ export function httpSigner(url: string, o: { origin?: string; fetch?: typeof fet
 	}
 }
 
-/** `text` as JSON. @throws PolicySignerRefused `RESPONSE_MALFORMED` when it is not */
-function parsed(text: string): SignerAnswer<unknown> & Record<string, unknown> {
+type Answer = SignerAnswer<unknown> & Record<string, unknown>
+
+/** An object whose `ok` is a boolean and, when false, whose `error` is a code: a refusal must name one to be shown. */
+const isAnswer = (v: unknown): v is Answer => {
+	if (typeof v !== "object" || v === null || Array.isArray(v)) return false
+	const { ok, error } = v as { ok?: unknown; error?: unknown }
+	return ok === true || (ok === false && typeof error === "string" && error !== "")
+}
+
+/** `text` as a signer answer. @throws PolicySignerRefused `RESPONSE_MALFORMED` when it is not JSON or not an answer */
+function parsed(text: string): Answer {
+	let v: unknown
 	try {
-		return JSON.parse(text)
+		v = JSON.parse(text)
 	} catch {
 		throw new PolicySignerRefused("RESPONSE_MALFORMED")
 	}
+	if (!isAnswer(v)) throw new PolicySignerRefused("RESPONSE_MALFORMED")
+	return v
 }
 
 /** Integers go out as the host's own JSON writes them: `JSON.stringify` throws on a bigint. */
-const ask = async (t: SignerTransport, body: object): Promise<SignerAnswer<unknown> & Record<string, unknown>> =>
-	parsed(await t(jsonStringify(body)))
+const ask = async (t: SignerTransport, body: object): Promise<Answer> => parsed(await t(jsonStringify(body)))
 
 /** Base64 both ways without `Buffer`, which a page has no global for. */
 const toBase64 = (bytes: Uint8Array): string => {
@@ -127,7 +138,8 @@ export type SealedValidity = { payload: Uint8Array; responseKey: Uint8Array }
 /**
  * The S1 for a sealed validity request, or the refusal: the host's in the clear, the enclave's opened with the
  * request's response key. `open` is the envelope's opener; tests replace it.
- * @throws PolicySignerRefused `RESPONSE_MALFORMED` when the answer or what it opens to is not an answer
+ * @throws PolicySignerRefused `RESPONSE_MALFORMED` when the answer is not an answer, its ciphertext does not open, or
+ *   what it opens to is not an answer or names no result
  */
 export async function signValiditySealed(
 	t: SignerTransport,
@@ -137,14 +149,15 @@ export async function signValiditySealed(
 	const answer = await ask(t, { method: "encrypted", payload: toBase64(sealed.payload) })
 	if (!answer.ok) return { ok: false, error: answer.error }
 	if (typeof answer.ciphertext !== "string") throw new PolicySignerRefused("RESPONSE_MALFORMED")
-	let ciphertext: Uint8Array
+	let inner: Uint8Array
 	try {
-		ciphertext = fromBase64(answer.ciphertext)
+		inner = await open(sealed.responseKey, fromBase64(answer.ciphertext))
 	} catch {
 		throw new PolicySignerRefused("RESPONSE_MALFORMED")
 	}
-	const inner = await open(sealed.responseKey, ciphertext)
-	return parsed(new TextDecoder().decode(inner)) as SignerAnswer<SignedValidityV1>
+	const opened = parsed(new TextDecoder().decode(inner))
+	if (opened.ok && (typeof opened.result !== "object" || opened.result === null)) throw new PolicySignerRefused("RESPONSE_MALFORMED")
+	return opened as SignerAnswer<SignedValidityV1>
 }
 
 /**

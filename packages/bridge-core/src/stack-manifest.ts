@@ -57,6 +57,7 @@ const poolSchema = z
 /**
  * `input` when it is exactly a loopback page origin, as a browser writes one in an Origin header: `http://localhost:<port>`
  * or `http://127.0.0.1:<port>`, the port 1 to 65535 without leading zeros, with no path, slash, query or credentials.
+ * Port 80 is excluded: a browser leaves the default port out of an Origin, so `:80` never matches one exactly.
  * The one rule for a local signer's front, the origin it admits, and the stack CLI's `--page-origin`.
  */
 export function loopbackOrigin(input: string): string | undefined {

@@ -5,7 +5,7 @@
  */
 import * as net from "node:net"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
-import { claimPort, releasePorts } from "@pp/run-isolation/ports"
+import { claimPort, releasePorts, type RowRef } from "@pp/run-isolation/ports"
 import type { TeeKeys } from "@pp/tee-signer"
 import { boundedHttp } from "@pp/l1-http"
 import { type Account, type Address, createPublicClient, type Hex, keccak256 } from "viem"
@@ -40,7 +40,7 @@ export type StackSignerDeps = {
 	start: (
 		g: ArchiveGuard,
 		listen: net.ListenOptions,
-		o: { http?: { port: number; origin: string } },
+		o: { http?: { port: number; origin: string }; release?: RowRef[] },
 	) => Promise<LocalSigner & { httpUrl?: string }>
 	attest: (port: number) => Promise<{ keys: TeeKeys; address: Address }>
 	register: (r: LocalEnclaveRegistration) => Promise<void>
@@ -116,7 +116,9 @@ export async function startStackSigner(o: StackSignerOptions, d: StackSignerDeps
 	const port = await d.claimPort(o.runId, "tee-signer")
 	let signer: Awaited<ReturnType<StackSignerDeps["start"]>>
 	try {
-		signer = await d.start(guard, { host: "127.0.0.1", port: 0 }, { http: { port, origin: o.origin } })
+		// The enclave's group frees the front's row if this process dies before `close` releases it.
+		const release = [{ port, service: "tee-signer", owner: o.runId }]
+		signer = await d.start(guard, { host: "127.0.0.1", port: 0 }, { http: { port, origin: o.origin }, release })
 	} catch (err) {
 		await d.releasePorts(o.runId)
 		throw err

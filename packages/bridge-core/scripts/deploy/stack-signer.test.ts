@@ -37,7 +37,7 @@ function fakes(o: { chainId?: number; registerFails?: boolean } = {}) {
 			return ROLLUP
 		},
 		start: async (g, listen, opts) => {
-			calls.push(`start ${listen.host}:${listen.port} ${opts.http?.port} ${opts.http?.origin}`)
+			calls.push(`start ${listen.host}:${listen.port} ${opts.http?.port} ${opts.http?.origin} ${JSON.stringify(opts.release)}`)
 			guard = g
 			return { port: 40001, pid: 4242, httpUrl: "http://127.0.0.1:19004", close: async () => void calls.push("close") }
 		},
@@ -54,7 +54,7 @@ function fakes(o: { chainId?: number; registerFails?: boolean } = {}) {
 }
 
 describe("the stack's enclave signer", () => {
-	it("starts behind a loopback HTTP front for the page's origin, guards the rollup the node follows, registers its own key, and names the front", async () => {
+	it("starts behind a loopback HTTP front for the page's origin, guards the rollup the node follows, registers its own key, and names the front; its enclave frees the port row if this process dies", async () => {
 		const f = fakes()
 		const s = await startStackSigner(OPTIONS, f.deps)
 		expect(s).toMatchObject({ url: "http://127.0.0.1:19004", address: ENCLAVE, pid: 4242 })
@@ -63,7 +63,7 @@ describe("the stack's enclave signer", () => {
 			"chainId",
 			"rollup http://127.0.0.1:18080",
 			"claim stack-1-signer tee-signer",
-			"start 127.0.0.1:0 19004 http://localhost:5173",
+			`start 127.0.0.1:0 19004 http://localhost:5173 ${JSON.stringify([{ port: 19004, service: "tee-signer", owner: "stack-1-signer" }])}`,
 			"attest 40001",
 			`register ${REGISTRY} ${ENCLAVE} ${ACCOUNT.address}`,
 		])

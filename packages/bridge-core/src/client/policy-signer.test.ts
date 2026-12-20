@@ -95,10 +95,48 @@ describe("the policy signer client", () => {
 		})
 	})
 
+	it("names an answer that is not an answer object, or a refusal without a code, as malformed, whichever request it answers", async () => {
+		const sealed = { payload: new Uint8Array([1]), responseKey: new Uint8Array(16) }
+		for (const text of [
+			"null",
+			"{}",
+			"[]",
+			"42",
+			'"ok"',
+			'{"ok":"true"}',
+			'{"ok":false}',
+			'{"ok":false,"error":123}',
+			'{"ok":false,"error":""}',
+		]) {
+			const t: SignerTransport = async () => text
+			await expect(signerAddress(t), text).rejects.toMatchObject({ code: "RESPONSE_MALFORMED" })
+			await expect(cosignSettle(t, {} as never), text).rejects.toMatchObject({ code: "RESPONSE_MALFORMED" })
+			await expect(
+				signValiditySealed(t, sealed, async () => new Uint8Array()),
+				text,
+			).rejects.toMatchObject({
+				code: "RESPONSE_MALFORMED",
+			})
+		}
+		const envelope = fakeTransport({ encrypted: { ok: true, ciphertext: "AAAA" } })
+		const undecryptable = async () => {
+			throw new Error("the response key does not open this ciphertext")
+		}
+		await expect(signValiditySealed(envelope.t, sealed, undecryptable)).rejects.toMatchObject({ code: "RESPONSE_MALFORMED" })
+		for (const inner of ['{"ok":true}', '{"ok":true,"result":null}', '{"ok":true,"result":7}', "null", '{"ok":false}']) {
+			const opens = async () => new TextEncoder().encode(inner)
+			await expect(signValiditySealed(envelope.t, sealed, opens), inner).rejects.toMatchObject({ code: "RESPONSE_MALFORMED" })
+		}
+		const refusedInside = async () => new TextEncoder().encode('{"ok":false,"error":"CAP_REACHED"}')
+		expect(await signValiditySealed(envelope.t, sealed, refusedInside)).toEqual({ ok: false, error: "CAP_REACHED" })
+	})
+
 	it("says in plain words what a refusal leaves the user to do, and names any other code as it is", () => {
 		expect(refusalWords("CAP_REACHED")).toMatch(/nothing was sent.*still yours.*next key/is)
 		expect(refusalWords("ARCHIVE_UNPROVEN")).toMatch(/try again/)
 		expect(refusalWords("S2_S1_MISSING")).toBe("S2_S1_MISSING")
+		for (const code of ["toString", "constructor", "__proto__", "hasOwnProperty"]) expect(refusalWords(code)).toBe(code)
+		expect(new PolicySignerRefused("constructor").message).toBe("the enclave signer refused: constructor")
 		expect(new PolicySignerRefused("CAP_REACHED").message).toContain(refusalWords("CAP_REACHED"))
 	})
 

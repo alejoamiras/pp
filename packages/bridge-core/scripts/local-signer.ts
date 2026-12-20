@@ -7,6 +7,7 @@
  */
 import * as net from "node:net"
 import { fileURLToPath } from "node:url"
+import type { RowRef } from "@pp/run-isolation/ports"
 import { killGroup, own, spawnWatched } from "@pp/run-isolation/process"
 import type { SettleRequestV2 } from "@pp/tee-policy/policy-signer"
 import { SettleRequestV2Schema } from "@pp/tee-policy/requests"
@@ -218,7 +219,8 @@ export function listeningPort(output: NodeJS.ReadableStream): Promise<number> {
  * Starts the stand-in enclave as a watched child group, so it ends with this process however that dies, on a port the
  * OS picks, and the host in front of it on `listen`; with `http`, also the HTTP front in front of the same enclave, whose
  * origin is `httpUrl`. `signatureLimit` caps what its key signs, less the enclave's downward jitter of up to a tenth
- * (none below 10); the first signature past the cap is refused and ends the enclave. `close` stops the fronts, then
+ * (none below 10); the first signature past the cap is refused and ends the enclave. `release` names the port registry
+ * rows that group frees once it has stopped after this process died, SIGKILL included. `close` stops the fronts, then
  * ends that group and waits for it; every call returns that one promise.
  * @throws Error when the enclave or a front fails to start, a refused `http` origin or port included; nothing it started
  * is left running
@@ -226,13 +228,13 @@ export function listeningPort(output: NodeJS.ReadableStream): Promise<number> {
 export async function startLocalSigner(
 	g: ArchiveGuard,
 	listen: net.ListenOptions,
-	o: { signatureLimit?: number; http?: HttpFrontOptions } = {},
+	o: { signatureLimit?: number; http?: HttpFrontOptions; release?: RowRef[] } = {},
 ): Promise<LocalSigner & { httpUrl?: string }> {
 	const limit = o.signatureLimit === undefined ? {} : { PP_TEE_MOCK_SIGNATURE_LIMIT: String(o.signatureLimit) }
 	const env = { PATH: process.env.PATH, HOME: process.env.HOME, OXIDE_TEE_LISTEN_PORT: "0", ...limit }
 	// Bun would otherwise read a .env in the working directory into the enclave's environment.
 	const args = ["--no-env-file", MOCK_ENCLAVE]
-	const enclave = own(spawnWatched(process.execPath, args, { stdio: ["ignore", "pipe", "inherit"], env }))
+	const enclave = own(spawnWatched(process.execPath, args, { stdio: ["ignore", "pipe", "inherit"], env }, { release: o.release ?? [] }))
 	const stop = () => killGroup(enclave, 2_000)
 	const fronts: { close: () => Promise<void> }[] = []
 	let host: Host
