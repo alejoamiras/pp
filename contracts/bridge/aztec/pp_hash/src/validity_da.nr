@@ -20,6 +20,8 @@ pub global VALIDITY_FIELDS_PER_LOG: u32 = PRIVATE_LOG_SIZE_IN_FIELDS - 1;
 pub global MAX_VALIDITY_CHUNKS: u32 = MAX_PRIVATE_LOGS_PER_CALL - 1;
 pub global MAX_VALIDITY_PAYLOAD: u32 = MAX_VALIDITY_CHUNKS * VALIDITY_FIELDS_PER_LOG;
 pub global VALIDITY_HEADER_LEN: u32 = 4;
+/// Where `encodeValidityPayloadV1` puts the S1's `anchorBlockHash`.
+pub global VALIDITY_ANCHOR_INDEX: u32 = 2;
 
 pub fn validity_payload_hash(payload: BoundedVec<Field, MAX_VALIDITY_PAYLOAD>) -> Field {
     poseidon2_hash_subarray_with_separator(payload.storage(), payload.len(), DOM_SEP__PP_VALIDITY_PAYLOAD)

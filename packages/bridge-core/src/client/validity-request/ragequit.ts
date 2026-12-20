@@ -171,8 +171,8 @@ async function policySigns(request: ValidityRequestV1): Promise<ValidityRequestV
  * policy's, which the builder runs on the request before returning it, so it returns only a request the policy signs.
  *
  * The anchor rule: `o.anchor` is the header the simulation used; each spend's creating transaction is at or before it,
- * and that transaction's S1 anchor and its signer's registration strictly before it. The token does not yet check that
- * the transaction's own anchor descends from `o.anchor`.
+ * and that transaction's S1 anchor and its signer's registration strictly before it. The token publishes the S1 only
+ * if the transaction's own anchor is `o.anchor` or descends from it.
  * @throws ValidityRequestError `INPUT_INVALID` for a part the wire format refuses or out of its ranges, no spend or
  *   exit, an exit not of kind `ragequit` or not of one part, or a simulation the spends, outputs or exits do not match (naming no value);
  *   `PENDING_SPEND`;

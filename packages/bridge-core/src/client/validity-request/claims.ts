@@ -32,9 +32,10 @@ const draftInRange = (d: ClaimDraft): boolean =>
  * - a later spend of its notes proves the header in the spend anchor's `lastArchive`, so the S1's anchor must be a
  *   block strictly before the spend's anchor.
  *
- * The token does not check that the transaction's own anchor descends from `o.anchor`. So take the header the
- * transaction's simulation used, just before it is sent: if that block left the chain before the wallet proves, and
- * the transaction landed on the new branch, its notes could never be spent under the policy.
+ * The token publishes the S1 only if the transaction's own anchor is `o.anchor` or descends from it (`emit_validity`
+ * proves `o.anchor`'s header in that anchor's archive). So take the header the transaction's simulation used, just
+ * before it is sent: if that block leaves the chain before the wallet proves, proving fails and the request is built
+ * again at a new anchor.
  * @throws ValidityRequestError `INPUT_INVALID` before any read; `MESSAGE_NOT_IN_ANCHOR`, `NODE_INCONSISTENT`; a failed
  *   node read throws as the node does
  */
