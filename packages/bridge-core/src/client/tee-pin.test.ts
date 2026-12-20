@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { CleanupStack } from "@pp/run-isolation/process"
 import { DEV_ENCLAVE_ENC_POINT, DEV_ENCLAVE_KEY, LOCAL_PCR0, LocalEnclave } from "@pp/tee-signer"
-import { type Address, bytesToHex, concatHex, type Hex, keccak256, pad, toHex } from "viem"
+import { type Address, bytesToHex, concatHex, type Hex, hexToBytes, keccak256, pad, toHex } from "viem"
 import { generatePrivateKey } from "viem/accounts"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { deployWorld, haveWorld, startAnvil, type World } from "../test/tee-world"
@@ -74,8 +74,11 @@ describe("what tee-pin pins", () => {
 		} as StackManifest
 		const endpoints = { rollup: OTHER, inbox: OTHER, outbox: OTHER, rollupVersion: 1n }
 		expect(teePinInputOf(m, endpoints)).toBeUndefined()
+		expect(teePinInputOf({ ...m, bridge: undefined }, endpoints)).toBeUndefined()
 		const pin = { teeRegistry: OTHER, pcr0Hash: pad("0x06"), teeL2Recipient: pad("0x07") }
 		const pinned = { ...m, bridge: { ...(m.bridge as NonNullable<StackManifest["bridge"]>), ...pin } }
+		for (const key of Object.keys(pin))
+			expect(teePinInputOf({ ...pinned, bridge: { ...pinned.bridge, [key]: undefined } }, endpoints), key).toBeUndefined()
 		expect(teePinInputOf(pinned, endpoints)).toEqual({
 			deployment: { chainId: 31337, factory: OTHER, portal: OTHER, asset: OTHER, hub: pad("0x01"), poolVault: OTHER },
 			endpoints,
@@ -97,7 +100,6 @@ describe("what tee-pin pins", () => {
 
 describe.skipIf(!haveWorld())("readTeePin against anvil", () => {
 	const cleanup = new CleanupStack()
-	const LOOPBACK = "http://127.0.0.1:8545"
 	const ELSEWHERE = "http://10.0.0.1:8545"
 	let local: string
 	let sepolia: string
@@ -106,8 +108,9 @@ describe.skipIf(!haveWorld())("readTeePin against anvil", () => {
 	}, 60_000)
 	afterAll(() => cleanup.run())
 
-	const read = (w: World, tee: Address, change: (i: TeePinInput) => TeePinInput = (i) => i, l1Rpc = LOOPBACK) =>
-		readTeePin(w.pub as TeePinReader, change({ ...w.input, l1Rpc }), tee)
+	/** A read of `w` over its own loopback URL; with `as`, the same anvil stands in for a node at that URL. */
+	const read = (w: World, tee: Address, change: (i: TeePinInput) => TeePinInput = (i) => i, as?: string) =>
+		readTeePin(change({ ...w.input, l1Rpc: as ?? w.url }), tee, as ? () => w.pub as TeePinReader : undefined)
 	const refusal = async (p: ReturnType<typeof readTeePin>) => {
 		const r = await p
 		return r.ok ? "ok" : r.refusal
@@ -117,11 +120,27 @@ describe.skipIf(!haveWorld())("readTeePin against anvil", () => {
 		const w = await deployWorld(local, { pcr0: LOCAL_PCR0, nitro: "mock" })
 		const enclave = new LocalEnclave(DEV_ENCLAVE_KEY)
 		await w.register(enclave)
-		const r = await read(w, enclave.address)
-		expect(r).toMatchObject({ ok: true, encKey: DEV_ENCLAVE_ENC_POINT, local: true })
-		// The same chain read through a URL that is not loopback is no local stack: the local PCR0 is refused first.
+		expect(await read(w, enclave.address)).toMatchObject({ ok: true, encKey: DEV_ENCLAVE_ENC_POINT, local: true })
+		// Chain 31337 at a URL that is not loopback is no local stack: the local PCR0 is refused first.
 		expect(await refusal(read(w, enclave.address, undefined, ELSEWHERE))).toBe("PCR0_REFUSED")
 		expect(await refusal(read(w, OTHER))).toBe("TEE_NOT_REGISTERED")
+	}, 60_000)
+
+	it("reads only from the URL it judges, and judges a loopback URL on another chain not local", async () => {
+		const w = await deployWorld(local, { pcr0: LOCAL_PCR0, nitro: "mock" })
+		const enclave = new LocalEnclave(DEV_ENCLAVE_KEY)
+		await w.register(enclave)
+		const asked: string[] = []
+		const r = await readTeePin({ ...w.input, l1Rpc: w.url }, enclave.address, (url) => {
+			asked.push(url)
+			return w.pub as TeePinReader
+		})
+		expect(r).toMatchObject({ ok: true, local: true })
+		expect(asked).toEqual([w.url])
+		const s = await deployWorld(sepolia, { pcr0: somePcr0("loopback"), nitro: "real" })
+		const dev = new LocalEnclave(generatePrivateKey())
+		await s.plant(dev.address, [dev.keys.pubKeyX, dev.keys.pubKeyY, DEV_ENCLAVE_ENC_POINT.x, DEV_ENCLAVE_ENC_POINT.y])
+		expect(await refusal(read(s, dev.address))).toBe("ENC_KEY_INVALID")
 	}, 60_000)
 
 	it("refuses the mocks off the local stack, and an encryption key off the curve anywhere", async () => {
@@ -176,28 +195,118 @@ describe.skipIf(!haveWorld())("readTeePin against anvil", () => {
 		const point = await freshPoint()
 		const { pubKeyX, pubKeyY } = tee.keys
 		await w.plant(tee.address, [pubKeyX, pubKeyY, point.x, point.y])
-		expect(await read(w, tee.address, undefined, ELSEWHERE)).toMatchObject({ ok: true, encKey: point, local: false })
+		expect(await read(w, tee.address)).toMatchObject({ ok: true, encKey: point, local: false })
 		const dev = new LocalEnclave(generatePrivateKey())
 		await w.plant(dev.address, [dev.keys.pubKeyX, dev.keys.pubKeyY, DEV_ENCLAVE_ENC_POINT.x, DEV_ENCLAVE_ENC_POINT.y])
-		expect(await refusal(read(w, dev.address, undefined, ELSEWHERE))).toBe("ENC_KEY_INVALID")
+		expect(await refusal(read(w, dev.address))).toBe("ENC_KEY_INVALID")
 		// Keys stored under an address they do not hash to are no registration.
 		await w.plant(OTHER, [pubKeyX, pubKeyY, point.x, point.y])
-		expect(await refusal(read(w, OTHER, undefined, ELSEWHERE))).toBe("TEE_NOT_REGISTERED")
+		expect(await refusal(read(w, OTHER))).toBe("TEE_NOT_REGISTERED")
 		const localPcr0 = await deployWorld(sepolia, { pcr0: LOCAL_PCR0, nitro: "real" })
-		expect(await refusal(read(localPcr0, tee.address, undefined, ELSEWHERE))).toBe("PCR0_REFUSED")
+		expect(await refusal(read(localPcr0, tee.address))).toBe("PCR0_REFUSED")
 	}, 60_000)
 
-	it("is L1_UNAVAILABLE when a read fails, never a mismatch", async () => {
+	it("refuses a contract on the path whose one immutable differs, or whose code is another's or a mock's", async () => {
+		const w = await deployWorld(sepolia, { pcr0: somePcr0("immutables"), nitro: "real" })
+		const tee = new LocalEnclave(generatePrivateKey())
+		const point = await freshPoint()
+		await w.plant(tee.address, [tee.keys.pubKeyX, tee.keys.pubKeyY, point.x, point.y])
+		const mocks = await deployWorld(local, { pcr0: LOCAL_PCR0, nitro: "mock" })
+		const setCode = (at: Address, code: Hex) => w.pub.request({ method: "anvil_setCode" as never, params: [at, code] as never })
+		const swapped = async (at: Address, code: Hex) => {
+			const original = (await w.pub.getCode({ address: at })) as Hex
+			await setCode(at, code)
+			const got = await refusal(read(w, tee.address))
+			await setCode(at, original)
+			return got
+		}
+		const layout = expectedCode as unknown as Record<string, { immutables: Record<string, [number, number][]> }>
+		const withWord = (code: Hex, contract: string, name: string, word: Hex) => {
+			const bytes = hexToBytes(code)
+			for (const [start] of layout[contract]?.immutables[name] ?? []) bytes.set(hexToBytes(word), start)
+			return bytesToHex(bytes)
+		}
+		const at: Record<string, Address> = {
+			ProcessorPortalImpl: w.implementation,
+			TeeRegistry: w.input.pin.teeRegistry,
+			NitroValidator: w.validator,
+		}
+		const want = (contract: string, name: string) =>
+			contract === "TeeRegistry" && name === "PCR0_HASH"
+				? "PCR0_REFUSED"
+				: contract === "TeeRegistry" && name === "TEE_NITRO_VALIDATOR"
+					? "CODE_MISMATCH"
+					: "DEPLOYMENT_MISMATCH"
+		const cases = Object.entries(at).flatMap(([contract, address]) =>
+			Object.keys(layout[contract]?.immutables ?? {}).map((name) => ({ contract, name, address })),
+		)
+		expect(cases).toHaveLength(16)
+		for (const { contract, name, address } of cases) {
+			const code = (await w.pub.getCode({ address })) as Hex
+			expect(await swapped(address, withWord(code, contract, name, pad("0x0bad"))), `${contract}.${name}`).toBe(want(contract, name))
+		}
+		for (const address of [w.implementation, w.validator, w.certs])
+			expect(await swapped(address, "0x6000"), `no code of ours at ${address}`).toBe("CODE_MISMATCH")
+		const mockValidator = (await mocks.pub.getCode({ address: mocks.validator })) as Hex
+		const mockCerts = (await mocks.pub.getCode({ address: mocks.certs })) as Hex
+		expect(await swapped(w.validator, mockValidator), "the mock validator off the local stack").toBe("CODE_MISMATCH")
+		expect(await swapped(w.certs, mockCerts), "the mock certificate manager off the local stack").toBe("CODE_MISMATCH")
+		expect(await refusal(read(w, tee.address))).toBe("ok")
+	}, 60_000)
+
+	/** A reader over `w` that logs each request and lets `answer` replace the answer to the request at its index. */
+	const logged = (w: World, answer: (i: number, method: string) => (() => Promise<unknown>) | undefined) => {
+		const log: { method: string; params?: unknown }[] = []
+		const reader: TeePinReader = {
+			request: ((args: { method: string; params?: unknown }) => {
+				const replaced = answer(log.length, args.method)
+				log.push(args)
+				return replaced ? replaced() : w.pub.request(args as never)
+			}) as TeePinReader["request"],
+		}
+		return { reader, log }
+	}
+
+	it("reads every contract and view at the one block it returns", async () => {
 		const w = await deployWorld(local, { pcr0: LOCAL_PCR0, nitro: "mock" })
 		const enclave = new LocalEnclave(DEV_ENCLAVE_KEY)
 		await w.register(enclave)
-		for (const failing of ["eth_chainId", "eth_getBlockByNumber", "eth_getCode", "eth_call"]) {
-			const reader: TeePinReader = {
-				request: ((args: { method: string }) =>
-					args.method === failing ? Promise.reject(new Error("down")) : w.pub.request(args as never)) as TeePinReader["request"],
+		const { reader, log } = logged(w, () => undefined)
+		const r = await readTeePin({ ...w.input, l1Rpc: w.url }, enclave.address, () => reader)
+		if (!r.ok) throw new Error(r.refusal)
+		expect((await w.pub.getBlock({ blockHash: r.at.hash })).number).toBe(r.at.number)
+		const reads = log.filter((q) => q.method === "eth_getCode" || q.method === "eth_call")
+		expect(reads.length).toBeGreaterThan(5)
+		for (const q of reads) expect((q.params as unknown[])[1], q.method).toEqual({ blockHash: r.at.hash })
+	}, 60_000)
+
+	it("is L1_UNAVAILABLE at the first read that fails or answers what no node sends, never a mismatch", async () => {
+		const w = await deployWorld(local, { pcr0: LOCAL_PCR0, nitro: "mock" })
+		const enclave = new LocalEnclave(DEV_ENCLAVE_KEY)
+		await w.register(enclave)
+		const input = { ...w.input, l1Rpc: w.url }
+		const run = async (answer: Parameters<typeof logged>[1]) => {
+			const { reader, log } = logged(w, answer)
+			return { r: await readTeePin(input, enclave.address, () => reader), methods: log.map((q) => q.method) }
+		}
+		const { r, methods } = await run(() => undefined)
+		expect(r).toMatchObject({ ok: true })
+		const malformed: Record<string, unknown[]> = {
+			eth_chainId: ["0xzz", "0x", null],
+			eth_getBlockByNumber: [{ hash: "0x01", number: "0x1" }, { hash: pad("0x01") }, null],
+			eth_getCode: ["0xabc", "0xzz", null],
+			eth_call: ["0x01", "0x", null],
+		}
+		expect(Object.keys(malformed).sort()).toEqual([...new Set(methods)].sort())
+		for (const [at, method] of methods.entries()) {
+			const failed = await run((i) => (i === at ? () => Promise.reject(new Error("down")) : undefined))
+			expect(failed.r, `${method} #${at} fails`).toEqual({ ok: false, refusal: "L1_UNAVAILABLE" })
+			expect(failed.methods.length, `${method} #${at} fails: no read after it`).toBe(at + 1)
+			for (const answer of malformed[method] ?? []) {
+				const odd = await run((i) => (i === at ? () => Promise.resolve(answer) : undefined))
+				expect(odd.r, `${method} #${at} answers ${JSON.stringify(answer)}`).toEqual({ ok: false, refusal: "L1_UNAVAILABLE" })
+				expect(odd.methods.length, `${method} #${at} answers ${JSON.stringify(answer)}: no read after it`).toBe(at + 1)
 			}
-			const r = await readTeePin(reader, { ...w.input, l1Rpc: LOOPBACK }, enclave.address)
-			expect(r, failing).toEqual({ ok: false, refusal: "L1_UNAVAILABLE" })
 		}
 	}, 60_000)
 })

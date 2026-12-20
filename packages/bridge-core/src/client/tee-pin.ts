@@ -4,17 +4,18 @@
  * Every contract on the path to the key (implementation, registry, Nitro validator, certificate manager) must run this
  * repository's code (`expected-code.json`), and each immutable must equal a pin, an endpoint the node gave, or an
  * address whose code is checked in turn. Mocks, the local PCR0 and the dev encryption point pass only on chain 31337
- * over a loopback RPC. Reads go to code and to views of code already checked, so a failed read is the RPC's, never a
- * mismatch.
+ * over a loopback RPC. Reads go to code and to views of code already checked, so a failed read, or an answer no node
+ * sends, is the RPC's (`L1_UNAVAILABLE`), never a mismatch.
  */
+import { boundedHttp } from "@pp/l1-http"
 import {
 	type Address,
 	concatHex,
+	createPublicClient,
 	decodeFunctionResult,
 	encodeFunctionData,
 	type Hash,
 	type Hex,
-	hexToBigInt,
 	hexToBytes,
 	keccak256,
 	pad,
@@ -27,10 +28,11 @@ import { isLoopbackUrl, LOCAL_CHAIN_ID, type StackManifest } from "../stack-mani
 import { DEBUG_MODE_PCR0_HASH, DEV_ENC_POINT_HASH, LOCAL_PCR0_HASH } from "../tee-hashes"
 import { type ExpectedCode, immutablesOf } from "./code-pin"
 import expectedCode from "./expected-code.json" with { type: "json" }
+import { L1_READ_TIMEOUT_MS } from "./timing"
 
 /** Why a wallet must not seal to the key a TEE pin read found. */
 export const TEE_PIN_REFUSALS = [
-	/** The L1 RPC failed a read; nothing is known about the deployment. */
+	/** The L1 RPC failed a read or answered with something no node sends; nothing is known about the deployment. */
 	"L1_UNAVAILABLE",
 	/** The chain, the portal or an immutable is not the pinned deployment's. */
 	"DEPLOYMENT_MISMATCH",
@@ -123,13 +125,29 @@ export function immutableWants(i: TeePinInput, implementation: Address): Record<
 	}
 }
 
-/** RPC reads at one header; any failure is `L1_UNAVAILABLE`. */
+const DATA = /^0x(?:[0-9a-fA-F]{2})*$/
+const QUANTITY = /^0x[0-9a-fA-F]+$/
+const unavailable = (): never => refuse("L1_UNAVAILABLE")
+/** `v` when it is hex data, as every code and call answer is; `L1_UNAVAILABLE` otherwise. */
+const dataOf = (v: unknown): Hex => (typeof v === "string" && DATA.test(v) ? (v as Hex) : unavailable())
+/** `v` when it is a hex quantity, as a chain id and a block number are; `L1_UNAVAILABLE` otherwise. */
+const quantityOf = (v: unknown): bigint => (typeof v === "string" && QUANTITY.test(v) ? BigInt(v) : unavailable())
+
+/** RPC reads at one header; a failed read or an answer that is not hex data is `L1_UNAVAILABLE`. */
 function readsAt(reader: TeePinReader, at: Hash) {
-	const rpc = <T>(p: Promise<T>) => p.catch(() => refuse("L1_UNAVAILABLE"))
+	const rpc = (p: Promise<unknown>) => p.then(dataOf, unavailable)
 	return {
-		code: async (a: Address) => ((await rpc(reader.request({ method: "eth_getCode", params: [a, { blockHash: at }] }))) ?? "0x") as Hex,
-		call: (to: Address, data: Hex) =>
-			rpc(reader.request({ method: "eth_call", params: [{ to, data }, { blockHash: at }] })) as Promise<Hex>,
+		code: (a: Address) => rpc(reader.request({ method: "eth_getCode", params: [a, { blockHash: at }] })),
+		call: (to: Address, data: Hex) => rpc(reader.request({ method: "eth_call", params: [{ to, data }, { blockHash: at }] })),
+	}
+}
+
+/** A checked view's answer, decoded: the callee's code is this repository's, so an answer that does not decode is the RPC's. */
+function decoded(functionName: "certManager" | "$teeKeys", data: Hex): unknown {
+	try {
+		return decodeFunctionResult({ abi: READS, functionName, data })
+	} catch {
+		return unavailable()
 	}
 }
 type Reads = ReturnType<typeof readsAt>
@@ -171,7 +189,7 @@ function assertPcr0Pin(pcr0Hash: Hex, local: boolean): void {
 	if (h === ZERO_WORD || h === DEBUG_MODE_PCR0_HASH || (h === LOCAL_PCR0_HASH && !local)) refuse("PCR0_REFUSED")
 }
 
-/** The registry's Nitro validator and certificate manager, once the path from the portal to them runs checked code. */
+/** Refuses unless the path from the pinned portal to the registry's certificate manager runs checked code and pins. */
 async function checkPath(r: Reads, i: TeePinInput, local: boolean): Promise<void> {
 	const implementation = await implementationOf(r, i.deployment)
 	const wants = immutableWants(i, implementation)
@@ -184,12 +202,14 @@ async function checkPath(r: Reads, i: TeePinInput, local: boolean): Promise<void
 		Address,
 	]
 	const validator = codeOf(await r.code(validatorAt), ["NitroValidator", "MockNitroValidator"], local)
+	assertWords(validator.words, wants[validator.name] as Wants, () => "DEPLOYMENT_MISMATCH")
 	const validatorCerts =
 		validator.name === "NitroValidator"
 			? addressOf(validator.words.certManager as Hex)
-			: addressOf(await r.call(validatorAt, encodeCall("certManager", [])))
+			: (decoded("certManager", await r.call(validatorAt, encodeCall("certManager", []))) as Address)
 	if (validatorCerts.toLowerCase() !== certs.toLowerCase()) refuse("DEPLOYMENT_MISMATCH")
-	codeOf(await r.code(certs), ["CertManager", "MockCertManager"], local)
+	const certManager = codeOf(await r.code(certs), ["CertManager", "MockCertManager"], local)
+	assertWords(certManager.words, wants[certManager.name] as Wants, () => "DEPLOYMENT_MISMATCH")
 }
 
 const encodeCall = (functionName: "certManager" | "$teeKeys", args: readonly unknown[]) =>
@@ -209,12 +229,7 @@ async function isP256Point(x: Hex, y: Hex): Promise<boolean> {
 /** The encryption key the registry holds for `tee`, once it is registered there under its own address. */
 async function encKeyOf(r: Reads, registry: Address, tee: Address, local: boolean): Promise<{ x: Hex; y: Hex }> {
 	const out = await r.call(registry, encodeCall("$teeKeys", [tee]))
-	const [pubKeyX, pubKeyY, x, y] = decodeFunctionResult({ abi: READS, functionName: "$teeKeys", data: out }) as readonly Hex[] as [
-		Hex,
-		Hex,
-		Hex,
-		Hex,
-	]
+	const [pubKeyX, pubKeyY, x, y] = decoded("$teeKeys", out) as [Hex, Hex, Hex, Hex]
 	if (pubKeyX === ZERO_WORD && pubKeyY === ZERO_WORD) return refuse("TEE_NOT_REGISTERED")
 	if (addressOf(keccak256(concatHex([pubKeyX, pubKeyY]))).toLowerCase() !== tee.toLowerCase()) refuse("TEE_NOT_REGISTERED")
 	if (!(await isP256Point(x, y))) refuse("ENC_KEY_INVALID")
@@ -222,23 +237,37 @@ async function encKeyOf(r: Reads, registry: Address, tee: Address, local: boolea
 	return { x, y }
 }
 
+/** The latest block's number and hash; a failed read or a malformed header is `L1_UNAVAILABLE`. */
+async function latestOf(reader: TeePinReader): Promise<{ number: bigint; hash: Hash }> {
+	const head: unknown = await reader.request({ method: "eth_getBlockByNumber", params: ["latest", false] }).catch(unavailable)
+	const { number, hash } = (typeof head === "object" && head !== null ? head : {}) as { number?: unknown; hash?: unknown }
+	const h = dataOf(hash)
+	return size(h) === 32 ? { number: quantityOf(number), hash: h } : unavailable()
+}
+
+/** A reader for `l1Rpc`: every attempt bounded, CCIP-read off. */
+export const l1Reader = (l1Rpc: string): TeePinReader =>
+	createPublicClient({ transport: boundedHttp(l1Rpc, { timeout: L1_READ_TIMEOUT_MS }), ccipRead: false })
+
 /**
- * The encryption key `tee` registered in the pinned registry, read at the latest block and checked as this module's
- * header describes.
- * @returns a refusal for anything the chain answers wrongly or a failed read; never throws for either
+ * The encryption key `tee` registered in the pinned registry, read from `i.l1Rpc` at its latest block and checked as this
+ * module's header describes. The deployment and the pin must come from a source the wallet trusts: runtime code and
+ * immutables show what a contract runs, not what its constructor wrote to storage, so the registry must be the deployment
+ * the pin names, with the validator and certificate manager it was built with.
+ * @param connect the reader for `i.l1Rpc`; every read goes through it, so `local` and the reads share one URL. Tests
+ *   stand in a reader of their own.
+ * @returns a refusal for a failed read, an answer no node sends, or anything the chain answers that the pin does not
+ *   allow; never throws for any of these
  * @throws Error only when `expected-code.json` and this module disagree, which a unit test rules out
  */
-export async function readTeePin(reader: TeePinReader, i: TeePinInput, tee: Address): Promise<TeePinResult> {
+export async function readTeePin(i: TeePinInput, tee: Address, connect: (l1Rpc: string) => TeePinReader = l1Reader): Promise<TeePinResult> {
+	const reader = connect(i.l1Rpc)
 	try {
-		const chainId = Number(hexToBigInt(await reader.request({ method: "eth_chainId" }).catch(() => refuse("L1_UNAVAILABLE"))))
+		const chainId = Number(quantityOf(await reader.request({ method: "eth_chainId" }).catch(unavailable)))
 		if (chainId !== i.deployment.chainId) return refuse("DEPLOYMENT_MISMATCH")
 		const local = chainId === LOCAL_CHAIN_ID && isLoopbackUrl(i.l1Rpc)
 		assertPcr0Pin(i.pin.pcr0Hash, local)
-		const head = await reader
-			.request({ method: "eth_getBlockByNumber", params: ["latest", false] })
-			.catch(() => refuse("L1_UNAVAILABLE"))
-		if (!head?.hash || head.number === null) return refuse("L1_UNAVAILABLE")
-		const at = { number: hexToBigInt(head.number), hash: head.hash }
+		const at = await latestOf(reader)
 		const r = readsAt(reader, at.hash)
 		await checkPath(r, i, local)
 		return { ok: true, encKey: await encKeyOf(r, i.pin.teeRegistry, tee, local), at, local }

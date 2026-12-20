@@ -8,7 +8,7 @@ import { delimiter, join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { boundedHttp } from "@pp/l1-http"
-import { claimPort } from "@pp/run-isolation/ports"
+import { claimPort, releaseNamed } from "@pp/run-isolation/ports"
 import { type CleanupStack, killGroup, spawnOwned } from "@pp/run-isolation/process"
 import { type LocalEnclave, mockAttestation } from "@pp/tee-signer"
 import {
@@ -57,15 +57,13 @@ export async function startAnvil(chainId: number, cleanup: CleanupStack): Promis
 	const port = await claimPort(runId, service)
 	const args = ["--host", "127.0.0.1", "--port", String(port), "--chain-id", String(chainId), "--disable-code-size-limit"]
 	const log = join(homedir(), ".cache", "pp", "bridge-core", "logs", `${runId}-${chainId}-anvil.log`)
-	const anvil = spawnOwned(
-		ANVIL as string,
-		[...args, "--silent"],
-		log,
-		{ PATH: process.env.PATH ?? "" },
-		{
-			release: [{ port, service, owner: runId }],
-		},
-	)
+	const row = { port, service, owner: runId }
+	// Pushed before the spawn, so the row goes even when the spawn throws; the stack pops it after the kill below.
+	cleanup.push(async () => {
+		await releaseNamed([row])
+	})
+	// `release` covers only this process dying first; the step above covers a normal teardown.
+	const anvil = spawnOwned(ANVIL as string, [...args, "--silent"], log, { PATH: process.env.PATH ?? "" }, { release: [row] })
 	cleanup.push(async () => {
 		if (!(await killGroup(anvil))) throw new Error(`process group ${anvil.child.pid} survived SIGKILL`)
 	})
@@ -97,7 +95,9 @@ export type World = {
 	url: string
 	pub: PublicClient
 	input: Omit<TeePinInput, "l1Rpc">
+	implementation: Address
 	validator: Address
+	certs: Address
 	/** Registers `enclave` through the mock validator, its encryption point replaced by `enc` when given. */
 	register(enclave: LocalEnclave, enc?: { x: Hex; y: Hex }): Promise<void>
 	/** Writes `keys` straight into the registry's storage under `tee`, as a registration with a real attestation leaves them. */
@@ -181,5 +181,5 @@ export async function deployWorld(url: string, o: WorldOptions): Promise<World> 
 				params: [registry, numberToHex(base + BigInt(i), { size: 32 }), value] as never,
 			})
 	}
-	return { url, pub, input, validator, register, plant }
+	return { url, pub, input, implementation, validator, certs, register, plant }
 }
