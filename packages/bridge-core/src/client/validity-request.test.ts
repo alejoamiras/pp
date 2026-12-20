@@ -449,6 +449,8 @@ describe("withS1", () => {
 		const at = (slot: Fr) => published.capsules.filter((c) => c.contractAddress.equals(TOKEN) && c.storageSlot.equals(slot))
 		expect(at(VALIDITY_ANCHOR_SLOT).map((c) => c.data.map((f) => f.toBigInt()))).toEqual([[BigInt(w.anchor.getBlockNumber())]])
 		expect(at(VALIDITY_PAYLOAD_SLOT)).toHaveLength(1)
+		// The token loads both capsules with a zero scope, which an unscoped capsule maps to.
+		expect(published.capsules.map((c) => c.scope)).toEqual([undefined, undefined])
 		expect(published.calls.map((c) => [c.to.toString(), c.name])).toEqual([[TOKEN.toString(), "emit_validity"]])
 	})
 
