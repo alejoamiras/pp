@@ -7,8 +7,8 @@
 // within the method's size cap, a frame past the plaintext cap is parsed only if it is shaped as a sealed envelope, and a
 // sealed request past the sealed cap is refused before it is decoded; the server bounds its open connections and
 // in-flight requests and closes each
-// connection by a deadline; errors reach the wire as codes only, and stderr as a stage and a class name; a thread can
-// collect its heap synchronously, for the request boundaries that keep the enclave's memory bounded.
+// connection by a deadline; errors reach the wire as codes only, and stderr as a stage and a class name; the server, and
+// each worker through the same budget, collects its heap after every so many request bytes.
 
 import {
 	RPC_METHODS,
@@ -121,25 +121,48 @@ export type ServerLimits = { maxConnections: number; deadlineMs: number }
 export const SERVER_LIMITS: ServerLimits = { maxConnections: 64, deadlineMs: 30_000 }
 
 /**
+ * Request bytes a thread counts between two collections of its heap: about one largest sealed request, a 6.5 MiB
+ * validity request sealed into an 8.7 MiB frame, so requests smaller than that share a collection.
+ */
+export const COLLECT_EVERY_BYTES = 8 * 1024 * 1024
+
+/**
  * A synchronous full collection of this thread's heap. JavaScriptCore caps no heap (Bun ignores a worker's
- * `resourceLimits`), so a finished request's frames and parse stay resident until the collector runs, which CPU
- * contention can put off for several requests; collecting at request boundaries is what holds each thread to the
- * requests it is serving.
+ * `resourceLimits`), so without it a finished request's frames and parse stay until the collector runs, which CPU
+ * contention can put off for several requests.
  */
 export const collectGarbage = (): void => (globalThis as unknown as { Bun: { gc(sync: boolean): void } }).Bun.gc(true)
 
 /**
+ * Returns a counter of request bytes that calls `collect` each time the count reaches another `COLLECT_EVERY_BYTES`.
+ * Counting bytes, not waiting for idleness, collects however a thread's requests overlap and however they end, so
+ * between two collections a thread's garbage is what was live at the first plus what those bytes allocate.
+ */
+export function collectionBudget(collect: () => void = collectGarbage): (bytes: number) => void {
+	let since = 0
+	return (bytes) => {
+		since += bytes
+		if (since < COLLECT_EVERY_BYTES) return
+		since = 0
+		collect()
+	}
+}
+
+/**
  * Bind a framed-RPC server to a socket. Every connection carries one request frame, gets one
  * response frame, then closes — matches the round-trip pattern the client transport expects.
- * A connection past `limits.maxConnections` is answered `BUSY` and closed.
+ * A connection past `limits.maxConnections` is answered `BUSY` and closed. `collect` runs through one
+ * `collectionBudget` over every byte the connections receive, of frames answered or closed early alike.
  */
 export function startRpcServer(
 	handleRequest: FrameHandler,
 	listen: net.ListenOptions,
 	onError?: (err: unknown) => void,
 	limits: ServerLimits = SERVER_LIMITS,
+	collect?: () => void,
 ): net.Server {
 	let open = 0
+	const taken = collectionBudget(collect)
 	const server = net.createServer((socket) => {
 		// Before anything is written: an error event with no listener would end the process.
 		socket.on("error", (err) => onError?.(err))
@@ -157,20 +180,21 @@ export function startRpcServer(
 			clearTimeout(deadline)
 			free()
 		})
-		serveOne(socket, handleRequest, free)
+		serveOne(socket, handleRequest, free, taken)
 	})
 	server.listen(listen)
 	return server
 }
 
 /** Reads `socket`'s one frame and answers it; `answered` runs once, when the answer is written or can never be. */
-function serveOne(socket: net.Socket, handleRequest: FrameHandler, answered: () => void): void {
+function serveOne(socket: net.Socket, handleRequest: FrameHandler, answered: () => void, taken: (bytes: number) => void): void {
 	const reader = new FrameReader()
 	let handled = false
 	socket.once("close", () => {
 		if (!handled) answered()
 	})
 	socket.on("data", (chunk: Buffer) => {
+		taken(chunk.length)
 		if (handled) return
 		let frames: Buffer[]
 		try {
