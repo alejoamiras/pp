@@ -37,8 +37,11 @@ import type {
 
 /** `[Field; MAX_DEPTH]` in `pp_hash::LabelPath`; a test pins it to `@pp/bridge-spec`'s `MAX_DEPTH`. */
 export const LABEL_PATH_MAX_SIBLINGS = 19
-/** The hub's and the ASP registry's constructors each take three fields. */
-export const CONSTRUCTOR_ARGS = 3
+/**
+ * How many fields each preimage's constructor takes: the hub's `(token_class_id, l1_factory, asp_registry)`, and the
+ * registry's three until its constructor also takes the ASP key and window.
+ */
+export const CONSTRUCTOR_ARGS = { hub: 3, aspRegistry: 3 } as const
 
 const canonical = (bytes: number, field: string) =>
 	z.string().regex(new RegExp(`^0x[0-9a-fA-F]{${bytes * 2}}$`), `${field} must be ${bytes} bytes of hex`)
@@ -127,23 +130,24 @@ export const SettleV2Schema = zodFor<SettleV2>()(
 	z.object({ signature: hex(65, "signature"), exitId: word("exitId"), checkpointNumber: checkpoint }),
 )
 
-const InstancePreimageSchema = zodFor<InstancePreimage>()(
-	z.object({
-		salt: fr,
-		deployer: aztecAddress,
-		contractClassId: fr,
-		publicKeys: PublicKeysSchema,
-		constructorArgs: boundedArray(fr, CONSTRUCTOR_ARGS, "constructorArgs", { exact: true }),
-	}),
-)
+const instancePreimage = (args: number) =>
+	zodFor<InstancePreimage>()(
+		z.object({
+			salt: fr,
+			deployer: aztecAddress,
+			contractClassId: fr,
+			publicKeys: PublicKeysSchema,
+			constructorArgs: boundedArray(fr, args, "constructorArgs", { exact: true }),
+		}),
+	)
 
 const LinkProofSchema = zodFor<LinkProof>()(
 	z.object({
 		erc20: address("erc20"),
 		metadata: z.object({ nameWord: word("nameWord"), symbolWord: word("symbolWord"), decimals: z.number().int().min(0).max(255) }),
 		register: L1ToL2WitnessSchema,
-		hubPreimage: InstancePreimageSchema,
-		aspRegistryPreimage: InstancePreimageSchema,
+		hubPreimage: instancePreimage(CONSTRUCTOR_ARGS.hub),
+		aspRegistryPreimage: instancePreimage(CONSTRUCTOR_ARGS.aspRegistry),
 	}),
 )
 
