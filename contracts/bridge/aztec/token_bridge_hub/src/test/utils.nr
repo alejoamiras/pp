@@ -17,7 +17,8 @@ use aztec::{
 };
 use bridge_message::bridge_content_v1;
 use claim_secret_lib::derive_claim_secret;
-use labelled_token::{LabelledToken, outputs::OUTPUT_SEED_CAPSULE};
+use labelled_token::LabelledToken;
+use labelled_token::outputs::OUTPUT_SEED_CAPSULE;
 use pp_hash::{hash_2, LabelPath, MAX_DEPTH};
 use register_hash_lib::{get_register_content_hash, register_secret_hash};
 
