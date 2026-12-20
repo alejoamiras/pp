@@ -89,9 +89,13 @@ jobs:
               - 'packages/testnet/creation-codes.json'
               - 'packages/testnet/src/**'
               - 'packages/testnet/deployments/**'
-              # The fork guard's pinned anvil, which every testnet CLI loads.
+              # The other workspace inputs those CLIs load: the fork guard's pinned anvil, the bot's account
+              # helpers, and the toolchain pins pp-env reads.
               - 'packages/sepolia-fork/src/**'
               - 'packages/sepolia-fork/package.json'
+              - 'packages/asp-bot/src/**'
+              - 'packages/asp-bot/package.json'
+              - 'packages/pp-env/toolchain.json'
               - 'packages/testnet/vitest.config.ts'
               - 'packages/testnet/package.json'
               - 'vitest.base.ts'

@@ -26,6 +26,10 @@ describe("settleChecks", () => {
 		])
 		expect(failedOf(settleChecks(withReport(refused, { steps: { epochProof: 9 } }), [A, B], false))).toEqual(["its settle step ran"])
 		expect(failedOf(settleChecks(withReport(refused, { unsettled: [A] }), [A, B], false))).toEqual(["each burn listed unsettled"])
+		const unprinted = { ...refused, events: refused.events.slice(0, 1) }
+		expect(failedOf(settleChecks(unprinted, [A, B], false))).toEqual(["each burn listed unsettled"])
+		const printedSettle = { ...refused, events: [...refused.events, { event: "settled", l2TxHash: A }] }
+		expect(failedOf(settleChecks(printedSettle, [A, B], false))).toEqual(["nothing settled"])
 		const partial = { ...refused, events: [tickets(A), ...refused.events.slice(1)] }
 		expect(failedOf(settleChecks(partial, [A, B], false))).toEqual(["a ticket for each burn"])
 		expect(failedOf(settleChecks(paid, [A, B], false))).toEqual([
@@ -44,6 +48,7 @@ describe("settleChecks", () => {
 		expect(failedOf(settleChecks(paid, [A, B], true))).toEqual([])
 		const printedOne = { ...paid, events: paid.events.slice(0, 2) }
 		expect(failedOf(settleChecks(printedOne, [A, B], true))).toEqual(["each burn settled"])
+		expect(failedOf(settleChecks(withReport(paid, { settles: [{ l2TxHash: A }] }), [A, B], true))).toEqual(["each burn settled"])
 		expect(failedOf(settleChecks(paid, [A, B, C], true))).toEqual(["a ticket for each burn", "each burn settled"])
 		expect(failedOf(settleChecks(refused, [A, B], true))).toEqual(["exit 0", "PASS", "each burn settled"])
 	})

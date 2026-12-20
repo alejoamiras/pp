@@ -666,7 +666,14 @@ describe("CI behavior-gating guard", () => {
 		for (const run of runs) expect(lines.indexOf(run), run).toBeGreaterThan(lastCheck)
 		expect(lines[0], "the checks come first").toMatch(/^test -f contracts\/bridge\/evm\/out\/PortalFactory\.sol\//)
 		const contracts = filtersOf("bridge-contracts.yml").contracts
-		for (const path of ["packages/testnet/creation-codes.json", "packages/testnet/src/**", "packages/testnet/deployments/**"])
+		for (const path of [
+			"packages/testnet/creation-codes.json",
+			"packages/testnet/src/**",
+			"packages/testnet/deployments/**",
+			"packages/sepolia-fork/src/**",
+			"packages/asp-bot/src/**",
+			"packages/pp-env/toolchain.json",
+		])
 			expect(contracts, path).toContain(path)
 	})
 
