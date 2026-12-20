@@ -128,6 +128,16 @@ unconstrained fn emit_validity_publishes_s1_anchored_before_transaction_anchor()
     assert_published(s, payload_of_len(14, hash));
 }
 
+// The latest block an S1 can anchor at below the transaction's anchor: the last its archive holds.
+#[test]
+unconstrained fn emit_validity_publishes_s1_anchored_one_block_before_transaction_anchor() {
+    let s = setup();
+    let (number, hash) = latest(s);
+    s.env.mine_block();
+    store_anchor(s, number);
+    assert_published(s, payload_of_len(14, hash));
+}
+
 #[test(should_fail_with = "no validity anchor")]
 unconstrained fn emit_validity_failure_without_anchor() {
     let s = setup();
@@ -164,5 +174,14 @@ unconstrained fn emit_validity_failure_anchor_after_transaction_anchor() {
     let (number, hash) = latest(s);
     store_anchor(s, number + 1);
     store_payload(s, payload_of_len(14, hash));
+    s.env.call_private(s.user, LabelledToken::at(s.token).emit_validity());
+}
+
+#[test(should_fail_with = "Attempted to read past end of BoundedVec")]
+unconstrained fn emit_validity_failure_payload_ends_before_anchor() {
+    let s = setup();
+    let (number, hash) = latest(s);
+    store_anchor(s, number);
+    store_payload(s, payload_of_len(VALIDITY_ANCHOR_INDEX, hash));
     s.env.call_private(s.user, LabelledToken::at(s.token).emit_validity());
 }
