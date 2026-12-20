@@ -7,7 +7,7 @@
  */
 import type { Address, Hex } from "viem"
 import z from "zod"
-import { DEBUG_MODE_PCR0_HASH } from "./tee-hashes"
+import { DEBUG_MODE_PCR0_HASH } from "./tee-hashes.ts"
 
 /** The chain id every local stack's L1 answers; only it, over a loopback URL, may run mocks and well-known keys. */
 export const LOCAL_CHAIN_ID = 31337

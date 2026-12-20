@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process"
+import { basename, delimiter, resolve } from "node:path"
 import { describe, expect, it } from "vitest"
 import { parseStackManifest, requireBlocks, type StackManifest, serializeStackManifest } from "./stack-manifest"
 import { DEBUG_MODE_PCR0_HASH } from "./tee-hashes"
@@ -204,4 +206,28 @@ describe("stack manifest", () => {
 		expect(() => requireBlocks(POOL_ONLY, ["bridge", "bot"])).toThrow("no bridge, bot blocks")
 		expect(requireBlocks(FULL, ["bridge", "bot", "artifacts"]).bridge.hub).toBe(aztec(8))
 	})
+})
+
+// apps/web's Vite config loads this entry under native Node, which strips types only and needs each relative
+// specifier to name a real file; Bun and vitest forgive an extensionless one.
+it("native Node loads the entry by its package name", () => {
+	// `bun --bun` puts a `node` that runs Bun first on PATH, in a `bun-node-*` directory.
+	const PATH = (process.env.PATH ?? "")
+		.split(delimiter)
+		.filter((dir) => !basename(dir).startsWith("bun-node-"))
+		.join(delimiter)
+	const load = [
+		'if (process.versions.bun) throw new Error("the node on PATH runs Bun")',
+		'const m = await import("@pp/bridge-core/stack-manifest")',
+		'console.log(Object.keys(m).sort().join(","))',
+	].join("; ")
+	const node = spawnSync("node", ["--input-type=module", "-e", load], {
+		cwd: resolve(__dirname, ".."),
+		env: { ...process.env, PATH },
+		encoding: "utf8",
+		timeout: 30_000,
+	})
+	if (node.error) throw new Error(`could not run node, which this test requires on PATH: ${node.error.message}`)
+	expect(node.status, node.stderr).toBe(0)
+	expect(node.stdout.trim().split(",")).toEqual(expect.arrayContaining(["parseStackManifest", "isLoopbackUrl"]))
 })
