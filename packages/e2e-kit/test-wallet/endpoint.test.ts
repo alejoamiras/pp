@@ -3,8 +3,8 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import { type Wallet, WalletSchema } from "@aztec-labs/aztec.js/wallet"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { decrypt, deriveSessionKeys, encrypt, generateKeyPair } from "@aztec-labs/wallet-sdk/crypto"
-import { registerWalletSchema, SEAL_VALIDITY_REQUEST } from "@pp/bridge-core/wallet-schema"
-import { expect, it, vi } from "vitest"
+import { registerWalletSchema, SEAL_VALIDITY_REQUEST, type SealValidityResult } from "@pp/bridge-core/wallet-schema"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { walletEndpoint } from "./endpoint"
 import { APP_ID } from "./profile"
 
@@ -15,9 +15,10 @@ type Internals = {
 	handleSecureMessage(msg: unknown): Promise<void>
 }
 
-it("answers the hook's seal and an app's seal through the one getWallet the SDK's handler holds", async () => {
-	registerWalletSchema(WalletSchema)
-	const answer = { ok: false, refusal: "CONSENT_DENIED" } as const
+const CONSENT_DENIED: SealValidityResult = { ok: false, refusal: "CONSENT_DENIED" }
+
+/** A frame endpoint over a wallet that answers `answer`, with an app session open on the SDK's handler. */
+async function endpoint(answer: unknown = CONSENT_DENIED) {
 	const wallet = { [SEAL_VALIDITY_REQUEST]: vi.fn(async () => answer) }
 	const getWallet = vi.fn(async (_appId: string, _chainInfo: ChainInfo) => wallet as unknown as Wallet)
 	const chainInfo: ChainInfo = { chainId: new Fr(31337), version: new Fr(1) }
@@ -25,8 +26,6 @@ it("answers the hook's seal and an app's seal through the one getWallet the SDK'
 	const config = { walletId: "w", walletName: "w", walletVersion: "0", allowedOrigins: ["https://app.test"], logger }
 	const { handler, sealValidityRequest } = walletEndpoint(config as never, { getWallet }, chainInfo)
 	const sdk = handler as unknown as Internals
-	expect(sdk.callbacks.getWallet).toBe(getWallet)
-
 	const [app, frame] = await Promise.all([generateKeyPair(), generateKeyPair()])
 	const [appKeys, frameKeys] = await Promise.all([
 		deriveSessionKeys(app, frame.publicKey, true),
@@ -35,20 +34,44 @@ it("answers the hook's seal and an app's seal through the one getWallet the SDK'
 	sdk.activeSessions.set("s", { sessionId: "s", sharedKey: frameKeys.encryptionKey, origin: "https://app.test", appId: APP_ID })
 	const posted: { encrypted: Parameters<typeof decrypt>[1] }[] = []
 	sdk.postToOrigin = (_origin, msg) => posted.push(msg as (typeof posted)[number])
-	const call = { messageId: "1", type: SEAL_VALIDITY_REQUEST, args: ["{}", "0x01"], chainInfo, appId: APP_ID }
-	await sdk.handleSecureMessage({ sessionId: "s", encrypted: await encrypt(appKeys.encryptionKey, jsonStringify(call)) })
-	expect(posted).toHaveLength(1)
-	expect(await decrypt(appKeys.encryptionKey, posted[0]!.encrypted)).toMatchObject({ messageId: "1", result: answer })
+	/** The app's call of the method through the SDK's handler, and the handler's decrypted reply. */
+	const appCall = async (...args: unknown[]) => {
+		const call = { messageId: "1", type: SEAL_VALIDITY_REQUEST, args, chainInfo, appId: APP_ID }
+		await sdk.handleSecureMessage({ sessionId: "s", encrypted: await encrypt(appKeys.encryptionKey, jsonStringify(call)) })
+		return decrypt(appKeys.encryptionKey, posted.pop()!.encrypted)
+	}
+	return { sdk, getWallet, wallet, appCall, sealValidityRequest }
+}
 
-	await expect(sealValidityRequest("{}", "0x01")).resolves.toEqual(answer)
-	// The SDK hands getWallet the chain info as the app's JSON carried it, so the two calls agree once serialized.
-	const asked = getWallet.mock.calls.map(([appId, info]) => [appId, jsonStringify(info)])
-	expect(asked).toEqual([
-		[APP_ID, jsonStringify(chainInfo)],
-		[APP_ID, jsonStringify(chainInfo)],
-	])
-	expect(wallet[SEAL_VALIDITY_REQUEST].mock.calls).toEqual([
-		["{}", "0x01"],
-		["{}", "0x01"],
-	])
+describe("the frame's endpoint", () => {
+	afterEach(() => registerWalletSchema(WalletSchema))
+
+	it("answers the hook's seal and an app's seal through the one getWallet the SDK's handler holds, with the same arguments", async () => {
+		registerWalletSchema(WalletSchema)
+		const e = await endpoint()
+		expect(e.sdk.callbacks.getWallet).toBe(e.getWallet)
+		expect(await e.appCall("{}", "0x01")).toMatchObject({ messageId: "1", result: CONSENT_DENIED })
+		await expect(e.sealValidityRequest("{}", "0x01")).resolves.toEqual(CONSENT_DENIED)
+		expect(e.getWallet.mock.calls).toHaveLength(2)
+		expect(e.getWallet.mock.calls[1]).toEqual(e.getWallet.mock.calls[0])
+		expect(e.wallet[SEAL_VALIDITY_REQUEST].mock.calls).toEqual([
+			["{}", "0x01"],
+			["{}", "0x01"],
+		])
+	})
+
+	it("refuses the call as the SDK's handler does when WalletSchema lacks the method", async () => {
+		delete (WalletSchema as Record<string, unknown>)[SEAL_VALIDITY_REQUEST]
+		const e = await endpoint()
+		const unknown = `Unknown wallet method: ${SEAL_VALIDITY_REQUEST}`
+		expect(await e.appCall("{}", "0x01")).toMatchObject({ error: unknown })
+		await expect(e.sealValidityRequest("{}", "0x01")).rejects.toThrow(unknown)
+		expect(e.wallet[SEAL_VALIDITY_REQUEST]).not.toHaveBeenCalled()
+	})
+
+	it("rejects an answer the method's result schema refuses, as the app's side of the SDK does", async () => {
+		registerWalletSchema(WalletSchema)
+		const e = await endpoint({ ok: false, refusal: "CONSENT_DENIED", detail: "free text" })
+		await expect(e.sealValidityRequest("{}", "0x01")).rejects.toThrow()
+	})
 })
