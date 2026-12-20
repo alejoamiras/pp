@@ -12,6 +12,7 @@ import { BridgeClientError } from "./errors"
 import { outputSeedCapsule } from "../output-seed"
 import { callPayload, sponsored } from "./payload"
 import { type SessionPool, useSession } from "./session"
+import type { Hex } from "viem"
 import type { BridgeReceipt } from "./types"
 
 export type ClaimDeployment = { id: string; hub: string; token: string }
@@ -91,23 +92,52 @@ async function spentCommitmentOf(pool: SessionPool, nullifier: bigint): Promise<
 }
 
 /**
+ * What a claim of `r` commits to, as the hub's `claim_from_pool` takes it and a claims S1 request lists it: the claim
+ * salt (secret: never log it), the pool change opening's label and precommitment, and the receipt's nullifier, amount
+ * and L1→L2 message. The claim's recipient is the account that sends it.
+ */
+export type ClaimDraft = {
+	claimSalt: bigint
+	label: bigint
+	changePrecommitment: bigint
+	nullifier: bigint
+	amount: bigint
+	messageKey: Hex
+	leafIndex: bigint
+}
+
+async function draftOf(d: ClaimDeployment, s: unknown, r: BridgeReceipt): Promise<ClaimDraft> {
+	const { session, secrets } = useSession(s, d.id)
+	const { nullifier, amount, leafIndex, messageKey, changeCommitment: committed } = r
+	const spent = await spentCommitmentOf(session.pool, nullifier)
+	const opening = await session.pool.changeOpening(nullifier)
+	if (changeCommitment(opening.precommitment, opening.label) !== committed) throw new BridgeClientError("OPENING_MISMATCH")
+	const claimSalt = deriveClaimSalt(secrets.claimKey, spent)
+	return { claimSalt, label: opening.label, changePrecommitment: opening.precommitment, nullifier, amount, messageKey, leafIndex }
+}
+
+/**
+ * `r`'s claim as `claimCall` sends it, for the claims S1 request of the transaction that carries it. The claim salt
+ * derives inside the session from the spent note, and the change opening comes from the pool, so it works after a
+ * reload and from a fresh device.
+ * @throws BridgeClientError `NOTE_NOT_FOUND` when no owned note has `r.nullifier`; `OPENING_MISMATCH` when the pool's
+ *   change opening does not commit to `r.changeCommitment`
+ */
+export function claimInputOf(d: ClaimDeployment, s: unknown, r: BridgeReceipt): Promise<ClaimDraft> {
+	return guarded(() => draftOf(d, s, r))
+}
+
+/**
  * The hub call that claims `r` to the account that sends it, with no fee payment: the caller merges
- * it, alone or beside other claims, with the payment it sends. The claim salt derives inside the
- * session from the spent note and the change opening comes from the pool, so it works after a reload
- * and from a fresh device. The payload carries the salt: never log it.
- * @throws BridgeClientError `NOTE_NOT_FOUND` when no owned note has `r.nullifier`; `OPENING_MISMATCH`
- *   when the pool's change opening does not commit to `r.changeCommitment`
+ * it, alone or beside other claims, with the payment it sends. Its arguments are `claimInputOf`'s. The payload
+ * carries the salt: never log it.
+ * @throws BridgeClientError as `claimInputOf`
  */
 export function claimCall(d: ClaimDeployment, s: unknown, r: BridgeReceipt): Promise<ExecutionPayload> {
 	return guarded(async () => {
-		const { session, secrets } = useSession(s, d.id)
-		const { nullifier, amount, leafIndex, changeCommitment: committed } = r
-		const spent = await spentCommitmentOf(session.pool, nullifier)
-		const opening = await session.pool.changeOpening(nullifier)
-		if (changeCommitment(opening.precommitment, opening.label) !== committed) throw new BridgeClientError("OPENING_MISMATCH")
-		const claimSalt = deriveClaimSalt(secrets.claimKey, spent)
+		const c = await draftOf(d, s, r)
 		const token = AztecAddress.fromStringUnsafe(d.token)
-		const args = [token, amount, nullifier, opening.precommitment, opening.label, claimSalt, leafIndex]
+		const args = [token, c.amount, c.nullifier, c.changePrecommitment, c.label, c.claimSalt, c.leafIndex]
 		const hub = AztecAddress.fromStringUnsafe(d.hub)
 		return callPayload(tokenBridgeHubArtifact, hub, "claim_from_pool", args, [outputSeedCapsule(token)])
 	})

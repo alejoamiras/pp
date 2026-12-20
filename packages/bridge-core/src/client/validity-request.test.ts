@@ -1,0 +1,165 @@
+import { L1_TO_L2_MSG_TREE_HEIGHT } from "@aztec-labs/constants"
+import { Fr } from "@aztec-labs/foundation/curves/bn254"
+import { SiblingPath } from "@aztec-labs/foundation/trees"
+import { type ContractArtifact, FunctionSelector, getAllFunctionAbis } from "@aztec-labs/stdlib/abi"
+import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import { type ValidityBodyV1, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
+import { type ClaimsWorld, claimsWorld, type Deposit, expectedBody } from "@pp/tee-policy/fixtures/claims-world"
+import type { L1ToL2Witness } from "@pp/tee-policy/policy-signer"
+import { checkValidity } from "@pp/tee-policy/validity"
+import type { Hex } from "viem"
+import { generatePrivateKey, privateKeyToAccount, sign } from "viem/accounts"
+import { describe, expect, it } from "vitest"
+import { aspRootRegistryArtifact } from "../asp-registry-artifact"
+import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../artifacts"
+import { outputRandomness } from "../output-seed"
+import type { ClaimDraft } from "./claim"
+import {
+	ASP_REGISTRY_CONSTRUCTOR,
+	claimsValidityRequest,
+	HUB_CONSTRUCTOR,
+	publishedS1,
+	type ValidityLink,
+	ValidityRequestError,
+	type WitnessNode,
+} from "./validity-request"
+
+const CLASSES = { hub: tokenBridgeHubArtifact, token: labelledTokenArtifact }
+const SEED = new Fr(0x5eedn)
+
+const codeOf = (p: Promise<unknown>) =>
+	p.then(
+		() => undefined,
+		(e) => (e instanceof ValidityRequestError ? e.code : `threw ${e}`),
+	)
+
+/** Two deposits a single account claims in one transaction. */
+async function oneRecipientWorld(): Promise<ClaimsWorld> {
+	const recipient = await AztecAddress.random()
+	const deposit = (i: bigint): Deposit => ({
+		recipient,
+		label: 1000n + i,
+		amount: 25n + i,
+		salt: 0x5a17n + i,
+		changePrecommitment: 0xc0de0n + i,
+		nullifier: 0x0dd0n + i,
+	})
+	return claimsWorld(CLASSES, [deposit(0n), deposit(1n)])
+}
+
+/** A node over `w`'s anchor that holds exactly its register and bridge messages, each answer changed by `edit`. */
+function nodeOver(w: ClaimsWorld, edit: (key: string, w: L1ToL2Witness) => L1ToL2Witness | undefined = (_, x) => x): WitnessNode {
+	const leaves = new Map([
+		[w.register.toString(), w.request.proof.register],
+		...w.keys.map((k, i) => [k.toString(), w.request.claims[i]!.message] as const),
+	])
+	return {
+		getL1ToL2MessageMembershipWitness: async (block, key) => {
+			const at = typeof block === "object" && "hash" in block ? block.hash : undefined
+			if (!at || !(await w.anchor.hash()).equals(at)) return undefined
+			const found = leaves.get(key.toString())
+			const answer = found && edit(key.toString(), found)
+			return (
+				answer && [
+					answer.leafIndex,
+					new SiblingPath(
+						L1_TO_L2_MSG_TREE_HEIGHT,
+						answer.siblingPath.map((f) => f.toBuffer()),
+					),
+				]
+			)
+		},
+	}
+}
+
+const linkOf = (w: ClaimsWorld): ValidityLink => {
+	const { register, ...proof } = w.request.proof
+	return { core: w.core, proof, registerKey: w.register, registerIndex: register.leafIndex }
+}
+
+const draftsOf = (w: ClaimsWorld): ClaimDraft[] =>
+	w.deposits.map((d, i) => ({
+		claimSalt: d.salt,
+		label: d.label,
+		changePrecommitment: d.changePrecommitment,
+		nullifier: d.nullifier,
+		amount: d.amount,
+		messageKey: w.keys[i]!.toString() as Hex,
+		leafIndex: w.request.claims[i]!.message.leafIndex,
+	}))
+
+const build = (w: ClaimsWorld, node = nodeOver(w)) =>
+	claimsValidityRequest(node, linkOf(w), draftsOf(w), { recipient: w.deposits[0]!.recipient, seed: SEED, anchor: w.anchor })
+
+describe("claimsValidityRequest", () => {
+	it("builds the request the policy signs: the world's own claims, claim i minting output i under the seed", async () => {
+		const w = await oneRecipientWorld()
+		const built = await build(w)
+		const randomness = await Promise.all(w.deposits.map((_, i) => outputRandomness(SEED, i)))
+		expect(built).toEqual({ ...w.request, outputs: w.request.outputs.map((o, i) => ({ ...o, randomness: randomness[i] })) })
+		expect(await checkValidity(built)).toEqual(await expectedBody({ ...w, request: built }))
+	})
+
+	it("refuses a node without a message at the anchor, or whose witness sits at another leaf or folds elsewhere", async () => {
+		const w = await oneRecipientWorld()
+		const claimKey = w.keys[1]!.toString()
+		const only = (key: string, f: (x: L1ToL2Witness) => L1ToL2Witness | undefined) => (k: string, x: L1ToL2Witness) =>
+			k === key ? f(x) : x
+		const moved = (x: L1ToL2Witness) => ({ ...x, leafIndex: x.leafIndex + 1n }) as L1ToL2Witness
+		const bent = (x: L1ToL2Witness) => ({ ...x, siblingPath: [new Fr(7n), ...x.siblingPath.slice(1)] }) as L1ToL2Witness
+		expect(
+			await codeOf(
+				build(
+					w,
+					nodeOver(
+						w,
+						only(claimKey, () => undefined),
+					),
+				),
+			),
+		).toBe("MESSAGE_NOT_IN_ANCHOR")
+		expect(
+			await codeOf(
+				build(
+					w,
+					nodeOver(
+						w,
+						only(w.register.toString(), () => undefined),
+					),
+				),
+			),
+		).toBe("MESSAGE_NOT_IN_ANCHOR")
+		expect(await codeOf(build(w, nodeOver(w, only(claimKey, moved))))).toBe("NODE_INCONSISTENT")
+		expect(await codeOf(build(w, nodeOver(w, only(claimKey, bent))))).toBe("NODE_INCONSISTENT")
+	})
+
+	it("derives the hub and the ASP registry as the compiled classes do", async () => {
+		const selector = async (a: ContractArtifact) => {
+			const c = getAllFunctionAbis(a).find((f) => f.isInitializer)!
+			return (await FunctionSelector.fromNameAndParameters(c.name, c.parameters)).toString()
+		}
+		expect(HUB_CONSTRUCTOR.toString()).toBe(await selector(tokenBridgeHubArtifact))
+		expect(ASP_REGISTRY_CONSTRUCTOR.toString()).toBe(await selector(aspRootRegistryArtifact))
+	})
+})
+
+describe("publishedS1", () => {
+	const REGISTRY = "0x7e00000000000000000000000000000000000007"
+
+	async function signedBy(privateKey: Hex) {
+		const body = (await expectedBody(await oneRecipientWorld())) as ValidityBodyV1
+		const signature = await sign({ hash: validityDigestV1(body), privateKey, to: "hex" })
+		return { ...body, signer: privateKeyToAccount(privateKey).address, signature }
+	}
+	const readerOf = (key: Hex, index: bigint) =>
+		({ readContract: async () => [key, index] }) as unknown as Parameters<typeof publishedS1>[0]
+
+	it("adds the signer's registration leaf, and refuses a signature by another key or an unregistered signer", async () => {
+		const signed = await signedBy(generatePrivateKey())
+		const registered = readerOf(`0x${"ab".repeat(32)}`, 41n)
+		expect(await publishedS1(registered, REGISTRY, signed)).toEqual({ ...signed, registrationLeafIndex: 41n })
+		const other = privateKeyToAccount(generatePrivateKey()).address
+		expect(await codeOf(publishedS1(registered, REGISTRY, { ...signed, signer: other }))).toBe("S1_INVALID")
+		expect(await codeOf(publishedS1(readerOf(`0x${"00".repeat(32)}`, 0n), REGISTRY, signed))).toBe("SIGNER_UNREGISTERED")
+	})
+})

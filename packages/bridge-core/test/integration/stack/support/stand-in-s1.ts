@@ -15,9 +15,9 @@ import { privateKeyToAccount, sign } from "viem/accounts"
 import { exitMessageHash } from "../../../../src/client/exits-chain"
 import { sponsored } from "../../../../src/client/payload"
 import type { ExitTicket } from "../../../../src/client/types"
+import { withS1 } from "../../../../src/client/validity-request"
 import { type Device, send } from "./actors"
 import type { exitKit } from "./exit-kit"
-import { withS1 } from "./policy-kit"
 import type { AttachedStack } from "./stack"
 
 const REGISTRY_READS = parseAbi([

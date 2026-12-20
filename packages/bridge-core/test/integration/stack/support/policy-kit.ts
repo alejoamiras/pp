@@ -1,37 +1,21 @@
 /**
  * The policy suite's signer: the stand-in enclave behind the local host (`scripts/local-signer.ts`), registered on the
- * attached stack's enclave registry, and the client's half of its framed requests. It also publishes an S1 the way a
- * client does: the payload in the token's capsule and an `emit_validity` call in the same transaction.
+ * attached stack's enclave registry, and the client's half of its framed requests.
  */
 import * as net from "node:net"
 import { L1_TO_L2_MSG_TREE_HEIGHT } from "@aztec-labs/constants"
-import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
-import { sha256ToField } from "@aztec-labs/foundation/crypto/sha256"
-import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
-import { Capsule, type ExecutionPayload, mergeExecutionPayloads } from "@aztec-labs/stdlib/tx"
-import { MAX_PRIVATE_LOGS_PER_CALL } from "@aztec-labs/constants"
-import { encodeValidityPayloadV1, VALIDITY_FIELDS_PER_LOG } from "@pp/bridge-spec/aztec/da"
-import type { ValidityV1 } from "@pp/bridge-spec/aztec/validity"
 import type { SettleRequestV2 } from "@pp/tee-policy/policy-signer"
 import { SettleV2Schema } from "@pp/tee-policy/requests"
 import { type Address, createPublicClient, type Hex, http, keccak256, parseAbi } from "viem"
 import { registerLocalEnclave } from "../../../../scripts/deploy/local-tee"
 import { startLocalSigner } from "../../../../scripts/local-signer"
 import { anvilAccount } from "@pp/pool-client/testing"
-import { labelledTokenArtifact } from "../../../../src/artifacts"
 import type { Cosign } from "../../../../src/client/exits-chain"
-import { callPayload } from "../../../../src/client/payload"
 import type { SettlePublicParts } from "../../../../src/client/settle-request"
 import { fundedIndex, oweBeats } from "./actors"
 import type { AttachedStack } from "./stack"
-
-/** `VALIDITY_PAYLOAD_CAPSULE` of `labelled_token/src/validity.nr`. */
-export const VALIDITY_PAYLOAD_SLOT: Fr = sha256ToField([Buffer.from("PP_LABELLED_TOKEN::VALIDITY_PAYLOAD")])
-
-/** `MAX_VALIDITY_PAYLOAD` of `pp_hash/src/validity_da.nr`: the capsule's `BoundedVec` holds this many fields. */
-const MAX_VALIDITY_PAYLOAD = (MAX_PRIVATE_LOGS_PER_CALL - 1) * VALIDITY_FIELDS_PER_LOG
 
 /** A signer's answer: what it signed, or the code it refused with (its own or its host's). */
 export type Answer<T> = { ok: true; result: T } | { ok: false; error: string }
@@ -150,23 +134,4 @@ export function withoutS1(parts: Omit<SettlePublicParts, "effect">): SettleReque
 	const archive = { header: txEffectsHints.txBlockHeader, siblingPath: w.siblingPath }
 	const leaf = MembershipWitness.empty(L1_TO_L2_MSG_TREE_HEIGHT)
 	return { ...parts, anchor: archive, reg: { archive, leaf } }
-}
-
-/** The capsule `emit_validity` reads `s1` from: the payload's fields, zero-padded to the `BoundedVec`'s bound, then its length. */
-export function validityCapsule(token: AztecAddress, s1: ValidityV1): Capsule {
-	const payload = encodeValidityPayloadV1(s1)
-	if (payload.length > MAX_VALIDITY_PAYLOAD)
-		throw new Error(`an S1 of ${payload.length} fields outgrows the capsule's ${MAX_VALIDITY_PAYLOAD}`)
-	const storage = [...payload, ...Array<bigint>(MAX_VALIDITY_PAYLOAD - payload.length).fill(0n)]
-	return new Capsule(
-		token,
-		VALIDITY_PAYLOAD_SLOT,
-		[...storage, BigInt(payload.length)].map((f) => new Fr(f)),
-	)
-}
-
-/** `payload` with `s1` published: its capsule, and an `emit_validity` call after the payload's own calls. */
-export async function withS1(payload: ExecutionPayload, token: AztecAddress, s1: ValidityV1): Promise<ExecutionPayload> {
-	const emit = await callPayload(labelledTokenArtifact, token, "emit_validity", [], [validityCapsule(token, s1)])
-	return mergeExecutionPayloads([payload, emit])
 }

@@ -179,7 +179,7 @@ export async function claimsWorld(classes: Classes, deposits: Deposit[] | number
 		outputs,
 		exits: [],
 	}
-	return { core, deposits: made, keys, anchor, request, hubArgs }
+	return { core, deposits: made, keys, register, anchor, request, hubArgs }
 }
 
 export type ClaimsWorld = Awaited<ReturnType<typeof claimsWorld>>
