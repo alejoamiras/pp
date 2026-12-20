@@ -11,11 +11,11 @@ import {
 	inRange,
 	inRangeNow,
 	messagesSent,
-	outputsWritten,
+	outputsHeldOnce,
 	parsed,
 	policySigns,
 	type SimulatedEffects,
-	spendsMade,
+	spendsAmong,
 } from "./effects"
 import { fail } from "./errors"
 import { copyOf, type ValidityLink } from "./link"
@@ -48,12 +48,14 @@ const memberOf = (label: bigint, p: LabelPath): AspMembership => ({
  * carry it, with that label's path from `o.asp.paths`: the policy proves the first against the record's root or its
  * prior and the rest against the first's, as the token's `check_labels` does, so every path must come from one tree.
  *
- * The builder checks what only the client sees, the simulation: the nullifiers the transaction makes besides its own
- * first one are exactly the spends', its note hashes exactly the outputs, in order, and it sends no L2→L1 message.
+ * The builder checks what only the client sees, the simulation, by the rules the policy holds the transaction to when
+ * a later spend proves one of its outputs: each spend's nullifier is among the transaction's past its first, each
+ * output is held once among its note hashes (`spendsAmong`, `outputsHeldOnce`), and it sends no L2→L1 message.
  * Everything else is the policy's, which the builder runs on the request before returning it, so it returns only a
  * request the policy signs.
  * @throws ValidityRequestError `INPUT_INVALID` for a part the wire format refuses or out of its ranges, no spend, or a
- *   simulation the spends or outputs do not match, or that sends a message (naming no value);
+ *   simulation that does not make each spend's nullifier once, holds an output at more than one index, or sends a
+ *   message (naming no value);
  *   `ASP_PATH_MISSING`; `PENDING_SPEND`;
  *   `POLICY_REFUSED` with the policy's code; `MESSAGE_NOT_IN_ANCHOR` and `NODE_INCONSISTENT` for the register
  *   witness; a failed node read throws as the node does
@@ -69,13 +71,15 @@ export async function screenedValidityRequest(
 		const { core, proof, registerKey, registerIndex } = copyOf(link)
 		const anchor = BlockHeader.fromBuffer(o.anchor.toBuffer())
 		const unread = { ...proof, register: MembershipWitness.empty(L1_TO_L2_MSG_TREE_HEIGHT) }
-		const labels = [...new Set(spends.map((s) => s.label.toBigInt()))]
+		// One read of the caller's spends: the members are picked for the labels the request carries.
+		const read: { label: string }[] = JSON.parse(jsonStringify(spends))
+		const labels = [...new Set(read.map((s) => BigInt(s.label)))]
 		const members = labels.flatMap((label) => {
 			const path = o.asp.paths.get(label)
 			return path ? [memberOf(label, path)] : []
 		})
 		const asp = { liveness: o.asp.liveness, members }
-		const draft = { core, proof: unread, anchor, kind: "screened", spends, claims: [], outputs: o.outputs, exits: [], asp }
+		const draft = { core, proof: unread, anchor, kind: "screened", spends: read, claims: [], outputs: o.outputs, exits: [], asp }
 		const unlisted = members.length < labels.length
 		return { wire: jsonStringify(draft), unlisted, anchor, registerKey, registerIndex, simulated: effectsOf(o.simulated) }
 	})
@@ -86,8 +90,8 @@ export async function screenedValidityRequest(
 	const token = AztecAddress.fromStringUnsafe(draft.core.token)
 	await inRange(async () => {
 		messagesSent([], simulated, draft.core)
-		await spendsMade(draft.spends, simulated, token)
-		await outputsWritten(draft.outputs, simulated, token)
+		await spendsAmong(draft.spends, simulated, token)
+		await outputsHeldOnce(draft.outputs, simulated, token)
 	})
 	const register = await witnessAt(node, anchor, registerKey, registerIndex)
 	return policySigns({ ...draft, proof: { ...draft.proof, register } })

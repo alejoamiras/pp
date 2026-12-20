@@ -85,6 +85,8 @@ export type RagequitChange = {
 	amounts?: bigint[]
 	/** T0 also creates, and its S1 also lists, a note fixture account 1 owns; the world returns its spend as `coSpend`. */
 	coOwner?: boolean
+	/** The label of the second owner's note; the world's own by default. */
+	coLabel?: bigint
 }
 
 /** A `private_balances` note's siloed hash, through the client's own derivation. */
@@ -92,15 +94,15 @@ async function clientSiloedNote(n: { owner: AztecAddress; label: bigint; value: 
 	return await siloedNoteHash({ contract: token, noteHash: await labelledNoteHash({ ...n, storageSlot: 10n }) })
 }
 
-/** A note of `VALUE` under `LABEL` that fixture account `account` owns: its siloed hash and the fields a spend of it has. */
-async function ownedNote(account: number, randomness: bigint, token: AztecAddress) {
+/** A note of `VALUE` under `label` that fixture account `account` owns: its siloed hash and the fields a spend of it has. */
+async function ownedNote(account: number, randomness: bigint, token: AztecAddress, label = LABEL) {
 	const secretKey = fixtureSecretKey(account)
 	const owner = await CompleteAddress.fromSecretKeyAndPartialAddress(secretKey, new Fr(0x9a27n + BigInt(account)))
 	const nhkM = deriveMasterNullifierHidingSecretKey(secretKey)
-	const siloed = new Fr(await clientSiloedNote({ owner: owner.address, label: LABEL, value: VALUE, randomness }, token))
+	const siloed = new Fr(await clientSiloedNote({ owner: owner.address, label, value: VALUE, randomness }, token))
 	const fields = {
 		owner,
-		label: new Fr(LABEL),
+		label: new Fr(label),
 		value: VALUE,
 		randomness: new Fr(randomness),
 		binder: { kind: "masterNhk" as const, nhkM },
@@ -210,7 +212,7 @@ export async function ragequitWorld(classes: Classes, change: RagequitChange = {
 	const { core, hubPreimage } = await deployment(classes)
 	const token = AztecAddress.fromStringUnsafe(core.token)
 	const { owner, nhkM, siloed, fields } = await ownedNote(0, 0x5eedn, token)
-	const co = change.coOwner ? await ownedNote(1, 0xc0n, token) : undefined
+	const co = change.coOwner ? await ownedNote(1, 0xc0n, token, change.coLabel) : undefined
 	const heldAt = change.heldAt ?? [NOTE_AT]
 	if (co && heldAt.includes(CO_NOTE_AT)) throw new Error(`index ${CO_NOTE_AT} holds the second owner's note`)
 	const held = new Map([...heldAt.map((i) => [i, siloed] as const), ...(co ? [[CO_NOTE_AT, co.siloed] as const] : [])])

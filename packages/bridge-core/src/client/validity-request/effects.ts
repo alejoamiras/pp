@@ -31,13 +31,20 @@ export type Effects = {
 	messages: { sender: string; recipient: string; content: bigint }[]
 }
 
+/** `v` when it is a primitive of `type`: a caller's object standing in for one could act when it is read later. */
+function primitive<T extends "bigint" | "string">(v: unknown, type: T): T extends "bigint" ? bigint : string {
+	if (typeof v !== type) throw new TypeError("not a primitive")
+	return v as T extends "bigint" ? bigint : string
+}
+
+/** `s` in fresh arrays of primitives: `Array.from` builds them itself, so no array of the caller's is kept. */
 export const effectsOf = (s: SimulatedEffects): Effects => ({
-	nullifiers: s.nullifiers.map((n) => n.toBigInt()),
-	noteHashes: s.noteHashes.map((h) => h.toBigInt()),
-	messages: s.l2ToL1Msgs.map(({ contractAddress, message }) => ({
-		sender: contractAddress.toString().toLowerCase(),
-		recipient: message.recipient.toString().toLowerCase(),
-		content: message.content.toBigInt(),
+	nullifiers: Array.from(s.nullifiers, (n) => primitive(n.toBigInt(), "bigint")),
+	noteHashes: Array.from(s.noteHashes, (h) => primitive(h.toBigInt(), "bigint")),
+	messages: Array.from(s.l2ToL1Msgs, ({ contractAddress, message }) => ({
+		sender: primitive(contractAddress.toString(), "string").toLowerCase(),
+		recipient: primitive(message.recipient.toString(), "string").toLowerCase(),
+		content: primitive(message.content.toBigInt(), "bigint"),
 	})),
 })
 
@@ -85,12 +92,28 @@ async function nullifierOf(spend: SpentNote, token: AztecAddress): Promise<bigin
 	return fail("INPUT_INVALID")
 }
 
-/** The nullifiers the transaction makes besides its own first one are exactly the spends', each once. */
-export async function spendsMade(spends: readonly SpentNote[], simulated: Effects, token: AztecAddress): Promise<void> {
+/** The nullifiers the transaction makes besides its own first one, less each spend's, which must be among them once. */
+async function othersThanSpends(spends: readonly SpentNote[], simulated: Effects, token: AztecAddress): Promise<Set<bigint>> {
 	const made = new Set(simulated.nullifiers.slice(1))
 	if (made.size !== simulated.nullifiers.length - 1) fail("INPUT_INVALID")
 	for (const s of spends) if (!made.delete(await nullifierOf(s, token))) fail("INPUT_INVALID")
-	if (made.size > 0) fail("INPUT_INVALID")
+	return made
+}
+
+/** The nullifiers the transaction makes besides its own first one are exactly the spends', each once. */
+export async function spendsMade(spends: readonly SpentNote[], simulated: Effects, token: AztecAddress): Promise<void> {
+	if ((await othersThanSpends(spends, simulated, token)).size > 0) fail("INPUT_INVALID")
+}
+
+/**
+ * Each spend's nullifier is one the transaction makes besides its own first one, once; other nullifiers are admitted.
+ * This is the rule the policy holds the transaction to when a later spend proves an output of it (`requiredInTx` in
+ * tee-policy's `provenance.ts`): the S1's required nullifiers, the spends', are among the transaction's. A transfer
+ * makes others no part of a request derives: a sequence nullifier per delivery, a first contact's handshake, an
+ * undeployed account's constructor.
+ */
+export async function spendsAmong(spends: readonly SpentNote[], simulated: Effects, token: AztecAddress): Promise<void> {
+	await othersThanSpends(spends, simulated, token)
 }
 
 /** `n`'s hash at `noteIndex` of the transaction's note hashes: siloed, or made unique under that index's nonce. */
@@ -120,7 +143,26 @@ export async function outputsWritten(outputs: readonly CreatedNote[], simulated:
 	if (free.size > 0) fail("INPUT_INVALID")
 }
 
-/** The transaction's L2→L1 messages are exactly the hub's to the portal with `contents`, in order, and no others. */
+/**
+ * Each output is held at exactly one index of the transaction's note hashes, in any order; other note hashes are
+ * admitted. This is the rule the policy holds a later spend of an output to (`listedNote` in tee-policy's
+ * `provenance.ts`): its note held once among the creating transaction's. A first contact's handshake note is one of
+ * the others. An output held nowhere was created and spent by the transaction (`PENDING_SPEND`).
+ */
+export async function outputsHeldOnce(outputs: readonly CreatedNote[], simulated: Effects, token: AztecAddress): Promise<void> {
+	const first = simulated.nullifiers[0] ?? fail("INPUT_INVALID")
+	for (const out of outputs) {
+		let held = 0
+		for (const [j, h] of simulated.noteHashes.entries()) if (await heldAt(out, j, h, first, token)) held++
+		if (held === 0) fail("PENDING_SPEND")
+		if (held > 1) fail("INPUT_INVALID")
+	}
+}
+
+/**
+ * The transaction's L2→L1 messages are exactly the hub's to the portal with `contents`, in order, and no others.
+ * `contents` must come from the request's own parts, never from the simulation it is checked against.
+ */
 export function messagesSent(contents: readonly bigint[], simulated: Effects, core: ValidityRequestV1["core"]): void {
 	const hub = AztecAddress.fromStringUnsafe(core.hub).toString().toLowerCase()
 	const portal = core.portal.toLowerCase()

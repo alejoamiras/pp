@@ -93,22 +93,40 @@ export async function spendOf(s: SpentNote, token: AztecAddress): Promise<Fr | u
 	return undefined
 }
 
+/**
+ * What a transfer's transaction makes besides its parts, none of which a request carries: a sequence nullifier per
+ * constrained delivery; on a first contact, the handshake registry's note and nullifier; for an undeployed account's
+ * first transaction, its constructor's two nullifiers.
+ */
+export type SideEffects = { deliveries?: number; handshake?: boolean; deploys?: boolean }
+
 /** The parts a simulated transaction makes; `contents` are its hub's messages to the portal, in order. */
-export type SimulatedParts = { spends: readonly SpentNote[]; outputs: readonly CreatedNote[]; contents: readonly (() => bigint)[] }
+export type SimulatedParts = {
+	spends: readonly SpentNote[]
+	outputs: readonly CreatedNote[]
+	contents: readonly (() => bigint)[]
+	sides?: SideEffects
+}
+
+const randoms = (n: number) => Array.from({ length: n }, () => Fr.random())
 
 /**
- * What a simulation of a transaction making `p` reports, derived as the chain derives it: a fresh first nullifier, each
- * spend's nullifier, each output's hash made unique under its index's nonce (or, with `siloed`, not yet), and the hub's
- * message to the portal for each content. A part the chain could not make leaves no effect.
+ * What a simulation of a transaction making `p` reports, derived as the chain derives it: a fresh first nullifier, the
+ * constructor's, each spend's nullifier, the handshake's and the deliveries'; the handshake note's hash, then each
+ * output's, made unique under its index's nonce (or, with `siloed`, not yet); and the hub's message to the portal for
+ * each content. A part the chain could not make leaves no effect.
  */
 export async function simulationOf(core: ValidityRequestV1["core"], p: SimulatedParts, siloed = false): Promise<SimulatedEffects> {
 	const token = AztecAddress.fromStringUnsafe(core.token)
+	const { deliveries = 0, handshake = false, deploys = false } = p.sides ?? {}
 	const first = Fr.random()
 	const spent = await Promise.all(p.spends.map((s) => attempt(() => spendOf(s, token))))
-	const written = p.outputs.map((o, noteIndex) =>
+	const before = handshake ? randoms(1) : []
+	const written = p.outputs.map((o, i) =>
 		attempt(async () => {
 			const siloedNoteHash = await siloedOf(o, token)
 			if (siloed) return new Fr(siloedNoteHash)
+			const noteIndex = before.length + i
 			return new Fr(
 				await uniqueNoteHash({ noteNonce: await noteHashNonce({ firstNullifier: first.toBigInt(), noteIndex }), siloedNoteHash }),
 			)
@@ -118,8 +136,8 @@ export async function simulationOf(core: ValidityRequestV1["core"], p: Simulated
 	const recipient = EthAddress.fromString(core.portal)
 	const sent = p.contents.map((content) => attempt(async () => ({ contractAddress, message: { recipient, content: new Fr(content()) } })))
 	return {
-		nullifiers: [first, ...defined(spent)],
-		noteHashes: defined(await Promise.all(written)),
+		nullifiers: [first, ...randoms(deploys ? 2 : 0), ...defined(spent), ...randoms(handshake ? 1 : 0), ...randoms(deliveries)],
+		noteHashes: [...before, ...defined(await Promise.all(written))],
 		l2ToL1Msgs: defined(await Promise.all(sent)),
 	}
 }

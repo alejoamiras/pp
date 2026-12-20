@@ -127,7 +127,14 @@ const copyPreimage = (p: InstancePreimage): InstancePreimage => ({
 	constructorArgs: [...p.constructorArgs],
 })
 
-/** `l` with every object and list of its own copied, public keys included; fields and addresses are values. */
+/** `v` when it is a primitive bigint `within` takes, else `INPUT_INVALID`: an object standing in for one could act when read later. */
+const bigintIn = (v: unknown, within: (v: bigint) => boolean): bigint => (typeof v === "bigint" && within(v) ? v : fail("INPUT_INVALID"))
+
+/**
+ * `l` with every object and list of its own copied, public keys included, and the register message's key and index
+ * read once into fresh values; addresses are values.
+ * @throws ValidityRequestError `INPUT_INVALID` when the key is not a field or the index not a leaf of the L1→L2 tree
+ */
 export const copyOf = (l: ValidityLink): ValidityLink => ({
 	core: { ...l.core },
 	proof: {
@@ -136,6 +143,6 @@ export const copyOf = (l: ValidityLink): ValidityLink => ({
 		hubPreimage: copyPreimage(l.proof.hubPreimage),
 		aspRegistryPreimage: copyPreimage(l.proof.aspRegistryPreimage),
 	},
-	registerKey: l.registerKey,
-	registerIndex: l.registerIndex,
+	registerKey: new Fr(bigintIn(l.registerKey.toBigInt(), isField)),
+	registerIndex: bigintIn(l.registerIndex, isLeafIndex),
 })
