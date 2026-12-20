@@ -338,13 +338,23 @@ describe("publishedS1", () => {
 		const signature = await sign({ hash: validityDigestV1(body), privateKey, to: "hex" })
 		return { ...body, signer: privateKeyToAccount(privateKey).address, signature }
 	}
+	/** What the transaction publishes for `signed`: the key in place of the address, and the registration's leaf. */
+	const published = ({ signer: _, ...s }: Awaited<ReturnType<typeof signedBy>>, privateKey: Hex, registrationLeafIndex: bigint) => ({
+		...s,
+		signerKey: `0x${privateKeyToAccount(privateKey).publicKey.slice(4)}`,
+		registrationLeafIndex,
+	})
 	const readerOf = (key: Hex, index: bigint) =>
 		({ readContract: async () => [key, index] }) as unknown as Parameters<typeof publishedS1>[0]
 
 	it("adds the signer's registration leaf, and refuses a signature by another key or an unregistered signer", async () => {
-		const signed = await signedBy(generatePrivateKey())
+		const privateKey = generatePrivateKey()
+		const signed = await signedBy(privateKey)
 		const registered = readerOf(`0x${"ab".repeat(32)}`, 41n)
-		expect(await publishedS1(registered, REGISTRY, signed)).toEqual({ ...signed, registrationLeafIndex: 41n })
+		expect(await publishedS1(registered, REGISTRY, signed)).toEqual(published(signed, privateKey, 41n))
+		// The signer's address is not published, so its spelling is not either.
+		const named = { ...signed, signer: `0X${signed.signer.slice(2)}` as Hex }
+		expect(await publishedS1(registered, REGISTRY, named)).toEqual(published(signed, privateKey, 41n))
 		const other = privateKeyToAccount(generatePrivateKey()).address
 		expect(await codeOf(publishedS1(registered, REGISTRY, { ...signed, signer: other }))).toBe("S1_INVALID")
 		expect(await codeOf(publishedS1(readerOf(`0x${"00".repeat(32)}`, 0n), REGISTRY, signed))).toBe("SIGNER_UNREGISTERED")
@@ -376,10 +386,10 @@ describe("publishedS1", () => {
 			listless,
 			{ ...signed, siloedNoteHashes: [1n] },
 			{ ...signed, signature: { r: 1n, s: 1n, v: 27n } },
+			{ ...signed, signature: `0X${signed.signature.slice(2)}` },
+			{ ...signed, kind: "transfer" },
 			null,
 		]
-		const upper = (h: string) => `0X${h.slice(2)}`
-		shapes.push({ ...signed, signer: upper(signed.signer) }, { ...signed, signature: upper(signed.signature) })
 		for (const shape of shapes) expect(await codeOf(publishedS1(registered, REGISTRY, shape as never))).toBe("S1_INVALID")
 	})
 })

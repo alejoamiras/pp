@@ -14,5 +14,6 @@ export {
 	validityLinkOf,
 } from "./link"
 export { OUTPUT_EFFECT_ID, outputsOf } from "./outputs"
+export { type RagequitRequestInput, ragequitValidityRequest, type SimulatedEffects } from "./ragequit"
 export { publishedS1, VALIDITY_PAYLOAD_SLOT, validityCapsule, withS1 } from "./publish"
 export type { WitnessNode } from "./witness"

@@ -4,6 +4,7 @@
 	"version": "0.1.0",
 	"type": "module",
 	"exports": {
+		"./binder": "./src/binder.ts",
 		"./constrained": "./src/constrained.ts",
 		"./fixtures": "./fixtures/index.ts",
 		"./fixtures/claims-world": "./fixtures/claims-world.ts",

@@ -4,9 +4,8 @@ import { sha256ToField } from "@aztec-labs/foundation/crypto/sha256"
 import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { Capsule, type ExecutionPayload, mergeExecutionPayloads } from "@aztec-labs/stdlib/tx"
 import { encodeValidityPayloadV1, VALIDITY_FIELDS_PER_LOG } from "@pp/bridge-spec/aztec/da"
-import type { ValidityV1 } from "@pp/bridge-spec/aztec/validity"
+import { publishedValidityV1, type ValidityV1 } from "@pp/bridge-spec/aztec/validity"
 import type { SignedValidityV1 } from "@pp/tee-policy/policy-signer"
-import { s1Signer } from "@pp/tee-policy/s1"
 import type { Address, Hex, PublicClient } from "viem"
 import { labelledTokenArtifact } from "../../artifacts"
 import { callPayload } from "../payload"
@@ -16,42 +15,49 @@ import { registrationMessageOf } from "./tee-registry"
 const isString = (v: unknown): v is string => typeof v === "string"
 const isStrings = (v: unknown): v is Hex[] => Array.isArray(v) && v.every(isString)
 
+/** A copy of `signed`'s wire fields, lists included; `undefined` for any other shape. */
+function copied(signed: SignedValidityV1): SignedValidityV1 | undefined {
+	const { requiredNullifiers: r, siloedNoteHashes: n, exitMessageHashes: e, signer, signature } = signed
+	const { kind, linkHash, anchorBlockHash } = signed
+	if (![r, n, e].every(isStrings) || ![kind, signer, signature, linkHash, anchorBlockHash].every(isString)) return undefined
+	const lists = { requiredNullifiers: [...r], siloedNoteHashes: [...n], exitMessageHashes: [...e] }
+	return { kind, linkHash, anchorBlockHash, ...lists, signer, signature }
+}
+
 /**
- * A copy of `signed`'s wire fields, lists included, and the key its signature recovers to by the portal's rule, once that is the key
- * it names; `undefined` for any other shape, a body or signer the validity payload does not encode, or another key. The copy is what
- * the caller gets back, whatever it changes during a later read.
+ * `signed` as `publishedValidityV1` publishes it, with leaf 0 until the registration is read, once the payload encodes
+ * it; `undefined` for any other shape, a body or signature out of the wire format's ranges, or a signature that does
+ * not recover to the signer it names.
  */
-function checkedS1(signed: SignedValidityV1): { s: SignedValidityV1; signer: Address } | undefined {
+function publishable(signed: SignedValidityV1): { s1: ValidityV1; signer: Address } | undefined {
 	try {
-		const { requiredNullifiers: r, siloedNoteHashes: n, exitMessageHashes: e, signer: named, signature } = signed
-		const { linkHash, anchorBlockHash } = signed
-		if (![r, n, e].every(isStrings) || ![named, signature, linkHash, anchorBlockHash].every(isString)) return undefined
-		const lists = { requiredNullifiers: [...r], siloedNoteHashes: [...n], exitMessageHashes: [...e] }
-		const s: SignedValidityV1 = { linkHash, anchorBlockHash, ...lists, signer: named, signature }
+		const s = copied(signed)
+		if (!s) return undefined
+		const s1 = publishedValidityV1(s, 0n)
 		// The transaction publishes what the payload encodes, so a body it refuses is refused here, by the same rule.
-		encodeValidityPayloadV1({ ...s, registrationLeafIndex: 0n })
-		const signer = s1Signer({ ...s, registrationLeafIndex: 0n })?.address
-		return signer && signer.toLowerCase() === named.toLowerCase() ? { s, signer: signer as Address } : undefined
+		encodeValidityPayloadV1(s1)
+		return { s1, signer: s.signer.toLowerCase() as Address }
 	} catch {
 		return undefined
 	}
 }
 
 /**
- * `signed` as the transaction publishes it: with its signer's registration leaf on `teeRegistry`, read on L1.
- * The signer is the key the signature recovers by the portal's rule, and must be the one `signed` names.
- * @throws ValidityRequestError `S1_INVALID` for a body or signature out of the wire format's ranges as well;
- *   `SIGNER_UNREGISTERED`; `NODE_INCONSISTENT` for a leaf index outside the L1→L2 tree (negative, or at or past
- *   2^L1_TO_L2_MSG_TREE_HEIGHT); a failed L1 read throws as the reader does
+ * `signed` as the transaction publishes it (`publishedValidityV1`): the key its signature recovers, which must be the
+ * signer it names, and that signer's registration leaf on `teeRegistry`, read on L1. The result is built from a copy, so
+ * it is what was checked whatever the caller changes during the read.
+ * @throws ValidityRequestError `S1_INVALID` for another shape, a body or signature out of the wire format's ranges, or
+ *   another signer; `SIGNER_UNREGISTERED`; `NODE_INCONSISTENT` for a leaf index outside the L1→L2 tree (negative, or at
+ *   or past 2^L1_TO_L2_MSG_TREE_HEIGHT); a failed L1 read throws as the reader does
  */
 export async function publishedS1(
 	reader: Pick<PublicClient, "readContract">,
 	teeRegistry: Address,
 	signed: SignedValidityV1,
 ): Promise<ValidityV1> {
-	const { s, signer } = checkedS1(signed) ?? fail("S1_INVALID")
+	const { s1, signer } = publishable(signed) ?? fail("S1_INVALID")
 	const { index } = await registrationMessageOf(reader, teeRegistry, signer)
-	return { ...s, registrationLeafIndex: index }
+	return { ...s1, registrationLeafIndex: index }
 }
 
 /** `VALIDITY_PAYLOAD_CAPSULE` of `labelled_token/src/validity.nr`. */

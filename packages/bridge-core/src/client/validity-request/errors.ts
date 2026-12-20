@@ -23,6 +23,11 @@ const VALIDITY_REQUEST_FAILURES = [
 	 */
 	"NOT_IN_ANCHOR",
 	/**
+	 * A ragequit's simulation reports an output it holds no note hash for: a note the same transaction created and
+	 * spent, whose creation no transaction proves. The caller splits the transaction.
+	 */
+	"PENDING_SPEND",
+	/**
 	 * The signed S1's signature recovers no key, or another key than the one it names; or a spent note's creating
 	 * transaction published not exactly one well-formed S1 for the link.
 	 */
