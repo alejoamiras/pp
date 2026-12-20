@@ -583,12 +583,17 @@ const peakRss = (pid: number) => Number(/VmHWM:\s+(\d+) kB/.exec(readFileSync(`/
 const currentRss = (pid: number) => Number(/VmRSS:\s+(\d+) kB/.exec(readFileSync(`/proc/${pid}/status`, "utf8"))![1]) * 1024
 
 describe.skipIf(process.platform !== "linux")("an enclave process under requests built to fill its memory", () => {
-	it(`holds its growth under ${(MEMORY_GROWTH_MAX / 2 ** 30).toFixed(1)} GiB through bursts of 64 of the largest amplifying requests`, async () => {
-		// The image has no native bb, so every thread hashes in Wasm, in-process, and the figure is the image's.
+	/** An enclave as the image runs it, without native bb: every thread hashes in Wasm, in-process, so its memory is the image's. */
+	const imageEnclave = async () => {
 		const enclave = await startChildEnclave({ ...NO_NATIVE_BB, PP_TEE_MOCK_STUB_POLICY: "1", PP_TEE_MOCK_WORKERS: "" })
+		expect(ringsOf(enclave.child.pid!), "a native bb server, which the image does not have").toEqual([])
+		return enclave
+	}
+
+	it(`holds its growth under ${(MEMORY_GROWTH_MAX / 2 ** 30).toFixed(1)} GiB through bursts of 64 of the largest amplifying requests`, async () => {
+		const enclave = await imageEnclave()
 		expect(Number(/(\d+) request workers ready/.exec(enclave.output())![1])).toBeLessThanOrEqual(MAX_REQUEST_WORKERS)
 		const pid = enclave.child.pid!
-		expect(ringsOf(pid), "a native bb server, which the image does not have").toEqual([])
 		const { sealedFrame } = await sealedClient(enclave.port)
 		// A request the policy passes, carrying an extra key the schema strips: the parse holds its tree for the whole check.
 		const params = jsonStringify(await stubValidityRequest({ nullifiers: [5n] }))
@@ -621,7 +626,7 @@ describe.skipIf(process.platform !== "linux")("an enclave process under requests
 	}, 300_000)
 
 	it(`holds its growth under ${(MEMORY_GROWTH_MAX / 2 ** 30).toFixed(1)} GiB through floods of the largest plaintext parses and of small sealed requests`, async () => {
-		const enclave = await startChildEnclave({ PP_TEE_MOCK_STUB_POLICY: "1", PP_TEE_MOCK_WORKERS: "" })
+		const enclave = await imageEnclave()
 		const pid = enclave.child.pid!
 		const { sealedFrame } = await sealedClient(enclave.port)
 		// Within both plaintext caps: nearly the structure the cap allows, then the longest strings the schema takes.
