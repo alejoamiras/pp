@@ -2,10 +2,12 @@ import { describe, expect, test } from "bun:test"
 import { isBuiltin } from "node:module"
 import { dirname, join, posix } from "node:path"
 import {
+	bareSpec,
 	DEP_SECTIONS,
 	dependencyTarget,
 	type Edge,
 	edgesOf,
+	type Manifest,
 	fakeRepo,
 	liveRepo,
 	namesWorkspace,
@@ -25,6 +27,9 @@ import { SPEC_FILES } from "./enclave-closure"
  * fails the fence. A spawned path is one the walk cannot follow, so a source naming an enclave file in a string is
  * checked apart, against `PATH_LOADS`. `@pp/tee-seal` is the client half of the enclave's envelope that a wallet page
  * bundles, so its sources load nothing beyond themselves and npm packages, and no Node or Bun module.
+ * `@pp/tee-seal/testing`, the recipient half a test holds in an enclave's place, is loaded only by end-to-end specs, the
+ * enclave's parity test and tee-seal's own tests, and nothing else names it. No source imports by a path that skips
+ * package resolution, so these rules see every file a workspace lends.
  */
 const POLICY = "packages/tee-policy/"
 const SEAL_SRC = "packages/tee-seal/src/"
@@ -119,6 +124,98 @@ export function sealProblems(repo: Repo): string[] {
 	]
 }
 
+const SEAL_TESTING = "packages/tee-seal/src/testing.ts"
+const SEAL_TESTING_LOADERS = [
+	/^apps\/web\/e2e\/[^/]+\.spec\.ts$/,
+	/^packages\/tee-enclave\/src\/seal-parity\.test\.ts$/,
+	/^packages\/tee-seal\/src\/[^/]+\.test\.ts$/,
+]
+
+const SEAL_DIR = "packages/tee-seal"
+const SEAL_NAME = "@pp/tee-seal"
+const FENCE = "scripts/ci-cd/tee-fence.test.ts"
+const mayLoadSealTesting = (f: string) => SEAL_TESTING_LOADERS.some((r) => r.test(f))
+
+/**
+ * Rule 5: every source but an end-to-end spec, the enclave's parity test and tee-seal's own tests that loads its test
+ * recipient, or loads one of those files and so the recipient through it.
+ */
+export function sealTestingConsumers(repo: Repo): string[] {
+	return repo.sources
+		.filter((f) => !mayLoadSealTesting(f))
+		.flatMap((file) =>
+			edgesOf(repo, file)
+				.filter(({ target }) => target !== undefined && (target === SEAL_TESTING || mayLoadSealTesting(target)))
+				.map(({ spec }) => `${file} imports ${spec}`),
+		)
+}
+
+/**
+ * Rule 6: every import, in any source, of an absolute path, a file URL or a relative path through `node_modules`. Each
+ * reaches a file around package resolution, the one place a workspace's exports decide what it lends.
+ */
+export function pathBypasses(repo: Repo): string[] {
+	const around = (spec: string) =>
+		spec.startsWith("/") || spec.startsWith("file:") || (spec.startsWith(".") && /(^|\/)node_modules(\/|$)/.test(spec))
+	return repo.sources.flatMap((file) =>
+		edgesOf(repo, file)
+			.filter(({ spec }) => around(spec))
+			.map(({ spec }) => `${file} imports ${spec}, a path that skips package resolution`),
+	)
+}
+
+/** `tee-seal`, then `testing` later in the same string or line, however the path between them is spelled. */
+const NAMES_SEAL_TESTING = /tee-seal\b[^\n"'`]*?\btesting/i
+/** The manifest fields a resolver reads to map a specifier to a file: Bun's, Vite's and TypeScript's. */
+const RESOLUTION_FIELDS = [
+	"exports",
+	"imports",
+	"main",
+	"module",
+	"browser",
+	"jsnext:main",
+	"jsnext",
+	"react-native",
+	"types",
+	"typings",
+	"typesVersions",
+] as const
+/** tee-seal's resolution fields as reviewed: the client half at `.`, the test recipient only at `./testing`. */
+const SEAL_RESOLUTION = { exports: { ".": "./src/index.ts", "./testing": "./src/testing.ts" } }
+const resolution = (m: Manifest) =>
+	JSON.stringify(Object.fromEntries(RESOLUTION_FIELDS.flatMap((f) => (f in m ? [[f, (m as Record<string, unknown>)[f]]] : []))))
+
+/**
+ * Rule 7: what reaches the test recipient without an import the walk sees. A string naming it in any source but the
+ * loaders, tee-seal, configs and this fence (a literal path); any config naming tee-seal at all (an alias, a `paths`
+ * entry); any other manifest whose resolution fields name tee-seal, or that names the recipient elsewhere; a dependency
+ * on `@pp/tee-seal` under another name; and tee-seal's own resolution fields once they differ from `SEAL_RESOLUTION`.
+ */
+export function sealTestingNamed(repo: Repo): string[] {
+	const configs = new Set(repo.configs)
+	const sources = repo.sources
+		.filter((f) => !f.startsWith(`${SEAL_DIR}/`) && f !== FENCE && !configs.has(f) && !mayLoadSealTesting(f))
+		.filter((f) => NAMES_SEAL_TESTING.test(repo.read(f)))
+		.map((f) => `${f} names the test recipient`)
+	const named = repo.configs.filter((f) => /tee-seal/i.test(repo.read(f))).map((f) => `${f} names tee-seal`)
+	const manifests = [".", ...repo.workspaces.filter((d) => d !== SEAL_DIR)].flatMap((d) => {
+		const m = repo.manifest(d)
+		const file = posix.join(d, "package.json")
+		if (/tee-seal/i.test(resolution(m))) return [`${file} resolves a specifier into tee-seal`]
+		return NAMES_SEAL_TESTING.test(JSON.stringify(m)) ? [`${file} names the test recipient`] : []
+	})
+	const aliases = [".", ...repo.workspaces].flatMap((d) =>
+		dependencies(repo, d, DEP_SECTIONS, (target, key) => target === SEAL_NAME && key !== SEAL_NAME).map(
+			(line) => `${line} names ${SEAL_NAME} under another name`,
+		),
+	)
+	const pinned = resolution(repo.manifest(SEAL_DIR)) === JSON.stringify(SEAL_RESOLUTION)
+	const own = pinned
+		? []
+		: [`${SEAL_DIR}/package.json resolves imports other than as reviewed; check what it lends, then SEAL_RESOLUTION`]
+	return [...sources, ...named, ...manifests, ...aliases, ...own]
+}
+
 /** The dependencies in `sections` of the manifest in `dir` that `keep` holds for, as `<manifest> <section> "<key>": "<value>"`. */
 const dependencies = (
 	repo: Repo,
@@ -134,7 +231,7 @@ const dependencies = (
 
 /** Whether an import of `file` lands in the enclave, a relative one by its path even when no file is there. */
 function loadsEnclave(file: string, { spec, target }: Edge): boolean {
-	const path = target ?? (spec.startsWith(".") ? join(dirname(file), spec) : "")
+	const path = target ?? (spec.startsWith(".") ? join(dirname(file), bareSpec(spec)) : "")
 	return namesWorkspace(spec, "tee-enclave") || `${path}/`.startsWith(ENCLAVE)
 }
 
@@ -202,16 +299,165 @@ describe("the fence's checks catch a violation", () => {
 		"apps/web/package.json": manifest("@pp/web"),
 		"apps/web/src/main.ts": `import { x } from "@pp/tee-policy/x"\nimport { o } from "@pp/other/nested"\nexport { x, o }`,
 		"scripts/check.ts": `import { x } from "../packages/tee-policy/src/x"\nexport { x }`,
-		"packages/tee-seal/package.json": manifest("@pp/tee-seal"),
+		"packages/tee-seal/package.json": JSON.stringify({ name: SEAL_NAME, ...SEAL_RESOLUTION }),
 		"packages/tee-seal/src/x.ts": `import { CipherSuite } from "@hpke/core"\nimport { y } from "./y"\nexport { CipherSuite, y }`,
 		"packages/tee-seal/src/y.ts": "export const y = 1",
-		"packages/tee-seal/src/x.test.ts": `import { test } from "bun:test"\ntest("t", () => {})`,
+		"packages/tee-seal/src/testing.ts": `import { y } from "./y"\nexport const t = y`,
+		"packages/tee-seal/src/x.test.ts": `import { test } from "bun:test"\nimport { t } from "./testing"\ntest("t", () => t)`,
+		"apps/web/e2e/seal.spec.ts": `import { t } from "@pp/tee-seal/testing"\nexport { t }`,
+		"packages/tee-enclave/src/seal-parity.test.ts": `import { t } from "@pp/tee-seal/testing"\nexport { t }`,
 	}
 
-	test("a clean layout passes all three, nested export conditions followed", () => {
+	test("a clean layout passes every rule, nested export conditions followed", () => {
 		const repo = fakeRepo(base)
 		expect(reached(repo, "apps/web/")).toContain("packages/other/src/x.ts")
-		expect([...policyProblems(repo), ...enclaveConsumers(repo), ...enclaveReach(repo), ...sealProblems(repo)]).toEqual([])
+		expect([
+			...policyProblems(repo),
+			...enclaveConsumers(repo),
+			...enclaveReach(repo),
+			...sealProblems(repo),
+			...sealTestingConsumers(repo),
+			...pathBypasses(repo),
+			...sealTestingNamed(repo),
+		]).toEqual([])
+	})
+
+	test("rule 5: the page, any other package, a non-spec e2e file or tee-seal's own sources loading the test recipient", () => {
+		const repo = fakeRepo({
+			...base,
+			"apps/web/src/main.ts": `import { t } from "@pp/tee-seal/testing"\nexport { t }`,
+			"apps/web/e2e/support.ts": `export { t } from "@pp/tee-seal/testing"`,
+			"apps/web/e2e/nested/deep.spec.ts": `import "@pp/tee-seal/testing"`,
+			"packages/other/src/x.test.ts": `import { t } from "../../tee-seal/src/testing"\nexport { t }`,
+			"packages/tee-enclave/src/other.test.ts": `import "@pp/tee-seal/testing"`,
+			"packages/tee-seal/src/x.ts": `import { t } from "./testing"\nexport { t }`,
+			"packages/tee-seal/src/x.config.ts": `import { t } from "./testing"\nexport { t }`,
+			"apps/web/src/q.ts": `import { t } from "../../../packages/tee-seal/src/testing.ts?v=1"\nexport { t }`,
+			"packages/e2e-kit/test-wallet/q.ts": `import { t } from "@pp/tee-seal/testing#x"\nexport { t }`,
+			"packages/other/src/s.ts": `import { t } from "../../tee-seal/src/testing.ts/"\nexport { t }`,
+			"scripts/s.ts": `import { t } from "../packages/tee-seal/src/testing.ts/?v=1"\nexport { t }`,
+		})
+		expect(sealTestingConsumers(repo).sort()).toEqual([
+			"apps/web/e2e/nested/deep.spec.ts imports @pp/tee-seal/testing",
+			"apps/web/e2e/support.ts imports @pp/tee-seal/testing",
+			"apps/web/src/main.ts imports @pp/tee-seal/testing",
+			"apps/web/src/q.ts imports ../../../packages/tee-seal/src/testing.ts?v=1",
+			"packages/e2e-kit/test-wallet/q.ts imports @pp/tee-seal/testing#x",
+			"packages/other/src/s.ts imports ../../tee-seal/src/testing.ts/",
+			"packages/other/src/x.test.ts imports ../../tee-seal/src/testing",
+			"packages/tee-enclave/src/other.test.ts imports @pp/tee-seal/testing",
+			"packages/tee-seal/src/x.config.ts imports ./testing",
+			"packages/tee-seal/src/x.ts imports ./testing",
+			"scripts/s.ts imports ../packages/tee-seal/src/testing.ts/?v=1",
+		])
+	})
+
+	test("rule 5 follows every spelling Bun loads: a link on the way, a climb above the root, a case variant, an allowed file", () => {
+		const repo = fakeRepo(
+			{
+				...base,
+				"packages/e2e-kit/test-wallet/n.ts": `import { t } from "../node_modules/@pp/tee-seal/src/testing.ts"\nexport { t }`,
+				"apps/web/src/up.ts": `import "../../../../repo/packages/tee-seal/src/testing.ts"`,
+				"apps/web/src/l.ts": `import "./alias.ts"`,
+				"apps/web/src/c.ts": `import "../../../packages/tee-seal/src/Testing.ts"`,
+				"apps/web/src/via.ts": `import "../e2e/seal.spec.ts"`,
+			},
+			{
+				"packages/e2e-kit/node_modules/@pp/tee-seal": "packages/tee-seal",
+				"../repo": ".",
+				"apps/web/src/alias.ts": "packages/tee-seal/src/testing.ts",
+			},
+		)
+		expect(sealTestingConsumers(repo).sort()).toEqual([
+			"apps/web/src/c.ts imports ../../../packages/tee-seal/src/Testing.ts",
+			"apps/web/src/l.ts imports ./alias.ts",
+			"apps/web/src/up.ts imports ../../../../repo/packages/tee-seal/src/testing.ts",
+			"apps/web/src/via.ts imports ../e2e/seal.spec.ts",
+			"packages/e2e-kit/test-wallet/n.ts imports ../node_modules/@pp/tee-seal/src/testing.ts",
+		])
+	})
+
+	test("the walk reads a trailing slash as Bun does: a directory's index, or the file it names", () => {
+		const repo = fakeRepo({
+			...base,
+			"packages/other/src.ts": "export const sibling = 1",
+			"packages/other/src/index.ts": "export const i = 1",
+			"packages/other/src/d.ts": "export const d = 1",
+			"packages/other/src/d/index.ts": "export const i = 1",
+			"packages/other/src/w.ts": [
+				`import "./d/"`,
+				`import "./d"`,
+				`import "./d.ts/"`,
+				`import "./"`,
+				`import "@pp/other/x/"`,
+				`import "./d.js/"`,
+				`import "././d.js/"`,
+				`import "./w/"`,
+			].join("\n"),
+		})
+		expect(edgesOf(repo, "packages/other/src/w.ts").map((e) => e.target)).toEqual([
+			"packages/other/src/d/index.ts",
+			"packages/other/src/d.ts",
+			"packages/other/src/d.ts",
+			"packages/other/src/index.ts",
+			undefined,
+			"packages/other/src/d.ts",
+			"packages/other/src/d.ts",
+			undefined,
+		])
+	})
+
+	test("rule 6: an import by absolute path, by file URL, or by a relative path through node_modules", () => {
+		const repo = fakeRepo({
+			...base,
+			"apps/web/src/a.ts": `import "/srv/repo/packages/tee-seal/src/testing.ts"`,
+			"apps/web/src/f.ts": `import "file:///srv/repo/packages/tee-seal/src/testing.ts"`,
+			"scripts/n.ts": `import "../node_modules/zod/index.js"`,
+			"packages/other/src/ok.ts": `import "zod"\nimport "./x"\nimport "#data"`,
+		})
+		const around = (file: string, spec: string) => `${file} imports ${spec}, a path that skips package resolution`
+		expect(pathBypasses(repo).sort()).toEqual([
+			around("apps/web/src/a.ts", "/srv/repo/packages/tee-seal/src/testing.ts"),
+			around("apps/web/src/f.ts", "file:///srv/repo/packages/tee-seal/src/testing.ts"),
+			around("scripts/n.ts", "../node_modules/zod/index.js"),
+		])
+	})
+
+	test("rule 7: a config string, a manifest entry or a dependency alias that names the test recipient", () => {
+		const repo = fakeRepo({
+			...base,
+			"apps/web/vite.config.ts": `export default { resolve: { alias: { "#t": "../../packages/tee-seal/src/Testing.ts" } } }`,
+			"packages/other/package.json": manifest("@pp/other", { imports: { "#t": "@pp/tee-seal/testing" } }),
+			"apps/web/package.json": manifest("@pp/web", { devDependencies: { seal: "workspace:@pp/tee-seal" } }),
+			"packages/tee-seal/package.json": manifest("@pp/tee-seal", {
+				exports: { ".": { browser: "./src/testing.ts", default: "./src/x.ts" }, "./testing": "./src/testing.ts" },
+			}),
+		})
+		expect(sealTestingNamed(repo).sort()).toEqual([
+			`apps/web/package.json devDependencies "seal": "workspace:@pp/tee-seal" names @pp/tee-seal under another name`,
+			"apps/web/vite.config.ts names tee-seal",
+			"packages/other/package.json resolves a specifier into tee-seal",
+			"packages/tee-seal/package.json resolves imports other than as reviewed; check what it lends, then SEAL_RESOLUTION",
+		])
+	})
+
+	test("rule 7 fails closed: any spelling in a string, any config naming tee-seal, any change to tee-seal's resolution", () => {
+		const repo = fakeRepo({
+			...base,
+			"apps/web/src/s.ts": `export const p = "../../../packages/tee-seal/src/./testing.ts"`,
+			"apps/web/tsconfig.json": JSON.stringify({ compilerOptions: { paths: { "#t/*": ["../../packages/tee-seal/src/*"] } } }),
+			"packages/other/package.json": manifest("@pp/other", { imports: { "#t/*": "@pp/tee-seal/*" } }),
+			"packages/tee-seal/package.json": manifest("@pp/tee-seal", {
+				exports: { ".": "./src/x.ts", "./x/*": "./src/*.ts", "./testing": "./src/testing.ts" },
+				main: "./src/testing.ts",
+			}),
+		})
+		expect(sealTestingNamed(repo).sort()).toEqual([
+			"apps/web/src/s.ts names the test recipient",
+			"apps/web/tsconfig.json names tee-seal",
+			"packages/other/package.json resolves a specifier into tee-seal",
+			"packages/tee-seal/package.json resolves imports other than as reviewed; check what it lends, then SEAL_RESOLUTION",
+		])
 	})
 
 	test("rule 4: a Node or Bun import, a workspace file, or an import the walk cannot follow, in tee-seal's reach", () => {
@@ -320,6 +566,8 @@ describe("the fence's checks catch a violation", () => {
 			"packages/other/src/x.ts": `export { x } from "../../tee-enclave/src/x"`,
 			"packages/other/src/x.test.ts": `import { x } from "@pp/tee-enclave/x"\nexport { x }`,
 			"scripts/check.ts": `import "../packages/tee-enclave/src/gone"`,
+			"packages/other/src/q.ts": `import "@pp/tee-enclave?v=1"`,
+			"scripts/q.ts": `import "../packages/tee-enclave?v=1"`,
 		})
 		expect(enclaveConsumers(repo).sort()).toEqual([
 			`apps/web/package.json devDependencies "@pp/tee-enclave": "workspace:*" names @pp/tee-enclave`,
@@ -327,9 +575,11 @@ describe("the fence's checks catch a violation", () => {
 			`package.json devDependencies "x": "workspace:@pp/tee-enclave" names @pp/tee-enclave`,
 			`package.json devDependencies "z": "file:packages/tee-enclave" names @pp/tee-enclave`,
 			`packages/other/package.json dependencies "y": "workspace:../tee-enclave" names @pp/tee-enclave`,
+			"packages/other/src/q.ts imports @pp/tee-enclave?v=1",
 			"packages/other/src/x.test.ts imports @pp/tee-enclave/x",
 			"packages/other/src/x.ts imports ../../tee-enclave/src/x",
 			"scripts/check.ts imports ../packages/tee-enclave/src/gone",
+			"scripts/q.ts imports ../packages/tee-enclave?v=1",
 		])
 	})
 
@@ -443,6 +693,17 @@ describe("the live repository", () => {
 	test("@pp/tee-seal loads nothing beyond its own sources and npm packages, and no Node or Bun module", () => {
 		expect(reached(repo, SEAL_SRC).size).toBeGreaterThan(0)
 		expect(sealProblems(repo)).toEqual([])
+	})
+
+	test("only end-to-end specs, the enclave's parity test and tee-seal's own tests load @pp/tee-seal/testing", () => {
+		expect(repo.sources).toContain(SEAL_TESTING)
+		expect(repo.configs).toEqual(expect.arrayContaining(["bunfig.toml", "apps/web/tsconfig.json", "apps/web/vite.config.ts"]))
+		expect(sealTestingConsumers(repo)).toEqual([])
+		expect(sealTestingNamed(repo)).toEqual([])
+	})
+
+	test("no source imports by absolute path, file URL or a relative path through node_modules", () => {
+		expect(pathBypasses(repo)).toEqual([])
 	})
 
 	test("SPEC_FILES is exactly what the policy's sources load from bridge-spec, so the image copies no file it never runs", () => {

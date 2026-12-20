@@ -287,11 +287,14 @@ export async function readTeePin(i: TeePinInput, tee: Address, connect: (l1Rpc: 
 	}
 }
 
+/** A deployment's enclave pin as a wallet keeps it; the rollup's endpoints are read from the node when it checks. */
+export type DeploymentTeePin = Omit<TeePinInput, "endpoints">
+
 /**
- * What `readTeePin` needs from a manifest, with the node's endpoints. `undefined` when the manifest names no bridge or
- * no enclave pin, which a wallet refuses rather than reading an unpinned registry.
+ * The enclave pin a manifest names. `undefined` when it names no bridge or no enclave pin, which a wallet refuses rather
+ * than reading an unpinned registry.
  */
-export function teePinInputOf(m: StackManifest, endpoints: RollupEndpoints): TeePinInput | undefined {
+export function teePinOf(m: StackManifest): DeploymentTeePin | undefined {
 	const b = m.bridge
 	if (!b?.teeRegistry || !b.pcr0Hash || !b.teeL2Recipient) return undefined
 	return {
@@ -303,8 +306,13 @@ export function teePinInputOf(m: StackManifest, endpoints: RollupEndpoints): Tee
 			hub: b.hub,
 			poolVault: m.pool.poolVault,
 		},
-		endpoints,
 		pin: { teeRegistry: b.teeRegistry, pcr0Hash: b.pcr0Hash, teeL2Recipient: b.teeL2Recipient },
 		l1Rpc: m.l1Rpc,
 	}
+}
+
+/** What `readTeePin` needs from a manifest, with the node's endpoints; `undefined` as `teePinOf`. */
+export function teePinInputOf(m: StackManifest, endpoints: RollupEndpoints): TeePinInput | undefined {
+	const pin = teePinOf(m)
+	return pin && { ...pin, endpoints }
 }
