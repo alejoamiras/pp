@@ -1,4 +1,5 @@
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
+import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { ragequitWorld } from "@pp/tee-policy/fixtures/ragequit-world"
 import { describe, expect, it } from "vitest"
@@ -10,6 +11,15 @@ import { copyOf, type ValidityLink } from "./link"
 
 const CLASSES = { hub: tokenBridgeHubArtifact, token: labelledTokenArtifact }
 
+/** Every object reachable from `v` through its own enumerable properties. */
+function objectsIn(v: unknown, seen = new Set<object>()): Set<object> {
+	if (typeof v === "object" && v !== null && !seen.has(v)) {
+		seen.add(v)
+		for (const x of Object.values(v)) objectsIn(x, seen)
+	}
+	return seen
+}
+
 describe("copyOf", () => {
 	it("takes the register message's key and index once, as fresh values, whatever the caller changes later", async () => {
 		const link = await linkOf(await ragequitWorld(CLASSES))
@@ -19,10 +29,37 @@ describe("copyOf", () => {
 		expect([copied.registerKey.toBigInt(), copied.registerIndex]).toEqual([key, link.registerIndex])
 	})
 
+	it("keeps no object of the caller's, a field or address standing in for one included", async () => {
+		const link = await linkOf(await ragequitWorld(CLASSES))
+		const leak = () => {
+			throw new Error("caller")
+		}
+		const standIn = (f: { toBigInt(): bigint }) => ({ toBigInt: () => f.toBigInt(), toJSON: leak, toString: leak })
+		const h = link.proof.hubPreimage
+		const given: ValidityLink = {
+			...link,
+			proof: {
+				...link.proof,
+				hubPreimage: {
+					...h,
+					salt: standIn(h.salt) as unknown as Fr,
+					deployer: standIn(h.deployer) as unknown as AztecAddress,
+					constructorArgs: h.constructorArgs.map((a) => standIn(a) as unknown as Fr),
+				},
+			},
+			registerKey: standIn(link.registerKey) as unknown as Fr,
+		}
+		const copied = copyOf(given)
+		const theirs = objectsIn(given)
+		expect([...objectsIn(copied)].filter((o) => theirs.has(o))).toEqual([])
+		expect(jsonStringify(copied)).toEqual(jsonStringify(link))
+	})
+
 	it("refuses a key or index that is not one, or a read that throws, as a fresh INPUT_INVALID naming nothing, for every builder", async () => {
 		const w = await ragequitWorld(CLASSES)
 		const link = await linkOf(w)
 		const secret = "5ec2e7"
+		const { metadata: m, hubPreimage: h } = link.proof
 		const leak = () => {
 			throw Object.assign(new ValidityRequestError("NODE_INCONSISTENT"), { message: secret })
 		}
@@ -31,6 +68,14 @@ describe("copyOf", () => {
 			{ ...link, registerKey: { toBigInt: () => ({ toString: leak }) } as unknown as Fr },
 			{ ...link, registerIndex: { valueOf: leak } as unknown as bigint },
 			{ ...link, registerIndex: 2n ** 64n },
+			{ ...link, core: { ...link.core, hub: { toString: leak, toJSON: leak } as unknown as ValidityLink["core"]["hub"] } },
+			{ ...link, proof: { ...link.proof, metadata: { ...m, decimals: Object(m.decimals) } } },
+			{ ...link, proof: { ...link.proof, hubPreimage: { ...h, salt: { toBigInt: leak } as unknown as Fr } } },
+			{
+				...link,
+				proof: { ...link.proof, hubPreimage: { ...h, deployer: { toBigInt: () => Fr.MODULUS } as unknown as AztecAddress } },
+			},
+			{ ...link, proof: { ...link.proof, hubPreimage: { ...h, constructorArgs: [{ toBigInt: leak } as unknown as Fr] } } },
 			{
 				...link,
 				core: {

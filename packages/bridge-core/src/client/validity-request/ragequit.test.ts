@@ -304,10 +304,12 @@ describe("ragequitValidityRequest", () => {
 					...link,
 					core: {
 						...link.core,
-						toJSON: () => {
-							throw new Error(beyond)
-						},
-					} as ValidityLink["core"],
+						hub: {
+							toJSON: () => {
+								throw new Error(beyond)
+							},
+						} as unknown as ValidityLink["core"]["hub"],
+					},
 				},
 			},
 		]

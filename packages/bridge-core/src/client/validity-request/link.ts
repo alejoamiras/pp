@@ -121,32 +121,54 @@ function registerOf(r: Registration): Pick<ValidityLink, "registerKey" | "regist
 	return { registerKey: Fr.fromHexString(r.registerKey), registerIndex: r.registerIndex }
 }
 
-const copyPreimage = (p: InstancePreimage): InstancePreimage => ({
-	...p,
-	publicKeys: PublicKeys.fromBuffer(p.publicKeys.toBuffer()),
-	constructorArgs: [...p.constructorArgs],
-})
+/** `v` when it is a primitive of `type`; anything else, an object standing in for one included, is refused. */
+const primitive = <T>(v: T, type: "bigint" | "number" | "string"): T => (typeof v === type ? v : fail("INPUT_INVALID"))
 
-/** `v` when it is a primitive bigint `within` takes, else `INPUT_INVALID`: an object standing in for one could act when read later. */
+/** `v` when it is a primitive bigint `within` takes. */
 const bigintIn = (v: unknown, within: (v: bigint) => boolean): bigint => (typeof v === "bigint" && within(v) ? v : fail("INPUT_INVALID"))
 
+/** `f`'s value in a fresh field. */
+const fieldOf = (f: Fr): Fr => new Fr(bigintIn(f.toBigInt(), isField))
+
+const copyPreimage = (p: InstancePreimage): InstancePreimage => ({
+	salt: fieldOf(p.salt),
+	deployer: AztecAddress.fromBigIntUnsafe(bigintIn(p.deployer.toBigInt(), isField)),
+	contractClassId: fieldOf(p.contractClassId),
+	publicKeys: PublicKeys.fromBuffer(p.publicKeys.toBuffer()),
+	constructorArgs: Array.from(p.constructorArgs, fieldOf),
+})
+
 /**
- * `l` with every object and list of its own copied, public keys included, and the register message's key and index
- * read once into fresh values; addresses are values.
- * @throws ValidityRequestError a fresh `INPUT_INVALID`, naming no value, when the key is not a field, the index not a
- *   leaf of the L1→L2 tree, or reading `l` throws
+ * `l` read once into fresh values: each word of `core` and the metadata a primitive, each field and address a new one,
+ * so nothing of the caller's is kept and no later read of `l` can change or act on what a builder returns.
+ * @throws ValidityRequestError a fresh `INPUT_INVALID`, naming no value, when a word is not a primitive of its type, a
+ *   field or address is out of range, the index is not a leaf of the L1→L2 tree, or reading `l` throws
  */
 export function copyOf(l: ValidityLink): ValidityLink {
 	try {
+		const { core: c, proof: p } = l
+		const { metadata: m } = p
 		return {
-			core: { ...l.core },
-			proof: {
-				erc20: l.proof.erc20,
-				metadata: { ...l.proof.metadata },
-				hubPreimage: copyPreimage(l.proof.hubPreimage),
-				aspRegistryPreimage: copyPreimage(l.proof.aspRegistryPreimage),
+			core: {
+				chainId: primitive(c.chainId, "bigint"),
+				rollupVersion: primitive(c.rollupVersion, "bigint"),
+				teeRegistry: primitive(c.teeRegistry, "string"),
+				teeL2Recipient: primitive(c.teeL2Recipient, "string"),
+				hub: primitive(c.hub, "string"),
+				token: primitive(c.token, "string"),
+				portal: primitive(c.portal, "string"),
 			},
-			registerKey: new Fr(bigintIn(l.registerKey.toBigInt(), isField)),
+			proof: {
+				erc20: primitive(p.erc20, "string"),
+				metadata: {
+					nameWord: primitive(m.nameWord, "string"),
+					symbolWord: primitive(m.symbolWord, "string"),
+					decimals: primitive(m.decimals, "number"),
+				},
+				hubPreimage: copyPreimage(p.hubPreimage),
+				aspRegistryPreimage: copyPreimage(p.aspRegistryPreimage),
+			},
+			registerKey: fieldOf(l.registerKey),
 			registerIndex: bigintIn(l.registerIndex, isLeafIndex),
 		}
 	} catch {
