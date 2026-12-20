@@ -34,6 +34,10 @@ describe("expectedCodeOf", () => {
 		expect(got).toMatchObject({ length: 40, immutables: { PCR0_HASH: [[4, 32]] } })
 		expect(got.localOnly).toBeUndefined()
 		expect(expectedCodeOf(artifact(mock), mock).localOnly).toBe(true)
+		const named = (name: string) => ({
+			nodes: [{ nodeType: "ContractDefinition", nodes: [{ nodeType: "VariableDeclaration", mutability: "immutable", id: 7, name }] }],
+		})
+		expect(expectedCodeOf(artifact(registry, {}, { ast: named("toString") }), registry).immutables).toEqual({ toString: [[4, 32]] })
 	})
 
 	it("refuses another contract's artifact, no code, a linked library, no AST, an unnamed immutable or a read that is not one word", () => {

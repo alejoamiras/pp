@@ -74,7 +74,7 @@ export function expectedCodeOf(a: Artifact, c: (typeof CHECKED)[number]): Expect
 	for (const [id, refs] of Object.entries(a.deployedBytecode?.immutableReferences ?? {})) {
 		const name = names.get(id)
 		if (name === undefined) throw new Error(`${at}: immutable ${id} is not named in the AST`)
-		if (name in immutables) throw new Error(`${at}: two immutables named ${name}`)
+		if (Object.hasOwn(immutables, name)) throw new Error(`${at}: two immutables named ${name}`)
 		if (refs.some((r) => r.length !== 32)) throw new Error(`${at}: ${name} has a reference that is not one word`)
 		immutables[name] = refs.map((r) => [r.start, r.length] as const).sort((x, y) => x[0] - y[0])
 	}
@@ -95,7 +95,9 @@ if (isMain) {
 	if (process.argv.includes("--check")) {
 		const committed = JSON.parse(readFileSync(EXPECTED_CODE_PATH, "utf8"))
 		if (!isDeepStrictEqual(committed, JSON.parse(JSON.stringify(fresh)))) {
-			console.error("src/client/expected-code.json differs from forge's out/: run `bun scripts/expected-code.ts`")
+			console.error(
+				"src/client/expected-code.json differs from forge's out/: run `bun packages/bridge-core/scripts/expected-code.ts`",
+			)
 			process.exit(1)
 		}
 		console.log("expected-code.json matches forge's out/")
