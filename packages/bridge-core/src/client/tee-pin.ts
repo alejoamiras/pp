@@ -126,11 +126,12 @@ export function immutableWants(i: TeePinInput, implementation: Address): Record<
 }
 
 const DATA = /^0x(?:[0-9a-fA-F]{2})*$/
-const QUANTITY = /^0x[0-9a-fA-F]+$/
+// EIP-1474's quantity: no leading zero, and zero as 0x0.
+const QUANTITY = /^0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)$/
 const unavailable = (): never => refuse("L1_UNAVAILABLE")
 /** `v` when it is hex data, as every code and call answer is; `L1_UNAVAILABLE` otherwise. */
 const dataOf = (v: unknown): Hex => (typeof v === "string" && DATA.test(v) ? (v as Hex) : unavailable())
-/** `v` when it is a hex quantity, as a chain id and a block number are; `L1_UNAVAILABLE` otherwise. */
+/** `v` when it is a canonical hex quantity, as a chain id and a block number are; `L1_UNAVAILABLE` otherwise. */
 const quantityOf = (v: unknown): bigint => (typeof v === "string" && QUANTITY.test(v) ? BigInt(v) : unavailable())
 
 /** RPC reads at one header; a failed read or an answer that is not hex data is `L1_UNAVAILABLE`. */
@@ -245,6 +246,15 @@ async function latestOf(reader: TeePinReader): Promise<{ number: bigint; hash: H
 	return size(h) === 32 ? { number: quantityOf(number), hash: h } : unavailable()
 }
 
+/** `connect(l1Rpc)`, or `L1_UNAVAILABLE` when no reader can be built for that URL. */
+function readerFor(l1Rpc: string, connect: (l1Rpc: string) => TeePinReader): TeePinReader {
+	try {
+		return connect(l1Rpc)
+	} catch {
+		return unavailable()
+	}
+}
+
 /** A reader for `l1Rpc`: every attempt bounded, CCIP-read off. */
 export const l1Reader = (l1Rpc: string): TeePinReader =>
 	createPublicClient({ transport: boundedHttp(l1Rpc, { timeout: L1_READ_TIMEOUT_MS }), ccipRead: false })
@@ -261,8 +271,8 @@ export const l1Reader = (l1Rpc: string): TeePinReader =>
  * @throws Error only when `expected-code.json` and this module disagree, which a unit test rules out
  */
 export async function readTeePin(i: TeePinInput, tee: Address, connect: (l1Rpc: string) => TeePinReader = l1Reader): Promise<TeePinResult> {
-	const reader = connect(i.l1Rpc)
 	try {
+		const reader = readerFor(i.l1Rpc, connect)
 		const chainId = Number(quantityOf(await reader.request({ method: "eth_chainId" }).catch(unavailable)))
 		if (chainId !== i.deployment.chainId) return refuse("DEPLOYMENT_MISMATCH")
 		const local = chainId === LOCAL_CHAIN_ID && isLoopbackUrl(i.l1Rpc)

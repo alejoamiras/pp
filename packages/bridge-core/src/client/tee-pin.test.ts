@@ -137,6 +137,7 @@ describe.skipIf(!haveWorld())("readTeePin against anvil", () => {
 		})
 		expect(r).toMatchObject({ ok: true, local: true })
 		expect(asked).toEqual([w.url])
+		expect(await readTeePin({ ...w.input, l1Rpc: "" }, enclave.address)).toEqual({ ok: false, refusal: "L1_UNAVAILABLE" })
 		const s = await deployWorld(sepolia, { pcr0: somePcr0("loopback"), nitro: "real" })
 		const dev = new LocalEnclave(generatePrivateKey())
 		await s.plant(dev.address, [dev.keys.pubKeyX, dev.keys.pubKeyY, DEV_ENCLAVE_ENC_POINT.x, DEV_ENCLAVE_ENC_POINT.y])
@@ -292,8 +293,9 @@ describe.skipIf(!haveWorld())("readTeePin against anvil", () => {
 		const { r, methods } = await run(() => undefined)
 		expect(r).toMatchObject({ ok: true })
 		const malformed: Record<string, unknown[]> = {
-			eth_chainId: ["0xzz", "0x", null],
-			eth_getBlockByNumber: [{ hash: "0x01", number: "0x1" }, { hash: pad("0x01") }, null],
+			// A quantity with a leading zero (EIP-1474 forbids it) would otherwise read as the right chain id.
+			eth_chainId: ["0xzz", "0x", null, "0x07a69"],
+			eth_getBlockByNumber: [{ hash: "0x01", number: "0x1" }, { hash: pad("0x01") }, { hash: pad("0x01"), number: "0x01" }, null],
 			eth_getCode: ["0xabc", "0xzz", null],
 			eth_call: ["0x01", "0x", null],
 		}

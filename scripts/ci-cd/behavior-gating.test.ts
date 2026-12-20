@@ -674,6 +674,7 @@ describe("CI behavior-gating guard", () => {
 		const steps: Step[] = workflow("_bridge-contracts.yml").jobs.forge.steps
 		const at = (run: string) => steps.findIndex((s) => s.run?.trim() === run)
 		const pinCheck = at("bun packages/bridge-core/scripts/expected-code.ts --check")
+		expect(at("forge build"), "the job builds").toBeGreaterThanOrEqual(0)
 		expect(pinCheck, "expected-code.json is checked against the build").toBeGreaterThan(at("forge build"))
 		expect(pinCheck, "before the tests that read it").toBeLessThan(steps.findIndex((s) => s.name?.startsWith("ABI pins")))
 		const contracts = filtersOf("bridge-contracts.yml").contracts
