@@ -6,6 +6,7 @@ import * as fc from "fast-check"
 import { beforeAll, describe, expect, it } from "vitest"
 import { propertyParams } from "../../../vitest.base"
 import { claimsWorld, withEveryPart } from "../fixtures/claims-world"
+import { ragequitWorld } from "../fixtures/ragequit-world"
 import { DECIMAL, HEX, type Leaf, leaves, nameOf, slotOf } from "../fixtures/wire"
 import { ValidityRefusedError } from "./refusals"
 import { ValidityRequestV1Schema } from "./requests"
@@ -137,11 +138,13 @@ describe("validity policy properties", () => {
 		const w = await claimsWorld(classes, 2)
 		bases.claims = baseOf(JSON.parse(jsonStringify(w.request)))
 		bases.everyPart = baseOf(JSON.parse(jsonStringify(await withEveryPart(w))))
+		bases.ragequit = baseOf(JSON.parse(jsonStringify((await ragequitWorld(classes)).request)))
 	})
 
 	const cases = [
 		["claims", "a claims request"],
 		["everyPart", "a request with a spend, an exit and an ASP part"],
+		["ragequit", "a ragequit"],
 	] as const
 	for (const [key, base] of cases) {
 		const name = `signs or refuses every request the schema takes near ${base}, and throws nothing else`
@@ -177,15 +180,27 @@ describe("validity policy properties", () => {
 	const reached: Record<string, string[]> = {
 		claims: ["signed", "unparsed", "S1_LINK_REGISTER", "S1_CLAIM_MESSAGE", "S1_CLAIM_OUTPUT"],
 		everyPart: ["unparsed", "S1_KIND_PARTS", "S1_KIND_UNSIGNED"],
+		ragequit: [
+			"signed",
+			"unparsed",
+			"S1_BINDER",
+			"S1_INPUT_TX",
+			"S1_INPUT_SIGNER",
+			"S1_INPUT_NOTE",
+			"S1_INPUT_ANCHOR",
+			"S1_RAGEQUIT_OWNER",
+			"S1_UNBALANCED",
+			"S1_EXIT_PAYEE",
+		],
 	}
-	it("signs or refuses every request one edge value away from either base, reaching each stage", async () => {
+	it("signs or refuses every request one edge value away from any base, reaching each stage", async () => {
 		for (const [key, b] of Object.entries(bases)) {
 			const seen = await sweep(key, b)
 			for (const o of reached[key]!) expect(seen, `${key} reaches ${o}`).toContain(o)
 		}
 	}, 300_000)
 
-	it("reaches every leaf of both bases: each witness's words, the spends' headers and an ancestor relation's witness", () => {
+	it("reaches every leaf of every base: each witness's words, the spends' headers and keys, and an ancestor relation's witness", () => {
 		const names = (key: string) => bases[key]!.at.map(nameOf)
 		expect(names("claims")).toEqual(expect.arrayContaining(["anchor.globalVariables.timestamp", "core.portal", "claims.0.message#0"]))
 		expect(names("everyPart")).toEqual(
@@ -196,6 +211,14 @@ describe("validity policy properties", () => {
 				"spends.0.owner",
 				"asp.liveness.signature",
 				"exits.0.payee",
+			]),
+		)
+		expect(names("ragequit")).toEqual(
+			expect.arrayContaining([
+				"spends.0.binder.nhkM",
+				"spends.0.creation.reg.leaf#0",
+				"spends.0.creation.s1Anchor.siblingPath.0",
+				"outputs.0.owner",
 			]),
 		)
 	})
