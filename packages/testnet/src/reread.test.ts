@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest"
+import { rpcServers } from "@pp/l1-http/testing"
+import { createPublicClient } from "viem"
+import { describe, expect, it, onTestFinished } from "vitest"
+import { l1Read } from "./cli/wallet"
 import { LAG_POLLS, retryableRead, reread } from "./reread"
 
 describe("a read pinned to a block hash", () => {
@@ -18,5 +21,25 @@ describe("a read pinned to a block hash", () => {
 			const err = Object.assign(new Error(text), text.startsWith("execution") ? { name: "ContractFunctionRevertedError" } : {})
 			expect([text, retryableRead(err)]).toEqual([text, again])
 		}
+	})
+
+	it("does not read again an eth_getLogs whose answer was over l1-http's cap, nor does the read transport", async () => {
+		const servers = rpcServers()
+		onTestFinished(() => servers.close())
+		let requests = 0
+		const url = await servers.serve((_, res) => {
+			requests++
+			res.writeHead(200, { "content-type": "application/json", "content-length": String(11 * 1024 * 1024) }).write("{")
+		})
+		const l1 = createPublicClient({ transport: l1Read(url), ccipRead: false })
+		let reads = 0
+		const read = () => {
+			reads++
+			return l1.getLogs({ fromBlock: 1n, toBlock: 1_000n })
+		}
+		const err = await reread(read, 0).catch((e: unknown) => e)
+		expect(err).toMatchObject({ code: -32602, details: "eth_getLogs answer over the client's 10 MiB cap" })
+		expect(retryableRead(err)).toBe(false)
+		expect([reads, requests]).toEqual([1, 1])
 	})
 })
