@@ -273,15 +273,19 @@ async function stop(enclave: Spawned): Promise<void> {
 export async function reapChildEnclaves(): Promise<Ring[]> {
 	await Promise.all([...spawned].filter(running).map(stop))
 	const ended = await Promise.all(
-		unreaped.splice(0).map(async (e) => {
+		[...unreaped].map(async (e) => {
 			const pgid = e.child.pid as number
-			const settled = (await within(e.settled, SETTLED_MS)) ?? {
+			const settled = await within(e.settled, SETTLED_MS)
+			// One that has not settled stays for the next reap to collect.
+			if (settled) unreaped.splice(unreaped.indexOf(e), 1)
+			const outcome = settled ?? {
 				pgid,
 				removed: [],
 				problem: `did not settle in time; recorded ${named(present(e.rings))}, which settling may still remove; ${unrecorded(pgid)}`,
 			}
-			const problems = [...e.problems, ...(settled.problem ? [settled.problem] : [])]
-			return { ...settled, problems }
+			const problems = [...e.problems.splice(0), ...(outcome.problem ? [outcome.problem] : [])]
+			if (problems.length > 0 && !outcome.problem) problems.push(`removed ${named(outcome.removed)}; ${unrecorded(pgid)}`)
+			return { pgid, removed: outcome.removed, problems }
 		}),
 	)
 	const problems = ended.flatMap((e) => (e.problems.length > 0 ? [`group ${e.pgid} ${e.problems.join("; ")}`] : []))
