@@ -1,7 +1,10 @@
 const VALIDITY_REQUEST_FAILURES = [
 	/** The manifest names no bridge, pins no enclave (`teeRegistry`, `teeL2Recipient`), or records no `registryArgs`. */
 	"MANIFEST_INCOMPLETE",
-	/** The claims are empty, the seed is zero, or a draft's field is out of its range; the error names none of them. */
+	/**
+	 * The claims are empty, the seed is zero, or a draft's field is out of its range; or a simulation reported an output
+	 * the token does not write. The error names none of the values.
+	 */
 	"INPUT_INVALID",
 	/** The factory holds no registration of the pool's asset: no hub took the asset yet. */
 	"NOT_REGISTERED",
@@ -9,9 +12,20 @@ const VALIDITY_REQUEST_FAILURES = [
 	"INSTANCE_NOT_FOUND",
 	/** An instance was not initialized with the arguments the deployment names, or carries immutables. */
 	"INSTANCE_MISMATCH",
-	/** The factory's register message or a claim's message is not in the anchor's L1→L2 tree. */
+	/**
+	 * The factory's register message or a claim's message is not in the anchor's L1→L2 tree, or a creating S1's signer
+	 * registration is not in the tree of the anchor's last archived block.
+	 */
 	"MESSAGE_NOT_IN_ANCHOR",
-	/** The signed S1's signature recovers no key, or another key than the one it names. */
+	/**
+	 * A spent note's creating transaction, or its S1's anchor, is not the anchor block or a block of the anchor's
+	 * archive: unknown to the node, later, or on another branch.
+	 */
+	"NOT_IN_ANCHOR",
+	/**
+	 * The signed S1's signature recovers no key, or another key than the one it names; or a spent note's creating
+	 * transaction published not exactly one well-formed S1 for the link.
+	 */
 	"S1_INVALID",
 	/** The enclave registry holds no registration message for the key that signed the S1. */
 	"SIGNER_UNREGISTERED",

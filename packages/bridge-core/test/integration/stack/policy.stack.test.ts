@@ -1,5 +1,4 @@
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
-import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { computeNoteHashNonce, computeUniqueNoteHash } from "@aztec-labs/stdlib/hash"
 import { claimNullifier } from "@pp/bridge-spec/aztec"
 import { siloedNullifier } from "@pp/bridge-spec/aztec/notes"
@@ -12,12 +11,9 @@ import { type Cosign, type ExitProof, settleData } from "../../../src/client/exi
 import { bridgeNode } from "../../../src/client/node-transport"
 import { s1In, settlePublicParts, settleRequestFor } from "../../../src/client/settle-request"
 import type { ExitTicket } from "../../../src/client/types"
-import { claimsValidityRequest, publishedS1, validityLinkOf, withS1 } from "../../../src/client/validity-request"
-import { rollupEndpointsOf } from "../../../src/generation-bindings"
-import { withOneOutputSeed } from "../../../src/output-seed"
-import { send, sender } from "./support/actors"
-import { exitKit, freshPayee, oneTransaction } from "./support/exit-kit"
-import { type PolicySigner, policySigner, withoutS1 } from "./support/policy-kit"
+import { sender } from "./support/actors"
+import { exitKit, freshPayee } from "./support/exit-kit"
+import { claimedWithS1, type PolicySigner, policySigner, withoutS1 } from "./support/policy-kit"
 import { standInRagequits } from "./support/stand-in-s1"
 
 const k = exitKit("policy")
@@ -47,25 +43,8 @@ async function cosignEach(c: Context, tickets: readonly ExitTicket[], proofs: re
 describe("the policy signer, out of process", () => {
 	it("TP1 claims: two bridged notes claimed in one transaction publish the signer's sealed S1, which lists exactly the transaction's claim nullifiers and notes", async () => {
 		await k.timed("TP1", async () => {
-			const { session, client, holder, receipts } = await k.bridged(100n, [40n, 30n])
-			const dev = k.dev()
+			const { holder, link, drafts, receipt } = await claimedWithS1(k, signer, 100n, [40n, 30n])
 			const node = bridgeNode(k.m.aztecNode)
-			const token = AztecAddress.fromStringUnsafe(k.m.bridge.token)
-			const seed = Fr.random()
-			const claims = withOneOutputSeed(
-				oneTransaction(await Promise.all(receipts.map((r) => client.claimPayload(session, r)))),
-				token,
-				seed,
-			)
-			const anchor = (await dev.wallet.simulateTx(claims, { from: holder.address })).publicInputs.constants.anchorBlockHeader
-			const { rollupVersion } = await rollupEndpointsOf(node)
-			const link = await validityLinkOf({ manifest: k.m, rollupVersion, reader: k.chain, node })
-			const drafts = await Promise.all(receipts.map((r) => client.claimInput(session, r)))
-			const request = await claimsValidityRequest(node, link, drafts, { recipient: holder.address, seed, anchor })
-			const answer = await signer.signValidity(request)
-			if (!answer.ok) throw new Error(`the policy signer refused the claims: ${answer.error}`)
-			const s1 = await publishedS1(k.chain, link.core.teeRegistry, answer.result)
-			const receipt = await send(dev, holder.address, await withS1(claims, token, s1))
 
 			// Read back from the chain: the S1 the transaction published, its signer, and the effects it lists.
 			const effect = (await receiptFor(node, receipt.txHash))?.txEffect

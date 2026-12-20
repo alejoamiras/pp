@@ -7,11 +7,11 @@ import { encodeValidityPayloadV1, VALIDITY_FIELDS_PER_LOG } from "@pp/bridge-spe
 import type { ValidityV1 } from "@pp/bridge-spec/aztec/validity"
 import type { SignedValidityV1 } from "@pp/tee-policy/policy-signer"
 import { s1Signer } from "@pp/tee-policy/s1"
-import { type Address, type Hex, parseAbi, type PublicClient } from "viem"
+import type { Address, Hex, PublicClient } from "viem"
 import { labelledTokenArtifact } from "../../artifacts"
 import { callPayload } from "../payload"
 import { fail } from "./errors"
-import { isLeafIndex } from "./ranges"
+import { registrationMessageOf } from "./tee-registry"
 
 const isString = (v: unknown): v is string => typeof v === "string"
 const isStrings = (v: unknown): v is Hex[] => Array.isArray(v) && v.every(isString)
@@ -37,8 +37,6 @@ function checkedS1(signed: SignedValidityV1): { s: SignedValidityV1; signer: Add
 	}
 }
 
-const REGISTRY_READS = parseAbi(["function $registrationMessages(address) view returns (bytes32 key, uint256 index)"])
-
 /**
  * `signed` as the transaction publishes it: with its signer's registration leaf on `teeRegistry`, read on L1.
  * The signer is the key the signature recovers by the portal's rule, and must be the one `signed` names.
@@ -52,14 +50,7 @@ export async function publishedS1(
 	signed: SignedValidityV1,
 ): Promise<ValidityV1> {
 	const { s, signer } = checkedS1(signed) ?? fail("S1_INVALID")
-	const [key, index] = await reader.readContract({
-		address: teeRegistry,
-		abi: REGISTRY_READS,
-		functionName: "$registrationMessages",
-		args: [signer],
-	})
-	if (BigInt(key) === 0n) fail("SIGNER_UNREGISTERED")
-	if (!isLeafIndex(index)) fail("NODE_INCONSISTENT")
+	const { index } = await registrationMessageOf(reader, teeRegistry, signer)
 	return { ...s, registrationLeafIndex: index }
 }
 

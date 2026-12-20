@@ -5,9 +5,12 @@
  */
 import * as net from "node:net"
 import { L1_TO_L2_MSG_TREE_HEIGHT } from "@aztec-labs/constants"
+import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
-import type { SettleRequestV2, SignedValidityV1, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
+import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import type { TxHash } from "@aztec-labs/stdlib/tx"
+import type { CreatedNote, SettleRequestV2, SignedValidityV1, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
 import { SettleV2Schema } from "@pp/tee-policy/requests"
 import { openResponse, sealRequest } from "@pp/tee-seal"
 import { type Address, createPublicClient, type Hex, hexToBytes, http, keccak256, parseAbi } from "viem"
@@ -18,8 +21,11 @@ import type { Cosign } from "../../../../src/client/exits-chain"
 import { bridgeNode } from "../../../../src/client/node-transport"
 import type { SettlePublicParts } from "../../../../src/client/settle-request"
 import { readTeePin, teePinInputOf } from "../../../../src/client/tee-pin"
+import { claimsValidityRequest, outputsOf, publishedS1, validityLinkOf, withS1 } from "../../../../src/client/validity-request"
 import { rollupEndpointsOf } from "../../../../src/generation-bindings"
-import { fundedIndex, oweBeats } from "./actors"
+import { withOneOutputSeed } from "../../../../src/output-seed"
+import { fundedIndex, oweBeats, send } from "./actors"
+import { type exitKit, oneTransaction } from "./exit-kit"
 import type { AttachedStack } from "./stack"
 
 /** A signer's answer: what it signed, or the code it refused with (its own or its host's). */
@@ -165,4 +171,44 @@ export function withoutS1(parts: Omit<SettlePublicParts, "effect">): SettleReque
 	const archive = { header: txEffectsHints.txBlockHeader, siblingPath: w.siblingPath }
 	const leaf = MembershipWitness.empty(L1_TO_L2_MSG_TREE_HEIGHT)
 	return { ...parts, anchor: archive, reg: { archive, leaf } }
+}
+
+/**
+ * A note the harness holds for its owner, with the transaction that created it. Test-only: PXE 6.0 lists no notes, and
+ * a production wallet resolves its own spends.
+ */
+export type StoredNote = { note: CreatedNote; t0: TxHash }
+
+/**
+ * `k.bridged`'s notes, claimed in one sponsored transaction that publishes `signer`'s S1 for it. The simulation's
+ * outputs must be the request's (claim i mints output i under the transaction's seed), or the case fails here.
+ */
+export async function claimedWithS1(
+	k: ReturnType<typeof exitKit>,
+	signer: Pick<PolicySigner, "signValidity">,
+	deposit: bigint,
+	values: readonly bigint[],
+) {
+	const { receipts, ...rest } = await k.bridged(deposit, values)
+	const { client, session, holder } = rest
+	const dev = k.dev()
+	const token = AztecAddress.fromStringUnsafe(k.m.bridge.token)
+	const seed = Fr.random()
+	const calls = oneTransaction(await Promise.all(receipts.map((r) => client.claimPayload(session, r))))
+	const claims = withOneOutputSeed(calls, token, seed)
+	const simulation = await dev.wallet.simulateTx(claims, { from: holder.address })
+	const anchor = simulation.publicInputs.constants.anchorBlockHeader
+	const node = bridgeNode(k.m.aztecNode)
+	const { rollupVersion } = await rollupEndpointsOf(node)
+	const link = await validityLinkOf({ manifest: k.m, rollupVersion, reader: k.chain, node })
+	const drafts = await Promise.all(receipts.map((r) => client.claimInput(session, r)))
+	const request = await claimsValidityRequest(node, link, drafts, { recipient: holder.address, seed, anchor })
+	const reported = outputsOf(simulation, token)
+	if (jsonStringify(reported) !== jsonStringify(request.outputs)) throw new Error("the simulation wrote other outputs than the request")
+	const answer = await signer.signValidity(request)
+	if (!answer.ok) throw new Error(`the policy signer refused the claims: ${answer.error}`)
+	const s1 = await publishedS1(k.chain, link.core.teeRegistry, answer.result)
+	const receipt = await send(dev, holder.address, await withS1(claims, token, s1))
+	const notes: StoredNote[] = request.outputs.map((note) => ({ note, t0: receipt.txHash }))
+	return { ...rest, link, drafts, receipt, notes }
 }
