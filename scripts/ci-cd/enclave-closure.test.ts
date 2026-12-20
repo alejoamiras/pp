@@ -104,6 +104,7 @@ describe("enclave package store", () => {
 		)
 		const pruned: string[] = []
 		const own = new Set<string>()
+		const bundled = new Set<string>()
 		let fromPackages = 0
 		const build = await Bun.build({
 			entrypoints,
@@ -118,8 +119,9 @@ describe("enclave package store", () => {
 							if (isPruned(packageOf(path))) pruned.push(`${importer.slice(ROOT.length + 1)} imports ${path}`)
 							return undefined
 						})
-						b.onLoad({ filter: /\.ts$/ }, ({ path }) => {
-							if (!path.includes("/node_modules/")) own.add(path)
+						b.onLoad({ filter: /.*/ }, ({ path }) => {
+							bundled.add(path)
+							if (path.endsWith(".ts") && !path.includes("/node_modules/")) own.add(path)
 							return undefined
 						})
 					},
@@ -129,6 +131,9 @@ describe("enclave package store", () => {
 		expect(build.logs.map(String)).toEqual([])
 		expect(fromPackages).toBeGreaterThan(0)
 		expect(pruned).toEqual([])
+		// The local host and its HTTP front live in bridge-core, which no file the image runs may reach, by path or package.
+		expect([...bundled].some((path) => path.includes("/node_modules/"))).toBe(true)
+		expect([...bundled].filter((path) => /\/(packages|@pp)\/bridge-core\//.test(path))).toEqual([])
 		// The bundler follows static imports only: what the image's own sources load past them is listed and checked.
 		const loads = Object.fromEntries(
 			[...own]

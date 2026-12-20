@@ -91,7 +91,7 @@ export const portRefuses = (port: number) =>
 		s.once("error", () => resolve(true))
 	})
 
-const ownedBy = (row: RegistryRow, runId: string) => [runId, `${runId}-pool`, `${runId}-bot`].includes(row.owner)
+const ownedBy = (row: RegistryRow, runId: string) => [runId, `${runId}-pool`, `${runId}-bot`, `${runId}-signer`].includes(row.owner)
 
 /** A live group's members with their `/proc` state, so a failure shows what kept it running. */
 const describeMembers = (pgid: number) =>

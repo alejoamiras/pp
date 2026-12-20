@@ -34,14 +34,16 @@ export type LocalTeeOptions = { l1Rpc: string; aztecNode: string; deployerKey: H
 
 /**
  * Deploys `MockCertManager`, `MockNitroValidator` and a `TeeRegistry` pinning `keccak256(LOCAL_PCR0)` on the
- * rollup the node follows, all from `deployerKey`, then registers `LocalEnclave(DEV_ENCLAVE_KEY)` with a mock
- * attestation stamped at the chain's latest block. Every send moves the deployer's nonce, so a generation
+ * rollup the node follows, all from `deployerKey`, then, unless `devEnclave` is false, registers
+ * `LocalEnclave(DEV_ENCLAVE_KEY)` with a mock attestation stamped at the chain's latest block. Without it the registry
+ * holds no key until one is registered: the experimental generation's holds its policy signer's alone, so no co-signer
+ * that skips the policy is taken. Every send moves the deployer's nonce, so a generation
  * deployed from the same key must predict its factory only after this resolves.
- * @returns the registry, once it reports the dev enclave registered
+ * @returns the registry, once it reports the dev enclave registered when one is
  * @throws Error before any request when `l1Rpc` is not loopback, and before any send when the chain it
  *   answers for is not 31337
  */
-export async function deployLocalTeeRegistry(o: LocalTeeOptions): Promise<Address> {
+export async function deployLocalTeeRegistry(o: LocalTeeOptions, { devEnclave = true } = {}): Promise<Address> {
 	if (!isLoopbackRpc(o.l1Rpc)) throw new Error(`the mock enclave registry deploys over a loopback RPC only, not ${o.l1Rpc}`)
 	const account = privateKeyToAccount(o.deployerKey)
 	const l1 = { ...createL1Clients({ chain: sandboxChain(o.l1Rpc), rpcUrl: o.l1Rpc, account }), account } as unknown as L1Ctx
@@ -59,7 +61,7 @@ export async function deployLocalTeeRegistry(o: LocalTeeOptions): Promise<Addres
 		BigInt(info.rollupVersion),
 		LOCAL_TEE_L2_RECIPIENT,
 	])
-	await registerDevEnclave(l1, validator, registry)
+	if (devEnclave) await registerDevEnclave(l1, validator, registry)
 	return registry
 }
 

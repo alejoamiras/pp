@@ -278,6 +278,58 @@ jobs:
             --reporter=json --outputFile.json="$GITHUB_WORKSPACE/unit.json"
           bun scripts/check-cases.ts bridge "${reports[@]}" "$GITHUB_WORKSPACE/unit.json"
 
+  stack-x:
+    # The experimental generation (`demo --experimental`): the policy cases against the stack's own
+    # signer, reached through its loopback HTTP front as a page reaches it, and the app path's claims.
+    # One stack this job boots and stops; the default stack's jobs above never pass the flag.
+    name: experimental stack (STACK-X)
+    needs: changes
+    if: needs.changes.outputs.stack == 'true'
+    runs-on: ubuntu-latest
+    # The step's 19 plus 6 for setup.
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-bun
+
+      - uses: ./.github/actions/setup-aztec
+
+      - uses: ./.github/actions/ppv2-fetch
+
+      - uses: ./.github/actions/bridge-evm-build
+
+      - name: Policy and app-path cases
+        # The bridge shards' bound until a CI run measures this step; it took 6.7 min on a fast host.
+        timeout-minutes: 19
+        working-directory: packages/bridge-core
+        # A case skipped, filtered or renamed fails check-cases, so the experimental stack must carry its signer.
+        run: |
+          start=$(date +%s)
+          set +e
+          bun run test:integration:stack --experimental test/integration/stack/policy.stack.test.ts \
+            --reporter=verbose --reporter=json --outputFile.json="$GITHUB_WORKSPACE/stack-x.json" 2>&1 | tee "$GITHUB_WORKSPACE/stack-x.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          echo "stack-x wall-clock: $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$status" -eq 0 ] || exit "$status"
+          bun scripts/check-cases.ts stack-x "$GITHUB_WORKSPACE/stack-x.json"
+
+      - name: Upload stack logs on failure
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: stack-x-logs
+          path: |
+            stack-x.log
+            stack-x.json
+            ~/.cache/pp/bridge-sandbox/logs/*.log
+            ~/.cache/pp/asp-bot/logs/*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
   asp-bot:
     # Every asp-bot integration file, in one vitest run against one stack this job boots and stops
     # (packages/asp-bot/scripts/with-stack.ts). The files run one after another.
@@ -367,7 +419,7 @@ jobs:
   status:
     name: local-stack-status
     if: always()
-    needs: [changes, stack, bridge-stack, bridge-cases, asp-bot]
+    needs: [changes, stack, bridge-stack, bridge-cases, stack-x, asp-bot]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -381,4 +433,5 @@ jobs:
           bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.stack.result }}"
           bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.bridge-stack.result }}"
           bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.bridge-cases.result }}"
+          bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.stack-x.result }}"
           bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.asp-bot.result }}"

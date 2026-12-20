@@ -52,6 +52,7 @@ import { windowedLogs } from "./resolve"
 import type { ClientTiming } from "./timing"
 import { onceFulfilled } from "./once"
 import type { ExitTicket } from "./types"
+import type { PolicyExitCosigner } from "./policy-signer"
 
 const EXIT_SETTLED = getAbiItem({ abi: PROCESSOR_PORTAL_ABI, name: "ExitSettled" })
 
@@ -63,6 +64,7 @@ export type ExitProof = ExitWitness & { numCheckpointsInEpoch: bigint; leafIndex
 
 /** An enclave's 65-byte signature over a cosign v2 digest (`@pp/bridge-spec/cosign`). */
 export type ExitCosigner = { signExit(c: CosignExitV2): Promise<Hex> }
+export type { PolicyExitCosigner }
 
 /** The portal's last settle argument. */
 export type Cosign = { checkpointNumber: bigint; exitId: Hex; signature: Hex }
@@ -94,8 +96,11 @@ export type ExitContext = {
 	reader: ExitReader
 	node: ExitNode
 	timing: ClientTiming
-	/** Without one, a settle that would send fails with `COSIGNER_MISSING`: no portal pays an unsigned exit. */
-	cosigner?: ExitCosigner
+	/**
+	 * Without one, a settle that would send fails with `COSIGNER_MISSING`: no portal pays an unsigned exit. A blind one
+	 * (`signExit`) is taken only by a local dev signer; a policy one checks each exit from its settle request.
+	 */
+	cosigner?: ExitCosigner | PolicyExitCosigner
 	/** Proves a ticket's transaction effect at the anchor its events were read at. */
 	effects: Pick<EffectAnchorer, "anchored" | "ancestor">
 }
@@ -390,11 +395,13 @@ export async function provenArchiveAt(
  * The co-signature for settling `t` with `w`, against the proven archive at `w.at`, the header the witness was
  * built at. The Outbox root proving the ticket is there, so the checkpoint holding its transaction is proven and
  * in that archive; the root may cover only part of its epoch. The exit id is the ticket's own (`ticketExitId`);
- * the digest names no Outbox leaf, so the signature would pay at any leaf carrying the message.
+ * the digest names no Outbox leaf, so the signature would pay at any leaf carrying the message. A policy co-signer
+ * builds its own settle request for `t` at `w.at` and derives the exit id from the proven effect.
  * @throws BridgeClientError `COSIGNER_MISSING` without a cosigner, before any read
  */
 async function cosignFor(c: ExitContext, t: ExitTicket, w: ExitProof): Promise<Cosign> {
 	if (!c.cosigner) throw new BridgeClientError("COSIGNER_MISSING")
+	if ("cosignTicket" in c.cosigner) return c.cosigner.cosignTicket(t, w.at)
 	const { teeRegistry, checkpointNumber, archiveRoot } = await provenArchiveAt(c, w.at)
 	const messageHash = exitMessageHash(c.deployment, t).toString() as Hex
 	// The client names the exit id and message here, which only a blind local signer may accept: a policy signer

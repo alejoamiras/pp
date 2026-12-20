@@ -29,9 +29,10 @@ afterAll(async () => {
 })
 
 /** `signer`, closed when the file ends. */
-async function kept(signer: Promise<PolicySigner>): Promise<PolicySigner> {
-	signers.push(await signer)
-	return signers.at(-1)!
+async function kept<S extends PolicySigner>(signer: Promise<S>): Promise<S> {
+	const s = await signer
+	signers.push(s)
+	return s
 }
 
 type Context = Awaited<ReturnType<typeof k.settleContext>>
