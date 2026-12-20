@@ -19,6 +19,9 @@ export async function serveWorker(port: MessagePort, policy: EnclavePolicy): Pro
 	// Nothing the enclave runs proves or commits, so it loads no SRS: no CRS file and no download. A one-point SRS is not
 	// an option either: bb.js fetches one point compressed, and its WASM refuses a compressed buffer under 4 MiB.
 	await Barretenberg.initSingleton({ backend: BackendType.Wasm, threads: 1, skipSrsInit: true })
+	// bb.js keeps its first sync instance, and the policy's imports make one as the thread loads, on bb.js's default
+	// backend: a native `bb` process wherever bb.js finds its binary, Wasm in the image, which deletes that binary. This
+	// request picks the backend only if no import has made one.
 	await BarretenbergSync.initSingleton({ backend: BackendType.Wasm })
 
 	const { material } = fromWorkerData(workerData as EnclaveWorkerData)
