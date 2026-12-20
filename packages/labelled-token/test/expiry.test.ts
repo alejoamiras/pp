@@ -34,6 +34,7 @@ describe("expiry", () => {
 	// `SPEND_WINDOW` through the debit, which no branch skips. A screened path that stops reading the registry at its
 	// anchor must set the expiry itself, and this list fails until it says how.
 	test("is SPEND_WINDOW on every screened entry point, through its debit's label check", () => {
+		expect(labelCheck.match(/\bglobal SPEND_WINDOW\b[^;]*;/g)).toEqual(["global SPEND_WINDOW: u64 = 600;"])
 		const single = ["burn_checked_for_exit", "pay_label", "transfer_private", "unshield"]
 		const pair = ["burn_checked_pair", "transfer_private_pair", "unshield_pair"]
 		expect(callers(all, "_checked_debit")).toEqual(single.map((f) => `${TOKEN}:${f}`))

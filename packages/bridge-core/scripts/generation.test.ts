@@ -94,17 +94,17 @@ const HUB_LOCKS = {
 	locked: new DelayedPublicMutableValues(ScheduledValueChange.empty(1), new ScheduledDelayChange(86_400n, UPDATE_DELAY, 1_000n)),
 	unlocked: DelayedPublicMutableValues.empty(1),
 	updating: new DelayedPublicMutableValues(
-		new ScheduledValueChange([Fr.ZERO], [new Fr(7n)], 10n ** 12n),
+		new ScheduledValueChange([Fr.ZERO], [new Fr(7n)], 2n ** 32n - 1n),
 		new ScheduledDelayChange(86_400n, UPDATE_DELAY, 1_000n),
 	),
 }
 
 /**
- * The instance registry's storage: `lock` for every address the node was asked for as a contract, zero elsewhere. A
- * read of any other contract's storage fails, so a misdirected read cannot pass.
+ * The instance registry's storage: `lock` for every hub the chain carries (one the node was asked for as a contract,
+ * or a crashed run's), zero elsewhere. A read of any other contract's storage fails, so a misdirected read cannot pass.
  */
-function registryStorage(lock: DelayedPublicMutableValues) {
-	const lookedUp = new Set<string>()
+function registryStorage(lock: DelayedPublicMutableValues, hubs: readonly string[]) {
+	const lookedUp = new Set<string>(hubs)
 	const read = async (_block: "latest", contract: AztecAddress, slot: Fr) => {
 		if (!contract.equals(ProtocolContractAddress.ContractInstanceRegistry)) throw new Error(`unexpected storage read on ${contract}`)
 		for (const address of lookedUp) {
@@ -206,7 +206,7 @@ function fakeChain(startNonce: bigint, predictedAt = startNonce, opts: ChainOpti
 				},
 			}) as never,
 	)
-	const storage = registryStorage(HUB_LOCKS[opts.hubLock ?? "locked"])
+	const storage = registryStorage(HUB_LOCKS[opts.hubLock ?? "locked"], opts.factoryHub ? [opts.factoryHub] : [])
 	const l2 = {
 		wallet: freshWallet(),
 		node: {
@@ -348,7 +348,7 @@ describe("deployGeneration — crash-resume at every journalled step", () => {
 		answerReads(clean)
 		const reference = await deployGeneration(clean.l1, clean.l2, inputs, full)
 
-		for (let crashAfter = 1; crashAfter < full.steps.length; crashAfter++) {
+		for (let crashAfter = 1; crashAfter <= full.steps.length; crashAfter++) {
 			const partial = openDeployJournal(join(dir, `crash-${crashAfter}.jsonl`))
 			for (const step of full.steps.slice(0, crashAfter)) partial.append(step)
 			// The chain state after the crash: every L1 deploy that was journalled has consumed its nonce.
@@ -566,11 +566,14 @@ describe("deployGeneration — the hub's class-update lock", () => {
 			["updating", /hub .*class update is scheduled/],
 		] as const) {
 			const chain = fakeChain(5n, 5n, { hubLock })
+			const journal = openDeployJournal(join(dir, `${hubLock}.jsonl`))
 			answerReads(chain)
-			await expect(
-				deployGeneration(chain.l1, chain.l2, inputs, openDeployJournal(join(dir, `${hubLock}.jsonl`))),
+			await expect(deployGeneration(chain.l1, chain.l2, inputs, journal), hubLock).rejects.toThrow(error)
+			// A resumed run would otherwise take the journalled hub as its own.
+			expect(
+				journal.steps.map((s) => s.kind),
 				hubLock,
-			).rejects.toThrow(error)
+			).not.toContain("hub-deployed")
 		}
 	})
 })

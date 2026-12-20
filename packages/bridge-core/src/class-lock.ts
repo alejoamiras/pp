@@ -1,4 +1,4 @@
-/** Whether an instance holds the class-update lock every pool contract sets in its constructor. */
+/** Whether an instance holds the class-update lock the hub and token constructors set. */
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { ProtocolContractAddress } from "@aztec-labs/protocol-contracts"
 import { DelayedPublicMutableValues, DelayedPublicMutableValuesWithHash } from "@aztec-labs/stdlib/delayed-public-mutable"

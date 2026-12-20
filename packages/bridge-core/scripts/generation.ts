@@ -346,6 +346,7 @@ async function deployHub(
 	).send(l2.deployOpts as never)) as unknown as { receipt: { txHash: unknown } }
 	const deployed = await l2.node.getContract(instance.address)
 	if (!deployed) throw new Error(`hub ${instance.address.toString()} is not deployed at its derived address — the salt or args diverged`)
+	await assertClassLocked(l2.node, instance.address.toString(), "deployed hub")
 	console.log(`  TokenBridgeHub: ${instance.address.toString()}`)
 	journal.append({ kind: "hub-deployed", hub: instance.address.toString(), salt: salt.toString(), txHash: String(sent.receipt.txHash) })
 }

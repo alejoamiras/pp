@@ -13,6 +13,8 @@ import { assertClassLocked, UPDATE_DELAY } from "./class-lock"
 const INSTANCE = `0x00${"42".repeat(31)}`
 /** The protocol's delay an instance holds before it sets its own. */
 const DEFAULT_DELAY = 86_400n
+/** The latest time the registry can schedule a change for: its timestamps are 32 bits. */
+const LAST_TIMESTAMP = 2n ** 32n - 1n
 
 /** A node whose protocol registry holds `values` for `INSTANCE`, and nothing anywhere else. */
 async function nodeWith(values?: DelayedPublicMutableValues) {
@@ -53,12 +55,12 @@ describe("assertClassLocked", () => {
 
 	// A decrease is scheduled, not immediate: the delay still in force is UPDATE_DELAY, but it is leaving.
 	it("refuses a scheduled change away from UPDATE_DELAY", async () => {
-		const node = await nodeWith(new DelayedPublicMutableValues(noUpdate(), delay(UPDATE_DELAY, 600n, 10n ** 12n)))
+		const node = await nodeWith(new DelayedPublicMutableValues(noUpdate(), delay(UPDATE_DELAY, 600n, LAST_TIMESTAMP)))
 		await expect(assertClassLocked(node, INSTANCE, "hub")).rejects.toThrow(/update delay/)
 	})
 
 	it("refuses an instance with a class update scheduled, however far off", async () => {
-		const update = new ScheduledValueChange([Fr.ZERO], [new Fr(7n)], 10n ** 12n)
+		const update = new ScheduledValueChange([Fr.ZERO], [new Fr(7n)], LAST_TIMESTAMP)
 		const node = await nodeWith(new DelayedPublicMutableValues(update, delay(DEFAULT_DELAY, UPDATE_DELAY)))
 		await expect(assertClassLocked(node, INSTANCE, "hub")).rejects.toThrow(/hub .* class update/)
 	})

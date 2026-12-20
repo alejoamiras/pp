@@ -1,4 +1,4 @@
-//! The class-update lock every pool contract sets in its constructor.
+//! The class-update lock the hub and token constructors set.
 
 use aztec::{
     context::PublicContext,

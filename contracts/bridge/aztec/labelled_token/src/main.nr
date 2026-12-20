@@ -425,8 +425,9 @@ pub contract LabelledToken {
     /// transaction carries at most one: decoders refuse a second header under the tag.
     #[external("private")]
     fn emit_validity() {
-        // Safety: data availability only. Readers recompute the payload hash and check the S1's signature over the
-        // payload, so a prover that publishes another payload publishes an S1 nobody accepts.
+        // Safety: data availability only. Readers check what is published as an S1 on its own (its signature over the
+        // body, its signer's registration, its lists against this transaction), so another payload passes only as an
+        // S1 those checks accept.
         let loaded = unsafe { load_validity_payload(self.address) };
         assert(loaded.is_some(), "no validity payload");
         let payload = loaded.unwrap();
