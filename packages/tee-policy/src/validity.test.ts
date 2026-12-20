@@ -1,0 +1,304 @@
+import { readFileSync } from "node:fs"
+import { L1_TO_L2_MSG_TREE_HEIGHT } from "@aztec-labs/constants"
+import { Fr } from "@aztec-labs/foundation/curves/bn254"
+import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
+import { type ContractArtifact, FunctionSelector, getAllFunctionAbis, loadContractArtifact } from "@aztec-labs/stdlib/abi"
+import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import { computeContractAddressFromInstance, computeInitializationHashFromEncodedArgs } from "@aztec-labs/stdlib/contract"
+import { PublicKeys } from "@aztec-labs/stdlib/keys"
+import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
+import { toWord, utf8 } from "@pp/bridge-spec/aztec/register-hash"
+import { describe, expect, it } from "vitest"
+import { type ClaimsChange, claimsWorld, type Deposit, expectedLists, METADATA, withEveryPart } from "../fixtures/claims-world"
+import { largestSettleRequest, SYNTHETIC_CORE, settleWorld } from "../fixtures/synthetic"
+import { slotOf } from "../fixtures/wire"
+import { TxEffectsAtAnchorHintsSchema } from "./hints"
+import { HUB_CONSTRUCTOR, TOKEN_CONSTRUCTOR } from "./link"
+import type { InstancePreimage, ValidityRequestV1 } from "./policy-signer"
+import { CLAIM_REFUSALS, KIND_REFUSALS, LINK_REFUSALS, ValidityRefusedError } from "./refusals"
+import { MAX_WIRE_STRING } from "./bounds"
+import { CompleteAddressSchema, SettleRequestV2Schema, SpentNoteSchema, ValidityRequestV1Schema } from "./requests"
+import { checkValidity, PRIVATE_BALANCES_SLOT } from "./validity"
+
+type Hex = `0x${string}`
+
+const refusal = (req: ValidityRequestV1): Promise<string | undefined> =>
+	checkValidity(req).then(
+		() => undefined,
+		(e) => (e instanceof ValidityRefusedError ? e.code : `threw ${e}`),
+	)
+
+const artifact = (path: string): ContractArtifact =>
+	loadContractArtifact(JSON.parse(readFileSync(new URL(`../../../contracts/bridge/aztec/${path}`, import.meta.url), "utf8")))
+
+const CLASSES = {
+	hub: artifact("token_bridge_hub/target/token_bridge_hub_contract-TokenBridgeHub.json"),
+	token: artifact("labelled_token/target/labelled_token-LabelledToken.json"),
+}
+const world = (deposits?: Deposit[] | number, change?: ClaimsChange) => claimsWorld(CLASSES, deposits, change)
+
+const constructorSelector = async (artifact: ContractArtifact) => {
+	const c = getAllFunctionAbis(artifact).find((f) => f.name === "constructor")!
+	return (await FunctionSelector.fromNameAndParameters(c.name, c.parameters)).toString()
+}
+
+/** `r` with a hub preimage changed by `change`, and `core.hub` moved to wherever the changed preimage derives. */
+async function rehomed(r: ValidityRequestV1, change: Partial<InstancePreimage>): Promise<ValidityRequestV1> {
+	const p = { ...r.proof.hubPreimage, ...change }
+	const hub = await computeContractAddressFromInstance({
+		version: 2,
+		salt: p.salt,
+		deployer: p.deployer,
+		originalContractClassId: p.contractClassId,
+		initializationHash: await computeInitializationHashFromEncodedArgs(HUB_CONSTRUCTOR, p.constructorArgs),
+		immutablesHash: Fr.ZERO,
+		publicKeys: p.publicKeys,
+	})
+	return { ...r, core: { ...r.core, hub: hub.toString() as Hex }, proof: { ...r.proof, hubPreimage: p } }
+}
+
+/** An address no Grumpkin point has for its x. */
+async function pointless(): Promise<AztecAddress> {
+	for (let x = 1n; ; x++) {
+		const a = AztecAddress.fromBigIntUnsafe(x)
+		if (!(await a.isValid())) return a
+	}
+}
+
+/** `req` as the wallet sends it, changed at each path, and parsed as the enclave parses it: a parse that throws refuses. */
+function onTheWire(req: ValidityRequestV1, changes: readonly (readonly [readonly (string | number)[], unknown])[] = []) {
+	const wire = JSON.parse(jsonStringify(req))
+	for (const [path, value] of changes) slotOf(wire, [...path]).set(value)
+	return ValidityRequestV1Schema.safeParseAsync(wire).catch(() => ({ success: false as const, data: undefined }))
+}
+
+const word = (n: bigint) => n.toString(16).padStart(64, "0")
+
+describe("checkValidity, claims", () => {
+	it("signs a batch of claims: each message's siloed nullifier and each mint's siloed note hash, as the client derives them", async () => {
+		const w = await world(3)
+		const body = await checkValidity(w.request)
+		expect(body).toEqual({
+			linkHash: linkHashV1(w.core),
+			anchorBlockHash: (await w.anchor.hash()).toString(),
+			...(await expectedLists(w)),
+			exitMessageHashes: [],
+		})
+	})
+
+	it("derives the hub and token as the compiled classes do, and lists notes in their balance slot", async () => {
+		expect(HUB_CONSTRUCTOR.toString()).toBe(await constructorSelector(CLASSES.hub))
+		expect(TOKEN_CONSTRUCTOR.toString()).toBe(await constructorSelector(CLASSES.token))
+		const slot = (CLASSES.token as unknown as { storageLayout: Record<string, { slot: Fr }> }).storageLayout.private_balances!.slot
+		expect(slot.toBigInt()).toBe(PRIVATE_BALANCES_SLOT)
+	})
+
+	it("refuses every request that does not fit its kind or its deployment, with the first check's code", async () => {
+		const w = await world(2)
+		const r = w.request
+		const other = await AztecAddress.random()
+		const [c0, c1] = r.claims as [ValidityRequestV1["claims"][0], ValidityRequestV1["claims"][0]]
+		const [o0, o1] = r.outputs as [ValidityRequestV1["outputs"][0], ValidityRequestV1["outputs"][0]]
+		const sentElsewhere = await world(w.deposits, {
+			sentFrom: { portal: "0x00000000000000000000000000000000000b0b0b", chainId: 31337n },
+		})
+		const registeredElsewhere = await world(w.deposits, { registeredPortal: "0x00000000000000000000000000000000000b0b0b" })
+		const zeroLabel = await world([{ ...w.deposits[0]!, label: 0n }])
+		const twin = await world([w.deposits[0]!, { ...w.deposits[0]!, nullifier: w.deposits[0]!.nullifier + 1n }])
+		const wide = { ...METADATA, nameWord: `0x01${METADATA.nameWord.slice(4)}` as Hex }
+		const widelyRegistered = await world(w.deposits, { registeredMetadata: wide })
+		const [factory, preimage] = [w.hubArgs[1]!, r.proof.hubPreimage]
+		const otherWord = toWord(utf8("Other"))
+		const exit = {
+			kind: "screened" as const,
+			payee: "0x00000000000000000000000000000000000000ee" as Hex,
+			parts: [{ label: c0.label, amount: 1n }],
+		}
+		const hubWith = (change: Partial<InstancePreimage>): ValidityRequestV1 => ({
+			...r,
+			proof: { ...r.proof, hubPreimage: { ...preimage, ...change } },
+		})
+		const cases: [string, ValidityRequestV1, string][] = [
+			["a ragequit", { ...r, kind: "ragequit" }, "S1_KIND_UNSIGNED"],
+			["a screened request", { ...r, kind: "screened" }, "S1_KIND_UNSIGNED"],
+			["no claim", { ...r, claims: [], outputs: [] }, "S1_KIND_PARTS"],
+			["a spend beside the claims", { ...r, spends: [{} as ValidityRequestV1["spends"][0]] }, "S1_KIND_PARTS"],
+			["an exit beside the claims", { ...r, exits: [exit] }, "S1_KIND_PARTS"],
+			["an ASP part beside the claims", { ...r, asp: { liveness: undefined as never, members: [] } }, "S1_KIND_PARTS"],
+			["a rollup version no actor names", { ...r, core: { ...r.core, rollupVersion: 2n ** 53n } }, "S1_LINK_MALFORMED"],
+			[
+				"a hub preimage under another salt",
+				{ ...r, proof: { ...r.proof, hubPreimage: { ...r.proof.hubPreimage, salt: new Fr(7n) } } },
+				"S1_LINK_HUB",
+			],
+			[
+				"a factory word past an L1 address, under the hub it derives",
+				await rehomed(r, { constructorArgs: [w.hubArgs[0]!, new Fr(factory.toBigInt() + (1n << 160n)), w.hubArgs[2]!] }),
+				"S1_LINK_HUB",
+			],
+			["a hub preimage by another deployer", hubWith({ deployer: other }), "S1_LINK_HUB"],
+			["a hub preimage of another class", hubWith({ contractClassId: new Fr(0xc1a55n) }), "S1_LINK_HUB"],
+			["a hub preimage under other keys", hubWith({ publicKeys: await PublicKeys.random() }), "S1_LINK_HUB"],
+			["a hub for another token class", hubWith({ constructorArgs: [new Fr(1n), factory, w.hubArgs[2]!] }), "S1_LINK_HUB"],
+			["a hub for another registry", hubWith({ constructorArgs: [w.hubArgs[0]!, factory, new Fr(1n)] }), "S1_LINK_HUB"],
+			["another chain", { ...r, core: { ...r.core, chainId: 1n } }, "S1_LINK_REGISTER"],
+			["another rollup", { ...r, core: { ...r.core, rollupVersion: 2n } }, "S1_LINK_REGISTER"],
+			["a chain no actor names", { ...r, core: { ...r.core, chainId: 2n ** 53n } }, "S1_LINK_MALFORMED"],
+			[
+				"a portal the factory did not register",
+				{ ...r, core: { ...r.core, portal: "0x00000000000000000000000000000000000b0b0b" } },
+				"S1_LINK_REGISTER",
+			],
+			["a registration naming another portal", registeredElsewhere.request, "S1_LINK_REGISTER"],
+			["other metadata", { ...r, proof: { ...r.proof, metadata: { ...r.proof.metadata, decimals: 18 } } }, "S1_LINK_REGISTER"],
+			["another ERC-20", { ...r, proof: { ...r.proof, erc20: "0x00000000000000000000000000000000000e2000" } }, "S1_LINK_REGISTER"],
+			["another name", { ...r, proof: { ...r.proof, metadata: { ...METADATA, nameWord: otherWord } } }, "S1_LINK_REGISTER"],
+			["another symbol", { ...r, proof: { ...r.proof, metadata: { ...METADATA, symbolWord: otherWord } } }, "S1_LINK_REGISTER"],
+			["a registered word wider than the factory writes", widelyRegistered.request, "S1_LINK_REGISTER"],
+			["the registration at another leaf", { ...r, proof: { ...r.proof, register: c0.message } }, "S1_LINK_REGISTER"],
+			["a token the hub does not derive", { ...r, core: { ...r.core, token: other.toString() as Hex } }, "S1_LINK_TOKEN"],
+			["a claim to no address", { ...r, claims: [c0, { ...c1, recipient: await pointless() }] }, "S1_CLAIM_RECIPIENT"],
+			["a claim by another recipient", { ...r, claims: [{ ...c0, recipient: other }, c1] }, "S1_CLAIM_MESSAGE"],
+			["a claim under another label", { ...r, claims: [c0, { ...c1, label: new Fr(c1.label.toBigInt() + 1n) }] }, "S1_CLAIM_MESSAGE"],
+			["a claim of another amount", { ...r, claims: [{ ...c0, amount: c0.amount + 1n }, c1] }, "S1_CLAIM_MESSAGE"],
+			["a claim past a u128", { ...r, claims: [{ ...c0, amount: 2n ** 128n }, c1] }, "S1_CLAIM_MESSAGE"],
+			["a claim under another salt", { ...r, claims: [{ ...c0, salt: new Fr(c0.salt.toBigInt() + 1n) }, c1] }, "S1_CLAIM_MESSAGE"],
+			["a claim of another nullifier", { ...r, claims: [{ ...c0, nullifier: new Fr(1n) }, c1] }, "S1_CLAIM_MESSAGE"],
+			["a claim of another change", { ...r, claims: [c0, { ...c1, changePrecommitment: new Fr(1n) }] }, "S1_CLAIM_MESSAGE"],
+			["a claim of no amount", { ...r, claims: [{ ...c0, amount: 0n }, c1] }, "S1_CLAIM_MESSAGE"],
+			["a claim at another claim's leaf", { ...r, claims: [{ ...c0, message: c1.message }, c1] }, "S1_CLAIM_MESSAGE"],
+			["messages from another portal", sentElsewhere.request, "S1_CLAIM_MESSAGE"],
+			["a mint to another owner", { ...r, outputs: [{ ...o0, owner: other }, o1] }, "S1_CLAIM_OUTPUT"],
+			["a mint under another label", { ...r, outputs: [o0, { ...o1, label: c0.label }] }, "S1_CLAIM_OUTPUT"],
+			["a mint of another amount", { ...r, outputs: [{ ...o0, value: o0.value - 1n }, o1] }, "S1_CLAIM_OUTPUT"],
+			["mints out of order", { ...r, outputs: [o1, o0] }, "S1_CLAIM_OUTPUT"],
+			["a missing mint", { ...r, outputs: [o0] }, "S1_CLAIM_OUTPUT"],
+			["an extra note", { ...r, outputs: [o0, o1, o1] }, "S1_CLAIM_OUTPUT"],
+			["one claim twice", { ...r, claims: [c0, c0], outputs: [o0, { ...o0, randomness: new Fr(9n) }] }, "S1_NULLIFIER_REPEATED"],
+			[
+				"two mints with one note hash",
+				{ ...twin.request, outputs: [twin.request.outputs[0]!, twin.request.outputs[0]!] },
+				"S1_OUTPUT_REPEATED",
+			],
+			["a claim of label 0", zeroLabel.request, "S1_LABEL_RANGE"],
+		]
+		for (const [name, req, code] of cases) expect(await refusal(req), name).toBe(code)
+		const named = new Set(cases.map(([, , code]) => code))
+		for (const code of [...KIND_REFUSALS, ...LINK_REFUSALS, ...CLAIM_REFUSALS]) expect(named, `a case for ${code}`).toContain(code)
+	})
+
+	it("signs what the wallet sent, in whatever case its L1 addresses arrive, and parses no word its hashes cannot take", async () => {
+		const w = await world(2)
+		const body = await checkValidity(w.request)
+		for (const changes of [[], [[["core", "portal"], "0xb0b0000000000000000000000000000000000b0B"]]] as const) {
+			const parsed = await onTheWire(w.request, changes)
+			expect(parsed.success).toBe(true)
+			expect(await checkValidity(parsed.data!)).toEqual(body)
+		}
+		const leafPastTree = Buffer.from(JSON.parse(jsonStringify(w.request)).claims[0].message, "base64")
+		leafPastTree.write(word(2n ** BigInt(L1_TO_L2_MSG_TREE_HEIGHT)), 0, "hex")
+		const everyPart = await withEveryPart(w)
+		expect((await onTheWire(everyPart)).success).toBe(true)
+		const owner = everyPart.spends[0]!.owner
+		const atInfinity = "00".repeat(64)
+		const ownerAtInfinity = owner.toString().replace(owner.publicKeys.ivpkM.toBuffer().toString("hex"), atInfinity)
+		const spend = ["spends", 0] as const
+		const unparsed: [string, ValidityRequestV1, (string | number)[], unknown][] = [
+			["a leaf past its tree", w.request, ["claims", 0, "message"], leafPastTree.toString("base64")],
+			["a timestamp past a u64", w.request, ["anchor", "globalVariables", "timestamp"], String(2n ** 64n)],
+			["a viewing key off the curve", w.request, ["proof", "hubPreimage", "publicKeys", "ivpkM"], `0x${word(1n)}${word(1n)}`],
+			["a viewing key at infinity", w.request, ["proof", "hubPreimage", "publicKeys", "ivpkM"], `0x${atInfinity}`],
+			["a spend owner's viewing key at infinity", everyPart, [...spend, "owner"], ownerAtInfinity],
+			["a timestamp in more digits than a u64 has", w.request, ["anchor", "globalVariables", "timestamp"], `${"0".repeat(100_000)}1`],
+			[
+				"a spend's tx leaf in more digits than its tree has",
+				everyPart,
+				[...spend, "creation", "tx", "txEffectsHints", "leafIndex"],
+				"9".repeat(100_000),
+			],
+			[
+				"a spend's transaction block before time",
+				everyPart,
+				[...spend, "creation", "tx", "txEffectsHints", "txBlockHeader", "globalVariables", "timestamp"],
+				"-1",
+			],
+		]
+		for (const [name, req, path, value] of unparsed) expect((await onTheWire(req, [[path, value]])).success, name).toBe(false)
+	})
+
+	it("parses each word in its one spelling, and no request holding a string longer than any field's", async () => {
+		const req = await withEveryPart(await world(1))
+		const { request: settle } = await settleWorld(SYNTHETIC_CORE)
+		const tx = ["spends", 0, "creation", "tx", "txEffectsHints"] as const
+		const overLong = "x".repeat(MAX_WIRE_STRING + 1)
+		// Every row parsed before the field and length bounds: the SDK reads a short decimal as a field, a leaf count in
+		// leading zeros as its value, and drops a key no schema names.
+		const rows: [string, (string | number)[], unknown][] = [
+			["a header field in decimal", ["anchor", "lastArchive", "root"], "1"],
+			[
+				"a header leaf count in leading zeros",
+				["anchor", "state", "partial", "noteHashTree", "nextAvailableLeafIndex"],
+				"00000000000000000005",
+			],
+			["a tx effect field in decimal", [...tx, "txEffect", "txHash"], "1"],
+			["a tx sibling in decimal", [...tx, "siblingPath", 0], "1"],
+			["an over-long string at a path no schema names", ["memo"], overLong],
+			["an over-long key no schema names", [overLong], 1],
+		]
+		const parsed = await Promise.all(rows.map(async ([, path, value]) => (await onTheWire(req, [[path, value]])).success))
+		expect(Object.fromEntries(rows.map(([name], i) => [name, parsed[i]]))).toEqual(
+			Object.fromEntries(rows.map(([name]) => [name, false])),
+		)
+		const settleWire = JSON.parse(jsonStringify(settle))
+		expect(
+			(await SettleRequestV2Schema.safeParseAsync({ ...settleWire, memo: overLong }).catch(() => ({ success: false }))).success,
+		).toBe(false)
+	})
+
+	it("caps strings just past the longest one a request carries", async () => {
+		const longest = (v: unknown): number =>
+			typeof v === "string" ? v.length : v !== null && typeof v === "object" ? Math.max(0, ...Object.values(v).map(longest)) : 0
+		const { request: settle } = await settleWorld(SYNTHETIC_CORE)
+		const wire = (v: unknown) => JSON.parse(jsonStringify(v))
+		const measured = Math.max(longest(wire(largestSettleRequest(settle))), longest(wire(await withEveryPart(await world(2)))))
+		expect(measured).toBe(1580)
+		expect(MAX_WIRE_STRING).toBeGreaterThan(measured)
+	})
+
+	it("raises no unhandled rejection when a request with an underivable address fails on a later field", async () => {
+		const req = await withEveryPart(await world(1))
+		const owner = req.spends[0]!.owner
+		const unheard: unknown[] = []
+		const listen = (e: unknown) => unheard.push(e)
+		process.on("unhandledRejection", listen)
+		try {
+			// The owner's keys derive no address, and a later field fails synchronously, before that check settles.
+			const parsed = await onTheWire(req, [
+				[["spends", 0, "owner"], owner.toString().replace(owner.publicKeys.ivpkM.toBuffer().toString("hex"), "00".repeat(64))],
+				[["claims", 0, "salt"], `0x${"ff".repeat(32)}`],
+			])
+			expect(parsed.success).toBe(false)
+			await new Promise((settled) => setTimeout(settled, 500))
+		} finally {
+			process.off("unhandledRejection", listen)
+		}
+		expect(unheard).toEqual([])
+	})
+
+	it("checks every request part but a complete address synchronously, so no other check can outlive a failed parse", async () => {
+		// A synchronous parse throws at the first promise any check returns, SDK schemas' included.
+		const wire = (v: unknown) => JSON.parse(jsonStringify(v))
+		const req = await withEveryPart(await world(1))
+		const { request: settle } = await settleWorld(SYNTHETIC_CORE)
+		const ancestor = { kind: "txBlockIsAncestorOfAnchor", archiveMembershipWitness: settle.tx.archiveMembershipWitness }
+		expect(() => ValidityRequestV1Schema.parse(wire({ ...req, spends: [] }))).not.toThrow()
+		expect(() => TxEffectsAtAnchorHintsSchema.parse(wire(req.spends[0]!.creation.tx))).not.toThrow()
+		expect(() => TxEffectsAtAnchorHintsSchema.parse(wire({ ...req.spends[0]!.creation.tx, anchorRelation: ancestor }))).not.toThrow()
+		expect(() => SettleRequestV2Schema.parse(wire(settle))).not.toThrow()
+		expect(() => SpentNoteSchema.omit({ owner: true }).parse(wire(req.spends[0]))).not.toThrow()
+		const inObjectForm = wire(req)
+		inObjectForm.claims[0].message = { type: "Buffer", data: [...Buffer.from(inObjectForm.claims[0].message, "base64")] }
+		expect(() => ValidityRequestV1Schema.parse({ ...inObjectForm, spends: [] })).not.toThrow()
+		expect(() => CompleteAddressSchema.parse(req.spends[0]!.owner.toString())).toThrow(/asynchronous|Promise|async/i)
+	})
+})
