@@ -185,12 +185,14 @@ describe("validity policy properties", () => {
 		}
 	}, 300_000)
 
-	it("reaches every leaf of both bases, each witness's words and the spend's transaction header included", () => {
+	it("reaches every leaf of both bases: each witness's words, the spends' headers and an ancestor relation's witness", () => {
 		const names = (key: string) => bases[key]!.at.map(nameOf)
 		expect(names("claims")).toEqual(expect.arrayContaining(["anchor.globalVariables.timestamp", "core.portal", "claims.0.message#0"]))
 		expect(names("everyPart")).toEqual(
 			expect.arrayContaining([
 				"spends.0.creation.tx.txEffectsHints.txBlockHeader.globalVariables.timestamp",
+				"spends.0.creation.s1Anchor.header.globalVariables.timestamp",
+				"spends.1.creation.tx.anchorRelation.archiveMembershipWitness#0",
 				"spends.0.owner",
 				"asp.liveness.signature",
 				"exits.0.payee",

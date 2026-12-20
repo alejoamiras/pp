@@ -14,8 +14,8 @@ import type { EnclaveWorkerData } from "./worker-data"
 /**
  * The most request bytes the workers hold at once; a request past it is answered `BUSY` before a worker sees it. A
  * request the structural caps in rpc.ts admit parses to at most about 7 times its size (measured on Bun 1.4.2), so the
- * requests in flight hold under 250 MB parsed. It admits four of the largest request the schema takes, sealed, and
- * three at the 6 MiB cap.
+ * requests in flight hold under 250 MB parsed. It admits three sealed requests at the validity cap, so three of the
+ * largest request a wallet writes.
  */
 export const IN_FLIGHT_BYTES_MAX = 32 * 1024 * 1024
 

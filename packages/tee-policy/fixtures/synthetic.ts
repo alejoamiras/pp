@@ -325,6 +325,7 @@ export async function syntheticValidityDraft(owner: CompleteAddress): Promise<Re
 				creation: {
 					tx: { anchorRelation: { kind: "txBlockIsAnchor" }, txEffectsHints: w.request.tx.txEffectsHints },
 					reg: w.request.reg,
+					s1Anchor: w.request.anchor,
 				},
 			},
 		],
