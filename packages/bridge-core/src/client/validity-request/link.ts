@@ -130,11 +130,17 @@ const bigintIn = (v: unknown, within: (v: bigint) => boolean): bigint => (typeof
 /** `f`'s value in a fresh field. */
 const fieldOf = (f: Fr): Fr => new Fr(bigintIn(f.toBigInt(), isField))
 
+/** `k` parsed from a copy of its bytes: `fromBuffer` also takes a reader, which could hand back the caller's own key objects. */
+const keysOf = (k: PublicKeys): PublicKeys => {
+	const bytes: unknown = k.toBuffer()
+	return Buffer.isBuffer(bytes) ? PublicKeys.fromBuffer(Buffer.from(bytes)) : fail("INPUT_INVALID")
+}
+
 const copyPreimage = (p: InstancePreimage): InstancePreimage => ({
 	salt: fieldOf(p.salt),
 	deployer: AztecAddress.fromBigIntUnsafe(bigintIn(p.deployer.toBigInt(), isField)),
 	contractClassId: fieldOf(p.contractClassId),
-	publicKeys: PublicKeys.fromBuffer(p.publicKeys.toBuffer()),
+	publicKeys: keysOf(p.publicKeys),
 	constructorArgs: Array.from(p.constructorArgs, fieldOf),
 })
 

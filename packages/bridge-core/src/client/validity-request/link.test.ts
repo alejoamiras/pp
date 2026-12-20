@@ -1,6 +1,8 @@
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
+import { BufferReader } from "@aztec-labs/foundation/serialize"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import type { PublicKeys } from "@aztec-labs/stdlib/keys"
 import { ragequitWorld } from "@pp/tee-policy/fixtures/ragequit-world"
 import { describe, expect, it } from "vitest"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../../artifacts"
@@ -76,6 +78,26 @@ describe("copyOf", () => {
 				proof: { ...link.proof, hubPreimage: { ...h, deployer: { toBigInt: () => Fr.MODULUS } as unknown as AztecAddress } },
 			},
 			{ ...link, proof: { ...link.proof, hubPreimage: { ...h, constructorArgs: [{ toBigInt: leak } as unknown as Fr] } } },
+			{
+				...link,
+				proof: {
+					...link.proof,
+					hubPreimage: {
+						...h,
+						publicKeys: { toBuffer: () => BufferReader.asReader(h.publicKeys.toBuffer()) } as unknown as PublicKeys,
+					},
+				},
+			},
+			{
+				...link,
+				proof: {
+					...link.proof,
+					hubPreimage: {
+						...h,
+						publicKeys: { toBuffer: () => new Uint8Array(h.publicKeys.toBuffer()) } as unknown as PublicKeys,
+					},
+				},
+			},
 			{
 				...link,
 				core: {
