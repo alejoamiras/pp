@@ -1027,7 +1027,9 @@ describe("the shield dialog", () => {
 			expect.anything(),
 		])
 		await act(async () => release())
-		await unshield.findByText("Unshielded. The amount is in your public balance; withdraw it to Ethereum from there.")
+		await unshield.findByText(
+			"Unshielded. The amount is in your public balance on Aztec, where you can shield it again or pay a request with it.",
+		)
 		await app.user.click(unshield.getByRole("button", { name: "Close" }))
 		await waitFor(() => expect(within(screen.getByTestId("public-row")).getByText("13")).toBeDefined())
 		publicNoteRow(label).getByText("2")

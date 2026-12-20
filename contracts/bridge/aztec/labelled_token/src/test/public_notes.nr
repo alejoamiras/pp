@@ -11,8 +11,14 @@ use crate::{
     },
 };
 use aztec::{
-    note::note_interface::{NoteHash, NoteType},
+    messages::{
+        discovery::private_notes::process_private_note_msg, encoding::decode_message,
+        logs::note::encode_private_note_message, processing::validate_and_store_enqueued_notes_and_events,
+    },
+    note::{note_interface::{NoteHash, NoteType}, NoteMessage},
     protocol::{address::AztecAddress, traits::{FromField, Packable}},
+    state_vars::{OwnedStateVariable, PrivateSet},
+    test::helpers::txe_oracles::get_last_tx_effects,
 };
 
 /// `user` holds 50 publicly, unshielded from a pool note.
@@ -38,8 +44,9 @@ unconstrained fn unshield_public_notes(s: Setup, from: AztecAddress, amount: u12
 // stores a note only as a `PublicLabelledNote` in `public_notes`, and never anything in `private_balances`.
 #[test]
 unconstrained fn sync_stores_only_a_public_labelled_note_in_public_notes() {
-    let owner = AztecAddress::from_field(50);
-    let token = AztecAddress::from_field(51);
+    let s = setup();
+    let owner = s.user;
+    let token = s.token;
     let public_slot = LabelledToken::storage_layout().public_notes.slot;
     let private_slot = LabelledToken::storage_layout().private_balances.slot;
     let public_id = PublicLabelledNote::get_id();
@@ -55,9 +62,21 @@ unconstrained fn sync_stores_only_a_public_labelled_note_in_public_notes() {
     let mut long = packed;
     long.push(0);
     assert(LabelledToken::_compute_note_hash(long, owner, public_slot, public_id, token, 7).is_none());
-    let nullifier = |slot: Field, id: Field| LabelledToken::_compute_note_nullifier(1, packed, owner, slot, id, token, 7);
-    assert(nullifier(private_slot, labelled_id).is_none());
-    assert(nullifier(private_slot, public_id).is_none());
+    // A nullifier needs the owner's keys: with a keyless owner every `none` below would hold whatever the gate did.
+    s.env.utility_context_at(token, |_| {
+        let nullifier = |slot: Field, id: Field| LabelledToken::_compute_note_nullifier(1, packed, owner, slot, id, token, 7);
+        assert(nullifier(public_slot, public_id).is_some());
+        assert(nullifier(private_slot, public_id).is_none());
+        assert(nullifier(public_slot, labelled_id).is_none());
+        assert(nullifier(private_slot, labelled_id).is_none());
+    });
+}
+
+// The credit is the token's own step, so nobody can raise a public balance through it.
+#[test(should_fail_with = "Function finish_unshield_public_notes can only be called by the same contract")]
+unconstrained fn finish_unshield_public_notes_failure_not_self() {
+    let s = setup();
+    s.env.call_public(s.user, LabelledToken::at(s.token).finish_unshield_public_notes(s.user, 1));
 }
 
 // The same fields and hash: a public note is told apart by its type id and its slot alone.
@@ -132,4 +151,98 @@ unconstrained fn ragequit_never_selects_a_public_note() {
     let label = shield_to(s, s.user, 20);
     assert_labels(s, s.user, []);
     ragequit(s, s.user, 20, label);
+}
+
+/// Delivers a standard note message for `packed` at `slot`, of type `note_type_id`, to `owner` through aztec-nr's
+/// note-message processing with the contract's own compute functions, which `sync_state` passes it, against the last
+/// transaction: the one that wrote the note's hash.
+unconstrained fn deliver_through_sync<let N: u32>(
+    s: Setup,
+    owner: AztecAddress,
+    plaintext: [Field; N],
+) {
+    let effects = get_last_tx_effects();
+    let (_, metadata, content) = decode_message(BoundedVec::from_array(plaintext)).unwrap();
+    s.env.utility_context_at(s.token, |_| {
+        process_private_note_msg(
+            s.token,
+            effects.tx_hash,
+            effects.note_hashes,
+            effects.nullifiers.get(0),
+            LabelledToken::_compute_note_hash,
+            LabelledToken::_compute_note_nullifier,
+            metadata,
+            content,
+        );
+        validate_and_store_enqueued_notes_and_events(owner);
+    });
+}
+
+/// Writes `note` at `slot` for `owner` in a transaction of the token, then delivers its message through sync.
+unconstrained fn written_then_synced_public(s: Setup, owner: AztecAddress, slot: Field, note: PublicLabelledNote) {
+    let randomness = s.env.private_context_at(s.token, |context| {
+        PrivateSet::new(context, slot, owner).insert(note).get_new_note().randomness
+    });
+    deliver_through_sync(s, owner, encode_private_note_message(note, owner, slot, randomness));
+}
+
+unconstrained fn written_then_synced_labelled(s: Setup, owner: AztecAddress, slot: Field, note: LabelledNote) {
+    let randomness = s.env.private_context_at(s.token, |context| {
+        PrivateSet::new(context, slot, owner).insert(note).get_new_note().randomness
+    });
+    deliver_through_sync(s, owner, encode_private_note_message(note, owner, slot, randomness));
+}
+
+// Sync's own pipeline, against transactions that really hold each note's hash: it stores a `PublicLabelledNote` at
+// `public_notes`' slot, and drops a `LabelledNote`, or either type at the other set's slot, storing nothing anywhere.
+#[test]
+unconstrained fn sync_pipeline_stores_a_public_note_and_drops_every_other_pairing() {
+    let mut s = setup();
+    let public_slot = LabelledToken::storage_layout().public_notes.slot;
+    let private_slot = LabelledToken::storage_layout().private_balances.slot;
+    let stored = s.env.create_light_account();
+    written_then_synced_public(s, stored, public_slot, PublicLabelledNote { label: L, value: 5 });
+    assert_public_labels(s, stored, [(L, 5)]);
+    assert_eq(balance(s, stored), 0);
+    let dropped = s.env.create_light_account();
+    written_then_synced_public(s, dropped, private_slot, PublicLabelledNote { label: L, value: 5 });
+    written_then_synced_labelled(s, dropped, private_slot, LabelledNote { label: L, value: 5 });
+    written_then_synced_labelled(s, dropped, public_slot, LabelledNote { label: L, value: 5 });
+    assert_eq(public_note_balance(s, dropped), 0);
+    assert_eq(balance(s, dropped), 0);
+}
+
+/// `owner` holds `n` public notes of one unit under `label`, written straight into `public_notes`: no entry point
+/// gives one label more than one public note at a time.
+unconstrained fn plant_public_notes(s: Setup, owner: AztecAddress, label: Field, n: u32) {
+    let slot = LabelledToken::storage_layout().public_notes.slot;
+    let written: BoundedVec<NoteMessage<PublicLabelledNote>, 16> = s.env.private_context_at(s.token, |context| {
+        let set = PrivateSet::new(context, slot, owner);
+        let mut out = BoundedVec::new();
+        for _ in 0..n {
+            out.push(set.insert(PublicLabelledNote { label, value: 1 }));
+        }
+        out
+    });
+    for m in 0..written.len() {
+        s.env.discover_note_at(s.token, written.get(m));
+    }
+}
+
+// The set's eight-note cap: eight notes of one label unshield in one call…
+#[test]
+unconstrained fn unshield_public_notes_within_eight_notes() {
+    let s = setup();
+    plant_public_notes(s, s.user, L, 9);
+    unshield_public_notes(s, s.user, 8, L);
+    assert_eq(public_balance(s, s.user), 8);
+    assert_eq(public_note_balance(s, s.user), 1);
+}
+
+// …and a ninth is out of reach.
+#[test(should_fail_with = "Balance too low")]
+unconstrained fn unshield_public_notes_failure_nine_notes() {
+    let s = setup();
+    plant_public_notes(s, s.user, L, 9);
+    unshield_public_notes(s, s.user, 9, L);
 }

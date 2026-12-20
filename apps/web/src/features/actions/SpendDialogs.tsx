@@ -139,7 +139,7 @@ export function UnshieldPublicNotesDialog({ account, balance, onClose }: Props) 
 			action="unshield-public-notes"
 			state={act.state}
 			onClose={onClose}
-			done="Unshielded. The amount is in your public balance; withdraw it to Ethereum from there."
+			done="Unshielded. The amount is in your public balance on Aztec, where you can shield it again or pay a request with it."
 		>
 			<LabelChip label={balance.label} />
 			<AmountField field={amount} />

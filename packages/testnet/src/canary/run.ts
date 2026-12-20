@@ -1,8 +1,9 @@
 /**
  * The canary's run: a fresh Aztec account bridges the owner's approved note, deploys and claims in one
- * sponsored transaction, makes checked private spends of its pool label and of a shielded birth label,
- * pays a request it opened until the bot approves the request's label, exits one base unit from its public balance and one from its pool label, ragequits the rest to the
- * owner and settles every burn on Ethereum.
+ * sponsored transaction, makes a checked private spend of its pool label, shields and pays a request it opened, unshields
+ * both public notes back once the bot approves their labels, exits one base unit from its public balance and one from
+ * its pool label, ragequits the rest to the owner and settles every burn on Ethereum. The shield's and the request's
+ * value stays in its public balance.
  */
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { TxHash } from "@aztec-labs/stdlib/tx"
