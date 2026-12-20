@@ -18,7 +18,7 @@ import { DEMO_SENDER_ADDRESS, DEMO_SENDER_INDEX } from "@pp/local-stack/accounts
 import { TEST_RECIPIENT_MARK } from "@pp/tee-seal"
 import { DEV_ENCLAVE_ENC_POINT, DEV_ENCLAVE_KEY } from "@pp/tee-signer"
 import { securityHeaders } from "../src/build/headers.ts"
-import { GUARD_PASSED, SEAL_GUARD_PASSED, TARGET_FILE } from "../src/build/plugins.ts"
+import { GUARD_PASSED, sealGuardLine, TARGET_FILE } from "../src/build/plugins.ts"
 import { sponsoredFpcAddress } from "../src/build/sponsored-fpc.ts"
 import { testnetTarget } from "../src/build/testnet.ts"
 import { DEMO_SENDER_SENTINEL } from "../src/data/adapters/demo-sender.ts"
@@ -167,14 +167,6 @@ function command(kind: Kind, work: string, dist: string): { args: string[]; env:
 	}
 }
 
-/** The seal guard's line from a build's output; a stack-mode build must have checked at least one worker script. */
-function sealLine(kind: Kind, out: string): string {
-	const line = out.split("\n").find((l) => l.includes(SEAL_GUARD_PASSED))
-	if (!line) throw new Error(`the ${kind} build passed but the seal guard never reported:\n${out}`)
-	if (kind !== "fixture" && /worker scripts 0\b/.test(line)) throw new Error(`the ${kind} build's seal guard checked no worker: ${line}`)
-	return `${kind}: ${line.trim()}`
-}
-
 async function build(kind: Kind, work: string): Promise<string[]> {
 	const dist = join(work, kind, "dist")
 	const { args, env } = command(kind, work, dist)
@@ -188,7 +180,7 @@ async function build(kind: Kind, work: string): Promise<string[]> {
 	checkExitCosigner(kind, files)
 	const recipient = holding(files, TEST_RECIPIENT_MARK)
 	if (recipient.length > 0) throw new Error(`the ${kind} build carries the test recipient's mark: ${recipient.join(", ")}`)
-	const seal = sealLine(kind, out)
+	const seal = sealGuardLine(out, kind, kind !== "fixture")
 	if (kind === "fixture") return [seal]
 	const line = out.split("\n").find((l) => l.includes(GUARD_PASSED))
 	if (!line) throw new Error(`the ${kind} stack build passed but the fixture guard never reported:\n${out}`)

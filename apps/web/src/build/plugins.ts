@@ -1,9 +1,8 @@
-import { readdirSync, readFileSync, realpathSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs"
 import { createRequire } from "node:module"
-import { isAbsolute, join, relative, resolve, sep } from "node:path"
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import type { ContractArtifact } from "@aztec-labs/aztec.js/abi"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
-import { resolvePackageRoot } from "@nulo-sh/resolve-asset"
 import type { Logger, Plugin, Rolldown } from "vite"
 import { HEADER_FILE, parseHeaderFile, type SecurityHeaders, securityHeaders } from "./headers.ts"
 import type { PublicTarget } from "./target.ts"
@@ -239,21 +238,25 @@ export function stackBuildGuard(appRoot: string): Plugin {
 	}
 }
 
-/** Printed by the seal guard once a page build and every worker in it passed; `check:stack-build` requires it. */
+/** Starts the seal guard's report; `sealGuardLine` reads the whole report back. */
 export const SEAL_GUARD_PASSED = "seal guard passed"
 
 /** The files of `@pp/tee-seal` a build may hold, relative to its root: the half that seals requests and opens responses. */
 export const SEAL_CLIENT_HALF: readonly string[] = ["src/index.ts", "src/envelope.ts"]
 
-/** `@pp/tee-seal`'s real root, found from its own entry, which must be a client-half file. */
+const posix = (path: string): string => path.split(sep).join("/")
+
+/** `@pp/tee-seal`'s real root: the nearest directory above its entry with a manifest, which must name the package. */
 export function sealPackageRoot(): string {
-	const from = import.meta.url
-	const root = realpathSync(resolvePackageRoot("@pp/tee-seal", { from }))
-	const entry = relative(root, realpathSync(createRequire(from).resolve("@pp/tee-seal")))
-		.split(sep)
-		.join("/")
-	if (!SEAL_CLIENT_HALF.includes(entry)) throw new Error(`@pp/tee-seal's entry ${entry} is not one of ${SEAL_CLIENT_HALF.join(", ")}`)
-	return root
+	const entry = realpathSync(createRequire(import.meta.url).resolve("@pp/tee-seal"))
+	for (let dir = dirname(entry); dir !== dirname(dir); dir = dirname(dir)) {
+		if (!existsSync(join(dir, "package.json"))) continue
+		const name = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).name
+		if (name !== "@pp/tee-seal" || !SEAL_CLIENT_HALF.includes(posix(relative(dir, entry))))
+			throw new Error(`@pp/tee-seal resolves to ${entry}`)
+		return dir
+	}
+	throw new Error(`@pp/tee-seal's entry ${entry} has no manifest above it`)
 }
 
 function realPath(path: string): string {
@@ -264,37 +267,117 @@ function realPath(path: string): string {
 	}
 }
 
-/**
- * The paths in `paths` that name a file under `sealRoot` outside `SEAL_CLIENT_HALF`. A path's virtual prefix and
- * query are dropped and the rest passed through `real` first, so every spelling of one file (an alias, a link, a
- * query) is judged by where the file lives.
- */
-export function sealLeaks(paths: Iterable<string>, sealRoot: string, real: (path: string) => string = (p) => p): string[] {
-	return [...paths].filter((id) => {
-		const rel = relative(sealRoot, real(bare(id).replace(/\?.*$/, "")))
-		const outside = rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)
-		return !outside && !SEAL_CLIENT_HALF.includes(rel.split(sep).join("/"))
-	})
+/** The file a module id names, as Vite's own `cleanUrl` reads it after the virtual prefix; none for a non-path id. */
+function fileOf(id: string): string | undefined {
+	const clean = bare(id).replace(/[?#].*$/s, "")
+	return isAbsolute(clean) ? clean : undefined
 }
 
 /**
- * Fails any build that holds a file of `@pp/tee-seal` outside its client half: in its module graph (reachable code,
- * even if tree-shaken, means an import path exists) or copied into its output as an asset (`new URL(…,
- * import.meta.url)`). A worker is a separate build the page's module list never shows, so `worker` goes in
- * `worker.plugins` and records the scripts it checked; `page` then refuses any built script in its bundle that no
- * worker guard checked, so a worker built without the guard fails too.
+ * The ids in `ids` that name a file under `sealRoot` outside `SEAL_CLIENT_HALF`. The file is passed through `real`
+ * first, so every spelling of one file (an alias, a link, a query or hash) is judged by where the file lives.
+ */
+export function sealLeaks(ids: Iterable<string>, sealRoot: string, real: (path: string) => string = (p) => p): string[] {
+	return [...ids].filter((id) => {
+		const file = fileOf(id)
+		if (file === undefined) return false
+		const rel = relative(sealRoot, real(file))
+		return !(rel === ".." || rel.startsWith(`..${sep}`)) && !SEAL_CLIENT_HALF.includes(posix(rel))
+	})
+}
+
+function packageFiles(dir: string): string[] {
+	return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+		const path = join(dir, e.name)
+		if (e.isDirectory()) return e.name === "node_modules" ? [] : packageFiles(path)
+		return e.isFile() ? [path] : []
+	})
+}
+
+/** A file shorter than this is too short to recognise by its bytes. */
+const RECOGNISABLE_BYTES = 32
+/** The outputs an inlined asset lands in, as a data URL. */
+const TEXT_OUTPUT = /\.(m?js|cjs|css|html)$/
+/** A built script; one with no source file of its own came out of a worker build or a plugin. */
+const SCRIPT = /\.[cm]?js$/
+/** Vite's own test for an import that builds a worker (`?worker`, `?sharedworker`, either `&inline`). */
+const WORKER_QUERY = /[?&](?:worker|sharedworker)(?:&|$)/
+
+interface SealPackage {
+	root: string
+	/** Each file outside the client half, by the base64 of its bytes: how Vite inlines a copy of it as a data URL. */
+	inlined: readonly { file: string; base64: string }[]
+}
+
+function sealPackage(sealRoot: string): SealPackage {
+	const inlined = packageFiles(sealRoot)
+		.filter((f) => !SEAL_CLIENT_HALF.includes(posix(relative(sealRoot, f))))
+		.map((file) => ({ file, bytes: readFileSync(file) }))
+		.filter(({ bytes }) => bytes.length >= RECOGNISABLE_BYTES)
+		.map(({ file, bytes }) => ({ file, base64: bytes.toString("base64") }))
+	return { root: realPath(sealRoot), inlined }
+}
+
+function outputText(f: Rolldown.OutputBundle[string]): string {
+	if (f.type === "chunk") return f.code
+	return typeof f.source === "string" ? f.source : Buffer.from(f.source).toString("latin1")
+}
+
+/**
+ * Fails the bundle when it holds a file of the package outside its client half: in its module graph (reachable code,
+ * even if tree-shaken, means an import path exists), as an asset copied by `new URL(…, import.meta.url)` or CSS
+ * `url()`, or inlined as a data URL (under the size limit, or by `?inline`). Returns the module ids and assets it read.
+ */
+function checkSealBundle(ctx: Rolldown.PluginContext, bundle: Rolldown.OutputBundle, root: string, seal: SealPackage) {
+	const outputs = Object.values(bundle)
+	const assets = outputs.flatMap((f) => (f.type === "asset" ? [f] : []))
+	const ids = [...ctx.getModuleIds()]
+	const copies = assets.flatMap((a) => a.originalFileNames.map((n) => resolve(root, n)))
+	const leaks = sealLeaks([...ids, ...copies], seal.root, realPath)
+	for (const f of outputs.filter((o) => TEXT_OUTPUT.test(o.fileName))) {
+		const text = outputText(f)
+		for (const { file, base64 } of seal.inlined) if (text.includes(base64)) leaks.push(`${f.fileName} holds ${file} inline`)
+	}
+	if (leaks.length > 0) ctx.error(`the build holds @pp/tee-seal beyond its client half:\n  ${leaks.join("\n  ")}`)
+	return { ids, assets }
+}
+
+/** What worker builds checked during one page build. */
+interface WorkerRecord {
+	/** The real file of each worker entry. */
+	entries: Set<string>
+	/** Each worker build's chunks, the worker scripts. */
+	chunks: Set<string>
+	/** Everything worker builds emitted; it reaches the page's bundle as assets with no source file of their own. */
+	outputs: Set<string>
+}
+
+/** The workers the page builds and the scripts it carries that no worker guard checked. */
+function uncheckedWorkers(ids: readonly string[], assets: readonly Rolldown.OutputAsset[], checked: WorkerRecord): string[] {
+	const named = ids.filter((id) => WORKER_QUERY.test(id))
+	const unbuilt = named.filter((id) => !checked.entries.has(realPath(fileOf(id) ?? id)))
+	const scripts = assets.filter((a) => a.originalFileNames.length === 0 && SCRIPT.test(a.fileName))
+	return [...unbuilt, ...scripts.filter((a) => !checked.outputs.has(a.fileName)).map((a) => a.fileName)]
+}
+
+/** The seal guard's report for a page build. */
+export function sealReport(pageModules: number, workerScripts: number, assets: number): string {
+	return `${SEAL_GUARD_PASSED} (page modules ${pageModules}, worker scripts ${workerScripts}, assets ${assets}): none of @pp/tee-seal beyond its client half`
+}
+
+const SEAL_REPORT =
+	/^seal guard passed \(page modules (\d+), worker scripts (\d+), assets (\d+)\): none of @pp\/tee-seal beyond its client half$/
+
+/**
+ * Fails any build that holds a file of `@pp/tee-seal` outside its client half (`checkSealBundle`). A worker is a
+ * separate build the page's module list never shows, so `worker` goes in `worker.plugins` and records what it checked;
+ * `page` then refuses a worker it names (`?worker`, inline or not) whose entry no worker guard checked, and a script
+ * in its bundle with no source file that no worker guard emitted, so a worker built without the guard fails too. Both
+ * run after every other plugin's `generateBundle`, so they see what those emit.
  */
 export function sealGuard(sealRoot = sealPackageRoot()): { page: Plugin; worker: () => Plugin } {
-	const realRoot = realPath(sealRoot)
-	const checked = new Set<string>()
-	const check = (ctx: Rolldown.PluginContext, bundle: Rolldown.OutputBundle, root: string) => {
-		const assets = Object.values(bundle).filter((f) => f.type === "asset")
-		const ids = [...ctx.getModuleIds()]
-		const copies = assets.flatMap((a) => a.originalFileNames.map((n) => resolve(root, n)))
-		const leaks = sealLeaks([...ids, ...copies], realRoot, realPath)
-		if (leaks.length > 0) ctx.error(`the build holds @pp/tee-seal beyond its client half:\n  ${leaks.join("\n  ")}`)
-		return { ids, assets }
-	}
+	const seal = sealPackage(sealRoot)
+	const checked: WorkerRecord = { entries: new Set(), chunks: new Set(), outputs: new Set() }
 	const worker = (): Plugin => {
 		let root = ""
 		return {
@@ -303,9 +386,17 @@ export function sealGuard(sealRoot = sealPackageRoot()): { page: Plugin; worker:
 			configResolved(config) {
 				root = config.root
 			},
-			generateBundle(_options, bundle) {
-				check(this, bundle, root)
-				for (const f of Object.values(bundle)) if (f.type === "chunk") checked.add(f.fileName)
+			generateBundle: {
+				order: "post",
+				handler(_options, bundle) {
+					checkSealBundle(this, bundle, root, seal)
+					for (const f of Object.values(bundle)) {
+						checked.outputs.add(f.fileName)
+						if (f.type !== "chunk") continue
+						checked.chunks.add(f.fileName)
+						if (f.isEntry && f.facadeModuleId) checked.entries.add(realPath(fileOf(f.facadeModuleId) ?? f.facadeModuleId))
+					}
+				},
 			},
 		}
 	}
@@ -318,18 +409,34 @@ export function sealGuard(sealRoot = sealPackageRoot()): { page: Plugin; worker:
 			root = config.root
 			logger = config.logger
 		},
-		generateBundle(_options, bundle) {
-			const { ids, assets } = check(this, bundle, root)
-			// A built worker script reaches the page's bundle as an asset with no source file of its own.
-			const scripts = assets.filter((a) => a.originalFileNames.length === 0 && /\.m?js$/.test(a.fileName))
-			const unchecked = scripts.filter((a) => !checked.has(a.fileName)).map((a) => a.fileName)
-			if (unchecked.length > 0) this.error(`the seal guard did not check these worker scripts:\n  ${unchecked.join("\n  ")}`)
-			logger?.info(
-				`${SEAL_GUARD_PASSED} (page modules ${ids.length}, worker scripts ${scripts.length}, assets ${assets.length}): none of @pp/tee-seal beyond its client half`,
-			)
+		buildStart() {
+			for (const set of Object.values(checked)) set.clear()
+		},
+		generateBundle: {
+			order: "post",
+			handler(_options, bundle) {
+				const { ids, assets } = checkSealBundle(this, bundle, root, seal)
+				const unchecked = uncheckedWorkers(ids, assets, checked)
+				if (unchecked.length > 0) this.error(`the seal guard did not check these workers or scripts:\n  ${unchecked.join("\n  ")}`)
+				logger?.info(sealReport(ids.length, assets.filter((a) => checked.chunks.has(a.fileName)).length, assets.length))
+			},
 		},
 	}
 	return { page, worker }
+}
+
+/**
+ * The seal guard's report in a build's log, as `<label>: <report>`. Throws when no line is the whole report, or when a
+ * stack-mode build, whose page starts workers, checked none.
+ */
+export function sealGuardLine(log: string, label: string, stackMode: boolean): string {
+	const report = log
+		.split("\n")
+		.map((l) => SEAL_REPORT.exec(l.trim()))
+		.find((m) => m !== null)
+	if (!report) throw new Error(`the ${label} build passed but the seal guard never reported:\n${log}`)
+	if (stackMode && report[2] === "0") throw new Error(`the ${label} build's seal guard checked no worker: ${report[0]}`)
+	return `${label}: ${report[0]}`
 }
 
 /**

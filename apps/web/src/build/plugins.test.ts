@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:
 import { dirname, join, sep } from "node:path"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { resolveExportedAsset } from "@nulo-sh/resolve-asset"
-import { build, createLogger } from "vite"
+import { build, createLogger, type Plugin } from "vite"
 import { expect, test, vi } from "vitest"
 import { scratchDir } from "../../scripts/proc"
 import { REGISTERED } from "../data/registered-artifacts"
@@ -22,8 +22,10 @@ import {
 	SEAL_CLIENT_HALF,
 	SEAL_GUARD_PASSED,
 	sealGuard,
+	sealGuardLine,
 	sealLeaks,
 	sealPackageRoot,
+	sealReport,
 	stackBuildGuard,
 	TARGET_FILE,
 } from "./plugins"
@@ -324,12 +326,25 @@ test("the seal guard refuses every file of the package outside its client half, 
 	const linked = join("/repo", "apps", "web", "node_modules", "@pp", "seal")
 	const real = (p: string) => (p.startsWith(linked) ? seal + p.slice(linked.length) : p)
 	const recipient = join(seal, "src", "testing.ts")
-	const allowed = [join(seal, "src", "index.ts"), join(seal, "src", "envelope.ts"), join(linked, "src", "index.ts")]
+	const allowed = [
+		join(seal, "src", "index.ts"),
+		join(seal, "src", "envelope.ts"),
+		join(linked, "src", "index.ts"),
+		`${join(seal, "src", "index.ts")}#x`,
+	]
 	const outside = [join("/repo", "packages", "sealed", "src", "testing.ts"), join(seal, "..", "other", "a.ts")]
 	expect(sealLeaks([...allowed, ...outside], seal, real)).toEqual([])
-	const spellings = [recipient, `\0${recipient}?commonjs-proxy`, `${recipient}?raw`, join(linked, "src", "testing.ts")]
+	const spellings = [
+		recipient,
+		`\0${recipient}?commonjs-proxy`,
+		`${recipient}?raw`,
+		`${recipient}#x`,
+		join(linked, "src", "testing.ts#x"),
+	]
 	const others = [join(seal, "src", "other.ts"), join(seal, "package.json"), join(seal, "envelope.ts"), join(seal, "..x")]
 	expect(sealLeaks([...spellings, ...others], seal, real)).toEqual([...spellings, ...others])
+	// A virtual or bare id names no file, wherever the build runs from.
+	expect(sealLeaks(["\0vite/preload-helper.js", "src/testing.ts"], process.cwd())).toEqual([])
 })
 
 test("the seal guard's root is the real package, holding its entry and every client-half file", () => {
@@ -339,17 +354,31 @@ test("the seal guard's root is the real package, holding its entry and every cli
 })
 
 const WORKER = 'new Worker(new URL("./w.ts", import.meta.url), { type: "module" }).postMessage(1)'
+const NESTED = 'new Worker(new URL("./v.ts", import.meta.url), { type: "module" }).postMessage(1)'
+const CLIENT = 'import { label } from "../seal/src/index.ts"\nconsole.log(label)'
+const RECIPIENT = 'import { recipient } from "../seal/src/testing.ts"\nconsole.log(recipient)'
+/** A module that re-exports the recipient beside a value the importer uses: the bundle tree-shakes the recipient away. */
+const RE_EXPORTS = { "src/m.ts": 'export { recipient } from "../seal/src/testing.ts"\nexport const used = 1' }
+const SHAKEN = 'import { used } from "./m.ts"\nconsole.log(used)'
+const REFUSED = /beyond its client half:\n {2}.*seal[\\/]src[\\/]testing\.ts/
 
 /**
  * Builds an app whose page entry is `main`, beside a package at `seal/` laid out like the real one, with the seal
  * guard on the page and, unless `guardWorkers` is false, on its workers. `split-` is an alias that ends inside the
- * package's name, and `linked/` a link to the package that `preserveSymlinks` leaves unresolved. Returns what the
- * guard logged.
+ * package's name, and `linked/` a link to the package that `preserveSymlinks` leaves unresolved. Assets inline as in
+ * the page's own config unless `inlineLimit` says otherwise; `seal` replaces the guard made for this app, and `plugins`
+ * run after it. Returns what the guard logged.
  */
 async function sealedBuild(
 	main: string,
 	files: Record<string, string> = {},
-	{ guardWorkers = true, preserveSymlinks = false } = {},
+	{
+		guardWorkers = true,
+		preserveSymlinks = false,
+		inlineLimit = undefined as number | undefined,
+		seal = undefined as ReturnType<typeof sealGuard> | undefined,
+		plugins = [] as Plugin[],
+	} = {},
 ): Promise<string[]> {
 	const dir = scratchDir("seal-build")
 	try {
@@ -357,7 +386,7 @@ async function sealedBuild(
 			"index.html": '<!doctype html><script type="module" src="/src/main.ts"></script>',
 			"seal/src/index.ts": 'export { label } from "./envelope.ts"',
 			"seal/src/envelope.ts": 'export const label = "client"',
-			"seal/src/testing.ts": 'export const recipient = "tests"',
+			"seal/src/testing.ts": 'export const recipient = "for tests only, never in a page"',
 			"src/main.ts": main,
 			...files,
 		}
@@ -366,17 +395,17 @@ async function sealedBuild(
 			writeFileSync(join(dir, path), `${text}\n`)
 		}
 		symlinkSync(join(dir, "seal"), join(dir, "linked"))
-		const seal = sealGuard(join(dir, "seal"))
+		const guard = seal ?? sealGuard(join(dir, "seal"))
 		const customLogger = createLogger("silent")
 		const info = vi.spyOn(customLogger, "info")
 		await build({
 			configFile: false,
 			root: dir,
 			customLogger,
-			build: { outDir: join(dir, "dist"), assetsInlineLimit: 0 },
+			build: { outDir: join(dir, "dist"), ...(inlineLimit === undefined ? {} : { assetsInlineLimit: inlineLimit }) },
 			resolve: { alias: [{ find: /^split-/, replacement: join(dir, "se") }], preserveSymlinks },
-			worker: { format: "es", plugins: () => (guardWorkers ? [seal.worker()] : []) },
-			plugins: [seal.page],
+			worker: { format: "es", plugins: () => (guardWorkers ? [guard.worker()] : []) },
+			plugins: [guard.page, ...plugins],
 		})
 		return info.mock.calls.map(([line]) => line)
 	} finally {
@@ -384,22 +413,84 @@ async function sealedBuild(
 	}
 }
 
-test("a real build passes the client half in the page and a worker, and fails on any other file of the package", async () => {
-	const client = 'import { label } from "../seal/src/index.ts"\nconsole.log(label)'
-	const passed = await sealedBuild(`${client}\n${WORKER}`, { "src/w.ts": client })
-	expect(passed).toContainEqual(expect.stringMatching(new RegExp(`^${SEAL_GUARD_PASSED} \\(page modules \\d+, worker scripts 1,`)))
-	const refused = /beyond its client half:\n {2}.*seal[\\/]src[\\/]testing\.ts/
-	const recipient = 'import { recipient } from "../seal/src/testing.ts"\nconsole.log(recipient)'
-	await expect(sealedBuild(recipient)).rejects.toThrow(refused)
-	await expect(sealedBuild('import { recipient } from "split-al/src/testing.ts"\nconsole.log(recipient)')).rejects.toThrow(refused)
-	await expect(sealedBuild('console.log(new URL("../seal/src/testing.ts", import.meta.url).href)')).rejects.toThrow(refused)
-	await expect(sealedBuild(WORKER, { "src/w.ts": recipient })).rejects.toThrow(refused)
+const passedWith = (workers: number) =>
+	expect.stringMatching(new RegExp(`^${SEAL_GUARD_PASSED} \\(page modules \\d+, worker scripts ${workers},`))
+
+test("a real build passes the client half and fails on any other file of the package, however the page reaches it", async () => {
+	expect(await sealedBuild(CLIENT)).toContainEqual(passedWith(0))
+	const reached = [
+		RECIPIENT,
+		'import { recipient } from "split-al/src/testing.ts"\nconsole.log(recipient)',
+		'import text from "../seal/src/testing.ts?raw"\nconsole.log(text)',
+		'import url from "../seal/src/testing.ts?url"\nconsole.log(url)',
+		'console.log(new URL("../seal/src/testing.ts", import.meta.url).href)',
+		'import "./s.css"',
+	]
+	const css = { "src/s.css": '.x { background: url("../seal/src/testing.ts") }' }
+	for (const main of reached) await expect(sealedBuild(main, css), main).rejects.toThrow(REFUSED)
+	const forced = 'console.log(new URL("../seal/src/testing.ts?inline", import.meta.url).href)'
+	await expect(sealedBuild(forced, {}, { inlineLimit: 0 })).rejects.toThrow(REFUSED)
+	await expect(sealedBuild(SHAKEN, RE_EXPORTS)).rejects.toThrow(REFUSED)
+	const copied = sealedBuild('console.log(new URL("../seal/src/testing.ts", import.meta.url).href)', {}, { inlineLimit: 0 })
+	await expect(copied).rejects.toThrow(REFUSED)
 	const linked = sealedBuild(
 		'import { recipient } from "../linked/src/testing.ts"\nconsole.log(recipient)',
 		{},
 		{ preserveSymlinks: true },
 	)
 	await expect(linked).rejects.toThrow(/beyond its client half:\n {2}.*linked[\\/]src[\\/]testing\.ts/)
-	const unguarded = sealedBuild(WORKER, { "src/w.ts": client }, { guardWorkers: false })
-	await expect(unguarded).rejects.toThrow(/did not check these worker scripts:\n {2}assets\/w-/)
+	const hashed = 'import { recipient } from "../linked/src/testing.ts#x"\nconsole.log(recipient)'
+	await expect(sealedBuild(hashed, {}, { preserveSymlinks: true })).rejects.toThrow(/linked[\\/]src[\\/]testing\.ts#x/)
+	expect(await sealedBuild('import { label } from "../seal/src/index.ts#x"\nconsole.log(label)')).toContainEqual(passedWith(0))
 }, 60_000)
+
+test("a real build of the package's own client half, with its dependencies, passes the guard on the real package", async () => {
+	const root = sealPackageRoot()
+	const main = `import { sealRequest } from ${JSON.stringify(join(root, "src", "index.ts"))}\nconsole.log(sealRequest)`
+	expect(await sealedBuild(main, {}, { seal: sealGuard(root) })).toContainEqual(passedWith(0))
+}, 60_000)
+
+test("a real build checks every worker, nested ones included, and fails a page whose worker skipped the guard", async () => {
+	const logged = await sealedBuild(`${CLIENT}\n${WORKER}`, { "src/w.ts": CLIENT })
+	expect(logged).toContainEqual(passedWith(1))
+	expect(sealGuardLine(logged.join("\n"), "local", true)).toMatch(/^local: seal guard passed \(page modules \d+, worker scripts 1,/)
+	expect(await sealedBuild(WORKER, { "src/w.ts": NESTED, "src/v.ts": CLIENT })).toContainEqual(passedWith(2))
+	const copies = { "src/w.ts": 'console.log(new URL("./dependency.js", import.meta.url).href)', "src/dependency.js": "console.log(1)" }
+	expect(await sealedBuild(WORKER, copies, { inlineLimit: 0 })).toContainEqual(passedWith(1))
+	await expect(sealedBuild(WORKER, { "src/w.ts": RECIPIENT })).rejects.toThrow(REFUSED)
+	await expect(sealedBuild(WORKER, { ...RE_EXPORTS, "src/w.ts": SHAKEN })).rejects.toThrow(REFUSED)
+	await expect(sealedBuild(WORKER, { "src/w.ts": NESTED, "src/v.ts": RECIPIENT })).rejects.toThrow(REFUSED)
+	const unguarded = sealedBuild(WORKER, { "src/w.ts": CLIENT }, { guardWorkers: false })
+	await expect(unguarded).rejects.toThrow(/did not check these workers or scripts:\n {2}assets\/w-/)
+	for (const query of ["worker&inline", "sharedworker&inline", "worker"]) {
+		const main = `import W from "./w.ts?${query}"\nnew W()`
+		expect(await sealedBuild(main, { "src/w.ts": CLIENT }), query).toContainEqual(passedWith(query === "worker" ? 1 : 0))
+		await expect(sealedBuild(main, { "src/w.ts": RECIPIENT }), query).rejects.toThrow(REFUSED)
+		const skipped = sealedBuild(main, { "src/w.ts": CLIENT }, { guardWorkers: false })
+		await expect(skipped, query).rejects.toThrow(/did not check these workers or scripts:\n {2}.*src[\\/]w\.ts\?/)
+	}
+	const late: Plugin = {
+		name: "late",
+		enforce: "post",
+		generateBundle() {
+			this.emitFile({ type: "asset", fileName: "assets/late.js", source: "console.log(1)" })
+		},
+	}
+	await expect(sealedBuild(CLIENT, {}, { plugins: [late] })).rejects.toThrow(
+		/did not check these workers or scripts:\n {2}assets\/late\.js/,
+	)
+	// One guard across two builds: the first build's worker, under the same file name, vouches for nothing in the second.
+	const seal = sealGuard(sealPackageRoot())
+	await sealedBuild(WORKER, { "src/w.ts": CLIENT }, { seal })
+	await expect(sealedBuild(WORKER, { "src/w.ts": CLIENT }, { seal, guardWorkers: false })).rejects.toThrow(/did not check/)
+}, 60_000)
+
+test("check:stack-build takes the seal guard's line, and refuses a missing one or a stack-mode build that checked no worker", () => {
+	const line = (workers: number) => sealReport(9, workers, 3)
+	expect(sealGuardLine(`built\n  ${line(5)}\ndone`, "local", true)).toBe(`local: ${line(5)}`)
+	expect(sealGuardLine(line(0), "fixture", false)).toBe(`fixture: ${line(0)}`)
+	expect(() => sealGuardLine("built", "remote", true)).toThrow("the remote build passed but the seal guard never reported")
+	expect(() => sealGuardLine(line(0), "testnet", true)).toThrow("the testnet build's seal guard checked no worker")
+	for (const spoof of [SEAL_GUARD_PASSED, `dist/assets/${SEAL_GUARD_PASSED}-abc.js  0.02 kB`, `${line(5)} and more`])
+		expect(() => sealGuardLine(spoof, "local", false), spoof).toThrow("the local build passed but the seal guard never reported")
+})
