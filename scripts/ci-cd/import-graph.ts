@@ -65,9 +65,13 @@ function exportOf(repo: Repo, name: string, sub: string): string | undefined {
 	return target !== undefined && repo.isFile(join(dir, target)) ? join(dir, target) : undefined
 }
 
+/** A relative or `@pp/*` specifier without the `?query` or `#hash` a bundler or Bun accepts on it: both load the same file. */
+const bareSpec = (spec: string) => (spec.startsWith(".") || spec.startsWith("@pp/") ? spec.replace(/[?#].*$/, "") : spec)
+
 function edgeOf(repo: Repo, file: string, spec: string): Edge {
-	if (spec.startsWith(".")) return { spec, local: true, target: resolveFile(repo, join(dirname(file), spec)) }
-	const [, name, sub] = /^@pp\/([\w-]+)(\/.*)?$/.exec(spec) ?? []
+	const path = bareSpec(spec)
+	if (path.startsWith(".")) return { spec, local: true, target: resolveFile(repo, join(dirname(file), path)) }
+	const [, name, sub] = /^@pp\/([\w-]+)(\/.*)?$/.exec(path) ?? []
 	if (name === undefined) return { spec, local: spec.startsWith("@pp/") }
 	return { spec, local: true, target: exportOf(repo, name, sub ?? "") }
 }
@@ -111,7 +115,10 @@ export function unresolvedEdges(repo: Repo, files: Iterable<string>): string[] {
 		)
 }
 
-export const namesWorkspace = (spec: string, name: string) => spec === `@pp/${name}` || spec.startsWith(`@pp/${name}/`)
+export const namesWorkspace = (spec: string, name: string) => {
+	const path = bareSpec(spec)
+	return path === `@pp/${name}` || path.startsWith(`@pp/${name}/`)
+}
 
 /**
  * The package a dependency of the manifest in `fromDir` installs: the workspace a protocol's path lands in, with or

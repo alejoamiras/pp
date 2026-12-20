@@ -12,7 +12,6 @@ import {
 	type Repo,
 	reached,
 	SOURCE,
-	TEST,
 	unresolvedEdges,
 } from "./import-graph"
 import { SPEC_FILES } from "./enclave-closure"
@@ -79,11 +78,15 @@ export function sealProblems(repo: Repo): string[] {
 }
 
 const SEAL_TESTING = "packages/tee-seal/src/testing.ts"
-const SEAL_TESTING_LOADERS = [/^apps\/web\/e2e\/[^/]+\.spec\.ts$/, /^packages\/tee-enclave\/src\/seal-parity\.test\.ts$/]
+const SEAL_TESTING_LOADERS = [
+	/^apps\/web\/e2e\/[^/]+\.spec\.ts$/,
+	/^packages\/tee-enclave\/src\/seal-parity\.test\.ts$/,
+	/^packages\/tee-seal\/src\/[^/]+\.test\.ts$/,
+]
 
 /** Rule 5: every source but an end-to-end spec, the enclave's parity test and tee-seal's own tests that loads its test recipient. */
 export function sealTestingConsumers(repo: Repo): string[] {
-	const may = (f: string) => SEAL_TESTING_LOADERS.some((r) => r.test(f)) || (f.startsWith(SEAL_SRC) && TEST.test(f))
+	const may = (f: string) => SEAL_TESTING_LOADERS.some((r) => r.test(f))
 	return repo.sources
 		.filter((f) => !may(f))
 		.flatMap((file) =>
@@ -185,7 +188,7 @@ describe("the fence's checks catch a violation", () => {
 		"packages/tee-enclave/src/seal-parity.test.ts": `import { t } from "@pp/tee-seal/testing"\nexport { t }`,
 	}
 
-	test("a clean layout passes all three, nested export conditions followed", () => {
+	test("a clean layout passes every rule, nested export conditions followed", () => {
 		const repo = fakeRepo(base)
 		expect(reached(repo, "apps/web/")).toContain("packages/other/src/x.ts")
 		expect([
@@ -206,13 +209,19 @@ describe("the fence's checks catch a violation", () => {
 			"packages/other/src/x.test.ts": `import { t } from "../../tee-seal/src/testing"\nexport { t }`,
 			"packages/tee-enclave/src/other.test.ts": `import "@pp/tee-seal/testing"`,
 			"packages/tee-seal/src/x.ts": `import { t } from "./testing"\nexport { t }`,
+			"packages/tee-seal/src/x.config.ts": `import { t } from "./testing"\nexport { t }`,
+			"apps/web/src/q.ts": `import { t } from "../../../packages/tee-seal/src/testing.ts?v=1"\nexport { t }`,
+			"packages/e2e-kit/test-wallet/q.ts": `import { t } from "@pp/tee-seal/testing#x"\nexport { t }`,
 		})
 		expect(sealTestingConsumers(repo).sort()).toEqual([
 			"apps/web/e2e/nested/deep.spec.ts imports @pp/tee-seal/testing",
 			"apps/web/e2e/support.ts imports @pp/tee-seal/testing",
 			"apps/web/src/main.ts imports @pp/tee-seal/testing",
+			"apps/web/src/q.ts imports ../../../packages/tee-seal/src/testing.ts?v=1",
+			"packages/e2e-kit/test-wallet/q.ts imports @pp/tee-seal/testing#x",
 			"packages/other/src/x.test.ts imports ../../tee-seal/src/testing",
 			"packages/tee-enclave/src/other.test.ts imports @pp/tee-seal/testing",
+			"packages/tee-seal/src/x.config.ts imports ./testing",
 			"packages/tee-seal/src/x.ts imports ./testing",
 		])
 	})
@@ -323,6 +332,7 @@ describe("the fence's checks catch a violation", () => {
 			"packages/other/src/x.ts": `export { x } from "../../tee-enclave/src/x"`,
 			"packages/other/src/x.test.ts": `import { x } from "@pp/tee-enclave/x"\nexport { x }`,
 			"scripts/check.ts": `import "../packages/tee-enclave/src/gone"`,
+			"packages/other/src/q.ts": `import "@pp/tee-enclave?v=1"`,
 		})
 		expect(enclaveConsumers(repo).sort()).toEqual([
 			`apps/web/package.json devDependencies "@pp/tee-enclave": "workspace:*" names @pp/tee-enclave`,
@@ -330,6 +340,7 @@ describe("the fence's checks catch a violation", () => {
 			`package.json devDependencies "x": "workspace:@pp/tee-enclave" names @pp/tee-enclave`,
 			`package.json devDependencies "z": "file:packages/tee-enclave" names @pp/tee-enclave`,
 			`packages/other/package.json dependencies "y": "workspace:../tee-enclave" names @pp/tee-enclave`,
+			"packages/other/src/q.ts imports @pp/tee-enclave?v=1",
 			"packages/other/src/x.test.ts imports @pp/tee-enclave/x",
 			"packages/other/src/x.ts imports ../../tee-enclave/src/x",
 			"scripts/check.ts imports ../packages/tee-enclave/src/gone",
