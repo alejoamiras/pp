@@ -680,20 +680,17 @@ type RegisterSignerDraw = Pick<LinkCore, "teeRegistry" | "chainId" | "teeL2Recip
 }
 
 /**
- * `register_signer` leaves: the Nitro fixture's key as `NitroRealFixture`'s registry sends it (recipient `0x4b`, rollup
- * version 4242), the largest chain id, rollup version, registry, recipient and index Aztec's actors hold, then drawn keys.
- */
-/**
  * Each `BlockHeader.toFields()` position narrower than a field, at the narrower of its TS and Noir types: the tree
  * snapshots' next leaf indices (TS: safe integers), the block and slot numbers (TS: u32), the timestamp (Noir: u64),
  * the coinbase (160 bits) and the two gas fees (Noir: u128). Every other position takes any field.
  */
+const SAFE_LIMIT = BigInt(Number.MAX_SAFE_INTEGER) + 1n
 const HEADER_LIMITS: Readonly<Record<number, bigint>> = {
-	1: 1n << 32n,
-	3: 1n << 32n,
-	5: 1n << 32n,
-	7: 1n << 32n,
-	9: 1n << 32n,
+	1: SAFE_LIMIT,
+	3: SAFE_LIMIT,
+	5: SAFE_LIMIT,
+	7: SAFE_LIMIT,
+	9: SAFE_LIMIT,
 	14: 1n << 32n,
 	15: 1n << 32n,
 	16: 1n << 64n,
@@ -721,6 +718,10 @@ async function blockHeaderCases(fresh: string) {
 	return Promise.all([range(length).map(() => 0n), range(length).map((i) => limit(i) - 1n), ...drawn].map(blockHeaderRow))
 }
 
+/**
+ * `register_signer` leaves: the Nitro fixture's key as `NitroRealFixture`'s registry sends it (recipient `0x4b`, rollup
+ * version 4242), the largest chain id, rollup version, registry, recipient and index Aztec's actors hold, then drawn keys.
+ */
 async function registerSignerCases(fresh: string) {
 	const draw = (s: ReturnType<typeof seeded>): RegisterSignerDraw => {
 		const key = privateKeyToAccount(s.privateKey()).publicKey
