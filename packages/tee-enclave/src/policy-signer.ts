@@ -1,8 +1,9 @@
 import { MAX_L2_TO_L1_MSGS_PER_TX, MAX_NOTE_HASHES_PER_TX, MAX_NULLIFIERS_PER_TX } from "@aztec-labs/constants"
 import type { ValidityBodyV1 } from "@pp/tee-policy/s1"
-import type { SettleRequestV2, SettleV2, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
+import type { PolicySigner, SettleRequestV2, SettleV2, SignedValidityV1, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
 import { SETTLE_REFUSALS, VALIDITY_REFUSALS, ValidityRefusedError } from "@pp/tee-policy/refusals"
 import { type CosignExitV2, SettleRefusedError, checkSettle } from "@pp/tee-policy/settle"
+import { checkValidity } from "@pp/tee-policy/validity"
 
 import { zodFor } from "@aztec-labs/foundation/schemas"
 import { z } from "zod"
@@ -10,9 +11,6 @@ import { z } from "zod"
 import type { Cosigner } from "./cosigner"
 
 type Hex = `0x${string}`
-
-/** An S1 as the enclave answers it; the client adds `registrationLeafIndex` from the registration it pinned. */
-export type SignedValidityV1 = ValidityBodyV1 & { signer: Hex; signature: Hex }
 
 const hex = (bytes: number) =>
 	z
@@ -44,17 +42,7 @@ export type EnclavePolicy = {
 }
 
 /** The policy the image runs. */
-export const ENCLAVE_POLICY: EnclavePolicy = {
-	checkSettle,
-	// Replaced by `@pp/tee-policy/validity`'s `checkValidity` once it lands; until then every validity request faults.
-	checkValidity: () => Promise.reject(new Error("checkValidity is not wired")),
-}
-
-/** What the dispatcher signs through; mirrors `@pp/tee-policy`'s `PolicySigner` once its `signValidity` answers this. */
-export interface PolicySigner {
-	cosignSettle(req: SettleRequestV2): Promise<SettleV2>
-	signValidity(req: ValidityRequestV1): Promise<SignedValidityV1>
-}
+export const ENCLAVE_POLICY: EnclavePolicy = { checkSettle, checkValidity }
 
 /** Anything a check throws but a refusal of its own method: the enclave's fault, whose code is `UNAVAILABLE`. */
 export class PolicyFault extends Error {

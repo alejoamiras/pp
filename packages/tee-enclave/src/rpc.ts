@@ -21,7 +21,7 @@ import {
 	errorCode,
 	parseParams,
 } from "./codec"
-import type { PolicySigner } from "./policy-signer"
+import type { PolicySigner } from "@pp/tee-policy/policy-signer"
 import { openRequest } from "./encryption"
 import { FrameReader, frame } from "./framing"
 

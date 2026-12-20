@@ -19,6 +19,7 @@ import { BlockHeader, GlobalVariables, PartialStateReference, StateReference } f
 import { aspRecordDigestV1 } from "@pp/bridge-spec/aztec/asp-record"
 import { bridgeMessageKey, claimNullifier, type LinkCore, labelledNoteHash, siloedNoteHash, siloedNullifier } from "@pp/bridge-spec/aztec"
 import { hubInstance } from "@pp/bridge-spec/aztec/hub-address"
+import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
 import { hubTokenConstructor, hubTokenInstance } from "@pp/bridge-spec/aztec/hub-token-address"
 import { registerContentHash, toWord, utf8 } from "@pp/bridge-spec/aztec/register-hash"
 import { registerSecretHash } from "@pp/bridge-spec/aztec/register-signer"
@@ -206,6 +207,16 @@ export async function expectedLists(w: ClaimsWorld) {
 		}),
 	)
 	return { requiredNullifiers, siloedNoteHashes }
+}
+
+/** The whole body the client expects signed for `w.request`: its link and anchor, `expectedLists`, and no exits. */
+export async function expectedBody(w: ClaimsWorld) {
+	return {
+		linkHash: linkHashV1(w.core),
+		anchorBlockHash: (await w.anchor.hash()).toString(),
+		...(await expectedLists(w)),
+		exitMessageHashes: [],
+	}
 }
 
 /**

@@ -40,7 +40,7 @@ factory's `register` message for the ERC-20, its metadata and `core.portal` in t
 `core.portal` to `core.hub` under the secret its recipient derives and proves it in the same tree; each claim then spends
 the hub-siloed message nullifier and mints one note to its recipient, in order. The body lists those nullifiers, the
 mints' siloed note hashes in `private_balances`, and no exit. The anchor itself is the request's: S1 binds its hash,
-and every reader proves it into an archive L1 holds. No enclave method calls it yet.
+and every reader proves it into an archive L1 holds. The enclave's `signValidity` runs it.
 
 A ragequit spends notes of one owner and returns the change to them. `src/binder.ts` holds each spend's `nhkM` to
 the `npkMHash` its owner's address commits to, and derives the nullifier the token emits for it. `src/provenance.ts`
