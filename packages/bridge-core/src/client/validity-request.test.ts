@@ -13,7 +13,7 @@ import {
 	computeInitializationHashFromEncodedArgs,
 } from "@aztec-labs/stdlib/contract"
 import { PublicKeys } from "@aztec-labs/stdlib/keys"
-import { ExecutionPayload } from "@aztec-labs/stdlib/tx"
+import { Capsule, ExecutionPayload } from "@aztec-labs/stdlib/tx"
 import { publishedValidityV1, type ValidityBodyV1, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
 import { type ClaimsWorld, claimsWorld, type Deposit, expectedBody } from "@pp/tee-policy/fixtures/claims-world"
 import type { L1ToL2Witness } from "@pp/tee-policy/policy-signer"
@@ -452,6 +452,7 @@ describe("withS1", () => {
 		const own = await callPayload(labelledTokenArtifact, OTHER, "open_request", [])
 		const pending = withS1(own, TOKEN, s1, w.anchor)
 		s1.registrationLeafIndex += 1n
+		own.capsules.push(new Capsule(TOKEN, VALIDITY_ANCHOR_SLOT, [new Fr(9)]))
 		const published = await pending
 		const at = (slot: Fr) => published.capsules.filter((c) => c.contractAddress.equals(TOKEN) && c.storageSlot.equals(slot))
 		expect(at(VALIDITY_ANCHOR_SLOT).map((c) => c.data.map((f) => f.toBigInt()))).toEqual([[BigInt(w.anchor.getBlockNumber())]])
@@ -476,9 +477,12 @@ describe("withS1", () => {
 		await expect(withS1(ExecutionPayload.empty(), TOKEN, s1, next)).rejects.toThrow("the anchor header is not the S1's anchor")
 	})
 
-	it("refuses a payload that already carries an S1 for the token", async () => {
+	it.each([
+		["payload", VALIDITY_PAYLOAD_SLOT],
+		["anchor", VALIDITY_ANCHOR_SLOT],
+	])("refuses a payload that already carries the token's %s capsule", async (_, slot) => {
 		const { w, s1 } = await anchored()
-		const once = await withS1(ExecutionPayload.empty(), TOKEN, s1, w.anchor)
-		await expect(withS1(once, TOKEN, s1, w.anchor)).rejects.toThrow("the payload already carries an S1 for this token")
+		const carrying = new ExecutionPayload([], [], [new Capsule(TOKEN, slot, [new Fr(1)])])
+		await expect(withS1(carrying, TOKEN, s1, w.anchor)).rejects.toThrow("the payload already carries an S1 for this token")
 	})
 })
