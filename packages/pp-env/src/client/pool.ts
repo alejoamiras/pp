@@ -30,6 +30,7 @@ import { publicClientAt } from "./chain.ts"
 import { secretDerivationTypedData } from "./derivation.ts"
 import { assertRegistered, type KeystoreKeys, registerMissingHalves } from "./keystore.ts"
 import { createProofService } from "./prover.ts"
+import { sdkViemBuild } from "./sdk-viem.ts"
 import { explainSpendError, poolClientOptions, toPreparedSpend } from "./spend.ts"
 import type { ClientConfig, LocalWallet, PoolNote, PoolUser, PreparedSpend, SpendRequest } from "./types.ts"
 
@@ -69,7 +70,7 @@ function toPoolNote(n: Note): PoolNote {
 export function contracts(config: ClientConfig, wallet: LocalWallet, merkleService: MerkleService) {
 	const d = config.deployment
 	const deploymentBlock = d.deployBlock
-	const publicClient = publicClientAt(config)
+	const publicClient = publicClientAt(config, sdkViemBuild)
 	// Every log scan starts at the deploy block or later: with no usable ASP snapshot the SDK rescans
 	// from "0x0", which its vault adapter reads as block 0 rather than as "from deployment".
 	const rpcInteractor = new ViemRPCInteractor({

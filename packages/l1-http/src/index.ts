@@ -96,9 +96,10 @@ async function readBody(
 /**
  * `fetch`, resolving only once the whole body is read. viem clears its request timeout when `fetch` resolves and reads
  * the body after it, so a body that stalls after its headers would hold the read, and every read queued behind it, for
- * good; read here, the body is inside that timeout, whose abort ends the read.
+ * good; read here, the body is inside that timeout, whose abort ends the read. A Retry-After past `maxRetryAfterS` is
+ * clamped to it. For a viem `http` that {@link boundedHttp} cannot build, as another copy of viem's: its `fetchFn`.
  */
-function boundedFetch(maxRetryAfterS: number) {
+export function boundedFetch(maxRetryAfterS = MAX_RETRY_AFTER_S) {
 	return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
 		const res = await fetch(input, init)
 		const meta = { status: res.status, statusText: res.statusText, headers: clampRetryAfter(res.headers, maxRetryAfterS) }
