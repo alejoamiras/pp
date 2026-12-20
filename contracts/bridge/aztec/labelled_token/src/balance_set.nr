@@ -1,6 +1,6 @@
 // Adapted from aztec-standards v6.0.0 (`balance_set`, `MultiBalanceSet`).
 // Copyright (c) 2024-2026 Aztec Foundation. MIT License; see THIRD_PARTY_LICENSE.
-use crate::note::{LabelledNote, self_delivery};
+use crate::{note::{LabelledNote, self_delivery}, outputs::insert_output};
 use aztec::{
     context::{PrivateContext, UtilityContext},
     messages::delivery::{MessageDelivery, OnchainConstrainedDelivery},
@@ -52,23 +52,31 @@ impl<Context> OwnedStateVariable<Context> for LabelledBalanceSet<Context> {
 }
 
 impl LabelledBalanceSet<&mut PrivateContext> {
-    /// Credits `amount` under `label`. A zero amount writes no note.
+    /// Credits `amount` under `label` as a protected output (`insert_output`). A zero amount writes no note.
     pub fn add(self, label: Field, amount: u128) {
         if amount != 0 {
-            self.set.insert(LabelledNote { label, value: amount }).deliver(delivery());
+            let note = LabelledNote { label, value: amount };
+            insert_output(self.set.context, self.owner, self.set.storage_slot, note, delivery());
         }
     }
 
-    /// Credits `amount` under `label` to the set's owner, delivered by the owner's own prover: a spend's
-    /// change, or a mint whose minter mints only to its caller. A zero amount writes no note.
+    /// Credits `amount` under `label` to the set's owner as a protected output, delivered by the owner's own prover:
+    /// a spend's change, or a mint whose minter mints only to its caller. A zero amount writes no note.
     pub fn add_own(self, label: Field, amount: u128) {
         if amount != 0 {
             // Constrained self-delivery would open the owner's own pair, whose announcement is tagged from
             // its address alone. The price: the log is not proved, only a prover holding the owner's keys can
             // write it, and it shares the owner's one tag sequence with request openings, so two of them
             // proven from the same state carry the same tag.
-            self.set.insert(LabelledNote { label, value: amount }).deliver(self_delivery(self.owner));
+            let note = LabelledNote { label, value: amount };
+            insert_output(self.set.context, self.owner, self.set.storage_slot, note, self_delivery(self.owner));
         }
+    }
+
+    /// Credits a shield's birth note: no S1 covers a shield, so it takes `create_note`'s randomness and the standard
+    /// note message. `amount` is never zero.
+    pub fn add_birth(self, label: Field, amount: u128) {
+        self.set.insert(LabelledNote { label, value: amount }).deliver(delivery());
     }
 
     /// Spends `amount` of `label`: with `sub_pair`, the set's only debit, so a spend's change always

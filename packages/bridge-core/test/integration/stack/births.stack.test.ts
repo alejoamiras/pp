@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest"
 import { settled } from "../../../scripts/sandbox/context"
 import { labelledTokenArtifact } from "../../../src/artifacts"
 import { callPayload, sponsored } from "../../../src/client/payload"
+import { outputSeedCapsule } from "../../../src/output-seed"
 import { account, labelRows, publicBalance, send } from "./support/actors"
 import { exitKit } from "./support/exit-kit"
 
@@ -30,8 +31,10 @@ describe("births", () => {
 		if ((await k.dev().node.getBlockData(n as never))?.blockHash.toString() === hash) throw e
 		return null
 	}
-	const tokenCall = (name: string, args: unknown[]): Promise<ExecutionPayload> =>
-		callPayload(labelledTokenArtifact, AztecAddress.fromStringUnsafe(k.m.bridge.token), name, args).then(sponsored)
+	const token = AztecAddress.fromStringUnsafe(k.m.bridge.token)
+	/** A sponsored call of the token's: a spend carries its transaction's output seed, a shield none. */
+	const tokenCall = (name: "unshield" | "shield" | "transfer_private", args: unknown[]): Promise<ExecutionPayload> =>
+		callPayload(labelledTokenArtifact, token, name, args, name === "shield" ? [] : [outputSeedCapsule(token)]).then(sponsored)
 
 	/**
 	 * The bot's path for `label` once the record at the tip and the bot's latest snapshot hold the same
@@ -89,8 +92,10 @@ describe("births", () => {
 				depth: path.depth,
 				siblings: path.siblings.map((s, i) => (i === 0 ? s + 1n : s)),
 			}
-			const token = await Contract.at(dev.token, labelledTokenArtifact, dev.wallet as never)
-			await expect(token.methods.transfer_private(to, 25n, born, wrong).simulate({ from } as never)).rejects.toThrow(/NotMember/)
+			const wrongly = (await Contract.at(dev.token, labelledTokenArtifact, dev.wallet as never)).methods
+				.transfer_private(to, 25n, born, wrong)
+				.with({ capsules: [outputSeedCapsule(token)] })
+			await expect(wrongly.simulate({ from } as never)).rejects.toThrow(/NotMember/)
 
 			await send(dev, from, await tokenCall("transfer_private", [to, 25n, new Fr(born), pathArg(path)]))
 			expect(await labelRows(dev, from)).toEqual([[label, 35n]])

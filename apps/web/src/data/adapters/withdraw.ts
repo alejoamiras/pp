@@ -9,9 +9,9 @@ import {
 } from "@aztec-labs/aztec.js/abi"
 import { Contract } from "@aztec-labs/aztec.js/contracts"
 import { Fr } from "@aztec-labs/aztec.js/fields"
-import { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
+import { type Capsule, ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { BridgeClient } from "@pp/bridge-core"
-import { tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
+import { OUTPUT_SEED_SLOT, tokenBridgeHubArtifact, withOneOutputSeed } from "@pp/bridge-core/artifacts"
 import type { Address } from "viem"
 import { registeredBy } from "../capabilities"
 import { assertSpendable, inPairs, MAX_EXIT_LABELS_PER_TX } from "../chunks"
@@ -58,14 +58,23 @@ async function expectCall(c: FunctionCall | undefined, e: Expected): Promise<voi
 	if (!same) throw new BridgeFailure("SPEND_MISMATCH")
 }
 
+/** Whether `c` is one nonzero output seed for `token`, unscoped, as `outputSeedCapsule` builds it. */
+const isSeedFor = (token: AztecAddress, c: Capsule): boolean =>
+	parseAztecAddress(c.contractAddress?.toString()) === token &&
+	c.storageSlot?.equals(OUTPUT_SEED_SLOT) === true &&
+	c.data?.length === 1 &&
+	c.data[0]?.isZero() === false &&
+	c.scope === undefined
+
 /**
- * Checks `p` is the sponsor, then exactly `calls` in order, paid by `fpc`, with no witnesses, capsules or hashed
- * arguments of its own: none of these calls takes any. A wallet grant scopes targets and function names only,
- * so the confirmed arguments are compared here.
+ * Checks `p` is the sponsor, then exactly `calls` in order, paid by `fpc`, with no witnesses or hashed arguments of
+ * its own, which none of these calls takes, and no capsule but, when `seeded` names the token, its one output seed.
+ * A wallet grant scopes targets and function names only, so the confirmed arguments are compared here.
  * @throws BridgeFailure `SPEND_MISMATCH` on any other call, order, argument, flag, fee payer or extra input
  */
-async function expectPayload(p: ExecutionPayload, fpc: AztecAddress, calls: readonly Expected[]): Promise<void> {
-	const bare = p.authWitnesses.length === 0 && p.capsules.length === 0 && p.extraHashedArgs.length === 0
+async function expectPayload(p: ExecutionPayload, fpc: AztecAddress, calls: readonly Expected[], seeded?: AztecAddress): Promise<void> {
+	const seeds = seeded ? p.capsules.length === 1 && isSeedFor(seeded, p.capsules[0] as Capsule) : p.capsules.length === 0
+	const bare = p.authWitnesses.length === 0 && seeds && p.extraHashedArgs.length === 0
 	if (!bare || p.calls.length !== 1 + calls.length || parseAztecAddress(p.feePayer?.toString() ?? "") !== fpc)
 		throw new BridgeFailure("SPEND_MISMATCH")
 	await expectCall(p.calls[0], { to: fpc, artifact: null, name: SPONSOR, args: [] })
@@ -98,7 +107,7 @@ function hubCalls({ hub, token }: AztecDeps["deployment"]) {
  * One transaction's exit calls behind one payment, grouped by `inPairs`: two parts to each `exit_private_pair`, which
  * publishes one ticket for their total, and any other to `exit_private`. Each part is first refused alone as
  * `exitPrivate` refuses it (no extra call or input, which the batch would drop), and a pair must carry exactly those
- * parts' arguments.
+ * parts' arguments. The parts' own seeds are dropped with their payloads: the batch carries one of its own.
  * @throws as `exitPrivatePayload`, and `SPEND_MISMATCH` as `expectPayload`
  */
 async function exitBatchPayload(
@@ -108,14 +117,14 @@ async function exitBatchPayload(
 	parts: readonly ExitPart[],
 ): Promise<ExecutionPayload> {
 	const { exitCall, pairCall } = hubCalls(d.aztec.deployment)
+	const { hub, token } = d.aztec.deployment
 	const alone = new Map<ExitPart, FunctionCall>()
 	for (const p of parts) {
 		const payload = await d.client.exitPrivatePayload({ payee, ...p })
-		await expectPayload(payload, d.sponsoredFpc, [exitCall(payee, p)])
+		await expectPayload(payload, d.sponsoredFpc, [exitCall(payee, p)], token)
 		alone.set(p, payload.calls[1] as FunctionCall)
 	}
 	const single = (p: ExitPart) => alone.get(p) as FunctionCall
-	const { hub, token } = d.aztec.deployment
 	const { methods } = Contract.at(SdkAddress.fromStringUnsafe(hub), tokenBridgeHubArtifact, boundTo(d.aztec, epoch).wallet)
 	const calls: Expected[] = []
 	const built: ExecutionPayload[] = []
@@ -133,8 +142,8 @@ async function exitBatchPayload(
 				: new ExecutionPayload([single(one)], [], []),
 		)
 	}
-	const payload = await sponsoredBatch(d.sponsoredFpc, built)
-	await expectPayload(payload, d.sponsoredFpc, calls)
+	const payload = withOneOutputSeed(await sponsoredBatch(d.sponsoredFpc, built), SdkAddress.fromStringUnsafe(token))
+	await expectPayload(payload, d.sponsoredFpc, calls, token)
 	return payload
 }
 
@@ -170,7 +179,7 @@ export function stackWithdraw(d: WithdrawDeps): Pick<AztecPort, "exitPublic" | "
 			return checkedSend(d.allowList, [label], on, async ([path], hooks) => {
 				const checked = path as LabelPath
 				const payload = await d.client.exitPrivatePayload({ payee, amount, label, path: checked })
-				await expectPayload(payload, d.sponsoredFpc, [exitCall(payee, { amount, label, path: checked })])
+				await expectPayload(payload, d.sponsoredFpc, [exitCall(payee, { amount, label, path: checked })], d.aztec.deployment.token)
 				// The notes as they are now: one spend takes at most the label's 8 largest.
 				assertSpendable(await d.notes(from, label), amount)
 				return send(d.aztec, "exitPrivate", from, payload, hooks)

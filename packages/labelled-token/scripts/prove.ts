@@ -28,7 +28,7 @@ import {
 } from "@pp/bridge-core/sandbox"
 import { prove } from "../test/net/internals"
 import { deployRegistry, tree } from "../test/net/registry"
-import { attach, balance, type Device, deployOpts, deployStage, resultOf, sendOpts } from "../test/net/token"
+import { attach, balance, type Device, deployOpts, deployStage, resultOf, seeded, sendOpts } from "../test/net/token"
 
 const SAMPLES = 5
 const GATE_MARGIN = 60_000
@@ -74,6 +74,7 @@ async function bench(nodeUrl: string) {
 	const minter = { wallet: base.wallet, from: base.relayer, fee: base.fee }
 	const registry = await deployRegistry(minter, base.node)
 	const deployed = await deployStage(minter, registry.address)
+	const seed = (call: ContractFunctionInteraction) => seeded(call, deployed.token.address)
 	const word = (s: string) => wordToNoirString(toWord(utf8(s)))
 	const stockDeploy = await Contract.deploy(
 		base.wallet,
@@ -92,8 +93,8 @@ async function bench(nodeUrl: string) {
 	await sender.wallet.registerSender(base.relayer, "minter")
 
 	// The token delivers a mint under its recipient's own secret, so the sender mints to itself.
-	await stub.methods.mint(deployed.token.address, sender.from, 1_000n, L).send(sendOpts(sender) as never)
-	for (let i = 0; i < 8; i++) await stub.methods.mint(deployed.token.address, sender.from, 10n, K).send(sendOpts(sender) as never)
+	await seed(stub.methods.mint(deployed.token.address, sender.from, 1_000n, L)).send(sendOpts(sender) as never)
+	for (let i = 0; i < 8; i++) await seed(stub.methods.mint(deployed.token.address, sender.from, 10n, K)).send(sendOpts(sender) as never)
 	await Contract.at(stockDeploy.instance.address, TokenContractArtifact, base.wallet)
 		.methods.mint_to_private(sender.from, 1_000n)
 		.send(sendOpts(minter) as never)
@@ -112,17 +113,18 @@ async function bench(nodeUrl: string) {
 	const known = { ours: await AztecAddress.random(), stock: await AztecAddress.random() }
 	const fresh = await Promise.all(Array.from({ length: SAMPLES + 1 }, () => AztecAddress.random()))
 	await registry.post(POOL.root, BIRTH.root)
-	await ours.methods.transfer_private(known.ours, 1n, L, POOL.path(L, BIRTH.root)).send(sendOpts(sender) as never)
+	await seed(ours.methods.transfer_private(known.ours, 1n, L, POOL.path(L, BIRTH.root))).send(sendOpts(sender) as never)
 	await stock.methods.transfer_private_to_private(sender.from, known.stock, 1n, 0).send(sendOpts(sender) as never)
 
-	const oursTo = (to: (i: number) => AztecAddress) => (i: number) => ours.methods.transfer_private(to(i), 1n, L, POOL.path(L, BIRTH.root))
+	const oursTo = (to: (i: number) => AztecAddress) => (i: number) =>
+		seed(ours.methods.transfer_private(to(i), 1n, L, POOL.path(L, BIRTH.root)))
 	const stockTo = (to: (i: number) => AztecAddress) => (i: number) => stock.methods.transfer_private_to_private(sender.from, to(i), 1n, 0)
 	const at = (i: number) => fresh[i] as AztecAddress
 	await registry.post(POOL.root, BIRTH.root)
 	const [reused, stockReused] = await measure(sender, [oursTo(() => known.ours), stockTo(() => known.stock)])
 	const [firstContact, stockFirstContact] = await measure(sender, [oursTo(at), stockTo(at)])
 	// Eight 10-unit K notes cover 75 only together, so the spend takes all eight and returns 5.
-	const [eightNotes] = await measure(sender, [() => ours.methods.transfer_private(known.ours, 75n, K, POOL.path(K, BIRTH.root))])
+	const [eightNotes] = await measure(sender, [() => seed(ours.methods.transfer_private(known.ours, 75n, K, POOL.path(K, BIRTH.root)))])
 	return {
 		"transfer_private, reused": reused as Row,
 		"transfer_private_to_private (stock), reused": stockReused as Row,

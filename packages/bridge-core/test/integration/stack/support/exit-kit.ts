@@ -19,6 +19,7 @@ import type { SettleRequestContext } from "../../../../src/client/settle-request
 import type { BridgeSession } from "../../../../src/client/session"
 import { LOCAL_TIMING } from "../../../../src/client/timing"
 import type { BridgeReceipt, ExitStatus, ExitTicket } from "../../../../src/client/types"
+import { withOneOutputSeed } from "../../../../src/output-seed"
 import { memoryStore } from "../../../../src/test/client-fakes"
 import { type Account, account, type Device, device, type Owner, owner, seedOf, send, sender, sessionOf } from "./actors"
 import { attached, l1Client } from "./stack"
@@ -31,8 +32,8 @@ const STATUS_TIMEOUT_MS = 180_000
 export const freshPayee = (): Address => privateKeyToAccount(generatePrivateKey()).address
 
 /**
- * One payload for several sponsored claims: the first keeps its payment, the rest add their claim
- * calls only, so the account's entrypoint runs one fee call and stays within its five calls.
+ * One payload for several sponsored claims: the first keeps its payment and its output seed, the rest add their
+ * claim calls only, so the account's entrypoint runs one fee call and stays within its five calls.
  */
 export function oneTransaction(payloads: readonly ExecutionPayload[]): ExecutionPayload {
 	const [first, ...rest] = payloads
@@ -136,7 +137,7 @@ export function exitKit(name: string) {
 		return { o, session, client: c, holder, label: o.notes[0]!.label }
 	}
 
-	/** One sponsored transaction from `holder` holding one `ragequit` per amount, all under `label` to `payee`. */
+	/** One sponsored transaction from `holder` holding one `ragequit` per amount, all under `label` to `payee`, and one seed. */
 	async function ragequit(holder: Account, payee: Address, label: bigint, amounts: readonly bigint[]) {
 		const hub = AztecAddress.fromStringUnsafe(m.bridge.hub)
 		const token = AztecAddress.fromStringUnsafe(m.bridge.token)
@@ -145,7 +146,7 @@ export function exitKit(name: string) {
 				callPayload(tokenBridgeHubArtifact, hub, "ragequit", [token, EthAddress.fromString(payee), a, new Fr(label)]),
 			),
 		)
-		return send(dev, holder.address, await sponsored(mergeExecutionPayloads(calls)))
+		return send(dev, holder.address, await sponsored(withOneOutputSeed(mergeExecutionPayloads(calls), token)))
 	}
 
 	/** Polls `t`'s status until it is `want`; returns every status read, in order, without repeats. */

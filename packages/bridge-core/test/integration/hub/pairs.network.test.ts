@@ -33,6 +33,7 @@ import {
 	postRoots,
 	proverOf,
 	publicBalance,
+	seeded,
 	sendDeposit,
 	untilConsumable,
 	untilOutboxAccepts,
@@ -95,12 +96,18 @@ describe("the exit and unshield pairs on a local network", () => {
 	/** Each label's path to the registry root over `pool` and the current `birth`. */
 	const pathOf = (i: 0 | 1) => combinedPath(pool.path(i), POOL_SIDE, birth)
 	const exitPair = (amounts: [bigint, bigint]) =>
-		holder.hub.methods.exit_private_pair(world.token, EthAddress.fromString(PAYEE), [
-			part(amounts[0], a.label, pathOf(0)),
-			part(amounts[1], b.label, pathOf(1)),
-		])
+		seeded(
+			holder.hub.methods.exit_private_pair(world.token, EthAddress.fromString(PAYEE), [
+				part(amounts[0], a.label, pathOf(0)),
+				part(amounts[1], b.label, pathOf(1)),
+			]),
+			world.token,
+		)
 	const unshieldPair = (amounts: [bigint, bigint]) =>
-		holder.token.methods.unshield_pair([part(amounts[0], a.label, pathOf(0)), part(amounts[1], b.label, pathOf(1))])
+		seeded(
+			holder.token.methods.unshield_pair([part(amounts[0], a.label, pathOf(0)), part(amounts[1], b.label, pathOf(1))]),
+			world.token,
+		)
 	const balances = async () => [await labelBalance(holder, a.label), await labelBalance(holder, b.label)]
 
 	beforeAll(async () => {

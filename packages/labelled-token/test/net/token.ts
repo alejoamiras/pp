@@ -3,9 +3,10 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { type ContractArtifact, loadContractArtifact } from "@aztec-labs/aztec.js/abi"
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
-import { Contract, type ContractInstanceWithAddress } from "@aztec-labs/aztec.js/contracts"
+import { Contract, type ContractFunctionInteraction, type ContractInstanceWithAddress } from "@aztec-labs/aztec.js/contracts"
 import { TxStatus } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
+import { outputSeedCapsule } from "@pp/bridge-core"
 import { toWord, utf8, wordToNoirString } from "@pp/bridge-spec/aztec"
 import { labelledTokenArtifact } from "../../src/index"
 
@@ -32,6 +33,13 @@ export interface Device {
 export const sendOpts = (d: Device) => ({ from: d.from, fee: d.fee, wait: { waitForStatus: TxStatus.PROPOSED } })
 
 export const deployOpts = (d: Device) => ({ from: d.from, fee: d.fee, wait: { waitForStatus: TxStatus.CHECKPOINTED } })
+
+/**
+ * `call` with a fresh output seed for `token`: a transaction that writes the token's protected outputs, directly or
+ * through the stub, carries exactly one, however many of its calls write them.
+ */
+export const seeded = (call: ContractFunctionInteraction, token: AztecAddress): ContractFunctionInteraction =>
+	call.with({ capsules: [outputSeedCapsule(token)] })
 
 /** With a zero `registry`, checked spends and shields fail with "registry unset". */
 export async function deployStage(d: Device, registry: AztecAddress = AztecAddress.ZERO): Promise<Deployed> {

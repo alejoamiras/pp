@@ -35,7 +35,7 @@ import {
 	UserRejectedRequestError,
 } from "viem"
 import { describe, expect, it, onTestFinished, vi } from "vitest"
-import { DEPLOYMENT, HUB, payeeOf, PORTAL, SENDER } from "../test/client-fakes"
+import { DEPLOYMENT, expectSeedFor, HUB, payeeOf, PORTAL, SENDER } from "../test/client-fakes"
 import { l1Reader } from "./bridge-client"
 import type { ClientDeployment } from "./deployment"
 import { type Anchoring, type EffectPin, PinHeaderMissingError } from "../chain/tx-effect"
@@ -1580,6 +1580,7 @@ describe("ragequitPayload", () => {
 		expect(call?.to.toString()).toBe(HUB)
 		expect(call?.args.map((a) => a.toBigInt())).toEqual([BigInt(TOKEN), BigInt(RQ.payee), BigInt(RQ.amount), BigInt(RQ.label)])
 		expect(p.feePayer?.equals(await sponsoredFpcAddress())).toBe(true)
+		expectSeedFor(p, TOKEN)
 	})
 
 	const refused = vectors.rejections

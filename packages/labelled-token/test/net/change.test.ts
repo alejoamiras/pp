@@ -3,12 +3,13 @@
 // transactions carry one tag in common; each must still be found. One proven after the other has landed
 // takes the next.
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
+import type { ContractFunctionInteraction } from "@aztec-labs/aztec.js/contracts"
 import { TxExecutionResult } from "@aztec-labs/aztec.js/tx"
 import { actorAccount, connectL2, connectPeer, createActor, freshActorSecret, type L2Base, settled } from "@pp/bridge-core/sandbox"
 import { beforeAll, describe, expect, inject, test } from "vitest"
 import { land, type Proven, prove } from "./internals"
 import { deployRegistry, type Registry, tree } from "./registry"
-import { attach, balance, type Deployed, type Device, deployStage, labels, sendOpts } from "./token"
+import { attach, balance, type Deployed, type Device, deployStage, labels, seeded, sendOpts } from "./token"
 
 const L1 = 0x1abe1n
 const L2 = 0x2abe1n
@@ -30,6 +31,8 @@ beforeAll(async () => {
 	deployed = await deployStage(minter, registry.address)
 })
 
+const seed = (call: ContractFunctionInteraction) => seeded(call, deployed.token.address)
+
 /** A device holding the account `secret` derives, deploying the account first when asked. */
 async function device(secret: `0x${string}`, deploy: boolean): Promise<Holder> {
 	const peer = await connectPeer(nodeUrl)
@@ -44,8 +47,8 @@ async function device(secret: `0x${string}`, deploy: boolean): Promise<Holder> {
 async function funded(): Promise<{ secret: `0x${string}`; holder: Holder }> {
 	const secret = freshActorSecret()
 	const holder = await device(secret, true)
-	await holder.stub.methods.mint(deployed.token.address, holder.from, 50n, L1).send(sendOpts(holder) as never)
-	await holder.stub.methods.mint(deployed.token.address, holder.from, 40n, L2).send(sendOpts(holder) as never)
+	await seed(holder.stub.methods.mint(deployed.token.address, holder.from, 50n, L1)).send(sendOpts(holder) as never)
+	await seed(holder.stub.methods.mint(deployed.token.address, holder.from, 40n, L2)).send(sendOpts(holder) as never)
 	await settled(
 		() => balance(holder.token, holder.from),
 		(v) => v === 90n,
@@ -54,9 +57,9 @@ async function funded(): Promise<{ secret: `0x${string}`; holder: Holder }> {
 	return { secret, holder }
 }
 
-const send = async (h: Holder) => h.token.methods.transfer_private(await AztecAddress.random(), 20n, L1, POOL.path(L1, BIRTH.root))
+const send = async (h: Holder) => seed(h.token.methods.transfer_private(await AztecAddress.random(), 20n, L1, POOL.path(L1, BIRTH.root)))
 
-const ragequit = (h: Holder, amount: bigint) => h.stub.methods.ragequit(deployed.token.address, amount, L2)
+const ragequit = (h: Holder, amount: bigint) => seed(h.stub.methods.ragequit(deployed.token.address, amount, L2))
 
 /** The private-log tags two landed transactions have in common. */
 async function sharedTags(a: Proven, b: Proven): Promise<string[]> {
@@ -98,8 +101,8 @@ describe("change", () => {
 			[L1, 30n],
 			[L2, 25n],
 		])
-		await restored.stub.methods.ragequit(deployed.token.address, 30n, L1).send(sendOpts(restored) as never)
-		await restored.stub.methods.ragequit(deployed.token.address, 25n, L2).send(sendOpts(restored) as never)
+		await seed(restored.stub.methods.ragequit(deployed.token.address, 30n, L1)).send(sendOpts(restored) as never)
+		await seed(restored.stub.methods.ragequit(deployed.token.address, 25n, L2)).send(sendOpts(restored) as never)
 		await settled(
 			() => balance(restored.token, restored.from),
 			(v) => v === 0n,

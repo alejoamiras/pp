@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest"
 import { labelledTokenArtifact } from "../../../src/artifacts"
 import { callPayload, sponsored } from "../../../src/client/payload"
 import { exitMessageHash } from "../../../src/client/exits-chain"
+import { outputSeedCapsule } from "../../../src/output-seed"
 import { settleBatchGas } from "../../../src/client/settle-batch"
 import { settlePublicParts, settleRequestFor } from "../../../src/client/settle-request"
 import { labelBalance, publicBalance, send, sender } from "./support/actors"
@@ -25,7 +26,13 @@ describe("public exit", () => {
 			// label is approved between this read and the unshield's inclusion.
 			const path = await poolPath(k.m, dev, label)
 			const arg = { index: path.index, depth: path.depth, siblings: [...path.siblings] }
-			const unshield = await callPayload(labelledTokenArtifact, dev.token, "unshield", [25n, new Fr(label), arg])
+			const unshield = await callPayload(
+				labelledTokenArtifact,
+				dev.token,
+				"unshield",
+				[25n, new Fr(label), arg],
+				[outputSeedCapsule(dev.token)],
+			)
 			await send(dev, holder.address, await sponsored(unshield))
 			expect(await labelBalance(dev, holder.address, label)).toBe(15n)
 			expect(await publicBalance(dev, holder.address)).toBe(25n)

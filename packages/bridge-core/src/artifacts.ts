@@ -13,3 +13,7 @@ import hubJson from "../../../contracts/bridge/aztec/token_bridge_hub/target/tok
 export const tokenBridgeHubArtifact: ContractArtifact = loadContractArtifact(hubJson as never)
 
 export const labelledTokenArtifact: ContractArtifact = loadContractArtifact(tokenJson as never)
+
+// The seed capsule the token's protected calls read, beside its artifact: a page building those calls takes both
+// from this entry, which carries none of the package root's build-time code.
+export { OUTPUT_SEED_SLOT, outputSeedCapsule, withOneOutputSeed } from "./output-seed.ts"

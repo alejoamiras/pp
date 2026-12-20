@@ -1,6 +1,6 @@
 import { join } from "node:path"
 import { describe, expect, test } from "vitest"
-import { bodies, compact, literal, sources } from "./noir-source"
+import { bodies, compact, functions, literal, sources } from "./noir-source"
 
 // A contract function makes every check that can fail (an assert, a storage or registry read, a label's
 // proof, an address's validity, a nullifier's existence, a consumed L1-to-L2 message, or a call to a
@@ -41,6 +41,11 @@ const KNOWN = [
 	`${TOKEN}:transfer_private_labels: pay_label is not a top-level statement`,
 	`${TOKEN}:transfer_private_labels: writes pay_label before assert(used!=0,${literal("zero amount")})`,
 ]
+// `insert_output`'s two seed checks read only the transaction's own capsule: they fail on a client that left the seed
+// out or zeroed it, at its first seeded output, never on chain state, and the randomness check fails only on a zero
+// hash. Each is set aside by its exact text, so any other check there still counts.
+const OUTPUTS = "labelled_token/src/outputs.nr"
+const CLIENT_INPUT_CHECKS = ["next_output_randomness(context.this_address())", `assert(randomness!=0,${literal("zero randomness")})`]
 // Their compile-time code computes function selectors and nothing else.
 const MACRO_CRATES = ["bridge_stub/src/main.nr", "register_hash/src/lib.nr"]
 
@@ -101,6 +106,11 @@ describe("every check comes before the first write", () => {
 	const fns = bodies(all)
 		.filter((f) => !f.head.includes(`(${literal("public")})]`))
 		.map((f) => ({ ...f, body: compact(f.body) }))
+		.map((f) =>
+			f.path === OUTPUTS && f.name === "insert_output"
+				? { ...f, body: CLIENT_INPUT_CHECKS.reduce((b, t) => b.replace(t, ""), f.body) }
+				: f,
+		)
 	const checkers = closure(fns, CHECKS)
 	const writers = closure(fns, WRITES, NOT_WRITERS)
 	const contract = fns.filter((f) => isProduction(f.path))
@@ -152,6 +162,27 @@ describe("every check comes before the first write", () => {
 			"unshield",
 			"unshield_pair",
 		])
+	})
+
+	// The exemption holds only while the seed read stays this: the capsule, its two checks, the shared index.
+	test("and the seed checks it sets aside are insert_output's own, and read only the transaction's capsule", () => {
+		const outputs = all.get(OUTPUTS) ?? ""
+		const insert = functions(outputs).find((f) => f.name === "insert_output")
+		const body = compact(insert ? outputs.slice(insert.open + 1, insert.close) : "")
+		for (const t of CLIENT_INPUT_CHECKS) expect(body.split(t).length - 1, t).toBe(1)
+		const read = functions(outputs).filter((f) => f.name === "next_output_randomness")
+		expect(read).toHaveLength(1)
+		const f = read[0] as (typeof read)[number]
+		expect(compact(outputs.slice(f.open + 1, f.close))).toBe(
+			compact(`let seed: Option<Field> = capsules::load(token, OUTPUT_SEED_CAPSULE, AztecAddress::zero());
+				assert(seed.is_some(), ${literal("no output seed")});
+				let seed = seed.unwrap();
+				assert(seed != 0, ${literal("zero output seed")});
+				let index = TransientValue::at(OUTPUT_INDEX_SLOT);
+				let k: Field = index.read().unwrap_or(0);
+				index.store(k + 1);
+				poseidon2_hash_with_separator([seed, k], DOM_SEP__PP_OUTPUT_RANDOMNESS)`),
+		)
 	})
 
 	// Checked arithmetic is no call, so the rule cannot see it: the two pair sums that can overflow are pinned

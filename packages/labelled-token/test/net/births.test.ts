@@ -1,7 +1,7 @@
 // Shields between devices: only the intake's own device can read an announcement, and the public debit
 // and nullifiers come from the chain. TXE shares one key store and returns no public data.
 import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
-import type { Contract } from "@aztec-labs/aztec.js/contracts"
+import type { Contract, ContractFunctionInteraction } from "@aztec-labs/aztec.js/contracts"
 import { TxExecutionResult } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { BIRTH_SIDE } from "@pp/bridge-spec"
@@ -21,7 +21,7 @@ import { labelledTokenArtifact } from "../../src/index"
 import { announcements, nullifiersOf, type Shielded, shield, shieldDebits } from "./births"
 import { land, prove } from "./internals"
 import { deployRegistry, type Registry, type Tree, tree } from "./registry"
-import { attach, balance, type Deployed, type Device, deployStage, labels, publicBalance, sendOpts, values } from "./token"
+import { attach, balance, type Deployed, type Device, deployStage, labels, publicBalance, seeded, sendOpts, values } from "./token"
 
 const L = 0x1abe1n
 const INTAKE_WINDOW = 1800n
@@ -63,6 +63,7 @@ async function intakeDevice(secret: ReturnType<typeof freshActorSecret>): Promis
 }
 
 const heartbeat = () => registry.post(LIVE.root, birthRoot)
+const seed = (call: ContractFunctionInteraction) => seeded(call, deployed.token.address)
 const settledPublic = (h: Holder, want: bigint) =>
 	settled(
 		() => publicBalance(h.token, h.from),
@@ -78,14 +79,14 @@ const received = (d: Desk, n: number) =>
 
 /** `h` holds `amount` publicly, unshielded from a pool note; `change` stays private. */
 async function fund(h: Holder, amount: bigint, change: bigint) {
-	await h.stub.methods.mint(deployed.token.address, h.from, amount + change, L).send(sendOpts(h) as never)
+	await seed(h.stub.methods.mint(deployed.token.address, h.from, amount + change, L)).send(sendOpts(h) as never)
 	await settled(
 		() => balance(h.token, h.from),
 		(v) => v === amount + change,
 		"the minted note",
 	)
 	await heartbeat()
-	await h.token.methods.unshield(amount, L, LIVE.path(L, birthRoot)).send(sendOpts(h) as never)
+	await seed(h.token.methods.unshield(amount, L, LIVE.path(L, birthRoot))).send(sendOpts(h) as never)
 	await settledPublic(h, amount)
 }
 
@@ -145,7 +146,7 @@ describe("births", () => {
 		// A send to itself opens carol's own pair first: a reverted first contact leaves the pair unopened,
 		// and the next send to it opens it again instead of failing.
 		await heartbeat()
-		await carol.token.methods.transfer_private(carol.from, 1n, L, LIVE.path(L, birthRoot)).send(sendOpts(carol) as never)
+		await seed(carol.token.methods.transfer_private(carol.from, 1n, L, LIVE.path(L, birthRoot))).send(sendOpts(carol) as never)
 		const { receipt } = await shield(carol, base.node, 15n)
 		expect(receipt.executionResult).toBe(TxExecutionResult.REVERTED)
 		const effect = await base.node.getTxEffect(receipt.txHash)
@@ -214,7 +215,7 @@ describe("births: approval", () => {
 	test("a birth label spends only once the birth tree admits it, and then pays another device", async () => {
 		approved = tree([born.label, 0xb1abe1n], BIRTH_SIDE)
 		await heartbeat()
-		const pay = () => alice.token.methods.transfer_private(bob.from, 10n, born.label, approved.path(born.label, LIVE.root))
+		const pay = () => seed(alice.token.methods.transfer_private(bob.from, 10n, born.label, approved.path(born.label, LIVE.root)))
 		await expect(pay().simulate({ from: alice.from } as never)).rejects.toThrow(/NotMember/)
 		birthRoot = approved.root
 		await heartbeat()
@@ -230,13 +231,13 @@ describe("births: approval", () => {
 
 	test("a birth-note unshield reverts once a post retires its root, though only pool_root changed, and its note stays spendable", async () => {
 		await heartbeat()
-		const proven = await prove(bob, bob.token.methods.unshield(4n, born.label, approved.path(born.label, LIVE.root)))
+		const proven = await prove(bob, seed(bob.token.methods.unshield(4n, born.label, approved.path(born.label, LIVE.root))))
 		expect((await base.node.simulatePublicCalls(proven.tx, false)).revertReason).toBeUndefined()
 		await registry.post(LIVE_NEXT.root, birthRoot)
 		expect((await land(base.node, proven)).executionResult).toBe(TxExecutionResult.REVERTED)
 		expect(await publicBalance(bob.token, bob.from)).toBe(34n)
 		expect(await values(bob.token, bob.from, born.label)).toEqual([10n])
-		await bob.token.methods.unshield(10n, born.label, approved.path(born.label, LIVE_NEXT.root)).send(sendOpts(bob) as never)
+		await seed(bob.token.methods.unshield(10n, born.label, approved.path(born.label, LIVE_NEXT.root))).send(sendOpts(bob) as never)
 		await settledPublic(bob, 44n)
 	})
 })
