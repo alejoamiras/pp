@@ -65,4 +65,23 @@ describe.skipIf(!existsSync("/proc/self/maps"))("reaping a child enclave", () =>
 		expect(removed.toSorted(byPath)).toEqual(rings.toSorted(byPath))
 		expect(rings.filter(present)).toEqual([])
 	}, 60_000)
+
+	it("stops an enclave spawned while a reap runs in the next call's reap", async () => {
+		const first = await startChildEnclave({ PP_TEE_MOCK_TERM_DELAY_MS: "4000" })
+		const firstReap = reapChildEnclaves()
+		// The reap starts, and takes its snapshot, before any timer fires.
+		await sleep(0)
+		const late = await startChildEnclave()
+		const pid = late.child.pid as number
+		const rings = await ringsOnceMapped(pid)
+		expect(rings.length, "bb.js started no native server for the enclave, so nothing here can leak").toBeGreaterThan(0)
+		expect(first.child.exitCode ?? first.child.signalCode, "the first reap ended before the second was called").toBeNull()
+
+		const reaped = await Promise.all([firstReap, reapChildEnclaves()])
+
+		expect(reaped).toEqual([[], []])
+		expect(groupGone(first.child.pid as number)).toBe(true)
+		expect(groupGone(pid)).toBe(true)
+		expect(rings.filter(present)).toEqual([])
+	}, 60_000)
 })

@@ -131,8 +131,6 @@ type Spawned = {
 	settled: Promise<Settled>
 }
 
-/** The enclaves still running. */
-const spawned = new Set<Spawned>()
 /** Every enclave spawned since the last reap, early exits included. */
 const unreaped: Spawned[] = []
 
@@ -243,8 +241,6 @@ function track(child: ChildProcess): Spawned {
 	const rings = new Map<string, Ring>()
 	const pgid = child.pid as number
 	const enclave: Spawned = { child, rings, problems: [], exited, settled: exited.then(() => settle(pgid, rings)) }
-	void exited.then(() => spawned.delete(enclave))
-	spawned.add(enclave)
 	unreaped.push(enclave)
 	return enclave
 }
@@ -263,8 +259,8 @@ async function stop(enclave: Spawned): Promise<void> {
 	}
 }
 
-/** The reap under way, if any. */
-let reaping: Promise<Ring[]> | undefined
+/** The reaps called so far, each starting once the one before it has ended. */
+let queue: Promise<unknown> = Promise.resolve()
 
 /**
  * Stops every enclave `startChildEnclave` spawned that still runs, for a file's `afterAll`, then collects how each
@@ -274,17 +270,19 @@ let reaping: Promise<Ring[]> | undefined
  * group that did not end on its own, and the rings it may have left.
  */
 export function reapChildEnclaves(): Promise<Ring[]> {
-	// A reap called while one runs shares it, so no enclave is collected twice or dropped.
-	reaping ??= reap().finally(() => {
-		reaping = undefined
-	})
-	return reaping
+	// Each call runs its own reap after the last has ended, so none collects an enclave twice and an enclave spawned
+	// during one is the next call's.
+	const reaped = queue.then(reap, reap)
+	queue = reaped.catch(() => undefined)
+	return reaped
 }
 
+/** Stops and collects the enclaves unreaped when it starts; one spawned since is left for the next reap. */
 async function reap(): Promise<Ring[]> {
-	await Promise.all([...spawned].filter(running).map(stop))
+	const batch = [...unreaped]
+	await Promise.all(batch.filter(running).map(stop))
 	const ended = await Promise.all(
-		[...unreaped].map(async (e) => {
+		batch.map(async (e) => {
 			const pgid = e.child.pid as number
 			const settled = await within(e.settled, SETTLED_MS)
 			// One that has not settled stays for the next reap to collect.
