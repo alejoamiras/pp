@@ -94,6 +94,9 @@ describe("the page's sentences", () => {
 			expect(messageOf(code), code).toMatch(/this step sent nothing/)
 			expect(messageOf(code), code).not.toMatch(/nothing was sent/)
 		}
+		// An enclave the app does not trust is not mended by a retry or a reload.
+		expect(messageOf("SIGNER_UNTRUSTED")).toMatch(/nothing was sent\. Do not try again\.$/)
+		expect(messageOf("SIGNER_UNTRUSTED")).not.toMatch(/reload/i)
 		expect(messageOf("MINED_UNREAD")).toMatch(/went through/)
 		expect(messageOf("MINED_UNREAD")).not.toMatch(/sent nothing|nothing was sent|try again/i)
 	})

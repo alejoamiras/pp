@@ -113,6 +113,13 @@ describe("screenMode", () => {
 			{ mode: "frozen", view: "batch", actions: ["claim", "send-rest"] },
 		],
 		[
+			// A claim the page says not to try again offers none, though its notes stay ready.
+			"a batch whose claim stopped where no retry mends it",
+			{ ...batch([readyPick]), failure: { code: "SIGNER_UNTRUSTED", during: "claiming", offer: "none" } },
+			false,
+			{ mode: "frozen", view: "batch", actions: [] },
+		],
+		[
 			"a batch with an unconfirmed note",
 			batch([pick({ state: "unconfirmed", code: "UNCERTAIN" })]),
 			false,
