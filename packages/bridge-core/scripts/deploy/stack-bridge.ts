@@ -55,8 +55,13 @@ export type DeployBridgeOptions = {
 	 * the hub and its token get the zero registry.
 	 */
 	registry?: { poster: Hex; birthIntake: Hex; aspSigner: Address; aspWindowSec: number }
-	/** The enclave registry every portal of the generation takes exit co-signatures from; it must hold a key already. */
+	/** The enclave registry every portal of the generation takes exit co-signatures from. */
 	teeRegistry: Address
+	/**
+	 * Whether `teeRegistry` must already hold a key; default `"required"`. `"optional"` is for a live network, whose
+	 * enclave keys live only as long as their instance and register when one co-signs: until then no exit pays.
+	 */
+	teeKey?: "required" | "optional"
 	/** Only an orchestrator passes this, before its heartbeat runs; absent, blocks come from beats. */
 	forceBlock?: () => Promise<void>
 	/** The deploy journal, and the deployer's PXE store unless `l2Deployer` is given; the caller owns and removes it. */
@@ -194,6 +199,7 @@ async function deployOnto(o: DeployBridgeOptions, l1: L1Ctx, l2: L2Ctx): Promise
 		guardianL1: o.guardian ?? l1.account.address,
 		aspRegistry,
 		teeRegistry: o.teeRegistry,
+		teeKey: o.teeKey,
 	}
 	const gen = await deployGeneration(l1, l2, inputs, journal)
 	const token = await preCreateToken(l1, l2, gen, o.pool.asset, journal)
@@ -224,11 +230,12 @@ export function deployerWalletOptions(o: Pick<DeployBridgeOptions, "aztecNode" |
  * Deploys a generation and pre-creates the pool asset's portal, with entries paused. The deployer's
  * PXE is stopped before this rejects; on success the caller owns `stop()` from the moment it returns.
  * @throws Error before the PXE starts and before any send when `teeRegistry` holds no registered key ({@link registeredTee})
+ *   and `teeKey` is not `"optional"`
  */
 export async function deployBridgeGeneration(o: DeployBridgeOptions): Promise<UnopenedBridge> {
 	const l1 = l1For(o)
 	// Before the PXE starts and before any send, the deployer's account and the ASP registry included.
-	await registeredTee(l1.pub, o.teeRegistry)
+	if (o.teeKey !== "optional") await registeredTee(l1.pub, o.teeRegistry)
 	const node = createNode(o.aztecNode)
 	const wallet = (await createL2Wallet(deployerWalletOptions(o))) as unknown as Wallet
 	let stopped: Promise<void> | undefined
