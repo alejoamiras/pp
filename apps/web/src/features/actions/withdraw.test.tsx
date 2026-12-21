@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
-import { messageOf } from "../../data/errors"
+import { messageOf, pageMessageOf } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { STAGE_COPY } from "../../data/pending"
 import type { AztecPort } from "../../data/ports"
@@ -180,10 +180,10 @@ describe("the label's withdrawal to Ethereum", () => {
 		// The failed dialog shows its review again, whose confirm goes through the send gate itself, not the row's reason.
 		const sent = app.control.state().sent.aztec
 		await app.user.click(within(dialog.getByTestId("exit-review")).getByRole("button", { name: WITHDRAW }))
-		await dialog.findByText(messageOf("WAIT_REVERTED"))
+		await dialog.findByText(pageMessageOf("WAIT_REVERTED", true))
 		expect(app.control.state().sent.aztec).toBe(sent)
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
-		await waitFor(() => expect(labelRow(LABELS.active).getAllByText(messageOf("WAIT_REVERTED")).length).toBeGreaterThan(0))
+		await waitFor(() => expect(labelRow(LABELS.active).getAllByText(pageMessageOf("WAIT_REVERTED", true)).length).toBeGreaterThan(0))
 		const row = labelRow(LABELS.active)
 		expect(["Unshield", WITHDRAW, "Send from this label"].map((name) => disabled(row.getByRole("button", { name })))).toEqual([
 			true,

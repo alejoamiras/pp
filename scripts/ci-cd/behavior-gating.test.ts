@@ -9,6 +9,7 @@ import { describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join, relative } from "node:path"
 import { TOOLS } from "../nightly"
+import { RUNTIME_LOADS, runtimeLoads } from "./enclave-closure"
 
 const ROOT = join(import.meta.dir, "..", "..")
 // Deployable leaves live under apps/, libraries under packages/.
@@ -134,6 +135,44 @@ function reachedFiles(target: string): { files: Set<string>; packages: Set<strin
 	return { files, packages }
 }
 
+/**
+ * What `file` loads directly: its relative imports, `@pp/*` imports through the named workspace's exports, what a
+ * `bun run --cwd` it names runs, and each relative `new URL(…, import.meta.url)` that `runtimeLoads` finds, as a
+ * worker's entry is loaded. `unfollowed` holds its `#` imports, and every other load `runtimeLoads` finds that
+ * `RUNTIME_LOADS` does not already list for the file.
+ */
+function loadsOf(file: string): { next: string[]; unfollowed: string[] } {
+	const manifest = (pkg: string) => `${dirOf(pkg)}/${pkg}/package.json`
+	const next = runsNamedIn(file).flatMap(([pkg, script]) => [...scriptFiles(pkg, script), manifest(pkg)])
+	if (!SOURCE.test(file)) return { next, unfollowed: [] }
+	const { local, workspaces, mapped } = importsOf(file)
+	next.push(...local, ...workspaces.flatMap(([pkg, sub]) => [...entriesOf(pkg, sub), manifest(pkg)]))
+	const unfollowed = mapped.map((spec) => `${file}: import ${spec}`)
+	for (const site of runtimeLoads(readFileSync(join(ROOT, file), "utf8"))) {
+		const url = /^url (\.\.?\/\S+)$/.exec(site)?.[1]
+		const hit = url === undefined ? undefined : resolveFile(join(dirname(file), url))
+		if (hit !== undefined) next.push(hit)
+		else if (!RUNTIME_LOADS[file]?.includes(site)) unfollowed.push(`${file}: ${site}`)
+	}
+	return { next, unfollowed }
+}
+
+/** Every file `entry` loads, itself included, following `loadsOf`; and the loads it could not follow. */
+function loadedFrom(entry: string): { files: Set<string>; unfollowed: string[] } {
+	const files = new Set([entry])
+	const queue = [entry]
+	const unfollowed: string[] = []
+	for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
+		const loads = loadsOf(file)
+		unfollowed.push(...loads.unfollowed)
+		for (const f of loads.next.filter((f) => !files.has(f))) {
+			files.add(f)
+			queue.push(f)
+		}
+	}
+	return { files, unfollowed }
+}
+
 const isWorkspace = (pkg: string) => existsSync(join(ROOT, dirOf(pkg), pkg, "package.json"))
 
 /** The workspaces, with an optional script, that a script, manifest or source file runs with `bun run --cwd`. */
@@ -152,14 +191,18 @@ function scriptFiles(pkg: string, script: string | undefined): string[] {
 	return [...command.matchAll(/[\w./-]+\.(?:ts|mts|js|mjs|sh)\b/g)].flatMap(([token]) => resolveFile(join(dir, token)) ?? [])
 }
 
-/** A source file's imports: the repo files its relative specifiers name, and the workspaces its `@pp/*` specifiers name, with subpath. */
-function importsOf(file: string): { local: string[]; workspaces: [string, string][] } {
+/**
+ * A source file's imports: the repo files its relative specifiers name, the workspaces its `@pp/*` specifiers name, with
+ * subpath, and its `#` specifiers, which a manifest's `imports` map resolves and this walk does not.
+ */
+function importsOf(file: string): { local: string[]; workspaces: [string, string][]; mapped: string[] } {
 	const local: string[] = []
 	const workspaces: [string, string][] = []
 	const loader = file.endsWith(".tsx") ? "tsx" : /\.m?js$/.test(file) ? "js" : "ts"
 	// The scan rejects a shebang line.
 	const code = readFileSync(join(ROOT, file), "utf8").replace(/^#!.*/, "")
-	for (const { path: spec } of new Bun.Transpiler({ loader }).scanImports(code)) {
+	const specs = new Bun.Transpiler({ loader }).scanImports(code).map((i) => i.path)
+	for (const spec of specs) {
 		if (spec.startsWith(".")) {
 			const hit = resolveFile(join(dirname(file), spec))
 			if (hit) local.push(hit)
@@ -168,7 +211,7 @@ function importsOf(file: string): { local: string[]; workspaces: [string, string
 		const [, pkg, rest] = /^@pp\/([\w-]+)(\/.*)?$/.exec(spec) ?? []
 		if (pkg && isWorkspace(pkg)) workspaces.push([pkg, rest ?? ""])
 	}
-	return { local, workspaces }
+	return { local, workspaces, mapped: specs.filter((spec) => spec.startsWith("#")) }
 }
 
 /**
@@ -684,6 +727,7 @@ describe("CI behavior-gating guard", () => {
 			"bun run --cwd packages/bridge-core test -- tee-pin",
 			"bun run --cwd packages/testnet test -- src/creation.test.ts",
 			"bun run --cwd packages/testnet test -- src/cli-deploy.test.ts",
+			"bun run --cwd packages/testnet test -- src/tee-deploy.test.ts",
 		]
 		const checks = [
 			"test -f contracts/bridge/evm/out/PortalFactory.sol/PortalFactory.json",
@@ -707,6 +751,7 @@ describe("CI behavior-gating guard", () => {
 		const contracts = filtersOf("bridge-contracts.yml").contracts
 		for (const path of [
 			"packages/testnet/creation-codes.json",
+			"packages/testnet/runtime-pins.json",
 			"packages/testnet/src/**",
 			"packages/testnet/deployments/**",
 			"packages/sepolia-fork/src/**",
@@ -803,6 +848,47 @@ describe("CI behavior-gating guard", () => {
 			expect(ppEnv, `pp-env must gate ${p}`).toContain(p)
 		}
 		expect(workflow("pp-env.yml").jobs.suites.if).toBe("needs.changes.outputs.pp-env == 'true'")
+	})
+
+	// A child process's entry is a path, which the import walk does not follow; every stack job that starts a policy
+	// signer runs this one.
+	test("local-stack gates the one child the local signer starts, by path, and every file that child loads", () => {
+		const file = "packages/bridge-core/scripts/local-signer.ts"
+		const code = readFileSync(join(ROOT, file), "utf8")
+		// Backstops for the walk below. However a child's path is built, it is written as relative literals, so a new
+		// child, or an entry built another way, fails here first. The enclave fence pins the exact entry.
+		const outside = [...code.matchAll(/["'`](\.\.?\/[^"'`\s]+)["'`]/g)]
+			.map((m) => join(dirname(file), m[1] ?? ""))
+			.filter((p) => !p.startsWith("packages/bridge-core/"))
+		expect(outside, "one path outside the package: the child's entry").toHaveLength(1)
+		expect(code, "no path assembled from bare `..` segments").not.toMatch(/["'`]\.\.["'`]/)
+		const launchers = /(?<![\w.$])(?:spawn\w*|exec\w*|fork)\s*\(|\bBun\s*\.\s*(?:spawn\w*|\$)|\bnew\s+Worker\b/g
+		expect(code.match(launchers), "one launcher call").toEqual(["spawnWatched("])
+		expect(code, "no other launcher module").not.toMatch(/child_process|worker_threads/)
+		// Named once to import and once to call, the launcher has no alias; built once and passed once, the arguments are
+		// never changed in between.
+		for (const [name, uses] of [
+			["spawnWatched", 2],
+			["args", 2],
+			["MOCK_ENCLAVE", 2],
+		] as const)
+			expect(code.match(new RegExp(`\\b${name}\\b`, "g")), name).toHaveLength(uses)
+		expect(code).toContain('const args = ["--no-env-file", MOCK_ENCLAVE]')
+		expect(code).toContain("spawnWatched(process.execPath, args,")
+		const entry = outside[0] ?? ""
+		expect(existsSync(join(ROOT, entry)), entry).toBe(true)
+		const stack = filtersOf("local-stack.yml")["stack"] ?? []
+		expect(stack).toEqual(expect.arrayContaining(["packages/tee-enclave/src/**", "packages/tee-enclave/package.json"]))
+		const { files, unfollowed } = loadedFrom(entry)
+		expect(unfollowed, "loads the walk does not follow").toEqual([])
+		// The request workers, which the enclave starts by URL, not by import.
+		for (const worker of ["/worker-entry.ts", "/request-worker.ts"])
+			expect(
+				[...files].some((f) => f.endsWith(worker)),
+				worker,
+			).toBe(true)
+		const gated = (path: string) => stack.some((p) => new Bun.Glob(p).match(path))
+		expect([...files, "packages/tee-enclave/package.json"].filter((f) => !gated(f)).sort()).toEqual([])
 	})
 
 	// A job-level bound would also count setup and the pool fetch, which is cold on every run of a

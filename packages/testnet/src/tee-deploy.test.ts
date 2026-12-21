@@ -41,7 +41,8 @@ describe("the TEE registry's creations", () => {
 		expect(measured.TeeRegistry).toBeLessThan(TX_GAS_CAP)
 	})
 
-	// The build is forge's output, which only the contracts job and a prepared checkout have.
+	// The build is forge's output: the bridge-contracts forge job runs this file behind its artifact checks, and the
+	// unit-test job, which has none, skips these.
 	it.skipIf(!existsSync(forgeArtifact("TeeRegistry")))(
 		"are CertManager, NitroValidator over it and TeeRegistry over both, at the deployer's next three nonces",
 		() => {

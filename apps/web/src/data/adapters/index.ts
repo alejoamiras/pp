@@ -12,7 +12,7 @@
 import { demoSender } from "#demo-sender"
 import { PIN_POLICY } from "#discovery-pin"
 import { getAddress } from "viem"
-import { claimsPublishS1, target } from "../../target"
+import { claimsPublishS1, exitsCosigned, target } from "../../target"
 import { pinScopes, stageManifest } from "../capabilities"
 import { importChunk, loadOnce } from "../lazy"
 import { parseAztecAddress } from "../parse"
@@ -51,6 +51,7 @@ const deployment: Omit<Deployment, "decimals" | "symbol"> = {
 	sponsoredFpc: aztecAddress(stack.sponsoredFpc, "sponsoredFpc"),
 	...(claimsPublishS1 ? { claimS1: true } : {}),
 	...(PIN_POLICY ? { pin: PIN_POLICY } : {}),
+	...(exitsCosigned ? {} : { noExitCosigner: true }),
 }
 /** The ASP root registry: its record for the allow list, its birth intake for shields, openings and payments. */
 const registry = aztecAddress(manifest.bridge.registry, "bridge.registry")

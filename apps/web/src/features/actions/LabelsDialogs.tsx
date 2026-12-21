@@ -14,7 +14,17 @@ import { listedAt, PRIVATE_PUBLIC } from "./ExitDialogs"
 import { type PlanForm, usePlanForm } from "./SendDialog"
 import { type EndCopy, FundsSkeleton, Parts, ReadFailed, RoomNote, SendEnd, SendProgress, type SpendWords } from "./SendViews"
 import { type SeriesStep, seriesEnd, stepsOf } from "./series"
-import { AmountField, bound, FailedCallout, OwnerWarning, PayeeField, PublicWithdrawWarning, useFactsOf, usePayee } from "./shared"
+import {
+	AmountField,
+	bound,
+	FailedCallout,
+	OwnerWarning,
+	PayeeField,
+	PublicWithdrawWarning,
+	unshieldDone,
+	useFactsOf,
+	usePayee,
+} from "./shared"
 import { type Series, type SeriesAction, useSendSeries } from "./useSendSeries"
 
 type LabelsAction = Exclude<SeriesAction, "transferPrivate">
@@ -24,13 +34,14 @@ const WORDS: Record<LabelsAction, SpendWords> = {
 	unshield: { noun: "unshield", verb: "unshield" },
 }
 
-const END: Record<LabelsAction, EndCopy> = {
-	exitPrivate: {
-		done: "The exit is on Aztec, one ticket for each label or pair of labels. Collect each on Ethereum from Exits once its epoch is proven.",
-		verb: "Withdraw",
-	},
-	unshield: { done: "Unshielded. The amount is in your public balance; withdraw it to Ethereum from there.", verb: "Unshield" },
-}
+/** How each one-amount spend's end reads; an unshield's next step is the build's to say. */
+const endCopy = (action: LabelsAction, d: Parameters<typeof unshieldDone>[0]): EndCopy =>
+	action === "exitPrivate"
+		? {
+				done: "The exit is on Aztec, one ticket for each label or pair of labels. Collect each on Ethereum from Exits once its epoch is proven.",
+				verb: "Withdraw",
+			}
+		: { done: unshieldDone(d), verb: "Unshield" }
 
 const UNSHIELD_PUBLIC =
 	"Public: your Aztec account and each credit to your public balance, one for every two labels in a transaction (their total) and one for a label left over."
@@ -131,6 +142,7 @@ function LabelsShell(p: {
 	body: ReactNode
 	onClose(): void
 }) {
+	const { source } = useApp()
 	const { state } = p.s.series
 	const shown = p.s.end && p.s.end.kind !== "failed" ? p.s.end : null
 	const handed = state.kind === "sending" && state.stage !== "preparing"
@@ -153,7 +165,7 @@ function LabelsShell(p: {
 					steps={state.series.steps}
 					results={state.results}
 					onRest={p.s.rest}
-					copy={END[p.action]}
+					copy={endCopy(p.action, source.deployment)}
 				/>
 			) : null}
 			{state.kind !== "sending" && !shown ? p.body : null}
