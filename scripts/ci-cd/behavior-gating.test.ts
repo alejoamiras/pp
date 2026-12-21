@@ -38,19 +38,37 @@ function transitiveDeps(target: string): string[] {
 	return [...seen].sort()
 }
 
-/** Parse a workflow's dorny `changes` filters — TWO-LEVEL (workflow YAML → the `with.filters` string), never regex. */
+/** A paths-filter step whose filters are written inline; the shared `known` step reads them from a file. */
+const isInlineFilter = (step: { uses?: unknown; with?: { filters?: unknown } }): boolean =>
+	typeof step.uses === "string" && step.uses.includes("dorny/paths-filter") && String(step.with?.filters ?? "").includes("\n")
+
+/**
+ * Parse a workflow's dorny `changes` filters — TWO-LEVEL (workflow YAML → the `with.filters` string), never regex.
+ * A YAML alias nests a list, which paths-filter flattens, and so does this.
+ */
 function filtersOf(workflow: string): Record<string, string[]> {
 	// biome-ignore lint/suspicious/noExplicitAny: parsed-YAML shape is dynamic.
 	const wf = Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows", workflow), "utf8")) as any
 	for (const job of Object.values(wf.jobs)) {
 		// biome-ignore lint/suspicious/noExplicitAny: parsed-YAML shape is dynamic.
 		for (const step of (job as any).steps ?? []) {
-			if (typeof step.uses === "string" && step.uses.includes("dorny/paths-filter") && step.with?.filters) {
-				return Bun.YAML.parse(step.with.filters) as Record<string, string[]>
+			if (isInlineFilter(step)) {
+				const filters = Bun.YAML.parse(step.with.filters) as Record<string, unknown[]>
+				return Object.fromEntries(Object.entries(filters).map(([name, pats]) => [name, pats.flat(Infinity) as string[]]))
 			}
 		}
 	}
 	throw new Error(`no dorny/paths-filter step found in ${workflow}`)
+}
+
+/**
+ * paths-filter's `some-with-excludes` verdict on one path: a pattern names it and no `!` pattern does. Without a
+ * `!` pattern it is the default `some`, which the guard below holds every step with one to.
+ */
+function gatedBy(patterns: readonly string[]): (path: string) => boolean {
+	const globs = (negated: boolean) => patterns.filter((p) => p.startsWith("!") === negated).map((p) => new Bun.Glob(p.replace(/^!/, "")))
+	const [include, exclude] = [globs(false), globs(true)]
+	return (path) => include.some((g) => g.match(path)) && !exclude.some((g) => g.match(path))
 }
 
 const manifestOf = (pkg: string) => JSON.parse(readFileSync(join(ROOT, dirOf(pkg), pkg, "package.json"), "utf8"))
@@ -87,11 +105,14 @@ function resolveFile(base: string): string | undefined {
 	)
 }
 
-/** A workspace's entry files for a subpath: its export targets, or, without `exports`, every file it holds. */
+/**
+ * A workspace's entry files for a subpath: its export targets, or, without `exports`, every file it holds but its
+ * Markdown and its unit test files, which no import loads and only its own test runner collects.
+ */
 function entriesOf(pkg: string, sub: string | undefined): string[] {
 	const dir = `${dirOf(pkg)}/${pkg}`
 	const exports = manifestOf(pkg).exports
-	if (exports === undefined) return filesUnder(dir)
+	if (exports === undefined) return filesUnder(dir).filter((f) => !/\.(test\.tsx?|md)$/.test(f))
 	const hit = sub === undefined || typeof exports === "string" ? undefined : exports[`.${sub}`]
 	return exportTargets(hit ?? exports).map((t) => join(dir, t))
 }
@@ -104,13 +125,14 @@ const RUNS_IN = /\bbun run --cwd[= ]["']?(?:\$\{?\w+\}?\/)?packages\/([\w-]+)["'
  * `bun run --cwd packages/<x> <script>` in a script or manifest names (all of `<x>` when the script is
  * not one of its own); taking all of `<x>` for a named script would pull its tests and test config into
  * a runner's filter. A declared `@pp/*` dependency nothing imports by name counts through all its
- * entries. npm packages sit outside: a bump moves bun.lock, which every gate covers.
+ * entries. npm packages sit outside: a bump moves bun.lock, which every gate covers. `keep` picks the
+ * package's own files the walk starts from: those a filter gates.
  */
-function reachedFiles(target: string): { files: Set<string>; packages: Set<string> } {
+function reachedFiles(target: string, keep: (file: string) => boolean = () => true): { files: Set<string>; packages: Set<string> } {
 	const files = new Set<string>()
 	const packages = new Set<string>()
 	const named = new Set<string>()
-	const queue = filesUnder(`${dirOf(target)}/${target}`)
+	const queue = filesUnder(`${dirOf(target)}/${target}`).filter(keep)
 	const add = (f: string) => {
 		if (files.has(f)) return
 		files.add(f)
@@ -215,18 +237,24 @@ function importsOf(file: string): { local: string[]; workspaces: [string, string
 }
 
 /**
- * For every package a filter gates whole (`packages/<x>/**`), the files it can load, and the manifests
- * of the workspaces it reaches, that the filter leaves out.
+ * For every package a filter gates whole (`packages/<x>/**`), the files its gated files can load, and the
+ * manifests of the workspaces they reach, that the filter leaves out; and the same for every source file
+ * the filter names by its full path. A file a `!` pattern leaves out is no start, but one a gated file
+ * loads is a gap. `companions` are the filters ORed with this one into the same job's gate: what they gate
+ * is no gap.
  */
-function closureGaps(patterns: string[]): string[] {
-	const gated = (path: string) => patterns.some((p) => new Bun.Glob(p).match(path))
+function closureGaps(patterns: string[], ...companions: string[][]): string[] {
+	const verdicts = [patterns, ...companions].map(gatedBy)
+	const gated = (path: string) => verdicts.some((verdict) => verdict(path))
 	const gaps = new Set<string>()
 	const targets = patterns.map((p) => /^(?:packages|apps)\/([^/]+)\/\*\*$/.exec(p)?.[1]).filter((x): x is string => Boolean(x))
 	for (const target of targets) {
-		const { files, packages } = reachedFiles(target)
+		const { files, packages } = reachedFiles(target, gated)
 		for (const pkg of packages) files.add(`${dirOf(pkg)}/${pkg}/package.json`)
 		for (const f of files) if (!gated(f)) gaps.add(f)
 	}
+	for (const named of patterns.filter((p) => !/[*!]/.test(p) && SOURCE.test(p) && existsSync(join(ROOT, p))))
+		for (const f of loadedFrom(named).files) if (!gated(f)) gaps.add(f)
 	return [...gaps].sort()
 }
 
@@ -236,7 +264,7 @@ function readFilters(file: string): string[] {
 	const outputs: Record<string, string> = wf.jobs.changes?.outputs ?? {}
 	const filterSteps = new Set(
 		// biome-ignore lint/suspicious/noExplicitAny: parsed-YAML shape is dynamic.
-		(wf.jobs.changes?.steps ?? []).filter((s: any) => String(s.uses).includes("dorny/paths-filter")).map((s: any) => s.id),
+		(wf.jobs.changes?.steps ?? []).filter((s: any) => isInlineFilter(s)).map((s: any) => s.id),
 	)
 	const jobs = Object.entries(wf.jobs as Record<string, unknown>).filter(([name]) => name !== "changes")
 	const outs = jobs.flatMap(([, job]) => [...JSON.stringify(job).matchAll(/needs\.changes\.outputs\.([\w-]+)/g)].map((m) => m[1] ?? ""))
@@ -256,6 +284,12 @@ function refsOf(file: string, jobs: Record<string, { with?: { ref?: unknown }; s
 			.map((step): [string, string, unknown] => [`${file} → ${name}: ${step.uses}`, step.uses ?? "", step.with?.ref]),
 	])
 }
+
+/**
+ * The unit test files and Markdown a heavy gate leaves out: only each package's own test runner collects the
+ * former, and the unit job runs every one on every pull request; no job reads the latter.
+ */
+const UNIT_TESTS = ["!**/src/**/*.test.ts", "!**/src/**/*.test.tsx", "!**/scripts/**/*.test.ts", "!**/test/unit/**", "!**/*.md"]
 
 const FILTER_WORKFLOWS = [
 	"pr-quick.yml",
@@ -339,7 +373,7 @@ function actionsOfJob(job: Job, found = new Set<string>(), load = workflow): Set
 }
 
 const GATE = /^needs\.changes\.outputs\.([\w-]+) == 'true'$/
-const STEP_OUTPUT = /^steps\.([\w-]+)\.outputs\.([\w-]+)$/
+const STEP_OUTPUT = /^steps\.([\w-]+)\.outputs\.([\w-]+)(?: == 'true')?$/
 const EXPRESSION = /^\$\{\{ (.+) \}\}$/
 type ChangesJob = { outputs?: Record<string, string>; steps?: Step[] }
 
@@ -354,7 +388,8 @@ function filterKeysOf(wf: { jobs: Record<string, ChangesJob> }, job: Job): strin
 	if (out === undefined) throw new Error(`unsupported gate \`${job.if}\`: use needs.changes.outputs.<out> == 'true'`)
 	const steps = wf.jobs.changes?.steps ?? []
 	// A filter or OR step with an `if` of its own may not run on a pull request, and then no key it reads runs anything.
-	const isFilter = (id: string) => steps.some((s) => s.id === id && s.if === undefined && s.uses?.includes("dorny/paths-filter") === true)
+	// The shared `known` step only adds runs: its one filter names no path a job needs.
+	const isFilter = (id: string) => steps.some((s) => s.id === id && s.if === undefined && isInlineFilter(s))
 	const body = EXPRESSION.exec((wf.jobs.changes?.outputs?.[out] ?? "").trim())?.[1] ?? ""
 	const terms = body.split(" || ").map((term) => STEP_OUTPUT.exec(term))
 	if (terms.some((term) => term === null)) return []
@@ -419,7 +454,7 @@ function expectJobsCoverTheirActions(file: string, wf = workflow(file)): number 
 		if (job.if === undefined || job.if === ON_EVERY_PR) continue
 		const keys = filterKeysOf(wf, job)
 		expect(keys.length, `${file} ${name}: its if reads no filter`).toBeGreaterThan(0)
-		const covered = (path: string) => keys.some((k) => (filters[k] ?? []).some((p) => new Bun.Glob(p).match(path)))
+		const covered = (path: string) => keys.some((k) => gatedBy(filters[k] ?? [])(path))
 		for (const path of files) expect(covered(path), `${file} ${name} runs ${path}`).toBe(true)
 		checked++
 	}
@@ -482,11 +517,17 @@ describe("CI behavior-gating guard", () => {
 
 	test("every filter that gates a package whole gates every file that package can load", () => {
 		const gaps: Record<string, string[]> = {}
-		for (const wf of FILTER_WORKFLOWS)
-			for (const [name, patterns] of Object.entries(filtersOf(wf))) {
-				const left = closureGaps(patterns)
+		for (const wf of FILTER_WORKFLOWS) {
+			const filters = filtersOf(wf)
+			// The filters each changes output ORs, as one job's gate.
+			const outputs = Object.values(workflow(wf).jobs.changes.outputs as Record<string, string>)
+			const gates = outputs.map((out) => [...out.matchAll(/steps\.filter\.outputs\.([\w-]+)/g)].map((m) => m[1] ?? ""))
+			for (const [name, patterns] of Object.entries(filters)) {
+				const companions = gates.filter((gate) => gate.includes(name)).flatMap((gate) => gate.filter((key) => key !== name))
+				const left = closureGaps(patterns, ...[...new Set(companions)].map((key) => filters[key] ?? []))
 				if (left.length > 0) gaps[`${wf} → ${name}`] = left
 			}
+		}
 		expect(gaps).toEqual({})
 	})
 
@@ -551,12 +592,18 @@ describe("CI behavior-gating guard", () => {
 		).toContain("packages/run-isolation/src/process-group.ts")
 	}, 30_000)
 
-	test("NO `!` negation patterns anywhere (the dorny some-quantifier footgun)", () => {
+	// Under the default `some` quantifier a `!` pattern matches every path it does not name, so it would start the
+	// gate on almost any change; only `some-with-excludes` reads it as an exclusion, and one that is final.
+	test("a `!` pattern only under some-with-excludes, and every filter names a path it includes", () => {
 		for (const wf of FILTER_WORKFLOWS) {
+			const step = (workflow(wf).jobs.changes.steps as Step[]).find(isInlineFilter)
 			for (const [name, pats] of Object.entries(filtersOf(wf))) {
-				for (const p of pats) {
-					expect(p.startsWith("!"), `${wf} → filter '${name}' has a forbidden negation: ${p}`).toBe(false)
-				}
+				expect(
+					pats.some((p) => !p.startsWith("!")),
+					`${wf} → filter '${name}' includes nothing`,
+				).toBe(true)
+				if (pats.some((p) => p.startsWith("!")))
+					expect(step?.with?.["predicate-quantifier"], `${wf} → filter '${name}' has a \`!\` pattern`).toBe("some-with-excludes")
 			}
 		}
 	})
@@ -565,7 +612,7 @@ describe("CI behavior-gating guard", () => {
 		for (const wf of FILTER_WORKFLOWS) {
 			for (const [name, pats] of Object.entries(filtersOf(wf))) {
 				for (const pattern of pats) {
-					const fixed = pattern.split("*")[0].replace(/\/$/, "")
+					const fixed = pattern.replace(/^!/, "").split("*")[0].replace(/\/$/, "")
 					expect(existsSync(join(ROOT, fixed)), `${wf} → ${name}: ${pattern}`).toBe(true)
 				}
 			}
@@ -611,12 +658,7 @@ describe("CI behavior-gating guard", () => {
 		expect(kit).toContain("packages/e2e-kit/**")
 		const outside = importsOutside("bridge-core")
 		expect(outside.length, "bridge-core bundles the hub, registry and token artifacts from contracts/").toBeGreaterThan(0)
-		for (const path of outside) {
-			expect(
-				kit.some((pattern) => new Bun.Glob(pattern).match(path)),
-				`kit must gate ${path}`,
-			).toBe(true)
-		}
+		for (const path of outside) expect(gatedBy(kit)(path), `kit must gate ${path}`).toBe(true)
 		const wf = workflow("pr-quick.yml")
 		expect(wf.jobs.changes.outputs["needs-kit-build"]).toBe("${{ steps.compute.outputs.needs-kit-build }}")
 		expect(wf.jobs["build-e2e-kit"].if).toBe("needs.changes.outputs.needs-kit-build == 'true'")
@@ -628,12 +670,7 @@ describe("CI behavior-gating guard", () => {
 		expect(web, "web gates the app whole").toContain("apps/web/**")
 		expect(web, "the kit's runner boots @pp/bridge-core/sandbox, which lives in scripts/").toContain("packages/bridge-core/scripts/**")
 		expect(web, "the sandbox compiles the bridge from source (sandbox/forge.ts)").toContain("contracts/bridge/**")
-		for (const path of importsOutside("bridge-core")) {
-			expect(
-				web.some((pattern) => new Bun.Glob(pattern).match(path)),
-				`web must gate ${path}`,
-			).toBe(true)
-		}
+		for (const path of importsOutside("bridge-core")) expect(gatedBy(web)(path), `web must gate ${path}`).toBe(true)
 		for (const p of [
 			"package.json",
 			"bun.lock",
@@ -648,8 +685,18 @@ describe("CI behavior-gating guard", () => {
 			expect(web, `web must gate ${p}`).toContain(p)
 		}
 		const wf = workflow("web.yml")
-		expect(wf.jobs.changes.outputs.web).toBe("${{ steps.override.outputs.full || steps.filter.outputs.web }}")
-		for (const job of ["build", "e2e"]) expect(wf.jobs[job].if, job).toBe("needs.changes.outputs.web == 'true'")
+		const output = (key: string) =>
+			`\${{ steps.override.outputs.full || steps.filter.outputs.${key} == 'true' || steps.known.outputs.unknown == 'true' }}`
+		expect([wf.jobs.changes.outputs.web, wf.jobs.changes.outputs.e2e]).toEqual([output("web"), output("e2e")])
+		expect([wf.jobs.build.if, wf.jobs.e2e.if]).toEqual(["needs.changes.outputs.web == 'true'", "needs.changes.outputs.e2e == 'true'"])
+		// The browser suites gate what the build gates, less the unit test files and Markdown no browser loads.
+		const e2e = filtersOf("web.yml")["e2e"] ?? []
+		expect(e2e.filter((p) => !p.startsWith("!"))).toEqual(web.filter((p) => !p.startsWith("!")))
+		expect(e2e.filter((p) => p.startsWith("!"))).toEqual([
+			...web.filter((p) => p.startsWith("!")),
+			...UNIT_TESTS,
+			"!packages/e2e-kit/**/*.test.ts",
+		])
 		expect(wf.jobs.status.needs, "web-status waits on exactly the gate's jobs").toEqual(["changes", "build", "e2e", "e2e-experimental"])
 		// Every shard runs the kit's planner over the same spec list, so the shards are disjoint and complete.
 		const shards: number[] = wf.jobs.e2e.strategy.matrix.shard
@@ -663,14 +710,19 @@ describe("CI behavior-gating guard", () => {
 	test("web runs the experimental browser suite in a job of its own, gated by its own filter and counted by web-status", () => {
 		const wf = workflow("web.yml")
 		const x = wf.jobs["e2e-experimental"]
-		expect(wf.jobs.changes.outputs.experimental).toBe("${{ steps.override.outputs.full || steps.filter.outputs.experimental }}")
+		expect(wf.jobs.changes.outputs.experimental).toBe(
+			"${{ steps.override.outputs.full || steps.filter.outputs.experimental == 'true' || steps.known.outputs.unknown == 'true' }}",
+		)
 		expect([x.needs, x.if]).toEqual([["changes"], "needs.changes.outputs.experimental == 'true'"])
 		const suite = x.steps.find((step: Step & { name?: string }) => step.name === "Browser suite (experimental)")
 		expect([suite.run, suite.env.PP_E2E_EXPERIMENTAL]).toEqual(["bun run --cwd apps/web e2e", "1"])
 		// The same app on a stack the same kit boots, so web's paths, and the enclave code its signer runs as a child process.
 		const filters = filtersOf("web.yml")
 		const enclave = ["packages/tee-enclave/src/**", "packages/tee-enclave/package.json"]
-		expect(filters["experimental"]).toEqual([...(filters["web"] ?? []), ...enclave])
+		const included = (name: string) => (filters[name] ?? []).filter((p) => !p.startsWith("!"))
+		const excluded = (name: string) => (filters[name] ?? []).filter((p) => p.startsWith("!"))
+		expect(included("experimental")).toEqual([...included("web"), ...enclave])
+		expect(excluded("experimental")).toEqual(excluded("e2e"))
 		for (const [name, job] of Object.entries(wf.jobs) as [string, { steps?: Step[] }][])
 			if (name !== "e2e-experimental") expect(JSON.stringify(job.steps ?? []), name).not.toContain("PP_E2E_EXPERIMENTAL")
 		const aggregate = wf.jobs.status.steps.find((step: Step & { name?: string }) => step.name === "Aggregate results")
@@ -679,6 +731,8 @@ describe("CI behavior-gating guard", () => {
 			E2E_X: "${{ needs.e2e-experimental.result }}",
 		})
 		expect(aggregate.run).toContain('aggregate-status.sh "$CHANGES" "$RUN_X" "$E2E_X"')
+		expect(aggregate.env).toMatchObject({ RUN_E2E: "${{ needs.changes.outputs.e2e }}", E2E: "${{ needs.e2e.result }}" })
+		expect(aggregate.run).toContain('aggregate-status.sh "$CHANGES" "$RUN_E2E" "$E2E"')
 	})
 
 	// The workflows that build an artifact from the commit: a moved action could change what they build or check.
@@ -887,7 +941,7 @@ describe("CI behavior-gating guard", () => {
 				[...files].some((f) => f.endsWith(worker)),
 				worker,
 			).toBe(true)
-		const gated = (path: string) => stack.some((p) => new Bun.Glob(p).match(path))
+		const gated = gatedBy(stack)
 		expect([...files, "packages/tee-enclave/package.json"].filter((f) => !gated(f)).sort()).toEqual([])
 	})
 
@@ -1025,8 +1079,7 @@ test("Commitlint lints only the PR's own commits, excluding its base and main", 
 describe("Noir crate manifest", () => {
 	test("bridge-contracts gates every crate in contracts/crates.json, the manifest and its reader", async () => {
 		const { loadManifest } = await import("./crates")
-		const contracts = filtersOf("bridge-contracts.yml")["contracts"]
-		const gated = (path: string) => contracts.some((pattern) => new Bun.Glob(pattern).match(path))
+		const gated = gatedBy(filtersOf("bridge-contracts.yml")["noir"] ?? [])
 		for (const path of ["contracts/crates.json", "scripts/ci-cd/crates.ts"]) expect(gated(path), path).toBe(true)
 		for (const crate of loadManifest().crates) {
 			expect(gated(`${crate.path}/Nargo.toml`), crate.name).toBe(true)
@@ -1035,7 +1088,7 @@ describe("Noir crate manifest", () => {
 	})
 
 	test("the Noir jobs take their crates from the manifest", () => {
-		const jobs = workflow("_bridge-contracts.yml").jobs
+		const jobs = workflow("_bridge-noir.yml").jobs
 		expect(jobs.parity.strategy.matrix.crate).toBe("${{ fromJSON(needs.crates.outputs.parity) }}")
 		expect(jobs.txe.strategy.matrix.crate).toBe("${{ fromJSON(needs.crates.outputs.txe) }}")
 		const runs = (job: string) => jobs[job].steps.map((step: { run?: string }) => step.run ?? "")
@@ -1316,7 +1369,7 @@ test("setup-playwright saves the browser cache only outside pull requests", () =
 // A cache key is written once, by the first job to save it: a job that reaches only some of the nargo
 // pins would fix a partial copy for every later run.
 test("only the noir job saves the nargo cache, and never from a pull request", () => {
-	const jobs: Record<string, { steps?: Step[] }> = workflow("_bridge-contracts.yml").jobs
+	const jobs: Record<string, { steps?: Step[] }> = { ...workflow("_bridge-contracts.yml").jobs, ...workflow("_bridge-noir.yml").jobs }
 	const savers = Object.entries(jobs).flatMap(([name, job]) =>
 		(job.steps ?? []).filter((s) => s.uses === "./.github/actions/nargo-cache" && s.with?.["cache-save"] !== "false").map(() => name),
 	)
@@ -1355,4 +1408,133 @@ test("setup-playwright keys the browser cache on the installed Playwright versio
 	expect(steps[restore]?.with?.key).toBe("${{ runner.os }}-playwright-${{ steps.version.outputs.version }}")
 	expect(steps.findIndex((s) => s.id === "version")).toBeLessThan(restore)
 	expect(steps.filter((s) => s.with?.key !== undefined).map((s) => s.with?.key)).not.toContainEqual(expect.stringContaining("hashFiles"))
+})
+
+describe("narrowed gates", () => {
+	const known = () => Bun.YAML.parse(readFileSync(join(ROOT, ".github/known-paths.yml"), "utf8")).unknown as string[]
+
+	// A gate that leaves out a path must still be started by a path it has never seen: a new directory, file kind
+	// or package that some suite reads is unknown until a filter names it, and an unknown path runs everything.
+	test("every PR workflow reads the shared fail-open filter beside its own, and every gate it feeds takes its verdict", () => {
+		for (const file of FILTER_WORKFLOWS) {
+			const changes = workflow(file).jobs.changes
+			const steps: Step[] = changes.steps
+			const filter = steps.find(isInlineFilter)
+			const step = steps.find((s) => s.id === "known")
+			expect(step, file).toEqual({
+				uses: filter?.uses,
+				id: "known",
+				with: {
+					ref: "${{ github.event.pull_request.head.sha || github.ref }}",
+					base: "${{ github.ref }}",
+					"predicate-quantifier": "some-with-excludes",
+					filters: ".github/known-paths.yml",
+				},
+			})
+			expect([filter?.with?.ref, filter?.with?.base], file).toEqual([step?.with?.ref, step?.with?.base])
+			for (const [name, out] of Object.entries(changes.outputs as Record<string, string>)) {
+				if (!out.includes("steps.filter.outputs.")) continue
+				expect(out, `${file} → ${name}`).toEndWith(" || steps.known.outputs.unknown == 'true' }}")
+				// paths-filter's outputs are the strings 'true' and 'false', and the second is truthy in an expression.
+				for (const term of out.slice(4, -3).split(" || ").slice(1))
+					expect(term, `${file} → ${name}: compare each verdict with 'true'`).toEndWith(" == 'true'")
+			}
+		}
+		const compute = (workflow("pr-quick.yml").jobs.changes.steps as Step[]).find((s) => s.id === "compute")
+		expect(compute?.env?.UNKNOWN).toBe("${{ steps.known.outputs.unknown }}")
+		expect(compute?.run).toContain('|| [ "$UNKNOWN" = "true" ]; then')
+	})
+
+	test("the fail-open filter knows every path a PR filter names, and nothing it calls unread hides a gated file", () => {
+		const [all, ...rest] = known()
+		expect(all).toBe("**")
+		expect(
+			rest.every((p) => p.startsWith("!")),
+			"the rest are exclusions",
+		).toBe(true)
+		const named = new Set(rest.map((p) => p.slice(1)))
+		const included = FILTER_WORKFLOWS.flatMap((wf) => Object.values(filtersOf(wf)).flat()).filter((p) => !p.startsWith("!"))
+		expect([...new Set(included)].filter((p) => !named.has(p)).sort(), "add these to .github/known-paths.yml").toEqual([])
+		for (const p of rest) expect(existsSync(join(ROOT, (p.slice(1).split("*")[0] ?? "").replace(/[^/]*$/, ""))), p).toBe(true)
+		const unknown = gatedBy(known())
+		for (const path of [
+			"tools/new.ts",
+			"packages/new-package/src/index.ts",
+			"packages/tee-policy/tsconfig.json",
+			"packages/testnet/class-ids.json",
+		])
+			expect(unknown(path), `${path} is unknown, so it runs everything`).toBe(true)
+		for (const path of [
+			"packages/bridge-core/src/client/validity-request/link.ts",
+			"packages/bridge-core/src/client/exits.test.ts",
+			"README.md",
+		])
+			expect(unknown(path), path).toBe(false)
+	})
+
+	// Every heavy gate leaves a unit test file out on the strength of this job: it runs every workspace's unit tests on every pull request.
+	test("the unit job runs on every pull request, whatever changed", () => {
+		const unit = workflow("pr-quick.yml").jobs["unit-tests"]
+		expect([unit.if, unit.uses]).toEqual([undefined, "./.github/workflows/_unit-tests.yml"])
+		expect(workflow("_unit-tests.yml").jobs["unit-tests"].steps.map((s: Step) => s.run)).toContain("bun run test:all")
+		for (const [file, name] of [
+			["bridge-contracts.yml", "contracts"],
+			["bridge-contracts.yml", "noir"],
+			["local-stack.yml", "stack"],
+			["web.yml", "e2e"],
+			["web.yml", "experimental"],
+			["pr-quick.yml", "kit"],
+		] as const)
+			expect(filtersOf(file)[name], `${file} → ${name}`).toEqual(expect.arrayContaining(UNIT_TESTS))
+	})
+
+	// The Noir jobs load no bridge-core TypeScript but the artifact parity script, so a change to the client starts none of them.
+	test("bridge-contracts starts its Noir jobs on the crates and their scripts alone, and counts both groups", () => {
+		const wf = workflow("bridge-contracts.yml")
+		const noir = gatedBy(filtersOf("bridge-contracts.yml")["noir"] ?? [])
+		for (const path of ["contracts/bridge/aztec/token_bridge_hub/src/main.nr", "packages/bridge-core/scripts/noir-artifact-parity.ts"])
+			expect(noir(path), path).toBe(true)
+		for (const path of ["packages/bridge-core/src/client/validity-request/link.ts", "contracts/bridge/evm/src/PortalFactory.sol"])
+			expect(noir(path), path).toBe(false)
+		expect([wf.jobs.noir.uses, wf.jobs.noir.if]).toEqual([
+			"./.github/workflows/_bridge-noir.yml",
+			"needs.changes.outputs.noir == 'true'",
+		])
+		expect([wf.jobs.suites.uses, wf.jobs.suites.if]).toEqual([
+			"./.github/workflows/_bridge-contracts.yml",
+			"needs.changes.outputs.contracts == 'true'",
+		])
+		expect(Object.keys(workflow("_bridge-noir.yml").jobs).sort()).toEqual([
+			"crates",
+			"noir",
+			"parity",
+			"sole-consumer",
+			"token-gates",
+			"txe",
+		])
+		expect(Object.keys(workflow("_bridge-contracts.yml").jobs).sort()).toEqual(["forge", "integration", "registry-network"])
+		const run: string = wf.jobs.status.steps.find((s: Step) => s.run?.includes("aggregate-status.sh"))?.run ?? ""
+		expect(wf.jobs.status.needs).toEqual(["changes", "suites", "noir"])
+		expect(run).toContain('"${{ needs.changes.outputs.contracts }}" "${{ needs.suites.result }}"')
+		expect(run).toContain('"${{ needs.changes.outputs.noir }}" "${{ needs.noir.result }}"')
+	})
+
+	// A unit file a job runs by name is left out of its gate with every other, so a filter of its own names it back.
+	test("the forge job's pin tests and the bridge cases' unit files each start their job", () => {
+		const forge = workflow("_bridge-contracts.yml").jobs.forge.steps.find((s: Step) => s.name?.startsWith("ABI pins"))
+		const named = [...(forge.run as string).matchAll(/^ *bun run --cwd packages\/([\w-]+) test -- (\S+)$/gm)].map(([, pkg, arg]) =>
+			arg?.includes("/") ? `packages/${pkg}/${arg}` : `packages/${pkg}/**/*${arg}*.test.ts`,
+		)
+		expect(filtersOf("bridge-contracts.yml")["pins"]).toEqual(named)
+		const outputs = workflow("bridge-contracts.yml").jobs.changes.outputs
+		expect(outputs.contracts).toContain("steps.filter.outputs.pins == 'true'")
+		const jobs = workflow("local-stack.yml").jobs
+		const check: string = jobs["bridge-cases"].steps.find((s: Step) => s.name === "Every bridge case passed")?.run ?? ""
+		const files = /bun --bun vitest run ((?:src\/\S+\.test\.ts ?)+)/.exec(check)?.[1]?.trim().split(" ") ?? []
+		expect(files.length).toBeGreaterThan(0)
+		expect(filtersOf("local-stack.yml")["cases"]).toEqual(files.map((f) => `packages/bridge-core/${f}`))
+		const cases = jobs.changes.outputs.cases as string
+		for (const key of ["stack", "cases"]) expect(cases).toContain(`steps.filter.outputs.${key} == 'true'`)
+		for (const job of ["bridge-stack", "bridge-cases"]) expect(jobs[job].if, job).toBe("needs.changes.outputs.cases == 'true'")
+	})
 })

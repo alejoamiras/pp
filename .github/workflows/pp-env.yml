@@ -33,7 +33,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      pp-env: ${{ steps.override.outputs.full || steps.filter.outputs.pp-env }}
+      pp-env: ${{ steps.override.outputs.full || steps.filter.outputs.pp-env == 'true' || steps.known.outputs.unknown == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,6 +71,14 @@ jobs:
               - '.github/actions/setup-aztec/**'
               - '.github/actions/setup-bun/**'
               - '.github/actions/setup-foundry/**'
+      # A changed file no filter of any workflow names starts every gate. Shared by every PR workflow.
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: known
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.ref }}
+          base: ${{ github.ref }}
+          predicate-quantifier: some-with-excludes
+          filters: .github/known-paths.yml
       - name: Override for manual dispatch
         if: github.event_name == 'workflow_dispatch'
         id: override

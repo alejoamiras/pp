@@ -52,11 +52,13 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
           # The pushed branch too, so every push compares with its own `before`. Pull requests ignore it.
           base: ${{ github.ref }}
-          # Positive-only, no `!` negations (dorny's `some`-quantifier footgun). The kit whole, with
+          # A file matches a filter when one of its patterns names it and none of its `!` patterns does.
+          # The kit whole, less the unit test files the unit job runs and Markdown, with
           # the shared vitest settings its unit tests load and the shard planner its reporter loads; the bridge-core sources, the workspace
           # libraries they import and the sandbox harness; the local stack its stack mode boots, with
           # that stack's graph and run-isolation; the hub, registry and token artifacts bridge-core
           # bundles from contracts/. Pinned by scripts/ci-cd/behavior-gating.test.ts.
+          predicate-quantifier: some-with-excludes
           filters: |
             kit:
               - 'packages/e2e-kit/**'
@@ -92,6 +94,11 @@ jobs:
               - 'packages/labelled-token/src/**'
               - 'packages/labelled-token/package.json'
               - 'packages/labelled-token/test/net/testing.ts'
+              # What @pp/labelled-token/testing loads, less the network suite's own test files.
+              - 'packages/labelled-token/test/net/**'
+              - '!packages/labelled-token/test/net/**/*.test.ts'
+              - 'packages/pp-env/test/no-fetched-code.ts'
+              - 'packages/pp-env/test/no-fetched-code-refused.ts'
               - 'packages/label-paths/src/**'
               - 'packages/label-paths/package.json'
               - 'packages/run-isolation/src/**'
@@ -99,6 +106,12 @@ jobs:
               - 'contracts/bridge/aztec/token_bridge_hub/target/**'
               - 'contracts/bridge/aztec/asp_registry/target/**'
               - 'contracts/bridge/aztec/labelled_token/target/**'
+              - '!**/src/**/*.test.ts'
+              - '!**/src/**/*.test.tsx'
+              - '!**/scripts/**/*.test.ts'
+              - '!**/test/unit/**'
+              - '!**/*.md'
+              - '!packages/e2e-kit/**/*.test.ts'
             workflows:
               - '.github/workflows/**'
               - '.github/actions/**'
@@ -112,6 +125,14 @@ jobs:
               - '.commitlintrc.json'
               - '.githooks/**'
               - 'patches/**'
+      # A changed file no filter of any workflow names starts every gate. Shared by every PR workflow.
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: known
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.ref }}
+          base: ${{ github.ref }}
+          predicate-quantifier: some-with-excludes
+          filters: .github/known-paths.yml
       - name: Compute downstream flags
         id: compute
         env:
@@ -119,8 +140,9 @@ jobs:
           KIT: ${{ steps.filter.outputs.kit }}
           WORKFLOWS: ${{ steps.filter.outputs.workflows }}
           ROOT: ${{ steps.filter.outputs.root-config }}
+          UNKNOWN: ${{ steps.known.outputs.unknown }}
         run: |
-          if [ "$DISPATCH" = "true" ] || [ "$KIT" = "true" ] || [ "$WORKFLOWS" = "true" ] || [ "$ROOT" = "true" ]; then
+          if [ "$DISPATCH" = "true" ] || [ "$KIT" = "true" ] || [ "$WORKFLOWS" = "true" ] || [ "$ROOT" = "true" ] || [ "$UNKNOWN" = "true" ]; then
             echo "needs-kit-build=true" >> "$GITHUB_OUTPUT"
           else
             echo "needs-kit-build=false" >> "$GITHUB_OUTPUT"

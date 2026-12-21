@@ -31,7 +31,8 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      stack: ${{ steps.override.outputs.full || steps.filter.outputs.stack }}
+      stack: ${{ steps.override.outputs.full || steps.filter.outputs.stack == 'true' || steps.known.outputs.unknown == 'true' }}
+      cases: ${{ steps.override.outputs.full || steps.filter.outputs.stack == 'true' || steps.filter.outputs.cases == 'true' || steps.known.outputs.unknown == 'true' }}
       suites: ${{ steps.suites.outputs.list }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,11 +58,16 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
           # The pushed branch too, so every push compares with its own `before`. Pull requests ignore it.
           base: ${{ github.ref }}
-          # Positive-only. The stack boots bridge-core's harness and pp-env's pool, so both packages
+          # A file matches a filter when one of its patterns names it and none of its `!` patterns does.
+          # The stack boots bridge-core's harness and pp-env's pool, so both packages
           # move it whole; its bridge step deploys the contracts and imports bridge-core's libraries,
           # and what their workspace dependencies export (among them @pp/pool-client, which pp-env's
           # spends run on) moves it too, as does the enclave a policy signer runs as a child process.
+          # No job here loads a unit test file, which the unit job runs on every pull request, but the
+          # two whose cases `bridge-cases` checks by name (`cases`); nor a Markdown file, nor
+          # bridge-core's network, sandbox or recovery suites, which run elsewhere.
           # Derived and pinned by scripts/ci-cd/behavior-gating.test.ts.
+          predicate-quantifier: some-with-excludes
           filters: |
             stack:
               - 'packages/local-stack/**'
@@ -112,6 +118,31 @@ jobs:
               - '.github/actions/ppv2-fetch/**'
               - '.github/actions/bridge-evm-build/**'
               - '.github/actions/setup-foundry/**'
+              - '!**/src/**/*.test.ts'
+              - '!**/src/**/*.test.tsx'
+              - '!**/scripts/**/*.test.ts'
+              - '!**/test/unit/**'
+              - '!**/*.md'
+              - '!packages/bridge-core/test/integration/hub/**'
+              - '!packages/bridge-core/test/integration/registry/**'
+              - '!packages/bridge-core/test/integration/*.integration.test.ts'
+              - '!packages/bridge-core/**/*.recovery.test.ts'
+              - '!packages/bridge-core/vitest.hub.config.ts'
+              - '!packages/bridge-core/vitest.registry.config.ts'
+              - '!packages/bridge-core/vitest.integration.config.ts'
+              - '!packages/bridge-core/vitest.recovery.config.ts'
+            # The unit files whose cases `bridge-cases` requires by name, beside the stack shards' reports.
+            cases:
+              - 'packages/bridge-core/src/client/submit.test.ts'
+              - 'packages/bridge-core/src/client/exits.test.ts'
+      # A changed file no filter of any workflow names starts every gate. Shared by every PR workflow.
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: known
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.ref }}
+          base: ${{ github.ref }}
+          predicate-quantifier: some-with-excludes
+          filters: .github/known-paths.yml
       - name: Override for manual dispatch
         if: github.event_name == 'workflow_dispatch'
         id: override
@@ -189,7 +220,7 @@ jobs:
     # the last leg also runs demo:smoke. bridge-cases checks the merged reports.
     name: bridge stack suite (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: changes
-    if: needs.changes.outputs.stack == 'true'
+    if: needs.changes.outputs.cases == 'true'
     runs-on: ubuntu-latest
     # The step's 19 plus 6 for setup.
     timeout-minutes: 25
@@ -255,7 +286,7 @@ jobs:
     # joins them.
     name: bridge stack cases
     needs: [changes, bridge-stack]
-    if: needs.changes.outputs.stack == 'true'
+    if: needs.changes.outputs.cases == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -434,7 +465,7 @@ jobs:
       - name: Aggregate results
         run: |
           bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.stack.result }}"
-          bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.bridge-stack.result }}"
-          bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.bridge-cases.result }}"
+          bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.cases }}" "${{ needs.bridge-stack.result }}"
+          bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.cases }}" "${{ needs.bridge-cases.result }}"
           bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.stack-x.result }}"
           bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.asp-bot.result }}"
