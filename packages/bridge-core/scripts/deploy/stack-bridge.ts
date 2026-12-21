@@ -276,7 +276,7 @@ export function deployerWalletOptions(o: Pick<DeployBridgeOptions, "aztecNode" |
  * @throws Error before the PXE starts and before any send when `teeRegistry` holds no registered key ({@link registeredTee})
  *   and `teeKey` is not `"optional"`
  * @throws NodeMovedError when a node answer leaves `expectedRollup`: before the PXE starts for the first, and for a later
- *   one before any send derived from it; no node answer is read after the first L1 send
+ *   one before any send derived from it; no `getNodeInfo` answer is read after the first L1 send
  */
 export async function deployBridgeGeneration(o: DeployBridgeOptions): Promise<UnopenedBridge> {
 	const l1 = l1For(o)

@@ -209,8 +209,10 @@ read has signed and sent nothing. These refusals can also come after it, and the
   enforcement on) or, under `--pay sender`, the L2 deployer cannot (it holds less than one claim's fee limit,
   or, for a claim to itself, less than two less the amount).
 
-Each comes before the run signs anything, except `funds` and `fund-sponsor`'s `journal`: a live `fund`'s
-`funds` can follow top-ups it already sent, each named by its `funded` line; `fund-sponsor`'s `funds` can
+Each comes before the run signs anything, except `funds`, `fund-sponsor`'s `journal` and `deploy`'s `node`: a
+live `fund`'s `funds` can follow top-ups it already sent, each named by its `funded` line; `deploy`'s `node` can
+follow the L2 transactions it already signed (its account, the ASP registry, missing classes, paid in Fee Juice)
+and leave its journal, so a rerun is refused (`journal`) until the owner resolves it; `fund-sponsor`'s `funds` can
 follow its mints and approval, named by its `minted` and `approved` lines, and its `journal` can follow its
 own deposit, named by its `deposited` line, when that deposit then leaves the chain. `tee-register`'s and
 `deploy-tee-registry`'s refusals after the key read can follow transactions they already sent, each named by its `mined`
