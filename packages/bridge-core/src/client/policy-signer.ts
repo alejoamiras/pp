@@ -178,8 +178,9 @@ export async function cosignSettle(t: SignerTransport, req: SettleRequestV2): Pr
 export type PolicyExitCosigner = { cosignTicket(t: ExitTicket, at: ExitPin): Promise<Cosign> }
 
 /**
- * The policy co-signer behind `t`. `settleRequest` builds the request for a ticket at the pinned L1 block
- * (`settleRequestFor` with the client's node, reader and deployment). The answer must be the ticket's exit at the
+ * The policy co-signer behind `t`. `settleRequest` builds the request for a ticket at the pinned L1 block, which the
+ * client takes at L1's finalized header, where the signer's host checks the archive (`settleRequestFor` with the
+ * client's node, reader and deployment). The answer must be the ticket's exit at the
  * request's checkpoint or an earlier one: the enclave answers a repeated exit with its first co-signature, made at the
  * checkpoint the first request named.
  * @throws PolicySignerRefused with the enclave's or host's code; `RESPONSE_MISMATCH` when the answer is another exit's or

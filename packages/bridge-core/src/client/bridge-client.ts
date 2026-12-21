@@ -141,7 +141,10 @@ export interface BridgeClient {
 	exitTicketEvents(a: { payee?: Address; fromBlock?: bigint }): Promise<{ events: TicketEvent[]; finalized: number }>
 	/** One transaction's tickets from its ticket events, as `exitTickets` indexes them. */
 	exitTicketsInTx(tx: Hex, group: readonly TicketEvent[]): Promise<ExitTicket[]>
-	/** `proving` until an Outbox root covers the ticket, then `ready`, then `settled` once the portal paid its exact leaf. */
+	/**
+	 * `proving` until an Outbox root covers the ticket, then `ready`, then `settled` once the portal paid its exact leaf.
+	 * Under a policy co-signer the root must also be there at L1's finalized header, the archive its signer checks.
+	 */
 	exitStatus(t: ExitTicket): Promise<ExitStatus>
 	/** Settles `t` on Ethereum from `l1`, or returns the transaction that already did. */
 	settle(t: ExitTicket, l1: WalletClient): Promise<Hash>

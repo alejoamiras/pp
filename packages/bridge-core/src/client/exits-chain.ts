@@ -99,7 +99,8 @@ export type ExitContext = {
 	timing: ClientTiming
 	/**
 	 * Without one, a settle that would send fails with `COSIGNER_MISSING`: no portal pays an unsigned exit. A blind one
-	 * (`signExit`) is taken only by a local dev signer; a policy one checks each exit from its settle request.
+	 * (`signExit`) is taken only by a local dev signer; a policy one checks each exit from its settle request, built at
+	 * L1's finalized header, and a ticket reads ready for it only once a root covers the ticket there too.
 	 */
 	cosigner?: ExitCosigner | PolicyExitCosigner
 	/** Proves a ticket's transaction effect at the anchor its events were read at. */
@@ -402,7 +403,9 @@ export async function provenArchiveAt(
  */
 async function cosignFor(c: ExitContext, t: ExitTicket, w: ExitProof): Promise<Cosign> {
 	if (!c.cosigner) throw new BridgeClientError("COSIGNER_MISSING")
-	if ("cosignTicket" in c.cosigner) return c.cosigner.cosignTicket(t, w.at)
+	// The signer's host checks the request's archive at L1's finalized block, and the enclave answers an exit's repeat
+	// with its first co-signature, so the request names the archive proven there, never a newer one a reorg could drop.
+	if ("cosignTicket" in c.cosigner) return c.cosigner.cosignTicket(t, await headerAt(c, "finalized"))
 	const { teeRegistry, checkpointNumber, archiveRoot } = await provenArchiveAt(c, w.at)
 	const messageHash = exitMessageHash(c.deployment, t).toString() as Hex
 	// The client names the exit id and message here, which only a blind local signer may accept: a policy signer
@@ -413,8 +416,9 @@ async function cosignFor(c: ExitContext, t: ExitTicket, w: ExitProof): Promise<C
 }
 
 /** The header at `block`; a backend that does not serve it yet throws {@link BlockNotServedError}. */
-async function headerAt(c: ExitContext, block: bigint | "latest"): Promise<ExitPin> {
-	const h = await c.reader.request({ method: "eth_getBlockByNumber", params: [block === "latest" ? block : numberToHex(block), false] })
+async function headerAt(c: ExitContext, block: bigint | "latest" | "finalized"): Promise<ExitPin> {
+	const tag = typeof block === "bigint" ? numberToHex(block) : block
+	const h = await c.reader.request({ method: "eth_getBlockByNumber", params: [tag, false] })
 	if (!h?.hash || h.number === null) throw new BlockNotServedError(block)
 	return { number: hexToBigInt(h.number), hash: h.hash }
 }
@@ -604,7 +608,8 @@ const paysTicket = (t: ExitTicket, e: { payee?: Address; amount?: bigint; label?
 
 /**
  * The chain reads `exitState` and `settleWith` run on: the portal's `exitPaid` and its `ExitSettled`, both under
- * the ticket's exit id.
+ * the ticket's exit id. Every read is at the decision's pin, L1's latest header; under a policy co-signer a witness
+ * also needs a root at L1's finalized header.
  */
 export function exitReads(c: ExitContext): ExitReads<ExitProof> {
 	const d = c.deployment
@@ -620,7 +625,12 @@ export function exitReads(c: ExitContext): ExitReads<ExitProof> {
 				isNotServed,
 			),
 		holds: (at) => assertCanonical(c, at.number, at.hash),
-		witness: (t, at) => settleWitness(c, t, at),
+		witness: async (t, at) => {
+			const w = await settleWitness(c, t, at)
+			// A policy co-signer signs only an archive L1 has finalized, so its tickets wait for a root there as well.
+			if (!w || !c.cosigner || !("cosignTicket" in c.cosigner)) return w
+			return (await settleWitness(c, t, await headerAt(c, "finalized"))) ? w : undefined
+		},
 		settledTx: async (t, at) => {
 			const exitId = ticketExitId(t)
 			const [log] = await windowedLogs(d.deployBlock, at.number, true, async (fromBlock, toBlock) => {
