@@ -1690,8 +1690,6 @@ test("setup-playwright keys the browser cache on the installed Playwright versio
 
 describe("narrowed gates", () => {
 	const known = () => Bun.YAML.parse(readFileSync(join(ROOT, ".github/known-paths.yml"), "utf8")).unknown as string[]
-	// Every checkout applies these, so they stay unknown, and start every gate, though the enclave's filter names them.
-	const EVERY_CHECKOUT = ["**/.gitattributes"]
 
 	// A gate that leaves out a path must still be started by a path it has never seen: a new directory, file kind
 	// or package that some suite reads is unknown until a filter names it, and an unknown path runs everything.
@@ -1734,19 +1732,13 @@ describe("narrowed gates", () => {
 		).toBe(true)
 		const named = new Set(rest.map((p) => p.slice(1)))
 		const included = FILTER_WORKFLOWS.flatMap((wf) => Object.values(filtersOf(wf)).flat()).filter((p) => !p.startsWith("!"))
-		expect(
-			[...new Set(included)].filter((p) => !named.has(p) && !EVERY_CHECKOUT.includes(p)).sort(),
-			"add these to .github/known-paths.yml",
-		).toEqual([])
-		for (const p of EVERY_CHECKOUT) expect(named.has(p), `${p} stays unknown`).toBe(false)
+		expect([...new Set(included)].filter((p) => !named.has(p)).sort(), "add these to .github/known-paths.yml").toEqual([])
 		for (const p of rest) expect(existsSync(join(ROOT, (p.slice(1).split("*")[0] ?? "").replace(/[^/]*$/, ""))), p).toBe(true)
 		const unknown = gatedBy(known())
 		for (const path of [
 			"tools/new.ts",
 			"packages/new-package/src/index.ts",
 			"packages/testnet/class-ids.json",
-			".gitattributes",
-			"packages/tee-enclave/.gitattributes",
 			// The enclave build refuses a dirty tree, and this file decides what is dirty.
 			".gitignore",
 		])
@@ -1762,6 +1754,24 @@ describe("narrowed gates", () => {
 	// A job reads more than the files it names: ShellCheck reads the nearest .shellcheckrc, Bun the bunfig.toml of the
 	// directory it runs in, and Vite copies every file under a public/ directory, whatever its name.
 	test("the gates start on the configs ShellCheck and Bun read and on every file Vite copies", () => {
+		// Every checkout applies the .gitattributes files, wherever they sit, so every gate starts on them.
+		const gates = FILTER_WORKFLOWS.flatMap((file) => {
+			const changes = workflow(file).jobs.changes
+			const filters = filtersOf(file)
+			const exprs = [
+				...Object.values(changes.outputs as Record<string, string>),
+				...(changes.steps as Step[]).map((step) => Object.values(step.env ?? {}).join(" ")),
+			]
+			return exprs
+				.map((e) => [...e.matchAll(/steps\.filter\.outputs\.([\w-]+)/g)].map((m) => m[1] ?? ""))
+				.filter((keys) => keys.length > 0)
+				.map((keys) => ({
+					gate: `${file}: ${keys.join(" | ")}`,
+					named: keys.some((k) => filters[k]?.includes("**/.gitattributes")),
+				}))
+		})
+		expect(gates.filter((g) => !g.named).map((g) => g.gate)).toEqual([])
+		expect(gatedBy(filtersOf("actionlint.yml")["shell"] ?? [])("contracts/bridge/evm/scripts/.gitattributes")).toBe(true)
 		expect(gatedBy(filtersOf("actionlint.yml")["shell"] ?? [])("scripts/ci-cd/.shellcheckrc")).toBe(true)
 		const noir = gatedBy(filtersOf("bridge-contracts.yml")["noir"] ?? [])
 		for (const dir of ["packages/bridge-core", "packages/labelled-token"]) expect(noir(`${dir}/bunfig.toml`), dir).toBe(true)

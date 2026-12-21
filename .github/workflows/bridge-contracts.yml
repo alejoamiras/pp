@@ -58,6 +58,8 @@ jobs:
           predicate-quantifier: some-with-excludes
           filters: |
             contracts:
+              # Every checkout applies these, wherever they sit.
+              - '**/.gitattributes'
               - 'contracts/bridge/**'
               - 'packages/bridge-core/**'
               - 'packages/run-isolation/src/**'
@@ -152,6 +154,8 @@ jobs:
               - 'packages/testnet/**/*[sS][rR][cC]/[tT][eE][eE]-[dD][eE][pP][lL][oO][yY].[tT][eE][sS][tT].[tT][sS]*'
               - 'packages/testnet/**/*[sS][rR][cC]/[tT][eE][eE]-[dD][eE][pP][lL][oO][yY].[tT][eE][sS][tT].[tT][sS]*/**'
             noir:
+              # Every checkout applies these, wherever they sit.
+              - '**/.gitattributes'
               - 'contracts/bridge/aztec/**'
               - 'contracts/crates.json'
               - 'scripts/ci-cd/crates.ts'

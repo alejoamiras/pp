@@ -44,10 +44,14 @@ jobs:
           base: ${{ github.ref }}
           filters: |
             workflows:
+              # Every checkout applies these, wherever they sit.
+              - '**/.gitattributes'
               - '.github/workflows/**'
               - '.github/actions/**'
               - '.github/actionlint.yaml'
             shell:
+              # Every checkout applies these, wherever they sit.
+              - '**/.gitattributes'
               - 'scripts/**/*.sh'
               - 'enclave/**/*.sh'
               - 'packages/e2e-kit/scripts/**/*.sh'

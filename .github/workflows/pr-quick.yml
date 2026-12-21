@@ -127,6 +127,8 @@ jobs:
               - '.github/workflows/**'
               - '.github/actions/**'
             root-config:
+              # Every checkout applies these, wherever they sit.
+              - '**/.gitattributes'
               - 'package.json'
               - 'bun.lock'
               - 'bunfig.toml'

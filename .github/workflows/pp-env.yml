@@ -53,6 +53,8 @@ jobs:
           # suite checks the fixture build against. Pinned by scripts/ci-cd/behavior-gating.test.ts.
           filters: |
             pp-env:
+              # Every checkout applies these, wherever they sit.
+              - '**/.gitattributes'
               - 'packages/pp-env/**'
               - 'packages/pool-client/src/**'
               - 'packages/pool-client/package.json'
