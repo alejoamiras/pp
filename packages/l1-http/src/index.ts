@@ -8,13 +8,13 @@ const MAX_BODY_BYTES = 10 * 1024 * 1024
  * and `toBlock`: a full block's logs always fit. A wider range keeps 10 MiB, and a scan splits it on the over-cap
  * answer below down to one block, so one block's answer must fit or the scan cannot finish. A log costs at least
  * 375 + 375·topics + 8·(data bytes) gas, and a block's logs cost at most its gas limit in all, since no refund exceeds
- * the gas spent earning it. In compact JSON with geth's fields, each at its widest below 2^32 blocks, 2^16 transactions and
- * 2^20 logs a block, a log takes at most 2 bytes per data byte, 69 per topic and 370 more, its separator included. Of
- * the events the splitting scans read, `LeafInserted` and `LeafUpdated` (one topic, 96 data bytes) give the most JSON
- * per gas: 1,518 gas for at most 631 bytes. A block of G gas therefore answers at most G·631/1,518 bytes and a few dozen
- * for the envelope, 83.1 MB at Sepolia's 200M, which 128 MiB holds with 60% to spare. The cap must grow if the gas
- * limit passes 322M, if a scan reads an event with more JSON per gas or no topic filter, if an endpoint's JSON is not
- * compact or adds fields to each log, or if LOG gas is repriced down.
+ * the gas spent earning it. In compact JSON with geth's fields, each at its widest below 2^32 blocks, 2^32 s of timestamp,
+ * 2^16 transactions and 2^20 logs a block, a log takes at most 2 bytes per data byte, 69 per topic and 370 more, its
+ * separator included. Of the events the splitting scans read, `LeafInserted` and `LeafUpdated` (one topic, 96 data
+ * bytes) give the most JSON per gas: 1,518 gas for at most 631 bytes. A block of G gas therefore answers at most
+ * G·631/1,518 bytes and a few dozen for the envelope, 83.1 MB at Sepolia's 200M, which 128 MiB holds with 60% to spare.
+ * The cap must grow if the gas limit passes 322M, if a scan reads an event with more JSON per gas or no topic filter,
+ * if an endpoint's JSON is not compact or adds fields to each log, or if LOG gas is repriced down.
  */
 export const MAX_LOGS_BODY_BYTES = 128 * 1024 * 1024
 
@@ -166,9 +166,11 @@ async function emptyAnswer(res: Response, meta: ResponseInit): Promise<Response>
  * good; read here, the body is inside that timeout, whose abort ends the read. A Retry-After past `maxRetryAfterS` is
  * clamped to it. A body past 10 MiB is refused, but for a 2xx answer to one JSON-RPC 2.0 `eth_getLogs` request: its
  * cap is {@link MAX_LOGS_BODY_BYTES} when the request names one block, whatever JSON-RPC answer the body holds, and
- * past its cap it becomes a -32602 error answer with the request's id. The request is read from a string `init.body`, as viem's `http` passes it. For a viem
- * `http` that {@link boundedHttp} cannot build, as another copy of viem's: its `fetchFn`, with any `maxResponseBodySize`
- * of its own at least {@link MAX_LOGS_BODY_BYTES}, and a timeout long enough to carry that many bytes.
+ * past its cap it becomes a -32602 error answer with the request's id. The request is read from a string `init.body`,
+ * as viem's `http` passes it. For a viem `http` that {@link boundedHttp} cannot build, as another copy of viem's: its
+ * `fetchFn`, with any `maxResponseBodySize` of its own at least {@link MAX_LOGS_BODY_BYTES}, and a timeout long enough
+ * to carry that many bytes. A viem without that setting has no cap to match: every refusal here, an answer with no body
+ * past 10 MiB included, reaches it as its `HttpRequestError`.
  */
 export function boundedFetch(maxRetryAfterS = MAX_RETRY_AFTER_S) {
 	return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {

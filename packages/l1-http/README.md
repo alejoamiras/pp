@@ -64,7 +64,8 @@ timeout, Retry-After clamped, an over-cap log answer turned into `-32602` as abo
 `http` that `boundedHttp` cannot build, such as one from another copy of viem; that transport keeps the `timeout` and
 `retryCount` its caller sets. Where its viem has `maxResponseBodySize`, set it to at least `MAX_LOGS_BODY_BYTES`, as
 `boundedHttp` does: viem applies that one cap, 10 MiB by default, to every answer `fetchFn` returns, and would refuse a
-full block's logs.
+full block's logs. A viem without that setting (2.45.3, pp-env's SDK) has no cap of its own, so every refusal here, an
+answer with no body past 10 MiB included, reaches it as its `HttpRequestError`.
 
 ## Limits
 
