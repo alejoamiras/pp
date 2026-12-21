@@ -4,6 +4,8 @@
  */
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { WalletSchema } from "@aztec-labs/aztec.js/wallet"
+import { jsonParseWithSchema } from "@aztec-labs/foundation/json-rpc"
+import { FunctionCall } from "@aztec-labs/stdlib/abi"
 import { registerWalletSchema } from "@pp/bridge-core/wallet-schema"
 import { openResponse } from "@pp/tee-seal"
 import { bytesToHex, hexToBytes } from "viem"
@@ -183,6 +185,10 @@ window.__ppTestWallet = {
 	consents: async () => (await boot()).consents.map((c) => ({ ...c, accounts: [...c.accounts] })),
 	completeAddress: async (address) => (await boot()).completeAddressOf(address),
 	sealValidityRequest,
+	utility: async (call) => {
+		const run = await (await boot()).executeUtility(jsonParseWithSchema(call, FunctionCall.schema), { scopes: [] })
+		return (run.result as Fr[]).map((f) => f.toString())
+	},
 	openResponse: async (responseKey, response) =>
 		bytesToHex(await openResponse(hexToBytes(responseKey as `0x${string}`), hexToBytes(response as `0x${string}`))),
 }

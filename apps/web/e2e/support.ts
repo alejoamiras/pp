@@ -115,7 +115,7 @@ export function addDedicatedAccount(frame: Frame, secret: `0x${string}`): Promis
 }
 
 /** Runs `method` of `frame`'s wallet control hook with `args`, all of them JSON. */
-export function inWallet<M extends "completeAddress" | "sealValidityRequest" | "openResponse" | "consents" | "denyNextConsent">(
+export function inWallet<M extends "completeAddress" | "sealValidityRequest" | "openResponse" | "consents" | "denyNextConsent" | "utility">(
 	frame: Frame,
 	method: M,
 	...args: Parameters<TestWalletControl[M]>

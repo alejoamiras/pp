@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest"
 import type { AztecAddress } from "./stack-types"
 import { stageManifest } from "./capabilities"
+import { PIN_POLICY } from "./adapters/discovery-pin"
 
 const at = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as AztecAddress
 const T = { hub: at(0xa1), token: at(0xb2), sponsoredFpc: at(0xc3) }
@@ -72,5 +73,18 @@ describe("claims that publish an S1", () => {
 			)
 			expect(JSON.stringify(plain)).not.toContain("emit_validity")
 		}
+	})
+})
+
+describe("a deployment whose wallet discovery is pinned", () => {
+	// Fails if a pinned build connects without the pin's calls, which the wallet would refuse before any token read, asks
+	// for a send it refuses, or if an unpinned build asks for either pin call.
+	test("asks for the token's two pin calls as utilities, and for no send it refuses", () => {
+		const emit = fn(T.token, "emit_validity")
+		const pinned = stageManifest("2e", { ...T, claimS1: true, pin: PIN_POLICY })
+		const kept = [A[0], emit]
+		const pins = [fn(T.token, "store_discovery_pin"), fn(T.token, "discovery_pin")]
+		expect(pinned).toEqual(manifest([...kept, PUBLIC, ...C], [...kept, ...C], [events], [...publicNoteViews, ...pins]))
+		expect(JSON.stringify(stageManifest("2e", { ...T, claimS1: true }))).not.toMatch(/discovery_pin/)
 	})
 })

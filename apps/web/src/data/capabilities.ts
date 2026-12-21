@@ -18,6 +18,23 @@ export interface CapabilityTargets {
 	readonly sponsoredFpc: AztecAddress
 	/** The deployment's claims publish an S1, which their transaction emits through the token's `emit_validity`. */
 	readonly claimS1?: boolean
+	/** The wallet's discovery is pinned to S1s: the pin's scopes, and the actions refused for it. */
+	readonly pin?: PinPolicy
+}
+
+/** Why a deployment whose wallet discovery is pinned refuses an action before any wallet request. */
+export type PinRefusal = "EXITS_UNAVAILABLE" | "UNSIGNED_OUTPUTS"
+
+/**
+ * A pinned deployment's rules, from `#discovery-pin`. Pinned, the wallet stores a protected output only under an S1 of
+ * the pinned link, so a send whose transaction publishes none is refused: its outputs would never show.
+ */
+export interface PinPolicy {
+	/** In this policy and in no build without one: the bundle check's positive control. */
+	readonly marker: string
+	/** The token's utility functions that write and read the pin; the connect request asks for both. */
+	readonly functions: readonly string[]
+	readonly refused: Readonly<Partial<Record<AztecAction, PinRefusal>>>
 }
 
 export interface FunctionScope {
@@ -142,22 +159,26 @@ export function requiredEvents(action: AztecAction, t: CapabilityTargets): Aztec
 /** The contracts `action`'s call registers: its send registers exactly these, and the granted `contracts` must list every one. */
 export const registeredBy = (action: AztecAction): readonly AppContract[] => ACTIONS[action].registers
 
+const inBucket = (bucket: ScopeBucket, kind: ActionSpec["kind"]): boolean =>
+	bucket === "simulation.utilities" ? kind === "utility" : bucket === "transaction" ? kind === "send" : kind === "view" || kind === "send"
+
 function scopesIn(bucket: ScopeBucket, stage: Stage, t: CapabilityTargets): FunctionScope[] {
 	const out: FunctionScope[] = []
-	for (const a of actionsOf(stage)) {
+	// A pinned deployment refuses some actions outright, so it never asks for them.
+	for (const a of actionsOf(stage).filter((a) => t.pin?.refused[a] === undefined)) {
 		const { contract, fn, kind } = ACTIONS[a]
-		const wanted =
-			bucket === "simulation.utilities"
-				? kind === "utility"
-				: bucket === "transaction"
-					? kind === "send"
-					: kind === "view" || kind === "send"
-		if (wanted) out.push({ contract: t[contract], function: fn })
-		if (wanted && kind === "send") out.push(...ridersOf(a, t))
+		if (!inBucket(bucket, kind)) continue
+		out.push({ contract: t[contract], function: fn })
+		if (kind === "send") out.push(...ridersOf(a, t))
 	}
-	if (bucket !== "simulation.utilities") out.push({ contract: t.sponsoredFpc, function: SPONSOR })
+	if (bucket === "simulation.utilities") out.push(...(t.pin?.functions ?? []).map((f) => ({ contract: t.token, function: f })))
+	else out.push({ contract: t.sponsoredFpc, function: SPONSOR })
 	return out
 }
+
+/** The scope keys the discovery pin's calls need, each as `scopeKey`; none where nothing is pinned. */
+export const pinScopes = (t: Pick<CapabilityTargets, "token" | "pin">): string[] =>
+	(t.pin?.functions ?? []).map((f) => scopeKey("simulation.utilities", t.token, f))
 
 /** The request a wallet sees at connect for `stage`. */
 export function stageManifest(stage: Stage, t: CapabilityTargets): Manifest {

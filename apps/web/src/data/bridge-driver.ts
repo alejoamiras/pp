@@ -315,12 +315,22 @@ const fresh = (st: State, a: Attempt) =>
 	st.binding.epoch === a.epoch &&
 	st.deps.timer.now() - st.binding.at <= PREFLIGHT_FRESH_MS
 
+/**
+ * The session's preflight, and the time its binding ages from: before the call, since bridge-core's 10 minutes start
+ * at its answer and the session may still pin the wallet after it, so the entry never looks younger than it is.
+ */
+async function preflightAt(st: State, recipient: AztecAddress, epoch: number): Promise<number> {
+	st.binding = null
+	const at = st.deps.timer.now()
+	await st.deps.session.preflight(recipient, epoch)
+	return at
+}
+
 async function runPreflight(st: State, recipient: AztecAddress, epoch: number, dispatch: Dispatch, warm: boolean): Promise<void> {
 	st.binding = null
 	dispatch({ type: "preflight" })
-	await st.deps.session.preflight(recipient, epoch)
-	// bridge-core's 10 minutes start at its answer, so a slow warm-up must not make the entry look younger.
-	const at = st.deps.timer.now()
+	// A slow warm-up must not make the entry look younger either.
+	const at = await preflightAt(st, recipient, epoch)
 	if (warm) await st.deps.session.warmUp()
 	st.binding = { recipient, epoch, at, consumed: false }
 	dispatch({ type: "preflighted", binding: { recipient, epoch, at } })
@@ -832,9 +842,8 @@ async function proveAll(st: State, attempts: readonly Attempt[], emit: Dispatch,
 	}
 	// Called directly: the reducer drops a preflight's events while proving.
 	if (!fresh(st, first)) {
-		st.binding = null
-		await st.deps.session.preflight(first.recipient, first.epoch)
-		st.binding = { recipient: first.recipient, epoch: first.epoch, at: st.deps.timer.now(), consumed: false }
+		const at = await preflightAt(st, first.recipient, first.epoch)
+		st.binding = { recipient: first.recipient, epoch: first.epoch, at, consumed: false }
 		assertLive(st, first, signal)
 	}
 	return proofs
