@@ -621,10 +621,10 @@ describe("a tick, edges", () => {
 		const log = (event: string, f?: Record<string, unknown>) => lines.push({ event, ...f })
 		const failing = async () => Promise.reject(unprintable)
 		expect(await poster({ ...ports, tip: failing, log }).tick()).toEqual({ post: false, reason: "error" })
-		const pending = async () => ({ leaves: null, counts: NO_BIRTHS, error: unprintable })
+		const pending = async () => ({ leaves: null, counts: { ...NO_BIRTHS, pending: 1 }, error: unprintable })
 		expect(await poster({ ...ports, birthLeaves: pending, log }).tick()).toEqual({ post: false, reason: "births_pending" })
 		// Pending reads with no failure among them carry no error at all.
-		const waiting = async () => ({ leaves: null, counts: NO_BIRTHS })
+		const waiting = async () => ({ leaves: null, counts: { ...NO_BIRTHS, pending: 1 } })
 		expect(await poster({ ...ports, birthLeaves: waiting, log }).tick()).toEqual({ post: false, reason: "births_pending" })
 		expect(lines.filter((l) => l.event !== "tick").map((l) => [l.event, l.error])).toEqual([
 			["tick_failed", "a rejection that is not an Error"],
@@ -642,7 +642,7 @@ describe("a tick, edges", () => {
 		// As the Aztec node client builds a failed call's error.
 		const client = new Error(`Error 500 from server ${leak}: {"echo":"body"}`, { cause: { code: -32702, message: leak } })
 		await poster({ ...ports, tip: async () => Promise.reject(client), log }).tick()
-		const pending = async () => ({ leaves: null, counts: NO_BIRTHS, error: new TypeError(`fetch ${leak} failed`) })
+		const pending = async () => ({ leaves: null, counts: { ...NO_BIRTHS, pending: 1 }, error: new TypeError(`fetch ${leak} failed`) })
 		await poster({ ...ports, birthLeaves: pending, log }).tick()
 		// The bot's own errors, and the record reader's, are fixed words and logged whole.
 		const own = fixed(new Error("node_getBlockData: no block for 0x07"))
