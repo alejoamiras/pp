@@ -261,7 +261,7 @@ const MESSAGES: Record<UiCode, string> = {
 	SPEND_WALLET_STUCK:
 		"Your wallet is still held by an earlier send that never finished, so this ragequit was not sent. Reload the wallet, then try again. The earlier send may still have reached the network.",
 	COLLECT_REFUSED:
-		"The bridge's enclave signer refused to co-sign this exit, so nothing was sent. Try again in a few minutes; if it refuses again, this page can't collect this exit.",
+		"The bridge's enclave signer refused to co-sign this exit, or this page could not build what the signer checks for it, so nothing was sent. Try again in a few minutes; if it fails again, this page can't collect this exit.",
 	COLLECT_ALL_REFUSED:
 		"The bridge's enclave signer refused one of these exits, or this page could not build what the signer checks for one, so nothing was sent. Collect each exit on its own row with Collect on Ethereum: the one that fails says why.",
 	COLLECT_UNSIGNED_EXIT:

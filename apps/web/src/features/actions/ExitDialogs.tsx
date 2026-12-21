@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import type { Address } from "viem"
 import { useApp, usePageMessage } from "../../app/context"
 import { useLabelNotes } from "../../app/queries"
@@ -146,6 +146,11 @@ export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 	const act = useAction(account)
 	const exitFacts = useExitFacts()
 	const closed = useSendClosed(account)("ragequit")
+	const { ragequitSeed } = source
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a kept seed belongs to the form it was drawn for.
+	useEffect(() => {
+		ragequitSeed?.forget()
+	}, [ragequitSeed, pick, payee.text])
 	// A pick a refetch took out of the choices is no pick, so Review never shows a sum the notes no longer make.
 	const amount = pick !== null && choices.some((c) => c.key === pick) ? BigInt(pick) : null
 	const confirm = async (r: Reviewed) => {

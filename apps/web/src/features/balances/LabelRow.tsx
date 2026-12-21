@@ -67,6 +67,7 @@ export function LabelRow({ balance, allow, onAction, onCheckAgain }: Props) {
 	// The withdrawal reads the label's notes for its cap.
 	const notes = refusal("notes")
 	const exit = (notes === null ? undefined : say(notes)) ?? reasonOf("exitPrivate", view)
+	const ragequit = reasonOf("ragequit")
 	const shared = send !== undefined && send === unshield && busyReasonId(send) === undefined
 	const sharedWith = (reason: string | undefined) => busyReasonId(reason) ?? (shared && reason === send ? sharedId : undefined)
 	const delta = pendingDelta(tx.activity, aztecAccount, balance)
@@ -101,8 +102,8 @@ export function LabelRow({ balance, allow, onAction, onCheckAgain }: Props) {
 				</ActionButton>
 				<ActionButton
 					tag="public"
-					disabledReason={reasonOf("ragequit")}
-					sharedReasonId={busyReasonId(reasonOf("ragequit"))}
+					disabledReason={ragequit}
+					sharedReasonId={busyReasonId(ragequit)}
 					onClick={() => onAction("ragequit", balance)}
 				>
 					Leave to Ethereum (ragequit)

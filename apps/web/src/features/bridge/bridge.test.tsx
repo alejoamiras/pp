@@ -137,10 +137,11 @@ async function openForm(app: Awaited<ReturnType<typeof demoApp>>) {
 }
 
 describe("a page with no way back out of Aztec", () => {
-	// Fails if a page that cannot move bridged funds back out lets the Ethereum spend start without saying so first, or
-	// if a page whose ragequit moves them back says they stay on Aztec.
+	// Fails if a page that cannot move bridged funds back out lets the Ethereum spend start without saying so first, if a
+	// page whose ragequit moves them back says they stay on Aztec, or if a page whose ragequit only a wallet that builds
+	// spend requests can make leaves that wallet, and the account it needs, unsaid; or says it where the ragequit needs neither.
 	test.each([
-		{ build: "exits", b: undefined, warns: [], back: true },
+		{ build: "exits", b: undefined, warns: [] as string[], back: true },
 		{
 			build: "no exit co-signer",
 			b: { noExitCosigner: true as const },
@@ -153,12 +154,23 @@ describe("a page with no way back out of Aztec", () => {
 			warns: ["can't send bridged funds or unshield them", "go back to Ethereum only by ragequit"],
 			back: true,
 		},
+		{
+			build: "a pin, with claims that publish an S1",
+			b: { pin: PIN_POLICY, claimS1: true as const },
+			warns: [
+				"go back to Ethereum only by ragequit",
+				"a wallet that builds spend requests",
+				"the account added to it for the bridge",
+			],
+			back: true,
+		},
 	])("on a page with $build, the form says before Bridge to Aztec what it can't do with the funds", async ({ b, warns, back }) => {
 		await openBridge(memoryStore(), undefined, undefined, b)
 		const warning = within(screen.getByTestId("bridge-form")).queryByTestId("no-way-back")
 		expect(warning === null).toBe(warns.length === 0)
 		for (const words of warns) expect(warning?.textContent).toContain(words)
 		expect(/can't move funds from Aztec back|stay in your Aztec wallet/.test(warning?.textContent ?? "")).toBe(!back)
+		expect(/spend requests/.test(warning?.textContent ?? "")).toBe(warns.includes("a wallet that builds spend requests"))
 	})
 })
 

@@ -180,6 +180,13 @@ export const offersExits = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">
 /** Whether the build offers the ragequit: a pin that refuses the withdrawals can still let it through. */
 export const offersRagequit = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): boolean => buildRefusal("ragequit", t) === undefined
 
+/**
+ * Whether the build's ragequit goes out only through a wallet that builds and seals it (`sealSpendRequest`), from an
+ * account the wallet holds for the bridge: where its claims publish an S1.
+ */
+export const ragequitNeedsSpendWallet = (t: Pick<CapabilityTargets, "claimS1" | "pin" | "noExitCosigner">): boolean =>
+	t.claimS1 === true && offersRagequit(t)
+
 /** Whether the build collects exits on Ethereum: wherever it offers one, since every exit it offers settles there. */
 export const offersCollect = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): boolean => offersExits(t) || offersRagequit(t)
 

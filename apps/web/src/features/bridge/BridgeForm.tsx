@@ -8,7 +8,7 @@ import type { BridgeSubject, Preview } from "../../app/useBridgeFlow"
 import type { PoolNoteView } from "../../data/stack-types"
 import type { Bridgeable } from "../../data/bridge-driver"
 import type { BridgeMachine } from "../../data/bridge-machine"
-import { offersLabelSpends, offersRagequit } from "../../data/capabilities"
+import { offersLabelSpends, offersRagequit, ragequitNeedsSpendWallet } from "../../data/capabilities"
 import { chainName } from "../../data/chain"
 import { codeOf, messageOf, pageMessageOf, type UiCode } from "../../data/errors"
 import { bridgeView } from "../../data/model"
@@ -127,10 +127,13 @@ function useFormGate() {
 
 type Gate = ReturnType<typeof useFormGate>
 
+/** What the ragequit needs beyond the label on a build whose wallet builds it. */
+const SPEND_WALLET_NEEDS = ", which needs a wallet that builds spend requests and the account added to it for the bridge"
+
 /**
  * What the page can't do with bridged funds, said before the spend: with no ragequit, move them back to Ethereum; where
- * it refuses Send and Unshield, those too, and with a ragequit, that it is their only way back. Nothing where it offers
- * the ragequit, Send and Unshield.
+ * it refuses Send and Unshield, those too, and with a ragequit, that it is their only way back and, where the wallet
+ * builds it, what that takes. Nothing where it offers the ragequit, Send and Unshield.
  */
 function NoWayBack() {
 	const { deployment } = useApp().source
@@ -140,7 +143,8 @@ function NoWayBack() {
 		return (
 			<Callout tone="attn" title="Bridged funds leave only by ragequit">
 				<span data-testid="no-way-back">
-					This page can't send bridged funds or unshield them. They go back to Ethereum only by ragequit, from their label.
+					This page can't send bridged funds or unshield them. They go back to Ethereum only by ragequit, from their label
+					{ragequitNeedsSpendWallet(deployment) ? SPEND_WALLET_NEEDS : ""}.
 				</span>
 			</Callout>
 		)

@@ -388,6 +388,17 @@ describe("the shell", () => {
 		expect(recovery).toBe((leaves ? RECOVERY_PRECISE : RECOVERY_PRECISE_NO_EXITS).replaceAll("`", ""))
 	})
 
+	// Fails if a page whose ragequit only a wallet that builds spend requests can make shows, on the page or in Details, a
+	// recovery sentence that leaves that wallet and the account it needs unsaid.
+	test("a page whose wallet builds its ragequit names that wallet and the account in both recovery sentences", async () => {
+		const app = renderApp({ build: { pin: PIN_POLICY, claimS1: true } })
+		const needs = /a wallet that builds spend requests.*added (to it )?for the bridge/
+		expect(screen.getByText(/^You can leave from any device/).textContent).toMatch(needs)
+		await connectAztec(app.user)
+		await app.user.click(button("Details"))
+		expect(screen.getByTestId("recovery-precise").textContent).toMatch(needs)
+	})
+
 	// Fails if Details calls Request a payment allowed while the wallet withholds the read of its codes, which the button
 	// needs as well as the opening.
 	test("Details calls Request a payment not allowed when the wallet allows the opening but not the read of its codes", async () => {

@@ -29,6 +29,7 @@ import { loadRealConnector } from "../wallet/load"
 import type { AztecDeps, AztecViews, DiscoveryPinning } from "./aztec"
 import { stackClock } from "./clock"
 import { type InjectedWallet, stackL1 } from "./l1"
+import type { SealedRagequit } from "./ragequit-s1"
 import { readToken } from "./token"
 
 const stack = target.stack
@@ -154,17 +155,20 @@ const loadExits = loadOnce(
 		}),
 )
 
+/** Set once the sealed ragequit loads, so dropping its seed before then loads nothing. */
+let loadedRagequit: SealedRagequit | null = null
 /**
  * The ragequit where claims publish an S1: the wallet builds and seals it, and it goes through the claims sealer's
  * signer check, verdict and front (`#ragequit-s1`). Every other build's goes out through the exits.
  */
 const loadSealedRagequit = loadOnce(
-	(): Promise<AztecPort["ragequit"]> =>
+	(): Promise<SealedRagequit> =>
 		Promise.all([sessionChunk(), loadAztec(), loadSealer()]).then(([m, side, sealer]) => {
 			const notes: AztecPort["notesByLabel"] = (owner, label) => side.port.notesByLabel(owner, label)
-			const ragequit = m.ragequitS1For(manifest, { sealer, aztec: side.deps, targets: deployment, notes, reads: l1.reads })
-			if (ragequit === undefined) throw new Error("a build whose claims publish an S1 bundled no ragequit for it")
-			return ragequit
+			const sealed = m.ragequitS1For(manifest, { sealer, aztec: side.deps, targets: deployment, notes, reads: l1.reads })
+			if (sealed === undefined) throw new Error("a build whose claims publish an S1 bundled no ragequit for it")
+			loadedRagequit = sealed
+			return sealed
 		}),
 )
 
@@ -220,7 +224,7 @@ const aztec: AztecPort = {
 	},
 	shield: async (from, a, on) => (await loadSends()).shield(from, a, on),
 	ragequit: async (from, a, on) =>
-		claimsPublishS1 ? (await loadSealedRagequit())(from, a, on) : (await loadExits()).exits.ragequit(from, a, on),
+		claimsPublishS1 ? (await loadSealedRagequit()).ragequit(from, a, on) : (await loadExits()).exits.ragequit(from, a, on),
 	exitPublic: async (from, a, on) => (await loadExits()).withdraw.exitPublic(from, a, on),
 	exitPrivate: async (from, a, on) => (await loadExits()).withdraw.exitPrivate(from, a, on),
 	exitPrivateBatch: async (from, { payee, sends }, on) => {
@@ -303,7 +307,7 @@ const ports: Omit<DataSource, "deployment"> = {
 	aztec,
 	exits,
 	allowList,
-	...(claimsPublishS1 ? { signer: signer.watch } : {}),
+	...(claimsPublishS1 ? { signer: signer.watch, ragequitSeed: { forget: () => loadedRagequit?.forget() } } : {}),
 	wallet: loadConnector,
 }
 

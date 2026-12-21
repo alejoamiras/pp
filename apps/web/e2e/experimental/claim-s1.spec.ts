@@ -19,6 +19,7 @@ import type { LinkCore } from "@pp/bridge-spec/aztec"
 import { noteHashNonce, uniqueNoteHash } from "@pp/bridge-spec/aztec/notes"
 import { s1In } from "@pp/bridge-core/settle-request"
 import { receiptFor } from "@pp/bridge-core/tx-effect"
+import { SPEND_SEAL_REQUEST } from "@pp/bridge-core/wallet-schema"
 import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
 import { s1Signer } from "@pp/tee-policy/s1"
 import { DEV_ENCLAVE_KEY } from "@pp/tee-signer"
@@ -145,6 +146,14 @@ test("claims a bridged note with an S1 the page sealed to the stack's enclave si
 		.click()
 	await expect(dialog).toHaveAttribute("data-state", "failed")
 	await expect(dialog.getByText(messageOf("SPEND_SEAL_MISSING"))).toBeVisible()
+	// The SDK's handler refuses a method this wallet's schema lacks before the wallet itself is asked, so the wallet's own
+	// call count never sees it; the handler's line in the wallet's log is the one request the transport carried.
+	const refused = `[error] Error handling ${SPEND_SEAL_REQUEST}: Unknown wallet method: ${SPEND_SEAL_REQUEST}`
+	const log = (await frame.getByTestId("test-wallet-log").textContent()) ?? ""
+	expect(
+		log.split("\n").filter((line) => line === refused),
+		"the wallet received one request to seal the ragequit",
+	).toHaveLength(1)
 	expect(posts.slice(beforeRagequit).filter((p) => p.method !== "getAttestation" || p.keys.join() !== "method")).toEqual([])
 	expect(await submitted(frame)).toHaveLength(1)
 	await watch.clean()

@@ -49,6 +49,13 @@ export interface RagequitDeps {
 	reads: Pick<PublicClient, "readContract">
 }
 
+/** The page's ragequit where the wallet seals it, and the drop of the output seed it keeps for a repeat. */
+export interface SealedRagequit {
+	ragequit: Ragequit
+	/** Drops the kept output seed, so the next ragequit, whatever its intent, draws a new one. */
+	forget(): void
+}
+
 /** Tests replace the signing request, the S1's check, its publication and the send. */
 export type RagequitSeams = {
 	sign?: typeof signValiditySealed
@@ -105,7 +112,10 @@ function asSpendFailure(err: unknown): unknown {
 	return asSealFailure(err)
 }
 
-/** One intent's output seed at a time, kept until a send of it is handed to the wallet, a stale anchor, or another intent. */
+/**
+ * One intent's output seed at a time, kept until a send of it is handed to the wallet, a stale anchor, another intent, or
+ * the page's `clear`.
+ */
 function seedKeeper() {
 	let kept: { key: string; seed: Fr } | undefined
 	return {
@@ -115,6 +125,9 @@ function seedKeeper() {
 		},
 		drop(key: string) {
 			if (kept?.key === key) kept = undefined
+		},
+		clear() {
+			kept = undefined
 		},
 	}
 }
@@ -194,13 +207,16 @@ async function signedS1(
 }
 
 /**
- * Steps before the wallet builds anything: the one exact chunk, the page's signer check, then the connection, its grant,
- * the registrations and the fee payer's balance.
+ * Steps before the wallet builds anything: the connection, so the notes are read from its wallet and no other's; the one
+ * exact chunk of them; the page's signer check, whose refusal no failed link read can stand in for; the link; then the
+ * connection again, its grant, the registrations and the fee payer's balance.
  */
 async function admitted(d: RagequitDeps, e: SealerEnclave, from: AztecAddress, exit: Exit, epoch: number) {
+	boundTo(d.aztec, epoch)
 	const [chunk, ...more] = ragequitChunks(await d.notes(from, exit.label), exit.amount)
 	if (chunk === undefined || more.length > 0) throw new BridgeFailure("NO_EXACT_CHUNKS")
-	const [tee, link] = await Promise.all([e.tee(), e.link()])
+	const tee = await e.tee()
+	const link = await e.link()
 	const held = boundTo(d.aztec, epoch)
 	if (!held.grant.accounts.includes(from)) throw new BridgeFailure("RECIPIENT_NOT_IN_WALLET")
 	if (!requiredScopes("ragequit", d.targets).every((k) => held.grant.scopes.has(k))) throw new BridgeFailure("NOT_GRANTED")
@@ -233,7 +249,7 @@ async function sealedSpend(d: AztecDeps, epoch: number, intent: string, tee: Add
  *   anchor the page's node does not hold; any other as `asSealFailure`. Past it, as `sendThroughWallet`, with
  *   `NothingSent` over the wallet's send refusals (`spendUnsent`)
  */
-export function ragequitS1(d: RagequitDeps & { sealer: Pick<EnclaveSealer, "enclave"> }, o: RagequitSeams = {}): Ragequit {
+export function ragequitS1(d: RagequitDeps & { sealer: Pick<EnclaveSealer, "enclave"> }, o: RagequitSeams = {}): SealedRagequit {
 	const { enclave } = d.sealer
 	const seeds = seedKeeper()
 	const token = SdkAddress.fromStringUnsafe(d.targets.token)
@@ -252,7 +268,7 @@ export function ragequitS1(d: RagequitDeps & { sealer: Pick<EnclaveSealer, "encl
 		return (o.withS1 ?? withS1)(built, token, s1, header)
 	}
 
-	return async (from, exit, on: AztecSendHooks) => {
+	const ragequit: Ragequit = async (from, exit, on: AztecSendHooks) => {
 		const key = [on.epoch, from, exit.payee, exit.label, exit.amount].join(":")
 		const payload = await prepared(from, exit, on.epoch, key).catch((err: unknown) => Promise.reject(asSpendFailure(err)))
 		return (o.send ?? sendThroughWallet)(d.aztec, {
@@ -268,6 +284,7 @@ export function ragequitS1(d: RagequitDeps & { sealer: Pick<EnclaveSealer, "encl
 			unsent: spendUnsent,
 		})
 	}
+	return { ragequit, forget: () => seeds.clear() }
 }
 
 /**
@@ -275,7 +292,7 @@ export function ragequitS1(d: RagequitDeps & { sealer: Pick<EnclaveSealer, "encl
  * exits adapter sends it.
  * @throws Error when the manifest names a signer and the build bundled no claims sealer
  */
-export function ragequitS1For(json: StackManifestJson, d: RagequitDeps, o?: RagequitSeams): Ragequit | undefined {
+export function ragequitS1For(json: StackManifestJson, d: RagequitDeps, o?: RagequitSeams): SealedRagequit | undefined {
 	if (!json.bridge.signer) return undefined
 	const { sealer } = d
 	if (sealer === undefined) throw new Error(`${RAGEQUIT_S1_SENTINEL}: the manifest names a signer and the build bundled no claims sealer`)

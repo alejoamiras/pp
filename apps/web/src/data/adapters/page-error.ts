@@ -48,15 +48,23 @@ const SIGNER_ANSWERS: ReadonlyMap<unknown, UiCode> = new Map<string, UiCode>([
 
 /**
  * One exit's own failures, which can come after it reads ready: the parts of its settle request the chains could not
- * give yet (`SettleRequestError`), and the policy's refusal, every code of which (`@pp/tee-policy`'s `SETTLE_REFUSALS`)
- * starts `S2_`.
+ * give yet, or its transaction's S1 that no policy co-signs (`SettleRequestError`), and the policy's refusal, every code
+ * of which (`@pp/tee-policy`'s `SETTLE_REFUSALS`) starts `S2_`.
  */
 const EXIT_ANSWERS: ReadonlyMap<unknown, UiCode> = new Map<string, UiCode>([
 	["S1_MISSING", "COLLECT_UNSIGNED_EXIT"],
+	["S1_MANY", "COLLECT_REFUSED"],
+	["S1_MALFORMED", "COLLECT_REFUSED"],
+	["S1_INVALID", "COLLECT_REFUSED"],
+	["SIGNER_UNREGISTERED", "COLLECT_REFUSED"],
+	["NOT_IN_ARCHIVE", "COLLECT_NOT_FINAL"],
 	["REGISTRATION_NOT_IN_ARCHIVE", "COLLECT_NOT_FINAL"],
 	["ANCHOR_NOT_IN_ARCHIVE", "COLLECT_NOT_FINAL"],
 ])
 const POLICY_REFUSAL = /^S2_[A-Z0-9_]+$/
+
+/** A settle request's failure that is its node's, not one exit's: every exit of a batch would meet it. */
+const NODE_ANSWERS: ReadonlyMap<unknown, UiCode> = new Map<string, UiCode>([["NODE_INCONSISTENT", "RPC_INCONSISTENT"]])
 
 const exitAnswer = (source: unknown): UiCode | undefined =>
 	EXIT_ANSWERS.get(source) ?? (typeof source === "string" && POLICY_REFUSAL.test(source) ? "COLLECT_REFUSED" : undefined)
@@ -65,13 +73,15 @@ const exitAnswer = (source: unknown): UiCode | undefined =>
  * A collect's error as the page reads it: `asPageError`, and `WALLET_CANNOT_SEND` for a wallet without the send
  * method, since a retry from the same account and wallet fails the same way. bridge-core names a read the RPC
  * answered without the method the same way, so only `walletLacksSend`, the wallet's own answer to the send as
- * the guard heard it, tells the two apart. The enclave signer's answers and one exit's own failures each get their
- * page code; in a `batch`, which fails whole and names no exit, any one exit's own failure is `COLLECT_ALL_REFUSED`.
+ * the guard heard it, tells the two apart. The enclave signer's answers, a node that contradicts itself, and one exit's
+ * own failures each get their page code; in a `batch`, which fails whole and names no exit, any one exit's own failure
+ * is `COLLECT_ALL_REFUSED`.
  */
 export function asCollectError(err: unknown, walletLacksSend: boolean, o: { batch?: boolean } = {}): unknown {
 	if (!isBridgeClientError(err) || err.code !== "RPC_FAILED") return asPageError(err)
 	if (walletLacksSend && NO_SEND_METHOD.has(err.source)) return new BridgeFailure("WALLET_CANNOT_SEND")
 	const own = exitAnswer(err.source)
-	const code = own === undefined ? SIGNER_ANSWERS.get(err.source) : o.batch ? "COLLECT_ALL_REFUSED" : own
+	const code =
+		own === undefined ? (SIGNER_ANSWERS.get(err.source) ?? NODE_ANSWERS.get(err.source)) : o.batch ? "COLLECT_ALL_REFUSED" : own
 	return code === undefined ? asPageError(err) : new BridgeFailure(code)
 }

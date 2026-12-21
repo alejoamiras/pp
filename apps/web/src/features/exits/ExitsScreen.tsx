@@ -107,7 +107,10 @@ export const PROVING_UNCOLLECTABLE = "This page can't collect exits, so it can't
 
 /** A proving exit's note where the enclave signer's policy co-signs collects (`collectsAfterFinality`). */
 export const PROVING_UNTIL_FINAL =
-	"The exit is on Aztec. It can be collected once its epoch is proven and Ethereum has finalized that proof, since the bridge's enclave signer co-signs only what Ethereum has finalized; or, if an identical exit was paid in its place, once that exit's epoch is."
+	"The exit is on Aztec. It can be collected once its epoch is proven and Ethereum has finalized that proof, since the bridge's enclave signer co-signs only what Ethereum has finalized; or, if an identical exit was paid in its place, once Ethereum has finalized that exit's epoch proof."
+
+/** A proving exit's badge where the enclave signer's policy co-signs collects (`collectsAfterFinality`). */
+const PROVING_UNTIL_FINAL_BADGE = "Waiting for a finalized epoch proof"
 
 /**
  * A row's note, `null` for none. Where the page cannot collect, a ready exit's button carries the reason and a proving
@@ -127,10 +130,12 @@ function ReadExit({ view }: { view: ExitView }) {
 	const fromDemo = useLive(live).demo && source.l1.demo !== undefined
 	const closed = cannotCollect(source.deployment)
 	const shut = useCollectClosed()
-	const note = noteOf(view.status, fromDemo, closed, collectsAfterFinality(source.deployment))
+	const final = collectsAfterFinality(source.deployment)
+	const note = noteOf(view.status, fromDemo, closed, final)
+	const badge = view.status === "proving" && final ? PROVING_UNTIL_FINAL_BADGE : s.text
 	const collecting = view.status === "ready" && state.kind === "collecting"
 	return (
-		<ExitItem body={view.ticket} rowKey={exitKey(view)} status={view.status} badge={<StateBadge tone={s.tone}>{s.text}</StateBadge>}>
+		<ExitItem body={view.ticket} rowKey={exitKey(view)} status={view.status} badge={<StateBadge tone={s.tone}>{badge}</StateBadge>}>
 			{collecting ? (
 				<Callout tone="wait" busy role="status" title="Collecting on Ethereum">
 					This row updates once it is mined.

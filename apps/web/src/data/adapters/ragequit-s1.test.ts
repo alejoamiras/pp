@@ -1,5 +1,7 @@
 import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
+import { AuthWitness } from "@aztec-labs/aztec.js/authorization"
 import { Fr } from "@aztec-labs/aztec.js/fields"
+import { Capsule, type ExecutionPayload, HashedValues } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { parseStackManifest, sponsoredFpcAddress, withOneOutputSeed } from "@pp/bridge-core"
@@ -8,7 +10,9 @@ import { ragequitCalls } from "@pp/bridge-core/ragequit-payload"
 import type { TeePinResult } from "@pp/bridge-core/tee-pin"
 import { type ValidityLink, ValidityRequestError } from "@pp/bridge-core/validity-request"
 import { SealSpendResultSchema, SPEND_WALLET_REFUSALS, SpendIntentV1Schema } from "@pp/bridge-core/wallet-schema"
+import { ragequitContentV1 } from "@pp/bridge-spec"
 import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
+import { l2ToL1MessageHash } from "@pp/bridge-spec/cosign"
 import type { Address, Hex } from "viem"
 import { describe, expect, test, vi } from "vitest"
 import { A20, A32, MANIFEST } from "../../build/fixtures/stack-manifest"
@@ -64,7 +68,11 @@ function grantOf(targets: CapabilityTargets, accounts = [FROM, OTHER_ACCOUNT]): 
 }
 
 type RigOptions = {
+	/** The label's note values the wallet reports. */
+	notes?: bigint[]
 	pin?: TeePinResult
+	/** The claims sealer's read of the link. */
+	link?: () => Promise<ValidityLink>
 	/** The live connection's epoch at each read of it, the last one from then on. */
 	epochs?: readonly number[]
 	grant?: Grant
@@ -74,6 +82,8 @@ type RigOptions = {
 	seal?: (intent: string) => Promise<unknown>
 	/** The hash the page's node gives the block at the anchor's number. */
 	anchorHash?: Hex
+	/** The page's node's answer to the anchor's read, in place of the block at the anchor. */
+	blockData?: () => Promise<unknown>
 	kind?: WalletKind
 	/** What the wallet's `sendTx` throws: the real send runs; without it, a seam does. */
 	sendTx?: unknown
@@ -89,9 +99,9 @@ async function honest(intent: string): Promise<unknown> {
 }
 
 /**
- * The page's ragequit over fakes that log each step: the claims sealer's signer check (`signer`), each read of the live
- * connection (`epoch`), each registration, the fee payer's read (`sponsor`), the wallet's seal, the anchor's read, the
- * signing request (`sign`), the S1's check (`check`) and the send.
+ * The page's ragequit over fakes that log each step: each read of the live connection (`epoch`), the wallet's notes, the
+ * claims sealer's signer check (`signer`) and link read, each registration, the fee payer's read (`sponsor`), the
+ * wallet's seal, the anchor's read, the signing request (`sign`), the S1's check (`check`) and the send.
  */
 function rig(o: RigOptions = {}) {
 	const events: string[] = []
@@ -104,13 +114,17 @@ function rig(o: RigOptions = {}) {
 	const sealer = claimSealer(SEALING, {} as never, {
 		node: {
 			getNodeInfo: async () => NODE_INFO,
-			getBlockData: log("anchor", async () => ({
-				header: { getBlockNumber: () => ANCHOR.number, hash: async () => Fr.fromHexString(o.anchorHash ?? ANCHOR.hash) },
-			})),
+			getBlockData: log(
+				"anchor",
+				o.blockData ??
+					(async () => ({
+						header: { getBlockNumber: () => ANCHOR.number, hash: async () => Fr.fromHexString(o.anchorHash ?? ANCHOR.hash) },
+					})),
+			),
 		} as never,
 		signer: async () => ATTESTED,
 		readPin: log("signer", async () => o.pin ?? KEY),
-		link: async () => LINK,
+		link: log("link", o.link ?? (async () => LINK)),
 	})
 	if (!sealer) throw new Error("a manifest naming the signer gives a sealer")
 	const wallet = {
@@ -146,7 +160,7 @@ function rig(o: RigOptions = {}) {
 		withS1: o.withS1 ?? (async (p) => p),
 		...(o.sendTx === undefined ? { send: log("send", o.send ?? sent) } : {}),
 	}
-	const quit = ragequitS1(
+	const { ragequit: quit, forget } = ragequitS1(
 		{
 			sealer,
 			aztec: {
@@ -155,7 +169,7 @@ function rig(o: RigOptions = {}) {
 				current: log("epoch", held),
 			},
 			targets: TARGETS,
-			notes: async () => [EXIT.amount],
+			notes: log("notes", async () => o.notes ?? [EXIT.amount]),
 			reads: {} as never,
 		},
 		seams,
@@ -167,7 +181,7 @@ function rig(o: RigOptions = {}) {
 	const reconnect = (epoch: number) => {
 		epochs = [epoch]
 	}
-	return { run, reconnect, events, sealer, wallet, seeds }
+	return { run, reconnect, forget, events, sealer, wallet, seeds }
 }
 
 const outcome = (p: Promise<unknown>) =>
@@ -182,34 +196,92 @@ const anotherExit = async (intent: string) => ({
 	tx: { ...(await ragequitCalls(TARGETS, { ...EXIT, amount: EXIT.amount - 1n })) },
 })
 
-const STEPS = ["signer", "epoch", "register", "register", "sponsor", "epoch", "seal", "anchor", "sign", "check", "epoch", "send"]
+const STEPS = [
+	"epoch",
+	"notes",
+	"signer",
+	"link",
+	"epoch",
+	"register",
+	"register",
+	"sponsor",
+	"epoch",
+	"seal",
+	"anchor",
+	"sign",
+	"check",
+	"epoch",
+	"send",
+]
+
+/** Nine notes whose largest-first sum meets the amount only with all nine: two burns, more than one ragequit call. */
+const TWO_CHUNKS = [10n, ...Array.from({ length: 8 }, () => 5n)]
 
 describe("the page's ragequit through the wallet's seal", () => {
-	// Fails if a step runs out of the order that keeps each one before anything it could spend, if the wallet is asked
-	// before the page's signer check named its enclave, or if a step's refusal lets any later step run: only the last
+	// Fails if a step runs out of the order that keeps each one before anything it could spend, if the notes are read from
+	// a wallet other than the connection's, if the wallet is asked before the page's signer check named its enclave, if a
+	// failed link read can stand in for the check's refusal, or if a step's refusal lets any later step run: only the last
 	// sends, and no step before the signing request spends one of the enclave's few signatures for these notes.
 	test.each([
 		["passes every step", "sent", {}, STEPS],
-		["an enclave the pin does not trust", "SIGNER_UNTRUSTED", { pin: { ok: false, refusal: "PCR0_REFUSED" } }, ["signer"]],
-		["another connection at the grant", "CONTEXT_CHANGED", { epochs: [4] }, STEPS.slice(0, 2)],
-		["a grant without the S1's emit_validity", "NOT_GRANTED", { grant: grantOf({ ...TARGETS, claimS1: false }) }, STEPS.slice(0, 2)],
-		["an empty fee payer", "SPONSOR_EMPTY", { balance: 0n }, STEPS.slice(0, 5)],
-		["another connection at the seal", "CONTEXT_CHANGED", { epochs: [3, 4] }, STEPS.slice(0, 6)],
-		["a wallet that refuses the build", "SPEND_BUSY", { seal: async () => ({ ok: false, refusal: "SPEND_BUSY" }) }, STEPS.slice(0, 7)],
-		["a payload of another exit", "SPEND_MISMATCH", { seal: anotherExit }, STEPS.slice(0, 7)],
-		["an anchor the page's node holds another block at", "RPC_INCONSISTENT", { anchorHash: A32("0f") as Hex }, STEPS.slice(0, 8)],
+		["another connection before the notes are read", "CONTEXT_CHANGED", { epochs: [4] }, STEPS.slice(0, 1)],
+		["notes that make more than one chunk", "NO_EXACT_CHUNKS", { notes: TWO_CHUNKS }, STEPS.slice(0, 2)],
+		["an enclave the pin does not trust", "SIGNER_UNTRUSTED", { pin: { ok: false, refusal: "PCR0_REFUSED" } }, STEPS.slice(0, 3)],
+		[
+			"an enclave the pin does not trust, beside a link that does not derive",
+			"SIGNER_UNTRUSTED",
+			{ pin: { ok: false, refusal: "PCR0_REFUSED" }, link: () => Promise.reject(new ValidityRequestError("INSTANCE_MISMATCH")) },
+			STEPS.slice(0, 3),
+		],
+		["another connection at the grant", "CONTEXT_CHANGED", { epochs: [3, 4] }, STEPS.slice(0, 5)],
+		["a grant without the S1's emit_validity", "NOT_GRANTED", { grant: grantOf({ ...TARGETS, claimS1: false }) }, STEPS.slice(0, 5)],
+		["an empty fee payer", "SPONSOR_EMPTY", { balance: 0n }, STEPS.slice(0, 8)],
+		["another connection at the seal", "CONTEXT_CHANGED", { epochs: [3, 3, 4] }, STEPS.slice(0, 9)],
+		["a wallet that refuses the build", "SPEND_BUSY", { seal: async () => ({ ok: false, refusal: "SPEND_BUSY" }) }, STEPS.slice(0, 10)],
+		["a payload of another exit", "SPEND_MISMATCH", { seal: anotherExit }, STEPS.slice(0, 10)],
+		["an anchor the page's node holds another block at", "RPC_INCONSISTENT", { anchorHash: A32("0f") as Hex }, STEPS.slice(0, 11)],
+		["a failed read of the anchor", "RPC_FAILED", { blockData: () => Promise.reject(new Error("socket hang up")) }, STEPS.slice(0, 11)],
 		[
 			"an S1 for another request",
 			"SIGNER_REFUSED",
 			{ publish: () => Promise.reject(new ValidityRequestError("S1_INVALID")) },
-			STEPS.slice(0, 10),
+			STEPS.slice(0, 13),
 		],
-		["another connection at the send", "CONTEXT_CHANGED", { epochs: [3, 3, 4] }, STEPS.slice(0, 11)],
+		["another connection at the send", "CONTEXT_CHANGED", { epochs: [3, 3, 3, 4] }, STEPS.slice(0, 14)],
 	] as [string, string, RigOptions, readonly string[]][])("%s: %s", async (_, code, o, steps) => {
 		const r = rig(o)
 		expect(await outcome(r.run())).toBe(code)
 		expect(r.events).toEqual(steps)
 		if (steps.includes("seal")) expect(r.wallet.sealSpendRequest.mock.calls[0]?.[1]).toBe(TEE)
+	})
+
+	// Fails if the payload check lets through a wallet's payload that differs from the intent's in any one part: a call
+	// beyond the sponsor's and the hub's ragequit, another fee payer, an output seed other than the intent's or a capsule
+	// beside it, an auth witness, or extra hashed args. Each sends nothing and spends no signature.
+	test.each([
+		["a call beyond the two", async (tx: ExecutionPayload) => ({ ...tx, calls: [...tx.calls, tx.calls[1]] })],
+		["another fee payer", async (tx: ExecutionPayload) => ({ ...tx, feePayer: SdkAddress.fromStringUnsafe(TARGETS.token) })],
+		[
+			"the output seed capsule carrying another seed",
+			async (tx: ExecutionPayload) => ({ ...withOneOutputSeed(tx, SdkAddress.fromStringUnsafe(TARGETS.token), new Fr(7n)) }),
+		],
+		[
+			"a capsule beside the output seed's",
+			async (tx: ExecutionPayload) => ({
+				...tx,
+				capsules: [...tx.capsules, new Capsule(SdkAddress.fromStringUnsafe(TARGETS.token), new Fr(1n), [new Fr(2n)])],
+			}),
+		],
+		["an auth witness", async (tx: ExecutionPayload) => ({ ...tx, authWitnesses: [new AuthWitness(new Fr(1n), [new Fr(2n)])] })],
+		["extra hashed args", async (tx: ExecutionPayload) => ({ ...tx, extraHashedArgs: [await HashedValues.fromArgs([new Fr(1n)])] })],
+	])("a payload with %s: SPEND_MISMATCH", async (_, edit) => {
+		const seal = async (intent: string) => {
+			const answer = (await honest(intent)) as { tx: ExecutionPayload }
+			return { ...answer, tx: await edit(answer.tx) }
+		}
+		const r = rig({ seal })
+		expect(await outcome(r.run())).toBe("SPEND_MISMATCH")
+		expect(r.events).toEqual(STEPS.slice(0, 10))
 	})
 
 	// Fails if the S1's check is not held to the enclave the page's check named, the wallet's anchor, the link and the
@@ -220,7 +292,9 @@ describe("the page's ragequit through the wallet's seal", () => {
 		const [, teeRegistry, , asked] = publish.mock.calls[0] as unknown as [unknown, Address, unknown, Record<string, unknown>]
 		expect(teeRegistry).toBe(PIN.teeRegistry)
 		expect(asked).toMatchObject({ kind: "ragequit", tee: TEE, linkHash: linkHashV1(LINK.core), anchorHash: ANCHOR.hash })
-		expect(asked.exitMessageHashes).toHaveLength(1)
+		const content = ragequitContentV1({ payee: EXIT.payee, amount: EXIT.amount, label: EXIT.label })
+		const { hub, rollupVersion, portal, chainId } = CORE
+		expect(asked.exitMessageHashes).toEqual([l2ToL1MessageHash({ hub, rollupVersion, portal, chainId, content })])
 	})
 
 	// Fails if a wallet refusal reaches the page as anything but its own sentence, or as the page's own code of the same
@@ -250,7 +324,7 @@ describe("the page's ragequit through the wallet's seal", () => {
 	])("a seal call that fails with %s: %s", async (_, thrown, code) => {
 		const r = rig({ seal: async () => Promise.reject(thrown) })
 		expect(await outcome(r.run())).toBe(code)
-		expect(r.events).toEqual(STEPS.slice(0, 7))
+		expect(r.events).toEqual(STEPS.slice(0, 10))
 	})
 
 	// Fails if a send the wallet refused with a fixed text that sends nothing reads as one that may be out, which holds the
@@ -313,6 +387,37 @@ describe("the page's ragequit through the wallet's seal", () => {
 			expect(await outcome(run()), change).toBe("SIGNER_BUSY")
 			expect(fresh(), change).toBe(true)
 		}
+	})
+
+	// Fails if the page's own drop of the kept seed, which a disconnect, an account change and a form edit each make with
+	// no ragequit between, leaves a repeat of the same intent on the old seed.
+	test("draws a new seed for the same intent once the page drops the kept one", async () => {
+		const r = rig({ publish: () => Promise.reject(new PolicySignerRefused("BUSY")) })
+		const fresh = () => {
+			const all = r.seeds()
+			return all.at(-1) !== all.at(-2)
+		}
+		expect(await outcome(r.run())).toBe("SIGNER_BUSY")
+		expect([await outcome(r.run()), fresh()]).toEqual(["SIGNER_BUSY", false])
+		r.forget()
+		expect([await outcome(r.run()), fresh()]).toEqual(["SIGNER_BUSY", true])
+	})
+
+	// Fails if a read of the anchor that failed on the way to the page's node drops the seed, which proves nothing about the
+	// chain: the retry would make the wallet build and seal again, and could spend another of the enclave's signatures.
+	test("keeps the seed across a failed read of the anchor", async () => {
+		let fail = true
+		const r = rig({
+			blockData: async () =>
+				fail
+					? Promise.reject(new Error("socket hang up"))
+					: { header: { getBlockNumber: () => ANCHOR.number, hash: async () => Fr.fromHexString(ANCHOR.hash) } },
+		})
+		expect(await outcome(r.run())).toBe("RPC_FAILED")
+		fail = false
+		expect(await outcome(r.run())).toBe("sent")
+		const [first, second] = r.seeds()
+		expect(second).toBe(first)
 	})
 
 	// Fails if a signing step that finds the signer gone, or an S1 by a key the registry does not hold, leaves the page's

@@ -9,7 +9,7 @@ import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import type { ExitPort, ExitView } from "../../data/ports"
 import { shortHex } from "../../ui"
-import { renderApp, signIn } from "../../test-utils/app"
+import { clickSignIn, renderApp, signIn } from "../../test-utils/app"
 import type { CollectFailure } from "../../app/context"
 import type { InFlight } from "../../app/useInFlight"
 import { collectable } from "./collect-batch"
@@ -669,6 +669,51 @@ describe("collect all", () => {
 		await waitFor(() => expect(buttons().map(reasonOf)).toEqual([null, null, null]))
 		expect(screen.queryByTestId("signer-stop")).toBeNull()
 		expect(settle).not.toHaveBeenCalled()
+	})
+
+	// Fails if an exit still waiting, where the enclave signer's policy co-signs only what Ethereum has finalized, says in
+	// its badge or its note that a proof alone, its own or an identical exit's, lets it be collected; or if a page whose
+	// collect waits for no finality names it.
+	test.each([
+		{ build: "the enclave signer's policy", b: { pin: PIN_POLICY, claimS1: true as const }, final: true },
+		{ build: "no such policy", b: {}, final: false },
+	])(
+		"on a page with $build, a proving exit's badge and note name Ethereum's finality only where its collect waits for it",
+		async ({ b, final }) => {
+			const app = renderApp({
+				build: b,
+				patch: (s) => ({ ...s, exits: withViews({ tickets: async () => threeViews(s.deployment), settle: vi.fn() }) }),
+			})
+			await app.user.click(screen.getByRole("button", { name: "Exits" }))
+			await waitFor(() => expect(screen.getAllByTestId("exit-row").map((r) => r.dataset.status)).toEqual(READY_READY_PROVING))
+			const proving = (screen.getAllByTestId("exit-row")[2] as HTMLElement).textContent ?? ""
+			expect(/Waiting for a finalized epoch proof/.test(proving), proving).toBe(final)
+			expect(/Waiting for an epoch proof/.test(proving), proving).toBe(!final)
+			expect(
+				/identical exit was paid in its place, once Ethereum has finalized that exit's epoch proof\./.test(proving),
+				proving,
+			).toBe(final)
+			expect(/finalized/.test(proving), proving).toBe(final)
+		},
+	)
+
+	// Fails if the signer's stop on Exits, where a person signed out of the pool can still collect, promises a re-check the
+	// page makes only while signed in and shown, or leaves out collecting, which the verdict closes as well; or if signing
+	// in, which starts that re-check, does not say so.
+	test("signed out, the signer's stop on Exits names collecting and offers Check again in place of a re-check by itself", async () => {
+		const app = renderApp({ build: { pin: PIN_POLICY, signer: true, claimS1: true } })
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		app.control.failSigner("SIGNER_UNREACHABLE")
+		await act(async () => app.source.signer?.check())
+		const stop = () => screen.getByTestId("signer-stop").textContent ?? ""
+		await waitFor(() => expect(stop()).toMatch(/so it sends, claims and collects nothing more for now\./))
+		expect(stop()).toMatch(/Use Check again to check it once more\./)
+		expect(stop()).not.toMatch(/checks again by itself/)
+		await app.user.click(screen.getByRole("button", { name: "Balances" }))
+		await clickSignIn(app.user)
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await waitFor(() => expect(stop()).toMatch(/The page checks again by itself\./))
+		expect(stop()).not.toMatch(/Use Check again/)
 	})
 
 	test("reviews one payee's ready exits, their total and Multicall3's full address, then collects them in one batch from the reviewed sender", async () => {

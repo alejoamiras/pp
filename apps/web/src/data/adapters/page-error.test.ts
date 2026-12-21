@@ -66,4 +66,19 @@ describe("bridge-core's errors as the page reads them", () => {
 			code: "COSIGNER_MISSING",
 		})
 	})
+
+	// Fails if a settle request one exit's own transaction cannot give, now or ever, reads as a network failure to retry; if
+	// a Collect all names that exit; or if a node that contradicts itself reads as one exit's failure.
+	test.each([
+		["S1_MANY", "COLLECT_REFUSED", "COLLECT_ALL_REFUSED"],
+		["S1_MALFORMED", "COLLECT_REFUSED", "COLLECT_ALL_REFUSED"],
+		["S1_INVALID", "COLLECT_REFUSED", "COLLECT_ALL_REFUSED"],
+		["SIGNER_UNREGISTERED", "COLLECT_REFUSED", "COLLECT_ALL_REFUSED"],
+		["NOT_IN_ARCHIVE", "COLLECT_NOT_FINAL", "COLLECT_ALL_REFUSED"],
+		["NODE_INCONSISTENT", "RPC_INCONSISTENT", "RPC_INCONSISTENT"],
+	])("a settle request's %s reads as %s on one collect and %s in a batch", (source, one, batch) => {
+		const read = (b: boolean) =>
+			(asCollectError(new BridgeClientError("RPC_FAILED", { source }), false, { batch: b }) as { code?: unknown }).code
+		expect([read(false), read(true)]).toEqual([one, batch])
+	})
 })

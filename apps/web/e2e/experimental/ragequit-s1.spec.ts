@@ -87,6 +87,8 @@ test("claims with an S1, leaves the note to Ethereum through the enclave signer 
 	const amount = note.value / 2n
 	const payee = privateKeyToAccount(generatePrivateKey()).address
 	const screen = page.getByTestId("bridge-screen")
+	// The wallet's hold matches a call by its arguments as JSON, where a call's target serializes as this hex.
+	const hub = AztecAddress.fromStringUnsafe(s.manifest.bridge.hub).toString()
 
 	await page.goto("/")
 	await l1.setAccount(anvilKey(s.stack.accounts.user.index))
@@ -100,21 +102,28 @@ test("claims with an S1, leaves the note to Ethereum through the enclave signer 
 	await form.getByRole("button", { name: "Bridge to Aztec" }).click()
 	await expect(screen).toHaveAttribute("data-step", "claimable", { timeout: WAIT.mined + WAIT.claimable })
 	step("claimable")
+	// The claim's send calls the hub, in the same payload schema a simulation takes: the hold must take it, or the hold on
+	// the ragequit's simulations below could pass while matching nothing.
+	await holdNext(frame, "sendTx", hub)
+	const beforeClaim = await walletCalls(frame, "sendTx")
 	await screen.getByRole("button", { name: "Claim on Aztec" }).click()
+	await expect.poll(() => walletCalls(frame, "sendTx"), { timeout: WAIT.claimed }).toBeGreaterThan(beforeClaim)
+	expect(await releaseHeld(frame), "the claim's send, held by the hub's address").toBe(1)
 	await expect(screen).toHaveAttribute("data-step", "claimed", { timeout: WAIT.claimed })
 	step("claimed")
 	await screen.getByRole("button", { name: "Back to balances" }).last().click()
 	const labelRow = page.locator(`[data-testid="label-row"][data-label="${note.label}"]`)
 	await expect(amountOf(labelRow)).toHaveText(`${formatAmount(amount, s.decimals)}${s.symbol}`, { timeout: 30_000 })
 
+	// Armed before the dialog opens, so it covers every step of the ragequit. The page reads its public balance through
+	// the same method, so the hold takes only a call naming the hub; one the page made would park the ragequit, and the
+	// release counts it.
+	await holdNext(frame, simulationMethod(), hub)
 	await labelRow.getByRole("button", { name: "Leave to Ethereum (ragequit)" }).click()
 	const dialog = page.getByTestId("action-dialog")
 	await dialog.getByRole("radio", { name: /Your largest note/ }).check()
 	await dialog.getByLabel("Payee on Ethereum").fill(payee)
 	await dialog.getByRole("button", { name: "Review" }).click()
-	// The page reads its public balance through the same method, so the hold takes only a call naming the hub; one the
-	// page made would park the ragequit, and the release counts it.
-	await holdNext(frame, simulationMethod(), AztecAddress.fromStringUnsafe(s.manifest.bridge.hub).toString())
 	const sends = await walletCalls(frame, "sendTx")
 	step("start")
 	await dialog
