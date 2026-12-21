@@ -8,7 +8,7 @@
 import { describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join, relative } from "node:path"
-import { TOOLS } from "../nightly"
+import { SUITES, TOOLS } from "../nightly"
 import { RUNTIME_LOADS, runtimeLoads } from "./enclave-closure"
 
 const ROOT = join(import.meta.dir, "..", "..")
@@ -826,7 +826,8 @@ describe("CI behavior-gating guard", () => {
 		const prWorkflows = readdirSync(join(ROOT, ".github/workflows")).filter(
 			(f) => !f.startsWith("_") && "pull_request" in workflow(f).on,
 		)
-		const gated = prWorkflows.filter((f) => workflow(f).jobs.changes !== undefined)
+		// The nightly's suites start through its plan, not a changes output; its own test covers each suite's actions.
+		const gated = prWorkflows.filter((f) => workflow(f).jobs.changes !== undefined && f !== "nightly.yml")
 		expect(gated.sort(), "every PR workflow with a changes job is listed").toEqual([...FILTER_WORKFLOWS].sort())
 		expect(gated.reduce((n, file) => n + expectJobsCoverTheirActions(file), 0)).toBeGreaterThan(gated.length)
 	})
@@ -1152,9 +1153,9 @@ test("the nightly reads only: restore-only caches, this commit's actions, no cre
 	const wf = workflow("nightly.yml")
 	expect(wf.permissions).toEqual({ contents: "read" })
 	expect(text).not.toContain("secrets.")
-	expect(Object.keys(wf.on).sort()).toEqual(["schedule", "workflow_dispatch"])
+	expect(Object.keys(wf.on).sort()).toEqual(["pull_request", "schedule", "workflow_dispatch"])
 	const jobs = Object.entries(wf.jobs) as [string, NightlyJob][]
-	expect(jobs.map(([name]) => name)).toEqual(["plan", "suites", "status"])
+	expect(jobs.map(([name]) => name)).toEqual(["changes", "plan", "suites", "status"])
 	for (const [name, job] of jobs) expectNightlyJobReadsOnly(name, job)
 	// Every composite action the job calls, so a new one cannot bring a saving cache along.
 	const actions = jobs
@@ -1178,7 +1179,8 @@ test("the nightly takes suite names as data and uploads only reports and logs, o
 	const dropAt = at((s) => s.run?.includes("-type l -print -delete") === true)
 	const uploadAt = at((s) => s.uses?.startsWith("actions/upload-artifact@") === true)
 	const [run, drop, upload] = [steps[runAt], steps[dropAt], steps[uploadAt]]
-	expect(planRun?.env).toEqual({ SUITES: "${{ inputs.suites }}" })
+	// On a pull request the names are the changes job's, which come from its filters' names.
+	expect(planRun?.env).toEqual({ SUITES: "${{ github.event_name == 'pull_request' && needs.changes.outputs.suites || inputs.suites }}" })
 	// Whole scripts: a guard without its exit, or a cleanup that deletes nothing, still reads alike.
 	expect(planRun?.run).toBe(
 		[
@@ -1253,7 +1255,7 @@ test("the nightly runs the tested ref's plan at one commit, sets up each tool on
 	expect(gated).toHaveLength(TOOLS.length)
 	const order = gated.map((s) => s.if)
 	expect(order.indexOf("matrix.aztec"), "ppv2-fetch takes corepack from setup-aztec's Node 24").toBeLessThan(order.indexOf("matrix.pool"))
-	expect([status?.needs, status?.if]).toEqual([["plan", "suites"], "always()"])
+	expect([status?.needs, status?.if]).toEqual([["changes", "plan", "suites"], "always()"])
 })
 
 // A matrix leg GitHub cancels before any runner takes it still reads as success in `needs`, so the
@@ -1262,7 +1264,9 @@ test("the nightly gate counts every planned leg that passed, reading the run's j
 	const jobs = workflow("nightly.yml").jobs as Record<string, NightlyJob & { permissions?: unknown }>
 	const status = jobs.status
 	expect(status?.permissions).toEqual({ actions: "read" })
-	for (const [name, job] of Object.entries(jobs)) if (name !== "status") expect(job.permissions, name).toBeUndefined()
+	for (const [name, job] of Object.entries(jobs))
+		if (name === "changes") expect(job.permissions).toEqual({ contents: "read", "pull-requests": "read" })
+		else if (name !== "status") expect(job.permissions, name).toBeUndefined()
 	// No checkout and no action: nothing of the tested ref runs beside the token.
 	expect(status?.steps.filter((s) => s.uses !== undefined)).toEqual([])
 	expect(status?.steps.map((s) => [s.env, s.run])).toEqual([
@@ -1272,8 +1276,16 @@ test("the nightly gate counts every planned leg that passed, reading the run's j
 				JOBS: "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?filter=latest",
 				PLAN: "${{ needs.plan.result }}",
 				MATRIX: "${{ needs.plan.outputs.matrix }}",
+				EVENT: "${{ github.event_name }}",
+				CHANGES: "${{ needs.changes.result }}",
+				RUN: "${{ needs.changes.outputs.run }}",
 			},
 			[
+				'if [ "$EVENT" = pull_request ]; then',
+				'  echo "changes: $CHANGES, run: $RUN"',
+				'  [ "$CHANGES" = success ]',
+				'  if [ "$RUN" = false ]; then echo "no suite reads this change"; exit 0; fi',
+				"fi",
 				'echo "plan: $PLAN"',
 				'[ "$PLAN" = success ]',
 				`gh api --paginate "$JOBS" --jq '.jobs[] | "\\(.conclusion) \\(.name)"' > "$RUNNER_TEMP/jobs.txt"`,
@@ -1538,3 +1550,112 @@ describe("narrowed gates", () => {
 		for (const job of ["bridge-stack", "bridge-cases"]) expect(jobs[job].if, job).toBe("needs.changes.outputs.cases == 'true'")
 	})
 })
+
+// A pull request into the integration branch runs the suites its changes can break, on its head commit, and a newer push
+// replaces that run; the scheduled and dispatched runs keep the ref, the names and the group they had.
+describe("the nightly on a pull request", () => {
+	const wf = () => workflow("nightly.yml")
+	const suiteFilters = () => Object.entries(filtersOf("nightly.yml")).filter(([name]) => !name.startsWith("_"))
+
+	test("runs on pull requests into oxide alone, cancels only that pull request's older run, and tests its head", () => {
+		const { on, concurrency, jobs } = wf()
+		expect(on.pull_request).toEqual({ branches: ["oxide"], types: ["opened", "reopened", "synchronize", "ready_for_review"] })
+		expect(concurrency).toEqual({
+			group: "${{ github.event_name == 'pull_request' && format('nightly-pr:{0}', github.event.pull_request.number) || format('nightly-{0}', inputs.ref || 'refs/heads/main') }}",
+			"cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+		})
+		const tested = "${{ github.event.pull_request.head.sha || inputs.ref || 'refs/heads/main' }}"
+		const plan = jobs.plan as NightlyJob & { if?: string; needs?: string }
+		expect([plan.steps[0]?.with?.ref, plan.steps.find((s) => s.id === "tested")?.env?.REF]).toEqual([tested, tested])
+		expect([plan.needs, plan.if]).toEqual([
+			"changes",
+			"${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.run == 'true') }}",
+		])
+		expect(jobs.changes.if).toBe("github.event_name == 'pull_request'")
+	})
+
+	test("names one filter per suite, and plans every suite when a changed path is one no filter knows", () => {
+		expect(
+			suiteFilters()
+				.map(([name]) => name)
+				.sort(),
+		).toEqual(SUITES.map((s) => s.name).sort())
+		const steps: Step[] = wf().jobs.changes.steps
+		const filter = steps.find(isInlineFilter)
+		expect(filter?.with?.["predicate-quantifier"]).toBe("some-with-excludes")
+		expect(steps.find((s) => s.id === "known")?.with).toEqual({
+			"predicate-quantifier": "some-with-excludes",
+			filters: ".github/known-paths.yml",
+		})
+		const pick = steps.find((s) => s.id === "pick")
+		expect(pick?.env).toEqual({ MATCHED: "${{ steps.filter.outputs.changes }}", UNKNOWN: "${{ steps.known.outputs.unknown }}" })
+		const script = (matched: string, unknown: string) => {
+			const dir = mkdtempSync(join(ROOT, "packages/e2e-kit/.e2e-state/pick-"))
+			try {
+				const out = join(dir, "out")
+				writeFileSync(out, "")
+				const r = Bun.spawnSync(["bash", "-ec", pick?.run ?? ""], {
+					env: { ...process.env, MATCHED: matched, UNKNOWN: unknown, GITHUB_OUTPUT: out },
+				})
+				expect(r.exitCode).toBe(0)
+				return readFileSync(out, "utf8")
+			} finally {
+				rmSync(dir, { recursive: true, force: true })
+			}
+		}
+		expect(script('["_base","sepolia-fork","real-wallet"]', "false")).toBe("suites=sepolia-fork real-wallet\nrun=true\n")
+		expect(script('["_base"]', "false")).toBe("suites=\nrun=false\n")
+		expect(script("[]", "true")).toBe("suites=\nrun=true\n")
+	})
+
+	// What no import walk reaches: the image build's inputs, the stack a suite boots, the app a browser tier builds, the
+	// pool a suite fetches and deploys. Each is named as the pull-request workflow that owns it names it.
+	test("a suite that builds the image, boots the stack, builds the app or fetches the pool gates what that reads", () => {
+		const nightly = filtersOf("nightly.yml")
+		const included = (patterns: readonly string[]) => patterns.filter((p) => !p.startsWith("!") && !p.startsWith(".github/workflows/"))
+		const has = (suite: string, wf: string, filter: string) =>
+			expect(nightly[suite], `${suite} ⊇ ${wf} → ${filter}`).toEqual(expect.arrayContaining(included(filtersOf(wf)[filter] ?? [])))
+		has("enclave-reproducible", "enclave.yml", "enclave")
+		for (const suite of ["local-stack-long-idle", "testnet-stack-rehearsal", "policy-recovery", "real-wallet"])
+			has(suite, "local-stack.yml", "stack")
+		has("real-wallet", "web.yml", "web")
+		for (const suite of SUITES.filter((s) => s.tools.includes("pool")))
+			expect(nightly[suite.name], suite.name).toContain("packages/pp-env/**")
+	})
+
+	// Each suite's filter is checked as a PR gate is: what its package and the files it names load, its tools' setup,
+	// and the files its preparation and command run.
+	test("each suite's filter gates what the suite loads, runs and sets up", () => {
+		const gaps: Record<string, string[]> = {}
+		for (const [name, patterns] of suiteFilters()) {
+			const suite = SUITES.find((s) => s.name === name)
+			if (suite === undefined) throw new Error(name)
+			const gated = gatedBy(patterns)
+			const left = [...closureGaps(patterns), ...suiteRuns(suite).filter((f) => !gated(f))]
+			const missing = patterns.filter((p) => !existsSync(join(ROOT, (p.replace(/^!/, "").split("*")[0] ?? "").replace(/[^/]*$/, ""))))
+			if (left.length + missing.length > 0) gaps[name] = [...left, ...missing.map((p) => `no such path: ${p}`)]
+		}
+		expect(gaps).toEqual({})
+	}, 30_000)
+})
+
+const NIGHTLY_SETUPS: Record<string, string> = {
+	aztec: "setup-aztec",
+	foundry: "setup-foundry",
+	pool: "ppv2-fetch",
+	chromium: "setup-playwright",
+}
+
+/**
+ * What a nightly suite runs that no import walk reaches: the files its preparation and command name, its package's
+ * manifest and, for a bounded vitest suite, the config its files run through; its tools' setup actions; the runner.
+ */
+function suiteRuns(suite: (typeof SUITES)[number]): string[] {
+	const named = [...(suite.prepare ?? []).flat(), ...suite.command]
+		.flatMap((arg) => arg.split(/[\s"'$();&|]+/))
+		.filter((t) => t.includes("/") && existsSync(join(ROOT, t)) && statSync(join(ROOT, t)).isFile())
+	const config = suite.list?.argv.includes("vitest") ? [`${suite.cwd}/vitest.config.ts`] : []
+	const own = suite.cwd === "." ? [] : [`${suite.cwd}/package.json`, ...config]
+	const actions = ["setup-bun", ...suite.tools.map((t) => NIGHTLY_SETUPS[t] ?? t)].flatMap((a) => filesUnder(`.github/actions/${a}`))
+	return [...named, ...own, ...actions, "scripts/nightly.ts", ".github/workflows/nightly.yml", "bun.lock"]
+}

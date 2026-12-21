@@ -130,7 +130,10 @@ Suites too slow for a pull request go in `SUITES` in [`scripts/nightly.ts`](scri
 (`bun run nightly`), each naming the tools it needs, and in one of its `JOBS`. `nightly.yml` runs it
 every day on `main`, each job on a runner of its own and all at once, set up with only its suites'
 tools; dispatch the workflow with a `ref` to test another branch, such as one that adds a suite, and
-with `suites` (names separated by spaces) to run only those. A suite that passes no test fails, and so does one that passes any number but its `expected`. Every pull request's unit job
+with `suites` (names separated by spaces) to run only those. A pull request into `oxide` runs, on its
+head commit, the suites whose filter in `nightly.yml` its changes reach (every suite when a changed path
+is one no PR filter names), as a check no merge requires; a newer push cancels the older run. A new
+suite needs a filter there named as the suite. A suite that passes no test fails, and so does one that passes any number but its `expected`. Every pull request's unit job
 runs `bun scripts/nightly.ts --counts`, which lists each bounded suite's tests without running them
 and fails at a count that differs from `expected`, naming the line to change; a bounded suite that
 cannot be listed is refused when the file loads. A failed run keeps the real-wallet tier's reports

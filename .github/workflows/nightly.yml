@@ -1,7 +1,9 @@
 name: Nightly
 
-# Suites too slow for a pull request: `bun run nightly`, as defined by the ref under test, main unless a
-# dispatch names another. That ref also splits its suites into jobs (`bun scripts/nightly.ts --plan`),
+# Suites too slow for a pull request's required checks: `bun run nightly`, as defined by the ref under test,
+# main unless a dispatch names another. A pull request into the integration branch runs the suites whose
+# filter its changes reach, on its head commit, as a check no merge requires; a newer push cancels the run.
+# That ref also splits its suites into jobs (`bun scripts/nightly.ts --plan`),
 # which run at once, each set up with only the tools its suites need; `nightly` reports them together.
 # A dispatched ref runs its own code in main's cache scope, so every job may only read caches
 # (`cache-mode`, which binds any code the job runs, not just the cache actions), every cache action is
@@ -10,6 +12,9 @@ name: Nightly
 on:
   schedule:
     - cron: "23 4 * * *"
+  pull_request:
+    branches: [oxide]
+    types: [opened, reopened, synchronize, ready_for_review]
   workflow_dispatch:
     inputs:
       ref:
@@ -24,13 +29,538 @@ on:
 permissions:
   contents: read
 
+# A pull request's runs share its number, so a new push cancels the older run. A scheduled or dispatched run
+# keeps its old group, which no pull request joins: a ref holding `:` cannot be checked out.
 concurrency:
-  group: nightly-${{ inputs.ref || 'refs/heads/main' }}
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('nightly-pr:{0}', github.event.pull_request.number) || format('nightly-{0}', inputs.ref || 'refs/heads/main') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # A pull request runs only the suites whose filter its changes reach, and every suite when one of them is a
+  # path no pull-request filter names. Only this job reads the pull request; it runs none of its code.
+  changes:
+    name: pick the suites a pull request reaches
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    cache-mode: read
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      suites: ${{ steps.pick.outputs.suites }}
+      run: ${{ steps.pick.outputs.run }}
+    steps:
+      # For the shared filter file paths-filter reads; on a pull request it lists the changes through the API.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # One filter per suite, named as the suite. A file matches one when a pattern names it and no `!` pattern
+      # does. Each holds the suite's package, what that loads (scripts/ci-cd/behavior-gating.test.ts walks
+      # it), the files its preparation runs and its tools' setup actions.
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          predicate-quantifier: some-with-excludes
+          filters: |
+            _base: &base
+              - 'package.json'
+              - 'bun.lock'
+              - 'bunfig.toml'
+              - 'patches/**'
+              - 'vitest.base.ts'
+              - 'scripts/nightly.ts'
+              - '.github/workflows/nightly.yml'
+              - '.github/actions/setup-bun/**'
+            _aztec: &aztec
+              - '.github/actions/setup-aztec/**'
+            _foundry: &foundry
+              - '.github/actions/setup-foundry/**'
+            _pool: &pool
+              - '.github/actions/ppv2-fetch/**'
+              - 'packages/pp-env/**'
+              - '.github/actions/setup-aztec/**'
+            _chromium: &chromium
+              - '.github/actions/setup-playwright/**'
+            _libs: &libs
+              - 'contracts/bridge/aztec/asp_registry/target/**'
+              - 'contracts/bridge/aztec/labelled_token/target/**'
+              - 'contracts/bridge/aztec/token_bridge_hub/target/**'
+              - 'packages/bridge-spec/package.json'
+              - 'packages/bridge-spec/src/**'
+              - 'packages/l1-http/package.json'
+              - 'packages/l1-http/src/**'
+              - 'packages/label-paths/package.json'
+              - 'packages/label-paths/src/**'
+              - 'packages/pool-client/package.json'
+              - 'packages/pool-client/src/**'
+              - 'packages/run-isolation/package.json'
+              - 'packages/run-isolation/src/**'
+              - 'packages/tee-policy/package.json'
+              - 'packages/tee-policy/src/**'
+              - 'packages/tee-seal/package.json'
+              - 'packages/tee-seal/src/**'
+              - 'packages/tee-signer/package.json'
+              - 'packages/tee-signer/src/**'
+            _unit: &unit
+              - '!**/src/**/*.test.ts'
+              - '!**/src/**/*.test.tsx'
+              - '!**/scripts/**/*.test.ts'
+              - '!**/test/unit/**'
+              - '!**/*.md'
+              - '!packages/pp-env/test/vitest/**'
+            # What the local stack loads, as local-stack.yml's stack filter names it, and the app web.yml builds.
+            _stack: &stack
+              - 'packages/local-stack/**'
+              - 'packages/bridge-core/**'
+              - 'packages/pp-env/**'
+              - 'contracts/bridge/**'
+              - 'packages/bridge-spec/src/**'
+              - 'packages/bridge-spec/package.json'
+              - 'packages/tee-signer/src/**'
+              - 'packages/tee-signer/package.json'
+              - 'packages/tee-policy/src/**'
+              - 'packages/tee-policy/fixtures/*.ts'
+              - 'packages/tee-policy/package.json'
+              - 'packages/tee-seal/src/**'
+              - 'packages/tee-seal/package.json'
+              - 'packages/tee-enclave/src/**'
+              - 'packages/tee-enclave/package.json'
+              - 'packages/bridge-spec/vectors/v1.json'
+              - 'packages/bridge-spec/vectors/cosign-v2.json'
+              - 'packages/pool-client/src/**'
+              - 'packages/pool-client/package.json'
+              - 'packages/pool-client/test/support/**'
+              - 'packages/asp-bot/src/**'
+              - 'packages/asp-bot/package.json'
+              - 'packages/asp-bot/scripts/**'
+              - 'packages/asp-bot/test/integration/**'
+              - 'packages/asp-bot/vitest.integration.config.ts'
+              - 'packages/label-paths/src/**'
+              - 'packages/label-paths/package.json'
+              - 'packages/labelled-token/src/**'
+              - 'packages/labelled-token/package.json'
+              - 'packages/labelled-token/test/net/testing.ts'
+              - 'packages/labelled-token/test/net/**'
+              - 'packages/run-isolation/src/**'
+              - 'packages/run-isolation/package.json'
+              - 'packages/l1-http/src/**'
+              - 'packages/l1-http/package.json'
+              - 'packages/l1-http/test/support/**'
+              - 'package.json'
+              - 'bun.lock'
+              - 'bunfig.toml'
+              - 'vitest.base.ts'
+              - 'scripts/shard-plan.ts'
+              - 'patches/**'
+              - '.github/actions/setup-aztec/**'
+              - '.github/actions/setup-bun/**'
+              - '.github/actions/ppv2-fetch/**'
+              - '.github/actions/bridge-evm-build/**'
+              - '.github/actions/setup-foundry/**'
+            _web: &web
+              - 'apps/web/**'
+              - 'packages/e2e-kit/**'
+              - 'packages/bridge-core/src/**'
+              - 'packages/bridge-core/scripts/**'
+              - 'packages/bridge-core/package.json'
+              - 'packages/bridge-spec/src/**'
+              - 'packages/bridge-spec/package.json'
+              - 'packages/tee-signer/src/**'
+              - 'packages/tee-signer/package.json'
+              - 'packages/tee-policy/src/**'
+              - 'packages/tee-policy/fixtures/*.ts'
+              - 'packages/tee-policy/package.json'
+              - 'packages/tee-seal/src/**'
+              - 'packages/tee-seal/package.json'
+              - 'packages/bridge-spec/vectors/v1.json'
+              - 'packages/pool-client/src/**'
+              - 'packages/pool-client/package.json'
+              - 'packages/pool-client/test/support/**'
+              - 'packages/label-paths/src/**'
+              - 'packages/label-paths/package.json'
+              - 'packages/run-isolation/src/**'
+              - 'packages/run-isolation/package.json'
+              - 'packages/l1-http/src/**'
+              - 'packages/l1-http/package.json'
+              - 'packages/testnet/src/**'
+              - 'packages/testnet/package.json'
+              - 'packages/sepolia-fork/src/**'
+              - 'packages/sepolia-fork/package.json'
+              - 'packages/local-stack/src/**'
+              - 'packages/local-stack/package.json'
+              - 'packages/pp-env/**'
+              - 'packages/asp-bot/src/**'
+              - 'packages/asp-bot/package.json'
+              - 'packages/labelled-token/src/**'
+              - 'packages/labelled-token/package.json'
+              - 'packages/labelled-token/test/net/testing.ts'
+              - 'packages/labelled-token/test/net/**'
+              - 'contracts/bridge/**'
+              - 'package.json'
+              - 'bun.lock'
+              - 'bunfig.toml'
+              - 'vitest.base.ts'
+              - 'scripts/shard-plan.ts'
+              - 'patches/**'
+              - '.github/actions/setup-aztec/**'
+              - '.github/actions/setup-bun/**'
+              - '.github/actions/setup-playwright/**'
+              - '.github/actions/ppv2-fetch/**'
+              - '.github/actions/bridge-evm-build/**'
+              - '.github/actions/setup-foundry/**'
+            bridge-l1-fuzz-invariant:
+              - *base
+              - *foundry
+              - 'contracts/bridge/evm/scripts/install-libs.sh'
+              - 'packages/bridge-core/scripts/gen-remappings.ts'
+              - 'contracts/bridge/evm/scripts/nightly.sh'
+              - 'contracts/bridge/evm/**'
+              - 'packages/bridge-core/scripts/**'
+              - *unit
+            local-stack-long-idle:
+              - *base
+              - *stack
+              - *aztec
+              - *foundry
+              - *pool
+              - *libs
+              - 'packages/local-stack/**'
+              - 'contracts/bridge/evm/scripts/install-libs.sh'
+              - 'packages/bridge-core/scripts/gen-remappings.ts'
+              - 'contracts/bridge/evm/**'
+              - 'packages/asp-bot/package.json'
+              - 'packages/asp-bot/src/**'
+              - 'packages/bridge-core/package.json'
+              - 'packages/bridge-core/scripts/**'
+              - 'packages/bridge-core/src/**'
+              - 'packages/labelled-token/package.json'
+              - 'packages/labelled-token/src/**'
+              - 'packages/labelled-token/test/net/**'
+              - 'packages/pp-env/package.json'
+              - 'packages/pp-env/src/**'
+              - 'packages/pp-env/types/**'
+              - *unit
+              - '!packages/labelled-token/test/net/**/*.test.ts'
+            label-paths-properties:
+              - *base
+              - 'packages/label-paths/src/codec.property.test.ts'
+              - 'packages/label-paths/src/**'
+              - 'packages/label-paths/package.json'
+              - 'packages/label-paths/vitest.config.ts'
+              - 'packages/bridge-spec/package.json'
+              - 'packages/bridge-spec/src/**'
+              - '!packages/bridge-spec/src/**/*.test.ts'
+              - '!**/*.md'
+            bridge-spec-properties:
+              - *base
+              - 'packages/bridge-spec/src/lean-imt.property.test.ts'
+              - 'packages/bridge-spec/src/**'
+              - 'packages/bridge-spec/package.json'
+              - 'packages/bridge-spec/vitest.config.ts'
+              - '!**/*.md'
+            bridge-spec-fresh-vectors:
+              - *base
+              - *aztec
+              - *foundry
+              - 'contracts/bridge/evm/scripts/install-libs.sh'
+              - 'packages/bridge-core/scripts/gen-remappings.ts'
+              - 'packages/bridge-spec/vectors/fresh.ts'
+              - 'scripts/ci-cd/crates.ts'
+              - 'contracts/bridge/evm/**'
+              - 'contracts/bridge/aztec/keystone/**'
+              - 'packages/bridge-core/package.json'
+              - 'packages/bridge-core/scripts/**'
+              - 'packages/bridge-spec/package.json'
+              - 'packages/bridge-spec/src/**'
+              - 'packages/bridge-spec/vectors/**'
+              - 'packages/run-isolation/package.json'
+              - 'packages/run-isolation/src/**'
+              - *unit
+            bridge-client-model:
+              - *base
+              - 'packages/bridge-core/src/client/submit.model.test.ts'
+              - 'packages/bridge-core/src/client/attempts.property.test.ts'
+              - 'packages/bridge-core/src/client/boundary.property.test.ts'
+              - 'packages/bridge-core/src/l1-gas.property.test.ts'
+              - 'packages/bridge-core/src/client/chunks.property.test.ts'
+              - 'packages/bridge-core/src/client/exits.property.test.ts'
+              - 'packages/bridge-core/src/**'
+              - 'packages/bridge-core/package.json'
+              - 'packages/bridge-core/vitest.config.ts'
+              - 'packages/bridge-spec/package.json'
+              - 'packages/bridge-spec/src/**'
+              - 'packages/l1-http/package.json'
+              - 'packages/l1-http/src/**'
+              - 'packages/pool-client/package.json'
+              - 'packages/pool-client/src/**'
+              - 'packages/tee-policy/package.json'
+              - 'packages/tee-policy/src/**'
+              - 'packages/tee-seal/package.json'
+              - 'packages/tee-seal/src/**'
+              - '!packages/bridge-spec/src/**/*.test.ts'
+              - '!packages/l1-http/src/**/*.test.ts'
+              - '!packages/pool-client/src/**/*.test.ts'
+              - '!packages/tee-policy/src/**/*.test.ts'
+              - '!packages/tee-seal/src/**/*.test.ts'
+              - '!**/*.md'
+            asp-bot-properties:
+              - *base
+              - 'packages/asp-bot/src/asp.property.test.ts'
+              - 'packages/asp-bot/src/births/incremental.property.test.ts'
+              - 'packages/asp-bot/src/**'
+              - 'packages/asp-bot/package.json'
+              - 'packages/asp-bot/vitest.config.ts'
+              - 'packages/bridge-spec/package.json'
+              - 'packages/bridge-spec/src/**'
+              - 'packages/label-paths/package.json'
+              - 'packages/label-paths/src/**'
+              - '!packages/bridge-spec/src/**/*.test.ts'
+              - '!packages/label-paths/src/**/*.test.ts'
+              - '!**/*.md'
+            web-properties:
+              - *base
+              - 'apps/web/scripts/proxy.property.test.ts'
+              - 'apps/web/scripts/asp-allowance.property.test.ts'
+              - 'apps/web/package.json'
+              - 'apps/web/vitest.config.ts'
+              - 'apps/web/scripts/**'
+              - 'apps/web/src/data/adapters/snapshot-download.ts'
+              - 'apps/web/src/data/errors.ts'
+              - 'packages/bridge-spec/package.json'
+              - 'packages/bridge-spec/src/**'
+              - 'packages/label-paths/package.json'
+              - 'packages/label-paths/src/**'
+              - '!packages/bridge-spec/src/**/*.test.ts'
+              - '!packages/label-paths/src/**/*.test.ts'
+              - '!**/*.md'
+            testnet-properties:
+              - *base
+              - 'packages/testnet/src/schema.property.test.ts'
+              - 'packages/testnet/src/**'
+              - 'packages/testnet/package.json'
+              - 'packages/testnet/vitest.config.ts'
+              - '!**/*.md'
+            tee-policy-properties:
+              - *base
+              - 'packages/tee-policy/src/conservation.property.test.ts'
+              - 'packages/tee-policy/src/settle.property.test.ts'
+              - 'packages/tee-policy/src/validity.property.test.ts'
+              - 'packages/tee-policy/src/**'
+              - 'packages/tee-policy/package.json'
+              - 'packages/tee-policy/vitest.config.ts'
+              - 'packages/bridge-spec/package.json'
+              - 'packages/bridge-spec/src/**'
+              - 'packages/tee-policy/fixtures/**'
+              - '!packages/bridge-spec/src/**/*.test.ts'
+              - '!**/*.md'
+            sepolia-fork:
+              - *base
+              - *foundry
+              - *pool
+              - 'packages/sepolia-fork/**'
+              - 'contracts/bridge/evm/scripts/install-libs.sh'
+              - 'packages/bridge-core/scripts/gen-remappings.ts'
+              - 'contracts/bridge/evm/**'
+              - 'packages/bridge-core/scripts/**'
+              - 'packages/bridge-spec/package.json'
+              - 'packages/bridge-spec/src/**'
+              - 'packages/l1-http/package.json'
+              - 'packages/l1-http/src/**'
+              - 'packages/pool-client/package.json'
+              - 'packages/pool-client/src/**'
+              - 'packages/pp-env/package.json'
+              - 'packages/pp-env/src/**'
+              - 'packages/pp-env/types/**'
+              - 'packages/run-isolation/package.json'
+              - 'packages/run-isolation/src/**'
+              - *unit
+            testnet-fork-rehearsal: &rehearsal
+              - *base
+              - *foundry
+              - *pool
+              - *libs
+              - 'packages/testnet/**'
+              - 'packages/asp-bot/package.json'
+              - 'packages/asp-bot/src/**'
+              - 'packages/bridge-core/package.json'
+              - 'packages/bridge-core/scripts/**'
+              - 'packages/bridge-core/src/**'
+              - 'packages/labelled-token/package.json'
+              - 'packages/labelled-token/src/**'
+              - 'packages/pool-client/test/support/**'
+              - 'packages/pp-env/package.json'
+              - 'packages/pp-env/src/**'
+              - 'packages/pp-env/types/**'
+              - 'packages/sepolia-fork/package.json'
+              - 'packages/sepolia-fork/src/**'
+              - *unit
+            testnet-send-faults-rehearsal:
+              - *rehearsal
+            testnet-pool1-rehearsal:
+              - *rehearsal
+            real-wallet:
+              - *base
+              - *stack
+              - *web
+              - *aztec
+              - *foundry
+              - *pool
+              - *chromium
+              - *libs
+              - 'packages/e2e-kit/**'
+              - 'contracts/bridge/evm/scripts/install-libs.sh'
+              - 'packages/bridge-core/scripts/gen-remappings.ts'
+              - 'contracts/bridge/evm/**'
+              - 'packages/asp-bot/package.json'
+              - 'packages/asp-bot/src/**'
+              - 'packages/bridge-core/package.json'
+              - 'packages/bridge-core/scripts/**'
+              - 'packages/bridge-core/src/**'
+              - 'packages/labelled-token/package.json'
+              - 'packages/labelled-token/src/**'
+              - 'packages/labelled-token/test/net/**'
+              - 'packages/local-stack/package.json'
+              - 'packages/local-stack/src/**'
+              - 'packages/pp-env/package.json'
+              - 'packages/pp-env/src/**'
+              - 'packages/pp-env/test/**'
+              - 'packages/pp-env/types/**'
+              - 'packages/tee-policy/fixtures/**'
+              - 'scripts/shard-plan.ts'
+              - *unit
+              - '!packages/pp-env/test/vitest/**'
+              - '!packages/labelled-token/test/net/**/*.test.ts'
+            testnet-stack-rehearsal:
+              - *base
+              - *stack
+              - *aztec
+              - *foundry
+              - *pool
+              - *libs
+              - 'packages/testnet/**'
+              - 'contracts/bridge/evm/scripts/install-libs.sh'
+              - 'packages/bridge-core/scripts/gen-remappings.ts'
+              - 'contracts/bridge/evm/**'
+              - 'packages/asp-bot/package.json'
+              - 'packages/asp-bot/src/**'
+              - 'packages/bridge-core/package.json'
+              - 'packages/bridge-core/scripts/**'
+              - 'packages/bridge-core/src/**'
+              - 'packages/labelled-token/package.json'
+              - 'packages/labelled-token/src/**'
+              - 'packages/pool-client/test/support/**'
+              - 'packages/pp-env/package.json'
+              - 'packages/pp-env/src/**'
+              - 'packages/pp-env/types/**'
+              - 'packages/sepolia-fork/package.json'
+              - 'packages/sepolia-fork/src/**'
+              - *unit
+            policy-recovery:
+              - *base
+              - *stack
+              - *aztec
+              - *foundry
+              - *pool
+              - *libs
+              - 'packages/bridge-core/**'
+              - 'contracts/bridge/evm/scripts/install-libs.sh'
+              - 'packages/bridge-core/scripts/gen-remappings.ts'
+              - 'contracts/bridge/evm/**'
+              - 'packages/pool-client/test/support/**'
+              - 'packages/pp-env/src/**'
+              - 'packages/tee-policy/fixtures/**'
+              - 'scripts/shard-plan.ts'
+              - *unit
+            testnet-pause-rehearsal:
+              - *base
+              - *foundry
+              - *libs
+              - 'packages/testnet/**'
+              - 'contracts/bridge/evm/scripts/install-libs.sh'
+              - 'packages/bridge-core/scripts/gen-remappings.ts'
+              - 'contracts/bridge/evm/**'
+              - 'packages/asp-bot/package.json'
+              - 'packages/asp-bot/src/**'
+              - 'packages/bridge-core/package.json'
+              - 'packages/bridge-core/scripts/**'
+              - 'packages/bridge-core/src/**'
+              - 'packages/labelled-token/package.json'
+              - 'packages/labelled-token/src/**'
+              - 'packages/pool-client/test/support/**'
+              - 'packages/pp-env/package.json'
+              - 'packages/pp-env/src/**'
+              - 'packages/pp-env/types/**'
+              - 'packages/sepolia-fork/package.json'
+              - 'packages/sepolia-fork/src/**'
+              - *unit
+            labelled-token-net:
+              - *base
+              - *aztec
+              - *libs
+              - 'packages/labelled-token/**'
+              - 'packages/bridge-core/package.json'
+              - 'packages/bridge-core/scripts/**'
+              - 'packages/bridge-core/src/**'
+              - *unit
+            enclave-reproducible:
+              - *base
+              - 'enclave/**'
+              - 'scripts/enclave/**'
+              - 'packages/tee-enclave/src/**'
+              - 'packages/tee-policy/src/**'
+              - 'packages/bridge-spec/src/aztec/asp-record.ts'
+              - 'packages/bridge-spec/src/aztec/da.ts'
+              - 'packages/bridge-spec/src/aztec/link.ts'
+              - 'packages/bridge-spec/src/aztec/notes.ts'
+              - 'packages/bridge-spec/src/aztec/register-hash.ts'
+              - 'packages/bridge-spec/src/aztec/register-signer.ts'
+              - 'packages/bridge-spec/src/aztec/validity.ts'
+              - 'packages/bridge-spec/src/claim-secret.ts'
+              - 'packages/bridge-spec/src/cosign.ts'
+              - 'packages/bridge-spec/src/encode.ts'
+              - 'packages/bridge-spec/src/fields.ts'
+              - 'packages/bridge-spec/src/hash.ts'
+              - 'packages/bridge-spec/src/lean-imt-path.ts'
+              - 'packages/bridge-spec/src/note-commitment.ts'
+              - 'packages/bridge-spec/src/spend-window.ts'
+              - 'packages/bridge-spec/src/tags.ts'
+              - 'packages/*/package.json'
+              - 'apps/*/package.json'
+              - 'package.json'
+              - 'bun.lock'
+              - 'bunfig.toml'
+              - 'patches/**'
+              - '**/.gitattributes'
+              - '**/.dockerignore'
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: known
+        with:
+          predicate-quantifier: some-with-excludes
+          filters: .github/known-paths.yml
+
+      # An empty list plans every suite, so a path no filter knows runs them all.
+      - name: Pick the suites
+        id: pick
+        env:
+          MATCHED: ${{ steps.filter.outputs.changes }}
+          UNKNOWN: ${{ steps.known.outputs.unknown }}
+        run: |
+          if [ "$UNKNOWN" = "true" ]; then
+            printf 'suites=\nrun=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          suites=$(jq -r '[.[] | select(startswith("_") | not)] | join(" ")' <<< "$MATCHED")
+          run=false
+          [ -z "$suites" ] || run=true
+          printf 'suites=%s\nrun=%s\n' "$suites" "$run" >> "$GITHUB_OUTPUT"
+
   plan:
     name: plan the nightly jobs
+    needs: changes
+    # The changes job runs on pull requests alone; elsewhere it is skipped, which this condition allows.
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.run == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     cache-mode: read
@@ -41,14 +571,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ inputs.ref || 'refs/heads/main' }}
+          ref: ${{ github.event.pull_request.head.sha || inputs.ref || 'refs/heads/main' }}
 
       # GitHub lists the run under the workflow's own branch and commit, not the one it tested. Every job
       # checks out this commit, so a branch that moves during the run is tested at one commit throughout.
       - name: Name the tested commit
         id: tested
         env:
-          REF: ${{ inputs.ref || 'refs/heads/main' }}
+          REF: ${{ github.event.pull_request.head.sha || inputs.ref || 'refs/heads/main' }}
         run: |
           sha=$(git rev-parse HEAD)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
@@ -73,7 +603,7 @@ jobs:
       - name: Plan the jobs
         id: plan
         env:
-          SUITES: ${{ inputs.suites }}
+          SUITES: ${{ github.event_name == 'pull_request' && needs.changes.outputs.suites || inputs.suites }}
         run: |
           plain='^[a-z0-9 -]*$'
           name='^[a-z0-9][a-z0-9-]*$'
@@ -191,7 +721,7 @@ jobs:
   # the tested ref, so it alone may read the run's jobs.
   status:
     name: nightly
-    needs: [plan, suites]
+    needs: [changes, plan, suites]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -206,7 +736,15 @@ jobs:
           JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?filter=latest
           PLAN: ${{ needs.plan.result }}
           MATRIX: ${{ needs.plan.outputs.matrix }}
+          EVENT: ${{ github.event_name }}
+          CHANGES: ${{ needs.changes.result }}
+          RUN: ${{ needs.changes.outputs.run }}
         run: |
+          if [ "$EVENT" = pull_request ]; then
+            echo "changes: $CHANGES, run: $RUN"
+            [ "$CHANGES" = success ]
+            if [ "$RUN" = false ]; then echo "no suite reads this change"; exit 0; fi
+          fi
           echo "plan: $PLAN"
           [ "$PLAN" = success ]
           gh api --paginate "$JOBS" --jq '.jobs[] | "\(.conclusion) \(.name)"' > "$RUNNER_TEMP/jobs.txt"
