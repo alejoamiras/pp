@@ -645,7 +645,7 @@ describe("an operator target", () => {
 				[
 					["deploy", [stack.file]],
 					["open", [full.file, "--factory", BRIDGE.factory]],
-					["canary", [full.file, "--min-sequence", "1", "--post", word(24)]],
+					["canary", [full.file, "--signer", "127.0.0.1:1", "--min-sequence", "1", "--post", word(24)]],
 				] as const
 			).map(async ([name, args]) => [name, await cli(name, [...args, ...full.mode], home)] as const),
 		)
@@ -665,6 +665,45 @@ describe("an operator target", () => {
 				r.code,
 				/refused: operator: target pool1 uses the operator's pool and ASP; this command serves the own pool/.test(r.out),
 			]).toEqual([2, true])
+	}, 60_000)
+})
+
+describe("canary", () => {
+	const RUN = ["--min-sequence", "1", "--post", word(24)]
+	const beforeKeyRead = (r: Run) => [r.code, r.out.includes("(after the key read)"), seen.filter((m) => m.startsWith("eth_send"))]
+
+	it("refuses a run without --signer before it loads the file", async () => {
+		const home = scratchHome()
+		seen.length = 0
+		const full = pool1File(home, { stack: true, bridge: true })
+		const r = await cli("canary", [full.file, ...RUN, ...full.mode], home)
+		expect([...beforeKeyRead(r), /^refused: argv: --signer takes 127\.0\.0\.1:<port>/m.test(r.out), seen], r.out).toEqual([
+			2,
+			false,
+			[],
+			true,
+			[],
+		])
+	}, 60_000)
+
+	// A run reads the operator's pool first, which the operator target's test holds; --settle reads none.
+	it("refuses a --settle against a generation that binds no enclave registry, before any key read", async () => {
+		const home = scratchHome()
+		answers.eth_chainId = "0x7a69"
+		answers[NODE_INFO] = nodeInfo({ ...POOL1.network, l1ChainId: 31337 })
+		onTestFinished(() => {
+			delete answers[NODE_INFO]
+			answers.eth_chainId = "0xaa36a7"
+		})
+		seen.length = 0
+		const full = pool1File(home, { stack: true, bridge: true })
+		const signer = ["--signer", "127.0.0.1:9"]
+		const r = await cli("canary", [full.file, ...signer, "--settle", word(24), ...full.mode], home)
+		expect(
+			[...beforeKeyRead(r), /refused: enclave: the stack manifest .* has no generation whose enclave registry to bind/.test(r.out)],
+			r.out,
+		).toEqual([2, false, [], true])
+		expect(existsSync(keyFilePath(home))).toBe(false)
 	}, 60_000)
 })
 

@@ -1,7 +1,13 @@
-import { type ExitTicket, PUBLIC_CHAIN_TIMING } from "@pp/bridge-core"
+import { TxHash } from "@aztec-labs/stdlib/tx"
+import { type ExitTicket, PUBLIC_CHAIN_TIMING, ticketExitId } from "@pp/bridge-core"
+import { s1In } from "@pp/bridge-core/settle-request"
+import { receiptFor } from "@pp/bridge-core/tx-effect"
+import { s1Signer } from "@pp/bridge-core/validity-request"
+import { type Address, erc20Abi, type Hex } from "viem"
 import { report } from "../cli/common"
 import { CanaryError } from "../report"
 import type { ExitContext } from "./context"
+import { checkAfterSettle } from "./cosign-checks"
 import { EPOCH_PROOF_POLL_MS, exitIo, settleEach, ticketsOf, waitEpochProof } from "./exits"
 
 /** Ticket reads after the burns before a burn without its ticket counts as a failure; the node indexes logs after the receipt. */
@@ -28,11 +34,32 @@ export async function burnTickets(c: ExitContext, reads = TICKET_READS): Promise
 }
 
 /**
- * Names the burns `tickets` cover, then waits for an Outbox root to cover every ticket, within one shared budget,
- * then settles each and checks what the portal paid. Each settled burn enters the report as it settles.
+ * The enclave key that signed the S1 `t`'s burn published, read from the burn's effect.
+ * @throws CanaryError `S1_MISSING` when the node serves no effect for it or it published no S1 that recovers a key
+ */
+async function s1SignerOf(c: ExitContext, t: ExitTicket): Promise<Address> {
+	const effect = (await receiptFor(c.node, TxHash.fromString(t.l2TxHash)))?.txEffect
+	if (!effect) throw new CanaryError("FAILED", "S1_MISSING", `the node serves no effect for L2 tx ${t.l2TxHash}`)
+	const signer = s1Signer(await s1In(effect, c.d.bridge.token as Hex))
+	if (!signer) throw new CanaryError("FAILED", "S1_MISSING", `L2 tx ${t.l2TxHash}'s S1 recovers no key`)
+	return signer.address as Address
+}
+
+/** The owner's balance of the generation's asset. */
+export const ownerBalance = (c: Pick<ExitContext, "l1" | "d" | "payee">) =>
+	c.l1.readContract({ address: c.d.pool.asset, abi: erc20Abi, functionName: "balanceOf", args: [c.payee] })
+
+/**
+ * Names the burns `tickets` cover and the enclave key each one's S1 recovers, then waits for an Outbox root to cover
+ * every ticket at L1's finalized block, within one shared budget, then settles each with the enclave's co-signature.
+ * Each settle's checks (`checkingSender` before the send, `checkAfterSettle` after it) must all have run; each settled
+ * burn enters the report, with what they saw, as it settles.
+ * @throws CanaryError `SETTLED_UNCHECKED` for a ticket settled without this run's checks, as by another transaction
  */
 export async function epochThenSettle(c: ExitContext, tickets: readonly ExitTicket[]): Promise<void> {
 	report("tickets", { burns: tickets.map((t) => t.l2TxHash).join(" ") })
+	const s1Signers = new Map<string, Address>()
+	for (const t of tickets) s1Signers.set(t.l2TxHash.toLowerCase(), await s1SignerOf(c, t))
 	await c.report.step("epochProof", async () => {
 		const t0 = performance.now()
 		const deadline = Date.now() + c.epochProofBudgetMs
@@ -42,27 +69,48 @@ export async function epochThenSettle(c: ExitContext, tickets: readonly ExitTick
 	})
 	const io = {
 		settle: (t: ExitTicket) => c.client.settle(t, c.sender),
-		logs: async (hash: `0x${string}`) =>
-			(await c.l1.waitForTransactionReceipt({ hash, timeout: PUBLIC_CHAIN_TIMING.receiptTimeoutMs })).logs,
+		receipt: (hash: `0x${string}`) => c.l1.waitForTransactionReceipt({ hash, timeout: PUBLIC_CHAIN_TIMING.receiptTimeoutMs }),
 	}
+	const from = c.sender.account.address
 	await c.report.step("settle", () =>
-		settleEach(io, c.d.bridge.portal, tickets, (t, l1TxHash) => {
+		settleEach(io, c.d.bridge.portal, tickets, async (t, l1TxHash, receipt) => {
+			const seen = c.seen.get(ticketExitId(t).toLowerCase())
+			if (!seen)
+				throw new CanaryError("FAILED", "SETTLED_UNCHECKED", `L2 tx ${t.l2TxHash} settled in ${l1TxHash} without this run's checks`)
+			const { replay } = await checkAfterSettle(c.l1, from, c.target, t, seen, receipt)
 			c.settled.add(t.l2TxHash.toLowerCase())
-			c.report.push("settles", { l2TxHash: t.l2TxHash, l1TxHash, amount: t.amount })
+			const entry = {
+				l2TxHash: t.l2TxHash,
+				l1TxHash,
+				amount: t.amount,
+				s1Signer: s1Signers.get(t.l2TxHash.toLowerCase()),
+				cosigner: seen.cosigner,
+				checkpoint: seen.checkpoint,
+				otherCheckpointSigner: seen.otherCheckpoint,
+				unregisteredSigner: seen.unregistered,
+				replay,
+			}
+			c.report.push("settles", entry)
 			c.report.flush()
-			report("settled", { l2TxHash: t.l2TxHash, l1TxHash, amount: t.amount })
+			report("settled", { l2TxHash: t.l2TxHash, l1TxHash, amount: t.amount, cosigner: seen.cosigner })
 		}),
 	)
 }
 
 /**
- * `canary --settle`: every listed burn's ticket to the canary owner, settled once an Outbox root covers
- * each. A listed burn with no ticket does not hold up the others: it stays unsettled, and is named after.
- * @throws CanaryError `TICKET_NOT_FOUND` after the settles, naming each listed burn without a ticket
+ * `canary --settle`: every listed burn's ticket to the canary owner, settled once an Outbox root covers each, with the
+ * same checks as a run's, and the owner's balance delta over these settles against what they paid. A listed burn with
+ * no ticket does not hold up the others: it stays unsettled, and is named after.
+ * @throws CanaryError `BALANCE_DELTA`; `TICKET_NOT_FOUND` after the settles, naming each listed burn without a ticket
  */
 export async function settleListed(c: ExitContext): Promise<void> {
 	const { found, missing } = ticketsOf(c.burns, await c.client.exitTickets({ payee: c.payee }), c.payee)
 	if (missing.length) c.log(`no exit ticket from L2 tx ${missing.join(", ")}; settling the other ${found.length}`)
+	const before = await ownerBalance(c)
 	await epochThenSettle(c, found)
+	const delta = (await ownerBalance(c)) - before
+	const paid = found.reduce((s, t) => s + t.amount, 0n)
+	c.report.set("balanceDelta", delta)
+	if (delta !== paid) throw new CanaryError("FAILED", "BALANCE_DELTA", `the owner received ${delta}, the settles paid ${paid}`)
 	if (missing.length) throw new CanaryError("FAILED", "TICKET_NOT_FOUND", `no exit ticket to ${c.payee} from L2 tx ${missing.join(", ")}`)
 }

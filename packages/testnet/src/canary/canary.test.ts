@@ -5,10 +5,9 @@ import { type Address, encodeAbiParameters, encodeEventTopics, type Hex, type Lo
 import { describe, expect, it } from "vitest"
 import { GuardError } from "../guards"
 import { scratchHome } from "../test-support"
-import { REQUEST_AMOUNT, shieldOf } from "./amounts"
+import { assertBridgeAmount, EXIT_AMOUNT } from "./amounts"
 import { canaryArgs } from "./args"
 import { MAX_FAULTS } from "./poll"
-import { type PaidLog, requestProblems } from "./request"
 import {
 	EPOCH_PROOF_BUDGET_MS,
 	epochProofBudgetMs,
@@ -23,11 +22,33 @@ import {
 const h = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex
 const a = (n: number) => `0x${n.toString(16).padStart(40, "0")}` as Address
 const LIVE = { kind: "live" } as const
+const SIGNER = "127.0.0.1:7001"
 
 describe("canary arguments", () => {
-	it("takes a run's sequence and post, or --settle's burn hashes", () => {
-		expect(canaryArgs(LIVE, { "min-sequence": "7", post: h(1) }, [])).toEqual({ kind: "run", minSequence: 7n, post: h(1) })
-		expect(canaryArgs(LIVE, { settle: true }, [h(2), h(3)])).toEqual({ kind: "settle", burns: [h(2), h(3)] })
+	it("takes the signer's port with a run's sequence and post, or with --settle's burn hashes", () => {
+		expect(canaryArgs(LIVE, { signer: SIGNER, "min-sequence": "7", post: h(1) }, [])).toEqual({
+			kind: "run",
+			minSequence: 7n,
+			post: h(1),
+			signerPort: 7001,
+		})
+		expect(canaryArgs(LIVE, { signer: "127.0.0.1:65535", settle: true }, [h(2), h(3)])).toEqual({
+			kind: "settle",
+			burns: [h(2), h(3)],
+			signerPort: 65_535,
+		})
+	})
+
+	it("refuses a --signer that is missing or is not 127.0.0.1:<port in 1..65535>, for a run and for --settle", () => {
+		const bad = [undefined, true, "", "127.0.0.1", "127.0.0.1:0", "127.0.0.1:65536", "127.0.0.1:070", "localhost:7001"]
+		for (const signer of [...bad, "127.0.0.2:7001", "signer.example:7001", " 127.0.0.1:7001", "[::1]:7001"])
+			for (const [values, rest] of [
+				[{ "min-sequence": "7", post: h(1) }, []],
+				[{ settle: true }, [h(2)]],
+			] as const)
+				expect(() => canaryArgs(LIVE, { ...values, signer }, rest), String(signer)).toThrow(
+					expect.objectContaining({ guard: "argv", message: expect.stringMatching(/^argv: --signer takes 127\.0\.0\.1:<port>/) }),
+				)
 	})
 
 	it("refuses, without echoing a value, every malformed or mixed form and a fork", () => {
@@ -50,7 +71,7 @@ describe("canary arguments", () => {
 			[{ "min-sequence": "7", post: h(1) }, [], { kind: "rehearse-fork", url: "http://127.0.0.1:9545" }],
 		]
 		for (const [values, rest, mode] of refused) {
-			const run = () => canaryArgs((mode ?? LIVE) as never, values, rest)
+			const run = () => canaryArgs((mode ?? LIVE) as never, { ...values, signer: SIGNER }, rest)
 			expect(run).toThrow(GuardError)
 			expect(run).not.toThrow(/SENTINEL|0x1234/)
 		}
@@ -60,7 +81,7 @@ describe("canary arguments", () => {
 		const cli = fileURLToPath(new URL("../cli/canary.ts", import.meta.url))
 		const home = scratchHome()
 		const out = await new Promise<{ code: number | null; text: string }>((resolve, reject) => {
-			const child = spawn(process.execPath, [cli, "missing.json", "--settle", "SENTINEL-NOT-A-HASH"], {
+			const child = spawn(process.execPath, [cli, "missing.json", "--signer", SIGNER, "--settle", "SENTINEL-NOT-A-HASH"], {
 				env: { PATH: process.env.PATH, HOME: home },
 				stdio: ["ignore", "pipe", "pipe"],
 			})
@@ -76,7 +97,7 @@ describe("canary arguments", () => {
 	it("lists --settle's burns when the file cannot load, before any report exists", async () => {
 		const cli = fileURLToPath(new URL("../cli/canary.ts", import.meta.url))
 		const out = await new Promise<{ code: number | null; text: string }>((resolve, reject) => {
-			const child = spawn(process.execPath, [cli, "missing.json", "--settle", h(2), h(3)], {
+			const child = spawn(process.execPath, [cli, "missing.json", "--signer", SIGNER, "--settle", h(2), h(3)], {
 				env: { PATH: process.env.PATH, HOME: scratchHome() },
 				stdio: ["ignore", "pipe", "pipe"],
 			})
@@ -112,39 +133,11 @@ const exitTicket = (tx: number, amount = 1n): ExitTicket => ({
 })
 
 describe("the run's amounts", () => {
-	it("takes a shield only when the bridged amount also funds the request and both exits", () => {
-		expect([shieldOf({ bridge: 5n, shield: 2n }), shieldOf({ bridge: 4n })]).toEqual([2n, 1n])
-		for (const amounts of [{ bridge: 4n, shield: 2n }, { bridge: 3n }, { bridge: 10n, shield: 0n }])
-			expect(() => shieldOf(amounts)).toThrow(GuardError)
-	})
-})
-
-describe("the self-paid request", () => {
-	const code = { commitment: 11n, key: 12n, ephX: 13n, label: 14n, txHash: h(15) }
-	const paid = { commitment: 11n, payer: 21n, amount: REQUEST_AMOUNT, ephX: 13n, intake: 22n }
-	const run = (o: { offsets?: { opening: bigint; payment: bigint }; logs?: PaidLog[] }) =>
-		requestProblems({
-			code,
-			holder: 21n,
-			intake: 22n,
-			offsets: o.offsets ?? { opening: 82_800n, payment: 82_800n },
-			logs: o.logs ?? [paid],
-		})
-
-	it("passes one RequestPaid for the code, the holder, the amount and the intake, at a payment's expiry offset", () => {
-		expect(run({})).toEqual([])
-	})
-
-	it("names an opening that expires apart from a payment, each field the log got wrong, and a count other than one", () => {
-		const wrong = { commitment: 1n, payer: 2n, amount: REQUEST_AMOUNT + 1n, ephX: 3n, intake: 4n }
-		expect(run({ offsets: { opening: 1_800n, payment: 82_800n }, logs: [wrong] })).toEqual([
-			"the opening expires 1800 s after its anchor, the payment 82800 s",
-			...["commitment", "payer", "amount", "ephX", "intake"].map((k) => expect.stringMatching(new RegExp(`^RequestPaid's ${k} `))),
-		])
-		expect([run({ logs: [] }), run({ logs: [paid, paid] })]).toEqual([
-			["the payment logged 0 RequestPaid events"],
-			["the payment logged 2 RequestPaid events"],
-		])
+	it("refuses a bridged amount that leaves the ragequit nothing after the screened exit", () => {
+		expect(() => assertBridgeAmount({ bridge: EXIT_AMOUNT + 1n })).not.toThrow()
+		expect(() => assertBridgeAmount({ bridge: EXIT_AMOUNT })).toThrow(
+			expect.objectContaining({ guard: "amounts", message: expect.stringMatching(/amounts\.bridge must exceed 1/) }),
+		)
 	})
 })
 

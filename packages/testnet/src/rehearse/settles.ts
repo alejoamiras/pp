@@ -1,8 +1,7 @@
-/** The canary runs a rehearsal checks, and what one that reaches a settle must show ({@link TESTNET_COSIGNS}). */
+/** The canary runs a rehearsal checks, and what one that settles its burns must show. */
 import { readFileSync } from "node:fs"
 import { type Event, runCli } from "./runner"
 import type { Scratch } from "./scratch"
-import { TESTNET_COSIGNS } from "./steps"
 
 export type CanaryRun = { code: number | null; events: Event[]; report: Record<string, unknown> }
 
@@ -25,6 +24,16 @@ export const sameHashes = (a: readonly unknown[], b: readonly unknown[]) =>
 
 export const burnsOf = (report: Record<string, unknown>) => ((report.burns ?? []) as { txHash: string }[]).map((b) => b.txHash)
 
+/** A report's amount, which it writes as a decimal string; undefined for anything else. */
+const amountOf = (v: unknown): bigint | undefined => (typeof v === "string" && /^\d+$/.test(v) ? BigInt(v) : undefined)
+
+/** What the report's burns carried, summed; undefined when it lists none or one without an amount. */
+export function burnsTotal(report: Record<string, unknown>): bigint | undefined {
+	const amounts = ((report.burns ?? []) as { amount?: unknown }[]).map((b) => amountOf(b.amount))
+	if (amounts.length === 0 || amounts.some((a) => a === undefined)) return undefined
+	return (amounts as bigint[]).reduce((s, a) => s + a, 0n)
+}
+
 /** Runs `canary` with `args` to its end, whatever its exit, and reads the report it named; both join the key check. */
 export async function canaryToEnd(s: Scratch, args: readonly string[]): Promise<CanaryRun> {
 	const r = await runCli("canary", [...args, ...s.modeArgs], s.env)
@@ -43,29 +52,37 @@ const listedIn = (run: CanaryRun, event: string) =>
 		.split(" ")
 		.filter(Boolean)
 
+/** The burns a settling run was given, what they carried, and the enclave keys its settles must name. */
+export type SettleExpected = { burns: readonly string[]; total: bigint | undefined; s1Signer: string; cosigner: string }
+
+const sameAddress = (v: unknown, a: string) => typeof v === "string" && v.toLowerCase() === a.toLowerCase()
+const otherKey = (v: unknown, a: string) => typeof v === "string" && /^0x[0-9a-fA-F]{40}$/.test(v) && !sameAddress(v, a)
+
 /**
- * What a canary run that reached a settle must show of `burns`: a ticket for each, then, with a cosigner, a pass that
- * settled each, in its report and its output alike; without one, exit 1 with `COSIGNER_MISSING` once its settle step
- * ran, none settled, and each listed unsettled in its report and its output for a later `--settle`.
+ * What a canary run that settled `e.burns` must show: a ticket for each, then a pass that settled each, in its report and
+ * its output alike; each settle's S1 signed by `e.s1Signer` and co-signed by `e.cosigner`, the two calls that had to fail
+ * before it each naming another key than the co-signer; and the owner's balance gaining exactly `e.total`.
  */
-export function settleChecks(run: CanaryRun, burns: readonly string[], cosigns = TESTNET_COSIGNS): Record<string, boolean> {
+export function settleChecks(run: CanaryRun, e: SettleExpected): Record<string, boolean> {
 	const r = run.report
-	const reported = ((r.settles ?? []) as { l2TxHash: string }[]).map((t) => t.l2TxHash)
-	const printed = run.events.filter((e) => e.event === "settled").map((e) => e.l2TxHash)
-	const reached = { "a burn": burns.length > 0, "a ticket for each burn": sameHashes(listedIn(run, "tickets"), burns) }
-	if (cosigns)
-		return {
-			...reached,
-			"exit 0": run.code === 0,
-			PASS: r.exitClass === "PASS",
-			"each burn settled": sameHashes(reported, burns) && sameHashes(printed, burns),
-		}
+	const settles = (r.settles ?? []) as Record<string, unknown>[]
+	const printed = run.events.filter((x) => x.event === "settled").map((x) => x.l2TxHash)
+	const each = (ok: (s: Record<string, unknown>) => boolean) => settles.length > 0 && settles.every(ok)
 	return {
-		...reached,
-		"exit 1": run.code === 1,
-		"error class COSIGNER_MISSING": r.exitClass === "FAILED" && r.errorClass === "COSIGNER_MISSING",
-		"its settle step ran": typeof (r.steps as Record<string, unknown> | undefined)?.settle === "number",
-		"nothing settled": reported.length === 0 && printed.length === 0,
-		"each burn listed unsettled": sameHashes((r.unsettled ?? []) as string[], burns) && sameHashes(listedIn(run, "unsettled"), burns),
+		"a burn": e.burns.length > 0,
+		"a ticket for each burn": sameHashes(listedIn(run, "tickets"), e.burns),
+		"exit 0": run.code === 0,
+		PASS: r.exitClass === "PASS",
+		"each burn settled": sameHashes(
+			settles.map((s) => s.l2TxHash),
+			e.burns,
+		),
+		"each settle printed": sameHashes(printed, e.burns),
+		"each burn's S1 from the stand-in that signed it": each((s) => sameAddress(s.s1Signer, e.s1Signer)),
+		"each settle co-signed by the stand-in asked": each((s) => sameAddress(s.cosigner, e.cosigner)),
+		"each rejected co-signature naming another key": each(
+			(s) => otherKey(s.otherCheckpointSigner, e.cosigner) && otherKey(s.unregisteredSigner, e.cosigner),
+		),
+		"the owner gained the burns' total": e.total !== undefined && amountOf(r.balanceDelta) === e.total,
 	}
 }

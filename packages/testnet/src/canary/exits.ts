@@ -6,7 +6,7 @@
 import { TxHash } from "@aztec-labs/stdlib/tx"
 import { type BridgeClient, type ExitStatus, type ExitTicket, PROCESSOR_PORTAL_ABI, ticketExitId } from "@pp/bridge-core"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
-import { type Address, type Hash, type Hex, isAddressEqual, type Log, parseEventLogs } from "viem"
+import { type Address, type Hash, type Hex, isAddressEqual, type Log, parseEventLogs, type TransactionReceipt } from "viem"
 import { GuardError } from "../errors"
 import type { Mode } from "../guards"
 import { CanaryError } from "../report"
@@ -153,24 +153,25 @@ export function paysTicket(logs: readonly Log[], portal: Address, t: ExitTicket)
 
 export type SettleIo = {
 	settle(t: ExitTicket): Promise<Hash>
-	logs(tx: Hash): Promise<readonly Log[]>
+	receipt(tx: Hash): Promise<TransactionReceipt>
 }
 
 /**
- * Settles each ticket, or takes the transaction that already did, and requires its `ExitSettled` to pay
- * the ticket whoever sent it.
+ * Settles each ticket, or takes the transaction that already did, requires its `ExitSettled` to pay the ticket whoever
+ * sent it, and hands `onSettled` the receipt before the next.
  * @throws CanaryError `SETTLED_EVENT` when the settling transaction carries no such event
  */
 export async function settleEach(
 	io: SettleIo,
 	portal: Address,
 	tickets: readonly ExitTicket[],
-	onSettled: (t: ExitTicket, l1TxHash: Hash) => void,
+	onSettled: (t: ExitTicket, l1TxHash: Hash, receipt: TransactionReceipt) => Promise<void>,
 ): Promise<void> {
 	for (const t of tickets) {
 		const l1TxHash = await io.settle(t)
-		if (!paysTicket(await io.logs(l1TxHash), portal, t))
+		const receipt = await io.receipt(l1TxHash)
+		if (!paysTicket(receipt.logs, portal, t))
 			throw new CanaryError("FAILED", "SETTLED_EVENT", `L1 tx ${l1TxHash} carries no ExitSettled for L2 tx ${t.l2TxHash}`)
-		onSettled(t, l1TxHash)
+		await onSettled(t, l1TxHash, receipt)
 	}
 }

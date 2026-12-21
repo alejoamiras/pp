@@ -1,14 +1,35 @@
 import { type ExitTicket, PROCESSOR_PORTAL_ABI, ticketExitId } from "@pp/bridge-core"
 import { type Address, encodeAbiParameters, encodeEventTopics, type Hex, type Log } from "viem"
-import { describe, expect, it, vi } from "vitest"
+import { describe, expect, it, onTestFinished, vi } from "vitest"
 import { CanaryReport } from "../report"
 import { scratchHome } from "../test-support"
 import { type ExitContext, unsettledOf } from "./context"
-import { settleListed } from "./settle"
+import type { CosignSeen } from "./cosign-checks"
+
+const S1_SIGNER: Address = `0x${"51".repeat(20)}`
+vi.mock("@pp/bridge-core/tx-effect", async (actual) => ({
+	...(await actual<typeof import("@pp/bridge-core/tx-effect")>()),
+	receiptFor: async () => ({ txEffect: {} }),
+}))
+vi.mock("@pp/bridge-core/settle-request", async (actual) => ({
+	...(await actual<typeof import("@pp/bridge-core/settle-request")>()),
+	s1In: async () => ({}),
+}))
+vi.mock("@pp/bridge-core/validity-request", async (actual) => ({
+	...(await actual<typeof import("@pp/bridge-core/validity-request")>()),
+	s1Signer: () => ({ address: `0x${"51".repeat(20)}` }),
+}))
+vi.mock("./cosign-checks", async (actual) => ({
+	...(await actual<typeof import("./cosign-checks")>()),
+	checkAfterSettle: async () => ({ replay: "ExitAlreadyPaid" }),
+}))
+
+const { settleListed } = await import("./settle")
 
 const h = (n: number): Hex => `0x${n.toString(16).padStart(64, "0")}`
 const PAYEE: Address = `0x${"77".repeat(20)}`
 const PORTAL: Address = `0x${"99".repeat(20)}`
+const SENDER: Address = `0x${"88".repeat(20)}`
 
 const exitTicket = (tx: number): ExitTicket => ({
 	kind: "public",
@@ -19,35 +40,41 @@ const exitTicket = (tx: number): ExitTicket => ({
 	messageIndexInTx: 0,
 })
 
+const settledLog = (t: ExitTicket): Log =>
+	({
+		address: PORTAL,
+		topics: encodeEventTopics({
+			abi: PROCESSOR_PORTAL_ABI,
+			eventName: "ExitSettled",
+			args: { payee: t.payee, label: 0n, exitId: ticketExitId(t) },
+		}),
+		data: encodeAbiParameters([{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }], [t.amount, 3n, 4n]),
+	}) as unknown as Log
+
 /**
- * The chain as `--settle` reads it: the tickets the node shows, and the portal, whose settle of a ticket
- * already paid returns the transaction that paid it (as bridge-core's does), sending nothing new.
+ * The chain as `--settle` reads it: the tickets the node shows, the owner's balance, and the portal, whose settle of a
+ * ticket already paid returns the transaction that paid it (as bridge-core's does), sending nothing new. A new send goes
+ * through the run's checking sender, which records what its checks saw; `credit` is what the owner receives per settle.
  */
-function chain() {
+function chain(credit = (t: ExitTicket) => t.amount) {
 	const tickets: ExitTicket[] = []
 	const paid = new Map<string, Hex>()
-	let sends = 0
-	const settledLog = (t: ExitTicket): Log =>
-		({
-			address: PORTAL,
-			topics: encodeEventTopics({
-				abi: PROCESSOR_PORTAL_ABI,
-				eventName: "ExitSettled",
-				args: { payee: t.payee, label: 0n, exitId: ticketExitId(t) },
-			}),
-			data: encodeAbiParameters([{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }], [t.amount, 3n, 4n]),
-		}) as unknown as Log
 	const byL1 = new Map<Hex, ExitTicket>()
+	let balance = 0n
+	let sends = 0
+	let seen = new Map<string, CosignSeen>()
 	const client = {
 		exitTickets: async () => [...tickets],
 		exitStatus: async (t: ExitTicket) => (paid.has(t.l2TxHash) ? "settled" : "ready"),
 		settle: async (t: ExitTicket) => {
-			let l1 = paid.get(t.l2TxHash)
-			if (!l1) {
-				l1 = h(0x1000 + ++sends)
-				paid.set(t.l2TxHash, l1)
-				byL1.set(l1, t)
-			}
+			const done = paid.get(t.l2TxHash)
+			if (done) return done
+			const exitId = ticketExitId(t)
+			seen.set(exitId.toLowerCase(), { exitId, checkpoint: 14n, cosigner: S1_SIGNER } as CosignSeen)
+			const l1 = h(0x1000 + ++sends)
+			paid.set(t.l2TxHash, l1)
+			byL1.set(l1, t)
+			balance += credit(t)
 			return l1
 		},
 	}
@@ -55,15 +82,18 @@ function chain() {
 		tickets,
 		sends: () => sends,
 		/** One `--settle` of `listed`, as the CLI builds it; resolves to its error class, or PASS. */
-		settle: async (listed: Hex[]): Promise<{ outcome: string; settled: Set<string> }> => {
+		settle: async (listed: Hex[]): Promise<{ outcome: string; settled: Set<string>; message?: string }> => {
+			seen = new Map()
 			const c = {
-				d: { bridge: { portal: PORTAL } },
+				d: { bridge: { portal: PORTAL, token: h(9) }, pool: { asset: `0x${"ab".repeat(20)}` } },
 				l1: {
+					readContract: async () => balance,
 					waitForTransactionReceipt: async ({ hash }: { hash: Hex }) => ({ logs: [settledLog(byL1.get(hash) as ExitTicket)] }),
 				},
 				node: { getTxReceipt: async () => ({ txEffect: { l2ToL1Msgs: [1n] } }) },
 				client,
-				sender: {},
+				sender: { account: { address: SENDER } },
+				seen,
 				payee: PAYEE,
 				report: new CanaryReport(scratchHome(), { command: "canary", target: "own", l1ChainId: 11155111 }),
 				burns: listed.map((txHash) => ({ txHash })),
@@ -71,13 +101,21 @@ function chain() {
 				epochProofBudgetMs: 60_000,
 				log: () => {},
 			} as unknown as ExitContext
-			const outcome = await settleListed(c).then(
-				() => "PASS",
-				(e: { errorClass?: string }) => e.errorClass ?? "Error",
+			const failure = await settleListed(c).then(
+				() => undefined,
+				(e: { errorClass?: string; message?: string }) => e,
 			)
-			return { outcome, settled: c.settled }
+			return { outcome: failure?.errorClass ?? (failure ? "Error" : "PASS"), settled: c.settled, message: failure?.message }
 		},
 	}
+}
+
+/** Collects what the run prints to stdout until the test ends. */
+function printed(): string[] {
+	const out: string[] = []
+	const write = vi.spyOn(process.stdout, "write").mockImplementation((line) => out.push(String(line)) > 0)
+	onTestFinished(() => write.mockRestore())
+	return out
 }
 
 describe("canary --settle", () => {
@@ -88,24 +126,33 @@ describe("canary --settle", () => {
 	})
 
 	it("names the burns it found tickets for, settles each, then fails naming the burn without one", async () => {
+		const out = printed()
 		const ch = chain()
 		ch.tickets.push(exitTicket(1))
-		const out: string[] = []
-		const write = vi.spyOn(process.stdout, "write").mockImplementation((line) => out.push(String(line)) > 0)
-		const run = await ch.settle([h(1), h(2)]).finally(() => write.mockRestore())
+		const run = await ch.settle([h(1), h(2)])
 		expect([run.outcome, [...run.settled], ch.sends()]).toEqual(["TICKET_NOT_FOUND", [h(1)], 1])
 		expect(out.filter((l) => l.includes('"event":"tickets"'))).toEqual([`{"event":"tickets","burns":"${h(1)}"}\n`])
 	})
 
-	it("ends a later --settle of the same list on the chain's state, whether the missing ticket appeared or not", async () => {
+	it("fails SETTLED_UNCHECKED for a ticket the checking sender never saw, as one a later run finds already paid", async () => {
+		printed()
 		const ch = chain()
 		ch.tickets.push(exitTicket(1))
-		await ch.settle([h(1), h(2)])
-		// Still missing: the settled burn is taken from the transaction that paid it, and only the other is named.
-		const again = await ch.settle([h(1), h(2)])
-		expect([again.outcome, [...again.settled], ch.sends()]).toEqual(["TICKET_NOT_FOUND", [h(1)], 1])
-		ch.tickets.push(exitTicket(2))
-		const last = await ch.settle([h(1), h(2)])
-		expect([last.outcome, [...last.settled].sort(), ch.sends()]).toEqual(["PASS", [h(1), h(2)], 2])
+		expect((await ch.settle([h(1)])).outcome).toBe("PASS")
+		const again = await ch.settle([h(1)])
+		expect([again.outcome, [...again.settled], ch.sends()]).toEqual(["SETTLED_UNCHECKED", [], 1])
+		expect(again.message).toMatch(new RegExp(`L2 tx ${h(1)} settled in 0x0+1001 without this run's checks`))
+	})
+
+	it("fails BALANCE_DELTA when the owner's balance moved by other than what the settles paid", async () => {
+		printed()
+		const ch = chain(() => 0n)
+		ch.tickets.push(exitTicket(1), exitTicket(2))
+		const run = await ch.settle([h(1), h(2)])
+		expect([run.outcome, run.settled.size, run.message]).toEqual([
+			"BALANCE_DELTA",
+			2,
+			"BALANCE_DELTA: the owner received 0, the settles paid 2",
+		])
 	})
 })
