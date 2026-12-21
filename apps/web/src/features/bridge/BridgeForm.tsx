@@ -1,7 +1,7 @@
 import { selectBridgeNotes } from "@pp/bridge-core/batch"
 import { useEffect, useRef, useState } from "react"
 import { type Address, isAddressEqual } from "viem"
-import { useApp, usePageMessage, usePageOffers } from "../../app/context"
+import { useApp, usePageMessage, usePageOffers, useSignerVerdict } from "../../app/context"
 import { type Live, useLive } from "../../app/live"
 import { useBridgeable } from "../../app/useBridgeable"
 import type { BridgeSubject, Preview } from "../../app/useBridgeFlow"
@@ -16,6 +16,7 @@ import { inputPrompt, parseAmount } from "../../data/parse"
 import { ActionButton, Amount, Bone, Callout, Facts, Field, LabelChip, plainAmount, shortHex } from "../../ui"
 import { OwnerTag } from "../connect/OwnerTag"
 import { FailureCallout, SendFacts } from "./Failure"
+import { signerReason } from "./SignerStop"
 
 /** The account a bridge sends from: the local demo's dev account once chosen, else the wallet's selected one. */
 export const senderOf = (live: Live, demo: Address | undefined): Address | null => (live.demo && demo ? demo : live.account)
@@ -118,7 +119,8 @@ function useFormGate() {
 	useAutoPreflight(m, recipient, now.epoch)
 	const claim = refusal("claim")
 	const sender = senderOf(now, source.l1.demo?.address)
-	const block = claim !== null ? messageOf(claim) : submitBlock(now, sender, m, source.deployment.chainId, recipient)
+	const signer = signerReason(useSignerVerdict().verdict)
+	const block = claim !== null ? messageOf(claim) : (signer ?? submitBlock(now, sender, m, source.deployment.chainId, recipient))
 	return { m, now, sender, block, recipient, actions: bridge.screen.actions, lastNotice: bridgeView(m, page).log.at(-1) }
 }
 

@@ -75,6 +75,8 @@ export interface FixtureControl {
 	releaseHandoffs(): void
 	/** The Aztec wallet disconnects on its own. */
 	disconnectAztec(): void
+	/** Every later enclave signer check, on a page whose source has a signer, fails with `code`; `null`, each passes. */
+	failSigner(code: string | null): void
 	/** Back to the first state; also clears the stored copy. */
 	reset(): void
 }
@@ -198,6 +200,12 @@ export function createControl(w: World, wallet: { remoteDisconnect(): void }): F
 				s.handoffsHeld = false
 			}),
 		disconnectAztec: () => wallet.remoteDisconnect(),
+		failSigner(code) {
+			if (code !== null && !CODE.test(code)) throw new Error(`__ppFixtures.failSigner: bad code ${JSON.stringify(code)}`)
+			w.update((s) => {
+				s.signerFails = code ?? undefined
+			})
+		},
 		reset: () => w.reset(),
 	}
 }

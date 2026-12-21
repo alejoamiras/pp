@@ -1,0 +1,125 @@
+import { describe, expect, test } from "vitest"
+import { virtualTimer } from "../test-utils/timer"
+import { BridgeFailure, codeOf } from "./errors"
+import { SIGNER_DEADLINE_MS, signerCheck, watchRelay } from "./signer-verdict"
+
+/** A read whose every call waits for the test to settle it, in call order. */
+function scripted() {
+	const calls: { resolve(): void; reject(err: unknown): void }[] = []
+	const read = () =>
+		new Promise<void>((resolve, reject) => {
+			calls.push({ resolve, reject })
+		})
+	return { calls, read }
+}
+
+const TIMED_OUT = new BridgeFailure("SIGNER_UNREACHABLE")
+
+function rig() {
+	const timer = virtualTimer()
+	const s = scripted()
+	const { run, watch } = signerCheck(s.read, { timer, classify: codeOf, timedOut: () => TIMED_OUT })
+	// Each change of the verdict, as a subscriber sees it; a notice of `checking` alone adds nothing.
+	const seen: unknown[] = []
+	watch.subscribe(() => {
+		if (JSON.stringify(seen.length === 0 ? null : seen.at(-1)) !== JSON.stringify(watch.verdict())) seen.push(watch.verdict())
+	})
+	return { ...s, timer, run, watch, seen }
+}
+
+const settle = () => new Promise((r) => setTimeout(r, 0))
+
+describe("the page's signer check", () => {
+	// Fails if a class goes to the wrong verdict, or a failure of one attempt (the signing step's, the chain's) moves it.
+	test.each([
+		["SIGNER_UNTRUSTED", { kind: "untrusted", code: "SIGNER_UNTRUSTED" }],
+		["SIGNER_UNPINNED", { kind: "unpinned", code: "SIGNER_UNPINNED" }],
+		["SIGNER_UNREACHABLE", { kind: "unreachable", code: "SIGNER_UNREACHABLE" }],
+	] as const)("a check failing with %s sets that class; one attempt's failures leave it as it was", async (code, verdict) => {
+		const r = rig()
+		const first = r.run()
+		r.calls[0]?.reject(new BridgeFailure(code))
+		await expect(first).rejects.toMatchObject({ code })
+		expect(r.watch.verdict()).toEqual(verdict)
+		for (const other of ["SIGNER_BUSY", "SIGNER_REFUSED", "SIGNER_CAP_REACHED", "RPC_FAILED", "DEPLOYMENT_MISMATCH"] as const) {
+			const next = r.run()
+			r.calls.at(-1)?.reject(new BridgeFailure(other))
+			await expect(next).rejects.toMatchObject({ code: other })
+			expect(r.watch.verdict(), other).toEqual(verdict)
+		}
+	})
+
+	// Fails if anything but a passing check clears the verdict.
+	test("only a passing check clears the verdict", async () => {
+		const r = rig()
+		const failed = r.run()
+		r.calls[0]?.reject(new BridgeFailure("SIGNER_UNTRUSTED"))
+		await failed.catch(() => {})
+		const passed = r.run()
+		r.calls[1]?.resolve()
+		await passed
+		expect(r.watch.verdict()).toBeNull()
+		expect(r.seen).toEqual([{ kind: "untrusted", code: "SIGNER_UNTRUSTED" }, null])
+	})
+
+	// Fails if two callers' checks overlap: the timer, Check again, a preflight and a seal all share one that is out.
+	test("a check while one is out shares it, and says it is checking until it settles", async () => {
+		const r = rig()
+		const a = r.watch.check()
+		const b = r.run()
+		expect([r.calls.length, r.watch.checking()]).toEqual([1, true])
+		r.calls[0]?.resolve()
+		await Promise.all([a, b])
+		expect(r.watch.checking()).toBe(false)
+		void r.run()
+		expect(r.calls).toHaveLength(2)
+	})
+
+	// Fails if a check that never answers holds the page, or is not counted as unreachable.
+	test("a check past its deadline fails as unreachable, and the next check starts afresh", async () => {
+		const r = rig()
+		const hung = r.run()
+		r.timer.advance(SIGNER_DEADLINE_MS - 1)
+		await settle()
+		expect(r.watch.checking()).toBe(true)
+		r.timer.advance(1)
+		await expect(hung).rejects.toBe(TIMED_OUT)
+		expect([r.watch.verdict(), r.watch.checking()]).toEqual([{ kind: "unreachable", code: "SIGNER_UNREACHABLE" }, false])
+		void r.run()
+		expect(r.calls).toHaveLength(2)
+	})
+
+	// Fails if an answer that lands after its check was superseded writes the verdict: an old pass must not clear a newer
+	// finding that the enclave is not trusted.
+	test("a late pass of a check that timed out does not clear a newer check's verdict", async () => {
+		const r = rig()
+		const a = r.run()
+		r.timer.advance(SIGNER_DEADLINE_MS)
+		await a.catch(() => {})
+		expect(r.watch.verdict()?.kind).toBe("unreachable")
+		const b = r.run()
+		r.calls[1]?.reject(new BridgeFailure("SIGNER_UNTRUSTED"))
+		await b.catch(() => {})
+		r.calls[0]?.resolve()
+		await settle()
+		expect(r.watch.verdict()).toEqual({ kind: "untrusted", code: "SIGNER_UNTRUSTED" })
+	})
+
+	// Fails if the page's watch misses the verdict of a check that loaded after the page read it, or forwards a second one.
+	test("a relay reads clear until its watch is attached, then forwards that watch's verdict and checks", async () => {
+		const relay = watchRelay()
+		let notices = 0
+		relay.watch.subscribe(() => notices++)
+		await relay.watch.check()
+		expect([relay.watch.verdict(), relay.watch.checking(), notices]).toEqual([null, false, 0])
+		const r = rig()
+		relay.attach(r.watch)
+		relay.attach(rig().watch)
+		const out = relay.watch.check()
+		expect([relay.watch.checking(), r.calls.length]).toEqual([true, 1])
+		r.calls[0]?.reject(new BridgeFailure("SIGNER_UNPINNED"))
+		await out
+		expect([relay.watch.verdict(), relay.watch.checking()]).toEqual([{ kind: "unpinned", code: "SIGNER_UNPINNED" }, false])
+		expect(notices).toBeGreaterThanOrEqual(3)
+	})
+})

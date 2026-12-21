@@ -1094,6 +1094,38 @@ describe("a Send again that stops before the wallet is asked, after an uncertain
 		await waitFor(() => noteRow(NOTE).getByText(UNSEEN))
 	})
 
+	// Fails if a Send again the signer did not answer loses the uncertain stop it was pressed from, offers its Send again
+	// while the verdict stands, here or on the note's row, closes the row's Check again, which only reads, or if the
+	// page's own re-check does not give Send again back once the signer answers.
+	test("a Send again the signer did not answer puts the uncertain stop back with Check again alone, until the page's re-check passes", async () => {
+		const app = await openBridge(memoryStore(), undefined, undefined, { signer: true })
+		app.control.failNext("send", "LOST")
+		await submit(app)
+		await screen.findByText(UNSEEN)
+		app.control.failSigner("SIGNER_UNREACHABLE")
+		await app.user.click(screen.getByRole("button", { name: "Send again" }))
+		await screen.findByText(messageOf("SIGNER_UNREACHABLE"))
+		expect(screen.getByTestId("bridge-failure").dataset.code).toBe("UNCERTAIN")
+		expect(alertButtons()).toEqual(["Check again"])
+		expect(screen.queryByText(UNCERTAIN_WORST_CASE)).toBeNull()
+		within(screen.getByTestId("signer-stop")).getByText(/Your notes stay where they are\. The page checks again by itself\.$/)
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		const row = () => noteRow(NOTE)
+		await waitFor(() => row().getByText(UNSEEN))
+		const button = (name: string) => row().getByRole<HTMLButtonElement>("button", { name })
+		expect([button("Check again").disabled, button("Send again").disabled]).toEqual([false, true])
+		expect(row().getByText("The bridge's enclave signer is not answering this page.")).toBeDefined()
+		// The page checks again 30 s later, by the chain's clock here.
+		app.control.failSigner(null)
+		act(() => app.control.advance(2))
+		await act(() => new Promise((r) => setTimeout(r, 20)))
+		screen.getByTestId("signer-stop")
+		act(() => app.control.advance(1))
+		await waitFor(() => expect(screen.queryByTestId("signer-stop")).toBeNull())
+		await waitFor(() => expect(button("Send again").disabled).toBe(false))
+		expect(app.control.state().sent.l1).toBe(0)
+	})
+
 	test("a Send again from the balances page refused before it starts opens the uncertain stop with the refusal below, not a live form", async () => {
 		const app = await openBridge()
 		app.control.failNext("send", "LOST")

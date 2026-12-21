@@ -13,7 +13,7 @@ import { virtualTimer } from "../../test-utils/timer"
 import { createBridgeDriver, createOutstanding, type LiveContext } from "../bridge-driver"
 import { createSendLock } from "../send-lock"
 import { stageManifest } from "../capabilities"
-import { BridgeFailure, codeOf, isUserRejection, isWalletRefusal, messageOf, ProviderError } from "../errors"
+import { BridgeFailure, codeOf, isUserRejection, isWalletRefusal, messageOf, ProviderError, type UiCode } from "../errors"
 import type { Attempt, Proved, SubmitHooks } from "../ports"
 import { registerOwner } from "../register"
 import type { AztecAddress, BridgeRecordView } from "../stack-types"
@@ -26,6 +26,8 @@ import { type ClaimSealer, staleAnchor } from "./claim-s1"
 import { type InjectedWallet, stackL1 } from "./l1"
 import type { DelegatingProver } from "./prover"
 import { JOURNAL_PREFIX, journalStore, l1TxState, type PageStorage, type SessionDeps, stackSessions } from "./session"
+import { QUIET_WATCH } from "../../test-utils/signer"
+import { signerCheck } from "../signer-verdict"
 
 vi.mock("@pp/pool-client", async (actual) => {
 	const m = await actual<typeof import("@pp/pool-client")>()
@@ -495,7 +497,7 @@ describe("the stack session", () => {
 	// would leave the bridged amount unclaimable from it, or if that refusal spends the proof.
 	test("where claims publish an S1, preflight and each spend check the signer first, and a refusal sends nothing and keeps the proof", async () => {
 		const ready = vi.fn(async () => {})
-		const sealer = { ready, seal: vi.fn(), landed: vi.fn(), unsent: vi.fn(), pinner: vi.fn() }
+		const sealer = { ready, seal: vi.fn(), landed: vi.fn(), unsent: vi.fn(), pinner: vi.fn(), watch: QUIET_WATCH }
 		const r = rig({ sealer })
 		const session = await r.open()
 		const a = attempt(1)
@@ -515,6 +517,27 @@ describe("the stack session", () => {
 		expect([ready.mock.calls.length, r.client.submit.mock.calls.length]).toEqual([4, 1])
 	})
 
+	// Fails if a clear verdict stands in for the check before a spend: the signer can turn after the page's last check.
+	test("a clear verdict is no pass: each spend checks the signer again, and one that turned since sends nothing", async () => {
+		let failing: UiCode | null = null
+		const { run, watch } = signerCheck(
+			async () => {
+				if (failing !== null) throw new BridgeFailure(failing)
+			},
+			{ timer: virtualTimer(), classify: codeOf, timedOut: () => new BridgeFailure("SIGNER_UNREACHABLE") },
+		)
+		const sealer = { ready: vi.fn(run), seal: vi.fn(), landed: vi.fn(), unsent: vi.fn(), pinner: vi.fn(), watch }
+		const r = rig({ sealer })
+		const session = await r.open()
+		const a = attempt(1)
+		const proved = await session.prove(a)
+		await session.preflight(RECIPIENT, 1)
+		expect(watch.verdict()).toBeNull()
+		failing = "SIGNER_UNTRUSTED"
+		await expect(session.submit(proved, a, hooks())).rejects.toMatchObject({ code: "SIGNER_UNTRUSTED" })
+		expect([sealer.ready.mock.calls.length, r.client.submit.mock.calls.length, watch.verdict()?.kind]).toEqual([2, 0, "untrusted"])
+	})
+
 	// Fails if the pin comes before the signer check, which would pin a wallet for a bridge the signer then stops, or if a
 	// refused check pins at all.
 	test("where claims publish an S1 and discovery is pinned, the signer check comes first, and a refused one pins nothing", async () => {
@@ -525,7 +548,7 @@ describe("the stack session", () => {
 		const to = vi.fn(async (_w: unknown) => {
 			order.push("pin")
 		})
-		const sealer = { ready, seal: vi.fn(), landed: vi.fn(), unsent: vi.fn(), pinner: vi.fn() }
+		const sealer = { ready, seal: vi.fn(), landed: vi.fn(), unsent: vi.fn(), pinner: vi.fn(), watch: QUIET_WATCH }
 		const r = rig({ sealer }, { scopes: [], prepare: async () => to })
 		const session = await r.open()
 		ready.mockImplementationOnce(async () => {
@@ -550,7 +573,7 @@ describe("the stack session", () => {
 			const to = vi.fn(async (_w: unknown) => {
 				order.push("pin")
 			})
-			const sealer = { ready, seal: vi.fn(), landed: vi.fn(), unsent: vi.fn(), pinner: vi.fn() }
+			const sealer = { ready, seal: vi.fn(), landed: vi.fn(), unsent: vi.fn(), pinner: vi.fn(), watch: QUIET_WATCH }
 			const r = rig({ sealer }, { scopes: [], prepare: async () => to })
 			const session = await r.open()
 			const a = attempt(1)
@@ -838,7 +861,14 @@ describe("a claim's handoff", () => {
 			),
 		})
 		async function sealRig(seal: ClaimSealer["seal"], kind: WalletKind = "web") {
-			const sealer = { ready: vi.fn(async () => {}), seal: vi.fn(seal), landed: vi.fn(), unsent: vi.fn(staleAnchor), pinner: vi.fn() }
+			const sealer = {
+				ready: vi.fn(async () => {}),
+				seal: vi.fn(seal),
+				landed: vi.fn(),
+				unsent: vi.fn(staleAnchor),
+				pinner: vi.fn(),
+				watch: QUIET_WATCH,
+			}
 			const c = await claimRig({ sealer })
 			c.replaceConnection({ epoch: 1, wallet: c.aztecWallet.asWallet, grant: S1_GRANT, kind })
 			return { ...c, sealer }
@@ -864,14 +894,15 @@ describe("a claim's handoff", () => {
 			expect(c.seen.at(-1)).toMatchObject({ type: "failed", failure: { code: "SIGNER_REFUSED", during: "claiming", offer: "claim" } })
 		})
 
-		// Fails if an enclave the app does not trust leaves a claim button beside words that say not to try again.
-		test("a seal refused for an enclave the app does not trust reaches no sendTx and offers no claim", async () => {
+		// Fails if a seal refused for an enclave the app does not trust reaches the wallet, or takes the claim's offer away
+		// for good: the page's verdict withholds it while it stands, and gives it back with a pass.
+		test("a seal refused for an enclave the app does not trust reaches no sendTx, and keeps the claim's offer", async () => {
 			const c = await sealRig(async () => Promise.reject(new BridgeFailure("SIGNER_UNTRUSTED")))
 			await c.claim()
 			expect(c.aztecWallet.wallet.sendTx).not.toHaveBeenCalled()
 			expect(c.seen.at(-1)).toMatchObject({
 				type: "failed",
-				failure: { code: "SIGNER_UNTRUSTED", during: "claiming", offer: "none" },
+				failure: { code: "SIGNER_UNTRUSTED", during: "claiming", offer: "claim" },
 			})
 		})
 

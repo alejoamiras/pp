@@ -35,6 +35,9 @@ import {
 import type { PublicClient } from "viem"
 import type { StackManifestJson } from "../../build/target"
 import { BridgeFailure, type ClaimS1Code, codeOf, jsonString, type UiCode } from "../errors"
+import type { Timer } from "../ports"
+import { type SignerWatch, signerCheck } from "../signer-verdict"
+import { browserTimer } from "../timer"
 import { loadOnce } from "../lazy"
 import type { AztecAddress } from "../stack-types"
 import type { WalletKind } from "../wallet/types"
@@ -84,10 +87,13 @@ export interface ClaimSealer {
 	 *   as it is; the write throws `DiscoveryPinError` (a `PinCode`) or the wallet's failure
 	 */
 	pinner(): Promise<(wallet: DiscoveryPinWallet) => Promise<void>>
+	/** The page's verdict from every key read here, `ready`'s and each seal's, which are one check, never two at once. */
+	readonly watch: SignerWatch
 }
 
-/** Tests replace the node, the signer's front, the pin read and bridge-core's steps. */
+/** Tests replace the node, the signer's front, the pin read, bridge-core's steps and the check's deadline timer. */
 export type SealerSeams = {
+	timer?: Timer
 	node?: Node
 	signer?: SignerTransport
 	readPin?: typeof readTeePin
@@ -186,13 +192,18 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 	const { anchor: anchorOf = claimsAnchor, publish = claimsWithS1 } = o
 	const kept = new Map<string, Promise<Prepared>>()
 
-	async function encKey() {
+	async function readKey() {
 		const input = teePinInputOf(m, await endpoints())
 		if (input === undefined) throw new BridgeFailure("SIGNER_UNPINNED")
 		const key = await (o.readPin ?? readTeePin)(input, await signerAddress(signer))
 		if (!key.ok) throw new BridgeFailure(PIN_CODES[key.refusal])
 		return key.encKey
 	}
+	const { run: encKey, watch } = signerCheck(readKey, {
+		timer: o.timer ?? browserTimer,
+		classify: (err) => codeOf(asSealFailure(err)),
+		timedOut: () => new SignerUnreachable(),
+	})
 
 	/**
 	 * Kept before its first await, so a seal that starts while another is preparing shares its seed and anchor. It reads
@@ -239,6 +250,7 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 		seal: (c) => seal(c).catch((err: unknown) => Promise.reject(asSealFailure(err))),
 		landed: (recipient, receipts) => kept.delete(claimKey(recipient, receipts)),
 		unsent: staleAnchor,
+		watch,
 		pinner: () =>
 			link().then(
 				(l) => (wallet: DiscoveryPinWallet) => pinDiscovery(wallet, token, l.core),

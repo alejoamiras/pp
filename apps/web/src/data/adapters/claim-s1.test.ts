@@ -40,7 +40,7 @@ const NODE_INFO = {
 function sealerRig(
 	o: {
 		signer?: SealerSeams["signer"]
-		pin?: TeePinResult
+		pin?: TeePinResult | (() => TeePinResult)
 		answers?: unknown[]
 		anchorFailures?: unknown[]
 		link?: SealerSeams["link"]
@@ -62,7 +62,7 @@ function sealerRig(
 	const sealer = claimSealer(SEALING, {} as never, {
 		node: { getNodeInfo: async () => NODE_INFO } as never,
 		signer: o.signer ?? (async () => ATTESTED),
-		readPin: async () => o.pin ?? KEY,
+		readPin: async () => (typeof o.pin === "function" ? o.pin() : (o.pin ?? KEY)),
 		link: o.link ?? (async () => LINK),
 		anchor,
 		publish,
@@ -111,6 +111,23 @@ describe("the page's claims S1", () => {
 		const r = sealerRig()
 		await r.sealer.ready()
 		expect([r.anchor.mock.calls.length, r.publish.mock.calls.length]).toEqual([0, 0])
+	})
+
+	// Fails if the page's verdict misses one of the sealer's checks, or one claim's refusal at the signing step moves it.
+	test("every key read, ready's or a seal's, writes the page's verdict; a refusal at the signing step does not", async () => {
+		let pin: TeePinResult = { ok: false, refusal: "PCR0_REFUSED" }
+		const r = sealerRig({ pin: () => pin, answers: [new PolicySignerRefused("BUSY")] })
+		const { sealer } = r
+		expect(sealer.watch.verdict()).toBeNull()
+		expect(await codeOf(sealer.ready())).toBe("SIGNER_UNTRUSTED")
+		expect(sealer.watch.verdict()).toEqual({ kind: "untrusted", code: "SIGNER_UNTRUSTED" })
+		pin = KEY
+		// The seal's key read passes and clears the verdict; its signing step's refusal is one claim's, and leaves it clear.
+		expect(await codeOf(sealer.seal(r.claim([R1])))).toBe("SIGNER_BUSY")
+		expect(sealer.watch.verdict()).toBeNull()
+		pin = { ok: false, refusal: "TEE_NOT_REGISTERED" }
+		expect(await codeOf(sealer.seal(r.claim([R1])))).toBe("SIGNER_UNPINNED")
+		expect(sealer.watch.verdict()).toEqual({ kind: "unpinned", code: "SIGNER_UNPINNED" })
 	})
 
 	// Fails if a repeat of a claim the enclave already signed, or may have, asks it for another body: each claim has few

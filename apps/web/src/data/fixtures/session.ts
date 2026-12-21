@@ -69,6 +69,8 @@ interface Ctx {
 	provider: Eip1193Provider
 	owner: Address
 	preflights: Map<AztecAddress, number>
+	/** The enclave signer's check, where the page has one: at the recipient check, before each spend and each claim. */
+	signer: (() => Promise<unknown>) | undefined
 }
 
 function upsertBridge(w: World, b: FixtureBridge): void {
@@ -260,6 +262,7 @@ async function claimAll(c: Ctx, ids: readonly string[], on: ClaimHooks): Promise
 	const { w } = c
 	const bridges = ids.map((id) => w.s.bridges.find((x) => x.id === id && x.owner === c.owner))
 	if (bridges.some((b) => !b || stepOf(w, b) !== "claimable")) return fail("NOT_CLAIMABLE")
+	await c.signer?.()
 	const fault = w.takeFault("claim")
 	await Promise.resolve()
 	on.handoff()
@@ -291,6 +294,7 @@ function batchPort(c: Ctx, proofs: WeakMap<Proved, Attempt>, live: () => void): 
 		},
 		async submit(ps, attempts, on) {
 			live()
+			if (ps.length === attempts.length && ps.every((p, i) => proofs.get(p) === attempts[i])) await c.signer?.()
 			const bound = ps.map((p) => {
 				const a = proofs.get(p)
 				proofs.delete(p)
@@ -431,6 +435,7 @@ function makeSession(c: Ctx, signature: Hex): Session {
 			const fault = w.takeFault("preflight")
 			if (fault !== null) fail(fault)
 			if (parseAztecAddress(recipient) === null) fail("RECIPIENT_INVALID")
+			await c.signer?.()
 			c.preflights.set(recipient, w.timer.now() + PREFLIGHT_MS)
 		},
 		warmUp: async () => live(),
@@ -454,6 +459,8 @@ function makeSession(c: Ctx, signature: Hex): Session {
 		},
 		async submit(p, a, on, o) {
 			live()
+			// As the stack's: a proof the spend would take is checked for, and kept, before it is taken.
+			if (proofs.get(p) === a) await c.signer?.()
 			const bound = proofs.get(p)
 			proofs.delete(p)
 			if (bound !== a) fail("SPEND_MISMATCH")
@@ -493,14 +500,14 @@ function sendPorts(c: Ctx, proofs: WeakMap<Proved, Attempt>, live: () => void): 
 	return { batch: batchPort(c, proofs, live), ...(c.w.s.operator ? {} : { deposit: fixtureDeposit(c, live) }) }
 }
 
-export function fixtureSessions(w: World, provider: Eip1193Provider): SessionPort {
+export function fixtureSessions(w: World, provider: Eip1193Provider, signer?: () => Promise<unknown>): SessionPort {
 	return {
 		async open({ owner, sign }) {
 			const fault = w.takeFault("open")
 			if (fault !== null) fail(fault)
 			const signature = await sign(typedData(owner, w.s.chainId))
 			if (!/^0x[0-9a-fA-F]{128,130}$/.test(signature)) fail("FORGED_SESSION")
-			return makeSession({ w, provider, owner, preflights: new Map() }, signature)
+			return makeSession({ w, provider, owner, preflights: new Map(), signer }, signature)
 		},
 		async forget() {
 			// Only a mined bridge is on chain for `recover`; every other record lived in this journal alone.
