@@ -4,14 +4,14 @@
  * Notes this client already found under its own viewing key still count in the total above it.
  */
 import { useIsMutating, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
-import { type ReactNode, useCallback, useEffect } from "react"
+import { type ReactNode, useCallback } from "react"
 import { isAddressEqual } from "viem"
 import { useApp, usePageMessage } from "../../app/context"
 import { useLive } from "../../app/live"
 import { REGISTRATION_KEY } from "../../app/queries"
 import { codeOf, messageOf, type UiCode } from "../../data/errors"
 import type { Session } from "../../data/ports"
-import { type RegisterResult, type RunTx, registerOwner } from "../../data/register"
+import { type RegisterDeps, type RegisterResult, type RunTx, registerOwner } from "../../data/register"
 import type { RegistrationCall, RegistrationStep } from "../../data/stack-types"
 import { ActionButton, Callout, shortHex } from "../../ui"
 import { SwitchNetwork } from "../connect/SwitchNetwork"
@@ -127,13 +127,27 @@ const runKey = (session: Session) => [REGISTRATION_KEY, "run", session.owner]
 const stepKey = (session: Session) => [REGISTRATION_KEY, session.owner]
 
 /**
- * Filled in by the run's own settling: `after`, the last read of the step started by then; `kicked`, once the page
- * started the one read more a held Register may need.
+ * Filled in as the run goes: `decided`, the start number of its last read of the step, the one behind its answer;
+ * `after`, the last read of the step started by its settle.
  */
-type RunReads = { after?: number; kicked?: boolean }
+type RunReads = { decided?: number; after?: number }
 
-/** Numbers each read of the step as it starts, so a read can be told to have started after a run settled. */
+/** Numbers each read of the step as it starts, the page's and its runs' alike, so answers can be ordered by it. */
 let readsStarted = 0
+
+/** The session, with each of the run's reads of the step numbered as it starts. */
+function numbered(session: Session, reads: RunReads): RegisterDeps["session"] {
+	return {
+		owner: session.owner,
+		registrationStep: (after) => {
+			reads.decided = ++readsStarted
+			return session.registrationStep(after)
+		},
+		sendRegistration: (call, handoff) => session.sendRegistration(call, handoff),
+		registrationReceipt: (hash) => session.registrationReceipt(hash),
+		ethBalance: (after) => session.ethBalance(after),
+	}
+}
 
 /** The page's last registration outcome, kept in the mutation cache until a reload. */
 function useLastRun(session: Session): RegisterResult | undefined {
@@ -163,13 +177,15 @@ function useRegisterRun(session: Session, read: number) {
 	const mutationKey = runKey(session)
 	const run = useMutation({
 		mutationKey,
-		mutationFn: () => registerOwner({ session, live: live.walletContext, chainId: source.deployment.chainId }),
-		onMutate: (): RunReads => ({}),
-		onSettled: (data, _error, _vars, run) => {
-			if (run) run.after = readsStarted
+		mutationFn: (reads: RunReads) =>
+			registerOwner({ session: numbered(session, reads), live: live.walletContext, chainId: source.deployment.chainId }),
+		onSettled: (data, _error, reads) => {
+			reads.after = readsStarted
+			// Drops every read of the step still out, one left behind on another page included, so the refresh reads anew:
+			// a refetch would join a first read still out, and an inactive query's read lands on its own.
+			void client.cancelQueries({ queryKey: stepKey(session) })
 			const answer = answerOf(data)
-			// Set before the refresh, so the refresh drops a read still out from before the run rather than wait on it.
-			if (answer) client.setQueryData<Read>(stepKey(session), { ...answer, seq: ++readsStarted })
+			if (answer && reads.decided !== undefined) client.setQueryData<Read>(stepKey(session), { ...answer, seq: reads.decided })
 			refresh()
 		},
 		// The outcome outlives every observer until a reload: once registered, the step that observed it is gone.
@@ -180,26 +196,10 @@ function useRegisterRun(session: Session, read: number) {
 	const result = latest?.status === "success" ? (latest.data as RegisterResult) : undefined
 	const failed: Failed | undefined =
 		result?.ok === false ? result : latest?.status === "error" ? { ok: false, code: codeOf(latest.error) ?? "UNKNOWN" } : undefined
-	const marks = latest?.context as RunReads | undefined
+	const after = (latest?.variables as RunReads | undefined)?.after
 	// A settled run leaves the step on screen from before it until a read started after it lands.
-	const rereading = !busy && marks?.after !== undefined && read <= marks.after
-	return { register: () => run.mutate(), busy, failed, rereading, marks }
-}
-
-/**
- * While Register waits on a read after the run, with none out, none failed and none newer in the cache, starts one:
- * the read out at the settle may have started before it (TanStack hands a query with no data its read in flight). The
- * cache, not this render's props, decides, since a render can trail it. Once per run, so it cannot loop.
- */
-function useReadAfterRun(session: Session, marks: RunReads | undefined, waiting: boolean, onCheck: () => void) {
-	const client = useQueryClient()
-	useEffect(() => {
-		if (!waiting || marks?.after === undefined || marks.kicked) return
-		const q = client.getQueryState<Read>(stepKey(session))
-		if (q?.fetchStatus !== "idle" || q.status === "error" || (q.data?.seq ?? 0) > marks.after) return
-		marks.kicked = true
-		onCheck()
-	}, [client, session, waiting, marks, onCheck])
+	const rereading = !busy && after !== undefined && read <= after
+	return { register: () => run.mutate({}), busy, failed, rereading }
 }
 
 /** Whether a stop names an earlier transaction of its run, which no later read accounts for. */
@@ -265,18 +265,15 @@ function RegisterStep({
 	next,
 	read,
 	readFailed,
-	fetching,
 	onCheck,
 }: {
 	session: Session
 	next: RegistrationCall["function"]
 	read: number
 	readFailed: UiCode | null
-	fetching: boolean
 	onCheck(): void
 }) {
-	const { register, busy, failed, rereading, marks } = useRegisterRun(session, read)
-	useReadAfterRun(session, marks, rereading && !fetching && readFailed === null, onCheck)
+	const { register, busy, failed, rereading } = useRegisterRun(session, read)
 	const refusedAt = failed?.code === "REGISTER_NO_ETH" ? failed.at : undefined
 	// After a refusal for no ETH, only a read from its block on speaks for the balance; an older one may predate it.
 	const eth = useEthBalance(session, refusedAt)
@@ -307,8 +304,13 @@ function RegisterStep({
 /** The step, or a refusal, which stands as an answer until a later read answers otherwise. */
 type Answer = RegistrationStep | { status: "refused"; code: UiCode }
 
-/** An answer numbered as its read started; a run's own answer is numbered as the run settled. */
+/** An answer numbered as its read started, a run's own answer as the run's read behind it started. */
 type Read = Answer & { seq: number }
+
+const seqOf = (data: unknown): number => (data as Read | undefined)?.seq ?? -1
+
+/** No answer replaces one from a read that started later, whether a read lands or a run publishes its own. */
+const keepNewer = (prev: unknown, next: unknown): unknown => (seqOf(prev) > seqOf(next) ? prev : next)
 
 /** `children` once the owner is registered; until then, the step that registers it. */
 export function RegistrationGate({ session, children }: { session: Session; children: ReactNode }) {
@@ -325,6 +327,7 @@ export function RegistrationGate({ session, children }: { session: Session; chil
 				},
 			)
 		},
+		structuralSharing: keepNewer,
 	})
 	const check = useCallback(() => void step.refetch(), [step.refetch])
 	if (step.isPending) return <Callout tone="wait" busy role="status" title="Checking your pool registration…" />
@@ -334,21 +337,13 @@ export function RegistrationGate({ session, children }: { session: Session; chil
 		return <Unread session={session} code={readFailed ?? "RPC_FAILED"} refused={false} again={null} onCheck={check} />
 	if (step.data.status === "refused") return <Unread session={session} code={step.data.code} refused again={readFailed} onCheck={check} />
 	if (step.data.status === "registered") return children
-	return (
-		<RegisterStep
-			session={session}
-			next={step.data.call.function}
-			read={step.data.seq}
-			readFailed={readFailed}
-			fetching={step.isFetching}
-			onCheck={check}
-		/>
-	)
+	return <RegisterStep session={session} next={step.data.call.function} read={step.data.seq} readFailed={readFailed} onCheck={check} />
 }
 
 /**
  * No step stands to show: the failed read, or the keystore's refusal (`refused`), `again` a later read's failure, and
- * the page's last run's stop when it may have sent something.
+ * the page's last run's stop when it may have sent something. Once this page registered the owner, or ran a registration
+ * that may have sent, a code speaks in registration's words.
  */
 function Unread({
 	session,
@@ -367,11 +362,18 @@ function Unread({
 	const last = useLastRun(session)
 	const stop = last && !last.ok && (last.code === "UNCERTAIN" || last.txHash !== undefined || namesTx(last)) ? last : undefined
 	const title = refused ? "This account cannot register from this page" : "We could not read your pool registration"
+	const ran = stop !== undefined || last?.ok === true
 	return (
 		<Callout tone="bad" title={title} role="alert">
-			<p>{stop ? (REGISTER_MESSAGES[code] ?? say(code)) : say(code)}</p>
-			{again ? <p className="text-xs">Reading your registration again failed. {say(again)}</p> : null}
+			<p>{ran ? (REGISTER_MESSAGES[code] ?? say(code)) : say(code)}</p>
 			{stop ? <RegisterFailed failed={stop} quiet={stop.code === code} checks={false} onCheck={onCheck} /> : null}
+			{again ? (
+				<p className="text-xs">
+					{stop?.code === again
+						? "Reading your registration again failed too."
+						: `Reading your registration again failed. ${say(again)}`}
+				</p>
+			) : null}
 			<div className="mt-2">
 				{/* The stops name Check again; with none shown, the read is just tried again. */}
 				<ActionButton onClick={onCheck}>{stop ? "Check again" : "Try again"}</ActionButton>

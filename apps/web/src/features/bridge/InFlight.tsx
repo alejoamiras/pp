@@ -1,5 +1,6 @@
 import { useApp, usePageOffers } from "../../app/context"
 import { awaitsWallet, type BatchRun, type BridgeMachine, pickAmount, readyChunk } from "../../data/bridge-machine"
+import type { UiCode } from "../../data/errors"
 import { CLAIMS_PER_TX } from "../../target"
 import { type BatchStage, batchStage, batchSteps, bridgeView } from "../../data/model"
 import { parseAztecAddress } from "../../data/parse"
@@ -35,6 +36,14 @@ const WALLET_NOW = {
 	body: "Approve or decline it there. Until it answers, the page has no transaction from it.",
 }
 
+/** The same, for an attempt the local dev account sends, which asks no one. */
+const DEV_NOW = {
+	title: "The local dev account is sending the bridge",
+	body: "Nothing to approve. Until it answers, the page has no transaction from it.",
+}
+
+const walletNow = (m: BridgeMachine) => (m.attempt?.demo ? DEV_NOW : WALLET_NOW)
+
 function crossing(m: BridgeMachine): CrossingState {
 	if (m.step === "claimed") return "arrived"
 	return m.failure ? "stopped" : "moving"
@@ -44,7 +53,7 @@ function crossing(m: BridgeMachine): CrossingState {
 function NowPanel({ m }: { m: BridgeMachine }) {
 	const step = m.step as string
 	if (m.phase === "pending") return <PendingClaim />
-	const now = awaitsWallet(m) ? WALLET_NOW : NOW[step]
+	const now = awaitsWallet(m) ? walletNow(m) : NOW[step]
 	if (!now) return null
 	return (
 		<Callout tone="wait" busy role="status" title={now.title}>
@@ -194,6 +203,14 @@ const BATCH_NOW: Partial<Record<BatchStage, { title: string; body: string }>> = 
 
 function BatchSending({ m }: { m: BridgeMachine }) {
 	const n = m.batch?.picks.filter((p) => p.state === "picked").length ?? 0
+	if (awaitsWallet(m)) {
+		const now = walletNow(m)
+		return (
+			<Callout tone="wait" busy role="status" title={now.title}>
+				{now.body}
+			</Callout>
+		)
+	}
 	const sent = m.step === "submitted"
 	return (
 		<Callout
@@ -305,11 +322,25 @@ export function BatchFlight() {
 	)
 }
 
+/** What a stop says of the note on its own, whenever it came. */
+const NOTE_AT: Partial<Record<UiCode, string>> = {
+	UNCERTAIN: "May have left the pool",
+	REVERTED: "Still in the pool",
+	// An earlier transaction for the note waits for its receipt.
+	IN_FLIGHT: "Leaving the pool",
+	MINED_UNREAD: "Sent from the pool",
+	CONSUMED_ELSEWHERE: "Spent elsewhere",
+}
+
 /** Where the note stands: only a transaction known to have mined without reverting sent it. */
 function fromNote(m: BridgeMachine): string {
-	if (m.step === "prepared" || awaitsWallet(m)) return "Leaving the pool"
-	if (m.failure?.code === "UNCERTAIN") return "May have left the pool"
-	return m.failure?.code === "REVERTED" ? "Still in the pool" : "Sent from the pool"
+	const f = m.failure
+	if (f === null) return m.step === "prepared" || m.step === "submitted" ? "Leaving the pool" : "Sent from the pool"
+	const said = NOTE_AT[f.code]
+	if (said) return said
+	// Before the wallet was asked, nothing of this attempt went out; after, only a receipt says it went.
+	if (f.during === "preparing" || f.during === "prepared") return "Still in the pool"
+	return f.during === "submitted" ? "May have left the pool" : "Sent from the pool"
 }
 
 export function InFlight() {

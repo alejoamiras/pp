@@ -21,6 +21,11 @@ const disabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled
 const NOTE = 0x1001n
 /** The title while the wallet has not answered the bridge's send. */
 const WALLET_HAS_IT = "Your Ethereum wallet has the bridge"
+/** A step's status on the single note's stepper. */
+const stepStatus = (name: string) =>
+	within(screen.getByRole("list", { name: "Bridge steps" }))
+		.getByText(name)
+		.closest("li")?.dataset.status
 /** The Ethereum transaction mined; whether Aztec has a block past it yet depends on the blocks already advanced. */
 const landed = () =>
 	waitFor(() => expect(["mined", "claimable"]).toContain(screen.getByTestId("bridge-screen").dataset.step), { timeout: 3_000 })
@@ -511,6 +516,7 @@ describe("the bridge screen", () => {
 		await screen.findByText(WALLET_HAS_IT)
 		screen.getByText("Leaving the pool")
 		expect(screen.queryByText(/^Sent/)).toBeNull()
+		expect(stepStatus("Submitted")).toBe("current")
 		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
 		await waitFor(() => noteRow(NOTE).getByText("Bridge in progress"))
 		expect(noteRow(NOTE).queryByText("We can't see your transaction yet")).toBeNull()
@@ -566,6 +572,37 @@ describe("the bridge screen", () => {
 			expect(within(screen.getByTestId("bridge-screen")).getByTestId("pending-tx").textContent).toBe(hash)
 		})
 		for (const name of ["Send again", "Prove again", "Check again"]) expect(screen.queryByRole("button", { name })).toBeNull()
+		// Until its receipt, the transaction has not taken the note.
+		screen.getByText("Leaving the pool")
+		expect(screen.queryByText("Sent from the pool")).toBeNull()
+	})
+
+	test("a bridge from the dev account, before it answers, asks no one to approve it", async () => {
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				l1: { ...s.l1, demo: { address: DEV, ready: async () => {} } },
+				sessions: {
+					...s.sessions,
+					open: async (a) => ({
+						...(await s.sessions.open(a)),
+						submit: (_p, _a, hooks) => {
+							hooks.handoff()
+							return new Promise(() => {})
+						},
+					}),
+				},
+			}),
+		})
+		await signIn(app.user)
+		await connectAztec(app.user)
+		await openForm(app)
+		await app.user.click(screen.getByRole("button", OFFER))
+		await screen.findByTestId("demo-sender")
+		await submit(app)
+		await screen.findByText("The local dev account is sending the bridge")
+		expect(screen.queryByText(WALLET_HAS_IT)).toBeNull()
+		expect(screen.queryByText(/Approve or decline/)).toBeNull()
 	})
 
 	test("a record whose transaction is pending at the RPC shows IN_FLIGHT with its hash and offers no send", async () => {
@@ -719,6 +756,18 @@ describe("stops and blocks", () => {
 		await submit(app)
 		await expectStop(code, title, button)
 		expect(app.control.state().sent).toEqual({ l1: 0, aztec: 0 })
+	})
+
+	test.each([
+		["STALE", "Still in the pool"],
+		["SIMULATION_REVERTED", "Still in the pool"],
+		["CONSUMED_ELSEWHERE", "Spent elsewhere"],
+	] as const)("a submit that ends %s before the wallet is asked shows the note as %s", async (code, caption) => {
+		const app = await openBridge()
+		app.control.failNext("submit", code)
+		await submit(app)
+		await screen.findByText(caption)
+		expect(screen.queryByText("Sent from the pool")).toBeNull()
 	})
 
 	async function claimable(patch?: (s: DataSource) => DataSource) {
