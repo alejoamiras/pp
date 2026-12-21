@@ -1,0 +1,208 @@
+import { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
+import { type BridgeReceipt, type BridgeSession, parseStackManifest } from "@pp/bridge-core"
+import { PolicySignerRefused, SignerUnreachable } from "@pp/bridge-core/policy-signer"
+import type { TeePinResult } from "@pp/bridge-core/tee-pin"
+import { ValidityRequestError, type ValidityLink } from "@pp/bridge-core/validity-request"
+import type { Hex } from "viem"
+import { describe, expect, test, vi } from "vitest"
+import { A20, A32, MANIFEST } from "../../build/fixtures/stack-manifest"
+import { BridgeFailure } from "../errors"
+import type { AztecAddress } from "../stack-types"
+import type { WalletKind } from "../wallet/types"
+import { type ClaimToSeal, claimSealer, type SealerSeams, staleAnchor } from "./claim-s1"
+
+const PIN = { teeRegistry: A20("1e"), pcr0Hash: A32("3c"), teeL2Recipient: A32("1d") }
+const REGISTRY_ARGS = { admin: A32("1a"), poster: A32("1b"), birthIntake: A32("1c") }
+const SEALING = parseStackManifest({
+	...MANIFEST,
+	bridge: { ...MANIFEST.bridge, ...PIN, registryArgs: REGISTRY_ARGS, signer: { url: "http://127.0.0.1:40109" } },
+})
+const RECIPIENT = A32("2c") as AztecAddress
+const receipt = (nullifier: bigint): BridgeReceipt => ({ nullifier, leafIndex: nullifier }) as unknown as BridgeReceipt
+const [R1, R2] = [receipt(9n), receipt(10n)]
+
+/** The front's answer to `getAttestation`: a key whose address the pin read is asked about. */
+const ATTESTED = JSON.stringify({ ok: true, result: { userData: { publicKeyX: A32("4a"), publicKeyY: A32("4b") } } })
+const word = (n: string) => A32(n) as Hex
+const LINK = { registerIndex: 3n } as ValidityLink
+const KEY: TeePinResult = { ok: true, encKey: { x: word("5a"), y: word("5b") }, at: { number: 1n, hash: word("5c") }, local: true }
+const NODE_INFO = {
+	rollupVersion: 7,
+	l1ContractAddresses: { rollupAddress: A20("61"), inboxAddress: A20("62"), outboxAddress: A20("63") },
+}
+
+/**
+ * A sealer over fakes at each step; the anchor read fails with `anchorFailures` in turn, then answers a fresh anchor,
+ * and `publish` answers `answers` in turn, then a sealed payload.
+ */
+function sealerRig(
+	o: {
+		signer?: SealerSeams["signer"]
+		pin?: TeePinResult
+		answers?: unknown[]
+		anchorFailures?: unknown[]
+		link?: SealerSeams["link"]
+	} = {},
+) {
+	const answers = [...(o.answers ?? [])]
+	const anchorFailures = [...(o.anchorFailures ?? [])]
+	let anchors = 0
+	const anchor = vi.fn(async () => {
+		const failure = anchorFailures.shift()
+		if (failure !== undefined) throw failure
+		return { anchor: ++anchors } as never
+	})
+	const publish = vi.fn(async (_i: Parameters<NonNullable<SealerSeams["publish"]>>[0]) => {
+		const next = answers.shift()
+		if (next !== undefined) throw next
+		return new ExecutionPayload([], [], [], [])
+	})
+	const sealer = claimSealer(SEALING, {} as never, {
+		node: { getNodeInfo: async () => NODE_INFO } as never,
+		signer: o.signer ?? (async () => ATTESTED),
+		readPin: async () => o.pin ?? KEY,
+		link: o.link ?? (async () => LINK),
+		anchor,
+		publish,
+	})
+	if (!sealer) throw new Error("a manifest naming the signer gives a sealer")
+	const claim = (receipts: readonly BridgeReceipt[], claimInput?: ClaimToSeal["client"]["claimInput"]): ClaimToSeal => ({
+		client: { claimInput: claimInput ?? (async (_s, r) => ({ leafIndex: r.leafIndex }) as never) },
+		session: {} as BridgeSession,
+		receipts,
+		recipient: RECIPIENT,
+		claims: new ExecutionPayload([], [], [], []),
+	})
+	const seedOf = (call: number) => publish.mock.calls[call]?.[0].seed.toString()
+	return { sealer, claim, publish, anchor, seedOf }
+}
+
+const codeOf = (p: Promise<unknown>) =>
+	p.then(
+		() => "sealed",
+		(e: { code?: unknown }) => e.code,
+	)
+
+describe("the page's claims S1", () => {
+	test("a manifest naming no signer gives no sealer", () => {
+		expect(claimSealer(parseStackManifest(MANIFEST), {} as never)).toBeUndefined()
+	})
+
+	// Fails if a repeat of a claim the enclave already signed, or may have, asks it for another body: each claim has few
+	// signing attempts, and only the same request at the same anchor and seed is answered from memory without counting.
+	test("keeps one seed and anchor for a claim until it lands, and a seed is the transaction's output seed", async () => {
+		const r = sealerRig({ answers: [new PolicySignerRefused("BUSY")] })
+		expect(await codeOf(r.sealer.seal(r.claim([R1, R2])))).toBe("SIGNER_BUSY")
+		await r.sealer.seal(r.claim([R1, R2]))
+		expect(r.anchor).toHaveBeenCalledOnce()
+		expect(r.seedOf(1)).toBe(r.seedOf(0))
+		expect(r.publish.mock.calls[1]?.[0].anchor).toBe(r.publish.mock.calls[0]?.[0].anchor)
+		const seeded = r.publish.mock.calls[1]?.[0].claims.capsules.map((c) => c.data.map(String))
+		expect(seeded).toEqual([[r.seedOf(1)]])
+		// Another claim, or the same claims in another order, is another request.
+		await r.sealer.seal(r.claim([R2, R1]))
+		expect(r.seedOf(2)).not.toBe(r.seedOf(0))
+		r.sealer.landed(RECIPIENT, [R1, R2])
+		await r.sealer.seal(r.claim([R1, R2]))
+		expect([r.anchor.mock.calls.length, r.seedOf(3) === r.seedOf(0)]).toEqual([3, false])
+	})
+
+	// Fails if a seal that starts while another of the same claim is still preparing draws a seed of its own, which the
+	// enclave signs as another request, or if a failed anchor read stays kept.
+	test("concurrent seals of a claim share one seed and anchor, and a failed anchor read is read again", async () => {
+		const r = sealerRig({ anchorFailures: [new Error("the node is down")] })
+		const failed = await Promise.all([codeOf(r.sealer.seal(r.claim([R1]))), codeOf(r.sealer.seal(r.claim([R1])))])
+		expect(failed).toEqual(["NOT_SENT", "NOT_SENT"])
+		await Promise.all([r.sealer.seal(r.claim([R1])), r.sealer.seal(r.claim([R1]))])
+		expect(r.anchor).toHaveBeenCalledTimes(2)
+		expect(r.seedOf(1)).toBe(r.seedOf(0))
+	})
+
+	// Fails if the seed and anchor a claim keeps wait on one seal's own claim inputs, so that seal's failed read fails the
+	// next seal of the claim.
+	test("a retry seals after an earlier seal's claim inputs failed while the link was still loading", async () => {
+		let loaded = () => {}
+		const loading = new Promise<void>((resolve) => {
+			loaded = resolve
+		})
+		const r = sealerRig({ link: () => loading.then(() => LINK) })
+		const unread = async () => Promise.reject(new Error("the pool did not answer"))
+		expect(await codeOf(r.sealer.seal(r.claim([R1], unread)))).toBe("NOT_SENT")
+		const retry = codeOf(r.sealer.seal(r.claim([R1])))
+		loaded()
+		expect(await retry).toBe("sealed")
+	})
+
+	// Fails if a seal from a fresh session waits on the claim inputs of an earlier seal still reading them, and fails
+	// with that read.
+	test("a retry from a fresh session seals while an earlier session's claim inputs are still being read", async () => {
+		const r = sealerRig()
+		let unread = (_e: Error) => {}
+		const stale = r.sealer.seal(
+			r.claim(
+				[R1],
+				() =>
+					new Promise((_resolve, reject) => {
+						unread = reject
+					}),
+			),
+		)
+		const fresh = codeOf(r.sealer.seal(r.claim([R1])))
+		unread(new Error("the session was closed"))
+		expect(await Promise.all([codeOf(stale), fresh])).toEqual(["NOT_SENT", "sealed"])
+	})
+
+	// Fails if a claim stays bound to an anchor the node no longer holds its messages at, which no wallet can prove.
+	test("draws a new seed and anchor once the node no longer holds the claim's messages at the kept anchor", async () => {
+		const r = sealerRig({ answers: [new ValidityRequestError("MESSAGE_NOT_IN_ANCHOR")] })
+		expect(await codeOf(r.sealer.seal(r.claim([R1])))).toBe("NOT_SENT")
+		await r.sealer.seal(r.claim([R1]))
+		expect(r.anchor).toHaveBeenCalledTimes(2)
+		expect(r.seedOf(1)).not.toBe(r.seedOf(0))
+	})
+
+	// Fails if the signer's refusal, or its answer for another request, reaches the page as anything but a refusal that
+	// sent nothing, in words the page shows.
+	test("names the signer's, the pin's and the link's failures in the page's codes", async () => {
+		const refusing = (error: string) => async () => JSON.stringify({ ok: false, error })
+		const cases: [string, Parameters<typeof sealerRig>[0], string][] = [
+			["an unreachable front", { signer: async () => Promise.reject(new SignerUnreachable()) }, "SIGNER_UNREACHABLE"],
+			["a claim out of attempts", { signer: refusing("CAP_REACHED") }, "SIGNER_CAP_REACHED"],
+			["an enclave without its chain", { signer: refusing("UNAVAILABLE") }, "SIGNER_BUSY"],
+			["any other refusal", { signer: refusing("POLICY_REFUSED") }, "SIGNER_REFUSED"],
+			["a refusal named like an object's own key", { signer: refusing("constructor") }, "SIGNER_REFUSED"],
+			["a key the pin refuses", { pin: { ok: false, refusal: "PCR0_REFUSED" } }, "SIGNER_UNPINNED"],
+			["an L1 RPC that fails the pin read", { pin: { ok: false, refusal: "L1_UNAVAILABLE" } }, "RPC_FAILED"],
+			["an S1 for another request", { answers: [new ValidityRequestError("S1_INVALID")] }, "SIGNER_REFUSED"],
+			["an S1 by an unregistered key", { answers: [new ValidityRequestError("SIGNER_UNREGISTERED")] }, "SIGNER_UNPINNED"],
+			["a hub the node does not derive", { answers: [new ValidityRequestError("INSTANCE_MISMATCH")] }, "DEPLOYMENT_MISMATCH"],
+			["a witness at another leaf", { answers: [new ValidityRequestError("NODE_INCONSISTENT")] }, "RPC_INCONSISTENT"],
+			["a bridge read's coded failure", { answers: [new BridgeFailure("RPC_FAILED")] }, "RPC_FAILED"],
+			["an uncoded failure", { answers: [new Error("fetch failed")] }, "NOT_SENT"],
+		]
+		for (const [what, o, code] of cases) {
+			const r = sealerRig(o)
+			expect(await codeOf(r.sealer.seal(r.claim([R1]))), what).toBe(code)
+		}
+	})
+
+	// Fails if a wallet behind the S1's anchor, which proves nothing and sends nothing, reads as a send that may be out, or
+	// if any other failure, or one from a kind of wallet it was not measured on, reads as nothing sent.
+	test("reads a wallet behind the S1's anchor as nothing sent only in the shape measured on the iframe wallet", async () => {
+		const message = (m: string) => `Error: Assertion failed: ${m}`
+		const wrapped = (m: string) => new Error(JSON.stringify(message(m)))
+		const BEHIND = "Last archive block number is smaller than the block number we want to prove against"
+		expect((await staleAnchor(wrapped(BEHIND), "web"))?.code).toBe("CLAIM_ANCHOR_STALE")
+		expect(await staleAnchor(wrapped("S1 anchor not in this transaction's archive"), "web")).toMatchObject({
+			code: "CLAIM_ANCHOR_STALE",
+		})
+		const unproven: [unknown, WalletKind][] = [
+			[wrapped(BEHIND), "extension"],
+			[new Error(message(BEHIND)), "web"],
+			[new Error(JSON.stringify("socket hang up"), { cause: wrapped(BEHIND) }), "web"],
+			[wrapped("No non-nullified L1 to L2 message found"), "web"],
+			["a string", "web"],
+		]
+		for (const [err, kind] of unproven) expect(await staleAnchor(err, kind)).toBeUndefined()
+	})
+})

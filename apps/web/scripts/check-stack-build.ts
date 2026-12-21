@@ -1,11 +1,13 @@
 /**
- * Four builds into disposable directories under `~/.cache/pp/`: a stack build of a synthetic local
- * manifest (`PP_STACK_MANIFEST`: adapters behind `#data`, the real connector), a stack build of a
- * synthetic remote one, a testnet build of the fixture deployment file, and the plain fixture build.
+ * Five builds into disposable directories under `~/.cache/pp/`: a stack build of a synthetic local
+ * manifest (`PP_STACK_MANIFEST`: adapters behind `#data`, the real connector), one of the same manifest naming the
+ * enclave signer, a stack build of a synthetic remote one, a testnet build of the fixture deployment file, and the
+ * plain fixture build.
  * It passes only when every build succeeds, the fixture guard reports it ran in each stack-mode build
  * (a guard that silently stopped running fails here too), no output file carries a manifest field the target leaves out (the bot's accounts hold a
  * sentinel each), and the demo sender is in the local stack build alone: its sentinel and address
- * there, neither anywhere else, and the dev account's key and the anvil mnemonic in no build at all.
+ * there, neither anywhere else, and the dev account's key and the anvil mnemonic in no build at all. Only the build
+ * naming the signer bundles the claims S1's sealing, and its connect-src names the signer's front.
  * The testnet build must carry no value of the file's `expected` section and connect to its node and
  * L1 RPC alone. No build carries the mark of the test recipient that only end-to-end specs and tests may load, and
  * the seal guard reports from every build, with the page's workers among what it checked in each stack-mode one.
@@ -22,6 +24,7 @@ import { GUARD_PASSED, sealGuardLine, TARGET_FILE } from "../src/build/plugins.t
 import { sponsoredFpcAddress } from "../src/build/sponsored-fpc.ts"
 import { testnetTarget } from "../src/build/testnet.ts"
 import { DEMO_SENDER_SENTINEL } from "../src/data/adapters/demo-sender.ts"
+import { CLAIM_S1_SENTINEL } from "../src/data/adapters/claim-s1.ts"
 import { EXIT_COSIGNER_SENTINEL } from "../src/data/adapters/exit-cosigner.ts"
 import { APP_ROOT, bunRun, envWithout, scratchDir } from "./proc"
 
@@ -70,10 +73,26 @@ const REMOTE_MANIFEST = {
 	bot: { ...LOCAL_MANIFEST.bot, url: "https://bot.invalid" },
 }
 
+/** The local stack's experimental generation: its claims seal an S1 to the enclave signer the manifest names. */
+const SEALING_MANIFEST = {
+	...LOCAL_MANIFEST,
+	bridge: {
+		...LOCAL_MANIFEST.bridge,
+		teeRegistry: A20("0d"),
+		pcr0Hash: A32("0e"),
+		teeL2Recipient: A32("1f"),
+		registryArgs: { admin: A32("1a"), poster: A32("1b"), birthIntake: A32("1c") },
+		signer: { url: "http://127.0.0.1:18900" },
+	},
+}
+
 /** Pinned endpoints and made-up contracts; an `expected` value in any output file is a leak. */
 const TESTNET_FILE = join(APP_ROOT, "src", "build", "fixtures", "testnet-own.json")
 
-type Kind = "local" | "remote" | "testnet" | "fixture"
+type Kind = "local" | "sealing" | "remote" | "testnet" | "fixture"
+/** The builds of a local stack manifest, which carry the demo sender and the exit cosigner. */
+const isLocal = (kind: Kind) => kind === "local" || kind === "sealing"
+const MANIFESTS = { local: LOCAL_MANIFEST, sealing: SEALING_MANIFEST, remote: REMOTE_MANIFEST }
 type Output = { file: string; text: string }
 
 /** Every emitted file, lazy chunks and workers included, as lower-cased text. */
@@ -85,14 +104,21 @@ function outputOf(dist: string): Output[] {
 
 const holding = (files: Output[], needle: string) => files.filter((f) => f.text.includes(needle.toLowerCase())).map((f) => f.file)
 
-function checkStackOutput(dist: string, files: Output[], manifest: typeof LOCAL_MANIFEST): void {
+function checkStackOutput(dist: string, files: Output[], manifest: typeof LOCAL_MANIFEST & { bridge: { signer?: { url: string } } }): void {
 	for (const [field, value] of Object.entries(SENTINELS)) {
 		const found = holding(files, value.slice(2))
 		if (found.length > 0) throw new Error(`bot.${field} leaked into ${found.join(", ")}`)
 	}
 	const csp = (JSON.parse(readFileSync(join(dist, "security-headers.json"), "utf8")) as Record<string, string>)["Content-Security-Policy"]
-	for (const origin of [manifest.bot.url, manifest.pool.aspApiUrl])
+	for (const origin of [manifest.bot.url, manifest.pool.aspApiUrl, ...(manifest.bridge.signer ? [manifest.bridge.signer.url] : [])])
 		if (!csp?.includes(new URL(origin).origin)) throw new Error(`connect-src does not name ${origin}: ${csp}`)
+}
+
+/** The page's claims S1: only the build whose manifest names the enclave signer bundles its sealing, never its stub. */
+function checkClaimS1(kind: Kind, files: Output[]): void {
+	const found = holding(files, CLAIM_S1_SENTINEL)
+	if (kind === "sealing" && found.length === 0) throw new Error("the sealing build lost the claims S1's sealing")
+	if (kind !== "sealing" && found.length > 0) throw new Error(`the ${kind} build carries the claims S1's sealing: ${found.join(", ")}`)
 }
 
 /**
@@ -108,9 +134,8 @@ function checkDemoSender(kind: Kind, files: Output[]): void {
 	const markers = { sentinel: DEMO_SENDER_SENTINEL, address: DEMO_SENDER_ADDRESS.slice(2) }
 	for (const [what, needle] of Object.entries(markers)) {
 		const found = holding(files, needle)
-		if (kind === "local" && found.length === 0) throw new Error(`the local stack build lost the demo sender's ${what}`)
-		if (kind !== "local" && found.length > 0)
-			throw new Error(`the ${kind} build carries the demo sender's ${what}: ${found.join(", ")}`)
+		if (isLocal(kind) && found.length === 0) throw new Error(`the ${kind} stack build lost the demo sender's ${what}`)
+		if (!isLocal(kind) && found.length > 0) throw new Error(`the ${kind} build carries the demo sender's ${what}: ${found.join(", ")}`)
 	}
 }
 
@@ -127,8 +152,8 @@ function checkExitCosigner(kind: Kind, files: Output[]): void {
 	}
 	for (const [what, needle] of Object.entries(markers)) {
 		const found = holding(files, needle)
-		if (kind === "local" && found.length === 0) throw new Error(`the local stack build lost the exit cosigner's ${what}`)
-		if (kind !== "local" && found.length > 0)
+		if (isLocal(kind) && found.length === 0) throw new Error(`the ${kind} stack build lost the exit cosigner's ${what}`)
+		if (!isLocal(kind) && found.length > 0)
 			throw new Error(`the ${kind} build carries the exit cosigner's ${what}: ${found.join(", ")}`)
 	}
 }
@@ -160,7 +185,7 @@ function command(kind: Kind, work: string, dist: string): { args: string[]; env:
 	if (kind === "testnet")
 		return { args: ["build", "--", "--mode", "testnet", "--outDir", dist], env: { ...env, PP_DEPLOYMENT: TESTNET_FILE } }
 	const file = join(work, `${kind}.json`)
-	writeFileSync(file, JSON.stringify(kind === "local" ? LOCAL_MANIFEST : REMOTE_MANIFEST))
+	writeFileSync(file, JSON.stringify(MANIFESTS[kind]))
 	return {
 		args: ["build:local", "--", "--outDir", dist],
 		env: { ...env, PP_DATA: "stack", PP_STACK_MANIFEST: file, PP_WEB_WALLETS: "http://127.0.0.1:18081/?profile=plain" },
@@ -178,6 +203,7 @@ async function build(kind: Kind, work: string): Promise<string[]> {
 	const files = outputOf(dist)
 	checkDemoSender(kind, files)
 	checkExitCosigner(kind, files)
+	checkClaimS1(kind, files)
 	const recipient = holding(files, TEST_RECIPIENT_MARK)
 	if (recipient.length > 0) throw new Error(`the ${kind} build carries the test recipient's mark: ${recipient.join(", ")}`)
 	const seal = sealGuardLine(out, kind, kind !== "fixture")
@@ -185,7 +211,7 @@ async function build(kind: Kind, work: string): Promise<string[]> {
 	const line = out.split("\n").find((l) => l.includes(GUARD_PASSED))
 	if (!line) throw new Error(`the ${kind} stack build passed but the fixture guard never reported:\n${out}`)
 	if (kind === "testnet") await checkTestnetOutput(dist, files)
-	else checkStackOutput(dist, files, kind === "local" ? LOCAL_MANIFEST : REMOTE_MANIFEST)
+	else checkStackOutput(dist, files, MANIFESTS[kind])
 	return [seal, `${kind}: ${line.trim()}`]
 }
 
@@ -193,7 +219,7 @@ async function main(): Promise<void> {
 	const work = scratchDir("stack-build")
 	try {
 		// Every build settles before the scratch directory goes, failed ones included.
-		const results = await Promise.allSettled((["local", "remote", "testnet", "fixture"] as const).map((k) => build(k, work)))
+		const results = await Promise.allSettled((["local", "sealing", "remote", "testnet", "fixture"] as const).map((k) => build(k, work)))
 		const failed = results.find((r) => r.status === "rejected")
 		if (failed) throw failed.reason
 		for (const r of results) if (r.status === "fulfilled") for (const line of r.value) console.log(line)
@@ -201,8 +227,9 @@ async function main(): Promise<void> {
 		console.log(
 			"testnet build: its receipt and header set are its target's; connect-src names the node and the L1 RPC alone; no expected value or description in the output",
 		)
-		console.log("demo sender: sentinel and address in the local stack build only; no build holds its key or the anvil mnemonic")
-		console.log("exit cosigner: sentinel, dev enclave key and encryption point in the local stack build only")
+		console.log("demo sender: sentinel and address in the local stack builds only; no build holds its key or the anvil mnemonic")
+		console.log("exit cosigner: sentinel, dev enclave key and encryption point in the local stack builds only")
+		console.log("claims S1: its sealing in the build whose manifest names the enclave signer only, whose connect-src names it")
 		console.log("test recipient: its mark in no build; the seal guard passed every build, page and workers")
 	} finally {
 		rmSync(work, { recursive: true, force: true })

@@ -9,7 +9,9 @@
  * through the Aztec wallet of the connection it is bound to. The journal lives in the page's storage
  * under this app's own prefix, so `forget` can delete it without the session's keys.
  */
+import { claimSealer } from "#claim-s1"
 import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
+import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import {
 	type BatchItem,
 	type BridgeClient,
@@ -41,7 +43,7 @@ import {
 } from "viem"
 import type { DepositTarget, StackManifestJson } from "../../build/target"
 import { registeredBy } from "../capabilities"
-import { SPONSORED_CALLS_PER_TX } from "../chunks"
+import { CLAIMS_PER_TX } from "../../target"
 import { BridgeFailure, type UiCode } from "../errors"
 import { loadOnce } from "../lazy"
 import { parseAztecAddress } from "../parse"
@@ -61,7 +63,8 @@ import type {
 } from "../ports"
 import type { AztecAddress, BridgeRecordView, RecoveredView } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
-import { type AztecDeps, boundTo, grantedPayload, sendThroughWallet, sponsoredBatch } from "./aztec"
+import { type AztecDeps, type AztecSend, boundTo, grantedPayload, sendThroughWallet, sponsoredBatch } from "./aztec"
+import type { ClaimSealer } from "./claim-s1"
 import { PROVED_CIRCUIT } from "./circuit"
 import { type DepositDeps, depositPort, depositTerms } from "./deposit"
 import type { StackL1 } from "./l1"
@@ -104,6 +107,8 @@ export interface SessionDeps {
 	open?: typeof openBridgeSession
 	prepare?: typeof prepareBridgeSpend
 	client?: BridgeClient
+	/** Tests pass their own; otherwise `#claim-s1`'s for the manifest, which seals only where it names the enclave signer. */
+	sealer?: ClaimSealer
 }
 
 /** bridge-core's journal store, inside the app's prefix. */
@@ -190,6 +195,8 @@ interface Ctx {
 	proofs: WeakMap<Proved, { spend: PreparedBridgeSpend; attempt: Attempt }>
 	timing: ClientTiming
 	warm: () => Promise<void>
+	/** Present exactly where the build's claims publish an S1. */
+	sealer: ClaimSealer | undefined
 }
 
 /** The pool client's refusals of a keystore this app cannot register in, in the page's codes. */
@@ -389,8 +396,8 @@ async function assertUnclaimed(c: Ctx, chunk: readonly { id: string; receipt: Br
 }
 
 async function claimBatch(c: Ctx, ids: readonly string[], on: ClaimHooks, { from, amounts }: ClaimChecked): Promise<Sent> {
-	if (ids.length === 0 || ids.length > SPONSORED_CALLS_PER_TX || new Set(ids).size !== ids.length)
-		throw new RangeError(`a claim batch carries 1 to ${SPONSORED_CALLS_PER_TX} distinct records`)
+	if (ids.length === 0 || ids.length > CLAIMS_PER_TX || new Set(ids).size !== ids.length)
+		throw new RangeError(`a claim batch carries 1 to ${CLAIMS_PER_TX} distinct records`)
 	const known = await Promise.all(ids.map((id) => knownOrRead(c, id)))
 	const to = (known[0] as Known).recipient
 	if (known.some((k) => k.recipient !== to)) throw new RangeError("a claim batch claims to one recipient")
@@ -408,8 +415,29 @@ async function claimBatch(c: Ctx, ids: readonly string[], on: ClaimHooks, { from
 	// The SponsoredFPC a single claim pays through, from bridge-core's own derivation. Each claim brought its own
 	// output seed; the transaction carries one.
 	const batch = await sponsoredBatch(appAddress((await sponsoredFpcAddress()).toString()), parts)
-	const payload = withOneOutputSeed(batch, SdkAddress.fromStringUnsafe(c.deps.aztec.deployment.token))
-	return sendThroughWallet(c.deps.aztec, { epoch: on.epoch, from, payload, contracts: registeredBy("claim"), handoff: on.handoff })
+	const receipts = known.map((k) => k.receipt)
+	const payload = c.sealer
+		? await c.sealer.seal({ client: c.client, session: c.s, receipts, recipient: from, claims: batch })
+		: withOneOutputSeed(batch, SdkAddress.fromStringUnsafe(c.deps.aztec.deployment.token))
+	return sendClaims(c, on, from, receipts, payload)
+}
+
+/**
+ * One claim transaction through the wallet. Where it publishes an S1, a wallet that cannot prove its anchor sent
+ * nothing, and a landed one frees the claims' kept seed and anchor.
+ */
+async function sendClaims(
+	c: Ctx,
+	on: ClaimHooks,
+	from: AztecAddress,
+	receipts: readonly BridgeReceipt[],
+	payload: ExecutionPayload,
+): Promise<Sent> {
+	const sealer = c.sealer
+	const send: AztecSend = { epoch: on.epoch, from, payload, contracts: registeredBy("claim"), handoff: on.handoff }
+	const sent = await sendThroughWallet(c.deps.aztec, sealer ? { ...send, unsent: (err, kind) => sealer.unsent(err, kind) } : send)
+	if (sent.status === "success") sealer?.landed(from, receipts)
+	return sent
 }
 
 function batchPort(c: Ctx, live: () => void): BatchPort {
@@ -472,14 +500,10 @@ function stackSession(c: Ctx): Session {
 			if (recipient !== from || receipt.amount !== amounts[0]) throw new BridgeFailure("NOT_CLAIMABLE")
 			// As in a batch: only an empty sponsor is sure to refuse the fee limit the wallet will declare.
 			await c.client.checkSponsor(0n)
-			const payload = await c.client.claimPayload(s, receipt)
-			return sendThroughWallet(deps.aztec, {
-				epoch: on.epoch,
-				from: recipient,
-				payload,
-				contracts: registeredBy("claim"),
-				handoff: on.handoff,
-			})
+			const claims = await c.client.claimPayload(s, receipt)
+			const receipts = [receipt]
+			const payload = c.sealer ? await c.sealer.seal({ client: c.client, session: s, receipts, recipient, claims }) : claims
+			return sendClaims(c, on, recipient, receipts, payload)
 		},
 		records: () => records(c),
 		recover: (recipient) => recover(c, recipient),
@@ -524,6 +548,8 @@ export function stackSessions(deps: SessionDeps): SessionPort {
 	const deposit = terms && { terms, manifest: { asset: getAddress(asset), entrypoint, poolVault, portal: bridge.portal } }
 	// Once per port, which the page makes once: every sign-in shares the files' first check.
 	const warm = loadOnce(() => warmUp(deps.artifacts))
+	// One per port too: the kept seeds and anchors outlive a sign-out, as the claims they belong to do.
+	const sealer = deps.sealer ?? claimSealer(manifest, deps.reads)
 	return {
 		async open({ owner, sign }) {
 			const signature = await sign(secretDerivationTypedData(owner))
@@ -539,6 +565,7 @@ export function stackSessions(deps: SessionDeps): SessionPort {
 				proofs: new WeakMap(),
 				timing,
 				warm,
+				sealer,
 			})
 		},
 		// A mined bridge stays recoverable from the signature and the chain; an unmined record goes with the journal.

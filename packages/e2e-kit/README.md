@@ -119,12 +119,17 @@ would wait forever on an L1→L2 message. On the sandbox the `test` fixture keep
 worker's life, the same nudge the integration harness uses; the local stack keeps its own. This is
 the one place the suite differs from a real network.
 
+`PP_E2E_EXPERIMENTAL=1` (`PP_E2E_EXPERIMENTAL=1 bun run --cwd apps/web e2e`) boots the experimental
+generation instead (`stack.ts up <state> --page-origin <app origin>`), whose enclave signer's front
+admits the run's app origin alone, and runs the specs under `apps/web/e2e/experimental`, which no
+other run lists.
+
 ## CI
 
 `pr-quick.yml` builds the test wallet against `fixtures/build-artifacts` on every change the kit can
 see. `web.yml` runs the browser suite in stack mode on every change the app or the kit can see, in two
 shards balanced by `shard-durations.json`, each with its own local stack; shard 1 also runs the testnet
-server checks.
+server checks. Beside them, a job of its own runs the experimental specs on the experimental generation.
 
 ## Real wallet
 

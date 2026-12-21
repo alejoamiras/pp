@@ -16,7 +16,8 @@
 		"paths": {
 			"#data": ["./src/data/fixtures/index.ts"],
 			"#demo-sender": ["./src/data/adapters/demo-sender.ts"],
-			"#exit-cosigner": ["./src/data/adapters/exit-cosigner.ts"]
+			"#exit-cosigner": ["./src/data/adapters/exit-cosigner.ts"],
+			"#claim-s1": ["./src/data/adapters/claim-s1.ts"]
 		}
 	},
 	"include": ["src", "scripts", "e2e", "vite.config.ts", "vitest.config.ts"]
