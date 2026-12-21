@@ -108,6 +108,16 @@ describe("verifiedAspRecord: the signed ASP record and lists a client checks bef
 		expect(verifiedAspRecord({ signed: inherited, lists: { pool: POOL, birth: BIRTH } }, TRUST, ANCHOR_TIME).liveness).toEqual(signed())
 	})
 
+	it("takes a record signed before the registry's first post, at its sequence 0, from its wire form to the enclave's check", () => {
+		const x = served({ record: { sequence: 0n } })
+		expect(parseSignedAspLists(JSON.parse(serializeSignedAspLists(x)))).toEqual(x)
+		const { liveness, snapshot } = verifiedAspRecord(x, TRUST, ANCHOR_TIME)
+		expect(snapshot.sequence).toBe(0n)
+		const path = pathFor(snapshot, 12n)
+		expect(path).not.toBeNull()
+		expect(enclaveCode(liveness, TRUST, ANCHOR_TIME, [member(12n, path as LabelPath)])).toBeUndefined()
+	})
+
 	it("reports each of the enclave's record refusals under POLICY_REFUSED, with the enclave's code", () => {
 		const cases: [string, SignedAspLists, Partial<AspRecordTrust>, string][] = [
 			["a zero window", served(), { windowSec: 0n }, "S1_ASP_WINDOW"],
@@ -166,7 +176,6 @@ describe("parseSignedAspLists: the version-1 wire form", () => {
 			["a number that is no string", changed((o) => (o.signed.signedAt = 1))],
 			["a leading zero", changed((o) => (o.signed.record.sequence = "07"))],
 			["a sequence past u64", changed((o) => (o.signed.record.sequence = (1n << 64n).toString()))],
-			["a sequence of 0", changed((o) => (o.signed.record.sequence = "0"))],
 			["a root at p", changed((o) => (o.signed.record.root = BN254_P.toString()))],
 			["a 64-byte signature", changed((o) => (o.signed.signature = o.signed.signature.slice(0, -2)))],
 			["a leaf of 0", changed((o) => (o.lists.pool[0] = "0"))],
@@ -182,9 +191,7 @@ describe("parseSignedAspLists: the version-1 wire form", () => {
 
 	it("reads back the committed record vectors and the claims-world fixture's record, and the vectors' signatures pass", async () => {
 		const path = fileURLToPath(new URL("../../../../bridge-spec/vectors/asp-record-v1.json", import.meta.url))
-		const vectors = (JSON.parse(readFileSync(path, "utf8")) as { cases: Record<string, string>[] }).cases.filter(
-			(c) => c.sequence !== "0",
-		)
+		const vectors = (JSON.parse(readFileSync(path, "utf8")) as { cases: Record<string, string>[] }).cases
 		const fixture = (await withEveryPart(await claimsWorld({ hub: tokenBridgeHubArtifact, token: labelledTokenArtifact }))).asp
 			?.liveness
 		expect(vectors.length).toBeGreaterThan(0)

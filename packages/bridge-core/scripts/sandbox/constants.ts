@@ -54,11 +54,18 @@ export const sandboxChain = (rpcUrl: string) =>
 export const lc = (v: string) => v.toLowerCase() as Address
 
 /**
- * The ASP key a local network's registries are deployed with, by address, and their window. The key is public and
- * deterministic, as nothing it signs leaves a local network; 900 s exceeds the bot's default sign cadence, inclusion
- * margin and checkpoint lag (660 s).
+ * The local networks' ASP private key: public and deterministic, as nothing it signs leaves a local network. Off chain
+ * 31337, the stack manifest's schema, testnet's deployment schema and `assertDeployable` refuse a registry pinning its
+ * address (`LOCAL_ASP_SIGNER`), and local-stack's `localAspSigning` refuses to sign with it. `startBot` does not check:
+ * a record it signs for another chain names that chain in its digest, which only such a registry would accept.
  */
-export const LOCAL_ASP = { aspSigner: lc(privateKeyToAddress(keccak256(stringToHex("pp.local.asp-key.v1")))), aspWindowSec: 900 }
+export const LOCAL_ASP_KEY = keccak256(stringToHex("pp.local.asp-key.v1"))
+
+/**
+ * The ASP key a local network's registries are deployed with, by address, and their window; 900 s exceeds the bot's
+ * default sign cadence, inclusion margin and checkpoint lag (660 s).
+ */
+export const LOCAL_ASP = { aspSigner: lc(privateKeyToAddress(LOCAL_ASP_KEY)), aspWindowSec: 900 }
 
 /** `LOCAL_ASP` as the registry constructor's last two arguments. */
 export const localAspArgs = (): [EthAddress, number] => [EthAddress.fromString(LOCAL_ASP.aspSigner), LOCAL_ASP.aspWindowSec]

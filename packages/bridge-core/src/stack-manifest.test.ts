@@ -98,6 +98,17 @@ describe("stack manifest", () => {
 		expect(parseStackManifest(JSON.parse(text))).toEqual(m)
 	})
 
+	it("reads a bot block with or without its ASP record file, and refuses one that names any path but a bare file", () => {
+		const bot = decoded(FULL).bot as object
+		const withFile = { ...decoded(FULL), bot: { ...bot, aspRecordFile: "asp-record.json" } }
+		expect(parseStackManifest(withFile).bot).toMatchObject({ aspRecordFile: "asp-record.json" })
+		expect(parseStackManifest(decoded(FULL)).bot).not.toHaveProperty("aspRecordFile")
+		for (const name of ["../asp-record.json", "/tmp/asp-record.json", "runs/asp-record.json", ".asp.json", "asp-record.txt", ""])
+			expect(() => parseStackManifest({ ...decoded(FULL), bot: { ...bot, aspRecordFile: name } }), name).toThrow(
+				"bot.aspRecordFile: expected a bare lower-case .json file name",
+			)
+	})
+
 	it("writes bigints as decimal strings, and refuses to write a manifest it would not read", () => {
 		expect(decoded(FULL).bridge).toMatchObject({ deployBlock: "18446744073709551617" })
 		expect(() => serializeStackManifest({ ...POOL_ONLY, l1Rpc: "http://10.0.0.5:8545" })).toThrow("l1Rpc: chain 31337")
