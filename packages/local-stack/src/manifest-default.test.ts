@@ -3,6 +3,7 @@ import { serializeStackManifest } from "@pp/bridge-core"
 import { localTeePin } from "@pp/bridge-core/local-tee"
 import { LOCAL_ASP } from "@pp/bridge-core/sandbox"
 import { expect, test } from "vitest"
+import { ASP_RECORD_FILE } from "./asp-signing.ts"
 import { buildManifest, type ManifestInputs } from "./manifest.ts"
 
 const addr = (n: number) => `0x${n.toString(16).padStart(40, "0")}` as const
@@ -29,7 +30,7 @@ const DEFAULT: ManifestInputs = {
 		symbolWord: word(15),
 		...localTeePin(addr(16)),
 	},
-	bot: { url: "http://127.0.0.1:19002", poster: word(12), birthIntake: word(13) },
+	bot: { url: "http://127.0.0.1:19002", poster: word(12), birthIntake: word(13), aspRecordFile: ASP_RECORD_FILE },
 }
 
 const FIXTURE = new URL("../test/fixtures/default-manifest.json", import.meta.url)
