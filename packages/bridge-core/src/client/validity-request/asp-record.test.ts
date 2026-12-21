@@ -134,6 +134,8 @@ describe("verifiedAspRecord: the signed ASP record and lists a client checks bef
 		expect(verified(served({ signedAt: last, record: { rootTime: last } }))).toBeUndefined()
 		const late = served({ signedAt: last - 1n, record: { rootTime: last - 1n } })
 		expect([verified(late), enclaveCode(late.signed, TRUST, ANCHOR_TIME)]).toEqual(["ASP_RECORD_MARGIN", undefined])
+		const full = ANCHOR_TIME - WINDOW
+		expect(verified(served({ signedAt: full, record: { rootTime: full } }), { marginSec: 0n })).toBeUndefined()
 		const lastSecond = served({ signedAt: ANCHOR_TIME - 1n, record: { rootTime: ANCHOR_TIME - 1n } })
 		expect(verified(lastSecond, { marginSec: WINDOW - 1n })).toBeUndefined()
 		expect([verified(served(), { marginSec: WINDOW }), verified(served(), { marginSec: -1n })]).toEqual([
