@@ -2110,6 +2110,7 @@ describe("narrowed gates", () => {
 		expect(gatedBy(filtersOf("nightly.yml")["enclave-reproducible"] ?? [])(nested)).toBe(true)
 		// gen-remappings resolves the L1 artifacts through bridge-core's manifest, which no import walk names.
 		expect(gatedBy(filtersOf("nightly.yml")["bridge-l1-fuzz-invariant"] ?? [])("packages/bridge-core/package.json")).toBe(true)
+		expect(gatedBy(filtersOf("nightly.yml")["web-properties"] ?? [])("apps/web/bunfig.toml")).toBe(true)
 		expect(configList("include: ['a/**']", "include")).toEqual(["a/**"])
 		expect(() => collected({ label: "bun test", dir: ".", include: [BUN_TEST_FILE], exclude: [], filters: [] })).not.toThrow()
 		expect(collected({ label: "bun test", dir: ".", include: ["scripts/ci-cd/*.test.ts"], exclude: [], filters: [] })).toContain(
