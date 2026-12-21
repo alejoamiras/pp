@@ -11,7 +11,7 @@ import { callPayload, sponsored } from "../../../src/client/payload"
 import { settleRequestFor } from "../../../src/client/settle-request"
 import type { ExitTicket } from "../../../src/client/types"
 import { type Account, account, device, labelRows, send, sender } from "./support/actors"
-import { exitKit, freshPayee } from "./support/exit-kit"
+import { exitKit, freshPayee, oneTransaction } from "./support/exit-kit"
 import {
 	type Answer,
 	claimedWithS1,
@@ -99,41 +99,58 @@ async function groupEnds(pid: number): Promise<void> {
 describe("the policy signer's recovery, out of process", () => {
 	// The notes' preimages come from the harness's read of the restored PXE (`rediscovered`), not from a product path: no
 	// wallet or page in this repository builds an exit for a restored account.
-	it("TR1 a wallet restored from keys alone rediscovers its notes under the discovery pin, each kept only on its S1 from the node; with the notes the harness reads from it, it ragequits and settles", async () => {
+	it("TR1 a wallet restored from keys alone rediscovers its notes under the discovery pin, each kept only on its S1 from the node; with the notes the harness reads from it, it ragequits and settles", async ({
+		onTestFinished,
+	}) => {
 		await k.timed("TR1", async () => {
 			const signer = await kept(policySigner(k.m))
 			// Four claims, so two claim transactions: notes of two creating transactions.
 			const { client, holder, label, notes } = await claimedWithS1(k, signer, 100n, [30n, 20n, 10n, 5n])
-			const restored = await device(k.m, "policy-recovery-restored")
-			try {
-				const again = await account(restored, holder.secret)
-				expect(again.address.equals(holder.address)).toBe(true)
-				const { link } = await linkOn(k)
-				// Before anything syncs the token in the new store: outputs a sync stores unpinned go unchecked.
-				await pinDiscovery(restored.wallet, restored.token, link.core)
-				expect(await labelRows(restored, again.address)).toEqual(await labelRows(k.dev(), holder.address))
-				const found = await rediscovered(restored, again)
-				expect(byCreation(found)).toEqual(byCreation(notes))
-				expect(new Set(found.map((s) => s.t0.toString())).size).toBe(2)
-				expect(await discoveryPinOf(restored.wallet, restored.token)).toEqual(discoveryPinFor(link.core))
+			// A claim with no S1 to the same holder, under another deposit's label: unpinned discovery keeps its note.
+			const bare = await k.bridged(100n, [7n], holder)
+			await send(
+				k.dev(),
+				holder.address,
+				oneTransaction(await Promise.all(bare.receipts.map((r) => bare.client.claimPayload(bare.session, r)))),
+			)
+			expect(bare.label).not.toBe(label)
+			expect(new Map(await labelRows(k.dev(), holder.address))).toEqual(
+				new Map([
+					[label, 65n],
+					[bare.label, 7n],
+				]),
+			)
 
-				const payee = freshPayee()
-				const c = await k.settleContext()
-				const {
-					tickets: [ticket],
-				} = await ragequitWithS1(k, signer, { dev: restored, holder: again, notes: found, label, payee, amounts: [10n] })
-				await k.until(client, ticket!, "ready")
-				const proof = (await k.witness(ticket!))!
-				const cosign = cosigned(
-					await signer.cosignSettleOnceFinal(await settleRequestFor(c, ticket!, proof.at)),
-					"the restored ragequit",
-				)
-				expect(await settle(c, ticket!, proof, cosign)).toBe("success")
-				expect(await k.balanceOf(payee)).toBe(10n)
-				expect(await client.exitStatus(ticket!)).toBe("settled")
-			} finally {
-				await restored.stop()
-			}
+			const opening = device(k.m, "policy-recovery-restored")
+			// Registered before the first await, so a timeout while it opens still stops it once it is up.
+			onTestFinished(async () => (await opening.catch(() => undefined))?.stop())
+			const restored = await opening
+			const again = await account(restored, holder.secret)
+			expect(again.address.equals(holder.address)).toBe(true)
+			const { link } = await linkOn(k)
+			// Before anything syncs the token in the new store: outputs a sync stores unpinned go unchecked.
+			await pinDiscovery(restored.wallet, restored.token, link.core)
+			// The pinned store drops the note no S1 vouches for and keeps the others.
+			expect(await labelRows(restored, again.address)).toEqual([[label, 65n]])
+			const found = await rediscovered(restored, again)
+			expect(byCreation(found)).toEqual(byCreation(notes))
+			expect(new Set(found.map((s) => s.t0.toString())).size).toBe(2)
+			expect(await discoveryPinOf(restored.wallet, restored.token)).toEqual(discoveryPinFor(link.core))
+
+			const payee = freshPayee()
+			const c = await k.settleContext()
+			const {
+				tickets: [ticket],
+			} = await ragequitWithS1(k, signer, { dev: restored, holder: again, notes: found, label, payee, amounts: [10n] })
+			await k.until(client, ticket!, "ready")
+			const proof = (await k.witness(ticket!))!
+			const cosign = cosigned(
+				await signer.cosignSettleOnceFinal(await settleRequestFor(c, ticket!, proof.at)),
+				"the restored ragequit",
+			)
+			expect(await settle(c, ticket!, proof, cosign)).toBe("success")
+			expect(await k.balanceOf(payee)).toBe(10n)
+			expect(await client.exitStatus(ticket!)).toBe("settled")
 		})
 	})
 	it("TR2 with the ASP record cleared and no poster able to post one, a ragequit still settles", async () => {
