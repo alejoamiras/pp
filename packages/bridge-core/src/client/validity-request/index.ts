@@ -44,4 +44,8 @@ export {
 	payloadWithS1,
 	sealForEnclave,
 } from "./signed-payload"
+export { registrationMessageOf } from "./tee-registry"
 export type { WitnessNode } from "./witness"
+/** The policy's request types, and the key an S1 recovers, for a client that holds its notes itself. */
+export type { CreatedNote, ExitEntry, SignedValidityV1, SpentNote, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
+export { s1Signer } from "@pp/tee-policy/s1"
