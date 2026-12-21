@@ -98,7 +98,7 @@ function allWalkable(): string[] {
 
 /** Every walkable file under a repo-relative directory. */
 function filesUnder(dir: string, files: readonly string[] = (walkable ??= listWalkable())): string[] {
-	return files.filter((f) => f.startsWith(`${dir}/`))
+	return dir === "." ? [...files] : files.filter((f) => f.startsWith(`${dir}/`))
 }
 
 /** The repo file a specifier names, trying TypeScript's extension and index rules. */
@@ -138,13 +138,22 @@ function reachedFiles(target: string, keep: (file: string) => boolean = () => tr
 /** The workspace directory (`packages/<x>` or `apps/<x>`) a repository path lies in. */
 const workspaceOf = (file: string): string | undefined => /^((?:packages|apps)\/[^/]+)\//.exec(file)?.[1]
 
-/** The nearest tsconfig.json at or above a file: Bun and Vite read it to load the file. */
+/** The nearest tsconfig.json at or above a file, which Bun and Vite read to load it, and each config it extends by path. */
 function tsconfigOf(file: string): string[] {
 	for (let dir = dirname(file); ; dir = dirname(dir)) {
 		const at = dir === "." ? "tsconfig.json" : `${dir}/tsconfig.json`
-		if (existsSync(join(ROOT, at))) return [at]
+		if (existsSync(join(ROOT, at))) return [at, ...extendedBy(at)]
 		if (dir === ".") return []
 	}
+}
+
+/** The tsconfig files a tsconfig extends by relative path, transitively; a package it extends moves bun.lock. */
+function extendedBy(config: string): string[] {
+	const extended = /"extends":\s*(\[[^\]]*\]|"[^"]*")/.exec(readFileSync(join(ROOT, config), "utf8"))?.[1] ?? "[]"
+	return [...extended.matchAll(/"(\.[^"]*)"/g)].flatMap(([, rel = ""]) => {
+		const path = normalize(join(dirname(config), rel.endsWith(".json") ? rel : `${rel}.json`))
+		return [path, ...extendedBy(path)]
+	})
 }
 
 /**
@@ -162,7 +171,7 @@ function resolveMapped(file: string, spec: string): string[] | undefined {
 	const prefixes = ["vite.config.ts", "vitest.config.ts"]
 		.filter((config) => existsSync(join(ROOT, dir, config)))
 		.flatMap((config) => alias.exec(readFileSync(join(ROOT, dir, config), "utf8"))?.[1] ?? [])
-		.map((args) => [dir, ...[...args.matchAll(/"([^"]*)"/g)].map((m) => m[1])].join("/"))
+		.map((args) => normalize([dir, ...[...args.matchAll(/"([^"]*)"/g)].map((m) => m[1])].join("/")))
 	if (prefixes.length === 0) return undefined
 	return prefixes.flatMap((prefix) => filesUnder(prefix).filter((f) => SOURCE.test(f) && !/\.test\.tsx?$/.test(f)))
 }
@@ -517,20 +526,39 @@ const TEST_FILE = "**/*.{test,spec}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"
 const BUN_TEST_FILE = "**/*{.test,_test,.spec,_spec}.{ts,tsx,js,jsx,mts,cts,mjs,cjs}"
 const walks = (dir: string): Collection => ({ label: `${dir}/**`, dir, include: ["**"], exclude: [], filters: [] })
 
-/** Every string literal a config's `key:` takes, alone or in a list, in any project. */
+/** Every string literal a config's `key:` takes, alone or in a list, in any project; anything else in it fails. */
 function configList(text: string, key: string): string[] | undefined {
-	const found = [...text.matchAll(new RegExp(`\\b${key}: (?:\\[([^\\]]*)\\]|("[^"]*"))`, "g"))]
+	const found = [...text.matchAll(new RegExp(`\\b${key}: (\\[[^\\]]*\\]|[^,\\n}]+)`, "g"))]
 	if (found.length === 0) return undefined
-	return found.flatMap((m) => [...(m[1] ?? m[2] ?? "").matchAll(/"([^"]+)"/g)].map((s) => s[1] ?? ""))
+	return found.flatMap(([, value = ""]) => {
+		const literals = /^\[/.test(value) ? value.slice(1, -1) : value
+		if (literals.replace(/"[^"]*"|'[^']*'/g, "").replace(/[\s,]/g, "") !== "")
+			throw new Error(`${key}: ${value.trim()} is not a string literal or a list of them`)
+		return [...literals.matchAll(/"([^"]+)"|'([^']+)'/g)].map((m) => m[1] ?? m[2] ?? "")
+	})
+}
+
+/** A runner's include or exclude globs, relative to its root; an extglob or a glob reaching above the root fails. */
+function includeGlobs(dir: string, globs: readonly string[]): string[] {
+	return globs.map((glob) => {
+		if (EXTGLOB.test(glob)) throw new Error(`${dir}: ${glob} is an extglob, which the guard does not read`)
+		const rel = normalize(glob)
+		if (rel === ".." || rel.startsWith("../")) throw new Error(`${dir}: ${glob} reaches outside ${dir}`)
+		return rel
+	})
 }
 
 /** A vitest run: its config's files narrowed by its filters, and the config and setup files it loads whatever they are. */
 function vitestRun(dir: string, config: string, filters: string[]): Collection[] {
 	const text = readFileSync(join(ROOT, dir, config), "utf8")
 	const setup = ["setupFiles", "globalSetup"].flatMap((key) => configList(text, key) ?? []).map((f) => normalize(f))
-	const include = configList(text, "include") ?? [TEST_FILE]
+	const named = configList(text, "include") ?? []
+	// A project that names no include takes vitest's default.
+	const projects = text.includes("projects:") ? (text.match(/\bname: ["']/g) ?? []).length : 1
+	const include = includeGlobs(dir, [...named, ...(new Set(named).size < projects || named.length === 0 ? [TEST_FILE] : [])])
+	const exclude = includeGlobs(dir, configList(text, "exclude") ?? [])
 	return [
-		{ label: `${dir}/${config}`, dir, include, exclude: configList(text, "exclude") ?? [], filters },
+		{ label: `${dir}/${config}`, dir, include, exclude, filters: filters.map((f) => f.replace(/^\.\//, "")) },
 		{ label: `${dir}/${config} loads`, dir, include: [config, ...setup], exclude: [], filters: [] },
 	]
 }
@@ -616,25 +644,31 @@ function scriptRuns(path: string, args: string, depth: number): Runs {
 	return { collections: [], entries: [] }
 }
 
-/** The positional arguments of a command's tail: no flags, no flag values, no `--`; undefined when one is a shell variable. */
+/** The vitest flags that take the next word as their value, and those that take none. */
+const VALUE_FLAG =
+	/^(?:--(?:config|project|reporter|shard|outputFile|testNamePattern|environment|pool|testTimeout|hookTimeout|retry|bail)|-[ct])$/
+const BARE_FLAG = /^--(?:run|passWithNoTests|silent|allowOnly|no-file-parallelism|update|coverage|typecheck|globals)$|^-u$/
+
+/**
+ * The positional arguments of a command's tail, shell words unquoted: no flags, no flag values, no `--`; undefined
+ * when one is a shell variable. A flag neither list names fails, since the guard cannot tell whether it takes a value.
+ */
 function positionals(tail: string): string[] | undefined {
-	const words = tail
-		.trim()
-		.split(/\s+/)
-		.filter(Boolean)
-		.map((w) => w.replace(/^["'(]+|["')]+$/g, ""))
+	const words = [...tail.matchAll(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g)].map(([w]) => w.replace(/["']/g, "").replace(/^\(+|\)+$/g, ""))
 	const out: string[] = []
 	for (let i = 0; i < words.length; i++) {
 		const word = words[i] ?? ""
-		if (/^--(config|project|reporter|shard|root|dir|outputFile)$/.test(word)) i++
-		else if (word.startsWith("-") || word === "") continue
+		if (/^(?:--root|--dir|-r)$/.test(word)) throw new Error(`vitest ${word}: the guard collects from the working directory`)
+		if (VALUE_FLAG.test(word)) i++
+		else if (word === "--" || word === "" || /^-[^=]*=/.test(word) || BARE_FLAG.test(word)) continue
+		else if (word.startsWith("-")) throw new Error(`vitest flag ${word}: name it in VALUE_FLAG or BARE_FLAG`)
 		else if (word.includes("$")) return undefined
 		else out.push(word)
 	}
 	return out
 }
 
-const TAIL = "([^\\n;&|]*)"
+const TAIL = "([^\\n;&|<>]*)"
 type Runs = { collections: Collection[]; entries: string[] }
 const merge = (runs: Runs[]): Runs => ({
 	collections: runs.flatMap((r) => r.collections),
@@ -657,7 +691,7 @@ function bunRuns(text: string, cwd: string, depth: number): Runs[] {
 /** `vitest run`, `forge build|test` and `bun test`, as the collections they make in `cwd`. */
 function runnerCollections(text: string, cwd: string): Collection[] {
 	const vitest = [...text.matchAll(new RegExp(`\\bvitest run\\b${TAIL}`, "g"))].flatMap(([, tail = ""]) =>
-		vitestRun(cwd, /--config[= ](\S+)/.exec(tail)?.[1] ?? "vitest.config.ts", positionals(tail) ?? []),
+		vitestRun(cwd, /(?:--config|-c)[= ](\S+)/.exec(tail)?.[1] ?? "vitest.config.ts", positionals(tail) ?? []),
 	)
 	const forge = [...text.matchAll(new RegExp(`\\bforge (build|test)\\b${TAIL}`, "g"))].flatMap(([, command, tail = ""]) => {
 		const root = normalize(join(cwd, /--root[= ](\S+)/.exec(tail)?.[1] ?? "."))
@@ -796,7 +830,7 @@ function jobRuns(job: Job): Runs {
 function collected(c: Collection): string[] {
 	const [include, exclude] = [c.include, c.exclude].map((globs) => globs.map((g) => new Bun.Glob(g)))
 	return filesUnder(c.dir).filter((path) => {
-		const rel = path.slice(c.dir.length + 1)
+		const rel = c.dir === "." ? path : path.slice(c.dir.length + 1)
 		const lower = rel.toLowerCase()
 		const picked = c.filters.length === 0 || c.filters.some((f) => lower.includes(f.toLowerCase()))
 		return picked && include.some((g) => g.match(rel)) && !exclude.some((g) => g.match(rel))
@@ -811,6 +845,12 @@ function expandBraces(glob: string): string[] {
 }
 
 const WILD = /[*?[]/
+/** A picomatch extglob, `@(a|b)`, `!(a)`, `+(a)`, `*(a)` or `?(a)`, which neither Bun.Glob nor these helpers read. */
+const EXTGLOB = /[@!+*?]\(/
+const noExtglob = (...globs: string[]): true => {
+	for (const glob of globs) if (EXTGLOB.test(glob)) throw new Error(`${glob} is an extglob, which the guard does not read`)
+	return true
+}
 /** Two path segments, neither `**`, that no one name fits: literals that differ, or wildcards whose fixed heads or tails part. */
 function segmentsClash(a: string, b: string): boolean {
 	if (!WILD.test(a) || !WILD.test(b)) return WILD.test(a) ? !new Bun.Glob(a).match(b) : WILD.test(b) ? !new Bun.Glob(b).match(a) : a !== b
@@ -834,14 +874,18 @@ function apart(a: string[], b: string[]): boolean {
 
 /** True only when no path matches both globs; anything this cannot rule out counts as an overlap. */
 const disjoint = (a: string, b: string): boolean =>
-	expandBraces(a).every((x) => expandBraces(b).every((y) => apart(x.split("/"), y.split("/"))))
+	noExtglob(a, b) && expandBraces(a).every((x) => expandBraces(b).every((y) => apart(x.split("/"), y.split("/"))))
 
 /** True only when every path `glob` matches, `pattern` matches: the same glob, or `<dir>/**` over a glob below `<dir>`. */
 const covers = (pattern: string, glob: string): boolean =>
-	pattern === glob || (pattern.endsWith("/**") && !WILD.test(pattern.slice(0, -3)) && glob.startsWith(pattern.slice(0, -2)))
+	noExtglob(pattern, glob) &&
+	(pattern === glob || (pattern.endsWith("/**") && !WILD.test(pattern.slice(0, -3)) && glob.startsWith(pattern.slice(0, -2))))
 
 /** The globs that match exactly the paths below `dir` holding `filter` as vitest reads it: a case-blind substring. */
-function containing(dir: string, filter: string): string[] {
+function containing(dir: string, raw: string): string[] {
+	// Vitest also matches the filter as a path relative to its root, which drops a leading `./`.
+	const filter = raw.replace(/^\.\//, "")
+	if (/[*?{}()[\]!]/.test(filter)) throw new Error(`${dir}: filter ${raw} holds a glob character, which containing does not escape`)
 	const blind = filter.replace(/[a-z]/gi, (c) => `[${c.toLowerCase()}${c.toUpperCase()}]`)
 	return [`${dir}/**/*${blind}*`, `${dir}/**/*${blind}*/**`]
 }
@@ -1941,6 +1985,32 @@ describe("narrowed gates", () => {
 			"packages/pool-client bun test",
 		])
 		expect(() => commandRuns('bun run "$SCRIPT"', ".")).toThrow(/runs a script named by a shell variable/)
+	})
+
+	// The guard reads globs, flags and configs in the forms the repository writes them; any other form fails it by name.
+	test("the guard refuses each glob, flag or config form it does not read", () => {
+		const extglob = "packages/bridge-core/@(src|scripts)/compat/**/*.test.ts"
+		expect(() => disjoint("packages/*/src/**/*.test.ts", extglob)).toThrow(/extglob/)
+		expect(() => covers("packages/bridge-core/**", extglob)).toThrow(/extglob/)
+		expect(includeGlobs("packages/foo", ["./src/**/*.test.ts"])).toEqual(["src/**/*.test.ts"])
+		expect(() => includeGlobs("packages/foo", ["../bar/**/*.test.ts"])).toThrow(/outside packages\/foo/)
+		expect(containing("packages/testnet", "./src/creation.test.ts")).toEqual(containing("packages/testnet", "src/creation.test.ts"))
+		expect(() => containing("packages/testnet", "src/*.test.ts")).toThrow(/glob character/)
+		expect(positionals("-t 'long idle' src/a.test.ts --project unit")).toEqual(["src/a.test.ts"])
+		expect(() => positionals("--sequence.seed 3")).toThrow(/vitest flag --sequence.seed/)
+		expect(() => positionals("--root packages/x")).toThrow(/--root/)
+		expect(runnerCollections("vitest run > out.log", "packages/pool-client")[0]?.filters).toEqual([])
+		expect(() => configList("include: [...stack.include]", "include")).toThrow(/not a string literal/)
+		expect(configList("include: ['a/**']", "include")).toEqual(["a/**"])
+		expect(() => collected({ label: "bun test", dir: ".", include: [BUN_TEST_FILE], exclude: [], filters: [] })).not.toThrow()
+		expect(collected({ label: "bun test", dir: ".", include: ["scripts/ci-cd/*.test.ts"], exclude: [], filters: [] })).toContain(
+			"scripts/ci-cd/behavior-gating.test.ts",
+		)
+	})
+
+	test("no filter pattern holds an extglob, which Bun.Glob, standing in here for paths-filter's picomatch, reads otherwise", () => {
+		const patterns = [...FILTER_WORKFLOWS, "nightly.yml"].flatMap((wf) => Object.values(filtersOf(wf)).flat())
+		expect(patterns.filter((p) => EXTGLOB.test(p))).toEqual([])
 	})
 
 	// Each case is a file a job reads that an earlier cut of these gates let a pull request skip; putting that cut back must fail.
