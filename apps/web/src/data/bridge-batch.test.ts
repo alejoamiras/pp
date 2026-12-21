@@ -864,6 +864,25 @@ describe("a bridge of several notes", () => {
 		},
 	)
 
+	// Fails if a lagging recover listing outweighs the journal reading a pick's message claimed before its chunk: core drops
+	// the claimed record on that read, so the adapter's own check sees only the listing and the claim goes again.
+	test("a pick the journal reads claimed before its chunk leaves it claimed though a lagging recover still lists it", async () => {
+		const p = await page()
+		await p.bridge(160n * USDC)
+		await followed(p)
+		const [a, b] = p.picks() as [BatchPick, BatchPick]
+		const read = p.session.records.bind(p.session)
+		let reads = 0
+		vi.spyOn(p.session, "records").mockImplementation(async () => {
+			const first = reads++ === 0
+			return (await read()).flatMap((v) => (v.id !== a.record?.id ? [v] : first ? [{ ...v, step: "claimed" as const }] : []))
+		})
+		const claim = vi.spyOn(p.batchPort, "claim")
+		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
+		expect(claim.mock.calls.map(([ids]) => ids)).toEqual([[b.record?.id]])
+		expect(p.picks()[0]?.state).toBe("claimed")
+	})
+
 	// Fails if Check again leaves a verified pick unread forever when its message was claimed under a replacement
 	// transaction a reorganisation included at the same leaf: one claim consumes the message under either.
 	test("a verified pick whose message the journal reads claimed under another transaction reads claimed", async () => {

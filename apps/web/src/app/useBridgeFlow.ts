@@ -133,6 +133,8 @@ interface CheckDeps {
 	fresh(): AbortSignal
 	run: RefObject<AbortController>
 	subject: BridgeSubject | null
+	/** The record the single screen follows, which Check again waits on again when no note is on screen to read. */
+	record: BridgeRecordView | null
 	setSubject(s: BridgeSubject): void
 	shownNow(): ShownContext
 }
@@ -141,10 +143,13 @@ interface CheckDeps {
  * The stop of a note the pool shows unconfirmed, put on a fresh screen before its Check again or Send again runs,
  * so a refusal before that run starts lands as a notice beside it.
  */
-const UNSEEN_STOP: BridgeEvent = { type: "failed", failure: { code: "UNCERTAIN", during: "preparing", offer: offerFor("UNCERTAIN") } }
+const UNSEEN_STOP: BridgeEvent = {
+	type: "failed",
+	failure: { code: "UNCERTAIN", during: "preparing", offer: offerFor("UNCERTAIN", "preparing") },
+}
 
 /** Check again, which reads the journal and the chain and never proves or sends. */
-function useCheck({ driver, dispatch, settled, fresh, run, subject, setSubject, shownNow }: CheckDeps) {
+function useCheck({ driver, dispatch, settled, fresh, run, subject, record, setSubject, shownNow }: CheckDeps) {
 	const look = useCallback(
 		async (note: PoolNoteView, recipient: string, signal: AbortSignal) => {
 			if (!driver) return
@@ -157,8 +162,12 @@ function useCheck({ driver, dispatch, settled, fresh, run, subject, setSubject, 
 	return {
 		/** On the bridge on screen. */
 		check: useCallback(async () => {
-			if (subject?.note && subject.recipient !== null) await look(subject.note, subject.recipient, run.current.signal)
-		}, [subject, look, run]),
+			if (subject?.note && subject.recipient !== null) return look(subject.note, subject.recipient, run.current.signal)
+			if (!driver || record === null) return
+			const signal = fresh()
+			dispatch({ type: "record", record })
+			await driver.follow(record, dispatch, signal)
+		}, [driver, dispatch, fresh, subject, record, look, run]),
 		/** On a note the pool shows unconfirmed: opens it as the pool showed it, then reads. */
 		recheck: useCallback(
 			async (note: PoolNoteView, record: BridgeRecordView) => {
@@ -472,7 +481,7 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 
 	const send = useSend(driver, dispatch, settled)
 	const { submit, resend, retry } = useSingle({ dispatch, subject, setSubject, run, fresh, send, shownNow, bound })
-	const { check, recheck } = useCheck({ driver, dispatch, settled, fresh, run, subject, setSubject, shownNow })
+	const { check, recheck } = useCheck({ driver, dispatch, settled, fresh, run, subject, record: machine.record, setSubject, shownNow })
 	const batch = useBatch({ driver, dispatch, machine, subject, setSubject, run, fresh, send, settled, following, setPicking, shownNow })
 
 	const claim = useCallback(async () => {

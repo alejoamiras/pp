@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest"
+import { UI_CODES } from "./errors"
 import type { AztecAddress, BridgeRecordView } from "./stack-types"
 import {
 	awaitsWallet,
@@ -10,6 +11,8 @@ import {
 	initialBridge,
 	MAX_NOTICES,
 	offerFor,
+	type PlainStep,
+	RESUBMITS,
 	showsBridge,
 } from "./bridge-machine"
 import type { Attempt } from "./ports"
@@ -79,7 +82,7 @@ describe("the bridge machine", () => {
 			{ type: "batch-settled", picks: [{ note: 7n, state: "bridged", record: record("claimable"), claim: "ready" }] },
 			{ type: "failed", failure: untrusted },
 		)
-		expect(offerFor("SIGNER_UNTRUSTED")).toBe("none")
+		expect(offerFor("SIGNER_UNTRUSTED", "claiming")).toBe("none")
 		expect(bridgeReducer(batch, { type: "picks", picks: [{ note: 7n, claim: "ready" }] }).failure).toEqual(untrusted)
 		// Once Check again reads the last pick claimed, from another tab, no claim is left to withhold and the stop goes.
 		const done = bridgeReducer(batch, { type: "picks", picks: [{ note: 7n, state: "claimed", record: record("claimed") }] })
@@ -198,7 +201,7 @@ describe("the bridge machine", () => {
 		["a decline while idle", S.idle, { type: "declined" }],
 		["claimable before the send", S.sending, { type: "claimable" }],
 		["a claim decline outside a claim", S.claimable, { type: "claim-declined" }],
-		["a pending claim before claimable", S.mined, { type: "claim-pending", txHash: null }],
+		["a pending claim before the send is out", S.sending, { type: "claim-pending", txHash: null }],
 		["claimed before claiming", S.claimable, { type: "claimed" }],
 	] as const)("ignores %s", (_name, from, event) => {
 		const before = from()
@@ -249,4 +252,155 @@ test("Open returns to a batch pick of the listed bridge only once the pick prove
 		({ ...initialBridge, batch: { picks: [{ note: 1n, amount: 5n, state, record }] } }) as unknown as BridgeMachine
 	const states = ["unconfirmed", "open", "closed", "bridged", "claimed"]
 	expect(states.map((s) => showsBridge(at(s), { id: "r1", receipt: message("a1") }))).toEqual([false, false, false, true, true])
+})
+
+// Fails if any stop past the Ethereum handoff offers a send of its own accord (Prove again, Start again, a switch to
+// send from, or Send again), or leaves a verified bridge with no path but a send: a send may be out or landed there.
+// Only the handoff's own stage keeps the two sends its outcome means: Send again for an unconfirmed send, with its
+// warning, and Prove again for a reverted one, whose note is free.
+test("no stop after the handoff offers a send, but an unconfirmed or reverted send's own; a verified bridge offers Check again", () => {
+	const AFTER: readonly PlainStep[] = ["submitted", "mined", "claimable", "claiming", "claimed"]
+	const sends = (o: string) => RESUBMITS.has(o as never) || o === "prepare-again"
+	const rows = UI_CODES.flatMap((code) => AFTER.map((during) => ({ code, during, offer: offerFor(code, during) })))
+	const own = (r: (typeof rows)[number]) =>
+		r.during === "submitted" &&
+		((r.code === "UNCERTAIN" && r.offer === "send-again") || (r.code === "REVERTED" && r.offer === "prove-again"))
+	expect(rows.filter((r) => sends(r.offer) && !own(r))).toEqual([])
+	expect(rows.filter((r) => (r.during === "mined" || r.during === "claimable") && r.offer !== "check")).toEqual([])
+	expect(rows.filter((r) => r.during === "claiming" && r.offer !== (r.code === "SIGNER_UNTRUSTED" ? "none" : "claim"))).toEqual([])
+	expect(rows.filter((r) => r.during === "claimed" && r.offer !== "none")).toEqual([])
+	expect([offerFor("UNCERTAIN", "submitted"), offerFor("REVERTED", "submitted"), offerFor("RPC_FAILED", "submitted")]).toEqual([
+		"send-again",
+		"prove-again",
+		"check",
+	])
+	// Before the handoff nothing can be out: an unlisted code proves again, as before.
+	expect([offerFor("RPC_FAILED", "preparing"), offerFor("RPC_FAILED", "prepared")]).toEqual(["prove-again", "prove-again"])
+})
+
+// Fails if Open returns to a single screen that stopped (a failed claim wait, offering only a read) instead of resuming
+// the listed bridge, or to one showing an error record of an earlier attempt under the note's id.
+test("Open returns to a single screen only while it shows the listed bridge alive, or stopped at its claim", () => {
+	const listed = { id: "r", receipt: undefined }
+	const follow = { code: "RPC_FAILED", during: "mined", offer: "check" } as const
+	const claimFailed = { code: "CLAIM_REVERTED", during: "claiming", offer: "claim" } as const
+	const shows = {
+		mined: S.mined(),
+		claimable: S.claimable(),
+		pending: S.pending(),
+		"its claim stopped": bridgeReducer(S.claiming(), { type: "failed", failure: claimFailed }),
+		"its wait stopped": bridgeReducer(S.mined(), { type: "failed", failure: follow }),
+		"an earlier attempt reverted": bridgeReducer(S.submitted(), { type: "record", record: record({ error: "REVERTED" }) }),
+		"its Prove again checking": bridgeReducer(bridgeReducer(S.submitted(), { type: "record", record: record({ error: "REVERTED" }) }), {
+			type: "preflight",
+		}),
+	}
+	expect(Object.fromEntries(Object.entries(shows).map(([k, m]) => [k, showsBridge(m, listed)]))).toEqual({
+		mined: true,
+		claimable: true,
+		pending: true,
+		"its claim stopped": true,
+		"its wait stopped": false,
+		"an earlier attempt reverted": false,
+		"its Prove again checking": false,
+	})
+})
+
+/**
+ * Every event against every single-screen state: the states each one moves, with why it leaves the rest as they are.
+ * Fails if an event lands where it must not (a second Submit, a claim beside one out), or is dropped where the screen
+ * waits on it: a claim pending reported to a screen still waiting on its message.
+ */
+describe("the single screen's events, in every state", () => {
+	const failedAt = (during: PlainStep, code: Failure["code"]) => (m: BridgeMachine) =>
+		bridgeReducer(m, { type: "failed", failure: { code, during, offer: offerFor(code, during) } })
+	const STATES = {
+		idle: S.idle(),
+		preflight: run({ type: "preflight" }),
+		ready: S.ready(),
+		starting: S.starting(),
+		proving: S.proving(),
+		sending: S.sending(),
+		submitted: S.submitted(),
+		mined: S.mined(),
+		claimable: S.claimable(),
+		claiming: S.claiming(),
+		pending: S.pending(),
+		claimed: S.claimed(),
+		"failed preparing": failedAt("preparing", "RPC_FAILED")(S.starting()),
+		"failed unconfirmed": failedAt("submitted", "UNCERTAIN")(S.submitted()),
+		"failed reverted": failedAt("submitted", "REVERTED")(S.submitted()),
+		"failed waiting": failedAt("mined", "RPC_FAILED")(S.mined()),
+		"failed claiming": failedAt("claiming", "CLAIM_REVERTED")(S.claiming()),
+	} satisfies Record<string, BridgeMachine>
+	type State = keyof typeof STATES
+	const ALL = Object.keys(STATES) as State[]
+	const but = (...not: State[]) => ALL.filter((s) => !not.includes(s))
+	const RETRIES: State[] = ["failed preparing", "failed unconfirmed", "failed reverted"]
+	const pick = { note: 7n, amount: 1n, state: "bridged", record: record("claimable"), claim: "ready" } as const
+	const EVENTS: Record<BridgeEvent["type"], { event: BridgeEvent; moves: readonly State[]; rest: string }> = {
+		preflight: {
+			event: { type: "preflight" },
+			moves: ["idle", "ready", "starting", ...RETRIES],
+			rest: "a check only before a send, or from a stop that may send again",
+		},
+		preflighted: { event: { type: "preflighted", binding }, moves: ["preflight"], rest: "only the check under way takes its answer" },
+		invalidate: { event: { type: "invalidate" }, moves: ["idle", "preflight", "ready"], rest: "a binding drops only before Submit" },
+		refused: { event: { type: "refused", code: "TX_BUSY" }, moves: ALL, rest: "a notice, in every state" },
+		"earlier-unconfirmed": { event: { type: "earlier-unconfirmed" }, moves: ALL, rest: "a notice, in every state" },
+		submit: {
+			event: { type: "submit", attempt },
+			moves: ["idle", "preflight", "ready", ...RETRIES],
+			rest: "one attempt at a time; past the handoff only a stop that may send again",
+		},
+		proving: { event: { type: "proving" }, moves: ["starting"], rest: "only a started attempt proves" },
+		proved: { event: { type: "proved" }, moves: ["proving"], rest: "only a proof under way ends" },
+		reproving: {
+			event: { type: "reproving", code: "STALE_ROOT" as never },
+			moves: ["sending"],
+			rest: "only a send not yet handed off proves again",
+		},
+		handoff: { event: { type: "handoff" }, moves: ["sending"], rest: "only a send not yet handed off is handed off" },
+		sent: {
+			event: { type: "sent", txHash: `0x${"ab".repeat(32)}` },
+			moves: ["submitted"],
+			rest: "a hash only for the send handed off",
+		},
+		declined: { event: { type: "declined" }, moves: ["sending", "submitted"], rest: "only a send the wallet holds can be declined" },
+		record: { event: { type: "record", record: record("mined") }, moves: but("claimed"), rest: "a claimed bridge never moves back" },
+		claimable: {
+			event: { type: "claimable" },
+			moves: ["submitted", "mined"],
+			rest: "only a wait under way turns claimable; past it a claim is out, done or stopped",
+		},
+		claiming: {
+			event: { type: "claiming" },
+			moves: ["claimable", "failed claiming"],
+			rest: "a claim starts only from Claim, or Claim again",
+		},
+		"claim-declined": { event: { type: "claim-declined" }, moves: ["claiming"], rest: "only a claim with the wallet can be declined" },
+		"claim-pending": {
+			event: { type: "claim-pending", txHash: "0xdd" },
+			moves: ["claiming", "claimable", "submitted", "mined"],
+			rest: "a claim out shows pending wherever its message is awaited or claimed; one already pending, done or stopped stays",
+		},
+		claimed: { event: { type: "claimed" }, moves: ["claiming", "pending"], rest: "only a claim out lands" },
+		failed: { event: fail("RPC_FAILED", "prove-again", "preparing"), moves: but("claimed"), rest: "a claimed bridge never fails" },
+		reset: { event: { type: "reset" }, moves: but("idle"), rest: "a fresh screen is already reset" },
+		batch: { event: { type: "batch", attempts: [attempt] }, moves: ["idle", "preflight", "ready", ...RETRIES], rest: "as Submit" },
+		"read-back": { event: { type: "read-back", recipient, picks: [pick] }, moves: ["idle"], rest: "only onto a fresh screen" },
+		"batch-proved": { event: { type: "batch-proved" }, moves: [], rest: "no batch on a single screen" },
+		"batch-settled": { event: { type: "batch-settled", picks: [] }, moves: [], rest: "no batch on a single screen" },
+		picks: { event: { type: "picks", picks: [] }, moves: [], rest: "no batch on a single screen" },
+	}
+	test.each(Object.entries(EVENTS))("%s moves only the states it names", (_type, { event, moves }) => {
+		const moved = ALL.filter((s) => bridgeReducer(STATES[s], event) !== STATES[s])
+		expect(moved).toEqual(ALL.filter((s) => moves.includes(s)))
+	})
+	test("a claim pending reported to a screen waiting on its message shows pending with its hash", () => {
+		for (const s of [STATES.mined, STATES.submitted]) {
+			const m = bridgeReducer(s, { type: "claim-pending", txHash: "0xdd" })
+			expect([m.step, m.phase, m.claimTx]).toEqual(["claiming", "pending", "0xdd"])
+		}
+	})
 })

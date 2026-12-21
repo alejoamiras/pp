@@ -15,6 +15,7 @@ import { type BridgeEvent, type BridgeMachine, bridgeReducer, initialBridge } fr
 import { openOwnerSession } from "./chain"
 import { BridgeFailure, ProviderError, type UiCode } from "./errors"
 import { bridgeView } from "./model"
+import { screenMode } from "./screen"
 import { FIXTURE_PAGE } from "../test-utils/page"
 import type { ClaimHooks, L1Port, Proved, Sent, Session, SessionPort } from "./ports"
 import { type Eip1193Provider, guardedProvider } from "./wallet/guarded-provider"
@@ -192,6 +193,13 @@ function harness(
 			driver = make()
 		},
 		follow: (r: BridgeRecordView, signal = run.signal) => driver.follow(r, dispatch, signal),
+		/** What Open of a listed bridge does (`useBridgeFlow`'s `resume`): a fresh run, its record on screen, then its follow. */
+		resume: (r: BridgeRecordView) => {
+			run.abort()
+			run = new AbortController()
+			dispatch({ type: "record", record: r })
+			return driver.follow(r, dispatch, run.signal)
+		},
 		holdNotes: (notes: ReadonlySet<bigint>) => driver.hold(notes),
 		machine: () => m,
 		events,
@@ -1206,7 +1214,7 @@ describe("the bridge driver", () => {
 		expect(h.session.submit).toHaveBeenCalledTimes(2)
 	})
 
-	test("Check again does nothing while a Submit holds the note, refuses an invalid recipient, and shows a failed read unless replaced", async () => {
+	test("Check again does nothing while a Submit holds the note, refuses an invalid recipient, and notes a failed read unless replaced", async () => {
 		const h = harness()
 		h.hold("prove")
 		const run = h.submit()
@@ -1226,7 +1234,7 @@ describe("the bridge driver", () => {
 				throw err
 			}
 			await expect(h.check()).resolves.toBeNull()
-			expect(h.machine().failure?.code).toBe(code)
+			expect([h.machine().notices.at(-1), h.machine().step, h.machine().failure]).toEqual([{ kind: "refused", code }, "mined", null])
 		}
 		let fail = () => {}
 		const failing = new Promise<void>((r) => (fail = r))
@@ -1407,13 +1415,39 @@ describe("the bridge driver", () => {
 		h.atClaimable()
 		await h.claim(under(claimed))
 		h.supersede()
-		const seen = h.events.length
-		await h.follow(under(read))
-		expect(h.events.slice(seen).filter((e) => e.type === "claim-pending")).toEqual(
-			held ? [{ type: "claim-pending", txHash: "0xdd" }] : [],
-		)
+		await h.resume(under(read))
+		// What the screen shows, not only what was dispatched: a record still mined, its claim pending.
+		const m = h.machine()
+		expect([m.step, m.phase, m.claimTx]).toEqual(held ? ["claiming", "pending", "0xdd"] : ["claimable", "ready", null])
 		h.atClaimable()
 		await h.claim(under(read))
 		expect(h.session.claim).toHaveBeenCalledTimes(held ? 1 : 2)
+	})
+
+	// Fails if a claim wait that fails on a verified bridge (a node down, an inconsistent read, no code at all) offers a
+	// send (Prove again resends the note that bridged) or nothing at all; its one way on is Check again, which waits again.
+	test.each([
+		["a node down", new BridgeFailure("RPC_FAILED"), "RPC_FAILED"],
+		["an inconsistent read", new BridgeFailure("RPC_INCONSISTENT"), "RPC_INCONSISTENT"],
+		["no code", new Error("node down"), "NOT_CLAIMABLE"],
+	] as const)("a claim wait that fails with %s offers Check again, a read, and never a send", async (_name, err, code) => {
+		const h = harness()
+		h.session.waitClaimable = async () => {
+			throw err
+		}
+		await h.resume(MINED)
+		const m = h.machine()
+		expect([m.failure?.code, m.failure?.during, m.failure?.offer]).toEqual([code, "mined", "check"])
+		expect(screenMode(m, { main: true }, false)).toEqual({ mode: "frozen", view: "flight", actions: ["check"] })
+		for (const e of [{ type: "submit", attempt: {} }, { type: "preflight" }] as BridgeEvent[]) expect(bridgeReducer(m, e)).toBe(m)
+		// Its Check again's own read fails: the stop and its one action stay, the failure as a notice, never Prove again.
+		h.session.records = async () => {
+			throw new BridgeFailure("RPC_FAILED")
+		}
+		await h.check()
+		expect([h.machine().failure, h.machine().notices.at(-1)]).toEqual([m.failure, { kind: "refused", code: "RPC_FAILED" }])
+		h.session.waitClaimable = async () => {}
+		await h.resume(m.record as BridgeRecordView)
+		expect([h.machine().step, h.machine().phase]).toEqual(["claimable", "ready"])
 	})
 })

@@ -342,7 +342,7 @@ function submitRefusal(input: SubmitInput, ctx: LiveContext, chainId: number): U
 
 const failure = (code: UiCode, during: Failure["during"], extra: Partial<Failure> = {}): BridgeEvent => ({
 	type: "failed",
-	failure: { code, during, offer: offerFor(code), ...extra },
+	failure: { code, during, offer: offerFor(code, during), ...extra },
 })
 
 const fresh = (st: State, a: Attempt) =>
@@ -386,7 +386,7 @@ async function preflight(st: State, rawRecipient: string, dispatch: Dispatch, si
 		// The preflight and the warm-up only read and simulate: an uncoded failure still sent nothing.
 		const code = codeOf(err) ?? "NOT_SENT"
 		// They run before an amount is chosen, so there is no attempt to submit again: the retry starts the form over.
-		return dispatch(failure(code, "preparing", RESUBMITS.has(offerFor(code)) ? { offer: "prepare-again" } : {}))
+		return dispatch(failure(code, "preparing", RESUBMITS.has(offerFor(code, "preparing")) ? { offer: "prepare-again" } : {}))
 	}
 	const now = st.deps.context()
 	if (!signal.aborted && (now.epoch !== epoch || !now.aztecAccounts.includes(recipient))) {
@@ -621,6 +621,8 @@ async function reread(st: State, a: Attempt, emit: Dispatch, signal: AbortSignal
  * sends, whatever it finds; Send again is the one way to send while an attempt may be out. An answer
  * that lands after any Submit has started is dropped before it is remembered or shown, since that
  * Submit owns the note and the screen, and so is one that lands after a later Check again started.
+ * A failed read changes no stop: it is pressed on stops after the send too, where a stop of its own would
+ * offer a send, so the screen keeps its stop and its actions, the failure as the latest notice.
  */
 async function check(st: State, input: CheckInput, dispatch: Dispatch, signal: AbortSignal): Promise<BridgeRecordView | null> {
 	const n = input.note.commitment
@@ -639,8 +641,8 @@ async function check(st: State, input: CheckInput, dispatch: Dispatch, signal: A
 		if (stale()) return null
 		event = foundEvent(st, found, n)
 	} catch (err) {
-		if (stale()) return null
-		event = failure(codeOf(err) ?? "RPC_FAILED", "preparing")
+		if (!stale()) dispatch({ type: "refused", code: codeOf(err) ?? "RPC_FAILED" })
+		return null
 	}
 	dispatch(event)
 	return event.type === "record" ? event.record : null
@@ -1291,20 +1293,21 @@ function unlessAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T | null>
  */
 function staleOf(p: BridgedPick, seen: BridgeRecordView | undefined, listed: ReadonlyMap<string, BridgeRecordView> | null): PickPatch[] {
 	const unread: PickPatch[] = [{ note: p.note, claim: "unread" }]
-	const entry = listed?.get(p.record.id)
-	if (entry !== undefined) return entry.amount === p.record.amount && shows(p.record.receipt, entry.receipt) ? [] : unread
 	const mine = seen?.recipient === p.record.recipient && seen.amount === p.record.amount
+	// The journal's claimed reading of this claim wins over a listing, which can lag the claim that consumed it.
 	if (mine && seen?.step === "claimed" && sameClaim(p.record.receipt, seen.receipt))
 		return [{ note: p.note, state: "claimed", record: p.record }]
+	const entry = listed?.get(p.record.id)
+	if (entry !== undefined) return entry.amount === p.record.amount && shows(p.record.receipt, entry.receipt) ? [] : unread
 	return listed === null || (mine && seen?.step === "claimable" && shows(p.record.receipt, seen.receipt)) ? [] : unread
 }
 
 /**
  * `picks` read again before their chunk goes, as the claim's own check reads them, or `null` once
- * `signal` aborts. Per pick (`staleOf`): one `recover` lists stays at the card's amount and is `unread`
- * at another; one it does not list is claimed when the journal reads it claimed at the pick's recipient
- * and amount (core reads that from the chain), even when `recover` failed, stays when the journal reads
- * it claimable so, and is otherwise `unread` once both reads are in, for Check again. So one stale record
+ * `signal` aborts. Per pick (`staleOf`): one the journal reads claimed under its claim, at the pick's
+ * recipient and amount (core reads that from the chain), is claimed, whatever `recover` lists or even when
+ * it failed; one `recover` lists stays at the card's amount and is `unread` at another; one it does not list
+ * stays when the journal reads it claimable so, and is otherwise `unread` once both reads are in, for Check again. So one stale record
  * leaves the chunk instead of refusing it. With the journal unread nothing is dropped here, and the
  * adapter's own check refuses the chunk.
  */
