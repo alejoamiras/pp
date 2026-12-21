@@ -1,3 +1,4 @@
+import { parseSignedAspLists, type SignedAspLists, serializeSignedAspLists } from "@pp/bridge-core/asp-record"
 import type { RootRecord } from "@pp/label-paths"
 
 /**
@@ -10,6 +11,8 @@ export type PostNowReply = { event: "post-now"; id: number } & (
 	| { ok: false; reason: string }
 )
 export type PostNowCommand = { cmd: "post-now"; id: number }
+/** A record the ASP key signed and the lists behind its root, in their version-1 wire form: public data alone. */
+export type SignedEvent = { event: "signed"; record: unknown }
 
 export const line = (value: object): string => `${JSON.stringify(value, (_, v) => (typeof v === "bigint" ? v.toString() : v))}\n`
 
@@ -32,6 +35,11 @@ export const encodeRecord = (r: RootRecord): Record<keyof RootRecord, string> =>
 
 export const decodeRecord = (w: Record<keyof RootRecord, string>): RootRecord =>
 	Object.fromEntries(FIELDS.map((k) => [k, BigInt(w[k])])) as RootRecord
+
+export const signedEvent = (r: SignedAspLists): SignedEvent => ({ event: "signed", record: JSON.parse(serializeSignedAspLists(r)) })
+
+/** @throws ValidityRequestError `ASP_RECORD_MALFORMED` for a record not in the version-1 wire form */
+export const decodeSigned = (e: Record<string, unknown>): SignedAspLists => parseSignedAspLists(e.record)
 
 /** A parsed line, or `null` for one that is not a JSON object (a stray print from a dependency). */
 export function parseLine(text: string): Record<string, unknown> | null {

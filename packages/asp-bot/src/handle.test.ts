@@ -4,8 +4,12 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { combineRoots } from "@pp/bridge-spec"
+import { aspRecordDigestV1 } from "@pp/bridge-spec/aztec/asp-record"
+import type { SignedAspLists } from "@pp/bridge-core/asp-record"
 import { portsOwnedBy } from "@pp/run-isolation/ports"
 import { groupAlive } from "@pp/run-isolation/process-group"
+import { recoverAddress } from "viem"
+import { privateKeyToAddress } from "viem/accounts"
 import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest"
 import { MAX_OBSERVATION_LAG } from "@pp/label-paths"
 import { type BotConfig, startBot } from "./handle"
@@ -234,6 +238,8 @@ const child = (c: BotConfig, rest: string) => [
 	`process.stdout.write(${JSON.stringify(line({ event: "ready", url: "http://127.0.0.1:1", port: 1, poster: "0x0b", birthIntake: "0x0c", runId: c.runId }))});${rest}`,
 ]
 const releaseNone = async () => {}
+// A throwaway key from a public seed, for these tests only.
+const ASP_KEY = "0x5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed0002"
 
 describe("startBot, edges", SPAWNING, () => {
 	it("refuses a run id equal to the stack's and an inclusion margin outside [0, MAX_OBSERVATION_LAG)", async () => {
@@ -249,6 +255,35 @@ describe("startBot, edges", SPAWNING, () => {
 			)
 			await bot.stop()
 		}
+	})
+
+	it("refuses an ASP schedule that leaves no time; hands onSigned each signed record, logging a line that does not parse and a throw, and none once stopping", async () => {
+		const asp = { privateKey: ASP_KEY, windowSec: 900, chainId: 31337, rollupVersion: 1 } as const
+		const c = { ...config("signs"), registry: `0x${"0a".repeat(31)}01` as const, asp }
+		const command = [process.execPath, FAKE, "signs"]
+		// 300 s of cadence, the margin's 144 and 60 of lag leave nothing of 504.
+		await expect(startBot({ ...c, asp: { ...asp, windowSec: 504 } }, { command })).rejects.toThrow("asp.windowSec 504 must exceed")
+		const got: SignedAspLists[] = []
+		const bot = await startBot(c, {
+			command,
+			removeDataOnStop: true,
+			releasePorts: releaseNone,
+			onSigned: (r) => {
+				got.push(r)
+				if (got.length === 1) throw new Error("the sink is full")
+			},
+		})
+		await vi.waitFor(() => expect(got).toHaveLength(2), { timeout: 5_000 })
+		await bot.stop()
+		expect(got).toHaveLength(2)
+		const binding = { chainId: 31337n, rollupVersion: 1n, registry: c.registry }
+		for (const { signed } of got)
+			expect(
+				await recoverAddress({ hash: aspRecordDigestV1(binding, signed.record, signed.signedAt), signature: signed.signature }),
+			).toBe(privateKeyToAddress(ASP_KEY))
+		const log = readFileSync(join(CACHE_LOGS, `${c.runId}.log`), "utf8")
+		expect(log).toContain("[asp-bot] signed line refused: client ValidityRequestError")
+		expect(log).toContain("[asp-bot] onSigned threw: client Error")
 	})
 
 	it("times out a child that never says ready, and a post-now nobody answers; a stop fails the one still pending", async () => {

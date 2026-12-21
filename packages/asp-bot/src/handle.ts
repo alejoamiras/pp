@@ -8,7 +8,10 @@ import { type Hex, MAX_OBSERVATION_LAG, type RootRecord } from "@pp/label-paths"
 import { registryPath, releaseRows } from "@pp/run-isolation/ports"
 import { killGroup, own } from "@pp/run-isolation/process"
 import type { L1Tag } from "./l1"
-import { decodeRecord, line, type PostNowReply, parseLine, type ReadyEvent } from "./protocol"
+import type { SignedAspLists } from "@pp/bridge-core/asp-record"
+import { errorText } from "./error-text"
+import { decodeRecord, decodeSigned, line, type PostNowReply, parseLine, type ReadyEvent } from "./protocol"
+import { checkSignerConfig, signerConfig } from "./record-signer"
 
 /** The stack manifest's fields the bot reads; a full `StackManifest` satisfies it. */
 export type BotManifest = { l1Rpc: string; aztecNode: string; pool: { aspRegistry: Hex; aspApiUrl: string } }
@@ -27,6 +30,11 @@ export type BotConfig = {
 	/** Holds only the wallet store; default `~/.cache/pp/asp-bot/runs/<runId>`. */
 	dataDir?: string
 	inclusionMarginSec: number
+	/**
+	 * Signs a record of each observation with this ASP key, bound to `chainId`, `rollupVersion` and `registry`, on the
+	 * standalone bot's default schedule. The key reaches the child in its environment and never leaves it on stdout.
+	 */
+	asp?: { privateKey: Hex; windowSec: number; chainId: number; rollupVersion: number }
 }
 
 export interface BotHandle {
@@ -50,6 +58,11 @@ export type StartOptions = {
 	readyTimeoutMs?: number
 	/** An abort before ready rejects the start and stops the child, as a timeout does. */
 	signal?: AbortSignal
+	/**
+	 * Each record the child signed, with its lists, read back from the version-1 wire form; never once `stop()` was
+	 * called. A line that does not parse, and a throw from here, go to the bot's log.
+	 */
+	onSigned?(r: SignedAspLists): void
 	killAfterMs?: number
 	/** Test seams: the child's command line and the port release. */
 	command?: string[]
@@ -57,6 +70,7 @@ export type StartOptions = {
 }
 
 const CACHE = join(homedir(), ".cache", "pp", "asp-bot")
+const ASP_NAMES = { cadence: "cadenceSec", margin: "inclusionMarginSec", lag: "checkpointLagSec", window: "asp.windowSec" }
 const CLI = fileURLToPath(new URL("./cli.ts", import.meta.url))
 
 const releaseByRunId = (registry: string) => async (runId: string) => {
@@ -135,6 +149,7 @@ export async function startBot(c: BotConfig, o: StartOptions = {}): Promise<BotH
 	const margin = c.inclusionMarginSec
 	if (!Number.isSafeInteger(margin) || margin < 0 || BigInt(margin) >= MAX_OBSERVATION_LAG)
 		throw new RangeError(`inclusionMarginSec must be in [0, ${MAX_OBSERVATION_LAG}): ${margin}`)
+	if (c.asp) checkSignerConfig(signerConfig({ ...c.asp, registry: c.registry, inclusionMarginSec: margin }), ASP_NAMES)
 	const dataDir = c.dataDir ?? join(CACHE, "runs", c.runId)
 	mkdirSync(join(dataDir, "tmp"), { recursive: true })
 	mkdirSync(join(CACHE, "logs"), { recursive: true })
@@ -169,15 +184,33 @@ export async function startBot(c: BotConfig, o: StartOptions = {}): Promise<BotH
 		if (log.writable) log.write(`[asp-bot] stdin: ${e.message}\n`)
 	})
 	let onReady: ((e: ReadyEvent) => void) | undefined
+	let stopped = false
+	const note = (text: string) => log.writable && log.write(`[asp-bot] ${text}\n`)
+	const signed = (e: Record<string, unknown>) => {
+		if (stopped || !o.onSigned) return
+		let r: SignedAspLists
+		try {
+			r = decodeSigned(e)
+		} catch (err) {
+			return note(`signed line refused: ${errorText(err)}`)
+		}
+		try {
+			o.onSigned(r)
+		} catch (err) {
+			note(`onSigned threw: ${errorText(err)}`)
+		}
+	}
 	createInterface({ input: child.stdout as NodeJS.ReadableStream }).on("line", (text) => {
 		log.write(`${text}\n`)
 		const e = parseLine(text)
 		if (e?.event === "ready") onReady?.(e as ReadyEvent)
 		if (e?.event === "post-now") channel.deliver(e as PostNowReply)
+		if (e?.event === "signed") signed(e)
 	})
 
 	let stopping: Promise<void> | undefined
 	const stop = () => {
+		stopped = true
 		channel.close("asp-bot stopped")
 		stopping ??= (async () => {
 			// The bot stops on either; its group (the PXE's bb helpers) is signalled only once it has gone.
