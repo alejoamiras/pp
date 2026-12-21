@@ -207,6 +207,8 @@ async function world(
 		postedAt: 0n,
 		/** L1's finalized block; the head when unset. */
 		l1Final: undefined as bigint | undefined,
+		/** What each next finalized-header read answers before `l1Final` does: a lagging replica's block, or null for none served. */
+		finalReads: [] as (bigint | null)[],
 		/** Once posted, how many of the epoch's first checkpoints the Outbox's highest root covers. */
 		provenCheckpoints: Number.POSITIVE_INFINITY,
 		/** The Outbox holds roots for another epoch's messages than the node serves. */
@@ -291,13 +293,10 @@ async function world(
 		})),
 	}
 	const zero = toHex(0n, { size: 32 })
+	const finalized = () => (state.finalReads.length > 0 ? state.finalReads.shift()! : (state.l1Final ?? state.head))
 	const header = ([tag]: readonly unknown[]) => {
-		const n =
-			tag === "latest"
-				? state.head - (state.lags.shift() ?? 0n)
-				: tag === "finalized"
-					? (state.l1Final ?? state.head)
-					: hexToBigInt(tag as Hex)
+		const n = tag === "latest" ? state.head - (state.lags.shift() ?? 0n) : tag === "finalized" ? finalized() : hexToBigInt(tag as Hex)
+		if (n === null) return null
 		if (tag === "latest") state.latest.push(n)
 		return n > state.head ? null : { number: numberToHex(n), hash: hashOf(n) }
 	}
@@ -1073,6 +1072,19 @@ describe("settle", () => {
 		expect(writeContract).not.toHaveBeenCalled()
 		state.l1Final = state.head
 		expect([await status(policy, t), await decided(policy, t)]).toEqual(["ready", "ready"])
+	})
+
+	it("asks a policy co-signer at the finalized header its readiness was read at, though a lagging replica then answers an older one, and retries one not served", async () => {
+		const { c, state, l1, writeContract } = await world()
+		state.posted = true
+		const t = (await exitTickets(c, {}))[0]!
+		const exitId = exitIdOf(t.l2TxHash, t.messageIndexInTx)
+		const cosignTicket = vi.fn(async (_t: ExitTicket, _at: unknown) => ({ checkpointNumber: PROVEN, exitId, signature: SIG }))
+		const ready = state.head - 2n
+		state.finalReads = [null, ready, ready - 1n]
+		await settle({ ...c, cosigner: { cosignTicket } }, t, l1)
+		expect(cosignTicket.mock.calls).toEqual([[t, { number: ready, hash: toHex(ready, { size: 32 }) }]])
+		expect(writeContract).toHaveBeenCalledOnce()
 	})
 
 	it("co-signs and settles each ticket of one transaction under the exit id of its own message index, identical exits included", async () => {
