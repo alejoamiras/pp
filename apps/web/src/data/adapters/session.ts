@@ -269,16 +269,20 @@ async function prove(c: Ctx, a: Attempt): Promise<Proved> {
 }
 
 /**
- * Where discovery is pinned, the spend's wallet is pinned before anything is spent: a cached registration once the
- * preflight pinned it, and no spend, its proofs kept, when it cannot be, whatever the client's preflight recorded.
+ * Where discovery is pinned, pins the spend's wallet on connection `a.epoch` before anything is spent, whatever the
+ * client's preflight recorded: a cached registration once the preflight pinned it. Called only for proofs the spend
+ * would take, and before any is taken, so a failed pin, or a connection replaced while it ran, spends nothing and
+ * keeps them.
  */
-async function pinnedFor(c: Ctx, a: Attempt | undefined): Promise<void> {
-	if (c.deps.aztec.pin && a) await registerScoped(c.deps.aztec, boundTo(c.deps.aztec, a.epoch), ["token"])
+async function pinFor(c: Ctx, a: Attempt): Promise<void> {
+	await registerScoped(c.deps.aztec, boundTo(c.deps.aztec, a.epoch), ["token"])
+	boundTo(c.deps.aztec, a.epoch)
 }
 
 /** Refuses a proof made under another attempt, or spent already, before anything reaches the bridge client. */
 async function submit(c: Ctx, p: Proved, a: Attempt, on: SubmitHooks, o?: { acceptUncertain?: true }): Promise<BridgeRecordView> {
-	await pinnedFor(c, a)
+	// Unpinned, nothing is awaited before the take, as before; a proof it refuses is refused without a pin.
+	if (c.deps.aztec.pin && c.proofs.get(p)?.attempt === a) await pinFor(c, a)
 	const bound = c.proofs.get(p)
 	c.proofs.delete(p)
 	if (bound?.attempt !== a) throw new BridgeFailure("SPEND_MISMATCH")
@@ -298,6 +302,18 @@ const oneRun = (a: Attempt, b: Attempt) =>
 	a.deployment === b.deployment &&
 	a.chainId === b.chainId &&
 	a.epoch === b.epoch
+
+/** Whether `boundSpends` would take these proofs, read without taking any. */
+const takeable = (c: Ctx, ps: readonly Proved[], attempts: readonly Attempt[]): boolean => {
+	const [first] = attempts
+	return (
+		first !== undefined &&
+		ps.length === attempts.length &&
+		new Set(ps).size === ps.length &&
+		attempts.every((a) => oneRun(a, first)) &&
+		ps.every((p, i) => c.proofs.get(p)?.attempt === attempts[i])
+	)
+}
 
 /** Each proof's spend, refused unless every proof answers for its own attempt, once, and the attempts are one run's. */
 function boundSpends(c: Ctx, ps: readonly Proved[], attempts: readonly Attempt[]): PreparedBridgeSpend[] {
@@ -368,7 +384,7 @@ async function outcomesOf(c: Ctx, items: readonly BatchItem[], notes: ReadonlyMa
 }
 
 async function submitBatch(c: Ctx, ps: readonly Proved[], attempts: readonly Attempt[], on: SubmitHooks): Promise<BatchOutcome[]> {
-	await pinnedFor(c, attempts[0])
+	if (c.deps.aztec.pin && takeable(c, ps, attempts)) await pinFor(c, attempts[0] as Attempt)
 	const spends = boundSpends(c, ps, attempts)
 	const first = attempts[0] as Attempt
 	const wallet = c.deps.l1.spendWallet(first, on.handoff, on)

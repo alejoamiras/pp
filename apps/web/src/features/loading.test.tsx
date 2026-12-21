@@ -143,7 +143,7 @@ test("a pin failure on a later read hides what an earlier read showed: the total
 	await connectAztec(app.user)
 	await screen.findByText(/ private$/, undefined, { timeout: 5_000 })
 	const row = screen.getByTestId("public-row")
-	expect(within(row).queryByText(/\d/)).not.toBeNull()
+	expect([within(row).queryByText(/\d/), screen.queryByTestId("labels-actions")]).not.toContain(null)
 	broken = true
 	await app.user.click(screen.getByRole("button", { name: "Refresh" }))
 	await screen.findByText("We could not read your private balances", undefined, { timeout: 5_000 })

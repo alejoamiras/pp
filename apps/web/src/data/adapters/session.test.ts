@@ -473,6 +473,35 @@ describe("the stack session", () => {
 		expect(r.client.submit).toHaveBeenCalledOnce()
 	})
 
+	// Fails if a proof the spend refuses (another attempt's, spent, or a batch that is not one run) reaches the wallet's
+	// pin before its refusal, or if a connection replaced while the pin runs still gets the spend.
+	test("where discovery is pinned, a refused proof never reaches the pin, and a connection replaced during it sends nothing", async () => {
+		let land: (() => void) | null = null
+		const to = vi.fn((_w: unknown) => (land === null ? Promise.resolve() : new Promise<void>((resolve) => (land = resolve))))
+		const r = rig({}, { scopes: [], prepare: async () => to })
+		const session = await r.open()
+		const a = attempt(1)
+		const [proved, other] = [await session.prove(a), await session.prove(attempt(2))]
+		await expect(session.submit(proved, attempt(2), hooks())).rejects.toMatchObject({ code: "SPEND_MISMATCH" })
+		await expect(session.batch?.submit([proved, other], [a], hooks())).rejects.toMatchObject({ code: "SPEND_MISMATCH" })
+		const twice = await session.prove(a)
+		await expect(session.batch?.submit([twice, twice], [a, a], hooks())).rejects.toMatchObject({ code: "SPEND_MISMATCH" })
+		expect(to).not.toHaveBeenCalled()
+
+		const kept = await session.prove(a)
+		land = () => {}
+		const sent = session.submit(kept, a, hooks())
+		await vi.waitFor(() => expect(to).toHaveBeenCalledOnce())
+		r.replaceConnection({ epoch: 2, wallet: freshWallet().asWallet, grant: GRANT, kind: "extension" })
+		land()
+		await expect(sent).rejects.toMatchObject({ code: "CONTEXT_CHANGED" })
+		expect(r.client.submit).not.toHaveBeenCalled()
+		// The proof was kept: back on its own connection, the pin is cached and the same proof sends.
+		r.replaceConnection({ epoch: 1, wallet: r.aztecWallet.asWallet, grant: GRANT, kind: "extension" })
+		await session.submit(kept, a, hooks())
+		expect([to.mock.calls.length, r.client.submit.mock.calls.length]).toEqual([1, 1])
+	})
+
 	test("records and recover carry the recipient as the app's hex, recover keeps the step core read, and a claim waits on and sends the record they named", async () => {
 		const r = rig()
 		const session = await r.open()
