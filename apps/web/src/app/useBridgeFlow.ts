@@ -8,15 +8,26 @@ import {
 	type BridgeDriver,
 	createBridgeDriver,
 	createOutstanding,
+	type CheckInput,
 	type Dispatch,
 	type ShownContext,
 	sendsFrom,
 	shownOf,
 } from "../data/bridge-driver"
 import type { ClaimSet } from "../data/bridge-group"
-import { type BatchPick, type BridgeEvent, type BridgeMachine, bridgeReducer, initialBridge, offerFor } from "../data/bridge-machine"
+import {
+	type BatchPick,
+	type BridgedPick,
+	type BridgeEvent,
+	type BridgeMachine,
+	bridgeReducer,
+	initialBridge,
+	offerFor,
+	verifiedOf,
+} from "../data/bridge-machine"
 import { BridgeFailure, type UiCode } from "../data/errors"
 import type { Session } from "../data/ports"
+import { type BridgeKey, bridgeKey } from "../data/receipt"
 import type { SendLock } from "../data/send-lock"
 import { screenMode } from "../data/screen"
 import type { DataSource } from "../data/source"
@@ -125,6 +136,8 @@ interface CheckDeps {
 	fresh(): AbortSignal
 	run: RefObject<AbortController>
 	subject: BridgeSubject | null
+	/** The screen, for the bridge it holds verified, which only a reading of its fate moves (`CheckInput`). */
+	machine: BridgeMachine
 	setSubject(s: BridgeSubject): void
 	shownNow(): ShownContext
 }
@@ -133,33 +146,45 @@ interface CheckDeps {
  * The stop of a note the pool shows unconfirmed, put on a fresh screen before its Check again or Send again runs,
  * so a refusal before that run starts lands as a notice beside it.
  */
-const UNSEEN_STOP: BridgeEvent = { type: "failed", failure: { code: "UNCERTAIN", during: "preparing", offer: offerFor("UNCERTAIN") } }
+const UNSEEN_STOP: BridgeEvent = {
+	type: "failed",
+	failure: { code: "UNCERTAIN", during: "preparing", offer: offerFor("UNCERTAIN", "preparing") },
+}
 
 /** Check again, which reads the journal and the chain and never proves or sends. */
-function useCheck({ driver, dispatch, settled, fresh, run, subject, setSubject, shownNow }: CheckDeps) {
+function useCheck({ driver, dispatch, settled, fresh, run, subject, machine, setSubject, shownNow }: CheckDeps) {
 	const look = useCallback(
-		async (note: PoolNoteView, recipient: string, signal: AbortSignal) => {
+		async (input: CheckInput, signal: AbortSignal) => {
 			if (!driver) return
-			const record = await driver.check({ note, recipient }, dispatch, signal)
+			const record = await driver.check(input, dispatch, signal)
 			settled()
 			if (record && !signal.aborted) await driver.follow(record, dispatch, signal)
 		},
 		[driver, dispatch, settled],
 	)
 	return {
-		/** On the bridge on screen. */
+		/** On the bridge on screen: its note, and the bridge it holds verified, or that bridge alone. */
 		check: useCallback(async () => {
-			if (subject?.note && subject.recipient !== null) await look(subject.note, subject.recipient, run.current.signal)
-		}, [subject, look, run]),
-		/** On a note the pool shows unconfirmed: opens it as the pool showed it, then reads. */
+			const shown = machine.record ? (verifiedOf(machine, machine.record.id) ?? undefined) : undefined
+			const signal = run.current.signal
+			if (subject?.note && subject.recipient !== null)
+				return look({ note: subject.note, recipient: subject.recipient, ...(shown ? { shown } : {}) }, signal)
+			if (shown) await look({ note: null, recipient: shown.recipient, shown }, signal)
+		}, [machine, subject, look, run]),
+		/**
+		 * On a note the pool shows unconfirmed: opens it as the pool showed it, then reads. A bridge the screen holds
+		 * verified for the note, taken before the reset, opens instead, and only a reading of its fate moves it.
+		 */
 		recheck: useCallback(
 			async (note: PoolNoteView, record: BridgeRecordView) => {
+				const shown = verifiedOf(machine, record.id) ?? undefined
+				const r = shown ?? record
 				const signal = fresh()
-				setSubject({ note, amount: record.amount, recipient: record.recipient, shown: shownNow() })
-				dispatch(UNSEEN_STOP)
-				await look(note, record.recipient, signal)
+				setSubject({ note, amount: r.amount, recipient: r.recipient, shown: shownNow() })
+				dispatch(shown ? { type: "record", record: shown } : UNSEEN_STOP)
+				await look({ note, recipient: r.recipient, ...(shown ? { shown } : {}) }, signal)
 			},
-			[fresh, setSubject, dispatch, look, shownNow],
+			[machine, fresh, setSubject, dispatch, look, shownNow],
 		),
 	}
 }
@@ -199,8 +224,8 @@ interface BatchDeps {
 	fresh(): AbortSignal
 	send: Send
 	settled(): void
-	/** Notes whose claim wait started in this run; `fresh` clears it, and Check again takes its pick's note out. */
-	following: RefObject<Set<bigint>>
+	/** Each pick's latest claim wait in this run, by note; `fresh` clears it, and Check again takes its pick out. */
+	following: RefObject<Map<bigint, FollowWait>>
 	setPicking(picking: boolean): void
 	/** The context the driver would freeze now, from the store it reads. */
 	shownNow(): ShownContext
@@ -237,15 +262,49 @@ function useSubmitMain({ driver, dispatch, setSubject, run, settled, setPicking,
 	)
 }
 
-/** Waits on each pick a batch bridged once its run settles, and never twice for one note in a run. */
-function useFollowBatch({ driver, dispatch, machine, run, following }: BatchDeps) {
+/** One claim wait of a pick, for the bridge and receipt it showed; the object tells it from a later wait for the same. */
+export interface FollowWait {
+	readonly key: BridgeKey
+}
+
+/**
+ * Waits on each pick a batch bridged once its run settles, and again whenever it shows a bridge and receipt other
+ * than its latest wait's. A wait's answers reach a pick only while that wait is its latest and the pick still shows
+ * what it waited on.
+ */
+export function useFollowBatch({
+	driver,
+	dispatch,
+	machine,
+	run,
+	following,
+}: Pick<BatchDeps, "driver" | "dispatch" | "machine" | "run" | "following">) {
 	const batch = machine.batch
+	const latest = useRef(batch)
+	latest.current = batch
 	useEffect(() => {
 		if (!driver || !batch || batch.running) return
-		const waiting = batch.picks.filter((p) => p.state === "bridged" && p.claim === "waiting" && !following.current.has(p.note))
+		const waiting = batch.picks.filter(
+			(p): p is BridgedPick =>
+				p.state === "bridged" &&
+				p.claim === "waiting" &&
+				p.record !== undefined &&
+				following.current.get(p.note)?.key !== bridgeKey(p.record),
+		)
 		if (waiting.length === 0) return
-		for (const p of waiting) following.current.add(p.note)
-		void driver.followBatch(waiting, dispatch, run.current.signal, batch.readBack === true)
+		const waits = new Map(waiting.map((p): [bigint, FollowWait] => [p.note, { key: bridgeKey(p.record) }]))
+		for (const [note, wait] of waits) following.current.set(note, wait)
+		const stands = (note: bigint) => {
+			const wait = waits.get(note)
+			const now = latest.current?.picks.find((p) => p.note === note)?.record
+			return wait !== undefined && following.current.get(note) === wait && now !== undefined && bridgeKey(now) === wait.key
+		}
+		const answers: Dispatch = (e) => {
+			if (e.type !== "picks") return dispatch(e)
+			const picks = e.picks.filter((u) => stands(u.note))
+			if (picks.length > 0) dispatch({ ...e, picks })
+		}
+		void driver.followBatch(waiting, answers, run.current.signal, batch.readBack === true)
 	}, [driver, dispatch, batch, run, following])
 }
 
@@ -370,7 +429,7 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 	const [subject, setSubject] = useState<BridgeSubject | null>(null)
 	const [picking, setPicking] = useState(false)
 	const run = useRef(new AbortController())
-	const following = useRef(new Set<bigint>())
+	const following = useRef(new Map<bigint, FollowWait>())
 	const driver = useDriver(deps)
 	const { preflight, checkedFor } = usePreflight(driver, dispatch, run)
 	// The driver's `context` is this same `live.context` (`useDriver`).
@@ -431,7 +490,7 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 
 	const send = useSend(driver, dispatch, settled)
 	const { submit, resend, retry } = useSingle({ dispatch, subject, setSubject, run, fresh, send, shownNow, bound })
-	const { check, recheck } = useCheck({ driver, dispatch, settled, fresh, run, subject, setSubject, shownNow })
+	const { check, recheck } = useCheck({ driver, dispatch, settled, fresh, run, subject, machine, setSubject, shownNow })
 	const batch = useBatch({ driver, dispatch, machine, subject, setSubject, run, fresh, send, settled, following, setPicking, shownNow })
 
 	const claim = useCallback(async () => {

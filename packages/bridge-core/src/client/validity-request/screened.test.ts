@@ -312,15 +312,16 @@ describe("screenedValidityRequest", () => {
 		const node = nodeOver(w, () => reads++)
 		const run = (s: readonly SpentNote[], simulated: SimulatedEffects, l = link) =>
 			screenedValidityRequest(node, l, s, { outputs, anchor: w.anchor, simulated, asp: aspOf(w) })
+		// Each run starts when the loop reaches it: one started early can reject before it is awaited, unhandled.
 		const thrown = [
-			run([spend], { ...sim, nullifiers: [trap, ...sim.nullifiers.slice(1)] }),
-			run([spend], { ...sim, noteHashes: [trap, ...sim.noteHashes] }),
-			run([Object.defineProperty({ ...spend }, "value", { enumerable: true, get: leak })], sim),
-			run([spend], sim, { ...link, registerKey: trap }),
-			run([spend], sim, { ...link, registerKey: { toBigInt: leak } as unknown as Fr }),
+			() => run([spend], { ...sim, nullifiers: [trap, ...sim.nullifiers.slice(1)] }),
+			() => run([spend], { ...sim, noteHashes: [trap, ...sim.noteHashes] }),
+			() => run([Object.defineProperty({ ...spend }, "value", { enumerable: true, get: leak })], sim),
+			() => run([spend], sim, { ...link, registerKey: trap }),
+			() => run([spend], sim, { ...link, registerKey: { toBigInt: leak } as unknown as Fr }),
 		]
 		for (const p of thrown) {
-			const e = await errorOf(p)
+			const e = await errorOf(p())
 			expect([e instanceof ValidityRequestError && e.code, String(e).includes(secret)]).toEqual(["INPUT_INVALID", false])
 		}
 		expect([reads, policy.seen.length]).toEqual([0, 0])
