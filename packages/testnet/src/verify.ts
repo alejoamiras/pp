@@ -172,6 +172,8 @@ export type FactoryExpectation = {
 	guardian: Address
 	/** The bridge section's `deployBlock`, where discovery starts reading `PortalCreated`. */
 	deployBlock: bigint
+	/** The TEE registry a bridge pins (`bridge.teeRegistry`); a bridge that pins none leaves the argument unchecked. */
+	teeRegistry?: Address
 }
 
 /**
@@ -194,12 +196,11 @@ export async function checkFactoryCreation(l1: PublicClient, txHash: Hex, factor
 		)
 	const code = creationCodeHash(slice(tx.input, 0, pin.size))
 	if (code !== pin.hash) throw new VerifyError("factory creation code", `${code}, committed ${pin.hash}`)
-	// The TEE registry has no expectation yet: no Sepolia registry holds an enclave key, so no testnet
-	// generation can pay an exit. The portal's constructor already refuses one without code.
-	const [registry, l2Hub, pool, , guardian] = decodeAbiParameters(FACTORY_ARGS, slice(tx.input, pin.size))
+	const [registry, l2Hub, pool, teeRegistry, guardian] = decodeAbiParameters(FACTORY_ARGS, slice(tx.input, pin.size))
 	sameAddress("factory registry", registry, want.registry)
 	if (BigInt(l2Hub) !== BigInt(want.hub)) throw new VerifyError("factory hub", `${l2Hub}, the file names ${want.hub}`)
 	sameAddress("factory pool", pool, want.pool)
+	if (want.teeRegistry) sameAddress("factory tee registry", teeRegistry, want.teeRegistry)
 	sameAddress("factory guardian", guardian, want.guardian)
 }
 

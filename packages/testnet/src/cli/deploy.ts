@@ -18,6 +18,7 @@ import { measuredPcr0 } from "../tee-pins"
 import { checkOperator } from "../operator"
 import { BRIDGE_FIELDS } from "../schema"
 import { cliArgs, guardedFile, guardedOnChain, main, report, runDir, sendLogPath, writeCandidate } from "./common"
+import { expectedRollupOf } from "./context"
 import { sendReads } from "./keyed-send"
 import { deployTransport, l1Chain } from "./wallet"
 
@@ -51,6 +52,7 @@ await main(async () => {
 		l1ChainFees: l1Chain(d).fees,
 		aztecNode: d.network.aztecNode,
 		chainId: d.network.l1ChainId,
+		expectedRollup: expectedRollupOf(d),
 		pool: { poolVault: d.pool.poolVault, asset: d.pool.asset },
 		deployerKey,
 		guardian: d.expected.guardian,

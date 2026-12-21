@@ -4,9 +4,17 @@ import { GuardError } from "./errors"
 type Request = (args: { method: string; params?: unknown }, options?: { retryCount?: number }) => Promise<unknown>
 type TransportLike = (args: never) => { request: Request }
 
-/** The most a signed transaction can cost its sender: its value plus its gas limit at its max fee (or legacy price). */
+/** The envelopes whose whole cost is value + gas limit × max fee (or price); a blob transaction pays blob gas besides. */
+const PRICED_TYPES: readonly string[] = ["legacy", "eip2930", "eip1559"]
+
+/**
+ * The most a signed transaction can cost its sender: its value plus its gas limit at its max fee (or legacy price).
+ * @throws GuardError `fees` for an envelope outside {@link PRICED_TYPES}, or one missing a nonce, gas limit or fee
+ */
 export function worstCost(raw: Hex): { nonce: number; wei: bigint } {
 	const tx = parseTransaction(raw)
+	if (!tx.type || !PRICED_TYPES.includes(tx.type))
+		throw new GuardError("fees", `a ${tx.type} transaction's worst case is not priced here; only ${PRICED_TYPES.join(", ")} are`)
 	const price = tx.maxFeePerGas ?? tx.gasPrice
 	if (tx.nonce === undefined || tx.gas === undefined || price === undefined)
 		throw new GuardError("fees", "a signed transaction without a nonce, gas limit or fee cannot be priced")
