@@ -34,8 +34,9 @@ label is the hub's private exit: Ethereum sees the payee and the amount but not 
 public calls do not name the Aztec account. These spends, the shield and the public withdrawal are
 paid by the SponsoredFPC. On the local stack
 (chain 31337 over a loopback RPC) the build can also send a bridge and collect an exit from anvil's
-dev account, so the demo needs no second wallet account. Only that build bundles an exit co-signer behind
-`#exit-cosigner`, the in-process signer with the well-known dev key. Every other stack build bundles
+dev account, so the demo needs no second wallet account. A build whose manifest names the experimental
+generation's enclave signer bundles that signer's policy co-signer behind `#exit-cosigner` (see below); of the
+others, only the local stack's bundles one there, its in-process enclave. Every other stack build bundles
 `exit-cosigner.stub.ts` and closes **Withdraw to Ethereum** and **Leave to Ethereum** before any wallet
 request, with the reason in words: an exit's burn would land on Aztec with nothing to co-sign its settle.
 The connect request leaves them out, and Collect is closed with its own reason. Such a page says
@@ -85,12 +86,24 @@ failed read leaves nothing registered. The connect request asks for the pin's tw
 grant without them closes every token action. A wallet that cannot be pinned stops at the bridge's
 preflight, after its own checks, and again at the spend, before anything is spent; a read the pin failed shows the pin's
 words in place of what an earlier read showed, and is not read again on its own. A send whose notes no S1 covers (a private
-transfer, an unshield) would leave notes the wallet never shows, and the build's enclave registry holds
-no exit co-signer yet, so both are closed before any wallet request, with the reason in words; the
-connect request leaves them out. That leaves nothing on the page that funds a public balance, which is
+transfer, an unshield) would leave notes the wallet never shows, so both are closed before any wallet
+request, with the reason in words, and so are both withdrawals to Ethereum, since only the ragequit goes
+out through the enclave here; the connect request leaves them all out. That leaves nothing on the page that funds a public balance, which is
 what pays a payment request, so Request a payment is closed the same way. The pin is per token address, which a restarted local stack derives
 anew, so a restart never meets an earlier pin. Every other build bundles `discovery-pin.stub.ts`, which
 pins nothing and closes nothing.
+
+The same build's ragequit goes out through the enclave (`#ragequit-s1`). The wallet builds the hub's
+sponsored ragequit for the page's intent (payee, amount, label and an output seed the page draws) and
+seals its validity request to the enclave (`sealSpendRequest`). The page checks that the payload is
+exactly the one its intent makes and that its own node holds the wallet's anchor block, has the enclave
+sign the request through the signer's front, checks the S1 against what it asked for, and sends the
+wallet's payload with the S1 published. A wallet without that method stops the ragequit there, with
+nothing sent and the reason in words. Collect and Collect all check the signer first, then ask its
+policy to co-sign each exit from a settle request built over the bridge client's checked deployment. An
+exit reads ready only once Ethereum has finalized its proof, since the policy co-signs nothing else, and
+a policy refusal of any exit in Collect all sends nothing and points to each row's Collect. Every other
+build bundles `ragequit-s1.stub.ts`, and its ragequit goes out through the exits adapter.
 
 A stack build whose target carries a deposit (the local stack, and the own pool on testnet when its
 deployment file bounds its mock ASP) offers Mint and deposit to a registered owner: one dialog that
@@ -272,7 +285,7 @@ Run from the repository root with `bun run --cwd apps/web <script>`.
 | `dev` | Vite dev server on fixtures and the fixture wallet, on a port claimed from the host registry |
 | `build` | Production build on fixtures and the fixture wallet, plus `dist/security-headers.json` |
 | `build:local` | The build the e2e kit runs, with the real wallet connector: against a stack manifest (`PP_STACK_MANIFEST`), or fixtures from a sandbox run's artifacts (`PP_SANDBOX_ARTIFACTS`) |
-| `check:stack-build` | Builds against a synthetic local and remote stack manifest, the testnet fixture file and fixtures; fails on any fixture or build-only module or bot account in a stack build, on an `expected` value in the testnet build or any origin beyond its node and L1 RPC, and unless the demo sender is in the local stack build alone, with no build holding its key |
+| `check:stack-build` | Builds against a synthetic local stack manifest, the same manifest naming the enclave signer, a synthetic remote one, the testnet fixture file and fixtures; fails on any fixture or build-only module or bot account in a stack build, on an `expected` value in the testnet build or any origin beyond its node and L1 RPC, unless the demo sender is in both local stack builds alone, the in-process enclave's co-signer and key in the local one without the signer alone, and the policy co-signer, the claims S1's and the ragequit's sealing and the discovery pin's policy in the one naming the signer alone, and if any build holds the demo sender's key |
 | `preview` | Serves a fixture build with its security headers |
 | `serve` | Serves a build with its security headers and the proving files of `transact_1x1` and, except for an operator's pool, `deposit` at `/<cid>`, read from `PP_CIRCUITS_DIR`; with `--deployment <file>`, a testnet build on 127.0.0.1 with `/asp` and `/bot` proxied |
 | `typecheck` | `tsc --noEmit` |

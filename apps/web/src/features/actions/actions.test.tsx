@@ -13,6 +13,7 @@ import { target } from "../../target"
 import { connectAztec, FIXTURE_PAGE, labelRow, memoryStore, publicNoteRow, receiptsReading, renderApp, signIn } from "../../test-utils/app"
 import { TX_STATUS_ID } from "../balances/Pending"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
+import { exitDone } from "./ExitDialogs"
 import { UNREAD, unshieldDone } from "./shared"
 
 afterEach(cleanup)
@@ -645,6 +646,17 @@ describe("the action dialogs", () => {
 			expect(unshieldDone(d)).toBe(
 				"Unshielded. The amount is in your public balance on Aztec, where you can shield it again or pay a request with it.",
 			)
+	})
+
+	// Fails if a sent exit promises a collect once its epoch is proven where the enclave signer's policy co-signs only
+	// what Ethereum has finalized, or names that wait where no such policy co-signs.
+	test("a sent exit's end names Ethereum's finality only where the enclave signer's policy co-signs the collect", () => {
+		const proven = "The exit is on Aztec. Collect it on Ethereum from Exits once its epoch is proven."
+		expect(exitDone({})).toBe(proven)
+		expect(exitDone({ pin: PIN_POLICY })).toBe(proven)
+		expect(exitDone({ pin: PIN_POLICY, claimS1: true })).toBe(
+			"The exit is on Aztec. Collect it on Ethereum from Exits once its epoch is proven and Ethereum has finalized that proof.",
+		)
 	})
 
 	test("an unshield retried while its revert waits, refused, still ends as sent when the first is read included, unread when its balances fail to read; a later revert reporting that hash stays failed", async () => {

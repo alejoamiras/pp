@@ -263,9 +263,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # The claim's S1 on the experimental generation, whose enclave signer's front admits this run's app
-  # origin alone: its own runner and stack, beside the shards. It must finish within the slowest
-  # shard's time, so it never makes the check longer.
+  # The claim's S1, and the ragequit's S1 and its Collect, on the experimental generation, whose
+  # enclave signer's front admits this run's app origin alone: its own runner and stack, beside the
+  # shards. It must finish within the slowest shard's time, so it never makes the check longer.
   e2e-experimental:
     name: Browser suite (experimental)
     needs: [changes]
