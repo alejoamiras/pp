@@ -1,5 +1,5 @@
 import { useApp, usePageOffers } from "../../app/context"
-import { type BatchRun, type BridgeMachine, pickAmount, readyChunk } from "../../data/bridge-machine"
+import { awaitsWallet, type BatchRun, type BridgeMachine, pickAmount, readyChunk } from "../../data/bridge-machine"
 import { CLAIMS_PER_TX } from "../../target"
 import { type BatchStage, batchStage, batchSteps, bridgeView } from "../../data/model"
 import { parseAztecAddress } from "../../data/parse"
@@ -29,6 +29,12 @@ const NOW: Record<string, { title: string; body: string }> = {
 	claiming: { title: "Approve the claim in your Aztec wallet", body: "It asks for one transaction; the fee is sponsored." },
 }
 
+/** Submitted, before the wallet answered with a hash: nothing is known to have gone out. */
+const WALLET_NOW = {
+	title: "Your Ethereum wallet has the bridge",
+	body: "Approve or decline it there. Until it answers, the page has no transaction from it.",
+}
+
 function crossing(m: BridgeMachine): CrossingState {
 	if (m.step === "claimed") return "arrived"
 	return m.failure ? "stopped" : "moving"
@@ -38,7 +44,7 @@ function crossing(m: BridgeMachine): CrossingState {
 function NowPanel({ m }: { m: BridgeMachine }) {
 	const step = m.step as string
 	if (m.phase === "pending") return <PendingClaim />
-	const now = NOW[step]
+	const now = awaitsWallet(m) ? WALLET_NOW : NOW[step]
 	if (!now) return null
 	return (
 		<Callout tone="wait" busy role="status" title={now.title}>
@@ -299,9 +305,11 @@ export function BatchFlight() {
 	)
 }
 
+/** Where the note stands: only a transaction known to have mined without reverting sent it. */
 function fromNote(m: BridgeMachine): string {
-	if (m.step === "prepared") return "Leaving the pool"
-	return m.failure?.code === "UNCERTAIN" ? "May have left the pool" : "Sent from the pool"
+	if (m.step === "prepared" || awaitsWallet(m)) return "Leaving the pool"
+	if (m.failure?.code === "UNCERTAIN") return "May have left the pool"
+	return m.failure?.code === "REVERTED" ? "Still in the pool" : "Sent from the pool"
 }
 
 export function InFlight() {

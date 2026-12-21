@@ -1134,13 +1134,16 @@ describe("registration through the stack session", () => {
 		const signIn = (owner: Address) => port.open({ owner, sign: async () => SIGNATURE })
 		const first = await signIn(OWNER)
 		const other = await signIn(SENDER)
-		// A receipt this owner's session sent nothing for raises no floor.
-		await first.registrationReceipt(OURS)
+		// A receipt for a hash this owner's session did not send is none, and raises no floor.
+		expect(await first.registrationReceipt(OURS)).toBeNull()
 		await first.registrationStep()
 		await other.registrationReceipt(await other.sendRegistration(call(SENDER), () => {}))
-		await first.registrationReceipt(ELSEWHERE)
+		expect(await first.registrationReceipt(ELSEWHERE)).toBeNull()
 		await first.registrationStep()
-		for (let i = 0; i < 3; i++) await first.registrationReceipt(await first.sendRegistration(call(OWNER), () => {}))
+		const receipts = []
+		for (let i = 0; i < 3; i++) receipts.push(await first.registrationReceipt(await first.sendRegistration(call(OWNER), () => {})))
+		// One from another sender is none: the run then reads its own hash as unconfirmed.
+		expect(receipts.map((r) => r?.blockNumber ?? null)).toEqual([7n, 5n, null])
 		await first.registrationStep()
 		await first.registrationStep(5n)
 		await first.registrationStep(9n)
@@ -1160,7 +1163,8 @@ describe("registration through the stack session", () => {
 	test("reads the hash of the transaction that mined, which is another when the wallet replaced the call", async () => {
 		const REPLACEMENT: Hash = `0x${"ee".repeat(32)}`
 		const { r } = registering({ mined: REPLACEMENT })
-		expect(await (await r.open()).registrationReceipt(TX)).toEqual({
+		const session = await r.open()
+		expect(await session.registrationReceipt(await session.sendRegistration(call(OWNER), () => {}))).toEqual({
 			status: "success",
 			blockNumber: 7n,
 			blockHash: MINED_IN,
@@ -1168,7 +1172,8 @@ describe("registration through the stack session", () => {
 			hash: REPLACEMENT,
 		})
 		const nameless = registering({ mined: undefined })
-		expect(await (await nameless.r.open()).registrationReceipt(TX)).toBeNull()
+		const unnamed = await nameless.r.open()
+		expect(await unnamed.registrationReceipt(await unnamed.sendRegistration(call(OWNER), () => {}))).toBeNull()
 	})
 
 	test("never asks the wallet from a session closed while viem read the chain, even with the same owner signed in again", async () => {

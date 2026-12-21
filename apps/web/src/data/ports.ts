@@ -363,9 +363,9 @@ export interface Session {
 	 */
 	sendRegistration(call: RegistrationCall, handoff: () => void): Promise<Hash>
 	/**
-	 * The receipt within the deployment's receipt wait, `null` when none came in time. `hash` is the
-	 * transaction that mined: another than the one asked for when the wallet replaced it. For a hash `sendRegistration`
-	 * returned, answered by a receipt from the owner, its block becomes the owner's floor for `registrationStep`.
+	 * The receipt within the deployment's receipt wait, `null` when none came in time, or when it is not of a hash
+	 * `sendRegistration` returned for the owner, from the owner. `hash` is the transaction that mined: another than the
+	 * one asked for when the wallet replaced it. Its block becomes the owner's floor for `registrationStep`.
 	 */
 	registrationReceipt(hash: Hash): Promise<{ status: "success" | "reverted"; blockNumber: bigint; hash: Hash } | null>
 	/** Absent where the session sends one note at a time. */

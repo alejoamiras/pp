@@ -337,6 +337,15 @@ describe("registerOwner", () => {
 		expect(await w.run()).toStrictEqual({ ok: false, code: "WALLET_REJECTED", done: { hash: REPLACEMENT, replaced: true } })
 	})
 
+	it("never credits a replacement with a key when the read after it asks for the other key", async () => {
+		const w = world({ wallets: ["cancel", "reject"], auth: true })
+		// The viewing-key call is cancelled, and a reorg drops the authorisation key.
+		w.afterReceipt.push(() => {
+			w.chain.auth = false
+		})
+		expect(await w.run()).toStrictEqual({ ok: false, code: "WALLET_REJECTED", earlier: { hash: REPLACEMENT, replaced: true } })
+	})
+
 	it("goes on from a call the wallet sped up, under the replacement's hash", async () => {
 		const w = world({ wallets: ["speed-up"] })
 		expect(await w.run()).toEqual({ ok: true })

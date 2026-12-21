@@ -19,6 +19,8 @@ const disabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled
 
 /** The seeded approved note: 100 of the token under one label. */
 const NOTE = 0x1001n
+/** The title while the wallet has not answered the bridge's send. */
+const WALLET_HAS_IT = "Your Ethereum wallet has the bridge"
 /** The Ethereum transaction mined; whether Aztec has a block past it yet depends on the blocks already advanced. */
 const landed = () =>
 	waitFor(() => expect(["mined", "claimable"]).toContain(screen.getByTestId("bridge-screen").dataset.step), { timeout: 3_000 })
@@ -286,6 +288,8 @@ describe("the bridge screen", () => {
 		app.control.failNext("send", "REVERTED")
 		await submit(app)
 		await screen.findByText(messageOf("REVERTED"))
+		screen.getByText("Still in the pool")
+		expect(screen.queryByText("Sent from the pool")).toBeNull()
 		await app.user.click(screen.getByRole("button", { name: "Prove again" }))
 		await landed()
 		expect(app.control.state().sent.l1).toBe(2)
@@ -377,7 +381,7 @@ describe("the bridge screen", () => {
 		const first = await openBridge(store)
 		first.control.hangNext("send")
 		await submit(first)
-		await screen.findByText("Sent: waiting for the Ethereum transaction to be mined")
+		await screen.findByText(WALLET_HAS_IT)
 		first.unmount()
 
 		const second = await reload(store)
@@ -399,7 +403,7 @@ describe("the bridge screen", () => {
 		await first.user.type(field, "70.005")
 		first.control.hangNext("send")
 		await submit(first)
-		await screen.findByText("Sent: waiting for the Ethereum transaction to be mined")
+		await screen.findByText(WALLET_HAS_IT)
 		first.unmount()
 
 		const second = await reload(store)
@@ -452,7 +456,7 @@ describe("the bridge screen", () => {
 		const first = await openBridge(store)
 		first.control.hangNext("send")
 		await submit(first)
-		await screen.findByText("Sent: waiting for the Ethereum transaction to be mined")
+		await screen.findByText(WALLET_HAS_IT)
 		first.unmount()
 
 		const seen = submitsOf()
@@ -503,20 +507,23 @@ describe("the bridge screen", () => {
 		const app = await openBridge()
 		app.control.hangNext("send")
 		await submit(app)
-		await screen.findByText("Sent: waiting for the Ethereum transaction to be mined")
+		// Nothing says it was sent while the wallet has not answered.
+		await screen.findByText(WALLET_HAS_IT)
+		screen.getByText("Leaving the pool")
+		expect(screen.queryByText(/^Sent/)).toBeNull()
 		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
 		await waitFor(() => noteRow(NOTE).getByText("Bridge in progress"))
 		expect(noteRow(NOTE).queryByText("We can't see your transaction yet")).toBeNull()
 		expect(noteRow(NOTE).queryAllByRole("button")).toEqual([])
 		await app.user.click(sections().getByRole("button", { name: "Bridge" }))
-		screen.getByText("Sent: waiting for the Ethereum transaction to be mined")
+		screen.getByText(WALLET_HAS_IT)
 	})
 
 	test("a send still waiting on the wallet across a sign-out and back stays in progress, and nothing more is sent", async () => {
 		const app = await openBridge()
 		app.control.hangNext("send")
 		await submit(app)
-		await screen.findByText("Sent: waiting for the Ethereum transaction to be mined")
+		await screen.findByText(WALLET_HAS_IT)
 		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
 		await app.user.click(screen.getByRole("button", { name: "Sign out" }))
 		act(() => app.control.selectL1Account("owner"))
@@ -537,7 +544,7 @@ describe("the bridge screen", () => {
 		await app.user.type(screen.getByLabelText(/Amount to bridge/), "10")
 		app.control.hangNext("send")
 		await submit(app)
-		await screen.findByText("Sent: waiting for the Ethereum transaction to be mined")
+		await screen.findByText(WALLET_HAS_IT)
 		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
 		const open = within(await screen.findByTestId("bridge-record")).getByRole<HTMLButtonElement>("button", { name: "Open" })
 		expect(open.disabled).toBe(true)
@@ -545,7 +552,7 @@ describe("the bridge screen", () => {
 			"Your Ethereum wallet has not answered the bridge in progress yet.",
 		)
 		await app.user.click(sections().getByRole("button", { name: "Bridge" }))
-		screen.getByText("Sent: waiting for the Ethereum transaction to be mined")
+		screen.getByText(WALLET_HAS_IT)
 	})
 
 	test("a send pending at the RPC shows its hash on the bridge screen while it waits, with no send offered", async () => {

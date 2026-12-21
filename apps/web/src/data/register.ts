@@ -91,7 +91,7 @@ export async function registerOwner(d: RegisterDeps): Promise<RegisterResult> {
 		if (step.status === "registered") return { ok: true }
 		const stop = stopBefore(step.call, last, calls)
 		if (stop) return run.failed(stop)
-		run.movedPast(last)
+		run.movedPast(last, step.call)
 		// Only a read of exactly none refuses: a failed read leaves the send, and the wallet, to decide.
 		const eth = await d.session.ethBalance(last?.block).catch(() => null)
 		if (eth?.wei === 0n) return run.failed({ ok: false, code: "REGISTER_NO_ETH", at: eth.at })
@@ -104,7 +104,8 @@ export async function registerOwner(d: RegisterDeps): Promise<RegisterResult> {
 
 /**
  * The run's first call that mined while its key got set: at its own successful receipt, or, for a
- * replacement, once the chain moved past its step (the key is then set, if not necessarily by it).
+ * replacement, once a read asks for the viewing key after it replaced the authorisation call (that key is then set,
+ * if not necessarily by it). A read asking for the authorisation key says nothing of the viewing key.
  */
 function progress() {
 	let done: RunTx | undefined
@@ -115,8 +116,9 @@ function progress() {
 			if (!m.reverted && !m.replaced) done ??= { hash: m.hash, replaced: false }
 		},
 		// What a replacement under another hash did shows only once the next step has moved on.
-		movedPast(last: Mined | undefined) {
-			if (last && !last.reverted) done ??= { hash: last.hash, replaced: last.replaced }
+		movedPast(last: Mined | undefined, next: RegistrationCall) {
+			if (last && !last.reverted && last.fn === "setAuthPolicy" && next.function === "setViewingKey")
+				done ??= { hash: last.hash, replaced: last.replaced }
 		},
 		failed(f: Failed): Failed {
 			const named = { ...f, ...(done && done.hash !== f.txHash ? { done } : {}) }

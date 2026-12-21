@@ -2,9 +2,10 @@
 import { focusManager } from "@tanstack/react-query"
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
-import { BridgeFailure, messageOf } from "../../data/errors"
+import { BridgeFailure, messageOf, ProviderError } from "../../data/errors"
 import { LABELS } from "../../data/fixtures/seed"
 import type { DataSource } from "../../data/source"
+import type { RegistrationStep } from "../../data/stack-types"
 import { clickSignIn, renderApp, seededStore, signIn } from "../../test-utils/app"
 import { REGISTER_MESSAGES } from "./Registration"
 
@@ -255,18 +256,20 @@ describe("the pool registration step", () => {
 			}))
 			control.failNext("register", code)
 			await clickSignIn(user)
-			// A refusal is the chain's answer, so it is not asked again.
-			await screen.findByText("We could not read your pool registration")
+			// A refusal is the chain's answer, so it is not asked again, and it is no failed read.
+			await screen.findByText("This account cannot register from this page")
+			expect(screen.queryByText("We could not read your pool registration")).toBeNull()
 			expect(reads).toBe(1)
 			screen.getByText(messageOf(code))
 			await user.click(screen.getByRole("button", { name: "Try again" }))
 			await screen.findByTestId("register-step")
+			// The run's read and the read after it both refuse: the refusal stands, said once, and nothing was sent.
+			control.failNext("register", code)
 			control.failNext("register", code)
 			await user.click(registerButton())
-			const failed = await screen.findByTestId("register-failed")
-			expect(failed.dataset.code).toBe(code)
-			expect(failed.textContent).toBe(REGISTER_MESSAGES[code] ?? messageOf(code))
-			expect(within(failed).queryByRole("button")).toBeNull()
+			await screen.findByText("This account cannot register from this page")
+			expect(screen.getAllByText(messageOf(code))).toHaveLength(1)
+			expect(screen.queryByTestId("register-failed")).toBeNull()
 			expect(control.state().sent.l1).toBe(0)
 		},
 	)
@@ -492,7 +495,7 @@ describe("the pool registration step", () => {
 		await screen.findByTestId("register-step")
 		app.control.failNext("send", "REVERTED")
 		await app.user.click(registerButton())
-		await screen.findByText("We could not read your pool registration", {}, { timeout: READ_RETRY_WAIT })
+		await screen.findByText("This account cannot register from this page", {}, { timeout: READ_RETRY_WAIT })
 		const stop = await screen.findByTestId("register-failed")
 		expect(within(stop).getByText(/^An earlier call of this registration mined on Ethereum/)).toBeTruthy()
 		expect(screen.getAllByText(REGISTER_MESSAGES.KEYSTORE_MISMATCH as string)).toHaveLength(1)
@@ -531,6 +534,184 @@ describe("the pool registration step", () => {
 		expect(stop.dataset.code).toBe("WALLET_REJECTED")
 		within(stop).getByText(/^Your wallet replaced an earlier call of this registration .* A later read found that call's key set\.$/)
 		expect(within(stop).queryByText(/its key was set/)).toBeNull()
+		// The keys are named apart from the count of calls still to send.
+		await waitFor(() => expect(registerButton().disabled).toBe(false))
+		step().getByText(/Registering sends one more Ethereum transaction from that account, paid in its ETH\.$/)
+	})
+
+	test("a run's refusal yields to a read after it that offers the step, and Register opens", async () => {
+		const { user, control } = unregistered()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		control.failNext("register", "KEYS_REGISTERED_ELSEWHERE")
+		await user.click(registerButton())
+		await waitFor(() => expect(registerButton().disabled).toBe(false))
+		expect(screen.queryByTestId("register-failed")).toBeNull()
+		expect(screen.queryByText(messageOf("KEYS_REGISTERED_ELSEWHERE"))).toBeNull()
+		expect(control.state().sent.l1).toBe(0)
+	})
+
+	test("a run's refusal stands over a registered answer read during it, through a failed read after it", async () => {
+		const script: (() => Promise<RegistrationStep>)[] = []
+		let answer = () => {}
+		const wallet = new Promise<void>((r) => {
+			answer = r
+		})
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				sessions: {
+					...s.sessions,
+					async open(a) {
+						const session = await s.sessions.open(a)
+						return {
+							...session,
+							registrationStep: (after) => (script.shift() ?? (() => session.registrationStep(after)))(),
+							sendRegistration: async (call, handoff) => {
+								await wallet
+								return session.sendRegistration(call, handoff)
+							},
+						}
+					},
+				},
+			}),
+		})
+		app.control.unregisterOwner()
+		await clickSignIn(app.user)
+		await screen.findByTestId("register-step")
+		await app.user.click(registerButton())
+		// While the wallet holds the call, a read on focus answers registered.
+		script.push(async () => ({ status: "registered" }))
+		act(() => {
+			focusManager.setFocused(false)
+			focusManager.setFocused(true)
+		})
+		onTestFinished(() => void focusManager.setFocused(undefined))
+		await screen.findByText("Notes by label")
+		const fail = () => Promise.reject(new BridgeFailure("RPC_FAILED"))
+		script.push(() => Promise.reject(new BridgeFailure("KEYS_REGISTERED_ELSEWHERE")), fail, fail)
+		answer()
+		await screen.findByText("This account cannot register from this page", {}, { timeout: READ_RETRY_WAIT })
+		await screen.findByText(/^Reading your registration again failed\./, {}, { timeout: READ_RETRY_WAIT })
+		expect(screen.queryByText("Notes by label")).toBeNull()
+	})
+
+	test("a run that registered shows the notes at once, before the read after it lands", async () => {
+		const net = { hold: false, receipts: 0 }
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				sessions: {
+					...s.sessions,
+					async open(a) {
+						const session = await s.sessions.open(a)
+						return {
+							...session,
+							// The run reads from its calls' blocks; the page's own reads stay out once both calls mined.
+							registrationStep: (after) =>
+								net.hold && after === undefined ? new Promise<never>(() => {}) : session.registrationStep(after),
+							registrationReceipt: async (h) => {
+								const r = await session.registrationReceipt(h)
+								if (++net.receipts === 2) net.hold = true
+								return r
+							},
+						}
+					},
+				},
+			}),
+		})
+		app.control.unregisterOwner()
+		await clickSignIn(app.user)
+		await screen.findByTestId("register-step")
+		await app.user.click(registerButton())
+		await screen.findByText("Notes by label")
+		expect(screen.queryByTestId("register-step")).toBeNull()
+	})
+
+	/**
+	 * A sign-out and back while the wallet holds the call: the new session's first read is out when the run settles, so
+	 * the refresh reuses it. `kick` is what the reads after that one do.
+	 */
+	async function signedBackDuringPrompt(kick: "answers" | "fails") {
+		const net = { hold: false, fail: false, reads: 0 }
+		let land = () => {}
+		let decline = () => {}
+		const declined = new Promise<void>((r) => {
+			decline = r
+		})
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				sessions: {
+					...s.sessions,
+					async open(a) {
+						const session = await s.sessions.open(a)
+						return {
+							...session,
+							registrationStep: (after) => {
+								net.reads++
+								if (net.fail) return Promise.reject(new BridgeFailure("RPC_FAILED"))
+								if (!net.hold) return session.registrationStep(after)
+								net.hold = false
+								return new Promise((r) => {
+									land = () => r(session.registrationStep(after))
+								})
+							},
+							sendRegistration: async () => {
+								await declined
+								throw new ProviderError(4001, "User rejected the request.")
+							},
+						}
+					},
+				},
+			}),
+		})
+		app.control.unregisterOwner()
+		await clickSignIn(app.user)
+		await screen.findByTestId("register-step")
+		await app.user.click(registerButton())
+		await app.user.click(screen.getByRole("button", { name: "Sign out" }))
+		net.hold = true
+		await clickSignIn(app.user)
+		await screen.findByText("Checking your pool registration…")
+		decline()
+		await act(async () => {})
+		const before = net.reads
+		net.fail = kick === "fails"
+		act(() => land())
+		return { ...app, net, before }
+	}
+
+	test("a run that settles while a read from before it is out reads once more, and Register opens", async () => {
+		const { net, before } = await signedBackDuringPrompt("answers")
+		expect((await screen.findByTestId("register-failed")).dataset.code).toBe("WALLET_REJECTED")
+		await waitFor(() => expect(registerButton().disabled).toBe(false))
+		expect(net.reads).toBe(before + 1)
+		await act(() => new Promise((r) => setTimeout(r, 1_500)))
+		expect(net.reads).toBe(before + 1)
+	})
+
+	test("that one more read, when it fails, is not asked again on its own: Register waits for Check again", async () => {
+		const { net, before } = await signedBackDuringPrompt("fails")
+		await screen.findByTestId("register-read-failed", {}, { timeout: READ_RETRY_WAIT })
+		expect(registerButton().disabled).toBe(true)
+		// The page asks a failed read once more after 1 s; past that, nothing reads until Check again.
+		const failed = net.reads
+		expect(failed).toBe(before + 2)
+		await act(() => new Promise((r) => setTimeout(r, 2_500)))
+		expect(net.reads).toBe(failed)
+		step().getByRole("button", { name: "Check again" })
+	})
+
+	test("a run's read and the read after it failing alike say so once", async () => {
+		const { user, control } = unregistered()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		for (let i = 0; i < 3; i++) control.failNext("register", "RPC_FAILED")
+		await user.click(registerButton())
+		await screen.findByTestId("register-read-failed", {}, { timeout: READ_RETRY_WAIT })
+		expect(screen.getAllByText(messageOf("RPC_FAILED"), { exact: false })).toHaveLength(1)
+		within(screen.getByTestId("register-read-failed")).getByText("Reading your registration again failed too.")
 	})
 
 	test("is closed with the chain's reason while the wallet is on another chain", async () => {

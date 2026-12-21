@@ -213,11 +213,13 @@ export function registrationFloor() {
 		sent(owner: Address, hash: Hash) {
 			sent.set(hash.toLowerCase(), owner.toLowerCase())
 		},
-		mined(owner: Address, asked: Hash, receipt: { blockNumber: bigint; from?: Address }) {
+		/** Whether `receipt` is of a call the owner sent from this page; only then it raises the owner's floor. */
+		mined(owner: Address, asked: Hash, receipt: { blockNumber: bigint; from?: Address }): boolean {
 			const key = owner.toLowerCase()
-			if (sent.get(asked.toLowerCase()) !== key || receipt.from?.toLowerCase() !== key) return
+			if (sent.get(asked.toLowerCase()) !== key || receipt.from?.toLowerCase() !== key) return false
 			const floor = mined.get(key)
 			if (floor === undefined || receipt.blockNumber > floor) mined.set(key, receipt.blockNumber)
+			return true
 		},
 		/** `after`, raised to the owner's floor. */
 		at(owner: Address, after: bigint | undefined): bigint | undefined {
@@ -259,8 +261,7 @@ function registration(
 		},
 		async registrationReceipt(hash) {
 			const receipt = await receiptWithin(deps.reads, timing, hash)
-			if (receipt) c.registrationFloor.mined(s.l1Address, hash, receipt)
-			return receipt
+			return receipt && c.registrationFloor.mined(s.l1Address, hash, receipt) ? receipt : null
 		},
 	}
 }
