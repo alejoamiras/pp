@@ -141,7 +141,7 @@ export function AppProvider({ source, frame, children }: Props) {
 		frame,
 		settled: refresh,
 	})
-	const pool = usePool(session, side.connection?.accounts ?? [], bridge.submitting).data
+	const pool = usePool(session, side.connection?.accounts ?? [], bridge).data
 	const leaving = useRef({ view, finished: false })
 	leaving.current = { view, finished: bridgeFinished(bridge.machine) }
 	const { close } = bridge
@@ -157,8 +157,8 @@ export function AppProvider({ source, frame, children }: Props) {
 	const { hold } = bridge
 
 	useEffect(() => {
-		const { inFlight, unsettled } = holdsOf(pool)
-		hold(inFlight, unsettled)
+		const { inFlight, unsettled, released } = holdsOf(pool)
+		hold(inFlight, unsettled, released)
 	}, [pool, hold])
 
 	useEffect(() => {

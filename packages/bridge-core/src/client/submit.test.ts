@@ -431,7 +431,7 @@ describe("submit: reading the outcome", () => {
 		expect(t.chain.writeContract).not.toHaveBeenCalled()
 	})
 
-	it("is UNCERTAIN with the hash, never RPC_FAILED, when the logs cannot be read after a mined send", async () => {
+	it("is MINED_UNREAD with the hash, never RPC_FAILED or UNCERTAIN, when the logs cannot be read after its own successful send", async () => {
 		const t = await setup()
 		const land = t.chain.onSend
 		t.chain.onSend = async (call, h) => {
@@ -439,7 +439,7 @@ describe("submit: reading the outcome", () => {
 			Object.assign(t.chain.reader, { getLogs: async () => Promise.reject(new Error("rpc down")) })
 		}
 		const e = await submit(t.ctx, t.spend, t.chain.wallet(), t.session).catch((x: unknown) => x)
-		expect(e).toMatchObject({ code: "UNCERTAIN", l1TxHash: expect.stringMatching(/^0x[0-9a-f]{64}$/) })
+		expect(e).toMatchObject({ code: "MINED_UNREAD", l1TxHash: expect.stringMatching(/^0x[0-9a-f]{64}$/) })
 	})
 })
 

@@ -272,8 +272,9 @@ async function writeAttempts(run: Run, planned: readonly Planned[]): Promise<str
 
 /**
  * Every spend from the receipt. A record whose hash was not saved still holds a hashless attempt, so
- * only a found event places it; otherwise it is `UNCERTAIN`. A single send whose hash was not saved
- * answers at once; a batch always waits, so the records that hold the hash are placed from the receipt.
+ * only a found event places it; otherwise it is `UNCERTAIN`, or `MINED_UNREAD` after our own success. A
+ * single send whose hash was not saved answers at once; a batch always waits, so the records that hold
+ * the hash are placed from the receipt.
  */
 async function placeAll(run: Run, planned: readonly Planned[], out: Outbound, hash: Hash, saved: readonly boolean[]): Promise<Settled[]> {
 	const wait = planned.length > 1 || saved[0] === true
@@ -284,16 +285,25 @@ async function placeAll(run: Run, planned: readonly Planned[], out: Outbound, ha
 	// viem answers with a replacement's receipt when the wallet sped up or cancelled the send, and
 	// only our own transaction's success implies a bridge event.
 	const own = receipt.transactionHash === hash
+	const succeeded = own && receipt.status === "success"
 	let causes: Promise<readonly Cause[]> | undefined
 	const causeOf = async (i: number): Promise<Cause> => {
 		causes ??= out.causes(hash, receipt.blockNumber).catch(() => [])
 		return (await causes)[i] ?? { stale: null }
 	}
+	// Our own transaction succeeded, and it is atomic: every spend in it went through, so a spend no
+	// event places is MINED_UNREAD with its hash, never UNCERTAIN, whatever its record holds.
+	const unplaced = (s: PreparedBridgeSpend) =>
+		afterSendFailure(run, s, hash, receipt.blockNumber).catch((e: unknown) => {
+			if (succeeded && e instanceof BridgeClientError && e.code === "UNCERTAIN")
+				throw new BridgeClientError("MINED_UNREAD", { l1TxHash: hash })
+			throw e
+		})
 	return settleEach(planned, async (p, i) => {
-		if (!saved[i]) return afterSendFailure(run, p.spend, hash, receipt.blockNumber)
-		// From here a transaction is mined, so a failed read is UNCERTAIN with its hash, never RPC_FAILED.
-		const resolved = await resolveFor(run, p.spend, own && receipt.status === "success", receipt.blockNumber).catch(() => null)
-		if (!resolved) return afterSendFailure(run, p.spend, hash, receipt.blockNumber)
+		if (!saved[i]) return unplaced(p.spend)
+		// From here a transaction is mined, so a failed read carries its hash, never RPC_FAILED.
+		const resolved = await resolveFor(run, p.spend, succeeded, receipt.blockNumber).catch(() => null)
+		if (!resolved) return unplaced(p.spend)
 		const done = outcome(resolved, hash)
 		if (done) return done
 		if (!own) return afterSendFailure(run, p.spend, hash, receipt.blockNumber)

@@ -960,7 +960,7 @@ describe("the bridge driver", () => {
 		expect(h.machine().failure).toMatchObject({ code: "MINED_UNREAD", offer: "none", l1TxHash })
 		expect(h.session.prove).not.toHaveBeenCalled()
 		await h.submit()
-		expect(h.machine().notices.at(-1)).toEqual({ kind: "refused", code: "IN_FLIGHT" })
+		expect(h.machine().notices.at(-1)).toEqual({ kind: "refused", code: "MINED_UNREAD" })
 		expect(h.session.records).toHaveBeenCalledTimes(1)
 	})
 

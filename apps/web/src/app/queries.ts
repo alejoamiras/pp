@@ -4,7 +4,7 @@
  */
 import { queryOptions, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useCallback, useRef, useState, useSyncExternalStore } from "react"
-import type { Address } from "viem"
+import type { Address, Hash } from "viem"
 import { codeOf, isPinFailure, StatusLimitReached } from "../data/errors"
 import type { AztecAddress, ExitTicket } from "../data/stack-types"
 import { listPost } from "../data/list-post"
@@ -13,17 +13,23 @@ import { readPool } from "../data/reconcile"
 import type { DataSource } from "../data/source"
 
 export const POOL_KEY = "pool"
+
+/** What this page's bridge holds that a pool reading cannot see yet. */
+export interface PageSends {
+	submitting: () => ReadonlySet<bigint>
+	wentThrough: () => ReadonlyMap<bigint, Hash | undefined>
+}
 /** The owner's keystore step, and its runs as mutations; a sign-out drops the step, never a run's outcome. */
 export const REGISTRATION_KEY = "registration"
 
 /**
  * `recipients`: the connected Aztec accounts, whose bridges `recover` finds even with no journal here;
- * `submitting`: the notes this page is sending, read at each fetch.
+ * `page`: the notes this page is sending and those gone through here, read at each fetch.
  */
-export function usePool(session: Session | null, recipients: readonly AztecAddress[], submitting: () => ReadonlySet<bigint>) {
+export function usePool(session: Session | null, recipients: readonly AztecAddress[], page: PageSends) {
 	return useQuery({
 		queryKey: [POOL_KEY, session?.owner ?? null, ...recipients],
-		queryFn: () => readPool(session as Session, recipients, submitting),
+		queryFn: () => readPool(session as Session, recipients, page.submitting, page.wentThrough),
 		enabled: session !== null,
 	})
 }

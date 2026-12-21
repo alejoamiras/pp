@@ -209,9 +209,13 @@ const OFFERS: Partial<Record<UiCode, Offer>> = {
 	SPONSOR_SHORT: "prepare-again",
 	CLAIM_REVERTED: "claim",
 	CLAIM_FAILED: "claim",
+	SIGNER_UNTRUSTED: "none",
 }
 
 export const offerFor = (code: UiCode): Offer => OFFERS[code] ?? "prove-again"
+
+/** A claim stopped where no retry from this page mends it: no claim is offered while the stop stands. */
+export const claimHalted = (f: Failure | null): boolean => f?.during === "claiming" && f.offer === "none"
 
 /** Offers whose button submits the attempt again, so they need the amount and recipient it was frozen with. */
 export const RESUBMITS: ReadonlySet<Offer> = new Set(["prove-again", "send-again", "switch-chain", "switch-account"])
@@ -317,7 +321,10 @@ const cleared = (s: BridgeMachine, batch: BatchRun): BridgeMachine => ({ ...s, s
 function patchPicks(s: BridgeMachine, b: BatchRun, patches: readonly PickPatch[]): BridgeMachine {
 	const batch = patched(b, patches)
 	if (!s.failure) return { ...s, batch }
-	const gone = s.failure.code === "MINED_UNREAD" ? released(s.failure, b.picks, batch.picks) : outlived(batch, patches)
+	// A halted claim's stop outlives its picks' reads, since clearing it would offer the claim it says not to try again,
+	// until every pick reads claimed and none is left to offer.
+	const halted = claimHalted(s.failure) && !batch.picks.every((p) => p.state === "claimed")
+	const gone = s.failure.code === "MINED_UNREAD" ? released(s.failure, b.picks, batch.picks) : !halted && outlived(batch, patches)
 	return gone ? cleared(s, batch) : { ...s, batch }
 }
 
