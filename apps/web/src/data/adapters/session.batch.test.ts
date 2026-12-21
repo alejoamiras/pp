@@ -35,8 +35,8 @@ const OWNER: Address = "0x00000000000000000000000000000000000000a1"
 const SENDER: Address = "0x00000000000000000000000000000000000000b2"
 const TX: Hash = `0x${"ab".repeat(32)}`
 const RECIPIENT = A32("1c") as AztecAddress
-/** What a claim's caller showed: `RECIPIENT`, and each record's amount in order, each sent in `TX`. */
-const checked = (...amounts: bigint[]) => ({ from: RECIPIENT, amounts, l1TxHashes: amounts.map(() => TX) })
+/** What a claim's caller showed: `RECIPIENT`, and each record's amount in order, each with `receipt`'s message. */
+const checked = (...amounts: bigint[]) => ({ from: RECIPIENT, amounts, receipts: amounts.map((_, i) => receipt(BigInt(91 + i))) })
 const HUB = A32("08") as AztecAddress
 const TOKEN = A32("09") as AztecAddress
 const MANIFEST: StackManifestJson = {
@@ -248,7 +248,7 @@ describe("the stack session's batches", () => {
 		r.client.records.mockResolvedValue([stale] as never)
 		await r.batch.submit([p7, p8], [a7, a8], hooks)
 		r.client.recover.mockResolvedValue([{ id: "r1", ...copied, step: "claimable" }] as never)
-		const shown = { ...checked(copied.amount), l1TxHashes: [copied.l1TxHash] }
+		const shown = { ...checked(copied.amount), receipts: [copied] }
 		await expect(r.batch.claim(["r1"], on, shown)).resolves.toEqual({ txHash: A32("dd"), status: "success" })
 		expect(r.client.claimCall).toHaveBeenCalledWith(expect.anything(), copied)
 
@@ -284,6 +284,19 @@ describe("the stack session's batches", () => {
 		const seeds = payload?.capsules.map((c) => [parseAztecAddress(c.contractAddress), c.storageSlot.toString()])
 		expect(seeds, "one output seed for the transaction, not one per claim").toEqual([[TOKEN, OUTPUT_SEED_SLOT.toString()]])
 		expect(r.sends).toHaveLength(1)
+	})
+
+	// Fails if a chunk hands the wallet a receipt the latest reads no longer show: its transaction dropped, and the
+	// note bridged again at the same amount and recipient, which the journal and `recover` now answer under its id.
+	test("refuses a chunk whose receipt the reads before the wallet no longer show", async () => {
+		const r = await rig()
+		r.client.records.mockResolvedValue([view("r1", 91n, "claimable")])
+		await r.session.records()
+		const again: BridgeReceipt = { ...receipt(91n), l1TxHash: A32("c2") as Hash, messageKey: A32("35") as Hex }
+		r.client.records.mockResolvedValue([{ ...view("r1", 91n, "claimable"), receipt: again }])
+		r.client.recover.mockResolvedValue([{ id: "r1", ...again, step: "claimable" }] as never)
+		await expect(r.batch.claim(["r1"], on, checked(70n))).rejects.toMatchObject({ code: "NOT_CLAIMABLE" })
+		expect(r.wallet.sendTx).not.toHaveBeenCalled()
 	})
 
 	// Fails if a batch whose claims publish an S1 sends without it, or seals other claims than the ones it sends, in

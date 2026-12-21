@@ -60,6 +60,7 @@ import type {
 	SubmitHooks,
 	Timer,
 } from "../ports"
+import { type ReceiptId, receiptKey, shows } from "../receipt"
 import type { AztecAddress, BridgeRecordView, RecoveredView } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { type AztecDeps, type AztecSend, boundTo, grantedPayload, registerScoped, sendThroughWallet, sponsoredBatch } from "./aztec"
@@ -192,7 +193,7 @@ interface Ctx {
 	asset: Address
 	/** What a session's deposit is bound to; `null` where the build offers none. */
 	deposit: Pick<DepositDeps, "manifest" | "terms"> | null
-	/** Receipts by `knownKey`: one id can carry receipts of several transactions of its note. */
+	/** Receipts by `knownKey`: one id can carry receipts of several messages of its note. */
 	known: Map<string, Known>
 	proofs: WeakMap<Proved, { spend: PreparedBridgeSpend; attempt: Attempt }>
 	timing: ClientTiming
@@ -231,17 +232,17 @@ function registration(
 	}
 }
 
-const knownKey = (id: string, tx: Hash) => `${id} ${tx.toLowerCase()}`
+const knownKey = (id: string, r: ReceiptId) => `${id} ${receiptKey(r)}`
 
 async function records(c: Ctx): Promise<BridgeRecordView[]> {
 	const views = (await c.client.records(c.s)).map(appView)
-	for (const v of views) if (v.receipt) c.known.set(knownKey(v.id, v.receipt.l1TxHash), { receipt: v.receipt, recipient: v.recipient })
+	for (const v of views) if (v.receipt) c.known.set(knownKey(v.id, v.receipt), { receipt: v.receipt, recipient: v.recipient })
 	return views
 }
 
 async function recover(c: Ctx, recipient: AztecAddress): Promise<RecoveredView[]> {
 	return (await c.client.recover(c.s, sdk(recipient))).map(({ id, step, ...receipt }) => {
-		c.known.set(knownKey(id, receipt.l1TxHash), { receipt, recipient })
+		c.known.set(knownKey(id, receipt), { receipt, recipient })
 		const { nullifier, amount, l1TxHash } = receipt
 		return { id, nullifier, recipient, amount, l1TxHash, step, receipt }
 	})
@@ -254,12 +255,12 @@ async function viewOf(c: Ctx, receipt: BridgeReceipt, recipient: AztecAddress): 
 }
 
 /**
- * The receipt of transaction `tx` under record `id`, as the caller's row showed it, never another a read since
- * cached under the id; with no `tx`, the journal's, read now.
+ * The receipt `shown` under record `id`, as the caller's row showed it, never another a read since cached under
+ * the id; with none shown, the journal's, read now.
  */
-async function knownOrRead(c: Ctx, id: string, tx: Hash | undefined): Promise<Known> {
-	const k = tx
-		? (c.known.get(knownKey(id, tx)) ?? (await records(c).then(() => c.known.get(knownKey(id, tx)))))
+async function knownOrRead(c: Ctx, id: string, shown: ReceiptId | undefined): Promise<Known> {
+	const k = shown
+		? (c.known.get(knownKey(id, shown)) ?? (await records(c).then(() => c.known.get(knownKey(id, shown)))))
 		: (await records(c)).find((v): v is BridgeRecordView & Known => v.id === id && v.receipt !== undefined)
 	if (!k) throw new BridgeFailure("NOT_CLAIMABLE")
 	return { receipt: k.receipt, recipient: k.recipient }
@@ -368,7 +369,7 @@ function bridgedView(c: Ctx, r: BridgeReceipt, views: readonly BridgeRecordView[
 	const carried = mine.find((v) => v.amount === r.amount && v.receipt?.l1TxHash === r.l1TxHash)
 	const id = mine[0]?.id
 	if (carried || id === undefined) return carried
-	c.known.set(knownKey(id, r.l1TxHash), { receipt: r, recipient })
+	c.known.set(knownKey(id, r), { receipt: r, recipient })
 	return { id, nullifier: r.nullifier, recipient, amount: r.amount, l1TxHash: r.l1TxHash, step: "mined", receipt: r }
 }
 
@@ -403,8 +404,8 @@ async function submitBatch(c: Ctx, ps: readonly Proved[], attempts: readonly Att
 
 /**
  * A chunk with a claimed record fails the wallet's simulation past the handoff, where the page cannot
- * tell it from a send, so each record must read unclaimed now: claimable in the journal, or among
- * `recover`'s unclaimed bridges with the receipt being claimed. The latter holds over a journal record
+ * tell it from a send, so each record must read unclaimed now with the receipt being claimed: claimable in the
+ * journal, or among `recover`'s unclaimed bridges. The latter holds over a journal record
  * of an earlier attempt under the same id, which core reads against that attempt's amount and
  * recipient. A journal record read claimed refuses the chunk, since core drops it on that read, even
  * when `recover` failed, and the refusal names it only when it is this receipt's claim (the checked
@@ -421,15 +422,15 @@ async function assertUnclaimed(c: Ctx, chunk: readonly { id: string; receipt: Br
 	if (chunk.some((k) => step(k.id) === "claimed")) throw new BridgeFailure("NOT_CLAIMABLE", { claimed })
 	for (const r of [read, listed]) if (r.status === "rejected") throw r.reason
 	const open = listed.status === "fulfilled" ? listed.value : []
-	const recovered = ({ id, receipt: r }: (typeof chunk)[number]) =>
-		open.some((v) => v.id === id && v.amount === r.amount && v.l1TxHash === r.l1TxHash)
-	if (chunk.some((k) => step(k.id) !== "claimable" && !recovered(k))) throw new BridgeFailure("NOT_CLAIMABLE", { claimed })
+	const now = (reads: readonly BridgeRecordView[], k: (typeof chunk)[number], step?: "claimable") =>
+		reads.some((v) => v.id === k.id && (step === undefined || v.step === step) && shows(k.receipt, v.receipt))
+	if (chunk.some((k) => !now(views, k, "claimable") && !now(open, k))) throw new BridgeFailure("NOT_CLAIMABLE", { claimed })
 }
 
-async function claimBatch(c: Ctx, ids: readonly string[], on: ClaimHooks, { from, amounts, l1TxHashes }: ClaimChecked): Promise<Sent> {
+async function claimBatch(c: Ctx, ids: readonly string[], on: ClaimHooks, { from, amounts, receipts: shown }: ClaimChecked): Promise<Sent> {
 	if (ids.length === 0 || ids.length > CLAIMS_PER_TX || new Set(ids).size !== ids.length)
 		throw new RangeError(`a claim batch carries 1 to ${CLAIMS_PER_TX} distinct records`)
-	const known = await Promise.all(ids.map((id, i) => knownOrRead(c, id, l1TxHashes[i])))
+	const known = await Promise.all(ids.map((id, i) => knownOrRead(c, id, shown[i])))
 	const to = (known[0] as Known).recipient
 	if (known.some((k) => k.recipient !== to)) throw new RangeError("a claim batch claims to one recipient")
 	// A read since the caller's check can have replaced a cached receipt; the claim goes only as checked.
@@ -525,11 +526,11 @@ function stackSession(c: Ctx): Session {
 			return submit(c, p, a, on, o)
 		},
 		async waitClaimable({ id, receipt }, signal) {
-			await c.client.waitClaimable((await knownOrRead(c, id, receipt?.l1TxHash)).receipt, { signal })
+			await c.client.waitClaimable((await knownOrRead(c, id, receipt)).receipt, { signal })
 		},
-		async claim(id, on, { from, amounts, l1TxHashes }) {
+		async claim(id, on, { from, amounts, receipts: shown }) {
 			live()
-			const { receipt, recipient } = await knownOrRead(c, id, l1TxHashes[0])
+			const { receipt, recipient } = await knownOrRead(c, id, shown[0])
 			// A read since the record was shown (the pool's own poll) can replace the receipt cached for its transaction.
 			if (recipient !== from || receipt.amount !== amounts[0]) throw new BridgeFailure("NOT_CLAIMABLE")
 			// As in a batch: only an empty sponsor is sure to refuse the fee limit the wallet will declare.

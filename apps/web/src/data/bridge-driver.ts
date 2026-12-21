@@ -14,6 +14,7 @@ import { offerFor, RESUBMITS, readyChunk } from "./bridge-machine"
 import { claimsPerTx } from "./chunks"
 import { BridgeFailure, claimedOf, codeOf, isUserRejection, isWalletRefusal, NothingSent, type UiCode } from "./errors"
 import { parseAztecAddress } from "./parse"
+import { shows } from "./receipt"
 import type {
 	Attempt,
 	BatchOutcome,
@@ -713,11 +714,11 @@ function claimRefusal(st: State, record: BridgeRecordView, ctx: LiveContext): Ui
 	return st.deps.sendRefusal(record.recipient)
 }
 
-/** What a claim of `records` from `from` was shown: each one's amount and its receipt's transaction, in order. */
+/** What a claim of `records` from `from` was shown: each one's amount and receipt, in order. */
 const checkedOf = (from: AztecAddress, records: readonly BridgeRecordView[]): ClaimChecked => ({
 	from,
 	amounts: records.map((r) => r.amount),
-	l1TxHashes: records.map((r) => r.receipt?.l1TxHash),
+	receipts: records.map((r) => r.receipt),
 })
 
 /** Takes the page's Aztec send for a claim of `record`, or dispatches why it cannot go and returns `null`. */
@@ -1265,17 +1266,18 @@ function unlessAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T | null>
 
 /**
  * What `stalePicks` makes of one pick, from the journal's record under its id and `recover`'s listing
- * (id to amount; `null`: that read failed). `recover` checks the recipient on chain, so a listing decides
- * by amount; otherwise only a journal record of the same recipient and amount speaks for the pick, as an
- * earlier attempt under the id can name another of either.
+ * (by id; `null`: that read failed). `recover` checks the recipient on chain, so a listing decides by
+ * amount and receipt; otherwise only a journal record of the same recipient and amount speaks for the
+ * pick, as an earlier attempt under the id can name another of either, and it stays only on the receipt
+ * it showed. A receipt the read no longer shows (a node behind, a reorganisation) makes it `unread`.
  */
-function staleOf(p: BridgedPick, seen: BridgeRecordView | undefined, listed: ReadonlyMap<string, bigint> | null): PickPatch[] {
+function staleOf(p: BridgedPick, seen: BridgeRecordView | undefined, listed: ReadonlyMap<string, BridgeRecordView> | null): PickPatch[] {
 	const unread: PickPatch[] = [{ note: p.note, claim: "unread" }]
-	const amount = listed?.get(p.record.id)
-	if (amount !== undefined) return amount === p.record.amount ? [] : unread
+	const entry = listed?.get(p.record.id)
+	if (entry !== undefined) return entry.amount === p.record.amount && shows(p.record.receipt, entry.receipt) ? [] : unread
 	const same = seen?.recipient === p.record.recipient && seen.amount === p.record.amount
 	if (same && seen?.step === "claimed") return [{ note: p.note, state: "claimed", record: p.record }]
-	return listed === null || (same && seen?.step === "claimable") ? [] : unread
+	return listed === null || (same && seen?.step === "claimable" && shows(p.record.receipt, seen.receipt)) ? [] : unread
 }
 
 /**
@@ -1298,7 +1300,7 @@ async function stalePicks(
 	const [journal, open] = reads
 	if (journal.status === "rejected") return []
 	const seen = new Map(journal.value.map((r) => [r.id, r]))
-	const listed = open.status === "fulfilled" ? new Map(open.value.map((r) => [r.id, r.amount])) : null
+	const listed = open.status === "fulfilled" ? new Map(open.value.map((r) => [r.id, r])) : null
 	return picks.flatMap((p) => staleOf(p, seen.get(p.record.id), listed))
 }
 

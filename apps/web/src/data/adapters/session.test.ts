@@ -572,7 +572,7 @@ describe("the stack session", () => {
 			() => session.preflight(RECIPIENT, 1),
 			() => session.prove(attempt(1)),
 			() => session.submit({} as never, attempt(1), hooks()),
-			() => session.claim("r1", claim, { from: RECIPIENT, amounts: [70n], l1TxHashes: [TX] }),
+			() => session.claim("r1", claim, { from: RECIPIENT, amounts: [70n], receipts: [RECEIPT] }),
 			() => session.registrationStep(),
 			() => session.sendRegistration({ function: "setAuthPolicy", from: OWNER, to: OWNER, data: "0x01", value: 0n }, () => {}),
 		]
@@ -733,11 +733,14 @@ describe("a claim's handoff", () => {
 		return { ...r, session, ctx, events, seen, claim, follow, revoke: () => (granted = false) }
 	}
 
-	// Fails if a follow or a claim sends another transaction's receipt cached under the row's id, as a later
-	// `recover` answering the note's dropped bridge leaves it (a node behind, a reorganisation), or the journal's.
-	test("a follow and a claim send the receipt their row shows, whatever a later read answered under its id", async () => {
+	// Fails if a follow or a claim sends another message's receipt cached under the row's id, as a later `recover`
+	// leaves it (a node behind, a reorganisation), or the journal's.
+	test.each([
+		["another transaction's", { l1TxHash: A32("d1") as Hash }],
+		["its own transaction's, included again at another leaf", { leafIndex: 5n, messageKey: A32("34") as Hex }],
+	])("a follow and a claim send the receipt their row shows, whatever a later read answered under its id: %s", async (_case, moved) => {
 		const c = await claimRig()
-		const dropped: BridgeReceipt = { ...RECEIPT, l1TxHash: `0x${"d1".repeat(32)}` }
+		const dropped: BridgeReceipt = { ...RECEIPT, ...moved }
 		c.client.recover.mockResolvedValue([{ ...dropped, id: "r1", step: "claimable" }])
 		await c.session.recover(RECIPIENT)
 		// The row is the bridge `recover` listed first; the journal has no record of it.
