@@ -250,6 +250,7 @@ describe("checkBeforeOpen", () => {
 		const { asp: __, ...bare } = noRoles
 		await expect(checkBeforeOpen({ ...zeroCtx, registryArgs: undefined, expected: bare })).resolves.toBeUndefined()
 		for (const named of [
+			{ registryArgs: undefined, expected: { ...bare, registryRoles: ROLES } },
 			{ registryArgs: REGISTRY_ARGS, expected: bare },
 			{ registryArgs: undefined, expected: { ...bare, asp: ASP } },
 		])
