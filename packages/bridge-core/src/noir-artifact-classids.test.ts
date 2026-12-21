@@ -31,7 +31,7 @@ const PINS = [
 	{
 		name: "AspRootRegistry",
 		path: join(CONTRACTS, "asp_registry", "target", "asp_registry-AspRootRegistry.json"),
-		classId: "0x0bf0db5436f061863a61fd05b88c4dbf1167288420730886ca0af668979171d7",
+		classId: "0x080f2967a958171a4c3c45609f3da3a1b86ac02b1b9d17735b99aef17b9f3699",
 	},
 	{
 		// Test-only consumer of the registry's library; committed for the network suite, never exported.

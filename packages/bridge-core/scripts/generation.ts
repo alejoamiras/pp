@@ -20,9 +20,11 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
+import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
 import { fromWord, hubInstance, hubSalt } from "@pp/bridge-spec/aztec"
 import { type Address, getContractAddress, type Hex } from "viem"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../src/artifacts"
+import { aspRootRegistryArtifact } from "../src/asp-registry-artifact"
 import { assertClassLocked } from "../src/class-lock"
 import { committedClassIds } from "../src/committed-classes"
 import { PORTAL_FACTORY_ABI } from "../src/factory-abi"
@@ -105,6 +107,11 @@ export async function artifactClassIds(): Promise<{ tokenClassId: string; hubCla
 	return { tokenClassId: token, hubClassId: hub }
 }
 
+/** The committed AspRootRegistry artifact's class id, the one class a generation's ASP registry may run. */
+export async function registryClassId(): Promise<string> {
+	return (await getContractClassFromArtifact(aspRootRegistryArtifact)).id.toString()
+}
+
 /** A class someone else already published (the token class on a shared network) is a no-op, not a
  *  failure: the node is asked first, and a publication that still loses the race is recognised by the
  *  registry's nullifier rejection, whose wording differs across node versions. */
@@ -143,7 +150,7 @@ async function publishClasses(l2: L2Ctx, journal: DeployJournal): Promise<{ toke
 	}
 	await publishIfAbsent(l2, labelledTokenArtifact, "LabelledToken", ids.tokenClassId)
 	await publishIfAbsent(l2, tokenBridgeHubArtifact, "TokenBridgeHub", ids.hubClassId)
-	journal.append({ kind: "classes-published", ...ids })
+	journal.append({ kind: "classes-published", tokenClassId: ids.tokenClassId, hubClassId: ids.hubClassId })
 	return ids
 }
 
@@ -369,12 +376,28 @@ async function assertGeneration(l1: L1Ctx, l2: L2Ctx, record: GenerationRecord):
 }
 
 /**
+ * Every token's checked spends read the registry's storage at the committed class's slots, and the hub binds the address
+ * for good, so a non-zero registry must run that class under its constructor's lock. Another locked class, such as a hub
+ * or a token, would pass the lock alone.
+ */
+async function assertAspRegistry(node: AztecNode, aspRegistry: string): Promise<void> {
+	if (aspRegistry === NO_ASP_REGISTRY) return
+	const want = await registryClassId()
+	const deployed = await node.getContract(AztecAddress.fromStringUnsafe(aspRegistry))
+	const classId = deployed?.currentContractClassId.toString()
+	if (classId !== want) throw new Error(`ASP registry ${aspRegistry}: class ${classId ?? "none deployed"}, not the committed ${want}`)
+	await assertClassLocked(node, aspRegistry, "ASP registry")
+}
+
+/**
  * Deploys a generation, or resumes one from `journal`, and reads it back.
- * @throws Error before any send, on a resume too, when `inputs.teeRegistry` holds no registered key ({@link registeredTee})
+ * @throws Error before any send, on a resume too, when `inputs.teeRegistry` holds no registered key ({@link registeredTee}),
+ * or when a non-zero `inputs.aspRegistry` is not the committed registry class under its constructor's class-update lock
  */
 export async function deployGeneration(l1: L1Ctx, l2: L2Ctx, inputs: GenerationInputs, journal: DeployJournal): Promise<GenerationRecord> {
 	const aspRegistry = validAspRegistry(inputs.aspRegistry)
 	await registeredTee(l1.pub, inputs.teeRegistry)
+	await assertAspRegistry(l2.node, aspRegistry)
 	const { tokenClassId } = await publishClasses(l2, journal)
 	const predicted = await predictFactory(l1, journal, inputs.teeRegistry)
 	const args = hubConstructorArgs(tokenClassId, predicted.factory, aspRegistry)

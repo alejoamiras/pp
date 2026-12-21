@@ -179,6 +179,16 @@ describe("deploy journal", () => {
 		).toThrow(/predates identity stamping/)
 	})
 
+	it("refuses to append a step the reader would refuse, and leaves the file as it was", () => {
+		const path = join(dir, "strict.jsonl")
+		const journal = openDeployJournal(path)
+		journal.append({ kind: "factory-predicted", factory: FACTORY, implementation: IMPL })
+		const before = readFileSync(path, "utf8")
+		const wider = { kind: "classes-published", tokenClassId: TOKEN_CLASS_ID, hubClassId: TOKEN_CLASS_ID, extra: TOKEN_CLASS_ID }
+		expect(() => journal.append(wider as never)).toThrow(/classes-published is not a valid step/)
+		expect([readFileSync(path, "utf8"), journal.steps.length]).toEqual([before, 1])
+	})
+
 	it("rejects a journal line that is not a valid step", () => {
 		const path = join(dir, "garbage.jsonl")
 		writeFileSync(path, `${JSON.stringify({ ts: "now", step: { kind: "factory-deployed", factory: FACTORY } })}\n`)

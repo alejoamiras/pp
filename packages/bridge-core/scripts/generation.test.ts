@@ -30,7 +30,7 @@ vi.mock("@aztec-labs/aztec.js/contracts", async (importOriginal) => {
 		Contract: {
 			...actual.Contract,
 			at: actual.Contract.at,
-			deploy: vi.fn(() => ({ send: vi.fn(async () => ({ receipt: { txHash: "0xhubtx" } })) })),
+			deploy: vi.fn(() => ({ send: vi.fn(async () => ({ receipt: { txHash: HUB_TX } })) })),
 		},
 	}
 })
@@ -51,7 +51,10 @@ vi.mock("../src/hub-l2", async (importOriginal) => {
 	}
 })
 
-const { deployGeneration, NO_ASP_REGISTRY, preCreateToken, recordedTeeRegistry } = await import("./generation")
+const { artifactClassIds, deployGeneration, NO_ASP_REGISTRY, preCreateToken, recordedTeeRegistry, registryClassId } = await import(
+	"./generation"
+)
+const CLASSES = { ...(await artifactClassIds()), registryClassId: await registryClassId() }
 
 /** A wallet that, like a PXE on a fresh store, knows only the instances it was taught this run. */
 function freshWallet() {
@@ -70,6 +73,8 @@ const DEPLOYER = "0x7777777777777777777777777777777777777777" as const
 // A key the enclave registry logged and still holds.
 const TEE = "0x7171717171717171717171717171717171717171" as const
 const DEPLOYER_L2 = `0x${"7".padStart(64, "0")}`
+const HUB_TX = `0x${"4b".repeat(32)}`
+const ASP_REGISTRY = `0x${"a5".padStart(64, "0")}`
 const inputs = {
 	registry: "0x1111111111111111111111111111111111111111",
 	pool: "0x2222222222222222222222222222222222222222",
@@ -92,9 +97,13 @@ interface ChainOptions {
 	keyless?: boolean
 	/** What the protocol's instance registry holds for the hub: its constructor's lock unless set. */
 	hubLock?: "locked" | "unlocked" | "updating"
+	/** What it holds for the ASP registry at `ASP_REGISTRY`, which `inputs` does not name unless a test passes it. */
+	aspRegistryLock?: "locked" | "unlocked" | "updating"
+	/** The class the node reports at `ASP_REGISTRY` while `aspRegistryLock` is set: the committed registry's unless set. */
+	aspRegistryClass?: string
 }
 
-const HUB_LOCKS = {
+const CLASS_LOCKS = {
 	locked: new DelayedPublicMutableValues(ScheduledValueChange.empty(1), new ScheduledDelayChange(86_400n, UPDATE_DELAY, 1_000n)),
 	unlocked: DelayedPublicMutableValues.empty(1),
 	updating: new DelayedPublicMutableValues(
@@ -105,18 +114,30 @@ const HUB_LOCKS = {
 
 /**
  * The instance registry's storage: `lock` for every hub the chain carries (one the node was asked for as a contract,
- * or a crashed run's), zero elsewhere. A read of any other contract's storage fails, so a misdirected read cannot pass.
+ * or a crashed run's), each of `fixed` for its own address, zero elsewhere. A read of any other contract's storage
+ * fails, so a misdirected read cannot pass.
  */
-function registryStorage(lock: DelayedPublicMutableValues, hubs: readonly string[]) {
+function registryStorage(
+	lock: DelayedPublicMutableValues,
+	hubs: readonly string[],
+	fixed: Record<string, DelayedPublicMutableValues> = {},
+) {
 	const lookedUp = new Set<string>(hubs)
+	/** `values`' field at `slot` when `slot` is in `address`'s update entry. */
+	const fieldAt = async (address: string, values: DelayedPublicMutableValues, slot: Fr) => {
+		const { delayedPublicMutableSlot } = await DelayedPublicMutableValuesWithHash.getContractUpdateSlots(
+			AztecAddress.fromStringUnsafe(address),
+		)
+		const offset = slot.toBigInt() - delayedPublicMutableSlot.toBigInt()
+		return offset >= 0n && offset < BigInt(DELAYED_PUBLIC_MUTABLE_VALUES_LEN) ? (values.toFields()[Number(offset)] as Fr) : undefined
+	}
 	const read = async (_block: "latest", contract: AztecAddress, slot: Fr) => {
 		if (!contract.equals(ProtocolContractAddress.ContractInstanceRegistry)) throw new Error(`unexpected storage read on ${contract}`)
-		for (const address of lookedUp) {
-			const { delayedPublicMutableSlot } = await DelayedPublicMutableValuesWithHash.getContractUpdateSlots(
-				AztecAddress.fromStringUnsafe(address),
-			)
-			const offset = slot.toBigInt() - delayedPublicMutableSlot.toBigInt()
-			if (offset >= 0n && offset < BigInt(DELAYED_PUBLIC_MUTABLE_VALUES_LEN)) return lock.toFields()[Number(offset)] as Fr
+		if (await fieldAt(NO_ASP_REGISTRY, CLASS_LOCKS.unlocked, slot)) throw new Error("read of the zero ASP registry's update entry")
+		const entries = [...Object.entries(fixed), ...[...lookedUp].map((address) => [address, lock] as const)]
+		for (const [address, values] of entries) {
+			const field = await fieldAt(address, values, slot)
+			if (field) return field
 		}
 		return Fr.ZERO
 	}
@@ -209,15 +230,24 @@ function fakeChain(startNonce: bigint, predictedAt = startNonce, opts: ChainOpti
 			({
 				send: async () => {
 					hub = { landed: true }
-					return { receipt: { txHash: "0xhubtx" } }
+					return { receipt: { txHash: HUB_TX } }
 				},
 			}) as never,
 	)
-	const storage = registryStorage(HUB_LOCKS[opts.hubLock ?? "locked"], opts.factoryHub ? [opts.factoryHub] : [])
+	const aspRegistry = opts.aspRegistryLock
+		? { currentContractClassId: Fr.fromHexString(opts.aspRegistryClass ?? CLASSES.registryClassId) }
+		: undefined
+	const storage = registryStorage(
+		CLASS_LOCKS[opts.hubLock ?? "locked"],
+		opts.factoryHub ? [opts.factoryHub] : [],
+		opts.aspRegistryLock ? { [ASP_REGISTRY]: CLASS_LOCKS[opts.aspRegistryLock] } : {},
+	)
 	const l2 = {
 		wallet: freshWallet(),
 		node: {
 			getContract: vi.fn(async (address: AztecAddress) => {
+				if (address.isZero()) throw new Error("read of the zero ASP registry's instance")
+				if (address.toString() === ASP_REGISTRY) return aspRegistry
 				storage.lookedUp.add(address.toString())
 				return hub
 			}),
@@ -267,6 +297,8 @@ describe("deployGeneration — crash-resume at every journalled step", () => {
 		expect(record.l2.hub.constructorArgs).toEqual([record.l2.tokenClassId, chain.expected.factory(), NO_ASP_REGISTRY])
 		expect(record.l2.aspRegistry).toBe(`0x${"0".repeat(64)}`)
 		expect(chain.deployed).toHaveLength(1)
+		// A resume reads the file back through the journal's strict schema, not these in-memory steps.
+		expect(openDeployJournal(join(dir, "clean.jsonl")).steps).toEqual(journal.steps)
 	})
 
 	it("refuses an enclave registry that holds no key before it publishes or deploys anything, on a resume too", async () => {
@@ -622,6 +654,54 @@ describe("deployGeneration — the hub's class-update lock", () => {
 			answerReads(resumed)
 			await expect(deployGeneration(resumed.l1, resumed.l2, inputs, journal), hubLock).rejects.toThrow(error)
 			expect(journal.steps, hubLock).toEqual(full.steps)
+		}
+	})
+})
+
+// Every other test passes `NO_ASP_REGISTRY`, whose instance and update entry the fake node refuses to read.
+describe("deployGeneration — the ASP registry's class-update lock", () => {
+	const dir = mkdtempSync(join(tmpdir(), "generation-asp-lock-"))
+	afterAll(() => rmSync(dir, { recursive: true, force: true }))
+	beforeEach(() => vi.clearAllMocks())
+	const withRegistry = { ...inputs, aspRegistry: ASP_REGISTRY }
+
+	it("binds a locked ASP registry into the hub it deploys", async () => {
+		const chain = fakeChain(5n, 5n, { aspRegistryLock: "locked" })
+		answerReads(chain)
+		const record = await deployGeneration(chain.l1, chain.l2, withRegistry, openDeployJournal(join(dir, "locked.jsonl")))
+		expect([record.l2.aspRegistry, record.l2.hub.constructorArgs[2]]).toEqual([ASP_REGISTRY, ASP_REGISTRY])
+	})
+
+	it("refuses an ASP registry of another class, without its constructor's lock, or with a class update scheduled, before any send, on a resume too", async () => {
+		const { publishContractClass } = await import("@aztec-labs/aztec.js/deployment")
+		const clean = fakeChain(5n, 5n, { aspRegistryLock: "locked" })
+		const resumed = openDeployJournal(join(dir, "resume.jsonl"))
+		answerReads(clean)
+		await deployGeneration(clean.l1, clean.l2, withRegistry, resumed)
+		const cases: [string, ChainOptions, RegExp][] = [
+			["a locked hub", { aspRegistryLock: "locked", aspRegistryClass: CLASSES.hubClassId }, /ASP registry .*not the committed/],
+			["unlocked", { aspRegistryLock: "unlocked" }, /ASP registry .*update delay unset/],
+			["updating", { aspRegistryLock: "updating" }, /ASP registry .*class update is scheduled/],
+		]
+		for (const [state, opts, error] of cases) {
+			// A run that crashed before the hub step: its factory landed, its hub did not.
+			const partial = openDeployJournal(join(dir, `${state}-partial.jsonl`))
+			for (const step of resumed.steps.slice(0, -1)) partial.append(step)
+			for (const [name, journal] of [
+				["fresh", openDeployJournal(join(dir, `${state}.jsonl`))],
+				["partial", partial],
+				["resumed", resumed],
+			] as const) {
+				const label = `${state} ${name}`
+				vi.mocked(publishContractClass).mockClear()
+				const chain = fakeChain(5n, 5n, opts)
+				vi.mocked(Contract.deploy).mockClear()
+				answerReads(chain)
+				const steps = journal.steps.length
+				await expect(deployGeneration(chain.l1, chain.l2, withRegistry, journal), label).rejects.toThrow(error)
+				const sends = [publishContractClass, Contract.deploy].map((f) => vi.mocked(f).mock.calls.length)
+				expect([...sends, chain.deployed.length, journal.steps.length], label).toEqual([0, 0, 0, steps])
+			}
 		}
 	})
 })

@@ -13,7 +13,7 @@ use aztec::macros::aztec;
 
 #[aztec]
 pub contract AspRootRegistry {
-    use crate::label_check::MAX_OBSERVATION_LAG;
+    use crate::{label_check::MAX_OBSERVATION_LAG, update_lock::lock_class_updates};
     use pp_hash::{hash_2, MAX_SUBTREE_DEPTH};
     use aztec::{
         context::PublicContext,
@@ -121,6 +121,7 @@ pub contract AspRootRegistry {
         self.storage.admin.initialize(admin);
         self.storage.poster.write(poster);
         self.storage.birth_intake.write(birth_intake);
+        lock_class_updates(self.context);
     }
 
     /// `root_time` is the timestamp of Ethereum block `l1_block`, the block the poster read;

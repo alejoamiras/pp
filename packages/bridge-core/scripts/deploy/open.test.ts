@@ -1,6 +1,13 @@
+import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
-import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
+import { ProtocolContractAddress } from "@aztec-labs/protocol-contracts"
+import {
+	DelayedPublicMutableValues,
+	DelayedPublicMutableValuesWithHash,
+	ScheduledDelayChange,
+	ScheduledValueChange,
+} from "@aztec-labs/stdlib/delayed-public-mutable"
 import { deriveStorageSlotInMap } from "@aztec-labs/stdlib/hash"
 import {
 	type Address,
@@ -17,8 +24,9 @@ import {
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import { tokenBridgeHubArtifact } from "../../src/artifacts"
 import { aspRootRegistryArtifact } from "../../src/asp-registry-artifact"
+import { UPDATE_DELAY } from "../../src/class-lock"
 import { hubTokenOfSlot } from "../../src/hub-l2"
-import { artifactClassIds, deriveHub } from "../generation"
+import { artifactClassIds, deriveHub, registryClassId } from "../generation"
 import {
 	checkBeforeOpen,
 	type GuardianL1,
@@ -64,9 +72,33 @@ let ids: { tokenClassId: string; hubClassId: string; registryClassId: string; hu
 
 beforeAll(async () => {
 	const { tokenClassId, hubClassId } = await artifactClassIds()
-	const registryClassId = (await getContractClassFromArtifact(aspRootRegistryArtifact)).id.toString()
-	ids = { tokenClassId, hubClassId, registryClassId, hub: (await deriveHub(tokenClassId, FACTORY, REGISTRY)).address.toString() as Hex }
+	ids = {
+		tokenClassId,
+		hubClassId,
+		registryClassId: await registryClassId(),
+		hub: (await deriveHub(tokenClassId, FACTORY, REGISTRY)).address.toString() as Hex,
+	}
 })
+
+const LOCKS = {
+	locked: new DelayedPublicMutableValues(ScheduledValueChange.empty(1), new ScheduledDelayChange(86_400n, UPDATE_DELAY, 1_000n)),
+	unlocked: DelayedPublicMutableValues.empty(1),
+	updating: new DelayedPublicMutableValues(
+		new ScheduledValueChange([Fr.ZERO], [new Fr(7n)], 2n ** 32n - 1n),
+		new ScheduledDelayChange(86_400n, UPDATE_DELAY, 1_000n),
+	),
+}
+
+/** Writes `instance`'s entry in the protocol's instance registry, which the fake node serves as public storage. */
+async function setLock(storage: Map<string, Hex>, instance: string, lock: keyof typeof LOCKS): Promise<void> {
+	const { delayedPublicMutableSlot } = await DelayedPublicMutableValuesWithHash.getContractUpdateSlots(
+		AztecAddress.fromStringUnsafe(instance),
+	)
+	const registry = ProtocolContractAddress.ContractInstanceRegistry.toString()
+	LOCKS[lock].toFields().forEach((field, i) => {
+		storage.set(`${registry}:${new Fr(delayedPublicMutableSlot.toBigInt() + BigInt(i)).toString()}`, field.toString() as Hex)
+	})
+}
 
 async function world(): Promise<World> {
 	const l1Reads: Record<string, unknown> = {
@@ -101,6 +133,8 @@ async function world(): Promise<World> {
 		[`${REGISTRY}:${slot("poster")}`, ROLES.poster],
 		[`${REGISTRY}:${slot("birth_intake")}`, ROLES.birthIntake],
 	])
+	await setLock(storage, ids.hub, "locked")
+	await setLock(storage, REGISTRY, "locked")
 	const classes = new Map([
 		[ids.hub, ids.hubClassId],
 		[TOKEN, ids.tokenClassId],
@@ -193,6 +227,7 @@ describe("checkBeforeOpen", () => {
 		zero.l1Reads[`${FACTORY}.L2_HUB`] = zeroHub
 		zero.l1Reads[`${IMPL}.L2_HUB`] = zeroHub
 		zero.classes.set(zeroHub, ids.hubClassId)
+		await setLock(zero.storage, zeroHub, "locked")
 		const tokenSlot = await deriveStorageSlotInMap(hubTokenOfSlot(), EthAddress.fromString(ASSET))
 		zero.storage.set(`${zeroHub}:${tokenSlot.toString()}`, TOKEN)
 		zero.storage.set(`${zeroHub}:${(await portalSlot(TOKEN)).toString()}`, pad(PORTAL))
@@ -212,6 +247,28 @@ describe("checkBeforeOpen", () => {
 		const pending = await world()
 		pending.l1Reads[`${FACTORY}.pendingOwner`] = a(0xbeef)
 		await expect(checkBeforeOpen(pending.ctx)).rejects.toEqual(refusedAt(/pendingOwner/))
+	})
+
+	it("refuses a hub or a registry without its constructor's class-update lock, or with a class update scheduled", async () => {
+		for (const [who, instance] of [
+			["hub", ids.hub],
+			["registry", REGISTRY],
+		] as const) {
+			for (const [lock, reason] of [
+				["unlocked", /update delay unset/],
+				["updating", /class update is scheduled/],
+			] as const) {
+				const lost = await world()
+				await setLock(lost.storage, instance, lock)
+				const refused = expect.objectContaining({ check: `${who} class lock`, message: expect.stringMatching(reason) })
+				await expect(checkBeforeOpen(lost.ctx), `${who} ${lock}`).rejects.toEqual(refused)
+			}
+		}
+		// A local open names no roles; the lock is checked all the same.
+		const noRoles = await world()
+		await setLock(noRoles.storage, REGISTRY, "unlocked")
+		const { registryRoles: _, ...expected } = noRoles.ctx.expected
+		await expect(checkBeforeOpen({ ...noRoles.ctx, expected })).rejects.toEqual(refusedAt(/^registry class lock$/))
 	})
 
 	it("refuses a hub that is not the factory's derived one, a legacy hub class, a token not bound, and a reorged head", async () => {
