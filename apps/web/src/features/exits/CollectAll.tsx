@@ -11,7 +11,8 @@ import { ActionButton, Amount, Callout, Facts, LabelChip, Modal, StateBadge, sho
 import { SwitchNetwork } from "../connect/SwitchNetwork"
 import { collectMessage, REFRESH_FIRST, unconfirmed } from "./collect"
 import { type BatchEnd, collectable, collectableByPayee, paidOut, runCollectAll, type TicketResult } from "./collect-batch"
-import { type CollectFrom, cannotCollect, DEMO_NOTE, LinkNote, OwnerBlock, refusal, sameAddress } from "./CollectReview"
+import { SignerStop } from "../bridge/SignerStop"
+import { type CollectFrom, DEMO_NOTE, LinkNote, OwnerBlock, refusal, sameAddress, useCollectClosed } from "./CollectReview"
 
 type Phase =
 	| { kind: "review" }
@@ -95,7 +96,7 @@ function Review(p: { views: readonly ExitView[]; onBack(): void; onConfirm(from:
 	const isOwner = sameAddress(ctx.owner, sender)
 	const asOwner = isOwner && sameAddress(accepted, sender)
 	const label = p.views.some((v) => v.ticket.kind === "ragequit")
-	const reason = refusal(sender, ctx.chainId === source.deployment.chainId, isOwner && !asOwner)
+	const reason = useCollectClosed() ?? refusal(sender, ctx.chainId === source.deployment.chainId, isOwner && !asOwner)
 	const count = p.views.length
 	return (
 		<>
@@ -103,6 +104,7 @@ function Review(p: { views: readonly ExitView[]; onBack(): void; onConfirm(from:
 			<TicketList views={p.views} />
 			<p className="text-xs text-ink-3">{WALLET_NOTE}</p>
 			{ctx.demo && source.l1.demo ? <p className="text-xs text-ink-3">{DEMO_NOTE}</p> : null}
+			<SignerStop />
 			{sender === null || payee === null ? null : isOwner ? (
 				<OwnerBlock
 					sender={sender}
@@ -287,6 +289,7 @@ function CollectAllDialog(p: {
  */
 export function CollectAll({ views }: { views: readonly ExitView[] }) {
 	const { source, collecting } = useApp()
+	const closed = useCollectClosed()
 	const limit = useSettleLimit(source).data ?? 0
 	const [open, setOpen] = useState<{ n: number; views: readonly ExitView[] } | null>(null)
 	const reopen = (vs: readonly ExitView[]) => setOpen((o) => ({ n: (o?.n ?? 0) + 1, views: vs }))
@@ -301,7 +304,7 @@ export function CollectAll({ views }: { views: readonly ExitView[] }) {
 							variant="primary"
 							data-testid="collect-all"
 							data-payee={payee}
-							disabledReason={cannotCollect(source.deployment)}
+							disabledReason={closed}
 							onClick={() => reopen(vs.slice(0, limit))}
 						>
 							{vs.length > limit ? `Collect ${limit} of ${vs.length}` : `Collect all ${vs.length}`} paying{" "}
