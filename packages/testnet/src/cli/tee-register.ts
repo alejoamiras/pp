@@ -3,9 +3,10 @@
 // section), with the deployer's key: stages each certificate CertManager has not cached, the attestation's hash and
 // its COSE signature, then calls registerTee. Every read behind a send is on the file's send endpoint.
 // <dir> holds the enclave's attestation.cose and rpc_result.json. Deploys nothing. Before the key read it refuses a
-// PCR0 other than enclave/measurements.json's or a TEST-ONLY one, a contract off its pin, a missing ledger, and a
-// start later than 30 minutes after the attestation; before each send it holds the fee policy, the ledger's cap and
-// the deployer's floor, nothing of the sender's in flight, and a deadline 55 minutes after the attestation.
+// PCR0 other than enclave/measurements.json's or a TEST-ONLY one, a contract off its pin, a missing ledger, a cabundle
+// of more than four certificates, and a start later than 30 minutes after the attestation; before each send it holds
+// the fee policy, the ledger's cap and the deployer's floor, nothing of the sender's in flight, and a deadline 55
+// minutes after the attestation.
 import { measuredPcr0 } from "../tee-pins"
 import { main } from "./common"
 import { teeRegister } from "./tee-register-run"

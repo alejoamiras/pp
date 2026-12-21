@@ -91,6 +91,12 @@ export function assertDeadline(t: bigint, latest: bigint, left: number, first: b
 		)
 }
 
+/**
+ * The most certificates a cabundle may hold, which bounds a registration at `MAX_CA_BUNDLE + 3` sends. The contracts set
+ * no count: NitroValidator needs only a non-empty bundle, and CertManager pins the root with a maxPathLen of -1.
+ */
+const MAX_CA_BUNDLE = 4
+
 const tx = (t: RegistryTargets, step: string, fn: keyof typeof REGISTER_GAS, args: readonly unknown[]): KeyedTx => ({
 	step,
 	to: t.registry,
@@ -103,8 +109,8 @@ const tx = (t: RegistryTargets, step: string, fn: keyof typeof REGISTER_GAS, arg
  * leaf, the attestation's hash and signature unless NitroValidator holds them, then `registerTee`. Every read is at the
  * canonical block `at` when given, re-read while a backend lacks it, so the plan and the registration check see one
  * state; at the latest block otherwise.
- * @throws GuardError `attestation` when cabundle[0] is not CertManager's root, or the attestation is staged against
- * another leaf; a read's error, as {@link reread}
+ * @throws GuardError `attestation` when the cabundle holds more than {@link MAX_CA_BUNDLE} certificates, cabundle[0]
+ * is not CertManager's root, or the attestation is staged against another leaf; a read's error, as {@link reread}
  */
 export async function planRegistration(
 	l1: Pick<PublicClient, "readContract">,
@@ -114,6 +120,8 @@ export async function planRegistration(
 	pollMs = 3_000,
 ): Promise<KeyedTx[]> {
 	const a = e.attestation
+	if (a.cabundle.length > MAX_CA_BUNDLE)
+		throw new GuardError("attestation", `cabundle holds ${a.cabundle.length} certificates, over the limit of ${MAX_CA_BUNDLE}`)
 	const pin = at ? { blockHash: at, requireCanonical: true } : {}
 	const read = <T>(f: () => Promise<T>): Promise<T> => (at ? reread(f, pollMs) : f())
 	const cached = async (cert: Hex) =>
