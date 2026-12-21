@@ -574,8 +574,9 @@ export class Poster {
 	/**
 	 * Signs the tick's observation when the signer finds it due. Only a set matched at the selected block itself is an
 	 * observation: a set held from an earlier tick is not, and a stopping bot signs nothing. The birth list is the
-	 * registry's at the tip, so a birth reaches a signature once the registry holds it, and a pool change never waits
-	 * for one to be judged; with no list for the registry's birth root in hand, it signs nothing.
+	 * registry's at the tip, so a birth reaches a signature once the registry holds it. When the bot already holds the
+	 * registered birth list, a pending birth judgment does not delay signing a pool change. With no list for the
+	 * registry's birth root in hand, it signs nothing.
 	 */
 	private async sign(tip: AztecTip, record: RootRecord, at: ListAt, scan: Scan): Promise<void> {
 		const signer = this.opts.signer
@@ -596,8 +597,8 @@ export class Poster {
 
 	/**
 	 * The birth list `record` names: empty under a zero root, else one this process holds at the record's root and
-	 * length (the one it last posted, the registry's it last held, or the scan's), else `null`, as after a restart with
-	 * other tokens configured.
+	 * length (the registry's it last held, the one it last posted, the one it last built, or the scan's), else `null`, as
+	 * after a restart with other tokens configured.
 	 */
 	private registryBirths(record: RootRecord, scan: Scan): readonly bigint[] | null {
 		if (record.birthRoot === 0n) {
@@ -609,9 +610,12 @@ export class Poster {
 		const slot = this.registryBirth
 		// The births it posted, matched alone: another account may have posted another pool over them since.
 		const posted = this.posted
+		const built = this.births
 		let leaves: readonly bigint[] | null = null
 		if (slot && names(slot.leaves, () => slot.root)) leaves = slot.leaves
 		else if (posted && names(posted.lists.birth, () => posted.birthRoot)) leaves = posted.lists.birth
+		// Before the scan's check, which rebuilds the memo.
+		else if (built && names(built.leaves, () => built.root)) leaves = built.leaves
 		else if (scan.leaves && names(scan.leaves, () => this.birthRoot(scan.leaves ?? []))) leaves = scan.leaves
 		if (leaves) this.registryBirth = { leaves, root: record.birthRoot }
 		return leaves

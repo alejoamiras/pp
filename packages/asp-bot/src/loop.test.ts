@@ -1963,6 +1963,13 @@ describe("record signing (D7 timed)", () => {
 		inclusionMarginSec: 144n,
 		checkpointLagSec: 60n,
 	}
+	/** Another account's post of these lists over the record as it stands, as `post_root` lands it. */
+	const theirs = (t: ReturnType<typeof chain>, pool: bigint[], birth: bigint[]) => {
+		const sizes = { poolSize: BigInt(pool.length), birthSize: BigInt(birth.length) }
+		const roots = { poolRoot: root(pool), birthRoot: birth.length === 0 ? 0n : root(birth) }
+		const at = { l1Block: t.s.l1.number, rootTime: t.s.l1.timestamp, keepPrior: 0n }
+		t.s.record = recordAfter(t.s.record, { sequence: t.s.record.sequence + 1n, ...roots, ...sizes, ...at })
+	}
 	/** Another process on the same chain and feed, as after a restart, with its own signer. */
 	const restarted = (ports: Ports) => {
 		const signed: SignedRecord[] = []
@@ -2097,13 +2104,32 @@ describe("record signing (D7 timed)", () => {
 		t.ports.birthLeaves = async () => ({ leaves: births, counts: NO_BIRTHS })
 		t.s.aztecTime += 30n
 		expect((await t.bot.tick()).post).toBe(true)
-		// Another account then posts a new pool over those births, and a new birth is unjudged.
-		t.s.poster = 0xbadn
+		// Another account takes the poster's role and posts a new pool over those births, and a new birth is unjudged.
+		t.reset(0xbadn)
 		t.advance(root(set2), set2)
-		t.s.record = { ...t.s.record, sequence: t.s.record.sequence + 1n, poolRoot: root(set2), poolSize: BigInt(set2.length) }
+		theirs(t, set2, births)
 		t.ports.birthLeaves = async () => ({ leaves: null, counts: NO_BIRTHS })
 		expect(await t.bot.tick()).toEqual({ post: false, reason: "not_poster" })
 		expect(t.signed.at(-1)?.lists).toEqual({ pool: set2, birth: births })
+	})
+
+	// Fails if the birth list it built, held back by the cadence, counts for nothing once another account posts it.
+	it("signs over a birth list it built and held, once another account posts that list", async () => {
+		const t = signing(600n)
+		const first = [aspLeaf(70n)]
+		t.ports.birthLeaves = async () => ({ leaves: first, counts: NO_BIRTHS })
+		expect((await t.bot.tick()).post).toBe(true)
+		const built = [aspLeaf(70n), aspLeaf(71n)].sort((a, b) => (a < b ? -1 : 1))
+		t.ports.birthLeaves = async () => ({ leaves: built, counts: NO_BIRTHS })
+		t.s.aztecTime += 30n
+		expect(await t.bot.tick()).toEqual({ post: false, reason: "list_held" })
+		// Another account takes the poster's role and posts those births; then the pool changes, and a birth is unjudged.
+		t.reset(0xbadn)
+		theirs(t, set1, built)
+		t.advance(root(set2), set2)
+		t.ports.birthLeaves = async () => ({ leaves: null, counts: NO_BIRTHS })
+		expect(await t.bot.tick()).toEqual({ post: false, reason: "not_poster" })
+		expect(t.signed.at(-1)?.lists).toEqual({ pool: set2, birth: built })
 	})
 
 	it("signs no pool list of another length under a posted root, poster or not, and downloads the feed again", async () => {

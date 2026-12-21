@@ -137,8 +137,9 @@ Every screened request the enclave's policy accepts has passed its record check 
 
 - It signs the pool set the tick itself matched at the selected Ethereum block, at the pinned Aztec
   block's time, never the last set an earlier tick matched. It signs it with the birth list the registry's
-  record names at that tip. A birth change reaches a signature only once the registry holds it. A pool
-  change never waits for a birth to be judged. A zero birth root is the empty list.
+  record names at that tip. A birth change reaches a signature only once the registry holds it. When the
+  bot already holds the registered birth list, a pending birth judgment does not delay signing a pool
+  change. A zero birth root is the empty list.
 - It signs nothing while it holds no list for the registry's birth root at the registry's length, as after
   a restart with other tokens configured, and logs `record_unsigned {reason: "births_unheld", birthRoot, l1Block}`.
   It also signs nothing over a pool list that builds to the registry's pool root at another length

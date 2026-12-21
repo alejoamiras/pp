@@ -110,7 +110,7 @@ const rootOf = (sorted: readonly bigint[]): bigint => (sorted.length === 0 ? 0n 
  * Signs the bot's own observations on a cadence of Aztec tip time: the caller hands it the tip's sequence and the
  * birth list the registry's record names, and the registry's prior never feeds a signature. The prior a record names is
  * this process's last signed root, kept only while both new lists hold every leaf of that root's; 0 otherwise, and 0
- * after a restart.
+ * after a restart. A re-signed unchanged root keeps the prior its last signature named.
  */
 export class RecordSigner {
 	readonly address: Hex
