@@ -132,6 +132,8 @@ export interface BatchRun {
 	running: boolean
 	/** Rebuilt from records after a reload: each pick's claim readiness is waited on alone, so none holds another. */
 	readBack?: true
+	/** The page chose the local demo's dev account as the run's sender, which asks no one. */
+	demo?: true
 }
 
 export interface BridgeMachine {
@@ -311,7 +313,15 @@ function startBatch(s: BridgeMachine, attempts: readonly Attempt[]): BridgeMachi
 	})
 	const known = new Set(kept.map((p) => p.note))
 	const picks = [...kept, ...attempts.filter((a) => !known.has(a.note)).map(picked)]
-	const batch: BatchRun = { picks, recipient: first.recipient, proved: 0, of: attempts.length, l1TxHash: null, running: true }
+	const batch: BatchRun = {
+		picks,
+		recipient: first.recipient,
+		proved: 0,
+		of: attempts.length,
+		l1TxHash: null,
+		running: true,
+		...(first.demo ? { demo: true } : {}),
+	}
 	return { ...s, step: "preparing", phase: "starting", attempt: null, record: null, failure: null, l1TxHash: null, batch }
 }
 

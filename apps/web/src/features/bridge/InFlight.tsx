@@ -42,7 +42,7 @@ const DEV_NOW = {
 	body: "Nothing to approve. Until it answers, the page has no transaction from it.",
 }
 
-const walletNow = (m: BridgeMachine) => (m.attempt?.demo ? DEV_NOW : WALLET_NOW)
+const walletNow = (m: BridgeMachine) => (m.attempt?.demo || m.batch?.demo ? DEV_NOW : WALLET_NOW)
 
 function crossing(m: BridgeMachine): CrossingState {
 	if (m.step === "claimed") return "arrived"
@@ -125,7 +125,11 @@ function BatchProving({ batch, proving }: { batch: BatchRun; proving: boolean })
 		<div className="grid gap-3" data-testid="proving">
 			<Callout tone="wait" busy role="status" title={proving ? `Proving ${i} of ${batch.of}` : "Preparing the proofs"}>
 				<p>Each proof takes about 10 s, and the page may pause while it runs. Do not reload.</p>
-				<p className="mt-1">Nothing is sent yet; your Ethereum wallet asks after the last proof.</p>
+				<p className="mt-1">
+					{batch.demo
+						? "Nothing is sent yet; the local dev account sends after the last proof."
+						: "Nothing is sent yet; your Ethereum wallet asks after the last proof."}
+				</p>
 			</Callout>
 			<ul className="grid gap-2" aria-label="Proofs">
 				{run.map((p, k) => (
@@ -221,7 +225,9 @@ function BatchSending({ m }: { m: BridgeMachine }) {
 		>
 			{sent
 				? "Nothing to do; this takes a block or two."
-				: `Your Ethereum wallet will ask you to send one transaction for all ${n} notes.`}
+				: m.batch?.demo
+					? `The local dev account will send one transaction for all ${n} notes.`
+					: `Your Ethereum wallet will ask you to send one transaction for all ${n} notes.`}
 			{sent && m.l1TxHash ? (
 				<p className="mt-1 font-mono text-xs break-all" data-testid="pending-tx">
 					{m.l1TxHash}
