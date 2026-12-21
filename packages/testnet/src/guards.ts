@@ -198,7 +198,7 @@ export type TeeBinding = { registry: Address; keyRequired: boolean; pin?: { teeR
  *   so the run that co-signs an exit registers its own, and until then every exit of the generation, a ragequit
  *   included, waits.
  * - A `--rehearse` run binds the one the stack's own generation binds, read from that generation's implementation, and
- *   refuses it when it holds no key, as before.
+ *   refuses it when it holds no key, as before. It refuses a file with a `tee` section, which its bridge could not pin.
  * Either way this CLI never deploys a registry or a key of its own.
  * @throws GuardError `enclave`; GuardError `pins` for a standalone registry off its pins
  */
@@ -227,6 +227,11 @@ export async function teeRegistryFor(
 			pin: { teeRegistry: registry, pcr0Hash: pcr0Hash(measured), teeL2Recipient: recipient as Hex },
 		}
 	}
+	if (d.tee)
+		throw new GuardError(
+			"enclave",
+			"a local-stack rehearsal binds its stack's own registry, and a file with a standalone tee section deploys only on Sepolia or a fork of it",
+		)
 	const bridge = parseStackManifest(JSON.parse(readFileSync(mode.manifest, "utf8"))).bridge
 	if (!bridge) throw new GuardError("enclave", `the stack manifest ${mode.manifest} has no generation whose enclave registry to bind`)
 	const implementation = await l1.readContract({ address: bridge.factory, abi: PORTAL_FACTORY_ABI, functionName: "IMPLEMENTATION" })
