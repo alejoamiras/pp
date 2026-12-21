@@ -16,6 +16,7 @@ import { type PoolEnv, startPoolEnv } from "@pp/pp-env"
 import { type Address, createPublicClient, http, type PublicClient } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { BRIDGE_DEPLOYER_INDEX, POOL_DEPLOYER_INDEX } from "./accounts.ts"
+import { ASP_RECORD_FILE, aspRecordWriter, localAspSigning } from "./asp-signing.ts"
 import { refuseAttach } from "./attach.ts"
 import { BeatPolicy, type ChainView, type L1Tx } from "./beat-policy.ts"
 import { type Clocks, coverEthereumHead } from "./cover.ts"
@@ -324,13 +325,15 @@ async function signerStep(experimental: { pageOrigin: string }, b: Booted, teard
 }
 
 /**
- * Resolves once the bot's first post has landed, so the manifest never names a bot that cannot post.
+ * Resolves once the bot's first post has landed, so the manifest never names a bot that cannot post. The bot signs
+ * each observation with the local ASP key, and the latest record lands in the run dir's `ASP_RECORD_FILE`.
  * The bot reads the ASP set at the newest Ethereum block not after the Aztec tip, and until the
  * heartbeat starts only this step and the bot's own transactions build blocks: so the tip first
  * covers the seed's last Ethereum write, or the bot could wait forever on a set it cannot see.
  */
 async function botStep(o: StartStackOptions, b: Booted, bridge: StackBridgeBlock, client: PublicClient): Promise<BotHandle> {
 	await coverEthereumHead(clocks(client, b.net.nodeUrl, o.signal), () => mineBlock(b.net.nodeUrl, o.signal))
+	const asp = localAspSigning(await nodeInfo(b.net.nodeUrl, o.signal))
 	return startBot(
 		{
 			manifest: {
@@ -345,8 +348,13 @@ async function botStep(o: StartStackOptions, b: Booted, bridge: StackBridgeBlock
 			runId: `${b.runId}-bot`,
 			dataDir: join(b.runDir, "bot"),
 			inclusionMarginSec: BOT_INCLUSION_MARGIN_SEC,
+			asp,
 		},
-		{ removeDataOnStop: true, ...(o.signal ? { signal: o.signal } : {}) },
+		{
+			removeDataOnStop: true,
+			onSigned: aspRecordWriter(join(b.runDir, ASP_RECORD_FILE)),
+			...(o.signal ? { signal: o.signal } : {}),
+		},
 	)
 }
 
@@ -360,7 +368,7 @@ function manifestOf(b: Booted, bridge: StackBridgeBlock, bot: BotHandle | undefi
 		asset: b.pool.asset,
 		aspUrl: b.pool.asp.url,
 		bridge,
-		...(bot ? { bot: { url: bot.url, poster: bot.poster, birthIntake: bot.birthIntake } } : {}),
+		...(bot ? { bot: { url: bot.url, poster: bot.poster, birthIntake: bot.birthIntake, aspRecordFile: ASP_RECORD_FILE } } : {}),
 	})
 }
 

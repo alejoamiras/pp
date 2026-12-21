@@ -9,7 +9,7 @@ import { MAX_LIST_CADENCE_SEC } from "./decide"
 import { type LivePost, liveFrom } from "./live"
 import { ownPosts } from "./own-posts"
 import { Poster, type Ports } from "./loop"
-import { checkSignerConfig, RecordSigner, type SignedRecord, type SignerConfig } from "./record-signer"
+import { checkSignerConfig, RecordSigner, type SignedRecord, type SignerConfig, signerConfig } from "./record-signer"
 import { Runner } from "./runner"
 import { SnapshotBook, serve } from "./server"
 import { errorText, fixed } from "./error-text"
@@ -138,14 +138,16 @@ export const signedSink =
 export function signerConfigOf(c: StandaloneBotConfig, s: BotSecrets): SignerConfig | null {
 	const d = c.deployment
 	if (d.aspSigner === undefined || s.aspSigner === undefined) return null
-	return {
+	return signerConfig({
 		privateKey: s.aspSigner,
-		binding: { chainId: BigInt(d.chainId), rollupVersion: BigInt(d.rollupVersion ?? 0), registry: d.registry },
-		cadenceSec: BigInt(c.signCadenceSec ?? 300),
-		windowSec: BigInt(d.aspWindowSec ?? 0),
-		inclusionMarginSec: BigInt(c.inclusionMarginSec),
-		checkpointLagSec: BigInt(c.checkpointLagSec ?? 60),
-	}
+		chainId: d.chainId,
+		rollupVersion: d.rollupVersion ?? 0,
+		registry: d.registry,
+		windowSec: d.aspWindowSec ?? 0,
+		inclusionMarginSec: c.inclusionMarginSec,
+		cadenceSec: c.signCadenceSec,
+		checkpointLagSec: c.checkpointLagSec,
+	})
 }
 
 /** An optional integer setting, absent or in `[min, max]`. */
