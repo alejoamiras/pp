@@ -12,6 +12,8 @@ import { RecordSigner, type SignedRecord, signerConfig } from "../src/record-sig
 
 const mode = process.argv[2]
 if (mode === "die") process.exit(3)
+// It signs once more when its stdin closes, so it outlives the SIGTERM that comes with the close.
+if (mode === "signs") process.on("SIGTERM", () => {})
 if (mode === "stubborn") {
 	process.on("SIGTERM", () => {})
 	spawn(process.execPath, ["-e", "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"], { stdio: "ignore" })

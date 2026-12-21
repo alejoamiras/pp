@@ -275,6 +275,8 @@ describe("startBot, edges", SPAWNING, () => {
 		})
 		await vi.waitFor(() => expect(got).toHaveLength(2), { timeout: 5_000 })
 		await bot.stop()
+		// The child signed once more as its stdin closed; that line may still be in the pipe.
+		await new Promise((r) => setTimeout(r, 500))
 		expect(got).toHaveLength(2)
 		const binding = { chainId: 31337n, rollupVersion: 1n, registry: c.registry }
 		for (const { signed } of got)
