@@ -70,6 +70,16 @@ describe("view models", () => {
 		expect(heldNotesLine([bridged(1n, "unread")], false)).toBe("Check again only reads, and sends nothing.")
 	})
 
+	// Fails if a stop after the handoff marks Submitted done while no transaction of it is known.
+	test("a stop after the handoff marks Submitted done only once a transaction of it is known", () => {
+		const marks = (m: BridgeMachine) => bridgeView(m, FIXTURE_PAGE).steps.map((s) => s.status)
+		const handedOff: BridgeMachine = { ...initialBridge, step: "submitted", phase: "waiting" }
+		const stop = { type: "failed", failure: { code: "RPC_FAILED", during: "submitted", offer: "check" } } as const
+		expect(marks(bridgeReducer(handedOff, stop))).toEqual(["done", "failed", "todo", "todo", "todo", "todo"])
+		const sent: BridgeMachine = { ...handedOff, l1TxHash: `0x${"ab".repeat(32)}` }
+		expect(marks(bridgeReducer(sent, stop))).toEqual(["done", "done", "failed", "todo", "todo", "todo"])
+	})
+
 	test("the step bar marks the steps before the current one done, a failure marks the step it stopped, and notices keep their words", () => {
 		const marks = (m: BridgeMachine) => bridgeView(m, FIXTURE_PAGE).steps.map((s) => s.status)
 		const mined: BridgeMachine = { ...initialBridge, step: "mined", phase: "waiting" }
