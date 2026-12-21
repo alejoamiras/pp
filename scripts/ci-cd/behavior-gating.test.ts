@@ -2075,9 +2075,9 @@ describe("narrowed gates", () => {
 			"packages/pp-env": 47,
 			"packages/run-isolation": 3,
 			"packages/sepolia-fork": 142,
-			"packages/tee-enclave": 6,
-			"packages/tee-policy": 9,
-			"packages/testnet": 284,
+			"packages/tee-enclave": 9,
+			"packages/tee-policy": 10,
+			"packages/testnet": 291,
 		})
 	})
 
