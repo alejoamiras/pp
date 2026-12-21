@@ -4,7 +4,8 @@ import { type AspRecordBindingV1, type AspRecordV1, aspRecordDigestV1 } from "@p
 import { SYNTHETIC_CORE as CORE, seededSigner } from "@pp/tee-policy/fixtures/synthetic"
 import { describe, expect, test } from "vitest"
 import { virtualTimer } from "../../test-utils/timer"
-import { AllowListError, aspRecordMessageOf, codeOf } from "../errors"
+import { AllowListError, aspRecordMessageOf, codeOf, failureMessageOf } from "../errors"
+import { beforeHandoffOutcome } from "../tx"
 import { AspRecordRefused, checkedRecord, latestRecordText, unlistedBy } from "./screened-record"
 
 const ASP_KEY = seededSigner("pp.fixture.asp.signer.v1")
@@ -53,6 +54,18 @@ function served(s: Served = {}): string {
 /** A record signed `ageSec` before the tip, a minute after its root. */
 const signedBeforeTip = (ageSec: bigint) => served({ signedAt: TIP - ageSec, record: { rootTime: TIP - ageSec - 60n } })
 
+const PAGE = { exits: false, ragequit: true, sends: true, requests: false }
+
+/** What `f` threw. */
+const refused = (f: () => unknown): unknown => {
+	try {
+		f()
+	} catch (e) {
+		return e
+	}
+	throw new Error("nothing was thrown")
+}
+
 const refusalOf = (f: () => unknown) => {
 	try {
 		f()
@@ -95,8 +108,11 @@ describe("the ASP record a private send checks first", () => {
 		])
 	})
 
+	// Fails if the record's age and the oldest the wallet takes are lost between the refusal and the dialog's sentence.
 	test("says a stale record's age and limit, and the label, in the design's words", () => {
-		expect(aspRecordMessageOf("ASP_RECORD_STALE", { ageMin: 25, limitMin: 15 })).toBe(
+		const outcome = beforeHandoffOutcome(refused(() => checkedRecord(signedBeforeTip(1500n), TRUST, TIP, 2n)))
+		if (outcome.ok) throw new Error("a stale record was taken")
+		expect(failureMessageOf(outcome.code, PAGE, outcome.facts)).toBe(
 			"The signed allow list the server sent is 25 min old, and the enclave takes one up to 15 min old. Nothing was sent. A new one is signed about every 5 minutes; try again then.",
 		)
 		expect(aspRecordMessageOf("ASP_LABEL_BEHIND", { label: "0x0000…0009" })).toContain("does not include label 0x0000…0009 yet")

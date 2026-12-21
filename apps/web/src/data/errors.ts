@@ -239,6 +239,8 @@ const ASP_RECORD_SENTENCES: Record<AspRecordCode, (f: AspRecordFacts) => string>
 /** An `AspRecordCode`'s sentence with what the page knows of the record and the label; without facts, as `messageOf`. */
 export const aspRecordMessageOf = (code: AspRecordCode, facts: AspRecordFacts): string => ASP_RECORD_SENTENCES[code](facts)
 
+const isAspRecordCode = (code: UiCode): code is AspRecordCode => Object.hasOwn(ASP_RECORD_SENTENCES, code)
+
 const MESSAGES: Record<UiCode, string> = {
 	FORGED_SESSION: "This sign-in is no longer valid. Sign in with Ethereum again.",
 	SESSION_DEPLOYMENT_MISMATCH: "This sign-in belongs to another deployment. Sign in with Ethereum again.",
@@ -512,6 +514,10 @@ const isPageCode = (code: UiCode): code is PageCode => Object.hasOwn(PAGE_SENTEN
 /** A code's sentence on a page that offers `page` (`pageOffers`): it names only actions that page offers. */
 export const pageMessageOf = (code: UiCode, page: PageOffers): string => (isPageCode(code) ? PAGE_SENTENCES[code](page) : MESSAGES[code])
 
+/** A failure's sentence on `page`, with the facts it carried where its sentence takes them (`AspRecordFacts`). */
+export const failureMessageOf = (code: UiCode, page: PageOffers, facts?: AspRecordFacts): string =>
+	isAspRecordCode(code) ? aspRecordMessageOf(code, facts ?? {}) : pageMessageOf(code, page)
+
 /**
  * A plain code's sentence. It takes no `PageCode`, nor a code typed only as `UiCode`, so a sentence that
  * depends on the page always goes through `pageMessageOf`.
@@ -751,17 +757,23 @@ export class BridgeFailure extends Error {
 	readonly l1TxHash?: `0x${string}`
 	/** On a claim's `NOT_CLAIMABLE`: the record ids the chain read as claimed. */
 	readonly claimed?: readonly string[]
+	/** On an `AspRecordCode`: what the page knew of the record when it refused it. */
+	readonly facts?: AspRecordFacts
 	constructor(
 		readonly code: UiCode,
-		extra: { stale?: StaleRootCode | null; l1TxHash?: `0x${string}`; claimed?: readonly string[] } = {},
+		extra: { stale?: StaleRootCode | null; l1TxHash?: `0x${string}`; claimed?: readonly string[]; facts?: AspRecordFacts } = {},
 	) {
 		super(code)
 		this.name = "BridgeFailure"
 		if (extra.stale !== undefined) this.stale = extra.stale
 		if (extra.l1TxHash !== undefined) this.l1TxHash = extra.l1TxHash
 		if (extra.claimed !== undefined) this.claimed = extra.claimed
+		if (extra.facts !== undefined) this.facts = extra.facts
 	}
 }
+
+/** The facts a failure carries for its sentence, if any (`BridgeFailure.facts`). */
+export const factsOf = (err: unknown): AspRecordFacts | undefined => (err instanceof BridgeFailure ? err.facts : undefined)
 
 /** The record ids a claim's `NOT_CLAIMABLE` names as read claimed; empty for any other error. */
 export function claimedOf(err: unknown): ReadonlySet<string> {

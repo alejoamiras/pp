@@ -5,8 +5,10 @@ import { useLive } from "../../app/live"
 import { type NoteSet, useLabelNotes } from "../../app/queries"
 import { spendCap } from "../../data/chunks"
 import {
+	type AspRecordFacts,
 	BridgeFailure,
 	codeOf,
+	failureMessageOf,
 	messageOf,
 	PAYEE_MESSAGES,
 	pageMessageOf,
@@ -36,7 +38,7 @@ import { useDialogLife } from "./useDialogLife"
 export type ActionState =
 	| { kind: "idle" }
 	| { kind: "sending"; stage: Stage; summary: readonly Fact[] }
-	| { kind: "failed"; code: UiCode; reason?: string; txHash?: Hex }
+	| { kind: "failed"; code: UiCode; reason?: string; txHash?: Hex; facts?: AspRecordFacts }
 	| { kind: "done"; read: boolean; landed: Landed }
 
 /** Wraps a send's hooks so its handoff refuses once the attempt was stopped. */
@@ -164,6 +166,7 @@ export function useSendClosed(account: AztecAddress) {
 export const detailOf = (o: Extract<TxOutcome, { ok: false }>) => ({
 	...(o.reason ? { reason: o.reason } : {}),
 	...(o.txHash ? { txHash: o.txHash } : {}),
+	...(o.facts ? { facts: o.facts } : {}),
 })
 
 /** A typed amount in base units, checked against `0 < amount ≤ max`; the error shows once something is typed, `prompt` until it is valid. */
@@ -388,13 +391,25 @@ export const FIRST_SEND = "A first send to someone new is visible to anyone who 
 export const COUNT_SEEN = "Anyone can see roughly how many labels each transaction uses; the recipient sees which."
 
 /** What a failed send says, with its hash when it has one and its revert reason when listed. */
-export function FailedCallout({ code, reason, txHash, prefix = "" }: { code: UiCode; reason?: string; txHash?: Hex; prefix?: string }) {
+export function FailedCallout({
+	code,
+	reason,
+	txHash,
+	facts,
+	prefix = "",
+}: {
+	code: UiCode
+	reason?: string
+	txHash?: Hex
+	facts?: AspRecordFacts
+	prefix?: string
+}) {
 	const { source } = useApp()
 	return (
 		<Callout tone="bad" title={UNCONFIRMED.has(code) ? "Not confirmed" : "It did not go through"} role="alert">
 			<p>
 				{prefix}
-				{pageMessageOf(code, pageOffers(source.deployment))}
+				{failureMessageOf(code, pageOffers(source.deployment), facts)}
 			</p>
 			{txHash ? <p className="font-mono text-meta">Transaction {shortHex(txHash)}</p> : null}
 			<RevertLine reason={reason} />

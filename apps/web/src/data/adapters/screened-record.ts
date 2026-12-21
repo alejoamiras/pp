@@ -14,11 +14,8 @@ import { downloadSnapshot } from "./snapshot-download"
 
 /** A record the page will not send with: its code and what the page knows to say it with. */
 export class AspRecordRefused extends BridgeFailure {
-	constructor(
-		code: AspRecordCode,
-		readonly facts: Omit<AspRecordFacts, "label"> = {},
-	) {
-		super(code)
+	constructor(code: AspRecordCode, facts?: Omit<AspRecordFacts, "label">) {
+		super(code, facts ? { facts } : {})
 		this.name = "AspRecordRefused"
 	}
 }
