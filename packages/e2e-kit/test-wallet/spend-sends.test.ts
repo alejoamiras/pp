@@ -194,6 +194,22 @@ async function proofOf(payload: ExecutionPayload, world: AnyWorld): Promise<Tx> 
 	return provenTx({ enqueued: [ticket], logs, effects: (await simulated(payload, world)).effects })
 }
 
+/** `p` with the parts `o` names in place of its own. */
+const changed = (p: ExecutionPayload, o: Partial<ExecutionPayload>) =>
+	new ExecutionPayload(
+		o.calls ?? p.calls,
+		o.authWitnesses ?? p.authWitnesses,
+		o.capsules ?? p.capsules,
+		o.extraHashedArgs ?? p.extraHashedArgs,
+		"feePayer" in o ? o.feePayer : p.feePayer,
+	)
+
+/** `p`'s capsules with the first at `slot` carrying `data` instead. */
+const replaced = (p: ExecutionPayload, slot: Fr, data: Fr[]) => {
+	const at = p.capsules.findIndex((c) => c.storageSlot.equals(slot))
+	return p.capsules.map((c, i) => (i === at ? new Capsule(c.contractAddress, c.storageSlot, data) : c))
+}
+
 const ticketArgs = ({ w }: SpendWorld) => {
 	const [exit] = w.request.exits
 	return [AztecAddress.fromStringUnsafe(w.core.token), EthAddress.fromString(exit!.payee), exit!.parts[0]!.amount, LABEL]
@@ -686,17 +702,6 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		const h = await sendHarness()
 		const other = await AztecAddress.random()
 		const witness = new AuthWitness(Fr.random(), [Fr.random()])
-		const changed = (p: ExecutionPayload, o: Partial<ExecutionPayload>) =>
-			new ExecutionPayload(
-				o.calls ?? p.calls,
-				o.authWitnesses ?? p.authWitnesses,
-				o.capsules ?? p.capsules,
-				o.extraHashedArgs ?? p.extraHashedArgs,
-				"feePayer" in o ? o.feePayer : p.feePayer,
-			)
-		const at = (p: ExecutionPayload, slot: Fr) => p.capsules.findIndex((c) => c.storageSlot.equals(slot))
-		const replaced = (p: ExecutionPayload, slot: Fr, data: Fr[]) =>
-			p.capsules.map((c, i) => (i === at(p, slot) ? new Capsule(c.contractAddress, c.storageSlot, data) : c))
 		const payloads: ((p: ExecutionPayload) => Promise<ExecutionPayload> | ExecutionPayload)[] = [
 			async (p) => changed(p, { calls: [...p.calls, await call(labelledTokenArtifact, h.token, "transfer_public")] }),
 			(p) => changed(p, { calls: p.calls.slice(0, -1) }),
@@ -758,11 +763,21 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		}
 	})
 
-	it("refuses an expired entry, and of two entries that share a digest sends only the newer", async () => {
+	it("refuses an expired entry or one that expires during its registration read, and of two entries that share a digest sends only the newer", async () => {
 		const h = await sendHarness()
 		const { payload } = await h.sealed()
 		h.seal.clock.now = KEPT_SPEND_MS
 		refused(h, await h.send(payload), "SPEND_SEND_REFUSED")
+
+		const late = await sendHarness()
+		const { payload: next, entry } = await late.sealed()
+		const read = late.hold("l1")
+		const sending = late.send(next)
+		await late.reached("l1")
+		late.seal.clock.now = KEPT_SPEND_MS
+		read()
+		refused(late, await sending, "SPEND_SEND_REFUSED", entry)
+		expect(late.count("simulate")).toBe(0)
 
 		const whole = await sendHarness({ world: await spendWorldWithoutChange() })
 		const older = await whole.sealed("05")
@@ -810,6 +825,55 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 			}
 			expect(await h.send(next.payload), step.request.contractAddress.toString()).toBe("SPEND_SEND_REFUSED")
 			expect(h.dropped(next.entry)).toBe(true)
+		}
+		expect(h.transported).toHaveLength(1)
+	})
+
+	it("refuses, before any proof, a screened transfer whose argument or seed differs from its entry's, or a transfer carrying a ragequit's S1, and drops the entry", async () => {
+		const h = await sendHarness({ world: await transferWorld() })
+		const amount = (c: FunctionCall) => FunctionCall.from({ ...c, args: c.args.map((a, i) => (i === 1 ? a.add(Fr.ONE) : a)) })
+		const tampered: ((p: ExecutionPayload) => ExecutionPayload)[] = [
+			(p) => changed(p, { calls: p.calls.map((c) => (c.name === "transfer_private" ? amount(c) : c)) }),
+			(p) => changed(p, { capsules: replaced(p, OUTPUT_SEED_SLOT, [new Fr(9)]) }),
+		]
+		for (const change of tampered) {
+			const { payload, entry } = await h.sealed()
+			refused(h, await h.send(change(payload)), "SPEND_SEND_REFUSED", entry)
+		}
+		expect(h.count("simulate")).toBe(0)
+
+		const r = await sendHarness()
+		const { s1, entry } = await r.sealed()
+		const transfer = new ExecutionPayload([await call(labelledTokenArtifact, r.token, "transfer_private")], [], [])
+		refused(r, await r.send(await withS1(transfer, r.token, s1, r.world.w.anchor)), "SPEND_SEND_REFUSED", entry)
+		expect(r.count("simulate")).toBe(0)
+	})
+
+	it("sends a screened transfer whose proof also makes other nullifiers and note hashes, and refuses one that misses its spend, alters its output or sends a message", async () => {
+		const h = await sendHarness({ world: await transferWorld() })
+		const proving = (edit: (e: SimulatedEffects) => Partial<SimulatedEffects>) => {
+			h.prover.prove = async (p) => {
+				const { data } = await proofOf(p, h.world)
+				const e = { nullifiers: data.getNonEmptyNullifiers(), noteHashes: data.getNonEmptyNoteHashes(), l2ToL1Msgs: [] }
+				return provenTx({ logs: data.getNonEmptyPrivateLogs(), effects: { ...e, ...edit(e) } })
+			}
+		}
+		const sent = await h.sealed()
+		proving((e) => ({ nullifiers: [...e.nullifiers, Fr.random()], noteHashes: [...e.noteHashes, Fr.random()] }))
+		expect(await h.send(sent.payload)).toBe(SENT)
+		expect(h.dropped(sent.entry)).toBe(true)
+
+		const message = { contractAddress: h.hub, message: { recipient: EthAddress.fromString(h.world.w.core.portal), content: Fr.ONE } }
+		const lapses: [string, (e: SimulatedEffects) => Partial<SimulatedEffects>][] = [
+			["no spend nullifier", (e) => ({ nullifiers: e.nullifiers.slice(0, 1) })],
+			["an altered output", (e) => ({ noteHashes: e.noteHashes.map((n, i) => (i === 0 ? n.add(Fr.ONE) : n)) })],
+			["an L2-to-L1 message", () => ({ l2ToL1Msgs: [message] })],
+		]
+		for (const [what, edit] of lapses) {
+			const { payload, entry } = await h.sealed()
+			proving(edit)
+			expect(await h.send(payload), what).toBe("SPEND_SEND_REFUSED")
+			expect(h.dropped(entry), what).toBe(true)
 		}
 		expect(h.transported).toHaveLength(1)
 	})
