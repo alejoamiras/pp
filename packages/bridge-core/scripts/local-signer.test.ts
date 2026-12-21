@@ -311,6 +311,18 @@ describe("the local host's archive guard", () => {
 		)
 	})
 
+	it("binds a loopback address only: never every interface, a name or a path", () => {
+		const g = guardOf({ proven: 7n, roots: new Map() })
+		const off = [
+			{ port: 0 },
+			{ host: "0.0.0.0", port: 0 },
+			{ host: "::", port: 0 },
+			{ host: "localhost", port: 0 },
+			{ ...LOOPBACK, path: "frames.sock" },
+		]
+		for (const listen of off) expect(() => startHost(g, 1, listen), JSON.stringify(listen)).toThrow(/binds a loopback address only/)
+	})
+
 	it("forwards every other request unchanged", async () => {
 		const enclave = await countingEnclave()
 		const host = startHost(guardOf({ proven: 7n, roots: new Map() }), enclave.port, LOOPBACK)
