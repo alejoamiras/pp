@@ -112,6 +112,7 @@
         "@nulo-sh/wallet-crypto": "catalog:",
         "@pp/bridge-spec": "workspace:*",
         "@pp/l1-http": "workspace:*",
+        "@pp/label-paths": "workspace:*",
         "@pp/pool-client": "workspace:*",
         "@pp/run-isolation": "workspace:*",
         "@pp/tee-policy": "workspace:*",
@@ -121,7 +122,6 @@
         "zod": "catalog:",
       },
       "devDependencies": {
-        "@pp/label-paths": "workspace:*",
         "@types/node": "catalog:",
         "fast-check": "catalog:",
         "typescript": "catalog:",
