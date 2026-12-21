@@ -560,8 +560,12 @@ const releaseMined = (st: State, note: bigint) => {
 	st.inFlight = new Set([...st.inFlight].filter((n) => n !== note))
 }
 
+const reverted = (r: BridgeRecordView) => typeof r.step === "object" && r.step.error === "REVERTED"
+
 /** What the journal and the chain show for a note, on screen: a record as it stands, or why nothing may send. */
 function foundEvent(st: State, found: Found, note: bigint): BridgeEvent {
+	// A revert left the note unspent; spent in the same reading, it went elsewhere since, and nothing may resend it.
+	if (found.kind === "closed" && !found.unspent && reverted(found.record)) return foundEvent(st, { kind: "consumed" }, note)
 	if (found.kind === "closed" && isUnread(found.record)) holdMined(st, note, found.record.l1TxHash)
 	if (found.kind === "bridge" || found.kind === "closed") return { type: "record", record: found.record }
 	const code = PRIOR_CODES[found.kind]

@@ -1215,6 +1215,8 @@ describe("the bridge driver", () => {
 
 	test.each([
 		["its last attempt reverted and none open", { reverted: true }, "REVERTED"],
+		// Fails if a reverted record speaks for its note after the same reading shows that note spent.
+		["its last attempt reverted and its note spent since", { reverted: true, spent: true }, "CONSUMED_ELSEWHERE"],
 		["no record left and its note unspent", {}, "UNCERTAIN"],
 		["no record left and its note spent", { spent: true }, "CONSUMED_ELSEWHERE"],
 		["no record left and the bridge's event for the recipient", { seen: true }, null],
