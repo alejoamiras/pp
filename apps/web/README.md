@@ -57,7 +57,10 @@ A stack build whose manifest names the experimental generation's enclave signer 
 --experimental --page-origin <the page's origin>`) publishes an S1 with every claim. The page anchors
 the request two blocks behind the node's tip, reads the enclave's encryption key from the generation's
 pin on L1, seals the request to it in the browser, has the enclave sign it through the signer's front,
-and adds the token's `emit_validity` after the claims. The connect request asks for that call too, and a
+and adds the token's `emit_validity` after the claims. Before the Ethereum spend, at the recipient check
+and again right before the send, the page asks the signer's front for the enclave's key and reads it
+against the pin, as a seal does; a front that is down, or that admits another page origin than this one,
+stops the bridge there with nothing sent. The connect request asks for `emit_validity` too, and a
 sponsored claim batch holds three claims, not four. The page keeps a claim's seed and anchor until a
 send of it lands, so a repeat asks the enclave for the same body, which it answers without counting
 another of the claim's few signing attempts; it draws them again only once the node no longer holds the

@@ -261,6 +261,10 @@ describe("each refusal sends nothing", () => {
 		["SENDER_IS_OWNER", "prepare-again"],
 		["FEE_PATH_FAILED", "prepare-again"],
 		["SPONSOR_SHORT", "prepare-again"],
+		// The signer check before the spend: a retry where one can work, and none for an enclave the app does not trust.
+		["SIGNER_UNREACHABLE", "prepare-again"],
+		["SIGNER_BUSY", "prepare-again"],
+		["SIGNER_UNTRUSTED", "none"],
 		["NOT_GRANTED", "none"],
 		["UNKNOWN", "none"],
 	] as const)("a preflight that fails with %s offers %s", async (code, offer) => {

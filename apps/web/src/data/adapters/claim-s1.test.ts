@@ -2,7 +2,7 @@ import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import { type BridgeReceipt, type BridgeSession, discoveryPinFor, discoveryPinOf, parseStackManifest } from "@pp/bridge-core"
-import { PolicySignerRefused, SignerUnreachable } from "@pp/bridge-core/policy-signer"
+import { httpSigner, PolicySignerRefused, SignerUnreachable } from "@pp/bridge-core/policy-signer"
 import type { TeePinResult } from "@pp/bridge-core/tee-pin"
 import { ValidityRequestError, type ValidityLink } from "@pp/bridge-core/validity-request"
 import type { Hex } from "viem"
@@ -88,6 +88,29 @@ const codeOf = (p: Promise<unknown>) =>
 describe("the page's claims S1", () => {
 	test("a manifest naming no signer gives no sealer", () => {
 		expect(claimSealer(parseStackManifest(MANIFEST), {} as never)).toBeUndefined()
+	})
+
+	// Fails if the check made before the Ethereum spend passes for a signer whose front does not admit this page's origin,
+	// which then refuses every seal of the claim that spend pays for.
+	test("checks the signer as a seal reaches it, and a front that does not admit this page's origin fails the check", async () => {
+		const ADMITTED = "http://127.0.0.1:5173"
+		// The front answers its one page origin and refuses any other with a 403, before it reads a body.
+		const front: typeof fetch = async (_url, init) =>
+			(init?.headers as Record<string, string> | undefined)?.origin === ADMITTED
+				? new Response(ATTESTED)
+				: new Response(null, { status: 403 })
+		const url = "http://127.0.0.1:40109"
+		const checked = (o: Parameters<typeof sealerRig>[0]) => codeOf(sealerRig(o).sealer.ready())
+		expect(await checked({ signer: httpSigner(url, { origin: ADMITTED, fetch: front }) })).toBe("sealed")
+		expect(await checked({ signer: httpSigner(url, { origin: "http://localhost:5173", fetch: front }) })).toBe("SIGNER_UNREACHABLE")
+		// A browser fails the fetch itself once the front refuses its preflight.
+		const preflightRefused: typeof fetch = async () => Promise.reject(new TypeError("Failed to fetch"))
+		expect(await checked({ signer: httpSigner(url, { fetch: preflightRefused }) })).toBe("SIGNER_UNREACHABLE")
+		expect(await checked({ pin: { ok: false, refusal: "PCR0_REFUSED" } })).toBe("SIGNER_UNTRUSTED")
+		expect(await checked({ pin: { ok: false, refusal: "TEE_NOT_REGISTERED" } })).toBe("SIGNER_UNPINNED")
+		const r = sealerRig()
+		await r.sealer.ready()
+		expect([r.anchor.mock.calls.length, r.publish.mock.calls.length]).toEqual([0, 0])
 	})
 
 	// Fails if a repeat of a claim the enclave already signed, or may have, asks it for another body: each claim has few

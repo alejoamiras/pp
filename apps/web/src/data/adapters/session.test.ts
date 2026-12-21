@@ -491,6 +491,30 @@ describe("the stack session", () => {
 		expect(r.client.submit).toHaveBeenCalledOnce()
 	})
 
+	// Fails if a build whose claims need the enclave's S1 spends on Ethereum while that signer refuses this page, which
+	// would leave the bridged amount unclaimable from it, or if that refusal spends the proof.
+	test("where claims publish an S1, preflight and each spend check the signer first, and a refusal sends nothing and keeps the proof", async () => {
+		const ready = vi.fn(async () => {})
+		const sealer = { ready, seal: vi.fn(), landed: vi.fn(), unsent: vi.fn(), pinner: vi.fn() }
+		const r = rig({ sealer })
+		const session = await r.open()
+		const a = attempt(1)
+		const proved = await session.prove(a)
+		ready.mockRejectedValue(new BridgeFailure("SIGNER_UNREACHABLE"))
+		r.client.preflight.mockRejectedValueOnce(new BridgeFailure("CHAIN_MISMATCH"))
+		await expect(session.preflight(RECIPIENT, 1)).rejects.toMatchObject({ code: "CHAIN_MISMATCH" })
+		expect(ready).not.toHaveBeenCalled()
+		await expect(session.preflight(RECIPIENT, 1)).rejects.toMatchObject({ code: "SIGNER_UNREACHABLE" })
+		await expect(session.submit(proved, a, hooks())).rejects.toMatchObject({ code: "SIGNER_UNREACHABLE" })
+		await expect(session.batch?.submit([proved], [a], hooks())).rejects.toMatchObject({ code: "SIGNER_UNREACHABLE" })
+		expect([r.client.submit.mock.calls.length, r.client.submitBatch.mock.calls.length, r.spendWallet.mock.calls.length]).toEqual([
+			0, 0, 0,
+		])
+		ready.mockResolvedValue(undefined)
+		await session.submit(proved, a, hooks())
+		expect([ready.mock.calls.length, r.client.submit.mock.calls.length]).toEqual([4, 1])
+	})
+
 	// Fails if a proof the spend refuses (another attempt's, spent, or a batch that is not one run) reaches the wallet's
 	// pin before its refusal, or if a connection replaced while the pin runs still gets the spend.
 	test("where discovery is pinned, a refused proof never reaches the pin, and a connection replaced during it sends nothing", async () => {
@@ -762,7 +786,7 @@ describe("a claim's handoff", () => {
 			),
 		})
 		async function sealRig(seal: ClaimSealer["seal"], kind: WalletKind = "web") {
-			const sealer = { seal: vi.fn(seal), landed: vi.fn(), unsent: vi.fn(staleAnchor), pinner: vi.fn() }
+			const sealer = { ready: vi.fn(async () => {}), seal: vi.fn(seal), landed: vi.fn(), unsent: vi.fn(staleAnchor), pinner: vi.fn() }
 			const c = await claimRig({ sealer })
 			c.replaceConnection({ epoch: 1, wallet: c.aztecWallet.asWallet, grant: S1_GRANT, kind })
 			return { ...c, sealer }

@@ -122,4 +122,14 @@ describe("the page's sentences", () => {
 		expect(messageOf("MINED_UNREAD")).toMatch(/went through/)
 		expect(messageOf("MINED_UNREAD")).not.toMatch(/sent nothing|nothing was sent|try again/i)
 	})
+
+	// Fails if the signer's silence reads only as a signer that is down: a front that admits another origin than this
+	// page's fails every check the same way in a browser, and no retry at this address mends it.
+	test("a signer that did not answer names both causes a browser cannot tell apart, and what mends each", () => {
+		const words = messageOf("SIGNER_UNREACHABLE")
+		expect(words).toMatch(/nothing was sent/)
+		expect(words).toMatch(/not running/)
+		expect(words).toMatch(/another address/)
+		expect(words).toMatch(/Try again/)
+	})
 })
