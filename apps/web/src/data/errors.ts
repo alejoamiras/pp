@@ -185,8 +185,7 @@ const MESSAGES: Record<UiCode, string> = {
 	SIGNER_CHECK_TIMED_OUT:
 		"This page could not finish checking the bridge's enclave signer in time, so nothing was sent. The signer, or the Aztec or Ethereum node the check reads, is slow or not answering. Try again in a moment.",
 	SIGNER_BUSY: "The bridge's enclave signer is busy or cannot reach its chain right now, so nothing was sent. Try again in a moment.",
-	SIGNER_CAP_REACHED:
-		"This deposit has used all its signing attempts under the enclave signer's current key, so it can't be claimed right now. Nothing was sent and your deposit is still yours: only you can claim it. Claim it again once the enclave signer moves to its next key.",
+	SIGNER_CAP_REACHED: "The signing service reported a limit for this request, so nothing was sent by this attempt. Try again in an hour.",
 	SIGNER_REFUSED: "The bridge's enclave signer refused, or answered another request, so nothing was sent. Try again later.",
 	SIGNER_UNPINNED: "The bridge's enclave signer was not the one this app's deployment pins, so nothing was sent.",
 	SIGNER_UNTRUSTED: "The bridge's enclave signer answered with code, a build or a key this app did not trust, so nothing was sent.",
