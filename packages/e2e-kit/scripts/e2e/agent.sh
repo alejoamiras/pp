@@ -115,7 +115,7 @@ log() { echo "[e2e] $*"; }
 stop_stack() {
   [ "$STACK_BOOTED" = 1 ] || return 0
   if [ "$KEEP" = "1" ]; then
-    log "stack kept — attach with: PP_E2E_MODE=stack PP_E2E_ATTACH=$STATE_DIR bun run --cwd packages/e2e-kit test:browser -- <args>; stop with: bun run --cwd packages/e2e-kit test:browser reap (with PP_E2E_STATE_DIR=$STATE_DIR)"
+    log "stack kept — attach with: ${EXPERIMENTAL:+PP_E2E_EXPERIMENTAL=1 }PP_E2E_MODE=stack PP_E2E_ATTACH=$STATE_DIR bun run --cwd packages/e2e-kit test:browser -- <args>; stop with: bun run --cwd packages/e2e-kit test:browser reap (with PP_E2E_STATE_DIR=$STATE_DIR)"
     return 0
   fi
   bun scripts/e2e/stack.ts down "$STATE_DIR" && return 0
@@ -192,7 +192,7 @@ boot_stack() {
   # A failed `up` has ended its group or left the record `down` retries.
   local origin=()
   if [ "$EXPERIMENTAL" = 1 ]; then origin=(--page-origin "$APP_ORIGIN"); fi
-  bun scripts/e2e/stack.ts up "$STATE_DIR" "${origin[@]}" || { log "FATAL: the local stack did not come up — see $STATE_DIR/stack.log"; tail -40 "$STATE_DIR/stack.log" >&2; exit 2; }
+  bun scripts/e2e/stack.ts up "$STATE_DIR" ${origin[@]+"${origin[@]}"} || { log "FATAL: the local stack did not come up — see $STATE_DIR/stack.log"; tail -40 "$STATE_DIR/stack.log" >&2; exit 2; }
 }
 
 build_wallet() {

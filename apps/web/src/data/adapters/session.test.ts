@@ -20,6 +20,7 @@ import type { AztecAddress, BridgeRecordView } from "../stack-types"
 import { readPool } from "../reconcile"
 import type { HeldWallet } from "../wallet/connector"
 import { parseGrant } from "../wallet/grant"
+import type { WalletKind } from "../wallet/types"
 import type { AztecDeps } from "./aztec"
 import { type ClaimSealer, staleAnchor } from "./claim-s1"
 import { type InjectedWallet, stackL1 } from "./l1"
@@ -669,10 +670,10 @@ describe("a claim's handoff", () => {
 				c.type === "accounts" ? { ...c, accounts: [{ alias: "a0", item: RECIPIENT }] } : c,
 			),
 		})
-		async function sealRig(seal: ClaimSealer["seal"]) {
+		async function sealRig(seal: ClaimSealer["seal"], kind: WalletKind = "web") {
 			const sealer = { seal: vi.fn(seal), landed: vi.fn(), unsent: vi.fn(staleAnchor) }
 			const c = await claimRig({ sealer })
-			c.replaceConnection({ epoch: 1, wallet: c.aztecWallet.asWallet, grant: S1_GRANT, kind: "extension" })
+			c.replaceConnection({ epoch: 1, wallet: c.aztecWallet.asWallet, grant: S1_GRANT, kind })
 			return { ...c, sealer }
 		}
 
@@ -696,7 +697,8 @@ describe("a claim's handoff", () => {
 			expect(c.seen.at(-1)).toMatchObject({ type: "failed", failure: { code: "SIGNER_REFUSED", during: "claiming", offer: "claim" } })
 		})
 
-		// Fails if a wallet that could not prove the S1's anchor, past the handoff, reads as a claim that may be out.
+		// Fails if a wallet that could not prove the S1's anchor, past the handoff, reads as a claim that may be out, or if
+		// any other failure, or the same words from a kind of wallet they were not measured on, reads as nothing sent.
 		test("a wallet behind the S1's anchor sent nothing: the claim fails in plain words and is offered again", async () => {
 			const c = await sealRig(async () => SEALED)
 			const behind = "Assertion failed: Last archive block number is smaller than the block number we want to prove against"
@@ -708,6 +710,10 @@ describe("a claim's handoff", () => {
 			c.aztecWallet.wallet.sendTx.mockRejectedValueOnce(new Error("socket hang up"))
 			await c.claim()
 			expect(c.events.at(-1)).toBe("claim-pending")
+			const extension = await sealRig(async () => SEALED, "extension")
+			extension.aztecWallet.wallet.sendTx.mockRejectedValueOnce(new Error(JSON.stringify(behind)))
+			await extension.claim()
+			expect(extension.events.at(-1)).toBe("claim-pending")
 		})
 	})
 

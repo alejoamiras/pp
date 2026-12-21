@@ -9,6 +9,7 @@ import { TxHash } from "@aztec-labs/aztec.js/tx"
 import { anvilKey } from "@pp/bridge-core/sandbox"
 import { bridgeNode } from "@pp/bridge-core/node-transport"
 import { httpSigner, signerAddress } from "@pp/bridge-core/policy-signer"
+import { noteHashNonce, uniqueNoteHash } from "@pp/bridge-spec/aztec/notes"
 import { s1In } from "@pp/bridge-core/settle-request"
 import { receiptFor } from "@pp/bridge-core/tx-effect"
 import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
@@ -42,7 +43,7 @@ test("claims a bridged note with an S1 the page sealed to the stack's enclave si
 	page.on("request", (r) => {
 		if (new URL(r.url()).origin !== front || r.method() !== "POST") return
 		const body = JSON.parse(r.postData() ?? "{}") as Record<string, unknown>
-		posts.push({ method: body.method, keys: Object.keys(body) })
+		posts.push({ method: body.method, keys: Object.keys(body).sort() })
 	})
 	const note = await approvedNote(s.pool)
 	const screen = page.getByTestId("bridge-screen")
@@ -72,8 +73,18 @@ test("claims a bridged note with an S1 the page sealed to the stack's enclave si
 	expect(s1Signer(s1)?.address).toBe(enclave)
 	expect(enclave).not.toBe(privateKeyToAccount(DEV_ENCLAVE_KEY).address.toLowerCase())
 	// Exactly this claim: its one nullifier, spent by this transaction, and every note hash the transaction wrote.
+	expect(s1.kind).toBe("claims")
+	expect(s1.exitMessageHashes).toEqual([])
 	expect(s1.requiredNullifiers).toHaveLength(1)
 	expect(effect.nullifiers.map((n) => n.toBigInt())).toContain(BigInt(s1.requiredNullifiers[0] ?? -1))
-	expect(s1.siloedNoteHashes).toHaveLength(effect.noteHashes.length)
+	// The transaction's j-th note hash is the S1's j-th siloed note hash under the j-th nonce.
+	const first = effect.nullifiers[0]?.toBigInt()
+	if (first === undefined) throw new Error("the claim's transaction has no first nullifier")
+	const unique = await Promise.all(
+		s1.siloedNoteHashes.map(async (h, noteIndex) =>
+			uniqueNoteHash({ noteNonce: await noteHashNonce({ firstNullifier: first, noteIndex }), siloedNoteHash: BigInt(h) }),
+		),
+	)
+	expect(unique).toEqual(effect.noteHashes.map((h) => h.toBigInt()))
 	await watch.clean()
 })

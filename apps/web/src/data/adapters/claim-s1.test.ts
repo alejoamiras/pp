@@ -6,7 +6,9 @@ import { ValidityRequestError, type ValidityLink } from "@pp/bridge-core/validit
 import type { Hex } from "viem"
 import { describe, expect, test, vi } from "vitest"
 import { A20, A32, MANIFEST } from "../../build/fixtures/stack-manifest"
+import { BridgeFailure } from "../errors"
 import type { AztecAddress } from "../stack-types"
+import type { WalletKind } from "../wallet/types"
 import { type ClaimToSeal, claimSealer, type SealerSeams, staleAnchor } from "./claim-s1"
 
 const PIN = { teeRegistry: A20("1e"), pcr0Hash: A32("3c"), teeL2Recipient: A32("1d") }
@@ -28,11 +30,19 @@ const NODE_INFO = {
 	l1ContractAddresses: { rollupAddress: A20("61"), inboxAddress: A20("62"), outboxAddress: A20("63") },
 }
 
-/** A sealer over fakes at each step; `publish` answers `answers` in turn, then a sealed payload. */
-function sealerRig(o: { signer?: SealerSeams["signer"]; pin?: TeePinResult; answers?: unknown[] } = {}) {
+/**
+ * A sealer over fakes at each step; the anchor read fails with `anchorFailures` in turn, then answers a fresh anchor,
+ * and `publish` answers `answers` in turn, then a sealed payload.
+ */
+function sealerRig(o: { signer?: SealerSeams["signer"]; pin?: TeePinResult; answers?: unknown[]; anchorFailures?: unknown[] } = {}) {
 	const answers = [...(o.answers ?? [])]
+	const anchorFailures = [...(o.anchorFailures ?? [])]
 	let anchors = 0
-	const anchor = vi.fn(async () => ({ anchor: ++anchors }) as never)
+	const anchor = vi.fn(async () => {
+		const failure = anchorFailures.shift()
+		if (failure !== undefined) throw failure
+		return { anchor: ++anchors } as never
+	})
 	const publish = vi.fn(async (_i: Parameters<NonNullable<SealerSeams["publish"]>>[0]) => {
 		const next = answers.shift()
 		if (next !== undefined) throw next
@@ -88,6 +98,26 @@ describe("the page's claims S1", () => {
 		expect([r.anchor.mock.calls.length, r.seedOf(3) === r.seedOf(0)]).toEqual([3, false])
 	})
 
+	// Fails if a seal that starts while another of the same claim is still preparing draws a seed of its own, which the
+	// enclave signs as another request, or if a failed anchor read stays kept.
+	test("concurrent seals of a claim share one seed and anchor, and a failed anchor read is read again", async () => {
+		const r = sealerRig({ anchorFailures: [new Error("the node is down")] })
+		const failed = await Promise.all([codeOf(r.sealer.seal(r.claim([R1]))), codeOf(r.sealer.seal(r.claim([R1])))])
+		expect(failed).toEqual(["NOT_SENT", "NOT_SENT"])
+		await Promise.all([r.sealer.seal(r.claim([R1])), r.sealer.seal(r.claim([R1]))])
+		expect(r.anchor).toHaveBeenCalledTimes(2)
+		expect(r.seedOf(1)).toBe(r.seedOf(0))
+	})
+
+	// Fails if a claim stays bound to an anchor the node no longer holds its messages at, which no wallet can prove.
+	test("draws a new seed and anchor once the node no longer holds the claim's messages at the kept anchor", async () => {
+		const r = sealerRig({ answers: [new ValidityRequestError("MESSAGE_NOT_IN_ANCHOR")] })
+		expect(await codeOf(r.sealer.seal(r.claim([R1])))).toBe("NOT_SENT")
+		await r.sealer.seal(r.claim([R1]))
+		expect(r.anchor).toHaveBeenCalledTimes(2)
+		expect(r.seedOf(1)).not.toBe(r.seedOf(0))
+	})
+
 	// Fails if the signer's refusal, or its answer for another request, reaches the page as anything but a refusal that
 	// sent nothing, in words the page shows.
 	test("names the signer's, the pin's and the link's failures in the page's codes", async () => {
@@ -97,12 +127,15 @@ describe("the page's claims S1", () => {
 			["a claim out of attempts", { signer: refusing("CAP_REACHED") }, "SIGNER_CAP_REACHED"],
 			["an enclave without its chain", { signer: refusing("UNAVAILABLE") }, "SIGNER_BUSY"],
 			["any other refusal", { signer: refusing("POLICY_REFUSED") }, "SIGNER_REFUSED"],
+			["a refusal named like an object's own key", { signer: refusing("constructor") }, "SIGNER_REFUSED"],
 			["a key the pin refuses", { pin: { ok: false, refusal: "PCR0_REFUSED" } }, "SIGNER_UNPINNED"],
 			["an L1 RPC that fails the pin read", { pin: { ok: false, refusal: "L1_UNAVAILABLE" } }, "RPC_FAILED"],
 			["an S1 for another request", { answers: [new ValidityRequestError("S1_INVALID")] }, "SIGNER_REFUSED"],
-			["an S1 by an unregistered key", { answers: [new ValidityRequestError("SIGNER_UNREGISTERED")] }, "SIGNER_REFUSED"],
+			["an S1 by an unregistered key", { answers: [new ValidityRequestError("SIGNER_UNREGISTERED")] }, "SIGNER_UNPINNED"],
 			["a hub the node does not derive", { answers: [new ValidityRequestError("INSTANCE_MISMATCH")] }, "DEPLOYMENT_MISMATCH"],
 			["a witness at another leaf", { answers: [new ValidityRequestError("NODE_INCONSISTENT")] }, "RPC_INCONSISTENT"],
+			["a bridge read's coded failure", { answers: [new BridgeFailure("RPC_FAILED")] }, "RPC_FAILED"],
+			["an uncoded failure", { answers: [new Error("fetch failed")] }, "NOT_SENT"],
 		]
 		for (const [what, o, code] of cases) {
 			const r = sealerRig(o)
@@ -110,13 +143,23 @@ describe("the page's claims S1", () => {
 		}
 	})
 
-	// Fails if a wallet behind the S1's anchor, which proves nothing and sends nothing, reads as a send that may be out.
-	test("reads only a wallet behind the S1's anchor as nothing sent, as the iframe wallet reports it", async () => {
-		const wrapped = (message: string) => new Error(JSON.stringify(`Error: Assertion failed: ${message}`))
-		const behind = await staleAnchor(wrapped("Last archive block number is smaller than the block number we want to prove against"))
-		expect(behind?.code).toBe("CLAIM_ANCHOR_STALE")
-		expect(await staleAnchor(wrapped("S1 anchor not in this transaction's archive"))).toMatchObject({ code: "CLAIM_ANCHOR_STALE" })
-		for (const other of [wrapped("No non-nullified L1 to L2 message found"), new Error("timeout"), "a string"])
-			expect(await staleAnchor(other)).toBeUndefined()
+	// Fails if a wallet behind the S1's anchor, which proves nothing and sends nothing, reads as a send that may be out, or
+	// if any other failure, or one from a kind of wallet it was not measured on, reads as nothing sent.
+	test("reads a wallet behind the S1's anchor as nothing sent only in the shape measured on the iframe wallet", async () => {
+		const message = (m: string) => `Error: Assertion failed: ${m}`
+		const wrapped = (m: string) => new Error(JSON.stringify(message(m)))
+		const BEHIND = "Last archive block number is smaller than the block number we want to prove against"
+		expect((await staleAnchor(wrapped(BEHIND), "web"))?.code).toBe("CLAIM_ANCHOR_STALE")
+		expect(await staleAnchor(wrapped("S1 anchor not in this transaction's archive"), "web")).toMatchObject({
+			code: "CLAIM_ANCHOR_STALE",
+		})
+		const unproven: [unknown, WalletKind][] = [
+			[wrapped(BEHIND), "extension"],
+			[new Error(message(BEHIND)), "web"],
+			[new Error(JSON.stringify("socket hang up"), { cause: wrapped(BEHIND) }), "web"],
+			[wrapped("No non-nullified L1 to L2 message found"), "web"],
+			["a string", "web"],
+		]
+		for (const [err, kind] of unproven) expect(await staleAnchor(err, kind)).toBeUndefined()
 	})
 })

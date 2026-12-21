@@ -435,7 +435,7 @@ async function sendClaims(
 ): Promise<Sent> {
 	const sealer = c.sealer
 	const send: AztecSend = { epoch: on.epoch, from, payload, contracts: registeredBy("claim"), handoff: on.handoff }
-	const sent = await sendThroughWallet(c.deps.aztec, sealer ? { ...send, unsent: (err) => sealer.unsent(err) } : send)
+	const sent = await sendThroughWallet(c.deps.aztec, sealer ? { ...send, unsent: (err, kind) => sealer.unsent(err, kind) } : send)
 	if (sent.status === "success") sealer?.landed(from, receipts)
 	return sent
 }

@@ -24,9 +24,10 @@ import {
 	withS1Anchor,
 } from "@pp/bridge-core/validity-request"
 import type { PublicClient } from "viem"
-import { BridgeFailure, type ClaimS1Code, type UiCode } from "../errors"
+import { BridgeFailure, type ClaimS1Code, codeOf, jsonString, type UiCode } from "../errors"
 import { loadOnce } from "../lazy"
 import type { AztecAddress } from "../stack-types"
+import type { WalletKind } from "../wallet/types"
 
 /** In every build whose manifest names the enclave signer and in no other: the bundle check's positive control. */
 export const CLAIM_S1_SENTINEL = "pp-claim-s1:signer-builds-only"
@@ -48,15 +49,16 @@ export interface ClaimSealer {
 	/**
 	 * `c.claims` with one output seed and the enclave's S1 for them. Until a send of them lands (`landed`), a repeat for
 	 * the same receipts, in the same order, and recipient reuses the first one's seed and anchor, so the enclave answers it
-	 * from memory without counting another of the few attempts each claim has.
-	 * @throws BridgeFailure with a `ClaimS1Code`, `RPC_FAILED`, `RPC_INCONSISTENT`, `DEPLOYMENT_MISMATCH` or
-	 *   `CLAIM_FAILED`; nothing is sent
+	 * from memory without counting another of the few attempts each claim has; concurrent seals of them share it too.
+	 * The seed and anchor are drawn again only once the node no longer holds the claims' messages at that anchor.
+	 * @throws BridgeFailure with a `ClaimS1Code`, `RPC_FAILED`, `RPC_INCONSISTENT`, `DEPLOYMENT_MISMATCH`, the code of a
+	 *   failed bridge read, or `NOT_SENT`; nothing is sent
 	 */
 	seal(c: ClaimToSeal): Promise<ExecutionPayload>
 	/** Forgets the seed and anchor of the claims of `receipts` to `recipient`, once a send of them landed. */
 	landed(recipient: AztecAddress, receipts: readonly BridgeReceipt[]): void
-	/** For `sendThroughWallet`: `CLAIM_ANCHOR_STALE` when the wallet failed to prove the S1's anchor, which sends nothing. */
-	unsent(err: unknown): Promise<BridgeFailure | undefined>
+	/** For `sendThroughWallet`: `staleAnchor`. */
+	unsent(err: unknown, kind: WalletKind): Promise<BridgeFailure | undefined>
 }
 
 /** Tests replace the node, the signer's front, the pin read and bridge-core's steps. */
@@ -69,7 +71,11 @@ export type SealerSeams = {
 	publish?: typeof claimsWithS1
 }
 
-const SIGNER_CODES: Record<string, ClaimS1Code> = { BUSY: "SIGNER_BUSY", UNAVAILABLE: "SIGNER_BUSY", CAP_REACHED: "SIGNER_CAP_REACHED" }
+const SIGNER_CODES: ReadonlyMap<string, ClaimS1Code> = new Map([
+	["BUSY", "SIGNER_BUSY"],
+	["UNAVAILABLE", "SIGNER_BUSY"],
+	["CAP_REACHED", "SIGNER_CAP_REACHED"],
+])
 
 /** The link's deployment did not derive, or no hub took the pool's asset. */
 const DEPLOYMENT: ReadonlySet<ValidityRequestFailure> = new Set([
@@ -80,30 +86,43 @@ const DEPLOYMENT: ReadonlySet<ValidityRequestFailure> = new Set([
 ])
 
 function validityCode(code: ValidityRequestFailure): UiCode {
-	// The signer's answer failed its check against the request and the registry.
-	if (code === "S1_INVALID" || code === "SIGNER_UNREGISTERED") return "SIGNER_REFUSED"
+	// The signer's answer failed its check against the request.
+	if (code === "S1_INVALID") return "SIGNER_REFUSED"
+	// It signed with a key the registry does not hold.
+	if (code === "SIGNER_UNREGISTERED") return "SIGNER_UNPINNED"
 	if (code === "NODE_INCONSISTENT") return "RPC_INCONSISTENT"
-	return DEPLOYMENT.has(code) ? "DEPLOYMENT_MISMATCH" : "CLAIM_FAILED"
+	return DEPLOYMENT.has(code) ? "DEPLOYMENT_MISMATCH" : "NOT_SENT"
 }
 
-/** A sealing failure as the page names it; anything else as it is. */
+/** A sealing failure as the page names it: a coded one as it is, and any other as `NOT_SENT`, since none is sent. */
 function asSealFailure(err: unknown): unknown {
 	if (err instanceof SignerUnreachable) return new BridgeFailure("SIGNER_UNREACHABLE")
-	if (err instanceof PolicySignerRefused) return new BridgeFailure(SIGNER_CODES[err.code] ?? "SIGNER_REFUSED")
+	if (err instanceof PolicySignerRefused) return new BridgeFailure(SIGNER_CODES.get(err.code) ?? "SIGNER_REFUSED")
 	if (err instanceof ValidityRequestError) return new BridgeFailure(validityCode(err.code))
-	return err
+	return codeOf(err) === null ? new BridgeFailure("NOT_SENT") : err
 }
 
 /** One claim transaction's identity: its claims in order, and their recipient. */
 const claimKey = (recipient: AztecAddress, receipts: readonly BridgeReceipt[]) =>
 	[recipient, ...receipts.map((r) => r.nullifier.toString(16))].join(":")
 
-/** `CLAIM_ANCHOR_STALE` for the error `withS1Anchor` reads as the wallet behind the anchor. */
-export const staleAnchor = (err: unknown): Promise<BridgeFailure | undefined> =>
-	withS1Anchor(() => Promise.reject(err)).then(
+/**
+ * `CLAIM_ANCHOR_STALE` when a wallet of `kind` failed to prove the S1's anchor, which sends nothing, in a shape measured
+ * on that kind; any other failure, and every failure of another kind, stays unconfirmed. The kit's test wallet
+ * (wallet-sdk 6.0.0's iframe transport, kind `web`) throws `new Error(JSON.stringify(message))` over its PXE's message,
+ * the one `withS1Anchor` reads.
+ */
+export async function staleAnchor(err: unknown, kind: WalletKind): Promise<BridgeFailure | undefined> {
+	if (kind !== "web" || typeof err !== "object" || err === null) return undefined
+	const message = jsonString((err as { message?: unknown }).message)
+	if (message === null) return undefined
+	return withS1Anchor(() => Promise.reject(new Error(message))).then(
 		() => undefined,
 		(e: unknown) => (e instanceof S1AnchorStale ? new BridgeFailure("CLAIM_ANCHOR_STALE") : undefined),
 	)
+}
+
+type Prepared = { seed: Fr; anchor: Anchor }
 
 /**
  * The sealer for `m`'s enclave signer, whose front admits this page's origin alone; `undefined` when `m` names none.
@@ -122,7 +141,7 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 		o.link ??
 		loadOnce(async () => validityLinkOf({ manifest: m, rollupVersion: (await endpoints()).rollupVersion, reader: reads, node }))
 	const { anchor: anchorOf = claimsAnchor, publish = claimsWithS1 } = o
-	const kept = new Map<string, { seed: Fr; anchor: Anchor }>()
+	const kept = new Map<string, Promise<Prepared>>()
 
 	async function encKey() {
 		const input = teePinInputOf(m, await endpoints())
@@ -132,19 +151,32 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 		return key.encKey
 	}
 
+	/** Kept before its first await, so a seal that starts while another is preparing shares its seed and anchor. */
+	function prepare(id: string, drafts: Promise<ClaimsWithS1Input["drafts"]>): Promise<Prepared> {
+		const prepared = (async () => ({ seed: Fr.random(), anchor: await anchorOf(node, await link(), await drafts) }))()
+		kept.set(id, prepared)
+		prepared.catch(() => forget(id, prepared))
+		return prepared
+	}
+
+	function forget(id: string, prepared: Promise<Prepared>) {
+		if (kept.get(id) === prepared) kept.delete(id)
+	}
+
 	async function seal(c: ClaimToSeal): Promise<ExecutionPayload> {
 		const id = claimKey(c.recipient, c.receipts)
-		const [l, drafts, key] = await Promise.all([
-			link(),
-			Promise.all(c.receipts.map((r) => c.client.claimInput(c.session, r))),
-			encKey(),
-		])
-		const first = kept.get(id) ?? { seed: Fr.random(), anchor: await anchorOf(node, l, drafts) }
-		kept.set(id, first)
-		const { seed, anchor } = first
+		const inputs = Promise.all(c.receipts.map((r) => c.client.claimInput(c.session, r)))
+		const prepared = kept.get(id) ?? prepare(id, inputs)
+		const [l, drafts, key, { seed, anchor }] = await Promise.all([link(), inputs, encKey(), prepared])
 		const claims = withOneOutputSeed(c.claims, token, seed)
 		const recipient = SdkAddress.fromStringUnsafe(c.recipient)
-		return publish({ node, reader: reads, link: l, signer, encKey: key, token, claims, drafts, recipient, seed, anchor })
+		try {
+			return await publish({ node, reader: reads, link: l, signer, encKey: key, token, claims, drafts, recipient, seed, anchor })
+		} catch (err) {
+			// The node no longer holds the claims' messages at the anchor: the chain moved past it, and no wallet can prove it.
+			if (err instanceof ValidityRequestError && err.code === "MESSAGE_NOT_IN_ANCHOR") forget(id, prepared)
+			throw err
+		}
 	}
 
 	return {

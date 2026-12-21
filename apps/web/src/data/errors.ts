@@ -452,7 +452,7 @@ const PXE_NOT_MEMBER =
 	/^Assertion failed: NotMember 'assert\(computed == root, "NotMember"\)'\nContext:\nTxExecutionRequest\(0x[0-9a-f]{64} called 0x[0-9a-f]{8}\)(\n[^\n]*)*$/
 
 /** The string a JSON string literal encodes, else `null`. */
-function jsonString(text: unknown): string | null {
+export function jsonString(text: unknown): string | null {
 	if (typeof text !== "string" || !text.startsWith('"')) return null
 	try {
 		const parsed: unknown = JSON.parse(text)

@@ -55,8 +55,10 @@ pin on L1, seals the request to it in the browser, has the enclave sign it throu
 and adds the token's `emit_validity` after the claims. The connect request asks for that call too, and a
 sponsored claim batch holds three claims, not four. The page keeps a claim's seed and anchor until a
 send of it lands, so a repeat asks the enclave for the same body, which it answers without counting
-another of the claim's few signing attempts. A wallet behind the anchor fails the claim with nothing
-sent. Every other build bundles `claim-s1.stub.ts` behind `#claim-s1`.
+another of the claim's few signing attempts; it draws them again only once the node no longer holds the
+claim's messages at that anchor. A web wallet behind the anchor fails the claim with nothing sent; from
+any other wallet the same failure holds the claim as pending. Every other build bundles
+`claim-s1.stub.ts` behind `#claim-s1`.
 
 A stack build whose target carries a deposit (the local stack, and the own pool on testnet when its
 deployment file bounds its mock ASP) offers Mint and deposit to a registered owner: one dialog that

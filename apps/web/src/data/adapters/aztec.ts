@@ -25,6 +25,7 @@ import { REGISTERED } from "../registered-artifacts"
 import type { AztecAddress } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { type ScopeBucket, scopeKey } from "../wallet/grant"
+import type { WalletKind } from "../wallet/types"
 
 /** A claim on the local network lands in a proposed block within seconds; past this the outcome is unknown, not dropped. */
 const SEND_TIMEOUT_S = 180
@@ -62,10 +63,11 @@ export interface AztecSend {
 	/** Runs once the wallet returns the hash, before the wait for a block. */
 	sent?(): void
 	/**
-	 * Past the handoff, the failure the wallet's error proves sent nothing, as the page names it; `undefined` when it
-	 * proves no such thing. Only a failure the wallet hits before it broadcasts may be named.
+	 * Past the handoff, the failure the error of a wallet of `kind` proves sent nothing, as the page names it; `undefined`
+	 * when it proves no such thing. Only a failure the wallet hits before it broadcasts, in a shape measured on that kind
+	 * of wallet, may be named.
 	 */
-	unsent?(err: unknown): Promise<unknown>
+	unsent?(err: unknown, kind: WalletKind): Promise<unknown>
 }
 
 const sdk = (a: AztecAddress) => SdkAddress.fromStringUnsafe(a)
@@ -245,7 +247,7 @@ export async function sendThroughWallet(d: AztecDeps, s: AztecSend): Promise<Sen
 		// handoff may follow a broadcast. Only a checked spend reads its record again, and only it checks a label.
 		if (isWalletRefusal(err)) throw err
 		// A classifier that fails proves nothing either way, so the send stays unconfirmed.
-		const unsent = s.unsent ? await s.unsent(err).catch(() => undefined) : undefined
+		const unsent = s.unsent ? await s.unsent(err, held.kind).catch(() => undefined) : undefined
 		if (unsent !== undefined) throw new NothingSent(unsent)
 		if (s.unmoved && isNotMember(err, held.kind)) throw new NothingSent(new BridgeFailure("LIST_MOVED"))
 		return { status: "unconfirmed" }
