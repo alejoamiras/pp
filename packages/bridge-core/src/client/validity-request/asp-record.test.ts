@@ -89,27 +89,38 @@ function enclaveCode(liveness: SignedAspRecordV1, t: AspRecordTrust, anchorTime:
 	}
 }
 
-/** The client's code for `f`: the policy's own code when it reports one, else its failure; undefined when `f` returns. */
+/**
+ * The client's code for `f`: the policy's own code when it reports one under `POLICY_REFUSED`, else its failure;
+ * undefined when `f` returns.
+ */
 function clientCode(f: () => unknown): string | undefined {
 	try {
 		f()
 		return undefined
 	} catch (e) {
-		if (e instanceof ValidityRequestError) return e.refusal ?? e.code
-		throw e
+		if (!(e instanceof ValidityRequestError)) throw e
+		if (e.refusal === undefined) return e.code
+		return e.code === "POLICY_REFUSED" ? e.refusal : `${e.code} with ${e.refusal}`
 	}
 }
 const verified = (x: SignedAspLists, t: Partial<AspRecordTrust> = {}, anchorTime = ANCHOR_TIME) =>
 	clientCode(() => verifiedAspRecord(x, { ...TRUST, ...t }, anchorTime))
 
 describe("verifiedAspRecord: the signed ASP record and lists a client checks before building a screened request", () => {
-	it("returns the record and its lists as a snapshot whose paths the enclave proves", () => {
-		const x = served()
+	it("returns a copy of the record and its lists, as a snapshot whose paths the enclave proves", () => {
+		const x = served({}, { pool: [...POOL], birth: [...BIRTH] })
 		const { liveness, snapshot } = verifiedAspRecord(x, TRUST, ANCHOR_TIME)
 		expect(liveness).toEqual(x.signed)
 		const path = pathFor(snapshot, 12n)
 		expect(path).not.toBeNull()
 		expect(enclaveCode(liveness, TRUST, ANCHOR_TIME, [member(12n, path as LabelPath)])).toBeUndefined()
+		Object.assign(x.signed.record, { poolRoot: 1n })
+		Object.assign(x.signed, { signedAt: 1n })
+		;(x.lists.pool as bigint[]).push(1n)
+		expect([liveness, snapshot.poolLeaves]).toEqual([signed(), POOL])
+		// The seven fields read one by one: inherited ones count, and nothing else is carried.
+		const inherited = { ...signed(), record: Object.assign(Object.create(signed().record), { metadata: { mutable: true } }) }
+		expect(verifiedAspRecord({ signed: inherited, lists: { pool: POOL, birth: BIRTH } }, TRUST, ANCHOR_TIME).liveness).toEqual(signed())
 	})
 
 	it("refuses every record the enclave's record check refuses, with the enclave's code, and takes its bounds' end points", () => {
@@ -126,6 +137,13 @@ describe("verifiedAspRecord: the signed ASP record and lists a client checks bef
 			],
 			["read a full lag before it was signed", served({ record: { rootTime: SIGNED_AT - MAX_OBSERVATION_LAG } }), {}, undefined],
 			["the signer's address in mixed case", served(), { signer: mixed }, undefined],
+			[
+				"a one-second window, with no margin",
+				served({ signedAt: ANCHOR_TIME - 1n, record: { rootTime: ANCHOR_TIME - 1n } }),
+				{ windowSec: 1n, marginSec: 0n },
+				undefined,
+			],
+			["the widest window", served(), { windowSec: (1n << 32n) - 1n }, undefined],
 			["a zero window", served(), { windowSec: 0n }, "S1_ASP_WINDOW"],
 			["a window past u32", served(), { windowSec: 1n << 32n }, "S1_ASP_WINDOW"],
 			["a root that is not its lists' roots combined", served({ record: { root: RECORD.poolRoot } }), {}, "S1_ASP_RECORD"],
@@ -147,14 +165,39 @@ describe("verifiedAspRecord: the signed ASP record and lists a client checks bef
 				{},
 				"S1_ASP_OBSERVATION",
 			],
+			// Two checks failing at once: the earlier one in the enclave's order names the refusal.
+			[
+				"a zero window over a root that is not its lists' combined",
+				served({ record: { root: RECORD.poolRoot } }),
+				{ windowSec: 0n },
+				"S1_ASP_WINDOW",
+			],
+			[
+				"a root not combined, signed by another key",
+				served({ record: { root: RECORD.poolRoot }, key: OTHER_KEY }),
+				{},
+				"S1_ASP_RECORD",
+			],
+			["another key, signed after the anchor", served({ key: OTHER_KEY, signedAt: ANCHOR_TIME + 1n }), {}, "S1_ASP_SIGNATURE"],
+			[
+				"signed after the anchor, and read after it was signed",
+				served({ signedAt: ANCHOR_TIME + 1n, record: { rootTime: ANCHOR_TIME + 2n } }),
+				{},
+				"S1_ASP_STALE",
+			],
 		]
 		const codes = cases.map(([why, x, t]) => [why, enclaveCode(x.signed, { ...TRUST, ...t }, ANCHOR_TIME), verified(x, t)])
 		expect(codes).toEqual(cases.map(([why, , , code]) => [why, code, code]))
 	})
 
-	it("refuses lists that do not rebuild the record's pool root or birth root", () => {
+	it("refuses lists that do not rebuild the record's roots, and a list past MAX_LEAVES before reading its leaves", () => {
 		expect(verified(served({}, { pool: POOL.slice(1), birth: BIRTH }))).toBe("ASP_LISTS_MISMATCH")
 		expect(verified(served({}, { pool: POOL, birth: BIRTH.slice(1) }))).toBe("ASP_LISTS_MISMATCH")
+		const unread = new Proxy(Array<bigint>(MAX_LEAVES + 1), {
+			get: (t, k) => (k === "length" ? Reflect.get(t, k) : expect.fail(`read ${String(k)}`)),
+		})
+		const long = served({}, { pool: unread, birth: BIRTH })
+		expect([verified(long), verified(long, { windowSec: 0n })]).toEqual(["ASP_RECORD_MALFORMED", "S1_ASP_WINDOW"])
 	})
 
 	it("refuses a record the enclave still takes once less than the caller's margin is left of its window", () => {
@@ -162,6 +205,8 @@ describe("verifiedAspRecord: the signed ASP record and lists a client checks bef
 		expect(verified(served({ signedAt: last, record: { rootTime: last } }))).toBeUndefined()
 		const late = served({ signedAt: last - 1n, record: { rootTime: last - 1n } })
 		expect([verified(late), enclaveCode(late.signed, TRUST, ANCHOR_TIME)]).toEqual(["ASP_RECORD_MARGIN", undefined])
+		const lastSecond = served({ signedAt: ANCHOR_TIME - 1n, record: { rootTime: ANCHOR_TIME - 1n } })
+		expect(verified(lastSecond, { marginSec: WINDOW - 1n })).toBeUndefined()
 		expect([verified(served(), { marginSec: WINDOW }), verified(served(), { marginSec: -1n })]).toEqual([
 			"INPUT_INVALID",
 			"INPUT_INVALID",
@@ -195,6 +240,8 @@ describe("parseSignedAspLists: the version-1 wire form", () => {
 			["a 64-byte signature", changed((o) => (o.signed.signature = o.signed.signature.slice(0, -2)))],
 			["a leaf of 0", changed((o) => (o.lists.pool[0] = "0"))],
 			["birth leaves out of order", changed((o) => o.lists.birth.reverse())],
+			["a birth leaf twice", changed((o) => (o.lists.birth = [o.lists.birth[0], o.lists.birth[0]]))],
+			["an own __proto__ key", JSON.parse(serializeSignedAspLists(served()).replace("{", '{"__proto__":{},'))],
 			["a list past MAX_LEAVES", changed((o) => (o.lists.pool = Array(MAX_LEAVES + 1).fill("1")))],
 		]
 		expect(cases.map(([why, json]) => [why, clientCode(() => parseSignedAspLists(json))])).toEqual(

@@ -14,7 +14,7 @@ import {
 	type SignedAspRecordV1,
 } from "@pp/bridge-spec/aztec/asp-record"
 import { combineRoots } from "@pp/bridge-spec/lean-imt-path"
-import { type AspSnapshot, parseAspSnapshotUnverified, SnapshotError, verifySnapshot } from "@pp/label-paths"
+import { type AspSnapshot, MAX_LEAVES, parseAspSnapshotUnverified, SnapshotError, verifySnapshot } from "@pp/label-paths"
 import type { ValidityRefusal } from "@pp/tee-policy/refusals"
 import { AspLivenessSchema } from "@pp/tee-policy/requests"
 import { canonicalSigner } from "@pp/tee-policy/s1"
@@ -117,8 +117,9 @@ function enclaveRefusal(s: SignedAspRecordV1, t: AspRecordTrust, anchorTime: big
  * - each list rebuilds its root in the record;
  * - at least `t.marginSec` of the window is left at the anchor.
  *
- * It copies `x` first and returns the copy: the signed record for the request's ASP part, and the lists as a snapshot
- * for label-paths' `pathFor`, whose paths the caller gives `screenedValidityRequest`.
+ * It returns copies: the signed record's seven fields and its signature, read one by one, for the request's ASP part,
+ * and the lists as a snapshot for label-paths' `pathFor`, whose paths the caller gives `screenedValidityRequest`. A list
+ * is copied only once its length is within `MAX_LEAVES`.
  * @throws ValidityRequestError `POLICY_REFUSED` with the enclave's own code (`S1_ASP_WINDOW`, `S1_ASP_RECORD`,
  *   `S1_ASP_SIGNATURE`, `S1_ASP_STALE`, `S1_ASP_OBSERVATION`); `ASP_RECORD_MALFORMED` for a list or sequence out of its
  *   range; `ASP_LISTS_MISMATCH`; `INPUT_INVALID` for a margin outside [0, window); `ASP_RECORD_MARGIN`
@@ -128,11 +129,23 @@ export function verifiedAspRecord(
 	t: AspRecordTrust,
 	anchorTime: bigint,
 ): { liveness: SignedAspRecordV1; snapshot: AspSnapshot } {
-	const liveness: SignedAspRecordV1 = { record: { ...x.signed.record }, signedAt: x.signed.signedAt, signature: x.signed.signature }
-	const { sequence, poolRoot, birthRoot } = liveness.record
-	const snapshot: AspSnapshot = { sequence, poolRoot, birthRoot, poolLeaves: [...x.lists.pool], birthLeaves: [...x.lists.birth] }
+	const r = x.signed.record
+	const record: AspRecordV1 = {
+		sequence: r.sequence,
+		poolRoot: r.poolRoot,
+		birthRoot: r.birthRoot,
+		l1Block: r.l1Block,
+		rootTime: r.rootTime,
+		root: r.root,
+		priorRoot: r.priorRoot,
+	}
+	const liveness: SignedAspRecordV1 = { record, signedAt: x.signed.signedAt, signature: x.signed.signature }
 	const refusal = enclaveRefusal(liveness, t, anchorTime)
 	if (refusal) throw new ValidityRequestError("POLICY_REFUSED", refusal)
+	const { pool, birth } = x.lists
+	if (pool.length > MAX_LEAVES || birth.length > MAX_LEAVES) return fail("ASP_RECORD_MALFORMED")
+	const { sequence, poolRoot, birthRoot } = record
+	const snapshot: AspSnapshot = { sequence, poolRoot, birthRoot, poolLeaves: [...pool], birthLeaves: [...birth] }
 	lists(() => verifySnapshot(snapshot))
 	if (t.marginSec < 0n || t.marginSec >= t.windowSec) return fail("INPUT_INVALID")
 	if (anchorTime - liveness.signedAt > t.windowSec - t.marginSec) return fail("ASP_RECORD_MARGIN")
