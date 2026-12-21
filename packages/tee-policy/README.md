@@ -63,10 +63,11 @@ window before the anchor and not after it; the record's `rootTime` is at most `M
 and not after it; `root` is the lists' root; and every member's label proves, by a path of depth 1 or more, against
 the root the first member matched, the record's `root` or a non-zero `priorRoot`, as the token's `check_labels` does.
 The key and the window are the caller's, from the registry's preimage. A ragequit never calls it:
-`scripts/ci-cd/asp-reach.test.ts` keeps it out of the reach of every policy and enclave source but the ones it names
-(none yet), and the code that first calls it brings a run-time test that a ragequit does not. No policy method calls it
-yet. It is exported as `@pp/tee-policy/asp` for the client, which runs its record half, `checkAspRecord`, before it
-sends a screened request, so a record the policy would refuse is refused there first, with the same code.
+`scripts/ci-cd/asp-reach.test.ts` keeps it out of the reach of every policy and enclave source but its one gateway,
+`src/screened.ts`, which only `src/validity.ts` imports, for the screened path; and `src/asp-calls.test.ts` shows that
+a ragequit, a claim or a settle makes no call into it. It is exported as `@pp/tee-policy/asp` for the client, which
+runs its record half, `checkAspRecord`, before it sends a screened request, so a record the policy would refuse is
+refused there first, with the same code.
 
 Test: `bun run --cwd packages/tee-policy test` (Vitest on Bun; real Barretenberg hashes, no network). The nightly
 `tee-policy-properties` suite runs the conservation, settle and validity properties at ten times their pull-request runs.

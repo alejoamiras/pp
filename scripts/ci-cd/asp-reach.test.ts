@@ -14,6 +14,9 @@ export const GATEWAYS: Readonly<Record<string, Readonly<Record<string, readonly 
 const ROOTS = ["packages/tee-policy/src/", "packages/tee-enclave/src/"]
 const scanner = new Bun.Transpiler({ loader: "ts" })
 
+/** Whether `scan` can list every name `code` exports: it lists none for a bare `export * from`. */
+const listable = (code: string) => !/^\s*export\s*\*\s*from\b/m.test(code)
+
 const runtimeSources = (repo: Repo) => repo.sources.filter((f) => ROOTS.some((r) => f.startsWith(r)) && SOURCE.test(f) && !TEST.test(f))
 
 export function aspReachers(repo: Repo, callers: readonly string[] = Object.keys(GATEWAYS)): string[] {
@@ -31,8 +34,10 @@ export function gatewayLeaks(repo: Repo, gateways: typeof GATEWAYS = GATEWAYS): 
 			.filter((f) => !named.includes(f) && edgesOf(repo, f).some((e) => e.target === gateway))
 			.map((f) => `${f} imports ${gateway}, which only ${named.join(", ")} may`)
 		const passed = Object.entries(importers)
-			.filter(([f, names]) => scanner.scan(repo.read(f)).exports.sort().join() !== [...names].sort().join())
-			.map(([f, names]) => `${f} exports more than ${names.join(", ")}`)
+			.filter(
+				([f, names]) => !listable(repo.read(f)) || scanner.scan(repo.read(f)).exports.sort().join() !== [...names].sort().join(),
+			)
+			.map(([f, names]) => `${f} exports other than ${names.join(", ")}`)
 		return [...strays, ...passed]
 	})
 }
@@ -86,16 +91,18 @@ describe("a gateway's importers", () => {
 		})
 	const guarded = `import { viaCall } from "./via"\nexport const checkAll = (screened: boolean) => screened && viaCall`
 
-	test("names a source that imports a gateway it is not named for, and a named one that passes the gateway on", () => {
+	test("names a source that imports a gateway it is not named for, and a named one whose exports are not its list", () => {
 		expect(gatewayLeaks(repo(guarded, `import { checkAll } from "./check"\nexport const s = checkAll`), gateways)).toEqual([])
 		expect(gatewayLeaks(repo(guarded, `import { viaCall } from "./via"\nexport const s = viaCall`), gateways)).toEqual([
 			`packages/tee-policy/src/settle.ts imports ${VIA}, which only ${CHECK} may`,
 		])
-		const reexports = [
+		const unlisted = [
 			`${guarded}\nexport { viaCall } from "./via"`,
 			`import { viaCall as checked } from "./via"\nexport const checkAll = 1\nexport { checked }`,
+			// A bare star export adds names no scan lists, so its exports cannot be checked against the list.
+			`${guarded}\nexport * from "./via"`,
 		]
-		for (const check of reexports)
+		for (const check of unlisted)
 			expect(gatewayLeaks(repo(check, `import { checked } from "./check"\nexport const s = checked`), gateways)).toHaveLength(1)
 	})
 
