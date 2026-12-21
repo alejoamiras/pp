@@ -5,6 +5,7 @@ import { decodeErrorResult, type Hex } from "viem"
 import { PORTAL_FACTORY_ABI, PROCESSOR_PORTAL_ABI } from "../factory-abi"
 import { BridgeClientError, isSpendCheckName, rebuildError, type StaleRootCode } from "./errors"
 import { PolicySignerRefused } from "./policy-signer"
+import { isSettleRequestFailure, SettleRequestError } from "./settle-request-error"
 
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 
@@ -215,6 +216,9 @@ function translateOrThrow(e: unknown): BridgeClientError {
 	// The refusal's code, which `refusalWords` turns into plain words for the page.
 	if (e instanceof PolicySignerRefused)
 		return new BridgeClientError("RPC_FAILED", { source: identifier(e.code) ?? "PolicySignerRefused" })
+	// Its code names the part of a ticket's settle request the chains could not give, a failure of that ticket alone.
+	if (e instanceof SettleRequestError)
+		return new BridgeClientError("RPC_FAILED", { source: isSettleRequestFailure(e.code) ? e.code : "SettleRequestError" })
 	const reverted = contractRevert(e)
 	if (reverted) return new BridgeClientError("SIMULATION_REVERTED", reverted)
 	const name = e instanceof Error ? kindOf(e) : undefined

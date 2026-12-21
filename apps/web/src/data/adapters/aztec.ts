@@ -223,24 +223,28 @@ function sameChain(chain: Chain, node: { l1ChainId: number; rollupVersion: numbe
 export const SPONSOR_READ_MS = 5_000
 
 /**
- * Whether the payload's fee payer, the SponsoredFPC, reads empty. A send it cannot pay is refused inside the
- * wallet, past the handoff, where it reads as one that may have gone out. Only an empty read refuses: the fee
- * limit the wallet will declare is unknown here, and a failed or late read leaves the wallet's own checks to decide.
+ * Whether the fee payer `payer`, the SponsoredFPC, reads empty. A send it cannot pay is refused inside the wallet,
+ * past the handoff, where it reads as one that may have gone out. Only an empty read refuses: the fee limit the wallet
+ * will declare is unknown here, and a failed read, or one later than `SPONSOR_READ_MS`, leaves the wallet's own checks
+ * to decide.
  */
-async function sponsorEmpty(node: AztecDeps["node"], payload: ExecutionPayload): Promise<boolean> {
-	if (payload.feePayer === undefined) return false
+export async function feePayerEmpty(node: AztecDeps["node"], payer: SdkAddress): Promise<boolean> {
 	let timer: ReturnType<typeof setTimeout> | undefined
 	const late = new Promise<false>((resolve) => {
 		timer = setTimeout(() => resolve(false), SPONSOR_READ_MS)
 	})
 	try {
-		return await Promise.race([getFeeJuiceBalance(payload.feePayer, node as AztecNode).then((b) => b === 0n), late])
+		return await Promise.race([getFeeJuiceBalance(payer, node as AztecNode).then((b) => b === 0n), late])
 	} catch {
 		return false
 	} finally {
 		clearTimeout(timer)
 	}
 }
+
+/** Whether the payload's fee payer reads empty (`feePayerEmpty`); a payload with none never does. */
+const sponsorEmpty = (node: AztecDeps["node"], payload: ExecutionPayload): Promise<boolean> =>
+	payload.feePayer === undefined ? Promise.resolve(false) : feePayerEmpty(node, payload.feePayer)
 
 /**
  * One Aztec send. Every refusal is thrown before `handoff`, so the caller knows nothing was sent; past

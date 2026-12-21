@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
@@ -60,5 +61,48 @@ describe("deploy's L1 wallet transport", () => {
 		})
 		await expect(wallet.sendRawTransaction({ serializedTransaction: raw as Hex })).rejects.toThrow(/past its \d+ wei cap/)
 		expect(seen).not.toContain("eth_sendRawTransaction")
+	}, 60_000)
+})
+
+/** Runs `body` under the CLIs' `main` in a child, as a command runs, and returns its exit code and stderr. */
+function underMain(body: string): { status: number | null; stderr: string } {
+	const code = `const { main } = await import("./src/cli/common.ts"); await main(async () => { ${body} })`
+	const r = spawnSync(process.execPath, ["-e", code], {
+		cwd: fileURLToPath(new URL("../..", import.meta.url)),
+		env: { PATH: process.env.PATH ?? "", STUB_URL: url },
+		encoding: "utf8",
+		timeout: 60_000,
+	})
+	return { status: r.status, stderr: r.stderr }
+}
+
+describe("a command's exit on a refusal its callee wrapped", () => {
+	it("exits 2 for fees when a contract deployment's signed worst case passes the cap", () => {
+		const before = seen.length
+		const r = underMain(`
+			const { readFileSync } = await import("node:fs")
+			const { createWalletClient, http } = await import("viem")
+			const { privateKeyToAccount } = await import("viem/accounts")
+			const { parseDeployment } = await import("./src/schema.ts")
+			const { deployTransport, l1Chain } = await import("./src/cli/wallet.ts")
+			const g7 = JSON.parse(readFileSync("deployments/testnet-own-g7.json", "utf8"))
+			const account = privateKeyToAccount("0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80")
+			const url = process.env.STUB_URL
+			const d = parseDeployment({ ...g7, network: { ...g7.network, l1Rpc: url, l1SendRpc: url }, expected: { ...g7.expected, l1Deployer: account.address } })
+			const wallet = createWalletClient({ account, chain: l1Chain(d), transport: deployTransport(d)(http(url)) })
+			await wallet.deployContract({ abi: [], bytecode: "0x00", nonce: 0, gas: 61_000_000n, maxFeePerGas: 1_000_000_000n, maxPriorityFeePerGas: 1n })
+		`)
+		expect(r.stderr).toMatch(/refused: fees: .*past its \d+ wei cap/)
+		expect(r.status).toBe(2)
+		expect(seen.slice(before)).not.toContain("eth_sendRawTransaction")
+	}, 60_000)
+
+	it("exits 2 for node when the deploy's node answer left the approved rollup", () => {
+		const r = underMain(`
+			const { NodeMovedError } = await import("@pp/bridge-core/generation-bindings")
+			throw new Error("deploy failed", { cause: new NodeMovedError("the node's registry 0x0d is not the approved 0xa1") })
+		`)
+		expect(r.stderr).toMatch(/refused: node: the node's registry 0x0d is not the approved 0xa1/)
+		expect(r.status).toBe(2)
 	}, 60_000)
 })

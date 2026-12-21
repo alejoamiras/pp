@@ -197,6 +197,12 @@ when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no su
   integration branch or a lower PR in a stack. They also run on every push to `main`, keyed by
   commit so that run and a pull request's never cancel each other.
   `scripts/ci-cd/behavior-gating.test.ts` pins both.
+- Each job starts on the files it reads. A heavy gate leaves out workspace unit test files, since the
+  unit job runs them on every pull request; a unit file a job runs itself, by name or by config, has a
+  filter of its own. The guard test holds each job to what it loads and to what its runners collect
+  (vitest configs and CLI filters, Playwright, Forge, the trees a script walks), so a new runner or a
+  script that starts one is declared there. A changed path that no PR filter names starts every gate
+  (`.github/known-paths.yml`); the guard asks for each new pattern there too.
 - The required checks are what each branch's protection on GitHub lists, and that list is the
   record: `gh api 'repos/{owner}/{repo}/branches/<branch>/protection' --jq
   '[.required_status_checks.checks[].context]'` prints it. On 2026-12-21 `main` required
