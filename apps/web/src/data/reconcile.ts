@@ -80,8 +80,11 @@ export function settlesMined(r: BridgeRecordView, h: Hash | undefined): boolean 
 
 const reverted = (h: Hash | undefined, txs: ReadonlyMap<Hash, L1TxState>) => h !== undefined && txs.get(h) === "reverted"
 
-/** A record as one gone through with `h`, its result unread; with no `h`, it names no transaction. */
-const asUnread = ({ l1TxHash: _, ...r }: BridgeRecordView, h: Hash | undefined): BridgeRecordView => ({
+/**
+ * A record as one gone through with `h`, its result unread: an earlier transaction's hash and verified receipt
+ * go, and with no `h` it names no transaction.
+ */
+const asUnread = ({ l1TxHash: _, receipt: __, ...r }: BridgeRecordView, h: Hash | undefined): BridgeRecordView => ({
 	...r,
 	...(h ? { l1TxHash: h } : {}),
 	step: { error: "MINED_UNREAD" },
@@ -100,16 +103,42 @@ const showsFate = (
 	h: Hash | undefined,
 ) => recovered.some((x) => x.nullifier === nullifier) || mine.some((r) => r.receipt !== undefined || settlesMined(r, h)) || reverted(h, txs)
 
+/**
+ * Whether a reading shows the fate of the very transaction `h`: a recovered bridge of the note with hash `h`,
+ * a record whose verified receipt is `h`'s, a claimed record of `h`, or a reverted record of `h`. Unlike
+ * `showsFate`, nothing here holds for a transaction the reading did not name.
+ */
+const namesFate = (nullifier: bigint, mine: readonly BridgeRecordView[], recovered: readonly BridgeRecordView[], h: Hash | undefined) =>
+	recovered.some((x) => x.nullifier === nullifier && sameTx(x.l1TxHash, h)) ||
+	mine.some((r) => sameTx(r.receipt?.l1TxHash, h) || (settlesMined(r, h) && sameTx(r.l1TxHash, h)))
+
+/** The snapshot whose hash note `c` goes on, `latest`'s before `judged`'s; `null` while it stays held. */
+function goneOn(
+	c: bigint,
+	nullifier: bigint,
+	mine: readonly BridgeRecordView[],
+	at: {
+		recovered: readonly BridgeRecordView[]
+		txs: ReadonlyMap<Hash, L1TxState>
+		judged: ReadonlyMap<bigint, Hash | undefined>
+		latest: ReadonlyMap<bigint, Hash | undefined>
+	},
+): ReadonlyMap<bigint, Hash | undefined> | null {
+	if (at.latest.has(c) && namesFate(nullifier, mine, at.recovered, at.latest.get(c))) return at.latest
+	return at.judged.has(c) && showsFate(nullifier, mine, at.recovered, at.txs, at.judged.get(c)) ? at.judged : null
+}
+
 /** The records a note's row reads from: its open ones, else its last. */
 const shownRecords = (mine: readonly BridgeRecordView[]) => (mine.some(isOpen) ? mine.filter(isOpen) : mine.slice(-1))
 
 /**
- * The notes gone through on this page, by commitment, with their hash when known: `judged` as the reading
- * began, whose hashes it read the chain for, and `latest` once its reads are in. A note goes on a fate
- * (`showsFate`) judged against `judged`'s hash and carries that hash, so the page lets it go only while it
- * still holds it. Each note `latest` holds that does not go reads as gone through, unread, with `latest`'s
- * hash (`shownRecords`). An unread record keeps its own hash, which core read from the transaction that went
- * through.
+ * The notes gone through on this page, by commitment, with their hash when known: `judged` before the reading's
+ * first read, whose hashes it read the chain for, and `latest` once its reads are in. A note goes on a fate
+ * that names `latest`'s hash (`namesFate`), or on any fate judged against `judged`'s hash (`showsFate`), and
+ * carries the hash it went on, so the page lets it go only while it still holds that one: a hold the reading
+ * never judged goes only on its own transaction's fate. Each note `latest` holds that does not go reads as gone
+ * through, unread, with `latest`'s hash (`shownRecords`). An unread record keeps its own hash, which core read
+ * from the transaction that went through.
  */
 function readMined(
 	records: readonly BridgeRecordView[],
@@ -124,10 +153,9 @@ function readMined(
 	for (const [nullifier, { commitment: c }] of notes) {
 		if (!judged.has(c) && !latest.has(c)) continue
 		const mine = records.filter((r) => r.nullifier === nullifier)
-		const h = judged.get(c)
-		const fate = judged.has(c) && showsFate(nullifier, mine, recovered, txs, h)
-		if (fate) released.set(c, h)
-		if (!latest.has(c) || (fate && latest.get(c) === h)) continue
+		const on = goneOn(c, nullifier, mine, { recovered, txs, judged, latest })
+		if (on) released.set(c, on.get(c))
+		if (!latest.has(c) || (on && on.get(c) === latest.get(c))) continue
 		for (const r of shownRecords(mine)) relabel.set(r.id, latest.get(c))
 	}
 	return { records: records.map((r) => (relabel.has(r.id) && !isUnread(r) ? asUnread(r, relabel.get(r.id)) : r)), released }
@@ -265,8 +293,8 @@ export async function readPool(
 	submitting: () => ReadonlySet<bigint> = () => new Set(),
 	mined: () => ReadonlyMap<bigint, Hash | undefined> = () => new Map(),
 ): Promise<PoolState> {
-	const [notes, records] = await Promise.all([session.notes(), journal(session)])
 	const judged = mined()
+	const [notes, records] = await Promise.all([session.notes(), journal(session)])
 	const notesOnly = (bridgeUnavailable: boolean): PoolState => ({
 		notes,
 		bridges: [],
@@ -283,8 +311,8 @@ export async function readPool(
 	// A record read as gone through, unread, is held as one in flight, so it is read with the open ones.
 	const held = [...open, ...records.filter(isUnread)]
 	const recipients = [...new Set([...connected, ...held.map((r) => r.recipient)])]
-	// A note gone through here is read even then: its closed record alone can let it go.
-	if (recipients.length === 0 && judged.size === 0) return notesOnly(false)
+	// A note held here, before the reading or since, is read even then: its closed record alone can let it go.
+	if (recipients.length === 0 && judged.size === 0 && mined().size === 0) return notesOnly(false)
 	const hashes = [...new Set([...open.map((r) => r.l1TxHash), ...judged.values()].filter((h): h is Hash => h !== undefined))]
 	const [nullifiers, recovered, states] = await Promise.all([
 		Promise.all(notes.map((n) => session.nullifierOf(n.commitment))),
