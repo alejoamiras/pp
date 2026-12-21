@@ -428,7 +428,7 @@ describe("the real connector", () => {
 		const { connector, options } = await discovered([first, next])
 		const told = vi.fn()
 		connector.onDisconnect(told)
-		const replaced = connector.connect(options[0] as WalletOption, async () => true)
+		const replaced = handled(connector.connect(options[0] as WalletOption, async () => true))
 		await new Promise((r) => setTimeout(r, 0))
 		const second = await connector.connect(options[1] as WalletOption, async () => true)
 		return { connector, told, replaced, second, next }

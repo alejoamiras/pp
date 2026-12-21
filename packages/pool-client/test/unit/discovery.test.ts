@@ -61,8 +61,9 @@ describe("discovery", () => {
 		const sync = discoverer(sdk, heads)
 
 		const first = sync()
-		// The assertion holds the second pass from the start: it rejects as soon as its pass fails.
-		const second = expect(sync()).rejects.toThrow("pass failed")
+		const second = sync()
+		// Handled from the start: it rejects as soon as its pass fails, before the assertion below awaits it.
+		second.catch(() => {})
 		await tick()
 		expect(started).toHaveLength(1)
 		started[0]?.()
@@ -72,7 +73,7 @@ describe("discovery", () => {
 		await tick()
 		expect(started).toHaveLength(2)
 		started[1]?.()
-		await second
+		await expect(second).rejects.toThrow("pass failed")
 		expect(cursor).toBe("0x10")
 
 		const third = sync()

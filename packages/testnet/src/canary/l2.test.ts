@@ -66,19 +66,23 @@ describe("the canary's waits on the node and the wallet", () => {
 		fakeTime()
 		const a = approval()
 		activePath.mockReset().mockRejectedValueOnce(timeout).mockResolvedValueOnce({})
-		const approved = expect(waitApproved(a.c, 7n, "birthRoot", "birth")).resolves.toBeUndefined()
+		const approving = waitApproved(a.c, 7n, "birthRoot", "birth")
+		// Each wait is handled from the start: it settles while the timers run, before its assertion awaits it.
+		approving.catch(() => {})
 		await vi.advanceTimersByTimeAsync(15_000)
-		await approved
+		await expect(approving).resolves.toBeUndefined()
 		// An answered read restarts the count: five faults, a pending answer, five more, then the note.
 		const F = timeout
 		const flaky = reads(F, F, F, F, F, 0, F, F, F, F, F, 1)
-		const synced = expect(until(flaky, (v) => v === 1, "NOTES_NOT_SYNCED", "the note never showed", 12, 0)).resolves.toBe(1)
+		const syncing = until(flaky, (v) => v === 1, "NOTES_NOT_SYNCED", "the note never showed", 12, 0)
 		const dead = reads(...Array.from({ length: MAX_FAULTS + 1 }, () => F))
-		const failed = expect(until(dead, () => true, "NOTES_NOT_SYNCED", "the note never showed", 30, 0)).rejects.toThrow(
-			/^READ_FAULT: 6 failed reads in a row in the NOTES_NOT_SYNCED wait, the last TimeoutError$/,
-		)
+		const failing = until(dead, () => true, "NOTES_NOT_SYNCED", "the note never showed", 30, 0)
+		for (const wait of [syncing, failing]) wait.catch(() => {})
 		await vi.runAllTimersAsync()
-		await Promise.all([synced, failed])
+		await Promise.all([
+			expect(syncing).resolves.toBe(1),
+			expect(failing).rejects.toThrow(/^READ_FAULT: 6 failed reads in a row in the NOTES_NOT_SYNCED wait, the last TimeoutError$/),
+		])
 		expect([a.lines, a.waits, activePath.mock.calls.length, flaky.mock.calls.length, dead.mock.calls.length]).toEqual([
 			["waiting for the birth root", "READ_FAULT TimeoutError absorbed (1 of 5) by the BIRTH_ROOT_TIMEOUT wait"],
 			["birthRoot"],
@@ -93,13 +97,16 @@ describe("the canary's waits on the node and the wallet", () => {
 		const a = approval()
 		const mismatch = new SnapshotError("RootMismatch", "poolRoot")
 		activePath.mockReset().mockRejectedValueOnce(mismatch).mockResolvedValueOnce({})
-		const refused = expect(waitApproved(a.c, 7n, "birthRoot", "birth")).rejects.toBe(mismatch)
+		const approving = waitApproved(a.c, 7n, "birthRoot", "birth")
 		const stale = reads(timeout, 0, 0, 1)
-		const short = expect(until(stale, (v) => v === 1, "NOTES_NOT_SYNCED", "the note never showed", 3, 0)).rejects.toThrow(
-			/^NOTES_NOT_SYNCED: the note never showed$/,
-		)
+		const syncing = until(stale, (v) => v === 1, "NOTES_NOT_SYNCED", "the note never showed", 3, 0)
+		// Each wait is handled from the start: it rejects while the timers run, before its assertion awaits it.
+		for (const wait of [approving, syncing]) wait.catch(() => {})
 		await vi.runAllTimersAsync()
-		await Promise.all([refused, short])
+		await Promise.all([
+			expect(approving).rejects.toBe(mismatch),
+			expect(syncing).rejects.toThrow(/^NOTES_NOT_SYNCED: the note never showed$/),
+		])
 		expect([activePath.mock.calls.length, a.waits, stale.mock.calls.length]).toEqual([1, [], 3])
 	})
 })
