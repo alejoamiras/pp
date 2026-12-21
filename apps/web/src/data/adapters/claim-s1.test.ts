@@ -37,8 +37,8 @@ const NODE_INFO = {
 
 /**
  * A sealer over fakes at each step; the anchor read fails with `anchorFailures` in turn, then answers a fresh anchor,
- * and `publish` answers `answers` in turn, then a sealed payload. `signing`, when given, holds every signing step until it
- * settles, and fails it if it rejects.
+ * and `publish` reaches the signer, then answers `answers` in turn, then a sealed payload. `building` holds each publish
+ * before it reaches the signer, and `signing` after, until each settles; either fails it if it rejects.
  */
 function sealerRig(
 	o: {
@@ -47,6 +47,7 @@ function sealerRig(
 		answers?: unknown[]
 		anchorFailures?: unknown[]
 		link?: SealerSeams["link"]
+		building?: Promise<void>
 		signing?: Promise<void>
 		timer?: SealerSeams["timer"]
 	} = {},
@@ -59,7 +60,9 @@ function sealerRig(
 		if (failure !== undefined) throw failure
 		return { anchor: ++anchors } as never
 	})
-	const publish = vi.fn(async (_i: Parameters<NonNullable<SealerSeams["publish"]>>[0]) => {
+	const publish = vi.fn(async (i: Parameters<NonNullable<SealerSeams["publish"]>>[0]) => {
+		await o.building
+		await i.signer("{}")
 		await o.signing
 		const next = answers.shift()
 		if (next !== undefined) throw next
@@ -144,6 +147,24 @@ describe("the page's claims S1", () => {
 		pin = { ok: false, refusal: "TEE_NOT_REGISTERED" }
 		expect(await codeOf(sealer.seal(r.claim([R1])))).toBe("SIGNER_UNPINNED")
 		expect(sealer.watch.verdict()).toEqual({ kind: "unpinned", code: "SIGNER_UNPINNED" })
+	})
+
+	// Fails if a check that passed while the request was still being built drops the signing step's failure: the request
+	// reached the signer after that check, so its failure is the newer answer.
+	test("a signing step that fails after a check passed while its request was built writes the verdict", async () => {
+		let build: () => void = () => {}
+		const r = sealerRig({
+			answers: [new SignerUnreachable()],
+			building: new Promise((resolve) => {
+				build = resolve
+			}),
+		})
+		const sealed = r.sealer.seal(r.claim([R1]))
+		await vi.waitFor(() => expect(r.publish).toHaveBeenCalledOnce())
+		expect(await codeOf(r.sealer.ready())).toBe("sealed")
+		build()
+		expect(await codeOf(sealed)).toBe("SIGNER_UNREACHABLE")
+		expect(r.sealer.watch.verdict()).toEqual({ kind: "unreachable", code: "SIGNER_UNREACHABLE" })
 	})
 
 	// Fails if a check the deadline cuts reads as a signer that did not answer: the deadline spans the node's and L1's reads.

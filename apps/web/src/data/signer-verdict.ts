@@ -57,14 +57,16 @@ export function signerCheck<K>(
 	let verdict: SignerVerdict | null = null
 	let out: Promise<K> | null = null
 	let generation = 0
-	// Counts the answers heard: each check that settles, each step failure written.
+	// Counts the answers that reached the verdict: a current check's, a step failure's; not one attempt's or a superseded one.
 	let answers = 0
 	const listeners = new Set<() => void>()
 	const notify = () => {
 		for (const f of [...listeners]) f()
 	}
 	const write = (gen: number, next: SignerVerdict | null) => {
-		if (gen !== generation || same(verdict, next)) return
+		if (gen !== generation) return
+		answers++
+		if (same(verdict, next)) return
 		verdict = next
 		notify()
 	}
@@ -88,12 +90,10 @@ export function signerCheck<K>(
 		})
 		const checked = Promise.race([answer, deadline]).then(
 			(k) => {
-				answers++
 				write(gen, null)
 				return k
 			},
 			(err: unknown) => {
-				answers++
 				const next = verdictOf(err)
 				if (next !== undefined) write(gen, next)
 				throw err
@@ -135,7 +135,6 @@ export function signerCheck<K>(
 		return (err: unknown) => {
 			const next = verdictOf(err)
 			if (next === undefined || answers !== since) return
-			answers++
 			write(++generation, next)
 		}
 	}

@@ -142,6 +142,30 @@ describe("the page's signer check", () => {
 		expect(r.seen).toEqual([{ kind: "unpinned", code: "SIGNER_UNPINNED" }])
 	})
 
+	// Fails if a check's failure that says nothing of the signer's standing counts as a newer answer, and drops a step's
+	// failure that does.
+	test("a check failing with one attempt's code since a step started leaves that step's failure to write", async () => {
+		const r = rig()
+		const observe = r.observer()
+		const busy = r.run()
+		r.calls[0]?.reject(new BridgeFailure("SIGNER_BUSY"))
+		await busy.catch(() => {})
+		observe(new BridgeFailure("SIGNER_UNREACHABLE"))
+		expect(r.watch.verdict()).toEqual({ kind: "unreachable", code: "SIGNER_UNREACHABLE" })
+	})
+
+	// Fails if a check that settles after it was superseded counts as a newer answer, and drops a step's failure.
+	test("a superseded check settling since a step started leaves that step's failure to write", async () => {
+		const r = rig()
+		const out = r.run()
+		r.observer()(new BridgeFailure("SIGNER_UNPINNED"))
+		const observe = r.observer()
+		r.calls[0]?.resolve()
+		await out
+		observe(new BridgeFailure("SIGNER_UNREACHABLE"))
+		expect(r.watch.verdict()).toEqual({ kind: "unreachable", code: "SIGNER_UNREACHABLE" })
+	})
+
 	// Fails if a read that throws before it returns a promise escapes as a throw, holds the deadline's timer, or a read that
 	// starts a check of its own starts a second one beside it.
 	test("a read that throws at once, or asks for a check itself, is still one check that settles", async () => {

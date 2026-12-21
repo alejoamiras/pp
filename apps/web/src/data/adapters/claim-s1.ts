@@ -240,14 +240,31 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 		])
 		const claims = withOneOutputSeed(c.claims, token, seed)
 		const recipient = SdkAddress.fromStringUnsafe(c.recipient)
-		const observe = observer()
+		// Taken as each request reaches the signer, not while it is built: a check that passes meanwhile is older than it.
+		let observe: ((err: unknown) => void) | undefined
+		const signing: SignerTransport = (payload) => {
+			observe = observer()
+			return signer(payload)
+		}
 		try {
-			return await publish({ node, reader: reads, link: l, signer, encKey: key, token, claims, drafts, recipient, seed, anchor })
+			return await publish({
+				node,
+				reader: reads,
+				link: l,
+				signer: signing,
+				encKey: key,
+				token,
+				claims,
+				drafts,
+				recipient,
+				seed,
+				anchor,
+			})
 		} catch (err) {
 			// The node no longer holds the claims' messages at the anchor: the chain moved past it, and no wallet can prove it.
 			if (err instanceof ValidityRequestError && err.code === "MESSAGE_NOT_IN_ANCHOR") forget(id, prepared)
 			// A signer gone, or signing with a key the registry does not hold, refuses every claim, not this one only.
-			observe(err)
+			observe?.(err)
 			throw err
 		}
 	}
