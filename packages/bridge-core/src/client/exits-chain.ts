@@ -53,6 +53,7 @@ import type { ClientTiming } from "./timing"
 import { onceFulfilled } from "./once"
 import type { ExitTicket } from "./types"
 import type { PolicyExitCosigner } from "./policy-signer"
+import type { SettleRequestContext } from "./settle-request"
 
 const EXIT_SETTLED = getAbiItem({ abi: PROCESSOR_PORTAL_ABI, name: "ExitSettled" })
 
@@ -74,6 +75,56 @@ export type ExitProof = ExitWitness & {
 /** An enclave's 65-byte signature over a cosign v2 digest (`@pp/bridge-spec/cosign`). */
 export type ExitCosigner = { signExit(c: CosignExitV2): Promise<Hex> }
 export type { PolicyExitCosigner }
+
+/** Makes a policy co-signer over the client's checked context (`exitCosignerOf`). */
+export type ExitCosignerFactory = (ctx: SettleRequestContext) => PolicyExitCosigner
+
+/** What a client takes as its co-signer: one ready to use, or a factory of a policy one. */
+export type ClientCosigner = ExitCosigner | PolicyExitCosigner | ExitCosignerFactory
+
+/** A structured copy of `v`, frozen at every depth, so nothing that holds it or the original can change the other. */
+function frozenCopy<T>(v: T): T {
+	const freeze = (x: unknown) => {
+		if (typeof x !== "object" || x === null || Object.isFrozen(x)) return
+		Object.freeze(x)
+		for (const y of Object.values(x)) freeze(y)
+	}
+	const copy = structuredClone(v)
+	freeze(copy)
+	return copy
+}
+
+/**
+ * `made`'s `cosignTicket`, read once and bound to it, as a co-signer of its own: a later change to `made` cannot take it
+ * out of the policy path, whose tickets wait for L1 finality (`exitReads`).
+ * @throws BridgeClientError `COSIGNER_MISSING`, source `CosignerInvalid`, when it is not a function
+ */
+function policyCosigner(made: unknown): PolicyExitCosigner {
+	const cosignTicket = (made as { cosignTicket?: unknown } | null | undefined)?.cosignTicket
+	if (typeof cosignTicket !== "function") throw new BridgeClientError("COSIGNER_MISSING", { source: "CosignerInvalid" })
+	const ask = cosignTicket as PolicyExitCosigner["cosignTicket"]
+	return Object.freeze({ cosignTicket: (t: ExitTicket, at: ExitPin) => ask.call(made, t, at) })
+}
+
+/**
+ * The co-signer exit contexts carry for a client's `given` one: `given` itself, or what its factory makes. The factory
+ * runs once, when `checked` first resolves, over a deep-frozen copy of its deployment and the same reader and node; its
+ * result, or its failure, is kept for every later call.
+ * @throws BridgeClientError `COSIGNER_MISSING`, source `CosignerInvalid`, when the result's `cosignTicket` is not a
+ *   function; whatever `checked` or the factory throws
+ */
+export function exitCosignerOf(
+	given: ClientCosigner | undefined,
+	checked: () => Promise<SettleRequestContext>,
+): () => Promise<ExitCosigner | PolicyExitCosigner | undefined> {
+	if (typeof given !== "function") return async () => given
+	let made: Promise<PolicyExitCosigner> | undefined
+	return async () => {
+		const { deployment, reader, node } = await checked()
+		made ??= (async () => policyCosigner(given(Object.freeze({ deployment: frozenCopy(deployment), reader, node }))))()
+		return made
+	}
+}
 
 /** The portal's last settle argument. */
 export type Cosign = { checkpointNumber: bigint; exitId: Hex; signature: Hex }

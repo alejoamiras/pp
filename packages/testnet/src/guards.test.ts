@@ -341,7 +341,10 @@ describe("the guards", () => {
 			reads.length = 0
 		}
 		const noGeneration: Mode = { kind: "rehearse", manifest: stackManifest(own.network) }
-		await expect(teeRegistryFor(noGeneration, l1(true), bound, undefined)).rejects.toMatchObject(enclave(/has no generation/))
+		await expect(teeRegistryFor(noGeneration, l1(true), bare, undefined)).rejects.toMatchObject(enclave(/has no generation/))
+		expect(reads).toEqual([])
+		// Its bridge would bind the stack's registry and carry no pin, which the schema refuses beside a tee section.
+		await expect(teeRegistryFor(noGeneration, l1(true), bound, undefined)).rejects.toMatchObject(enclave(/standalone tee section/))
 		expect(reads).toEqual([])
 		const path = join(scratchHome(), "stack.json")
 		writeFileSync(path, serializeStackManifest(toStackManifest(own)))

@@ -1,6 +1,6 @@
 import { type ReactNode, useRef, useState } from "react"
 import { type Address, type Hex, isAddressEqual } from "viem"
-import { type App, useApp, usePageMessage } from "../../app/context"
+import { type App, useApp, usePageMessage, useSignerVerdict } from "../../app/context"
 import { useLive } from "../../app/live"
 import { type NoteSet, useLabelNotes } from "../../app/queries"
 import { spendCap } from "../../data/chunks"
@@ -24,6 +24,7 @@ import { type Change, STAGE_COPY, type Stage } from "../../data/pending"
 import { type TxAction, type TxOutcome, UNCONFIRMED } from "../../data/tx"
 import type { SendHooks } from "../../app/useTx"
 import { AccountTag, ActionButton, Callout, type Fact, Facts, Field, LabelChip, Modal, plainAmount, shortHex } from "../../ui"
+import { signerReason } from "../bridge/SignerStop"
 import { useDialogLife } from "./useDialogLife"
 
 /**
@@ -145,13 +146,16 @@ export function useAction(from: AztecAddress) {
 }
 
 /**
- * Why a dialog's send from `account` is closed now, as the panel's own buttons say it: its grant, a send in
- * flight, one from `account` that may still land, or the finality wait. `undefined` when it is open.
+ * Why a dialog's send from `account` is closed now, as the panel's own buttons say it: for the ragequit, the page's
+ * verdict on the enclave signer; its grant, a send in flight, one from `account` that may still land, or the finality
+ * wait. `undefined` when it is open.
  */
 export function useSendClosed(account: AztecAddress) {
 	const { refusal, tx, source } = useApp()
 	const page = pageOffers(source.deployment)
+	const signer = signerReason(useSignerVerdict().verdict)
 	return (action: AztecAction & TxAction): string | undefined => {
+		if (action === "ragequit" && signer !== undefined) return signer
 		const code = refusal(action) ?? tx.blocked(action, account)
 		return code === null ? undefined : pageMessageOf(code, page)
 	}

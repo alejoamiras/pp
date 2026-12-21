@@ -1,0 +1,206 @@
+name: _Bridge Noir contracts (reusable)
+
+# Runs the L2 (Noir) contract suites for contracts/bridge/aztec, every gate contracts/crates.json
+# names, and the token's and the hub's gate budgets. Nothing here loads packages/bridge-core's
+# TypeScript beyond its artifact parity script, so its pull-request gate is a filter of its own.
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  # contracts/crates.json decides which Noir gates run on which crate; a new crate is one entry there.
+  # The matrices carry no `if:`: an empty one fails its job instead of skipping it green.
+  crates:
+    name: crate manifest
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      aztec: ${{ steps.read.outputs.aztec }}
+      parity: ${{ steps.read.outputs.parity }}
+      txe: ${{ steps.read.outputs.txe }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-bun
+
+      # One toolchain for every crate: the reader refuses two different aztec-nr tags. Compiling a
+      # tag's aztec-nr with another nargo dies inside upstream's macros.
+      - name: Read contracts/crates.json
+        id: read
+        run: |
+          aztec=$(bun scripts/ci-cd/crates.ts aztec-version)
+          parity=$(bun scripts/ci-cd/crates.ts matrix parity)
+          txe=$(bun scripts/ci-cd/crates.ts matrix txe)
+          printf 'aztec=%s\nparity=%s\ntxe=%s\n' "$aztec" "$parity" "$txe" >> "$GITHUB_OUTPUT"
+
+  noir:
+    name: nargo test
+    needs: crates
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # setup-aztec shells out to bun, so it has to be on PATH before that step runs.
+      - uses: ./.github/actions/setup-bun
+
+      - uses: ./.github/actions/setup-aztec
+        with:
+          version: ${{ needs.crates.outputs.aztec }}
+
+      # The only job that saves the nargo cache: its crates reach every pin.
+      - uses: ./.github/actions/nargo-cache
+
+      # Oracle-free tests only (a TXE suite has its own job). Each crate's run must reach its floor,
+      # or pass its check script's by-name requirements: nargo exits 0 when a filter matches
+      # nothing. --force because target/ is tracked: without it nargo can report a stale success
+      # having compiled nothing.
+      - name: nargo tests
+        run: bun scripts/ci-cd/crates.ts nargo-test
+
+      - name: Wire-format vector mutation (Noir)
+        run: bun run --cwd packages/bridge-spec vectors:mutate -- --suite nr
+
+      # Nargo has no lockfile, so a moved tag would change a build silently. Every tag the tests above
+      # fetched must be pinned and sit at its recorded commit; each Noir job checks its own fetch.
+      - name: pinned dependency commits
+        run: |
+          list="$(bun scripts/ci-cd/crates.ts list nargo)"
+          mapfile -t crates <<< "$list"
+          bun scripts/ci-cd/crates.ts check-pins "${crates[@]}"
+
+  parity:
+    name: artifact parity (${{ matrix.crate }})
+    needs: crates
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: ${{ fromJSON(needs.crates.outputs.parity) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-bun
+
+      - uses: ./.github/actions/setup-aztec
+        with:
+          version: ${{ needs.crates.outputs.aztec }}
+
+      - uses: ./.github/actions/nargo-cache
+        with:
+          cache-save: "false"
+
+      # The committed artifacts are what every deploy and every claim binds to. Rebuilding one from
+      # source with the pinned `aztec compile` and requiring the same class id (a program's hash)
+      # and the same ABI is the only proof that the bytes in git are the bytes the source describes.
+      # AZTEC_HOME is the toolchain this run installed, never a default.
+      - name: compile.sh --check
+        env:
+          AZTEC_VERSION: ${{ needs.crates.outputs.aztec }}
+          CRATE: ${{ matrix.crate }}
+        run: AZTEC_HOME="$HOME/.aztec/versions/$AZTEC_VERSION" bash contracts/bridge/aztec/scripts/compile.sh --check "$CRATE"
+
+      - name: pinned dependency commits
+        env:
+          CRATE: ${{ matrix.crate }}
+        run: bun scripts/ci-cd/crates.ts check-pins "$CRATE"
+
+  txe:
+    name: TXE suite (${{ matrix.crate }})
+    needs: crates
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: ${{ fromJSON(needs.crates.outputs.txe) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-bun
+
+      - uses: ./.github/actions/setup-aztec
+        with:
+          version: ${{ needs.crates.outputs.aztec }}
+
+      - uses: ./.github/actions/nargo-cache
+        with:
+          cache-save: "false"
+
+      # The runner rebuilds the crate, spins the oracle server itself (the committed txe-server
+      # mini-project, frozen lockfile) and checks every name in txe-manifest.txt passed, so a dropped
+      # `mod test;` or a silently skipped file cannot read as green.
+      - name: run-txe-tests.sh
+        env:
+          AZTEC_VERSION: ${{ needs.crates.outputs.aztec }}
+          CRATE: ${{ matrix.crate }}
+        run: AZTEC_HOME="$HOME/.aztec/versions/$AZTEC_VERSION" bash contracts/bridge/aztec/scripts/run-txe-tests.sh --crate "$CRATE"
+
+      - name: pinned dependency commits
+        env:
+          CRATE: ${{ matrix.crate }}
+        # The suite also built every crate whose artifact it stages.
+        run: |
+          list="$(bun scripts/ci-cd/crates.ts get "$CRATE" txe.build)"
+          mapfile -t crates <<< "$list"
+          bun scripts/ci-cd/crates.ts check-pins "${crates[@]}"
+
+  token-gates:
+    name: token and hub gates
+    # Parity fixes every private function's circuit, so profiling the committed artifacts measures
+    # the source; a hand-edited or stale bench/gates.json or bench/hub-gates.json fails here.
+    needs: [crates, parity]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-bun
+
+      - uses: ./.github/actions/setup-aztec
+        with:
+          version: ${{ needs.crates.outputs.aztec }}
+
+      - name: gates:check
+        env:
+          AZTEC_VERSION: ${{ needs.crates.outputs.aztec }}
+        run: AZTEC_HOME="$HOME/.aztec/versions/$AZTEC_VERSION" bun run --cwd packages/labelled-token gates:check
+
+      # The TXE suite's trees are rendered from @pp/bridge-spec; a hand-edited or stale paths.nr fails here.
+      - name: fixtures:check
+        run: bun run --cwd packages/labelled-token fixtures:check
+
+  sole-consumer:
+    name: sole-consumer static guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Pins the hub's two consume sites (_bind, claim_from_pool), none in its path dependencies,
+      # and claim_from_pool's dataflow, so no claim becomes a bearer instrument; and the token's
+      # publish_validity as the one emitter under a caller-chosen tag, so every S1 log carries the
+      # anchor proof and a screened S1's window. --self-test first:
+      # it replays crafted regressions, so a guard whose own parser has broken fails here rather
+      # than reporting a clean scan of a source it can no longer read.
+      - name: check-sole-consumer (self-test)
+        run: bash contracts/bridge/aztec/scripts/check-sole-consumer.sh --self-test
+
+      - name: check-sole-consumer
+        run: bash contracts/bridge/aztec/scripts/check-sole-consumer.sh

@@ -9,11 +9,11 @@ import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import type { ExitPort, ExitView } from "../../data/ports"
 import { shortHex } from "../../ui"
-import { renderApp, signIn } from "../../test-utils/app"
+import { clickSignIn, renderApp, signIn } from "../../test-utils/app"
 import type { CollectFailure } from "../../app/context"
 import type { InFlight } from "../../app/useInFlight"
 import { collectable } from "./collect-batch"
-import { PROVING_UNCOLLECTABLE } from "./ExitsScreen"
+import { PROVING_UNCOLLECTABLE, PROVING_UNTIL_FINAL } from "./ExitsScreen"
 
 afterEach(cleanup)
 
@@ -600,26 +600,27 @@ const ticketStates = () =>
 const fact = (term: string) => allReview().getByText(term).nextElementSibling?.textContent
 const owned = (n: number): Spec[] => Array.from({ length: n }, (_, i) => ({ payee: ACCOUNTS.owner, amount: BigInt(i + 1) }))
 
+/** Two ready public exits to the owner and a proving one. */
+const READY_READY_PROVING: ExitStatus[] = ["ready", "ready", "proving"]
+const threeViews = (d: { id: string; token: ExitTicket["token"] }): ExitView[] =>
+	READY_READY_PROVING.map((s, i) => ({
+		key: { deployment: d.id, l2TxHash: L2_TX, messageIndexInTx: i },
+		ticket: { kind: "public", token: d.token, payee: ACCOUNTS.owner, amount: 1n, l2TxHash: L2_TX, messageIndexInTx: i },
+		status: s,
+	}))
+const reasonOf = (b: HTMLElement) => document.getElementById(b.getAttribute("aria-describedby") ?? "")?.textContent ?? null
+
 describe("collect all", () => {
 	// Fails if a page that refuses exits offers a Collect that could only fail at its confirm, or promises a collect.
-	test.each([
-		{ build: "no exit co-signer", patch: { noExitCosigner: true as const } },
-		{ build: "a pin that refuses exits", patch: { pin: PIN_POLICY } },
-	])("a page with $build lists exits but closes Collect and Collect all up front, and promises no collect", async ({ patch }) => {
+	test("a page with no exit co-signer lists exits but closes Collect and Collect all up front, and promises no collect", async () => {
 		const settle = vi.fn()
 		const settleBatch = vi.fn()
-		const status: ExitStatus[] = ["ready", "ready", "proving"]
-		const views = (d: { id: string; token: ExitTicket["token"] }): ExitView[] =>
-			status.map((s, i) => ({
-				key: { deployment: d.id, l2TxHash: L2_TX, messageIndexInTx: i },
-				ticket: { kind: "public", token: d.token, payee: ACCOUNTS.owner, amount: 1n, l2TxHash: L2_TX, messageIndexInTx: i },
-				status: s,
-			}))
+		const status = READY_READY_PROVING
 		const app = renderApp({
 			patch: (s) => ({
 				...s,
-				deployment: { ...s.deployment, ...patch },
-				exits: withViews({ tickets: async () => views(s.deployment), settle, settleBatch }),
+				deployment: { ...s.deployment, noExitCosigner: true },
+				exits: withViews({ tickets: async () => threeViews(s.deployment), settle, settleBatch }),
 			}),
 		})
 		await app.user.click(screen.getByRole("button", { name: "Exits" }))
@@ -638,6 +639,84 @@ describe("collect all", () => {
 		screen.getByText("This page offers no withdrawals to Ethereum. Exits made elsewhere that pay you show here.")
 		expect(settle).not.toHaveBeenCalled()
 		expect(settleBatch).not.toHaveBeenCalled()
+	})
+
+	// Fails if a page whose ragequit the enclave signer co-signs closes Collect for refusing the withdrawals, keeps Collect
+	// or Collect all open while the page's verdict on that signer stands or closed once a check passes, or promises a
+	// collect before Ethereum has finalized the exit's proof.
+	test("where the enclave signer co-signs, the signer's verdict closes Collect and Collect all with its reason, and a passing check reopens them", async () => {
+		const settle = vi.fn()
+		const app = renderApp({
+			build: { pin: PIN_POLICY, signer: true },
+			patch: (s) => ({
+				...s,
+				deployment: { ...s.deployment, claimS1: true },
+				exits: withViews({ tickets: async () => threeViews(s.deployment), settle }),
+			}),
+		})
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		const buttons = () => [...screen.getAllByRole("button", { name: "Collect on Ethereum" }), screen.getByTestId("collect-all")]
+		await waitFor(() => expect(buttons().map(reasonOf)).toEqual([null, null, null]))
+		within(screen.getAllByTestId("exit-row")[2] as HTMLElement).getByText(PROVING_UNTIL_FINAL)
+		screen.getByText("Leaving to Ethereum takes two steps: the exit on Aztec, then collecting it on Ethereum.")
+		app.control.failSigner("SIGNER_UNREACHABLE")
+		await act(async () => app.source.signer?.check())
+		const REASON = "This page could not reach the bridge's enclave signer, or finish checking it in time."
+		await waitFor(() => expect(buttons().map(reasonOf)).toEqual([REASON, REASON, REASON]))
+		within(screen.getByTestId("exits-screen")).getByTestId("signer-stop")
+		app.control.failSigner(null)
+		await act(async () => app.source.signer?.check())
+		await waitFor(() => expect(buttons().map(reasonOf)).toEqual([null, null, null]))
+		expect(screen.queryByTestId("signer-stop")).toBeNull()
+		expect(settle).not.toHaveBeenCalled()
+	})
+
+	// Fails if an exit still waiting, where the enclave signer's policy co-signs only what Ethereum has finalized, says in
+	// its badge or its note that a proof alone lets it be collected, or that an identical exit paid in its place needs its
+	// proof finalized, where only the exit's own does; or if a page whose collect waits for no finality names it.
+	test.each([
+		{ build: "the enclave signer's policy", b: { pin: PIN_POLICY, claimS1: true as const }, final: true },
+		{ build: "no such policy", b: {}, final: false },
+	])(
+		"on a page with $build, a proving exit's badge and note name Ethereum's finality only where its collect waits for it",
+		async ({ b, final }) => {
+			const app = renderApp({
+				build: b,
+				patch: (s) => ({ ...s, exits: withViews({ tickets: async () => threeViews(s.deployment), settle: vi.fn() }) }),
+			})
+			await app.user.click(screen.getByRole("button", { name: "Exits" }))
+			await waitFor(() => expect(screen.getAllByTestId("exit-row").map((r) => r.dataset.status)).toEqual(READY_READY_PROVING))
+			const proving = (screen.getAllByTestId("exit-row")[2] as HTMLElement).textContent ?? ""
+			expect(/Waiting for a finalized epoch proof/.test(proving), proving).toBe(final)
+			expect(/Waiting for an epoch proof/.test(proving), proving).toBe(!final)
+			expect(
+				/its epoch is proven and Ethereum has finalized that proof, .*; if an identical exit was paid in its place, also once that exit's epoch is proven\./.test(
+					proving,
+				),
+				proving,
+			).toBe(final)
+			expect(proving).not.toMatch(/finalized that exit's/)
+			expect(/finalized/.test(proving), proving).toBe(final)
+		},
+	)
+
+	// Fails if the signer's stop on Exits, where a person signed out of the pool can still collect, promises a re-check the
+	// page makes only while signed in and shown, or leaves out collecting, which the verdict closes as well; or if signing
+	// in, which starts that re-check, does not say so.
+	test("signed out, the signer's stop on Exits names collecting and offers Check again in place of a re-check by itself", async () => {
+		const app = renderApp({ build: { pin: PIN_POLICY, signer: true, claimS1: true } })
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		app.control.failSigner("SIGNER_UNREACHABLE")
+		await act(async () => app.source.signer?.check())
+		const stop = () => screen.getByTestId("signer-stop").textContent ?? ""
+		await waitFor(() => expect(stop()).toMatch(/so it sends, claims and collects nothing more for now\./))
+		expect(stop()).toMatch(/Use Check again to check it once more\./)
+		expect(stop()).not.toMatch(/checks again by itself/)
+		await app.user.click(screen.getByRole("button", { name: "Balances" }))
+		await clickSignIn(app.user)
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await waitFor(() => expect(stop()).toMatch(/The page checks again by itself\./))
+		expect(stop()).not.toMatch(/Use Check again/)
 	})
 
 	test("reviews one payee's ready exits, their total and Multicall3's full address, then collects them in one batch from the reviewed sender", async () => {
