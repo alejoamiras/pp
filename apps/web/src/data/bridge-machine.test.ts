@@ -14,6 +14,7 @@ import {
 	type PlainStep,
 	RESUBMITS,
 	showsBridge,
+	verifiedOf,
 } from "./bridge-machine"
 import type { Attempt } from "./ports"
 import { screenMode } from "./screen"
@@ -288,6 +289,24 @@ test("no stop after the handoff offers a send, but an unconfirmed or reverted se
 
 // Fails if Open returns to a single screen that stopped (a failed claim wait, offering only a read) instead of resuming
 // the listed bridge, or to one showing an error record of an earlier attempt under the note's id.
+// Fails if a note's bridge counts as verified on screen when the screen holds only an error record of it, another
+// note's bridge, or an unconfirmed pick; or does not count when a batch pick proves it.
+test("the screen holds a note's bridge verified only as a record with no error, or a batch pick that proves it", () => {
+	const reverted = bridgeReducer(S.submitted(), { type: "record", record: record({ error: "REVERTED" }) })
+	const pick = (state: "bridged" | "unconfirmed") => ({ note: 7n, amount: 5n, state, record: record("mined") }) as const
+	const batch = (state: "bridged" | "unconfirmed"): BridgeMachine => ({
+		...initialBridge,
+		batch: { picks: [pick(state)], recipient, proved: 1, of: 1, l1TxHash: null, running: false },
+	})
+	expect([
+		verifiedOf(S.mined(), "r")?.step,
+		verifiedOf(S.mined(), "other"),
+		verifiedOf(reverted, "r"),
+		verifiedOf(batch("bridged"), "r")?.step,
+		verifiedOf(batch("unconfirmed"), "r"),
+	]).toEqual(["mined", null, null, "mined", null])
+})
+
 test("Open returns to a single screen only while it shows the listed bridge alive, or stopped at its claim", () => {
 	const listed = { id: "r", receipt: undefined }
 	const follow = { code: "RPC_FAILED", during: "mined", offer: "check" } as const

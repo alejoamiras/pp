@@ -82,6 +82,19 @@ export function claimMap<V>(): ClaimMap<V> {
 	}
 }
 
+/** A record as a read returns it, for `readsUnclaimed`. */
+type Read = Pick<BridgeRecordView, "id" | "step" | "receipt">
+
+/**
+ * Whether reads show the bridge `k` unclaimed now under its receipt, as a claim of it requires: claimable in the
+ * journal `views`, or among `recover`'s unclaimed bridges `listed`. A record read claimed is the caller's to weigh.
+ */
+export function readsUnclaimed(views: readonly Read[], listed: readonly Read[], k: Shown): boolean {
+	const at = (reads: readonly Read[], step?: Read["step"]) =>
+		reads.some((v) => v.id === k.id && (step === undefined || v.step === step) && shows(k.receipt, v.receipt))
+	return at(views, "claimable") || at(listed)
+}
+
 /** Whether a screen's record is the listed `row`: the same record, and the row's receipt if it shows one. */
 export const sameRecord = (screen: Shown | null | undefined, row: Shown): boolean =>
 	screen !== null && screen !== undefined && screen.id === row.id && shows(row.receipt, screen.receipt)

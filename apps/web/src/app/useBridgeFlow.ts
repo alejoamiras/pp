@@ -8,6 +8,7 @@ import {
 	type BridgeDriver,
 	createBridgeDriver,
 	createOutstanding,
+	type CheckInput,
 	type Dispatch,
 	type ShownContext,
 	sendsFrom,
@@ -22,6 +23,7 @@ import {
 	bridgeReducer,
 	initialBridge,
 	offerFor,
+	verifiedOf,
 } from "../data/bridge-machine"
 import { BridgeFailure, type UiCode } from "../data/errors"
 import type { Session } from "../data/ports"
@@ -134,8 +136,8 @@ interface CheckDeps {
 	fresh(): AbortSignal
 	run: RefObject<AbortController>
 	subject: BridgeSubject | null
-	/** The record the single screen follows, which Check again waits on again when no note is on screen to read. */
-	record: BridgeRecordView | null
+	/** The screen, for the bridge it holds verified, which only a reading of its fate moves (`CheckInput`). */
+	machine: BridgeMachine
 	setSubject(s: BridgeSubject): void
 	shownNow(): ShownContext
 }
@@ -150,36 +152,39 @@ const UNSEEN_STOP: BridgeEvent = {
 }
 
 /** Check again, which reads the journal and the chain and never proves or sends. */
-function useCheck({ driver, dispatch, settled, fresh, run, subject, record, setSubject, shownNow }: CheckDeps) {
+function useCheck({ driver, dispatch, settled, fresh, run, subject, machine, setSubject, shownNow }: CheckDeps) {
 	const look = useCallback(
-		async (note: PoolNoteView, recipient: string, signal: AbortSignal, shown?: BridgeRecordView) => {
+		async (input: CheckInput, signal: AbortSignal) => {
 			if (!driver) return
-			const record = await driver.check({ note, recipient, ...(shown ? { shown } : {}) }, dispatch, signal)
+			const record = await driver.check(input, dispatch, signal)
 			settled()
 			if (record && !signal.aborted) await driver.follow(record, dispatch, signal)
 		},
 		[driver, dispatch, settled],
 	)
 	return {
-		/** On the bridge on screen. */
+		/** On the bridge on screen: its note, and the bridge it holds verified, or that bridge alone. */
 		check: useCallback(async () => {
-			// A record whose step is no error is a bridge verified on screen, which only a reading of its fate moves.
-			const shown = record !== null && typeof record.step !== "object" ? record : undefined
-			if (subject?.note && subject.recipient !== null) return look(subject.note, subject.recipient, run.current.signal, shown)
-			if (!driver || record === null) return
-			const signal = fresh()
-			dispatch({ type: "record", record })
-			await driver.follow(record, dispatch, signal)
-		}, [driver, dispatch, fresh, subject, record, look, run]),
-		/** On a note the pool shows unconfirmed: opens it as the pool showed it, then reads. */
+			const shown = machine.record ? (verifiedOf(machine, machine.record.id) ?? undefined) : undefined
+			const signal = run.current.signal
+			if (subject?.note && subject.recipient !== null)
+				return look({ note: subject.note, recipient: subject.recipient, ...(shown ? { shown } : {}) }, signal)
+			if (shown) await look({ note: null, recipient: shown.recipient, shown }, signal)
+		}, [machine, subject, look, run]),
+		/**
+		 * On a note the pool shows unconfirmed: opens it as the pool showed it, then reads. A bridge the screen holds
+		 * verified for the note, taken before the reset, opens instead, and only a reading of its fate moves it.
+		 */
 		recheck: useCallback(
 			async (note: PoolNoteView, record: BridgeRecordView) => {
+				const shown = verifiedOf(machine, record.id) ?? undefined
+				const r = shown ?? record
 				const signal = fresh()
-				setSubject({ note, amount: record.amount, recipient: record.recipient, shown: shownNow() })
-				dispatch(UNSEEN_STOP)
-				await look(note, record.recipient, signal)
+				setSubject({ note, amount: r.amount, recipient: r.recipient, shown: shownNow() })
+				dispatch(shown ? { type: "record", record: shown } : UNSEEN_STOP)
+				await look({ note, recipient: r.recipient, ...(shown ? { shown } : {}) }, signal)
 			},
-			[fresh, setSubject, dispatch, look, shownNow],
+			[machine, fresh, setSubject, dispatch, look, shownNow],
 		),
 	}
 }
@@ -485,7 +490,7 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 
 	const send = useSend(driver, dispatch, settled)
 	const { submit, resend, retry } = useSingle({ dispatch, subject, setSubject, run, fresh, send, shownNow, bound })
-	const { check, recheck } = useCheck({ driver, dispatch, settled, fresh, run, subject, record: machine.record, setSubject, shownNow })
+	const { check, recheck } = useCheck({ driver, dispatch, settled, fresh, run, subject, machine, setSubject, shownNow })
 	const batch = useBatch({ driver, dispatch, machine, subject, setSubject, run, fresh, send, settled, following, setPicking, shownNow })
 
 	const claim = useCallback(async () => {

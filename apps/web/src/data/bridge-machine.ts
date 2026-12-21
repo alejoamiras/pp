@@ -442,6 +442,16 @@ const follows = (m: BridgeMachine): boolean =>
 export const showsBridge = (m: BridgeMachine, r: ListedBridge): boolean =>
 	(follows(m) && sameRecord(m.record, r)) || m.batch?.picks.some((p) => provesBridge(p) && sameRecord(p.record, r)) === true
 
+/**
+ * The bridge the screen holds verified for the note whose records go by `id`, or `null`: the single screen's record,
+ * its step no error, or a batch pick that proves it (`provesBridge`). While it stands the note has bridged, so
+ * nothing read of the note alone (an unconfirmed pool row, say) offers to send it again.
+ */
+export function verifiedOf(m: BridgeMachine, id: string): BridgeRecordView | null {
+	if (m.record !== null && m.record.id === id && !isError(m.record.step)) return m.record
+	return m.batch?.picks.find((p): p is BridgedPick => provesBridge(p) && p.record.id === id)?.record ?? null
+}
+
 /** Whether the batch screen holds every one of `rows` as a pick that proves it, each under its receipt. */
 export const holdsBridges = (m: BridgeMachine, rows: readonly ListedBridge[]): boolean => {
 	const shown = m.batch?.picks.filter(provesBridge) ?? []

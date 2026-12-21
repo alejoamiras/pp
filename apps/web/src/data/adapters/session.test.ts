@@ -832,8 +832,28 @@ describe("a claim's handoff", () => {
 		return { ...r, session, ctx, events, seen, claim, follow, revoke: () => (granted = false) }
 	}
 
+	// Fails if a single claim goes out against a message the reads show claimed, or no longer show unclaimed under its
+	// receipt (claimable in the journal, or listed by `recover`), as a batch's chunk is refused: the chain refuses it
+	// only past the handoff, where the page cannot tell it from a claim out.
+	test("a single claim the reads do not show unclaimed under its receipt is refused before the payload or the wallet", async () => {
+		const c = await claimRig()
+		const at = (step: string) => [{ ...RECORD, recipient: { toString: () => RECIPIENT }, step, receipt: RECEIPT }]
+		c.client.records.mockResolvedValue(at("claimed"))
+		await c.claim()
+		c.client.records.mockResolvedValue(at("mined"))
+		c.client.recover.mockResolvedValue([])
+		await c.claim()
+		const stops = c.seen.filter((e) => (e as BridgeEvent).type === "failed")
+		expect(stops.map((e) => (e as { failure: { code: string } }).failure.code)).toEqual(["NOT_CLAIMABLE", "NOT_CLAIMABLE"])
+		expect([c.client.claimPayload.mock.calls.length, c.aztecWallet.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
+		c.client.records.mockResolvedValue(at("claimable"))
+		await c.claim()
+		expect(c.aztecWallet.wallet.sendTx).toHaveBeenCalledOnce()
+	})
+
 	// Fails if a follow or a claim sends another message's receipt cached under the row's id, as a later `recover`
-	// leaves it (a node behind, a reorganisation), or the journal's.
+	// leaves it (a node behind, a reorganisation), or the journal's; or if the claim goes while no read shows the row's
+	// receipt unclaimed.
 	test.each([
 		["another transaction's", { l1TxHash: A32("d1") as Hash }],
 		["its own transaction's, included again at another leaf", { leafIndex: 5n, messageKey: A32("34") as Hex }],
@@ -845,6 +865,10 @@ describe("a claim's handoff", () => {
 		// The row is the bridge `recover` listed first; the journal has no record of it.
 		c.client.records.mockResolvedValue([])
 		await c.follow({ ...RECORD, step: "mined" })
+		await c.claim()
+		expect([c.client.claimPayload.mock.calls.length, c.aztecWallet.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
+		// Once the journal reads the row's receipt claimable, the claim goes with it.
+		c.client.records.mockResolvedValue([{ ...RECORD, recipient: { toString: () => RECIPIENT }, step: "claimable", receipt: RECEIPT }])
 		await c.claim()
 		expect([c.client.waitClaimable.mock.calls[0]?.[0], c.client.claimPayload.mock.calls[0]?.[1]]).toEqual([RECEIPT, RECEIPT])
 		expect(c.aztecWallet.wallet.sendTx).toHaveBeenCalledOnce()

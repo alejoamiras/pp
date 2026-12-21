@@ -176,6 +176,8 @@ function harness(
 		submit: (input: SubmitInput = INPUT, flags: { acceptUncertain?: true } = {}) => driver.submit(input, dispatch, run.signal, flags),
 		check: (recipient: string = RECIPIENT, shown?: BridgeRecordView) =>
 			driver.check({ note: NOTE, recipient, ...(shown ? { shown } : {}) }, dispatch, run.signal),
+		/** Check again on a verified bridge with no note on screen. */
+		checkShown: (shown: BridgeRecordView) => driver.check({ note: null, recipient: shown.recipient, shown }, dispatch, run.signal),
 		claim: (r: BridgeRecordView = CLAIMABLE) => driver.claim(r, dispatch, run.signal),
 		/** A claim under `signal`, as a callback from a run the page already replaced would make. */
 		claimOn: (signal: AbortSignal, r: BridgeRecordView = CLAIMABLE) => driver.claim(r, dispatch, signal),
@@ -1451,10 +1453,11 @@ describe("the bridge driver", () => {
 		expect([h.machine().step, h.machine().phase]).toEqual(["claimable", "ready"])
 	})
 
-	// Fails if Check again on a verified bridge's stop, its note on screen, takes a reading of that note that does not
-	// prove the bridge's fate: an earlier attempt's revert would offer Prove again of the note that bridged, a journal
-	// cleared with recover behind would offer Send again or close the bridge, another message's claim would mark it
-	// claimed. Such a reading puts the bridge back, to be waited on again; only its own claim moves it.
+	// Fails if Check again on a verified bridge's stop takes a reading that does not prove the bridge's fate for its
+	// fate (an earlier attempt's revert would offer Prove again of the note that bridged, a journal cleared with recover
+	// behind Send again or a closed note, another message's claim a claimed screen), or waits on the bridge again, where
+	// its inclusion alone would offer Claim, without the reads showing it unclaimed under its receipt (claimable in the
+	// journal, or listed by recover), as a claim requires. Otherwise it keeps a read-only stop; its own claim ends it.
 	const shown: BridgeRecordView = { ...MINED, id: "r8", nullifier: 8n, receipt: message("a1") }
 	const earlier: BridgeRecordView = {
 		...shown,
@@ -1463,20 +1466,20 @@ describe("the bridge driver", () => {
 		l1TxHash: `0x${"e0".repeat(32)}`,
 		step: { error: "REVERTED" },
 	}
+	const BACK = ["mined", "waiting", undefined]
+	const STOP = [{ error: "NOT_CLAIMABLE" }, "failed", "check"]
+	const CLAIMED = ["claimed", "done", undefined]
+	const claimedBy = (receipt: BridgeRecordView["receipt"]): BridgeRecordView => ({ ...shown, step: "claimed", receipt })
 	test.each([
-		["an earlier attempt's revert", [earlier], "approved", ["mined", "waiting", null]],
-		["a cleared journal, recover behind, the note unspent", [], "approved", ["mined", "waiting", null]],
-		["a cleared journal, recover behind, the note spent", [], "spent", ["mined", "waiting", null]],
-		["another message's claim", [{ ...shown, step: "claimed", receipt: message("a2") }], "spent", ["mined", "waiting", null]],
-		[
-			"its own claim, from a replacement transaction",
-			[{ ...shown, step: "claimed", receipt: message("b1", "a1") }],
-			"spent",
-			["claimed", "done", null],
-		],
+		["an earlier attempt's revert, recover listing the bridge", [earlier], "approved", true, BACK],
+		["an earlier attempt's revert, recover behind", [earlier], "approved", false, STOP],
+		["a cleared journal, recover behind, the note unspent", [], "approved", false, STOP],
+		["a cleared journal, recover behind, the note spent", [], "spent", false, STOP],
+		["another message's claim, recover still listing the bridge", [claimedBy(message("a2"))], "spent", true, STOP],
+		["its own claim, from a replacement transaction", [claimedBy(message("b1", "a1"))], "spent", false, CLAIMED],
 	] as const)(
 		"Check again on a verified bridge's stop, reading %s, moves it only on its own fate",
-		async (_name, journal, status, after) => {
+		async (_name, journal, status, listed, after) => {
 			const h = harness()
 			h.session.waitClaimable = async () => {
 				throw new BridgeFailure("RPC_FAILED")
@@ -1484,12 +1487,51 @@ describe("the bridge driver", () => {
 			await h.resume(shown)
 			expect(h.machine().failure?.offer).toBe("check")
 			h.session.records = async () => [...journal]
+			h.session.recover = async () => (listed ? [{ ...shown, step: "mined" as const }] : [])
 			h.session.notes = async () => [{ ...NOTE, status }]
 			await h.check(RECIPIENT, shown)
 			const m = h.machine()
-			expect([m.step, m.phase, m.failure]).toEqual(after)
+			expect([m.step, m.phase, m.failure?.offer]).toEqual(after)
 			expect(h.session.prove).not.toHaveBeenCalled()
 			expect(h.session.submit).not.toHaveBeenCalled()
 		},
 	)
+
+	// Fails if Check again on a verified bridge with no note on screen waits on it again without the reads showing it
+	// unclaimed, or keeps a stop once they show its own claim.
+	test.each([
+		["recover listing it", [], true, BACK],
+		["recover behind", [], false, STOP],
+		["its own claim", [claimedBy(message("b1", "a1"))], false, CLAIMED],
+		["another message's claim", [claimedBy(message("a2"))], true, STOP],
+	] as const)(
+		"Check again on a verified bridge with no note on screen, reading %s, waits on it only once it stands unclaimed",
+		async (_name, journal, listed, after) => {
+			const h = harness()
+			h.session.waitClaimable = async () => {
+				throw new BridgeFailure("RPC_FAILED")
+			}
+			await h.resume(shown)
+			h.session.records = async () => [...journal]
+			h.session.recover = async () => (listed ? [{ ...shown, step: "mined" as const }] : [])
+			await h.checkShown(shown)
+			const m = h.machine()
+			expect([m.step, m.phase, m.failure?.offer]).toEqual(after)
+		},
+	)
+
+	test("a failed read on a verified bridge's stop leaves a read-only stop naming it", async () => {
+		const h = harness()
+		h.session.waitClaimable = async () => {
+			throw new BridgeFailure("RPC_FAILED")
+		}
+		await h.resume(shown)
+		h.session.recover = async () => {
+			throw new BridgeFailure("RPC_INCONSISTENT")
+		}
+		h.session.records = async () => [earlier]
+		await h.check(RECIPIENT, shown)
+		const f = h.machine().failure
+		expect([f?.code, f?.during, f?.offer]).toEqual(["RPC_INCONSISTENT", "mined", "check"])
+	})
 })

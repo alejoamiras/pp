@@ -60,7 +60,7 @@ import type {
 	SubmitHooks,
 	Timer,
 } from "../ports"
-import { type BridgeKey, bridgeKey, type ReceiptId, sameClaim, shows } from "../receipt"
+import { type BridgeKey, bridgeKey, type ReceiptId, readsUnclaimed, sameClaim, shows } from "../receipt"
 import type { AztecAddress, BridgeRecordView, RecoveredView } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { type AztecDeps, type AztecSend, boundTo, grantedPayload, registerScoped, sendThroughWallet, sponsoredBatch } from "./aztec"
@@ -409,8 +409,8 @@ async function submitBatch(c: Ctx, ps: readonly Proved[], attempts: readonly Att
 }
 
 /**
- * A chunk with a claimed record fails the wallet's simulation past the handoff, where the page cannot
- * tell it from a send, so each record must read unclaimed now with the receipt being claimed: claimable in the
+ * A chunk, or a single claim, with a claimed record fails the wallet's simulation past the handoff, where the page
+ * cannot tell it from a send, so each record must read unclaimed now with the receipt being claimed: claimable in the
  * journal, or among `recover`'s unclaimed bridges. The latter holds over a journal record
  * of an earlier attempt under the same id, which core reads against that attempt's amount and
  * recipient. A journal record read claimed refuses the chunk, since core drops it on that read, even
@@ -428,9 +428,7 @@ async function assertUnclaimed(c: Ctx, chunk: readonly { id: string; receipt: Br
 	if (chunk.some((k) => step(k.id) === "claimed")) throw new BridgeFailure("NOT_CLAIMABLE", { claimed })
 	for (const r of [read, listed]) if (r.status === "rejected") throw r.reason
 	const open = listed.status === "fulfilled" ? listed.value : []
-	const now = (reads: readonly BridgeRecordView[], k: (typeof chunk)[number], step?: "claimable") =>
-		reads.some((v) => v.id === k.id && (step === undefined || v.step === step) && shows(k.receipt, v.receipt))
-	if (chunk.some((k) => !now(views, k, "claimable") && !now(open, k))) throw new BridgeFailure("NOT_CLAIMABLE", { claimed })
+	if (chunk.some((k) => !readsUnclaimed(views, open, k))) throw new BridgeFailure("NOT_CLAIMABLE", { claimed })
 }
 
 async function claimBatch(c: Ctx, ids: readonly string[], on: ClaimHooks, { from, amounts, receipts: shown }: ClaimChecked): Promise<Sent> {
@@ -541,6 +539,7 @@ function stackSession(c: Ctx): Session {
 			const { receipt, recipient } = await knownOrRead(c, id, shown[0])
 			// A read since the record was shown (the pool's own poll) can replace the receipt cached for its transaction.
 			if (recipient !== from || receipt.amount !== amounts[0]) throw new BridgeFailure("NOT_CLAIMABLE")
+			await assertUnclaimed(c, [{ id, receipt }], from)
 			// As in a batch: only an empty sponsor is sure to refuse the fee limit the wallet will declare.
 			await c.client.checkSponsor(0n)
 			const claims = await c.client.claimPayload(s, receipt)

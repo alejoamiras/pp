@@ -14,7 +14,7 @@ import { offerFor, RESUBMITS, readyChunk } from "./bridge-machine"
 import { claimsPerTx } from "./chunks"
 import { BridgeFailure, claimedOf, codeOf, isUserRejection, isWalletRefusal, NothingSent, type UiCode } from "./errors"
 import { parseAztecAddress } from "./parse"
-import { type ClaimMap, claimMap, sameClaim, shows } from "./receipt"
+import { type ClaimMap, claimMap, readsUnclaimed, sameClaim, shows } from "./receipt"
 import type {
 	Attempt,
 	BatchOutcome,
@@ -214,16 +214,15 @@ export interface SubmitInput {
 	recipient: string
 }
 
-export interface CheckInput {
-	note: PoolNoteView
-	/** The attempt's recipient, for `recover` once the journal holds no record of the note. */
-	recipient: string
-	/**
-	 * The verified bridge the screen shows for the note, if any. A reading moves it only when it proves its fate
-	 * (`provesFate`); any other leaves the note's state as it was and puts this record back, to be waited on again.
-	 */
-	shown?: BridgeRecordView
-}
+/**
+ * Check again's subject: a note, with the verified bridge the screen shows for it if any, or that bridge alone when
+ * no note is on screen. `recipient` is the attempt's, for `recover` once the journal holds no record of the note.
+ * A verified bridge moves only on a reading that proves its fate (`provesFate`); otherwise nothing of the reading is
+ * remembered, and the bridge is waited on again only once the reads show it unclaimed (`standing`).
+ */
+export type CheckInput =
+	| { note: PoolNoteView; recipient: string; shown?: BridgeRecordView }
+	| { note: null; recipient: string; shown: BridgeRecordView }
 
 /** The main form's bridge: an amount, from whichever notes the selection picks. */
 export interface BatchInput {
@@ -621,11 +620,11 @@ async function reread(st: State, a: Attempt, emit: Dispatch, signal: AbortSignal
  * that lands after any Submit has started is dropped before it is remembered or shown, since that
  * Submit owns the note and the screen, and so is one that lands after a later Check again started.
  * A failed read changes no stop: it is pressed on stops after the send too, where a stop of its own would
- * offer a send, so the screen keeps its stop and its actions, the failure as the latest notice.
+ * offer a send, so the screen keeps its stop and its actions, the failure as the latest notice. On a verified
+ * bridge it is that bridge's read-only stop, as `standing`'s.
  */
 async function check(st: State, input: CheckInput, dispatch: Dispatch, signal: AbortSignal): Promise<BridgeRecordView | null> {
-	const n = input.note.commitment
-	if (st.active.has(n)) return null
+	if (input.note !== null && st.active.has(input.note.commitment)) return null
 	const recipient = parseAztecAddress(input.recipient)
 	if (recipient === null) {
 		dispatch({ type: "refused", code: "RECIPIENT_INVALID" })
@@ -634,18 +633,46 @@ async function check(st: State, input: CheckInput, dispatch: Dispatch, signal: A
 	const looks = ++st.looks
 	const seq = st.seq
 	const stale = () => signal.aborted || st.seq !== seq || st.looks !== looks
-	let event: BridgeEvent
+	let event: BridgeEvent | null
 	try {
-		const found = await checkAttempt(st.deps.session, n, recipient)
-		if (stale()) return null
-		const { shown } = input
-		event = shown && !provesFate(shown, found) ? { type: "record", record: shown } : foundEvent(st, found, n)
+		event = await reading(st, input, recipient, stale)
 	} catch (err) {
-		if (!stale()) dispatch({ type: "refused", code: codeOf(err) ?? "RPC_FAILED" })
-		return null
+		if (stale()) return null
+		const code = codeOf(err) ?? "RPC_FAILED"
+		if (input.shown) event = failure(code, "mined")
+		else {
+			dispatch({ type: "refused", code })
+			return null
+		}
 	}
+	if (event === null) return null
 	dispatch(event)
 	return event.type === "record" ? event.record : null
+}
+
+/** Check again's reading of `input` as an event for the screen, or `null` once `stale`. */
+async function reading(st: State, input: CheckInput, recipient: AztecAddress, stale: () => boolean): Promise<BridgeEvent | null> {
+	const { note, shown } = input
+	if (note === null) return standing(st, input.shown, stale)
+	const found = await checkAttempt(st.deps.session, note.commitment, recipient)
+	if (stale()) return null
+	return !shown || provesFate(shown, found) ? foundEvent(st, found, note.commitment) : standing(st, shown, stale)
+}
+
+/**
+ * Where a verified bridge stands when no reading proved its fate: its own claim read in the journal (`sameClaim`,
+ * to its recipient at its amount) ends it; reads that show it unclaimed under its receipt (`readsUnclaimed`, as a
+ * claim requires) put it back, to be waited on again; anything else, another claim read under its id included,
+ * keeps a read-only stop. Its inclusion alone would offer Claim of a message perhaps consumed elsewhere.
+ */
+async function standing(st: State, shown: BridgeRecordView, stale: () => boolean): Promise<BridgeEvent | null> {
+	const [views, listed] = await Promise.all([st.deps.session.records(), st.deps.session.recover(shown.recipient)])
+	if (stale()) return null
+	const claimed = views.filter((v) => v.id === shown.id && v.step === "claimed")
+	const own = claimed.find((v) => v.recipient === shown.recipient && v.amount === shown.amount && sameClaim(shown.receipt, v.receipt))
+	if (own) return { type: "record", record: own }
+	if (claimed.length === 0 && readsUnclaimed(views, listed, shown)) return { type: "record", record: shown }
+	return failure("NOT_CLAIMABLE", "mined")
 }
 
 async function prepareAndProve(st: State, a: Attempt, dispatch: Dispatch, signal: AbortSignal): Promise<Proved> {

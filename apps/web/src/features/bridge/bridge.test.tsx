@@ -1044,6 +1044,74 @@ describe("stops and blocks", () => {
 		expect(screen.queryByRole("button", { name: "Prove again" })).toBeNull()
 	})
 
+	// Fails if Check again on a verified bridge's stop, with its journal record gone and recover behind (as after a claim
+	// elsewhere, which drops both), waits on the bridge again: its inclusion alone would offer Claim of a message perhaps
+	// consumed. It keeps a read-only stop until the reads show the bridge unclaimed.
+	test("a wait for Aztec that fails, then a cleared journal and recover behind, keeps a read-only stop until recover lists it", async () => {
+		let fails = true
+		let behind = false
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({
+				waitClaimable: (record, signal) =>
+					fails ? Promise.reject(new BridgeFailure("RPC_FAILED")) : session.waitClaimable(record, signal),
+				records: async () => (behind ? [] : session.records()),
+				recover: async (to) => (behind ? [] : session.recover(to)),
+			})),
+		)
+		await submit(app)
+		await expectStop("RPC_FAILED", "The bridge stopped", "Check again")
+		behind = true
+		fails = false
+		await app.user.click(shown().getByRole("button", { name: "Check again" }))
+		await expectStop("NOT_CLAIMABLE", "The bridge stopped", "Check again")
+		behind = false
+		await app.user.click(shown().getByRole("button", { name: "Check again" }))
+		act(() => app.control.advance(6))
+		await screen.findByRole("button", { name: "Claim on Aztec" })
+	})
+
+	// Fails if Balances' Check again, on a note the pool reads unconfirmed while the bridge screen holds its verified
+	// bridge, starts from an unconfirmed stop offering Send again, or the note row offers Send again: the note bridged.
+	test("Balances' Check again on a note read unconfirmed while its bridge is verified on screen never offers Send again", async () => {
+		let fails = true
+		let lagging = false
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({
+				waitClaimable: (record, signal) =>
+					fails ? Promise.reject(new BridgeFailure("RPC_FAILED")) : session.waitClaimable(record, signal),
+				records: async () => {
+					const all = await session.records()
+					if (!lagging) return all
+					return all.map((r) => ({
+						id: r.id,
+						nullifier: r.nullifier,
+						recipient: r.recipient,
+						amount: r.amount,
+						step: "submitted" as const,
+					}))
+				},
+				recover: async (to) => (lagging ? [] : session.recover(to)),
+				notes: async () =>
+					(await session.notes()).map((n) => (lagging && n.commitment === NOTE ? { ...n, status: "approved" as const } : n)),
+			})),
+		)
+		await submit(app)
+		await expectStop("RPC_FAILED", "The bridge stopped", "Check again")
+		lagging = true
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		await waitFor(() => noteRow(NOTE).getByText("We can't see your transaction yet"))
+		expect(noteRow(NOTE).queryByRole("button", { name: "Send again" })).toBeNull()
+		await app.user.click(noteRow(NOTE).getByRole("button", { name: "Check again" }))
+		await expectStop("NOT_CLAIMABLE", "The bridge stopped", "Check again")
+		lagging = false
+		fails = false
+		await app.user.click(shown().getByRole("button", { name: "Check again" }))
+		act(() => app.control.advance(6))
+		await screen.findByRole("button", { name: "Claim on Aztec" })
+	})
+
 	// Fails if Check again on a bridge reopened with no note on screen (its note no longer listed) does nothing, or if
 	// Open on a stopped wait shows the dead stop again instead of following the record anew.
 	test.each(["Check again", "Open"] as const)(
