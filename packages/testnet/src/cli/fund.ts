@@ -9,7 +9,8 @@
 // deployer's live balance against them again before each send. A fork run funds fresh keys from the
 // fork's own ETH, so the limits only show in its quote. Each top-up carries the gas limit and fee caps it
 // was checked at, and the nonce the snapshot gives it, so a transaction that lands after the snapshot makes
-// it fail rather than repeat; none is signed while the next block's base fee is above those caps.
+// it fail rather than repeat. None is signed while the next block's base fee, as the latest block implies
+// it, is above those caps; a fee that rises after that check can still leave a top-up waiting, at its caps.
 import { createPublicClient } from "viem"
 import { l1AddressOf } from "../accounts"
 import { topUpLimitOf } from "../funding"

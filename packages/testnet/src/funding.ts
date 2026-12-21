@@ -184,8 +184,10 @@ export function topUpLimitOf(maxTopUps: string | undefined): bigint {
 	return wei
 }
 
-/** `limit`: the run's spending limit, {@link topUpLimitOf}'s. */
-/** `sent`: the most the run's earlier sends can cost, their gas at its signed caps included. */
+/**
+ * `sent`: the most the run's earlier sends can cost, their gas at its signed caps included; `limit`: the run's
+ * spending limit, {@link topUpLimitOf}'s.
+ */
 export type SpendCheck = { start: bigint; now: bigint; sent: bigint; amount: bigint; gasCost: bigint; limit: bigint }
 
 /**
