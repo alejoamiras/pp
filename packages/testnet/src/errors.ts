@@ -96,9 +96,10 @@ export class GuardError extends Error {
 }
 
 /**
- * The refusals that can come after a run first holds key material, as the README lists them. Every other
- * refusal comes before it; of these, only `funds` (a live `fund`, `fund-sponsor`), `fund-sponsor`'s `journal`, `deploy`'s
- * `node`, and `tee-register`'s and `cosign-settle`'s per-send checks can follow a send.
+ * The refusals that can come after a run first holds key material, as the README lists them; every other
+ * refusal comes before it. One of these can also follow transactions the run already sent, for example
+ * `deploy`'s `fees` and `node`, a live `fund`'s `funds`, `fund-sponsor`'s `journal`, and the per-send checks of
+ * `tee-register`, `deploy-tee-registry` and `cosign-settle`; the run's own lines and journal say what was sent.
  */
 export const AFTER_KEY_READ = [
 	"account",

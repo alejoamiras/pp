@@ -209,15 +209,14 @@ read has signed and sent nothing. These refusals can also come after it, and the
   enforcement on) or, under `--pay sender`, the L2 deployer cannot (it holds less than one claim's fee limit,
   or, for a claim to itself, less than two less the amount).
 
-Each comes before the run signs anything, except `funds`, `fund-sponsor`'s `journal` and `deploy`'s `node`: a
-live `fund`'s `funds` can follow top-ups it already sent, each named by its `funded` line; `deploy`'s `node` can
-follow the L2 transactions it already signed (its account, the ASP registry, missing classes, paid in Fee Juice)
-and leave its journal, so a rerun is refused (`journal`) until the owner resolves it; `fund-sponsor`'s `funds` can
-follow its mints and approval, named by its `minted` and `approved` lines, and its `journal` can follow its
-own deposit, named by its `deposited` line, when that deposit then leaves the chain. `tee-register`'s and
-`deploy-tee-registry`'s refusals after the key read can follow transactions they already sent, each named by its `mined`
-line; a `tee-register` rerun on a fresh attestation skips the certificates already cached, and a `deploy-tee-registry`
-rerun is refused (`journal`).
+A refusal after the key read can follow transactions the run already sent. For example: `deploy`'s `fees`, after
+the L2 transactions and L1 sends it already made, and its `node`, after its L2 transactions (its account, the ASP
+registry, missing classes, paid in Fee Juice); a live `fund`'s `funds`, after earlier top-ups; `fund-sponsor`'s
+`funds`, after its mints and approval, and its `journal`, after its own deposit when that deposit then leaves the
+chain; and the per-send checks of `tee-register`, `deploy-tee-registry` and `cosign-settle`. The run's own lines
+(`mined`, `funded`, `minted`, `approved`, `deposited`) and its journal say what was sent. A `deploy` that leaves its
+journal is refused on a rerun (`journal`) until the owner resolves it; a `tee-register` rerun on a fresh attestation
+skips the certificates already cached, and a `deploy-tee-registry` rerun is refused (`journal`).
 
 | Command | Keys | Does |
 |---|---|---|
