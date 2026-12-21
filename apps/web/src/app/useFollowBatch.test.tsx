@@ -4,7 +4,7 @@ import { afterEach, expect, test, vi } from "vitest"
 import type { BridgeDriver, Dispatch } from "../data/bridge-driver"
 import type { BatchPick, BridgeEvent, BridgeMachine } from "../data/bridge-machine"
 import type { BridgeRecordView } from "../data/stack-types"
-import { useFollowBatch } from "./useBridgeFlow"
+import { type FollowWait, useFollowBatch } from "./useBridgeFlow"
 
 afterEach(cleanup)
 
@@ -29,7 +29,7 @@ test("a pick read again under another receipt is waited on anew, and the earlier
 		driver: { followBatch } as unknown as BridgeDriver,
 		dispatch,
 		run: { current: new AbortController() },
-		following: { current: new Set<string>() },
+		following: { current: new Map<bigint, FollowWait>() },
 	}
 	const hook = renderHook((p: BatchPick) => useFollowBatch({ ...deps, machine: machine(p) }), { initialProps: pick("waiting", "a1") })
 	hook.rerender(pick("ready", "a1"))
@@ -39,5 +39,31 @@ test("a pick read again under another receipt is waited on anew, and the earlier
 	answers[0]?.(ready)
 	expect(dispatch).not.toHaveBeenCalled()
 	answers[1]?.(ready)
+	expect(dispatch).toHaveBeenCalledWith(ready)
+})
+
+// Fails if a pick read back under a receipt it was waited on under earlier in the run, after a wait under another (a
+// failed chunk's reread, then a reading that restores it), is never waited on again, or if an earlier wait still lands.
+test("a pick read back under an earlier receipt is waited on again, and only that latest wait's answer reaches it", () => {
+	const answers: Dispatch[] = []
+	const followBatch = vi.fn(async (_picks: readonly BatchPick[], on: Dispatch) => void answers.push(on))
+	const dispatch = vi.fn((_e: BridgeEvent) => {})
+	const deps = {
+		driver: { followBatch } as unknown as BridgeDriver,
+		dispatch,
+		run: { current: new AbortController() },
+		following: { current: new Map<bigint, FollowWait>() },
+	}
+	const hook = renderHook((p: BatchPick) => useFollowBatch({ ...deps, machine: machine(p) }), { initialProps: pick("waiting", "a1") })
+	hook.rerender(pick("ready", "a1"))
+	hook.rerender(pick("waiting", "a2"))
+	hook.rerender(pick("waiting", "a1"))
+	const receipts = followBatch.mock.calls.map(([picks]) => picks.map((p) => p.record?.receipt))
+	expect(receipts).toEqual([[message("a1")], [message("a2")], [message("a1")]])
+	const ready: BridgeEvent = { type: "picks", picks: [{ note: 1n, claim: "ready" }] }
+	answers[0]?.(ready)
+	answers[1]?.(ready)
+	expect(dispatch).not.toHaveBeenCalled()
+	answers[2]?.(ready)
 	expect(dispatch).toHaveBeenCalledWith(ready)
 })

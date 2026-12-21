@@ -14,6 +14,7 @@ import {
 	type Notice,
 	type Offer,
 	type PickState,
+	provesBridge,
 	stalls,
 } from "./bridge-machine"
 import { chainName } from "./chain"
@@ -242,7 +243,7 @@ const STEPS_AT: Record<Exclude<BatchStage, "stopped">, readonly [StepStatus, Ste
 
 function stoppedSteps(m: BridgeMachine, picks: readonly BatchPick[]): readonly [StepStatus, StepStatus, StepStatus] {
 	if (m.failure?.during === "preparing") return ["failed", "todo", "todo"]
-	return picks.some((p) => p.state === "bridged" || p.state === "claimed") ? ["done", "done", "current"] : ["done", "failed", "todo"]
+	return picks.some(provesBridge) ? ["done", "done", "current"] : ["done", "failed", "todo"]
 }
 
 /** A batch's three steps: every proof, its one Ethereum transaction, then the claim. */

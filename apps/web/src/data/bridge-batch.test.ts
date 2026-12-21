@@ -11,7 +11,7 @@ import { ACCOUNTS, L1_BLOCK_SECONDS, LABELS } from "./fixtures/seed"
 import { fixtureSessions, nullifierOf } from "./fixtures/session"
 import { createWorld, type KeyValue } from "./fixtures/world"
 import { batchStage, pickActions } from "./model"
-import type { Attempt, BatchPort, L1TxState } from "./ports"
+import type { Attempt, BatchPort, L1TxState, Sent } from "./ports"
 import { holdsOf, readPool } from "./reconcile"
 import { screenMode } from "./screen"
 import { createSendLock } from "./send-lock"
@@ -827,13 +827,32 @@ describe("a bridge of several notes", () => {
 		expect(p.picks().map((x) => x.claim)).toEqual(Array(4).fill("ready"))
 		const [a, b, c, d] = p.picks() as [BatchPick, BatchPick, BatchPick, BatchPick]
 		p.dispatch({ type: "picks", picks: [{ note: a.note, state: "claimed", ...(a.record ? { record: a.record } : {}) }] })
-		p.outstanding.claims.set(b.record?.id as string, `0x${"cc".repeat(32)}`)
+		p.outstanding.claims.set(b.record as BridgeRecordView, `0x${"cc".repeat(32)}`)
 
 		const claim = vi.spyOn(p.batchPort, "claim")
 		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
 		expect(claim.mock.calls.map(([ids]) => ids)).toEqual([[c.record?.id, d.record?.id]])
 		expect(p.picks().map((x) => x.state)).toEqual(["claimed", "bridged", "claimed", "claimed"])
 		expect(p.control.state().sent.aztec).toBe(1)
+	})
+
+	// Fails if a claim chunk left pending frees its records for the page's next driver, as after a sign-out and back,
+	// so a batch read back waits on them again and sends their claim a second time.
+	test("a claim chunk left pending holds its records across a sign-out: read back, they show pending and are never sent again", async () => {
+		const p = await page()
+		await p.bridge(160n * USDC)
+		await followed(p)
+		const claim = vi.spyOn(p.batchPort, "claim").mockResolvedValueOnce({ txHash: "0xdd", status: "dropped" } as Sent)
+		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
+		expect(p.picks().map((x) => [x.claim, x.claimTx])).toEqual(Array(2).fill(["pending", "0xdd"]))
+		p.dispatch({ type: "picks", picks: p.picks().map((x) => ({ note: x.note, claim: "waiting" as const })) })
+		const again = p.again()
+		const following = again.followBatch(p.picks(), p.dispatch, p.signal)
+		p.control.advance(6)
+		await following
+		await again.claimBatch(p.picks(), p.dispatch, p.signal)
+		expect(p.picks().map((x) => [x.claim, x.claimTx])).toEqual(Array(2).fill(["pending", "0xdd"]))
+		expect(claim).toHaveBeenCalledTimes(1)
 	})
 
 	// Fails if a chunk of a deployment whose claims publish an S1 carries as many claims as one without, leaving the S1's
@@ -1163,6 +1182,43 @@ describe("a bridge of several notes", () => {
 		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
 		expect(batchStage(p.machine())).toBe("claimed")
 	})
+
+	// Fails if Check again reads a verified pick unconfirmed, offering Send again for a note that bridged, on a reading
+	// that shows nothing of its bridge while recover misses its event and a pool behind reads its note unspent: no
+	// record of it left here, or its open record read without the receipt.
+	test.each(["no record left", "an open record read without its receipt"] as const)(
+		"a verified pick read again with %s and its note unspent stays bridged, unread, with Check again",
+		async (reading) => {
+			const p = await page()
+			await p.bridge(160n * USDC)
+			await followed(p)
+			const a = p.picks()[0] as BatchPick
+			const [recover, read, held] = [
+				p.session.recover.bind(p.session),
+				p.session.records.bind(p.session),
+				p.session.notes.bind(p.session),
+			]
+			vi.spyOn(p.session, "recover").mockImplementation(async (to) => (await recover(to)).filter((r) => r.id !== a.record?.id))
+			vi.spyOn(p.session, "notes").mockImplementation(async () =>
+				(await held()).map((n) => (n.commitment === a.note ? { ...n, status: "approved" as const } : n)),
+			)
+			if (reading === "no record left")
+				p.world.update((s) => {
+					for (const r of s.bridges) if (r.id === a.record?.id) r.forgotten = true
+				})
+			else
+				vi.spyOn(p.session, "records").mockImplementation(async () =>
+					(await read()).map((v) => {
+						if (v.id !== a.record?.id) return v
+						const { receipt: _, ...rest } = v
+						return { ...rest, step: "mined" as const }
+					}),
+				)
+			await p.driver.checkPick(a, ACCOUNTS.aztec, p.dispatch, p.signal)
+			const now = p.picks()[0] as BatchPick
+			expect([now.state, now.claim, pickActions(now)]).toEqual(["bridged", "unread", ["check"]])
+		},
+	)
 
 	test("notes whose messages become ready an Aztec block apart are offered together, in one claim and one approval", async () => {
 		const p = await page()

@@ -1366,4 +1366,30 @@ describe("the bridge driver", () => {
 		await h.claim()
 		expect(h.session.claim).toHaveBeenCalledTimes(1)
 	})
+
+	// Fails if a claim left pending holds its record under another receipt read since, as after a reorganisation
+	// included the bridge again, showing that claim's hash; or if one it may be, under its own receipt or under a
+	// receipt the page did not know at either end, is sent again.
+	const message = (n: string) => ({ l1TxHash: `0x${n.repeat(32)}`, messageKey: `0x${n.repeat(32)}` }) as BridgeRecordView["receipt"]
+	test.each([
+		["its own receipt", "a1", "a1", true],
+		["another receipt, read since", "a1", "a2", false],
+		["no receipt shown, so any", null, "a2", true],
+		["a receipt, read since without one", "a1", null, true],
+	] as const)("a claim left pending under %s holds the record, or not", async (_name, claimed, read, held) => {
+		const under = (n: string | null): BridgeRecordView =>
+			n ? { ...CLAIMABLE, step: "mined", receipt: message(n) } : { ...CLAIMABLE, step: "mined" }
+		const h = harness({ claim: async (): Promise<Sent> => ({ txHash: "0xdd", status: "dropped" }) })
+		h.atClaimable()
+		await h.claim(under(claimed))
+		h.supersede()
+		const seen = h.events.length
+		await h.follow(under(read))
+		expect(h.events.slice(seen).filter((e) => e.type === "claim-pending")).toEqual(
+			held ? [{ type: "claim-pending", txHash: "0xdd" }] : [],
+		)
+		h.atClaimable()
+		await h.claim(under(read))
+		expect(h.session.claim).toHaveBeenCalledTimes(held ? 1 : 2)
+	})
 })

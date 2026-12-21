@@ -85,12 +85,16 @@ export type BridgedPick = BatchPick & { record: BridgeRecordView }
 const bridgedPick = (p: BatchPick): p is BridgedPick => p.state === "bridged" && p.record !== undefined
 
 /**
- * A pick's amount wherever the screen shows it: once bridged or claimed, its record's, which its claim
- * mints; otherwise the amount it was picked for, which a resend binds. A spent-elsewhere pick's record
- * only shows that its note was consumed, so its amount is no part of this bridge.
+ * Whether the pick proves its bridge exists: bridged or claimed, with the record read so. Any other pick's
+ * record (an unconfirmed one's, even verified; a spent-elsewhere one's) proves nothing of this bridge.
  */
-export const pickAmount = (p: BatchPick): bigint =>
-	p.state === "bridged" || p.state === "claimed" ? (p.record?.amount ?? p.amount) : p.amount
+export const provesBridge = (p: BatchPick): p is BridgedPick => (p.state === "bridged" || p.state === "claimed") && p.record !== undefined
+
+/**
+ * A pick's amount wherever the screen shows it: once it proves its bridge, its record's, which its claim
+ * mints; otherwise the amount it was picked for, which a resend binds.
+ */
+export const pickAmount = (p: BatchPick): bigint => (provesBridge(p) ? p.record.amount : p.amount)
 
 /** A pick that keeps its settled batch stopped: not sent, unconfirmed, spent elsewhere, or its claim's readiness unread. */
 export const stalls = (p: BatchPick): boolean =>
@@ -395,15 +399,15 @@ export function bridgeReducer(s: BridgeMachine, e: BridgeEvent): BridgeMachine {
 
 type ListedBridge = Pick<BridgeRecordView, "id" | "receipt">
 
-/** Whether the screen shows the listed bridge `r` already, as its record or a batch pick, under the row's receipt. */
-export const showsBridge = (m: BridgeMachine, r: ListedBridge): boolean =>
-	sameRecord(m.record, r) || m.batch?.picks.some((p) => sameRecord(p.record, r)) === true
-
 /**
- * Whether the batch screen holds every one of `rows` as a bridge, each under its receipt; a pick still unconfirmed
- * there would hide that it has bridged since.
+ * Whether the screen shows the listed bridge `r` already, under the row's receipt: as its record, or as a batch
+ * pick that proves it (`provesBridge`); one still unconfirmed there would hide that it has bridged since.
  */
+export const showsBridge = (m: BridgeMachine, r: ListedBridge): boolean =>
+	sameRecord(m.record, r) || m.batch?.picks.some((p) => provesBridge(p) && sameRecord(p.record, r)) === true
+
+/** Whether the batch screen holds every one of `rows` as a pick that proves it, each under its receipt. */
 export const holdsBridges = (m: BridgeMachine, rows: readonly ListedBridge[]): boolean => {
-	const shown = m.batch?.picks.filter((p) => p.state === "bridged" || p.state === "claimed") ?? []
+	const shown = m.batch?.picks.filter(provesBridge) ?? []
 	return rows.every((r) => shown.some((p) => sameRecord(p.record, r)))
 }

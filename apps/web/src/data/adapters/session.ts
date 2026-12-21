@@ -60,7 +60,7 @@ import type {
 	SubmitHooks,
 	Timer,
 } from "../ports"
-import { type ReceiptId, receiptKey, shows } from "../receipt"
+import { type BridgeKey, bridgeKey, type ReceiptId, shows } from "../receipt"
 import type { AztecAddress, BridgeRecordView, RecoveredView } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { type AztecDeps, type AztecSend, boundTo, grantedPayload, registerScoped, sendThroughWallet, sponsoredBatch } from "./aztec"
@@ -193,8 +193,8 @@ interface Ctx {
 	asset: Address
 	/** What a session's deposit is bound to; `null` where the build offers none. */
 	deposit: Pick<DepositDeps, "manifest" | "terms"> | null
-	/** Receipts by `knownKey`: one id can carry receipts of several messages of its note. */
-	known: Map<string, Known>
+	/** Receipts by bridge and receipt: one id can carry receipts of several messages of its note. */
+	known: Map<BridgeKey, Known>
 	proofs: WeakMap<Proved, { spend: PreparedBridgeSpend; attempt: Attempt }>
 	timing: ClientTiming
 	warm: () => Promise<void>
@@ -232,7 +232,7 @@ function registration(
 	}
 }
 
-const knownKey = (id: string, r: ReceiptId) => `${id} ${receiptKey(r)}`
+const knownKey = (id: string, receipt: ReceiptId): BridgeKey => bridgeKey({ id, receipt })
 
 async function records(c: Ctx): Promise<BridgeRecordView[]> {
 	const views = (await c.client.records(c.s)).map(appView)

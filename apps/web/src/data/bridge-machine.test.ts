@@ -231,3 +231,14 @@ test("the screen holds a listed bridge only under the row's receipt", () => {
 	expect([showsBridge(single, row("a1")), showsBridge(single, row("a2")), showsBridge(batch, row("a2"))]).toEqual([true, false, false])
 	expect([holdsBridges(batch, [row("a1")]), holdsBridges(batch, [row("a2")])]).toEqual([true, false])
 })
+
+// Fails if Open returns to a batch screen whose pick of the listed bridge does not prove it, as an uncertain outcome
+// carrying the verified record the adapter read after it leaves the pick unconfirmed, hiding that it has bridged.
+test("Open returns to a batch pick of the listed bridge only once the pick proves it, bridged or claimed", () => {
+	const message = (n: string) => ({ l1TxHash: `0x${n.repeat(32)}`, messageKey: `0x${n.repeat(32)}` }) as BridgeRecordView["receipt"]
+	const record = { id: "r1", nullifier: 9n, recipient, amount: 5n, step: "mined", receipt: message("a1") } as BridgeRecordView
+	const at = (state: string) =>
+		({ ...initialBridge, batch: { picks: [{ note: 1n, amount: 5n, state, record }] } }) as unknown as BridgeMachine
+	const states = ["unconfirmed", "open", "closed", "bridged", "claimed"]
+	expect(states.map((s) => showsBridge(at(s), { id: "r1", receipt: message("a1") }))).toEqual([false, false, false, true, true])
+})

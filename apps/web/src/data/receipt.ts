@@ -13,7 +13,59 @@ export const receiptKey = (r: ReceiptId): string => `${r.l1TxHash.toLowerCase()}
 export const shows = (shown: ReceiptId | undefined, read: ReceiptId | undefined): boolean =>
 	shown === undefined || (read !== undefined && receiptKey(shown) === receiptKey(read))
 
-type Shown = Pick<BridgeRecordView, "id" | "receipt">
+/** A record as a screen shows it: its id, and its receipt once verified. */
+export type Shown = Pick<BridgeRecordView, "id" | "receipt">
+
+/** One bridge under one receipt: a record's id and the receipt it shows, or none. Only `bridgeKey` makes one. */
+export type BridgeKey = string & { readonly __brand: "BridgeKey" }
+
+export const bridgeKey = (r: { readonly id: string; readonly receipt?: ReceiptId | undefined }): BridgeKey =>
+	`${r.id} ${r.receipt ? receiptKey(r.receipt) : ""}` as BridgeKey
+
+/**
+ * Per-bridge state, put and read by record. An entry put under a receipt answers for that receipt only; one put
+ * under none answers for every receipt of its id, and a record shown under none is answered by any entry of its id:
+ * a receipt unknown at either end may be the one, so it holds rather than frees.
+ */
+export interface BridgeMap<V> {
+	has(r: Shown): boolean
+	/** The entry answering for `r`; `undefined` when none does. */
+	get(r: Shown): V | undefined
+	set(r: Shown, value: V): void
+	/** Removes the entry put under `r`'s own receipt, or under none when `r` shows none. */
+	delete(r: Shown): void
+	readonly size: number
+}
+
+export function bridgeMap<V>(): BridgeMap<V> {
+	const byId = new Map<string, Map<string, V>>()
+	const exact = (r: Shown) => (r.receipt ? receiptKey(r.receipt) : "")
+	const found = (r: Shown): [V] | null => {
+		const under = byId.get(r.id)
+		if (!under || under.size === 0) return null
+		if (!r.receipt) return [under.values().next().value as V]
+		for (const k of [exact(r), ""]) if (under.has(k)) return [under.get(k) as V]
+		return null
+	}
+	return {
+		has: (r) => found(r) !== null,
+		get: (r) => found(r)?.[0],
+		set(r, value) {
+			const under = byId.get(r.id) ?? new Map<string, V>()
+			byId.set(r.id, under.set(exact(r), value))
+		},
+		delete(r) {
+			const under = byId.get(r.id)
+			under?.delete(exact(r))
+			if (under?.size === 0) byId.delete(r.id)
+		},
+		get size() {
+			let n = 0
+			for (const under of byId.values()) n += under.size
+			return n
+		},
+	}
+}
 
 /** Whether a screen's record is the listed `row`: the same record, and the row's receipt if it shows one. */
 export const sameRecord = (screen: Shown | null | undefined, row: Shown): boolean =>
