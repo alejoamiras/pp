@@ -1062,10 +1062,54 @@ describe("a bridge of several notes", () => {
 		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
 		await waitFor(() => noteRow(B).getByText("Bridge in progress"))
 		expect(noteRow(B).queryByRole("button", { name: "Bridge to Aztec" })).toBeNull()
+		const main = mainEntry().getByRole("button", { name: "Bridge to Aztec" })
+		expect([disabled(main), reasonOf(main)]).toEqual([
+			true,
+			"A note listed here has a bridge on the bridge screen. Finish it there first.",
+		])
 		await waitFor(() => noteRow(A).getByText("We can't see your transaction yet"))
 		await app.user.click(noteRow(A).getByRole("button", { name: "Check again" }))
 		await waitFor(() => expect(stage()).toBe("waiting"))
 		expect(screen.queryByText("We can't see your transaction yet")).toBeNull()
+	})
+
+	// Fails if a Balances Check again on a note whose batch pick could not read Aztec does nothing: the pick offers Check
+	// again, and the row's press is that pick's.
+	test("a Balances Check again on a note whose batch pick could not read Aztec checks that pick", async () => {
+		let failed = false
+		let lagging = false
+		const app = await home(
+			storeWith(B60),
+			sessionWith((session) => ({
+				waitClaimable: (id, signal) => {
+					if (failed) return session.waitClaimable(id, signal)
+					failed = true
+					return Promise.reject(new BridgeFailure("RPC_FAILED"))
+				},
+				records: async () =>
+					(await session.records()).map((r) =>
+						lagging && r.nullifier === nullifierOf(A)
+							? { id: r.id, nullifier: r.nullifier, recipient: r.recipient, amount: r.amount, step: "submitted" as const }
+							: r,
+					),
+				recover: async (to) => (await session.recover(to)).filter((r) => !lagging || r.nullifier !== nullifierOf(A)),
+				notes: async () =>
+					(await session.notes()).map((n) => (lagging && n.commitment === A ? { ...n, status: "approved" as const } : n)),
+			})),
+		)
+		await openMain(app, "160")
+		await submit(app)
+		await waitFor(() => expect(app.control.state().sent.l1).toBe(1))
+		act(() => app.control.advance(6))
+		await waitFor(() => pickRow(A).getByText("Bridged; could not check Aztec"))
+		const before = stage()
+		lagging = true
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		await waitFor(() => noteRow(A).getByText("We can't see your transaction yet"))
+		lagging = false
+		await app.user.click(noteRow(A).getByRole("button", { name: "Check again" }))
+		await waitFor(() => expect(stage()).toBe("claimable"))
+		expect(before).not.toBe("claimable")
 	})
 
 	test("after a claim fails, a retried claim that may have gone out shows as pending, not as the old failure", async () => {

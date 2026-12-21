@@ -85,15 +85,21 @@ export function claimMap<V>(): ClaimMap<V> {
 /** A record as a read returns it, for `readsUnclaimed`. */
 type Read = Pick<BridgeRecordView, "id" | "step" | "receipt" | "recipient" | "amount">
 
+/** A read of the bridge `k`: under its id and receipt, to its recipient at its amount. With no receipt shown, the
+ * recipient and amount alone tell it from another attempt's record under its id. */
+const readOf = (k: Omit<Read, "step">) => (v: Read) =>
+	v.id === k.id && v.recipient === k.recipient && v.amount === k.amount && shows(k.receipt, v.receipt)
+
+/** Whether the journal `views` read the bridge `k` claimable. */
+export const readsClaimable = (views: readonly Read[], k: Omit<Read, "step">): boolean =>
+	views.some((v) => v.step === "claimable" && readOf(k)(v))
+
 /**
- * Whether reads show the bridge `k` unclaimed now under its receipt, to its recipient at its amount, as a claim of it
- * requires: claimable in the journal `views`, or among `recover`'s unclaimed bridges `listed`. With no receipt shown,
- * the recipient and amount alone tell it from another attempt's record under its id. A record read claimed is the
- * caller's to weigh.
+ * Whether reads show the bridge `k` unclaimed now, as a claim of it requires: claimable in the journal `views`, or
+ * among `recover`'s unclaimed bridges `listed`. A record read claimed is the caller's to weigh.
  */
 export function readsUnclaimed(views: readonly Read[], listed: readonly Read[], k: Omit<Read, "step">): boolean {
-	const of = (v: Read) => v.id === k.id && v.recipient === k.recipient && v.amount === k.amount && shows(k.receipt, v.receipt)
-	return views.some((v) => v.step === "claimable" && of(v)) || listed.some(of)
+	return readsClaimable(views, k) || listed.some(readOf(k))
 }
 
 /** Whether a screen's record is the listed `row`: the same record, and the row's receipt if it shows one. */

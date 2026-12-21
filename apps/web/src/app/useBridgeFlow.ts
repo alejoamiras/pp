@@ -396,14 +396,16 @@ function useHeld({ machine, subject, picking, verdict, check, openAndCheck, chec
 			[machine, screen, openAndCheck, check, checkPick],
 		),
 		/**
-		 * Whether the screen holds the bridge of the pool note `commitment` verified: the single screen's record for its
-		 * own note, or a batch pick that proves it. While it does, nothing read of the note alone starts another bridge.
+		 * Whether the screen holds verified a bridge of the note whose nullifier is `nullifier` (`PoolState.nullifiers`):
+		 * the single screen's record, with or without its note on screen, or a batch pick that proves it. While it does,
+		 * nothing read of the note alone starts another bridge of it.
 		 */
 		holds: useCallback(
-			(commitment: bigint) =>
-				(subject?.note?.commitment === commitment && machine.record !== null && verifiedOf(machine, machine.record.id) !== null) ||
-				machine.batch?.picks.some((p) => p.note === commitment && provesBridge(p)) === true,
-			[machine, subject],
+			(nullifier: bigint | undefined) =>
+				nullifier !== undefined &&
+				((machine.record?.nullifier === nullifier && verifiedOf(machine, machine.record.id) !== null) ||
+					machine.batch?.picks.some((p) => provesBridge(p) && p.record.nullifier === nullifier) === true),
+			[machine],
 		),
 	}
 }

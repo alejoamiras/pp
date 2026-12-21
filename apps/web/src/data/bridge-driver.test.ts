@@ -1351,6 +1351,38 @@ describe("the bridge driver", () => {
 		expect(h.sent).toEqual([])
 	})
 
+	// Fails if a single claim whose check read its own claim stops on the context that changed meanwhile: that read
+	// deleted the claimed record, so no later read shows the claim, and the stop would offer Claim of a claimed bridge.
+	test("a single claim that read its own claim before the wallet ends it though the context changed meanwhile", async () => {
+		const h = harness()
+		h.session.claim = vi.fn(() => {
+			CHANGES.aztec(h.ctx)
+			return Promise.reject(new BridgeFailure("NOT_CLAIMABLE", { claimed: ["r1"] }))
+		})
+		h.atClaimable()
+		await h.claim()
+		expect([h.machine().step, h.machine().phase, h.machine().failure]).toEqual(["claimed", "done", null])
+		expect(h.sent).toEqual([])
+	})
+
+	// Fails if Check again after a refused claim puts the bridge back claimable on recover's listing alone: recover reads
+	// it mined, and a claimable record skips the wait and offers Claim, which the same reads refuse again.
+	test.each([
+		["only recover lists it", [], ["mined", "waiting"]],
+		["the journal reads it claimable", [CLAIMABLE], ["claimable", "ready"]],
+	] as const)("Check again after a refused claim puts the bridge back at the stage read when %s", async (_name, journal, after) => {
+		const h = harness()
+		h.session.claim = vi.fn(() => Promise.reject(new BridgeFailure("NOT_CLAIMABLE", { claimed: [] })))
+		h.atClaimable()
+		await h.claim()
+		const shown = h.machine().record as BridgeRecordView
+		expect([shown.step, h.machine().failure?.offer]).toEqual(["claimable", "check"])
+		h.session.records = async () => [...journal]
+		h.session.recover = async () => [{ ...shown, step: "mined" as const }]
+		await h.checkShown(shown)
+		expect([h.machine().step, h.machine().phase]).toEqual(after)
+	})
+
 	test("a send whose wallet request is still out when the session changes blocks its note under the next one until it settles", async () => {
 		const h = harness()
 		h.hold("wallet")
@@ -1568,10 +1600,14 @@ describe("the bridge driver", () => {
 			h.session.records = async () => {
 				throw new BridgeFailure("RPC_FAILED")
 			}
-			await h.check(RECIPIENT, sent)
-		} else await h.checkShown(sent)
-		const f = h.machine().failure
-		expect([f?.during, f?.offer]).toEqual(["submitted", "check"])
+		}
+		// Check again on the stop it leaves, which stands at submitted, keeps that stage.
+		for (let press = 0; press < 2; press++) {
+			if (way === "note") await h.check(RECIPIENT, h.machine().record as BridgeRecordView)
+			else await h.checkShown(h.machine().record as BridgeRecordView)
+			const f = h.machine().failure
+			expect([f?.during, f?.offer]).toEqual(["submitted", "check"])
+		}
 	})
 
 	// Fails if Check again forgets a claim its first reading saw: the journal deletes a claimed record on the read that
@@ -1592,6 +1628,23 @@ describe("the bridge driver", () => {
 		h.session.notes = async () => [{ ...NOTE, status: "spent" }]
 		await h.check(RECIPIENT, shown)
 		expect([h.machine().step, h.machine().phase, h.machine().failure?.offer]).toEqual(STOP)
+	})
+
+	// Fails if a failed journal read counts as an empty journal while recover lists the bridge: the journal's reading of
+	// its claim outranks a recover listing, which can lag behind the claim, so the stop stays and names the failed read.
+	test("Check again keeps a verified bridge's stop when its journal read fails and recover lists it", async () => {
+		const h = harness()
+		h.session.waitClaimable = async () => {
+			throw new BridgeFailure("RPC_FAILED")
+		}
+		await h.resume(shown)
+		h.session.records = async () => {
+			throw new BridgeFailure("RPC_INCONSISTENT")
+		}
+		h.session.recover = async () => [{ ...shown, step: "mined" as const }]
+		await h.checkShown(shown)
+		const f = h.machine().failure
+		expect([h.machine().phase, f?.code, f?.offer]).toEqual(["failed", "RPC_INCONSISTENT", "check"])
 	})
 
 	// Fails if a failed recover read hides the journal's reading of the bridge's own claim.

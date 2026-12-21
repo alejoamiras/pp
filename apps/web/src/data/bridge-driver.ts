@@ -14,7 +14,7 @@ import { offerFor, RESUBMITS, readyChunk } from "./bridge-machine"
 import { claimsPerTx } from "./chunks"
 import { BridgeFailure, claimedOf, codeOf, isUserRejection, isWalletRefusal, NothingSent, type UiCode } from "./errors"
 import { parseAztecAddress } from "./parse"
-import { type ClaimMap, claimMap, readsUnclaimed, sameClaim, shows } from "./receipt"
+import { type ClaimMap, claimMap, readsClaimable, readsUnclaimed, sameClaim, shows } from "./receipt"
 import type {
 	Attempt,
 	BatchOutcome,
@@ -684,8 +684,9 @@ async function standing(st: State, shown: BridgeRecordView, stale: () => boolean
 	if (own) return { type: "record", record: own }
 	if (read.status === "rejected") throw read.reason
 	if (listed.status === "rejected") throw listed.reason
-	if (claimed.length === 0 && readsUnclaimed(views, listed.value, shown)) return { type: "record", record: shown }
-	return bridgeStop("NOT_CLAIMABLE", shown)
+	if (claimed.length > 0 || !readsUnclaimed(views, listed.value, shown)) return bridgeStop("NOT_CLAIMABLE", shown)
+	// `recover` lists a bridge whose message is mined; only the journal's reading says it is claimable now.
+	return { type: "record", record: { ...shown, step: readsClaimable(views, shown) ? "claimable" : "mined" } }
 }
 
 async function prepareAndProve(st: State, a: Attempt, dispatch: Dispatch, signal: AbortSignal): Promise<Proved> {
@@ -850,13 +851,16 @@ async function sendClaim(
 }
 
 /**
- * A single claim the reads refused before the wallet (`NOT_CLAIMABLE` while claiming; past the handoff a failure is
- * pending or declined): `own`, its own claim read claimed, ends it; any other refusal is a read-only stop, since
- * Claim again would meet the same reads.
+ * A single claim that failed before the wallet. `own`, its own claim read claimed by the check before the payload,
+ * ends it whatever the failure names (the context can change meanwhile): that read deleted the claimed record, so no
+ * later read shows it. Any other refusal of that check (`NOT_CLAIMABLE` while claiming; past the handoff a failure is
+ * pending or declined) is a read-only stop, since Claim again would meet the same reads.
  */
 function refusedClaim(event: BridgeEvent, own: boolean): BridgeEvent {
-	if (event.type !== "failed" || event.failure.code !== "NOT_CLAIMABLE" || event.failure.during !== "claiming") return event
-	return own ? { type: "claimed" } : failure("NOT_CLAIMABLE", "mined")
+	if (event.type !== "failed") return event
+	if (own) return { type: "claimed" }
+	if (event.failure.code !== "NOT_CLAIMABLE" || event.failure.during !== "claiming") return event
+	return failure("NOT_CLAIMABLE", "mined")
 }
 
 async function claim(st: State, record: BridgeRecordView, dispatch: Dispatch, signal: AbortSignal): Promise<void> {

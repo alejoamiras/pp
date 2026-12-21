@@ -11,7 +11,7 @@ import type { BridgeRecordView, PoolNoteView } from "../../data/stack-types"
 import { codeOf, messageOf, UNCERTAIN_WORST_CASE } from "../../data/errors"
 import { bridgeFinished, type NoteRow, poolNotesView } from "../../data/model"
 import type { Session } from "../../data/ports"
-import { isUnread, type PoolState } from "../../data/reconcile"
+import { GONE, isUnread, type PoolState } from "../../data/reconcile"
 import {
 	ActionButton,
 	Amount,
@@ -102,7 +102,9 @@ function MainBridge({ pool }: { pool: PoolState }) {
 	const awaiting = data !== undefined && awaitsApproval(data)
 	const empty = awaiting ? AWAITING_APPROVAL : data?.max === 0n ? messageOf("NOTE_NOT_BRIDGEABLE") : undefined
 	const failed = figure.isError ? say(codeOf(figure.error) ?? "RPC_FAILED") : undefined
-	const reason = block ?? failed ?? empty
+	// The pool, behind, can list a note whose bridge the screen holds verified as free; Submit could pick it again.
+	const held = pool.notes.some((n) => !GONE.has(n.status) && bridge.holds(pool.nullifiers.get(n.commitment)))
+	const reason = block ?? (held ? HELD_NOTE : undefined) ?? failed ?? empty
 	return (
 		<div data-testid="bridge-main" className="grid gap-1.5">
 			<ActionButton
@@ -126,6 +128,7 @@ function MainBridge({ pool }: { pool: PoolState }) {
 }
 
 const AWAITING_APPROVAL = "Nothing to bridge yet: a note can be bridged once the pool approves it."
+const HELD_NOTE = "A note listed here has a bridge on the bridge screen. Finish it there first."
 
 /** A record whose transaction the RPC holds unmined, or that went through unread: its hash, and no send meanwhile. */
 function InFlightNote({ record }: { record: BridgeRecordView }) {
@@ -230,7 +233,7 @@ function NoteAction({ row, pool }: { row: NoteRow; pool: PoolState }) {
 	if (inFlight) return <InFlightNote record={inFlight} />
 	if (pool.sending.has(note.commitment)) return <SendingNote />
 	if (uncertain) return <UncertainNote note={note} record={uncertain} />
-	if (bridge.holds(note.commitment)) return <BridgedNote />
+	if (bridge.holds(pool.nullifiers.get(note.commitment))) return <BridgedNote />
 	if (row.blocked) return <p className="text-xs text-ink-3">{row.blocked}</p>
 	const open = () => {
 		bridge.open(note)
@@ -247,7 +250,8 @@ function NoteItem({ row, pool, left }: { row: NoteRow; pool: PoolState; left?: s
 	const { source, bridge } = useApp()
 	const { note } = row
 	const c = note.commitment
-	const said = pool.inFlight.has(c) || pool.sending.has(c) || pool.uncertain.has(c) || bridge.holds(c) || row.blocked
+	const held = bridge.holds(pool.nullifiers.get(c))
+	const said = pool.inFlight.has(c) || pool.sending.has(c) || pool.uncertain.has(c) || held || row.blocked
 	return (
 		<li
 			data-testid="note-row"
