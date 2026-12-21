@@ -6,6 +6,7 @@ import { MAX_L2_TO_L1_MSGS_PER_TX, MAX_NOTE_HASHES_PER_TX, MAX_NULLIFIERS_PER_TX
 import type { Fr } from "@aztec-labs/foundation/curves/bn254"
 import type { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import type { Tx } from "@aztec-labs/stdlib/tx"
 import { noteHashNonce, uniqueNoteHash } from "@pp/bridge-spec/aztec/notes"
 import { spendNullifier } from "@pp/tee-policy/binder"
 import { siloedLabelledNote } from "@pp/tee-policy/notes"
@@ -24,6 +25,15 @@ export type SimulatedMessage = { contractAddress: AztecAddress; message: { recip
  * again at send), its note hashes and its L2→L1 messages, each in the transaction's order.
  */
 export type SimulatedEffects = { nullifiers: readonly Fr[]; noteHashes: readonly Fr[]; l2ToL1Msgs: readonly SimulatedMessage[] }
+
+/** What a simulation's or a proof's kernel output (`Tx["data"]`) reports of its transaction's effects, as the builder reads them. */
+export const simulatedEffectsOf = (
+	p: Pick<Tx["data"], "getNonEmptyNullifiers" | "getNonEmptyNoteHashes" | "getNonEmptyL2ToL1Msgs">,
+): SimulatedEffects => ({
+	nullifiers: p.getNonEmptyNullifiers(),
+	noteHashes: p.getNonEmptyNoteHashes(),
+	l2ToL1Msgs: p.getNonEmptyL2ToL1Msgs(),
+})
 
 /** A simulation's effects as plain values, copied in one synchronous step so no later change of the caller's reaches them. */
 export type Effects = {

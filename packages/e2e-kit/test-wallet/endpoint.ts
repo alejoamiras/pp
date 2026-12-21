@@ -1,8 +1,8 @@
 /**
  * The frame's wallet endpoint. The SDK's handler answers an app's calls through `callbacks.getWallet`, and the suite's
- * control hook answers `sealValidityRequest` through that same function and the same steps, taken with the SDK's own
- * helpers: the method must be on `WalletSchema` and its arguments pass its parameter schema; the answer, carried as the
- * handler sends it, then passes its result schema, as the app's side of the SDK checks it.
+ * control hook answers `sealValidityRequest` and `sealSpendRequest` through that same function and the same steps, taken
+ * with the SDK's own helpers: the method must be on `WalletSchema` and its arguments pass its parameter schema; the
+ * answer, carried as the handler sends it, then passes its result schema, as the app's side of the SDK checks it.
  */
 import type { ChainInfo } from "@aztec-labs/aztec.js/account"
 import { WalletSchema } from "@aztec-labs/aztec.js/wallet"
@@ -19,7 +19,7 @@ import {
 	type IframeConnectionConfig,
 	IframeConnectionHandler,
 } from "@aztec-labs/wallet-sdk/iframe/handlers"
-import { SEAL_VALIDITY_REQUEST, type SealValidityResult } from "@pp/bridge-core/wallet-schema"
+import { SEAL_VALIDITY_REQUEST, type SealSpendResult, type SealValidityResult, SPEND_SEAL_REQUEST } from "@pp/bridge-core/wallet-schema"
 import { APP_ID } from "./profile"
 
 /** One call as an app makes it through the SDK: the handler's dispatch to `wallet`, then the app side's check of the answer. */
@@ -37,7 +37,9 @@ export function walletEndpoint(config: IframeConnectionConfig, callbacks: Iframe
 	const handler = new IframeConnectionHandler(config, callbacks)
 	// The handler gives getWallet the chain info as the app's message carried it: JSON, not field elements.
 	const carried = JSON.parse(jsonStringify(chainInfo)) as ChainInfo
-	const sealValidityRequest = async (draft: string, tee: string): Promise<SealValidityResult> =>
-		(await dispatch(await callbacks.getWallet(APP_ID, carried), SEAL_VALIDITY_REQUEST, [draft, tee])) as SealValidityResult
-	return { handler, sealValidityRequest }
+	const call = async (type: string, args: unknown[]) => dispatch(await callbacks.getWallet(APP_ID, carried), type, args)
+	const sealValidityRequest = async (draft: string, tee: string) =>
+		(await call(SEAL_VALIDITY_REQUEST, [draft, tee])) as SealValidityResult
+	const sealSpendRequest = async (intent: string, tee: string) => (await call(SPEND_SEAL_REQUEST, [intent, tee])) as SealSpendResult
+	return { handler, sealValidityRequest, sealSpendRequest }
 }

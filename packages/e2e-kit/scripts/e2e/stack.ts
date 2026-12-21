@@ -2,9 +2,10 @@
  * The local stack under a stack-mode run. `up` starts local-stack's CLI with `--keep` as a process
  * group of its own, logging to `<state>/stack.log`, and returns once the stack is ready, having
  * written `<state>/stack.json` (the group, the manifest, the seeded accounts' anvil indices) and
- * `<state>/wallet/handle.json` (what the test wallet build reads: the node, the chain, the L1 RPC
- * and the enclave pin). `down` ends that group only while it is still the one this state dir
- * started, which `<state>/stack.pid` records from the moment of the spawn
+ * `<state>/wallet/handle.json` (what the test wallet build reads: the node, the chain, the L1 RPC,
+ * the enclave pin, the validity link and whether the generation names a policy signer). `down`
+ * ends that group only while it is still the one this state dir started, which `<state>/stack.pid`
+ * records from the moment of the spawn
  * (`scripts/e2e/stack-owner.ts`). SIGTERM lets the CLI tear down every group it
  * started in order, so the grace is long; SIGKILL is the last resort, and those groups still end with the CLI.
  * Once the stack is ready `up` also writes `<state>/stack-owned.json`, the ports its services hold.
@@ -22,13 +23,13 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseStackManifest, type StackManifest } from "@pp/bridge-core/stack-manifest"
 import { ANVIL_ACCOUNTS, anvilKey } from "@pp/bridge-core/sandbox"
-import { teePinOf } from "@pp/bridge-core/tee-pin"
 import { getAddress } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { type StackRun, stackRun, stackRunFile } from "../../env"
 import { loopbackPorts, ownedPorts } from "./owned"
 import { untilReady } from "./stack-log"
 import { abandonBoot, recordGroup, stopStack } from "./stack-owner"
+import { walletHandleOf } from "./wallet-handle"
 
 const CLI = fileURLToPath(import.meta.resolve("@pp/local-stack/cli"))
 /** Longer than the CLI's slowest teardown; its boot steps also finish before a signal takes effect. */
@@ -95,9 +96,7 @@ async function up(stateDir: string, pageOrigin: string | undefined): Promise<voi
 		const { manifest, rollupVersion } = await checkedManifest(manifestPath)
 		const account = (address: string) => ({ address: getAddress(address), index: anvilIndexOf(address) })
 		const run: StackRun = { pgid, manifestPath, circuitsDir, accounts: { user: account(user), sender: account(sender) } }
-		const pin = teePinOf(manifest)
-		const tee = pin ? { deployment: pin.deployment, pin: pin.pin } : null
-		const handle = { nodeUrl: manifest.aztecNode, l1ChainId: manifest.chainId, rollupVersion, l1Rpc: manifest.l1Rpc, tee }
+		const handle = walletHandleOf(manifest, rollupVersion)
 		writeFileSync(f.walletHandle, JSON.stringify(handle))
 		writeFileSync(f.run, JSON.stringify(run, null, 2))
 		writeFileSync(f.owned, JSON.stringify(ownedPorts(loopbackPorts([handle, manifest])), null, 2))

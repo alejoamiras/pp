@@ -4,7 +4,7 @@
  * RPCs. The profile only DECORATES a standard wallet; every bridge transaction still runs through
  * the stock `BaseWallet` path, which is what the suite is testing the app against.
  */
-import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
+import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import {
 	getContractInstanceFromInstantiationParams,
 	type InteractionWaitOptions,
@@ -15,15 +15,23 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { SendOptions } from "@aztec-labs/aztec.js/wallet"
 import { SPONSORED_FPC_SALT } from "@aztec-labs/constants"
 import { SponsoredFPCContract } from "@aztec-labs/noir-contracts.js/SponsoredFPC"
+import type { CompleteAddress } from "@aztec-labs/stdlib/contract"
+import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import { type ExecutionPayload, PendingTxReceipt, type Tx } from "@aztec-labs/stdlib/tx"
 import { EmbeddedWallet } from "@aztec-labs/wallets/embedded"
 import { deriveNuloAccountKeys } from "@nulo-sh/wallet-crypto"
+import { labelledTokenArtifact, tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
 import { rollupEndpointsOf } from "@pp/bridge-core/generation-bindings"
 import { type DeploymentTeePin, readTeePin } from "@pp/bridge-core/tee-pin"
-import type { SealValidityResult } from "@pp/bridge-core/wallet-schema"
+import { creationOf, simulatedEffectsOf, validityLinkOf } from "@pp/bridge-core/validity-request"
+import type { SealSpendResult, SealValidityResult } from "@pp/bridge-core/wallet-schema"
 import { sealRequest } from "@pp/tee-seal"
+import { heldNotes } from "./debug-notes"
 import type { Seed, TestWalletIdentity, TestWalletProfile } from "./profile"
+import { type SealSpendDeps, type SpendSetup, type SpendSimulation, SpendSeals, sealSpend } from "./seal-spend"
 import { BridgeKeys, type ConsentRequest, sealValidity } from "./seal-validity"
+import { type SpendConfig, spendConfigOf } from "./spend-config"
+import { SpendSends } from "./spend-sends"
 
 const unsupported = (method: string) => new Error(`Unsupported wallet method: ${method}`)
 
@@ -46,6 +54,10 @@ export class TestWallet extends EmbeddedWallet {
 	private readonly registeredTokens = new Set<string>()
 	private readonly bridgeKeys = new BridgeKeys()
 	private teePin: DeploymentTeePin | null = null
+	private spend: SpendConfig = { manifest: null, policy: false, l1: null }
+	private readonly spendSeals = new SpendSeals()
+	/** The send-time check; `null` unless the generation names a policy signer. */
+	private sends: SpendSends | null = null
 	private imported = 0
 
 	static async createFor(profile: TestWalletProfile, identity: TestWalletIdentity): Promise<TestWallet> {
@@ -54,6 +66,8 @@ export class TestWallet extends EmbeddedWallet {
 		wallet.observeSubmissions()
 		wallet.profile = profile
 		wallet.teePin = identity.tee && identity.l1Rpc !== null ? { ...identity.tee, l1Rpc: identity.l1Rpc } : null
+		wallet.spend = spendConfigOf(identity)
+		wallet.sends = wallet.spendSends()
 		// A wallet on a network with a sponsor knows the SponsoredFPC — a dApp names it as payer and
 		// never registers it. The local network pre-deploys it at the protocol salt.
 		const sponsor = await getContractInstanceFromInstantiationParams(SponsoredFPCContract.artifact, {
@@ -61,6 +75,11 @@ export class TestWallet extends EmbeddedWallet {
 		})
 		await wallet.registerContract(sponsor, SponsoredFPCContract.artifact)
 		return wallet
+	}
+
+	/** What a spend takes from the run this wallet booted for: its link's deployment, its policy flag and its L1 reads. */
+	get spendConfig(): SpendConfig {
+		return this.spend
 	}
 
 	/** Registers the Schnorr account a seed derives to; the suite deployed it in Node. Only a `dedicated` seed's
@@ -140,6 +159,81 @@ export class TestWallet extends EmbeddedWallet {
 		})
 	}
 
+	sealSpendRequest(intent: string, tee: string): Promise<SealSpendResult> {
+		if (this.profile !== "full") throw unsupported("sealSpendRequest")
+		return sealSpend(intent, tee, this.spendDeps(), this.spendSeals)
+	}
+
+	private spendDeps(): SealSpendDeps {
+		return {
+			setup: this.spendSetup(),
+			endpoints: () => rollupEndpointsOf(this.aztecNode),
+			readPin: (i, enclave) => readTeePin(i, enclave),
+			consent: (c) => this.consent(c),
+			held: async () => (await this.getAccounts()).map((a) => a.item.toString()),
+			nhkOf: (account) => this.bridgeKeys.nhkOf(account),
+			completeAddressOf: (account) => this.registeredAccount(account),
+			simulate: (payload, from, bridge) => this.simulateSpend(payload, from, bridge),
+			notes: (token, owner) => heldNotes(this.pxe.debug, token, owner),
+			node: this.aztecNode,
+			seal: sealRequest,
+			now: () => Date.now(),
+		}
+	}
+
+	/** The run's deployment as a spend reads it; `null` when the run pins no enclave, deploys no bridge or names no L1 RPC. */
+	private spendSetup(): SpendSetup | null {
+		const { manifest, l1 } = this.spend
+		if (!this.teePin || !manifest?.bridge || !l1) return null
+		const { hub, token, portal } = manifest.bridge
+		return {
+			pin: this.teePin,
+			bridge: { hub, token, portal },
+			link: (rollupVersion) => validityLinkOf({ manifest, rollupVersion, reader: l1(), node: this.aztecNode }),
+			creation: (core, t0, anchor) => creationOf(this.aztecNode, l1(), core, t0, anchor),
+		}
+	}
+
+	/** The send-time check of a policy generation; `null` on any other. */
+	private spendSends(): SpendSends | null {
+		if (!this.spend.policy) return null
+		const setup = this.spendSetup()
+		const l1 = this.spend.l1
+		if (!setup || !l1) throw new Error("test wallet: a policy generation needs its link, its enclave pin and an L1 RPC")
+		return new SpendSends({
+			hub: AztecAddress.fromStringUnsafe(setup.bridge.hub),
+			token: AztecAddress.fromStringUnsafe(setup.bridge.token),
+			teeRegistry: setup.pin.pin.teeRegistry,
+			l1,
+			node: this.aztecNode,
+			kept: this.spendSeals.kept,
+			now: () => Date.now(),
+		})
+	}
+
+	private async registeredAccount(account: AztecAddress): Promise<CompleteAddress> {
+		const found = (await this.pxe.getRegisteredAccounts()).find((a) => a.address.equals(account))
+		if (!found) throw new Error("test wallet: no such account")
+		return found
+	}
+
+	/** `payload` simulated from `from`, once the PXE holds the hub and the token: the node's instances, registered if missing. */
+	private async simulateSpend(payload: ExecutionPayload, from: AztecAddress, bridge: SpendSetup["bridge"]): Promise<SpendSimulation> {
+		for (const [address, artifact] of [
+			[bridge.hub, tokenBridgeHubArtifact],
+			[bridge.token, labelledTokenArtifact],
+		] as const) {
+			const at = AztecAddress.fromStringUnsafe(address)
+			if ((await this.getContractMetadata(at)).instance) continue
+			const instance = await this.aztecNode.getContract(at)
+			if (!instance) throw new Error("test wallet: the node serves no instance the spend calls")
+			await this.registerContract(instance, artifact)
+		}
+		const simulation = await this.simulateTx(payload, { from })
+		const p = simulation.publicInputs
+		return { anchor: p.constants.anchorBlockHeader, effects: simulatedEffectsOf(p), offchainEffects: simulation.offchainEffects }
+	}
+
 	/** The suite stands in for the user: every request is recorded, and approved unless a denial is armed. */
 	private consent(c: ConsentRequest): Promise<boolean> {
 		this.consents.push(c)
@@ -149,33 +243,45 @@ export class TestWallet extends EmbeddedWallet {
 	}
 
 	/** The hand-off to the node is where the fees are final — the SDK completes them after `sendTx`'s
-	 *  options — so that is where a submission is recorded. Observation only, unless the suite armed
-	 *  a drop: then the recorded transaction is not forwarded at all. */
+	 *  options — so that is where a submission is recorded, once a policy generation's send-time check
+	 *  passed it. Observation only, unless the suite armed a drop: then the recorded transaction is not
+	 *  forwarded at all. */
 	private observeSubmissions(): void {
 		const node = this.aztecNode
 		const observed = new Proxy(node, {
 			get: (target, prop, receiver) => {
 				if (prop !== "sendTx") return Reflect.get(target, prop, receiver)
 				return async (tx: Tx) => {
-					const gas = tx.getGasSettings()
-					this.submitted.push({
-						hash: tx.getTxHash().toString(),
-						feeLimit: gas.getFeeLimit().toBigInt(),
-						daGas: Number(gas.gasLimits.daGas),
-						l2Gas: Number(gas.gasLimits.l2Gas),
-					})
-					if (this.dropNextSubmission) {
-						this.dropNextSubmission = false
-						return
-					}
-					return (Reflect.get(target, "sendTx", target) as (t: Tx) => Promise<void>)(tx)
+					const forward = () => this.forward(target, tx)
+					return this.sends ? this.sends.submit(tx, forward) : forward()
 				}
 			},
 		})
 		;(this as unknown as { aztecNode: unknown }).aztecNode = observed
 	}
 
-	override async sendTx<W extends InteractionWaitOptions = undefined>(
+	private async forward(node: AztecNode, tx: Tx): Promise<void> {
+		const gas = tx.getGasSettings()
+		this.submitted.push({
+			hash: tx.getTxHash().toString(),
+			feeLimit: gas.getFeeLimit().toBigInt(),
+			daGas: Number(gas.gasLimits.daGas),
+			l2Gas: Number(gas.gasLimits.l2Gas),
+		})
+		if (this.dropNextSubmission) {
+			this.dropNextSubmission = false
+			return
+		}
+		await node.sendTx(tx)
+	}
+
+	/** On a policy generation, every send runs under the send-time check (`SpendSends`). */
+	override sendTx<W extends InteractionWaitOptions = undefined>(payload: ExecutionPayload, opts: SendOptions<W>): Promise<SendReturn<W>> {
+		if (!this.sends) return this.sendAsBuilt(payload, opts)
+		return this.sends.send(payload, opts, () => this.sendAsBuilt(payload, opts))
+	}
+
+	private async sendAsBuilt<W extends InteractionWaitOptions = undefined>(
 		payload: ExecutionPayload,
 		opts: SendOptions<W>,
 	): Promise<SendReturn<W>> {
