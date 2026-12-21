@@ -14,7 +14,12 @@ import { FIXTURE_ASSET } from "./seed"
 import type { World } from "./world"
 
 /** In the 6-decimal fixture asset: 1 at least, 1,000 at most, and a 0.5% fee. */
-export const FIXTURE_DEPOSIT = { minAmount: 1_000_000n, maxValue: 1_000_000_000n, feeBps: 50n } as const
+export const FIXTURE_DEPOSIT = {
+	minAmount: 1_000_000n,
+	maxValue: 1_000_000_000n,
+	listCaps: { valueCap: 100_000_000_000n, labelCap: 2000 },
+	feeBps: 50n,
+} as const
 
 interface Intent {
 	readonly steps: readonly DepositStep[]
@@ -123,6 +128,7 @@ export function fixtureDeposit(c: Ctx, live: () => void): DepositPort {
 	return {
 		token: FIXTURE_ASSET,
 		maxValue: FIXTURE_DEPOSIT.maxValue,
+		listCaps: FIXTURE_DEPOSIT.listCaps,
 		quote,
 		async prepare(value) {
 			const q = await quote(value)

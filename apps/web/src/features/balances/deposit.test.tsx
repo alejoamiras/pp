@@ -42,6 +42,17 @@ async function review(user: ReturnType<typeof renderApp>["user"], amount: string
 }
 
 describe("mint and deposit", () => {
+	// Fails if the own pool's dialog offers a deposit without saying that its test list stops approving others' deposits
+	// at either cap, past which a deposit still lands and is never approved.
+	test("states the test list's caps on others' deposits, and that a deposit past either lands but is never approved", async () => {
+		await openDialog()
+		const caps = dialog().getByTestId("deposit-caps").textContent ?? ""
+		expect(caps).toMatch(/at most 2000 deposits/)
+		expect(caps).toMatch(/100000 USDC in all/)
+		expect(caps).toMatch(/lands in the pool but is never approved/)
+		expect(caps).toMatch(/can't tell how much of either is left/)
+	})
+
 	test("refuses above the maximum and below the minimum before any wallet prompt", async () => {
 		const { user, control } = await openDialog()
 		dialog().getByText("At most 1000 USDC per deposit.")

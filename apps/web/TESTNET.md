@@ -160,7 +160,9 @@ A balance needs two things:
   the owner, one MetaMask prompt each: a mint of the test token it lacks, the entrypoint's approval
   (a reset to 0 first when an old allowance is left) and the deposit. The mock ASP approves the note
   within about 3 minutes (a 12 s scan, one post per 120 s, then a Sepolia block), until others' approved deposits reach the file's totals; the owners' are
-  always approved. pool1 has no such button: the operator's ASP decides its approvals.
+  always approved. The dialog states both totals: past either, a deposit still lands in the pool and
+  is never approved, and the page cannot tell how much of either is left. pool1 has no such button:
+  the operator's ASP decides its approvals.
   The operator can also deposit: for the demo owner, `seed --demo` registers it (paid by its own key)
   and deposits for it; for any other registered owner, `seed --recipient <owner address>`;
   `--recipient` refuses the canary owner. Do not sign in as the

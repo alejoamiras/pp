@@ -191,7 +191,7 @@ function chain(o: { balance?: bigint; allowance?: bigint; vault?: Address; confi
 			l1: { settleWallet } as unknown as DepositDeps["l1"],
 			timing: { receiptTimeoutMs: 1_000, pollingIntervalMs: 10 },
 			manifest: { asset: TOKEN, entrypoint: ENTRYPOINT, poolVault: VAULT, portal: PORTAL },
-			terms: { token: TOKEN, maxValue: 5_000n },
+			terms: { token: TOKEN, maxValue: 5_000n, listCaps: null },
 			open: () => open,
 			...over,
 		})
@@ -220,7 +220,7 @@ describe("the deposit port", () => {
 		expect(c.reads.readContract).not.toHaveBeenCalled()
 		for (const p of [port.quote(9n), port.prepare(9n)]) expect(await refusal(p)).toBe("DEPOSIT_BELOW_MINIMUM")
 		// A file with no bound caps nothing here; the entrypoint's minimum still holds.
-		expect((await c.port({ terms: { token: TOKEN, maxValue: null } }).quote(1_000_000n)).fee).toBe(10_000n)
+		expect((await c.port({ terms: { token: TOKEN, maxValue: null, listCaps: null } }).quote(1_000_000n)).fee).toBe(10_000n)
 		expect([c.prepareDeposit.mock.calls.length, c.sendTransaction.mock.calls.length]).toEqual([0, 0])
 	})
 
@@ -846,12 +846,23 @@ describe("the session's deposit", () => {
 
 	test("exists only where the build carries a deposit, as an operator's pool never does", async () => {
 		expect((await open(null)).deposit).toBeUndefined()
-		const port = (await open({ token: MANIFEST.pool.asset, maxValue: "1000" })).deposit
-		expect([port?.token.toLowerCase(), port?.maxValue]).toEqual([MANIFEST.pool.asset, 1_000n])
+		const caps = { valueCap: "5000", labelCap: 3 }
+		const port = (await open({ token: MANIFEST.pool.asset, maxValue: "1000", listCaps: caps })).deposit
+		expect([port?.token.toLowerCase(), port?.maxValue, port?.listCaps]).toEqual([
+			MANIFEST.pool.asset,
+			1_000n,
+			{ valueCap: 5_000n, labelCap: 3 },
+		])
+		expect((await open({ token: MANIFEST.pool.asset, maxValue: null, listCaps: null })).deposit?.listCaps).toBeNull()
 		for (const bad of [
-			{ token: "0x05", maxValue: null },
-			{ token: MANIFEST.pool.asset, maxValue: "0" },
-			{ token: MANIFEST.pool.asset, maxValue: "1e3" },
+			{ token: "0x05", maxValue: null, listCaps: null },
+			{ token: MANIFEST.pool.asset, maxValue: "0", listCaps: null },
+			{ token: MANIFEST.pool.asset, maxValue: "1e3", listCaps: null },
+			{ token: MANIFEST.pool.asset, maxValue: "1000", listCaps: { ...caps, valueCap: "0" } },
+			{ token: MANIFEST.pool.asset, maxValue: "1000", listCaps: { ...caps, labelCap: 0 } },
+			{ token: MANIFEST.pool.asset, maxValue: "1000", listCaps: { ...caps, labelCap: 1.5 } },
+			// The list bounds a deposit and the approved total together, so it never names one without the other.
+			{ token: MANIFEST.pool.asset, maxValue: null, listCaps: caps },
 		])
 			expect(() => depositTerms(bad), JSON.stringify(bad)).toThrow()
 	})

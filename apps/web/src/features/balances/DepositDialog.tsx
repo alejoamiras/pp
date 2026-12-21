@@ -278,6 +278,18 @@ interface Props {
 	onClose(): void
 }
 
+/** The test list's caps, which the page states and cannot check: how much of each is left is the list's own count. */
+function ListCapsNote({ caps }: { caps: NonNullable<DepositPort["listCaps"]> }) {
+	const units = useUnits()
+	return (
+		<p className="text-meta text-ink-3" data-testid="deposit-caps">
+			This test pool's list approves at most {caps.labelCap} deposits from anyone but its operator, {units(caps.valueCap)} in all,
+			counted from the pool's start. Past either cap a deposit still lands in the pool but is never approved, so it can't be bridged,
+			and this page can't tell how much of either is left.
+		</p>
+	)
+}
+
 function DepositForm({
 	port,
 	flow,
@@ -301,6 +313,7 @@ function DepositForm({
 				hint={port.maxValue === null ? undefined : `At most ${units(port.maxValue)} per deposit.`}
 			/>
 			<p className="text-meta text-ink-3">{LINKABLE}</p>
+			{port.listCaps ? <ListCapsNote caps={port.listCaps} /> : null}
 			{view.refusal ? (
 				<Callout tone="bad" title="Nothing was sent" role="alert">
 					<p data-testid="deposit-refused" data-code={view.refusal}>

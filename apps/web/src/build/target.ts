@@ -72,6 +72,17 @@ export interface StackManifestJson {
 export interface DepositTarget {
 	readonly token: string
 	readonly maxValue: string | null
+	/** Where a test list approves others' deposits only up to its caps, those caps; with `maxValue`, never without it. */
+	readonly listCaps: ListCaps | null
+}
+
+/**
+ * A test list's caps on the deposits it approves from anyone but its owners, counted from the pool's start: their
+ * approved values never sum past `valueCap` (base units, a decimal string), and it approves at most `labelCap` of them.
+ */
+export interface ListCaps {
+	readonly valueCap: string
+	readonly labelCap: number
 }
 
 export interface StackTarget {
@@ -281,7 +292,7 @@ function stackTarget(file: string, sponsoredFpc: string | undefined, demoSender:
 		sponsoredFpc,
 		demoSender: localDemoSender(m, demoSender),
 		// Only the local stack's own ASP, which caps no value; a manifest naming a remote pool gets no deposit.
-		deposit: isLocalStack(m) ? { token: p.asset, maxValue: null } : null,
+		deposit: isLocalStack(m) ? { token: p.asset, maxValue: null, listCaps: null } : null,
 	}
 }
 

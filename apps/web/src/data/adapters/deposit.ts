@@ -30,7 +30,7 @@ import {
 	numberToHex,
 	type PublicClient,
 } from "viem"
-import type { DepositTarget } from "../../build/target"
+import type { DepositTarget, ListCaps } from "../../build/target"
 import { BridgeFailure, isWalletRefusal, type UiCode } from "../errors"
 import type { DepositIntent, DepositPort, DepositQuote, DepositSeen, DepositStep, DepositStepOutcome } from "../ports"
 import type { StackL1 } from "./l1"
@@ -88,17 +88,30 @@ const MAX_FEE_BPS = 10_000n
 export interface DepositTerms {
 	readonly token: Address
 	readonly maxValue: bigint | null
+	readonly listCaps: DepositPort["listCaps"]
+}
+
+const positiveDecimal = (v: string): boolean => /^[1-9][0-9]*$/.test(v)
+
+/** `c` when it is a test list's caps as a build carries them; `undefined` when it is malformed. */
+function listCapsOf(c: ListCaps): NonNullable<DepositPort["listCaps"]> | undefined {
+	return positiveDecimal(c.valueCap) && Number.isSafeInteger(c.labelCap) && c.labelCap > 0
+		? { valueCap: BigInt(c.valueCap), labelCap: c.labelCap }
+		: undefined
 }
 
 /**
  * The build's deposit, parsed as strictly as the manifest is.
- * @throws `DEPLOYMENT_MISMATCH` for a token that is no address or a bound that is no positive decimal
+ * @throws `DEPLOYMENT_MISMATCH` for a token that is no address, a bound or a cap that is no positive decimal or
+ *   integer, or caps without a bound on each deposit
  */
 export function depositTerms(t: DepositTarget | null): DepositTerms | null {
 	if (t === null) return null
-	if (!isAddress(t.token, { strict: false }) || (t.maxValue !== null && !/^[1-9][0-9]*$/.test(t.maxValue)))
+	const listCaps = t.listCaps === null ? null : listCapsOf(t.listCaps)
+	const bounded = t.maxValue !== null && positiveDecimal(t.maxValue)
+	if (!isAddress(t.token, { strict: false }) || (t.maxValue !== null && !bounded) || listCaps === undefined || (listCaps && !bounded))
 		throw new BridgeFailure("DEPLOYMENT_MISMATCH")
-	return { token: getAddress(t.token), maxValue: t.maxValue === null ? null : BigInt(t.maxValue) }
+	return { token: getAddress(t.token), maxValue: t.maxValue === null ? null : BigInt(t.maxValue), listCaps }
 }
 
 export interface DepositDeps {
@@ -455,6 +468,7 @@ export function depositPort(d: DepositDeps): DepositPort {
 	return {
 		token: d.terms.token,
 		maxValue: d.terms.maxValue,
+		listCaps: d.terms.listCaps,
 		quote: (value) => quote(d, value),
 		prepare: (value) => prepare(d, intents, value),
 		run: (intentId, stepId, handoff) => run(d, intents, intentId, stepId, handoff),
