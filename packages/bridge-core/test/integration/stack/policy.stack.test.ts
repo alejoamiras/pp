@@ -13,6 +13,7 @@ import { STACK_X_PAGE_ORIGIN } from "../../../scripts/stack-x"
 import { receiptFor } from "../../../src/chain/tx-effect"
 import type { ClaimDraft } from "../../../src/client/claim"
 import { type Cosign, type PolicyExitCosigner, settleData } from "../../../src/client/exits-chain"
+import type { ExitPin } from "../../../src/client/exits"
 import { bridgeNode } from "../../../src/client/node-transport"
 import { httpSigner, PolicySignerRefused, policyExitCosigner, type SignerTransport } from "../../../src/client/policy-signer"
 import { s1In, settlePublicParts, settleRequestFor } from "../../../src/client/settle-request"
@@ -36,6 +37,7 @@ import {
 	claimedWithS1,
 	exitS1Signer,
 	idleWithFreshProof,
+	provenCheckpointAt,
 	type PolicySigner,
 	policySigner,
 	ragequitRequestOf,
@@ -402,11 +404,15 @@ describe("the policy signer, out of process", () => {
 					sent.push(JSON.parse(payload).method)
 					return http(payload)
 				}
-				// Every settle request the client built.
-				const built: SettleRequestV2[] = []
+				// Every settle request the client built, with L1's finalized and latest blocks as it was asked for one.
+				const built: { req: SettleRequestV2; at: ExitPin; finalized: bigint; latest: bigint }[] = []
 				const policy = policyExitCosigner(front, async (t, at) => {
+					const [{ number: finalized }, latest] = await Promise.all([
+						k.chain.getBlock({ blockTag: "finalized" }),
+						k.chain.getBlockNumber({ cacheTime: 0 }),
+					])
 					const req = await settleRequestFor(c, t, at)
-					built.push(req)
+					built.push({ req, at, finalized, latest })
 					return req
 				})
 				// Calls started, and each call's outcome: "signed", or the code the signer or its host refused it with.
@@ -428,11 +434,15 @@ describe("the policy signer, out of process", () => {
 				// The payer's only co-signer is the counted policy one; the dev key is not on this registry (AP2).
 				const payer = k.clientWith(counted)
 				await readyFor(k.m, payer, ticket)
-				const fresh = await idleWithFreshProof(k.m)
+				await idleWithFreshProof(k.m)
 				const tx = await payer.settle(ticket, await sender(k.m))
 				expect({ calls, asked, sent }).toEqual({ calls: 1, asked: ["signed"], sent: ["cosignSettle"] })
-				// The request named the archive the signer's host checks, L1's finalized one, not the newest proof's.
-				expect(built.map((r) => r.checkpointNumber)).toEqual([fresh.finalized])
+				// The request was built at a block L1 had finalized, below its latest, and names the checkpoint proven there:
+				// the archive the signer's host checks, not the newest proof's.
+				expect(built).toHaveLength(1)
+				const [{ req, at, finalized, latest }] = built as [(typeof built)[number]]
+				expect([at.number <= finalized, finalized < latest]).toEqual([true, true])
+				expect(req.checkpointNumber).toBe(await provenCheckpointAt(k.m, at.number))
 				expect(await k.balanceOf(payee)).toBe(30n)
 				expect(await client.exitStatus(ticket)).toBe("settled")
 

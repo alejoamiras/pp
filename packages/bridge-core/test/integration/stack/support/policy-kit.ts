@@ -149,24 +149,42 @@ export async function readyFor(m: AttachedStack, payer: BridgeClient, t: ExitTic
 	}
 }
 
-/**
- * The rollup's proven checkpoint at L1's latest and finalized blocks, once the stack is idle (its head held, no
- * checkpoint awaiting proof) with a proof L1 has not finalized: a beat's proof block is the newest, so an idle head after
- * beats holds one. Owes beats until it does.
- */
-export async function idleWithFreshProof(m: AttachedStack): Promise<{ latest: bigint; finalized: bigint }> {
+/** `m`'s rollup checkpoints, pending or proven, read at an L1 block or at L1's finalized block. */
+async function rollupTipsOf(m: AttachedStack) {
 	const reader = createPublicClient({ transport: http(m.l1Rpc), ccipRead: false })
 	const rollup = await reader.readContract({ address: m.bridge.portal, abi: PORTAL_READS, functionName: "ROLLUP" })
-	const tip = (functionName: "getPendingCheckpointNumber" | "getProvenCheckpointNumber", blockTag: "latest" | "finalized") =>
-		reader.readContract({ address: rollup, abi: ROLLUP_TIPS, functionName, blockTag })
+	const tip = (
+		functionName: "getPendingCheckpointNumber" | "getProvenCheckpointNumber",
+		at: { blockNumber: bigint } | { blockTag: "finalized" },
+	) => reader.readContract({ address: rollup, abi: ROLLUP_TIPS, functionName, ...at })
+	return { reader, tip }
+}
+
+/** The rollup's proven checkpoint at L1 block `blockNumber`. */
+export const provenCheckpointAt = async (m: AttachedStack, blockNumber: bigint): Promise<bigint> =>
+	(await rollupTipsOf(m)).tip("getProvenCheckpointNumber", { blockNumber })
+
+/**
+ * Returns once the stack is idle with a proof L1 has not finalized. At one head no checkpoint awaits its proof and the
+ * proven one is above the finalized one's; then that head holds for `IDLE_MS`, so no beat is owed either: an owed beat
+ * mines as soon as nothing awaits a proof. A proof in flight is waited for; a head with nothing fresh owes beats, whose
+ * last block is a proof.
+ */
+export async function idleWithFreshProof(m: AttachedStack): Promise<void> {
+	const { reader, tip } = await rollupTipsOf(m)
 	for (const end = Date.now() + FINAL_WAIT_MS; Date.now() < end; ) {
 		const head = await reader.getBlockNumber({ cacheTime: 0 })
-		await new Promise((r) => setTimeout(r, IDLE_MS))
-		if ((await reader.getBlockNumber({ cacheTime: 0 })) !== head) continue
-		const pending = await tip("getPendingCheckpointNumber", "latest")
-		const [latest, finalized] = [await tip("getProvenCheckpointNumber", "latest"), await tip("getProvenCheckpointNumber", "finalized")]
-		if (pending === latest && latest > finalized) return { latest, finalized }
-		await oweBeats(m)
+		const [pending, proven, finalized] = await Promise.all([
+			tip("getPendingCheckpointNumber", { blockNumber: head }),
+			tip("getProvenCheckpointNumber", { blockNumber: head }),
+			tip("getProvenCheckpointNumber", { blockTag: "finalized" }),
+		])
+		if (pending > proven) await new Promise((r) => setTimeout(r, 1_000))
+		else if (proven <= finalized) await oweBeats(m)
+		else {
+			await new Promise((r) => setTimeout(r, IDLE_MS))
+			if ((await reader.getBlockNumber({ cacheTime: 0 })) === head) return
+		}
 	}
 	throw new Error("no idle head held a proof L1 had not finalized")
 }
