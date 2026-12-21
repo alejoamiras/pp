@@ -67,8 +67,12 @@ let connector: RealConnector | null = null
 const loadConnector = loadOnce(() => loadRealConnector(stageManifest(deployment.stage, deployment), waits).then((c) => (connector = c)))
 const current = (): HeldWallet | null => connector?.current() ?? null
 
-/** The claims sealer, where the manifest names the enclave signer: it seals claims' S1s and pins the wallet's discovery. */
-const loadSealer = loadOnce(() => importChunk(import("#claim-s1")).then((m) => m.claimSealerFor(manifest, l1.reads)))
+const sessionChunk = () => importChunk(import("./session"))
+/**
+ * The claims sealer, where the manifest names the enclave signer: it seals claims' S1s and pins the wallet's discovery.
+ * A pinned build loads the session chunk for it at its first token read.
+ */
+const loadSealer = loadOnce(() => sessionChunk().then((m) => m.claimSealerFor(manifest, l1.reads)))
 const pinning: DiscoveryPinning | undefined = PIN_POLICY && {
 	scopes: pinScopes(deployment),
 	async prepare() {
@@ -88,7 +92,6 @@ const loadAztec = loadOnce(
 		}),
 )
 
-const sessionChunk = () => importChunk(import("./session"))
 /** The session module and the page's prover load on first use; proving files come from this page's own server. */
 const loadSessions = loadOnce(
 	(): Promise<SessionPort> =>
