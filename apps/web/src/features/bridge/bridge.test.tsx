@@ -564,6 +564,46 @@ describe("the bridge screen", () => {
 		for (const name of ["Send again", "Prove again", "Try again"]) expect(stop.queryByRole("button", { name })).toBeNull()
 	})
 
+	test("a note whose bridge went through stays held on its row through a pool reading that cannot see the transaction, also after a sign-out and back", async () => {
+		const hash = `0x${"cd".repeat(32)}` as const
+		const lagging = {
+			id: "lag",
+			nullifier: nullifierOf(NOTE),
+			recipient: ACCOUNTS.aztec,
+			amount: 70n,
+			l1TxHash: hash,
+			step: "submitted" as const,
+		}
+		let sent = false
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith(() => ({
+				submit: async () => {
+					sent = true
+					throw new BridgeFailure("MINED_UNREAD", { l1TxHash: hash })
+				},
+				records: async () => (sent ? [lagging] : []),
+				recover: async () => [],
+				l1TxState: async () => "unknown" as const,
+			})),
+		)
+		await submit(app)
+		await screen.findByRole("alert")
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		const held = async () => {
+			await waitFor(() => noteRow(NOTE).getByText(messageOf("MINED_UNREAD")))
+			expect(noteRow(NOTE).getByTestId("pending-tx").textContent).toBe(hash)
+			expect(noteRow(NOTE).queryByRole("button", { name: "Send again" })).toBeNull()
+		}
+		await held()
+		// A sign-out and back without a reload starts a new session, which holds the note still.
+		await app.user.click(screen.getByRole("button", { name: "Sign out" }))
+		act(() => app.control.selectL1Account("owner"))
+		await signIn(app.user)
+		act(() => app.control.selectL1Account("sender"))
+		await held()
+	})
+
 	test("a mined bridge whose journal was forgotten comes back from the chain for the connected account", async () => {
 		const store = memoryStore()
 		const first = await openBridge(store)

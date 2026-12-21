@@ -114,6 +114,109 @@ describe("a record read as gone through, unread", () => {
 		expect([await checkAttempt(s, 11n, RECIPIENT), await priorAttempt(s, 11n)]).toEqual(Array(2).fill({ kind: "bridge", record: seen }))
 	})
 
+	test("a note the page holds as gone through stays held through a reading that cannot see its transaction, and goes on a reverted receipt or a closing record of it", async () => {
+		const lagging = record("lag", 1n, { l1TxHash: hash(1) })
+		const mined = () => new Map([[11n, hash(1)]])
+		const held = await readPool(session([lagging], [note(11n)], [], "unknown"), [], undefined, mined)
+		expect(held.inFlight.get(11n)).toEqual({ ...lagging, step: { error: "MINED_UNREAD" } })
+		expect([...held.released]).toEqual([])
+		// A record whose hash was never written still goes on the receipt of the hash the page holds.
+		const reverted = await readPool(session([record("lag", 1n)], [note(11n)], [], "reverted"), [], undefined, mined)
+		expect([reverted.inFlight.has(11n), [...reverted.released]]).toEqual([false, [[11n, hash(1)]]])
+		const closing = record("lag", 1n, { l1TxHash: hash(1), step: { error: "REVERTED" } })
+		const closed = await readPool(session([closing], [note(11n)], [], "unknown"), [], undefined, mined)
+		expect([closed.inFlight.has(11n), [...closed.released]]).toEqual([false, [[11n, hash(1)]]])
+		// A claim ends the note whatever transaction its record names.
+		const claimed = await readPool(
+			session([record("lag", 1n, { l1TxHash: hash(9), step: "claimed" })], [note(11n)]),
+			[],
+			undefined,
+			mined,
+		)
+		expect([...claimed.released]).toEqual([[11n, hash(1)]])
+	})
+
+	test("a note that goes through while a reading is out is held by that reading, not read as unconfirmed", async () => {
+		const lagging = record("lag", 1n, { l1TxHash: hash(1) })
+		const answers = [new Map<bigint, Hash | undefined>(), new Map([[11n, hash(1)]])]
+		const pool = await readPool(session([lagging], [note(11n)]), [], undefined, () => answers.shift() ?? new Map([[11n, hash(1)]]))
+		expect([pool.inFlight.get(11n)?.step, pool.uncertain.has(11n), [...pool.released]]).toEqual([{ error: "MINED_UNREAD" }, false, []])
+	})
+
+	test("a note held gone through with no hash shows none, not an earlier attempt's", async () => {
+		const earlier = record("lag", 1n, { l1TxHash: hash(5), step: { error: "REVERTED" } })
+		const pool = await readPool(session([earlier], [note(11n)]), [], undefined, () => new Map([[11n, undefined]]))
+		expect(pool.inFlight.get(11n)).toEqual({
+			id: "lag",
+			nullifier: 1n,
+			recipient: RECIPIENT,
+			amount: 5n,
+			step: { error: "MINED_UNREAD" },
+		})
+	})
+
+	test("a reading lets a note go only on the hash it read the chain for, never on one held since", async () => {
+		const answers = [new Map([[11n, hash(1)]]), new Map([[11n, hash(2)]])]
+		const bridged = record("lag", 1n, { l1TxHash: hash(1), step: "mined" })
+		const pool = await readPool(
+			session([record("lag", 1n)], [note(11n)], [bridged]),
+			[],
+			undefined,
+			() => answers.shift() ?? new Map([[11n, hash(2)]]),
+		)
+		expect([...pool.released]).toEqual([[11n, hash(1)]])
+	})
+
+	test("a reading judges a hold as it stood before its first read", async () => {
+		let read = false
+		const verified = record("lag", 1n, { l1TxHash: hash(1), step: "mined", receipt: { l1TxHash: hash(1) } as never })
+		const records = async () => {
+			read = true
+			return [verified]
+		}
+		const s = { ...session([], [note(11n)]), records } as unknown as Session
+		const pool = await readPool(s, [], undefined, () => new Map([[11n, read ? hash(2) : hash(1)]]))
+		expect([...pool.released]).toEqual([[11n, hash(1)]])
+	})
+
+	test("a hold that begins during a reading goes only on a fate that names its own transaction", async () => {
+		// The reading reads H's claimed record, which core then deletes, while the note is not yet held; its
+		// Submit ends MINED_UNREAD(H) before the reading is done. No later reading shows the claim again.
+		const claimed = record("lag", 1n, { l1TxHash: hash(1), step: "claimed" })
+		const answers = (later: Hash) => {
+			const seq = [new Map<bigint, Hash | undefined>(), new Map([[11n, later]])]
+			return () => seq.shift() ?? new Map([[11n, later]])
+		}
+		const own = await readPool(session([claimed], [note(11n)]), [], undefined, answers(hash(1)))
+		const other = await readPool(session([claimed], [note(11n)]), [], undefined, answers(hash(2)))
+		const next = await readPool(session([], [note(11n)]), [], undefined, () => new Map([[11n, hash(1)]]))
+		expect([[...own.released], [...other.released], [...next.released]]).toEqual([[[11n, hash(1)]], [], []])
+	})
+
+	test("a hold that begins during a reading is not let go on a revert of its transaction that the reading saw", async () => {
+		// A transaction hash names the signed transaction, not one execution: a reorg can include it again.
+		const reverted = record("lag", 1n, { l1TxHash: hash(1), step: { error: "REVERTED" } })
+		const seq = [new Map<bigint, Hash | undefined>(), new Map([[11n, hash(1)]])]
+		const pool = await readPool(session([reverted], [note(11n)]), [], undefined, () => seq.shift() ?? new Map([[11n, hash(1)]]))
+		expect([...pool.released]).toEqual([])
+	})
+
+	test("a record read as gone through under a newer hold drops the receipt of its earlier transaction", async () => {
+		const verified = record("lag", 1n, { l1TxHash: hash(1), step: "mined", receipt: { l1TxHash: hash(1) } as never })
+		const seq = [new Map<bigint, Hash | undefined>(), new Map([[11n, hash(2)]])]
+		const pool = await readPool(session([verified], [note(11n)]), [], undefined, () => seq.shift() ?? new Map([[11n, hash(2)]]))
+		expect([pool.bridges, pool.inFlight.get(11n)]).toEqual([
+			[],
+			{ id: "lag", nullifier: 1n, recipient: RECIPIENT, amount: 5n, l1TxHash: hash(2), step: { error: "MINED_UNREAD" } },
+		])
+	})
+
+	test("an unread record keeps its own hash under a hold that has none", async () => {
+		const unread = record("lag", 1n, { l1TxHash: hash(3), step: { error: "MINED_UNREAD" } })
+		const pool = await readPool(session([unread], [note(11n)]), [], undefined, () => new Map([[11n, undefined]]))
+		expect(pool.inFlight.get(11n)).toEqual(unread)
+	})
+
 	test("a recover that fails leaves it as read: gone through, unread, never a failed read", async () => {
 		const unread = record("unread", 1n, { l1TxHash: hash(1), step: { error: "MINED_UNREAD" } })
 		const s = {
