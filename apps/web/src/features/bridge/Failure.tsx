@@ -1,6 +1,6 @@
 import type { Address } from "viem"
 import { useApp, usePageMessage, useSignerVerdict } from "../../app/context"
-import { type BatchPick, type BatchRun, claimOut, type Failure, holdsStop, readyChunk } from "../../data/bridge-machine"
+import { type BatchPick, type BatchRun, claimOut, type Failure, holdsStop, provesBridge, readyChunk } from "../../data/bridge-machine"
 import { CLAIMS_PER_TX } from "../../target"
 import { messageOf, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
 import { heldNotesLine, pickActions, unattributed } from "../../data/model"
@@ -147,7 +147,7 @@ const counted = (n: number, one: string, many: string) => (n === 1 ? one : many.
 
 function batchTitle(b: BatchRun, f: Failure | null): string {
 	if (f) return TITLES[f.code] ?? "The bridge stopped"
-	if (b.picks.every((p) => p.state === "bridged" || p.state === "claimed")) return "Every note went through; check again before claiming"
+	if (b.picks.every(provesBridge)) return "Every note went through; check again before claiming"
 	return b.picks.every((p) => p.state === "open") ? "Nothing was sent" : "Not every note went through"
 }
 
