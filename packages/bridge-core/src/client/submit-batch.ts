@@ -13,6 +13,7 @@ import {
 	direct,
 	freshness,
 	holdNotes,
+	intentOf,
 	journalGuard,
 	MAX_REPROOFS,
 	type Outbound,
@@ -131,7 +132,7 @@ async function simulateBatch(
 	for (const [i, spend] of spends.entries()) {
 		const call = result[i]
 		if (call?.success) continue
-		const receipt = outcome(await resolveFor(run, spend, false))
+		const receipt = outcome(await resolveFor(run, spend, false), intentOf(spend).nullifier)
 		if (receipt) {
 			bridged.set(spend.nullifier, receipt)
 			stale.delete(spend.nullifier)
@@ -153,7 +154,7 @@ async function estimateBatch(run: Run, planned: Planned[], bridged: Map<bigint, 
 		const reverted = contractRevert(e)
 		if (revertData(e) === undefined && !reverted) throw e
 		for (const spend of spends) {
-			const receipt = outcome(await resolveFor(run, spend, false))
+			const receipt = outcome(await resolveFor(run, spend, false), intentOf(spend).nullifier)
 			if (receipt) bridged.set(spend.nullifier, receipt)
 		}
 		const live = spends.filter((s) => !bridged.has(s.nullifier))
@@ -269,11 +270,14 @@ async function sendLive(run: Run, snaps: readonly PreparedBridgeSpend[]): Promis
  * them; `STAGE_UNSUPPORTED` (`NoMulticall3`) for more spends than the deployment's `maxBatch`; any
  * failure `submit` reports before its send, a journal refusal before anything is written and the
  * user's refusal once every record written is restored; `STALE` after `MAX_REPROOFS` rounds, each
- * re-proving every stale spend. Receipts found before such a throw are not returned; `records` and
- * `recover` find them. Once a transaction may be out, every spend
- * returns as a `BatchItem`: `bridged` with the verified receipt, whichever transaction carried it;
- * `open` (`REVERTED`, with its own call's cause from a best-effort replay at the parent block);
- * `consumed` (`CONSUMED_ELSEWHERE`); `uncertain` (`UNCERTAIN`, `MINED_UNREAD`).
+ * re-proving every stale spend. The journal guard's refusals, and the `CONSUMED_ELSEWHERE`,
+ * `MINED_UNREAD` and `UNCERTAIN` read from one spend's record and events, name that spend in
+ * `nullifier`, which is never part of the message; a read failure that surfaces as `RPC_FAILED`
+ * names none. Receipts found before such a throw are not returned; `records` and `recover` find
+ * them. Once a transaction may be out, every spend returns as a `BatchItem`: `bridged` with the
+ * verified receipt, whichever transaction carried it; `open` (`REVERTED`, with its own call's cause
+ * from a best-effort replay at the parent block); `consumed` (`CONSUMED_ELSEWHERE`); `uncertain`
+ * (`UNCERTAIN`, `MINED_UNREAD`).
  *
  * @param ctx a function is called only after every spend is snapshotted and every note held
  */

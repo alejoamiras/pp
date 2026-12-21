@@ -427,7 +427,11 @@ describe("submit: reading the outcome", () => {
 		await t.chain.land(t.spend.secretHash, hash(1), t.spend.proof.pubSignals)
 		await held(t, [{ l1TxHash: hash(1) }])
 		Object.assign(t.chain.reader, { getLogs: async () => Promise.reject(new Error("rpc down")) })
-		await expect(submit(t.ctx, t.spend, t.chain.wallet(), t.session)).rejects.toMatchObject({ code: "UNCERTAIN", l1TxHash: hash(1) })
+		await expect(submit(t.ctx, t.spend, t.chain.wallet(), t.session)).rejects.toMatchObject({
+			code: "UNCERTAIN",
+			l1TxHash: hash(1),
+			nullifier: t.spend.nullifier,
+		})
 		expect(t.chain.writeContract).not.toHaveBeenCalled()
 	})
 
@@ -657,6 +661,27 @@ describe("submit: what decides before the send", () => {
 		expect(await code(submit(t.ctx, t.spend, t.chain.wallet(), t.session))).toBe("RPC_FAILED")
 		expect(t.ctx.reprove).not.toHaveBeenCalled()
 		expect(t.chain.writeContract).not.toHaveBeenCalled()
+	})
+
+	it("names its note when the simulation finds it spent by another intent, and when its own send went through with no event naming it", async () => {
+		const t = await setup()
+		await t.chain.land(toHex(0x5ec, { size: 32 }), hash(2), t.spend.proof.pubSignals)
+		t.chain.simulate.mockRejectedValueOnce(new RawContractError({ data: "0x12345678" }))
+		const e = await submit(t.ctx, t.spend, t.chain.wallet(), t.session).catch((x: unknown) => x)
+		expect(e).toMatchObject({ code: "CONSUMED_ELSEWHERE", nullifier: t.spend.nullifier })
+		expect((e as Error).message).toBe("CONSUMED_ELSEWHERE")
+		expect(t.chain.writeContract).not.toHaveBeenCalled()
+
+		const u = await setup()
+		u.chain.onSend = (_call, h) => {
+			u.chain.receipts.set(h, { status: "success", blockNumber: u.chain.head, transactionHash: h })
+		}
+		const mined = await submit(u.ctx, u.spend, u.chain.wallet(), u.session).catch((x: unknown) => x)
+		expect(mined).toMatchObject({
+			code: "MINED_UNREAD",
+			l1TxHash: expect.stringMatching(/^0x[0-9a-f]{64}$/),
+			nullifier: u.spend.nullifier,
+		})
 	})
 
 	it("re-proves on the vault's stale-root revert in the simulation, and reads other revert bytes as a revert", async () => {

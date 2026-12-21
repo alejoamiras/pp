@@ -1,5 +1,5 @@
 import { inspect } from "node:util"
-import { SpecRangeError } from "@pp/bridge-spec"
+import { BN254_P, SpecRangeError } from "@pp/bridge-spec"
 import { PoolClientError, type PoolClientErrorCode } from "@pp/pool-client"
 import * as fc from "fast-check"
 import { BaseError, ContractFunctionExecutionError, ContractFunctionRevertedError, encodeErrorResult, type Hash, type Hex } from "viem"
@@ -85,7 +85,9 @@ const POOL_CODES = keys({
 // The test's own statement of the field rules, so a loosened pattern in errors.ts fails here.
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const HASH = /^0x[0-9a-fA-F]{64}$/
-const FIELDS = ["check", "stale", "revert", "source", "l1TxHash"] as const
+const FIELDS = ["check", "stale", "revert", "source", "l1TxHash", "nullifier"] as const
+// A nullifier is carried but never printed: a note never sent must reach no log.
+const SHOWN = FIELDS.filter((k) => k !== "nullifier")
 type Fields = Partial<Record<(typeof FIELDS)[number], unknown>>
 
 /**
@@ -113,6 +115,7 @@ const validDetail = fc.record(
 		revert: name,
 		source: name,
 		l1TxHash: hash,
+		nullifier: fc.bigInt({ min: 0n, max: BN254_P - 1n }),
 	},
 	{ requiredKeys: [] },
 )
@@ -249,6 +252,10 @@ const hostile = (m: Marker): fc.Arbitrary<Thrown> => {
 				{ check: m.ident },
 				{ source: OVERLONG },
 				{ revert: OVERLONG },
+				{ nullifier: -m.value },
+				{ nullifier: BN254_P + m.value },
+				{ nullifier: m.dec },
+				{ nullifier: `0x${m.hex}` },
 			)
 			.map((forged) => thrown("forged", () => Object.assign(new BridgeClientError("UNCERTAIN"), forged))),
 	)
@@ -268,7 +275,7 @@ const hostile = (m: Marker): fc.Arbitrary<Thrown> => {
 }
 
 const composed = (code: string, f: Fields) => {
-	const parts = FIELDS.filter((k) => f[k] !== undefined).map((k) => `${k}=${String(f[k])}`)
+	const parts = SHOWN.filter((k) => f[k] !== undefined).map((k) => `${k}=${String(f[k])}`)
 	return parts.length === 0 ? code : `${code} (${parts.join(", ")})`
 }
 
@@ -278,6 +285,7 @@ function expectFieldRules(r: BridgeClientError): void {
 	if (r.stale !== undefined && r.stale !== null) expect(STALE).toContain(r.stale)
 	for (const k of ["revert", "source"] as const) if (r[k] !== undefined) expect(r[k]).toMatch(IDENTIFIER)
 	if (r.l1TxHash !== undefined) expect(r.l1TxHash).toMatch(HASH)
+	if (r.nullifier !== undefined) expect(typeof r.nullifier === "bigint" && r.nullifier >= 0n && r.nullifier < BN254_P).toBe(true)
 	expect(r.message).toBe(composed(r.code, r))
 	expect("cause" in r).toBe(false)
 }
@@ -315,7 +323,7 @@ describe("error boundary properties (whatever a lower layer throws)", () => {
 							const fields = Object.fromEntries(FIELDS.flatMap((k) => (r[k] === undefined ? [] : [[k, r[k]]])))
 							expect({ code: r.code, ...fields }).toEqual({ code: t.keeps.code, ...t.keeps.detail })
 						} else {
-							expect(r.l1TxHash).toBeUndefined()
+							expect([r.l1TxHash, r.nullifier]).toEqual([undefined, undefined])
 						}
 					},
 				),
