@@ -11,6 +11,7 @@ import { describe, expect, test, vi } from "vitest"
 import type { StackManifestJson } from "../../build/target"
 import { virtualTimer } from "../../test-utils/timer"
 import { createBridgeDriver, createOutstanding, type LiveContext } from "../bridge-driver"
+import type { BridgeEvent } from "../bridge-machine"
 import { createSendLock } from "../send-lock"
 import { stageManifest } from "../capabilities"
 import { BridgeFailure, codeOf, isUserRejection, isWalletRefusal, messageOf, ProviderError, type UiCode } from "../errors"
@@ -630,9 +631,9 @@ describe("the stack session", () => {
 		const [listed] = await session.records()
 		expect(listed?.recipient).toBe(RECIPIENT)
 		const signal = new AbortController().signal
-		await session.waitClaimable("r1", signal)
+		await session.waitClaimable({ id: "r1", receipt: RECEIPT }, signal)
 		expect(r.client.waitClaimable).toHaveBeenCalledWith(RECEIPT, { signal })
-		await expect(session.waitClaimable("unknown", signal)).rejects.toMatchObject({ code: "NOT_CLAIMABLE" })
+		await expect(session.waitClaimable({ id: "unknown", receipt: RECEIPT }, signal)).rejects.toMatchObject({ code: "NOT_CLAIMABLE" })
 		r.client.records.mockResolvedValueOnce([
 			{ id: "r2", nullifier: 9n, recipient: { toString: () => "not hex" }, amount: 70n, step: "mined" },
 		])
@@ -643,15 +644,16 @@ describe("the stack session", () => {
 		const r = rig()
 		const signal = new AbortController().signal
 		const first = await r.open()
-		await first.waitClaimable("r1", signal)
+		// A row shown before its receipt waits on the journal's.
+		await first.waitClaimable({ id: "r1" }, signal)
 		r.client.records.mockResolvedValueOnce([
 			{ id: "r2", nullifier: 8n, recipient: { toString: () => RECIPIENT }, amount: 70n, step: "submitted" },
 		])
-		await expect(first.waitClaimable("r2", signal)).rejects.toMatchObject({ code: "NOT_CLAIMABLE" })
+		await expect(first.waitClaimable({ id: "r2" }, signal)).rejects.toMatchObject({ code: "NOT_CLAIMABLE" })
 		const second = await r.open()
 		await second.recover(RECIPIENT)
 		const reads = r.client.records.mock.calls.length
-		await second.waitClaimable("r1", signal)
+		await second.waitClaimable({ id: "r1", receipt: RECEIPT }, signal)
 		expect(r.client.records.mock.calls.length).toBe(reads)
 		const a = attempt(1)
 		r.client.records.mockResolvedValueOnce([])
@@ -669,7 +671,7 @@ describe("the stack session", () => {
 			() => session.preflight(RECIPIENT, 1),
 			() => session.prove(attempt(1)),
 			() => session.submit({} as never, attempt(1), hooks()),
-			() => session.claim("r1", claim, { from: RECIPIENT, amounts: [70n] }),
+			() => session.claim("r1", claim, { from: RECIPIENT, amounts: [70n], receipts: [RECEIPT] }),
 			() => session.registrationStep(),
 			() => session.sendRegistration({ function: "setAuthPolicy", from: OWNER, to: OWNER, data: "0x01", value: 0n }, () => {}),
 		]
@@ -784,7 +786,15 @@ describe("the stack session", () => {
 })
 
 describe("a claim's handoff", () => {
-	const RECORD: BridgeRecordView = { id: "r1", nullifier: 9n, recipient: RECIPIENT, amount: 70n, step: "claimable" }
+	const RECORD: BridgeRecordView = {
+		id: "r1",
+		nullifier: 9n,
+		recipient: RECIPIENT,
+		amount: 70n,
+		step: "claimable",
+		l1TxHash: TX,
+		receipt: RECEIPT,
+	}
 
 	async function claimRig(o: Parameters<typeof rig>[0] = {}) {
 		const r = rig(o)
@@ -813,17 +823,56 @@ describe("a claim's handoff", () => {
 			sendRefusal: () => null,
 		})
 		const seen: unknown[] = []
-		const claim = () =>
-			driver.claim(
-				RECORD,
-				(e) => {
-					events.push(e.type)
-					seen.push(e)
-				},
-				new AbortController().signal,
-			)
-		return { ...r, session, ctx, events, seen, claim, revoke: () => (granted = false) }
+		const dispatch = (e: BridgeEvent) => {
+			events.push(e.type)
+			seen.push(e)
+		}
+		const claim = () => driver.claim(RECORD, dispatch, new AbortController().signal)
+		const follow = (record: BridgeRecordView) => driver.follow(record, dispatch, new AbortController().signal)
+		return { ...r, session, ctx, events, seen, claim, follow, revoke: () => (granted = false) }
 	}
+
+	// Fails if a single claim goes out against a message the reads show claimed, or no longer show unclaimed under its
+	// receipt (claimable in the journal, or listed by `recover`), as a batch's chunk is refused: the chain refuses it
+	// only past the handoff, where the page cannot tell it from a claim out.
+	test("a single claim the reads do not show unclaimed under its receipt is refused before the payload or the wallet", async () => {
+		const c = await claimRig()
+		const at = (step: string) => [{ ...RECORD, recipient: { toString: () => RECIPIENT }, step, receipt: RECEIPT }]
+		c.client.records.mockResolvedValue(at("claimed"))
+		await c.claim()
+		c.client.records.mockResolvedValue(at("mined"))
+		c.client.recover.mockResolvedValue([])
+		await c.claim()
+		const stops = c.seen.filter((e) => (e as BridgeEvent).type === "failed")
+		expect(stops.map((e) => (e as { failure: { code: string } }).failure.code)).toEqual(["NOT_CLAIMABLE", "NOT_CLAIMABLE"])
+		expect([c.client.claimPayload.mock.calls.length, c.aztecWallet.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
+		c.client.records.mockResolvedValue(at("claimable"))
+		await c.claim()
+		expect(c.aztecWallet.wallet.sendTx).toHaveBeenCalledOnce()
+	})
+
+	// Fails if a follow or a claim sends another message's receipt cached under the row's id, as a later `recover`
+	// leaves it (a node behind, a reorganisation), or the journal's; or if the claim goes while no read shows the row's
+	// receipt unclaimed.
+	test.each([
+		["another transaction's", { l1TxHash: A32("d1") as Hash }],
+		["its own transaction's, included again at another leaf", { leafIndex: 5n, messageKey: A32("34") as Hex }],
+	])("a follow and a claim send the receipt their row shows, whatever a later read answered under its id: %s", async (_case, moved) => {
+		const c = await claimRig()
+		const dropped: BridgeReceipt = { ...RECEIPT, ...moved }
+		c.client.recover.mockResolvedValue([{ ...dropped, id: "r1", step: "claimable" }])
+		await c.session.recover(RECIPIENT)
+		// The row is the bridge `recover` listed first; the journal has no record of it.
+		c.client.records.mockResolvedValue([])
+		await c.follow({ ...RECORD, step: "mined" })
+		await c.claim()
+		expect([c.client.claimPayload.mock.calls.length, c.aztecWallet.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
+		// Once the journal reads the row's receipt claimable, the claim goes with it.
+		c.client.records.mockResolvedValue([{ ...RECORD, recipient: { toString: () => RECIPIENT }, step: "claimable", receipt: RECEIPT }])
+		await c.claim()
+		expect([c.client.waitClaimable.mock.calls[0]?.[0], c.client.claimPayload.mock.calls[0]?.[1]]).toEqual([RECEIPT, RECEIPT])
+		expect(c.aztecWallet.wallet.sendTx).toHaveBeenCalledOnce()
+	})
 
 	test("sends from the recipient, paid inside the payload, after teaching a fresh wallet the hub and the token", async () => {
 		const c = await claimRig()

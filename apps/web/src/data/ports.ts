@@ -21,6 +21,7 @@ import type {
 } from "./stack-types"
 import type { PinPolicy } from "./capabilities"
 import type { UiCode } from "./errors"
+import type { ReceiptId } from "./receipt"
 import type { OpenedRequest, RequestCode } from "./request-code"
 import type { LabelSend } from "./send-plan"
 import type { AztecConnection, ConfirmEmoji, WalletOption } from "./wallet/types"
@@ -174,10 +175,14 @@ export interface BatchLimits {
 	maxBatch: number
 }
 
-/** What a claim's caller showed before the wallet asks: the recipient it sends from and each record's amount. */
+/**
+ * What a claim's caller showed before the wallet asks: the recipient it sends from, and each record's amount and
+ * receipt (`undefined` for none), as `waitClaimable` reads it.
+ */
 export interface ClaimChecked {
 	readonly from: AztecAddress
 	readonly amounts: readonly bigint[]
+	readonly receipts: readonly (ReceiptId | undefined)[]
 }
 
 /** Several notes in one Ethereum transaction, and their claims in one Aztec transaction. */
@@ -192,8 +197,8 @@ export interface BatchPort {
 	submit(ps: readonly Proved[], attempts: readonly Attempt[], on: SubmitHooks): Promise<readonly BatchOutcome[]>
 	/**
 	 * Claims 1 to `CLAIMS_PER_TX` records of one recipient, `checked.from`, in one sponsored
-	 * transaction sent from it. `checked` is what the caller showed: the recipient and each id's amount,
-	 * in order, which no receipt this port read since may replace.
+	 * transaction sent from it. `checked` is what the caller showed: the recipient and each id's amount and
+	 * receipt, in order, which no receipt this port read since may replace; each must still read unclaimed.
 	 * @throws RangeError for a count outside that or a second recipient, and `NOT_CLAIMABLE` for a record
 	 *   claimed already, not found, or not to `from` at its checked amount, all before the handoff
 	 */
@@ -330,7 +335,12 @@ export interface Session {
 	 * transaction of the note went through but its record could not be read
 	 */
 	submit(p: Proved, a: Attempt, on: SubmitHooks, o?: { acceptUncertain?: true }): Promise<BridgeRecordView>
-	waitClaimable(id: string, signal: AbortSignal): Promise<void>
+	/**
+	 * Waits on the receipt `record` shows, even when a read since answered another under its id (a node behind, a
+	 * reorganisation); for a record shown without one, on the journal's, read now.
+	 * @throws `NOT_CLAIMABLE` when there is none
+	 */
+	waitClaimable(record: Pick<BridgeRecordView, "id" | "receipt">, signal: AbortSignal): Promise<void>
 	/**
 	 * Sends from the record's recipient, which must be `checked.from` with the receipt at `checked.amounts[0]`:
 	 * what the caller showed, which no receipt this session read since may replace.

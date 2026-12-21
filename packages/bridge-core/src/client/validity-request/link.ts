@@ -72,6 +72,11 @@ async function preimageOf(instance: ContractInstanceWithAddress, selector: Funct
 	}
 }
 
+/** The hub's constructor arguments as `HUB_CONSTRUCTOR` takes them, which the hub's initialization hash commits to. */
+export function hubConstructorArgs(tokenClassId: Fr, factory: string, registry: AztecAddress): Fr[] {
+	return [tokenClassId, new Fr(BigInt(factory)), registry.toField()]
+}
+
 /** What the registry's constructor took, as a deploy records it once the registry takes the ASP key and window. */
 export type AspRegistryArgs = { admin: string; poster: string; birthIntake: string; aspSigner: string; aspWindowSec: number }
 
@@ -103,7 +108,7 @@ export async function validityLinkOf(c: ValidityLinkContext): Promise<ValidityLi
 		AztecAddress,
 	]
 	const tokenClassId = (await instanceAt(c, token)).originalContractClassId
-	const hubArgs = [tokenClassId, new Fr(BigInt(b.factory)), registry.toField()]
+	const hubArgs = hubConstructorArgs(tokenClassId, b.factory, registry)
 	const hubPreimage = await preimageOf(await instanceAt(c, hub), HUB_CONSTRUCTOR, hubArgs)
 	const registryArgs = aspRegistryArgs({ ...r, aspSigner: r.aspSigner, aspWindowSec: r.aspWindowSec })
 	const aspRegistryPreimage = await preimageOf(await instanceAt(c, registry), ASP_REGISTRY_CONSTRUCTOR, registryArgs)
