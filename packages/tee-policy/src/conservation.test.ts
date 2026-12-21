@@ -123,6 +123,21 @@ const CASES: { why: string; code: ValidityRefusal; flows: Flows }[] = [
 	},
 	{ why: "an exit message with no part, an exit of nothing", code: "S1_VALUE_RANGE", flows: { ...PAIR, exits: [...PAIR.exits, []] } },
 	{
+		why: "a pair exit of two parts of 2^127, whose message's sum the hub cannot hold",
+		code: "S1_VALUE_RANGE",
+		flows: {
+			...PAIR,
+			inputs: [...PAIR.inputs, { label: 3n, value: 2n ** 127n, nullifier: 13n }, { label: 4n, value: 2n ** 127n, nullifier: 14n }],
+			exits: [
+				...PAIR.exits,
+				[
+					{ label: 3n, value: 2n ** 127n },
+					{ label: 4n, value: 2n ** 127n },
+				],
+			],
+		},
+	},
+	{
 		why: "a negative label, balanced on both sides",
 		code: "S1_LABEL_RANGE",
 		flows: {

@@ -102,12 +102,11 @@ function fieldsInUpperCase(wire: unknown): unknown {
 	return Object.fromEntries(Object.entries(wire).map(([k, v]) => [k, fieldsInUpperCase(v)]))
 }
 
-// A gate, not a gap: the policy signs no screened S1 until signing that kind is enabled on purpose, for a token whose
-// emit_validity expires a screened transaction SPEND_WINDOW after its S1's anchor, the window every later spend of
-// its outputs is held to (provenance's landedInWindow). This test changes only with that decision.
-// Precondition of that decision: the enclave never signs screened for a token class that lacks this bound.
+// The policy signs screened only for a token class whose emit_validity expires a screened transaction SPEND_WINDOW
+// after its S1's anchor, the window every later spend of its outputs is held to (provenance's landedInWindow).
+// SCREENED_TOKEN_CLASSES lists those classes, pinned to the compiled token; this synthetic deployment's class is none.
 describe("checkValidity, screened", () => {
-	it("refuses a screened request of every shape as S1_KIND_UNSIGNED", async () => {
+	it("refuses a screened request from a token class that is not listed, once its parts fit the kind", async () => {
 		const w = await world(2)
 		const every = await withEveryPart(w)
 		const shapes: ValidityRequestV1[] = [
@@ -116,7 +115,7 @@ describe("checkValidity, screened", () => {
 			{ ...every, kind: "screened", claims: [], exits: [], asp: undefined },
 			{ ...w.request, kind: "screened" },
 		]
-		expect(await Promise.all(shapes.map(refusal))).toEqual(shapes.map(() => "S1_KIND_UNSIGNED"))
+		expect(await Promise.all(shapes.map(refusal))).toEqual(["S1_KIND_PARTS", "S1_SCREENED_CLASS", "S1_KIND_PARTS", "S1_KIND_PARTS"])
 	})
 })
 
@@ -169,7 +168,7 @@ describe("checkValidity, claims", () => {
 		expect((await onTheWire(spendBeside)).success, "the spend row parses").toBe(true)
 		const cases: [string, ValidityRequestV1, string][] = [
 			["a ragequit of claims", { ...r, kind: "ragequit" }, "S1_KIND_PARTS"],
-			["a screened request", { ...r, kind: "screened" }, "S1_KIND_UNSIGNED"],
+			["a screened request", { ...r, kind: "screened" }, "S1_KIND_PARTS"],
 			["no claim", { ...r, claims: [], outputs: [] }, "S1_KIND_PARTS"],
 			["a spend beside the claims", spendBeside, "S1_KIND_PARTS"],
 			["an exit beside the claims", { ...r, exits: [exit] }, "S1_KIND_PARTS"],

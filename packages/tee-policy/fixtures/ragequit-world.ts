@@ -47,7 +47,7 @@ const SIGNER_AT = 5n
 const NOTE_AT = 1
 /** Where T0 holds the second owner's note, when the world has one. */
 const CO_NOTE_AT = 2
-const LABEL = 0x1abe1n
+export const LABEL = 0x1abe1n
 const VALUE = 40n
 const AMOUNT = 25n
 const CHANGE_RANDOMNESS = 0xc4a6en
@@ -83,21 +83,29 @@ export type RagequitChange = {
 	inAnchor?: boolean
 	/** One exit for each amount; the note's value left over is the change, and no change note is made when none is. */
 	amounts?: bigint[]
-	/** T0 also creates, and its S1 also lists, a note fixture account 1 owns; the world returns its spend as `coSpend`. */
+	/** T0 also creates, and its S1 also lists, a second note; the world returns its spend as `coSpend`. */
 	coOwner?: boolean
-	/** The label of the second owner's note; the world's own by default. */
+	/** The fixture account that owns the second note; account 1 by default, so 0 gives the owner a second note. */
+	coAccount?: number
+	/** The label of the second note; the world's own by default. */
 	coLabel?: bigint
+	/** The token class the deployment's hub names; a synthetic one by default. */
+	tokenClass?: Fr
 }
 
 /** A `private_balances` note's siloed hash, through the client's own derivation. */
-async function clientSiloedNote(n: { owner: AztecAddress; label: bigint; value: bigint; randomness: bigint }, token: AztecAddress) {
+export async function clientSiloedNote(n: { owner: AztecAddress; label: bigint; value: bigint; randomness: bigint }, token: AztecAddress) {
 	return await siloedNoteHash({ contract: token, noteHash: await labelledNoteHash({ ...n, storageSlot: 10n }) })
 }
+
+/** Fixture account `account`'s complete address. */
+export const accountAddress = (account: number) =>
+	CompleteAddress.fromSecretKeyAndPartialAddress(fixtureSecretKey(account), new Fr(0x9a27n + BigInt(account)))
 
 /** A note of `VALUE` under `label` that fixture account `account` owns: its siloed hash and the fields a spend of it has. */
 async function ownedNote(account: number, randomness: bigint, token: AztecAddress, label = LABEL) {
 	const secretKey = fixtureSecretKey(account)
-	const owner = await CompleteAddress.fromSecretKeyAndPartialAddress(secretKey, new Fr(0x9a27n + BigInt(account)))
+	const owner = await accountAddress(account)
 	const nhkM = deriveMasterNullifierHidingSecretKey(secretKey)
 	const siloed = new Fr(await clientSiloedNote({ owner: owner.address, label, value: VALUE, randomness }, token))
 	const fields = {
@@ -202,17 +210,16 @@ const t0LandedAt = (change: RagequitChange): bigint => ANCHOR_TIME + (change.cre
 const spentAt = (change: RagequitChange, landed: bigint): bigint => (change.inAnchor ? landed : landed + 3n * 365n * 86_400n)
 
 /**
- * One chain where every part of a ragequit folds. Fixture account 0 owns a note of `VALUE` under `LABEL`, created by
- * T0, the second of three txs in block 3, under an S1 anchored at block 2 that the registered key signed for the
+ * One chain where every part of a spend folds. Fixture account 0 owns a note of `VALUE` under `LABEL`, created by T0,
+ * the second of three txs in block 3, under an S1 anchored at block 2 that the registered key signed for the
  * deployment's link; the key's registration is in block 4's L1→L2 tree. The anchor is block 5, whose archive holds
- * blocks 2 to 4 and whose L1→L2 tree also holds the factory's registration of the token. `request` ragequits `AMOUNT`
- * of the note to `PAYEE`, returning the change to the owner.
+ * blocks 2 to 4 and whose L1→L2 tree also holds the factory's registration of the token.
  */
-export async function ragequitWorld(classes: Classes, change: RagequitChange = {}) {
-	const { core, hubPreimage, aspRegistryPreimage } = await deployment(classes)
+export async function spendChain(classes: Classes, change: RagequitChange = {}) {
+	const { core, hubArgs, hubPreimage, aspRegistryPreimage } = await deployment(classes, change.tokenClass)
 	const token = AztecAddress.fromStringUnsafe(core.token)
 	const { owner, nhkM, siloed, fields } = await ownedNote(0, 0x5eedn, token)
-	const co = change.coOwner ? await ownedNote(1, 0xc0n, token, change.coLabel) : undefined
+	const co = change.coOwner ? await ownedNote(change.coAccount ?? 1, 0xc0n, token, change.coLabel) : undefined
 	const heldAt = change.heldAt ?? [NOTE_AT]
 	if (co && heldAt.includes(CO_NOTE_AT)) throw new Error(`index ${CO_NOTE_AT} holds the second owner's note`)
 	const held = new Map([...heldAt.map((i) => [i, siloed] as const), ...(co ? [[CO_NOTE_AT, co.siloed] as const] : [])])
@@ -261,6 +268,38 @@ export async function ragequitWorld(classes: Classes, change: RagequitChange = {
 		reg: { archive: at(block4), leaf: l1ToL2At(SIGNER_AT) },
 		s1Anchor: at(block2),
 	}
+	const proof: ValidityRequestV1["proof"] = {
+		erc20: ERC20,
+		metadata: METADATA,
+		register: l1ToL2At(REGISTER_AT),
+		hubPreimage,
+		aspRegistryPreimage,
+	}
+	const unique = await uniqueIn(nullifiers, siloed, heldAt[0] ?? NOTE_AT)
+	const registry = AztecAddress.fromFieldUnsafe(hubArgs[2]!).toString() as Hex
+	const chain = { core, registry, proof, owner, nhkM, fields, creation, unique, co }
+	return { ...chain, t0, nullifiers, block2, block3, block4, anchor, archive, l1ToL2: l1ToL2.tree }
+}
+
+export type SpendChain = Awaited<ReturnType<typeof spendChain>>
+
+/** The unique hash T0, whose nullifiers are `nullifiers`, gives the note siloed as `siloed` at `noteIndex`. */
+async function uniqueIn(nullifiers: Fr[], siloed: Fr, noteIndex: number): Promise<bigint> {
+	const noteNonce = await noteHashNonce({ firstNullifier: nullifiers[0]!.toBigInt(), noteIndex })
+	return await uniqueNoteHash({ noteNonce, siloedNoteHash: siloed.toBigInt() })
+}
+
+/** The chain's second note as a spend, with its unique hash in T0; undefined when the chain has none. */
+export async function secondNote(c: SpendChain) {
+	if (!c.co) return undefined
+	const spend: SpentNote = { ...c.co.fields, creation: c.creation }
+	return { ...c.co, spend, unique: await uniqueIn(c.nullifiers, c.co.siloed, CO_NOTE_AT) }
+}
+
+/** `spendChain`'s world with `request` ragequitting `AMOUNT` of the note to `PAYEE`, the change back to its owner. */
+export async function ragequitWorld(classes: Classes, change: RagequitChange = {}) {
+	const c = await spendChain(classes, change)
+	const { core, owner, nhkM, fields, creation, anchor, unique } = c
 	const amounts = change.amounts ?? [AMOUNT]
 	const rest = amounts.reduce((left, a) => left - a, VALUE)
 	const outputs: CreatedNote[] =
@@ -268,13 +307,7 @@ export async function ragequitWorld(classes: Classes, change: RagequitChange = {
 	const exits: ExitEntry[] = amounts.map((amount) => ({ kind: "ragequit", payee: PAYEE, parts: [{ label: fields.label, amount }] }))
 	const request: ValidityRequestV1 = {
 		core,
-		proof: {
-			erc20: ERC20,
-			metadata: METADATA,
-			register: l1ToL2At(REGISTER_AT),
-			hubPreimage,
-			aspRegistryPreimage,
-		},
+		proof: c.proof,
 		anchor,
 		kind: "ragequit",
 		spends: [{ ...fields, creation }],
@@ -282,11 +315,11 @@ export async function ragequitWorld(classes: Classes, change: RagequitChange = {
 		outputs,
 		exits,
 	}
-	const coSpend: SpentNote | undefined = co && { ...co.fields, creation }
-	const noteNonce = await noteHashNonce({ firstNullifier: nullifiers[0]!.toBigInt(), noteIndex: heldAt[0] ?? NOTE_AT })
-	const unique = await uniqueNoteHash({ noteNonce, siloedNoteHash: siloed.toBigInt() })
 	const expected = await expectedBody({ core, anchor, nhkM, unique, request })
-	return { core, owner, nhkM, t0, nullifiers, block2, block3, block4, anchor, archive, l1ToL2: l1ToL2.tree, request, expected, coSpend }
+	const { t0, nullifiers, block2, block3, block4, archive, l1ToL2 } = c
+	const coSpend = (await secondNote(c))?.spend
+	const { registry } = c
+	return { core, registry, owner, nhkM, t0, nullifiers, block2, block3, block4, anchor, archive, l1ToL2, request, expected, coSpend }
 }
 
 export type RagequitWorld = Awaited<ReturnType<typeof ragequitWorld>>

@@ -1,5 +1,6 @@
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
 import { aspLeaf, buildLeanImt, combinedPath, combineRoots, type LabelPath, POOL_SIDE } from "@pp/bridge-spec"
 import { type AspRecordV1, aspRecordDigestV1 } from "@pp/bridge-spec/aztec/asp-record"
 import { assertLeanImtMemberOf } from "@pp/bridge-spec/lean-imt-path"
@@ -50,12 +51,12 @@ function aspOf(w: RagequitWorld) {
 		poolRoot: pool.root,
 		birthRoot: birth.root,
 		l1Block: 100n,
-		rootTime: 1_800_000_000n,
+		rootTime: w.anchor.globalVariables.timestamp - 90n,
 		root: combineRoots(pool.root, birth.root),
 		priorRoot: 0n,
 	}
-	const signedAt = record.rootTime + 60n
-	const binding = { chainId: w.core.chainId, rollupVersion: w.core.rollupVersion, registry: w.core.hub }
+	const signedAt = record.rootTime + 30n
+	const binding = { chainId: w.core.chainId, rollupVersion: w.core.rollupVersion, registry: w.registry }
 	const liveness: AspLiveness = { record, signedAt, signature: ASP_KEY.sign(aspRecordDigestV1(binding, record, signedAt)) }
 	const paths = new Map<bigint, LabelPath>(listed.map((l, i) => [l, combinedPath(pool.path(i), POOL_SIDE, birth.root)]))
 	return { label, liveness, paths, record }
@@ -347,8 +348,11 @@ describe("screenedValidityRequest", () => {
 		expect(await codeOf(pending)).toBe("INPUT_INVALID")
 	})
 
-	it("is refused S1_KIND_UNSIGNED by today's policy, until the policy signs the screened kind", async () => {
+	it("is signed by the policy for the compiled token's class, and refused S1_SCREENED_CLASS for another", async () => {
 		policy.real = true
-		expect(await codeOf(build(await ragequitWorld(CLASSES)))).toBe("POLICY_REFUSED S1_KIND_UNSIGNED")
+		const tokenClass = (await getContractClassFromArtifact(labelledTokenArtifact)).id
+		const listed = await ragequitWorld(CLASSES, { tokenClass })
+		expect(await codeOf(build(listed))).toBeUndefined()
+		expect(await codeOf(build(await ragequitWorld(CLASSES)))).toBe("POLICY_REFUSED S1_SCREENED_CLASS")
 	})
 })

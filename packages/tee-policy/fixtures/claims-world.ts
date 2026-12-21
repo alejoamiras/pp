@@ -39,8 +39,10 @@ const FACTORY = "0xfac0000000000000000000000000000000000fac"
 export const ERC20 = "0xe200000000000000000000000000000000000e20"
 export const PORTAL = "0xb0b0000000000000000000000000000000000b0b"
 const TOKEN_CLASS = new Fr(0x70c1n)
-/** The ASP key and window the deployment's registry was deployed with. */
-export const ASP_TRUST = { signer: "0x000000000000000000000000000000000000a5a5" as Hex, windowSec: 900n }
+/** The ASP key the deployment's registry was deployed with, from a public seed: fixtures sign its records. */
+export const ASP_KEY = seededSigner("pp.fixture.asp.signer.v1")
+/** The ASP key's address and the window the deployment's registry was deployed with. */
+export const ASP_TRUST = { signer: ASP_KEY.address, windowSec: 900n }
 export const METADATA = { nameWord: toWord(utf8("Synthetic Dollar")), symbolWord: toWord(utf8("SYD")), decimals: 6 }
 /** The register message's leaf, and the first claim's; later claims take the following leaves. */
 export const REGISTER_AT = 3n
@@ -97,7 +99,7 @@ export async function preimageAddress(selector: FunctionSelector, p: InstancePre
  * The registry, the hub for `FACTORY` that names it and the token the hub derives for `ERC20`, at the addresses the
  * compiled classes give. The registry's class is no compiled one: the link check reads its arguments, not its class.
  */
-export async function deployment(classes: Classes) {
+export async function deployment(classes: Classes, tokenClass: Fr = TOKEN_CLASS) {
 	const aspRegistryPreimage: InstancePreimage = {
 		salt: new Fr(0x5e6n),
 		deployer: AztecAddress.fromFieldUnsafe(new Fr(0xad0n)),
@@ -106,8 +108,8 @@ export async function deployment(classes: Classes) {
 		constructorArgs: registryArgs(Fr.fromHexString(ASP_TRUST.signer), new Fr(ASP_TRUST.windowSec)),
 	}
 	const registry = await preimageAddress(ASP_REGISTRY_CONSTRUCTOR, aspRegistryPreimage)
-	const hubArgs = [TOKEN_CLASS, Fr.fromHexString(FACTORY), registry.toField()]
-	const hub = await hubInstance(classes.hub, { tokenClassId: TOKEN_CLASS.toString(), factory: FACTORY, registry: registry.toString() })
+	const hubArgs = [tokenClass, Fr.fromHexString(FACTORY), registry.toField()]
+	const hub = await hubInstance(classes.hub, { tokenClassId: tokenClass.toString(), factory: FACTORY, registry: registry.toString() })
 	const hubPreimage: InstancePreimage = {
 		salt: hub.salt,
 		deployer: hub.deployer,
@@ -119,7 +121,7 @@ export async function deployment(classes: Classes) {
 		hub: hub.address,
 		erc20: ERC20,
 		words: METADATA,
-		tokenClassId: TOKEN_CLASS.toString(),
+		tokenClassId: tokenClass.toString(),
 		registry,
 	})
 	const core: LinkCore = {
@@ -269,7 +271,7 @@ export async function withEveryPart(w: ClaimsWorld): Promise<ValidityRequestV1> 
 	const spends = [await spend({ kind: "txBlockIsAnchor" }, 0x5e7n), await spend(ancestor, 0x5e8n)]
 	const record = { sequence: 1n, poolRoot: 2n, birthRoot: 3n, l1Block: 4n, rootTime: 5n, root: 6n, priorRoot: 7n }
 	const binding = { chainId: w.core.chainId, rollupVersion: w.core.rollupVersion, registry: w.core.hub }
-	const signature = seededSigner("pp.fixture.asp.signer.v1").sign(aspRecordDigestV1(binding, record, 8n))
+	const signature = ASP_KEY.sign(aspRecordDigestV1(binding, record, 8n))
 	return {
 		...w.request,
 		spends,
