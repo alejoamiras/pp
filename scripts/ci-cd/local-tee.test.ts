@@ -24,6 +24,20 @@ const LOCAL_ONLY_DIRS = [TEE_SIGNER, "packages/tee-enclave/src/testing/"]
 const STAND_IN_S1 = `${STACK_SUPPORT}stand-in-s1.ts`
 const PUBLIC_PATHS = ["packages/testnet/", "packages/sepolia-fork/"]
 
+/**
+ * The files that may name a mock, by full path, each only to recognise its runtime. One loses that while it names any
+ * word of `SENDS`; every other check holds for it, so it may still reach nothing local-only nor name the dev key.
+ */
+const RECOGNISERS: Record<string, string> = {
+	// The pin reader the canary and the wallet check an enclave with: it takes a mock's runtime on chain 31337 over loopback only.
+	"packages/bridge-core/src/client/tee-pin.ts": "the pin reader",
+	// The runtimes, as lengths, hashes and immutable offsets, that reader checks each contract's code against.
+	"packages/bridge-core/src/client/expected-code.json": "the pin reader's code table",
+}
+/** Words a file that deploys or sends would carry. */
+const SENDS = /\b(deployContract|deployEvm|writeContract|sendTransaction|sendRawTransaction|bytecode|creationCode|initCode)\b/
+const MOCKS = ["MockNitroValidator", "MockCertManager"]
+
 /** The dev key as `@pp/tee-signer` declares it, or undefined when the declaration no longer matches. */
 const devKey = (repo: Repo) => /DEV_ENCLAVE_KEY: Hex = "(0x[0-9a-f]{64})"/.exec(repo.read(`${TEE_SIGNER}src/index.ts`))?.[1]
 
@@ -34,13 +48,18 @@ const devPoint = (repo: Repo) =>
 
 /** What the non-test sources under `dir` reach of the mock registry or the dev key, or cannot be followed to. */
 export function leaks(repo: Repo, dir: string): string[] {
-	const named = ["MockNitroValidator", "MockCertManager", devKey(repo) ?? "the dev key", ...devPoint(repo)]
+	const secrets = [devKey(repo) ?? "the dev key", ...devPoint(repo)]
 	const files = [...reached(repo, dir)]
+	const named = (f: string) => {
+		const text = repo.read(f)
+		const recognises = Object.hasOwn(RECOGNISERS, f) && !SENDS.test(text)
+		return [...(recognises ? [] : MOCKS), ...secrets].filter((name) => text.includes(name))
+	}
 	return [
 		...files
 			.filter((f) => LOCAL_ONLY.includes(f) || LOCAL_ONLY_DIRS.some((d) => f.startsWith(d)))
 			.map((f) => `${f} is in reach of ${dir}`),
-		...files.flatMap((f) => named.filter((name) => repo.read(f).includes(name)).map((name) => `${f} names ${name}`)),
+		...files.flatMap((f) => named(f).map((name) => `${f} names ${name}`)),
 		...unresolvedEdges(repo, files),
 	]
 }
@@ -92,6 +111,26 @@ test("leaks flags the signer, a mock named in reach and an import the walk canno
 		"packages/testnet/src/cli.ts imports @pp/missing, which the walk cannot resolve",
 		`packages/testnet/src/cli.ts names ${x}`,
 	])
+})
+
+test("leaks lets the pin reader and its code table name a mock, and only while they send nothing and reach nothing local-only", () => {
+	const [pin, table] = Object.keys(RECOGNISERS) as [string, string]
+	const base = {
+		"packages/testnet/src/cli.ts": `import "../../bridge-core/src/client/tee-pin"`,
+		[pin]: `import "./expected-code.json"\nexport const known = ["MockNitroValidator", "MockCertManager"]`,
+		[table]: `{ "MockCertManager": { "localOnly": true } }`,
+		[LOCAL_TEE]: "export const deploy = 1",
+	}
+	expect(leaks(fakeRepo(base), "packages/testnet/")).toEqual([])
+	const third = {
+		...base,
+		"packages/testnet/src/cli.ts": `import "../../bridge-core/src/client/tee-pin"\nexport const m = "MockCertManager"`,
+	}
+	expect(leaks(fakeRepo(third), "packages/testnet/")).toEqual(["packages/testnet/src/cli.ts names MockCertManager"])
+	const sends = { ...base, [pin]: `${base[pin]}\nexport const go = (w: { writeContract(): void }) => w.writeContract()` }
+	expect(leaks(fakeRepo(sends), "packages/testnet/").sort()).toEqual([`${pin} names MockCertManager`, `${pin} names MockNitroValidator`])
+	const local = { ...base, [pin]: `import "../../scripts/deploy/local-tee"\n${base[pin]}` }
+	expect(leaks(fakeRepo(local), "packages/testnet/")).toEqual([`${LOCAL_TEE} is in reach of packages/testnet/`])
 })
 
 test("frontReach flags the HTTP front reached, by any path and from a test, or named, and an import the walk cannot follow", () => {
