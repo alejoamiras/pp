@@ -483,6 +483,21 @@ describe("the page's ragequit through the wallet's seal", () => {
 		expect(r.events).toEqual(STEPS.slice(0, 8))
 	})
 
+	// Fails if a drop while the wallet seals lets that attempt reach the signing request: it would spend one of the
+	// enclave's few signatures for these notes on an intent the page no longer holds.
+	test("an attempt a drop overtook during the wallet's seal stops before the enclave signs", async () => {
+		let forget = () => {}
+		const r = rig({
+			seal: async (intent) => {
+				forget()
+				return honest(intent)
+			},
+		})
+		forget = r.forget
+		expect(await outcome(r.run())).toBe("CONTEXT_CHANGED")
+		expect(r.events).toEqual(STEPS.slice(0, 10))
+	})
+
 	// Fails if a read of the anchor that failed on the way to the page's node drops the seed, which proves nothing about the
 	// chain: the retry would make the wallet build and seal again, and could spend another of the enclave's signatures.
 	test("keeps the seed across a failed read of the anchor", async () => {

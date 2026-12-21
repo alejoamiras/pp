@@ -53,8 +53,9 @@ export interface RagequitDeps {
 export interface SealedRagequit {
 	ragequit: Ragequit
 	/**
-	 * Drops the kept output seed, so the next ragequit, whatever its intent, draws a new one; one not yet at the wallet's
-	 * seal stops there with `CONTEXT_CHANGED`, nothing sent and no seed kept.
+	 * Drops the kept output seed, so the next ragequit, whatever its intent, draws a new one; one under way stops with
+	 * `CONTEXT_CHANGED` before the wallet's seal or, if that has begun, before the signing request: nothing sent and no
+	 * seed kept.
 	 */
 	forget(): void
 }
@@ -122,15 +123,20 @@ function asSpendFailure(err: unknown): unknown {
 function seedKeeper() {
 	let kept: { key: string; seed: Fr } | undefined
 	let generation = 0
+	/** @throws BridgeFailure `CONTEXT_CHANGED` once a `clear` ended generation `begun` */
+	const live = (begun: number): void => {
+		if (begun !== generation) throw new BridgeFailure("CONTEXT_CHANGED")
+	}
 	return {
 		/** The generation an attempt begins in, until the next `clear`. */
 		generation: () => generation,
+		live,
 		/**
 		 * `key`'s kept seed, drawn and kept if none is.
 		 * @throws BridgeFailure `CONTEXT_CHANGED` once a `clear` ended generation `begun`: its attempt keeps no seed
 		 */
 		seedFor(key: string, begun: number): Fr {
-			if (begun !== generation) throw new BridgeFailure("CONTEXT_CHANGED")
+			live(begun)
 			if (kept?.key !== key) kept = { key, seed: Fr.random() }
 			return kept.seed
 		},
@@ -272,6 +278,8 @@ export function ragequitS1(d: RagequitDeps & { sealer: Pick<EnclaveSealer, "encl
 		// No await between this and the wallet's seal, so an attempt `forget` ended meanwhile asks the wallet nothing.
 		const seed = seeds.seedFor(key, begun)
 		const sealed = await sealedSpend(d.aztec, epoch, intentOf(from, exit, seed), tee)
+		// The wallet's seal can wait on its user; a `forget` meanwhile must not cost one of the enclave's signatures.
+		seeds.live(begun)
 		const built = await intended(sealed.tx, d.targets, exit, seed)
 		const header = await anchorHeader(enclave.node, sealed.anchor).catch((err: unknown) => {
 			if (err instanceof AnchorStale) seeds.drop(key, begun)
