@@ -118,8 +118,6 @@ const reads = (m: Stack) => ({
 /** One exit file's setup on the attached stack: a device its hooks start and stop, and the fixtures its cases share. */
 export function exitKit(name: string) {
 	const m = attached()
-	const seed = seedOf(m)
-	const chain = l1Client(m)
 	const timings: Record<string, number> = {}
 	let dev: Device
 
@@ -132,25 +130,35 @@ export function exitKit(name: string) {
 		console.log(`[${name}] timings ms: ${JSON.stringify(timings)}`)
 	})
 
+	return kitOn(m, () => dev, timings)
+}
+
+/**
+ * The kit's fixtures on `m`, whichever generation its bridge block names, sent from the device `dev` returns, which must
+ * know that generation's hub and token. `timed` records into `timings`.
+ */
+export function kitOn(m: Stack, dev: () => Device, timings: Record<string, number> = {}) {
+	const seed = seedOf(m)
+	const chain = l1Client(m)
+
 	/** A client whose settles `cosigner` signs; with none, every settle it would send fails closed. */
 	const clientWith = (cosigner?: ExitCosigner): BridgeClient =>
 		createBridgeClient({ manifest: m, journal: memoryStore().store, cosigner })
 	const client = (): BridgeClient => clientWith(localCosigner(m))
 
 	/**
-	 * One owner's deposit of `deposit`, bridged as `values` to `to`, which must already be deployed, or else to one fresh
-	 * account, each bridge spending the change of the one before, so every bridged note carries the deposit's label.
-	 * Returns once every bridge is claimable and, for a fresh account, once it is deployed, sponsored.
+	 * `o`'s first note, bridged as `values` to `to`, which must already be deployed, or else to one fresh account, each
+	 * bridge spending the change of the one before, so every bridged note carries that note's label. Returns once every
+	 * bridge is claimable and, for a fresh account, once it is deployed, sponsored.
 	 */
-	async function bridged(deposit: bigint, values: readonly bigint[], to?: Account) {
-		const o: Owner = await owner(m, seed, [deposit])
+	async function bridgedFrom(o: Owner, values: readonly bigint[], to?: Account) {
 		const session: BridgeSession = await sessionOf(m, o)
 		const c = client()
-		const holder: Account = to ?? (await account(dev))
+		const holder: Account = to ?? (await account(dev()))
 		const receipts: BridgeReceipt[] = []
 		let note = o.notes[0]!.commitment
 		for (const amount of values) {
-			await c.preflight({ recipient: holder.address, wallet: dev.wallet })
+			await c.preflight({ recipient: holder.address, wallet: dev().wallet })
 			const spend = await prepareBridgeSpend(session, { note, amount, portal: m.bridge.portal, recipient: holder.address })
 			expect(spend.change.label).toBe(o.notes[0]!.label)
 			receipts.push(await c.submit(spend, await sender(m), session))
@@ -161,17 +169,21 @@ export function exitKit(name: string) {
 		return { o, session, client: c, holder, receipts, label: o.notes[0]!.label }
 	}
 
+	/** One owner's deposit of `deposit`, bridged as `bridgedFrom` bridges it. */
+	const bridged = async (deposit: bigint, values: readonly bigint[], to?: Account) =>
+		bridgedFrom(await owner(m, seed, [deposit]), values, to)
+
 	/** `bridged`'s notes, all claimed in one sponsored transaction. */
 	async function claimed(deposit: bigint, values: readonly bigint[]) {
 		const { receipts, ...rest } = await bridged(deposit, values)
 		const claims = await Promise.all(receipts.map((r) => rest.client.claimPayload(rest.session, r)))
-		await send(dev, rest.holder.address, oneTransaction(claims))
+		await send(dev(), rest.holder.address, oneTransaction(claims))
 		return rest
 	}
 
 	/** One sponsored transaction from `holder` holding one `ragequit` per amount, all under `label` to `payee`, and one seed. */
 	async function ragequit(holder: Account, payee: Address, label: bigint, amounts: readonly bigint[]) {
-		return send(dev, holder.address, await sponsored(await ragequitCallsOn(m, payee, label, amounts)))
+		return send(dev(), holder.address, await sponsored(await ragequitCallsOn(m, payee, label, amounts)))
 	}
 
 	/** Polls `t`'s status until it is `want`; returns every status read, in order, without repeats. */
@@ -190,16 +202,17 @@ export function exitKit(name: string) {
 	 * sits in an epoch after `epoch`: the next transaction then lands in a later epoch.
 	 */
 	async function intoLaterEpoch(epoch: number): Promise<void> {
-		const { epochDuration } = await dev.node.getL1Constants()
+		const { node } = dev()
+		const { epochDuration } = await node.getL1Constants()
 		const tipEpoch = async () => {
-			const tip = await dev.node.getBlockData(await dev.node.getBlockNumber())
+			const tip = await node.getBlockData(await node.getBlockNumber())
 			return Math.floor(Number(tip?.header.globalVariables.slotNumber) / Number(epochDuration))
 		}
 		for (let i = 0; i < 20; i++) {
 			if ((await tipEpoch()) > epoch) return
-			const before = await dev.node.getBlockNumber()
+			const before = await node.getBlockNumber()
 			await oweBeats(m)
-			for (let j = 0; (await dev.node.getBlockNumber()) <= before; j++) {
+			for (let j = 0; (await node.getBlockNumber()) <= before; j++) {
 				if (j === 60) throw new Error("no Aztec block followed an Ethereum transfer within 60 s")
 				await new Promise((r) => setTimeout(r, POLL_MS))
 			}
@@ -222,10 +235,11 @@ export function exitKit(name: string) {
 		m,
 		seed,
 		chain,
-		dev: () => dev,
+		dev,
 		client,
 		clientWith,
 		bridged,
+		bridgedFrom,
 		claimed,
 		ragequit,
 		until,
