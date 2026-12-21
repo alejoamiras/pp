@@ -42,6 +42,7 @@ import {
 	suiteSigner,
 	withoutS1,
 } from "./support/policy-kit"
+import { screenedTransferRequest } from "./support/screened-kit"
 
 const k = exitKit("policy")
 let signer: PolicySigner
@@ -169,8 +170,20 @@ describe("the policy signer, out of process", () => {
 			})
 		},
 	)
-	it.todo("TP1 transfer and a two-label exit_private_pair settle on the signer's S1 and S2")
-	it.todo("TP2 a de-listed label's transfer is refused S1, and its ragequit settles")
+	it.skipIf(!k.m.bridge.signer)(
+		"SK1 screened kind not yet signed: the bot's record for a claimed label verifies under the registry's preimage, a screened transfer of it passes every client check, and today's policy answers S1_KIND_UNSIGNED",
+		async () => {
+			await k.timed("SK1", async () => {
+				const { holder, label, notes } = await claimedWithS1(k, signer, 100n, [40n])
+				await expect(screenedTransferRequest(k, { holder, notes, label, amount: 10n })).rejects.toMatchObject({
+					code: "POLICY_REFUSED",
+					refusal: "S1_KIND_UNSIGNED",
+				})
+			})
+		},
+	)
+	it.todo("TP1 transfer and a two-label exit_private_pair settle on the signer's S1 and S2 (waits on B6e-1b)")
+	it.todo("TP2 a de-listed label's transfer is refused S1, and its ragequit settles (waits on B6e-1b)")
 
 	it("TP3 an honest exit that published no S1 is refused S2 by the policy signer, and nothing settles", async () => {
 		await k.timed("TP3", async () => {

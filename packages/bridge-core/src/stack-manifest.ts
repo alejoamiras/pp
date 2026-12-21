@@ -146,7 +146,21 @@ const bridgeSchema = z
 			ctx.addIssue({ code: "custom", path: ["pcr0Hash"], message: "pcr0Hash is the debug image's, whose memory the host reads" })
 	})
 
-const botSchema = z.object({ url: httpUrl, poster: aztecAddress, birthIntake: aztecAddress }).strict()
+const botSchema = z
+	.object({
+		url: httpUrl,
+		poster: aztecAddress,
+		birthIntake: aztecAddress,
+		/**
+		 * The file, beside the manifest, holding the latest record the bot's ASP key signed with its lists, in the
+		 * version-1 wire form (`parseSignedAspLists`). A bare name, so a manifest can point a reader at no other file.
+		 */
+		aspRecordFile: z
+			.string()
+			.regex(/^[a-z0-9][a-z0-9.-]{0,62}\.json$/, "expected a bare lower-case .json file name")
+			.optional(),
+	})
+	.strict()
 
 const artifactsSchema = z.object({ baseUrl: httpUrl }).strict()
 

@@ -199,7 +199,7 @@ type ValiditySigner = Pick<PolicySigner, "signValidity">
 const CALLS_PER_TX = 3
 
 /** The link of every validity request on the kit's stack. */
-async function linkOn(k: Kit) {
+export async function linkOn(k: Kit) {
 	const node = bridgeNode(k.m.aztecNode)
 	const { rollupVersion } = await rollupEndpointsOf(node)
 	return { node, link: await validityLinkOf({ manifest: k.m, rollupVersion, reader: k.chain, node }) }
@@ -269,7 +269,7 @@ async function uniqueIn(node: CreationNode, s: StoredNote, token: AztecAddress):
  * The stored notes a simulated transaction spends, each with its creation proven at `anchor`. A note is spent when its
  * nullifier, which only the holder's `nhkM` derives, is one of the transaction's. Test-only: a wallet resolves its own.
  */
-async function spentNotes(
+export async function spentNotes(
 	k: Kit,
 	holder: Account,
 	notes: readonly StoredNote[],
@@ -300,7 +300,7 @@ async function spentNotes(
 type Simulation = { publicInputs: { getNonEmptyNullifiers(): Fr[] } }
 
 /** What a simulation or a proof reports of its transaction's effects, as the builder reads them. */
-const effectsOf = (p: Tx["data"]): SimulatedEffects => ({
+export const effectsOf = (p: Tx["data"]): SimulatedEffects => ({
 	nullifiers: p.getNonEmptyNullifiers(),
 	noteHashes: p.getNonEmptyNoteHashes(),
 	l2ToL1Msgs: p.getNonEmptyL2ToL1Msgs(),
