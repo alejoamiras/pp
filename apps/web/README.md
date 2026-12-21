@@ -60,6 +60,19 @@ claim's messages at that anchor. A web wallet behind the anchor fails the claim 
 any other wallet the same failure holds the claim as pending. Every other build bundles
 `claim-s1.stub.ts` behind `#claim-s1`.
 
+The same build pins the wallet's discovery of the token to that S1's link (`#discovery-pin`): before the
+wallet first reads the token, the page writes the link's pin into its PXE, which from then on keeps a
+protected note only under an S1 of that link. The link is read before the wallet learns the token, so a
+failed read leaves nothing registered. The connect request asks for the pin's two utility calls, and a
+grant without them closes every token action. A wallet that cannot be pinned stops at the bridge's
+preflight, after its own checks, and again at the spend, before anything is spent; a read the pin failed shows the pin's
+words in place of what an earlier read showed, and is not read again on its own. A send whose notes no S1 covers (a private
+transfer, an unshield) would leave notes the wallet never shows, and the build's enclave registry holds
+no exit co-signer yet, so both are closed before any wallet request, with the reason in words; the
+connect request leaves them out. The pin is per token address, which a restarted local stack derives
+anew, so a restart never meets an earlier pin. Every other build bundles `discovery-pin.stub.ts`, which
+pins nothing and closes nothing.
+
 A stack build whose target carries a deposit (the local stack, and the own pool on testnet when its
 deployment file bounds its mock ASP) offers Mint and deposit to a registered owner: one dialog that
 proves the deposit, mints the test token the owner lacks, approves the entrypoint and deposits, one

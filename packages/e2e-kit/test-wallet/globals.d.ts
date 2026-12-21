@@ -36,6 +36,11 @@ export interface TestWalletControl {
 	completeAddress: (address: string) => Promise<string>
 	/** The wallet method an app's `sealValidityRequest` reaches, through the getWallet the SDK's handler holds. */
 	sealValidityRequest: (draft: string, tee: string) => Promise<SealValidityResult>
+	/**
+	 * Runs a utility call (`jsonStringify` of a `FunctionCall`) with no scopes, so it syncs nothing, and outside the
+	 * method count; its result fields as hex.
+	 */
+	utility: (call: string) => Promise<string[]>
 	/** Opens, in this browser, a response sealed under a request's response key; both and the result are hex. */
 	openResponse: (responseKey: string, response: string) => Promise<string>
 }

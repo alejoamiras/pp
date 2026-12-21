@@ -10,9 +10,10 @@
  * next call runs it again.
  */
 import { demoSender } from "#demo-sender"
+import { PIN_POLICY } from "#discovery-pin"
 import { getAddress } from "viem"
 import { claimsPublishS1, target } from "../../target"
-import { stageManifest } from "../capabilities"
+import { pinScopes, stageManifest } from "../capabilities"
 import { importChunk, loadOnce } from "../lazy"
 import { parseAztecAddress } from "../parse"
 import type { AllowListPort, AztecPort, Deployment, ExitPort, ReceiptPort, SessionPort } from "../ports"
@@ -24,7 +25,7 @@ import { browserTimer } from "../timer"
 import { walletWaits } from "../wallet-waits"
 import type { HeldWallet, RealConnector } from "../wallet/connector"
 import { loadRealConnector } from "../wallet/load"
-import type { AztecDeps, AztecViews } from "./aztec"
+import type { AztecDeps, AztecViews, DiscoveryPinning } from "./aztec"
 import { stackClock } from "./clock"
 import { type InjectedWallet, stackL1 } from "./l1"
 import { readToken } from "./token"
@@ -49,6 +50,7 @@ const deployment: Omit<Deployment, "decimals" | "symbol"> = {
 	token: aztecAddress(manifest.bridge.token, "bridge.token"),
 	sponsoredFpc: aztecAddress(stack.sponsoredFpc, "sponsoredFpc"),
 	...(claimsPublishS1 ? { claimS1: true } : {}),
+	...(PIN_POLICY ? { pin: PIN_POLICY } : {}),
 }
 /** The ASP root registry: its record for the allow list, its birth intake for shields, openings and payments. */
 const registry = aztecAddress(manifest.bridge.registry, "bridge.registry")
@@ -65,22 +67,37 @@ let connector: RealConnector | null = null
 const loadConnector = loadOnce(() => loadRealConnector(stageManifest(deployment.stage, deployment), waits).then((c) => (connector = c)))
 const current = (): HeldWallet | null => connector?.current() ?? null
 
+const sessionChunk = () => importChunk(import("./session"))
+/**
+ * The claims sealer, where the manifest names the enclave signer: it seals claims' S1s and pins the wallet's discovery.
+ * A pinned build loads the session chunk for it at its first token read.
+ */
+const loadSealer = loadOnce(() => sessionChunk().then((m) => m.claimSealerFor(manifest, l1.reads)))
+const pinning: DiscoveryPinning | undefined = PIN_POLICY && {
+	scopes: pinScopes(deployment),
+	async prepare() {
+		const sealer = await loadSealer()
+		if (sealer === undefined) throw new Error(`${PIN_POLICY?.marker}: a pinned build bundled no claims sealer`)
+		return sealer.pinner()
+	},
+}
+
 type AztecSide = { deps: AztecDeps; port: AztecViews }
 const aztecChunk = () => importChunk(import("./aztec"))
 const loadAztec = loadOnce(
 	(): Promise<AztecSide> =>
 		aztecChunk().then((m) => {
-			const deps = m.aztecDeps(target.nodeUrl, deployment, current)
+			const deps = m.aztecDeps(target.nodeUrl, deployment, current, pinning)
 			return { deps, port: m.stackAztec(deps) }
 		}),
 )
 
-const sessionChunk = () => importChunk(import("./session"))
 /** The session module and the page's prover load on first use; proving files come from this page's own server. */
 const loadSessions = loadOnce(
 	(): Promise<SessionPort> =>
-		Promise.all([sessionChunk(), loadAztec()]).then(([m, side]) =>
+		Promise.all([sessionChunk(), loadAztec(), loadSealer()]).then(([m, side, sealer]) =>
 			m.stackSessions({
+				...(sealer ? { sealer } : {}),
 				manifest,
 				deposit: stack.deposit,
 				reads: l1.reads,
