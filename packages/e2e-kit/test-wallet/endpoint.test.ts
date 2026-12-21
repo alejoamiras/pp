@@ -1,46 +1,15 @@
-import type { ChainInfo } from "@aztec-labs/aztec.js/account"
-import { Fr } from "@aztec-labs/aztec.js/fields"
-import { type Wallet, WalletSchema } from "@aztec-labs/aztec.js/wallet"
-import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
-import { decrypt, deriveSessionKeys, encrypt, generateKeyPair } from "@aztec-labs/wallet-sdk/crypto"
+import { WalletSchema } from "@aztec-labs/aztec.js/wallet"
 import { registerWalletSchema, SEAL_VALIDITY_REQUEST, type SealValidityResult } from "@pp/bridge-core/wallet-schema"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { walletEndpoint } from "./endpoint"
-import { APP_ID } from "./profile"
-
-type Internals = {
-	callbacks: { getWallet: unknown }
-	activeSessions: Map<string, unknown>
-	postToOrigin(origin: string, msg: unknown): void
-	handleSecureMessage(msg: unknown): Promise<void>
-}
+import { appSession } from "./app-session"
 
 const CONSENT_DENIED: SealValidityResult = { ok: false, refusal: "CONSENT_DENIED" }
 
 /** A frame endpoint over a wallet that answers `answer`, with an app session open on the SDK's handler. */
 async function endpoint(answer: unknown = CONSENT_DENIED) {
 	const wallet = { [SEAL_VALIDITY_REQUEST]: vi.fn(async () => answer) }
-	const getWallet = vi.fn(async (_appId: string, _chainInfo: ChainInfo) => wallet as unknown as Wallet)
-	const chainInfo: ChainInfo = { chainId: new Fr(31337), version: new Fr(1) }
-	const logger = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} }
-	const config = { walletId: "w", walletName: "w", walletVersion: "0", allowedOrigins: ["https://app.test"], logger }
-	const { handler, sealValidityRequest } = walletEndpoint(config as never, { getWallet }, chainInfo)
-	const sdk = handler as unknown as Internals
-	const [app, frame] = await Promise.all([generateKeyPair(), generateKeyPair()])
-	const [appKeys, frameKeys] = await Promise.all([
-		deriveSessionKeys(app, frame.publicKey, true),
-		deriveSessionKeys(frame, app.publicKey, false),
-	])
-	sdk.activeSessions.set("s", { sessionId: "s", sharedKey: frameKeys.encryptionKey, origin: "https://app.test", appId: APP_ID })
-	const posted: { encrypted: Parameters<typeof decrypt>[1] }[] = []
-	sdk.postToOrigin = (_origin, msg) => posted.push(msg as (typeof posted)[number])
-	/** The app's call of the method through the SDK's handler, and the handler's decrypted reply. */
-	const appCall = async (...args: unknown[]) => {
-		const call = { messageId: "1", type: SEAL_VALIDITY_REQUEST, args, chainInfo, appId: APP_ID }
-		await sdk.handleSecureMessage({ sessionId: "s", encrypted: await encrypt(appKeys.encryptionKey, jsonStringify(call)) })
-		return decrypt(appKeys.encryptionKey, posted.pop()!.encrypted)
-	}
-	return { sdk, getWallet, wallet, appCall, sealValidityRequest }
+	const session = await appSession(wallet)
+	return { ...session, wallet, appCall: (...args: unknown[]) => session.appCall(SEAL_VALIDITY_REQUEST, ...args) }
 }
 
 describe("the frame's endpoint", () => {

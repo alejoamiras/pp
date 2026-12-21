@@ -13,10 +13,15 @@ import type { SealValidityResult, WalletRefusal } from "@pp/bridge-core/wallet-s
 import type { ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
 import { ValidityRequestV1Schema } from "@pp/tee-policy/requests"
 import type { P256Point, SealedRequest } from "@pp/tee-seal"
-import { type Address, bytesToHex, getAddress, hexToBytes } from "viem"
+import { type Address, bytesToHex, getAddress, type Hex, hexToBytes } from "viem"
 
-/** What the user is asked to allow: these accounts' keys go, sealed, to this enclave for this operation. */
-export type ConsentRequest = { accounts: string[]; tee: Address; operation: "signValidity" }
+/**
+ * What the user is asked to allow: these accounts' keys go, sealed, to this enclave for this operation; a spend also
+ * names the exit it makes, its amount a decimal string.
+ */
+export type ConsentRequest =
+	| { accounts: string[]; tee: Address; operation: "signValidity" }
+	| { accounts: string[]; tee: Address; operation: "sealSpend"; exit: { payee: Address; amount: string; label: Hex } }
 
 export interface SealValidityDeps {
 	pin: DeploymentTeePin | null

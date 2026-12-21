@@ -145,6 +145,12 @@ Fees: every harness transaction is paid by the local network's SponsoredFPC.
 The sandbox has no Privacy Pools vault yet: the generation binds a placeholder address
 (`SANDBOX_POOL`) and keeps entries paused, so no bridge round trip runs on it.
 
+The generation's ASP registry is the one a validity link's preimage derives under `LOCAL_ASP`'s key
+and window, with the sandbox actor as admin, poster and birth intake (`scripts/sandbox/asp-registry.ts`).
+A fixed salt and a universal deploy fix its address, and with it the hub's, so a kept chain re-attaches
+to the registry it holds. A chain kept from a commit that bound no registry resumes to another hub
+address, which its journal refuses: boot a fresh one.
+
 ## Key invariants
 
 - **Checks run before the irreversible L1 transaction.** A non-positive amount or a recipient that is

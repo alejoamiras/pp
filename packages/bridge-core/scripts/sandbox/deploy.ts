@@ -7,8 +7,9 @@ import type { L1Ctx } from "../l1-ctx"
 import type { ManifestV2 } from "../../src/manifest-v2"
 import { type DeployJournal, openDeployJournal, writeCandidateAtomically } from "../deploy-manifest"
 import { deployLocalTeeRegistry } from "../deploy/local-tee"
-import { deployGeneration, NO_ASP_REGISTRY, preCreateToken, recordedTeeRegistry } from "../generation"
+import { deployGeneration, preCreateToken, recordedTeeRegistry } from "../generation"
 import { createL1Clients, stopwatch } from "../script-bootstrap"
+import { ensureSandboxAspRegistry } from "./asp-registry"
 import { anvilKey, CHAIN_ID, HARNESS_INDEX, HARNESS_KEY, lc, SANDBOX_POOL, sandboxChain } from "./constants"
 import { ensureForgeArtifacts } from "./forge"
 import type { SandboxClients, SandboxHandle } from "./handle"
@@ -85,7 +86,7 @@ export async function deployEverything(net: { anvilUrl: string; nodeUrl: string 
 			registry,
 			pool: SANDBOX_POOL,
 			guardianL1: l1.account.address,
-			aspRegistry: NO_ASP_REGISTRY,
+			aspRegistry: await ensureSandboxAspRegistry(l2),
 			teeRegistry,
 		},
 		journal,

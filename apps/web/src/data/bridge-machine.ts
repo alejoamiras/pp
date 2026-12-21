@@ -7,6 +7,7 @@ import type { Address, Hash, Hex } from "viem"
 import type { AztecAddress, BridgeRecordView, BridgeStep, StaleRootCode } from "./stack-types"
 import type { UiCode } from "./errors"
 import type { Attempt } from "./ports"
+import { sameRecord } from "./receipt"
 
 export type UiStep = "preparing" | BridgeStep
 export type PlainStep = Exclude<UiStep, { error: string }>
@@ -14,8 +15,8 @@ export type PlainStep = Exclude<UiStep, { error: string }>
 /** What is happening inside the step; `ready` means it is the user's move (Submit, or Claim). */
 export type Phase = "idle" | "preflight" | "ready" | "starting" | "proving" | "sending" | "waiting" | "pending" | "done" | "failed"
 
-/** The one next action a failure allows; "none" offers no send at all. */
-export type Offer = "prove-again" | "send-again" | "prepare-again" | "claim" | "switch-chain" | "switch-account" | "none"
+/** The one next action a failure allows; "check" only reads (Check again), and "none" offers nothing. */
+export type Offer = "prove-again" | "send-again" | "prepare-again" | "claim" | "switch-chain" | "switch-account" | "check" | "none"
 
 export interface Failure {
 	code: UiCode
@@ -86,12 +87,16 @@ export type BridgedPick = BatchPick & { record: BridgeRecordView }
 const bridgedPick = (p: BatchPick): p is BridgedPick => p.state === "bridged" && p.record !== undefined
 
 /**
- * A pick's amount wherever the screen shows it: once bridged or claimed, its record's, which its claim
- * mints; otherwise the amount it was picked for, which a resend binds. A spent-elsewhere pick's record
- * only shows that its note was consumed, so its amount is no part of this bridge.
+ * Whether the pick proves its bridge exists: bridged or claimed, with the record read so. Any other pick's
+ * record (an unconfirmed one's, even verified; a spent-elsewhere one's) proves nothing of this bridge.
  */
-export const pickAmount = (p: BatchPick): bigint =>
-	p.state === "bridged" || p.state === "claimed" ? (p.record?.amount ?? p.amount) : p.amount
+export const provesBridge = (p: BatchPick): p is BridgedPick => (p.state === "bridged" || p.state === "claimed") && p.record !== undefined
+
+/**
+ * A pick's amount wherever the screen shows it: once it proves its bridge, its record's, which its claim
+ * mints; otherwise the amount it was picked for, which a resend binds.
+ */
+export const pickAmount = (p: BatchPick): bigint => (provesBridge(p) ? p.record.amount : p.amount)
 
 /** A pick that keeps its settled batch stopped: not sent, unconfirmed, spent elsewhere, or its claim's readiness unread. */
 export const stalls = (p: BatchPick): boolean =>
@@ -193,14 +198,13 @@ export const initialBridge: BridgeMachine = {
 	batch: null,
 }
 
-/** The offer that follows each outcome code; anything unlisted offers a fresh proof. */
+/** The offer that follows each outcome code before the handoff; anything unlisted offers a fresh proof (`offerFor`). */
 const OFFERS: Partial<Record<UiCode, Offer>> = {
 	UNCERTAIN: "send-again",
 	IN_FLIGHT: "none",
 	CONSUMED_ELSEWHERE: "none",
 	UNKNOWN: "none",
 	MINED_UNREAD: "none",
-	CLAIMABLE_UNREAD: "none",
 	NOT_GRANTED: "none",
 	NOT_CLAIMABLE: "none",
 	CHAIN_MISMATCH: "switch-chain",
@@ -214,7 +218,34 @@ const OFFERS: Partial<Record<UiCode, Offer>> = {
 	CLAIM_FAILED: "claim",
 }
 
-export const offerFor = (code: UiCode): Offer => OFFERS[code] ?? "prove-again"
+/**
+ * Each stage past the Ethereum handoff, where a send may be out or have landed, and what its stops offer: Check again
+ * while the send is unconfirmed or its bridge awaits Aztec (a read, which for a verified bridge waits on its message
+ * again), Claim again at a claim, nothing once claimed.
+ */
+const AFTER_SEND: Readonly<Partial<Record<PlainStep, Offer>>> = {
+	submitted: "check",
+	mined: "check",
+	claimable: "check",
+	claiming: "claim",
+	claimed: "none",
+}
+
+/** At the handoff's own stage, the outcomes that say the send did not land, and the send each allows. */
+const UNLANDED: Partial<Record<UiCode, Offer>> = { UNCERTAIN: "send-again", REVERTED: "prove-again" }
+
+/**
+ * The offer that follows a stop with `code` at stage `during`. Before the handoff, nothing can be out: `OFFERS`, and
+ * any other code proves again. After it, never a send of the stop's own accord: at `submitted` only `UNLANDED`'s, and
+ * `OFFERS`' reads; a verified bridge offers Check again; a claim, Claim again.
+ */
+export function offerFor(code: UiCode, during: PlainStep): Offer {
+	const after = AFTER_SEND[during]
+	if (after === undefined) return OFFERS[code] ?? "prove-again"
+	if (during !== "submitted") return after
+	const listed = OFFERS[code]
+	return UNLANDED[code] ?? (listed === undefined || RETRY.includes(listed) ? after : listed)
+}
 
 /** Offers whose button submits the attempt again, so they need the amount and recipient it was frozen with. */
 export const RESUBMITS: ReadonlySet<Offer> = new Set(["prove-again", "send-again", "switch-chain", "switch-account"])
@@ -249,7 +280,12 @@ function fromRecord(s: BridgeMachine, record: BridgeRecordView): BridgeMachine {
 	if (!isError(record.step)) return { ...s, record, step: record.step, phase: PHASE_OF[record.step], failure: null }
 	const { error } = record.step
 	const code = (error === "REVERTED" || error === "MINED_UNREAD" ? error : "UNKNOWN") satisfies UiCode
-	const failure: Failure = { code, during: "submitted", offer: offerFor(code), ...(record.l1TxHash ? { l1TxHash: record.l1TxHash } : {}) }
+	const failure: Failure = {
+		code,
+		during: "submitted",
+		offer: offerFor(code, "submitted"),
+		...(record.l1TxHash ? { l1TxHash: record.l1TxHash } : {}),
+	}
 	return { ...s, record, step: { error: code }, phase: "failed", failure }
 }
 
@@ -362,9 +398,11 @@ const HANDLERS: Handlers = {
 		at(s, "claimable", "ready") || failedWith(s, "claim") ? { ...s, step: "claiming", phase: "sending", failure: null } : s,
 	"claim-declined": (s) =>
 		at(s, "claiming", "sending") ? notice({ ...s, step: "claimable", phase: "ready" }, { kind: "claim-declined" }) : s,
-	// From `claimable`: a record reopened while its claim is still out.
+	// From `claimable`, or a wait on its message: a record reopened while its claim is still out, whatever the chain shows yet.
 	"claim-pending": (s, e) =>
-		at(s, "claiming", "sending") || at(s, "claimable", "ready") ? { ...s, step: "claiming", phase: "pending", claimTx: e.txHash } : s,
+		at(s, "claiming", "sending") || at(s, "claimable", "ready") || at(s, "mined", "waiting") || at(s, "submitted", "waiting")
+			? { ...s, step: "claiming", phase: "pending", claimTx: e.txHash }
+			: s,
 	claimed: (s) => (at(s, "claiming", "sending", "pending") ? { ...s, step: "claimed", phase: "done" } : s),
 	failed: (s, e) => (s.step === "claimed" ? s : { ...s, step: { error: e.failure.code }, phase: "failed", failure: e.failure }),
 	reset: () => initialBridge,
@@ -386,4 +424,38 @@ const HANDLERS: Handlers = {
 export function bridgeReducer(s: BridgeMachine, e: BridgeEvent): BridgeMachine {
 	const handle = HANDLERS[e.type] as (s: BridgeMachine, e: BridgeEvent) => BridgeMachine
 	return handle(s, e)
+}
+
+type ListedBridge = Pick<BridgeRecordView, "id" | "receipt">
+
+/**
+ * Whether the single screen still follows its record: one whose own step is no error, on a screen not stopped, or
+ * stopped at its claim, which Claim again picks up. Any other stop has let go of it, and only a fresh follow reads
+ * it. An error record stops its screen (`fromRecord`), but a Prove again's check keeps it until Submit clears it.
+ */
+const follows = (m: BridgeMachine): boolean =>
+	m.record !== null && !isError(m.record.step) && (!isError(m.step) || m.failure?.during === "claiming")
+
+/**
+ * Whether the screen shows the listed bridge `r` already, under the row's receipt: as the record it follows
+ * (`follows`), or as a batch pick that proves it (`provesBridge`); one still unconfirmed there would hide that it
+ * has bridged since.
+ */
+export const showsBridge = (m: BridgeMachine, r: ListedBridge): boolean =>
+	(follows(m) && sameRecord(m.record, r)) || m.batch?.picks.some((p) => provesBridge(p) && sameRecord(p.record, r)) === true
+
+/**
+ * The bridge the screen holds verified for the note whose records go by `id`, or `null`: the single screen's record,
+ * its step no error, or a batch pick that proves it (`provesBridge`). While it stands the note has bridged, so
+ * nothing read of the note alone (an unconfirmed pool row, say) offers to send it again.
+ */
+export function verifiedOf(m: BridgeMachine, id: string): BridgeRecordView | null {
+	if (m.record !== null && m.record.id === id && !isError(m.record.step)) return m.record
+	return m.batch?.picks.find((p): p is BridgedPick => provesBridge(p) && p.record.id === id)?.record ?? null
+}
+
+/** Whether the batch screen holds every one of `rows` as a pick that proves it, each under its receipt. */
+export const holdsBridges = (m: BridgeMachine, rows: readonly ListedBridge[]): boolean => {
+	const shown = m.batch?.picks.filter(provesBridge) ?? []
+	return rows.every((r) => shown.some((p) => sameRecord(p.record, r)))
 }

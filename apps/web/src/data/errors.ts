@@ -275,7 +275,7 @@ const MESSAGES: Record<UiCode, string> = {
 	REGISTRATION_STALLED:
 		"This registration sent two calls, and the keystore still asks for another, so the page stopped before sending a third. Check again reads Ethereum again, from the last one's block on, and sends nothing.",
 	CLAIMABLE_UNREAD:
-		"Your bridge was sent on Ethereum, but the page could not read whether it can be claimed yet, and it sent nothing more. In a minute, open it again from Balances to read it again.",
+		"Your bridge was sent on Ethereum, but the page could not read whether it can be claimed yet, and it sent nothing more. In a minute, Check again reads it again and sends nothing.",
 	NOT_SENT:
 		"Something failed before the transaction reached your wallet, so nothing was sent. Try again; if it fails the same way, reload the page.",
 	PAGE_LOAD_FAILED: "A part of this page failed to load. Reload the page.",

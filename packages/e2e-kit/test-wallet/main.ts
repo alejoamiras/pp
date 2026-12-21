@@ -130,7 +130,7 @@ function assertSandboxChain(chainInfo: unknown): void {
 	}
 }
 
-const { handler, sealValidityRequest } = walletEndpoint(
+const { handler, sealValidityRequest, sealSpendRequest } = walletEndpoint(
 	{
 		walletId: `test-wallet-${profile}`,
 		walletName: `Test wallet (${profile})`,
@@ -185,6 +185,7 @@ window.__ppTestWallet = {
 	consents: async () => (await boot()).consents.map((c) => ({ ...c, accounts: [...c.accounts] })),
 	completeAddress: async (address) => (await boot()).completeAddressOf(address),
 	sealValidityRequest,
+	sealSpendRequest,
 	utility: async (call) => {
 		const run = await (await boot()).executeUtility(jsonParseWithSchema(call, FunctionCall.schema), { scopes: [] })
 		return (run.result as Fr[]).map((f) => f.toString())

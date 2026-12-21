@@ -36,6 +36,7 @@ const OFFER_ACTIONS: Record<Offer, readonly ScreenAction[]> = {
 	"switch-chain": ["try-again"],
 	"switch-account": ["try-again"],
 	claim: ["claim"],
+	check: ["check"],
 	none: [],
 }
 

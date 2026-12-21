@@ -14,7 +14,20 @@ import { offerFor, RESUBMITS, readyChunk } from "./bridge-machine"
 import { claimsPerTx } from "./chunks"
 import { BridgeFailure, claimedOf, codeOf, isUserRejection, isWalletRefusal, NothingSent, type UiCode } from "./errors"
 import { parseAztecAddress } from "./parse"
-import type { Attempt, BatchOutcome, BatchPort, ClaimHooks, Deployment, Proved, Sent, Session, SubmitHooks, Timer } from "./ports"
+import { type ClaimMap, claimMap, readsUnclaimed, sameClaim, shows } from "./receipt"
+import type {
+	Attempt,
+	BatchOutcome,
+	BatchPort,
+	ClaimChecked,
+	ClaimHooks,
+	Deployment,
+	Proved,
+	Sent,
+	Session,
+	SubmitHooks,
+	Timer,
+} from "./ports"
 import { checkAttempt, type Found, isUnread, type PriorKind, priorAttempt, settlesMined } from "./reconcile"
 import { busyCode, type SendLock } from "./send-lock"
 
@@ -150,8 +163,8 @@ const claimCurrent = (c: ClaimContext, ctx: LiveContext) =>
 export interface Outstanding {
 	/** Notes with a Submit under way; each leaves when its Submit settles. */
 	readonly sends: Set<bigint>
-	/** Records with a claim under way, or one the chain dropped or never answered, with its hash when known. */
-	readonly claims: Map<string, Hex | null>
+	/** Bridges with a claim under way, or one the chain dropped or never answered, with its hash when known, by claim (`ClaimMap`). */
+	readonly claims: ClaimMap<Hex | null>
 	/** A claim of several records under way: the next is built only once it settles, since note delivery is ordered across transactions. */
 	readonly chunk: { running: boolean }
 	/** The page's one Aztec send, shared with its token sends: a claim holds it from its refusal checks to its outcome. */
@@ -162,7 +175,7 @@ export interface Outstanding {
 
 export const createOutstanding = (lock: SendLock): Outstanding => ({
 	sends: new Set(),
-	claims: new Map(),
+	claims: claimMap(),
 	chunk: { running: false },
 	lock,
 	mined: new Map(),
@@ -201,11 +214,15 @@ export interface SubmitInput {
 	recipient: string
 }
 
-export interface CheckInput {
-	note: PoolNoteView
-	/** The attempt's recipient, for `recover` once the journal holds no record of the note. */
-	recipient: string
-}
+/**
+ * Check again's subject: a note, with the verified bridge the screen shows for it if any, or that bridge alone when
+ * no note is on screen. `recipient` is the attempt's, for `recover` once the journal holds no record of the note.
+ * A verified bridge moves only on a reading that proves its fate (`provesFate`); otherwise nothing of the reading is
+ * remembered, and the bridge is waited on again only once the reads show it unclaimed (`standing`).
+ */
+export type CheckInput =
+	| { note: PoolNoteView; recipient: string; shown?: BridgeRecordView }
+	| { note: null; recipient: string; shown: BridgeRecordView }
 
 /** The main form's bridge: an amount, from whichever notes the selection picks. */
 export interface BatchInput {
@@ -273,7 +290,7 @@ interface State {
 	unsettled: ReadonlySet<bigint>
 	/** Notes spent outside this bridge: they never send again from this page. */
 	closed: Map<bigint, UiCode>
-	claims: Map<string, Hex | null>
+	claims: ClaimMap<Hex | null>
 	chunk: { running: boolean }
 	lock: SendLock
 	/**
@@ -329,7 +346,7 @@ function submitRefusal(input: SubmitInput, ctx: LiveContext, chainId: number): U
 
 const failure = (code: UiCode, during: Failure["during"], extra: Partial<Failure> = {}): BridgeEvent => ({
 	type: "failed",
-	failure: { code, during, offer: offerFor(code), ...extra },
+	failure: { code, during, offer: offerFor(code, during), ...extra },
 })
 
 const fresh = (st: State, a: Attempt) =>
@@ -373,7 +390,7 @@ async function preflight(st: State, rawRecipient: string, dispatch: Dispatch, si
 		// The preflight and the warm-up only read and simulate: an uncoded failure still sent nothing.
 		const code = codeOf(err) ?? "NOT_SENT"
 		// They run before an amount is chosen, so there is no attempt to submit again: the retry starts the form over.
-		return dispatch(failure(code, "preparing", RESUBMITS.has(offerFor(code)) ? { offer: "prepare-again" } : {}))
+		return dispatch(failure(code, "preparing", RESUBMITS.has(offerFor(code, "preparing")) ? { offer: "prepare-again" } : {}))
 	}
 	const now = st.deps.context()
 	if (!signal.aborted && (now.epoch !== epoch || !now.aztecAccounts.includes(recipient))) {
@@ -604,10 +621,12 @@ async function reread(st: State, a: Attempt, emit: Dispatch, signal: AbortSignal
  * sends, whatever it finds; Send again is the one way to send while an attempt may be out. An answer
  * that lands after any Submit has started is dropped before it is remembered or shown, since that
  * Submit owns the note and the screen, and so is one that lands after a later Check again started.
+ * A failed read changes no stop: it is pressed on stops after the send too, where a stop of its own would
+ * offer a send, so the screen keeps its stop and its actions, the failure as the latest notice. On a verified
+ * bridge it is that bridge's read-only stop, as `standing`'s.
  */
 async function check(st: State, input: CheckInput, dispatch: Dispatch, signal: AbortSignal): Promise<BridgeRecordView | null> {
-	const n = input.note.commitment
-	if (st.active.has(n)) return null
+	if (input.note !== null && st.active.has(input.note.commitment)) return null
 	const recipient = parseAztecAddress(input.recipient)
 	if (recipient === null) {
 		dispatch({ type: "refused", code: "RECIPIENT_INVALID" })
@@ -616,18 +635,46 @@ async function check(st: State, input: CheckInput, dispatch: Dispatch, signal: A
 	const looks = ++st.looks
 	const seq = st.seq
 	const stale = () => signal.aborted || st.seq !== seq || st.looks !== looks
-	let event: BridgeEvent
+	let event: BridgeEvent | null
 	try {
-		const found = await checkAttempt(st.deps.session, n, recipient)
-		if (stale()) return null
-		event = foundEvent(st, found, n)
+		event = await reading(st, input, recipient, stale)
 	} catch (err) {
 		if (stale()) return null
-		// Check again runs under the stop that says an attempt may be out: a failed read is noted, never put in its place.
-		event = { type: "refused", code: codeOf(err) ?? "RPC_FAILED" }
+		const code = codeOf(err) ?? "RPC_FAILED"
+		if (input.shown) event = failure(code, "mined")
+		else {
+			dispatch({ type: "refused", code })
+			return null
+		}
 	}
+	if (event === null) return null
 	dispatch(event)
 	return event.type === "record" ? event.record : null
+}
+
+/** Check again's reading of `input` as an event for the screen, or `null` once `stale`. */
+async function reading(st: State, input: CheckInput, recipient: AztecAddress, stale: () => boolean): Promise<BridgeEvent | null> {
+	const { note, shown } = input
+	if (note === null) return standing(st, input.shown, stale)
+	const found = await checkAttempt(st.deps.session, note.commitment, recipient)
+	if (stale()) return null
+	return !shown || provesFate(shown, found) ? foundEvent(st, found, note.commitment) : standing(st, shown, stale)
+}
+
+/**
+ * Where a verified bridge stands when no reading proved its fate: its own claim read in the journal (`sameClaim`,
+ * to its recipient at its amount) ends it; reads that show it unclaimed under its receipt (`readsUnclaimed`, as a
+ * claim requires) put it back, to be waited on again; anything else, another claim read under its id included,
+ * keeps a read-only stop. Its inclusion alone would offer Claim of a message perhaps consumed elsewhere.
+ */
+async function standing(st: State, shown: BridgeRecordView, stale: () => boolean): Promise<BridgeEvent | null> {
+	const [views, listed] = await Promise.all([st.deps.session.records(), st.deps.session.recover(shown.recipient)])
+	if (stale()) return null
+	const claimed = views.filter((v) => v.id === shown.id && v.step === "claimed")
+	const own = claimed.find((v) => v.recipient === shown.recipient && v.amount === shown.amount && sameClaim(shown.receipt, v.receipt))
+	if (own) return { type: "record", record: own }
+	if (claimed.length === 0 && readsUnclaimed(views, listed, shown)) return { type: "record", record: shown }
+	return failure("NOT_CLAIMABLE", "mined")
 }
 
 async function prepareAndProve(st: State, a: Attempt, dispatch: Dispatch, signal: AbortSignal): Promise<Proved> {
@@ -687,17 +734,18 @@ async function submit(
 
 async function follow(st: State, record: BridgeRecordView, dispatch: Dispatch, signal: AbortSignal): Promise<void> {
 	// The journal still says claimable while a claim is out; the screen must show it pending, not offer it.
-	const claimTx = st.claims.get(record.id)
+	const claimTx = st.claims.get(record)
 	if (claimTx !== undefined) return signal.aborted ? undefined : dispatch({ type: "claim-pending", txHash: claimTx })
 	if (record.step !== "mined" && record.step !== "submitted") return
 	try {
-		await st.deps.session.waitClaimable(record.id, signal)
+		await st.deps.session.waitClaimable(record, signal)
 		if (!signal.aborted) dispatch({ type: "claimable" })
 	} catch (err) {
 		if (signal.aborted) return
 		// A submitted record with no hash does not show that its transaction went out: its stop says it may be.
 		if (record.step === "submitted" && !record.l1TxHash) return dispatch(failure("UNCERTAIN", "submitted"))
-		dispatch(failure(waitFailure(err), record.step, { offer: "none", afterSend: true }))
+		// Its offer follows the stage: a read, Check again, which waits again on a verified bridge.
+		dispatch(failure(waitFailure(err), record.step, { afterSend: true }))
 	}
 }
 
@@ -715,6 +763,13 @@ function claimRefusal(st: State, record: BridgeRecordView, ctx: LiveContext): Ui
 	if (ctx.epoch === null || !ctx.aztecAccounts.includes(record.recipient)) return "RECIPIENT_NOT_IN_WALLET"
 	return st.deps.sendRefusal(record.recipient)
 }
+
+/** What a claim of `records` from `from` was shown: each one's amount and receipt, in order. */
+const checkedOf = (from: AztecAddress, records: readonly BridgeRecordView[]): ClaimChecked => ({
+	from,
+	amounts: records.map((r) => r.amount),
+	receipts: records.map((r) => r.receipt),
+})
 
 /** Takes the page's Aztec send for a claim of `record`, or dispatches why it cannot go and returns `null`. */
 function startClaim(st: State, record: BridgeRecordView, ctx: LiveContext, dispatch: Dispatch): (() => void) | null {
@@ -794,23 +849,23 @@ async function sendClaim(
 }
 
 async function claim(st: State, record: BridgeRecordView, dispatch: Dispatch, signal: AbortSignal): Promise<void> {
-	if (st.claims.has(record.id)) return
+	if (st.claims.has(record)) return
 	const ctx = st.deps.context()
 	const release = startClaim(st, record, ctx, dispatch)
 	if (release === null) return
 	let event: BridgeEvent
 	try {
 		const c = claimContext(st, ctx, record.recipient)
-		st.claims.set(record.id, null)
+		st.claims.set(record, null)
 		dispatch({ type: "claiming" })
-		const checked = { from: record.recipient, amounts: [record.amount] }
+		const checked = checkedOf(record.recipient, [record])
 		event = await sendClaim(st, c, signal, (on) => st.deps.session.claim(record.id, on, checked), release)
 	} finally {
 		release()
 	}
 	// A pending claim keeps its record blocked: the page never resends it.
-	if (event.type === "claim-pending") st.claims.set(record.id, event.txHash)
-	else st.claims.delete(record.id)
+	if (event.type === "claim-pending") st.claims.set(record, event.txHash)
+	else st.claims.delete(record)
 	if (!signal.aborted) dispatch(event)
 }
 
@@ -1017,21 +1072,32 @@ function minedPick(st: State, pick: Pick<BatchPick, "note" | "l1TxHash" | "recor
 }
 
 /**
- * A pick read again once verified bridged. With no record and no unclaimed bridge in that reading, or a
- * record to another recipient or at another amount, it stays bridged and `unread`, for Check again: core
- * drops a claimed record on the read that sees it, so a claim elsewhere reads the same as a `recover`
- * read that missed the bridge's event.
+ * Whether a reading proves what became of a bridge verified on screen (a batch pick bridged, or the single screen's
+ * record), which only then moves: its bridge, read again (at another receipt, a reorganisation's, it waits on that
+ * one); its claim (`sameClaim`: the message it showed, under any transaction); or, for one shown without a receipt,
+ * since a revert has no message, a revert while its note reads unspent. Each to its recipient at its amount: a record
+ * to another or at another is an earlier attempt's. Nothing else proves it: not a reading with no record or an open one (`recover` or a pool behind look the
+ * same as a bridge gone), not `CONSUMED_ELSEWHERE` (a copy of this bridge read without its event), not another
+ * transaction read gone through unread, not a claim of another message.
  */
+function provesFate(shown: BridgeRecordView, found: Found): boolean {
+	if (found.kind !== "bridge" && found.kind !== "closed") return false
+	const seen = found.record
+	if (seen.recipient !== shown.recipient || seen.amount !== shown.amount) return false
+	if (found.kind === "bridge") return true
+	if (seen.step === "claimed") return sameClaim(shown.receipt, seen.receipt)
+	const reverted = typeof seen.step === "object" && seen.step.error === "REVERTED"
+	return reverted && shown.receipt === undefined && found.unspent
+}
+
+/** A pick read again: one verified bridged moves only on a reading that proves its fate (`provesFate`), else stays bridged and `unread`, for Check again. */
 function rereadPick(st: State, pick: BatchPick, found: Found): PickPatch {
 	if (pick.code === "MINED_UNREAD") return minedPick(st, pick, found)
 	if (pick.state !== "bridged" || !pick.record) return foundPick(st, found, pick.note)
-	const unread: PickPatch = { note: pick.note, state: "bridged", record: pick.record, claim: "unread" }
-	if (found.kind === "consumed") return unread
-	// The pick was verified bridged to its recipient at its amount; a record of the note to another, or at
-	// another amount, is an earlier attempt's.
-	const seen = "record" in found ? (found.record as BridgeRecordView) : null
-	const other = seen !== null && (seen.recipient !== pick.record.recipient || seen.amount !== pick.record.amount)
-	return other ? unread : foundPick(st, found, pick.note)
+	const verified = pick as BridgedPick
+	return provesFate(verified.record, found)
+		? foundPick(st, found, pick.note)
+		: { note: pick.note, state: "bridged", record: verified.record, claim: "unread" }
 }
 
 /**
@@ -1190,7 +1256,7 @@ async function readyTogether(st: State, waiting: readonly BridgedPick[], dispatc
 		first = resolve
 	})
 	const waits = waiting.map((p) =>
-		st.deps.session.waitClaimable(p.record.id, local.signal).then(
+		st.deps.session.waitClaimable(p.record, local.signal).then(
 			() => {
 				ready.add(p.note)
 				first()
@@ -1217,13 +1283,13 @@ async function readyTogether(st: State, waiting: readonly BridgedPick[], dispatc
  */
 async function followBatch(st: State, picks: readonly BatchPick[], dispatch: Dispatch, signal: AbortSignal, alone = false): Promise<void> {
 	const bridged = bridgedPicks(picks)
-	const held = bridged.filter((p) => st.claims.has(p.record.id))
+	const held = bridged.filter((p) => st.claims.has(p.record))
 	if (held.length > 0 && !signal.aborted)
 		dispatch({
 			type: "picks",
-			picks: held.map((p) => ({ note: p.note, claim: "pending", claimTx: st.claims.get(p.record.id) ?? null })),
+			picks: held.map((p) => ({ note: p.note, claim: "pending", claimTx: st.claims.get(p.record) ?? null })),
 		})
-	const waiting = bridged.filter((p) => !st.claims.has(p.record.id) && p.claim !== "ready")
+	const waiting = bridged.filter((p) => !st.claims.has(p.record) && p.claim !== "ready")
 	if (waiting.length === 0 || signal.aborted) return
 	if (alone) return followAlone(st, waiting, dispatch, signal)
 	const { ready, late } = await readyTogether(st, waiting, dispatch, signal)
@@ -1237,7 +1303,7 @@ async function followBatch(st: State, picks: readonly BatchPick[], dispatch: Dis
 async function followAlone(st: State, waiting: readonly BridgedPick[], dispatch: Dispatch, signal: AbortSignal): Promise<void> {
 	await Promise.all(
 		waiting.map(async (p) => {
-			const claim = await st.deps.session.waitClaimable(p.record.id, signal).then(
+			const claim = await st.deps.session.waitClaimable(p.record, signal).then(
 				() => "ready" as const,
 				() => "unread" as const,
 			)
@@ -1258,25 +1324,29 @@ function unlessAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T | null>
 
 /**
  * What `stalePicks` makes of one pick, from the journal's record under its id and `recover`'s listing
- * (id to amount; `null`: that read failed). `recover` checks the recipient on chain, so a listing decides
- * by amount; otherwise only a journal record of the same recipient and amount speaks for the pick, as an
- * earlier attempt under the id can name another of either.
+ * (by id; `null`: that read failed). `recover` checks the recipient on chain, so a listing decides by
+ * amount and receipt; otherwise only a journal record of the same recipient and amount speaks for the
+ * pick, as an earlier attempt under the id can name another of each: claimed by the message it showed
+ * (`sameClaim`), or claimable under its receipt. Any other read (a node behind, a reorganisation, a claim of
+ * another message) makes it `unread`.
  */
-function staleOf(p: BridgedPick, seen: BridgeRecordView | undefined, listed: ReadonlyMap<string, bigint> | null): PickPatch[] {
+function staleOf(p: BridgedPick, seen: BridgeRecordView | undefined, listed: ReadonlyMap<string, BridgeRecordView> | null): PickPatch[] {
 	const unread: PickPatch[] = [{ note: p.note, claim: "unread" }]
-	const amount = listed?.get(p.record.id)
-	if (amount !== undefined) return amount === p.record.amount ? [] : unread
-	const same = seen?.recipient === p.record.recipient && seen.amount === p.record.amount
-	if (same && seen?.step === "claimed") return [{ note: p.note, state: "claimed", record: p.record }]
-	return listed === null || (same && seen?.step === "claimable") ? [] : unread
+	const mine = seen?.recipient === p.record.recipient && seen.amount === p.record.amount
+	// The journal's claimed reading of this claim wins over a listing, which can lag the claim that consumed it.
+	if (mine && seen?.step === "claimed" && sameClaim(p.record.receipt, seen.receipt))
+		return [{ note: p.note, state: "claimed", record: p.record }]
+	const entry = listed?.get(p.record.id)
+	if (entry !== undefined) return entry.amount === p.record.amount && shows(p.record.receipt, entry.receipt) ? [] : unread
+	return listed === null || (mine && seen?.step === "claimable" && shows(p.record.receipt, seen.receipt)) ? [] : unread
 }
 
 /**
  * `picks` read again before their chunk goes, as the claim's own check reads them, or `null` once
- * `signal` aborts. Per pick (`staleOf`): one `recover` lists stays at the card's amount and is `unread`
- * at another; one it does not list is claimed when the journal reads it claimed at the pick's recipient
- * and amount (core reads that from the chain), even when `recover` failed, stays when the journal reads
- * it claimable so, and is otherwise `unread` once both reads are in, for Check again. So one stale record
+ * `signal` aborts. Per pick (`staleOf`): one the journal reads claimed under its claim, at the pick's
+ * recipient and amount (core reads that from the chain), is claimed, whatever `recover` lists or even when
+ * it failed; one `recover` lists stays at the card's amount and is `unread` at another; one it does not list
+ * stays when the journal reads it claimable so, and is otherwise `unread` once both reads are in, for Check again. So one stale record
  * leaves the chunk instead of refusing it. With the journal unread nothing is dropped here, and the
  * adapter's own check refuses the chunk.
  */
@@ -1291,7 +1361,7 @@ async function stalePicks(
 	const [journal, open] = reads
 	if (journal.status === "rejected") return []
 	const seen = new Map(journal.value.map((r) => [r.id, r]))
-	const listed = open.status === "fulfilled" ? new Map(open.value.map((r) => [r.id, r.amount])) : null
+	const listed = open.status === "fulfilled" ? new Map(open.value.map((r) => [r.id, r])) : null
 	return picks.flatMap((p) => staleOf(p, seen.get(p.record.id), listed))
 }
 
@@ -1308,7 +1378,8 @@ function chunkEvents(chunk: readonly BridgedPick[], event: BridgeEvent, reread: 
 /**
  * A failed chunk's picks: those its refusal names as read claimed are claimed, and the rest are read
  * again, reads only, so a claimed one leaves the next chunk instead of being resent with it. A pick
- * whose bridge is still found stays ready, and one that cannot be read too.
+ * whose bridge is still found with the receipt it showed stays ready, and one that cannot be read too;
+ * one found with another receipt waits on that one.
  */
 function rereadChunk(st: State, chunk: readonly BridgedPick[], claimed: ReadonlySet<string>): Promise<PickPatch[]> {
 	return Promise.all(
@@ -1317,7 +1388,7 @@ function rereadChunk(st: State, chunk: readonly BridgedPick[], claimed: Readonly
 			const ready: PickPatch = { note: p.note, claim: "ready" }
 			try {
 				const patch = rereadPick(st, p, await checkAttempt(st.deps.session, p.note, p.record.recipient))
-				return patch.claim === "waiting" ? { ...patch, ...ready } : patch
+				return patch.claim === "waiting" && shows(p.record.receipt, patch.record?.receipt) ? { ...patch, ...ready } : patch
 			} catch {
 				return ready
 			}
@@ -1340,7 +1411,7 @@ const noteClaimed =
  * no other send starts and no other bridge replaces the screen until the chunk settles.
  */
 async function claimBatch(st: State, picks: readonly BatchPick[], dispatch: Dispatch, signal: AbortSignal): Promise<void> {
-	const card = readyChunk(picks, claimsPerTx(st.deps.deployment.claimS1 === true)).filter((p) => !st.claims.has(p.record.id))
+	const card = readyChunk(picks, claimsPerTx(st.deps.deployment.claimS1 === true)).filter((p) => !st.claims.has(p.record))
 	const [lead] = card
 	if (!lead || st.chunk.running) return
 	if (batchRunning(st)) return dispatch({ type: "refused", code: "IN_FLIGHT" })
@@ -1376,8 +1447,11 @@ async function sendChunk(
 	const claimed = new Set<string>()
 	try {
 		const c = claimContext(st, ctx, from)
-		for (const id of ids) st.claims.set(id, null)
-		const checked = { from, amounts: chunk.map((p) => p.record.amount) }
+		for (const p of chunk) st.claims.set(p.record, null)
+		const checked = checkedOf(
+			from,
+			chunk.map((p) => p.record),
+		)
 		event = await sendClaim(st, c, signal, (on) => batchPort(st).claim(ids, on, checked).catch(noteClaimed(claimed)), release)
 		// Read while the chunk still counts as out, so no batch send starts before its events land.
 		if (event.type === "failed" && !signal.aborted) reread = (await unlessAborted(rereadChunk(st, chunk, claimed), signal)) ?? []
@@ -1385,9 +1459,9 @@ async function sendChunk(
 		release()
 	}
 	// A pending claim keeps every record of its chunk blocked: the page never resends them.
-	for (const id of ids) {
-		if (event.type === "claim-pending") st.claims.set(id, event.txHash)
-		else st.claims.delete(id)
+	for (const p of chunk) {
+		if (event.type === "claim-pending") st.claims.set(p.record, event.txHash)
+		else st.claims.delete(p.record)
 	}
 	if (!signal.aborted) for (const e of chunkEvents(chunk, event, reread)) dispatch(e)
 }

@@ -168,7 +168,7 @@ describe("the page's sentences", () => {
 		for (const code of ["REGISTRATION_UNREAD", "REGISTRATION_STALLED"] as const)
 			expect(messageOf(code), code).toMatch(/Check again reads Ethereum again, from .* block on, and sends nothing\.$/)
 		expect(messageOf("CLAIMABLE_UNREAD")).toMatch(/^Your bridge was sent on Ethereum/)
-		expect(messageOf("CLAIMABLE_UNREAD")).toMatch(/open it again from Balances/)
+		expect(messageOf("CLAIMABLE_UNREAD")).toMatch(/Check again reads it again and sends nothing\.$/)
 		for (const code of ["REGISTRATION_UNREAD", "REGISTRATION_STALLED", "CLAIMABLE_UNREAD"] as const) {
 			expect(messageOf(code), code).not.toMatch(/this step sent nothing|nothing was sent|try again|prove again/i)
 		}

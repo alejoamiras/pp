@@ -7,7 +7,7 @@ import { LABELS } from "../../data/fixtures/seed"
 import type { DataSource } from "../../data/source"
 import type { RegistrationStep } from "../../data/stack-types"
 import { clickSignIn, renderApp, seededStore, signIn } from "../../test-utils/app"
-import { REFUSED_READ, REGISTER_MESSAGES } from "./Registration"
+import { REFUSED_READ } from "./Registration"
 
 afterEach(cleanup)
 
