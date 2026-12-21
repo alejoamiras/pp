@@ -14,7 +14,7 @@ import { ragequitContentV1 } from "@pp/bridge-spec"
 import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
 import { l2ToL1MessageHash } from "@pp/bridge-spec/cosign"
 import type { Address, Hex } from "viem"
-import { describe, expect, test, vi } from "vitest"
+import { describe, expect, onTestFinished, test, vi } from "vitest"
 import { A20, A32, MANIFEST } from "../../build/fixtures/stack-manifest"
 import { type CapabilityTargets, stageManifest } from "../capabilities"
 import { anyPageMessageOf, BridgeFailure, codeOf, NothingSent, SPEND_REFUSAL_MESSAGES, spendRefusalCode } from "../errors"
@@ -184,17 +184,43 @@ function rig(o: RigOptions = {}) {
 	return { run, reconnect, forget, events, sealer, wallet, seeds }
 }
 
+/** An attempt held at its link read, inside its admission, while the page drops the kept seed; then let go. */
+async function overtaken(o: RigOptions = {}) {
+	let reached = () => {}
+	const atLink = new Promise<void>((resolve) => {
+		reached = resolve
+	})
+	let release = () => {}
+	const held = new Promise<void>((resolve) => {
+		release = resolve
+	})
+	const r = rig({
+		...o,
+		link: async () => {
+			reached()
+			await held
+			return LINK
+		},
+	})
+	const stale = r.run()
+	await atLink
+	r.forget()
+	release()
+	return { r, stale }
+}
+
 const outcome = (p: Promise<unknown>) =>
 	p.then(
 		() => "sent",
 		(e: unknown) => (e instanceof NothingSent ? `nothing sent: ${codeOf(e.failure)}` : codeOf(e)),
 	)
 
-/** The payload of the same ragequit for another amount, as a wallet that built something else would answer. */
-const anotherExit = async (intent: string) => ({
-	...((await honest(intent)) as object),
-	tx: { ...(await ragequitCalls(TARGETS, { ...EXIT, amount: EXIT.amount - 1n })) },
-})
+/** The intent's payload but for the hub's ragequit call, of another amount: its output seed and every other part stay. */
+const anotherExit = async (intent: string) => {
+	const answer = (await honest(intent)) as { tx: ExecutionPayload }
+	const { calls } = await ragequitCalls(TARGETS, { ...EXIT, amount: EXIT.amount - 1n })
+	return { ...answer, tx: { ...answer.tx, calls } }
+}
 
 const STEPS = [
 	"epoch",
@@ -401,6 +427,60 @@ describe("the page's ragequit through the wallet's seal", () => {
 		expect([await outcome(r.run()), fresh()]).toEqual(["SIGNER_BUSY", false])
 		r.forget()
 		expect([await outcome(r.run()), fresh()]).toEqual(["SIGNER_BUSY", true])
+	})
+
+	// Fails if an attempt the page's drop overtook while it waited for its admission writes a seed back, which the next
+	// attempt of the same intent would then take in place of drawing its own.
+	test("a drop while an attempt waits for its admission leaves no seed for the next attempt", async () => {
+		const drawn = vi.spyOn(Fr, "random")
+		onTestFinished(() => drawn.mockRestore())
+		const { r, stale } = await overtaken({ publish: () => Promise.reject(new PolicySignerRefused("BUSY")) })
+		await outcome(stale)
+		drawn.mockClear()
+		expect(await outcome(r.run())).toBe("SIGNER_BUSY")
+		expect(drawn.mock.results.map((d) => String(d.value))).toContain(r.seeds().at(-1))
+	})
+
+	// Fails if an attempt the page's drop overtook after its seal drops the kept seed of a newer attempt of the same
+	// intent when its own anchor turns out stale, so the newer one's repeat draws a fresh seed and spends another signature.
+	test("an attempt a drop overtook after its seal leaves a newer attempt's kept seed alone", async () => {
+		let reads = 0
+		let release = () => {}
+		const held = new Promise<void>((resolve) => {
+			release = resolve
+		})
+		let reached = () => {}
+		const atAnchor = new Promise<void>((resolve) => {
+			reached = resolve
+		})
+		const header = (hash: string) => ({ header: { getBlockNumber: () => ANCHOR.number, hash: async () => Fr.fromHexString(hash) } })
+		const r = rig({
+			publish: () => Promise.reject(new PolicySignerRefused("BUSY")),
+			blockData: async () => {
+				if (++reads > 1) return header(ANCHOR.hash)
+				reached()
+				await held
+				return header(A32("0f"))
+			},
+		})
+		const stale = r.run()
+		await atAnchor
+		r.forget()
+		expect(await outcome(r.run())).toBe("SIGNER_BUSY")
+		release()
+		expect(await outcome(stale)).toBe("RPC_INCONSISTENT")
+		expect(await outcome(r.run())).toBe("SIGNER_BUSY")
+		const [, newer, repeat] = r.seeds()
+		expect(repeat).toBe(newer)
+	})
+
+	// Fails if an attempt the page's drop overtook while it waited for its admission goes on to ask the wallet to build and
+	// seal, for a form, account or connection the page has left.
+	test("an attempt a drop overtook during its admission stops with nothing sent before the wallet's seal", async () => {
+		const { r, stale } = await overtaken()
+		expect(await outcome(stale)).toBe("CONTEXT_CHANGED")
+		expect(r.wallet.sealSpendRequest).not.toHaveBeenCalled()
+		expect(r.events).toEqual(STEPS.slice(0, 8))
 	})
 
 	// Fails if a read of the anchor that failed on the way to the page's node drops the seed, which proves nothing about the

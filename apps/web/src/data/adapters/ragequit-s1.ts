@@ -52,7 +52,10 @@ export interface RagequitDeps {
 /** The page's ragequit where the wallet seals it, and the drop of the output seed it keeps for a repeat. */
 export interface SealedRagequit {
 	ragequit: Ragequit
-	/** Drops the kept output seed, so the next ragequit, whatever its intent, draws a new one. */
+	/**
+	 * Drops the kept output seed, so the next ragequit, whatever its intent, draws a new one; one not yet at the wallet's
+	 * seal stops there with `CONTEXT_CHANGED`, nothing sent and no seed kept.
+	 */
 	forget(): void
 }
 
@@ -114,20 +117,30 @@ function asSpendFailure(err: unknown): unknown {
 
 /**
  * One intent's output seed at a time, kept until a send of it is handed to the wallet, a stale anchor, another intent, or
- * the page's `clear`.
+ * the page's `clear`, which also ends every attempt begun before it.
  */
 function seedKeeper() {
 	let kept: { key: string; seed: Fr } | undefined
+	let generation = 0
 	return {
-		seedFor(key: string): Fr {
+		/** The generation an attempt begins in, until the next `clear`. */
+		generation: () => generation,
+		/**
+		 * `key`'s kept seed, drawn and kept if none is.
+		 * @throws BridgeFailure `CONTEXT_CHANGED` once a `clear` ended generation `begun`: its attempt keeps no seed
+		 */
+		seedFor(key: string, begun: number): Fr {
+			if (begun !== generation) throw new BridgeFailure("CONTEXT_CHANGED")
 			if (kept?.key !== key) kept = { key, seed: Fr.random() }
 			return kept.seed
 		},
-		drop(key: string) {
-			if (kept?.key === key) kept = undefined
+		/** Drops `key`'s kept seed, unless a `clear` ended generation `begun`: the seed kept now is a newer attempt's. */
+		drop(key: string, begun: number) {
+			if (begun === generation && kept?.key === key) kept = undefined
 		},
 		clear() {
 			kept = undefined
+			generation++
 		},
 	}
 }
@@ -254,13 +267,14 @@ export function ragequitS1(d: RagequitDeps & { sealer: Pick<EnclaveSealer, "encl
 	const seeds = seedKeeper()
 	const token = SdkAddress.fromStringUnsafe(d.targets.token)
 
-	async function prepared(from: AztecAddress, exit: Exit, epoch: number, key: string): Promise<ExecutionPayload> {
+	async function prepared(from: AztecAddress, exit: Exit, epoch: number, key: string, begun: number): Promise<ExecutionPayload> {
 		const { tee, link } = await admitted(d, enclave, from, exit, epoch)
-		const seed = seeds.seedFor(key)
+		// No await between this and the wallet's seal, so an attempt `forget` ended meanwhile asks the wallet nothing.
+		const seed = seeds.seedFor(key, begun)
 		const sealed = await sealedSpend(d.aztec, epoch, intentOf(from, exit, seed), tee)
 		const built = await intended(sealed.tx, d.targets, exit, seed)
 		const header = await anchorHeader(enclave.node, sealed.anchor).catch((err: unknown) => {
-			if (err instanceof AnchorStale) seeds.drop(key)
+			if (err instanceof AnchorStale) seeds.drop(key, begun)
 			throw err
 		})
 		const s1 = await signedS1(enclave, sealed, link, expectation(link, tee, sealed.anchor.hash, exit), d, o)
@@ -270,7 +284,8 @@ export function ragequitS1(d: RagequitDeps & { sealer: Pick<EnclaveSealer, "encl
 
 	const ragequit: Ragequit = async (from, exit, on: AztecSendHooks) => {
 		const key = [on.epoch, from, exit.payee, exit.label, exit.amount].join(":")
-		const payload = await prepared(from, exit, on.epoch, key).catch((err: unknown) => Promise.reject(asSpendFailure(err)))
+		const begun = seeds.generation()
+		const payload = await prepared(from, exit, on.epoch, key, begun).catch((err: unknown) => Promise.reject(asSpendFailure(err)))
 		return (o.send ?? sendThroughWallet)(d.aztec, {
 			epoch: on.epoch,
 			from,
@@ -278,7 +293,7 @@ export function ragequitS1(d: RagequitDeps & { sealer: Pick<EnclaveSealer, "encl
 			contracts: registeredBy("ragequit"),
 			handoff() {
 				on.handoff()
-				seeds.drop(key)
+				seeds.drop(key, begun)
 			},
 			sent: () => on.sent?.(),
 			unsent: spendUnsent,

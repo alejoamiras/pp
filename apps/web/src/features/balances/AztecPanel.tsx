@@ -7,6 +7,7 @@ import { accountName } from "../../data/wallet/types"
 import { chainAge, REPOSTED_ON_CHANGE } from "../../data/model"
 import { pendingPrivate } from "../../data/pending"
 import { ActionButton, Amount, Callout, Disclosure, EmptyState, Loading, Panel, StateBadge, shortHex, type Tone } from "../../ui"
+import { SignerStop } from "../bridge/SignerStop"
 import { AztecConnect } from "../connect/AztecConnect"
 import { type LabelAction, LabelRow, LabelRowSkeleton } from "./LabelRow"
 import { busyReasonId, ExpiredNotices, LandedNotices, TxStatus } from "./Pending"
@@ -226,7 +227,7 @@ function PrivateTotal({ account }: { account: AztecAddress }) {
 }
 
 function Balances({ account, onAction }: { account: AztecAddress; onAction(a: HomeAction): void }) {
-	const { aztec, refusal, refresh, tx } = useApp()
+	const { aztec, refusal, refresh, tx, eth } = useApp()
 	const pubRefused = refusal("publicBalance") !== null
 	const pub = usePublicBalance(aztec, account, !pubRefused)
 	// After the pin fails a read, the wallet's earlier answer is no longer the page's to show.
@@ -238,6 +239,9 @@ function Balances({ account, onAction }: { account: AztecAddress; onAction(a: Ho
 	}
 	return (
 		<div className="mt-4 grid gap-2">
+			{/* Signed in, the pool panel says it once. Signed out, the page re-checks only by hand, so the stop and its Check
+			    again stand here, beside the ragequit the verdict closes. */}
+			{eth.status.kind === "in" ? null : <SignerStop />}
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<AllowListLine />
 				<ActionButton onClick={reread}>Refresh</ActionButton>

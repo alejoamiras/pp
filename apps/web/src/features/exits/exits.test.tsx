@@ -672,8 +672,8 @@ describe("collect all", () => {
 	})
 
 	// Fails if an exit still waiting, where the enclave signer's policy co-signs only what Ethereum has finalized, says in
-	// its badge or its note that a proof alone, its own or an identical exit's, lets it be collected; or if a page whose
-	// collect waits for no finality names it.
+	// its badge or its note that a proof alone lets it be collected, or that an identical exit paid in its place needs its
+	// proof finalized, where only the exit's own does; or if a page whose collect waits for no finality names it.
 	test.each([
 		{ build: "the enclave signer's policy", b: { pin: PIN_POLICY, claimS1: true as const }, final: true },
 		{ build: "no such policy", b: {}, final: false },
@@ -690,9 +690,12 @@ describe("collect all", () => {
 			expect(/Waiting for a finalized epoch proof/.test(proving), proving).toBe(final)
 			expect(/Waiting for an epoch proof/.test(proving), proving).toBe(!final)
 			expect(
-				/identical exit was paid in its place, once Ethereum has finalized that exit's epoch proof\./.test(proving),
+				/its epoch is proven and Ethereum has finalized that proof, .*; if an identical exit was paid in its place, also once that exit's epoch is proven\./.test(
+					proving,
+				),
 				proving,
 			).toBe(final)
+			expect(proving).not.toMatch(/finalized that exit's/)
 			expect(/finalized/.test(proving), proving).toBe(final)
 		},
 	)

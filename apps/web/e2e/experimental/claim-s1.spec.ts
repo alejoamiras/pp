@@ -134,6 +134,12 @@ test("claims a bridged note with an S1 the page sealed to the stack's enclave si
 		)
 	}
 	// The ragequit opens, and this wallet's answer to `sealSpendRequest` stops it: no transaction, nothing sealed to the front.
+	// The SDK's handler refuses a method this wallet's schema lacks before the wallet itself is asked, so the wallet's own
+	// call count never sees it; the handler's lines in the wallet's log are the requests the transport carried.
+	const refused = `[error] Error handling ${SPEND_SEAL_REQUEST}: Unknown wallet method: ${SPEND_SEAL_REQUEST}`
+	const sealRequests = async () =>
+		((await frame.getByTestId("test-wallet-log").textContent()) ?? "").split("\n").filter((line) => line === refused).length
+	expect(await sealRequests(), "the page asked the wallet to seal nothing before the ragequit opened").toBe(0)
 	const beforeRagequit = posts.length
 	await row.getByRole("button", { name: "Leave to Ethereum (ragequit)" }).click()
 	const dialog = page.getByTestId("action-dialog")
@@ -146,14 +152,7 @@ test("claims a bridged note with an S1 the page sealed to the stack's enclave si
 		.click()
 	await expect(dialog).toHaveAttribute("data-state", "failed")
 	await expect(dialog.getByText(messageOf("SPEND_SEAL_MISSING"))).toBeVisible()
-	// The SDK's handler refuses a method this wallet's schema lacks before the wallet itself is asked, so the wallet's own
-	// call count never sees it; the handler's line in the wallet's log is the one request the transport carried.
-	const refused = `[error] Error handling ${SPEND_SEAL_REQUEST}: Unknown wallet method: ${SPEND_SEAL_REQUEST}`
-	const log = (await frame.getByTestId("test-wallet-log").textContent()) ?? ""
-	expect(
-		log.split("\n").filter((line) => line === refused),
-		"the wallet received one request to seal the ragequit",
-	).toHaveLength(1)
+	expect(await sealRequests(), "the wallet received one request to seal the ragequit").toBe(1)
 	expect(posts.slice(beforeRagequit).filter((p) => p.method !== "getAttestation" || p.keys.join() !== "method")).toEqual([])
 	expect(await submitted(frame)).toHaveLength(1)
 	await watch.clean()

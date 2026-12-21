@@ -107,7 +107,7 @@ export const PROVING_UNCOLLECTABLE = "This page can't collect exits, so it can't
 
 /** A proving exit's note where the enclave signer's policy co-signs collects (`collectsAfterFinality`). */
 export const PROVING_UNTIL_FINAL =
-	"The exit is on Aztec. It can be collected once its epoch is proven and Ethereum has finalized that proof, since the bridge's enclave signer co-signs only what Ethereum has finalized; or, if an identical exit was paid in its place, once Ethereum has finalized that exit's epoch proof."
+	"The exit is on Aztec. It can be collected once its epoch is proven and Ethereum has finalized that proof, since the bridge's enclave signer co-signs only what Ethereum has finalized; if an identical exit was paid in its place, also once that exit's epoch is proven."
 
 /** A proving exit's badge where the enclave signer's policy co-signs collects (`collectsAfterFinality`). */
 const PROVING_UNTIL_FINAL_BADGE = "Waiting for a finalized epoch proof"

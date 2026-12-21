@@ -514,6 +514,26 @@ describe("home", () => {
 		await waitFor(() => expect(isDisabled(leave())).toBe(false))
 	})
 
+	// Fails if, signed out of the pool, where the page re-checks the signer only by hand, a standing verdict closes Leave to
+	// Ethereum on Balances with no stop there and no Check again, or if that Check again does not run the check.
+	test("signed out, a standing verdict shows the signer's stop beside the closed ragequit, and its Check again runs the check", async () => {
+		const app = renderApp({ build: { signer: true } })
+		await connectAztec(app.user)
+		const leave = () => labelRow(LABELS.active).getByRole("button", { name: /Leave to Ethereum/ })
+		await waitFor(() => expect(isDisabled(leave())).toBe(false))
+		app.control.failSigner("SIGNER_UNREACHABLE")
+		await act(async () => app.source.signer?.check())
+		await waitFor(() => expect(isDisabled(leave())).toBe(true))
+		const stop = within(within(screen.getByTestId("connect-panel")).getByTestId("signer-stop"))
+		stop.getByText(/Use Check again to check it once more\./)
+		app.control.failSigner(null)
+		const check = vi.spyOn(app.source.signer as NonNullable<typeof app.source.signer>, "check")
+		await app.user.click(stop.getByRole("button", { name: "Check again" }))
+		expect(check).toHaveBeenCalledOnce()
+		await waitFor(() => expect(isDisabled(leave())).toBe(false))
+		expect(screen.queryByTestId("signer-stop")).toBeNull()
+	})
+
 	test.each([
 		["no Aztec wallet", false, messageOf("AZTEC_NOT_CONNECTED")],
 		["a bridge in progress", true, "Finish the bridge in progress first."],
