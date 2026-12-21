@@ -75,11 +75,13 @@ TXE_TMP=""
 # Tear down ONLY the server this script started, and only its TMPDIR. A run that reused a
 # caller-supplied port leaves that server alone; `pkill -f txe` would kill another agent's oracle
 # mid-suite. Every command tolerates failure: this also runs from the EXIT trap under `set -e`.
+# Only a job of this shell that still runs is signalled: a PID bash has already reaped may belong to another process.
+txe_running() { [ -n "$TXE_PID" ] && jobs -pr | grep -qx "$TXE_PID"; }
 cleanup() {
   if [ -n "$TXE_PID" ]; then
-    kill "$TXE_PID" 2>/dev/null || true
-    for _ in $(seq 1 50); do kill -0 "$TXE_PID" 2>/dev/null || break; sleep 0.1; done
-    kill -KILL "$TXE_PID" 2>/dev/null || true
+    txe_running && { kill "$TXE_PID" 2>/dev/null || true; }
+    for _ in $(seq 1 50); do txe_running || break; sleep 0.1 || true; done
+    txe_running && { kill -KILL "$TXE_PID" 2>/dev/null || true; }
     wait "$TXE_PID" 2>/dev/null || true
     TXE_PID=""
   fi
@@ -90,8 +92,9 @@ cleanup() {
   return 0
 }
 # An interrupt ends the script, and the EXIT trap cleans up once; a trap that only cleaned up would
-# let the script carry on and start another server.
-trap cleanup EXIT
+# let the script carry on and start another server. A second signal during that cleanup would run
+# `exit` inside the EXIT trap and skip the rest, so the exit path ignores them.
+trap 'trap "" INT TERM; cleanup' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -126,11 +129,17 @@ else
   # releasing it and the server binding it. Only an unpinned port may be re-picked — a caller
   # who named a port gets one attempt and a clear failure.
   started=0
-  txe_tmp_root="${XDG_CACHE_HOME:-$HOME/.cache}/pp/txe"
+  # Under the cache dir, not the checkout: the simulator binds `cdb-ts-<pid>-<thread>-<n>.sock` (29 bytes
+  # at most here) in TMPDIR, and Linux caps a socket path at 107. XDG ignores a relative XDG_CACHE_HOME.
+  case "${XDG_CACHE_HOME:-}" in /*) txe_cache="$XDG_CACHE_HOME" ;; *) txe_cache="$HOME/.cache" ;; esac
+  txe_tmp_root="$txe_cache/pp/txe"
+  if [ "$(printf %s "$txe_tmp_root/run.XXXXXX/" | wc -c)" -gt $((107 - 29)) ]; then
+    echo "run-txe-tests.sh: $txe_tmp_root is too long for the simulator's socket path (107 bytes); set XDG_CACHE_HOME to a shorter absolute path" >&2
+    exit 1
+  fi
   mkdir -p "$txe_tmp_root"
   for attempt in 1 2 3; do
     echo "starting TXE server on :$TXE_PORT (attempt $attempt) ..."
-    # Under ~/.cache, not the checkout: the simulator binds a unix socket in TMPDIR, and Linux caps a socket path at 108 bytes.
     TXE_TMP="$(mktemp -d "$txe_tmp_root/run.XXXXXX")"
     echo "TXE server temp dir: $TXE_TMP (removed when this script exits)"
     # NOTE: run under NODE, not bun — native lmdb bindings crash under bun. `exec` so $! is the
