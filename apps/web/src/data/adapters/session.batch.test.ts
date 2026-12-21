@@ -35,8 +35,8 @@ const OWNER: Address = "0x00000000000000000000000000000000000000a1"
 const SENDER: Address = "0x00000000000000000000000000000000000000b2"
 const TX: Hash = `0x${"ab".repeat(32)}`
 const RECIPIENT = A32("1c") as AztecAddress
-/** What a claim's caller showed: `RECIPIENT`, and each record's amount in order. */
-const checked = (...amounts: bigint[]) => ({ from: RECIPIENT, amounts })
+/** What a claim's caller showed: `RECIPIENT`, and each record's amount in order, each sent in `TX`. */
+const checked = (...amounts: bigint[]) => ({ from: RECIPIENT, amounts, l1TxHashes: amounts.map(() => TX) })
 const HUB = A32("08") as AztecAddress
 const TOKEN = A32("09") as AztecAddress
 const MANIFEST: StackManifestJson = {
@@ -210,7 +210,7 @@ describe("the stack session's batches", () => {
 			[7n, "bridged", receipt(91n)],
 			[8n, "bridged", receipt(92n)],
 		])
-		await r.session.waitClaimable("r1", new AbortController().signal)
+		await r.session.waitClaimable({ id: "r1", receipt: receipt(91n) }, new AbortController().signal)
 		expect(r.client.waitClaimable).toHaveBeenCalledWith(receipt(91n), expect.anything())
 	})
 
@@ -248,11 +248,12 @@ describe("the stack session's batches", () => {
 		r.client.records.mockResolvedValue([stale] as never)
 		await r.batch.submit([p7, p8], [a7, a8], hooks)
 		r.client.recover.mockResolvedValue([{ id: "r1", ...copied, step: "claimable" }] as never)
-		await expect(r.batch.claim(["r1"], on, checked(copied.amount))).resolves.toEqual({ txHash: A32("dd"), status: "success" })
+		const shown = { ...checked(copied.amount), l1TxHashes: [copied.l1TxHash] }
+		await expect(r.batch.claim(["r1"], on, shown)).resolves.toEqual({ txHash: A32("dd"), status: "success" })
 		expect(r.client.claimCall).toHaveBeenCalledWith(expect.anything(), copied)
 
 		r.client.recover.mockResolvedValue([{ id: "r1", ...copied, l1TxHash: TX, step: "claimable" }] as never)
-		await expect(r.batch.claim(["r1"], on, checked(copied.amount)), "another receipt under the id").rejects.toMatchObject({
+		await expect(r.batch.claim(["r1"], on, shown), "another receipt under the id").rejects.toMatchObject({
 			code: "NOT_CLAIMABLE",
 		})
 		expect(r.sends).toHaveLength(1)

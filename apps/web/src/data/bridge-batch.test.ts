@@ -168,10 +168,10 @@ function spentElsewhere(p: Page, ...notes: bigint[]): void {
 function watchWaits(p: Page, stuck?: string): string[] {
 	const resolved: string[] = []
 	const wait = p.session.waitClaimable.bind(p.session)
-	vi.spyOn(p.session, "waitClaimable").mockImplementation(async (id, signal) => {
-		if (id === stuck) return new Promise<void>(() => {})
-		await wait(id, signal)
-		resolved.push(id)
+	vi.spyOn(p.session, "waitClaimable").mockImplementation(async (record, signal) => {
+		if (record.id === stuck) return new Promise<void>(() => {})
+		await wait(record, signal)
+		resolved.push(record.id)
 	})
 	return resolved
 }
@@ -699,9 +699,15 @@ describe("a bridge of several notes", () => {
 	test("a claim chunk carries only the ready picks with no claim out, in one Aztec transaction", async () => {
 		const p = await page()
 		await p.bridge(230n * USDC)
+		const wait = vi.spyOn(p.session, "waitClaimable")
+		const shown = p.picks().map((x) => x.record)
 		const following = p.driver.followBatch(p.picks(), p.dispatch, p.signal)
 		p.control.advance(6)
 		await following
+		expect(
+			wait.mock.calls.map(([r]) => r),
+			"each wait reads the record its pick shows",
+		).toEqual(shown)
 		expect(p.picks().map((x) => x.claim)).toEqual(Array(4).fill("ready"))
 		const [a, b, c, d] = p.picks() as [BatchPick, BatchPick, BatchPick, BatchPick]
 		p.dispatch({ type: "picks", picks: [{ note: a.note, state: "claimed", ...(a.record ? { record: a.record } : {}) }] })
@@ -803,9 +809,15 @@ describe("a bridge of several notes", () => {
 		const set = claimSet(pool.bridges, pool.noteOf, ACCOUNTS.aztec)
 		p.dispatch({ type: "reset" })
 		p.dispatch({ type: "read-back", recipient: ACCOUNTS.aztec, picks: set?.picks ?? [] })
+		const wait = vi.spyOn(p.session, "waitClaimable")
+		const shown = p.picks().map((x) => x.record)
 		const following = p.driver.followBatch(p.picks(), p.dispatch, p.signal, true)
 		p.control.advance(6)
 		await following
+		expect(
+			wait.mock.calls.map(([r]) => r),
+			"each wait reads the record its pick shows",
+		).toEqual(shown)
 		const ids = p.picks().map((x) => x.record?.id)
 		expect(ids).toHaveLength(5)
 		p.world.update((s) => {

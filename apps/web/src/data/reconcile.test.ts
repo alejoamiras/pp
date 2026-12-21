@@ -269,6 +269,14 @@ describe("a record read as gone through, unread", () => {
 			expect([[...pool.released], pool.bridges]).toEqual([[[11n, H1]], [copy]])
 		})
 
+		test("one snapshot passed for both reads frees that note the same way", async () => {
+			const copy = record("lag", 1n, { l1TxHash: hash(7), step: "mined" })
+			const held = heldUnder(H1)
+			const shared = await readPool(session([], [note(11n)], [copy]), [RECIPIENT], undefined, () => held)
+			const direct = reconcile([], [copy], new Map([[1n, note(11n)]]), new Map(), new Set(), held)
+			expect([shared.bridges, direct.bridges, [...direct.released]]).toEqual([[copy], [copy], [[11n, H1]]])
+		})
+
 		test("its own transaction's bridge is listed, and so is any bridge of a hold with no hash", async () => {
 			const open = record("lag", 1n, { l1TxHash: H2 })
 			const own = record("lag", 1n, { l1TxHash: H2, step: "mined" })

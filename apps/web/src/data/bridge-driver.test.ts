@@ -505,6 +505,7 @@ describe("each refusal sends nothing", () => {
 		expect(h.session.claim).toHaveBeenCalledWith(CLAIMABLE.id, expect.objectContaining({ epoch: 1 }), {
 			from: CLAIMABLE.recipient,
 			amounts: [CLAIMABLE.amount],
+			l1TxHashes: [CLAIMABLE.receipt?.l1TxHash],
 		})
 	})
 

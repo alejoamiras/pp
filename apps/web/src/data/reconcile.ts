@@ -114,7 +114,12 @@ const namesFate = (nullifier: bigint, mine: readonly BridgeRecordView[], recover
 	recovered.some((x) => x.nullifier === nullifier && sameTx(x.l1TxHash, h)) ||
 	mine.some((r) => sameTx(r.receipt?.l1TxHash, h) || (r.step === "claimed" && sameTx(r.l1TxHash, h)))
 
-/** The snapshot whose hash note `c` goes on, `latest`'s before `judged`'s; `null` while it stays held. */
+/**
+ * How a reading lets note `c` go: on a fate naming `latest`'s hash, else on one judged against `judged`'s,
+ * with that hash; `null` while it stays held. Tagged, since a caller may pass one snapshot as both.
+ */
+type Gone = { readonly via: "latest" | "judged"; readonly hash: Hash | undefined }
+
 function goneOn(
 	c: bigint,
 	nullifier: bigint,
@@ -125,20 +130,21 @@ function goneOn(
 		judged: ReadonlyMap<bigint, Hash | undefined>
 		latest: ReadonlyMap<bigint, Hash | undefined>
 	},
-): ReadonlyMap<bigint, Hash | undefined> | null {
-	if (at.latest.has(c) && namesFate(nullifier, mine, at.recovered, at.latest.get(c))) return at.latest
-	return at.judged.has(c) && showsFate(nullifier, mine, at.recovered, at.txs, at.judged.get(c)) ? at.judged : null
+): Gone | null {
+	if (at.latest.has(c) && namesFate(nullifier, mine, at.recovered, at.latest.get(c))) return { via: "latest", hash: at.latest.get(c) }
+	if (at.judged.has(c) && showsFate(nullifier, mine, at.recovered, at.txs, at.judged.get(c)))
+		return { via: "judged", hash: at.judged.get(c) }
+	return null
 }
 
 /**
- * The one transaction whose recovered bridge note `c` may list after a reading that let it go on `on` (`null`:
- * none, `undefined`: any), as `readMined` names it in `bridgeOf`.
+ * The one transaction whose recovered bridge a note held under `h` may list after a reading that let it go as
+ * `gone` (`null`: none, `undefined`: any), as `readMined` names it in `bridgeOf`.
  */
-function onlyBridge(on: ReadonlyMap<bigint, Hash | undefined> | null, latest: ReadonlyMap<bigint, Hash | undefined>, c: bigint) {
-	const h = latest.get(c)
+function onlyBridge(gone: Gone | null, h: Hash | undefined) {
 	if (!h) return undefined
-	if (on === latest) return h
-	return on?.get(c) === h ? undefined : null
+	if (gone?.via === "latest") return h
+	return gone?.hash === h ? undefined : null
 }
 
 /** The records a note's row reads from: its open ones, else its last. */
@@ -173,12 +179,12 @@ function readMined(
 	for (const [nullifier, { commitment: c }] of notes) {
 		if (!judged.has(c) && !latest.has(c)) continue
 		const mine = records.filter((r) => r.nullifier === nullifier)
-		const on = goneOn(c, nullifier, mine, { recovered, txs, judged, latest })
-		if (on) released.set(c, on.get(c))
+		const gone = goneOn(c, nullifier, mine, { recovered, txs, judged, latest })
+		if (gone) released.set(c, gone.hash)
 		const h = latest.get(c)
-		const only = onlyBridge(on, latest, c)
+		const only = onlyBridge(gone, h)
 		if (only !== undefined) bridgeOf.set(nullifier, only)
-		if (!latest.has(c) || (on && on.get(c) === h)) continue
+		if (!latest.has(c) || (gone && gone.hash === h)) continue
 		for (const r of shownRecords(mine)) relabel.set(r.id, h)
 	}
 	const shown = records.map((r) => (relabel.has(r.id) && !isUnread(r) ? asUnread(r, relabel.get(r.id)) : r))

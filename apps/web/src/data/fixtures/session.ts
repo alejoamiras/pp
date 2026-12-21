@@ -459,7 +459,7 @@ function makeSession(c: Ctx, signature: Hex): Session {
 			if (bound !== a) fail("SPEND_MISMATCH")
 			return submit(c, a, on, o)
 		},
-		waitClaimable: (id, signal) => waitClaimable(c, id, signal),
+		waitClaimable: ({ id }, signal) => waitClaimable(c, id, signal),
 		async claim(id, on, { from, amounts }) {
 			live()
 			const b = w.s.bridges.find((x) => x.id === id)

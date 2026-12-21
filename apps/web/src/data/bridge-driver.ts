@@ -14,7 +14,19 @@ import { offerFor, RESUBMITS, readyChunk } from "./bridge-machine"
 import { claimsPerTx } from "./chunks"
 import { BridgeFailure, claimedOf, codeOf, isUserRejection, isWalletRefusal, NothingSent, type UiCode } from "./errors"
 import { parseAztecAddress } from "./parse"
-import type { Attempt, BatchOutcome, BatchPort, ClaimHooks, Deployment, Proved, Sent, Session, SubmitHooks, Timer } from "./ports"
+import type {
+	Attempt,
+	BatchOutcome,
+	BatchPort,
+	ClaimChecked,
+	ClaimHooks,
+	Deployment,
+	Proved,
+	Sent,
+	Session,
+	SubmitHooks,
+	Timer,
+} from "./ports"
 import { checkAttempt, type Found, isUnread, type PriorKind, priorAttempt, settlesMined } from "./reconcile"
 import { busyCode, type SendLock } from "./send-lock"
 
@@ -685,7 +697,7 @@ async function follow(st: State, record: BridgeRecordView, dispatch: Dispatch, s
 	if (claimTx !== undefined) return signal.aborted ? undefined : dispatch({ type: "claim-pending", txHash: claimTx })
 	if (record.step !== "mined" && record.step !== "submitted") return
 	try {
-		await st.deps.session.waitClaimable(record.id, signal)
+		await st.deps.session.waitClaimable(record, signal)
 		if (!signal.aborted) dispatch({ type: "claimable" })
 	} catch (err) {
 		if (!signal.aborted) dispatch(failure(codeOf(err) ?? "NOT_CLAIMABLE", "mined"))
@@ -700,6 +712,13 @@ function claimRefusal(st: State, record: BridgeRecordView, ctx: LiveContext): Ui
 	if (ctx.epoch === null || !ctx.aztecAccounts.includes(record.recipient)) return "RECIPIENT_NOT_IN_WALLET"
 	return st.deps.sendRefusal(record.recipient)
 }
+
+/** What a claim of `records` from `from` was shown: each one's amount and its receipt's transaction, in order. */
+const checkedOf = (from: AztecAddress, records: readonly BridgeRecordView[]): ClaimChecked => ({
+	from,
+	amounts: records.map((r) => r.amount),
+	l1TxHashes: records.map((r) => r.receipt?.l1TxHash),
+})
 
 /** Takes the page's Aztec send for a claim of `record`, or dispatches why it cannot go and returns `null`. */
 function startClaim(st: State, record: BridgeRecordView, ctx: LiveContext, dispatch: Dispatch): (() => void) | null {
@@ -791,7 +810,7 @@ async function claim(st: State, record: BridgeRecordView, dispatch: Dispatch, si
 		const c = claimContext(st, ctx, record.recipient)
 		st.claims.set(record.id, null)
 		dispatch({ type: "claiming" })
-		const checked = { from: record.recipient, amounts: [record.amount] }
+		const checked = checkedOf(record.recipient, [record])
 		event = await sendClaim(st, c, signal, (on) => st.deps.session.claim(record.id, on, checked), release)
 	} finally {
 		release()
@@ -1178,7 +1197,7 @@ async function readyTogether(st: State, waiting: readonly BridgedPick[], dispatc
 		first = resolve
 	})
 	const waits = waiting.map((p) =>
-		st.deps.session.waitClaimable(p.record.id, local.signal).then(
+		st.deps.session.waitClaimable(p.record, local.signal).then(
 			() => {
 				ready.add(p.note)
 				first()
@@ -1225,7 +1244,7 @@ async function followBatch(st: State, picks: readonly BatchPick[], dispatch: Dis
 async function followAlone(st: State, waiting: readonly BridgedPick[], dispatch: Dispatch, signal: AbortSignal): Promise<void> {
 	await Promise.all(
 		waiting.map(async (p) => {
-			const claim = await st.deps.session.waitClaimable(p.record.id, signal).then(
+			const claim = await st.deps.session.waitClaimable(p.record, signal).then(
 				() => "ready" as const,
 				() => "unread" as const,
 			)
@@ -1365,7 +1384,10 @@ async function sendChunk(
 	try {
 		const c = claimContext(st, ctx, from)
 		for (const id of ids) st.claims.set(id, null)
-		const checked = { from, amounts: chunk.map((p) => p.record.amount) }
+		const checked = checkedOf(
+			from,
+			chunk.map((p) => p.record),
+		)
 		event = await sendClaim(st, c, signal, (on) => batchPort(st).claim(ids, on, checked).catch(noteClaimed(claimed)), release)
 		// Read while the chunk still counts as out, so no batch send starts before its events land.
 		if (event.type === "failed" && !signal.aborted) reread = (await unlessAborted(rereadChunk(st, chunk, claimed), signal)) ?? []
