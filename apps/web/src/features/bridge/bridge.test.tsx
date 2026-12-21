@@ -1239,7 +1239,9 @@ describe("stops and blocks", () => {
 		behind = true
 		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
 		await waitFor(() => noteRow(NOTE).getByText("Bridge in progress"))
-		expect([disabled(mainBridge()), reasonOf(mainBridge())]).toEqual([true, "Finish the bridge in progress first."])
+		await waitFor(() =>
+			expect([disabled(mainBridge()), reasonOf(mainBridge())]).toEqual([true, "Finish the bridge in progress first."]),
+		)
 	})
 
 	// Fails if a bridge opened from its record with no note on screen leaves its note free once the pool, behind, lists
