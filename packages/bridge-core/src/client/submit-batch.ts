@@ -273,7 +273,7 @@ async function sendLive(run: Run, snaps: readonly PreparedBridgeSpend[]): Promis
  * `recover` find them. Once a transaction may be out, every spend
  * returns as a `BatchItem`: `bridged` with the verified receipt, whichever transaction carried it;
  * `open` (`REVERTED`, with its own call's cause from a best-effort replay at the parent block);
- * `consumed` (`CONSUMED_ELSEWHERE`); `uncertain` (`UNCERTAIN`, `RPC_INCONSISTENT`).
+ * `consumed` (`CONSUMED_ELSEWHERE`); `uncertain` (`UNCERTAIN`, `MINED_UNREAD`).
  *
  * @param ctx a function is called only after every spend is snapshotted and every note held
  */

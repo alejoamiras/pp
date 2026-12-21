@@ -25,10 +25,10 @@ const REGISTER_MESSAGES: Partial<Record<UiCode, string>> = {
 	UNCERTAIN: `This page could not confirm whether your wallet sent the registration. ${CHECK_FIRST}`,
 	TX_UNCONFIRMED: `Your wallet sent the registration, but the page could not read whether it landed. ${CHECK_FIRST}`,
 	REVERTED: "The registration reverted on Ethereum and set nothing. Check again: another tab may have registered this account first.",
-	RPC_INCONSISTENT: "The registration mined, but the keystore does not show it yet. Wait a moment, then check again.",
+	MINED_UNREAD: "The registration mined, but the keystore does not show it yet. Wait a moment, then check again.",
 }
 
-const UNCONFIRMED: ReadonlySet<UiCode> = new Set(["UNCERTAIN", "TX_UNCONFIRMED", "RPC_INCONSISTENT", "REVERTED"])
+const UNCONFIRMED: ReadonlySet<UiCode> = new Set(["UNCERTAIN", "TX_UNCONFIRMED", "MINED_UNREAD", "RPC_INCONSISTENT", "REVERTED"])
 
 /** `quiet` leaves out the code's sentence, for a refusal something current on screen already answers. */
 function RegisterFailed({ failed, quiet, onCheck }: { failed: Failed; quiet: boolean; onCheck(): void }) {
@@ -37,8 +37,7 @@ function RegisterFailed({ failed, quiet, onCheck }: { failed: Failed; quiet: boo
 			{quiet ? null : <p>{REGISTER_MESSAGES[failed.code] ?? messageOf(failed.code)}</p>}
 			{failed.done ? (
 				<p className="text-xs" title={failed.done}>
-					The keystore now holds the key an earlier transaction of this registration was for, and that transaction mined:{" "}
-					{shortHex(failed.done)}.
+					An earlier transaction of this registration mined, and its key was set: {shortHex(failed.done)}.
 				</p>
 			) : null}
 			{failed.txHash ? (

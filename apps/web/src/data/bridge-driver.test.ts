@@ -906,6 +906,14 @@ describe("the bridge driver", () => {
 		await f.submit(INPUT, { acceptUncertain: true })
 		expect(f.session.submit).toHaveBeenCalledTimes(1)
 		expect(f.sent).toEqual([])
+
+		// A transaction that went through holds its note the same way, and offers no new proof.
+		const l1TxHash = `0x${"ef".repeat(32)}` as Hex
+		const m = harness({ submitThrows: new BridgeFailure("MINED_UNREAD", { l1TxHash }) })
+		await m.submit()
+		expect(m.machine().failure).toMatchObject({ code: "MINED_UNREAD", offer: "none", l1TxHash })
+		await m.submit()
+		expect(m.session.submit).toHaveBeenCalledTimes(1)
 	})
 
 	test.each([
@@ -913,6 +921,7 @@ describe("the bridge driver", () => {
 		["unreadable", "unread", { code: "UNCERTAIN", offer: "send-again" }],
 		["cleared elsewhere, the note unspent", "cleared", { code: "UNCERTAIN", offer: "send-again" }],
 		["closed by a revert", "reverted", { code: "REVERTED", offer: "prove-again" }],
+		["read as gone through, unread", "mined", { code: "MINED_UNREAD", offer: "none", l1TxHash: `0x${"ef".repeat(32)}` }],
 		["open, the bridge's event on chain", "seen", "mined"],
 		["closed, the bridge claimed", "claimed", "claimed"],
 	] as const)(
@@ -926,6 +935,7 @@ describe("the bridge driver", () => {
 				unread: [],
 				cleared: [],
 				reverted: [{ ...base, l1TxHash: hash, step: { error: "REVERTED" } }],
+				mined: [{ ...base, l1TxHash: hash, step: { error: "MINED_UNREAD" } }],
 				seen: [{ ...base, step: "submitted" }],
 				claimed: [{ ...base, l1TxHash: hash, step: "claimed" }],
 			}
@@ -941,7 +951,20 @@ describe("the bridge driver", () => {
 		},
 	)
 
-	test.each(["IN_FLIGHT", "CONSUMED_ELSEWHERE", "UNCERTAIN"] as const)(
+	test("a Submit over a record read as gone through, unread, stops before proving with its hash, and holds the note", async () => {
+		const h = harness()
+		const l1TxHash = `0x${"ef".repeat(32)}` as Hex
+		const unread: BridgeRecordView = { ...MINED, nullifier: NOTE.commitment + 1n, l1TxHash, step: { error: "MINED_UNREAD" } }
+		h.session.records = vi.fn(async () => [unread])
+		await h.submit()
+		expect(h.machine().failure).toMatchObject({ code: "MINED_UNREAD", offer: "none", l1TxHash })
+		expect(h.session.prove).not.toHaveBeenCalled()
+		await h.submit()
+		expect(h.machine().notices.at(-1)).toEqual({ kind: "refused", code: "IN_FLIGHT" })
+		expect(h.session.records).toHaveBeenCalledTimes(1)
+	})
+
+	test.each(["IN_FLIGHT", "CONSUMED_ELSEWHERE", "UNCERTAIN", "MINED_UNREAD"] as const)(
 		"a Send again bridge-core answers %s before its handoff keeps that answer about the earlier send as the stop",
 		async (code) => {
 			const h = harness({ submitThrows: new BridgeFailure(code) })

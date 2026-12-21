@@ -48,6 +48,24 @@ const S = {
 const where = (m: BridgeMachine) => [m.step, m.phase]
 
 describe("the bridge machine", () => {
+	test("a stop saying a transaction went through that no pick holds stays through a claim's start, and goes once a reading places its last candidate", () => {
+		const H = `0x${"cd".repeat(32)}` as const
+		const m = run(
+			{ type: "batch", attempts: [attempt, { ...attempt, seq: 2, note: 8n }] },
+			{ type: "failed", failure: { code: "MINED_UNREAD", offer: "none", during: "prepared", l1TxHash: H } },
+			{
+				type: "batch-settled",
+				picks: [
+					{ note: 7n, state: "bridged", record: record("claimable"), claim: "ready" },
+					{ note: 8n, state: "unconfirmed", code: "UNCERTAIN" },
+				],
+			},
+		)
+		const claiming = bridgeReducer(m, { type: "picks", picks: [{ note: 7n, claim: "sending" }] })
+		expect(claiming.failure?.code).toBe("MINED_UNREAD")
+		expect(bridgeReducer(claiming, { type: "picks", picks: [{ note: 8n, state: "open" }] }).failure).toBeNull()
+	})
+
 	test.each([
 		["idle, preflight", S.idle, { type: "preflight" }, ["preparing", "preflight"]],
 		["preflight, preflighted", () => run({ type: "preflight" }), { type: "preflighted", binding }, ["preparing", "ready"]],

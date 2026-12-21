@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest"
 import type { AztecAddress, BridgeRecordView, PoolNoteView } from "./stack-types"
 import { BridgeFailure } from "./errors"
 import type { L1TxState, Session } from "./ports"
-import { priorAttempt, readPool, reconcile } from "./reconcile"
+import { checkAttempt, priorAttempt, readPool, reconcile } from "./reconcile"
 
 const RECIPIENT = `0x${"1c".repeat(32)}` as AztecAddress
 const note = (commitment: bigint): PoolNoteView => ({
@@ -41,6 +41,7 @@ describe("reconciling bridge records", () => {
 			record("spent-reverted", 13n, { l1TxHash: hash(13) }),
 			record("unindexed", 14n, { l1TxHash: hash(14) }),
 			record("spent-pending", 15n, { l1TxHash: hash(15) }),
+			record("unread", 16n, { l1TxHash: hash(16), step: { error: "MINED_UNREAD" } }),
 		]
 		const recovered = [
 			record("landed", 5n, { l1TxHash: hash(5), step: "mined" }),
@@ -48,7 +49,7 @@ describe("reconciling bridge records", () => {
 		]
 		const notes = new Map([
 			...[1n, 2n, 3n, 4n, 5n, 10n].map((n) => [n, note(10n + n)] as const),
-			...[6n, 12n, 13n, 15n].map((n) => [n, { ...note(10n + n), status: "spent" }] as const),
+			...[6n, 12n, 13n, 15n, 16n].map((n) => [n, { ...note(10n + n), status: "spent" }] as const),
 		])
 		const txs = new Map<Hash, L1TxState>([
 			[hash(2), "unknown"],
@@ -62,12 +63,14 @@ describe("reconciling bridge records", () => {
 		])
 		const r = reconcile(records, recovered, notes, txs)
 		// A mined hash with no verified event waits, even once its note reads spent or the snapshot lacks it
-		// (the event read can lag); the latest hash reverting leaves the earlier attempt unconfirmed.
+		// (the event read can lag), and so does a record core read as our own success, unread; the latest
+		// hash reverting leaves the earlier attempt unconfirmed.
 		expect([...r.uncertain.keys()]).toEqual([11n, 12n, 20n])
 		expect([...r.inFlight].map(([n, x]) => [n, x.l1TxHash])).toEqual([
 			[13n, hash(3)],
 			[14n, hash(4)],
 			[22n, hash(12)],
+			[26n, hash(16)],
 		])
 		expect(r.bridges.map((b) => [b.id, b.step])).toEqual([
 			["landed", "mined"],
@@ -81,7 +84,7 @@ describe("reconciling bridge records", () => {
 		expect([[...live.sending.keys()], [...live.uncertain.keys()], [...live.inFlight.keys()]]).toEqual([
 			[11n],
 			[12n, 20n],
-			[13n, 14n, 22n],
+			[13n, 14n, 22n, 26n],
 		])
 	})
 })
@@ -95,6 +98,34 @@ const session = (records: BridgeRecordView[], notes: PoolNoteView[], recovered: 
 		recover: async () => recovered,
 		l1TxState: async () => tx,
 	}) as unknown as Session
+
+describe("a record read as gone through, unread", () => {
+	test("readPool holds it with no account connected and maps it to its note; priorAttempt answers it as closed", async () => {
+		const unread = record("unread", 1n, { l1TxHash: hash(1), step: { error: "MINED_UNREAD" } })
+		const pool = await readPool(session([unread], [{ ...note(11n), status: "spent" }]), [])
+		expect([[...pool.inFlight.keys()], pool.noteOf.get("unread")?.commitment]).toEqual([[11n], 11n])
+		expect(await priorAttempt(session([unread], [note(11n)]), 11n)).toMatchObject({ kind: "closed", record: { id: "unread" } })
+	})
+
+	test("Check again and a Submit's prior reading take its bridge once recover sees the event", async () => {
+		const unread = record("unread", 1n, { l1TxHash: hash(1), step: { error: "MINED_UNREAD" } })
+		const seen = record("unread", 1n, { l1TxHash: hash(1), step: "mined" })
+		const s = session([unread], [note(11n)], [seen])
+		expect([await checkAttempt(s, 11n, RECIPIENT), await priorAttempt(s, 11n)]).toEqual(Array(2).fill({ kind: "bridge", record: seen }))
+	})
+
+	test("a recover that fails leaves it as read: gone through, unread, never a failed read", async () => {
+		const unread = record("unread", 1n, { l1TxHash: hash(1), step: { error: "MINED_UNREAD" } })
+		const s = {
+			...session([unread], [note(11n)]),
+			recover: async () => {
+				throw new BridgeFailure("RPC_FAILED")
+			},
+		} as unknown as Session
+		const closed = { kind: "closed", record: unread, unspent: true }
+		expect([await checkAttempt(s, 11n, RECIPIENT), await priorAttempt(s, 11n)]).toEqual([closed, closed])
+	})
+})
 
 describe("reading one note's attempt", () => {
 	test("an open record the chain has not seen answers with the journal's own copy", async () => {

@@ -308,7 +308,7 @@ describe("mint and deposit", () => {
 		expect((await dialog().findByTestId("deposit-failed")).dataset.code).toBe("DEPOSIT_STEP_REVERTED")
 		act(() => control.failNext("landed", "RPC_FAILED"))
 		await user.click(button("Start again"))
-		await dialog().findByText(messageOf("RPC_FAILED"))
+		await waitFor(() => expect(dialog().getByTestId("deposit-recheck").dataset.code).toBe("DEPOSIT_UNCERTAIN"))
 		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
 	})
 
@@ -361,7 +361,7 @@ describe("mint and deposit", () => {
 		await dialog().findByTestId("deposit-failed")
 		act(() => control.failNext("landed", "RPC_FAILED"))
 		await user.click(button("Start again"))
-		await dialog().findByText(messageOf("RPC_FAILED"))
+		await waitFor(() => expect(dialog().getByTestId("deposit-recheck").dataset.code).toBe("DEPOSIT_UNCERTAIN"))
 		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
 		// Nothing waiting and nothing mined in its place: it may still go out, so the form stays closed.
 		await user.click(button("Start again"))

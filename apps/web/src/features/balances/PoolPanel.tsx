@@ -11,7 +11,7 @@ import type { BridgeRecordView, PoolNoteView } from "../../data/stack-types"
 import { codeOf, messageOf, UNCERTAIN_WORST_CASE } from "../../data/errors"
 import { bridgeFinished, type NoteRow, poolNotesView } from "../../data/model"
 import type { Session } from "../../data/ports"
-import type { PoolState } from "../../data/reconcile"
+import { isUnread, type PoolState } from "../../data/reconcile"
 import {
 	ActionButton,
 	Amount,
@@ -120,11 +120,12 @@ function MainBridge({ pool }: { pool: PoolState }) {
 
 const AWAITING_APPROVAL = "Nothing to bridge yet: a note can be bridged once the pool approves it."
 
-/** A record whose transaction the RPC holds unmined: its hash, and no send until it lands or drops. */
+/** A record whose transaction the RPC holds unmined, or that went through unread: its hash, and no send meanwhile. */
 function InFlightNote({ record }: { record: BridgeRecordView }) {
+	const code = isUnread(record) ? "MINED_UNREAD" : "IN_FLIGHT"
 	return (
-		<Callout tone="wait" title={TITLES.IN_FLIGHT} role="status">
-			<p>{messageOf("IN_FLIGHT")}</p>
+		<Callout tone="wait" title={TITLES[code]} role="status">
+			<p>{messageOf(code)}</p>
 			<p className="mt-1 font-mono text-xs break-all" data-testid="pending-tx">
 				{record.l1TxHash}
 			</p>

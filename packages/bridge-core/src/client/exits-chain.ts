@@ -32,6 +32,7 @@ import {
 	type Hex,
 	hexToBigInt,
 	isAddressEqual,
+	isHash,
 	numberToHex,
 	parseAbi,
 	type PublicClient,
@@ -641,15 +642,18 @@ export function exitReads(c: ExitContext): ExitReads<ExitProof> {
 /**
  * A collect's send. Awaited inside the try: a wallet client can throw before it returns a promise.
  * Anything but the user's no and a send that went nowhere (`neverSent`) may follow a broadcast, so it is
- * `UNCERTAIN`. A send read as never made can be repeated: the portal pays each ticket once, so a wrong
- * reading costs a reverted transaction's gas.
+ * `UNCERTAIN`, and so is an answer that is no hash. A send read as never made can be repeated: the portal
+ * pays each ticket once, so a wrong reading costs a reverted transaction's gas.
  */
 export async function walletSend(write: () => Promise<Hash>): Promise<Hash> {
+	let hash: unknown
 	try {
-		return await write()
+		hash = await write()
 	} catch (e) {
 		throw walletRefusal(e) ?? neverSent(e) ?? new BridgeClientError("UNCERTAIN", innermostSource(e))
 	}
+	if (typeof hash !== "string" || !isHash(hash)) throw new BridgeClientError("UNCERTAIN")
+	return hash
 }
 
 /** The portal's settle calldata for a ready ticket, as a direct settle sends it. */
@@ -690,6 +694,12 @@ async function sendSettle(c: ExitContext, l1: WalletClient, account: Account, t:
 	return walletSend(() => l1.writeContract({ ...call, chain }))
 }
 
+/** The reader's receipt for `hash`, or `null` for none in time and for one that names no transaction, which no receipt lacks. */
+export async function namedReceipt(c: ExitContext, hash: Hash) {
+	const r = await c.reader.waitForTransactionReceipt({ hash, timeout: c.timing.receiptTimeoutMs }).catch(() => null)
+	return r && typeof r.transactionHash === "string" && isHash(r.transactionHash) ? r : null
+}
+
 /**
  * Settles a ready ticket from `l1`, or returns the transaction that already settled it. The result is
  * always the transaction of the portal's `ExitSettled` under the ticket's exit id. The
@@ -700,21 +710,22 @@ async function sendSettle(c: ExitContext, l1: WalletClient, account: Account, t:
  * states what that is taken to prove), and with viem's class as source, or `CHAIN_MISMATCH`, for a send
  * that went nowhere (`neverSent`); `EXIT_NOT_READY` while no Outbox root covers it; `TICKET_NOT_FOUND`;
  * `UNCERTAIN` with `l1TxHash` when the send has no receipt in time or the event read after it fails, and
- * without one when the wallet's send fails any other way; `REVERTED`; `COSIGNER_MISSING` when a send is
- * needed and the context has no cosigner
+ * without one when the wallet's send fails any other way; `MINED_UNREAD` with `l1TxHash` when the send
+ * mined with success but no `ExitSettled` was read; `REVERTED`; `COSIGNER_MISSING` when a send is needed
+ * and the context has no cosigner
  */
 export async function settle(c: ExitContext, t: ExitTicket, l1: WalletClient): Promise<Hash> {
 	const account = await settlingAccount(c, l1)
 	const io = exitReads(c)
 	return settleWith(io, t, async (w) => {
 		const hash = await sendSettle(c, l1, account, t, w)
-		const receipt = await c.reader.waitForTransactionReceipt({ hash, timeout: c.timing.receiptTimeoutMs }).catch(() => null)
+		const receipt = await namedReceipt(c, hash)
 		// A failed read after the broadcast must not lose its hash; the caller re-reads the ticket later.
 		const settled = await settledAt(io, t, receipt?.blockNumber).catch(() => undefined)
 		if (settled) return settled
 		// A receipt for another hash is the wallet's replacement of this send: what mined is not ours to judge.
 		const own = receipt?.transactionHash.toLowerCase() === hash.toLowerCase()
 		if (!receipt || !own || settled === undefined) throw new BridgeClientError("UNCERTAIN", { l1TxHash: hash })
-		throw new BridgeClientError(receipt.status === "success" ? "RPC_INCONSISTENT" : "REVERTED", { l1TxHash: hash })
+		throw new BridgeClientError(receipt.status === "success" ? "MINED_UNREAD" : "REVERTED", { l1TxHash: hash })
 	})
 }

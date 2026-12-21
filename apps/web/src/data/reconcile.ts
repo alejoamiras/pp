@@ -40,6 +40,13 @@ export const GONE: ReadonlySet<PoolNoteStatus> = new Set(["spent", "exiting", "e
 
 const isOpen = (r: BridgeRecordView) => typeof r.step !== "object" && r.step !== "claimed"
 
+/** A record bridge-core read as our own successful transaction whose event it did not see yet. */
+export const isUnread = (r: BridgeRecordView) => typeof r.step === "object" && r.step.error === "MINED_UNREAD"
+
+/** The RPC's answer for a record's hash; an unread record's transaction is our own, mined. */
+const txOf = (r: BridgeRecordView, txs: ReadonlyMap<Hash, L1TxState>): L1TxState | undefined =>
+	isUnread(r) ? "mined" : r.l1TxHash ? txs.get(r.l1TxHash) : undefined
+
 /** What an open record's attempt is on chain: a bridge to follow, pending at the RPC, unconfirmed, or beaten to its note. */
 export type PriorKind = "bridge" | "in-flight" | "uncertain" | "consumed"
 
@@ -72,10 +79,10 @@ export function reconcile(
 	const open = { "in-flight": new Map<bigint, BridgeRecordView>(), uncertain: new Map<bigint, BridgeRecordView>() }
 	const sending = new Map<bigint, BridgeRecordView>()
 	const consumed: BridgeRecordView[] = []
-	for (const r of records.filter(isOpen)) {
+	for (const r of records.filter((x) => isOpen(x) || isUnread(x))) {
 		const seen = recovered.find((x) => x.id === r.id)
 		const note = notes.get(r.nullifier)
-		const kind = classify(verified(r, seen), r.l1TxHash ? txs.get(r.l1TxHash) : undefined, isUnspent(note))
+		const kind = classify(verified(r, seen), txOf(r, txs), isUnspent(note))
 		if (kind === "bridge") bridges.push(seen ?? r)
 		else if (kind === "consumed") consumed.push(r)
 		// Only our own mined hash gets here without its note, and nothing keys it until its event shows.
@@ -123,24 +130,42 @@ async function readOpen(session: Session, r: BridgeRecordView, unspent: boolean)
 	return { kind: classify(verified(r, seen), tx, unspent), record: seen ?? r }
 }
 
-/** The note's open journal record, read against the chain exactly as `reconcile` reads it; `null` when it has none. */
-export async function priorAttempt(session: Session, commitment: bigint): Promise<Prior | null> {
+/**
+ * A record read as gone through, unread, as `reconcile` reads it: its bridge once `recover` sees the event,
+ * else `closed`, also when `recover` fails, since what the record says stands without it.
+ */
+async function readUnread(session: Session, r: BridgeRecordView, unspent: boolean): Promise<Found> {
+	const seen = await session.recover(r.recipient).then(
+		(found) => found.find((x) => x.id === r.id),
+		() => undefined,
+	)
+	return seen ? { kind: "bridge", record: seen } : { kind: "closed", record: r, unspent }
+}
+
+/**
+ * The note's open journal record, read against the chain exactly as `reconcile` reads it; else its record
+ * read as gone through, unread, as `readUnread` reads it; `null` when it has neither.
+ */
+export async function priorAttempt(session: Session, commitment: bigint): Promise<Found | null> {
 	const { mine, unspent } = await journalOf(session, commitment)
 	const r = mine.find(isOpen)
-	return r ? readOpen(session, r, unspent) : null
+	if (r) return readOpen(session, r, unspent)
+	const unread = mine.find(isUnread)
+	return unread ? readUnread(session, unread, unspent) : null
 }
 
 /**
  * Check again's reading, which sends nothing: the open record as `priorAttempt` reads it; else the
- * note's last record (a revert, say); else, with none left (a journal cleared elsewhere), `recover` for
- * `recipient` and the note, as `classify` reads a record with no hash.
+ * note's last record (a revert, say; one read gone through, unread, as `readUnread` reads it); else, with
+ * none left (a journal cleared elsewhere), `recover` for `recipient` and the note, as `classify` reads a
+ * record with no hash.
  */
 export async function checkAttempt(session: Session, commitment: bigint, recipient: AztecAddress): Promise<Found> {
 	const { nullifier, mine, unspent } = await journalOf(session, commitment)
 	const open = mine.find(isOpen)
 	if (open) return readOpen(session, open, unspent)
 	const last = mine.at(-1)
-	if (last) return { kind: "closed", record: last, unspent }
+	if (last) return isUnread(last) ? readUnread(session, last, unspent) : { kind: "closed", record: last, unspent }
 	const seen = (await session.recover(recipient)).find((x) => x.nullifier === nullifier)
 	if (seen) return { kind: "bridge", record: seen }
 	return { kind: unspent ? "uncertain" : "consumed" }
@@ -169,7 +194,9 @@ export async function readPool(
 	})
 	if (records === null) return notesOnly(true)
 	const open = records.filter(isOpen)
-	const recipients = [...new Set([...connected, ...open.map((r) => r.recipient)])]
+	// A record read as gone through, unread, is held as one in flight, so it is read with the open ones.
+	const held = [...open, ...records.filter(isUnread)]
+	const recipients = [...new Set([...connected, ...held.map((r) => r.recipient)])]
 	if (recipients.length === 0) return notesOnly(false)
 	const hashes = [...new Set(open.flatMap((r) => (r.l1TxHash ? [r.l1TxHash] : [])))]
 	const [nullifiers, recovered, states] = await Promise.all([
@@ -181,7 +208,7 @@ export async function readPool(
 	const txs = new Map(hashes.map((h, i) => [h, states[i] as L1TxState]))
 	const found = reconcile(records, recovered.flat(), byNullifier, txs, submitting())
 	const noteOf = new Map(
-		[...open, ...found.bridges].flatMap((r) => {
+		[...held, ...found.bridges].flatMap((r) => {
 			const note = byNullifier.get(r.nullifier)
 			return note ? [[r.id, note] as const] : []
 		}),
