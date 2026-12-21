@@ -1,8 +1,17 @@
 import { WalletSchema } from "@aztec-labs/aztec.js/wallet"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
+import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { TxHash } from "@aztec-labs/stdlib/tx"
 import { OUTPUT_SEED_SLOT } from "@pp/bridge-core/artifacts"
-import { registerWalletSchema, type SealSpendResult, SPEND_SEAL_REQUEST, type SpendWalletRefusal } from "@pp/bridge-core/wallet-schema"
+import {
+	MAX_ASP_RECORD_BYTES,
+	registerWalletSchema,
+	type SealSpendResult,
+	SPEND_SEAL_REQUEST,
+	type SpendWalletRefusal,
+} from "@pp/bridge-core/wallet-schema"
+import { aspLeaf } from "@pp/bridge-spec"
+import { SECOND_LABEL } from "@pp/tee-policy/fixtures"
 import { LABEL, type RagequitWorld } from "@pp/tee-policy/fixtures/ragequit-world"
 import type { SpentNote } from "@pp/tee-policy/policy-signer"
 import { ValidityRequestV1Schema } from "@pp/tee-policy/requests"
@@ -10,7 +19,23 @@ import { checkValidity } from "@pp/tee-policy/validity"
 import { getAddress, type Hex } from "viem"
 import { beforeAll, describe, expect, it } from "vitest"
 import { KEPT_SPEND_MS, type KeptSpend, KeptSpends, type SealSpendDeps } from "./seal-spend"
-import { changeUnder, gate, harness as worldHarness, intent, keyAt, simulated, spendWorld, until, word } from "./spend-fixture"
+import {
+	changeUnder,
+	gate,
+	intent,
+	keyAt,
+	outputsUnder,
+	recordOf,
+	rootOf,
+	simulated,
+	spendWorld,
+	type TransferWorld,
+	transferIntent,
+	transferWorld,
+	until,
+	word,
+	harness as worldHarness,
+} from "./spend-fixture"
 
 const TEE = "0x00000000000000000000000000000000000000e1"
 const ENCLAVE = getAddress(TEE)
@@ -19,9 +44,11 @@ const harness = () => worldHarness(TEE)
 
 let w: RagequitWorld
 let spend: SpentNote
+let t: TransferWorld
 beforeAll(async () => {
 	registerWalletSchema(WalletSchema)
 	;({ w, spend } = await spendWorld())
+	t = await transferWorld()
 })
 
 describe("sealSpend", () => {
@@ -273,6 +300,134 @@ describe("sealSpend", () => {
 		h.pins.push(keyAt(12n, "11"))
 		expect((await h.ask()).ok).toBe(true)
 		expect(h.count("seal")).toBe(2)
+	})
+})
+
+describe("sealSpend, a screened transfer", () => {
+	const screened = (world = t) => worldHarness(TEE, world)
+	/** The world's record, its wire form edited by `edit`. */
+	const recordWith = (edit: (r: { signed: { signedAt: string }; lists: { pool: string[] } }) => void) => {
+		const r = JSON.parse(t.record)
+		edit(r)
+		return JSON.stringify(r)
+	}
+	const SEEN = ["endpoints", `readPin ${ENCLAVE}`, "tip"]
+
+	it("builds the transfer along the record's path from the wallet's own notes, asks for that transfer, and seals a request the policy signs", async () => {
+		const h = await screened()
+		const result = await h.ask()
+		if (!result.ok) throw new Error(`refused ${result.refusal}`)
+		const call = result.tx.calls.find((c) => c.name === "transfer_private")
+		expect(call?.to.toString()).toBe(t.w.core.token)
+		const seeds = result.tx.capsules.filter((c) => c.storageSlot.equals(OUTPUT_SEED_SLOT))
+		expect(seeds.map((c) => c.data.map((f) => f.toString()))).toEqual([[word("05")]])
+		const built = ["simulate", "rootRecord", "notes", "creation", "seal"]
+		expect(h.calls).toEqual([...SEEN, "consent", "held", "nhkOf", ...built])
+		const { to, amount, label } = transferIntent(t)
+		const transfer = { to, amount, token: t.w.core.token, label }
+		expect(h.consents).toEqual([{ accounts: [t.w.owner.address.toString()], tee: ENCLAVE, operation: "sealSpend", transfer }])
+		const request = await ValidityRequestV1Schema.parseAsync(JSON.parse(h.sealed[0]!.plaintext).params)
+		const outputs = await outputsUnder(Fr.fromHexString(word("05")), t.w)
+		const siloedNoteHashes = outputs.map((o) => new Fr(o.siloed).toString())
+		expect(await checkValidity(request)).toEqual({ ...t.w.expected, siloedNoteHashes })
+		expect(request.asp?.liveness).toEqual(t.w.request.asp?.liveness)
+	})
+
+	it("refuses a record or a recipient the wallet cannot take before any read", async () => {
+		let offCurve = 1n
+		while (await AztecAddress.fromBigIntUnsafe(offCurve).isValid()) offCurve++
+		const intents = [
+			transferIntent(t, "05", { record: "not json" }),
+			transferIntent(t, "05", { record: recordWith((r) => Object.assign(r, { extra: 1 })) }),
+			transferIntent(t, "05", { record: "x".repeat(MAX_ASP_RECORD_BYTES + 1) }),
+			transferIntent(t, "05", { to: word("00") }),
+			transferIntent(t, "05", { to: new Fr(offCurve).toString() }),
+		]
+		for (const i of intents) {
+			const h = await screened()
+			expect(await h.ask(i), JSON.stringify(i).slice(0, 200)).toEqual(refused("INVALID_REQUEST"))
+			expect(h.calls).toEqual([])
+		}
+	})
+
+	it("checks the record at the tip before consent: too old, signed later, not the ASP's, lists off their roots, or the label not listed", async () => {
+		const signedAt = t.w.request.asp!.liveness.signedAt
+		/** What is asked, the tip's time past the record's signing when it moves, and the refusal. */
+		const cases: [string, unknown, bigint | undefined, SpendWalletRefusal][] = [
+			["past the margin", transferIntent(t), 601n, "ASP_RECORD_STALE"],
+			["past the window", transferIntent(t), 901n, "ASP_RECORD_STALE"],
+			["signed after the tip", transferIntent(t), -1n, "ASP_RECORD_UNFIT"],
+			[
+				"its signature not over these words",
+				transferIntent(t, "05", { record: recordWith((r) => (r.signed.signedAt = (signedAt - 1n).toString())) }),
+				undefined,
+				"ASP_RECORD_UNTRUSTED",
+			],
+			[
+				"a list that rebuilds another root",
+				transferIntent(t, "05", { record: recordWith((r) => (r.lists.pool[0] = aspLeaf(4n).toString())) }),
+				undefined,
+				"ASP_RECORD_UNTRUSTED",
+			],
+			[
+				"a label its lists leave out",
+				transferIntent(t, "05", { label: new Fr(SECOND_LABEL).toString() }),
+				undefined,
+				"ASP_LABEL_UNLISTED",
+			],
+		]
+		for (const [what, i, tip, code] of cases) {
+			const h = await screened()
+			if (tip !== undefined) h.tip.header = { globalVariables: { timestamp: signedAt + tip } }
+			expect(await h.ask(i), what).toEqual(refused(code))
+			expect(h.calls, what).toEqual(SEEN)
+		}
+	})
+
+	it("checks the record again at the simulation's anchor, with refusals of its own, and takes a root the registry keeps as its prior", async () => {
+		const retired = await screened()
+		retired.deps.setup!.rootRecord = async () => ({ ...rootOf(t.w), root: 1n, priorRoot: 2n })
+		expect(await retired.ask()).toEqual(refused("ASP_RECORD_UNFIT"))
+		expect([retired.count("simulate"), retired.count("notes")]).toEqual([1, 0])
+
+		const prior = await screened()
+		prior.deps.setup!.rootRecord = async () => ({ ...rootOf(t.w), root: 5n, priorRoot: t.w.asp.record.root })
+		expect((await prior.ask()).ok).toBe(true)
+
+		// Fresh enough at the tip, ten seconds after it was signed, but past the margin at the anchor.
+		const old = await transferWorld({ signedBefore: 650n })
+		const late = await screened(old)
+		late.tip.header = { globalVariables: { timestamp: old.w.request.asp!.liveness.signedAt + 10n } }
+		expect(await late.ask()).toEqual(refused("ASP_RECORD_STALE"))
+		expect([late.count("consent"), late.count("simulate"), late.count("notes")]).toEqual([1, 1, 0])
+	})
+
+	it("takes each held note of the label the transfer nullifies, past nullifiers of no note, and builds nothing when it nullifies none", async () => {
+		const extra = await screened()
+		extra.deps.simulate = async (tx) => {
+			const s = await simulated(tx, t)
+			return { ...s, effects: { ...s.effects, nullifiers: [...s.effects.nullifiers, Fr.random()] } }
+		}
+		expect((await extra.ask()).ok).toBe(true)
+
+		const none = await screened()
+		none.deps.simulate = async (tx) => {
+			const s = await simulated(tx, t)
+			return { ...s, effects: { ...s.effects, nullifiers: [s.effects.nullifiers[0]!, Fr.random()] } }
+		}
+		expect(await none.ask()).toEqual(refused("SPEND_NOT_BUILT"))
+		expect(none.calls.at(-1)).toBe("notes")
+	})
+
+	it("keys its kept entry by the record's canonical form: another spelling is answered from it, another signing builds afresh", async () => {
+		const h = await screened()
+		const first = await h.ask()
+		const respelled = transferIntent(t, "05", { record: JSON.stringify(JSON.parse(t.record), null, 1) })
+		expect(await h.ask(respelled)).toEqual(first)
+		expect(h.count("simulate")).toBe(1)
+		const resigned = transferIntent(t, "05", { record: recordOf(t.w, t.w.request.asp!.liveness.signedAt - 1n) })
+		expect((await h.ask(resigned)).ok).toBe(true)
+		expect(h.count("simulate")).toBe(2)
 	})
 })
 

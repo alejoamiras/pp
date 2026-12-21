@@ -31,6 +31,7 @@
 		"@pp/bridge-core": "workspace:*",
 		"@pp/bridge-spec": "workspace:*",
 		"@pp/l1-http": "workspace:*",
+		"@pp/label-paths": "workspace:*",
 		"@pp/tee-policy": "workspace:*",
 		"@pp/tee-seal": "workspace:*",
 		"viem": "catalog:"

@@ -25,6 +25,7 @@ import { rollupEndpointsOf } from "@pp/bridge-core/generation-bindings"
 import { type DeploymentTeePin, readTeePin } from "@pp/bridge-core/tee-pin"
 import { creationOf, simulatedEffectsOf, validityLinkOf } from "@pp/bridge-core/validity-request"
 import type { SealSpendResult, SealValidityResult } from "@pp/bridge-core/wallet-schema"
+import { readRootRecord } from "@pp/label-paths"
 import { sealRequest } from "@pp/tee-seal"
 import { heldNotes } from "./debug-notes"
 import type { Seed, TestWalletIdentity, TestWalletProfile } from "./profile"
@@ -55,6 +56,8 @@ export class TestWallet extends EmbeddedWallet {
 	private readonly bridgeKeys = new BridgeKeys()
 	private teePin: DeploymentTeePin | null = null
 	private spend: SpendConfig = { manifest: null, policy: false, l1: null }
+	/** The node's URL, for the reads label-paths makes by plain JSON-RPC. */
+	private nodeUrl = ""
 	private readonly spendSeals = new SpendSeals()
 	/** The send-time check; `null` unless the generation names a policy signer. */
 	private sends: SpendSends | null = null
@@ -67,6 +70,7 @@ export class TestWallet extends EmbeddedWallet {
 		wallet.profile = profile
 		wallet.teePin = identity.tee && identity.l1Rpc !== null ? { ...identity.tee, l1Rpc: identity.l1Rpc } : null
 		wallet.spend = spendConfigOf(identity)
+		wallet.nodeUrl = identity.nodeUrl
 		wallet.sends = wallet.spendSends()
 		// A wallet on a network with a sponsor knows the SponsoredFPC — a dApp names it as payer and
 		// never registers it. The local network pre-deploys it at the protocol salt.
@@ -185,12 +189,13 @@ export class TestWallet extends EmbeddedWallet {
 	private spendSetup(): SpendSetup | null {
 		const { manifest, l1 } = this.spend
 		if (!this.teePin || !manifest?.bridge || !l1) return null
-		const { hub, token, portal } = manifest.bridge
+		const { hub, token, portal, registry } = manifest.bridge
 		return {
 			pin: this.teePin,
 			bridge: { hub, token, portal },
 			link: (rollupVersion) => validityLinkOf({ manifest, rollupVersion, reader: l1(), node: this.aztecNode }),
 			creation: (core, t0, anchor) => creationOf(this.aztecNode, l1(), core, t0, anchor),
+			rootRecord: (at) => readRootRecord({ aztecNode: this.nodeUrl, registry, at }),
 		}
 	}
 
