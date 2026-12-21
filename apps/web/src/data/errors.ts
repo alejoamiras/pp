@@ -17,6 +17,7 @@ export type AppCode =
 	| "CLAIM_REVERTED"
 	| "CLAIM_FAILED"
 	| ClaimS1Code
+	| BuildCode
 	| PinCode
 	| "NOT_GRANTED"
 	| "SPONSOR_EMPTY"
@@ -81,11 +82,15 @@ export type ClaimS1Code =
 	| "SIGNER_UNPINNED"
 	| "SIGNER_UNTRUSTED"
 
+/** An action the build refuses before any wallet request (`BuildRefusal`): it bundles no exit co-signer, or pins S1s. */
+export type BuildCode = "EXITS_UNAVAILABLE" | "UNSIGNED_OUTPUTS"
+
 /**
- * Where the wallet's discovery is pinned to S1s: an action the build refuses before any wallet request, and the pin's
- * own failures (bridge-core's `DiscoveryPinFailure`). Pinning builds run on the local chain alone, as the manifest's
- * signer rule requires, so their copy speaks of a local network.
+ * The failures of the wallet's discovery pin to S1s (bridge-core's `DiscoveryPinFailure`). Pinning builds run on the
+ * local chain alone, as the manifest's signer rule requires, so their copy speaks of a local network.
  */
+export type PinCode = "SYNCED_BEFORE_PIN" | "PIN_DIFFERS" | "PIN_NOT_READ_BACK"
+
 /** The pin's failures a read can meet: the wallet's state, which only clearing its data or reloading mends. */
 const PIN_FAILURES: ReadonlySet<string> = new Set<PinCode>(["SYNCED_BEFORE_PIN", "PIN_DIFFERS", "PIN_NOT_READ_BACK"])
 
@@ -94,8 +99,6 @@ export function isPinFailure(err: unknown): boolean {
 	const code = codeOf(err)
 	return code !== null && PIN_FAILURES.has(code)
 }
-
-export type PinCode = "EXITS_UNAVAILABLE" | "UNSIGNED_OUTPUTS" | "SYNCED_BEFORE_PIN" | "PIN_DIFFERS" | "PIN_NOT_READ_BACK"
 
 /** Why a deposit was refused before any wallet prompt, or stopped at one of its steps. */
 export type DepositCode =
@@ -157,7 +160,8 @@ const MESSAGES: Record<UiCode, string> = {
 	OPENING_MISMATCH: "The note does not match the bridge record, so nothing was claimed.",
 	NOT_CLAIMABLE: "This bridge cannot be claimed.",
 	EXIT_NOT_READY: "This exit is still waiting for an epoch proof.",
-	COSIGNER_MISSING: "This build has no enclave to co-sign exits, so it cannot collect them.",
+	COSIGNER_MISSING:
+		"This page can't collect exits, and nothing was sent. Your exit stays ready and nothing is lost: collect it from a version of this page that offers withdrawals.",
 	STAGE_UNSUPPORTED: "This deployment does not support that action yet.",
 	TICKET_NOT_FOUND: "That exit is not on chain.",
 	NO_EXACT_CHUNKS: "That amount is not a sum of whole notes. Pick one of the listed amounts.",
@@ -182,7 +186,7 @@ const MESSAGES: Record<UiCode, string> = {
 	SIGNER_UNTRUSTED:
 		"The bridge's enclave signer runs code, a build or a key this app does not trust, so nothing was sent. Do not try again.",
 	EXITS_UNAVAILABLE:
-		"Withdrawing to Ethereum, ragequit included, is not available on this build yet, so nothing was sent. Your funds stay in your Aztec wallet, and you can withdraw them once this app offers withdrawals.",
+		"Withdrawing to Ethereum, ragequit included, isn't available on this page yet, and nothing was sent. Your funds stay in your Aztec wallet: withdraw them from a version of this page that offers withdrawals.",
 	UNSIGNED_OUTPUTS:
 		"On this build your Aztec wallet keeps only private notes the bridge's enclave signed for, and this send would make private notes it has not signed, which your wallet would not show. Nothing was sent, and your notes stay as they are.",
 	SYNCED_BEFORE_PIN:

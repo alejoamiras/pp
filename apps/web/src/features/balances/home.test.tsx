@@ -157,6 +157,22 @@ describe("home", () => {
 		expect(screen.queryAllByTestId("label-row").map((r) => r.dataset.label)).not.toContain(LABELS.shielded.toString())
 	})
 
+	// Fails if a page that bundles no exit co-signer leaves an exit button open, or closes a spend that stays possible.
+	test("a page with no exit co-signer closes every exit with its reason and keeps Send, Unshield and Shield open", async () => {
+		const app = renderApp({ patch: (s) => ({ ...s, deployment: { ...s.deployment, noExitCosigner: true } }) })
+		await connectAztec(app.user)
+		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
+		const exits = screen.getAllByRole("button", { name: /^(Withdraw to Ethereum|Leave to Ethereum)/ })
+		expect(exits.length).toBeGreaterThanOrEqual(4)
+		for (const button of exits) {
+			expect(isDisabled(button)).toBe(true)
+			expect(reasonOf(button)).toBe(messageOf("EXITS_UNAVAILABLE"))
+		}
+		for (const name of ["Send from this label", "Unshield"])
+			expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name }))).toBe(false)
+		await waitFor(() => expect(isDisabled(screen.getByRole("button", { name: "Shield" }))).toBe(false))
+	})
+
 	test("a reset list reads as being reset and closes every spend with no Check again; Refresh after the next post opens them", async () => {
 		const app = renderApp()
 		await connectAztec(app.user)

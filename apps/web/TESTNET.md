@@ -351,8 +351,8 @@ A canary row gives each run's time, 2026-11-28's first. Two runs give no worst c
 exception is pool1's shield, whose first run waited through a burst of root updates. The canary
 collects its exits one after another, 2 in the first run and 4 in the second, so a collect's time is
 the run's total divided by that count. The canary runs in Node and makes every proof itself; in the
-browser, Nulo proves the claim and the exits, and no browser run has been timed. None of the rows
-counts the time you spend in your wallets.
+browser, Nulo proves the claim (the page offers no exit on testnet), and no browser run has been
+timed. None of the rows counts the time you spend in your wallets.
 
 One wait is the allow list on Aztec. Until the bot posts a root that holds a newly approved label,
 Send and Unshield stay closed for it, and it reads "Not found in the latest list". The allow-list rows below were measured while the bot waited for Sepolia finality:

@@ -3,7 +3,7 @@ import { type Address, type Hash, isAddressEqual } from "viem"
 import { useApp } from "../../app/context"
 import { useLive } from "../../app/live"
 import { messageOf } from "../../data/errors"
-import type { ExitView } from "../../data/ports"
+import type { Deployment, ExitView } from "../../data/ports"
 import { ActionButton, Amount, Callout, Facts, Modal, shortHex } from "../../ui"
 import { SwitchNetwork } from "../connect/SwitchNetwork"
 
@@ -18,6 +18,10 @@ export interface CollectFrom {
 export const sameAddress = (a: Address | null, b: Address | null): boolean => a !== null && b !== null && isAddressEqual(a, b)
 
 export const DEMO_NOTE = "Sent from the local demo's dev account, with no wallet prompt."
+
+/** Why this page offers no Collect at all: it bundles no exit co-signer, so a settle could never be signed. */
+export const cannotCollect = (d: Pick<Deployment, "noExitCosigner">): string | undefined =>
+	d.noExitCosigner ? messageOf("COSIGNER_MISSING") : undefined
 
 export function refusal(sender: Address | null, chainOk: boolean, ownerUnaccepted: boolean): string | undefined {
 	if (sender === null) return messageOf("NO_SENDER")

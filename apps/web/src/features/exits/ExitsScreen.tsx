@@ -25,7 +25,7 @@ import {
 } from "../../ui"
 import { CollectAll } from "./CollectAll"
 import { afterRetry, collectHandoff, collectMessage, failureOf, pendingOf, REFRESH_FIRST, unconfirmed, unread } from "./collect"
-import { type CollectFrom, CollectReview, TxHashes } from "./CollectReview"
+import { type CollectFrom, CollectReview, cannotCollect, TxHashes } from "./CollectReview"
 
 const STATUS: Record<ExitStatus, { text: string; tone: Tone; note: string }> = {
 	proving: {
@@ -105,6 +105,7 @@ function ReadExit({ view }: { view: ExitView }) {
 	const [reviewing, setReviewing] = useState(false)
 	const s = STATUS[view.status]
 	const fromDemo = useLive(live).demo && source.l1.demo !== undefined
+	const closed = cannotCollect(source.deployment)
 	const note = view.status === "ready" && fromDemo ? DEMO_COLLECT_NOTE : s.note
 	const collecting = view.status === "ready" && state.kind === "collecting"
 	return (
@@ -115,9 +116,9 @@ function ReadExit({ view }: { view: ExitView }) {
 				</Callout>
 			) : (
 				<>
-					<p className="text-xs text-ink-3">{note}</p>
+					{view.status === "ready" && closed ? null : <p className="text-xs text-ink-3">{note}</p>}
 					{view.status === "ready" ? (
-						<ActionButton variant="primary" onClick={() => setReviewing(true)}>
+						<ActionButton variant="primary" disabledReason={closed} onClick={() => setReviewing(true)}>
 							Collect on Ethereum
 						</ActionButton>
 					) : null}
@@ -233,7 +234,11 @@ export function ExitsScreen() {
 		<Panel
 			data-testid="exits-screen"
 			title="Exits"
-			subtitle="Leaving to Ethereum takes two steps: the exit on Aztec, then collecting it on Ethereum."
+			subtitle={
+				source.deployment.noExitCosigner
+					? "This page offers no withdrawals to Ethereum. Exits made elsewhere that pay you show here."
+					: "Leaving to Ethereum takes two steps: the exit on Aztec, then collecting it on Ethereum."
+			}
 		>
 			<div className="grid gap-3">
 				{all.length === 0 ? (
@@ -255,7 +260,11 @@ export function ExitsScreen() {
 					</Loading>
 				) : null}
 				{all.length > 0 && !exits.pending && exits.failed.length === 0 && exits.rows.length === 0 ? (
-					<EmptyState title="No exits yet">Exits you start from a label or your public balance show here.</EmptyState>
+					<EmptyState title="No exits yet">
+						{source.deployment.noExitCosigner
+							? "Exits that pay you or a payee you look up show here."
+							: "Exits you start from a label or your public balance show here."}
+					</EmptyState>
 				) : null}
 				<CollectAll views={views} />
 				{exits.rows.length > 0 ? (

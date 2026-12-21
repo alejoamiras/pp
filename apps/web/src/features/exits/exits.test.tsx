@@ -599,6 +599,37 @@ const fact = (term: string) => allReview().getByText(term).nextElementSibling?.t
 const owned = (n: number): Spec[] => Array.from({ length: n }, (_, i) => ({ payee: ACCOUNTS.owner, amount: BigInt(i + 1) }))
 
 describe("collect all", () => {
+	// Fails if a page that bundles no exit co-signer offers a Collect that could only fail at its confirm.
+	test("a page with no exit co-signer lists ready exits but closes Collect and Collect all up front, saying where to collect", async () => {
+		const settle = vi.fn()
+		const settleBatch = vi.fn()
+		const views = (d: { id: string; token: ExitTicket["token"] }): ExitView[] =>
+			[0, 1].map((i) => ({
+				key: { deployment: d.id, l2TxHash: L2_TX, messageIndexInTx: i },
+				ticket: { kind: "public", token: d.token, payee: ACCOUNTS.owner, amount: 1n, l2TxHash: L2_TX, messageIndexInTx: i },
+				status: "ready",
+			}))
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				deployment: { ...s.deployment, noExitCosigner: true },
+				exits: withViews({ tickets: async () => views(s.deployment), settle, settleBatch }),
+			}),
+		})
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await waitFor(() => expect(screen.getAllByTestId("exit-row")).toHaveLength(2))
+		const reason = messageOf("COSIGNER_MISSING")
+		const closed = [...screen.getAllByRole("button", { name: "Collect on Ethereum" }), screen.getByTestId("collect-all")]
+		expect(closed).toHaveLength(3)
+		for (const button of closed) {
+			expect((button as HTMLButtonElement).disabled).toBe(true)
+			expect(document.getElementById(button.getAttribute("aria-describedby") ?? "")?.textContent).toBe(reason)
+		}
+		expect(screen.queryByText("Collecting sends one Ethereum transaction from your selected account.")).toBeNull()
+		expect(settle).not.toHaveBeenCalled()
+		expect(settleBatch).not.toHaveBeenCalled()
+	})
+
 	test("reviews one payee's ready exits, their total and Multicall3's full address, then collects them in one batch from the reviewed sender", async () => {
 		const status: ExitStatus[] = ["ready", "ready", "ready", "proving", "ready"]
 		const owner = ACCOUNTS.owner

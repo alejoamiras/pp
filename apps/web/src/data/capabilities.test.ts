@@ -88,3 +88,12 @@ describe("a deployment whose wallet discovery is pinned", () => {
 		expect(JSON.stringify(stageManifest("2e", { ...T, claimS1: true }))).not.toMatch(/discovery_pin/)
 	})
 })
+
+describe("a build that bundles no exit co-signer", () => {
+	// Fails if such a build asks for an exit it refuses, drops any other scope, or changes what a pinned build asks.
+	test("asks for every scope but the four exits, and a pinned one asks exactly what the pin alone asks", () => {
+		expect(stageManifest("2e", { ...T, noExitCosigner: true })).toEqual(manifest([A[0], PUBLIC, ...B, ...C], [A[0], ...B, ...C]))
+		const pinned = { ...T, claimS1: true, pin: PIN_POLICY }
+		expect(stageManifest("2e", { ...pinned, noExitCosigner: true })).toEqual(stageManifest("2e", pinned))
+	})
+})

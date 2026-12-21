@@ -12,7 +12,8 @@ import type { DataSource } from "../../data/source"
 import { target } from "../../target"
 import { connectAztec, labelRow, memoryStore, publicNoteRow, receiptsReading, renderApp, signIn } from "../../test-utils/app"
 import { TX_STATUS_ID } from "../balances/Pending"
-import { UNREAD } from "./shared"
+import { PIN_POLICY } from "../../data/adapters/discovery-pin"
+import { UNREAD, unshieldDone } from "./shared"
 
 afterEach(cleanup)
 
@@ -628,6 +629,15 @@ describe("the action dialogs", () => {
 		await waitFor(() => expect(screen.getByTestId("action-dialog").dataset.state).toBe("done"))
 		expect([dialog.queryByRole("button", { name: "Unshield" }), unshields]).toEqual([null, 1])
 		dialog.getByText("Unshielded. The amount is in your public balance; withdraw it to Ethereum from there.")
+	})
+
+	// Fails if a landed unshield points to a Withdraw to Ethereum the build keeps closed.
+	test("an unshield's end names the withdrawal only where the build offers it", () => {
+		expect(unshieldDone({})).toBe("Unshielded. The amount is in your public balance; withdraw it to Ethereum from there.")
+		for (const d of [{ noExitCosigner: true as const }, { pin: PIN_POLICY }])
+			expect(unshieldDone(d)).toBe(
+				"Unshielded. The amount is in your public balance on Aztec, where you can shield it again or pay a request with it.",
+			)
 	})
 
 	test("an unshield retried while its revert waits, refused, still ends as sent when the first is read included, unread when its balances fail to read; a later revert reporting that hash stays failed", async () => {

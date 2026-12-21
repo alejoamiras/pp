@@ -175,6 +175,16 @@ describe("the build target", () => {
 		const beforeAsp = { ...sealing, bridge: { ...sealing.bridge, registryArgs: roles } }
 		expect(() => stack(beforeAsp)).toThrow(/build target: .* names an enclave signer without/)
 		const targets = [stack(sealing), stack(pinned), { stack: null }]
+		// The sealing build is the local stack's: with the demo sender it bundles the dev-key co-signer, and its pin refuses exits.
+		const sender = "0xFABB0ac9d68B0B445fB7357272Ff202C5651694a"
+		const sealingDemo = resolveTarget({
+			local: true,
+			env: { PP_STACK_MANIFEST: manifestFile(sealing), PP_WEB_WALLETS: WALLETS.join(",") },
+			committedHandle: "/nonexistent",
+			sponsoredFpc: FPC,
+			demoSender: sender,
+		})
+		expect([sealingDemo, ...targets].map(bundlesExitCosigner)).toEqual([true, false, false, false])
 		expect(targets.map(claimS1Module)).toEqual(["claim-s1.ts", "claim-s1.stub.ts", "claim-s1.stub.ts"])
 		expect(targets.map(discoveryPinModule)).toEqual(["discovery-pin.ts", "discovery-pin.stub.ts", "discovery-pin.stub.ts"])
 	})

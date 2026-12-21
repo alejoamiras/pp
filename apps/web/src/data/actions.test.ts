@@ -15,9 +15,9 @@ const sdkAddress = (a: string) => ({ toString: () => a, toJSON: () => a })
 
 type Cap = Record<string, unknown>
 const request = stageManifest("2b", T)
-/** What a wallet that grants the request as asked answers, in the SDK's shapes. */
-function answer(edit: (caps: Cap[]) => Cap[] = (c) => c): unknown {
-	const caps = JSON.parse(JSON.stringify(request.capabilities)) as Cap[]
+/** What a wallet that grants `asked` as asked answers, in the SDK's shapes. */
+function answer(edit: (caps: Cap[]) => Cap[] = (c) => c, asked: { capabilities: unknown } = request): unknown {
+	const caps = JSON.parse(JSON.stringify(asked.capabilities)) as Cap[]
 	const mapped = caps.map((c) => (c.type === "accounts" ? { ...c, accounts: [{ alias: "main", item: sdkAddress(ACCOUNT) }] } : c))
 	return { version: "1.0", granted: edit(mapped), wallet: { name: "w", version: "1" } }
 }
@@ -56,6 +56,7 @@ const FULL: Grant = {
 	scopes: new Set(ALL.flatMap((a) => requiredScopes(a, T))),
 	privateEvents: [T.token],
 }
+const EXITS: AztecAction[] = ["ragequit", "exitPublic", "exitPrivate", "exitPrivatePair"]
 
 describe("dispatch", () => {
 	test("allows what was requested and granted in full", () => {
@@ -215,7 +216,6 @@ describe("dispatch", () => {
 	// Fails if a build with no exit co-signer lets an exit reach the wallet, whose burn would land with nothing to settle
 	// it, refuses anything else, or asks for an exit at connect; or if a build that bundles one refuses an exit.
 	test("a build that bundles no exit co-signer refuses every exit before the grant, and asks for none", () => {
-		const EXITS: AztecAction[] = ["ragequit", "exitPublic", "exitPrivate", "exitPrivatePair"]
 		for (const a of ALL) {
 			const why = EXITS.includes(a) ? "EXITS_UNAVAILABLE" : null
 			expect(dispatchRefusal(FULL, a, "2e", UNSIGNED), a).toBe(why)
@@ -228,6 +228,17 @@ describe("dispatch", () => {
 			expect(asked(T), fn).toContain(`"${fn}"`)
 			expect(asked(UNSIGNED), fn).not.toContain(`"${fn}"`)
 		}
+	})
+
+	// Fails if a wallet that grants exactly what such a build asks cannot run every action the build keeps open, or if the
+	// pin's refusals give way to this one on a build that has both.
+	test("a grant of the reduced request runs every other action, and a pinned build keeps the pin's refusals", () => {
+		const asked = stageManifest("2e", UNSIGNED)
+		const granted = parseGrant(asked, answer(undefined, asked))
+		for (const a of ALL) expect(dispatchRefusal(granted, a, "2e", UNSIGNED), a).toBe(EXITS.includes(a) ? "EXITS_UNAVAILABLE" : null)
+		const both = { ...T, claimS1: true, pin: PIN_POLICY, noExitCosigner: true as const }
+		const all: Grant = { ...FULL, scopes: new Set([...ALL.flatMap((a) => requiredScopes(a, both)), ...pinScopes(both)]) }
+		for (const a of ALL) expect(dispatchRefusal(all, a, "2e", both), a).toBe(PINNED_AS[a])
 	})
 
 	test.each([
