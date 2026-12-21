@@ -51,8 +51,8 @@ jobs:
           # A file matches a filter when one of its patterns names it and none of its `!` patterns does.
           # `contracts`: whole-package for the contracts and for bridge-core (its scripts ARE the
           # sandbox harness); vitest.base.ts and scripts/shard-plan.ts, which its vitest configs import.
-          # The npm packages bridge-core imports move with bun.lock. No job it starts loads a unit test
-          # file but the forge job's pin tests (`pins`), a Markdown file, or bridge-core's stack suites.
+          # The npm packages bridge-core imports move with bun.lock. No job it starts runs a workspace's unit
+          # test file but the forge job's pin tests (`pins`), or bridge-core's stack suites.
           # `noir`: the crates, their manifest and its reader, and the scripts the Noir jobs run.
           # Pinned by scripts/ci-cd/behavior-gating.test.ts.
           predicate-quantifier: some-with-excludes
@@ -120,21 +120,36 @@ jobs:
               - '.github/actions/setup-aztec/**'
               - '.github/actions/setup-bun/**'
               - '.github/actions/setup-foundry/**'
-              - '!**/src/**/*.test.ts'
-              - '!**/src/**/*.test.tsx'
-              - '!**/scripts/**/*.test.ts'
-              - '!**/test/unit/**'
-              - '!**/*.md'
-              - '!packages/bridge-core/test/integration/stack/**'
+              # The mock enclave the local signer starts by path.
+              - 'packages/tee-enclave/src/**'
+              - 'packages/tee-enclave/package.json'
+              # Bun and Vite read the tsconfig.json nearest each file they load.
+              - 'packages/*/tsconfig.json'
+              - 'tsconfig.json'
+              - '!packages/*/src/**/*.test.ts'
+              - '!packages/*/src/**/*.test.tsx'
+              - '!packages/*/scripts/**/*.test.ts'
+              - '!packages/*/test/unit/**/*.test.ts'
+              - '!apps/*/src/**/*.test.ts'
+              - '!apps/*/src/**/*.test.tsx'
+              - '!apps/*/scripts/**/*.test.ts'
+              - '!packages/bridge-core/test/integration/stack/**/*.stack.test.ts'
+              - '!packages/bridge-core/test/integration/stack/**/*.recovery.test.ts'
               - '!packages/bridge-core/vitest.stack.config.ts'
               - '!packages/bridge-core/vitest.recovery.config.ts'
-            # The unit test files the forge job runs by name against its artifacts.
+            # The unit test files the forge job runs against its artifacts: vitest takes each name it is given as a
+            # case-blind substring of the path below the package.
             pins:
-              - 'packages/bridge-core/**/*factory-abi*.test.ts'
-              - 'packages/bridge-core/**/*tee-pin*.test.ts'
-              - 'packages/testnet/src/creation.test.ts'
-              - 'packages/testnet/src/cli-deploy.test.ts'
-              - 'packages/testnet/src/tee-deploy.test.ts'
+              - 'packages/bridge-core/**/*[fF][aA][cC][tT][oO][rR][yY]-[aA][bB][iI]*'
+              - 'packages/bridge-core/**/*[fF][aA][cC][tT][oO][rR][yY]-[aA][bB][iI]*/**'
+              - 'packages/bridge-core/**/*[tT][eE][eE]-[pP][iI][nN]*'
+              - 'packages/bridge-core/**/*[tT][eE][eE]-[pP][iI][nN]*/**'
+              - 'packages/testnet/**/*[sS][rR][cC]/[cC][rR][eE][aA][tT][iI][oO][nN].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/testnet/**/*[sS][rR][cC]/[cC][rR][eE][aA][tT][iI][oO][nN].[tT][eE][sS][tT].[tT][sS]*/**'
+              - 'packages/testnet/**/*[sS][rR][cC]/[cC][lL][iI]-[dD][eE][pP][lL][oO][yY].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/testnet/**/*[sS][rR][cC]/[cC][lL][iI]-[dD][eE][pP][lL][oO][yY].[tT][eE][sS][tT].[tT][sS]*/**'
+              - 'packages/testnet/**/*[sS][rR][cC]/[tT][eE][eE]-[dD][eE][pP][lL][oO][yY].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/testnet/**/*[sS][rR][cC]/[tT][eE][eE]-[dD][eE][pP][lL][oO][yY].[tT][eE][sS][tT].[tT][sS]*/**'
             noir:
               - 'contracts/bridge/aztec/**'
               - 'contracts/crates.json'
@@ -160,11 +175,16 @@ jobs:
               - '.github/actions/nargo-cache/**'
               - '.github/actions/setup-aztec/**'
               - '.github/actions/setup-bun/**'
-              - '!**/src/**/*.test.ts'
-              - '!**/src/**/*.test.tsx'
-              - '!**/scripts/**/*.test.ts'
-              - '!**/test/unit/**'
-              - '!**/*.md'
+              # Bun and Vite read the tsconfig.json nearest each file they load.
+              - 'packages/*/tsconfig.json'
+              - 'tsconfig.json'
+              - '!packages/*/src/**/*.test.ts'
+              - '!packages/*/src/**/*.test.tsx'
+              - '!packages/*/scripts/**/*.test.ts'
+              - '!packages/*/test/unit/**/*.test.ts'
+              - '!apps/*/src/**/*.test.ts'
+              - '!apps/*/src/**/*.test.tsx'
+              - '!apps/*/scripts/**/*.test.ts'
       # A changed file no filter of any workflow names starts every gate. Shared by every PR workflow.
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: known

@@ -97,6 +97,17 @@ jobs:
               - 'packages/labelled-token/test/net/testing.ts'
               # What @pp/labelled-token/testing loads, less the network suite's own test files.
               - 'packages/labelled-token/test/net/**'
+              # The mock enclave the local signer starts by path.
+              - 'packages/tee-enclave/src/**'
+              - 'packages/tee-enclave/package.json'
+              # What testnet's sources read by path.
+              - 'enclave/measurements.json'
+              - 'packages/testnet/creation-codes.json'
+              - 'packages/testnet/runtime-pins.json'
+              - 'packages/testnet/deployments/**'
+              # Bun and Vite read the tsconfig.json nearest each file they load.
+              - 'packages/*/tsconfig.json'
+              - 'tsconfig.json'
               - '!packages/labelled-token/test/net/**/*.test.ts'
               - 'contracts/bridge/**'
               - 'package.json'
@@ -112,29 +123,20 @@ jobs:
               - '.github/actions/ppv2-fetch/**'
               - '.github/actions/bridge-evm-build/**'
               - '.github/actions/setup-foundry/**'
-            # The browser suites build and drive the app on a stack the kit boots: web's list, less the unit
-            # test files the build job and the unit job run, and Markdown, which no browser suite loads.
-            e2e:
+            # The browser suites build and drive the app on a stack the kit boots: web's list, less the unit test
+            # files that only the build job and the unit job run.
+            e2e: &browser
               - *web
-              - '!**/src/**/*.test.ts'
-              - '!**/src/**/*.test.tsx'
-              - '!**/scripts/**/*.test.ts'
-              - '!**/test/unit/**'
-              - '!**/*.md'
+              - '!packages/*/src/**/*.test.ts'
+              - '!packages/*/src/**/*.test.tsx'
+              - '!packages/*/scripts/**/*.test.ts'
+              - '!packages/*/test/unit/**/*.test.ts'
+              - '!apps/*/src/**/*.test.ts'
+              - '!apps/*/src/**/*.test.tsx'
+              - '!apps/*/scripts/**/*.test.ts'
               - '!packages/e2e-kit/**/*.test.ts'
-            # The experimental suite's: the browser suites' list, since it builds and drives the same app on a stack the
-            # same kit boots, and the enclave code the experimental stack's signer runs as a child process,
-            # which no import walk reaches.
-            experimental:
-              - *web
-              - 'packages/tee-enclave/src/**'
-              - 'packages/tee-enclave/package.json'
-              - '!**/src/**/*.test.ts'
-              - '!**/src/**/*.test.tsx'
-              - '!**/scripts/**/*.test.ts'
-              - '!**/test/unit/**'
-              - '!**/*.md'
-              - '!packages/e2e-kit/**/*.test.ts'
+            # The experimental suite builds and drives the same app on a stack the same kit boots.
+            experimental: *browser
       # A changed file no filter of any workflow names starts every gate. Shared by every PR workflow.
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: known

@@ -197,11 +197,12 @@ when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no su
   integration branch or a lower PR in a stack. They also run on every push to `main`, keyed by
   commit so that run and a pull request's never cancel each other.
   `scripts/ci-cd/behavior-gating.test.ts` pins both.
-- Each job starts on the files it reads. A heavy gate leaves out unit test files and Markdown, since
-  the unit job runs every workspace's unit tests on every pull request, and a unit file a job runs by
-  name has a filter of its own. A changed path that no PR filter names starts every gate
-  (`.github/known-paths.yml`). When a suite starts reading a new file kind or directory, name it in
-  that suite's filter; the guard test then asks for it in `known-paths.yml` too.
+- Each job starts on the files it reads. A heavy gate leaves out workspace unit test files, since the
+  unit job runs them on every pull request; a unit file a job runs itself, by name or by config, has a
+  filter of its own. The guard test holds each job to what it loads and to what its runners collect
+  (vitest configs and CLI filters, Playwright, Forge, the trees a script walks), so a new runner or a
+  script that starts one is declared there. A changed path that no PR filter names starts every gate
+  (`.github/known-paths.yml`); the guard asks for each new pattern there too.
 - Required on `main`: `quality-status`, `bridge-contracts-status` and `actionlint-status`, each
   produced by an exact-state aggregator, plus signed commits.
 - Renaming an aggregator blocks every merge until the protection follows it. Record the old → new

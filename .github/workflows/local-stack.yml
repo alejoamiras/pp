@@ -31,7 +31,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      stack: ${{ steps.override.outputs.full || steps.filter.outputs.stack == 'true' || steps.known.outputs.unknown == 'true' }}
+      stack: ${{ steps.override.outputs.full || steps.filter.outputs.stack == 'true' || steps.filter.outputs.local-unit == 'true' || steps.known.outputs.unknown == 'true' }}
       cases: ${{ steps.override.outputs.full || steps.filter.outputs.stack == 'true' || steps.filter.outputs.cases == 'true' || steps.known.outputs.unknown == 'true' }}
       suites: ${{ steps.suites.outputs.list }}
     steps:
@@ -63,9 +63,9 @@ jobs:
           # move it whole; its bridge step deploys the contracts and imports bridge-core's libraries,
           # and what their workspace dependencies export (among them @pp/pool-client, which pp-env's
           # spends run on) moves it too, as does the enclave a policy signer runs as a child process.
-          # No job here loads a unit test file, which the unit job runs on every pull request, but the
-          # two whose cases `bridge-cases` checks by name (`cases`); nor a Markdown file, nor
-          # bridge-core's network, sandbox or recovery suites, which run elsewhere.
+          # No job here runs a workspace's unit test file, which the unit job runs on every pull request,
+          # but local-stack's own (`local-unit`) and the two whose cases `bridge-cases` checks by name
+          # (`cases`); nor bridge-core's network, sandbox or recovery suites, which run elsewhere.
           # Derived and pinned by scripts/ci-cd/behavior-gating.test.ts.
           predicate-quantifier: some-with-excludes
           filters: |
@@ -118,11 +118,16 @@ jobs:
               - '.github/actions/ppv2-fetch/**'
               - '.github/actions/bridge-evm-build/**'
               - '.github/actions/setup-foundry/**'
-              - '!**/src/**/*.test.ts'
-              - '!**/src/**/*.test.tsx'
-              - '!**/scripts/**/*.test.ts'
-              - '!**/test/unit/**'
-              - '!**/*.md'
+              # Bun and Vite read the tsconfig.json nearest each file they load.
+              - 'packages/*/tsconfig.json'
+              - 'tsconfig.json'
+              - '!packages/*/src/**/*.test.ts'
+              - '!packages/*/src/**/*.test.tsx'
+              - '!packages/*/scripts/**/*.test.ts'
+              - '!packages/*/test/unit/**/*.test.ts'
+              - '!apps/*/src/**/*.test.ts'
+              - '!apps/*/src/**/*.test.tsx'
+              - '!apps/*/scripts/**/*.test.ts'
               - '!packages/bridge-core/test/integration/hub/**'
               - '!packages/bridge-core/test/integration/registry/**'
               - '!packages/bridge-core/test/integration/*.integration.test.ts'
@@ -131,10 +136,17 @@ jobs:
               - '!packages/bridge-core/vitest.registry.config.ts'
               - '!packages/bridge-core/vitest.integration.config.ts'
               - '!packages/bridge-core/vitest.recovery.config.ts'
-            # The unit files whose cases `bridge-cases` requires by name, beside the stack shards' reports.
+            # The unit files whose cases `bridge-cases` requires by name, beside the stack shards' reports: vitest
+            # takes each name it is given as a case-blind substring of the path below the package.
             cases:
-              - 'packages/bridge-core/src/client/submit.test.ts'
-              - 'packages/bridge-core/src/client/exits.test.ts'
+              - 'packages/bridge-core/**/*[sS][rR][cC]/[cC][lL][iI][eE][nN][tT]/[sS][uU][bB][mM][iI][tT].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/bridge-core/**/*[sS][rR][cC]/[cC][lL][iI][eE][nN][tT]/[sS][uU][bB][mM][iI][tT].[tT][eE][sS][tT].[tT][sS]*/**'
+              - 'packages/bridge-core/**/*[sS][rR][cC]/[cC][lL][iI][eE][nN][tT]/[eE][xX][iI][tT][sS].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/bridge-core/**/*[sS][rR][cC]/[cC][lL][iI][eE][nN][tT]/[eE][xX][iI][tT][sS].[tT][eE][sS][tT].[tT][sS]*/**'
+            # local-stack's unit tests, which the stack job runs after its setup.
+            local-unit:
+              - 'packages/local-stack/src/**/*.test.ts'
+              - 'packages/local-stack/test/unit/**/*.test.ts'
       # A changed file no filter of any workflow names starts every gate. Shared by every PR workflow.
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: known
