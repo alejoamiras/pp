@@ -211,7 +211,7 @@ function BatchSending({ m }: { m: BridgeMachine }) {
 /** What a batch shows once its run settled, by its stage; `stopped` lists each note with its actions. */
 function BatchSettled({ m, batch, stage }: { m: BridgeMachine; batch: BatchRun; stage: BatchStage }) {
 	const { bridge, go } = useApp()
-	const ready = readyChunk(batch.picks, CLAIMS_PER_TX).length > 0
+	const ready = readyChunk(batch.picks, CLAIMS_PER_TX).length > 0 && bridge.screen.actions.includes("claim")
 	if (stage === "stopped")
 		return (
 			<>
@@ -280,7 +280,9 @@ export function BatchFlight() {
 		<div className="grid gap-4" data-testid="batch">
 			<Stepper steps={batchSteps(m)} label="Bridge steps" />
 			<NoticeLog lines={bridgeView(m).log} />
-			{!batch.running && readyChunk(batch.picks, CLAIMS_PER_TX).length > 0 ? <WrongNetwork then="claim" /> : null}
+			{!batch.running && bridge.screen.actions.includes("claim") && readyChunk(batch.picks, CLAIMS_PER_TX).length > 0 ? (
+				<WrongNetwork then="claim" />
+			) : null}
 			{stage === "proving" ? <BatchProving batch={batch} proving={m.phase === "proving"} /> : null}
 			{stage === "sending" ? <BatchSending m={m} /> : null}
 			{batch.running ? null : <BatchSettled m={m} batch={batch} stage={stage} />}

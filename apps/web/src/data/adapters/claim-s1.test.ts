@@ -173,7 +173,7 @@ describe("the page's claims S1", () => {
 			["an enclave without its chain", { signer: refusing("UNAVAILABLE") }, "SIGNER_BUSY"],
 			["any other refusal", { signer: refusing("POLICY_REFUSED") }, "SIGNER_REFUSED"],
 			["a refusal named like an object's own key", { signer: refusing("constructor") }, "SIGNER_REFUSED"],
-			// The pin's refusals, by what the user can do next: retry, reload, use this deployment's app, or stop.
+			// The pin's refusals, by what the user can do next: retry, reload, or stop.
 			["an L1 RPC that fails the pin read", { pin: { ok: false, refusal: "L1_UNAVAILABLE" } }, "RPC_FAILED"],
 			["a pin on another deployment", { pin: { ok: false, refusal: "DEPLOYMENT_MISMATCH" } }, "DEPLOYMENT_MISMATCH"],
 			["an enclave the registry does not hold", { pin: { ok: false, refusal: "TEE_NOT_REGISTERED" } }, "SIGNER_UNPINNED"],

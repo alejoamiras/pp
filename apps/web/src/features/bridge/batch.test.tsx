@@ -1039,6 +1039,26 @@ describe("a bridge of several notes", () => {
 	})
 })
 
+describe("a bridge of several notes whose claim no retry mends", () => {
+	// Fails if a batch whose claim the page says not to try again still shows a claim card, or a claim button.
+	test("a claim stopped for an enclave the app does not trust shows its words, and no claim card or button", async () => {
+		const untrusted = sessionWith((session) => ({
+			...(session.batch ? { batch: { ...session.batch, claim: () => Promise.reject(new BridgeFailure("SIGNER_UNTRUSTED")) } } : {}),
+		}))
+		const app = await home(storeWith(B60), untrusted)
+		await openMain(app, "160")
+		await submit(app)
+		await waitFor(() => expect(stage()).toBe("waiting"))
+		act(() => app.control.advance(6))
+		await app.user.click(within(await screen.findByTestId("claim-card")).getByRole("button", { name: "Claim on Aztec" }))
+		await screen.findByText(messageOf("SIGNER_UNTRUSTED"))
+		expect(stage()).toBe("stopped")
+		expect(screen.queryByTestId("claim-card")).toBeNull()
+		expect(screen.queryAllByRole("button", { name: /^Claim/ })).toEqual([])
+		expect(app.control.state().sent.aztec).toBe(0)
+	})
+})
+
 describe("a bridge of several notes that did not all go through", () => {
 	test("claims the bridged note and sends only the unsent ones, and an unconfirmed note never holds back the claim", async () => {
 		const { seen, patch } = counting()

@@ -66,6 +66,23 @@ describe("the bridge machine", () => {
 		expect(bridgeReducer(claiming, { type: "picks", picks: [{ note: 8n, state: "open" }] }).failure).toBeNull()
 	})
 
+	// Fails if a claim the page says not to try again can start again, or a reading of its notes clears the stop.
+	test("a claim stopped with no offer starts no claim, and its stop outlives its notes' reads", () => {
+		const untrusted = { code: "SIGNER_UNTRUSTED", during: "claiming", offer: "none" } as const
+		const single = bridgeReducer(S.claiming(), { type: "failed", failure: untrusted })
+		expect(bridgeReducer(single, { type: "claiming" })).toBe(single)
+		const batch = run(
+			{ type: "batch", attempts: [attempt] },
+			{ type: "batch-settled", picks: [{ note: 7n, state: "bridged", record: record("claimable"), claim: "ready" }] },
+			{ type: "failed", failure: untrusted },
+		)
+		expect(bridgeReducer(batch, { type: "picks", picks: [{ note: 7n, claim: "ready" }] }).failure).toEqual(untrusted)
+		// Any other claim stop goes once its notes read ready again.
+		const reverted = { code: "CLAIM_REVERTED", during: "claiming", offer: "claim" } as const
+		const other = bridgeReducer(batch, { type: "failed", failure: reverted })
+		expect(bridgeReducer(other, { type: "picks", picks: [{ note: 7n, claim: "ready" }] }).failure).toBeNull()
+	})
+
 	test.each([
 		["idle, preflight", S.idle, { type: "preflight" }, ["preparing", "preflight"]],
 		["preflight, preflighted", () => run({ type: "preflight" }), { type: "preflighted", binding }, ["preparing", "ready"]],
