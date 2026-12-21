@@ -2217,25 +2217,53 @@ describe("record signing (D7 timed)", () => {
 		expect(served()).toEqual(t.signed[0])
 	})
 
-	// Fails if a tick asks the signer twice, or if the try before the scan logs the births as unheld.
+	// Fails if a tick asks the signer twice or after the scan with the births in hand, or if the try before the scan logs
+	// the births as unheld.
 	it("asks the signer once a tick: after the scan with no births in hand, before it with them", async () => {
 		const t = signing()
 		const births = [aspLeaf(70n)]
 		t.ports.birthLeaves = async () => ({ leaves: births, counts: NO_BIRTHS })
 		expect((await t.bot.tick()).post).toBe(true)
-		const observe = vi.spyOn(RecordSigner.prototype, "observe")
-		const unheld = () => t.lines.filter((l) => l.reason === "births_unheld").length
-		// Restarted, it holds nothing the registry names until the scan.
-		const other = restarted(t.ports)
-		t.s.aztecTime += 30n
-		await other.bot.tick()
-		expect([observe.mock.calls.length, other.signed.length, unheld()]).toEqual([1, 1, 0])
-		expect(other.signed[0]?.lists.birth).toEqual(births)
-		// Now in hand, a pool change signs before a scan that resolves, and the scan asks nothing more.
-		t.advance(root(set2), set2)
-		await other.bot.tick()
-		expect([observe.mock.calls.length, other.signed.length]).toEqual([2, 2])
-		observe.mockRestore()
+		const order: string[] = []
+		const observe = RecordSigner.prototype.observe
+		const spy = vi.spyOn(RecordSigner.prototype, "observe").mockImplementation(function (this: RecordSigner, ...a) {
+			order.push("sign")
+			return observe.apply(this, a)
+		})
+		t.ports.birthLeaves = async () => {
+			order.push("scan")
+			return { leaves: births, counts: NO_BIRTHS }
+		}
+		try {
+			// Restarted, it holds nothing the registry names until the scan.
+			const other = restarted(t.ports)
+			t.s.aztecTime += 30n
+			await other.bot.tick()
+			const unheld = t.lines.filter((l) => l.reason === "births_unheld")
+			expect([order, other.signed.map((r) => r.lists.birth), unheld]).toEqual([["scan", "sign"], [births], []])
+			// Now in hand, a pool change signs before the scan.
+			order.length = 0
+			t.advance(root(set2), set2)
+			await other.bot.tick()
+			expect([order, other.signed.length]).toEqual([["sign", "scan"], 2])
+		} finally {
+			spy.mockRestore()
+		}
+	})
+
+	// Fails if the signature after the scan ignores a teardown begun during the scan.
+	it("signs nothing after a scan during which teardown began, with no births in hand before it", async () => {
+		let stop = false
+		const t = signing(0n, () => stop)
+		const births = [aspLeaf(70n)]
+		t.s.poster = 0xbadn
+		theirs(t, set1, births)
+		t.ports.birthLeaves = async () => {
+			stop = true
+			return { leaves: births, counts: NO_BIRTHS }
+		}
+		await t.bot.tick()
+		expect(t.signed).toEqual([])
 	})
 
 	it("signs nothing once teardown has begun", async () => {
