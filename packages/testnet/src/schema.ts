@@ -211,6 +211,13 @@ const bridgeSchema = z
 		symbolWord: word,
 		/** The factory's creation transaction, from the deploy journal. */
 		factoryTx: word,
+		/**
+		 * The pin the web's validity link reads, all three or none: the standalone registry the portals bind (the file's
+		 * `tee.registry`), its `PCR0_HASH` and its `L2_RECIPIENT` (the file's `expected.teeL2Recipient`).
+		 */
+		teeRegistry: evmAddress.optional(),
+		pcr0Hash: word.optional(),
+		teeL2Recipient: word.optional(),
 	})
 	.strict()
 
@@ -267,10 +274,41 @@ export const deploymentSchema = z
 			issue(["expected", "teeL2Recipient"], "a standalone TEE registry names the L2 recipient its registrations go to")
 		if (d.bridge && !d.tee && d.expected?.teeL2Recipient !== undefined)
 			issue(["expected", "teeL2Recipient"], "a bridge without a standalone registry names no recipient; its registry's is the hub")
+		if (d.bridge) teePinIssues(d.bridge, d.tee, d.expected?.teeL2Recipient, issue)
 		if (d.target === "own") ownIssues(d, issue)
 		else operatorIssues(d, issue)
 		if (d.network.l1ChainId !== LOCAL) localAspIssues(d, issue)
 	})
+
+/**
+ * A bridge beside a standalone registry records the pin to it, and a pin names that registry and its recipient. The
+ * pin's `pcr0Hash` is checked against the chain by `verify-deployment`, not here.
+ */
+function teePinIssues(
+	b: { teeRegistry?: string | undefined; pcr0Hash?: string | undefined; teeL2Recipient?: string | undefined },
+	tee: { registry: string } | undefined,
+	recipient: string | undefined,
+	issue: (path: (string | number)[], message: string) => void,
+): void {
+	const set = [b.teeRegistry, b.pcr0Hash, b.teeL2Recipient].filter((v) => v !== undefined).length
+	if (set === 0) {
+		if (tee)
+			issue(["bridge", "teeRegistry"], "a bridge beside a standalone registry pins that registry, its PCR0 hash and its recipient")
+		return
+	}
+	if (set !== 3) {
+		issue(["bridge", "teeRegistry"], "teeRegistry, pcr0Hash and teeL2Recipient come together or not at all")
+		return
+	}
+	if (!tee) {
+		issue(["bridge", "teeRegistry"], "a bridge pinned to a standalone registry names it in a tee section")
+		return
+	}
+	if (b.teeRegistry?.toLowerCase() !== tee.registry.toLowerCase())
+		issue(["bridge", "teeRegistry"], `${b.teeRegistry} is not the file's tee.registry ${tee.registry}`)
+	if (b.teeL2Recipient?.toLowerCase() !== recipient?.toLowerCase())
+		issue(["bridge", "teeL2Recipient"], `${b.teeL2Recipient} is not the file's expected.teeL2Recipient ${recipient}`)
+}
 
 /** Off chain 31337, neither the key a deploy takes nor the one a deploy recorded may be the local stacks' public one. */
 function localAspIssues(

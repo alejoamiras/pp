@@ -5,7 +5,15 @@ import { expect, it } from "vitest"
 import { numberToHex, pad } from "viem"
 import { MAX_LIST_CADENCE_SEC } from "@pp/asp-bot"
 import { LOCAL_ASP } from "@pp/bridge-core/sandbox"
-import { generationName, LOCAL_ASP_SIGNER, MAX_BOT_LIST_CADENCE_SEC, parseDeployment, serializeDeployment, TEE_FIELDS } from "./schema"
+import {
+	BRIDGE_FIELDS,
+	generationName,
+	LOCAL_ASP_SIGNER,
+	MAX_BOT_LIST_CADENCE_SEC,
+	parseDeployment,
+	serializeDeployment,
+	TEE_FIELDS,
+} from "./schema"
 
 const IMPORT =
 	/^(?:import|export)\s+(?!type\b)(?:\{[^}]*\}|\*(?:\s+as\s+\w+)?|\w+(?:\s*,\s*\{[^}]*\})?)\s+from\s+"([^"]+)"|^import\s+"([^"]+)"/gm
@@ -176,9 +184,37 @@ it("takes a standalone TEE registry's section beside its L2 recipient, alone or 
 	const parsed = parseDeployment(standalone)
 	expect([parsed.tee, parsed.expected?.teeL2Recipient]).toEqual([{ ...tee, deployBlock: 12_377_800n }, recipient])
 	expect(TEE_FIELDS).toEqual(Object.keys(tee))
-	const bound = parseDeployment({ ...standalone, bridge })
-	expect([bound.tee?.registry, bound.bridge?.portal, bound.expected?.teeL2Recipient]).toEqual([tee.registry, bridge.portal, recipient])
-	expect(() => parseDeployment({ ...standalone, bridge, expected: target.expected })).toThrow(
+	// The bridge records the pin the web's validity link reads: the registry its portals bind, the image and the recipient.
+	const pin = { teeRegistry: tee.registry, pcr0Hash: `0x${"5e".repeat(32)}`, teeL2Recipient: recipient }
+	const bound = parseDeployment({ ...standalone, bridge: { ...bridge, ...pin } })
+	expect([bound.bridge?.portal, bound.bridge?.teeRegistry, bound.bridge?.pcr0Hash, bound.bridge?.teeL2Recipient]).toEqual([
+		bridge.portal,
+		tee.registry,
+		pin.pcr0Hash,
+		recipient,
+	])
+	expect(BRIDGE_FIELDS).toEqual(expect.arrayContaining(Object.keys(pin)))
+	const refused: [unknown, RegExp][] = [
+		[{ ...standalone, bridge }, /bridge.teeRegistry: a bridge beside a standalone registry pins that registry/],
+		[
+			{ ...standalone, bridge: { ...bridge, ...pin, teeRegistry: tee.certManager } },
+			/bridge.teeRegistry: .* is not the file's tee.registry/,
+		],
+		[
+			{ ...standalone, bridge: { ...bridge, ...pin, teeL2Recipient: `0x${"0c".repeat(32)}` } },
+			/bridge.teeL2Recipient: .* is not the file's expected.teeL2Recipient/,
+		],
+		[
+			{ ...standalone, bridge: { ...bridge, teeRegistry: tee.registry } },
+			/bridge.teeRegistry: teeRegistry, pcr0Hash and teeL2Recipient come together/,
+		],
+		[
+			{ ...g7, bridge: { ...bridge, ...pin } },
+			/bridge.teeRegistry: a bridge pinned to a standalone registry names it in a tee section/,
+		],
+	]
+	for (const [file, message] of refused) expect(() => parseDeployment(file)).toThrow(message)
+	expect(() => parseDeployment({ ...standalone, bridge: { ...bridge, ...pin }, expected: target.expected })).toThrow(
 		/expected.teeL2Recipient: a standalone TEE registry names the L2 recipient its registrations go to/,
 	)
 	expect(() => parseDeployment({ ...standalone, expected: target.expected })).toThrow(

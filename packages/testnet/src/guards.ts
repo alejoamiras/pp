@@ -12,9 +12,11 @@ import { isKeyValue, type KeySpec, keyFilePath, loadKeys } from "./keyfile"
 import { isLoopbackUrl, isPinned, LOCAL, MAINNET, SEPOLIA } from "./network"
 import { remember } from "./redact"
 import { LOCAL_ASP_SIGNER, type TestnetDeployment } from "./schema"
+import { pcr0Hash, TEST_ONLY_PCR0S } from "./tee-pins"
 import { checkedRegistry } from "./tee-targets"
 
 export { GuardError } from "./errors"
+export { TEST_ONLY_PCR0S } from "./tee-pins"
 export type { KeySpec } from "./keyfile"
 
 /**
@@ -182,8 +184,11 @@ export function assertDeployable(d: { bridge?: unknown; network: { l1ChainId: nu
 	return { aspSigner, aspWindowSec }
 }
 
-/** The registry a generation binds, and whether `deploy` must find a key on it before any send. */
-export type TeeBinding = { registry: Address; keyRequired: boolean }
+/**
+ * The registry a generation binds, whether `deploy` must find a key on it before any send, and for a standalone
+ * registry the pin the bridge section records for the web's validity link.
+ */
+export type TeeBinding = { registry: Address; keyRequired: boolean; pin?: { teeRegistry: Address; pcr0Hash: Hex; teeL2Recipient: Hex } }
 
 /**
  * The enclave registry a generation's portals take exit co-signatures from.
@@ -216,7 +221,11 @@ export async function teeRegistryFor(
 		assertRegistryPcr0(mode, measured, measured)
 		const { registry, certManager, nitroValidator } = d.tee
 		await checkedRegistry(l1, d.network, { registry, certManager, nitroValidator }, recipient as Hex, measured)
-		return { registry, keyRequired: false }
+		return {
+			registry,
+			keyRequired: false,
+			pin: { teeRegistry: registry, pcr0Hash: pcr0Hash(measured), teeL2Recipient: recipient as Hex },
+		}
 	}
 	const bridge = parseStackManifest(JSON.parse(readFileSync(mode.manifest, "utf8"))).bridge
 	if (!bridge) throw new GuardError("enclave", `the stack manifest ${mode.manifest} has no generation whose enclave registry to bind`)
@@ -229,17 +238,6 @@ export async function teeRegistryFor(
 	}
 	return { registry, keyRequired: true }
 }
-
-/**
- * PCR0s no registry outside the local chain may pin: `@pp/tee-signer`'s `LOCAL_PCR0`, which names no image; the
- * TEST-ONLY image `contracts/bridge/evm/test/fixtures` was recorded from, which co-signs without checking; and a
- * debug-mode enclave's, all zeros. `guards.test.ts` checks this list against those sources.
- */
-export const TEST_ONLY_PCR0S: readonly Hex[] = [
-	"0x6c46ecfc3b40e750e6c4516eb40b17ef00cb78685849f0e3432a3b7c5bcb8081d1e00e3aec74472dced21dd1a44efba2",
-	"0x629075aa5c28da0f347ca9c8eb28efec0ed5a6bcdfe624757efcf6bba48ada6bde91d5e95bdd58295a41999b1fa68bc4",
-	`0x${"00".repeat(48)}`,
-]
 
 const PCR0 = /^0x[0-9a-fA-F]{96}$/
 

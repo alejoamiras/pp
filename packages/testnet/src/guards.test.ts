@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { ANVIL_CLIENT_VERSION } from "@pp/sepolia-fork/anvil"
@@ -22,9 +22,11 @@ import {
 } from "./guards"
 import { generateKey, keyFilePath } from "./keyfile"
 import { redact } from "./redact"
-import { scratchHome, writeKeyFile } from "./test-support"
+import { forgeArtifact } from "./creation"
+import { addressWord, pcr0Hash, uintWord } from "./tee-pins"
+import { deployedRuntime, scratchHome, writeKeyFile } from "./test-support"
 import { toStackManifest } from "./manifest"
-import { serializeStackManifest, type TeeRegistryReader } from "@pp/bridge-core"
+import { serializeStackManifest } from "@pp/bridge-core"
 import { DEPLOYED_BRIDGE_FIELDS } from "@pp/bridge-core/deploy"
 import { LOCAL_ASP } from "@pp/bridge-core/sandbox"
 import { type ValidityLinkContext, ValidityRequestError, validityLinkOf } from "@pp/bridge-core/validity-request"
@@ -226,6 +228,59 @@ describe("the guards", () => {
 		expect(assertDeployable({ network: { l1ChainId: 31337 }, expected })).toEqual(local)
 	})
 
+	it.skipIf(!existsSync(forgeArtifact("TeeRegistry")))(
+		"binds a live run to the file's standalone registry on its pins, asks it for no key, and returns the pin the bridge records",
+		async () => {
+			const [registry, certManager, nitroValidator] = [1, 2, 3].map(() => addressOf(generatePrivateKey())) as [
+				Address,
+				Address,
+				Address,
+			]
+			const measured: Hex = `0x${"ab".repeat(48)}`
+			const recipient: Hex = `0x${"0c1d".padStart(64, "0")}`
+			const words = {
+				TEE_CERT_MANAGER: addressWord(certManager),
+				TEE_NITRO_VALIDATOR: addressWord(nitroValidator),
+				INBOX: addressWord(own.network.inbox),
+				ROLLUP_VERSION: uintWord(BigInt(own.network.rollupVersion)),
+				L2_RECIPIENT: recipient,
+				PCR0_HASH: pcr0Hash(measured),
+			}
+			const code: Record<Address, Hex> = {
+				[registry]: deployedRuntime("TeeRegistry", words),
+				[nitroValidator]: deployedRuntime("NitroValidator", { certManager: addressWord(certManager) }),
+				[certManager]: deployedRuntime("CertManager", {}),
+			}
+			const reads: string[] = []
+			const l1 = {
+				getCode: async (q: { address: Address }) => {
+					reads.push(`getCode@${q.address}`)
+					return code[q.address] ?? "0x"
+				},
+				readContract: async (q: { functionName: string }) => {
+					throw new Error(`no ${q.functionName} read`)
+				},
+				getContractEvents: async () => {
+					throw new Error("no key read")
+				},
+			} as unknown as Parameters<typeof teeRegistryFor>[1]
+			const bound = {
+				network: own.network,
+				tee: { registry, certManager, nitroValidator, deployBlock: 1n },
+				expected: { ...own.expected, teeL2Recipient: recipient },
+			} as Parameters<typeof teeRegistryFor>[2]
+			for (const mode of [LIVE, FORK])
+				expect(await teeRegistryFor(mode, l1, bound, measured)).toEqual({
+					registry,
+					keyRequired: false,
+					pin: { teeRegistry: registry, pcr0Hash: pcr0Hash(measured), teeL2Recipient: recipient },
+				})
+			expect(reads.sort()).toEqual(
+				[registry, nitroValidator, certManager, registry, nitroValidator, certManager].map((a) => `getCode@${a}`).sort(),
+			)
+		},
+	)
+
 	it("binds on Sepolia only the file's standalone registry, on its pins, and on the local stack the generation's own while it holds a key", async () => {
 		const [implementation, registry, tee, certManager, nitroValidator] = [
 			"0x00000000000000000000000000000000000000c1",
@@ -258,7 +313,7 @@ describe("the guards", () => {
 		const bare = { network: own.network, expected: own.expected }
 		const bound = {
 			...bare,
-			tee: { registry, certManager, nitroValidator, deployBlock: "1" },
+			tee: { registry, certManager, nitroValidator, deployBlock: 1n },
 			expected: { ...own.expected, teeL2Recipient: recipient },
 		} as Parameters<typeof teeRegistryFor>[2]
 		for (const mode of [LIVE, FORK]) {

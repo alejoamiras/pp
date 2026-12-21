@@ -9,8 +9,9 @@ import { type Address, getContractAddress, type Hash, type Hex, isAddressEqual, 
 import { GuardError } from "./errors"
 import { reread } from "./reread"
 import { portalPinsProblem } from "./portal-pins"
+import { LOCAL } from "./network"
 import { requireSections, type TestnetDeployment } from "./schema"
-import { addressWord, pcr0Hash, type PinnedRuntime, runtimeProblem, uintWord } from "./tee-pins"
+import { addressWord, pcr0Hash, type PinnedRuntime, runtimeProblem, TEST_ONLY_PCR0_HASHES, uintWord } from "./tee-pins"
 
 export const TEE_REGISTRY_ABI = parseAbi([
 	"function TEE_CERT_MANAGER() view returns (address)",
@@ -138,6 +139,19 @@ export async function checkedRegistry(
 	blockHash?: Hash,
 	pollMs = 3_000,
 ): Promise<RegistryTargets> {
+	return checkedRegistryPinning(l1, n, at, l2Recipient, pcr0Hash(pcr0), blockHash, pollMs)
+}
+
+/** {@link checkedRegistry} against a `PCR0_HASH` word rather than the PCR0 it hashes. */
+async function checkedRegistryPinning(
+	l1: Reader,
+	n: TestnetDeployment["network"],
+	at: RegistryTargets,
+	l2Recipient: Hex,
+	pcr0HashWord: Hex,
+	blockHash?: Hash,
+	pollMs = 3_000,
+): Promise<RegistryTargets> {
 	await pinned(
 		l1,
 		"TeeRegistry",
@@ -148,7 +162,7 @@ export async function checkedRegistry(
 			INBOX: addressWord(n.inbox),
 			ROLLUP_VERSION: uintWord(BigInt(n.rollupVersion)),
 			L2_RECIPIENT: l2Recipient,
-			PCR0_HASH: pcr0Hash(pcr0),
+			PCR0_HASH: pcr0HashWord,
 		},
 		blockHash,
 		pollMs,
@@ -172,4 +186,22 @@ export async function registrationTargets(
 	if (!d.tee) throw new Error("deployment file has no bridge or tee section")
 	const { registry, certManager, nitroValidator } = d.tee
 	return checkedRegistry(l1, d.network, { registry, certManager, nitroValidator }, d.expected.teeL2Recipient as Hex, pcr0)
+}
+
+/**
+ * The standalone registry a bridge pins, held to that pin: its TeeRegistry, CertManager and NitroValidator on their
+ * code, with the pinned recipient and PCR0 hash, which off the local chain may be no TEST-ONLY image's. That the
+ * implementation binds this registry is `checkBeforeOpen`'s check, through `openContextOf`. Returns the targets and the
+ * pin; `undefined`, with no read, for a bridge without a pin.
+ * @throws GuardError `pins`
+ */
+export async function checkedTeePin(l1: Reader, d: Full): Promise<(RegistryTargets & { pcr0Hash: Hex; teeL2Recipient: Hex }) | undefined> {
+	const { teeRegistry, pcr0Hash: hash, teeL2Recipient } = d.bridge
+	if (teeRegistry === undefined || hash === undefined || teeL2Recipient === undefined) return undefined
+	if (!d.tee) return refuse("the bridge pins a standalone registry the file has no tee section for")
+	if (d.network.l1ChainId !== LOCAL && TEST_ONLY_PCR0_HASHES.includes(hash.toLowerCase() as Hex))
+		refuse(`the bridge pins PCR0 hash ${hash}, a TEST-ONLY image's, on chain ${d.network.l1ChainId}`)
+	const { certManager, nitroValidator } = d.tee
+	const at = await checkedRegistryPinning(l1, d.network, { registry: teeRegistry, certManager, nitroValidator }, teeL2Recipient, hash)
+	return { ...at, pcr0Hash: hash, teeL2Recipient }
 }

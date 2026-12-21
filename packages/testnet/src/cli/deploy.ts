@@ -66,7 +66,7 @@ await main(async () => {
 		const step = readDeployJournal(journalPath).find((s) => s.kind === "factory-deployed")
 		const factoryTx = step && "txHash" in step ? step.txHash : undefined
 		if (!factoryTx) throw new Error(`${journalPath} has no factory creation transaction`)
-		const path = writeCandidate(runDir(d, "deploy", mode), "bridge", { ...u.block, factoryTx }, BRIDGE_FIELDS)
+		const path = writeCandidate(runDir(d, "deploy", mode), "bridge", { ...u.block, factoryTx, ...tee.pin }, BRIDGE_FIELDS)
 		report("deployed", {
 			factory: u.block.factory,
 			portal: u.block.portal,
