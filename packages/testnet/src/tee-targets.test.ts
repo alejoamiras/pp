@@ -16,10 +16,10 @@ const tee = {
 	certManager: "0x00000000000000000000000000000000000000a2",
 	nitroValidator: "0x00000000000000000000000000000000000000a3",
 } as const
-const pinned = (hash: Hex) =>
+const pinned = (hash: Hex, section: Partial<typeof tee> = {}) =>
 	parseDeployment({
 		...g7,
-		tee: { ...tee, deployBlock: "1" },
+		tee: { ...tee, ...section, deployBlock: "1" },
 		expected: { ...g7.expected, teeL2Recipient: RECIPIENT },
 		bridge: { ...g7.bridge, teeRegistry: tee.registry, pcr0Hash: hash, teeL2Recipient: RECIPIENT },
 	}) as Full
@@ -94,6 +94,16 @@ describe("a bridge pinned to a standalone registry", () => {
 				guard: "pins",
 				message: expect.stringMatching(/PCR0_HASH/),
 			})
+			// A tee section naming another CertManager or NitroValidator than the registry's immutables.
+			const elsewhere = "0x00000000000000000000000000000000000000a4"
+			for (const [field, immutable] of [
+				["certManager", /^pins: TeeRegistry's TEE_CERT_MANAGER at byte \d+ is 0x0+a2, not 0x0+a4 \(at /],
+				["nitroValidator", /^pins: TeeRegistry's TEE_NITRO_VALIDATOR at byte \d+ is 0x0+a3, not 0x0+a4 \(at /],
+			] as const)
+				await expect(checkedTeePin(reader(code).l1, pinned(pcr0Hash(PCR0), { [field]: elsewhere }))).rejects.toMatchObject({
+					guard: "pins",
+					message: expect.stringMatching(immutable),
+				})
 		},
 	)
 })
