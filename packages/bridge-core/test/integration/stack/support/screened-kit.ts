@@ -7,7 +7,7 @@ import { dirname, join } from "node:path"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { type AspSnapshot, type Hex, type LabelPath, pathFor, provesAgainst, readRootRecord } from "@pp/label-paths"
-import type { ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
+import type { CreatedNote, SpentNote, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
 import { inject } from "vitest"
 import { labelledTokenArtifact } from "../../../../src/artifacts"
 import { callPayload, sponsored } from "../../../../src/client/payload"
@@ -24,6 +24,7 @@ import { withOneOutputSeed } from "../../../../src/output-seed"
 import type { Account } from "./actors"
 import type { exitKit } from "./exit-kit"
 import { effectsOf, linkOn, type StoredNote, spentNotes } from "./policy-kit"
+import { by } from "./pool-path"
 import type { AttachedStack } from "./stack"
 
 type Kit = ReturnType<typeof exitKit>
@@ -41,9 +42,30 @@ const snapshotOf = (x: SignedAspLists): AspSnapshot => {
 	return { sequence, poolRoot, birthRoot, poolLeaves: [...x.lists.pool], birthLeaves: [...x.lists.birth] }
 }
 
+/** The record at `path`, or undefined while there is none; a file that is not a record throws. */
+function readRecord(path: string): SignedAspLists | undefined {
+	try {
+		return parseSignedAspLists(JSON.parse(readFileSync(path, "utf8")))
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined
+		throw e
+	}
+}
+
+/** Whether `x` covers `need`; false once `deadline` passes with `covers` still running. */
+async function covered(need: RecordNeed, x: SignedAspLists, deadline: number): Promise<boolean> {
+	try {
+		return await by(deadline, Promise.resolve(need.covers(x)))
+	} catch (e) {
+		if (Date.now() < deadline) throw e
+		return false
+	}
+}
+
 /**
  * The latest record the attached stack's bot signed, once it covers `need`, read whole from the file the manifest's bot
- * block names (the stack writes it by rename). A file that is not a record ends the wait; so does `timeoutMs`.
+ * block names (the stack writes it by rename). A file that is not a record ends the wait, and so does `timeoutMs`, a
+ * `covers` still running included.
  */
 export async function signedAspRecord(m: AttachedStack, need: RecordNeed, timeoutMs = RECORD_TIMEOUT_MS): Promise<SignedAspLists> {
 	const name = m.bot?.aspRecordFile
@@ -52,14 +74,8 @@ export async function signedAspRecord(m: AttachedStack, need: RecordNeed, timeou
 	const deadline = Date.now() + timeoutMs
 	let seen = "no record yet"
 	while (Date.now() < deadline) {
-		let text: string | undefined
-		try {
-			text = readFileSync(path, "utf8")
-		} catch (e) {
-			if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e
-		}
-		const x = text === undefined ? undefined : parseSignedAspLists(JSON.parse(text))
-		if (x && (await need.covers(x))) return x
+		const x = readRecord(path)
+		if (x && (await covered(need, x, deadline))) return x
 		if (x) seen = `the latest, signed at ${x.signed.signedAt}, does not`
 		await new Promise((r) => setTimeout(r, 1_000))
 	}
@@ -96,14 +112,15 @@ function aspTrustOf(link: ValidityLink, registry: Hex): AspRecordTrust {
 const pathArg = (p: LabelPath) => ({ index: p.index, depth: p.depth, siblings: [...p.siblings] })
 
 /**
- * The request for the S1 of one sponsored transaction in which `holder` pays itself `amount` of `label` from `notes`
- * (`transfer_private`), as simulated, with the bot's record for the label checked under the registry's preimage at the
- * simulation's anchor. The builder runs the policy on it, so this rejects with the policy's refusal when it signs none.
+ * One sponsored transaction in which `holder` pays itself `amount` of `label` from `notes` (`transfer_private`), as
+ * simulated: the notes it spends, the outputs it writes, and `request`, which builds the request for its S1 with the
+ * bot's record for the label checked under the registry's preimage at the simulation's anchor. The builder runs the
+ * policy on it, so `request` rejects with the policy's refusal when it signs none.
  */
-export async function screenedTransferRequest(
+export async function screenedTransfer(
 	k: Kit,
 	o: { holder: Account; notes: readonly StoredNote[]; label: bigint; amount: bigint },
-): Promise<ValidityRequestV1> {
+): Promise<{ spends: SpentNote[]; outputs: CreatedNote[]; request(): Promise<ValidityRequestV1> }> {
 	const record = await signedAspRecord(k.m, holdsLabelOnChain(k.m, k.dev(), o.label))
 	const path = pathFor(snapshotOf(record), o.label) as LabelPath
 	const token = AztecAddress.fromStringUnsafe(k.m.bridge.token)
@@ -118,10 +135,13 @@ export async function screenedTransferRequest(
 	const { node, link } = await linkOn(k)
 	const { liveness, snapshot } = verifiedAspRecord(record, aspTrustOf(link, k.m.bridge.registry as Hex), anchor.globalVariables.timestamp)
 	const spends = await spentNotes(k, o.holder, o.notes, simulation, anchor, link.core)
-	return screenedValidityRequest(node, link, spends, {
-		outputs: outputsOf(simulation, token),
-		anchor,
-		simulated: effectsOf(simulation.publicInputs),
-		asp: { liveness, paths: new Map([[o.label, pathFor(snapshot, o.label) as LabelPath]]) },
-	})
+	const outputs = outputsOf(simulation, token)
+	const request = () =>
+		screenedValidityRequest(node, link, spends, {
+			outputs,
+			anchor,
+			simulated: effectsOf(simulation.publicInputs),
+			asp: { liveness, paths: new Map([[o.label, pathFor(snapshot, o.label) as LabelPath]]) },
+		})
+	return { spends, outputs, request }
 }

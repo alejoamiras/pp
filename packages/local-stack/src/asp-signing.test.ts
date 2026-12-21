@@ -29,7 +29,7 @@ describe("the local ASP key", () => {
 			)
 	})
 
-	test("lands each record whole at mode 0600, the latest kept and no temp file left; a failed write leaves none", async () => {
+	test("lands each record whole at mode 0600, the latest kept and no temp file left; a failed rename leaves none", async () => {
 		const path = join(scratch, ASP_RECORD_FILE)
 		const write = aspRecordWriter(path)
 		write(record([1n]))
@@ -37,8 +37,10 @@ describe("the local ASP key", () => {
 		expect(statSync(path).mode & 0o777).toBe(0o600)
 		expect(parseSignedAspLists(JSON.parse(await readFile(path, "utf8")))).toEqual(record([1n, 2n]))
 		expect(await readdir(scratch)).toEqual([ASP_RECORD_FILE])
-		const gone = join(scratch, "gone")
-		expect(() => aspRecordWriter(join(gone, ASP_RECORD_FILE))(record([1n]))).toThrow("ENOENT")
-		expect(await readdir(scratch)).toEqual([ASP_RECORD_FILE])
+		// A directory in the record's place: the temp file is written, then the rename over it fails.
+		const occupied = join(scratch, "occupied")
+		await mkdir(occupied)
+		expect(() => aspRecordWriter(occupied)(record([1n]))).toThrow("EISDIR")
+		expect((await readdir(scratch)).sort()).toEqual([ASP_RECORD_FILE, "occupied"])
 	})
 })

@@ -54,8 +54,10 @@ export const sandboxChain = (rpcUrl: string) =>
 export const lc = (v: string) => v.toLowerCase() as Address
 
 /**
- * The local networks' ASP private key: public and deterministic, as nothing it signs leaves a local network. Every
- * guard that meets its address (`LOCAL_ASP_SIGNER`) off chain 31337 refuses it.
+ * The local networks' ASP private key: public and deterministic, as nothing it signs leaves a local network. Off chain
+ * 31337, the stack manifest's schema, testnet's deployment schema and `assertDeployable` refuse a registry pinning its
+ * address (`LOCAL_ASP_SIGNER`), and local-stack's `localAspSigning` refuses to sign with it. `startBot` does not check:
+ * a record it signs for another chain names that chain in its digest, which only such a registry would accept.
  */
 export const LOCAL_ASP_KEY = keccak256(stringToHex("pp.local.asp-key.v1"))
 

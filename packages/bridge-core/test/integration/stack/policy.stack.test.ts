@@ -42,7 +42,7 @@ import {
 	suiteSigner,
 	withoutS1,
 } from "./support/policy-kit"
-import { screenedTransferRequest } from "./support/screened-kit"
+import { screenedTransfer } from "./support/screened-kit"
 
 const k = exitKit("policy")
 let signer: PolicySigner
@@ -175,7 +175,16 @@ describe("the policy signer, out of process", () => {
 		async () => {
 			await k.timed("SK1", async () => {
 				const { holder, label, notes } = await claimedWithS1(k, signer, 100n, [40n])
-				await expect(screenedTransferRequest(k, { holder, notes, label, amount: 10n })).rejects.toMatchObject({
+				const t = await screenedTransfer(k, { holder, notes, label, amount: 10n })
+				// The one 40 note pays the holder 10 and returns 30 in change, both under its label.
+				const held = (n: { label: Fr; value: bigint }) => [n.label.toBigInt(), n.value]
+				expect(t.spends.map(held)).toEqual([[label, 40n]])
+				expect(t.outputs.map(held).sort()).toEqual([
+					[label, 10n],
+					[label, 30n],
+				])
+				for (const o of t.outputs) expect(o.owner.equals(holder.address)).toBe(true)
+				await expect(t.request()).rejects.toMatchObject({
 					code: "POLICY_REFUSED",
 					refusal: "S1_KIND_UNSIGNED",
 				})

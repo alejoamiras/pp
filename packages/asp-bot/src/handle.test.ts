@@ -273,6 +273,7 @@ describe("startBot, edges", SPAWNING, () => {
 				if (got.length === 1) throw new Error("the sink is full")
 			},
 		})
+		onTestFinished(() => bot.stop())
 		await vi.waitFor(() => expect(got).toHaveLength(2), { timeout: 5_000 })
 		await bot.stop()
 		// The child signed once more as its stdin closed; that line may still be in the pipe.
@@ -286,6 +287,8 @@ describe("startBot, edges", SPAWNING, () => {
 		const log = readFileSync(join(CACHE_LOGS, `${c.runId}.log`), "utf8")
 		expect(log).toContain("[asp-bot] signed line refused: client ValidityRequestError")
 		expect(log).toContain("[asp-bot] onSigned threw: client Error")
+		// The line refused, the two delivered and the one signed while stopping all reached the parent.
+		expect(log.match(/"event":"signed"/g)).toHaveLength(4)
 	})
 
 	it("times out a child that never says ready, and a post-now nobody answers; a stop fails the one still pending", async () => {

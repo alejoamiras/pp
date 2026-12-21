@@ -75,8 +75,11 @@ if (process.argv[2] !== "run") {
 	process.stderr.write("usage: cli.ts run   (config in PP_BOT_CONFIG)\n")
 	process.exit(2)
 }
+// Hardening: the config can hold the ASP key, and every helper this process spawns inherits its environment.
+const config = process.env.PP_BOT_CONFIG ?? ""
+delete process.env.PP_BOT_CONFIG
 try {
-	await run(JSON.parse(process.env.PP_BOT_CONFIG ?? "") as BotConfig)
+	await run(JSON.parse(config) as BotConfig)
 	process.exit(0)
 } catch (e) {
 	emit({ event: "fatal", error: errorText(e) })

@@ -26,7 +26,7 @@ async function admitted(m: AttachedStack, dev: Device, bot: string, label: bigin
 }
 
 /** `p`, or a rejection at `deadline`: the node client's reads carry no deadline of their own. */
-function by<T>(deadline: number, p: Promise<T>): Promise<T> {
+export function by<T>(deadline: number, p: Promise<T>): Promise<T> {
 	let timer: ReturnType<typeof setTimeout> | undefined
 	const late = new Promise<never>((_, reject) => {
 		timer = setTimeout(() => reject(new Error("the poll outlasted the deadline")), Math.max(1, deadline - Date.now()))
