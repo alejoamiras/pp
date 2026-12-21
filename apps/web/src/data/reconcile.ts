@@ -104,13 +104,15 @@ const showsFate = (
 ) => recovered.some((x) => x.nullifier === nullifier) || mine.some((r) => r.receipt !== undefined || settlesMined(r, h)) || reverted(h, txs)
 
 /**
- * Whether a reading shows the fate of the very transaction `h`: a recovered bridge of the note with hash `h`,
- * a record whose verified receipt is `h`'s, a claimed record of `h`, or a reverted record of `h`. Unlike
- * `showsFate`, nothing here holds for a transaction the reading did not name.
+ * Whether a reading shows the bridge of the very transaction `h`: a recovered bridge of the note with hash `h`,
+ * a record whose verified receipt is `h`'s, or a claimed record of `h`. Unlike `showsFate`, nothing here holds
+ * for a transaction the reading did not name. Never a revert: a hash names the signed transaction, not one
+ * execution of it, so a revert read before the hold may predate its successful inclusion; a revert frees only
+ * a hold the reading judged.
  */
 const namesFate = (nullifier: bigint, mine: readonly BridgeRecordView[], recovered: readonly BridgeRecordView[], h: Hash | undefined) =>
 	recovered.some((x) => x.nullifier === nullifier && sameTx(x.l1TxHash, h)) ||
-	mine.some((r) => sameTx(r.receipt?.l1TxHash, h) || (settlesMined(r, h) && sameTx(r.l1TxHash, h)))
+	mine.some((r) => sameTx(r.receipt?.l1TxHash, h) || (r.step === "claimed" && sameTx(r.l1TxHash, h)))
 
 /** The snapshot whose hash note `c` goes on, `latest`'s before `judged`'s; `null` while it stays held. */
 function goneOn(
@@ -136,7 +138,7 @@ const shownRecords = (mine: readonly BridgeRecordView[]) => (mine.some(isOpen) ?
  * first read, whose hashes it read the chain for, and `latest` once its reads are in. A note goes on a fate
  * that names `latest`'s hash (`namesFate`), or on any fate judged against `judged`'s hash (`showsFate`), and
  * carries the hash it went on, so the page lets it go only while it still holds that one: a hold the reading
- * never judged goes only on its own transaction's fate. Each note `latest` holds that does not go reads as gone
+ * never judged goes only on its own transaction's bridge or claim. Each note `latest` holds that does not go reads as gone
  * through, unread, with `latest`'s hash (`shownRecords`). An unread record keeps its own hash, which core read
  * from the transaction that went through.
  */
@@ -321,7 +323,7 @@ export async function readPool(
 	])
 	const byNullifier = new Map(notes.map((n, i) => [nullifiers[i] as bigint, n]))
 	const txs = new Map(hashes.map((h, i) => [h, states[i] as L1TxState]))
-	// Read again, as `submitting` is: a note that went through meanwhile is held, never let go on this reading.
+	// Read again, as `submitting` is: a note held meanwhile goes only on its own bridge (`namesFate`).
 	const found = reconcile(records, recovered.flat(), byNullifier, txs, submitting(), judged, mined())
 	const noteOf = new Map(
 		[...held, ...found.inFlight.values(), ...found.bridges].flatMap((r) => {

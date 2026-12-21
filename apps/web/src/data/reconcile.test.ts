@@ -193,6 +193,14 @@ describe("a record read as gone through, unread", () => {
 		expect([[...own.released], [...other.released], [...next.released]]).toEqual([[[11n, hash(1)]], [], []])
 	})
 
+	test("a hold that begins during a reading is not let go on a revert of its transaction that the reading saw", async () => {
+		// A transaction hash names the signed transaction, not one execution: a reorg can include it again.
+		const reverted = record("lag", 1n, { l1TxHash: hash(1), step: { error: "REVERTED" } })
+		const seq = [new Map<bigint, Hash | undefined>(), new Map([[11n, hash(1)]])]
+		const pool = await readPool(session([reverted], [note(11n)]), [], undefined, () => seq.shift() ?? new Map([[11n, hash(1)]]))
+		expect([...pool.released]).toEqual([])
+	})
+
 	test("a record read as gone through under a newer hold drops the receipt of its earlier transaction", async () => {
 		const verified = record("lag", 1n, { l1TxHash: hash(1), step: "mined", receipt: { l1TxHash: hash(1) } as never })
 		const seq = [new Map<bigint, Hash | undefined>(), new Map([[11n, hash(2)]])]
