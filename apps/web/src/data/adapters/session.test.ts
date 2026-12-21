@@ -407,7 +407,7 @@ describe("the stack session", () => {
 		)
 	})
 
-	test("a bridge whose verified receipt came back but whose record could not be read reads MINED_UNREAD with its hash", async () => {
+	test("a bridge whose verified receipt came back reads MINED_UNREAD with its hash when its record cannot be read, and as the bridge when the journal lacks the receipt", async () => {
 		const { BridgeClientError } = await import("@pp/bridge-core")
 		const r = rig()
 		const session = await r.open()
@@ -418,6 +418,11 @@ describe("the stack session", () => {
 		const code = codeOf(err)
 		expect({ code, l1TxHash: (err as { l1TxHash?: unknown }).l1TxHash }).toEqual({ code: "MINED_UNREAD", l1TxHash: TX })
 		expect(messageOf(code ?? "UNKNOWN")).not.toMatch(/try again/i)
+		// A journal record that does not carry the receipt yet reads as the bridge, under its id.
+		r.client.records.mockResolvedValueOnce([
+			{ id: "r1", nullifier: 9n, recipient: { toString: () => RECIPIENT }, amount: 70n, step: { error: "MINED_UNREAD" } },
+		])
+		expect(await session.submit(await session.prove(a), a, hooks())).toMatchObject({ id: "r1", step: "mined", receipt: RECEIPT })
 	})
 
 	test("preflight hands the bridge client only the live connection's three calls, and simulations the grant allows", async () => {

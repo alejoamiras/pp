@@ -41,6 +41,7 @@ describe("reconciling bridge records", () => {
 			record("spent-reverted", 13n, { l1TxHash: hash(13) }),
 			record("unindexed", 14n, { l1TxHash: hash(14) }),
 			record("spent-pending", 15n, { l1TxHash: hash(15) }),
+			record("unread", 16n, { l1TxHash: hash(16), step: { error: "MINED_UNREAD" } }),
 		]
 		const recovered = [
 			record("landed", 5n, { l1TxHash: hash(5), step: "mined" }),
@@ -48,7 +49,7 @@ describe("reconciling bridge records", () => {
 		]
 		const notes = new Map([
 			...[1n, 2n, 3n, 4n, 5n, 10n].map((n) => [n, note(10n + n)] as const),
-			...[6n, 12n, 13n, 15n].map((n) => [n, { ...note(10n + n), status: "spent" }] as const),
+			...[6n, 12n, 13n, 15n, 16n].map((n) => [n, { ...note(10n + n), status: "spent" }] as const),
 		])
 		const txs = new Map<Hash, L1TxState>([
 			[hash(2), "unknown"],
@@ -62,12 +63,14 @@ describe("reconciling bridge records", () => {
 		])
 		const r = reconcile(records, recovered, notes, txs)
 		// A mined hash with no verified event waits, even once its note reads spent or the snapshot lacks it
-		// (the event read can lag); the latest hash reverting leaves the earlier attempt unconfirmed.
+		// (the event read can lag), and so does a record core read as our own success, unread; the latest
+		// hash reverting leaves the earlier attempt unconfirmed.
 		expect([...r.uncertain.keys()]).toEqual([11n, 12n, 20n])
 		expect([...r.inFlight].map(([n, x]) => [n, x.l1TxHash])).toEqual([
 			[13n, hash(3)],
 			[14n, hash(4)],
 			[22n, hash(12)],
+			[26n, hash(16)],
 		])
 		expect(r.bridges.map((b) => [b.id, b.step])).toEqual([
 			["landed", "mined"],
@@ -81,7 +84,7 @@ describe("reconciling bridge records", () => {
 		expect([[...live.sending.keys()], [...live.uncertain.keys()], [...live.inFlight.keys()]]).toEqual([
 			[11n],
 			[12n, 20n],
-			[13n, 14n, 22n],
+			[13n, 14n, 22n, 26n],
 		])
 	})
 })

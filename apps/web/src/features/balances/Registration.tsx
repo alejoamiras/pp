@@ -37,8 +37,7 @@ function RegisterFailed({ failed, quiet, onCheck }: { failed: Failed; quiet: boo
 			{quiet ? null : <p>{REGISTER_MESSAGES[failed.code] ?? messageOf(failed.code)}</p>}
 			{failed.done ? (
 				<p className="text-xs" title={failed.done}>
-					The keystore now holds the key an earlier transaction of this registration was for, and that transaction mined:{" "}
-					{shortHex(failed.done)}.
+					An earlier transaction of this registration mined, and its key was set: {shortHex(failed.done)}.
 				</p>
 			) : null}
 			{failed.txHash ? (

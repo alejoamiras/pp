@@ -67,7 +67,7 @@ export async function registerOwner(d: RegisterDeps): Promise<RegisterResult> {
 	const run = progress()
 	let last: Mined | undefined
 	for (let calls = 0; ; calls++) {
-		const step = await readStep(d, last?.block)
+		const step = await readStep(d, last)
 		if ("ok" in step) return run.failed(step)
 		if (step.status === "registered") return { ok: true }
 		const stop = stopBefore(step.call, last, calls)
@@ -107,11 +107,20 @@ function precheck(d: RegisterDeps, now: SendContext): Failed | null {
 	return null
 }
 
-async function readStep(d: RegisterDeps, after: bigint | undefined): Promise<RegistrationStep | Failed> {
+/** The codes of a step read that failed, as opposed to the chain's refusal of the owner. */
+const READ_FAILED: ReadonlySet<UiCode> = new Set(["RPC_FAILED", "RPC_INCONSISTENT"])
+
+/** This run's own call went through as sent: neither reverted nor replaced. */
+const succeeded = (m: Mined | undefined): m is Mined => m !== undefined && !m.reverted && !m.replaced
+
+/** The next step, read no earlier than `last`'s block; a read that fails after `last` succeeded names `last` as unread. */
+async function readStep(d: RegisterDeps, last: Mined | undefined): Promise<RegistrationStep | Failed> {
 	try {
-		return await d.session.registrationStep(after)
+		return await d.session.registrationStep(last?.block)
 	} catch (err) {
-		return { ok: false, code: codeOf(err) ?? "RPC_FAILED" }
+		const code = codeOf(err)
+		if ((code === null || READ_FAILED.has(code)) && succeeded(last)) return { ok: false, code: "MINED_UNREAD", txHash: last.hash }
+		return { ok: false, code: code ?? "RPC_FAILED" }
 	}
 }
 
@@ -125,5 +134,5 @@ function stopCode(again: boolean, last: Mined | undefined): UiCode {
 	if (again && last?.replaced) return "REGISTRATION_REPLACED"
 	if (again && last?.reverted) return "REVERTED"
 	// The chain still asks after this run's own call succeeded: what is missing is the read, not the send.
-	return last && !last.reverted && !last.replaced ? "MINED_UNREAD" : "RPC_INCONSISTENT"
+	return succeeded(last) ? "MINED_UNREAD" : "RPC_INCONSISTENT"
 }

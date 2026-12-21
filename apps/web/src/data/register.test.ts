@@ -124,8 +124,14 @@ describe("registerOwner", () => {
 		[
 			"a read failing after the first receipt, naming the call that mined",
 			{ stepFailsAt: 2 },
-			{ code: "RPC_FAILED", done: hash(1) },
+			{ code: "MINED_UNREAD", txHash: hash(1) },
 			["setAuthPolicy"],
+		],
+		[
+			"a read failing after a mined second call, naming that call and the first",
+			{ stepFailsAt: 3 },
+			{ code: "MINED_UNREAD", txHash: hash(2), done: hash(1) },
+			["setAuthPolicy", "setViewingKey"],
 		],
 		[
 			"a call the wallet cancelled with another transaction",
@@ -175,7 +181,7 @@ describe("registerOwner", () => {
 
 	it("a retry after a read failed past a mined call reads the chain's step first and resends nothing that mined", async () => {
 		const w = world({ wallets: [], stepFailsAt: 2 })
-		expect(await w.run()).toEqual({ ok: false, code: "RPC_FAILED", done: hash(1) })
+		expect(await w.run()).toEqual({ ok: false, code: "MINED_UNREAD", txHash: hash(1) })
 		expect(await w.run()).toEqual({ ok: true })
 		expect(w.asked).toEqual(["setAuthPolicy", "setViewingKey"])
 	})

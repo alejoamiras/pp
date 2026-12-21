@@ -379,7 +379,8 @@ const CLOSES: ReadonlySet<UiCode> = new Set(["CONSUMED_ELSEWHERE"])
 
 /** Remembers what a code means for the note's next Submit; `null` for a batch's code, which names no one note. */
 function remember(st: State, code: UiCode, note: bigint | null): void {
-	if (code === "IN_FLIGHT" && note !== null) st.inFlight = new Set([...st.inFlight, note])
+	// A transaction that went through holds its note as one still pending does, until a reading shows its bridge.
+	if ((code === "IN_FLIGHT" || code === "MINED_UNREAD") && note !== null) st.inFlight = new Set([...st.inFlight, note])
 	if (CLOSES.has(code) && note !== null) st.closed.set(note, code)
 	// The sponsor's balance is read again by the next preflight, not proved against again on a binding that predates it.
 	if (code === "PREFLIGHT_REQUIRED" || code === "SPONSOR_SHORT") st.binding = null
@@ -864,12 +865,15 @@ function pickOf(o: BatchOutcome): PickPatch {
 	return { note, state: PICK_STATES[kind], ...rest }
 }
 
-/** A note's last record when none is open: claimed, reverted (the note is free), consumed elsewhere, or not placed. */
+const hashOf = (r: BridgeRecordView) => (r.l1TxHash ? { l1TxHash: r.l1TxHash } : {})
+
+/** A note's last record when none is open: claimed, reverted (the note is free), consumed elsewhere, went through unread, or not placed. */
 function closedPick(record: BridgeRecordView, note: bigint): PickPatch {
 	if (record.step === "claimed") return { note, state: "claimed", record }
 	const error = typeof record.step === "object" ? record.step.error : null
 	if (error === "REVERTED") return { note, state: "open", code: "REVERTED", record }
 	if (error === "CONSUMED_ELSEWHERE") return { note, state: "closed", code: "CONSUMED_ELSEWHERE", record }
+	if (error === "MINED_UNREAD") return { note, state: "unconfirmed", code: "MINED_UNREAD", record, ...hashOf(record) }
 	return { note, state: "unconfirmed", code: "UNKNOWN", record }
 }
 
@@ -880,7 +884,7 @@ function foundPick(st: State, found: Found, note: bigint): PickPatch {
 	const code = PRIOR_CODES[found.kind]
 	remember(st, code, note)
 	const record = "record" in found ? (found.record as BridgeRecordView) : undefined
-	const seen = record ? { record, ...(record.l1TxHash ? { l1TxHash: record.l1TxHash } : {}) } : {}
+	const seen = record ? { record, ...hashOf(record) } : {}
 	return { note, state: found.kind === "consumed" ? "closed" : "unconfirmed", code, ...seen }
 }
 
@@ -889,10 +893,12 @@ function foundPick(st: State, found: Found, note: bigint): PickPatch {
  * shows the note unspent: no record at all, or a last record that reverted, and `code` says why.
  */
 function afterThrow(st: State, found: Found, note: bigint, code: UiCode): PickPatch {
-	if (found.kind === "uncertain" && !("record" in found)) return { note, state: "open", code }
+	// A code about one note's earlier attempt names no other note, so an open pick keeps its own.
+	const why = ABOUT_EARLIER.has(code) ? {} : { code }
+	if (found.kind === "uncertain" && !("record" in found)) return { note, state: "open", ...why }
 	const patch = foundPick(st, found, note)
 	if (patch.state !== "open") return patch
-	return found.kind === "closed" && found.unspent ? { ...patch, code } : foundPick(st, { kind: "consumed" }, note)
+	return found.kind === "closed" && found.unspent ? { ...patch, ...why } : foundPick(st, { kind: "consumed" }, note)
 }
 
 /**

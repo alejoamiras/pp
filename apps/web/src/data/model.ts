@@ -155,8 +155,8 @@ export function bridgeView(m: BridgeMachine): BridgeView {
 
 /**
  * What a batch pick offers, from its own state alone. `send-rest` goes to open picks only; an
- * unconfirmed one may still land, so it gets Check again and the single explicit retry, which only its
- * code `IN_FLIGHT` hides. A Send again sends nothing while an earlier attempt is pending at the RPC:
+ * unconfirmed one may still land, so it gets Check again and the single explicit retry, which its code
+ * `IN_FLIGHT` hides, and `MINED_UNREAD`, whose transaction went through. A Send again sends nothing while an earlier attempt is pending at the RPC:
  * bridge-core refuses it `IN_FLIGHT`, `acceptUncertain` or not. A bridged pick whose wait failed gets
  * Check again, which waits again. Claimed and closed picks offer nothing.
  */
@@ -165,7 +165,7 @@ export type PickAction = "claim" | "send-rest" | "check" | "retry"
 export function pickActions(p: BatchPick): readonly PickAction[] {
 	if (p.state === "bridged") return p.claim === "ready" ? ["claim"] : p.claim === "unread" ? ["check"] : []
 	if (p.state === "open") return ["send-rest"]
-	if (p.state === "unconfirmed") return p.code === "IN_FLIGHT" ? ["check"] : ["check", "retry"]
+	if (p.state === "unconfirmed") return p.code === "IN_FLIGHT" || p.code === "MINED_UNREAD" ? ["check"] : ["check", "retry"]
 	return []
 }
 

@@ -1192,6 +1192,15 @@ describe("settle", () => {
 		expect(writeContract).toHaveBeenCalledWith(expect.objectContaining({ chain }))
 	})
 
+	it("reads a wallet's answer that is no hash as a send that may be out, never as one that went nowhere", async () => {
+		const { c, state, l1, writeContract } = await world()
+		state.posted = true
+		const [t] = await exitTickets(c, {})
+		writeContract.mockImplementationOnce(async () => "0x12")
+		const err = await settle(c, t!, l1).catch((e: unknown) => e)
+		expect(err).toMatchObject({ code: "UNCERTAIN", l1TxHash: undefined })
+	})
+
 	it.each([
 		["success", "MINED_UNREAD"],
 		["reverted", "REVERTED"],

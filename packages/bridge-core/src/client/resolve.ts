@@ -1,9 +1,9 @@
 import { L1_LOG_WINDOW } from "@pp/l1-http"
 import type { Address, Hash, Hex, PublicClient } from "viem"
-import { BaseError, ContractFunctionRevertedError, decodeEventLog, getAbiItem, hexToBigInt, isHex, RawContractError } from "viem"
+import { BaseError, ContractFunctionRevertedError, decodeEventLog, getAbiItem, hexToBigInt, isHash, isHex, RawContractError } from "viem"
 import { bridgeMessageKey, type MessageEndpoints } from "@pp/bridge-spec/aztec"
 import { PROCESSOR_PORTAL_ABI } from "../factory-abi"
-import type { StaleRootCode } from "./errors"
+import { BridgeClientError, type StaleRootCode } from "./errors"
 import type { BridgeReceipt } from "./types"
 
 export type ResolverClient = Pick<
@@ -70,10 +70,12 @@ function bridgedLogs(c: ResolverClient, d: ResolverDeployment, nullifiers: reado
 
 type BridgedLog = Awaited<ReturnType<typeof bridgedLogs>>[number]
 
+/** @throws BridgeClientError `RPC_INCONSISTENT` for a log without a transaction hash, which no receipt may lack */
 function receiptOf(d: ResolverDeployment, log: BridgedLog) {
 	const { args } = decodeEventLog({ abi: [BRIDGED], data: log.data, topics: log.topics })
+	if (typeof log.transactionHash !== "string" || !isHash(log.transactionHash)) throw new BridgeClientError("RPC_INCONSISTENT")
 	const receipt: BridgeReceipt = {
-		l1TxHash: log.transactionHash as Hash,
+		l1TxHash: log.transactionHash,
 		portal: d.portal,
 		messageKey: args.messageKey,
 		leafIndex: args.leafIndex,

@@ -215,6 +215,7 @@ function BatchActions({ batch }: { batch: BatchRun }) {
 export function BatchFailure({ batch, failure }: { batch: BatchRun; failure: Failure | null }) {
 	const { bridge } = useApp()
 	const unsure = batch.picks.some((p) => pickActions(p).includes("retry"))
+	const unread = failure?.code !== "MINED_UNREAD" && batch.picks.some((p) => p.code === "MINED_UNREAD")
 	return (
 		<Callout tone="bad" title={batchTitle(batch, failure)} role="alert">
 			{failure ? (
@@ -223,6 +224,7 @@ export function BatchFailure({ batch, failure }: { batch: BatchRun; failure: Fai
 				</p>
 			) : null}
 			<RevertLine reason={failure?.reason} />
+			{unread ? <p className="mt-1">{messageOf("MINED_UNREAD")}</p> : null}
 			{unsure ? (
 				<>
 					<p className="mt-1">{messageOf("UNCERTAIN")}</p>

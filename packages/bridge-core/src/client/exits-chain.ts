@@ -32,6 +32,7 @@ import {
 	type Hex,
 	hexToBigInt,
 	isAddressEqual,
+	isHash,
 	numberToHex,
 	parseAbi,
 	type PublicClient,
@@ -641,15 +642,18 @@ export function exitReads(c: ExitContext): ExitReads<ExitProof> {
 /**
  * A collect's send. Awaited inside the try: a wallet client can throw before it returns a promise.
  * Anything but the user's no and a send that went nowhere (`neverSent`) may follow a broadcast, so it is
- * `UNCERTAIN`. A send read as never made can be repeated: the portal pays each ticket once, so a wrong
- * reading costs a reverted transaction's gas.
+ * `UNCERTAIN`, and so is an answer that is no hash. A send read as never made can be repeated: the portal
+ * pays each ticket once, so a wrong reading costs a reverted transaction's gas.
  */
 export async function walletSend(write: () => Promise<Hash>): Promise<Hash> {
+	let hash: unknown
 	try {
-		return await write()
+		hash = await write()
 	} catch (e) {
 		throw walletRefusal(e) ?? neverSent(e) ?? new BridgeClientError("UNCERTAIN", innermostSource(e))
 	}
+	if (typeof hash !== "string" || !isHash(hash)) throw new BridgeClientError("UNCERTAIN")
+	return hash
 }
 
 /** The portal's settle calldata for a ready ticket, as a direct settle sends it. */

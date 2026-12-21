@@ -40,6 +40,13 @@ export const GONE: ReadonlySet<PoolNoteStatus> = new Set(["spent", "exiting", "e
 
 const isOpen = (r: BridgeRecordView) => typeof r.step !== "object" && r.step !== "claimed"
 
+/** A record bridge-core read as our own successful transaction whose event it did not see yet. */
+const isUnread = (r: BridgeRecordView) => typeof r.step === "object" && r.step.error === "MINED_UNREAD"
+
+/** The RPC's answer for a record's hash; an unread record's transaction is our own, mined. */
+const txOf = (r: BridgeRecordView, txs: ReadonlyMap<Hash, L1TxState>): L1TxState | undefined =>
+	isUnread(r) ? "mined" : r.l1TxHash ? txs.get(r.l1TxHash) : undefined
+
 /** What an open record's attempt is on chain: a bridge to follow, pending at the RPC, unconfirmed, or beaten to its note. */
 export type PriorKind = "bridge" | "in-flight" | "uncertain" | "consumed"
 
@@ -72,10 +79,10 @@ export function reconcile(
 	const open = { "in-flight": new Map<bigint, BridgeRecordView>(), uncertain: new Map<bigint, BridgeRecordView>() }
 	const sending = new Map<bigint, BridgeRecordView>()
 	const consumed: BridgeRecordView[] = []
-	for (const r of records.filter(isOpen)) {
+	for (const r of records.filter((x) => isOpen(x) || isUnread(x))) {
 		const seen = recovered.find((x) => x.id === r.id)
 		const note = notes.get(r.nullifier)
-		const kind = classify(verified(r, seen), r.l1TxHash ? txs.get(r.l1TxHash) : undefined, isUnspent(note))
+		const kind = classify(verified(r, seen), txOf(r, txs), isUnspent(note))
 		if (kind === "bridge") bridges.push(seen ?? r)
 		else if (kind === "consumed") consumed.push(r)
 		// Only our own mined hash gets here without its note, and nothing keys it until its event shows.

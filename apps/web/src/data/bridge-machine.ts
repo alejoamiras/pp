@@ -244,7 +244,8 @@ const PHASE_OF: Record<PlainStep, Phase> = {
 /** A record read back from the session: its step is the chain's, so it replaces what the page assumed. */
 function fromRecord(s: BridgeMachine, record: BridgeRecordView): BridgeMachine {
 	if (!isError(record.step)) return { ...s, record, step: record.step, phase: PHASE_OF[record.step], failure: null }
-	const code = (record.step.error === "REVERTED" ? "REVERTED" : "UNKNOWN") satisfies UiCode
+	const { error } = record.step
+	const code = (error === "REVERTED" || error === "MINED_UNREAD" ? error : "UNKNOWN") satisfies UiCode
 	const failure: Failure = { code, during: "submitted", offer: offerFor(code), ...(record.l1TxHash ? { l1TxHash: record.l1TxHash } : {}) }
 	return { ...s, record, step: { error: code }, phase: "failed", failure }
 }

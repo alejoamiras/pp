@@ -268,6 +268,13 @@ describe("a bridge of several notes", () => {
 		expect(p.control.state().sent.l1).toBe(0)
 	})
 
+	test("a run stopped by one note's earlier transaction leaves the other picks open without that note's code", async () => {
+		const p = await page()
+		p.control.failNext("submit", "MINED_UNREAD")
+		await p.bridge(200n * USDC)
+		expect(p.picks().map((x) => [x.state, x.code])).toEqual(Array(3).fill(["open", undefined]))
+	})
+
 	test("a mined revert leaves every pick open, each offering Send the rest", async () => {
 		const p = await page()
 		p.control.failNext("send", "REVERTED")
@@ -329,6 +336,23 @@ describe("a bridge of several notes", () => {
 		expect(p.machine().notices.at(-1)).toEqual({ kind: "refused", code: "RPC_FAILED" })
 		expect(messageOf("RPC_FAILED")).toMatch(/this step sent nothing/)
 		expect(p.picks()[0]?.state).toBe("unconfirmed")
+		// A record core read as gone through, unread, stays so: Check again only, with its hash.
+		const tx = `0x${"ab".repeat(32)}` as const
+		const unread: BridgeRecordView = {
+			id: "unread",
+			nullifier: nullifierOf(first.note),
+			recipient: ACCOUNTS.aztec,
+			amount: first.amount,
+			l1TxHash: tx,
+			step: { error: "MINED_UNREAD" },
+		}
+		vi.spyOn(p.session, "records").mockResolvedValueOnce([unread])
+		await p.driver.checkPick(first, ACCOUNTS.aztec, p.dispatch, p.signal)
+		expect([p.picks()[0]?.code, p.picks()[0]?.l1TxHash, pickActions(p.picks()[0] as BatchPick)]).toEqual([
+			"MINED_UNREAD",
+			tx,
+			["check"],
+		])
 
 		// The retry is today's: one Submit of the pick's note, at its amount, with the override.
 		const submit = vi.spyOn(p.session, "submit")
