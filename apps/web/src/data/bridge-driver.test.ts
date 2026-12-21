@@ -980,6 +980,15 @@ describe("the bridge driver", () => {
 		},
 	)
 
+	// Fails if a Send again stopped where no retry mends it puts back the stop it was pressed from, whose Send again that
+	// stop says not to try.
+	test("a Send again stopped before its handoff where no retry mends it keeps that stop, offering nothing", async () => {
+		const h = harness({ submitThrows: new BridgeFailure("SIGNER_UNTRUSTED") })
+		h.session.records = vi.fn(async () => [])
+		await h.submit(INPUT, { acceptUncertain: true })
+		expect([h.machine().failure?.code, h.machine().failure?.offer, h.machine().notices]).toEqual(["SIGNER_UNTRUSTED", "none", []])
+	})
+
 	test("a Send again stopped before its handoff shows the open send at once, and frees the note while the reading is out", async () => {
 		const h = harness({ submitThrows: new BridgeFailure("SPONSOR_SHORT") })
 		const open: BridgeRecordView = { id: "r0", nullifier: NOTE.commitment + 1n, recipient: RECIPIENT, amount: 70n, step: "submitted" }

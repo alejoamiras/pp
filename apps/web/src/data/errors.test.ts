@@ -11,6 +11,7 @@ import {
 	providerCode,
 	REFUSAL_SHAPES,
 	UI_CODES,
+	type UiCode,
 	WALLET_REFUSAL_MESSAGES,
 } from "./errors"
 
@@ -101,13 +102,12 @@ describe("the page's sentences", () => {
 	// Fails typecheck if a sentence that depends on the page can be worded without one: by its code, or by a code typed
 	// only as any code.
 	test("messageOf takes no code whose sentence depends on the page", () => {
-		const held: (typeof UI_CODES)[number] = "WAIT_FINALITY"
 		// @ts-expect-error a code whose sentence depends on the page
 		const literal = () => messageOf("WAIT_FINALITY")
 		// @ts-expect-error a code typed only as any code
-		const typed = () => messageOf(held)
+		const typed = (held: UiCode) => messageOf(held)
 		expect([typeof literal, typeof typed]).toEqual(["function", "function"])
-		expect(anyPageMessageOf(held)).toBe(pageMessageOf(held, { exits: false, sends: false, requests: false }))
+		expect(anyPageMessageOf("WAIT_FINALITY")).toBe(pageMessageOf("WAIT_FINALITY", { exits: false, sends: false, requests: false }))
 	})
 
 	// Fails if a page that offers exits loses the withdrawal from these sentences, or one that offers none gains it.

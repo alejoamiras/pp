@@ -10,7 +10,7 @@ import { type Address, type Hash, type Hex, isAddressEqual } from "viem"
 import type { AztecAddress, BridgeRecordView, PoolNoteView } from "./stack-types"
 import type { Refusal } from "./actions"
 import type { BatchPick, BatchRun, BridgedPick, BridgeEvent, Drift, Failure, PickPatch } from "./bridge-machine"
-import { NO_RETRY, offerFor, RESUBMITS, readyChunk } from "./bridge-machine"
+import { halted, NO_RETRY, offerFor, RESUBMITS, readyChunk } from "./bridge-machine"
 import { claimsPerTx } from "./chunks"
 import { BridgeFailure, claimedOf, codeOf, isUserRejection, isWalletRefusal, NothingSent, type UiCode } from "./errors"
 import { parseAztecAddress } from "./parse"
@@ -565,9 +565,17 @@ const ABOUT_EARLIER: ReadonlySet<UiCode> = new Set(["UNCERTAIN", "IN_FLIGHT", "C
 
 type Failed = Extract<BridgeEvent, { type: "failed" }>
 
-/** A Send again that stopped before its handoff, on a screen it still owns, for a reason of its own run. */
+/**
+ * A Send again that stopped before its handoff, on a screen it still owns, for a reason of its own run. A halted stop
+ * is not one: it stands, since the stop it was pressed from would offer the Send again it says not to try.
+ */
 const resendStopped = (flags: Flags, run: RunState, signal: AbortSignal, e: BridgeEvent): e is Failed =>
-	flags.acceptUncertain === true && !run.handedOff && !signal.aborted && e.type === "failed" && !ABOUT_EARLIER.has(e.failure.code)
+	flags.acceptUncertain === true &&
+	!run.handedOff &&
+	!signal.aborted &&
+	e.type === "failed" &&
+	!ABOUT_EARLIER.has(e.failure.code) &&
+	!halted(e.failure)
 
 /**
  * After a Send again stopped before its handoff, which sent nothing: Check again's reading of the note,

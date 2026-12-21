@@ -1081,18 +1081,51 @@ describe("a bridge of several notes whose claim no retry mends", () => {
 		app.control.failNext("send", "COPIED")
 		await submit(app)
 		await app.user.click(await screen.findByRole("button", { name: "Send the 2 unsent notes" }))
-		const alert = await screen.findByRole("alert")
-		await within(alert).findByText(messageOf("SIGNER_UNTRUSTED"))
-		const halted = within(alert).getByTestId("batch-halted").textContent
-		expect(halted).toBe(
-			"This page sends and claims nothing more of this bridge. Its notes marked Not sent stay in the pool, and its bridged notes not claimed stay on Aztec; this browser keeps their records.",
+		const alert = () => within(screen.getByRole("alert"))
+		await waitFor(() => alert().getByText(messageOf("SIGNER_UNTRUSTED")))
+		await waitFor(() => expect([B, C].map((n) => pickRow(n).getByText(/^Not sent/).textContent)).toEqual(["Not sent", "Not sent"]))
+		expect(alert().getByTestId("batch-halted").textContent).toBe(
+			"This page sends and claims nothing more of this bridge. Its notes marked Not sent stay in the pool. Its bridged notes stay unclaimed, and can be picked up again from your Ethereum signature and the chain.",
 		)
 		act(() => app.control.advance(6))
 		await waitFor(() => expect(pickRow(A).getByText("Ready to claim")).toBeDefined())
-		within(alert).getByText(messageOf("SIGNER_UNTRUSTED"))
+		alert().getByText(messageOf("SIGNER_UNTRUSTED"))
 		expect(screen.queryByTestId("batch-actions")).toBeNull()
-		expect(within(alert).queryAllByRole("button", { name: /^(Claim|Send)/ })).toEqual([])
+		expect(alert().queryAllByRole("button", { name: /^(Claim|Send)/ })).toEqual([])
 		expect([submits, app.control.state().sent.l1, app.control.state().sent.aztec]).toEqual([2, 1, 0])
+	})
+
+	// Fails if a halt beside unconfirmed notes offers their Send again, or drops what is unconfirmed about them along with
+	// the warning about sending twice.
+	test("a claim stopped for an enclave the app does not trust beside unconfirmed notes leaves only their Check again", async () => {
+		const untrusted = sessionWith((session) => ({
+			...(session.batch ? { batch: { ...session.batch, claim: () => Promise.reject(new BridgeFailure("SIGNER_UNTRUSTED")) } } : {}),
+		}))
+		const app = await home(storeWith(B60, C40), untrusted)
+		await openMain(app, "200")
+		app.control.failNext("send", "COPIED")
+		await submit(app)
+		act(() => app.control.advance(6))
+		await waitFor(() => expect(buttonsOf(screen.getByTestId("batch-actions"))).toEqual(["Claim 1 note", "Send the 2 unsent notes"]))
+		app.control.failNext("send", "LOST")
+		await app.user.click(screen.getByRole("button", { name: "Send the 2 unsent notes" }))
+		await waitFor(() =>
+			expect([B, C].map((n) => pickRow(n).getByText("Unconfirmed").textContent)).toEqual(["Unconfirmed", "Unconfirmed"]),
+		)
+		await app.user.click(screen.getByRole("button", { name: "Claim 1 note" }))
+		const alert = () => within(screen.getByRole("alert"))
+		await waitFor(() => alert().getByText(messageOf("SIGNER_UNTRUSTED")))
+		expect(alert().getByTestId("batch-halted").textContent).toBe(
+			"This page sends and claims nothing more of this bridge. Its bridged notes stay unclaimed, and can be picked up again from your Ethereum signature and the chain. Check again only reads, and sends nothing.",
+		)
+		alert().getByText(messageOf("UNCERTAIN"))
+		expect(alert().queryByText(UNCERTAIN_WORST_CASE)).toBeNull()
+		for (const n of [B, C])
+			expect(buttonsOf(screen.getAllByTestId("pick-row").find((r) => r.dataset.note === n.toString()) as HTMLElement)).toEqual([
+				"Check again",
+			])
+		expect(screen.queryByTestId("batch-actions")).toBeNull()
+		expect(app.control.state().sent).toEqual({ l1: 1, aztec: 0 })
 	})
 })
 

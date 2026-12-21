@@ -219,19 +219,16 @@ function BatchActions({ batch, withheld, stopped }: { batch: BatchRun; withheld:
 }
 
 /**
- * What a halted batch stopped, and what stays where, said only of the notes known to be so: one whose claim is out or
- * unread may be claimed already, and its row says so.
+ * What a halted batch stopped, and where its notes stand, said only of the notes known to be so: one whose claim is out
+ * or unread may be claimed already, and its row says so. A bridge's record may be this browser's or read back from the
+ * chain, so the line rests on what holds for both.
  */
 function haltedLine(picks: readonly BatchPick[], withheld: boolean): string {
-	const unsent = picks.some((p) => p.state === "open")
 	const unclaimed = picks.some((p) => p.state === "bridged" && (p.claim === "waiting" || p.claim === "ready"))
-	const stays = [
-		...(unsent ? ["its notes marked Not sent stay in the pool"] : []),
-		...(unclaimed ? ["its bridged notes not claimed stay on Aztec; this browser keeps their records"] : []),
-	].join(", and ")
 	return [
 		"This page sends and claims nothing more of this bridge.",
-		...(stays ? [`${stays.charAt(0).toUpperCase()}${stays.slice(1)}.`] : []),
+		...(picks.some((p) => p.state === "open") ? ["Its notes marked Not sent stay in the pool."] : []),
+		...(unclaimed ? ["Its bridged notes stay unclaimed, and can be picked up again from your Ethereum signature and the chain."] : []),
 		...(picks.some((p) => pickActions(p, withheld).includes("check")) ? ["Check again only reads, and sends nothing."] : []),
 	].join(" ")
 }
@@ -247,7 +244,8 @@ export function BatchFailure({ batch, failure }: { batch: BatchRun; failure: Fai
 	const say = usePageMessage()
 	const withheld = unattributed(batch.picks, failure)
 	const stopped = halted(failure)
-	const unsure = !stopped && batch.picks.some((p) => pickActions(p, withheld).includes("retry"))
+	// A halt keeps what is unconfirmed about a note, and drops only the warning that goes with its Send again.
+	const unsure = batch.picks.some((p) => pickActions(p, withheld).includes("retry"))
 	const unread = failure?.code !== "MINED_UNREAD" && batch.picks.some((p) => p.code === "MINED_UNREAD")
 	// A pick that holds the stop's transaction shows its hash; otherwise the stop does.
 	const ownHash = batch.picks.some((p) => holdsStop(p, failure))
@@ -266,12 +264,8 @@ export function BatchFailure({ batch, failure }: { batch: BatchRun; failure: Fai
 			{failure && !ownHash ? <MinedTx code={failure.code} hash={failure.l1TxHash} /> : null}
 			<RevertLine reason={failure?.reason} />
 			{unread ? <p className="mt-1">{messageOf("MINED_UNREAD")}</p> : null}
-			{unsure ? (
-				<>
-					<p className="mt-1">{messageOf("UNCERTAIN")}</p>
-					<p className="mt-1 font-semibold">{UNCERTAIN_WORST_CASE}</p>
-				</>
-			) : null}
+			{unsure ? <p className="mt-1">{messageOf("UNCERTAIN")}</p> : null}
+			{unsure && !stopped ? <p className="mt-1 font-semibold">{UNCERTAIN_WORST_CASE}</p> : null}
 			<div className="mt-2">
 				<PickRows picks={batch.picks} extra={(p) => <PickActions pick={p} batch={batch} withheld={withheld} stopped={stopped} />} />
 			</div>
