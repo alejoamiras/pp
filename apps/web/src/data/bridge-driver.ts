@@ -1036,10 +1036,13 @@ function rereadPick(st: State, pick: BatchPick, found: Found): PickPatch {
 	const unread: PickPatch = { note: pick.note, state: "bridged", record: pick.record, claim: "unread" }
 	if (found.kind === "consumed") return unread
 	// The pick was verified bridged to its recipient at its amount; a record of the note to another, or at
-	// another amount, is an earlier attempt's, and a claim of a receipt it did not show is another bridge's.
+	// another amount, is an earlier attempt's, and a claim or a revert of a receipt it did not show is another
+	// bridge's: a revert has no message, so it reopens only a pick shown without one, and only while the note is unspent.
 	const seen = "record" in found ? (found.record as BridgeRecordView) : null
-	const elsewhere = seen?.step === "claimed" && !shows(pick.record.receipt, seen.receipt)
-	const other = seen !== null && (seen.recipient !== pick.record.recipient || seen.amount !== pick.record.amount || elsewhere)
+	const reverted = found.kind === "closed" && typeof found.record.step === "object" && found.record.step.error === "REVERTED"
+	const elsewhere = (seen?.step === "claimed" || reverted) && !shows(pick.record.receipt, seen?.receipt)
+	const spent = reverted && !found.unspent
+	const other = seen !== null && (seen.recipient !== pick.record.recipient || seen.amount !== pick.record.amount || elsewhere || spent)
 	return other ? unread : foundPick(st, found, pick.note)
 }
 

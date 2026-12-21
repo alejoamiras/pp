@@ -6,9 +6,11 @@ import {
 	type BridgeMachine,
 	bridgeReducer,
 	type Failure,
+	holdsBridges,
 	initialBridge,
 	MAX_NOTICES,
 	offerFor,
+	showsBridge,
 } from "./bridge-machine"
 import type { Attempt } from "./ports"
 
@@ -216,4 +218,16 @@ describe("the bridge machine", () => {
 		expect(failed({ ...record({ error: "REVERTED" }), l1TxHash })).toStrictEqual({ ...reverted, l1TxHash })
 		expect(failed(record({ error: "REVERTED" }))).toStrictEqual(reverted)
 	})
+})
+
+// Fails if Open or Claim together on a listed bridge returns to a screen holding its id under another receipt, as
+// after a reorganisation replaced the bridge the screen was opened on.
+test("the screen holds a listed bridge only under the row's receipt", () => {
+	const message = (n: string) => ({ l1TxHash: `0x${n.repeat(32)}`, messageKey: `0x${n.repeat(32)}` }) as BridgeRecordView["receipt"]
+	const row = (n: string) => ({ id: "r1", receipt: message(n) })
+	const record = { id: "r1", nullifier: 9n, recipient, amount: 5n, step: "mined", receipt: message("a1") } as BridgeRecordView
+	const single: BridgeMachine = { ...initialBridge, record }
+	const batch = { ...initialBridge, batch: { picks: [{ note: 1n, amount: 5n, state: "bridged", record }] } } as unknown as BridgeMachine
+	expect([showsBridge(single, row("a1")), showsBridge(single, row("a2")), showsBridge(batch, row("a2"))]).toEqual([true, false, false])
+	expect([holdsBridges(batch, [row("a1")]), holdsBridges(batch, [row("a2")])]).toEqual([true, false])
 })

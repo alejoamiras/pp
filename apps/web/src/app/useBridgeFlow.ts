@@ -17,6 +17,7 @@ import type { ClaimSet } from "../data/bridge-group"
 import { type BatchPick, type BridgeEvent, type BridgeMachine, bridgeReducer, initialBridge, offerFor } from "../data/bridge-machine"
 import { BridgeFailure, type UiCode } from "../data/errors"
 import type { Session } from "../data/ports"
+import { receiptKey } from "../data/receipt"
 import type { SendLock } from "../data/send-lock"
 import { screenMode } from "../data/screen"
 import type { DataSource } from "../data/source"
@@ -198,8 +199,8 @@ interface BatchDeps {
 	fresh(): AbortSignal
 	send: Send
 	settled(): void
-	/** Notes whose claim wait started in this run; `fresh` clears it, and Check again takes its pick's note out. */
-	following: RefObject<Set<bigint>>
+	/** The picks (`followKey`) whose claim wait started in this run; `fresh` clears it, and Check again takes its pick out. */
+	following: RefObject<Set<string>>
 	setPicking(picking: boolean): void
 	/** The context the driver would freeze now, from the store it reads. */
 	shownNow(): ShownContext
@@ -236,15 +237,39 @@ function useSubmitMain({ driver, dispatch, setSubject, run, settled, setPicking,
 	)
 }
 
-/** Waits on each pick a batch bridged once its run settles, and never twice for one note in a run. */
-function useFollowBatch({ driver, dispatch, machine, run, following }: BatchDeps) {
+/** A pick as one claim wait: its note and the receipt it shows, so a pick read again under another is waited on anew. */
+export const followKey = (p: BatchPick): string => `${p.note} ${p.record?.receipt ? receiptKey(p.record.receipt) : ""}`
+
+/**
+ * Waits on each pick a batch bridged once its run settles, never twice for one pick and receipt in a run. A wait's
+ * answers reach a pick only while it still shows the receipt waited on: one read since under another has its own.
+ */
+export function useFollowBatch({
+	driver,
+	dispatch,
+	machine,
+	run,
+	following,
+}: Pick<BatchDeps, "driver" | "dispatch" | "machine" | "run" | "following">) {
 	const batch = machine.batch
+	const latest = useRef(batch)
+	latest.current = batch
 	useEffect(() => {
 		if (!driver || !batch || batch.running) return
-		const waiting = batch.picks.filter((p) => p.state === "bridged" && p.claim === "waiting" && !following.current.has(p.note))
+		const waiting = batch.picks.filter((p) => p.state === "bridged" && p.claim === "waiting" && !following.current.has(followKey(p)))
 		if (waiting.length === 0) return
-		for (const p of waiting) following.current.add(p.note)
-		void driver.followBatch(waiting, dispatch, run.current.signal, batch.readBack === true)
+		const keys = new Map(waiting.map((p) => [p.note, followKey(p)]))
+		for (const key of keys.values()) following.current.add(key)
+		const stands = (note: bigint) => {
+			const now = latest.current?.picks.find((p) => p.note === note)
+			return now !== undefined && followKey(now) === keys.get(note)
+		}
+		const answers: Dispatch = (e) => {
+			if (e.type !== "picks") return dispatch(e)
+			const picks = e.picks.filter((u) => stands(u.note))
+			if (picks.length > 0) dispatch({ ...e, picks })
+		}
+		void driver.followBatch(waiting, answers, run.current.signal, batch.readBack === true)
 	}, [driver, dispatch, batch, run, following])
 }
 
@@ -279,7 +304,7 @@ function useBatch(deps: BatchDeps) {
 		/** Check again for one unconfirmed pick, or one whose wait failed, which `useFollowBatch` then waits on again; reads only. */
 		checkPick: useCallback(
 			(pick: BatchPick) => {
-				following.current.delete(pick.note)
+				following.current.delete(followKey(pick))
 				return onBatch((d, b, signal) => d.checkPick(pick, b.recipient, dispatch, signal))
 			},
 			[onBatch, dispatch, following],
@@ -369,7 +394,7 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 	const [subject, setSubject] = useState<BridgeSubject | null>(null)
 	const [picking, setPicking] = useState(false)
 	const run = useRef(new AbortController())
-	const following = useRef(new Set<bigint>())
+	const following = useRef(new Set<string>())
 	const driver = useDriver(deps)
 	const { preflight, checkedFor } = usePreflight(driver, dispatch, run)
 	// The driver's `context` is this same `live.context` (`useDriver`).

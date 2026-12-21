@@ -7,6 +7,7 @@ import type { Address, Hash, Hex } from "viem"
 import type { AztecAddress, BridgeRecordView, BridgeStep, StaleRootCode } from "./stack-types"
 import type { UiCode } from "./errors"
 import type { Attempt } from "./ports"
+import { sameRecord } from "./receipt"
 
 export type UiStep = "preparing" | BridgeStep
 export type PlainStep = Exclude<UiStep, { error: string }>
@@ -390,4 +391,19 @@ const HANDLERS: Handlers = {
 export function bridgeReducer(s: BridgeMachine, e: BridgeEvent): BridgeMachine {
 	const handle = HANDLERS[e.type] as (s: BridgeMachine, e: BridgeEvent) => BridgeMachine
 	return handle(s, e)
+}
+
+type ListedBridge = Pick<BridgeRecordView, "id" | "receipt">
+
+/** Whether the screen shows the listed bridge `r` already, as its record or a batch pick, under the row's receipt. */
+export const showsBridge = (m: BridgeMachine, r: ListedBridge): boolean =>
+	sameRecord(m.record, r) || m.batch?.picks.some((p) => sameRecord(p.record, r)) === true
+
+/**
+ * Whether the batch screen holds every one of `rows` as a bridge, each under its receipt; a pick still unconfirmed
+ * there would hide that it has bridged since.
+ */
+export const holdsBridges = (m: BridgeMachine, rows: readonly ListedBridge[]): boolean => {
+	const shown = m.batch?.picks.filter((p) => p.state === "bridged" || p.state === "claimed") ?? []
+	return rows.every((r) => shown.some((p) => sameRecord(p.record, r)))
 }

@@ -1,4 +1,4 @@
-import type { BridgeReceipt } from "./stack-types"
+import type { BridgeReceipt, BridgeRecordView } from "./stack-types"
 
 /** What names one claimable message: its transaction, and the Inbox message key, which commits to its leaf. */
 export type ReceiptId = Pick<BridgeReceipt, "l1TxHash" | "messageKey">
@@ -12,3 +12,9 @@ export const receiptKey = (r: ReceiptId): string => `${r.l1TxHash.toLowerCase()}
  */
 export const shows = (shown: ReceiptId | undefined, read: ReceiptId | undefined): boolean =>
 	shown === undefined || (read !== undefined && receiptKey(shown) === receiptKey(read))
+
+type Shown = Pick<BridgeRecordView, "id" | "receipt">
+
+/** Whether a screen's record is the listed `row`: the same record, and the row's receipt if it shows one. */
+export const sameRecord = (screen: Shown | null | undefined, row: Shown): boolean =>
+	screen !== null && screen !== undefined && screen.id === row.id && shows(row.receipt, screen.receipt)

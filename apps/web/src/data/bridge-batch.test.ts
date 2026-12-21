@@ -773,6 +773,45 @@ describe("a bridge of several notes", () => {
 		expect(p.picks()[0]?.record?.receipt).toEqual(message("a2"))
 	})
 
+	// Fails if a verified pick reopens, offering Send the rest of a note that bridged, on a journal revert read
+	// behind: of a transaction other than the receipt it showed, even with its note read unspent by a pool behind,
+	// or, for one shown without a receipt, of a spent note.
+	test("a failed chunk's pick read reverted stays bridged, unread, unless the revert is its own on an unspent note", async () => {
+		const p = await page()
+		await p.bridge(230n * USDC)
+		const following = p.driver.followBatch(p.picks(), p.dispatch, p.signal)
+		p.control.advance(6)
+		await following
+		const [a, b] = p.picks() as [BatchPick, BatchPick]
+		p.dispatch({ type: "picks", picks: [{ note: a.note, record: { ...(a.record as BridgeRecordView), receipt: message("a1") } }] })
+		let moved = false
+		const [listed, read, held] = [p.session.recover.bind(p.session), p.session.records.bind(p.session), p.session.notes.bind(p.session)]
+		vi.spyOn(p.session, "recover").mockImplementation(async (to) =>
+			(await listed(to)).map((v) => (v.id === a.record?.id ? { ...v, receipt: message("a1") } : v)),
+		)
+		vi.spyOn(p.session, "records").mockImplementation(async () =>
+			(await read()).map((v) => {
+				if (!moved || (v.id !== a.record?.id && v.id !== b.record?.id)) return v
+				const { receipt: _, ...rest } = v
+				return { ...rest, step: { error: "REVERTED" } }
+			}),
+		)
+		vi.spyOn(p.session, "notes").mockImplementation(async () =>
+			(await held()).map((n) => (moved && n.commitment === a.note ? { ...n, status: "approved" as const } : n)),
+		)
+		vi.spyOn(p.batchPort, "claim").mockImplementationOnce(async () => {
+			moved = true
+			throw new BridgeFailure("NOT_CLAIMABLE")
+		})
+		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
+		expect(p.picks().map((x) => [x.state, x.claim])).toEqual([
+			["bridged", "unread"],
+			["bridged", "unread"],
+			["bridged", "ready"],
+			["bridged", "ready"],
+		])
+	})
+
 	test("a claim chunk carries only the ready picks with no claim out, in one Aztec transaction", async () => {
 		const p = await page()
 		await p.bridge(230n * USDC)

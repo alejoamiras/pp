@@ -5,7 +5,7 @@ import { useLive } from "../../app/live"
 import { usePool } from "../../app/queries"
 import { useBridgeable } from "../../app/useBridgeable"
 import { awaitsApproval } from "../../data/bridge-driver"
-import { awaitsWallet, type BridgeMachine, claimOut } from "../../data/bridge-machine"
+import { awaitsWallet, type BridgeMachine, claimOut, holdsBridges, showsBridge } from "../../data/bridge-machine"
 import { claimSet, groupBridges } from "../../data/bridge-group"
 import type { BridgeRecordView, PoolNoteView } from "../../data/stack-types"
 import { codeOf, messageOf, UNCERTAIN_WORST_CASE } from "../../data/errors"
@@ -256,7 +256,7 @@ function BridgeRecordRow({ record: r, pool }: { record: BridgeRecordView; pool: 
 	const { source, bridge, go } = useApp()
 	const busy = useScreenBusy()
 	const m = bridge.machine
-	const onScreen = m.record?.id === r.id || m.batch?.picks.some((p) => p.record?.id === r.id) === true
+	const onScreen = showsBridge(m, r)
 	const open = () => {
 		if (!onScreen) bridge.resume(r, pool.noteOf.get(r.id) ?? null)
 		go("bridge")
@@ -308,11 +308,10 @@ function ClaimTogether({ pool }: { pool: PoolState }) {
 	const block = useBridgeBlock(pool.bridgeUnavailable) ?? (bridge.claimHeld ? messageOf("CLAIM_BUSY") : undefined)
 	const set = claimSet(pool.bridges, pool.noteOf, aztecAccount)
 	if (!set) return null
-	// Only as a bridge: a pick still unconfirmed there would hide that it has bridged since.
-	const shown = new Set(
-		bridge.machine.batch?.picks.flatMap((p) => (p.state === "bridged" || p.state === "claimed" ? [p.record?.id] : [])),
+	const onScreen = holdsBridges(
+		bridge.machine,
+		set.picks.map((p) => p.record),
 	)
-	const onScreen = set.picks.every((p) => shown.has(p.record.id))
 	return (
 		<ActionButton
 			variant="primary"
