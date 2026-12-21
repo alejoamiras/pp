@@ -34,7 +34,12 @@ label is the hub's private exit: Ethereum sees the payee and the amount but not 
 public calls do not name the Aztec account. These spends, the shield and the public withdrawal are
 paid by the SponsoredFPC. On the local stack
 (chain 31337 over a loopback RPC) the build can also send a bridge and collect an exit from anvil's
-dev account, so the demo needs no second wallet account. It is served by `serve`, which also serves
+dev account, so the demo needs no second wallet account. Only that build bundles an exit co-signer behind
+`#exit-cosigner`, the in-process signer with the well-known dev key. Every other stack build bundles
+`exit-cosigner.stub.ts` and closes **Withdraw to Ethereum** and **Leave to Ethereum** before any wallet
+request, with the reason in words: an exit's burn would land on Aztec with nothing to co-sign its settle.
+The connect request leaves them out, and Collect is closed with its own reason. The fixture builds
+simulate exits in memory. It is served by `serve`, which also serves
 the three proving files of each circuit the app proves, from `PP_CIRCUITS_DIR`, the pool checkout's
 circuit builds that the stack's CLI prints; they are never part of a build. Those are `transact_1x1`,
 the spend, and `deposit`, which `serve` leaves out for an operator's pool. `serve` refuses to start

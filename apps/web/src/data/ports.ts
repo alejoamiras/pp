@@ -657,4 +657,6 @@ export interface Deployment {
 	readonly claimS1?: true
 	/** The wallet's discovery is pinned to S1s; absent where it is not. */
 	readonly pin?: PinPolicy
+	/** The build bundles no exit co-signer, so it refuses every exit; absent where it bundles one. */
+	readonly noExitCosigner?: true
 }

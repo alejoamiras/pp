@@ -5,6 +5,7 @@ import { parseDeployment, requireSections } from "@pp/testnet/schema"
 import { pinnedToken } from "@pp/testnet/token-pins"
 import { afterAll, describe, expect, test, vi } from "vitest"
 import { scratchDir } from "../../scripts/proc"
+import { bundlesExitCosigner } from "./exit-cosigner"
 import { resolveSameOrigin } from "./same-origin"
 import { sponsoredFpcAddress } from "./sponsored-fpc"
 import { testnetTarget } from "./testnet"
@@ -101,6 +102,14 @@ describe("testnetTarget", { timeout: 60_000 }, () => {
 				FPC,
 			),
 		).rejects.toThrow(/mockAsp/)
+	})
+
+	// Fails if a testnet page offers exits, whose burn would land with nothing to co-sign the settle, before or after the
+	// page resolves its target.
+	test("bundles no exit co-signer, as built and as the page resolves it", async () => {
+		const t = await testnetTarget(FIXTURE, {}, FPC)
+		expect(bundlesExitCosigner(t)).toBe(false)
+		expect(bundlesExitCosigner(resolveSameOrigin(t, "http://localhost:28600"))).toBe(false)
 	})
 
 	test("resolves in the page to a manifest the adapters accept", async () => {
