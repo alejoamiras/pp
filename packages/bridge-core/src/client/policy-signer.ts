@@ -43,7 +43,7 @@ const REFUSAL_WORDS: Record<string, string> = {
 	BUSY: "the enclave signer is busy; try again in a moment",
 	UNAVAILABLE: "the enclave signer could not reach its chain; try again in a moment",
 	CAP_REACHED:
-		"this deposit has reached the enclave signer's limit for now, so it can't be claimed right now. Nothing was sent and your deposit is still yours: only you can claim it. Try again within an hour",
+		"this deposit has reached the enclave signer's limit for now, so it can't be claimed right now. Nothing was sent and your deposit is still yours: only you can claim it. Try again in an hour",
 }
 
 /**

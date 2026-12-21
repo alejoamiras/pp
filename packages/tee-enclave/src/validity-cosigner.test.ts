@@ -3,12 +3,14 @@ import type { ValidityBodyV1 } from "@pp/tee-policy/s1"
 
 import { describe, expect, it } from "vitest"
 
-import { COUNT_WINDOW_MS, MAX_DIGESTS_PER_NULLIFIER, ValidityCosigner } from "./cosigner"
+import { MAX_DIGESTS_PER_NULLIFIER, ValidityCosigner } from "./cosigner"
 import { Secp256k1Signer } from "./libsecp256k1-signer"
 import { SignatureBudget } from "./signature-budget"
 import { SignerWithBudget } from "./signer-with-budget"
 
 type Hex = `0x${string}`
+/** One hour, stated here so a changed window fails these tests. */
+const HOUR = 60 * 60 * 1000
 const word = (n: number): Hex => `0x${n.toString(16).padStart(64, "0")}`
 const upper = (h: Hex): Hex => `0x${h.slice(2).toUpperCase()}`
 const body = (nullifiers: Hex[], salt = 0): ValidityBodyV1 => ({
@@ -40,18 +42,49 @@ describe("ValidityCosigner", () => {
 	it("refuses a nullifier's fifth digest until an hour after its first, then opens a new hour from that signature", () => {
 		const { validity, clock } = cosigner(20)
 		const x = word(7)
-		for (let i = 0; i < MAX_DIGESTS_PER_NULLIFIER; i++) {
-			clock.now = i * 60_000
-			validity.sign(body([x], i))
+		const fill = (from: number, salt: number) => {
+			for (let i = 0; i < MAX_DIGESTS_PER_NULLIFIER; i++) {
+				clock.now = from + i * 60_000
+				expect(validity.sign(body([x], salt + i))).not.toBe("CAP_REACHED")
+			}
+			expect(validity.countOf(x)).toBe(MAX_DIGESTS_PER_NULLIFIER)
 		}
-		clock.now = COUNT_WINDOW_MS - 1
+		const first = 5 * 60_000 + 17
+		fill(first, 0)
+		clock.now = first + HOUR - 1
 		expect(validity.sign(body([x], 10))).toBe("CAP_REACHED")
-		clock.now = COUNT_WINDOW_MS
-		expect(validity.sign(body([x], 10))).not.toBe("CAP_REACHED")
+		const second = first + HOUR + 10_000
+		fill(second, 20)
+		for (const at of [2 * HOUR, second + HOUR - 1]) {
+			clock.now = at
+			expect(validity.sign(body([x], 30))).toBe("CAP_REACHED")
+		}
+		clock.now = second + HOUR
+		expect(validity.sign(body([x], 30))).not.toBe("CAP_REACHED")
 		expect(validity.countOf(x)).toBe(1)
-		for (let i = 1; i < MAX_DIGESTS_PER_NULLIFIER; i++) validity.sign(body([x], 10 + i))
-		clock.now = 2 * COUNT_WINDOW_MS - 1
-		expect(validity.sign(body([x], 20))).toBe("CAP_REACHED")
+	})
+
+	it("counts each nullifier of a body in its own window: a capped one refuses the body and moves nothing, an open one keeps its start", () => {
+		const { validity, clock, budget } = cosigner(30)
+		const [a, b, c, d] = [word(21), word(22), word(23), word(24)]
+		validity.sign(body([b], 0))
+		validity.sign(body([d], 1))
+		const t1 = HOUR + 1_000
+		clock.now = t1
+		for (let i = 0; i < MAX_DIGESTS_PER_NULLIFIER; i++) validity.sign(body([a], 10 + i))
+		validity.sign(body([c], 20))
+		const left = budget.remaining()
+		expect(validity.sign(body([a, b], 30))).toBe("CAP_REACHED")
+		expect([validity.countOf(a), validity.countOf(b), budget.remaining()]).toEqual([MAX_DIGESTS_PER_NULLIFIER, 0, left])
+
+		const t2 = t1 + 30 * 60_000
+		clock.now = t2
+		expect(validity.sign(body([c, d], 40))).not.toBe("CAP_REACHED")
+		expect([validity.countOf(c), validity.countOf(d)]).toEqual([2, 1])
+		clock.now = t1 + HOUR
+		expect([validity.countOf(c), validity.countOf(d)]).toEqual([0, 1])
+		clock.now = t2 + HOUR
+		expect(validity.countOf(d)).toBe(0)
 	})
 
 	it("answers a body it signed again for nothing and counts nothing, at the cap and after the hour", () => {
@@ -61,7 +94,7 @@ describe("ValidityCosigner", () => {
 		for (let i = 1; i < MAX_DIGESTS_PER_NULLIFIER; i++) validity.sign(body([x], i))
 		const left = budget.remaining()
 		expect(validity.sign(body([x], 0))).toEqual(first)
-		clock.now = COUNT_WINDOW_MS
+		clock.now = HOUR
 		expect(validity.sign(body([x], 0))).toEqual(first)
 		expect([budget.remaining(), validity.countOf(x)]).toEqual([left, 0])
 	})
@@ -81,6 +114,16 @@ describe("ValidityCosigner", () => {
 		for (const n of [1, 2, 1, 3]) validity.sign(body([word(n)], n * 10 + validity.countOf(word(n))))
 		expect(validity.size.nullifiers).toBe(2)
 		expect([validity.countOf(word(1)), validity.countOf(word(2)), validity.countOf(word(3))]).toEqual([2, 0, 1])
+	})
+
+	it("keeps a live count when another nullifier of the same body pushes it out of a full map", () => {
+		const { validity } = cosigner(20, 2)
+		const [a, b, c] = [word(1), word(2), word(3)]
+		for (let i = 0; i < MAX_DIGESTS_PER_NULLIFIER - 1; i++) validity.sign(body([a], i))
+		validity.sign(body([b], 10))
+		validity.sign(body([c, a], 20))
+		expect([validity.countOf(a), validity.countOf(b), validity.countOf(c)]).toEqual([MAX_DIGESTS_PER_NULLIFIER, 0, 1])
+		expect(validity.sign(body([a], 30))).toBe("CAP_REACHED")
 	})
 
 	it("signs no body that requires no nullifier", () => {

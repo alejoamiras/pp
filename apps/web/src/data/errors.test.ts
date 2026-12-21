@@ -172,9 +172,9 @@ describe("the page's sentences", () => {
 	})
 
 	// Fails if the signer's limit reads as lasting until its next key: the enclave counts a note's attempts by the hour.
-	test("a deposit at the signer's limit is told nothing was sent and to try again within an hour", () => {
+	test("a deposit at the signer's limit is told nothing was sent and to try again in an hour", () => {
 		const words = messageOf("SIGNER_CAP_REACHED")
-		expect(words).toMatch(/Nothing was sent.*still yours.*Try again within an hour\.$/s)
+		expect(words).toMatch(/Nothing was sent.*still yours.*Try again in an hour\.$/s)
 		expect(words).not.toMatch(/key/)
 	})
 

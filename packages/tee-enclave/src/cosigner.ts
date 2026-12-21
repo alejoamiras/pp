@@ -63,22 +63,26 @@ export const MAX_DIGESTS_PER_NULLIFIER = 4
 
 /**
  * How long a nullifier's count lasts, from the first signature it counts: the first signature after that starts a new
- * count. So at most `MAX_DIGESTS_PER_NULLIFIER` per window, at most twice that in any span of this length (the end of
- * one window and the start of the next), and no more than `MAX_DIGESTS_PER_NULLIFIER` per hour over time.
+ * count. While the nullifier's entry is kept (an evicted one starts again from zero, see `NULLIFIER_COUNTS_MAX`), that
+ * is at most `MAX_DIGESTS_PER_NULLIFIER` per window, at most twice that in any span of this length (the end of one
+ * window and the start of the next), and no more than `MAX_DIGESTS_PER_NULLIFIER` per hour over time.
  */
 export const COUNT_WINDOW_MS = 60 * 60 * 1000
 
 /**
  * Nullifiers whose count is kept, least recently signed evicted first: about 250 bytes each, near 66 MB. An evicted
- * nullifier's count starts again from zero, within its window or not. Only a new signature adds counts (the memo answers a repeat), so evicting
- * one takes this many newer nullifiers in bodies the policy passed, at least 4,096 signatures of the budget.
+ * nullifier's count starts again from zero, within its window or not. Only a new signature adds counts (the memo
+ * answers a repeat), so evicting one takes this many newer nullifiers in bodies the policy passed, at least 4,096
+ * signatures of the budget.
  */
 export const NULLIFIER_COUNTS_MAX = 262_144
 
-/** Sets `key` as `map`'s newest entry, then drops the oldest entries past `max`. */
-function setNewest<V>(map: Map<string, V>, key: string, value: V, max: number): void {
-	map.delete(key)
-	map.set(key, value)
+/** Sets every entry as `map`'s newest, in order, then drops the oldest entries past `max`. */
+function setNewest<V>(map: Map<string, V>, entries: readonly (readonly [string, V])[], max: number): void {
+	for (const [key, value] of entries) {
+		map.delete(key)
+		map.set(key, value)
+	}
 	for (const oldest of map.keys()) {
 		if (map.size <= max) break
 		map.delete(oldest)
@@ -89,9 +93,9 @@ function setNewest<V>(map: Map<string, V>, key: string, value: V, max: number): 
  * The enclave's only validity signer, on the main thread beside `SettleCosigner`, with which it shares one budget. A
  * repeat of a body gets the first answer and spends nothing, for as long as the key lives: the memo keeps one entry per
  * signature, about 230 bytes each, so the budget bounds it, near 230 MB at `MAX_SIGNATURES_PER_KEY`. A body is signed
- * only while each of its required nullifiers is under `MAX_DIGESTS_PER_NULLIFIER`; the check and the count happen in
- * the same synchronous step as the signature, and only for a body the policy passed, so a request it refuses never
- * takes a nullifier's slot.
+ * only while each of its required nullifiers is under `MAX_DIGESTS_PER_NULLIFIER` in its current window; the check and
+ * the count happen in the same synchronous step as the signature, and only for a body the policy passed, so a request
+ * it refuses never takes a nullifier's slot.
  */
 export class ValidityCosigner {
 	/** Digest to signature; the signer is the one key's, so it is not stored. */
@@ -128,13 +132,17 @@ export class ValidityCosigner {
 		if (known) return { signer, signature: known }
 		const nullifiers = [...new Set(body.requiredNullifiers.map((n) => n.toLowerCase()))]
 		const at = this.now()
-		if (nullifiers.some((n) => (this.#live(n, at)?.count ?? 0) >= MAX_DIGESTS_PER_NULLIFIER)) return "CAP_REACHED"
+		const live = nullifiers.map((n) => this.#live(n, at))
+		if (live.some((c) => (c?.count ?? 0) >= MAX_DIGESTS_PER_NULLIFIER)) return "CAP_REACHED"
 		const signature = this.signer.sign(Buffer32.fromString(digest)).toString() as Hex
 		this.#memo.set(digest, signature)
-		for (const n of nullifiers) {
-			const c = this.#live(n, at)
-			setNewest(this.#counts, n, c ? { count: c.count + 1, since: c.since } : { count: 1, since: at }, this.countsMax)
-		}
+		// Every count is read before any is written, and the map is trimmed once after: an eviction cannot restart a
+		// count of this same body.
+		const next = nullifiers.map((n, i) => {
+			const c = live[i]
+			return [n, c ? { count: c.count + 1, since: c.since } : { count: 1, since: at }] as const
+		})
+		setNewest(this.#counts, next, this.countsMax)
 		return { signer, signature }
 	}
 

@@ -141,7 +141,7 @@ describe("the policy signer client", () => {
 	})
 
 	it("says in plain words what a refusal leaves the user to do, and names any other code as it is", () => {
-		expect(refusalWords("CAP_REACHED")).toMatch(/nothing was sent.*still yours.*try again within an hour$/is)
+		expect(refusalWords("CAP_REACHED")).toMatch(/nothing was sent.*still yours.*try again in an hour$/is)
 		expect(refusalWords("CAP_REACHED")).not.toMatch(/key/)
 		expect(refusalWords("ARCHIVE_UNPROVEN")).toMatch(/try again/)
 		expect(refusalWords("S2_S1_MISSING")).toBe("S2_S1_MISSING")
