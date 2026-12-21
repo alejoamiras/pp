@@ -13,8 +13,9 @@ const SANDBOX_ASP_REGISTRY_SALT = new Fr(1n)
 
 /**
  * Deploys the registry with `l2.from` as admin, poster and birth intake and `LOCAL_ASP` as its key and window, or adopts
- * the one a kept chain already holds at that address. An address commits to the class, salt and constructor arguments,
- * so anything found there is this registry; `deployGeneration` then checks its class and class-update lock.
+ * the one a kept chain already holds at that address. The address commits to the class, salt and constructor arguments,
+ * but an instance published without running its constructor sits there too: this checks neither initialization nor the
+ * class-update lock, so a caller must (`deployGeneration` does, before any send).
  */
 export async function ensureSandboxAspRegistry(l2: L2Ctx): Promise<Address> {
 	const args = [l2.from, l2.from, l2.from, ...localAspArgs()]
