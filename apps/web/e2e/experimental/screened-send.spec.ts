@@ -140,12 +140,12 @@ test("sends part of a bridged label to the other account under the ASP's signed 
 	await expect(dialog).toContainText("was not signed for this bridge")
 	expect(await asked(), "a record the ASP did not sign reaches no seal, consent or send in the wallet").toEqual(claimedOnly)
 	await unroute()
-	await dialog.getByRole("button", { name: "Close" }).click()
 	step("refused under a record the ASP did not sign")
 
+	// The refused dialog keeps its form, so the user's retry is a second Send from it, under the bot's live record.
 	await expect.poll(async () => holds(await latestRecord(s), note.label), { timeout: WAIT.listed, intervals: [5_000] }).toBe(true)
 	step("record holds the label")
-	await sendFromLabel()
+	await dialog.getByRole("button", { name: "Send", exact: true }).click()
 	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })
 	step("screened send sent")
 	expect(await asked(), "the wallet built, approved and sent the transfer once").toEqual({
