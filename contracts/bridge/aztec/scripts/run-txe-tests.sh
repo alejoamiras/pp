@@ -65,14 +65,35 @@ if [ -z "${TXE_PORT:-}" ]; then
 fi
 TXE_PKG_DIR="$here/txe-server"
 TXE_PID=""
+TXE_TMP=""
 
-# Tear down ONLY the server this script started. A run that reused a caller-supplied port leaves
-# that server alone; `pkill -f txe` would kill another agent's oracle mid-suite.
+# The server keeps its stores (shared contracts, each session's world state and contracts), the
+# simulator's sockets and the native logs under its TMPDIR, and deletes a store only when a session
+# closes it; its SIGTERM and SIGINT handlers exit without closing any. So each server this script
+# starts gets its own TMPDIR, and cleanup removes it once that server has exited.
+#
+# Tear down ONLY the server this script started, and only its TMPDIR. A run that reused a
+# caller-supplied port leaves that server alone; `pkill -f txe` would kill another agent's oracle
+# mid-suite. Every command tolerates failure: this also runs from the EXIT trap under `set -e`.
 cleanup() {
-  [ -n "$TXE_PID" ] && kill "$TXE_PID" 2>/dev/null
+  if [ -n "$TXE_PID" ]; then
+    kill "$TXE_PID" 2>/dev/null || true
+    for _ in $(seq 1 50); do kill -0 "$TXE_PID" 2>/dev/null || break; sleep 0.1; done
+    kill -KILL "$TXE_PID" 2>/dev/null || true
+    wait "$TXE_PID" 2>/dev/null || true
+    TXE_PID=""
+  fi
+  if [ -n "$TXE_TMP" ]; then
+    rm -rf -- "$TXE_TMP" || true
+    TXE_TMP=""
+  fi
   return 0
 }
-trap cleanup EXIT INT TERM
+# An interrupt ends the script, and the EXIT trap cleans up once; a trap that only cleaned up would
+# let the script carry on and start another server.
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # ── 1. Rebuild the crate, then stage dependency artifacts into <crate>/target/ ──────
 # The build is reproducible: an unchanged source leaves the committed artifact byte-identical.
@@ -105,11 +126,16 @@ else
   # releasing it and the server binding it. Only an unpinned port may be re-picked — a caller
   # who named a port gets one attempt and a clear failure.
   started=0
+  txe_tmp_root="${XDG_CACHE_HOME:-$HOME/.cache}/pp/txe"
+  mkdir -p "$txe_tmp_root"
   for attempt in 1 2 3; do
     echo "starting TXE server on :$TXE_PORT (attempt $attempt) ..."
+    # Under ~/.cache, not the checkout: the simulator binds a unix socket in TMPDIR, and Linux caps a socket path at 108 bytes.
+    TXE_TMP="$(mktemp -d "$txe_tmp_root/run.XXXXXX")"
+    echo "TXE server temp dir: $TXE_TMP (removed when this script exits)"
     # NOTE: run under NODE, not bun — native lmdb bindings crash under bun. `exec` so $! is the
     # server itself rather than a subshell that exits and orphans it.
-    (cd "$TXE_PKG_DIR" && TXE_PORT="$TXE_PORT" NODE_OPTIONS="--max-old-space-size=8192" \
+    (cd "$TXE_PKG_DIR" && TMPDIR="$TXE_TMP" TXE_PORT="$TXE_PORT" NODE_OPTIONS="--max-old-space-size=8192" \
       exec node node_modules/@aztec-labs/txe/dest/bin/index.js > "$TXE_PKG_DIR/txe-$TXE_PORT.log" 2>&1) &
     TXE_PID=$!
     for _ in $(seq 1 60); do
