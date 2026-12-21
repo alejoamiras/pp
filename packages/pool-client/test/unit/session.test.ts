@@ -1,6 +1,6 @@
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
-import { L1_LOG_WINDOW, MAX_LOGS_BODY_BYTES } from "@pp/l1-http"
+import { L1_LOG_WINDOW } from "@pp/l1-http"
 import { createPublicClient, custom, encodeAbiParameters, http, type PublicClient, toEventSelector, toHex } from "viem"
 import { expect, it, onTestFinished } from "vitest"
 import { servedHeads } from "../../src/discovery.ts"
@@ -85,8 +85,8 @@ it("starts note discovery at the pool's deploy block, never at genesis, reading 
 	expect(widest).toBe(Number(L1_LOG_WINDOW))
 })
 
-/** A log answer one byte past `@pp/l1-http`'s cap on it, its length announced; never parsed. */
-const OVER_CAP_BODY = Buffer.alloc(MAX_LOGS_BODY_BYTES + 1)
+/** An answer one byte past `@pp/l1-http`'s 10 MiB cap on a range's logs; never parsed. */
+const OVER_CAP_BODY = Buffer.alloc(10 * 1024 * 1024 + 1)
 
 type LogRead = { address: string; topics: string; from: bigint; to: bigint; overCap: boolean }
 
@@ -121,7 +121,7 @@ async function logNode(head: bigint, answer: (read: LogRead) => object[] | "over
 			const logs = answer(read)
 			read.overCap = logs === "over-cap"
 			if (logs !== "over-cap") return reply({ result: logs })
-			res.writeHead(200, { "content-type": "application/json", "content-length": String(OVER_CAP_BODY.length) }).end(OVER_CAP_BODY)
+			res.writeHead(200, { "content-type": "application/json" }).end(OVER_CAP_BODY)
 		})
 	})
 	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r))
@@ -156,7 +156,7 @@ it("splits a log window answered over l1-http's cap, asking for each such range 
 
 const NOTE_TOPIC = toEventSelector("Note(bytes32,bytes)")
 
-it("a full block's logs always fit: discovery reads a block whose Note logs pass 10 MiB in one answer", async () => {
+it("a full block's logs always fit: discovery splits each range around a block whose Note logs pass 10 MiB, then reads the block in one answer", async () => {
 	const block = deployBlock + 7n
 	const note = (i: number) => ({
 		address: pool.poolVault,
@@ -174,8 +174,10 @@ it("a full block's logs always fit: discovery reads a block whose Note logs pass
 	const node = await logNode(deployBlock + 99n, (r) => (r.topics.includes(NOTE_TOPIC) && r.from <= block && block <= r.to ? notes : []))
 	const { sdk } = await sessionOn(createPublicClient({ transport: l1Transport(node.url, servedHeads()) }))
 	await expect(sdk.session.discoverNotes()).resolves.toEqual([])
-	const noteReads = node.reads.filter((r) => r.topics.includes(NOTE_TOPIC)).map((r) => [r.from, r.to])
-	expect(noteReads).toEqual([[deployBlock, deployBlock + 99n]])
+	const holding = node.reads.filter((r) => r.topics.includes(NOTE_TOPIC) && r.from <= block && block <= r.to)
+	expect(holding.length).toBeGreaterThan(1)
+	expect(holding.slice(0, -1).every((r) => r.to > r.from)).toBe(true)
+	expect(holding.map((r) => [r.from, r.to]).at(-1)).toEqual([block, block])
 }, 60_000)
 
 it("floors the SDK's rescan from block 0, taken when no ASP snapshot is served, at the deploy block", async () => {

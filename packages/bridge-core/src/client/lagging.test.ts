@@ -1,4 +1,4 @@
-import { boundedHttp, MAX_LOGS_BODY_BYTES } from "@pp/l1-http"
+import { boundedHttp } from "@pp/l1-http"
 import { rpcServers } from "@pp/l1-http/testing"
 import { createPublicClient, custom } from "viem"
 import { describe, expect, it, onTestFinished, vi } from "vitest"
@@ -121,7 +121,7 @@ it("reads an eth_getLogs answer over l1-http's cap once, and not as a lagging ba
 	let requests = 0
 	const url = await servers.serve((_, res) => {
 		requests++
-		res.writeHead(200, { "content-type": "application/json", "content-length": String(MAX_LOGS_BODY_BYTES + 1) }).write("{")
+		res.writeHead(200, { "content-type": "application/json", "content-length": String(11 * 1024 * 1024) }).write("{")
 	})
 	const client = createPublicClient({ transport: laggingTolerant(boundedHttp(url, { timeout: 10_000 }), 1), ccipRead: false })
 	const err = await client.getLogs({ fromBlock: 1n, toBlock: 1_000n }).catch((e: unknown) => e)

@@ -1,16 +1,18 @@
 import { type HttpTransport, http, ResponseBodyTooLargeError } from "viem"
 
-/** The cap on one answer's body, viem's own default, for every answer but a successful one to one `eth_getLogs` request. */
+/** The cap on one answer's body, viem's own default, for every answer but a successful one to a one-block `eth_getLogs`. */
 const MAX_BODY_BYTES = 10 * 1024 * 1024
 
 /**
- * The cap on a successful answer to one `eth_getLogs` request: a full block's logs always fit. A scan splits a range
- * down to one block on the over-cap answer below, so one block's answer must fit or the scan cannot finish. A log
- * costs at least 375 + 375·topics + 8·(data bytes) gas; its compact JSON spends 2 bytes per data byte, 69 per topic and
- * about 360 on its other fields. Of the events the scans here read, the one with the most JSON per gas is the pool
- * vault's `Note` with an empty `bytes` (two topics, 64 data bytes): 1,637 gas for 630 bytes. A block of G gas therefore
- * answers at most G·630/1,637 bytes, 77 MB at Sepolia's 200M. 128 MiB holds that with 74% to spare, and a full block
- * up to a 348M gas limit; past that it must grow.
+ * The cap on a successful answer to an `eth_getLogs` request for one block, named by `blockHash` or by equal hex
+ * `fromBlock` and `toBlock`: a full block's logs always fit. A wider range keeps 10 MiB, and a scan splits it on the
+ * over-cap answer below down to one block, so one block's answer must fit or the scan cannot finish. A log costs at
+ * least 375 + 375·topics + 8·(data bytes) gas; in compact JSON with geth's fields it spends 2 bytes per data byte, 69
+ * per topic and about 360 on the rest. Of the events the splitting scans read, the most JSON per gas comes from
+ * `LeafInserted` and `LeafUpdated` (one topic, 96 data bytes): 1,518 gas for about 630 bytes. A block of G gas therefore
+ * answers at most G·630/1,518 bytes, 83 MB at Sepolia's 200M, which 128 MiB holds with 60% to spare. The cap must grow
+ * if the gas limit passes 323M, if a scan reads an event with more JSON per gas or no topic filter, if an endpoint's
+ * JSON is not compact or adds fields to each log, or if LOG gas is repriced down.
  */
 export const MAX_LOGS_BODY_BYTES = 128 * 1024 * 1024
 
@@ -56,24 +58,34 @@ function clampRetryAfter(headers: Headers, maxS: number): Headers {
 }
 
 /**
- * What a successful `eth_getLogs` answer over the cap becomes: the JSON-RPC error a provider gives a log answer too
+ * What a successful `eth_getLogs` answer over `cap` becomes: the JSON-RPC error a provider gives a log answer too
  * large to send. viem does not retry it, and the pool SDK splits the range on it, which no error raised here could make
  * it do: the SDK tests errors by the classes of its own copy of viem.
  */
-const OVER_CAP_LOGS = {
-	code: -32602,
-	message: `eth_getLogs answer over the client's ${MAX_LOGS_BODY_BYTES / 1024 / 1024} MiB cap`,
+const overCapLogs = (cap: number) => ({ code: -32602, message: `eth_getLogs answer over the client's ${cap / 1024 / 1024} MiB cap` })
+
+/** A block number as viem's `http` sends it; a tag, which the node resolves, is not one. */
+const QUANTITY = /^0x[0-9a-f]{1,16}$/i
+
+/** Whether an `eth_getLogs` filter names one block: a `blockHash` alone, or equal hex `fromBlock` and `toBlock`. */
+function namesOneBlock(filter: unknown): boolean {
+	if (typeof filter !== "object" || filter === null) return false
+	const { blockHash, fromBlock, toBlock } = filter as { blockHash?: unknown; fromBlock?: unknown; toBlock?: unknown }
+	if (blockHash !== undefined) return typeof blockHash === "string" && fromBlock === undefined && toBlock === undefined
+	if (typeof fromBlock !== "string" || typeof toBlock !== "string") return false
+	return QUANTITY.test(fromBlock) && QUANTITY.test(toBlock) && BigInt(fromBlock) === BigInt(toBlock)
 }
 
-/** The id of `body` when it is one JSON-RPC 2.0 `eth_getLogs` request with a number or string id; else undefined. */
-function getLogsId(body: unknown): number | string | undefined {
+/** `body` read as one JSON-RPC 2.0 `eth_getLogs` request with a number or string id, else undefined. */
+function logsRequest(body: unknown): { id: number | string; oneBlock: boolean } | undefined {
 	if (typeof body !== "string") return undefined
 	try {
 		const req = JSON.parse(body) as unknown
 		if (typeof req !== "object" || req === null || Array.isArray(req)) return undefined
-		const { jsonrpc, method, id } = req as { jsonrpc?: unknown; method?: unknown; id?: unknown }
+		const { jsonrpc, method, id, params } = req as { jsonrpc?: unknown; method?: unknown; id?: unknown; params?: unknown }
 		if (jsonrpc !== "2.0" || method !== "eth_getLogs") return undefined
-		return typeof id === "number" || typeof id === "string" ? id : undefined
+		if (typeof id !== "number" && typeof id !== "string") return undefined
+		return { id, oneBlock: Array.isArray(params) && params.length === 1 && namesOneBlock(params[0]) }
 	} catch {
 		return undefined
 	}
@@ -137,10 +149,11 @@ async function readBody(
  * `fetch`, resolving only once the whole body is read. viem clears its request timeout when `fetch` resolves and reads
  * the body after it, so a body that stalls after its headers would hold the read, and every read queued behind it, for
  * good; read here, the body is inside that timeout, whose abort ends the read. A Retry-After past `maxRetryAfterS` is
- * clamped to it. A body past 10 MiB is refused, except a successful answer to one JSON-RPC 2.0 `eth_getLogs` request,
- * which may reach {@link MAX_LOGS_BODY_BYTES} and past that becomes a -32602 error answer with its id; the request is
- * read from a string `init.body`, as viem's `http` passes it. For a viem `http` that {@link boundedHttp} cannot build,
- * as another copy of viem's: its `fetchFn`, with any `maxResponseBodySize` of its own at least that cap.
+ * clamped to it. A body past 10 MiB is refused, but for a successful answer to one JSON-RPC 2.0 `eth_getLogs` request:
+ * its cap is {@link MAX_LOGS_BODY_BYTES} when the request names one block, and past its cap it becomes a -32602 error
+ * answer with the request's id. The request is read from a string `init.body`, as viem's `http` passes it. For a viem
+ * `http` that {@link boundedHttp} cannot build, as another copy of viem's: its `fetchFn`, with any `maxResponseBodySize`
+ * of its own at least {@link MAX_LOGS_BODY_BYTES}, and a timeout long enough to carry that many bytes.
  */
 export function boundedFetch(maxRetryAfterS = MAX_RETRY_AFTER_S) {
 	return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -151,26 +164,26 @@ export function boundedFetch(maxRetryAfterS = MAX_RETRY_AFTER_S) {
 			return new Response(null, meta)
 		}
 		// Only a successful answer can be the range's fault: an error status keeps the small cap and viem's backoff.
-		const logsId = res.ok ? getLogsId(init?.body) : undefined
-		const cap = logsId === undefined ? MAX_BODY_BYTES : MAX_LOGS_BODY_BYTES
+		const logs = res.ok ? logsRequest(init?.body) : undefined
+		const cap = logs?.oneBlock ? MAX_LOGS_BODY_BYTES : MAX_BODY_BYTES
 		try {
 			return new Response(await readBody(res as Response & { body: ReadableStream<Uint8Array> }, cap, init?.signal), meta)
 		} catch (e) {
-			if (logsId === undefined || !(e instanceof ResponseBodyTooLargeError)) throw e
-			return Response.json({ jsonrpc: "2.0", id: logsId, error: OVER_CAP_LOGS })
+			if (logs === undefined || !(e instanceof ResponseBodyTooLargeError)) throw e
+			return Response.json({ jsonrpc: "2.0", id: logs.id, error: overCapLogs(cap) })
 		}
 	}
 }
 
 /**
  * viem's `http` at `url` with every wait on an answer bounded: each attempt, its body included, within `timeout`; a body
- * within 10 MiB, or {@link MAX_LOGS_BODY_BYTES} for a successful `eth_getLogs` answer, refused on its announced length
- * before any of it is read; a retry's Retry-After within `maxRetryAfterS`. Every answer with a status in 200–599
- * reaches viem as viem's own fetch would have delivered it, so viem's errors and retries are unchanged, but for one: a
- * successful `eth_getLogs` answer over its cap reaches it as a -32602 error answer, which viem does not retry and a log
- * scan can split its range on. A read that never answers
- * fails after `retryCount + 1` timeouts and viem's backoff between them (about 4 × `timeout` + 1 s at the defaults); a
- * retry after an error answer that names a Retry-After waits up to `maxRetryAfterS` instead of the backoff.
+ * within 10 MiB, or {@link MAX_LOGS_BODY_BYTES} for a successful answer to a one-block `eth_getLogs`, refused on its
+ * announced length before any of it is read; a retry's Retry-After within `maxRetryAfterS`. Every answer with a status
+ * in 200–599 reaches viem as viem's own fetch would have delivered it, so viem's errors and retries are unchanged, but
+ * for one: a successful `eth_getLogs` answer over its cap reaches it as a -32602 error answer, which viem does not retry
+ * and a log scan can split its range on. A read that never answers fails after `retryCount + 1` timeouts and viem's
+ * backoff between them (about 4 × `timeout` + 1 s at the defaults); a retry after an error answer that names a
+ * Retry-After waits up to `maxRetryAfterS` instead of the backoff.
  *
  * Two limits. A per-request `signal` (viem's `request(args, { signal })`) replaces viem's timer, so such a read is
  * bounded by that signal alone. An answer whose status lies outside 200–599 cannot be rebuilt as a Response; it reaches

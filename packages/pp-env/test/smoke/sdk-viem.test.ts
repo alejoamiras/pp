@@ -2,7 +2,6 @@ import { expect, test } from "bun:test"
 import { readFileSync, realpathSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { MAX_LOGS_BODY_BYTES } from "@pp/l1-http"
 import { createWalletClient, getAddress, http, parseAbiItem, toEventSelector, toHex } from "viem"
 import { MerkleService, PoseidonHashService, ViemRPCInteractor } from "#ppv2/evm-sdk"
 import { privateKeyToAccount } from "viem/accounts"
@@ -27,8 +26,8 @@ const CAP = 250n
 type Answer = "served" | "refused" | "429" | "-32005" | "over-cap"
 type Stub = { tooMany?: number; retryAfter?: string; limitExceeded?: boolean; overCapWiderThan?: bigint; logs?: object[] }
 
-/** A log answer one byte past `@pp/l1-http`'s cap on it, its length announced; never parsed. */
-const OVER_CAP_BODY = new Uint8Array(MAX_LOGS_BODY_BYTES + 1)
+/** An answer one byte past `@pp/l1-http`'s 10 MiB cap on a range's logs; never parsed. */
+const OVER_CAP_BODY = new Uint8Array(10 * 1024 * 1024 + 1)
 
 /**
  * A JSON-RPC chain that refuses log ranges wider than {@link CAP} with -32602. It answers the first `tooMany` log
@@ -130,7 +129,7 @@ test("the SDK splits a refused log window until the node serves it, covering the
 	}
 })
 
-test("a full block's logs always fit: one block's answer past 10 MiB reaches the SDK whole, read once", async () => {
+test("a full block's logs always fit: the SDK splits a two-block answer past 10 MiB and reads each block whole", async () => {
 	const event = parseAbiItem("event Deposited(uint256 value)")
 	const log = (i: number) => ({
 		address: addr(1),
@@ -147,9 +146,14 @@ test("a full block's logs always fit: one block's answer past 10 MiB reaches the
 	const chain = cappedChain({ logs: Array.from({ length: count }, (_, i) => log(i)) })
 	try {
 		const { rpcInteractor } = await contractsOn(chain)
-		const read = rpcInteractor.getLogs({ address: addr(1), events: [event] as never, fromBlock: deployBlock, toBlock: deployBlock })
-		expect(await read).toHaveLength(count)
-		expect(chain.reads.map((r) => r.answer)).toEqual(["served"])
+		const to = deployBlock + 1n
+		const read = rpcInteractor.getLogsPaginated({ address: addr(1), events: [event] as never, fromBlock: deployBlock, toBlock: to })
+		expect(await read).toHaveLength(2 * count)
+		expect(chain.served).toEqual([
+			[deployBlock, to],
+			[deployBlock, deployBlock],
+			[to, to],
+		])
 	} finally {
 		await chain.stop()
 	}

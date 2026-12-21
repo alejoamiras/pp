@@ -26,20 +26,30 @@ const reads = createPublicClient({ transport: boundedHttp(rpcUrl, { timeout: 10_
 - `redirect`: `"error"` refuses every redirect before a request reaches its target; viem reads the refusal as an
   `HttpRequestError` and retries it. `fetch`'s own `"follow"` when absent.
 
-A body is capped at 10 MiB, viem's own default, except a successful answer to one `eth_getLogs` request, capped at
-128 MiB (`MAX_LOGS_BODY_BYTES`) so that a full block's logs always fit: its comment derives the figure from the gas
-limit, and it must grow with a gas limit past 348M. An announced `content-length` past the cap is refused before any of
-the body is read, and anything else past the cap is refused at the cap. An abort cancels the body read itself, whether or
-not the runtime closes the stream. Every answer with a status in 200–599 reaches viem as viem's own fetch would deliver
+A body is capped at 10 MiB, viem's own default, except a successful answer to a one-block `eth_getLogs` (below). An
+announced `content-length` past the cap is refused before any of the body is read, and anything else past the cap is
+refused at the cap. An abort cancels the body read itself, whether or not the runtime closes the stream. Every answer with a status in 200–599 reaches viem as viem's own fetch would deliver
 it, so viem's errors and retry rules are unchanged.
 
 One answer differs: a successful (2xx) `eth_getLogs` answer over its cap, to a single JSON-RPC 2.0 request with a
 number or string id, reaches viem as a `-32602` error answer carrying that id, the code a provider gives a log answer
 too large to send. viem does not retry it, so the oversized answer is fetched once, and the pool SDK splits the block
 range on it. The request is read from a string body, as viem's `http` sends it. An error status over the cap, a batch,
-any other method, a body that is not JSON-RPC 2.0 and an abort during the read are refused at 10 MiB, as before. A
-scanner that reads fixed windows fails on it as it failed on the refused body; the SDK halves the range until it fits,
-about log2(window) + 1 requests for a window whose single block holds the most (11 for a 1,000-block window).
+any other method, a body that is not JSON-RPC 2.0 and an abort during the read are refused as before. A scanner that
+reads fixed windows fails on it as it failed on the refused body.
+
+A full block's logs always fit: a request for one block, named by `blockHash` or by equal hex `fromBlock` and `toBlock`,
+gets a successful answer of up to 128 MiB (`MAX_LOGS_BODY_BYTES`); a wider range keeps 10 MiB. The SDK halves a range
+whose answer passes 10 MiB down to the block that fills it, about log2(window) + 1 requests deep (11 for a 1,000-block
+window). The constant's comment derives 128 MiB from the gas limit and lists what would make it grow. Reading such an
+answer takes time and memory:
+
+- Time: the attempt's `timeout` must carry the body. A full block at a 200M gas limit answers at most 83 MB, which needs
+  about 22 Mbit/s within pool-client's 30 s. On a slower link the read times out, which viem retries and the SDK does
+  not split.
+- Memory: one answer of 120 MiB peaked at 414 MiB above the baseline parsed and 656 MiB decoded under Node 24, and at
+  878 MiB and 1,133 MiB under Bun 1.4. A full block at 200M gas therefore costs up to about 0.7 GiB, and an answer at
+  the cap about 1.2 GiB. A runtime without that headroom fails the read, as every runtime failed it at 10 MiB.
 
 Wrappers that spread the transport (`laggingTolerant`, pool-client's `recordingHeads`) keep its `key`,
 `BOUNDED_HTTP_KEY`. Each caller pins its transport's key and timeout in a test. A wrapper that retries on its own
@@ -48,7 +58,9 @@ multiplies the bound: `laggingTolerant` retries a block read up to 3 more times.
 `boundedFetch(maxRetryAfterS?)` is the `fetch` that `boundedHttp` gives viem: body read and capped within the attempt's
 timeout, Retry-After clamped, an over-cap log answer turned into `-32602` as above. Pass it as `fetchFn` to a viem
 `http` that `boundedHttp` cannot build, such as one from another copy of viem; that transport keeps the `timeout` and
-`retryCount` its caller sets.
+`retryCount` its caller sets. Where its viem has `maxResponseBodySize`, set it to at least `MAX_LOGS_BODY_BYTES`, as
+`boundedHttp` does: viem applies that one cap, 10 MiB by default, to every answer `fetchFn` returns, and would refuse a
+full block's logs.
 
 ## Limits
 
