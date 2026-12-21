@@ -83,15 +83,28 @@ async function settleAtOn(m: Stack, t: ExitTicket, leafOf: ExitTicket): Promise<
 	return hash
 }
 
-/** One `ragequit` call per amount, all under `label` to `payee`, with one output seed and no fee payment. */
-async function ragequitCallsOn(m: Stack, payee: Address, label: bigint, amounts: readonly bigint[]): Promise<ExecutionPayload> {
+/** A ragequit's one part: an amount under its label. */
+export type RagequitPart = { label: bigint; amount: bigint }
+
+/** One `ragequit` call per part, in order, each under its own label to `payee`, with one output seed and no fee payment. */
+async function ragequitPartsOn(m: Stack, payee: Address, parts: readonly RagequitPart[]): Promise<ExecutionPayload> {
 	const hub = AztecAddress.fromStringUnsafe(m.bridge.hub)
 	const token = AztecAddress.fromStringUnsafe(m.bridge.token)
 	const calls = await Promise.all(
-		amounts.map((a) => callPayload(tokenBridgeHubArtifact, hub, "ragequit", [token, EthAddress.fromString(payee), a, new Fr(label)])),
+		parts.map((p) =>
+			callPayload(tokenBridgeHubArtifact, hub, "ragequit", [token, EthAddress.fromString(payee), p.amount, new Fr(p.label)]),
+		),
 	)
 	return withOneOutputSeed(mergeExecutionPayloads(calls), token)
 }
+
+/** One `ragequit` call per amount, all under `label` to `payee`, with one output seed and no fee payment. */
+const ragequitCallsOn = (m: Stack, payee: Address, label: bigint, amounts: readonly bigint[]): Promise<ExecutionPayload> =>
+	ragequitPartsOn(
+		m,
+		payee,
+		amounts.map((amount) => ({ label, amount })),
+	)
 
 /** The kit's reads and sends that need only the stack. */
 const reads = (m: Stack) => ({
@@ -99,6 +112,7 @@ const reads = (m: Stack) => ({
 	witness: (t: ExitTicket) => witnessOn(m, t),
 	settleAt: (t: ExitTicket, leafOf: ExitTicket) => settleAtOn(m, t, leafOf),
 	ragequitCalls: (payee: Address, label: bigint, amounts: readonly bigint[]) => ragequitCallsOn(m, payee, label, amounts),
+	ragequitParts: (payee: Address, parts: readonly RagequitPart[]) => ragequitPartsOn(m, payee, parts),
 })
 
 /** One exit file's setup on the attached stack: a device its hooks start and stop, and the fixtures its cases share. */
@@ -124,15 +138,15 @@ export function exitKit(name: string) {
 	const client = (): BridgeClient => clientWith(localCosigner(m))
 
 	/**
-	 * One owner's deposit of `deposit`, bridged as `values` to one fresh account, each bridge spending
+	 * One owner's deposit of `deposit`, bridged as `values` to `to`, or else to one fresh account, each bridge spending
 	 * the change of the one before, so every bridged note carries the deposit's label. Returns once
 	 * every bridge is claimable and the account is deployed, sponsored.
 	 */
-	async function bridged(deposit: bigint, values: readonly bigint[]) {
+	async function bridged(deposit: bigint, values: readonly bigint[], to?: Account) {
 		const o: Owner = await owner(m, seed, [deposit])
 		const session: BridgeSession = await sessionOf(m, o)
 		const c = client()
-		const holder: Account = await account(dev)
+		const holder: Account = to ?? (await account(dev))
 		const receipts: BridgeReceipt[] = []
 		let note = o.notes[0]!.commitment
 		for (const amount of values) {
@@ -143,7 +157,7 @@ export function exitKit(name: string) {
 			note = spend.change.commitment
 		}
 		for (const r of receipts) await c.waitClaimable(r)
-		await holder.deploy()
+		if (!to) await holder.deploy()
 		return { o, session, client: c, holder, receipts, label: o.notes[0]!.label }
 	}
 

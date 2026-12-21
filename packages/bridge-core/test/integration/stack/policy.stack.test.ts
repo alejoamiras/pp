@@ -32,7 +32,16 @@ import { rollupEndpointsOf } from "../../../src/generation-bindings"
 import { withOneOutputSeed } from "../../../src/output-seed"
 import { send, sender } from "./support/actors"
 import { exitKit, freshPayee, oneTransaction } from "./support/exit-kit"
-import { claimedWithS1, exitS1Signer, type PolicySigner, policySigner, ragequitWithS1, suiteSigner, withoutS1 } from "./support/policy-kit"
+import {
+	claimedWithS1,
+	exitS1Signer,
+	type PolicySigner,
+	policySigner,
+	ragequitRequestOf,
+	ragequitWithS1,
+	suiteSigner,
+	withoutS1,
+} from "./support/policy-kit"
 
 const k = exitKit("policy")
 let signer: PolicySigner
@@ -224,7 +233,46 @@ describe("the policy signer, out of process", () => {
 		})
 	})
 
-	it.todo("TP5 a label swap, and a ragequit under a label other than its input's, are refused S1")
+	it("TP5 a label swap, and a ragequit under a label other than its input's, are refused S1 before any signature", async () => {
+		await k.timed("TP5", async () => {
+			// One signature: if either refusal spent it, the honest request after them would be refused instead.
+			const capped = await policySigner(k.m, { signatureLimit: 1 })
+			try {
+				const a = await claimedWithS1(k, signer, 100n, [40n])
+				const b = await claimedWithS1(k, signer, 100n, [30n], a.holder)
+				expect(b.label).not.toBe(a.label)
+				const { request } = await ragequitRequestOf(k, {
+					holder: a.holder,
+					notes: [...a.notes, ...b.notes],
+					payee: freshPayee(),
+					parts: [
+						{ label: a.label, amount: 10n },
+						{ label: b.label, amount: 10n },
+					],
+				})
+				// Each change keeps its own label, so every label balances: 40 = 10 + 30 and 30 = 10 + 20.
+				expect(request.outputs.map((o) => [o.label.toBigInt(), o.value]).sort()).toEqual(
+					[
+						[a.label, 30n],
+						[b.label, 20n],
+					].sort(),
+				)
+				const other = (label: Fr) => new Fr(label.toBigInt() === a.label ? b.label : a.label)
+				const [first, ...rest] = request.exits
+				const mislabelled = {
+					...request,
+					exits: [{ ...first!, parts: first!.parts.map((p) => ({ ...p, label: other(p.label) })) }, ...rest],
+				}
+				const swapped = { ...request, outputs: request.outputs.map((o) => ({ ...o, label: other(o.label) })) }
+				// Both still sum to 70 across labels; only per-label conservation tells them apart.
+				expect(await capped.signValidity(mislabelled)).toEqual({ ok: false, error: "S1_UNBALANCED" })
+				expect(await capped.signValidity(swapped)).toEqual({ ok: false, error: "S1_UNBALANCED" })
+				expect((await capped.signValidity(request)).ok).toBe(true)
+			} finally {
+				await capped.close()
+			}
+		})
+	})
 	it("TP6 a zero-input request is refused S1, and a repeated or replayed request spends no budget", async () => {
 		await k.timed("TP6", async () => {
 			// Two signatures: the third distinct body ends the key, so the second's success shows what came before it spent.
