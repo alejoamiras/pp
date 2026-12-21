@@ -85,7 +85,14 @@ it("waits at most its bound on a retry's Retry-After, however long the answer na
 
 it("answers as viem's own fetch does for an error status with a body, a body that is not JSON, no body (204, 205, 304), and one past the cap", async () => {
 	const MiB = 1024 * 1024
-	const NO_BODY: Record<string, number> = { "/empty": 204, "/reset": 205, "/not-modified": 304 }
+	// The last two announce a length past the cap, on which viem's own fetch refuses them.
+	const NO_BODY: Record<string, [number, Record<string, string>?]> = {
+		"/empty": [204],
+		"/reset": [205],
+		"/not-modified": [304],
+		"/empty-announced": [204, { "content-length": String(11 * MiB) }],
+		"/not-modified-announced": [304, { "content-length": String(11 * MiB) }],
+	}
 	const url = await servers.serve(({ id, path }, res) => {
 		if (path === "/ok") return answerBlock(res, id)
 		if (path === "/down") return void res.writeHead(503, { "content-type": "text/plain", "retry-after": "2" }).end("upstream down")
@@ -98,7 +105,8 @@ it("answers as viem's own fetch does for an error status with a body, a body tha
 		if (path === "/announced")
 			return void res.writeHead(200, { "content-type": "application/json", "content-length": String(11 * MiB) }).write("{")
 		if (path === "/large") return void res.writeHead(200, { "content-type": "application/json" }).write("x".repeat(10 * MiB + 1))
-		res.writeHead(NO_BODY[path] ?? 204).end()
+		const [status, headers] = NO_BODY[path] ?? [204]
+		res.writeHead(status, headers).end()
 	})
 	const outcome = (transport: Transport) =>
 		reader(transport)
@@ -115,7 +123,19 @@ it("answers as viem's own fetch does for an error status with a body, a body tha
 				}),
 			)
 	const outcomes = []
-	for (const path of ["/ok", "/down", "/rpc-error", "/text", "/empty", "/reset", "/not-modified", "/announced", "/large"]) {
+	for (const path of [
+		"/ok",
+		"/down",
+		"/rpc-error",
+		"/text",
+		"/empty",
+		"/reset",
+		"/not-modified",
+		"/announced",
+		"/large",
+		"/empty-announced",
+		"/not-modified-announced",
+	]) {
 		const viems = await outcome(http(`${url}${path}`, { retryCount: 0 }))
 		expect(await outcome(boundedHttp(`${url}${path}`, { timeout: 10_000, retryCount: 0 })), path).toEqual(viems)
 		outcomes.push(viems)
@@ -128,6 +148,8 @@ it("answers as viem's own fetch does for an error status with a body, a body tha
 		"result",
 		"result",
 		"HttpRequestError",
+		"ResponseBodyTooLargeError",
+		"ResponseBodyTooLargeError",
 		"ResponseBodyTooLargeError",
 		"ResponseBodyTooLargeError",
 	])
