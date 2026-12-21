@@ -36,7 +36,7 @@ import { exitKit, freshPayee, oneTransaction } from "./support/exit-kit"
 import {
 	claimedWithS1,
 	exitS1Signer,
-	finalizedReads,
+	payerRecordingFinalized,
 	idleWithFreshProof,
 	provenCheckpointAt,
 	type PolicySigner,
@@ -388,7 +388,7 @@ describe("the policy signer, out of process", () => {
 	})
 	it.skipIf(!k.m.bridge.signer)(
 		"TP8 the client's own settle of a policy-signed ragequit, right after a proof L1 has not finalized, asks the policy signer once, for the archive L1 has finalized, and the portal pays",
-		async ({ onTestFinished }) => {
+		async () => {
 			await k.timed("TP8", async () => {
 				const { client, holder, label, notes } = await claimedWithS1(k, signer, 100n, [30n])
 				const payee = freshPayee()
@@ -429,19 +429,17 @@ describe("the policy signer, out of process", () => {
 					},
 				}
 				// The payer's only co-signer is the counted policy one; the dev key is not on this registry (AP2).
-				const l1 = await finalizedReads(k.m)
-				onTestFinished(l1.close)
-				const payer = k.clientWith(counted, l1.url)
+				const { payer, served, record } = payerRecordingFinalized(k.m, counted)
 				await readyFor(k.m, payer, ticket)
 				await idleWithFreshProof(k.m)
-				l1.served.length = 0
+				record()
 				const tx = await payer.settle(ticket, await sender(k.m))
 				expect({ calls, asked, sent }).toEqual({ calls: 1, asked: ["signed"], sent: ["cosignSettle"] })
-				// The request was built at a header L1 answered for its finalized tag during this settle, and names the
-				// checkpoint proven there: the archive the signer's host checks, not the newest proof's.
+				// The request was built at a header the payer's reader was answered for L1's finalized tag during this settle,
+				// and names the checkpoint proven there: the archive the signer's host checks, not the newest proof's.
 				expect(built).toHaveLength(1)
 				const [{ req, at }] = built as [(typeof built)[number]]
-				expect(l1.served).toContainEqual(at)
+				expect(served).toContainEqual(at)
 				expect(req.checkpointNumber).toBe(await provenCheckpointAt(k.m, at.number))
 				expect(await k.balanceOf(payee)).toBe(30n)
 				expect(await client.exitStatus(ticket)).toBe("settled")
