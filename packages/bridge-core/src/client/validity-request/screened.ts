@@ -4,8 +4,8 @@ import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { BlockHeader } from "@aztec-labs/stdlib/tx"
-import type { LabelPath } from "@pp/bridge-spec"
-import type { AspLiveness, AspMembership, CreatedNote, SpentNote, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
+import { exitContentV1, type LabelPath } from "@pp/bridge-spec"
+import type { AspLiveness, AspMembership, CreatedNote, ExitEntry, SpentNote, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
 import {
 	effectsOf,
 	inRange,
@@ -24,6 +24,11 @@ import { type WitnessNode, witnessAt } from "./witness"
 export type ScreenedRequestInput = {
 	/** The protected outputs the simulation reports (`outputsOf`): the recipients' notes and the spender's change. */
 	outputs: readonly CreatedNote[]
+	/**
+	 * One screened exit per `exit_private` (one part) or `exit_private_pair` (two parts) call, in message order; none,
+	 * the default, for a transaction that sends no message.
+	 */
+	exits?: readonly ExitEntry[]
 	/** The block header the simulation used; each spend's `creation` must be proven at it (`creationOf`). */
 	anchor: BlockHeader
 	simulated: SimulatedEffects
@@ -34,14 +39,18 @@ export type ScreenedRequestInput = {
 	asp: { liveness: AspLiveness; paths: ReadonlyMap<bigint, LabelPath> }
 }
 
+/** The hub's message content for each of `exits`, in order: one message per exit, for the sum of its parts. */
+const contentsOf = (exits: readonly ExitEntry[]): bigint[] =>
+	exits.map((e) => exitContentV1({ payee: e.payee, amount: e.parts.reduce((sum, p) => sum + p.amount, 0n) }))
+
 const memberOf = (label: bigint, p: LabelPath): AspMembership => ({
 	label: new Fr(label),
 	path: { index: p.index, depth: p.depth, siblings: p.siblings.map((s) => new Fr(s)) },
 })
 
 /**
- * The request for the S1 of a screened transaction that sends no L2→L1 message: it spends `spends` and writes
- * `o.outputs`. Each spend is a note its owner holds, resolved by the caller with its `nhkM` and its creation proven at
+ * The request for the S1 of a screened transaction: it spends `spends`, writes `o.outputs` and sends `o.exits`. Each
+ * spend is a note its owner holds, resolved by the caller with its `nhkM` and its creation proven at
  * `o.anchor` (`creationOf`).
  *
  * The ASP part carries `o.asp.liveness` and one member per distinct label of the spends, in the order the spends first
@@ -50,12 +59,13 @@ const memberOf = (label: bigint, p: LabelPath): AspMembership => ({
  *
  * The builder checks what only the client sees, the simulation, by the rules the policy holds the transaction to when
  * a later spend proves one of its outputs: each spend's nullifier is among the transaction's past its first, each
- * output is held once among its note hashes (`spendsAmong`, `outputsHeldOnce`), and it sends no L2→L1 message.
+ * output is held once among its note hashes (`spendsAmong`, `outputsHeldOnce`), and its L2→L1 messages are exactly the
+ * exits', in order.
  * Everything else is the policy's, which the builder runs on the request before returning it, so it returns only a
  * request the policy signs.
- * @throws ValidityRequestError `INPUT_INVALID` for a part the wire format refuses or out of its ranges, no spend, or a
- *   simulation that does not make each spend's nullifier once, holds an output at more than one index, or sends a
- *   message (naming no value);
+ * @throws ValidityRequestError `INPUT_INVALID` for a part the wire format refuses or out of its ranges (an exit of no
+ *   part among them), no spend, an exit not of kind `screened`, or a simulation that does not make each spend's
+ *   nullifier once, holds an output at more than one index, or sends other messages than the exits' (naming no value);
  *   `ASP_PATH_MISSING`; `PENDING_SPEND`;
  *   `POLICY_REFUSED` with the policy's code; `MESSAGE_NOT_IN_ANCHOR` and `NODE_INCONSISTENT` for the register
  *   witness; a failed node read throws as the node does
@@ -79,17 +89,19 @@ export async function screenedValidityRequest(
 			return path ? [memberOf(label, path)] : []
 		})
 		const asp = { liveness: o.asp.liveness, members }
-		const draft = { core, proof: unread, anchor, kind: "screened", spends: read, claims: [], outputs: o.outputs, exits: [], asp }
+		const exits = o.exits ?? []
+		const draft = { core, proof: unread, anchor, kind: "screened", spends: read, claims: [], outputs: o.outputs, exits, asp }
 		const unlisted = members.length < labels.length
 		return { wire: jsonStringify(draft), unlisted, anchor, registerKey, registerIndex, simulated: effectsOf(o.simulated) }
 	})
 	const draft = await parsed(wire)
-	// The policy refuses this too; refused here, it costs no node read.
-	if (!draft.spends.length) return fail("INPUT_INVALID")
+	// The policy refuses these too; refused here, they cost no node read.
+	// The wire format holds a pair to two parts, and an exit of none sums to an amount out of range.
+	if (!draft.spends.length || !draft.exits.every((e) => e.kind === "screened")) return fail("INPUT_INVALID")
 	if (unlisted) return fail("ASP_PATH_MISSING")
 	const token = AztecAddress.fromStringUnsafe(draft.core.token)
 	await inRange(async () => {
-		messagesSent([], simulated, draft.core)
+		messagesSent(contentsOf(draft.exits), simulated, draft.core)
 		await spendsAmong(draft.spends, simulated, token)
 		await outputsHeldOnce(draft.outputs, simulated, token)
 	})

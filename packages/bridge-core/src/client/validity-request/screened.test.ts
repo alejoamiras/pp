@@ -1,12 +1,12 @@
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
-import { aspLeaf, buildLeanImt, combinedPath, combineRoots, type LabelPath, POOL_SIDE } from "@pp/bridge-spec"
+import { aspLeaf, buildLeanImt, combinedPath, combineRoots, exitContentV1, type LabelPath, POOL_SIDE } from "@pp/bridge-spec"
 import { type AspRecordV1, aspRecordDigestV1 } from "@pp/bridge-spec/aztec/asp-record"
 import { assertLeanImtMemberOf } from "@pp/bridge-spec/lean-imt-path"
 import { type RagequitWorld, ragequitWorld } from "@pp/tee-policy/fixtures/ragequit-world"
 import { seededSigner } from "@pp/tee-policy/fixtures/synthetic"
-import type { AspLiveness, CreatedNote, SpentNote, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
+import type { AspLiveness, CreatedNote, ExitEntry, SpentNote, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../../artifacts"
 import { codeOf, errorOf, linkOf, nodeOver, type SideEffects, simulationOf, wire, yieldingFirst } from "../../test/spend-world"
@@ -39,6 +39,7 @@ const CLASSES = { hub: tokenBridgeHubArtifact, token: labelledTokenArtifact }
 const RECIPIENT = AztecAddress.fromStringUnsafe(`0x${"0e".repeat(31)}01`)
 const ASP_KEY = seededSigner("pp.fixture.asp.signer.v1")
 const CO_LABEL = 0xc01abe1n
+const PAYEE = `0x${"bb".repeat(20)}` as const
 
 /** The ASP's tree: the pool list holds the world's label among others, the birth list two labels of its own. */
 function aspOf(w: RagequitWorld) {
@@ -87,7 +88,13 @@ type Edit = Partial<ScreenedRequestInput> & { spends?: readonly SpentNote[]; nod
 async function build(w: RagequitWorld, edit: Edit = {}) {
 	const { spends = w.request.spends, outputs = transferOf(w), anchor = w.anchor, asp = aspOf(w) } = edit
 	const simulated = edit.simulated ?? (await simulationOf(w.core, { spends, outputs, contents: edit.messages ?? [] }))
-	return screenedValidityRequest(edit.node ?? nodeOver(w), await linkOf(w), spends, { outputs, anchor, simulated, asp })
+	return screenedValidityRequest(edit.node ?? nodeOver(w), await linkOf(w), spends, {
+		outputs,
+		anchor,
+		simulated,
+		asp,
+		exits: edit.exits,
+	})
 }
 
 const folds = (r: ValidityRequestV1, root: bigint) =>
@@ -346,6 +353,55 @@ describe("screenedValidityRequest", () => {
 		const pending = screenedValidityRequest(nodeOver(w), await linkOf(w), [spend], input)
 		kept.length = 0
 		expect(await codeOf(pending)).toBe("INPUT_INVALID")
+	})
+
+	it("carries an exit_private's and an exit_private_pair's exit, each one message for its parts' sum, which the policy signs", async () => {
+		policy.real = true
+		const tokenClass = (await getContractClassFromArtifact(labelledTokenArtifact)).id
+		const w = await ragequitWorld(CLASSES, { tokenClass, coOwner: true, coAccount: 0, coLabel: CO_LABEL })
+		const [mine, theirs] = [w.request.spends[0]!, w.coSpend!]
+		const change = (s: SpentNote, value: bigint, r: bigint): CreatedNote => ({
+			owner: s.owner.address,
+			label: s.label,
+			value,
+			randomness: new Fr(r),
+		})
+		const part = (s: SpentNote, amount: bigint) => ({ label: s.label, amount })
+		const one: ExitEntry = { kind: "screened", payee: PAYEE, parts: [part(mine, 25n)] }
+		const pair: ExitEntry = { kind: "screened", payee: PAYEE, parts: [part(mine, 25n), part(theirs, 10n)] }
+		const cases: [ExitEntry, SpentNote[], CreatedNote[], bigint][] = [
+			[one, [mine], [change(mine, 15n, 0x7e1n)], 25n],
+			[pair, [mine, theirs], [change(mine, 15n, 0x7e1n), change(theirs, 30n, 0x7e2n)], 35n],
+		]
+		for (const [exit, spends, outputs, amount] of cases) {
+			const messages = [() => exitContentV1({ payee: PAYEE, amount })]
+			const built = await build(w, { spends, outputs, exits: [exit], messages })
+			expect(await wire(built)).toEqual(await wire({ ...built, exits: [exit] }))
+			expect(built.exits).toHaveLength(1)
+		}
+	})
+
+	it("refuses an exit whose message the simulation does not send, one not screened, or one of no part, before the policy", async () => {
+		const w = await ragequitWorld(CLASSES)
+		const spend = w.request.spends[0]!
+		const outputs: CreatedNote[] = [{ ...w.request.outputs[0]!, value: 15n }]
+		const screened = (amount: bigint, parts = [{ label: spend.label, amount }]): ExitEntry => ({
+			kind: "screened",
+			payee: PAYEE,
+			parts,
+		})
+		const sent = (amount: bigint) => [() => exitContentV1({ payee: PAYEE, amount })]
+		const cases: [string, ExitEntry, (() => bigint)[]][] = [
+			["a message for another amount", screened(25n), sent(24n)],
+			["no message", screened(25n), []],
+			["a ragequit's exit, its message the screened one", { ...screened(25n), kind: "ragequit" }, sent(25n)],
+			["an exit of no part, its message for 0", screened(0n, []), sent(0n)],
+		]
+		const codes = await Promise.all(cases.map(([, exit, messages]) => codeOf(build(w, { outputs, exits: [exit], messages }))))
+		expect(Object.fromEntries(cases.map(([name], i) => [name, codes[i]]))).toEqual(
+			Object.fromEntries(cases.map(([name]) => [name, "INPUT_INVALID"])),
+		)
+		expect(policy.seen).toEqual([])
 	})
 
 	it("is signed by the policy for the compiled token's class, and refused S1_SCREENED_CLASS for another", async () => {
