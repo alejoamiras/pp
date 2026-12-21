@@ -402,7 +402,6 @@ export async function provenArchiveAt(
  */
 async function cosignFor(c: ExitContext, t: ExitTicket, w: ExitProof): Promise<Cosign> {
 	if (!c.cosigner) throw new BridgeClientError("COSIGNER_MISSING")
-	if ("cosignTicket" in c.cosigner) return c.cosigner.cosignTicket(t, w.at)
 	const { teeRegistry, checkpointNumber, archiveRoot } = await provenArchiveAt(c, w.at)
 	const messageHash = exitMessageHash(c.deployment, t).toString() as Hex
 	// The client names the exit id and message here, which only a blind local signer may accept: a policy signer
