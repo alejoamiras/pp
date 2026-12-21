@@ -218,7 +218,8 @@ describe("the deposit port", () => {
 		for (const value of [0n, -1n, 1.5 as unknown as bigint]) expect(await refusal(port.quote(value))).toBe("DEPOSIT_AMOUNT_INVALID")
 		expect(await refusal(port.prepare(5_001n))).toBe("DEPOSIT_ABOVE_MAXIMUM")
 		expect(c.reads.readContract).not.toHaveBeenCalled()
-		for (const p of [port.quote(9n), port.prepare(9n)]) expect(await refusal(p)).toBe("DEPOSIT_BELOW_MINIMUM")
+		// Each call starts when the loop reaches it: one started early can reject before it is awaited, unhandled.
+		for (const p of [() => port.quote(9n), () => port.prepare(9n)]) expect(await refusal(p())).toBe("DEPOSIT_BELOW_MINIMUM")
 		// A file with no bound caps nothing here; the entrypoint's minimum still holds.
 		expect((await c.port({ terms: { token: TOKEN, maxValue: null, listCaps: null } }).quote(1_000_000n)).fee).toBe(10_000n)
 		expect([c.prepareDeposit.mock.calls.length, c.sendTransaction.mock.calls.length]).toEqual([0, 0])
@@ -236,7 +237,7 @@ describe("the deposit port", () => {
 	] as const)("refuses when %s, before proving or sending", async (_, over, onChain) => {
 		const c = chain(onChain)
 		const port = c.port(over)
-		for (const p of [port.quote(1_000n), port.prepare(1_000n)]) expect(await refusal(p)).toBe("DEPOSIT_ASSET_MISMATCH")
+		for (const p of [() => port.quote(1_000n), () => port.prepare(1_000n)]) expect(await refusal(p())).toBe("DEPOSIT_ASSET_MISMATCH")
 		expect([c.prepareDeposit.mock.calls.length, c.sendTransaction.mock.calls.length]).toEqual([0, 0])
 	})
 
@@ -669,8 +670,8 @@ describe("the deposit port", () => {
 		expect(await port.seek(lost.id)).toBe("absent")
 		c.state.commitments.set(own, 1n)
 		expect(await port.seek(lost.id)).toBe("landed")
-		for (const p of [port.seek("unknown"), c.port().seek(intent.id), c.port().landed(intent.id, BLOCK)])
-			expect(await refusal(p)).toBe("DEPOSIT_STEP_REFUSED")
+		for (const p of [() => port.seek("unknown"), () => c.port().seek(intent.id), () => c.port().landed(intent.id, BLOCK)])
+			expect(await refusal(p())).toBe("DEPOSIT_STEP_REFUSED")
 		c.close()
 		expect(await refusal(port.seek(intent.id))).toBe("SESSION_CLOSED")
 		expect(c.sent).toHaveLength(1)
