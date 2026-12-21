@@ -1,0 +1,158 @@
+/**
+ * A private send on the experimental generation: a `full` wallet whose account it holds for the bridge claims a bridged
+ * note with an S1, and the page sends part of it to the file's other account. The page reads the ASP's signed record from
+ * the bot under its CSP and CORS, the wallet builds and seals the label's `transfer_private` under that record, the
+ * stack's enclave signer signs it through the front, and the page sends the wallet's payload with the S1; the other
+ * account's tab then reads the note, which its pinned wallet stores only under that S1. First, a record that leaves the
+ * label out stops the send before the wallet is asked anything. No cheaper layer shows these: the bot's real record read
+ * by the bundled page, the SDK's iframe transport carrying the screened intent and its answer, the enclave's record
+ * checks against a real record, and the recipient's pinned wallet keeping the note. Payer: anvil's dev accounts and the
+ * SponsoredFPC. Estimated 6 min, the stack's boot aside: up to one bot tick for a record that holds the new label.
+ */
+import { parseSignedAspLists } from "@pp/bridge-core/asp-record"
+import { anvilKey } from "@pp/bridge-core/sandbox"
+import { aspLeaf } from "@pp/bridge-spec"
+import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
+import type { Page } from "@playwright/test"
+import { formatAmount, plainAmount } from "../../src/ui/format"
+import { approvedNote, seededStack } from "../stack"
+import {
+	addDedicatedAccount,
+	amountOf,
+	connectWallet,
+	inWallet,
+	openForm,
+	signInToPool,
+	stepLog,
+	submitted,
+	walletCalls,
+	watchPage,
+} from "../support"
+
+test.use({ family: "screened-send", cells: 2, spares: 0 })
+test.skip(({ run }) => !run.experimental, "only the experimental generation runs an enclave signer a page reaches")
+
+/**
+ * The claim's as the ragequit spec sizes it. `listed` bounds the wait for a record that holds the new label: the stack's
+ * bot signs one about every 300 s of chain time.
+ */
+const WAIT = { mined: 45_000, claimable: 15_000, claimed: 120_000, active: 60_000, listed: 360_000, sent: 120_000, read: 60_000 }
+
+const step = stepLog("screened-send-spec")
+
+type Seeded = Awaited<ReturnType<typeof seededStack>>
+
+const recordUrl = (s: Seeded) => new URL("/v1/records/latest", s.manifest.bot.url).href
+
+/** The bot's latest signed record and lists, as it serves them. */
+async function latestRecord(s: Seeded): Promise<string> {
+	const res = await fetch(recordUrl(s))
+	if (!res.ok) throw new Error(`the bot answered ${res.status} for its latest record`)
+	return res.text()
+}
+
+/** Whether `text`'s lists hold `label`, on the pool's list or the births'. */
+function holds(text: string, label: bigint): boolean {
+	const { lists } = parseSignedAspLists(JSON.parse(text))
+	const leaf = aspLeaf(label)
+	return lists.pool.includes(leaf) || lists.birth.includes(leaf)
+}
+
+/** Serves `text` to the page as the bot's latest record, with the bot's own headers, until `unroute`. */
+async function serveRecord(page: Page, s: Seeded, text: string): Promise<() => Promise<void>> {
+	const url = recordUrl(s)
+	await page.route(url, async (route) => route.fulfill({ response: await route.fetch(), body: text }))
+	return () => page.unroute(url)
+}
+
+// Fails if the page cannot read the bot's record under its CSP and CORS, asks the wallet anything for a send from a
+// label the record leaves out, cannot have the wallet build and seal a screened transfer through the SDK's transport,
+// sends anything the wallet's send-time check refuses, or if the recipient's pinned wallet does not keep the note.
+test("sends part of a bridged label to the other account under the ASP's signed record, after a record without the label stopped it", async ({
+	page,
+	run,
+	actor,
+	pool,
+	l1,
+}) => {
+	test.setTimeout(900_000)
+	const watch = await watchPage(page)
+	const s = await seededStack(run)
+	const note = await approvedNote(s.pool)
+	const amount = note.value / 2n
+	const sent = amount / 2n
+	const other = pool.take()
+	const shown = (v: bigint) => `${formatAmount(v, s.decimals)}${s.symbol}`
+	// Signed before the claim's birth, so its lists leave the label out; young enough for the page's margin later on.
+	const before = await latestRecord(s)
+	expect(holds(before, note.label), "a record signed before the claim holds the label").toBe(false)
+
+	await page.goto("/")
+	await l1.setAccount(anvilKey(s.stack.accounts.user.index))
+	await signInToPool(page)
+	const frame = await connectWallet(page, { profile: "full", origin: run.testWalletOrigins.full, account: actor.address })
+	// The page acts as the first account the grant lists; the other one receives.
+	const from = (await page.getByTestId("aztec-account").first().getAttribute("data-address")) ?? ""
+	const [sender, recipient] = actor.address.toLowerCase() === from ? [actor, other] : [other, actor]
+	expect(sender.address.toLowerCase(), "the page acts as one of the file's two accounts").toBe(from)
+	// Imported again for the bridge: only then does the wallet keep the key a send's request is sealed with.
+	expect((await addDedicatedAccount(frame, sender.seed.secret)).toLowerCase()).toBe(from)
+	await l1.setAccount(anvilKey(s.stack.accounts.sender.index))
+	const form = await openForm(page, note.commitment, plainAmount(amount, s.decimals))
+	const screen = page.getByTestId("bridge-screen")
+	step("start")
+	await form.getByRole("button", { name: "Bridge to Aztec" }).click()
+	await expect(screen).toHaveAttribute("data-step", "claimable", { timeout: WAIT.mined + WAIT.claimable })
+	await screen.getByRole("button", { name: "Claim on Aztec" }).click()
+	await expect(screen).toHaveAttribute("data-step", "claimed", { timeout: WAIT.claimed })
+	step("claimed")
+	await screen.getByRole("button", { name: "Back to balances" }).last().click()
+	const row = page.locator(`[data-testid="label-row"][data-label="${note.label}"]`)
+	await expect(amountOf(row)).toHaveText(shown(amount), { timeout: WAIT.read })
+	await expect(row).toHaveAttribute("data-state", "ACTIVE", { timeout: WAIT.active })
+
+	const dialog = page.getByTestId("action-dialog")
+	const sendFromLabel = async () => {
+		await row.getByRole("button", { name: "Send from this label" }).click()
+		await dialog.locator(`[data-testid="own-recipient"][data-address="${recipient.address.toLowerCase()}"]`).click()
+		await dialog.getByLabel(/Amount/).fill(plainAmount(sent, s.decimals))
+		await dialog.getByRole("button", { name: "Send", exact: true }).click()
+	}
+	const asked = async () => ({
+		seals: await walletCalls(frame, "sealSpendRequest"),
+		consents: (await inWallet(frame, "consents")).length,
+		sent: (await submitted(frame)).length,
+	})
+	const claimedOnly = await asked()
+
+	// The posted list holds the label, so the page says the signed one is behind it, and asks the wallet nothing. A label
+	// neither list holds (`ASP_LABEL_UNLISTED`) cannot be sent from at all: its row reads Not enabled yet, with Send closed.
+	const unroute = await serveRecord(page, s, before)
+	await sendFromLabel()
+	await expect(dialog).toHaveAttribute("data-state", "failed", { timeout: WAIT.sent })
+	await expect(dialog).toContainText("is older than the posted one and does not include label")
+	expect(await asked(), "a record that leaves the label out reaches no wallet call").toEqual(claimedOnly)
+	await unroute()
+	await dialog.getByRole("button", { name: "Close" }).click()
+	step("refused under a record without the label")
+
+	await expect.poll(async () => holds(await latestRecord(s), note.label), { timeout: WAIT.listed, intervals: [5_000] }).toBe(true)
+	step("record holds the label")
+	await sendFromLabel()
+	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })
+	step("screened send sent")
+	expect(await asked(), "the wallet built, approved and sent the transfer once").toEqual({
+		seals: claimedOnly.seals + 1,
+		consents: claimedOnly.consents + 1,
+		sent: claimedOnly.sent + 1,
+	})
+	await dialog.getByRole("button", { name: "Close" }).click()
+	await expect(amountOf(row)).toHaveText(shown(amount - sent), { timeout: WAIT.read })
+
+	// The recipient's tab reads its own notes through the wallet, which stores one only under the S1 that vouches for it.
+	await page.locator(`[data-testid="aztec-account"][data-address="${recipient.address.toLowerCase()}"]`).click()
+	await expect(page.getByTestId("connect-panel")).toHaveAttribute("data-account", recipient.address.toLowerCase())
+	await expect(amountOf(row)).toHaveText(shown(sent), { timeout: WAIT.read })
+	step("arrival read on the recipient's tab")
+	await watch.clean()
+})
