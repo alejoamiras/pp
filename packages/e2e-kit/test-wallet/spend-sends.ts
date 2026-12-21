@@ -1,12 +1,15 @@
 /**
- * The send-time check of a policy generation. A payload that calls the hub's `ragequit` is sent only when it is the
- * payload a kept spend was built as, plus the S1 the enclave signed for that spend's request, and only when its proof
- * spends that request's notes; the hub's exits this wallet does not send are refused. Every send holds the wallet's one
- * send slot (`SendSlot`) from its entry until its node transport call settles: stage (a) checks the payload at the
- * entry, stage (b) the proven transaction before it reaches the node, against the slot's holder alone.
+ * The send-time check of a policy generation. A payload that calls the hub's `ragequit` or the token's
+ * `transfer_private` is sent only when it is the payload a kept spend of that kind was built as, plus the S1 the
+ * enclave signed for that spend's request, and only when its proof spends that request's notes. The hub's exits this
+ * wallet does not send are refused, and so is every other token call that spends a private note, at the payload's top
+ * level or as an unshield's public step. Every send holds the wallet's one send slot (`SendSlot`) from its entry until
+ * its node transport call settles: stage (a) checks the payload at the entry, stage (b) the proven transaction before
+ * it reaches the node, against the slot's holder alone.
  *
- * Stated limit: a hub call made from another contract's public code is invisible before execution, so it is not
- * covered; the user still consents to that transaction in the wallet.
+ * Stated limits: a hub or token call made from another contract's public code is invisible before execution, and one
+ * made from another contract's private code shows only through the public steps it enqueues, so a token transfer made
+ * that way is not covered. The user still consents to such a transaction in the wallet.
  */
 import { NO_FROM } from "@aztec-labs/aztec.js/account"
 import { ExecutionPayloadSchema, type SendOptions } from "@aztec-labs/aztec.js/wallet"
@@ -16,6 +19,8 @@ import type { ExecutionPayload, Tx } from "@aztec-labs/stdlib/tx"
 import {
 	checkPublishedS1,
 	ragequitValidityRequest,
+	type SimulatedEffects,
+	screenedValidityRequest,
 	simulatedEffectsOf,
 	VALIDITY_PAYLOAD_SLOT,
 	validityFromCapsule,
@@ -25,10 +30,11 @@ import {
 import { SPEND_SEND_MESSAGES, type SpendSendMessage } from "@pp/bridge-core/wallet-schema"
 import { encodeValidityPayloadV1 } from "@pp/bridge-spec/aztec/da"
 import { type ValidityV1, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
+import type { ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
 import { type OneS1, oneS1 } from "@pp/tee-policy/s1"
 import type { Address, Hex, PublicClient } from "viem"
-import { ENQUEUED_EXITS, hubPublicCall, payloadScope } from "./hub-calls"
-import type { KeptSpend, KeptSpends } from "./seal-spend"
+import { ENQUEUED_EXITS, ENQUEUED_UNSHIELDS, hubPublicCall, payloadScope, tokenPublicCall } from "./hub-calls"
+import { type KeptSpend, type KeptSpends, type Recipient, sameRecipient } from "./seal-spend"
 import { type Holder, type ProtectedSend, SendRefusal, SendSlot } from "./send-slot"
 
 /** What the check reads of the wallet's deployment and state. */
@@ -41,6 +47,8 @@ export type SendSetup = {
 	/** Where the request is built again from, against the proof's effects. */
 	node: WitnessNode
 	kept: KeptSpends
+	/** The enclave and key the wallet's latest pin read observed; a kept spend sealed to another is not sent. */
+	recipient(): Pick<Recipient, "tee" | "encKey"> | undefined
 	/** Milliseconds, as `KeptSpend.expires` counts. */
 	now(): number
 }
@@ -48,8 +56,8 @@ export type SendSetup = {
 /** What stage (a) reads of a send's options. */
 type SendScope = Pick<SendOptions, "from" | "additionalScopes" | "sendMessagesAs" | "authWitnesses" | "capsules">
 
-/** One `sendTx` call: its own holder, whether it is protected (its payload calls `ragequit`), and the entry it found. */
-type Invocation = { holder?: Holder; ragequit: boolean; entry?: KeptSpend }
+/** One `sendTx` call: its own holder, the kind of spend its payload makes when it is protected, and the entry it found. */
+type Invocation = { holder?: Holder; kind?: KeptSpend["intent"]["kind"]; entry?: KeptSpend }
 
 const refuse = (code: SpendSendMessage = "SPEND_SEND_REFUSED"): never => {
 	throw new SendRefusal(code)
@@ -64,7 +72,7 @@ const SEND_MESSAGES: readonly string[] = SPEND_SEND_MESSAGES
  */
 function edgeError(inv: Invocation, e: unknown): unknown {
 	if (e instanceof SendRefusal) return new Error(e.code)
-	if (inv.ragequit) return new Error(inv.holder?.protected?.broadcastStarted ? "SPEND_SEND_UNCERTAIN" : "SPEND_SEND_REFUSED")
+	if (inv.kind) return new Error(inv.holder?.protected?.broadcastStarted ? "SPEND_SEND_UNCERTAIN" : "SPEND_SEND_REFUSED")
 	const message = e instanceof Error ? e.message : String(e)
 	return SEND_MESSAGES.includes(message) ? new Error(`wallet: ${message}`) : e
 }
@@ -98,8 +106,18 @@ const sameS1 = (a: ValidityV1, b: ValidityV1): boolean => {
 	}
 }
 
-/** Logs under the token's tag that are one S1 of another kind, or none: anything else may publish a ragequit S1. */
-const ordinaryS1 = (found: OneS1): boolean => ("s1" in found ? found.s1.kind !== "ragequit" : found.problem === "missing")
+/** Logs under the token's tag that are one claims S1, or none: anything else may publish a spend's S1. */
+const ordinaryS1 = (found: OneS1): boolean => ("s1" in found ? found.s1.kind === "claims" : found.problem === "missing")
+
+/** `entry`'s request built again, by its kind's builder, from `simulated`. */
+function requestAgain(node: WitnessNode, entry: KeptSpend, simulated: SimulatedEffects): Promise<ValidityRequestV1> {
+	const { kind, spends, outputs, exits, asp } = entry.request
+	const at = { outputs, exits, anchor: entry.anchorHeader, simulated }
+	if (kind === "ragequit") return ragequitValidityRequest(node, entry.link, spends, at)
+	if (kind !== "screened" || !asp) return refuse()
+	const paths = new Map(asp.members.map((m) => [m.label.toBigInt(), { ...m.path, siblings: m.path.siblings.map((s) => s.toBigInt()) }]))
+	return screenedValidityRequest(node, entry.link, spends, { ...at, asp: { liveness: asp.liveness, paths } })
+}
 
 export class SpendSends {
 	constructor(
@@ -115,14 +133,15 @@ export class SpendSends {
 	 *   an ordinary send's own error otherwise, as `wallet: <message>` when its message is exactly one of those
 	 */
 	async send<T>(payload: ExecutionPayload, opts: SendScope, send: () => Promise<T>): Promise<T> {
-		const inv: Invocation = { ragequit: false }
+		const inv: Invocation = {}
 		try {
 			const holder = await this.slot.acquire()
 			inv.holder = holder
-			const scope = await payloadScope(payload, this.s.hub)
+			const scope = await payloadScope(payload, this.s.hub, this.s.token)
 			if (scope === "exit") refuse("SPEND_EXIT_UNSUPPORTED")
-			inv.ragequit = scope === "ragequit"
-			if (inv.ragequit) await this.#stageA(payload, opts, inv, holder)
+			if (scope === "refused") refuse()
+			if (scope === "ragequit" || scope === "screened") inv.kind = scope
+			if (inv.kind) await this.#stageA(payload, opts, inv, holder)
 			else this.slot.check(holder)
 			return await send()
 		} catch (e) {
@@ -133,7 +152,10 @@ export class SpendSends {
 		}
 	}
 
-	/** The payload is the kept entry's plus `withS1`'s additions, for an S1 that entry's request was signed. */
+	/**
+	 * The payload is the kept entry's plus `withS1`'s additions, for an S1 that entry's request was signed. The whole
+	 * comparison also holds the payload to its entry's kind.
+	 */
 	async #stageA(payload: ExecutionPayload, opts: SendScope, inv: Invocation, holder: Holder): Promise<void> {
 		const s1 = capsuleS1(payload) ?? refuse()
 		const entry = this.s.kept.byDigest(validityDigestV1(s1), this.s.now()) ?? refuse()
@@ -157,6 +179,8 @@ export class SpendSends {
 		const holder = this.slot.live()
 		const record = await this.#branch(tx, holder)
 		this.slot.check(holder)
+		// The proof may have taken longer than the entry lives, or the enclave's key rotated meanwhile.
+		if (record && !this.#live(record.entry)) refuse()
 		if (record) record.broadcastStarted = true
 		try {
 			await forward()
@@ -167,39 +191,49 @@ export class SpendSends {
 
 	/**
 	 * The protected record `tx` answers, or `null` on the ordinary path: a transaction that enqueues `_ragequit_ticket` or
-	 * may publish a ragequit S1 takes the protected path, and a protected holder takes no other.
+	 * may publish a spend's S1 takes the protected path, and a protected holder takes no other. A screened transfer moves
+	 * no balance in public, so its transaction enqueues no hub or token call.
 	 */
 	async #branch(tx: Tx, holder: Holder): Promise<ProtectedSend | null> {
-		const enqueued = await this.#enqueuedHubCalls(tx)
+		const enqueued = await this.#enqueuedCalls(tx)
 		const found = await oneS1(tx.data.getNonEmptyPrivateLogs(), this.s.token.toString() as Hex)
 		if (!enqueued.includes("_ragequit_ticket") && ordinaryS1(found)) return holder.protected === null ? null : refuse()
 		const record = holder.protected ?? refuse()
 		if (!("s1" in found) || !sameS1(found.s1, record.capsuleS1)) refuse()
 		const { entry } = record
-		const { spends, outputs, exits } = entry.request
-		const simulated = simulatedEffectsOf(tx.data)
+		if (entry.intent.kind === "screened" && enqueued.length > 0) refuse()
 		// The proof picks its notes again: it must make the effects of the very request the S1 answers.
-		const again = await ragequitValidityRequest(this.s.node, entry.link, spends, {
-			outputs,
-			exits,
-			anchor: entry.anchorHeader,
-			simulated,
-		})
+		const again = await requestAgain(this.s.node, entry, simulatedEffectsOf(tx.data))
 			.then(jsonStringify)
 			.catch(() => undefined)
 		if (again !== jsonStringify(entry.request)) refuse()
 		return record
 	}
 
-	/** The name of each hub call `tx` enqueues; a refusal for one that does not decode, or an exit this wallet does not send. */
-	async #enqueuedHubCalls(tx: Tx): Promise<string[]> {
+	/**
+	 * The name of each hub and token call `tx` enqueues; a refusal for one that does not decode, an exit this wallet does
+	 * not send, or an unshield's public step.
+	 */
+	async #enqueuedCalls(tx: Tx): Promise<string[]> {
 		const names: string[] = []
 		for (const call of tx.getPublicCallRequestsWithCalldata()) {
-			if (!call.request.contractAddress.equals(this.s.hub)) continue
-			const name = (await hubPublicCall(call)) ?? refuse()
-			if (ENQUEUED_EXITS.includes(name)) refuse("SPEND_EXIT_UNSUPPORTED")
-			names.push(name)
+			const at = call.request.contractAddress
+			if (at.equals(this.s.hub)) {
+				const name = (await hubPublicCall(call)) ?? refuse()
+				if (ENQUEUED_EXITS.includes(name)) refuse("SPEND_EXIT_UNSUPPORTED")
+				names.push(name)
+			} else if (at.equals(this.s.token)) {
+				const name = (await tokenPublicCall(call)) ?? refuse()
+				if (ENQUEUED_UNSHIELDS.includes(name)) refuse()
+				names.push(name)
+			}
 		}
 		return names
+	}
+
+	/** Whether `e` has not expired and is sealed to the latest recipient. */
+	#live(e: KeptSpend): boolean {
+		const latest = this.s.recipient()
+		return e.expires > this.s.now() && latest !== undefined && sameRecipient(latest, e)
 	}
 }

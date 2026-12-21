@@ -212,6 +212,7 @@ export class TestWallet extends EmbeddedWallet {
 			l1,
 			node: this.aztecNode,
 			kept: this.spendSeals.kept,
+			recipient: () => this.spendSeals.recipient,
 			now: () => Date.now(),
 		})
 	}

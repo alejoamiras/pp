@@ -98,14 +98,19 @@ takes the next unused actor, a retry takes a spare, and no actor is reused.
   in the closed list's order it checks the draft, its own enclave pin against L1, the consent and the
   accounts, then seals the request with each spend's `nhkM`. Only an account imported with `dedicated`
   keeps an `nhkM`, in memory only. It also answers `sealSpendRequest`, building and sealing a ragequit
-  itself; the notes it spends come from the PXE's debug note read (`test-wallet/debug-notes.ts`), which is
-  test-only, and no production wallet implements the method.
+  or a screened `transfer_private` itself. A transfer's ASP record it checks under its own link's trust,
+  before consent at the tip and again at the simulation's anchor. The notes it spends come from the PXE's
+  debug note read (`test-wallet/debug-notes.ts`), which is test-only, and no production wallet implements
+  the method.
 
 On a generation whose manifest names a policy signer (`policy`), every `sendTx` runs a send-time check
-(`test-wallet/spend-sends.ts`): sends hold one slot in turn, with a 10-minute deadline; a hub `ragequit`
-is sent only as the payload a kept `sealSpendRequest` entry was built as, with the S1 signed for it,
-and only when its proof spends that request's notes; `exit_private`, `exit_private_pair` and
-`exit_public` are refused. A refused send fails with one of `SPEND_SEND_MESSAGES`
+(`test-wallet/spend-sends.ts`): sends hold one slot in turn, with a 10-minute deadline. A hub `ragequit`
+or a token `transfer_private` is sent only as the payload a kept `sealSpendRequest` entry was built as,
+with the S1 signed for it, and only when its proof spends that request's notes; the entry must still be
+live and sealed to the latest enclave key when the transaction goes to the node. `exit_private`,
+`exit_private_pair` and `exit_public` are refused, and so is every other token call that spends a private
+note: the token's top-level calls are an explicit list (`test-wallet/hub-calls.ts`), and an unshield's
+public step is refused in the proof. A refused send fails with one of `SPEND_SEND_MESSAGES`
 (`@pp/bridge-core/wallet-schema`) and nothing else.
 
 Each profile is served on its own loopback origin from the same build. The SDK's discovery probe

@@ -100,9 +100,9 @@ type SealedSpend = Extract<SealSpendResult, { ok: true }>
  * An enclave and its encryption key as one pin read found them, and the L1 block it read: the address checksummed, the
  * key lower-case.
  */
-type Recipient = { tee: Address; encKey: string; at: bigint }
+export type Recipient = { tee: Address; encKey: string; at: bigint }
 
-const sameRecipient = (a: Pick<Recipient, "tee" | "encKey">, b: Pick<Recipient, "tee" | "encKey">): boolean =>
+export const sameRecipient = (a: Pick<Recipient, "tee" | "encKey">, b: Pick<Recipient, "tee" | "encKey">): boolean =>
 	a.tee === b.tee && a.encKey === b.encKey
 
 /** A spend the wallet built and sealed, kept in memory for a replay and for the send that publishes its S1. */
