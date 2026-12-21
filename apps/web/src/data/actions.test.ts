@@ -179,6 +179,7 @@ describe("dispatch", () => {
 		const pinless: Grant = { ...full, scopes: new Set([...scopes].filter((k) => !pinScopes(pinned).includes(k))) }
 		for (const [a, why] of Object.entries(PINNED_AS) as [AztecAction, Refusal | null][]) {
 			expect(dispatchRefusal(full, a, "2e", pinned), a).toBe(why)
+			expect(canDispatch(full, a, "2e", pinned), a).toBe(why === null)
 			expect(dispatchRefusal(null, a, "2e", pinned), a).toBe(why ?? "AZTEC_NOT_CONNECTED")
 			expect(dispatchRefusal(pinless, a, "2e", pinned), a).toBe(why ?? "NOT_GRANTED")
 			expect(dispatchRefusal(full, a, "2e", { ...T, claimS1: true }), a).toBeNull()

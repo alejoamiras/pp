@@ -70,11 +70,13 @@ export interface ClaimSealer {
 	/** For `sendThroughWallet`: `staleAnchor`. */
 	unsent(err: unknown, kind: WalletKind): Promise<BridgeFailure | undefined>
 	/**
-	 * Pins `wallet`'s discovery of the token to the link its claims' S1s carry, so the wallet stores a protected note
-	 * only under such an S1; again for the same link it changes nothing.
-	 * @throws BridgeFailure with a `PinCode`, `RPC_INCONSISTENT` or `DEPLOYMENT_MISMATCH`; any other failure as it is
+	 * The write that pins a wallet's discovery of the token to the link its claims' S1s carry, so the wallet keeps a
+	 * protected note only under such an S1; again for the same link it changes nothing. The link is read here, the
+	 * wallet only by the write.
+	 * @throws BridgeFailure `RPC_INCONSISTENT` or `DEPLOYMENT_MISMATCH` when the link does not derive, any other failure
+	 *   as it is; the write throws `DiscoveryPinError` (a `PinCode`) or the wallet's failure
 	 */
-	pin(wallet: DiscoveryPinWallet): Promise<void>
+	pinner(): Promise<(wallet: DiscoveryPinWallet) => Promise<void>>
 }
 
 /** Tests replace the node, the signer's front, the pin read and bridge-core's steps. */
@@ -118,8 +120,8 @@ function asSealFailure(err: unknown): unknown {
 	return codeOf(err) === null ? new BridgeFailure("NOT_SENT") : err
 }
 
-/** A pin failure as the page names it: a link that did not derive by its code; any other as it is, the token's `PinCode`s included. */
-const asPinFailure = (err: unknown): unknown => (err instanceof ValidityRequestError ? new BridgeFailure(validityCode(err.code)) : err)
+/** A failed read of the pin's link as the page names it: one that did not derive by its code, any other as it is. */
+const asLinkFailure = (err: unknown): unknown => (err instanceof ValidityRequestError ? new BridgeFailure(validityCode(err.code)) : err)
 
 /** One claim transaction's identity: its claims in order, and their recipient. */
 const claimKey = (recipient: AztecAddress, receipts: readonly BridgeReceipt[]) =>
@@ -214,9 +216,10 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 		seal: (c) => seal(c).catch((err: unknown) => Promise.reject(asSealFailure(err))),
 		landed: (recipient, receipts) => kept.delete(claimKey(recipient, receipts)),
 		unsent: staleAnchor,
-		pin: (wallet) =>
-			link()
-				.then((l) => pinDiscovery(wallet, token, l.core))
-				.catch((err: unknown) => Promise.reject(asPinFailure(err))),
+		pinner: () =>
+			link().then(
+				(l) => (wallet: DiscoveryPinWallet) => pinDiscovery(wallet, token, l.core),
+				(err: unknown) => Promise.reject(asLinkFailure(err)),
+			),
 	}
 }

@@ -461,11 +461,17 @@ describe("the Aztec adapter", () => {
 		}
 	})
 
-	// Fails if a pinned deployment lets a wallet read the token before its discovery is pinned, pins a wallet again once
-	// pinned, keeps a failed pin, or pins under a grant that left the pin's calls out.
-	test("a pinned deployment pins each wallet's discovery once, after teaching it the token and before its first read", async () => {
+	// Fails if a pinned deployment lets a wallet read the token before its discovery is pinned, teaches it the token
+	// before the pin's link is read, pins it again once pinned, keeps a failed pin, takes an unpinned registration for a
+	// pinned one, or registers under a grant that left the pin's calls out, cached or not.
+	test("a pinned deployment pins each wallet's discovery once, between teaching it the token and its first read", async () => {
 		const order: string[] = []
-		const pinning = { scopes: pinScopes(PINNED), to: vi.fn(async (_w: unknown) => void order.push("pin")) }
+		const write = vi.fn(async (_w: unknown) => void order.push("pin"))
+		const prepare = vi.fn(async () => {
+			order.push("prepare")
+			return write
+		})
+		const pinning = { scopes: pinScopes(PINNED), prepare }
 		const r = rig({ pin: { pinning, request: stageManifest("2a", PINNED) } })
 		r.wallet.registerContract.mockImplementation(async () => void order.push("register"))
 		const read = vi.spyOn(Contract, "at").mockImplementation((() => {
@@ -473,20 +479,52 @@ describe("the Aztec adapter", () => {
 			return { methods: { balance_of_public: () => ({ simulate: async () => 7n }) } }
 		}) as never)
 		onTestFinished(() => read.mockRestore())
-		pinning.to.mockRejectedValueOnce(new BridgeFailure("SYNCED_BEFORE_PIN"))
+		prepare.mockRejectedValueOnce(new BridgeFailure("RPC_FAILED"))
+		write.mockRejectedValueOnce(new BridgeFailure("SYNCED_BEFORE_PIN"))
 		const views = stackAztec(r.d)
+		await expect(views.publicBalance(ME)).rejects.toMatchObject({ code: "RPC_FAILED" })
 		await expect(views.publicBalance(ME)).rejects.toMatchObject({ code: "SYNCED_BEFORE_PIN" })
 		await expect(views.publicBalance(ME)).resolves.toBe(7n)
 		await registerScoped(r.d, r.held, ["hub", "token"])
 		await expect(views.publicBalance(ME)).resolves.toBe(7n)
-		expect(order).toEqual(["register", "register", "pin", "read", "register", "read"])
-		expect(pinning.to.mock.calls.map(([w]) => w)).toEqual([r.held.wallet, r.held.wallet])
+		expect(order).toEqual(["prepare", "register", "prepare", "register", "pin", "read", "register", "read"])
+		expect(write.mock.calls.map(([w]) => w)).toEqual([r.held.wallet, r.held.wallet])
+
+		// The same wallet under a grant without the pin's calls is refused, though its token registration is cached.
+		await expect(registerScoped(r.d, { ...r.held, grant: grant([HUB, TOKEN], MANIFEST) }, ["token"])).rejects.toMatchObject({
+			code: "NOT_GRANTED",
+		})
+		// An unpinned deployment's registration of the token on a wallet does not stand for a pinned one's.
+		const shared = rig({ pin: { pinning, request: stageManifest("2a", PINNED) } })
+		const { pin: _pin, ...unpinnedDeps } = shared.d
+		await registerScoped(unpinnedDeps, shared.held, ["token"])
+		await registerScoped(shared.d, shared.held, ["token"])
+		expect(write.mock.calls.map(([w]) => w)).toEqual([r.held.wallet, r.held.wallet, shared.held.wallet])
 
 		// A grant of the unpinned request lacks the pin's calls: the token is neither taught nor pinned.
 		const unpinned = rig({ pin: { pinning, request: MANIFEST } })
 		await expect(registerScoped(unpinned.d, unpinned.held, ["hub", "token"])).rejects.toMatchObject({ code: "NOT_GRANTED" })
 		expect(unpinned.wallet.registerContract).toHaveBeenCalledOnce()
-		expect(pinning.to).toHaveBeenCalledTimes(2)
+		expect(prepare).toHaveBeenCalledTimes(4)
+	})
+
+	// Fails if reads that race a pin in flight read the token before it lands, or pin the wallet twice.
+	test("reads that race a pin in flight wait for it, and the wallet is pinned once", async () => {
+		let land = () => {}
+		const write = vi.fn(() => new Promise<void>((resolve) => (land = resolve)))
+		const pinning = { scopes: pinScopes(PINNED), prepare: async () => write }
+		const r = rig({ pin: { pinning, request: stageManifest("2a", PINNED) } })
+		const read = vi.spyOn(Contract, "at").mockReturnValue({
+			methods: { balance_of_public: () => ({ simulate: async () => 7n }) },
+		} as never)
+		onTestFinished(() => read.mockRestore())
+		const views = stackAztec(r.d)
+		const both = Promise.all([views.publicBalance(ME), views.publicBalance(ME)])
+		await vi.waitFor(() => expect(write).toHaveBeenCalledOnce())
+		expect(read).not.toHaveBeenCalled()
+		land()
+		await expect(both).resolves.toEqual([7n, 7n])
+		expect(write).toHaveBeenCalledOnce()
 	})
 
 	test("reads the token's views only for a granted account of the live connection, after teaching its wallet the token", async () => {

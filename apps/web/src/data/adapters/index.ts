@@ -71,10 +71,10 @@ const current = (): HeldWallet | null => connector?.current() ?? null
 const loadSealer = loadOnce(() => importChunk(import("#claim-s1")).then((m) => m.claimSealerFor(manifest, l1.reads)))
 const pinning: DiscoveryPinning | undefined = PIN_POLICY && {
 	scopes: pinScopes(deployment),
-	async to(wallet) {
+	async prepare() {
 		const sealer = await loadSealer()
 		if (sealer === undefined) throw new Error(`${PIN_POLICY?.marker}: a pinned build bundled no claims sealer`)
-		await sealer.pin(wallet)
+		return sealer.pinner()
 	},
 }
 

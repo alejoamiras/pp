@@ -45,10 +45,11 @@ export interface AztecDeps {
 export interface DiscoveryPinning {
 	readonly scopes: readonly string[]
 	/**
-	 * Pins `wallet`'s discovery of the token, idempotently.
-	 * @throws BridgeFailure with a `PinCode`, or the code of the failed read of what the pin names
+	 * Reads what the pin names, touching no wallet, and answers the write that pins a wallet's discovery of the token
+	 * to it, idempotently.
+	 * @throws BridgeFailure with the code of the failed read; the write throws with a `PinCode`, or the wallet's failure
 	 */
-	to(wallet: Wallet): Promise<void>
+	prepare(): Promise<(wallet: Wallet) => Promise<void>>
 }
 
 /** The deps over the target's node, each request ending at the bridge node's deadline; `current` is the page's connector's. */
@@ -126,15 +127,18 @@ export function boundTo(d: Pick<AztecDeps, "current">, epoch: number): HeldWalle
 
 const registrations = new WeakMap<Wallet, Map<string, Promise<void>>>()
 
-/** Registers `c`; where discovery is pinned, pins the token before anything reads it, which would sync it unpinned. */
+/**
+ * Registers `c`. Where discovery is pinned, the token's pin is read before the wallet learns the token and written right
+ * after, before anything reads it: a read syncs the token, unpinned, and so would the wallet's own sync if a failed
+ * read of the pin left the token registered without it.
+ */
 async function register(d: AztecDeps, held: HeldWallet, c: AppContract): Promise<void> {
-	const pin = c === "token" ? d.pin : undefined
-	if (pin && !pin.scopes.every((k) => held.grant.scopes.has(k))) throw new BridgeFailure("NOT_GRANTED")
+	const pin = c === "token" && d.pin ? await d.pin.prepare() : undefined
 	const address = d.deployment[c]
 	const instance = await d.node.getContract(sdk(address))
 	if (!instance || parseAztecAddress(instance.address) !== address) throw new BridgeFailure("DEPLOYMENT_MISMATCH")
 	await held.wallet.registerContract(instance, REGISTERED[held.kind][c])
-	await pin?.to(held.wallet)
+	await pin?.(held.wallet)
 }
 
 /** Teaches `held`'s wallet each of `which` once, and only a contract the grant lets the app register. */
@@ -144,11 +148,16 @@ export async function registerScoped(d: AztecDeps, held: HeldWallet, which: read
 	for (const c of which) {
 		const address = d.deployment[c]
 		if (!held.grant.contracts.includes(address)) throw new BridgeFailure("NOT_GRANTED")
-		let done = known.get(address)
+		const pinned = c === "token" && d.pin !== undefined
+		// Checked on every call: a cached registration says nothing of this connection's grant.
+		if (pinned && !d.pin?.scopes.every((k) => held.grant.scopes.has(k))) throw new BridgeFailure("NOT_GRANTED")
+		// An unpinned registration of the token never stands for a pinned one.
+		const key = pinned ? `${address}:pinned` : address
+		let done = known.get(key)
 		if (done === undefined) {
 			done = register(d, held, c)
-			known.set(address, done)
-			done.catch(() => known.delete(address))
+			known.set(key, done)
+			done.catch(() => known.delete(key))
 		}
 		await done
 	}

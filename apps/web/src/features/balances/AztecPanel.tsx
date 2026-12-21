@@ -12,7 +12,7 @@ import { type LabelAction, LabelRow, LabelRowSkeleton } from "./LabelRow"
 import { busyReasonId, ExpiredNotices, LandedNotices, TxStatus } from "./Pending"
 import { PublicNotes } from "./PublicNotes"
 import { type PublicAction, PublicRow } from "./PublicRow"
-import { useLabelsReason, useRequestReason, useSendReason, WALLET_READ_FAILED } from "./reasons"
+import { pinFailure, useLabelsReason, useRequestReason, useSendReason, WALLET_READ_FAILED } from "./reasons"
 import { Requests } from "./Requests"
 
 /**
@@ -120,7 +120,7 @@ function PrivateBalances({ account, onAction }: { account: AztecAddress; onActio
 	if (balances.isError)
 		return (
 			<Callout tone="bad" title="We could not read your private balances" role="alert">
-				<p>{WALLET_READ_FAILED}</p>
+				<p>{pinFailure(balances.error) ?? WALLET_READ_FAILED}</p>
 				<div className="mt-2">
 					<ActionButton onClick={() => void balances.refetch()}>Try again</ActionButton>
 				</div>
@@ -251,6 +251,7 @@ function Balances({ account, onAction }: { account: AztecAddress; onAction(a: Ho
 			<PublicRow
 				amount={pubRefused ? undefined : pub.data}
 				unreadable={!pubRefused && pub.isError && pub.data === undefined}
+				failure={pinFailure(pub.error)}
 				onAction={(kind) => onAction({ kind })}
 			/>
 			<RequestSection account={account} onAction={onAction} />

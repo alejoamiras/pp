@@ -62,7 +62,7 @@ import type {
 } from "../ports"
 import type { AztecAddress, BridgeRecordView, RecoveredView } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
-import { type AztecDeps, type AztecSend, boundTo, grantedPayload, sendThroughWallet, sponsoredBatch } from "./aztec"
+import { type AztecDeps, type AztecSend, boundTo, grantedPayload, registerScoped, sendThroughWallet, sponsoredBatch } from "./aztec"
 import type { ClaimSealer } from "./claim-s1"
 import { PROVED_CIRCUIT } from "./circuit"
 import { type DepositDeps, depositPort, depositTerms } from "./deposit"
@@ -477,6 +477,8 @@ function stackSession(c: Ctx): Session {
 		nullifierOf: (commitment) => s.pool.nullifierOf(commitment),
 		async preflight(recipient, epoch) {
 			live()
+			// A wallet that cannot be pinned could never show the claim: stop it before the Ethereum spend.
+			if (deps.aztec.pin) await registerScoped(deps.aztec, boundTo(deps.aztec, epoch), ["token"])
 			await c.client.preflight({ recipient: sdk(recipient), wallet: preflightWallet(deps.aztec, epoch) })
 		},
 		warmUp: c.warm,

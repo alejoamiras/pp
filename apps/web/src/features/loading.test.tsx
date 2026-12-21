@@ -4,6 +4,7 @@ import { act, cleanup, screen, within } from "@testing-library/react"
 import { afterEach, expect, test } from "vitest"
 import { clickSignIn, connectAztec, renderApp, signIn } from "../test-utils/app"
 import { OFFLINE } from "../ui"
+import { BridgeFailure, messageOf } from "../data/errors"
 import { WALLET_READ_FAILED } from "./balances/reasons"
 
 afterEach(() => {
@@ -75,4 +76,31 @@ test("a wallet that refuses every read, as a locked one answers 4900, says to op
 	expect(document.getElementById(shield.getAttribute("aria-describedby") ?? "")?.textContent).toMatch(/could not be read.*unlocked/)
 	locked = false
 	await screen.findAllByTestId("label-row", undefined, { timeout: 5_000 })
+}, 15_000)
+
+// Fails if a read the wallet's discovery pin failed sends the user to unlock the wallet, which mends nothing, instead of
+// saying what happened and how to recover, or if the page keeps reading it on its own.
+test("a read the wallet's discovery pin failed says so in the pin's words and is not read again on its own", async () => {
+	let reads = 0
+	const pinned = () => {
+		reads++
+		return Promise.reject(new BridgeFailure("SYNCED_BEFORE_PIN"))
+	}
+	const app = renderApp({
+		poll: 200,
+		patch: (s) => ({ ...s, aztec: { ...s.aztec, balancesByLabel: pinned, publicBalance: pinned } }),
+	})
+	await connectAztec(app.user)
+	const words = messageOf("SYNCED_BEFORE_PIN")
+	const callout = (await screen.findByText("We could not read your private balances", undefined, { timeout: 5_000 })).closest(
+		"[role=alert]",
+	)
+	expect(callout?.textContent).toContain(words)
+	expect(screen.queryByText(WALLET_READ_FAILED)).toBeNull()
+	const shield = within(screen.getByTestId("public-row")).getByRole("button", { name: "Shield" })
+	expect(document.getElementById(shield.getAttribute("aria-describedby") ?? "")?.textContent).toBe(words)
+	const settled = reads
+	// Past the client's one retry, at a second, and several polls.
+	await new Promise((resolve) => setTimeout(resolve, 1_500))
+	expect([settled, reads]).toEqual([2, 2])
 }, 15_000)

@@ -29,7 +29,7 @@ export class NotGrantedError extends Error {
  * granted"; the stage check keeps an action the stage never requests closed even under an odd grant.
  */
 export function canDispatch(grant: Grant | null, action: AztecAction, stage: Stage, t: CapabilityTargets): boolean {
-	if (grant === null || !inStage(action, stage)) return false
+	if (grant === null || !inStage(action, stage) || t.pin?.refused[action] !== undefined) return false
 	if (!registeredBy(action).every((c) => grant.contracts.includes(t[c]))) return false
 	if (!requiredEvents(action, t).every((c) => grant.privateEvents.includes(c))) return false
 	// Every action registers the token, which a pinned deployment pins first.

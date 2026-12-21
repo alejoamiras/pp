@@ -195,28 +195,36 @@ describe("the page's claims S1", () => {
 			...{ hub: A32("08"), token: SEALING.bridge?.token ?? A32("00"), portal: A20("b0") },
 		} as ValidityLink["core"]
 		const link = async () => ({ ...LINK, core })
-		/** A PXE that keeps what the token's pin write is given, or refuses the write with the token's `refusal`. */
-		const wallet = (refusal?: string) => {
+		/** A PXE that keeps `kept` of what the token's pin write is given, or refuses the write with the token's `refusal`. */
+		const wallet = (refusal?: string, kept: (args: Fr[]) => Fr[] = (a) => a) => {
 			let written: Fr[] | undefined
 			return {
 				executeUtility: async (call: { name: string; args: Fr[] }) => {
 					if (call.name === "store_discovery_pin" && refusal) throw new Error(`Assertion failed: ${refusal}`)
-					if (call.name === "store_discovery_pin") written = [Fr.ONE, ...call.args]
+					if (call.name === "store_discovery_pin") written = [Fr.ONE, ...kept(call.args)]
 					return { result: call.name === "discovery_pin" ? (written ?? Array(5).fill(Fr.ZERO)) : [] }
 				},
 			}
 		}
 		const w = wallet()
-		await sealerRig({ link }).sealer.pin(w as never)
-		const token = SdkAddress.fromStringUnsafe(core.token)
-		expect(await discoveryPinOf(w as never, token)).toEqual(discoveryPinFor(core))
-		const pinning = (o: Parameters<typeof sealerRig>[0], refusal?: string) => codeOf(sealerRig(o).sealer.pin(wallet(refusal) as never))
+		const r = sealerRig({ link })
+		await (await r.sealer.pinner())(w as never)
+		await r.sealer.seal(r.claim([R1]))
+		const published = r.publish.mock.calls[0]?.[0].link.core
+		if (published === undefined) throw new Error("the sealer published nothing")
+		expect(await discoveryPinOf(w as never, SdkAddress.fromStringUnsafe(core.token))).toEqual(discoveryPinFor(published))
+		const pin = (o: Parameters<typeof sealerRig>[0], w: ReturnType<typeof wallet>) =>
+			sealerRig(o)
+				.sealer.pinner()
+				.then((write) => write(w as never))
+		const otherHash = (args: Fr[]) => [...args.slice(0, 3), (args[3] ?? Fr.ZERO).add(Fr.ONE)]
 		expect([
-			await pinning({ link }, "token synced before discovery pin"),
-			await pinning({ link }, "discovery pin differs"),
-			await pinning({ link: async () => Promise.reject(new ValidityRequestError("INSTANCE_MISMATCH")) }),
-		]).toEqual(["SYNCED_BEFORE_PIN", "PIN_DIFFERS", "DEPLOYMENT_MISMATCH"])
-		await expect(sealerRig({ link }).sealer.pin(wallet("node unreachable") as never)).rejects.toThrow("node unreachable")
+			await codeOf(pin({ link }, wallet("token synced before discovery pin"))),
+			await codeOf(pin({ link }, wallet("discovery pin differs"))),
+			await codeOf(pin({ link }, wallet(undefined, otherHash))),
+			await codeOf(pin({ link: async () => Promise.reject(new ValidityRequestError("INSTANCE_MISMATCH")) }, wallet())),
+		]).toEqual(["SYNCED_BEFORE_PIN", "PIN_DIFFERS", "PIN_NOT_READ_BACK", "DEPLOYMENT_MISMATCH"])
+		await expect(pin({ link }, wallet("node unreachable"))).rejects.toThrow("node unreachable")
 	})
 
 	// Fails if a wallet behind the S1's anchor, which proves nothing and sends nothing, reads as a send that may be out, or
