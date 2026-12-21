@@ -11,14 +11,22 @@
  * case plants an anvil key as registered and the portal's reserve by storage writes, each read back through its
  * getter; every contract keeps its pinned code. The standalone case deploys a second registry with
  * `deploy-tee-registry`, promotes its candidate `tee` section into a file without a bridge, and registers run 3's
- * attestation there. Its anvil's blocks hold the creations' gas limits; it enforces no 2^24 cap, so admission past 2^24
- * is not shown here.
+ * attestation there. A second portal generation then binds that registry as `deploy` binds it on Sepolia (the guard
+ * `deploy` runs, then the factory; `deploy`'s L2 half needs an Aztec node), and `tee-register` and `cosign-settle` run
+ * through its portal, beside a refusal for each mismatch of file, pin and chain. On that file the bot's list key is read
+ * as `bot` reads it and the bot's signer signs a record with it; the bot's poster is not run, so posting on L2 is not
+ * shown here. Its anvil's blocks hold the creations' gas limits; it enforces no 2^24 cap, so admission past 2^24 is
+ * not shown here either.
  */
 import { closeSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { RecordSigner } from "@pp/asp-bot"
+import { signerConfigOf } from "@pp/asp-bot/standalone"
 import { predictPortal } from "@pp/bridge-core/portal-address"
+import { buildLeanImt } from "@pp/bridge-spec"
+import { aspRecordDigestV1 } from "@pp/bridge-spec/aztec/asp-record"
 import { cosignExitDigestV2, l2ToL1MessageHash } from "@pp/bridge-spec/cosign"
 import { exitContentV1 } from "@pp/bridge-spec/encode"
 import { claimPort, releasePorts, rowsOwnedBy } from "@pp/run-isolation/ports"
@@ -32,11 +40,13 @@ import {
 	getContractAddress,
 	type Hex,
 	http,
+	isAddressEqual,
 	keccak256,
 	numberToHex,
 	pad,
 	parseAbi,
 	type PublicClient,
+	recoverAddress,
 	type WalletClient,
 } from "viem"
 import { privateKeyToAccount, serializeSignature, sign } from "viem/accounts"
@@ -47,12 +57,15 @@ import { parseExit, revertOf, settleData } from "../cosign-settle"
 import { teeRegister } from "../cli/tee-register-run"
 import { buildMismatch, FORGE_OUT } from "../creation"
 import { firstLine, GuardError } from "../errors"
-import { keyFilePath } from "../keyfile"
+import { standaloneBotRun } from "../bot-run"
+import { readListKey, type TeeBinding, teeRegistryFor } from "../guards"
+import { createListKey, generateKey, keyFilePath, listKeyPath } from "../keyfile"
 import { SEPOLIA } from "../network"
-import { parseDeployment } from "../schema"
+import { generationName, parseDeployment } from "../schema"
 import { initLedger, openLedger } from "../sepolia-spend"
 import { attestedEnclave } from "../tee-attestation"
 import { measuredPcr0, pcr0Hash } from "../tee-pins"
+import { checkedTeePin, type Full } from "../tee-targets"
 import { anvilKey, type LocalChain, startLocalAnvil, startMiner } from "./local-chain"
 import { type RpcProxy, startRpcProxy } from "./rpc-proxy"
 
@@ -64,6 +77,10 @@ const RUN3_T = BigInt(Math.floor(RUN3.attestation.timestampMs / 1000))
 const RUN3_PCR0 = measuredPcr0(join(FIXTURES, "nitro-run3.measurements.json"))
 const HUB = pad("0x0b1d", { size: 32 })
 const STANDALONE_RECIPIENT = pad("0x0c1d", { size: 32 })
+const BOUND_HUB = pad("0x0b2d", { size: 32 })
+const BOUND_GENERATION = 8
+/** Two approved deposits' labels: a record signs a nonzero pool root. */
+const POOL_LEAVES = [1n, 2n]
 /** A block gas limit that holds the largest creation's gas limit. */
 const BLOCK_GAS_LIMIT = 60_000_000n
 const AMOUNT = 1_000_000n
@@ -93,6 +110,9 @@ type Ctx = {
 	ledger: string
 	log: (line: string) => void
 }
+
+/** A portal generation: the registry its implementation binds, its portal and the hub its exits name. */
+type Generation = { registry: Address; portal: Address; hub: Hex }
 
 type Stack = {
 	rollup: Address
@@ -194,6 +214,7 @@ function scratchDeployment(c: Ctx, s: Stack): string {
 
 /** The commands read through the front and send to the anvil itself, as a live file's `l1Rpc` and `l1SendRpc` part. */
 const fork = (c: Ctx) => ["--rehearse-fork", c.front.url, "--rehearse-fork-send", c.chain.url]
+const forkMode = (c: Ctx) => ({ kind: "rehearse-fork" as const, url: c.front.url })
 
 /** The only reads a command makes on `l1Rpc`: the guards' check that it serves the chain and is the pinned anvil. */
 const GUARD_READS = new Set(["eth_chainId", "web3_clientVersion"])
@@ -250,8 +271,8 @@ function standaloneDeployment(c: Ctx, s: Stack, tee?: unknown): string {
 }
 
 /** deploy-tee-registry's three creations, its candidate promoted into the file, and run 3 registered on that registry. */
-async function standaloneCases(c: Ctx, s: Stack): Promise<string[]> {
-	const mode = { kind: "rehearse-fork" as const, url: c.front.url }
+async function standaloneCases(c: Ctx, s: Stack): Promise<{ out: string[]; promoted: string }> {
+	const mode = forkMode(c)
 	const deployArgv = (file: string) => [file, "--ledger", c.ledger, ...fork(c)]
 	const before = ledgerRows(c).length
 	const bare = standaloneDeployment(c, s)
@@ -273,7 +294,7 @@ async function standaloneCases(c: Ctx, s: Stack): Promise<string[]> {
 		if (sent !== 7) throw new Error(`tee-register sent ${sent} transactions on the standalone registry, not 7`)
 		out.push(`standalone: registered ${RUN3.tee} in ${sent} transactions`)
 		out.push(`standalone, a second deploy: ${await refused("journal", () => deployTeeRegistry(deployArgv(bare), RUN3_PCR0, c.env))}`)
-		return out
+		return { out, promoted: file }
 	} finally {
 		if (runs === undefined) delete process.env.PP_TESTNET_RUN_ROOT
 		else process.env.PP_TESTNET_RUN_ROOT = runs
@@ -306,36 +327,25 @@ async function registerCases(c: Ctx, file: string, s: Stack): Promise<string[]> 
  * A registered anvil key, two proven checkpoints with their roots, and a reserve and token balance of two exits, so a
  * replay passes the reserve check and reaches the portal's once-only exit id.
  */
-async function plantSettle(c: Ctx, s: Stack): Promise<Address> {
+async function plantSettle(c: Ctx, s: Stack, g: Generation): Promise<Address> {
 	const signer = privateKeyToAccount(anvilKey(5)).address
 	const slot = keccak256(encodeAbiParameters([{ type: "address" }, { type: "uint256" }], [signer, 0n]))
-	await c.chain.rpc("anvil_setStorageAt", [s.registry, slot, pad("0x01", { size: 32 })])
-	await c.chain.rpc("anvil_setStorageAt", [s.portal, pad("0x00", { size: 32 }), pad(numberToHex(2n * AMOUNT), { size: 32 })])
-	await write(c, s.token, ERC20, "mint", [s.portal, 2n * AMOUNT])
+	await c.chain.rpc("anvil_setStorageAt", [g.registry, slot, pad("0x01", { size: 32 })])
+	await c.chain.rpc("anvil_setStorageAt", [g.portal, pad("0x00", { size: 32 }), pad(numberToHex(2n * AMOUNT), { size: 32 })])
+	await write(c, s.token, ERC20, "mint", [g.portal, 2n * AMOUNT])
 	await write(c, s.rollup, ROLLUP, "setProven", [14n])
 	await write(c, s.rollup, ROLLUP, "setArchive", [13n, pad("0x13", { size: 32 })])
 	await write(c, s.rollup, ROLLUP, "setArchive", [14n, pad("0x14", { size: 32 })])
-	const registered = await c.l1.readContract({ address: s.registry, abi: READS, functionName: "isTeeRegistered", args: [signer] })
-	const reserve = await c.l1.readContract({ address: s.portal, abi: READS, functionName: "grossAccepted" })
+	const registered = await c.l1.readContract({ address: g.registry, abi: READS, functionName: "isTeeRegistered", args: [signer] })
+	const reserve = await c.l1.readContract({ address: g.portal, abi: READS, functionName: "grossAccepted" })
 	if (!registered || reserve !== 2n * AMOUNT) throw new Error(`the planted state reads registered=${registered}, reserve=${reserve}`)
 	return signer
 }
 
-async function settleCase(c: Ctx, file: string, s: Stack): Promise<string[]> {
-	const signer = await plantSettle(c, s)
-	const payee = privateKeyToAccount(anvilKey(6)).address
-	const exitId = keccak256("0x7265686561727361")
-	const messageHash = l2ToL1MessageHash({
-		hub: HUB,
-		rollupVersion: BigInt(s.rollupVersion),
-		portal: s.portal,
-		chainId: BigInt(SEPOLIA),
-		content: exitContentV1({ payee, amount: AMOUNT }),
-	})
-	const digest = cosignExitDigestV2({ teeRegistry: s.registry, archiveRoot: pad("0x14", { size: 32 }), messageHash, exitId })
-	const signature = serializeSignature(await sign({ hash: digest, privateKey: anvilKey(5) }))
-	const exit = {
-		portal: s.portal,
+/** The exit `g`'s portal pays `payee` for `exitId`, co-signed by the planted key for `g`'s registry and hub. */
+function exitOf(g: Generation, payee: Address, exitId: Hex, signature: Hex) {
+	return {
+		portal: g.portal,
 		payee,
 		amount: String(AMOUNT),
 		epoch: "1",
@@ -345,20 +355,239 @@ async function settleCase(c: Ctx, file: string, s: Stack): Promise<string[]> {
 		cosign: { checkpointNumber: "14", exitId, signature },
 		rejectionCheckpoint: "13",
 	}
-	const exitFile = join(c.dir, "exit.json")
+}
+
+/** `cosign-settle`'s argv for an exit of `g`'s portal to anvil account `payeeIndex`, co-signed by the planted key. */
+async function settleArgv(c: Ctx, file: string, s: Stack, g: Generation, payeeIndex: number, exitId: Hex) {
+	const payee = privateKeyToAccount(anvilKey(payeeIndex)).address
+	const messageHash = l2ToL1MessageHash({
+		hub: g.hub,
+		rollupVersion: BigInt(s.rollupVersion),
+		portal: g.portal,
+		chainId: BigInt(SEPOLIA),
+		content: exitContentV1({ payee, amount: AMOUNT }),
+	})
+	const digest = cosignExitDigestV2({ teeRegistry: g.registry, archiveRoot: pad("0x14", { size: 32 }), messageHash, exitId })
+	const exit = exitOf(g, payee, exitId, serializeSignature(await sign({ hash: digest, privateKey: anvilKey(5) })))
+	const exitFile = join(c.dir, `exit-${exitId.slice(2, 10)}.json`)
 	writeFileSync(exitFile, JSON.stringify(exit))
-	const argv = [file, "--exit", exitFile, "--ledger", c.ledger, ...fork(c)]
-	const out = [`settle, committed image: ${await refused("pins", () => cosignSettle(argv, measuredPcr0(), c.env))}`]
+	return { argv: [file, "--exit", exitFile, "--ledger", c.ledger, ...fork(c)], exit, payee }
+}
+
+/** `cosign-settle` pays the exit once through `g`'s portal, and a replay reverts on the portal's once-only exit id. */
+async function settled(c: Ctx, file: string, s: Stack, g: Generation, payeeIndex: number, exitId: Hex): Promise<string> {
+	const signer = await plantSettle(c, s, g)
+	const { argv, exit, payee } = await settleArgv(c, file, s, g, payeeIndex, exitId)
 	const before = ledgerRows(c).length
 	if ((await cosignSettle(argv, RUN3_PCR0, c.env)) !== 0) throw new Error("cosign-settle did not finish")
 	const paid = await c.l1.readContract({ address: s.token, abi: ERC20, functionName: "balanceOf", args: [payee] })
-	const spent = await c.l1.readContract({ address: s.portal, abi: READS, functionName: "exitPaid", args: [exitId] })
+	const spent = await c.l1.readContract({ address: g.portal, abi: READS, functionName: "exitPaid", args: [exitId] })
 	if (paid !== AMOUNT || !spent) throw new Error(`the payee holds ${paid} and exitPaid is ${spent}`)
-	const replay = await revertOf(c.l1, payee, s.portal, settleData(parseExit(exit)))
+	const replay = await revertOf(c.l1, payee, g.portal, settleData(parseExit(exit)))
 	if (replay?.name !== "ExitAlreadyPaid") throw new Error(`a replay gives ${replay?.name ?? "no revert"}, not ExitAlreadyPaid`)
+	return `${AMOUNT} paid to ${payee}, co-signed by the planted ${signer}, a replay reverts ExitAlreadyPaid; ${ledgerRows(c).slice(before).join(" ")}`
+}
+
+async function settleCase(c: Ctx, file: string, s: Stack): Promise<string[]> {
+	const g = { registry: s.registry, portal: s.portal, hub: HUB }
+	const exitId = keccak256("0x7265686561727361")
+	const { argv } = await settleArgv(c, file, s, g, 6, exitId)
+	const out = [`settle, committed image: ${await refused("pins", () => cosignSettle(argv, measuredPcr0(), c.env))}`]
+	out.push(`settle, its image: ${await settled(c, file, s, g, 6, exitId)}`)
+	return out
+}
+
+/** The bound generation's parts: what `deploy` creates and records for a generation bound to a standalone registry. */
+type BoundParts = Generation & { factory: Address; factoryTx: Hex; pin: NonNullable<TeeBinding["pin"]>; tee: unknown; listSigner: Address }
+
+/** A file with a variant of `b`'s sections: each key of `v` replaces that part, `tee: undefined` dropping the section. */
+type Variant = { bridge?: Record<string, unknown>; expected?: Record<string, unknown>; tee?: unknown }
+
+/** The own target's generation 8 bound to the standalone registry: tee, pool and bridge with its pin and list key. */
+function boundDeployment(c: Ctx, s: Stack, b: BoundParts, name: string, v: Variant = {}): string {
+	const own = JSON.parse(readFileSync(OWN, "utf8"))
+	const { lifetimeCap: _cap, ...expected } = own.expected
+	const word = (n: number) => pad(numberToHex(n), { size: 32 })
+	const registryArgs = { admin: word(23), poster: word(24), birthIntake: word(27), aspSigner: b.listSigner, aspWindowSec: 900 }
+	const d = {
+		...own,
+		generation: BOUND_GENERATION,
+		network: { ...own.network, l1ChainId: SEPOLIA, ...pick(s), l1Rpc: c.front.url, l1SendRpc: c.chain.url },
+		expected: {
+			...expected,
+			l1Deployer: privateKeyToAccount(anvilKey(0)).address,
+			teeL2Recipient: STANDALONE_RECIPIENT,
+			...v.expected,
+		},
+		pool: { ...own.pool, poolVault: s.vault, asset: s.token, deployBlock: "1" },
+		tee: "tee" in v ? v.tee : b.tee,
+		bridge: {
+			factory: b.factory,
+			portal: b.portal,
+			hub: b.hub,
+			token: word(21),
+			registry: word(22),
+			registryArgs,
+			deployBlock: "1",
+			decimals: 6,
+			nameWord: word(25),
+			symbolWord: word(26),
+			factoryTx: b.factoryTx,
+			...b.pin,
+			...v.bridge,
+		},
+	}
+	const file = join(c.dir, `testnet-tee-bound-${name}.json`)
+	writeFileSync(file, JSON.stringify(d, null, 2))
+	return file
+}
+
+/**
+ * What `deploy` does on Sepolia before its L2 half, which needs an Aztec node: {@link teeRegistryFor} binds the
+ * promoted standalone registry with no key held and returns its pin, then a PortalFactory naming that registry
+ * creates the token's portal. The list key is written by `gen-list-key`'s writer into the scratch home.
+ */
+async function boundGeneration(c: Ctx, s: Stack, promoted: string): Promise<BoundParts> {
+	const standalone = parseDeployment(JSON.parse(readFileSync(promoted, "utf8")))
+	const binding = await teeRegistryFor(forkMode(c), c.l1, standalone, RUN3_PCR0)
+	if (binding.keyRequired || !binding.pin) throw new Error("binding the standalone registry asked for a held key or gave no pin")
+	const guardian = c.wallet.account?.address as Address
+	const args = [s.l1Registry, BOUND_HUB, s.vault, binding.registry, guardian]
+	const { at: factory, tx: factoryTx } = await deployTx(c, "PortalFactory.sol", "PortalFactory", args)
+	await write(c, factory, FACTORY, "createPortal", [s.token])
+	const portal = predictPortal(factory, getContractAddress({ from: factory, nonce: 1n }), s.token) as Address
+	const home = c.env.PP_TESTNET_SCRATCH_HOME as string
+	const listSigner = createListKey(listKeyPath(generationName({ target: "own", generation: BOUND_GENERATION }), home))
+	const g = { registry: binding.registry, portal, hub: BOUND_HUB }
+	// The section as the file holds it: the parse turns its block into a bigint, which JSON cannot write back.
+	const tee = (JSON.parse(readFileSync(promoted, "utf8")) as { tee: unknown }).tee
+	return { ...g, factory, factoryTx, pin: binding.pin, tee, listSigner }
+}
+
+/** `run`'s refusal as `<what>: <first line>`; a return, or a refusal `expected` does not match, is a failure. */
+async function refusalOf(what: string, expected: RegExp, run: () => Promise<unknown>): Promise<string> {
+	let line: string | undefined
+	try {
+		await run()
+	} catch (e) {
+		line = firstLine(e)
+	}
+	if (line === undefined) throw new Error(`${what} was not refused`)
+	if (!expected.test(line)) throw new Error(`${what} was refused for another reason: ${line}`)
+	return `${what}: ${line}`
+}
+
+/** Deploy's binding refuses before any send: a registry pinning another image, another recipient, no tee section. */
+async function bindingRefusals(c: Ctx, promoted: string): Promise<string[]> {
+	const standalone = parseDeployment(JSON.parse(readFileSync(promoted, "utf8")))
+	const bind = (d: typeof standalone, pcr0: Hex) => () => teeRegistryFor(forkMode(c), c.l1, d, pcr0)
+	const otherRecipient = { ...standalone, expected: { ...standalone.expected, teeL2Recipient: HUB } } as typeof standalone
+	const { tee: _tee, ...untied } = standalone
+	return [
+		await refusalOf("bind, committed image", /^pins: .*PCR0_HASH/, bind(standalone, measuredPcr0())),
+		await refusalOf("bind, another recipient", /^pins: .*L2_RECIPIENT/, bind(otherRecipient, RUN3_PCR0)),
+		await refusalOf("bind, no tee section", /^enclave: .*binds the standalone registry/, bind(untied as typeof standalone, RUN3_PCR0)),
+	]
+}
+
+/**
+ * A bound file the schema refuses (no pin; a pin naming another registry), one `tee-register` and `cosign-settle`
+ * refuse at the chain (a portal binding another registry than the file's tee; a recipient the registry does not pin),
+ * and one verify-deployment's pin check refuses (a pin naming another image).
+ */
+async function fileRefusals(c: Ctx, s: Stack, b: BoundParts): Promise<string[]> {
+	const register = (file: string) => () => teeRegister(registerArgv(c, file), RUN3_PCR0, c.env)
+	const variant = (name: string, v: Variant) => boundDeployment(c, s, b, name, v)
+	const unpinned = { teeRegistry: undefined, pcr0Hash: undefined, teeL2Recipient: undefined }
+	const crossed = { factory: s.factory, portal: s.portal, hub: HUB, factoryTx: s.factoryTx }
+	const before = ledgerRows(c).length
+	const out = [
+		await refusalOf(
+			"file, no pin",
+			/pins that registry, its PCR0 hash and its recipient/,
+			register(variant("unpinned", { bridge: unpinned })),
+		),
+		await refusalOf(
+			"file, another registry pinned",
+			/is not the file's tee\.registry/,
+			register(variant("other-pin", { bridge: { teeRegistry: s.registry } })),
+		),
+		await refusalOf(
+			"tee-register, a portal binding another registry",
+			/^pins: .*not the file's tee\.registry/,
+			register(variant("crossed", { bridge: crossed })),
+		),
+		await refusalOf(
+			"tee-register, another recipient",
+			/^pins: .*L2_RECIPIENT/,
+			register(variant("recipient", { bridge: { teeL2Recipient: HUB }, expected: { teeL2Recipient: HUB } })),
+		),
+	]
+	const otherImage = variant("image", { bridge: { pcr0Hash: pcr0Hash(measuredPcr0()) } })
 	out.push(
-		`settle, its image: ${AMOUNT} paid to ${payee}, co-signed by the planted ${signer}, a replay reverts ExitAlreadyPaid; ${ledgerRows(c).slice(before).join(" ")}`,
+		await refusalOf("verify-deployment, another image pinned", /^pins: .*PCR0_HASH/, () => checkedTeePin(c.l1, fullOf(otherImage))),
 	)
+	if (ledgerRows(c).length !== before) throw new Error("a refused bound file wrote to the ledger")
+	return out
+}
+
+const fullOf = (file: string): Full => parseDeployment(JSON.parse(readFileSync(file, "utf8"))) as Full
+const registerArgv = (c: Ctx, file: string) => [file, "--attestation", attestationDir(c, "nitro-run3"), "--ledger", c.ledger, ...fork(c)]
+
+/**
+ * The bot's list key on the bound file: read as `bot` reads it on a fork, its config built as `bot` builds it, and
+ * a record signed by the bot's own signer over this chain's head, recovered to the registry's `aspSigner`. The bot's
+ * poster is not run: posting needs an Aztec node.
+ */
+async function listKeyCase(c: Ctx, d: Full): Promise<string[]> {
+	const key = readListKey(d, forkMode(c), { env: c.env })
+	if (key === undefined) throw new Error("the bound file's registry pins no ASP key")
+	const run = standaloneBotRun(d, { poster: generateKey("l2"), intake: generateKey("l2"), aspSigner: key }, process.pid)
+	const config = signerConfigOf(run.config, run.secrets)
+	if (!config) throw new Error("the bot's config carries no ASP signer")
+	const head = await c.l1.getBlock()
+	const e = { number: head.number, hash: head.hash, timestamp: head.timestamp }
+	const outcome = await new RecordSigner(config, () => {}).observe(
+		{ aztecTime: head.timestamp, sequence: 1n, e, pool: POOL_LEAVES, poolRoot: buildLeanImt(POOL_LEAVES).root, birth: [3n] },
+		0n,
+	)
+	if (!("signed" in outcome)) throw new Error(`the bot's signer skipped the record: ${outcome.skipped}`)
+	const { record, signedAt, signature } = outcome.signed.signed
+	const by = await recoverAddress({ hash: aspRecordDigestV1(config.binding, record, signedAt), signature })
+	const signer = d.bridge.registryArgs?.aspSigner as Address
+	if (!isAddressEqual(by, signer)) throw new Error(`the bot's record recovers to ${by}, not the registry's aspSigner ${signer}`)
+	const other = {
+		...d,
+		bridge: { ...d.bridge, registryArgs: { ...d.bridge.registryArgs, aspSigner: privateKeyToAccount(anvilKey(8)).address } },
+	}
+	return [
+		`list key: bot reads ${generationName(d)}'s list key from the scratch home; its signer signs a record at block ${head.number} that recovers to the registry's aspSigner ${signer} (not posted: posting needs an Aztec node)`,
+		await refusalOf("list key, another registry's aspSigner", /^account: .*bridge\.registryArgs\.aspSigner/, async () =>
+			readListKey(other as Full, forkMode(c), { env: c.env }),
+		),
+	]
+}
+
+/** The order on Sepolia after `deploy-tee-registry` and `tee-register`: bind, then register and settle through the bound portal. */
+async function boundCases(c: Ctx, s: Stack, promoted: string): Promise<string[]> {
+	const b = await boundGeneration(c, s, promoted)
+	const out = [
+		`bound: deploy's binding of the standalone ${b.registry} holds no key and pins PCR0 hash ${b.pin.pcr0Hash} and recipient ${b.pin.teeL2Recipient}; its factory ${b.factory} creates ${b.portal}`,
+		...(await bindingRefusals(c, promoted)),
+	]
+	const file = boundDeployment(c, s, b, "file")
+	const d = fullOf(file)
+	const pinned = await checkedTeePin(c.l1, d)
+	if (!pinned || !isAddressEqual(pinned.registry, b.registry))
+		throw new Error("verify-deployment's pin check read no standalone registry")
+	out.push(`bound: verify-deployment's pin check holds ${pinned.registry}, ${pinned.certManager} and ${pinned.nitroValidator}`)
+	const rows = ledgerRows(c).length
+	if ((await teeRegister(registerArgv(c, file), RUN3_PCR0, c.env)) !== 0 || ledgerRows(c).length !== rows)
+		throw new Error("tee-register through the bound portal sent something for a registered key")
+	out.push("bound: tee-register reaches the standalone registry through the bound portal; run 3 already registered, nothing sent")
+	out.push(...(await fileRefusals(c, s, b)))
+	out.push(`bound, settle: ${await settled(c, file, s, b, 7, keccak256("0x626f756e64"))}`)
+	out.push(...(await listKeyCase(c, d)))
 	return out
 }
 
@@ -384,7 +613,9 @@ async function onChain(c: Omit<Ctx, "l1" | "wallet" | "env" | "ledger">): Promis
 	const miner = await startMiner(c.chain.rpc, 500)
 	miner.holdBaseFee(BASE_FEE)
 	try {
-		const out = [...(await registerCases(ctx, file, s)), ...(await standaloneCases(ctx, s)), ...(await settleCase(ctx, file, s))]
+		const out = await registerCases(ctx, file, s)
+		const standalone = await standaloneCases(ctx, s)
+		out.push(...standalone.out, ...(await settleCase(ctx, file, s)), ...(await boundCases(ctx, s, standalone.promoted)))
 		return [...out, readsOnSendEndpoint(ctx)]
 	} finally {
 		await miner.stop()
