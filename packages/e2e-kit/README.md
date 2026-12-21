@@ -97,7 +97,9 @@ takes the next unused actor, a retry takes a spare, and no actor is reused.
   `isTokenRegistered`, then registers `@pp/bridge-core/wallet-schema` and answers `sealValidityRequest`:
   in the closed list's order it checks the draft, its own enclave pin against L1, the consent and the
   accounts, then seals the request with each spend's `nhkM`. Only an account imported with `dedicated`
-  keeps an `nhkM`, in memory only.
+  keeps an `nhkM`, in memory only. It also answers `sealSpendRequest`, building and sealing a ragequit
+  itself; the notes it spends come from the PXE's debug note read (`test-wallet/debug-notes.ts`), which is
+  test-only, and no production wallet implements the method.
 
 Each profile is served on its own loopback origin from the same build. The SDK's discovery probe
 tells wallet frames apart by origin alone, so same-origin profiles answer each other's probe.
@@ -110,9 +112,9 @@ The wallet accepts only the app id `pp` and the sandbox's chain. Only the app or
 `window.__ppTestWallet` on the wallet origin: `addAccount` (`dedicated` for the bridge), `calls`, `submitted`,
 `failNext`, `holdNext` (park until `release`), `swallowNext` (run, never answer), `dropNextSubmission` (record
 the transaction at the node hand-off, never forward it), `declineNextGrant`, `denyNextConsent`, `consents`,
-`completeAddress`, `sealValidityRequest`, `openResponse` and `utility` (a utility call with no scopes, outside
-`calls`, so a spec reads what the PXE holds without syncing). `sealValidityRequest` reaches the wallet through the
-`getWallet` the SDK's handler holds (`endpoint.ts`), so it runs the method an app's call runs.
+`completeAddress`, `sealValidityRequest`, `sealSpendRequest`, `openResponse` and `utility` (a utility call with no
+scopes, outside `calls`, so a spec reads what the PXE holds without syncing). The two seals reach the wallet through the
+`getWallet` the SDK's handler holds (`endpoint.ts`), so each runs the method an app's call runs.
 
 ## Blocks come on demand
 

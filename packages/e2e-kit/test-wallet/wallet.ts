@@ -4,7 +4,7 @@
  * RPCs. The profile only DECORATES a standard wallet; every bridge transaction still runs through
  * the stock `BaseWallet` path, which is what the suite is testing the app against.
  */
-import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
+import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import {
 	getContractInstanceFromInstantiationParams,
 	type InteractionWaitOptions,
@@ -15,14 +15,19 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { SendOptions } from "@aztec-labs/aztec.js/wallet"
 import { SPONSORED_FPC_SALT } from "@aztec-labs/constants"
 import { SponsoredFPCContract } from "@aztec-labs/noir-contracts.js/SponsoredFPC"
+import type { CompleteAddress } from "@aztec-labs/stdlib/contract"
 import { type ExecutionPayload, PendingTxReceipt, type Tx } from "@aztec-labs/stdlib/tx"
 import { EmbeddedWallet } from "@aztec-labs/wallets/embedded"
 import { deriveNuloAccountKeys } from "@nulo-sh/wallet-crypto"
+import { labelledTokenArtifact, tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
 import { rollupEndpointsOf } from "@pp/bridge-core/generation-bindings"
 import { type DeploymentTeePin, readTeePin } from "@pp/bridge-core/tee-pin"
-import type { SealValidityResult } from "@pp/bridge-core/wallet-schema"
+import { creationOf, validityLinkOf } from "@pp/bridge-core/validity-request"
+import type { SealSpendResult, SealValidityResult } from "@pp/bridge-core/wallet-schema"
 import { sealRequest } from "@pp/tee-seal"
+import { heldNotes } from "./debug-notes"
 import type { Seed, TestWalletIdentity, TestWalletProfile } from "./profile"
+import { type SealSpendDeps, type SpendSetup, type SpendSimulation, SpendSeals, sealSpend } from "./seal-spend"
 import { BridgeKeys, type ConsentRequest, sealValidity } from "./seal-validity"
 import { type SpendConfig, spendConfigOf } from "./spend-config"
 
@@ -48,6 +53,7 @@ export class TestWallet extends EmbeddedWallet {
 	private readonly bridgeKeys = new BridgeKeys()
 	private teePin: DeploymentTeePin | null = null
 	private spend: SpendConfig = { manifest: null, policy: false, l1: null }
+	private readonly spendSeals = new SpendSeals()
 	private imported = 0
 
 	static async createFor(profile: TestWalletProfile, identity: TestWalletIdentity): Promise<TestWallet> {
@@ -146,6 +152,72 @@ export class TestWallet extends EmbeddedWallet {
 			nhkOf: (account) => this.bridgeKeys.nhkOf(account),
 			seal: sealRequest,
 		})
+	}
+
+	sealSpendRequest(intent: string, tee: string): Promise<SealSpendResult> {
+		if (this.profile !== "full") throw unsupported("sealSpendRequest")
+		return sealSpend(intent, tee, this.spendDeps(), this.spendSeals)
+	}
+
+	private spendDeps(): SealSpendDeps {
+		return {
+			setup: this.spendSetup(),
+			endpoints: () => rollupEndpointsOf(this.aztecNode),
+			readPin: (i, enclave) => readTeePin(i, enclave),
+			consent: (c) => this.consent(c),
+			held: async () => (await this.getAccounts()).map((a) => a.item.toString()),
+			nhkOf: (account) => this.bridgeKeys.nhkOf(account),
+			completeAddressOf: (account) => this.registeredAccount(account),
+			simulate: (payload, from, bridge) => this.simulateSpend(payload, from, bridge),
+			notes: (token, owner) => heldNotes(this.pxe.debug, token, owner),
+			node: this.aztecNode,
+			seal: sealRequest,
+			now: () => Date.now(),
+		}
+	}
+
+	/** The run's deployment as a spend reads it; `null` when the run pins no enclave, deploys no bridge or names no L1 RPC. */
+	private spendSetup(): SpendSetup | null {
+		const { manifest, l1 } = this.spend
+		if (!this.teePin || !manifest?.bridge || !l1) return null
+		const { hub, token, portal } = manifest.bridge
+		return {
+			pin: this.teePin,
+			bridge: { hub, token, portal },
+			link: (rollupVersion) => validityLinkOf({ manifest, rollupVersion, reader: l1(), node: this.aztecNode }),
+			creation: (core, t0, anchor) => creationOf(this.aztecNode, l1(), core, t0, anchor),
+		}
+	}
+
+	private async registeredAccount(account: AztecAddress): Promise<CompleteAddress> {
+		const found = (await this.pxe.getRegisteredAccounts()).find((a) => a.address.equals(account))
+		if (!found) throw new Error("test wallet: no such account")
+		return found
+	}
+
+	/** `payload` simulated from `from`, once the PXE holds the hub and the token: the node's instances, registered if missing. */
+	private async simulateSpend(payload: ExecutionPayload, from: AztecAddress, bridge: SpendSetup["bridge"]): Promise<SpendSimulation> {
+		for (const [address, artifact] of [
+			[bridge.hub, tokenBridgeHubArtifact],
+			[bridge.token, labelledTokenArtifact],
+		] as const) {
+			const at = AztecAddress.fromStringUnsafe(address)
+			if ((await this.getContractMetadata(at)).instance) continue
+			const instance = await this.aztecNode.getContract(at)
+			if (!instance) throw new Error("test wallet: the node serves no instance the spend calls")
+			await this.registerContract(instance, artifact)
+		}
+		const simulation = await this.simulateTx(payload, { from })
+		const p = simulation.publicInputs
+		return {
+			anchor: p.constants.anchorBlockHeader,
+			effects: {
+				nullifiers: p.getNonEmptyNullifiers(),
+				noteHashes: p.getNonEmptyNoteHashes(),
+				l2ToL1Msgs: p.getNonEmptyL2ToL1Msgs(),
+			},
+			offchainEffects: simulation.offchainEffects,
+		}
 	}
 
 	/** The suite stands in for the user: every request is recorded, and approved unless a denial is armed. */

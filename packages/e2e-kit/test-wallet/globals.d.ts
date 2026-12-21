@@ -1,5 +1,5 @@
 import type { Seed, TestWalletIdentity, TestWalletProfile } from "./profile"
-import type { SealValidityResult } from "@pp/bridge-core/wallet-schema"
+import type { SealSpendResult, SealValidityResult } from "@pp/bridge-core/wallet-schema"
 import type { ConsentRequest } from "./seal-validity"
 
 /** The suite's control surface, reached through the wallet frame. */
@@ -36,6 +36,8 @@ export interface TestWalletControl {
 	completeAddress: (address: string) => Promise<string>
 	/** The wallet method an app's `sealValidityRequest` reaches, through the getWallet the SDK's handler holds. */
 	sealValidityRequest: (draft: string, tee: string) => Promise<SealValidityResult>
+	/** The wallet method an app's `sealSpendRequest` reaches, the same way. */
+	sealSpendRequest: (intent: string, tee: string) => Promise<SealSpendResult>
 	/**
 	 * Runs a utility call (`jsonStringify` of a `FunctionCall`) with no scopes, so it syncs nothing, and outside the
 	 * method count; its result fields as hex.
