@@ -3,8 +3,6 @@
  * attached stack's enclave registry, and the client's half of its framed requests, a validity request sealed as a
  * wallet seals one.
  */
-import { createServer } from "node:http"
-import type { AddressInfo } from "node:net"
 import { L1_TO_L2_MSG_TREE_HEIGHT } from "@aztec-labs/constants"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
@@ -31,14 +29,14 @@ import type {
 	SpentNote,
 	ValidityRequestV1,
 } from "@pp/tee-policy/policy-signer"
-import { type Address, createPublicClient, type Hex, http, parseAbi } from "viem"
+import { type Address, createPublicClient, type Hash, type Hex, http, parseAbi } from "viem"
 import { registerLocalEnclave } from "../../../../scripts/deploy/local-tee"
 import { attestedKeys, roundTrip } from "../../../../scripts/deploy/stack-signer"
 import { startLocalSigner } from "../../../../scripts/local-signer"
 import { STACK_X_PAGE_ORIGIN } from "../../../../scripts/stack-x"
 import { anvilAccount } from "@pp/pool-client/testing"
-import type { BridgeClient } from "../../../../src/client/bridge-client"
-import type { Cosign } from "../../../../src/client/exits-chain"
+import { type BridgeClient, bridgeClientOver, clientIo } from "../../../../src/client/bridge-client"
+import type { Cosign, PolicyExitCosigner } from "../../../../src/client/exits-chain"
 import type { ExitPin } from "../../../../src/client/exits"
 import { bridgeNode } from "../../../../src/client/node-transport"
 import { type SettlePublicParts, s1In } from "../../../../src/client/settle-request"
@@ -70,6 +68,7 @@ import { creationTxAt } from "../../../../src/client/validity-request/creation"
 import { labelledTokenArtifact } from "../../../../src/artifacts"
 import { rollupEndpointsOf } from "../../../../src/generation-bindings"
 import { withOneOutputSeed } from "../../../../src/output-seed"
+import { memoryStore } from "../../../../src/test/client-fakes"
 import { type Account, type Device, fundedIndex, oweBeats, send } from "./actors"
 import { type exitKit, oneTransaction, type RagequitPart } from "./exit-kit"
 import type { AttachedStack } from "./stack"
@@ -153,44 +152,30 @@ export async function readyFor(m: AttachedStack, payer: BridgeClient, t: ExitTic
 }
 
 /**
- * A loopback front for `m`'s L1 RPC, for one client to read through, which records each header it serves for L1's
- * finalized tag. `close` stops it.
+ * A client on `m` whose settles `cosigner` signs, and each header its L1 reader is answered for L1's finalized tag, for
+ * requests started after `record()`: each is marked as it starts, so a read begun before then never counts.
  */
-export async function finalizedReads(m: AttachedStack) {
+export function payerRecordingFinalized(m: AttachedStack, cosigner: PolicyExitCosigner) {
+	const io = clientIo(m, memoryStore().store)
 	const served: ExitPin[] = []
-	const server = createServer((req, res) => {
-		let body = ""
-		req.on("data", (chunk) => {
-			body += chunk
-		})
-		req.on("end", async () => {
-			try {
-				const upstream = await fetch(m.l1Rpc, { method: "POST", headers: { "content-type": "application/json" }, body })
-				const answer = await upstream.text()
-				served.push(...finalizedIn(body, answer))
-				res.writeHead(upstream.status, { "content-type": "application/json" }).end(answer)
-			} catch {
-				res.writeHead(502).end()
-			}
-		})
-	})
-	await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok))
-	const close = () => {
-		server.closeAllConnections()
-		return new Promise<void>((ok) => server.close(() => ok()))
+	let recording = false
+	const request = (async (args: { method: string; params?: unknown[] }, options?: unknown) => {
+		const marked = recording
+		const answer: unknown = await io.reader.request(args as never, options as never)
+		const { method, params } = args
+		const header = answer as { number?: Hex; hash?: Hash } | null
+		if (marked && method === "eth_getBlockByNumber" && params?.[0] === "finalized" && header?.number && header.hash)
+			served.push({ number: BigInt(header.number), hash: header.hash })
+		return answer
+	}) as typeof io.reader.request
+	const payer = bridgeClientOver(m, { ...io, reader: { ...io.reader, request } }, { cosigner })
+	return {
+		payer,
+		served,
+		record: () => {
+			recording = true
+		},
 	}
-	return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, served, close }
-}
-
-/** The finalized headers `answer` gives to the requests in `body`, one or a batch. */
-function finalizedIn(body: string, answer: string): ExitPin[] {
-	type Ask = { id: unknown; method: string; params?: unknown[] }
-	type Answer = { id: unknown; result?: { number?: Hex; hash?: Hex } | null }
-	const answers = [JSON.parse(answer)].flat() as Answer[]
-	return ([JSON.parse(body)].flat() as Ask[])
-		.filter((a) => a.method === "eth_getBlockByNumber" && a.params?.[0] === "finalized")
-		.map((a) => answers.find((x) => x.id === a.id)?.result)
-		.flatMap((r) => (r?.number && r.hash ? [{ number: BigInt(r.number), hash: r.hash }] : []))
 }
 
 /** `m`'s rollup checkpoints, pending or proven, read at an L1 block or at L1's finalized block. */
