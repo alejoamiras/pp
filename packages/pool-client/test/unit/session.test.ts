@@ -1,7 +1,7 @@
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
 import { L1_LOG_WINDOW } from "@pp/l1-http"
-import { createPublicClient, custom, http, type PublicClient, toHex } from "viem"
+import { createPublicClient, custom, encodeAbiParameters, http, type PublicClient, toEventSelector, toHex } from "viem"
 import { expect, it, onTestFinished } from "vitest"
 import { servedHeads } from "../../src/discovery.ts"
 import { deriveKeys } from "../../src/keys.ts"
@@ -85,12 +85,14 @@ it("starts note discovery at the pool's deploy block, never at genesis, reading 
 	expect(widest).toBe(Number(L1_LOG_WINDOW))
 })
 
-/** An answer one byte past `@pp/l1-http`'s 10 MiB cap; never parsed. */
+/** An answer one byte past `@pp/l1-http`'s 10 MiB cap on a range's logs; never parsed. */
 const OVER_CAP_BODY = Buffer.alloc(10 * 1024 * 1024 + 1)
 
-/** A node over HTTP that answers any log range wider than `widest` blocks over l1-http's cap, recording each range. */
-async function overCapNode(head: bigint, widest: bigint) {
-	const reads: { address: string; topics: string; from: bigint; to: bigint; overCap: boolean }[] = []
+type LogRead = { address: string; topics: string; from: bigint; to: bigint; overCap: boolean }
+
+/** A node over HTTP that answers each log range as `answer` says, logs or an answer past l1-http's cap, recording each. */
+async function logNode(head: bigint, answer: (read: LogRead) => object[] | "over-cap") {
+	const reads: LogRead[] = []
 	const server = createServer((req, res) => {
 		let raw = ""
 		req.on("data", (c) => {
@@ -115,16 +117,20 @@ async function overCapNode(head: bigint, widest: bigint) {
 				to: BigInt(toBlock),
 				overCap: false,
 			}
-			read.overCap = read.to - read.from + 1n > widest
 			reads.push(read)
-			if (read.overCap) return res.writeHead(200, { "content-type": "application/json" }).end(OVER_CAP_BODY)
-			reply({ result: [] })
+			const logs = answer(read)
+			read.overCap = logs === "over-cap"
+			if (logs !== "over-cap") return reply({ result: logs })
+			res.writeHead(200, { "content-type": "application/json" }).end(OVER_CAP_BODY)
 		})
 	})
 	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r))
 	onTestFinished(() => new Promise<void>((r) => server.close(() => r())))
 	return { reads, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` }
 }
+
+/** A node that answers any log range wider than `widest` blocks past l1-http's cap. */
+const overCapNode = (head: bigint, widest: bigint) => logNode(head, (r) => (r.to - r.from + 1n > widest ? "over-cap" : []))
 
 it("splits a log window answered over l1-http's cap, asking for each such range once", async () => {
 	const node = await overCapNode(deployBlock + 999n, 500n)
@@ -147,6 +153,32 @@ it("splits a log window answered over l1-http's cap, asking for each such range 
 		).toBe(true)
 	}
 }, 30_000)
+
+const NOTE_TOPIC = toEventSelector("Note(bytes32,bytes)")
+
+it("a full block's logs always fit: discovery splits each range around a block whose logs pass 10 MiB, then reads the block in one answer", async () => {
+	const block = deployBlock + 7n
+	const note = (i: number) => ({
+		address: pool.poolVault,
+		topics: [NOTE_TOPIC, toHex(i, { size: 32 })],
+		data: encodeAbiParameters([{ type: "bytes" }], ["0x"]),
+		blockNumber: toHex(block),
+		transactionHash: toHex(1n, { size: 32 }),
+		transactionIndex: "0x0",
+		blockHash: toHex(2n, { size: 32 }),
+		logIndex: toHex(i),
+		removed: false,
+	})
+	const count = Math.ceil((10 * 1024 * 1024 + 64 * 1024) / JSON.stringify(note(0)).length)
+	const notes = Array.from({ length: count }, (_, i) => note(i))
+	const node = await logNode(deployBlock + 99n, (r) => (r.topics.includes(NOTE_TOPIC) && r.from <= block && block <= r.to ? notes : []))
+	const { sdk } = await sessionOn(createPublicClient({ transport: l1Transport(node.url, servedHeads()) }))
+	await expect(sdk.session.discoverNotes()).resolves.toEqual([])
+	const holding = node.reads.filter((r) => r.topics.includes(NOTE_TOPIC) && r.from <= block && block <= r.to)
+	expect(holding.length).toBeGreaterThan(1)
+	expect(holding.slice(0, -1).every((r) => r.to > r.from)).toBe(true)
+	expect(holding.map((r) => [r.from, r.to]).at(-1)).toEqual([block, block])
+}, 60_000)
 
 it("floors the SDK's rescan from block 0, taken when no ASP snapshot is served, at the deploy block", async () => {
 	const { reads, publicClient } = prunedChain()
