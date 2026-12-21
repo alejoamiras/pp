@@ -91,6 +91,22 @@ export function assertDeadline(t: bigint, latest: bigint, left: number, first: b
 		)
 }
 
+/**
+ * The most certificates a cabundle may hold, which bounds a run at `MAX_CA_BUNDLE + 3` sends; across reruns the
+ * ledger's spend cap bounds them. The contracts set no count.
+ */
+const MAX_CA_BUNDLE = 4
+
+/**
+ * Refuses a cabundle of more than {@link MAX_CA_BUNDLE} certificates, before any transaction is planned and before the
+ * key is read.
+ * @throws GuardError `attestation`
+ */
+export function assertCaBundle(e: AttestedEnclave): void {
+	const n = e.attestation.cabundle.length
+	if (n > MAX_CA_BUNDLE) throw new GuardError("attestation", `cabundle holds ${n} certificates, over the limit of ${MAX_CA_BUNDLE}`)
+}
+
 const tx = (t: RegistryTargets, step: string, fn: keyof typeof REGISTER_GAS, args: readonly unknown[]): KeyedTx => ({
 	step,
 	to: t.registry,
@@ -103,8 +119,8 @@ const tx = (t: RegistryTargets, step: string, fn: keyof typeof REGISTER_GAS, arg
  * leaf, the attestation's hash and signature unless NitroValidator holds them, then `registerTee`. Every read is at the
  * canonical block `at` when given, re-read while a backend lacks it, so the plan and the registration check see one
  * state; at the latest block otherwise.
- * @throws GuardError `attestation` when cabundle[0] is not CertManager's root, or the attestation is staged against
- * another leaf; a read's error, as {@link reread}
+ * @throws GuardError `attestation` as {@link assertCaBundle}, when cabundle[0] is not CertManager's root, or when the
+ * attestation is staged against another leaf; a read's error, as {@link reread}
  */
 export async function planRegistration(
 	l1: Pick<PublicClient, "readContract">,
@@ -113,6 +129,7 @@ export async function planRegistration(
 	at?: Hash,
 	pollMs = 3_000,
 ): Promise<KeyedTx[]> {
+	assertCaBundle(e)
 	const a = e.attestation
 	const pin = at ? { blockHash: at, requireCanonical: true } : {}
 	const read = <T>(f: () => Promise<T>): Promise<T> => (at ? reread(f, pollMs) : f())
