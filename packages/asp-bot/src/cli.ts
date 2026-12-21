@@ -9,14 +9,14 @@ import { Poster } from "./loop"
 import { line, parseLine, signedEvent } from "./protocol"
 import { RecordSigner, signerConfig } from "./record-signer"
 import { Runner } from "./runner"
-import { SnapshotBook, serve } from "./server"
+import { LatestRecord, SnapshotBook, serve } from "./server"
 
 const emit = (e: object) => process.stdout.write(line(e))
 
 /** Binds first, then claims the bound port in the host registry; a port another run claimed meanwhile is re-picked. */
-async function claimServer(runId: string, book: SnapshotBook) {
+async function claimServer(runId: string, book: SnapshotBook, latest: LatestRecord | undefined) {
 	for (let attempt = 0; ; attempt++) {
-		const s = await serve(book)
+		const s = await serve(book, 0, latest)
 		try {
 			await registerHostPorts(runId, "asp-bot", { http: s.port }, process.pid)
 			return s
@@ -29,13 +29,16 @@ async function claimServer(runId: string, book: SnapshotBook) {
 
 async function run(c: BotConfig): Promise<void> {
 	const book = new SnapshotBook()
-	const server = await claimServer(c.runId, book)
+	const signing = c.asp && signerConfig({ ...c.asp, registry: c.registry, inclusionMarginSec: c.inclusionMarginSec })
+	const latest = signing ? new LatestRecord(signing.binding) : undefined
+	const server = await claimServer(c.runId, book, latest)
 	const live = await livePorts(c, (event, fields) => emit({ event, ...fields }))
 	const signer =
-		c.asp &&
-		new RecordSigner(signerConfig({ ...c.asp, registry: c.registry, inclusionMarginSec: c.inclusionMarginSec }), (r) =>
-			emit(signedEvent(r)),
-		)
+		signing &&
+		new RecordSigner(signing, (r) => {
+			latest?.put(r)
+			emit(signedEvent(r))
+		})
 	const poster = new Poster(live.ports, book, {
 		self: live.self,
 		inclusionMarginSec: BigInt(c.inclusionMarginSec),

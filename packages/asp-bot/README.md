@@ -130,11 +130,10 @@ the same rule before every post.
 
 With `secrets.aspSigner`, a 32-byte secp256k1 key whose address is `deployment.aspSigner`, the bot signs
 an ASP record v1 (`@pp/bridge-spec/aztec/asp-record`) on its ticks and hands it, with the two lists behind
-its root, to `onSigned`. The enclave does not check these records yet: its policy signs no S1 for a
-screened request, and refuses every one. No service hands a signed record to a client either: only the
-local stack writes one, to a file its integration suites read. The check is written but no policy method
-calls it: `checkAspRecord` (`@pp/tee-policy/asp`) takes a record signed by that key no longer than the
-registry's window (`deployment.aspWindowSec`) before the request's anchor.
+its root, to `onSigned`, and serves the latest at `GET /v1/records/latest` (see [Snapshots](#snapshots)).
+The enclave's policy checks the record of every screened request (`checkAspLiveness`, `@pp/tee-policy/asp`):
+it takes a record signed by that key no longer than the registry's window (`deployment.aspWindowSec`)
+before the request's anchor.
 
 - It signs what the tick itself matched at the selected Ethereum block, at the pinned Aztec block's time:
   never the last set an earlier tick matched, and nothing while a birth is unjudged, except a pool removal,
@@ -312,11 +311,31 @@ read. A shield proven against an older anchor still delivers to the previous int
 |---|---|
 | `GET /v1/snapshots/latest` | The snapshot of the record the registry holds. |
 | `GET /v1/snapshots/<sequence>` | That sequence, while held; else 404. |
+| `GET /v1/records/latest` | The ASP key's last signed record, while its lists are those `/v1/snapshots/latest` serves; else 404. |
 
-Bodies are the `@pp/label-paths` wire format. Every answer is `cache-control: no-store` with no ETag,
+Snapshot bodies are the `@pp/label-paths` wire format. Every answer is `cache-control: no-store` with no ETag,
 because a sequence the bot no longer holds must never be served from a cache. Any method but `GET`
-gets 405. `@pp/label-paths` checks each list's length and root against the record, so the server can
-neither forge a path nor leave a label out.
+gets 405, and the query string is dropped unread, so no request names a label. `@pp/label-paths` checks
+each list's length and root against the record, so the server can neither forge a path nor leave a label out.
+
+The record route answers only while the last record's pool and birth lists have the roots and lengths of
+the snapshot `/latest` serves, so a client never holds a signature for lists it cannot download. It answers
+404 without an ASP key, before the first signature (a restart keeps none), and while the signer has seen
+lists not yet posted. Every number is a decimal string:
+
+```json
+{ "version": 1,
+  "binding": { "chainId": "…", "rollupVersion": "…", "registry": "0x…" },
+  "snapshot": "<the sequence /latest served>",
+  "signed": { "record": { "sequence": "…", "poolRoot": "…", "birthRoot": "…", "l1Block": "…",
+                          "rootTime": "…", "root": "…", "priorRoot": "…" },
+              "signedAt": "…", "signature": "0x…" } }
+```
+
+`signed` is the `signed` member of `@pp/bridge-core/asp-record`'s wire form: with the leaves of
+`/v1/snapshots/<snapshot>` beside it, `parseSignedAspLists` and `verifiedAspRecord` read and check it.
+`binding` is the signer's and only names what its digest commits to: a client checks the record under the
+binding it pins from its own deployment.
 
 A post's sequence is served from the moment the node acknowledges its transaction, when the wallet
 returns the hash it computed, because the record names it as soon as the post is in a proposed block.

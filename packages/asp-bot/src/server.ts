@@ -1,6 +1,8 @@
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
+import type { AspRecordBindingV1, AspRecordV1 } from "@pp/bridge-spec/aztec/asp-record"
 import { type AspSnapshot, combineRoots, type RootRecord, serializeAspSnapshot } from "@pp/label-paths"
+import type { SignedRecord } from "./record-signer"
 
 type Lists = { poolRoot: bigint; birthRoot: bigint; poolSize: bigint; birthSize: bigint }
 type Held = Lists & { body: string }
@@ -105,6 +107,64 @@ export class SnapshotBook {
 	servesLatest(sequence: bigint): boolean {
 		return this.current === sequence && this.body(sequence) !== undefined
 	}
+
+	/** The sequence and lists `/latest` serves, or `undefined` when it serves nothing. */
+	latest(): (Lists & { sequence: bigint }) | undefined {
+		const n = this.current
+		const held = n === null ? undefined : this.held.get(n)
+		return n !== null && held?.length === 1 && held[0] ? { ...held[0], sequence: n } : undefined
+	}
+}
+
+// A key per field, so a field `AspRecordV1` gains fails the build here instead of vanishing from the route.
+const RECORD_FIELDS: Record<keyof AspRecordV1, true> = {
+	sequence: true,
+	poolRoot: true,
+	birthRoot: true,
+	l1Block: true,
+	rootTime: true,
+	root: true,
+	priorRoot: true,
+}
+
+/**
+ * The last record the ASP key signed, in memory only: a restart serves none until the next signature. `binding` is
+ * the signer's, which its digest commits to; a client checks the record under the binding it pins, never this one.
+ */
+export class LatestRecord {
+	private last: SignedRecord | null = null
+
+	constructor(private readonly binding: AspRecordBindingV1) {}
+
+	/** The signer's sink: each record replaces the one before. */
+	put(r: SignedRecord): void {
+		this.last = r
+	}
+
+	/**
+	 * The body of `/v1/records/latest`: the last record, while its pool and birth lists have the roots and lengths of the
+	 * snapshot `/v1/snapshots/latest` serves, named by `snapshot`, so a client never holds a signature for lists it
+	 * cannot download. Every number is a decimal string; `signed` is the `signed` member of the signed-lists wire form.
+	 */
+	body(book: SnapshotBook): string | undefined {
+		const served = book.latest()
+		const last = this.last
+		if (!served || !last) return undefined
+		const r = last.signed.record
+		const lists = { ...r, poolSize: BigInt(last.lists.pool.length), birthSize: BigInt(last.lists.birth.length) }
+		if (!sameLists(lists, served)) return undefined
+		const b = this.binding
+		return JSON.stringify({
+			version: 1,
+			binding: { chainId: b.chainId.toString(), rollupVersion: b.rollupVersion.toString(), registry: b.registry },
+			snapshot: served.sequence.toString(),
+			signed: {
+				record: Object.fromEntries(Object.keys(RECORD_FIELDS).map((k) => [k, r[k as keyof AspRecordV1].toString()])),
+				signedAt: last.signed.signedAt.toString(),
+				signature: last.signed.signature,
+			},
+		})
+	}
 }
 
 export type Reply = { status: number; headers: Record<string, string>; body: string }
@@ -116,23 +176,33 @@ const HEADERS = {
 }
 const SEQUENCE = /^\/v1\/snapshots\/([1-9][0-9]{0,19})$/
 
-/**
- * The two snapshot routes. The query string is dropped unread, so no request can name a label. The page
- * verifies both lists of a snapshot when it downloads it, before it checks any label.
- */
-export function respond(method: string, url: string, book: SnapshotBook): Reply {
-	if (method !== "GET") return { status: 405, headers: { ...HEADERS, allow: "GET" }, body: "" }
-	const path = url.split("?", 1)[0]
+function routed(path: string | undefined, book: SnapshotBook, latest: LatestRecord | undefined): string | undefined {
+	if (path === "/v1/snapshots/latest") return book.body("latest")
+	if (path === "/v1/records/latest") return latest?.body(book)
 	const digits = path?.match(SEQUENCE)?.[1]
-	const body = path === "/v1/snapshots/latest" ? book.body("latest") : digits ? book.body(BigInt(digits)) : undefined
+	return digits ? book.body(BigInt(digits)) : undefined
+}
+
+/**
+ * The two snapshot routes and the record route, which `latest` serves; without it, that route answers 404. The query
+ * string is dropped unread, so no request can name a label. The page verifies both lists of a snapshot when it
+ * downloads it, before it checks any label.
+ */
+export function respond(method: string, url: string, book: SnapshotBook, latest?: LatestRecord): Reply {
+	if (method !== "GET") return { status: 405, headers: { ...HEADERS, allow: "GET" }, body: "" }
+	const body = routed(url.split("?", 1)[0], book, latest)
 	if (body === undefined) return { status: 404, headers: HEADERS, body: "" }
 	return { status: 200, headers: { ...HEADERS, "content-type": "application/json" }, body }
 }
 
 /** Listens on 127.0.0.1; `port` 0 picks a free one, reported in `url`. */
-export async function serve(book: SnapshotBook, port = 0): Promise<{ url: string; port: number; close(): Promise<void> }> {
+export async function serve(
+	book: SnapshotBook,
+	port = 0,
+	latest?: LatestRecord,
+): Promise<{ url: string; port: number; close(): Promise<void> }> {
 	const server: Server = createServer((req, res) => {
-		const r = respond(req.method ?? "", req.url ?? "/", book)
+		const r = respond(req.method ?? "", req.url ?? "/", book, latest)
 		res.writeHead(r.status, r.headers).end(r.body)
 	})
 	await new Promise<void>((ok, fail) => server.once("error", fail).listen(port, "127.0.0.1", ok))

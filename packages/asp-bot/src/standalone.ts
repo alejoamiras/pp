@@ -11,7 +11,7 @@ import { ownPosts } from "./own-posts"
 import { Poster, type Ports } from "./loop"
 import { checkSignerConfig, RecordSigner, type SignedRecord, type SignerConfig, signerConfig } from "./record-signer"
 import { Runner } from "./runner"
-import { SnapshotBook, serve } from "./server"
+import { LatestRecord, SnapshotBook, serve } from "./server"
 import { errorText, fixed } from "./error-text"
 import { privateKeyToAddress } from "viem/accounts"
 
@@ -334,7 +334,9 @@ async function run(
 	const store = ownedWalletStore("aspbot")
 	cleanup.push(loggedStep(log, "store_remove", async () => void rmSync(store, { recursive: true, force: true })))
 	const book = new SnapshotBook()
-	const server = await serve(book, c.port)
+	const signing = signerConfigOf(c, s)
+	const latest = signing ? new LatestRecord(signing.binding) : undefined
+	const server = await serve(book, c.port, latest)
 	cleanup.push(loggedStep(log, "server_close", async () => void (await server.close())))
 	// Runs after the wallet stops (the stack unwinds in reverse) and before the store and server go.
 	const inflight: { step?: Promise<unknown> } = {}
@@ -364,8 +366,13 @@ async function run(
 	const tracked = trackPosts(live.ports)
 	postingSince = tracked.postingSince
 	o.signal.throwIfAborted()
-	const signing = signerConfigOf(c, s)
-	const signer = signing && new RecordSigner(signing, signedSink(o))
+	const onSigned = signedSink(o)
+	const signer =
+		signing &&
+		new RecordSigner(signing, (r) => {
+			latest?.put(r)
+			onSigned(r)
+		})
 	const poster = new Poster(tracked.ports, book, {
 		self: live.self,
 		...(signer ? { signer } : {}),
