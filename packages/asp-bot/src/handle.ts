@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process"
-import { createWriteStream, mkdirSync, rmSync } from "node:fs"
+import { createWriteStream, mkdirSync, rmSync, type WriteStream } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
@@ -72,6 +72,38 @@ export type StartOptions = {
 const CACHE = join(homedir(), ".cache", "pp", "asp-bot")
 const ASP_NAMES = { cadence: "cadenceSec", margin: "inclusionMarginSec", lag: "checkpointLagSec", window: "asp.windowSec" }
 const CLI = fileURLToPath(new URL("./cli.ts", import.meta.url))
+/** How long `stop` keeps logging the child's output once its group has gone; only a process outside it can hold the pipes. */
+const OUTPUT_DRAIN_MS = 1_000
+
+/** Whether `p` settles within `ms`. */
+function settlesWithin(p: Promise<unknown>, ms: number): Promise<boolean> {
+	return new Promise((resolve) => {
+		const timer = setTimeout(() => resolve(false), ms)
+		void p.then(() => {
+			clearTimeout(timer)
+			resolve(true)
+		})
+	})
+}
+
+/**
+ * Logs the child's stdout and stderr, and gives its stdout `lines`. `end` ends the log once both have closed, which is
+ * after their last line or chunk is in it, or `OUTPUT_DRAIN_MS` after the call: the child's exit can come first.
+ */
+function logOutput(child: ChildProcess, log: WriteStream) {
+	child.stderr?.pipe(log, { end: false })
+	const lines = createInterface({ input: child.stdout as NodeJS.ReadableStream })
+	lines.on("line", (text) => log.writable && log.write(`${text}\n`))
+	const closed = Promise.all([lines, child.stderr].map((s) => new Promise((r) => (s ? s.once("close", r) : r(s)))))
+	const end = async () => {
+		// A child that never started has no output; Bun never closes its pipes.
+		if (child.pid !== undefined && !(await settlesWithin(closed, OUTPUT_DRAIN_MS)) && log.writable)
+			log.write(`[asp-bot] output still open ${OUTPUT_DRAIN_MS} ms after the group's exit; the log ends here\n`)
+		child.stderr?.unpipe(log)
+		await new Promise((r) => (log.destroyed ? r(undefined) : log.end(r)))
+	}
+	return { lines, end }
+}
 
 const releaseByRunId = (registry: string) => async (runId: string) => {
 	if (!(await releaseRows(runId, registry))) throw new Error(`${registry} stayed locked; the rows owned by ${runId} are still there`)
@@ -174,7 +206,7 @@ export async function startBot(c: BotConfig, o: StartOptions = {}): Promise<BotH
 	})
 	const owned = own(child)
 	const pgid = child.pid as number
-	child.stderr?.pipe(log, { end: false })
+	const output = logOutput(child, log)
 
 	const channel = postNowChannel(child)
 	child.once("exit", (code, signal) => channel.close(`asp-bot exited (${signal ?? code}); log: ${logPath}`))
@@ -200,8 +232,7 @@ export async function startBot(c: BotConfig, o: StartOptions = {}): Promise<BotH
 			note(`onSigned threw: ${errorText(err)}`)
 		}
 	}
-	createInterface({ input: child.stdout as NodeJS.ReadableStream }).on("line", (text) => {
-		log.write(`${text}\n`)
+	output.lines.on("line", (text) => {
 		const e = parseLine(text)
 		if (e?.event === "ready") onReady?.(e as ReadyEvent)
 		if (e?.event === "post-now") channel.deliver(e as PostNowReply)
@@ -228,7 +259,7 @@ export async function startBot(c: BotConfig, o: StartOptions = {}): Promise<BotH
 			}
 			await (o.releasePorts ?? releaseByRunId(registry))(c.runId)
 			if (o.removeDataOnStop) rmSync(dataDir, { recursive: true, force: true })
-			await new Promise((r) => (log.destroyed ? r(undefined) : log.end(r)))
+			await output.end()
 		})()
 		return stopping
 	}

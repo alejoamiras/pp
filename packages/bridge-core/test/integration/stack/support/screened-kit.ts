@@ -24,7 +24,7 @@ import { withOneOutputSeed } from "../../../../src/output-seed"
 import type { Account } from "./actors"
 import type { exitKit } from "./exit-kit"
 import { effectsOf, linkOn, type StoredNote, spentNotes } from "./policy-kit"
-import { by } from "./pool-path"
+import { by, DeadlineError } from "./pool-path"
 import type { AttachedStack } from "./stack"
 
 type Kit = ReturnType<typeof exitKit>
@@ -57,8 +57,8 @@ async function covered(need: RecordNeed, x: SignedAspLists, deadline: number): P
 	try {
 		return await by(deadline, Promise.resolve(need.covers(x)))
 	} catch (e) {
-		if (Date.now() < deadline) throw e
-		return false
+		if (e instanceof DeadlineError) return false
+		throw e
 	}
 }
 
@@ -77,6 +77,7 @@ export async function signedAspRecord(m: AttachedStack, need: RecordNeed, timeou
 		const x = readRecord(path)
 		if (x && (await covered(need, x, deadline))) return x
 		if (x) seen = `the latest, signed at ${x.signed.signedAt}, does not`
+		if (Date.now() >= deadline) break
 		await new Promise((r) => setTimeout(r, 1_000))
 	}
 	throw new Error(`no record the bot signed covered ${need.what} within ${timeoutMs} ms (${seen}); see the bot's log`)

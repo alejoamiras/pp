@@ -277,9 +277,8 @@ describe("startBot, edges", SPAWNING, () => {
 		await vi.waitFor(() => expect(got).toHaveLength(2), { timeout: 5_000 })
 		// The first was signed before the registry's first post, at its sequence 0.
 		expect(got.map((r) => r.signed.record.sequence)).toEqual([0n, 1n])
+		// The child signs once more as its stdin closes, and `stop` reads that line before it resolves.
 		await bot.stop()
-		// The child signed once more as its stdin closed; that line may still be in the pipe.
-		await new Promise((r) => setTimeout(r, 500))
 		expect(got).toHaveLength(2)
 		const binding = { chainId: 31337n, rollupVersion: 1n, registry: c.registry }
 		for (const { signed } of got)
@@ -399,6 +398,34 @@ describe("startBot, edges", SPAWNING, () => {
 		expect(Date.now() - t0).toBeLessThan(5_000)
 	}, 30_000)
 
+	// A process outside the group can keep the child's output open after the group has gone, and write to it later. The
+	// holder learns the child has gone from its own stdin, which the child holds, so no start-up time falls in the bound.
+	it.each([
+		{ stream: "stdout", holdMs: 0, logged: ["late", "bye"], cut: false },
+		{ stream: "stdout", holdMs: 4_000, logged: ["late"], cut: true },
+		{ stream: "stderr", holdMs: 0, logged: ["late", "bye"], cut: false },
+	])(
+		"logs the child's $stream until it closes, held $holdMs ms past its last line by a process outside the group, for at most OUTPUT_DRAIN_MS",
+		async ({ stream, holdMs, logged, cut }) => {
+			const c = config(`drain-${stream}-${holdMs}`)
+			const out = `process.${stream}.write`
+			const holder = `${out}("holding\\n"); process.stdin.on("end", () => setTimeout(() => { ${out}("late\\n"); setTimeout(() => ${out}("bye\\n"), ${holdMs}) }, 300)); process.stdin.resume()`
+			const stdio = stream === "stdout" ? ["pipe", "inherit", "ignore"] : ["pipe", "ignore", "inherit"]
+			const spawnHolder = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(holder)}], { detached: true, stdio: ${JSON.stringify(stdio)} }).unref()`
+			const bot = await startBot(c, {
+				command: child(c, `${spawnHolder}; setInterval(() => {}, 1000)`),
+				removeDataOnStop: true,
+				releasePorts: releaseNone,
+			})
+			const logPath = join(CACHE_LOGS, `${c.runId}.log`)
+			await vi.waitFor(() => expect(readFileSync(logPath, "utf8")).toContain("holding"), { timeout: 10_000 })
+			await bot.stop()
+			const log = readFileSync(logPath, "utf8")
+			expect(log.split("\n").filter((l) => l === "late" || l === "bye")).toEqual(logged)
+			expect(log.includes("the log ends here")).toBe(cut)
+		},
+	)
+
 	it("hands the child an empty PATH and the account's home when the caller's environment has neither", async () => {
 		const c = config("bare-env")
 		const saved = { PATH: process.env.PATH, HOME: process.env.HOME }
@@ -461,9 +488,11 @@ describe("startBot, edges", SPAWNING, () => {
 		rmSync(dir, { recursive: true, force: true })
 	})
 
-	it("rejects a command that cannot start", async () => {
+	it("rejects a command that cannot start, waiting on no output", async () => {
+		const c = config("no-binary")
 		await expect(
-			startBot(config("no-binary"), { command: ["/nonexistent/asp-bot-binary"], removeDataOnStop: true, releasePorts: releaseNone }),
+			startBot(c, { command: ["/nonexistent/asp-bot-binary"], removeDataOnStop: true, releasePorts: releaseNone }),
 		).rejects.toThrow()
+		expect(readFileSync(join(CACHE_LOGS, `${c.runId}.log`), "utf8")).not.toContain("the log ends here")
 	})
 })
