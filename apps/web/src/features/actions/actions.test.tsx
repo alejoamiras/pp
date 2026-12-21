@@ -13,6 +13,7 @@ import { target } from "../../target"
 import { connectAztec, FIXTURE_PAGE, labelRow, memoryStore, publicNoteRow, receiptsReading, renderApp, signIn } from "../../test-utils/app"
 import { TX_STATUS_ID } from "../balances/Pending"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
+import { exitDone } from "./ExitDialogs"
 import { UNREAD, unshieldDone } from "./shared"
 
 afterEach(cleanup)
@@ -66,6 +67,45 @@ describe("the action dialogs", () => {
 		await dialog.findByText(messageOf("NO_EXACT_CHUNKS"))
 		expect(app.control.state().sent.aztec).toBe(sent)
 		expect(app.control.state().exits).toEqual([])
+	})
+
+	// Fails if the output seed the wallet-sealed ragequit keeps for a repeat outlives an edit of its form, a pick of another
+	// account or a disconnect, each with no ragequit between, or if anything else, a Review and its Back included, drops it:
+	// a retry from the same review would then make the wallet seal again and could spend another enclave signature.
+	test("an edit of the ragequit's form, a pick of another account and a disconnect each drop the kept seed, and nothing else does", async () => {
+		const forget = vi.fn()
+		const app = renderApp({ patch: (s) => ({ ...s, ragequitSeed: { forget } }) })
+		act(() => app.control.shareSecondAccount())
+		await app.user.click(screen.getByTestId("connect-button"))
+		await app.user.click(await screen.findByTestId("wallet-option"))
+		await app.user.click(await screen.findByTestId("emoji-confirm"))
+		await waitFor(() => expect(screen.getAllByTestId("aztec-account")).toHaveLength(2))
+		await screen.findAllByTestId("label-row")
+		const drops = async (step: () => Promise<void>) => {
+			const before = forget.mock.calls.length
+			await step()
+			return forget.mock.calls.length - before
+		}
+		const dialog = await openDialog(app, LABELS.active, /Leave to Ethereum/)
+		const choice = await dialog.findByLabelText(/^40 USDC/)
+		const payee = dialog.getByLabelText("Payee on Ethereum")
+		await app.user.clear(payee)
+		expect(await drops(() => app.user.click(choice)), "a pick of the amount").toBe(1)
+		const edit = async () => {
+			await app.user.click(payee)
+			await app.user.paste(ACCOUNTS.sender)
+		}
+		expect(await drops(edit), "an edit of the payee").toBe(1)
+		const reviewAndBack = async () => {
+			await app.user.click(dialog.getByRole("button", { name: "Review" }))
+			await app.user.click(within(dialog.getByTestId("exit-review")).getByRole("button", { name: "Back" }))
+		}
+		expect(await drops(reviewAndBack), "a Review and its Back").toBe(0)
+		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
+		const other = screen.getAllByTestId("aztec-account").find((t) => t.dataset.address === ACCOUNTS.aztec2) as HTMLElement
+		expect(await drops(() => app.user.click(other)), "a pick of another account").toBe(1)
+		expect(await drops(() => app.user.click(screen.getByTestId("disconnect-button"))), "a disconnect").toBe(1)
+		expect(app.control.state().sent.aztec).toBe(0)
 	})
 
 	test("a ragequit amount a refetch took out of the notes is no longer picked, so Back does not reopen its review", async () => {
@@ -645,6 +685,17 @@ describe("the action dialogs", () => {
 			expect(unshieldDone(d)).toBe(
 				"Unshielded. The amount is in your public balance on Aztec, where you can shield it again or pay a request with it.",
 			)
+	})
+
+	// Fails if a sent exit promises a collect once its epoch is proven where the enclave signer's policy co-signs only
+	// what Ethereum has finalized, or names that wait where no such policy co-signs.
+	test("a sent exit's end names Ethereum's finality only where the enclave signer's policy co-signs the collect", () => {
+		const proven = "The exit is on Aztec. Collect it on Ethereum from Exits once its epoch is proven."
+		expect(exitDone({})).toBe(proven)
+		expect(exitDone({ pin: PIN_POLICY })).toBe(proven)
+		expect(exitDone({ pin: PIN_POLICY, claimS1: true })).toBe(
+			"The exit is on Aztec. Collect it on Ethereum from Exits once its epoch is proven and Ethereum has finalized that proof.",
+		)
 	})
 
 	test("an unshield retried while its revert waits, refused, still ends as sent when the first is read included, unread when its balances fail to read; a later revert reporting that hash stays failed", async () => {

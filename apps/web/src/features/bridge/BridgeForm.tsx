@@ -8,9 +8,9 @@ import type { BridgeSubject, Preview } from "../../app/useBridgeFlow"
 import type { PoolNoteView } from "../../data/stack-types"
 import type { Bridgeable } from "../../data/bridge-driver"
 import type { BridgeMachine } from "../../data/bridge-machine"
-import { offersExits, offersLabelSpends } from "../../data/capabilities"
+import { offersLabelSpends, offersRagequit, ragequitNeedsSpendWallet } from "../../data/capabilities"
 import { chainName } from "../../data/chain"
-import { codeOf, messageOf, type UiCode } from "../../data/errors"
+import { codeOf, messageOf, pageMessageOf, type UiCode } from "../../data/errors"
 import { bridgeView } from "../../data/model"
 import { inputPrompt, parseAmount } from "../../data/parse"
 import { ActionButton, Amount, Bone, Callout, Facts, Field, LabelChip, plainAmount, shortHex } from "../../ui"
@@ -120,24 +120,40 @@ function useFormGate() {
 	const claim = refusal("claim")
 	const sender = senderOf(now, source.l1.demo?.address)
 	const signer = signerReason(useSignerVerdict().verdict)
-	const block = signer ?? (claim !== null ? messageOf(claim) : submitBlock(now, sender, m, source.deployment.chainId, recipient))
+	const block =
+		signer ?? (claim !== null ? pageMessageOf(claim, page) : submitBlock(now, sender, m, source.deployment.chainId, recipient))
 	return { m, now, sender, block, recipient, actions: bridge.screen.actions, lastNotice: bridgeView(m, page).log.at(-1) }
 }
 
 type Gate = ReturnType<typeof useFormGate>
 
+/** What the ragequit needs beyond the label on a build whose wallet builds it. */
+const SPEND_WALLET_NEEDS = ", which needs a wallet that builds spend requests and the account added to it for the bridge"
+
 /**
- * On a page that offers no way back out of Aztec, what it can't do with the funds once bridged, said before the spend:
- * no exit, and on a page that refuses Send and Unshield, neither of those.
+ * What the page can't do with bridged funds, said before the spend: with no ragequit, move them back to Ethereum; where
+ * it refuses Send and Unshield, those too, and with a ragequit, that it is their only way back and, where the wallet
+ * builds it, what that takes. Nothing where it offers the ragequit, Send and Unshield.
  */
 function NoWayBack() {
 	const { deployment } = useApp().source
-	if (offersExits(deployment)) return null
-	const more = offersLabelSpends(deployment) ? "" : ", send them or unshield them"
+	const spends = offersLabelSpends(deployment)
+	if (offersRagequit(deployment)) {
+		if (spends) return null
+		return (
+			<Callout tone="attn" title="Bridged funds leave only by ragequit">
+				<span data-testid="no-way-back">
+					This page can't send bridged funds or unshield them. They go back to Ethereum only by ragequit, from their label
+					{ragequitNeedsSpendWallet(deployment) ? SPEND_WALLET_NEEDS : ""}.
+				</span>
+			</Callout>
+		)
+	}
 	return (
 		<Callout tone="attn" title="Bridged funds stay on Aztec">
 			<span data-testid="no-way-back">
-				This page can't move funds from Aztec back to Ethereum{more}. Once bridged, they stay in your Aztec wallet.
+				This page can't move funds from Aztec back to Ethereum{spends ? "" : ", send them or unshield them"}. Once bridged, they
+				stay in your Aztec wallet.
 			</span>
 		</Callout>
 	)
