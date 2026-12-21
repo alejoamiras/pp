@@ -83,9 +83,9 @@ test("sends part of a bridged label to the other account under the ASP's signed 
 	const sent = amount / 2n
 	const other = pool.take()
 	const shown = (v: bigint) => `${formatAmount(v, s.decimals)}${s.symbol}`
-	// Signed before the claim's birth, so its lists leave the label out; young enough for the page's margin later on.
-	const before = await latestRecord(s)
-	expect(holds(before, note.label), "a record signed before the claim holds the label").toBe(false)
+	// Signed before the claim's birth, so its lists leave the label out.
+	const beforeClaim = await latestRecord(s)
+	expect(holds(beforeClaim, note.label), "a record signed before the claim holds the label").toBe(false)
 
 	await page.goto("/")
 	await l1.setAccount(anvilKey(s.stack.accounts.user.index))
@@ -125,6 +125,9 @@ test("sends part of a bridged label to the other account under the ASP's signed 
 	})
 	const claimedOnly = await asked()
 
+	// The freshest record without the label, since the page takes one at most the window less its margin old (600 s here).
+	const latest = await latestRecord(s)
+	const before = holds(latest, note.label) ? beforeClaim : latest
 	// The posted list holds the label, so the page says the signed one is behind it, and asks the wallet nothing. A label
 	// neither list holds (`ASP_LABEL_UNLISTED`) cannot be sent from at all: its row reads Not enabled yet, with Send closed.
 	const unroute = await serveRecord(page, s, before)
