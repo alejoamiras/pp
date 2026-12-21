@@ -574,13 +574,13 @@ describe("checkPublishedS1", () => {
 		const other = privateKeyToAccount(generatePrivateKey()).address
 		const { signature: forged } = await signedBody({ ...s1, linkHash: `0x${"ab".repeat(32)}` }, privateKey)
 		const { request: another } = await world(privateKey)
-		// Each check starts only when awaited, so none rejects while an earlier one or `leaf` is awaited.
-		const unregistered = readerOf(await leaf(42n), 41n)
+		const otherLeaf = readerOf(await leaf(42n), 41n)
+		// Each check starts when the loop reaches it: one started early can reject before it is awaited, unhandled.
 		const cases: [() => Promise<void>, string][] = [
 			[() => checkPublishedS1(registered, REGISTRY, other, s1, request), "S1_INVALID"],
 			[() => checkPublishedS1(registered, REGISTRY, tee, { ...s1, signature: forged }, request), "S1_INVALID"],
 			[() => checkPublishedS1(registered, REGISTRY, tee, { ...s1, registrationLeafIndex: 40n }, request), "S1_INVALID"],
-			[() => checkPublishedS1(unregistered, REGISTRY, tee, s1, request), "SIGNER_UNREGISTERED"],
+			[() => checkPublishedS1(otherLeaf, REGISTRY, tee, s1, request), "SIGNER_UNREGISTERED"],
 			[() => checkPublishedS1(readerOf(`0x${"00".repeat(32)}`, 0n), REGISTRY, tee, s1, request), "SIGNER_UNREGISTERED"],
 			[() => checkPublishedS1(registered, REGISTRY, tee, s1, another), "S1_INVALID"],
 		]
