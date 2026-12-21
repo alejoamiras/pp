@@ -94,6 +94,8 @@ export type KeptSpend = {
 	tx: ExecutionPayload
 	anchorHeader: BlockHeader
 	request: ValidityRequestV1
+	/** The link `request` was built under, which the send builds it again from against the proof's effects. */
+	link: ValidityLink
 	/** `validityDigestV1` of the body the policy signs for `request`, which the S1 answering it signs. */
 	digest: Hex
 	answer: SealedSpend
@@ -117,6 +119,19 @@ export class KeptSpends {
 		this.#expire(now)
 		for (const e of this.#byDigest.values()) if (e.slot === slot && sameRecipient(e, to)) return e
 		return undefined
+	}
+
+	/** The live entry whose body has `digest`. */
+	byDigest(digest: Hex, now: number): KeptSpend | undefined {
+		this.#expire(now)
+		return this.#byDigest.get(digest)
+	}
+
+	/** Removes `e` if the map still holds that same object under its digest; whether it did. */
+	take(e: KeptSpend): boolean {
+		if (this.#byDigest.get(e.digest) !== e) return false
+		this.#byDigest.delete(e.digest)
+		return true
 	}
 
 	/** Deletes every entry sealed to another recipient than `to`. */
@@ -330,13 +345,14 @@ async function built(b: Build, read: PinRead, d: SealSpendDeps, s: SpendSeals): 
 	const tx = await step("SPEND_NOT_BUILT", () => payloadOf(b))
 	const from = AztecAddress.fromStringUnsafe(b.intent.from)
 	const simulation = await step("SIMULATION_FAILED", () => d.simulate(tx, from, b.setup.bridge))
-	const { request, digest, sealed, anchor } = await step("SPEND_NOT_BUILT", async () => {
-		const request = await requestOf(b, simulation, read, d)
+	const { request, link, digest, sealed, anchor } = await step("SPEND_NOT_BUILT", async () => {
+		const { request, link } = await requestOf(b, simulation, read, d)
 		const digest = validityDigestV1(await checkValidity(request))
 		const sealed = await sealForEnclave(read.key.encKey, request, d.seal)
 		const header = simulation.anchor
 		return {
 			request,
+			link,
 			digest,
 			sealed,
 			anchor: { number: Number(header.getBlockNumber()), hash: (await header.hash()).toString() as Hex },
@@ -356,14 +372,17 @@ async function built(b: Build, read: PinRead, d: SealSpendDeps, s: SpendSeals): 
 	const { intent, slot } = b
 	const expires = d.now() + KEPT_SPEND_MS
 	s.kept.keep(
-		{ slot, account: intent.from, intent, tee, encKey, tx, anchorHeader: simulation.anchor, request, digest, answer, expires },
+		{ slot, account: intent.from, intent, tee, encKey, tx, anchorHeader: simulation.anchor, request, link, digest, answer, expires },
 		d.now(),
 	)
 	return answer
 }
 
-/** The validity request for the simulated spend: its notes among the wallet's, their creations, its change and its exit. */
-async function requestOf(b: Build, sim: SpendSimulation, read: PinRead, d: SealSpendDeps): Promise<ValidityRequestV1> {
+/**
+ * The validity request for the simulated spend, and the link it was built under: its notes among the wallet's, their
+ * creations, its change and its exit.
+ */
+async function requestOf(b: Build, sim: SpendSimulation, read: PinRead, d: SealSpendDeps) {
 	const token = AztecAddress.fromStringUnsafe(b.setup.bridge.token)
 	const notes = await spentNotes(b, sim, token, d)
 	const link = await b.setup.link(read.endpoints.rollupVersion)
@@ -381,7 +400,8 @@ async function requestOf(b: Build, sim: SpendSimulation, read: PinRead, d: SealS
 		},
 	]
 	const outputs = outputsOf(sim, token)
-	return ragequitValidityRequest(d.node, link, spends, { outputs, exits, anchor: sim.anchor, simulated: sim.effects })
+	const request = await ragequitValidityRequest(d.node, link, spends, { outputs, exits, anchor: sim.anchor, simulated: sim.effects })
+	return { request, link }
 }
 
 /**

@@ -35,11 +35,19 @@ export async function appSession(wallet: object) {
 	sdk.activeSessions.set("s", { sessionId: "s", sharedKey: frameKeys.encryptionKey, origin: "https://app.test", appId: APP_ID })
 	const posted: { encrypted: Parameters<typeof decrypt>[1] }[] = []
 	sdk.postToOrigin = (_origin, msg) => posted.push(msg as (typeof posted)[number])
-	/** The app's call of `type` through the SDK's handler, and the handler's decrypted reply. */
+	let calls = 0
+	/** The app's call of `type` through the SDK's handler, and the handler's decrypted reply to it; calls may overlap. */
 	const appCall = async (type: string, ...args: unknown[]): Promise<unknown> => {
-		const call = { messageId: "1", type, args, chainInfo, appId: APP_ID }
+		const messageId = String(++calls)
+		const call = { messageId, type, args, chainInfo, appId: APP_ID }
 		await sdk.handleSecureMessage({ sessionId: "s", encrypted: await encrypt(appKeys.encryptionKey, jsonStringify(call)) })
-		return decrypt(appKeys.encryptionKey, posted.pop()!.encrypted)
+		for (const reply of [...posted]) {
+			const opened = await decrypt<{ messageId?: string }>(appKeys.encryptionKey, reply.encrypted)
+			if (opened.messageId !== messageId) continue
+			posted.splice(posted.indexOf(reply), 1)
+			return opened
+		}
+		throw new Error(`no reply to call ${messageId}`)
 	}
 	return { ...hooks, sdk, getWallet, appCall }
 }

@@ -101,6 +101,13 @@ takes the next unused actor, a retry takes a spare, and no actor is reused.
   itself; the notes it spends come from the PXE's debug note read (`test-wallet/debug-notes.ts`), which is
   test-only, and no production wallet implements the method.
 
+On a generation whose manifest names a policy signer (`policy`), every `sendTx` runs a send-time check
+(`test-wallet/spend-sends.ts`): sends hold one slot in turn, with a 10-minute deadline; a hub `ragequit`
+is sent only as the payload a kept `sealSpendRequest` entry was built as, with the S1 signed for it,
+and only when its proof spends that request's notes; `exit_private`, `exit_private_pair` and
+`exit_public` are refused. A refused send fails with one of `SPEND_SEND_MESSAGES`
+(`@pp/bridge-core/wallet-schema`) and nothing else.
+
 Each profile is served on its own loopback origin from the same build. The SDK's discovery probe
 tells wallet frames apart by origin alone, so same-origin profiles answer each other's probe.
 

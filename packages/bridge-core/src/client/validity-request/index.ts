@@ -22,7 +22,7 @@ export {
 	validityLinkOf,
 } from "./link"
 export { OUTPUT_EFFECT_ID, outputsOf } from "./outputs"
-export type { SimulatedEffects, SimulatedMessage } from "./effects"
+export { type SimulatedEffects, type SimulatedMessage, simulatedEffectsOf } from "./effects"
 export { type RagequitRequestInput, ragequitValidityRequest } from "./ragequit"
 export { type ScreenedRequestInput, screenedValidityRequest } from "./screened"
 export {

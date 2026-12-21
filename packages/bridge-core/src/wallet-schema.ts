@@ -51,6 +51,23 @@ export const SPEND_WALLET_REFUSALS = [
 
 export type SpendWalletRefusal = (typeof SPEND_WALLET_REFUSALS)[number]
 
+/**
+ * The only messages a wallet's `sendTx` fails with when it refuses a send on a policy generation, or a protected send
+ * fails: no other text of such a send crosses. Every one but `SPEND_SEND_UNCERTAIN` means nothing was sent.
+ */
+export const SPEND_SEND_MESSAGES = [
+	/** The wallet refused the send. */
+	"SPEND_SEND_REFUSED",
+	/** A protected send failed once the node was called, or while its receipt was awaited: it may have been sent. */
+	"SPEND_SEND_UNCERTAIN",
+	/** The send makes a hub exit the wallet does not send on this deployment. */
+	"SPEND_EXIT_UNSUPPORTED",
+	/** An earlier send still holds the wallet past its deadline; the wallet must be reloaded. */
+	"SPEND_WALLET_STUCK",
+] as const
+
+export type SpendSendMessage = (typeof SPEND_SEND_MESSAGES)[number]
+
 export const SEAL_VALIDITY_REQUEST = "sealValidityRequest"
 export const SPEND_SEAL_REQUEST = "sealSpendRequest"
 
