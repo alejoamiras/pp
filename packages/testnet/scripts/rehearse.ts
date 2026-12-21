@@ -9,8 +9,9 @@
 // requests recorded at a loopback front to a stand-in. Parts `stack`
 // and `canary-failures` run on the local stack at `PP_STACK_MANIFEST`, or boot one through bridge-core's
 // with-stack, which stops it and checks it left nothing behind. Part `pause` runs the guardian's failure
-// and recovery cases on bare local anvils with anvil's well-known keys. Part `tee` runs `tee-register` and
-// `cosign-settle` on a bare anvil at Sepolia's chain id against N3a run 3's recorded attestation.
+// and recovery cases on bare local anvils with anvil's well-known keys. Part `tee` runs `deploy-tee-registry`,
+// `tee-register` and `cosign-settle`, and a portal generation bound to the standalone registry, on a bare anvil at
+// Sepolia's chain id against N3a run 3's recorded attestation.
 import { spawnSync } from "node:child_process"
 import { verifiedCheckout } from "@pp/pp-env/verified-checkout"
 import { dirname, join } from "node:path"

@@ -6,6 +6,7 @@ import { type JournalEntry, SendPath, sendThrough } from "@pp/pp-env/send-path"
 import { type Address, createPublicClient, createWalletClient, type Hex, isAddressEqual } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { GuardError } from "../guards"
+import { liabilityCapped } from "../liability"
 import { LOCAL, SEPOLIA } from "../network"
 import type { TxReader } from "../pending"
 import type { TestnetDeployment } from "../schema"
@@ -101,3 +102,22 @@ export const l1Wallet = (
 	journal?: (e: JournalEntry) => void,
 	pricing?: Pricing,
 ) => l1Sender(d, key, role, want, journal, pricing).wallet
+
+/**
+ * `deploy`'s L1 gas, all sends together: the `PortalFactory` creation, which also creates its implementation, and one
+ * `createPortal`. On Sepolia, EIP-8037's state gas puts the creation near 41 M (1,530 gas per byte over 26,047 bytes of
+ * runtime, and two new accounts); anvil, without it, measures 5.8 M.
+ */
+export const DEPLOY_L1_GAS = 60_000_000n
+
+/** The most `deploy`'s signed L1 sends may cost in all: {@link DEPLOY_L1_GAS} at the chain's operational fee cap. */
+export const deployCostCap = (d: TestnetDeployment): bigint => DEPLOY_L1_GAS * OPS_FEE_CAPS[d.network.l1ChainId]
+
+/**
+ * `deploy`'s L1 wallet transport: each signed send is held to {@link deployCostCap} by its signed gas limit and max fee,
+ * then goes out through the file's send path; a send past the cap reaches no endpoint.
+ */
+export const deployTransport =
+	(d: TestnetDeployment, journal?: (e: JournalEntry) => void) =>
+	<T extends Parameters<typeof sendThrough>[0]>(t: T): T =>
+		liabilityCapped(sendThrough(t, sendPathOf(d, [d.expected?.l1Deployer as Address], journal)), deployCostCap(d))

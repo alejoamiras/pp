@@ -32,6 +32,7 @@ export function openContextOf(d: Full, l1: PublicClient, node: unknown): OpenCon
 			},
 			registryRoles: { admin: d.expected.l2Deployer, poster: d.expected.botPoster, birthIntake: d.expected.birthIntake },
 			asp: aspSigner && aspWindowSec !== undefined ? { aspSigner, aspWindowSec } : undefined,
+			teeRegistry: d.bridge.teeRegistry,
 		},
 	}
 }

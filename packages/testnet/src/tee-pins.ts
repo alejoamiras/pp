@@ -82,3 +82,17 @@ export function measuredPcr0(path = fileURLToPath(new URL("../../../enclave/meas
 	if (typeof pcr0 !== "string" || !/^[0-9a-f]{96}$/.test(pcr0)) throw new Error(`${path} has no PCR0 of 96 lower-case hex digits`)
 	return `0x${pcr0}`
 }
+
+/**
+ * PCR0s no registry outside the local chain may pin: `@pp/tee-signer`'s `LOCAL_PCR0`, which names no image; the
+ * TEST-ONLY image `contracts/bridge/evm/test/fixtures` was recorded from, which co-signs without checking; and a
+ * debug-mode enclave's, all zeros. `guards.test.ts` checks this list against those sources.
+ */
+export const TEST_ONLY_PCR0S: readonly Hex[] = [
+	"0x6c46ecfc3b40e750e6c4516eb40b17ef00cb78685849f0e3432a3b7c5bcb8081d1e00e3aec74472dced21dd1a44efba2",
+	"0x629075aa5c28da0f347ca9c8eb28efec0ed5a6bcdfe624757efcf6bba48ada6bde91d5e95bdd58295a41999b1fa68bc4",
+	`0x${"00".repeat(48)}`,
+]
+
+/** {@link pcr0Hash} of each TEST-ONLY PCR0, as a registry or a bridge pin records it. */
+export const TEST_ONLY_PCR0_HASHES: readonly Hex[] = TEST_ONLY_PCR0S.map(pcr0Hash)
