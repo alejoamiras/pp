@@ -563,19 +563,27 @@ async function priorOutcome(st: State, a: Attempt): Promise<BridgeEvent | null> 
 /** bridge-core's answers about the note's earlier attempt rather than this run: they stay the stop. Before the handoff, `MINED_UNREAD` names an earlier success. */
 const ABOUT_EARLIER: ReadonlySet<UiCode> = new Set(["UNCERTAIN", "IN_FLIGHT", "CONSUMED_ELSEWHERE", "MINED_UNREAD"])
 
-type Failed = Extract<BridgeEvent, { type: "failed" }>
-
 /**
- * A Send again that stopped before its handoff, on a screen it still owns, for a reason of its own run. A halted stop
- * is not one: it stands, since the stop it was pressed from would offer the Send again it says not to try.
+ * Puts a stop on screen, and says whether Check again's reading follows. A Send again stopped before its handoff, on a
+ * screen it still owns, for a reason of its own run, puts back the stop it was pressed from, the failure as its latest
+ * notice. A halted one stands instead, since that stop would offer the Send again it says not to try, and keeps that
+ * stop's news that the earlier transaction is unconfirmed. Any other stop shows as it is.
  */
-const resendStopped = (flags: Flags, run: RunState, signal: AbortSignal, e: BridgeEvent): e is Failed =>
-	flags.acceptUncertain === true &&
-	!run.handedOff &&
-	!signal.aborted &&
-	e.type === "failed" &&
-	!ABOUT_EARLIER.has(e.failure.code) &&
-	!halted(e.failure)
+function showStop(flags: Flags, run: RunState, signal: AbortSignal, stopped: BridgeEvent, emit: Dispatch): boolean {
+	const resend = flags.acceptUncertain === true && !run.handedOff && !signal.aborted
+	if (stopped.type !== "failed" || !resend || ABOUT_EARLIER.has(stopped.failure.code)) {
+		emit(stopped)
+		return false
+	}
+	if (halted(stopped.failure)) {
+		emit({ type: "earlier-unconfirmed" })
+		emit(stopped)
+		return false
+	}
+	emit({ type: "refused", code: stopped.failure.code })
+	emit(failure("UNCERTAIN", "preparing"))
+	return true
+}
 
 /**
  * After a Send again stopped before its handoff, which sent nothing: Check again's reading of the note,
@@ -673,14 +681,7 @@ async function submit(
 		emit({ type: "record", record })
 		return record
 	} catch (err) {
-		const stopped = outcome(st, err, a, run)
-		if (!resendStopped(flags, run, signal, stopped)) {
-			emit(stopped)
-			return null
-		}
-		// The stop it was pressed from comes back at once, the failure as its latest notice; the reading follows.
-		emit({ type: "refused", code: stopped.failure.code })
-		emit(failure("UNCERTAIN", "preparing"))
+		if (!showStop(flags, run, signal, outcome(st, err, a, run), emit)) return null
 	} finally {
 		st.active.delete(n)
 	}

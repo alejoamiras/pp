@@ -49,6 +49,8 @@ export type Notice =
 	| { kind: "refused"; code: UiCode; drift?: Drift }
 	| { kind: "declined" }
 	| { kind: "claim-declined" }
+	/** A Send again halted before its handoff: the earlier transaction it was pressed for is as unconfirmed as it was. */
+	| { kind: "earlier-unconfirmed" }
 
 /**
  * A pick's place: `picked` until its run settles, then `bridged` (and later `claimed`), `open` (verified
@@ -153,6 +155,7 @@ export type BridgeEvent =
 	| { type: "preflighted"; binding: PreflightBinding }
 	| { type: "invalidate" }
 	| { type: "refused"; code: UiCode; drift?: Drift }
+	| { type: "earlier-unconfirmed" }
 	| { type: "submit"; attempt: Attempt }
 	| { type: "proving" }
 	| { type: "proved" }
@@ -353,6 +356,7 @@ const HANDLERS: Handlers = {
 	invalidate: (s) =>
 		at(s, "preparing", "idle", "preflight", "ready") && s.attempt === null ? { ...s, phase: "idle", binding: null } : s,
 	refused: (s, e) => notice(s, { kind: "refused", code: e.code, ...(e.drift ? { drift: e.drift } : {}) }),
+	"earlier-unconfirmed": (s) => notice(s, { kind: "earlier-unconfirmed" }),
 	submit: (s, e) =>
 		canSubmit(s)
 			? { ...s, step: "preparing", phase: "starting", attempt: e.attempt, failure: null, record: null, l1TxHash: null, batch: null }

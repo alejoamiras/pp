@@ -986,7 +986,11 @@ describe("the bridge driver", () => {
 		const h = harness({ submitThrows: new BridgeFailure("SIGNER_UNTRUSTED") })
 		h.session.records = vi.fn(async () => [])
 		await h.submit(INPUT, { acceptUncertain: true })
-		expect([h.machine().failure?.code, h.machine().failure?.offer, h.machine().notices]).toEqual(["SIGNER_UNTRUSTED", "none", []])
+		expect([h.machine().failure?.code, h.machine().failure?.offer]).toEqual(["SIGNER_UNTRUSTED", "none"])
+		// The stop it was pressed from leaves its news: the earlier transaction is as unconfirmed as it was.
+		expect(bridgeView(h.machine(), FIXTURE_PAGE).log).toEqual([
+			"Your earlier transaction for this note is still unconfirmed, and nothing here says it failed. Balances shows where it stands.",
+		])
 	})
 
 	test("a Send again stopped before its handoff shows the open send at once, and frees the note while the reading is out", async () => {

@@ -3,7 +3,7 @@ import { useApp, usePageMessage } from "../../app/context"
 import { type BatchPick, type BatchRun, claimOut, type Failure, halted, holdsStop, readyChunk } from "../../data/bridge-machine"
 import { CLAIMS_PER_TX } from "../../target"
 import { messageOf, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
-import { pickActions, unattributed } from "../../data/model"
+import { haltedLine, pickActions, unattributed } from "../../data/model"
 import { parseAztecAddress } from "../../data/parse"
 import type { ScreenAction } from "../../data/screen"
 import { ActionButton, Amount, Callout, Facts, shortHex } from "../../ui"
@@ -216,21 +216,6 @@ function BatchActions({ batch, withheld, stopped }: { batch: BatchRun; withheld:
 			) : null}
 		</div>
 	)
-}
-
-/**
- * What a halted batch stopped, and where its notes stand, said only of the notes known to be so: one whose claim is out
- * or unread may be claimed already, and its row says so. A bridge's record may be this browser's or read back from the
- * chain, so the line rests on what holds for both.
- */
-function haltedLine(picks: readonly BatchPick[], withheld: boolean): string {
-	const unclaimed = picks.some((p) => p.state === "bridged" && (p.claim === "waiting" || p.claim === "ready"))
-	return [
-		"This page sends and claims nothing more of this bridge.",
-		...(picks.some((p) => p.state === "open") ? ["Its notes marked Not sent stay in the pool."] : []),
-		...(unclaimed ? ["Its bridged notes stay unclaimed, and can be picked up again from your Ethereum signature and the chain."] : []),
-		...(picks.some((p) => pickActions(p, withheld).includes("check")) ? ["Check again only reads, and sends nothing."] : []),
-	].join(" ")
 }
 
 /**

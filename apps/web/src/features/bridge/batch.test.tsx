@@ -1085,7 +1085,7 @@ describe("a bridge of several notes whose claim no retry mends", () => {
 		await waitFor(() => alert().getByText(messageOf("SIGNER_UNTRUSTED")))
 		await waitFor(() => expect([B, C].map((n) => pickRow(n).getByText(/^Not sent/).textContent)).toEqual(["Not sent", "Not sent"]))
 		expect(alert().getByTestId("batch-halted").textContent).toBe(
-			"This page sends and claims nothing more of this bridge. Its notes marked Not sent stay in the pool. Its bridged notes stay unclaimed, and can be picked up again from your Ethereum signature and the chain.",
+			"This page sends and claims nothing more of this bridge. Its notes marked Not sent stay in the pool. Its notes waiting for Aztec or ready to claim stay unclaimed, and can be picked up again from your Ethereum signature and the chain.",
 		)
 		act(() => app.control.advance(6))
 		await waitFor(() => expect(pickRow(A).getByText("Ready to claim")).toBeDefined())
@@ -1116,7 +1116,7 @@ describe("a bridge of several notes whose claim no retry mends", () => {
 		const alert = () => within(screen.getByRole("alert"))
 		await waitFor(() => alert().getByText(messageOf("SIGNER_UNTRUSTED")))
 		expect(alert().getByTestId("batch-halted").textContent).toBe(
-			"This page sends and claims nothing more of this bridge. Its bridged notes stay unclaimed, and can be picked up again from your Ethereum signature and the chain. Check again only reads, and sends nothing.",
+			"This page sends and claims nothing more of this bridge. Its notes waiting for Aztec or ready to claim stay unclaimed, and can be picked up again from your Ethereum signature and the chain. Check again only reads, and sends nothing.",
 		)
 		alert().getByText(messageOf("UNCERTAIN"))
 		expect(alert().queryByText(UNCERTAIN_WORST_CASE)).toBeNull()
