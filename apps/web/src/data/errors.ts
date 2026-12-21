@@ -183,7 +183,7 @@ const MESSAGES: Record<UiCode, string> = {
 		"The bridge's enclave signer did not answer this page, so nothing was sent. Either it is not running, or it answers this page only at another address, such as localhost in place of 127.0.0.1. Try again in a moment, or open this page at the address its local network was started for.",
 	SIGNER_BUSY: "The bridge's enclave signer is busy or cannot reach its chain right now, so nothing was sent. Try again in a moment.",
 	SIGNER_CAP_REACHED:
-		"This deposit has used all its signing attempts under the enclave signer's current key, so it can't be claimed right now. Nothing was sent and your deposit is still yours: only you can claim it. Claim it again once the enclave signer moves to its next key.",
+		"This deposit has reached the enclave signer's limit for now, so it can't be claimed right now. Nothing was sent and your deposit is still yours: only you can claim it. Try again within an hour.",
 	SIGNER_REFUSED: "The bridge's enclave signer refused, or answered another request, so nothing was sent. Try again later.",
 	SIGNER_UNPINNED: "The bridge's enclave signer is not the one this app's deployment pins, so nothing was sent. Reload the page.",
 	SIGNER_UNTRUSTED:

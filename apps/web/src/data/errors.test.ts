@@ -171,6 +171,13 @@ describe("the page's sentences", () => {
 		expect(messageOf("SIGNER_REFUSED")).not.toMatch(/claim/)
 	})
 
+	// Fails if the signer's limit reads as lasting until its next key: the enclave counts a note's attempts by the hour.
+	test("a deposit at the signer's limit is told nothing was sent and to try again within an hour", () => {
+		const words = messageOf("SIGNER_CAP_REACHED")
+		expect(words).toMatch(/Nothing was sent.*still yours.*Try again within an hour\.$/s)
+		expect(words).not.toMatch(/key/)
+	})
+
 	// Fails if the signer's silence reads only as a signer that is down: a front that admits another origin than this
 	// page's fails every check the same way in a browser, and no retry at this address mends it.
 	test("a signer that did not answer names both causes a browser cannot tell apart, and what mends each", () => {

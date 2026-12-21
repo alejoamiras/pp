@@ -14,7 +14,7 @@ export type ValiditySignature = { signer: Hex; signature: Hex }
 /** Signs what the policy passed: settles and validity bodies. */
 export interface Cosigner {
 	cosign(c: CosignExitV2, checkpointNumber: bigint): Promise<SettleV2>
-	/** @throws RpcError `CAP_REACHED` when a required nullifier has its fill of signed bodies */
+	/** @throws RpcError `CAP_REACHED` when a required nullifier has its fill of signed bodies for its current hour */
 	signValidity(body: ValidityBodyV1): Promise<ValiditySignature>
 }
 
@@ -55,14 +55,22 @@ export class SettleCosigner {
 }
 
 /**
- * How many distinct bodies the enclave signs that require one nullifier. A spend whose transaction failed can be asked
- * for again with new outputs, a few times; past that, a note's holder cannot drain the budget one body at a time.
+ * How many distinct bodies the enclave signs that require one nullifier within one `COUNT_WINDOW_MS`. A spend whose
+ * transaction failed can be asked for again with new outputs, a few times an hour; past that, a note's holder cannot
+ * drain the budget one body at a time.
  */
 export const MAX_DIGESTS_PER_NULLIFIER = 4
 
 /**
- * Nullifiers whose count is kept, least recently signed evicted first: about 220 bytes each, near 58 MB. An evicted
- * nullifier's count starts again from zero. Only a new signature adds counts (the memo answers a repeat), so evicting
+ * How long a nullifier's count lasts, from the first signature it counts: the first signature after that starts a new
+ * count. So at most `MAX_DIGESTS_PER_NULLIFIER` per window, at most twice that in any span of this length (the end of
+ * one window and the start of the next), and no more than `MAX_DIGESTS_PER_NULLIFIER` per hour over time.
+ */
+export const COUNT_WINDOW_MS = 60 * 60 * 1000
+
+/**
+ * Nullifiers whose count is kept, least recently signed evicted first: about 250 bytes each, near 66 MB. An evicted
+ * nullifier's count starts again from zero, within its window or not. Only a new signature adds counts (the memo answers a repeat), so evicting
  * one takes this many newer nullifiers in bodies the policy passed, at least 4,096 signatures of the budget.
  */
 export const NULLIFIER_COUNTS_MAX = 262_144
@@ -88,12 +96,24 @@ function setNewest<V>(map: Map<string, V>, key: string, value: V, max: number): 
 export class ValidityCosigner {
 	/** Digest to signature; the signer is the one key's, so it is not stored. */
 	readonly #memo = new Map<string, Hex>()
-	readonly #counts = new Map<string, number>()
+	/** Nullifier to its count and when its window opened, on `now`'s clock. */
+	readonly #counts = new Map<string, { count: number; since: number }>()
 
+	/**
+	 * @param now milliseconds on a clock that never goes back; the default is the process's monotonic clock, which a
+	 *   wall-clock change cannot move, and the counts live no longer than the process
+	 */
 	constructor(
 		private readonly signer: SignerWithBudget,
 		private readonly countsMax = NULLIFIER_COUNTS_MAX,
+		private readonly now: () => number = () => performance.now(),
 	) {}
+
+	/** `nullifier`'s count if its window is still open at `at`. */
+	#live(nullifier: string, at: number): { count: number; since: number } | undefined {
+		const c = this.#counts.get(nullifier)
+		return c && at - c.since < COUNT_WINDOW_MS ? c : undefined
+	}
 
 	/**
 	 * @returns the signature, or `CAP_REACHED` with nothing signed or counted
@@ -107,16 +127,20 @@ export class ValidityCosigner {
 		const known = this.#memo.get(digest)
 		if (known) return { signer, signature: known }
 		const nullifiers = [...new Set(body.requiredNullifiers.map((n) => n.toLowerCase()))]
-		if (nullifiers.some((n) => (this.#counts.get(n) ?? 0) >= MAX_DIGESTS_PER_NULLIFIER)) return "CAP_REACHED"
+		const at = this.now()
+		if (nullifiers.some((n) => (this.#live(n, at)?.count ?? 0) >= MAX_DIGESTS_PER_NULLIFIER)) return "CAP_REACHED"
 		const signature = this.signer.sign(Buffer32.fromString(digest)).toString() as Hex
 		this.#memo.set(digest, signature)
-		for (const n of nullifiers) setNewest(this.#counts, n, (this.#counts.get(n) ?? 0) + 1, this.countsMax)
+		for (const n of nullifiers) {
+			const c = this.#live(n, at)
+			setNewest(this.#counts, n, c ? { count: c.count + 1, since: c.since } : { count: 1, since: at }, this.countsMax)
+		}
 		return { signer, signature }
 	}
 
-	/** How many bodies requiring `nullifier` were signed and are still counted. */
+	/** How many bodies requiring `nullifier` were signed in its open window and are still counted. */
 	countOf(nullifier: Hex): number {
-		return this.#counts.get(nullifier.toLowerCase()) ?? 0
+		return this.#live(nullifier.toLowerCase(), this.now())?.count ?? 0
 	}
 
 	get size(): { memo: number; nullifiers: number } {
