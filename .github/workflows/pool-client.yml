@@ -52,6 +52,8 @@ jobs:
           # Pinned by scripts/ci-cd/behavior-gating.test.ts.
           filters: |
             pool-client:
+              # Every checkout applies these, wherever they sit.
+              - '**/.gitattributes'
               - 'packages/pool-client/**'
               - 'packages/pp-env/**'
               - 'packages/run-isolation/src/**'

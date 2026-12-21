@@ -59,6 +59,8 @@ jobs:
           predicate-quantifier: some-with-excludes
           filters: |
             web: &web
+              # Every checkout applies these, wherever they sit.
+              - '**/.gitattributes'
               - 'apps/web/**'
               - 'packages/e2e-kit/**'
               - 'packages/bridge-core/src/**'

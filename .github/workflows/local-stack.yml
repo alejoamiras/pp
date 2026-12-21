@@ -70,6 +70,8 @@ jobs:
           predicate-quantifier: some-with-excludes
           filters: |
             stack:
+              # Every checkout applies these, wherever they sit.
+              - '**/.gitattributes'
               - 'packages/local-stack/**'
               - 'packages/bridge-core/**'
               - 'packages/pp-env/**'
