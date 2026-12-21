@@ -1,6 +1,8 @@
+import type { LinkCore } from "@pp/bridge-spec/aztec"
+import { registerSignerLeaf } from "@pp/bridge-spec/aztec/register-signer"
 import { type Address, type Hex, parseAbi, type PublicClient } from "viem"
 import { fail } from "./errors"
-import { isLeafIndex } from "./ranges"
+import { isField, isLeafIndex, WORD } from "./ranges"
 
 const REGISTRY_READS = parseAbi(["function $registrationMessages(address) view returns (bytes32 key, uint256 index)"])
 
@@ -22,5 +24,24 @@ export async function registrationMessageOf(
 	})
 	if (BigInt(key) === 0n) fail("SIGNER_UNREGISTERED")
 	if (!isLeafIndex(index)) fail("NODE_INCONSISTENT")
+	return { key, index }
+}
+
+/**
+ * `registrationMessageOf` for `signer`, whose message must be the `register_signer` leaf of `signer.publicKey` for
+ * `core` at the index it names: the registry keeps the message it sent, and one for another link or key does not
+ * register this signer.
+ * @throws ValidityRequestError as `registrationMessageOf`; `NODE_INCONSISTENT` for a message that is no field element;
+ *   `SIGNER_UNREGISTERED` for another leaf; `RangeError` or `SpecRangeError` for a `core` the leaf refuses
+ */
+export async function signerRegistration(
+	reader: Pick<PublicClient, "readContract">,
+	teeRegistry: Address,
+	core: Pick<LinkCore, "teeRegistry" | "chainId" | "teeL2Recipient" | "rollupVersion">,
+	signer: { publicKey: Uint8Array; address: Address },
+): Promise<{ key: Hex; index: bigint }> {
+	const { key, index } = await registrationMessageOf(reader, teeRegistry, signer.address)
+	if (!WORD.test(key) || !isField(BigInt(key))) return fail("NODE_INCONSISTENT")
+	if ((await registerSignerLeaf(core, signer.publicKey, index)).toBigInt() !== BigInt(key)) return fail("SIGNER_UNREGISTERED")
 	return { key, index }
 }
