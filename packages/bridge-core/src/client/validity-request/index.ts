@@ -25,7 +25,17 @@ export { OUTPUT_EFFECT_ID, outputsOf } from "./outputs"
 export type { SimulatedEffects, SimulatedMessage } from "./effects"
 export { type RagequitRequestInput, ragequitValidityRequest } from "./ragequit"
 export { type ScreenedRequestInput, screenedValidityRequest } from "./screened"
-export { publishedS1, VALIDITY_ANCHOR_SLOT, VALIDITY_PAYLOAD_SLOT, validityCapsule, withS1 } from "./publish"
+export {
+	checkPublishedS1,
+	publishedS1,
+	publishedSpendS1,
+	type SpendS1Expectation,
+	VALIDITY_ANCHOR_SLOT,
+	VALIDITY_PAYLOAD_SLOT,
+	validityCapsule,
+	validityFromCapsule,
+	withS1,
+} from "./publish"
 export {
 	type ClaimsWithS1Input,
 	claimsAnchor,

@@ -1,12 +1,25 @@
 import { WalletSchema } from "@aztec-labs/aztec.js/wallet"
+import { Fr } from "@aztec-labs/foundation/curves/bn254"
+import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { getSchemaParameters, getSchemaReturnType, parseWithOptionals, schemaHasMethod } from "@aztec-labs/foundation/schemas"
+import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import { EthAddress } from "@aztec-labs/foundation/eth-address"
+import { BN254_P, U128_MAX } from "@pp/bridge-spec"
 import { describe, expect, it } from "vitest"
 import { z } from "zod"
+import { tokenBridgeHubArtifact } from "./artifacts"
+import { callPayload, sponsored } from "./client/payload"
+import { outputSeedCapsule } from "./output-seed"
 import {
 	registerWalletSchema,
 	SEAL_VALIDITY_REQUEST,
+	SealSpendRequestSchema,
+	SealSpendResultSchema,
 	SealValidityRequestSchema,
 	SealValidityResultSchema,
+	SPEND_SEAL_REQUEST,
+	SPEND_WALLET_REFUSALS,
+	SpendIntentV1Schema,
 	WALLET_REFUSALS,
 } from "./wallet-schema"
 
@@ -49,24 +62,130 @@ describe("wallet schema", () => {
 		for (const r of refused) expect(SealValidityResultSchema.safeParse(r).success, JSON.stringify(r)).toBe(false)
 	})
 
-	it("adds only its own method to a schema, once, and refuses a name another patch holds", () => {
+	it("adds only its own two methods to a schema, once, and adds neither when another patch holds either name", () => {
 		const other = z.function({ input: z.tuple([]), output: z.void() })
 		const schema: Record<string, unknown> = { getAccounts: other }
 		registerWalletSchema(schema)
 		registerWalletSchema(schema)
-		expect(schema).toEqual({ getAccounts: other, [SEAL_VALIDITY_REQUEST]: SealValidityRequestSchema })
+		expect(schema).toEqual({
+			getAccounts: other,
+			[SEAL_VALIDITY_REQUEST]: SealValidityRequestSchema,
+			[SPEND_SEAL_REQUEST]: SealSpendRequestSchema,
+		})
 		expect(schema.getAccounts).toBe(other)
-		expect(() => registerWalletSchema({ [SEAL_VALIDITY_REQUEST]: other })).toThrow(/another patch/)
+		for (const name of [SEAL_VALIDITY_REQUEST, SPEND_SEAL_REQUEST]) {
+			const held: Record<string, unknown> = { [name]: other }
+			expect(() => registerWalletSchema(held)).toThrow(/another patch/)
+			expect(held).toEqual({ [name]: other })
+		}
 	})
 
-	it("is a method the SDK validates on both sides once registered", async () => {
+	it("is two methods the SDK validates on both sides once registered", async () => {
 		expect(schemaHasMethod(WalletSchema, SEAL_VALIDITY_REQUEST)).toBe(false)
+		expect(schemaHasMethod(WalletSchema, SPEND_SEAL_REQUEST)).toBe(false)
 		registerWalletSchema(WalletSchema)
-		expect(schemaHasMethod(WalletSchema, SEAL_VALIDITY_REQUEST)).toBe(true)
-		const entry = (WalletSchema as unknown as Record<string, typeof SealValidityRequestSchema>)[SEAL_VALIDITY_REQUEST]!
-		await expect(parseWithOptionals(["{}", "0x01"], getSchemaParameters(entry))).resolves.toEqual(["{}", "0x01"])
-		await expect(parseWithOptionals([{}, "0x01"], getSchemaParameters(entry))).rejects.toThrow()
-		await expect(getSchemaReturnType(entry).parseAsync(ok)).resolves.toEqual(ok)
-		await expect(getSchemaReturnType(entry).parseAsync({ ok: false, refusal: "NOT_A_CODE" })).rejects.toThrow()
+		const { wire: spent } = await spendOk()
+		for (const [name, answer] of [
+			[SEAL_VALIDITY_REQUEST, ok],
+			[SPEND_SEAL_REQUEST, spent],
+		] as const) {
+			expect(schemaHasMethod(WalletSchema, name)).toBe(true)
+			const entry = (WalletSchema as unknown as Record<string, typeof SealValidityRequestSchema>)[name]!
+			await expect(parseWithOptionals(["{}", "0x01"], getSchemaParameters(entry))).resolves.toEqual(["{}", "0x01"])
+			await expect(parseWithOptionals([{}, "0x01"], getSchemaParameters(entry))).rejects.toThrow()
+			await expect(getSchemaReturnType(entry).parseAsync(answer)).resolves.toBeDefined()
+			await expect(getSchemaReturnType(entry).parseAsync({ ok: false, refusal: "NOT_A_CODE" })).rejects.toThrow()
+		}
+	})
+})
+
+const word = (v: bigint) => `0x${v.toString(16).padStart(64, "0")}`
+const PAYEE = EthAddress.random().toChecksumString()
+const intent = {
+	v: 1,
+	kind: "ragequit",
+	from: AztecAddress.fromBigIntUnsafe(0xa11ce5n).toString(),
+	exits: [{ payee: PAYEE, amount: "25", label: word(0x1abe1n) }],
+	outputSeed: word(0x5eedn),
+}
+const withExit = (change: Record<string, unknown>) => ({ ...intent, exits: [{ ...intent.exits[0]!, ...change }] })
+
+/** A wallet's answer to `sealSpendRequest`, as the SDK carries it: `jsonStringify` on one side, JSON on the other. */
+async function spendOk() {
+	const token = AztecAddress.fromBigIntUnsafe(0x70c3n)
+	const args = [token, EthAddress.fromString(PAYEE), 25n, new Fr(0x1abe1n)]
+	const hub = AztecAddress.fromBigIntUnsafe(0x4b0bn)
+	const tx = await sponsored(
+		await callPayload(tokenBridgeHubArtifact, hub, "ragequit", args, [outputSeedCapsule(token, new Fr(0x5eedn))]),
+	)
+	const answer = { ...ok, anchor: { number: 7, hash: word(0xb10cn) }, tx }
+	return { tx, wire: JSON.parse(jsonStringify(answer)) as Record<string, unknown> }
+}
+
+describe("sealSpendRequest", () => {
+	it("refuses with the seal's codes, then the build's own, and leaves the seal's list as it was", () => {
+		expect(SPEND_WALLET_REFUSALS).toEqual([...WALLET_REFUSALS, "SPEND_NOT_BUILT", "SIMULATION_FAILED", "SPEND_BUSY"])
+		expect(SealSpendResultSchema.parse({ ok: false, refusal: "SPEND_BUSY" })).toEqual({ ok: false, refusal: "SPEND_BUSY" })
+		expect(SealValidityResultSchema.safeParse({ ok: false, refusal: "SPEND_BUSY" }).success).toBe(false)
+	})
+
+	it("takes one ragequit of one exit, each word in its one spelling and range", () => {
+		const parsed = SpendIntentV1Schema.parse(intent)
+		expect(parsed).toEqual({ ...intent, exits: [{ ...intent.exits[0], amount: 25n }] })
+		const accepted = [
+			withExit({ amount: "1" }),
+			withExit({ amount: U128_MAX.toString() }),
+			withExit({ payee: PAYEE.toLowerCase() }),
+			withExit({ label: word(BN254_P - 1n) }),
+			{ ...intent, outputSeed: word(1n) },
+			{ ...intent, from: word(BN254_P - 1n) },
+		]
+		for (const a of accepted) expect(SpendIntentV1Schema.safeParse(a).success, JSON.stringify(a)).toBe(true)
+		const refused: unknown[] = [
+			{ ...intent, extra: 1 },
+			{ ...intent, v: 2 },
+			{ ...intent, kind: "exit" },
+			{ ...intent, exits: [] },
+			{ ...intent, exits: [intent.exits[0], intent.exits[0]] },
+			{ ...intent, from: intent.from.toUpperCase().replace("0X", "0x") },
+			{ ...intent, from: intent.from.slice(0, -2) },
+			{ ...intent, from: word(BN254_P) },
+			{ ...intent, outputSeed: word(0n) },
+			{ ...intent, outputSeed: word(BN254_P) },
+			withExit({ note: "x" }),
+			withExit({ payee: PAYEE.slice(0, -2) }),
+			withExit({ payee: `0x${"00".repeat(20)}` }),
+			withExit({ amount: "0" }),
+			withExit({ amount: "025" }),
+			withExit({ amount: (U128_MAX + 1n).toString() }),
+			withExit({ amount: 25 }),
+			withExit({ amount: "2.5" }),
+			withExit({ label: word(0n) }),
+			withExit({ label: word(BN254_P) }),
+			withExit({ label: 0x1abe1 }),
+		]
+		for (const r of refused) expect(SpendIntentV1Schema.safeParse(r).success, JSON.stringify(r)).toBe(false)
+	})
+
+	it("takes the sealed request, its anchor and the payload in the SDK's own schema, and nothing beside them", async () => {
+		const { tx, wire } = await spendOk()
+		const parsed = SealSpendResultSchema.parse(wire)
+		expect(parsed.ok && jsonStringify(parsed.tx)).toBe(jsonStringify(tx))
+		const anchor = wire.anchor as { number: number; hash: string }
+		const refused = [
+			{ ...wire, note: "x" },
+			{ ...wire, anchor: { ...anchor, note: "x" } },
+			{ ...wire, anchor: { ...anchor, number: 0 } },
+			{ ...wire, anchor: { ...anchor, number: 1.5 } },
+			{ ...wire, anchor: { ...anchor, number: Number.MAX_SAFE_INTEGER + 1 } },
+			{ ...wire, anchor: { ...anchor, hash: anchor.hash.slice(0, -2) } },
+			{ ...wire, anchor: { ...anchor, hash: word(BN254_P) } },
+			{ ...wire, tx: undefined },
+			{ ...wire, tx: { ...(wire.tx as object), calls: "x" } },
+			{ ...wire, responseKey: `0x${"cd".repeat(15)}` },
+			{ ok: false, refusal: "SPEND_BUSY", detail: "x" },
+			{ ok: false, refusal: "NOT_A_CODE" },
+		]
+		for (const r of refused) expect(SealSpendResultSchema.safeParse(r).success, JSON.stringify(r)).toBe(false)
 	})
 })
