@@ -9,6 +9,7 @@ import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { deriveMasterNullifierHidingSecretKey } from "@aztec-labs/stdlib/keys"
+import type { NoteDao } from "@aztec-labs/stdlib/note"
 import { type BlockHeader, type Tx, type TxHash, TxStatus } from "@aztec-labs/stdlib/tx"
 import { waitForTx } from "@aztec-labs/aztec.js/node"
 import { deriveNuloAccountKeys } from "@nulo-sh/wallet-crypto"
@@ -53,9 +54,10 @@ import {
 	validityLinkOf,
 	withS1,
 } from "../../../../src/client/validity-request"
+import { labelledTokenArtifact } from "../../../../src/artifacts"
 import { rollupEndpointsOf } from "../../../../src/generation-bindings"
 import { withOneOutputSeed } from "../../../../src/output-seed"
-import { type Account, fundedIndex, oweBeats, send } from "./actors"
+import { type Account, type Device, fundedIndex, oweBeats, send } from "./actors"
 import { type exitKit, oneTransaction, type RagequitPart } from "./exit-kit"
 import type { AttachedStack } from "./stack"
 
@@ -245,6 +247,29 @@ export async function claimedWithS1(k: Kit, signer: ValiditySigner, deposit: big
 	return { ...rest, link: txs[0]!.link, txs, notes: txs.flatMap((t) => t.notes) }
 }
 
+type DebugNotes = {
+	getNotes(filter: { contractAddress: AztecAddress; owner: AztecAddress; storageSlot: Fr; scopes: AztecAddress[] }): Promise<NoteDao[]>
+}
+
+/**
+ * The `LabelledNote`s `holder`'s PXE in `dev` holds, each with the transaction that created it, read after the token
+ * syncs for `holder`. Harness-only: it reads the PXE's debug note API through the wallet's internals, which no product
+ * path has (PXE 6.0 lists no notes to a wallet's caller, and the token's utilities return values only). Re-check
+ * `pxe.debug.getNotes` and `NoteDao`'s fields on every `@aztec-labs` bump.
+ */
+export async function rediscovered(dev: Device, holder: Account): Promise<StoredNote[]> {
+	const slot = labelledTokenArtifact.storageLayout.private_balances?.slot
+	if (!slot) throw new Error("the token's artifact names no private_balances slot")
+	const debug = (dev.wallet as unknown as { pxe: { debug: DebugNotes } }).pxe.debug
+	const found = await debug.getNotes({ contractAddress: dev.token, owner: holder.address, storageSlot: slot, scopes: [holder.address] })
+	return found.map((n) => {
+		// `LabelledNote` packs `label`, then `value`.
+		const [label, value, ...rest] = n.note.items
+		if (!label || !value || rest.length > 0) throw new Error(`a note of ${n.note.items.length} fields in private_balances`)
+		return { note: { owner: n.owner, label, value: value.toBigInt(), randomness: n.randomness }, t0: n.txHash }
+	})
+}
+
 /** `note`'s unique hash in its creating transaction: the one index of T0's note hashes that holds it under its nonce. */
 async function uniqueIn(node: CreationNode, s: StoredNote, token: AztecAddress): Promise<bigint> {
 	const effect = (await receiptFor(node, s.t0))?.txEffect
@@ -313,11 +338,11 @@ export const effectsOf = (p: Tx["data"]): SimulatedEffects => ({
  */
 export async function ragequitRequestOf(
 	k: Kit,
-	o: { holder: Account; notes: readonly StoredNote[]; payee: Address; parts: readonly RagequitPart[] },
+	o: { holder: Account; notes: readonly StoredNote[]; payee: Address; parts: readonly RagequitPart[]; dev?: Device },
 ) {
 	const token = AztecAddress.fromStringUnsafe(k.m.bridge.token)
 	const calls = await k.ragequitParts(o.payee, o.parts)
-	const simulation = await k.dev().wallet.simulateTx(await sponsored(calls), { from: o.holder.address })
+	const simulation = await (o.dev ?? k.dev()).wallet.simulateTx(await sponsored(calls), { from: o.holder.address })
 	const anchor = simulation.publicInputs.constants.anchorBlockHeader
 	const { node, link } = await linkOn(k)
 	const spends = await spentNotes(k, o.holder, o.notes, simulation, anchor, link.core)
@@ -335,14 +360,15 @@ export async function ragequitRequestOf(
 /**
  * Ragequits of `amounts` under `label` to `payee`, sent from `holder` in one sponsored transaction that publishes
  * `signer`'s S1 for them, funded from `notes`; the transaction's tickets in message order, and the notes `holder` holds
- * after it. Each ragequit of one transaction must spend a note created before it.
+ * after it. Each ragequit of one transaction must spend a note created before it. `dev`, by default the kit's, is the
+ * device `holder` is registered in.
  */
 export async function ragequitWithS1(
 	k: Kit,
 	signer: ValiditySigner,
-	o: { holder: Account; notes: readonly StoredNote[]; label: bigint; payee: Address; amounts: readonly bigint[] },
+	o: { holder: Account; notes: readonly StoredNote[]; label: bigint; payee: Address; amounts: readonly bigint[]; dev?: Device },
 ) {
-	const dev = k.dev()
+	const dev = o.dev ?? k.dev()
 	const { request, calls, token, anchor, node, link, spends, parts, outputs } = await ragequitRequestOf(k, {
 		...o,
 		parts: o.amounts.map((amount) => ({ label: o.label, amount })),
