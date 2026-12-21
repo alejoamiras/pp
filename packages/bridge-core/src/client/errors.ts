@@ -96,20 +96,20 @@ const VALID: Record<(typeof DETAIL_FIELDS)[number], (v: unknown) => boolean> = {
 	nullifier: (v) => typeof v === "bigint" && v >= 0n && v < BN254_P,
 }
 
-/** Each allowed field read once: a getter cannot show the check one value and the error another. */
-function snapshot(given: BridgeClientErrorDetail): BridgeClientErrorDetail {
+/**
+ * The code, then each allowed field read once and checked as it is read: a getter cannot show the
+ * check one value and the error another, and nothing after a refused value is read.
+ */
+function checked(code: unknown, given: BridgeClientErrorDetail): BridgeClientErrorDetail {
+	if (!oneOf(ERROR_CODES)(code)) throw new TypeError("BridgeClientError.code must be a known code")
 	const detail: BridgeClientErrorDetail = {}
 	for (const k of DETAIL_FIELDS) {
 		const v = given[k]
-		if (v !== undefined) Object.assign(detail, { [k]: v })
+		if (v === undefined) continue
+		if (!VALID[k](v)) throw new TypeError(`BridgeClientError.${k} is not allowed here`)
+		Object.assign(detail, { [k]: v })
 	}
 	return detail
-}
-
-function assertValid(code: unknown, detail: BridgeClientErrorDetail): void {
-	if (!oneOf(ERROR_CODES)(code)) throw new TypeError("BridgeClientError.code must be a known code")
-	for (const k of DETAIL_FIELDS)
-		if (detail[k] !== undefined && !VALID[k](detail[k])) throw new TypeError(`BridgeClientError.${k} is not allowed here`)
 }
 
 /**
@@ -128,8 +128,7 @@ export class BridgeClientError extends Error {
 	declare readonly nullifier?: bigint
 
 	constructor(code: BridgeClientErrorCode, given: BridgeClientErrorDetail = {}) {
-		const detail = snapshot(given)
-		assertValid(code, detail)
+		const detail = checked(code, given)
 		const parts = SHOWN.filter((k) => detail[k] !== undefined).map((k) => `${k}=${String(detail[k])}`)
 		super(parts.length === 0 ? code : `${code} (${parts.join(", ")})`)
 		this.name = "BridgeClientError"

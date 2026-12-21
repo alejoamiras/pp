@@ -272,8 +272,9 @@ async function sendLive(run: Run, snaps: readonly PreparedBridgeSpend[]): Promis
  * user's refusal once every record written is restored; `STALE` after `MAX_REPROOFS` rounds, each
  * re-proving every stale spend. The journal guard's refusals, and the `CONSUMED_ELSEWHERE`,
  * `MINED_UNREAD` and `UNCERTAIN` read from one spend's record and events, name that spend in
- * `nullifier`, which is never part of the message; a failed read names none. Receipts found before such a throw are not returned; `records` and
- * `recover` find them. Once a transaction may be out, every spend
+ * `nullifier`, which is never part of the message; a read failure that surfaces as `RPC_FAILED`
+ * names none.
+ * Receipts found before such a throw are not returned; `records` and `recover` find them. Once a transaction may be out, every spend
  * returns as a `BatchItem`: `bridged` with the verified receipt, whichever transaction carried it;
  * `open` (`REVERTED`, with its own call's cause from a best-effort replay at the parent block);
  * `consumed` (`CONSUMED_ELSEWHERE`); `uncertain` (`UNCERTAIN`, `MINED_UNREAD`).

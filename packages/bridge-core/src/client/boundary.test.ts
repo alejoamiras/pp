@@ -30,6 +30,7 @@ const MAPPED: Record<PoolClientErrorCode, object> = {
 
 // Values that must never surface: the signature, the claim key, a salt and an opening, in hex and decimal.
 const SALT = 0x5a17_5a17_5a17_5a17_5a17n
+const HASH_AB = `0x${"ab".repeat(32)}` as const
 const OPENING = 0x0be7_0be7_0be7_0be7_0be7n
 const KEY_HEX = toHex(CLAIM_KEY)
 const SENTINELS = [SIGNATURE, KEY_HEX, toHex(SALT), SALT.toString(), toHex(OPENING), OPENING.toString()].flatMap((s) => [
@@ -181,6 +182,31 @@ describe("error boundary", () => {
 		expect([reads, e.nullifier]).toEqual([1, 1n])
 	})
 
+	it("checks the code, then each field as it is read, so nothing after a refused value is read", () => {
+		let reads = 0
+		const later = {
+			check: "opening",
+			get nullifier() {
+				reads++
+				throw new Error(`${SALT}`)
+			},
+		}
+		expect(() => new BridgeClientError("UNCERTAIN", later as never)).toThrow(TypeError)
+		expect(
+			() =>
+				new BridgeClientError(
+					"NOPE" as never,
+					{
+						get check() {
+							reads++
+							return "shape"
+						},
+					} as never,
+				),
+		).toThrow(TypeError)
+		expect(reads).toBe(0)
+	})
+
 	it("rebuilds an error whose field throws when read as the client's own failure, never the thrown value", () => {
 		const trapped = Object.defineProperty(new BridgeClientError("UNCERTAIN"), "nullifier", {
 			get() {
@@ -190,8 +216,6 @@ describe("error boundary", () => {
 		expect(rebuildError(trapped)).toMatchObject({ code: "RPC_FAILED", source: "BridgeClientError" })
 	})
 })
-
-const HASH_AB = `0x${"ab".repeat(32)}` as const
 
 /** `r` holds `n` as a non-enumerable field that its message, JSON, default inspection and stack never print. */
 function expectHiddenNullifier(r: BridgeClientError, n: bigint): void {
