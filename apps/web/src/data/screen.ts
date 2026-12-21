@@ -1,6 +1,6 @@
 import { type BatchRun, type BridgeMachine, claimOut, type Failure, type Offer, readyChunk, reselects } from "./bridge-machine"
 import { SPONSORED_CALLS_PER_TX } from "./chunks"
-import { pickActions } from "./model"
+import { pickActions, unattributed } from "./model"
 
 /** A button the bridge screen may offer. */
 export type ScreenAction =
@@ -43,8 +43,9 @@ const failureActions = (f: Failure): readonly ScreenAction[] =>
 	f.offer === "switch-chain" && f.during !== "preparing" ? ["switch-chain", "try-again"] : OFFER_ACTIONS[f.offer]
 
 /** A settled batch's actions on its picks. Reading again goes at any time; no send starts while a run or a claim is out. */
-function batchActions(b: BatchRun): readonly ScreenAction[] {
-	const has = (a: "send-rest" | "check" | "retry") => b.picks.some((p) => pickActions(p).includes(a))
+function batchActions(b: BatchRun, stop: Failure | null): readonly ScreenAction[] {
+	const withheld = unattributed(b.picks, stop)
+	const has = (a: "send-rest" | "check" | "retry") => b.picks.some((p) => pickActions(p, withheld).includes(a))
 	const sends = !b.running && !claimOut(b)
 	const actions: ScreenAction[] = []
 	if (!b.running && readyChunk(b.picks, SPONSORED_CALLS_PER_TX).length > 0) actions.push("claim")
@@ -76,7 +77,7 @@ function liveAfter(m: BridgeMachine, f: Failure, subject: { readonly main?: true
  * A per-note form has no selection to repeat, so each of its stops after Submit is frozen.
  */
 export function screenMode(m: BridgeMachine, subject: { readonly main?: true } | null, picking: boolean): Screen {
-	if (m.batch !== null) return frozen("batch", batchActions(m.batch))
+	if (m.batch !== null) return frozen("batch", batchActions(m.batch, m.failure))
 	if (picking) return frozen("picking")
 	const f = m.failure
 	if (f) {

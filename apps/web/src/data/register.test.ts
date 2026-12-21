@@ -27,6 +27,8 @@ function world(o: {
 	account?: Address
 	stepRefuses?: UiCode /** The read, counted from 1, that fails. */
 	stepFailsAt?: number
+	/** The code that read fails with; uncoded when absent. */
+	stepFailsWith?: UiCode
 	/** The owner's ETH at each balance read in turn, or a read that fails; 1 ETH past the list. */
 	eth?: readonly (bigint | "fail")[]
 }) {
@@ -47,7 +49,8 @@ function world(o: {
 		async registrationStep(after): Promise<RegistrationStep> {
 			steps.push(after)
 			if (o.stepRefuses) throw new BridgeFailure(o.stepRefuses)
-			if (steps.length === o.stepFailsAt) throw new Error("the RPC dropped the read")
+			if (steps.length === o.stepFailsAt)
+				throw o.stepFailsWith ? new BridgeFailure(o.stepFailsWith) : new Error("the RPC dropped the read")
 			if (chain.auth && chain.viewing) return { status: "registered" }
 			const fn = chain.auth ? "setViewingKey" : "setAuthPolicy"
 			return { status: "send", call: { function: fn, from: OWNER, to: KEYSTORE, data: "0x01" as Hex, value: 0n } }
@@ -124,8 +127,32 @@ describe("registerOwner", () => {
 		[
 			"a read failing after the first receipt, naming the call that mined",
 			{ stepFailsAt: 2 },
-			{ code: "RPC_FAILED", done: hash(1) },
+			{ code: "MINED_UNREAD", txHash: hash(1) },
 			["setAuthPolicy"],
+		],
+		[
+			"a read failing RPC_FAILED after the first receipt, naming the call that mined",
+			{ stepFailsAt: 2, stepFailsWith: "RPC_FAILED" as UiCode },
+			{ code: "MINED_UNREAD", txHash: hash(1) },
+			["setAuthPolicy"],
+		],
+		[
+			"a read failing RPC_INCONSISTENT after the first receipt, naming the call that mined",
+			{ stepFailsAt: 2, stepFailsWith: "RPC_INCONSISTENT" as UiCode },
+			{ code: "MINED_UNREAD", txHash: hash(1) },
+			["setAuthPolicy"],
+		],
+		[
+			"a refusal of its own after the first receipt, kept as it came",
+			{ stepFailsAt: 2, stepFailsWith: "KEYS_REGISTERED_ELSEWHERE" as UiCode },
+			{ code: "KEYS_REGISTERED_ELSEWHERE", done: hash(1) },
+			["setAuthPolicy"],
+		],
+		[
+			"a read failing after a mined second call, naming that call and the first",
+			{ stepFailsAt: 3 },
+			{ code: "MINED_UNREAD", txHash: hash(2), done: hash(1) },
+			["setAuthPolicy", "setViewingKey"],
 		],
 		[
 			"a call the wallet cancelled with another transaction",
@@ -157,7 +184,7 @@ describe("registerOwner", () => {
 		[
 			"a mined call the chain still asks for",
 			{ wallets: ["mine-nothing"] as Wallet[] },
-			{ code: "RPC_INCONSISTENT", txHash: hash(1) },
+			{ code: "MINED_UNREAD", txHash: hash(1) },
 			["setAuthPolicy"],
 		],
 		["an owner with no ETH, before any send", { eth: [0n] }, { code: "REGISTER_NO_ETH", at: 10n }, []],
@@ -171,6 +198,13 @@ describe("registerOwner", () => {
 		const w = world({ wallets: [], ...o })
 		expect(await w.run()).toStrictEqual({ ok: false, ...failure })
 		expect(w.asked).toEqual(asked)
+	})
+
+	it("a retry after a read failed past a mined call reads the chain's step first and resends nothing that mined", async () => {
+		const w = world({ wallets: [], stepFailsAt: 2 })
+		expect(await w.run()).toEqual({ ok: false, code: "MINED_UNREAD", txHash: hash(1) })
+		expect(await w.run()).toEqual({ ok: true })
+		expect(w.asked).toEqual(["setAuthPolicy", "setViewingKey"])
 	})
 
 	it("reads the balance before each send, the second no earlier than the first receipt, and sends anyway when it fails", async () => {
@@ -203,9 +237,10 @@ describe("registerOwner", () => {
 	)
 
 	it.each([
-		["replaced", "speed-up", REPLACEMENT],
-		["reverted", "revert", hash(2)],
-	] as const)("reads a third call asked for as inconsistent, the second %s", async (_, second, txHash) => {
+		["replaced", "speed-up", REPLACEMENT, "RPC_INCONSISTENT"],
+		["reverted", "revert", hash(2), "RPC_INCONSISTENT"],
+		["mined", "send", hash(2), "MINED_UNREAD"],
+	] as const)("reads a third call asked for, the second %s, as %s", async (_, second, txHash, code) => {
 		const w = world({ wallets: ["send", second] })
 		// At the second receipt, a reorg drops the first call.
 		w.afterReceipt.push(() =>
@@ -213,7 +248,7 @@ describe("registerOwner", () => {
 				w.chain.auth = false
 			}),
 		)
-		expect(await w.run()).toEqual({ ok: false, code: "RPC_INCONSISTENT", txHash, done: hash(1) })
+		expect(await w.run()).toEqual({ ok: false, code, txHash, done: hash(1) })
 	})
 
 	it.each([

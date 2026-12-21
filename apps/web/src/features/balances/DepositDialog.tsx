@@ -187,7 +187,8 @@ function useDepositFlow(session: Session, port: DepositPort) {
 			const intent = kept === null ? null : depositMaybeOut(kept.run)
 			if (kept === null || intent === null) return setView({ kind: "form" })
 			setView({ kind: "run", checking: true })
-			const landed = await checkLanded(session, port, kept.run, intent).catch((err: unknown) => codeOf(err) ?? "RPC_FAILED")
+			// The deposit may be out, so a check that could not read the chain cannot say it sent nothing.
+			const landed = await checkLanded(session, port, kept.run, intent).catch((): UiCode => "DEPOSIT_UNCERTAIN")
 			if (!current(n)) return
 			if (typeof landed !== "boolean") return setView({ kind: "run", recheck: landed })
 			setDepositRun(checked(kept.id, landed))

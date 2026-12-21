@@ -440,7 +440,8 @@ burst of root updates, would not recur.
 | "The wallet has not authorized this app. Unlock it, then try again." | The wallet refused the request as unauthorized | Unlock Nulo, then connect again |
 | "The wallet disconnected. Open it, then try again." | The wallet reported that it disconnected | Open Nulo, then connect again |
 | "Connect your Aztec wallet first." | No Aztec wallet is connected to the page: none was, or Nulo disconnected or locked during a bridge | Open Nulo and press **Connect Aztec wallet**, then press the button again |
-| "A network request failed. Try again." | A request to the node, Sepolia or the services failed | Run the two `curl` checks ("Start the app on the host", step 5); a `502` names the service, and `serve`'s log says why. The public node and RPC also rate-limit: wait a minute |
+| "A network request failed, and this step sent nothing. Try again." | A request to the node, Sepolia or the services failed | Run the two `curl` checks ("Start the app on the host", step 5); a `502` names the service, and `serve`'s log says why. The public node and RPC also rate-limit: wait a minute |
+| "Your transaction went through, but the page could not read its result yet. …" | The transaction mined with success, then reading what it did from Sepolia failed or came back incomplete | Do not send it again; wait a minute, then reload |
 | "The bridge stopped. The proving files did not load or did not match what this app expects, …" | `serve` could not verify the proving files: it answers them `503 proving files unavailable` and logs `serve: <cid>: <reason>` | Check `PP_CIRCUITS_DIR`, and run `fetch` again |
 
 ## Stopping

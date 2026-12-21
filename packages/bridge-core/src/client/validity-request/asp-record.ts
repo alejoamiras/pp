@@ -1,23 +1,16 @@
 /**
  * The ASP's signed record as a client takes it, with the two leaf lists behind its roots: read from its version-1 wire
  * form, then checked against what the client trusts before any path is built from the lists or any screened request
- * is sent. The record checks are the enclave's own, copied from tee-policy's `checkAspLiveness` with its order and
- * codes, and `asp-record.test.ts` runs both on the same records so the copy cannot drift from the enclave's check.
+ * is sent. The record checks are the enclave's own `checkAspRecord`, which its `checkAspLiveness` runs first.
  * A record that passes here is no promise that the enclave signs: it says only that the enclave's record checks pass
  * at `anchorTime`, with the caller's margin left of the window.
  */
-import {
-	type AspRecordBindingV1,
-	type AspRecordV1,
-	aspRecordDigestV1,
-	MAX_OBSERVATION_LAG,
-	type SignedAspRecordV1,
-} from "@pp/bridge-spec/aztec/asp-record"
-import { combineRoots } from "@pp/bridge-spec/lean-imt-path"
+import type { AspRecordBindingV1, AspRecordV1, SignedAspRecordV1 } from "@pp/bridge-spec/aztec/asp-record"
 import { type AspSnapshot, MAX_LEAVES, parseAspSnapshotUnverified, SnapshotError, verifySnapshot } from "@pp/label-paths"
-import type { ValidityRefusal } from "@pp/tee-policy/refusals"
+import { checkAspRecord } from "@pp/tee-policy/asp"
+import { publicInput } from "@pp/tee-policy/constrained"
+import { ValidityRefusedError } from "@pp/tee-policy/refusals"
 import { AspLivenessSchema } from "@pp/tee-policy/requests"
-import { canonicalSigner } from "@pp/tee-policy/s1"
 import { fail, ValidityRequestError } from "./errors"
 
 type Hex = `0x${string}`
@@ -31,7 +24,6 @@ export type SignedAspLists = { signed: SignedAspRecordV1; lists: { pool: readonl
  */
 export type AspRecordTrust = { signer: Hex; windowSec: bigint; binding: AspRecordBindingV1; marginSec: bigint }
 
-const U32_LIMIT = 1n << 32n
 const RECORD_KEYS: readonly (keyof AspRecordV1)[] = ["sequence", "poolRoot", "birthRoot", "l1Block", "rootTime", "root", "priorRoot"]
 
 /** `v` when it is an object with exactly `keys`, else `ASP_RECORD_MALFORMED`. */
@@ -88,26 +80,21 @@ export function serializeSignedAspLists(x: SignedAspLists): string {
 	})
 }
 
-/** The record's digest, once `root` is its lists' roots combined and every word is in range; undefined otherwise. */
-function digestOf(binding: AspRecordBindingV1, s: SignedAspRecordV1): Hex | undefined {
-	const r = s.record
-	try {
-		if (r.root === combineRoots(r.poolRoot, r.birthRoot)) return aspRecordDigestV1(binding, r, s.signedAt)
-	} catch {
-		// A word out of its range.
+/** The enclave's record checks on `s` at `anchorTime`, its refusal reported as `POLICY_REFUSED` with its own code. */
+function enclaveRecordCheck(s: SignedAspRecordV1, t: AspRecordTrust, anchorTime: bigint): void {
+	const trusted = "the client's trust, from the deployment it pins"
+	const trust = {
+		signer: publicInput(t.signer, trusted),
+		windowSec: publicInput(t.windowSec, trusted),
+		binding: publicInput(t.binding, trusted),
+		anchorTime: publicInput(anchorTime, "the anchor the client builds its request at"),
 	}
-	return undefined
-}
-
-/** The enclave's code for the first of its record checks `s` fails at `anchorTime`, in its order; undefined if none. */
-function enclaveRefusal(s: SignedAspRecordV1, t: AspRecordTrust, anchorTime: bigint): ValidityRefusal | undefined {
-	if (t.windowSec < 1n || t.windowSec >= U32_LIMIT) return "S1_ASP_WINDOW"
-	const digest = digestOf(t.binding, s)
-	if (digest === undefined) return "S1_ASP_RECORD"
-	if (canonicalSigner(digest, s.signature)?.address !== t.signer.toLowerCase()) return "S1_ASP_SIGNATURE"
-	if (s.signedAt > anchorTime || anchorTime - s.signedAt > t.windowSec) return "S1_ASP_STALE"
-	if (s.record.rootTime > s.signedAt || s.signedAt - s.record.rootTime > MAX_OBSERVATION_LAG) return "S1_ASP_OBSERVATION"
-	return undefined
+	try {
+		checkAspRecord(s, trust)
+	} catch (e) {
+		if (e instanceof ValidityRefusedError) throw new ValidityRequestError("POLICY_REFUSED", e.code)
+		throw e
+	}
 }
 
 /**
@@ -140,8 +127,7 @@ export function verifiedAspRecord(
 		priorRoot: r.priorRoot,
 	}
 	const liveness: SignedAspRecordV1 = { record, signedAt: x.signed.signedAt, signature: x.signed.signature }
-	const refusal = enclaveRefusal(liveness, t, anchorTime)
-	if (refusal) throw new ValidityRequestError("POLICY_REFUSED", refusal)
+	enclaveRecordCheck(liveness, t, anchorTime)
 	const { pool, birth } = x.lists
 	if (pool.length > MAX_LEAVES || birth.length > MAX_LEAVES) return fail("ASP_RECORD_MALFORMED")
 	const { sequence, poolRoot, birthRoot } = record

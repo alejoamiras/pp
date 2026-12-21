@@ -43,6 +43,8 @@ async function viewOf(c: Ctx, record: JournalRecord, spentCommitment: bigint): P
 		recipient: AztecAddress.fromStringUnsafe(record.recipient),
 		amount: record.amount,
 	}
+	// The resolver answers `inconsistent` only after an attempt of ours succeeded: that one went through, unread.
+	if (r.kind === "inconsistent" && mined) return { ...base, l1TxHash: mined.hash, step: { error: "MINED_UNREAD" } }
 	if (r.kind !== "bridged") {
 		const step: BridgeStep =
 			r.kind === "open"
