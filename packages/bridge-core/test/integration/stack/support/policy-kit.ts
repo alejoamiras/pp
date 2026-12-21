@@ -29,13 +29,15 @@ import type {
 	SpentNote,
 	ValidityRequestV1,
 } from "@pp/tee-policy/policy-signer"
-import { type Address, createPublicClient, http, parseAbi } from "viem"
+import { type Address, createPublicClient, type Hash, type Hex, http, parseAbi } from "viem"
 import { registerLocalEnclave } from "../../../../scripts/deploy/local-tee"
 import { attestedKeys, roundTrip } from "../../../../scripts/deploy/stack-signer"
 import { startLocalSigner } from "../../../../scripts/local-signer"
 import { STACK_X_PAGE_ORIGIN } from "../../../../scripts/stack-x"
 import { anvilAccount } from "@pp/pool-client/testing"
-import type { Cosign } from "../../../../src/client/exits-chain"
+import { type BridgeClient, bridgeClientOver, clientIo } from "../../../../src/client/bridge-client"
+import type { Cosign, PolicyExitCosigner } from "../../../../src/client/exits-chain"
+import type { ExitPin } from "../../../../src/client/exits"
 import { bridgeNode } from "../../../../src/client/node-transport"
 import { type SettlePublicParts, s1In } from "../../../../src/client/settle-request"
 import { readTeePin, teePinInputOf } from "../../../../src/client/tee-pin"
@@ -66,6 +68,7 @@ import { creationTxAt } from "../../../../src/client/validity-request/creation"
 import { labelledTokenArtifact } from "../../../../src/artifacts"
 import { rollupEndpointsOf } from "../../../../src/generation-bindings"
 import { withOneOutputSeed } from "../../../../src/output-seed"
+import { memoryStore } from "../../../../src/test/client-fakes"
 import { type Account, type Device, fundedIndex, oweBeats, send } from "./actors"
 import { type exitKit, oneTransaction, type RagequitPart } from "./exit-kit"
 import type { AttachedStack } from "./stack"
@@ -77,6 +80,10 @@ export type Answer<T> = SignerAnswer<T>
 const FINAL_WAIT_MS = 60_000
 
 const PORTAL_READS = parseAbi(["function ROLLUP() view returns (address)"])
+const ROLLUP_TIPS = parseAbi([
+	"function getPendingCheckpointNumber() view returns (uint256)",
+	"function getProvenCheckpointNumber() view returns (uint256)",
+])
 
 /** The framed TCP host on loopback `port`, as a transport. */
 const tcpSigner =
@@ -130,6 +137,85 @@ function requestsTo(m: AttachedStack, t: SignerTransport, address: Address) {
 	/** `req`'s S1, or the code it was refused with, sealed afresh (`sealValidity`). */
 	const signValidity = async (req: ValidityRequestV1) => (await sealValidity(req))()
 	return { sealValidity, signValidity, cosignSettle: settle, cosignSettleOnceFinal }
+}
+
+/** Longer than a beat takes to start once owed: a head that holds this long is an idle stack's. */
+const IDLE_MS = 6_000
+
+/** Returns once `t` reads ready for `payer`, owing the heartbeat beats while it waits: an idle stack mines nothing. */
+export async function readyFor(m: AttachedStack, payer: BridgeClient, t: ExitTicket): Promise<void> {
+	for (const end = Date.now() + FINAL_WAIT_MS; (await payer.exitStatus(t)) !== "ready"; ) {
+		if (Date.now() > end) throw new Error("the ticket never read ready for its payer")
+		await oweBeats(m)
+		await new Promise((r) => setTimeout(r, 2_000))
+	}
+}
+
+/**
+ * A client on `m` whose settles `cosigner` signs, and each header its L1 reader is answered for L1's finalized tag, for
+ * requests started after `record()`: each is marked as it starts, so a read begun before then never counts.
+ */
+export function payerRecordingFinalized(m: AttachedStack, cosigner: PolicyExitCosigner) {
+	const io = clientIo(m, memoryStore().store)
+	const served: ExitPin[] = []
+	let recording = false
+	const request = (async (args: { method: string; params?: unknown[] }, options?: unknown) => {
+		const marked = recording
+		const answer: unknown = await io.reader.request(args as never, options as never)
+		const { method, params } = args
+		const header = answer as { number?: Hex; hash?: Hash } | null
+		if (marked && method === "eth_getBlockByNumber" && params?.[0] === "finalized" && header?.number && header.hash)
+			served.push({ number: BigInt(header.number), hash: header.hash })
+		return answer
+	}) as typeof io.reader.request
+	const payer = bridgeClientOver(m, { ...io, reader: { ...io.reader, request } }, { cosigner })
+	return {
+		payer,
+		served,
+		record: () => {
+			recording = true
+		},
+	}
+}
+
+/** `m`'s rollup checkpoints, pending or proven, read at an L1 block or at L1's finalized block. */
+async function rollupTipsOf(m: AttachedStack) {
+	const reader = createPublicClient({ transport: http(m.l1Rpc), ccipRead: false })
+	const rollup = await reader.readContract({ address: m.bridge.portal, abi: PORTAL_READS, functionName: "ROLLUP" })
+	const tip = (
+		functionName: "getPendingCheckpointNumber" | "getProvenCheckpointNumber",
+		at: { blockNumber: bigint } | { blockTag: "finalized" },
+	) => reader.readContract({ address: rollup, abi: ROLLUP_TIPS, functionName, ...at })
+	return { reader, tip }
+}
+
+/** The rollup's proven checkpoint at L1 block `blockNumber`. */
+export const provenCheckpointAt = async (m: AttachedStack, blockNumber: bigint): Promise<bigint> =>
+	(await rollupTipsOf(m)).tip("getProvenCheckpointNumber", { blockNumber })
+
+/**
+ * Returns once one head shows a proof L1 has not finalized, no checkpoint awaiting its proof, and then holds for
+ * `IDLE_MS`: setup under which a request built at the latest block names a proof the signer's host does not take yet.
+ * The quiet interval is observed, not proven: a beat still reading the node can land later. A proof in flight is waited
+ * for; a head with nothing fresh owes beats, whose last block is a proof.
+ */
+export async function idleWithFreshProof(m: AttachedStack): Promise<void> {
+	const { reader, tip } = await rollupTipsOf(m)
+	for (const end = Date.now() + FINAL_WAIT_MS; Date.now() < end; ) {
+		const head = await reader.getBlockNumber({ cacheTime: 0 })
+		const [pending, proven, finalized] = await Promise.all([
+			tip("getPendingCheckpointNumber", { blockNumber: head }),
+			tip("getProvenCheckpointNumber", { blockNumber: head }),
+			tip("getProvenCheckpointNumber", { blockTag: "finalized" }),
+		])
+		if (pending > proven) await new Promise((r) => setTimeout(r, 1_000))
+		else if (proven <= finalized) await oweBeats(m)
+		else {
+			await new Promise((r) => setTimeout(r, IDLE_MS))
+			if ((await reader.getBlockNumber({ cacheTime: 0 })) === head) return
+		}
+	}
+	throw new Error("no idle head held a proof L1 had not finalized")
 }
 
 /**

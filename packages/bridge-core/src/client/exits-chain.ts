@@ -61,7 +61,14 @@ const EXIT_SETTLED = getAbiItem({ abi: PROCESSOR_PORTAL_ABI, name: "ExitSettled"
 export type TicketBody = ExitTicket extends infer T ? (T extends ExitTicket ? Omit<T, "l2TxHash" | "messageIndexInTx"> : never) : never
 
 /** A ready ticket's Outbox proof, and the header `at` it was read at. */
-export type ExitProof = ExitWitness & { numCheckpointsInEpoch: bigint; leafIndex: bigint; path: Hex[]; at: ExitPin }
+export type ExitProof = ExitWitness & {
+	numCheckpointsInEpoch: bigint
+	leafIndex: bigint
+	path: Hex[]
+	at: ExitPin
+	/** Under a policy co-signer, the L1 finalized header whose Outbox root also covers the ticket; its request is built there. */
+	final?: ExitPin
+}
 
 /** An enclave's 65-byte signature over a cosign v2 digest (`@pp/bridge-spec/cosign`). */
 export type ExitCosigner = { signExit(c: CosignExitV2): Promise<Hex> }
@@ -99,7 +106,8 @@ export type ExitContext = {
 	timing: ClientTiming
 	/**
 	 * Without one, a settle that would send fails with `COSIGNER_MISSING`: no portal pays an unsigned exit. A blind one
-	 * (`signExit`) is taken only by a local dev signer; a policy one checks each exit from its settle request.
+	 * (`signExit`) is taken only by a local dev signer; a policy one checks each exit from its settle request, built at
+	 * L1's finalized header, and a ticket reads ready for it only once a root covers the ticket there too.
 	 */
 	cosigner?: ExitCosigner | PolicyExitCosigner
 	/** Proves a ticket's transaction effect at the anchor its events were read at. */
@@ -393,16 +401,20 @@ export async function provenArchiveAt(
 }
 
 /**
- * The co-signature for settling `t` with `w`, against the proven archive at `w.at`, the header the witness was
- * built at. The Outbox root proving the ticket is there, so the checkpoint holding its transaction is proven and
- * in that archive; the root may cover only part of its epoch. The exit id is the ticket's own (`ticketExitId`);
- * the digest names no Outbox leaf, so the signature would pay at any leaf carrying the message. A policy co-signer
- * builds its own settle request for `t` at `w.at` and derives the exit id from the proven effect.
+ * The co-signature for settling `t` with `w`. A blind co-signer signs against the proven archive at `w.at`, the
+ * header the witness was built at: the Outbox root proving the ticket is there, so the checkpoint holding its
+ * transaction is proven and in that archive; the root may cover only part of its epoch. The exit id is the ticket's
+ * own (`ticketExitId`); the digest names no Outbox leaf, so the signature would pay at any leaf carrying the message.
+ * A policy co-signer builds its own settle request for `t` at `w.final`, the L1 finalized header whose root covered
+ * the ticket when it read ready, and derives the exit id from the proven effect.
  * @throws BridgeClientError `COSIGNER_MISSING` without a cosigner, before any read
  */
 async function cosignFor(c: ExitContext, t: ExitTicket, w: ExitProof): Promise<Cosign> {
 	if (!c.cosigner) throw new BridgeClientError("COSIGNER_MISSING")
-	if ("cosignTicket" in c.cosigner) return c.cosigner.cosignTicket(t, w.at)
+	// The signer's host checks the request's archive at L1's finalized block, and the enclave answers an exit's repeat
+	// with its first co-signature, so the request names the archive proven there, never a newer one a reorg could drop.
+	// The header readiness was read at, not a fresh read a lagging replica could answer with an older one.
+	if ("cosignTicket" in c.cosigner) return c.cosigner.cosignTicket(t, w.final ?? (await finalHeader(c)))
 	const { teeRegistry, checkpointNumber, archiveRoot } = await provenArchiveAt(c, w.at)
 	const messageHash = exitMessageHash(c.deployment, t).toString() as Hex
 	// The client names the exit id and message here, which only a blind local signer may accept: a policy signer
@@ -413,11 +425,16 @@ async function cosignFor(c: ExitContext, t: ExitTicket, w: ExitProof): Promise<C
 }
 
 /** The header at `block`; a backend that does not serve it yet throws {@link BlockNotServedError}. */
-async function headerAt(c: ExitContext, block: bigint | "latest"): Promise<ExitPin> {
-	const h = await c.reader.request({ method: "eth_getBlockByNumber", params: [block === "latest" ? block : numberToHex(block), false] })
+async function headerAt(c: ExitContext, block: bigint | "latest" | "finalized"): Promise<ExitPin> {
+	const tag = typeof block === "bigint" ? numberToHex(block) : block
+	const h = await c.reader.request({ method: "eth_getBlockByNumber", params: [tag, false] })
 	if (!h?.hash || h.number === null) throw new BlockNotServedError(block)
 	return { number: hexToBigInt(h.number), hash: h.hash }
 }
+
+/** L1's finalized header, retried while the backend serves none. */
+const finalHeader = (c: ExitContext): Promise<ExitPin> =>
+	retryLagging(c.timing.pollingIntervalMs, () => headerAt(c, "finalized"), isNotServed)
 
 /** The header at `block`, retried while the backend lags; `RPC_INCONSISTENT` unless its hash is `hash`. */
 async function assertCanonical(c: ExitContext, block: bigint, hash: Hash | null): Promise<void> {
@@ -604,7 +621,8 @@ const paysTicket = (t: ExitTicket, e: { payee?: Address; amount?: bigint; label?
 
 /**
  * The chain reads `exitState` and `settleWith` run on: the portal's `exitPaid` and its `ExitSettled`, both under
- * the ticket's exit id.
+ * the ticket's exit id. Every read is at the decision's pin, L1's latest header; under a policy co-signer a witness
+ * also needs a root at L1's finalized header.
  */
 export function exitReads(c: ExitContext): ExitReads<ExitProof> {
 	const d = c.deployment
@@ -620,7 +638,14 @@ export function exitReads(c: ExitContext): ExitReads<ExitProof> {
 				isNotServed,
 			),
 		holds: (at) => assertCanonical(c, at.number, at.hash),
-		witness: (t, at) => settleWitness(c, t, at),
+		witness: async (t, at) => {
+			const w = await settleWitness(c, t, at)
+			// A policy co-signer signs only an archive L1 has finalized, so its tickets wait until the ticket's own root
+			// is there, which puts its transaction in the archive proven at that header.
+			if (!w || !c.cosigner || !("cosignTicket" in c.cosigner)) return w
+			const final = await finalHeader(c)
+			return (await proofOf(c, t, final)) ? { ...w, final } : undefined
+		},
 		settledTx: async (t, at) => {
 			const exitId = ticketExitId(t)
 			const [log] = await windowedLogs(d.deployBlock, at.number, true, async (fromBlock, toBlock) => {

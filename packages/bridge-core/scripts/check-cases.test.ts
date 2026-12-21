@@ -24,6 +24,7 @@ test("the experimental stack's group needs each of its cases, TP1's three by nam
 		"AP1 x",
 		"AP2 x",
 		"TR6 x",
+		"TP8 x",
 	]
 	const passed = ids.map((t): [string, string] => [t, "passed"])
 	expect(missingCases(CASE_GROUPS["stack-x"], [report(...passed)])).toEqual([])

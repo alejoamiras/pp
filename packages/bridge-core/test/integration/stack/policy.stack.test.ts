@@ -15,9 +15,10 @@ import { afterAll, beforeAll, describe, expect, inject, it } from "vitest"
 import { STACK_X_PAGE_ORIGIN } from "../../../scripts/stack-x"
 import { receiptFor } from "../../../src/chain/tx-effect"
 import type { ClaimDraft } from "../../../src/client/claim"
-import { type Cosign, settleData } from "../../../src/client/exits-chain"
+import { type Cosign, type PolicyExitCosigner, settleData } from "../../../src/client/exits-chain"
+import type { ExitPin } from "../../../src/client/exits"
 import { bridgeNode } from "../../../src/client/node-transport"
-import { httpSigner, type SignerTransport } from "../../../src/client/policy-signer"
+import { httpSigner, PolicySignerRefused, policyExitCosigner, type SignerTransport } from "../../../src/client/policy-signer"
 import { s1In, settlePublicParts, settleRequestFor } from "../../../src/client/settle-request"
 import { readTeePin, teePinInputOf } from "../../../src/client/tee-pin"
 import {
@@ -40,11 +41,15 @@ import {
 	claimedWithS1,
 	exitS1Signer,
 	linkOn,
+	payerRecordingFinalized,
+	idleWithFreshProof,
+	provenCheckpointAt,
 	type PolicySigner,
 	policySigner,
 	ragequitRequestOf,
 	ragequitWithS1,
 	ragequitWithoutS1,
+	readyFor,
 	rediscovered,
 	suiteSigner,
 	ticketsOf,
@@ -522,6 +527,72 @@ describe("the policy signer, out of process", () => {
 			expect(await capped.signValidity(c!)).toEqual({ ok: false, error: "UNAVAILABLE" })
 		})
 	})
+	it.skipIf(!k.m.bridge.signer)(
+		"TP8 the client's own settle of a policy-signed ragequit, right after a proof L1 has not finalized, asks the policy signer once, for the archive L1 has finalized, and the portal pays",
+		async () => {
+			await k.timed("TP8", async () => {
+				const { client, holder, label, notes } = await claimedWithS1(k, signer, 100n, [30n])
+				const payee = freshPayee()
+				const { tickets } = await ragequitWithS1(k, signer, { holder, notes, label, payee, amounts: [30n] })
+				expect(tickets).toHaveLength(1)
+				const ticket = tickets[0]!
+				await k.until(client, ticket, "ready")
+
+				const c = await k.settleContext()
+				const http = httpSigner(k.m.bridge.signer!.url, { origin: STACK_X_PAGE_ORIGIN })
+				// Every request that reaches the signer's front, by method.
+				const sent: string[] = []
+				const front: SignerTransport = async (payload) => {
+					sent.push(JSON.parse(payload).method)
+					return http(payload)
+				}
+				// Every settle request the client built, and the header it was given to build it at.
+				const built: { req: SettleRequestV2; at: ExitPin }[] = []
+				const policy = policyExitCosigner(front, async (t, at) => {
+					const req = await settleRequestFor(c, t, at)
+					built.push({ req, at })
+					return req
+				})
+				// Calls started, and each call's outcome: "signed", or the code the signer or its host refused it with.
+				let calls = 0
+				const asked: string[] = []
+				const counted: PolicyExitCosigner = {
+					async cosignTicket(t, at) {
+						calls++
+						try {
+							const cosign = await policy.cosignTicket(t, at)
+							asked.push("signed")
+							return cosign
+						} catch (e) {
+							asked.push(e instanceof PolicySignerRefused ? e.code : "threw")
+							throw e
+						}
+					},
+				}
+				// The payer's only co-signer is the counted policy one; the dev key is not on this registry (AP2).
+				const { payer, served, record } = payerRecordingFinalized(k.m, counted)
+				await readyFor(k.m, payer, ticket)
+				await idleWithFreshProof(k.m)
+				record()
+				const tx = await payer.settle(ticket, await sender(k.m))
+				expect({ calls, asked, sent }).toEqual({ calls: 1, asked: ["signed"], sent: ["cosignSettle"] })
+				// The request was built at a header the payer's reader was answered for L1's finalized tag during this settle,
+				// and names the checkpoint proven there: the archive the signer's host checks, not the newest proof's.
+				expect(built).toHaveLength(1)
+				const [{ req, at }] = built as [(typeof built)[number]]
+				expect(served).toContainEqual(at)
+				expect(req.checkpointNumber).toBe(await provenCheckpointAt(k.m, at.number))
+				expect(await k.balanceOf(payee)).toBe(30n)
+				expect(await client.exitStatus(ticket)).toBe("settled")
+
+				// A settled exit is answered from the chain: no co-signature is asked for, and nothing pays twice.
+				const before = { calls, asked: [...asked], sent: [...sent] }
+				expect(await payer.settle(ticket, await sender(k.m))).toBe(tx)
+				expect({ calls, asked, sent }).toEqual(before)
+				expect(await k.balanceOf(payee)).toBe(30n)
+			})
+		},
+	)
 
 	// Last: the clock warp cannot be undone, and a stack this run did not boot keeps someone else's clock.
 	it.skipIf(!k.m.bridge.signer || !inject("stackBooted"))(
