@@ -3,7 +3,7 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import type { Hex } from "viem"
 import type { AztecAddress } from "../../data/stack-types"
-import { BridgeFailure, messageOf, PAYEE_MESSAGES, ProviderError, revertCopy } from "../../data/errors"
+import { BridgeFailure, messageOf, pageMessageOf, PAYEE_MESSAGES, ProviderError, revertCopy } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { createWorld } from "../../data/fixtures/world"
 import { STAGE_COPY } from "../../data/pending"
@@ -465,7 +465,7 @@ describe("the action dialogs", () => {
 			const dialog = await openDialog(app, LABELS.active, "Unshield")
 			await app.user.type(dialog.getByLabelText(/Amount/), "5")
 			await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
-			await dialog.findByText(messageOf("UNSHIELD_REVERTED"))
+			await dialog.findByText(pageMessageOf("UNSHIELD_REVERTED", true))
 			const text = screen.getByTestId("action-dialog").textContent ?? ""
 			cleanup()
 			return text
@@ -486,10 +486,10 @@ describe("the action dialogs", () => {
 		const dialog = await openDialog(app, LABELS.active, "Unshield")
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
-		await dialog.findByText(messageOf("UNSHIELD_REVERTED"))
+		await dialog.findByText(pageMessageOf("UNSHIELD_REVERTED", true))
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
 
-		await waitFor(() => expect(labelRow(LABELS.active).getAllByText(messageOf("WAIT_REVERTED")).length).toBeGreaterThan(0))
+		await waitFor(() => expect(labelRow(LABELS.active).getAllByText(pageMessageOf("WAIT_REVERTED", true)).length).toBeGreaterThan(0))
 		const row = labelRow(LABELS.active)
 		expect([
 			disabled(row.getByRole("button", { name: "Unshield" })),
@@ -518,7 +518,7 @@ describe("the action dialogs", () => {
 		const dialog = await openDialog(app, LABELS.active, "Unshield")
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
-		await dialog.findByText(messageOf("UNSHIELD_REVERTED"))
+		await dialog.findByText(pageMessageOf("UNSHIELD_REVERTED", true))
 		const held = () => disabled(labelRow(LABELS.active).getByRole("button", { name: "Unshield", hidden: true }))
 		await waitFor(() => expect(held()).toBe(true))
 		// Nine Aztec slots, 648 s of chain time: past the 600 s spend window, the deadline at most, but not past the
@@ -528,7 +528,7 @@ describe("the action dialogs", () => {
 			app.control.approveBirths()
 		})
 		await act(() => new Promise((r) => setTimeout(r, 300)))
-		expect([held(), labelRow(LABELS.active).getAllByText(messageOf("WAIT_REVERTED")).length > 0]).toEqual([true, true])
+		expect([held(), labelRow(LABELS.active).getAllByText(pageMessageOf("WAIT_REVERTED", true)).length > 0]).toEqual([true, true])
 		act(() => {
 			app.control.advance(12)
 			app.control.approveBirths()
@@ -570,7 +570,7 @@ describe("the action dialogs", () => {
 		const dialog = await openDialog(app, LABELS.active, "Unshield")
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
-		await dialog.findByText(messageOf("UNSHIELD_REVERTED"))
+		await dialog.findByText(pageMessageOf("UNSHIELD_REVERTED", true))
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
 		const held = () => disabled(labelRow(LABELS.active).getByRole("button", { name: "Unshield" }))
 		/** Reads the finalized block again, and waits until that read has settled on screen. */
@@ -580,7 +580,7 @@ describe("the action dialogs", () => {
 			await waitFor(() => expect(reads).toBeGreaterThan(before))
 			await act(async () => {})
 		}
-		await waitFor(() => expect(labelRow(LABELS.active).getAllByText(messageOf("WAIT_REVERTED")).length).toBeGreaterThan(0))
+		await waitFor(() => expect(labelRow(LABELS.active).getAllByText(pageMessageOf("WAIT_REVERTED", true)).length).toBeGreaterThan(0))
 
 		// Three Aztec slots of chain time pass while the node cannot say what is finalized: the hold stays.
 		finalized = null
@@ -670,9 +670,9 @@ describe("the action dialogs", () => {
 		const dialog = await openDialog(app, LABELS.active, "Unshield")
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
-		await dialog.findByText(messageOf("UNSHIELD_REVERTED"))
+		await dialog.findByText(pageMessageOf("UNSHIELD_REVERTED", true))
 		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
-		await dialog.findByText(messageOf("WAIT_REVERTED"))
+		await dialog.findByText(pageMessageOf("WAIT_REVERTED", true))
 		unreadable = true
 		included = true
 		// The failed balance read is retried once, about a second later, before the landing ends unread.
@@ -687,7 +687,7 @@ describe("the action dialogs", () => {
 		const again = await openDialog(app, LABELS.active, "Unshield")
 		await app.user.type(again.getByLabelText(/Amount/), "5")
 		await app.user.click(again.getByRole("button", { name: "Unshield" }))
-		await again.findByText(messageOf("UNSHIELD_REVERTED"))
+		await again.findByText(pageMessageOf("UNSHIELD_REVERTED", true))
 		// The page reads that hash included again and lands it once more, which ends the wait it started.
 		const unshieldRow = () => labelRow(LABELS.active).getByRole("button", { name: "Unshield", hidden: true })
 		await waitFor(() => expect(disabled(unshieldRow())).toBe(false))
@@ -719,9 +719,9 @@ describe("the action dialogs", () => {
 		const dialog = await openDialog(app, LABELS.active, "Unshield")
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
-		await dialog.findByText(messageOf("UNSHIELD_REVERTED"))
+		await dialog.findByText(pageMessageOf("UNSHIELD_REVERTED", true))
 		await waitFor(() => expect(disabled(dialog.getByRole("button", { name: "Unshield" }))).toBe(true))
-		dialog.getByText(messageOf("WAIT_REVERTED"))
+		dialog.getByText(pageMessageOf("WAIT_REVERTED", true))
 		await app.user.clear(dialog.getByLabelText(/Amount/))
 		await app.user.type(dialog.getByLabelText(/Amount/), "8")
 		included = true
@@ -756,7 +756,7 @@ describe("the action dialogs", () => {
 		const dialog = await openDialog(app, LABELS.active, "Unshield")
 		await app.user.type(dialog.getByLabelText(/Amount/), "5.123456")
 		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
-		await dialog.findByText(messageOf("UNSHIELD_REVERTED"))
+		await dialog.findByText(pageMessageOf("UNSHIELD_REVERTED", true))
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
 		included = true
 		const notice = within(await screen.findByTestId("landed-notice", undefined, { timeout: 5_000 }))
@@ -799,13 +799,13 @@ describe("the action dialogs", () => {
 		const dialog = await openDialog(app, LABELS.active, "Unshield")
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
-		await dialog.findByText(messageOf("UNSHIELD_REVERTED"))
+		await dialog.findByText(pageMessageOf("UNSHIELD_REVERTED", true))
 		// The first revert reads final, which ends the wait it started.
 		const sendFromRow = () => labelRow(LABELS.active).getByRole("button", { name: "Send from this label", hidden: true })
 		await waitFor(() => expect(disabled(sendFromRow())).toBe(false))
 		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
 		await waitFor(() => expect(hashes).toEqual([]))
-		await dialog.findByText(messageOf("UNSHIELD_REVERTED"))
+		await dialog.findByText(pageMessageOf("UNSHIELD_REVERTED", true))
 		included = true
 		await waitFor(() => expect(screen.getByTestId("action-dialog").dataset.state).toBe("done"))
 	})
@@ -963,7 +963,7 @@ describe("the shield dialog", () => {
 			await dialog.findByText(messageOf("TX_REVERTED"))
 			await to(retry)
 			await app.user.click(dialog.getByRole("button", { name: "Shield" }))
-			await dialog.findByText(messageOf("WAIT_FINALITY"))
+			await dialog.findByText(pageMessageOf("WAIT_FINALITY", true))
 			unreadable = unread
 			included = true
 			// A failed balance read is retried about a second later before a landing ends unread.

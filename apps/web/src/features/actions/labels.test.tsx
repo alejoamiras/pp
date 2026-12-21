@@ -3,7 +3,7 @@ import { onlineManager } from "@tanstack/react-query"
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import type { Address, Hex } from "viem"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
-import { AllowListError, messageOf, ProviderError } from "../../data/errors"
+import { AllowListError, pageMessageOf, ProviderError } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import type { AztecSendHooks, Sent } from "../../data/ports"
 import type { DataSource } from "../../data/source"
@@ -254,7 +254,7 @@ describe("one amount from as many labels as it takes", () => {
 		await ended("partial")
 		const sent = app.control.state().sent.aztec
 		await app.user.click(dialog.getByRole("button", { name: "Withdraw the remaining 10 USDC" }))
-		await dialog.findByText(messageOf("WAIT_REVERTED"))
+		await dialog.findByText(pageMessageOf("WAIT_REVERTED", true))
 		expect(disabled(dialog.getByRole("button", { name: "Review" }))).toBe(true)
 		expect(app.control.state().sent.aztec).toBe(sent)
 	})
@@ -331,7 +331,7 @@ describe("one amount from as many labels as it takes", () => {
 		await ended("partial")
 		const sent = app.control.state().sent.aztec
 		await app.user.click(dialog.getByRole("button", { name: "Withdraw the remaining 10 USDC" }))
-		await dialog.findByText(messageOf("WAIT_REVERTED"))
+		await dialog.findByText(pageMessageOf("WAIT_REVERTED", true))
 		later.included = true
 		await ended("done")
 		expect([dialog.queryByRole("button", { name: /remaining/ }), app.control.state().sent.aztec]).toEqual([null, sent])
