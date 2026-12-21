@@ -238,9 +238,10 @@ describe("the policy signer, out of process", () => {
 	}) => {
 		await k.timed("TP5", async () => {
 			// One signature: if either refusal spent it, the honest request after them would be refused instead.
-			const capped = await policySigner(k.m, { signatureLimit: 1 })
-			// Closed however the case ends, a timeout included, so this signer never outlives it.
-			onTestFinished(() => capped.close())
+			const starting = policySigner(k.m, { signatureLimit: 1 })
+			// Registered before the first await, so a timeout while it starts still closes it once it is up.
+			onTestFinished(async () => (await starting.catch(() => undefined))?.close())
+			const capped = await starting
 			const a = await claimedWithS1(k, signer, 100n, [40n])
 			const b = await claimedWithS1(k, signer, 100n, [30n], a.holder)
 			expect(b.label).not.toBe(a.label)
@@ -276,9 +277,10 @@ describe("the policy signer, out of process", () => {
 	it("TP6 a zero-input request is refused S1, and a repeated or replayed request spends no budget", async ({ onTestFinished }) => {
 		await k.timed("TP6", async () => {
 			// Two signatures: the third distinct body ends the key, so the second's success shows what came before it spent.
-			const capped = await policySigner(k.m, { signatureLimit: 2 })
-			// Closed however the case ends, a timeout included, so this signer never outlives it.
-			onTestFinished(() => capped.close())
+			const starting = policySigner(k.m, { signatureLimit: 2 })
+			// Registered before the first await, so a timeout while it starts still closes it once it is up.
+			onTestFinished(async () => (await starting.catch(() => undefined))?.close())
+			const capped = await starting
 			const { client, session, holder, receipts } = await k.bridged(100n, [40n])
 			const node = bridgeNode(k.m.aztecNode)
 			const { rollupVersion } = await rollupEndpointsOf(node)
