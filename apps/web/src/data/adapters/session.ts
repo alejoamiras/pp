@@ -430,7 +430,8 @@ async function assertUnclaimed(c: Ctx, chunk: readonly { id: string; receipt: Br
 	if (chunk.some((k) => step(k.id) === "claimed")) throw new BridgeFailure("NOT_CLAIMABLE", { claimed })
 	for (const r of [read, listed]) if (r.status === "rejected") throw r.reason
 	const open = listed.status === "fulfilled" ? listed.value : []
-	if (chunk.some((k) => !readsUnclaimed(views, open, k))) throw new BridgeFailure("NOT_CLAIMABLE", { claimed })
+	if (chunk.some((k) => !readsUnclaimed(views, open, { ...k, recipient, amount: k.receipt.amount })))
+		throw new BridgeFailure("NOT_CLAIMABLE", { claimed })
 }
 
 async function claimBatch(c: Ctx, ids: readonly string[], on: ClaimHooks, { from, amounts, receipts: shown }: ClaimChecked): Promise<Sent> {

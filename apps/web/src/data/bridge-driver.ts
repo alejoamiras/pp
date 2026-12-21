@@ -14,7 +14,7 @@ import { offerFor, RESUBMITS, readyChunk } from "./bridge-machine"
 import { claimsPerTx } from "./chunks"
 import { BridgeFailure, claimedOf, codeOf, isUserRejection, isWalletRefusal, NothingSent, type UiCode } from "./errors"
 import { parseAztecAddress } from "./parse"
-import { type ClaimMap, claimMap, readsUnclaimed, sameClaim, shows } from "./receipt"
+import { type ClaimMap, claimMap, readsClaimable, readsUnclaimed, sameClaim, shows } from "./receipt"
 import type {
 	Attempt,
 	BatchOutcome,
@@ -349,6 +349,13 @@ const failure = (code: UiCode, during: Failure["during"], extra: Partial<Failure
 	failure: { code, during, offer: offerFor(code, during), ...extra },
 })
 
+/**
+ * A verified bridge's read-only stop: at its record's own stage, since one read submitted was not read mined, and
+ * offering only Check again, which `offerFor` alone would not at `submitted`.
+ */
+const bridgeStop = (code: UiCode, shown: BridgeRecordView): BridgeEvent =>
+	failure(code, shown.step === "submitted" ? "submitted" : "mined", { offer: "check" })
+
 const fresh = (st: State, a: Attempt) =>
 	st.binding !== null &&
 	!st.binding.consumed &&
@@ -639,7 +646,7 @@ async function check(st: State, input: CheckInput, dispatch: Dispatch, signal: A
 	} catch (err) {
 		if (stale()) return null
 		const code = codeOf(err) ?? "RPC_FAILED"
-		if (input.shown) event = failure(code, "mined")
+		if (input.shown) event = bridgeStop(code, input.shown)
 		else {
 			dispatch({ type: "refused", code })
 			return null
@@ -656,23 +663,31 @@ async function reading(st: State, input: CheckInput, recipient: AztecAddress, st
 	if (note === null) return standing(st, input.shown, stale)
 	const found = await checkAttempt(st.deps.session, note.commitment, recipient)
 	if (stale()) return null
-	return !shown || provesFate(shown, found) ? foundEvent(st, found, note.commitment) : standing(st, shown, stale)
+	if (!shown || provesFate(shown, found)) return foundEvent(st, found, note.commitment)
+	return standing(st, shown, stale, found.kind === "closed" ? found.record : undefined)
 }
 
 /**
  * Where a verified bridge stands when no reading proved its fate: its own claim read in the journal (`sameClaim`,
- * to its recipient at its amount) ends it; reads that show it unclaimed under its receipt (`readsUnclaimed`, as a
- * claim requires) put it back, to be waited on again; anything else, another claim read under its id included,
- * keeps a read-only stop. Its inclusion alone would offer Claim of a message perhaps consumed elsewhere.
+ * to its recipient at its amount) ends it, whatever `recover` answers; reads that show it unclaimed under its receipt
+ * (`readsUnclaimed`, as a claim requires) put it back, to be waited on again; anything else, another claim read under
+ * its id included, keeps a read-only stop. Its inclusion alone would offer Claim of a message perhaps consumed
+ * elsewhere. `seen` is the record an earlier read of this Check again returned: the journal deletes a claimed record
+ * on the read that sees it, so only that read can show its claim.
  */
-async function standing(st: State, shown: BridgeRecordView, stale: () => boolean): Promise<BridgeEvent | null> {
-	const [views, listed] = await Promise.all([st.deps.session.records(), st.deps.session.recover(shown.recipient)])
+async function standing(st: State, shown: BridgeRecordView, stale: () => boolean, seen?: BridgeRecordView): Promise<BridgeEvent | null> {
+	const [read, listed] = await Promise.allSettled([st.deps.session.records(), st.deps.session.recover(shown.recipient)])
 	if (stale()) return null
-	const claimed = views.filter((v) => v.id === shown.id && v.step === "claimed")
+	const views = read.status === "fulfilled" ? read.value : []
+	const claimed = [...(seen ? [seen] : []), ...views].filter((v) => v.id === shown.id && v.step === "claimed")
 	const own = claimed.find((v) => v.recipient === shown.recipient && v.amount === shown.amount && sameClaim(shown.receipt, v.receipt))
 	if (own) return { type: "record", record: own }
-	if (claimed.length === 0 && readsUnclaimed(views, listed, shown)) return { type: "record", record: shown }
-	return failure("NOT_CLAIMABLE", "mined")
+	if (read.status === "rejected") throw read.reason
+	if (listed.status === "rejected") throw listed.reason
+	if (claimed.length > 0 || !readsUnclaimed(views, listed.value, shown)) return bridgeStop("NOT_CLAIMABLE", shown)
+	// Back at the stage the reads show: claimable only where the journal or `recover` read it so; `follow` waits on mined.
+	const step = readsClaimable([...views, ...listed.value], shown) ? "claimable" : "mined"
+	return { type: "record", record: { ...shown, step } }
 }
 
 async function prepareAndProve(st: State, a: Attempt, dispatch: Dispatch, signal: AbortSignal): Promise<Proved> {
@@ -836,21 +851,36 @@ async function sendClaim(
 	}
 }
 
+/**
+ * A single claim that failed before the wallet. `own`, its own claim read claimed by the check before the payload,
+ * ends it whatever the failure names (the context can change meanwhile): that read deleted the claimed record, so no
+ * later read shows it. Any other refusal of that check (`NOT_CLAIMABLE` while claiming; past the handoff a failure is
+ * pending or declined) is a read-only stop, since Claim again would meet the same reads.
+ */
+function refusedClaim(event: BridgeEvent, own: boolean): BridgeEvent {
+	if (event.type !== "failed") return event
+	if (own) return { type: "claimed" }
+	if (event.failure.code !== "NOT_CLAIMABLE" || event.failure.during !== "claiming") return event
+	return failure("NOT_CLAIMABLE", "mined")
+}
+
 async function claim(st: State, record: BridgeRecordView, dispatch: Dispatch, signal: AbortSignal): Promise<void> {
 	if (st.claims.has(record)) return
 	const ctx = st.deps.context()
 	const release = startClaim(st, record, ctx, dispatch)
 	if (release === null) return
 	let event: BridgeEvent
+	const claimed = new Set<string>()
 	try {
 		const c = claimContext(st, ctx, record.recipient)
 		st.claims.set(record, null)
 		dispatch({ type: "claiming" })
 		const checked = checkedOf(record.recipient, [record])
-		event = await sendClaim(st, c, signal, (on) => st.deps.session.claim(record.id, on, checked), release)
+		event = await sendClaim(st, c, signal, (on) => st.deps.session.claim(record.id, on, checked).catch(noteClaimed(claimed)), release)
 	} finally {
 		release()
 	}
+	event = refusedClaim(event, claimed.has(record.id))
 	// A pending claim keeps its record blocked: the page never resends it.
 	if (event.type === "claim-pending") st.claims.set(record, event.txHash)
 	else st.claims.delete(record)
