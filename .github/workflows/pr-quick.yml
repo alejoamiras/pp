@@ -100,8 +100,9 @@ jobs:
               - 'packages/tee-enclave/src/**'
               - 'packages/tee-enclave/package.json'
               - 'packages/pp-env/toolchain.json'
-              # Bun and Vite read the tsconfig.json nearest each file they load.
+              # Bun and Vite read the tsconfig.json nearest each file they load, and Bun the bunfig.toml where it runs.
               - 'packages/*/tsconfig.json'
+              - 'packages/*/bunfig.toml'
               - '!packages/labelled-token/test/net/**/*.test.ts'
               - 'packages/pp-env/test/no-fetched-code.ts'
               - 'packages/pp-env/test/no-fetched-code-refused.ts'
@@ -119,7 +120,9 @@ jobs:
               - '!apps/*/src/**/*.test.ts'
               - '!apps/*/src/**/*.test.tsx'
               - '!apps/*/scripts/**/*.test.ts'
-              - '!packages/e2e-kit/**/*.test.ts'
+              - '!packages/e2e-kit/*.test.ts'
+              - '!packages/e2e-kit/real-wallet/**/*.test.ts'
+              - '!packages/e2e-kit/test-wallet/*.test.ts'
             workflows:
               - '.github/workflows/**'
               - '.github/actions/**'

@@ -54,6 +54,8 @@ jobs:
               - 'contracts/bridge/evm/scripts/**/*.sh'
               - 'contracts/bridge/aztec/scripts/**/*.sh'
               - '.githooks/**'
+              # ShellCheck reads the .shellcheckrc nearest each script.
+              - '**/.shellcheckrc'
       # A changed file no filter of any workflow names starts every gate. Shared by every PR workflow.
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: known

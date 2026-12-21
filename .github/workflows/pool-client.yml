@@ -71,8 +71,9 @@ jobs:
               - '.github/actions/setup-bun/**'
               - '.github/actions/setup-foundry/**'
               - '.github/actions/setup-playwright/**'
-              # Bun and Vite read the tsconfig.json nearest each file they load.
+              # Bun and Vite read the tsconfig.json nearest each file they load, and Bun the bunfig.toml where it runs.
               - 'packages/*/tsconfig.json'
+              - 'packages/*/bunfig.toml'
               - 'tsconfig.json'
       # A changed file no filter of any workflow names starts every gate. Shared by every PR workflow.
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
