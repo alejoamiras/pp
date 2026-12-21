@@ -634,6 +634,13 @@ describe("publishedSpendS1", () => {
 			exitMessageHashes: body.exitMessageHashes.map(upper),
 		}
 		expect(await publishedSpendS1(registered, REGISTRY, signed, spelled)).toEqual(s1)
+		// A screened transfer's S1 lists no exit message.
+		const transfer = await signedBody({ ...body, kind: "screened", exitMessageHashes: [] }, privateKey)
+		const asked: SpendS1Expectation = { ...expected, kind: "screened", exitMessageHashes: [] }
+		expect(await publishedSpendS1(registered, REGISTRY, transfer, asked)).toMatchObject({ kind: "screened", exitMessageHashes: [] })
+		await expect(
+			publishedSpendS1(registered, REGISTRY, signed, { ...asked, exitMessageHashes: body.exitMessageHashes }),
+		).rejects.toThrow()
 	})
 
 	it("refuses another signer, kind, link, anchor or exits, an unregistered signer and a leaf outside the tree", async () => {

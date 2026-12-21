@@ -12,6 +12,7 @@ import { publicInput } from "@pp/tee-policy/constrained"
 import { ValidityRefusedError } from "@pp/tee-policy/refusals"
 import { AspLivenessSchema } from "@pp/tee-policy/requests"
 import { fail, ValidityRequestError } from "./errors"
+import type { ValidityLink } from "./link"
 
 type Hex = `0x${string}`
 
@@ -23,6 +24,32 @@ export type SignedAspLists = { signed: SignedAspRecordV1; lists: { pool: readonl
  * deployment the client pins; and `marginSec`, the part of the window the client keeps for its transaction to land.
  */
 export type AspRecordTrust = { signer: Hex; windowSec: bigint; binding: AspRecordBindingV1; marginSec: bigint }
+
+/** The part of the record's window a client keeps, by default, for its transaction to land after the anchor. */
+export const ASP_RECORD_MARGIN_SEC = 300n
+
+/** The bounds the policy's link check holds the registry's ASP key and window to. */
+const L1_ADDRESS_LIMIT = 1n << 160n
+const U32_LIMIT = 1n << 32n
+
+/**
+ * The trust a screened request on `link` is checked under, from the link alone: the ASP key and window its ASP
+ * registry's preimage commits to, within the policy's bounds, and the binding of its chain, its rollup and the registry
+ * its hub's preimage names. `marginSec` is the caller's.
+ * @throws ValidityRequestError `MANIFEST_INCOMPLETE` when the key or the window is missing or out of its bounds
+ */
+export function aspTrustOf(link: Pick<ValidityLink, "core" | "proof">, marginSec: bigint = ASP_RECORD_MARGIN_SEC): AspRecordTrust {
+	const registry = link.proof.hubPreimage.constructorArgs[2]
+	const [, , , signer, window] = link.proof.aspRegistryPreimage.constructorArgs.map((a) => a.toBigInt())
+	if (registry === undefined || signer === undefined || window === undefined) return fail("MANIFEST_INCOMPLETE")
+	if (!(signer > 0n && signer < L1_ADDRESS_LIMIT && window > 0n && window < U32_LIMIT)) return fail("MANIFEST_INCOMPLETE")
+	return {
+		signer: `0x${signer.toString(16).padStart(40, "0")}`,
+		windowSec: window,
+		binding: { chainId: link.core.chainId, rollupVersion: link.core.rollupVersion, registry: registry.toString() as Hex },
+		marginSec,
+	}
+}
 
 const RECORD_KEYS: readonly (keyof AspRecordV1)[] = ["sequence", "poolRoot", "birthRoot", "l1Block", "rootTime", "root", "priorRoot"]
 
@@ -108,16 +135,16 @@ function enclaveRecordCheck(s: SignedAspRecordV1, t: AspRecordTrust, anchorTime:
  * Checks `x` for a request anchored at `anchorTime`, in order:
  * - the enclave's record checks: the window, the record's words and root, the signature by `t.signer` over `t.binding`,
  *   signed within the window before the anchor, and read at most `MAX_OBSERVATION_LAG` before it was signed;
- * - each list rebuilds its root in the record;
- * - at least `t.marginSec` of the window is left at the anchor.
+ * - at least `t.marginSec` of the window is left at the anchor;
+ * - each list rebuilds its root in the record, the one costly check, so it runs last.
  *
  * It returns copies: the signed record's seven fields and its signature, read one by one, for the request's ASP part,
  * and the lists as a snapshot for label-paths' `pathFor`, whose paths the caller gives `screenedValidityRequest`. The
  * snapshot carries the record's sequence, which `pathFor` does not read and which is 0 for a record signed before the
  * registry's first post. A list is copied only once its length is within `MAX_LEAVES`.
  * @throws ValidityRequestError `POLICY_REFUSED` with the enclave's own code (`S1_ASP_WINDOW`, `S1_ASP_RECORD`,
- *   `S1_ASP_SIGNATURE`, `S1_ASP_STALE`, `S1_ASP_OBSERVATION`); `ASP_RECORD_MALFORMED` for a list out of its range;
- *   `ASP_LISTS_MISMATCH`; `INPUT_INVALID` for a margin outside [0, window); `ASP_RECORD_MARGIN`
+ *   `S1_ASP_SIGNATURE`, `S1_ASP_STALE`, `S1_ASP_OBSERVATION`); `INPUT_INVALID` for a margin outside [0, window);
+ *   `ASP_RECORD_MARGIN`; `ASP_RECORD_MALFORMED` for a list out of its range; `ASP_LISTS_MISMATCH`
  */
 export function verifiedAspRecord(
 	x: SignedAspLists,
@@ -136,12 +163,12 @@ export function verifiedAspRecord(
 	}
 	const liveness: SignedAspRecordV1 = { record, signedAt: x.signed.signedAt, signature: x.signed.signature }
 	enclaveRecordCheck(liveness, t, anchorTime)
+	if (t.marginSec < 0n || t.marginSec >= t.windowSec) return fail("INPUT_INVALID")
+	if (anchorTime - liveness.signedAt > t.windowSec - t.marginSec) return fail("ASP_RECORD_MARGIN")
 	const { pool, birth } = x.lists
 	if (pool.length > MAX_LEAVES || birth.length > MAX_LEAVES) return fail("ASP_RECORD_MALFORMED")
 	const { sequence, poolRoot, birthRoot } = record
 	const snapshot: AspSnapshot = { sequence, poolRoot, birthRoot, poolLeaves: [...pool], birthLeaves: [...birth] }
 	lists(() => verifySnapshot({ ...snapshot, sequence: LISTS_ONLY_SEQUENCE }))
-	if (t.marginSec < 0n || t.marginSec >= t.windowSec) return fail("INPUT_INVALID")
-	if (anchorTime - liveness.signedAt > t.windowSec - t.marginSec) return fail("ASP_RECORD_MARGIN")
 	return { liveness, snapshot }
 }

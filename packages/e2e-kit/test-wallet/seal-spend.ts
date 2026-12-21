@@ -218,11 +218,13 @@ async function step<T>(code: SpendWalletRefusal, f: () => Promise<T>): Promise<T
 	}
 }
 
-/** The intent `SpendIntentV1Schema` takes from `json`; `undefined` for anything else. */
-function intentOf(json: string): SpendIntentV1 | undefined {
+type RagequitIntent = Extract<SpendIntentV1, { kind: "ragequit" }>
+
+/** The ragequit intent `SpendIntentV1Schema` takes from `json`; `undefined` for anything else. */
+function intentOf(json: string): RagequitIntent | undefined {
 	try {
 		const parsed = SpendIntentV1Schema.safeParse(JSON.parse(json))
-		return parsed.success ? parsed.data : undefined
+		return parsed.success && parsed.data.kind === "ragequit" ? parsed.data : undefined
 	} catch {
 		return undefined
 	}
@@ -238,7 +240,7 @@ const payeeAllowed = (portal: Address, payee: Address): boolean => {
 }
 
 /** The account, the exit and the seed. */
-const slotOf = (i: SpendIntentV1): string => {
+const slotOf = (i: RagequitIntent): string => {
 	const [e] = i.exits
 	return [i.from, e.payee.toLowerCase(), e.amount, e.label, i.outputSeed].join(":")
 }
@@ -246,7 +248,7 @@ const replayKey = (slot: string, r: Recipient): string => `${slot}:${r.tee}:${r.
 
 type PinRead = { key: TeeKey; recipient: Recipient; endpoints: RollupEndpoints }
 /** What a build takes from the checks before it. */
-type Build = { intent: SpendIntentV1; slot: string; enclave: Address; nhkM: GrumpkinScalar; setup: SpendSetup }
+type Build = { intent: RagequitIntent; slot: string; enclave: Address; nhkM: GrumpkinScalar; setup: SpendSetup }
 
 /**
  * Takes `r` as the latest recipient when it was read at the latest one's block or later, and deletes every kept entry
