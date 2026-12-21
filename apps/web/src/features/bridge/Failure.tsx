@@ -15,12 +15,18 @@ import { useClaimReason } from "./reasons"
 
 export const TITLES: Partial<Record<UiCode, string>> = {
 	UNCERTAIN: "We can't see your transaction yet",
+	MINED_UNREAD: "Your Ethereum transaction went through",
 	IN_FLIGHT: "Waiting for your Ethereum transaction",
 	CONSUMED_ELSEWHERE: "This note was spent elsewhere",
 	PROVE_TIMEOUT: "Proving took too long",
 	CONTEXT_CHANGED: "Your wallet changed",
 	REVERTED: "The Ethereum transaction reverted",
 	CLAIM_REVERTED: "The claim reverted",
+}
+
+/** The hash of a transaction that went through, its result unread, so the user can look it up. */
+function MinedTx({ code, hash }: { code: UiCode | undefined; hash: string | null | undefined }) {
+	return code === "MINED_UNREAD" && hash ? <p className="mt-1 w-full font-mono text-xs break-all">{hash}</p> : null
 }
 
 /** A stop's one primary button, from the screen's actions; Check again and the network switch sit beside it. */
@@ -102,6 +108,7 @@ function OneFailure({ failure, actions, resendFacts }: { failure: Failure; actio
 			<p data-testid="bridge-failure" data-code={failure.code}>
 				{messageOf(failure.code)}
 			</p>
+			<MinedTx code={failure.code} hash={failure.l1TxHash} />
 			<RevertLine reason={failure.reason} />
 			{actions.includes("send-again") ? <p className="mt-1 font-semibold">{UNCERTAIN_WORST_CASE}</p> : null}
 			{resendFacts && actions.some((a) => RESENDS.has(a)) ? (
@@ -159,6 +166,7 @@ function PickActions({ pick, batch }: { pick: BatchPick; batch: BatchRun }) {
 	if (!actions.includes("check")) return null
 	return (
 		<div className="flex flex-wrap gap-2">
+			<MinedTx code={pick.code} hash={pick.l1TxHash} />
 			<ActionButton onClick={() => void bridge.checkPick(pick)}>Check again</ActionButton>
 			{actions.includes("retry") ? (
 				<ActionButton

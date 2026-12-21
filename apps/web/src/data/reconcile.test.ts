@@ -99,6 +99,15 @@ const session = (records: BridgeRecordView[], notes: PoolNoteView[], recovered: 
 		l1TxState: async () => tx,
 	}) as unknown as Session
 
+describe("a record read as gone through, unread", () => {
+	test("readPool holds it with no account connected and maps it to its note; priorAttempt answers it as closed", async () => {
+		const unread = record("unread", 1n, { l1TxHash: hash(1), step: { error: "MINED_UNREAD" } })
+		const pool = await readPool(session([unread], [{ ...note(11n), status: "spent" }]), [])
+		expect([[...pool.inFlight.keys()], pool.noteOf.get("unread")?.commitment]).toEqual([[11n], 11n])
+		expect(await priorAttempt(session([unread], [note(11n)]), 11n)).toMatchObject({ kind: "closed", record: { id: "unread" } })
+	})
+})
+
 describe("reading one note's attempt", () => {
 	test("an open record the chain has not seen answers with the journal's own copy", async () => {
 		const mine = record("mine", 1n, { l1TxHash: hash(1) })

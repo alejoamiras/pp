@@ -935,6 +935,19 @@ describe("the bridge driver", () => {
 		},
 	)
 
+	test("a Submit over a record read as gone through, unread, stops before proving with its hash, and holds the note", async () => {
+		const h = harness()
+		const l1TxHash = `0x${"ef".repeat(32)}` as Hex
+		const unread: BridgeRecordView = { ...MINED, nullifier: NOTE.commitment + 1n, l1TxHash, step: { error: "MINED_UNREAD" } }
+		h.session.records = vi.fn(async () => [unread])
+		await h.submit()
+		expect(h.machine().failure).toMatchObject({ code: "MINED_UNREAD", offer: "none", l1TxHash })
+		expect(h.session.prove).not.toHaveBeenCalled()
+		await h.submit()
+		expect(h.machine().notices.at(-1)).toEqual({ kind: "refused", code: "IN_FLIGHT" })
+		expect(h.session.records).toHaveBeenCalledTimes(1)
+	})
+
 	test.each(["IN_FLIGHT", "CONSUMED_ELSEWHERE", "UNCERTAIN", "MINED_UNREAD"] as const)(
 		"a Send again bridge-core answers %s before its handoff keeps that answer about the earlier send as the stop",
 		async (code) => {

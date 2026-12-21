@@ -41,7 +41,7 @@ export const GONE: ReadonlySet<PoolNoteStatus> = new Set(["spent", "exiting", "e
 const isOpen = (r: BridgeRecordView) => typeof r.step !== "object" && r.step !== "claimed"
 
 /** A record bridge-core read as our own successful transaction whose event it did not see yet. */
-const isUnread = (r: BridgeRecordView) => typeof r.step === "object" && r.step.error === "MINED_UNREAD"
+export const isUnread = (r: BridgeRecordView) => typeof r.step === "object" && r.step.error === "MINED_UNREAD"
 
 /** The RPC's answer for a record's hash; an unread record's transaction is our own, mined. */
 const txOf = (r: BridgeRecordView, txs: ReadonlyMap<Hash, L1TxState>): L1TxState | undefined =>
@@ -130,11 +130,16 @@ async function readOpen(session: Session, r: BridgeRecordView, unspent: boolean)
 	return { kind: classify(verified(r, seen), tx, unspent), record: seen ?? r }
 }
 
-/** The note's open journal record, read against the chain exactly as `reconcile` reads it; `null` when it has none. */
-export async function priorAttempt(session: Session, commitment: bigint): Promise<Prior | null> {
+/**
+ * The note's open journal record, read against the chain exactly as `reconcile` reads it; else its record
+ * read as gone through, unread, as `closed`; `null` when it has neither.
+ */
+export async function priorAttempt(session: Session, commitment: bigint): Promise<Found | null> {
 	const { mine, unspent } = await journalOf(session, commitment)
 	const r = mine.find(isOpen)
-	return r ? readOpen(session, r, unspent) : null
+	if (r) return readOpen(session, r, unspent)
+	const unread = mine.find(isUnread)
+	return unread ? { kind: "closed", record: unread, unspent } : null
 }
 
 /**
@@ -176,7 +181,9 @@ export async function readPool(
 	})
 	if (records === null) return notesOnly(true)
 	const open = records.filter(isOpen)
-	const recipients = [...new Set([...connected, ...open.map((r) => r.recipient)])]
+	// A record read as gone through, unread, is held as one in flight, so it is read with the open ones.
+	const held = [...open, ...records.filter(isUnread)]
+	const recipients = [...new Set([...connected, ...held.map((r) => r.recipient)])]
 	if (recipients.length === 0) return notesOnly(false)
 	const hashes = [...new Set(open.flatMap((r) => (r.l1TxHash ? [r.l1TxHash] : [])))]
 	const [nullifiers, recovered, states] = await Promise.all([
@@ -188,7 +195,7 @@ export async function readPool(
 	const txs = new Map(hashes.map((h, i) => [h, states[i] as L1TxState]))
 	const found = reconcile(records, recovered.flat(), byNullifier, txs, submitting())
 	const noteOf = new Map(
-		[...open, ...found.bridges].flatMap((r) => {
+		[...held, ...found.bridges].flatMap((r) => {
 			const note = byNullifier.get(r.nullifier)
 			return note ? [[r.id, note] as const] : []
 		}),

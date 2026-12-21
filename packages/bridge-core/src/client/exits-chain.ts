@@ -694,6 +694,12 @@ async function sendSettle(c: ExitContext, l1: WalletClient, account: Account, t:
 	return walletSend(() => l1.writeContract({ ...call, chain }))
 }
 
+/** The reader's receipt for `hash`, or `null` for none in time and for one that names no transaction, which no receipt lacks. */
+export async function namedReceipt(c: ExitContext, hash: Hash) {
+	const r = await c.reader.waitForTransactionReceipt({ hash, timeout: c.timing.receiptTimeoutMs }).catch(() => null)
+	return r && typeof r.transactionHash === "string" && isHash(r.transactionHash) ? r : null
+}
+
 /**
  * Settles a ready ticket from `l1`, or returns the transaction that already settled it. The result is
  * always the transaction of the portal's `ExitSettled` under the ticket's exit id. The
@@ -713,7 +719,7 @@ export async function settle(c: ExitContext, t: ExitTicket, l1: WalletClient): P
 	const io = exitReads(c)
 	return settleWith(io, t, async (w) => {
 		const hash = await sendSettle(c, l1, account, t, w)
-		const receipt = await c.reader.waitForTransactionReceipt({ hash, timeout: c.timing.receiptTimeoutMs }).catch(() => null)
+		const receipt = await namedReceipt(c, hash)
 		// A failed read after the broadcast must not lose its hash; the caller re-reads the ticket later.
 		const settled = await settledAt(io, t, receipt?.blockNumber).catch(() => undefined)
 		if (settled) return settled

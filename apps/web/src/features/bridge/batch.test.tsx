@@ -1097,7 +1097,8 @@ describe("a bridge of several notes that did not all go through", () => {
 		expect(app.control.state().bridges.find((b) => b.state === "mined")?.amount).toBe((60n * USDC).toString())
 	})
 
-	test("a note whose transaction went through unread says so and offers Check again, never Send again", async () => {
+	test("a note whose transaction went through unread says so with its hash and offers Check again, never Send again", async () => {
+		const l1TxHash = `0x${"ab".repeat(32)}` as const
 		const patch = sessionWith((session) => {
 			const batch = session.batch as NonNullable<Session["batch"]>
 			return {
@@ -1105,7 +1106,6 @@ describe("a bridge of several notes that did not all go through", () => {
 					...batch,
 					async submit(ps, as, on) {
 						const [first, ...rest] = await batch.submit(ps, as, on)
-						const l1TxHash = `0x${"ab".repeat(32)}` as const
 						return [{ note: (first as { note: bigint }).note, outcome: "uncertain", code: "MINED_UNREAD", l1TxHash }, ...rest]
 					},
 				},
@@ -1116,6 +1116,7 @@ describe("a bridge of several notes that did not all go through", () => {
 		await submit(app)
 		const alert = await screen.findByRole("alert")
 		await within(alert).findByText(messageOf("MINED_UNREAD"))
+		within(alert).getByText(l1TxHash)
 		within(alert).getByRole("button", { name: "Check again" })
 		expect(within(alert).queryByRole("button", { name: "Send again" })).toBeNull()
 		expect(within(alert).queryByText(UNCERTAIN_WORST_CASE)).toBeNull()

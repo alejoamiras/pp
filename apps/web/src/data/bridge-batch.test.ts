@@ -275,6 +275,40 @@ describe("a bridge of several notes", () => {
 		expect(p.picks().map((x) => [x.state, x.code])).toEqual(Array(3).fill(["open", undefined]))
 	})
 
+	test("a single note's Send the rest that went through stays so with its hash: past a failed read, a reading with no record, and a record read back unread, which holds the note", async () => {
+		const p = await page()
+		p.control.failNext("send", "COPIED")
+		await p.bridge(160n * USDC)
+		const b = () => p.picks().find((x) => x.note === B) as BatchPick
+		expect(b().state).toBe("open")
+		const l1TxHash = `0x${"cd".repeat(32)}` as const
+		vi.spyOn(p.session, "submit").mockRejectedValueOnce(new BridgeFailure("MINED_UNREAD", { l1TxHash }))
+		const records = vi.spyOn(p.session, "records").mockRejectedValue(new BridgeFailure("RPC_FAILED"))
+		await p.driver.sendRest(p.machine().batch as BatchRun, p.dispatch, p.signal)
+		const unread = ["unconfirmed", "MINED_UNREAD", l1TxHash, ["check"]]
+		expect([b().state, b().code, b().l1TxHash, pickActions(b())]).toEqual(unread)
+		// Check again with no record and no event for the note: nothing displaces what is known.
+		records.mockResolvedValue([])
+		vi.spyOn(p.session, "recover").mockResolvedValue([])
+		await p.driver.checkPick(b(), ACCOUNTS.aztec, p.dispatch, p.signal)
+		expect([b().state, b().code, b().l1TxHash, pickActions(b())]).toEqual(unread)
+		// The journal's record read back unread keeps it so, and holds the note against another Submit.
+		const record: BridgeRecordView = {
+			id: "unread",
+			nullifier: nullifierOf(B),
+			recipient: ACCOUNTS.aztec,
+			amount: 60n * USDC,
+			l1TxHash,
+			step: { error: "MINED_UNREAD" },
+		}
+		records.mockResolvedValue([record])
+		await p.driver.checkPick(b(), ACCOUNTS.aztec, p.dispatch, p.signal)
+		expect([b().state, b().code, b().l1TxHash, pickActions(b())]).toEqual(unread)
+		const note = (await p.session.notes()).find((n) => n.commitment === B) as PoolNoteView
+		await p.driver.submit({ note, amount: 60n * USDC, recipient: ACCOUNTS.aztec }, p.dispatch, p.signal)
+		expect(p.machine().notices.at(-1)).toEqual({ kind: "refused", code: "IN_FLIGHT" })
+	})
+
 	test("a mined revert leaves every pick open, each offering Send the rest", async () => {
 		const p = await page()
 		p.control.failNext("send", "REVERTED")
@@ -336,23 +370,6 @@ describe("a bridge of several notes", () => {
 		expect(p.machine().notices.at(-1)).toEqual({ kind: "refused", code: "RPC_FAILED" })
 		expect(messageOf("RPC_FAILED")).toMatch(/this step sent nothing/)
 		expect(p.picks()[0]?.state).toBe("unconfirmed")
-		// A record core read as gone through, unread, stays so: Check again only, with its hash.
-		const tx = `0x${"ab".repeat(32)}` as const
-		const unread: BridgeRecordView = {
-			id: "unread",
-			nullifier: nullifierOf(first.note),
-			recipient: ACCOUNTS.aztec,
-			amount: first.amount,
-			l1TxHash: tx,
-			step: { error: "MINED_UNREAD" },
-		}
-		vi.spyOn(p.session, "records").mockResolvedValueOnce([unread])
-		await p.driver.checkPick(first, ACCOUNTS.aztec, p.dispatch, p.signal)
-		expect([p.picks()[0]?.code, p.picks()[0]?.l1TxHash, pickActions(p.picks()[0] as BatchPick)]).toEqual([
-			"MINED_UNREAD",
-			tx,
-			["check"],
-		])
 
 		// The retry is today's: one Submit of the pick's note, at its amount, with the override.
 		const submit = vi.spyOn(p.session, "submit")

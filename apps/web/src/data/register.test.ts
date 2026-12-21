@@ -27,6 +27,8 @@ function world(o: {
 	account?: Address
 	stepRefuses?: UiCode /** The read, counted from 1, that fails. */
 	stepFailsAt?: number
+	/** The code that read fails with; uncoded when absent. */
+	stepFailsWith?: UiCode
 	/** The owner's ETH at each balance read in turn, or a read that fails; 1 ETH past the list. */
 	eth?: readonly (bigint | "fail")[]
 }) {
@@ -47,7 +49,8 @@ function world(o: {
 		async registrationStep(after): Promise<RegistrationStep> {
 			steps.push(after)
 			if (o.stepRefuses) throw new BridgeFailure(o.stepRefuses)
-			if (steps.length === o.stepFailsAt) throw new Error("the RPC dropped the read")
+			if (steps.length === o.stepFailsAt)
+				throw o.stepFailsWith ? new BridgeFailure(o.stepFailsWith) : new Error("the RPC dropped the read")
 			if (chain.auth && chain.viewing) return { status: "registered" }
 			const fn = chain.auth ? "setViewingKey" : "setAuthPolicy"
 			return { status: "send", call: { function: fn, from: OWNER, to: KEYSTORE, data: "0x01" as Hex, value: 0n } }
@@ -125,6 +128,24 @@ describe("registerOwner", () => {
 			"a read failing after the first receipt, naming the call that mined",
 			{ stepFailsAt: 2 },
 			{ code: "MINED_UNREAD", txHash: hash(1) },
+			["setAuthPolicy"],
+		],
+		[
+			"a read failing RPC_FAILED after the first receipt, naming the call that mined",
+			{ stepFailsAt: 2, stepFailsWith: "RPC_FAILED" as UiCode },
+			{ code: "MINED_UNREAD", txHash: hash(1) },
+			["setAuthPolicy"],
+		],
+		[
+			"a read failing RPC_INCONSISTENT after the first receipt, naming the call that mined",
+			{ stepFailsAt: 2, stepFailsWith: "RPC_INCONSISTENT" as UiCode },
+			{ code: "MINED_UNREAD", txHash: hash(1) },
+			["setAuthPolicy"],
+		],
+		[
+			"a refusal of its own after the first receipt, kept as it came",
+			{ stepFailsAt: 2, stepFailsWith: "KEYS_REGISTERED_ELSEWHERE" as UiCode },
+			{ code: "KEYS_REGISTERED_ELSEWHERE", done: hash(1) },
 			["setAuthPolicy"],
 		],
 		[
