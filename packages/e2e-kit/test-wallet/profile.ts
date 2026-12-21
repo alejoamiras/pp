@@ -1,7 +1,9 @@
 import type { DeploymentTeePin } from "@pp/bridge-core/tee-pin"
+import type { ValidityManifest } from "@pp/bridge-core/validity-request"
 
 /** The wallet shapes the suite connects the app to: `plain` is a stock wallet-sdk wallet, `full` also
- *  answers the Nulo wallet's token-registration RPCs and this repository's `sealValidityRequest`. */
+ *  answers the Nulo wallet's token-registration RPCs and this repository's `sealValidityRequest` and
+ *  `sealSpendRequest`. */
 export type TestWalletProfile = "plain" | "full"
 
 export const PROFILES: readonly TestWalletProfile[] = ["plain", "full"]
@@ -25,7 +27,14 @@ export interface TestWalletIdentity {
 	l1Rpc: string | null
 	/** The local stack's enclave pin; `null` when the run pins none, and every well-formed request then refuses `PIN_MISSING`. */
 	tee: Omit<DeploymentTeePin, "l1Rpc"> | null
+	/** What `validityLinkOf` reads of the run's manifest, `l1ChainId` its chain; `null` when the run deploys no bridge. */
+	link: WalletLink | null
+	/** Whether the run's generation names a policy signer; its enclave pin alone does not, since every stack pins one. */
+	policy: boolean
 }
+
+/** The manifest's pool asset and bridge fields a validity request's link derives from, as the manifest types them. */
+export type WalletLink = Required<Omit<ValidityManifest, "chainId">>
 
 /** An actor the suite created in Node: the same Nulo derivation runs here, so the address matches. */
 export interface Seed {

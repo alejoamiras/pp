@@ -4,16 +4,18 @@ import { sha256ToField } from "@aztec-labs/foundation/crypto/sha256"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { type BlockHeader, Capsule, type ExecutionPayload, mergeExecutionPayloads } from "@aztec-labs/stdlib/tx"
-import { encodeValidityPayloadV1, VALIDITY_FIELDS_PER_LOG } from "@pp/bridge-spec/aztec/da"
+import { decodeValidityPayloadV1, encodeValidityPayloadV1, VALIDITY_FIELDS_PER_LOG } from "@pp/bridge-spec/aztec/da"
 import { publishedValidityV1, VALIDITY_LISTS, type ValidityBodyV1, type ValidityV1 } from "@pp/bridge-spec/aztec/validity"
 import type { SignedValidityV1, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
 import { ValidityRequestV1Schema } from "@pp/tee-policy/requests"
+import { s1Signer } from "@pp/tee-policy/s1"
 import { checkValidity } from "@pp/tee-policy/validity"
 import type { Address, Hex, PublicClient } from "viem"
 import { labelledTokenArtifact } from "../../artifacts"
 import { callPayload } from "../payload"
 import { fail } from "./errors"
-import { registrationMessageOf } from "./tee-registry"
+import { WORD } from "./ranges"
+import { registrationMessageOf, signerRegistration } from "./tee-registry"
 
 const isString = (v: unknown): v is string => typeof v === "string"
 const isStrings = (v: unknown): v is Hex[] => Array.isArray(v) && v.every(isString)
@@ -45,11 +47,17 @@ function publishable(signed: SignedValidityV1): { s1: ValidityV1; signer: Addres
 	}
 }
 
+const isWord = (v: unknown): v is string => typeof v === "string" && WORD.test(v)
+/** `a` and `b` are one 32-byte word, whatever their spelling; false when either is not a word. */
+const same = (a: unknown, b: unknown): boolean => isWord(a) && isWord(b) && BigInt(a) === BigInt(b)
+/** `a` and `b` are the same words in the same order; false when either is not a list of words. */
+const sameList = (a: unknown, b: unknown): boolean =>
+	Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((h, i) => same(h, b[i]))
+
 /** `s1`'s body is `body`, field by field and item by item, whatever the spelling of its words. */
 function sameBody(s1: ValidityV1, body: ValidityBodyV1): boolean {
-	const same = (a: string, b: string) => BigInt(a) === BigInt(b)
 	if (s1.kind !== body.kind || !same(s1.linkHash, body.linkHash) || !same(s1.anchorBlockHash, body.anchorBlockHash)) return false
-	return VALIDITY_LISTS.every(({ key: k }) => s1[k].length === body[k].length && s1[k].every((h, i) => same(h, body[k][i]!)))
+	return VALIDITY_LISTS.every(({ key: k }) => sameList(s1[k], body[k]))
 }
 
 /** `request` serialized in one synchronous step, so no later change of the caller's reaches it; `undefined` if it throws. */
@@ -61,11 +69,20 @@ function wireOf(request: ValidityRequestV1): string | undefined {
 	}
 }
 
-/** The body the shared policy signs for the request `wire` carries, parsed as the enclave parses it; `undefined` when it refuses it. */
-const bodyFor = (wire: string): Promise<ValidityBodyV1 | undefined> =>
+/**
+ * The request `wire` carries, parsed as the enclave parses it, and the body the shared policy signs for it; `undefined`
+ * when either refuses it.
+ */
+const checkedFor = (wire: string): Promise<{ request: ValidityRequestV1; body: ValidityBodyV1 } | undefined> =>
 	ValidityRequestV1Schema.parseAsync(JSON.parse(wire))
-		.then(checkValidity)
+		.then(async (request) => ({ request, body: await checkValidity(request) }))
 		.catch(() => undefined)
+
+/** `s1` published with `signer`'s registration leaf, read on L1 as `registrationMessageOf` reads it. */
+async function withLeaf(reader: Pick<PublicClient, "readContract">, teeRegistry: Address, s1: ValidityV1, signer: Address) {
+	const { index } = await registrationMessageOf(reader, teeRegistry, signer)
+	return { ...s1, registrationLeafIndex: index }
+}
 
 /**
  * `signed` as the transaction publishes it (`publishedValidityV1`): the key its signature recovers, which must be the
@@ -85,10 +102,87 @@ export async function publishedS1(
 ): Promise<ValidityV1> {
 	const { s1, signer } = publishable(signed) ?? fail("S1_INVALID")
 	const wire = wireOf(request) ?? fail("S1_INVALID")
-	const body = (await bodyFor(wire)) ?? fail("S1_INVALID")
+	const { body } = (await checkedFor(wire)) ?? fail("S1_INVALID")
 	if (!sameBody(s1, body)) return fail("S1_INVALID")
-	const { index } = await registrationMessageOf(reader, teeRegistry, signer)
-	return { ...s1, registrationLeafIndex: index }
+	return withLeaf(reader, teeRegistry, s1, signer)
+}
+
+/** What the page asked the enclave to sign for a spend whose request only the wallet holds. */
+export type SpendS1Expectation = {
+	kind: "ragequit"
+	/** The enclave's L1 address the request was sealed to. */
+	tee: Address
+	linkHash: Hex
+	/** The hash of the block the wallet built the spend at. */
+	anchorHash: Hex
+	/** The exits' L2→L1 message hashes, in the order of the spend's exits. */
+	exitMessageHashes: readonly Hex[]
+}
+
+/** `s1`, signed by `signer`, is the enclave's answer to what `expect` names. */
+function answers(s1: ValidityV1, signer: Address, expect: SpendS1Expectation): boolean {
+	if (typeof expect.tee !== "string" || signer !== expect.tee.toLowerCase() || s1.kind !== expect.kind) return false
+	return (
+		same(s1.linkHash, expect.linkHash) &&
+		same(s1.anchorBlockHash, expect.anchorHash) &&
+		sameList(s1.exitMessageHashes, expect.exitMessageHashes)
+	)
+}
+
+/**
+ * `signed` as the transaction publishes it, for a page that holds no request: the wallet built and sealed it
+ * (`sealSpendRequest`). Its signature must recover to the signer it names, which must be `expect.tee`, and its kind,
+ * link, anchor and exit message hashes must be `expect`'s; the lists of spent and created notes are the wallet's to
+ * check at the send. Then the signer's registration leaf is read as `publishedS1` reads it. `expect` is read in full
+ * before the first await, and `signed` copied.
+ * @throws ValidityRequestError `S1_INVALID` for another shape, a body or signature out of the wire format's ranges,
+ *   another signer, or another kind, link, anchor or exit; `SIGNER_UNREGISTERED`; `NODE_INCONSISTENT` for a leaf
+ *   index outside the L1→L2 tree; a failed L1 read throws as the reader does
+ */
+export async function publishedSpendS1(
+	reader: Pick<PublicClient, "readContract">,
+	teeRegistry: Address,
+	signed: SignedValidityV1,
+	expect: SpendS1Expectation,
+): Promise<ValidityV1> {
+	const { s1, signer } = publishable(signed) ?? fail("S1_INVALID")
+	if (!answers(s1, signer, expect)) return fail("S1_INVALID")
+	return withLeaf(reader, teeRegistry, s1, signer)
+}
+
+/** A copy of `s1` in the wire format's one spelling; `undefined` for a record the payload encoding refuses. */
+function canonical(s1: ValidityV1): ValidityV1 | undefined {
+	try {
+		return decodeValidityPayloadV1(encodeValidityPayloadV1(s1))
+	} catch {
+		return undefined
+	}
+}
+
+/**
+ * Checks an S1 a payload carries (`validityFromCapsule`) against the request the wallet sealed: `s1Signer` verifies it,
+ * and its key's address is `expectedTee`; the key's registration message on `teeRegistry`, read on L1, is the
+ * `register_signer` leaf of that key for `request.core` at the index the S1 names; its body is the one the shared policy
+ * signs for `request`. `s1` and `request` are copied before the first await.
+ * @throws ValidityRequestError `S1_INVALID` for a record out of the wire format's ranges, a signature that does not
+ *   verify, another signer, another leaf index or another body, or a request the policy refuses;
+ *   `SIGNER_UNREGISTERED` for no message or one of another key or link; `NODE_INCONSISTENT` as `signerRegistration`;
+ *   a failed L1 read throws as the reader does
+ */
+export async function checkPublishedS1(
+	reader: Pick<PublicClient, "readContract">,
+	teeRegistry: Address,
+	expectedTee: Address,
+	s1: ValidityV1,
+	request: ValidityRequestV1,
+): Promise<void> {
+	const given = canonical(s1) ?? fail("S1_INVALID")
+	const wire = wireOf(request) ?? fail("S1_INVALID")
+	const signer = s1Signer(given) ?? fail("S1_INVALID")
+	if (typeof expectedTee !== "string" || signer.address !== expectedTee.toLowerCase()) return fail("S1_INVALID")
+	const checked = (await checkedFor(wire)) ?? fail("S1_INVALID")
+	const { index } = await signerRegistration(reader, teeRegistry, checked.request.core, signer)
+	if (index !== given.registrationLeafIndex || !sameBody(given, checked.body)) return fail("S1_INVALID")
 }
 
 /** `VALIDITY_PAYLOAD_CAPSULE` of `labelled_token/src/validity.nr`. */
@@ -119,6 +213,25 @@ export function validityCapsule(token: AztecAddress, s1: ValidityV1): Capsule {
 		VALIDITY_PAYLOAD_SLOT,
 		[...storage, BigInt(payload.length)].map((f) => new Fr(f)),
 	)
+}
+
+/**
+ * The S1 a validity capsule's `data` carries, in the one layout `validityCapsule` writes: exactly `MAX_VALIDITY_PAYLOAD`
+ * fields then their length, from 1 to `MAX_VALIDITY_PAYLOAD`, every field past that length zero, and the fields within
+ * it one payload `decodeValidityPayloadV1` takes; `undefined` for anything else.
+ */
+export function validityFromCapsule(data: readonly Fr[]): ValidityV1 | undefined {
+	try {
+		if (data.length !== MAX_VALIDITY_PAYLOAD + 1) return undefined
+		const fields = data.map((f) => f.toBigInt())
+		const length = fields[MAX_VALIDITY_PAYLOAD]!
+		if (length < 1n || length > BigInt(MAX_VALIDITY_PAYLOAD)) return undefined
+		const payload = fields.slice(0, Number(length))
+		if (fields.slice(payload.length, MAX_VALIDITY_PAYLOAD).some((f) => f !== 0n)) return undefined
+		return decodeValidityPayloadV1(payload)
+	} catch {
+		return undefined
+	}
 }
 
 /**

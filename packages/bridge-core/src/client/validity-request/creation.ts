@@ -5,7 +5,6 @@ import { BlockHash } from "@aztec-labs/stdlib/block"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import { BlockHeader, type TxEffect, type TxHash } from "@aztec-labs/stdlib/tx"
 import { type LinkCore, linkHashV1 } from "@pp/bridge-spec/aztec"
-import { registerSignerLeaf } from "@pp/bridge-spec/aztec/register-signer"
 import { derive, publicInput } from "@pp/tee-policy/constrained"
 import type { TxEffectsAtAnchorHints } from "@pp/tee-policy/hints"
 import { verifyBlockHeaderInArchive, verifyL1ToL2MessageMembership } from "@pp/tee-policy/membership"
@@ -16,8 +15,7 @@ import { verifyAndDecodeTxEffectsAtAnchor } from "@pp/tee-policy/verify-and-deco
 import type { Address, PublicClient } from "viem"
 import { receiptFor } from "../../chain/tx-effect"
 import { fail } from "./errors"
-import { isField, WORD } from "./ranges"
-import { registrationMessageOf } from "./tee-registry"
+import { signerRegistration } from "./tee-registry"
 
 export type CreationNode = Pick<
 	AztecNode,
@@ -107,12 +105,9 @@ async function registrationAt(
 	reader: Pick<PublicClient, "readContract">,
 	at: At,
 	core: LinkCore,
-	signer: { publicKey: Buffer; address: string },
+	signer: { publicKey: Buffer; address: Address },
 ): Promise<RegistrationWitness> {
-	const { key, index } = await registrationMessageOf(reader, core.teeRegistry, signer.address as Address)
-	if (!WORD.test(key) || !isField(BigInt(key))) return fail("NODE_INCONSISTENT")
-	// The registry keeps the message it sent; one for another link or key does not register this signer here.
-	if ((await registerSignerLeaf(core, signer.publicKey, index)).toBigInt() !== BigInt(key)) return fail("SIGNER_UNREGISTERED")
+	const { key, index } = await signerRegistration(reader, core.teeRegistry, core, signer)
 	const number = BlockNumber(at.header.getBlockNumber() - 1)
 	const named = (await node.getBlockData({ number }))?.header ?? fail("NODE_INCONSISTENT")
 	if (named.getBlockNumber() !== number) return fail("NODE_INCONSISTENT")

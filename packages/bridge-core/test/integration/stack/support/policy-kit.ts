@@ -10,7 +10,7 @@ import { MembershipWitness } from "@aztec-labs/foundation/trees"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { deriveMasterNullifierHidingSecretKey } from "@aztec-labs/stdlib/keys"
 import type { NoteDao } from "@aztec-labs/stdlib/note"
-import { type BlockHeader, type Tx, type TxHash, TxStatus } from "@aztec-labs/stdlib/tx"
+import { type BlockHeader, type TxHash, TxStatus } from "@aztec-labs/stdlib/tx"
 import { waitForTx } from "@aztec-labs/aztec.js/node"
 import { deriveNuloAccountKeys } from "@nulo-sh/wallet-crypto"
 import { noteHashNonce, uniqueNoteHash } from "@pp/bridge-spec/aztec/notes"
@@ -59,8 +59,8 @@ import {
 	outputsOf,
 	publishedS1,
 	ragequitValidityRequest,
-	type SimulatedEffects,
 	sealForEnclave,
+	simulatedEffectsOf as effectsOf,
 	validityLinkOf,
 	withS1,
 } from "../../../../src/client/validity-request"
@@ -437,12 +437,7 @@ export async function spentNotes(
 
 type Simulation = { publicInputs: { getNonEmptyNullifiers(): Fr[] } }
 
-/** What a simulation or a proof reports of its transaction's effects, as the builder reads them. */
-export const effectsOf = (p: Tx["data"]): SimulatedEffects => ({
-	nullifiers: p.getNonEmptyNullifiers(),
-	noteHashes: p.getNonEmptyNoteHashes(),
-	l2ToL1Msgs: p.getNonEmptyL2ToL1Msgs(),
-})
+export { effectsOf }
 
 /** A ragequit of `notes` held by `holder`: one exit message to `payee` per part, in order. */
 type RagequitOf = { holder: Account; notes: readonly StoredNote[]; payee: Address; parts: readonly RagequitPart[] }
