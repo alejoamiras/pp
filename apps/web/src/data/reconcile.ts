@@ -138,9 +138,10 @@ const shownRecords = (mine: readonly BridgeRecordView[]) => (mine.some(isOpen) ?
  * first read, whose hashes it read the chain for, and `latest` once its reads are in. A note goes on a fate
  * that names `latest`'s hash (`namesFate`), or on any fate judged against `judged`'s hash (`showsFate`), and
  * carries the hash it went on, so the page lets it go only while it still holds that one: a hold the reading
- * never judged goes only on its own transaction's bridge or claim. Each note `latest` holds that does not go reads as gone
- * through, unread, with `latest`'s hash (`shownRecords`). An unread record keeps its own hash, which core read
- * from the transaction that went through.
+ * never judged goes only on its own transaction's bridge or claim. Each note `latest` holds that does not go
+ * reads as gone through, unread, with `latest`'s hash (`shownRecords`), and `stillHeld` has its nullifier when
+ * that hash is known. An unread record keeps its own hash, which core read from the transaction that went
+ * through.
  */
 function readMined(
 	records: readonly BridgeRecordView[],
@@ -149,36 +150,48 @@ function readMined(
 	txs: ReadonlyMap<Hash, L1TxState>,
 	judged: ReadonlyMap<bigint, Hash | undefined>,
 	latest: ReadonlyMap<bigint, Hash | undefined>,
-): { records: readonly BridgeRecordView[]; released: ReadonlyMap<bigint, Hash | undefined> } {
+): {
+	records: readonly BridgeRecordView[]
+	released: ReadonlyMap<bigint, Hash | undefined>
+	stillHeld: ReadonlySet<bigint>
+} {
 	const released = new Map<bigint, Hash | undefined>()
 	const relabel = new Map<string, Hash | undefined>()
+	const stillHeld = new Set<bigint>()
 	for (const [nullifier, { commitment: c }] of notes) {
 		if (!judged.has(c) && !latest.has(c)) continue
 		const mine = records.filter((r) => r.nullifier === nullifier)
 		const on = goneOn(c, nullifier, mine, { recovered, txs, judged, latest })
 		if (on) released.set(c, on.get(c))
 		if (!latest.has(c) || (on && on.get(c) === latest.get(c))) continue
-		for (const r of shownRecords(mine)) relabel.set(r.id, latest.get(c))
+		const h = latest.get(c)
+		if (h) stillHeld.add(nullifier)
+		for (const r of shownRecords(mine)) relabel.set(r.id, h)
 	}
-	return { records: records.map((r) => (relabel.has(r.id) && !isUnread(r) ? asUnread(r, relabel.get(r.id)) : r)), released }
+	const shown = records.map((r) => (relabel.has(r.id) && !isUnread(r) ? asUnread(r, relabel.get(r.id)) : r))
+	return { records: shown, released, stillHeld }
 }
 
 /**
- * `recovered` is `recover` for the recipients, `notes` maps each note's nullifier to the note, spent ones included,
+ * `all` is `recover` for the recipients, `notes` maps each note's nullifier to the note, spent ones included,
  * `txs` holds the RPC's answer for each open record's hash and each held one's, `submitting` lists the notes this page
  * is sending now. A send waiting on its wallet has a record with no hash, which is unconfirmed only once
  * no live Submit owns it. `judged` and `latest` are as `readMined` reads them.
  */
 export function reconcile(
 	journal: readonly BridgeRecordView[],
-	recovered: readonly BridgeRecordView[],
+	all: readonly BridgeRecordView[],
 	notes: ReadonlyMap<bigint, PoolNoteView>,
 	txs: ReadonlyMap<Hash, L1TxState>,
 	submitting: ReadonlySet<bigint> = new Set(),
 	judged: ReadonlyMap<bigint, Hash | undefined> = new Map(),
 	latest: ReadonlyMap<bigint, Hash | undefined> = judged,
 ): Pick<PoolState, "bridges" | "inFlight" | "uncertain" | "sending" | "consumed" | "released"> {
-	const { records, released } = readMined(journal, recovered, notes, txs, judged, latest)
+	const { records, released, stillHeld } = readMined(journal, all, notes, txs, judged, latest)
+	// A note still held under its hash has no recovered bridge of that hash (`namesFate` would have let it go),
+	// so any bridge `recover` answers for it is another transaction's, which only a reorganisation leaves there.
+	// A hold with no hash keeps every bridge of its note.
+	const recovered = all.filter((x) => !stillHeld.has(x.nullifier))
 	const bridges: BridgeRecordView[] = []
 	const open = { "in-flight": new Map<bigint, BridgeRecordView>(), uncertain: new Map<bigint, BridgeRecordView>() }
 	const sending = new Map<bigint, BridgeRecordView>()
