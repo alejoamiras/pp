@@ -219,7 +219,8 @@ function BatchSettled({ m, batch, stage }: { m: BridgeMachine; batch: BatchRun; 
 				<FailureCallout failure={m.failure} batch={batch} />
 			</>
 		)
-	if (stage === "claimable") {
+	// While the screen offers no claim (the page's signer verdict stands), the notes show as they stand, and no card asks.
+	if (stage === "claimable" && ready) {
 		// The notes this claim leaves out keep their rows: claimed, still waiting on Aztec, or unread.
 		const chunk = new Set(readyChunk(batch.picks, CLAIMS_PER_TX).map((p) => p.note))
 		const rest = batch.picks.filter((p) => !chunk.has(p.note))
@@ -316,7 +317,7 @@ export function InFlight() {
 			<Stepper steps={view.steps} label="Bridge steps" />
 			<NoticeLog lines={view.log} />
 			{/* Claim refuses on another Ethereum network with only a notice, so the switch sits here. */}
-			{m.step === "claimable" ? <WrongNetwork then="claim" /> : null}
+			{m.step === "claimable" && bridge.screen.actions.includes("claim") ? <WrongNetwork then="claim" /> : null}
 			{m.failure ? <FailureCallout failure={m.failure} actions={bridge.screen.actions} resendFacts /> : <NowPanel m={m} />}
 			{!m.failure && bridge.screen.actions.includes("claim") ? <NextYou /> : null}
 			{m.step === "claimed" ? (

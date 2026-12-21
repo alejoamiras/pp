@@ -168,6 +168,8 @@ export interface WorldState {
 	depositsHeld?: boolean
 	/** A deposit step waits before its handoff, as the adapter's reads before each prompt, until `releaseHandoffs`. */
 	handoffsHeld?: boolean
+	/** The code every enclave signer check fails with, on a page whose source has a signer; unset, each passes. */
+	signerFails?: string
 }
 
 export function seedWorld(chainId: number): WorldState {
