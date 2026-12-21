@@ -34,7 +34,19 @@ const VALIDITY_REQUEST_FAILURES = [
 	"PENDING_SPEND",
 	/** A screened spend's label has no path among the caller's: the ASP record the request carries does not list it. */
 	"ASP_PATH_MISSING",
-	/** The shared policy refuses the assembled request; the error's `refusal` is the policy's own code. */
+	/**
+	 * A signed ASP record or its lists are not in the version-1 wire form: a key missing or unknown, a number that is no
+	 * decimal string, a word or a leaf out of its range, a list past `MAX_LEAVES`, or birth leaves out of order.
+	 */
+	"ASP_RECORD_MALFORMED",
+	/** A signed ASP record's pool or birth list does not rebuild the root the record names. */
+	"ASP_LISTS_MISMATCH",
+	/** A signed ASP record the enclave still takes at the anchor leaves less of its window than the caller's margin. */
+	"ASP_RECORD_MARGIN",
+	/**
+	 * The shared policy refuses the assembled request, or its ASP record checks refuse a signed record; the error's
+	 * `refusal` is the policy's own code.
+	 */
 	"POLICY_REFUSED",
 	/**
 	 * The signed S1's signature recovers no key, or another key than the one it names; or a spent note's creating
