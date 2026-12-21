@@ -30,13 +30,13 @@ const MAPPED: Record<PoolClientErrorCode, object> = {
 
 // Values that must never surface: the signature, the claim key, a salt and an opening, in hex and decimal.
 const SALT = 0x5a17_5a17_5a17_5a17_5a17n
-const HASH_AB = `0x${"ab".repeat(32)}` as const
 const OPENING = 0x0be7_0be7_0be7_0be7_0be7n
 const KEY_HEX = toHex(CLAIM_KEY)
 const SENTINELS = [SIGNATURE, KEY_HEX, toHex(SALT), SALT.toString(), toHex(OPENING), OPENING.toString()].flatMap((s) => [
 	s,
 	s.replace(/^0x/, ""),
 ])
+const HASH_AB = `0x${"ab".repeat(32)}` as const
 
 function expectClean(views: readonly string[]): void {
 	for (const view of views) for (const s of SENTINELS) expect(view.toLowerCase()).not.toContain(s.toLowerCase())
