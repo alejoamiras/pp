@@ -6,18 +6,22 @@ import { afterAll, describe, expect, it } from "vitest"
 import { SANDBOX_ACTOR_SECRET } from "../../../scripts/sandbox/l2"
 import { aspRootRegistryArtifact } from "../../../src/asp-registry-artifact"
 import { type Cosign, type ExitProof, settleData } from "../../../src/client/exits-chain"
+import { discoveryPinFor, discoveryPinOf, pinDiscovery } from "../../../src/client/discovery-pin"
 import { callPayload, sponsored } from "../../../src/client/payload"
 import { settleRequestFor } from "../../../src/client/settle-request"
 import type { ExitTicket } from "../../../src/client/types"
-import { type Account, account, send, sender } from "./support/actors"
+import { type Account, account, device, labelRows, send, sender } from "./support/actors"
 import { exitKit, freshPayee } from "./support/exit-kit"
 import {
 	type Answer,
 	claimedWithS1,
 	exitS1Signer,
+	linkOn,
 	type PolicySigner,
 	policySigner,
 	ragequitWithS1,
+	rediscovered,
+	type StoredNote,
 	startPolicySigner,
 } from "./support/policy-kit"
 
@@ -76,6 +80,10 @@ async function setPoster(next: Hex): Promise<void> {
 	await send(k.dev(), (await registryAdmin()).address, await sponsored(call))
 }
 
+/** `notes` as label, value and creating transaction, in one order. */
+const byCreation = (notes: readonly StoredNote[]) =>
+	notes.map((s) => `${s.note.label.toString()} ${s.note.value} ${s.t0.toString()}`).sort()
+
 /** Waits for the process group `pid` leads to be gone. */
 async function groupEnds(pid: number): Promise<void> {
 	for (const end = Date.now() + 10_000; ; await sleep(200)) {
@@ -89,7 +97,45 @@ async function groupEnds(pid: number): Promise<void> {
 }
 
 describe("the policy signer's recovery, out of process", () => {
-	it.todo("TR1 a wallet restored from keys alone rediscovers its notes and their S1s from the node, then exits")
+	// The notes' preimages come from the harness's read of the restored PXE (`rediscovered`), not from a product path: no
+	// wallet or page in this repository builds an exit for a restored account.
+	it("TR1 a wallet restored from keys alone rediscovers its notes under the discovery pin, each kept only on its S1 from the node; with the notes the harness reads from it, it ragequits and settles", async () => {
+		await k.timed("TR1", async () => {
+			const signer = await kept(policySigner(k.m))
+			// Four claims, so two claim transactions: notes of two creating transactions.
+			const { client, holder, label, notes } = await claimedWithS1(k, signer, 100n, [30n, 20n, 10n, 5n])
+			const restored = await device(k.m, "policy-recovery-restored")
+			try {
+				const again = await account(restored, holder.secret)
+				expect(again.address.equals(holder.address)).toBe(true)
+				const { link } = await linkOn(k)
+				// Before anything syncs the token in the new store: outputs a sync stores unpinned go unchecked.
+				await pinDiscovery(restored.wallet, restored.token, link.core)
+				expect(await labelRows(restored, again.address)).toEqual(await labelRows(k.dev(), holder.address))
+				const found = await rediscovered(restored, again)
+				expect(byCreation(found)).toEqual(byCreation(notes))
+				expect(new Set(found.map((s) => s.t0.toString())).size).toBe(2)
+				expect(await discoveryPinOf(restored.wallet, restored.token)).toEqual(discoveryPinFor(link.core))
+
+				const payee = freshPayee()
+				const c = await k.settleContext()
+				const {
+					tickets: [ticket],
+				} = await ragequitWithS1(k, signer, { dev: restored, holder: again, notes: found, label, payee, amounts: [10n] })
+				await k.until(client, ticket!, "ready")
+				const proof = (await k.witness(ticket!))!
+				const cosign = cosigned(
+					await signer.cosignSettleOnceFinal(await settleRequestFor(c, ticket!, proof.at)),
+					"the restored ragequit",
+				)
+				expect(await settle(c, ticket!, proof, cosign)).toBe("success")
+				expect(await k.balanceOf(payee)).toBe(10n)
+				expect(await client.exitStatus(ticket!)).toBe("settled")
+			} finally {
+				await restored.stop()
+			}
+		})
+	})
 	it("TR2 with the ASP record cleared and no poster able to post one, a ragequit still settles", async () => {
 		await k.timed("TR2", async () => {
 			const poster = k.m.bot?.poster
