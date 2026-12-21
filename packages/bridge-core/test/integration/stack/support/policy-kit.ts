@@ -29,12 +29,14 @@ import type {
 	SpentNote,
 	ValidityRequestV1,
 } from "@pp/tee-policy/policy-signer"
-import { type Address, createPublicClient, http, parseAbi } from "viem"
+import { type Address, createPublicClient, type Hash, http, parseAbi } from "viem"
 import { registerLocalEnclave } from "../../../../scripts/deploy/local-tee"
 import { attestedKeys, roundTrip } from "../../../../scripts/deploy/stack-signer"
 import { startLocalSigner } from "../../../../scripts/local-signer"
 import { STACK_X_PAGE_ORIGIN } from "../../../../scripts/stack-x"
 import { anvilAccount } from "@pp/pool-client/testing"
+import type { BridgeClient } from "../../../../src/client/bridge-client"
+import { BridgeClientError } from "../../../../src/client/errors"
 import type { Cosign } from "../../../../src/client/exits-chain"
 import { bridgeNode } from "../../../../src/client/node-transport"
 import { type SettlePublicParts, s1In } from "../../../../src/client/settle-request"
@@ -66,7 +68,7 @@ import { creationTxAt } from "../../../../src/client/validity-request/creation"
 import { labelledTokenArtifact } from "../../../../src/artifacts"
 import { rollupEndpointsOf } from "../../../../src/generation-bindings"
 import { withOneOutputSeed } from "../../../../src/output-seed"
-import { type Account, type Device, fundedIndex, oweBeats, send } from "./actors"
+import { type Account, type Device, fundedIndex, oweBeats, send, sender } from "./actors"
 import { type exitKit, oneTransaction, type RagequitPart } from "./exit-kit"
 import type { AttachedStack } from "./stack"
 
@@ -130,6 +132,23 @@ function requestsTo(m: AttachedStack, t: SignerTransport, address: Address) {
 	/** `req`'s S1, or the code it was refused with, sealed afresh (`sealValidity`). */
 	const signValidity = async (req: ValidityRequestV1) => (await sealValidity(req))()
 	return { sealValidity, signValidity, cosignSettle: settle, cosignSettleOnceFinal }
+}
+
+/**
+ * `payer`'s settle of `t` from `m`'s sender, tried again while the signer's host refuses an archive L1 has not finalized,
+ * as `cosignSettleOnceFinal` asks again: each refusal first owes the heartbeat beats.
+ */
+export async function settleOnceFinal(m: AttachedStack, payer: BridgeClient, t: ExitTicket): Promise<Hash> {
+	for (const end = Date.now() + FINAL_WAIT_MS; ; ) {
+		try {
+			return await payer.settle(t, await sender(m))
+		} catch (e) {
+			const unproven = e instanceof BridgeClientError && e.code === "RPC_FAILED" && e.source === "ARCHIVE_UNPROVEN"
+			if (!unproven || Date.now() > end) throw e
+		}
+		await oweBeats(m)
+		await new Promise((r) => setTimeout(r, 2_000))
+	}
 }
 
 /**

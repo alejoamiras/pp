@@ -12,9 +12,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { STACK_X_PAGE_ORIGIN } from "../../../scripts/stack-x"
 import { receiptFor } from "../../../src/chain/tx-effect"
 import type { ClaimDraft } from "../../../src/client/claim"
-import { type Cosign, settleData } from "../../../src/client/exits-chain"
+import { type Cosign, type PolicyExitCosigner, settleData } from "../../../src/client/exits-chain"
 import { bridgeNode } from "../../../src/client/node-transport"
-import { httpSigner, type SignerTransport } from "../../../src/client/policy-signer"
+import { httpSigner, PolicySignerRefused, policyExitCosigner, type SignerTransport } from "../../../src/client/policy-signer"
 import { s1In, settlePublicParts, settleRequestFor } from "../../../src/client/settle-request"
 import { readTeePin, teePinInputOf } from "../../../src/client/tee-pin"
 import {
@@ -41,6 +41,7 @@ import {
 	ragequitWithS1,
 	ragequitWithoutS1,
 	rediscovered,
+	settleOnceFinal,
 	suiteSigner,
 	withoutS1,
 } from "./support/policy-kit"
@@ -381,4 +382,48 @@ describe("the policy signer, out of process", () => {
 			expect(await capped.signValidity(c!)).toEqual({ ok: false, error: "UNAVAILABLE" })
 		})
 	})
+	it.skipIf(!k.m.bridge.signer)(
+		"TP8 the client's own settle of a policy-signed ragequit asks the policy signer through the policy exit co-signer, and the portal pays",
+		async () => {
+			await k.timed("TP8", async () => {
+				const { client, holder, label, notes } = await claimedWithS1(k, signer, 100n, [30n])
+				const payee = freshPayee()
+				const { tickets } = await ragequitWithS1(k, signer, { holder, notes, label, payee, amounts: [30n] })
+				expect(tickets).toHaveLength(1)
+				const ticket = tickets[0]!
+				await k.until(client, ticket, "ready")
+
+				const c = await k.settleContext()
+				const front = httpSigner(k.m.bridge.signer!.url, { origin: STACK_X_PAGE_ORIGIN })
+				const policy = policyExitCosigner(front, (t, at) => settleRequestFor(c, t, at))
+				// Each call's outcome: "signed", or the code the signer or its host refused it with.
+				const asked: string[] = []
+				const counted: PolicyExitCosigner = {
+					async cosignTicket(t, at) {
+						try {
+							const cosign = await policy.cosignTicket(t, at)
+							asked.push("signed")
+							return cosign
+						} catch (e) {
+							asked.push(e instanceof PolicySignerRefused ? e.code : "threw")
+							throw e
+						}
+					},
+				}
+				const payer = k.clientWith(counted)
+				const tx = await settleOnceFinal(k.m, payer, ticket)
+				// The registry on this generation holds only the stack's signer (AP2), so only its co-signature pays.
+				expect(asked.filter((a) => a !== "ARCHIVE_UNPROVEN")).toEqual(["signed"])
+				expect(asked.at(-1)).toBe("signed")
+				expect(await k.balanceOf(payee)).toBe(30n)
+				expect(await client.exitStatus(ticket)).toBe("settled")
+
+				// A settled exit is answered from the chain: no second co-signature is asked for, and nothing pays twice.
+				const before = [...asked]
+				expect(await payer.settle(ticket, await sender(k.m))).toBe(tx)
+				expect(asked).toEqual(before)
+				expect(await k.balanceOf(payee)).toBe(30n)
+			})
+		},
+	)
 })

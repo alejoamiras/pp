@@ -11,7 +11,7 @@ test("a case passes only when every test carrying its id passed; skipped, todo a
 })
 
 test("the experimental stack's group passes on TP1's claims case while TP1's transfer case is a todo", () => {
-	const passed = ["TP1 claims: two notes", "TP3 x", "TP4 x", "TP5 x", "TP6 x", "AP1 x", "AP2 x", "SK1 x", "TR6 x"].map(
+	const passed = ["TP1 claims: two notes", "TP3 x", "TP4 x", "TP5 x", "TP6 x", "AP1 x", "AP2 x", "SK1 x", "TR6 x", "TP8 x"].map(
 		(t): [string, string] => [t, "passed"],
 	)
 	const r = report(...passed, ["TP1 transfer and a two-label exit", "todo"])
