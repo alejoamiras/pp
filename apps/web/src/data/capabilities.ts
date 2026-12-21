@@ -8,6 +8,7 @@
  * contract is called, never registered, so it stays out of `contracts`. A private-event read asks for its
  * contract under `data`, which aztec.js 6.0.0 scopes per contract, not per event.
  */
+import type { BuildCode, PageOffers } from "./errors"
 import type { AztecAddress } from "./stack-types"
 import type { Stage } from "./ports"
 import { type ScopeBucket, scopeKey } from "./wallet/grant"
@@ -25,7 +26,12 @@ export interface CapabilityTargets {
 }
 
 /** Why the build refuses an action before any wallet request: its pinned discovery, or no exit co-signer. */
-export type BuildRefusal = "EXITS_UNAVAILABLE" | "UNSIGNED_OUTPUTS"
+export type BuildRefusal = BuildCode
+
+const BUILD_REFUSALS: Record<BuildRefusal, true> = { EXITS_UNAVAILABLE: true, UNSIGNED_OUTPUTS: true, REQUESTS_UNPAYABLE: true }
+
+/** Whether `code` is a refusal of the build's own, which no grant changes. */
+export const isBuildRefusal = (code: string): code is BuildRefusal => Object.hasOwn(BUILD_REFUSALS, code)
 
 /**
  * A pinned deployment's rules, from `#discovery-pin`. Pinned, the wallet stores a protected output only under an S1 of
@@ -142,6 +148,24 @@ const EXITS: ReadonlySet<AztecAction> = new Set(["ragequit", "exitPublic", "exit
 /** Why the build refuses `action` outright, whatever the wallet grants; `undefined` when it does not. */
 export const buildRefusal = (action: AztecAction, t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): BuildRefusal | undefined =>
 	t.pin?.refused[action] ?? (t.noExitCosigner && EXITS.has(action) ? "EXITS_UNAVAILABLE" : undefined)
+
+/** Whether the build offers both spends a label's allow-list state opens, Send and Unshield; a pin refuses both. */
+export const offersLabelSpends = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): boolean =>
+	buildRefusal("transferPrivate", t) === undefined && buildRefusal("unshield", t) === undefined
+
+/** What the build's page offers of the actions its sentences name (`pageMessageOf`). */
+export const pageOffers = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): PageOffers => ({
+	exits: offersExits(t),
+	sends: offersLabelSpends(t),
+	requests: buildRefusal("openRequest", t) === undefined,
+})
+
+/**
+ * What the grant must allow for `action`'s button to open, first refusal first: its own action, and for Request a
+ * payment the read of its codes too, a private event read a wallet can withhold alone.
+ */
+export const grantNeeds = (action: AztecAction): readonly AztecAction[] =>
+	action === "openRequest" ? ["openRequest", "requestCodes"] : [action]
 
 /** Whether the build offers exits at all: refused together, by its pin or for want of an exit co-signer, never one by one. */
 export const offersExits = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): boolean => buildRefusal("exitPublic", t) === undefined

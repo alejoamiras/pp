@@ -1,7 +1,7 @@
 import { useApp } from "../../app/context"
 import type { AztecAction } from "../../data/capabilities"
-import { offersExits } from "../../data/capabilities"
-import { codeOf, isPinFailure, messageOf, pageMessageOf } from "../../data/errors"
+import { grantNeeds, pageOffers } from "../../data/capabilities"
+import { messageOf, pageMessageOf, pinCodeOf } from "../../data/errors"
 import { type LabelView, labelOpen } from "../../data/labels"
 import type { TxAction } from "../../data/tx"
 
@@ -14,8 +14,8 @@ export const WALLET_READ_FAILED =
 
 /** A failed read's words when the wallet's discovery pin failed it, which no retry mends; `undefined` for any other. */
 export function pinFailure(error: unknown): string | undefined {
-	const code = codeOf(error)
-	return code !== null && isPinFailure(error) ? messageOf(code) : undefined
+	const code = pinCodeOf(error)
+	return code === null ? undefined : messageOf(code)
 }
 
 /**
@@ -26,10 +26,10 @@ export function pinFailure(error: unknown): string | undefined {
  */
 export function useActionReason() {
 	const { refusal, tx, aztecAccount, source } = useApp()
-	const exits = offersExits(source.deployment)
+	const page = pageOffers(source.deployment)
 	return (action: AztecAction & TxAction, label?: LabelView | null): string | undefined => {
 		const code = refusal(action) ?? tx.blocked(action, aztecAccount)
-		if (code !== null) return pageMessageOf(code, exits)
+		if (code !== null) return pageMessageOf(code, page)
 		if (label === undefined || !isLabelSpend(action)) return undefined
 		if (label === null) return "Reading the allow list…"
 		return labelOpen(action, label) ? undefined : label.reason
@@ -46,20 +46,24 @@ const isLabelSpend = (a: TxAction): a is Parameters<typeof labelOpen>[0] =>
  */
 export function useLabelsReason() {
 	const { refusal, tx, aztecAccount, source } = useApp()
-	const exits = offersExits(source.deployment)
+	const page = pageOffers(source.deployment)
 	return (action: "unshield" | "exitPrivate"): string | undefined => {
 		const code = refusal(action) ?? tx.blocked(action, aztecAccount) ?? refusal("notes")
-		return code === null ? undefined : pageMessageOf(code, exits)
+		return code === null ? undefined : pageMessageOf(code, page)
 	}
 }
 
 /** Why Request a payment is closed: the opening's grant, then the read of its code, then a send in flight or held. */
 export function useRequestReason() {
 	const { refusal, tx, aztecAccount, source } = useApp()
-	const exits = offersExits(source.deployment)
+	const page = pageOffers(source.deployment)
 	return (): string | undefined => {
-		const code = refusal("openRequest") ?? refusal("requestCodes") ?? tx.blocked("openRequest", aztecAccount)
-		return code === null ? undefined : pageMessageOf(code, exits)
+		const refused =
+			grantNeeds("openRequest")
+				.map((a) => refusal(a))
+				.find((r) => r !== null) ?? null
+		const code = refused ?? tx.blocked("openRequest", aztecAccount)
+		return code === null ? undefined : pageMessageOf(code, page)
 	}
 }
 
@@ -70,9 +74,9 @@ export function useRequestReason() {
  */
 export function useSendReason() {
 	const { refusal, tx, aztecAccount, source } = useApp()
-	const exits = offersExits(source.deployment)
+	const page = pageOffers(source.deployment)
 	return (): string | undefined => {
 		const code = refusal("transferLabels") ?? tx.blocked("transferPrivate", aztecAccount) ?? refusal("notes")
-		return code === null ? undefined : pageMessageOf(code, exits)
+		return code === null ? undefined : pageMessageOf(code, page)
 	}
 }

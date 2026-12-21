@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { type ReactNode, useState } from "react"
 import type { Address } from "viem"
-import { type CollectFailure, useApp } from "../../app/context"
+import { type CollectFailure, useApp, usePageOffers } from "../../app/context"
 import { useLive } from "../../app/live"
 import { exitKey, useExitStatus, useExits, useExitViews } from "../../app/queries"
 import type { ExitStatus } from "../../data/stack-types"
@@ -86,10 +86,11 @@ function EarlierNote({ failed }: { failed: Failed }) {
 }
 
 function CollectFailed({ failed }: { failed: Failed }) {
+	const page = usePageOffers()
 	const held = unconfirmed(failed) || failed.earlier || failed.unreadEarlier
 	return (
 		<Callout tone="bad" title={held ? "Not confirmed" : "Not collected"} role="alert">
-			{collectMessage(failed)}
+			{collectMessage(failed, page)}
 			{failed.txHash ? (
 				<span className="mt-1 block font-mono" title={failed.txHash}>
 					Transaction {shortHex(failed.txHash)}
@@ -101,8 +102,7 @@ function CollectFailed({ failed }: { failed: Failed }) {
 }
 
 /** A proving exit's note on a page that cannot collect: true before its proof, unlike the ready button's reason. */
-export const PROVING_UNCOLLECTABLE =
-	"Your exit is kept and nothing is lost, but this page can't collect exits. Once its epoch is proven, collect it from a version of this page that offers withdrawals."
+export const PROVING_UNCOLLECTABLE = "This page can't collect exits, so it can't pay this one out once its epoch is proven."
 
 /**
  * A row's note, `null` for none. Where the page cannot collect, a ready exit's button carries the reason and a proving

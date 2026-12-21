@@ -4,6 +4,7 @@
  */
 import { target } from "../../target"
 import { stageManifest } from "../capabilities"
+import type { Deployment } from "../ports"
 import type { DataSource } from "../source"
 import { loadRealConnector } from "../wallet/load"
 import { walletWaits } from "../wallet-waits"
@@ -28,16 +29,23 @@ function sessionStore(): KeyValue | null {
 	}
 }
 
-/** One world over `storage` (a reload is a second call over the same store) and the control that drives it. */
-export function createFixtureSource(storage: KeyValue | null): { source: DataSource; control: FixtureControl } {
+/**
+ * One world over `storage` (a reload is a second call over the same store) and the control that drives it. `build`
+ * sets what the build itself refuses, before the connect request is made from the deployment, as a build sets it.
+ */
+export function createFixtureSource(
+	storage: KeyValue | null,
+	build: Partial<Pick<Deployment, "pin" | "noExitCosigner">> = {},
+): { source: DataSource; control: FixtureControl } {
 	const world = createWorld({ chainId: target.l1ChainId, storage })
+	const deployment: Deployment = { ...world.deployment, ...build }
 	const l1 = fixtureL1(world)
-	const manifest = stageManifest(world.deployment.stage, world.deployment)
+	const manifest = stageManifest(deployment.stage, deployment)
 	const wallet = fixtureConnector(world, manifest)
 	const waits = walletWaits(world.timer)
 	const source: DataSource = {
 		mode: "fixtures",
-		deployment: world.deployment,
+		deployment,
 		clock: world.clock,
 		receipts: fixtureReceipts(world),
 		timer: world.timer,

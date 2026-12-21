@@ -1,4 +1,4 @@
-import { useApp } from "../../app/context"
+import { useApp, usePageOffers } from "../../app/context"
 import { type BatchRun, type BridgeMachine, pickAmount, readyChunk } from "../../data/bridge-machine"
 import { CLAIMS_PER_TX } from "../../target"
 import { type BatchStage, batchStage, batchSteps, bridgeView } from "../../data/model"
@@ -272,6 +272,7 @@ function PendingClaim() {
 /** A bridge of several notes: every proof, one Ethereum transaction, then one claim, each note shown as it stands. */
 export function BatchFlight() {
 	const { bridge } = useApp()
+	const page = usePageOffers()
 	const m = bridge.machine
 	const stage = batchStage(m)
 	const batch = m.batch
@@ -279,7 +280,7 @@ export function BatchFlight() {
 	return (
 		<div className="grid gap-4" data-testid="batch">
 			<Stepper steps={batchSteps(m)} label="Bridge steps" />
-			<NoticeLog lines={bridgeView(m).log} />
+			<NoticeLog lines={bridgeView(m, page).log} />
 			{!batch.running && bridge.screen.actions.includes("claim") && readyChunk(batch.picks, CLAIMS_PER_TX).length > 0 ? (
 				<WrongNetwork then="claim" />
 			) : null}
@@ -300,7 +301,7 @@ export function BatchFlight() {
 export function InFlight() {
 	const { bridge, go } = useApp()
 	const m = bridge.machine
-	const view = bridgeView(m)
+	const view = bridgeView(m, usePageOffers())
 	const label = bridge.subject?.note?.label
 	return (
 		<div className="grid gap-4">

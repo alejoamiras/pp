@@ -13,8 +13,8 @@ import {
 } from "react"
 import type { Address, Hash } from "viem"
 import { dispatchRefusal, guardAztec, type Refusal } from "../data/actions"
-import type { AztecAction } from "../data/capabilities"
-import type { UiCode } from "../data/errors"
+import { type AztecAction, pageOffers } from "../data/capabilities"
+import { type PageOffers, pageMessageOf, type UiCode } from "../data/errors"
 import { bridgeFinished } from "../data/model"
 import { holdsOf } from "../data/reconcile"
 import { createSendLock } from "../data/send-lock"
@@ -81,6 +81,18 @@ export function useApp(): App {
 	const app = useContext(AppContext)
 	if (!app) throw new Error("useApp outside AppProvider")
 	return app
+}
+
+/** What this build's page offers of the actions its sentences name (`pageOffers`). */
+export function usePageOffers(): PageOffers {
+	const { source } = useApp()
+	return useMemo(() => pageOffers(source.deployment), [source.deployment])
+}
+
+/** A code's sentence on this build's page (`pageMessageOf`): how a component words a code it holds. */
+export function usePageMessage(): (code: UiCode) => string {
+	const page = usePageOffers()
+	return useCallback((code: UiCode) => pageMessageOf(code, page), [page])
 }
 
 /** The Aztec side: the connection, kept in the live store, and the port behind the grant. */

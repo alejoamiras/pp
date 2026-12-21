@@ -65,11 +65,17 @@ test("claims a bridged note with an S1 the page sealed to the stack's enclave si
 	const form = await openForm(page, note.commitment, plainAmount(note.value / 2n, s.decimals))
 	await form.getByRole("button", { name: "Bridge to Aztec" }).click()
 	await expect(screen).toHaveAttribute("data-step", "claimable", { timeout: WAIT.mined + WAIT.claimable })
+	const beforeClaim = posts.length
 	await screen.getByRole("button", { name: "Claim on Aztec" }).click()
 	await expect(screen).toHaveAttribute("data-step", "claimed", { timeout: WAIT.claimed })
 
-	// The page asked the front for the enclave's key, then sent it the request sealed, and nothing else.
-	expect(posts).toEqual([
+	// Before the claim, the page only asked the front for the enclave's key: at each recipient check and again right
+	// before the Ethereum spend, so at least twice, and sent it nothing sealed.
+	const bridging = posts.slice(0, beforeClaim)
+	expect(bridging.length).toBeGreaterThanOrEqual(2)
+	expect(bridging.filter((p) => p.method !== "getAttestation" || p.keys.join() !== "method")).toEqual([])
+	// The claim asked the front for the key, then sent it the request sealed, and nothing else.
+	expect(posts.slice(beforeClaim)).toEqual([
 		{ method: "getAttestation", keys: ["method"] },
 		{ method: "encrypted", keys: ["method", "payload"] },
 	])

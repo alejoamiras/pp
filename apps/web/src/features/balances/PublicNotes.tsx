@@ -1,4 +1,5 @@
 import { useApp } from "../../app/context"
+import { offersExits } from "../../data/capabilities"
 import { usePublicNotes, usePublicNotesCut } from "../../app/queries"
 import { pendingDelta, pendingPublicNotes } from "../../data/pending"
 import type { LabelBalance } from "../../data/ports"
@@ -12,6 +13,9 @@ const CAP = "text-cap font-bold tracking-[0.06em] text-ink-3 uppercase"
 /** The section's one line: what public notes can do, and their way out. */
 export const PUBLIC_NOTES_LINE =
 	"Usable on Aztec, but not through the protected exit to Ethereum; Unshield moves it back to your public balance."
+
+/** The same line on a page that offers no exit, which names none. */
+const PUBLIC_NOTES_LINE_NO_EXITS = "Usable on Aztec; Unshield moves it back to your public balance."
 
 /** One label's public notes. Unshield is its only action: no protected spend can select these notes. */
 function PublicNoteRow({ balance, onUnshield }: { balance: LabelBalance; onUnshield(label: bigint): void }) {
@@ -71,7 +75,7 @@ function PublicNotesTotal({ account, rows }: { account: AztecAddress; rows: read
  * or drops the token's scopes together.
  */
 export function PublicNotes({ account, onUnshield }: { account: AztecAddress; onUnshield(label: bigint): void }) {
-	const { aztec, refusal, tx } = useApp()
+	const { aztec, refusal, tx, source } = useApp()
 	const refused = refusal("publicNotes") !== null
 	const notes = usePublicNotes(aztec, account, !refused)
 	const cut = usePublicNotesCut(aztec, account, !refused)
@@ -97,7 +101,7 @@ export function PublicNotes({ account, onUnshield }: { account: AztecAddress; on
 				<p className={CAP}>Public notes</p>
 				<PublicNotesTotal account={account} rows={rows} />
 			</div>
-			<p className="text-xs text-ink-3">{PUBLIC_NOTES_LINE}</p>
+			<p className="text-xs text-ink-3">{offersExits(source.deployment) ? PUBLIC_NOTES_LINE : PUBLIC_NOTES_LINE_NO_EXITS}</p>
 			{cut ? (
 				<Callout tone="bad" title="Not every label is listed">
 					This account holds more labels of public notes than this page can read, so some may be missing here and from the total.

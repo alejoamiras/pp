@@ -1,13 +1,14 @@
 import { selectBridgeNotes } from "@pp/bridge-core/batch"
 import { useEffect, useRef, useState } from "react"
 import { type Address, isAddressEqual } from "viem"
-import { useApp } from "../../app/context"
+import { useApp, usePageMessage, usePageOffers } from "../../app/context"
 import { type Live, useLive } from "../../app/live"
 import { useBridgeable } from "../../app/useBridgeable"
 import type { BridgeSubject, Preview } from "../../app/useBridgeFlow"
 import type { PoolNoteView } from "../../data/stack-types"
 import type { Bridgeable } from "../../data/bridge-driver"
 import type { BridgeMachine } from "../../data/bridge-machine"
+import { offersExits, offersLabelSpends } from "../../data/capabilities"
 import { chainName } from "../../data/chain"
 import { codeOf, messageOf, type UiCode } from "../../data/errors"
 import { bridgeView } from "../../data/model"
@@ -60,6 +61,7 @@ function SenderPaysGas() {
 /** Says who signs the spend; a local-stack build may offer its dev account in place of a second wallet account. */
 function SenderCheck({ now, sender }: { now: Live; sender: Address | null }) {
 	const { source, live } = useApp()
+	const say = usePageMessage()
 	const demo = source.l1.demo
 	const [refused, setRefused] = useState<UiCode | null>(null)
 	const mounted = useRef(true)
@@ -96,7 +98,7 @@ function SenderCheck({ now, sender }: { now: Live; sender: Address | null }) {
 			{demo ? (
 				<span className="mt-2 flex flex-wrap items-center gap-2">
 					<ActionButton onClick={chooseDemo}>Send from the local dev account</ActionButton>
-					{refused ? <span>{messageOf(refused)}</span> : null}
+					{refused ? <span>{say(refused)}</span> : null}
 				</span>
 			) : (
 				<span className="mt-2 block">
@@ -110,22 +112,41 @@ function SenderCheck({ now, sender }: { now: Live; sender: Address | null }) {
 /** What both live forms share: the recipient check, the sender, why Submit is closed, and the live recipient Submit uses. */
 function useFormGate() {
 	const { bridge, live, source, aztecAccount: recipient, refusal } = useApp()
+	const page = usePageOffers()
 	const now = useLive(live)
 	const m = bridge.machine
 	useAutoPreflight(m, recipient, now.epoch)
 	const claim = refusal("claim")
 	const sender = senderOf(now, source.l1.demo?.address)
 	const block = claim !== null ? messageOf(claim) : submitBlock(now, sender, m, source.deployment.chainId, recipient)
-	return { m, now, sender, block, recipient, actions: bridge.screen.actions, lastNotice: bridgeView(m).log.at(-1) }
+	return { m, now, sender, block, recipient, actions: bridge.screen.actions, lastNotice: bridgeView(m, page).log.at(-1) }
 }
 
 type Gate = ReturnType<typeof useFormGate>
+
+/**
+ * On a page that offers no way back out of Aztec, what it can't do with the funds once bridged, said before the spend:
+ * no exit, and on a page that refuses Send and Unshield, neither of those.
+ */
+function NoWayBack() {
+	const { deployment } = useApp().source
+	if (offersExits(deployment)) return null
+	const more = offersLabelSpends(deployment) ? "" : ", send them or unshield them"
+	return (
+		<Callout tone="attn" title="Bridged funds stay on Aztec">
+			<span data-testid="no-way-back">
+				This page can't move funds from Aztec back to Ethereum{more}. Once bridged, they stay in your Aztec wallet.
+			</span>
+		</Callout>
+	)
+}
 
 /** A stop the form is live after, with only the live actions the screen allows, then the last notice and Submit. */
 function SubmitArea({ gate, prompt, onSubmit }: { gate: Gate; prompt: string | undefined; onSubmit(): void }) {
 	const { m, block, actions, lastNotice } = gate
 	return (
 		<>
+			<NoWayBack />
 			{m.failure ? <FailureCallout failure={m.failure} actions={actions} /> : null}
 			{lastNotice ? (
 				<Callout tone="attn" role="status">
@@ -322,11 +343,12 @@ function snapshotOf(s: BridgeSubject | null): { amount: bigint | null; preview: 
  */
 export function FrozenForm() {
 	const { bridge, source } = useApp()
+	const page = usePageOffers()
 	const { subject, machine: m, screen } = bridge
 	const { decimals, symbol } = source.deployment
 	const { amount, preview } = snapshotOf(subject)
 	const stopped = screen.mode === "frozen" && screen.view === "failure"
-	const lastNotice = stopped ? bridgeView(m).log.at(-1) : undefined
+	const lastNotice = stopped ? bridgeView(m, page).log.at(-1) : undefined
 	return (
 		<div className="grid gap-4" data-testid="bridge-form" data-phase={m.phase}>
 			<Field

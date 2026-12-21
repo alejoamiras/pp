@@ -84,7 +84,8 @@ describe("a deployment whose wallet discovery is pinned", () => {
 		const pinned = stageManifest("2e", { ...T, claimS1: true, pin: PIN_POLICY })
 		const kept = [A[0], emit]
 		const pins = [fn(T.token, "store_discovery_pin"), fn(T.token, "discovery_pin")]
-		expect(pinned).toEqual(manifest([...kept, PUBLIC, ...C], [...kept, ...C], [events], [...publicNoteViews, ...pins]))
+		const payable = C.filter((s) => s.function !== "open_request")
+		expect(pinned).toEqual(manifest([...kept, PUBLIC, ...payable], [...kept, ...payable], [events], [...publicNoteViews, ...pins]))
 		expect(JSON.stringify(stageManifest("2e", { ...T, claimS1: true }))).not.toMatch(/discovery_pin/)
 	})
 })
