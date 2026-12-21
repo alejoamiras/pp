@@ -75,13 +75,14 @@ Test: `bun run --cwd packages/tee-policy test` (Vitest on Bun; real Barretenberg
 
 **Fixtures.** `fixtures/<name>.json` holds one recording: a request a local stack produced and the verdict the
 policy must give it (`accepted`, or `refused` with a code from `./refusals`). `RECORDINGS` lists every one, and
-`PENDING` the ones not made yet: each needs an S1 in its transaction, which no token emits yet.
+`PENDING` the ones not made yet, each waiting for a call the stack's kits cannot build yet.
 `bun run --cwd packages/tee-policy fixtures:check` (part of `test`) checks offline that each file is the canonical
 form of a recording that parses, matches its listed method and verdict, and whose spends' `binder.nhkM` are fixture
 accounts' keys (derived from public seeds); that a settle request's effect, anchor and registration headers fold to
 the archive root it names, and each spend's creating effect to its anchor; and that every listed recording is a file
 or pending, never both. A refused recording may break only the hint its rule names. No other value is scanned for
 keys, `asp.liveness` included: recordings are made only on the local stack with fixture accounts. It then replays
-each settle recording through `checkSettle`, which must give the recorded verdict and code, so S1's contents and the
-L1→L2 leaves are checked through the policy itself; a `signValidity` recording fails until that method exists. Once
-`S1_EMITTED` (`fixtures/pending.ts`) is set, every name still pending fails too.
+each recording through the policy itself, `checkValidity` or `checkSettle` by its method, which must give the
+recorded verdict and code, so S1's contents and the L1→L2 leaves are checked too. `bun run --cwd packages/bridge-core
+record-fixtures` makes the recordings on the experimental generation's local stack, and writes a file only once this
+check finds no problem in it.

@@ -1,11 +1,14 @@
 /**
- * `bun run record-fixtures`: records the policy's fixtures from the local stack that `PP_STACK_MANIFEST` names, into
- * `packages/tee-policy/fixtures/`. Every recording needs an S1 in its transaction, which no token emits yet, so it
- * records none: it checks that the stack is the local chain's, names what is pending and writes nothing.
+ * `bun run record-fixtures`: records the policy's fixtures into `packages/tee-policy/fixtures/` by running
+ * `policy.record.test.ts` on the local stack `PP_STACK_MANIFEST` names, which must be the experimental generation's,
+ * or else on one `with-stack.ts` boots and stops for this run.
  */
+import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
-import { PENDING } from "@pp/tee-policy/fixtures"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { parseStackManifest, type StackManifest } from "../src/stack-manifest"
+import { stackTestsArgv } from "./stack-tests"
 
 const LOCAL_CHAIN_ID = 31337
 
@@ -22,6 +25,9 @@ export function localStack(path: string | undefined): StackManifest {
 }
 
 if (import.meta.main) {
-	localStack(process.env.PP_STACK_MANIFEST)
-	console.log(`nothing recorded: ${PENDING.length} recordings wait for a token that emits S1 (${PENDING.join(", ")})`)
+	const attached = process.env.PP_STACK_MANIFEST
+	if (attached) localStack(attached)
+	const [cmd, ...args] = stackTestsArgv(["--experimental", "--config", "vitest.record.config.ts"], Boolean(attached))
+	const env = { ...process.env, PP_RECORD_FIXTURES: "1" }
+	process.exit(spawnSync(cmd!, args, { cwd: join(dirname(fileURLToPath(import.meta.url)), ".."), stdio: "inherit", env }).status ?? 1)
 }

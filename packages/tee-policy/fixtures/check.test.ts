@@ -1,17 +1,19 @@
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { ARCHIVE_HEIGHT } from "@aztec-labs/constants"
+import { type ContractArtifact, loadContractArtifact } from "@aztec-labs/stdlib/abi"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { GrumpkinScalar } from "@aztec-labs/foundation/curves/grumpkin"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
 import { MAX_DEPTH } from "@pp/bridge-spec"
 import { describe, expect, it } from "vitest"
-import type { SettleRequestV2 } from "../src/policy-signer"
-import type { SettleRefusal } from "../src/refusals"
+import type { SettleRequestV2, ValidityRequestV1 } from "../src/policy-signer"
+import type { SettleRefusal, ValidityRefusal } from "../src/refusals"
 import { LABEL_PATH_MAX_SIBLINGS } from "../src/requests"
 import { fixtureNhkMs } from "./accounts"
-import { canonicalText, fileProblems, foreignKeys, listProblems, pendingProblems, replayProblems, settleHintProblems } from "./check"
-import { PENDING, S1_EMITTED } from "./pending"
+import { canonicalText, fileProblems, foreignKeys, listProblems, replayProblems, settleHintProblems } from "./check"
+import { PENDING } from "./pending"
+import { ragequitWorld } from "./ragequit-world"
 import { type Recording, RECORDINGS, type RecordingSpec } from "./schema"
 import { SYNTHETIC_CORE, settleWorld } from "./synthetic"
 
@@ -27,19 +29,29 @@ const bump = (path: readonly Fr[]) => [path[0]!.add(Fr.ONE), ...path.slice(1)] a
 
 const SPEC: RecordingSpec = { name: "s2-exit-private", method: "cosignSettle", expect: "accepted" }
 
+const artifact = (path: string): ContractArtifact =>
+	loadContractArtifact(JSON.parse(readFileSync(new URL(`../../../contracts/bridge/aztec/${path}`, import.meta.url), "utf8")))
+
+/** A ragequit request of fixture account 0's note that `checkValidity` accepts, from the synthetic ragequit world. */
+const validityRequest = async (): Promise<ValidityRequestV1> =>
+	(
+		await ragequitWorld({
+			hub: artifact("token_bridge_hub/target/token_bridge_hub_contract-TokenBridgeHub.json"),
+			token: artifact("labelled_token/target/labelled_token-LabelledToken.json"),
+		})
+	).request
+
 describe("fixtures:check", () => {
 	// With no recording made, this checks the list alone; the title says so rather than "passes the fixtures".
 	it(`checks and replays the ${FILES.length} committed recordings; ${PENDING.length} of ${RECORDINGS.length} are pending`, async () => {
-		console.info(
-			`fixtures:check: ${FILES.length} recorded, ${PENDING.length} of ${RECORDINGS.length} pending, S1_EMITTED=${S1_EMITTED}`,
-		)
+		console.info(`fixtures:check: ${FILES.length} recorded, ${PENDING.length} of ${RECORDINGS.length} pending`)
 		const problems = await Promise.all(FILES.map((f) => fileProblems(f.slice(0, -5), readFileSync(join(DIR, f), "utf8"), RECORDINGS)))
 		const listed = listProblems(
 			FILES.map((f) => f.slice(0, -5)),
 			PENDING,
 			RECORDINGS,
 		)
-		expect([...problems.flat(), ...listed, ...pendingProblems(PENDING, S1_EMITTED)]).toEqual([])
+		expect([...problems.flat(), ...listed]).toEqual([])
 	})
 
 	it("replays a settle recording through checkSettle: its verdict and rule must be the policy's", async () => {
@@ -58,18 +70,31 @@ describe("fixtures:check", () => {
 		expect(await replayProblems(settle(elsewhere, { expect: "refused", rule: "S2_NULLIFIERS" }))).toEqual([
 			"s2-replayed expects S2_NULLIFIERS, checkSettle refused it with S2_ANCHOR",
 		])
-		const validity = { name: "s1-replayed", method: "signValidity", expect: "accepted", request: {} } as Recording
-		expect(await replayProblems(validity)).toEqual(["s1-replayed cannot replay: no signValidity implementation exists yet"])
 	})
 
-	it("fails every name still pending once S1_EMITTED is set, and none before", () => {
-		const [a, b] = RECORDINGS.map((r) => r.name) as [string, string]
-		expect(pendingProblems([a, b], false)).toEqual([])
-		expect(pendingProblems([], true)).toEqual([])
-		expect(pendingProblems([a, b], true)).toEqual([
-			`${a} is still pending, but a token emits S1`,
-			`${b} is still pending, but a token emits S1`,
+	it("replays a validity recording through checkValidity: its verdict and rule must be the policy's", async () => {
+		const good = await validityRequest()
+		const validity = (request: ValidityRequestV1, verdict: { expect: "accepted" } | { expect: "refused"; rule: ValidityRefusal }) =>
+			({ name: "s1-replayed", method: "signValidity", ...verdict, request }) as Recording
+		const misfit: ValidityRequestV1 = { ...good, kind: "claims" }
+		expect(await replayProblems(validity(good, { expect: "accepted" }))).toEqual([])
+		expect(await replayProblems(validity(misfit, { expect: "refused", rule: "S1_KIND_PARTS" }))).toEqual([])
+		expect(await replayProblems(validity(good, { expect: "refused", rule: "S1_KIND_PARTS" }))).toEqual([
+			"s1-replayed expects S1_KIND_PARTS, checkValidity accepted it",
 		])
+		expect(await replayProblems(validity(misfit, { expect: "accepted" }))).toEqual([
+			"s1-replayed expects acceptance, checkValidity refused it with S1_KIND_PARTS",
+		])
+	})
+
+	it("finds no problem in a validity recording of a fixture account's spend, and counts a foreign spend key", async () => {
+		const spec: RecordingSpec = { name: "s1-ragequit", method: "signValidity", expect: "accepted" }
+		const request = await validityRequest()
+		const text = await canonicalText({ ...spec, request })
+		expect(await fileProblems(spec.name, text, [spec])).toEqual([])
+		const foreign = request.spends.map((s) => ({ ...s, binder: { ...s.binder, nhkM: GrumpkinScalar.random() } }))
+		const problems = await fileProblems(spec.name, await canonicalText({ ...spec, request: { ...request, spends: foreign } }), [spec])
+		expect(problems).toContain("s1-ragequit carries 1 spend key(s) of no fixture account")
 	})
 
 	it("parses a settle recording back to itself, and finds no problem in one whose hints fold to its root", async () => {

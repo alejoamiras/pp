@@ -12,7 +12,6 @@ import { deriveMasterNullifierHidingSecretKey } from "@aztec-labs/stdlib/keys"
 import type { NoteDao } from "@aztec-labs/stdlib/note"
 import { type BlockHeader, type TxHash, TxStatus } from "@aztec-labs/stdlib/tx"
 import { waitForTx } from "@aztec-labs/aztec.js/node"
-import { deriveNuloAccountKeys } from "@nulo-sh/wallet-crypto"
 import { noteHashNonce, uniqueNoteHash } from "@pp/bridge-spec/aztec/notes"
 import { spendNullifier } from "@pp/tee-policy/binder"
 import { siloedLabelledNote } from "@pp/tee-policy/notes"
@@ -69,7 +68,7 @@ import { labelledTokenArtifact } from "../../../../src/artifacts"
 import { rollupEndpointsOf } from "../../../../src/generation-bindings"
 import { withOneOutputSeed } from "../../../../src/output-seed"
 import { memoryStore } from "../../../../src/test/client-fakes"
-import { type Account, type Device, fundedIndex, oweBeats, send } from "./actors"
+import { type Account, type Device, fundedIndex, type Holder, oweBeats, send } from "./actors"
 import { type exitKit, oneTransaction, type RagequitPart } from "./exit-kit"
 import type { AttachedStack } from "./stack"
 
@@ -341,7 +340,13 @@ async function claimTx(k: Kit, signer: ValiditySigner, b: Omit<Bridged, "receipt
 /**
  * `k.bridged`'s notes, to `to` or a fresh account, claimed as {@link claimBridgedWithS1} claims them.
  */
-export async function claimedWithS1(k: Kit, signer: ValiditySigner, deposit: bigint, values: readonly bigint[], to?: Account) {
+export async function claimedWithS1<H extends Holder = Account>(
+	k: Kit,
+	signer: ValiditySigner,
+	deposit: bigint,
+	values: readonly bigint[],
+	to?: H,
+) {
 	return claimBridgedWithS1(k, signer, await k.bridged(deposit, values, to))
 }
 
@@ -349,7 +354,7 @@ export async function claimedWithS1(k: Kit, signer: ValiditySigner, deposit: big
  * `b`'s receipts claimed in transactions of up to three claims, each publishing `signer`'s S1 for it. Each simulation's
  * outputs must be its request's (claim i mints output i under the transaction's seed), or the case fails.
  */
-export async function claimBridgedWithS1(k: Kit, signer: ValiditySigner, b: Bridged) {
+export async function claimBridgedWithS1<B extends Bridged>(k: Kit, signer: ValiditySigner, b: B) {
 	const { receipts, ...rest } = b
 	const txs: Awaited<ReturnType<typeof claimTx>>[] = []
 	for (let i = 0; i < receipts.length; i += CALLS_PER_TX) txs.push(await claimTx(k, signer, rest, receipts.slice(i, i + CALLS_PER_TX)))
@@ -366,7 +371,7 @@ type DebugNotes = {
  * path has (PXE 6.0 lists no notes to a wallet's caller, and the token's utilities return values only). Re-check
  * `pxe.debug.getNotes` and `NoteDao`'s fields on every `@aztec-labs` bump.
  */
-export async function rediscovered(dev: Device, holder: Account): Promise<StoredNote[]> {
+export async function rediscovered(dev: Device, holder: Holder): Promise<StoredNote[]> {
 	const slot = labelledTokenArtifact.storageLayout.private_balances?.slot
 	if (!slot) throw new Error("the token's artifact names no private_balances slot")
 	const debug = (dev.wallet as unknown as { pxe: { debug: DebugNotes } }).pxe.debug
@@ -400,9 +405,7 @@ async function uniqueIn(node: CreationNode, s: StoredNote, token: AztecAddress):
 }
 
 /** `holder`'s master nullifier hiding key, which binds each of its spends. */
-async function nhkMOf(holder: Account) {
-	return deriveMasterNullifierHidingSecretKey((await deriveNuloAccountKeys(Fr.fromHexString(holder.secret))).secretKey)
-}
+const nhkMOf = (holder: Holder) => deriveMasterNullifierHidingSecretKey(holder.secretKey)
 
 /**
  * The stored notes a simulated transaction spends, each with its creation proven at `anchor`. A note is spent when its
@@ -410,7 +413,7 @@ async function nhkMOf(holder: Account) {
  */
 export async function spentNotes(
 	k: Kit,
-	holder: Account,
+	holder: Holder,
 	notes: readonly StoredNote[],
 	simulation: Simulation,
 	anchor: BlockHeader,
@@ -440,7 +443,7 @@ type Simulation = { publicInputs: { getNonEmptyNullifiers(): Fr[] } }
 export { effectsOf }
 
 /** A ragequit of `notes` held by `holder`: one exit message to `payee` per part, in order. */
-type RagequitOf = { holder: Account; notes: readonly StoredNote[]; payee: Address; parts: readonly RagequitPart[] }
+type RagequitOf = { holder: Holder; notes: readonly StoredNote[]; payee: Address; parts: readonly RagequitPart[] }
 
 const ragequitExits = (payee: Address, parts: readonly RagequitPart[]): ExitEntry[] =>
 	parts.map((p) => ({ kind: "ragequit", payee, parts: [{ label: new Fr(p.label), amount: p.amount }] }))
@@ -498,7 +501,7 @@ export async function ragequitWithoutS1(k: Kit, base: ValidityRequestV1, o: Rage
 export async function ragequitWithS1(
 	k: Kit,
 	signer: ValiditySigner,
-	o: { holder: Account; notes: readonly StoredNote[]; label: bigint; payee: Address; amounts: readonly bigint[]; dev?: Device },
+	o: { holder: Holder; notes: readonly StoredNote[]; label: bigint; payee: Address; amounts: readonly bigint[]; dev?: Device },
 ) {
 	const dev = o.dev ?? k.dev()
 	const { request, calls, token, anchor, node, link, spends, parts, outputs } = await ragequitRequestOf(k, {
