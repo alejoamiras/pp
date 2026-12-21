@@ -93,6 +93,8 @@ function manualTimer() {
 		clear: (id: unknown) => {
 			armed.delete(id as number)
 		},
+		/** How many deadlines are set and not yet cleared or fired. */
+		armed: () => armed.size,
 		advance(ms: number) {
 			now += ms
 			for (const [id, t] of [...armed]) {
@@ -421,6 +423,7 @@ describe("the send slot", { timeout: 30_000 }, () => {
 		const receipt = h.hold("receipt")
 		const first = h.send(ordinary, { wait: { interval: 0.001 } })
 		await h.reached("receipt")
+		expect(h.timer.armed()).toBe(0)
 		h.timer.advance(SEND_DEADLINE_MS / 2)
 		const prove = h.hold("prove")
 		const next = h.send(ordinary)
@@ -436,6 +439,19 @@ describe("the send slot", { timeout: 30_000 }, () => {
 		prove()
 		expect(await Promise.all([next, waiting])).toEqual([SENT, SENT])
 		expect(h.submitted()).toEqual([3, 3])
+	})
+
+	it("ignores a deadline that fires after its holder freed the slot", async () => {
+		const deadlines: (() => void)[] = []
+		const slot = new SendSlot({ set: (fire) => deadlines.push(fire), clear: () => {} })
+		const first = await slot.acquire()
+		slot.release(first)
+		const second = await slot.acquire()
+		const waiting = slot.acquire()
+		deadlines[0]!()
+		expect([first.dead, second.dead, slot.live()]).toEqual([false, false, second])
+		slot.release(second)
+		await expect(waiting).resolves.toMatchObject({ dead: false })
 	})
 
 	it("refuses a ninth waiting send at once, and sends the eight", async () => {

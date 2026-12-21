@@ -44,8 +44,9 @@ export async function payloadScope(payload: ExecutionPayload, hub: AztecAddress)
 
 /**
  * The hub public function `call` runs, once its calldata decodes: it matches its committed hash, starts with a selector
- * below 2^32 of one of the hub's public functions, and its arguments are exactly that function's ABI shape. The SDK
- * hands an empty calldata for a hash it holds none for, which never decodes. `undefined` for anything else.
+ * below 2^32 of one of the hub's public functions, and its arguments are exactly that function's ABI shape, decoded
+ * under the SDK's rules (an address argument keeps its low 160 bits). The SDK hands an empty calldata for a hash it
+ * holds none for, which never decodes. `undefined` for anything else.
  */
 export async function hubPublicCall(call: PublicCallRequestWithCalldata): Promise<string | undefined> {
 	const { request, calldata } = call
