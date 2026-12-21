@@ -96,6 +96,16 @@ const VALID: Record<(typeof DETAIL_FIELDS)[number], (v: unknown) => boolean> = {
 	nullifier: (v) => typeof v === "bigint" && v >= 0n && v < BN254_P,
 }
 
+/** Each allowed field read once: a getter cannot show the check one value and the error another. */
+function snapshot(given: BridgeClientErrorDetail): BridgeClientErrorDetail {
+	const detail: BridgeClientErrorDetail = {}
+	for (const k of DETAIL_FIELDS) {
+		const v = given[k]
+		if (v !== undefined) Object.assign(detail, { [k]: v })
+	}
+	return detail
+}
+
 function assertValid(code: unknown, detail: BridgeClientErrorDetail): void {
 	if (!oneOf(ERROR_CODES)(code)) throw new TypeError("BridgeClientError.code must be a known code")
 	for (const k of DETAIL_FIELDS)
@@ -117,7 +127,8 @@ export class BridgeClientError extends Error {
 	readonly l1TxHash?: Hash
 	declare readonly nullifier?: bigint
 
-	constructor(code: BridgeClientErrorCode, detail: BridgeClientErrorDetail = {}) {
+	constructor(code: BridgeClientErrorCode, given: BridgeClientErrorDetail = {}) {
+		const detail = snapshot(given)
 		assertValid(code, detail)
 		const parts = SHOWN.filter((k) => detail[k] !== undefined).map((k) => `${k}=${String(detail[k])}`)
 		super(parts.length === 0 ? code : `${code} (${parts.join(", ")})`)
@@ -128,12 +139,13 @@ export class BridgeClientError extends Error {
 	}
 }
 
-/** A copy built only from the fields this type allows, each re-validated; anything else on `e` is dropped. */
+/**
+ * A copy built only from the fields this type allows, each read once and re-validated; anything else
+ * on `e` is dropped, and a field that fails its rule or throws when read gives `RPC_FAILED`.
+ */
 export function rebuildError(e: BridgeClientError): BridgeClientError {
-	const detail: BridgeClientErrorDetail = {}
-	for (const k of DETAIL_FIELDS) if (e[k] !== undefined) Object.assign(detail, { [k]: e[k] })
 	try {
-		return new BridgeClientError(e.code, detail)
+		return new BridgeClientError(e.code, e)
 	} catch {
 		return new BridgeClientError("RPC_FAILED", { source: "BridgeClientError" })
 	}

@@ -76,7 +76,7 @@ export const contextOf = async <C extends SubmitContext>(ctx: C | (() => Promise
 	typeof ctx === "function" ? (ctx as () => Promise<C>)() : ctx
 
 // The proof's own nullifier, never the metadata field: checks have tied the two together by now.
-const intentOf = (s: PreparedBridgeSpend): Intent => ({
+export const intentOf = (s: PreparedBridgeSpend): Intent => ({
 	nullifier: s.proof.pubSignals[0]?.[0] as bigint,
 	recipient: s.recipient.toString(),
 	amount: s.amount,
@@ -206,7 +206,7 @@ export async function freshness(run: Run, s: PreparedBridgeSpend): Promise<Fresh
 		if (stale) return { kind: "stale", stale }
 		const reverted = contractRevert(e)
 		if (data === undefined && !reverted) throw e
-		const receipt = outcome(await resolveFor(run, s, false), s.nullifier)
+		const receipt = outcome(await resolveFor(run, s, false), intentOf(s).nullifier)
 		if (receipt) return { kind: "done", receipt }
 		throw new BridgeClientError("SIMULATION_REVERTED", reverted ?? {})
 	}
@@ -305,7 +305,7 @@ async function placeAll(run: Run, planned: readonly Planned[], out: Outbound, ha
 		// From here a transaction is mined, so a failed read carries its hash, never RPC_FAILED.
 		const resolved = await resolveFor(run, p.spend, succeeded, receipt.blockNumber).catch(() => null)
 		if (!resolved) return unplaced(p.spend)
-		const done = outcome(resolved, p.spend.nullifier, hash)
+		const done = outcome(resolved, intentOf(p.spend).nullifier, hash)
 		if (done) return done
 		if (!own) return afterSendFailure(run, p.spend, hash, receipt.blockNumber)
 		throw new BridgeClientError("REVERTED", { ...(await causeOf(i)), l1TxHash: hash })
