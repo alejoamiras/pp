@@ -5,6 +5,7 @@ import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { MAX_SETTLES, MULTICALL3 } from "@pp/bridge-core/batch"
 import type { ExitStatus, ExitTicket, SettleOutcome } from "../../data/stack-types"
 import { BridgeFailure, messageOf, ProviderError } from "../../data/errors"
+import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import type { ExitPort, ExitView } from "../../data/ports"
 import { shortHex } from "../../ui"
@@ -599,33 +600,39 @@ const fact = (term: string) => allReview().getByText(term).nextElementSibling?.t
 const owned = (n: number): Spec[] => Array.from({ length: n }, (_, i) => ({ payee: ACCOUNTS.owner, amount: BigInt(i + 1) }))
 
 describe("collect all", () => {
-	// Fails if a page that bundles no exit co-signer offers a Collect that could only fail at its confirm.
-	test("a page with no exit co-signer lists ready exits but closes Collect and Collect all up front, saying where to collect", async () => {
+	// Fails if a page that refuses exits offers a Collect that could only fail at its confirm, or promises a collect.
+	test.each([
+		{ build: "no exit co-signer", patch: { noExitCosigner: true as const } },
+		{ build: "a pin that refuses exits", patch: { pin: PIN_POLICY } },
+	])("a page with $build lists exits but closes Collect and Collect all up front, and promises no collect", async ({ patch }) => {
 		const settle = vi.fn()
 		const settleBatch = vi.fn()
+		const status: ExitStatus[] = ["ready", "ready", "proving"]
 		const views = (d: { id: string; token: ExitTicket["token"] }): ExitView[] =>
-			[0, 1].map((i) => ({
+			status.map((s, i) => ({
 				key: { deployment: d.id, l2TxHash: L2_TX, messageIndexInTx: i },
 				ticket: { kind: "public", token: d.token, payee: ACCOUNTS.owner, amount: 1n, l2TxHash: L2_TX, messageIndexInTx: i },
-				status: "ready",
+				status: s,
 			}))
 		const app = renderApp({
 			patch: (s) => ({
 				...s,
-				deployment: { ...s.deployment, noExitCosigner: true },
+				deployment: { ...s.deployment, ...patch },
 				exits: withViews({ tickets: async () => views(s.deployment), settle, settleBatch }),
 			}),
 		})
 		await app.user.click(screen.getByRole("button", { name: "Exits" }))
-		await waitFor(() => expect(screen.getAllByTestId("exit-row")).toHaveLength(2))
 		const reason = messageOf("COSIGNER_MISSING")
-		const closed = [...screen.getAllByRole("button", { name: "Collect on Ethereum" }), screen.getByTestId("collect-all")]
-		expect(closed).toHaveLength(3)
+		await waitFor(() => expect(screen.getAllByRole("button", { name: "Collect on Ethereum" })).toHaveLength(2))
+		const closed = [...screen.getAllByRole("button", { name: "Collect on Ethereum" }), await screen.findByTestId("collect-all")]
 		for (const button of closed) {
 			expect((button as HTMLButtonElement).disabled).toBe(true)
 			expect(document.getElementById(button.getAttribute("aria-describedby") ?? "")?.textContent).toBe(reason)
 		}
-		expect(screen.queryByText("Collecting sends one Ethereum transaction from your selected account.")).toBeNull()
+		const proving = screen.getAllByTestId("exit-row").find((r) => r.dataset.status === "proving") as HTMLElement
+		within(proving).getByText(reason)
+		expect(screen.queryByText(/collected once its epoch is proven|Collecting sends one Ethereum transaction/)).toBeNull()
+		screen.getByText("This page offers no withdrawals to Ethereum. Exits made elsewhere that pay you show here.")
 		expect(settle).not.toHaveBeenCalled()
 		expect(settleBatch).not.toHaveBeenCalled()
 	})

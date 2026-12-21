@@ -143,6 +143,9 @@ const EXITS: ReadonlySet<AztecAction> = new Set(["ragequit", "exitPublic", "exit
 export const buildRefusal = (action: AztecAction, t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): BuildRefusal | undefined =>
 	t.pin?.refused[action] ?? (t.noExitCosigner && EXITS.has(action) ? "EXITS_UNAVAILABLE" : undefined)
 
+/** Whether the build offers exits at all: refused together, by its pin or for want of an exit co-signer, never one by one. */
+export const offersExits = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): boolean => buildRefusal("exitPublic", t) === undefined
+
 function actionsOf(stage: Stage): AztecAction[] {
 	return (Object.keys(ACTIONS) as AztecAction[]).filter((a) => inStage(a, stage))
 }

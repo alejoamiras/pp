@@ -9,7 +9,7 @@ import { accountName } from "../../data/wallet/types"
 import { inputPrompt, isAztecPoint, parseAmount, parseAztecAddress, parsePayee } from "../../data/parse"
 import { bindAztecSend } from "../../data/sends"
 import type { AztecSendHooks, Deployment, LabelBalance, Sent } from "../../data/ports"
-import { type AztecAction, buildRefusal } from "../../data/capabilities"
+import { type AztecAction, offersExits } from "../../data/capabilities"
 import type { AztecAddress } from "../../data/stack-types"
 import { type Change, STAGE_COPY, type Stage } from "../../data/pending"
 import { type TxAction, type TxOutcome, UNCONFIRMED } from "../../data/tx"
@@ -441,6 +441,6 @@ export function ActionShell({ title, description, action, state, onClose, done, 
 
 /** What a landed unshield says next: withdraw from the public balance, or, where the build refuses that, what is left. */
 export const unshieldDone = (d: Pick<Deployment, "pin" | "noExitCosigner">): string =>
-	buildRefusal("exitPublic", d) === undefined
+	offersExits(d)
 		? "Unshielded. The amount is in your public balance; withdraw it to Ethereum from there."
 		: "Unshielded. The amount is in your public balance on Aztec, where you can shield it again or pay a request with it."

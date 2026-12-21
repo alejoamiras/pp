@@ -5,6 +5,7 @@ import { type CollectFailure, useApp } from "../../app/context"
 import { useLive } from "../../app/live"
 import { exitKey, useExitStatus, useExits, useExitViews } from "../../app/queries"
 import type { ExitStatus } from "../../data/stack-types"
+import { offersExits } from "../../data/capabilities"
 import { PAYEE_MESSAGES } from "../../data/errors"
 import { inputPrompt, parsePayee } from "../../data/parse"
 import type { ExitBody, ExitRow as ListedRow, ExitView } from "../../data/ports"
@@ -99,6 +100,15 @@ function CollectFailed({ failed }: { failed: Failed }) {
 	)
 }
 
+/**
+ * A row's note, `null` for none. Where the page cannot collect, a ready exit's button carries the reason and a proving
+ * one, with no button, says it in place of the promise to collect.
+ */
+function noteOf(status: ExitStatus, fromDemo: boolean, closed: string | undefined): string | null {
+	if (status === "ready") return closed ? null : fromDemo ? DEMO_COLLECT_NOTE : STATUS.ready.note
+	return status === "proving" && closed ? closed : STATUS[status].note
+}
+
 function ReadExit({ view }: { view: ExitView }) {
 	const { source, live } = useApp()
 	const { state, collect, earlier, unread: unreadEarlier } = useCollect(view)
@@ -106,7 +116,7 @@ function ReadExit({ view }: { view: ExitView }) {
 	const s = STATUS[view.status]
 	const fromDemo = useLive(live).demo && source.l1.demo !== undefined
 	const closed = cannotCollect(source.deployment)
-	const note = view.status === "ready" && fromDemo ? DEMO_COLLECT_NOTE : s.note
+	const note = noteOf(view.status, fromDemo, closed)
 	const collecting = view.status === "ready" && state.kind === "collecting"
 	return (
 		<ExitItem body={view.ticket} rowKey={exitKey(view)} status={view.status} badge={<StateBadge tone={s.tone}>{s.text}</StateBadge>}>
@@ -116,7 +126,7 @@ function ReadExit({ view }: { view: ExitView }) {
 				</Callout>
 			) : (
 				<>
-					{view.status === "ready" && closed ? null : <p className="text-xs text-ink-3">{note}</p>}
+					{note === null ? null : <p className="text-xs text-ink-3">{note}</p>}
 					{view.status === "ready" ? (
 						<ActionButton variant="primary" disabledReason={closed} onClick={() => setReviewing(true)}>
 							Collect on Ethereum
@@ -235,7 +245,7 @@ export function ExitsScreen() {
 			data-testid="exits-screen"
 			title="Exits"
 			subtitle={
-				source.deployment.noExitCosigner
+				!offersExits(source.deployment)
 					? "This page offers no withdrawals to Ethereum. Exits made elsewhere that pay you show here."
 					: "Leaving to Ethereum takes two steps: the exit on Aztec, then collecting it on Ethereum."
 			}
@@ -261,7 +271,7 @@ export function ExitsScreen() {
 				) : null}
 				{all.length > 0 && !exits.pending && exits.failed.length === 0 && exits.rows.length === 0 ? (
 					<EmptyState title="No exits yet">
-						{source.deployment.noExitCosigner
+						{!offersExits(source.deployment)
 							? "Exits that pay you or a payee you look up show here."
 							: "Exits you start from a label or your public balance show here."}
 					</EmptyState>
