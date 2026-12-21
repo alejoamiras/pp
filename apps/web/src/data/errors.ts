@@ -160,8 +160,7 @@ const MESSAGES: Record<UiCode, string> = {
 	OPENING_MISMATCH: "The note does not match the bridge record, so nothing was claimed.",
 	NOT_CLAIMABLE: "This bridge cannot be claimed.",
 	EXIT_NOT_READY: "This exit is still waiting for an epoch proof.",
-	COSIGNER_MISSING:
-		"This page can't collect exits, and nothing was sent. Your exit stays ready and nothing is lost: collect it from a version of this page that offers withdrawals.",
+	COSIGNER_MISSING: "This page can't collect exits, so nothing was sent, and your exit is unchanged.",
 	STAGE_UNSUPPORTED: "This deployment does not support that action yet.",
 	TICKET_NOT_FOUND: "That exit is not on chain.",
 	NO_EXACT_CHUNKS: "That amount is not a sum of whole notes. Pick one of the listed amounts.",
@@ -187,7 +186,7 @@ const MESSAGES: Record<UiCode, string> = {
 	SIGNER_UNTRUSTED:
 		"The bridge's enclave signer runs code, a build or a key this app does not trust, so nothing was sent. Do not try again.",
 	EXITS_UNAVAILABLE:
-		"Withdrawing to Ethereum, ragequit included, isn't available on this page yet, and nothing was sent. Your funds stay in your Aztec wallet: withdraw them from a version of this page that offers withdrawals.",
+		"Withdrawing to Ethereum, ragequit included, isn't available on this page, and nothing was sent. Your funds stay in your Aztec wallet, and this page can't move them back to Ethereum.",
 	REQUESTS_UNPAYABLE:
 		"Requesting a payment isn't available on this page, and nothing was sent: a request is paid from a public balance, and this page offers no way to fund one.",
 	UNSIGNED_OUTPUTS:

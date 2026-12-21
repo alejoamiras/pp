@@ -22,6 +22,21 @@ describe("label states", () => {
 		expect(v.checkAgain).toBe(true)
 	})
 
+	// Fails if a page whose build refuses Send and Unshield says either works, or opens once its label is in the list.
+	test("on a page that offers neither Send nor Unshield, no state promises either, and an absent label offers no fresh read", () => {
+		for (const state of ["ACTIVE", "ABSENT", "STALE_ROOT"] as const) {
+			const [offered, refused] = [labelView(state), labelView(state, false)]
+			expect(refused.meaning, state).not.toMatch(/Send|Unshield|Check again/)
+			expect([refused.text, refused.tone, refused.can, refused.reason], state).toEqual([
+				offered.text,
+				offered.tone,
+				offered.can,
+				offered.reason,
+			])
+			expect(refused.checkAgain, state).toBe(false)
+		}
+	})
+
 	test("each way a list can fail to be checked has its own words, none of them the stale root's", () => {
 		const codes = ["LIST_TIMEOUT", "LIST_MISMATCH", "LIST_OVERSIZED", "LIST_CANCELLED", "LIST_UNAVAILABLE"] as const
 		const views = codes.map(listFailureView)

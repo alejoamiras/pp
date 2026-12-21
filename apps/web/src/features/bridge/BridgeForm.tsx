@@ -8,6 +8,7 @@ import type { BridgeSubject, Preview } from "../../app/useBridgeFlow"
 import type { PoolNoteView } from "../../data/stack-types"
 import type { Bridgeable } from "../../data/bridge-driver"
 import type { BridgeMachine } from "../../data/bridge-machine"
+import { offersExits, offersLabelSpends } from "../../data/capabilities"
 import { chainName } from "../../data/chain"
 import { codeOf, messageOf, type UiCode } from "../../data/errors"
 import { bridgeView } from "../../data/model"
@@ -121,11 +122,29 @@ function useFormGate() {
 
 type Gate = ReturnType<typeof useFormGate>
 
+/**
+ * On a page that offers no way back out of Aztec, what it can't do with the funds once bridged, said before the spend:
+ * no exit, and on a page that refuses Send and Unshield, neither of those.
+ */
+function NoWayBack() {
+	const { deployment } = useApp().source
+	if (offersExits(deployment)) return null
+	const more = offersLabelSpends(deployment) ? "" : ", send them or unshield them"
+	return (
+		<Callout tone="attn" title="Bridged funds stay on Aztec">
+			<span data-testid="no-way-back">
+				This page can't move funds from Aztec back to Ethereum{more}. Once bridged, they stay in your Aztec wallet.
+			</span>
+		</Callout>
+	)
+}
+
 /** A stop the form is live after, with only the live actions the screen allows, then the last notice and Submit. */
 function SubmitArea({ gate, prompt, onSubmit }: { gate: Gate; prompt: string | undefined; onSubmit(): void }) {
 	const { m, block, actions, lastNotice } = gate
 	return (
 		<>
+			<NoWayBack />
 			{m.failure ? <FailureCallout failure={m.failure} actions={actions} /> : null}
 			{lastNotice ? (
 				<Callout tone="attn" role="status">

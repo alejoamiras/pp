@@ -32,12 +32,17 @@ const CLOSED = { send: false, unshield: false, ragequit: true }
 export const labelOpen = (action: Extract<TxAction, "transferPrivate" | "unshield" | "exitPrivate">, view: LabelView): boolean =>
 	action === "transferPrivate" ? view.can.send : view.can.unshield
 
-export function labelView(state: LabelState): LabelView {
+/**
+ * `state` as a label shows it. `spends`: whether the build offers Send and Unshield, the spends the state opens; where it
+ * does not, no meaning promises either and an absent label offers no fresh read, which would open nothing.
+ */
+export function labelView(state: LabelState, spends = true): LabelView {
+	const either = (offered: string, plain: string) => (spends ? offered : plain)
 	if (state === "ACTIVE")
 		return {
 			text: "Enabled",
 			tone: "ok",
-			meaning: "In the posted allow list: Send and Unshield work.",
+			meaning: either("In the posted allow list: Send and Unshield work.", "In the posted allow list."),
 			can: { send: true, unshield: true, ragequit: true },
 			reason: "",
 			checkAgain: false,
@@ -46,7 +51,7 @@ export function labelView(state: LabelState): LabelView {
 		return {
 			text: "List out of date",
 			tone: "wait",
-			meaning: "The list this page read is not the one posted on Aztec. Send and Unshield wait until the page reads the posted list.",
+			meaning: `The list this page read is not the one posted on Aztec.${either(" Send and Unshield wait until the page reads the posted list.", "")}`,
 			can: CLOSED,
 			reason: "Send and Unshield wait until the page reads the posted list",
 			checkAgain: false,
@@ -54,11 +59,10 @@ export function labelView(state: LabelState): LabelView {
 	return {
 		text: "Not enabled yet",
 		tone: "wait",
-		meaning:
-			"Not in the allow list this page last read, which does not show the label was dropped. Send and Unshield open once it is in. Check again later.",
+		meaning: `Not in the allow list this page last read, which does not show the label was dropped.${either(" Send and Unshield open once it is in. Check again later.", "")}`,
 		can: CLOSED,
 		reason: "Send and Unshield open once the label is in the allow list",
-		checkAgain: true,
+		checkAgain: spends,
 	}
 }
 

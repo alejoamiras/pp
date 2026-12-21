@@ -8,6 +8,7 @@ import { LABELS } from "../../data/fixtures/seed"
 import { clickSignIn, connectAztec, labelRow, noteRow, publicNoteRow, renderApp, signIn } from "../../test-utils/app"
 import { PUBLIC_NOTES_LINE } from "./PublicNotes"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
+import { RECOVERY_PLAIN, RECOVERY_PLAIN_NO_EXITS } from "../../app/copy"
 
 afterEach(cleanup)
 
@@ -183,6 +184,40 @@ describe("home", () => {
 		await waitFor(() => expect(isDisabled(request())).toBe(true))
 		expect(reasonOf(request())).toBe(messageOf("REQUESTS_UNPAYABLE"))
 		expect(reasonOf(request())).toMatch(/public balance/)
+	})
+
+	// Fails if a page that refuses Send and Unshield says in its legend or a label row that either works or opens later.
+	test("a pinned page's legend and label rows promise neither Send nor Unshield, and offer no Check again", async () => {
+		const app = renderApp({ build: { pin: PIN_POLICY } })
+		await connectAztec(app.user)
+		await waitFor(() => labelRow(LABELS.revoked).getByText("Not enabled yet"))
+		expect(screen.getByRole("region", { name: "Label states" }).textContent).not.toMatch(/Send|Unshield|Check again/)
+		for (const row of screen.getAllByTestId("label-row")) {
+			expect(row.textContent).not.toMatch(/Send and Unshield (work|open|wait)|Check again later/)
+			expect(within(row).queryByRole("button", { name: "Check again" })).toBeNull()
+		}
+	})
+
+	// Fails if a page that offers no exit describes leaving, ragequit or a withdrawal as something it does, or if a page
+	// that offers exits loses those words.
+	test.each([
+		{ build: "exits", b: {}, exits: true },
+		{ build: "no exit co-signer", b: { noExitCosigner: true as const }, exits: false },
+		{ build: "a pin that refuses exits", b: { pin: PIN_POLICY }, exits: false },
+	])("a page with $build describes leaving only where it offers it", async ({ b, exits }) => {
+		const app = renderApp({ build: b })
+		const page = () => document.body.textContent ?? ""
+		screen.getByText(
+			exits
+				? "Move labelled funds between the pool on Ethereum and Aztec."
+				: "Move labelled funds from the pool on Ethereum to Aztec.",
+		)
+		screen.getByText(exits ? RECOVERY_PLAIN : RECOVERY_PLAIN_NO_EXITS)
+		await connectAztec(app.user)
+		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
+		await waitFor(() => screen.getByTestId("public-row"))
+		const leaving = [/Ragequit is public/, /Withdraw to Ethereum does not show the label/, /Withdrawing from here shows no label/]
+		for (const words of leaving) expect(words.test(page()), String(words)).toBe(exits)
 	})
 
 	test("a reset list reads as being reset and closes every spend with no Check again; Refresh after the next post opens them", async () => {

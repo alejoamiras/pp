@@ -633,6 +633,7 @@ describe("collect all", () => {
 		const proving = screen.getAllByTestId("exit-row")[2] as HTMLElement
 		within(proving).getByText(PROVING_UNCOLLECTABLE)
 		expect(within(proving).queryByText(/stays ready/)).toBeNull()
+		expect(PROVING_UNCOLLECTABLE).not.toMatch(/version of this page|nothing is lost/)
 		expect(screen.queryByText(/collected once its epoch is proven|Collecting sends one Ethereum transaction/)).toBeNull()
 		screen.getByText("This page offers no withdrawals to Ethereum. Exits made elsewhere that pay you show here.")
 		expect(settle).not.toHaveBeenCalled()

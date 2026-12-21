@@ -38,7 +38,9 @@ dev account, so the demo needs no second wallet account. Only that build bundles
 `#exit-cosigner`, the in-process signer with the well-known dev key. Every other stack build bundles
 `exit-cosigner.stub.ts` and closes **Withdraw to Ethereum** and **Leave to Ethereum** before any wallet
 request, with the reason in words: an exit's burn would land on Aztec with nothing to co-sign its settle.
-The connect request leaves them out, and Collect is closed with its own reason. The fixture builds
+The connect request leaves them out, and Collect is closed with its own reason. Such a page says
+before Bridge to Aztec that it can't move the funds back to Ethereum, describes no exit in its standing
+copy, and lists in Details the actions the build refuses apart from what the wallet allows. The fixture builds
 simulate exits in memory. It is served by `serve`, which also serves
 the three proving files of each circuit the app proves, from `PP_CIRCUITS_DIR`, the pool checkout's
 circuit builds that the stack's CLI prints; they are never part of a build. Those are `transact_1x1`,

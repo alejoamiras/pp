@@ -1,4 +1,5 @@
 import { useApp } from "../../app/context"
+import { offersExits } from "../../data/capabilities"
 import { pendingDelta } from "../../data/pending"
 import { ActionButton } from "../../ui"
 import { busyReasonId, PendingAmount } from "./Pending"
@@ -19,7 +20,7 @@ export function PublicRow({
 	failure?: string | undefined
 	onAction(kind: PublicAction, amount: bigint): void
 }) {
-	const { tx, aztecAccount } = useApp()
+	const { tx, aztecAccount, source } = useApp()
 	const reasonOf = useActionReason()
 	const delta = pendingDelta(tx.activity, aztecAccount, "public")
 	const unread =
@@ -64,8 +65,9 @@ export function PublicRow({
 				</span>
 			</div>
 			<p className="text-xs text-ink-3">
-				Shield creates a public note under a new label. Withdrawing from here shows no label on Ethereum. Paying a request shows
-				your address and the amount, never the recipient.
+				Shield creates a public note under a new label.
+				{offersExits(source.deployment) ? " Withdrawing from here shows no label on Ethereum." : ""} Paying a request shows your
+				address and the amount, never the recipient.
 			</p>
 		</div>
 	)

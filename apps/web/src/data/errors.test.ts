@@ -123,6 +123,18 @@ describe("the page's sentences", () => {
 		expect(messageOf("MINED_UNREAD")).not.toMatch(/sent nothing|nothing was sent|try again/i)
 	})
 
+	// Fails if a sentence sends the user to a version of this page that offers withdrawals, which no build here is for a
+	// deployment that refuses them, or says an exit stays ready where nothing on the page can collect it.
+	test("no sentence promises another version of this page, and the exit refusals say only what stays true", () => {
+		for (const code of UI_CODES) expect(messageOf(code), code).not.toMatch(/version of this page/)
+		expect(messageOf("EXITS_UNAVAILABLE")).toMatch(
+			/Your funds stay in your Aztec wallet, and this page can't move them back to Ethereum\.$/,
+		)
+		expect(messageOf("EXITS_UNAVAILABLE")).not.toMatch(/\byet\b/)
+		expect(messageOf("COSIGNER_MISSING")).not.toMatch(/stays ready|nothing is lost/)
+		expect(messageOf("COSIGNER_MISSING")).toMatch(/nothing was sent/)
+	})
+
 	// Fails if the signer's silence reads only as a signer that is down: a front that admits another origin than this
 	// page's fails every check the same way in a browser, and no retry at this address mends it.
 	test("a signer that did not answer names both causes a browser cannot tell apart, and what mends each", () => {

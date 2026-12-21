@@ -2,7 +2,8 @@
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import type { Address, Hex } from "viem"
 import { afterEach, describe, expect, test, vi } from "vitest"
-import { RECOVERY_PLAIN, RECOVERY_PRECISE } from "../../app/copy"
+import { RECOVERY_PLAIN, RECOVERY_PRECISE, RECOVERY_PRECISE_NO_EXITS } from "../../app/copy"
+import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 import { messageOf } from "../../data/errors"
 import { NETWORK_UNKNOWN } from "./EthereumSignIn"
 import { FAKE_SIGNATURE } from "../../data/fixtures/l1"
@@ -345,6 +346,46 @@ describe("connect", () => {
 })
 
 describe("the shell", () => {
+	// Fails if Details lists an action the build refuses as one the wallet did not allow, which no reconnect changes, or
+	// gives a page without exits the recovery sentence that promises leaving.
+	test.each([
+		{ build: "exits", b: {}, refused: [] },
+		{
+			build: "no exit co-signer",
+			b: { noExitCosigner: true as const },
+			refused: ["Leave to Ethereum (ragequit)", "Withdraw to Ethereum"],
+		},
+		{
+			build: "a pin",
+			b: { pin: PIN_POLICY },
+			refused: ["Leave to Ethereum (ragequit)", "Send privately", "Send from several labels", "Unshield", "Withdraw to Ethereum"],
+		},
+	])("Details on a page with $build lists the build's refusals apart from what the wallet allows", async ({ b, refused }) => {
+		const app = renderApp({ build: b })
+		await connectAztec(app.user)
+		await app.user.click(button("Details"))
+		const dialog = within(await screen.findByRole("dialog"))
+		const allowed = within(dialog.getByTestId("wallet-allows"))
+			.getAllByRole("listitem")
+			.map((li) => li.textContent)
+		expect(allowed).toContain("Read balances: allowed")
+		for (const name of refused)
+			expect(
+				allowed.some((line) => line?.startsWith(`${name}:`)),
+				name,
+			).toBe(false)
+		const offered = dialog.queryByTestId("page-refuses")
+		expect(
+			offered === null
+				? []
+				: within(offered)
+						.getAllByRole("listitem")
+						.map((li) => li.textContent),
+		).toEqual(refused)
+		const recovery = dialog.getByTestId("recovery-precise").textContent
+		expect(recovery).toBe((refused.length === 0 ? RECOVERY_PRECISE : RECOVERY_PRECISE_NO_EXITS).replaceAll("`", ""))
+	})
+
 	test("the page carries the plain recovery sentence and Details the precise one; Forget this device signs out and deletes this device's records", async () => {
 		const app = renderApp({
 			patch: (s) => ({ ...s, sessions: { ...s.sessions, forget: vi.fn(s.sessions.forget) }, exits: { ...s.exits, forget: vi.fn() } }),
