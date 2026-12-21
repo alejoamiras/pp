@@ -172,13 +172,19 @@ test.each([
 	{ chunk: "session", read: "the exit tickets", call: (s: DataSource) => s.exits.tickets(`0x${"99".repeat(20)}`), loaded: [] },
 	{ chunk: "allow-list", read: "the allow list", call: (s: DataSource) => s.allowList.current(), loaded: "record" },
 	{ chunk: "connector", read: "the wallet connector", call: (s: DataSource) => s.wallet(), loaded: { current: expect.any(Function) } },
-])("$read: a $chunk chunk that fails to load reads PAGE_LOAD_FAILED, and the next call loads it", async ({ chunk, call, loaded }) => {
-	const source = await (await import("./index")).loadSource()
-	failing.add(chunk)
-	await expect(call(source)).rejects.toMatchObject({ name: "BridgeFailure", code: "PAGE_LOAD_FAILED" })
-	failing.delete(chunk)
-	await expect(call(source)).resolves.toEqual(loaded)
-})
+])(
+	"$read: a $chunk chunk that fails to load reads PAGE_LOAD_FAILED, and the next call loads it",
+	async ({ chunk, call, loaded }) => {
+		const source = await (await import("./index")).loadSource()
+		failing.add(chunk)
+		await expect(call(source)).rejects.toMatchObject({ name: "BridgeFailure", code: "PAGE_LOAD_FAILED" })
+		failing.delete(chunk)
+		await expect(call(source)).resolves.toEqual(loaded)
+		// The first session case's second call transforms that chunk's real import graph, about 4 s cold on its own, inside
+		// the case; on a loaded host that crosses the default 5 s.
+	},
+	15_000,
+)
 
 test("the token's read is held to the manifest's portal and pins", async () => {
 	await (await import("./index")).loadSource()

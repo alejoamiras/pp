@@ -453,6 +453,48 @@ describe("home", () => {
 		await waitFor(() => expect(reads).toBeGreaterThan(before))
 	})
 
+	// Fails if the signer's verdict leaves Bridge to Aztec open, main or per note, if the page re-checks while it is
+	// hidden or signed out, or if the re-check does not pick up again, and reopen both, once it is shown and signed in.
+	test("a signer that does not answer closes every Bridge to Aztec, and the page re-checks only while shown and signed in", async () => {
+		const app = renderApp({ build: { signer: true } })
+		act(() => app.control.selectL1Account("owner"))
+		await signIn(app.user)
+		await connectAztec(app.user)
+		act(() => app.control.selectL1Account("sender"))
+		app.control.failSigner("SIGNER_UNREACHABLE")
+		await app.user.click(await waitFor(() => noteRow(0x1001n).getByRole("button", { name: "Bridge to Aztec" })))
+		await screen.findByTestId("signer-stop")
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		const REASON = "This page could not reach the bridge's enclave signer, or finish checking it in time."
+		const buttons = () => [
+			within(screen.getByTestId("bridge-main")).getByRole("button", { name: "Bridge to Aztec" }),
+			noteRow(0x1001n).getByRole("button", { name: "Bridge to Aztec" }),
+		]
+		await waitFor(() => expect(buttons().map(reasonOf)).toEqual([REASON, REASON]))
+		within(screen.getByTestId("pool-panel")).getByTestId("signer-stop")
+		app.control.failSigner(null)
+		const quiet = async (blocks: number) => {
+			act(() => app.control.advance(blocks))
+			await act(() => new Promise((r) => setTimeout(r, 20)))
+		}
+		const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
+		onTestFinished(() => visibility.mockRestore())
+		act(() => void document.dispatchEvent(new Event("visibilitychange")))
+		await quiet(30)
+		visibility.mockReturnValue("visible")
+		act(() => void document.dispatchEvent(new Event("visibilitychange")))
+		await app.user.click(screen.getByRole("button", { name: "Sign out" }))
+		await quiet(30)
+		act(() => app.control.selectL1Account("owner"))
+		await signIn(app.user)
+		screen.getByTestId("signer-stop")
+		await quiet(2)
+		screen.getByTestId("signer-stop")
+		act(() => app.control.advance(1))
+		await waitFor(() => expect(screen.queryByTestId("signer-stop")).toBeNull())
+		await waitFor(() => expect(buttons().map(isDisabled)).toEqual([false, false]))
+	})
+
 	test.each([
 		["no Aztec wallet", false, messageOf("AZTEC_NOT_CONNECTED")],
 		["a bridge in progress", true, "Finish the bridge in progress first."],
