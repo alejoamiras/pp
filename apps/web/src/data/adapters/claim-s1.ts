@@ -36,6 +36,7 @@ import type { PublicClient } from "viem"
 import type { StackManifestJson } from "../../build/target"
 import { BridgeFailure, type ClaimS1Code, codeOf, jsonString, type UiCode } from "../errors"
 import { loadOnce } from "../lazy"
+import { claimKey } from "../receipt"
 import type { AztecAddress } from "../stack-types"
 import type { WalletKind } from "../wallet/types"
 
@@ -133,10 +134,6 @@ function asSealFailure(err: unknown): unknown {
 
 /** A failed read of the pin's link as the page names it: one that did not derive by its code, any other as it is. */
 const asLinkFailure = (err: unknown): unknown => (err instanceof ValidityRequestError ? new BridgeFailure(validityCode(err.code)) : err)
-
-/** One claim transaction's identity: its claims in order, and their recipient. */
-const claimKey = (recipient: AztecAddress, receipts: readonly BridgeReceipt[]) =>
-	[recipient, ...receipts.map((r) => r.nullifier.toString(16))].join(":")
 
 /**
  * `CLAIM_ANCHOR_STALE` when a wallet of `kind` failed to prove the S1's anchor, which sends nothing, in a shape measured

@@ -289,6 +289,10 @@ describe("the stack session's batches", () => {
 		const other = { ...receipt(92n), messageKey: A32("36") as Hex }
 		r.client.records.mockResolvedValue([view("r1", 91n, "claimable"), { ...view("r2", 92n, "claimed"), receipt: other }])
 		await expect(r.batch.claim(["r1", "r2"], on, both)).rejects.toMatchObject({ code: "NOT_CLAIMABLE", claimed: [] })
+		// One claimed under its message from a replacement transaction is its claim: one claim consumes the message.
+		const replaced = { ...receipt(92n), l1TxHash: A32("37") as Hex }
+		r.client.records.mockResolvedValue([view("r1", 91n, "claimable"), { ...view("r2", 92n, "claimed"), receipt: replaced }])
+		await expect(r.batch.claim(["r1", "r2"], on, both)).rejects.toMatchObject({ code: "NOT_CLAIMABLE", claimed: ["r2"] })
 		r.client.records.mockResolvedValue([view("r1", 91n, "claimable"), view("r2", 92n, "claimable")])
 		await expect(r.batch.claim(["r1", "r2"], on, { ...both, from: A32("2d") as AztecAddress })).rejects.toMatchObject({
 			code: "NOT_CLAIMABLE",

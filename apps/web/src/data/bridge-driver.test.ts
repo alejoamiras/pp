@@ -1367,18 +1367,24 @@ describe("the bridge driver", () => {
 		expect(h.session.claim).toHaveBeenCalledTimes(1)
 	})
 
-	// Fails if a claim left pending holds its record under another receipt read since, as after a reorganisation
-	// included the bridge again, showing that claim's hash; or if one it may be, under its own receipt or under a
-	// receipt the page did not know at either end, is sent again.
-	const message = (n: string) => ({ l1TxHash: `0x${n.repeat(32)}`, messageKey: `0x${n.repeat(32)}` }) as BridgeRecordView["receipt"]
+	// Fails if a claim left pending holds its record under another message read since, as after a reorganisation
+	// included the bridge again at another leaf, showing that claim's hash; or if one it may be, under its own message
+	// from either transaction (a replacement at the same leaf carries the same message, which one claim consumes) or
+	// under a receipt the page did not know at either end, is sent again.
+	const message = (tx: string, key = tx) =>
+		({ l1TxHash: `0x${tx.repeat(32)}`, messageKey: `0x${key.repeat(32)}` }) as BridgeRecordView["receipt"]
 	test.each([
-		["its own receipt", "a1", "a1", true],
-		["another receipt, read since", "a1", "a2", false],
-		["no receipt shown, so any", null, "a2", true],
-		["a receipt, read since without one", "a1", null, true],
+		["its own receipt", message("a1"), message("a1"), true],
+		["its message from a replacement transaction", message("a1"), message("b1", "a1"), true],
+		["another message, read since", message("a1"), message("a2"), false],
+		["no receipt shown, so any", undefined, message("a2"), true],
+		["a receipt, read since without one", message("a1"), undefined, true],
 	] as const)("a claim left pending under %s holds the record, or not", async (_name, claimed, read, held) => {
-		const under = (n: string | null): BridgeRecordView =>
-			n ? { ...CLAIMABLE, step: "mined", receipt: message(n) } : { ...CLAIMABLE, step: "mined" }
+		const under = (receipt: BridgeRecordView["receipt"]): BridgeRecordView => ({
+			...CLAIMABLE,
+			step: "mined",
+			...(receipt ? { receipt } : {}),
+		})
 		const h = harness({ claim: async (): Promise<Sent> => ({ txHash: "0xdd", status: "dropped" }) })
 		h.atClaimable()
 		await h.claim(under(claimed))

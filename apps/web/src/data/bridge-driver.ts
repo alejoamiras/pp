@@ -14,7 +14,7 @@ import { offerFor, RESUBMITS, readyChunk } from "./bridge-machine"
 import { claimsPerTx } from "./chunks"
 import { BridgeFailure, claimedOf, codeOf, isUserRejection, isWalletRefusal, NothingSent, type UiCode } from "./errors"
 import { parseAztecAddress } from "./parse"
-import { type BridgeMap, bridgeMap, shows } from "./receipt"
+import { type ClaimMap, claimMap, sameClaim, shows } from "./receipt"
 import type {
 	Attempt,
 	BatchOutcome,
@@ -163,8 +163,8 @@ const claimCurrent = (c: ClaimContext, ctx: LiveContext) =>
 export interface Outstanding {
 	/** Notes with a Submit under way; each leaves when its Submit settles. */
 	readonly sends: Set<bigint>
-	/** Bridges with a claim under way, or one the chain dropped or never answered, with its hash when known, by receipt (`BridgeMap`). */
-	readonly claims: BridgeMap<Hex | null>
+	/** Bridges with a claim under way, or one the chain dropped or never answered, with its hash when known, by claim (`ClaimMap`). */
+	readonly claims: ClaimMap<Hex | null>
 	/** A claim of several records under way: the next is built only once it settles, since note delivery is ordered across transactions. */
 	readonly chunk: { running: boolean }
 	/** The page's one Aztec send, shared with its token sends: a claim holds it from its refusal checks to its outcome. */
@@ -175,7 +175,7 @@ export interface Outstanding {
 
 export const createOutstanding = (lock: SendLock): Outstanding => ({
 	sends: new Set(),
-	claims: bridgeMap(),
+	claims: claimMap(),
 	chunk: { running: false },
 	lock,
 	mined: new Map(),
@@ -286,7 +286,7 @@ interface State {
 	unsettled: ReadonlySet<bigint>
 	/** Notes spent outside this bridge: they never send again from this page. */
 	closed: Map<bigint, UiCode>
-	claims: BridgeMap<Hex | null>
+	claims: ClaimMap<Hex | null>
 	chunk: { running: boolean }
 	lock: SendLock
 	/**
@@ -1025,25 +1025,32 @@ function minedPick(st: State, pick: Pick<BatchPick, "note" | "l1TxHash" | "recor
 }
 
 /**
- * A pick read again once verified bridged. Only its bridge or a closed record places it again; any other
- * reading (no record and no unclaimed bridge, or an open record `recover` missed) leaves it bridged and
- * `unread`, for Check again, never open to a resend: core drops a claimed record on the read that sees it,
- * and a `recover` read or a pool behind look the same as a bridge gone.
+ * Whether a reading proves what became of a pick verified bridged, which only then moves: its bridge, read again
+ * (at another receipt, a reorganisation's, it waits on that one); its claim (`sameClaim`: the message it showed,
+ * under any transaction); or, for a pick shown without a receipt, since a revert has no message, a revert while its
+ * note reads unspent. Each to the pick's recipient at its amount: a record to another or at another is an earlier
+ * attempt's. Nothing else proves it: not a reading with no record or an open one (`recover` or a pool behind look the
+ * same as a bridge gone), not `CONSUMED_ELSEWHERE` (a copy of this bridge read without its event), not another
+ * transaction read gone through unread, not a claim of another message.
  */
+function provesFate(pick: BridgedPick, found: Found): boolean {
+	if (found.kind !== "bridge" && found.kind !== "closed") return false
+	const seen = found.record
+	if (seen.recipient !== pick.record.recipient || seen.amount !== pick.record.amount) return false
+	if (found.kind === "bridge") return true
+	if (seen.step === "claimed") return sameClaim(pick.record.receipt, seen.receipt)
+	const reverted = typeof seen.step === "object" && seen.step.error === "REVERTED"
+	return reverted && pick.record.receipt === undefined && found.unspent
+}
+
+/** A pick read again: one verified bridged moves only on a reading that proves its fate (`provesFate`), else stays bridged and `unread`, for Check again. */
 function rereadPick(st: State, pick: BatchPick, found: Found): PickPatch {
 	if (pick.code === "MINED_UNREAD") return minedPick(st, pick, found)
 	if (pick.state !== "bridged" || !pick.record) return foundPick(st, found, pick.note)
-	const unread: PickPatch = { note: pick.note, state: "bridged", record: pick.record, claim: "unread" }
-	if (found.kind !== "bridge" && found.kind !== "closed") return unread
-	// The pick was verified bridged to its recipient at its amount; a record of the note to another, or at
-	// another amount, is an earlier attempt's, and a claim or a revert of a receipt it did not show is another
-	// bridge's: a revert has no message, so it reopens only a pick shown without one, and only while the note is unspent.
-	const seen = found.record
-	const reverted = found.kind === "closed" && typeof seen.step === "object" && seen.step.error === "REVERTED"
-	const elsewhere = (seen.step === "claimed" || reverted) && !shows(pick.record.receipt, seen.receipt)
-	const spent = reverted && !found.unspent
-	const other = seen.recipient !== pick.record.recipient || seen.amount !== pick.record.amount || elsewhere || spent
-	return other ? unread : foundPick(st, found, pick.note)
+	const verified = pick as BridgedPick
+	return provesFate(verified, found)
+		? foundPick(st, found, pick.note)
+		: { note: pick.note, state: "bridged", record: verified.record, claim: "unread" }
 }
 
 /**
@@ -1271,17 +1278,19 @@ function unlessAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T | null>
 /**
  * What `stalePicks` makes of one pick, from the journal's record under its id and `recover`'s listing
  * (by id; `null`: that read failed). `recover` checks the recipient on chain, so a listing decides by
- * amount and receipt; otherwise only a journal record of the same recipient, amount and receipt speaks
- * for the pick, as an earlier attempt under the id can name another of each. A receipt the read no longer
- * shows (a node behind, a reorganisation) makes it `unread`, claimed or not.
+ * amount and receipt; otherwise only a journal record of the same recipient and amount speaks for the
+ * pick, as an earlier attempt under the id can name another of each: claimed by the message it showed
+ * (`sameClaim`), or claimable under its receipt. Any other read (a node behind, a reorganisation, a claim of
+ * another message) makes it `unread`.
  */
 function staleOf(p: BridgedPick, seen: BridgeRecordView | undefined, listed: ReadonlyMap<string, BridgeRecordView> | null): PickPatch[] {
 	const unread: PickPatch[] = [{ note: p.note, claim: "unread" }]
 	const entry = listed?.get(p.record.id)
 	if (entry !== undefined) return entry.amount === p.record.amount && shows(p.record.receipt, entry.receipt) ? [] : unread
-	const same = seen?.recipient === p.record.recipient && seen.amount === p.record.amount && shows(p.record.receipt, seen.receipt)
-	if (same && seen?.step === "claimed") return [{ note: p.note, state: "claimed", record: p.record }]
-	return listed === null || (same && seen?.step === "claimable") ? [] : unread
+	const mine = seen?.recipient === p.record.recipient && seen.amount === p.record.amount
+	if (mine && seen?.step === "claimed" && sameClaim(p.record.receipt, seen.receipt))
+		return [{ note: p.note, state: "claimed", record: p.record }]
+	return listed === null || (mine && seen?.step === "claimable" && shows(p.record.receipt, seen.receipt)) ? [] : unread
 }
 
 /**

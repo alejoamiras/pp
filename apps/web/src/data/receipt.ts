@@ -3,8 +3,23 @@ import type { BridgeReceipt, BridgeRecordView } from "./stack-types"
 /** What names one claimable message: its transaction, and the Inbox message key, which commits to its leaf. */
 export type ReceiptId = Pick<BridgeReceipt, "l1TxHash" | "messageKey">
 
-/** One key per claimable message: a reorganisation can include the same transaction again at another leaf. */
+/** One key per receipt read: a reorganisation can include the same transaction again at another leaf. */
 export const receiptKey = (r: ReceiptId): string => `${r.l1TxHash.toLowerCase()} ${r.messageKey.toLowerCase()}`
+
+/**
+ * One key per claim: the Inbox message key alone. It commits to the bridge's content, its secret hash and its leaf,
+ * never to the Ethereum transaction, so a replacement a reorganisation includes at the same leaf carries the same
+ * message, and one claim consumes it under either transaction.
+ */
+export const claimId = (r: Pick<ReceiptId, "messageKey">): string => r.messageKey.toLowerCase()
+
+/** Whether a read's claim is the claim of the message `shown`: the same message, or any read when nothing was shown. */
+export const sameClaim = (shown: ReceiptId | undefined, read: ReceiptId | undefined): boolean =>
+	shown === undefined || (read !== undefined && claimId(shown) === claimId(read))
+
+/** One claim transaction's identity: its recipient and its claims' messages, in order. */
+export const claimKey = (recipient: string, receipts: readonly Pick<ReceiptId, "messageKey">[]): string =>
+	[recipient.toLowerCase(), ...receipts.map(claimId)].join(" ")
 
 /**
  * Whether a read stands for the receipt `shown`: the same message, or any read when nothing was shown, since a
@@ -23,23 +38,23 @@ export const bridgeKey = (r: { readonly id: string; readonly receipt?: ReceiptId
 	`${r.id} ${r.receipt ? receiptKey(r.receipt) : ""}` as BridgeKey
 
 /**
- * Per-bridge state, put and read by record. An entry put under a receipt answers for that receipt only; one put
- * under none answers for every receipt of its id, and a record shown under none is answered by any entry of its id:
- * a receipt unknown at either end may be the one, so it holds rather than frees.
+ * Per-claim state, put and read by record, by its claim (`claimId`). An entry put under a receipt answers for every
+ * receipt of that message; one put under none answers for every receipt of its id, and a record shown under none is
+ * answered by any entry of its id: a message unknown at either end may be the one, so it holds rather than frees.
  */
-export interface BridgeMap<V> {
+export interface ClaimMap<V> {
 	has(r: Shown): boolean
 	/** The entry answering for `r`; `undefined` when none does. */
 	get(r: Shown): V | undefined
 	set(r: Shown, value: V): void
-	/** Removes the entry put under `r`'s own receipt, or under none when `r` shows none. */
+	/** Removes the entry put under `r`'s own message, or under none when `r` shows none. */
 	delete(r: Shown): void
 	readonly size: number
 }
 
-export function bridgeMap<V>(): BridgeMap<V> {
+export function claimMap<V>(): ClaimMap<V> {
 	const byId = new Map<string, Map<string, V>>()
-	const exact = (r: Shown) => (r.receipt ? receiptKey(r.receipt) : "")
+	const exact = (r: Shown) => (r.receipt ? claimId(r.receipt) : "")
 	const found = (r: Shown): [V] | null => {
 		const under = byId.get(r.id)
 		if (!under || under.size === 0) return null

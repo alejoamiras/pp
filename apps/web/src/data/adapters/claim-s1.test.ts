@@ -20,7 +20,14 @@ const SEALING = parseStackManifest({
 	bridge: { ...MANIFEST.bridge, ...PIN, registryArgs: REGISTRY_ARGS, signer: { url: "http://127.0.0.1:40109" } },
 })
 const RECIPIENT = A32("2c") as AztecAddress
-const receipt = (nullifier: bigint): BridgeReceipt => ({ nullifier, leafIndex: nullifier }) as unknown as BridgeReceipt
+/** A note's receipt at an Inbox leaf, the note's by default; its message key commits to the leaf. */
+const receipt = (nullifier: bigint, leafIndex = nullifier): BridgeReceipt =>
+	({
+		nullifier,
+		leafIndex,
+		l1TxHash: `0x${nullifier.toString(16).padStart(64, "0")}`,
+		messageKey: `0x${leafIndex.toString(16).padStart(64, "0")}`,
+	}) as unknown as BridgeReceipt
 const [R1, R2] = [receipt(9n), receipt(10n)]
 
 /** The front's answer to `getAttestation`: a key whose address the pin read is asked about. */
@@ -161,6 +168,20 @@ describe("the page's claims S1", () => {
 		await r.sealer.seal(r.claim([R1]))
 		expect(r.anchor).toHaveBeenCalledTimes(2)
 		expect(r.seedOf(1)).not.toBe(r.seedOf(0))
+	})
+
+	// Fails if a claim's kept seed and anchor answer for its note's bridge at another leaf, as after a reorganisation
+	// included the transaction again (an anchor read for the old leaf cannot prove the new message), or if the same
+	// message from a replacement transaction, which is the same claim, asks the enclave for another body.
+	test("a claim's seed and anchor follow its messages: kept for its message from another transaction, drawn again at another leaf", async () => {
+		const r = sealerRig({ answers: [new PolicySignerRefused("BUSY"), new PolicySignerRefused("BUSY")] })
+		expect(await codeOf(r.sealer.seal(r.claim([R1])))).toBe("SIGNER_BUSY")
+		const replaced = { ...R1, l1TxHash: `0x${"bb".repeat(32)}` } as BridgeReceipt
+		expect(await codeOf(r.sealer.seal(r.claim([replaced])))).toBe("SIGNER_BUSY")
+		expect([r.anchor.mock.calls.length, r.seedOf(1) === r.seedOf(0)]).toEqual([1, true])
+		await r.sealer.seal(r.claim([receipt(9n, 12n)]))
+		expect(r.anchor).toHaveBeenCalledTimes(2)
+		expect(r.seedOf(2)).not.toBe(r.seedOf(0))
 	})
 
 	// Fails if the signer's refusal, or its answer for another request, reaches the page as anything but a refusal that

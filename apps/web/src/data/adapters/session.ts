@@ -60,7 +60,7 @@ import type {
 	SubmitHooks,
 	Timer,
 } from "../ports"
-import { type BridgeKey, bridgeKey, type ReceiptId, shows } from "../receipt"
+import { type BridgeKey, bridgeKey, type ReceiptId, sameClaim, shows } from "../receipt"
 import type { AztecAddress, BridgeRecordView, RecoveredView } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { type AztecDeps, type AztecSend, boundTo, grantedPayload, registerScoped, sendThroughWallet, sponsoredBatch } from "./aztec"
@@ -408,16 +408,16 @@ async function submitBatch(c: Ctx, ps: readonly Proved[], attempts: readonly Att
  * journal, or among `recover`'s unclaimed bridges. The latter holds over a journal record
  * of an earlier attempt under the same id, which core reads against that attempt's amount and
  * recipient. A journal record read claimed refuses the chunk, since core drops it on that read, even
- * when `recover` failed, and the refusal names it only when it is this receipt's claim (the checked
- * recipient and amount); otherwise either read failing refuses it.
+ * when `recover` failed, and the refusal names it only when it is this message's claim (the checked
+ * recipient and amount, `sameClaim`); otherwise either read failing refuses it.
  */
 async function assertUnclaimed(c: Ctx, chunk: readonly { id: string; receipt: BridgeReceipt }[], recipient: AztecAddress) {
 	const [read, listed] = await Promise.allSettled([records(c), recover(c, recipient)])
 	const views = read.status === "fulfilled" ? read.value : []
 	const step = (id: string) => views.find((v) => v.id === id)?.step
-	// Named claimed only as this receipt's claim: an earlier attempt under the id can name another recipient or amount.
+	// Named claimed only as this message's claim: an earlier attempt under the id can name another recipient or amount.
 	const same = ({ id, receipt: r }: (typeof chunk)[number]) =>
-		views.some((v) => v.id === id && v.recipient === recipient && v.amount === r.amount && shows(r, v.receipt))
+		views.some((v) => v.id === id && v.recipient === recipient && v.amount === r.amount && sameClaim(r, v.receipt))
 	const claimed = chunk.filter((k) => step(k.id) === "claimed" && same(k)).map((k) => k.id)
 	if (chunk.some((k) => step(k.id) === "claimed")) throw new BridgeFailure("NOT_CLAIMABLE", { claimed })
 	for (const r of [read, listed]) if (r.status === "rejected") throw r.reason
