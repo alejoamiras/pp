@@ -20,7 +20,15 @@ import { s1Signer } from "@pp/tee-policy/s1"
 import { decodeTxEffectHint } from "@pp/tee-policy/tx-effect-hint"
 import { DEV_ENCLAVE_KEY } from "@pp/tee-signer"
 import { privateKeyToAccount } from "viem/accounts"
-import type { CreatedNote, ExitEntry, SettleRequestV2, SignedValidityV1, SpentNote, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
+import type {
+	ArchiveWitness,
+	CreatedNote,
+	ExitEntry,
+	SettleRequestV2,
+	SignedValidityV1,
+	SpentNote,
+	ValidityRequestV1,
+} from "@pp/tee-policy/policy-signer"
 import { type Address, createPublicClient, http, parseAbi } from "viem"
 import { registerLocalEnclave } from "../../../../scripts/deploy/local-tee"
 import { attestedKeys, roundTrip } from "../../../../scripts/deploy/stack-signer"
@@ -54,6 +62,7 @@ import {
 	validityLinkOf,
 	withS1,
 } from "../../../../src/client/validity-request"
+import { creationTxAt } from "../../../../src/client/validity-request/creation"
 import { labelledTokenArtifact } from "../../../../src/artifacts"
 import { rollupEndpointsOf } from "../../../../src/generation-bindings"
 import { withOneOutputSeed } from "../../../../src/output-seed"
@@ -178,14 +187,22 @@ export const suiteSigner = (m: AttachedStack): Promise<PolicySigner> =>
 	m.bridge.signer ? stackPolicySigner(m, m.bridge.signer.url) : policySigner(m)
 
 /**
+ * The S1 parts a request names for a transaction that published no S1: that transaction's own block as their archive,
+ * and an empty registration leaf. The signer must refuse the missing S1 before it reads either.
+ */
+function placeholderS1(header: BlockHeader, siblingPath: ArchiveWitness["siblingPath"]) {
+	const archive = { header, siblingPath }
+	return { archive, reg: { archive, leaf: MembershipWitness.empty(L1_TO_L2_MSG_TREE_HEIGHT) } }
+}
+
+/**
  * A settle request whose S1 parts are placeholders: the public parts of a transaction that published no S1, as a
- * client that skips its own S1 check would send them. The signer must refuse it on the missing S1 before it reads them.
+ * client that skips its own S1 check would send them.
  */
 export function withoutS1(parts: Omit<SettlePublicParts, "effect">): SettleRequestV2 {
 	const { archiveMembershipWitness: w, txEffectsHints } = parts.tx
-	const archive = { header: txEffectsHints.txBlockHeader, siblingPath: w.siblingPath }
-	const leaf = MembershipWitness.empty(L1_TO_L2_MSG_TREE_HEIGHT)
-	return { ...parts, anchor: archive, reg: { archive, leaf } }
+	const { archive, reg } = placeholderS1(txEffectsHints.txBlockHeader, w.siblingPath)
+	return { ...parts, anchor: archive, reg }
 }
 
 /**
@@ -296,6 +313,11 @@ async function uniqueIn(node: CreationNode, s: StoredNote, token: AztecAddress):
 	throw new Error("the note's creating transaction does not hold it")
 }
 
+/** `holder`'s master nullifier hiding key, which binds each of its spends. */
+async function nhkMOf(holder: Account) {
+	return deriveMasterNullifierHidingSecretKey((await deriveNuloAccountKeys(Fr.fromHexString(holder.secret))).secretKey)
+}
+
 /**
  * The stored notes a simulated transaction spends, each with its creation proven at `anchor`. A note is spent when its
  * nullifier, which only the holder's `nhkM` derives, is one of the transaction's. Test-only: a wallet resolves its own.
@@ -310,8 +332,7 @@ export async function spentNotes(
 ): Promise<SpentNote[]> {
 	const node = bridgeNode(k.m.aztecNode)
 	const token = AztecAddress.fromStringUnsafe(core.token)
-	const { secretKey } = await deriveNuloAccountKeys(Fr.fromHexString(holder.secret))
-	const nhkM = deriveMasterNullifierHidingSecretKey(secretKey)
+	const nhkM = await nhkMOf(holder)
 	// The first nullifier is the transaction's own, drawn again at send; it spends no note.
 	const spent = new Set(
 		simulation.publicInputs
@@ -361,6 +382,31 @@ export async function ragequitRequestOf(
 	const parts = { outputs, exits, anchor }
 	const request = await ragequitValidityRequest(node, link, spends, { ...parts, simulated: effectsOf(simulation.publicInputs) })
 	return { request, calls, token, anchor, node, link, spends, parts, outputs }
+}
+
+/**
+ * `request` spending `notes` instead, each created by a transaction that published no S1: its creating effect proven at
+ * the request's anchor and its S1 parts placeholders, as a client that skips its own S1 check would send them. Each
+ * note's creating block must be an ancestor of the anchor.
+ */
+export async function spendingWithoutS1(k: Kit, request: ValidityRequestV1, holder: Account, notes: readonly StoredNote[]) {
+	const node = bridgeNode(k.m.aztecNode)
+	const nhkM = await nhkMOf(holder)
+	const spends = await Promise.all(
+		notes.map(async (s): Promise<SpentNote> => {
+			const tx = await creationTxAt(node, s.t0, request.anchor)
+			if (tx.anchorRelation.kind !== "txBlockIsAncestorOfAnchor") throw new Error("the note's creating block is the anchor")
+			const w = tx.anchorRelation.archiveMembershipWitness
+			const { archive, reg } = placeholderS1(tx.txEffectsHints.txBlockHeader, w.siblingPath)
+			return {
+				...s.note,
+				owner: holder.completeAddress,
+				binder: { kind: "masterNhk", nhkM },
+				creation: { tx, reg, s1Anchor: archive },
+			}
+		}),
+	)
+	return { ...request, spends }
 }
 
 /**

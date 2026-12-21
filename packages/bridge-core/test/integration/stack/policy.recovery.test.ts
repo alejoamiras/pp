@@ -385,6 +385,4 @@ describe("the policy signer's recovery, out of process", () => {
 			expect(await k.balanceOf(payee)).toBe(70n)
 		})
 	})
-	// Moves to policy.stack.test.ts with its case: it needs the experimental generation, whose enclave registry holds only the policy signer.
-	it.todo("TR6 an unshield in the new generation, whose public exit is refused")
 })
