@@ -574,15 +574,17 @@ describe("checkPublishedS1", () => {
 		const other = privateKeyToAccount(generatePrivateKey()).address
 		const { signature: forged } = await signedBody({ ...s1, linkHash: `0x${"ab".repeat(32)}` }, privateKey)
 		const { request: another } = await world(privateKey)
-		const cases: [Promise<void>, string][] = [
-			[checkPublishedS1(registered, REGISTRY, other, s1, request), "S1_INVALID"],
-			[checkPublishedS1(registered, REGISTRY, tee, { ...s1, signature: forged }, request), "S1_INVALID"],
-			[checkPublishedS1(registered, REGISTRY, tee, { ...s1, registrationLeafIndex: 40n }, request), "S1_INVALID"],
-			[checkPublishedS1(readerOf(await leaf(42n), 41n), REGISTRY, tee, s1, request), "SIGNER_UNREGISTERED"],
-			[checkPublishedS1(readerOf(`0x${"00".repeat(32)}`, 0n), REGISTRY, tee, s1, request), "SIGNER_UNREGISTERED"],
-			[checkPublishedS1(registered, REGISTRY, tee, s1, another), "S1_INVALID"],
+		// Each check starts only when awaited, so none rejects while an earlier one or `leaf` is awaited.
+		const unregistered = readerOf(await leaf(42n), 41n)
+		const cases: [() => Promise<void>, string][] = [
+			[() => checkPublishedS1(registered, REGISTRY, other, s1, request), "S1_INVALID"],
+			[() => checkPublishedS1(registered, REGISTRY, tee, { ...s1, signature: forged }, request), "S1_INVALID"],
+			[() => checkPublishedS1(registered, REGISTRY, tee, { ...s1, registrationLeafIndex: 40n }, request), "S1_INVALID"],
+			[() => checkPublishedS1(unregistered, REGISTRY, tee, s1, request), "SIGNER_UNREGISTERED"],
+			[() => checkPublishedS1(readerOf(`0x${"00".repeat(32)}`, 0n), REGISTRY, tee, s1, request), "SIGNER_UNREGISTERED"],
+			[() => checkPublishedS1(registered, REGISTRY, tee, s1, another), "S1_INVALID"],
 		]
-		for (const [check, code] of cases) expect(await codeOf(check)).toBe(code)
+		for (const [check, code] of cases) expect(await codeOf(check())).toBe(code)
 	})
 
 	it("refuses, before any L1 read, an S1 whose signature ECDSA takes only modulo n: its rebuilt point's x is r + n", async () => {
@@ -638,21 +640,23 @@ describe("publishedSpendS1", () => {
 		const signed = await signedBody(body, privateKey)
 		const other = privateKeyToAccount(generatePrivateKey()).address
 		const [e1, e2] = body.exitMessageHashes as [Hex, Hex]
-		const cases: [Promise<unknown>, string][] = [
-			[publishedSpendS1(registered, REGISTRY, signed, { ...expected, tee: other }), "S1_INVALID"],
-			[publishedSpendS1(registered, REGISTRY, { ...signed, signer: other }, { ...expected, tee: other }), "S1_INVALID"],
-			[publishedSpendS1(registered, REGISTRY, await signedBody({ ...body, kind: "screened" }, privateKey), expected), "S1_INVALID"],
-			[publishedSpendS1(registered, REGISTRY, signed, { ...expected, linkHash: word(0x12n) }), "S1_INVALID"],
-			[publishedSpendS1(registered, REGISTRY, signed, { ...expected, anchorHash: word(0xa1n) }), "S1_INVALID"],
-			[publishedSpendS1(registered, REGISTRY, signed, { ...expected, exitMessageHashes: [e2, e1] }), "S1_INVALID"],
-			[publishedSpendS1(registered, REGISTRY, signed, { ...expected, exitMessageHashes: [e1] }), "S1_INVALID"],
-			[publishedSpendS1(registered, REGISTRY, signed, { ...expected, exitMessageHashes: [e1, e2, e2] }), "S1_INVALID"],
-			[publishedSpendS1(readerOf(`0x${"00".repeat(32)}`, 0n), REGISTRY, signed, expected), "SIGNER_UNREGISTERED"],
+		const screened = await signedBody({ ...body, kind: "screened" }, privateKey)
+		const cases: [() => Promise<unknown>, string][] = [
+			[() => publishedSpendS1(registered, REGISTRY, signed, { ...expected, tee: other }), "S1_INVALID"],
+			[() => publishedSpendS1(registered, REGISTRY, { ...signed, signer: other }, { ...expected, tee: other }), "S1_INVALID"],
+			[() => publishedSpendS1(registered, REGISTRY, screened, expected), "S1_INVALID"],
+			[() => publishedSpendS1(registered, REGISTRY, signed, { ...expected, linkHash: word(0x12n) }), "S1_INVALID"],
+			[() => publishedSpendS1(registered, REGISTRY, signed, { ...expected, anchorHash: word(0xa1n) }), "S1_INVALID"],
+			[() => publishedSpendS1(registered, REGISTRY, signed, { ...expected, exitMessageHashes: [e2, e1] }), "S1_INVALID"],
+			[() => publishedSpendS1(registered, REGISTRY, signed, { ...expected, exitMessageHashes: [e1] }), "S1_INVALID"],
+			[() => publishedSpendS1(registered, REGISTRY, signed, { ...expected, exitMessageHashes: [e1, e2, e2] }), "S1_INVALID"],
+			[() => publishedSpendS1(readerOf(`0x${"00".repeat(32)}`, 0n), REGISTRY, signed, expected), "SIGNER_UNREGISTERED"],
 			[
-				publishedSpendS1(readerOf(`0x${"ab".repeat(32)}`, 1n << BigInt(L1_TO_L2_MSG_TREE_HEIGHT)), REGISTRY, signed, expected),
+				() =>
+					publishedSpendS1(readerOf(`0x${"ab".repeat(32)}`, 1n << BigInt(L1_TO_L2_MSG_TREE_HEIGHT)), REGISTRY, signed, expected),
 				"NODE_INCONSISTENT",
 			],
 		]
-		for (const [check, code] of cases) expect(await codeOf(check)).toBe(code)
+		for (const [check, code] of cases) expect(await codeOf(check())).toBe(code)
 	})
 })
