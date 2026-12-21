@@ -79,6 +79,7 @@ export type ClaimS1Code =
 	| "SIGNER_CAP_REACHED"
 	| "SIGNER_REFUSED"
 	| "SIGNER_UNPINNED"
+	| "SIGNER_UNTRUSTED"
 
 /**
  * Where the wallet's discovery is pinned to S1s: an action the build refuses before any wallet request, and the pin's
@@ -178,6 +179,8 @@ const MESSAGES: Record<UiCode, string> = {
 		"This deposit has used all its signing attempts under the enclave signer's current key, so it can't be claimed right now. Nothing was sent and your deposit is still yours: only you can claim it. Claim it again once the enclave signer moves to its next key.",
 	SIGNER_REFUSED: "The bridge's enclave signer refused this claim, or answered for another, so nothing was sent. Try again later.",
 	SIGNER_UNPINNED: "The bridge's enclave signer is not the one this app's deployment pins, so nothing was sent. Reload the page.",
+	SIGNER_UNTRUSTED:
+		"The bridge's enclave signer runs code, a build or a key this app does not trust, so nothing was sent. Do not try again.",
 	EXITS_UNAVAILABLE: "Exits are not available on this build yet, so nothing was sent. Your funds stay in your Aztec wallet.",
 	UNSIGNED_OUTPUTS:
 		"On this build your Aztec wallet keeps only private notes the bridge's enclave signed for, and this send would make private notes it has not signed, which your wallet would not show. Nothing was sent, and your notes stay as they are.",

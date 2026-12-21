@@ -8,6 +8,7 @@ import {
 	type Failure,
 	initialBridge,
 	MAX_NOTICES,
+	offerFor,
 } from "./bridge-machine"
 import type { Attempt } from "./ports"
 
@@ -64,6 +65,40 @@ describe("the bridge machine", () => {
 		const claiming = bridgeReducer(m, { type: "picks", picks: [{ note: 7n, claim: "sending" }] })
 		expect(claiming.failure?.code).toBe("MINED_UNREAD")
 		expect(bridgeReducer(claiming, { type: "picks", picks: [{ note: 8n, state: "open" }] }).failure).toBeNull()
+	})
+
+	// Fails if a claim the page says not to try again can start again, or a reading of its notes clears the stop.
+	test("a claim stopped with no offer starts no claim, and its stop outlives its notes' reads", () => {
+		const untrusted = { code: "SIGNER_UNTRUSTED", during: "claiming", offer: "none" } as const
+		const single = bridgeReducer(S.claiming(), { type: "failed", failure: untrusted })
+		expect(bridgeReducer(single, { type: "claiming" })).toBe(single)
+		const batch = run(
+			{ type: "batch", attempts: [attempt] },
+			{ type: "batch-settled", picks: [{ note: 7n, state: "bridged", record: record("claimable"), claim: "ready" }] },
+			{ type: "failed", failure: untrusted },
+		)
+		expect(offerFor("SIGNER_UNTRUSTED")).toBe("none")
+		expect(bridgeReducer(batch, { type: "picks", picks: [{ note: 7n, claim: "ready" }] }).failure).toEqual(untrusted)
+		// Once Check again reads the last pick claimed, from another tab, no claim is left to withhold and the stop goes.
+		const done = bridgeReducer(batch, { type: "picks", picks: [{ note: 7n, state: "claimed", record: record("claimed") }] })
+		expect([done.failure, done.phase]).toEqual([null, "idle"])
+		// With two notes, the stop stands while one is still ready to claim, and goes only once both read claimed.
+		const pair = run(
+			{ type: "batch", attempts: [attempt, { ...attempt, seq: 2, note: 8n }] },
+			{
+				type: "batch-settled",
+				picks: [7n, 8n].map((note) => ({ note, state: "bridged" as const, record: record("claimable"), claim: "ready" as const })),
+			},
+			{ type: "failed", failure: untrusted },
+		)
+		const claimed = (note: bigint) => ({ note, state: "claimed" as const, record: record("claimed") })
+		const half = bridgeReducer(pair, { type: "picks", picks: [claimed(7n)] })
+		expect(half.failure).toEqual(untrusted)
+		expect(bridgeReducer(half, { type: "picks", picks: [claimed(8n)] }).failure).toBeNull()
+		// Any other claim stop goes once its notes read ready again.
+		const reverted = { code: "CLAIM_REVERTED", during: "claiming", offer: "claim" } as const
+		const other = bridgeReducer(batch, { type: "failed", failure: reverted })
+		expect(bridgeReducer(other, { type: "picks", picks: [{ note: 7n, claim: "ready" }] }).failure).toBeNull()
 	})
 
 	test.each([

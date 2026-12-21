@@ -20,7 +20,7 @@ import {
 import { rollupEndpointsOf } from "@pp/bridge-core/generation-bindings"
 import { bridgeNode } from "@pp/bridge-core/node-transport"
 import { httpSigner, PolicySignerRefused, type SignerTransport, SignerUnreachable, signerAddress } from "@pp/bridge-core/policy-signer"
-import { readTeePin, teePinInputOf } from "@pp/bridge-core/tee-pin"
+import { readTeePin, type TeePinRefusal, teePinInputOf } from "@pp/bridge-core/tee-pin"
 import {
 	type ClaimsWithS1Input,
 	claimsAnchor,
@@ -94,6 +94,17 @@ const SIGNER_CODES: ReadonlyMap<string, ClaimS1Code> = new Map([
 	["UNAVAILABLE", "SIGNER_BUSY"],
 	["CAP_REACHED", "SIGNER_CAP_REACHED"],
 ])
+
+/** The enclave pin's refusals, grouped by what the user can do next. */
+const PIN_CODES: Readonly<Record<TeePinRefusal, UiCode>> = {
+	L1_UNAVAILABLE: "RPC_FAILED",
+	DEPLOYMENT_MISMATCH: "DEPLOYMENT_MISMATCH",
+	TEE_NOT_REGISTERED: "SIGNER_UNPINNED",
+	// The registry trusts what the pin does not: no retry or reload of this app changes that.
+	CODE_MISMATCH: "SIGNER_UNTRUSTED",
+	PCR0_REFUSED: "SIGNER_UNTRUSTED",
+	ENC_KEY_INVALID: "SIGNER_UNTRUSTED",
+}
 
 /** The link's deployment did not derive, or no hub took the pool's asset. */
 const DEPLOYMENT: ReadonlySet<ValidityRequestFailure> = new Set([
@@ -172,7 +183,7 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 		const input = teePinInputOf(m, await endpoints())
 		if (input === undefined) throw new BridgeFailure("SIGNER_UNPINNED")
 		const key = await (o.readPin ?? readTeePin)(input, await signerAddress(signer))
-		if (!key.ok) throw new BridgeFailure(key.refusal === "L1_UNAVAILABLE" ? "RPC_FAILED" : "SIGNER_UNPINNED")
+		if (!key.ok) throw new BridgeFailure(PIN_CODES[key.refusal])
 		return key.encKey
 	}
 

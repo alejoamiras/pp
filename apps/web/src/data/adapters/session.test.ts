@@ -788,6 +788,17 @@ describe("a claim's handoff", () => {
 			expect(c.seen.at(-1)).toMatchObject({ type: "failed", failure: { code: "SIGNER_REFUSED", during: "claiming", offer: "claim" } })
 		})
 
+		// Fails if an enclave the app does not trust leaves a claim button beside words that say not to try again.
+		test("a seal refused for an enclave the app does not trust reaches no sendTx and offers no claim", async () => {
+			const c = await sealRig(async () => Promise.reject(new BridgeFailure("SIGNER_UNTRUSTED")))
+			await c.claim()
+			expect(c.aztecWallet.wallet.sendTx).not.toHaveBeenCalled()
+			expect(c.seen.at(-1)).toMatchObject({
+				type: "failed",
+				failure: { code: "SIGNER_UNTRUSTED", during: "claiming", offer: "none" },
+			})
+		})
+
 		// Fails if a wallet that could not prove the S1's anchor, past the handoff, reads as a claim that may be out, or if
 		// any other failure, or the same words from a kind of wallet they were not measured on, reads as nothing sent.
 		test("a wallet behind the S1's anchor sent nothing: the claim fails in plain words and is offered again", async () => {
