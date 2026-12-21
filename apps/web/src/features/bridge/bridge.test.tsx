@@ -15,6 +15,10 @@ import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 afterEach(cleanup)
 
 const disabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled
+const reasonOf = (b: HTMLElement) => document.getElementById(b.getAttribute("aria-describedby") ?? "")?.textContent
+const mainBridge = () => within(screen.getByTestId("bridge-main")).getByRole("button", { name: "Bridge to Aztec" })
+/** Why the main Bridge to Aztec waits while the bridge screen holds a listed note's bridge. */
+const HELD_NOTE = "A note listed here has a bridge on the bridge screen. Finish it there first."
 
 /** The seeded approved note: 100 of the token under one label. */
 const NOTE = 0x1001n
@@ -137,16 +141,40 @@ async function openForm(app: Awaited<ReturnType<typeof demoApp>>) {
 }
 
 describe("a page with no way back out of Aztec", () => {
-	// Fails if a page that cannot move bridged funds back out lets the Ethereum spend start without saying so first.
+	// Fails if a page that cannot move bridged funds back out lets the Ethereum spend start without saying so first, if a
+	// page whose ragequit moves them back says they stay on Aztec, or if a page whose ragequit only a wallet that builds
+	// spend requests can make leaves that wallet, and the account it needs, unsaid; or says it where the ragequit needs neither.
 	test.each([
-		{ build: "exits", b: undefined, warns: [] },
-		{ build: "no exit co-signer", b: { noExitCosigner: true as const }, warns: ["can't move funds from Aztec back to Ethereum"] },
-		{ build: "a pin", b: { pin: PIN_POLICY }, warns: ["can't move funds from Aztec back to Ethereum", "send them or unshield them"] },
-	])("on a page with $build, the form says before Bridge to Aztec what it can't do with the funds", async ({ b, warns }) => {
+		{ build: "exits", b: undefined, warns: [] as string[], back: true },
+		{
+			build: "no exit co-signer",
+			b: { noExitCosigner: true as const },
+			warns: ["can't move funds from Aztec back to Ethereum"],
+			back: false,
+		},
+		{
+			build: "a pin",
+			b: { pin: PIN_POLICY },
+			warns: ["can't send bridged funds or unshield them", "go back to Ethereum only by ragequit"],
+			back: true,
+		},
+		{
+			build: "a pin, with claims that publish an S1",
+			b: { pin: PIN_POLICY, claimS1: true as const },
+			warns: [
+				"go back to Ethereum only by ragequit",
+				"a wallet that builds spend requests",
+				"the account added to it for the bridge",
+			],
+			back: true,
+		},
+	])("on a page with $build, the form says before Bridge to Aztec what it can't do with the funds", async ({ b, warns, back }) => {
 		await openBridge(memoryStore(), undefined, undefined, b)
 		const warning = within(screen.getByTestId("bridge-form")).queryByTestId("no-way-back")
 		expect(warning === null).toBe(warns.length === 0)
 		for (const words of warns) expect(warning?.textContent).toContain(words)
+		expect(/can't move funds from Aztec back|stay in your Aztec wallet/.test(warning?.textContent ?? "")).toBe(!back)
+		expect(/spend requests/.test(warning?.textContent ?? "")).toBe(warns.includes("a wallet that builds spend requests"))
 	})
 })
 
@@ -288,6 +316,31 @@ describe("the bridge screen", () => {
 		await app.user.click(screen.getByRole("button", { name: "Prove again" }))
 		await landed()
 		expect(app.control.state().sent.l1).toBe(2)
+	})
+
+	// Fails if a record the screen shows reverted holds its note: the note is unspent, and its row and the main button
+	// start a new bridge of it.
+	test("a bridge whose Check again reads it reverted leaves its note's row and the main bridge free", async () => {
+		let reverted = false
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({
+				records: async () =>
+					(await session.records()).map((r) =>
+						reverted && r.nullifier === nullifierOf(NOTE) ? { ...r, step: { error: "REVERTED" } } : r,
+					),
+			})),
+		)
+		app.control.failNext("send", "LOST")
+		await submit(app)
+		await screen.findByText("We can't see your transaction yet")
+		reverted = true
+		await app.user.click(screen.getByRole("button", { name: "Check again" }))
+		await screen.findByText(messageOf("REVERTED"))
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		await waitFor(() => noteRow(NOTE).getByRole("button", { name: "Bridge to Aztec" }))
+		expect(noteRow(NOTE).queryByText("Bridge in progress")).toBeNull()
+		expect(reasonOf(mainBridge())).not.toBe(HELD_NOTE)
 	})
 
 	test("a wallet rejection sends nothing, drops the journal record, and Submit works again", async () => {
@@ -1110,6 +1163,152 @@ describe("stops and blocks", () => {
 		await app.user.click(shown().getByRole("button", { name: "Check again" }))
 		act(() => app.control.advance(6))
 		await screen.findByRole("button", { name: "Claim on Aztec" })
+	})
+
+	// Fails if Balances' Check again, on a note the pool reads unconfirmed while the bridge screen holds its bridge with a
+	// claim out, replaces that screen: it offers Claim while it reads, and its reading drops the claim's pending state.
+	test("Balances' Check again on a note read unconfirmed while its claim is out on screen keeps the claim pending", async () => {
+		let lagging = false
+		let held: Promise<void> | null = null
+		let release = () => {}
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({
+				records: async () => {
+					if (held) await held
+					const all = await session.records()
+					if (!lagging) return all
+					return all.map((r) => ({
+						id: r.id,
+						nullifier: r.nullifier,
+						recipient: r.recipient,
+						amount: r.amount,
+						step: "submitted" as const,
+					}))
+				},
+				recover: async (to) => (lagging ? [] : session.recover(to)),
+				notes: async () =>
+					(await session.notes()).map((n) => (lagging && n.commitment === NOTE ? { ...n, status: "approved" as const } : n)),
+			})),
+		)
+		await submit(app)
+		await landed()
+		act(() => app.control.advance(6))
+		await screen.findByText("Next, you")
+		app.control.failNext("claim", "DROPPED")
+		await app.user.click(screen.getByRole("button", { name: "Claim on Aztec" }))
+		await screen.findByText("Aztec has not included the claim yet")
+		lagging = true
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		await waitFor(() => noteRow(NOTE).getByText("We can't see your transaction yet"))
+		held = new Promise<void>((r) => (release = r))
+		await app.user.click(noteRow(NOTE).getByRole("button", { name: "Check again" }))
+		await screen.findByText("Aztec has not included the claim yet")
+		expect(screen.queryByRole("button", { name: "Claim on Aztec" })).toBeNull()
+		release()
+		held = null
+		await act(async () => {
+			await new Promise((r) => setTimeout(r, 0))
+		})
+		screen.getByText("Aztec has not included the claim yet")
+		expect(screen.queryByRole("button", { name: "Claim on Aztec" })).toBeNull()
+	})
+
+	// Fails if the note row, or the main Bridge to Aztec that could pick the note, starts a new bridge (replacing the
+	// bridge screen) while that screen holds the note's bridge verified and the pool, behind, reads the note unspent
+	// with no record.
+	test("a note whose bridge the screen holds verified offers no new bridge while the pool reads it unspent", async () => {
+		let behind = false
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({
+				records: async () => (behind ? [] : session.records()),
+				recover: async (to) => (behind ? [] : session.recover(to)),
+				notes: async () =>
+					(await session.notes()).map((n) => (behind && n.commitment === NOTE ? { ...n, status: "approved" as const } : n)),
+			})),
+		)
+		await submit(app)
+		await landed()
+		act(() => app.control.advance(6))
+		await screen.findByRole("button", { name: "Claim on Aztec" })
+		behind = true
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		await waitFor(() => noteRow(NOTE).getByText("Bridge in progress"))
+		expect(noteRow(NOTE).queryByRole("button", { name: "Bridge to Aztec" })).toBeNull()
+		await waitFor(() => expect([disabled(mainBridge()), reasonOf(mainBridge())]).toEqual([true, HELD_NOTE]))
+		await app.user.click(noteRow(NOTE).getByRole("button", { name: "Open" }))
+		await screen.findByRole("button", { name: "Claim on Aztec" })
+	})
+
+	// Fails if the main button's held reason hides the screen's own block: while a claim is out with the wallet, that block
+	// comes first, the note the screen holds listed behind or not.
+	test("the main bridge names a claim out on screen before a held note the pool lists behind", async () => {
+		let behind = false
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({
+				records: async () => (behind ? [] : session.records()),
+				recover: async (to) => (behind ? [] : session.recover(to)),
+				notes: async () =>
+					(await session.notes()).map((n) => (behind && n.commitment === NOTE ? { ...n, status: "approved" as const } : n)),
+			})),
+		)
+		await submit(app)
+		await landed()
+		act(() => app.control.advance(6))
+		app.control.hangNext("claim")
+		await app.user.click(await screen.findByRole("button", { name: "Claim on Aztec" }))
+		await screen.findByText("Approve the claim in your Aztec wallet")
+		behind = true
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		await waitFor(() => noteRow(NOTE).getByText("Bridge in progress"))
+		await waitFor(() =>
+			expect([disabled(mainBridge()), reasonOf(mainBridge())]).toEqual([true, "Finish the bridge in progress first."]),
+		)
+	})
+
+	// Fails if a bridge opened from its record with no note on screen leaves its note free once the pool, behind, lists
+	// it unspent with no record: the screen finds the note by its nullifier, not by a note on screen. The main button's
+	// figure fails to read meanwhile; the held note is the reason that outlasts that read.
+	test("a bridge opened with no note on screen holds its note's row and the main bridge once the pool lists the note behind", async () => {
+		const store = memoryStore()
+		const first = await openBridge(store)
+		await submit(first)
+		await landed()
+		first.unmount()
+		let behind = false
+		const app = await reload(
+			store,
+			sessionWith((session) => {
+				const batch = session.batch
+				return {
+					notes: async () =>
+						(await session.notes()).flatMap((n) =>
+							n.commitment !== NOTE ? [n] : behind ? [{ ...n, status: "approved" as const }] : [],
+						),
+					records: async () => (behind ? [] : session.records()),
+					recover: async (to) => (behind ? [] : session.recover(to)),
+					...(batch && {
+						batch: {
+							...batch,
+							limits: async () => {
+								if (behind) throw new BridgeFailure("RPC_FAILED")
+								return batch.limits()
+							},
+						},
+					}),
+				}
+			}),
+		)
+		await app.user.click(within(await screen.findByTestId("bridge-record")).getByRole("button", { name: "Open" }))
+		act(() => app.control.advance(6))
+		await screen.findByRole("button", { name: "Claim on Aztec" })
+		behind = true
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		await waitFor(() => noteRow(NOTE).getByText("Bridge in progress"))
+		expect(noteRow(NOTE).queryByRole("button", { name: "Bridge to Aztec" })).toBeNull()
+		await waitFor(() => expect([disabled(mainBridge()), reasonOf(mainBridge())]).toEqual([true, HELD_NOTE]))
 	})
 
 	// Fails if Check again on a bridge reopened with no note on screen (its note no longer listed) does nothing, or if

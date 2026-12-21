@@ -43,7 +43,8 @@ const l1 = (input: Hex, from: Address = want.deployer) =>
 		getTransaction: async () => ({ from, to: null, input }),
 		getTransactionReceipt: async () => ({ contractAddress: FACTORY, blockNumber: CREATED_AT }),
 	}) as unknown as PublicClient
-const check = (client: PublicClient, expectation = want) => checkFactoryCreation(client, `0x${"cd".repeat(32)}`, FACTORY, expectation)
+const check = (client: PublicClient, expectation: Parameters<typeof checkFactoryCreation>[3] = want) =>
+	checkFactoryCreation(client, `0x${"cd".repeat(32)}`, FACTORY, expectation)
 
 describe("the factory's creation transaction", () => {
 	it("passes with the committed code under other metadata and exactly the expected arguments", async () => {
@@ -64,6 +65,12 @@ describe("the factory's creation transaction", () => {
 			[want.registry, want.hub, want.pool, want.guardian],
 		)
 		await expect(check(l1(concat([BODY, meta("01"), four])))).rejects.toThrow(/^factory creation: the input is/)
+	})
+
+	it("holds the creation's TEE registry to the one a bridge pins, and to none for a bridge that pins none", async () => {
+		const input = concat([BODY, meta("01"), args(want)])
+		await expect(check(l1(input), { ...want, teeRegistry: TEE_REGISTRY })).resolves.toBeUndefined()
+		await expect(check(l1(input), { ...want, teeRegistry: a(9) })).rejects.toThrow(/^factory tee registry:/)
 	})
 
 	it("refuses a bridge deploy block after the factory's creation, from which discovery misses PortalCreated", async () => {

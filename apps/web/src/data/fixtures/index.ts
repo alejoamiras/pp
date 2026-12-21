@@ -32,12 +32,13 @@ function sessionStore(): KeyValue | null {
 
 /**
  * One world over `storage` (a reload is a second call over the same store) and the control that drives it. `build`
- * sets what the build itself refuses, before the connect request is made from the deployment, as a build sets it;
- * its `signer` gives the page an enclave signer, checked before each spend and claim as a sealing build checks its own.
+ * sets what the build itself refuses, and whether its claims publish an S1, before the connect request is made from the
+ * deployment, as a build sets them; its `signer` gives the page an enclave signer, checked before each spend and claim as
+ * a sealing build checks its own.
  */
 export function createFixtureSource(
 	storage: KeyValue | null,
-	build: Partial<Pick<Deployment, "pin" | "noExitCosigner">> & { signer?: true } = {},
+	build: Partial<Pick<Deployment, "pin" | "noExitCosigner" | "claimS1">> & { signer?: true } = {},
 ): { source: DataSource; control: FixtureControl } {
 	const world = createWorld({ chainId: target.l1ChainId, storage })
 	const { signer: withSigner, ...refusals } = build

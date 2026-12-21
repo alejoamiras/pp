@@ -1,9 +1,18 @@
-import type { GuardianL1, OpenContext } from "@pp/bridge-core/deploy"
+import type { ExpectedRollup, GuardianL1, OpenContext } from "@pp/bridge-core/deploy"
 import type { PublicClient } from "viem"
 import { GuardError } from "../guards"
 import type { TestnetDeployment } from "../schema"
 
 type Full = TestnetDeployment & Required<Pick<TestnetDeployment, "expected" | "pool" | "bridge">>
+
+/** The L1 registry and rollup the file's `network` approves, which a deploy holds its node to and `open` checks. */
+export const expectedRollupOf = (d: TestnetDeployment): ExpectedRollup => ({
+	l1Registry: d.network.l1Registry,
+	rollup: d.network.rollup,
+	inbox: d.network.inbox,
+	outbox: d.network.outbox,
+	rollupVersion: BigInt(d.network.rollupVersion),
+})
 
 /**
  * `checkBeforeOpen`'s context from the file alone: every expectation comes from `network` and the
@@ -23,13 +32,7 @@ export function openContextOf(d: Full, l1: PublicClient, node: unknown): OpenCon
 		expected: {
 			guardian: d.expected.guardian,
 			pool: d.pool.poolVault,
-			rollup: {
-				l1Registry: d.network.l1Registry,
-				rollup: d.network.rollup,
-				inbox: d.network.inbox,
-				outbox: d.network.outbox,
-				rollupVersion: BigInt(d.network.rollupVersion),
-			},
+			rollup: expectedRollupOf(d),
 			registryRoles: { admin: d.expected.l2Deployer, poster: d.expected.botPoster, birthIntake: d.expected.birthIntake },
 			asp: aspSigner && aspWindowSec !== undefined ? { aspSigner, aspWindowSec } : undefined,
 			teeRegistry: d.bridge.teeRegistry,

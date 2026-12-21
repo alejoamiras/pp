@@ -1,8 +1,7 @@
 import { useEffect, useId, useState } from "react"
-import { useApp } from "../../app/context"
+import { useApp, usePageMessage } from "../../app/context"
 import { useLabelCheck } from "../../app/queries"
-import { offersExits, offersLabelSpends } from "../../data/capabilities"
-import { messageOf } from "../../data/errors"
+import { offersExits, offersLabelSpends, offersRagequit } from "../../data/capabilities"
 import { pendingDelta } from "../../data/pending"
 import type { LabelView } from "../../data/labels"
 import type { AllowListView, LabelBalance } from "../../data/ports"
@@ -16,12 +15,12 @@ export type LabelAction = "send-label" | "unshield" | "exit" | "ragequit"
 
 const PUBLIC_EXIT = "Ragequit is public: it shows the label on Ethereum."
 
-/** A row's help: why its spends wait, then what each exit shows, only where the page offers exits. */
-function rowHelp(view: LabelView | null, exits: boolean): string {
+/** A row's help: why its spends wait, then what each exit shows, only where the page offers that exit. */
+function rowHelp(view: LabelView | null, offers: { exits: boolean; ragequit: boolean }): string {
 	const lines = [
 		view && !view.can.send ? view.meaning : "",
-		exits ? PUBLIC_EXIT : "",
-		exits && view?.can.unshield ? "Withdraw to Ethereum does not show the label." : "",
+		offers.ragequit ? PUBLIC_EXIT : "",
+		offers.exits && view?.can.unshield ? "Withdraw to Ethereum does not show the label." : "",
 	]
 	return lines.filter((l) => l !== "").join(" ")
 }
@@ -60,17 +59,19 @@ function useLabelState(allow: AllowListView | undefined, balance: LabelBalance) 
 export function LabelRow({ balance, allow, onAction, onCheckAgain }: Props) {
 	const { refusal, tx, aztecAccount, source } = useApp()
 	const reasonOf = useActionReason()
+	const say = usePageMessage()
 	const sharedId = useId()
 	const { state, failure, view } = useLabelState(allow, balance)
 	const send = reasonOf("transferPrivate", view)
 	const unshield = reasonOf("unshield", view)
 	// The withdrawal reads the label's notes for its cap.
 	const notes = refusal("notes")
-	const exit = (notes === null ? undefined : messageOf(notes)) ?? reasonOf("exitPrivate", view)
+	const exit = (notes === null ? undefined : say(notes)) ?? reasonOf("exitPrivate", view)
+	const ragequit = reasonOf("ragequit")
 	const shared = send !== undefined && send === unshield && busyReasonId(send) === undefined
 	const sharedWith = (reason: string | undefined) => busyReasonId(reason) ?? (shared && reason === send ? sharedId : undefined)
 	const delta = pendingDelta(tx.activity, aztecAccount, balance)
-	const help = rowHelp(view, offersExits(source.deployment))
+	const help = rowHelp(view, { exits: offersExits(source.deployment), ragequit: offersRagequit(source.deployment) })
 	return (
 		<li
 			data-testid="label-row"
@@ -101,8 +102,8 @@ export function LabelRow({ balance, allow, onAction, onCheckAgain }: Props) {
 				</ActionButton>
 				<ActionButton
 					tag="public"
-					disabledReason={reasonOf("ragequit")}
-					sharedReasonId={busyReasonId(reasonOf("ragequit"))}
+					disabledReason={ragequit}
+					sharedReasonId={busyReasonId(ragequit)}
 					onClick={() => onAction("ragequit", balance)}
 				>
 					Leave to Ethereum (ragequit)
