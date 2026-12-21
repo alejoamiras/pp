@@ -8,6 +8,7 @@ import { join, resolve } from "node:path"
 import { type ParseArgsConfig, parseArgs } from "node:util"
 import { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
 import { PUBLIC_CHAIN_TIMING } from "@pp/bridge-core"
+import { NodeMovedError } from "@pp/bridge-core/generation-bindings"
 import { FeeCapError } from "@pp/pp-env/l1-fees"
 import { createPublicClient, type PublicClient } from "viem"
 import { assertForkNode, assertL1Chain, assertNode, assertNoSeed, assertTransport, GuardError, type Mode } from "../guards"
@@ -210,9 +211,16 @@ export function logDetail(e: unknown): void {
 	for (const line of text.split(/\r\n|\r|\n/, DETAIL_LINES + 1).slice(1)) logLine(`  ${firstLine(line)}`)
 }
 
-/** pp-env's fee-cap refusal anywhere in `e`'s cause chain, as viem wraps it: the send it priced was not signed. */
-function feeCapIn(e: unknown): FeeCapError | undefined {
-	for (let c = e, depth = 0; c instanceof Error && depth < 16; c = c.cause, depth++) if (c instanceof FeeCapError) return c
+/**
+ * The first refusal in `e`'s cause chain, which viem wraps around a transport's: a guard's own; pp-env's fee cap, whose
+ * send was not signed; or bridge-core's moved node, from whose answer nothing was sent.
+ */
+export function refusalIn(e: unknown): GuardError | undefined {
+	for (let c = e, depth = 0; c instanceof Error && depth < 16; c = c.cause, depth++) {
+		if (c instanceof GuardError) return c
+		if (c instanceof FeeCapError) return new GuardError("fees", `${c.message}; that send was not signed, and the command stopped there`)
+		if (c instanceof NodeMovedError) return new GuardError("node", `${c.message}; nothing derived from that answer was sent`)
+	}
 	return undefined
 }
 
@@ -222,11 +230,7 @@ export async function main(body: () => Promise<number | undefined>): Promise<nev
 		assertNoSeed(process.env)
 		process.exit((await body()) ?? 0)
 	} catch (e) {
-		const fee = feeCapIn(e)
-		const refusal =
-			e instanceof GuardError
-				? e
-				: fee && new GuardError("fees", `${fee.message}; that send was not signed, and the command stopped there`)
+		const refusal = refusalIn(e)
 		logLine(refusal ? refusalLine(refusal) : `failed: ${firstLine(e)}`)
 		process.exit(refusal ? 2 : 1)
 	}

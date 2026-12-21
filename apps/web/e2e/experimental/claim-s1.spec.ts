@@ -4,7 +4,8 @@
  * origin alone, and the token publishes it in the claim's own transaction. No cheaper layer shows these: the browser's
  * CSP and CORS on the call to the front, WebCrypto's sealing, the wallet proving `emit_validity` at the page's anchor,
  * and a real PXE, its discovery pinned by the page before its first read of the token, storing the claim's note under
- * that S1. Payer: anvil's dev accounts and the SponsoredFPC. Estimated 3 min, the stack's boot aside.
+ * that S1. The same `plain` wallet has no `sealSpendRequest`, so the page's ragequit stops before anything is sent:
+ * only the SDK's real iframe transport gives the page the answer it must read as the missing method. Payer: anvil's dev accounts and the SponsoredFPC. Estimated 3 min, the stack's boot aside.
  */
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
@@ -18,11 +19,12 @@ import type { LinkCore } from "@pp/bridge-spec/aztec"
 import { noteHashNonce, uniqueNoteHash } from "@pp/bridge-spec/aztec/notes"
 import { s1In } from "@pp/bridge-core/settle-request"
 import { receiptFor } from "@pp/bridge-core/tx-effect"
+import { SPEND_SEAL_REQUEST } from "@pp/bridge-core/wallet-schema"
 import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
 import { s1Signer } from "@pp/tee-policy/s1"
 import { DEV_ENCLAVE_KEY } from "@pp/tee-signer"
-import { privateKeyToAccount } from "viem/accounts"
-import { messageOf } from "../../src/data/errors"
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
+import { messageOf, pageMessageOf } from "../../src/data/errors"
 import { formatAmount, plainAmount } from "../../src/ui/format"
 import { approvedNote, seededStack } from "../stack"
 import { amountOf, connectWallet, inWallet, openForm, signInToPool, submitted, watchPage } from "../support"
@@ -35,9 +37,10 @@ const WAIT = { mined: 45_000, claimable: 15_000, claimed: 120_000 }
 
 // Fails if the build leaves the signer's front out of connect-src, if the page sends a claim without its S1 or with one
 // the stack's signer did not sign for exactly this claim, or if the request leaves the page in the clear; if the
-// wallet's discovery is not pinned to this deployment's link, or its pinned PXE does not show the claimed note; or if a
-// send whose notes no S1 covers, or an exit, opens on this build.
-test("claims a bridged note with an S1 the page sealed to the stack's enclave signer, published in the claim's own transaction", async ({
+// wallet's discovery is not pinned to this deployment's link, or its pinned PXE does not show the claimed note; if a send
+// whose notes no S1 covers, or a withdrawal, opens on this build; or if the ragequit, from a wallet that cannot build its
+// request for the enclave, sends anything or does not say why.
+test("claims a bridged note with an S1 the page sealed to the stack's enclave signer, published in the claim's own transaction, and stops a ragequit the wallet cannot build", async ({
 	page,
 	run,
 	actor,
@@ -118,17 +121,39 @@ test("claims a bridged note with an S1 the page sealed to the stack's enclave si
 	await screen.getByRole("button", { name: "Back to balances" }).last().click()
 	const row = page.locator(`[data-testid="label-row"][data-label="${note.label}"]`)
 	await expect(amountOf(row)).toHaveText(`${formatAmount(note.value / 2n, s.decimals)}${s.symbol}`, { timeout: 30_000 })
-	// Its sends that make notes no S1 covers, and its exits, stay closed and say why.
+	// Its sends that make notes no S1 covers, and its withdrawals, stay closed and say why.
 	for (const [name, code] of [
 		["Send from this label", "UNSIGNED_OUTPUTS"],
 		["Unshield", "UNSIGNED_OUTPUTS"],
 		["Withdraw to Ethereum", "EXITS_UNAVAILABLE"],
-		["Leave to Ethereum (ragequit)", "EXITS_UNAVAILABLE"],
 	] as const) {
 		const button = row.getByRole("button", { name })
 		await expect(button, name).toBeDisabled()
-		await expect(button, name).toHaveAccessibleDescription(messageOf(code))
+		await expect(button, name).toHaveAccessibleDescription(
+			pageMessageOf(code, { exits: false, ragequit: true, sends: false, requests: false }),
+		)
 	}
+	// The ragequit opens, and this wallet's answer to `sealSpendRequest` stops it: no transaction, nothing sealed to the front.
+	// The SDK's handler refuses a method this wallet's schema lacks before the wallet itself is asked, so the wallet's own
+	// call count never sees it; the handler's lines in the wallet's log are the requests the transport carried.
+	const refused = `[error] Error handling ${SPEND_SEAL_REQUEST}: Unknown wallet method: ${SPEND_SEAL_REQUEST}`
+	const sealRequests = async () =>
+		((await frame.getByTestId("test-wallet-log").textContent()) ?? "").split("\n").filter((line) => line === refused).length
+	expect(await sealRequests(), "the page asked the wallet to seal nothing before the ragequit opened").toBe(0)
+	const beforeRagequit = posts.length
+	await row.getByRole("button", { name: "Leave to Ethereum (ragequit)" }).click()
+	const dialog = page.getByTestId("action-dialog")
+	await dialog.getByRole("radio", { name: /Your largest note/ }).check()
+	await dialog.getByLabel("Payee on Ethereum").fill(privateKeyToAccount(generatePrivateKey()).address)
+	await dialog.getByRole("button", { name: "Review" }).click()
+	await dialog
+		.getByTestId("exit-review")
+		.getByRole("button", { name: /^Leave to Ethereum/ })
+		.click()
+	await expect(dialog).toHaveAttribute("data-state", "failed")
+	await expect(dialog.getByText(messageOf("SPEND_SEAL_MISSING"))).toBeVisible()
+	expect(await sealRequests(), "the wallet received one request to seal the ragequit").toBe(1)
+	expect(posts.slice(beforeRagequit).filter((p) => p.method !== "getAttestation" || p.keys.join() !== "method")).toEqual([])
 	expect(await submitted(frame)).toHaveLength(1)
 	await watch.clean()
 })

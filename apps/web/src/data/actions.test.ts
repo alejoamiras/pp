@@ -29,7 +29,7 @@ const PINNED_AS: Record<AztecAction, Refusal | null> = {
 	balances: null,
 	notes: null,
 	claim: null,
-	ragequit: "EXITS_UNAVAILABLE",
+	ragequit: null,
 	publicBalance: null,
 	transferPrivate: "UNSIGNED_OUTPUTS",
 	transferLabels: "UNSIGNED_OUTPUTS",
@@ -180,10 +180,10 @@ describe("dispatch", () => {
 		expect(requiredScopes("claim", s1).filter((k) => !plain.has(k))).toHaveLength(2)
 	})
 
-	// Fails if a pinned build lets an exit, a send whose notes no S1 covers, or a payment request nothing on it can pay
-	// reach the wallet, refuses anything else, or dispatches a token action under a grant without the pin's calls; or if
-	// an unpinned build refuses for the pin.
-	test("a pinned deployment refuses its exits and the sends that publish no S1 before the grant and the port", async () => {
+	// Fails if a pinned build lets a withdrawal, a send whose notes no S1 covers, or a payment request nothing on it can
+	// pay reach the wallet, refuses anything else (the ragequit, which publishes an S1, included), or dispatches a token
+	// action under a grant without the pin's calls; or if an unpinned build refuses for the pin.
+	test("a pinned deployment refuses its withdrawals and the sends that publish no S1 before the grant and the port", async () => {
 		const pinned = { ...T, claimS1: true, pin: PIN_POLICY }
 		const scopes = new Set([...ALL.flatMap((a) => requiredScopes(a, pinned)), ...pinScopes(pinned)])
 		const full: Grant = { accounts: [], contracts: [T.hub, T.token], scopes, privateEvents: [T.token] }
@@ -197,7 +197,7 @@ describe("dispatch", () => {
 		}
 		const refusal = (a: AztecAction) => dispatchRefusal(full, a, "2e", pinned)
 		const members: [keyof AztecPort, Refusal | null][] = [
-			["ragequit", "EXITS_UNAVAILABLE"],
+			["ragequit", null],
 			["exitPrivateBatch", "EXITS_UNAVAILABLE"],
 			["transferBatch", "UNSIGNED_OUTPUTS"],
 			["unshieldBatch", "UNSIGNED_OUTPUTS"],
@@ -233,14 +233,15 @@ describe("dispatch", () => {
 	})
 
 	// Fails if a wallet that grants exactly what such a build asks cannot run every action the build keeps open, or if the
-	// pin's refusals give way to this one on a build that has both.
+	// pin's refusals give way to this one on a build that has both, or the ragequit the pin lets through goes out there.
 	test("a grant of the reduced request runs every other action, and a pinned build keeps the pin's refusals", () => {
 		const asked = stageManifest("2e", UNSIGNED)
 		const granted = parseGrant(asked, answer(undefined, asked))
 		for (const a of ALL) expect(dispatchRefusal(granted, a, "2e", UNSIGNED), a).toBe(EXITS.includes(a) ? "EXITS_UNAVAILABLE" : null)
 		const both = { ...T, claimS1: true, pin: PIN_POLICY, noExitCosigner: true as const }
 		const all: Grant = { ...FULL, scopes: new Set([...ALL.flatMap((a) => requiredScopes(a, both)), ...pinScopes(both)]) }
-		for (const a of ALL) expect(dispatchRefusal(all, a, "2e", both), a).toBe(PINNED_AS[a])
+		for (const a of ALL)
+			expect(dispatchRefusal(all, a, "2e", both), a).toBe(PINNED_AS[a] ?? (EXITS.includes(a) ? "EXITS_UNAVAILABLE" : null))
 	})
 
 	test.each([
