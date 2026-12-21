@@ -1365,23 +1365,27 @@ describe("the bridge driver", () => {
 		expect(h.sent).toEqual([])
 	})
 
-	// Fails if Check again after a refused claim puts the bridge back claimable on recover's listing alone: recover reads
-	// it mined, and a claimable record skips the wait and offers Claim, which the same reads refuse again.
+	// Fails if Check again after a refused claim puts the bridge back at a stage no read showed: a claimable record skips
+	// the wait and offers Claim, which reads that show it mined refuse again; a mined one waits where a read shows Claim.
 	test.each([
-		["only recover lists it", [], ["mined", "waiting"]],
-		["the journal reads it claimable", [CLAIMABLE], ["claimable", "ready"]],
-	] as const)("Check again after a refused claim puts the bridge back at the stage read when %s", async (_name, journal, after) => {
-		const h = harness()
-		h.session.claim = vi.fn(() => Promise.reject(new BridgeFailure("NOT_CLAIMABLE", { claimed: [] })))
-		h.atClaimable()
-		await h.claim()
-		const shown = h.machine().record as BridgeRecordView
-		expect([shown.step, h.machine().failure?.offer]).toEqual(["claimable", "check"])
-		h.session.records = async () => [...journal]
-		h.session.recover = async () => [{ ...shown, step: "mined" as const }]
-		await h.checkShown(shown)
-		expect([h.machine().step, h.machine().phase]).toEqual(after)
-	})
+		["recover lists it mined", [], "mined", ["mined", "waiting"]],
+		["recover lists it claimable", [], "claimable", ["claimable", "ready"]],
+		["the journal reads it claimable", [CLAIMABLE], "mined", ["claimable", "ready"]],
+	] as const)(
+		"Check again after a refused claim puts the bridge back at the stage read when %s",
+		async (_name, journal, listed, after) => {
+			const h = harness()
+			h.session.claim = vi.fn(() => Promise.reject(new BridgeFailure("NOT_CLAIMABLE", { claimed: [] })))
+			h.atClaimable()
+			await h.claim()
+			const shown = h.machine().record as BridgeRecordView
+			expect([shown.step, h.machine().failure?.offer]).toEqual(["claimable", "check"])
+			h.session.records = async () => [...journal]
+			h.session.recover = async () => [{ ...shown, step: listed }]
+			await h.checkShown(shown)
+			expect([h.machine().step, h.machine().phase]).toEqual(after)
+		},
+	)
 
 	test("a send whose wallet request is still out when the session changes blocks its note under the next one until it settles", async () => {
 		const h = harness()

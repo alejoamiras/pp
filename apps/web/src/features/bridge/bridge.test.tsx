@@ -1217,6 +1217,31 @@ describe("stops and blocks", () => {
 		await screen.findByRole("button", { name: "Claim on Aztec" })
 	})
 
+	// Fails if the main button's held reason hides the screen's own block: while a claim is out with the wallet, that block
+	// comes first, the note the screen holds listed behind or not.
+	test("the main bridge names a claim out on screen before a held note the pool lists behind", async () => {
+		let behind = false
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({
+				records: async () => (behind ? [] : session.records()),
+				recover: async (to) => (behind ? [] : session.recover(to)),
+				notes: async () =>
+					(await session.notes()).map((n) => (behind && n.commitment === NOTE ? { ...n, status: "approved" as const } : n)),
+			})),
+		)
+		await submit(app)
+		await landed()
+		act(() => app.control.advance(6))
+		app.control.hangNext("claim")
+		await app.user.click(await screen.findByRole("button", { name: "Claim on Aztec" }))
+		await screen.findByText("Approve the claim in your Aztec wallet")
+		behind = true
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		await waitFor(() => noteRow(NOTE).getByText("Bridge in progress"))
+		expect([disabled(mainBridge()), reasonOf(mainBridge())]).toEqual([true, "Finish the bridge in progress first."])
+	})
+
 	// Fails if a bridge opened from its record with no note on screen leaves its note free once the pool, behind, lists
 	// it unspent with no record: the screen finds the note by its nullifier, not by a note on screen. The main button's
 	// figure fails to read meanwhile; the held note is the reason that outlasts that read.

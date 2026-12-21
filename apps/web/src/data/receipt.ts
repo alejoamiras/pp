@@ -90,7 +90,7 @@ type Read = Pick<BridgeRecordView, "id" | "step" | "receipt" | "recipient" | "am
 const readOf = (k: Omit<Read, "step">) => (v: Read) =>
 	v.id === k.id && v.recipient === k.recipient && v.amount === k.amount && shows(k.receipt, v.receipt)
 
-/** Whether the journal `views` read the bridge `k` claimable. */
+/** Whether `views`, the journal's or `recover`'s reads (each with its own stage), show the bridge `k` claimable. */
 export const readsClaimable = (views: readonly Read[], k: Omit<Read, "step">): boolean =>
 	views.some((v) => v.step === "claimable" && readOf(k)(v))
 

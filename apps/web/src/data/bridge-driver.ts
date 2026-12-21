@@ -685,8 +685,9 @@ async function standing(st: State, shown: BridgeRecordView, stale: () => boolean
 	if (read.status === "rejected") throw read.reason
 	if (listed.status === "rejected") throw listed.reason
 	if (claimed.length > 0 || !readsUnclaimed(views, listed.value, shown)) return bridgeStop("NOT_CLAIMABLE", shown)
-	// `recover` lists a bridge whose message is mined; only the journal's reading says it is claimable now.
-	return { type: "record", record: { ...shown, step: readsClaimable(views, shown) ? "claimable" : "mined" } }
+	// Back at the stage the reads show: claimable only where the journal or `recover` read it so; `follow` waits on mined.
+	const step = readsClaimable([...views, ...listed.value], shown) ? "claimable" : "mined"
+	return { type: "record", record: { ...shown, step } }
 }
 
 async function prepareAndProve(st: State, a: Attempt, dispatch: Dispatch, signal: AbortSignal): Promise<Proved> {
