@@ -15,10 +15,10 @@ const ROOTS = ["packages/tee-policy/src/", "packages/tee-enclave/src/"]
 const scanner = new Bun.Transpiler({ loader: "ts" })
 
 /**
- * Whether `scan` can list every name `code` exports: it lists none for a bare `export * from`. Text in a comment or a
- * string that reads as one also counts, which only adds a report.
+ * Whether `scan` can list every name `code` exports: it lists none for a bare `export * from`. The transpiler's output
+ * drops comments and prints each such export on a line of its own, so no spelling of one hides from the check.
  */
-const listable = (code: string) => !/\bexport\s*\*\s*from\b/.test(code)
+const listable = (code: string) => !/^export \* from /m.test(scanner.transformSync(code))
 
 const runtimeSources = (repo: Repo) => repo.sources.filter((f) => ROOTS.some((r) => f.startsWith(r)) && SOURCE.test(f) && !TEST.test(f))
 
@@ -105,6 +105,9 @@ describe("a gateway's importers", () => {
 			// A bare star export adds names no scan lists, so its exports cannot be checked against the list.
 			`${guarded}\nexport * from "./via"`,
 			`${guarded}; export*from "./via"`,
+			`${guarded}\nexport /* c */ * from "./via"`,
+			`${guarded}\nexport * // c\nfrom "./via"`,
+			`${guarded}\nexport default viaCall`,
 		]
 		for (const check of unlisted)
 			expect(gatewayLeaks(repo(check, `import { checked } from "./check"\nexport const s = checked`), gateways)).toHaveLength(1)

@@ -15,7 +15,7 @@ module, so the enclave and a wallet run the same code. `scripts/ci-cd/tee-fence.
 | `./policy-signer` | `PolicySigner` and the request and answer types of its two methods |
 | `./requests` | the zod schemas `ValidityRequestV1` and `SettleRequestV2` are parsed with, shape and size only; the Aztec schemas they reuse bound no string, so the transport bounds a request's size |
 | `./settle` | `checkSettle`: the S2 checks over a `SettleRequestV2`, from public data alone |
-| `./validity` | `checkValidity`: the S1 checks over a `ValidityRequestV1`, and the body an enclave signs once they hold; claims and ragequit requests so far |
+| `./validity` | `checkValidity`: the S1 checks over a `ValidityRequestV1`, and the body an enclave signs once they hold, for claims, ragequit and screened requests |
 | `./s1` | `oneS1` and `s1Signer`: the one S1 among a tx's logs, and the key that signed it |
 | `./refusals` | the code of each check the policy refuses a settle or validity request at; a screened S1 whose transaction lands past its spend window is `S2_EXPIRED` |
 | `./fixtures` | the recording schema, the list of recordings, the ones still pending and the fixture accounts |
@@ -33,15 +33,16 @@ so no input counts twice; output hashes are distinct, an exit message has one or
 amounts in 1..2^128−1.
 
 `src/validity.ts` runs a validity request's checks in order and derives the S1 body from what they checked, never from
-the request's word. It signs claims and ragequit requests; a screened request is refused as a kind it does not sign
-yet. `src/link.ts` derives `core.hub` from the hub's preimage under the hub's fixed constructor selector, derives the
-ASP registry the hub names from the registry's preimage and reads from it the ASP key, a non-zero L1 address, and the
-window, a non-zero u32 of seconds, proves the factory's `register` message for the ERC-20, its metadata and `core.portal` in the anchor's L1→L2 tree, and derives
-`core.token` from that message as the hub does. `src/claims.ts` rebuilds each claim's bridge message from
-`core.portal` to `core.hub` under the secret its recipient derives and proves it in the same tree; each claim then spends
-the hub-siloed message nullifier and mints one note to its recipient, in order. The body lists those nullifiers, the
-mints' siloed note hashes in `private_balances`, and no exit. The anchor itself is the request's: S1 binds its hash,
-and every reader proves it into an archive L1 holds. The enclave's `signValidity` runs it.
+the request's word. It signs claims, ragequit and screened requests; a screened request also passes
+`src/screened.ts`'s token-class and ASP checks. `src/link.ts` derives `core.hub` from the hub's preimage under the
+hub's fixed constructor selector, derives the ASP registry the hub names from the registry's preimage and reads from
+it the ASP key, a non-zero L1 address, and the window, a non-zero u32 of seconds, proves the factory's `register`
+message for the ERC-20, its metadata and `core.portal` in the anchor's L1→L2 tree, and derives `core.token` from that
+message as the hub does. `src/claims.ts` rebuilds each claim's bridge message from `core.portal` to `core.hub` under
+the secret its recipient derives and proves it in the same tree; each claim then spends the hub-siloed message
+nullifier and mints one note to its recipient, in order. The body lists those nullifiers, the mints' siloed note
+hashes in `private_balances`, and no exit. The anchor itself is the request's: S1 binds its hash, and every reader
+proves it into an archive L1 holds. The enclave's `signValidity` runs it.
 
 A ragequit spends notes of one owner and returns the change to them. `src/binder.ts` holds each spend's `nhkM` to
 the `npkMHash` its owner's address commits to, and derives the nullifier the token emits for it. `src/provenance.ts`
@@ -64,10 +65,10 @@ and not after it; `root` is the lists' root; and every member's label proves, by
 the root the first member matched, the record's `root` or a non-zero `priorRoot`, as the token's `check_labels` does.
 The key and the window are the caller's, from the registry's preimage. A ragequit never calls it:
 `scripts/ci-cd/asp-reach.test.ts` keeps it out of the reach of every policy and enclave source but its one gateway,
-`src/screened.ts`, which only `src/validity.ts` imports, for the screened path; and `src/asp-calls.test.ts` shows that
-a ragequit, a claim or a settle makes no call into it. It is exported as `@pp/tee-policy/asp` for the client, which
-runs its record half, `checkAspRecord`, before it sends a screened request, so a record the policy would refuse is
-refused there first, with the same code.
+`src/screened.ts`, which, of those sources, only `src/validity.ts` imports, for the screened path; and
+`src/asp-calls.test.ts` shows that a ragequit, a claim or a settle makes no call into it. It is exported as
+`@pp/tee-policy/asp` for the client, which runs its record half, `checkAspRecord`, before it sends a screened request,
+so a record the policy would refuse is refused there first, with the same code.
 
 Test: `bun run --cwd packages/tee-policy test` (Vitest on Bun; real Barretenberg hashes, no network). The nightly
 `tee-policy-properties` suite runs the conservation, settle and validity properties at ten times their pull-request runs.
