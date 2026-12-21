@@ -17,6 +17,7 @@ export type AppCode =
 	| "CLAIM_REVERTED"
 	| "CLAIM_FAILED"
 	| ClaimS1Code
+	| PinCode
 	| "NOT_GRANTED"
 	| "SPONSOR_EMPTY"
 	| "AZTEC_NOT_CONNECTED"
@@ -78,6 +79,22 @@ export type ClaimS1Code =
 	| "SIGNER_CAP_REACHED"
 	| "SIGNER_REFUSED"
 	| "SIGNER_UNPINNED"
+
+/**
+ * Where the wallet's discovery is pinned to S1s: an action the build refuses before any wallet request, and the pin's
+ * own failures (bridge-core's `DiscoveryPinFailure`). Pinning builds run on the local chain alone, as the manifest's
+ * signer rule requires, so their copy speaks of a local network.
+ */
+/** The pin's failures a read can meet: the wallet's state, which only clearing its data or reloading mends. */
+const PIN_FAILURES: ReadonlySet<string> = new Set<PinCode>(["SYNCED_BEFORE_PIN", "PIN_DIFFERS", "PIN_NOT_READ_BACK"])
+
+/** Whether the wallet's discovery pin failed `err`, so no retry or read on its own can mend it. */
+export function isPinFailure(err: unknown): boolean {
+	const code = codeOf(err)
+	return code !== null && PIN_FAILURES.has(code)
+}
+
+export type PinCode = "EXITS_UNAVAILABLE" | "UNSIGNED_OUTPUTS" | "SYNCED_BEFORE_PIN" | "PIN_DIFFERS" | "PIN_NOT_READ_BACK"
 
 /** Why a deposit was refused before any wallet prompt, or stopped at one of its steps. */
 export type DepositCode =
@@ -161,6 +178,15 @@ const MESSAGES: Record<UiCode, string> = {
 		"This deposit has used all its signing attempts under the enclave signer's current key, so it can't be claimed right now. Nothing was sent and your deposit is still yours: only you can claim it. Claim it again once the enclave signer moves to its next key.",
 	SIGNER_REFUSED: "The bridge's enclave signer refused this claim, or answered for another, so nothing was sent. Try again later.",
 	SIGNER_UNPINNED: "The bridge's enclave signer is not the one this app's deployment pins, so nothing was sent. Reload the page.",
+	EXITS_UNAVAILABLE: "Exits are not available on this build yet, so nothing was sent. Your funds stay in your Aztec wallet.",
+	UNSIGNED_OUTPUTS:
+		"On this build your Aztec wallet keeps only private notes the bridge's enclave signed for, and this send would make private notes it has not signed, which your wallet would not show. Nothing was sent, and your notes stay as they are.",
+	SYNCED_BEFORE_PIN:
+		"Your Aztec wallet read this token on this local network before the bridge's enclave check was set, so the page uses nothing of it, and nothing was sent. Clear this wallet's data for the local network, then connect again.",
+	PIN_DIFFERS:
+		"Your Aztec wallet already checks this token against another enclave than this page's, so the page uses nothing of it, and nothing was sent. Clear this wallet's data for the local network, then connect again.",
+	PIN_NOT_READ_BACK:
+		"The page could not confirm that your Aztec wallet kept the bridge's enclave check it set, so it uses nothing of the wallet's notes for this token, and nothing was sent. Reload the page and connect again.",
 	NOT_GRANTED: "Your Aztec wallet did not allow this action. Connect again and allow it.",
 	SPONSOR_EMPTY: "The fee sponsor is out of funds right now, so this was not sent. Try again later.",
 	AZTEC_NOT_CONNECTED: "Connect your Aztec wallet first.",

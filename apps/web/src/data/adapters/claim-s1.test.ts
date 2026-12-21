@@ -1,5 +1,7 @@
+import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
+import { Fr } from "@aztec-labs/aztec.js/fields"
 import { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
-import { type BridgeReceipt, type BridgeSession, parseStackManifest } from "@pp/bridge-core"
+import { type BridgeReceipt, type BridgeSession, discoveryPinFor, discoveryPinOf, parseStackManifest } from "@pp/bridge-core"
 import { PolicySignerRefused, SignerUnreachable } from "@pp/bridge-core/policy-signer"
 import type { TeePinResult } from "@pp/bridge-core/tee-pin"
 import { ValidityRequestError, type ValidityLink } from "@pp/bridge-core/validity-request"
@@ -133,8 +135,8 @@ describe("the page's claims S1", () => {
 		expect(await retry).toBe("sealed")
 	})
 
-	// Fails if a seal from a fresh session waits on the claim inputs of an earlier seal still reading them, and fails
-	// with that read.
+	// Fails if a seal from a fresh session waits on the claim inputs of an earlier seal still reading them: it would never
+	// settle here, as that read answers only after it.
 	test("a retry from a fresh session seals while an earlier session's claim inputs are still being read", async () => {
 		const r = sealerRig()
 		let unread = (_e: Error) => {}
@@ -147,9 +149,9 @@ describe("the page's claims S1", () => {
 					}),
 			),
 		)
-		const fresh = codeOf(r.sealer.seal(r.claim([R1])))
+		expect(await codeOf(r.sealer.seal(r.claim([R1])))).toBe("sealed")
 		unread(new Error("the session was closed"))
-		expect(await Promise.all([codeOf(stale), fresh])).toEqual(["NOT_SENT", "sealed"])
+		expect(await codeOf(stale)).toBe("NOT_SENT")
 	})
 
 	// Fails if a claim stays bound to an anchor the node no longer holds its messages at, which no wallet can prove.
@@ -184,6 +186,45 @@ describe("the page's claims S1", () => {
 			const r = sealerRig(o)
 			expect(await codeOf(r.sealer.seal(r.claim([R1]))), what).toBe(code)
 		}
+	})
+
+	// Fails if the page pins the wallet to another link than its claims' S1s carry, or shows a pin failure in no words.
+	test("pins the wallet's discovery to the link its claims' S1s carry, and names the pin's failures in the page's codes", async () => {
+		const core = {
+			...{ chainId: 31337n, rollupVersion: 7n, teeRegistry: A20("1e"), teeL2Recipient: A32("1d") },
+			...{ hub: A32("08"), token: SEALING.bridge?.token ?? A32("00"), portal: A20("b0") },
+		} as ValidityLink["core"]
+		const link = async () => ({ ...LINK, core })
+		/** A PXE that keeps `kept` of what the token's pin write is given, or refuses the write with the token's `refusal`. */
+		const wallet = (refusal?: string, kept: (args: Fr[]) => Fr[] = (a) => a) => {
+			let written: Fr[] | undefined
+			return {
+				executeUtility: async (call: { name: string; args: Fr[] }) => {
+					if (call.name === "store_discovery_pin" && refusal) throw new Error(`Assertion failed: ${refusal}`)
+					if (call.name === "store_discovery_pin") written = [Fr.ONE, ...kept(call.args)]
+					return { result: call.name === "discovery_pin" ? (written ?? Array(5).fill(Fr.ZERO)) : [] }
+				},
+			}
+		}
+		const w = wallet()
+		const r = sealerRig({ link })
+		await (await r.sealer.pinner())(w as never)
+		await r.sealer.seal(r.claim([R1]))
+		const published = r.publish.mock.calls[0]?.[0].link.core
+		if (published === undefined) throw new Error("the sealer published nothing")
+		expect(await discoveryPinOf(w as never, SdkAddress.fromStringUnsafe(core.token))).toEqual(discoveryPinFor(published))
+		const pin = (o: Parameters<typeof sealerRig>[0], w: ReturnType<typeof wallet>) =>
+			sealerRig(o)
+				.sealer.pinner()
+				.then((write) => write(w as never))
+		const otherHash = (args: Fr[]) => [...args.slice(0, 3), (args[3] ?? Fr.ZERO).add(Fr.ONE)]
+		expect([
+			await codeOf(pin({ link }, wallet("token synced before discovery pin"))),
+			await codeOf(pin({ link }, wallet("discovery pin differs"))),
+			await codeOf(pin({ link }, wallet(undefined, otherHash))),
+			await codeOf(pin({ link: async () => Promise.reject(new ValidityRequestError("INSTANCE_MISMATCH")) }, wallet())),
+		]).toEqual(["SYNCED_BEFORE_PIN", "PIN_DIFFERS", "PIN_NOT_READ_BACK", "DEPLOYMENT_MISMATCH"])
+		await expect(pin({ link }, wallet("node unreachable"))).rejects.toThrow("node unreachable")
 	})
 
 	// Fails if a wallet behind the S1's anchor, which proves nothing and sends nothing, reads as a send that may be out, or

@@ -2,7 +2,17 @@
  * The action layer: an Aztec call goes out only when the stage's request named it and the wallet's
  * answer granted every scope it needs. A refusal throws before the port is called.
  */
-import { type AztecAction, type CapabilityTargets, inStage, registeredBy, requiredEvents, requiredScopes } from "./capabilities"
+import {
+	type AztecAction,
+	type CapabilityTargets,
+	inStage,
+	type PinRefusal,
+	pinScopes,
+	registeredBy,
+	requiredEvents,
+	requiredScopes,
+} from "./capabilities"
+import { BridgeFailure } from "./errors"
 import type { AztecPort, Stage } from "./ports"
 import type { Grant } from "./wallet/types"
 
@@ -19,18 +29,24 @@ export class NotGrantedError extends Error {
  * granted"; the stage check keeps an action the stage never requests closed even under an odd grant.
  */
 export function canDispatch(grant: Grant | null, action: AztecAction, stage: Stage, t: CapabilityTargets): boolean {
-	if (grant === null || !inStage(action, stage)) return false
+	if (grant === null || !inStage(action, stage) || t.pin?.refused[action] !== undefined) return false
 	if (!registeredBy(action).every((c) => grant.contracts.includes(t[c]))) return false
 	if (!requiredEvents(action, t).every((c) => grant.privateEvents.includes(c))) return false
-	return requiredScopes(action, t).every((k) => grant.scopes.has(k))
+	// Every action registers the token, which a pinned deployment pins first.
+	return [...requiredScopes(action, t), ...pinScopes(t)].every((k) => grant.scopes.has(k))
 }
 
-/** Why an action cannot be dispatched: the stage never requests it, no Aztec wallet is connected, or its grant leaves it out. */
-export type Refusal = "STAGE_UNSUPPORTED" | "AZTEC_NOT_CONNECTED" | "NOT_GRANTED"
+/**
+ * Why an action cannot be dispatched: the stage never requests it, the deployment's pinned discovery refuses it, no
+ * Aztec wallet is connected, or its grant leaves it out.
+ */
+export type Refusal = "STAGE_UNSUPPORTED" | PinRefusal | "AZTEC_NOT_CONNECTED" | "NOT_GRANTED"
 
 /** Why `action` cannot be dispatched, for the disabled button's reason; `null` when it can. `grant` is `null` with no connection. */
 export function dispatchRefusal(grant: Grant | null, action: AztecAction, stage: Stage, t: CapabilityTargets): Refusal | null {
 	if (!inStage(action, stage)) return "STAGE_UNSUPPORTED"
+	const pinned = t.pin?.refused[action]
+	if (pinned !== undefined) return pinned
 	if (grant === null) return "AZTEC_NOT_CONNECTED"
 	return canDispatch(grant, action, stage, t) ? null : "NOT_GRANTED"
 }
@@ -62,12 +78,18 @@ const PORT_ACTIONS: Record<keyof AztecPort, readonly AztecAction[]> = {
 	unshieldPublicNotes: ["unshieldPublicNotes", "publicNoteValues"],
 }
 
-/** `port` behind the dispatch check; `allowed` is read at each call, so a new grant applies at once. */
-export function guardAztec(port: AztecPort, allowed: (action: AztecAction) => boolean): AztecPort {
+/**
+ * `port` behind the dispatch check; `refusal` is read at each call, so a new grant applies at once. A refusal of the
+ * deployment's pinned discovery rejects with its own code, any other with `NotGrantedError`.
+ */
+export function guardAztec(port: AztecPort, refusal: (action: AztecAction) => Refusal | null): AztecPort {
 	const guard = <K extends keyof AztecPort>(name: K): AztecPort[K] =>
 		((...args: unknown[]) => {
-			const refused = PORT_ACTIONS[name].find((a) => !allowed(a))
-			if (refused !== undefined) return Promise.reject(new NotGrantedError(refused))
+			for (const a of PORT_ACTIONS[name]) {
+				const why = refusal(a)
+				if (why === "EXITS_UNAVAILABLE" || why === "UNSIGNED_OUTPUTS") return Promise.reject(new BridgeFailure(why))
+				if (why !== null) return Promise.reject(new NotGrantedError(a))
+			}
 			return (port[name] as (...a: unknown[]) => Promise<unknown>).apply(port, args)
 		}) as AztecPort[K]
 	return {

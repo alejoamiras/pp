@@ -2,13 +2,19 @@
  * A claim on the experimental generation, whose claims publish an S1: the page seals the request in the browser to the
  * enclave key the generation's pin reads, the stack's enclave signer signs it through the front that admits this page's
  * origin alone, and the token publishes it in the claim's own transaction. No cheaper layer shows these: the browser's
- * CSP and CORS on the call to the front, WebCrypto's sealing, and the wallet proving `emit_validity` at the page's
- * anchor. Payer: anvil's dev accounts and the SponsoredFPC. Estimated 3 min, the stack's boot aside.
+ * CSP and CORS on the call to the front, WebCrypto's sealing, the wallet proving `emit_validity` at the page's anchor,
+ * and a real PXE, its discovery pinned by the page before its first read of the token, storing the claim's note under
+ * that S1. Payer: anvil's dev accounts and the SponsoredFPC. Estimated 3 min, the stack's boot aside.
  */
+import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
+import { Fr } from "@aztec-labs/aztec.js/fields"
 import { TxHash } from "@aztec-labs/aztec.js/tx"
+import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
+import { discoveryPinFor, discoveryPinOf } from "@pp/bridge-core"
 import { anvilKey } from "@pp/bridge-core/sandbox"
 import { bridgeNode } from "@pp/bridge-core/node-transport"
 import { httpSigner, signerAddress } from "@pp/bridge-core/policy-signer"
+import type { LinkCore } from "@pp/bridge-spec/aztec"
 import { noteHashNonce, uniqueNoteHash } from "@pp/bridge-spec/aztec/notes"
 import { s1In } from "@pp/bridge-core/settle-request"
 import { receiptFor } from "@pp/bridge-core/tx-effect"
@@ -16,9 +22,10 @@ import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
 import { s1Signer } from "@pp/tee-policy/s1"
 import { DEV_ENCLAVE_KEY } from "@pp/tee-signer"
 import { privateKeyToAccount } from "viem/accounts"
-import { plainAmount } from "../../src/ui/format"
+import { messageOf } from "../../src/data/errors"
+import { formatAmount, plainAmount } from "../../src/ui/format"
 import { approvedNote, seededStack } from "../stack"
-import { connectWallet, openForm, signInToPool, submitted, watchPage } from "../support"
+import { amountOf, connectWallet, inWallet, openForm, signInToPool, submitted, watchPage } from "../support"
 
 test.use({ family: "claim-s1", cells: 1, spares: 0 })
 test.skip(({ run }) => !run.experimental, "only the experimental generation runs an enclave signer a page reaches")
@@ -27,7 +34,9 @@ test.skip(({ run }) => !run.experimental, "only the experimental generation runs
 const WAIT = { mined: 45_000, claimable: 15_000, claimed: 120_000 }
 
 // Fails if the build leaves the signer's front out of connect-src, if the page sends a claim without its S1 or with one
-// the stack's signer did not sign for exactly this claim, or if the request leaves the page in the clear.
+// the stack's signer did not sign for exactly this claim, or if the request leaves the page in the clear; if the
+// wallet's discovery is not pinned to this deployment's link, or its pinned PXE does not show the claimed note; or if a
+// send whose notes no S1 covers, or an exit, opens on this build.
 test("claims a bridged note with an S1 the page sealed to the stack's enclave signer, published in the claim's own transaction", async ({
 	page,
 	run,
@@ -86,5 +95,34 @@ test("claims a bridged note with an S1 the page sealed to the stack's enclave si
 		),
 	)
 	expect(unique).toEqual(effect.noteHashes.map((h) => h.toBigInt()))
+
+	// Pinned to the link the S1 carries, read from the manifest and the node apart from the page, and the claim's note
+	// shows, which a pinned PXE stores only under that S1.
+	const b = s.manifest.bridge
+	if (!b.teeRegistry || !b.teeL2Recipient) throw new Error("the experimental stack's manifest names no enclave pin")
+	const rollupVersion = BigInt((await bridgeNode(s.manifest.aztecNode).getNodeInfo()).rollupVersion)
+	const { teeRegistry, teeL2Recipient, hub, token, portal } = b
+	const core: LinkCore = { chainId: BigInt(s.manifest.chainId), rollupVersion, teeRegistry, teeL2Recipient, hub, token, portal }
+	const pxe = {
+		executeUtility: async (call: unknown) => ({
+			result: (await inWallet(frame, "utility", jsonStringify(call))).map((f) => Fr.fromString(f)),
+		}),
+	}
+	expect(await discoveryPinOf(pxe as never, AztecAddress.fromStringUnsafe(token))).toEqual(discoveryPinFor(core))
+	await screen.getByRole("button", { name: "Back to balances" }).last().click()
+	const row = page.locator(`[data-testid="label-row"][data-label="${note.label}"]`)
+	await expect(amountOf(row)).toHaveText(`${formatAmount(note.value / 2n, s.decimals)}${s.symbol}`, { timeout: 30_000 })
+	// Its sends that make notes no S1 covers, and its exits, stay closed and say why.
+	for (const [name, code] of [
+		["Send from this label", "UNSIGNED_OUTPUTS"],
+		["Unshield", "UNSIGNED_OUTPUTS"],
+		["Withdraw to Ethereum", "EXITS_UNAVAILABLE"],
+		["Leave to Ethereum (ragequit)", "EXITS_UNAVAILABLE"],
+	] as const) {
+		const button = row.getByRole("button", { name })
+		await expect(button, name).toBeDisabled()
+		await expect(button, name).toHaveAccessibleDescription(messageOf(code))
+	}
+	expect(await submitted(frame)).toHaveLength(1)
 	await watch.clean()
 })

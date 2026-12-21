@@ -21,7 +21,7 @@ import { readPool } from "../reconcile"
 import type { HeldWallet } from "../wallet/connector"
 import { parseGrant } from "../wallet/grant"
 import type { WalletKind } from "../wallet/types"
-import type { AztecDeps } from "./aztec"
+import type { AztecDeps, DiscoveryPinning } from "./aztec"
 import { type ClaimSealer, staleAnchor } from "./claim-s1"
 import { type InjectedWallet, stackL1 } from "./l1"
 import type { DelegatingProver } from "./prover"
@@ -170,7 +170,7 @@ function memoryStorage(seed: Record<string, string> = {}): PageStorage & { data:
 }
 
 /** A stack session over fakes at the bridge client, the Ethereum client and the Aztec wallet. */
-function rig(o: Partial<Pick<SessionDeps, "open" | "prepare" | "reads" | "l1" | "manifest" | "sealer">> = {}) {
+function rig(o: Partial<Pick<SessionDeps, "open" | "prepare" | "reads" | "l1" | "manifest" | "sealer">> = {}, pin?: DiscoveryPinning) {
 	const aztecWallet = freshWallet()
 	let held: HeldWallet | null = { epoch: 1, wallet: aztecWallet.asWallet, grant: GRANT, kind: "extension" }
 	const gate: { reached: () => void; open: Promise<void>; release: () => void } = {
@@ -181,6 +181,7 @@ function rig(o: Partial<Pick<SessionDeps, "open" | "prepare" | "reads" | "l1" | 
 	const client = {
 		preflight: vi.fn(async () => {}),
 		checkSponsor: vi.fn(async (_limit: bigint) => {}),
+		submitBatch: vi.fn(async () => []),
 		submit: vi.fn(async () => RECEIPT),
 		waitClaimable: vi.fn(async () => {}),
 		claimPayload: vi.fn(async () => {
@@ -202,6 +203,7 @@ function rig(o: Partial<Pick<SessionDeps, "open" | "prepare" | "reads" | "l1" | 
 			getNodeInfo: vi.fn(async () => ({ l1ChainId: 31337, rollupVersion: ROLLUP })),
 		} as never,
 		current: () => held,
+		...(pin ? { pin } : {}),
 	}
 	const spend = { amount: 70n, change: { label: 3n, value: 30n } } as unknown as PreparedBridgeSpend
 	const prepare = vi.fn(async () => spend)
@@ -447,6 +449,77 @@ describe("the stack session", () => {
 		expect(r.aztecWallet.calls).toHaveLength(3)
 	})
 
+	// Fails if a wallet whose discovery cannot be pinned passes the preflight, so the Ethereum spend goes out for a claim
+	// that wallet could never show; if a wallet the client's checks refuse (another network) is pinned at all; or if an
+	// unpinned build registers anything there.
+	test("where discovery is pinned, preflight pins the wallet after the client's checks, and a failed pin stops it", async () => {
+		const to = vi.fn(async (_w: unknown) => {})
+		to.mockRejectedValueOnce(new BridgeFailure("SYNCED_BEFORE_PIN"))
+		const prepare = vi.fn(async () => to)
+		const r = rig({}, { scopes: [], prepare })
+		const session = await r.open()
+		r.client.preflight.mockRejectedValueOnce(new BridgeFailure("CHAIN_MISMATCH"))
+		await expect(session.preflight(RECIPIENT, 1)).rejects.toMatchObject({ code: "CHAIN_MISMATCH" })
+		expect([prepare.mock.calls.length, r.aztecWallet.calls.includes("registerContract")]).toEqual([0, false])
+		await expect(session.preflight(RECIPIENT, 1)).rejects.toMatchObject({ code: "SYNCED_BEFORE_PIN" })
+		await session.preflight(RECIPIENT, 1)
+		expect(r.client.preflight).toHaveBeenCalledTimes(3)
+		expect(to.mock.calls.map(([w]) => w)).toEqual([r.aztecWallet.asWallet, r.aztecWallet.asWallet])
+		const plain = rig()
+		await (await plain.open()).preflight(RECIPIENT, 1)
+		expect(plain.aztecWallet.calls).not.toContain("registerContract")
+	})
+
+	// Fails if a pinned build's spend can leave from a wallet whose discovery could not be pinned because the client's
+	// preflight passed before the pin failed, or if that refusal spends the proof.
+	test("where discovery is pinned, a spend pins its wallet first, and a failed pin sends nothing and keeps the proof", async () => {
+		const to = vi.fn(async (_w: unknown) => {})
+		const r = rig({}, { scopes: [], prepare: async () => to })
+		const session = await r.open()
+		const a = attempt(1)
+		const proved = await session.prove(a)
+		to.mockRejectedValue(new BridgeFailure("PIN_DIFFERS"))
+		await expect(session.preflight(RECIPIENT, 1)).rejects.toMatchObject({ code: "PIN_DIFFERS" })
+		expect(r.client.preflight).toHaveBeenCalledOnce()
+		await expect(session.submit(proved, a, hooks())).rejects.toMatchObject({ code: "PIN_DIFFERS" })
+		await expect(session.batch?.submit([proved], [a], hooks())).rejects.toMatchObject({ code: "PIN_DIFFERS" })
+		expect([r.client.submit.mock.calls.length, r.client.submitBatch.mock.calls.length, r.spendWallet.mock.calls.length]).toEqual([
+			0, 0, 0,
+		])
+		to.mockResolvedValue(undefined)
+		await session.submit(proved, a, hooks())
+		expect(r.client.submit).toHaveBeenCalledOnce()
+	})
+
+	// Fails if a proof the spend refuses (another attempt's, spent, or a batch that is not one run) reaches the wallet's
+	// pin before its refusal, or if a connection replaced while the pin runs still gets the spend.
+	test("where discovery is pinned, a refused proof never reaches the pin, and a connection replaced during it sends nothing", async () => {
+		let land: (() => void) | null = null
+		const to = vi.fn((_w: unknown) => (land === null ? Promise.resolve() : new Promise<void>((resolve) => (land = resolve))))
+		const r = rig({}, { scopes: [], prepare: async () => to })
+		const session = await r.open()
+		const a = attempt(1)
+		const [proved, other] = [await session.prove(a), await session.prove(attempt(2))]
+		await expect(session.submit(proved, attempt(2), hooks())).rejects.toMatchObject({ code: "SPEND_MISMATCH" })
+		await expect(session.batch?.submit([proved, other], [a], hooks())).rejects.toMatchObject({ code: "SPEND_MISMATCH" })
+		const twice = await session.prove(a)
+		await expect(session.batch?.submit([twice, twice], [a, a], hooks())).rejects.toMatchObject({ code: "SPEND_MISMATCH" })
+		expect(to).not.toHaveBeenCalled()
+
+		const kept = await session.prove(a)
+		land = () => {}
+		const sent = session.submit(kept, a, hooks())
+		await vi.waitFor(() => expect(to).toHaveBeenCalledOnce())
+		r.replaceConnection({ epoch: 2, wallet: freshWallet().asWallet, grant: GRANT, kind: "extension" })
+		land()
+		await expect(sent).rejects.toMatchObject({ code: "CONTEXT_CHANGED" })
+		expect(r.client.submit).not.toHaveBeenCalled()
+		// The proof was kept: back on its own connection, the pin is cached and the same proof sends.
+		r.replaceConnection({ epoch: 1, wallet: r.aztecWallet.asWallet, grant: GRANT, kind: "extension" })
+		await session.submit(kept, a, hooks())
+		expect([to.mock.calls.length, r.client.submit.mock.calls.length]).toEqual([1, 1])
+	})
+
 	test("records and recover carry the recipient as the app's hex, recover keeps the step core read, and a claim waits on and sends the record they named", async () => {
 		const r = rig()
 		const session = await r.open()
@@ -689,7 +762,7 @@ describe("a claim's handoff", () => {
 			),
 		})
 		async function sealRig(seal: ClaimSealer["seal"], kind: WalletKind = "web") {
-			const sealer = { seal: vi.fn(seal), landed: vi.fn(), unsent: vi.fn(staleAnchor) }
+			const sealer = { seal: vi.fn(seal), landed: vi.fn(), unsent: vi.fn(staleAnchor), pinner: vi.fn() }
 			const c = await claimRig({ sealer })
 			c.replaceConnection({ epoch: 1, wallet: c.aztecWallet.asWallet, grant: S1_GRANT, kind })
 			return { ...c, sealer }
