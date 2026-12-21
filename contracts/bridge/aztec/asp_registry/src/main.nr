@@ -18,7 +18,7 @@ pub contract AspRootRegistry {
     use aztec::{
         context::PublicContext,
         macros::{events::event, functions::{external, initializer, view}, storage::storage},
-        protocol::{address::AztecAddress, traits::{Deserialize, Packable, Serialize}},
+        protocol::{address::{AztecAddress, EthAddress}, traits::{Deserialize, Packable, Serialize}},
         state_vars::{PublicImmutable, PublicMutable},
         utils::WithHash,
     };
@@ -114,10 +114,22 @@ pub contract AspRootRegistry {
         birth_intake: PublicMutable<AztecAddress, Context>,
     }
 
+    /// `asp_signer` is the L1 key that signs this registry's root records and `asp_window` the seconds a
+    /// signature stays live. Neither is stored: the registry's address binds them through its initialization
+    /// hash, and a verifier reads them from the address's preimage.
     #[external("public")]
     #[initializer]
-    fn constructor(admin: AztecAddress, poster: AztecAddress, birth_intake: AztecAddress) {
+    fn constructor(
+        admin: AztecAddress,
+        poster: AztecAddress,
+        birth_intake: AztecAddress,
+        asp_signer: EthAddress,
+        asp_window: u32,
+    ) {
         assert(!admin.is_zero(), "zero admin");
+        asp_signer.validate();
+        assert(!asp_signer.is_zero(), "zero asp signer");
+        assert(asp_window != 0, "zero asp window");
         self.storage.admin.initialize(admin);
         self.storage.poster.write(poster);
         self.storage.birth_intake.write(birth_intake);

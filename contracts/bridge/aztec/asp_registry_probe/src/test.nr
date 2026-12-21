@@ -1,6 +1,6 @@
 use crate::AspRegistryProbe;
 use asp_registry::AspRootRegistry;
-use aztec::{protocol::address::AztecAddress, test::helpers::test_environment::TestEnvironment};
+use aztec::{protocol::address::{AztecAddress, EthAddress}, test::helpers::test_environment::TestEnvironment};
 use pp_hash::hash_2;
 
 global POOL_A: Field = 0xa1;
@@ -25,7 +25,7 @@ pub unconstrained fn setup() -> Setup {
     let poster = env.create_light_account();
     let registry = env.deploy("@asp_registry/AspRootRegistry").with_public_initializer(
         admin,
-        AspRootRegistry::interface().constructor(admin, poster, admin),
+        AspRootRegistry::interface().constructor(admin, poster, admin, EthAddress::from_field(0xa5a5), 900),
     );
     let probe = env.deploy("AspRegistryProbe").with_public_initializer(
         admin,

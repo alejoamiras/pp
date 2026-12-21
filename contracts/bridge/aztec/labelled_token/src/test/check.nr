@@ -5,7 +5,7 @@ use crate::test::{
         BIRTH_PATHS, BIRTH_ROOT, DEEP_LABELS, DEEP_PATHS, DEEP_ROOT, POOL_LABELS, POOL_PATHS, POOL_ROOT,
         SOLO_LABELS, SOLO_PATHS, SOLO_ROOT,
     },
-    utils::{L, mint, post, post_kept, post_now, setup, setup_with_registry, t0, transfer},
+    utils::{deploy_registry, L, mint, post, post_kept, post_now, setup, setup_with_registry, t0, transfer},
 };
 use asp_registry::{AspRootRegistry, label_check::LabelPath};
 use aztec::protocol::address::AztecAddress;
@@ -84,10 +84,7 @@ unconstrained fn check_failure_unset_registry_address() {
 #[test(should_fail_with = "NotMember")]
 unconstrained fn check_failure_label_only_in_other_registry() {
     let mut s = setup();
-    let other = s.env.deploy("@asp_registry/AspRootRegistry").with_public_initializer(
-        s.admin,
-        AspRootRegistry::interface().constructor(s.admin, s.poster, s.admin),
-    );
+    let other = deploy_registry(&mut s.env, s.admin, s.poster);
     mint(s, s.user, 50, L);
     let now = t0(s);
     s.env.set_next_block_timestamp(now);

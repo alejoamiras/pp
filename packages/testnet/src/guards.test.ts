@@ -26,6 +26,8 @@ import { scratchHome, writeKeyFile } from "./test-support"
 import { toStackManifest } from "./manifest"
 import { serializeStackManifest, type TeeRegistryReader } from "@pp/bridge-core"
 import { DEPLOYED_BRIDGE_FIELDS } from "@pp/bridge-core/deploy"
+import { LOCAL_ASP } from "@pp/bridge-core/sandbox"
+import { type ValidityLinkContext, ValidityRequestError, validityLinkOf } from "@pp/bridge-core/validity-request"
 import { loopback } from "./network"
 import { BRIDGE_FIELDS, configuredTarget, parseDeployment, requireSections, serializeDeployment, type TestnetDeployment } from "./schema"
 
@@ -52,6 +54,8 @@ const stackManifest = (n: TestnetDeployment["network"]): string => {
 	return path
 }
 const refusedBy = (guard: string) => expect.objectContaining({ name: "GuardError", guard })
+/** The ASP key and window a test file's registry takes; no committed file names one. */
+const ASP = { aspSigner: "0x000000000000000000000000000000000000a5a5" as Address, aspWindowSec: 900 }
 const addressOf = (k: Hex) => privateKeyToAccount(k).address
 
 describe("the deployment file", () => {
@@ -154,12 +158,46 @@ describe("the deployment file", () => {
 			poster: expected?.botPoster,
 			birthIntake: expected?.birthIntake,
 		})
-		const registryArgs = { admin: word, poster: `0x${"22".repeat(32)}` as Hex, birthIntake: `0x${"12".repeat(32)}` as Hex }
+		const roles = { admin: word, poster: `0x${"22".repeat(32)}` as Hex, birthIntake: `0x${"12".repeat(32)}` as Hex }
+		const registryArgs = { ...roles, ...ASP }
 		const recorded = (r: unknown) =>
 			JSON.parse(serializeDeployment({ ...d, bridge: { ...d.bridge!, registryArgs: r as typeof registryArgs } }))
 		expect(toStackManifest(parseDeployment(recorded(registryArgs))).bridge?.registryArgs).toEqual(registryArgs)
 		const { poster: _, ...posterless } = registryArgs
 		expect(() => parseDeployment(recorded(posterless))).toThrow(/poster/)
+		expect(() => parseDeployment(recorded({ ...roles, aspSigner: ASP.aspSigner }))).toThrow(
+			/registryArgs: expected the ASP key and window together/,
+		)
+		expect(() => parseDeployment(recorded({ ...roles, aspWindowSec: 900 }))).toThrow(
+			/registryArgs: expected the ASP key and window together/,
+		)
+	})
+
+	it("still parses a record from before the registry took the ASP key and window, and links no validity request to it", async () => {
+		const word = `0x${"11".repeat(32)}` as Hex
+		const roles = { admin: word, poster: `0x${"22".repeat(32)}` as Hex, birthIntake: `0x${"12".repeat(32)}` as Hex }
+		const a = "0x00000000000000000000000000000000000000a1" as Address
+		const pool = { poolVault: a, entrypoint: a, aspRegistry: a, keystore: a, asset: a, deployBlock: 5n, accessRouter: a, relay: a }
+		const bridge = { factory: a, portal: a, hub: word, token: word, registry: word, registryArgs: roles, deployBlock: 6n }
+		const d: TestnetDeployment = {
+			...own,
+			pool: { ...pool, aspApiUrl: loopback(own.network.aspPort as number) },
+			bridge: { ...bridge, decimals: 6, nameWord: word, symbolWord: word, factoryTx: word },
+		}
+		const m = toStackManifest(parseDeployment(JSON.parse(serializeDeployment(d))))
+		expect(m.bridge?.registryArgs).toEqual(roles)
+		const unread = () => {
+			throw new Error("read")
+		}
+		const c: ValidityLinkContext = {
+			manifest: { ...m, bridge: { ...m.bridge!, teeRegistry: a, teeL2Recipient: word } },
+			rollupVersion: 1n,
+			reader: { readContract: unread } as never,
+			node: { getContract: unread },
+		}
+		const refusal = await validityLinkOf(c).catch((e: unknown) => e)
+		expect(refusal).toBeInstanceOf(ValidityRequestError)
+		expect((refusal as ValidityRequestError).code).toBe("MANIFEST_INCOMPLETE")
 	})
 
 	it("takes every field a generation deploy writes into the bridge candidate", () => {
@@ -171,10 +209,21 @@ describe("the guards", () => {
 	it("deploys a file only with no bridge yet and no lifetime cap, which only generations before its removal record", () => {
 		const recorded = requireSections(own, ["expected", "bridge"])
 		expect(recorded.expected.lifetimeCap).toBeDefined()
-		const fresh = { expected: { ...recorded.expected, lifetimeCap: undefined } }
-		expect(() => assertDeployable(fresh)).not.toThrow()
+		const fresh = { network: recorded.network, expected: { ...recorded.expected, lifetimeCap: undefined, ...ASP } }
+		expect(assertDeployable(fresh)).toEqual(ASP)
 		expect(() => assertDeployable({ ...fresh, bridge: recorded.bridge })).toThrow(refusedBy("bridge"))
-		expect(() => assertDeployable({ expected: recorded.expected })).toThrow(refusedBy("expected"))
+		expect(() => assertDeployable({ ...fresh, expected: { ...recorded.expected, ...ASP } })).toThrow(refusedBy("expected"))
+		const unset = { ...fresh, expected: { ...fresh.expected, aspSigner: undefined, aspWindowSec: undefined } }
+		expect(() => assertDeployable(unset)).toThrow(refusedBy("expected"))
+		expect(() => assertDeployable(unset)).toThrow(/expected\.aspSigner and expected\.aspWindowSec .*the owner's ASP key decision/)
+	})
+
+	it("deploys with the local stacks' public ASP key on chain 31337 only", () => {
+		const recorded = requireSections(own, ["expected"])
+		const local = { ...ASP, aspSigner: LOCAL_ASP.aspSigner.toUpperCase().replace("0X", "0x") as Address }
+		const expected = { ...recorded.expected, lifetimeCap: undefined, ...local }
+		expect(() => assertDeployable({ network: recorded.network, expected })).toThrow(/expected\.aspSigner is the local stacks' ASP key/)
+		expect(assertDeployable({ network: { l1ChainId: 31337 }, expected })).toEqual(local)
 	})
 
 	it("binds no enclave registry off the local stack, and on it the stack generation's own, only while it holds a key", async () => {

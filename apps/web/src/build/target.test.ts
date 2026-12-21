@@ -148,7 +148,7 @@ describe("the build target", () => {
 	// only the pin carries it into a default build, or if a signer without the registry's arguments builds at all.
 	test("carries the enclave pin, the ASP registry's arguments and the signer only where the manifest names the signer", () => {
 		const pin = { teeRegistry: A20("1e"), pcr0Hash: A32("3c"), teeL2Recipient: A32("1d") }
-		const registryArgs = { admin: A32("1a"), poster: A32("1b"), birthIntake: A32("1c") }
+		const registryArgs = { admin: A32("1a"), poster: A32("1b"), birthIntake: A32("1c"), aspSigner: A20("1f"), aspWindowSec: 900 }
 		const signer = { url: "http://127.0.0.1:40109" }
 		const sealing = { ...MANIFEST, bridge: { ...MANIFEST.bridge, ...pin, registryArgs, signer } }
 		const pinned = { ...MANIFEST, bridge: { ...MANIFEST.bridge, ...pin, registryArgs } }
@@ -156,6 +156,10 @@ describe("the build target", () => {
 		expect(stack(pinned).stack?.manifest.bridge).toEqual(MANIFEST.bridge)
 		const { registryArgs: _args, ...argless } = sealing.bridge
 		expect(() => stack({ ...sealing, bridge: argless })).toThrow(/build target: .* names an enclave signer without/)
+		// A record from before the registry took the ASP key and window links no request.
+		const { aspSigner: _key, aspWindowSec: _window, ...roles } = registryArgs
+		const beforeAsp = { ...sealing, bridge: { ...sealing.bridge, registryArgs: roles } }
+		expect(() => stack(beforeAsp)).toThrow(/build target: .* names an enclave signer without/)
 		expect([stack(sealing), stack(pinned), { stack: null }].map(claimS1Module)).toEqual([
 			"claim-s1.ts",
 			"claim-s1.stub.ts",

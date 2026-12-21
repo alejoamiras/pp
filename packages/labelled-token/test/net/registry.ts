@@ -1,7 +1,7 @@
 /** The ASP root registry on a live network, posted by the suite itself, and the label trees it posts. */
 import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { Contract } from "@aztec-labs/aztec.js/contracts"
-import type { L2Base } from "@pp/bridge-core/sandbox"
+import { type L2Base, localAspArgs } from "@pp/bridge-core/sandbox"
 import { aspRootRegistryArtifact } from "@pp/bridge-core/asp-registry-artifact"
 import { aspLeaf, buildLeanImt, combinedPath, combineRoots, POOL_SIDE, type Side } from "@pp/bridge-spec"
 import { type Device, deployOpts, sendOpts } from "./token"
@@ -51,7 +51,9 @@ export interface Registry {
 
 /** Deploys a registry with `d` as its admin, poster and birth intake. */
 export async function deployRegistry(d: Device, node: L2Base["node"]): Promise<Registry> {
-	const { contract } = await Contract.deploy(d.wallet, aspRootRegistryArtifact, [d.from, d.from, d.from]).send(deployOpts(d) as never)
+	const { contract } = await Contract.deploy(d.wallet, aspRootRegistryArtifact, [d.from, d.from, d.from, ...localAspArgs()]).send(
+		deployOpts(d) as never,
+	)
 	let sequence = 0n
 	let last = 0n
 	return {

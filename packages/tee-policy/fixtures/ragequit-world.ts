@@ -209,7 +209,7 @@ const spentAt = (change: RagequitChange, landed: bigint): bigint => (change.inAn
  * of the note to `PAYEE`, returning the change to the owner.
  */
 export async function ragequitWorld(classes: Classes, change: RagequitChange = {}) {
-	const { core, hubPreimage } = await deployment(classes)
+	const { core, hubPreimage, aspRegistryPreimage } = await deployment(classes)
 	const token = AztecAddress.fromStringUnsafe(core.token)
 	const { owner, nhkM, siloed, fields } = await ownedNote(0, 0x5eedn, token)
 	const co = change.coOwner ? await ownedNote(1, 0xc0n, token, change.coLabel) : undefined
@@ -273,7 +273,7 @@ export async function ragequitWorld(classes: Classes, change: RagequitChange = {
 			metadata: METADATA,
 			register: l1ToL2At(REGISTER_AT),
 			hubPreimage,
-			aspRegistryPreimage: { ...hubPreimage, constructorArgs: [Fr.ZERO, Fr.ZERO, Fr.ZERO] },
+			aspRegistryPreimage,
 		},
 		anchor,
 		kind: "ragequit",

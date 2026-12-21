@@ -329,7 +329,7 @@ export async function syntheticValidityDraft(owner: CompleteAddress): Promise<Re
 			metadata: { nameWord: `0x${"00".repeat(32)}`, symbolWord: `0x${"00".repeat(32)}`, decimals: 18 },
 			register: w.request.reg.leaf,
 			hubPreimage: preimage,
-			aspRegistryPreimage: preimage,
+			aspRegistryPreimage: { ...preimage, constructorArgs: [Fr.ZERO, Fr.ZERO, Fr.ZERO, Fr.ZERO, Fr.ZERO] },
 		},
 		anchor: w.tBlock,
 		kind: "claims",
