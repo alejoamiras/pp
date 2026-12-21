@@ -29,14 +29,13 @@ import type {
 	SpentNote,
 	ValidityRequestV1,
 } from "@pp/tee-policy/policy-signer"
-import { type Address, createPublicClient, type Hash, http, parseAbi } from "viem"
+import { type Address, createPublicClient, http, parseAbi } from "viem"
 import { registerLocalEnclave } from "../../../../scripts/deploy/local-tee"
 import { attestedKeys, roundTrip } from "../../../../scripts/deploy/stack-signer"
 import { startLocalSigner } from "../../../../scripts/local-signer"
 import { STACK_X_PAGE_ORIGIN } from "../../../../scripts/stack-x"
 import { anvilAccount } from "@pp/pool-client/testing"
 import type { BridgeClient } from "../../../../src/client/bridge-client"
-import { BridgeClientError } from "../../../../src/client/errors"
 import type { Cosign } from "../../../../src/client/exits-chain"
 import { bridgeNode } from "../../../../src/client/node-transport"
 import { type SettlePublicParts, s1In } from "../../../../src/client/settle-request"
@@ -68,7 +67,7 @@ import { creationTxAt } from "../../../../src/client/validity-request/creation"
 import { labelledTokenArtifact } from "../../../../src/artifacts"
 import { rollupEndpointsOf } from "../../../../src/generation-bindings"
 import { withOneOutputSeed } from "../../../../src/output-seed"
-import { type Account, type Device, fundedIndex, oweBeats, send, sender } from "./actors"
+import { type Account, type Device, fundedIndex, oweBeats, send } from "./actors"
 import { type exitKit, oneTransaction, type RagequitPart } from "./exit-kit"
 import type { AttachedStack } from "./stack"
 
@@ -79,6 +78,10 @@ export type Answer<T> = SignerAnswer<T>
 const FINAL_WAIT_MS = 60_000
 
 const PORTAL_READS = parseAbi(["function ROLLUP() view returns (address)"])
+const ROLLUP_TIPS = parseAbi([
+	"function getPendingCheckpointNumber() view returns (uint256)",
+	"function getProvenCheckpointNumber() view returns (uint256)",
+])
 
 /** The framed TCP host on loopback `port`, as a transport. */
 const tcpSigner =
@@ -134,21 +137,38 @@ function requestsTo(m: AttachedStack, t: SignerTransport, address: Address) {
 	return { sealValidity, signValidity, cosignSettle: settle, cosignSettleOnceFinal }
 }
 
-/**
- * `payer`'s settle of `t` from `m`'s sender, tried again while the signer's host refuses an archive L1 has not finalized,
- * as `cosignSettleOnceFinal` asks again: each refusal first owes the heartbeat beats.
- */
-export async function settleOnceFinal(m: AttachedStack, payer: BridgeClient, t: ExitTicket): Promise<Hash> {
-	for (const end = Date.now() + FINAL_WAIT_MS; ; ) {
-		try {
-			return await payer.settle(t, await sender(m))
-		} catch (e) {
-			const unproven = e instanceof BridgeClientError && e.code === "RPC_FAILED" && e.source === "ARCHIVE_UNPROVEN"
-			if (!unproven || Date.now() > end) throw e
-		}
+/** Longer than a beat takes to start once owed: a head that holds this long is an idle stack's. */
+const IDLE_MS = 6_000
+
+/** Returns once `t` reads ready for `payer`, owing the heartbeat beats while it waits: an idle stack mines nothing. */
+export async function readyFor(m: AttachedStack, payer: BridgeClient, t: ExitTicket): Promise<void> {
+	for (const end = Date.now() + FINAL_WAIT_MS; (await payer.exitStatus(t)) !== "ready"; ) {
+		if (Date.now() > end) throw new Error("the ticket never read ready for its payer")
 		await oweBeats(m)
 		await new Promise((r) => setTimeout(r, 2_000))
 	}
+}
+
+/**
+ * The rollup's proven checkpoint at L1's latest and finalized blocks, once the stack is idle (its head held, no
+ * checkpoint awaiting proof) with a proof L1 has not finalized: a beat's proof block is the newest, so an idle head after
+ * beats holds one. Owes beats until it does.
+ */
+export async function idleWithFreshProof(m: AttachedStack): Promise<{ latest: bigint; finalized: bigint }> {
+	const reader = createPublicClient({ transport: http(m.l1Rpc), ccipRead: false })
+	const rollup = await reader.readContract({ address: m.bridge.portal, abi: PORTAL_READS, functionName: "ROLLUP" })
+	const tip = (functionName: "getPendingCheckpointNumber" | "getProvenCheckpointNumber", blockTag: "latest" | "finalized") =>
+		reader.readContract({ address: rollup, abi: ROLLUP_TIPS, functionName, blockTag })
+	for (const end = Date.now() + FINAL_WAIT_MS; Date.now() < end; ) {
+		const head = await reader.getBlockNumber({ cacheTime: 0 })
+		await new Promise((r) => setTimeout(r, IDLE_MS))
+		if ((await reader.getBlockNumber({ cacheTime: 0 })) !== head) continue
+		const pending = await tip("getPendingCheckpointNumber", "latest")
+		const [latest, finalized] = [await tip("getProvenCheckpointNumber", "latest"), await tip("getProvenCheckpointNumber", "finalized")]
+		if (pending === latest && latest > finalized) return { latest, finalized }
+		await oweBeats(m)
+	}
+	throw new Error("no idle head held a proof L1 had not finalized")
 }
 
 /**

@@ -203,6 +203,10 @@ async function world(
 				: a.logIndexWithinTx > b.logIndexWithinTx
 	const state = {
 		posted: false,
+		/** The first L1 block whose Outbox holds the posted roots. */
+		postedAt: 0n,
+		/** L1's finalized block; the head when unset. */
+		l1Final: undefined as bigint | undefined,
 		/** Once posted, how many of the epoch's first checkpoints the Outbox's highest root covers. */
 		provenCheckpoints: Number.POSITIVE_INFINITY,
 		/** The Outbox holds roots for another epoch's messages than the node serves. */
@@ -288,7 +292,12 @@ async function world(
 	}
 	const zero = toHex(0n, { size: 32 })
 	const header = ([tag]: readonly unknown[]) => {
-		const n = tag === "latest" ? state.head - (state.lags.shift() ?? 0n) : hexToBigInt(tag as Hex)
+		const n =
+			tag === "latest"
+				? state.head - (state.lags.shift() ?? 0n)
+				: tag === "finalized"
+					? (state.l1Final ?? state.head)
+					: hexToBigInt(tag as Hex)
 		if (tag === "latest") state.latest.push(n)
 		return n > state.head ? null : { number: numberToHex(n), hash: hashOf(n) }
 	}
@@ -325,8 +334,9 @@ async function world(
 		if (to !== D.outbox) throw new Error(`unexpected call to ${to}`)
 		const { functionName, args } = decodeFunctionData({ abi: OutboxAbi, data })
 		if (functionName === "getRoots") {
+			const at = hexToBigInt((block as { blockHash: Hex }).blockHash) - (state.fork << 64n)
 			const held = Array.from({ length: 32 }, (_, i) =>
-				state.posted && roots[i] && i < state.provenCheckpoints
+				state.posted && at >= state.postedAt && roots[i] && i < state.provenCheckpoints
 					? state.foreignRoots
 						? toHex(0xf0f0n, { size: 32 })
 						: roots[i].toString()
@@ -1028,19 +1038,41 @@ describe("settle", () => {
 		},
 	)
 
-	it("settles under a policy co-signer with its co-signature for the ticket at the witness's header, and asks no blind signature", async () => {
+	it("settles under a policy co-signer asked at L1's finalized header, the archive its signer checks, while the send stays on the witness's, and asks no blind signature", async () => {
 		const { c, state, reader, l1, writeContract, cosigner } = await world()
 		state.posted = true
+		state.l1Final = state.head - 2n
+		const final = { number: state.l1Final, hash: toHex(state.l1Final, { size: 32 }) }
 		const t = (await exitTickets(c, {}))[0]!
 		const w = await witnessOf(c, t)
 		const exitId = exitIdOf(t.l2TxHash, t.messageIndexInTx)
-		const cosign = { checkpointNumber: PROVEN + 1n, exitId, signature: `0x${"ee".repeat(65)}` as Hex }
+		const cosign = { checkpointNumber: PROVEN - 1n, exitId, signature: `0x${"ee".repeat(65)}` as Hex }
 		const cosignTicket = vi.fn(async (_t: ExitTicket, _at: unknown) => cosign)
 		await settle({ ...c, cosigner: { cosignTicket } }, t, l1)
-		expect(cosignTicket.mock.calls).toEqual([[t, w!.at]])
+		expect(cosignTicket.mock.calls).toEqual([[t, final]])
 		expect(cosigner.signExit).not.toHaveBeenCalled()
-		expect(reader.simulateContract).toHaveBeenCalledWith(expect.objectContaining({ args: expect.arrayContaining([cosign]) }))
+		const proof = [w!.epoch, w!.numCheckpointsInEpoch, w!.leafIndex, w!.path, cosign]
+		expect(reader.simulateContract).toHaveBeenCalledWith(expect.objectContaining({ args: expect.arrayContaining(proof) }))
 		expect(writeContract).toHaveBeenCalledOnce()
+	})
+
+	it("reads a ticket ready for a policy co-signer only once a root covers it at L1's finalized header, and for a blind one at the latest", async () => {
+		const { c, state, l1, writeContract } = await world()
+		state.posted = true
+		state.postedAt = state.head
+		state.l1Final = state.head - 2n
+		const t = (await exitTickets(c, {}))[0]!
+		const cosignTicket = vi.fn(async (_t: ExitTicket, _at: unknown): Promise<Cosign> => {
+			throw new Error("not ready, so never asked")
+		})
+		const policy = { ...c, cosigner: { cosignTicket } }
+		expect(await status(c, t)).toBe("ready")
+		expect([await status(policy, t), await decided(policy, t)]).toEqual(["proving", "proving"])
+		await expect(settle(policy, t, l1)).rejects.toMatchObject({ code: "EXIT_NOT_READY" })
+		expect(cosignTicket).not.toHaveBeenCalled()
+		expect(writeContract).not.toHaveBeenCalled()
+		state.l1Final = state.head
+		expect([await status(policy, t), await decided(policy, t)]).toEqual(["ready", "ready"])
 	})
 
 	it("co-signs and settles each ticket of one transaction under the exit id of its own message index, identical exits included", async () => {
@@ -1314,6 +1346,22 @@ describe("settleBatch", () => {
 		expect(first?.kind).toBe("collected")
 		expect(outcomes).toEqual(tickets.map(() => first))
 		for (const t of tickets) expect(await status(c, t)).toBe("settled")
+	})
+
+	it("asks a policy co-signer for each ticket at L1's finalized header", async () => {
+		const { c, state, l1, tickets } = await setup()
+		state.l1Final = state.head - 1n
+		const final = { number: state.l1Final, hash: toHex(state.l1Final, { size: 32 }) }
+		const cosignTicket = vi.fn(
+			async (t: ExitTicket, _at: unknown): Promise<Cosign> => ({
+				checkpointNumber: PROVEN,
+				exitId: exitIdOf(t.l2TxHash, t.messageIndexInTx),
+				signature: SIG,
+			}),
+		)
+		const outcomes = await settleBatch({ ...c, cosigner: { cosignTicket } }, tickets, l1)
+		expect(outcomes.map((o) => o.kind)).toEqual(tickets.map(() => "collected"))
+		expect(cosignTicket.mock.calls).toEqual(tickets.map((t) => [t, final]))
 	})
 
 	it("keeps one another payer settled first as already, leaves out one its simulation refuses, and reads one the mined batch did not pay as failed though the batch succeeded", async () => {
