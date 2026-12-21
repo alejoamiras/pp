@@ -17,6 +17,7 @@ const FROZEN_ACTIONS: Record<Offer, (during: PlainStep) => readonly ScreenAction
 	"switch-chain": (during) => (during === "preparing" ? ["try-again"] : ["switch-chain", "try-again"]),
 	"switch-account": () => ["try-again"],
 	claim: () => ["claim"],
+	check: () => ["check"],
 	none: () => [],
 }
 
@@ -34,7 +35,7 @@ const kept = (s: Screen): Screen => ({ ...s, actions: s.actions.filter((a) => KE
 
 /** Every row starts with no attempt, so a `prepare-again` stop while preparing is a recipient check that failed before Submit. */
 function expected(code: UiCode, during: PlainStep, subject: keyof typeof SUBJECTS): Screen {
-	const offer = offerFor(code)
+	const offer = offerFor(code, during)
 	const check = offer === "prepare-again"
 	const picksAgain = subject === "main" && (during === "preparing" || during === "prepared") && PICKS_AGAIN.has(offer)
 	if (picksAgain || (check && during === "preparing")) return check ? { mode: "live", actions: ["start-again", "submit"] } : LIVE
@@ -45,14 +46,19 @@ const failed = (code: UiCode, during: PlainStep): BridgeMachine => ({
 	...initialBridge,
 	step: { error: code },
 	phase: "failed",
-	failure: { code, during, offer: offerFor(code) },
+	failure: { code, during, offer: offerFor(code, during) },
 })
 
 describe("screenMode", () => {
 	test("every failure code, in every step it can stop, on either form, maps to one mode and the actions its offer allows", () => {
 		const rows = UI_CODES.flatMap((code) =>
 			DURINGS.flatMap((during) =>
-				(Object.keys(SUBJECTS) as (keyof typeof SUBJECTS)[]).map((subject) => ({ code, during, subject, offer: offerFor(code) })),
+				(Object.keys(SUBJECTS) as (keyof typeof SUBJECTS)[]).map((subject) => ({
+					code,
+					during,
+					subject,
+					offer: offerFor(code, during),
+				})),
 			),
 		)
 		expect(rows.length).toBe(UI_CODES.length * DURINGS.length * 2)

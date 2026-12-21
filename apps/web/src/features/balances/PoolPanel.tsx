@@ -5,7 +5,7 @@ import { useLive } from "../../app/live"
 import { usePool } from "../../app/queries"
 import { useBridgeable } from "../../app/useBridgeable"
 import { awaitsApproval } from "../../data/bridge-driver"
-import { awaitsWallet, type BridgeMachine, claimOut } from "../../data/bridge-machine"
+import { awaitsWallet, type BridgeMachine, claimOut, holdsBridges, showsBridge, verifiedOf } from "../../data/bridge-machine"
 import { claimSet, groupBridges } from "../../data/bridge-group"
 import type { BridgeRecordView, PoolNoteView } from "../../data/stack-types"
 import { codeOf, messageOf, UNCERTAIN_WORST_CASE } from "../../data/errors"
@@ -154,7 +154,8 @@ function SendingNote() {
 /**
  * A record the chain shows nothing for: Check again reads the journal and the chain; Send again sends the
  * record's amount to its recipient with the override, from the account a bridge sends from now, so all three
- * show beside it.
+ * show beside it. While the bridge screen holds the note's bridge verified (`verifiedOf`), the note has bridged,
+ * and only Check again shows.
  */
 function UncertainNote({ note, record }: { note: PoolNoteView; record: BridgeRecordView }) {
 	const { bridge, go, source, live } = useApp()
@@ -166,6 +167,7 @@ function UncertainNote({ note, record }: { note: PoolNoteView; record: BridgeRec
 		void (resend ? bridge.retry(note, record) : bridge.recheck(note, record))
 		go("bridge")
 	}
+	const bridged = verifiedOf(bridge.machine, record.id) !== null
 	return (
 		<Callout tone="attn" title={TITLES.UNCERTAIN} role="status">
 			<p>{messageOf("UNCERTAIN")}</p>
@@ -195,9 +197,11 @@ function UncertainNote({ note, record }: { note: PoolNoteView; record: BridgeRec
 				<ActionButton disabledReason={reads} onClick={() => retry(false)}>
 					Check again
 				</ActionButton>
-				<ActionButton variant="primary" disabledReason={block} onClick={() => retry(true)}>
-					Send again
-				</ActionButton>
+				{bridged ? null : (
+					<ActionButton variant="primary" disabledReason={block} onClick={() => retry(true)}>
+						Send again
+					</ActionButton>
+				)}
 			</div>
 		</Callout>
 	)
@@ -265,7 +269,7 @@ function BridgeRecordRow({ record: r, pool }: { record: BridgeRecordView; pool: 
 	const { source, bridge, go } = useApp()
 	const busy = useScreenBusy()
 	const m = bridge.machine
-	const onScreen = m.record?.id === r.id || m.batch?.picks.some((p) => p.record?.id === r.id) === true
+	const onScreen = showsBridge(m, r)
 	const open = () => {
 		if (!onScreen) bridge.resume(r, pool.noteOf.get(r.id) ?? null)
 		go("bridge")
@@ -318,11 +322,10 @@ function ClaimTogether({ pool }: { pool: PoolState }) {
 	const signer = signerReason(useSignerVerdict().verdict)
 	const set = claimSet(pool.bridges, pool.noteOf, aztecAccount)
 	if (!set) return null
-	// Only as a bridge: a pick still unconfirmed there would hide that it has bridged since.
-	const shown = new Set(
-		bridge.machine.batch?.picks.flatMap((p) => (p.state === "bridged" || p.state === "claimed" ? [p.record?.id] : [])),
+	const onScreen = holdsBridges(
+		bridge.machine,
+		set.picks.map((p) => p.record),
 	)
-	const onScreen = set.picks.every((p) => shown.has(p.record.id))
 	return (
 		<ActionButton
 			variant="primary"
