@@ -32,7 +32,16 @@ import { rollupEndpointsOf } from "../../../src/generation-bindings"
 import { withOneOutputSeed } from "../../../src/output-seed"
 import { send, sender } from "./support/actors"
 import { exitKit, freshPayee, oneTransaction } from "./support/exit-kit"
-import { claimedWithS1, exitS1Signer, type PolicySigner, policySigner, ragequitWithS1, suiteSigner, withoutS1 } from "./support/policy-kit"
+import {
+	claimedWithS1,
+	exitS1Signer,
+	type PolicySigner,
+	policySigner,
+	ragequitRequestOf,
+	ragequitWithS1,
+	suiteSigner,
+	withoutS1,
+} from "./support/policy-kit"
 
 const k = exitKit("policy")
 let signer: PolicySigner
@@ -224,38 +233,75 @@ describe("the policy signer, out of process", () => {
 		})
 	})
 
-	it.todo("TP5 a label swap, and a ragequit under a label other than its input's, are refused S1")
-	it("TP6 a zero-input request is refused S1, and a repeated or replayed request spends no budget", async () => {
+	it("TP5 a label swap, and a ragequit under a label other than its input's, are refused S1 before any signature", async ({
+		onTestFinished,
+	}) => {
+		await k.timed("TP5", async () => {
+			// One signature: if either refusal spent it, the honest request after them would be refused instead.
+			const starting = policySigner(k.m, { signatureLimit: 1 })
+			// Registered before the first await, so a timeout while it starts still closes it once it is up.
+			onTestFinished(async () => (await starting.catch(() => undefined))?.close())
+			const capped = await starting
+			const a = await claimedWithS1(k, signer, 100n, [40n])
+			const b = await claimedWithS1(k, signer, 100n, [30n], a.holder)
+			expect(b.label).not.toBe(a.label)
+			const { request } = await ragequitRequestOf(k, {
+				holder: a.holder,
+				notes: [...a.notes, ...b.notes],
+				payee: freshPayee(),
+				parts: [
+					{ label: a.label, amount: 10n },
+					{ label: b.label, amount: 10n },
+				],
+			})
+			// Each change keeps its own label, so every label balances: 40 = 10 + 30 and 30 = 10 + 20.
+			expect(request.outputs.map((o) => [o.label.toBigInt(), o.value]).sort()).toEqual(
+				[
+					[a.label, 30n],
+					[b.label, 20n],
+				].sort(),
+			)
+			const other = (label: Fr) => new Fr(label.toBigInt() === a.label ? b.label : a.label)
+			const [first, ...rest] = request.exits
+			const mislabelled = {
+				...request,
+				exits: [{ ...first!, parts: first!.parts.map((p) => ({ ...p, label: other(p.label) })) }, ...rest],
+			}
+			const swapped = { ...request, outputs: request.outputs.map((o) => ({ ...o, label: other(o.label) })) }
+			// Both still sum to 70 across labels; only per-label conservation tells them apart.
+			expect(await capped.signValidity(mislabelled)).toEqual({ ok: false, error: "S1_UNBALANCED" })
+			expect(await capped.signValidity(swapped)).toEqual({ ok: false, error: "S1_UNBALANCED" })
+			expect((await capped.signValidity(request)).ok).toBe(true)
+		})
+	})
+	it("TP6 a zero-input request is refused S1, and a repeated or replayed request spends no budget", async ({ onTestFinished }) => {
 		await k.timed("TP6", async () => {
 			// Two signatures: the third distinct body ends the key, so the second's success shows what came before it spent.
-			const capped = await policySigner(k.m, { signatureLimit: 2 })
-			try {
-				const { client, session, holder, receipts } = await k.bridged(100n, [40n])
-				const node = bridgeNode(k.m.aztecNode)
-				const { rollupVersion } = await rollupEndpointsOf(node)
-				const link = await validityLinkOf({ manifest: k.m, rollupVersion, reader: k.chain, node })
-				const drafts = [await client.claimInput(session, receipts[0]!)]
-				const anchor = (await k.dev().node.getBlockData("latest"))!.header
-				// One claim under three seeds: three bodies the policy signs, each minting other randomness.
-				const [a, b, c] = await Promise.all(
-					[0, 1, 2].map(() =>
-						claimsValidityRequest(node, link, drafts, { recipient: holder.address, seed: Fr.random(), anchor }),
-					),
-				)
+			const starting = policySigner(k.m, { signatureLimit: 2 })
+			// Registered before the first await, so a timeout while it starts still closes it once it is up.
+			onTestFinished(async () => (await starting.catch(() => undefined))?.close())
+			const capped = await starting
+			const { client, session, holder, receipts } = await k.bridged(100n, [40n])
+			const node = bridgeNode(k.m.aztecNode)
+			const { rollupVersion } = await rollupEndpointsOf(node)
+			const link = await validityLinkOf({ manifest: k.m, rollupVersion, reader: k.chain, node })
+			const drafts = [await client.claimInput(session, receipts[0]!)]
+			const anchor = (await k.dev().node.getBlockData("latest"))!.header
+			// One claim under three seeds: three bodies the policy signs, each minting other randomness.
+			const [a, b, c] = await Promise.all(
+				[0, 1, 2].map(() => claimsValidityRequest(node, link, drafts, { recipient: holder.address, seed: Fr.random(), anchor })),
+			)
 
-				expect(await capped.signValidity({ ...a!, claims: [] })).toEqual({ ok: false, error: "S1_KIND_PARTS" })
-				const sendA = await capped.sealValidity(a!)
-				const first = await sendA()
-				expect(first.ok).toBe(true)
-				expect(await sendA()).toEqual(first)
-				expect(await capped.signValidity(a!)).toEqual(first)
-				const second = await capped.signValidity(b!)
-				expect(second.ok).toBe(true)
-				expect(second).not.toEqual(first)
-				expect(await capped.signValidity(c!)).toEqual({ ok: false, error: "UNAVAILABLE" })
-			} finally {
-				await capped.close()
-			}
+			expect(await capped.signValidity({ ...a!, claims: [] })).toEqual({ ok: false, error: "S1_KIND_PARTS" })
+			const sendA = await capped.sealValidity(a!)
+			const first = await sendA()
+			expect(first.ok).toBe(true)
+			expect(await sendA()).toEqual(first)
+			expect(await capped.signValidity(a!)).toEqual(first)
+			const second = await capped.signValidity(b!)
+			expect(second.ok).toBe(true)
+			expect(second).not.toEqual(first)
+			expect(await capped.signValidity(c!)).toEqual({ ok: false, error: "UNAVAILABLE" })
 		})
 	})
 })
