@@ -574,9 +574,10 @@ export class Poster {
 	/**
 	 * Signs the tick's observation when the signer finds it due. Only a set matched at the selected block itself is an
 	 * observation: a set held from an earlier tick is not, and a stopping bot signs nothing. The birth list is the
-	 * registry's at the tip, so a birth reaches a signature once the registry holds it. When the bot already holds the
-	 * registered birth list, a pending birth judgment does not delay signing a pool change. With no list for the
-	 * registry's birth root in hand, it signs nothing.
+	 * registry's at the tip, so a birth reaches a signature once the registry holds it. A pending judgment does not
+	 * prevent signing a pool change when the registered birth list matches the signer's cached registry, posted, or
+	 * last-built list, or when the registered birth root is zero. With no list for the registry's birth root in hand, it
+	 * signs nothing.
 	 */
 	private async sign(tip: AztecTip, record: RootRecord, at: ListAt, scan: Scan): Promise<void> {
 		const signer = this.opts.signer

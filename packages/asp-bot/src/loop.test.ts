@@ -2046,7 +2046,7 @@ describe("record signing (D7 timed)", () => {
 		await t.bot.tick()
 		expect([t.signed.length, t.signed.at(-1)!.lists.birth, t.last()!.birthRoot]).toEqual([2, births, t.s.record.birthRoot])
 		// A pool change signs at once over the registry's births, a new pending birth beside it or not.
-		t.ports.birthLeaves = async () => ({ leaves: null, counts: NO_BIRTHS })
+		t.ports.birthLeaves = async () => ({ leaves: null, counts: { ...NO_BIRTHS, pending: 1 } })
 		t.advance(root(set2), set2)
 		await t.bot.tick()
 		expect([t.signed.at(-1)!.lists.pool, t.signed.at(-1)!.lists.birth]).toEqual([set2, births])
@@ -2096,19 +2096,26 @@ describe("record signing (D7 timed)", () => {
 		expect(other.signed.at(-1)?.lists).toEqual({ pool: set3, birth: births })
 	})
 
-	// Fails if the births this process posted count only while the registry's pool is the one it posted too.
-	it("signs another account's new pool over the births this process posted, with no tick between", async () => {
+	// Fails without the births this process posted: by then the list it last built is another account's.
+	it("signs another account's new pool over the births this process posted, after another list between", async () => {
 		const t = signing()
 		expect((await t.bot.tick()).post).toBe(true)
 		const births = [aspLeaf(70n)]
 		t.ports.birthLeaves = async () => ({ leaves: births, counts: NO_BIRTHS })
 		t.s.aztecTime += 30n
 		expect((await t.bot.tick()).post).toBe(true)
-		// Another account takes the poster's role and posts a new pool over those births, and a new birth is unjudged.
+		// Another account takes the poster's role and posts a later birth list, which a tick builds from its scan.
+		const later = [aspLeaf(70n), aspLeaf(71n)].sort((a, b) => (a < b ? -1 : 1))
 		t.reset(0xbadn)
+		theirs(t, set1, later)
+		t.ports.birthLeaves = async () => ({ leaves: later, counts: NO_BIRTHS })
+		t.s.aztecTime += 30n
+		expect(await t.bot.tick()).toEqual({ post: false, reason: "not_poster" })
+		expect(t.signed.at(-1)?.lists).toEqual({ pool: set1, birth: later })
+		// It then posts the first births again under a new pool, and a new birth is unjudged.
 		t.advance(root(set2), set2)
 		theirs(t, set2, births)
-		t.ports.birthLeaves = async () => ({ leaves: null, counts: NO_BIRTHS })
+		t.ports.birthLeaves = async () => ({ leaves: null, counts: { ...NO_BIRTHS, pending: 1 } })
 		expect(await t.bot.tick()).toEqual({ post: false, reason: "not_poster" })
 		expect(t.signed.at(-1)?.lists).toEqual({ pool: set2, birth: births })
 	})
@@ -2127,7 +2134,7 @@ describe("record signing (D7 timed)", () => {
 		t.reset(0xbadn)
 		theirs(t, set1, built)
 		t.advance(root(set2), set2)
-		t.ports.birthLeaves = async () => ({ leaves: null, counts: NO_BIRTHS })
+		t.ports.birthLeaves = async () => ({ leaves: null, counts: { ...NO_BIRTHS, pending: 1 } })
 		expect(await t.bot.tick()).toEqual({ post: false, reason: "not_poster" })
 		expect(t.signed.at(-1)?.lists).toEqual({ pool: set2, birth: built })
 	})
