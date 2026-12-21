@@ -1,0 +1,125 @@
+/**
+ * The ASP's signed record as the page takes it for a private send, before any wallet request: the bot's latest, read
+ * within a size bound, then checked at the page's tip with the enclave's own record checks, the lists against their
+ * roots and the margin the page keeps for its transaction to land, and last for the label's path. The wallet checks the
+ * same record again itself; this check only lets the page say why it stops, with nothing sent.
+ */
+import { type AspRecordTrust, parseSignedAspLists, verifiedAspRecord } from "@pp/bridge-core/asp-record"
+import { ValidityRequestError } from "@pp/bridge-core/validity-request"
+import type { SignedAspRecordV1 } from "@pp/bridge-spec/aztec/asp-record"
+import { type AspSnapshot, type LabelPath, type LabelState, pathFor } from "@pp/label-paths"
+import { AllowListError, type AspRecordCode, type AspRecordFacts, BridgeFailure } from "../errors"
+import type { Timer } from "../ports"
+import { downloadSnapshot } from "./snapshot-download"
+
+/** A record the page will not send with: its code and what the page knows to say it with. */
+export class AspRecordRefused extends BridgeFailure {
+	constructor(
+		code: AspRecordCode,
+		readonly facts: Omit<AspRecordFacts, "label"> = {},
+	) {
+		super(code)
+		this.name = "AspRecordRefused"
+	}
+}
+
+/** The bot's route for the latest signed record and its lists. */
+export const latestRecordUrl = (botUrl: string): string => `${botUrl}/v1/records/latest`
+
+/** Bounds on the record's download: `maxBytes` is the wallet's own bound, so a record the page takes the wallet reads. */
+export type RecordLimits = { maxBytes: number; idleMs: number; totalMs: number }
+
+export interface RecordReadDeps {
+	fetch: typeof fetch
+	timer: Timer
+	limits: RecordLimits
+	signal?: AbortSignal
+}
+
+/**
+ * The text of the bot's latest record, as served.
+ * @throws AspRecordRefused `ASP_RECORD_MISSING` for no record (404), a failed or slow download, one over the bound or
+ *   not UTF-8; AllowListError `LIST_CANCELLED` when `signal` aborts
+ */
+export async function latestRecordText(botUrl: string, d: RecordReadDeps): Promise<string> {
+	const text = await downloadSnapshot(latestRecordUrl(botUrl), d).catch((err: unknown) => {
+		if (err instanceof AllowListError && err.code === "LIST_CANCELLED") throw err
+		throw new AspRecordRefused("ASP_RECORD_MISSING")
+	})
+	if (text === null) throw new AspRecordRefused("ASP_RECORD_MISSING")
+	return text
+}
+
+/** A checked record: the signed part the wallet's request carries, the lists for paths, and the label's path. */
+export type CheckedRecord = { liveness: SignedAspRecordV1; snapshot: AspSnapshot; path: LabelPath }
+
+/** The record checks' refusals in the page's words: none of them depends on the record's age. */
+const BY_CHECK: Readonly<Record<string, AspRecordCode>> = {
+	ASP_RECORD_MALFORMED: "ASP_RECORD_MISSING",
+	ASP_LISTS_MISMATCH: "ASP_RECORD_UNTRUSTED",
+	INPUT_INVALID: "ASP_RECORD_UNTRUSTED",
+	S1_ASP_WINDOW: "ASP_RECORD_UNTRUSTED",
+	S1_ASP_RECORD: "ASP_RECORD_UNTRUSTED",
+	S1_ASP_SIGNATURE: "ASP_RECORD_UNTRUSTED",
+	S1_ASP_OBSERVATION: "ASP_RECORD_UNFIT",
+}
+
+const minutes = (sec: bigint): number => Number(sec / 60n)
+
+/**
+ * `S1_ASP_STALE` and the page's margin both read the record's age at `atSec`: one signed after it does not fit the
+ * chain; an older one is too old, said with its age and the oldest the wallet takes (the window less the margin).
+ */
+function aged(signedAt: bigint, trust: AspRecordTrust, atSec: bigint): AspRecordRefused {
+	if (signedAt > atSec) return new AspRecordRefused("ASP_RECORD_UNFIT")
+	return new AspRecordRefused("ASP_RECORD_STALE", {
+		ageMin: minutes(atSec - signedAt),
+		limitMin: minutes(trust.windowSec - trust.marginSec),
+	})
+}
+
+/**
+ * The record check's failure `err` in the page's words, for a record signed at `signedAt` and read at `atSec`.
+ * @returns undefined for a failure that is no refusal of the record
+ */
+export function recordRefusal(err: unknown, signedAt: bigint, trust: AspRecordTrust, atSec: bigint): AspRecordRefused | undefined {
+	if (!(err instanceof ValidityRequestError)) return undefined
+	const check = err.code === "POLICY_REFUSED" ? err.refusal : err.code
+	if (check === "S1_ASP_STALE" || check === "ASP_RECORD_MARGIN") return aged(signedAt, trust, atSec)
+	const code = check === undefined ? undefined : BY_CHECK[check]
+	return code === undefined ? undefined : new AspRecordRefused(code)
+}
+
+/**
+ * `text` checked for a send from `label` at the page's tip time `tipSec`, under `trust` (the link's, with the page's
+ * margin). A record that leaves the label out is `ASP_LABEL_UNLISTED`; the posted allow list tells the caller which
+ * of the label's sentences is true.
+ * @throws AspRecordRefused `ASP_RECORD_MISSING` for text that is no record, else as `recordRefusal`;
+ *   `ASP_LABEL_UNLISTED`; any other failure of the checks as it is
+ */
+export function checkedRecord(text: string, trust: AspRecordTrust, tipSec: bigint, label: bigint): CheckedRecord {
+	let lists: ReturnType<typeof parseSignedAspLists>
+	try {
+		lists = parseSignedAspLists(JSON.parse(text))
+	} catch {
+		throw new AspRecordRefused("ASP_RECORD_MISSING")
+	}
+	let checked: ReturnType<typeof verifiedAspRecord>
+	try {
+		checked = verifiedAspRecord(lists, trust, tipSec)
+	} catch (err) {
+		throw recordRefusal(err, lists.signed.signedAt, trust, tipSec) ?? err
+	}
+	const path = pathFor(checked.snapshot, label)
+	if (path === null) throw new AspRecordRefused("ASP_LABEL_UNLISTED")
+	return { ...checked, path }
+}
+
+/**
+ * A record that leaves the label out, said with what the posted allow list answers for the label: not on it either,
+ * already on it (the record is older than the post), or no answer (`null`, or a view the post has moved past).
+ */
+export function unlistedBy(posted: LabelState | null): AspRecordRefused {
+	if (posted === "ABSENT") return new AspRecordRefused("ASP_LABEL_UNLISTED")
+	return new AspRecordRefused(posted === "ACTIVE" ? "ASP_LABEL_BEHIND" : "ASP_LABEL_UNCHECKED")
+}

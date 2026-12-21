@@ -19,6 +19,7 @@ export type AppCode =
 	| ClaimS1Code
 	| SpendCode
 	| CollectCode
+	| AspRecordCode
 	| BuildCode
 	| PinCode
 	| "NOT_GRANTED"
@@ -107,6 +108,20 @@ export type SpendCode =
  * published no S1; or a part of its settle request is not yet in the archive Ethereum has finalized.
  */
 export type CollectCode = "COLLECT_REFUSED" | "COLLECT_ALL_REFUSED" | "COLLECT_UNSIGNED_EXIT" | "COLLECT_NOT_FINAL"
+
+/**
+ * Why the ASP's signed record could not vouch for a private send, so nothing was sent: none could be read, it is too
+ * old, it does not fit the chain, it was not signed for this bridge, or it leaves the label out, which the posted allow
+ * list explains (not on it either, on it already, or unreadable).
+ */
+export type AspRecordCode =
+	| "ASP_RECORD_MISSING"
+	| "ASP_RECORD_STALE"
+	| "ASP_RECORD_UNFIT"
+	| "ASP_RECORD_UNTRUSTED"
+	| "ASP_LABEL_UNLISTED"
+	| "ASP_LABEL_BEHIND"
+	| "ASP_LABEL_UNCHECKED"
 
 /** The page's code for the wallet's refusal `r` of a spend. */
 export const spendRefusalCode = (r: SpendWalletRefusal): SpendCode => (r === "DEPLOYMENT_MISMATCH" ? "WALLET_DEPLOYMENT_MISMATCH" : r)
@@ -199,6 +214,31 @@ export const SPEND_REFUSAL_MESSAGES: Record<SpendWalletRefusal, string> = {
 
 const { DEPLOYMENT_MISMATCH: WALLET_DEPLOYMENT_MISMATCH, ...SPEND_REFUSED } = SPEND_REFUSAL_MESSAGES
 
+/** What the page knows when an `AspRecordCode` is said: the record's age and the oldest the enclave takes, and the label. */
+export type AspRecordFacts = { ageMin?: number; limitMin?: number; label?: string }
+
+const labelOr = (f: AspRecordFacts, named: (label: string) => string, unnamed: string) => (f.label === undefined ? unnamed : named(f.label))
+
+const ASP_RECORD_SENTENCES: Record<AspRecordCode, (f: AspRecordFacts) => string> = {
+	ASP_RECORD_MISSING: () =>
+		"No signed allow list could be read, so the enclave cannot check this send. Nothing was sent. Try again in a few minutes. Leave to Ethereum still works without it.",
+	ASP_RECORD_STALE: (f) =>
+		`${f.ageMin === undefined || f.limitMin === undefined ? "The signed allow list the server sent is older than the enclave takes." : `The signed allow list the server sent is ${f.ageMin} min old, and the enclave takes one up to ${f.limitMin} min old.`} Nothing was sent. A new one is signed about every 5 minutes; try again then.`,
+	ASP_RECORD_UNFIT: () =>
+		"The signed allow list the server sent does not fit the chain right now, so it was not used. Nothing was sent. Try again in a few minutes.",
+	ASP_RECORD_UNTRUSTED: () =>
+		"The signed allow list the server sent was not signed for this bridge, so it was not used. Nothing was sent. Report this to the bridge's operators.",
+	ASP_LABEL_UNLISTED: (f) =>
+		`${labelOr(f, (l) => `Label ${l} is`, "This label is")} not on the allow list, so the enclave will not approve a private send from it. Nothing was sent, and your notes stay as they are. You can still leave to Ethereum with this label's notes.`,
+	ASP_LABEL_BEHIND: (f) =>
+		`The signed allow list the server sent is older than the posted one and does not include ${labelOr(f, (l) => `label ${l}`, "this label")} yet. Nothing was sent. Try again in a few minutes.`,
+	ASP_LABEL_UNCHECKED: (f) =>
+		`The signed allow list the server sent does not include ${labelOr(f, (l) => `label ${l}`, "this label")}, and the posted allow list could not be read to tell whether it should. Nothing was sent. Try again in a few minutes.`,
+}
+
+/** An `AspRecordCode`'s sentence with what the page knows of the record and the label; without facts, as `messageOf`. */
+export const aspRecordMessageOf = (code: AspRecordCode, facts: AspRecordFacts): string => ASP_RECORD_SENTENCES[code](facts)
+
 const MESSAGES: Record<UiCode, string> = {
 	FORGED_SESSION: "This sign-in is no longer valid. Sign in with Ethereum again.",
 	SESSION_DEPLOYMENT_MISMATCH: "This sign-in belongs to another deployment. Sign in with Ethereum again.",
@@ -268,6 +308,13 @@ const MESSAGES: Record<UiCode, string> = {
 		"This exit's Aztec transaction carries no signature from the bridge's enclave, which its signer needs before it co-signs a collect, so nothing was sent. This page can't collect this exit.",
 	COLLECT_NOT_FINAL:
 		"Part of what the bridge's enclave signer checks for this collect is not yet in the Aztec state Ethereum has finalized, so nothing was sent. Try again in a few minutes.",
+	ASP_RECORD_MISSING: ASP_RECORD_SENTENCES.ASP_RECORD_MISSING({}),
+	ASP_RECORD_STALE: ASP_RECORD_SENTENCES.ASP_RECORD_STALE({}),
+	ASP_RECORD_UNFIT: ASP_RECORD_SENTENCES.ASP_RECORD_UNFIT({}),
+	ASP_RECORD_UNTRUSTED: ASP_RECORD_SENTENCES.ASP_RECORD_UNTRUSTED({}),
+	ASP_LABEL_UNLISTED: ASP_RECORD_SENTENCES.ASP_LABEL_UNLISTED({}),
+	ASP_LABEL_BEHIND: ASP_RECORD_SENTENCES.ASP_LABEL_BEHIND({}),
+	ASP_LABEL_UNCHECKED: ASP_RECORD_SENTENCES.ASP_LABEL_UNCHECKED({}),
 	EXITS_UNAVAILABLE:
 		"Withdrawing to Ethereum, ragequit included, isn't available on this page, and nothing was sent. Your funds stay in your Aztec wallet, and this page can't move them back to Ethereum.",
 	REQUESTS_UNPAYABLE:
