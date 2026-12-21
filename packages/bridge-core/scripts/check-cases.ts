@@ -51,10 +51,11 @@ export const CASE_GROUPS = {
 	policy: ["TP1", "TP2", "TP3", "TP4", "TP5", "TP6"],
 	/**
 	 * The experimental stack: the policy cases on its own signer's HTTP front, a page's claims (AP1), its registry
-	 * without the dev key (AP2), and the screened kind the policy signs no S1 for yet (SK1). "TP1 claims:" names TP1's
-	 * one landed case; its transfer case and TP2 wait on the screened kind.
+	 * without the dev key (AP2), the screened kind the policy signs no S1 for yet (SK1), and an unshield whose public
+	 * exit and change no S1 covers (TR6). "TP1 claims:" names TP1's one landed case; its transfer case and TP2 wait on
+	 * the screened kind.
 	 */
-	"stack-x": ["TP1 claims:", "TP3", "TP4", "TP5", "TP6", "AP1", "AP2", "SK1"],
+	"stack-x": ["TP1 claims:", "TP3", "TP4", "TP5", "TP6", "AP1", "AP2", "SK1", "TR6"],
 	"local-stack": ["L1"],
 } as const satisfies Record<string, readonly string[]>
 
