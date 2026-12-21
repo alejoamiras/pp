@@ -9,7 +9,6 @@ import { join } from "node:path"
 import { deployBridgeGeneration, readDeployJournal } from "@pp/bridge-core/deploy"
 import { SANDBOX_ACTOR_SALT } from "@pp/bridge-core/sandbox"
 import { journalTo } from "@pp/pp-env/send-log"
-import { sendThrough } from "@pp/pp-env/send-path"
 import { isAddressEqual } from "viem"
 import { l1AddressOf, l2AddressOf } from "../accounts"
 import { deployBuildMismatch } from "../creation"
@@ -20,7 +19,7 @@ import { checkOperator } from "../operator"
 import { BRIDGE_FIELDS } from "../schema"
 import { cliArgs, guardedFile, guardedOnChain, main, report, runDir, sendLogPath, writeCandidate } from "./common"
 import { sendReads } from "./keyed-send"
-import { l1Chain, sendPathOf } from "./wallet"
+import { deployTransport, l1Chain } from "./wallet"
 
 /** The L2 deploy and send waits on a public network, where proving and checkpoints take minutes. */
 const L2_WAIT_SEC = 600
@@ -48,7 +47,7 @@ await main(async () => {
 	if (existsSync(journalPath)) throw new GuardError("journal", `${journalPath} exists: a resumed deploy is the owner's call`)
 	const u = await deployBridgeGeneration({
 		l1Rpc: d.network.l1Rpc,
-		wrapL1WalletTransport: (t) => sendThrough(t, sendPathOf(d, [d.expected.l1Deployer], journalTo(sendLogPath(d, "deploy", mode)))),
+		wrapL1WalletTransport: deployTransport(d, journalTo(sendLogPath(d, "deploy", mode))),
 		l1ChainFees: l1Chain(d).fees,
 		aztecNode: d.network.aztecNode,
 		chainId: d.network.l1ChainId,
