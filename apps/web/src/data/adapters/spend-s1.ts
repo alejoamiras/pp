@@ -3,6 +3,7 @@
  * and its failures, the anchor's check against the page's own node, the enclave's signature held to what the page asked,
  * and the wallet's send refusals. Only the modules of a build whose manifest names the enclave signer import it.
  */
+import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import { ExecutionPayloadSchema } from "@aztec-labs/aztec.js/wallet"
 import { BlockNumber } from "@aztec-labs/foundation/branded-types"
@@ -16,6 +17,56 @@ import { BridgeFailure, jsonString, type SpendCode, spendRefusalCode } from "../
 import type { WalletKind } from "../wallet/types"
 import { type AztecDeps, boundTo } from "./aztec"
 import type { SealerEnclave } from "./claim-s1"
+
+/**
+ * One attempt at a spend of the intent `key` names: `live` while neither the page (its `RagequitHooks.live`) nor the
+ * keeper (`clear`) has dropped the intent since the attempt began.
+ */
+export interface SpendAttempt {
+	/** @throws BridgeFailure `CONTEXT_CHANGED` once the attempt is no longer live: it keeps no seed and asks nothing more */
+	check(): void
+	/**
+	 * The intent's kept output seed, drawn and kept if none is.
+	 * @throws BridgeFailure `CONTEXT_CHANGED` as `check`
+	 */
+	seed(): Fr
+	/** Drops the intent's kept seed while the attempt is live; once it is not, the seed kept is a newer attempt's. */
+	drop(): void
+}
+
+/**
+ * One intent's output seed at a time, kept until a send of it is handed to the wallet, a stale anchor, another intent, or
+ * the page's `clear`, which also ends every attempt begun before it.
+ */
+export function seedKeeper() {
+	let kept: { key: string; seed: Fr } | undefined
+	let generation = 0
+	return {
+		/** An attempt at `key`'s intent, begun now, which also ends once `page` reads false. */
+		attempt(key: string, page: () => boolean): SpendAttempt {
+			const begun = generation
+			const live = () => begun === generation && page()
+			const check = () => {
+				if (!live()) throw new BridgeFailure("CONTEXT_CHANGED")
+			}
+			return {
+				check,
+				seed() {
+					check()
+					if (kept?.key !== key) kept = { key, seed: Fr.random() }
+					return kept.seed
+				},
+				drop() {
+					if (live() && kept?.key === key) kept = undefined
+				},
+			}
+		},
+		clear() {
+			kept = undefined
+			generation++
+		},
+	}
+}
 
 /** The wallet's answer to a seal it made. */
 export type SealedSpend = Extract<SealSpendResult, { ok: true }>
@@ -96,8 +147,11 @@ export async function signedS1(
 	link: ValidityLink,
 	expect: SpendS1Expectation,
 	reads: Pick<PublicClient, "readContract">,
+	attempt: Pick<SpendAttempt, "check">,
 	o: SpendSeams,
 ): Promise<ValidityV1> {
+	// The checks between the seal and here await; a drop of the intent meanwhile must not cost one of these signatures.
+	attempt.check()
 	const step = e.signing()
 	try {
 		const request = { payload: hexToBytes(sealed.payload as Hex), responseKey: hexToBytes(sealed.responseKey as Hex) }
@@ -111,7 +165,13 @@ export async function signedS1(
 }
 
 /** The wallet's build and seal of `intent` to `tee`, through connection `epoch`'s wallet. */
-export async function sealedSpend(d: AztecDeps, epoch: number, intent: string, tee: Address): Promise<SealedSpend> {
+export async function sealedSpend(
+	d: AztecDeps,
+	epoch: number,
+	intent: string,
+	tee: Address,
+	attempt: Pick<SpendAttempt, "check">,
+): Promise<SealedSpend> {
 	const wallet = boundTo(d, epoch).wallet as unknown as SpendSealing
 	let answer: SealSpendResult
 	try {
@@ -120,5 +180,7 @@ export async function sealedSpend(d: AztecDeps, epoch: number, intent: string, t
 		throw sealCallFailure(err)
 	}
 	if (!answer.ok) throw new BridgeFailure(spendRefusalCode(answer.refusal))
+	// The seal can wait on the wallet's user; a drop of the intent meanwhile ends the attempt here.
+	attempt.check()
 	return answer
 }

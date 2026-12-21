@@ -133,6 +133,7 @@ beforeEach(() => {
 	failing.clear()
 	buildFailure = null
 	mocked.exitsCosigned = false
+	mocked.claimsPublishS1 = false
 	liveWallet = null
 	heldWallet = null
 	allowProgress = null
@@ -277,10 +278,29 @@ test.each([
 		privateEvents: [],
 	}
 	const aztec = guardAztec(source.aztec, (a) => dispatchRefusal(grant, a, d.stage, d))
-	const quit = aztec.ragequit(OWNER, { payee: `0x${"99".repeat(20)}`, label: 1n, amount: 1n }, { epoch: 1, handoff: () => {} })
+	const quit = aztec.ragequit(
+		OWNER,
+		{ payee: `0x${"99".repeat(20)}`, label: 1n, amount: 1n },
+		{
+			epoch: 1,
+			handoff: () => {},
+			live: () => true,
+		},
+	)
 	if (cosigned) await expect(quit).resolves.toMatchObject({ status: "success" })
 	else await expect(quit).rejects.toMatchObject({ name: "BridgeFailure", code: "EXITS_UNAVAILABLE" })
 	expect(exitCalls).toEqual(sent)
+})
+
+// Fails if a drop of the ragequit's intent before its chunk loads ends nothing: an attempt a Confirm began before it, as
+// one waiting on that load, would go on once the chunk arrives.
+test("a drop of the ragequit's intent before its chunk loads ends the attempts begun before it, and only those", async () => {
+	mocked.claimsPublishS1 = true
+	const { ragequitSeed } = await (await import("./index")).loadSource()
+	if (!ragequitSeed) throw new Error("a build whose claims publish an S1 keeps the ragequit's seed")
+	const before = ragequitSeed.attempt()
+	ragequitSeed.forget()
+	expect([before(), ragequitSeed.attempt()()]).toEqual([false, true])
 })
 
 test("an exits read asked for before a forget that comes while the exits load is forgotten once it starts", async () => {

@@ -157,6 +157,18 @@ const loadExits = loadOnce(
 
 /** Set once the sealed ragequit loads, so dropping its seed before then loads nothing. */
 let loadedRagequit: SealedRagequit | null = null
+/** The page's drops of the ragequit's seed, counted before its chunk loads too, so each ends the attempts begun before it. */
+let ragequitForgets = 0
+const ragequitSeed = {
+	forget: () => {
+		ragequitForgets++
+		loadedRagequit?.forget()
+	},
+	attempt: () => {
+		const at = ragequitForgets
+		return () => at === ragequitForgets
+	},
+}
 /**
  * The ragequit where claims publish an S1: the wallet builds and seals it, and it goes through the claims sealer's
  * signer check, verdict and front (`#ragequit-s1`). Every other build's goes out through the exits.
@@ -307,7 +319,7 @@ const ports: Omit<DataSource, "deployment"> = {
 	aztec,
 	exits,
 	allowList,
-	...(claimsPublishS1 ? { signer: signer.watch, ragequitSeed: { forget: () => loadedRagequit?.forget() } } : {}),
+	...(claimsPublishS1 ? { signer: signer.watch, ragequitSeed } : {}),
 	wallet: loadConnector,
 }
 

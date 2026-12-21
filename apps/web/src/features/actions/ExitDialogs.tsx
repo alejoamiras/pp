@@ -155,6 +155,8 @@ export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 	const amount = pick !== null && choices.some((c) => c.key === pick) ? BigInt(pick) : null
 	const confirm = async (r: Reviewed) => {
 		const { payee: to, amount: value } = r
+		// Taken before anything awaits, so a drop of the intent during the note read below ends this attempt too.
+		const current = ragequitSeed?.attempt() ?? (() => true)
 		const on = bound(live, account, act)
 		if (!on) return
 		// The note read runs under the send lock, so a second click or a Cancel meanwhile sends nothing more.
@@ -171,7 +173,7 @@ export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 			return aztec.ragequit(
 				account,
 				{ payee: to, label: balance.label, amount: value },
-				listedAt(guard, on, () => addPayee(to)),
+				{ ...listedAt(guard, on, () => addPayee(to)), live: current },
 			)
 		})
 	}

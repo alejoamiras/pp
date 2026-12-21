@@ -192,7 +192,7 @@ describe("the fixture's public notes", () => {
 		const at = { to: ACCOUNTS.aztec2, payee: ACCOUNTS.sender, amount: 1n, label: LABELS.shielded }
 		for (const op of ["transferPrivate", "unshield", "exitPrivate"] as const)
 			await expect(aztec[op](owner, at, hooks(handoff)), op).rejects.toMatchObject({ code: "OVER_NOTE_CAP" })
-		await expect(aztec.ragequit(owner, at, hooks(handoff))).rejects.toMatchObject({ code: "NO_EXACT_CHUNKS" })
+		await expect(aztec.ragequit(owner, at, { ...hooks(handoff), live: () => true })).rejects.toMatchObject({ code: "NO_EXACT_CHUNKS" })
 		expect(handoff).not.toHaveBeenCalled()
 		expect(await aztec.publicNoteValues(owner, LABELS.shielded)).toEqual([12_500_000n])
 	})

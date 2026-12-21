@@ -152,6 +152,14 @@ export interface AztecSendHooks {
 
 export type ClaimHooks = AztecSendHooks
 
+/**
+ * A ragequit's hooks: `live` is false once the page has dropped the intent the attempt began under (a form edit, an
+ * account change, a disconnect), from the Confirm on; an attempt that reads it false sends nothing.
+ */
+export interface RagequitHooks extends AztecSendHooks {
+	live(): boolean
+}
+
 /** What one batch send says of one of its notes once a transaction may be out. */
 export type BatchOutcome =
 	| { note: bigint; outcome: "bridged"; record: BridgeRecordView }
@@ -441,7 +449,7 @@ export interface AztecPort {
 	 * Re-derives the one exact chunk (at most 8 largest notes) equal to `amount` from the notes as they
 	 * are right before sending, else refuses with `NO_EXACT_CHUNKS`.
 	 */
-	ragequit(from: AztecAddress, a: { payee: Address; label: bigint; amount: bigint }, on: AztecSendHooks): Promise<Sent>
+	ragequit(from: AztecAddress, a: { payee: Address; label: bigint; amount: bigint }, on: RagequitHooks): Promise<Sent>
 	/**
 	 * The hub's `exit_public` of `amount` of the public balance to `payee`.
 	 * @throws `OVER_PUBLIC_BALANCE` before the handoff when the public balance, read again, is below `amount`

@@ -265,7 +265,7 @@ describe("dispatch", () => {
 			port.ragequit(
 				ACCOUNT,
 				{ payee: "0x0000000000000000000000000000000000000001", label: 1n, amount: 1n },
-				{ epoch: 1, handoff: () => {} },
+				{ epoch: 1, handoff: () => {}, live: () => true },
 			),
 		).rejects.toBeInstanceOf(NotGrantedError)
 		expect(ragequit).not.toHaveBeenCalled()

@@ -37,9 +37,10 @@ export interface DataSource {
 	readonly signer?: SignerWatch
 	/**
 	 * Where the wallet seals the ragequit, the output seed it keeps for a repeat of one intent: the page drops it on a
-	 * disconnect, an account change and a form edit. Absent, no ragequit keeps one.
+	 * disconnect, an account change and a form edit. `attempt` gives a Confirm its `RagequitHooks.live`, which a drop
+	 * ends whether or not the ragequit's chunk has loaded. Absent, no ragequit keeps one.
 	 */
-	readonly ragequitSeed?: { forget(): void }
+	readonly ragequitSeed?: { forget(): void; attempt(): () => boolean }
 	/** The Aztec wallet connector this build uses, loaded on first call. */
 	wallet(): Promise<WalletPort>
 }

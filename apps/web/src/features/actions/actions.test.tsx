@@ -74,7 +74,7 @@ describe("the action dialogs", () => {
 	// a retry from the same review would then make the wallet seal again and could spend another enclave signature.
 	test("an edit of the ragequit's form, a pick of another account and a disconnect each drop the kept seed, and nothing else does", async () => {
 		const forget = vi.fn()
-		const app = renderApp({ patch: (s) => ({ ...s, ragequitSeed: { forget } }) })
+		const app = renderApp({ patch: (s) => ({ ...s, ragequitSeed: { forget, attempt: () => () => true } }) })
 		act(() => app.control.shareSecondAccount())
 		await app.user.click(screen.getByTestId("connect-button"))
 		await app.user.click(await screen.findByTestId("wallet-option"))
@@ -106,6 +106,63 @@ describe("the action dialogs", () => {
 		expect(await drops(() => app.user.click(other)), "a pick of another account").toBe(1)
 		expect(await drops(() => app.user.click(screen.getByTestId("disconnect-button"))), "a disconnect").toBe(1)
 		expect(app.control.state().sent.aztec).toBe(0)
+	})
+
+	// Fails if a Confirm takes the attempt's hold after its note read: a drop of the intent during that read, as an account
+	// change, would leave the attempt live, and it could spend one of the enclave's signatures on a dropped intent.
+	test("a Confirm takes the page's hold on its attempt before the note read, so a drop during that read ends it", async () => {
+		let forgets = 0
+		const ragequitSeed = {
+			forget: () => void forgets++,
+			attempt: () => {
+				const at = forgets
+				return () => at === forgets
+			},
+		}
+		const read = { armed: false, reached: () => {}, held: new Promise<void>(() => {}) }
+		let release = () => {}
+		let live: (() => boolean) | undefined
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				ragequitSeed,
+				aztec: {
+					...s.aztec,
+					notesByLabel: async (owner, label) => {
+						if (read.armed) {
+							read.armed = false
+							read.reached()
+							await read.held
+						}
+						return s.aztec.notesByLabel(owner, label)
+					},
+					ragequit: async (from, a, on) => {
+						live = on.live
+						return s.aztec.ragequit(from, a, on)
+					},
+				},
+			}),
+		})
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		const dialog = await openDialog(app, LABELS.active, /Leave to Ethereum/)
+		await app.user.click(await dialog.findByLabelText(/^40 USDC/))
+		await app.user.clear(dialog.getByLabelText("Payee on Ethereum"))
+		await app.user.type(dialog.getByLabelText("Payee on Ethereum"), ACCOUNTS.sender)
+		await app.user.click(dialog.getByRole("button", { name: "Review" }))
+		const reached = new Promise<void>((r) => {
+			read.reached = r
+		})
+		read.held = new Promise<void>((r) => {
+			release = r
+		})
+		read.armed = true
+		await app.user.click(dialog.getByRole("button", { name: /Leave to Ethereum/ }))
+		await reached
+		ragequitSeed.forget()
+		release()
+		await waitFor(() => expect(live).toBeDefined())
+		expect(live?.()).toBe(false)
 	})
 
 	test("a ragequit amount a refetch took out of the notes is no longer picked, so Back does not reopen its review", async () => {
