@@ -3,10 +3,11 @@ import type { Transport } from "viem"
 import { recordingHeads, type ServedHeads } from "./discovery.ts"
 
 /**
- * How long one attempt at an Ethereum read may run, its body included. The largest honest answer on the discovery path
- * is one log window (`L1_LOG_WINDOW` blocks, the SDK's chunk): about 750 B of JSON per log, measured, so 30 s at
- * 1 Mbit/s carries about 5,000 logs in one window, against 42 (31 KB) in the testnet pool's largest 10,000-block
- * window; every other read is a few KB.
+ * How long one attempt at an Ethereum read may run, its body included. The largest answers on the discovery path are
+ * log reads: a window's answer is held to 10 MiB, past which the SDK splits the window, and one block's to 128 MiB
+ * (`MAX_LOGS_BODY_BYTES`). 30 s carries 10 MiB at about 3 Mbit/s and a full 200M-gas block's logs (at most 83 MB) at
+ * about 22 Mbit/s; on a slower link such a read times out, which viem retries and the SDK does not split. Every other
+ * read is a few KB.
  */
 export const L1_REQUEST_TIMEOUT_MS = 30_000
 
