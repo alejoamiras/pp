@@ -1,3 +1,4 @@
+import { BN254_P } from "@pp/bridge-spec"
 import type { Hash } from "viem"
 
 const SPEND_CHECKS = [
@@ -65,9 +66,19 @@ export type BridgeClientErrorDetail = {
 	/** The lower layer's error code or class name. */
 	source?: string
 	l1TxHash?: Hash
+	/** The note the failure is about; never printed, since a note that was never sent must reach no log. */
+	nullifier?: bigint
 }
 
-const DETAIL_FIELDS = ["check", "stale", "revert", "source", "l1TxHash"] as const satisfies readonly (keyof BridgeClientErrorDetail)[]
+const DETAIL_FIELDS = [
+	"check",
+	"stale",
+	"revert",
+	"source",
+	"l1TxHash",
+	"nullifier",
+] as const satisfies readonly (keyof BridgeClientErrorDetail)[]
+const SHOWN = DETAIL_FIELDS.filter((k) => k !== "nullifier")
 
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const HASH = /^0x[0-9a-fA-F]{64}$/
@@ -82,6 +93,7 @@ const VALID: Record<(typeof DETAIL_FIELDS)[number], (v: unknown) => boolean> = {
 	revert: matches(IDENTIFIER),
 	source: matches(IDENTIFIER),
 	l1TxHash: matches(HASH),
+	nullifier: (v) => typeof v === "bigint" && v >= 0n && v < BN254_P,
 }
 
 function assertValid(code: unknown, detail: BridgeClientErrorDetail): void {
@@ -94,6 +106,7 @@ function assertValid(code: unknown, detail: BridgeClientErrorDetail): void {
  * Every failure the bridge client reports. The message is built from the code and the known detail
  * fields only, each validated (`source`/`revert` must be identifiers), so no key, salt, opening,
  * argument or lower-layer message can reach a log through this type. It never carries a `cause`.
+ * `nullifier` is kept out of the message and is not enumerable, so default inspection and JSON skip it.
  */
 export class BridgeClientError extends Error {
 	readonly code: BridgeClientErrorCode
@@ -102,14 +115,16 @@ export class BridgeClientError extends Error {
 	readonly revert?: string
 	readonly source?: string
 	readonly l1TxHash?: Hash
+	declare readonly nullifier?: bigint
 
 	constructor(code: BridgeClientErrorCode, detail: BridgeClientErrorDetail = {}) {
 		assertValid(code, detail)
-		const parts = DETAIL_FIELDS.filter((k) => detail[k] !== undefined).map((k) => `${k}=${String(detail[k])}`)
+		const parts = SHOWN.filter((k) => detail[k] !== undefined).map((k) => `${k}=${String(detail[k])}`)
 		super(parts.length === 0 ? code : `${code} (${parts.join(", ")})`)
 		this.name = "BridgeClientError"
 		this.code = code
-		for (const k of DETAIL_FIELDS) if (detail[k] !== undefined) Object.assign(this, { [k]: detail[k] })
+		for (const k of SHOWN) if (detail[k] !== undefined) Object.assign(this, { [k]: detail[k] })
+		if (detail.nullifier !== undefined) Object.defineProperty(this, "nullifier", { value: detail.nullifier, enumerable: false })
 	}
 }
 

@@ -1,5 +1,5 @@
 import { inspect } from "node:util"
-import { SpecRangeError } from "@pp/bridge-spec"
+import { BN254_P, SpecRangeError } from "@pp/bridge-spec"
 import { PoolClientError, type PoolClientErrorCode } from "@pp/pool-client"
 import { BaseError, ContractFunctionExecutionError, ContractFunctionRevertedError, type Hex, toHex, UserRejectedRequestError } from "viem"
 import { describe, expect, it, vi } from "vitest"
@@ -156,5 +156,19 @@ describe("error boundary", () => {
 		expect(translate(forged)).toMatchObject({ code: "RPC_FAILED", source: "BridgeClientError" })
 		const unknownCheck = new PoolClientError("SPEND_CHECK_FAILED", "x", { check: "brandNew" as never })
 		expect(translate(unknownCheck)).toMatchObject({ code: "SPEND_MISMATCH", source: "SPEND_CHECK_FAILED" })
+	})
+
+	it("carries a nullifier below the field modulus, and no printed view shows it", () => {
+		for (const n of [BN254_P - 1n, 0x1d2c3b4a5968776655443322110f9e8d7c6b5a4n]) {
+			const own = new BridgeClientError("MINED_UNREAD", { l1TxHash: `0x${"ab".repeat(32)}`, nullifier: n })
+			for (const r of [own, translate(own)]) {
+				expect([r.nullifier, r.message]).toEqual([n, `MINED_UNREAD (l1TxHash=0x${"ab".repeat(32)})`])
+				const views = [String(r), JSON.stringify(r), inspect(r, { depth: 10 }), r.stack ?? "", Object.keys(r).join()].join("\n")
+				for (const form of ["nullifier", n.toString(), n.toString(16), n.toString(16).padStart(64, "0")])
+					expect(views.toLowerCase()).not.toContain(form)
+			}
+		}
+		for (const bad of [BN254_P, -1n, 1, "0x01", null])
+			expect(() => new BridgeClientError("UNCERTAIN", { nullifier: bad as never })).toThrow(TypeError)
 	})
 })

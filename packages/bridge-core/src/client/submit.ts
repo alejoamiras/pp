@@ -105,14 +105,15 @@ const bridgeIntentOf = (s: PreparedBridgeSpend): BridgeIntent => ({
 
 /**
  * A receipt for a verified event, a throw for another spend or for a success whose event the RPC did
- * not show, `null` while nothing landed. `hash` is the user's own successful transaction, when there is one.
+ * not show, `null` while nothing landed. Each throw names the spend's `nullifier`; `hash` is the user's
+ * own successful transaction, when there is one.
  */
-export function outcome(r: Resolution, hash?: Hash): BridgeReceipt | null {
-	const own = hash ? { l1TxHash: hash } : {}
+export function outcome(r: Resolution, nullifier: bigint, hash?: Hash): BridgeReceipt | null {
+	const detail = hash ? { nullifier, l1TxHash: hash } : { nullifier }
 	if (r.kind === "bridged") return r.receipt
-	if (r.kind === "elsewhere") throw new BridgeClientError("CONSUMED_ELSEWHERE", own)
+	if (r.kind === "elsewhere") throw new BridgeClientError("CONSUMED_ELSEWHERE", detail)
 	// The resolver answers `inconsistent` only after the user's own success, whose hash every such caller passes.
-	if (r.kind === "inconsistent") throw new BridgeClientError("MINED_UNREAD", own)
+	if (r.kind === "inconsistent") throw new BridgeClientError("MINED_UNREAD", detail)
 	return null
 }
 
@@ -159,10 +160,10 @@ export async function journalGuard(run: Run, s: PreparedBridgeSpend): Promise<{ 
 	const observed = await Promise.all(held.attempts.map((a) => observe(run.ctx.reader, a)))
 	const mined = latestMined(observed)
 	const resolution = await resolveFor(run, s, mined !== undefined, mined?.block).catch((e: unknown) => {
-		if (mined) throw new BridgeClientError("UNCERTAIN", { l1TxHash: mined.hash })
+		if (mined) throw new BridgeClientError("UNCERTAIN", { nullifier: intent.nullifier, l1TxHash: mined.hash })
 		throw e
 	})
-	const receipt = outcome(resolution, mined?.hash)
+	const receipt = outcome(resolution, intent.nullifier, mined?.hash)
 	if (receipt) return { receipt }
 	const plan = planAttempt(
 		held,
@@ -172,7 +173,7 @@ export async function journalGuard(run: Run, s: PreparedBridgeSpend): Promise<{ 
 	)
 	if (plan.kind === "refuse") {
 		const last = plan.hashes.at(-1)
-		throw new BridgeClientError(plan.code, last ? { l1TxHash: last } : {})
+		throw new BridgeClientError(plan.code, last ? { nullifier: intent.nullifier, l1TxHash: last } : { nullifier: intent.nullifier })
 	}
 	return { record: plan.record, previous: raw }
 }
@@ -205,7 +206,7 @@ export async function freshness(run: Run, s: PreparedBridgeSpend): Promise<Fresh
 		if (stale) return { kind: "stale", stale }
 		const reverted = contractRevert(e)
 		if (data === undefined && !reverted) throw e
-		const receipt = outcome(await resolveFor(run, s, false))
+		const receipt = outcome(await resolveFor(run, s, false), s.nullifier)
 		if (receipt) return { kind: "done", receipt }
 		throw new BridgeClientError("SIMULATION_REVERTED", reverted ?? {})
 	}
@@ -304,7 +305,7 @@ async function placeAll(run: Run, planned: readonly Planned[], out: Outbound, ha
 		// From here a transaction is mined, so a failed read carries its hash, never RPC_FAILED.
 		const resolved = await resolveFor(run, p.spend, succeeded, receipt.blockNumber).catch(() => null)
 		if (!resolved) return unplaced(p.spend)
-		const done = outcome(resolved, hash)
+		const done = outcome(resolved, p.spend.nullifier, hash)
 		if (done) return done
 		if (!own) return afterSendFailure(run, p.spend, hash, receipt.blockNumber)
 		throw new BridgeClientError("REVERTED", { ...(await causeOf(i)), l1TxHash: hash })
