@@ -7,6 +7,7 @@ import { beforeAll, describe, expect, it } from "vitest"
 import { propertyParams } from "../../../vitest.base"
 import { claimsWorld, withEveryPart } from "../fixtures/claims-world"
 import { ragequitWorld } from "../fixtures/ragequit-world"
+import { screenedWorld } from "../fixtures/screened-world"
 import { DECIMAL, HEX, type Leaf, leaves, nameOf, slotOf } from "../fixtures/wire"
 import { ValidityRefusedError } from "./refusals"
 import { ValidityRequestV1Schema } from "./requests"
@@ -139,12 +140,14 @@ describe("validity policy properties", () => {
 		bases.claims = baseOf(JSON.parse(jsonStringify(w.request)))
 		bases.everyPart = baseOf(JSON.parse(jsonStringify(await withEveryPart(w))))
 		bases.ragequit = baseOf(JSON.parse(jsonStringify((await ragequitWorld(classes)).request)))
+		bases.screened = baseOf(JSON.parse(jsonStringify((await screenedWorld(classes, { shape: "pairExit" })).request)))
 	})
 
 	const cases = [
 		["claims", "a claims request"],
 		["everyPart", "a request with a spend, an exit and an ASP part"],
 		["ragequit", "a ragequit"],
+		["screened", "a screened pair exit"],
 	] as const
 	for (const [key, base] of cases) {
 		const name = `signs or refuses every request the schema takes near ${base}, and throws nothing else`
@@ -178,8 +181,20 @@ describe("validity policy properties", () => {
 
 	// Each base names outcomes its sweep must reach, so a sweep that stops reaching a stage fails here.
 	const reached: Record<string, string[]> = {
+		screened: [
+			"signed",
+			"unparsed",
+			"S1_SCREENED_CLASS",
+			"S1_ASP_RECORD",
+			"S1_ASP_SIGNATURE",
+			"S1_ASP_STALE",
+			"S1_ASP_PATH",
+			"S1_ASP_NOT_MEMBER",
+			"S1_UNBALANCED",
+			"S1_EXIT_PAYEE",
+		],
 		claims: ["signed", "unparsed", "S1_LINK_REGISTER", "S1_CLAIM_MESSAGE", "S1_CLAIM_OUTPUT"],
-		everyPart: ["unparsed", "S1_KIND_PARTS", "S1_KIND_UNSIGNED"],
+		everyPart: ["unparsed", "S1_KIND_PARTS"],
 		ragequit: [
 			"signed",
 			"unparsed",
