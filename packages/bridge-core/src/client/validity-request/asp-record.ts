@@ -33,6 +33,13 @@ function keyed(v: unknown, keys: readonly string[]): Record<string, unknown> {
 	return ok ? (v as Record<string, unknown>) : fail("ASP_RECORD_MALFORMED")
 }
 
+/**
+ * label-paths checks lists inside a snapshot, which names a post and so a sequence of at least 1. A record's sequence is
+ * the registry's when the bot observed the lists, 0 before the first post, and only the enclave's schema bounds it, so
+ * the lists are checked beside this stand-in.
+ */
+const LISTS_ONLY_SEQUENCE = 1n
+
 /** `f()`, with label-paths' list refusals read as `RootMismatch` → `ASP_LISTS_MISMATCH`, any other → `ASP_RECORD_MALFORMED`. */
 function lists<T>(f: () => T): T {
 	try {
@@ -46,9 +53,9 @@ function lists<T>(f: () => T): T {
 /**
  * Reads the version-1 wire form `serializeSignedAspLists` writes: `{ version: 1, signed, lists: { pool, birth } }`,
  * every key exact, every number a decimal string. The signed record goes through the enclave's own request schema and
- * the lists through label-paths' snapshot parser, so each word is in the range the registry stores it in, each list
- * holds at most `MAX_LEAVES` leaves in [1, p), birth leaves ascend, and the sequence is at least 1. Roots and the
- * signature are not checked here; `verifiedAspRecord` checks them.
+ * the lists through label-paths' snapshot parser, so each word is in the range the registry stores it in (the sequence
+ * 0 included), each list holds at most `MAX_LEAVES` leaves in [1, p), and birth leaves ascend. Roots and the signature
+ * are not checked here; `verifiedAspRecord` checks them.
  * @throws ValidityRequestError `ASP_RECORD_MALFORMED`
  */
 export function parseSignedAspLists(json: unknown): SignedAspLists {
@@ -60,7 +67,7 @@ export function parseSignedAspLists(json: unknown): SignedAspLists {
 	if (!signed.success) return fail("ASP_RECORD_MALFORMED")
 	const { poolLeaves, birthLeaves } = lists(() =>
 		parseAspSnapshotUnverified({
-			sequence: record.sequence,
+			sequence: LISTS_ONLY_SEQUENCE.toString(),
 			poolRoot: record.poolRoot,
 			birthRoot: record.birthRoot,
 			poolLeaves: l.pool,
@@ -105,11 +112,12 @@ function enclaveRecordCheck(s: SignedAspRecordV1, t: AspRecordTrust, anchorTime:
  * - at least `t.marginSec` of the window is left at the anchor.
  *
  * It returns copies: the signed record's seven fields and its signature, read one by one, for the request's ASP part,
- * and the lists as a snapshot for label-paths' `pathFor`, whose paths the caller gives `screenedValidityRequest`. A list
- * is copied only once its length is within `MAX_LEAVES`.
+ * and the lists as a snapshot for label-paths' `pathFor`, whose paths the caller gives `screenedValidityRequest`. The
+ * snapshot carries the record's sequence, which `pathFor` does not read and which is 0 for a record signed before the
+ * registry's first post. A list is copied only once its length is within `MAX_LEAVES`.
  * @throws ValidityRequestError `POLICY_REFUSED` with the enclave's own code (`S1_ASP_WINDOW`, `S1_ASP_RECORD`,
- *   `S1_ASP_SIGNATURE`, `S1_ASP_STALE`, `S1_ASP_OBSERVATION`); `ASP_RECORD_MALFORMED` for a list or sequence out of its
- *   range; `ASP_LISTS_MISMATCH`; `INPUT_INVALID` for a margin outside [0, window); `ASP_RECORD_MARGIN`
+ *   `S1_ASP_SIGNATURE`, `S1_ASP_STALE`, `S1_ASP_OBSERVATION`); `ASP_RECORD_MALFORMED` for a list out of its range;
+ *   `ASP_LISTS_MISMATCH`; `INPUT_INVALID` for a margin outside [0, window); `ASP_RECORD_MARGIN`
  */
 export function verifiedAspRecord(
 	x: SignedAspLists,
@@ -132,7 +140,7 @@ export function verifiedAspRecord(
 	if (pool.length > MAX_LEAVES || birth.length > MAX_LEAVES) return fail("ASP_RECORD_MALFORMED")
 	const { sequence, poolRoot, birthRoot } = record
 	const snapshot: AspSnapshot = { sequence, poolRoot, birthRoot, poolLeaves: [...pool], birthLeaves: [...birth] }
-	lists(() => verifySnapshot(snapshot))
+	lists(() => verifySnapshot({ ...snapshot, sequence: LISTS_ONLY_SEQUENCE }))
 	if (t.marginSec < 0n || t.marginSec >= t.windowSec) return fail("INPUT_INVALID")
 	if (anchorTime - liveness.signedAt > t.windowSec - t.marginSec) return fail("ASP_RECORD_MARGIN")
 	return { liveness, snapshot }

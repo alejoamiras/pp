@@ -25,11 +25,14 @@ async function admitted(m: AttachedStack, dev: Device, bot: string, label: bigin
 	return labelState(record, snapshot, label) === "ACTIVE" ? pathFor(snapshot, label) : null
 }
 
-/** `p`, or a rejection at `deadline`: the node client's reads carry no deadline of their own. */
-function by<T>(deadline: number, p: Promise<T>): Promise<T> {
+/** `by`'s rejection: its deadline came first. */
+export class DeadlineError extends Error {}
+
+/** `p`, or a `DeadlineError` at `deadline`: the node client's reads carry no deadline of their own. */
+export function by<T>(deadline: number, p: Promise<T>): Promise<T> {
 	let timer: ReturnType<typeof setTimeout> | undefined
 	const late = new Promise<never>((_, reject) => {
-		timer = setTimeout(() => reject(new Error("the poll outlasted the deadline")), Math.max(1, deadline - Date.now()))
+		timer = setTimeout(() => reject(new DeadlineError("the poll outlasted the deadline")), Math.max(1, deadline - Date.now()))
 	})
 	return Promise.race([p, late]).finally(() => clearTimeout(timer))
 }
