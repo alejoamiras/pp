@@ -94,11 +94,14 @@ export type PinCode = "SYNCED_BEFORE_PIN" | "PIN_DIFFERS" | "PIN_NOT_READ_BACK"
 /** The pin's failures a read can meet: the wallet's state, which only clearing its data or reloading mends. */
 const PIN_FAILURES: ReadonlySet<string> = new Set<PinCode>(["SYNCED_BEFORE_PIN", "PIN_DIFFERS", "PIN_NOT_READ_BACK"])
 
-/** Whether the wallet's discovery pin failed `err`, so no retry or read on its own can mend it. */
-export function isPinFailure(err: unknown): boolean {
+/** The pin's failure that failed `err`, or `null` when the wallet's discovery pin did not. */
+export function pinCodeOf(err: unknown): PinCode | null {
 	const code = codeOf(err)
-	return code !== null && PIN_FAILURES.has(code)
+	return code !== null && PIN_FAILURES.has(code) ? (code as PinCode) : null
 }
+
+/** Whether the wallet's discovery pin failed `err`, so no retry or read on its own can mend it. */
+export const isPinFailure = (err: unknown): boolean => pinCodeOf(err) !== null
 
 /** Why a deposit was refused before any wallet prompt, or stopped at one of its steps. */
 export type DepositCode =
@@ -357,7 +360,11 @@ const PAGE_SENTENCES = {
 			: "Your Aztec wallet can't list request codes yet. They show here once your wallet can list them.",
 } satisfies Partial<Record<UiCode, (p: PageOffers) => string>>
 
-type PageCode = keyof typeof PAGE_SENTENCES
+/** A code whose sentence depends on what the page offers. */
+export type PageCode = keyof typeof PAGE_SENTENCES
+
+/** A code whose sentence is the same on every page. */
+export type PlainCode = Exclude<UiCode, PageCode>
 
 const isPageCode = (code: UiCode): code is PageCode => Object.hasOwn(PAGE_SENTENCES, code)
 
@@ -365,10 +372,16 @@ const isPageCode = (code: UiCode): code is PageCode => Object.hasOwn(PAGE_SENTEN
 export const pageMessageOf = (code: UiCode, page: PageOffers): string => (isPageCode(code) ? PAGE_SENTENCES[code](page) : MESSAGES[code])
 
 /**
- * A code's sentence, true on any page: a `PageCode`'s names no action some page refuses. Where the page is known,
- * `pageMessageOf` gives the fuller one.
+ * A plain code's sentence. It takes no `PageCode`, nor a code typed only as `UiCode`, so a sentence that
+ * depends on the page always goes through `pageMessageOf`.
  */
-export const messageOf = (code: UiCode): string => pageMessageOf(code, BARE)
+export const messageOf = (code: PlainCode): string => MESSAGES[code]
+
+/**
+ * A code's sentence where no page is known yet, as before the deployment loads: a `PageCode`'s names no
+ * action some page refuses, so it is true on any page. Where the page is known, use `pageMessageOf`.
+ */
+export const anyPageMessageOf = (code: UiCode): string => pageMessageOf(code, BARE)
 
 /** Why a typed payee is refused, each with what to type instead. */
 export const PAYEE_MESSAGES: Record<PayeeRefusal, string> = {

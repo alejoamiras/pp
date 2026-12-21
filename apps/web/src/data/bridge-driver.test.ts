@@ -15,6 +15,7 @@ import { type BridgeEvent, type BridgeMachine, bridgeReducer, initialBridge } fr
 import { openOwnerSession } from "./chain"
 import { BridgeFailure, ProviderError, type UiCode } from "./errors"
 import { bridgeView } from "./model"
+import { FIXTURE_PAGE } from "../test-utils/page"
 import type { ClaimHooks, L1Port, Proved, Sent, Session, SessionPort } from "./ports"
 import { type Eip1193Provider, guardedProvider } from "./wallet/guarded-provider"
 import { virtualTimer } from "../test-utils/timer"
@@ -420,7 +421,7 @@ describe("each refusal sends nothing", () => {
 		if (gate !== "reprove") expect(h.session.submit).not.toHaveBeenCalled()
 		if (gate === "preflight") expect(h.events.map((e) => e.type)).not.toContain("proving")
 		expect(h.machine().failure).toMatchObject({ code: "CONTEXT_CHANGED", offer: "prepare-again" })
-		expect(bridgeView(h.machine()).message).toBe("Your wallet changed; nothing was sent.")
+		expect(bridgeView(h.machine(), FIXTURE_PAGE).message).toBe("Your wallet changed; nothing was sent.")
 	})
 
 	test.each(CHANGE_KINDS)("a change while the claim build is held (%s) sends nothing", async (change) => {
@@ -604,7 +605,7 @@ describe("the bridge driver", () => {
 	test("shows each internal re-proof with the root that moved", async () => {
 		const h = harness({ reproves: ["KEYSTORE_ROOT_STALE", "ASP_ROOT_STALE"] })
 		await h.submit()
-		expect(bridgeView(h.machine()).log).toEqual([
+		expect(bridgeView(h.machine(), FIXTURE_PAGE).log).toEqual([
 			"A root changed (keystore); proving again.",
 			"A root changed (allow list); proving again.",
 		])
@@ -624,7 +625,7 @@ describe("the bridge driver", () => {
 		expect(h.session.cancelProve).toHaveBeenCalledTimes(1)
 		expect(h.sent).toEqual([])
 		expect(h.machine().failure).toMatchObject({ code: "PROVE_TIMEOUT", offer: "prove-again" })
-		expect(bridgeView(h.machine()).message).toBe("Proving took too long; nothing was sent.")
+		expect(bridgeView(h.machine(), FIXTURE_PAGE).message).toBe("Proving took too long; nothing was sent.")
 	})
 
 	test("aborting a run whose proof hangs cancels the proof, so the note can be bridged again", async () => {

@@ -130,6 +130,16 @@ describe("screenMode", () => {
 			{ mode: "frozen", view: "batch", actions: ["check"] },
 		],
 		[
+			// The claim goes through the same enclave signer, so a note ready beside the stop is not offered either.
+			"a batch stopped before its spend where no retry mends it, beside a note ready to claim",
+			{
+				...batch([readyPick, pick({ note: 2n, state: "open", code: "SIGNER_UNTRUSTED" })]),
+				failure: { code: "SIGNER_UNTRUSTED", during: "prepared", offer: "none" },
+			},
+			false,
+			{ mode: "frozen", view: "batch", actions: [] },
+		],
+		[
 			"a batch stopped before its spend where a retry can work",
 			{
 				...batch([pick({ state: "open", code: "SIGNER_UNREACHABLE" })]),

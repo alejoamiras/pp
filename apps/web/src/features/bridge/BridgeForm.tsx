@@ -1,7 +1,7 @@
 import { selectBridgeNotes } from "@pp/bridge-core/batch"
 import { useEffect, useRef, useState } from "react"
 import { type Address, isAddressEqual } from "viem"
-import { useApp } from "../../app/context"
+import { useApp, usePageMessage, usePageOffers } from "../../app/context"
 import { type Live, useLive } from "../../app/live"
 import { useBridgeable } from "../../app/useBridgeable"
 import type { BridgeSubject, Preview } from "../../app/useBridgeFlow"
@@ -61,6 +61,7 @@ function SenderPaysGas() {
 /** Says who signs the spend; a local-stack build may offer its dev account in place of a second wallet account. */
 function SenderCheck({ now, sender }: { now: Live; sender: Address | null }) {
 	const { source, live } = useApp()
+	const say = usePageMessage()
 	const demo = source.l1.demo
 	const [refused, setRefused] = useState<UiCode | null>(null)
 	const mounted = useRef(true)
@@ -97,7 +98,7 @@ function SenderCheck({ now, sender }: { now: Live; sender: Address | null }) {
 			{demo ? (
 				<span className="mt-2 flex flex-wrap items-center gap-2">
 					<ActionButton onClick={chooseDemo}>Send from the local dev account</ActionButton>
-					{refused ? <span>{messageOf(refused)}</span> : null}
+					{refused ? <span>{say(refused)}</span> : null}
 				</span>
 			) : (
 				<span className="mt-2 block">
@@ -111,13 +112,14 @@ function SenderCheck({ now, sender }: { now: Live; sender: Address | null }) {
 /** What both live forms share: the recipient check, the sender, why Submit is closed, and the live recipient Submit uses. */
 function useFormGate() {
 	const { bridge, live, source, aztecAccount: recipient, refusal } = useApp()
+	const page = usePageOffers()
 	const now = useLive(live)
 	const m = bridge.machine
 	useAutoPreflight(m, recipient, now.epoch)
 	const claim = refusal("claim")
 	const sender = senderOf(now, source.l1.demo?.address)
 	const block = claim !== null ? messageOf(claim) : submitBlock(now, sender, m, source.deployment.chainId, recipient)
-	return { m, now, sender, block, recipient, actions: bridge.screen.actions, lastNotice: bridgeView(m).log.at(-1) }
+	return { m, now, sender, block, recipient, actions: bridge.screen.actions, lastNotice: bridgeView(m, page).log.at(-1) }
 }
 
 type Gate = ReturnType<typeof useFormGate>
@@ -341,11 +343,12 @@ function snapshotOf(s: BridgeSubject | null): { amount: bigint | null; preview: 
  */
 export function FrozenForm() {
 	const { bridge, source } = useApp()
+	const page = usePageOffers()
 	const { subject, machine: m, screen } = bridge
 	const { decimals, symbol } = source.deployment
 	const { amount, preview } = snapshotOf(subject)
 	const stopped = screen.mode === "frozen" && screen.view === "failure"
-	const lastNotice = stopped ? bridgeView(m).log.at(-1) : undefined
+	const lastNotice = stopped ? bridgeView(m, page).log.at(-1) : undefined
 	return (
 		<div className="grid gap-4" data-testid="bridge-form" data-phase={m.phase}>
 			<Field

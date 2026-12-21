@@ -62,7 +62,9 @@ pin on L1, seals the request to it in the browser, has the enclave sign it throu
 and adds the token's `emit_validity` after the claims. Before the Ethereum spend, at the recipient check
 and again right before the send, the page asks the signer's front for the enclave's key and reads it
 against the pin, as a seal does; a front that is down, or that admits another page origin than this one,
-stops the bridge there with nothing sent. The connect request asks for `emit_validity` too, and a
+stops the bridge there with nothing sent. An enclave key the pin does not vouch for halts the bridge
+instead: from then on the page sends and claims nothing more of it, as a claim goes through the same
+signer, and says where each of its notes stays. The connect request asks for `emit_validity` too, and a
 sponsored claim batch holds three claims, not four. The page keeps a claim's seed and anchor until a
 send of it lands, so a repeat asks the enclave for the same body, which it answers without counting
 another of the claim's few signing attempts; it draws them again only once the node no longer holds the

@@ -1,14 +1,4 @@
-import {
-	type BatchRun,
-	type BridgeMachine,
-	claimHalted,
-	claimOut,
-	type Failure,
-	type Offer,
-	readyChunk,
-	reselects,
-	sendsHalted,
-} from "./bridge-machine"
+import { type BatchRun, type BridgeMachine, claimOut, type Failure, halted, type Offer, readyChunk, reselects } from "./bridge-machine"
 import { SPONSORED_CALLS_PER_TX } from "./chunks"
 import { pickActions, unattributed } from "./model"
 
@@ -52,13 +42,17 @@ const OFFER_ACTIONS: Record<Offer, readonly ScreenAction[]> = {
 const failureActions = (f: Failure): readonly ScreenAction[] =>
 	f.offer === "switch-chain" && f.during !== "preparing" ? ["switch-chain", "try-again"] : OFFER_ACTIONS[f.offer]
 
-/** A settled batch's actions on its picks. Reading again goes at any time; no send starts while a run or a claim is out. */
+/**
+ * A settled batch's actions on its picks. Reading again goes at any time; no send starts while a run or a
+ * claim is out, and neither a send nor a claim while a halted stop stands.
+ */
 function batchActions(b: BatchRun, stop: Failure | null): readonly ScreenAction[] {
 	const withheld = unattributed(b.picks, stop)
 	const has = (a: "send-rest" | "check" | "retry") => b.picks.some((p) => pickActions(p, withheld).includes(a))
-	const sends = !b.running && !claimOut(b) && !sendsHalted(stop)
+	const moves = !b.running && !halted(stop)
+	const sends = moves && !claimOut(b)
 	const actions: ScreenAction[] = []
-	if (!b.running && !claimHalted(stop) && readyChunk(b.picks, SPONSORED_CALLS_PER_TX).length > 0) actions.push("claim")
+	if (moves && readyChunk(b.picks, SPONSORED_CALLS_PER_TX).length > 0) actions.push("claim")
 	if (sends && has("send-rest")) actions.push("send-rest")
 	if (has("check")) actions.push("check")
 	if (sends && has("retry")) actions.push("retry")

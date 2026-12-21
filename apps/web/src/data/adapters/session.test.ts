@@ -419,7 +419,7 @@ describe("the stack session", () => {
 		const err = await session.submit(await session.prove(a), a, hooks()).catch((e: unknown) => e)
 		const code = codeOf(err)
 		expect({ code, l1TxHash: (err as { l1TxHash?: unknown }).l1TxHash }).toEqual({ code: "MINED_UNREAD", l1TxHash: TX })
-		expect(messageOf(code ?? "UNKNOWN")).not.toMatch(/try again/i)
+		expect(messageOf("MINED_UNREAD")).not.toMatch(/try again/i)
 		// A journal record that does not carry the receipt yet reads as the bridge, under its id.
 		r.client.records.mockResolvedValueOnce([
 			{ id: "r1", nullifier: 9n, recipient: { toString: () => RECIPIENT }, amount: 70n, step: { error: "MINED_UNREAD" } },
@@ -537,6 +537,35 @@ describe("the stack session", () => {
 		await session.preflight(RECIPIENT, 1)
 		expect(order).toEqual(["ready", "ready", "pin"])
 	})
+
+	// Fails if a spend's own checks pin before the signer check, from a Submit or a batch's Submit that no preflight
+	// warmed, or if a refused check pins at all.
+	test.each(["submit", "batch"] as const)(
+		"where claims publish an S1 and discovery is pinned, a %s with a cold pin checks the signer first",
+		async (path) => {
+			const order: string[] = []
+			const ready = vi.fn(async () => {
+				order.push("ready")
+			})
+			const to = vi.fn(async (_w: unknown) => {
+				order.push("pin")
+			})
+			const sealer = { ready, seal: vi.fn(), landed: vi.fn(), unsent: vi.fn(), pinner: vi.fn() }
+			const r = rig({ sealer }, { scopes: [], prepare: async () => to })
+			const session = await r.open()
+			const a = attempt(1)
+			const proved = await session.prove(a)
+			const send = () => (path === "submit" ? session.submit(proved, a, hooks()) : session.batch?.submit([proved], [a], hooks()))
+			ready.mockImplementationOnce(async () => {
+				order.push("ready")
+				throw new BridgeFailure("SIGNER_UNTRUSTED")
+			})
+			await expect(send()).rejects.toMatchObject({ code: "SIGNER_UNTRUSTED" })
+			expect(to).not.toHaveBeenCalled()
+			await send()
+			expect(order).toEqual(["ready", "ready", "pin"])
+		},
+	)
 
 	// Fails if a proof the spend refuses (another attempt's, spent, or a batch that is not one run) reaches the wallet's
 	// pin before its refusal, or if a connection replaced while the pin runs still gets the spend.

@@ -2,13 +2,13 @@
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { type Address, getAddress } from "viem"
 import { afterEach, describe, expect, test } from "vitest"
-import { BridgeFailure, messageOf, revertCopy, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
+import { BridgeFailure, messageOf, pageMessageOf, revertCopy, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
 import type { Attempt, Sent, Session } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import type { FixtureControl } from "../../data/fixtures/control"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { nullifierOf } from "../../data/fixtures/session"
-import { connectAztec, labelRow, memoryStore, noteRow, renderApp, sections, signIn } from "../../test-utils/app"
+import { connectAztec, FIXTURE_PAGE, labelRow, memoryStore, noteRow, renderApp, sections, signIn } from "../../test-utils/app"
 import { shortHex } from "../../ui"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 
@@ -644,7 +644,7 @@ describe("stops and blocks", () => {
 	async function expectStop(code: UiCode, title: string, button: string | null) {
 		const line = await screen.findByTestId("bridge-failure")
 		expect(line.dataset.code).toBe(code)
-		expect(line.textContent).toBe(messageOf(code))
+		expect(line.textContent).toBe(pageMessageOf(code, FIXTURE_PAGE))
 		shown().getByText(title)
 		expect(shown().queryByText(UNCERTAIN_WORST_CASE)).toBeNull()
 		expect(

@@ -6,7 +6,7 @@
  */
 import { type ReactNode, useEffect, useRef, useState } from "react"
 import { isAddressEqual } from "viem"
-import { useApp } from "../../app/context"
+import { useApp, usePageMessage } from "../../app/context"
 import { useLive } from "../../app/live"
 import { type DepositResult, runDeposit } from "../../data/deposit"
 import { codeOf, messageOf, type UiCode } from "../../data/errors"
@@ -227,6 +227,7 @@ function progressOf(run: Run, units: (v: bigint) => string): Step[] {
 }
 
 function Outcome({ run, result, recheck }: { run: Run; result: DepositResult; recheck?: UiCode }) {
+	const say = usePageMessage()
 	if (run.landed)
 		return (
 			<Callout tone="ok" title="Your earlier deposit landed" role="status">
@@ -242,7 +243,7 @@ function Outcome({ run, result, recheck }: { run: Run; result: DepositResult; re
 	return (
 		<Callout tone={result.uncertain ? "attn" : "bad"} title={result.uncertain ? "Not confirmed" : "The deposit stopped"} role="alert">
 			<p data-testid="deposit-failed" data-code={result.code}>
-				{messageOf(result.code)}
+				{say(result.code)}
 			</p>
 			{result.txHash ? (
 				<p className="font-mono text-meta" title={result.txHash}>
@@ -251,7 +252,7 @@ function Outcome({ run, result, recheck }: { run: Run; result: DepositResult; re
 			) : null}
 			{recheck ? (
 				<p data-testid="deposit-recheck" data-code={recheck}>
-					{messageOf(recheck)}
+					{say(recheck)}
 				</p>
 			) : null}
 		</Callout>
@@ -300,6 +301,7 @@ function DepositForm({
 	field: ReturnType<typeof useDepositAmount>
 }) {
 	const units = useUnits()
+	const say = usePageMessage()
 	const { symbol } = useApp().source.deployment
 	const view = flow.view.kind === "form" ? flow.view : { kind: "form" as const }
 	return (
@@ -317,7 +319,7 @@ function DepositForm({
 			{view.refusal ? (
 				<Callout tone="bad" title="Nothing was sent" role="alert">
 					<p data-testid="deposit-refused" data-code={view.refusal}>
-						{messageOf(view.refusal)}
+						{say(view.refusal)}
 					</p>
 				</Callout>
 			) : null}

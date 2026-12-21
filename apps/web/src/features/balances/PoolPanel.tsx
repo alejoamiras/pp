@@ -1,6 +1,6 @@
 import type { Left } from "@pp/bridge-core/batch"
 import { useId } from "react"
-import { useApp } from "../../app/context"
+import { useApp, usePageMessage } from "../../app/context"
 import { useLive } from "../../app/live"
 import { usePool } from "../../app/queries"
 import { useBridgeable } from "../../app/useBridgeable"
@@ -80,6 +80,7 @@ function leftOut(why: Left["why"]): string | undefined {
 /** The main entry: the figure, and one Bridge to Aztec whose page picks the notes. */
 function MainBridge({ pool }: { pool: PoolState }) {
 	const { bridge, go } = useApp()
+	const say = usePageMessage()
 	const block = useBridgeBlock(pool.bridgeUnavailable)
 	const figure = useBridgeable()
 	// With nothing to bridge, the figure's line says why in place of a zero, and the button points at it.
@@ -94,7 +95,7 @@ function MainBridge({ pool }: { pool: PoolState }) {
 	const data = figure.data
 	const awaiting = data !== undefined && awaitsApproval(data)
 	const empty = awaiting ? AWAITING_APPROVAL : data?.max === 0n ? messageOf("NOTE_NOT_BRIDGEABLE") : undefined
-	const failed = figure.isError ? messageOf(codeOf(figure.error) ?? "RPC_FAILED") : undefined
+	const failed = figure.isError ? say(codeOf(figure.error) ?? "RPC_FAILED") : undefined
 	const reason = block ?? failed ?? empty
 	return (
 		<div data-testid="bridge-main" className="grid gap-1.5">

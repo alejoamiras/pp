@@ -1,9 +1,8 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 import { type AnswersAt, rereadFrom, useAnsweredSince } from "../../app/answers"
-import { useApp } from "../../app/context"
+import { useApp, usePageMessage } from "../../app/context"
 import { balancesKey, useBalances } from "../../app/queries"
-import { messageOf } from "../../data/errors"
 import { STAGE_COPY } from "../../data/pending"
 import type { SendLimits, SendPlan, sendMax } from "../../data/send-plan"
 import type { AztecAddress } from "../../data/stack-types"
@@ -246,6 +245,7 @@ const SEND_END: EndCopy = { done: "The transfer is on Aztec. The recipient sees 
 
 /** What went out and why the rest did not, in the page's words. */
 function EndCallout({ end, steps, copy }: { end: Ended; steps: readonly SeriesStep[]; copy: EndCopy }) {
+	const say = usePageMessage()
 	const n = steps.length
 	const total = steps.reduce((sum, s) => sum + s.amount, 0n)
 	const units = useUnits()
@@ -277,7 +277,7 @@ function EndCallout({ end, steps, copy }: { end: Ended; steps: readonly SeriesSt
 		<Callout tone="attn" title="Partly sent" role="alert">
 			<p>{out} The rest was not sent.</p>
 			{end.failure ? (
-				<p>{`Transaction ${end.landed + 1}: ${messageOf(end.failure.code)}`}</p>
+				<p>{`Transaction ${end.landed + 1}: ${say(end.failure.code)}`}</p>
 			) : end.stopped ? (
 				<p>You stopped it before your wallet was asked.</p>
 			) : null}

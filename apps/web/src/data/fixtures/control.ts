@@ -52,6 +52,8 @@ export interface FixtureControl {
 	declineNextGrant(): void
 	/** Every later connect shares a second account, as when the person picks two in the wallet. */
 	shareSecondAccount(): void
+	/** Every later connect's grant allows no private event read, as a wallet that answers without `data`. */
+	withholdEvents(): void
 	/** Clears an account's keys (the owner's by default) from the fixture keystore, as for one that never registered. */
 	unregisterOwner(account?: Address): void
 	/** Leaves an Ethereum account (the owner by default) with no ETH. */
@@ -153,6 +155,10 @@ export function createControl(w: World, wallet: { remoteDisconnect(): void }): F
 		shareSecondAccount: () =>
 			w.update((s) => {
 				s.shareSecond = true
+			}),
+		withholdEvents: () =>
+			w.update((s) => {
+				s.withholdEvents = true
 			}),
 		unregisterOwner: (account = ACCOUNTS.owner) => {
 			if (!isAddress(account)) throw new Error(`__ppFixtures.unregisterOwner: bad address ${JSON.stringify(account)}`)

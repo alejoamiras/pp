@@ -160,6 +160,13 @@ export const pageOffers = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">)
 	requests: buildRefusal("openRequest", t) === undefined,
 })
 
+/**
+ * What the grant must allow for `action`'s button to open, first refusal first: its own action, and for Request a
+ * payment the read of its codes too, a private event read a wallet can withhold alone.
+ */
+export const grantNeeds = (action: AztecAction): readonly AztecAction[] =>
+	action === "openRequest" ? ["openRequest", "requestCodes"] : [action]
+
 /** Whether the build offers exits at all: refused together, by its pin or for want of an exit co-signer, never one by one. */
 export const offersExits = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): boolean => buildRefusal("exitPublic", t) === undefined
 

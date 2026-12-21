@@ -1,9 +1,9 @@
 import { useState } from "react"
-import { useApp } from "../../app/context"
+import { useApp, usePageOffers } from "../../app/context"
 import { RECOVERY_PRECISE, RECOVERY_PRECISE_NO_EXITS } from "../../app/copy"
 import { useLive } from "../../app/live"
 import { useAllowList } from "../../app/queries"
-import { type AztecAction, buildRefusal, offersExits } from "../../data/capabilities"
+import { type AztecAction, buildRefusal, grantNeeds, offersExits } from "../../data/capabilities"
 import { chainName } from "../../data/chain"
 import { listPost } from "../../data/list-post"
 import { chainAge, bridgeView, REPOSTED_ON_CHANGE } from "../../data/model"
@@ -104,7 +104,10 @@ function Deployment() {
 	return <Facts facts={facts} />
 }
 
-/** What the wallet's grant allows, of the actions the build offers: its own refusals are no grant's, and listed apart. */
+/**
+ * What the wallet's grant allows, of the actions the build offers, each as its button needs it (`grantNeeds`): the
+ * build's own refusals are no grant's, and listed apart.
+ */
 function Grant() {
 	const { refusal, connection, source } = useApp()
 	if (!connection) return <p className="text-meta text-ink-3">No Aztec wallet is connected.</p>
@@ -112,7 +115,7 @@ function Grant() {
 		<ul className="grid gap-1 text-meta text-ink-2" data-testid="wallet-allows">
 			{GRANTED.filter((a) => buildRefusal(a, source.deployment) === undefined).map((a) => (
 				<li key={a}>
-					{NAMES[a]}: {refusal(a) === null ? "allowed" : "not allowed"}
+					{NAMES[a]}: {grantNeeds(a).every((n) => refusal(n) === null) ? "allowed" : "not allowed"}
 				</li>
 			))}
 		</ul>
@@ -195,7 +198,7 @@ function Forget() {
 
 export function DetailsButton() {
 	const { bridge, source } = useApp()
-	const log = bridgeView(bridge.machine).log
+	const log = bridgeView(bridge.machine, usePageOffers()).log
 	return (
 		<DetailsDrawer title="Details" description="What this page is connected to and allowed to do." triggerLabel="Details">
 			<section className="grid gap-2">

@@ -394,6 +394,20 @@ describe("the shell", () => {
 		expect(recovery).toBe((refused.length === 0 ? RECOVERY_PRECISE : RECOVERY_PRECISE_NO_EXITS).replaceAll("`", ""))
 	})
 
+	// Fails if Details calls Request a payment allowed while the wallet withholds the read of its codes, which the button
+	// needs as well as the opening.
+	test("Details calls Request a payment not allowed when the wallet allows the opening but not the read of its codes", async () => {
+		const app = renderApp()
+		act(() => app.control.withholdEvents())
+		await connectAztec(app.user)
+		await app.user.click(button("Details"))
+		const dialog = within(await screen.findByRole("dialog"))
+		const allowed = within(dialog.getByTestId("wallet-allows"))
+			.getAllByRole("listitem")
+			.map((li) => li.textContent)
+		expect([allowed.includes("Request a payment: not allowed"), allowed.includes("Pay a request: allowed")]).toEqual([true, true])
+	})
+
 	test("the page carries the plain recovery sentence and Details the precise one; Forget this device signs out and deletes this device's records", async () => {
 		const app = renderApp({
 			patch: (s) => ({ ...s, sessions: { ...s.sessions, forget: vi.fn(s.sessions.forget) }, exits: { ...s.exits, forget: vi.fn() } }),

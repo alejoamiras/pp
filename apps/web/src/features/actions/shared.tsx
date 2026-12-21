@@ -1,6 +1,6 @@
 import { type ReactNode, useRef, useState } from "react"
 import { type Address, type Hex, isAddressEqual } from "viem"
-import { type App, useApp } from "../../app/context"
+import { type App, useApp, usePageMessage } from "../../app/context"
 import { useLive } from "../../app/live"
 import { type NoteSet, useLabelNotes } from "../../app/queries"
 import { spendCap } from "../../data/chunks"
@@ -211,11 +211,12 @@ export function useSpendCap(account: AztecAddress, balance: LabelBalance, set: N
 /** Says why a spend's amount stops short of the label's balance, or that its notes could not be read. */
 export function SpendCapNote({ spend }: { spend: ReturnType<typeof useSpendCap> }) {
 	const { source } = useApp()
+	const say = usePageMessage()
 	const { decimals, symbol } = source.deployment
 	if (spend.notes.isError)
 		return (
 			<Callout tone="bad" title="We could not read this label's notes">
-				{messageOf(codeOf(spend.notes.error) ?? "RPC_FAILED")}
+				{say(codeOf(spend.notes.error) ?? "RPC_FAILED")}
 			</Callout>
 		)
 	if (!spend.short || spend.cap === null) return null

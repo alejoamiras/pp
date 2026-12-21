@@ -1,7 +1,7 @@
 import { useApp } from "../../app/context"
 import type { AztecAction } from "../../data/capabilities"
-import { pageOffers } from "../../data/capabilities"
-import { codeOf, isPinFailure, messageOf, pageMessageOf } from "../../data/errors"
+import { grantNeeds, pageOffers } from "../../data/capabilities"
+import { messageOf, pageMessageOf, pinCodeOf } from "../../data/errors"
 import { type LabelView, labelOpen } from "../../data/labels"
 import type { TxAction } from "../../data/tx"
 
@@ -14,8 +14,8 @@ export const WALLET_READ_FAILED =
 
 /** A failed read's words when the wallet's discovery pin failed it, which no retry mends; `undefined` for any other. */
 export function pinFailure(error: unknown): string | undefined {
-	const code = codeOf(error)
-	return code !== null && isPinFailure(error) ? messageOf(code) : undefined
+	const code = pinCodeOf(error)
+	return code === null ? undefined : messageOf(code)
 }
 
 /**
@@ -58,7 +58,11 @@ export function useRequestReason() {
 	const { refusal, tx, aztecAccount, source } = useApp()
 	const page = pageOffers(source.deployment)
 	return (): string | undefined => {
-		const code = refusal("openRequest") ?? refusal("requestCodes") ?? tx.blocked("openRequest", aztecAccount)
+		const refused =
+			grantNeeds("openRequest")
+				.map((a) => refusal(a))
+				.find((r) => r !== null) ?? null
+		const code = refused ?? tx.blocked("openRequest", aztecAccount)
 		return code === null ? undefined : pageMessageOf(code, page)
 	}
 }

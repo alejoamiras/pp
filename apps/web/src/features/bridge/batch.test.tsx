@@ -1061,6 +1061,39 @@ describe("a bridge of several notes whose claim no retry mends", () => {
 		await waitFor(() => expect(screen.queryByText(/Your Ethereum wallet is on another network/)).toBeNull())
 		expect(screen.queryByTestId("switch-network")).toBeNull()
 	})
+
+	// Fails if a batch stopped before a spend for an enclave the app does not trust still shows a send or a claim, even a
+	// waiting one, if its notes' reads lift the stop, or if the screen leaves out what stays where.
+	test("a send of the rest stopped for an enclave the app does not trust leaves no send or claim, through its notes' reads", async () => {
+		let submits = 0
+		const untrusted = sessionWith((session) => {
+			const batch = session.batch as NonNullable<Session["batch"]>
+			return {
+				batch: {
+					...batch,
+					submit: (...args: Parameters<typeof batch.submit>) =>
+						++submits === 1 ? batch.submit(...args) : Promise.reject(new BridgeFailure("SIGNER_UNTRUSTED")),
+				},
+			}
+		})
+		const app = await home(storeWith(B60, C40), untrusted)
+		await openMain(app, "200")
+		app.control.failNext("send", "COPIED")
+		await submit(app)
+		await app.user.click(await screen.findByRole("button", { name: "Send the 2 unsent notes" }))
+		const alert = await screen.findByRole("alert")
+		await within(alert).findByText(messageOf("SIGNER_UNTRUSTED"))
+		const halted = within(alert).getByTestId("batch-halted").textContent
+		expect(halted).toBe(
+			"This page sends and claims nothing more of this bridge. Its notes marked Not sent stay in the pool, and its bridged notes not claimed stay on Aztec; this browser keeps their records.",
+		)
+		act(() => app.control.advance(6))
+		await waitFor(() => expect(pickRow(A).getByText("Ready to claim")).toBeDefined())
+		within(alert).getByText(messageOf("SIGNER_UNTRUSTED"))
+		expect(screen.queryByTestId("batch-actions")).toBeNull()
+		expect(within(alert).queryAllByRole("button", { name: /^(Claim|Send)/ })).toEqual([])
+		expect([submits, app.control.state().sent.l1, app.control.state().sent.aztec]).toEqual([2, 1, 0])
+	})
 })
 
 describe("a bridge of several notes that did not all go through", () => {

@@ -14,13 +14,13 @@ import type { World } from "./world"
 const OPTION: WalletOption = { key: 0, id: "fixture-wallet", name: "Fixture wallet", kind: "web" }
 const EMOJI = ["🔵", "🦋", "🎯", "🐼", "🌟", "🎲", "🦊", "🐸", "💎"] as const
 
-function answerTo(manifest: Manifest, declining: boolean, shareSecond: boolean): unknown {
+function answerTo(manifest: Manifest, declining: boolean, shareSecond: boolean, withholdEvents: boolean): unknown {
 	const accounts = [
 		{ alias: "Fixture account", item: ACCOUNTS.aztec },
 		...(shareSecond ? [{ alias: "Fixture savings", item: ACCOUNTS.aztec2 }] : []),
 	]
 	const granted = manifest.capabilities
-		.filter((c) => !(declining && c.type === "contracts"))
+		.filter((c) => !(declining && c.type === "contracts") && !(withholdEvents && c.type === "data"))
 		.map((c) => (c.type === "accounts" ? { ...c, accounts } : c))
 	return { version: "1.0", granted, wallet: { name: "Fixture wallet", version: "0.0.0" } }
 }
@@ -44,7 +44,7 @@ export function fixtureConnector(w: World, manifest: Manifest): WalletPort & { r
 				w.update((s) => {
 					s.declineNextGrant = false
 				})
-			const answer = answerTo(manifest, declining, w.s.shareSecond === true)
+			const answer = answerTo(manifest, declining, w.s.shareSecond === true, w.s.withholdEvents === true)
 			const grant = parseGrant(manifest, answer)
 			if (grant.accounts.length === 0) throw noAccountsError()
 			live = true
