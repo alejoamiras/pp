@@ -15,6 +15,7 @@ import type { TeePinResult } from "@pp/bridge-core/tee-pin"
 import { OUTPUT_EFFECT_ID, serializeSignedAspLists, type ValidityLink } from "@pp/bridge-core/validity-request"
 import { SPEND_SEAL_REQUEST } from "@pp/bridge-core/wallet-schema"
 import { aspLeaf, ragequitContentV1 } from "@pp/bridge-spec"
+import type { AspRecordV1 } from "@pp/bridge-spec/aztec/asp-record"
 import { noteHashNonce, uniqueNoteHash } from "@pp/bridge-spec/aztec/notes"
 import type { RootRecord } from "@pp/label-paths"
 import { type ScreenedChange, type ScreenedWorld, screenedWorld } from "@pp/tee-policy/fixtures"
@@ -97,10 +98,16 @@ const listsOf = (w: ScreenedWorld) => ({
 	birth: [11n, 12n].map(aspLeaf),
 })
 
-/** The record `w` signed, in the wire form a page passes on: its signed part re-signed at `signedAt` when given. */
-export function recordOf(w: ScreenedWorld, signedAt?: bigint): string {
+/**
+ * The record `w` signed, in the wire form a page passes on; with `over`, its signing time or words changed and signed
+ * again by the deployment's ASP key.
+ */
+export function recordOf(w: ScreenedWorld, over: { signedAt?: bigint; record?: Partial<AspRecordV1> } = {}): string {
 	const liveness = w.request.asp!.liveness
-	const signed = signedAt === undefined ? liveness : { ...liveness, signedAt, signature: w.asp.sign(liveness.record, signedAt) }
+	const record = { ...liveness.record, ...over.record }
+	const signedAt = over.signedAt ?? liveness.signedAt
+	const resigned = over.signedAt !== undefined || over.record !== undefined
+	const signed = resigned ? { record, signedAt, signature: w.asp.sign(record, signedAt) } : liveness
 	return serializeSignedAspLists({ signed, lists: listsOf(w) })
 }
 
@@ -114,7 +121,10 @@ export async function transferWorld(change: ScreenedChange = {}): Promise<Transf
 }
 
 /** The registry's record that names `w`'s root, as label-paths reads it. */
-export const rootOf = (w: ScreenedWorld): RootRecord => ({ ...w.asp.record, poolSize: 4n, birthSize: 2n })
+export const rootOf = (w: ScreenedWorld): RootRecord => {
+	const { pool, birth } = listsOf(w)
+	return { ...w.asp.record, poolSize: BigInt(pool.length), birthSize: BigInt(birth.length) }
+}
 
 /** `output` as the token writes it at `index` under `seed`, and its siloed hash. */
 async function underSeed(output: CreatedNote, seed: Fr, index: number, token: string) {

@@ -243,7 +243,7 @@ describe("parseSignedAspLists: the version-1 wire form", () => {
 })
 
 describe("aspTrustOf", () => {
-	it("takes the ASP key and window from the registry's preimage and the registry from the hub's, within the policy's bounds", async () => {
+	it("takes the ASP key and window from the registry's preimage and the registry from the hub's, within the policy's bounds and never zero", async () => {
 		const { core, proof } = (await claimsWorld({ hub: tokenBridgeHubArtifact, token: labelledTokenArtifact })).request
 		const [, , registry] = proof.hubPreimage.constructorArgs
 		expect(aspTrustOf({ core, proof })).toEqual({
@@ -260,7 +260,15 @@ describe("aspTrustOf", () => {
 				aspRegistryPreimage: { ...proof.aspRegistryPreimage, constructorArgs: registryArgs(new Fr(signer), new Fr(window)) },
 			},
 		})
-		const refused = [withRegistry(0n, 900n), withRegistry(1n << 160n, 900n), withRegistry(1n, 0n), withRegistry(1n, 1n << 32n)]
+		const args = proof.hubPreimage.constructorArgs
+		const noRegistry = { core, proof: { ...proof, hubPreimage: { ...proof.hubPreimage, constructorArgs: args.with(2, Fr.ZERO) } } }
+		const refused = [
+			withRegistry(0n, 900n),
+			withRegistry(1n << 160n, 900n),
+			withRegistry(1n, 0n),
+			withRegistry(1n, 1n << 32n),
+			noRegistry,
+		]
 		expect(refused.map((l) => clientCode(() => aspTrustOf(l)))).toEqual(refused.map(() => "MANIFEST_INCOMPLETE"))
 	})
 })
