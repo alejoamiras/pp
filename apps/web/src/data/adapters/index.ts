@@ -19,6 +19,7 @@ import { parseAztecAddress } from "../parse"
 import type { AllowListPort, AztecPort, Deployment, ExitPort, ReceiptPort, SessionPort } from "../ports"
 import { MAX_EXIT_LABELS_PER_TX } from "../chunks"
 import { checkedBatch } from "../send-plan"
+import { watchRelay } from "../signer-verdict"
 import type { DataSource } from "../source"
 import type { AztecAddress } from "../stack-types"
 import { browserTimer } from "../timer"
@@ -69,11 +70,20 @@ const loadConnector = loadOnce(() => loadRealConnector(stageManifest(deployment.
 const current = (): HeldWallet | null => connector?.current() ?? null
 
 const sessionChunk = () => importChunk(import("./session"))
+/** The page's signer verdict: the sealer's, once it loads, and clear before, when no check has run. */
+const signer = watchRelay()
 /**
  * The claims sealer, where the manifest names the enclave signer: it seals claims' S1s and pins the wallet's discovery.
  * A pinned build loads the session chunk for it at its first token read.
  */
-const loadSealer = loadOnce(() => sessionChunk().then((m) => m.claimSealerFor(manifest, l1.reads)))
+const loadSealer = loadOnce(() =>
+	sessionChunk()
+		.then((m) => m.claimSealerFor(manifest, l1.reads))
+		.then((sealer) => {
+			if (sealer) signer.attach(sealer.watch)
+			return sealer
+		}),
+)
 const pinning: DiscoveryPinning | undefined = PIN_POLICY && {
 	scopes: pinScopes(deployment),
 	async prepare() {
@@ -274,6 +284,7 @@ const ports: Omit<DataSource, "deployment"> = {
 	aztec,
 	exits,
 	allowList,
+	...(claimsPublishS1 ? { signer: signer.watch } : {}),
 	wallet: loadConnector,
 }
 

@@ -15,6 +15,7 @@ import { createControl, type FixtureControl } from "./control"
 import { fixtureExits } from "./exits"
 import { fixtureL1 } from "./l1"
 import { fixtureSessions } from "./session"
+import { fixtureSigner } from "./signer"
 import { createWorld, type KeyValue } from "./world"
 
 export type { FixtureControl } from "./control"
@@ -31,14 +32,17 @@ function sessionStore(): KeyValue | null {
 
 /**
  * One world over `storage` (a reload is a second call over the same store) and the control that drives it. `build`
- * sets what the build itself refuses, before the connect request is made from the deployment, as a build sets it.
+ * sets what the build itself refuses, before the connect request is made from the deployment, as a build sets it;
+ * its `signer` gives the page an enclave signer, checked before each spend and claim as a sealing build checks its own.
  */
 export function createFixtureSource(
 	storage: KeyValue | null,
-	build: Partial<Pick<Deployment, "pin" | "noExitCosigner">> = {},
+	build: Partial<Pick<Deployment, "pin" | "noExitCosigner">> & { signer?: true } = {},
 ): { source: DataSource; control: FixtureControl } {
 	const world = createWorld({ chainId: target.l1ChainId, storage })
-	const deployment: Deployment = { ...world.deployment, ...build }
+	const { signer: withSigner, ...refusals } = build
+	const signer = withSigner ? fixtureSigner(world) : null
+	const deployment: Deployment = { ...world.deployment, ...refusals }
 	const l1 = fixtureL1(world)
 	const manifest = stageManifest(deployment.stage, deployment)
 	const wallet = fixtureConnector(world, manifest)
@@ -51,10 +55,11 @@ export function createFixtureSource(
 		timer: world.timer,
 		walletWaits: waits,
 		l1,
-		sessions: fixtureSessions(world, l1.provider),
+		sessions: fixtureSessions(world, l1.provider, signer?.run),
 		aztec: fixtureAztec(world),
 		exits: fixtureExits(world),
 		allowList: fixtureAllowList(world),
+		...(signer ? { signer: signer.watch } : {}),
 		wallet: () => (__PP_CONNECTOR__ === "real" ? loadRealConnector(manifest, waits) : Promise.resolve(wallet)),
 	}
 	return { source, control: createControl(world, wallet) }

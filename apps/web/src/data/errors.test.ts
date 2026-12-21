@@ -146,9 +146,12 @@ describe("the page's sentences", () => {
 			expect(messageOf(code), code).toMatch(/this step sent nothing/)
 			expect(messageOf(code), code).not.toMatch(/nothing was sent/)
 		}
-		// An enclave the app does not trust is not mended by a retry or a reload.
-		expect(messageOf("SIGNER_UNTRUSTED")).toMatch(/nothing was sent\. Do not try again\.$/)
-		expect(messageOf("SIGNER_UNTRUSTED")).not.toMatch(/reload/i)
+		// A pin refusal ends at what was sent: the page's verdict line carries what to do, Check again, and no sentence
+		// sends the user to a retry or a reload that would only hit the same refusal.
+		for (const code of ["SIGNER_UNTRUSTED", "SIGNER_UNPINNED"] as const) {
+			expect(messageOf(code), code).toMatch(/nothing was sent\.$/)
+			expect(messageOf(code), code).not.toMatch(/reload|try again/i)
+		}
 		expect(messageOf("MINED_UNREAD")).toMatch(/went through/)
 		expect(messageOf("MINED_UNREAD")).not.toMatch(/sent nothing|nothing was sent|try again/i)
 	})
