@@ -203,17 +203,6 @@ export const WALLET_REFUSAL_MESSAGES: Record<WalletRefusal, string> = {
 		"This account was not added to your wallet for the bridge, so its key stays in the wallet. Use an account added for the bridge.",
 }
 
-/** Why the wallet built and sealed no spend: `WALLET_REFUSAL_MESSAGES`, then the build's own refusals. */
-export const SPEND_REFUSAL_MESSAGES: Record<SpendWalletRefusal, string> = {
-	...WALLET_REFUSAL_MESSAGES,
-	SPEND_NOT_BUILT:
-		"Your wallet could not build the enclave's request from the notes it holds, so nothing was sent. Refresh your balances, then try again.",
-	SIMULATION_FAILED: "Your wallet found that this transaction would fail, so nothing was sent. Refresh your balances, then try again.",
-	SPEND_BUSY: "Your wallet is still building other requests for the enclave, so nothing was sent. Try again in a moment.",
-}
-
-const { DEPLOYMENT_MISMATCH: WALLET_DEPLOYMENT_MISMATCH, ...SPEND_REFUSED } = SPEND_REFUSAL_MESSAGES
-
 /** What the page knows when an `AspRecordCode` is said: the record's age and the oldest the enclave takes, and the label. */
 export type AspRecordFacts = { ageMin?: number; limitMin?: number; label?: string }
 
@@ -240,6 +229,21 @@ const ASP_RECORD_SENTENCES: Record<AspRecordCode, (f: AspRecordFacts) => string>
 export const aspRecordMessageOf = (code: AspRecordCode, facts: AspRecordFacts): string => ASP_RECORD_SENTENCES[code](facts)
 
 const isAspRecordCode = (code: UiCode): code is AspRecordCode => Object.hasOwn(ASP_RECORD_SENTENCES, code)
+
+/** Why the wallet built and sealed no spend: `WALLET_REFUSAL_MESSAGES`, then the build's own refusals. */
+export const SPEND_REFUSAL_MESSAGES: Record<SpendWalletRefusal, string> = {
+	...WALLET_REFUSAL_MESSAGES,
+	SPEND_NOT_BUILT:
+		"Your wallet could not build the enclave's request from the notes it holds, so nothing was sent. Refresh your balances, then try again.",
+	SIMULATION_FAILED: "Your wallet found that this transaction would fail, so nothing was sent. Refresh your balances, then try again.",
+	SPEND_BUSY: "Your wallet is still building other requests for the enclave, so nothing was sent. Try again in a moment.",
+	ASP_RECORD_STALE: ASP_RECORD_SENTENCES.ASP_RECORD_STALE({}),
+	ASP_RECORD_UNFIT: ASP_RECORD_SENTENCES.ASP_RECORD_UNFIT({}),
+	ASP_RECORD_UNTRUSTED: ASP_RECORD_SENTENCES.ASP_RECORD_UNTRUSTED({}),
+	ASP_LABEL_UNLISTED: ASP_RECORD_SENTENCES.ASP_LABEL_UNLISTED({}),
+}
+
+const { DEPLOYMENT_MISMATCH: WALLET_DEPLOYMENT_MISMATCH, ...SPEND_REFUSED } = SPEND_REFUSAL_MESSAGES
 
 const MESSAGES: Record<UiCode, string> = {
 	FORGED_SESSION: "This sign-in is no longer valid. Sign in with Ethereum again.",
@@ -311,10 +315,6 @@ const MESSAGES: Record<UiCode, string> = {
 	COLLECT_NOT_FINAL:
 		"Part of what the bridge's enclave signer checks for this collect is not yet in the Aztec state Ethereum has finalized, so nothing was sent. Try again in a few minutes.",
 	ASP_RECORD_MISSING: ASP_RECORD_SENTENCES.ASP_RECORD_MISSING({}),
-	ASP_RECORD_STALE: ASP_RECORD_SENTENCES.ASP_RECORD_STALE({}),
-	ASP_RECORD_UNFIT: ASP_RECORD_SENTENCES.ASP_RECORD_UNFIT({}),
-	ASP_RECORD_UNTRUSTED: ASP_RECORD_SENTENCES.ASP_RECORD_UNTRUSTED({}),
-	ASP_LABEL_UNLISTED: ASP_RECORD_SENTENCES.ASP_LABEL_UNLISTED({}),
 	ASP_LABEL_BEHIND: ASP_RECORD_SENTENCES.ASP_LABEL_BEHIND({}),
 	ASP_LABEL_UNCHECKED: ASP_RECORD_SENTENCES.ASP_LABEL_UNCHECKED({}),
 	EXITS_UNAVAILABLE:
