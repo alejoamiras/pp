@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { focusManager, QueryClient, timeoutManager } from "@tanstack/react-query"
+import { focusManager, onlineManager, QueryClient, timeoutManager } from "@tanstack/react-query"
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { BridgeFailure, messageOf, ProviderError } from "../../data/errors"
@@ -9,8 +9,6 @@ import type { RegistrationStep } from "../../data/stack-types"
 import { clickSignIn, renderApp, seededStore, signIn } from "../../test-utils/app"
 import { REFUSED_READ } from "./Registration"
 import { REGISTRATION_KEY } from "../../app/queries"
-
-afterEach(cleanup)
 
 /** TanStack's timers of five minutes or more, as a query's end after its last observer leaves: run only by `timePasses`. */
 const longTimers = new Map<number, () => void>()
@@ -34,7 +32,11 @@ const timePasses = () =>
 		longTimers.clear()
 		for (const run of due) run()
 	})
-afterEach(() => longTimers.clear())
+// One hook, in this order: unmounting starts the queries' ends, which must not reach the next test.
+afterEach(() => {
+	cleanup()
+	longTimers.clear()
+})
 
 const step = () => within(screen.getByTestId("register-step"))
 const registerButton = () => step().getByRole<HTMLButtonElement>("button", { name: "Register" })
@@ -771,6 +773,33 @@ describe("the pool registration step", () => {
 		expect(screen.queryByText("Notes by label")).toBeNull()
 	})
 
+	// Fails if a run takes the step's query only once its call starts: clicked offline, the run waits for the network,
+	// and five minutes away from Balances end the query before it is taken. Its refusal then reaches no query, and a
+	// read from before it stands through the failed read after it.
+	test("a run clicked offline answers into the step's query after Balances is left for over five minutes", async () => {
+		const { user, script, answer, net } = scriptedReads()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		act(() => onlineManager.setOnline(false))
+		onTestFinished(() => onlineManager.setOnline(true))
+		await user.click(registerButton())
+		await user.click(screen.getByRole("button", { name: "Exits" }))
+		timePasses()
+		act(() => onlineManager.setOnline(true))
+		await waitFor(() => expect(net.asked).toBe(1))
+		// Back before the run settles, a read answers registered.
+		script.push(async () => ({ status: "registered" }))
+		await user.click(screen.getByRole("button", { name: "Balances" }))
+		await screen.findByText("Notes by label")
+		const fail = () => Promise.reject(new BridgeFailure("RPC_FAILED"))
+		// Once the resumed run is done, TanStack's reconnect reads the step too: it, the refresh and its retry all fail.
+		script.push(() => Promise.reject(new BridgeFailure("KEYS_REGISTERED_ELSEWHERE")), fail, fail, fail)
+		answer()
+		await screen.findByText(/^Reading your registration again failed\./, {}, { timeout: READ_RETRY_WAIT })
+		screen.getByText(REFUSED)
+		expect(screen.queryByText("Notes by label")).toBeNull()
+	})
+
 	// Fails if the step's query outlives Balances when no run is out: back after five minutes, the page shows its
 	// answer from before as if just read, rather than reading the step anew.
 	test("after Balances is left for over five minutes with no run out, the step is read anew on return", async () => {
@@ -807,7 +836,8 @@ describe("the pool registration step", () => {
 				?.getMutationCache()
 				.findAll({ mutationKey: [REGISTRATION_KEY, "run"] }) ?? []
 		expect(runs.map((m) => m.state.status)).toEqual(["success"])
-		expect(runs.map((m) => (m.state.variables as { query?: unknown }).query)).toEqual([undefined])
+		const held = (m: (typeof runs)[number]) => m.state.variables as { query?: unknown; hold?: unknown }
+		expect(runs.map((m) => [held(m).query, held(m).hold])).toEqual([[undefined, undefined]])
 	})
 
 	test("a run's stop and a failed read beside the keystore's refusal, with one cause, say it once", async () => {

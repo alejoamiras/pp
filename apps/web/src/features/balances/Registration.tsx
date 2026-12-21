@@ -183,12 +183,14 @@ function useRegisterRun(session: Session, read: number) {
 	const mutationKey = runKey(session)
 	const run = useMutation({
 		mutationKey,
-		mutationFn: (reads: RunReads) => {
+		// From the click, before a run offline waits for the network: observed, never fetched, while the run is out, so
+		// leaving Balances then cannot end the query it answers into.
+		onMutate: (reads: RunReads) => {
 			reads.query = client.getQueryCache().find({ queryKey: stepKey(session), exact: true })
-			// Observed, never fetched, while the run is out: leaving Balances then cannot end the query it answers into.
 			if (reads.query) reads.hold = new QueryObserver(client, { ...stepQuery(session), enabled: false }).subscribe(() => {})
-			return registerOwner({ session: numbered(session, reads), live: live.walletContext, chainId: source.deployment.chainId })
 		},
+		mutationFn: (reads: RunReads) =>
+			registerOwner({ session: numbered(session, reads), live: live.walletContext, chainId: source.deployment.chainId }),
 		onSettled: (data, _error, reads) => {
 			reads.after = readsStarted
 			// Drops every read of the step still out, one left behind on another page included, so the refresh reads anew:
