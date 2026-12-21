@@ -110,6 +110,7 @@ export const AFTER_KEY_READ = [
 	"journal",
 	"keys",
 	"ledger",
+	"node",
 	"simulate",
 	"spend",
 	"time",

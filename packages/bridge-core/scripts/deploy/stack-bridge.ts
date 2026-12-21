@@ -276,14 +276,16 @@ export function deployerWalletOptions(o: Pick<DeployBridgeOptions, "aztecNode" |
  * @throws Error before the PXE starts and before any send when `teeRegistry` holds no registered key ({@link registeredTee})
  *   and `teeKey` is not `"optional"`
  * @throws NodeMovedError when a node answer leaves `expectedRollup`: before the PXE starts for the first, and for a later
- *   one before any send derived from it
+ *   one before any send derived from it; no node answer is read after the first L1 send
  */
 export async function deployBridgeGeneration(o: DeployBridgeOptions): Promise<UnopenedBridge> {
 	const l1 = l1For(o)
 	// Before the PXE starts and before any send, the deployer's account and the ASP registry included.
 	if (o.teeKey !== "optional") await registeredTee(l1.pub, o.teeRegistry)
 	const node = o.expectedRollup ? heldNode(createNode(o.aztecNode), o.chainId, o.expectedRollup) : createNode(o.aztecNode)
-	if (o.expectedRollup) await node.getNodeInfo()
+	// The bindings' rollup, read once and first: held, it refuses a moved node before the PXE starts, and no read that
+	// could refuse one follows an L1 send.
+	const rollup = await rollupEndpointsOf(node)
 	const wallet = (await createL2Wallet(deployerWalletOptions(o))) as unknown as Wallet
 	let stopped: Promise<void> | undefined
 	const stop = () => {
@@ -298,7 +300,7 @@ export async function deployBridgeGeneration(o: DeployBridgeOptions): Promise<Un
 			implementation: gen.l1.implementation,
 			hub: block.hub,
 			guardian: lc(o.guardian ?? l1.account.address),
-			...(await rollupEndpointsOf(node)),
+			...rollup,
 			pool: lc(o.pool.poolVault),
 			teeRegistry: lc(o.teeRegistry),
 			portals: [{ token: lc(o.pool.asset), portal: lc(block.portal) }],

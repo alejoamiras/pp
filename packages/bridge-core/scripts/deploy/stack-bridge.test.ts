@@ -1,6 +1,7 @@
 import { createPublicClient, custom } from "viem"
 import { describe, expect, it, vi } from "vitest"
 import { createL2Wallet, createNode } from "../script-bootstrap"
+import { NodeMovedError } from "../../src/generation-bindings"
 import { deployBridgeGeneration, deployerChain, deployerWalletOptions, heldNode } from "./stack-bridge"
 
 // The registry check reads through the L1 public client alone; the PXE and node must never start.
@@ -109,7 +110,9 @@ describe("heldNode", () => {
 	] as const)("refuses an answer that moved its %s, on any read", async (field, over) => {
 		const node = heldNode(nodeAnswering(nodeInfo(), nodeInfo(over)), 11155111, approved)
 		await node.getNodeInfo()
-		await expect(node.getNodeInfo()).rejects.toThrow(new RegExp(`node's ${field} `))
+		const moved = node.getNodeInfo()
+		await expect(moved).rejects.toBeInstanceOf(NodeMovedError)
+		await expect(moved).rejects.toThrow(new RegExp(`node's ${field} `))
 	})
 })
 
@@ -128,7 +131,9 @@ describe("deployBridgeGeneration with an approved rollup", () => {
 			expectedRollup: approved,
 			dataDir: "/nonexistent",
 		} as const
-		await expect(deployBridgeGeneration(o)).rejects.toThrow(/node's registry 0x(0d){20} is not the approved 0x(a1){20}/)
+		const refused = deployBridgeGeneration(o)
+		await expect(refused).rejects.toBeInstanceOf(NodeMovedError)
+		await expect(refused).rejects.toThrow(/node's registry 0x(0d){20} is not the approved 0x(a1){20}/)
 		expect(vi.mocked(createL2Wallet).mock.calls.length).toBe(0)
 	})
 })

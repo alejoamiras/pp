@@ -168,7 +168,7 @@ All keys live in `~/.config/pp/testnet.env`, outside every repository: directory
 hashes and allowlisted URLs only. A guard refusal exits 2 and a failure exits 1. A refusal before the key
 read has signed and sent nothing. These refusals can also come after it, and then their line ends
 `(after the key read)`: `account`, `balance`, `env`, `fees`, `funds`, `gas`, `journal`, `keys`, `ledger`,
-`simulate`, `spend` and `time`.
+`node`, `simulate`, `spend` and `time`.
 
 - `keys`: a line, name or value of the key file, or a rehearsal's key variable, is not right.
 - `account`: a key is for another account than the file's; for `fund-sponsor`, also an L2 deployer that is
@@ -193,6 +193,8 @@ read has signed and sent nothing. These refusals can also come after it, and the
 - `ledger`: the spend ledger is missing, malformed, not a regular file of this
   user's that only this user can write, or holds a reserved transaction that has not mined, an obligation to resolve
   before any send.
+- `node`: an Aztec node answer during `deploy` names another L1 chain, registry, rollup, Inbox, Outbox or rollup
+  version than the file's `network`. No L1 send follows a moved answer.
 - `simulate`: the transaction about to be signed reverts in an `eth_call` at the latest block, or a creation's returned
   runtime is off its pin.
 - `spend`: what the ledger records plus the most the run's remaining transactions can cost would pass the program's
