@@ -1,7 +1,7 @@
 import type { Hash } from "viem"
 import type { CollectFailure } from "../../app/context"
 import type { LiveStore } from "../../app/live"
-import { BridgeFailure, codeOf, isWalletRefusal, messageOf, type UiCode } from "../../data/errors"
+import { BridgeFailure, codeOf, isWalletRefusal, type PageOffers, pageMessageOf, type UiCode } from "../../data/errors"
 import { bindL1Send } from "../../data/sends"
 import { type CollectFrom, sameAddress } from "./CollectReview"
 
@@ -50,11 +50,11 @@ export const COLLECT_MESSAGES: Partial<Record<UiCode, string>> = {
 	SENDER_IS_OWNER: "Your pool owner signed in with the sending account before the collect went out, so nothing was sent.",
 }
 
-/** The page's sentence for a collect's failure. */
-export const collectMessage = (f: CollectFailure): string =>
+/** The sentence on `page` for a collect's failure. */
+export const collectMessage = (f: CollectFailure, page: PageOffers): string =>
 	f.inBatch
 		? "The batch transaction did not pay this exit. Refresh: if another payer collected this exit first, it shows as Collected."
-		: (COLLECT_MESSAGES[f.code] ?? messageOf(f.code))
+		: (COLLECT_MESSAGES[f.code] ?? pageMessageOf(f.code, page))
 
 /** Outcomes where the collect may be on Ethereum, as is any other one that names a transaction but a revert. */
 const COLLECT_UNCONFIRMED: ReadonlySet<UiCode> = new Set(["UNCERTAIN", "UNKNOWN", "MINED_UNREAD"])

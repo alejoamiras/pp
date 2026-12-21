@@ -97,6 +97,14 @@ describe("the bridge machine", () => {
 		const half = bridgeReducer(pair, { type: "picks", picks: [claimed(7n)] })
 		expect(half.failure).toEqual(untrusted)
 		expect(bridgeReducer(half, { type: "picks", picks: [claimed(8n)] }).failure).toBeNull()
+		// Stopped before a spend, the same code stands through its notes' reads too, though no note stalls the batch.
+		const before = { code: "SIGNER_UNTRUSTED", during: "preparing", offer: "none" } as const
+		const waiting = run(
+			{ type: "batch", attempts: [attempt] },
+			{ type: "batch-settled", picks: [{ note: 7n, state: "bridged", record: record("mined"), claim: "waiting" }] },
+			{ type: "failed", failure: before },
+		)
+		expect(bridgeReducer(waiting, { type: "picks", picks: [{ note: 7n, claim: "ready" }] }).failure).toEqual(before)
 		// Any other claim stop goes once its notes read ready again.
 		const reverted = { code: "CLAIM_REVERTED", during: "claiming", offer: "claim" } as const
 		const other = bridgeReducer(batch, { type: "failed", failure: reverted })

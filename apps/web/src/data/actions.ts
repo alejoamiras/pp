@@ -8,6 +8,7 @@ import {
 	buildRefusal,
 	type CapabilityTargets,
 	inStage,
+	isBuildRefusal,
 	pinScopes,
 	registeredBy,
 	requiredEvents,
@@ -88,7 +89,7 @@ export function guardAztec(port: AztecPort, refusal: (action: AztecAction) => Re
 		((...args: unknown[]) => {
 			for (const a of PORT_ACTIONS[name]) {
 				const why = refusal(a)
-				if (why === "EXITS_UNAVAILABLE" || why === "UNSIGNED_OUTPUTS") return Promise.reject(new BridgeFailure(why))
+				if (why !== null && isBuildRefusal(why)) return Promise.reject(new BridgeFailure(why))
 				if (why !== null) return Promise.reject(new NotGrantedError(a))
 			}
 			return (port[name] as (...a: unknown[]) => Promise<unknown>).apply(port, args)

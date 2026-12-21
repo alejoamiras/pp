@@ -7,6 +7,8 @@ import { parseStackManifest, requireBlocks } from "../../../src/stack-manifest"
 declare module "vitest" {
 	export interface ProvidedContext {
 		manifestPath: string
+		/** Whether `with-stack.ts` booted the stack for this run, so a case may change what no one else will use. */
+		stackBooted: boolean
 	}
 }
 
@@ -37,4 +39,5 @@ export default async function setup(project: TestProject): Promise<void> {
 		throw new Error("the factory's hub is not the manifest's hub")
 	if (await read("entriesPaused")) throw new Error("the stack's bridge entries are paused")
 	project.provide("manifestPath", path)
+	project.provide("stackBooted", process.env.PP_STACK_BOOTED === "1")
 }

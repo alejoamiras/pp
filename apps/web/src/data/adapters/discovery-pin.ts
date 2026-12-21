@@ -23,5 +23,8 @@ export const PIN_POLICY: PinPolicy | undefined = {
 		transferPair: "UNSIGNED_OUTPUTS",
 		unshield: "UNSIGNED_OUTPUTS",
 		unshieldPair: "UNSIGNED_OUTPUTS",
+		// A request is paid from a public balance, which nothing on this build funds: unshields and exits are refused, and
+		// a public note comes only from a shield or a paid request, which each spend one.
+		openRequest: "REQUESTS_UNPAYABLE",
 	},
 }

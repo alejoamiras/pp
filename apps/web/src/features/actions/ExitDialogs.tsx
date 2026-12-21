@@ -1,10 +1,10 @@
 import { useState } from "react"
 import type { Address } from "viem"
-import { useApp } from "../../app/context"
+import { useApp, usePageMessage } from "../../app/context"
 import { useLabelNotes } from "../../app/queries"
 import type { AztecAddress } from "../../data/stack-types"
 import { ragequitChunks, singleCallAmounts } from "../../data/chunks"
-import { BridgeFailure, codeOf, messageOf } from "../../data/errors"
+import { BridgeFailure, codeOf } from "../../data/errors"
 import { changesOf } from "../../data/pending"
 import type { AztecSendHooks, LabelBalance } from "../../data/ports"
 import { ActionButton, Callout, Choices, type Fact, Facts, LabelChip, plainAmount } from "../../ui"
@@ -131,6 +131,7 @@ interface LabelProps {
  */
 export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 	const { aztec, live, addPayee } = useApp()
+	const say = usePageMessage()
 	const { notes, choices } = useChunkChoices(account, balance.label)
 	const payee = usePayee()
 	const [pick, setPick] = useState<string | null>(null)
@@ -194,7 +195,7 @@ export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 				<>
 					{notes.isError ? (
 						<Callout tone="bad" title="We could not read this label's notes">
-							{messageOf(codeOf(notes.error) ?? "RPC_FAILED")}
+							{say(codeOf(notes.error) ?? "RPC_FAILED")}
 						</Callout>
 					) : null}
 					<Choices

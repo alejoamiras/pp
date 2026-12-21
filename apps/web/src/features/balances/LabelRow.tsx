@@ -1,8 +1,10 @@
 import { useEffect, useId, useState } from "react"
 import { useApp } from "../../app/context"
 import { useLabelCheck } from "../../app/queries"
+import { offersExits, offersLabelSpends } from "../../data/capabilities"
 import { messageOf } from "../../data/errors"
 import { pendingDelta } from "../../data/pending"
+import type { LabelView } from "../../data/labels"
 import type { AllowListView, LabelBalance } from "../../data/ports"
 import { ActionButton, Bone, LabelChip, SkeletonRow, StateBadge } from "../../ui"
 import { labelStateOf } from "./label-state"
@@ -13,6 +15,16 @@ import { useActionReason } from "./reasons"
 export type LabelAction = "send-label" | "unshield" | "exit" | "ragequit"
 
 const PUBLIC_EXIT = "Ragequit is public: it shows the label on Ethereum."
+
+/** A row's help: why its spends wait, then what each exit shows, only where the page offers exits. */
+function rowHelp(view: LabelView | null, exits: boolean): string {
+	const lines = [
+		view && !view.can.send ? view.meaning : "",
+		exits ? PUBLIC_EXIT : "",
+		exits && view?.can.unshield ? "Withdraw to Ethereum does not show the label." : "",
+	]
+	return lines.filter((l) => l !== "").join(" ")
+}
 
 interface Props {
 	balance: LabelBalance
@@ -41,12 +53,12 @@ function CheckAgain({ waitMs, onClick }: { waitMs: number; onClick(): void }) {
 
 function useLabelState(allow: AllowListView | undefined, balance: LabelBalance) {
 	const { source } = useApp()
-	return labelStateOf(useLabelCheck(source, allow, balance.label))
+	return labelStateOf(useLabelCheck(source, allow, balance.label), offersLabelSpends(source.deployment))
 }
 
 /** One label's private balance, its allow-list state in words, and what it can do. */
 export function LabelRow({ balance, allow, onAction, onCheckAgain }: Props) {
-	const { refusal, tx, aztecAccount } = useApp()
+	const { refusal, tx, aztecAccount, source } = useApp()
 	const reasonOf = useActionReason()
 	const sharedId = useId()
 	const { state, failure, view } = useLabelState(allow, balance)
@@ -58,6 +70,7 @@ export function LabelRow({ balance, allow, onAction, onCheckAgain }: Props) {
 	const shared = send !== undefined && send === unshield && busyReasonId(send) === undefined
 	const sharedWith = (reason: string | undefined) => busyReasonId(reason) ?? (shared && reason === send ? sharedId : undefined)
 	const delta = pendingDelta(tx.activity, aztecAccount, balance)
+	const help = rowHelp(view, offersExits(source.deployment))
 	return (
 		<li
 			data-testid="label-row"
@@ -101,11 +114,7 @@ export function LabelRow({ balance, allow, onAction, onCheckAgain }: Props) {
 					{send}
 				</p>
 			) : null}
-			<p className="text-xs text-ink-3">
-				{view && !view.can.send ? `${view.meaning} ` : ""}
-				{PUBLIC_EXIT}
-				{view?.can.unshield ? " Withdraw to Ethereum does not show the label." : ""}
-			</p>
+			{help === "" ? null : <p className="text-xs text-ink-3">{help}</p>}
 		</li>
 	)
 }

@@ -120,6 +120,35 @@ describe("screenMode", () => {
 			{ mode: "frozen", view: "batch", actions: [] },
 		],
 		[
+			// A batch stopped before its spend where the page says not to try again offers no send of its notes.
+			"a batch stopped before its spend where no retry mends it",
+			{
+				...batch([pick({ state: "open", code: "SIGNER_UNTRUSTED" }), pick({ note: 2n, state: "unconfirmed", code: "UNCERTAIN" })]),
+				failure: { code: "SIGNER_UNTRUSTED", during: "prepared", offer: "none" },
+			},
+			false,
+			{ mode: "frozen", view: "batch", actions: ["check"] },
+		],
+		[
+			// The claim goes through the same enclave signer, so a note ready beside the stop is not offered either.
+			"a batch stopped before its spend where no retry mends it, beside a note ready to claim",
+			{
+				...batch([readyPick, pick({ note: 2n, state: "open", code: "SIGNER_UNTRUSTED" })]),
+				failure: { code: "SIGNER_UNTRUSTED", during: "prepared", offer: "none" },
+			},
+			false,
+			{ mode: "frozen", view: "batch", actions: [] },
+		],
+		[
+			"a batch stopped before its spend where a retry can work",
+			{
+				...batch([pick({ state: "open", code: "SIGNER_UNREACHABLE" })]),
+				failure: { code: "SIGNER_UNREACHABLE", during: "prepared", offer: "prove-again" },
+			},
+			false,
+			{ mode: "frozen", view: "batch", actions: ["send-rest"] },
+		],
+		[
 			"a batch with an unconfirmed note",
 			batch([pick({ state: "unconfirmed", code: "UNCERTAIN" })]),
 			false,

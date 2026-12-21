@@ -50,6 +50,8 @@ export type Notice =
 	| { kind: "refused"; code: UiCode; drift?: Drift }
 	| { kind: "declined" }
 	| { kind: "claim-declined" }
+	/** A Send again halted before its handoff: the earlier transaction it was pressed for is as unconfirmed as it was. */
+	| { kind: "earlier-unconfirmed" }
 
 /**
  * A pick's place: `picked` until its run settles, then `bridged` (and later `claimed`), `open` (verified
@@ -158,6 +160,7 @@ export type BridgeEvent =
 	| { type: "preflighted"; binding: PreflightBinding }
 	| { type: "invalidate" }
 	| { type: "refused"; code: UiCode; drift?: Drift }
+	| { type: "earlier-unconfirmed" }
 	| { type: "submit"; attempt: Attempt }
 	| { type: "proving" }
 	| { type: "proved" }
@@ -219,8 +222,17 @@ const OFFERS: Partial<Record<UiCode, Offer>> = {
 
 export const offerFor = (code: UiCode): Offer => OFFERS[code] ?? "prove-again"
 
-/** A claim stopped where no retry from this page mends it: no claim is offered while the stop stands. */
-export const claimHalted = (f: Failure | null): boolean => f?.during === "claiming" && f.offer === "none"
+/**
+ * The codes no retry from this page mends, at a claim or before a spend. A claim goes through the same
+ * enclave signer as a spend, so neither goes again beside them.
+ */
+export const NO_RETRY: ReadonlySet<UiCode> = new Set(["SIGNER_UNTRUSTED"])
+
+/**
+ * The one test of whether a stop halts its subject: while it stands, nothing of it is sent or claimed
+ * from this page, and the screen's actions and every button that sends or claims read this.
+ */
+export const halted = (f: Failure | null): boolean => f !== null && NO_RETRY.has(f.code)
 
 /** Offers whose button submits the attempt again, so they need the amount and recipient it was frozen with. */
 export const RESUBMITS: ReadonlySet<Offer> = new Set(["prove-again", "send-again", "switch-chain", "switch-account"])
@@ -326,10 +338,10 @@ const cleared = (s: BridgeMachine, batch: BatchRun): BridgeMachine => ({ ...s, s
 function patchPicks(s: BridgeMachine, b: BatchRun, patches: readonly PickPatch[]): BridgeMachine {
 	const batch = patched(b, patches)
 	if (!s.failure) return { ...s, batch }
-	// A halted claim's stop outlives its picks' reads, since clearing it would offer the claim it says not to try again,
-	// until every pick reads claimed and none is left to offer.
-	const halted = claimHalted(s.failure) && !batch.picks.every((p) => p.state === "claimed")
-	const gone = s.failure.code === "MINED_UNREAD" ? released(s.failure, b.picks, batch.picks) : !halted && outlived(batch, patches)
+	// A halted stop outlives its picks' reads, since clearing it would offer the sends and claims it says not to try
+	// again, until every pick reads claimed and none is left to offer.
+	const holds = halted(s.failure) && !batch.picks.every((p) => p.state === "claimed")
+	const gone = s.failure.code === "MINED_UNREAD" ? released(s.failure, b.picks, batch.picks) : !holds && outlived(batch, patches)
 	return gone ? cleared(s, batch) : { ...s, batch }
 }
 
@@ -349,6 +361,7 @@ const HANDLERS: Handlers = {
 	invalidate: (s) =>
 		at(s, "preparing", "idle", "preflight", "ready") && s.attempt === null ? { ...s, phase: "idle", binding: null } : s,
 	refused: (s, e) => notice(s, { kind: "refused", code: e.code, ...(e.drift ? { drift: e.drift } : {}) }),
+	"earlier-unconfirmed": (s) => notice(s, { kind: "earlier-unconfirmed" }),
 	submit: (s, e) =>
 		canSubmit(s)
 			? { ...s, step: "preparing", phase: "starting", attempt: e.attempt, failure: null, record: null, l1TxHash: null, batch: null }

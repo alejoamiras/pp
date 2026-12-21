@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
-import { codeOf, messageOf } from "../data/errors"
+import { anyPageMessageOf, codeOf } from "../data/errors"
 import type { DataSource } from "../data/source"
 import { ActionButton, Callout } from "../ui"
 import { AppRoot } from "./AppRoot"
@@ -13,7 +13,7 @@ export function SourceGate({ load }: { load: () => Promise<DataSource> }) {
 		setState(null)
 		load().then(
 			(source) => setState({ source }),
-			(err: unknown) => setState({ failed: messageOf(codeOf(err) ?? "RPC_FAILED") }),
+			(err: unknown) => setState({ failed: anyPageMessageOf(codeOf(err) ?? "RPC_FAILED") }),
 		)
 	}, [load])
 	useEffect(start, [start])

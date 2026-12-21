@@ -3,7 +3,7 @@
  * `bun scripts/with-stack.ts [--experimental] <command>…`: boots one local stack (`bun run demo --keep`, with
  * `--experimental` the experimental generation, its signer front admitting `STACK_X_PAGE_ORIGIN`) in its own
  * process group, runs each command in turn through `bash -c` in a group of its own with only
- * `PP_STACK_MANIFEST` added, stops the stack and checks it left nothing behind. Exits with the
+ * `PP_STACK_MANIFEST` and `PP_STACK_BOOTED=1` added, stops the stack and checks it left nothing behind. Exits with the
  * first failing command's code, 1 when the stack fails to boot or anything leaves residue, 2
  * without a command, and 128 + the signal when SIGINT, SIGTERM or SIGHUP stops it (the running
  * command's group and the stack are stopped first). Give each command as one simple command with no
@@ -120,7 +120,7 @@ async function runCommand(run: Run, command: string, manifest: string): Promise<
 		cwd: process.cwd(),
 		detached: true,
 		stdio: ["ignore", "inherit", "inherit"],
-		env: { ...process.env, PP_STACK_MANIFEST: manifest },
+		env: { ...process.env, PP_STACK_MANIFEST: manifest, PP_STACK_BOOTED: "1" },
 	})
 	const owned = own(child)
 	const pgid = child.pid!

@@ -90,7 +90,7 @@ describe("checkValidity, ragequit", () => {
 		const record = { sequence: 1n, poolRoot: 1n, birthRoot: 1n, l1Block: 1n, rootTime: 1n, root: 1n, priorRoot: 1n }
 		const liveness = { record, signedAt: 1n, signature: `0x${"11".repeat(65)}` as Hex }
 		const cases: [string, ValidityRequestV1 | Promise<ValidityRequestV1>, string][] = [
-			["a screened request", { ...r, kind: "screened" }, "S1_KIND_UNSIGNED"],
+			["a screened request", { ...r, kind: "screened" }, "S1_KIND_PARTS"],
 			["no spend", { ...r, spends: [] }, "S1_KIND_PARTS"],
 			["no exit", { ...r, exits: [] }, "S1_KIND_PARTS"],
 			["a screened exit", { ...r, exits: [{ ...exit!, kind: "screened" }] }, "S1_KIND_PARTS"],

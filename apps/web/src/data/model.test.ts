@@ -2,8 +2,9 @@ import { describe, expect, test, vi } from "vitest"
 import { withRoot } from "../test-utils/record"
 import type { PoolNoteView } from "./stack-types"
 import { type BridgeMachine, bridgeReducer, initialBridge, type Notice } from "./bridge-machine"
-import { messageOf } from "./errors"
-import { allowListAge, bridgeView, chainAge, poolNotesView } from "./model"
+import { messageOf, pageMessageOf } from "./errors"
+import { BARE_PAGE, FIXTURE_PAGE } from "../test-utils/page"
+import { allowListAge, bridgeView, chainAge, haltedLine, poolNotesView } from "./model"
 
 const note = (commitment: bigint, value: bigint, status: PoolNoteView["status"]): PoolNoteView => ({
 	commitment,
@@ -57,25 +58,42 @@ describe("view models", () => {
 		])
 	})
 
+	// Fails if the halt line says of every bridged note what holds only of those whose claim is known not to be out.
+	test("a halted batch's line says a note stays unclaimed only of those waiting for Aztec or ready to claim", () => {
+		const bridged = (note: bigint, claim: "waiting" | "ready" | "pending" | "unread") =>
+			({ note, amount: 1n, state: "bridged", claim }) as const
+		const HALT = "This page sends and claims nothing more of this bridge."
+		const STAYS =
+			"Its notes waiting for Aztec or ready to claim stay unclaimed, and can be picked up again from your Ethereum signature and the chain."
+		expect(haltedLine([bridged(1n, "pending"), bridged(2n, "ready")], false)).toBe(`${HALT} ${STAYS}`)
+		expect(haltedLine([bridged(1n, "pending")], false)).toBe(HALT)
+		expect(haltedLine([bridged(1n, "unread")], false)).toBe(`${HALT} Check again only reads, and sends nothing.`)
+	})
+
 	test("the step bar marks the steps before the current one done, a failure marks the step it stopped, and notices keep their words", () => {
-		const marks = (m: BridgeMachine) => bridgeView(m).steps.map((s) => s.status)
+		const marks = (m: BridgeMachine) => bridgeView(m, FIXTURE_PAGE).steps.map((s) => s.status)
 		const mined: BridgeMachine = { ...initialBridge, step: "mined", phase: "waiting" }
-		expect([marks(mined), bridgeView(mined).message, bridgeView(mined).offer]).toEqual([
+		expect([marks(mined), bridgeView(mined, FIXTURE_PAGE).message, bridgeView(mined, FIXTURE_PAGE).offer]).toEqual([
 			["done", "done", "done", "current", "todo", "todo"],
 			null,
 			null,
 		])
 		const failed = bridgeReducer(mined, { type: "failed", failure: { code: "NOT_CLAIMABLE", during: "mined", offer: "none" } })
-		const view = bridgeView(failed)
+		const view = bridgeView(failed, FIXTURE_PAGE)
 		expect([marks(failed), view.message, view.offer]).toEqual([
 			["done", "done", "done", "failed", "todo", "todo"],
 			messageOf("NOT_CLAIMABLE"),
 			"none",
 		])
 		const notices: Notice[] = [{ kind: "refused", code: "NOT_CLAIMABLE" }, { kind: "claim-declined" }]
-		expect(bridgeView({ ...initialBridge, notices }).log).toEqual([
+		expect(bridgeView({ ...initialBridge, notices }, FIXTURE_PAGE).log).toEqual([
 			messageOf("NOT_CLAIMABLE"),
 			"The wallet declined the claim. Claim again when you are ready.",
 		])
+		// A refusal whose sentence depends on the page names only what the page offers.
+		const waiting: Notice[] = [{ kind: "refused", code: "WAIT_FINALITY" }]
+		for (const page of [FIXTURE_PAGE, BARE_PAGE])
+			expect(bridgeView({ ...initialBridge, notices: waiting }, page).log).toEqual([pageMessageOf("WAIT_FINALITY", page)])
+		expect(pageMessageOf("WAIT_FINALITY", BARE_PAGE)).not.toBe(pageMessageOf("WAIT_FINALITY", FIXTURE_PAGE))
 	})
 })

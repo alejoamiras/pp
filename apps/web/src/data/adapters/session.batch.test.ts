@@ -334,7 +334,13 @@ describe("the stack session's batches", () => {
 			sealed = new ExecutionPayload([...c.claims.calls, emit], [], [], [], c.claims.feePayer)
 			return sealed
 		}
-		const sealer = { seal: vi.fn(seal), landed: vi.fn(), unsent: vi.fn(async () => undefined), pinner: vi.fn() }
+		const sealer = {
+			ready: vi.fn(async () => {}),
+			seal: vi.fn(seal),
+			landed: vi.fn(),
+			unsent: vi.fn(async () => undefined),
+			pinner: vi.fn(),
+		}
 		const r = await rig(sealer)
 		await expect(r.batch.claim(["r1", "r2"], on, checked(70n, 70n))).resolves.toMatchObject({ status: "success" })
 		const [asked] = sealer.seal.mock.calls[0] ?? []

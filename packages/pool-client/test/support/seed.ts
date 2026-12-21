@@ -62,15 +62,23 @@ function registrar(client: PublicClient, pool: PoolConfig, send: Sender) {
 	}
 }
 
-/** Adds the label to the mock ASP's set and publishes the new root on chain. */
-async function approveLabel(aspUrl: string, label: bigint) {
-	const res = await fetch(`${aspUrl}/admin/approve-label`, {
+/** Posts `label` to the mock ASP's admin route `route`, which publishes the changed root on chain. */
+async function labelAdmin(aspUrl: string, route: "approve-label" | "revoke-label", label: bigint) {
+	const res = await fetch(`${aspUrl}/admin/${route}`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify({ label: toHex(label, { size: 32 }) }),
 	})
-	if (!res.ok) throw new Error(`approve-label: HTTP ${res.status}`)
+	if (!res.ok) throw new Error(`${route}: HTTP ${res.status}`)
 }
+
+/** The mock ASP's label admin at `aspUrl`. */
+const labelAdminOf = (aspUrl: string) => ({
+	/** Adds the label to the mock ASP's set. */
+	approveLabel: (label: bigint) => labelAdmin(aspUrl, "approve-label", label),
+	/** Removes the label's leaf from the mock ASP's set and marks it rejected. */
+	revokeLabel: (label: bigint) => labelAdmin(aspUrl, "revoke-label", label),
+})
 
 export function seeder(env: UpEnv) {
 	const chain = { ...foundry, rpcUrls: { default: { http: [env.rpcUrl] } } }
@@ -131,7 +139,7 @@ export function seeder(env: UpEnv) {
 				},
 			}
 		},
-		approveLabel: (label: bigint) => approveLabel(env.aspUrl, label),
+		...labelAdminOf(env.aspUrl),
 		async simulate(stub: Address, spend: PreparedSpend, fromIndex: number): Promise<Simulation> {
 			try {
 				await client.simulateContract({

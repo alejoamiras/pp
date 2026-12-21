@@ -15,6 +15,7 @@ import { type BridgeEvent, type BridgeMachine, bridgeReducer, initialBridge } fr
 import { openOwnerSession } from "./chain"
 import { BridgeFailure, ProviderError, type UiCode } from "./errors"
 import { bridgeView } from "./model"
+import { FIXTURE_PAGE } from "../test-utils/page"
 import type { ClaimHooks, L1Port, Proved, Sent, Session, SessionPort } from "./ports"
 import { type Eip1193Provider, guardedProvider } from "./wallet/guarded-provider"
 import { virtualTimer } from "../test-utils/timer"
@@ -261,6 +262,10 @@ describe("each refusal sends nothing", () => {
 		["SENDER_IS_OWNER", "prepare-again"],
 		["FEE_PATH_FAILED", "prepare-again"],
 		["SPONSOR_SHORT", "prepare-again"],
+		// The signer check before the spend: a retry where one can work, and none for an enclave the app does not trust.
+		["SIGNER_UNREACHABLE", "prepare-again"],
+		["SIGNER_BUSY", "prepare-again"],
+		["SIGNER_UNTRUSTED", "none"],
 		["NOT_GRANTED", "none"],
 		["UNKNOWN", "none"],
 	] as const)("a preflight that fails with %s offers %s", async (code, offer) => {
@@ -416,7 +421,7 @@ describe("each refusal sends nothing", () => {
 		if (gate !== "reprove") expect(h.session.submit).not.toHaveBeenCalled()
 		if (gate === "preflight") expect(h.events.map((e) => e.type)).not.toContain("proving")
 		expect(h.machine().failure).toMatchObject({ code: "CONTEXT_CHANGED", offer: "prepare-again" })
-		expect(bridgeView(h.machine()).message).toBe("Your wallet changed; nothing was sent.")
+		expect(bridgeView(h.machine(), FIXTURE_PAGE).message).toBe("Your wallet changed; nothing was sent.")
 	})
 
 	test.each(CHANGE_KINDS)("a change while the claim build is held (%s) sends nothing", async (change) => {
@@ -601,7 +606,7 @@ describe("the bridge driver", () => {
 	test("shows each internal re-proof with the root that moved", async () => {
 		const h = harness({ reproves: ["KEYSTORE_ROOT_STALE", "ASP_ROOT_STALE"] })
 		await h.submit()
-		expect(bridgeView(h.machine()).log).toEqual([
+		expect(bridgeView(h.machine(), FIXTURE_PAGE).log).toEqual([
 			"A root changed (keystore); proving again.",
 			"A root changed (allow list); proving again.",
 		])
@@ -621,7 +626,7 @@ describe("the bridge driver", () => {
 		expect(h.session.cancelProve).toHaveBeenCalledTimes(1)
 		expect(h.sent).toEqual([])
 		expect(h.machine().failure).toMatchObject({ code: "PROVE_TIMEOUT", offer: "prove-again" })
-		expect(bridgeView(h.machine()).message).toBe("Proving took too long; nothing was sent.")
+		expect(bridgeView(h.machine(), FIXTURE_PAGE).message).toBe("Proving took too long; nothing was sent.")
 	})
 
 	test("aborting a run whose proof hangs cancels the proof, so the note can be bridged again", async () => {
@@ -975,6 +980,19 @@ describe("the bridge driver", () => {
 			expect(h.session.records).not.toHaveBeenCalled()
 		},
 	)
+
+	// Fails if a Send again stopped where no retry mends it puts back the stop it was pressed from, whose Send again that
+	// stop says not to try.
+	test("a Send again stopped before its handoff where no retry mends it keeps that stop, offering nothing", async () => {
+		const h = harness({ submitThrows: new BridgeFailure("SIGNER_UNTRUSTED") })
+		h.session.records = vi.fn(async () => [])
+		await h.submit(INPUT, { acceptUncertain: true })
+		expect([h.machine().failure?.code, h.machine().failure?.offer]).toEqual(["SIGNER_UNTRUSTED", "none"])
+		// The stop it was pressed from leaves its news: the earlier transaction is as unconfirmed as it was.
+		expect(bridgeView(h.machine(), FIXTURE_PAGE).log).toEqual([
+			"Your earlier transaction for this note is still unconfirmed, and nothing here says it failed. Balances shows where it stands.",
+		])
+	})
 
 	test("a Send again stopped before its handoff shows the open send at once, and frees the note while the reading is out", async () => {
 		const h = harness({ submitThrows: new BridgeFailure("SPONSOR_SHORT") })

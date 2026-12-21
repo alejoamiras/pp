@@ -18,7 +18,7 @@ import {
 	stalls,
 } from "./bridge-machine"
 import { chainName } from "./chain"
-import { messageOf, reprovingMessage, type UiCode } from "./errors"
+import { messageOf, type PageOffers, pageMessageOf, reprovingMessage, type UiCode } from "./errors"
 import type { ChainClock } from "./ports"
 import type { StepStatus, Tone } from "../ui"
 import { shortHex } from "../ui/format"
@@ -121,8 +121,8 @@ export interface BridgeView {
  * A frozen send refused for a changed wallet: what moved, to switch back to (the account, on the
  * network), and the owner to sign in as; when its screen showed no account, to start over instead.
  */
-function driftText(code: UiCode, d: Drift): string {
-	const changed = messageOf(code)
+function driftText(code: UiCode, d: Drift, page: PageOffers): string {
+	const changed = pageMessageOf(code, page)
 	if (d.account === null) return `${changed} Reopen the bridge from Balances.`
 	const back = [d.account ? shortHex(d.account) : null, d.chainId !== undefined ? chainName(d.chainId) : null]
 		.filter((x) => x !== null)
@@ -133,15 +133,17 @@ function driftText(code: UiCode, d: Drift): string {
 	return owner ? `${changed} Sign in again as ${owner} to send it.` : changed
 }
 
-function noticeText(n: Notice): string {
+function noticeText(n: Notice, page: PageOffers): string {
 	if (n.kind === "reproving") return reprovingMessage(n.code)
-	if (n.kind === "refused") return n.drift ? driftText(n.code, n.drift) : messageOf(n.code)
+	if (n.kind === "refused") return n.drift ? driftText(n.code, n.drift, page) : pageMessageOf(n.code, page)
 	if (n.kind === "declined") return messageOf("WALLET_REJECTED")
+	if (n.kind === "earlier-unconfirmed")
+		return "Your earlier transaction for this note is still unconfirmed, and nothing here says it failed. Balances shows where it stands."
 	return "The wallet declined the claim. Claim again when you are ready."
 }
 
-/** The step list: steps before the current one are done; a failure marks the step it stopped. */
-export function bridgeView(m: BridgeMachine): BridgeView {
+/** The step list: steps before the current one are done; a failure marks the step it stopped. Sentences are `page`'s. */
+export function bridgeView(m: BridgeMachine, page: PageOffers): BridgeView {
 	const failed = m.failure !== null && typeof m.step === "object"
 	const current = failed ? INDEX[m.failure?.during ?? "preparing"] : INDEX[m.step as string]
 	const steps = STEPS.map((s, i) => ({
@@ -150,9 +152,9 @@ export function bridgeView(m: BridgeMachine): BridgeView {
 	}))
 	return {
 		steps,
-		message: m.failure ? messageOf(m.failure.code) : null,
+		message: m.failure ? pageMessageOf(m.failure.code, page) : null,
 		offer: m.failure?.offer ?? null,
-		log: m.notices.map(noticeText),
+		log: m.notices.map((n) => noticeText(n, page)),
 	}
 }
 
@@ -179,6 +181,25 @@ export function pickActions(p: BatchPick, withheld = false): readonly PickAction
 	if (p.state === "open") return withheld ? [] : ["send-rest"]
 	if (p.state === "unconfirmed") return withheld || p.code === "IN_FLIGHT" || p.code === "MINED_UNREAD" ? ["check"] : ["check", "retry"]
 	return []
+}
+
+/**
+ * What a halted batch stopped, and where its notes stand, said only of the notes known to be so: one whose claim is out
+ * or unread may be claimed already, and its row says so. A bridge's record may be this browser's or read back from the
+ * chain, so the line rests on what holds for both.
+ */
+export function haltedLine(picks: readonly BatchPick[], withheld: boolean): string {
+	const unclaimed = picks.some((p) => p.state === "bridged" && (p.claim === "waiting" || p.claim === "ready"))
+	return [
+		"This page sends and claims nothing more of this bridge.",
+		...(picks.some((p) => p.state === "open") ? ["Its notes marked Not sent stay in the pool."] : []),
+		...(unclaimed
+			? [
+					"Its notes waiting for Aztec or ready to claim stay unclaimed, and can be picked up again from your Ethereum signature and the chain.",
+				]
+			: []),
+		...(picks.some((p) => pickActions(p, withheld).includes("check")) ? ["Check again only reads, and sends nothing."] : []),
+	].join(" ")
 }
 
 const PICK_COPY: Record<PickState, { text: string; tone: Tone }> = {

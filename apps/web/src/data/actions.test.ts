@@ -40,7 +40,7 @@ const PINNED_AS: Record<AztecAction, Refusal | null> = {
 	exitPrivate: "EXITS_UNAVAILABLE",
 	exitPrivatePair: "EXITS_UNAVAILABLE",
 	shield: null,
-	openRequest: null,
+	openRequest: "REQUESTS_UNPAYABLE",
 	payRequest: null,
 	requestCodes: null,
 	publicNotes: null,
@@ -180,8 +180,9 @@ describe("dispatch", () => {
 		expect(requiredScopes("claim", s1).filter((k) => !plain.has(k))).toHaveLength(2)
 	})
 
-	// Fails if a pinned build lets an exit, or a send whose notes no S1 covers, reach the wallet, refuses anything else,
-	// or dispatches a token action under a grant without the pin's calls; or if an unpinned build refuses for the pin.
+	// Fails if a pinned build lets an exit, a send whose notes no S1 covers, or a payment request nothing on it can pay
+	// reach the wallet, refuses anything else, or dispatches a token action under a grant without the pin's calls; or if
+	// an unpinned build refuses for the pin.
 	test("a pinned deployment refuses its exits and the sends that publish no S1 before the grant and the port", async () => {
 		const pinned = { ...T, claimS1: true, pin: PIN_POLICY }
 		const scopes = new Set([...ALL.flatMap((a) => requiredScopes(a, pinned)), ...pinScopes(pinned)])
@@ -200,6 +201,7 @@ describe("dispatch", () => {
 			["exitPrivateBatch", "EXITS_UNAVAILABLE"],
 			["transferBatch", "UNSIGNED_OUTPUTS"],
 			["unshieldBatch", "UNSIGNED_OUTPUTS"],
+			["openRequest", "REQUESTS_UNPAYABLE"],
 			["shield", null],
 			["unshieldPublicNotes", null],
 		]

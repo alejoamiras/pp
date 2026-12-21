@@ -5,7 +5,7 @@ import { messageOf, pageMessageOf } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { STAGE_COPY } from "../../data/pending"
 import type { AztecPort } from "../../data/ports"
-import { connectAztec, labelRow, receiptsReading, renderApp, signIn } from "../../test-utils/app"
+import { connectAztec, FIXTURE_PAGE, labelRow, receiptsReading, renderApp, signIn } from "../../test-utils/app"
 
 afterEach(cleanup)
 
@@ -180,10 +180,12 @@ describe("the label's withdrawal to Ethereum", () => {
 		// The failed dialog shows its review again, whose confirm goes through the send gate itself, not the row's reason.
 		const sent = app.control.state().sent.aztec
 		await app.user.click(within(dialog.getByTestId("exit-review")).getByRole("button", { name: WITHDRAW }))
-		await dialog.findByText(pageMessageOf("WAIT_REVERTED", true))
+		await dialog.findByText(pageMessageOf("WAIT_REVERTED", FIXTURE_PAGE))
 		expect(app.control.state().sent.aztec).toBe(sent)
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
-		await waitFor(() => expect(labelRow(LABELS.active).getAllByText(pageMessageOf("WAIT_REVERTED", true)).length).toBeGreaterThan(0))
+		await waitFor(() =>
+			expect(labelRow(LABELS.active).getAllByText(pageMessageOf("WAIT_REVERTED", FIXTURE_PAGE)).length).toBeGreaterThan(0),
+		)
 		const row = labelRow(LABELS.active)
 		expect(["Unshield", WITHDRAW, "Send from this label"].map((name) => disabled(row.getByRole("button", { name })))).toEqual([
 			true,

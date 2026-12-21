@@ -85,14 +85,22 @@ describe("testnetTarget", { timeout: 60_000 }, () => {
 				botUrl: "/bot",
 				sponsoredFpc: FPC,
 				demoSender: null,
-				deposit: { token: "0x1000000000000000000000000000000000000005", maxValue: "1000000000" },
+				deposit: {
+					token: "0x1000000000000000000000000000000000000005",
+					maxValue: "1000000000",
+					listCaps: { valueCap: "100000000000", labelCap: 2000 },
+				},
 			},
 		})
 	})
 
-	test("offers a deposit on the own pool alone, and only with its mock ASP's bound, which caps it", async () => {
+	test("offers a deposit on the own pool alone, and only with its mock ASP's bounds, which cap it and which it states", async () => {
 		const deposit = async (path: string) => (await testnetTarget(path, {}, FPC)).stack?.deposit
-		expect(await deposit(FIXTURE)).toEqual({ token: base().pool?.asset, maxValue: "1000000000" })
+		expect(await deposit(FIXTURE)).toEqual({
+			token: base().pool?.asset,
+			maxValue: "1000000000",
+			listCaps: { valueCap: "100000000000", labelCap: 2000 },
+		})
 		expect(await deposit(file((d) => (d.mockAsp = undefined)))).toBeNull()
 		expect(await deposit(POOL1)).toBeNull()
 		await expect(

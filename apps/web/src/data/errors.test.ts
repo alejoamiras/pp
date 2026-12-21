@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest"
 import { WALLET_REFUSALS } from "@pp/bridge-core/wallet-schema"
 import {
+	anyPageMessageOf,
 	codeOf,
 	isUserRejection,
 	isWalletRefusal,
@@ -10,6 +11,7 @@ import {
 	providerCode,
 	REFUSAL_SHAPES,
 	UI_CODES,
+	type UiCode,
 	WALLET_REFUSAL_MESSAGES,
 } from "./errors"
 
@@ -89,12 +91,23 @@ describe("the wallet's seal refusals", () => {
 })
 
 describe("the page's sentences", () => {
-	// Fails if any sentence `messageOf` gives, on whatever page shows it, names Withdraw from a label for a code that a
-	// send other than a withdrawal raises: a page that offers no exits would promise one it never opens.
-	test("messageOf names Withdraw from a label only for the codes a withdrawal itself raises", () => {
+	// Fails if any sentence true on any page names Withdraw from a label for a code that a send other than a withdrawal
+	// raises: a page that offers no exits would promise one it never opens.
+	test("a sentence true on any page names Withdraw from a label only for the codes a withdrawal itself raises", () => {
 		const WITHDRAWAL_ONLY = new Set(["WITHDRAW_REVERTED", "PUBLIC_WITHDRAW_REVERTED", "WAIT_LABEL_WITHDRAW", "WAIT_PUBLIC_WITHDRAW"])
 		for (const code of UI_CODES.filter((c) => !WITHDRAWAL_ONLY.has(c)))
-			expect(messageOf(code), code).not.toMatch(/Withdraw from a label/)
+			expect(anyPageMessageOf(code), code).not.toMatch(/Withdraw from a label/)
+	})
+
+	// Fails typecheck if a sentence that depends on the page can be worded without one: by its code, or by a code typed
+	// only as any code.
+	test("messageOf takes no code whose sentence depends on the page", () => {
+		// @ts-expect-error a code whose sentence depends on the page
+		const literal = () => messageOf("WAIT_FINALITY")
+		// @ts-expect-error a code typed only as any code
+		const typed = (held: UiCode) => messageOf(held)
+		expect([typeof literal, typeof typed]).toEqual(["function", "function"])
+		expect(anyPageMessageOf("WAIT_FINALITY")).toBe(pageMessageOf("WAIT_FINALITY", { exits: false, sends: false, requests: false }))
 	})
 
 	// Fails if a page that offers exits loses the withdrawal from these sentences, or one that offers none gains it.
@@ -102,16 +115,33 @@ describe("the page's sentences", () => {
 		{ exits: true, names: true },
 		{ exits: false, names: false },
 	])("a page that offers exits: $exits; its waits and the unshield's revert name Withdraw from a label: $names", ({ exits, names }) => {
-		for (const code of ["UNSHIELD_REVERTED", "WAIT_FINALITY", "WAIT_REVERTED"] as const) {
-			expect(pageMessageOf(code, exits).includes("Withdraw from a label"), code).toBe(names)
-			expect(pageMessageOf(code, exits) === messageOf(code), code).toBe(!exits)
-		}
-		expect(pageMessageOf("WAIT_REVERTED", exits)).toMatch(exits ? /They open by themselves/ : /^Unshield waits .* It opens by itself/)
-		expect(pageMessageOf("NOT_GRANTED", exits)).toBe(messageOf("NOT_GRANTED"))
+		const page = { exits, sends: true, requests: true }
+		for (const code of ["UNSHIELD_REVERTED", "WAIT_FINALITY", "WAIT_REVERTED"] as const)
+			expect(pageMessageOf(code, page).includes("Withdraw from a label"), code).toBe(names)
+		expect(pageMessageOf("WAIT_REVERTED", page)).toMatch(exits ? /They open by themselves/ : /^Unshield waits .* It opens by itself/)
+		expect(pageMessageOf("NOT_GRANTED", page)).toBe(messageOf("NOT_GRANTED"))
+	})
+
+	// Fails if a sentence names an action the page refuses as one that waits or still works: Send, Unshield and Request
+	// a payment on a pinned page, Withdraw from a label on a page without exits.
+	test.each([
+		{
+			page: { exits: true, sends: true, requests: true },
+			waits: "Send, Shield, Unshield, Withdraw from a label, Request a payment and Claim",
+		},
+		{ page: { exits: false, sends: true, requests: true }, waits: "Send, Shield, Unshield, Request a payment and Claim" },
+		{ page: { exits: false, sends: false, requests: false }, waits: "Shield, Unshield and Claim" },
+	])("on a page offering $page, the wait after a reverted shield names $waits", ({ page, waits }) => {
+		expect(pageMessageOf("WAIT_FINALITY", page).startsWith(`${waits} wait until the reverted transaction's block is finalized;`)).toBe(
+			true,
+		)
+		expect(pageMessageOf("EVENTS_UNREADABLE", page).includes("open")).toBe(page.requests)
+		expect(anyPageMessageOf("EVENTS_UNREADABLE")).not.toMatch(/open/)
+		expect(anyPageMessageOf("WAIT_FINALITY")).toMatch(/^Shield, Unshield and Claim wait/)
 	})
 
 	test("no two codes share one; the codes raised where the step sent nothing say so of the step, and a mined one never says it", () => {
-		expect(new Set(UI_CODES.map(messageOf)).size).toBe(UI_CODES.length)
+		expect(new Set(UI_CODES.map(anyPageMessageOf)).size).toBe(UI_CODES.length)
 		for (const code of ["RPC_FAILED", "RPC_INCONSISTENT", "DEPLOYMENT_MISMATCH"] as const) {
 			expect(messageOf(code), code).toMatch(/this step sent nothing/)
 			expect(messageOf(code), code).not.toMatch(/nothing was sent/)
@@ -121,5 +151,33 @@ describe("the page's sentences", () => {
 		expect(messageOf("SIGNER_UNTRUSTED")).not.toMatch(/reload/i)
 		expect(messageOf("MINED_UNREAD")).toMatch(/went through/)
 		expect(messageOf("MINED_UNREAD")).not.toMatch(/sent nothing|nothing was sent|try again/i)
+	})
+
+	// Fails if a sentence sends the user to a version of this page that offers withdrawals, which no build here is for a
+	// deployment that refuses them, or says an exit stays ready where nothing on the page can collect it.
+	test("no sentence promises another version of this page, and the exit refusals say only what stays true", () => {
+		for (const code of UI_CODES) expect(anyPageMessageOf(code), code).not.toMatch(/version of this page/)
+		expect(messageOf("EXITS_UNAVAILABLE")).toMatch(
+			/Your funds stay in your Aztec wallet, and this page can't move them back to Ethereum\.$/,
+		)
+		expect(messageOf("EXITS_UNAVAILABLE")).not.toMatch(/\byet\b/)
+		expect(messageOf("COSIGNER_MISSING")).not.toMatch(/stays ready|nothing is lost/)
+		expect(messageOf("COSIGNER_MISSING")).toMatch(/nothing was sent/)
+	})
+
+	// Fails if a refusal met before any claim exists, at the check before the Ethereum spend, speaks of a claim.
+	test("the signer's refusal speaks of no claim, since the check before the spend meets it too", () => {
+		expect(messageOf("SIGNER_REFUSED")).toMatch(/nothing was sent/)
+		expect(messageOf("SIGNER_REFUSED")).not.toMatch(/claim/)
+	})
+
+	// Fails if the signer's silence reads only as a signer that is down: a front that admits another origin than this
+	// page's fails every check the same way in a browser, and no retry at this address mends it.
+	test("a signer that did not answer names both causes a browser cannot tell apart, and what mends each", () => {
+		const words = messageOf("SIGNER_UNREACHABLE")
+		expect(words).toMatch(/nothing was sent/)
+		expect(words).toMatch(/not running/)
+		expect(words).toMatch(/another address/)
+		expect(words).toMatch(/Try again/)
 	})
 })

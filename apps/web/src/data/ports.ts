@@ -259,6 +259,12 @@ export interface DepositPort {
 	/** The most one deposit carries, in base units; `null` where nothing caps it. */
 	readonly maxValue: bigint | null
 	/**
+	 * Where a test list approves others' deposits only up to its caps, counted from the pool's start: the most their
+	 * approved values sum to, in base units, and the most of them it approves. Past either a deposit still lands and is
+	 * never approved; how much of each is left is the list's own count, which the page cannot read. `null` elsewhere.
+	 */
+	readonly listCaps: { readonly valueCap: bigint; readonly labelCap: number } | null
+	/**
 	 * What a deposit of `value` costs, sending nothing.
 	 * @throws before any read, `DEPOSIT_AMOUNT_INVALID` for anything but a positive bigint and `DEPOSIT_ABOVE_MAXIMUM`
 	 *   past `maxValue`; then `DEPOSIT_ASSET_MISMATCH` when the session's pool asset, the entrypoint's vault or asset

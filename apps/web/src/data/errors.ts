@@ -83,7 +83,7 @@ export type ClaimS1Code =
 	| "SIGNER_UNTRUSTED"
 
 /** An action the build refuses before any wallet request (`BuildRefusal`): it bundles no exit co-signer, or pins S1s. */
-export type BuildCode = "EXITS_UNAVAILABLE" | "UNSIGNED_OUTPUTS"
+export type BuildCode = "EXITS_UNAVAILABLE" | "UNSIGNED_OUTPUTS" | "REQUESTS_UNPAYABLE"
 
 /**
  * The failures of the wallet's discovery pin to S1s (bridge-core's `DiscoveryPinFailure`). Pinning builds run on the
@@ -94,11 +94,14 @@ export type PinCode = "SYNCED_BEFORE_PIN" | "PIN_DIFFERS" | "PIN_NOT_READ_BACK"
 /** The pin's failures a read can meet: the wallet's state, which only clearing its data or reloading mends. */
 const PIN_FAILURES: ReadonlySet<string> = new Set<PinCode>(["SYNCED_BEFORE_PIN", "PIN_DIFFERS", "PIN_NOT_READ_BACK"])
 
-/** Whether the wallet's discovery pin failed `err`, so no retry or read on its own can mend it. */
-export function isPinFailure(err: unknown): boolean {
+/** The pin's failure that failed `err`, or `null` when the wallet's discovery pin did not. */
+export function pinCodeOf(err: unknown): PinCode | null {
 	const code = codeOf(err)
-	return code !== null && PIN_FAILURES.has(code)
+	return code !== null && PIN_FAILURES.has(code) ? (code as PinCode) : null
 }
+
+/** Whether the wallet's discovery pin failed `err`, so no retry or read on its own can mend it. */
+export const isPinFailure = (err: unknown): boolean => pinCodeOf(err) !== null
 
 /** Why a deposit was refused before any wallet prompt, or stopped at one of its steps. */
 export type DepositCode =
@@ -160,8 +163,7 @@ const MESSAGES: Record<UiCode, string> = {
 	OPENING_MISMATCH: "The note does not match the bridge record, so nothing was claimed.",
 	NOT_CLAIMABLE: "This bridge cannot be claimed.",
 	EXIT_NOT_READY: "This exit is still waiting for an epoch proof.",
-	COSIGNER_MISSING:
-		"This page can't collect exits, and nothing was sent. Your exit stays ready and nothing is lost: collect it from a version of this page that offers withdrawals.",
+	COSIGNER_MISSING: "This page can't collect exits, so nothing was sent, and your exit is unchanged.",
 	STAGE_UNSUPPORTED: "This deployment does not support that action yet.",
 	TICKET_NOT_FOUND: "That exit is not on chain.",
 	NO_EXACT_CHUNKS: "That amount is not a sum of whole notes. Pick one of the listed amounts.",
@@ -177,16 +179,19 @@ const MESSAGES: Record<UiCode, string> = {
 	CLAIM_FAILED: "The claim did not go through. Try again.",
 	CLAIM_ANCHOR_STALE:
 		"Your Aztec wallet is behind the network, so it could not prove this claim, and nothing was sent. Let your wallet finish syncing, then claim again.",
-	SIGNER_UNREACHABLE: "The bridge's enclave signer did not answer, so nothing was sent. Try again in a moment.",
+	SIGNER_UNREACHABLE:
+		"The bridge's enclave signer did not answer this page, so nothing was sent. Either it is not running, or it answers this page only at another address, such as localhost in place of 127.0.0.1. Try again in a moment, or open this page at the address its local network was started for.",
 	SIGNER_BUSY: "The bridge's enclave signer is busy or cannot reach its chain right now, so nothing was sent. Try again in a moment.",
 	SIGNER_CAP_REACHED:
 		"This deposit has used all its signing attempts under the enclave signer's current key, so it can't be claimed right now. Nothing was sent and your deposit is still yours: only you can claim it. Claim it again once the enclave signer moves to its next key.",
-	SIGNER_REFUSED: "The bridge's enclave signer refused this claim, or answered for another, so nothing was sent. Try again later.",
+	SIGNER_REFUSED: "The bridge's enclave signer refused, or answered another request, so nothing was sent. Try again later.",
 	SIGNER_UNPINNED: "The bridge's enclave signer is not the one this app's deployment pins, so nothing was sent. Reload the page.",
 	SIGNER_UNTRUSTED:
 		"The bridge's enclave signer runs code, a build or a key this app does not trust, so nothing was sent. Do not try again.",
 	EXITS_UNAVAILABLE:
-		"Withdrawing to Ethereum, ragequit included, isn't available on this page yet, and nothing was sent. Your funds stay in your Aztec wallet: withdraw them from a version of this page that offers withdrawals.",
+		"Withdrawing to Ethereum, ragequit included, isn't available on this page, and nothing was sent. Your funds stay in your Aztec wallet, and this page can't move them back to Ethereum.",
+	REQUESTS_UNPAYABLE:
+		"Requesting a payment isn't available on this page, and nothing was sent: a request is paid from a public balance, and this page offers no way to fund one.",
 	UNSIGNED_OUTPUTS:
 		"On this build your Aztec wallet keeps only private notes the bridge's enclave signed for, and this send would make private notes it has not signed, which your wallet would not show. Nothing was sent, and your notes stay as they are.",
 	SYNCED_BEFORE_PIN:
@@ -311,29 +316,72 @@ export const UI_CODES = Object.keys(MESSAGES) as readonly UiCode[]
 
 const KNOWN_CODES: ReadonlySet<string> = new Set(UI_CODES)
 
-/** The codes a send other than a withdrawal raises whose fullest sentence names Withdraw from a label. */
-type PageCode = "UNSHIELD_REVERTED" | "WAIT_FINALITY" | "WAIT_REVERTED"
-
-/** Each `PageCode`'s sentence without the withdrawal. */
-const WITHOUT_EXITS: Record<PageCode, string> = {
-	UNSHIELD_REVERTED:
-		"The unshield reverted, which can happen when the allow list changes before it lands. The fee was sponsored. Until its block is final or its deadline has passed, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. Unshield waits until then; try again after that if your balances do not show it.",
-	WAIT_FINALITY:
-		"Send, Shield, Unshield, Request a payment and Claim wait until the reverted transaction's block is finalized; the page then reads that transaction again and opens them by itself. If they stay closed, the network may no longer know it: check your wallet's activity first, then reload.",
-	WAIT_REVERTED:
-		"Unshield waits until the reverted transaction can no longer land: until its block is finalized, or until its deadline on the chain, about 10 minutes after it reverted, has passed and the network no longer lists it as pending. It opens by itself. If it stays closed, check your wallet's activity first, then reload.",
+/**
+ * What a page offers that some sentences name: exits (`offersExits`), Send and Unshield from a label
+ * (`offersLabelSpends`), and opening a payment request.
+ */
+export interface PageOffers {
+	readonly exits: boolean
+	readonly sends: boolean
+	readonly requests: boolean
 }
 
-/** A code's sentence on a page that offers exits (`offersExits`) or not: only one that does names Withdraw from a label. */
-export const pageMessageOf = (code: UiCode, exits: boolean): string => (exits ? MESSAGES[code] : messageOf(code))
+/** A page that offers none of them: a sentence for it is true on any page. */
+const BARE: PageOffers = { exits: false, sends: false, requests: false }
 
-const isPageCode = (code: UiCode): code is PageCode => Object.hasOwn(WITHOUT_EXITS, code)
+/** `names` as a sentence lists them: "A, B and C". */
+const listed = (names: readonly string[]): string =>
+	names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`
+
+/** The codes whose sentence names an action some page refuses, each built from what the page offers. */
+const PAGE_SENTENCES = {
+	UNSHIELD_REVERTED: (p: PageOffers) =>
+		p.exits
+			? MESSAGES.UNSHIELD_REVERTED
+			: "The unshield reverted, which can happen when the allow list changes before it lands. The fee was sponsored. Until its block is final or its deadline has passed, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. Unshield waits until then; try again after that if your balances do not show it.",
+	WAIT_FINALITY: (p: PageOffers) => {
+		const waiting = [
+			...(p.sends ? ["Send"] : []),
+			"Shield",
+			"Unshield",
+			...(p.exits ? ["Withdraw from a label"] : []),
+			...(p.requests ? ["Request a payment"] : []),
+			"Claim",
+		]
+		return `${listed(waiting)} wait until the reverted transaction's block is finalized; the page then reads that transaction again and opens them by itself. If they stay closed, the network may no longer know it: check your wallet's activity first, then reload.`
+	},
+	WAIT_REVERTED: (p: PageOffers) =>
+		p.exits
+			? MESSAGES.WAIT_REVERTED
+			: "Unshield waits until the reverted transaction can no longer land: until its block is finalized, or until its deadline on the chain, about 10 minutes after it reverted, has passed and the network no longer lists it as pending. It opens by itself. If it stays closed, check your wallet's activity first, then reload.",
+	EVENTS_UNREADABLE: (p: PageOffers) =>
+		p.requests
+			? MESSAGES.EVENTS_UNREADABLE
+			: "Your Aztec wallet can't list request codes yet. They show here once your wallet can list them.",
+} satisfies Partial<Record<UiCode, (p: PageOffers) => string>>
+
+/** A code whose sentence depends on what the page offers. */
+export type PageCode = keyof typeof PAGE_SENTENCES
+
+/** A code whose sentence is the same on every page. */
+export type PlainCode = Exclude<UiCode, PageCode>
+
+const isPageCode = (code: UiCode): code is PageCode => Object.hasOwn(PAGE_SENTENCES, code)
+
+/** A code's sentence on a page that offers `page` (`pageOffers`): it names only actions that page offers. */
+export const pageMessageOf = (code: UiCode, page: PageOffers): string => (isPageCode(code) ? PAGE_SENTENCES[code](page) : MESSAGES[code])
 
 /**
- * A code's sentence, true on any page: a `PageCode`'s names no withdrawal, which a page may not offer. Where the page
- * does, `pageMessageOf` gives the fuller one.
+ * A plain code's sentence. It takes no `PageCode`, nor a code typed only as `UiCode`, so a sentence that
+ * depends on the page always goes through `pageMessageOf`.
  */
-export const messageOf = (code: UiCode): string => (isPageCode(code) ? WITHOUT_EXITS[code] : MESSAGES[code])
+export const messageOf = (code: PlainCode): string => MESSAGES[code]
+
+/**
+ * A code's sentence where no page is known yet, as before the deployment loads: a `PageCode`'s names no
+ * action some page refuses, so it is true on any page. Where the page is known, use `pageMessageOf`.
+ */
+export const anyPageMessageOf = (code: UiCode): string => pageMessageOf(code, BARE)
 
 /** Why a typed payee is refused, each with what to type instead. */
 export const PAYEE_MESSAGES: Record<PayeeRefusal, string> = {

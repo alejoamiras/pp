@@ -2,7 +2,7 @@ import { MULTICALL3 } from "@pp/bridge-core/batch"
 import { useState } from "react"
 import { flushSync } from "react-dom"
 import type { Address } from "viem"
-import { useApp } from "../../app/context"
+import { useApp, usePageOffers } from "../../app/context"
 import { useLive } from "../../app/live"
 import { exitKey, useSettleLimit } from "../../app/queries"
 import type { ExitView } from "../../data/ports"
@@ -143,12 +143,13 @@ function TxLine({ hash }: { hash: `0x${string}` | undefined }) {
 const count = (results: readonly TicketResult[], kind: TicketResult["kind"]) => results.filter((r) => r.kind === kind).length
 
 function Outcome({ end }: { end: BatchEnd }) {
+	const page = usePageOffers()
 	const { results, failure } = end
 	const n = results.length
 	if (failure) {
 		return (
 			<Callout tone="bad" title={unconfirmed(failure) ? "Not confirmed" : "Not collected"} role="alert">
-				{collectMessage(failure)}
+				{collectMessage(failure, page)}
 				<TxLine hash={failure.txHash} />
 			</Callout>
 		)

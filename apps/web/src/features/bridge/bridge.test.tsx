@@ -2,14 +2,15 @@
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { type Address, getAddress } from "viem"
 import { afterEach, describe, expect, test } from "vitest"
-import { BridgeFailure, messageOf, revertCopy, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
+import { BridgeFailure, messageOf, pageMessageOf, revertCopy, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
 import type { Attempt, Sent, Session } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import type { FixtureControl } from "../../data/fixtures/control"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { nullifierOf } from "../../data/fixtures/session"
-import { connectAztec, labelRow, memoryStore, noteRow, renderApp, sections, signIn } from "../../test-utils/app"
+import { connectAztec, FIXTURE_PAGE, labelRow, memoryStore, noteRow, renderApp, sections, signIn } from "../../test-utils/app"
 import { shortHex } from "../../ui"
+import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 
 afterEach(cleanup)
 
@@ -25,8 +26,13 @@ const landed = () =>
  * Owner signed in, Aztec connected, the separate sender selected, 70 typed into the 100 note's bridge form.
  * `arm` runs just before the form opens, so a fault can reach its recipient check.
  */
-async function openBridge(store = memoryStore(), patch?: (s: DataSource) => DataSource, arm?: (app: ReturnType<typeof renderApp>) => void) {
-	const app = renderApp({ store, ...(patch ? { patch } : {}) })
+async function openBridge(
+	store = memoryStore(),
+	patch?: (s: DataSource) => DataSource,
+	arm?: (app: ReturnType<typeof renderApp>) => void,
+	build?: NonNullable<Parameters<typeof renderApp>[0]>["build"],
+) {
+	const app = renderApp({ store, ...(patch ? { patch } : {}), ...(build ? { build } : {}) })
 	await signIn(app.user)
 	await connectAztec(app.user)
 	act(() => app.control.selectL1Account("sender"))
@@ -129,6 +135,20 @@ async function openForm(app: Awaited<ReturnType<typeof demoApp>>) {
 	await app.user.click(noteRow(NOTE).getByRole("button", { name: "Bridge to Aztec" }))
 	await app.user.type(screen.getByLabelText(/Amount to bridge/), "70")
 }
+
+describe("a page with no way back out of Aztec", () => {
+	// Fails if a page that cannot move bridged funds back out lets the Ethereum spend start without saying so first.
+	test.each([
+		{ build: "exits", b: undefined, warns: [] },
+		{ build: "no exit co-signer", b: { noExitCosigner: true as const }, warns: ["can't move funds from Aztec back to Ethereum"] },
+		{ build: "a pin", b: { pin: PIN_POLICY }, warns: ["can't move funds from Aztec back to Ethereum", "send them or unshield them"] },
+	])("on a page with $build, the form says before Bridge to Aztec what it can't do with the funds", async ({ b, warns }) => {
+		await openBridge(memoryStore(), undefined, undefined, b)
+		const warning = within(screen.getByTestId("bridge-form")).queryByTestId("no-way-back")
+		expect(warning === null).toBe(warns.length === 0)
+		for (const words of warns) expect(warning?.textContent).toContain(words)
+	})
+})
 
 describe("the dev-account choice", () => {
 	test("with no dev account to send from, the form says the sender needs ETH of its own, whoever is selected", async () => {
@@ -624,7 +644,7 @@ describe("stops and blocks", () => {
 	async function expectStop(code: UiCode, title: string, button: string | null) {
 		const line = await screen.findByTestId("bridge-failure")
 		expect(line.dataset.code).toBe(code)
-		expect(line.textContent).toBe(messageOf(code))
+		expect(line.textContent).toBe(pageMessageOf(code, FIXTURE_PAGE))
 		shown().getByText(title)
 		expect(shown().queryByText(UNCERTAIN_WORST_CASE)).toBeNull()
 		expect(
