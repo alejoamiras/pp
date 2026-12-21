@@ -446,4 +446,4 @@ ran exactly the steps it lists (`src/rehearse/steps.ts`, `src/rehearse/operator-
 request checks those counts with `rehearse <part> --list`. The commands a fork part runs get `PATH`, `HOME`, its scratch home and run root, and `PP_FORGE`
 when it is set, since pp-env never takes forge from `PATH`. The `pause` suite fails unless the part ran
 every case it holds (`PAUSE_CASES` in `src/rehearse/steps.ts`). The `tee` part lists no cases; its suite fails unless the part
-printed its outcome line, which it prints only once every case passed.
+printed its outcome line, which it prints only once every case passed, with the 41 lines its cases write.

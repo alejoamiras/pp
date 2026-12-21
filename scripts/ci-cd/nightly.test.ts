@@ -322,9 +322,11 @@ test("the pause rehearsal counts the cases of its one `rehearsed` line, at every
 test("the tee rehearsal counts the outcome lines of its one `rehearsed` line, unbounded, after the L1 build", () => {
 	const suite = SUITES.find((s) => s.name === "testnet-tee-rehearsal")
 	expect(suite).toMatchObject({ cwd: "packages/testnet", command: ["bun", "run", "rehearse", "tee"], tools: ["foundry"] })
-	// It refuses an L1 build other than the committed one, and owns its anvil's process group, which a bound's kill would orphan.
+	// It refuses an L1 build other than the committed one. Its step's limit bounds it; the anvil it owns is a
+	// `@pp/run-isolation` owned group, which ends with the rehearsal however it stops.
 	expect(suite?.prepare?.at(-1)).toEqual(["forge", "build", "--root", "contracts/bridge/evm", "--skip", "test", "script"])
 	expect(suite?.list).toBeUndefined()
+	expect(suite?.expected).toBe(41)
 	expect(JOBS.find((j) => j.suites.includes("testnet-tee-rehearsal"))).toMatchObject({
 		name: "tee-rehearsal",
 		suites: ["testnet-tee-rehearsal"],
@@ -339,6 +341,7 @@ test("the tee rehearsal counts the outcome lines of its one `rehearsed` line, un
 	// A run whose `rehearsed` line is missing, or lists no outcome, fails as one that passed no test.
 	if (suite === undefined) throw new Error("no tee suite")
 	expect(verdict(suite, 0, line("tee", 41))).toBeUndefined()
+	expect(verdict(suite, 0, line("tee", 40))).toBe("testnet-tee-rehearsal: 40 tests passed, expected 41")
 	expect(verdict(suite, 0, "[tee] l1Rpc served the commands only the guards' calls\n")).toBe("testnet-tee-rehearsal: matched no test")
 	expect(verdict(suite, 0, line("tee", 0))).toBe("testnet-tee-rehearsal: matched no test")
 })

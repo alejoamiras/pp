@@ -453,7 +453,8 @@ export const SUITES: Suite[] = [
 	},
 	// packages/testnet owns the cases: deploy-tee-registry, tee-register and cosign-settle through their command bodies
 	// on a bare anvil it owns, against a recorded enclave attestation, under the committed L1 build. It keeps no case
-	// list: it throws on a failed case, and prints its outcome line only when every case passed.
+	// list: it throws on a failed case, and prints its outcome line only when every case passed. Each case writes a
+	// fixed number of lines (tee-register's 14 ledger rows, which it checks, among them), so a dropped case moves 41.
 	{
 		name: "testnet-tee-rehearsal",
 		tools: ["foundry"],
@@ -461,6 +462,7 @@ export const SUITES: Suite[] = [
 		cwd: "packages/testnet",
 		command: ["bun", "run", "rehearse", "tee"],
 		passed: rehearsedSteps("tee", "outcome"),
+		expected: 41,
 	},
 	// packages/labelled-token owns the cases: the token across three PXEs on one local network, from
 	// discovery with no registered sender to births. Not bounded here: its global setup boots detached
