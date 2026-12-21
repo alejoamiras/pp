@@ -30,7 +30,7 @@ import {
 } from "../../../src/client/validity-request"
 import { rollupEndpointsOf } from "../../../src/generation-bindings"
 import { withOneOutputSeed } from "../../../src/output-seed"
-import { send, sender } from "./support/actors"
+import { labelBalance, publicBalance, send, sender } from "./support/actors"
 import { exitKit, freshPayee, oneTransaction } from "./support/exit-kit"
 import {
 	claimedWithS1,
@@ -39,6 +39,8 @@ import {
 	policySigner,
 	ragequitRequestOf,
 	ragequitWithS1,
+	ragequitWithoutS1,
+	rediscovered,
 	suiteSigner,
 	withoutS1,
 } from "./support/policy-kit"
@@ -188,6 +190,59 @@ describe("the policy signer, out of process", () => {
 					code: "POLICY_REFUSED",
 					refusal: "S1_KIND_UNSIGNED",
 				})
+			})
+		},
+	)
+	it.skipIf(!k.m.bridge.signer)(
+		"TR6 an unshield lands, and its public exit is refused by the client, the policy signer and the portal; the unshield's change, which no S1 covers, is refused by the client and the policy signer",
+		async () => {
+			await k.timed("TR6", async () => {
+				const { client, holder, label } = await claimedWithS1(k, signer, 100n, [40n])
+				const dev = k.dev()
+				const unshield = await k.unshield(holder, label, 25n)
+				expect(await labelBalance(dev, holder.address, label)).toBe(15n)
+				expect(await publicBalance(dev, holder.address)).toBe(25n)
+				const payee = freshPayee()
+				const burn = await send(dev, holder.address, await client.exitPublicPayload({ payee, amount: 25n }))
+				expect(await publicBalance(dev, holder.address)).toBe(0n)
+				const [ticket, ...rest] = await client.exitTickets({ payee })
+				expect(rest).toEqual([])
+				expect(ticket).toMatchObject({ kind: "public", payee, amount: 25n, l2TxHash: burn.txHash.toString() })
+				await k.until(client, ticket!, "ready")
+
+				const c = await k.settleContext()
+				const { at } = (await k.witness(ticket!))!
+				await expect(settleRequestFor(c, ticket!, at)).rejects.toMatchObject({ code: "S1_MISSING" })
+				const { effect: _, teeRegistry: __, ...parts } = await settlePublicParts(c, ticket!, at)
+				expect(await signer.cosignSettleOnceFinal(withoutS1(parts))).toEqual({ ok: false, error: "S2_S1_MISSING" })
+				// The dev key co-signs without the policy, and this generation's registry does not hold it.
+				await expect(k.client().settle(ticket!, await sender(k.m))).rejects.toMatchObject({
+					code: "SIMULATION_REVERTED",
+					revert: "UnregisteredSigner",
+				})
+				expect(await k.balanceOf(payee)).toBe(0n)
+				expect(await client.exitStatus(ticket!)).toBe("ready")
+
+				// The change keeps the label, but the unshield that made it published no S1.
+				const change = (await rediscovered(dev, holder)).filter((s) => s.t0.equals(unshield.txHash))
+				expect(change.map((s) => [s.note.label.toBigInt(), s.note.value])).toEqual([[label, 15n]])
+				const exitChange = { holder, notes: change, payee: freshPayee(), parts: [{ label, amount: 15n }] }
+				await expect(ragequitRequestOf(k, exitChange)).rejects.toMatchObject({ code: "S1_INVALID" })
+				// A client that skips that check sends the same ragequit, on an honest ragequit's link proof and anchor.
+				const other = await claimedWithS1(k, signer, 100n, [10n], holder)
+				const { request: base } = await ragequitRequestOf(k, {
+					holder,
+					notes: other.notes,
+					payee: freshPayee(),
+					parts: [{ label: other.label, amount: 10n }],
+				})
+				const unchecked = await ragequitWithoutS1(k, base, exitChange)
+				// Balanced per label with no change, so with an S1 it would pass conservation, which tee-policy keeps private.
+				expect(unchecked.spends.map((s) => [s.label.toBigInt(), s.value])).toEqual(
+					unchecked.exits.flatMap((e) => e.parts.map((p) => [p.label.toBigInt(), p.amount])),
+				)
+				expect(unchecked.outputs).toEqual([])
+				expect(await signer.signValidity(unchecked)).toEqual({ ok: false, error: "S1_INPUT_S1_MISSING" })
 			})
 		},
 	)

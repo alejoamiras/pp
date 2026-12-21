@@ -83,6 +83,11 @@ async function txAt(node: CreationNode, at: At, t0: TxHash): Promise<{ tx: TxEff
 	return { tx, effect }
 }
 
+/** T0's effect hints at `anchor`, as {@link creationOf} proves them; exported for the stack harness. */
+export async function creationTxAt(node: CreationNode, t0: TxHash, anchor: BlockHeader): Promise<TxEffectsAtAnchorHints> {
+	return (await txAt(node, await atOf(anchor), t0)).tx
+}
+
 /** T0's one S1 for `core`, and the key that signed it. */
 async function creatingS1(effect: TxEffect, core: LinkCore) {
 	const found = await oneS1(effect.privateLogs, core.token)
