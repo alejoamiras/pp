@@ -30,7 +30,7 @@ async function claimServer(runId: string, book: SnapshotBook, latest: LatestReco
 async function run(c: BotConfig): Promise<void> {
 	const book = new SnapshotBook()
 	const signing = c.asp && signerConfig({ ...c.asp, registry: c.registry, inclusionMarginSec: c.inclusionMarginSec })
-	const latest = signing ? new LatestRecord(signing.binding) : undefined
+	const latest = signing ? new LatestRecord() : undefined
 	const server = await claimServer(c.runId, book, latest)
 	const live = await livePorts(c, (event, fields) => emit({ event, ...fields }))
 	const signer =

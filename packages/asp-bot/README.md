@@ -311,31 +311,40 @@ read. A shield proven against an older anchor still delivers to the previous int
 |---|---|
 | `GET /v1/snapshots/latest` | The snapshot of the record the registry holds. |
 | `GET /v1/snapshots/<sequence>` | That sequence, while held; else 404. |
-| `GET /v1/records/latest` | The ASP key's last signed record, while its lists are those `/v1/snapshots/latest` serves; else 404. |
+| `GET /v1/records/latest` | The ASP key's last signed record with the lists behind its root; 404 before the first signature or without a key. |
 
 Snapshot bodies are the `@pp/label-paths` wire format. Every answer is `cache-control: no-store` with no ETag,
 because a sequence the bot no longer holds must never be served from a cache. Any method but `GET`
-gets 405, and the query string is dropped unread, so no request names a label. `@pp/label-paths` checks
-each list's length and root against the record, so the server can neither forge a path nor leave a label out.
+gets 405. The server never reads the query string, so a label a caller puts there reaches nothing. `@pp/label-paths`
+checks each list's length and root against the registry's record, so the server can neither forge a path nor
+leave a label out.
 
-The record route answers only while the last record's pool and birth lists have the roots and lengths of
-the snapshot `/latest` serves, so a client never holds a signature for lists it cannot download. It answers
-404 without an ASP key, before the first signature (a restart keeps none), and while the signer has seen
-lists not yet posted. Every number is a decimal string:
+The record route serves the last record the ASP key signed, in `@pp/bridge-core/asp-record`'s signed-lists
+wire form, which `parseSignedAspLists` reads and `verifiedAspRecord` checks under the binding the client pins
+from its own deployment. `version` is the number 1; every other number is a decimal string, and the leaves are
+those of the pool and birth lists:
 
 ```json
 { "version": 1,
-  "binding": { "chainId": "…", "rollupVersion": "…", "registry": "0x…" },
-  "snapshot": "<the sequence /latest served>",
   "signed": { "record": { "sequence": "…", "poolRoot": "…", "birthRoot": "…", "l1Block": "…",
                           "rootTime": "…", "root": "…", "priorRoot": "…" },
-              "signedAt": "…", "signature": "0x…" } }
+              "signedAt": "…", "signature": "0x…" },
+  "lists": { "pool": ["…"], "birth": ["…"] } }
 ```
 
-`signed` is the `signed` member of `@pp/bridge-core/asp-record`'s wire form: with the leaves of
-`/v1/snapshots/<snapshot>` beside it, `parseSignedAspLists` and `verifiedAspRecord` read and check it.
-`binding` is the signer's and only names what its digest commits to: a client checks the record under the
-binding it pins from its own deployment.
+- It is serialized when signed and replaced by each later signature, a change of births alone included. A
+  restart serves nothing until the next one.
+- It does not wait for a post: a bot that holds an addition for `listCadenceSec`, or that is not the
+  poster, serves what it signed. So it can show a removal before the post of that removal lands; that
+  removal is already public: a pool one in the ASP's root on Ethereum and the set its API serves for that
+  root, a birth one in Aztec's own data.
+- `sequence` is the registry's when the bot read the lists, `0` before its first post. It names no
+  snapshot, and the lists need none: `verifiedAspRecord` rebuilds both roots from them and checks each
+  list's bounds. The signed record carries no list length.
+- A 200 can already be too old for the client's anchor: the enclave takes a record signed at most
+  `deployment.aspWindowSec` before it, and the client may want a margin on top. `verifiedAspRecord` refuses
+  such a record (`S1_ASP_STALE`, or `ASP_RECORD_MARGIN` for the margin). The client then reads the route
+  again after the next signature, which a running bot makes within its signing cadence.
 
 A post's sequence is served from the moment the node acknowledges its transaction, when the wallet
 returns the hash it computed, because the record names it as soon as the post is in a proposed block.

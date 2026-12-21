@@ -1,6 +1,6 @@
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
-import type { AspRecordBindingV1, AspRecordV1 } from "@pp/bridge-spec/aztec/asp-record"
+import { serializeSignedAspLists } from "@pp/bridge-core/asp-record"
 import { type AspSnapshot, combineRoots, type RootRecord, serializeAspSnapshot } from "@pp/label-paths"
 import type { SignedRecord } from "./record-signer"
 
@@ -107,63 +107,25 @@ export class SnapshotBook {
 	servesLatest(sequence: bigint): boolean {
 		return this.current === sequence && this.body(sequence) !== undefined
 	}
-
-	/** The sequence and lists `/latest` serves, or `undefined` when it serves nothing. */
-	latest(): (Lists & { sequence: bigint }) | undefined {
-		const n = this.current
-		const held = n === null ? undefined : this.held.get(n)
-		return n !== null && held?.length === 1 && held[0] ? { ...held[0], sequence: n } : undefined
-	}
-}
-
-// A key per field, so a field `AspRecordV1` gains fails the build here instead of vanishing from the route.
-const RECORD_FIELDS: Record<keyof AspRecordV1, true> = {
-	sequence: true,
-	poolRoot: true,
-	birthRoot: true,
-	l1Block: true,
-	rootTime: true,
-	root: true,
-	priorRoot: true,
 }
 
 /**
- * The last record the ASP key signed, in memory only: a restart serves none until the next signature. `binding` is
- * the signer's, which its digest commits to; a client checks the record under the binding it pins, never this one.
+ * The last record the ASP key signed, with the lists behind its root, in memory only: a restart serves none until the
+ * next signature. It is serialized as it arrives, so neither a later change to that object nor the book moving changes
+ * what is served. It does not wait for a post of those lists: the pool set is the ASP API's set that hashes to the
+ * root on Ethereum and the births are read from Aztec, both public before the signature, and the record needs no post.
  */
 export class LatestRecord {
-	private last: SignedRecord | null = null
-
-	constructor(private readonly binding: AspRecordBindingV1) {}
+	private last: string | undefined
 
 	/** The signer's sink: each record replaces the one before. */
 	put(r: SignedRecord): void {
-		this.last = r
+		this.last = serializeSignedAspLists(r)
 	}
 
-	/**
-	 * The body of `/v1/records/latest`: the last record, while its pool and birth lists have the roots and lengths of the
-	 * snapshot `/v1/snapshots/latest` serves, named by `snapshot`, so a client never holds a signature for lists it
-	 * cannot download. Every number is a decimal string; `signed` is the `signed` member of the signed-lists wire form.
-	 */
-	body(book: SnapshotBook): string | undefined {
-		const served = book.latest()
-		const last = this.last
-		if (!served || !last) return undefined
-		const r = last.signed.record
-		const lists = { ...r, poolSize: BigInt(last.lists.pool.length), birthSize: BigInt(last.lists.birth.length) }
-		if (!sameLists(lists, served)) return undefined
-		const b = this.binding
-		return JSON.stringify({
-			version: 1,
-			binding: { chainId: b.chainId.toString(), rollupVersion: b.rollupVersion.toString(), registry: b.registry },
-			snapshot: served.sequence.toString(),
-			signed: {
-				record: Object.fromEntries(Object.keys(RECORD_FIELDS).map((k) => [k, r[k as keyof AspRecordV1].toString()])),
-				signedAt: last.signed.signedAt.toString(),
-				signature: last.signed.signature,
-			},
-		})
+	/** The body of `/v1/records/latest`: the signed-lists wire form `parseSignedAspLists` reads, or nothing yet. */
+	body(): string | undefined {
+		return this.last
 	}
 }
 
@@ -178,7 +140,7 @@ const SEQUENCE = /^\/v1\/snapshots\/([1-9][0-9]{0,19})$/
 
 function routed(path: string | undefined, book: SnapshotBook, latest: LatestRecord | undefined): string | undefined {
 	if (path === "/v1/snapshots/latest") return book.body("latest")
-	if (path === "/v1/records/latest") return latest?.body(book)
+	if (path === "/v1/records/latest") return latest?.body()
 	const digits = path?.match(SEQUENCE)?.[1]
 	return digits ? book.body(BigInt(digits)) : undefined
 }

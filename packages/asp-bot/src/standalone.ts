@@ -335,7 +335,7 @@ async function run(
 	cleanup.push(loggedStep(log, "store_remove", async () => void rmSync(store, { recursive: true, force: true })))
 	const book = new SnapshotBook()
 	const signing = signerConfigOf(c, s)
-	const latest = signing ? new LatestRecord(signing.binding) : undefined
+	const latest = signing ? new LatestRecord() : undefined
 	const server = await serve(book, c.port, latest)
 	cleanup.push(loggedStep(log, "server_close", async () => void (await server.close())))
 	// Runs after the wallet stops (the stack unwinds in reverse) and before the store and server go.

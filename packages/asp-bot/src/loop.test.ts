@@ -1,3 +1,4 @@
+import { parseSignedAspLists } from "@pp/bridge-core/asp-record"
 import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
 import { MAX_OBSERVATION_LAG, parseAspSnapshot, type RootRecord } from "@pp/label-paths"
 import { describe, expect, it } from "vitest"
@@ -6,7 +7,7 @@ import { NO_BIRTHS } from "./births/reader"
 import { fixed } from "./error-text"
 import { type Ports, Poster } from "./loop"
 import { RecordSigner, type SignedRecord } from "./record-signer"
-import { MAX_HELD_PER_SEQUENCE, respond, SnapshotBook } from "./server"
+import { LatestRecord, MAX_HELD_PER_SEQUENCE, respond, SnapshotBook } from "./server"
 import { EMPTY_RECORD, recordAfter } from "../test/fake-registry"
 
 const SELF = 0xb07n
@@ -1968,6 +1969,8 @@ describe("record signing (D7 timed)", () => {
 			return post(a, sent)
 		}
 		const signed: SignedRecord[] = []
+		const latest = new LatestRecord()
+		const book = new SnapshotBook()
 		const signer = new RecordSigner(
 			{
 				privateKey: `0x${"5e".repeat(31)}01`,
@@ -1977,17 +1980,41 @@ describe("record signing (D7 timed)", () => {
 				inclusionMarginSec: 144n,
 				checkpointLagSec: 60n,
 			},
-			(r) => signed.push(r),
+			(r) => {
+				latest.put(r)
+				signed.push(r)
+			},
 		)
-		const bot = new Poster(c.ports, new SnapshotBook(), {
+		const bot = new Poster(c.ports, book, {
 			self: SELF,
 			inclusionMarginSec: 144n,
 			listCadenceSec,
 			signer,
 			...(stopping ? { stopping } : {}),
 		})
-		return { ...c, bot, signed, lines, posts: () => posts, last: () => signed.at(-1)?.signed.record }
+		const route = (path: string) => respond("GET", path, book, latest)
+		return { ...c, bot, signed, lines, route, posts: () => posts, last: () => signed.at(-1)?.signed.record }
 	}
+
+	it("serves each signature at the record route while an addition is held, and as another account's poster", async () => {
+		const t = signing(600n)
+		const served = () => parseSignedAspLists(JSON.parse(t.route("/v1/records/latest").body))
+		expect((await t.bot.tick()).post).toBe(true)
+		expect(served()).toEqual(t.signed.at(-1))
+		// An addition signs at once and waits out the cadence; /v1/snapshots/latest still serves the posted lists.
+		t.advance(root(set2), set2)
+		expect(await t.bot.tick()).toEqual({ post: false, reason: "list_held" })
+		expect(served().lists.pool).toEqual(set2)
+		expect(parseAspSnapshot(JSON.parse(t.route("/v1/snapshots/latest").body)).poolLeaves).toEqual(set1)
+		// Another account posts, so this process never holds a snapshot of what it signs.
+		t.s.poster = 0xbadn
+		const births = [aspLeaf(70n)]
+		t.ports.birthLeaves = async () => ({ leaves: births, counts: NO_BIRTHS })
+		t.advance(root(set2), set2)
+		expect(await t.bot.tick()).toEqual({ post: false, reason: "not_poster" })
+		expect(served()).toEqual(t.signed.at(-1))
+		expect(served().lists.birth).toEqual(births)
+	})
 
 	it("signs its own observation at the tip's time, as another account's poster too, and never the registry's prior", async () => {
 		const t = signing()
