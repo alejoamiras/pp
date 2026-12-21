@@ -24,7 +24,13 @@ const deployBlock = 5_000_000n
 const CAP = 250n
 
 type Answer = "served" | "refused" | "429" | "-32005" | "over-cap"
-type Stub = { tooMany?: number; retryAfter?: string; limitExceeded?: boolean; overCapWiderThan?: bigint; logs?: object[] }
+type Stub = {
+	tooMany?: number
+	retryAfter?: string
+	limitExceeded?: boolean
+	overCapWiderThan?: bigint
+	logs?: (from: bigint, to: bigint) => object[]
+}
 
 /** An answer one byte past `@pp/l1-http`'s 10 MiB cap on a range's logs; never parsed. */
 const OVER_CAP_BODY = new Uint8Array(10 * 1024 * 1024 + 1)
@@ -32,7 +38,7 @@ const OVER_CAP_BODY = new Uint8Array(10 * 1024 * 1024 + 1)
 /**
  * A JSON-RPC chain that refuses log ranges wider than {@link CAP} with -32602. It answers the first `tooMany` log
  * reads with a 429 (with `retryAfter` as its Retry-After), or, with `limitExceeded`, every log read with -32005; a range
- * wider than `overCapWiderThan` gets an answer over the cap; a range it serves holds `logs`.
+ * wider than `overCapWiderThan` gets an answer over the cap; a range it serves holds `logs` of that range.
  */
 function cappedChain(o: Stub = {}) {
 	const served: [bigint, bigint][] = []
@@ -48,7 +54,7 @@ function cappedChain(o: Stub = {}) {
 			return ["over-cap", new Response(OVER_CAP_BODY, { headers: { "content-type": "application/json" } })]
 		if (to - from + 1n > CAP) return ["refused", { error: { code: -32602, message: "invalid params" } }]
 		served.push([from, to])
-		return ["served", { result: o.logs ?? [] }]
+		return ["served", { result: o.logs?.(from, to) ?? [] }]
 	}
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
@@ -131,24 +137,26 @@ test("the SDK splits a refused log window until the node serves it, covering the
 
 test("a full block's logs always fit: the SDK splits a two-block answer past 10 MiB and reads each block whole", async () => {
 	const event = parseAbiItem("event Deposited(uint256 value)")
-	const log = (i: number) => ({
+	const log = (block: bigint, i: number) => ({
 		address: addr(1),
 		topics: [toEventSelector(event)],
 		data: toHex(i, { size: 32 }),
-		blockNumber: toHex(deployBlock),
-		transactionHash: toHex(1n, { size: 32 }),
+		blockNumber: toHex(block),
+		transactionHash: toHex(block, { size: 32 }),
 		transactionIndex: "0x0",
-		blockHash: toHex(2n, { size: 32 }),
+		blockHash: toHex(block + 1n, { size: 32 }),
 		logIndex: toHex(i),
 		removed: false,
 	})
-	const count = Math.ceil((10 * 1024 * 1024 + 64 * 1024) / JSON.stringify(log(0)).length)
-	const chain = cappedChain({ logs: Array.from({ length: count }, (_, i) => log(i)) })
+	const count = Math.ceil((10 * 1024 * 1024 + 64 * 1024) / JSON.stringify(log(deployBlock, 0)).length)
+	const to = deployBlock + 1n
+	const blocks = [deployBlock, to].map((b) => ({ b, logs: Array.from({ length: count }, (_, i) => log(b, i)) }))
+	const chain = cappedChain({ logs: (from, upTo) => blocks.filter(({ b }) => from <= b && b <= upTo).flatMap(({ logs }) => logs) })
 	try {
 		const { rpcInteractor } = await contractsOn(chain)
-		const to = deployBlock + 1n
 		const read = rpcInteractor.getLogsPaginated({ address: addr(1), events: [event] as never, fromBlock: deployBlock, toBlock: to })
-		expect(await read).toHaveLength(2 * count)
+		const blockOf = ((await read) as { blockNumber: string }[]).map((l) => l.blockNumber)
+		expect(blockOf).toEqual([...Array(count).fill(toHex(deployBlock)), ...Array(count).fill(toHex(to))])
 		expect(chain.served).toEqual([
 			[deployBlock, to],
 			[deployBlock, deployBlock],

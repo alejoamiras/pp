@@ -93,6 +93,7 @@ it.each([
 it.each([
 	["a range of blocks", { fromBlock: BLOCK, toBlock: "0x9a6f3d" }],
 	["one block named by a tag", { fromBlock: "latest", toBlock: "latest" }],
+	["a block hash that is not 32 bytes", { blockHash: "0x55" }],
 ])("keeps an eth_getLogs answer for %s to 10 MiB, past which it reaches viem as -32602: one request", async (_, filter) => {
 	const node = await pastCapLogsNode(true)
 	await expect(getLogs(node.url, filter)).rejects.toMatchObject({
