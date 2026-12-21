@@ -44,10 +44,10 @@ const same = (a: SignerVerdict | null, b: SignerVerdict | null) => a?.kind === b
  *   a new one.
  * - Each check has a generation, and only the latest writes the verdict, so an answer that lands after its check was
  *   superseded writes nothing.
- * - `observer()`, taken as a step past the key read starts (such as the signing step), gives the writer for that step's
- *   failure. It writes the verdict the failure implies as the latest word, over a check still out; it writes nothing if a
- *   check settled, or another step's failure was written, after the step started, since that answer is newer. A success
- *   there clears nothing.
+ * - `observer()`, taken as a step past the key read starts (such as the signing request), gives the writer for that
+ *   step's failure. It writes the verdict the failure implies as the latest word, over a check still out; it writes
+ *   nothing if, after the step started, a current check's answer or another step's failure reached the verdict, since
+ *   that answer is newer. One attempt's failure and a superseded check reach nothing. A success there clears nothing.
  * `classify` names a failure's code as the check's callers see it.
  */
 export function signerCheck<K>(
