@@ -11,7 +11,20 @@ test("a case passes only when every test carrying its id passed; skipped, todo a
 })
 
 test("the experimental stack's group needs each of TP1's three cases by name", () => {
-	const ids = ["TP1 claims: a", "TP1 transfer: a", "TP1 pair: a", "TP2 x", "TP3 x", "TP4 x", "TP5 x", "TP6 x", "TP7 x", "AP1 x", "AP2 x"]
+	const ids = [
+		"TP1 claims: a",
+		"TP1 transfer: a",
+		"TP1 pair: a",
+		"TP2 x",
+		"TP3 x",
+		"TP4 x",
+		"TP5 x",
+		"TP6 x",
+		"TP7 x",
+		"AP1 x",
+		"AP2 x",
+		"TR6 x",
+	]
 	const passed = ids.map((t): [string, string] => [t, "passed"])
 	expect(missingCases(CASE_GROUPS["stack-x"], [report(...passed)])).toEqual([])
 	const todo = report(...passed.filter(([t]) => !t.startsWith("TP1 pair:")), ["TP1 pair: a", "todo"])

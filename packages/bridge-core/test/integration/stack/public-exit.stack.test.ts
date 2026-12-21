@@ -3,15 +3,11 @@ import { publicInput } from "@pp/tee-policy/constrained"
 import { verifyAndDecodeArchivedTxEffects } from "@pp/tee-policy/verify-and-decode-tx-effects"
 import { LocalEnclave } from "@pp/tee-signer"
 import { describe, expect, it } from "vitest"
-import { labelledTokenArtifact } from "../../../src/artifacts"
-import { callPayload, sponsored } from "../../../src/client/payload"
 import { exitMessageHash } from "../../../src/client/exits-chain"
-import { outputSeedCapsule } from "../../../src/output-seed"
 import { settleBatchGas } from "../../../src/client/settle-batch"
 import { settlePublicParts, settleRequestFor } from "../../../src/client/settle-request"
 import { labelBalance, publicBalance, send, sender } from "./support/actors"
 import { exitKit, freshPayee } from "./support/exit-kit"
-import { poolPath } from "./support/pool-path"
 
 const k = exitKit("public-exit")
 /** Any key the registry lacks. */
@@ -22,18 +18,7 @@ describe("public exit", () => {
 		await k.timed("X1", async () => {
 			const { client, holder, label } = await k.claimed(100n, [40n])
 			const dev = k.dev()
-			// The suite runs one file at a time and every approval is an actor's own call, so no other
-			// label is approved between this read and the unshield's inclusion.
-			const path = await poolPath(k.m, dev, label)
-			const arg = { index: path.index, depth: path.depth, siblings: [...path.siblings] }
-			const unshield = await callPayload(
-				labelledTokenArtifact,
-				dev.token,
-				"unshield",
-				[25n, new Fr(label), arg],
-				[outputSeedCapsule(dev.token)],
-			)
-			await send(dev, holder.address, await sponsored(unshield))
+			await k.unshield(holder, label, 25n)
 			expect(await labelBalance(dev, holder.address, label)).toBe(15n)
 			expect(await publicBalance(dev, holder.address)).toBe(25n)
 
