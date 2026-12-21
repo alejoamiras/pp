@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { type Hash, type Hex, keccak256, zeroHash } from "viem"
 import { describe, expect, it } from "vitest"
-import { attestedEnclave } from "./tee-attestation"
+import { type AttestedEnclave, attestedEnclave } from "./tee-attestation"
 import { assertDeadline, FINISH_BY_S, isRegistered, PER_TX_S, planRegistration, registeredConfirmed, START_BY_S } from "./tee-register"
 import type { TeeTargets } from "./tee-targets"
 
@@ -63,6 +63,26 @@ describe("tee-register's plan", () => {
 		const txs = await planRegistration(reader({ at, flaky: 1 }), t, e, C, 0)
 		expect(txs.map((x) => x.step).at(-1)).toBe("register")
 		expect(new Set(at)).toEqual(new Set([C]))
+	})
+
+	/** The fixture with a cabundle of `n` certificates. */
+	const bundleOf = (n: number): AttestedEnclave => ({
+		...e,
+		attestation: { ...a, cabundle: Array.from({ length: n }, (_, i) => a.cabundle[Math.min(i, a.cabundle.length - 1)] as Hex) },
+	})
+
+	it("plans a cabundle of 4 certificates", async () => {
+		const txs = await planRegistration(reader({}), t, bundleOf(4))
+		expect(txs).toHaveLength(7)
+	})
+
+	it("refuses a cabundle of 5 certificates before any read, naming the count and the limit", async () => {
+		const at: unknown[] = []
+		await expect(planRegistration(reader({ at }), t, bundleOf(5))).rejects.toMatchObject({
+			guard: "attestation",
+			message: expect.stringMatching(/holds 5 certificates, over the limit of 4/),
+		})
+		expect(at).toEqual([])
 	})
 
 	it.each([
