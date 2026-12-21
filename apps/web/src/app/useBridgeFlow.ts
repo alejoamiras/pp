@@ -152,9 +152,9 @@ const UNSEEN_STOP: BridgeEvent = {
 /** Check again, which reads the journal and the chain and never proves or sends. */
 function useCheck({ driver, dispatch, settled, fresh, run, subject, record, setSubject, shownNow }: CheckDeps) {
 	const look = useCallback(
-		async (note: PoolNoteView, recipient: string, signal: AbortSignal) => {
+		async (note: PoolNoteView, recipient: string, signal: AbortSignal, shown?: BridgeRecordView) => {
 			if (!driver) return
-			const record = await driver.check({ note, recipient }, dispatch, signal)
+			const record = await driver.check({ note, recipient, ...(shown ? { shown } : {}) }, dispatch, signal)
 			settled()
 			if (record && !signal.aborted) await driver.follow(record, dispatch, signal)
 		},
@@ -163,7 +163,9 @@ function useCheck({ driver, dispatch, settled, fresh, run, subject, record, setS
 	return {
 		/** On the bridge on screen. */
 		check: useCallback(async () => {
-			if (subject?.note && subject.recipient !== null) return look(subject.note, subject.recipient, run.current.signal)
+			// A record whose step is no error is a bridge verified on screen, which only a reading of its fate moves.
+			const shown = record !== null && typeof record.step !== "object" ? record : undefined
+			if (subject?.note && subject.recipient !== null) return look(subject.note, subject.recipient, run.current.signal, shown)
 			if (!driver || record === null) return
 			const signal = fresh()
 			dispatch({ type: "record", record })

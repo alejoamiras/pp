@@ -218,6 +218,11 @@ export interface CheckInput {
 	note: PoolNoteView
 	/** The attempt's recipient, for `recover` once the journal holds no record of the note. */
 	recipient: string
+	/**
+	 * The verified bridge the screen shows for the note, if any. A reading moves it only when it proves its fate
+	 * (`provesFate`); any other leaves the note's state as it was and puts this record back, to be waited on again.
+	 */
+	shown?: BridgeRecordView
 }
 
 /** The main form's bridge: an amount, from whichever notes the selection picks. */
@@ -633,7 +638,8 @@ async function check(st: State, input: CheckInput, dispatch: Dispatch, signal: A
 	try {
 		const found = await checkAttempt(st.deps.session, n, recipient)
 		if (stale()) return null
-		event = foundEvent(st, found, n)
+		const { shown } = input
+		event = shown && !provesFate(shown, found) ? { type: "record", record: shown } : foundEvent(st, found, n)
 	} catch (err) {
 		if (!stale()) dispatch({ type: "refused", code: codeOf(err) ?? "RPC_FAILED" })
 		return null
@@ -1027,22 +1033,22 @@ function minedPick(st: State, pick: Pick<BatchPick, "note" | "l1TxHash" | "recor
 }
 
 /**
- * Whether a reading proves what became of a pick verified bridged, which only then moves: its bridge, read again
- * (at another receipt, a reorganisation's, it waits on that one); its claim (`sameClaim`: the message it showed,
- * under any transaction); or, for a pick shown without a receipt, since a revert has no message, a revert while its
- * note reads unspent. Each to the pick's recipient at its amount: a record to another or at another is an earlier
- * attempt's. Nothing else proves it: not a reading with no record or an open one (`recover` or a pool behind look the
+ * Whether a reading proves what became of a bridge verified on screen (a batch pick bridged, or the single screen's
+ * record), which only then moves: its bridge, read again (at another receipt, a reorganisation's, it waits on that
+ * one); its claim (`sameClaim`: the message it showed, under any transaction); or, for one shown without a receipt,
+ * since a revert has no message, a revert while its note reads unspent. Each to its recipient at its amount: a record
+ * to another or at another is an earlier attempt's. Nothing else proves it: not a reading with no record or an open one (`recover` or a pool behind look the
  * same as a bridge gone), not `CONSUMED_ELSEWHERE` (a copy of this bridge read without its event), not another
  * transaction read gone through unread, not a claim of another message.
  */
-function provesFate(pick: BridgedPick, found: Found): boolean {
+function provesFate(shown: BridgeRecordView, found: Found): boolean {
 	if (found.kind !== "bridge" && found.kind !== "closed") return false
 	const seen = found.record
-	if (seen.recipient !== pick.record.recipient || seen.amount !== pick.record.amount) return false
+	if (seen.recipient !== shown.recipient || seen.amount !== shown.amount) return false
 	if (found.kind === "bridge") return true
-	if (seen.step === "claimed") return sameClaim(pick.record.receipt, seen.receipt)
+	if (seen.step === "claimed") return sameClaim(shown.receipt, seen.receipt)
 	const reverted = typeof seen.step === "object" && seen.step.error === "REVERTED"
-	return reverted && pick.record.receipt === undefined && found.unspent
+	return reverted && shown.receipt === undefined && found.unspent
 }
 
 /** A pick read again: one verified bridged moves only on a reading that proves its fate (`provesFate`), else stays bridged and `unread`, for Check again. */
@@ -1050,7 +1056,7 @@ function rereadPick(st: State, pick: BatchPick, found: Found): PickPatch {
 	if (pick.code === "MINED_UNREAD") return minedPick(st, pick, found)
 	if (pick.state !== "bridged" || !pick.record) return foundPick(st, found, pick.note)
 	const verified = pick as BridgedPick
-	return provesFate(verified, found)
+	return provesFate(verified.record, found)
 		? foundPick(st, found, pick.note)
 		: { note: pick.note, state: "bridged", record: verified.record, claim: "unread" }
 }

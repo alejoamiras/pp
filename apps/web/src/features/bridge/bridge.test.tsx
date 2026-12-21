@@ -1015,6 +1015,35 @@ describe("stops and blocks", () => {
 		await screen.findByRole("button", { name: "Claim on Aztec" })
 	})
 
+	// Fails if Check again on a verified bridge's stop, its note on screen, takes the journal's earlier revert of that
+	// note for the bridge's fate and offers Prove again of the note that bridged; it waits on the bridge again instead.
+	test("a wait for Aztec that fails, then a journal showing only an earlier revert, still waits again on Check again", async () => {
+		let fails = true
+		let earlier = false
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({
+				waitClaimable: (record, signal) =>
+					fails ? Promise.reject(new BridgeFailure("RPC_FAILED")) : session.waitClaimable(record, signal),
+				records: async () => {
+					const all = await session.records()
+					if (!earlier) return all
+					const step = { error: "REVERTED" }
+					const hash = `0x${"e0".repeat(32)}` as const
+					return [{ id: "earlier", nullifier: nullifierOf(NOTE), recipient: ACCOUNTS.aztec, amount: 70n, l1TxHash: hash, step }]
+				},
+			})),
+		)
+		await submit(app)
+		await expectStop("RPC_FAILED", "The bridge stopped", "Check again")
+		earlier = true
+		fails = false
+		await app.user.click(shown().getByRole("button", { name: "Check again" }))
+		act(() => app.control.advance(6))
+		await screen.findByRole("button", { name: "Claim on Aztec" })
+		expect(screen.queryByRole("button", { name: "Prove again" })).toBeNull()
+	})
+
 	// Fails if Check again on a bridge reopened with no note on screen (its note no longer listed) does nothing, or if
 	// Open on a stopped wait shows the dead stop again instead of following the record anew.
 	test.each(["Check again", "Open"] as const)(
