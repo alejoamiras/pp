@@ -275,6 +275,8 @@ describe("startBot, edges", SPAWNING, () => {
 		})
 		onTestFinished(() => bot.stop())
 		await vi.waitFor(() => expect(got).toHaveLength(2), { timeout: 5_000 })
+		// The first was signed before the registry's first post, at its sequence 0.
+		expect(got.map((r) => r.signed.record.sequence)).toEqual([0n, 1n])
 		await bot.stop()
 		// The child signed once more as its stdin closed; that line may still be in the pipe.
 		await new Promise((r) => setTimeout(r, 500))
