@@ -76,6 +76,7 @@ export type AppCode =
 export type ClaimS1Code =
 	| "CLAIM_ANCHOR_STALE"
 	| "SIGNER_UNREACHABLE"
+	| "SIGNER_CHECK_TIMED_OUT"
 	| "SIGNER_BUSY"
 	| "SIGNER_CAP_REACHED"
 	| "SIGNER_REFUSED"
@@ -181,13 +182,13 @@ const MESSAGES: Record<UiCode, string> = {
 		"Your Aztec wallet is behind the network, so it could not prove this claim, and nothing was sent. Let your wallet finish syncing, then claim again.",
 	SIGNER_UNREACHABLE:
 		"The bridge's enclave signer did not answer this page, so nothing was sent. Either it is not running, or it answers this page only at another address, such as localhost in place of 127.0.0.1. Try again in a moment, or open this page at the address its local network was started for.",
+	SIGNER_CHECK_TIMED_OUT:
+		"This page could not finish checking the bridge's enclave signer in time, so nothing was sent. The signer, or the Aztec or Ethereum node the check reads, is slow or not answering. Try again in a moment.",
 	SIGNER_BUSY: "The bridge's enclave signer is busy or cannot reach its chain right now, so nothing was sent. Try again in a moment.",
-	SIGNER_CAP_REACHED:
-		"This deposit has used all its signing attempts under the enclave signer's current key, so it can't be claimed right now. Nothing was sent and your deposit is still yours: only you can claim it. Claim it again once the enclave signer moves to its next key.",
+	SIGNER_CAP_REACHED: "The signing service reported a limit for this request, so nothing was sent by this attempt. Try again in an hour.",
 	SIGNER_REFUSED: "The bridge's enclave signer refused, or answered another request, so nothing was sent. Try again later.",
-	SIGNER_UNPINNED: "The bridge's enclave signer is not the one this app's deployment pins, so nothing was sent. Reload the page.",
-	SIGNER_UNTRUSTED:
-		"The bridge's enclave signer runs code, a build or a key this app does not trust, so nothing was sent. Do not try again.",
+	SIGNER_UNPINNED: "The bridge's enclave signer was not the one this app's deployment pins, so nothing was sent.",
+	SIGNER_UNTRUSTED: "The bridge's enclave signer answered with code, a build or a key this app did not trust, so nothing was sent.",
 	EXITS_UNAVAILABLE:
 		"Withdrawing to Ethereum, ragequit included, isn't available on this page, and nothing was sent. Your funds stay in your Aztec wallet, and this page can't move them back to Ethereum.",
 	REQUESTS_UNPAYABLE:

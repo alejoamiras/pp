@@ -1,12 +1,12 @@
 import { inspect } from "node:util"
-import { SpecRangeError } from "@pp/bridge-spec"
+import { BN254_P, SpecRangeError } from "@pp/bridge-spec"
 import { PoolClientError, type PoolClientErrorCode } from "@pp/pool-client"
 import { BaseError, ContractFunctionExecutionError, ContractFunctionRevertedError, type Hex, toHex, UserRejectedRequestError } from "viem"
 import { describe, expect, it, vi } from "vitest"
 import { PROCESSOR_PORTAL_ABI } from "../factory-abi"
 import { CLAIM_KEY, foreignError, SIGNATURE } from "../test/client-fakes"
 import { guarded, innermostSource, isUserRejection, translate } from "./boundary"
-import { BridgeClientError } from "./errors"
+import { BridgeClientError, rebuildError } from "./errors"
 import { PolicySignerRefused, SignerUnreachable } from "./policy-signer"
 
 const MAPPED: Record<PoolClientErrorCode, object> = {
@@ -36,6 +36,7 @@ const SENTINELS = [SIGNATURE, KEY_HEX, toHex(SALT), SALT.toString(), toHex(OPENI
 	s,
 	s.replace(/^0x/, ""),
 ])
+const HASH_AB = `0x${"ab".repeat(32)}` as const
 
 function expectClean(views: readonly string[]): void {
 	for (const view of views) for (const s of SENTINELS) expect(view.toLowerCase()).not.toContain(s.toLowerCase())
@@ -157,4 +158,72 @@ describe("error boundary", () => {
 		const unknownCheck = new PoolClientError("SPEND_CHECK_FAILED", "x", { check: "brandNew" as never })
 		expect(translate(unknownCheck)).toMatchObject({ code: "SPEND_MISMATCH", source: "SPEND_CHECK_FAILED" })
 	})
+
+	it("carries a nullifier below the field modulus as a hidden field; no printed view shows its value", () => {
+		for (const n of [0n, BN254_P - 1n, 0x1d2c3b4a5968776655443322110f9e8d7c6b5a4n]) {
+			const own = new BridgeClientError("MINED_UNREAD", { l1TxHash: HASH_AB, nullifier: n })
+			for (const r of [own, translate(own)]) expectHiddenNullifier(r, n)
+		}
+		for (const r of [new BridgeClientError("MINED_UNREAD", { l1TxHash: HASH_AB }), translate(new BridgeClientError("UNCERTAIN"))])
+			expect(Object.hasOwn(r, "nullifier")).toBe(false)
+		for (const bad of [BN254_P, -1n, 1, "0x01", null])
+			expect(() => new BridgeClientError("UNCERTAIN", { nullifier: bad as never })).toThrow(TypeError)
+	})
+
+	it("reads each detail field once, so the value kept is the value checked", () => {
+		let reads = 0
+		const shifting = {
+			get nullifier() {
+				reads++
+				return reads === 1 ? 1n : -1n
+			},
+		}
+		const e = new BridgeClientError("UNCERTAIN", shifting as never)
+		expect([reads, e.nullifier]).toEqual([1, 1n])
+	})
+
+	it("checks the code, then each field as it is read, so nothing after a refused value is read", () => {
+		let reads = 0
+		const later = {
+			check: "opening",
+			get nullifier() {
+				reads++
+				throw new Error(`${SALT}`)
+			},
+		}
+		expect(() => new BridgeClientError("UNCERTAIN", later as never)).toThrow(TypeError)
+		expect(
+			() =>
+				new BridgeClientError(
+					"NOPE" as never,
+					{
+						get check() {
+							reads++
+							return "shape"
+						},
+					} as never,
+				),
+		).toThrow(TypeError)
+		expect(reads).toBe(0)
+	})
+
+	it("rebuilds an error whose field throws when read as the client's own failure, never the thrown value", () => {
+		const trapped = Object.defineProperty(new BridgeClientError("UNCERTAIN"), "nullifier", {
+			get() {
+				throw new Error(`${SALT}`)
+			},
+		})
+		expect(rebuildError(trapped)).toMatchObject({ code: "RPC_FAILED", source: "BridgeClientError" })
+	})
 })
+
+/** `r` holds `n` as a non-enumerable field that its message, JSON, default inspection and stack never print. */
+function expectHiddenNullifier(r: BridgeClientError, n: bigint): void {
+	expect([r.nullifier, r.message]).toEqual([n, `MINED_UNREAD (l1TxHash=${HASH_AB})`])
+	expect(Object.getOwnPropertyDescriptor(r, "nullifier")).toMatchObject({ value: n, enumerable: false, writable: false })
+	expect([Object.keys(r), Object.keys(JSON.parse(JSON.stringify(r)))].flat()).not.toContain("nullifier")
+	// 0n prints as a digit every stack holds; the checks above cover it.
+	if (n === 0n) return
+	const views = [String(r), JSON.stringify(r), inspect(r, { depth: 10 }), r.stack ?? ""].join("\n").toLowerCase()
+	for (const form of [n.toString(), n.toString(16), n.toString(16).padStart(64, "0")]) expect(views).not.toContain(form)
+}

@@ -1,6 +1,6 @@
 import type { Left } from "@pp/bridge-core/batch"
 import { useId } from "react"
-import { useApp, usePageMessage } from "../../app/context"
+import { useApp, usePageMessage, useSignerVerdict } from "../../app/context"
 import { useLive } from "../../app/live"
 import { usePool } from "../../app/queries"
 import { useBridgeable } from "../../app/useBridgeable"
@@ -28,6 +28,7 @@ import {
 } from "../../ui"
 import { BridgeableFigure, senderOf } from "../bridge/BridgeForm"
 import { TITLES } from "../bridge/Failure"
+import { SignerStop, signerReason } from "../bridge/SignerStop"
 import { EthereumSignIn } from "../connect/EthereumSignIn"
 import { OwnerTag } from "../connect/OwnerTag"
 import { DepositEntry, useDepositDialog } from "./DepositDialog"
@@ -57,10 +58,15 @@ function useScreenBusy(): string | undefined {
 	return held
 }
 
-/** Why this note's bridge, or the main one, cannot start, or `undefined`; `unavailable`: the session has no bridge part. */
-function useBridgeBlock(unavailable = false): string | undefined {
+/**
+ * Why this note's bridge, or the main one, cannot start, or `undefined`; `unavailable`: the session has no bridge part.
+ * For a button that `sends` or claims, the page's verdict on the enclave signer comes first.
+ */
+function useBridgeBlock(unavailable = false, sends = true): string | undefined {
 	const { connection, refusal } = useApp()
 	const busy = useScreenBusy()
+	const signer = signerReason(useSignerVerdict().verdict)
+	if (sends && signer !== undefined) return signer
 	if (unavailable) return messageOf("BRIDGE_UNAVAILABLE")
 	if (!connection) return messageOf("AZTEC_NOT_CONNECTED")
 	if (refusal("claim") !== null) return "Your Aztec wallet did not allow claiming. Connect again and allow it."
@@ -154,6 +160,8 @@ function UncertainNote({ note, record }: { note: PoolNoteView; record: BridgeRec
 	const { bridge, go, source, live } = useApp()
 	const sender = senderOf(useLive(live), source.l1.demo?.address)
 	const block = useBridgeBlock()
+	// Check again reads only, so the signer's verdict does not close it.
+	const reads = useBridgeBlock(false, false)
 	const retry = (resend: boolean) => {
 		void (resend ? bridge.retry(note, record) : bridge.recheck(note, record))
 		go("bridge")
@@ -184,7 +192,7 @@ function UncertainNote({ note, record }: { note: PoolNoteView; record: BridgeRec
 				/>
 			</div>
 			<div className="mt-2 flex flex-wrap gap-2">
-				<ActionButton disabledReason={block} onClick={() => retry(false)}>
+				<ActionButton disabledReason={reads} onClick={() => retry(false)}>
 					Check again
 				</ActionButton>
 				<ActionButton variant="primary" disabledReason={block} onClick={() => retry(true)}>
@@ -307,6 +315,7 @@ function ClaimTogether({ pool }: { pool: PoolState }) {
 	const { bridge, go, aztecAccount } = useApp()
 	// `readBack` ignores a click while a claim chunk is out, which a sign-out leaves holding the send.
 	const block = useBridgeBlock(pool.bridgeUnavailable) ?? (bridge.claimHeld ? messageOf("CLAIM_BUSY") : undefined)
+	const signer = signerReason(useSignerVerdict().verdict)
 	const set = claimSet(pool.bridges, pool.noteOf, aztecAccount)
 	if (!set) return null
 	// Only as a bridge: a pick still unconfirmed there would hide that it has bridged since.
@@ -317,7 +326,7 @@ function ClaimTogether({ pool }: { pool: PoolState }) {
 	return (
 		<ActionButton
 			variant="primary"
-			disabledReason={onScreen ? undefined : block}
+			disabledReason={onScreen ? signer : block}
 			onClick={() => {
 				if (!onScreen) bridge.readBack(set)
 				go("bridge")
@@ -463,6 +472,7 @@ function SignedIn({ session }: { session: Session }) {
 	const deposit = useDepositDialog(session)
 	return (
 		<div className="grid gap-3">
+			<SignerStop />
 			<RegistrationGate session={session}>
 				<PoolNotes session={session} onDeposit={deposit.open} />
 			</RegistrationGate>

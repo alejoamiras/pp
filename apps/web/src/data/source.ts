@@ -15,6 +15,7 @@ import type {
 	Timer,
 	WalletPort,
 } from "./ports"
+import type { SignerWatch } from "./signer-verdict"
 import type { WalletWaits } from "./wallet-waits"
 
 export interface DataSource {
@@ -32,6 +33,8 @@ export interface DataSource {
 	readonly aztec: AztecPort
 	readonly exits: ExitPort
 	readonly allowList: AllowListPort
+	/** The page's verdict on the enclave signer, where its claims are sealed to one; absent, nothing reads one. */
+	readonly signer?: SignerWatch
 	/** The Aztec wallet connector this build uses, loaded on first call. */
 	wallet(): Promise<WalletPort>
 }

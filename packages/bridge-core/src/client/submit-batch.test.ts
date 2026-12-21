@@ -44,6 +44,8 @@ const vault = (errorName: (typeof POOL_VAULT_ERRORS_ABI)[number]["name"]) => enc
 const sendHash = (n: number) => keccak256(toHex(n))
 const COPY_A = toHex(0xa, { size: 32 }) as Hash
 const COPY_B = toHex(0xb, { size: 32 }) as Hash
+/** Another intent's secret hash: a log with a spend's nullifier and this hash is that note consumed elsewhere. */
+const OTHER_INTENT = toHex(0x5ec, { size: 32 })
 
 type Request = { functionName: string; args: readonly unknown[] }
 type PortalArgs = readonly [{ pubSignals: readonly (readonly bigint[])[] }, unknown, Hex]
@@ -154,6 +156,21 @@ const code = async (p: Promise<unknown>) =>
 		(e: unknown) => (e instanceof BridgeClientError ? [e.code, e.check ?? e.source].filter(Boolean).join(":") : String(e)),
 	)
 
+type Batch = Awaited<ReturnType<typeof setup>>
+
+const hold = (t: Batch, s: PreparedBridgeSpend, attempts: { l1TxHash?: Hash }[]) =>
+	t.journal.write({ nullifier: s.nullifier, recipient: t.recipient.toString(), amount: s.amount, attempts })
+
+/** A stop before any send: its code and hash, the note it names, and a message that never shows that note. */
+async function stopBefore(t: Batch, code: string, l1TxHash?: Hash) {
+	const e = await t.send().catch((x: unknown) => x)
+	expect(e).toBeInstanceOf(BridgeClientError)
+	const { nullifier, message } = e as BridgeClientError
+	expect(message).toBe(l1TxHash ? `${code} (l1TxHash=${l1TxHash})` : code)
+	expect(t.chain.writeContract).not.toHaveBeenCalled()
+	return { code: (e as BridgeClientError).code, l1TxHash: (e as BridgeClientError).l1TxHash, nullifier }
+}
+
 const bridged = (s: PreparedBridgeSpend, l1TxHash: Hash) => ({
 	nullifier: s.nullifier,
 	outcome: "bridged",
@@ -231,13 +248,55 @@ describe("submitBatch: the journal", () => {
 			attempts: [{ l1TxHash: pending }],
 		})
 		const before = new Map(t.store.values)
-		expect(await t.send().catch((e: unknown) => e)).toMatchObject({ code: "IN_FLIGHT", l1TxHash: pending })
+		expect(await t.send().catch((e: unknown) => e)).toMatchObject({ code: "IN_FLIGHT", l1TxHash: pending, nullifier: b.nullifier })
 		expect(t.store.values).toEqual(before)
 
 		await t.chain.land(b.secretHash, pending, b.proof.pubSignals)
 		await t.copy(0, COPY_A)
 		expect(await t.send()).toEqual([bridged(a, COPY_A), bridged(b, pending)])
 		expect(t.chain.writeContract).not.toHaveBeenCalled()
+	})
+
+	// B's own record and the chain stop a batch of A, B and C in B's journal guard; the stop names B.
+	it.each<[string, (t: Batch, b: PreparedBridgeSpend) => Promise<Hash | undefined>]>([
+		[
+			"MINED_UNREAD when B's earlier send went through and no event names B",
+			async (t, b) => {
+				t.chain.receipts.set(COPY_A, { status: "success", blockNumber: t.chain.head, transactionHash: COPY_A })
+				await hold(t, b, [{ l1TxHash: COPY_A }])
+				return COPY_A
+			},
+		],
+		[
+			"CONSUMED_ELSEWHERE when another intent spent B",
+			async (t, b) => {
+				await t.chain.land(OTHER_INTENT, COPY_B, b.proof.pubSignals)
+				await hold(t, b, [{}])
+				return undefined
+			},
+		],
+		[
+			"UNCERTAIN when B's earlier send went through and the logs cannot be read",
+			async (t, b) => {
+				await t.chain.land(b.secretHash, COPY_A, b.proof.pubSignals)
+				await hold(t, b, [{ l1TxHash: COPY_A }])
+				Object.assign(t.chain.reader, { getLogs: async () => Promise.reject(new Error("rpc down")) })
+				return COPY_A
+			},
+		],
+		[
+			"UNCERTAIN when B's earlier attempt has no hash",
+			async (t, b) => {
+				await hold(t, b, [{}])
+				return undefined
+			},
+		],
+	])("stops with %s, naming B and sending nothing", async (name, stage) => {
+		const t = await setup()
+		const b = t.spends[1] as PreparedBridgeSpend
+		const l1TxHash = await stage(t, b)
+		const code = name.split(" ")[0] as string
+		expect(await stopBefore(t, code, l1TxHash)).toEqual({ code, l1TxHash, nullifier: b.nullifier })
 	})
 
 	it("restores the records written before a failed write, each on its own; one whose restore fails stays unconfirmed", async () => {
@@ -439,6 +498,30 @@ describe("submitBatch: freshness and the outcome", () => {
 		t.chain.onSend = t.landing
 		t.stale.clear()
 		expect(await t.send()).toEqual(t.spends.map((s) => bridged(s, sendHash(2))))
+	})
+
+	it("names the note another intent spent, found by the simulation or once the estimate reverts, sending nothing", async () => {
+		const t = await setup()
+		const b = t.spends[1] as PreparedBridgeSpend
+		await t.chain.land(OTHER_INTENT, COPY_B, b.proof.pubSignals)
+		expect(await stopBefore(t, "CONSUMED_ELSEWHERE")).toEqual({
+			code: "CONSUMED_ELSEWHERE",
+			l1TxHash: undefined,
+			nullifier: b.nullifier,
+		})
+
+		const u = await setup()
+		const c = u.spends[2] as PreparedBridgeSpend
+		const estimateContractGas = async () => {
+			await u.chain.land(OTHER_INTENT, COPY_B, c.proof.pubSignals)
+			throw new RawContractError({ data: CALL_FAILED })
+		}
+		Object.assign(u.chain.reader, { estimateContractGas })
+		expect(await stopBefore(u, "CONSUMED_ELSEWHERE")).toEqual({
+			code: "CONSUMED_ELSEWHERE",
+			l1TxHash: undefined,
+			nullifier: c.nullifier,
+		})
 	})
 
 	it("reports a note another transaction spent while the batch reverted as consumed", async () => {

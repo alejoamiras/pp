@@ -21,6 +21,7 @@ import type { SendLock } from "../data/send-lock"
 import { screenMode } from "../data/screen"
 import type { DataSource } from "../data/source"
 import { type LiveStore, useLive } from "./live"
+import { useWatchedSigner } from "./useSigner"
 
 /**
  * What the bridge view is about: a note to bridge, the main form's amount, or a bridge read back after
@@ -374,6 +375,7 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 	const { preflight, checkedFor } = usePreflight(driver, dispatch, run)
 	// The driver's `context` is this same `live.context` (`useDriver`).
 	const { live, sendLock, source } = deps
+	const { verdict } = useWatchedSigner(source.signer)
 	const shownNow = useCallback(() => shownOf(live.context()), [live])
 	const bound = useCallback((shown: ShownContext) => sendsFrom(shown, source.deployment.chainId), [source])
 	// Re-renders on a wallet change, so a stop that binds nothing shows the wallet its next press takes.
@@ -443,7 +445,7 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 		machine,
 		/** As screens show it: a stop opened from a context the page refused shows the wallet as it stands. */
 		subject: subject?.shown && !bound(subject.shown) ? { ...subject, shown: shownNow() } : subject,
-		screen: useMemo(() => screenMode(machine, subject, picking), [machine, subject, picking]),
+		screen: useMemo(() => screenMode(machine, subject, picking, verdict), [machine, subject, picking, verdict]),
 		/** The main form's Submit is reading the notes to pick, while the machine still reads idle. */
 		picking,
 		/** A claim of this page holds its Aztec send, even one whose screen a sign-out closed. */

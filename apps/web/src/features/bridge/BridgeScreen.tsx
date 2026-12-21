@@ -6,6 +6,7 @@ import { ActionButton, Callout, LabelCrossing, Panel, plainAmount } from "../../
 import { WrongNetwork } from "../connect/SwitchNetwork"
 import { BridgeForm, FrozenForm, MainForm } from "./BridgeForm"
 import { BatchFlight, InFlight } from "./InFlight"
+import { SignerStop } from "./SignerStop"
 
 const STEP_NUMBER: Record<string, number> = { prepared: 1, submitted: 2, mined: 3, claimable: 4, claiming: 5, claimed: 6 }
 
@@ -115,6 +116,9 @@ export function BridgeScreen() {
 					<Source mode={mode} />
 				</div>
 				<ActionButton onClick={() => go("home")}>Back to balances</ActionButton>
+			</div>
+			<div className="mb-4 empty:hidden">
+				<SignerStop />
 			</div>
 			{mode === "form" ? <Form screen={screen} /> : null}
 			{mode === "proving" ? <ProvingPause label={subject?.note?.label} /> : null}

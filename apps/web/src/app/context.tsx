@@ -18,6 +18,7 @@ import { type PageOffers, pageMessageOf, type UiCode } from "../data/errors"
 import { bridgeFinished } from "../data/model"
 import { holdsOf } from "../data/reconcile"
 import { createSendLock } from "../data/send-lock"
+import type { SignerVerdict } from "../data/signer-verdict"
 import type { DataSource } from "../data/source"
 import type { AztecAddress } from "../data/stack-types"
 import type { AztecConnection } from "../data/wallet/types"
@@ -28,6 +29,7 @@ import { POOL_KEY, REGISTRATION_KEY, usePool } from "./queries"
 import { type BridgeFlow, useBridgeFlow } from "./useBridgeFlow"
 import { type Ethereum, useEthereum } from "./useEthereum"
 import { type InFlight, useInFlight } from "./useInFlight"
+import { useSignerRecovery, usePageShown, useWatchedSigner } from "./useSigner"
 import { type Tx, useTx } from "./useTx"
 
 export type View = "home" | "bridge" | "exits"
@@ -95,6 +97,17 @@ export function usePageMessage(): (code: UiCode) => string {
 	return useCallback((code: UiCode) => pageMessageOf(code, page), [page])
 }
 
+/**
+ * The page's verdict on the enclave signer, the one every screen reads to withhold what the signer would refuse, and
+ * whether a check is out. Clear on a build without one.
+ */
+export function useSignerVerdict(): { verdict: SignerVerdict | null; checking: boolean; check(): void } {
+	const { source } = useApp()
+	const read = useWatchedSigner(source.signer)
+	const check = useCallback(() => void source.signer?.check(), [source])
+	return { ...read, check }
+}
+
 /** The Aztec side: the connection, kept in the live store, and the port behind the grant. */
 function useAztecSide(source: DataSource, live: LiveStore) {
 	const onConnection = useCallback(
@@ -143,6 +156,8 @@ export function AppProvider({ source, frame, children }: Props) {
 	const [sendLock] = useState(createSendLock)
 	const tx = useTx(source, refresh, sendLock)
 	const session = eth.status.kind === "in" ? eth.status.session : null
+	const shown = usePageShown()
+	useSignerRecovery(source.signer, source.timer, session !== null && shown)
 	const bridge = useBridgeFlow({
 		source,
 		live,
