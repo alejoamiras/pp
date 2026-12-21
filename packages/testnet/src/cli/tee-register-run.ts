@@ -8,7 +8,7 @@ import { assertRegistryPcr0, GuardError, readKeys } from "../guards"
 import { RUN_KEYS } from "../keys"
 import { openLedger } from "../sepolia-spend"
 import { attestedEnclave } from "../tee-attestation"
-import { assertDeadline, isRegistered, planRegistration, registeredConfirmed } from "../tee-register"
+import { assertCaBundle, assertDeadline, isRegistered, planRegistration, registeredConfirmed } from "../tee-register"
 import { reconcileOnly, sendAll } from "../tee-send"
 import { registrationTargets } from "../tee-targets"
 import { cliArgs, guarded, logLine, report } from "./common"
@@ -33,6 +33,7 @@ export async function teeRegister(argv: string[], measured: Hex, env: NodeJS.Pro
 		JSON.parse(readFileSync(join(values.attestation, "rpc_result.json"), "utf8")),
 		new Uint8Array(readFileSync(join(values.attestation, "attestation.cose"))),
 	)
+	assertCaBundle(e)
 	assertRegistryPcr0(mode, e.attestation.pcrs.PCR0, measured)
 	const targets = await registrationTargets(l1, g.d, e.attestation.pcrs.PCR0)
 	const t = BigInt(Math.floor(e.attestation.timestampMs / 1000))
