@@ -135,6 +135,17 @@ describe("dispatch", () => {
 		expect([can(all, "claim"), ...refused]).toEqual([true, false, false, false])
 	})
 
+	// Fails if a build whose claims publish an S1 dispatches a claim its wallet granted without `emit_validity`.
+	test("a claim that publishes an S1 needs the token's emit_validity granted too", () => {
+		const s1 = { ...T, claimS1: true }
+		const plain = new Set(requiredScopes("claim", T))
+		const grant = (scopes: Set<string>): Grant => ({ accounts: [], contracts: [T.hub, T.token], scopes, privateEvents: [] })
+		expect(canDispatch(grant(plain), "claim", "2a", T)).toBe(true)
+		expect(canDispatch(grant(plain), "claim", "2a", s1)).toBe(false)
+		expect(canDispatch(grant(new Set(requiredScopes("claim", s1))), "claim", "2a", s1)).toBe(true)
+		expect(requiredScopes("claim", s1).filter((k) => !plain.has(k))).toHaveLength(2)
+	})
+
 	test("the guarded port refuses before calling the inner port", async () => {
 		const ragequit = vi.fn(async () => ({ txHash: "0x01" as const, status: "success" as const }))
 		const port = guardAztec({ ragequit } as unknown as AztecPort, (a) => a !== "ragequit")

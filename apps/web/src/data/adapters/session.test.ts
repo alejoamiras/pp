@@ -13,14 +13,16 @@ import { virtualTimer } from "../../test-utils/timer"
 import { createBridgeDriver, createOutstanding, type LiveContext } from "../bridge-driver"
 import { createSendLock } from "../send-lock"
 import { stageManifest } from "../capabilities"
-import { isUserRejection, isWalletRefusal, ProviderError } from "../errors"
+import { BridgeFailure, isUserRejection, isWalletRefusal, ProviderError } from "../errors"
 import type { Attempt, Proved, SubmitHooks } from "../ports"
 import { registerOwner } from "../register"
 import type { AztecAddress, BridgeRecordView } from "../stack-types"
 import { readPool } from "../reconcile"
 import type { HeldWallet } from "../wallet/connector"
 import { parseGrant } from "../wallet/grant"
+import type { WalletKind } from "../wallet/types"
 import type { AztecDeps } from "./aztec"
+import { type ClaimSealer, staleAnchor } from "./claim-s1"
 import { type InjectedWallet, stackL1 } from "./l1"
 import type { DelegatingProver } from "./prover"
 import { JOURNAL_PREFIX, journalStore, l1TxState, type PageStorage, type SessionDeps, stackSessions } from "./session"
@@ -168,7 +170,7 @@ function memoryStorage(seed: Record<string, string> = {}): PageStorage & { data:
 }
 
 /** A stack session over fakes at the bridge client, the Ethereum client and the Aztec wallet. */
-function rig(o: Partial<Pick<SessionDeps, "open" | "prepare" | "reads" | "l1" | "manifest">> = {}) {
+function rig(o: Partial<Pick<SessionDeps, "open" | "prepare" | "reads" | "l1" | "manifest" | "sealer">> = {}) {
 	const aztecWallet = freshWallet()
 	let held: HeldWallet | null = { epoch: 1, wallet: aztecWallet.asWallet, grant: GRANT, kind: "extension" }
 	const gate: { reached: () => void; open: Promise<void>; release: () => void } = {
@@ -594,8 +596,8 @@ describe("the stack session", () => {
 describe("a claim's handoff", () => {
 	const RECORD: BridgeRecordView = { id: "r1", nullifier: 9n, recipient: RECIPIENT, amount: 70n, step: "claimable" }
 
-	async function claimRig() {
-		const r = rig()
+	async function claimRig(o: Parameters<typeof rig>[0] = {}) {
+		const r = rig(o)
 		const session = await r.open()
 		await session.recover(RECIPIENT)
 		const ctx: { -readonly [K in keyof LiveContext]: LiveContext[K] } = {
@@ -657,6 +659,62 @@ describe("a claim's handoff", () => {
 		expect(c.client.checkSponsor.mock.calls).toEqual([[0n]])
 		expect([c.aztecWallet.wallet.sendTx.mock.calls.length, c.client.claimPayload.mock.calls.length]).toEqual([0, 0])
 		expect(c.seen.at(-1)).toMatchObject({ type: "failed", failure: { code: "SPONSOR_SHORT", during: "claiming", offer: "claim" } })
+	})
+
+	describe("where claims publish an S1", () => {
+		const SEALED = {
+			calls: [...CLAIM.calls, { to: TOKEN, name: "emit_validity" }],
+		} as unknown as ExecutionPayload
+		const S1_GRANT = parseGrant(stageManifest("2a", { hub: HUB, token: TOKEN, sponsoredFpc: FPC, claimS1: true }), {
+			granted: stageManifest("2a", { hub: HUB, token: TOKEN, sponsoredFpc: FPC, claimS1: true }).capabilities.map((c) =>
+				c.type === "accounts" ? { ...c, accounts: [{ alias: "a0", item: RECIPIENT }] } : c,
+			),
+		})
+		async function sealRig(seal: ClaimSealer["seal"], kind: WalletKind = "web") {
+			const sealer = { seal: vi.fn(seal), landed: vi.fn(), unsent: vi.fn(staleAnchor) }
+			const c = await claimRig({ sealer })
+			c.replaceConnection({ epoch: 1, wallet: c.aztecWallet.asWallet, grant: S1_GRANT, kind })
+			return { ...c, sealer }
+		}
+
+		// Fails if a build whose claims publish an S1 sends a claim without it, or keeps its seed and anchor once it landed.
+		test("the wallet sends the sealed claim of the record's receipt to its recipient, and a landed one is let go", async () => {
+			const c = await sealRig(async () => SEALED)
+			await c.claim()
+			expect(c.sealer.seal).toHaveBeenCalledOnce()
+			expect(c.sealer.seal.mock.calls[0]?.[0]).toMatchObject({ receipts: [RECEIPT], recipient: RECIPIENT, claims: CLAIM })
+			const [sent] = c.aztecWallet.wallet.sendTx.mock.calls[0] as unknown as [ExecutionPayload]
+			expect(sent).toBe(SEALED)
+			expect(c.sealer.landed.mock.calls).toEqual([[RECIPIENT, [RECEIPT]]])
+			expect(c.events.at(-1)).toBe("claimed")
+		})
+
+		// Fails if a claim whose signer refused, or answered for another request, reaches the wallet at all.
+		test("a seal the signer refused reaches no sendTx, and offers the claim again in its words", async () => {
+			const c = await sealRig(async () => Promise.reject(new BridgeFailure("SIGNER_REFUSED")))
+			await c.claim()
+			expect(c.aztecWallet.wallet.sendTx).not.toHaveBeenCalled()
+			expect(c.seen.at(-1)).toMatchObject({ type: "failed", failure: { code: "SIGNER_REFUSED", during: "claiming", offer: "claim" } })
+		})
+
+		// Fails if a wallet that could not prove the S1's anchor, past the handoff, reads as a claim that may be out, or if
+		// any other failure, or the same words from a kind of wallet they were not measured on, reads as nothing sent.
+		test("a wallet behind the S1's anchor sent nothing: the claim fails in plain words and is offered again", async () => {
+			const c = await sealRig(async () => SEALED)
+			const behind = "Assertion failed: Last archive block number is smaller than the block number we want to prove against"
+			c.aztecWallet.wallet.sendTx.mockRejectedValueOnce(new Error(JSON.stringify(behind)))
+			await c.claim()
+			expect(c.seen.at(-1)).toMatchObject({ type: "failed", failure: { code: "CLAIM_ANCHOR_STALE", offer: "claim" } })
+			expect(c.sealer.landed).not.toHaveBeenCalled()
+			// Any other failure past the handoff may follow a broadcast.
+			c.aztecWallet.wallet.sendTx.mockRejectedValueOnce(new Error("socket hang up"))
+			await c.claim()
+			expect(c.events.at(-1)).toBe("claim-pending")
+			const extension = await sealRig(async () => SEALED, "extension")
+			extension.aztecWallet.wallet.sendTx.mockRejectedValueOnce(new Error(JSON.stringify(behind)))
+			await extension.claim()
+			expect(extension.events.at(-1)).toBe("claim-pending")
+		})
 	})
 
 	const OTHER = A32("2d") as AztecAddress

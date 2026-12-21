@@ -121,6 +121,19 @@ describe("security headers", () => {
 		expect(parseHeaderFile(JSON.stringify(securityHeaders(proxied)))).toEqual(securityHeaders(proxied))
 	})
 
+	// Fails if a build whose claims seal their S1 to the enclave signer leaves its front out of connect-src, where the
+	// page's call to it would be blocked, or if a build without one names it.
+	test("a stack target whose manifest names the enclave signer connects to its front too, and only then", () => {
+		const s = STACK.stack as StackTarget
+		const signer = "http://127.0.0.1:8900"
+		const bridge = { ...s.manifest.bridge, signer: { url: signer } }
+		const sealing: PublicTarget = { ...STACK, stack: { ...s, manifest: { ...s.manifest, bridge } } }
+		const connect = directives(contentSecurityPolicy(sealing))["connect-src"]
+		expect(connect).toEqual([...(directives(contentSecurityPolicy(STACK))["connect-src"] ?? []), signer])
+		expect(parseHeaderFile(JSON.stringify(securityHeaders(sealing)))).toEqual(securityHeaders(sealing))
+		expect(contentSecurityPolicy(STACK)).not.toContain(":8900")
+	})
+
 	test("a stack target differs from a fixture target in connect-src alone, and only there adds data:", () => {
 		const fixture = directives(contentSecurityPolicy(TARGET))
 		const stack = directives(contentSecurityPolicy(STACK))

@@ -14,6 +14,8 @@ export type E2eMode = "sandbox" | "stack"
 
 export interface RunEnv {
 	mode: E2eMode
+	/** Stack mode on the experimental generation, whose enclave signer's front admits `appOrigin` alone. */
+	experimental: boolean
 	/** The `handle.json` the test wallet builds from: `sandbox:up`'s, or the one `stack.ts up` writes. */
 	artifactsDir: string
 	appPort: number
@@ -48,12 +50,20 @@ function modeOf(value: string | undefined): E2eMode {
 	throw new Error(`browser suite: PP_E2E_MODE is ${value}; use sandbox or stack`)
 }
 
+function experimentalOf(value: string | undefined, mode: E2eMode): boolean {
+	if (value === undefined || value === "") return false
+	if (value === "1" && mode === "stack") return true
+	throw new Error(`browser suite: PP_E2E_EXPERIMENTAL is ${value} in ${mode} mode; it is 1 in stack mode or unset`)
+}
+
 export function runEnv(): RunEnv {
 	const artifactsDir = required("PP_SANDBOX_ARTIFACTS")
 	const appPort = Number(required("PP_APP_PORT"))
 	const walletPort = (p: TestWalletProfile) => Number(required(`PP_TEST_WALLET_PORT_${p.toUpperCase()}`))
+	const mode = modeOf(process.env.PP_E2E_MODE)
 	return {
-		mode: modeOf(process.env.PP_E2E_MODE),
+		mode,
+		experimental: experimentalOf(process.env.PP_E2E_EXPERIMENTAL, mode),
 		artifactsDir,
 		appPort,
 		appDist: required("PP_APP_DIST"),

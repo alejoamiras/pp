@@ -16,6 +16,8 @@ export interface CapabilityTargets {
 	readonly hub: AztecAddress
 	readonly token: AztecAddress
 	readonly sponsoredFpc: AztecAddress
+	/** The deployment's claims publish an S1, which their transaction emits through the token's `emit_validity`. */
+	readonly claimS1?: boolean
 }
 
 export interface FunctionScope {
@@ -107,6 +109,12 @@ const ACTIONS: Record<AztecAction, ActionSpec> = {
 
 const STAGE_ORDER: Record<Stage, number> = { "2a": 0, "2b": 1, "2c": 2, "2d": 3, "2e": 4 }
 const SPONSOR = "sponsor_unconditionally"
+/** The token's call that publishes a transaction's S1, after its own calls; a send like the action it rides in. */
+const EMIT_S1 = "emit_validity"
+
+/** The token calls `action`'s send adds beside its own: `emit_validity` for a claim where claims publish an S1. */
+const ridersOf = (action: AztecAction, t: CapabilityTargets): FunctionScope[] =>
+	action === "claim" && t.claimS1 === true ? [{ contract: t.token, function: EMIT_S1 }] : []
 
 export const inStage = (action: AztecAction, stage: Stage): boolean => STAGE_ORDER[ACTIONS[action].stage] <= STAGE_ORDER[stage]
 
@@ -122,7 +130,7 @@ export function requiredScopes(action: AztecAction, t: CapabilityTargets): strin
 	if (kind === "utility") return [scopeKey("simulation.utilities", at, fn)]
 	if (kind === "view") return [scopeKey("simulation.transactions", at, fn)]
 	const both = (c: AztecAddress, f: string): string[] => [scopeKey("simulation.transactions", c, f), scopeKey("transaction", c, f)]
-	return [...both(at, fn), ...both(t.sponsoredFpc, SPONSOR)]
+	return [...both(at, fn), ...ridersOf(action, t).flatMap((r) => both(r.contract, r.function)), ...both(t.sponsoredFpc, SPONSOR)]
 }
 
 /** The contracts whose private events `action` reads, which the grant's `privateEvents` must list. */
@@ -145,6 +153,7 @@ function scopesIn(bucket: ScopeBucket, stage: Stage, t: CapabilityTargets): Func
 					? kind === "send"
 					: kind === "view" || kind === "send"
 		if (wanted) out.push({ contract: t[contract], function: fn })
+		if (wanted && kind === "send") out.push(...ridersOf(a, t))
 	}
 	if (bucket !== "simulation.utilities") out.push({ contract: t.sponsoredFpc, function: SPONSOR })
 	return out
