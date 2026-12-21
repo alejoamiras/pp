@@ -2217,6 +2217,27 @@ describe("record signing (D7 timed)", () => {
 		expect(served()).toEqual(t.signed[0])
 	})
 
+	// Fails if a tick asks the signer twice, or if the try before the scan logs the births as unheld.
+	it("asks the signer once a tick: after the scan with no births in hand, before it with them", async () => {
+		const t = signing()
+		const births = [aspLeaf(70n)]
+		t.ports.birthLeaves = async () => ({ leaves: births, counts: NO_BIRTHS })
+		expect((await t.bot.tick()).post).toBe(true)
+		const observe = vi.spyOn(RecordSigner.prototype, "observe")
+		const unheld = () => t.lines.filter((l) => l.reason === "births_unheld").length
+		// Restarted, it holds nothing the registry names until the scan.
+		const other = restarted(t.ports)
+		t.s.aztecTime += 30n
+		await other.bot.tick()
+		expect([observe.mock.calls.length, other.signed.length, unheld()]).toEqual([1, 1, 0])
+		expect(other.signed[0]?.lists.birth).toEqual(births)
+		// Now in hand, a pool change signs before a scan that resolves, and the scan asks nothing more.
+		t.advance(root(set2), set2)
+		await other.bot.tick()
+		expect([observe.mock.calls.length, other.signed.length]).toEqual([2, 2])
+		observe.mockRestore()
+	})
+
 	it("signs nothing once teardown has begun", async () => {
 		let stop = false
 		const t = signing(0n, () => stop)
