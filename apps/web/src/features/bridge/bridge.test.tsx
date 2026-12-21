@@ -1108,7 +1108,9 @@ describe("a Send again that stops before the wallet is asked, after an uncertain
 		expect(screen.getByTestId("bridge-failure").dataset.code).toBe("UNCERTAIN")
 		expect(alertButtons()).toEqual(["Check again"])
 		expect(screen.queryByText(UNCERTAIN_WORST_CASE)).toBeNull()
-		within(screen.getByTestId("signer-stop")).getByText(/Your notes stay where they are\. The page checks again by itself\.$/)
+		within(screen.getByTestId("signer-stop")).getByText(
+			/Your notes stay where they are; a transaction already sent may still land\. The page checks again by itself\.$/,
+		)
 		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
 		const row = () => noteRow(NOTE)
 		await waitFor(() => row().getByText(UNSEEN))

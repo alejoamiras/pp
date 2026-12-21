@@ -120,7 +120,7 @@ function useFormGate() {
 	const claim = refusal("claim")
 	const sender = senderOf(now, source.l1.demo?.address)
 	const signer = signerReason(useSignerVerdict().verdict)
-	const block = claim !== null ? messageOf(claim) : (signer ?? submitBlock(now, sender, m, source.deployment.chainId, recipient))
+	const block = signer ?? (claim !== null ? messageOf(claim) : submitBlock(now, sender, m, source.deployment.chainId, recipient))
 	return { m, now, sender, block, recipient, actions: bridge.screen.actions, lastNotice: bridgeView(m, page).log.at(-1) }
 }
 

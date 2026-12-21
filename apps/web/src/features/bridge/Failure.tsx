@@ -117,7 +117,7 @@ function OneFailure({ failure, actions, resendFacts }: { failure: Failure; actio
 					<SendFacts amount={s?.amount ?? null} sender={s?.shown?.account ?? null} recipient={s?.recipient ?? null} />
 				</div>
 			) : null}
-			{primary || check ? (
+			{primary || check || actions.includes("switch-chain") ? (
 				<div className="mt-2 flex flex-wrap gap-2">
 					{check ? <ActionButton onClick={() => void bridge.check()}>Check again</ActionButton> : null}
 					{actions.includes("switch-chain") ? <SwitchNetwork variant="secondary" /> : null}

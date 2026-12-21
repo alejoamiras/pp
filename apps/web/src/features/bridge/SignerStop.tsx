@@ -10,11 +10,11 @@ const TITLES: Record<SignerVerdictKind, string> = {
 
 const STOPS: Record<SignerVerdictKind, string> = {
 	untrusted:
-		"The bridge's enclave signer runs code, a build or a key this app does not trust, so this page sends and claims nothing through it. Your notes stay where they are.",
+		"The bridge's enclave signer runs code, a build or a key this app does not trust, so this page sends and claims nothing more through it. Your notes stay where they are; a transaction already sent may still land.",
 	unpinned:
-		"The bridge's enclave signer is not the one this app's deployment pins, so this page sends and claims nothing through it. Your notes stay where they are.",
+		"The bridge's enclave signer is not the one this app's deployment pins, so this page sends and claims nothing more through it. Your notes stay where they are; a transaction already sent may still land.",
 	unreachable:
-		"The bridge's enclave signer is not answering this page, so it sends and claims nothing for now. Your notes stay where they are. The page checks again by itself.",
+		"The bridge's enclave signer is not answering this page, so it sends and claims nothing more for now. Your notes stay where they are; a transaction already sent may still land. The page checks again by itself.",
 }
 
 const REASONS: Record<SignerVerdictKind, string> = {

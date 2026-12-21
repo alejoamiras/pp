@@ -88,6 +88,21 @@ describe("the bridge machine", () => {
 		expect([read.failure, read.phase]).toEqual([null, "idle"])
 		expect(screenMode(read, null, false, VERDICT).actions).toEqual([])
 		expect(screenMode(read, null, false, null).actions).toEqual(["claim"])
+		// With two notes, the one still ready stays withheld under the verdict once the other reads claimed, comes back
+		// after a pass, and nothing is left to offer once both read claimed.
+		const pair = run(
+			{ type: "batch", attempts: [attempt, { ...attempt, seq: 2, note: 8n }] },
+			{
+				type: "batch-settled",
+				picks: [7n, 8n].map((note) => ({ note, state: "bridged" as const, record: record("claimable"), claim: "ready" as const })),
+			},
+			{ type: "failed", failure: untrusted },
+		)
+		const claimed = (note: bigint) => ({ note, state: "claimed" as const, record: record("claimed") })
+		const half = bridgeReducer(pair, { type: "picks", picks: [claimed(7n)] })
+		expect([screenMode(half, null, false, VERDICT).actions, screenMode(half, null, false, null).actions]).toEqual([[], ["claim"]])
+		const both = bridgeReducer(half, { type: "picks", picks: [claimed(8n)] })
+		expect([both.failure, screenMode(both, null, false, null).actions]).toEqual([null, []])
 		// Stopped before a spend, the same code goes with its notes' reads too.
 		const before = { code: "SIGNER_UNTRUSTED", during: "preparing", offer: "prove-again" } as const
 		const waiting = run(

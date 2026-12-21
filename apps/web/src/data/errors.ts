@@ -185,8 +185,8 @@ const MESSAGES: Record<UiCode, string> = {
 	SIGNER_CAP_REACHED:
 		"This deposit has used all its signing attempts under the enclave signer's current key, so it can't be claimed right now. Nothing was sent and your deposit is still yours: only you can claim it. Claim it again once the enclave signer moves to its next key.",
 	SIGNER_REFUSED: "The bridge's enclave signer refused, or answered another request, so nothing was sent. Try again later.",
-	SIGNER_UNPINNED: "The bridge's enclave signer is not the one this app's deployment pins, so nothing was sent.",
-	SIGNER_UNTRUSTED: "The bridge's enclave signer runs code, a build or a key this app does not trust, so nothing was sent.",
+	SIGNER_UNPINNED: "The bridge's enclave signer was not the one this app's deployment pins, so nothing was sent.",
+	SIGNER_UNTRUSTED: "The bridge's enclave signer answered with code, a build or a key this app did not trust, so nothing was sent.",
 	EXITS_UNAVAILABLE:
 		"Withdrawing to Ethereum, ragequit included, isn't available on this page, and nothing was sent. Your funds stay in your Aztec wallet, and this page can't move them back to Ethereum.",
 	REQUESTS_UNPAYABLE:

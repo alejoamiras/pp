@@ -87,7 +87,10 @@ export interface ClaimSealer {
 	 *   as it is; the write throws `DiscoveryPinError` (a `PinCode`) or the wallet's failure
 	 */
 	pinner(): Promise<(wallet: DiscoveryPinWallet) => Promise<void>>
-	/** The page's verdict from every key read here, `ready`'s and each seal's, which are one check, never two at once. */
+	/**
+	 * The page's verdict from every key read here, `ready`'s and each seal's, which are one check, never two at once, and
+	 * from a seal's signing step where the signer was gone or signed with a key the registry does not hold.
+	 */
 	readonly watch: SignerWatch
 }
 
@@ -199,7 +202,11 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 		if (!key.ok) throw new BridgeFailure(PIN_CODES[key.refusal])
 		return key.encKey
 	}
-	const { run: encKey, watch } = signerCheck(readKey, {
+	const {
+		run: encKey,
+		watch,
+		observe,
+	} = signerCheck(readKey, {
 		timer: o.timer ?? browserTimer,
 		classify: (err) => codeOf(asSealFailure(err)),
 		timedOut: () => new SignerUnreachable(),
@@ -237,6 +244,8 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 		} catch (err) {
 			// The node no longer holds the claims' messages at the anchor: the chain moved past it, and no wallet can prove it.
 			if (err instanceof ValidityRequestError && err.code === "MESSAGE_NOT_IN_ANCHOR") forget(id, prepared)
+			// A signer gone, or signing with a key the registry does not hold, refuses every claim, not this one only.
+			observe(err)
 			throw err
 		}
 	}

@@ -18,13 +18,13 @@ const TIMED_OUT = new BridgeFailure("SIGNER_UNREACHABLE")
 function rig() {
 	const timer = virtualTimer()
 	const s = scripted()
-	const { run, watch } = signerCheck(s.read, { timer, classify: codeOf, timedOut: () => TIMED_OUT })
+	const { run, watch, observe } = signerCheck(s.read, { timer, classify: codeOf, timedOut: () => TIMED_OUT })
 	// Each change of the verdict, as a subscriber sees it; a notice of `checking` alone adds nothing.
 	const seen: unknown[] = []
 	watch.subscribe(() => {
 		if (JSON.stringify(seen.length === 0 ? null : seen.at(-1)) !== JSON.stringify(watch.verdict())) seen.push(watch.verdict())
 	})
-	return { ...s, timer, run, watch, seen }
+	return { ...s, timer, run, watch, observe, seen }
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0))
@@ -103,6 +103,48 @@ describe("the page's signer check", () => {
 		r.calls[0]?.resolve()
 		await settle()
 		expect(r.watch.verdict()).toEqual({ kind: "untrusted", code: "SIGNER_UNTRUSTED" })
+	})
+
+	// Fails if a failure the signer gave past the key read is lost, or is undone by the pass of a check that was already out
+	// when it came; and if one attempt's failure observed there moves the verdict.
+	test("a failure observed past the key read is the latest word, over a check already out", async () => {
+		const r = rig()
+		const out = r.run()
+		r.observe(new BridgeFailure("SIGNER_BUSY"))
+		expect(r.watch.verdict()).toBeNull()
+		r.observe(new BridgeFailure("SIGNER_UNREACHABLE"))
+		expect(r.watch.verdict()?.kind).toBe("unreachable")
+		r.calls[0]?.resolve()
+		await out
+		expect(r.watch.verdict()?.kind).toBe("unreachable")
+		// A check started after it may clear it.
+		const next = r.watch.check()
+		r.calls[1]?.resolve()
+		await next
+		expect(r.watch.verdict()).toBeNull()
+	})
+
+	// Fails if a read that throws before it returns a promise escapes as a throw, holds the deadline's timer, or a read that
+	// starts a check of its own starts a second one beside it.
+	test("a read that throws at once, or asks for a check itself, is still one check that settles", async () => {
+		const timer = virtualTimer()
+		let calls = 0
+		let inner: Promise<void> | null = null
+		const c = signerCheck(
+			(): Promise<void> => {
+				calls++
+				inner = c.run()
+				throw new BridgeFailure("SIGNER_UNPINNED")
+			},
+			{ timer, classify: codeOf, timedOut: () => TIMED_OUT },
+		)
+		const outer = c.run()
+		await expect(outer).rejects.toMatchObject({ code: "SIGNER_UNPINNED" })
+		expect([calls, inner === outer, c.watch.checking(), c.watch.verdict()?.kind]).toEqual([1, true, false, "unpinned"])
+		// The deadline's sleep was released: a full deadline later, nothing else settles or writes.
+		timer.advance(SIGNER_DEADLINE_MS)
+		await settle()
+		expect(c.watch.verdict()?.kind).toBe("unpinned")
 	})
 
 	// Fails if the page's watch misses the verdict of a check that loaded after the page read it, or forwards a second one.

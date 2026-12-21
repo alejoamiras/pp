@@ -100,14 +100,23 @@ describe("the page's claims S1", () => {
 				? new Response(ATTESTED)
 				: new Response(null, { status: 403 })
 		const url = "http://127.0.0.1:40109"
-		const checked = (o: Parameters<typeof sealerRig>[0]) => codeOf(sealerRig(o).sealer.ready())
-		expect(await checked({ signer: httpSigner(url, { origin: ADMITTED, fetch: front }) })).toBe("sealed")
-		expect(await checked({ signer: httpSigner(url, { origin: "http://localhost:5173", fetch: front }) })).toBe("SIGNER_UNREACHABLE")
+		// Each check's code, and the page's verdict it leaves.
+		const checked = async (o: Parameters<typeof sealerRig>[0]) => {
+			const { sealer } = sealerRig(o)
+			return [await codeOf(sealer.ready()), sealer.watch.verdict()?.kind ?? null]
+		}
+		expect(await checked({ signer: httpSigner(url, { origin: ADMITTED, fetch: front }) })).toEqual(["sealed", null])
+		expect(await checked({ signer: httpSigner(url, { origin: "http://localhost:5173", fetch: front }) })).toEqual([
+			"SIGNER_UNREACHABLE",
+			"unreachable",
+		])
 		// A browser fails the fetch itself once the front refuses its preflight.
 		const preflightRefused: typeof fetch = async () => Promise.reject(new TypeError("Failed to fetch"))
-		expect(await checked({ signer: httpSigner(url, { fetch: preflightRefused }) })).toBe("SIGNER_UNREACHABLE")
-		expect(await checked({ pin: { ok: false, refusal: "PCR0_REFUSED" } })).toBe("SIGNER_UNTRUSTED")
-		expect(await checked({ pin: { ok: false, refusal: "TEE_NOT_REGISTERED" } })).toBe("SIGNER_UNPINNED")
+		expect(await checked({ signer: httpSigner(url, { fetch: preflightRefused }) })).toEqual(["SIGNER_UNREACHABLE", "unreachable"])
+		expect(await checked({ pin: { ok: false, refusal: "PCR0_REFUSED" } })).toEqual(["SIGNER_UNTRUSTED", "untrusted"])
+		expect(await checked({ pin: { ok: false, refusal: "TEE_NOT_REGISTERED" } })).toEqual(["SIGNER_UNPINNED", "unpinned"])
+		// A signer busy at the key read is one attempt's answer, and leaves the verdict as it was.
+		expect(await checked({ signer: async () => Promise.reject(new PolicySignerRefused("BUSY")) })).toEqual(["SIGNER_BUSY", null])
 		const r = sealerRig()
 		await r.sealer.ready()
 		expect([r.anchor.mock.calls.length, r.publish.mock.calls.length]).toEqual([0, 0])
@@ -128,6 +137,19 @@ describe("the page's claims S1", () => {
 		pin = { ok: false, refusal: "TEE_NOT_REGISTERED" }
 		expect(await codeOf(sealer.seal(r.claim([R1])))).toBe("SIGNER_UNPINNED")
 		expect(sealer.watch.verdict()).toEqual({ kind: "unpinned", code: "SIGNER_UNPINNED" })
+	})
+
+	// Fails if a seal whose signing step finds the signer gone, or its key no longer registered, leaves the page's verdict
+	// clear: the claim's own Claim again would then be offered against a signer that refuses every claim.
+	test("a signing step that finds the signer unreachable or unregistered writes the verdict, as a key read would", async () => {
+		const r = sealerRig({ answers: [new SignerUnreachable(), new ValidityRequestError("SIGNER_UNREGISTERED")] })
+		expect(await codeOf(r.sealer.seal(r.claim([R1])))).toBe("SIGNER_UNREACHABLE")
+		expect(r.sealer.watch.verdict()).toEqual({ kind: "unreachable", code: "SIGNER_UNREACHABLE" })
+		expect(await codeOf(r.sealer.seal(r.claim([R1])))).toBe("SIGNER_UNPINNED")
+		expect(r.sealer.watch.verdict()).toEqual({ kind: "unpinned", code: "SIGNER_UNPINNED" })
+		// Only a key read that passes clears it.
+		expect(await codeOf(r.sealer.ready())).toBe("sealed")
+		expect(r.sealer.watch.verdict()).toBeNull()
 	})
 
 	// Fails if a repeat of a claim the enclave already signed, or may have, asks it for another body: each claim has few

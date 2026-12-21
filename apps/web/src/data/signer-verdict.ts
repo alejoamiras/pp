@@ -43,12 +43,14 @@ const same = (a: SignerVerdict | null, b: SignerVerdict | null) => a?.kind === b
  *   a new one.
  * - Each check has a generation, and only the latest writes the verdict, so an answer that lands after its check was
  *   superseded writes nothing.
+ * - `observe` takes a failure the signer gave past the key read, such as at the signing step, and writes the verdict
+ *   it implies as the latest word; a success there clears nothing.
  * `classify` names a failure's code as the check's callers see it.
  */
 export function signerCheck<K>(
 	read: () => Promise<K>,
 	o: { timer: Timer; classify(err: unknown): UiCode | null; timedOut(): unknown; deadlineMs?: number },
-): { run(): Promise<K>; watch: SignerWatch } {
+): { run(): Promise<K>; watch: SignerWatch; observe(err: unknown): void } {
 	let verdict: SignerVerdict | null = null
 	let out: Promise<K> | null = null
 	let generation = 0
@@ -61,24 +63,32 @@ export function signerCheck<K>(
 		verdict = next
 		notify()
 	}
+	const verdictOf = (err: unknown): SignerVerdict | undefined => {
+		const code = o.classify(err)
+		const kind = code === null ? undefined : KINDS[code]
+		return code === null || kind === undefined ? undefined : { kind, code }
+	}
 
 	function run(): Promise<K> {
 		if (out !== null) return out
 		const gen = ++generation
 		const stop = new AbortController()
+		let begin: (answer: Promise<K>) => void = () => {}
+		const answer = new Promise<K>((resolve) => {
+			begin = resolve
+		})
 		const deadline = o.timer.sleep(o.deadlineMs ?? SIGNER_DEADLINE_MS, stop.signal).then((elapsed) => {
 			if (elapsed) throw o.timedOut()
 			return new Promise<never>(() => {})
 		})
-		const checked = Promise.race([read(), deadline]).then(
+		const checked = Promise.race([answer, deadline]).then(
 			(k) => {
 				write(gen, null)
 				return k
 			},
 			(err: unknown) => {
-				const code = o.classify(err)
-				const kind = code === null ? undefined : KINDS[code]
-				if (code !== null && kind !== undefined) write(gen, { kind, code })
+				const next = verdictOf(err)
+				if (next !== undefined) write(gen, next)
 				throw err
 			},
 		)
@@ -91,6 +101,12 @@ export function signerCheck<K>(
 		})
 		out = settled
 		notify()
+		// Read once `out` is set, so a read that asks for a check itself joins this one, and one that throws at once fails it.
+		try {
+			begin(read())
+		} catch (err) {
+			begin(Promise.reject(err))
+		}
 		return settled
 	}
 
@@ -107,7 +123,11 @@ export function signerCheck<K>(
 				() => undefined,
 			),
 	}
-	return { run, watch }
+	const observe = (err: unknown) => {
+		const next = verdictOf(err)
+		if (next !== undefined) write(++generation, next)
+	}
+	return { run, watch, observe }
 }
 
 /**

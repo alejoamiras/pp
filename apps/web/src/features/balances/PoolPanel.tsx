@@ -315,6 +315,7 @@ function ClaimTogether({ pool }: { pool: PoolState }) {
 	const { bridge, go, aztecAccount } = useApp()
 	// `readBack` ignores a click while a claim chunk is out, which a sign-out leaves holding the send.
 	const block = useBridgeBlock(pool.bridgeUnavailable) ?? (bridge.claimHeld ? messageOf("CLAIM_BUSY") : undefined)
+	const signer = signerReason(useSignerVerdict().verdict)
 	const set = claimSet(pool.bridges, pool.noteOf, aztecAccount)
 	if (!set) return null
 	// Only as a bridge: a pick still unconfirmed there would hide that it has bridged since.
@@ -325,7 +326,7 @@ function ClaimTogether({ pool }: { pool: PoolState }) {
 	return (
 		<ActionButton
 			variant="primary"
-			disabledReason={onScreen ? undefined : block}
+			disabledReason={onScreen ? signer : block}
 			onClick={() => {
 				if (!onScreen) bridge.readBack(set)
 				go("bridge")
