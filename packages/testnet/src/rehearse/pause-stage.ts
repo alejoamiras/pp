@@ -82,6 +82,8 @@ export function fixtureFile(o: {
 		canaryOwner: unread(10),
 		canarySender: unread(11),
 		birthIntake: word(0),
+		aspSigner: unread(12),
+		aspWindowSec: 900,
 		tokenClassId: word(4),
 		amounts: { debit: 1n, note: 1n, bridge: 1n },
 	}

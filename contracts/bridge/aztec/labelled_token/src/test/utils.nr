@@ -5,7 +5,8 @@ use aztec::{
     event::EventSelector,
     oracle::{capsules, message_processing::get_tx_effects},
     protocol::{
-        address::AztecAddress, constants::DOM_SEP__EVENT_LOG_TAG, hash::compute_log_tag, traits::ToField,
+        address::{AztecAddress, EthAddress}, constants::DOM_SEP__EVENT_LOG_TAG, hash::compute_log_tag,
+        traits::ToField,
     },
     test::helpers::{test_environment::TestEnvironment, txe_oracles::get_last_tx_effects},
 };
@@ -36,11 +37,20 @@ pub unconstrained fn setup() -> Setup {
     let mut env = TestEnvironment::new();
     let admin = env.create_light_account();
     let poster = env.create_light_account();
-    let registry = env.deploy("@asp_registry/AspRootRegistry").with_public_initializer(
-        admin,
-        AspRootRegistry::interface().constructor(admin, poster, admin),
-    );
+    let registry = deploy_registry(&mut env, admin, poster);
     deploy_token(env, admin, poster, registry)
+}
+
+/// A registry with nothing posted: `admin` is its admin and birth intake, `poster` its poster.
+pub unconstrained fn deploy_registry(
+    env: &mut TestEnvironment,
+    admin: AztecAddress,
+    poster: AztecAddress,
+) -> AztecAddress {
+    env.deploy("@asp_registry/AspRootRegistry").with_public_initializer(
+        admin,
+        AspRootRegistry::interface().constructor(admin, poster, admin, EthAddress::from_field(0xa5a5), 900),
+    )
 }
 
 /// As `setup`, but the token points at `registry`, which may be no contract at all.

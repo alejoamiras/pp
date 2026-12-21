@@ -49,7 +49,13 @@ export interface StackManifestJson {
 		 * The rest: only where the manifest names the enclave signer a page on this host reaches, the experimental
 		 * local generation, whose claims publish an S1 the page seals to that signer.
 		 */
-		readonly registryArgs?: { readonly admin: string; readonly poster: string; readonly birthIntake: string }
+		readonly registryArgs?: {
+			readonly admin: string
+			readonly poster: string
+			readonly birthIntake: string
+			readonly aspSigner: string
+			readonly aspWindowSec: number
+		}
 		readonly teeRegistry?: string
 		readonly pcr0Hash?: string
 		readonly teeL2Recipient?: string
@@ -217,10 +223,11 @@ function signerFields(file: string, b: Bridge): Partial<StackManifestJson["bridg
 	if (!b.signer) return {}
 	if (!isPublicHttpUrl(b.signer.url)) fail(file, `bridge.signer.url is not ${URL_RULE}`)
 	const { registryArgs: r, teeRegistry, pcr0Hash, teeL2Recipient } = b
-	if (!r || !teeRegistry || !pcr0Hash || !teeL2Recipient)
+	if (!r?.aspSigner || r.aspWindowSec === undefined || !teeRegistry || !pcr0Hash || !teeL2Recipient)
 		fail(file, "names an enclave signer without the enclave pin or the ASP registry's constructor arguments")
+	const { admin, poster, birthIntake, aspSigner, aspWindowSec } = r
 	return {
-		registryArgs: { admin: r.admin, poster: r.poster, birthIntake: r.birthIntake },
+		registryArgs: { admin, poster, birthIntake, aspSigner, aspWindowSec },
 		teeRegistry,
 		pcr0Hash,
 		teeL2Recipient,

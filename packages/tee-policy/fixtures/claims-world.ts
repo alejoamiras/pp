@@ -9,9 +9,10 @@ import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { GrumpkinScalar } from "@aztec-labs/foundation/curves/grumpkin"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
-import type { ContractArtifact } from "@aztec-labs/stdlib/abi"
+import type { ContractArtifact, FunctionSelector } from "@aztec-labs/stdlib/abi"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
-import { CompleteAddress } from "@aztec-labs/stdlib/contract"
+import { CompleteAddress, computeContractAddressFromInstance, computeInitializationHashFromEncodedArgs } from "@aztec-labs/stdlib/contract"
+import { PublicKeys } from "@aztec-labs/stdlib/keys"
 import { computeSecretHash } from "@aztec-labs/stdlib/hash"
 import { L1Actor, L1ToL2Message, L2Actor } from "@aztec-labs/stdlib/messaging"
 import { AppendOnlyTreeSnapshot } from "@aztec-labs/stdlib/trees"
@@ -25,6 +26,7 @@ import { registerContentHash, toWord, utf8 } from "@pp/bridge-spec/aztec/registe
 import { registerSecretHash } from "@pp/bridge-spec/aztec/register-signer"
 import { deriveTokenClaimSecret } from "@pp/bridge-spec/claim-secret"
 import { changeCommitment } from "@pp/bridge-spec/hash"
+import { ASP_REGISTRY_CONSTRUCTOR } from "../src/link"
 import type { ClaimInput, CreatedNote, InstancePreimage, SpentNote, ValidityRequestV1 } from "../src/policy-signer"
 import { SYNTHETIC_CORE, seededSigner, settleWorld, sparseTree } from "./synthetic"
 
@@ -37,7 +39,8 @@ const FACTORY = "0xfac0000000000000000000000000000000000fac"
 export const ERC20 = "0xe200000000000000000000000000000000000e20"
 export const PORTAL = "0xb0b0000000000000000000000000000000000b0b"
 const TOKEN_CLASS = new Fr(0x70c1n)
-const REGISTRY = new Fr(0x5e6n)
+/** The ASP key and window the deployment's registry was deployed with. */
+export const ASP_TRUST = { signer: "0x000000000000000000000000000000000000a5a5" as Hex, windowSec: 900n }
 export const METADATA = { nameWord: toWord(utf8("Synthetic Dollar")), symbolWord: toWord(utf8("SYD")), decimals: 6 }
 /** The register message's leaf, and the first claim's; later claims take the following leaves. */
 export const REGISTER_AT = 3n
@@ -74,10 +77,37 @@ async function deposit(i: number): Promise<Deposit> {
 	}
 }
 
-/** The hub for `FACTORY` and the token it derives for `ERC20`, at the addresses the compiled classes give. */
+/** The registry's encoded constructor arguments, its admin, poster and intake fixed: then the ASP key and window. */
+export const registryArgs = (signer: Fr, window: Fr): Fr[] => [new Fr(0xad0n), new Fr(0x9057n), new Fr(0x17a4en), signer, window]
+
+/** The address `p` derives when its initializer `selector` took its arguments and it carries no immutables. */
+export async function preimageAddress(selector: FunctionSelector, p: InstancePreimage): Promise<AztecAddress> {
+	return computeContractAddressFromInstance({
+		version: 2,
+		salt: p.salt,
+		deployer: p.deployer,
+		originalContractClassId: p.contractClassId,
+		initializationHash: await computeInitializationHashFromEncodedArgs(selector, p.constructorArgs),
+		immutablesHash: Fr.ZERO,
+		publicKeys: p.publicKeys,
+	})
+}
+
+/**
+ * The registry, the hub for `FACTORY` that names it and the token the hub derives for `ERC20`, at the addresses the
+ * compiled classes give. The registry's class is no compiled one: the link check reads its arguments, not its class.
+ */
 export async function deployment(classes: Classes) {
-	const hubArgs = [TOKEN_CLASS, Fr.fromHexString(FACTORY), REGISTRY]
-	const hub = await hubInstance(classes.hub, { tokenClassId: TOKEN_CLASS.toString(), factory: FACTORY, registry: REGISTRY.toString() })
+	const aspRegistryPreimage: InstancePreimage = {
+		salt: new Fr(0x5e6n),
+		deployer: AztecAddress.fromFieldUnsafe(new Fr(0xad0n)),
+		contractClassId: new Fr(0x5e6c1a55n),
+		publicKeys: PublicKeys.default(),
+		constructorArgs: registryArgs(Fr.fromHexString(ASP_TRUST.signer), new Fr(ASP_TRUST.windowSec)),
+	}
+	const registry = await preimageAddress(ASP_REGISTRY_CONSTRUCTOR, aspRegistryPreimage)
+	const hubArgs = [TOKEN_CLASS, Fr.fromHexString(FACTORY), registry.toField()]
+	const hub = await hubInstance(classes.hub, { tokenClassId: TOKEN_CLASS.toString(), factory: FACTORY, registry: registry.toString() })
 	const hubPreimage: InstancePreimage = {
 		salt: hub.salt,
 		deployer: hub.deployer,
@@ -90,7 +120,7 @@ export async function deployment(classes: Classes) {
 		erc20: ERC20,
 		words: METADATA,
 		tokenClassId: TOKEN_CLASS.toString(),
-		registry: AztecAddress.fromFieldUnsafe(REGISTRY),
+		registry,
 	})
 	const core: LinkCore = {
 		chainId: 31337n,
@@ -101,7 +131,7 @@ export async function deployment(classes: Classes) {
 		token: token.address.toString() as Hex,
 		portal: PORTAL,
 	}
-	return { core, hubArgs, hubPreimage }
+	return { core, hubArgs, hubPreimage, aspRegistryPreimage }
 }
 
 /** The factory's `register` message for `ERC20`, naming `portal` and `m`. */
@@ -146,7 +176,7 @@ async function anchorOver(leaves: ReadonlyMap<bigint, Fr>) {
  */
 export async function claimsWorld(classes: Classes, deposits: Deposit[] | number = 1, change: ClaimsChange = {}) {
 	const made = typeof deposits === "number" ? await Promise.all(Array.from({ length: deposits }, (_, i) => deposit(i))) : deposits
-	const { core, hubArgs, hubPreimage } = await deployment(classes)
+	const { core, hubArgs, hubPreimage, aspRegistryPreimage } = await deployment(classes)
 	const metadata = change.registeredMetadata ?? METADATA
 	const register = await registerMessage(core, change.registeredPortal ?? PORTAL, metadata)
 	const keys = await bridgeKeys(core, made, change.sentFrom ?? { portal: PORTAL, chainId: core.chainId })
@@ -168,7 +198,6 @@ export async function claimsWorld(classes: Classes, deposits: Deposit[] | number
 		value: d.amount,
 		randomness: new Fr(0xa11ce0n + BigInt(i)),
 	}))
-	const aspRegistryPreimage = { ...hubPreimage, constructorArgs: [Fr.ZERO, Fr.ZERO, Fr.ZERO] }
 	const request: ValidityRequestV1 = {
 		core,
 		proof: { erc20: ERC20, metadata, register: witness(REGISTER_AT), hubPreimage, aspRegistryPreimage },

@@ -13,7 +13,7 @@ import {
 	type UnopenedBridge,
 } from "../../../scripts/deploy"
 import { deployLocalTeeRegistry } from "../../../scripts/deploy/local-tee"
-import { anvilKey } from "../../../scripts/sandbox/constants"
+import { anvilKey, LOCAL_ASP } from "../../../scripts/sandbox/constants"
 import { poolConfigOf } from "../../../src/client/session"
 import { PORTAL_FACTORY_ABI } from "../../../src/factory-abi"
 import { assertGenerationBindings } from "../../../src/generation-bindings"
@@ -99,7 +99,7 @@ describe("the stack's bridge deploy", () => {
 		const dir = scratch("d1b")
 		let u: UnopenedBridge | undefined
 		try {
-			u = await deployBridgeGeneration({ ...(await generation(10, dir.path)), registry: { poster, birthIntake } })
+			u = await deployBridgeGeneration({ ...(await generation(10, dir.path)), registry: { poster, birthIntake, ...LOCAL_ASP } })
 			expect(u.block.registry).not.toBe(ZERO_WORD)
 			const views = await registryViews(u)
 			expect(views).toMatchObject({ poster, birthIntake })

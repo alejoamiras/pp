@@ -34,8 +34,9 @@ amounts in 1..2^128−1.
 
 `src/validity.ts` runs a validity request's checks in order and derives the S1 body from what they checked, never from
 the request's word. It signs claims and ragequit requests; a screened request is refused as a kind it does not sign
-yet. `src/link.ts` derives `core.hub` from the hub's preimage under the hub's fixed constructor selector, proves the
-factory's `register` message for the ERC-20, its metadata and `core.portal` in the anchor's L1→L2 tree, and derives
+yet. `src/link.ts` derives `core.hub` from the hub's preimage under the hub's fixed constructor selector, derives the
+ASP registry the hub names from the registry's preimage and reads from it the ASP key, a non-zero L1 address, and the
+window, a non-zero u32 of seconds, proves the factory's `register` message for the ERC-20, its metadata and `core.portal` in the anchor's L1→L2 tree, and derives
 `core.token` from that message as the hub does. `src/claims.ts` rebuilds each claim's bridge message from
 `core.portal` to `core.hub` under the secret its recipient derives and proves it in the same tree; each claim then spends
 the hub-siloed message nullifier and mints one note to its recipient, in order. The body lists those nullifiers, the

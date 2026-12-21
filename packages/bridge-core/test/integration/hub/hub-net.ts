@@ -30,7 +30,7 @@ import { l1ToL2MessageReadiness } from "../../../src/l1-to-l2-readiness"
 import { outputSeedCapsule } from "../../../src/output-seed"
 import { createL1Clients, createL2Wallet } from "../../../scripts/script-bootstrap"
 import { sponsoredFpcFee } from "../../../scripts/script-l2"
-import { anvilKey, FEE_CEILING, sandboxChain } from "../../../scripts/sandbox/constants"
+import { anvilKey, FEE_CEILING, localAspArgs, sandboxChain } from "../../../scripts/sandbox/constants"
 import { actorAccount, connectL2, createActor, freshActorSecret, type L2Base } from "../../../scripts/sandbox/l2"
 
 /** Below the harness's own index and away from index 0, which the node's publisher signs from. */
@@ -140,7 +140,7 @@ const deployOpts = (base: L2Base) => ({ ...base.relayerOpts, wait: { waitForStat
 /** A registry whose admin, poster and birth intake are all the deployer. */
 async function deployRegistry(base: L2Base): Promise<AztecAddress> {
 	const me = base.relayer
-	const { contract } = (await Contract.deploy(base.wallet, aspRootRegistryArtifact, [me, me, me]).send(
+	const { contract } = (await Contract.deploy(base.wallet, aspRootRegistryArtifact, [me, me, me, ...localAspArgs()]).send(
 		deployOpts(base) as never,
 	)) as unknown as { contract: ContractBase }
 	return contract.address

@@ -94,6 +94,11 @@ that joins it to the other list's root. A depth-0 path joins nothing and is refu
 re-checks in public, with `assert_live`, that the root it matched is still the record's `root` or
 `prior_root`.
 
+The constructor takes the admin, the poster, the birth intake, the ASP key that signs the registry's
+records (`asp_signer`, an L1 address) and its window in seconds (`asp_window`). It refuses a zero key, a
+key wider than 160 bits and a zero window, and stores neither: the registry's address binds both through
+its initialization hash, and a verifier reads them from the address's preimage.
+
 Beside the record, `post_root` stores the length of each list (`ListSizes`, read with `get_sizes`),
 in a fixed slot outside the declared storage: the token, hub and probe artifacts embed the registry's
 storage layout, which their class ids hash. A LeanIMT root does not fix its list's length, so a client

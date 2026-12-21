@@ -11,6 +11,7 @@ import type { Tx, TxExecutionRequest, TxProvingResult } from "@aztec-labs/stdlib
 import { combineRoots } from "@pp/bridge-spec"
 import { type Hex, readRootRecord } from "@pp/label-paths"
 import { beforeAll, describe, expect, inject, it } from "vitest"
+import { localAspArgs } from "../../../scripts/sandbox/constants"
 import { connectL2, type L2Base } from "../../../scripts/sandbox/l2"
 import { aspRootRegistryArtifact } from "../../../src/asp-registry-artifact"
 
@@ -95,7 +96,8 @@ describe.skipIf(!process.env.BRIDGE_INTEGRATION)("ASP root registry on a local n
 		base = await connectL2(inject("nodeUrl"))
 		from = base.relayer
 		const deployOpts = { from, fee: base.fee, wait: { waitForStatus: TxStatus.CHECKPOINTED } } as never
-		registry = (await Contract.deploy(base.wallet, aspRootRegistryArtifact, [from, from, from]).send(deployOpts)).contract
+		registry = (await Contract.deploy(base.wallet, aspRootRegistryArtifact, [from, from, from, ...localAspArgs()]).send(deployOpts))
+			.contract
 		probe = (await Contract.deploy(base.wallet, probeArtifact, [registry.address]).send(deployOpts)).contract
 	})
 
@@ -126,7 +128,8 @@ describe.skipIf(!process.env.BRIDGE_INTEGRATION)("ASP root registry on a local n
 
 	it("stores the root and both lengths with a post, read at its block, and clears them with the poster", async () => {
 		const deployOpts = { from, fee: base.fee, wait: { waitForStatus: TxStatus.CHECKPOINTED } } as never
-		const fresh = (await Contract.deploy(base.wallet, aspRootRegistryArtifact, [from, from, from]).send(deployOpts)).contract
+		const fresh = (await Contract.deploy(base.wallet, aspRootRegistryArtifact, [from, from, from, ...localAspArgs()]).send(deployOpts))
+			.contract
 		const read = (at?: number) => readRootRecord({ aztecNode: inject("nodeUrl"), registry: fresh.address.toString() as Hex, at })
 		expect(await read()).toMatchObject({ sequence: 0n, root: 0n, poolRoot: 0n, poolSize: 0n, birthSize: 0n })
 		const head = await base.node.getBlockData("latest")
@@ -178,7 +181,9 @@ describe.skipIf(!process.env.BRIDGE_INTEGRATION)("ASP root registry on a local n
 
 	it("reverts a post proved before a reset that re-sets the same poster", async () => {
 		const checkpointed = { from, fee: base.fee, wait: { waitForStatus: TxStatus.CHECKPOINTED } } as never
-		const fresh = (await Contract.deploy(base.wallet, aspRootRegistryArtifact, [from, from, from]).send(checkpointed)).contract
+		const fresh = (
+			await Contract.deploy(base.wallet, aspRootRegistryArtifact, [from, from, from, ...localAspArgs()]).send(checkpointed)
+		).contract
 		const head = await base.node.getBlockData("latest")
 		if (!head) throw new Error("the node has no latest block")
 		const time = head.header.globalVariables.timestamp

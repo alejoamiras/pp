@@ -10,7 +10,7 @@ import {
 	type UnopenedBridge,
 } from "@pp/bridge-core/deploy"
 import { deployLocalTeeRegistry, localTeePin } from "@pp/bridge-core/local-tee"
-import { anvilKey, type LocalNetwork, startLocalNetwork } from "@pp/bridge-core/sandbox"
+import { anvilKey, LOCAL_ASP, type LocalNetwork, startLocalNetwork } from "@pp/bridge-core/sandbox"
 import { startStackSigner } from "@pp/bridge-core/stack-signer"
 import { type PoolEnv, startPoolEnv } from "@pp/pp-env"
 import { type Address, createPublicClient, http, type PublicClient } from "viem"
@@ -257,7 +257,7 @@ async function bridgeStep(
 			await mineBlock(b.net.nodeUrl, o.signal)
 		},
 		dataDir: join(b.runDir, "bridge"),
-		...(o.bot === false ? {} : { registry: await localBotAccounts(b.runId) }),
+		...(o.bot === false ? {} : { registry: { ...(await localBotAccounts(b.runId)), ...LOCAL_ASP } }),
 	})
 	teardown.push("bridge deployer", () => u.stop())
 	try {

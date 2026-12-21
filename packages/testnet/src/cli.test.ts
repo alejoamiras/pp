@@ -248,12 +248,18 @@ function deploymentFile(home: string, sections: { pool: boolean; mockAsp?: boole
  * pool1 over the fake L1, its ASP a loopback stand-in nothing serves: on a Sepolia fork, or with `stack`
  * as chain 31337 under `--rehearse`, the only mode but a live run in which its L2 commands run.
  */
-function pool1File(home: string, o: { stack?: boolean; bridge?: boolean } = {}): { file: string; mode: string[] } {
+/**
+ * POOL1 on the stub chain. `deployable` drops the committed cap and adds an ASP key and window, so `deploy` gets past
+ * its file checks to the chain.
+ */
+function pool1File(home: string, o: { stack?: boolean; bridge?: boolean; deployable?: boolean } = {}): { file: string; mode: string[] } {
 	const network = { ...POOL1.network, l1Rpc: rpc, l1SendRpc: rpc, ...(o.stack && { l1ChainId: 31337, aztecNode: rpc }) }
 	const pool = { ...POOL1.pool, aspApiUrl: loopback(9) }
-	const file = join(home, `pool1-${o.stack ? "stack" : "fork"}${o.bridge ? "-bridge" : ""}.json`)
+	const file = join(home, `pool1-${o.stack ? "stack" : "fork"}${o.bridge ? "-bridge" : ""}${o.deployable ? "-deployable" : ""}.json`)
 	const { bridge: _committed, ...target } = POOL1
-	writeFileSync(file, JSON.stringify({ ...target, network, pool, ...(o.bridge && { bridge: BRIDGE }) }))
+	const { lifetimeCap: _cap, ...uncapped } = target.expected
+	const expected = o.deployable ? { ...uncapped, aspSigner: `0x${"a5".repeat(20)}`, aspWindowSec: 900 } : target.expected
+	writeFileSync(file, JSON.stringify({ ...target, expected, network, pool, ...(o.bridge && { bridge: BRIDGE }) }))
 	if (!o.stack) return { file, mode: ["--rehearse-fork", rpc] }
 	const manifest = join(home, "stack.json")
 	writeFileSync(manifest, JSON.stringify({ version: 1, chainId: 31337, l1Rpc: rpc, aztecNode: rpc, pool }))
@@ -619,7 +625,7 @@ describe("an operator target", () => {
 		)
 		answers.eth_chainId = "0x7a69"
 		answers[NODE_INFO] = nodeInfo({ ...POOL1.network, l1ChainId: 31337 })
-		const [stack, full] = [pool1File(home, { stack: true }), pool1File(home, { stack: true, bridge: true })]
+		const [stack, full] = [pool1File(home, { stack: true, deployable: true }), pool1File(home, { stack: true, bridge: true })]
 		const onStack = await Promise.all(
 			(
 				[
