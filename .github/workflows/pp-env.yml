@@ -71,6 +71,11 @@ jobs:
               - '.github/actions/setup-aztec/**'
               - '.github/actions/setup-bun/**'
               - '.github/actions/setup-foundry/**'
+              # The Aztec pin, which run-isolation and setup-aztec read from bridge-core's manifest.
+              - 'packages/bridge-core/package.json'
+              # Bun and Vite read the tsconfig.json nearest each file they load.
+              - 'packages/*/tsconfig.json'
+              - 'tsconfig.json'
       # A changed file no filter of any workflow names starts every gate. Shared by every PR workflow.
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: known

@@ -8,11 +8,11 @@ import { fileURLToPath } from "node:url"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { ProtocolContractAddress } from "@aztec-labs/aztec.js/protocol"
 import { ANVIL_CLIENT_VERSION } from "@pp/sepolia-fork/anvil"
-import { encodeAbiParameters, maxUint256, toFunctionSelector } from "viem"
-import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
+import { encodeAbiParameters, type Hex, maxUint256, toFunctionSelector } from "viem"
+import { generatePrivateKey, privateKeyToAccount, privateKeyToAddress } from "viem/accounts"
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest"
 import { FEE_FLOOR_WEI, needOf, pauseHeadroomShort } from "./funding"
-import { isKeyValue, KEY_NAMES, keyFilePath } from "./keyfile"
+import { isKeyValue, KEY_NAMES, keyFilePath, listKeyPath } from "./keyfile"
 import { loopback } from "./network"
 import { forgeBin } from "./forge"
 import { foundryDigest } from "@pp/pp-env/toolchain"
@@ -305,6 +305,20 @@ describe("keys", () => {
 		chmodSync(dirname(path), 0o750)
 		const loose = await cli("keys", [], home)
 		expect([loose.code, loose.out]).toEqual([2, expect.stringMatching(/mode 750/)])
+	}, 60_000)
+
+	it("gen-list-key writes one generation's list key once and prints only its address", async () => {
+		const home = scratchHome()
+		const first = await cli("gen-list-key", ["own-g8"], home)
+		expect(first.code).toBe(0)
+		const path = listKeyPath("own-g8", home)
+		const key = readFileSync(path, "utf8").trim().split("=")[1] as Hex
+		expect(JSON.parse(first.out)).toEqual({ event: "list-key", generation: "own-g8", path, address: privateKeyToAddress(key) })
+		expect(leaks(first.out, [key])).toEqual([])
+		const again = await cli("gen-list-key", ["own-g8"], home)
+		expect([again.code, again.out]).toEqual([2, expect.stringMatching(/exists; a list key is written once/)])
+		expect(readFileSync(path, "utf8").trim()).toBe(`ASP_SIGNER_KEY=${key}`)
+		expect((await cli("gen-list-key", [path], home)).code).toBe(2)
 	}, 60_000)
 
 	it("refuses to run while SEED makes Aztec's randomness predictable, creating nothing", async () => {
@@ -845,6 +859,38 @@ describe("the keyed commands check the binary they run and the key file they ref
 		])
 		for (const r of runs) expect([r.code, /refused: forge: /.test(r.out), leaks(r.out, [key])], r.out).toEqual([2, true, []])
 		expect(existsSync(log) ? readFileSync(log, "utf8") : "").not.toContain("key=set")
+	}, 60_000)
+
+	it("open holds a bridge's pin to its standalone registry before it reads the guardian's key", async () => {
+		const home = scratchHome()
+		const guardianKey = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+		const recipient = word(44)
+		const path = deploymentFile(home, { pool: true }, { guardian: privateKeyToAccount(guardianKey).address, teeL2Recipient: recipient })
+		const d = JSON.parse(readFileSync(path, "utf8"))
+		const tee = { registry: addr(40), certManager: addr(41), nitroValidator: addr(42), deployBlock: "1" }
+		const pin = { teeRegistry: tee.registry, pcr0Hash: word(43), teeL2Recipient: recipient }
+		writeFileSync(
+			path,
+			JSON.stringify({ ...d, network: { ...d.network, l1ChainId: 31337, aztecNode: rpc }, tee, bridge: { ...d.bridge, ...pin } }),
+		)
+		const manifest = join(home, "own-stack.json")
+		const { accessRouter: _a, relay: _r, ...pool } = d.pool
+		writeFileSync(manifest, JSON.stringify({ version: 1, chainId: 31337, l1Rpc: rpc, aztecNode: rpc, pool }))
+		Object.assign(answers, { eth_chainId: "0x7a69", [NODE_INFO]: nodeInfo({ ...OWN.network, l1ChainId: 31337 }), eth_getCode: "0x" })
+		onTestFinished(() => {
+			for (const k of [NODE_INFO, "eth_getCode"]) delete answers[k]
+			answers.eth_chainId = "0xaa36a7"
+		})
+		seen.length = 0
+		const r = await cli("open", [path, "--factory", BRIDGE.factory, "--rehearse", manifest], home, {
+			PP_REHEARSE_GUARDIAN_KEY: guardianKey,
+		})
+		expect([r.code, /refused: pins: .*TeeRegistry/.test(r.out), r.out.includes("(after the key read)")], r.out).toEqual([
+			2,
+			true,
+			false,
+		])
+		expect(seen.filter((m) => m.startsWith("eth_send"))).toEqual([])
 	}, 60_000)
 
 	it("open refuses a guardian short of a replacement pause after this open's own cost, or with an unmined send", async () => {
