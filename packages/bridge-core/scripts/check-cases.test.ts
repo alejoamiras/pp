@@ -10,7 +10,7 @@ test("a case passes only when every test carrying its id passed; skipped, todo a
 	expect(missingCases(["L1"], [r, report(["L1 read-back failed", "todo"])])).toEqual(["L1: todo"])
 })
 
-test("the experimental stack's group needs each of TP1's three cases by name", () => {
+test("the experimental stack's group needs each of its cases, TP1's three by name", () => {
 	const ids = [
 		"TP1 claims: a",
 		"TP1 transfer: a",
@@ -27,6 +27,8 @@ test("the experimental stack's group needs each of TP1's three cases by name", (
 	]
 	const passed = ids.map((t): [string, string] => [t, "passed"])
 	expect(missingCases(CASE_GROUPS["stack-x"], [report(...passed)])).toEqual([])
-	const todo = report(...passed.filter(([t]) => !t.startsWith("TP1 pair:")), ["TP1 pair: a", "todo"])
-	expect(missingCases(CASE_GROUPS["stack-x"], [todo])).toHaveLength(1)
+	for (const id of ids) {
+		const todo = report(...passed.filter(([t]) => t !== id), [id, "todo"])
+		expect(missingCases(CASE_GROUPS["stack-x"], [todo]), id).toHaveLength(1)
+	}
 })

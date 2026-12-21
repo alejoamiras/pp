@@ -1,7 +1,8 @@
 /**
  * A screened request's own checks: its token class, then the ASP check of its record, signed by the key its registry
  * was deployed with, and of its labels, proven against that record's live root. The only policy or enclave module that
- * loads `./asp` (`scripts/ci-cd/asp-reach.test.ts`): claims and ragequit requests never call it.
+ * loads `./asp`, and imported only by `./validity` on the screened path (`scripts/ci-cd/asp-reach.test.ts`): claims and
+ * ragequit requests never call it.
  */
 import type { AspRecordBindingV1 } from "@pp/bridge-spec/aztec/asp-record"
 import { checkAspLiveness } from "./asp"
@@ -47,7 +48,7 @@ export function checkScreenedAsp(req: ValidityRequestV1, link: Constrained<Link>
 	checkAspLiveness(req.asp, {
 		signer: derive(link, (l) => l.aspTrust.signer),
 		windowSec: derive(link, (l) => l.aspTrust.windowSec),
-		binding: markConstrained(binding, "the chain and rollup L1 checks at settle through S2's messageHash, and the link's registry"),
+		binding: markConstrained(binding, "the chain and rollup the link's register message proves under the anchor, and its registry"),
 		anchorTime: publicInput(req.anchor.globalVariables.timestamp, "S1 binds the anchor, which every consumer proves under L1"),
 	})
 	const spent = [...new Set(req.spends.map((s) => s.label.toBigInt()))].sort(ascending)

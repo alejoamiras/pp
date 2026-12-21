@@ -95,9 +95,10 @@ export async function screenedValidityRequest(
 		return { wire: jsonStringify(draft), unlisted, anchor, registerKey, registerIndex, simulated: effectsOf(o.simulated) }
 	})
 	const draft = await parsed(wire)
-	// The policy refuses these too; refused here, they cost no node read.
-	// The wire format holds a pair to two parts, and an exit of none sums to an amount out of range.
-	if (!draft.spends.length || !draft.exits.every((e) => e.kind === "screened")) return fail("INPUT_INVALID")
+	// The policy refuses these too; refused here, they cost no node read. The wire format holds a pair to two parts, and
+	// an exit of none sums to an amount out of range; a part of 0 hides inside a sum the hub would send.
+	const screenedExit = (e: ExitEntry) => e.kind === "screened" && e.parts.every((p) => p.amount > 0n)
+	if (!draft.spends.length || !draft.exits.every(screenedExit)) return fail("INPUT_INVALID")
 	if (unlisted) return fail("ASP_PATH_MISSING")
 	const token = AztecAddress.fromStringUnsafe(draft.core.token)
 	await inRange(async () => {

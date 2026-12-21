@@ -105,7 +105,7 @@ type Need = {
 
 /**
  * A record that passes `n`, signed recently enough that an anchor in the next `FRESH_SLACK_SEC` still leaves it
- * `trust`'s margin (F-fresh): an older one waits for the bot's next sign.
+ * `trust`'s margin: an older one waits for the bot's next sign.
  */
 function onChain(m: AttachedStack, dev: Device, trust: AspRecordTrust, n: Need): RecordNeed {
 	return {

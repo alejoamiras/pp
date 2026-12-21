@@ -34,11 +34,18 @@ describe("checkValidity, screened", () => {
 		expect(SCREENED_TOKEN_CLASSES).toEqual([(await getContractClassFromArtifact(CLASSES.token)).id.toString()])
 	})
 
-	it("signs a screened transfer and a pair exit: the spends' nullifiers, the outputs' hashes and the pair's one message", async () => {
-		const worlds = await Promise.all([world(), world({ shape: "pairExit" }), world({ signedBefore: 900n }), world({ inAnchor: true })])
+	it("signs a screened transfer, a one-part exit and a pair exit: the spends' nullifiers, the outputs' hashes and each exit's one message", async () => {
+		const worlds = await Promise.all([
+			world(),
+			world({ shape: "pairExit" }),
+			world({ shape: "oneExit" }),
+			world({ signedBefore: 900n }),
+			world({ inAnchor: true }),
+			world({ rollupVersion: 7n }),
+		])
 		const bodies = await Promise.all(worlds.map((w) => checkValidity(w.request)))
 		expect(bodies).toEqual(worlds.map((w) => w.expected))
-		expect(bodies.map((b) => b.exitMessageHashes.length)).toEqual([0, 1, 0, 0])
+		expect(bodies.map((b) => b.exitMessageHashes.length)).toEqual([0, 1, 1, 0, 0, 0])
 	})
 
 	it("refuses each part that breaks a rule, with that rule's code, the ASP check last", async () => {
@@ -93,6 +100,11 @@ describe("checkValidity, screened", () => {
 				"S1_ASP_SIGNATURE",
 			],
 			["a record signed for another chain", signedBy(w.asp.sign(record, signedAt, { ...binding, chainId: 1n })), "S1_ASP_SIGNATURE"],
+			[
+				"a record signed for another rollup version",
+				signedBy(w.asp.sign(record, signedAt, { ...binding, rollupVersion: 2n })),
+				"S1_ASP_SIGNATURE",
+			],
 			["a record older than the registry's window", world({ signedBefore: 901n }).then((x) => x.request), "S1_ASP_STALE"],
 			["a record signed after the anchor", world({ signedBefore: -1n }).then((x) => x.request), "S1_ASP_STALE"],
 			[
@@ -103,6 +115,17 @@ describe("checkValidity, screened", () => {
 			["no member for a spent label", { ...p, asp: { ...p.asp!, members: p.asp!.members.slice(0, 1) } }, "S1_ASP_LABELS"],
 			["a member for a label nothing spends", { ...r, asp: { ...asp, members: [...asp.members, w.member(3n)] } }, "S1_ASP_LABELS"],
 			["a spent label's member twice", { ...r, asp: { ...asp, members: [...asp.members, ...asp.members] } }, "S1_ASP_LABELS"],
+			// As many members as spent labels, so only the labels themselves tell them apart.
+			[
+				"another listed label's member in place of the spent one's",
+				{ ...r, asp: { ...asp, members: [w.member(3n)] } },
+				"S1_ASP_LABELS",
+			],
+			[
+				"one spent label's member twice in place of the other's",
+				{ ...p, asp: { ...p.asp!, members: [p.asp!.members[0]!, p.asp!.members[0]!] } },
+				"S1_ASP_LABELS",
+			],
 			[
 				"unbalanced, under a record another key signed",
 				{ ...signedBy(seededSigner("pp.fixture.asp.other.v1").sign(digestOf(w, binding))), outputs: r.outputs.slice(1) },

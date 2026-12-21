@@ -91,6 +91,8 @@ export type RagequitChange = {
 	coLabel?: bigint
 	/** The token class the deployment's hub names; a synthetic one by default. */
 	tokenClass?: Fr
+	/** The rollup version the deployment's link names; 1 by default. */
+	rollupVersion?: bigint
 }
 
 /** A `private_balances` note's siloed hash, through the client's own derivation. */
@@ -216,7 +218,7 @@ const spentAt = (change: RagequitChange, landed: bigint): bigint => (change.inAn
  * blocks 2 to 4 and whose L1→L2 tree also holds the factory's registration of the token.
  */
 export async function spendChain(classes: Classes, change: RagequitChange = {}) {
-	const { core, hubArgs, hubPreimage, aspRegistryPreimage } = await deployment(classes, change.tokenClass)
+	const { core, hubArgs, hubPreimage, aspRegistryPreimage } = await deployment(classes, change.tokenClass, change.rollupVersion)
 	const token = AztecAddress.fromStringUnsafe(core.token)
 	const { owner, nhkM, siloed, fields } = await ownedNote(0, 0x5eedn, token)
 	const co = change.coOwner ? await ownedNote(change.coAccount ?? 1, 0xc0n, token, change.coLabel) : undefined

@@ -169,6 +169,7 @@ describe("checkValidity, claims", () => {
 		const cases: [string, ValidityRequestV1, string][] = [
 			["a ragequit of claims", { ...r, kind: "ragequit" }, "S1_KIND_PARTS"],
 			["a screened request", { ...r, kind: "screened" }, "S1_KIND_PARTS"],
+			["a kind the parts table inherits", { ...r, kind: "toString" as ValidityRequestV1["kind"] }, "S1_KIND_PARTS"],
 			["no claim", { ...r, claims: [], outputs: [] }, "S1_KIND_PARTS"],
 			["a spend beside the claims", spendBeside, "S1_KIND_PARTS"],
 			["an exit beside the claims", { ...r, exits: [exit] }, "S1_KIND_PARTS"],

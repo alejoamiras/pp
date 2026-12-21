@@ -99,7 +99,7 @@ export async function preimageAddress(selector: FunctionSelector, p: InstancePre
  * The registry, the hub for `FACTORY` that names it and the token the hub derives for `ERC20`, at the addresses the
  * compiled classes give. The registry's class is no compiled one: the link check reads its arguments, not its class.
  */
-export async function deployment(classes: Classes, tokenClass: Fr = TOKEN_CLASS) {
+export async function deployment(classes: Classes, tokenClass: Fr = TOKEN_CLASS, rollupVersion = 1n) {
 	const aspRegistryPreimage: InstancePreimage = {
 		salt: new Fr(0x5e6n),
 		deployer: AztecAddress.fromFieldUnsafe(new Fr(0xad0n)),
@@ -126,7 +126,7 @@ export async function deployment(classes: Classes, tokenClass: Fr = TOKEN_CLASS)
 	})
 	const core: LinkCore = {
 		chainId: 31337n,
-		rollupVersion: 1n,
+		rollupVersion,
 		teeRegistry: "0x7e00000000000000000000000000000000000007",
 		teeL2Recipient: `0x${"11".repeat(32)}`,
 		hub: hub.address.toString() as Hex,

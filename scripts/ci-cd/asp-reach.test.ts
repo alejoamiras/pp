@@ -1,20 +1,40 @@
 import { describe, expect, test } from "bun:test"
-import { fakeRepo, liveRepo, type Repo, reached, SOURCE, TEST } from "./import-graph"
+import { edgesOf, fakeRepo, liveRepo, type Repo, reached, SOURCE, TEST } from "./import-graph"
 
 /**
  * A ragequit never consults the ASP: no source of the policy or the enclave runtime loads the ASP module, directly or
- * through another file, except through a gateway named here. A gateway calls the module only on the screened path of
- * S1, and a run-time test shows that a ragequit or a claim makes no call into it.
+ * through another file, except through a gateway named here. Each gateway has one importer, which calls it only on the
+ * screened path of S1 and exports only the names listed for it, so nothing of the gateway passes on. A run-time test
+ * (`packages/tee-policy/src/asp-calls.test.ts`) shows that a ragequit, a claim or a settle makes no call into it.
  */
 const ASP = "packages/tee-policy/src/asp.ts"
-export const ASP_CALLERS: readonly string[] = ["packages/tee-policy/src/screened.ts"]
+export const GATEWAYS: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+	"packages/tee-policy/src/screened.ts": { "packages/tee-policy/src/validity.ts": ["checkValidity"] },
+}
 const ROOTS = ["packages/tee-policy/src/", "packages/tee-enclave/src/"]
+const scanner = new Bun.Transpiler({ loader: "ts" })
 
-export function aspReachers(repo: Repo, callers: readonly string[] = ASP_CALLERS): string[] {
-	return repo.sources
-		.filter((f) => ROOTS.some((r) => f.startsWith(r)) && SOURCE.test(f) && !TEST.test(f) && f !== ASP && !callers.includes(f))
+const runtimeSources = (repo: Repo) => repo.sources.filter((f) => ROOTS.some((r) => f.startsWith(r)) && SOURCE.test(f) && !TEST.test(f))
+
+export function aspReachers(repo: Repo, callers: readonly string[] = Object.keys(GATEWAYS)): string[] {
+	return runtimeSources(repo)
+		.filter((f) => f !== ASP && !callers.includes(f))
 		.filter((f) => reached(repo, f, { stopAt: callers }).has(ASP))
 		.map((f) => `${f} loads ${ASP}`)
+}
+
+/** Each source that imports a gateway it is not named for, and each named importer whose exports are not its list. */
+export function gatewayLeaks(repo: Repo, gateways: typeof GATEWAYS = GATEWAYS): string[] {
+	return Object.entries(gateways).flatMap(([gateway, importers]) => {
+		const named = Object.keys(importers)
+		const strays = runtimeSources(repo)
+			.filter((f) => !named.includes(f) && edgesOf(repo, f).some((e) => e.target === gateway))
+			.map((f) => `${f} imports ${gateway}, which only ${named.join(", ")} may`)
+		const passed = Object.entries(importers)
+			.filter(([f, names]) => scanner.scan(repo.read(f)).exports.sort().join() !== [...names].sort().join())
+			.map(([f, names]) => `${f} exports more than ${names.join(", ")}`)
+		return [...strays, ...passed]
+	})
 }
 
 describe("the ASP module's reach", () => {
@@ -48,5 +68,38 @@ describe("the ASP module's reach", () => {
 
 	test("in the live repository, no policy or enclave source loads it but through a gateway", () => {
 		expect(aspReachers(liveRepo())).toEqual([])
+	})
+})
+
+describe("a gateway's importers", () => {
+	const VIA = "packages/tee-policy/src/via.ts"
+	const CHECK = "packages/tee-policy/src/check.ts"
+	const gateways = { [VIA]: { [CHECK]: ["checkAll"] } }
+	const repo = (check: string, settle: string) =>
+		fakeRepo({
+			"packages/tee-policy/package.json": JSON.stringify({ name: "@pp/tee-policy" }),
+			"packages/tee-policy/src/asp.ts": "export const aspCall = 1",
+			[VIA]: `import { aspCall } from "./asp"\nexport const viaCall = aspCall`,
+			[CHECK]: check,
+			"packages/tee-policy/src/via.test.ts": `import { viaCall } from "./via"\nexport { viaCall }`,
+			"packages/tee-policy/src/settle.ts": settle,
+		})
+	const guarded = `import { viaCall } from "./via"\nexport const checkAll = (screened: boolean) => screened && viaCall`
+
+	test("names a source that imports a gateway it is not named for, and a named one that passes the gateway on", () => {
+		expect(gatewayLeaks(repo(guarded, `import { checkAll } from "./check"\nexport const s = checkAll`), gateways)).toEqual([])
+		expect(gatewayLeaks(repo(guarded, `import { viaCall } from "./via"\nexport const s = viaCall`), gateways)).toEqual([
+			`packages/tee-policy/src/settle.ts imports ${VIA}, which only ${CHECK} may`,
+		])
+		const reexports = [
+			`${guarded}\nexport { viaCall } from "./via"`,
+			`import { viaCall as checked } from "./via"\nexport const checkAll = 1\nexport { checked }`,
+		]
+		for (const check of reexports)
+			expect(gatewayLeaks(repo(check, `import { checked } from "./check"\nexport const s = checked`), gateways)).toHaveLength(1)
+	})
+
+	test("in the live repository, only the screened path's one caller imports the gateway, and passes nothing of it on", () => {
+		expect(gatewayLeaks(liveRepo())).toEqual([])
 	})
 })

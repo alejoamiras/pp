@@ -1,6 +1,7 @@
 /**
- * A synthetic screened request on `spendChain`'s chain: a transfer, or a pair exit, of fixture account 0's notes, with a
- * record the deployment's ASP key signed shortly before the anchor and each spent label's path to that record's root.
+ * A synthetic screened request on `spendChain`'s chain: a transfer, a one-part exit or a pair exit of fixture account
+ * 0's notes, with a record the deployment's ASP key signed shortly before the anchor and each spent label's path to that
+ * record's root.
  */
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
@@ -25,8 +26,11 @@ const BIRTH = buildLeanImt([11n, 12n].map(aspLeaf))
 
 /** What a test changes in the world before the request is built from it; everything else is the one coherent default. */
 export type ScreenedChange = RagequitChange & {
-	/** A transfer of `AMOUNT` to fixture account 1 by default; a pair exit spends `AMOUNT` and `SECOND_AMOUNT` of two labels. */
-	shape?: "transfer" | "pairExit"
+	/**
+	 * A transfer of `AMOUNT` to fixture account 1 by default; a one-part exit pays `AMOUNT` of the world's label, and a
+	 * pair exit `AMOUNT` and `SECOND_AMOUNT` of two labels.
+	 */
+	shape?: "transfer" | "oneExit" | "pairExit"
 	/** The record's pool list; the world's labels between two others by default. */
 	pool?: bigint[]
 	/** Seconds from the record's signing to the anchor; 60 by default. */
@@ -88,6 +92,10 @@ async function partsOf(c: SpendChain, shape: ScreenedChange["shape"]) {
 		value: c.fields.value - spent,
 		randomness: new Fr(randomness),
 	})
+	if (shape === "oneExit") {
+		const exits: ExitEntry[] = [{ kind: "screened", payee: PAYEE, parts: [{ label: c.fields.label, amount: AMOUNT }] }]
+		return { spends: [first], outputs: [change(c.fields.label, AMOUNT, 0xc4a6en)], exits, uniques: [c.unique] }
+	}
 	if (shape !== "pairExit") {
 		const to = (await accountAddress(1)).address
 		const outputs = [
@@ -113,7 +121,8 @@ async function partsOf(c: SpendChain, shape: ScreenedChange["shape"]) {
 
 /**
  * `spendChain`'s world, its hub naming the listed token class unless `change` names another, with `request` a screened transfer of `AMOUNT` to fixture account 1, the change back to the
- * owner; or, for `pairExit`, one exit message to `PAYEE` of `AMOUNT` under the world's label and `SECOND_AMOUNT` under
+ * owner; for `oneExit`, one exit message to `PAYEE` of `AMOUNT` under the world's label, its change back to the owner;
+ * or, for `pairExit`, one exit message to `PAYEE` of `AMOUNT` under the world's label and `SECOND_AMOUNT` under
  * `SECOND_LABEL`, each label's change back to the owner. `asp` holds the signed record and one member for each label.
  */
 export async function screenedWorld(classes: Classes, change: ScreenedChange = {}) {

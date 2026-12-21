@@ -381,7 +381,7 @@ describe("screenedValidityRequest", () => {
 		}
 	})
 
-	it("refuses an exit whose message the simulation does not send, one not screened, or one of no part, before the policy", async () => {
+	it("refuses an exit whose message the simulation does not send, one not screened, or one with no part or a part of 0, before the policy", async () => {
 		const w = await ragequitWorld(CLASSES)
 		const spend = w.request.spends[0]!
 		const outputs: CreatedNote[] = [{ ...w.request.outputs[0]!, value: 15n }]
@@ -395,7 +395,16 @@ describe("screenedValidityRequest", () => {
 			["a message for another amount", screened(25n), sent(24n)],
 			["no message", screened(25n), []],
 			["a ragequit's exit, its message the screened one", { ...screened(25n), kind: "ragequit" }, sent(25n)],
-			["an exit of no part, its message for 0", screened(0n, []), sent(0n)],
+			// The helper drops a message whose content throws, so a message for 0 is written as its content.
+			["an exit of no part, its message for 0", screened(0n, []), [() => 0n]],
+			[
+				"a pair one of whose parts is 0, its message for the sum",
+				screened(0n, [
+					{ label: spend.label, amount: 0n },
+					{ label: spend.label, amount: 25n },
+				]),
+				sent(25n),
+			],
 		]
 		const codes = await Promise.all(cases.map(([, exit, messages]) => codeOf(build(w, { outputs, exits: [exit], messages }))))
 		expect(Object.fromEntries(cases.map(([name], i) => [name, codes[i]]))).toEqual(

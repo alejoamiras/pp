@@ -57,9 +57,9 @@ const PARTS_FIT: Record<ValidityRequestV1["kind"], (r: ValidityRequestV1) => boo
 	screened: (r) => r.spends.length > 0 && r.claims.length === 0 && r.exits.every((e) => e.kind === "screened") && r.asp !== undefined,
 }
 
-/** Refuses a request whose parts do not fit its kind. */
+/** Refuses a request whose parts do not fit its kind, or whose kind only `Object.prototype` names. */
 function checkKind(req: ValidityRequestV1): void {
-	if (!PARTS_FIT[req.kind]?.(req)) refuse("S1_KIND_PARTS")
+	if (!Object.hasOwn(PARTS_FIT, req.kind) || !PARTS_FIT[req.kind](req)) refuse("S1_KIND_PARTS")
 }
 
 /** Each spend's nullifier, once its binder and its provenance hold, spend by spend in order. */
