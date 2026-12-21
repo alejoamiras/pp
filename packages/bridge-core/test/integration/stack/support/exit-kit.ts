@@ -147,12 +147,11 @@ export function kitOn(m: Stack, dev: () => Device, timings: Record<string, numbe
 	const client = (): BridgeClient => clientWith(localCosigner(m))
 
 	/**
-	 * One owner's deposit of `deposit`, bridged as `values` to `to`, which must already be deployed, or else to one fresh
-	 * account, each bridge spending the change of the one before, so every bridged note carries the deposit's label.
-	 * Returns once every bridge is claimable and, for a fresh account, once it is deployed, sponsored.
+	 * `o`'s first note, bridged as `values` to `to`, which must already be deployed, or else to one fresh account, each
+	 * bridge spending the change of the one before, so every bridged note carries that note's label. Returns once every
+	 * bridge is claimable and, for a fresh account, once it is deployed, sponsored.
 	 */
-	async function bridged(deposit: bigint, values: readonly bigint[], to?: Account) {
-		const o: Owner = await owner(m, seed, [deposit])
+	async function bridgedFrom(o: Owner, values: readonly bigint[], to?: Account) {
 		const session: BridgeSession = await sessionOf(m, o)
 		const c = client()
 		const holder: Account = to ?? (await account(dev()))
@@ -169,6 +168,10 @@ export function kitOn(m: Stack, dev: () => Device, timings: Record<string, numbe
 		if (!to) await holder.deploy()
 		return { o, session, client: c, holder, receipts, label: o.notes[0]!.label }
 	}
+
+	/** One owner's deposit of `deposit`, bridged as `bridgedFrom` bridges it. */
+	const bridged = async (deposit: bigint, values: readonly bigint[], to?: Account) =>
+		bridgedFrom(await owner(m, seed, [deposit]), values, to)
 
 	/** `bridged`'s notes, all claimed in one sponsored transaction. */
 	async function claimed(deposit: bigint, values: readonly bigint[]) {
@@ -236,6 +239,7 @@ export function kitOn(m: Stack, dev: () => Device, timings: Record<string, numbe
 		client,
 		clientWith,
 		bridged,
+		bridgedFrom,
 		claimed,
 		ragequit,
 		until,

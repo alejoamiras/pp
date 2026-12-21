@@ -2,18 +2,22 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { readRootRecord } from "@pp/label-paths"
 import type { Hex } from "viem"
-import { afterAll, describe, expect, it } from "vitest"
+import { afterAll, describe, expect, it, type TestContext } from "vitest"
 import { SANDBOX_ACTOR_SECRET } from "../../../scripts/sandbox/l2"
 import { aspRootRegistryArtifact } from "../../../src/asp-registry-artifact"
 import { type Cosign, type ExitProof, settleData } from "../../../src/client/exits-chain"
 import { discoveryPinFor, discoveryPinOf, pinDiscovery } from "../../../src/client/discovery-pin"
 import { callPayload, sponsored } from "../../../src/client/payload"
+import { prepareBridgeSpend } from "../../../src/client/prepare"
 import { settleRequestFor } from "../../../src/client/settle-request"
+import type { BridgeClient } from "../../../src/client/bridge-client"
 import type { ExitTicket } from "../../../src/client/types"
-import { type Account, account, device, labelRows, send, sender } from "./support/actors"
-import { exitKit, freshPayee, oneTransaction } from "./support/exit-kit"
+import { type Account, account, type Device, device, labelRows, type Owner, owner, send, sender, sessionOf } from "./support/actors"
+import { exitKit, freshPayee, kitOn, oneTransaction } from "./support/exit-kit"
+import { freshGeneration } from "./support/fresh-generation"
 import {
 	type Answer,
+	claimBridgedWithS1,
 	claimedWithS1,
 	exitS1Signer,
 	linkOn,
@@ -24,6 +28,7 @@ import {
 	type StoredNote,
 	startPolicySigner,
 } from "./support/policy-kit"
+import type { AttachedStack } from "./support/stack"
 
 const k = exitKit("policy-recovery")
 const signers: PolicySigner[] = []
@@ -83,6 +88,30 @@ async function setPoster(next: Hex): Promise<void> {
 /** `notes` as label, value and creating transaction, in one order. */
 const byCreation = (notes: readonly StoredNote[]) =>
 	notes.map((s) => `${s.note.label.toString()} ${s.note.value} ${s.t0.toString()}`).sort()
+
+type Kit = ReturnType<typeof kitOn>
+
+/** A device on `m` that the case stops when it finishes, even a case Vitest abandoned at its timeout. */
+async function caseDevice(m: AttachedStack, name: string, t: Pick<TestContext, "onTestFinished" | "signal">): Promise<Device> {
+	// A body Vitest abandoned at its timeout opens no device: one opened after the finish hooks ran would never stop.
+	t.signal.throwIfAborted()
+	const opening = device(m, name)
+	// Registered before the first await, so a timeout while it opens still stops it once it is up.
+	t.onTestFinished(async () => (await opening.catch(() => undefined))?.stop())
+	const d = await opening
+	t.signal.throwIfAborted()
+	return d
+}
+
+/** `t`, once ready, co-signed by `signer` and settled at its own leaf on `on`'s generation; its status after. */
+async function settledOn(on: Kit, client: BridgeClient, signer: PolicySigner, t: ExitTicket) {
+	const c = await on.settleContext()
+	await on.until(client, t, "ready")
+	const proof = (await on.witness(t))!
+	const cosign = cosigned(await signer.cosignSettleOnceFinal(await settleRequestFor(c, t, proof.at)), "the exit")
+	expect(await settle(c, t, proof, cosign)).toBe("success")
+	return client.exitStatus(t)
+}
 
 /** Waits for the process group `pid` leads to be gone. */
 async function groupEnds(pid: number): Promise<void> {
@@ -261,6 +290,80 @@ describe("the policy signer's recovery, out of process", () => {
 		})
 	})
 
-	it.todo("TR5 across two generations, a pending claim, an authorized note and an outstanding ticket each finish on the first")
-	it.todo("TR6 an unshield in the new generation, whose public exit is refused")
+	// Both generations are fresh, so the stack's own stays open for whatever attaches to it next.
+	it("TR5 with one generation's entries paused, a pending claim, an authorized note and an outstanding ticket each finish there with their amounts; the payout, refused re-entry there, re-enters a second generation under a fresh deposit label and exits", {
+		// Five minutes on a fast host: the suite's ten leave a slower runner no margin.
+		timeout: 900_000,
+	}, async (t) => {
+		await k.timed("TR5", async () => {
+			const g1 = await freshGeneration(k.m)
+			const g2 = await freshGeneration(k.m)
+			const dev1 = await caseDevice(g1.m, "policy-recovery-g1", t)
+			const dev2 = await caseDevice(g2.m, "policy-recovery-g2", t)
+			const [on1, on2] = [kitOn(g1.m, () => dev1), kitOn(g2.m, () => dev2)]
+			const first = await kept(policySigner(g1.m))
+			const second = await kept(policySigner(g2.m))
+			// Every first-generation exit pays this pool account, which then deposits the payout.
+			const back = await owner(k.m, k.seed, [], { registered: false })
+
+			// One deposit bridged three times: two claimed with their S1 and one left pending.
+			const b = await on1.bridged(100n, [30n, 20n, 20n])
+			const { holder, label, client } = b
+			const held = await claimBridgedWithS1(on1, first, { ...b, receipts: b.receipts.slice(0, 2) })
+			const outstanding = await ragequitWithS1(on1, first, { holder, notes: held.notes, label, payee: back.address, amounts: [30n] })
+
+			expect(await g1.pause()).toMatchObject({ wasPaused: false })
+
+			const pending = await claimBridgedWithS1(on1, first, { ...b, receipts: b.receipts.slice(2) })
+			expect(await labelRows(dev1, holder.address)).toEqual([[label, 40n]])
+			const authorized = await ragequitWithS1(on1, first, {
+				holder,
+				notes: [...outstanding.notes, ...pending.notes],
+				label,
+				payee: back.address,
+				amounts: [20n, 20n],
+			})
+			let paid = 0n
+			for (const ticket of [...outstanding.tickets, ...authorized.tickets]) {
+				expect(await settledOn(on1, client, first, ticket)).toBe("settled")
+				paid += ticket.amount
+				expect(await k.balanceOf(back.address)).toBe(paid)
+			}
+			expect(paid).toBe(70n)
+
+			await back.register()
+			const fresh = await back.deposit(70n)
+			expect(fresh.label).not.toBe(label)
+			await k.seed.approveLabel(fresh.label)
+			const payout: Owner = { ...back, notes: [{ ...fresh, value: 70n }] }
+			// The paused generation's portal refuses the bridge in simulation, before any write.
+			const session = await sessionOf(g1.m, payout)
+			const refused = on1.client()
+			await refused.preflight({ recipient: holder.address, wallet: dev1.wallet })
+			const spend = await prepareBridgeSpend(session, {
+				note: fresh.commitment,
+				amount: 70n,
+				portal: g1.m.bridge.portal,
+				recipient: holder.address,
+			})
+			await expect(refused.submit(spend, await sender(k.m), session)).rejects.toMatchObject({
+				code: "SIMULATION_REVERTED",
+				revert: "EntriesPaused",
+			})
+
+			const into = await on2.bridgedFrom(payout, [70n])
+			const entered = await claimBridgedWithS1(on2, second, into)
+			expect(entered.notes.map((s) => [s.note.label.toBigInt(), s.note.value])).toEqual([[fresh.label, 70n]])
+			const payee = freshPayee()
+			const exit = await ragequitWithS1(on2, second, {
+				holder: into.holder,
+				notes: entered.notes,
+				label: fresh.label,
+				payee,
+				amounts: [70n],
+			})
+			expect(await settledOn(on2, into.client, second, exit.tickets[0]!)).toBe("settled")
+			expect(await k.balanceOf(payee)).toBe(70n)
+		})
+	})
 })

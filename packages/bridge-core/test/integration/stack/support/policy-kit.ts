@@ -236,12 +236,18 @@ async function claimTx(k: Kit, signer: ValiditySigner, b: Omit<Bridged, "receipt
 }
 
 /**
- * `k.bridged`'s notes, to `to` or a fresh account, claimed in transactions of up to three claims, each publishing
- * `signer`'s S1 for it. Each simulation's outputs must be its request's (claim i mints output i under the transaction's
- * seed), or the case fails.
+ * `k.bridged`'s notes, to `to` or a fresh account, claimed as {@link claimBridgedWithS1} claims them.
  */
 export async function claimedWithS1(k: Kit, signer: ValiditySigner, deposit: bigint, values: readonly bigint[], to?: Account) {
-	const { receipts, ...rest } = await k.bridged(deposit, values, to)
+	return claimBridgedWithS1(k, signer, await k.bridged(deposit, values, to))
+}
+
+/**
+ * `b`'s receipts claimed in transactions of up to three claims, each publishing `signer`'s S1 for it. Each simulation's
+ * outputs must be its request's (claim i mints output i under the transaction's seed), or the case fails.
+ */
+export async function claimBridgedWithS1(k: Kit, signer: ValiditySigner, b: Bridged) {
+	const { receipts, ...rest } = b
 	const txs: Awaited<ReturnType<typeof claimTx>>[] = []
 	for (let i = 0; i < receipts.length; i += CALLS_PER_TX) txs.push(await claimTx(k, signer, rest, receipts.slice(i, i + CALLS_PER_TX)))
 	return { ...rest, link: txs[0]!.link, txs, notes: txs.flatMap((t) => t.notes) }

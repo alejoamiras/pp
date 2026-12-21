@@ -36,7 +36,9 @@ export async function freshGeneration(stack: AttachedStack): Promise<FreshGenera
 	const key = toHex(anvilAccount(await fundedIndex(stack)).getHdKey().privateKey as Uint8Array) as Hex
 	const chain = { l1Rpc: stack.l1Rpc, aztecNode: stack.aztecNode, deployerKey: key }
 	const teeRegistry = await deployLocalTeeRegistry(chain)
-	const [poster, birthIntake] = [AztecAddress.random(), AztecAddress.random()].map((a) => a.toString().toLowerCase() as Hex) as [Hex, Hex]
+	const [poster, birthIntake] = (await Promise.all([AztecAddress.random(), AztecAddress.random()])).map(
+		(a) => a.toString().toLowerCase() as Hex,
+	) as [Hex, Hex]
 	const dir = scratch("fresh-generation")
 	let u: UnopenedBridge | undefined
 	let block: UnopenedBridge["block"]
