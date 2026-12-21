@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest"
 import type { AztecAddress, BridgeRecordView, PoolNoteView } from "./stack-types"
 import { BridgeFailure } from "./errors"
 import type { L1TxState, Session } from "./ports"
-import { priorAttempt, readPool, reconcile } from "./reconcile"
+import { checkAttempt, priorAttempt, readPool, reconcile } from "./reconcile"
 
 const RECIPIENT = `0x${"1c".repeat(32)}` as AztecAddress
 const note = (commitment: bigint): PoolNoteView => ({
@@ -105,6 +105,13 @@ describe("a record read as gone through, unread", () => {
 		const pool = await readPool(session([unread], [{ ...note(11n), status: "spent" }]), [])
 		expect([[...pool.inFlight.keys()], pool.noteOf.get("unread")?.commitment]).toEqual([[11n], 11n])
 		expect(await priorAttempt(session([unread], [note(11n)]), 11n)).toMatchObject({ kind: "closed", record: { id: "unread" } })
+	})
+
+	test("Check again and a Submit's prior reading take its bridge once recover sees the event", async () => {
+		const unread = record("unread", 1n, { l1TxHash: hash(1), step: { error: "MINED_UNREAD" } })
+		const seen = record("unread", 1n, { l1TxHash: hash(1), step: "mined" })
+		const s = session([unread], [note(11n)], [seen])
+		expect([await checkAttempt(s, 11n, RECIPIENT), await priorAttempt(s, 11n)]).toEqual(Array(2).fill({ kind: "bridge", record: seen }))
 	})
 })
 

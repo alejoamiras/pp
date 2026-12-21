@@ -1122,6 +1122,36 @@ describe("a bridge of several notes that did not all go through", () => {
 		expect(within(alert).queryByText(UNCERTAIN_WORST_CASE)).toBeNull()
 	})
 
+	test("a batch stopped by one note's earlier transaction names it, and offers no Send again while no note holds it", async () => {
+		const l1TxHash = `0x${"ab".repeat(32)}` as const
+		let reads = true
+		const patch = sessionWith((session) => {
+			const batch = session.batch as NonNullable<Session["batch"]>
+			return {
+				async records() {
+					if (!reads) throw new BridgeFailure("RPC_FAILED")
+					return session.records()
+				},
+				batch: {
+					...batch,
+					async submit() {
+						reads = false
+						throw new BridgeFailure("MINED_UNREAD", { l1TxHash })
+					},
+				},
+			}
+		})
+		const app = await home(storeWith(B60), patch)
+		await openMain(app, "160")
+		await submit(app)
+		const alert = await screen.findByRole("alert")
+		await within(alert).findByText(messageOf("MINED_UNREAD"))
+		within(alert).getByText(l1TxHash)
+		expect(within(alert).getAllByRole("button", { name: "Check again" })).toHaveLength(2)
+		expect(within(alert).queryByRole("button", { name: "Send again" })).toBeNull()
+		expect(within(alert).queryByText(UNCERTAIN_WORST_CASE)).toBeNull()
+	})
+
 	test("an unconfirmed note's Send again refused before it starts opens that note's uncertain stop, the refusal below it", async () => {
 		const app = await home(storeWith(B60))
 		await openMain(app, "160")

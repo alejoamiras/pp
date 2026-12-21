@@ -130,29 +130,36 @@ async function readOpen(session: Session, r: BridgeRecordView, unspent: boolean)
 	return { kind: classify(verified(r, seen), tx, unspent), record: seen ?? r }
 }
 
+/** A record read as gone through, unread, as `reconcile` reads it: its bridge once `recover` sees the event, else `closed`. */
+async function readUnread(session: Session, r: BridgeRecordView, unspent: boolean): Promise<Found> {
+	const seen = (await session.recover(r.recipient)).find((x) => x.id === r.id)
+	return seen ? { kind: "bridge", record: seen } : { kind: "closed", record: r, unspent }
+}
+
 /**
  * The note's open journal record, read against the chain exactly as `reconcile` reads it; else its record
- * read as gone through, unread, as `closed`; `null` when it has neither.
+ * read as gone through, unread, as `readUnread` reads it; `null` when it has neither.
  */
 export async function priorAttempt(session: Session, commitment: bigint): Promise<Found | null> {
 	const { mine, unspent } = await journalOf(session, commitment)
 	const r = mine.find(isOpen)
 	if (r) return readOpen(session, r, unspent)
 	const unread = mine.find(isUnread)
-	return unread ? { kind: "closed", record: unread, unspent } : null
+	return unread ? readUnread(session, unread, unspent) : null
 }
 
 /**
  * Check again's reading, which sends nothing: the open record as `priorAttempt` reads it; else the
- * note's last record (a revert, say); else, with none left (a journal cleared elsewhere), `recover` for
- * `recipient` and the note, as `classify` reads a record with no hash.
+ * note's last record (a revert, say; one read gone through, unread, as `readUnread` reads it); else, with
+ * none left (a journal cleared elsewhere), `recover` for `recipient` and the note, as `classify` reads a
+ * record with no hash.
  */
 export async function checkAttempt(session: Session, commitment: bigint, recipient: AztecAddress): Promise<Found> {
 	const { nullifier, mine, unspent } = await journalOf(session, commitment)
 	const open = mine.find(isOpen)
 	if (open) return readOpen(session, open, unspent)
 	const last = mine.at(-1)
-	if (last) return { kind: "closed", record: last, unspent }
+	if (last) return isUnread(last) ? readUnread(session, last, unspent) : { kind: "closed", record: last, unspent }
 	const seen = (await session.recover(recipient)).find((x) => x.nullifier === nullifier)
 	if (seen) return { kind: "bridge", record: seen }
 	return { kind: unspent ? "uncertain" : "consumed" }

@@ -482,14 +482,12 @@ const PRIOR_CODES: Record<Exclude<PriorKind, "bridge">, UiCode> = {
 	consumed: "CONSUMED_ELSEWHERE",
 }
 
-/** Holds a note whose record core read as gone through, unread, as one still pending is held. */
-function holdUnread(st: State, record: BridgeRecordView, note: bigint): void {
-	if (isUnread(record)) remember(st, "MINED_UNREAD", note)
-}
+/** Holds a note whose transaction went through, its result unread, as one still pending is held. */
+const holdMined = (st: State, note: bigint) => remember(st, "MINED_UNREAD", note)
 
 /** What the journal and the chain show for a note, on screen: a record as it stands, or why nothing may send. */
 function foundEvent(st: State, found: Found, note: bigint): BridgeEvent {
-	if (found.kind === "closed") holdUnread(st, found.record, note)
+	if (found.kind === "closed" && isUnread(found.record)) holdMined(st, note)
 	if (found.kind === "bridge" || found.kind === "closed") return { type: "record", record: found.record }
 	const code = PRIOR_CODES[found.kind]
 	remember(st, code, note)
@@ -871,25 +869,28 @@ function pickOf(o: BatchOutcome): PickPatch {
 	return { note, state: PICK_STATES[kind], ...rest }
 }
 
-const hashOf = (r: BridgeRecordView) => (r.l1TxHash ? { l1TxHash: r.l1TxHash } : {})
+const hashOf = (r: { l1TxHash?: Hash | undefined }) => (r.l1TxHash ? { l1TxHash: r.l1TxHash } : {})
 
-/** A note's last record when none is open: claimed, reverted (the note is free), consumed elsewhere, went through unread, or not placed. */
+/** A note's last record when none is open: claimed, reverted (the note is free), consumed elsewhere, or not placed. */
 function closedPick(record: BridgeRecordView, note: bigint): PickPatch {
 	if (record.step === "claimed") return { note, state: "claimed", record }
 	const error = typeof record.step === "object" ? record.step.error : null
 	if (error === "REVERTED") return { note, state: "open", code: "REVERTED", record }
 	if (error === "CONSUMED_ELSEWHERE") return { note, state: "closed", code: "CONSUMED_ELSEWHERE", record }
-	if (error === "MINED_UNREAD") return { note, state: "unconfirmed", code: "MINED_UNREAD", record, ...hashOf(record) }
 	return { note, state: "unconfirmed", code: "UNKNOWN", record }
+}
+
+/** The one way a pick comes to read gone through, its result unread: Check again only, and its note held. */
+function held(st: State, note: bigint, l1TxHash: Hash | undefined, record?: BridgeRecordView): PickPatch {
+	holdMined(st, note)
+	return { note, state: "unconfirmed", code: "MINED_UNREAD", ...hashOf({ l1TxHash }), ...(record ? { record } : {}) }
 }
 
 /** A pick as the journal and the chain show its note. */
 function foundPick(st: State, found: Found, note: bigint): PickPatch {
 	if (found.kind === "bridge") return { note, state: "bridged", record: found.record, claim: "waiting" }
-	if (found.kind === "closed") {
-		holdUnread(st, found.record, note)
-		return closedPick(found.record, note)
-	}
+	if (found.kind === "closed")
+		return isUnread(found.record) ? held(st, note, found.record.l1TxHash, found.record) : closedPick(found.record, note)
 	const code = PRIOR_CODES[found.kind]
 	remember(st, code, note)
 	const record = "record" in found ? (found.record as BridgeRecordView) : undefined
@@ -910,17 +911,33 @@ function afterThrow(st: State, found: Found, note: bigint, code: UiCode): PickPa
 	return found.kind === "closed" && found.unspent ? { ...patch, ...why } : foundPick(st, { kind: "consumed" }, note)
 }
 
-/** Whether a reading shows anything of the note: a record, the bridge's event, or a hash pending at the RPC. */
-const shows = (found: Found) => found.kind !== "uncertain" && found.kind !== "consumed"
+const sameTx = (a: Hash | undefined, b: Hash | undefined) => a !== undefined && b !== undefined && a.toLowerCase() === b.toLowerCase()
 
-/** A pick whose transaction went through, its result not read yet: Check again only. */
-const wentThrough = (note: bigint, l1TxHash: Hash | undefined, record?: BridgeRecordView): PickPatch => ({
-	note,
-	state: "unconfirmed",
-	code: "MINED_UNREAD",
-	...(l1TxHash ? { l1TxHash } : {}),
-	...(record ? { record } : {}),
-})
+/** The record a reading carries: an open one's (`Prior`), a closed one's, or the bridge's. */
+const recordOf = (found: Found | null) => (found && "record" in found ? (found.record as BridgeRecordView) : undefined)
+
+/** What a reading decides for a pick held gone through with hash `h`; `null` leaves it held. */
+function minedEvidence(found: Found, h: Hash | undefined): "bridge" | "own" | null {
+	if (found.kind === "bridge") return "bridge"
+	const record = recordOf(found)
+	if (record?.step === "claimed") return "bridge"
+	// A hash still pending or mined, or a record still unread, tells nothing new of `h`.
+	const known = record !== undefined && found.kind !== "in-flight" && !isUnread(record)
+	return known && sameTx(record.l1TxHash, h) ? "own" : null
+}
+
+/**
+ * A pick held gone through, its result unread, read again (`found` null: the read failed). It moves only
+ * on the note's bridge, or on a record of its own transaction that says what became of it. A failed or
+ * empty reading, a pending hash, a record still unread, and a record of another transaction leave it held:
+ * the page cannot order attempts, so none of those outranks what it knows.
+ */
+function minedPick(st: State, pick: Pick<BatchPick, "note" | "l1TxHash" | "record">, found: Found | null): PickPatch {
+	const evidence = found && minedEvidence(found, pick.l1TxHash)
+	if (found && evidence) return { ...foundPick(st, found, pick.note), ...(evidence === "own" ? hashOf(pick) : {}) }
+	const seen = recordOf(found)
+	return held(st, pick.note, pick.l1TxHash ?? (seen && isUnread(seen) ? seen.l1TxHash : undefined), pick.record)
+}
 
 /**
  * A pick read again once verified bridged. With no record and no unclaimed bridge in that reading, or a
@@ -929,8 +946,7 @@ const wentThrough = (note: bigint, l1TxHash: Hash | undefined, record?: BridgeRe
  * read that missed the bridge's event.
  */
 function rereadPick(st: State, pick: BatchPick, found: Found): PickPatch {
-	// A transaction known to have gone through stays so until a record, an event or a pending hash shows more.
-	if (pick.code === "MINED_UNREAD" && !shows(found)) return wentThrough(pick.note, pick.l1TxHash, pick.record)
+	if (pick.code === "MINED_UNREAD") return minedPick(st, pick, found)
 	if (pick.state !== "bridged" || !pick.record) return foundPick(st, found, pick.note)
 	const unread: PickPatch = { note: pick.note, state: "bridged", record: pick.record, claim: "unread" }
 	if (found.kind === "consumed") return unread
@@ -947,20 +963,29 @@ function rereadPick(st: State, pick: BatchPick, found: Found): PickPatch {
  * (`UNCERTAIN`); a record whose restore failed keeps its hashless attempt; and the note may have bridged
  * another way (a copy of its proof, another device). So each note is read as Check again reads it,
  * `recover` included, and a record still open reads unconfirmed. `mined`: the run was one pick's and ended
- * `MINED_UNREAD`, so that pick went through, with this hash if it carried one.
+ * `MINED_UNREAD`, so that pick went through, with this hash if it carried one, and `minedPick` places it.
  */
 async function verifyPicks(st: State, attempts: readonly Attempt[], code: UiCode, mined?: { l1TxHash?: Hash }): Promise<PickPatch[]> {
 	return Promise.all(
 		attempts.map(async ({ note, recipient }): Promise<PickPatch> => {
-			try {
-				const found = await checkAttempt(st.deps.session, note, recipient)
-				return mined && !shows(found) ? wentThrough(note, mined.l1TxHash) : afterThrow(st, found, note, code)
-			} catch {
-				// The run may have sent this pick, and the read that would tell failed.
-				return mined ? wentThrough(note, mined.l1TxHash) : { note, state: "unconfirmed", code: "UNCERTAIN" }
-			}
+			const found = await checkAttempt(st.deps.session, note, recipient).catch(() => null)
+			if (mined) return minedPick(st, { note, ...hashOf(mined) }, found)
+			// The run may have sent this pick, and the read that would tell failed.
+			return found ? afterThrow(st, found, note, code) : { note, state: "unconfirmed", code: "UNCERTAIN" }
 		}),
 	)
+}
+
+/** A run that threw: its stop, then each pick as `verifyPicks` reads it. */
+async function afterRun(st: State, err: unknown, attempts: readonly Attempt[], run: RunState, emit: Dispatch, signal: AbortSignal) {
+	const first = attempts[0] as Attempt
+	const one = attempts.length === 1
+	// One pick's run names its note, so a code that holds a note holds that one.
+	const event = outcome(st, err, first, run, one ? first.note : null)
+	emit(event)
+	const code = event.type === "failed" ? event.failure.code : "WALLET_REJECTED"
+	const mined = one && event.type === "failed" && code === "MINED_UNREAD" ? event.failure : undefined
+	if (!signal.aborted) emit({ type: "batch-settled", picks: await verifyPicks(st, attempts, code, mined) })
 }
 
 /** Proves and sends `picks` as one run, then places each pick. The caller has checked the context and the notes. */
@@ -991,11 +1016,7 @@ async function runBatch(
 		emit({ type: "batch-settled", picks: outcomes.map(pickOf) })
 		return outcomes.flatMap((o) => (o.outcome === "bridged" ? [o.record] : []))
 	} catch (err) {
-		const event = outcome(st, err, first, run, null)
-		emit(event)
-		const code = event.type === "failed" ? event.failure.code : "WALLET_REJECTED"
-		const mined = attempts.length === 1 && event.type === "failed" && code === "MINED_UNREAD" ? event.failure : undefined
-		if (!signal.aborted) emit({ type: "batch-settled", picks: await verifyPicks(st, attempts, code, mined) })
+		await afterRun(st, err, attempts, run, emit, signal)
 		return []
 	} finally {
 		for (const p of picks) st.active.delete(p.note)

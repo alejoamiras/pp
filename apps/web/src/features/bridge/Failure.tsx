@@ -3,7 +3,7 @@ import { useApp } from "../../app/context"
 import { type BatchPick, type BatchRun, claimOut, type Failure, readyChunk } from "../../data/bridge-machine"
 import { CLAIMS_PER_TX } from "../../target"
 import { messageOf, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
-import { pickActions } from "../../data/model"
+import { pickActions, unattributed } from "../../data/model"
 import { parseAztecAddress } from "../../data/parse"
 import type { ScreenAction } from "../../data/screen"
 import { ActionButton, Amount, Callout, Facts, shortHex } from "../../ui"
@@ -160,9 +160,9 @@ const sendWait = (batch: BatchRun) => (claimOut(batch) ? CLAIM_OUT : "Wait until
  * bridge, while the screen's actions allow a retry: never beside a claim or a send of the batch,
  * whose answer its own screen would drop.
  */
-function PickActions({ pick, batch }: { pick: BatchPick; batch: BatchRun }) {
+function PickActions({ pick, batch, withheld }: { pick: BatchPick; batch: BatchRun; withheld: boolean }) {
 	const { bridge } = useApp()
-	const actions = pickActions(pick)
+	const actions = pickActions(pick, withheld)
 	if (!actions.includes("check")) return null
 	return (
 		<div className="flex flex-wrap gap-2">
@@ -222,8 +222,11 @@ function BatchActions({ batch }: { batch: BatchRun }) {
  */
 export function BatchFailure({ batch, failure }: { batch: BatchRun; failure: Failure | null }) {
 	const { bridge } = useApp()
-	const unsure = batch.picks.some((p) => pickActions(p).includes("retry"))
+	const withheld = unattributed(batch.picks, failure)
+	const unsure = batch.picks.some((p) => pickActions(p, withheld).includes("retry"))
 	const unread = failure?.code !== "MINED_UNREAD" && batch.picks.some((p) => p.code === "MINED_UNREAD")
+	// A pick that holds the stop's transaction shows its hash; otherwise the stop does.
+	const ownHash = batch.picks.some((p) => p.code === "MINED_UNREAD" && p.l1TxHash === failure?.l1TxHash)
 	return (
 		<Callout tone="bad" title={batchTitle(batch, failure)} role="alert">
 			{failure ? (
@@ -231,6 +234,7 @@ export function BatchFailure({ batch, failure }: { batch: BatchRun; failure: Fai
 					{messageOf(failure.code)}
 				</p>
 			) : null}
+			{failure && !ownHash ? <MinedTx code={failure.code} hash={failure.l1TxHash} /> : null}
 			<RevertLine reason={failure?.reason} />
 			{unread ? <p className="mt-1">{messageOf("MINED_UNREAD")}</p> : null}
 			{unsure ? (
@@ -240,7 +244,7 @@ export function BatchFailure({ batch, failure }: { batch: BatchRun; failure: Fai
 				</>
 			) : null}
 			<div className="mt-2">
-				<PickRows picks={batch.picks} extra={(p) => <PickActions pick={p} batch={batch} />} />
+				<PickRows picks={batch.picks} extra={(p) => <PickActions pick={p} batch={batch} withheld={withheld} />} />
 			</div>
 			<div className="mt-2" data-testid="batch-send-facts">
 				<SendFacts sender={bridge.subject?.shown?.account ?? null} recipient={batch.recipient} />

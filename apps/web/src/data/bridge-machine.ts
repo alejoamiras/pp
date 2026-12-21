@@ -294,9 +294,17 @@ function patched(b: BatchRun, patches: readonly PickPatch[]): BatchRun {
 const outlived = (b: BatchRun, patches: readonly PickPatch[]) =>
 	!b.running && (patches.some((p) => p.claim === "sending") || !b.picks.some(stalls))
 
+const holdsMined = (p: BatchPick) => p.code === "MINED_UNREAD"
+
+/** A stop saying a transaction went through describes the pick that held it, and goes once a reading releases the last one. */
+const released = (s: BridgeMachine, before: BatchRun, after: BatchRun) =>
+	s.failure?.code === "MINED_UNREAD" && before.picks.some(holdsMined) && !after.picks.some(holdsMined)
+
 function patchPicks(s: BridgeMachine, b: BatchRun, patches: readonly PickPatch[]): BridgeMachine {
 	const batch = patched(b, patches)
-	return s.failure && outlived(batch, patches) ? { ...s, step: "preparing", phase: "idle", failure: null, batch } : { ...s, batch }
+	return s.failure && (outlived(batch, patches) || released(s, b, batch))
+		? { ...s, step: "preparing", phase: "idle", failure: null, batch }
+		: { ...s, batch }
 }
 
 const settleBatch = (s: BridgeMachine, patches: readonly PickPatch[]): BridgeMachine => {
