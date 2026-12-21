@@ -693,17 +693,82 @@ function namedFiles(text: string, cwd: string): string[] {
 	)
 }
 
+/** `playwright test`: every file below the config's `testDir`, and the config and the setup files it names. */
+function playwrightRuns(text: string, cwd: string): Runs[] {
+	return [...text.matchAll(new RegExp(`\\bplaywright test\\b${TAIL}`, "g"))].map(([, tail = ""]) => {
+		const config = normalize(join(cwd, /(?:--config|-c)[= ](\S+)/.exec(tail)?.[1] ?? "playwright.config.ts"))
+		const source = readFileSync(join(ROOT, config), "utf8")
+		const testDir = /\btestDir: "([^"]+)"/.exec(source)?.[1]
+		if (testDir === undefined && /\btestDir:/.test(source)) throw new Error(`${config}: testDir is not a string literal`)
+		if (/\bwebServer\b/.test(source)) throw new Error(`${config}: the guard does not read a webServer command`)
+		const setup = ["globalSetup", "globalTeardown"].flatMap((key) => configList(source, key) ?? [])
+		return {
+			collections: [walks(normalize(join(dirname(config), testDir ?? ".")))],
+			entries: [config, ...setup.map((f) => normalize(join(dirname(config), f)))],
+		}
+	})
+}
+
+/**
+ * A shell text with the variables it assigns spelled out: an array (`name=(…)`, `local name=(…)`), a one-word
+ * literal, or `$(command -v tool)`.
+ */
+function expandShell(text: string): string {
+	const assigned = [
+		...text.matchAll(/^[ \t]*(?:local[ \t]+|declare[ \t]+-a[ \t]+|readonly[ \t]+)?(\w+)=\(([^)\n]*)\)/gm),
+		...text.matchAll(/^[ \t]*(?:local[ \t]+|readonly[ \t]+)?(\w+)="?\$\(command -v ([\w.-]+)\)"?[ \t]*$/gm),
+		...text.matchAll(/^[ \t]*(?:local[ \t]+|readonly[ \t]+)?(\w+)=(?:"([\w./-]+)"|([\w./-]+))[ \t]*$/gm),
+	]
+	const values = new Map(assigned.map(([, name = "", ...value]) => [name, value.find((v) => v !== undefined) ?? ""]))
+	return text.replace(/"?\$\{?(\w+)(?:\[[@*]\])?\}?"?/g, (all, name: string) => values.get(name) ?? all)
+}
+
+/**
+ * A command word that is a shell variable or array, which names no command the guard can read: one in command
+ * position followed by an argument or nothing, so an awk or jq operand (`$2 == "x"`) is not taken for one.
+ */
+const VARIABLE_COMMAND =
+	/(?:^|[;&|`]|\$\(|\b(?:then|do|else|exec|time)\b)[ \t]*("?\$\{?\w+(?:\[[@*]\])?\}?"?)(?=[ \t]+["']?[\w./-]|[ \t]*$)/m
+
 /** The collections a shell text makes in `cwd`, and the scripts it hands to bun or bash, with their arguments. */
-function commandRuns(text: string, cwd: string, depth = 0): Runs {
+function commandRuns(raw: string, cwd: string, depth = 0): Runs {
 	if (depth > 4) throw new Error(`${cwd}: scripts nest past 4 levels`)
-	if (!TREES.includes(cwd) && /\bplaywright test\b|\bnargo (?:test|compile|execute)\b/.test(text))
-		throw new Error(`${cwd}: a step runs playwright or nargo directly; model it here`)
-	const nested = merge([...bunRuns(text, cwd, depth), ...scriptCalls(text, cwd, depth)])
+	const text = expandShell(raw.replace(/\\\n\s*/g, " "))
+	if (!TREES.includes(cwd)) {
+		if (/\bnargo (?:test|compile|execute)\b/.test(text)) throw new Error(`${cwd}: a step runs nargo directly; model it here`)
+		const variable = VARIABLE_COMMAND.exec(text.replace(/^[ \t]*#.*$/gm, ""))?.[1]
+		if (variable !== undefined) throw new Error(`${cwd}: a command runs through the shell variable ${variable}; spell it out`)
+		if (/\bbun run (?:--cwd[= ]\S+ )?["']?\$/.test(text)) throw new Error(`${cwd}: \`bun run\` runs a script named by a shell variable`)
+	}
+	const nested = merge([...bunRuns(text, cwd, depth), ...scriptCalls(text, cwd, depth), ...playwrightRuns(text, cwd)])
 	return {
 		collections: [...nested.collections, ...runnerCollections(text, cwd)],
 		entries: [...nested.entries, ...namedFiles(text, cwd)],
 	}
 }
+
+/**
+ * A composite action step's working directory, with each `${{ inputs.<name> }}` read as that input's default. It fails
+ * when a workflow passes that input or the directory holds another expression, which the guard does not read.
+ */
+function actionDir(action: string, dir: string): string {
+	const inputs = Bun.YAML.parse(readFileSync(join(ROOT, ".github/actions", action, "action.yml"), "utf8")).inputs ?? {}
+	const resolved = dir.replace(/\$\{\{\s*inputs\.([\w-]+)\s*\}\}/g, (_, name: string) => {
+		const passed = readdirSync(join(ROOT, ".github/workflows"))
+			.filter((file) => file.endsWith(".yml"))
+			.flatMap((file) => Object.values(workflow(file).jobs as Record<string, Job>).flatMap((job) => job.steps ?? []))
+			.some((step) => step.uses?.endsWith(`actions/${action}`) && step.with?.[name] !== undefined)
+		const value = inputs[name]?.default
+		if (passed || typeof value !== "string")
+			throw new Error(`${action}: a step's working-directory reads input ${name}, set by a caller`)
+		return value
+	})
+	if (resolved.includes("${{")) throw new Error(`${action}: a step's working-directory holds an expression: ${dir}`)
+	return resolved
+}
+
+/** A step's `run` with each variable its `env` sets spelled out. */
+const withEnv = (step: Step): string => (step.run ?? "").replace(/"?\$\{?(\w+)\}?"?/g, (all, name: string) => step.env?.[name] ?? all)
 
 /** Every `run` a job executes, with its working directory: its steps', its local actions', a called workflow's jobs'. */
 function stepRuns(job: Job & { defaults?: { run?: { "working-directory"?: string } } }): [string, string][] {
@@ -711,10 +776,12 @@ function stepRuns(job: Job & { defaults?: { run?: { "working-directory"?: string
 		return (Object.values(workflow(LOCAL_WORKFLOW.exec(job.uses)?.[1] ?? "").jobs) as Job[]).flatMap((inner) => stepRuns(inner))
 	const base = job.defaults?.run?.["working-directory"] ?? "."
 	const own = (job.steps ?? []).flatMap((s): [string, string][] =>
-		s.run === undefined ? [] : [[s.run, (s as { "working-directory"?: string })["working-directory"] ?? base]],
+		s.run === undefined ? [] : [[withEnv(s), (s as { "working-directory"?: string })["working-directory"] ?? base]],
 	)
 	const actions = [...actionsOfJob(job)].flatMap((a) =>
-		actionSteps(a).flatMap((s): [string, string][] => (s.run === undefined ? [] : [[s.run, "."]])),
+		actionSteps(a).flatMap((s): [string, string][] =>
+			s.run === undefined ? [] : [[withEnv(s), actionDir(a, (s as { "working-directory"?: string })["working-directory"] ?? ".")]],
+		),
 	)
 	return [...own, ...actions].map(([run, cwd]) => [run.replace(/\\\n\s*/g, " "), cwd])
 }
@@ -1860,6 +1927,20 @@ describe("narrowed gates", () => {
 		const { e2e = [], experimental = [] } = filtersOf("web.yml")
 		for (const [name, patterns] of Object.entries({ kit: filtersOf("pr-quick.yml")["kit"] ?? [], e2e, experimental }))
 			expect(gatedBy(patterns)("packages/e2e-kit/test-wallet/public/example.test.ts"), name).toBe(true)
+	})
+
+	// A suite a script starts through a shell array is a suite the job runs; a command word the guard cannot spell out fails it.
+	test("the guard reads the suites a script starts through a shell array, and refuses a command it cannot spell out", () => {
+		const suites = jobRuns(workflow("pool-client.yml").jobs.suites)
+		expect(suites.collections.map((c) => c.label)).toEqual(
+			expect.arrayContaining(["packages/pool-client/vitest.config.ts", "packages/pool-client/test/browser/**"]),
+		)
+		expect(suites.entries).toContain("packages/pool-client/test/browser/global-setup.ts")
+		expect(() => commandRuns('"$RUNNER" test', ".")).toThrow(/runs through the shell variable "\$RUNNER"/)
+		expect(commandRuns('runner=bun\n"$runner" test', "packages/pool-client").collections.map((c) => c.label)).toEqual([
+			"packages/pool-client bun test",
+		])
+		expect(() => commandRuns('bun run "$SCRIPT"', ".")).toThrow(/runs a script named by a shell variable/)
 	})
 
 	// Each case is a file a job reads that an earlier cut of these gates let a pull request skip; putting that cut back must fail.
