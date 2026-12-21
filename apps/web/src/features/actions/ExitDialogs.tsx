@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import type { Address } from "viem"
 import { useApp, usePageMessage } from "../../app/context"
 import { useLabelNotes } from "../../app/queries"
@@ -23,6 +23,7 @@ import {
 	useAction,
 	useAmount,
 	useFactsOf,
+	useHeldIntent,
 	usePayee,
 	useSendClosed,
 	useSpendCap,
@@ -146,17 +147,13 @@ export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 	const act = useAction(account)
 	const exitFacts = useExitFacts()
 	const closed = useSendClosed(account)("ragequit")
-	const { ragequitSeed } = source
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a kept seed belongs to the form it was drawn for.
-	useEffect(() => {
-		ragequitSeed?.forget()
-	}, [ragequitSeed, pick, payee.text])
+	const attempt = useHeldIntent(source.ragequitSeed, `${pick}|${payee.text}`)
 	// A pick a refetch took out of the choices is no pick, so Review never shows a sum the notes no longer make.
 	const amount = pick !== null && choices.some((c) => c.key === pick) ? BigInt(pick) : null
 	const confirm = async (r: Reviewed) => {
 		const { payee: to, amount: value } = r
 		// Taken before anything awaits, so a drop of the intent during the note read below ends this attempt too.
-		const current = ragequitSeed?.attempt() ?? (() => true)
+		const current = attempt()
 		const on = bound(live, account, act)
 		if (!on) return
 		// The note read runs under the send lock, so a second click or a Cancel meanwhile sends nothing more.

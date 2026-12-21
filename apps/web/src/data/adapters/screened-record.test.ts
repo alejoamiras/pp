@@ -6,7 +6,7 @@ import { AllowListError, aspRecordMessageOf, codeOf, failureMessageOf } from "..
 import { beforeHandoffOutcome } from "../tx"
 import { AspRecordRefused, checkedRecord, latestRecordText, unlistedBy } from "./screened-record"
 
-const PAGE = { exits: false, ragequit: true, sends: true, requests: false }
+const PAGE = { exits: false, ragequit: true, send: true, unshield: false, requests: false }
 
 /** What `f` threw. */
 const refused = (f: () => unknown): unknown => {

@@ -1,4 +1,4 @@
-import { type ReactNode, useRef, useState } from "react"
+import { type ReactNode, useEffect, useRef, useState } from "react"
 import { type Address, type Hex, isAddressEqual } from "viem"
 import { type App, useApp, usePageMessage, useSignerVerdict } from "../../app/context"
 import { useLive } from "../../app/live"
@@ -20,6 +20,7 @@ import { accountName } from "../../data/wallet/types"
 import { inputPrompt, isAztecPoint, parseAmount, parseAztecAddress, parsePayee } from "../../data/parse"
 import { bindAztecSend } from "../../data/sends"
 import type { AztecSendHooks, Deployment, LabelBalance, Sent } from "../../data/ports"
+import type { SeedHold } from "../../data/source"
 import { type AztecAction, offersExits, pageOffers } from "../../data/capabilities"
 import type { AztecAddress } from "../../data/stack-types"
 import { type Change, STAGE_COPY, type Stage } from "../../data/pending"
@@ -189,6 +190,18 @@ export function useFactsOf() {
 		amount: (amount: bigint): Fact => ({ key: "amount", term: "Amount", value: `${plainAmount(amount, decimals)} ${symbol}` }),
 		label: (label: bigint): Fact => ({ key: "label", term: "Label", value: <LabelChip label={label} /> }),
 	}
+}
+
+/**
+ * A sealed send's hold on the form it is confirmed from: drops `seed`'s kept output seed whenever `form` changes, and
+ * gives each Confirm its `IntentHooks.live`, to be taken before anything awaits. Where no seed is kept, always live.
+ */
+export function useHeldIntent(seed: SeedHold | undefined, form: string): () => () => boolean {
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a kept seed belongs to the form it was drawn for.
+	useEffect(() => {
+		seed?.forget()
+	}, [seed, form])
+	return () => seed?.attempt() ?? (() => true)
 }
 
 /** The send bound to the connection that lists `account` at the click, or `null` with the dialog failed. */

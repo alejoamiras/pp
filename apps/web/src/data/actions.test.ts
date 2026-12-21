@@ -31,7 +31,7 @@ const PINNED_AS: Record<AztecAction, Refusal | null> = {
 	claim: null,
 	ragequit: null,
 	publicBalance: null,
-	transferPrivate: "UNSIGNED_OUTPUTS",
+	transferPrivate: null,
 	transferLabels: "UNSIGNED_OUTPUTS",
 	transferPair: "UNSIGNED_OUTPUTS",
 	unshield: "UNSIGNED_OUTPUTS",

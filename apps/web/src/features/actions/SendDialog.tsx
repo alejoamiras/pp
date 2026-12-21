@@ -3,6 +3,7 @@ import { useState } from "react"
 import { type AnswersAt, rereadFrom } from "../../app/answers"
 import { useApp } from "../../app/context"
 import { ALLOW_LIST_KEY } from "../../app/queries"
+import { sendNeedsSpendWallet } from "../../data/capabilities"
 import { type PlanRule, planSend, type SendLimits, sendMax } from "../../data/send-plan"
 import type { AztecAddress } from "../../data/stack-types"
 import { ActionButton, Field, Modal, plainAmount } from "../../ui"
@@ -10,7 +11,7 @@ import { useSendReason } from "../balances/reasons"
 import { type FundsFor, useSendFunds } from "./send-funds"
 import { MAX_TXS, sendChanges, sendStep, seriesEnd, stepsOf } from "./series"
 import { FundsSkeleton, ReadFailed, RoomNote, SendEnd, SendPreview, SendProgress } from "./SendViews"
-import { AmountField, bound, FailedCallout, OwnAccounts, useAmount, useFactsOf, useRecipient } from "./shared"
+import { AmountField, bound, FailedCallout, OwnAccounts, useAmount, useFactsOf, useHeldIntent, useRecipient } from "./shared"
 import { useSendSeries } from "./useSendSeries"
 
 /**
@@ -35,7 +36,9 @@ function useSendDialog(account: AztecAddress) {
 	const to = useRecipient()
 	// A remainder is planned from reads started after its click, never from what was cached or out before.
 	const [at, setAt] = useState<AnswersAt | null>(null)
-	const form = usePlanForm(account, at)
+	// Where the wallet seals the send, each transaction is one label's `transfer_private` under its own signed record.
+	const form = usePlanForm(account, at, "transferPrivate", sendNeedsSpendWallet(source.deployment) ? "sealed" : "send")
+	const attempt = useHeldIntent(source.sendSeed, `${to.to}|${form.amount.text}`)
 	const series = useSendSeries(account)
 	const facts = useFactsOf()
 	const { state } = series
@@ -51,8 +54,10 @@ function useSendDialog(account: AztecAddress) {
 			{ key: "labels", term: "From", value: `${labels} label${labels === 1 ? "" : "s"}` },
 		]
 		const s = { steps, recipient, summary }
+		// One hold for the whole series: a drop of the form, the account or the connection ends the steps not yet handed off.
+		const current = attempt()
 		const on = bound(live, account, { fail: (code) => series.fail(s, code) })
-		if (on) void series.start(s, (step, guard) => sendStep(aztec, account, recipient, step.sends, guard(on)))
+		if (on) void series.start(s, (step, guard) => sendStep(aztec, account, recipient, step.sends, guard({ ...on, live: current })))
 	}
 	const rest = (amount: bigint) => {
 		series.reset()

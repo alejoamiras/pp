@@ -20,7 +20,7 @@ import type { AllowListPort, AztecPort, Deployment, ExitPort, ReceiptPort, Sessi
 import { MAX_EXIT_LABELS_PER_TX } from "../chunks"
 import { checkedBatch } from "../send-plan"
 import { watchRelay } from "../signer-verdict"
-import type { DataSource } from "../source"
+import type { DataSource, SeedHold } from "../source"
 import type { AztecAddress } from "../stack-types"
 import { browserTimer } from "../timer"
 import { walletWaits } from "../wallet-waits"
@@ -30,6 +30,7 @@ import type { AztecDeps, AztecViews, DiscoveryPinning } from "./aztec"
 import { stackClock } from "./clock"
 import { type InjectedWallet, stackL1 } from "./l1"
 import type { SealedRagequit } from "./ragequit-s1"
+import type { SealedSend } from "./screened-s1"
 import { readToken } from "./token"
 
 const stack = target.stack
@@ -155,20 +156,27 @@ const loadExits = loadOnce(
 		}),
 )
 
+/** The page's drops of a sealed send's seed, counted before its chunk loads too, so each ends the attempts begun before it. */
+function seedHold(loaded: () => { forget(): void } | null): SeedHold {
+	let forgets = 0
+	return {
+		forget: () => {
+			forgets++
+			loaded()?.forget()
+		},
+		attempt: () => {
+			const at = forgets
+			return () => at === forgets
+		},
+	}
+}
+
 /** Set once the sealed ragequit loads, so dropping its seed before then loads nothing. */
 let loadedRagequit: SealedRagequit | null = null
-/** The page's drops of the ragequit's seed, counted before its chunk loads too, so each ends the attempts begun before it. */
-let ragequitForgets = 0
-const ragequitSeed = {
-	forget: () => {
-		ragequitForgets++
-		loadedRagequit?.forget()
-	},
-	attempt: () => {
-		const at = ragequitForgets
-		return () => at === ragequitForgets
-	},
-}
+const ragequitSeed = seedHold(() => loadedRagequit)
+/** As `loadedRagequit`, for the sealed private send. */
+let loadedSend: SealedSend | null = null
+const sendSeed = seedHold(() => loadedSend)
 /**
  * The ragequit where claims publish an S1: the wallet builds and seals it, and it goes through the claims sealer's
  * signer check, verdict and front (`#ragequit-s1`). Every other build's goes out through the exits.
@@ -180,6 +188,30 @@ const loadSealedRagequit = loadOnce(
 			const sealed = m.ragequitS1For(manifest, { sealer, aztec: side.deps, targets: deployment, notes, reads: l1.reads })
 			if (sealed === undefined) throw new Error("a build whose claims publish an S1 bundled no ragequit for it")
 			loadedRagequit = sealed
+			return sealed
+		}),
+)
+
+/**
+ * The private send where claims publish an S1: the wallet builds and seals it under the ASP's signed record, and it goes
+ * through the claims sealer's signer check, verdict and front (`#screened-s1`). Every other build's goes out through the
+ * token sends.
+ */
+const loadSealedSend = loadOnce(
+	(): Promise<SealedSend> =>
+		Promise.all([sessionChunk(), loadAztec(), loadSealer()]).then(([m, side, sealer]) => {
+			const sealed = m.screenedS1For(manifest, {
+				sealer,
+				aztec: side.deps,
+				targets: deployment,
+				notes: (owner, label) => side.port.notesByLabel(owner, label),
+				reads: l1.reads,
+				allowList,
+				botUrl: stack.botUrl,
+				timer: browserTimer,
+			})
+			if (sealed === undefined) throw new Error("a build whose claims publish an S1 bundled no private send for it")
+			loadedSend = sealed
 			return sealed
 		}),
 )
@@ -222,7 +254,8 @@ const aztec: AztecPort = {
 	balancesByLabel: async (owner) => (await loadAztec()).port.balancesByLabel(owner),
 	notesByLabel: async (owner, label) => (await loadAztec()).port.notesByLabel(owner, label),
 	publicBalance: async (owner) => (await loadAztec()).port.publicBalance(owner),
-	transferPrivate: async (from, a, on) => (await loadSends()).transferPrivate(from, a, on),
+	transferPrivate: async (from, a, on) =>
+		claimsPublishS1 ? (await loadSealedSend()).transferPrivate(from, a, on) : (await loadSends()).transferPrivate(from, a, on),
 	// Copied before the chunk loads, so a caller's change to its rows meanwhile reaches neither the checks nor the payload.
 	transferBatch: async (from, { to, sends }, on) => {
 		const rows = checkedBatch(sends)
@@ -319,7 +352,7 @@ const ports: Omit<DataSource, "deployment"> = {
 	aztec,
 	exits,
 	allowList,
-	...(claimsPublishS1 ? { signer: signer.watch, ragequitSeed } : {}),
+	...(claimsPublishS1 ? { signer: signer.watch, ragequitSeed, sendSeed } : {}),
 	wallet: loadConnector,
 }
 

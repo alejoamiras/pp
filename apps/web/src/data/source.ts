@@ -18,6 +18,15 @@ import type {
 import type { SignerWatch } from "./signer-verdict"
 import type { WalletWaits } from "./wallet-waits"
 
+/**
+ * The output seed the wallet's seal of one intent keeps for a repeat, as the page holds it: `forget` drops it, and
+ * `attempt` gives a Confirm its `IntentHooks.live`, which a drop ends whether or not the send's chunk has loaded.
+ */
+export interface SeedHold {
+	forget(): void
+	attempt(): () => boolean
+}
+
 export interface DataSource {
 	readonly mode: "fixtures" | "stack"
 	readonly deployment: Deployment
@@ -37,10 +46,11 @@ export interface DataSource {
 	readonly signer?: SignerWatch
 	/**
 	 * Where the wallet seals the ragequit, the output seed it keeps for a repeat of one intent: the page drops it on a
-	 * disconnect, an account change and a form edit. `attempt` gives a Confirm its `RagequitHooks.live`, which a drop
-	 * ends whether or not the ragequit's chunk has loaded. Absent, no ragequit keeps one.
+	 * disconnect, an account change and a form edit. Absent, no ragequit keeps one.
 	 */
-	readonly ragequitSeed?: { forget(): void; attempt(): () => boolean }
+	readonly ragequitSeed?: SeedHold
+	/** As `ragequitSeed`, for the private send where the wallet seals it. */
+	readonly sendSeed?: SeedHold
 	/** The Aztec wallet connector this build uses, loaded on first call. */
 	wallet(): Promise<WalletPort>
 }

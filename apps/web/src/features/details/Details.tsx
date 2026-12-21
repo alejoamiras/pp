@@ -21,7 +21,8 @@ const NAMES: Record<AztecAction, string> = {
 	publicBalance: "Read the public balance",
 	transferPrivate: "Send privately",
 	transferLabels: "Send from several labels",
-	transferPair: "Send privately",
+	// Two labels' notes in one transaction: a send from several labels, which a build may refuse apart from one label's.
+	transferPair: "Send from several labels",
 	unshield: "Unshield",
 	unshieldPair: "Unshield",
 	exitPublic: "Withdraw to Ethereum",

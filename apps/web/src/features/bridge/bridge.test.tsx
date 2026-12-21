@@ -151,13 +151,14 @@ describe("a page with no way back out of Aztec", () => {
 		{
 			build: "a pin",
 			b: { pin: PIN_POLICY },
-			warns: ["can't send bridged funds or unshield them", "go back to Ethereum only by ragequit"],
+			warns: ["can't unshield bridged funds", "go back to Ethereum only by ragequit"],
 			back: true,
 		},
 		{
 			build: "a pin, with claims that publish an S1",
 			b: { pin: PIN_POLICY, claimS1: true as const },
 			warns: [
+				"can't unshield bridged funds",
 				"go back to Ethereum only by ragequit",
 				"a wallet that builds spend requests",
 				"the account added to it for the bridge",
@@ -171,6 +172,8 @@ describe("a page with no way back out of Aztec", () => {
 		for (const words of warns) expect(warning?.textContent).toContain(words)
 		expect(/can't move funds from Aztec back|stay in your Aztec wallet/.test(warning?.textContent ?? "")).toBe(!back)
 		expect(/spend requests/.test(warning?.textContent ?? "")).toBe(warns.includes("a wallet that builds spend requests"))
+		// A pin leaves Send open: its private send publishes an S1 through the wallet's seal.
+		expect(warning?.textContent ?? "").not.toMatch(/\bsend\b/)
 	})
 })
 

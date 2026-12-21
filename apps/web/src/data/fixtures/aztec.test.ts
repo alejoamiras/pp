@@ -15,7 +15,7 @@ describe("the fixture Aztec port", () => {
 			const total = (await aztec.notesByLabel(owner, LABELS.active)).reduce((a, b) => a + b, 0n)
 			const handoff = vi.fn()
 			const a = { to: owner, payee: ACCOUNTS.sender, amount: total + 1n, label: LABELS.active }
-			await expect(aztec[op](owner, a, { epoch: 0, handoff })).rejects.toMatchObject({ code: "OVER_NOTE_CAP" })
+			await expect(aztec[op](owner, a, { epoch: 0, handoff, live: () => true })).rejects.toMatchObject({ code: "OVER_NOTE_CAP" })
 			expect(handoff).not.toHaveBeenCalled()
 		},
 	)
@@ -39,9 +39,13 @@ describe("the fixture Aztec port", () => {
 			const owner = ACCOUNTS.aztec
 			const handoff = vi.fn()
 			const at = (label: bigint) => ({ to: owner, payee: ACCOUNTS.sender, amount: 1n, label })
-			await expect(aztec[op](owner, at(LABELS.revoked), { epoch: 0, handoff })).rejects.toMatchObject({ code: "LABEL_ABSENT" })
+			await expect(aztec[op](owner, at(LABELS.revoked), { epoch: 0, handoff, live: () => true })).rejects.toMatchObject({
+				code: "LABEL_ABSENT",
+			})
 			resetAllowList(w)
-			await expect(aztec[op](owner, at(LABELS.active), { epoch: 0, handoff })).rejects.toMatchObject({ code: "LIST_STALE" })
+			await expect(aztec[op](owner, at(LABELS.active), { epoch: 0, handoff, live: () => true })).rejects.toMatchObject({
+				code: "LIST_STALE",
+			})
 			expect(handoff).not.toHaveBeenCalled()
 		},
 	)
@@ -163,7 +167,7 @@ describe("the fixture Aztec port", () => {
 })
 
 describe("the fixture's public notes", () => {
-	const hooks = (handoff = vi.fn()) => ({ epoch: 0, handoff })
+	const hooks = (handoff = vi.fn()) => ({ epoch: 0, handoff, live: () => true })
 
 	test("a shield and a payment land among the recipient's public notes, never its private labels, and the bot still admits their labels", async () => {
 		const w = createWorld({ chainId: 31337, storage: null })

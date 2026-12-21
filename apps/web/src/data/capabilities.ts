@@ -9,6 +9,7 @@
  * contract under `data`, which aztec.js 6.0.0 scopes per contract, not per event.
  */
 import type { BuildCode, PageOffers } from "./errors"
+import type { LabelSpends } from "./labels"
 import type { AztecAddress } from "./stack-types"
 import type { Stage } from "./ports"
 import { type ScopeBucket, scopeKey } from "./wallet/grant"
@@ -155,15 +156,27 @@ const EXITS: ReadonlySet<AztecAction> = new Set(["ragequit", "exitPublic", "exit
 export const buildRefusal = (action: AztecAction, t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): BuildRefusal | undefined =>
 	t.pin?.refused[action] ?? (t.noExitCosigner && EXITS.has(action) ? "EXITS_UNAVAILABLE" : undefined)
 
-/** Whether the build offers both spends a label's allow-list state opens, Send and Unshield; a pin refuses both. */
-export const offersLabelSpends = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): boolean =>
-	buildRefusal("transferPrivate", t) === undefined && buildRefusal("unshield", t) === undefined
+/**
+ * Which spends a label's allow-list state opens the build offers: a pin refuses Unshield, and Send unless the wallet
+ * seals it under the ASP's signed record.
+ */
+export const labelSpendsOf = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): LabelSpends => ({
+	send: buildRefusal("transferPrivate", t) === undefined,
+	unshield: buildRefusal("unshield", t) === undefined,
+})
+
+/**
+ * Whether the build's private send goes out only through a wallet that builds and seals it (`sealSpendRequest`), one
+ * label per transaction: where its claims publish an S1.
+ */
+export const sendNeedsSpendWallet = (t: Pick<CapabilityTargets, "claimS1" | "pin" | "noExitCosigner">): boolean =>
+	t.claimS1 === true && labelSpendsOf(t).send
 
 /** What the build's page offers of the actions its sentences name (`pageMessageOf`). */
 export const pageOffers = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): PageOffers => ({
 	exits: offersExits(t),
 	ragequit: offersRagequit(t),
-	sends: offersLabelSpends(t),
+	...labelSpendsOf(t),
 	requests: buildRefusal("openRequest", t) === undefined,
 })
 

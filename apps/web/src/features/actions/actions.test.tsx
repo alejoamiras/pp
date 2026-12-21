@@ -59,7 +59,7 @@ describe("the action dialogs", () => {
 			app.source.aztec.transferPrivate(
 				ACCOUNTS.aztec,
 				{ to: OTHER, amount: 15_000_000n, label: LABELS.active },
-				{ epoch: 0, handoff: () => {} },
+				{ epoch: 0, handoff: () => {}, live: () => true },
 			),
 		)
 		const sent = app.control.state().sent.aztec

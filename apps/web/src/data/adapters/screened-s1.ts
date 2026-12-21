@@ -25,6 +25,7 @@ import { AllowListError, BridgeFailure, codeOf } from "../errors"
 import { isAztecPoint } from "../parse"
 import type { AllowListPort, AllowListView, AztecPort, IntentHooks, Sent, Timer } from "../ports"
 import type { AztecAddress } from "../stack-types"
+import { labelHex, shortHex } from "../../ui/format"
 import { type AztecDeps, boundTo, feePayerEmpty, registerScoped, sendThroughWallet } from "./aztec"
 import { asSealFailure, type EnclaveSealer, type SealerEnclave } from "./claim-s1"
 import { aged, type CheckedRecord, checkedRecord, checkRefusal, latestRecordText, RECORD_LIMITS, unlistedBy } from "./screened-record"
@@ -101,13 +102,17 @@ const tipNow = (allowList: ScreenedDeps["allowList"]): Promise<AllowListView> =>
 		throw codeOf(err) ? err : new AllowListError("LIST_UNAVAILABLE")
 	})
 
-/** A record that leaves `label` out, said with what the posted list answers for it under `view`; no answer is `null`. */
+/**
+ * A record that leaves `label` out, said with what the posted list answers for it under `view` (no answer is `null`),
+ * and the label as its chip shows it, since a send of several transactions names one label in each.
+ */
 const unlisted = async (allowList: ScreenedDeps["allowList"], view: AllowListView, label: bigint) =>
 	unlistedBy(
 		await allowList.check(view, label).then(
 			(c) => c.state,
 			() => null,
 		),
+		shortHex(labelHex(label)),
 	)
 
 /**

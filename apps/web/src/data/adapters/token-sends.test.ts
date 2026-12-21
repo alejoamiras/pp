@@ -9,7 +9,7 @@ import { withRoot } from "../../test-utils/record"
 import { kitNotMember, NOT_MEMBER_MESSAGE } from "../../test-utils/wallet-errors"
 import { stageManifest } from "../capabilities"
 import { AllowListError, codeOf, NothingSent, ProviderError } from "../errors"
-import type { AllowListPort, AllowListView, AztecSendHooks, Stage } from "../ports"
+import type { AllowListPort, AllowListView, AztecSendHooks, IntentHooks, Stage } from "../ports"
 import type { AztecAddress, LabelCheck } from "../stack-types"
 import { beforeHandoffOutcome } from "../tx"
 import type { HeldWallet } from "../wallet/connector"
@@ -85,7 +85,7 @@ function rig(stage: Stage = "2b", kind: WalletKind = "web") {
 	}
 }
 
-const on = (handoff = () => {}): AztecSendHooks => ({ epoch: 3, handoff })
+const on = (handoff = () => {}): IntentHooks => ({ epoch: 3, handoff, live: () => true })
 const transfer = (r: ReturnType<typeof rig>, hooks = on()) => r.sends.transferPrivate(ME, { to: YOU, amount: 5n, label: 77n }, hooks)
 const unshield = (r: ReturnType<typeof rig>, hooks = on()) => r.sends.unshield(ME, { amount: 5n, label: 77n }, hooks)
 const settle = () => new Promise((r) => setTimeout(r, 0))
@@ -785,7 +785,7 @@ describe("a checked spend the allow list moves under", () => {
 	type Sends = ReturnType<typeof moving>["sends"]
 	const SENDS = [3n, 4n, 5n].map((amount, i) => ({ label: BigInt(5 + i), amount }))
 	/** Each flow, and where its sent call carries the first sibling of its (first) path. */
-	const FLOWS: [string, (s: Sends, hooks: AztecSendHooks) => Promise<unknown>, number][] = [
+	const FLOWS: [string, (s: Sends, hooks: IntentHooks) => Promise<unknown>, number][] = [
 		["a private send", (s, hooks) => s.transferPrivate(ME, { to: YOU, amount: 5n, label: 77n }, hooks), 5],
 		["a two-label send", (s, hooks) => s.transferBatch(ME, { to: YOU, sends: SENDS.slice(0, 2) }, hooks), 5],
 		["a three-label send", (s, hooks) => s.transferBatch(ME, { to: YOU, sends: SENDS }, hooks), 19],
@@ -806,7 +806,7 @@ describe("a checked spend the allow list moves under", () => {
 		async (_, send, at) => {
 			const m = moving()
 			failsOnce(m)
-			const hooks = { epoch: 3, handoff: vi.fn(), sent: vi.fn() }
+			const hooks = { epoch: 3, handoff: vi.fn(), sent: vi.fn(), live: () => true }
 			await expect(send(m.sends, hooks)).resolves.toMatchObject({ status: "success" })
 			expect(siblings(m, at)).toEqual([1n, 2n])
 			expect([hooks.handoff.mock.calls.length, hooks.sent.mock.calls.length]).toEqual([2, 1])

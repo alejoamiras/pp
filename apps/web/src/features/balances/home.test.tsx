@@ -187,16 +187,17 @@ describe("home", () => {
 		expect(reasonOf(request())).toMatch(/public balance/)
 	})
 
-	// Fails if a page that refuses Send and Unshield says in its legend or a label row that either works or opens later.
-	test("a pinned page's legend and label rows promise neither Send nor Unshield, and offer no Check again", async () => {
+	// Fails if a pinned page, whose wallet seals Send and which refuses Unshield, promises Unshield in its legend or a label
+	// row, or stops naming Send where a label's state opens it.
+	test("a pinned page's legend and label rows name Send alone", async () => {
 		const app = renderApp({ build: { pin: PIN_POLICY } })
 		await connectAztec(app.user)
 		await waitFor(() => labelRow(LABELS.revoked).getByText("Not enabled yet"))
-		expect(screen.getByRole("region", { name: "Label states" }).textContent).not.toMatch(/Send|Unshield|Check again/)
-		for (const row of screen.getAllByTestId("label-row")) {
-			expect(row.textContent).not.toMatch(/Send and Unshield (work|open|wait)|Check again later/)
-			expect(within(row).queryByRole("button", { name: "Check again" })).toBeNull()
-		}
+		const legend = screen.getByRole("region", { name: "Label states" }).textContent
+		expect(legend).toMatch(/Send works\./)
+		expect(legend).not.toMatch(/Unshield/)
+		for (const row of screen.getAllByTestId("label-row")) expect(row.textContent).not.toMatch(/Send and Unshield (work|open|wait)/)
+		expect(labelRow(LABELS.revoked).getByRole("button", { name: "Check again" })).toBeTruthy()
 	})
 
 	// Fails if a page that offers no exit describes leaving, ragequit or a withdrawal as something it does, or if a page

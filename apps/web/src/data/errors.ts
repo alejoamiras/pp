@@ -447,17 +447,18 @@ const KNOWN_CODES: ReadonlySet<string> = new Set(UI_CODES)
 
 /**
  * What a page offers that some sentences name: exits (`offersExits`), the ragequit (`offersRagequit`), Send and
- * Unshield from a label (`offersLabelSpends`), and opening a payment request.
+ * Unshield from a label (`labelSpendsOf`), and opening a payment request.
  */
 export interface PageOffers {
 	readonly exits: boolean
 	readonly ragequit: boolean
-	readonly sends: boolean
+	readonly send: boolean
+	readonly unshield: boolean
 	readonly requests: boolean
 }
 
 /** A page that offers none of them: a sentence for it is true on any page. */
-const BARE: PageOffers = { exits: false, ragequit: false, sends: false, requests: false }
+const BARE: PageOffers = { exits: false, ragequit: false, send: false, unshield: false, requests: false }
 
 /** `names` as a sentence lists them: "A, B and C". */
 const listed = (names: readonly string[]): string =>
@@ -484,9 +485,9 @@ const PAGE_SENTENCES = {
 			: "The unshield reverted, which can happen when the allow list changes before it lands. The fee was sponsored. Until its block is final or its deadline has passed, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. Unshield waits until then; try again after that if your balances do not show it.",
 	WAIT_FINALITY: (p: PageOffers) => {
 		const waiting = [
-			...(p.sends ? ["Send"] : []),
+			...(p.send ? ["Send"] : []),
 			"Shield",
-			"Unshield",
+			...(p.unshield ? ["Unshield"] : []),
 			...(p.exits ? ["Withdraw from a label"] : []),
 			...(p.requests ? ["Request a payment"] : []),
 			"Claim",

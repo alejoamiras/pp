@@ -419,7 +419,7 @@ export interface AztecPort {
 	 * @throws `OVER_NOTE_CAP` before the handoff when one transaction cannot spend `amount` from the
 	 *   label's notes as read after that check (`spendCap`)
 	 */
-	transferPrivate(from: AztecAddress, a: { to: AztecAddress; amount: bigint; label: bigint }, on: AztecSendHooks): Promise<Sent>
+	transferPrivate(from: AztecAddress, a: { to: AztecAddress; amount: bigint; label: bigint }, on: IntentHooks): Promise<Sent>
 	/**
 	 * Checked spends from up to `MAX_LABELS_PER_TX` labels to one recipient, in one transaction and one call: every
 	 * label's path comes from one record, and each label pays once. The call is `transfer_private_pair` when

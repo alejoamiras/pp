@@ -358,7 +358,7 @@ describe("the shell", () => {
 		{
 			build: "a pin",
 			b: { pin: PIN_POLICY },
-			refused: ["Send privately", "Send from several labels", "Unshield", "Withdraw to Ethereum", "Request a payment"],
+			refused: ["Send from several labels", "Unshield", "Withdraw to Ethereum", "Request a payment"],
 		},
 	])("Details on a page with $build lists the build's refusals apart from what the wallet allows", async ({ b, refused }) => {
 		const app = renderApp({ build: b })

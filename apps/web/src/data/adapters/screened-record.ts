@@ -15,7 +15,7 @@ import { DOWNLOAD_LIMITS, downloadSnapshot } from "./snapshot-download"
 
 /** A record the page will not send with: its code and what the page knows to say it with. */
 export class AspRecordRefused extends BridgeFailure {
-	constructor(code: AspRecordCode, facts?: Omit<AspRecordFacts, "label">) {
+	constructor(code: AspRecordCode, facts?: AspRecordFacts) {
 		super(code, facts ? { facts } : {})
 		this.name = "AspRecordRefused"
 	}
@@ -128,9 +128,11 @@ export function checkedRecord(text: string, trust: AspRecordTrust, tipSec: bigin
 
 /**
  * A record that leaves the label out, said with what the posted allow list answers for the label: not on it either,
- * already on it (the record is older than the post), or no answer (`null`, or a view the post has moved past).
+ * already on it (the record is older than the post), or no answer (`null`, or a view the post has moved past). `label`
+ * names it in the sentence.
  */
-export function unlistedBy(posted: LabelState | null): AspRecordRefused {
-	if (posted === "ABSENT") return new AspRecordRefused("ASP_LABEL_UNLISTED")
-	return new AspRecordRefused(posted === "ACTIVE" ? "ASP_LABEL_BEHIND" : "ASP_LABEL_UNCHECKED")
+export function unlistedBy(posted: LabelState | null, label?: string): AspRecordRefused {
+	const facts = label === undefined ? undefined : { label }
+	if (posted === "ABSENT") return new AspRecordRefused("ASP_LABEL_UNLISTED", facts)
+	return new AspRecordRefused(posted === "ACTIVE" ? "ASP_LABEL_BEHIND" : "ASP_LABEL_UNCHECKED", facts)
 }

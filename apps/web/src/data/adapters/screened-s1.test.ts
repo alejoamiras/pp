@@ -313,7 +313,7 @@ describe("the page's private send through the wallet's seal", () => {
 		[
 			"the wallet's label left out",
 			{ posted: async () => "ACTIVE", seal: async () => ({ ok: false, refusal: "ASP_LABEL_UNLISTED" }) },
-			{ code: "ASP_LABEL_BEHIND" },
+			{ code: "ASP_LABEL_BEHIND", label: "0x0000…0002" },
 		],
 		[
 			"the enclave's too old, its age read at the anchor",
@@ -351,6 +351,13 @@ describe("the page's private send through the wallet's seal", () => {
 		expect(await outcome(r.run())).toBe("CONTEXT_CHANGED")
 		expect(r.events).toEqual(steps)
 		expect(r.wallet.sealSpendRequest).toHaveBeenCalledTimes(at === "record" ? 0 : 1)
+	})
+
+	// Fails if the send's own deadline does not reach the page's hold: an unmined send would keep its account closed,
+	// leaving to Ethereum included, until a reload.
+	test("hands the send's own deadline to the caller", async () => {
+		const unconfirmed = { status: "unconfirmed" as const, txHash: A32("dd") as Hex, expiresAt: 1_700_000_600n }
+		await expect(rig({ send: async () => unconfirmed }).run()).resolves.toEqual(unconfirmed)
 	})
 
 	// Fails if a repeat of the same transfer draws a new seed, so the wallet builds and seals again, or if the page's drop

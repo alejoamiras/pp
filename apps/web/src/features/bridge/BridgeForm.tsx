@@ -8,7 +8,8 @@ import type { BridgeSubject, Preview } from "../../app/useBridgeFlow"
 import type { PoolNoteView } from "../../data/stack-types"
 import type { Bridgeable } from "../../data/bridge-driver"
 import type { BridgeMachine } from "../../data/bridge-machine"
-import { offersLabelSpends, offersRagequit, ragequitNeedsSpendWallet } from "../../data/capabilities"
+import { labelSpendsOf, offersRagequit, ragequitNeedsSpendWallet } from "../../data/capabilities"
+import type { LabelSpends } from "../../data/labels"
 import { chainName } from "../../data/chain"
 import { codeOf, messageOf, pageMessageOf, type UiCode } from "../../data/errors"
 import { bridgeView } from "../../data/model"
@@ -130,20 +131,24 @@ type Gate = ReturnType<typeof useFormGate>
 /** What the ragequit needs beyond the label on a build whose wallet builds it. */
 const SPEND_WALLET_NEEDS = ", which needs a wallet that builds spend requests and the account added to it for the bridge"
 
+/** The spends of bridged funds the build refuses, Send and Unshield, by the verbs the warning uses. */
+const refusedSpends = (s: LabelSpends): string[] => [...(s.send ? [] : ["send"]), ...(s.unshield ? [] : ["unshield"])]
+
 /**
  * What the page can't do with bridged funds, said before the spend: with no ragequit, move them back to Ethereum; where
- * it refuses Send and Unshield, those too, and with a ragequit, that it is their only way back and, where the wallet
+ * it refuses Send or Unshield, those too, and with a ragequit, that it is their only way back and, where the wallet
  * builds it, what that takes. Nothing where it offers the ragequit, Send and Unshield.
  */
 function NoWayBack() {
 	const { deployment } = useApp().source
-	const spends = offersLabelSpends(deployment)
+	const refused = refusedSpends(labelSpendsOf(deployment))
 	if (offersRagequit(deployment)) {
-		if (spends) return null
+		if (refused.length === 0) return null
 		return (
 			<Callout tone="attn" title="Bridged funds leave only by ragequit">
 				<span data-testid="no-way-back">
-					This page can't send bridged funds or unshield them. They go back to Ethereum only by ragequit, from their label
+					This page can't {refused.length > 1 ? "send bridged funds or unshield them" : `${refused[0]} bridged funds`}. They go
+					back to Ethereum only by ragequit, from their label
 					{ragequitNeedsSpendWallet(deployment) ? SPEND_WALLET_NEEDS : ""}.
 				</span>
 			</Callout>
@@ -152,8 +157,9 @@ function NoWayBack() {
 	return (
 		<Callout tone="attn" title="Bridged funds stay on Aztec">
 			<span data-testid="no-way-back">
-				This page can't move funds from Aztec back to Ethereum{spends ? "" : ", send them or unshield them"}. Once bridged, they
-				stay in your Aztec wallet.
+				This page can't move funds from Aztec back to Ethereum
+				{refused.length > 0 ? `, ${refused.map((v) => `${v} them`).join(" or ")}` : ""}. Once bridged, they stay in your Aztec
+				wallet.
 			</span>
 		</Callout>
 	)
