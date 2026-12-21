@@ -11,7 +11,7 @@ import type { AztecAddress, BridgeRecordView, PoolNoteView } from "./stack-types
 import type { Refusal } from "./actions"
 import type { BatchPick, BatchRun, BridgedPick, BridgeEvent, Drift, Failure, PickPatch } from "./bridge-machine"
 import { offerFor, RESUBMITS, readyChunk } from "./bridge-machine"
-import { CLAIMS_PER_TX } from "./chunks"
+import { claimsPerTx } from "./chunks"
 import { BridgeFailure, claimedOf, codeOf, isUserRejection, isWalletRefusal, NothingSent, type UiCode } from "./errors"
 import { parseAztecAddress } from "./parse"
 import type { Attempt, BatchOutcome, BatchPort, ClaimHooks, Deployment, Proved, Sent, Session, SubmitHooks, Timer } from "./ports"
@@ -163,7 +163,8 @@ export const createOutstanding = (lock: SendLock): Outstanding => ({ sends: new 
 export interface DriverDeps {
 	outstanding: Outstanding
 	session: Session
-	deployment: Pick<Deployment, "id" | "chainId">
+	/** `claimS1`: the deployment's claims publish an S1, so one transaction carries one claim fewer (`claimsPerTx`). */
+	deployment: Pick<Deployment, "id" | "chainId" | "claimS1">
 	timer: Timer
 	/** Resolves after the next paint. */
 	frame(): Promise<void>
@@ -1202,7 +1203,7 @@ const noteClaimed =
  * no other send starts and no other bridge replaces the screen until the chunk settles.
  */
 async function claimBatch(st: State, picks: readonly BatchPick[], dispatch: Dispatch, signal: AbortSignal): Promise<void> {
-	const card = readyChunk(picks, CLAIMS_PER_TX).filter((p) => !st.claims.has(p.record.id))
+	const card = readyChunk(picks, claimsPerTx(st.deps.deployment.claimS1 === true)).filter((p) => !st.claims.has(p.record.id))
 	const [lead] = card
 	if (!lead || st.chunk.running) return
 	if (batchRunning(st)) return dispatch({ type: "refused", code: "IN_FLIGHT" })

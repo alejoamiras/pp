@@ -32,6 +32,7 @@ const mocked = vi.hoisted(() => ({
 		} as Record<string, unknown> | null,
 	},
 	claimsPublishS1: false,
+	CLAIMS_PER_TX: 4,
 }))
 vi.mock("../../target", () => mocked)
 /** The stack's L1 reads; a case sets `call` to answer the factory's `registrationOf`. */

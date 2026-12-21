@@ -1,6 +1,6 @@
 import { useApp } from "../../app/context"
 import { type BatchRun, type BridgeMachine, pickAmount, readyChunk } from "../../data/bridge-machine"
-import { CLAIMS_PER_TX } from "../../data/chunks"
+import { CLAIMS_PER_TX } from "../../target"
 import { type BatchStage, batchStage, batchSteps, bridgeView } from "../../data/model"
 import { parseAztecAddress } from "../../data/parse"
 import {

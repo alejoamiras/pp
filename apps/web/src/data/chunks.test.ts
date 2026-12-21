@@ -3,7 +3,6 @@ import { describe, expect, test } from "vitest"
 import {
 	ACCOUNT_INIT_NULLIFIERS,
 	assertSpendable,
-	CLAIMS_PER_TX,
 	claimsPerTx,
 	exitFits,
 	fitsOneTx,
@@ -21,6 +20,7 @@ import {
 	txPrivateLogs,
 	worstHandshakes,
 } from "./chunks"
+import { CLAIMS_PER_TX } from "../target"
 
 describe("ragequit chunks", () => {
 	test("take only descending prefixes of at most 8 whole notes, never rounding", () => {

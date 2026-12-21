@@ -43,7 +43,7 @@ import {
 } from "viem"
 import type { DepositTarget, StackManifestJson } from "../../build/target"
 import { registeredBy } from "../capabilities"
-import { CLAIMS_PER_TX } from "../chunks"
+import { CLAIMS_PER_TX } from "../../target"
 import { BridgeFailure, type UiCode } from "../errors"
 import { loadOnce } from "../lazy"
 import { parseAztecAddress } from "../parse"

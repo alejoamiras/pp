@@ -1,7 +1,7 @@
 import type { Address } from "viem"
 import { useApp } from "../../app/context"
 import { type BatchPick, type BatchRun, claimOut, type Failure, readyChunk } from "../../data/bridge-machine"
-import { CLAIMS_PER_TX } from "../../data/chunks"
+import { CLAIMS_PER_TX } from "../../target"
 import { messageOf, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
 import { pickActions } from "../../data/model"
 import { parseAztecAddress } from "../../data/parse"
