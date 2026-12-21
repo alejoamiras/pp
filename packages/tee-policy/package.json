@@ -4,6 +4,7 @@
 	"version": "0.1.0",
 	"type": "module",
 	"exports": {
+		"./asp": "./src/asp.ts",
 		"./binder": "./src/binder.ts",
 		"./constrained": "./src/constrained.ts",
 		"./fixtures": "./fixtures/index.ts",

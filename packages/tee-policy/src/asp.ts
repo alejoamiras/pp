@@ -66,7 +66,23 @@ function provenRoot(m: AspMembership, root: bigint, prior: bigint): bigint {
 }
 
 /**
- * Checks a screened request's ASP part against what the caller trusts.
+ * The record half of `checkAspLiveness`: the window, then the record's words and root, its signature by the trusted key
+ * over the trusted binding, its signing within the window before the anchor, and its observation at most
+ * `MAX_OBSERVATION_LAG` before its signing. A client runs it before it sends a request, to be refused as the policy
+ * refuses.
+ * @throws ValidityRefusedError with the code of the first check that fails, in `VALIDITY_REFUSALS`' ASP order
+ */
+export function checkAspRecord(liveness: SignedAspRecordV1, t: { readonly [K in keyof AspTrust]: Constrained<AspTrust[K]> }): void {
+	if (t.windowSec < 1n || t.windowSec >= U32_LIMIT) refuse("S1_ASP_WINDOW")
+	const { record, signedAt, signature } = liveness
+	const digest = digestOf(t.binding, liveness)
+	if (canonicalSigner(digest, signature)?.address !== t.signer.toLowerCase()) refuse("S1_ASP_SIGNATURE")
+	if (signedAt > t.anchorTime || t.anchorTime - signedAt > t.windowSec) refuse("S1_ASP_STALE")
+	if (record.rootTime > signedAt || signedAt - record.rootTime > MAX_OBSERVATION_LAG) refuse("S1_ASP_OBSERVATION")
+}
+
+/**
+ * Checks a screened request's ASP part against what the caller trusts: its record (`checkAspRecord`), then its members.
  * @throws ValidityRefusedError with the code of the first check that fails, in `VALIDITY_REFUSALS`' ASP order
  */
 export function checkAspLiveness(
@@ -74,12 +90,8 @@ export function checkAspLiveness(
 	t: { readonly [K in keyof AspTrust]: Constrained<AspTrust[K]> },
 ): Constrained<AspLive> {
 	if (!asp) return refuse("S1_ASP_MISSING")
-	if (t.windowSec < 1n || t.windowSec >= U32_LIMIT) refuse("S1_ASP_WINDOW")
-	const { record, signedAt, signature } = asp.liveness
-	const digest = digestOf(t.binding, asp.liveness)
-	if (canonicalSigner(digest, signature)?.address !== t.signer.toLowerCase()) refuse("S1_ASP_SIGNATURE")
-	if (signedAt > t.anchorTime || t.anchorTime - signedAt > t.windowSec) refuse("S1_ASP_STALE")
-	if (record.rootTime > signedAt || signedAt - record.rootTime > MAX_OBSERVATION_LAG) refuse("S1_ASP_OBSERVATION")
+	checkAspRecord(asp.liveness, t)
+	const { record } = asp.liveness
 	const [first, ...rest] = asp.members
 	if (!first) return refuse("S1_ASP_NO_MEMBER")
 	const root = provenRoot(first, record.root, record.priorRoot)
