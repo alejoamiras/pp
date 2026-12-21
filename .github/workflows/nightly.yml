@@ -69,6 +69,7 @@ jobs:
             _base: &base
               - 'package.json'
               - 'packages/*/tsconfig.json'
+              - 'packages/*/bunfig.toml'
               - 'apps/*/tsconfig.json'
               - 'tsconfig.json'
               - 'bun.lock'
