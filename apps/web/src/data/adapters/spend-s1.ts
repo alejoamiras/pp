@@ -68,6 +68,9 @@ export function seedKeeper() {
 	}
 }
 
+/** `v` as the intent's 32-byte lower-case word. */
+export const word = (v: bigint): Hex => `0x${v.toString(16).padStart(64, "0")}`
+
 /** The wallet's answer to a seal it made. */
 export type SealedSpend = Extract<SealSpendResult, { ok: true }>
 type Header = NonNullable<Awaited<ReturnType<AnchorNode["getBlockData"]>>>["header"]

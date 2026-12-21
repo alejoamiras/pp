@@ -1,58 +1,10 @@
-import { type AspRecordTrust, serializeSignedAspLists } from "@pp/bridge-core/asp-record"
-import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
-import { type AspRecordBindingV1, type AspRecordV1, aspRecordDigestV1 } from "@pp/bridge-spec/aztec/asp-record"
-import { SYNTHETIC_CORE as CORE, seededSigner } from "@pp/tee-policy/fixtures/synthetic"
+import { aspLeaf } from "@pp/bridge-spec"
 import { describe, expect, test } from "vitest"
+import { OTHER_KEY, RECORD, SIGNED_AT, served, signedBeforeTip, TIP, TRUST } from "../../test-utils/asp-record"
 import { virtualTimer } from "../../test-utils/timer"
 import { AllowListError, aspRecordMessageOf, codeOf, failureMessageOf } from "../errors"
 import { beforeHandoffOutcome } from "../tx"
 import { AspRecordRefused, checkedRecord, latestRecordText, unlistedBy } from "./screened-record"
-
-const ASP_KEY = seededSigner("pp.fixture.asp.signer.v1")
-const OTHER_KEY = seededSigner("pp.fixture.asp.other.v1")
-const REGISTRY = `0x${"0a".repeat(31)}01` as const
-const WINDOW = 1200n
-const MARGIN = 300n
-const ROOT_TIME = 1_800_000_000n
-const SIGNED_AT = ROOT_TIME + 60n
-const TIP = SIGNED_AT + 120n
-
-const ascending = (a: bigint, b: bigint) => (a < b ? -1 : a > b ? 1 : 0)
-const POOL_LABELS = [1n, 2n, 3n]
-const POOL = POOL_LABELS.map(aspLeaf)
-const BIRTH = [11n, 12n].map(aspLeaf).sort(ascending)
-const POOL_ROOT = buildLeanImt(POOL).root
-const BIRTH_ROOT = buildLeanImt(BIRTH).root
-const RECORD: AspRecordV1 = {
-	sequence: 7n,
-	poolRoot: POOL_ROOT,
-	birthRoot: BIRTH_ROOT,
-	l1Block: 100n,
-	rootTime: ROOT_TIME,
-	root: combineRoots(POOL_ROOT, BIRTH_ROOT),
-	priorRoot: 0n,
-}
-const BINDING: AspRecordBindingV1 = { chainId: CORE.chainId, rollupVersion: CORE.rollupVersion, registry: REGISTRY }
-const TRUST: AspRecordTrust = { signer: ASP_KEY.address, windowSec: WINDOW, binding: BINDING, marginSec: MARGIN }
-
-type Served = {
-	record?: Partial<AspRecordV1>
-	signedAt?: bigint
-	binding?: Partial<AspRecordBindingV1>
-	key?: typeof ASP_KEY
-	pool?: bigint[]
-}
-
-/** The route's answer for a record signed as `s` says. */
-function served(s: Served = {}): string {
-	const record = { ...RECORD, ...s.record }
-	const signedAt = s.signedAt ?? SIGNED_AT
-	const signature = (s.key ?? ASP_KEY).sign(aspRecordDigestV1({ ...BINDING, ...s.binding }, record, signedAt))
-	return serializeSignedAspLists({ signed: { record, signedAt, signature }, lists: { pool: s.pool ?? POOL, birth: BIRTH } })
-}
-
-/** A record signed `ageSec` before the tip, a minute after its root. */
-const signedBeforeTip = (ageSec: bigint) => served({ signedAt: TIP - ageSec, record: { rootTime: TIP - ageSec - 60n } })
 
 const PAGE = { exits: false, ragequit: true, sends: true, requests: false }
 

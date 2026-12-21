@@ -35,6 +35,7 @@ import {
 	signedS1,
 	spendUnsent,
 	wireOf,
+	word,
 } from "./spend-s1"
 
 /** In every build whose manifest names the enclave signer and in no other: the bundle check's positive control. */
@@ -76,8 +77,6 @@ function asSpendFailure(err: unknown): unknown {
 	if (err instanceof PolicySignerRefused && err.code === "CAP_REACHED") return new BridgeFailure("RAGEQUIT_CAP_REACHED")
 	return asSealFailure(err)
 }
-
-const word = (v: bigint): Hex => `0x${v.toString(16).padStart(64, "0")}`
 
 /** The intent `SpendIntentV1Schema` reads: one exit, and the seed the page keeps for it. */
 const intentOf = (from: AztecAddress, exit: Exit, seed: Fr): string =>

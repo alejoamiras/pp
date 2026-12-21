@@ -18,8 +18,8 @@ export interface CapabilityTargets {
 	readonly token: AztecAddress
 	readonly sponsoredFpc: AztecAddress
 	/**
-	 * The deployment's claims publish an S1, which their transaction emits through the token's `emit_validity`; so does
-	 * its ragequit's.
+	 * The deployment's claims publish an S1, which their transaction emits through the token's `emit_validity`; so do
+	 * its ragequit's and its private send's.
 	 */
 	readonly claimS1?: boolean
 	/** The wallet's discovery is pinned to S1s: the pin's scopes, and the actions refused for it. */
@@ -140,9 +140,12 @@ const SPONSOR = "sponsor_unconditionally"
 /** The token's call that publishes a transaction's S1, after its own calls; a send like the action it rides in. */
 const EMIT_S1 = "emit_validity"
 
-/** The token calls `action`'s send adds beside its own: `emit_validity` for a claim or a ragequit where claims publish an S1. */
+/** The sends whose transaction publishes an S1 where claims publish one. */
+const WITH_S1: ReadonlySet<AztecAction> = new Set(["claim", "ragequit", "transferPrivate"])
+
+/** The token calls `action`'s send adds beside its own: `emit_validity` for one of `WITH_S1` where claims publish an S1. */
 const ridersOf = (action: AztecAction, t: CapabilityTargets): FunctionScope[] =>
-	(action === "claim" || action === "ragequit") && t.claimS1 === true ? [{ contract: t.token, function: EMIT_S1 }] : []
+	WITH_S1.has(action) && t.claimS1 === true ? [{ contract: t.token, function: EMIT_S1 }] : []
 
 export const inStage = (action: AztecAction, stage: Stage): boolean => STAGE_ORDER[ACTIONS[action].stage] <= STAGE_ORDER[stage]
 

@@ -12,6 +12,7 @@ import {
 	exitCosignerModule,
 	type PublicTarget,
 	ragequitS1Module,
+	screenedS1Module,
 	resolveTarget,
 	type TargetEnv,
 } from "./target"
@@ -196,6 +197,7 @@ describe("the build target", () => {
 		expect(targets.map(claimS1Module)).toEqual(["claim-s1.ts", "claim-s1.stub.ts", "claim-s1.stub.ts"])
 		expect(targets.map(discoveryPinModule)).toEqual(["discovery-pin.ts", "discovery-pin.stub.ts", "discovery-pin.stub.ts"])
 		expect(targets.map(ragequitS1Module)).toEqual(["ragequit-s1.ts", "ragequit-s1.stub.ts", "ragequit-s1.stub.ts"])
+		expect(targets.map(screenedS1Module)).toEqual(["screened-s1.ts", "screened-s1.stub.ts", "screened-s1.stub.ts"])
 	})
 
 	test("refuses a stack manifest the schema, the target's URL rule or the build mode does not accept", () => {

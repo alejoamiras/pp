@@ -6,11 +6,12 @@
  */
 import { type AspRecordTrust, parseSignedAspLists, verifiedAspRecord } from "@pp/bridge-core/asp-record"
 import { ValidityRequestError } from "@pp/bridge-core/validity-request"
+import { MAX_ASP_RECORD_BYTES } from "@pp/bridge-core/wallet-schema"
 import type { SignedAspRecordV1 } from "@pp/bridge-spec/aztec/asp-record"
 import { type AspSnapshot, type LabelPath, type LabelState, pathFor } from "@pp/label-paths"
 import { AllowListError, type AspRecordCode, type AspRecordFacts, BridgeFailure } from "../errors"
 import type { Timer } from "../ports"
-import { downloadSnapshot } from "./snapshot-download"
+import { DOWNLOAD_LIMITS, downloadSnapshot } from "./snapshot-download"
 
 /** A record the page will not send with: its code and what the page knows to say it with. */
 export class AspRecordRefused extends BridgeFailure {
@@ -25,6 +26,9 @@ export const latestRecordUrl = (botUrl: string): string => `${botUrl}/v1/records
 
 /** Bounds on the record's download: `maxBytes` is the wallet's own bound, so a record the page takes the wallet reads. */
 export type RecordLimits = { maxBytes: number; idleMs: number; totalMs: number }
+
+/** The wallet's bound on the record, read with the snapshot's own waits. */
+export const RECORD_LIMITS: RecordLimits = { ...DOWNLOAD_LIMITS, maxBytes: MAX_ASP_RECORD_BYTES }
 
 export interface RecordReadDeps {
 	fetch: typeof fetch
@@ -67,7 +71,7 @@ const minutes = (sec: bigint): number => Number(sec / 60n)
  * `S1_ASP_STALE` and the page's margin both read the record's age at `atSec`: one signed after it does not fit the
  * chain; an older one is too old, said with its age and the oldest the wallet takes (the window less the margin).
  */
-function aged(signedAt: bigint, trust: AspRecordTrust, atSec: bigint): AspRecordRefused {
+export function aged(signedAt: bigint, trust: AspRecordTrust, atSec: bigint): AspRecordRefused {
 	if (signedAt > atSec) return new AspRecordRefused("ASP_RECORD_UNFIT")
 	return new AspRecordRefused("ASP_RECORD_STALE", {
 		ageMin: minutes(atSec - signedAt),
@@ -76,15 +80,25 @@ function aged(signedAt: bigint, trust: AspRecordTrust, atSec: bigint): AspRecord
 }
 
 /**
- * The record check's failure `err` in the page's words, for a record signed at `signedAt` and read at `atSec`.
- * @returns undefined for a failure that is no refusal of the record
+ * The refusal code `check` of the record checks, the page's or the enclave's, in the page's words, for a record signed at
+ * `signedAt` and checked at `atSec`.
+ * @returns undefined for a code that is no refusal of the record
  */
+export function checkRefusal(
+	check: string | undefined,
+	signedAt: bigint,
+	trust: AspRecordTrust,
+	atSec: bigint,
+): AspRecordRefused | undefined {
+	if (check === "S1_ASP_STALE" || check === "ASP_RECORD_MARGIN") return aged(signedAt, trust, atSec)
+	const code = check === undefined || !Object.hasOwn(BY_CHECK, check) ? undefined : BY_CHECK[check]
+	return code === undefined ? undefined : new AspRecordRefused(code)
+}
+
+/** The record check's failure `err` in the page's words, as `checkRefusal`; undefined for one that is no refusal. */
 export function recordRefusal(err: unknown, signedAt: bigint, trust: AspRecordTrust, atSec: bigint): AspRecordRefused | undefined {
 	if (!(err instanceof ValidityRequestError)) return undefined
-	const check = err.code === "POLICY_REFUSED" ? err.refusal : err.code
-	if (check === "S1_ASP_STALE" || check === "ASP_RECORD_MARGIN") return aged(signedAt, trust, atSec)
-	const code = check === undefined ? undefined : BY_CHECK[check]
-	return code === undefined ? undefined : new AspRecordRefused(code)
+	return checkRefusal(err.code === "POLICY_REFUSED" ? err.refusal : err.code, signedAt, trust, atSec)
 }
 
 /**

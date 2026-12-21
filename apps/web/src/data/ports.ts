@@ -153,12 +153,15 @@ export interface AztecSendHooks {
 export type ClaimHooks = AztecSendHooks
 
 /**
- * A ragequit's hooks: `live` is false once the page has dropped the intent the attempt began under (a form edit, an
- * account change, a disconnect), from the Confirm on; an attempt that reads it false sends nothing.
+ * The hooks of a send the wallet builds and seals: `live` is false once the page has dropped the intent the attempt
+ * began under (a form edit, an account change, a disconnect), from the Confirm on; an attempt that reads it false sends
+ * nothing.
  */
-export interface RagequitHooks extends AztecSendHooks {
+export interface IntentHooks extends AztecSendHooks {
 	live(): boolean
 }
+
+export type RagequitHooks = IntentHooks
 
 /** What one batch send says of one of its notes once a transaction may be out. */
 export type BatchOutcome =
