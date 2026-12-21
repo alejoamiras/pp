@@ -24,6 +24,7 @@ import { parseGrant } from "../wallet/grant"
 import type { AztecDeps } from "./aztec"
 import { type ExitDeps, stackExits } from "./exits"
 import { stackL1 } from "./l1"
+import { handled } from "../../test-utils/handled"
 
 const A32 = (n: string) => `0x${n.repeat(32)}` as AztecAddress
 const [HUB, TOKEN, FPC, ME] = [A32("08"), A32("09"), A32("0c"), A32("1c")]
@@ -175,7 +176,7 @@ describe("the exits adapter", () => {
 		async (change) => {
 			const r = rig()
 			const reached = r.holdPayload()
-			const run = r.ragequit(40n)
+			const run = handled(r.ragequit(40n))
 			await reached
 			const next = CHANGES[change](r)
 			r.gate.release()

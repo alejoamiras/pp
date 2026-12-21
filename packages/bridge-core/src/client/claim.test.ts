@@ -169,11 +169,12 @@ describe("waitClaimable", () => {
 			getBlockData: vi.fn(async () => ({ header: { state: { l1ToL2MessageTree: { nextAvailableLeafIndex: 64n } } } })),
 		}
 		const abort = new AbortController()
-		const waiting = waitClaimable(node, receipt(), { signal: abort.signal })
+		// The assertion holds the wait from the start: it rejects at the abort, before the test reaches its await.
+		const refused = expect(waitClaimable(node, receipt(), { signal: abort.signal })).rejects.toMatchObject({ code: "RPC_FAILED" })
 		await vi.waitFor(() => expect(node.getL1ToL2MessageIndex).toHaveBeenCalled())
 		abort.abort()
 		answer(40n)
-		await expect(waiting).rejects.toMatchObject({ code: "RPC_FAILED" })
+		await refused
 	})
 
 	it("does not wait out the poll delay when the abort lands just before it", async () => {

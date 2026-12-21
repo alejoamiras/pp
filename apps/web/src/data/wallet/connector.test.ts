@@ -10,6 +10,7 @@ import { ProviderError } from "../errors"
 import { walletWaits } from "../wallet-waits"
 import { asConnectError, createRealConnector, type Discover, sendsTracked } from "./connector"
 import { ConnectError, type WalletOption } from "./types"
+import { handled } from "../../test-utils/handled"
 
 const at = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as AztecAddress
 const ACCOUNT = at(0x1c4f)
@@ -249,7 +250,7 @@ describe("the real connector", () => {
 		const next = fakeProvider({})
 		const { connector, options } = await discovered([held, next])
 		const [heldOption, nextOption] = options as [WalletOption, WalletOption]
-		const first = connector.connect(heldOption, async () => true)
+		const first = handled(connector.connect(heldOption, async () => true))
 		// Let the first run reach the wallet's confirm, past the emoji check, before the second starts.
 		await new Promise((r) => setTimeout(r, 0))
 		const second = await connector.connect(nextOption, async () => true)
@@ -270,12 +271,12 @@ describe("the real connector", () => {
 		expect(await codeOf(connector.connect(first, async () => false))).toBe("emoji-mismatch")
 		expect([fake.cancels, fake.disconnects, connector.current()]).toEqual([1, 1, null])
 		const asked = vi.fn(async () => true)
-		const replaced = connector.connect(first, asked)
+		const replaced = handled(connector.connect(first, asked))
 		await connector.connect(second, async () => true)
 		expect(await codeOf(replaced)).toBe("superseded")
 		expect(asked).not.toHaveBeenCalled()
 		let answer = (_: boolean) => {}
-		const answering = connector.connect(first, () => new Promise<boolean>((r) => (answer = r)))
+		const answering = handled(connector.connect(first, () => new Promise<boolean>((r) => (answer = r))))
 		await new Promise((r) => setTimeout(r, 0))
 		await connector.connect(second, async () => true)
 		answer(true)
@@ -290,7 +291,7 @@ describe("the real connector", () => {
 		const slow = fakeProvider({ requestCapabilities: (m) => granted.then(() => echo(m)) })
 		const next = fakeProvider({})
 		const { connector, options } = await discovered([slow, next])
-		const first = connector.connect(options[0] as WalletOption, async () => true)
+		const first = handled(connector.connect(options[0] as WalletOption, async () => true))
 		await new Promise((r) => setTimeout(r, 0))
 		const second = await connector.connect(options[1] as WalletOption, async () => true)
 		release()
@@ -454,7 +455,7 @@ describe("the real connector", () => {
 		const w = connectedTwice()
 		w.open()
 		const { connector, options } = await discovered([w.fake])
-		const first = connector.connect(options[0] as WalletOption, async () => true)
+		const first = handled(connector.connect(options[0] as WalletOption, async () => true))
 		await new Promise((r) => setTimeout(r, 0))
 		const second = await connector.connect(options[0] as WalletOption, async () => true)
 		w.grant()
@@ -467,7 +468,7 @@ describe("the real connector", () => {
 		const { connector, options } = await discovered([w.fake])
 		const told = vi.fn()
 		connector.onDisconnect(told)
-		const first = connector.connect(options[0] as WalletOption, async () => true)
+		const first = handled(connector.connect(options[0] as WalletOption, async () => true))
 		await new Promise((r) => setTimeout(r, 0))
 		const second = connector.connect(options[0] as WalletOption, async () => true)
 		await new Promise((r) => setTimeout(r, 0))
@@ -516,7 +517,7 @@ describe("the real connector", () => {
 		const { connector, options } = await discovered([a.fake])
 		const told = vi.fn()
 		connector.onDisconnect(told)
-		const pending = connector.connect(options[0] as WalletOption, async () => true)
+		const pending = handled(connector.connect(options[0] as WalletOption, async () => true))
 		await new Promise((r) => setTimeout(r, 0))
 		a.drop()
 		expect(await codeOf(pending)).toBe("superseded")
@@ -529,7 +530,7 @@ describe("the real connector", () => {
 		const next = fakeProvider({})
 		const { connector, options } = await discovered([slow, next])
 		const asked = vi.fn(async () => true)
-		const replaced = connector.connect(options[0] as WalletOption, asked)
+		const replaced = handled(connector.connect(options[0] as WalletOption, asked))
 		await new Promise((r) => setTimeout(r, 0))
 		const second = await connector.connect(options[1] as WalletOption, async () => true)
 		opened()
@@ -545,7 +546,7 @@ describe("the real connector", () => {
 		const [liveOption, sharedOption] = options as [WalletOption, WalletOption]
 		await connector.connect(liveOption, async () => true)
 		const opens = vi.spyOn(shared.provider, "establishSecureChannel")
-		const replaced = connector.connect(sharedOption, async () => true)
+		const replaced = handled(connector.connect(sharedOption, async () => true))
 		const second = await connector.connect(sharedOption, async () => true)
 		closed()
 		expect(await codeOf(replaced)).toBe("superseded")
@@ -574,7 +575,7 @@ describe("the real connector", () => {
 		await connector.disconnect()
 		expect([connector.current(), fake.disconnects]).toEqual([null, 2])
 		let answer = (_: boolean) => {}
-		const late = connector.connect(options[0] as WalletOption, () => new Promise<boolean>((r) => (answer = r)))
+		const late = handled(connector.connect(options[0] as WalletOption, () => new Promise<boolean>((r) => (answer = r))))
 		await new Promise((r) => setTimeout(r, 0))
 		await connector.disconnect()
 		answer(true)

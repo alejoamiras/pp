@@ -29,6 +29,7 @@ import type { DelegatingProver } from "./prover"
 import { JOURNAL_PREFIX, journalStore, l1TxState, type PageStorage, type SessionDeps, stackSessions } from "./session"
 import { QUIET_WATCH } from "../../test-utils/signer"
 import { signerCheck } from "../signer-verdict"
+import { handled } from "../../test-utils/handled"
 
 vi.mock("@pp/pool-client", async (actual) => {
 	const m = await actual<typeof import("@pp/pool-client")>()
@@ -608,7 +609,7 @@ describe("the stack session", () => {
 
 		const kept = await session.prove(a)
 		land = () => {}
-		const sent = session.submit(kept, a, hooks())
+		const sent = handled(session.submit(kept, a, hooks()))
 		await vi.waitFor(() => expect(to).toHaveBeenCalledOnce())
 		r.replaceConnection({ epoch: 2, wallet: freshWallet().asWallet, grant: GRANT, kind: "extension" })
 		land()
