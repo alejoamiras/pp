@@ -668,6 +668,9 @@ function startClaim(st: State, record: BridgeRecordView, ctx: LiveContext, dispa
 	return release
 }
 
+/** Claim failures no retry from this app mends, so the page offers no claim beside words that say not to try again. */
+const NO_CLAIM_RETRY: ReadonlySet<UiCode> = new Set(["SIGNER_UNTRUSTED"])
+
 function claimOutcome(st: State, err: unknown, c: ClaimContext, handedOff: boolean): BridgeEvent {
 	// Past the handoff, only a trusted refusal shape, or a failure the adapter proved sent nothing, is a no; anything
 	// else may hide a claim that went out.
@@ -677,7 +680,8 @@ function claimOutcome(st: State, err: unknown, c: ClaimContext, handedOff: boole
 	if (isUserRejection(cause)) return { type: "claim-declined" }
 	const stopped = stoppedBefore(st, claimCurrent(c, st.deps.context()))
 	if (stopped !== null) return failure(stopped, "claiming", { offer: "claim" })
-	return failure(codeOf(cause) ?? "CLAIM_FAILED", "claiming", { offer: "claim" })
+	const code = codeOf(cause) ?? "CLAIM_FAILED"
+	return failure(code, "claiming", { offer: NO_CLAIM_RETRY.has(code) ? "none" : "claim" })
 }
 
 function sentOutcome(sent: Sent): BridgeEvent {
