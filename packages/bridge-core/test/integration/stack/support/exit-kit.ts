@@ -138,9 +138,9 @@ export function exitKit(name: string) {
 	const client = (): BridgeClient => clientWith(localCosigner(m))
 
 	/**
-	 * One owner's deposit of `deposit`, bridged as `values` to `to`, or else to one fresh account, each bridge spending
-	 * the change of the one before, so every bridged note carries the deposit's label. Returns once
-	 * every bridge is claimable and the account is deployed, sponsored.
+	 * One owner's deposit of `deposit`, bridged as `values` to `to`, which must already be deployed, or else to one fresh
+	 * account, each bridge spending the change of the one before, so every bridged note carries the deposit's label.
+	 * Returns once every bridge is claimable and, for a fresh account, once it is deployed, sponsored.
 	 */
 	async function bridged(deposit: bigint, values: readonly bigint[], to?: Account) {
 		const o: Owner = await owner(m, seed, [deposit])
