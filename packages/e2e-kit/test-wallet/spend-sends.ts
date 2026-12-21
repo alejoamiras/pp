@@ -59,13 +59,14 @@ const SEND_MESSAGES: readonly string[] = SPEND_SEND_MESSAGES
 
 /**
  * The error `sendTx` fails with: a refusal's fixed message; for a protected send, whether the node was called, read
- * through its own holder; an ordinary send's own error otherwise, prefixed when its message is exactly a fixed one.
+ * through its own holder; an ordinary send's own error otherwise, prefixed when its message is exactly a fixed one. A
+ * rejection that is no `Error` crosses to the page as `String(e)`, so that is its message.
  */
 function edgeError(inv: Invocation, e: unknown): unknown {
 	if (e instanceof SendRefusal) return new Error(e.code)
 	if (inv.ragequit) return new Error(inv.holder?.protected?.broadcastStarted ? "SPEND_SEND_UNCERTAIN" : "SPEND_SEND_REFUSED")
-	if (e instanceof Error && SEND_MESSAGES.includes(e.message)) return new Error(`wallet: ${e.message}`)
-	return e
+	const message = e instanceof Error ? e.message : String(e)
+	return SEND_MESSAGES.includes(message) ? new Error(`wallet: ${message}`) : e
 }
 
 /** The S1 the payload's one validity capsule carries, in `validityCapsule`'s layout; `undefined` for anything else. */

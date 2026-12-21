@@ -90,8 +90,9 @@ export class SendSlot {
 		return h
 	}
 
-	/** `h` keeps the slot until its send settles; every send already waiting is refused now. */
+	/** While `h` holds the slot, it keeps it until its send settles, and every send already waiting is refused now. */
 	#expire(h: Holder): void {
+		if (this.#holder !== h) return
 		h.dead = true
 		for (const w of this.#waiting.splice(0)) w.refuse(new SendRefusal("SPEND_WALLET_STUCK"))
 	}

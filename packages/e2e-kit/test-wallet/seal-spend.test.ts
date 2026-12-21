@@ -1,5 +1,6 @@
 import { WalletSchema } from "@aztec-labs/aztec.js/wallet"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
+import { TxHash } from "@aztec-labs/stdlib/tx"
 import { OUTPUT_SEED_SLOT } from "@pp/bridge-core/artifacts"
 import { registerWalletSchema, type SealSpendResult, SPEND_SEAL_REQUEST, type SpendWalletRefusal } from "@pp/bridge-core/wallet-schema"
 import { LABEL, type RagequitWorld } from "@pp/tee-policy/fixtures/ragequit-world"
@@ -46,7 +47,7 @@ describe("sealSpend", () => {
 		expect(request.spends.map((s) => s.binder.nhkM.toString())).toEqual([w.nhkM.toString()])
 	})
 
-	it("asks consent before reading any account, and builds nothing for an account it does not hold or did not import for the bridge", async () => {
+	it("asks consent before reading any account, takes a consent that throws as denied, and builds nothing for an account it does not hold or did not import for the bridge", async () => {
 		const denied = await harness()
 		denied.deps.consent = async () => {
 			denied.calls.push("consent")
@@ -54,6 +55,11 @@ describe("sealSpend", () => {
 		}
 		expect(await denied.ask()).toEqual(refused("CONSENT_DENIED"))
 		expect(denied.calls).toEqual(["endpoints", `readPin ${ENCLAVE}`, "consent"])
+		const thrown = await harness()
+		thrown.deps.consent = () => {
+			throw new Error("no prompt")
+		}
+		expect(await thrown.ask()).toEqual(refused("CONSENT_DENIED"))
 		const notHeld = await harness()
 		notHeld.deps.held = async () => {
 			notHeld.calls.push("held")
@@ -110,6 +116,36 @@ describe("sealSpend", () => {
 		expect(await h.ask()).toEqual(refused("SPEND_NOT_BUILT"))
 		// Refused as the notes are matched, before any creation is read.
 		expect(h.calls.at(-1)).toBe("notes")
+	})
+
+	it("skips a held note whose creation cannot be read and reads none once every nullifier is answered, but builds nothing when the spent note's cannot be read", async () => {
+		const { stored } = await spendWorld()
+		const other = () => ({ note: { ...stored.note, randomness: Fr.random() }, t0: TxHash.random() })
+		const held = [other(), stored, other()]
+		const h = await harness()
+		const reads: string[] = []
+		h.deps.notes = async () => held
+		h.deps.node = {
+			...h.node,
+			getTxReceipt: async (t0: TxHash) => {
+				reads.push(t0.toString())
+				return t0.equals(w.t0.txHash) ? h.node.getTxReceipt() : Promise.reject(new Error("no receipt"))
+			},
+		} as unknown as SealSpendDeps["node"]
+		expect((await h.ask()).ok).toBe(true)
+		expect(reads).toEqual([held[0]!.t0.toString(), w.t0.txHash.toString()])
+
+		const lost = await harness()
+		lost.deps.node = { ...lost.node, getTxReceipt: () => Promise.reject(new Error("no receipt")) } as unknown as SealSpendDeps["node"]
+		const setup = lost.deps.setup!
+		const { link } = setup
+		setup.link = (version) => {
+			lost.calls.push("link")
+			return link(version)
+		}
+		expect(await lost.ask()).toEqual(refused("SPEND_NOT_BUILT"))
+		// Refused as the notes are matched, before the link is read.
+		expect(lost.calls.at(-1)).toBe("notes")
 	})
 
 	it("answers an identical intent from its kept entry, shares an identical build in flight, and builds afresh for a rotated key", async () => {
@@ -183,19 +219,27 @@ describe("sealSpend", () => {
 	it("carries no note secret in any answer, refusal or consent, whichever step fails", async () => {
 		const secrets = [spend.randomness, w.t0.txHash, w.nhkM].map((s) => s.toString().slice(2).toLowerCase())
 		const leaking = () => Promise.reject(new Error(`leaked ${secrets.join(" ")}`, { cause: secrets }))
-		const failures: [string, (d: SealSpendDeps) => void, SpendWalletRefusal | undefined][] = [
-			["nothing", () => {}, undefined],
+		const unhashable = (d: SealSpendDeps) => {
+			const { simulate } = d
+			d.simulate = async (...a) => {
+				const s = await simulate(...a)
+				return { ...s, anchor: new Proxy(s.anchor, { get: (t, p) => (p === "hash" ? leaking : Reflect.get(t, p)) }) }
+			}
+		}
+		const failures: [string, (d: SealSpendDeps) => void, SpendWalletRefusal | "sealed"][] = [
+			["nothing", () => {}, "sealed"],
 			["the endpoints read", (d) => (d.endpoints = leaking), "L1_UNAVAILABLE"],
 			["the account read", (d) => (d.held = leaking), "SPEND_NOT_BUILT"],
 			["the pin read", (d) => (d.readPin = leaking), "L1_UNAVAILABLE"],
 			["the simulation", (d) => (d.simulate = leaking), "SIMULATION_FAILED"],
+			["the simulation's anchor", unhashable, "SIMULATION_FAILED"],
 			["the seal", (d) => (d.seal = leaking), "SPEND_NOT_BUILT"],
 		]
-		for (const [step, fail, code] of failures) {
+		for (const [step, fail, outcome] of failures) {
 			const h = await harness()
 			fail(h.deps)
 			const reply = (await h.appCall(SPEND_SEAL_REQUEST, JSON.stringify(intent()), TEE)) as { result?: SealSpendResult }
-			expect(reply.result?.ok ? undefined : reply.result?.refusal, step).toBe(code)
+			expect(reply.result?.ok ? "sealed" : reply.result?.refusal, step).toBe(outcome)
 			const shown = JSON.stringify([reply, h.consents]).toLowerCase()
 			for (const secret of secrets) expect(shown.includes(secret), `${step} shows ${secret}`).toBe(false)
 		}

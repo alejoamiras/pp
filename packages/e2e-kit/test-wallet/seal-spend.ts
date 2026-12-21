@@ -283,7 +283,7 @@ async function checked(json: string, tee: string, d: SealSpendDeps, s: SpendSeal
 	const read = await pinRead(d, setup.pin, enclave, s)
 	const shown = { payee: exit.payee, amount: exit.amount.toString(), label: exit.label }
 	const consent: ConsentRequest = { accounts: [intent.from], tee: enclave, operation: "sealSpend", exit: shown }
-	if (!(await d.consent(consent).catch(() => false))) refusal("CONSENT_DENIED")
+	if (!(await step("CONSENT_DENIED", () => d.consent(consent)))) refusal("CONSENT_DENIED")
 	if (!(await d.held()).includes(intent.from)) refusal("ACCOUNT_NOT_HELD")
 	const nhkM = d.nhkOf(intent.from) ?? refusal("ACCOUNT_NOT_DEDICATED")
 	return { build: { intent, slot: slotOf(intent), enclave, nhkM, setup }, read }
@@ -344,19 +344,15 @@ async function payloadOf(b: Build): Promise<ExecutionPayload> {
 async function built(b: Build, read: PinRead, d: SealSpendDeps, s: SpendSeals): Promise<SealSpendResult> {
 	const tx = await step("SPEND_NOT_BUILT", () => payloadOf(b))
 	const from = AztecAddress.fromStringUnsafe(b.intent.from)
-	const simulation = await step("SIMULATION_FAILED", () => d.simulate(tx, from, b.setup.bridge))
-	const { request, link, digest, sealed, anchor } = await step("SPEND_NOT_BUILT", async () => {
+	const { simulation, anchor } = await step("SIMULATION_FAILED", async () => {
+		const simulation = await d.simulate(tx, from, b.setup.bridge)
+		const header = simulation.anchor
+		return { simulation, anchor: { number: Number(header.getBlockNumber()), hash: (await header.hash()).toString() as Hex } }
+	})
+	const { request, link, digest, sealed } = await step("SPEND_NOT_BUILT", async () => {
 		const { request, link } = await requestOf(b, simulation, read, d)
 		const digest = validityDigestV1(await checkValidity(request))
-		const sealed = await sealForEnclave(read.key.encKey, request, d.seal)
-		const header = simulation.anchor
-		return {
-			request,
-			link,
-			digest,
-			sealed,
-			anchor: { number: Number(header.getBlockNumber()), hash: (await header.hash()).toString() as Hex },
-		}
+		return { request, link, digest, sealed: await sealForEnclave(read.key.encKey, request, d.seal) }
 	})
 	if (!s.recipient || !sameRecipient(s.recipient, read.recipient)) return refuse("SPEND_NOT_BUILT")
 	const { payload, responseKey } = sealed
@@ -406,7 +402,8 @@ async function requestOf(b: Build, sim: SpendSimulation, read: PinRead, d: SealS
 
 /**
  * The held notes the simulation spends: each nullifier it made past its own first must be one a note of the exit's
- * label derives under the account's `nhkM`, or nothing is built.
+ * label derives under the account's `nhkM`, or nothing is built. No note is read once every nullifier is answered, and
+ * a note whose creation cannot be read answers none, so only a note the spend needs can fail it.
  */
 async function spentNotes(b: Build, sim: SpendSimulation, token: AztecAddress, d: SealSpendDeps): Promise<HeldNote[]> {
 	const unanswered = new Set(sim.effects.nullifiers.slice(1).map((n) => n.toBigInt()))
@@ -414,23 +411,28 @@ async function spentNotes(b: Build, sim: SpendSimulation, token: AztecAddress, d
 	const spent: HeldNote[] = []
 	// A ragequit burns only its label's notes.
 	for (const held of await d.notes(token, AztecAddress.fromStringUnsafe(b.intent.from))) {
+		if (unanswered.size === 0) break
 		if (held.note.label.toBigInt() !== label) continue
-		if (unanswered.delete(await spendNullifier(b.nhkM, token, await uniqueIn(d.node, held, token)))) spent.push(held)
+		const unique = await uniqueIn(d.node, held, token).catch(() => undefined)
+		if (unique !== undefined && unanswered.delete(await spendNullifier(b.nhkM, token, unique))) spent.push(held)
 	}
 	if (unanswered.size > 0 || spent.length === 0) refusal("SPEND_NOT_BUILT")
 	return spent
 }
 
-/** `held`'s unique hash: the one index of its creating transaction's note hashes that holds it under its nonce. */
-async function uniqueIn(node: SealSpendDeps["node"], held: HeldNote, token: AztecAddress): Promise<bigint> {
+/**
+ * `held`'s unique hash: the one index of its creating transaction's note hashes that holds it under its nonce;
+ * `undefined` when that transaction's effect names none. A failed node read throws as the node does.
+ */
+async function uniqueIn(node: SealSpendDeps["node"], held: HeldNote, token: AztecAddress): Promise<bigint | undefined> {
 	const effect = (await receiptFor(node, held.t0))?.txEffect
 	const first = effect?.nullifiers[0]?.toBigInt()
-	if (!effect || first === undefined) return refusal("SPEND_NOT_BUILT")
+	if (!effect || first === undefined) return undefined
 	const { owner, label, value, randomness } = held.note
 	const siloedNoteHash = await siloedLabelledNote({ owner, label: label.toBigInt(), value, randomness: randomness.toBigInt() }, token)
 	for (const [noteIndex, h] of effect.noteHashes.entries()) {
 		const unique = await uniqueNoteHash({ noteNonce: await noteHashNonce({ firstNullifier: first, noteIndex }), siloedNoteHash })
 		if (unique === h.toBigInt()) return unique
 	}
-	return refusal("SPEND_NOT_BUILT")
+	return undefined
 }

@@ -2,7 +2,8 @@ import type { DeploymentTeePin } from "@pp/bridge-core/tee-pin"
 import type { ValidityManifest } from "@pp/bridge-core/validity-request"
 
 /** The wallet shapes the suite connects the app to: `plain` is a stock wallet-sdk wallet, `full` also
- *  answers the Nulo wallet's token-registration RPCs and this repository's `sealValidityRequest`. */
+ *  answers the Nulo wallet's token-registration RPCs and this repository's `sealValidityRequest` and
+ *  `sealSpendRequest`. */
 export type TestWalletProfile = "plain" | "full"
 
 export const PROFILES: readonly TestWalletProfile[] = ["plain", "full"]

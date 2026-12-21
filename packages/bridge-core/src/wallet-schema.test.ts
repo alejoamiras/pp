@@ -66,7 +66,8 @@ describe("wallet schema", () => {
 		const other = z.function({ input: z.tuple([]), output: z.void() })
 		const schema: Record<string, unknown> = { getAccounts: other }
 		registerWalletSchema(schema)
-		registerWalletSchema(schema)
+		// Frozen: registering again writes nothing.
+		registerWalletSchema(Object.freeze(schema))
 		expect(schema).toEqual({
 			getAccounts: other,
 			[SEAL_VALIDITY_REQUEST]: SealValidityRequestSchema,

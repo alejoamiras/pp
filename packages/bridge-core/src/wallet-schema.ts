@@ -182,7 +182,7 @@ const METHODS: Readonly<Record<string, unknown>> = {
 
 /**
  * Adds `sealValidityRequest` and `sealSpendRequest` to `schema` (the SDK's `WalletSchema`), after any other patch; it
- * touches no other entry, and adds both or neither.
+ * touches no other entry, adds both or neither, and writes nothing when both are already its own.
  * @throws Error when `schema` already holds another definition under either name
  */
 export function registerWalletSchema(schema: object): void {
@@ -190,5 +190,5 @@ export function registerWalletSchema(schema: object): void {
 	const methods = Object.entries(METHODS)
 	const taken = methods.find(([name, definition]) => name in target && target[name] !== definition)
 	if (taken) throw new Error(`WalletSchema.${taken[0]} is already defined by another patch`)
-	for (const [name, definition] of methods) target[name] = definition
+	for (const [name, definition] of methods) if (target[name] !== definition) target[name] = definition
 }

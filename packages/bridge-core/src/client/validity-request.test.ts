@@ -15,13 +15,14 @@ import {
 import { PublicKeys } from "@aztec-labs/stdlib/keys"
 import { Capsule, ExecutionPayload } from "@aztec-labs/stdlib/tx"
 import { registerSignerLeaf } from "@pp/bridge-spec/aztec/register-signer"
+import vectors from "@pp/bridge-spec/vectors/v1.json" with { type: "json" }
 import { publishedValidityV1, type ValidityBodyV1, type ValidityV1, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
 import { type ClaimsWorld, claimsWorld, type Deposit, expectedBody } from "@pp/tee-policy/fixtures/claims-world"
 import type { L1ToL2Witness } from "@pp/tee-policy/policy-signer"
 import { checkValidity } from "@pp/tee-policy/validity"
 import type { Hex } from "viem"
-import { generatePrivateKey, privateKeyToAccount, sign } from "viem/accounts"
-import { describe, expect, it } from "vitest"
+import { generatePrivateKey, privateKeyToAccount, publicKeyToAddress, sign } from "viem/accounts"
+import { describe, expect, it, vi } from "vitest"
 import { aspRootRegistryArtifact } from "../asp-registry-artifact"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../artifacts"
 import { outputRandomness } from "../output-seed"
@@ -582,6 +583,18 @@ describe("checkPublishedS1", () => {
 			[checkPublishedS1(registered, REGISTRY, tee, s1, another), "S1_INVALID"],
 		]
 		for (const [check, code] of cases) expect(await codeOf(check)).toBe(code)
+	})
+
+	it("refuses, before any L1 read, an S1 whose signature ECDSA takes only modulo n: its rebuilt point's x is r + n", async () => {
+		const { request } = await world()
+		// The spec's first `validitySignature` vector, which every reader refuses for that reason alone.
+		const { accepted: _, registrationLeafIndex, ...row } = vectors.validitySignature[0]!
+		const s1 = { ...row, registrationLeafIndex: BigInt(registrationLeafIndex) } as ValidityV1
+		const tee = publicKeyToAddress(`0x04${s1.signerKey.slice(2)}`)
+		const read = vi.fn(async () => [`0x${"00".repeat(32)}`, 0n])
+		const reader = { readContract: read } as unknown as Parameters<typeof checkPublishedS1>[0]
+		expect(await codeOf(checkPublishedS1(reader, REGISTRY, tee, s1, request))).toBe("S1_INVALID")
+		expect(read).not.toHaveBeenCalled()
 	})
 })
 
