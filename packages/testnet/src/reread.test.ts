@@ -1,3 +1,4 @@
+import { MAX_LOGS_BODY_BYTES } from "@pp/l1-http"
 import { rpcServers } from "@pp/l1-http/testing"
 import { createPublicClient } from "viem"
 import { describe, expect, it, onTestFinished } from "vitest"
@@ -29,7 +30,7 @@ describe("a read pinned to a block hash", () => {
 		let requests = 0
 		const url = await servers.serve((_, res) => {
 			requests++
-			res.writeHead(200, { "content-type": "application/json", "content-length": String(11 * 1024 * 1024) }).write("{")
+			res.writeHead(200, { "content-type": "application/json", "content-length": String(MAX_LOGS_BODY_BYTES + 1) }).write("{")
 		})
 		const l1 = createPublicClient({ transport: l1Read(url), ccipRead: false })
 		let reads = 0
@@ -38,7 +39,7 @@ describe("a read pinned to a block hash", () => {
 			return l1.getLogs({ fromBlock: 1n, toBlock: 1_000n })
 		}
 		const err = await reread(read, 0).catch((e: unknown) => e)
-		expect(err).toMatchObject({ code: -32602, details: "eth_getLogs answer over the client's 10 MiB cap" })
+		expect(err).toMatchObject({ code: -32602, details: "eth_getLogs answer over the client's 128 MiB cap" })
 		expect(retryableRead(err)).toBe(false)
 		expect([reads, requests]).toEqual([1, 1])
 	})

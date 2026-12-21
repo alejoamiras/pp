@@ -26,18 +26,20 @@ const reads = createPublicClient({ transport: boundedHttp(rpcUrl, { timeout: 10_
 - `redirect`: `"error"` refuses every redirect before a request reaches its target; viem reads the refusal as an
   `HttpRequestError` and retries it. `fetch`'s own `"follow"` when absent.
 
-A body is capped at 10 MiB, viem's own default. An announced `content-length` past the cap is refused before any of the
-body is read, and anything else past the cap is refused at the cap. An abort cancels the body read itself, whether or
+A body is capped at 10 MiB, viem's own default, except a successful answer to one `eth_getLogs` request, capped at
+128 MiB (`MAX_LOGS_BODY_BYTES`) so that a full block's logs always fit: its comment derives the figure from the gas
+limit, and it must grow with a gas limit past 348M. An announced `content-length` past the cap is refused before any of
+the body is read, and anything else past the cap is refused at the cap. An abort cancels the body read itself, whether or
 not the runtime closes the stream. Every answer with a status in 200–599 reaches viem as viem's own fetch would deliver
 it, so viem's errors and retry rules are unchanged.
 
-One answer differs: a successful (2xx) `eth_getLogs` answer over the cap, to a single JSON-RPC 2.0 request with a
+One answer differs: a successful (2xx) `eth_getLogs` answer over its cap, to a single JSON-RPC 2.0 request with a
 number or string id, reaches viem as a `-32602` error answer carrying that id, the code a provider gives a log answer
 too large to send. viem does not retry it, so the oversized answer is fetched once, and the pool SDK splits the block
 range on it. The request is read from a string body, as viem's `http` sends it. An error status over the cap, a batch,
-any other method, a body that is not JSON-RPC 2.0 and an abort during the read are refused as before. A scanner that
-reads fixed windows fails on it as it failed on the refused body, and so does the SDK when one block's logs alone are
-over the cap, after about log2(window) + 1 halving requests (11 for a 1,000-block window).
+any other method, a body that is not JSON-RPC 2.0 and an abort during the read are refused at 10 MiB, as before. A
+scanner that reads fixed windows fails on it as it failed on the refused body; the SDK halves the range until it fits,
+about log2(window) + 1 requests for a window whose single block holds the most (11 for a 1,000-block window).
 
 Wrappers that spread the transport (`laggingTolerant`, pool-client's `recordingHeads`) keep its `key`,
 `BOUNDED_HTTP_KEY`. Each caller pins its transport's key and timeout in a test. A wrapper that retries on its own
