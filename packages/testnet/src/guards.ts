@@ -5,13 +5,14 @@ import { homedir } from "node:os"
 import { dirname } from "node:path"
 import { PORTAL_FACTORY_ABI, PROCESSOR_PORTAL_ABI, parseStackManifest, registeredTee, type TeeRegistryReader } from "@pp/bridge-core"
 import { ANVIL_CLIENT_VERSION } from "@pp/sepolia-fork/anvil"
-import { type Address, type Hex, isAddressEqual } from "viem"
+import { type Address, type Hex, isAddressEqual, type PublicClient } from "viem"
 import { mnemonicToAccount } from "viem/accounts"
 import { firstLine, GuardError, markKeysRead } from "./errors"
 import { isKeyValue, type KeySpec, keyFilePath, loadKeys } from "./keyfile"
 import { isLoopbackUrl, isPinned, LOCAL, MAINNET, SEPOLIA } from "./network"
 import { remember } from "./redact"
 import { LOCAL_ASP_SIGNER, type TestnetDeployment } from "./schema"
+import { checkedRegistry } from "./tee-targets"
 
 export { GuardError } from "./errors"
 export type { KeySpec } from "./keyfile"
@@ -181,19 +182,42 @@ export function assertDeployable(d: { bridge?: unknown; network: { l1ChainId: nu
 	return { aspSigner, aspWindowSec }
 }
 
+/** The registry a generation binds, and whether `deploy` must find a key on it before any send. */
+export type TeeBinding = { registry: Address; keyRequired: boolean }
+
 /**
- * The enclave registry a generation's portals would take exit co-signatures from. On Sepolia and its forks there is
- * none: no registry there holds an enclave key yet. A `--rehearse` run binds the one the stack's own generation binds,
- * read from that generation's implementation, so this CLI never deploys a registry or a key of its own. Either way it
- * refuses a registry that holds no key, since a generation bound to one pays no exit.
- * @throws GuardError `enclave`
+ * The enclave registry a generation's portals take exit co-signatures from.
+ * - A live run or a fork rehearsal binds the file's standalone registry (`tee`, from `deploy-tee-registry`), after its
+ *   three contracts pass their pins: the file's Inbox, rollup version and `expected.teeL2Recipient`, and the hash of
+ *   `measured`, the image's PCR0. It need hold no key yet: on Sepolia an enclave's key lives as long as its instance,
+ *   so the run that co-signs an exit registers its own, and until then every exit of the generation, a ragequit
+ *   included, waits.
+ * - A `--rehearse` run binds the one the stack's own generation binds, read from that generation's implementation, and
+ *   refuses it when it holds no key, as before.
+ * Either way this CLI never deploys a registry or a key of its own.
+ * @throws GuardError `enclave`; GuardError `pins` for a standalone registry off its pins
  */
-export async function teeRegistryFor(mode: Mode, l1: TeeRegistryReader): Promise<Address> {
-	if (mode.kind !== "rehearse")
-		throw new GuardError(
-			"enclave",
-			`no enclave registry on chain ${chainOf(mode)} holds a signer's key, so no exit of a generation deployed now could pay`,
-		)
+export async function teeRegistryFor(
+	mode: Mode,
+	l1: TeeRegistryReader & Pick<PublicClient, "getCode">,
+	d: Pick<TestnetDeployment, "network" | "expected" | "tee">,
+	measured: Hex | undefined,
+): Promise<TeeBinding> {
+	if (mode.kind !== "rehearse") {
+		if (!d.tee)
+			throw new GuardError(
+				"enclave",
+				`on chain ${chainOf(mode)} a generation binds the standalone registry its file names; run deploy-tee-registry and promote its tee section first`,
+			)
+		const recipient = d.expected?.teeL2Recipient
+		if (!recipient) throw new GuardError("enclave", "the file's tee section has no expected.teeL2Recipient to pin")
+		if (measured === undefined)
+			throw new GuardError("enclave", `no measured PCR0 for chain ${chainOf(mode)}: enclave/measurements.json must name the image`)
+		assertRegistryPcr0(mode, measured, measured)
+		const { registry, certManager, nitroValidator } = d.tee
+		await checkedRegistry(l1, d.network, { registry, certManager, nitroValidator }, recipient as Hex, measured)
+		return { registry, keyRequired: false }
+	}
 	const bridge = parseStackManifest(JSON.parse(readFileSync(mode.manifest, "utf8"))).bridge
 	if (!bridge) throw new GuardError("enclave", `the stack manifest ${mode.manifest} has no generation whose enclave registry to bind`)
 	const implementation = await l1.readContract({ address: bridge.factory, abi: PORTAL_FACTORY_ABI, functionName: "IMPLEMENTATION" })
@@ -203,7 +227,7 @@ export async function teeRegistryFor(mode: Mode, l1: TeeRegistryReader): Promise
 	} catch (e) {
 		throw new GuardError("enclave", firstLine(e))
 	}
-	return registry
+	return { registry, keyRequired: true }
 }
 
 /**

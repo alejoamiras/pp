@@ -162,7 +162,7 @@ it("refuses the local stacks' ASP key, in any case, as an expected or recorded k
 	}
 })
 
-it("takes a standalone TEE registry's section beside its L2 recipient, and never beside a bridge", () => {
+it("takes a standalone TEE registry's section beside its L2 recipient, alone or with the bridge that binds it", () => {
 	const g7 = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-own-g7.json"), "utf8"))
 	const { bridge, ...target } = g7
 	const recipient = `0x${"0b".repeat(32)}`
@@ -176,12 +176,16 @@ it("takes a standalone TEE registry's section beside its L2 recipient, and never
 	const parsed = parseDeployment(standalone)
 	expect([parsed.tee, parsed.expected?.teeL2Recipient]).toEqual([{ ...tee, deployBlock: 12_377_800n }, recipient])
 	expect(TEE_FIELDS).toEqual(Object.keys(tee))
-	expect(() => parseDeployment({ ...standalone, bridge })).toThrow(/tee: a file names a bridge or a standalone TEE registry, not both/)
+	const bound = parseDeployment({ ...standalone, bridge })
+	expect([bound.tee?.registry, bound.bridge?.portal, bound.expected?.teeL2Recipient]).toEqual([tee.registry, bridge.portal, recipient])
+	expect(() => parseDeployment({ ...standalone, bridge, expected: target.expected })).toThrow(
+		/expected.teeL2Recipient: a standalone TEE registry names the L2 recipient its registrations go to/,
+	)
 	expect(() => parseDeployment({ ...standalone, expected: target.expected })).toThrow(
 		/expected.teeL2Recipient: a standalone TEE registry names the L2 recipient its registrations go to/,
 	)
 	expect(() => parseDeployment({ ...g7, expected: standalone.expected })).toThrow(
-		/expected.teeL2Recipient: a bridge's registry sends to its hub; only a standalone registry names a recipient/,
+		/expected.teeL2Recipient: a bridge without a standalone registry names no recipient; its registry's is the hub/,
 	)
 	const zero = { ...standalone, expected: { ...target.expected, teeL2Recipient: `0x${"00".repeat(32)}` } }
 	expect(() => parseDeployment(zero)).toThrow(/expected.teeL2Recipient: the zero word names no L2 recipient/)

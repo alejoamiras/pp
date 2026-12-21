@@ -1,6 +1,8 @@
 // deploy <deployment file>
 // Deploys the bridge generation onto the file's pool with entries paused: the L1 factory from the
-// committed build, the hub, the labelled token and the ASP registry, proving on and the node's gas.
+// committed build, the hub, the labelled token and the ASP registry, proving on and the node's gas. On Sepolia its
+// portals bind the file's standalone TEE registry (`tee`), held to its pins and enclave/measurements.json's PCR0; it
+// need hold no key yet.
 // Writes the candidate `bridge` section, with the factory's creation transaction, to its run dir.
 import { existsSync } from "node:fs"
 import { join } from "node:path"
@@ -13,6 +15,7 @@ import { l1AddressOf, l2AddressOf } from "../accounts"
 import { deployBuildMismatch } from "../creation"
 import { assertDeployable, GuardError, readKeys, teeRegistryFor } from "../guards"
 import { RUN_KEYS } from "../keys"
+import { measuredPcr0 } from "../tee-pins"
 import { checkOperator } from "../operator"
 import { BRIDGE_FIELDS } from "../schema"
 import { cliArgs, guardedFile, guardedOnChain, main, report, runDir, sendLogPath, writeCandidate } from "./common"
@@ -30,7 +33,7 @@ await main(async () => {
 	await checkOperator(l1, d)
 	const mismatch = deployBuildMismatch(mode, process.env)
 	if (mismatch) throw new GuardError("build", `the forge build is not the committed one: ${mismatch}`)
-	const teeRegistry = await teeRegistryFor(mode, l1)
+	const tee = await teeRegistryFor(mode, l1, d, mode.kind === "rehearse" ? undefined : measuredPcr0())
 	const { L1_DEPLOYER_KEY, L2_DEPLOYER_SECRET } = readKeys(RUN_KEYS.deploy, mode, { env: process.env }, l1AddressOf)
 	const deployerKey = L1_DEPLOYER_KEY as `0x${string}`
 	const l2Secret = L2_DEPLOYER_SECRET as `0x${string}`
@@ -51,7 +54,8 @@ await main(async () => {
 		deployerKey,
 		guardian: d.expected.guardian,
 		registry: { poster: d.expected.botPoster, birthIntake: d.expected.birthIntake, ...asp },
-		teeRegistry,
+		teeRegistry: tee.registry,
+		teeKey: tee.keyRequired ? "required" : "optional",
 		dataDir,
 		l2Deployer: { secret: l2Secret, salt: SANDBOX_ACTOR_SALT },
 		proverEnabled: true,
@@ -63,7 +67,15 @@ await main(async () => {
 		const factoryTx = step && "txHash" in step ? step.txHash : undefined
 		if (!factoryTx) throw new Error(`${journalPath} has no factory creation transaction`)
 		const path = writeCandidate(runDir(d, "deploy", mode), "bridge", { ...u.block, factoryTx }, BRIDGE_FIELDS)
-		report("deployed", { factory: u.block.factory, portal: u.block.portal, hub: u.block.hub, factoryTx, candidate: path })
+		report("deployed", {
+			factory: u.block.factory,
+			portal: u.block.portal,
+			hub: u.block.hub,
+			factoryTx,
+			candidate: path,
+			teeRegistry: tee.registry,
+			teeKey: tee.keyRequired ? "required" : "optional",
+		})
 		return 0
 	} finally {
 		await u.stop()

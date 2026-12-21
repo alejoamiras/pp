@@ -215,8 +215,9 @@ const bridgeSchema = z
 	.strict()
 
 /**
- * A TEE registry no portal binds, which `deploy-tee-registry` creates and `tee-register` registers an enclave on: its
- * CertManager and NitroValidator, and the block of the first creation.
+ * A standalone TEE registry, which `deploy-tee-registry` creates and `tee-register` registers an enclave on: its
+ * CertManager and NitroValidator, and the block of the first creation. Beside a `bridge` it is the registry that
+ * generation's portals bind, the only one a live `deploy` binds.
  */
 const teeSchema = z
 	.object({
@@ -256,17 +257,16 @@ export const deploymentSchema = z
 		operator: operatorSchema.optional(),
 		pool: poolSchema.optional(),
 		bridge: bridgeSchema.optional(),
-		/** A standalone TEE registry; a file with a bridge registers on the one its portal binds instead. */
+		/** A standalone TEE registry; beside `bridge`, the one the generation's portals bind. */
 		tee: teeSchema.optional(),
 	})
 	.strict()
 	.superRefine((d, ctx) => {
 		const issue = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message })
-		if (d.tee && d.bridge) issue(["tee"], "a file names a bridge or a standalone TEE registry, not both")
 		if (d.tee && d.expected?.teeL2Recipient === undefined)
 			issue(["expected", "teeL2Recipient"], "a standalone TEE registry names the L2 recipient its registrations go to")
-		if (d.bridge && d.expected?.teeL2Recipient !== undefined)
-			issue(["expected", "teeL2Recipient"], "a bridge's registry sends to its hub; only a standalone registry names a recipient")
+		if (d.bridge && !d.tee && d.expected?.teeL2Recipient !== undefined)
+			issue(["expected", "teeL2Recipient"], "a bridge without a standalone registry names no recipient; its registry's is the hub")
 		if (d.target === "own") ownIssues(d, issue)
 		else operatorIssues(d, issue)
 		if (d.network.l1ChainId !== LOCAL) localAspIssues(d, issue)
