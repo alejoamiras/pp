@@ -6,7 +6,8 @@ import { errorText } from "./error-text"
 import type { BotConfig } from "./handle"
 import { livePorts } from "./live"
 import { Poster } from "./loop"
-import { line, parseLine } from "./protocol"
+import { line, parseLine, signedEvent } from "./protocol"
+import { RecordSigner, signerConfig } from "./record-signer"
 import { Runner } from "./runner"
 import { SnapshotBook, serve } from "./server"
 
@@ -30,7 +31,16 @@ async function run(c: BotConfig): Promise<void> {
 	const book = new SnapshotBook()
 	const server = await claimServer(c.runId, book)
 	const live = await livePorts(c, (event, fields) => emit({ event, ...fields }))
-	const poster = new Poster(live.ports, book, { self: live.self, inclusionMarginSec: BigInt(c.inclusionMarginSec) })
+	const signer =
+		c.asp &&
+		new RecordSigner(signerConfig({ ...c.asp, registry: c.registry, inclusionMarginSec: c.inclusionMarginSec }), (r) =>
+			emit(signedEvent(r)),
+		)
+	const poster = new Poster(live.ports, book, {
+		self: live.self,
+		inclusionMarginSec: BigInt(c.inclusionMarginSec),
+		...(signer ? { signer } : {}),
+	})
 	let stopping = false
 	const runner = new Runner({
 		tick: (postNow) => poster.tick(postNow),
@@ -65,8 +75,11 @@ if (process.argv[2] !== "run") {
 	process.stderr.write("usage: cli.ts run   (config in PP_BOT_CONFIG)\n")
 	process.exit(2)
 }
+// Hardening: the config can hold the ASP key, and every helper this process spawns inherits its environment.
+const config = process.env.PP_BOT_CONFIG ?? ""
+delete process.env.PP_BOT_CONFIG
 try {
-	await run(JSON.parse(process.env.PP_BOT_CONFIG ?? "") as BotConfig)
+	await run(JSON.parse(config) as BotConfig)
 	process.exit(0)
 } catch (e) {
 	emit({ event: "fatal", error: errorText(e) })

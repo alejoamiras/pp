@@ -26,6 +26,30 @@ export type SignerConfig = {
 	checkpointLagSec: bigint
 }
 
+/** A bot config's signing settings, numbers as JSON carries them; an absent cadence or lag takes its default. */
+export type SignerSettings = {
+	privateKey: Hex
+	chainId: number
+	rollupVersion: number
+	registry: Hex
+	windowSec: number
+	inclusionMarginSec: number
+	cadenceSec?: number | undefined
+	checkpointLagSec?: number | undefined
+}
+
+/** `s` as the signer takes it: cadence 300 s and checkpoint lag 60 s unless set. Checks nothing; the signer does. */
+export function signerConfig(s: SignerSettings): SignerConfig {
+	return {
+		privateKey: s.privateKey,
+		binding: { chainId: BigInt(s.chainId), rollupVersion: BigInt(s.rollupVersion), registry: s.registry },
+		cadenceSec: BigInt(s.cadenceSec ?? 300),
+		windowSec: BigInt(s.windowSec),
+		inclusionMarginSec: BigInt(s.inclusionMarginSec),
+		checkpointLagSec: BigInt(s.checkpointLagSec ?? 60),
+	}
+}
+
 /** What a tick saw, every list matched at `e` itself: never a set matched on an earlier tick. */
 export type Observation = {
 	/** The pinned Aztec block's time, which the record is signed at. */
