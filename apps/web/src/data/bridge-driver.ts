@@ -1036,9 +1036,10 @@ function rereadPick(st: State, pick: BatchPick, found: Found): PickPatch {
 	const unread: PickPatch = { note: pick.note, state: "bridged", record: pick.record, claim: "unread" }
 	if (found.kind === "consumed") return unread
 	// The pick was verified bridged to its recipient at its amount; a record of the note to another, or at
-	// another amount, is an earlier attempt's.
+	// another amount, is an earlier attempt's, and a claim of a receipt it did not show is another bridge's.
 	const seen = "record" in found ? (found.record as BridgeRecordView) : null
-	const other = seen !== null && (seen.recipient !== pick.record.recipient || seen.amount !== pick.record.amount)
+	const elsewhere = seen?.step === "claimed" && !shows(pick.record.receipt, seen.receipt)
+	const other = seen !== null && (seen.recipient !== pick.record.recipient || seen.amount !== pick.record.amount || elsewhere)
 	return other ? unread : foundPick(st, found, pick.note)
 }
 
@@ -1267,17 +1268,17 @@ function unlessAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T | null>
 /**
  * What `stalePicks` makes of one pick, from the journal's record under its id and `recover`'s listing
  * (by id; `null`: that read failed). `recover` checks the recipient on chain, so a listing decides by
- * amount and receipt; otherwise only a journal record of the same recipient and amount speaks for the
- * pick, as an earlier attempt under the id can name another of either, and it stays only on the receipt
- * it showed. A receipt the read no longer shows (a node behind, a reorganisation) makes it `unread`.
+ * amount and receipt; otherwise only a journal record of the same recipient, amount and receipt speaks
+ * for the pick, as an earlier attempt under the id can name another of each. A receipt the read no longer
+ * shows (a node behind, a reorganisation) makes it `unread`, claimed or not.
  */
 function staleOf(p: BridgedPick, seen: BridgeRecordView | undefined, listed: ReadonlyMap<string, BridgeRecordView> | null): PickPatch[] {
 	const unread: PickPatch[] = [{ note: p.note, claim: "unread" }]
 	const entry = listed?.get(p.record.id)
 	if (entry !== undefined) return entry.amount === p.record.amount && shows(p.record.receipt, entry.receipt) ? [] : unread
-	const same = seen?.recipient === p.record.recipient && seen.amount === p.record.amount
+	const same = seen?.recipient === p.record.recipient && seen.amount === p.record.amount && shows(p.record.receipt, seen.receipt)
 	if (same && seen?.step === "claimed") return [{ note: p.note, state: "claimed", record: p.record }]
-	return listed === null || (same && seen?.step === "claimable" && shows(p.record.receipt, seen.receipt)) ? [] : unread
+	return listed === null || (same && seen?.step === "claimable") ? [] : unread
 }
 
 /**
@@ -1317,7 +1318,8 @@ function chunkEvents(chunk: readonly BridgedPick[], event: BridgeEvent, reread: 
 /**
  * A failed chunk's picks: those its refusal names as read claimed are claimed, and the rest are read
  * again, reads only, so a claimed one leaves the next chunk instead of being resent with it. A pick
- * whose bridge is still found stays ready, and one that cannot be read too.
+ * whose bridge is still found with the receipt it showed stays ready, and one that cannot be read too;
+ * one found with another receipt waits on that one.
  */
 function rereadChunk(st: State, chunk: readonly BridgedPick[], claimed: ReadonlySet<string>): Promise<PickPatch[]> {
 	return Promise.all(
@@ -1326,7 +1328,7 @@ function rereadChunk(st: State, chunk: readonly BridgedPick[], claimed: Readonly
 			const ready: PickPatch = { note: p.note, claim: "ready" }
 			try {
 				const patch = rereadPick(st, p, await checkAttempt(st.deps.session, p.note, p.record.recipient))
-				return patch.claim === "waiting" ? { ...patch, ...ready } : patch
+				return patch.claim === "waiting" && shows(p.record.receipt, patch.record?.receipt) ? { ...patch, ...ready } : patch
 			} catch {
 				return ready
 			}

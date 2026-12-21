@@ -359,14 +359,14 @@ function outcomeOf(item: BatchItem, note: bigint, view: BridgeRecordView | undef
 
 /**
  * A bridged item's record, from core's verified receipt: a view of the journal or `recover` that already
- * carries it (its amount and transaction) as it stands, else one built from the receipt and the run's
+ * carries it (its amount and message, `shows`) as it stands, else one built from the receipt and the run's
  * `recipient` under the id they give the nullifier, registered as `records` registers one.
  * A journal view without it can be an earlier attempt's, of another amount or recipient. `undefined`
  * when no view names the nullifier.
  */
 function bridgedView(c: Ctx, r: BridgeReceipt, views: readonly BridgeRecordView[], recipient: AztecAddress): BridgeRecordView | undefined {
 	const mine = views.filter((v) => v.nullifier === r.nullifier)
-	const carried = mine.find((v) => v.amount === r.amount && v.receipt?.l1TxHash === r.l1TxHash)
+	const carried = mine.find((v) => v.amount === r.amount && shows(r, v.receipt))
 	const id = mine[0]?.id
 	if (carried || id === undefined) return carried
 	c.known.set(knownKey(id, r), { receipt: r, recipient })
@@ -417,7 +417,7 @@ async function assertUnclaimed(c: Ctx, chunk: readonly { id: string; receipt: Br
 	const step = (id: string) => views.find((v) => v.id === id)?.step
 	// Named claimed only as this receipt's claim: an earlier attempt under the id can name another recipient or amount.
 	const same = ({ id, receipt: r }: (typeof chunk)[number]) =>
-		views.some((v) => v.id === id && v.recipient === recipient && v.amount === r.amount)
+		views.some((v) => v.id === id && v.recipient === recipient && v.amount === r.amount && shows(r, v.receipt))
 	const claimed = chunk.filter((k) => step(k.id) === "claimed" && same(k)).map((k) => k.id)
 	if (chunk.some((k) => step(k.id) === "claimed")) throw new BridgeFailure("NOT_CLAIMABLE", { claimed })
 	for (const r of [read, listed]) if (r.status === "rejected") throw r.reason

@@ -214,6 +214,24 @@ describe("the stack session's batches", () => {
 		expect(r.client.waitClaimable).toHaveBeenCalledWith(receipt(91n), expect.anything())
 	})
 
+	// Fails if a bridged item carries the journal's receipt of its own transaction at an earlier leaf, which a
+	// reorganisation dropped and a read behind still shows.
+	test("a bridged item over a journal record of its transaction at another leaf carries core's receipt", async () => {
+		const r = await rig()
+		const [a7, a8] = [attempt(1, 7n), attempt(2, 8n)]
+		const [p7, p8] = [await r.session.prove(a7), await r.session.prove(a8)]
+		r.client.submitBatch.mockResolvedValueOnce([
+			{ nullifier: 91n, outcome: "bridged", receipt: receipt(91n) },
+			{ nullifier: 92n, outcome: "bridged", receipt: receipt(92n) },
+		])
+		const earlier: BridgeReceipt = { ...receipt(91n), leafIndex: 5n, messageKey: A32("34") as Hex }
+		r.client.records.mockResolvedValue([{ ...view("r1", 91n, "mined"), receipt: earlier }, view("r2", 92n, "mined")] as never)
+		const [bridged] = await r.batch.submit([p7, p8], [a7, a8], hooks)
+		expect(bridged && "record" in bridged ? bridged.record?.receipt : null).toEqual(receipt(91n))
+		await r.session.waitClaimable({ id: "r1", receipt: receipt(91n) }, new AbortController().signal)
+		expect(r.client.waitClaimable).toHaveBeenCalledWith(receipt(91n), expect.anything())
+	})
+
 	test("a bridged item over an earlier attempt's record of another amount and recipient carries core's receipt, amount and recipient", async () => {
 		const r = await rig()
 		const [a7, a8] = [attempt(1, 7n), attempt(2, 8n)]
@@ -266,6 +284,10 @@ describe("the stack session's batches", () => {
 		await expect(r.batch.claim(["r1", "r2"], on, both)).rejects.toMatchObject({ code: "NOT_CLAIMABLE", claimed: ["r2"] })
 		// A claimed record under the id at another amount (an earlier attempt) refuses the chunk without being named claimed.
 		r.client.records.mockResolvedValue([view("r1", 91n, "claimable"), { ...view("r2", 92n, "claimed"), amount: 50n }])
+		await expect(r.batch.claim(["r1", "r2"], on, both)).rejects.toMatchObject({ code: "NOT_CLAIMABLE", claimed: [] })
+		// So does one at the same amount claimed under another message's receipt: another bridge of the note.
+		const other = { ...receipt(92n), messageKey: A32("36") as Hex }
+		r.client.records.mockResolvedValue([view("r1", 91n, "claimable"), { ...view("r2", 92n, "claimed"), receipt: other }])
 		await expect(r.batch.claim(["r1", "r2"], on, both)).rejects.toMatchObject({ code: "NOT_CLAIMABLE", claimed: [] })
 		r.client.records.mockResolvedValue([view("r1", 91n, "claimable"), view("r2", 92n, "claimable")])
 		await expect(r.batch.claim(["r1", "r2"], on, { ...both, from: A32("2d") as AztecAddress })).rejects.toMatchObject({
