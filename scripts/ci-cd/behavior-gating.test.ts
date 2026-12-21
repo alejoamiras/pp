@@ -684,6 +684,7 @@ describe("CI behavior-gating guard", () => {
 			"bun run --cwd packages/bridge-core test -- tee-pin",
 			"bun run --cwd packages/testnet test -- src/creation.test.ts",
 			"bun run --cwd packages/testnet test -- src/cli-deploy.test.ts",
+			"bun run --cwd packages/testnet test -- src/tee-deploy.test.ts",
 		]
 		const checks = [
 			"test -f contracts/bridge/evm/out/PortalFactory.sol/PortalFactory.json",
@@ -803,6 +804,20 @@ describe("CI behavior-gating guard", () => {
 			expect(ppEnv, `pp-env must gate ${p}`).toContain(p)
 		}
 		expect(workflow("pp-env.yml").jobs.suites.if).toBe("needs.changes.outputs.pp-env == 'true'")
+	})
+
+	// The closure walk does not follow a spawned path, and every stack job that starts a policy signer runs this child.
+	test("local-stack gates the enclave the local signer runs as a child process, and every file it loads", () => {
+		const signer = readFileSync(join(ROOT, "packages/bridge-core/scripts/local-signer.ts"), "utf8")
+		const spawned = [...signer.matchAll(/new URL\("\.\.\/\.\.\/([\w-]+)\//g)].map((m) => m[1])
+		expect(spawned, "the packages the local signer runs by path").toEqual(["tee-enclave"])
+		const stack = filtersOf("local-stack.yml")["stack"] ?? []
+		expect(stack).toEqual(expect.arrayContaining(["packages/tee-enclave/src/**", "packages/tee-enclave/package.json"]))
+		const gated = (path: string) => stack.some((p) => new Bun.Glob(p).match(path))
+		const { files, packages } = reachedFiles("tee-enclave")
+		const loaded = [...files].filter((f) => SOURCE.test(f) && !f.startsWith("packages/tee-enclave/"))
+		const manifests = [...packages].map((pkg) => `${dirOf(pkg)}/${pkg}/package.json`)
+		expect([...loaded, ...manifests].filter((f) => !gated(f)).sort()).toEqual([])
 	})
 
 	// A job-level bound would also count setup and the pool fetch, which is cold on every run of a
