@@ -414,13 +414,13 @@ describe("a bridge of several notes", () => {
 			],
 			["R5: a claimed record", "rest", "fail", { records: [ofB("claimed", H)] }, ["claimed", undefined, undefined, []], null, false],
 			[
-				"R5: the note consumed by another transaction",
+				"R2: a record read as consumed elsewhere, which for a note gone through is its own spend",
 				"rest",
 				"fail",
 				{ records: [ofB({ error: "CONSUMED_ELSEWHERE" }, OTHER)] },
-				["closed", "CONSUMED_ELSEWHERE", undefined, []],
-				null,
-				false,
+				HELD,
+				"MINED_UNREAD",
+				true,
 			],
 			[
 				"R6: H reverted",
@@ -498,13 +498,16 @@ describe("a bridge of several notes", () => {
 			expect(await busy(p)).toBe(held)
 		})
 
-		test("a pool reading that leaves a held note out keeps it held, refused as gone through, until a reading releases it", async () => {
+		test("a pool reading that leaves a held note out keeps it held, refused as gone through, until a reading of its own transaction releases it", async () => {
 			const p = await page()
 			const records = vi.spyOn(p.session, "records")
 			await start(p, "rest", records, "fail")
 			p.driver.hold(new Set(), new Set())
 			expect([await busy(p), await submitB(p)]).toEqual([true, { kind: "refused", code: "MINED_UNREAD" }])
-			p.driver.hold(new Set(), new Set(), new Set([B]))
+			// A reading that judged another attempt of the note, cached or begun before this one went through.
+			p.driver.hold(new Set(), new Set(), new Map([[B, OTHER]]))
+			expect(await busy(p)).toBe(true)
+			p.driver.hold(new Set(), new Set(), new Map([[B, H]]))
 			expect(await busy(p)).toBe(false)
 		})
 

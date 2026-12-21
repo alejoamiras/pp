@@ -126,9 +126,11 @@ function InFlightNote({ record }: { record: BridgeRecordView }) {
 	return (
 		<Callout tone="wait" title={TITLES[code]} role="status">
 			<p>{messageOf(code)}</p>
-			<p className="mt-1 font-mono text-xs break-all" data-testid="pending-tx">
-				{record.l1TxHash}
-			</p>
+			{record.l1TxHash ? (
+				<p className="mt-1 font-mono text-xs break-all" data-testid="pending-tx">
+					{record.l1TxHash}
+				</p>
+			) : null}
 		</Callout>
 	)
 }

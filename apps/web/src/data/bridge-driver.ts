@@ -156,9 +156,25 @@ export interface Outstanding {
 	readonly chunk: { running: boolean }
 	/** The page's one Aztec send, shared with its token sends: a claim holds it from its refusal checks to its outcome. */
 	readonly lock: SendLock
+	/** Notes whose transaction went through here, its result unread, by owner: only that owner's sessions see them. */
+	readonly mined: Map<string, Map<bigint, Hash | undefined>>
 }
 
-export const createOutstanding = (lock: SendLock): Outstanding => ({ sends: new Set(), claims: new Map(), chunk: { running: false }, lock })
+export const createOutstanding = (lock: SendLock): Outstanding => ({
+	sends: new Set(),
+	claims: new Map(),
+	chunk: { running: false },
+	lock,
+	mined: new Map(),
+})
+
+/** `owner`'s notes gone through on this page, the same map for each of its sessions. */
+function minedOf(o: Outstanding, owner: Address): Map<bigint, Hash | undefined> {
+	const key = owner.toLowerCase()
+	const held = o.mined.get(key) ?? new Map<bigint, Hash | undefined>()
+	o.mined.set(key, held)
+	return held
+}
 
 export interface DriverDeps {
 	outstanding: Outstanding
@@ -245,8 +261,9 @@ interface State {
 	/** Notes with a transaction pending at the RPC, from the session's answer or the last reconciliation. */
 	inFlight: ReadonlySet<bigint>
 	/**
-	 * Notes whose transaction went through here, its result unread, with its hash when known. A reconciliation
-	 * that leaves one out holds it still: only a reading that shows what became of it lets it go.
+	 * Notes whose transaction went through here, its result unread, with its hash when known: `Outstanding`'s
+	 * map for this session's owner. A reconciliation that leaves one out holds it still: only a reading that
+	 * shows what became of it lets it go.
 	 */
 	mined: Map<bigint, Hash | undefined>
 	/**
@@ -399,7 +416,7 @@ const CLOSES: ReadonlySet<UiCode> = new Set(["CONSUMED_ELSEWHERE"])
  * `l1TxHash`: the transaction a `MINED_UNREAD` went through with, when known.
  */
 function remember(st: State, code: UiCode, note: bigint | null, l1TxHash?: Hash): void {
-	// A transaction that went through holds its note as one still pending does, until a reading shows its bridge.
+	// A transaction that went through holds its note as one still pending does, until a reading shows its fate.
 	if (code === "MINED_UNREAD" && note !== null) st.mined.set(note, l1TxHash ?? st.mined.get(note))
 	if ((code === "IN_FLIGHT" || code === "MINED_UNREAD") && note !== null) st.inFlight = new Set([...st.inFlight, note])
 	if (CLOSES.has(code) && note !== null) st.closed.set(note, code)
@@ -952,8 +969,8 @@ const recordOf = (found: Found | null) => (found && "record" in found ? (found.r
 
 /**
  * Whether a reading shows what became of a pick held gone through with hash `h`: the note's bridge or claim,
- * the note consumed by another transaction, or a reverted receipt of `h`. Only a closed record or an event is
- * evidence; a transaction the RPC does not show is no proof it left, since a node behind looks the same.
+ * or a reverted receipt of `h` (`settlesMined`). Only a closed record or an event is evidence; a
+ * transaction the RPC does not show is no proof it left, since a node behind looks the same.
  */
 function minedEvidence(found: Found, h: Hash | undefined): boolean {
 	return found.kind === "bridge" || (found.kind === "closed" && settlesMined(found.record, h))
@@ -1362,7 +1379,7 @@ export function createBridgeDriver(deps: DriverDeps) {
 		binding: null,
 		active,
 		inFlight: new Set(),
-		mined: new Map(),
+		mined: minedOf(deps.outstanding, deps.session.owner),
 		unsettled: new Set(),
 		closed: new Map(),
 		claims,
@@ -1419,8 +1436,13 @@ export function createBridgeDriver(deps: DriverDeps) {
 		 * notes unconfirmed or still sending, which a batch never picks, and notes gone through here that it
 		 * shows the fate of. Every other note gone through here stays held, whatever the reading omits.
 		 */
-		hold: (notes: ReadonlySet<bigint>, unsettled: ReadonlySet<bigint> = new Set(), released: ReadonlySet<bigint> = new Set()) => {
-			for (const n of released) st.mined.delete(n)
+		hold: (
+			notes: ReadonlySet<bigint>,
+			unsettled: ReadonlySet<bigint> = new Set(),
+			released: ReadonlyMap<bigint, Hash | undefined> = new Map(),
+		) => {
+			// A reading that judged another attempt, cached or begun before this one went through, frees nothing.
+			for (const [n, h] of released) if (st.mined.has(n) && st.mined.get(n) === h) st.mined.delete(n)
 			st.inFlight = new Set([...notes, ...st.mined.keys()])
 			st.unsettled = unsettled
 		},

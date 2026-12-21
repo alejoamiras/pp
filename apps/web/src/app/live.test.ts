@@ -40,6 +40,7 @@ test("with the demo sender chosen, a claim still pins the wallet's own Ethereum 
 	const held = new Promise<void>((r) => (release = r))
 	const sent: string[] = []
 	const session = {
+		owner: OWNER,
 		async claim(_id: string, on: ClaimHooks) {
 			await held
 			on.handoff()
