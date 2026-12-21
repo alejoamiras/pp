@@ -692,7 +692,10 @@ async function follow(st: State, record: BridgeRecordView, dispatch: Dispatch, s
 		await st.deps.session.waitClaimable(record.id, signal)
 		if (!signal.aborted) dispatch({ type: "claimable" })
 	} catch (err) {
-		if (!signal.aborted) dispatch(failure(waitFailure(err), record.step, { offer: "none", afterSend: true }))
+		if (signal.aborted) return
+		// A submitted record with no hash does not show that its transaction went out: its stop says it may be.
+		if (record.step === "submitted" && !record.l1TxHash) return dispatch(failure("UNCERTAIN", "submitted"))
+		dispatch(failure(waitFailure(err), record.step, { offer: "none", afterSend: true }))
 	}
 }
 

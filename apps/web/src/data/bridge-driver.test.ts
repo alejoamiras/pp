@@ -1359,6 +1359,7 @@ describe("the bridge driver", () => {
 		expect(h.events.filter((e) => e.type === "claimable")).toHaveLength(2)
 		// The bridge went out before the wait: no stop of it offers a resend, a failed read says it is unread, any other
 		// answer keeps its cause, and each stands at the record's own step.
+		const sent = { l1TxHash: `0x${"ab".repeat(32)}` as Hex }
 		for (const [err, code, step] of [
 			[new BridgeFailure("RPC_INCONSISTENT"), "CLAIMABLE_UNREAD", "mined"],
 			[new BridgeFailure("RPC_FAILED"), "CLAIMABLE_UNREAD", "submitted"],
@@ -1370,9 +1371,16 @@ describe("the bridge driver", () => {
 			h.session.waitClaimable = async () => {
 				throw err
 			}
-			await h.follow({ ...MINED, step })
+			await h.follow({ ...MINED, ...sent, step })
 			expect(h.machine().failure).toStrictEqual({ code, during: step, offer: "none", afterSend: true })
 		}
+		// A submitted record with no hash does not show its send: its stop is the one that says it may be out.
+		h.session.waitClaimable = async () => {
+			throw new BridgeFailure("RPC_FAILED")
+		}
+		await h.follow({ ...MINED, step: "submitted" })
+		expect(h.machine().failure).toMatchObject({ code: "UNCERTAIN", during: "submitted", offer: "send-again" })
+		expect(h.machine().failure?.afterSend).toBeUndefined()
 		let ready = () => {}
 		const claimable = new Promise<void>((r) => (ready = r))
 		h.session.waitClaimable = () => claimable

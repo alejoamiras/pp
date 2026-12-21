@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
-import { messageOf } from "../../data/errors"
+import { BridgeFailure, messageOf } from "../../data/errors"
 import { LABELS } from "../../data/fixtures/seed"
 import type { DataSource } from "../../data/source"
 import { clickSignIn, renderApp, seededStore, signIn } from "../../test-utils/app"
+import { REGISTER_MESSAGES } from "./Registration"
 
 afterEach(cleanup)
 
@@ -158,7 +159,7 @@ describe("the pool registration step", () => {
 		await user.click(registerButton())
 		const failed = await screen.findByTestId("register-failed")
 		expect(failed.dataset.code).toBe("WALLET_REJECTED")
-		expect(failed.textContent).toContain(messageOf("WALLET_REJECTED"))
+		expect(failed.textContent).toContain("Your wallet declined this registration call, so it was not sent.")
 		expect(control.state().sent.l1).toBe(0)
 		await user.click(registerButton())
 		await screen.findByText("Notes by label")
@@ -269,7 +270,7 @@ describe("the pool registration step", () => {
 			await user.click(registerButton())
 			const failed = await screen.findByTestId("register-failed")
 			expect(failed.dataset.code).toBe(code)
-			expect(failed.textContent).toBe(messageOf(code))
+			expect(failed.textContent).toBe(REGISTER_MESSAGES[code] ?? messageOf(code))
 			expect(within(failed).queryByRole("button")).toBeNull()
 			expect(control.state().sent.l1).toBe(0)
 		},
@@ -308,9 +309,15 @@ describe("the pool registration step", () => {
 		expect(registerButton().disabled).toBe(false)
 	})
 
-	test("a reverted call whose reads then fail keeps its unread stop and hash through the outage, and Check again reads from its block without sending", async () => {
-		let down = false
-		const afters: (bigint | undefined)[] = []
+	/** The page reads a failed read once more after 1 s before it shows the failure. */
+	const READ_RETRY_WAIT = 3_000
+
+	/**
+	 * The owner unregistered; from the run's send (`at: "send"`) or its call's receipt on, every read of the step fails
+	 * with `failure` until `down` is cleared.
+	 */
+	function outageAfterCall(at: "send" | "receipt" = "receipt", failure: unknown = new Error("the RPC dropped the read")) {
+		const net = { down: false }
 		const app = renderApp({
 			patch: (s) => ({
 				...s,
@@ -320,15 +327,15 @@ describe("the pool registration step", () => {
 						const session = await s.sessions.open(a)
 						return {
 							...session,
-							// From the run's read at its call's receipt block on, every read fails until the outage ends.
-							registrationStep: (after) => {
-								afters.push(after)
-								if (after !== undefined && afters.filter((x) => x !== undefined).length === 1) down = true
-								return down ? Promise.reject(new Error("the RPC dropped the read")) : session.registrationStep(after)
+							registrationStep: (after) => (net.down ? Promise.reject(failure) : session.registrationStep(after)),
+							sendRegistration: (call, handoff) => {
+								if (at === "send") net.down = true
+								return session.sendRegistration(call, handoff)
 							},
 							registrationReceipt: async (h) => {
 								const r = await session.registrationReceipt(h)
-								return r && { ...r, status: "reverted" as const }
+								net.down = true
+								return r
 							},
 						}
 					},
@@ -336,28 +343,67 @@ describe("the pool registration step", () => {
 			}),
 		})
 		app.control.unregisterOwner()
+		return { ...app, net }
+	}
+
+	test("a reverted call whose reads then fail keeps its stop and hash through the outage, holds Register, and Check again sends nothing", async () => {
+		const app = outageAfterCall()
 		await clickSignIn(app.user)
 		await screen.findByTestId("register-step")
+		app.control.failNext("send", "REVERTED")
 		await app.user.click(registerButton())
 		const stop = await screen.findByTestId("register-failed")
 		expect(stop.dataset.code).toBe("REGISTRATION_UNREAD")
-		const block = afters.find((x) => x !== undefined)
-		expect(block).toBeDefined()
-		// The refresh after the run fails too: the stop and its hash stay, beside the failed read.
-		await screen.findByTestId("register-read-failed")
+		// The refresh after the run fails too: the stop and its hash stay, beside the failed read, and nothing sends.
+		await screen.findByTestId("register-read-failed", {}, { timeout: READ_RETRY_WAIT })
 		within(screen.getByTestId("register-failed")).getByText(messageOf("REGISTRATION_UNREAD"))
 		expect(within(screen.getByTestId("register-failed")).getByText(/^Transaction 0x/)).toBeTruthy()
-		down = false
-		const before = afters.length
-		await app.user.click(within(screen.getByTestId("register-failed")).getByRole("button", { name: "Check again" }))
+		expect(registerButton().disabled).toBe(true)
+		expect(step().getAllByRole("button", { name: "Check again" })).toHaveLength(1)
+		app.net.down = false
+		await app.user.click(step().getByRole("button", { name: "Check again" }))
 		await waitFor(() => expect(screen.queryByTestId("register-read-failed")).toBeNull())
-		expect(afters.slice(before)).toEqual([block])
+		expect(registerButton().disabled).toBe(false)
 		expect(app.control.state().sent.l1).toBe(1)
-		// The next run's first read also goes no earlier than the stop's block.
-		const run = afters.length
+	})
+
+	test("a failed re-read after a stop with no Check again of its own offers one, and holds Register", async () => {
+		const { user, control, net } = outageAfterCall("send")
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		control.failNext("send", "REJECTED")
+		await user.click(registerButton())
+		await screen.findByTestId("register-read-failed", {}, { timeout: READ_RETRY_WAIT })
+		expect(registerButton().disabled).toBe(true)
+		net.down = false
+		await user.click(step().getByRole("button", { name: "Check again" }))
+		await waitFor(() => expect(screen.queryByTestId("register-read-failed")).toBeNull())
+		expect(registerButton().disabled).toBe(false)
+	})
+
+	test("a keystore refusal on a re-read replaces the step on screen, whatever the earlier read said", async () => {
+		const { user, control } = outageAfterCall("send", new BridgeFailure("KEYS_REGISTERED_ELSEWHERE"))
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		control.failNext("send", "REJECTED")
+		await user.click(registerButton())
+		await screen.findByText(messageOf("KEYS_REGISTERED_ELSEWHERE"), {}, { timeout: READ_RETRY_WAIT })
+		expect(screen.queryByRole("button", { name: "Register" })).toBeNull()
+	})
+
+	test("a sign-out and back during the outage still shows the mined call's stop beside the failed read", async () => {
+		const app = outageAfterCall()
+		await clickSignIn(app.user)
+		await screen.findByTestId("register-step")
+		app.control.failNext("send", "REVERTED")
 		await app.user.click(registerButton())
-		await waitFor(() => expect(app.control.state().sent.l1).toBe(2))
-		expect(afters[run]).toBe(block)
+		await screen.findByTestId("register-read-failed", {}, { timeout: READ_RETRY_WAIT })
+		await app.user.click(screen.getByRole("button", { name: "Sign out" }))
+		await clickSignIn(app.user)
+		await screen.findByText("We could not read your pool registration", {}, { timeout: READ_RETRY_WAIT })
+		const stop = await screen.findByTestId("register-failed")
+		expect(stop.dataset.code).toBe("REGISTRATION_UNREAD")
+		expect(within(stop).getByText(/^Transaction 0x/)).toBeTruthy()
 	})
 
 	test("is closed with the chain's reason while the wallet is on another chain", async () => {

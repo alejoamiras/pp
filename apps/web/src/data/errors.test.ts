@@ -162,7 +162,9 @@ describe("the page's sentences", () => {
 		expect(messageOf("REGISTRATION_UNREAD")).toMatch(
 			/^This registration sent a call that reverted on Ethereum, or that your wallet replaced/,
 		)
-		expect(messageOf("REGISTRATION_STALLED")).toMatch(/^This registration sent two calls.*stopped before sending a third/)
+		expect(messageOf("REGISTRATION_STALLED")).toMatch(
+			/^This registration sent two calls, and the keystore still asks for another, so the page stopped before sending a third\./,
+		)
 		for (const code of ["REGISTRATION_UNREAD", "REGISTRATION_STALLED"] as const)
 			expect(messageOf(code), code).toMatch(/Check again reads Ethereum again, from .* block on, and sends nothing\.$/)
 		expect(messageOf("CLAIMABLE_UNREAD")).toMatch(/^Your bridge was sent on Ethereum/)

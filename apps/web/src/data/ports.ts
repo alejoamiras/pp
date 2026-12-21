@@ -344,7 +344,8 @@ export interface Session {
 	/** What the Ethereum RPC knows of a journal record's hash. */
 	l1TxState(hash: Hash): Promise<L1TxState>
 	/**
-	 * `registered`, or the owner's next keystore call, read at the head or at block `after` if that is newer.
+	 * `registered`, or the owner's next keystore call, read at the head or at block `after` if that is newer, and never
+	 * below a block a registration call of the owner mined at on this page, so no read answers from before that call.
 	 * @throws BridgeFailure `KEYSTORE_MISMATCH`, `KEYS_REGISTERED_ELSEWHERE`
 	 */
 	registrationStep(after?: bigint): Promise<RegistrationStep>
@@ -363,7 +364,8 @@ export interface Session {
 	sendRegistration(call: RegistrationCall, handoff: () => void): Promise<Hash>
 	/**
 	 * The receipt within the deployment's receipt wait, `null` when none came in time. `hash` is the
-	 * transaction that mined: another than the one asked for when the wallet replaced it.
+	 * transaction that mined: another than the one asked for when the wallet replaced it. Its block becomes the
+	 * owner's floor for `registrationStep`.
 	 */
 	registrationReceipt(hash: Hash): Promise<{ status: "success" | "reverted"; blockNumber: bigint; hash: Hash } | null>
 	/** Absent where the session sends one note at a time. */

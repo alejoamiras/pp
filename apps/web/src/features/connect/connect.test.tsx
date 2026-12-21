@@ -106,6 +106,8 @@ describe("connect", () => {
 		const callout = await screen.findByRole("alert")
 		within(callout).getByText(messageOf("RPC_FAILED"))
 		within(callout).getByText(SIGNED_NOT_OPENED)
+		// The wallet's answer may not be a valid signature, and the page keeps it: it says only what the page knows.
+		expect(SIGNED_NOT_OPENED).toMatch(/^Your wallet answered the sign-in request, and the page sent no transaction\./)
 		failAfterSigning = false
 		app.control.failNext("open", "RPC_FAILED")
 		await clickSignIn(app.user, "Sign in again")

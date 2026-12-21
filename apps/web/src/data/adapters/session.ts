@@ -198,6 +198,11 @@ interface Ctx {
 	warm: () => Promise<void>
 	/** Present exactly where the build's claims publish an S1. */
 	sealer: ClaimSealer | undefined
+	/**
+	 * Per owner, for the page's life: the highest block a registration call mined at. A step read below it can answer
+	 * from before that call and ask for it again, which would revert and still cost gas.
+	 */
+	registrationMined: Map<Address, bigint>
 }
 
 /** The pool client's refusals of a keystore this app cannot register in, in the page's codes. */
@@ -216,7 +221,9 @@ function registration(
 	return {
 		async registrationStep(after) {
 			live()
-			return s.pool.registrationStep(after).catch((err: unknown) => {
+			const mined = c.registrationMined.get(s.l1Address)
+			const at = mined !== undefined && (after === undefined || after < mined) ? mined : after
+			return s.pool.registrationStep(at).catch((err: unknown) => {
 				const code = err instanceof PoolClientError ? REGISTRATION_CODES[err.code] : undefined
 				throw code ? new BridgeFailure(code) : err
 			})
@@ -226,7 +233,12 @@ function registration(
 			if (!isAddressEqual(call.from, s.l1Address)) throw new BridgeFailure("REGISTER_FROM_OWNER")
 			return sendFromOwner(deps.l1, s.l1Address, call, handoff, open)
 		},
-		registrationReceipt: (hash) => receiptWithin(deps.reads, timing, hash),
+		async registrationReceipt(hash) {
+			const receipt = await receiptWithin(deps.reads, timing, hash)
+			const mined = c.registrationMined.get(s.l1Address)
+			if (receipt && (mined === undefined || receipt.blockNumber > mined)) c.registrationMined.set(s.l1Address, receipt.blockNumber)
+			return receipt
+		},
 	}
 }
 
@@ -583,6 +595,7 @@ export function stackSessions(deps: SessionDeps): SessionPort {
 	const warm = loadOnce(() => warmUp(deps.artifacts))
 	// One per page: the kept seeds and anchors outlive a sign-out, as the claims they belong to do.
 	const sealer = deps.sealer
+	const registrationMined = new Map<Address, bigint>()
 	return {
 		async open({ owner, sign }) {
 			const signature = await sign(secretDerivationTypedData(owner))
@@ -598,6 +611,7 @@ export function stackSessions(deps: SessionDeps): SessionPort {
 				proofs: new WeakMap(),
 				timing,
 				warm,
+				registrationMined,
 				sealer,
 			})
 		},

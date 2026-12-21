@@ -991,7 +991,13 @@ describe("registration through the stack session", () => {
 	 * holds its answer to viem's chain read before the send.
 	 */
 	function registering(
-		o: { onSend?: () => unknown; chainId?: number; step?: () => Promise<unknown>; mined?: unknown; chainRead?: Promise<void> } = {},
+		o: {
+			onSend?: () => unknown
+			chainId?: number
+			step?: (after?: bigint) => Promise<unknown>
+			mined?: unknown
+			chainRead?: Promise<void>
+		} = {},
 	) {
 		const sends: { method: string; from: unknown }[] = []
 		const wallet: InjectedWallet = {
@@ -1097,6 +1103,26 @@ describe("registration through the stack session", () => {
 		const live = { owner: OWNER, account: OWNER, chainId: 31337, epoch: null, aztecAccounts: [] }
 		expect(await registerOwner({ session, live: () => live, chainId: 31337 })).toEqual({ ok: false, code: "UNCERTAIN" })
 		expect(sends).toEqual([{ method: "eth_sendTransaction", from: OWNER }])
+	})
+
+	test("reads the step no earlier than the highest block a registration call of the owner mined at, across the page's sessions", async () => {
+		const afters: (bigint | undefined)[] = []
+		const { r } = registering({
+			step: async (after) => {
+				afters.push(after)
+				return { status: "send", call: call(OWNER) }
+			},
+		})
+		const port = r.sessions()
+		const signIn = () => port.open({ owner: OWNER, sign: async () => SIGNATURE })
+		const first = await signIn()
+		await first.registrationStep()
+		await first.registrationReceipt(TX)
+		await first.registrationStep()
+		await first.registrationStep(5n)
+		await first.registrationStep(9n)
+		await (await signIn()).registrationStep()
+		expect(afters).toEqual([undefined, 7n, 7n, 9n, 7n])
 	})
 
 	test("reads the hash of the transaction that mined, which is another when the wallet replaced the call", async () => {

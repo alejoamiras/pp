@@ -273,7 +273,7 @@ const MESSAGES: Record<UiCode, string> = {
 	REGISTRATION_UNREAD:
 		"This registration sent a call that reverted on Ethereum, or that your wallet replaced with another transaction, and the page could not then read what the keystore still needs. The transaction below mined. Check again reads Ethereum again, from its block on, and sends nothing.",
 	REGISTRATION_STALLED:
-		"This registration sent two calls, the last of which reverted on Ethereum or was replaced by your wallet, and the keystore still asks for another, so the page stopped before sending a third. Check again reads Ethereum again, from the last one's block on, and sends nothing.",
+		"This registration sent two calls, and the keystore still asks for another, so the page stopped before sending a third. Check again reads Ethereum again, from the last one's block on, and sends nothing.",
 	CLAIMABLE_UNREAD:
 		"Your bridge was sent on Ethereum, but the page could not read whether it can be claimed yet, and it sent nothing more. In a minute, open it again from Balances to read it again.",
 	NOT_SENT:
