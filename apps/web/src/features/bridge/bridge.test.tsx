@@ -983,24 +983,168 @@ describe("stops and blocks", () => {
 		expect(screen.queryByText(/^Safe to close this tab/)).toBeNull()
 	})
 
-	test.each([
-		[
-			"a wait for Aztec that fails without a code",
-			"NOT_CLAIMABLE",
-			sessionWith(() => ({ waitClaimable: () => Promise.reject(new Error("node down")) })),
-		],
-		[
-			"a record whose step is an error other than a revert",
-			"UNKNOWN",
+	test("a record whose step is an error other than a revert stops as UNKNOWN with no next step", async () => {
+		const app = await openBridge(
+			memoryStore(),
 			sessionWith((session) => ({
 				submit: async (p, a, on, o) => ({ ...(await session.submit(p, a, on, o)), step: { error: "DROPPED" } }),
 			})),
-		],
-	] as const)("%s stops as %s with no next step", async (_branch, code, patch) => {
-		const app = await openBridge(memoryStore(), patch)
+		)
 		await submit(app)
-		await expectStop(code, "The bridge stopped", null)
+		await expectStop("UNKNOWN", "The bridge stopped", null)
 	})
+
+	// Fails if a wait for Aztec that fails on a bridge already mined offers a send of the note that bridged (Prove
+	// again), or no way on: its one step is Check again, which reads and waits again, and then Claim.
+	test.each([
+		["fails without a code", "NOT_CLAIMABLE", () => new Error("node down")],
+		["fails with a node down", "RPC_FAILED", () => new BridgeFailure("RPC_FAILED")],
+	] as const)("a wait for Aztec that %s stops as %s with Check again, which waits again", async (_branch, code, err) => {
+		let fails = true
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({
+				waitClaimable: (record, signal) => (fails ? Promise.reject(err()) : session.waitClaimable(record, signal)),
+			})),
+		)
+		await submit(app)
+		await expectStop(code, "The bridge stopped", "Check again")
+		fails = false
+		await app.user.click(shown().getByRole("button", { name: "Check again" }))
+		act(() => app.control.advance(6))
+		await screen.findByRole("button", { name: "Claim on Aztec" })
+	})
+
+	// Fails if Check again on a verified bridge's stop, its note on screen, takes the journal's earlier revert of that
+	// note for the bridge's fate and offers Prove again of the note that bridged; it waits on the bridge again instead.
+	test("a wait for Aztec that fails, then a journal showing only an earlier revert, still waits again on Check again", async () => {
+		let fails = true
+		let earlier = false
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({
+				waitClaimable: (record, signal) =>
+					fails ? Promise.reject(new BridgeFailure("RPC_FAILED")) : session.waitClaimable(record, signal),
+				records: async () => {
+					const all = await session.records()
+					if (!earlier) return all
+					const step = { error: "REVERTED" }
+					const hash = `0x${"e0".repeat(32)}` as const
+					return [{ id: "earlier", nullifier: nullifierOf(NOTE), recipient: ACCOUNTS.aztec, amount: 70n, l1TxHash: hash, step }]
+				},
+			})),
+		)
+		await submit(app)
+		await expectStop("RPC_FAILED", "The bridge stopped", "Check again")
+		earlier = true
+		fails = false
+		await app.user.click(shown().getByRole("button", { name: "Check again" }))
+		act(() => app.control.advance(6))
+		await screen.findByRole("button", { name: "Claim on Aztec" })
+		expect(screen.queryByRole("button", { name: "Prove again" })).toBeNull()
+	})
+
+	// Fails if Check again on a verified bridge's stop, with its journal record gone and recover behind (as after a claim
+	// elsewhere, which drops both), waits on the bridge again: its inclusion alone would offer Claim of a message perhaps
+	// consumed. It keeps a read-only stop until the reads show the bridge unclaimed.
+	test("a wait for Aztec that fails, then a cleared journal and recover behind, keeps a read-only stop until recover lists it", async () => {
+		let fails = true
+		let behind = false
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({
+				waitClaimable: (record, signal) =>
+					fails ? Promise.reject(new BridgeFailure("RPC_FAILED")) : session.waitClaimable(record, signal),
+				records: async () => (behind ? [] : session.records()),
+				recover: async (to) => (behind ? [] : session.recover(to)),
+			})),
+		)
+		await submit(app)
+		await expectStop("RPC_FAILED", "The bridge stopped", "Check again")
+		behind = true
+		fails = false
+		await app.user.click(shown().getByRole("button", { name: "Check again" }))
+		await expectStop("NOT_CLAIMABLE", "The bridge stopped", "Check again")
+		behind = false
+		await app.user.click(shown().getByRole("button", { name: "Check again" }))
+		act(() => app.control.advance(6))
+		await screen.findByRole("button", { name: "Claim on Aztec" })
+	})
+
+	// Fails if Balances' Check again, on a note the pool reads unconfirmed while the bridge screen holds its verified
+	// bridge, starts from an unconfirmed stop offering Send again, or the note row offers Send again: the note bridged.
+	test("Balances' Check again on a note read unconfirmed while its bridge is verified on screen never offers Send again", async () => {
+		let fails = true
+		let lagging = false
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({
+				waitClaimable: (record, signal) =>
+					fails ? Promise.reject(new BridgeFailure("RPC_FAILED")) : session.waitClaimable(record, signal),
+				records: async () => {
+					const all = await session.records()
+					if (!lagging) return all
+					return all.map((r) => ({
+						id: r.id,
+						nullifier: r.nullifier,
+						recipient: r.recipient,
+						amount: r.amount,
+						step: "submitted" as const,
+					}))
+				},
+				recover: async (to) => (lagging ? [] : session.recover(to)),
+				notes: async () =>
+					(await session.notes()).map((n) => (lagging && n.commitment === NOTE ? { ...n, status: "approved" as const } : n)),
+			})),
+		)
+		await submit(app)
+		await expectStop("RPC_FAILED", "The bridge stopped", "Check again")
+		lagging = true
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		await waitFor(() => noteRow(NOTE).getByText("We can't see your transaction yet"))
+		expect(noteRow(NOTE).queryByRole("button", { name: "Send again" })).toBeNull()
+		await app.user.click(noteRow(NOTE).getByRole("button", { name: "Check again" }))
+		await expectStop("NOT_CLAIMABLE", "The bridge stopped", "Check again")
+		lagging = false
+		fails = false
+		await app.user.click(shown().getByRole("button", { name: "Check again" }))
+		act(() => app.control.advance(6))
+		await screen.findByRole("button", { name: "Claim on Aztec" })
+	})
+
+	// Fails if Check again on a bridge reopened with no note on screen (its note no longer listed) does nothing, or if
+	// Open on a stopped wait shows the dead stop again instead of following the record anew.
+	test.each(["Check again", "Open"] as const)(
+		"a reopened bridge whose wait for Aztec failed, with no note on screen, waits again on %s",
+		async (way) => {
+			const store = memoryStore()
+			const first = await openBridge(store)
+			await submit(first)
+			await landed()
+			first.unmount()
+			let fails = true
+			const app = await reload(
+				store,
+				sessionWith((session) => ({
+					notes: async () => (await session.notes()).filter((n) => n.commitment !== NOTE),
+					waitClaimable: (record, signal) =>
+						fails ? Promise.reject(new BridgeFailure("RPC_FAILED")) : session.waitClaimable(record, signal),
+				})),
+			)
+			const open = async () =>
+				app.user.click(within(await screen.findByTestId("bridge-record")).getByRole("button", { name: "Open" }))
+			await open()
+			await expectStop("RPC_FAILED", "The bridge stopped", "Check again")
+			fails = false
+			if (way === "Check again") await app.user.click(shown().getByRole("button", { name: "Check again" }))
+			else {
+				await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+				await open()
+			}
+			act(() => app.control.advance(6))
+			await screen.findByRole("button", { name: "Claim on Aztec" })
+		},
+	)
 
 	test("a claim reverted for a listed reason shows that reason's sentence", async () => {
 		const app = await claimable(
