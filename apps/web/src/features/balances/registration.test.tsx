@@ -3,7 +3,8 @@ import { focusManager, onlineManager, QueryClient, timeoutManager } from "@tanst
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { BridgeFailure, messageOf, ProviderError } from "../../data/errors"
-import { LABELS } from "../../data/fixtures/seed"
+import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
+import { FIXTURE_KEYSTORE } from "../../data/fixtures/session"
 import type { DataSource } from "../../data/source"
 import type { RegistrationStep } from "../../data/stack-types"
 import { clickSignIn, renderApp, seededStore, signIn } from "../../test-utils/app"
@@ -657,6 +658,27 @@ describe("the pool registration step", () => {
 		await screen.findByText(REFUSED, {}, { timeout: READ_RETRY_WAIT })
 		await screen.findByText(/^Reading your registration again failed\./, {}, { timeout: READ_RETRY_WAIT })
 		expect(screen.queryByText("Notes by label")).toBeNull()
+	})
+
+	// Fails if a run hands its call to the wallet over a refusal read after its own: the call may set a key another
+	// client registered.
+	test("a run's call stops before the wallet once a read started after the run's own read refuses", async () => {
+		const { user, script, answer, control } = scriptedReads()
+		answer()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		const call = { function: "setViewingKey", from: ACCOUNTS.owner, to: FIXTURE_KEYSTORE, data: "0x7a1e0002", value: 0n } as const
+		const run = held({ status: "send", call })
+		script.push(run.read, () => Promise.reject(new BridgeFailure("KEYS_REGISTERED_ELSEWHERE")))
+		await user.click(registerButton())
+		await waitFor(() => expect(script).toHaveLength(1))
+		refocus()
+		await screen.findByText(REFUSED)
+		script.push(never)
+		act(() => run.land())
+		await settled()
+		expect(control.state().sent.l1).toBe(0)
+		screen.getByText(REFUSED)
 	})
 
 	// Fails if a second click before the page renders the first run starts another run.

@@ -9,7 +9,7 @@ import { isAddressEqual } from "viem"
 import { useApp, usePageMessage } from "../../app/context"
 import { useLive } from "../../app/live"
 import { REGISTRATION_KEY } from "../../app/queries"
-import { codeOf, messageOf, type UiCode } from "../../data/errors"
+import { BridgeFailure, codeOf, messageOf, type UiCode } from "../../data/errors"
 import type { Session } from "../../data/ports"
 import { type RegisterDeps, type RegisterResult, type RunTx, registerOwner } from "../../data/register"
 import type { RegistrationCall, RegistrationStep } from "../../data/stack-types"
@@ -140,15 +140,24 @@ type RunReads = { decided?: number; after?: number }
 /** Numbers each read of the step as it starts, the page's and its runs' alike, so answers can be ordered by it. */
 let readsStarted = 0
 
-/** The session, with each of the run's reads of the step numbered as it starts. */
-function numbered(session: Session, reads: RunReads): RegisterDeps["session"] {
+/**
+ * The session, with each of the run's reads of the step numbered as it starts. At the wallet handoff, a refusal from a
+ * gate read started after the run's own stops the call, which may set a key another client registered; the chain can
+ * still change after this check.
+ */
+function numbered(session: Session, reads: RunReads, gate: () => Read | undefined): RegisterDeps["session"] {
 	return {
 		owner: session.owner,
 		registrationStep: (after) => {
 			reads.decided = ++readsStarted
 			return session.registrationStep(after)
 		},
-		sendRegistration: (call, handoff) => session.sendRegistration(call, handoff),
+		sendRegistration: (call, handoff) =>
+			session.sendRegistration(call, () => {
+				const newer = gate()
+				if (newer?.status === "refused" && newer.seq > (reads.decided ?? 0)) throw new BridgeFailure(newer.code)
+				handoff()
+			}),
 		registrationReceipt: (hash) => session.registrationReceipt(hash),
 		ethBalance: (after) => session.ethBalance(after),
 	}
@@ -191,7 +200,11 @@ function useRegisterRun(session: Session, read: number) {
 	const run = useMutation({
 		mutationKey,
 		mutationFn: (reads: RunReads) =>
-			registerOwner({ session: numbered(session, reads), live: live.walletContext, chainId: source.deployment.chainId }),
+			registerOwner({
+				session: numbered(session, reads, () => client.getQueryData<Read>(stepKey(session))),
+				live: live.walletContext,
+				chainId: source.deployment.chainId,
+			}),
 		onSettled: (_data, _error, reads) => {
 			reads.after = readsStarted
 			// Drops every read of the step still out, one left behind on another page included, so the refresh reads anew:
