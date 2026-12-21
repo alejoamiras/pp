@@ -1116,7 +1116,7 @@ describe("a Send again that stops before the wallet is asked, after an uncertain
 		await waitFor(() => row().getByText(UNSEEN))
 		const button = (name: string) => row().getByRole<HTMLButtonElement>("button", { name })
 		expect([button("Check again").disabled, button("Send again").disabled]).toEqual([false, true])
-		expect(row().getByText("The bridge's enclave signer is not answering this page.")).toBeDefined()
+		expect(row().getByText("This page could not reach the bridge's enclave signer, or finish checking it in time.")).toBeDefined()
 		// The page checks again 30 s later, by the chain's clock here.
 		app.control.failSigner(null)
 		act(() => app.control.advance(2))

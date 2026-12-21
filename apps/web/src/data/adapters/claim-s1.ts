@@ -205,11 +205,12 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 	const {
 		run: encKey,
 		watch,
-		observe,
+		observer,
 	} = signerCheck(readKey, {
 		timer: o.timer ?? browserTimer,
 		classify: (err) => codeOf(asSealFailure(err)),
-		timedOut: () => new SignerUnreachable(),
+		// The deadline spans the node and L1 reads too, so its failure says the check did not finish, not who was silent.
+		timedOut: () => new BridgeFailure("SIGNER_CHECK_TIMED_OUT"),
 	})
 
 	/**
@@ -239,6 +240,7 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 		])
 		const claims = withOneOutputSeed(c.claims, token, seed)
 		const recipient = SdkAddress.fromStringUnsafe(c.recipient)
+		const observe = observer()
 		try {
 			return await publish({ node, reader: reads, link: l, signer, encKey: key, token, claims, drafts, recipient, seed, anchor })
 		} catch (err) {

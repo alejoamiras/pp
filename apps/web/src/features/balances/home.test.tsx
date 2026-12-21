@@ -465,7 +465,7 @@ describe("home", () => {
 		await app.user.click(await waitFor(() => noteRow(0x1001n).getByRole("button", { name: "Bridge to Aztec" })))
 		await screen.findByTestId("signer-stop")
 		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
-		const REASON = "The bridge's enclave signer is not answering this page."
+		const REASON = "This page could not reach the bridge's enclave signer, or finish checking it in time."
 		const buttons = () => [
 			within(screen.getByTestId("bridge-main")).getByRole("button", { name: "Bridge to Aztec" }),
 			noteRow(0x1001n).getByRole("button", { name: "Bridge to Aztec" }),

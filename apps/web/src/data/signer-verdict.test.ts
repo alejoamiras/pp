@@ -18,13 +18,13 @@ const TIMED_OUT = new BridgeFailure("SIGNER_UNREACHABLE")
 function rig() {
 	const timer = virtualTimer()
 	const s = scripted()
-	const { run, watch, observe } = signerCheck(s.read, { timer, classify: codeOf, timedOut: () => TIMED_OUT })
+	const { run, watch, observer } = signerCheck(s.read, { timer, classify: codeOf, timedOut: () => TIMED_OUT })
 	// Each change of the verdict, as a subscriber sees it; a notice of `checking` alone adds nothing.
 	const seen: unknown[] = []
 	watch.subscribe(() => {
 		if (JSON.stringify(seen.length === 0 ? null : seen.at(-1)) !== JSON.stringify(watch.verdict())) seen.push(watch.verdict())
 	})
-	return { ...s, timer, run, watch, observe, seen }
+	return { ...s, timer, run, watch, observer, seen }
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0))
@@ -35,6 +35,7 @@ describe("the page's signer check", () => {
 		["SIGNER_UNTRUSTED", { kind: "untrusted", code: "SIGNER_UNTRUSTED" }],
 		["SIGNER_UNPINNED", { kind: "unpinned", code: "SIGNER_UNPINNED" }],
 		["SIGNER_UNREACHABLE", { kind: "unreachable", code: "SIGNER_UNREACHABLE" }],
+		["SIGNER_CHECK_TIMED_OUT", { kind: "unreachable", code: "SIGNER_CHECK_TIMED_OUT" }],
 	] as const)("a check failing with %s sets that class; one attempt's failures leave it as it was", async (code, verdict) => {
 		const r = rig()
 		const first = r.run()
@@ -110,9 +111,10 @@ describe("the page's signer check", () => {
 	test("a failure observed past the key read is the latest word, over a check already out", async () => {
 		const r = rig()
 		const out = r.run()
-		r.observe(new BridgeFailure("SIGNER_BUSY"))
+		const observe = r.observer()
+		observe(new BridgeFailure("SIGNER_BUSY"))
 		expect(r.watch.verdict()).toBeNull()
-		r.observe(new BridgeFailure("SIGNER_UNREACHABLE"))
+		observe(new BridgeFailure("SIGNER_UNREACHABLE"))
 		expect(r.watch.verdict()?.kind).toBe("unreachable")
 		r.calls[0]?.resolve()
 		await out
@@ -124,10 +126,34 @@ describe("the page's signer check", () => {
 		expect(r.watch.verdict()).toBeNull()
 	})
 
+	// Fails if a step's failure written late, once a newer answer is in, overwrites it: a check that settled after the step
+	// started, or another step's failure written since.
+	test("a failure past the key read writes nothing once a check settled, or another step's failure was written, since its step started", async () => {
+		const r = rig()
+		const stale = r.observer()
+		const passed = r.run()
+		r.calls[0]?.resolve()
+		await passed
+		stale(new BridgeFailure("SIGNER_UNREACHABLE"))
+		expect(r.watch.verdict()).toBeNull()
+		const [older, newer] = [r.observer(), r.observer()]
+		newer(new BridgeFailure("SIGNER_UNPINNED"))
+		older(new BridgeFailure("SIGNER_UNREACHABLE"))
+		expect(r.seen).toEqual([{ kind: "unpinned", code: "SIGNER_UNPINNED" }])
+	})
+
 	// Fails if a read that throws before it returns a promise escapes as a throw, holds the deadline's timer, or a read that
 	// starts a check of its own starts a second one beside it.
 	test("a read that throws at once, or asks for a check itself, is still one check that settles", async () => {
-		const timer = virtualTimer()
+		const clock = virtualTimer()
+		const deadlines: AbortSignal[] = []
+		const timer = {
+			...clock,
+			sleep: (ms: number, signal?: AbortSignal) => {
+				if (signal !== undefined) deadlines.push(signal)
+				return clock.sleep(ms, signal)
+			},
+		}
 		let calls = 0
 		let inner: Promise<void> | null = null
 		const c = signerCheck(
@@ -141,10 +167,7 @@ describe("the page's signer check", () => {
 		const outer = c.run()
 		await expect(outer).rejects.toMatchObject({ code: "SIGNER_UNPINNED" })
 		expect([calls, inner === outer, c.watch.checking(), c.watch.verdict()?.kind]).toEqual([1, true, false, "unpinned"])
-		// The deadline's sleep was released: a full deadline later, nothing else settles or writes.
-		timer.advance(SIGNER_DEADLINE_MS)
-		await settle()
-		expect(c.watch.verdict()?.kind).toBe("unpinned")
+		expect(deadlines.map((d) => d.aborted)).toEqual([true])
 	})
 
 	// Fails if the page's watch misses the verdict of a check that loaded after the page read it, or forwards a second one.

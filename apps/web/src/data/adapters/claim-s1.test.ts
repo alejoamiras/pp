@@ -9,6 +9,8 @@ import type { Hex } from "viem"
 import { describe, expect, test, vi } from "vitest"
 import { A20, A32, MANIFEST } from "../../build/fixtures/stack-manifest"
 import { BridgeFailure } from "../errors"
+import { SIGNER_DEADLINE_MS } from "../signer-verdict"
+import { virtualTimer } from "../../test-utils/timer"
 import type { AztecAddress } from "../stack-types"
 import type { WalletKind } from "../wallet/types"
 import { type ClaimToSeal, claimSealer, type SealerSeams, staleAnchor } from "./claim-s1"
@@ -35,7 +37,8 @@ const NODE_INFO = {
 
 /**
  * A sealer over fakes at each step; the anchor read fails with `anchorFailures` in turn, then answers a fresh anchor,
- * and `publish` answers `answers` in turn, then a sealed payload.
+ * and `publish` answers `answers` in turn, then a sealed payload. `signing`, when given, holds every signing step until it
+ * settles, and fails it if it rejects.
  */
 function sealerRig(
 	o: {
@@ -44,6 +47,8 @@ function sealerRig(
 		answers?: unknown[]
 		anchorFailures?: unknown[]
 		link?: SealerSeams["link"]
+		signing?: Promise<void>
+		timer?: SealerSeams["timer"]
 	} = {},
 ) {
 	const answers = [...(o.answers ?? [])]
@@ -55,6 +60,7 @@ function sealerRig(
 		return { anchor: ++anchors } as never
 	})
 	const publish = vi.fn(async (_i: Parameters<NonNullable<SealerSeams["publish"]>>[0]) => {
+		await o.signing
 		const next = answers.shift()
 		if (next !== undefined) throw next
 		return new ExecutionPayload([], [], [], [])
@@ -66,6 +72,7 @@ function sealerRig(
 		link: o.link ?? (async () => LINK),
 		anchor,
 		publish,
+		...(o.timer ? { timer: o.timer } : {}),
 	})
 	if (!sealer) throw new Error("a manifest naming the signer gives a sealer")
 	const claim = (receipts: readonly BridgeReceipt[], claimInput?: ClaimToSeal["client"]["claimInput"]): ClaimToSeal => ({
@@ -139,6 +146,16 @@ describe("the page's claims S1", () => {
 		expect(sealer.watch.verdict()).toEqual({ kind: "unpinned", code: "SIGNER_UNPINNED" })
 	})
 
+	// Fails if a check the deadline cuts reads as a signer that did not answer: the deadline spans the node's and L1's reads.
+	test("a key read past the deadline fails as a check that did not finish, and leaves the signer unreachable", async () => {
+		const timer = virtualTimer()
+		const r = sealerRig({ signer: () => new Promise(() => {}), timer })
+		const ready = codeOf(r.sealer.ready())
+		timer.advance(SIGNER_DEADLINE_MS)
+		expect(await ready).toBe("SIGNER_CHECK_TIMED_OUT")
+		expect(r.sealer.watch.verdict()).toEqual({ kind: "unreachable", code: "SIGNER_CHECK_TIMED_OUT" })
+	})
+
 	// Fails if a seal whose signing step finds the signer gone, or its key no longer registered, leaves the page's verdict
 	// clear: the claim's own Claim again would then be offered against a signer that refuses every claim.
 	test("a signing step that finds the signer unreachable or unregistered writes the verdict, as a key read would", async () => {
@@ -150,6 +167,30 @@ describe("the page's claims S1", () => {
 		// Only a key read that passes clears it.
 		expect(await codeOf(r.sealer.ready())).toBe("sealed")
 		expect(r.sealer.watch.verdict()).toBeNull()
+	})
+
+	// Fails if a signing step's failure that lands after a newer check settled overwrites that check's verdict: a seal left
+	// with its signing step out (its bridge abandoned, the user signed in again) must not close the page over a signer
+	// since found good, or relabel one since found untrusted.
+	test.each([
+		["a pass", KEY, null],
+		["an untrusted signer", { ok: false, refusal: "PCR0_REFUSED" } as TeePinResult, { kind: "untrusted", code: "SIGNER_UNTRUSTED" }],
+	] as const)("a signing step that fails after a newer check settled leaves that check's verdict: %s", async (_, later, verdict) => {
+		let pin: TeePinResult = KEY
+		let fail: (err: unknown) => void = () => {}
+		const r = sealerRig({
+			pin: () => pin,
+			signing: new Promise((_, reject) => {
+				fail = reject
+			}),
+		})
+		const stale = r.sealer.seal(r.claim([R1]))
+		await vi.waitFor(() => expect(r.publish).toHaveBeenCalledOnce())
+		pin = later
+		await r.sealer.ready().catch(() => {})
+		fail(new SignerUnreachable())
+		expect(await codeOf(stale)).toBe("SIGNER_UNREACHABLE")
+		expect(r.sealer.watch.verdict()).toEqual(verdict)
 	})
 
 	// Fails if a repeat of a claim the enclave already signed, or may have, asks it for another body: each claim has few

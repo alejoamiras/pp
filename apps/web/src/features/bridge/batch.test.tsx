@@ -12,6 +12,7 @@ import type { PoolNoteView } from "../../data/stack-types"
 import { target } from "../../target"
 import { connectAztec, memoryStore, noteRow, renderApp, sections, signIn } from "../../test-utils/app"
 import { labelHex, shortHex } from "../../ui"
+import { signerReason } from "./SignerStop"
 
 afterEach(cleanup)
 
@@ -789,8 +790,13 @@ function heldReads() {
 /** The value beside a fact's term on screen. */
 const fact = (term: string) => screen.getAllByText(term).find((e) => e.tagName === "DT")?.nextElementSibling?.textContent
 
-/** A batch of A and B bridged to claimable, then a reload over the same store, on Balances; `patch` is the reload's. */
-async function reloadedBatch(store = storeWith(B60), then?: (first: App) => Promise<void>, patch?: (s: DataSource) => DataSource) {
+/** A batch of A and B bridged to claimable, then a reload over the same store, on Balances; `patch` and `build` are the reload's. */
+async function reloadedBatch(
+	store = storeWith(B60),
+	then?: (first: App) => Promise<void>,
+	patch?: (s: DataSource) => DataSource,
+	build?: { signer: true },
+) {
 	const first = await home(store)
 	await openMain(first, "160")
 	await submit(first)
@@ -799,7 +805,7 @@ async function reloadedBatch(store = storeWith(B60), then?: (first: App) => Prom
 	await screen.findByTestId("claim-card")
 	await then?.(first)
 	first.unmount()
-	return home(store, patch)
+	return home(store, patch, build)
 }
 
 const disabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled
@@ -1073,6 +1079,40 @@ describe("a bridge of several notes the page's signer verdict holds", () => {
 		act(() => app.control.setL1Chain(target.l1ChainId))
 		await passAgain(app)
 		expect(buttonsOf(screen.getByTestId("batch-actions"))).toEqual(["Claim 2 notes"])
+	})
+
+	// Fails if a batch the signer stopped, which turns claimable again once another of its notes comes ready, shows a claim
+	// card while the verdict stands, or Balances opens its Claim together; or if a pass does not give both back.
+	test("a batch claimable again as a note comes ready shows no claim card or Claim together until a check passes", async () => {
+		const app = await reloadedBatch(
+			storeWith(B60, C40),
+			async (first) => {
+				await first.user.click(screen.getAllByRole("button", { name: "Back to balances" })[0] as HTMLElement)
+				await first.user.click(noteRow(C).getByRole("button", { name: "Bridge to Aztec" }))
+				await first.user.type(screen.getByLabelText(/Amount to bridge/), "40")
+				await submit(first)
+				await screen.findByText("Mined: waiting for Aztec to include the message")
+			},
+			undefined,
+			SIGNER,
+		)
+		await app.user.click(await screen.findByRole("button", { name: "Claim 3 together" }))
+		app.control.failSigner("SIGNER_UNTRUSTED")
+		await app.user.click(within(await screen.findByTestId("claim-card")).getByRole("button", { name: "Claim on Aztec" }))
+		await screen.findByText(messageOf("SIGNER_UNTRUSTED"))
+		act(() => app.control.advance(6))
+		await waitFor(() => expect(stage()).toBe("claimable"))
+		expect(screen.queryByTestId("claim-card")).toBeNull()
+		expect(app.control.state().sent.aztec).toBe(0)
+		await app.user.click(screen.getAllByRole("button", { name: "Back to balances" })[0] as HTMLElement)
+		const together = () => screen.getByRole("button", { name: "Claim 3 together" })
+		expect([disabled(together()), reasonOf(together())]).toEqual([true, signerReason({ kind: "untrusted", code: "SIGNER_UNTRUSTED" })])
+		await passAgain(app)
+		expect(disabled(together())).toBe(false)
+		await app.user.click(together())
+		await app.user.click(within(await screen.findByTestId("claim-card")).getByRole("button", { name: "Claim on Aztec" }))
+		await screen.findByText("The funds are on Aztec, each under its own label.")
+		expect(app.control.state().sent.aztec).toBe(1)
 	})
 
 	// Fails if a batch stopped before a spend by the signer still shows a send or a claim while the verdict stands, even a

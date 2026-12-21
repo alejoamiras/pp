@@ -12,6 +12,6 @@ export function fixtureSigner(w: World) {
 			const code = w.s.signerFails
 			if (code !== undefined) throw new BridgeFailure(code as UiCode)
 		},
-		{ timer: w.timer, classify: codeOf, timedOut: () => new BridgeFailure("SIGNER_UNREACHABLE") },
+		{ timer: w.timer, classify: codeOf, timedOut: () => new BridgeFailure("SIGNER_CHECK_TIMED_OUT") },
 	)
 }

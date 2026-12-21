@@ -64,10 +64,11 @@ and again right before the send, the page asks the signer's front for the enclav
 against the pin, as a seal does; a front that is down, or that admits another page origin than this one,
 stops the bridge there with nothing sent. Every one of these checks, the seal's included, is one check
 at a time, with a 20 s deadline, and writes the page's verdict on the signer, kept in memory for the
-page's life: not trusted (a pin refusal), not the pinned one, or not answering. While a verdict stands,
+page's life: not trusted (a pin refusal), not the pinned one, or unreachable (not answering, or a check
+past its deadline, which spans the node and L1 reads too). While a verdict stands,
 every screen that sends or claims through the signer says so once, with Check again, and offers none of
-those actions; a check that passes clears it, and only that. A signer that is not answering is checked
-again by the page itself, 30 s, 1 min and 2 min after, then every 5 min, while the page is shown and
+those actions; a check that passes clears it, and only that. An unreachable signer is checked again by
+the page itself, 30 s, 1 min and 2 min after, then every 5 min, while the page is shown and
 someone is signed in; a pin refusal waits for Check again. The verdict only withholds what screens
 offer: every spend and seal still runs its own check. The connect request asks for `emit_validity` too,
 and a sponsored claim batch holds three claims, not four. The page keeps a claim's seed and anchor until a

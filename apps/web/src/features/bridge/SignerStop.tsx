@@ -5,7 +5,7 @@ import { ActionButton, Callout } from "../../ui"
 const TITLES: Record<SignerVerdictKind, string> = {
 	untrusted: "The bridge's enclave signer is not trusted",
 	unpinned: "The bridge's enclave signer is not the pinned one",
-	unreachable: "The bridge's enclave signer is not answering",
+	unreachable: "The bridge's enclave signer could not be checked",
 }
 
 const STOPS: Record<SignerVerdictKind, string> = {
@@ -14,13 +14,13 @@ const STOPS: Record<SignerVerdictKind, string> = {
 	unpinned:
 		"The bridge's enclave signer is not the one this app's deployment pins, so this page sends and claims nothing more through it. Your notes stay where they are; a transaction already sent may still land.",
 	unreachable:
-		"The bridge's enclave signer is not answering this page, so it sends and claims nothing more for now. Your notes stay where they are; a transaction already sent may still land. The page checks again by itself.",
+		"This page could not reach the bridge's enclave signer, or finish checking it in time, so it sends and claims nothing more for now. Your notes stay where they are; a transaction already sent may still land. The page checks again by itself.",
 }
 
 const REASONS: Record<SignerVerdictKind, string> = {
 	untrusted: "The bridge's enclave signer runs code, a build or a key this app does not trust.",
 	unpinned: "The bridge's enclave signer is not the one this app's deployment pins.",
-	unreachable: "The bridge's enclave signer is not answering this page.",
+	unreachable: "This page could not reach the bridge's enclave signer, or finish checking it in time.",
 }
 
 /** Why a button that sends or claims through the enclave signer is closed while the page's verdict stands. */
