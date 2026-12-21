@@ -65,7 +65,7 @@ describe("tee-register's plan", () => {
 		expect(new Set(at)).toEqual(new Set([C]))
 	})
 
-	/** The fixture with a cabundle of `n` certificates, its last repeated past its own length. */
+	/** The fixture with a cabundle of `n` certificates. */
 	const bundleOf = (n: number): AttestedEnclave => ({
 		...e,
 		attestation: { ...a, cabundle: Array.from({ length: n }, (_, i) => a.cabundle[Math.min(i, a.cabundle.length - 1)] as Hex) },
