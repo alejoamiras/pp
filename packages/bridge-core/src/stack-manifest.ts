@@ -36,6 +36,26 @@ const word = z
 	.string()
 	.regex(/^0x[0-9a-fA-F]{64}$/, "expected a 32-byte 0x hex word")
 	.transform((w) => w as Hex)
+/**
+ * The ASP registry's constructor arguments as deployed, which its address commits to; its poster and intake rotate
+ * later, these never do. The ASP key and window come together, and a record written before the registry took them
+ * has neither; its constructor refuses a zero key and a zero window.
+ */
+const registryArgsSchema = z
+	.object({
+		admin: aztecAddress,
+		poster: aztecAddress,
+		birthIntake: aztecAddress,
+		aspSigner: evmAddress.refine((a) => BigInt(a) !== 0n, "expected a non-zero address").optional(),
+		aspWindowSec: z
+			.number()
+			.int()
+			.min(1)
+			.max(2 ** 32 - 1)
+			.optional(),
+	})
+	.strict()
+	.refine((r) => (r.aspSigner === undefined) === (r.aspWindowSec === undefined), "expected the ASP key and window together")
 const decimalBigint = z
 	.string()
 	.regex(/^(0|[1-9][0-9]*)$/, "expected a non-negative decimal string")
@@ -84,11 +104,8 @@ const bridgeSchema = z
 		hub: aztecAddress,
 		token: aztecAddress,
 		registry: aztecAddress,
-		/**
-		 * The ASP registry's constructor arguments as deployed, which its address commits to; its poster and intake rotate
-		 * later, these never do. Absent in a manifest written before they were recorded, or without a registry.
-		 */
-		registryArgs: z.object({ admin: aztecAddress, poster: aztecAddress, birthIntake: aztecAddress }).strict().optional(),
+		/** Absent in a manifest written before they were recorded, or without a registry. */
+		registryArgs: registryArgsSchema.optional(),
 		deployBlock: decimalBigint,
 		/** The token's decimals and its name and symbol words as the factory registered them; `token` commits to all three. */
 		decimals: z.number().int().min(0).max(255),

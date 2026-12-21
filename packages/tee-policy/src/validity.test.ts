@@ -2,18 +2,28 @@ import { readFileSync } from "node:fs"
 import { L1_TO_L2_MSG_TREE_HEIGHT } from "@aztec-labs/constants"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
-import { type ContractArtifact, FunctionSelector, getAllFunctionAbis, loadContractArtifact } from "@aztec-labs/stdlib/abi"
+import { EthAddress } from "@aztec-labs/foundation/eth-address"
+import { type ContractArtifact, encodeArguments, FunctionSelector, getAllFunctionAbis, loadContractArtifact } from "@aztec-labs/stdlib/abi"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
-import { computeContractAddressFromInstance, computeInitializationHashFromEncodedArgs } from "@aztec-labs/stdlib/contract"
 import { PublicKeys } from "@aztec-labs/stdlib/keys"
 import { BlockHeader } from "@aztec-labs/stdlib/tx"
 import { toWord, utf8 } from "@pp/bridge-spec/aztec/register-hash"
 import { describe, expect, it } from "vitest"
-import { type ClaimsChange, claimsWorld, type Deposit, expectedBody, METADATA, withEveryPart } from "../fixtures/claims-world"
+import {
+	ASP_TRUST,
+	type ClaimsChange,
+	claimsWorld,
+	type Deposit,
+	expectedBody,
+	METADATA,
+	preimageAddress,
+	registryArgs,
+	withEveryPart,
+} from "../fixtures/claims-world"
 import { largestSettleRequest, SYNTHETIC_CORE, settleWorld } from "../fixtures/synthetic"
 import { slotOf } from "../fixtures/wire"
 import { TxEffectsAtAnchorHintsSchema } from "./hints"
-import { HUB_CONSTRUCTOR, TOKEN_CONSTRUCTOR } from "./link"
+import { ASP_REGISTRY_CONSTRUCTOR, checkLink, HUB_CONSTRUCTOR, TOKEN_CONSTRUCTOR } from "./link"
 import type { InstancePreimage, ValidityRequestV1 } from "./policy-signer"
 import { CLAIM_REFUSALS, KIND_REFUSALS, LINK_REFUSALS, ValidityRefusedError } from "./refusals"
 import { BlockHeaderSchema, MAX_WIRE_STRING } from "./bounds"
@@ -35,27 +45,36 @@ const artifact = (path: string): ContractArtifact =>
 const CLASSES = {
 	hub: artifact("token_bridge_hub/target/token_bridge_hub_contract-TokenBridgeHub.json"),
 	token: artifact("labelled_token/target/labelled_token-LabelledToken.json"),
+	registry: artifact("asp_registry/target/asp_registry-AspRootRegistry.json"),
 }
 const world = (deposits?: Deposit[] | number, change?: ClaimsChange) => claimsWorld(CLASSES, deposits, change)
 
+const constructorOf = (artifact: ContractArtifact) => getAllFunctionAbis(artifact).find((f) => f.name === "constructor")!
 const constructorSelector = async (artifact: ContractArtifact) => {
-	const c = getAllFunctionAbis(artifact).find((f) => f.name === "constructor")!
+	const c = constructorOf(artifact)
 	return (await FunctionSelector.fromNameAndParameters(c.name, c.parameters)).toString()
 }
 
 /** `r` with a hub preimage changed by `change`, and `core.hub` moved to wherever the changed preimage derives. */
 async function rehomed(r: ValidityRequestV1, change: Partial<InstancePreimage>): Promise<ValidityRequestV1> {
 	const p = { ...r.proof.hubPreimage, ...change }
-	const hub = await computeContractAddressFromInstance({
-		version: 2,
-		salt: p.salt,
-		deployer: p.deployer,
-		originalContractClassId: p.contractClassId,
-		initializationHash: await computeInitializationHashFromEncodedArgs(HUB_CONSTRUCTOR, p.constructorArgs),
-		immutablesHash: Fr.ZERO,
-		publicKeys: p.publicKeys,
-	})
+	const hub = await preimageAddress(HUB_CONSTRUCTOR, p)
 	return { ...r, core: { ...r.core, hub: hub.toString() as Hex }, proof: { ...r.proof, hubPreimage: p } }
+}
+
+/** `r` with a registry preimage changed by `change`; the hub still names the registry it named. */
+const registryWith = (r: ValidityRequestV1, change: Partial<InstancePreimage>): ValidityRequestV1 => ({
+	...r,
+	proof: { ...r.proof, aspRegistryPreimage: { ...r.proof.aspRegistryPreimage, ...change } },
+})
+
+/** `r` under a registry deployed with the ASP key `signer` and window `window`, and its hub rehomed to name it. */
+async function underRegistry(r: ValidityRequestV1, signer: bigint, window: bigint): Promise<ValidityRequestV1> {
+	const preimage = { ...r.proof.aspRegistryPreimage, constructorArgs: registryArgs(new Fr(signer), new Fr(window)) }
+	const [tokenClass, factory] = r.proof.hubPreimage.constructorArgs as [Fr, Fr]
+	const registry = await preimageAddress(ASP_REGISTRY_CONSTRUCTOR, preimage)
+	const moved = await rehomed(r, { constructorArgs: [tokenClass, factory, registry.toField()] })
+	return registryWith(moved, preimage)
 }
 
 /** An address no Grumpkin point has for its x. */
@@ -108,9 +127,14 @@ describe("checkValidity, claims", () => {
 		expect(body).toEqual(await expectedBody(w))
 	})
 
-	it("derives the hub and token as the compiled classes do, and lists notes in their balance slot", async () => {
+	it("derives the hub, token and registry as the compiled classes do, and lists notes in their balance slot", async () => {
 		expect(HUB_CONSTRUCTOR.toString()).toBe(await constructorSelector(CLASSES.hub))
 		expect(TOKEN_CONSTRUCTOR.toString()).toBe(await constructorSelector(CLASSES.token))
+		expect(ASP_REGISTRY_CONSTRUCTOR.toString()).toBe(await constructorSelector(CLASSES.registry))
+		const args = registryArgs(Fr.fromHexString(ASP_TRUST.signer), new Fr(ASP_TRUST.windowSec))
+		const roles = args.slice(0, 3).map((f) => AztecAddress.fromFieldUnsafe(f))
+		const encoded = encodeArguments(constructorOf(CLASSES.registry), [...roles, EthAddress.fromString(ASP_TRUST.signer), 900])
+		expect(encoded, "the registry's key and window encode as one field each").toEqual(args)
 		const slot = (CLASSES.token as unknown as { storageLayout: Record<string, { slot: Fr }> }).storageLayout.private_balances!.slot
 		expect(slot.toBigInt()).toBe(PRIVATE_BALANCES_SLOT)
 	})
@@ -166,6 +190,7 @@ describe("checkValidity, claims", () => {
 			["a hub preimage under other keys", hubWith({ publicKeys: await PublicKeys.random() }), "S1_LINK_HUB"],
 			["a hub for another token class", hubWith({ constructorArgs: [new Fr(1n), factory, w.hubArgs[2]!] }), "S1_LINK_HUB"],
 			["a hub for another registry", hubWith({ constructorArgs: [w.hubArgs[0]!, factory, new Fr(1n)] }), "S1_LINK_HUB"],
+			["a registry preimage under another salt", registryWith(r, { salt: new Fr(7n) }), "S1_LINK_REGISTRY"],
 			["another chain", { ...r, core: { ...r.core, chainId: 1n } }, "S1_LINK_REGISTER"],
 			["another rollup", { ...r, core: { ...r.core, rollupVersion: 2n } }, "S1_LINK_REGISTER"],
 			["a chain no actor names", { ...r, core: { ...r.core, chainId: 2n ** 53n } }, "S1_LINK_MALFORMED"],
@@ -210,6 +235,35 @@ describe("checkValidity, claims", () => {
 		for (const [name, req, code] of cases) expect(await refusal(req), name).toBe(code)
 		const named = new Set(cases.map(([, , code]) => code))
 		for (const code of [...KIND_REFUSALS, ...LINK_REFUSALS, ...CLAIM_REFUSALS]) expect(named, `a case for ${code}`).toContain(code)
+	})
+
+	it("binds the registry the hub names, and reads its ASP key and window from that registry's preimage", async () => {
+		const r = (await world(1)).request
+		const link = await checkLink(r.core, r.proof, r.anchor)
+		expect(link.aspTrust).toEqual(ASP_TRUST)
+		expect(link.registry.toField()).toEqual(r.proof.hubPreimage.constructorArgs[2])
+		const [signer, window] = [BigInt(ASP_TRUST.signer), ASP_TRUST.windowSec]
+		const under = (args: [bigint, bigint]) => registryWith(r, { constructorArgs: registryArgs(new Fr(args[0]), new Fr(args[1])) })
+		const cases: [string, ValidityRequestV1, string][] = [
+			["a registry preimage under another ASP key", under([signer + 1n, window]), "S1_LINK_REGISTRY"],
+			["a registry preimage under another window", under([signer, window + 1n]), "S1_LINK_REGISTRY"],
+			[
+				"a registry preimage by another deployer",
+				registryWith(r, { deployer: AztecAddress.fromFieldUnsafe(new Fr(7n)) }),
+				"S1_LINK_REGISTRY",
+			],
+			["a registry the hub names, with no ASP key", await underRegistry(r, 0n, window), "S1_LINK_REGISTRY"],
+			[
+				"a registry the hub names, its key past an L1 address",
+				await underRegistry(r, signer + (1n << 160n), window),
+				"S1_LINK_REGISTRY",
+			],
+			["a registry the hub names, with no window", await underRegistry(r, signer, 0n), "S1_LINK_REGISTRY"],
+			["a registry the hub names, its window past a u32", await underRegistry(r, signer, 1n << 32n), "S1_LINK_REGISTRY"],
+			// The widest key and window pass: the hub has moved, so the factory's registration no longer names it.
+			["the widest key and window", await underRegistry(r, (1n << 160n) - 1n, (1n << 32n) - 1n), "S1_LINK_REGISTER"],
+		]
+		for (const [name, req, code] of cases) expect(await refusal(req), name).toBe(code)
 	})
 
 	it("signs what the wallet sent, in whatever case its L1 addresses arrive, and parses no word its hashes cannot take", async () => {

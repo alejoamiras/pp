@@ -5,7 +5,7 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import { PublicKeys } from "@aztec-labs/aztec.js/keys"
 import { TxStatus } from "@aztec-labs/aztec.js/tx"
 import { aspRootRegistryArtifact } from "@pp/bridge-core/asp-registry-artifact"
-import type { L2Base } from "@pp/bridge-core/sandbox"
+import { type L2Base, localAspArgs } from "@pp/bridge-core/sandbox"
 import type { Hex } from "@pp/label-paths"
 import { claimPort, releaseNamed } from "@pp/run-isolation/ports"
 import { localBotAccounts } from "../../src/index"
@@ -74,7 +74,8 @@ export const revoke = (aspApiUrl: string, label: bigint) => labelAdmin(aspApiUrl
 /** A fresh registry whose poster and birth intake are the bot's accounts for `stackRunId`. */
 export async function deployRegistry(base: L2Base, stackRunId: string): Promise<Hex> {
 	const accounts = await localBotAccounts(stackRunId)
-	const args = [base.relayer, AztecAddress.fromStringUnsafe(accounts.poster), AztecAddress.fromStringUnsafe(accounts.birthIntake)]
+	const roles = [base.relayer, AztecAddress.fromStringUnsafe(accounts.poster), AztecAddress.fromStringUnsafe(accounts.birthIntake)]
+	const args = [...roles, ...localAspArgs()]
 	const salt = Fr.random()
 	const instance = await getContractInstanceFromInstantiationParams(aspRootRegistryArtifact, {
 		constructorArgs: args,

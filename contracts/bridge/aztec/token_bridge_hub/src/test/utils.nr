@@ -71,7 +71,7 @@ pub unconstrained fn setup_with_asp() -> Hub {
     let poster = env.create_light_account();
     let registry = env.deploy(ASP_REGISTRY).with_public_initializer(
         admin,
-        AspRootRegistry::interface().constructor(admin, poster, admin),
+        AspRootRegistry::interface().constructor(admin, poster, admin, EthAddress::from_field(0xa5a5), 900),
     );
     deploy_hub(env, admin, poster, registry)
 }

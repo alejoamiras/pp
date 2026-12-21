@@ -54,6 +54,15 @@ const RECORDED: StackManifest = {
 	...PINNED,
 	bridge: {
 		...(PINNED.bridge as NonNullable<StackManifest["bridge"]>),
+		registryArgs: { admin: aztec(18), poster: aztec(11), birthIntake: aztec(12), aspSigner: evm(19), aspWindowSec: 900 },
+	},
+}
+
+/** A record written before the registry took the ASP key and window. */
+const RECORDED_BEFORE_ASP: StackManifest = {
+	...PINNED,
+	bridge: {
+		...(PINNED.bridge as NonNullable<StackManifest["bridge"]>),
 		registryArgs: { admin: aztec(18), poster: aztec(11), birthIntake: aztec(12) },
 	},
 }
@@ -72,6 +81,7 @@ describe("stack manifest", () => {
 		["pool-only", POOL_ONLY],
 		["enclave-pinned", PINNED],
 		["registry-recorded", RECORDED],
+		["registry-recorded-before-asp", RECORDED_BEFORE_ASP],
 		["local-signer", SIGNED],
 	])("a %s manifest survives a round trip unchanged", (_name, m) => {
 		const text = serializeStackManifest(m)
@@ -211,10 +221,23 @@ describe("stack manifest", () => {
 		expect(() => parseStackManifest(both)).toThrow(/bridge\.token: expected a 32-byte.*l1Rpc: chain 31337 needs a loopback/)
 	})
 
-	it("refuses a registry record without every role, with another key, or with a role off the field", () => {
-		const args = (decoded(RECORDED).bridge as { registryArgs: Record<string, string> }).registryArgs
+	it("refuses a registry record without every role, with another key, a role off the field, or half or out of range an ASP pair", () => {
+		const args = (decoded(RECORDED).bridge as { registryArgs: Record<string, unknown> }).registryArgs
 		const { birthIntake: _, ...short } = args
-		for (const registryArgs of [short, { ...args, owner: aztec(19) }, { ...args, poster: `0x${"ff".repeat(32)}` }]) {
+		const { aspWindowSec: __, ...keyOnly } = args
+		const { aspSigner: ___, ...windowOnly } = args
+		const bad = [
+			short,
+			{ ...args, owner: aztec(19) },
+			{ ...args, poster: `0x${"ff".repeat(32)}` },
+			keyOnly,
+			windowOnly,
+			{ ...args, aspSigner: evm(0) },
+			{ ...args, aspWindowSec: 0 },
+			{ ...args, aspWindowSec: 2 ** 32 },
+			{ ...args, aspWindowSec: 1.5 },
+		]
+		for (const registryArgs of bad) {
 			const bridge = { ...(decoded(RECORDED).bridge as object), registryArgs }
 			expect(() => parseStackManifest({ ...decoded(RECORDED), bridge })).toThrow(/bridge\.registryArgs/)
 		}

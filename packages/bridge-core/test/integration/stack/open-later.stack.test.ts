@@ -18,6 +18,7 @@ import {
 	type UnopenedBridge,
 } from "../../../scripts/deploy"
 import { deployLocalTeeRegistry } from "../../../scripts/deploy/local-tee"
+import { LOCAL_ASP } from "../../../scripts/sandbox/constants"
 import { chainOf, fundedIndex } from "../../../scripts/stack-actors"
 import { PORTAL_FACTORY_ABI } from "../../../src/factory-abi"
 import { attached, scratch } from "./support/stack"
@@ -94,7 +95,7 @@ describe("opening and pausing from a later process", () => {
 				pool: { poolVault: m.pool.poolVault, asset: m.pool.asset },
 				...(await deployer()),
 				guardian,
-				registry: { poster, birthIntake },
+				registry: { poster, birthIntake, ...LOCAL_ASP },
 				dataDir: dir.path,
 			})
 			await expect(openBridgeEntries(u, u.expected)).rejects.toThrow(/own guardian/)

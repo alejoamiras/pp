@@ -16,8 +16,11 @@ import { isField, isLeafIndex, WORD } from "./ranges"
 
 /** `TokenBridgeHub`'s `constructor(ContractClassId, EthAddress, AztecAddress)`; a test pins it to the artifact. */
 export const HUB_CONSTRUCTOR = FunctionSelector.fromString("0x88522613")
-/** `AspRootRegistry`'s `constructor(AztecAddress, AztecAddress, AztecAddress)`; a test pins it to the artifact. */
-export const ASP_REGISTRY_CONSTRUCTOR = FunctionSelector.fromString("0x88522613")
+/**
+ * `AspRootRegistry`'s `constructor(AztecAddress, AztecAddress, AztecAddress, EthAddress, u32)`; a test pins it to the
+ * artifact.
+ */
+export const ASP_REGISTRY_CONSTRUCTOR = FunctionSelector.fromString("0xdfc0df0d")
 
 /**
  * Every part of a validity request's link that does not depend on its anchor: `core`, and `proof` but the register
@@ -74,15 +77,16 @@ async function preimageOf(instance: ContractInstanceWithAddress, selector: Funct
  * registry and its Aztec recipient. The factory's registration of the pool's asset, read on L1, gives the token's
  * words and the register message. The hub's preimage takes the token's class from the node's token instance and the
  * factory and ASP registry from the manifest; the ASP registry's takes the constructor arguments the manifest recorded
- * at deploy (`registryArgs`), never its current roles. Each preimage is checked against the node's instance, which
+ * at deploy (`registryArgs`), never its current roles. A record without the ASP key and window is incomplete: it is
+ * from before the registry took them, and the policy binds no registry without them. Each preimage is checked against the node's instance, which
  * must derive its own address, so a wrong argument fails here, not in the enclave.
  * @throws ValidityRequestError `MANIFEST_INCOMPLETE`, `NOT_REGISTERED`, `INSTANCE_NOT_FOUND`, `INSTANCE_MISMATCH`,
  *   `NODE_INCONSISTENT`; a failed L1 or node read throws as the reader or node does
  */
 export async function validityLinkOf(c: ValidityLinkContext): Promise<ValidityLink> {
 	const b = c.manifest.bridge
-	if (!b?.teeRegistry || !b.teeL2Recipient || !b.registryArgs) return fail("MANIFEST_INCOMPLETE")
-	const r = b.registryArgs
+	const r = b?.registryArgs
+	if (!b?.teeRegistry || !b.teeL2Recipient || !r?.aspSigner || r.aspWindowSec === undefined) return fail("MANIFEST_INCOMPLETE")
 	const registration = (await readRegistration(c.reader, b.factory, c.manifest.pool.asset)) ?? fail("NOT_REGISTERED")
 	const [hub, token, registry] = [b.hub, b.token, b.registry].map((a) => AztecAddress.fromStringUnsafe(a)) as [
 		AztecAddress,
@@ -92,7 +96,8 @@ export async function validityLinkOf(c: ValidityLinkContext): Promise<ValidityLi
 	const tokenClassId = (await instanceAt(c, token)).originalContractClassId
 	const hubArgs = [tokenClassId, new Fr(BigInt(b.factory)), registry.toField()]
 	const hubPreimage = await preimageOf(await instanceAt(c, hub), HUB_CONSTRUCTOR, hubArgs)
-	const registryArgs = [r.admin, r.poster, r.birthIntake].map((a) => AztecAddress.fromStringUnsafe(a).toField())
+	const roles = [r.admin, r.poster, r.birthIntake].map((a) => AztecAddress.fromStringUnsafe(a).toField())
+	const registryArgs = [...roles, new Fr(BigInt(r.aspSigner)), new Fr(r.aspWindowSec)]
 	const aspRegistryPreimage = await preimageOf(await instanceAt(c, registry), ASP_REGISTRY_CONSTRUCTOR, registryArgs)
 	return {
 		core: {

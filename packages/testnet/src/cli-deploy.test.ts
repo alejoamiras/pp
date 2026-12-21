@@ -75,33 +75,60 @@ function deploy(args: string[], home: string): Promise<{ code: number | null; ou
 	})
 }
 
+/** The ASP key and window a test file's registry takes; no committed file names one. */
+const ASP = { aspSigner: addr(0xa5a5), aspWindowSec: 900 }
+const POOL = { poolVault: addr(11), entrypoint: addr(12), aspRegistry: addr(13), keystore: addr(14), asset: addr(15) }
+
+/** A stack manifest under `home` whose generation's factory is `FACTORY`, as `--rehearse` reads it. */
+function stackManifest(home: string): string {
+	const bridge = {
+		factory: FACTORY,
+		portal: addr(19),
+		hub: word(20),
+		token: word(21),
+		registry: word(22),
+		deployBlock: "2",
+		decimals: 6,
+		nameWord: word(25),
+		symbolWord: word(26),
+	}
+	const pool = { ...POOL, deployBlock: "1", aspApiUrl: loopback(OWN.network.aspPort) }
+	const path = join(home, "stack.json")
+	writeFileSync(path, JSON.stringify({ version: 1, chainId: 31337, l1Rpc: rpc, aztecNode: rpc, pool, bridge }))
+	return path
+}
+
+describe("deploy's registry inputs", () => {
+	it("refuses a file without the ASP key and window before any chain read", async () => {
+		const home = scratchHome()
+		const { bridge: _committed, ...target } = OWN
+		const { lifetimeCap: _cap, ...expected } = OWN.expected
+		const network = { ...OWN.network, l1ChainId: 31337, l1Rpc: rpc, l1SendRpc: undefined, aztecNode: rpc }
+		const file = join(home, "unset-asp.json")
+		writeFileSync(
+			file,
+			JSON.stringify({ ...target, network, expected: { ...expected, aspWindowSec: 900 }, pool: { ...OWN.pool, ...POOL } }),
+		)
+		seen.length = 0
+		const r = await deploy([file, "--rehearse", stackManifest(home)], home)
+		expect([r.code, /refused: expected: expected\.aspSigner is not set/.test(r.out)], r.out).toEqual([2, true])
+		expect(seen).toEqual([])
+	}, 60_000)
+})
+
 describe("deploy's enclave registry", () => {
 	it.skipIf(buildMismatch() !== undefined)(
 		"refuses a rehearsal whose stack generation binds a registry holding no key, before reading one",
 		async () => {
 			const home = scratchHome()
-			const pool = { poolVault: addr(11), entrypoint: addr(12), aspRegistry: addr(13), keystore: addr(14), asset: addr(15) }
 			const network = { ...OWN.network, l1ChainId: 31337, l1Rpc: rpc, l1SendRpc: undefined, aztecNode: rpc }
 			const { bridge: _committed, ...target } = OWN
-			const { lifetimeCap: _cap, ...expected } = OWN.expected
+			const { lifetimeCap: _cap, ...unset } = OWN.expected
+			const expected = { ...unset, ...ASP }
 			const file = join(home, "stack-deploy.json")
-			writeFileSync(file, JSON.stringify({ ...target, network, expected, pool: { ...OWN.pool, ...pool } }))
-			const bridge = {
-				factory: FACTORY,
-				portal: addr(19),
-				hub: word(20),
-				token: word(21),
-				registry: word(22),
-				deployBlock: "2",
-				decimals: 6,
-				nameWord: word(25),
-				symbolWord: word(26),
-			}
-			const stackPool = { ...pool, deployBlock: "1", aspApiUrl: loopback(OWN.network.aspPort) }
-			const manifest = join(home, "stack.json")
-			writeFileSync(manifest, JSON.stringify({ version: 1, chainId: 31337, l1Rpc: rpc, aztecNode: rpc, pool: stackPool, bridge }))
+			writeFileSync(file, JSON.stringify({ ...target, network, expected, pool: { ...OWN.pool, ...POOL } }))
 			seen.length = 0
-			const r = await deploy([file, "--rehearse", manifest], home)
+			const r = await deploy([file, "--rehearse", stackManifest(home)], home)
 			expect(
 				[
 					r.code,

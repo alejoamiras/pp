@@ -1,11 +1,31 @@
 use crate::AspRootRegistry::{self, BirthIntakeChanged, ListSizes, PosterChanged, RootPosted, RootRecord};
-use crate::test::utils::{BIRTH_ROOT, current, event_logs, post_at, post_kept_at, POOL_ROOT, raw_sizes, setup, sizes};
+use crate::test::utils::{
+    ASP_SIGNER, ASP_WINDOW, BIRTH_ROOT, current, event_logs, post_at, post_kept_at, POOL_ROOT, raw_sizes, setup, sizes,
+};
 use crate::update_lock::{update_delay_of, UPDATE_DELAY};
 use pp_hash::hash_2;
 use aztec::{
-    protocol::{address::AztecAddress, constants::CONTRACT_INSTANCE_REGISTRY_CONTRACT_ADDRESS, traits::ToField},
-    test::helpers::test_environment::TestEnvironment,
+    protocol::{
+        address::{AztecAddress, EthAddress},
+        constants::CONTRACT_INSTANCE_REGISTRY_CONTRACT_ADDRESS,
+        traits::{Deserialize, ToField},
+    },
+    test::helpers::test_environment::{DeployOptions, TestEnvironment},
 };
+
+/// Deploys with a fixed salt and secret, so the address depends only on the deployer and the arguments.
+unconstrained fn deploy_with(
+    env: &mut TestEnvironment,
+    deployer: AztecAddress,
+    admin: AztecAddress,
+    signer: EthAddress,
+    window: u32,
+) -> AztecAddress {
+    env.deploy_opts(DeployOptions::new().with_salt(7).with_secret(11), "AspRootRegistry").with_public_initializer(
+        deployer,
+        AspRootRegistry::interface().constructor(admin, deployer, deployer, signer, window),
+    )
+}
 
 #[test(should_fail_with = "zero admin")]
 unconstrained fn constructor_rejects_zero_admin() {
@@ -13,8 +33,51 @@ unconstrained fn constructor_rejects_zero_admin() {
     let deployer = env.create_light_account();
     let _ = env.deploy("AspRootRegistry").with_public_initializer(
         deployer,
-        AspRootRegistry::interface().constructor(AztecAddress::zero(), deployer, deployer),
+        AspRootRegistry::interface().constructor(
+            AztecAddress::zero(),
+            deployer,
+            deployer,
+            EthAddress::from_field(ASP_SIGNER),
+            ASP_WINDOW,
+        ),
     );
+}
+
+#[test(should_fail_with = "zero asp signer")]
+unconstrained fn constructor_rejects_zero_asp_signer() {
+    let mut env = TestEnvironment::new();
+    let deployer = env.create_light_account();
+    let _ = deploy_with(&mut env, deployer, deployer, EthAddress::zero(), ASP_WINDOW);
+}
+
+// `EthAddress`'s deserialization does not range-check, so the constructor must.
+#[test(should_fail)]
+unconstrained fn constructor_rejects_wide_asp_signer() {
+    let mut env = TestEnvironment::new();
+    let deployer = env.create_light_account();
+    let wide = EthAddress::deserialize([2.pow_32(160) + ASP_SIGNER]);
+    let _ = deploy_with(&mut env, deployer, deployer, wide, ASP_WINDOW);
+}
+
+#[test(should_fail_with = "zero asp window")]
+unconstrained fn constructor_rejects_zero_asp_window() {
+    let mut env = TestEnvironment::new();
+    let deployer = env.create_light_account();
+    let _ = deploy_with(&mut env, deployer, deployer, EthAddress::from_field(ASP_SIGNER), 0);
+}
+
+// The registry stores neither value; its address is what binds them.
+#[test]
+unconstrained fn asp_signer_and_window_move_the_address() {
+    let mut env = TestEnvironment::new();
+    let deployer = env.create_light_account();
+    let signer = EthAddress::from_field(ASP_SIGNER);
+    let base = deploy_with(&mut env, deployer, deployer, signer, ASP_WINDOW);
+    let other_signer = deploy_with(&mut env, deployer, deployer, EthAddress::from_field(ASP_SIGNER + 1), ASP_WINDOW);
+    let other_window = deploy_with(&mut env, deployer, deployer, signer, ASP_WINDOW + 1);
+    assert(base != other_signer);
+    assert(base != other_window);
+    assert(other_signer != other_window);
 }
 
 #[test]
@@ -30,7 +93,13 @@ unconstrained fn constructor_locks_class_updates() {
 #[test(should_fail_with = "Attempted to emit duplicate nullifier")]
 unconstrained fn constructor_rejects_second_call() {
     let s = setup();
-    s.env.call_public(s.admin, AspRootRegistry::at(s.registry).constructor(s.admin, s.poster, s.intake));
+    s.env.call_public(s.admin, AspRootRegistry::at(s.registry).constructor(
+        s.admin,
+        s.poster,
+        s.intake,
+        EthAddress::from_field(ASP_SIGNER),
+        ASP_WINDOW,
+    ));
 }
 
 #[test(should_fail_with = "not admin")]

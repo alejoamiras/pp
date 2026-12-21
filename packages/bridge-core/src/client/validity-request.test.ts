@@ -248,8 +248,10 @@ describe("validityLinkOf", () => {
 	/** A deployment whose ASP registry was deployed with `roles` by its admin, and the context that reads it. */
 	async function deployment() {
 		const [admin, poster, birthIntake] = await Promise.all([0, 1, 2].map(() => AztecAddress.random()))
+		const asp = { aspSigner: "0x000000000000000000000000000000000000a5a5" as Hex, aspWindowSec: 900 }
 		const roles = [admin!, poster!, birthIntake!].map((a) => a.toField())
-		const registry = await instance(ASP_REGISTRY_CONSTRUCTOR, roles, new Fr(1n), admin)
+		const args = [...roles, new Fr(BigInt(asp.aspSigner)), new Fr(asp.aspWindowSec)]
+		const registry = await instance(ASP_REGISTRY_CONSTRUCTOR, args, new Fr(1n), admin)
 		const token = { ...(await instance(HUB_CONSTRUCTOR, [], new Fr(2n))), originalContractClassId: TOKEN_CLASS }
 		token.address = await computeContractAddressFromInstance(token)
 		const hubArgs = [TOKEN_CLASS, new Fr(BigInt(FACTORY)), registry.address.toField()]
@@ -274,7 +276,7 @@ describe("validityLinkOf", () => {
 					hub: hex(hub.address),
 					token: hex(token.address),
 					registry: hex(registry.address),
-					registryArgs: { admin: hex(admin!), poster: hex(poster!), birthIntake: hex(birthIntake!) },
+					registryArgs: { admin: hex(admin!), poster: hex(poster!), birthIntake: hex(birthIntake!), ...asp },
 					teeRegistry: "0x7e00000000000000000000000000000000000007",
 					teeL2Recipient: `0x${"11".repeat(32)}`,
 				},
@@ -283,11 +285,11 @@ describe("validityLinkOf", () => {
 			reader: { readContract: async () => registration } as unknown as RegistryClient,
 			node: { getContract: async (a) => held.get(a.toString()) },
 		}
-		return { c, hub, token, registry, roles, hubArgs, held, registration }
+		return { c, hub, token, registry, args, hubArgs, held, registration }
 	}
 
 	it("links the deployment: the hub's and the registry's deploy-time arguments, checked against the node's instances", async () => {
-		const { c, hub, registry, roles, hubArgs } = await deployment()
+		const { c, hub, registry, args, hubArgs } = await deployment()
 		const link = await validityLinkOf(c)
 		expect(link.core).toEqual({
 			...c.manifest.bridge,
@@ -304,13 +306,13 @@ describe("validityLinkOf", () => {
 			publicKeys: hub.publicKeys,
 			constructorArgs: hubArgs,
 		})
-		expect(link.proof.aspRegistryPreimage.constructorArgs).toEqual(roles)
+		expect(link.proof.aspRegistryPreimage.constructorArgs).toEqual(args)
 		expect(link.proof.aspRegistryPreimage.deployer).toEqual(registry.deployer)
 		expect([link.registerKey.toString(), link.registerIndex]).toEqual([`0x${"0c".repeat(32)}`, 3n])
 	})
 
 	it("refuses a node instance that does not derive its address, a rotated role, and a manifest without the deploy record", async () => {
-		const { c, hub, token, held, roles } = await deployment()
+		const { c, hub, token, held, args } = await deployment()
 		const lying = (i: ContractInstanceWithAddress) => ({
 			...c,
 			node: { getContract: async (a: AztecAddress) => (a.equals(i.address) ? { ...i, salt: new Fr(99n) } : held.get(a.toString())) },
@@ -321,12 +323,16 @@ describe("validityLinkOf", () => {
 		const rotated = (await AztecAddress.random()).toString() as Hex
 		// The bot's current roles are never read: the deploy record alone links the registry.
 		const current = { ...c.manifest, bot: { url: "http://127.0.0.1:1", poster: rotated, birthIntake: rotated } }
-		expect((await validityLinkOf({ ...c, manifest: current })).proof.aspRegistryPreimage.constructorArgs).toEqual(roles)
+		expect((await validityLinkOf({ ...c, manifest: current })).proof.aspRegistryPreimage.constructorArgs).toEqual(args)
 		// A record that names other roles than the registry was deployed with does not derive it.
 		const misrecorded = { ...b, registryArgs: { ...b.registryArgs!, poster: rotated } }
 		expect(await codeOf(validityLinkOf({ ...c, manifest: { ...c.manifest, bridge: misrecorded } }))).toBe("INSTANCE_MISMATCH")
 		const { registryArgs: _, ...unrecorded } = b
 		expect(await codeOf(validityLinkOf({ ...c, manifest: { ...c.manifest, bridge: unrecorded } }))).toBe("MANIFEST_INCOMPLETE")
+		// A record from before the registry took the ASP key and window names no registry the policy binds.
+		const { aspSigner: __, aspWindowSec: ___, ...roles } = b.registryArgs!
+		const beforeAsp = { ...b, registryArgs: roles }
+		expect(await codeOf(validityLinkOf({ ...c, manifest: { ...c.manifest, bridge: beforeAsp } }))).toBe("MANIFEST_INCOMPLETE")
 	})
 
 	it("refuses a factory register message or leaf the L1→L2 tree cannot hold", async () => {

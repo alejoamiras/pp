@@ -62,6 +62,13 @@ const networkSchema = z
 	})
 	.strict()
 
+/** An ASP signature's window in seconds: the registry's constructor takes a `u32` and refuses 0. */
+const aspWindowSec = z
+	.number()
+	.int()
+	.min(1)
+	.max(2 ** 32 - 1)
+
 /** `shield`, the canary's shield in base units, defaults to 1 and must not exceed `bridge`. */
 const amountsSchema = z.object({ debit: decimal, note: decimal, bridge: decimal, shield: decimal.optional() }).strict()
 
@@ -83,6 +90,12 @@ const expectedSchema = z
 		demoSender: evmAddress.optional(),
 		/** Zero keeps shields paused. */
 		birthIntake: word,
+		/**
+		 * The ASP key, by address, and the window the generation's registry is deployed with. Both are set under the
+		 * owner's ASP key decision, and `deploy` refuses a file without them.
+		 */
+		aspSigner: evmAddress.optional(),
+		aspWindowSec: aspWindowSec.optional(),
 		tokenClassId: word,
 		amounts: amountsSchema,
 		/**
@@ -168,8 +181,21 @@ const bridgeSchema = z
 		hub: word,
 		token: word,
 		registry: word,
-		/** The ASP registry's constructor arguments as deployed; the validity link derives its address from them. */
-		registryArgs: z.object({ admin: word, poster: word, birthIntake: word }).strict().optional(),
+		/**
+		 * The ASP registry's constructor arguments as deployed; the validity link derives its address from them. A record
+		 * from before the registry took the ASP key and window has neither.
+		 */
+		registryArgs: z
+			.object({
+				admin: word,
+				poster: word,
+				birthIntake: word,
+				aspSigner: evmAddress.optional(),
+				aspWindowSec: aspWindowSec.optional(),
+			})
+			.strict()
+			.refine((r) => (r.aspSigner === undefined) === (r.aspWindowSec === undefined), "expected the ASP key and window together")
+			.optional(),
 		deployBlock: decimal,
 		/** The token's decimals and its name and symbol words as the factory registered them; `token` commits to all three. */
 		decimals: z.number().int().min(0).max(255),

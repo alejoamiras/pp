@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs"
 import { serializeStackManifest } from "@pp/bridge-core"
 import { localTeePin } from "@pp/bridge-core/local-tee"
+import { LOCAL_ASP } from "@pp/bridge-core/sandbox"
 import { expect, test } from "vitest"
 import { buildManifest, type ManifestInputs } from "./manifest.ts"
 
@@ -21,7 +22,7 @@ const DEFAULT: ManifestInputs = {
 		hub: word(8),
 		token: word(9),
 		registry: word(10),
-		registryArgs: { admin: word(11), poster: word(12), birthIntake: word(13) },
+		registryArgs: { admin: word(11), poster: word(12), birthIntake: word(13), ...LOCAL_ASP },
 		deployBlock: 30n,
 		decimals: 6,
 		nameWord: word(14),

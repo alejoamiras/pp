@@ -150,15 +150,30 @@ export async function assertNode(node: { getNodeInfo(): Promise<NodeInfoLike> },
 	same("outbox", a.outboxAddress.toString(), n.outbox)
 }
 
+type DeployInputs = { aspSigner?: Address | undefined; aspWindowSec?: number | undefined; lifetimeCap?: bigint | undefined }
+
 /**
- * A file `deploy` may act on: no bridge yet, and no `expected.lifetimeCap`, which only records what a
- * generation built before the cap's removal was deployed with; this build's factory takes none.
+ * A file `deploy` may act on: no bridge yet; no `expected.lifetimeCap`, which only records what a generation built
+ * before the cap's removal was deployed with, as this build's factory takes none; and the ASP key and window its
+ * registry is deployed with, which no default stands in for.
+ * @returns that key and window
  * @throws GuardError `bridge`, `expected`
  */
-export function assertDeployable(d: { bridge?: unknown; expected: { lifetimeCap?: bigint | undefined } }): void {
+export function assertDeployable(d: { bridge?: unknown; expected: DeployInputs }): { aspSigner: Address; aspWindowSec: number } {
 	if (d.bridge) throw new GuardError("bridge", "the file already has a bridge; a new generation is a new file")
-	if (d.expected.lifetimeCap !== undefined)
+	const { aspSigner, aspWindowSec, lifetimeCap } = d.expected
+	if (lifetimeCap !== undefined)
 		throw new GuardError("expected", "expected.lifetimeCap names a cap this build's factory does not take; remove it")
+	for (const [field, value] of [
+		["aspSigner", aspSigner],
+		["aspWindowSec", aspWindowSec],
+	] as const)
+		if (value === undefined)
+			throw new GuardError(
+				"expected",
+				`expected.${field} is not set: the registry's ASP key and window are set under the owner's ASP key decision`,
+			)
+	return { aspSigner: aspSigner as Address, aspWindowSec: aspWindowSec as number }
 }
 
 /**

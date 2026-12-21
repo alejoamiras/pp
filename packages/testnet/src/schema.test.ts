@@ -125,6 +125,15 @@ it("takes own g2's mockAsp block, and refuses a non-positive bound, maxValue pas
 	)
 })
 
+it("takes the ASP key a registry is deployed with as a non-zero address, and its window as a u32 of at least 1", () => {
+	const own = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-own.json"), "utf8"))
+	const withAsp = (asp: object) => ({ ...own, expected: { ...own.expected, ...asp } })
+	const asp = { aspSigner: "0x000000000000000000000000000000000000a5a5", aspWindowSec: 2 ** 32 - 1 }
+	expect(parseDeployment(withAsp(asp)).expected).toMatchObject(asp)
+	expect(() => parseDeployment(withAsp({ aspSigner: `0x${"00".repeat(20)}` }))).toThrow(/expected.aspSigner/)
+	for (const aspWindowSec of [0, 2 ** 32, 1.5]) expect(() => parseDeployment(withAsp({ aspWindowSec }))).toThrow(/expected.aspWindowSec/)
+})
+
 it("takes a standalone TEE registry's section beside its L2 recipient, and never beside a bridge", () => {
 	const g7 = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-own-g7.json"), "utf8"))
 	const { bridge, ...target } = g7

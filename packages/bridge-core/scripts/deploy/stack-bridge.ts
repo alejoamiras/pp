@@ -5,6 +5,7 @@
  */
 import { join } from "node:path"
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
+import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { Contract, type ContractBase } from "@aztec-labs/aztec.js/contracts"
 import { TxStatus } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
@@ -49,8 +50,11 @@ export type DeployBridgeOptions = {
 	/** The factory's owner, the only key that opens or pauses entries and sweeps a clone's strays; default the deployer. A
 	 *  generation with its own guardian opens through `openDeployedEntries`, never `openBridgeEntries`. */
 	guardian?: Address
-	/** The ASP registry's operators; absent, the hub and its token get the zero registry. */
-	registry?: { poster: Hex; birthIntake: Hex }
+	/**
+	 * The ASP registry's operators, and the ASP key, by L1 address, and window in seconds it is deployed with; absent,
+	 * the hub and its token get the zero registry.
+	 */
+	registry?: { poster: Hex; birthIntake: Hex; aspSigner: Address; aspWindowSec: number }
 	/** The enclave registry every portal of the generation takes exit co-signatures from; it must hold a key already. */
 	teeRegistry: Address
 	/** Only an orchestrator passes this, before its heartbeat runs; absent, blocks come from beats. */
@@ -132,8 +136,15 @@ async function l2For(o: DeployBridgeOptions, wallet: Wallet, node: AztecNode): P
  * constructor arguments too, which the manifest records: the registry's own views read the current roles.
  */
 async function deployRegistry(l2: L2Ctx, r: NonNullable<DeployBridgeOptions["registry"]>) {
-	const args = { admin: lc(l2.from.toString()), poster: lc(r.poster), birthIntake: lc(r.birthIntake) }
-	const encoded = [args.admin, args.poster, args.birthIntake].map((a) => AztecAddress.fromStringUnsafe(a))
+	const args = {
+		admin: lc(l2.from.toString()),
+		poster: lc(r.poster),
+		birthIntake: lc(r.birthIntake),
+		aspSigner: lc(r.aspSigner),
+		aspWindowSec: r.aspWindowSec,
+	}
+	const roles = [args.admin, args.poster, args.birthIntake].map((a) => AztecAddress.fromStringUnsafe(a))
+	const encoded = [...roles, EthAddress.fromString(args.aspSigner), args.aspWindowSec]
 	const sent = await Contract.deploy(l2.wallet, aspRootRegistryArtifact, encoded).send(l2.deployOpts as never)
 	return { contract: (sent as unknown as { contract: ContractBase }).contract, args }
 }
