@@ -2,13 +2,16 @@ import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { computeNoteHashNonce, computeUniqueNoteHash } from "@aztec-labs/stdlib/hash"
 import { Capsule, ExecutionPayload, type TxHash } from "@aztec-labs/stdlib/tx"
+import { SPEND_WINDOW } from "@pp/bridge-spec"
 import { claimNullifier } from "@pp/bridge-spec/aztec"
 import { siloedNullifier } from "@pp/bridge-spec/aztec/notes"
-import type { SettleRequestV2 } from "@pp/tee-policy/policy-signer"
+import type { SettleRequestV2, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
 import { s1Signer } from "@pp/tee-policy/s1"
+import { checkValidity } from "@pp/tee-policy/validity"
 import { DEV_ENCLAVE_KEY } from "@pp/tee-signer"
 import { privateKeyToAccount } from "viem/accounts"
-import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { createAztecNodeDebugClient } from "@aztec-labs/stdlib/interfaces/client"
+import { afterAll, beforeAll, describe, expect, inject, it } from "vitest"
 import { STACK_X_PAGE_ORIGIN } from "../../../scripts/stack-x"
 import { receiptFor } from "../../../src/chain/tx-effect"
 import type { ClaimDraft } from "../../../src/client/claim"
@@ -27,15 +30,17 @@ import {
 	VALIDITY_PAYLOAD_SLOT,
 	type ValidityLink,
 	validityLinkOf,
+	verifiedAspRecord,
 	withS1Anchor,
 } from "../../../src/client/validity-request"
 import { rollupEndpointsOf } from "../../../src/generation-bindings"
 import { withOneOutputSeed } from "../../../src/output-seed"
-import { labelBalance, publicBalance, send, sender } from "./support/actors"
+import { labelBalance, publicBalance, seedOf, send, sender } from "./support/actors"
 import { exitKit, freshPayee, oneTransaction } from "./support/exit-kit"
 import {
 	claimedWithS1,
 	exitS1Signer,
+	linkOn,
 	payerRecordingFinalized,
 	idleWithFreshProof,
 	provenCheckpointAt,
@@ -47,9 +52,21 @@ import {
 	readyFor,
 	rediscovered,
 	suiteSigner,
+	ticketsOf,
 	withoutS1,
 } from "./support/policy-kit"
-import { screenedTransfer } from "./support/screened-kit"
+import {
+	aspTrustOf,
+	holdsLabels,
+	lacksLabel,
+	landed,
+	provenWithS1,
+	recordPath,
+	screenedPairExit,
+	screenedTransfer,
+	signedAspRecord,
+	simulatedTransfer,
+} from "./support/screened-kit"
 
 const k = exitKit("policy")
 let signer: PolicySigner
@@ -78,12 +95,7 @@ async function cosignEach(requests: readonly SettleRequestV2[]): Promise<Cosign[
  * claim nullifiers, in claim order and each spent by `tx`, and every note hash `tx` wrote, in order.
  */
 async function expectClaimsPublished(link: ValidityLink, holder: AztecAddress, drafts: readonly ClaimDraft[], tx: TxHash) {
-	const effect = (await receiptFor(bridgeNode(k.m.aztecNode), tx))?.txEffect
-	if (!effect) throw new Error("the node has no effect for the claim transaction")
-	const published = await s1In(effect, link.core.token)
-	const signedBy = s1Signer(published)?.address.toLowerCase()
-	expect(signedBy).toBe(signer.address.toLowerCase())
-	expect(signedBy).not.toBe(privateKeyToAccount(DEV_ENCLAVE_KEY).address.toLowerCase())
+	const { effect, published } = await signerS1In(link.core.token, tx)
 	const claimed = await Promise.all(
 		drafts.map(async (d) => {
 			const inner = await claimNullifier(link.core.hub, d.messageKey, d.claimSalt, holder.toString())
@@ -92,9 +104,27 @@ async function expectClaimsPublished(link: ValidityLink, holder: AztecAddress, d
 	)
 	expect(new Set(claimed).size).toBe(drafts.length)
 	expect(published.requiredNullifiers).toEqual(claimed)
+	await expectEffectListed(published, effect)
+}
+
+/** The S1 `tx` published under `token`, read back from the chain, once it is known to be the suite signer's. */
+async function signerS1In(token: string, tx: TxHash) {
+	const effect = (await receiptFor(bridgeNode(k.m.aztecNode), tx))?.txEffect
+	if (!effect) throw new Error(`the node has no effect for transaction ${tx}`)
+	const published = await s1In(effect, token as `0x${string}`)
+	const signedBy = s1Signer(published)?.address.toLowerCase()
+	expect(signedBy).toBe(signer.address.toLowerCase())
+	expect(signedBy).not.toBe(privateKeyToAccount(DEV_ENCLAVE_KEY).address.toLowerCase())
+	return { effect, published }
+}
+
+type Published = Awaited<ReturnType<typeof signerS1In>>
+
+/** Each nullifier the S1 requires is spent by its transaction, and its note hashes are exactly the transaction's. */
+async function expectEffectListed(published: Published["published"], effect: Published["effect"]) {
 	const spent = new Set(effect.nullifiers.map((n) => n.toString()))
-	for (const n of claimed) expect(spent.has(n)).toBe(true)
-	// The transaction's j-th note hash is the S1's j-th siloed note hash under the j-th nonce: claim i minted output i.
+	for (const n of published.requiredNullifiers) expect(spent.has(n)).toBe(true)
+	// The transaction's j-th note hash is the S1's j-th siloed note hash under the j-th nonce.
 	expect(published.siloedNoteHashes).toHaveLength(effect.noteHashes.length)
 	const unique = await Promise.all(
 		published.siloedNoteHashes.map(async (h, j) =>
@@ -102,6 +132,43 @@ async function expectClaimsPublished(link: ValidityLink, holder: AztecAddress, d
 		),
 	)
 	expect(unique).toEqual(effect.noteHashes.map((h) => h.toString()))
+}
+
+/**
+ * Each nullifier the S1 requires is spent by its transaction, and each note hash it lists is held at exactly one index
+ * of the transaction's, beside `others` note hashes it does not list.
+ */
+async function expectListedHeldOnce(published: Published["published"], effect: Published["effect"], others: number) {
+	const spent = new Set(effect.nullifiers.map((n) => n.toString()))
+	for (const n of published.requiredNullifiers) expect(spent.has(n)).toBe(true)
+	const first = effect.nullifiers[0]!
+	for (const h of published.siloedNoteHashes) {
+		const held = await Promise.all(
+			effect.noteHashes.map(async (n, j) =>
+				(await computeUniqueNoteHash(await computeNoteHashNonce(first, j), Fr.fromHexString(h))).equals(n),
+			),
+		)
+		expect(held.filter(Boolean)).toHaveLength(1)
+	}
+	expect(effect.noteHashes).toHaveLength(published.siloedNoteHashes.length + others)
+}
+
+type Ticket = Awaited<ReturnType<typeof ticketsOf>>[number]
+type Claimed = Awaited<ReturnType<typeof claimedWithS1>>
+
+/** Settles `ticket` on L1 with the suite signer's S2 over the S1 its transaction published, from `client`'s view. */
+async function settledOnS2(client: Claimed["client"], ticket: Ticket) {
+	const c = await k.settleContext()
+	await k.until(client, ticket, "ready")
+	const proof = (await k.witness(ticket))!
+	const req = await settleRequestFor(c, ticket, proof.at)
+	expect(await exitS1Signer(req)).toEqual({ address: signer.address.toLowerCase(), dev: false })
+	const [cosign] = await cosignEach([req])
+	const l1 = await sender(k.m)
+	const data = settleData(ticket, proof, cosign!)
+	const hash = await l1.sendTransaction({ account: l1.account!, chain: l1.chain, to: c.deployment.portal, data })
+	expect((await k.chain.waitForTransactionReceipt({ hash })).status).toBe("success")
+	expect(await client.exitStatus(ticket)).toBe("settled")
 }
 
 /** The fields of `payload`'s S1 capsule: the signed S1 it publishes. */
@@ -178,9 +245,9 @@ describe("the policy signer, out of process", () => {
 		},
 	)
 	it.skipIf(!k.m.bridge.signer)(
-		"SK1 screened kind not yet signed: the bot's record for a claimed label verifies under the registry's preimage, a screened transfer of it passes every client check, and today's policy answers S1_KIND_UNSIGNED",
+		"TP1 transfer: a screened transfer of a claimed label, under the bot's record, lands with the signer's S1, which lists its spend and notes and expires it SPEND_WINDOW after the S1's anchor",
 		async () => {
-			await k.timed("SK1", async () => {
+			await k.timed("TP1 transfer", async () => {
 				const { holder, label, notes } = await claimedWithS1(k, signer, 100n, [40n])
 				const t = await screenedTransfer(k, { holder, notes, label, amount: 10n })
 				// The one 40 note pays the holder 10 and returns 30 in change, both under its label.
@@ -191,10 +258,86 @@ describe("the policy signer, out of process", () => {
 					[label, 30n],
 				])
 				for (const o of t.outputs) expect(o.owner.equals(holder.address)).toBe(true)
-				await expect(t.request()).rejects.toMatchObject({
-					code: "POLICY_REFUSED",
-					refusal: "S1_KIND_UNSIGNED",
-				})
+				const { request, proven } = await provenWithS1(k, signer, t)
+				expect(proven.tx.data.expirationTimestamp).toBe(request.anchor.globalVariables.timestamp + SPEND_WINDOW)
+				const receipt = await landed(k, proven)
+
+				const { effect, published } = await signerS1In(request.core.token, receipt.txHash)
+				const body = await checkValidity(request)
+				expect([published.requiredNullifiers, published.siloedNoteHashes, published.exitMessageHashes]).toEqual([
+					body.requiredNullifiers,
+					body.siloedNoteHashes,
+					[],
+				])
+				// The holder's first delivery to itself runs a handshake, whose note is the one the S1 does not list.
+				await expectListedHeldOnce(published, effect, 1)
+				const after = (await rediscovered(k.dev(), holder)).filter((s) => s.note.label.toBigInt() === label)
+				expect(after.map((s) => [s.note.value, s.t0.equals(receipt.txHash)]).sort()).toEqual([
+					[10n, true],
+					[30n, true],
+				])
+
+				// A second delivery to the same holder makes no handshake, and spends a note a screened S1 listed.
+				const again = await provenWithS1(k, signer, await screenedTransfer(k, { holder, notes: after, label, amount: 5n }))
+				const second = await signerS1In(again.request.core.token, (await landed(k, again.proven)).txHash)
+				await expectListedHeldOnce(second.published, second.effect, 0)
+			})
+		},
+	)
+	it.skipIf(!k.m.bridge.signer)(
+		"TP1 pair: an exit_private_pair of two labels lands with the signer's S1, which lists its one message for the parts' sum, and settles on its S2",
+		async () => {
+			await k.timed("TP1 pair", async () => {
+				const a = await claimedWithS1(k, signer, 100n, [40n])
+				const b = await claimedWithS1(k, signer, 100n, [20n], a.holder)
+				const payee = freshPayee()
+				const parts = [
+					{ label: a.label, amount: 25n },
+					{ label: b.label, amount: 10n },
+				] as const
+				const t = await screenedPairExit(k, { holder: a.holder, notes: [...a.notes, ...b.notes], payee, parts })
+				const { request, proven } = await provenWithS1(k, signer, t)
+				expect(proven.tx.data.expirationTimestamp).toBe(request.anchor.globalVariables.timestamp + SPEND_WINDOW)
+				const receipt = await landed(k, proven)
+
+				const { effect, published } = await signerS1In(request.core.token, receipt.txHash)
+				expect(published.exitMessageHashes).toEqual((await checkValidity(request)).exitMessageHashes)
+				expect(published.exitMessageHashes).toHaveLength(1)
+				await expectListedHeldOnce(published, effect, 0)
+				const [ticket] = await ticketsOf(k, receipt.txHash, payee, 1)
+				await settledOnS2(a.client, ticket!)
+				expect(await k.balanceOf(payee)).toBe(35n)
+			})
+		},
+	)
+	it.skipIf(!k.m.bridge.signer)(
+		"TP2 a de-listed label: the token refuses its transfer, the signer refuses S1 under the record without it, and its ragequit settles on the signer's S1 and S2",
+		async () => {
+			await k.timed("TP2", async () => {
+				const { client, holder, label, notes } = await claimedWithS1(k, signer, 100n, [40n])
+				const trust = aspTrustOf((await linkOn(k)).link, k.m.bridge.registry as `0x${string}`)
+				const listed = await signedAspRecord(k.m, holdsLabels(k.m, k.dev(), trust, [label]))
+				const path = recordPath(listed, label)
+				await seedOf(k.m).revokeLabel(label)
+				const delisted = await signedAspRecord(k.m, lacksLabel(k.m, k.dev(), trust, label, listed.signed.record.root))
+				await expect(simulatedTransfer(k, { holder, label, amount: 10n, path })).rejects.toThrow(/NotMember/)
+
+				const payee = freshPayee()
+				const { request } = await ragequitRequestOf(k, { holder, notes, payee, parts: [{ label, amount: 40n }] })
+				const { liveness } = verifiedAspRecord(delisted, trust, request.anchor.globalVariables.timestamp)
+				const member = { label: new Fr(label), path: { ...path, siblings: path.siblings.map((x) => new Fr(x)) } }
+				// Built by hand: the client's builder refuses it first, with ASP_PATH_MISSING, for a record that holds no path.
+				const twin: ValidityRequestV1 = {
+					...request,
+					kind: "screened",
+					exits: request.exits.map((e) => ({ ...e, kind: "screened" })),
+					asp: { liveness, members: [member] },
+				}
+				expect(await signer.signValidity(twin)).toEqual({ ok: false, error: "S1_ASP_NOT_MEMBER" })
+
+				const { tickets } = await ragequitWithS1(k, signer, { holder, notes, label, payee, amounts: [40n] })
+				await settledOnS2(client, tickets[0]!)
+				expect(await k.balanceOf(payee)).toBe(40n)
 			})
 		},
 	)
@@ -251,8 +394,6 @@ describe("the policy signer, out of process", () => {
 			})
 		},
 	)
-	it.todo("TP1 transfer and a two-label exit_private_pair settle on the signer's S1 and S2 (waits on B6e-1b)")
-	it.todo("TP2 a de-listed label's transfer is refused S1, and its ragequit settles (waits on B6e-1b)")
 
 	it("TP3 an honest exit that published no S1 is refused S2 by the policy signer, and nothing settles", async () => {
 		await k.timed("TP3", async () => {
@@ -449,6 +590,23 @@ describe("the policy signer, out of process", () => {
 				expect(await payer.settle(ticket, await sender(k.m))).toBe(tx)
 				expect({ calls, asked, sent }).toEqual(before)
 				expect(await k.balanceOf(payee)).toBe(30n)
+			})
+		},
+	)
+
+	// Last: the clock warp cannot be undone, and a stack this run did not boot keeps someone else's clock.
+	it.skipIf(!k.m.bridge.signer || !inject("stackBooted"))(
+		"TP7 a screened transfer proved with the signer's S1 and sent after its expiry is refused by the node, and its note stays unspent",
+		async () => {
+			await k.timed("TP7", async () => {
+				const { holder, label, notes } = await claimedWithS1(k, signer, 100n, [40n])
+				const t = await screenedTransfer(k, { holder, notes, label, amount: 10n })
+				const { request, proven } = await provenWithS1(k, signer, t)
+				const expiry = request.anchor.globalVariables.timestamp + SPEND_WINDOW
+				expect(proven.tx.data.expirationTimestamp).toBe(expiry)
+				await createAztecNodeDebugClient(k.m.aztecNode).warpL2TimeAtLeastTo(Number(expiry) + 1)
+				await expect(k.dev().node.sendTx(proven.tx)).rejects.toThrow(/Invalid expiration timestamp/)
+				expect(await labelBalance(k.dev(), holder.address, label)).toBe(40n)
 			})
 		},
 	)

@@ -115,15 +115,16 @@ export function edgesOf(repo: Repo, file: string): Edge[] {
 
 /**
  * Every repo file the sources under `dir` (with its trailing slash) load, transitively, `dir`'s own included. Its tests
- * and tool configs start the walk only with `tests`.
+ * and tool configs start the walk only with `tests`. A file in `stopAt` counts as loaded, but the walk does not follow
+ * its imports.
  */
-export function reached(repo: Repo, dir: string, o: { tests?: boolean } = {}): Set<string> {
+export function reached(repo: Repo, dir: string, o: { tests?: boolean; stopAt?: readonly string[] } = {}): Set<string> {
 	const queue = repo.sources.filter((f) => f.startsWith(dir) && (o.tests === true || !TEST.test(f)))
 	const seen = new Set<string>()
 	for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
 		if (seen.has(file)) continue
 		seen.add(file)
-		if (SOURCE.test(file)) queue.push(...edgesOf(repo, file).flatMap((e) => e.target ?? []))
+		if (SOURCE.test(file) && !o.stopAt?.includes(file)) queue.push(...edgesOf(repo, file).flatMap((e) => e.target ?? []))
 	}
 	return seen
 }
