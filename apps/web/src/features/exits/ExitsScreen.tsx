@@ -100,13 +100,17 @@ function CollectFailed({ failed }: { failed: Failed }) {
 	)
 }
 
+/** A proving exit's note on a page that cannot collect: true before its proof, unlike the ready button's reason. */
+export const PROVING_UNCOLLECTABLE =
+	"Your exit is kept and nothing is lost, but this page can't collect exits. Once its epoch is proven, collect it from a version of this page that offers withdrawals."
+
 /**
  * A row's note, `null` for none. Where the page cannot collect, a ready exit's button carries the reason and a proving
  * one, with no button, says it in place of the promise to collect.
  */
 function noteOf(status: ExitStatus, fromDemo: boolean, closed: string | undefined): string | null {
 	if (status === "ready") return closed ? null : fromDemo ? DEMO_COLLECT_NOTE : STATUS.ready.note
-	return status === "proving" && closed ? closed : STATUS[status].note
+	return status === "proving" && closed ? PROVING_UNCOLLECTABLE : STATUS[status].note
 }
 
 function ReadExit({ view }: { view: ExitView }) {

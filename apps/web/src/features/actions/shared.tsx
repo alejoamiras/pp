@@ -4,7 +4,16 @@ import { type App, useApp } from "../../app/context"
 import { useLive } from "../../app/live"
 import { type NoteSet, useLabelNotes } from "../../app/queries"
 import { spendCap } from "../../data/chunks"
-import { BridgeFailure, codeOf, messageOf, PAYEE_MESSAGES, RECIPIENT_MESSAGE, revertCopy, type UiCode } from "../../data/errors"
+import {
+	BridgeFailure,
+	codeOf,
+	messageOf,
+	PAYEE_MESSAGES,
+	pageMessageOf,
+	RECIPIENT_MESSAGE,
+	revertCopy,
+	type UiCode,
+} from "../../data/errors"
 import { accountName } from "../../data/wallet/types"
 import { inputPrompt, isAztecPoint, parseAmount, parseAztecAddress, parsePayee } from "../../data/parse"
 import { bindAztecSend } from "../../data/sends"
@@ -140,10 +149,11 @@ export function useAction(from: AztecAddress) {
  * flight, one from `account` that may still land, or the finality wait. `undefined` when it is open.
  */
 export function useSendClosed(account: AztecAddress) {
-	const { refusal, tx } = useApp()
+	const { refusal, tx, source } = useApp()
+	const exits = offersExits(source.deployment)
 	return (action: AztecAction & TxAction): string | undefined => {
 		const code = refusal(action) ?? tx.blocked(action, account)
-		return code === null ? undefined : messageOf(code)
+		return code === null ? undefined : pageMessageOf(code, exits)
 	}
 }
 
@@ -374,11 +384,12 @@ export const COUNT_SEEN = "Anyone can see roughly how many labels each transacti
 
 /** What a failed send says, with its hash when it has one and its revert reason when listed. */
 export function FailedCallout({ code, reason, txHash, prefix = "" }: { code: UiCode; reason?: string; txHash?: Hex; prefix?: string }) {
+	const { source } = useApp()
 	return (
 		<Callout tone="bad" title={UNCONFIRMED.has(code) ? "Not confirmed" : "It did not go through"} role="alert">
 			<p>
 				{prefix}
-				{messageOf(code)}
+				{pageMessageOf(code, offersExits(source.deployment))}
 			</p>
 			{txHash ? <p className="font-mono text-meta">Transaction {shortHex(txHash)}</p> : null}
 			<RevertLine reason={reason} />

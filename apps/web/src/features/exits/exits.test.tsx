@@ -13,6 +13,7 @@ import { renderApp, signIn } from "../../test-utils/app"
 import type { CollectFailure } from "../../app/context"
 import type { InFlight } from "../../app/useInFlight"
 import { collectable } from "./collect-batch"
+import { PROVING_UNCOLLECTABLE } from "./ExitsScreen"
 
 afterEach(cleanup)
 
@@ -623,14 +624,15 @@ describe("collect all", () => {
 		})
 		await app.user.click(screen.getByRole("button", { name: "Exits" }))
 		const reason = messageOf("COSIGNER_MISSING")
-		await waitFor(() => expect(screen.getAllByRole("button", { name: "Collect on Ethereum" })).toHaveLength(2))
+		await waitFor(() => expect(screen.getAllByTestId("exit-row").map((r) => r.dataset.status)).toEqual(status))
 		const closed = [...screen.getAllByRole("button", { name: "Collect on Ethereum" }), await screen.findByTestId("collect-all")]
 		for (const button of closed) {
 			expect((button as HTMLButtonElement).disabled).toBe(true)
 			expect(document.getElementById(button.getAttribute("aria-describedby") ?? "")?.textContent).toBe(reason)
 		}
-		const proving = screen.getAllByTestId("exit-row").find((r) => r.dataset.status === "proving") as HTMLElement
-		within(proving).getByText(reason)
+		const proving = screen.getAllByTestId("exit-row")[2] as HTMLElement
+		within(proving).getByText(PROVING_UNCOLLECTABLE)
+		expect(within(proving).queryByText(/stays ready/)).toBeNull()
 		expect(screen.queryByText(/collected once its epoch is proven|Collecting sends one Ethereum transaction/)).toBeNull()
 		screen.getByText("This page offers no withdrawals to Ethereum. Exits made elsewhere that pay you show here.")
 		expect(settle).not.toHaveBeenCalled()

@@ -438,7 +438,7 @@ burst of root updates, would not recur.
 | A note still shows "Not approved yet" well after its approval | On pool1 the page can lag (next row); rarely, the page failed to read the deposit's time from Sepolia | Reload the page and sign in again |
 | On pool1, a deposit the operator approved still shows as unapproved | `serve` asks the operator's ASP for the root and the leaves at most once every 5 minutes each | Wait up to 10 minutes, then press Refresh |
 | "Allow list #… being reset: wait for its next post" | The registry's poster was replaced, which clears the list until the new poster posts | Wait for the next post, then press Refresh |
-| **Withdraw to Ethereum**, **Leave to Ethereum** and **Collect on Ethereum** are disabled, each with its reason (`EXITS_UNAVAILABLE`, `COSIGNER_MISSING`) | A testnet build bundles no exit co-signer, so it offers no exit and collects none ("Leave the pool") | Keep your funds on Aztec; nothing was burned |
+| **Withdraw to Ethereum**, **Leave to Ethereum** and **Collect on Ethereum** are disabled, each with its reason (`EXITS_UNAVAILABLE`, `COSIGNER_MISSING`) | A testnet build bundles no exit co-signer, so it offers no exit and collects none ("Leave the pool") | Your funds stay on Aztec. An exit made elsewhere is kept: collect it from a version of this page that offers withdrawals |
 | "The Aztec node does not answer. …" | The public testnet node is unreachable | Wait, then try again |
 | "The Aztec node serves L1 chain …; this app is built for …" | The node is on another network or rollup | Report it: the deployment file is out of date |
 | "That wallet is no longer available. Search again." | The wallet you chose is not in the page's latest search | Open Nulo, unlock it, search again |

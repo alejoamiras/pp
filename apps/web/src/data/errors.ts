@@ -313,6 +313,19 @@ const KNOWN_CODES: ReadonlySet<string> = new Set(UI_CODES)
 
 export const messageOf = (code: UiCode): string => MESSAGES[code]
 
+/** The sentences of the codes a send other than a withdrawal raises that name Withdraw from a label, without it. */
+const WITHOUT_EXITS: Partial<Record<UiCode, string>> = {
+	UNSHIELD_REVERTED:
+		"The unshield reverted, which can happen when the allow list changes before it lands. The fee was sponsored. Until its block is final or its deadline has passed, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. Unshield waits until then; try again after that if your balances do not show it.",
+	WAIT_FINALITY:
+		"Send, Shield, Unshield, Request a payment and Claim wait until the reverted transaction's block is finalized; the page then reads that transaction again and opens them by itself. If they stay closed, the network may no longer know it: check your wallet's activity first, then reload.",
+	WAIT_REVERTED:
+		"Unshield waits until the reverted transaction can no longer land: until its block is finalized, or until its deadline on the chain, about 10 minutes after it reverted, has passed and the network no longer lists it as pending. It opens by itself. If it stays closed, check your wallet's activity first, then reload.",
+}
+
+/** `messageOf` as a page says it: one that offers no exits (`offersExits`) never names Withdraw from a label. */
+export const pageMessageOf = (code: UiCode, exits: boolean): string => (exits ? undefined : WITHOUT_EXITS[code]) ?? messageOf(code)
+
 /** Why a typed payee is refused, each with what to type instead. */
 export const PAYEE_MESSAGES: Record<PayeeRefusal, string> = {
 	format: "Enter an Ethereum address: 0x followed by 40 hex digits.",
