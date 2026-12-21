@@ -11,6 +11,7 @@ import { randomBytes } from "node:crypto"
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { PORTAL_FACTORY_ABI, parseStackManifest, serializeStackManifest } from "@pp/bridge-core"
+import { LOCAL_ASP } from "@pp/bridge-core/sandbox"
 import { CleanupStack, killGroup, type OwnedChild } from "@pp/run-isolation/process"
 import { groupGone, groupMembers } from "@pp/run-isolation/process-group"
 import { createPublicClient, type Hex, http, type PublicClient, toHex } from "viem"
@@ -90,7 +91,8 @@ async function setUp(r: StackRun, manifestPath: string, cleanup: CleanupStack): 
 	const { s, runId } = r
 	await stackFile(s, manifestPath, runId)
 	const named = (await must(s, "addresses", [s.file])).find((e) => e.event === "addresses") as Record<string, string>
-	writeScratch(s, { ...loadScratch(s), expected: expectedOf(named, AMOUNTS) })
+	// The owner sets a testnet registry's ASP key and window; a rehearsal on the stack takes the stack's own.
+	writeScratch(s, { ...loadScratch(s), expected: { ...expectedOf(named, AMOUNTS), ...LOCAL_ASP } })
 	const factory = await deployBridge(s)
 	const { network } = loadScratch(s)
 	const pin: Ctx["pin"] = {}

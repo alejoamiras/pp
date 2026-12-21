@@ -62,6 +62,20 @@ const networkSchema = z
 	})
 	.strict()
 
+/**
+ * The local stacks' ASP key, by address: `@pp/bridge-core/sandbox`'s `LOCAL_ASP`, copied so this entry imports no
+ * bridge-core; a test pins the two. Its private key is public, so off chain 31337 a registry that takes it accepts roots
+ * anyone signs.
+ */
+export const LOCAL_ASP_SIGNER = "0x74738a7d6220ed1c5e3a5f0cda22dae524d710fc"
+
+/** An ASP signature's window in seconds: the registry's constructor takes a `u32` and refuses 0. */
+const aspWindowSec = z
+	.number()
+	.int()
+	.min(1)
+	.max(2 ** 32 - 1)
+
 /** `shield`, the canary's shield in base units, defaults to 1 and must not exceed `bridge`. */
 const amountsSchema = z.object({ debit: decimal, note: decimal, bridge: decimal, shield: decimal.optional() }).strict()
 
@@ -83,6 +97,12 @@ const expectedSchema = z
 		demoSender: evmAddress.optional(),
 		/** Zero keeps shields paused. */
 		birthIntake: word,
+		/**
+		 * The ASP key, by address, and the window the generation's registry is deployed with. Both are set under the
+		 * owner's ASP key decision, and `deploy` refuses a file without them.
+		 */
+		aspSigner: evmAddress.optional(),
+		aspWindowSec: aspWindowSec.optional(),
 		tokenClassId: word,
 		amounts: amountsSchema,
 		/**
@@ -95,6 +115,7 @@ const expectedSchema = z
 			.optional(),
 	})
 	.strict()
+	.refine((e) => (e.aspSigner === undefined) === (e.aspWindowSec === undefined), "expected the ASP key and window together")
 
 const positiveDecimal = decimal.refine((v) => v > 0n, "expected a positive amount")
 
@@ -168,8 +189,21 @@ const bridgeSchema = z
 		hub: word,
 		token: word,
 		registry: word,
-		/** The ASP registry's constructor arguments as deployed; the validity link derives its address from them. */
-		registryArgs: z.object({ admin: word, poster: word, birthIntake: word }).strict().optional(),
+		/**
+		 * The ASP registry's constructor arguments as deployed; the validity link derives its address from them. A record
+		 * from before the registry took the ASP key and window has neither.
+		 */
+		registryArgs: z
+			.object({
+				admin: word,
+				poster: word,
+				birthIntake: word,
+				aspSigner: evmAddress.optional(),
+				aspWindowSec: aspWindowSec.optional(),
+			})
+			.strict()
+			.refine((r) => (r.aspSigner === undefined) === (r.aspWindowSec === undefined), "expected the ASP key and window together")
+			.optional(),
 		deployBlock: decimal,
 		/** The token's decimals and its name and symbol words as the factory registered them; `token` commits to all three. */
 		decimals: z.number().int().min(0).max(255),
@@ -235,7 +269,21 @@ export const deploymentSchema = z
 			issue(["expected", "teeL2Recipient"], "a bridge's registry sends to its hub; only a standalone registry names a recipient")
 		if (d.target === "own") ownIssues(d, issue)
 		else operatorIssues(d, issue)
+		if (d.network.l1ChainId !== LOCAL) localAspIssues(d, issue)
 	})
+
+/** Off chain 31337, neither the key a deploy takes nor the one a deploy recorded may be the local stacks' public one. */
+function localAspIssues(
+	d: {
+		expected?: { aspSigner?: string | undefined } | undefined
+		bridge?: { registryArgs?: { aspSigner?: string | undefined } | undefined } | undefined
+	},
+	issue: (path: (string | number)[], message: string) => void,
+): void {
+	const message = `the local stacks' ASP key, whose private key is public, signs on chain ${LOCAL} only`
+	if (d.expected?.aspSigner?.toLowerCase() === LOCAL_ASP_SIGNER) issue(["expected", "aspSigner"], message)
+	if (d.bridge?.registryArgs?.aspSigner?.toLowerCase() === LOCAL_ASP_SIGNER) issue(["bridge", "registryArgs", "aspSigner"], message)
+}
 
 type Draft = {
 	bundle: string

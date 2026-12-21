@@ -1,7 +1,10 @@
 import type { ValidityRefusal } from "@pp/tee-policy/refusals"
 
 const VALIDITY_REQUEST_FAILURES = [
-	/** The manifest names no bridge, pins no enclave (`teeRegistry`, `teeL2Recipient`), or records no `registryArgs`. */
+	/**
+	 * The manifest names no bridge, pins no enclave (`teeRegistry`, `teeL2Recipient`), or records no `registryArgs` with
+	 * the ASP key and window.
+	 */
 	"MANIFEST_INCOMPLETE",
 	/**
 	 * The claims are empty, the seed is zero, or a draft's field is out of its range; or a simulation reported an output

@@ -10,6 +10,7 @@ type Full = TestnetDeployment & Required<Pick<TestnetDeployment, "expected" | "p
  * committed `expected`, never from the deployed contracts.
  */
 export function openContextOf(d: Full, l1: PublicClient, node: unknown): OpenContext & { l1: GuardianL1 } {
+	const { aspSigner, aspWindowSec } = d.expected
 	return {
 		chainId: d.network.l1ChainId,
 		l1: l1 as unknown as GuardianL1,
@@ -18,6 +19,7 @@ export function openContextOf(d: Full, l1: PublicClient, node: unknown): OpenCon
 		portals: [{ asset: d.pool.asset, portal: d.bridge.portal, l2Token: d.bridge.token }],
 		hub: d.bridge.hub,
 		registry: d.bridge.registry,
+		registryArgs: d.bridge.registryArgs,
 		expected: {
 			guardian: d.expected.guardian,
 			pool: d.pool.poolVault,
@@ -29,6 +31,7 @@ export function openContextOf(d: Full, l1: PublicClient, node: unknown): OpenCon
 				rollupVersion: BigInt(d.network.rollupVersion),
 			},
 			registryRoles: { admin: d.expected.l2Deployer, poster: d.expected.botPoster, birthIntake: d.expected.birthIntake },
+			asp: aspSigner && aspWindowSec !== undefined ? { aspSigner, aspWindowSec } : undefined,
 		},
 	}
 }

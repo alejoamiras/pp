@@ -4,7 +4,8 @@ import { basename, delimiter, dirname, resolve } from "node:path"
 import { expect, it } from "vitest"
 import { numberToHex, pad } from "viem"
 import { MAX_LIST_CADENCE_SEC } from "@pp/asp-bot"
-import { generationName, MAX_BOT_LIST_CADENCE_SEC, parseDeployment, serializeDeployment, TEE_FIELDS } from "./schema"
+import { LOCAL_ASP } from "@pp/bridge-core/sandbox"
+import { generationName, LOCAL_ASP_SIGNER, MAX_BOT_LIST_CADENCE_SEC, parseDeployment, serializeDeployment, TEE_FIELDS } from "./schema"
 
 const IMPORT =
 	/^(?:import|export)\s+(?!type\b)(?:\{[^}]*\}|\*(?:\s+as\s+\w+)?|\w+(?:\s*,\s*\{[^}]*\})?)\s+from\s+"([^"]+)"|^import\s+"([^"]+)"/gm
@@ -123,6 +124,42 @@ it("takes own g2's mockAsp block, and refuses a non-positive bound, maxValue pas
 	expect(() => parseDeployment({ ...file("testnet-pool1"), mockAsp: g2.mockAsp })).toThrow(
 		"mockAsp: an operator's pool runs no mock ASP of ours",
 	)
+})
+
+it("takes the ASP key a registry is deployed with as a non-zero address, and its window as a u32 of at least 1", () => {
+	const own = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-own.json"), "utf8"))
+	const withAsp = (asp: object) => ({ ...own, expected: { ...own.expected, ...asp } })
+	const asp = { aspSigner: "0x000000000000000000000000000000000000a5a5", aspWindowSec: 2 ** 32 - 1 }
+	expect(parseDeployment(withAsp(asp)).expected).toMatchObject(asp)
+	expect(() => parseDeployment(withAsp({ aspSigner: `0x${"00".repeat(20)}` }))).toThrow(/expected.aspSigner/)
+	for (const aspWindowSec of [0, 2 ** 32, 1.5]) expect(() => parseDeployment(withAsp({ aspWindowSec }))).toThrow(/expected.aspWindowSec/)
+})
+
+it("takes the expected ASP key and window together or not at all", () => {
+	const own = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-own.json"), "utf8"))
+	for (const half of [{ aspSigner: "0x000000000000000000000000000000000000a5a5" }, { aspWindowSec: 900 }])
+		expect(() => parseDeployment({ ...own, expected: { ...own.expected, ...half } })).toThrow(
+			/expected: expected the ASP key and window together/,
+		)
+})
+
+it("refuses the local stacks' ASP key, in any case, as an expected or recorded key off chain 31337", () => {
+	expect(LOCAL_ASP_SIGNER).toBe(LOCAL_ASP.aspSigner)
+	const own = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-own.json"), "utf8"))
+	const upper = `0x${LOCAL_ASP_SIGNER.slice(2).toUpperCase()}`
+	const roles = { admin: own.expected.l2Deployer, poster: own.expected.botPoster, birthIntake: own.expected.birthIntake }
+	const withLocal = (aspSigner: string, l1ChainId: number) => ({
+		...own,
+		network: { ...own.network, l1ChainId },
+		expected: { ...own.expected, aspSigner, aspWindowSec: 900 },
+		bridge: { ...own.bridge, registryArgs: { ...roles, aspSigner, aspWindowSec: 900 } },
+	})
+	for (const key of [LOCAL_ASP_SIGNER, upper]) {
+		const refused = () => parseDeployment(withLocal(key, 11155111))
+		expect(refused).toThrow(/expected\.aspSigner: the local stacks' ASP key, whose private key is public/)
+		expect(refused).toThrow(/bridge\.registryArgs\.aspSigner: the local stacks' ASP key, whose private key is public/)
+		expect(parseDeployment(withLocal(key, 31337)).expected?.aspSigner).toBe(key)
+	}
 })
 
 it("takes a standalone TEE registry's section beside its L2 recipient, and never beside a bridge", () => {
