@@ -63,7 +63,7 @@ async function page(store: KeyValue = memoryStore(), deployment: { claimS1?: tru
 	})
 	const session = opened.session
 	const outstanding = createOutstanding(createSendLock())
-	const driver = createBridgeDriver({
+	const deps = {
 		outstanding,
 		session,
 		deployment: { ...world.deployment, ...deployment },
@@ -72,7 +72,8 @@ async function page(store: KeyValue = memoryStore(), deployment: { claimS1?: tru
 		context: ctx,
 		claimRefusal: () => null,
 		sendRefusal: () => null,
-	})
+	}
+	const driver = createBridgeDriver(deps)
 	let m: BridgeMachine = initialBridge
 	const events: BridgeEvent[] = []
 	const dispatch = (e: BridgeEvent) => {
@@ -86,6 +87,8 @@ async function page(store: KeyValue = memoryStore(), deployment: { claimS1?: tru
 		session,
 		batchPort: session.batch as BatchPort,
 		driver,
+		/** The driver a sign-out and back without a reload gives: the same page's `Outstanding`, a new session's state. */
+		again: () => createBridgeDriver(deps),
 		outstanding,
 		dispatch,
 		events,
@@ -509,6 +512,46 @@ describe("a bridge of several notes", () => {
 			expect(await busy(p)).toBe(true)
 			p.driver.hold(new Set(), new Set(), new Map([[B, H]]))
 			expect(await busy(p)).toBe(false)
+		})
+
+		test("a later session of the page holds a note gone through before its first reading, also one whose send ended after it opened", async () => {
+			// B, C and D are the open notes, so only a selection that takes B reaches 130.
+			const held = async (d: ReturnType<Page["again"]>) => {
+				let m: BridgeMachine = initialBridge
+				await d.submitBatch(
+					{ amount: 130n * USDC, recipient: ACCOUNTS.aztec },
+					(e) => {
+						m = bridgeReducer(m, e)
+					},
+					p.signal,
+				)
+				const busyHere = (await d.bridgeable()).left.some((l) => l.note === B && l.why === "busy")
+				return [busyHere, (m.batch?.picks ?? []).some((x) => x.note === B)]
+			}
+			const p = await page()
+			const records = vi.spyOn(p.session, "records")
+			p.control.failNext("send", "COPIED")
+			await p.bridge(160n * USDC)
+			let answer: (e: unknown) => void = () => {}
+			let asked: () => void = () => {}
+			const sending = new Promise<void>((r) => (asked = r))
+			vi.spyOn(p.session, "submit").mockImplementationOnce(() => {
+				asked()
+				return new Promise((_, reject) => (answer = reject))
+			})
+			records.mockRejectedValue(new BridgeFailure("RPC_FAILED"))
+			const batch = p.machine().batch as BatchRun
+			const rest = p.driver.sendRest(batch, p.dispatch, p.signal)
+			await sending
+			// Signed out and back while the wallet held the send: the new session's driver has had no reading.
+			const later = p.again()
+			answer(new BridgeFailure("MINED_UNREAD", { l1TxHash: H }))
+			await rest
+			expect(await held(later)).toEqual([true, false])
+			expect(await held(p.again())).toEqual([true, false])
+			const seen: BridgeEvent[] = []
+			await later.sendRest(batch, (e) => void seen.push(e), p.signal)
+			expect(seen.at(-1)).toEqual({ type: "refused", code: "MINED_UNREAD" })
 		})
 
 		test("of two overlapping Check again calls, only the later one's answer places the pick", async () => {

@@ -147,6 +147,24 @@ describe("a record read as gone through, unread", () => {
 		})
 	})
 
+	test("a reading lets a note go only on the hash it read the chain for, never on one held since", async () => {
+		const answers = [new Map([[11n, hash(1)]]), new Map([[11n, hash(2)]])]
+		const bridged = record("lag", 1n, { l1TxHash: hash(1), step: "mined" })
+		const pool = await readPool(
+			session([record("lag", 1n)], [note(11n)], [bridged]),
+			[],
+			undefined,
+			() => answers.shift() ?? new Map([[11n, hash(2)]]),
+		)
+		expect([...pool.released]).toEqual([[11n, hash(1)]])
+	})
+
+	test("an unread record keeps its own hash under a hold that has none", async () => {
+		const unread = record("lag", 1n, { l1TxHash: hash(3), step: { error: "MINED_UNREAD" } })
+		const pool = await readPool(session([unread], [note(11n)]), [], undefined, () => new Map([[11n, undefined]]))
+		expect(pool.inFlight.get(11n)).toEqual(unread)
+	})
+
 	test("a recover that fails leaves it as read: gone through, unread, never a failed read", async () => {
 		const unread = record("unread", 1n, { l1TxHash: hash(1), step: { error: "MINED_UNREAD" } })
 		const s = {

@@ -416,13 +416,22 @@ const CLOSES: ReadonlySet<UiCode> = new Set(["CONSUMED_ELSEWHERE"])
  * `l1TxHash`: the transaction a `MINED_UNREAD` went through with, when known.
  */
 function remember(st: State, code: UiCode, note: bigint | null, l1TxHash?: Hash): void {
-	// A transaction that went through holds its note as one still pending does, until a reading shows its fate.
+	// A transaction that went through holds its note for every session of its owner, until a reading shows its fate.
 	if (code === "MINED_UNREAD" && note !== null) st.mined.set(note, l1TxHash ?? st.mined.get(note))
-	if ((code === "IN_FLIGHT" || code === "MINED_UNREAD") && note !== null) st.inFlight = new Set([...st.inFlight, note])
+	if (code === "IN_FLIGHT" && note !== null) st.inFlight = new Set([...st.inFlight, note])
 	if (CLOSES.has(code) && note !== null) st.closed.set(note, code)
 	// The sponsor's balance is read again by the next preflight, not proved against again on a binding that predates it.
 	if (code === "PREFLIGHT_REQUIRED" || code === "SPONSOR_SHORT") st.binding = null
 }
+
+/**
+ * The notes no send may take: pending at the RPC, by the last reading or this session, or gone through on
+ * this page, which every session of its owner reads from `Outstanding` before any reading.
+ */
+const heldNotes = (st: State): ReadonlySet<bigint> => new Set([...st.inFlight, ...st.mined.keys()])
+
+/** Why a held note refuses a send, or `null` when it is not held. */
+const holdOf = (st: State, n: bigint): UiCode | null => (!heldNotes(st).has(n) ? null : st.mined.has(n) ? "MINED_UNREAD" : "IN_FLIGHT")
 
 /** Where a run is: the step a failure stops, and whether the wallet has been asked to send. */
 interface RunState {
@@ -510,9 +519,10 @@ function refusalOf(st: State, input: SubmitInput, ctx: LiveContext): UiCode | nu
 	const n = input.note.commitment
 	const closed = st.closed.get(n)
 	if (closed !== undefined) return closed
-	if (st.mined.has(n)) return "MINED_UNREAD"
+	const held = holdOf(st, n)
+	if (held !== null) return held
 	// As for Send the rest: a claim chunk's answer belongs to the screen this run would replace.
-	if (st.inFlight.has(n) || st.chunk.running) return "IN_FLIGHT"
+	if (st.chunk.running) return "IN_FLIGHT"
 	return st.deps.claimRefusal() ?? submitRefusal(input, ctx, st.deps.deployment.chainId)
 }
 
@@ -795,7 +805,7 @@ const batchPort = (st: State): BatchPort => {
 }
 
 /** Every note a batch must not pick: held by a send of this page or by reconciliation, or closed. */
-const busyNotes = (st: State): ReadonlySet<bigint> => new Set([...st.inFlight, ...st.unsettled, ...st.active, ...st.closed.keys()])
+const busyNotes = (st: State): ReadonlySet<bigint> => new Set([...heldNotes(st), ...st.unsettled, ...st.active, ...st.closed.keys()])
 
 /** What a selection reads; its `busy` is taken after these reads, when it runs. */
 async function readSelection(st: State): Promise<Omit<SelectionInput, "busy">> {
@@ -1082,7 +1092,9 @@ function restRefusal(st: State, batch: BatchRun, open: readonly BatchPick[]): Ui
 	for (const { note } of open) {
 		const closed = st.closed.get(note)
 		if (closed !== undefined) return closed
-		if (st.inFlight.has(note) || st.active.has(note)) return "IN_FLIGHT"
+		const held = holdOf(st, note)
+		if (held !== null) return held
+		if (st.active.has(note)) return "IN_FLIGHT"
 		if (st.unsettled.has(note)) return "UNCERTAIN"
 	}
 	return null
@@ -1434,7 +1446,7 @@ export function createBridgeDriver(deps: DriverDeps) {
 		/**
 		 * The last reconciliation: notes pending at the RPC, each refusing a Submit until it leaves the set,
 		 * notes unconfirmed or still sending, which a batch never picks, and notes gone through here that it
-		 * shows the fate of. Every other note gone through here stays held, whatever the reading omits.
+		 * shows the fate of. Every other note gone through here stays held (`heldNotes`), whatever the reading omits.
 		 */
 		hold: (
 			notes: ReadonlySet<bigint>,
@@ -1443,7 +1455,7 @@ export function createBridgeDriver(deps: DriverDeps) {
 		) => {
 			// A reading that judged another attempt, cached or begun before this one went through, frees nothing.
 			for (const [n, h] of released) if (st.mined.has(n) && st.mined.get(n) === h) st.mined.delete(n)
-			st.inFlight = new Set([...notes, ...st.mined.keys()])
+			st.inFlight = notes
 			st.unsettled = unsettled
 		},
 	}
