@@ -546,6 +546,33 @@ jobs:
               - 'packages/sepolia-fork/package.json'
               - 'packages/sepolia-fork/src/**'
               - *unit
+            # The tee rehearsal runs through the same entry, on its own anvil, under the same L1 build.
+            testnet-tee-rehearsal:
+              - *base
+              - 'enclave/measurements.json'
+              - 'packages/pp-env/toolchain.json'
+              # The rehearsal builds pp-env's fixture contracts with forge.
+              - 'packages/pp-env/contracts/**'
+              - *foundry
+              - *libs
+              - 'packages/testnet/**'
+              - 'contracts/bridge/evm/scripts/install-libs.sh'
+              - 'packages/bridge-core/scripts/gen-remappings.ts'
+              - 'contracts/bridge/evm/**'
+              - 'packages/asp-bot/package.json'
+              - 'packages/asp-bot/src/**'
+              - 'packages/bridge-core/package.json'
+              - 'packages/bridge-core/scripts/**'
+              - 'packages/bridge-core/src/**'
+              - 'packages/labelled-token/package.json'
+              - 'packages/labelled-token/src/**'
+              - 'packages/pool-client/test/support/**'
+              - 'packages/pp-env/package.json'
+              - 'packages/pp-env/src/**'
+              - 'packages/pp-env/types/**'
+              - 'packages/sepolia-fork/package.json'
+              - 'packages/sepolia-fork/src/**'
+              - *unit
             labelled-token-net:
               - *base
               - *aztec

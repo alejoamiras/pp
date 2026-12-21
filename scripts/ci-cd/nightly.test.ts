@@ -319,6 +319,30 @@ test("the pause rehearsal counts the cases of its one `rehearsed` line, at every
 	expect(count("[rehearse] pause failed: cases failed: stalled\n")).toBe(0)
 })
 
+test("the tee rehearsal counts the outcome lines of its one `rehearsed` line, unbounded, after the L1 build", () => {
+	const suite = SUITES.find((s) => s.name === "testnet-tee-rehearsal")
+	expect(suite).toMatchObject({ cwd: "packages/testnet", command: ["bun", "run", "rehearse", "tee"], tools: ["foundry"] })
+	// It refuses an L1 build other than the committed one, and owns its anvil's process group, which a bound's kill would orphan.
+	expect(suite?.prepare?.at(-1)).toEqual(["forge", "build", "--root", "contracts/bridge/evm", "--skip", "test", "script"])
+	expect(suite?.list).toBeUndefined()
+	expect(JOBS.find((j) => j.suites.includes("testnet-tee-rehearsal"))).toMatchObject({
+		name: "tee-rehearsal",
+		suites: ["testnet-tee-rehearsal"],
+	})
+	const count = rehearsedSteps("tee", "outcome")
+	const line = (part: string, n: number, field = "outcome") =>
+		`${JSON.stringify({ event: "rehearsed", part, [field]: Array.from({ length: n }, (_, i) => `case ${i}`) })}\n`
+	expect(count(`[tee] l1Rpc served the commands only the guards' calls\n${line("tee", 41)}`)).toBe(41)
+	expect(count(line("tee", 41, "steps")), "another part's field is not its").toBe(0)
+	expect(count(line("pause", 7))).toBe(0)
+	expect(count("[tee] failed; its logs and files stay in /x\n")).toBe(0)
+	// A run whose `rehearsed` line is missing, or lists no outcome, fails as one that passed no test.
+	if (suite === undefined) throw new Error("no tee suite")
+	expect(verdict(suite, 0, line("tee", 41))).toBeUndefined()
+	expect(verdict(suite, 0, "[tee] l1Rpc served the commands only the guards' calls\n")).toBe("testnet-tee-rehearsal: matched no test")
+	expect(verdict(suite, 0, line("tee", 0))).toBe("testnet-tee-rehearsal: matched no test")
+})
+
 test("every suite runs in exactly one nightly job, whose step bound leaves the job time to set up and upload", () => {
 	const placed = JOBS.flatMap((j) => j.suites)
 	expect(placed.toSorted()).toEqual(SUITES.map((s) => s.name).toSorted())
