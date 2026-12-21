@@ -82,6 +82,19 @@ describe("the bridge machine", () => {
 		// Once Check again reads the last pick claimed, from another tab, no claim is left to withhold and the stop goes.
 		const done = bridgeReducer(batch, { type: "picks", picks: [{ note: 7n, state: "claimed", record: record("claimed") }] })
 		expect([done.failure, done.phase]).toEqual([null, "idle"])
+		// With two notes, the stop stands while one is still ready to claim, and goes only once both read claimed.
+		const pair = run(
+			{ type: "batch", attempts: [attempt, { ...attempt, seq: 2, note: 8n }] },
+			{
+				type: "batch-settled",
+				picks: [7n, 8n].map((note) => ({ note, state: "bridged" as const, record: record("claimable"), claim: "ready" as const })),
+			},
+			{ type: "failed", failure: untrusted },
+		)
+		const claimed = (note: bigint) => ({ note, state: "claimed" as const, record: record("claimed") })
+		const half = bridgeReducer(pair, { type: "picks", picks: [claimed(7n)] })
+		expect(half.failure).toEqual(untrusted)
+		expect(bridgeReducer(half, { type: "picks", picks: [claimed(8n)] }).failure).toBeNull()
 		// Any other claim stop goes once its notes read ready again.
 		const reverted = { code: "CLAIM_REVERTED", during: "claiming", offer: "claim" } as const
 		const other = bridgeReducer(batch, { type: "failed", failure: reverted })
