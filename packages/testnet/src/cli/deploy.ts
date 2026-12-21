@@ -14,8 +14,8 @@ import { deployBuildMismatch } from "../creation"
 import { assertDeployable, GuardError, readKeys, teeRegistryFor } from "../guards"
 import { RUN_KEYS } from "../keys"
 import { checkOperator } from "../operator"
-import { BRIDGE_FIELDS, requireSections } from "../schema"
-import { cliArgs, guarded, loadDeployment, main, report, runDir, sendLogPath, writeCandidate } from "./common"
+import { BRIDGE_FIELDS } from "../schema"
+import { cliArgs, guardedFile, guardedOnChain, main, report, runDir, sendLogPath, writeCandidate } from "./common"
 import { l1Chain, sendPathOf } from "./wallet"
 
 /** The L2 deploy and send waits on a public network, where proving and checkpoints take minutes. */
@@ -23,9 +23,10 @@ const L2_WAIT_SEC = 600
 
 await main(async () => {
 	const { file, mode } = cliArgs(process.argv.slice(2), {})
+	const checked = guardedFile(file, mode, ["expected", "pool"], true)
 	// The file alone decides these, so they refuse before any chain read.
-	const asp = assertDeployable(requireSections(loadDeployment(file), ["expected"]))
-	const { d, l1 } = await guarded(file, mode, ["expected", "pool"], true)
+	const asp = assertDeployable(checked)
+	const { d, l1 } = await guardedOnChain(checked, mode, true)
 	await checkOperator(l1, d)
 	const mismatch = deployBuildMismatch(mode, process.env)
 	if (mismatch) throw new GuardError("build", `the forge build is not the committed one: ${mismatch}`)

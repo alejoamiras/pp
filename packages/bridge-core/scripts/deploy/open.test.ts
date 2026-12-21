@@ -8,6 +8,7 @@ import {
 	ScheduledDelayChange,
 	ScheduledValueChange,
 } from "@aztec-labs/stdlib/delayed-public-mutable"
+import { computeInitializationHashFromEncodedArgs } from "@aztec-labs/stdlib/contract"
 import { deriveStorageSlotInMap } from "@aztec-labs/stdlib/hash"
 import {
 	type Address,
@@ -25,6 +26,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest"
 import { tokenBridgeHubArtifact } from "../../src/artifacts"
 import { aspRootRegistryArtifact } from "../../src/asp-registry-artifact"
 import { UPDATE_DELAY } from "../../src/class-lock"
+import { ASP_REGISTRY_CONSTRUCTOR } from "../../src/client/validity-request/link"
 import { hubTokenOfSlot } from "../../src/hub-l2"
 import { artifactClassIds, deriveHub, registryClassId } from "../generation"
 import {
@@ -54,6 +56,8 @@ const GUARDIAN = "0x70997970c51812dc3a010c7d01b50e0d17dc79c8" as Address
 const REGISTRY = w(0xe9)
 const TOKEN = w(0x70)
 const ROLES = { admin: w(0xad), poster: w(0xb0), birthIntake: w(0xb1) }
+const ASP = { aspSigner: a(0xa5a5), aspWindowSec: 900 }
+const REGISTRY_ARGS = { ...ROLES, ...ASP }
 const HEAD = { number: 100n, hash: w(0x100) }
 const portalSlot = (token: Hex) => deriveStorageSlotInMap(tokenBridgeHubArtifact.storageLayout.portal_of!.slot, Fr.fromHexString(token))
 
@@ -64,11 +68,13 @@ type World = {
 	code: Map<string, Hex>
 	storage: Map<string, Hex>
 	classes: Map<string, string>
+	/** The instance hashes the node reports by address; absent, both zero. */
+	inits: Map<string, { initializationHash: Fr; immutablesHash: Fr }>
 	head: { hash: Hex }
 	/** The block every L1 contract read named. */
 	pins: { blockHash?: Hex; requireCanonical?: boolean }[]
 }
-let ids: { tokenClassId: string; hubClassId: string; registryClassId: string; hub: Hex }
+let ids: { tokenClassId: string; hubClassId: string; registryClassId: string; hub: Hex; registryInit: Fr }
 
 beforeAll(async () => {
 	const { tokenClassId, hubClassId } = await artifactClassIds()
@@ -77,6 +83,10 @@ beforeAll(async () => {
 		hubClassId,
 		registryClassId: await registryClassId(),
 		hub: (await deriveHub(tokenClassId, FACTORY, REGISTRY)).address.toString() as Hex,
+		registryInit: await computeInitializationHashFromEncodedArgs(
+			ASP_REGISTRY_CONSTRUCTOR,
+			[ROLES.admin, ROLES.poster, ROLES.birthIntake, ASP.aspSigner, ASP.aspWindowSec].map((v) => new Fr(BigInt(v))),
+		),
 	}
 })
 
@@ -140,6 +150,7 @@ async function world(): Promise<World> {
 		[TOKEN, ids.tokenClassId],
 		[REGISTRY, ids.registryClassId],
 	])
+	const inits: World["inits"] = new Map([[REGISTRY, { initializationHash: ids.registryInit, immutablesHash: Fr.ZERO }]])
 	const head = { hash: HEAD.hash as Hex }
 	const pins: World["pins"] = []
 	const ctx: OpenContext = {
@@ -174,7 +185,8 @@ async function world(): Promise<World> {
 			}),
 			getContract: async (addr) => {
 				const id = classes.get(addr.toString())
-				return id ? { currentContractClassId: { toString: () => id } } : undefined
+				const hashes = inits.get(addr.toString()) ?? { initializationHash: Fr.ZERO, immutablesHash: Fr.ZERO }
+				return id ? { currentContractClassId: { toString: () => id }, ...hashes } : undefined
 			},
 			getContractClass: async (id) => (id.toString() === ids.tokenClassId ? {} : undefined),
 			getPublicStorageAt: async (_b, contract, s) => Fr.fromHexString(storage.get(`${contract.toString()}:${s.toString()}`) ?? w(0)),
@@ -183,9 +195,10 @@ async function world(): Promise<World> {
 		portals: [{ asset: ASSET, portal: PORTAL, l2Token: TOKEN }],
 		hub: ids.hub,
 		registry: REGISTRY,
+		registryArgs: REGISTRY_ARGS,
 		expected: { guardian: GUARDIAN, pool: a(0x9001), rollup: ROLLUP, registryRoles: ROLES },
 	}
-	return { ctx, l1Reads, code, storage, classes, head, pins }
+	return { ctx, l1Reads, code, storage, classes, inits, head, pins }
 }
 
 const refusedAt = (check: RegExp) => expect.objectContaining({ name: "OpenRefusedError", check: expect.stringMatching(check) })
@@ -247,6 +260,33 @@ describe("checkBeforeOpen", () => {
 		const pending = await world()
 		pending.l1Reads[`${FACTORY}.pendingOwner`] = a(0xbeef)
 		await expect(checkBeforeOpen(pending.ctx)).rejects.toEqual(refusedAt(/pendingOwner/))
+	})
+
+	it("refuses a registry its recorded arguments do not initialize, a record without the ASP key and window, and another pair than expected", async () => {
+		const otherWindow = await world()
+		otherWindow.ctx.registryArgs = { ...REGISTRY_ARGS, aspWindowSec: 901 }
+		await expect(checkBeforeOpen(otherWindow.ctx)).rejects.toEqual(refusedAt(/^registry initializationHash$/))
+		const immutables = await world()
+		immutables.inits.set(REGISTRY, { initializationHash: ids.registryInit, immutablesHash: new Fr(1n) })
+		await expect(checkBeforeOpen(immutables.ctx)).rejects.toEqual(refusedAt(/^registry immutablesHash$/))
+		const beforeAsp = await world()
+		beforeAsp.ctx.registryArgs = ROLES
+		await expect(checkBeforeOpen(beforeAsp.ctx)).rejects.toEqual(refusedAt(/^registry args$/))
+		const unrecorded = await world()
+		unrecorded.ctx.registryArgs = undefined
+		unrecorded.ctx.expected.asp = ASP
+		await expect(checkBeforeOpen(unrecorded.ctx)).rejects.toEqual(refusedAt(/^registry args$/))
+		for (const [asp, check] of [
+			[{ ...ASP, aspSigner: a(0xbad) }, /^registry ASP key$/],
+			[{ ...ASP, aspWindowSec: 901 }, /^registry ASP window$/],
+		] as const) {
+			const other = await world()
+			other.ctx.expected.asp = asp
+			await expect(checkBeforeOpen(other.ctx)).rejects.toEqual(refusedAt(check))
+		}
+		const expected = await world()
+		expected.ctx.expected.asp = { ...ASP, aspSigner: ASP.aspSigner.toUpperCase().replace("0X", "0x") as Address }
+		await expect(checkBeforeOpen(expected.ctx)).resolves.toBeUndefined()
 	})
 
 	it("refuses a hub or a registry without its constructor's class-update lock, or with a class update scheduled", async () => {

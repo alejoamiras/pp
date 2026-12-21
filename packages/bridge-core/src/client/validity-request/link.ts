@@ -72,14 +72,23 @@ async function preimageOf(instance: ContractInstanceWithAddress, selector: Funct
 	}
 }
 
+/** What the registry's constructor took, as a deploy records it once the registry takes the ASP key and window. */
+export type AspRegistryArgs = { admin: string; poster: string; birthIntake: string; aspSigner: string; aspWindowSec: number }
+
+/** `r` encoded as `ASP_REGISTRY_CONSTRUCTOR` takes it, which the registry's initialization hash commits to. */
+export function aspRegistryArgs(r: AspRegistryArgs): Fr[] {
+	const roles = [r.admin, r.poster, r.birthIntake].map((a) => AztecAddress.fromStringUnsafe(a).toField())
+	return [...roles, new Fr(BigInt(r.aspSigner)), new Fr(r.aspWindowSec)]
+}
+
 /**
  * The link of every validity request on `c.manifest`'s deployment. `core` is the manifest's, with the pinned enclave
  * registry and its Aztec recipient. The factory's registration of the pool's asset, read on L1, gives the token's
  * words and the register message. The hub's preimage takes the token's class from the node's token instance and the
  * factory and ASP registry from the manifest; the ASP registry's takes the constructor arguments the manifest recorded
  * at deploy (`registryArgs`), never its current roles. A record without the ASP key and window is incomplete: it is
- * from before the registry took them, and the policy binds no registry without them. Each preimage is checked against the node's instance, which
- * must derive its own address, so a wrong argument fails here, not in the enclave.
+ * from before the registry took them, and the policy binds no registry without them. Each preimage is checked against
+ * the node's instance, which must derive its own address, so a wrong argument fails here, not in the enclave.
  * @throws ValidityRequestError `MANIFEST_INCOMPLETE`, `NOT_REGISTERED`, `INSTANCE_NOT_FOUND`, `INSTANCE_MISMATCH`,
  *   `NODE_INCONSISTENT`; a failed L1 or node read throws as the reader or node does
  */
@@ -96,8 +105,7 @@ export async function validityLinkOf(c: ValidityLinkContext): Promise<ValidityLi
 	const tokenClassId = (await instanceAt(c, token)).originalContractClassId
 	const hubArgs = [tokenClassId, new Fr(BigInt(b.factory)), registry.toField()]
 	const hubPreimage = await preimageOf(await instanceAt(c, hub), HUB_CONSTRUCTOR, hubArgs)
-	const roles = [r.admin, r.poster, r.birthIntake].map((a) => AztecAddress.fromStringUnsafe(a).toField())
-	const registryArgs = [...roles, new Fr(BigInt(r.aspSigner)), new Fr(r.aspWindowSec)]
+	const registryArgs = aspRegistryArgs({ ...r, aspSigner: r.aspSigner, aspWindowSec: r.aspWindowSec })
 	const aspRegistryPreimage = await preimageOf(await instanceAt(c, registry), ASP_REGISTRY_CONSTRUCTOR, registryArgs)
 	return {
 		core: {

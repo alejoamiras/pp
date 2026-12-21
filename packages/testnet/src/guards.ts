@@ -11,7 +11,7 @@ import { firstLine, GuardError, markKeysRead } from "./errors"
 import { isKeyValue, type KeySpec, keyFilePath, loadKeys } from "./keyfile"
 import { isLoopbackUrl, isPinned, LOCAL, MAINNET, SEPOLIA } from "./network"
 import { remember } from "./redact"
-import type { TestnetDeployment } from "./schema"
+import { LOCAL_ASP_SIGNER, type TestnetDeployment } from "./schema"
 
 export { GuardError } from "./errors"
 export type { KeySpec } from "./keyfile"
@@ -155,25 +155,30 @@ type DeployInputs = { aspSigner?: Address | undefined; aspWindowSec?: number | u
 /**
  * A file `deploy` may act on: no bridge yet; no `expected.lifetimeCap`, which only records what a generation built
  * before the cap's removal was deployed with, as this build's factory takes none; and the ASP key and window its
- * registry is deployed with, which no default stands in for.
+ * registry is deployed with, which no default stands in for, the key never the local stacks' public one off chain 31337.
+ * The schema refuses that key at parse too; this holds for a caller that builds `d` itself.
  * @returns that key and window
  * @throws GuardError `bridge`, `expected`
  */
-export function assertDeployable(d: { bridge?: unknown; expected: DeployInputs }): { aspSigner: Address; aspWindowSec: number } {
+export function assertDeployable(d: { bridge?: unknown; network: { l1ChainId: number }; expected: DeployInputs }): {
+	aspSigner: Address
+	aspWindowSec: number
+} {
 	if (d.bridge) throw new GuardError("bridge", "the file already has a bridge; a new generation is a new file")
 	const { aspSigner, aspWindowSec, lifetimeCap } = d.expected
 	if (lifetimeCap !== undefined)
 		throw new GuardError("expected", "expected.lifetimeCap names a cap this build's factory does not take; remove it")
-	for (const [field, value] of [
-		["aspSigner", aspSigner],
-		["aspWindowSec", aspWindowSec],
-	] as const)
-		if (value === undefined)
-			throw new GuardError(
-				"expected",
-				`expected.${field} is not set: the registry's ASP key and window are set under the owner's ASP key decision`,
-			)
-	return { aspSigner: aspSigner as Address, aspWindowSec: aspWindowSec as number }
+	if (aspSigner === undefined || aspWindowSec === undefined)
+		throw new GuardError(
+			"expected",
+			"expected.aspSigner and expected.aspWindowSec are not set: the registry's ASP key and window are set under the owner's ASP key decision",
+		)
+	if (d.network.l1ChainId !== LOCAL && aspSigner.toLowerCase() === LOCAL_ASP_SIGNER)
+		throw new GuardError(
+			"expected",
+			`expected.aspSigner is the local stacks' ASP key, whose private key is public; it signs on chain ${LOCAL} only`,
+		)
+	return { aspSigner, aspWindowSec }
 }
 
 /**

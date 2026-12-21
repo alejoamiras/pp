@@ -107,8 +107,22 @@ export type Guarded<K extends Section> = {
  * @throws GuardError, or Error from the file's parse
  */
 export async function guarded<K extends Section>(file: string, mode: Mode, sections: readonly K[], usesL2: boolean): Promise<Guarded<K>> {
+	return guardedOnChain(guardedFile(file, mode, sections, usesL2), mode, usesL2)
+}
+
+/**
+ * {@link guarded}'s checks that read no chain, for a CLI with file checks of its own to run before the chain's: the
+ * file and `sections` parse, and the transport is the mode's.
+ * @throws GuardError `transport`, or Error from the file's parse
+ */
+export function guardedFile<K extends Section>(file: string, mode: Mode, sections: readonly K[], usesL2: boolean): Guarded<K>["d"] {
 	const d = requireSections(loadDeployment(file), sections)
 	assertTransport(d, mode, usesL2)
+	return d
+}
+
+/** {@link guarded}'s chain checks on a file {@link guardedFile} returned. */
+export async function guardedOnChain<K extends Section>(d: Guarded<K>["d"], mode: Mode, usesL2: boolean): Promise<Guarded<K>> {
 	const { l1, node } = clientsOf(d)
 	await assertL1Chain(l1, mode)
 	await assertForkNode(l1, mode)

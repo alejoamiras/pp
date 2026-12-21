@@ -282,7 +282,11 @@ describe("checkValidity, claims", () => {
 		const atInfinity = "00".repeat(64)
 		const ownerAtInfinity = owner.toString().replace(owner.publicKeys.ivpkM.toBuffer().toString("hex"), atInfinity)
 		const spend = ["spends", 0] as const
+		const registryArgs = ["proof", "aspRegistryPreimage", "constructorArgs"]
+		const wireArgs: string[] = JSON.parse(jsonStringify(w.request)).proof.aspRegistryPreimage.constructorArgs
 		const unparsed: [string, ValidityRequestV1, (string | number)[], unknown][] = [
+			["a registry preimage of the hub's three arguments", w.request, registryArgs, wireArgs.slice(0, 3)],
+			["a registry's ASP key at the field's modulus", w.request, [...registryArgs, 3], `0x${word(Fr.MODULUS)}`],
 			["a leaf past its tree", w.request, ["claims", 0, "message"], leafPastTree.toString("base64")],
 			["a timestamp past a u64", w.request, ["anchor", "globalVariables", "timestamp"], String(2n ** 64n)],
 			["a viewing key off the curve", w.request, ["proof", "hubPreimage", "publicKeys", "ivpkM"], `0x${word(1n)}${word(1n)}`],

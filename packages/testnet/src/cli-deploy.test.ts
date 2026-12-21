@@ -105,13 +105,31 @@ describe("deploy's registry inputs", () => {
 		const { lifetimeCap: _cap, ...expected } = OWN.expected
 		const network = { ...OWN.network, l1ChainId: 31337, l1Rpc: rpc, l1SendRpc: undefined, aztecNode: rpc }
 		const file = join(home, "unset-asp.json")
-		writeFileSync(
-			file,
-			JSON.stringify({ ...target, network, expected: { ...expected, aspWindowSec: 900 }, pool: { ...OWN.pool, ...POOL } }),
-		)
+		writeFileSync(file, JSON.stringify({ ...target, network, expected, pool: { ...OWN.pool, ...POOL } }))
 		seen.length = 0
 		const r = await deploy([file, "--rehearse", stackManifest(home)], home)
-		expect([r.code, /refused: expected: expected\.aspSigner is not set/.test(r.out)], r.out).toEqual([2, true])
+		expect([r.code, /refused: expected: expected\.aspSigner and expected\.aspWindowSec are not set/.test(r.out)], r.out).toEqual([
+			2,
+			true,
+		])
+		expect(seen).toEqual([])
+	}, 60_000)
+
+	it("refuses a file without a pool section, or on another mode's transport, before its unset ASP key and window", async () => {
+		const home = scratchHome()
+		const { bridge: _committed, pool: _pool, ...target } = OWN
+		const { lifetimeCap: _cap, ...expected } = OWN.expected
+		const network = { ...OWN.network, l1ChainId: 31337, l1Rpc: rpc, l1SendRpc: undefined, aztecNode: rpc }
+		const [poolless, sepolia] = [join(home, "poolless.json"), join(home, "sepolia.json")]
+		writeFileSync(poolless, JSON.stringify({ ...target, network, expected }))
+		writeFileSync(sepolia, JSON.stringify({ ...target, expected, pool: { ...OWN.pool, ...POOL } }))
+		seen.length = 0
+		const [r1, r2] = await Promise.all([poolless, sepolia].map((f) => deploy([f, "--rehearse", stackManifest(home)], home)))
+		expect([r1?.code, /deployment file has no pool section/.test(r1?.out ?? "")], r1?.out).toEqual([1, true])
+		expect(
+			[r2?.code, /refused: transport: the file names chain 11155111, this mode signs on 31337/.test(r2?.out ?? "")],
+			r2?.out,
+		).toEqual([2, true])
 		expect(seen).toEqual([])
 	}, 60_000)
 })

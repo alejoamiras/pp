@@ -1,7 +1,15 @@
 import { spawnSync } from "node:child_process"
 import { basename, delimiter, resolve } from "node:path"
 import { describe, expect, it } from "vitest"
-import { loopbackOrigin, parseStackManifest, requireBlocks, type StackManifest, serializeStackManifest } from "./stack-manifest"
+import { LOCAL_ASP } from "../scripts/sandbox/constants"
+import {
+	LOCAL_ASP_SIGNER,
+	loopbackOrigin,
+	parseStackManifest,
+	requireBlocks,
+	type StackManifest,
+	serializeStackManifest,
+} from "./stack-manifest"
 import { DEBUG_MODE_PCR0_HASH } from "./tee-hashes"
 
 const evm = (n: number) => `0x${n.toString(16).padStart(40, "0")}` as const
@@ -240,6 +248,19 @@ describe("stack manifest", () => {
 		for (const registryArgs of bad) {
 			const bridge = { ...(decoded(RECORDED).bridge as object), registryArgs }
 			expect(() => parseStackManifest({ ...decoded(RECORDED), bridge })).toThrow(/bridge\.registryArgs/)
+		}
+	})
+
+	it("records the local stacks' ASP key, whose private key is public, in any case, on chain 31337 only", () => {
+		expect(LOCAL_ASP_SIGNER).toBe(LOCAL_ASP.aspSigner)
+		const bridge = decoded(RECORDED).bridge as { registryArgs: Record<string, unknown> }
+		const upper = `0x${LOCAL_ASP_SIGNER.slice(2).toUpperCase()}`
+		for (const aspSigner of [LOCAL_ASP_SIGNER, upper]) {
+			const local = { ...decoded(RECORDED), bridge: { ...bridge, registryArgs: { ...bridge.registryArgs, aspSigner } } }
+			expect(parseStackManifest(local).bridge?.registryArgs?.aspSigner).toBe(aspSigner)
+			expect(() => parseStackManifest({ ...local, chainId: 11155111 })).toThrow(
+				/bridge\.registryArgs\.aspSigner: the local stacks' ASP key, whose private key is public/,
+			)
 		}
 	})
 

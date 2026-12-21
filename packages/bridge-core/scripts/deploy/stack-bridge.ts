@@ -309,6 +309,7 @@ function openContextOf(h: Internals, block: StackBridgeBlock, e: ExpectedBinding
 		})),
 		hub: block.hub,
 		registry: block.registry,
+		registryArgs: block.registryArgs,
 		expected: {
 			guardian: e.guardian,
 			pool: e.pool,

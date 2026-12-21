@@ -26,6 +26,7 @@ import { scratchHome, writeKeyFile } from "./test-support"
 import { toStackManifest } from "./manifest"
 import { serializeStackManifest, type TeeRegistryReader } from "@pp/bridge-core"
 import { DEPLOYED_BRIDGE_FIELDS } from "@pp/bridge-core/deploy"
+import { LOCAL_ASP } from "@pp/bridge-core/sandbox"
 import { type ValidityLinkContext, ValidityRequestError, validityLinkOf } from "@pp/bridge-core/validity-request"
 import { loopback } from "./network"
 import { BRIDGE_FIELDS, configuredTarget, parseDeployment, requireSections, serializeDeployment, type TestnetDeployment } from "./schema"
@@ -208,15 +209,21 @@ describe("the guards", () => {
 	it("deploys a file only with no bridge yet and no lifetime cap, which only generations before its removal record", () => {
 		const recorded = requireSections(own, ["expected", "bridge"])
 		expect(recorded.expected.lifetimeCap).toBeDefined()
-		const fresh = { expected: { ...recorded.expected, lifetimeCap: undefined, ...ASP } }
+		const fresh = { network: recorded.network, expected: { ...recorded.expected, lifetimeCap: undefined, ...ASP } }
 		expect(assertDeployable(fresh)).toEqual(ASP)
 		expect(() => assertDeployable({ ...fresh, bridge: recorded.bridge })).toThrow(refusedBy("bridge"))
-		expect(() => assertDeployable({ expected: { ...recorded.expected, ...ASP } })).toThrow(refusedBy("expected"))
-		for (const field of ["aspSigner", "aspWindowSec"] as const) {
-			const unset = { expected: { ...fresh.expected, [field]: undefined } }
-			expect(() => assertDeployable(unset)).toThrow(refusedBy("expected"))
-			expect(() => assertDeployable(unset)).toThrow(new RegExp(`expected\\.${field} .*the owner's ASP key decision`))
-		}
+		expect(() => assertDeployable({ ...fresh, expected: { ...recorded.expected, ...ASP } })).toThrow(refusedBy("expected"))
+		const unset = { ...fresh, expected: { ...fresh.expected, aspSigner: undefined, aspWindowSec: undefined } }
+		expect(() => assertDeployable(unset)).toThrow(refusedBy("expected"))
+		expect(() => assertDeployable(unset)).toThrow(/expected\.aspSigner and expected\.aspWindowSec .*the owner's ASP key decision/)
+	})
+
+	it("deploys with the local stacks' public ASP key on chain 31337 only", () => {
+		const recorded = requireSections(own, ["expected"])
+		const local = { ...ASP, aspSigner: LOCAL_ASP.aspSigner.toUpperCase().replace("0X", "0x") as Address }
+		const expected = { ...recorded.expected, lifetimeCap: undefined, ...local }
+		expect(() => assertDeployable({ network: recorded.network, expected })).toThrow(/expected\.aspSigner is the local stacks' ASP key/)
+		expect(assertDeployable({ network: { l1ChainId: 31337 }, expected })).toEqual(local)
 	})
 
 	it("binds no enclave registry off the local stack, and on it the stack generation's own, only while it holds a key", async () => {
