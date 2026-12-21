@@ -86,10 +86,10 @@ export type ClaimS1Code =
 	| "SIGNER_UNTRUSTED"
 
 /**
- * Why a ragequit the wallet builds and seals (`sealSpendRequest`) stopped with nothing sent: the wallet's refusal, each
+ * Why a spend the wallet builds and seals (`sealSpendRequest`) stopped with nothing sent: the wallet's refusal, each
  * by its own name but `DEPLOYMENT_MISMATCH`, which the page's own code of that name already says of the page; its
- * missing method or any other failure of the call; the enclave's limit for its notes; or the wallet's refusal of its
- * send, which also sent nothing.
+ * missing method or any other failure of the call; the enclave's limit for a ragequit's notes; or the wallet's refusal
+ * of its send, which also sent nothing.
  */
 export type SpendCode =
 	| Exclude<SpendWalletRefusal, "DEPLOYMENT_MISMATCH">
@@ -188,13 +188,13 @@ export const WALLET_REFUSAL_MESSAGES: Record<WalletRefusal, string> = {
 		"This account was not added to your wallet for the bridge, so its key stays in the wallet. Use an account added for the bridge.",
 }
 
-/** Why the wallet built and sealed no ragequit: `WALLET_REFUSAL_MESSAGES`, then the build's own refusals. */
+/** Why the wallet built and sealed no spend: `WALLET_REFUSAL_MESSAGES`, then the build's own refusals. */
 export const SPEND_REFUSAL_MESSAGES: Record<SpendWalletRefusal, string> = {
 	...WALLET_REFUSAL_MESSAGES,
 	SPEND_NOT_BUILT:
-		"Your wallet could not build this ragequit's request for the enclave from the notes it holds, so nothing was sent. Refresh your balances, then try again.",
-	SIMULATION_FAILED: "Your wallet found that this ragequit would fail, so nothing was sent. Refresh your balances, then try again.",
-	SPEND_BUSY: "Your wallet is still building other ragequit requests, so nothing was sent. Try again in a moment.",
+		"Your wallet could not build the enclave's request from the notes it holds, so nothing was sent. Refresh your balances, then try again.",
+	SIMULATION_FAILED: "Your wallet found that this transaction would fail, so nothing was sent. Refresh your balances, then try again.",
+	SPEND_BUSY: "Your wallet is still building other requests for the enclave, so nothing was sent. Try again in a moment.",
 }
 
 const { DEPLOYMENT_MISMATCH: WALLET_DEPLOYMENT_MISMATCH, ...SPEND_REFUSED } = SPEND_REFUSAL_MESSAGES
@@ -249,17 +249,17 @@ const MESSAGES: Record<UiCode, string> = {
 	...SPEND_REFUSED,
 	WALLET_DEPLOYMENT_MISMATCH,
 	SPEND_SEAL_MISSING:
-		"Your Aztec wallet can't build this ragequit's request for the enclave, so nothing was sent and your notes stay in your wallet. This page's ragequit needs a wallet that builds spend requests.",
+		"Your Aztec wallet can't build requests for the enclave, so nothing was sent and your notes stay in your wallet. On this page, leaving to Ethereum by ragequit and sending privately need a wallet that builds spend requests.",
 	SPEND_SEAL_FAILED:
-		"Your Aztec wallet could not answer this ragequit's request for the enclave, so nothing was sent and your notes stay in your wallet. Try again.",
+		"Your Aztec wallet could not answer the request for the enclave, so nothing was sent and your notes stay in your wallet. Try again.",
 	RAGEQUIT_CAP_REACHED:
 		"The signing service reported a limit for this ragequit's notes, so nothing was sent by this attempt. Try again in an hour.",
 	SPEND_SEND_REFUSED:
-		"Your wallet refused this ragequit before sending it, so nothing was sent. Try again; a new attempt may use one of the enclave's limited signatures for these notes.",
+		"Your wallet refused this transaction before sending it, so nothing was sent. Try again; a new attempt may use one of the enclave's limited signatures for these notes.",
 	SPEND_EXIT_UNSUPPORTED:
 		"This wallet doesn't send that exit on this deployment, so nothing was sent. Your protected notes go back to Ethereum by ragequit; a public balance has no way back here.",
 	SPEND_WALLET_STUCK:
-		"Your wallet is still held by an earlier send that never finished, so this ragequit was not sent. Reload the wallet, then try again. The earlier send may still have reached the network.",
+		"Your wallet is still held by an earlier send that never finished, so this one was not sent. Reload the wallet, then try again. The earlier send may still have reached the network.",
 	COLLECT_REFUSED:
 		"The bridge's enclave signer refused to co-sign this exit, or this page could not build what the signer checks for it, so nothing was sent. Try again in a few minutes; if it fails again, this page can't collect this exit.",
 	COLLECT_ALL_REFUSED:

@@ -8,35 +8,29 @@
 import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
-import { ExecutionPayloadSchema } from "@aztec-labs/aztec.js/wallet"
-import { BlockNumber } from "@aztec-labs/foundation/branded-types"
-import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { withOneOutputSeed } from "@pp/bridge-core"
-import { PolicySignerRefused, signValiditySealed } from "@pp/bridge-core/policy-signer"
+import { PolicySignerRefused } from "@pp/bridge-core/policy-signer"
 import { ragequitCalls } from "@pp/bridge-core/ragequit-payload"
-import { type AnchorNode, publishedSpendS1, type SpendS1Expectation, type ValidityLink, withS1 } from "@pp/bridge-core/validity-request"
-import { type SealSpendResult, SPEND_SEAL_REQUEST } from "@pp/bridge-core/wallet-schema"
+import { type SpendS1Expectation, type ValidityLink, withS1 } from "@pp/bridge-core/validity-request"
 import { ragequitContentV1 } from "@pp/bridge-spec"
 import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
 import { l2ToL1MessageHash } from "@pp/bridge-spec/cosign"
-import { type Address, type Hex, hexToBytes, type PublicClient } from "viem"
+import type { Address, Hex, PublicClient } from "viem"
 import type { StackManifestJson } from "../../build/target"
 import { type CapabilityTargets, registeredBy, requiredScopes } from "../capabilities"
 import { ragequitChunks } from "../chunks"
-import { BridgeFailure, jsonString, type SpendCode, spendRefusalCode } from "../errors"
+import { BridgeFailure } from "../errors"
 import type { AztecPort, AztecSendHooks, Deployment } from "../ports"
 import type { AztecAddress } from "../stack-types"
-import type { WalletKind } from "../wallet/types"
 import { type AztecDeps, boundTo, feePayerEmpty, registerScoped, sendThroughWallet } from "./aztec"
 import { asSealFailure, type EnclaveSealer, type SealerEnclave } from "./claim-s1"
+import { AnchorStale, anchorHeader, type SealedSpend, type SpendSeams, sealedSpend, signedS1, spendUnsent, wireOf } from "./spend-s1"
 
 /** In every build whose manifest names the enclave signer and in no other: the bundle check's positive control. */
 export const RAGEQUIT_S1_SENTINEL = "pp-ragequit-s1:signer-builds-only"
 
 type Ragequit = AztecPort["ragequit"]
 type Exit = Parameters<Ragequit>[1]
-type SealedSpend = Extract<SealSpendResult, { ok: true }>
-type Header = NonNullable<Awaited<ReturnType<AnchorNode["getBlockData"]>>>["header"]
 
 export interface RagequitDeps {
 	/** The claims' sealer, whose signer check, verdict, link and front a ragequit shares; none on a build without one. */
@@ -61,53 +55,9 @@ export interface SealedRagequit {
 }
 
 /** Tests replace the signing request, the S1's check, its publication and the send. */
-export type RagequitSeams = {
-	sign?: typeof signValiditySealed
-	publish?: typeof publishedSpendS1
+export type RagequitSeams = SpendSeams & {
 	withS1?: typeof withS1
 	send?: typeof sendThroughWallet
-}
-
-/** A wallet that answers the method `registerWalletSchema` adds; the SDK's proxy checks the answer against its schema. */
-type SpendSealing = { sealSpendRequest(intent: string, tee: string): Promise<SealSpendResult> }
-
-/** What a wallet without the method answers, decoded: the SDK's iframe handler's, and the kit's `plain` wallet's. */
-const MISSING: ReadonlySet<string> = new Set([
-	`Unknown wallet method: ${SPEND_SEAL_REQUEST}`,
-	`Unsupported wallet method: ${SPEND_SEAL_REQUEST}`,
-])
-
-/**
- * A failed `sealSpendRequest` call as the page names it: `SPEND_SEAL_MISSING` when the wallet lacks the method, else
- * `SPEND_SEAL_FAILED`; nothing was sent either way. wallet-sdk 6.0.0's iframe and extension transports both throw
- * `new Error(jsonStringify(error))` over what the wallet answered, so the absence is matched exactly on that decoded
- * text, whichever transport carried it.
- */
-export function sealCallFailure(err: unknown): BridgeFailure {
-	const message = typeof err === "object" && err !== null ? jsonString((err as { message?: unknown }).message) : null
-	return new BridgeFailure(message !== null && MISSING.has(message) ? "SPEND_SEAL_MISSING" : "SPEND_SEAL_FAILED")
-}
-
-/** The wallet's send refusals that sent nothing. `SPEND_SEND_UNCERTAIN` may follow a broadcast, so it is not one. */
-const REFUSED_SENDS: ReadonlySet<string> = new Set<SpendCode>(["SPEND_SEND_REFUSED", "SPEND_EXIT_UNSUPPORTED", "SPEND_WALLET_STUCK"])
-
-/**
- * `sendThroughWallet`'s `unsent` for a ragequit: the failure a send refusal of the kit's test wallet (wallet-sdk 6.0.0's
- * iframe transport, kind `web`) proves sent nothing, the wallet's fixed text being exactly one of `REFUSED_SENDS`; any
- * other failure, and every failure of another kind of wallet, may have gone out.
- */
-export async function spendUnsent(err: unknown, kind: WalletKind): Promise<BridgeFailure | undefined> {
-	if (kind !== "web" || typeof err !== "object" || err === null) return undefined
-	const message = jsonString((err as { message?: unknown }).message)
-	return message !== null && REFUSED_SENDS.has(message) ? new BridgeFailure(message as SpendCode) : undefined
-}
-
-/** The page's node holds another block at the wallet's anchor, or none: the request was built on a chain it does not see. */
-class AnchorStale extends BridgeFailure {
-	constructor() {
-		super("RPC_INCONSISTENT")
-		this.name = "AnchorStale"
-	}
 }
 
 /** A pre-send failure as the page names it: the enclave's limit for these notes in a ragequit's words, else as a seal's. */
@@ -163,10 +113,6 @@ const intentOf = (from: AztecAddress, exit: Exit, seed: Fr): string =>
 		outputSeed: seed.toString(),
 	})
 
-/** `p` as the SDK's `ExecutionPayload` schema writes it back, so two payloads compare field by field. */
-const wireOf = async (p: ExecutionPayload): Promise<string> =>
-	jsonStringify(await ExecutionPayloadSchema.parseAsync(JSON.parse(jsonStringify(p))))
-
 /**
  * The wallet's payload once it is exactly the one the page builds for the intent: the canonical SponsoredFPC's
  * `sponsor_unconditionally` and the hub's `ragequit` of the intent's exit, that FPC as fee payer, the token's output seed
@@ -180,49 +126,12 @@ async function intended(tx: SealedSpend["tx"], d: RagequitDeps["targets"], exit:
 	return built
 }
 
-/**
- * The header at the wallet's anchor, from the page's node, once it hashes to the anchor's hash.
- * @throws BridgeFailure `RPC_FAILED` for a failed read; `AnchorStale` for another block there, or none
- */
-async function anchorHeader(node: AnchorNode, anchor: SealedSpend["anchor"]): Promise<Header> {
-	const read = await node
-		.getBlockData({ number: BlockNumber(anchor.number) })
-		.catch(() => Promise.reject(new BridgeFailure("RPC_FAILED")))
-	const header = read?.header
-	if (header?.getBlockNumber() !== anchor.number || (await header.hash()).toString() !== anchor.hash) throw new AnchorStale()
-	return header
-}
-
 /** What the page asks of the S1: the enclave it sealed to, the link, the wallet's anchor and the exit's message. */
 function expectation(link: ValidityLink, tee: Address, anchorHash: Hex, exit: Exit): SpendS1Expectation {
 	const { hub, rollupVersion, portal, chainId } = link.core
 	const content = ragequitContentV1({ payee: exit.payee, amount: exit.amount, label: exit.label })
 	const message = l2ToL1MessageHash({ hub, rollupVersion, portal, chainId, content })
 	return { kind: "ragequit", tee, linkHash: linkHashV1(link.core), anchorHash, exitMessageHashes: [message] }
-}
-
-/**
- * The enclave's S1 for the sealed request, once `publishedSpendS1` holds it to `expect`. A failure here reaches the
- * page's verdict as a claim's signing step does: a signer gone, or signing with a key the registry does not hold.
- */
-async function signedS1(
-	e: SealerEnclave,
-	sealed: SealedSpend,
-	link: ValidityLink,
-	expect: SpendS1Expectation,
-	d: RagequitDeps,
-	o: RagequitSeams,
-) {
-	const step = e.signing()
-	try {
-		const request = { payload: hexToBytes(sealed.payload as Hex), responseKey: hexToBytes(sealed.responseKey as Hex) }
-		const answer = await (o.sign ?? signValiditySealed)(step.signer, request)
-		if (!answer.ok) throw new PolicySignerRefused(answer.error)
-		return await (o.publish ?? publishedSpendS1)(d.reads, link.core.teeRegistry, answer.result, expect)
-	} catch (err) {
-		step.failed(err)
-		throw err
-	}
 }
 
 /**
@@ -242,19 +151,6 @@ async function admitted(d: RagequitDeps, e: SealerEnclave, from: AztecAddress, e
 	await registerScoped(d.aztec, held, registeredBy("ragequit"))
 	if (await feePayerEmpty(d.aztec.node, SdkAddress.fromStringUnsafe(d.targets.sponsoredFpc))) throw new BridgeFailure("SPONSOR_EMPTY")
 	return { tee, link }
-}
-
-/** The wallet's build and seal of `intent` to `tee`, through connection `epoch`'s wallet. */
-async function sealedSpend(d: AztecDeps, epoch: number, intent: string, tee: Address): Promise<SealedSpend> {
-	const wallet = boundTo(d, epoch).wallet as unknown as SpendSealing
-	let answer: SealSpendResult
-	try {
-		answer = await wallet.sealSpendRequest(intent, tee)
-	} catch (err) {
-		throw sealCallFailure(err)
-	}
-	if (!answer.ok) throw new BridgeFailure(spendRefusalCode(answer.refusal))
-	return answer
 }
 
 /**
@@ -285,7 +181,7 @@ export function ragequitS1(d: RagequitDeps & { sealer: Pick<EnclaveSealer, "encl
 			if (err instanceof AnchorStale) seeds.drop(key, begun)
 			throw err
 		})
-		const s1 = await signedS1(enclave, sealed, link, expectation(link, tee, sealed.anchor.hash, exit), d, o)
+		const s1 = await signedS1(enclave, sealed, link, expectation(link, tee, sealed.anchor.hash, exit), d.reads, o)
 		boundTo(d.aztec, epoch)
 		return (o.withS1 ?? withS1)(built, token, s1, header)
 	}
