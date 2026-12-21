@@ -83,7 +83,7 @@ export type ClaimS1Code =
 	| "SIGNER_UNTRUSTED"
 
 /** An action the build refuses before any wallet request (`BuildRefusal`): it bundles no exit co-signer, or pins S1s. */
-export type BuildCode = "EXITS_UNAVAILABLE" | "UNSIGNED_OUTPUTS"
+export type BuildCode = "EXITS_UNAVAILABLE" | "UNSIGNED_OUTPUTS" | "REQUESTS_UNPAYABLE"
 
 /**
  * The failures of the wallet's discovery pin to S1s (bridge-core's `DiscoveryPinFailure`). Pinning builds run on the
@@ -188,6 +188,8 @@ const MESSAGES: Record<UiCode, string> = {
 		"The bridge's enclave signer runs code, a build or a key this app does not trust, so nothing was sent. Do not try again.",
 	EXITS_UNAVAILABLE:
 		"Withdrawing to Ethereum, ragequit included, isn't available on this page yet, and nothing was sent. Your funds stay in your Aztec wallet: withdraw them from a version of this page that offers withdrawals.",
+	REQUESTS_UNPAYABLE:
+		"Requesting a payment isn't available on this page, and nothing was sent: a request is paid from a public balance, and this page offers no way to fund one.",
 	UNSIGNED_OUTPUTS:
 		"On this build your Aztec wallet keeps only private notes the bridge's enclave signed for, and this send would make private notes it has not signed, which your wallet would not show. Nothing was sent, and your notes stay as they are.",
 	SYNCED_BEFORE_PIN:

@@ -77,7 +77,8 @@ preflight, after its own checks, and again at the spend, before anything is spen
 words in place of what an earlier read showed, and is not read again on its own. A send whose notes no S1 covers (a private
 transfer, an unshield) would leave notes the wallet never shows, and the build's enclave registry holds
 no exit co-signer yet, so both are closed before any wallet request, with the reason in words; the
-connect request leaves them out. The pin is per token address, which a restarted local stack derives
+connect request leaves them out. That leaves nothing on the page that funds a public balance, which is
+what pays a payment request, so Request a payment is closed the same way. The pin is per token address, which a restarted local stack derives
 anew, so a restart never meets an earlier pin. Every other build bundles `discovery-pin.stub.ts`, which
 pins nothing and closes nothing.
 

@@ -7,6 +7,7 @@ import { AllowListError, BridgeFailure, messageOf } from "../../data/errors"
 import { LABELS } from "../../data/fixtures/seed"
 import { clickSignIn, connectAztec, labelRow, noteRow, publicNoteRow, renderApp, signIn } from "../../test-utils/app"
 import { PUBLIC_NOTES_LINE } from "./PublicNotes"
+import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 
 afterEach(cleanup)
 
@@ -171,6 +172,17 @@ describe("home", () => {
 		for (const name of ["Send from this label", "Unshield"])
 			expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name }))).toBe(false)
 		await waitFor(() => expect(isDisabled(screen.getByRole("button", { name: "Shield" }))).toBe(false))
+	})
+
+	// Fails if a page whose pin leaves no way into a public balance offers a payment request nothing on it can pay.
+	test("a pinned page closes Request a payment with its reason", async () => {
+		const app = renderApp({ build: { pin: PIN_POLICY } })
+		await connectAztec(app.user)
+		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
+		const request = () => screen.getByRole("button", { name: "Request a payment" })
+		await waitFor(() => expect(isDisabled(request())).toBe(true))
+		expect(reasonOf(request())).toBe(messageOf("REQUESTS_UNPAYABLE"))
+		expect(reasonOf(request())).toMatch(/public balance/)
 	})
 
 	test("a reset list reads as being reset and closes every spend with no Check again; Refresh after the next post opens them", async () => {

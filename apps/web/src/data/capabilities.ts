@@ -8,6 +8,7 @@
  * contract is called, never registered, so it stays out of `contracts`. A private-event read asks for its
  * contract under `data`, which aztec.js 6.0.0 scopes per contract, not per event.
  */
+import type { BuildCode } from "./errors"
 import type { AztecAddress } from "./stack-types"
 import type { Stage } from "./ports"
 import { type ScopeBucket, scopeKey } from "./wallet/grant"
@@ -25,7 +26,12 @@ export interface CapabilityTargets {
 }
 
 /** Why the build refuses an action before any wallet request: its pinned discovery, or no exit co-signer. */
-export type BuildRefusal = "EXITS_UNAVAILABLE" | "UNSIGNED_OUTPUTS"
+export type BuildRefusal = BuildCode
+
+const BUILD_REFUSALS: Record<BuildRefusal, true> = { EXITS_UNAVAILABLE: true, UNSIGNED_OUTPUTS: true, REQUESTS_UNPAYABLE: true }
+
+/** Whether `code` is a refusal of the build's own, which no grant changes. */
+export const isBuildRefusal = (code: string): code is BuildRefusal => Object.hasOwn(BUILD_REFUSALS, code)
 
 /**
  * A pinned deployment's rules, from `#discovery-pin`. Pinned, the wallet stores a protected output only under an S1 of
