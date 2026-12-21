@@ -11,22 +11,29 @@ const ERC20 = "0x00000000000000000000000000000000000e2c20"
 const ASP_REGISTRY = "0x0000000000000000000000000000000000000000000000000000000000000ab1"
 const NAME_WORD = "0x005465737420546f6b656e000000000000000000000000000000000000000000"
 const SYMBOL_WORD = "0x0054535400000000000000000000000000000000000000000000000000000000"
-const HUB_RECORD = {
+/** A generation with no ASP registry binds the zero address, which the schema accepts. */
+const NO_REGISTRY = `0x${"0".repeat(64)}`
+const hubRecord = (registry: string) => ({
 	salt: `0x${"0".repeat(24)}${FACTORY.slice(2)}`,
 	constructorArtifact: "constructor",
-	constructorArgs: [TOKEN_CLASS_ID, FACTORY, ASP_REGISTRY],
-}
-const HUB = (
-	await deriveManifestHub({ l2: { hub: { ...HUB_RECORD, address: "" } } } as unknown as Parameters<typeof deriveManifestHub>[0])
-).address.toString()
+	constructorArgs: [TOKEN_CLASS_ID, FACTORY, registry],
+})
+const hubAt = async (registry: string) =>
+	(
+		await deriveManifestHub({ l2: { hub: { ...hubRecord(registry), address: "" } } } as unknown as Parameters<
+			typeof deriveManifestHub
+		>[0])
+	).address.toString()
+const HUB = await hubAt(ASP_REGISTRY)
 
-async function fixture() {
+async function fixture(registry = ASP_REGISTRY) {
+	const hub = registry === ASP_REGISTRY ? HUB : await hubAt(registry)
 	const inst = await deriveHubTokenInstance(
-		AztecAddress.fromStringUnsafe(HUB),
+		AztecAddress.fromStringUnsafe(hub),
 		ERC20,
 		{ nameWord: NAME_WORD, symbolWord: SYMBOL_WORD, decimals: 18 },
 		TOKEN_CLASS_ID,
-		AztecAddress.fromStringUnsafe(ASP_REGISTRY),
+		AztecAddress.fromStringUnsafe(registry),
 	)
 	return {
 		schema: 2,
@@ -41,8 +48,8 @@ async function fixture() {
 				guardian: "0x0000000000000000000000000000000000000002",
 			},
 			l2: {
-				hub: { ...HUB_RECORD, address: HUB },
-				aspRegistry: ASP_REGISTRY,
+				hub: { ...hubRecord(registry), address: hub },
+				aspRegistry: registry,
 				tokenClassId: TOKEN_CLASS_ID,
 				tokenArtifactSha256: "a".repeat(64),
 			},
@@ -74,6 +81,13 @@ describe("manifest v2 (strict, self-deriving)", () => {
 		expect(m.bridge?.tokens[0].displaySymbol).toBe("TST")
 		expect(manifestToken(m, ERC20.toUpperCase())?.erc20).toBe(ERC20)
 		expect(manifestToken(m, "0x0000000000000000000000000000000000000009")).toBeUndefined()
+	})
+
+	it("accepts a generation with no ASP registry and derives its hub and every token under the zero address", async () => {
+		const m = await parseManifestV2Strict(await fixture(NO_REGISTRY))
+		expect(m.bridge?.l2.aspRegistry).toBe(NO_REGISTRY)
+		expect(m.bridge?.l2.hub.address).not.toBe(HUB)
+		expect(m.bridge?.tokens[0].l2Token).not.toBe((await fixture()).bridge.tokens[0].l2Token)
 	})
 
 	it("accepts bridge: null (the placeholder network)", async () => {
