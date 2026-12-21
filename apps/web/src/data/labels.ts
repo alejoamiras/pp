@@ -46,8 +46,7 @@ export function labelView(state: LabelState): LabelView {
 		return {
 			text: "List out of date",
 			tone: "wait",
-			meaning:
-				"The list this page read is not the one posted on Aztec. Send and Unshield wait until the page reads the posted list. Leaving still works.",
+			meaning: "The list this page read is not the one posted on Aztec. Send and Unshield wait until the page reads the posted list.",
 			can: CLOSED,
 			reason: "Send and Unshield wait until the page reads the posted list",
 			checkAgain: false,

@@ -1,5 +1,7 @@
 import { encodeAbiParameters, type Hex } from "viem"
 import { beforeEach, expect, test, vi } from "vitest"
+import { dispatchRefusal, guardAztec } from "../actions"
+import { requiredScopes } from "../capabilities"
 import { BridgeFailure } from "../errors"
 import type { DataSource } from "../source"
 import type { AztecAddress } from "../stack-types"
@@ -33,6 +35,7 @@ const mocked = vi.hoisted(() => ({
 	},
 	claimsPublishS1: false,
 	CLAIMS_PER_TX: 4,
+	exitsCosigned: false,
 }))
 vi.mock("../../target", () => mocked)
 /** The stack's L1 reads; a case sets `call` to answer the factory's `registrationOf`. */
@@ -101,6 +104,7 @@ const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> 
 				tickets: async () => exitCalls.push("tickets") && [],
 				status: async () => exitCalls.push("status") && "proving",
 				forget: () => exitCalls.push("forget"),
+				ragequit: async () => exitCalls.push("ragequit") && { status: "success" },
 			}),
 			stackWithdraw: () => ({}),
 		},
@@ -128,6 +132,7 @@ const failing = new Set<string>()
 beforeEach(() => {
 	failing.clear()
 	buildFailure = null
+	mocked.exitsCosigned = false
 	liveWallet = null
 	heldWallet = null
 	allowProgress = null
@@ -245,6 +250,31 @@ test("a stack build will not load without its stack target, or with a hub that i
 	} finally {
 		mocked.target.stack = stack
 	}
+})
+
+// Fails if a build that bundles no exit co-signer offers an exit, whose burn would land with nothing to settle it, or
+// if a build that bundles one refuses it.
+test.each([
+	{ cosigned: false, flag: true, sent: [] },
+	{ cosigned: true, flag: undefined, sent: ["ragequit"] },
+])("a build whose exit co-signer is bundled: $cosigned; its ragequit reaches the exits: $sent", async ({ cosigned, flag, sent }) => {
+	mocked.exitsCosigned = cosigned
+	// Unpinned, as every build without the enclave signer: the pin refuses exits on its own.
+	vi.doMock("./discovery-pin", () => import("./discovery-pin.stub"))
+	const source = await (await import("./index")).loadSource()
+	const d = source.deployment
+	expect(d.noExitCosigner).toBe(flag)
+	const grant = {
+		accounts: [],
+		contracts: [d.hub, d.token],
+		scopes: new Set([...requiredScopes("ragequit", d), ...requiredScopes("notes", d)]),
+		privateEvents: [],
+	}
+	const aztec = guardAztec(source.aztec, (a) => dispatchRefusal(grant, a, d.stage, d))
+	const quit = aztec.ragequit(OWNER, { payee: `0x${"99".repeat(20)}`, label: 1n, amount: 1n }, { epoch: 1, handoff: () => {} })
+	if (cosigned) await expect(quit).resolves.toMatchObject({ status: "success" })
+	else await expect(quit).rejects.toMatchObject({ name: "BridgeFailure", code: "EXITS_UNAVAILABLE" })
+	expect(exitCalls).toEqual(sent)
 })
 
 test("an exits read asked for before a forget that comes while the exits load is forgotten once it starts", async () => {

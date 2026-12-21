@@ -5,6 +5,7 @@ import { type CollectFailure, useApp } from "../../app/context"
 import { useLive } from "../../app/live"
 import { exitKey, useExitStatus, useExits, useExitViews } from "../../app/queries"
 import type { ExitStatus } from "../../data/stack-types"
+import { offersExits } from "../../data/capabilities"
 import { PAYEE_MESSAGES } from "../../data/errors"
 import { inputPrompt, parsePayee } from "../../data/parse"
 import type { ExitBody, ExitRow as ListedRow, ExitView } from "../../data/ports"
@@ -25,7 +26,7 @@ import {
 } from "../../ui"
 import { CollectAll } from "./CollectAll"
 import { afterRetry, collectHandoff, collectMessage, failureOf, pendingOf, REFRESH_FIRST, unconfirmed, unread } from "./collect"
-import { type CollectFrom, CollectReview, TxHashes } from "./CollectReview"
+import { type CollectFrom, CollectReview, cannotCollect, TxHashes } from "./CollectReview"
 
 const STATUS: Record<ExitStatus, { text: string; tone: Tone; note: string }> = {
 	proving: {
@@ -99,13 +100,27 @@ function CollectFailed({ failed }: { failed: Failed }) {
 	)
 }
 
+/** A proving exit's note on a page that cannot collect: true before its proof, unlike the ready button's reason. */
+export const PROVING_UNCOLLECTABLE =
+	"Your exit is kept and nothing is lost, but this page can't collect exits. Once its epoch is proven, collect it from a version of this page that offers withdrawals."
+
+/**
+ * A row's note, `null` for none. Where the page cannot collect, a ready exit's button carries the reason and a proving
+ * one, with no button, says it in place of the promise to collect.
+ */
+function noteOf(status: ExitStatus, fromDemo: boolean, closed: string | undefined): string | null {
+	if (status === "ready") return closed ? null : fromDemo ? DEMO_COLLECT_NOTE : STATUS.ready.note
+	return status === "proving" && closed ? PROVING_UNCOLLECTABLE : STATUS[status].note
+}
+
 function ReadExit({ view }: { view: ExitView }) {
 	const { source, live } = useApp()
 	const { state, collect, earlier, unread: unreadEarlier } = useCollect(view)
 	const [reviewing, setReviewing] = useState(false)
 	const s = STATUS[view.status]
 	const fromDemo = useLive(live).demo && source.l1.demo !== undefined
-	const note = view.status === "ready" && fromDemo ? DEMO_COLLECT_NOTE : s.note
+	const closed = cannotCollect(source.deployment)
+	const note = noteOf(view.status, fromDemo, closed)
 	const collecting = view.status === "ready" && state.kind === "collecting"
 	return (
 		<ExitItem body={view.ticket} rowKey={exitKey(view)} status={view.status} badge={<StateBadge tone={s.tone}>{s.text}</StateBadge>}>
@@ -115,9 +130,9 @@ function ReadExit({ view }: { view: ExitView }) {
 				</Callout>
 			) : (
 				<>
-					<p className="text-xs text-ink-3">{note}</p>
+					{note === null ? null : <p className="text-xs text-ink-3">{note}</p>}
 					{view.status === "ready" ? (
-						<ActionButton variant="primary" onClick={() => setReviewing(true)}>
+						<ActionButton variant="primary" disabledReason={closed} onClick={() => setReviewing(true)}>
 							Collect on Ethereum
 						</ActionButton>
 					) : null}
@@ -233,7 +248,11 @@ export function ExitsScreen() {
 		<Panel
 			data-testid="exits-screen"
 			title="Exits"
-			subtitle="Leaving to Ethereum takes two steps: the exit on Aztec, then collecting it on Ethereum."
+			subtitle={
+				!offersExits(source.deployment)
+					? "This page offers no withdrawals to Ethereum. Exits made elsewhere that pay you show here."
+					: "Leaving to Ethereum takes two steps: the exit on Aztec, then collecting it on Ethereum."
+			}
 		>
 			<div className="grid gap-3">
 				{all.length === 0 ? (
@@ -255,7 +274,11 @@ export function ExitsScreen() {
 					</Loading>
 				) : null}
 				{all.length > 0 && !exits.pending && exits.failed.length === 0 && exits.rows.length === 0 ? (
-					<EmptyState title="No exits yet">Exits you start from a label or your public balance show here.</EmptyState>
+					<EmptyState title="No exits yet">
+						{!offersExits(source.deployment)
+							? "Exits that pay you or a payee you look up show here."
+							: "Exits you start from a label or your public balance show here."}
+					</EmptyState>
 				) : null}
 				<CollectAll views={views} />
 				{exits.rows.length > 0 ? (

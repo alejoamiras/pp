@@ -15,6 +15,7 @@ import {
 	useFactsOf,
 	useRecipient,
 	useSendClosed,
+	unshieldDone,
 	useSpendCap,
 } from "./shared"
 
@@ -79,7 +80,7 @@ export function LabelSendDialog({ account, balance, onClose }: Props) {
 
 /** Moves part of a label's balance to the account's public balance, which carries no label. */
 export function UnshieldDialog({ account, balance, onClose }: Props) {
-	const { aztec, live } = useApp()
+	const { aztec, live, source } = useApp()
 	const spend = useSpendCap(account, balance)
 	const amount = useAmount(spend.max)
 	const act = useAction(account)
@@ -100,7 +101,7 @@ export function UnshieldDialog({ account, balance, onClose }: Props) {
 			action="unshield"
 			state={act.state}
 			onClose={onClose}
-			done="Unshielded. The amount is in your public balance; withdraw it to Ethereum from there."
+			done={unshieldDone(source.deployment)}
 		>
 			<LabelChip label={balance.label} />
 			<AmountField field={amount} />

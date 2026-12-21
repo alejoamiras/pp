@@ -11,7 +11,7 @@ import { ActionButton, Amount, Callout, Facts, LabelChip, Modal, StateBadge, sho
 import { SwitchNetwork } from "../connect/SwitchNetwork"
 import { collectMessage, REFRESH_FIRST, unconfirmed } from "./collect"
 import { type BatchEnd, collectable, collectableByPayee, paidOut, runCollectAll, type TicketResult } from "./collect-batch"
-import { type CollectFrom, DEMO_NOTE, LinkNote, OwnerBlock, refusal, sameAddress } from "./CollectReview"
+import { type CollectFrom, cannotCollect, DEMO_NOTE, LinkNote, OwnerBlock, refusal, sameAddress } from "./CollectReview"
 
 type Phase =
 	| { kind: "review" }
@@ -300,6 +300,7 @@ export function CollectAll({ views }: { views: readonly ExitView[] }) {
 							variant="primary"
 							data-testid="collect-all"
 							data-payee={payee}
+							disabledReason={cannotCollect(source.deployment)}
 							onClick={() => reopen(vs.slice(0, limit))}
 						>
 							{vs.length > limit ? `Collect ${limit} of ${vs.length}` : `Collect all ${vs.length}`} paying{" "}
