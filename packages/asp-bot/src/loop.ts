@@ -578,9 +578,9 @@ export class Poster {
 	 * observation: a set held from an earlier tick is not, and a stopping bot signs nothing. The birth list is the
 	 * registry's at the tip, so a birth reaches a signature once the registry holds it. A pending judgment does not
 	 * prevent signing a pool change when the registered birth list matches the signer's cached registry, posted, or
-	 * last-built list, or a snapshot the bot holds, or when the registered birth root is zero. With no list for the
-	 * registry's birth root in hand, it signs nothing. Without `scan`, it answers `false`, having done nothing, when only
-	 * the scan could name the registry's births.
+	 * last-built list, or when the registered birth root is zero. With no list for the registry's birth root in hand, it
+	 * signs nothing. Without `scan`, it answers `false`, having done nothing, when only the scan could name the
+	 * registry's births.
 	 */
 	private async sign(tip: AztecTip, record: RootRecord, at: ListAt, scan: Scan | null): Promise<boolean> {
 		const signer = this.opts.signer
@@ -603,8 +603,8 @@ export class Poster {
 
 	/**
 	 * The birth list `record` names: empty under a zero root, else one this process holds at the record's root and
-	 * length (the registry's it last held, the one it last posted, the one it last built, a snapshot it holds, or the
-	 * scan's), else `null`, as after a restart with other tokens configured.
+	 * length (the registry's it last held, the one it last posted, the one it last built, or the scan's), else `null`, as
+	 * after a restart with other tokens configured.
 	 */
 	private registryBirths(record: RootRecord, scan: Scan | null): readonly bigint[] | null {
 		if (record.birthRoot === 0n) {
@@ -622,9 +622,7 @@ export class Poster {
 		else if (posted && names(posted.lists.birth, () => posted.birthRoot)) leaves = posted.lists.birth
 		// Before the scan's check, which rebuilds the memo.
 		else if (built && names(built.leaves, () => built.root)) leaves = built.leaves
-		// A body it holds, as when another account reposts lists this process posted before its last post.
-		else leaves = this.book.birthLeaves(record.birthRoot, record.birthSize) ?? null
-		if (!leaves && scan?.leaves && names(scan.leaves, () => this.birthRoot(scan.leaves ?? []))) leaves = scan.leaves
+		else if (scan?.leaves && names(scan.leaves, () => this.birthRoot(scan.leaves ?? []))) leaves = scan.leaves
 		if (leaves) this.registryBirth = { leaves, root: record.birthRoot }
 		return leaves
 	}

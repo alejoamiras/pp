@@ -2120,33 +2120,6 @@ describe("record signing (D7 timed)", () => {
 		expect(t.signed.at(-1)?.lists).toEqual({ pool: set2, birth: births })
 	})
 
-	// Fails if a birth list counts only while it is the last this process posted or built: a snapshot it still holds
-	// names it too.
-	it("signs another account's repost of births it posted before its last post, from the snapshot it holds", async () => {
-		const t = signing()
-		expect((await t.bot.tick()).post).toBe(true)
-		const first = [aspLeaf(70n)]
-		t.ports.birthLeaves = async () => ({ leaves: first, counts: NO_BIRTHS })
-		t.s.aztecTime += 30n
-		expect((await t.bot.tick()).post).toBe(true)
-		const later = [aspLeaf(70n), aspLeaf(71n)].sort((a, b) => (a < b ? -1 : 1))
-		t.ports.birthLeaves = async () => ({ leaves: later, counts: NO_BIRTHS })
-		t.s.aztecTime += 30n
-		expect((await t.bot.tick()).post).toBe(true)
-		// A tick on the landed record: every list it keeps for signing is now the later one.
-		t.s.aztecTime += 30n
-		await t.bot.tick()
-		expect(t.signed.at(-1)?.lists.birth).toEqual(later)
-		// Another account takes the poster's role and reposts the first births; then the pool changes, and a birth is
-		// unjudged.
-		t.reset(0xbadn)
-		theirs(t, set1, first)
-		t.advance(root(set2), set2)
-		t.ports.birthLeaves = async () => ({ leaves: null, counts: { ...NO_BIRTHS, pending: 1 } })
-		expect(await t.bot.tick()).toEqual({ post: false, reason: "not_poster" })
-		expect(t.signed.at(-1)?.lists).toEqual({ pool: set2, birth: first })
-	})
-
 	// Fails if the birth list it built, held back by the cadence, counts for nothing once another account posts it.
 	it("signs over a birth list it built and held, once another account posts that list", async () => {
 		const t = signing(600n)
