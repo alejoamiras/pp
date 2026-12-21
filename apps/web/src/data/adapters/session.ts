@@ -243,12 +243,10 @@ async function recover(c: Ctx, recipient: AztecAddress): Promise<RecoveredView[]
 	})
 }
 
-/** The record a receipt belongs to: the journal names it, and the chain does when the journal could not. */
-async function viewOf(c: Ctx, receipt: BridgeReceipt, recipient: AztecAddress): Promise<BridgeRecordView> {
+/** The record a receipt belongs to: the journal names it, and the chain does when the journal could not; `undefined` when neither does. */
+async function viewOf(c: Ctx, receipt: BridgeReceipt, recipient: AztecAddress): Promise<BridgeRecordView | undefined> {
 	const mine = (v: BridgeRecordView) => v.nullifier === receipt.nullifier
-	const found = (await records(c)).find(mine) ?? (await recover(c, recipient)).find(mine)
-	if (!found) throw new BridgeFailure("RPC_INCONSISTENT")
-	return found
+	return (await records(c)).find(mine) ?? (await recover(c, recipient)).find(mine)
 }
 
 async function knownOrRead(c: Ctx, id: string): Promise<Known> {
@@ -279,7 +277,10 @@ async function submit(c: Ctx, p: Proved, a: Attempt, on: SubmitHooks, o?: { acce
 	const receipt = await c.client.submit(bound.spend, wallet, c.s, options).catch((err: unknown) => {
 		throw asPageError(err)
 	})
-	return viewOf(c, receipt, a.recipient)
+	// The receipt is a verified bridge event: a record not found, or not read, must not read as a step that sent nothing.
+	const view = await viewOf(c, receipt, a.recipient).catch(() => undefined)
+	if (!view) throw new BridgeFailure("MINED_UNREAD", { l1TxHash: receipt.l1TxHash })
+	return view
 }
 
 const oneRun = (a: Attempt, b: Attempt) =>
@@ -307,7 +308,7 @@ function outcomeOf(item: BatchItem, note: bigint, view: BridgeRecordView | undef
 	if (item.outcome === "bridged")
 		return view
 			? { note, outcome: "bridged", record: view }
-			: { note, outcome: "uncertain", code: "RPC_INCONSISTENT", l1TxHash: item.receipt.l1TxHash }
+			: { note, outcome: "uncertain", code: "MINED_UNREAD", l1TxHash: item.receipt.l1TxHash }
 	const { outcome, code, l1TxHash, stale, revert } = item
 	return {
 		note,

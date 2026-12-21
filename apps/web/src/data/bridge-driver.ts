@@ -499,8 +499,8 @@ async function priorOutcome(st: State, a: Attempt): Promise<BridgeEvent | null> 
 	}
 }
 
-/** bridge-core's answers about the note's earlier attempt rather than this run: they stay the stop. */
-const ABOUT_EARLIER: ReadonlySet<UiCode> = new Set(["UNCERTAIN", "IN_FLIGHT", "CONSUMED_ELSEWHERE"])
+/** bridge-core's answers about the note's earlier attempt rather than this run: they stay the stop. Before the handoff, `MINED_UNREAD` names an earlier success. */
+const ABOUT_EARLIER: ReadonlySet<UiCode> = new Set(["UNCERTAIN", "IN_FLIGHT", "CONSUMED_ELSEWHERE", "MINED_UNREAD"])
 
 type Failed = Extract<BridgeEvent, { type: "failed" }>
 
@@ -924,8 +924,9 @@ async function verifyPicks(st: State, attempts: readonly Attempt[], code: UiCode
 		attempts.map(async ({ note, recipient }): Promise<PickPatch> => {
 			try {
 				return afterThrow(st, await checkAttempt(st.deps.session, note, recipient), note, code)
-			} catch (err) {
-				return { note, state: "unconfirmed", code: codeOf(err) ?? "RPC_FAILED" }
+			} catch {
+				// The run may have sent this pick, and the read that would tell failed.
+				return { note, state: "unconfirmed", code: "UNCERTAIN" }
 			}
 		}),
 	)

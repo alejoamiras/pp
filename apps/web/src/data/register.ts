@@ -118,7 +118,12 @@ async function readStep(d: RegisterDeps, after: bigint | undefined): Promise<Reg
 /** The chain asking again for the call that just mined, or for a third call, stops the run. */
 function stopBefore(next: RegistrationCall, last: Mined | undefined, calls: number): Failed | null {
 	if (last?.fn !== next.function && calls < MAX_CALLS) return null
-	const again = last?.fn === next.function
-	const code: UiCode = again && last.replaced ? "REGISTRATION_REPLACED" : again && last.reverted ? "REVERTED" : "RPC_INCONSISTENT"
-	return { ok: false, code, ...(last ? { txHash: last.hash } : {}) }
+	return { ok: false, code: stopCode(last?.fn === next.function, last), ...(last ? { txHash: last.hash } : {}) }
+}
+
+function stopCode(again: boolean, last: Mined | undefined): UiCode {
+	if (again && last?.replaced) return "REGISTRATION_REPLACED"
+	if (again && last?.reverted) return "REVERTED"
+	// The chain still asks after this run's own call succeeded: what is missing is the read, not the send.
+	return last && !last.reverted && !last.replaced ? "MINED_UNREAD" : "RPC_INCONSISTENT"
 }

@@ -4,7 +4,7 @@ import { claimSet, groupBridges } from "./bridge-group"
 import { createBridgeDriver, createOutstanding, type LiveContext, READY_TOGETHER_MS } from "./bridge-driver"
 import { type BatchPick, type BatchRun, type BridgeEvent, type BridgeMachine, bridgeReducer, initialBridge } from "./bridge-machine"
 import { openOwnerSession } from "./chain"
-import { BridgeFailure } from "./errors"
+import { BridgeFailure, messageOf } from "./errors"
 import { createControl } from "./fixtures/control"
 import { fixtureL1, selectedAccount } from "./fixtures/l1"
 import { ACCOUNTS, L1_BLOCK_SECONDS, LABELS } from "./fixtures/seed"
@@ -323,6 +323,12 @@ describe("a bridge of several notes", () => {
 		await p.driver.checkPick(first, ACCOUNTS.aztec, p.dispatch, p.signal)
 		expect(p.picks()[0]?.state).toBe("unconfirmed")
 		expect(p.bridges()).toEqual(journal)
+		// A Check again whose read fails sent nothing itself, and says so of that step; the pick still shows its send.
+		vi.spyOn(p.session, "records").mockRejectedValueOnce(new BridgeFailure("RPC_FAILED"))
+		await p.driver.checkPick(first, ACCOUNTS.aztec, p.dispatch, p.signal)
+		expect(p.machine().notices.at(-1)).toEqual({ kind: "refused", code: "RPC_FAILED" })
+		expect(messageOf("RPC_FAILED")).toMatch(/this step sent nothing/)
+		expect(p.picks()[0]?.state).toBe("unconfirmed")
 
 		// The retry is today's: one Submit of the pick's note, at its amount, with the override.
 		const submit = vi.spyOn(p.session, "submit")
@@ -631,7 +637,7 @@ describe("a bridge of several notes", () => {
 		})
 		p.control.failNext("send", "REJECTED")
 		await p.bridge(160n * USDC)
-		expect(p.picks().map((x) => [x.state, x.code])).toEqual(Array(2).fill(["unconfirmed", "RPC_FAILED"]))
+		expect(p.picks().map((x) => [x.state, x.code])).toEqual(Array(2).fill(["unconfirmed", "UNCERTAIN"]))
 	})
 
 	test("a batch claim and a batch send never overlap: Send the rest waits while a chunk is out, a chunk while a run is under way", async () => {

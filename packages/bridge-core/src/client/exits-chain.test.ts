@@ -1193,7 +1193,7 @@ describe("settle", () => {
 	})
 
 	it.each([
-		["success", "RPC_INCONSISTENT"],
+		["success", "MINED_UNREAD"],
 		["reverted", "REVERTED"],
 	])("reads its own receipt with status %s and no ExitSettled as %s, keeping the hash", async (receiptStatus, code) => {
 		const { c, state, reader, l1, writeContract } = await world()

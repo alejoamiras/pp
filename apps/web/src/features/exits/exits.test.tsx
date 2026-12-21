@@ -116,8 +116,8 @@ describe("exits", () => {
 	test.each([
 		["UNCERTAIN", undefined, "Not confirmed", /could not confirm whether your collect went out\. Refresh before collecting again/],
 		["UNCERTAIN", L1_TX, "Not confirmed", /from another account it also shows that account next to the payee/],
-		["RPC_INCONSISTENT", L1_TX, "Not confirmed", /inconsistent answers/],
-		["RPC_FAILED", undefined, "Not collected", /^A network request failed\. Try again\.$/],
+		["MINED_UNREAD", L1_TX, "Not confirmed", /went through, but the page could not read its result yet\. Don't send it again/],
+		["RPC_FAILED", undefined, "Not collected", /^A network request failed, and this step sent nothing\. Try again\.$/],
 		["REVERTED", L1_TX, "Not collected", /reverted on Ethereum and paid nothing/],
 	] as const)(
 		"a collect that ends %s with hash %s is titled %s, keeps its hash and is worded for the exit",

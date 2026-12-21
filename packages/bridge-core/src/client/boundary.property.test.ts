@@ -45,6 +45,7 @@ const CODES = keys({
 	NO_EXACT_CHUNKS: 0,
 	RPC_FAILED: 0,
 	RPC_INCONSISTENT: 0,
+	MINED_UNREAD: 0,
 } satisfies Record<BridgeClientErrorCode, 0>)
 const CHECKS = keys({
 	shape: 0,

@@ -157,7 +157,7 @@ describe("registerOwner", () => {
 		[
 			"a mined call the chain still asks for",
 			{ wallets: ["mine-nothing"] as Wallet[] },
-			{ code: "RPC_INCONSISTENT", txHash: hash(1) },
+			{ code: "MINED_UNREAD", txHash: hash(1) },
 			["setAuthPolicy"],
 		],
 		["an owner with no ETH, before any send", { eth: [0n] }, { code: "REGISTER_NO_ETH", at: 10n }, []],
@@ -171,6 +171,13 @@ describe("registerOwner", () => {
 		const w = world({ wallets: [], ...o })
 		expect(await w.run()).toStrictEqual({ ok: false, ...failure })
 		expect(w.asked).toEqual(asked)
+	})
+
+	it("a retry after a read failed past a mined call reads the chain's step first and resends nothing that mined", async () => {
+		const w = world({ wallets: [], stepFailsAt: 2 })
+		expect(await w.run()).toEqual({ ok: false, code: "RPC_FAILED", done: hash(1) })
+		expect(await w.run()).toEqual({ ok: true })
+		expect(w.asked).toEqual(["setAuthPolicy", "setViewingKey"])
 	})
 
 	it("reads the balance before each send, the second no earlier than the first receipt, and sends anyway when it fails", async () => {
@@ -203,9 +210,10 @@ describe("registerOwner", () => {
 	)
 
 	it.each([
-		["replaced", "speed-up", REPLACEMENT],
-		["reverted", "revert", hash(2)],
-	] as const)("reads a third call asked for as inconsistent, the second %s", async (_, second, txHash) => {
+		["replaced", "speed-up", REPLACEMENT, "RPC_INCONSISTENT"],
+		["reverted", "revert", hash(2), "RPC_INCONSISTENT"],
+		["mined", "send", hash(2), "MINED_UNREAD"],
+	] as const)("reads a third call asked for, the second %s, as %s", async (_, second, txHash, code) => {
 		const w = world({ wallets: ["send", second] })
 		// At the second receipt, a reorg drops the first call.
 		w.afterReceipt.push(() =>
@@ -213,7 +221,7 @@ describe("registerOwner", () => {
 				w.chain.auth = false
 			}),
 		)
-		expect(await w.run()).toEqual({ ok: false, code: "RPC_INCONSISTENT", txHash, done: hash(1) })
+		expect(await w.run()).toEqual({ ok: false, code, txHash, done: hash(1) })
 	})
 
 	it.each([

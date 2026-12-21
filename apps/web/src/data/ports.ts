@@ -319,7 +319,8 @@ export interface Session {
 	 * attempt of the note decides first: `IN_FLIGHT` while its transaction is pending at the RPC, and
 	 * `UNCERTAIN` while it has no hash or one the RPC does not know, unless `acceptUncertain`, which every
 	 * later submit needs again until the chain shows the bridge. A wallet refusal before broadcast (4001)
-	 * leaves the journal as it was. @throws BridgeClientError
+	 * leaves the journal as it was. @throws BridgeClientError; `MINED_UNREAD` with `l1TxHash` once a
+	 * transaction of the note went through but its record could not be read
 	 */
 	submit(p: Proved, a: Attempt, on: SubmitHooks, o?: { acceptUncertain?: true }): Promise<BridgeRecordView>
 	waitClaimable(id: string, signal: AbortSignal): Promise<void>

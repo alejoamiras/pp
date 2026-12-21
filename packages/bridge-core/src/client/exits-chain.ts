@@ -700,8 +700,9 @@ async function sendSettle(c: ExitContext, l1: WalletClient, account: Account, t:
  * states what that is taken to prove), and with viem's class as source, or `CHAIN_MISMATCH`, for a send
  * that went nowhere (`neverSent`); `EXIT_NOT_READY` while no Outbox root covers it; `TICKET_NOT_FOUND`;
  * `UNCERTAIN` with `l1TxHash` when the send has no receipt in time or the event read after it fails, and
- * without one when the wallet's send fails any other way; `REVERTED`; `COSIGNER_MISSING` when a send is
- * needed and the context has no cosigner
+ * without one when the wallet's send fails any other way; `MINED_UNREAD` with `l1TxHash` when the send
+ * mined with success but no `ExitSettled` was read; `REVERTED`; `COSIGNER_MISSING` when a send is needed
+ * and the context has no cosigner
  */
 export async function settle(c: ExitContext, t: ExitTicket, l1: WalletClient): Promise<Hash> {
 	const account = await settlingAccount(c, l1)
@@ -715,6 +716,6 @@ export async function settle(c: ExitContext, t: ExitTicket, l1: WalletClient): P
 		// A receipt for another hash is the wallet's replacement of this send: what mined is not ours to judge.
 		const own = receipt?.transactionHash.toLowerCase() === hash.toLowerCase()
 		if (!receipt || !own || settled === undefined) throw new BridgeClientError("UNCERTAIN", { l1TxHash: hash })
-		throw new BridgeClientError(receipt.status === "success" ? "RPC_INCONSISTENT" : "REVERTED", { l1TxHash: hash })
+		throw new BridgeClientError(receipt.status === "success" ? "MINED_UNREAD" : "REVERTED", { l1TxHash: hash })
 	})
 }
