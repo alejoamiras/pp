@@ -62,10 +62,12 @@ async function laterContext(
 		portals: [{ asset: m.pool.asset, portal: u.block.portal, l2Token: u.block.token }],
 		hub: u.block.hub,
 		registry: u.block.registry,
+		registryArgs: u.block.registryArgs,
 		expected: {
 			guardian,
 			pool: m.pool.poolVault,
 			teeRegistry: u.expected.teeRegistry,
+			asp: LOCAL_ASP,
 			rollup: {
 				l1Registry: info.l1ContractAddresses.registryAddress.toString() as Address,
 				rollup: info.l1ContractAddresses.rollupAddress.toString() as Address,

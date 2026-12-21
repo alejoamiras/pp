@@ -196,7 +196,7 @@ async function world(): Promise<World> {
 		hub: ids.hub,
 		registry: REGISTRY,
 		registryArgs: REGISTRY_ARGS,
-		expected: { guardian: GUARDIAN, pool: a(0x9001), rollup: ROLLUP, registryRoles: ROLES },
+		expected: { guardian: GUARDIAN, pool: a(0x9001), rollup: ROLLUP, registryRoles: ROLES, asp: ASP },
 	}
 	return { ctx, l1Reads, code, storage, classes, inits, head, pins }
 }
@@ -231,7 +231,7 @@ describe("checkBeforeOpen", () => {
 		await expect(checkBeforeOpen(node.ctx)).rejects.toEqual(refusedAt(/node\.l1ChainId/))
 	})
 
-	it("refuses no portals, a zero registry with roles, other roles, another registry class and a pending owner", async () => {
+	it("refuses no portals, a zero registry with roles, a record or a pair, other roles, another registry class and a pending owner", async () => {
 		const none = await world()
 		await expect(checkBeforeOpen({ ...none.ctx, portals: [] })).rejects.toEqual(refusedAt(/portals/))
 
@@ -247,7 +247,13 @@ describe("checkBeforeOpen", () => {
 		const zeroCtx = { ...zero.ctx, hub: zeroHub as Hex, registry: w(0) }
 		await expect(checkBeforeOpen(zeroCtx)).rejects.toEqual(refusedAt(/^registry$/))
 		const { registryRoles: _, ...noRoles } = zeroCtx.expected
-		await expect(checkBeforeOpen({ ...zeroCtx, expected: noRoles })).resolves.toBeUndefined()
+		const { asp: __, ...bare } = noRoles
+		await expect(checkBeforeOpen({ ...zeroCtx, registryArgs: undefined, expected: bare })).resolves.toBeUndefined()
+		for (const named of [
+			{ registryArgs: REGISTRY_ARGS, expected: bare },
+			{ registryArgs: undefined, expected: { ...bare, asp: ASP } },
+		])
+			await expect(checkBeforeOpen({ ...zeroCtx, ...named })).rejects.toEqual(refusedAt(/^registry$/))
 
 		const rotated = await world()
 		rotated.ctx.expected.registryRoles = { ...ROLES, poster: w(0xbad) }
@@ -272,10 +278,14 @@ describe("checkBeforeOpen", () => {
 		const beforeAsp = await world()
 		beforeAsp.ctx.registryArgs = ROLES
 		await expect(checkBeforeOpen(beforeAsp.ctx)).rejects.toEqual(refusedAt(/^registry args$/))
-		const unrecorded = await world()
-		unrecorded.ctx.registryArgs = undefined
-		unrecorded.ctx.expected.asp = ASP
-		await expect(checkBeforeOpen(unrecorded.ctx)).rejects.toEqual(refusedAt(/^registry args$/))
+		for (const asp of [ASP, undefined]) {
+			const unrecorded = await world()
+			unrecorded.ctx.registryArgs = undefined
+			unrecorded.ctx.expected.asp = asp
+			await expect(checkBeforeOpen(unrecorded.ctx), `expected ${asp ? "a pair" : "none"}`).rejects.toEqual(
+				refusedAt(/^registry args$/),
+			)
+		}
 		for (const [asp, check] of [
 			[{ ...ASP, aspSigner: a(0xbad) }, /^registry ASP key$/],
 			[{ ...ASP, aspWindowSec: 901 }, /^registry ASP window$/],
@@ -986,12 +996,14 @@ describe("pauseEntries", () => {
 })
 
 describe("openDeployedEntries", () => {
-	it("refuses with nothing signed: no roles, a portal without its token, another account, another wallet chain", async () => {
+	it("refuses with nothing signed: no roles, no ASP pair, a portal without its token, another account, another wallet chain", async () => {
 		const base = (await world()).ctx
 		const { c, l1, guardian } = chainOf({ paused: true })
 		const ctx = { ...base, l1: { ...l1, ...base.l1 } as GuardianL1 }
 		const { registryRoles: _, ...noRoles } = ctx.expected
 		await expect(openDeployedEntries({ ...ctx, expected: noRoles }, guardian, FAST)).rejects.toEqual(refusedAt(/registryRoles/))
+		const { asp: __, ...noAsp } = ctx.expected
+		await expect(openDeployedEntries({ ...ctx, expected: noAsp }, guardian, FAST)).rejects.toEqual(refusedAt(/^asp$/))
 		await expect(openDeployedEntries({ ...ctx, portals: [{ asset: ASSET, portal: PORTAL }] }, guardian, FAST)).rejects.toEqual(
 			refusedAt(/portals/),
 		)

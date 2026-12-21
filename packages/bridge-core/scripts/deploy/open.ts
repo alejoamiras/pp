@@ -80,8 +80,11 @@ export interface OpenContext {
 	hub: Hex
 	/** The ASP registry the hub passes to its tokens, as an Aztec address hex. */
 	registry: Hex
-	/** The registry's constructor arguments the deploy recorded, from which every validity link derives it. */
-	registryArgs?: RecordedRegistryArgs | undefined
+	/**
+	 * The registry's constructor arguments the deploy recorded, from which every validity link derives it; a non-zero
+	 * registry without them is refused.
+	 */
+	registryArgs: RecordedRegistryArgs | undefined
 	expected: {
 		guardian: Address
 		pool: Address
@@ -200,13 +203,13 @@ async function checkRegistryArgs(c: OpenContext, deployed: Awaited<ReturnType<Op
 async function checkRegistry(c: OpenContext, registryClassId: string): Promise<void> {
 	const roles = c.expected.registryRoles
 	if (c.registry.toLowerCase() === NO_ASP_REGISTRY) {
-		if (roles) throw new OpenRefusedError("registry", "the zero registry runs no checked spends")
+		if (roles || c.registryArgs || c.expected.asp) throw new OpenRefusedError("registry", "the zero registry runs no checked spends")
 		return
 	}
 	const deployed = await c.node.getContract(AztecAddress.fromStringUnsafe(c.registry))
 	same("registry class", deployed?.currentContractClassId, registryClassId)
 	await checkLocked(c, "registry class lock", c.registry)
-	if (c.registryArgs || c.expected.asp) await checkRegistryArgs(c, deployed)
+	await checkRegistryArgs(c, deployed)
 	if (!roles) return
 	same("registry.admin", await readRole(c, "admin"), roles.admin)
 	same("registry.poster", await readRole(c, "poster"), roles.poster)
@@ -219,9 +222,10 @@ async function checkRegistry(c: OpenContext, registryClassId: string): Promise<v
  * and implementation binding (the implementation is the factory's nonce-1 CREATE), its rollup and
  * enclave registry included, and every portal; the hub address recomputed from its constructor
  * arguments, its v1 class and its class-update lock; each given L2 token's binding, the portal the hub records for
- * it, and its published class; the registry's class, its class-update lock and, when given, its recorded arguments
- * (they initialize it and carry the expected ASP key and window) and its roles; no pending owner; and that head still
- * canonical. Every L1 read is at one head's hash.
+ * it, and its published class; a non-zero registry's class, its class-update lock, its recorded arguments (they hold
+ * the ASP key and window, initialize it, and carry the expected pair when given) and, when given, its roles, while the
+ * zero registry has no roles, record or pair; no pending owner; and that head still canonical. Every L1 read is at one
+ * head's hash.
  * @throws OpenRefusedError, BindingMismatchError or LegacyHubError; a failed read rejects with its own error.
  */
 export async function checkBeforeOpen(c: OpenContext): Promise<void> {
@@ -390,7 +394,7 @@ async function pausedAt(l1: OpenL1, factory: Address, blockHash?: Hash): Promise
 }
 
 /**
- * The later-process open. Refuses before any write unless `expected.registryRoles` is set, every
+ * The later-process open. Refuses before any write unless `expected.registryRoles` and `expected.asp` are set, every
  * portal names its L2 token, the reader's, the wallet's and the node's L1 chain ids all equal
  * `c.chainId`, the account is the expected guardian, and {@link checkBeforeOpen} passes. Signs, runs
  * {@link checkStillOpenable}, reports the hash and nonce, then broadcasts; requires its own receipt,
@@ -405,6 +409,7 @@ export async function openDeployedEntries(
 ): Promise<Hash> {
 	const l1 = c.l1
 	if (!c.expected.registryRoles) throw new OpenRefusedError("registryRoles", "a later-process open checks the registry's roles")
+	if (!c.expected.asp) throw new OpenRefusedError("asp", "a later-process open checks the registry's ASP key and window")
 	if (c.portals.some((p) => !p.l2Token)) throw new OpenRefusedError("portals", "every portal must name its L2 token")
 	await assertGuardian(c.chainId, guardian, l1, c.expected.guardian)
 	await checkBeforeOpen(c)
