@@ -75,16 +75,19 @@ TXE_TMP=""
 # Tear down ONLY the server this script started, and only its TMPDIR. A run that reused a
 # caller-supplied port leaves that server alone; `pkill -f txe` would kill another agent's oracle
 # mid-suite. Every command tolerates failure: this also runs from the EXIT trap under `set -e`.
-# Only a job of this shell that still runs is signalled: a PID bash has already reaped may belong to another process.
-txe_running() { [ -n "$TXE_PID" ] && jobs -pr | grep -qx "$TXE_PID"; }
+# The server is this shell's only background job, so cleanup asks bash which of its jobs still run
+# rather than trusting TXE_PID: that also covers a signal between the launch and `$!`, and a PID bash
+# has already reaped, which may belong to another process by now.
 cleanup() {
-  if [ -n "$TXE_PID" ]; then
-    txe_running && { kill "$TXE_PID" 2>/dev/null || true; }
-    for _ in $(seq 1 50); do txe_running || break; sleep 0.1 || true; done
-    txe_running && { kill -KILL "$TXE_PID" 2>/dev/null || true; }
-    wait "$TXE_PID" 2>/dev/null || true
-    TXE_PID=""
+  local -a running
+  mapfile -t running < <(jobs -pr)
+  if [ "${#running[@]}" -gt 0 ]; then
+    kill "${running[@]}" 2>/dev/null || true
+    for _ in $(seq 1 50); do [ -n "$(jobs -pr)" ] || break; sleep 0.1 || true; done
+    mapfile -t running < <(jobs -pr)
+    [ "${#running[@]}" -eq 0 ] || kill -KILL "${running[@]}" 2>/dev/null || true
   fi
+  wait 2>/dev/null || true
   if [ -n "$TXE_TMP" ]; then
     rm -rf -- "$TXE_TMP" || true
     TXE_TMP=""
