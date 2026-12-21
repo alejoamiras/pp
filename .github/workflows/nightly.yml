@@ -524,6 +524,8 @@ jobs:
               - *base
               - 'enclave/measurements.json'
               - 'packages/pp-env/toolchain.json'
+              # The rehearsal builds pp-env's fixture contracts with forge.
+              - 'packages/pp-env/contracts/**'
               - *foundry
               - *libs
               - 'packages/testnet/**'

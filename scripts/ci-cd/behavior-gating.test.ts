@@ -198,7 +198,8 @@ function loadsOf(file: string): { next: string[]; unfollowed: string[] } {
 			else next.push(...hit)
 		}
 		for (const site of runtimeLoads(plainSource(file))) {
-			const url = /^url (\.\.?\/\S+)$/.exec(site)?.[1]
+			// A query (`?inline`, `?url`) asks a bundler for another form of the same file.
+			const url = /^url (\.\.?\/\S+)$/.exec(site)?.[1]?.replace(/\?.*$/, "")
 			const hit = url === undefined ? undefined : resolveFile(join(dirname(file), url))
 			if (hit !== undefined) next.push(hit)
 			else if (!RUNTIME_LOADS[file]?.includes(site)) unfollowed.push(`${file}: ${site}`)
@@ -211,6 +212,10 @@ function loadsOf(file: string): { next: string[]; unfollowed: string[] } {
 const LOADS = new Map<string, { next: string[]; unfollowed: string[] }>()
 
 const TSX = new Bun.Transpiler({ loader: "tsx" })
+/** A source file's code without its comments, where a runner's name is prose, not a command. */
+const TS = new Bun.Transpiler({ loader: "ts" })
+const codeOf = (file: string): string =>
+	(file.endsWith(".tsx") ? TSX : TS).transformSync(readFileSync(join(ROOT, file), "utf8").replace(/^#!.*/, ""))
 /** A source file as `runtimeLoads` parses it: no shebang, and JSX already compiled. */
 function plainSource(file: string): string {
 	const code = readFileSync(join(ROOT, file), "utf8").replace(/^#!.*/, "")
@@ -605,6 +610,10 @@ const RUNNERS: Record<string, (args: string) => Collection[]> = {
 	"packages/bridge-core/scripts/gen-remappings.ts": () => [walks("contracts/bridge/evm")],
 	// Forge over pp-env's own fixture contracts.
 	"packages/pp-env/scripts/forge-fixtures.ts": () => [walks("packages/pp-env")],
+	// The fetch, then forge over pp-env's fixture tree; the checkout is the commit pp-env's pins name.
+	"packages/pp-env/scripts/fetch.ts": () => [walks("packages/pp-env/contracts")],
+	// A rehearsal fetches through pp-env and builds the checkout it pins with forge.
+	"packages/testnet/scripts/rehearse.ts": () => [walks("packages/pp-env/contracts")],
 	// It prints where a pinned toolchain binary lives.
 	"packages/run-isolation/src/aztec-toolchain-cli.ts": () => [],
 }
@@ -629,6 +638,8 @@ function crateTree(dir: string, seen = new Set<string>()): Collection[] {
 	return [...own, ...deps.flatMap((dep) => crateTree(dep, seen))]
 }
 const NAMES_A_RUNNER = /\b(?:vitest|playwright|nargo|forge|halmos)\b|\bbun test\b/
+/** A runner as the head of a spawn's argument list: `[forge, "build"`, `spawn("forge"`, `"bun", "test"`. */
+const SPAWNS_A_RUNNER = /(?:\[|spawn(?:Sync)?\()\s*["'`]?(?:vitest|playwright|nargo|forge|halmos)\b["'`]?\s*,|"bun",\s*"test"/
 
 /** What a script a job hands to bun or bash collects, and, for a shell script, the scripts its own commands run. */
 function scriptRuns(path: string, args: string, depth: number): Runs {
@@ -640,7 +651,11 @@ function scriptRuns(path: string, args: string, depth: number): Runs {
 	const shell = path.endsWith(".sh") ? commandRuns(text, tree ?? ".", depth + 1) : { collections: [], entries: [] }
 	if (tree !== undefined) return { collections: [walks(tree), ...shell.collections], entries: shell.entries }
 	if (path.endsWith(".sh")) return shell
-	if (NAMES_A_RUNNER.test(text)) throw new Error(`${path} names a test runner: declare what it collects in RUNNERS`)
+	// A module the script imports may start the runner, as an argument list a spawn takes.
+	const starter = NAMES_A_RUNNER.test(text)
+		? path
+		: [...reach([path]).files].find((f) => SOURCE.test(f) && SPAWNS_A_RUNNER.test(codeOf(f)))
+	if (starter !== undefined) throw new Error(`${path} names a test runner (in ${starter}): declare what it collects in RUNNERS`)
 	return { collections: [], entries: [] }
 }
 
@@ -1943,23 +1958,30 @@ describe("narrowed gates", () => {
 	// A job reads more than the files it names: ShellCheck reads the nearest .shellcheckrc, Bun the bunfig.toml of the
 	// directory it runs in, and Vite copies every file under a public/ directory, whatever its name.
 	test("the gates start on the configs ShellCheck and Bun read and on every file Vite copies", () => {
-		// Every checkout applies the .gitattributes files, wherever they sit, so every gate starts on them.
+		// Every checkout applies the .gitattributes files, so every gate starts on one at the root and in each tree it
+		// names whole; a `!dir/**` drops only the ones under a directory none of that gate's jobs read.
 		const gates = FILTER_WORKFLOWS.flatMap((file) => {
 			const changes = workflow(file).jobs.changes
 			const filters = filtersOf(file)
-			const exprs = [
-				...Object.values(changes.outputs as Record<string, string>),
-				...(changes.steps as Step[]).map((step) => Object.values(step.env ?? {}).join(" ")),
-			]
+			const steps = changes.steps as Step[]
+			const outputs = Object.values(changes.outputs as Record<string, string>)
+			// A step whose env reads filter verdicts feeds one gate, so its verdicts are that gate's alone.
+			for (const step of steps.filter((st) => Object.values(st.env ?? {}).some((v) => v.includes("steps.filter.outputs."))))
+				expect(outputs.filter((o) => o.includes(`steps.${step.id}.outputs.`)).length, `${file}: step ${step.id}`).toBe(1)
+			const exprs = [...outputs, ...steps.map((step) => Object.values(step.env ?? {}).join(" "))]
 			return exprs
 				.map((e) => [...e.matchAll(/steps\.filter\.outputs\.([\w-]+)/g)].map((m) => m[1] ?? ""))
 				.filter((keys) => keys.length > 0)
-				.map((keys) => ({
-					gate: `${file}: ${keys.join(" | ")}`,
-					named: keys.some((k) => filters[k]?.includes("**/.gitattributes")),
-				}))
+				.map((keys) => {
+					const starts = (path: string) => keys.some((k) => gatedBy(filters[k] ?? [])(path))
+					const trees = keys.flatMap((k) =>
+						(filters[k] ?? []).flatMap((p) => /^([\w.-]+(?:\/[\w.-]+)*)\/\*\*$/.exec(p)?.[1] ?? []),
+					)
+					const missed = [".gitattributes", ...trees.map((t) => `${t}/.gitattributes`)].filter((path) => !starts(path))
+					return { gate: `${file}: ${keys.join(" | ")}`, missed }
+				})
 		})
-		expect(gates.filter((g) => !g.named).map((g) => g.gate)).toEqual([])
+		expect(gates.filter((g) => g.missed.length > 0)).toEqual([])
 		expect(gatedBy(filtersOf("actionlint.yml")["shell"] ?? [])("contracts/bridge/evm/scripts/.gitattributes")).toBe(true)
 		expect(gatedBy(filtersOf("actionlint.yml")["shell"] ?? [])("scripts/ci-cd/.shellcheckrc")).toBe(true)
 		const noir = gatedBy(filtersOf("bridge-contracts.yml")["noir"] ?? [])
@@ -1985,6 +2007,44 @@ describe("narrowed gates", () => {
 			"packages/pool-client bun test",
 		])
 		expect(() => commandRuns('bun run "$SCRIPT"', ".")).toThrow(/runs a script named by a shell variable/)
+		// A script that starts a runner only through a module it imports must still be declared.
+		const fetch = "packages/pp-env/scripts/fetch.ts"
+		const declared = RUNNERS[fetch]
+		Reflect.deleteProperty(RUNNERS, fetch)
+		try {
+			expect(() => scriptRuns(fetch, "", 0)).toThrow(/names a test runner \(in packages\/pp-env\/src\/env\//)
+		} finally {
+			if (declared !== undefined) RUNNERS[fetch] = declared
+		}
+	})
+
+	// The walk cannot follow a load built at run time: a spawn, `import(x)`, a computed `new URL`, a directory a path
+	// is joined onto. Counted per workspace over the files a PR gate reads, a new one moves the count, so it is read by
+	// hand, and its target gated, before the count follows.
+	test("a gated file gains no load the walk cannot follow without this count moving", () => {
+		const verdicts = FILTER_WORKFLOWS.flatMap((wf) => Object.values(filtersOf(wf))).map(gatedBy)
+		const counts: Record<string, number> = {}
+		for (const file of allWalkable().filter((f) => SOURCE.test(f) && verdicts.some((v) => v(f)))) {
+			const key = workspaceOf(file) ?? file
+			counts[key] = (counts[key] ?? 0) + loadsOf(file).unfollowed.length
+		}
+		const nonzero = Object.fromEntries(Object.entries(counts).filter(([, n]) => n > 0))
+		expect(nonzero, "a load the guard cannot see changed: gate what it reads, then set the count").toEqual({
+			"apps/web": 153,
+			"packages/asp-bot": 7,
+			"packages/bridge-core": 45,
+			"packages/bridge-spec": 7,
+			"packages/e2e-kit": 19,
+			"packages/label-paths": 3,
+			"packages/local-stack": 5,
+			"packages/pool-client": 14,
+			"packages/pp-env": 47,
+			"packages/run-isolation": 3,
+			"packages/sepolia-fork": 142,
+			"packages/tee-enclave": 6,
+			"packages/tee-policy": 9,
+			"packages/testnet": 275,
+		})
 	})
 
 	// The guard reads globs, flags and configs in the forms the repository writes them; any other form fails it by name.
