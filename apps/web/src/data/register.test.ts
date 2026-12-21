@@ -94,6 +94,8 @@ function world(o: {
 }
 
 const hash = (i: number) => `0x${i.toString(16).padStart(64, "0")}`
+/** `done` for a call of the run that set its key under its own hash. */
+const own = (i: number) => ({ hash: hash(i), replaced: false })
 
 describe("registerOwner", () => {
 	it("sends the two calls in order, reading each next step at the last receipt's block", async () => {
@@ -115,13 +117,13 @@ describe("registerOwner", () => {
 		[
 			"a declined second step, naming the first that mined",
 			{ wallets: ["send", "reject"] as Wallet[] },
-			{ code: "WALLET_REJECTED", done: hash(1) },
+			{ code: "WALLET_REJECTED", done: own(1) },
 			["setAuthPolicy", "setViewingKey"],
 		],
 		[
-			"a declined second step after a sped-up first, naming the replacement that mined",
+			"a declined second step after a sped-up first, naming the replacement that mined as one",
 			{ wallets: ["speed-up", "reject"] as Wallet[] },
-			{ code: "WALLET_REJECTED", done: REPLACEMENT },
+			{ code: "WALLET_REJECTED", done: { hash: REPLACEMENT, replaced: true } },
 			["setAuthPolicy", "setViewingKey"],
 		],
 		[
@@ -145,13 +147,13 @@ describe("registerOwner", () => {
 		[
 			"a refusal of its own after the first receipt, kept as it came",
 			{ stepFailsAt: 2, stepFailsWith: "KEYS_REGISTERED_ELSEWHERE" as UiCode },
-			{ code: "KEYS_REGISTERED_ELSEWHERE", done: hash(1) },
+			{ code: "KEYS_REGISTERED_ELSEWHERE", done: own(1) },
 			["setAuthPolicy"],
 		],
 		[
 			"a read failing after a mined second call, naming that call and the first",
 			{ stepFailsAt: 3 },
-			{ code: "MINED_UNREAD", txHash: hash(2), done: hash(1) },
+			{ code: "MINED_UNREAD", txHash: hash(2), done: own(1) },
 			["setAuthPolicy", "setViewingKey"],
 		],
 		[
@@ -183,7 +185,7 @@ describe("registerOwner", () => {
 		[
 			"a read failing after a reverted second call, naming it as unread and the first as done",
 			{ wallets: ["send", "revert"] as Wallet[], stepFailsAt: 3 },
-			{ code: "REGISTRATION_UNREAD", txHash: hash(2), done: hash(1) },
+			{ code: "REGISTRATION_UNREAD", txHash: hash(2), done: own(1) },
 			["setAuthPolicy", "setViewingKey"],
 		],
 		[
@@ -227,7 +229,7 @@ describe("registerOwner", () => {
 		[
 			"an owner left with no ETH by its first call, naming that call",
 			{ eth: [1n, 0n] },
-			{ code: "REGISTER_NO_ETH", done: hash(1), at: 11n },
+			{ code: "REGISTER_NO_ETH", done: own(1), at: 11n },
 			["setAuthPolicy"],
 		],
 	] as const)("stops on %s", async (_, o, failure, asked) => {
@@ -255,7 +257,7 @@ describe("registerOwner", () => {
 		w.afterReceipt.push(() => {
 			w.ctx.now = { ...w.ctx.now, account: OTHER }
 		})
-		expect(await w.run()).toEqual({ ok: false, code: "CONTEXT_CHANGED", done: hash(1) })
+		expect(await w.run()).toEqual({ ok: false, code: "CONTEXT_CHANGED", done: own(1) })
 		expect(w.asked).toEqual(["setAuthPolicy"])
 		expect(w.chain).toMatchObject({ auth: true, viewing: false })
 	})
@@ -267,10 +269,20 @@ describe("registerOwner", () => {
 			w.afterReceipt.push(() => {
 				w.ctx.now = { ...w.ctx.now, owner }
 			})
-			expect(await w.run()).toEqual({ ok: false, code: "CONTEXT_CHANGED", done: hash(1) })
+			expect(await w.run()).toEqual({ ok: false, code: "CONTEXT_CHANGED", done: own(1) })
 			expect(w.asked).toEqual(["setAuthPolicy"])
 		},
 	)
+
+	it.each([
+		["the second call again, once it reverted", "revert", hash(2)],
+		["the second call again, once it mined", "mine-nothing", hash(2)],
+		["the second call again, once the wallet replaced it", "cancel", REPLACEMENT],
+	] as const)("reads a third call asked for as stalled: %s", async (_, second, txHash) => {
+		const w = world({ wallets: ["send", second] })
+		expect(await w.run()).toStrictEqual({ ok: false, code: "REGISTRATION_STALLED", txHash, done: own(1) })
+		expect(w.asked).toEqual(["setAuthPolicy", "setViewingKey"])
+	})
 
 	it.each([
 		["replaced", "speed-up", REPLACEMENT, "REGISTRATION_STALLED"],
@@ -284,7 +296,7 @@ describe("registerOwner", () => {
 				w.chain.auth = false
 			}),
 		)
-		expect(await w.run()).toEqual({ ok: false, code, txHash, done: hash(1) })
+		expect(await w.run()).toEqual({ ok: false, code, txHash, done: own(1) })
 	})
 
 	it.each([
@@ -306,7 +318,7 @@ describe("registerOwner", () => {
 		dropped.afterReceipt.push(() => {
 			dropped.ctx.now = { ...dropped.ctx.now, demo: false }
 		})
-		expect(await dropped.run()).toEqual({ ok: false, code: "CONTEXT_CHANGED", done: hash(1) })
+		expect(await dropped.run()).toEqual({ ok: false, code: "CONTEXT_CHANGED", done: own(1) })
 	})
 
 	it("names a reverted call that the chain moved past as an earlier transaction, never as done", async () => {
@@ -315,6 +327,14 @@ describe("registerOwner", () => {
 			w.chain.auth = true
 		})
 		expect(await w.run()).toStrictEqual({ ok: false, code: "WALLET_REJECTED", earlier: { hash: hash(1), replaced: false } })
+	})
+
+	it("names a cancelled call the chain moved past as a replacement, never as the transaction that set its key", async () => {
+		const w = world({ wallets: ["cancel", "reject"] })
+		w.afterReceipt.push(() => {
+			w.chain.auth = true
+		})
+		expect(await w.run()).toStrictEqual({ ok: false, code: "WALLET_REJECTED", done: { hash: REPLACEMENT, replaced: true } })
 	})
 
 	it("goes on from a call the wallet sped up, under the replacement's hash", async () => {

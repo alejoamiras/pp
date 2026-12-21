@@ -992,10 +992,12 @@ describe("registration through the stack session", () => {
 	 */
 	function registering(
 		o: {
-			onSend?: () => unknown
+			onSend?: (from: Address) => unknown
 			chainId?: number
-			step?: (after?: bigint) => Promise<unknown>
+			step?: (after: bigint | undefined, owner: Address) => Promise<unknown>
 			mined?: unknown
+			/** The receipt each hash asked for answers with: its block and sender. */
+			receipts?: Record<Hash, { blockNumber: bigint; from: Address }>
 			chainRead?: Promise<void>
 		} = {},
 	) {
@@ -1005,18 +1007,23 @@ describe("registration through the stack session", () => {
 				if (method === "eth_chainId")
 					return o.chainRead?.then(() => `0x${(o.chainId ?? 31337).toString(16)}`) ?? `0x${(o.chainId ?? 31337).toString(16)}`
 				if (method !== "eth_sendTransaction" && method !== "wallet_sendTransaction") throw new Error(`${method} unexpected`)
-				sends.push({ method, from: (params as [{ from: unknown }])[0].from })
-				return (o.onSend ?? (() => TX))()
+				const from = (params as [{ from: Address }])[0].from
+				sends.push({ method, from })
+				return (o.onSend ?? (() => TX))(from)
 			},
 		}
 		const step = o.step ?? (async () => ({ status: "send", call: call(OWNER) }))
-		const open = (async () => ({ l1Address: OWNER, pool: { registrationStep: step } })) as unknown as typeof openBridgeSession
+		const open = (async ({ l1Address }: { l1Address: Address }) => ({
+			l1Address,
+			pool: { registrationStep: (after?: bigint) => step(after, l1Address) },
+		})) as unknown as typeof openBridgeSession
 		const reads = {
-			waitForTransactionReceipt: async () => ({
+			waitForTransactionReceipt: async ({ hash }: { hash: Hash }) => ({
 				status: "success",
-				blockNumber: 7n,
+				blockNumber: o.receipts?.[hash]?.blockNumber ?? 7n,
 				blockHash: MINED_IN,
-				transactionHash: "mined" in o ? o.mined : TX,
+				from: o.receipts?.[hash]?.from ?? OWNER,
+				transactionHash: "mined" in o ? o.mined : hash,
 			}),
 		} as unknown as SessionDeps["reads"]
 		return { r: rig({ open, reads, l1: stackL1({ l1ChainId: 31337, l1RpcUrl: MANIFEST.l1Rpc }, wallet) }), sends }
@@ -1105,24 +1112,49 @@ describe("registration through the stack session", () => {
 		expect(sends).toEqual([{ method: "eth_sendTransaction", from: OWNER }])
 	})
 
-	test("reads the step no earlier than the highest block a registration call of the owner mined at, across the page's sessions", async () => {
-		const afters: (bigint | undefined)[] = []
+	test("reads the step no earlier than the highest block a call the owner sent from this page mined at, across its sessions", async () => {
+		const [OURS, LATER, FOREIGN, ELSEWHERE]: Hash[] = ["a1", "a2", "a3", "b1"].map((b) => `0x${b.repeat(32)}` as Hash)
+		const sent: Record<Address, Hash[]> = { [OWNER]: [OURS, LATER, FOREIGN], [SENDER]: [ELSEWHERE] }
+		const afters: [Address, bigint | undefined][] = []
 		const { r } = registering({
-			step: async (after) => {
-				afters.push(after)
-				return { status: "send", call: call(OWNER) }
+			onSend: (from) => sent[from.toLowerCase() as Address]?.shift(),
+			step: async (after, owner) => {
+				afters.push([owner, after])
+				return { status: "send", call: call(owner) }
+			},
+			receipts: {
+				[OURS]: { blockNumber: 7n, from: OWNER },
+				[LATER]: { blockNumber: 5n, from: OWNER },
+				// A receipt from another sender raises no floor, whatever hash asked for it.
+				[FOREIGN]: { blockNumber: 20n, from: SENDER },
+				[ELSEWHERE]: { blockNumber: 9n, from: SENDER },
 			},
 		})
 		const port = r.sessions()
-		const signIn = () => port.open({ owner: OWNER, sign: async () => SIGNATURE })
-		const first = await signIn()
+		const signIn = (owner: Address) => port.open({ owner, sign: async () => SIGNATURE })
+		const first = await signIn(OWNER)
+		const other = await signIn(SENDER)
+		// A receipt this owner's session sent nothing for raises no floor.
+		await first.registrationReceipt(OURS)
 		await first.registrationStep()
-		await first.registrationReceipt(TX)
+		await other.registrationReceipt(await other.sendRegistration(call(SENDER), () => {}))
+		await first.registrationReceipt(ELSEWHERE)
+		await first.registrationStep()
+		for (let i = 0; i < 3; i++) await first.registrationReceipt(await first.sendRegistration(call(OWNER), () => {}))
 		await first.registrationStep()
 		await first.registrationStep(5n)
 		await first.registrationStep(9n)
-		await (await signIn()).registrationStep()
-		expect(afters).toEqual([undefined, 7n, 7n, 9n, 7n])
+		await (await signIn(OWNER.toUpperCase().replace("0X", "0x") as Address)).registrationStep()
+		await other.registrationStep()
+		expect(afters).toEqual([
+			[OWNER, undefined],
+			[OWNER, undefined],
+			[OWNER, 7n],
+			[OWNER, 7n],
+			[OWNER, 9n],
+			[OWNER.toUpperCase().replace("0X", "0x"), 7n],
+			[SENDER, 9n],
+		])
 	})
 
 	test("reads the hash of the transaction that mined, which is another when the wallet replaced the call", async () => {
@@ -1132,6 +1164,7 @@ describe("registration through the stack session", () => {
 			status: "success",
 			blockNumber: 7n,
 			blockHash: MINED_IN,
+			from: OWNER,
 			hash: REPLACEMENT,
 		})
 		const nameless = registering({ mined: undefined })

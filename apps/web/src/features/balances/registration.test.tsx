@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { focusManager } from "@tanstack/react-query"
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { BridgeFailure, messageOf } from "../../data/errors"
@@ -233,11 +234,8 @@ describe("the pool registration step", () => {
 	})
 
 	test.each(["KEYSTORE_MISMATCH", "KEYS_REGISTERED_ELSEWHERE"] as const)(
-		"a keystore read that ends %s says so with Try again, and stops a run with nothing sent",
+		"a keystore read that ends %s says so at once with Try again, and stops a run with nothing sent",
 		async (code) => {
-			// The page asks a failed read once more after 1 s; fake time passes that wait instead of real time.
-			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true })
-			onTestFinished(() => void vi.useRealTimers())
 			let reads = 0
 			const { user, control } = unregistered((s) => ({
 				...s,
@@ -256,13 +254,10 @@ describe("the pool registration step", () => {
 				},
 			}))
 			control.failNext("register", code)
-			control.failNext("register", code)
 			await clickSignIn(user)
-			await waitFor(() => expect(reads).toBe(1))
-			await act(async () => {})
-			await act(() => vi.advanceTimersByTimeAsync(1_000))
+			// A refusal is the chain's answer, so it is not asked again.
 			await screen.findByText("We could not read your pool registration")
-			expect(reads).toBe(2)
+			expect(reads).toBe(1)
 			screen.getByText(messageOf(code))
 			await user.click(screen.getByRole("button", { name: "Try again" }))
 			await screen.findByTestId("register-step")
@@ -404,6 +399,138 @@ describe("the pool registration step", () => {
 		const stop = await screen.findByTestId("register-failed")
 		expect(stop.dataset.code).toBe("REGISTRATION_UNREAD")
 		expect(within(stop).getByText(/^Transaction 0x/)).toBeTruthy()
+	})
+
+	test("after a stop, Register waits for a read of the step that starts after it, and names no count meanwhile", async () => {
+		const net = { hold: false }
+		let release = () => {}
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				sessions: {
+					...s.sessions,
+					async open(a) {
+						const session = await s.sessions.open(a)
+						return {
+							...session,
+							registrationStep: (after) => {
+								if (!net.hold) return session.registrationStep(after)
+								// The run reads from its call's block and fails; the page's own read stays out until released.
+								if (after !== undefined) return Promise.reject(new Error("the RPC dropped the read"))
+								return new Promise((r) => {
+									release = () => r(session.registrationStep(after))
+								})
+							},
+							registrationReceipt: async (h) => {
+								const r = await session.registrationReceipt(h)
+								net.hold = true
+								return r
+							},
+						}
+					},
+				},
+			}),
+		})
+		app.control.unregisterOwner()
+		await clickSignIn(app.user)
+		await screen.findByTestId("register-step")
+		step().getByText(/up to two Ethereum transactions/)
+		app.control.failNext("send", "REVERTED")
+		await app.user.click(registerButton())
+		expect((await screen.findByTestId("register-failed")).dataset.code).toBe("REGISTRATION_UNREAD")
+		expect(registerButton().disabled).toBe(true)
+		step().getByText(/the Ethereum transactions it still needs/)
+		step().getByText(/When last read, the pool's keystore did not hold/)
+		net.hold = false
+		act(() => release())
+		await waitFor(() => expect(registerButton().disabled).toBe(false))
+		step().getByText(/up to two Ethereum transactions/)
+		expect(app.control.state().sent.l1).toBe(1)
+	})
+
+	test("a keystore refusal stands over the notes read before it, through a failed read, until a read answers", async () => {
+		const { user, control } = renderApp()
+		await signIn(user)
+		await screen.findByText("Notes by label")
+		control.failNext("register", "KEYS_REGISTERED_ELSEWHERE")
+		act(() => {
+			focusManager.setFocused(false)
+			focusManager.setFocused(true)
+		})
+		onTestFinished(() => void focusManager.setFocused(undefined))
+		await screen.findByText(messageOf("KEYS_REGISTERED_ELSEWHERE"))
+		expect(screen.queryByText("Notes by label")).toBeNull()
+		control.failNext("register", "RPC_FAILED")
+		control.failNext("register", "RPC_FAILED")
+		await user.click(screen.getByRole("button", { name: "Try again" }))
+		await screen.findByText(/^Reading your registration again failed\./, {}, { timeout: READ_RETRY_WAIT })
+		screen.getByText(messageOf("KEYS_REGISTERED_ELSEWHERE"))
+		expect(screen.queryByText("Notes by label")).toBeNull()
+		await user.click(screen.getByRole("button", { name: "Try again" }))
+		await screen.findByText("Notes by label")
+	})
+
+	test("a sign-out and back during the outage keeps a lost call's warning, which has no hash, and offers Check again", async () => {
+		const app = outageAfterCall("send")
+		await clickSignIn(app.user)
+		await screen.findByTestId("register-step")
+		app.control.failNext("send", "LOST")
+		await app.user.click(registerButton())
+		expect((await screen.findByTestId("register-failed")).dataset.code).toBe("UNCERTAIN")
+		await screen.findByTestId("register-read-failed", {}, { timeout: READ_RETRY_WAIT })
+		await app.user.click(screen.getByRole("button", { name: "Sign out" }))
+		await clickSignIn(app.user)
+		await screen.findByText("We could not read your pool registration", {}, { timeout: READ_RETRY_WAIT })
+		expect((await screen.findByTestId("register-failed")).dataset.code).toBe("UNCERTAIN")
+		expect(screen.queryByRole("button", { name: "Try again" })).toBeNull()
+		screen.getByRole("button", { name: "Check again" })
+	})
+
+	test("a keystore refusal read after a call mined says it in registration's words, once, beside that call", async () => {
+		const app = outageAfterCall("receipt", new BridgeFailure("KEYSTORE_MISMATCH"))
+		await clickSignIn(app.user)
+		await screen.findByTestId("register-step")
+		app.control.failNext("send", "REVERTED")
+		await app.user.click(registerButton())
+		await screen.findByText("We could not read your pool registration", {}, { timeout: READ_RETRY_WAIT })
+		const stop = await screen.findByTestId("register-failed")
+		expect(within(stop).getByText(/^An earlier call of this registration mined on Ethereum/)).toBeTruthy()
+		expect(screen.getAllByText(REGISTER_MESSAGES.KEYSTORE_MISMATCH as string)).toHaveLength(1)
+		expect(screen.queryByText(messageOf("KEYSTORE_MISMATCH"))).toBeNull()
+		screen.getByRole("button", { name: "Check again" })
+	})
+
+	test("a replacement the chain moved past is named as one, never as the transaction that set its key", async () => {
+		const other = `0x${"cd".repeat(32)}` as const
+		const armed = { next: () => {} }
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				sessions: {
+					...s.sessions,
+					async open(a) {
+						const session = await s.sessions.open(a)
+						return {
+							...session,
+							registrationReceipt: async (h) => {
+								const r = await session.registrationReceipt(h)
+								armed.next()
+								return r && { ...r, hash: other }
+							},
+						}
+					},
+				},
+			}),
+		})
+		armed.next = () => app.control.failNext("send", "REJECTED")
+		app.control.unregisterOwner()
+		await clickSignIn(app.user)
+		await screen.findByTestId("register-step")
+		await app.user.click(registerButton())
+		const stop = await screen.findByTestId("register-failed")
+		expect(stop.dataset.code).toBe("WALLET_REJECTED")
+		within(stop).getByText(/^Your wallet replaced an earlier call of this registration .* A later read found that call's key set\.$/)
+		expect(within(stop).queryByText(/its key was set/)).toBeNull()
 	})
 
 	test("is closed with the chain's reason while the wallet is on another chain", async () => {

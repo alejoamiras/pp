@@ -360,6 +360,8 @@ describe("the bridge screen", () => {
 		await submit(app)
 		await screen.findByText("We can't see your transaction yet")
 		screen.getByText(UNCERTAIN_WORST_CASE)
+		expect(screen.queryByText("Sent from the pool")).toBeNull()
+		screen.getByText("May have left the pool")
 		expect(screen.queryByRole("button", { name: "Prove again" })).toBeNull()
 		await app.user.click(screen.getByRole("button", { name: "Check again" }))
 		await screen.findByText("We can't see your transaction yet")

@@ -11,9 +11,15 @@ import { bindOwnerSend, type SendContext } from "./sends"
 import type { RegistrationCall, RegistrationStep } from "./stack-types"
 
 /**
- * `done`: a call of this run that mined and set its key before the run stopped; `earlier`: the last transaction of this
- * run that mined, when the stop names it neither as its own nor as `done`, `replaced` when the wallet sent it in place
- * of the call; `at`: the block a no-ETH refusal read none at.
+ * A transaction of the run that mined: `replaced` when the wallet sent it in place of the call, which then says
+ * nothing of what that transaction did.
+ */
+export type RunTx = { hash: Hash; replaced: boolean }
+
+/**
+ * `done`: the run's first call whose key a later read found set, under its own hash or a replacement's; `earlier`: the
+ * last transaction of this run that mined, when the stop names it neither as its own nor as `done`; `at`: the block a
+ * no-ETH refusal read none at.
  */
 export type RegisterResult =
 	| { ok: true }
@@ -21,8 +27,8 @@ export type RegisterResult =
 			ok: false
 			code: UiCode
 			txHash?: Hash
-			done?: Hash
-			earlier?: { hash: Hash; replaced: boolean }
+			done?: RunTx
+			earlier?: RunTx
 			at?: bigint
 	  }
 
@@ -101,20 +107,20 @@ export async function registerOwner(d: RegisterDeps): Promise<RegisterResult> {
  * replacement, once the chain moved past its step (the key is then set, if not necessarily by it).
  */
 function progress() {
-	let done: Hash | undefined
+	let done: RunTx | undefined
 	let latest: Mined | undefined
 	return {
 		mined(m: Mined) {
 			latest = m
-			if (!m.reverted && !m.replaced) done ??= m.hash
+			if (!m.reverted && !m.replaced) done ??= { hash: m.hash, replaced: false }
 		},
 		// What a replacement under another hash did shows only once the next step has moved on.
 		movedPast(last: Mined | undefined) {
-			if (last && !last.reverted) done ??= last.hash
+			if (last && !last.reverted) done ??= { hash: last.hash, replaced: last.replaced }
 		},
 		failed(f: Failed): Failed {
-			const named = { ...f, ...(done && done !== f.txHash ? { done } : {}) }
-			if (!latest || latest.hash === f.txHash || latest.hash === done) return named
+			const named = { ...f, ...(done && done.hash !== f.txHash ? { done } : {}) }
+			if (!latest || latest.hash === f.txHash || latest.hash === done?.hash) return named
 			return { ...named, earlier: { hash: latest.hash, replaced: latest.replaced } }
 		},
 	}
@@ -145,14 +151,15 @@ async function readStep(d: RegisterDeps, last: Mined | undefined): Promise<Regis
 }
 
 /**
- * The chain asking again for the call that just mined, or for a third call, stops the run. Either needs a call
- * of this run to have mined, so the stop always names one.
+ * A third call asked for, whichever, or the chain asking again for the call that just mined, stops the run. Either
+ * needs a call of this run to have mined, so the stop always names one.
  */
 function stopBefore(next: RegistrationCall, last: Mined | undefined, calls: number): Failed | null {
-	if (!last || (last.fn !== next.function && calls < MAX_CALLS)) return null
-	if (last.fn === next.function && last.replaced) return { ok: false, code: "REGISTRATION_REPLACED", txHash: last.hash }
-	if (last.fn === next.function && last.reverted) return { ok: false, code: "REVERTED", txHash: last.hash }
-	// The chain asks again for the call that just succeeded: what is missing is the read, not the send. Any other stop
-	// here is a third call asked for, which the run never sends.
-	return { ok: false, code: last.fn === next.function ? "MINED_UNREAD" : "REGISTRATION_STALLED", txHash: last.hash }
+	if (!last) return null
+	if (calls >= MAX_CALLS) return { ok: false, code: "REGISTRATION_STALLED", txHash: last.hash }
+	if (last.fn !== next.function) return null
+	if (last.replaced) return { ok: false, code: "REGISTRATION_REPLACED", txHash: last.hash }
+	if (last.reverted) return { ok: false, code: "REVERTED", txHash: last.hash }
+	// The chain asks again for the call that just succeeded: what is missing is the read, not the send.
+	return { ok: false, code: "MINED_UNREAD", txHash: last.hash }
 }

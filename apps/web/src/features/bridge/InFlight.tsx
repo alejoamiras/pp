@@ -299,6 +299,11 @@ export function BatchFlight() {
 	)
 }
 
+function fromNote(m: BridgeMachine): string {
+	if (m.step === "prepared") return "Leaving the pool"
+	return m.failure?.code === "UNCERTAIN" ? "May have left the pool" : "Sent from the pool"
+}
+
 export function InFlight() {
 	const { bridge, go } = useApp()
 	const m = bridge.machine
@@ -310,7 +315,7 @@ export function InFlight() {
 				<LabelCrossing
 					label={label}
 					state={crossing(m)}
-					fromNote={m.step === "prepared" ? "Leaving the pool" : "Sent from the pool"}
+					fromNote={fromNote(m)}
 					toNote={m.step === "claimed" ? "Arrived on Aztec" : "Arrives when claimed"}
 				/>
 			) : null}

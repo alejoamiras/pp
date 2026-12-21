@@ -139,10 +139,14 @@ function noticeText(n: Notice, page: PageOffers): string {
 	return "The wallet declined the claim. Claim again when you are ready."
 }
 
-/** The step list: steps before the current one are done; a failure marks the step it stopped. Sentences are `page`'s. */
+/**
+ * The step list: steps before the current one are done; a failure marks the step it stopped, and a send that may not
+ * have gone out marks Submitted itself. Sentences are `page`'s.
+ */
 export function bridgeView(m: BridgeMachine, page: PageOffers): BridgeView {
 	const failed = m.failure !== null && typeof m.step === "object"
-	const current = failed ? INDEX[m.failure?.during ?? "preparing"] : INDEX[m.step as string]
+	const stopped = m.failure?.code === "UNCERTAIN" ? "prepared" : (m.failure?.during ?? "preparing")
+	const current = failed ? INDEX[stopped] : INDEX[m.step as string]
 	const steps = STEPS.map((s, i) => ({
 		...s,
 		status: (i < (current ?? 0) ? "done" : i === current ? (failed ? "failed" : "current") : "todo") as StepStatus,
