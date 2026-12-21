@@ -7,7 +7,7 @@ unknown:
   - '**'
   # Every path a pull-request workflow's filters name.
   - '!**/.dockerignore'
-  - '!**/.gitattributes'
+  - '!**/.shellcheckrc'
   - '!.commitlintrc.json'
   - '!.githooks/**'
   - '!.github/actionlint.yaml'
@@ -45,6 +45,7 @@ unknown:
   - '!enclave/**/*.sh'
   - '!enclave/measurements.json'
   - '!package.json'
+  - '!packages/*/bunfig.toml'
   - '!packages/*/package.json'
   - '!packages/*/tsconfig.json'
   - '!packages/asp-bot/package.json'
@@ -173,4 +174,3 @@ unknown:
   - '!packages/testnet/reports/**'
   - '!packages/testnet/scripts/**'
   - '!packages/sepolia-fork/test/**'
-  - '!packages/sepolia-fork/bunfig.toml'

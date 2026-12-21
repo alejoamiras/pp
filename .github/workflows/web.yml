@@ -105,8 +105,9 @@ jobs:
               - 'packages/testnet/creation-codes.json'
               - 'packages/testnet/runtime-pins.json'
               - 'packages/testnet/deployments/**'
-              # Bun and Vite read the tsconfig.json nearest each file they load.
+              # Bun and Vite read the tsconfig.json nearest each file they load, and Bun the bunfig.toml where it runs.
               - 'packages/*/tsconfig.json'
+              - 'packages/*/bunfig.toml'
               - 'tsconfig.json'
               - '!packages/labelled-token/test/net/**/*.test.ts'
               - 'contracts/bridge/**'
@@ -134,7 +135,9 @@ jobs:
               - '!apps/*/src/**/*.test.ts'
               - '!apps/*/src/**/*.test.tsx'
               - '!apps/*/scripts/**/*.test.ts'
-              - '!packages/e2e-kit/**/*.test.ts'
+              - '!packages/e2e-kit/*.test.ts'
+              - '!packages/e2e-kit/real-wallet/**/*.test.ts'
+              - '!packages/e2e-kit/test-wallet/*.test.ts'
             # The experimental suite builds and drives the same app on a stack the same kit boots.
             experimental: *browser
       # A changed file no filter of any workflow names starts every gate. Shared by every PR workflow.

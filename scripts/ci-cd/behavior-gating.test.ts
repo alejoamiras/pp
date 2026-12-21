@@ -1040,7 +1040,9 @@ describe("CI behavior-gating guard", () => {
 		expect(e2e.filter((p) => p.startsWith("!"))).toEqual([
 			...web.filter((p) => p.startsWith("!")),
 			...UNIT_TESTS,
-			"!packages/e2e-kit/**/*.test.ts",
+			"!packages/e2e-kit/*.test.ts",
+			"!packages/e2e-kit/real-wallet/**/*.test.ts",
+			"!packages/e2e-kit/test-wallet/*.test.ts",
 		])
 		expect(wf.jobs.status.needs, "web-status waits on exactly the gate's jobs").toEqual(["changes", "build", "e2e", "e2e-experimental"])
 		// Every shard runs the kit's planner over the same spec list, so the shards are disjoint and complete.
@@ -1766,6 +1768,8 @@ test("setup-playwright keys the browser cache on the installed Playwright versio
 
 describe("narrowed gates", () => {
 	const known = () => Bun.YAML.parse(readFileSync(join(ROOT, ".github/known-paths.yml"), "utf8")).unknown as string[]
+	// Every checkout applies these, so they stay unknown, and start every gate, though the enclave's filter names them.
+	const EVERY_CHECKOUT = ["**/.gitattributes"]
 
 	// A gate that leaves out a path must still be started by a path it has never seen: a new directory, file kind
 	// or package that some suite reads is unknown until a filter names it, and an unknown path runs everything.
@@ -1808,14 +1812,19 @@ describe("narrowed gates", () => {
 		).toBe(true)
 		const named = new Set(rest.map((p) => p.slice(1)))
 		const included = FILTER_WORKFLOWS.flatMap((wf) => Object.values(filtersOf(wf)).flat()).filter((p) => !p.startsWith("!"))
-		expect([...new Set(included)].filter((p) => !named.has(p)).sort(), "add these to .github/known-paths.yml").toEqual([])
+		expect(
+			[...new Set(included)].filter((p) => !named.has(p) && !EVERY_CHECKOUT.includes(p)).sort(),
+			"add these to .github/known-paths.yml",
+		).toEqual([])
+		for (const p of EVERY_CHECKOUT) expect(named.has(p), `${p} stays unknown`).toBe(false)
 		for (const p of rest) expect(existsSync(join(ROOT, (p.slice(1).split("*")[0] ?? "").replace(/[^/]*$/, ""))), p).toBe(true)
 		const unknown = gatedBy(known())
 		for (const path of [
 			"tools/new.ts",
 			"packages/new-package/src/index.ts",
-			"packages/tee-policy/bunfig.toml",
 			"packages/testnet/class-ids.json",
+			".gitattributes",
+			"packages/tee-enclave/.gitattributes",
 			// The enclave build refuses a dirty tree, and this file decides what is dirty.
 			".gitignore",
 		])
@@ -1826,6 +1835,21 @@ describe("narrowed gates", () => {
 			"README.md",
 		])
 			expect(unknown(path), path).toBe(false)
+	})
+
+	// A job reads more than the files it names: ShellCheck reads the nearest .shellcheckrc, Bun the bunfig.toml of the
+	// directory it runs in, and Vite copies every file under a public/ directory, whatever its name.
+	test("the gates start on the configs ShellCheck and Bun read and on every file Vite copies", () => {
+		expect(gatedBy(filtersOf("actionlint.yml")["shell"] ?? [])("scripts/ci-cd/.shellcheckrc")).toBe(true)
+		const noir = gatedBy(filtersOf("bridge-contracts.yml")["noir"] ?? [])
+		for (const dir of ["packages/bridge-core", "packages/labelled-token"]) expect(noir(`${dir}/bunfig.toml`), dir).toBe(true)
+		const tsconfigs = FILTER_WORKFLOWS.flatMap((wf) =>
+			Object.entries(filtersOf(wf)).filter(([, patterns]) => patterns.includes("packages/*/tsconfig.json")),
+		)
+		expect(tsconfigs.filter(([, patterns]) => !patterns.includes("packages/*/bunfig.toml")).map(([key]) => key)).toEqual([])
+		const { e2e = [], experimental = [] } = filtersOf("web.yml")
+		for (const [name, patterns] of Object.entries({ kit: filtersOf("pr-quick.yml")["kit"] ?? [], e2e, experimental }))
+			expect(gatedBy(patterns)("packages/e2e-kit/test-wallet/public/example.test.ts"), name).toBe(true)
 	})
 
 	// Each case is a file a job reads that an earlier cut of these gates let a pull request skip; putting that cut back must fail.
