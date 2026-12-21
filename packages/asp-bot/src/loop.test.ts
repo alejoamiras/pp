@@ -2018,11 +2018,12 @@ describe("record signing (D7 timed)", () => {
 		t.s.poster = 0xbadn
 		const births = [aspLeaf(70n)]
 		t.ports.birthLeaves = async () => ({ leaves: births, counts: NO_BIRTHS })
-		t.advance(root(set2), set2)
+		t.advance(root(set3), set3)
 		expect(await t.bot.tick()).toEqual({ post: false, reason: "not_poster" })
+		expect(t.signed).toHaveLength(3)
 		expect(served()).toEqual(t.signed.at(-1))
 		// The registry holds no birth yet, so neither does the record.
-		expect(served().lists.birth).toEqual([])
+		expect(served().lists).toEqual({ pool: set3, birth: [] })
 	})
 
 	it("carries the registry's birth list: a birth only once the registry holds it, a pool change at once", async () => {
@@ -2064,6 +2065,45 @@ describe("record signing (D7 timed)", () => {
 		t.ports.birthLeaves = async () => ({ leaves: [aspLeaf(70n)], counts: NO_BIRTHS })
 		await other.bot.tick()
 		expect(other.signed.map((r) => r.lists.birth)).toEqual([[aspLeaf(70n)]])
+	})
+
+	// Fails if the birth list last built stands in for the registry's: a new birth rebuilds it, and a pool change after
+	// it then waits for that birth's post.
+	it("signs a pool change over the registry's births after a new birth, while it holds no lists the registry names", async () => {
+		const t = signing()
+		const births = [aspLeaf(70n)]
+		t.ports.birthLeaves = async () => ({ leaves: births, counts: NO_BIRTHS })
+		expect((await t.bot.tick()).post).toBe(true)
+		// Restarted with the pool moved on and its posts failing, it never holds the lists the registry names.
+		const other = restarted(t.ports)
+		t.ports.post = async () => {
+			throw new Error("down")
+		}
+		t.advance(root(set2), set2)
+		await other.bot.tick()
+		t.ports.birthLeaves = async () => ({ leaves: [...births, aspLeaf(71n)], counts: NO_BIRTHS })
+		t.s.aztecTime += 30n
+		await other.bot.tick()
+		t.advance(root(set3), set3)
+		await other.bot.tick()
+		expect(other.signed.at(-1)?.lists).toEqual({ pool: set3, birth: births })
+	})
+
+	// Fails if the births this process posted count only while the registry's pool is the one it posted too.
+	it("signs another account's new pool over the births this process posted, with no tick between", async () => {
+		const t = signing()
+		expect((await t.bot.tick()).post).toBe(true)
+		const births = [aspLeaf(70n)]
+		t.ports.birthLeaves = async () => ({ leaves: births, counts: NO_BIRTHS })
+		t.s.aztecTime += 30n
+		expect((await t.bot.tick()).post).toBe(true)
+		// Another account then posts a new pool over those births, and a new birth is unjudged.
+		t.s.poster = 0xbadn
+		t.advance(root(set2), set2)
+		t.s.record = { ...t.s.record, sequence: t.s.record.sequence + 1n, poolRoot: root(set2), poolSize: BigInt(set2.length) }
+		t.ports.birthLeaves = async () => ({ leaves: null, counts: NO_BIRTHS })
+		expect(await t.bot.tick()).toEqual({ post: false, reason: "not_poster" })
+		expect(t.signed.at(-1)?.lists).toEqual({ pool: set2, birth: births })
 	})
 
 	it("signs no pool list of another length under a posted root, poster or not, and downloads the feed again", async () => {

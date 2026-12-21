@@ -107,9 +107,10 @@ const detached = (s: SignedRecord): SignedRecord => ({
 const rootOf = (sorted: readonly bigint[]): bigint => (sorted.length === 0 ? 0n : buildLeanImt(sorted).root)
 
 /**
- * Signs the bot's own observations on a cadence of Aztec tip time, from memory alone: what the registry stores never
- * feeds a signature but its sequence. The prior a record names is this process's last signed root, kept only while
- * both new lists hold every leaf of that root's; 0 otherwise, and 0 after a restart.
+ * Signs the bot's own observations on a cadence of Aztec tip time: the caller hands it the tip's sequence and the
+ * birth list the registry's record names, and the registry's prior never feeds a signature. The prior a record names is
+ * this process's last signed root, kept only while both new lists hold every leaf of that root's; 0 otherwise, and 0
+ * after a restart.
  */
 export class RecordSigner {
 	readonly address: Hex
@@ -156,10 +157,9 @@ export class RecordSigner {
 			lists: { pool: [...o.pool], birth: [...birth] },
 		}
 		this.last = signed
-		// The priors this process signs next read `last`: no caller holds a reference to it.
-		const copy = detached(signed)
-		this.sink(copy)
-		return { signed: copy }
+		// The priors this process signs next read `last`, and its caller logs what it returns: each holds its own copy.
+		this.sink(detached(signed))
+		return { signed: detached(signed) }
 	}
 
 	/** One Ethereum block has one time, and neither the block, its time nor the tip moves back. */

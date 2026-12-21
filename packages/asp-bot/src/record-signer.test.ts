@@ -90,18 +90,27 @@ describe("RecordSigner", () => {
 		})
 	})
 
-	// Fails if the callback is handed the signer's own record, through which it could change what the signer signs next.
-	it("hands its callback a copy: changing it changes nothing the signer signs next", async () => {
-		const t = signer()
-		await t.s.observe(observed([1n, 2n], [7n], T0), 0n)
-		const given = t.out[0] as SignedRecord
-		;(given.lists.pool as bigint[]).push(aspLeaf(9n))
-		;(given.lists.birth as bigint[]).length = 0
-		Object.assign(given.signed.record, { root: 1n, priorRoot: 1n })
-		// An addition keeps the first root as its prior, as it would had the callback changed nothing.
-		await t.s.observe(observed([1n, 2n, 3n], [7n], T0 + 10n), 0n)
-		expect([t.last()!.record.root, t.last()!.record.priorRoot]).toEqual([rootOf([1n, 2n, 3n], [7n]), rootOf([1n, 2n], [7n])])
-		expect(t.out[1]?.lists).toEqual({ pool: leaves([1n, 2n, 3n]), birth: leaves([7n]) })
+	// Fails if the callback is handed the signer's own record, or the one `observe` returns, through which it could
+	// change what the signer signs next or what its caller logs.
+	it("hands its callback a copy of its own: changing it there changes neither what it returns nor signs next", async () => {
+		const out: SignedRecord[] = []
+		const s = new RecordSigner(CONFIG, (r) => {
+			out.push(r)
+			;(r.lists.pool as bigint[]).push(aspLeaf(9n))
+			;(r.lists.birth as bigint[]).push(aspLeaf(9n))
+			Object.assign(r.signed.record, { root: 1n, priorRoot: 1n })
+			r.signed.signedAt = T0 + 1_000n
+		})
+		const first = await s.observe(observed([1n, 2n], [7n], T0), 0n)
+		expect("signed" in first && [first.signed.signed.signedAt, first.signed.signed.record.root]).toEqual([T0, rootOf([1n, 2n], [7n])])
+		expect("signed" in first && first.signed.lists).toEqual({ pool: leaves([1n, 2n]), birth: leaves([7n]) })
+		// An addition keeps the first root as its prior, at a time after the first, as had the callback changed nothing.
+		const next = await s.observe(observed([1n, 2n, 3n], [7n], T0 + 10n), 0n)
+		expect("signed" in next && [next.signed.signed.record.root, next.signed.signed.record.priorRoot]).toEqual([
+			rootOf([1n, 2n, 3n], [7n]),
+			rootOf([1n, 2n], [7n]),
+		])
+		expect(out).toHaveLength(2)
 	})
 
 	it("never moves back in (l1Block, rootTime), nor signs an observation past the lag or one too late to use", async () => {

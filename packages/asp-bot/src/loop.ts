@@ -160,6 +160,8 @@ export class Poster {
 	}
 	/** The sorted birth leaves and root last built, rebuilt only when the leaves differ. */
 	private births: { leaves: bigint[]; root: bigint } | null = null
+	/** The birth list the registry's record last named that this process held, for the signer; none under a zero root. */
+	private registryBirth: { leaves: readonly bigint[]; root: bigint } | null = null
 	/** The lowest pending count since it last dropped, and the ticks since then; `warned` once per stall. */
 	private stall = { lowest: Number.POSITIVE_INFINITY, ticks: 0, warned: false }
 	private unresolvedTicks = 0
@@ -376,8 +378,8 @@ export class Poster {
 	}
 
 	/**
-	 * The cached list builds to the root, which the API still claims, so only a forced download can bring back the
-	 * honest one.
+	 * A cached pool list builds to the root, which the API still claims, so only a forced download can bring back the
+	 * honest one. A birth list comes from the intake, which the drop does not read again.
 	 */
 	private mismatched(fields: Record<string, unknown>): TickResult {
 		this.drop()
@@ -573,7 +575,7 @@ export class Poster {
 	 * Signs the tick's observation when the signer finds it due. Only a set matched at the selected block itself is an
 	 * observation: a set held from an earlier tick is not, and a stopping bot signs nothing. The birth list is the
 	 * registry's at the tip, so a birth reaches a signature once the registry holds it, and a pool change never waits
-	 * for one; with no list for the registry's birth root in hand, it signs nothing.
+	 * for one to be judged; with no list for the registry's birth root in hand, it signs nothing.
 	 */
 	private async sign(tip: AztecTip, record: RootRecord, at: ListAt, scan: Scan): Promise<void> {
 		const signer = this.opts.signer
@@ -594,19 +596,25 @@ export class Poster {
 
 	/**
 	 * The birth list `record` names: empty under a zero root, else one this process holds at the record's root and
-	 * length (the record's known lists, the last built list or the scan's), else `null`, as after a restart with
+	 * length (the one it last posted, the registry's it last held, or the scan's), else `null`, as after a restart with
 	 * other tokens configured.
 	 */
 	private registryBirths(record: RootRecord, scan: Scan): readonly bigint[] | null {
-		if (record.birthRoot === 0n) return []
-		const known = this.known(record)
-		if (known) return known.lists.birth
+		if (record.birthRoot === 0n) {
+			this.registryBirth = null
+			return []
+		}
 		const names = (leaves: readonly bigint[], root: () => bigint) =>
 			BigInt(leaves.length) === record.birthSize && root() === record.birthRoot
-		const last = this.births
-		if (last && names(last.leaves, () => last.root)) return last.leaves
-		const leaves = scan.leaves
-		return leaves && names(leaves, () => this.birthRoot(leaves)) ? leaves : null
+		const slot = this.registryBirth
+		// The births it posted, matched alone: another account may have posted another pool over them since.
+		const posted = this.posted
+		let leaves: readonly bigint[] | null = null
+		if (slot && names(slot.leaves, () => slot.root)) leaves = slot.leaves
+		else if (posted && names(posted.lists.birth, () => posted.birthRoot)) leaves = posted.lists.birth
+		else if (scan.leaves && names(scan.leaves, () => this.birthRoot(scan.leaves ?? []))) leaves = scan.leaves
+		if (leaves) this.registryBirth = { leaves, root: record.birthRoot }
+		return leaves
 	}
 
 	/**

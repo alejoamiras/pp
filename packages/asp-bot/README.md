@@ -138,9 +138,9 @@ Every screened request the enclave's policy accepts has passed its record check 
 - It signs the pool set the tick itself matched at the selected Ethereum block, at the pinned Aztec
   block's time, never the last set an earlier tick matched. It signs it with the birth list the registry's
   record names at that tip. A birth change reaches a signature only once the registry holds it. A pool
-  change never waits for a birth or a pending scan. A zero birth root is the empty list.
+  change never waits for a birth to be judged. A zero birth root is the empty list.
 - It signs nothing while it holds no list for the registry's birth root at the registry's length, as after
-  a restart with other tokens configured, and logs `record_unsigned {reason: "births_unheld", birthRoot}`.
+  a restart with other tokens configured, and logs `record_unsigned {reason: "births_unheld", birthRoot, l1Block}`.
   It also signs nothing over a pool list that builds to the registry's pool root at another length
   (`size_mismatch`, as for a post). Besides those roots and lengths, the registry's stored record feeds it
   only the sequence; it signs whether or not this account is the poster.
@@ -341,9 +341,9 @@ those of the pool and birth lists:
   restart serves nothing until the next one.
 - Its pool list does not wait for a post: a bot that holds an addition for `listCadenceSec`, or that is
   not the poster, serves what it signed. So it can show a pool removal before the post of that removal
-  lands. That removal is already public, in the ASP's root on Ethereum and in the set its API serves for
-  that root. Its birth list is always the one the registry's record names, so it shows no birth change the
-  registry does not hold.
+  lands. That removal is already public, in the ASP's root on Ethereum and in a set its API served for
+  that root. Its birth list is the one the registry's record named at the tip the bot observed, so it shows
+  no birth change the registry did not hold then.
 - `sequence` is the registry's at the tip the bot observed, which `set_poster` can move before any post. It
   names no snapshot, and the lists need none: `verifiedAspRecord` rebuilds both roots from them and checks
   each list's bounds. The signed record carries no list length.
