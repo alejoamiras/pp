@@ -8,11 +8,11 @@ import { fileURLToPath } from "node:url"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { ProtocolContractAddress } from "@aztec-labs/aztec.js/protocol"
 import { ANVIL_CLIENT_VERSION } from "@pp/sepolia-fork/anvil"
-import { encodeAbiParameters, maxUint256, toFunctionSelector } from "viem"
-import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
+import { encodeAbiParameters, type Hex, maxUint256, toFunctionSelector } from "viem"
+import { generatePrivateKey, privateKeyToAccount, privateKeyToAddress } from "viem/accounts"
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest"
 import { FEE_FLOOR_WEI, needOf, pauseHeadroomShort } from "./funding"
-import { isKeyValue, KEY_NAMES, keyFilePath } from "./keyfile"
+import { isKeyValue, KEY_NAMES, keyFilePath, listKeyPath } from "./keyfile"
 import { loopback } from "./network"
 import { forgeBin } from "./forge"
 import { foundryDigest } from "@pp/pp-env/toolchain"
@@ -305,6 +305,20 @@ describe("keys", () => {
 		chmodSync(dirname(path), 0o750)
 		const loose = await cli("keys", [], home)
 		expect([loose.code, loose.out]).toEqual([2, expect.stringMatching(/mode 750/)])
+	}, 60_000)
+
+	it("gen-list-key writes one generation's list key once and prints only its address", async () => {
+		const home = scratchHome()
+		const first = await cli("gen-list-key", ["own-g8"], home)
+		expect(first.code).toBe(0)
+		const path = listKeyPath("own-g8", home)
+		const key = readFileSync(path, "utf8").trim().split("=")[1] as Hex
+		expect(JSON.parse(first.out)).toEqual({ event: "list-key", generation: "own-g8", path, address: privateKeyToAddress(key) })
+		expect(leaks(first.out, [key])).toEqual([])
+		const again = await cli("gen-list-key", ["own-g8"], home)
+		expect([again.code, again.out]).toEqual([2, expect.stringMatching(/exists; a list key is written once/)])
+		expect(readFileSync(path, "utf8").trim()).toBe(`ASP_SIGNER_KEY=${key}`)
+		expect((await cli("gen-list-key", [path], home)).code).toBe(2)
 	}, 60_000)
 
 	it("refuses to run while SEED makes Aztec's randomness predictable, creating nothing", async () => {

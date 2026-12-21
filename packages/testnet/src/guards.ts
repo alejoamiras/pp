@@ -6,12 +6,12 @@ import { dirname } from "node:path"
 import { PORTAL_FACTORY_ABI, PROCESSOR_PORTAL_ABI, parseStackManifest, registeredTee, type TeeRegistryReader } from "@pp/bridge-core"
 import { ANVIL_CLIENT_VERSION } from "@pp/sepolia-fork/anvil"
 import { type Address, type Hex, isAddressEqual, type PublicClient } from "viem"
-import { mnemonicToAccount } from "viem/accounts"
+import { mnemonicToAccount, privateKeyToAddress } from "viem/accounts"
 import { firstLine, GuardError, markKeysRead } from "./errors"
-import { isKeyValue, type KeySpec, keyFilePath, loadKeys } from "./keyfile"
+import { ASP_SIGNER_KEY, isKeyValue, type KeySpec, keyFilePath, listKeyPath, loadKeys } from "./keyfile"
 import { isLoopbackUrl, isPinned, LOCAL, MAINNET, SEPOLIA } from "./network"
 import { remember } from "./redact"
-import { LOCAL_ASP_SIGNER, type TestnetDeployment } from "./schema"
+import { generationName, LOCAL_ASP_SIGNER, type TestnetDeployment } from "./schema"
 import { pcr0Hash, TEST_ONLY_PCR0S } from "./tee-pins"
 import { checkedRegistry } from "./tee-targets"
 
@@ -350,16 +350,60 @@ export function readKeys(
  * the command keeps `$HOME` for its tools, port registry and compiler store.
  * @throws GuardError `keys` when it is unset or empty
  */
-function forkKeyFile(env: NodeJS.ProcessEnv): string {
+function forkHome(env: NodeJS.ProcessEnv): string {
 	if (!env.PP_TESTNET_SCRATCH_HOME)
-		throw new GuardError("keys", "a fork rehearsal reads its key file under PP_TESTNET_SCRATCH_HOME; set it to a scratch directory")
-	return keyFilePath(env.PP_TESTNET_SCRATCH_HOME)
+		throw new GuardError("keys", "a fork rehearsal reads its key files under PP_TESTNET_SCRATCH_HOME; set it to a scratch directory")
+	return env.PP_TESTNET_SCRATCH_HOME
 }
 
 function fileKeys(specs: readonly KeySpec[], mode: Mode, sources: KeySources): Record<string, Hex> {
-	const file = sources.file ?? (mode.kind === "rehearse-fork" ? forkKeyFile(sources.env) : keyFilePath())
+	const file = sources.file ?? keyFilePath(mode.kind === "rehearse-fork" ? forkHome(sources.env) : undefined)
 	if (mode.kind === "rehearse-fork") assertScratchKeyFile(file, sources.accountHome)
 	return loadKeys(specs, file)
+}
+
+/** A file whose registry may pin an ASP key: the generation it belongs to and the registry's arguments. */
+export type ListKeyHolder = {
+	target: string
+	generation?: number | undefined
+	bridge: { registryArgs?: { aspSigner?: string | undefined } | undefined }
+}
+
+/**
+ * The list key a generation's bot signs records with, or undefined, read from nowhere, when its registry pins no
+ * ASP key. Live: the generation's own list-key file under `sources.home` (default `$HOME`). Fork rehearsal: that
+ * file under the scratch home, never the account's. Local stack: `PP_REHEARSE_ASP_SIGNER_KEY`, which may be the
+ * stacks' public key; it opens no file.
+ * @throws GuardError `keys` naming the file or the variable, never a value; `account` when the key's address is not
+ *   the registry's `aspSigner`
+ */
+export function readListKey(
+	d: ListKeyHolder,
+	mode: Mode,
+	sources: { env: NodeJS.ProcessEnv; home?: string; accountHome?: string },
+): Hex | undefined {
+	const signer = d.bridge.registryArgs?.aspSigner
+	if (signer === undefined) return undefined
+	const key = mode.kind === "rehearse" ? envListKey(sources.env) : fileListKey(d, mode, sources)
+	remember([key])
+	if (!isAddressEqual(privateKeyToAddress(key), signer as Address))
+		throw new GuardError("account", `the list key's address is not the file's bridge.registryArgs.aspSigner ${signer}`)
+	return key
+}
+
+function fileListKey(d: ListKeyHolder, mode: Mode, sources: { env: NodeJS.ProcessEnv; home?: string; accountHome?: string }): Hex {
+	const file = listKeyPath(generationName(d), mode.kind === "rehearse-fork" ? forkHome(sources.env) : sources.home)
+	if (mode.kind === "rehearse-fork") assertScratchKeyFile(file, sources.accountHome)
+	return loadKeys([ASP_SIGNER_KEY], file)[ASP_SIGNER_KEY.name] as Hex
+}
+
+// Not held to anvil's keys: the local stacks' ASP key is none of them, and a local-stack run signs on chain 31337 only.
+function envListKey(env: NodeJS.ProcessEnv): Hex {
+	markKeysRead()
+	const variable = `PP_REHEARSE_${ASP_SIGNER_KEY.name}`
+	const v = env[variable]
+	if (v === undefined || !isKeyValue(ASP_SIGNER_KEY.kind, v)) throw new GuardError("keys", `${variable} is not set to a valid l1 key`)
+	return v
 }
 
 function envKeys(specs: readonly KeySpec[], env: NodeJS.ProcessEnv, addressOf: (key: Hex) => Address): Record<string, Hex> {

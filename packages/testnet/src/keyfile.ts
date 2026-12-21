@@ -1,13 +1,16 @@
 /**
- * The one key file, `~/.config/pp/testnet.env`: `NAME=value` lines, written by `keys` and read only here.
- * No value ever reaches an error: a refusal names the file, a line number or a variable, never content.
+ * The key files: `~/.config/pp/testnet.env`, written by `keys`, and each generation's list-key file, written by
+ * `gen-list-key`; both `NAME=value` lines, read only here. No value ever reaches an error: a refusal names the file,
+ * a line number or a variable, never content.
  */
 import { randomBytes } from "node:crypto"
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, type Stats, writeSync } from "node:fs"
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, type Stats, writeSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
-import { isHex } from "viem"
+import { type Address, isHex } from "viem"
+import { privateKeyToAddress } from "viem/accounts"
 import { GuardError, markKeysRead } from "./errors"
+import { remember } from "./redact"
 
 /** A key's role decides how it is checked; L2 secrets are field elements, L1 keys secp256k1 private keys. */
 export type KeySpec = { name: string; kind: "l1" | "l2" }
@@ -28,6 +31,23 @@ export const KEY_NAMES = [
 ] as const satisfies readonly KeySpec[]
 
 export type KeyName = (typeof KEY_NAMES)[number]["name"]
+
+/**
+ * The one name a list-key file holds: the key a generation's ASP registry pins as `aspSigner`. The bot signs
+ * records with it off chain; it never sends a transaction and is never funded.
+ */
+export const ASP_SIGNER_KEY = { name: "ASP_SIGNER_KEY", kind: "l1" } as const satisfies KeySpec
+
+const GENERATION = /^[a-z][a-z0-9]*(-g[1-9][0-9]*)?$/
+
+/**
+ * `<home>/.config/pp/testnet-list-<generation>.key`, one per generation, so a leak or a loss reaches only that one.
+ * @throws GuardError `argv` for anything but a generation name such as `own-g8`
+ */
+export function listKeyPath(generation: string, home: string = homedir()): string {
+	if (!GENERATION.test(generation)) throw new GuardError("argv", `${JSON.stringify(generation)} is not a generation name such as own-g8`)
+	return join(home, ".config", "pp", `testnet-list-${generation}.key`)
+}
 
 /** `<home>/.config/pp/testnet.env`; `home` defaults to `$HOME`, which a rehearsal points at a scratch directory. */
 export const keyFilePath = (home: string = homedir()): string => join(home, ".config", "pp", "testnet.env")
@@ -161,4 +181,38 @@ export function appendKeyLines(fd: number, after: string, lines: readonly string
 	const lead = after.length > 0 && !after.endsWith("\n") ? "\n" : ""
 	writeSync(fd, `${lead}${lines.join("\n")}\n`)
 	fsyncSync(fd)
+}
+
+/**
+ * Creates `path` holding one fresh {@link ASP_SIGNER_KEY}, in a directory created 0700 if absent and held to the
+ * key directory's checks. The open is `O_CREAT | O_EXCL` without following a link, so no existing path, a link
+ * included, is ever opened or replaced.
+ * @returns the key's address, the only part of it that leaves this function
+ * @throws GuardError `keys` when the path exists or the directory or file fails the owner and mode checks
+ */
+export function createListKey(
+	path: string,
+	uid: number = process.getuid?.() ?? -1,
+	bytes: (n: number) => Uint8Array = randomBytes,
+): Address {
+	mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+	assertKeyDir(dirname(path), uid)
+	let exists = true
+	try {
+		lstatSync(path)
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e
+		exists = false
+	}
+	if (exists) throw new GuardError("keys", `${path} exists; a list key is written once and never replaced`)
+	const fd = openKeyFile(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, uid)
+	try {
+		const key = generateKey(ASP_SIGNER_KEY.kind, bytes)
+		remember([key])
+		writeSync(fd, `${ASP_SIGNER_KEY.name}=${key}\n`)
+		fsyncSync(fd)
+		return privateKeyToAddress(key)
+	} finally {
+		closeSync(fd)
+	}
 }
