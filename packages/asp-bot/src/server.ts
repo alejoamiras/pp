@@ -1,7 +1,7 @@
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 import { serializeSignedAspLists } from "@pp/bridge-core/asp-record"
-import { type AspSnapshot, combineRoots, type RootRecord, serializeAspSnapshot } from "@pp/label-paths"
+import { type AspSnapshot, combineRoots, parseAspSnapshotUnverified, type RootRecord, serializeAspSnapshot } from "@pp/label-paths"
 import type { SignedRecord } from "./record-signer"
 
 type Lists = { poolRoot: bigint; birthRoot: bigint; poolSize: bigint; birthSize: bigint }
@@ -79,6 +79,15 @@ export class SnapshotBook {
 
 	has(sequence: bigint): boolean {
 		return this.held.has(sequence)
+	}
+
+	/** The birth list of a body held here at this root and length. Each body rebuilt its roots when serialized. */
+	birthLeaves(birthRoot: bigint, birthSize: bigint): bigint[] | undefined {
+		for (const held of this.held.values()) {
+			const h = held.find((h) => h.birthRoot === birthRoot && h.birthSize === birthSize)
+			if (h) return parseAspSnapshotUnverified(JSON.parse(h.body)).birthLeaves
+		}
+		return undefined
 	}
 
 	/**
