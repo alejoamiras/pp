@@ -76,20 +76,27 @@ const FAILURE_TEXT: Record<AllowListCode, string> = {
 	LIST_NOT_POSTED: "No allow list yet",
 }
 
+/** The failures whose sentence tells the user to check again, without that advice. */
+const WITHOUT_RECHECK: Partial<Record<AllowListCode, string>> = {
+	LIST_TIMEOUT: "The allow list took too long to download, so no label was checked.",
+	LIST_CANCELLED: "You stopped the allow-list check.",
+}
+
 /**
  * A label whose list could not be checked: its state is unknown, so only the ragequit stays open. A
- * record with no list waits for a post, which the next refresh reads: nothing to check again.
+ * record with no list waits for a post, which the next refresh reads: nothing to check again. `spends` as
+ * `labelView` takes it: where the build offers neither spend, no check is offered or advised.
  */
-export function listFailureView(code: AllowListCode): LabelView {
+export function listFailureView(code: AllowListCode, spends = true): LabelView {
 	const waiting = NO_LIST_CODES.has(code)
 	return {
 		text: FAILURE_TEXT[code],
 		tone: code === "LIST_CANCELLED" ? "neutral" : waiting ? "wait" : "bad",
-		meaning: messageOf(code),
+		meaning: spends ? messageOf(code) : (WITHOUT_RECHECK[code] ?? messageOf(code)),
 		can: CLOSED,
 		reason: waiting
 			? "Send and Unshield wait for the next allow-list post"
 			: "Send and Unshield wait until the allow list can be checked",
-		checkAgain: code !== "LIST_UNAVAILABLE" && !waiting,
+		checkAgain: spends && code !== "LIST_UNAVAILABLE" && !waiting,
 	}
 }

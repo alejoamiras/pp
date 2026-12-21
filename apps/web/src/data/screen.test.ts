@@ -120,6 +120,25 @@ describe("screenMode", () => {
 			{ mode: "frozen", view: "batch", actions: [] },
 		],
 		[
+			// A batch stopped before its spend where the page says not to try again offers no send of its notes.
+			"a batch stopped before its spend where no retry mends it",
+			{
+				...batch([pick({ state: "open", code: "SIGNER_UNTRUSTED" }), pick({ note: 2n, state: "unconfirmed", code: "UNCERTAIN" })]),
+				failure: { code: "SIGNER_UNTRUSTED", during: "prepared", offer: "none" },
+			},
+			false,
+			{ mode: "frozen", view: "batch", actions: ["check"] },
+		],
+		[
+			"a batch stopped before its spend where a retry can work",
+			{
+				...batch([pick({ state: "open", code: "SIGNER_UNREACHABLE" })]),
+				failure: { code: "SIGNER_UNREACHABLE", during: "prepared", offer: "prove-again" },
+			},
+			false,
+			{ mode: "frozen", view: "batch", actions: ["send-rest"] },
+		],
+		[
 			"a batch with an unconfirmed note",
 			batch([pick({ state: "unconfirmed", code: "UNCERTAIN" })]),
 			false,

@@ -283,9 +283,9 @@ function ListCapsNote({ caps }: { caps: NonNullable<DepositPort["listCaps"]> }) 
 	const units = useUnits()
 	return (
 		<p className="text-meta text-ink-3" data-testid="deposit-caps">
-			This test pool's list approves at most {caps.labelCap} deposits from anyone but its operator, {units(caps.valueCap)} in all,
-			counted from the pool's start. Past either cap a deposit still lands in the pool but is never approved, so it can't be bridged,
-			and this page can't tell how much of either is left.
+			This test pool's list approves at most {caps.labelCap} deposits from accounts other than those it always approves,{" "}
+			{units(caps.valueCap)} in all, counted from the pool's start. Past either cap a deposit still lands in the pool but is never
+			approved, so it can't be bridged, and this page can't tell how much of either is left.
 		</p>
 	)
 }

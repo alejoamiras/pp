@@ -1,6 +1,7 @@
 import { useApp } from "../../app/context"
 import { useRequestCodes, useRequestStatus } from "../../app/queries"
-import { codeOf, messageOf } from "../../data/errors"
+import { pageOffers } from "../../data/capabilities"
+import { codeOf, messageOf, pageMessageOf } from "../../data/errors"
 import { formatRequestCode, type OpenedRequest } from "../../data/request-code"
 import type { AztecAddress } from "../../data/stack-types"
 import { ActionButton, Amount, Callout, CopyButton, EmptyState, Loading, labelHex, SkeletonRow, StateBadge, shortHex } from "../../ui"
@@ -45,7 +46,7 @@ function RequestRow({ request }: { request: OpenedRequest }) {
 
 /** Every request the account's wallet holds the code of. */
 export function Requests({ account }: { account: AztecAddress }) {
-	const { aztec, refusal } = useApp()
+	const { aztec, refusal, source } = useApp()
 	const refused = refusal("requestCodes")
 	const codes = useRequestCodes(aztec, account, refused === null)
 	if (refused)
@@ -64,7 +65,7 @@ export function Requests({ account }: { account: AztecAddress }) {
 		return codeOf(codes.error) === "EVENTS_UNREADABLE" ? (
 			<div data-testid="requests-unreadable">
 				<Callout tone="attn" title="Request codes are not listed here yet">
-					{messageOf("EVENTS_UNREADABLE")}
+					{pageMessageOf("EVENTS_UNREADABLE", pageOffers(source.deployment))}
 				</Callout>
 			</div>
 		) : (

@@ -18,7 +18,7 @@ import { accountName } from "../../data/wallet/types"
 import { inputPrompt, isAztecPoint, parseAmount, parseAztecAddress, parsePayee } from "../../data/parse"
 import { bindAztecSend } from "../../data/sends"
 import type { AztecSendHooks, Deployment, LabelBalance, Sent } from "../../data/ports"
-import { type AztecAction, offersExits } from "../../data/capabilities"
+import { type AztecAction, offersExits, pageOffers } from "../../data/capabilities"
 import type { AztecAddress } from "../../data/stack-types"
 import { type Change, STAGE_COPY, type Stage } from "../../data/pending"
 import { type TxAction, type TxOutcome, UNCONFIRMED } from "../../data/tx"
@@ -150,10 +150,10 @@ export function useAction(from: AztecAddress) {
  */
 export function useSendClosed(account: AztecAddress) {
 	const { refusal, tx, source } = useApp()
-	const exits = offersExits(source.deployment)
+	const page = pageOffers(source.deployment)
 	return (action: AztecAction & TxAction): string | undefined => {
 		const code = refusal(action) ?? tx.blocked(action, account)
-		return code === null ? undefined : pageMessageOf(code, exits)
+		return code === null ? undefined : pageMessageOf(code, page)
 	}
 }
 
@@ -389,7 +389,7 @@ export function FailedCallout({ code, reason, txHash, prefix = "" }: { code: UiC
 		<Callout tone="bad" title={UNCONFIRMED.has(code) ? "Not confirmed" : "It did not go through"} role="alert">
 			<p>
 				{prefix}
-				{pageMessageOf(code, offersExits(source.deployment))}
+				{pageMessageOf(code, pageOffers(source.deployment))}
 			</p>
 			{txHash ? <p className="font-mono text-meta">Transaction {shortHex(txHash)}</p> : null}
 			<RevertLine reason={reason} />

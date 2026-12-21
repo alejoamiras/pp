@@ -181,7 +181,7 @@ const MESSAGES: Record<UiCode, string> = {
 	SIGNER_BUSY: "The bridge's enclave signer is busy or cannot reach its chain right now, so nothing was sent. Try again in a moment.",
 	SIGNER_CAP_REACHED:
 		"This deposit has used all its signing attempts under the enclave signer's current key, so it can't be claimed right now. Nothing was sent and your deposit is still yours: only you can claim it. Claim it again once the enclave signer moves to its next key.",
-	SIGNER_REFUSED: "The bridge's enclave signer refused this claim, or answered for another, so nothing was sent. Try again later.",
+	SIGNER_REFUSED: "The bridge's enclave signer refused, or answered another request, so nothing was sent. Try again later.",
 	SIGNER_UNPINNED: "The bridge's enclave signer is not the one this app's deployment pins, so nothing was sent. Reload the page.",
 	SIGNER_UNTRUSTED:
 		"The bridge's enclave signer runs code, a build or a key this app does not trust, so nothing was sent. Do not try again.",
@@ -313,29 +313,62 @@ export const UI_CODES = Object.keys(MESSAGES) as readonly UiCode[]
 
 const KNOWN_CODES: ReadonlySet<string> = new Set(UI_CODES)
 
-/** The codes a send other than a withdrawal raises whose fullest sentence names Withdraw from a label. */
-type PageCode = "UNSHIELD_REVERTED" | "WAIT_FINALITY" | "WAIT_REVERTED"
-
-/** Each `PageCode`'s sentence without the withdrawal. */
-const WITHOUT_EXITS: Record<PageCode, string> = {
-	UNSHIELD_REVERTED:
-		"The unshield reverted, which can happen when the allow list changes before it lands. The fee was sponsored. Until its block is final or its deadline has passed, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. Unshield waits until then; try again after that if your balances do not show it.",
-	WAIT_FINALITY:
-		"Send, Shield, Unshield, Request a payment and Claim wait until the reverted transaction's block is finalized; the page then reads that transaction again and opens them by itself. If they stay closed, the network may no longer know it: check your wallet's activity first, then reload.",
-	WAIT_REVERTED:
-		"Unshield waits until the reverted transaction can no longer land: until its block is finalized, or until its deadline on the chain, about 10 minutes after it reverted, has passed and the network no longer lists it as pending. It opens by itself. If it stays closed, check your wallet's activity first, then reload.",
+/**
+ * What a page offers that some sentences name: exits (`offersExits`), Send and Unshield from a label
+ * (`offersLabelSpends`), and opening a payment request.
+ */
+export interface PageOffers {
+	readonly exits: boolean
+	readonly sends: boolean
+	readonly requests: boolean
 }
 
-/** A code's sentence on a page that offers exits (`offersExits`) or not: only one that does names Withdraw from a label. */
-export const pageMessageOf = (code: UiCode, exits: boolean): string => (exits ? MESSAGES[code] : messageOf(code))
+/** A page that offers none of them: a sentence for it is true on any page. */
+const BARE: PageOffers = { exits: false, sends: false, requests: false }
 
-const isPageCode = (code: UiCode): code is PageCode => Object.hasOwn(WITHOUT_EXITS, code)
+/** `names` as a sentence lists them: "A, B and C". */
+const listed = (names: readonly string[]): string =>
+	names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`
+
+/** The codes whose sentence names an action some page refuses, each built from what the page offers. */
+const PAGE_SENTENCES = {
+	UNSHIELD_REVERTED: (p: PageOffers) =>
+		p.exits
+			? MESSAGES.UNSHIELD_REVERTED
+			: "The unshield reverted, which can happen when the allow list changes before it lands. The fee was sponsored. Until its block is final or its deadline has passed, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. Unshield waits until then; try again after that if your balances do not show it.",
+	WAIT_FINALITY: (p: PageOffers) => {
+		const waiting = [
+			...(p.sends ? ["Send"] : []),
+			"Shield",
+			"Unshield",
+			...(p.exits ? ["Withdraw from a label"] : []),
+			...(p.requests ? ["Request a payment"] : []),
+			"Claim",
+		]
+		return `${listed(waiting)} wait until the reverted transaction's block is finalized; the page then reads that transaction again and opens them by itself. If they stay closed, the network may no longer know it: check your wallet's activity first, then reload.`
+	},
+	WAIT_REVERTED: (p: PageOffers) =>
+		p.exits
+			? MESSAGES.WAIT_REVERTED
+			: "Unshield waits until the reverted transaction can no longer land: until its block is finalized, or until its deadline on the chain, about 10 minutes after it reverted, has passed and the network no longer lists it as pending. It opens by itself. If it stays closed, check your wallet's activity first, then reload.",
+	EVENTS_UNREADABLE: (p: PageOffers) =>
+		p.requests
+			? MESSAGES.EVENTS_UNREADABLE
+			: "Your Aztec wallet can't list request codes yet. They show here once your wallet can list them.",
+} satisfies Partial<Record<UiCode, (p: PageOffers) => string>>
+
+type PageCode = keyof typeof PAGE_SENTENCES
+
+const isPageCode = (code: UiCode): code is PageCode => Object.hasOwn(PAGE_SENTENCES, code)
+
+/** A code's sentence on a page that offers `page` (`pageOffers`): it names only actions that page offers. */
+export const pageMessageOf = (code: UiCode, page: PageOffers): string => (isPageCode(code) ? PAGE_SENTENCES[code](page) : MESSAGES[code])
 
 /**
- * A code's sentence, true on any page: a `PageCode`'s names no withdrawal, which a page may not offer. Where the page
- * does, `pageMessageOf` gives the fuller one.
+ * A code's sentence, true on any page: a `PageCode`'s names no action some page refuses. Where the page is known,
+ * `pageMessageOf` gives the fuller one.
  */
-export const messageOf = (code: UiCode): string => (isPageCode(code) ? WITHOUT_EXITS[code] : MESSAGES[code])
+export const messageOf = (code: UiCode): string => pageMessageOf(code, BARE)
 
 /** Why a typed payee is refused, each with what to type instead. */
 export const PAYEE_MESSAGES: Record<PayeeRefusal, string> = {

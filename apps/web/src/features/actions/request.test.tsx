@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, test, vi } from "vitest"
-import { BridgeFailure, messageOf, REQUEST_CODE_MESSAGES, revertCopy } from "../../data/errors"
+import { BridgeFailure, messageOf, pageMessageOf, REQUEST_CODE_MESSAGES, revertCopy } from "../../data/errors"
 import { fixtureCommitment } from "../../data/fixtures/aztec"
 import { ACCOUNTS } from "../../data/fixtures/seed"
 import { BN254_P } from "../../data/parse"
 import { formatRequestCode } from "../../data/request-code"
 import type { AztecPort } from "../../data/ports"
 import type { AztecAddress } from "../../data/stack-types"
-import { connectAztec, publicNoteRow, renderApp, seededStore } from "../../test-utils/app"
+import { connectAztec, FIXTURE_PAGE, publicNoteRow, renderApp, seededStore } from "../../test-utils/app"
 import { CODE_PRIVACY, FIND_CODE_MS, PAYMENT_PUBLIC } from "./RequestDialogs"
 
 /** Every pending record the page held, as each render saw it, and what each send was run with. */
@@ -268,7 +268,7 @@ describe("payment requests", () => {
 			}),
 		})
 		await connectAztec(app.user)
-		expect((await screen.findByTestId("requests-unreadable")).textContent).toContain(messageOf("EVENTS_UNREADABLE"))
+		expect((await screen.findByTestId("requests-unreadable")).textContent).toContain(pageMessageOf("EVENTS_UNREADABLE", FIXTURE_PAGE))
 		expect(isDisabled(within(screen.getByTestId("public-row")).getByRole("button", { name: "Pay a request" }))).toBe(false)
 		const dialog = await openDialog(app, "Request a payment")
 		await app.user.click(dialog.getByRole("button", { name: "Create the code" }))

@@ -1,4 +1,5 @@
 import { useApp } from "../../app/context"
+import { offersExits } from "../../data/capabilities"
 import type { AztecAddress } from "../../data/stack-types"
 import { changesOf } from "../../data/pending"
 import type { LabelBalance } from "../../data/ports"
@@ -154,7 +155,7 @@ export function UnshieldPublicNotesDialog({ account, balance, onClose }: Props) 
 
 /** Moves public balance into a public note under a new label, for this account or another. */
 export function ShieldDialog({ account, amount: available, onClose }: { account: AztecAddress; amount: bigint; onClose(): void }) {
-	const { aztec, live } = useApp()
+	const { aztec, live, source } = useApp()
 	const { to, setTo, recipient, error: toError, prompt: toPrompt } = useRecipient(account)
 	const amount = useAmount(available)
 	const act = useAction(account)
@@ -177,7 +178,9 @@ export function ShieldDialog({ account, amount: available, onClose }: { account:
 	return (
 		<ActionShell
 			title="Shield"
-			description="Moves public balance into a public note under a new label. Unshield moves it back to a public balance; it cannot leave through the protected exit to Ethereum."
+			description={`Moves public balance into a public note under a new label. Unshield moves it back to a public balance${
+				offersExits(source.deployment) ? "; it cannot leave through the protected exit to Ethereum" : ""
+			}.`}
 			action="shield"
 			state={act.state}
 			onClose={onClose}

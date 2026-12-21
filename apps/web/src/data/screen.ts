@@ -1,4 +1,14 @@
-import { type BatchRun, type BridgeMachine, claimHalted, claimOut, type Failure, type Offer, readyChunk, reselects } from "./bridge-machine"
+import {
+	type BatchRun,
+	type BridgeMachine,
+	claimHalted,
+	claimOut,
+	type Failure,
+	type Offer,
+	readyChunk,
+	reselects,
+	sendsHalted,
+} from "./bridge-machine"
 import { SPONSORED_CALLS_PER_TX } from "./chunks"
 import { pickActions, unattributed } from "./model"
 
@@ -46,7 +56,7 @@ const failureActions = (f: Failure): readonly ScreenAction[] =>
 function batchActions(b: BatchRun, stop: Failure | null): readonly ScreenAction[] {
 	const withheld = unattributed(b.picks, stop)
 	const has = (a: "send-rest" | "check" | "retry") => b.picks.some((p) => pickActions(p, withheld).includes(a))
-	const sends = !b.running && !claimOut(b)
+	const sends = !b.running && !claimOut(b) && !sendsHalted(stop)
 	const actions: ScreenAction[] = []
 	if (!b.running && !claimHalted(stop) && readyChunk(b.picks, SPONSORED_CALLS_PER_TX).length > 0) actions.push("claim")
 	if (sends && has("send-rest")) actions.push("send-rest")

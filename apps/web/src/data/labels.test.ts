@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest"
+import type { AllowListCode } from "./errors"
 import { labelView, listFailureView } from "./labels"
 
 describe("label states", () => {
@@ -37,9 +38,28 @@ describe("label states", () => {
 		}
 	})
 
+	// Fails if a page that offers neither Send nor Unshield offers or advises a fresh read of a list that opens nothing.
+	test("on such a page, no list failure offers Check again or tells the user to check again", () => {
+		const codes = [
+			"LIST_TIMEOUT",
+			"LIST_MISMATCH",
+			"LIST_OVERSIZED",
+			"LIST_CANCELLED",
+			"LIST_UNAVAILABLE",
+			"LIST_RESETTING",
+			"LIST_NOT_POSTED",
+		] as const satisfies readonly AllowListCode[]
+		for (const code of codes) {
+			const v = listFailureView(code, false)
+			expect(v.checkAgain, code).toBe(false)
+			expect(v.meaning, code).not.toMatch(/check again/i)
+			expect([v.text, v.can], code).toEqual([listFailureView(code).text, listFailureView(code).can])
+		}
+	})
+
 	test("each way a list can fail to be checked has its own words, none of them the stale root's", () => {
 		const codes = ["LIST_TIMEOUT", "LIST_MISMATCH", "LIST_OVERSIZED", "LIST_CANCELLED", "LIST_UNAVAILABLE"] as const
-		const views = codes.map(listFailureView)
+		const views = codes.map((code) => listFailureView(code))
 		const stale = labelView("STALE_ROOT")
 		for (const key of ["text", "meaning"] as const) {
 			const said = views.map((v) => v[key])

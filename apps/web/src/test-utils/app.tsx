@@ -11,6 +11,7 @@ import { createFixtureSource, type KeyValue } from "../data/fixtures"
 import { encode } from "../data/fixtures/codec"
 import { seedWorld, type WorldState } from "../data/fixtures/seed"
 import { STORAGE_KEY } from "../data/fixtures/world"
+import type { PageOffers } from "../data/errors"
 import type { ReceiptPort } from "../data/ports"
 import type { DataSource } from "../data/source"
 import { target } from "../target"
@@ -40,6 +41,9 @@ export function receiptsReading(s: DataSource, aztec: ReceiptPort["aztec"]): Rec
 		}),
 	}
 }
+
+/** What the fixture page offers unless a test sets its build: every action its sentences name. */
+export const FIXTURE_PAGE: PageOffers = { exits: true, sends: true, requests: true }
 
 export function renderApp(
 	o: { store?: KeyValue; patch?: (s: DataSource) => DataSource; poll?: number; build?: Parameters<typeof createFixtureSource>[1] } = {},

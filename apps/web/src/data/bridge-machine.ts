@@ -217,6 +217,12 @@ export const offerFor = (code: UiCode): Offer => OFFERS[code] ?? "prove-again"
 /** A claim stopped where no retry from this page mends it: no claim is offered while the stop stands. */
 export const claimHalted = (f: Failure | null): boolean => f?.during === "claiming" && f.offer === "none"
 
+/** The codes no retry from this page mends, at a claim or before a spend: nothing beside them sends again. */
+export const NO_RETRY: ReadonlySet<UiCode> = new Set(["SIGNER_UNTRUSTED"])
+
+/** A stop no retry from this page mends: no note of its batch is sent again while it stands. */
+export const sendsHalted = (f: Failure | null): boolean => f !== null && NO_RETRY.has(f.code)
+
 /** Offers whose button submits the attempt again, so they need the amount and recipient it was frozen with. */
 export const RESUBMITS: ReadonlySet<Offer> = new Set(["prove-again", "send-again", "switch-chain", "switch-account"])
 

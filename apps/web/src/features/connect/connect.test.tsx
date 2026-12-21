@@ -349,7 +349,7 @@ describe("the shell", () => {
 	// Fails if Details lists an action the build refuses as one the wallet did not allow, which no reconnect changes, or
 	// gives a page without exits the recovery sentence that promises leaving.
 	test.each([
-		{ build: "exits", b: {}, refused: [] },
+		{ build: "exits", b: {}, refused: [] as string[] },
 		{
 			build: "no exit co-signer",
 			b: { noExitCosigner: true as const },
@@ -358,7 +358,14 @@ describe("the shell", () => {
 		{
 			build: "a pin",
 			b: { pin: PIN_POLICY },
-			refused: ["Leave to Ethereum (ragequit)", "Send privately", "Send from several labels", "Unshield", "Withdraw to Ethereum"],
+			refused: [
+				"Leave to Ethereum (ragequit)",
+				"Send privately",
+				"Send from several labels",
+				"Unshield",
+				"Withdraw to Ethereum",
+				"Request a payment",
+			],
 		},
 	])("Details on a page with $build lists the build's refusals apart from what the wallet allows", async ({ b, refused }) => {
 		const app = renderApp({ build: b })
@@ -369,6 +376,7 @@ describe("the shell", () => {
 			.getAllByRole("listitem")
 			.map((li) => li.textContent)
 		expect(allowed).toContain("Read balances: allowed")
+		expect(allowed.includes("Request a payment: allowed")).toBe(!refused.includes("Request a payment"))
 		for (const name of refused)
 			expect(
 				allowed.some((line) => line?.startsWith(`${name}:`)),

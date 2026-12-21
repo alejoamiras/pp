@@ -515,6 +515,29 @@ describe("the stack session", () => {
 		expect([ready.mock.calls.length, r.client.submit.mock.calls.length]).toEqual([4, 1])
 	})
 
+	// Fails if the pin comes before the signer check, which would pin a wallet for a bridge the signer then stops, or if a
+	// refused check pins at all.
+	test("where claims publish an S1 and discovery is pinned, the signer check comes first, and a refused one pins nothing", async () => {
+		const order: string[] = []
+		const ready = vi.fn(async () => {
+			order.push("ready")
+		})
+		const to = vi.fn(async (_w: unknown) => {
+			order.push("pin")
+		})
+		const sealer = { ready, seal: vi.fn(), landed: vi.fn(), unsent: vi.fn(), pinner: vi.fn() }
+		const r = rig({ sealer }, { scopes: [], prepare: async () => to })
+		const session = await r.open()
+		ready.mockImplementationOnce(async () => {
+			order.push("ready")
+			throw new BridgeFailure("SIGNER_UNTRUSTED")
+		})
+		await expect(session.preflight(RECIPIENT, 1)).rejects.toMatchObject({ code: "SIGNER_UNTRUSTED" })
+		expect(to).not.toHaveBeenCalled()
+		await session.preflight(RECIPIENT, 1)
+		expect(order).toEqual(["ready", "ready", "pin"])
+	})
+
 	// Fails if a proof the spend refuses (another attempt's, spent, or a batch that is not one run) reaches the wallet's
 	// pin before its refusal, or if a connection replaced while the pin runs still gets the spend.
 	test("where discovery is pinned, a refused proof never reaches the pin, and a connection replaced during it sends nothing", async () => {

@@ -102,12 +102,29 @@ describe("the page's sentences", () => {
 		{ exits: true, names: true },
 		{ exits: false, names: false },
 	])("a page that offers exits: $exits; its waits and the unshield's revert name Withdraw from a label: $names", ({ exits, names }) => {
-		for (const code of ["UNSHIELD_REVERTED", "WAIT_FINALITY", "WAIT_REVERTED"] as const) {
-			expect(pageMessageOf(code, exits).includes("Withdraw from a label"), code).toBe(names)
-			expect(pageMessageOf(code, exits) === messageOf(code), code).toBe(!exits)
-		}
-		expect(pageMessageOf("WAIT_REVERTED", exits)).toMatch(exits ? /They open by themselves/ : /^Unshield waits .* It opens by itself/)
-		expect(pageMessageOf("NOT_GRANTED", exits)).toBe(messageOf("NOT_GRANTED"))
+		const page = { exits, sends: true, requests: true }
+		for (const code of ["UNSHIELD_REVERTED", "WAIT_FINALITY", "WAIT_REVERTED"] as const)
+			expect(pageMessageOf(code, page).includes("Withdraw from a label"), code).toBe(names)
+		expect(pageMessageOf("WAIT_REVERTED", page)).toMatch(exits ? /They open by themselves/ : /^Unshield waits .* It opens by itself/)
+		expect(pageMessageOf("NOT_GRANTED", page)).toBe(messageOf("NOT_GRANTED"))
+	})
+
+	// Fails if a sentence names an action the page refuses as one that waits or still works: Send, Unshield and Request
+	// a payment on a pinned page, Withdraw from a label on a page without exits.
+	test.each([
+		{
+			page: { exits: true, sends: true, requests: true },
+			waits: "Send, Shield, Unshield, Withdraw from a label, Request a payment and Claim",
+		},
+		{ page: { exits: false, sends: true, requests: true }, waits: "Send, Shield, Unshield, Request a payment and Claim" },
+		{ page: { exits: false, sends: false, requests: false }, waits: "Shield, Unshield and Claim" },
+	])("on a page offering $page, the wait after a reverted shield names $waits", ({ page, waits }) => {
+		expect(pageMessageOf("WAIT_FINALITY", page).startsWith(`${waits} wait until the reverted transaction's block is finalized;`)).toBe(
+			true,
+		)
+		expect(pageMessageOf("EVENTS_UNREADABLE", page).includes("open")).toBe(page.requests)
+		expect(messageOf("EVENTS_UNREADABLE")).not.toMatch(/open/)
+		expect(messageOf("WAIT_FINALITY")).toMatch(/^Shield, Unshield and Claim wait/)
 	})
 
 	test("no two codes share one; the codes raised where the step sent nothing say so of the step, and a mined one never says it", () => {
@@ -133,6 +150,12 @@ describe("the page's sentences", () => {
 		expect(messageOf("EXITS_UNAVAILABLE")).not.toMatch(/\byet\b/)
 		expect(messageOf("COSIGNER_MISSING")).not.toMatch(/stays ready|nothing is lost/)
 		expect(messageOf("COSIGNER_MISSING")).toMatch(/nothing was sent/)
+	})
+
+	// Fails if a refusal met before any claim exists, at the check before the Ethereum spend, speaks of a claim.
+	test("the signer's refusal speaks of no claim, since the check before the spend meets it too", () => {
+		expect(messageOf("SIGNER_REFUSED")).toMatch(/nothing was sent/)
+		expect(messageOf("SIGNER_REFUSED")).not.toMatch(/claim/)
 	})
 
 	// Fails if the signer's silence reads only as a signer that is down: a front that admits another origin than this

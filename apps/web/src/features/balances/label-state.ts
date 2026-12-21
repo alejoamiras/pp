@@ -11,6 +11,6 @@ import type { LabelCheck } from "../../data/stack-types"
 export function labelStateOf(check: { data?: LabelCheck | undefined; error: unknown; isError: boolean }, spends = true) {
 	const failure = check.error instanceof AllowListError ? check.error : check.isError ? new AllowListError("LIST_UNAVAILABLE") : null
 	const state = failure && HELD_LIST_CODES.has(failure.code) ? null : (check.data?.state ?? null)
-	const view = state ? labelView(state, spends) : failure ? listFailureView(failure.code) : null
+	const view = state ? labelView(state, spends) : failure ? listFailureView(failure.code, spends) : null
 	return { state, failure, view }
 }

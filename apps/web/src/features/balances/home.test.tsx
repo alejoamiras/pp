@@ -216,8 +216,37 @@ describe("home", () => {
 		await connectAztec(app.user)
 		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
 		await waitFor(() => screen.getByTestId("public-row"))
-		const leaving = [/Ragequit is public/, /Withdraw to Ethereum does not show the label/, /Withdrawing from here shows no label/]
+		await waitFor(() => screen.getByText(/^Usable on Aztec/))
+		const leaving = [
+			/Ragequit is public/,
+			/Withdraw to Ethereum does not show the label/,
+			/Withdrawing from here shows no label/,
+			/protected exit to Ethereum/,
+		]
 		for (const words of leaving) expect(words.test(page()), String(words)).toBe(exits)
+		const shield = () => within(screen.getByTestId("public-row")).getByRole<HTMLButtonElement>("button", { name: "Shield" })
+		await waitFor(() => expect(shield().disabled).toBe(false))
+		await app.user.click(shield())
+		const dialog = await screen.findByTestId("action-dialog")
+		expect(/protected exit to Ethereum/.test(dialog.textContent ?? "")).toBe(exits)
+	})
+
+	// Fails if a page that refuses opening a payment request says, when the wallet can't list request codes, that the
+	// user can still open one.
+	test.each([
+		{ build: "exits", b: {}, opens: true },
+		{ build: "a pin", b: { pin: PIN_POLICY }, opens: false },
+	])("on a page with $build, codes the wallet can't list say requests can still be opened: $opens", async ({ b, opens }) => {
+		const app = renderApp({
+			build: b,
+			patch: (s) => ({
+				...s,
+				aztec: { ...s.aztec, requestCodes: async () => Promise.reject(new BridgeFailure("EVENTS_UNREADABLE")) },
+			}),
+		})
+		await connectAztec(app.user)
+		const unreadable = await screen.findByTestId("requests-unreadable")
+		expect(/open/.test(unreadable.textContent ?? "")).toBe(opens)
 	})
 
 	test("a reset list reads as being reset and closes every spend with no Check again; Refresh after the next post opens them", async () => {

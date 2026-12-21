@@ -8,7 +8,7 @@
  * contract is called, never registered, so it stays out of `contracts`. A private-event read asks for its
  * contract under `data`, which aztec.js 6.0.0 scopes per contract, not per event.
  */
-import type { BuildCode } from "./errors"
+import type { BuildCode, PageOffers } from "./errors"
 import type { AztecAddress } from "./stack-types"
 import type { Stage } from "./ports"
 import { type ScopeBucket, scopeKey } from "./wallet/grant"
@@ -152,6 +152,13 @@ export const buildRefusal = (action: AztecAction, t: Pick<CapabilityTargets, "pi
 /** Whether the build offers both spends a label's allow-list state opens, Send and Unshield; a pin refuses both. */
 export const offersLabelSpends = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): boolean =>
 	buildRefusal("transferPrivate", t) === undefined && buildRefusal("unshield", t) === undefined
+
+/** What the build's page offers of the actions its sentences name (`pageMessageOf`). */
+export const pageOffers = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): PageOffers => ({
+	exits: offersExits(t),
+	sends: offersLabelSpends(t),
+	requests: buildRefusal("openRequest", t) === undefined,
+})
 
 /** Whether the build offers exits at all: refused together, by its pin or for want of an exit co-signer, never one by one. */
 export const offersExits = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): boolean => buildRefusal("exitPublic", t) === undefined

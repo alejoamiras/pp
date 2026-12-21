@@ -13,7 +13,7 @@ import {
 	UserRejectedRequestError,
 } from "viem"
 import { describe, expect, test, vi } from "vitest"
-import type { StackManifestJson } from "../../build/target"
+import type { DepositTarget, StackManifestJson } from "../../build/target"
 import { codeOf, ProviderError } from "../errors"
 import type { DepositIntent, DepositPort } from "../ports"
 import { type DepositDeps, depositPort, depositTerms } from "./deposit"
@@ -845,6 +845,14 @@ describe("the session's deposit", () => {
 		}).open({ owner: OWNER, sign: async () => `0x${"5a".repeat(65)}` })
 
 	test("exists only where the build carries a deposit, as an operator's pool never does", async () => {
+		const refusedAs = (f: () => unknown) => {
+			try {
+				f()
+				return "parsed"
+			} catch (err) {
+				return codeOf(err) ?? String(err)
+			}
+		}
 		expect((await open(null)).deposit).toBeUndefined()
 		const caps = { valueCap: "5000", labelCap: 3 }
 		const port = (await open({ token: MANIFEST.pool.asset, maxValue: "1000", listCaps: caps })).deposit
@@ -863,7 +871,15 @@ describe("the session's deposit", () => {
 			{ token: MANIFEST.pool.asset, maxValue: "1000", listCaps: { ...caps, labelCap: 1.5 } },
 			// The list bounds a deposit and the approved total together, so it never names one without the other.
 			{ token: MANIFEST.pool.asset, maxValue: null, listCaps: caps },
-		])
-			expect(() => depositTerms(bad), JSON.stringify(bad)).toThrow()
+			// No deposit it approves carries more than the total it approves.
+			{ token: MANIFEST.pool.asset, maxValue: "5001", listCaps: caps },
+			{ token: MANIFEST.pool.asset, maxValue: 1000, listCaps: null },
+			{ token: MANIFEST.pool.asset, maxValue: "1000", listCaps: { ...caps, valueCap: 5000 } },
+			{ token: MANIFEST.pool.asset, maxValue: "1000" },
+		] as unknown as DepositTarget[])
+			expect(
+				refusedAs(() => depositTerms(bad)),
+				JSON.stringify(bad),
+			).toBe("DEPLOYMENT_MISMATCH")
 	})
 })
