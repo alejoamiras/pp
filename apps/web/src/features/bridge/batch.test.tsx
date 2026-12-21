@@ -1056,6 +1056,10 @@ describe("a bridge of several notes whose claim no retry mends", () => {
 		expect(screen.queryByTestId("claim-card")).toBeNull()
 		expect(screen.queryAllByRole("button", { name: /^Claim/ })).toEqual([])
 		expect(app.control.state().sent.aztec).toBe(0)
+		// A wallet on another network is not asked to switch in order to claim.
+		act(() => app.control.setL1Chain(target.l1ChainId + 1))
+		await waitFor(() => expect(screen.queryByText(/Your Ethereum wallet is on another network/)).toBeNull())
+		expect(screen.queryByTestId("switch-network")).toBeNull()
 	})
 })
 

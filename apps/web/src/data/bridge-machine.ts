@@ -321,9 +321,10 @@ const cleared = (s: BridgeMachine, batch: BatchRun): BridgeMachine => ({ ...s, s
 function patchPicks(s: BridgeMachine, b: BatchRun, patches: readonly PickPatch[]): BridgeMachine {
 	const batch = patched(b, patches)
 	if (!s.failure) return { ...s, batch }
-	// A halted claim's stop outlives its picks' reads: clearing it would offer the claim it says not to try again.
-	const gone =
-		s.failure.code === "MINED_UNREAD" ? released(s.failure, b.picks, batch.picks) : !claimHalted(s.failure) && outlived(batch, patches)
+	// A halted claim's stop outlives its picks' reads, since clearing it would offer the claim it says not to try again,
+	// until every pick reads claimed and none is left to offer.
+	const halted = claimHalted(s.failure) && !batch.picks.every((p) => p.state === "claimed")
+	const gone = s.failure.code === "MINED_UNREAD" ? released(s.failure, b.picks, batch.picks) : !halted && outlived(batch, patches)
 	return gone ? cleared(s, batch) : { ...s, batch }
 }
 

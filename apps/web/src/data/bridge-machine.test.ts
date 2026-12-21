@@ -8,6 +8,7 @@ import {
 	type Failure,
 	initialBridge,
 	MAX_NOTICES,
+	offerFor,
 } from "./bridge-machine"
 import type { Attempt } from "./ports"
 
@@ -76,7 +77,11 @@ describe("the bridge machine", () => {
 			{ type: "batch-settled", picks: [{ note: 7n, state: "bridged", record: record("claimable"), claim: "ready" }] },
 			{ type: "failed", failure: untrusted },
 		)
+		expect(offerFor("SIGNER_UNTRUSTED")).toBe("none")
 		expect(bridgeReducer(batch, { type: "picks", picks: [{ note: 7n, claim: "ready" }] }).failure).toEqual(untrusted)
+		// Once Check again reads the last pick claimed, from another tab, no claim is left to withhold and the stop goes.
+		const done = bridgeReducer(batch, { type: "picks", picks: [{ note: 7n, state: "claimed", record: record("claimed") }] })
+		expect([done.failure, done.phase]).toEqual([null, "idle"])
 		// Any other claim stop goes once its notes read ready again.
 		const reverted = { code: "CLAIM_REVERTED", during: "claiming", offer: "claim" } as const
 		const other = bridgeReducer(batch, { type: "failed", failure: reverted })
