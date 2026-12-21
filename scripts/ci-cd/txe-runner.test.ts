@@ -36,7 +36,7 @@ test("the TXE runner gives its server its own TMPDIR and removes it after the se
 
 // A second Ctrl-C while cleanup waits for the server used to run `exit` inside the EXIT trap, leaving the server and
 // its TMPDIR behind. The runner's own cleanup and traps run here around a stand-in server that reports the TERM cleanup
-// sends it and then takes 1 s to stop; the second signals go out only once it has reported that TERM.
+// sends it and then takes 2 s to stop; the second signals go out only once it has reported that TERM.
 test("a second interrupt during cleanup still stops the server and removes its TMPDIR", async () => {
 	const script = readFileSync(RUNNER, "utf8")
 	const from = script.indexOf("cleanup() {")
@@ -48,7 +48,7 @@ test("a second interrupt during cleanup still stops the server and removes its T
 		"set -euo pipefail",
 		`TXE_TMP="${dir}"`,
 		script.slice(from, to + "trap 'exit 143' TERM".length),
-		`bash -c 'trap "echo term; sleep 1; exit 0" TERM; echo "ready $$"; while :; do sleep 0.05; done' &`,
+		`bash -c 'trap "echo term; sleep 2; exit 0" TERM; echo "ready $$"; while :; do sleep 0.05; done' &`,
 		"while :; do sleep 0.05; done",
 	].join("\n")
 	const runner = Bun.spawn(["bash", "-c", harness], { stdout: "pipe" })
@@ -77,7 +77,7 @@ test("a second interrupt during cleanup still stops the server and removes its T
 		if (alive()) process.kill(server, "SIGKILL")
 		rmSync(dir, { recursive: true, force: true })
 	}
-})
+}, 15_000)
 
 /** `stream`'s lines as they arrive; `until` resolves with the first unread line `match` takes, failing after 5 s. */
 function linesOf(stream: ReadableStream<Uint8Array>) {
@@ -95,11 +95,26 @@ function linesOf(stream: ReadableStream<Uint8Array>) {
 					if (match(line)) return line
 					continue
 				}
-				if (Date.now() > deadline) throw new Error("no matching line within 5 s")
-				const { value, done } = await reader.read()
+				const { value, done } = await readBy(reader, deadline)
 				if (done) throw new Error("the stream ended before a matching line")
 				held += decoder.decode(value, { stream: true })
 			}
 		},
+	}
+}
+
+/** `reader`'s next chunk by `deadline`. A pending read outlives any deadline checked around it: it is raced, and the reader cancelled on time-out. */
+async function readBy(reader: ReadableStreamDefaultReader<Uint8Array>, deadline: number) {
+	let timer: ReturnType<typeof setTimeout> | undefined
+	const timedOut = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => reject(new Error("no matching line within 5 s")), Math.max(0, deadline - Date.now()))
+	})
+	try {
+		return await Promise.race([reader.read(), timedOut])
+	} catch (e) {
+		await reader.cancel().catch(() => {})
+		throw e
+	} finally {
+		clearTimeout(timer)
 	}
 }
