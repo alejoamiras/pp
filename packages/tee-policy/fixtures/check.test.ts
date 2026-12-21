@@ -42,7 +42,6 @@ const validityRequest = async (): Promise<ValidityRequestV1> =>
 	).request
 
 describe("fixtures:check", () => {
-	// With no recording made, this checks the list alone; the title says so rather than "passes the fixtures".
 	it(`checks and replays the ${FILES.length} committed recordings; ${PENDING.length} of ${RECORDINGS.length} are pending`, async () => {
 		console.info(`fixtures:check: ${FILES.length} recorded, ${PENDING.length} of ${RECORDINGS.length} pending`)
 		const problems = await Promise.all(FILES.map((f) => fileProblems(f.slice(0, -5), readFileSync(join(DIR, f), "utf8"), RECORDINGS)))
@@ -84,6 +83,9 @@ describe("fixtures:check", () => {
 		])
 		expect(await replayProblems(validity(misfit, { expect: "accepted" }))).toEqual([
 			"s1-replayed expects acceptance, checkValidity refused it with S1_KIND_PARTS",
+		])
+		expect(await replayProblems(validity(misfit, { expect: "refused", rule: "S1_BINDER" }))).toEqual([
+			"s1-replayed expects S1_BINDER, checkValidity refused it with S1_KIND_PARTS",
 		])
 	})
 

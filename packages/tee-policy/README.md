@@ -18,7 +18,7 @@ module, so the enclave and a wallet run the same code. `scripts/ci-cd/tee-fence.
 | `./validity` | `checkValidity`: the S1 checks over a `ValidityRequestV1`, and the body an enclave signs once they hold, for claims, ragequit and screened requests |
 | `./s1` | `oneS1` and `s1Signer`: the one S1 among a tx's logs, and the key that signed it |
 | `./refusals` | the code of each check the policy refuses a settle or validity request at; a screened S1 whose transaction lands past its spend window is `S2_EXPIRED` |
-| `./fixtures` | the recording schema, the list of recordings, the ones still pending and the fixture accounts |
+| `./fixtures` | the recording schema, the list of recordings, the ones still pending, the fixture accounts, `fixtures:check`'s offline checks (`fileProblems`, `canonicalText`, `foreignKeys`, `listProblems`) and `FIXTURES_DIR`, where the recordings sit |
 | `./fixtures/synthetic` | Merkle trees and `register_signer` leaves built as the chain builds them, for tests whose requests must fold |
 
 The brand certifies TypeScript-side checks only and says nothing about a Noir circuit. Outside `src/constrained.ts`,
@@ -80,7 +80,8 @@ policy must give it (`accepted`, or `refused` with a code from `./refusals`). `R
 form of a recording that parses, matches its listed method and verdict, and whose spends' `binder.nhkM` are fixture
 accounts' keys (derived from public seeds); that a settle request's effect, anchor and registration headers fold to
 the archive root it names, and each spend's creating effect to its anchor; and that every listed recording is a file
-or pending, never both. A refused recording may break only the hint its rule names. No other value is scanned for
+or pending, never both. A refused `cosignSettle` recording may break only the hint its rule names; every hint of a
+`signValidity` recording must hold. No other value is scanned for
 keys, `asp.liveness` included: recordings are made only on the local stack with fixture accounts. It then replays
 each recording through the policy itself, `checkValidity` or `checkSettle` by its method, which must give the
 recorded verdict and code, so S1's contents and the L1→L2 leaves are checked too. `bun run --cwd packages/bridge-core

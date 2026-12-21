@@ -421,7 +421,7 @@ export async function spentNotes(
 ): Promise<SpentNote[]> {
 	const node = bridgeNode(k.m.aztecNode)
 	const token = AztecAddress.fromStringUnsafe(core.token)
-	const nhkM = await nhkMOf(holder)
+	const nhkM = nhkMOf(holder)
 	// The first nullifier is the transaction's own, drawn again at send; it spends no note.
 	const spent = new Set(
 		simulation.publicInputs
@@ -474,7 +474,7 @@ export async function ragequitRequestOf(k: Kit, o: RagequitOf & { dev?: Device }
  */
 export async function ragequitWithoutS1(k: Kit, base: ValidityRequestV1, o: RagequitOf): Promise<ValidityRequestV1> {
 	const node = bridgeNode(k.m.aztecNode)
-	const nhkM = await nhkMOf(o.holder)
+	const nhkM = nhkMOf(o.holder)
 	const spends = await Promise.all(
 		o.notes.map(async (s): Promise<SpentNote> => {
 			const tx = await creationTxAt(node, s.t0, base.anchor)

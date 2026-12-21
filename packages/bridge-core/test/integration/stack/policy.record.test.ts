@@ -36,12 +36,13 @@ async function record(name: string, method: RecordedMethod, request: ValidityReq
 }
 
 describe.skipIf(process.env.PP_RECORD_FIXTURES !== "1")("the policy's recordings, from fixture accounts", () => {
+	// Before the kit opens a device on the stack.
+	localStack(inject("manifestPath"))
 	const k = exitKit("record")
 	let tape: ReturnType<typeof taped>
 	let close = async () => {}
 
 	beforeAll(async () => {
-		localStack(inject("manifestPath"))
 		if (!k.m.bridge.signer) throw new Error("recordings are made on the experimental generation, whose stack runs the signer")
 		const signer = await suiteSigner(k.m)
 		close = signer.close

@@ -32,7 +32,10 @@ const MESSAGE = "tx has no message at indexInTx"
 const ANCHOR = "anchor is not in archiveRoot"
 const REG = "reg.archive is not in archiveRoot"
 
-/** The one hint problem a refused recording may have: the one its rule refuses it for. Every other hint must fold. */
+/**
+ * The one hint problem a refused settle recording may have: the one its rule refuses it for. Every other hint must fold,
+ * and every hint of a validity recording.
+ */
 const EXEMPT: Partial<Record<SettleRefusal, string>> = {
 	S2_TX_NOT_IN_ARCHIVE: TX,
 	S2_NO_MESSAGE: MESSAGE,
