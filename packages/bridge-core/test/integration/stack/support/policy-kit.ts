@@ -208,7 +208,7 @@ export async function linkOn(k: Kit) {
 }
 
 /** `signer`'s S1 for `request`, as the transaction publishes it. */
-async function signedS1(k: Kit, signer: ValiditySigner, request: ValidityRequestV1, what: string) {
+export async function signedS1(k: Kit, signer: ValiditySigner, request: ValidityRequestV1, what: string) {
 	const answer = await signer.signValidity(request)
 	if (!answer.ok) throw new Error(`the policy signer refused ${what}: ${answer.error}`)
 	return publishedS1(k.chain, request.core.teeRegistry, answer.result, request)
