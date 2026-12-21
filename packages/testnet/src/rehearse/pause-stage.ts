@@ -94,13 +94,21 @@ export function fixtureFile(o: {
 		deployBlock: 0n,
 		aspApiUrl: loopback(UNBOUND + 1),
 	} as NonNullable<TestnetDeployment["pool"]>
+	// As `deploy` records them: the registry is built from `expected`, and the schema holds the two equal.
+	const registryArgs = {
+		admin: expected.l2Deployer,
+		poster: expected.botPoster,
+		birthIntake: expected.birthIntake,
+		aspSigner: expected.aspSigner,
+		aspWindowSec: expected.aspWindowSec,
+	}
 	return {
 		network,
 		target: "own",
 		bundle: "ceremony",
 		expected,
 		...(o.pool ? { pool } : {}),
-		...(o.bridge ? { bridge: o.bridge } : {}),
+		...(o.bridge ? { bridge: { ...o.bridge, registryArgs } } : {}),
 	}
 }
 

@@ -5,7 +5,15 @@ import { expect, it } from "vitest"
 import { numberToHex, pad } from "viem"
 import { MAX_LIST_CADENCE_SEC } from "@pp/asp-bot"
 import { LOCAL_ASP } from "@pp/bridge-core/sandbox"
-import { generationName, LOCAL_ASP_SIGNER, MAX_BOT_LIST_CADENCE_SEC, parseDeployment, serializeDeployment, TEE_FIELDS } from "./schema"
+import {
+	BRIDGE_FIELDS,
+	generationName,
+	LOCAL_ASP_SIGNER,
+	MAX_BOT_LIST_CADENCE_SEC,
+	parseDeployment,
+	serializeDeployment,
+	TEE_FIELDS,
+} from "./schema"
 
 const IMPORT =
 	/^(?:import|export)\s+(?!type\b)(?:\{[^}]*\}|\*(?:\s+as\s+\w+)?|\w+(?:\s*,\s*\{[^}]*\})?)\s+from\s+"([^"]+)"|^import\s+"([^"]+)"/gm
@@ -127,7 +135,7 @@ it("takes own g2's mockAsp block, and refuses a non-positive bound, maxValue pas
 })
 
 it("takes the ASP key a registry is deployed with as a non-zero address, and its window as a u32 of at least 1", () => {
-	const own = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-own.json"), "utf8"))
+	const { bridge: _bridge, ...own } = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-own.json"), "utf8"))
 	const withAsp = (asp: object) => ({ ...own, expected: { ...own.expected, ...asp } })
 	const asp = { aspSigner: "0x000000000000000000000000000000000000a5a5", aspWindowSec: 2 ** 32 - 1 }
 	expect(parseDeployment(withAsp(asp)).expected).toMatchObject(asp)
@@ -140,6 +148,39 @@ it("takes the expected ASP key and window together or not at all", () => {
 	for (const half of [{ aspSigner: "0x000000000000000000000000000000000000a5a5" }, { aspWindowSec: 900 }])
 		expect(() => parseDeployment({ ...own, expected: { ...own.expected, ...half } })).toThrow(
 			/expected: expected the ASP key and window together/,
+		)
+})
+
+it("holds a bridge's recorded ASP key and window to the file's expected ones, either side set", () => {
+	const own = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-own.json"), "utf8"))
+	const roles = { admin: own.expected.l2Deployer, poster: own.expected.botPoster, birthIntake: own.expected.birthIntake }
+	const A = "0x000000000000000000000000000000000000a5a5"
+	const B = "0x000000000000000000000000000000000000b5b5"
+	const file = (expected: object, registryArgs?: object) => ({
+		...own,
+		expected: { ...own.expected, ...expected },
+		bridge: { ...own.bridge, ...(registryArgs && { registryArgs: { ...roles, ...registryArgs } }) },
+	})
+	expect(
+		parseDeployment(file({ aspSigner: A, aspWindowSec: 900 }, { aspSigner: A.toUpperCase().replace("0X", "0x"), aspWindowSec: 900 })),
+	).toBeTruthy()
+	expect(parseDeployment(file({}, {}))).toBeTruthy()
+	const refused: [object, object | undefined][] = [
+		[{ aspSigner: A, aspWindowSec: 900 }, undefined],
+		[{ aspSigner: A, aspWindowSec: 900 }, {}],
+		[
+			{ aspSigner: A, aspWindowSec: 900 },
+			{ aspSigner: B, aspWindowSec: 900 },
+		],
+		[
+			{ aspSigner: A, aspWindowSec: 900 },
+			{ aspSigner: A, aspWindowSec: 600 },
+		],
+		[{}, { aspSigner: A, aspWindowSec: 900 }],
+	]
+	for (const [expected, args] of refused)
+		expect(() => parseDeployment(file(expected, args)), JSON.stringify([expected, args])).toThrow(
+			/bridge\.registryArgs: the registry's ASP key and window are the file's expected\.aspSigner and expected\.aspWindowSec/,
 		)
 })
 
@@ -162,7 +203,7 @@ it("refuses the local stacks' ASP key, in any case, as an expected or recorded k
 	}
 })
 
-it("takes a standalone TEE registry's section beside its L2 recipient, and never beside a bridge", () => {
+it("takes a standalone TEE registry's section beside its L2 recipient, alone or with the bridge that binds it", () => {
 	const g7 = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-own-g7.json"), "utf8"))
 	const { bridge, ...target } = g7
 	const recipient = `0x${"0b".repeat(32)}`
@@ -176,12 +217,44 @@ it("takes a standalone TEE registry's section beside its L2 recipient, and never
 	const parsed = parseDeployment(standalone)
 	expect([parsed.tee, parsed.expected?.teeL2Recipient]).toEqual([{ ...tee, deployBlock: 12_377_800n }, recipient])
 	expect(TEE_FIELDS).toEqual(Object.keys(tee))
-	expect(() => parseDeployment({ ...standalone, bridge })).toThrow(/tee: a file names a bridge or a standalone TEE registry, not both/)
+	// The bridge records the pin the web's validity link reads: the registry its portals bind, the image and the recipient.
+	const pin = { teeRegistry: tee.registry, pcr0Hash: `0x${"5e".repeat(32)}`, teeL2Recipient: recipient }
+	const bound = parseDeployment({ ...standalone, bridge: { ...bridge, ...pin } })
+	expect([bound.bridge?.portal, bound.bridge?.teeRegistry, bound.bridge?.pcr0Hash, bound.bridge?.teeL2Recipient]).toEqual([
+		bridge.portal,
+		tee.registry,
+		pin.pcr0Hash,
+		recipient,
+	])
+	expect(BRIDGE_FIELDS).toEqual(expect.arrayContaining(Object.keys(pin)))
+	const refused: [unknown, RegExp][] = [
+		[{ ...standalone, bridge }, /bridge.teeRegistry: a bridge beside a standalone registry pins that registry/],
+		[
+			{ ...standalone, bridge: { ...bridge, ...pin, teeRegistry: tee.certManager } },
+			/bridge.teeRegistry: .* is not the file's tee.registry/,
+		],
+		[
+			{ ...standalone, bridge: { ...bridge, ...pin, teeL2Recipient: `0x${"0c".repeat(32)}` } },
+			/bridge.teeL2Recipient: .* is not the file's expected.teeL2Recipient/,
+		],
+		[
+			{ ...standalone, bridge: { ...bridge, teeRegistry: tee.registry } },
+			/bridge.teeRegistry: teeRegistry, pcr0Hash and teeL2Recipient come together/,
+		],
+		[
+			{ ...g7, bridge: { ...bridge, ...pin } },
+			/bridge.teeRegistry: a bridge pinned to a standalone registry names it in a tee section/,
+		],
+	]
+	for (const [file, message] of refused) expect(() => parseDeployment(file)).toThrow(message)
+	expect(() => parseDeployment({ ...standalone, bridge: { ...bridge, ...pin }, expected: target.expected })).toThrow(
+		/expected.teeL2Recipient: a standalone TEE registry names the L2 recipient its registrations go to/,
+	)
 	expect(() => parseDeployment({ ...standalone, expected: target.expected })).toThrow(
 		/expected.teeL2Recipient: a standalone TEE registry names the L2 recipient its registrations go to/,
 	)
 	expect(() => parseDeployment({ ...g7, expected: standalone.expected })).toThrow(
-		/expected.teeL2Recipient: a bridge's registry sends to its hub; only a standalone registry names a recipient/,
+		/expected.teeL2Recipient: a bridge without a standalone registry names no recipient; its registry's is the hub/,
 	)
 	const zero = { ...standalone, expected: { ...target.expected, teeL2Recipient: `0x${"00".repeat(32)}` } }
 	expect(() => parseDeployment(zero)).toThrow(/expected.teeL2Recipient: the zero word names no L2 recipient/)

@@ -24,13 +24,13 @@ import { getFeeJuiceBalance } from "@aztec-labs/aztec.js/utils"
 import { isBotUserAgent } from "@pp/asp-bot/standalone"
 import { parseStackManifest, sponsoredFpcAddress } from "@pp/bridge-core"
 import { account, device } from "@pp/bridge-core/account"
-import { LOCAL_ASP, withBlockHeartbeat } from "@pp/bridge-core/sandbox"
+import { LOCAL_ASP, LOCAL_ASP_KEY, withBlockHeartbeat } from "@pp/bridge-core/sandbox"
 import { claimPort, releaseNamed } from "@pp/run-isolation/ports"
 import { CleanupStack, killGroup, type OwnedChild } from "@pp/run-isolation/process"
 import { createPublicClient, type Hex, http, parseAbi, toHex } from "viem"
 import { mnemonicToAccount } from "viem/accounts"
 import type { FundedRole } from "../funding"
-import { generateKey, KEY_NAMES } from "../keyfile"
+import { ASP_SIGNER_KEY, generateKey, KEY_NAMES } from "../keyfile"
 import { LOCAL } from "../network"
 import { parseDeployment, type TestnetDeployment } from "../schema"
 import { aspLines, type Mark } from "./asp-log"
@@ -88,11 +88,17 @@ const anvilKey = (index: number): Hex => {
 	return toHex(key)
 }
 
-/** Every key a CLI reads in this part: anvil's for L1, fresh for L2; passed as `PP_REHEARSE_<name>` only. */
+/**
+ * Every key a CLI reads in this part, passed as `PP_REHEARSE_<name>` only: anvil's for L1, fresh for L2, and the
+ * stacks' public ASP key as the list key the bots sign records with, since `deploy` pins it on the stack's registries.
+ */
 function rehearsalKeys(): Record<string, Hex> {
-	return Object.fromEntries(
-		KEY_NAMES.map(({ name, kind }) => [name, kind === "l1" ? anvilKey(L1_INDEX[name as L1KeyName]) : generateKey("l2")]),
-	)
+	return {
+		...Object.fromEntries(
+			KEY_NAMES.map(({ name, kind }) => [name, kind === "l1" ? anvilKey(L1_INDEX[name as L1KeyName]) : generateKey("l2")]),
+		),
+		[ASP_SIGNER_KEY.name]: LOCAL_ASP_KEY,
+	}
 }
 
 /** The scratch file's network from the stack's manifest and its node, and the stack's pool as `pool`. */

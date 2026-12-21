@@ -324,6 +324,15 @@ describe("deployGeneration — crash-resume at every journalled step", () => {
 		}
 	})
 
+	it("with the key optional, deploys a generation onto a registry that holds no key yet", async () => {
+		const chain = fakeChain(5n, 5n, { keyless: true })
+		answerReads(chain)
+		const journal = openDeployJournal(join(dir, "keyless-optional.jsonl"))
+		const record = await deployGeneration(chain.l1, chain.l2, { ...inputs, teeKey: "optional" }, journal)
+		expect(journal.steps.map((s) => s.kind)).toEqual(["classes-published", "factory-predicted", "factory-deployed", "hub-deployed"])
+		expect(record.l1.factory).toBe(chain.expected.factory())
+	})
+
 	it("refuses a malformed ASP registry before it publishes or deploys anything", async () => {
 		const { publishContractClass } = await import("@aztec-labs/aztec.js/deployment")
 		for (const [name, aspRegistry] of [
