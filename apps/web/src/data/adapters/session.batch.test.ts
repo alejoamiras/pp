@@ -36,8 +36,8 @@ const OWNER: Address = "0x00000000000000000000000000000000000000a1"
 const SENDER: Address = "0x00000000000000000000000000000000000000b2"
 const TX: Hash = `0x${"ab".repeat(32)}`
 const RECIPIENT = A32("1c") as AztecAddress
-/** What a claim's caller showed: `RECIPIENT`, and each record's amount in order. */
-const checked = (...amounts: bigint[]) => ({ from: RECIPIENT, amounts })
+/** What a claim's caller showed: `RECIPIENT`, and each record's amount in order, each with `receipt`'s message. */
+const checked = (...amounts: bigint[]) => ({ from: RECIPIENT, amounts, receipts: amounts.map((_, i) => receipt(BigInt(91 + i))) })
 const HUB = A32("08") as AztecAddress
 const TOKEN = A32("09") as AztecAddress
 const MANIFEST: StackManifestJson = {
@@ -211,7 +211,25 @@ describe("the stack session's batches", () => {
 			[7n, "bridged", receipt(91n)],
 			[8n, "bridged", receipt(92n)],
 		])
-		await r.session.waitClaimable("r1", new AbortController().signal)
+		await r.session.waitClaimable({ id: "r1", receipt: receipt(91n) }, new AbortController().signal)
+		expect(r.client.waitClaimable).toHaveBeenCalledWith(receipt(91n), expect.anything())
+	})
+
+	// Fails if a bridged item carries the journal's receipt of its own transaction at an earlier leaf, which a
+	// reorganisation dropped and a read behind still shows.
+	test("a bridged item over a journal record of its transaction at another leaf carries core's receipt", async () => {
+		const r = await rig()
+		const [a7, a8] = [attempt(1, 7n), attempt(2, 8n)]
+		const [p7, p8] = [await r.session.prove(a7), await r.session.prove(a8)]
+		r.client.submitBatch.mockResolvedValueOnce([
+			{ nullifier: 91n, outcome: "bridged", receipt: receipt(91n) },
+			{ nullifier: 92n, outcome: "bridged", receipt: receipt(92n) },
+		])
+		const earlier: BridgeReceipt = { ...receipt(91n), leafIndex: 5n, messageKey: A32("34") as Hex }
+		r.client.records.mockResolvedValue([{ ...view("r1", 91n, "mined"), receipt: earlier }, view("r2", 92n, "mined")] as never)
+		const [bridged] = await r.batch.submit([p7, p8], [a7, a8], hooks)
+		expect(bridged && "record" in bridged ? bridged.record?.receipt : null).toEqual(receipt(91n))
+		await r.session.waitClaimable({ id: "r1", receipt: receipt(91n) }, new AbortController().signal)
 		expect(r.client.waitClaimable).toHaveBeenCalledWith(receipt(91n), expect.anything())
 	})
 
@@ -249,11 +267,12 @@ describe("the stack session's batches", () => {
 		r.client.records.mockResolvedValue([stale] as never)
 		await r.batch.submit([p7, p8], [a7, a8], hooks)
 		r.client.recover.mockResolvedValue([{ id: "r1", ...copied, step: "claimable" }] as never)
-		await expect(r.batch.claim(["r1"], on, checked(copied.amount))).resolves.toEqual({ txHash: A32("dd"), status: "success" })
+		const shown = { ...checked(copied.amount), receipts: [copied] }
+		await expect(r.batch.claim(["r1"], on, shown)).resolves.toEqual({ txHash: A32("dd"), status: "success" })
 		expect(r.client.claimCall).toHaveBeenCalledWith(expect.anything(), copied)
 
 		r.client.recover.mockResolvedValue([{ id: "r1", ...copied, l1TxHash: TX, step: "claimable" }] as never)
-		await expect(r.batch.claim(["r1"], on, checked(copied.amount)), "another receipt under the id").rejects.toMatchObject({
+		await expect(r.batch.claim(["r1"], on, shown), "another receipt under the id").rejects.toMatchObject({
 			code: "NOT_CLAIMABLE",
 		})
 		expect(r.sends).toHaveLength(1)
@@ -267,6 +286,14 @@ describe("the stack session's batches", () => {
 		// A claimed record under the id at another amount (an earlier attempt) refuses the chunk without being named claimed.
 		r.client.records.mockResolvedValue([view("r1", 91n, "claimable"), { ...view("r2", 92n, "claimed"), amount: 50n }])
 		await expect(r.batch.claim(["r1", "r2"], on, both)).rejects.toMatchObject({ code: "NOT_CLAIMABLE", claimed: [] })
+		// So does one at the same amount claimed under another message's receipt: another bridge of the note.
+		const other = { ...receipt(92n), messageKey: A32("36") as Hex }
+		r.client.records.mockResolvedValue([view("r1", 91n, "claimable"), { ...view("r2", 92n, "claimed"), receipt: other }])
+		await expect(r.batch.claim(["r1", "r2"], on, both)).rejects.toMatchObject({ code: "NOT_CLAIMABLE", claimed: [] })
+		// One claimed under its message from a replacement transaction is its claim: one claim consumes the message.
+		const replaced = { ...receipt(92n), l1TxHash: A32("37") as Hex }
+		r.client.records.mockResolvedValue([view("r1", 91n, "claimable"), { ...view("r2", 92n, "claimed"), receipt: replaced }])
+		await expect(r.batch.claim(["r1", "r2"], on, both)).rejects.toMatchObject({ code: "NOT_CLAIMABLE", claimed: ["r2"] })
 		r.client.records.mockResolvedValue([view("r1", 91n, "claimable"), view("r2", 92n, "claimable")])
 		await expect(r.batch.claim(["r1", "r2"], on, { ...both, from: A32("2d") as AztecAddress })).rejects.toMatchObject({
 			code: "NOT_CLAIMABLE",
@@ -284,6 +311,19 @@ describe("the stack session's batches", () => {
 		const seeds = payload?.capsules.map((c) => [parseAztecAddress(c.contractAddress), c.storageSlot.toString()])
 		expect(seeds, "one output seed for the transaction, not one per claim").toEqual([[TOKEN, OUTPUT_SEED_SLOT.toString()]])
 		expect(r.sends).toHaveLength(1)
+	})
+
+	// Fails if a chunk hands the wallet a receipt the latest reads no longer show: its transaction dropped, and the
+	// note bridged again at the same amount and recipient, which the journal and `recover` now answer under its id.
+	test("refuses a chunk whose receipt the reads before the wallet no longer show", async () => {
+		const r = await rig()
+		r.client.records.mockResolvedValue([view("r1", 91n, "claimable")])
+		await r.session.records()
+		const again: BridgeReceipt = { ...receipt(91n), l1TxHash: A32("c2") as Hash, messageKey: A32("35") as Hex }
+		r.client.records.mockResolvedValue([{ ...view("r1", 91n, "claimable"), receipt: again }])
+		r.client.recover.mockResolvedValue([{ id: "r1", ...again, step: "claimable" }] as never)
+		await expect(r.batch.claim(["r1"], on, checked(70n))).rejects.toMatchObject({ code: "NOT_CLAIMABLE" })
+		expect(r.wallet.sendTx).not.toHaveBeenCalled()
 	})
 
 	// Fails if a batch whose claims publish an S1 sends without it, or seals other claims than the ones it sends, in
