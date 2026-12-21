@@ -7,7 +7,7 @@
  */
 import { describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
-import { dirname, join, relative } from "node:path"
+import { dirname, join, normalize, relative } from "node:path"
 import { TOOLS } from "../nightly"
 import { RUNTIME_LOADS, runtimeLoads } from "./enclave-closure"
 
@@ -38,19 +38,37 @@ function transitiveDeps(target: string): string[] {
 	return [...seen].sort()
 }
 
-/** Parse a workflow's dorny `changes` filters — TWO-LEVEL (workflow YAML → the `with.filters` string), never regex. */
+/** A paths-filter step whose filters are written inline; the shared `known` step reads them from a file. */
+const isInlineFilter = (step: { uses?: unknown; with?: { filters?: unknown } }): boolean =>
+	typeof step.uses === "string" && step.uses.includes("dorny/paths-filter") && String(step.with?.filters ?? "").includes("\n")
+
+/**
+ * Parse a workflow's dorny `changes` filters — TWO-LEVEL (workflow YAML → the `with.filters` string), never regex.
+ * A YAML alias nests a list, which paths-filter flattens, and so does this.
+ */
 function filtersOf(workflow: string): Record<string, string[]> {
 	// biome-ignore lint/suspicious/noExplicitAny: parsed-YAML shape is dynamic.
 	const wf = Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows", workflow), "utf8")) as any
 	for (const job of Object.values(wf.jobs)) {
 		// biome-ignore lint/suspicious/noExplicitAny: parsed-YAML shape is dynamic.
 		for (const step of (job as any).steps ?? []) {
-			if (typeof step.uses === "string" && step.uses.includes("dorny/paths-filter") && step.with?.filters) {
-				return Bun.YAML.parse(step.with.filters) as Record<string, string[]>
+			if (isInlineFilter(step)) {
+				const filters = Bun.YAML.parse(step.with.filters) as Record<string, unknown[]>
+				return Object.fromEntries(Object.entries(filters).map(([name, pats]) => [name, pats.flat(Infinity) as string[]]))
 			}
 		}
 	}
 	throw new Error(`no dorny/paths-filter step found in ${workflow}`)
+}
+
+/**
+ * paths-filter's `some-with-excludes` verdict on one path: a pattern names it and no `!` pattern does. Without a
+ * `!` pattern it is the default `some`, which the guard below holds every step with one to.
+ */
+function gatedBy(patterns: readonly string[]): (path: string) => boolean {
+	const globs = (negated: boolean) => patterns.filter((p) => p.startsWith("!") === negated).map((p) => new Bun.Glob(p.replace(/^!/, "")))
+	const [include, exclude] = [globs(false), globs(true)]
+	return (path) => include.some((g) => g.match(path)) && !exclude.some((g) => g.match(path))
 }
 
 const manifestOf = (pkg: string) => JSON.parse(readFileSync(join(ROOT, dirOf(pkg), pkg, "package.json"), "utf8"))
@@ -73,6 +91,10 @@ function listWalkable(root = ROOT): string[] {
 		.filter((f) => f && !INSTALLED.test(f) && existsSync(join(root, f)))
 }
 let walkable: string[] | undefined
+function allWalkable(): string[] {
+	walkable ??= listWalkable()
+	return walkable
+}
 
 /** Every walkable file under a repo-relative directory. */
 function filesUnder(dir: string, files: readonly string[] = (walkable ??= listWalkable())): string[] {
@@ -87,11 +109,14 @@ function resolveFile(base: string): string | undefined {
 	)
 }
 
-/** A workspace's entry files for a subpath: its export targets, or, without `exports`, every file it holds. */
+/**
+ * A workspace's entry files for a subpath: its export targets, or, without `exports`, every file it holds but its
+ * Markdown and its unit test files, which no import loads and only its own test runner collects.
+ */
 function entriesOf(pkg: string, sub: string | undefined): string[] {
 	const dir = `${dirOf(pkg)}/${pkg}`
 	const exports = manifestOf(pkg).exports
-	if (exports === undefined) return filesUnder(dir)
+	if (exports === undefined) return filesUnder(dir).filter((f) => !/\.(test\.tsx?|md)$/.test(f))
 	const hit = sub === undefined || typeof exports === "string" ? undefined : exports[`.${sub}`]
 	return exportTargets(hit ?? exports).map((t) => join(dir, t))
 }
@@ -99,68 +124,94 @@ function entriesOf(pkg: string, sub: string | undefined): string[] {
 const RUNS_IN = /\bbun run --cwd[= ]["']?(?:\$\{?\w+\}?\/)?packages\/([\w-]+)["']?(?:[ \t]+([\w:.-]+))?/g
 
 /**
- * Every file a package can load, transitively: relative imports, `@pp/*` imports through the named
- * workspace's exports (Bun's own import scan; type-only imports load nothing), and the files a
- * `bun run --cwd packages/<x> <script>` in a script or manifest names (all of `<x>` when the script is
- * not one of its own); taking all of `<x>` for a named script would pull its tests and test config into
- * a runner's filter. A declared `@pp/*` dependency nothing imports by name counts through all its
- * entries. npm packages sit outside: a bump moves bun.lock, which every gate covers.
+ * Every file a package can load, transitively, following `loadsOf` from its files that `keep` picks (those a
+ * filter gates). A declared `@pp/*` dependency the walk never enters by name counts through all its entries.
+ * npm packages sit outside: a bump moves bun.lock, which every gate covers.
  */
-function reachedFiles(target: string): { files: Set<string>; packages: Set<string> } {
-	const files = new Set<string>()
-	const packages = new Set<string>()
-	const named = new Set<string>()
-	const queue = filesUnder(`${dirOf(target)}/${target}`)
-	const add = (f: string) => {
-		if (files.has(f)) return
-		files.add(f)
-		queue.push(f)
+function reachedFiles(target: string, keep: (file: string) => boolean = () => true): { files: Set<string>; unfollowed: string[] } {
+	const reached = reach(filesUnder(`${dirOf(target)}/${target}`).filter(keep))
+	const unnamed = transitiveDeps(target).filter((pkg) => !reached.files.has(`${dirOf(pkg)}/${pkg}/package.json`))
+	const deps = reach(unnamed.flatMap((pkg) => [...entriesOf(pkg, undefined), `${dirOf(pkg)}/${pkg}/package.json`]))
+	return { files: new Set([...reached.files, ...deps.files]), unfollowed: [...reached.unfollowed, ...deps.unfollowed] }
+}
+
+/** The workspace directory (`packages/<x>` or `apps/<x>`) a repository path lies in. */
+const workspaceOf = (file: string): string | undefined => /^((?:packages|apps)\/[^/]+)\//.exec(file)?.[1]
+
+/** The nearest tsconfig.json at or above a file: Bun and Vite read it to load the file. */
+function tsconfigOf(file: string): string[] {
+	for (let dir = dirname(file); ; dir = dirname(dir)) {
+		const at = dir === "." ? "tsconfig.json" : `${dir}/tsconfig.json`
+		if (existsSync(join(ROOT, at))) return [at]
+		if (dir === ".") return []
 	}
-	const enter = (pkg: string, entries: string[]) => {
-		packages.add(pkg)
-		for (const f of entries) add(f)
-	}
-	// Reach stops here: spawned binaries, computed dynamic imports and reads of another package's files by path are not followed.
-	for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
-		for (const [pkg, script] of runsNamedIn(file)) enter(pkg, scriptFiles(pkg, script))
-		if (!SOURCE.test(file)) continue
-		const { local, workspaces } = importsOf(file)
-		for (const f of local) add(f)
-		for (const [pkg, sub] of workspaces) {
-			named.add(pkg)
-			enter(pkg, entriesOf(pkg, sub))
-		}
-	}
-	for (const pkg of transitiveDeps(target)) if (!named.has(pkg)) enter(pkg, entriesOf(pkg, undefined))
-	return { files, packages }
 }
 
 /**
- * What `file` loads directly: its relative imports, `@pp/*` imports through the named workspace's exports, what a
- * `bun run --cwd` it names runs, and each relative `new URL(…, import.meta.url)` that `runtimeLoads` finds, as a
- * worker's entry is loaded. `unfollowed` holds its `#` imports, and every other load `runtimeLoads` finds that
- * `RUNTIME_LOADS` does not already list for the file.
+ * The files a `#` specifier loads: the target of the workspace manifest's `imports` map (its manifest alone when
+ * the target is fetched code, which the manifest's fetch pins), else every source file below the literal
+ * directory a Vite or Vitest alias in the workspace's configs names, whatever the computed rest of the path.
  */
-function loadsOf(file: string): { next: string[]; unfollowed: string[] } {
-	const manifest = (pkg: string) => `${dirOf(pkg)}/${pkg}/package.json`
-	const next = runsNamedIn(file).flatMap(([pkg, script]) => [...scriptFiles(pkg, script), manifest(pkg)])
-	if (!SOURCE.test(file)) return { next, unfollowed: [] }
-	const { local, workspaces, mapped } = importsOf(file)
-	next.push(...local, ...workspaces.flatMap(([pkg, sub]) => [...entriesOf(pkg, sub), manifest(pkg)]))
-	const unfollowed = mapped.map((spec) => `${file}: import ${spec}`)
-	for (const site of runtimeLoads(readFileSync(join(ROOT, file), "utf8"))) {
-		const url = /^url (\.\.?\/\S+)$/.exec(site)?.[1]
-		const hit = url === undefined ? undefined : resolveFile(join(dirname(file), url))
-		if (hit !== undefined) next.push(hit)
-		else if (!RUNTIME_LOADS[file]?.includes(site)) unfollowed.push(`${file}: ${site}`)
-	}
-	return { next, unfollowed }
+function resolveMapped(file: string, spec: string): string[] | undefined {
+	const dir = workspaceOf(file)
+	if (dir === undefined) return undefined
+	const target = JSON.parse(readFileSync(join(ROOT, dir, "package.json"), "utf8")).imports?.[spec]
+	if (typeof target === "string") return [resolveFile(join(dir, target)) ?? `${dir}/package.json`]
+	const quoted = spec.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")
+	const alias = new RegExp(`find: /\\^${quoted}\\$/,\\s*replacement: join\\(root, ((?:"[^"]*",\\s*)*)`)
+	const prefixes = ["vite.config.ts", "vitest.config.ts"]
+		.filter((config) => existsSync(join(ROOT, dir, config)))
+		.flatMap((config) => alias.exec(readFileSync(join(ROOT, dir, config), "utf8"))?.[1] ?? [])
+		.map((args) => [dir, ...[...args.matchAll(/"([^"]*)"/g)].map((m) => m[1])].join("/"))
+	if (prefixes.length === 0) return undefined
+	return prefixes.flatMap((prefix) => filesUnder(prefix).filter((f) => SOURCE.test(f) && !/\.test\.tsx?$/.test(f)))
 }
 
-/** Every file `entry` loads, itself included, following `loadsOf`; and the loads it could not follow. */
-function loadedFrom(entry: string): { files: Set<string>; unfollowed: string[] } {
-	const files = new Set([entry])
-	const queue = [entry]
+/**
+ * What `file` loads directly: its relative imports, `@pp/*` imports through the named workspace's exports and
+ * manifest, its `#` imports (`resolveMapped`), what a `bun run --cwd` it names runs, each relative
+ * `new URL(…, import.meta.url)` that `runtimeLoads` finds, as a worker's entry is loaded, and the tsconfig.json
+ * that governs it. `unfollowed` holds the `#` imports nothing resolves, and every other load `runtimeLoads` finds
+ * that `RUNTIME_LOADS` does not already list for the file.
+ */
+function loadsOf(file: string): { next: string[]; unfollowed: string[] } {
+	const cached = LOADS.get(file)
+	if (cached !== undefined) return cached
+	const manifest = (pkg: string) => `${dirOf(pkg)}/${pkg}/package.json`
+	const next = runsNamedIn(file).flatMap(([pkg, script]) => [...scriptFiles(pkg, script), manifest(pkg)])
+	const unfollowed: string[] = []
+	if (SOURCE.test(file)) {
+		const { local, workspaces, mapped } = importsOf(file)
+		next.push(...local, ...workspaces.flatMap(([pkg, sub]) => [...entriesOf(pkg, sub), manifest(pkg)]), ...tsconfigOf(file))
+		for (const spec of mapped) {
+			const hit = resolveMapped(file, spec)
+			if (hit === undefined) unfollowed.push(`${file}: import ${spec}`)
+			else next.push(...hit)
+		}
+		for (const site of runtimeLoads(plainSource(file))) {
+			const url = /^url (\.\.?\/\S+)$/.exec(site)?.[1]
+			const hit = url === undefined ? undefined : resolveFile(join(dirname(file), url))
+			if (hit !== undefined) next.push(hit)
+			else if (!RUNTIME_LOADS[file]?.includes(site)) unfollowed.push(`${file}: ${site}`)
+		}
+	}
+	const loads = { next, unfollowed }
+	LOADS.set(file, loads)
+	return loads
+}
+const LOADS = new Map<string, { next: string[]; unfollowed: string[] }>()
+
+const TSX = new Bun.Transpiler({ loader: "tsx" })
+/** A source file as `runtimeLoads` parses it: no shebang, and JSX already compiled. */
+function plainSource(file: string): string {
+	const code = readFileSync(join(ROOT, file), "utf8").replace(/^#!.*/, "")
+	return file.endsWith(".tsx") ? TSX.transformSync(code) : code
+}
+
+/** Every file `starts` load, themselves included, following `loadsOf`; and the loads the walk could not follow. */
+function reach(starts: Iterable<string>): { files: Set<string>; unfollowed: string[] } {
+	const files = new Set(starts)
+	const queue = [...files]
 	const unfollowed: string[] = []
 	for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
 		const loads = loadsOf(file)
@@ -172,6 +223,9 @@ function loadedFrom(entry: string): { files: Set<string>; unfollowed: string[] }
 	}
 	return { files, unfollowed }
 }
+
+/** Every file `entry` loads, itself included, following `loadsOf`; and the loads it could not follow. */
+const loadedFrom = (entry: string) => reach([entry])
 
 const isWorkspace = (pkg: string) => existsSync(join(ROOT, dirOf(pkg), pkg, "package.json"))
 
@@ -215,20 +269,29 @@ function importsOf(file: string): { local: string[]; workspaces: [string, string
 }
 
 /**
- * For every package a filter gates whole (`packages/<x>/**`), the files it can load, and the manifests
- * of the workspaces it reaches, that the filter leaves out.
+ * The files a gate made of `filters` must start on and does not: everything `starts`, the gated files of a package
+ * it gates whole, and every other source file it gates but a test can load (`loadsOf`; a test file loads when a
+ * runner collects it, which `starts` holds), with every declared `@pp/*` dependency of a package it gates whole;
+ * and each `#` import nothing resolves. A file a `!` pattern leaves out starts nothing, but
+ * one a gated file loads is a gap. Spawned binaries, computed imports and reads by path stay outside the walk.
  */
-function closureGaps(patterns: string[]): string[] {
-	const gated = (path: string) => patterns.some((p) => new Bun.Glob(p).match(path))
+function gateGaps(filters: readonly string[][], starts: readonly string[] = []): string[] {
+	const verdicts = filters.map(gatedBy)
+	const gated = (path: string) => verdicts.some((verdict) => verdict(path))
+	const targets = filters.flat().flatMap((p) => /^(?:packages|apps)\/([^/]+)\/\*\*$/.exec(p)?.[1] ?? [])
+	const whole = targets.map((target) => reachedFiles(target, gated))
+	const sources = allWalkable().filter((f) => SOURCE.test(f) && !/\.test\.tsx?$/.test(f) && gated(f))
+	const rest = reach([...sources, ...starts])
 	const gaps = new Set<string>()
-	const targets = patterns.map((p) => /^(?:packages|apps)\/([^/]+)\/\*\*$/.exec(p)?.[1]).filter((x): x is string => Boolean(x))
-	for (const target of targets) {
-		const { files, packages } = reachedFiles(target)
-		for (const pkg of packages) files.add(`${dirOf(pkg)}/${pkg}/package.json`)
+	for (const { files, unfollowed } of [...whole, rest]) {
 		for (const f of files) if (!gated(f)) gaps.add(f)
+		for (const load of unfollowed.filter((l) => l.includes(": import #"))) gaps.add(`unfollowed: ${load}`)
 	}
 	return [...gaps].sort()
 }
+
+/** `gateGaps` of one filter, with the filters ORed with it into the same job's gate. */
+const closureGaps = (patterns: string[], ...companions: string[][]): string[] => gateGaps([patterns, ...companions])
 
 /** Filters whose verdict a job of the workflow reads through the changes job's outputs of a paths-filter step. */
 function readFilters(file: string): string[] {
@@ -236,7 +299,7 @@ function readFilters(file: string): string[] {
 	const outputs: Record<string, string> = wf.jobs.changes?.outputs ?? {}
 	const filterSteps = new Set(
 		// biome-ignore lint/suspicious/noExplicitAny: parsed-YAML shape is dynamic.
-		(wf.jobs.changes?.steps ?? []).filter((s: any) => String(s.uses).includes("dorny/paths-filter")).map((s: any) => s.id),
+		(wf.jobs.changes?.steps ?? []).filter((s: any) => isInlineFilter(s)).map((s: any) => s.id),
 	)
 	const jobs = Object.entries(wf.jobs as Record<string, unknown>).filter(([name]) => name !== "changes")
 	const outs = jobs.flatMap(([, job]) => [...JSON.stringify(job).matchAll(/needs\.changes\.outputs\.([\w-]+)/g)].map((m) => m[1] ?? ""))
@@ -256,6 +319,20 @@ function refsOf(file: string, jobs: Record<string, { with?: { ref?: unknown }; s
 			.map((step): [string, string, unknown] => [`${file} → ${name}: ${step.uses}`, step.uses ?? "", step.with?.ref]),
 	])
 }
+
+/**
+ * The workspace unit test files a heavy gate leaves out: the unit job runs every one on every pull request, and the
+ * runner model below holds each gate to the files its own jobs collect.
+ */
+const UNIT_TESTS = [
+	"!packages/*/src/**/*.test.ts",
+	"!packages/*/src/**/*.test.tsx",
+	"!packages/*/scripts/**/*.test.ts",
+	"!packages/*/test/unit/**/*.test.ts",
+	"!apps/*/src/**/*.test.ts",
+	"!apps/*/src/**/*.test.tsx",
+	"!apps/*/scripts/**/*.test.ts",
+]
 
 const FILTER_WORKFLOWS = [
 	"pr-quick.yml",
@@ -339,7 +416,7 @@ function actionsOfJob(job: Job, found = new Set<string>(), load = workflow): Set
 }
 
 const GATE = /^needs\.changes\.outputs\.([\w-]+) == 'true'$/
-const STEP_OUTPUT = /^steps\.([\w-]+)\.outputs\.([\w-]+)$/
+const STEP_OUTPUT = /^steps\.([\w-]+)\.outputs\.([\w-]+)(?: == 'true')?$/
 const EXPRESSION = /^\$\{\{ (.+) \}\}$/
 type ChangesJob = { outputs?: Record<string, string>; steps?: Step[] }
 
@@ -354,7 +431,8 @@ function filterKeysOf(wf: { jobs: Record<string, ChangesJob> }, job: Job): strin
 	if (out === undefined) throw new Error(`unsupported gate \`${job.if}\`: use needs.changes.outputs.<out> == 'true'`)
 	const steps = wf.jobs.changes?.steps ?? []
 	// A filter or OR step with an `if` of its own may not run on a pull request, and then no key it reads runs anything.
-	const isFilter = (id: string) => steps.some((s) => s.id === id && s.if === undefined && s.uses?.includes("dorny/paths-filter") === true)
+	// The shared `known` step only adds runs: its one filter names no path a job needs.
+	const isFilter = (id: string) => steps.some((s) => s.id === id && s.if === undefined && isInlineFilter(s))
 	const body = EXPRESSION.exec((wf.jobs.changes?.outputs?.[out] ?? "").trim())?.[1] ?? ""
 	const terms = body.split(" || ").map((term) => STEP_OUTPUT.exec(term))
 	if (terms.some((term) => term === null)) return []
@@ -419,11 +497,247 @@ function expectJobsCoverTheirActions(file: string, wf = workflow(file)): number 
 		if (job.if === undefined || job.if === ON_EVERY_PR) continue
 		const keys = filterKeysOf(wf, job)
 		expect(keys.length, `${file} ${name}: its if reads no filter`).toBeGreaterThan(0)
-		const covered = (path: string) => keys.some((k) => (filters[k] ?? []).some((p) => new Bun.Glob(p).match(path)))
+		const covered = (path: string) => keys.some((k) => gatedBy(filters[k] ?? [])(path))
 		for (const path of files) expect(covered(path), `${file} ${name} runs ${path}`).toBe(true)
 		checked++
 	}
 	return checked
+}
+
+/**
+ * Files a runner collects by pattern rather than by import: those below `dir` that match an `include` and no
+ * `exclude`, and, when it has `filters`, contain one of them. Vitest reads its CLI filters as case-blind
+ * substrings of the path below its root.
+ */
+type Collection = { label: string; dir: string; include: string[]; exclude: string[]; filters: string[] }
+
+/** Vitest's default include, and Playwright's default test match. */
+const TEST_FILE = "**/*.{test,spec}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"
+/** What `bun test` collects. */
+const BUN_TEST_FILE = "**/*{.test,_test,.spec,_spec}.{ts,tsx,js,jsx,mts,cts,mjs,cjs}"
+const walks = (dir: string): Collection => ({ label: `${dir}/**`, dir, include: ["**"], exclude: [], filters: [] })
+
+/** Every string literal a config's `key:` takes, alone or in a list, in any project. */
+function configList(text: string, key: string): string[] | undefined {
+	const found = [...text.matchAll(new RegExp(`\\b${key}: (?:\\[([^\\]]*)\\]|("[^"]*"))`, "g"))]
+	if (found.length === 0) return undefined
+	return found.flatMap((m) => [...(m[1] ?? m[2] ?? "").matchAll(/"([^"]+)"/g)].map((s) => s[1] ?? ""))
+}
+
+/** A vitest run: its config's files narrowed by its filters, and the config and setup files it loads whatever they are. */
+function vitestRun(dir: string, config: string, filters: string[]): Collection[] {
+	const text = readFileSync(join(ROOT, dir, config), "utf8")
+	const setup = ["setupFiles", "globalSetup"].flatMap((key) => configList(text, key) ?? []).map((f) => normalize(f))
+	const include = configList(text, "include") ?? [TEST_FILE]
+	return [
+		{ label: `${dir}/${config}`, dir, include, exclude: configList(text, "exclude") ?? [], filters },
+		{ label: `${dir}/${config} loads`, dir, include: [config, ...setup], exclude: [], filters: [] },
+	]
+}
+
+/**
+ * What a script a gated job runs collects, for each script that starts a test runner, a compiler or a walk of a
+ * tree. The guard refuses any other script whose text names one, so a new runner is declared here first.
+ */
+const RUNNERS: Record<string, (args: string) => Collection[]> = {
+	"packages/bridge-core/scripts/stack-tests.ts": (args) =>
+		vitestRun("packages/bridge-core", /--config[= ](\S+)/.exec(args)?.[1] ?? "vitest.stack.config.ts", []),
+	// It runs the commands it is handed, which the job's own text spells out.
+	"packages/bridge-core/scripts/with-stack.ts": () => [],
+	"packages/bridge-spec/vectors/mutate.ts": (args) => {
+		const suite = /--suite[= ]([\w-]+)/.exec(args)?.[1] ?? ""
+		if (suite.endsWith("ts")) return vitestRun("packages/bridge-spec", "vitest.config.ts", [])
+		return [walks(suite.endsWith("sol") ? "contracts/bridge/evm" : "contracts/bridge/aztec")]
+	},
+	"packages/e2e-kit/scripts/e2e/agent.sh": () => [
+		{ label: "playwright", dir: "apps/web/e2e", include: [TEST_FILE], exclude: [], filters: [] },
+	],
+	"scripts/ci-cd/crates.ts": () => [walks("contracts/bridge/aztec")],
+	// It reads the vitest reports the job wrote.
+	"packages/bridge-core/scripts/check-cases.ts": () => [],
+	// These read forge's build of the L1 tree.
+	"packages/bridge-core/scripts/check-contract-sizes.ts": () => [walks("contracts/bridge/evm")],
+	"packages/bridge-core/scripts/check-l1-metadata.ts": () => [walks("contracts/bridge/evm")],
+	"packages/bridge-core/scripts/expected-code.ts": () => [walks("contracts/bridge/evm")],
+	"packages/bridge-core/scripts/gen-remappings.ts": () => [walks("contracts/bridge/evm")],
+	// Forge over pp-env's own fixture contracts.
+	"packages/pp-env/scripts/forge-fixtures.ts": () => [walks("packages/pp-env")],
+	// It prints where a pinned toolchain binary lives.
+	"packages/run-isolation/src/aztec-toolchain-cli.ts": () => [],
+}
+/** Scripts that live in a contract tree build, test or walk that tree. */
+const TREES = ["contracts/bridge/evm", "contracts/bridge/aztec"]
+const NAMES_A_RUNNER = /\b(?:vitest|playwright|nargo|forge|halmos)\b|\bbun test\b/
+
+/** What a script a job hands to bun or bash collects, and, for a shell script, the scripts its own commands run. */
+function scriptRuns(path: string, args: string, depth: number): { collections: Collection[]; entries: string[] } {
+	const declared = RUNNERS[path]
+	if (declared !== undefined) return { collections: declared(args), entries: [] }
+	const tree = TREES.find((dir) => path.startsWith(`${dir}/`))
+	if (tree !== undefined) return { collections: [walks(tree)], entries: [] }
+	const text = readFileSync(join(ROOT, path), "utf8")
+	if (path.endsWith(".sh")) return commandRuns(text, ".", depth + 1)
+	if (NAMES_A_RUNNER.test(text)) throw new Error(`${path} names a test runner: declare what it collects in RUNNERS`)
+	return { collections: [], entries: [] }
+}
+
+/** The positional arguments of a command's tail: no flags, no flag values, no `--`; undefined when one is a shell variable. */
+function positionals(tail: string): string[] | undefined {
+	const words = tail
+		.trim()
+		.split(/\s+/)
+		.filter(Boolean)
+		.map((w) => w.replace(/^["'(]+|["')]+$/g, ""))
+	const out: string[] = []
+	for (let i = 0; i < words.length; i++) {
+		const word = words[i] ?? ""
+		if (/^--(config|project|reporter|shard|root|dir|outputFile)$/.test(word)) i++
+		else if (word.startsWith("-") || word === "") continue
+		else if (word.includes("$")) return undefined
+		else out.push(word)
+	}
+	return out
+}
+
+const TAIL = "([^\\n;&|]*)"
+/** The collections a shell text makes in `cwd`, and the scripts it hands to bun or bash, with their arguments. */
+function commandRuns(text: string, cwd: string, depth = 0): { collections: Collection[]; entries: string[] } {
+	if (depth > 4) throw new Error(`${cwd}: scripts nest past 4 levels`)
+	const collections: Collection[] = []
+	const entries: string[] = []
+	for (const [, dir = ".", script = "", tail = ""] of text.matchAll(
+		new RegExp(`\\bbun run(?: --cwd[= ]["']?([^\\s"']+)["']?)? ([\\w:.-]+)${TAIL}`, "g"),
+	)) {
+		const at = normalize(join(cwd, dir))
+		const command = JSON.parse(readFileSync(join(ROOT, at, "package.json"), "utf8")).scripts?.[script]
+		if (script.startsWith("-") || typeof command !== "string") continue
+		const inner = commandRuns(`${command} ${tail.replace(/^\s*--(\s|$)/, " ")}`, at, depth + 1)
+		collections.push(...inner.collections)
+		entries.push(...inner.entries, `${at}/package.json`)
+	}
+	for (const [, tail = ""] of text.matchAll(new RegExp(`\\bvitest run\\b${TAIL}`, "g")))
+		collections.push(...vitestRun(cwd, /--config[= ](\S+)/.exec(tail)?.[1] ?? "vitest.config.ts", positionals(tail) ?? []))
+	for (const [, tail = ""] of text.matchAll(new RegExp(`\\bforge (?:build|test)\\b${TAIL}`, "g"))) {
+		const root = normalize(join(cwd, /--root[= ](\S+)/.exec(tail)?.[1] ?? "."))
+		if (!existsSync(join(ROOT, root, "foundry.toml"))) throw new Error(`forge runs in ${root}, which holds no foundry.toml`)
+		collections.push(walks(root))
+	}
+	for (const [, file = "", tail = ""] of text.matchAll(
+		new RegExp(`\\b(?:bun|bash) ((?:\\./)?[\\w./-]+\\.(?:ts|mts|sh))\\b${TAIL}`, "g"),
+	)) {
+		const path = normalize(join(cwd, file))
+		const inner = scriptRuns(path, tail, depth)
+		collections.push(...inner.collections)
+		entries.push(...inner.entries, path)
+	}
+	// Bun's runner reads its arguments as path filters; every test file below the directory stands for them.
+	if (/\bbun test\b/.test(text))
+		collections.push({ label: `${cwd} bun test`, dir: cwd, include: [BUN_TEST_FILE], exclude: [], filters: [] })
+	if (/\bplaywright test\b|\bnargo (?:test|compile|execute)\b/.test(text))
+		throw new Error(`${cwd}: a step runs playwright or nargo directly; model it here`)
+	return { collections, entries }
+}
+
+/** Every `run` a job executes, with its working directory: its steps', its local actions', a called workflow's jobs'. */
+function stepRuns(job: Job & { defaults?: { run?: { "working-directory"?: string } } }): [string, string][] {
+	if (job.uses !== undefined)
+		return (Object.values(workflow(LOCAL_WORKFLOW.exec(job.uses)?.[1] ?? "").jobs) as Job[]).flatMap((inner) => stepRuns(inner))
+	const base = job.defaults?.run?.["working-directory"] ?? "."
+	const own = (job.steps ?? []).flatMap((s): [string, string][] =>
+		s.run === undefined ? [] : [[s.run, (s as { "working-directory"?: string })["working-directory"] ?? base]],
+	)
+	const actions = [...actionsOfJob(job)].flatMap((a) =>
+		actionSteps(a).flatMap((s): [string, string][] => (s.run === undefined ? [] : [[s.run, "."]])),
+	)
+	return [...own, ...actions].map(([run, cwd]) => [run.replace(/\\\n\s*/g, " "), cwd])
+}
+
+/** What a job runs: the collections its runners make and the scripts and manifests it hands to bun or bash. */
+function jobRuns(job: Job): { collections: Collection[]; entries: string[] } {
+	const runs = stepRuns(job).map(([run, cwd]) => commandRuns(run, cwd))
+	return { collections: runs.flatMap((r) => r.collections), entries: [...new Set(runs.flatMap((r) => r.entries))] }
+}
+
+/** The tracked files a collection takes. */
+function collected(c: Collection): string[] {
+	const [include, exclude] = [c.include, c.exclude].map((globs) => globs.map((g) => new Bun.Glob(g)))
+	return filesUnder(c.dir).filter((path) => {
+		const rel = path.slice(c.dir.length + 1)
+		const lower = rel.toLowerCase()
+		const picked = c.filters.length === 0 || c.filters.some((f) => lower.includes(f.toLowerCase()))
+		return picked && include.some((g) => g.match(rel)) && !exclude.some((g) => g.match(rel))
+	})
+}
+
+/** `{a,b}` alternatives spelled out, innermost first. */
+function expandBraces(glob: string): string[] {
+	const m = /\{([^{}]*)\}/.exec(glob)
+	if (m === null) return [glob]
+	return (m[1] ?? "").split(",").flatMap((alt) => expandBraces(glob.slice(0, m.index) + alt + glob.slice(m.index + m[0].length)))
+}
+
+const WILD = /[*?[]/
+/** Two path segments, neither `**`, that no one name fits: literals that differ, or wildcards whose fixed heads or tails part. */
+function segmentsClash(a: string, b: string): boolean {
+	if (!WILD.test(a) || !WILD.test(b)) return WILD.test(a) ? !new Bun.Glob(a).match(b) : WILD.test(b) ? !new Bun.Glob(b).match(a) : a !== b
+	const head = (s: string) => s.slice(0, s.search(WILD))
+	const tail = (s: string) => s.slice(Math.max(s.lastIndexOf("*"), s.lastIndexOf("?"), s.lastIndexOf("]")) + 1)
+	const part = (x: string, y: string) => !x.startsWith(y) && !y.startsWith(x)
+	const [ta, tb] = [tail(a), tail(b)]
+	return part(head(a), head(b)) || (!ta.endsWith(tb) && !tb.endsWith(ta))
+}
+
+/** True only when the segment lists clash at the same place from either end before any `**`, or differ in length with none. */
+function apart(a: string[], b: string[]): boolean {
+	if (!a.includes("**") && !b.includes("**") && a.length !== b.length) return true
+	const clash = (x: string[], y: string[]) => {
+		for (let i = 0; i < Math.min(x.length, y.length) && x[i] !== "**" && y[i] !== "**"; i++)
+			if (segmentsClash(x[i] ?? "", y[i] ?? "")) return true
+		return false
+	}
+	return clash(a, b) || clash([...a].reverse(), [...b].reverse())
+}
+
+/** True only when no path matches both globs; anything this cannot rule out counts as an overlap. */
+const disjoint = (a: string, b: string): boolean =>
+	expandBraces(a).every((x) => expandBraces(b).every((y) => apart(x.split("/"), y.split("/"))))
+
+/** True only when every path `glob` matches, `pattern` matches: the same glob, or `<dir>/**` over a glob below `<dir>`. */
+const covers = (pattern: string, glob: string): boolean =>
+	pattern === glob || (pattern.endsWith("/**") && !WILD.test(pattern.slice(0, -3)) && glob.startsWith(pattern.slice(0, -2)))
+
+/** The globs that match exactly the paths below `dir` holding `filter` as vitest reads it: a case-blind substring. */
+function containing(dir: string, filter: string): string[] {
+	const blind = filter.replace(/[a-z]/gi, (c) => `[${c.toLowerCase()}${c.toUpperCase()}]`)
+	return [`${dir}/**/*${blind}*`, `${dir}/**/*${blind}*/**`]
+}
+
+/**
+ * The globs of `c` a gate of `filters` may not start on: each must lie under a filter's pattern whose `!` patterns
+ * it is disjoint from, or be named as is by a filter with no `!` pattern; a filtered run's files may instead be
+ * named by `containing` its filters, so.
+ */
+function uncovered(c: Collection, filters: readonly string[][]): string[] {
+	const plain = filters.filter((f) => !f.some((p) => p.startsWith("!"))).flat()
+	if (c.filters.length > 0 && c.filters.every((f) => containing(c.dir, f).every((g) => plain.includes(g)))) return []
+	const startsOn = (glob: string) =>
+		plain.includes(glob) ||
+		filters.some(
+			(f) => f.some((p) => !p.startsWith("!") && covers(p, glob)) && f.every((p) => !p.startsWith("!") || disjoint(p.slice(1), glob)),
+		)
+	const left = c.include.flatMap((i) => expandBraces(`${c.dir}/${i}`)).filter((glob) => !startsOn(glob))
+	return left.length === 0 ? [] : [`${c.label} collects ${left.join(", ")}`]
+}
+
+/** Each job a filter gates, in every PR workflow, with the filters any one of which starts it. */
+function gatedJobs(): { where: string; filters: string[][]; job: Job }[] {
+	return FILTER_WORKFLOWS.flatMap((file) => {
+		const wf = workflow(file)
+		const filters = filtersOf(file)
+		return (Object.entries(wf.jobs) as [string, Job][])
+			.filter(([, job]) => GATE.test(job.if ?? ""))
+			.map(([name, job]) => ({ where: `${file} → ${name}`, filters: filterKeysOf(wf, job).map((key) => filters[key] ?? []), job }))
+	})
 }
 
 /** Files outside a package that its shipped source imports by relative path, repo-relative. */
@@ -480,15 +794,21 @@ describe("CI behavior-gating guard", () => {
 		}
 	})
 
-	test("every filter that gates a package whole gates every file that package can load", () => {
+	// Each job against its own gate: a filter ORed into one job's gate covers nothing for another job.
+	test("every gated job starts on every file it runs, collects or loads", () => {
 		const gaps: Record<string, string[]> = {}
-		for (const wf of FILTER_WORKFLOWS)
-			for (const [name, patterns] of Object.entries(filtersOf(wf))) {
-				const left = closureGaps(patterns)
-				if (left.length > 0) gaps[`${wf} → ${name}`] = left
-			}
+		for (const { where, filters, job } of gatedJobs()) {
+			// The enclave jobs build an image of the files its Dockerfile copies; enclave-image.test.ts holds their filter to those.
+			if (where.startsWith("enclave.yml")) continue
+			const { collections, entries } = jobRuns(job)
+			const left = [
+				...gateGaps(filters, [...entries, ...collections.flatMap(collected)]),
+				...collections.flatMap((c) => uncovered(c, filters)),
+			]
+			if (left.length > 0) gaps[where] = left
+		}
 		expect(gaps).toEqual({})
-	})
+	}, 60_000)
 
 	// Walks the stack filter's import closure several times: a stalled host can pass bun's 5 s default.
 	test("the closure pin names what a filter leaves out", () => {
@@ -551,12 +871,18 @@ describe("CI behavior-gating guard", () => {
 		).toContain("packages/run-isolation/src/process-group.ts")
 	}, 30_000)
 
-	test("NO `!` negation patterns anywhere (the dorny some-quantifier footgun)", () => {
+	// Under the default `some` quantifier a `!` pattern matches every path it does not name, so it would start the
+	// gate on almost any change; only `some-with-excludes` reads it as an exclusion, and one that is final.
+	test("a `!` pattern only under some-with-excludes, and every filter names a path it includes", () => {
 		for (const wf of FILTER_WORKFLOWS) {
+			const step = (workflow(wf).jobs.changes.steps as Step[]).find(isInlineFilter)
 			for (const [name, pats] of Object.entries(filtersOf(wf))) {
-				for (const p of pats) {
-					expect(p.startsWith("!"), `${wf} → filter '${name}' has a forbidden negation: ${p}`).toBe(false)
-				}
+				expect(
+					pats.some((p) => !p.startsWith("!")),
+					`${wf} → filter '${name}' includes nothing`,
+				).toBe(true)
+				if (pats.some((p) => p.startsWith("!")))
+					expect(step?.with?.["predicate-quantifier"], `${wf} → filter '${name}' has a \`!\` pattern`).toBe("some-with-excludes")
 			}
 		}
 	})
@@ -565,7 +891,7 @@ describe("CI behavior-gating guard", () => {
 		for (const wf of FILTER_WORKFLOWS) {
 			for (const [name, pats] of Object.entries(filtersOf(wf))) {
 				for (const pattern of pats) {
-					const fixed = pattern.split("*")[0].replace(/\/$/, "")
+					const fixed = pattern.replace(/^!/, "").split("*")[0].replace(/\/$/, "")
 					expect(existsSync(join(ROOT, fixed)), `${wf} → ${name}: ${pattern}`).toBe(true)
 				}
 			}
@@ -611,12 +937,7 @@ describe("CI behavior-gating guard", () => {
 		expect(kit).toContain("packages/e2e-kit/**")
 		const outside = importsOutside("bridge-core")
 		expect(outside.length, "bridge-core bundles the hub, registry and token artifacts from contracts/").toBeGreaterThan(0)
-		for (const path of outside) {
-			expect(
-				kit.some((pattern) => new Bun.Glob(pattern).match(path)),
-				`kit must gate ${path}`,
-			).toBe(true)
-		}
+		for (const path of outside) expect(gatedBy(kit)(path), `kit must gate ${path}`).toBe(true)
 		const wf = workflow("pr-quick.yml")
 		expect(wf.jobs.changes.outputs["needs-kit-build"]).toBe("${{ steps.compute.outputs.needs-kit-build }}")
 		expect(wf.jobs["build-e2e-kit"].if).toBe("needs.changes.outputs.needs-kit-build == 'true'")
@@ -628,12 +949,7 @@ describe("CI behavior-gating guard", () => {
 		expect(web, "web gates the app whole").toContain("apps/web/**")
 		expect(web, "the kit's runner boots @pp/bridge-core/sandbox, which lives in scripts/").toContain("packages/bridge-core/scripts/**")
 		expect(web, "the sandbox compiles the bridge from source (sandbox/forge.ts)").toContain("contracts/bridge/**")
-		for (const path of importsOutside("bridge-core")) {
-			expect(
-				web.some((pattern) => new Bun.Glob(pattern).match(path)),
-				`web must gate ${path}`,
-			).toBe(true)
-		}
+		for (const path of importsOutside("bridge-core")) expect(gatedBy(web)(path), `web must gate ${path}`).toBe(true)
 		for (const p of [
 			"package.json",
 			"bun.lock",
@@ -648,8 +964,20 @@ describe("CI behavior-gating guard", () => {
 			expect(web, `web must gate ${p}`).toContain(p)
 		}
 		const wf = workflow("web.yml")
-		expect(wf.jobs.changes.outputs.web).toBe("${{ steps.override.outputs.full || steps.filter.outputs.web }}")
-		for (const job of ["build", "e2e"]) expect(wf.jobs[job].if, job).toBe("needs.changes.outputs.web == 'true'")
+		const output = (key: string) =>
+			`\${{ steps.override.outputs.full || steps.filter.outputs.${key} == 'true' || steps.known.outputs.unknown == 'true' }}`
+		expect([wf.jobs.changes.outputs.web, wf.jobs.changes.outputs.e2e]).toEqual([output("web"), output("e2e")])
+		expect([wf.jobs.build.if, wf.jobs.e2e.if]).toEqual(["needs.changes.outputs.web == 'true'", "needs.changes.outputs.e2e == 'true'"])
+		// The browser suites gate what the build gates, less the unit test files no browser loads.
+		const e2e = filtersOf("web.yml")["e2e"] ?? []
+		expect(e2e.filter((p) => !p.startsWith("!"))).toEqual(web.filter((p) => !p.startsWith("!")))
+		expect(e2e.filter((p) => p.startsWith("!"))).toEqual([
+			...web.filter((p) => p.startsWith("!")),
+			...UNIT_TESTS,
+			"!packages/e2e-kit/*.test.ts",
+			"!packages/e2e-kit/real-wallet/**/*.test.ts",
+			"!packages/e2e-kit/test-wallet/*.test.ts",
+		])
 		expect(wf.jobs.status.needs, "web-status waits on exactly the gate's jobs").toEqual(["changes", "build", "e2e", "e2e-experimental"])
 		// Every shard runs the kit's planner over the same spec list, so the shards are disjoint and complete.
 		const shards: number[] = wf.jobs.e2e.strategy.matrix.shard
@@ -663,14 +991,16 @@ describe("CI behavior-gating guard", () => {
 	test("web runs the experimental browser suite in a job of its own, gated by its own filter and counted by web-status", () => {
 		const wf = workflow("web.yml")
 		const x = wf.jobs["e2e-experimental"]
-		expect(wf.jobs.changes.outputs.experimental).toBe("${{ steps.override.outputs.full || steps.filter.outputs.experimental }}")
+		expect(wf.jobs.changes.outputs.experimental).toBe(
+			"${{ steps.override.outputs.full || steps.filter.outputs.experimental == 'true' || steps.known.outputs.unknown == 'true' }}",
+		)
 		expect([x.needs, x.if]).toEqual([["changes"], "needs.changes.outputs.experimental == 'true'"])
 		const suite = x.steps.find((step: Step & { name?: string }) => step.name === "Browser suite (experimental)")
 		expect([suite.run, suite.env.PP_E2E_EXPERIMENTAL]).toEqual(["bun run --cwd apps/web e2e", "1"])
-		// The same app on a stack the same kit boots, so web's paths, and the enclave code its signer runs as a child process.
+		// The same app on a stack the same kit boots, so the browser suites' paths, the enclave code its signer runs as a child process among them.
 		const filters = filtersOf("web.yml")
-		const enclave = ["packages/tee-enclave/src/**", "packages/tee-enclave/package.json"]
-		expect(filters["experimental"]).toEqual([...(filters["web"] ?? []), ...enclave])
+		expect(filters.experimental).toEqual(filters.e2e)
+		expect(filters.web).toEqual(expect.arrayContaining(["packages/tee-enclave/src/**", "packages/tee-enclave/package.json"]))
 		for (const [name, job] of Object.entries(wf.jobs) as [string, { steps?: Step[] }][])
 			if (name !== "e2e-experimental") expect(JSON.stringify(job.steps ?? []), name).not.toContain("PP_E2E_EXPERIMENTAL")
 		const aggregate = wf.jobs.status.steps.find((step: Step & { name?: string }) => step.name === "Aggregate results")
@@ -679,6 +1009,8 @@ describe("CI behavior-gating guard", () => {
 			E2E_X: "${{ needs.e2e-experimental.result }}",
 		})
 		expect(aggregate.run).toContain('aggregate-status.sh "$CHANGES" "$RUN_X" "$E2E_X"')
+		expect(aggregate.env).toMatchObject({ RUN_E2E: "${{ needs.changes.outputs.e2e }}", E2E: "${{ needs.e2e.result }}" })
+		expect(aggregate.run).toContain('aggregate-status.sh "$CHANGES" "$RUN_E2E" "$E2E"')
 	})
 
 	// The workflows that build an artifact from the commit: a moved action could change what they build or check.
@@ -887,7 +1219,7 @@ describe("CI behavior-gating guard", () => {
 				[...files].some((f) => f.endsWith(worker)),
 				worker,
 			).toBe(true)
-		const gated = (path: string) => stack.some((p) => new Bun.Glob(p).match(path))
+		const gated = gatedBy(stack)
 		expect([...files, "packages/tee-enclave/package.json"].filter((f) => !gated(f)).sort()).toEqual([])
 	})
 
@@ -1025,8 +1357,7 @@ test("Commitlint lints only the PR's own commits, excluding its base and main", 
 describe("Noir crate manifest", () => {
 	test("bridge-contracts gates every crate in contracts/crates.json, the manifest and its reader", async () => {
 		const { loadManifest } = await import("./crates")
-		const contracts = filtersOf("bridge-contracts.yml")["contracts"]
-		const gated = (path: string) => contracts.some((pattern) => new Bun.Glob(pattern).match(path))
+		const gated = gatedBy(filtersOf("bridge-contracts.yml")["noir"] ?? [])
 		for (const path of ["contracts/crates.json", "scripts/ci-cd/crates.ts"]) expect(gated(path), path).toBe(true)
 		for (const crate of loadManifest().crates) {
 			expect(gated(`${crate.path}/Nargo.toml`), crate.name).toBe(true)
@@ -1035,7 +1366,7 @@ describe("Noir crate manifest", () => {
 	})
 
 	test("the Noir jobs take their crates from the manifest", () => {
-		const jobs = workflow("_bridge-contracts.yml").jobs
+		const jobs = workflow("_bridge-noir.yml").jobs
 		expect(jobs.parity.strategy.matrix.crate).toBe("${{ fromJSON(needs.crates.outputs.parity) }}")
 		expect(jobs.txe.strategy.matrix.crate).toBe("${{ fromJSON(needs.crates.outputs.txe) }}")
 		const runs = (job: string) => jobs[job].steps.map((step: { run?: string }) => step.run ?? "")
@@ -1316,7 +1647,7 @@ test("setup-playwright saves the browser cache only outside pull requests", () =
 // A cache key is written once, by the first job to save it: a job that reaches only some of the nargo
 // pins would fix a partial copy for every later run.
 test("only the noir job saves the nargo cache, and never from a pull request", () => {
-	const jobs: Record<string, { steps?: Step[] }> = workflow("_bridge-contracts.yml").jobs
+	const jobs: Record<string, { steps?: Step[] }> = { ...workflow("_bridge-contracts.yml").jobs, ...workflow("_bridge-noir.yml").jobs }
 	const savers = Object.entries(jobs).flatMap(([name, job]) =>
 		(job.steps ?? []).filter((s) => s.uses === "./.github/actions/nargo-cache" && s.with?.["cache-save"] !== "false").map(() => name),
 	)
@@ -1355,4 +1686,218 @@ test("setup-playwright keys the browser cache on the installed Playwright versio
 	expect(steps[restore]?.with?.key).toBe("${{ runner.os }}-playwright-${{ steps.version.outputs.version }}")
 	expect(steps.findIndex((s) => s.id === "version")).toBeLessThan(restore)
 	expect(steps.filter((s) => s.with?.key !== undefined).map((s) => s.with?.key)).not.toContainEqual(expect.stringContaining("hashFiles"))
+})
+
+describe("narrowed gates", () => {
+	const known = () => Bun.YAML.parse(readFileSync(join(ROOT, ".github/known-paths.yml"), "utf8")).unknown as string[]
+
+	// A gate that leaves out a path must still be started by a path it has never seen: a new directory, file kind
+	// or package that some suite reads is unknown until a filter names it, and an unknown path runs everything.
+	test("every PR workflow reads the shared fail-open filter beside its own, and every gate it feeds takes its verdict", () => {
+		for (const file of FILTER_WORKFLOWS) {
+			const changes = workflow(file).jobs.changes
+			const steps: Step[] = changes.steps
+			const filter = steps.find(isInlineFilter)
+			const step = steps.find((s) => s.id === "known")
+			expect(step, file).toEqual({
+				uses: filter?.uses,
+				id: "known",
+				with: {
+					ref: "${{ github.event.pull_request.head.sha || github.ref }}",
+					base: "${{ github.ref }}",
+					"predicate-quantifier": "some-with-excludes",
+					filters: ".github/known-paths.yml",
+				},
+			})
+			expect([filter?.with?.ref, filter?.with?.base], file).toEqual([step?.with?.ref, step?.with?.base])
+			for (const [name, out] of Object.entries(changes.outputs as Record<string, string>)) {
+				if (!out.includes("steps.filter.outputs.")) continue
+				expect(out, `${file} → ${name}`).toEndWith(" || steps.known.outputs.unknown == 'true' }}")
+				// paths-filter's outputs are the strings 'true' and 'false', and the second is truthy in an expression.
+				for (const term of out.slice(4, -3).split(" || ").slice(1))
+					expect(term, `${file} → ${name}: compare each verdict with 'true'`).toEndWith(" == 'true'")
+			}
+		}
+		const compute = (workflow("pr-quick.yml").jobs.changes.steps as Step[]).find((s) => s.id === "compute")
+		expect(compute?.env?.UNKNOWN).toBe("${{ steps.known.outputs.unknown }}")
+		expect(compute?.run).toContain('|| [ "$UNKNOWN" = "true" ]; then')
+	})
+
+	test("the fail-open filter knows every path a PR filter names, and nothing it calls unread hides a gated file", () => {
+		const [all, ...rest] = known()
+		expect(all).toBe("**")
+		expect(
+			rest.every((p) => p.startsWith("!")),
+			"the rest are exclusions",
+		).toBe(true)
+		const named = new Set(rest.map((p) => p.slice(1)))
+		const included = FILTER_WORKFLOWS.flatMap((wf) => Object.values(filtersOf(wf)).flat()).filter((p) => !p.startsWith("!"))
+		expect([...new Set(included)].filter((p) => !named.has(p)).sort(), "add these to .github/known-paths.yml").toEqual([])
+		for (const p of rest) expect(existsSync(join(ROOT, (p.slice(1).split("*")[0] ?? "").replace(/[^/]*$/, ""))), p).toBe(true)
+		const unknown = gatedBy(known())
+		for (const path of [
+			"tools/new.ts",
+			"packages/new-package/src/index.ts",
+			"packages/testnet/class-ids.json",
+			// The enclave build refuses a dirty tree, and this file decides what is dirty.
+			".gitignore",
+		])
+			expect(unknown(path), `${path} is unknown, so it runs everything`).toBe(true)
+		for (const path of [
+			"packages/bridge-core/src/client/validity-request/link.ts",
+			"packages/bridge-core/src/client/exits.test.ts",
+			"README.md",
+		])
+			expect(unknown(path), path).toBe(false)
+	})
+
+	// A job reads more than the files it names: ShellCheck reads the nearest .shellcheckrc, Bun the bunfig.toml of the
+	// directory it runs in, and Vite copies every file under a public/ directory, whatever its name.
+	test("the gates start on the configs ShellCheck and Bun read and on every file Vite copies", () => {
+		// Every checkout applies the .gitattributes files, wherever they sit, so every gate starts on them.
+		const gates = FILTER_WORKFLOWS.flatMap((file) => {
+			const changes = workflow(file).jobs.changes
+			const filters = filtersOf(file)
+			const exprs = [
+				...Object.values(changes.outputs as Record<string, string>),
+				...(changes.steps as Step[]).map((step) => Object.values(step.env ?? {}).join(" ")),
+			]
+			return exprs
+				.map((e) => [...e.matchAll(/steps\.filter\.outputs\.([\w-]+)/g)].map((m) => m[1] ?? ""))
+				.filter((keys) => keys.length > 0)
+				.map((keys) => ({
+					gate: `${file}: ${keys.join(" | ")}`,
+					named: keys.some((k) => filters[k]?.includes("**/.gitattributes")),
+				}))
+		})
+		expect(gates.filter((g) => !g.named).map((g) => g.gate)).toEqual([])
+		expect(gatedBy(filtersOf("actionlint.yml")["shell"] ?? [])("contracts/bridge/evm/scripts/.gitattributes")).toBe(true)
+		expect(gatedBy(filtersOf("actionlint.yml")["shell"] ?? [])("scripts/ci-cd/.shellcheckrc")).toBe(true)
+		const noir = gatedBy(filtersOf("bridge-contracts.yml")["noir"] ?? [])
+		for (const dir of ["packages/bridge-core", "packages/labelled-token"]) expect(noir(`${dir}/bunfig.toml`), dir).toBe(true)
+		const tsconfigs = FILTER_WORKFLOWS.flatMap((wf) =>
+			Object.entries(filtersOf(wf)).filter(([, patterns]) => patterns.includes("packages/*/tsconfig.json")),
+		)
+		expect(tsconfigs.filter(([, patterns]) => !patterns.includes("packages/*/bunfig.toml")).map(([key]) => key)).toEqual([])
+		const { e2e = [], experimental = [] } = filtersOf("web.yml")
+		for (const [name, patterns] of Object.entries({ kit: filtersOf("pr-quick.yml")["kit"] ?? [], e2e, experimental }))
+			expect(gatedBy(patterns)("packages/e2e-kit/test-wallet/public/example.test.ts"), name).toBe(true)
+	})
+
+	// Each case is a file a job reads that an earlier cut of these gates let a pull request skip; putting that cut back must fail.
+	test("the guard refuses each exclusion or omission that hid a file a job collects or loads", () => {
+		const { contracts = [], pins = [], noir = [] } = filtersOf("bridge-contracts.yml")
+		const [stack = [], localUnit = []] = ["stack", "local-unit"].map((key) => filtersOf("local-stack.yml")[key] ?? [])
+		const e2e = filtersOf("web.yml")["e2e"] ?? []
+		const [unit, integration, localStack] = [
+			vitestRun("packages/bridge-core", "vitest.config.ts", ["tee-pin"]),
+			vitestRun("packages/bridge-core", "vitest.integration.config.ts", []),
+			vitestRun("packages/local-stack", "vitest.config.ts", []),
+		].map(([run]) => run as Collection)
+		const [playwright] = RUNNERS["packages/e2e-kit/scripts/e2e/agent.sh"]?.("") ?? []
+		const refused = (c: Collection | undefined, filters: string[][]) => (c === undefined ? [] : uncovered(c, filters))
+		const cases: [string, Collection | undefined, string[][], string[][]][] = [
+			["a Solidity test under test/unit", walks("contracts/bridge/evm"), [contracts], [[...contracts, "!**/test/unit/**"]]],
+			["a pin test in a tee-pin directory", unit, [contracts, pins], [contracts, ["packages/bridge-core/**/*tee-pin*.test.ts"]]],
+			["a sandbox suite under stack/", integration, [contracts], [[...contracts, "!packages/bridge-core/test/integration/stack/**"]]],
+			["a browser spec under test/unit", playwright, [e2e], [[...e2e, "!**/test/unit/**"]]],
+			["a Markdown entry the sole-consumer guard walks", walks("contracts/bridge/aztec"), [noir], [[...noir, "!**/*.md"]]],
+			["local-stack's unit tests, which the stack job runs", localStack, [stack, localUnit], [stack]],
+		]
+		for (const [what, c, now, before] of cases) {
+			expect(refused(c, now), what).toEqual([])
+			expect(refused(c, before).length, what).toBeGreaterThan(0)
+		}
+		const tsconfigs = noir.filter((p) => !p.endsWith("tsconfig.json"))
+		expect(gateGaps([tsconfigs]), "Bun reads labelled-token's tsconfig to run its gate scripts").toContain(
+			"packages/labelled-token/tsconfig.json",
+		)
+		// Each job against its own gate: cases, which starts the bridge suites, covers nothing for the stack job.
+		const keys = (job: string) => gatedJobs().find((g) => g.where === `local-stack.yml → ${job}`)?.filters
+		expect(keys("stack")).toEqual([stack, localUnit])
+		expect(keys("bridge-cases")).toEqual([stack, filtersOf("local-stack.yml").cases ?? []])
+		// A `#` import nothing resolves is a gap, and a script that names a test runner must say what it collects.
+		const state = join(ROOT, "packages/e2e-kit/.e2e-state")
+		mkdirSync(state, { recursive: true })
+		const probes = mkdtempSync(join(state, "gate-probe-"))
+		try {
+			const mapped = relative(ROOT, join(probes, "mapped.ts"))
+			writeFileSync(join(ROOT, mapped), 'import "#nowhere"\n')
+			expect(gateGaps([["packages/e2e-kit/**"]], [mapped])).toContain(`unfollowed: ${mapped}: import #nowhere`)
+			const runner = relative(ROOT, join(probes, "runner.ts"))
+			writeFileSync(join(ROOT, runner), 'Bun.spawnSync(["bunx", "vitest", "run"])\n')
+			expect(() => commandRuns(`bun ${runner}`, "."), "an undeclared script that runs vitest").toThrow(/declare what it collects/)
+		} finally {
+			rmSync(probes, { recursive: true, force: true })
+		}
+	}, 30_000)
+
+	// Every heavy gate leaves a unit test file out on the strength of this job: it runs every workspace's unit tests on every pull request.
+	test("the unit job runs on every pull request, whatever changed", () => {
+		const unit = workflow("pr-quick.yml").jobs["unit-tests"]
+		expect([unit.if, unit.uses]).toEqual([undefined, "./.github/workflows/_unit-tests.yml"])
+		expect(workflow("_unit-tests.yml").jobs["unit-tests"].steps.map((s: Step) => s.run)).toContain("bun run test:all")
+		for (const [file, name] of [
+			["bridge-contracts.yml", "contracts"],
+			["bridge-contracts.yml", "noir"],
+			["local-stack.yml", "stack"],
+			["web.yml", "e2e"],
+			["web.yml", "experimental"],
+			["pr-quick.yml", "kit"],
+		] as const)
+			expect(filtersOf(file)[name], `${file} → ${name}`).toEqual(expect.arrayContaining(UNIT_TESTS))
+	})
+
+	// The Noir jobs load no bridge-core TypeScript but the artifact parity script, so a change to the client starts none of them.
+	test("bridge-contracts starts its Noir jobs on the crates and their scripts alone, and counts both groups", () => {
+		const wf = workflow("bridge-contracts.yml")
+		const noir = gatedBy(filtersOf("bridge-contracts.yml")["noir"] ?? [])
+		for (const path of ["contracts/bridge/aztec/token_bridge_hub/src/main.nr", "packages/bridge-core/scripts/noir-artifact-parity.ts"])
+			expect(noir(path), path).toBe(true)
+		for (const path of ["packages/bridge-core/src/client/validity-request/link.ts", "contracts/bridge/evm/src/PortalFactory.sol"])
+			expect(noir(path), path).toBe(false)
+		expect([wf.jobs.noir.uses, wf.jobs.noir.if]).toEqual([
+			"./.github/workflows/_bridge-noir.yml",
+			"needs.changes.outputs.noir == 'true'",
+		])
+		expect([wf.jobs.suites.uses, wf.jobs.suites.if]).toEqual([
+			"./.github/workflows/_bridge-contracts.yml",
+			"needs.changes.outputs.contracts == 'true'",
+		])
+		expect(Object.keys(workflow("_bridge-noir.yml").jobs).sort()).toEqual([
+			"crates",
+			"noir",
+			"parity",
+			"sole-consumer",
+			"token-gates",
+			"txe",
+		])
+		expect(Object.keys(workflow("_bridge-contracts.yml").jobs).sort()).toEqual(["forge", "integration", "registry-network"])
+		const run: string = wf.jobs.status.steps.find((s: Step) => s.run?.includes("aggregate-status.sh"))?.run ?? ""
+		expect(wf.jobs.status.needs).toEqual(["changes", "suites", "noir"])
+		expect(run).toContain('"${{ needs.changes.outputs.contracts }}" "${{ needs.suites.result }}"')
+		expect(run).toContain('"${{ needs.changes.outputs.noir }}" "${{ needs.noir.result }}"')
+	})
+
+	// A unit file a job runs by name is left out of its gate with every other, so a filter of its own names it back,
+	// as vitest reads the name: a case-blind substring of the path below the package.
+	test("the forge job's pin tests and the bridge cases' unit files each start their job", () => {
+		const forge = workflow("_bridge-contracts.yml").jobs.forge.steps.find((s: Step) => s.name?.startsWith("ABI pins"))
+		const named = [...(forge.run as string).matchAll(/^ *bun run --cwd (packages\/[\w-]+) test -- (\S+)$/gm)]
+		expect(named.length).toBe(5)
+		expect(filtersOf("bridge-contracts.yml")["pins"]).toEqual(named.flatMap(([, dir = "", arg = ""]) => containing(dir, arg)))
+		const pins = gatedBy(filtersOf("bridge-contracts.yml")["pins"] ?? [])
+		for (const path of ["packages/bridge-core/src/client/tee-pin/registry.test.ts", "packages/bridge-core/src/TEE-PIN.test.ts"])
+			expect(pins(path), path).toBe(true)
+		const outputs = workflow("bridge-contracts.yml").jobs.changes.outputs
+		expect(outputs.contracts).toContain("steps.filter.outputs.pins == 'true'")
+		const jobs = workflow("local-stack.yml").jobs
+		const check: string = jobs["bridge-cases"].steps.find((s: Step) => s.name === "Every bridge case passed")?.run ?? ""
+		const files = /bun --bun vitest run ((?:src\/\S+\.test\.ts ?)+)/.exec(check)?.[1]?.trim().split(" ") ?? []
+		expect(files.length).toBeGreaterThan(0)
+		expect(filtersOf("local-stack.yml")["cases"]).toEqual(files.flatMap((f) => containing("packages/bridge-core", f)))
+		const cases = jobs.changes.outputs.cases as string
+		for (const key of ["stack", "cases"]) expect(cases).toContain(`steps.filter.outputs.${key} == 'true'`)
+		for (const job of ["bridge-stack", "bridge-cases"]) expect(jobs[job].if, job).toBe("needs.changes.outputs.cases == 'true'")
+	})
 })
