@@ -5,15 +5,18 @@ import { homedir } from "node:os"
 import { dirname } from "node:path"
 import { PORTAL_FACTORY_ABI, PROCESSOR_PORTAL_ABI, parseStackManifest, registeredTee, type TeeRegistryReader } from "@pp/bridge-core"
 import { ANVIL_CLIENT_VERSION } from "@pp/sepolia-fork/anvil"
-import { type Address, type Hex, isAddressEqual } from "viem"
-import { mnemonicToAccount } from "viem/accounts"
+import { type Address, type Hex, isAddressEqual, type PublicClient } from "viem"
+import { mnemonicToAccount, privateKeyToAddress } from "viem/accounts"
 import { firstLine, GuardError, markKeysRead } from "./errors"
-import { isKeyValue, type KeySpec, keyFilePath, loadKeys } from "./keyfile"
+import { ASP_SIGNER_KEY, isKeyValue, type KeySpec, keyFilePath, listKeyPath, loadKeys } from "./keyfile"
 import { isLoopbackUrl, isPinned, LOCAL, MAINNET, SEPOLIA } from "./network"
 import { remember } from "./redact"
-import { LOCAL_ASP_SIGNER, type TestnetDeployment } from "./schema"
+import { generationName, LOCAL_ASP_SIGNER, type TestnetDeployment } from "./schema"
+import { pcr0Hash, TEST_ONLY_PCR0S } from "./tee-pins"
+import { checkedRegistry } from "./tee-targets"
 
 export { GuardError } from "./errors"
+export { TEST_ONLY_PCR0S } from "./tee-pins"
 export type { KeySpec } from "./keyfile"
 
 /**
@@ -182,18 +185,48 @@ export function assertDeployable(d: { bridge?: unknown; network: { l1ChainId: nu
 }
 
 /**
- * The enclave registry a generation's portals would take exit co-signatures from. On Sepolia and its forks there is
- * none: no registry there holds an enclave key yet. A `--rehearse` run binds the one the stack's own generation binds,
- * read from that generation's implementation, so this CLI never deploys a registry or a key of its own. Either way it
- * refuses a registry that holds no key, since a generation bound to one pays no exit.
- * @throws GuardError `enclave`
+ * The registry a generation binds, whether `deploy` must find a key on it before any send, and for a standalone
+ * registry the pin the bridge section records for the web's validity link.
  */
-export async function teeRegistryFor(mode: Mode, l1: TeeRegistryReader): Promise<Address> {
-	if (mode.kind !== "rehearse")
-		throw new GuardError(
-			"enclave",
-			`no enclave registry on chain ${chainOf(mode)} holds a signer's key, so no exit of a generation deployed now could pay`,
-		)
+export type TeeBinding = { registry: Address; keyRequired: boolean; pin?: { teeRegistry: Address; pcr0Hash: Hex; teeL2Recipient: Hex } }
+
+/**
+ * The enclave registry a generation's portals take exit co-signatures from.
+ * - A live run or a fork rehearsal binds the file's standalone registry (`tee`, from `deploy-tee-registry`), after its
+ *   three contracts pass their pins: the file's Inbox, rollup version and `expected.teeL2Recipient`, and the hash of
+ *   `measured`, the image's PCR0. It need hold no key yet: on Sepolia an enclave's key lives as long as its instance,
+ *   so the run that co-signs an exit registers its own, and until then every exit of the generation, a ragequit
+ *   included, waits.
+ * - A `--rehearse` run binds the one the stack's own generation binds, read from that generation's implementation, and
+ *   refuses it when it holds no key, as before.
+ * Either way this CLI never deploys a registry or a key of its own.
+ * @throws GuardError `enclave`; GuardError `pins` for a standalone registry off its pins
+ */
+export async function teeRegistryFor(
+	mode: Mode,
+	l1: TeeRegistryReader & Pick<PublicClient, "getCode">,
+	d: Pick<TestnetDeployment, "network" | "expected" | "tee">,
+	measured: Hex | undefined,
+): Promise<TeeBinding> {
+	if (mode.kind !== "rehearse") {
+		if (!d.tee)
+			throw new GuardError(
+				"enclave",
+				`on chain ${chainOf(mode)} a generation binds the standalone registry its file names; run deploy-tee-registry and promote its tee section first`,
+			)
+		const recipient = d.expected?.teeL2Recipient
+		if (!recipient) throw new GuardError("enclave", "the file's tee section has no expected.teeL2Recipient to pin")
+		if (measured === undefined)
+			throw new GuardError("enclave", `no measured PCR0 for chain ${chainOf(mode)}: enclave/measurements.json must name the image`)
+		assertRegistryPcr0(mode, measured, measured)
+		const { registry, certManager, nitroValidator } = d.tee
+		await checkedRegistry(l1, d.network, { registry, certManager, nitroValidator }, recipient as Hex, measured)
+		return {
+			registry,
+			keyRequired: false,
+			pin: { teeRegistry: registry, pcr0Hash: pcr0Hash(measured), teeL2Recipient: recipient as Hex },
+		}
+	}
 	const bridge = parseStackManifest(JSON.parse(readFileSync(mode.manifest, "utf8"))).bridge
 	if (!bridge) throw new GuardError("enclave", `the stack manifest ${mode.manifest} has no generation whose enclave registry to bind`)
 	const implementation = await l1.readContract({ address: bridge.factory, abi: PORTAL_FACTORY_ABI, functionName: "IMPLEMENTATION" })
@@ -203,19 +236,8 @@ export async function teeRegistryFor(mode: Mode, l1: TeeRegistryReader): Promise
 	} catch (e) {
 		throw new GuardError("enclave", firstLine(e))
 	}
-	return registry
+	return { registry, keyRequired: true }
 }
-
-/**
- * PCR0s no registry outside the local chain may pin: `@pp/tee-signer`'s `LOCAL_PCR0`, which names no image; the
- * TEST-ONLY image `contracts/bridge/evm/test/fixtures` was recorded from, which co-signs without checking; and a
- * debug-mode enclave's, all zeros. `guards.test.ts` checks this list against those sources.
- */
-export const TEST_ONLY_PCR0S: readonly Hex[] = [
-	"0x6c46ecfc3b40e750e6c4516eb40b17ef00cb78685849f0e3432a3b7c5bcb8081d1e00e3aec74472dced21dd1a44efba2",
-	"0x629075aa5c28da0f347ca9c8eb28efec0ed5a6bcdfe624757efcf6bba48ada6bde91d5e95bdd58295a41999b1fa68bc4",
-	`0x${"00".repeat(48)}`,
-]
 
 const PCR0 = /^0x[0-9a-fA-F]{96}$/
 
@@ -328,16 +350,60 @@ export function readKeys(
  * the command keeps `$HOME` for its tools, port registry and compiler store.
  * @throws GuardError `keys` when it is unset or empty
  */
-function forkKeyFile(env: NodeJS.ProcessEnv): string {
+function forkHome(env: NodeJS.ProcessEnv): string {
 	if (!env.PP_TESTNET_SCRATCH_HOME)
-		throw new GuardError("keys", "a fork rehearsal reads its key file under PP_TESTNET_SCRATCH_HOME; set it to a scratch directory")
-	return keyFilePath(env.PP_TESTNET_SCRATCH_HOME)
+		throw new GuardError("keys", "a fork rehearsal reads its key files under PP_TESTNET_SCRATCH_HOME; set it to a scratch directory")
+	return env.PP_TESTNET_SCRATCH_HOME
 }
 
 function fileKeys(specs: readonly KeySpec[], mode: Mode, sources: KeySources): Record<string, Hex> {
-	const file = sources.file ?? (mode.kind === "rehearse-fork" ? forkKeyFile(sources.env) : keyFilePath())
+	const file = sources.file ?? keyFilePath(mode.kind === "rehearse-fork" ? forkHome(sources.env) : undefined)
 	if (mode.kind === "rehearse-fork") assertScratchKeyFile(file, sources.accountHome)
 	return loadKeys(specs, file)
+}
+
+/** A file whose registry may pin an ASP key: the generation it belongs to and the registry's arguments. */
+export type ListKeyHolder = {
+	target: string
+	generation?: number | undefined
+	bridge: { registryArgs?: { aspSigner?: string | undefined } | undefined }
+}
+
+/**
+ * The list key a generation's bot signs records with, or undefined, read from nowhere, when its registry pins no
+ * ASP key. Live: the generation's own list-key file under `sources.home` (default `$HOME`). Fork rehearsal: that
+ * file under the scratch home, never the account's. Local stack: `PP_REHEARSE_ASP_SIGNER_KEY`, which may be the
+ * stacks' public key; it opens no file.
+ * @throws GuardError `keys` naming the file or the variable, never a value; `account` when the key's address is not
+ *   the registry's `aspSigner`
+ */
+export function readListKey(
+	d: ListKeyHolder,
+	mode: Mode,
+	sources: { env: NodeJS.ProcessEnv; home?: string; accountHome?: string },
+): Hex | undefined {
+	const signer = d.bridge.registryArgs?.aspSigner
+	if (signer === undefined) return undefined
+	const key = mode.kind === "rehearse" ? envListKey(sources.env) : fileListKey(d, mode, sources)
+	remember([key])
+	if (!isAddressEqual(privateKeyToAddress(key), signer as Address))
+		throw new GuardError("account", `the list key's address is not the file's bridge.registryArgs.aspSigner ${signer}`)
+	return key
+}
+
+function fileListKey(d: ListKeyHolder, mode: Mode, sources: { env: NodeJS.ProcessEnv; home?: string; accountHome?: string }): Hex {
+	const file = listKeyPath(generationName(d), mode.kind === "rehearse-fork" ? forkHome(sources.env) : sources.home)
+	if (mode.kind === "rehearse-fork") assertScratchKeyFile(file, sources.accountHome)
+	return loadKeys([ASP_SIGNER_KEY], file, undefined, `gen-list-key ${generationName(d)}`)[ASP_SIGNER_KEY.name] as Hex
+}
+
+// Not held to anvil's keys: the local stacks' ASP key is none of them, and a local-stack run signs on chain 31337 only.
+function envListKey(env: NodeJS.ProcessEnv): Hex {
+	markKeysRead()
+	const variable = `PP_REHEARSE_${ASP_SIGNER_KEY.name}`
+	const v = env[variable]
+	if (v === undefined || !isKeyValue(ASP_SIGNER_KEY.kind, v)) throw new GuardError("keys", `${variable} is not set to a valid l1 key`)
+	return v
 }
 
 function envKeys(specs: readonly KeySpec[], env: NodeJS.ProcessEnv, addressOf: (key: Hex) => Address): Record<string, Hex> {

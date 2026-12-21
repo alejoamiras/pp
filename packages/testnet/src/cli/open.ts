@@ -9,6 +9,7 @@ import { PUBLIC_CHAIN_TIMING } from "@pp/bridge-core"
 import { createPublicClient, isAddress, isAddressEqual } from "viem"
 import { GuardError, readKeys } from "../guards"
 import { openFunded } from "../open"
+import { checkedTeePin } from "../tee-targets"
 import { RUN_KEYS } from "../keys"
 import { checkOperator } from "../operator"
 import { journalTo } from "@pp/pp-env/send-log"
@@ -24,6 +25,8 @@ await main(async () => {
 	const factory = values.factory as string | undefined
 	if (!factory || !isAddress(factory) || !isAddressEqual(factory, d.bridge.factory))
 		throw new GuardError("factory", `--factory must be the file's factory ${d.bridge.factory}`)
+	// verify-deployment's check of the bridge's pin, repeated here so no open rests on a file whose pin is off the chain.
+	await checkedTeePin(l1, d)
 	const { GUARDIAN_KEY } = readKeys(RUN_KEYS.open, mode, { env: process.env }, l1AddressOf)
 	const guardian = l1Wallet(d, GUARDIAN_KEY as `0x${string}`, "guardian", d.expected.guardian, journalTo(sendLogPath(d, "open", mode)))
 	const send = sendRpcOf(d)

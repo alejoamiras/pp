@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { ANVIL_CLIENT_VERSION } from "@pp/sepolia-fork/anvil"
@@ -22,9 +22,11 @@ import {
 } from "./guards"
 import { generateKey, keyFilePath } from "./keyfile"
 import { redact } from "./redact"
-import { scratchHome, writeKeyFile } from "./test-support"
+import { forgeArtifact } from "./creation"
+import { addressWord, pcr0Hash, uintWord } from "./tee-pins"
+import { deployedRuntime, scratchHome, writeKeyFile } from "./test-support"
 import { toStackManifest } from "./manifest"
-import { serializeStackManifest, type TeeRegistryReader } from "@pp/bridge-core"
+import { serializeStackManifest } from "@pp/bridge-core"
 import { DEPLOYED_BRIDGE_FIELDS } from "@pp/bridge-core/deploy"
 import { LOCAL_ASP } from "@pp/bridge-core/sandbox"
 import { type ValidityLinkContext, ValidityRequestError, validityLinkOf } from "@pp/bridge-core/validity-request"
@@ -161,7 +163,13 @@ describe("the deployment file", () => {
 		const roles = { admin: word, poster: `0x${"22".repeat(32)}` as Hex, birthIntake: `0x${"12".repeat(32)}` as Hex }
 		const registryArgs = { ...roles, ...ASP }
 		const recorded = (r: unknown) =>
-			JSON.parse(serializeDeployment({ ...d, bridge: { ...d.bridge!, registryArgs: r as typeof registryArgs } }))
+			JSON.parse(
+				serializeDeployment({
+					...d,
+					...(expected && { expected: { ...expected, ...ASP } }),
+					bridge: { ...d.bridge!, registryArgs: r as typeof registryArgs },
+				}),
+			)
 		expect(toStackManifest(parseDeployment(recorded(registryArgs))).bridge?.registryArgs).toEqual(registryArgs)
 		const { poster: _, ...posterless } = registryArgs
 		expect(() => parseDeployment(recorded(posterless))).toThrow(/poster/)
@@ -226,9 +234,64 @@ describe("the guards", () => {
 		expect(assertDeployable({ network: { l1ChainId: 31337 }, expected })).toEqual(local)
 	})
 
-	it("binds no enclave registry off the local stack, and on it the stack generation's own, only while it holds a key", async () => {
-		const [implementation, registry, tee] = [
+	it.skipIf(!existsSync(forgeArtifact("TeeRegistry")))(
+		"binds a live run to the file's standalone registry on its pins, asks it for no key, and returns the pin the bridge records",
+		async () => {
+			const [registry, certManager, nitroValidator] = [1, 2, 3].map(() => addressOf(generatePrivateKey())) as [
+				Address,
+				Address,
+				Address,
+			]
+			const measured: Hex = `0x${"ab".repeat(48)}`
+			const recipient: Hex = `0x${"0c1d".padStart(64, "0")}`
+			const words = {
+				TEE_CERT_MANAGER: addressWord(certManager),
+				TEE_NITRO_VALIDATOR: addressWord(nitroValidator),
+				INBOX: addressWord(own.network.inbox),
+				ROLLUP_VERSION: uintWord(BigInt(own.network.rollupVersion)),
+				L2_RECIPIENT: recipient,
+				PCR0_HASH: pcr0Hash(measured),
+			}
+			const code: Record<Address, Hex> = {
+				[registry]: deployedRuntime("TeeRegistry", words),
+				[nitroValidator]: deployedRuntime("NitroValidator", { certManager: addressWord(certManager) }),
+				[certManager]: deployedRuntime("CertManager", {}),
+			}
+			const reads: string[] = []
+			const l1 = {
+				getCode: async (q: { address: Address }) => {
+					reads.push(`getCode@${q.address}`)
+					return code[q.address] ?? "0x"
+				},
+				readContract: async (q: { functionName: string }) => {
+					throw new Error(`no ${q.functionName} read`)
+				},
+				getContractEvents: async () => {
+					throw new Error("no key read")
+				},
+			} as unknown as Parameters<typeof teeRegistryFor>[1]
+			const bound = {
+				network: own.network,
+				tee: { registry, certManager, nitroValidator, deployBlock: 1n },
+				expected: { ...own.expected, teeL2Recipient: recipient },
+			} as Parameters<typeof teeRegistryFor>[2]
+			for (const mode of [LIVE, FORK])
+				expect(await teeRegistryFor(mode, l1, bound, measured)).toEqual({
+					registry,
+					keyRequired: false,
+					pin: { teeRegistry: registry, pcr0Hash: pcr0Hash(measured), teeL2Recipient: recipient },
+				})
+			expect(reads.sort()).toEqual(
+				[registry, nitroValidator, certManager, registry, nitroValidator, certManager].map((a) => `getCode@${a}`).sort(),
+			)
+		},
+	)
+
+	it("binds on Sepolia only the file's standalone registry, on its pins, and on the local stack the generation's own while it holds a key", async () => {
+		const [implementation, registry, tee, certManager, nitroValidator] = [
 			"0x00000000000000000000000000000000000000c1",
+			addressOf(generatePrivateKey()),
+			addressOf(generatePrivateKey()),
 			addressOf(generatePrivateKey()),
 			addressOf(generatePrivateKey()),
 		]
@@ -245,18 +308,47 @@ describe("the guards", () => {
 					reads.push(`TEEAdded@${q.address}`)
 					return [{ args: { tee } }]
 				},
-			}) as unknown as TeeRegistryReader
+				getCode: async (q: { address: Address }) => {
+					reads.push(`getCode@${q.address}`)
+					return "0x"
+				},
+			}) as unknown as Parameters<typeof teeRegistryFor>[1]
 		const enclave = (message: RegExp) => ({ name: "GuardError", guard: "enclave", message: expect.stringMatching(message) })
-		for (const mode of [LIVE, FORK]) await expect(teeRegistryFor(mode, l1(true))).rejects.toMatchObject(enclave(/chain 11155111/))
+		const measured: Hex = `0x${"ab".repeat(48)}`
+		const recipient: Hex = `0x${"0c1d".padStart(64, "0")}`
+		const bare = { network: own.network, expected: own.expected }
+		const bound = {
+			...bare,
+			tee: { registry, certManager, nitroValidator, deployBlock: 1n },
+			expected: { ...own.expected, teeL2Recipient: recipient },
+		} as Parameters<typeof teeRegistryFor>[2]
+		for (const mode of [LIVE, FORK]) {
+			await expect(teeRegistryFor(mode, l1(true), bare, measured)).rejects.toMatchObject(
+				enclave(/chain 11155111 .*deploy-tee-registry/),
+			)
+			await expect(teeRegistryFor(mode, l1(true), { ...bound, expected: own.expected }, measured)).rejects.toMatchObject(
+				enclave(/teeL2Recipient/),
+			)
+			await expect(teeRegistryFor(mode, l1(true), bound, undefined)).rejects.toMatchObject(enclave(/no measured PCR0/))
+			await expect(teeRegistryFor(mode, l1(true), bound, TEST_ONLY_PCR0S[1])).rejects.toMatchObject({ guard: "enclave" })
+			expect(reads).toEqual([])
+			// The pinned code check is the first read, on the file's registry; a key is never asked for.
+			await expect(teeRegistryFor(mode, l1(false), bound, measured)).rejects.toMatchObject({
+				guard: "pins",
+				message: expect.stringMatching(/has no code/),
+			})
+			expect(reads).toEqual([`getCode@${registry}`])
+			reads.length = 0
+		}
 		const noGeneration: Mode = { kind: "rehearse", manifest: stackManifest(own.network) }
-		await expect(teeRegistryFor(noGeneration, l1(true))).rejects.toMatchObject(enclave(/has no generation/))
+		await expect(teeRegistryFor(noGeneration, l1(true), bound, undefined)).rejects.toMatchObject(enclave(/has no generation/))
 		expect(reads).toEqual([])
 		const path = join(scratchHome(), "stack.json")
 		writeFileSync(path, serializeStackManifest(toStackManifest(own)))
 		const stack: Mode = { kind: "rehearse", manifest: path }
-		await expect(teeRegistryFor(stack, l1(false))).rejects.toMatchObject(enclave(/holds no registered key/))
+		await expect(teeRegistryFor(stack, l1(false), bare, undefined)).rejects.toMatchObject(enclave(/holds no registered key/))
 		reads.length = 0
-		expect(await teeRegistryFor(stack, l1(true))).toBe(registry)
+		expect(await teeRegistryFor(stack, l1(true), bare, undefined)).toEqual({ registry, keyRequired: true })
 		const factory = requireSections(own, ["bridge"]).bridge.factory
 		expect(reads).toEqual([
 			`IMPLEMENTATION@${factory}`,
