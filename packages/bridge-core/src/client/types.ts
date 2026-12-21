@@ -47,7 +47,8 @@ export type ExitTicket =
 
 /**
  * `settled`: the portal paid the ticket's exit id; `ready`: unpaid, with a proven leaf carrying its message that the
- * Outbox has not consumed; `proving`: unpaid, with no such leaf yet.
+ * Outbox has not consumed, under a policy co-signer one whose root L1 has also finalized; `proving`: unpaid, with no
+ * such leaf yet.
  */
 export type ExitStatus = "proving" | "ready" | "settled"
 

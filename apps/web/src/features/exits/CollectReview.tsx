@@ -2,8 +2,9 @@ import { useState } from "react"
 import { type Address, type Hash, isAddressEqual } from "viem"
 import { useApp } from "../../app/context"
 import { useLive } from "../../app/live"
+import { offersExits } from "../../data/capabilities"
 import { messageOf } from "../../data/errors"
-import type { ExitView } from "../../data/ports"
+import type { Deployment, ExitView } from "../../data/ports"
 import { ActionButton, Amount, Callout, Facts, Modal, shortHex } from "../../ui"
 import { SwitchNetwork } from "../connect/SwitchNetwork"
 
@@ -18,6 +19,10 @@ export interface CollectFrom {
 export const sameAddress = (a: Address | null, b: Address | null): boolean => a !== null && b !== null && isAddressEqual(a, b)
 
 export const DEMO_NOTE = "Sent from the local demo's dev account, with no wallet prompt."
+
+/** Why this page offers no Collect at all: where it refuses exits, it holds no co-signer its registry accepts. */
+export const cannotCollect = (d: Pick<Deployment, "pin" | "noExitCosigner">): string | undefined =>
+	offersExits(d) ? undefined : messageOf("COSIGNER_MISSING")
 
 export function refusal(sender: Address | null, chainOk: boolean, ownerUnaccepted: boolean): string | undefined {
 	if (sender === null) return messageOf("NO_SENDER")

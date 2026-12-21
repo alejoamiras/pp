@@ -5,6 +5,7 @@ import {
 	isUserRejection,
 	isWalletRefusal,
 	messageOf,
+	pageMessageOf,
 	ProviderError,
 	providerCode,
 	REFUSAL_SHAPES,
@@ -88,6 +89,27 @@ describe("the wallet's seal refusals", () => {
 })
 
 describe("the page's sentences", () => {
+	// Fails if any sentence `messageOf` gives, on whatever page shows it, names Withdraw from a label for a code that a
+	// send other than a withdrawal raises: a page that offers no exits would promise one it never opens.
+	test("messageOf names Withdraw from a label only for the codes a withdrawal itself raises", () => {
+		const WITHDRAWAL_ONLY = new Set(["WITHDRAW_REVERTED", "PUBLIC_WITHDRAW_REVERTED", "WAIT_LABEL_WITHDRAW", "WAIT_PUBLIC_WITHDRAW"])
+		for (const code of UI_CODES.filter((c) => !WITHDRAWAL_ONLY.has(c)))
+			expect(messageOf(code), code).not.toMatch(/Withdraw from a label/)
+	})
+
+	// Fails if a page that offers exits loses the withdrawal from these sentences, or one that offers none gains it.
+	test.each([
+		{ exits: true, names: true },
+		{ exits: false, names: false },
+	])("a page that offers exits: $exits; its waits and the unshield's revert name Withdraw from a label: $names", ({ exits, names }) => {
+		for (const code of ["UNSHIELD_REVERTED", "WAIT_FINALITY", "WAIT_REVERTED"] as const) {
+			expect(pageMessageOf(code, exits).includes("Withdraw from a label"), code).toBe(names)
+			expect(pageMessageOf(code, exits) === messageOf(code), code).toBe(!exits)
+		}
+		expect(pageMessageOf("WAIT_REVERTED", exits)).toMatch(exits ? /They open by themselves/ : /^Unshield waits .* It opens by itself/)
+		expect(pageMessageOf("NOT_GRANTED", exits)).toBe(messageOf("NOT_GRANTED"))
+	})
+
 	test("no two codes share one; the codes raised where the step sent nothing say so of the step, and a mined one never says it", () => {
 		expect(new Set(UI_CODES.map(messageOf)).size).toBe(UI_CODES.length)
 		for (const code of ["RPC_FAILED", "RPC_INCONSISTENT", "DEPLOYMENT_MISMATCH"] as const) {

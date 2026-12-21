@@ -3,7 +3,17 @@ import { join } from "node:path"
 import { afterAll, describe, expect, test } from "vitest"
 import { bunRun, envWithout, scratchDir } from "../../scripts/proc"
 import { A20, A32, BOT_SENTINELS, MANIFEST } from "./fixtures/stack-manifest"
-import { attempt, claimS1Module, demoSenderModule, discoveryPinModule, type PublicTarget, resolveTarget, type TargetEnv } from "./target"
+import { bundlesExitCosigner } from "./exit-cosigner"
+import {
+	attempt,
+	claimS1Module,
+	demoSenderModule,
+	discoveryPinModule,
+	exitCosignerModule,
+	type PublicTarget,
+	resolveTarget,
+	type TargetEnv,
+} from "./target"
 
 /** One distinct value per field the handle holds but the bundle must never carry. */
 const SENTINELS = {
@@ -142,6 +152,10 @@ describe("the build target", () => {
 		// Only a target that carries the sender bundles the real one.
 		const modules = [withSender(MANIFEST, SENDER), withSender(remote, SENDER), { stack: null }].map(demoSenderModule)
 		expect(modules).toEqual(["demo-sender.ts", "demo-sender.stub.ts", "demo-sender.stub.ts"])
+		// The page refuses exits exactly where the build bundles no co-signer: it reads the same rule.
+		const targets = [withSender(MANIFEST, SENDER), withSender(remote, SENDER), { stack: null }]
+		expect(targets.map(exitCosignerModule)).toEqual(["exit-cosigner.ts", "exit-cosigner.stub.ts", "exit-cosigner.stub.ts"])
+		expect(targets.map(bundlesExitCosigner)).toEqual([true, false, false])
 	})
 
 	// Fails if a manifest naming the enclave signer builds a page without what sealing a claim's S1 needs, if one naming
@@ -161,6 +175,16 @@ describe("the build target", () => {
 		const beforeAsp = { ...sealing, bridge: { ...sealing.bridge, registryArgs: roles } }
 		expect(() => stack(beforeAsp)).toThrow(/build target: .* names an enclave signer without/)
 		const targets = [stack(sealing), stack(pinned), { stack: null }]
+		// The sealing build is the local stack's: with the demo sender it bundles the dev-key co-signer, and its pin refuses exits.
+		const sender = "0xFABB0ac9d68B0B445fB7357272Ff202C5651694a"
+		const sealingDemo = resolveTarget({
+			local: true,
+			env: { PP_STACK_MANIFEST: manifestFile(sealing), PP_WEB_WALLETS: WALLETS.join(",") },
+			committedHandle: "/nonexistent",
+			sponsoredFpc: FPC,
+			demoSender: sender,
+		})
+		expect([sealingDemo, ...targets].map(bundlesExitCosigner)).toEqual([true, false, false, false])
 		expect(targets.map(claimS1Module)).toEqual(["claim-s1.ts", "claim-s1.stub.ts", "claim-s1.stub.ts"])
 		expect(targets.map(discoveryPinModule)).toEqual(["discovery-pin.ts", "discovery-pin.stub.ts", "discovery-pin.stub.ts"])
 	})
