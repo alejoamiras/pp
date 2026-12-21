@@ -67,6 +67,8 @@ jobs:
           predicate-quantifier: some-with-excludes
           filters: |
             _base: &base
+              # Every checkout applies these, wherever they sit.
+              - '**/.gitattributes'
               - 'package.json'
               - 'packages/*/tsconfig.json'
               - 'packages/*/bunfig.toml'
