@@ -16,6 +16,8 @@ const sends: Hex[] = []
 const answer = (method: string, params: unknown[]): object => {
 	if (method === "eth_chainId") return { result: "0xaa36a7" }
 	if (method === "eth_getTransactionCount") return { result: `0x${(LANDED_NONCE + 1).toString(16)}` }
+	if (method === "eth_getBlockByNumber")
+		return { result: { number: "0x1", hash: `0x${"0".repeat(64)}`, baseFeePerGas: "0x1", transactions: [] } }
 	if (method === "eth_sendRawTransaction") {
 		const raw = params[0] as Hex
 		sends.push(raw)
@@ -60,7 +62,7 @@ describe("a top-up run", () => {
 			l1: clientsOf(d).l1,
 			sender,
 			deployer,
-			limitsFrom: undefined,
+			limits: undefined,
 			fees: { maxFeePerGas: 2n, maxPriorityFeePerGas: 1n },
 			nonce: LANDED_NONCE,
 		})
@@ -79,6 +81,7 @@ describe("a top-up run", () => {
 		}
 		const sender = { wallet: { chain: undefined, sendTransaction }, path: { visible: async () => 10 } }
 		const l1 = {
+			getBlock: async () => ({ baseFeePerGas: 1n }),
 			waitForTransactionReceipt: async () => {
 				throw Object.assign(new Error("upstream said: secret-node-text"), { name: "TimeoutError" })
 			},
@@ -96,13 +99,49 @@ describe("a top-up run", () => {
 			l1: l1 as unknown as TopUpRun["l1"],
 			sender: sender as unknown as TopUpRun["sender"],
 			deployer: recipient,
-			limitsFrom: undefined,
+			limits: undefined,
 			fees: { maxFeePerGas: 2n, maxPriorityFeePerGas: 1n },
 			nonce: 0,
 		})
 		await expect(run).rejects.toMatchObject({
 			message: `the top-up ${hash} to ${recipient} was sent; a read after it failed: TimeoutError`,
 		})
+		expect(sent).toBe(1)
+	})
+
+	it("signs no further top-up once the latest base fee has risen past the plan's max fee", async () => {
+		const hash: Hex = `0x${"cd".repeat(32)}`
+		const deployer: Address = "0x00000000000000000000000000000000000000a4"
+		let sent = 0
+		const sendTransaction = async () => {
+			sent++
+			return hash
+		}
+		const sender = { wallet: { chain: undefined, sendTransaction }, path: { visible: async () => 10 } }
+		const baseFees = [1n, 3n]
+		const l1 = {
+			getBlock: async () => ({ baseFeePerGas: baseFees.shift() }),
+			getBalance: async () => 10n ** 19n,
+			waitForTransactionReceipt: async () => ({ transactionHash: hash, status: "success", from: deployer }),
+		}
+		const plan: Plan = {
+			sends: [
+				{ roles: ["guardian"], address: `0x${"a5".repeat(20)}`, balance: 0n, need: 1n, amount: 1n, transferGas: 21_000n },
+				{ roles: ["aspPostman"], address: `0x${"a6".repeat(20)}`, balance: 0n, need: 1n, amount: 1n, transferGas: 21_000n },
+			],
+			deployerNeed: 0n,
+			transferGas: 0n,
+			total: 2n,
+		}
+		const run = sendTopUps(plan, {
+			l1: l1 as unknown as TopUpRun["l1"],
+			sender: sender as unknown as TopUpRun["sender"],
+			deployer,
+			limits: { from: 10n ** 19n, topUps: 10n ** 17n },
+			fees: { maxFeePerGas: 2n, maxPriorityFeePerGas: 1n },
+			nonce: 0,
+		})
+		await expect(run).rejects.toThrow(/^fees: the latest base fee 3 wei is above the top-ups' max fee 2 wei/)
 		expect(sent).toBe(1)
 	})
 })

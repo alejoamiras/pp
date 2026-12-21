@@ -1,5 +1,5 @@
 import type { Address, Hash, PublicClient } from "viem"
-import { errorName } from "../errors"
+import { errorName, GuardError } from "../errors"
 import { assertTopUp, assertWithinLimits, type Plan } from "../funding"
 import { report } from "./common"
 import type { l1Sender } from "./wallet"
@@ -14,12 +14,22 @@ const afterSend = <T>(hash: Hash, to: Address, read: Promise<T>): Promise<T> =>
 		throw new Error(`the top-up ${hash} to ${to} was sent; a read after it failed: ${errorName(e)}`)
 	})
 
+/** @throws GuardError `fees` when the latest block's base fee is unknown or above `maxFeePerGas` */
+async function assertFeeHolds(l1: PublicClient, maxFeePerGas: bigint): Promise<void> {
+	const base = (await l1.getBlock({ blockTag: "latest" })).baseFeePerGas
+	if (base === null || base > maxFeePerGas)
+		throw new GuardError(
+			"fees",
+			`the latest base fee ${base ?? "unknown"} wei is above the top-ups' max fee ${maxFeePerGas} wei; the rest are not sent`,
+		)
+}
+
 export type TopUpRun = {
 	l1: PublicClient
 	sender: ReturnType<typeof l1Sender>
 	deployer: Address
-	/** The deployer's balance when the plan was made; `undefined` skips the live limits. */
-	limitsFrom: bigint | undefined
+	/** The deployer's balance when the plan was made, and the run's spending limit; `undefined` skips the live limits. */
+	limits: { from: bigint; topUps: bigint } | undefined
 	fees: { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }
 	/** The deployer's count at the plan's snapshot block: the first top-up's nonce, each next one's one more. */
 	nonce: number
@@ -29,7 +39,10 @@ export type TopUpRun = {
  * Sends the plan's top-ups one at a time, each shown on the read endpoint and landed before the next.
  * Each is signed at the nonce its place in the plan gives it, never at a count read later: a transaction
  * of the deployer's that lands after the snapshot takes that nonce first, and the top-up fails at the send.
- * @throws SendPathError for a top-up the send path did not admit; Error for one that never showed or landed
+ * Each is signed at the plan's fee caps, and only while the latest base fee is within its max fee: one
+ * signed under the base fee would wait unmined and could land after the run has stopped.
+ * @throws GuardError `fees` before a top-up the base fee has risen past, `funds` before one past the limits;
+ *   SendPathError for a top-up the send path did not admit; Error for one that never showed or landed
  */
 export async function sendTopUps(plan: Plan, r: TopUpRun): Promise<void> {
 	const { wallet, path } = r.sender
@@ -41,9 +54,11 @@ export async function sendTopUps(plan: Plan, r: TopUpRun): Promise<void> {
 			report("funded", { roles, address: s.address, balanceBefore: s.balance, sent: 0n })
 			continue
 		}
-		if (r.limitsFrom !== undefined) {
+		await assertFeeHolds(r.l1, r.fees.maxFeePerGas)
+		if (r.limits !== undefined) {
 			const now = await r.l1.getBalance({ address: r.deployer })
-			assertWithinLimits({ start: r.limitsFrom, now, sent, amount: s.amount, gasCost: s.transferGas * r.fees.maxFeePerGas })
+			const gasCost = s.transferGas * r.fees.maxFeePerGas
+			assertWithinLimits({ start: r.limits.from, now, sent, amount: s.amount, gasCost, limit: r.limits.topUps })
 		}
 		const hash = await wallet.sendTransaction({
 			to: s.address,

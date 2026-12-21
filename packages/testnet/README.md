@@ -135,21 +135,24 @@ All keys live in `~/.config/pp/testnet.env`, outside every repository: directory
   loaded. Every command refuses to run while `SEED` is set, which makes Aztec's randomness predictable.
 - One address is funded by hand: the L1 deployer. `fund` tops each other L1 address up to the summed
   gas budgets of the roles it holds (`src/funding.ts`) at twice the fee estimate, never below 0.1 gwei,
-  or 1 gwei for the guardian, whose pauses must clear through a fee rise the other roles can wait out;
+  or 1 gwei for the guardian, whose pauses must clear through a fee rise the other roles can wait out.
+  The pool deployer is budgeted only while the file has no `pool` section: its key signs `deploy-pool`
+  alone, which refuses a file whose pool stands.
   `fund --quote` reads no key and prints what the deployer must hold, the top-ups' own gas included.
   Each top-up reports the seconds until the read endpoint showed it and until its receipt; one not shown
   within 60 s stops the run, and so does a read after it that fails, naming the top-up's hash and the
   error's class. The quote says whether the plan fits the owner's limits (`FUNDING_LIMITS`):
-  at most 0.8 ETH spent and at least 1.0 ETH kept by the deployer. A live run refuses a plan that does
-  not before it reads its key, and checks the deployer's live balance against them again before each
-  send, counting what it already sent, so a top-up repeated after a wrong "not landed" verdict is
-  refused. A fork run funds fresh keys from the fork's own ETH, so the limits only show in its quote.
+  at most 0.8 ETH spent on top-ups and their gas, or the lower `--max-top-ups <eth>` given for the run,
+  and at least 1.0 ETH kept by the deployer. A live run refuses a plan that does not before it reads its
+  key, and checks the deployer's live balance against them again before each send, counting what it
+  already sent, so a top-up repeated after a wrong "not landed" verdict is refused. A fork run funds fresh keys from the fork's own ETH, so the limits only show in its quote.
   Every balance is read at one block, and the deployer's count there must equal the higher of its
   pending counts on the two endpoints, so a top-up that landed after that block, or is still pending on
   either, is never planned again; otherwise the run is refused, to be run again. Each top-up carries the gas limit and fee caps
   it was checked at, so it cannot cost more than the check allowed, and the nonce its place in the
   plan gives it from the snapshot count, so a transaction that lands after the snapshot makes it fail
-  at the send rather than pay twice.
+  at the send rather than pay twice. None is signed while the latest base fee is above those caps
+  (`fees`): it would wait unmined, and could land after the run had stopped.
 - The budgets are Prague gas, which the rehearsals check, times live Sepolia's measured cost over Prague
   for the role's kind of transaction: 7.67 for creations, 5.01 for fresh storage. Sepolia's fork since
   2026-10-06 reprices state creation, which a rehearsal on anvil 1.7.1 cannot show; a role still short
@@ -173,8 +176,8 @@ read has signed and sent nothing. These refusals can also come after it, and the
 - `keys`: a line, name or value of the key file, or a rehearsal's key variable, is not right.
 - `account`: a key is for another account than the file's; for `fund-sponsor`, also an L2 deployer that is
   not deployed.
-- `balance` (`seed`), `fees` (`deploy-pool`, and any send but `open`'s whose max fee would pass its chain's cap)
-  and `gas` (`open`): what the signer holds or would pay. For
+- `balance` (`seed`), `fees` (`deploy-pool`, any send but `open`'s whose max fee would pass its chain's cap,
+  and a `fund` top-up whose max fee the latest base fee has passed) and `gas` (`open`): what the signer holds or would pay. For
   `open`, `gas` also refuses a guardian with unmined transactions, or endpoints that disagree on its nonce. For
   the spend ledger's three commands, `fees` refuses a latest base fee above 0.15 gwei, and `gas` a deployer with a
   transaction in flight, a send with no canonical receipt 10 blocks after it went out, or after 600 polls whatever
@@ -202,8 +205,8 @@ read has signed and sent nothing. These refusals can also come after it, and the
 - `time`: `tee-register` starts more than 30 minutes after the attestation, by chain time, or its remaining
   transactions, at 60 s each, would end more than 55 minutes after it; the registry takes an attestation for 60.
 - `env`: a canary rehearsal's `PP_TESTNET_EPOCH_PROOF_BUDGET_MS` is not a whole number of milliseconds.
-- `funds`: a live `fund` checks its limits again before each top-up; `fund-sponsor` refuses while the L1
-  deployer has transactions waiting, or holds or has approved less than it deposits, and before a deposit
+- `funds`: a live `fund` checks its limits (`--max-top-ups` or 0.8 ETH, gas included) again before each
+  top-up; `fund-sponsor` refuses while the L1 deployer has transactions waiting, or holds or has approved less than it deposits, and before a deposit
   whose claim the SponsoredFPC cannot pay for (it holds no Fee Juice, which a `--deposit-only` run off a fork
   checks before its key read, or a transaction it pays for from the L2 deployer fails in simulation with fee
   enforcement on) or, under `--pay sender`, the L2 deployer cannot (it holds less than one claim's fee limit,
@@ -223,7 +226,7 @@ skips the certificates already cached, and a `deploy-tee-registry` rerun is refu
 | `keys` | writes every missing name | creates the key file; prints addresses |
 | `addresses` | every name | prints every key's address, for `expected`; no network |
 | `gen-list-key <generation>` | writes the list key | creates the generation's list-key file; prints its address; no network |
-| `fund [--quote]` | L1 deployer | tops the other L1 addresses up to their roles' budgets |
+| `fund [--quote] [--max-top-ups <eth>]` | L1 deployer | tops the other L1 addresses up to their roles' budgets, the pool deployer only while the file has no pool; spends at most `--max-top-ups` ETH, or 0.8, on top-ups and their gas |
 | `fund-sponsor --to <sponsor \| L2 address> [--mints <n> [--many]] [--pay sponsor\|sender] [--quote] [--deposit-only] [--new]` | L1 deployer; L2 deployer unless `--deposit-only` | credits an L2 address (`sponsor` is the file's SponsoredFPC, checked against the canonical one) with Fee Juice: mints the fee asset the deployer lacks from the rollup's handler (20 mints by default, 20,000 at today's 1,000 per mint; past 100 only with `--many`, never past 1,000), approves the Fee Juice portal, deposits, waits for the message and claims it from the L2 deployer, paid by the SponsoredFPC or, with `--pay sender`, by the L2 deployer. The portal comes from the rollup, the asset from the portal and the handler from the node, each checked against the others. Prints the balances before and after; `--quote` loads no key and sends nothing |
 | `verify-inputs` | none | a clean working tree (naming HEAD), frozen lockfile, the pinned Forge binary (`PP_FORGE`, else `~/.cache/pp/tools/foundry-1.7.1/forge`, where `deploy-pool` takes it), and from its checked copy FFI off, a forced bridge build and the pool build against their pins, L2 class ids, and both endpoints' reads by block hash |
 | `deploy-pool` (own) | pool deployer | the pinned pool, built with no key and checked against `pool-creation-codes.json` before its key reaches Forge; the test token minted to the canary owner, the postman role for the ASP key, every contract's runtime code checked against the build |
