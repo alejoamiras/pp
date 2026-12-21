@@ -57,7 +57,7 @@ export const collectMessage = (f: CollectFailure): string =>
 		: (COLLECT_MESSAGES[f.code] ?? messageOf(f.code))
 
 /** Outcomes where the collect may be on Ethereum, as is any other one that names a transaction but a revert. */
-const COLLECT_UNCONFIRMED: ReadonlySet<UiCode> = new Set(["UNCERTAIN", "UNKNOWN"])
+const COLLECT_UNCONFIRMED: ReadonlySet<UiCode> = new Set(["UNCERTAIN", "UNKNOWN", "MINED_UNREAD"])
 
 export const unconfirmed = (f: CollectFailure): boolean =>
 	f.code !== "REVERTED" && (COLLECT_UNCONFIRMED.has(f.code) || f.txHash !== undefined)

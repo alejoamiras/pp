@@ -7,6 +7,7 @@ import type { Attempt, Sent, Session } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import type { FixtureControl } from "../../data/fixtures/control"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
+import { nullifierOf } from "../../data/fixtures/session"
 import { connectAztec, labelRow, memoryStore, noteRow, renderApp, sections, signIn } from "../../test-utils/app"
 import { shortHex } from "../../ui"
 
@@ -531,6 +532,36 @@ describe("the bridge screen", () => {
 		await waitFor(() => noteRow(NOTE).getByText("Waiting for your Ethereum transaction"))
 		expect(noteRow(NOTE).getByTestId("pending-tx").textContent).toBe(hash)
 		expect(noteRow(NOTE).queryAllByRole("button")).toEqual([])
+	})
+
+	test("a record read as gone through, unread, says so in its note row with its hash, and offers no send", async () => {
+		const hash = `0x${"cd".repeat(32)}` as const
+		const step = { error: "MINED_UNREAD" }
+		const record = { id: "unread", nullifier: nullifierOf(NOTE), recipient: ACCOUNTS.aztec, amount: 70n, l1TxHash: hash, step }
+		await reload(
+			memoryStore(),
+			sessionWith(() => ({ records: async () => [record] })),
+		)
+		await waitFor(() => noteRow(NOTE).getByText(messageOf("MINED_UNREAD")))
+		expect(noteRow(NOTE).getByTestId("pending-tx").textContent).toBe(hash)
+		expect(noteRow(NOTE).queryAllByRole("button")).toEqual([])
+	})
+
+	test("a bridge that went through unread names its transaction on its stop and offers no send", async () => {
+		const hash = `0x${"cd".repeat(32)}` as const
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith(() => ({
+				submit: async () => {
+					throw new BridgeFailure("MINED_UNREAD", { l1TxHash: hash })
+				},
+			})),
+		)
+		await submit(app)
+		const stop = within(await screen.findByRole("alert"))
+		stop.getByText(messageOf("MINED_UNREAD"))
+		stop.getByText(hash)
+		for (const name of ["Send again", "Prove again", "Try again"]) expect(stop.queryByRole("button", { name })).toBeNull()
 	})
 
 	test("a mined bridge whose journal was forgotten comes back from the chain for the connected account", async () => {

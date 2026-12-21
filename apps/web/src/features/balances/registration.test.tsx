@@ -111,7 +111,7 @@ describe("the pool registration step", () => {
 		await app.user.click(registerButton())
 		const failed = await screen.findByTestId("register-failed")
 		expect(failed.dataset.code).toBe("REGISTER_NO_ETH")
-		within(failed).getByText(/The keystore now holds the key an earlier transaction of this registration was for/)
+		within(failed).getByText(/An earlier transaction of this registration mined, and its key was set/)
 		await waitFor(() => expect(step().getAllByText(messageOf("REGISTER_NO_ETH"))).toHaveLength(1))
 		held.topped = true
 		await act(() => vi.advanceTimersByTimeAsync(6_000))

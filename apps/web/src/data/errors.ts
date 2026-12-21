@@ -137,7 +137,7 @@ export type UiCode = BridgeClientErrorCode | AppCode
 const MESSAGES: Record<UiCode, string> = {
 	FORGED_SESSION: "This sign-in is no longer valid. Sign in with Ethereum again.",
 	SESSION_DEPLOYMENT_MISMATCH: "This sign-in belongs to another deployment. Sign in with Ethereum again.",
-	DEPLOYMENT_MISMATCH: "The bridge on chain does not match this app's deployment. Reload the page.",
+	DEPLOYMENT_MISMATCH: "The bridge on chain does not match this app's deployment, and this step sent nothing. Reload the page.",
 	CHAIN_MISMATCH: "Your Ethereum wallet is on another network. Switch it to this app's network, then try again.",
 	RECIPIENT_INVALID: "That Aztec address cannot receive funds.",
 	RECIPIENT_NOT_IN_WALLET: "That Aztec account is not in the connected wallet. Connect the wallet that holds it.",
@@ -160,8 +160,10 @@ const MESSAGES: Record<UiCode, string> = {
 	STAGE_UNSUPPORTED: "This deployment does not support that action yet.",
 	TICKET_NOT_FOUND: "That exit is not on chain.",
 	NO_EXACT_CHUNKS: "That amount is not a sum of whole notes. Pick one of the listed amounts.",
-	RPC_FAILED: "A network request failed. Try again.",
-	RPC_INCONSISTENT: "The network gave inconsistent answers. Wait a moment, then reload.",
+	RPC_FAILED: "A network request failed, and this step sent nothing. Try again.",
+	RPC_INCONSISTENT: "The network gave inconsistent answers, and this step sent nothing. Wait a moment, then reload.",
+	MINED_UNREAD:
+		"Your transaction went through, but the page could not read its result yet. Don't send it again; refresh in a minute to see it.",
 	PROVE_TIMEOUT: "Proving took too long; nothing was sent.",
 	PROVE_FAILED: "The proof could not be made; nothing was sent.",
 	CONTEXT_CHANGED: "Your wallet changed; nothing was sent.",

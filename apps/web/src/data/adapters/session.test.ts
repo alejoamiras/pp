@@ -13,7 +13,7 @@ import { virtualTimer } from "../../test-utils/timer"
 import { createBridgeDriver, createOutstanding, type LiveContext } from "../bridge-driver"
 import { createSendLock } from "../send-lock"
 import { stageManifest } from "../capabilities"
-import { BridgeFailure, isUserRejection, isWalletRefusal, ProviderError } from "../errors"
+import { BridgeFailure, codeOf, isUserRejection, isWalletRefusal, messageOf, ProviderError } from "../errors"
 import type { Attempt, Proved, SubmitHooks } from "../ports"
 import { registerOwner } from "../register"
 import type { AztecAddress, BridgeRecordView } from "../stack-types"
@@ -400,13 +400,31 @@ describe("the stack session", () => {
 		r.client.submit.mockRejectedValueOnce(new BridgeClientError("RPC_FAILED", { source: "UserRejectedRequestError" }))
 		const declined = await session.submit(await session.prove(a), a, hooks()).catch((e: unknown) => e)
 		expect(isUserRejection(declined)).toBe(true)
-		// A receipt that neither the journal nor the chain names is no record.
+		// A verified receipt that neither the journal nor the chain names still went through.
 		r.client.submit.mockResolvedValueOnce({ ...RECEIPT, nullifier: 99n })
-		await expect(session.submit(await session.prove(a), a, hooks())).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		await expect(session.submit(await session.prove(a), a, hooks())).rejects.toMatchObject({ code: "MINED_UNREAD", l1TxHash: TX })
 		const { bridge: _bridge, ...unbridged } = MANIFEST
 		expect(() => rig({ manifest: unbridged as SessionDeps["manifest"] }).sessions()).toThrow(
 			expect.objectContaining({ code: "DEPLOYMENT_MISMATCH" }),
 		)
+	})
+
+	test("a bridge whose verified receipt came back reads MINED_UNREAD with its hash when its record cannot be read, and as the bridge when the journal lacks the receipt", async () => {
+		const { BridgeClientError } = await import("@pp/bridge-core")
+		const r = rig()
+		const session = await r.open()
+		const a = attempt(1)
+		r.client.records.mockRejectedValueOnce(new BridgeClientError("RPC_FAILED", { source: "HttpRequestError" }))
+		r.client.recover.mockRejectedValueOnce(new BridgeClientError("RPC_FAILED", { source: "HttpRequestError" }))
+		const err = await session.submit(await session.prove(a), a, hooks()).catch((e: unknown) => e)
+		const code = codeOf(err)
+		expect({ code, l1TxHash: (err as { l1TxHash?: unknown }).l1TxHash }).toEqual({ code: "MINED_UNREAD", l1TxHash: TX })
+		expect(messageOf(code ?? "UNKNOWN")).not.toMatch(/try again/i)
+		// A journal record that does not carry the receipt yet reads as the bridge, under its id.
+		r.client.records.mockResolvedValueOnce([
+			{ id: "r1", nullifier: 9n, recipient: { toString: () => RECIPIENT }, amount: 70n, step: { error: "MINED_UNREAD" } },
+		])
+		expect(await session.submit(await session.prove(a), a, hooks())).toMatchObject({ id: "r1", step: "mined", receipt: RECEIPT })
 	})
 
 	test("preflight hands the bridge client only the live connection's three calls, and simulations the grant allows", async () => {

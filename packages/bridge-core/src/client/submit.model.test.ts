@@ -282,7 +282,7 @@ async function settle(p: Promise<BridgeReceipt>): Promise<Result> {
 const AFTER_SEND: Record<Send, string> = {
 	pending: "UNCERTAIN",
 	land: "RECEIPT",
-	landNoLog: "RPC_INCONSISTENT",
+	landNoLog: "MINED_UNREAD",
 	revert: "REVERTED",
 	other: "CONSUMED_ELSEWHERE",
 }
@@ -302,7 +302,7 @@ function heldBack(m: Model, s: Spec): Result {
 	const own = m.sent.find((b) => b.status === "landed" && b.who === s.who)
 	if (s.fault === "read") return mined ? { code: "UNCERTAIN", hash: mined.hash } : { code: "RPC_FAILED" }
 	if (own) return { code: "RECEIPT", hash: own.hash }
-	if (mined && !m.logs) return { code: "RPC_INCONSISTENT", hash: mined.hash }
+	if (mined && !m.logs) return { code: "MINED_UNREAD", hash: mined.hash }
 	if (m.spent) return { code: "CONSUMED_ELSEWHERE", hash: mined?.hash }
 	const open = m.record.kind === "kept" ? unresolved(m.record.entries) : []
 	const pending = open.some((b) => b.saved && b.status === "mempool")
@@ -332,7 +332,7 @@ function transition(m: Model, w: World, s: Spec, sent: boolean, code: string): s
 	return `${sent ? `sent ${s.send}` : "held back"}: ${code}${tags.length ? ` (${tags.join(", ")})` : ""}`
 }
 
-const I3_RESULTS = new Set(["UNCERTAIN", "IN_FLIGHT", "RECEIPT", "CONSUMED_ELSEWHERE", "RPC_INCONSISTENT"])
+const I3_RESULTS = new Set(["UNCERTAIN", "IN_FLIGHT", "RECEIPT", "CONSUMED_ELSEWHERE", "MINED_UNREAD"])
 
 function expectResult(m: Model, w: World, s: Spec, call: Call, r: Result, before: { raw: string | null; plainAfterUncertain: boolean }) {
 	if (s.fault === "reject" && call.n > 0) {

@@ -1192,8 +1192,22 @@ describe("settle", () => {
 		expect(writeContract).toHaveBeenCalledWith(expect.objectContaining({ chain }))
 	})
 
+	it("reads a wallet's answer that is no hash, or a receipt that names none, as a send that may be out, never as one that went nowhere", async () => {
+		const { c, state, reader, l1, writeContract } = await world()
+		state.posted = true
+		const [t] = await exitTickets(c, {})
+		writeContract.mockImplementationOnce(async () => "0x12")
+		const err = await settle(c, t!, l1).catch((e: unknown) => e)
+		expect(err).toMatchObject({ code: "UNCERTAIN", l1TxHash: undefined })
+		// A receipt that names no transaction is no receipt: the send keeps its hash and may still land.
+		const ours = toHex(0xd1n, { size: 32 })
+		writeContract.mockImplementationOnce(async () => ours)
+		reader.waitForTransactionReceipt.mockImplementationOnce(async () => ({ status: "success", blockNumber: state.head }) as never)
+		await expect(settle(c, t!, l1)).rejects.toMatchObject({ code: "UNCERTAIN", l1TxHash: ours })
+	})
+
 	it.each([
-		["success", "RPC_INCONSISTENT"],
+		["success", "MINED_UNREAD"],
 		["reverted", "REVERTED"],
 	])("reads its own receipt with status %s and no ExitSettled as %s, keeping the hash", async (receiptStatus, code) => {
 		const { c, state, reader, l1, writeContract } = await world()
@@ -1395,6 +1409,14 @@ describe("settleBatch", () => {
 					w.reader.getLogs.mockRejectedValueOnce(new Error("down"))
 					return receiptAt(w.state, hash)
 				}),
+			"uncertain",
+		],
+		[
+			"a receipt that names no transaction",
+			(w: World) =>
+				w.reader.waitForTransactionReceipt.mockImplementationOnce(
+					async ({ hash }: { hash: Hash }) => ({ ...receiptAt(w.state, hash), transactionHash: undefined }) as never,
+				),
 			"uncertain",
 		],
 		[
