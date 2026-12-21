@@ -113,6 +113,18 @@ describe("a record read as gone through, unread", () => {
 		const s = session([unread], [note(11n)], [seen])
 		expect([await checkAttempt(s, 11n, RECIPIENT), await priorAttempt(s, 11n)]).toEqual(Array(2).fill({ kind: "bridge", record: seen }))
 	})
+
+	test("a recover that fails leaves it as read: gone through, unread, never a failed read", async () => {
+		const unread = record("unread", 1n, { l1TxHash: hash(1), step: { error: "MINED_UNREAD" } })
+		const s = {
+			...session([unread], [note(11n)]),
+			recover: async () => {
+				throw new BridgeFailure("RPC_FAILED")
+			},
+		} as unknown as Session
+		const closed = { kind: "closed", record: unread, unspent: true }
+		expect([await checkAttempt(s, 11n, RECIPIENT), await priorAttempt(s, 11n)]).toEqual([closed, closed])
+	})
 })
 
 describe("reading one note's attempt", () => {

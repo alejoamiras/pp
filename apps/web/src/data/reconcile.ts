@@ -130,9 +130,15 @@ async function readOpen(session: Session, r: BridgeRecordView, unspent: boolean)
 	return { kind: classify(verified(r, seen), tx, unspent), record: seen ?? r }
 }
 
-/** A record read as gone through, unread, as `reconcile` reads it: its bridge once `recover` sees the event, else `closed`. */
+/**
+ * A record read as gone through, unread, as `reconcile` reads it: its bridge once `recover` sees the event,
+ * else `closed`, also when `recover` fails, since what the record says stands without it.
+ */
 async function readUnread(session: Session, r: BridgeRecordView, unspent: boolean): Promise<Found> {
-	const seen = (await session.recover(r.recipient)).find((x) => x.id === r.id)
+	const seen = await session.recover(r.recipient).then(
+		(found) => found.find((x) => x.id === r.id),
+		() => undefined,
+	)
 	return seen ? { kind: "bridge", record: seen } : { kind: "closed", record: r, unspent }
 }
 

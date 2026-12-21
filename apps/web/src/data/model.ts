@@ -10,6 +10,7 @@ import {
 	type ClaimStage,
 	type Drift,
 	type Failure,
+	holdsStop,
 	type Notice,
 	type Offer,
 	type PickState,
@@ -164,16 +165,17 @@ export function bridgeView(m: BridgeMachine): BridgeView {
 export type PickAction = "claim" | "send-rest" | "check" | "retry"
 
 /**
- * A batch stop saying a transaction went through while no pick holds it: bridge-core named no note, so any
- * unconfirmed pick may be the one, and none offers Send again until a reading places it.
+ * A batch stop saying a transaction went through that no pick holds: bridge-core named no note, so any
+ * unconfirmed pick may be the one, and no pick offers a send (Send again or Send the rest) until a reading
+ * places it; Check again stays.
  */
 export const unattributed = (picks: readonly BatchPick[], stop: Failure | null): boolean =>
-	stop?.code === "MINED_UNREAD" && !picks.some((p) => p.code === "MINED_UNREAD")
+	stop?.code === "MINED_UNREAD" && !picks.some((p) => holdsStop(p, stop))
 
 /** `withheld`: the batch's stop is `unattributed`. */
 export function pickActions(p: BatchPick, withheld = false): readonly PickAction[] {
 	if (p.state === "bridged") return p.claim === "ready" ? ["claim"] : p.claim === "unread" ? ["check"] : []
-	if (p.state === "open") return ["send-rest"]
+	if (p.state === "open") return withheld ? [] : ["send-rest"]
 	if (p.state === "unconfirmed") return withheld || p.code === "IN_FLIGHT" || p.code === "MINED_UNREAD" ? ["check"] : ["check", "retry"]
 	return []
 }

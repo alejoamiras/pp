@@ -10,7 +10,7 @@ import { type Address, type Hash, type Hex, isAddressEqual } from "viem"
 import type { AztecAddress, BridgeRecordView, PoolNoteView } from "./stack-types"
 import type { Refusal } from "./actions"
 import type { BatchPick, BatchRun, BridgedPick, BridgeEvent, Drift, Failure, PickPatch } from "./bridge-machine"
-import { offerFor, RESUBMITS, readyChunk } from "./bridge-machine"
+import { offerFor, RESUBMITS, readyChunk, sameTx } from "./bridge-machine"
 import { claimsPerTx } from "./chunks"
 import { BridgeFailure, claimedOf, codeOf, isUserRejection, isWalletRefusal, NothingSent, type UiCode } from "./errors"
 import { parseAztecAddress } from "./parse"
@@ -485,6 +485,11 @@ const PRIOR_CODES: Record<Exclude<PriorKind, "bridge">, UiCode> = {
 /** Holds a note whose transaction went through, its result unread, as one still pending is held. */
 const holdMined = (st: State, note: bigint) => remember(st, "MINED_UNREAD", note)
 
+/** Lets that note go again once a reading shows what became of its transaction. */
+const releaseMined = (st: State, note: bigint) => {
+	st.inFlight = new Set([...st.inFlight].filter((n) => n !== note))
+}
+
 /** What the journal and the chain show for a note, on screen: a record as it stands, or why nothing may send. */
 function foundEvent(st: State, found: Found, note: bigint): BridgeEvent {
 	if (found.kind === "closed" && isUnread(found.record)) holdMined(st, note)
@@ -871,6 +876,14 @@ function pickOf(o: BatchOutcome): PickPatch {
 
 const hashOf = (r: { l1TxHash?: Hash | undefined }) => (r.l1TxHash ? { l1TxHash: r.l1TxHash } : {})
 
+/** A run's outcome for one pick, with what it means for the note's next Submit; one gone through goes by `held`. */
+function placeOutcome(st: State, o: BatchOutcome): PickPatch {
+	if (o.outcome === "bridged") return pickOf(o)
+	if (o.code === "MINED_UNREAD") return held(st, o.note, o.l1TxHash, o.record)
+	remember(st, o.code, o.note)
+	return pickOf(o)
+}
+
 /** A note's last record when none is open: claimed, reverted (the note is free), consumed elsewhere, or not placed. */
 function closedPick(record: BridgeRecordView, note: bigint): PickPatch {
 	if (record.step === "claimed") return { note, state: "claimed", record }
@@ -911,30 +924,33 @@ function afterThrow(st: State, found: Found, note: bigint, code: UiCode): PickPa
 	return found.kind === "closed" && found.unspent ? { ...patch, ...why } : foundPick(st, { kind: "consumed" }, note)
 }
 
-const sameTx = (a: Hash | undefined, b: Hash | undefined) => a !== undefined && b !== undefined && a.toLowerCase() === b.toLowerCase()
-
 /** The record a reading carries: an open one's (`Prior`), a closed one's, or the bridge's. */
 const recordOf = (found: Found | null) => (found && "record" in found ? (found.record as BridgeRecordView) : undefined)
 
-/** What a reading decides for a pick held gone through with hash `h`; `null` leaves it held. */
-function minedEvidence(found: Found, h: Hash | undefined): "bridge" | "own" | null {
-	if (found.kind === "bridge") return "bridge"
-	const record = recordOf(found)
-	if (record?.step === "claimed") return "bridge"
-	// A hash still pending or mined, or a record still unread, tells nothing new of `h`.
-	const known = record !== undefined && found.kind !== "in-flight" && !isUnread(record)
-	return known && sameTx(record.l1TxHash, h) ? "own" : null
+/**
+ * Whether a reading shows what became of a pick held gone through with hash `h`: the note's bridge or claim,
+ * the note consumed by another transaction, or a reverted receipt of `h`. Only a closed record or an event is
+ * evidence; a transaction the RPC does not show is no proof it left, since a node behind looks the same.
+ */
+function minedEvidence(found: Found, h: Hash | undefined): boolean {
+	if (found.kind === "bridge") return true
+	if (found.kind !== "closed") return false
+	const { step, l1TxHash } = found.record
+	const error = typeof step === "object" ? step.error : null
+	return step === "claimed" || error === "CONSUMED_ELSEWHERE" || (error === "REVERTED" && sameTx(l1TxHash, h))
 }
 
 /**
- * A pick held gone through, its result unread, read again (`found` null: the read failed). It moves only
- * on the note's bridge, or on a record of its own transaction that says what became of it. A failed or
- * empty reading, a pending hash, a record still unread, and a record of another transaction leave it held:
- * the page cannot order attempts, so none of those outranks what it knows.
+ * A pick held gone through, its result unread, read again (`found` null: the read failed): with evidence it
+ * is placed as Check again places it, keeping its hash, and its note goes free; anything else leaves it held,
+ * an unread record's hash adopted by a pick without one.
  */
 function minedPick(st: State, pick: Pick<BatchPick, "note" | "l1TxHash" | "record">, found: Found | null): PickPatch {
-	const evidence = found && minedEvidence(found, pick.l1TxHash)
-	if (found && evidence) return { ...foundPick(st, found, pick.note), ...(evidence === "own" ? hashOf(pick) : {}) }
+	if (found && minedEvidence(found, pick.l1TxHash)) {
+		releaseMined(st, pick.note)
+		const placed = foundPick(st, found, pick.note)
+		return placed.state === "bridged" || placed.state === "claimed" ? placed : { ...placed, ...hashOf(pick) }
+	}
 	const seen = recordOf(found)
 	return held(st, pick.note, pick.l1TxHash ?? (seen && isUnread(seen) ? seen.l1TxHash : undefined), pick.record)
 }
@@ -1012,8 +1028,7 @@ async function runBatch(
 		run.binding = st.binding
 		emit({ type: "proved" })
 		const outcomes = await sendAll(st, proofs, attempts, sendHooks(st, first, emit, signal, run))
-		for (const o of outcomes) if (o.outcome !== "bridged") remember(st, o.code, o.note)
-		emit({ type: "batch-settled", picks: outcomes.map(pickOf) })
+		emit({ type: "batch-settled", picks: outcomes.map((o) => placeOutcome(st, o)) })
 		return outcomes.flatMap((o) => (o.outcome === "bridged" ? [o.record] : []))
 	} catch (err) {
 		await afterRun(st, err, attempts, run, emit, signal)
@@ -1075,7 +1090,10 @@ async function checkPick(
 		dispatch({ type: "picks", picks: [patch] })
 		return patch.claim === "waiting" ? (patch.record ?? null) : null
 	} catch (err) {
-		if (!stale()) dispatch({ type: "refused", code: codeOf(err) ?? "RPC_FAILED" })
+		if (stale()) return null
+		// A failed read leaves a pick held gone through as it was, by the same rule as any reading.
+		if (pick.code === "MINED_UNREAD") dispatch({ type: "picks", picks: [minedPick(st, pick, null)] })
+		dispatch({ type: "refused", code: codeOf(err) ?? "RPC_FAILED" })
 		return null
 	}
 }

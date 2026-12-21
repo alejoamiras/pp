@@ -1,6 +1,6 @@
 import type { Address } from "viem"
 import { useApp } from "../../app/context"
-import { type BatchPick, type BatchRun, claimOut, type Failure, readyChunk } from "../../data/bridge-machine"
+import { type BatchPick, type BatchRun, claimOut, type Failure, holdsStop, readyChunk } from "../../data/bridge-machine"
 import { CLAIMS_PER_TX } from "../../target"
 import { messageOf, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
 import { pickActions, unattributed } from "../../data/model"
@@ -182,12 +182,12 @@ function PickActions({ pick, batch, withheld }: { pick: BatchPick; batch: BatchR
 }
 
 /** The actions on every note of one kind at once, as the screen's actions allow; Send the rest waits while a claim is out. */
-function BatchActions({ batch }: { batch: BatchRun }) {
+function BatchActions({ batch, withheld }: { batch: BatchRun; withheld: boolean }) {
 	const { bridge } = useApp()
 	const claimReason = useClaimReason()
 	const allowed = bridge.screen.actions
 	const claimable = allowed.includes("claim") ? readyChunk(batch.picks, CLAIMS_PER_TX) : []
-	const open = batch.running ? [] : batch.picks.filter((p) => pickActions(p).includes("send-rest"))
+	const open = batch.running ? [] : batch.picks.filter((p) => pickActions(p, withheld).includes("send-rest"))
 	const claiming = !allowed.includes("send-rest")
 	if (claimable.length === 0 && open.length === 0) return null
 	return (
@@ -226,7 +226,7 @@ export function BatchFailure({ batch, failure }: { batch: BatchRun; failure: Fai
 	const unsure = batch.picks.some((p) => pickActions(p, withheld).includes("retry"))
 	const unread = failure?.code !== "MINED_UNREAD" && batch.picks.some((p) => p.code === "MINED_UNREAD")
 	// A pick that holds the stop's transaction shows its hash; otherwise the stop does.
-	const ownHash = batch.picks.some((p) => p.code === "MINED_UNREAD" && p.l1TxHash === failure?.l1TxHash)
+	const ownHash = batch.picks.some((p) => holdsStop(p, failure))
 	return (
 		<Callout tone="bad" title={batchTitle(batch, failure)} role="alert">
 			{failure ? (
@@ -249,7 +249,7 @@ export function BatchFailure({ batch, failure }: { batch: BatchRun; failure: Fai
 			<div className="mt-2" data-testid="batch-send-facts">
 				<SendFacts sender={bridge.subject?.shown?.account ?? null} recipient={batch.recipient} />
 			</div>
-			<BatchActions batch={batch} />
+			<BatchActions batch={batch} withheld={withheld} />
 		</Callout>
 	)
 }

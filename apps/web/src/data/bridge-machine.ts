@@ -294,23 +294,38 @@ function patched(b: BatchRun, patches: readonly PickPatch[]): BatchRun {
 const outlived = (b: BatchRun, patches: readonly PickPatch[]) =>
 	!b.running && (patches.some((p) => p.claim === "sending") || !b.picks.some(stalls))
 
-const holdsMined = (p: BatchPick) => p.code === "MINED_UNREAD"
+/** Two transaction hashes, both known, naming the same transaction. */
+export const sameTx = (a: Hash | null | undefined, b: Hash | null | undefined): boolean => !!a && !!b && a.toLowerCase() === b.toLowerCase()
 
-/** A stop saying a transaction went through describes the pick that held it, and goes once a reading releases the last one. */
-const released = (s: BridgeMachine, before: BatchRun, after: BatchRun) =>
-	s.failure?.code === "MINED_UNREAD" && before.picks.some(holdsMined) && !after.picks.some(holdsMined)
+/** Whether `p` holds a stop saying a transaction went through: it read gone through with the stop's own hash. A stop with no hash is held by none. */
+export const holdsStop = (p: BatchPick, stop: Failure | null): boolean =>
+	stop?.code === "MINED_UNREAD" && p.code === "MINED_UNREAD" && sameTx(p.l1TxHash, stop.l1TxHash)
+
+/**
+ * Whether such a stop still describes the batch: a pick holds it, or an unconfirmed pick may still be its
+ * transaction's (with a hashless stop, one read gone through may be too). Nothing else clears it.
+ */
+const stands = (picks: readonly BatchPick[], stop: Failure): boolean =>
+	picks.some((p) => holdsStop(p, stop) || (p.state === "unconfirmed" && (p.code !== "MINED_UNREAD" || !stop.l1TxHash)))
+
+/** A stop saying a transaction went through goes only on evidence: a reading released the pick that held it, or no pick can hold it. */
+const released = (stop: Failure, before: readonly BatchPick[], after: readonly BatchPick[]): boolean =>
+	(before.some((p) => holdsStop(p, stop)) && !after.some((p) => holdsStop(p, stop))) || !stands(after, stop)
+
+const cleared = (s: BridgeMachine, batch: BatchRun): BridgeMachine => ({ ...s, step: "preparing", phase: "idle", failure: null, batch })
 
 function patchPicks(s: BridgeMachine, b: BatchRun, patches: readonly PickPatch[]): BridgeMachine {
 	const batch = patched(b, patches)
-	return s.failure && (outlived(batch, patches) || released(s, b, batch))
-		? { ...s, step: "preparing", phase: "idle", failure: null, batch }
-		: { ...s, batch }
+	if (!s.failure) return { ...s, batch }
+	const gone = s.failure.code === "MINED_UNREAD" ? released(s.failure, b.picks, batch.picks) : outlived(batch, patches)
+	return gone ? cleared(s, batch) : { ...s, batch }
 }
 
 const settleBatch = (s: BridgeMachine, patches: readonly PickPatch[]): BridgeMachine => {
 	if (!s.batch?.running) return s
 	const batch = { ...patched(s.batch, patches), running: false }
-	return s.phase === "failed" ? { ...s, batch } : { ...s, step: "preparing", phase: "idle", batch }
+	if (s.phase !== "failed") return { ...s, step: "preparing", phase: "idle", batch }
+	return s.failure?.code === "MINED_UNREAD" && !stands(batch.picks, s.failure) ? cleared(s, batch) : { ...s, batch }
 }
 
 type Handlers = { [K in BridgeEvent["type"]]: (s: BridgeMachine, e: Extract<BridgeEvent, { type: K }>) => BridgeMachine }
