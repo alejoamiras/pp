@@ -13,6 +13,7 @@
  * journal for it.
  */
 import type { Hash } from "viem"
+import { sameTx } from "./bridge-machine"
 import { codeOf } from "./errors"
 import type { L1TxState, Session } from "./ports"
 import type { AztecAddress, BridgeRecordView, PoolNoteStatus, PoolNoteView } from "./stack-types"
@@ -29,6 +30,11 @@ export interface PoolState {
 	sending: ReadonlyMap<bigint, BridgeRecordView>
 	/** Records whose note was spent with neither this bridge's event nor a successful receipt of ours. */
 	consumed: BridgeRecordView[]
+	/**
+	 * Notes gone through on this page whose fate this reading shows, by commitment, each with the hash it
+	 * judged: the page lets one go only while it still holds that hash.
+	 */
+	released: ReadonlyMap<bigint, Hash | undefined>
 	/** Each bridge's or open record's note (spent once mined), by record id: where its label and value come from. */
 	noteOf: ReadonlyMap<string, PoolNoteView>
 	/** The session has no bridge part in this build: notes only, and no bridge to start. */
@@ -63,18 +69,116 @@ const isUnspent = (n: PoolNoteView | undefined): n is PoolNoteView => n !== unde
 const verified = (r: BridgeRecordView, recovered: BridgeRecordView | undefined) => recovered !== undefined || r.receipt !== undefined
 
 /**
- * `recovered` is `recover` for the recipients, `notes` maps each note's nullifier to the note, spent ones included,
- * `txs` holds the RPC's answer for each open record's hash, and `submitting` lists the notes this page
- * is sending now. A send waiting on its wallet has a record with no hash, which is unconfirmed only once
- * no live Submit owns it.
+ * Whether a note's closed record shows what became of its transaction `h`, which went through unread: its
+ * claim, or a reverted receipt of `h`. Never `CONSUMED_ELSEWHERE`: a held note was spent by its own bridge,
+ * our successful transaction or a verified event of an earlier copy of it, so that code may be that spend
+ * read without its hash. Holding is the safe side: a note spent either way can never be sent again.
  */
-export function reconcile(
+export function settlesMined(r: BridgeRecordView, h: Hash | undefined): boolean {
+	return r.step === "claimed" || (typeof r.step === "object" && r.step.error === "REVERTED" && sameTx(r.l1TxHash, h))
+}
+
+const reverted = (h: Hash | undefined, txs: ReadonlyMap<Hash, L1TxState>) => h !== undefined && txs.get(h) === "reverted"
+
+/**
+ * A record as one gone through with `h`, its result unread: an earlier transaction's hash and verified receipt
+ * go, and with no `h` it names no transaction.
+ */
+const asUnread = ({ l1TxHash: _, receipt: __, ...r }: BridgeRecordView, h: Hash | undefined): BridgeRecordView => ({
+	...r,
+	...(h ? { l1TxHash: h } : {}),
+	step: { error: "MINED_UNREAD" },
+})
+
+/**
+ * Whether a reading shows what became of a note gone through with hash `h`: its bridge (by `recover` or a
+ * verified receipt), a closed record that `settlesMined`, or a reverted receipt of `h`. A transaction the
+ * RPC does not show is no proof it left.
+ */
+const showsFate = (
+	nullifier: bigint,
+	mine: readonly BridgeRecordView[],
+	recovered: readonly BridgeRecordView[],
+	txs: ReadonlyMap<Hash, L1TxState>,
+	h: Hash | undefined,
+) => recovered.some((x) => x.nullifier === nullifier) || mine.some((r) => r.receipt !== undefined || settlesMined(r, h)) || reverted(h, txs)
+
+/**
+ * Whether a reading shows the bridge of the very transaction `h`: a recovered bridge of the note with hash `h`,
+ * a record whose verified receipt is `h`'s, or a claimed record of `h`. Unlike `showsFate`, nothing here holds
+ * for a transaction the reading did not name. Never a revert: a hash names the signed transaction, not one
+ * execution of it, so a revert read before the hold may predate its successful inclusion; a revert frees only
+ * a hold the reading judged.
+ */
+const namesFate = (nullifier: bigint, mine: readonly BridgeRecordView[], recovered: readonly BridgeRecordView[], h: Hash | undefined) =>
+	recovered.some((x) => x.nullifier === nullifier && sameTx(x.l1TxHash, h)) ||
+	mine.some((r) => sameTx(r.receipt?.l1TxHash, h) || (r.step === "claimed" && sameTx(r.l1TxHash, h)))
+
+/** The snapshot whose hash note `c` goes on, `latest`'s before `judged`'s; `null` while it stays held. */
+function goneOn(
+	c: bigint,
+	nullifier: bigint,
+	mine: readonly BridgeRecordView[],
+	at: {
+		recovered: readonly BridgeRecordView[]
+		txs: ReadonlyMap<Hash, L1TxState>
+		judged: ReadonlyMap<bigint, Hash | undefined>
+		latest: ReadonlyMap<bigint, Hash | undefined>
+	},
+): ReadonlyMap<bigint, Hash | undefined> | null {
+	if (at.latest.has(c) && namesFate(nullifier, mine, at.recovered, at.latest.get(c))) return at.latest
+	return at.judged.has(c) && showsFate(nullifier, mine, at.recovered, at.txs, at.judged.get(c)) ? at.judged : null
+}
+
+/** The records a note's row reads from: its open ones, else its last. */
+const shownRecords = (mine: readonly BridgeRecordView[]) => (mine.some(isOpen) ? mine.filter(isOpen) : mine.slice(-1))
+
+/**
+ * The notes gone through on this page, by commitment, with their hash when known: `judged` before the reading's
+ * first read, whose hashes it read the chain for, and `latest` once its reads are in. A note goes on a fate
+ * that names `latest`'s hash (`namesFate`), or on any fate judged against `judged`'s hash (`showsFate`), and
+ * carries the hash it went on, so the page lets it go only while it still holds that one: a hold the reading
+ * never judged goes only on its own transaction's bridge or claim. Each note `latest` holds that does not go reads as gone
+ * through, unread, with `latest`'s hash (`shownRecords`). An unread record keeps its own hash, which core read
+ * from the transaction that went through.
+ */
+function readMined(
 	records: readonly BridgeRecordView[],
 	recovered: readonly BridgeRecordView[],
 	notes: ReadonlyMap<bigint, PoolNoteView>,
 	txs: ReadonlyMap<Hash, L1TxState>,
+	judged: ReadonlyMap<bigint, Hash | undefined>,
+	latest: ReadonlyMap<bigint, Hash | undefined>,
+): { records: readonly BridgeRecordView[]; released: ReadonlyMap<bigint, Hash | undefined> } {
+	const released = new Map<bigint, Hash | undefined>()
+	const relabel = new Map<string, Hash | undefined>()
+	for (const [nullifier, { commitment: c }] of notes) {
+		if (!judged.has(c) && !latest.has(c)) continue
+		const mine = records.filter((r) => r.nullifier === nullifier)
+		const on = goneOn(c, nullifier, mine, { recovered, txs, judged, latest })
+		if (on) released.set(c, on.get(c))
+		if (!latest.has(c) || (on && on.get(c) === latest.get(c))) continue
+		for (const r of shownRecords(mine)) relabel.set(r.id, latest.get(c))
+	}
+	return { records: records.map((r) => (relabel.has(r.id) && !isUnread(r) ? asUnread(r, relabel.get(r.id)) : r)), released }
+}
+
+/**
+ * `recovered` is `recover` for the recipients, `notes` maps each note's nullifier to the note, spent ones included,
+ * `txs` holds the RPC's answer for each open record's hash and each held one's, `submitting` lists the notes this page
+ * is sending now. A send waiting on its wallet has a record with no hash, which is unconfirmed only once
+ * no live Submit owns it. `judged` and `latest` are as `readMined` reads them.
+ */
+export function reconcile(
+	journal: readonly BridgeRecordView[],
+	recovered: readonly BridgeRecordView[],
+	notes: ReadonlyMap<bigint, PoolNoteView>,
+	txs: ReadonlyMap<Hash, L1TxState>,
 	submitting: ReadonlySet<bigint> = new Set(),
-): Pick<PoolState, "bridges" | "inFlight" | "uncertain" | "sending" | "consumed"> {
+	judged: ReadonlyMap<bigint, Hash | undefined> = new Map(),
+	latest: ReadonlyMap<bigint, Hash | undefined> = judged,
+): Pick<PoolState, "bridges" | "inFlight" | "uncertain" | "sending" | "consumed" | "released"> {
+	const { records, released } = readMined(journal, recovered, notes, txs, judged, latest)
 	const bridges: BridgeRecordView[] = []
 	const open = { "in-flight": new Map<bigint, BridgeRecordView>(), uncertain: new Map<bigint, BridgeRecordView>() }
 	const sending = new Map<bigint, BridgeRecordView>()
@@ -91,15 +195,23 @@ export function reconcile(
 	}
 	const known = new Set(records.map((r) => r.id))
 	bridges.push(...recovered.filter((x) => !known.has(x.id)))
-	return { bridges, inFlight: open["in-flight"], uncertain: open.uncertain, sending, consumed }
+	return { bridges, inFlight: open["in-flight"], uncertain: open.uncertain, sending, consumed, released }
 }
 
-/** What the driver holds from a reading, for `hold`: the notes pending at the RPC, and those unconfirmed or still sending. */
-export function holdsOf(p: Pick<PoolState, "inFlight" | "uncertain" | "sending"> | undefined): {
+/**
+ * What the driver holds from a reading, for `hold`: the notes pending at the RPC, those unconfirmed or still
+ * sending, and those gone through on this page that it lets go.
+ */
+export function holdsOf(p: Pick<PoolState, "inFlight" | "uncertain" | "sending" | "released"> | undefined): {
 	inFlight: ReadonlySet<bigint>
 	unsettled: ReadonlySet<bigint>
+	released: ReadonlyMap<bigint, Hash | undefined>
 } {
-	return { inFlight: new Set(p?.inFlight.keys()), unsettled: new Set([...(p?.uncertain.keys() ?? []), ...(p?.sending.keys() ?? [])]) }
+	return {
+		inFlight: new Set(p?.inFlight.keys()),
+		unsettled: new Set([...(p?.uncertain.keys() ?? []), ...(p?.sending.keys() ?? [])]),
+		released: new Map(p?.released),
+	}
 }
 
 export interface Prior {
@@ -173,14 +285,17 @@ export async function checkAttempt(session: Session, commitment: bigint, recipie
 
 /**
  * Reads notes, records and what the chain shows for them; `connected` are the Aztec accounts to recover
- * for, and `submitting` the notes this page is sending now (read after the records, so a send that
- * settles meanwhile is not taken for a live one).
+ * for, `submitting` the notes this page is sending now (read after the records, so a send that
+ * settles meanwhile is not taken for a live one), and `mined` those gone through on this page, as
+ * `reconcile` takes them.
  */
 export async function readPool(
 	session: Session,
 	connected: readonly AztecAddress[],
 	submitting: () => ReadonlySet<bigint> = () => new Set(),
+	mined: () => ReadonlyMap<bigint, Hash | undefined> = () => new Map(),
 ): Promise<PoolState> {
+	const judged = mined()
 	const [notes, records] = await Promise.all([session.notes(), journal(session)])
 	const notesOnly = (bridgeUnavailable: boolean): PoolState => ({
 		notes,
@@ -189,6 +304,7 @@ export async function readPool(
 		uncertain: new Map(),
 		sending: new Map(),
 		consumed: [],
+		released: new Map(),
 		noteOf: new Map(),
 		bridgeUnavailable,
 	})
@@ -197,8 +313,9 @@ export async function readPool(
 	// A record read as gone through, unread, is held as one in flight, so it is read with the open ones.
 	const held = [...open, ...records.filter(isUnread)]
 	const recipients = [...new Set([...connected, ...held.map((r) => r.recipient)])]
-	if (recipients.length === 0) return notesOnly(false)
-	const hashes = [...new Set(open.flatMap((r) => (r.l1TxHash ? [r.l1TxHash] : [])))]
+	// A note held here, before the reading or since, is read even then: its closed record alone can let it go.
+	if (recipients.length === 0 && judged.size === 0 && mined().size === 0) return notesOnly(false)
+	const hashes = [...new Set([...open.map((r) => r.l1TxHash), ...judged.values()].filter((h): h is Hash => h !== undefined))]
 	const [nullifiers, recovered, states] = await Promise.all([
 		Promise.all(notes.map((n) => session.nullifierOf(n.commitment))),
 		Promise.all(recipients.map((a) => session.recover(a))),
@@ -206,9 +323,10 @@ export async function readPool(
 	])
 	const byNullifier = new Map(notes.map((n, i) => [nullifiers[i] as bigint, n]))
 	const txs = new Map(hashes.map((h, i) => [h, states[i] as L1TxState]))
-	const found = reconcile(records, recovered.flat(), byNullifier, txs, submitting())
+	// Read again, as `submitting` is: a note held meanwhile goes only on its own bridge (`namesFate`).
+	const found = reconcile(records, recovered.flat(), byNullifier, txs, submitting(), judged, mined())
 	const noteOf = new Map(
-		[...held, ...found.bridges].flatMap((r) => {
+		[...held, ...found.inFlight.values(), ...found.bridges].flatMap((r) => {
 			const note = byNullifier.get(r.nullifier)
 			return note ? [[r.id, note] as const] : []
 		}),

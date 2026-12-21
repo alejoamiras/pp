@@ -11,7 +11,7 @@ import { POOL_KEY, usePool } from "./queries"
 export function useBridgeable() {
 	const { eth, connection, bridge } = useApp()
 	const session = eth.status.kind === "in" ? eth.status.session : null
-	const pool = usePool(session, connection?.accounts ?? [], bridge.submitting)
+	const pool = usePool(session, connection?.accounts ?? [], bridge)
 	return useQuery({
 		queryKey: [POOL_KEY, "bridgeable", session?.owner ?? null, pool.dataUpdatedAt],
 		queryFn: bridge.bridgeable,

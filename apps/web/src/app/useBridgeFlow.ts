@@ -1,4 +1,5 @@
 import type { BridgePick } from "@pp/bridge-core/batch"
+import type { Hash } from "viem"
 import { type RefObject, useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react"
 import type { AztecAddress, BridgeRecordView, PoolNoteView } from "../data/stack-types"
 import type { Refusal } from "../data/actions"
@@ -465,8 +466,9 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 			fresh()
 			setSubject(null)
 		}, [fresh]),
-		hold: useCallback((notes: ReadonlySet<bigint>, unsettled?: ReadonlySet<bigint>) => driver?.hold(notes, unsettled), [driver]),
+		hold: useCallback((...held: Parameters<BridgeDriver["hold"]>) => driver?.hold(...held), [driver]),
 		submitting: useCallback((): ReadonlySet<bigint> => driver?.submitting() ?? new Set(), [driver]),
+		wentThrough: useCallback((): ReadonlyMap<bigint, Hash | undefined> => driver?.wentThrough() ?? new Map(), [driver]),
 	}
 }
 
