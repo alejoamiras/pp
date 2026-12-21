@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { focusManager } from "@tanstack/react-query"
+import { focusManager, QueryClient, timeoutManager } from "@tanstack/react-query"
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { BridgeFailure, messageOf, ProviderError } from "../../data/errors"
@@ -8,8 +8,32 @@ import type { DataSource } from "../../data/source"
 import type { RegistrationStep } from "../../data/stack-types"
 import { clickSignIn, renderApp, seededStore, signIn } from "../../test-utils/app"
 import { REFUSED_READ } from "./Registration"
+import { REGISTRATION_KEY } from "../../app/queries"
 
 afterEach(cleanup)
+
+/** TanStack's timers of five minutes or more, as a query's end after its last observer leaves: run only by `timePasses`. */
+const longTimers = new Map<number, () => void>()
+let lastLong = 0
+type TimerId = ReturnType<typeof setTimeout> | number
+timeoutManager.setTimeoutProvider<TimerId>({
+	setTimeout: (run: () => void, ms: number) => {
+		if (ms < 300_000) return setTimeout(run, ms)
+		longTimers.set(--lastLong, run)
+		return lastLong
+	},
+	clearTimeout: (id: TimerId | undefined) => {
+		if (typeof id !== "number" || !longTimers.delete(id)) clearTimeout(id)
+	},
+	setInterval: (run: () => void, ms: number) => setInterval(run, ms),
+	clearInterval: (id: TimerId | undefined) => clearInterval(id),
+})
+const timePasses = () =>
+	act(() => {
+		const due = [...longTimers.values()]
+		longTimers.clear()
+		for (const run of due) run()
+	})
 
 const step = () => within(screen.getByTestId("register-step"))
 const registerButton = () => step().getByRole<HTMLButtonElement>("button", { name: "Register" })
@@ -723,6 +747,52 @@ describe("the pool registration step", () => {
 		await clickSignIn(user)
 		await screen.findByText("Checking your pool registration…")
 		expect(screen.queryByText("Notes by label")).toBeNull()
+	})
+
+	// Fails if the step's query ends once Balances has been left for five minutes while a run's call is out: the run,
+	// settling after Balances shows again, then has no query of its own to answer into, and a read from before it stands.
+	test("a run's refusal stands over a read from before it after Balances is left for over five minutes", async () => {
+		const { user, script, answer, net } = scriptedReads()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		await user.click(registerButton())
+		await waitFor(() => expect(net.asked).toBe(1))
+		await user.click(screen.getByRole("button", { name: "Exits" }))
+		timePasses()
+		// Back before the run settles, a read answers registered.
+		script.push(async () => ({ status: "registered" }))
+		await user.click(screen.getByRole("button", { name: "Balances" }))
+		await screen.findByText("Notes by label")
+		const fail = () => Promise.reject(new BridgeFailure("RPC_FAILED"))
+		script.push(() => Promise.reject(new BridgeFailure("KEYS_REGISTERED_ELSEWHERE")), fail, fail)
+		answer()
+		await screen.findByText(REFUSED, {}, { timeout: READ_RETRY_WAIT })
+		expect(screen.queryByText("Notes by label")).toBeNull()
+	})
+
+	// Fails if a settled run keeps the step's query it read for, and with it a query a sign-out has dropped.
+	test("a settled run holds no query of the step", async () => {
+		const clients: QueryClient[] = []
+		const mount = QueryClient.prototype.mount
+		const spy = vi.spyOn(QueryClient.prototype, "mount").mockImplementation(function (this: QueryClient) {
+			clients.push(this)
+			mount.call(this)
+		})
+		onTestFinished(() => spy.mockRestore())
+		const { user, answer } = scriptedReads()
+		answer()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		await user.click(registerButton())
+		await screen.findByText("Notes by label")
+		await settled()
+		const runs =
+			clients
+				.at(-1)
+				?.getMutationCache()
+				.findAll({ mutationKey: [REGISTRATION_KEY, "run"] }) ?? []
+		expect(runs.map((m) => m.state.status)).toEqual(["success"])
+		expect(runs.map((m) => (m.state.variables as { query?: unknown }).query)).toEqual([undefined])
 	})
 
 	test("a run's stop and a failed read beside the keystore's refusal, with one cause, say it once", async () => {

@@ -195,6 +195,8 @@ function useRegisterRun(session: Session, read: number) {
 			// Only to the query the run read for: a sign-out drops it, and the query after holds only its own reads.
 			const same =
 				reads.query !== undefined && client.getQueryCache().find({ queryKey: stepKey(session), exact: true }) === reads.query
+			// The run's variables outlive it; they must not keep a query a sign-out dropped.
+			reads.query = undefined
 			if (answer && same && reads.decided !== undefined)
 				client.setQueryData<Read>(stepKey(session), { ...answer, seq: reads.decided })
 			refresh()
@@ -339,6 +341,8 @@ export function RegistrationGate({ session, children }: { session: Session; chil
 			)
 		},
 		structuralSharing: keepNewer,
+		// Kept while Balances is left, so a run that settles meanwhile still answers into it; a sign-out drops it.
+		gcTime: Number.POSITIVE_INFINITY,
 	})
 	const check = useCallback(() => void step.refetch(), [step.refetch])
 	if (step.isPending) return <Callout tone="wait" busy role="status" title="Checking your pool registration…" />

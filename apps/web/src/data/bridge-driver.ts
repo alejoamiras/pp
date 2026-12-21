@@ -496,8 +496,8 @@ function sendHooks(st: State, a: Attempt, emit: Dispatch, signal: AbortSignal, r
 		handoff: () => {
 			// bridge-core consumed the preflight before asking, so a refused handoff spends it too.
 			if (run.binding) run.binding.consumed = true
-			// viem can call this twice for one send (a -32601 retried as wallet_sendTransaction): a refused second call hands
-			// nothing off, and the first, which the wallet did not take, sent nothing either.
+			// The guard runs this again only after the wallet answered that it lacks the method (-32601 or -32004), viem's
+			// retry: a refused second call hands nothing off, and the first, which the wallet did not take, sent nothing either.
 			run.handedOff = false
 			run.during = "prepared"
 			assertLive(st, a, signal)
@@ -742,17 +742,21 @@ async function follow(st: State, record: BridgeRecordView, dispatch: Dispatch, s
 		if (!signal.aborted) dispatch({ type: "claimable" })
 	} catch (err) {
 		if (signal.aborted) return
+		// Whatever the cause, its one way on is Check again, a read: the bridge is out, or may be.
 		// A submitted record with no hash does not show that its transaction went out: its stop says it may be.
-		if (record.step === "submitted" && !record.l1TxHash) return dispatch(failure("UNCERTAIN", "submitted"))
-		// Its offer follows the stage: a read, Check again, which waits again on a verified bridge.
-		dispatch(failure(waitFailure(err), record.step, { afterSend: true }))
+		if (record.step === "submitted" && !record.l1TxHash) return dispatch(failure("UNCERTAIN", "submitted", { offer: "check" }))
+		dispatch(failure(waitFailure(err, record.step), record.step, { offer: "check", afterSend: true }))
 	}
 }
 
-/** A read that failed during the wait is the wait's own stop; any other answer keeps its cause beside the sent bridge. */
-function waitFailure(err: unknown): UiCode {
+/**
+ * A read that failed during the wait is the wait's own stop, and so is a sent transaction with no receipt read yet,
+ * as while it waits to be mined; any other answer keeps its cause beside the sent bridge.
+ */
+function waitFailure(err: unknown, step: BridgeRecordView["step"]): UiCode {
 	const code = codeOf(err)
-	return code === null || code === "RPC_FAILED" || code === "RPC_INCONSISTENT" ? "CLAIMABLE_UNREAD" : code
+	const unread = code === null || code === "RPC_FAILED" || code === "RPC_INCONSISTENT"
+	return unread || (code === "NOT_CLAIMABLE" && step === "submitted") ? "CLAIMABLE_UNREAD" : code
 }
 
 function claimRefusal(st: State, record: BridgeRecordView, ctx: LiveContext): UiCode | null {

@@ -411,6 +411,30 @@ describe("each refusal sends nothing", () => {
 		expect(bridgeView(h.machine(), FIXTURE_PAGE).steps.find((s) => s.key === "submitted")?.status).toBe("failed")
 	})
 
+	// Fails if a send the wallet failed with an error viem falls back after (-32000), which may follow a broadcast, stops
+	// as one before the handoff when the wallet changes before that fallback.
+	test("a wallet change before viem's fallback after a -32000 keeps the stop after the handoff", async () => {
+		const h = harness()
+		h.session.submit = vi.fn(async (_p, a, on) => {
+			const wallet: Eip1193Provider = {
+				async request({ method }) {
+					if (method !== "eth_sendTransaction") return `0x${"ab".repeat(32)}`
+					Object.assign(h.ctx, { account: OTHER, selected: OTHER })
+					throw Object.assign(new Error("execution failed"), { code: -32000 })
+				},
+			}
+			const guarded = guardedProvider(wallet, on.handoff)
+			const params = [{ from: a.sender }]
+			await guarded
+				.request({ method: "eth_sendTransaction", params })
+				.catch(() => guarded.request({ method: "wallet_sendTransaction", params }))
+			return MINED
+		})
+		await h.submit()
+		expect(h.machine().failure?.during).toBe("submitted")
+		expect(h.machine().failure?.code).not.toBe("CONTEXT_CHANGED")
+	})
+
 	test("a second Submit for the note is ignored", async () => {
 		const h = harness()
 		h.hold("prove")
@@ -1381,6 +1405,9 @@ describe("the bridge driver", () => {
 			[new BridgeFailure("NOT_CLAIMABLE"), "NOT_CLAIMABLE", "mined"],
 			[new BridgeFailure("DEPLOYMENT_MISMATCH"), "DEPLOYMENT_MISMATCH", "mined"],
 			[new BridgeFailure("CHAIN_MISMATCH"), "CHAIN_MISMATCH", "submitted"],
+			// No receipt read yet for a sent transaction, as while it waits to be mined: unread, and never "cannot be claimed".
+			[new BridgeFailure("NOT_CLAIMABLE"), "CLAIMABLE_UNREAD", "submitted"],
+			[new BridgeFailure("CONSUMED_ELSEWHERE"), "CONSUMED_ELSEWHERE", "submitted"],
 		] as const) {
 			h.session.waitClaimable = async () => {
 				throw err
@@ -1388,12 +1415,12 @@ describe("the bridge driver", () => {
 			await h.follow({ ...MINED, ...sent, step })
 			expect(h.machine().failure).toStrictEqual({ code, during: step, offer: "check", afterSend: true })
 		}
-		// A submitted record with no hash does not show its send: its stop is the one that says it may be out.
+		// A submitted record with no hash does not show its send: its stop says it may be out, and only reads again.
 		h.session.waitClaimable = async () => {
 			throw new BridgeFailure("RPC_FAILED")
 		}
 		await h.follow({ ...MINED, step: "submitted" })
-		expect(h.machine().failure).toMatchObject({ code: "UNCERTAIN", during: "submitted", offer: "send-again" })
+		expect(h.machine().failure).toMatchObject({ code: "UNCERTAIN", during: "submitted", offer: "check" })
 		expect(h.machine().failure?.afterSend).toBeUndefined()
 		let ready = () => {}
 		const claimable = new Promise<void>((r) => (ready = r))
