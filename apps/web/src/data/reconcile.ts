@@ -130,6 +130,17 @@ function goneOn(
 	return at.judged.has(c) && showsFate(nullifier, mine, at.recovered, at.txs, at.judged.get(c)) ? at.judged : null
 }
 
+/**
+ * The one transaction whose recovered bridge note `c` may list after a reading that let it go on `on` (`null`:
+ * none, `undefined`: any), as `readMined` names it in `bridgeOf`.
+ */
+function onlyBridge(on: ReadonlyMap<bigint, Hash | undefined> | null, latest: ReadonlyMap<bigint, Hash | undefined>, c: bigint) {
+	const h = latest.get(c)
+	if (!h) return undefined
+	if (on === latest) return h
+	return on?.get(c) === h ? undefined : null
+}
+
 /** The records a note's row reads from: its open ones, else its last. */
 const shownRecords = (mine: readonly BridgeRecordView[]) => (mine.some(isOpen) ? mine.filter(isOpen) : mine.slice(-1))
 
@@ -139,9 +150,10 @@ const shownRecords = (mine: readonly BridgeRecordView[]) => (mine.some(isOpen) ?
  * that names `latest`'s hash (`namesFate`), or on any fate judged against `judged`'s hash (`showsFate`), and
  * carries the hash it went on, so the page lets it go only while it still holds that one: a hold the reading
  * never judged goes only on its own transaction's bridge or claim. Each note `latest` holds that does not go
- * reads as gone through, unread, with `latest`'s hash (`shownRecords`), and `stillHeld` has its nullifier when
- * that hash is known. An unread record keeps its own hash, which core read from the transaction that went
- * through.
+ * reads as gone through, unread, with `latest`'s hash (`shownRecords`). `bridgeOf` names, by nullifier, the one
+ * transaction whose recovered bridge a note may list: its own, once it went on that transaction's bridge or
+ * claim, since a nullifier is spent once; none (`null`) while a known hash still holds it. An unread record
+ * keeps its own hash, which core read from the transaction that went through.
  */
 function readMined(
 	records: readonly BridgeRecordView[],
@@ -153,23 +165,24 @@ function readMined(
 ): {
 	records: readonly BridgeRecordView[]
 	released: ReadonlyMap<bigint, Hash | undefined>
-	stillHeld: ReadonlySet<bigint>
+	bridgeOf: ReadonlyMap<bigint, Hash | null>
 } {
 	const released = new Map<bigint, Hash | undefined>()
 	const relabel = new Map<string, Hash | undefined>()
-	const stillHeld = new Set<bigint>()
+	const bridgeOf = new Map<bigint, Hash | null>()
 	for (const [nullifier, { commitment: c }] of notes) {
 		if (!judged.has(c) && !latest.has(c)) continue
 		const mine = records.filter((r) => r.nullifier === nullifier)
 		const on = goneOn(c, nullifier, mine, { recovered, txs, judged, latest })
 		if (on) released.set(c, on.get(c))
-		if (!latest.has(c) || (on && on.get(c) === latest.get(c))) continue
 		const h = latest.get(c)
-		if (h) stillHeld.add(nullifier)
+		const only = onlyBridge(on, latest, c)
+		if (only !== undefined) bridgeOf.set(nullifier, only)
+		if (!latest.has(c) || (on && on.get(c) === h)) continue
 		for (const r of shownRecords(mine)) relabel.set(r.id, h)
 	}
 	const shown = records.map((r) => (relabel.has(r.id) && !isUnread(r) ? asUnread(r, relabel.get(r.id)) : r))
-	return { records: shown, released, stillHeld }
+	return { records: shown, released, bridgeOf }
 }
 
 /**
@@ -187,11 +200,14 @@ export function reconcile(
 	judged: ReadonlyMap<bigint, Hash | undefined> = new Map(),
 	latest: ReadonlyMap<bigint, Hash | undefined> = judged,
 ): Pick<PoolState, "bridges" | "inFlight" | "uncertain" | "sending" | "consumed" | "released"> {
-	const { records, released, stillHeld } = readMined(journal, all, notes, txs, judged, latest)
-	// A note still held under its hash has no recovered bridge of that hash (`namesFate` would have let it go),
-	// so any bridge `recover` answers for it is another transaction's, which only a reorganisation leaves there.
-	// A hold with no hash keeps every bridge of its note.
-	const recovered = all.filter((x) => !stillHeld.has(x.nullifier))
+	const { records, released, bridgeOf } = readMined(journal, all, notes, txs, judged, latest)
+	// Any other bridge `recover` answers for such a note is another transaction's, which only a lagging node or a
+	// reorganisation leaves there. A still-held note has no recovered bridge of its own hash (`namesFate` would
+	// have let it go); a note freed on other evidence, or held with no hash, keeps every bridge of its note.
+	const recovered = all.filter((x) => {
+		const only = bridgeOf.get(x.nullifier)
+		return only === undefined || (only !== null && sameTx(x.l1TxHash, only))
+	})
 	const bridges: BridgeRecordView[] = []
 	const open = { "in-flight": new Map<bigint, BridgeRecordView>(), uncertain: new Map<bigint, BridgeRecordView>() }
 	const sending = new Map<bigint, BridgeRecordView>()

@@ -233,17 +233,40 @@ describe("a record read as gone through, unread", () => {
 			expect([pool.bridges, pool.inFlight.get(11n)]).toEqual([[], asHeld(open, H2)])
 		})
 
-		test("its closed record, and a recovered bridge the journal lacks, list no bridge either", async () => {
+		test("its closed record, and a held note's recovered bridge the journal lacks, list no bridge either", async () => {
 			const closed = record("lag", 1n, { l1TxHash: hash(5), step: { error: "REVERTED" } })
 			const byId = record("lag", 1n, { l1TxHash: H1, step: "mined" })
-			const elsewhere = record("other", 1n, { l1TxHash: H1, step: "mined" })
+			// Note 12n is held too, with no journal record: `recover` alone answers for it.
+			const elsewhere = record("other", 2n, { l1TxHash: hash(4), step: "mined" })
 			const pool = await readPool(
-				session([closed], [note(11n)], [byId, elsewhere]),
+				session([closed], [note(11n), note(12n)], [byId, elsewhere]),
 				[RECIPIENT],
 				undefined,
-				readings(new Map(), heldUnder(H2)),
+				readings(
+					new Map(),
+					new Map([
+						[11n, H2],
+						[12n, hash(3)],
+					]),
+				),
 			)
 			expect([pool.bridges, pool.inFlight.get(11n)]).toEqual([[], asHeld(closed, H2)])
+		})
+
+		test("a note freed on its own transaction's receipt lists only that transaction's bridge", async () => {
+			// One reading also answers H1's dropped bridge: a node behind, or two answers either side of a reorganisation.
+			const verified = record("lag", 1n, { l1TxHash: H2, receipt: { l1TxHash: H2 } as never })
+			const stale = record("lag", 1n, { l1TxHash: H1, step: "mined" })
+			const own = record("lag", 1n, { l1TxHash: H2, step: "mined" })
+			const lagging = await readPool(session([verified], [note(11n)], [stale]), [], undefined, () => heldUnder(H2))
+			const both = await readPool(session([verified], [note(11n)], [stale, own]), [], undefined, () => heldUnder(H2))
+			expect([lagging.bridges, both.bridges]).toEqual([[verified], [own]])
+		})
+
+		test("a note freed on evidence of another transaction keeps that transaction's bridge", async () => {
+			const copy = record("lag", 1n, { l1TxHash: hash(7), step: "mined" })
+			const pool = await readPool(session([], [note(11n)], [copy]), [RECIPIENT], undefined, () => heldUnder(H1))
+			expect([[...pool.released], pool.bridges]).toEqual([[[11n, H1]], [copy]])
 		})
 
 		test("its own transaction's bridge is listed, and so is any bridge of a hold with no hash", async () => {
