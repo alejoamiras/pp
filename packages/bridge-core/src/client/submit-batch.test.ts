@@ -294,6 +294,27 @@ describe("submitBatch: the journal", () => {
 		])
 	})
 
+	it("reads every spend of a batch that went through as gone through with its hash, when its record lacks the hash or its read fails", async () => {
+		const t = await setup()
+		const unsaved = await t.key(1)
+		t.store.cue.set = (k, nth) => k === unsaved && nth === 2
+		t.chain.onSend = async (call, hash) => {
+			await t.landing(call, hash)
+			Object.assign(t.chain.reader, {
+				getLogs: async () => {
+					throw new Error("rpc down")
+				},
+			})
+		}
+		const unread = (s: PreparedBridgeSpend) => ({
+			nullifier: s.nullifier,
+			outcome: "uncertain",
+			code: "MINED_UNREAD",
+			l1TxHash: sendHash(1),
+		})
+		expect(await t.send()).toEqual(t.spends.map(unread))
+	})
+
 	it("still finds an earlier copy's event when the log backend has not reached the batch's block", async () => {
 		const t = await setup()
 		const [a, b, c] = t.spends as [PreparedBridgeSpend, PreparedBridgeSpend, PreparedBridgeSpend]
