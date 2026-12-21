@@ -135,7 +135,7 @@ it("takes own g2's mockAsp block, and refuses a non-positive bound, maxValue pas
 })
 
 it("takes the ASP key a registry is deployed with as a non-zero address, and its window as a u32 of at least 1", () => {
-	const own = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-own.json"), "utf8"))
+	const { bridge: _bridge, ...own } = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-own.json"), "utf8"))
 	const withAsp = (asp: object) => ({ ...own, expected: { ...own.expected, ...asp } })
 	const asp = { aspSigner: "0x000000000000000000000000000000000000a5a5", aspWindowSec: 2 ** 32 - 1 }
 	expect(parseDeployment(withAsp(asp)).expected).toMatchObject(asp)
@@ -148,6 +148,39 @@ it("takes the expected ASP key and window together or not at all", () => {
 	for (const half of [{ aspSigner: "0x000000000000000000000000000000000000a5a5" }, { aspWindowSec: 900 }])
 		expect(() => parseDeployment({ ...own, expected: { ...own.expected, ...half } })).toThrow(
 			/expected: expected the ASP key and window together/,
+		)
+})
+
+it("holds a bridge's recorded ASP key and window to the file's expected ones, either side set", () => {
+	const own = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-own.json"), "utf8"))
+	const roles = { admin: own.expected.l2Deployer, poster: own.expected.botPoster, birthIntake: own.expected.birthIntake }
+	const A = "0x000000000000000000000000000000000000a5a5"
+	const B = "0x000000000000000000000000000000000000b5b5"
+	const file = (expected: object, registryArgs?: object) => ({
+		...own,
+		expected: { ...own.expected, ...expected },
+		bridge: { ...own.bridge, ...(registryArgs && { registryArgs: { ...roles, ...registryArgs } }) },
+	})
+	expect(
+		parseDeployment(file({ aspSigner: A, aspWindowSec: 900 }, { aspSigner: A.toUpperCase().replace("0X", "0x"), aspWindowSec: 900 })),
+	).toBeTruthy()
+	expect(parseDeployment(file({}, {}))).toBeTruthy()
+	const refused: [object, object | undefined][] = [
+		[{ aspSigner: A, aspWindowSec: 900 }, undefined],
+		[{ aspSigner: A, aspWindowSec: 900 }, {}],
+		[
+			{ aspSigner: A, aspWindowSec: 900 },
+			{ aspSigner: B, aspWindowSec: 900 },
+		],
+		[
+			{ aspSigner: A, aspWindowSec: 900 },
+			{ aspSigner: A, aspWindowSec: 600 },
+		],
+		[{}, { aspSigner: A, aspWindowSec: 900 }],
+	]
+	for (const [expected, args] of refused)
+		expect(() => parseDeployment(file(expected, args)), JSON.stringify([expected, args])).toThrow(
+			/bridge\.registryArgs: the registry's ASP key and window are the file's expected\.aspSigner and expected\.aspWindowSec/,
 		)
 })
 

@@ -92,12 +92,15 @@ function assertPrivate(st: Stats, what: string, path: string, uid: number, dir: 
 }
 
 /** The key file's directory: a real directory (not a link) owned by `uid` with no group or other bits. */
-export function assertKeyDir(dir: string, uid: number): void {
+export function assertKeyDir(dir: string, uid: number, maker = "keys"): void {
 	let st: Stats
 	try {
 		st = lstatSync(dir)
 	} catch (e) {
-		throw new GuardError("keys", `${dir} cannot be read (${(e as NodeJS.ErrnoException).code ?? "error"}); run \`keys\` to create it`)
+		throw new GuardError(
+			"keys",
+			`${dir} cannot be read (${(e as NodeJS.ErrnoException).code ?? "error"}); run \`${maker}\` to create it`,
+		)
 	}
 	assertPrivate(st, "directory", dir, uid, true)
 }
@@ -126,13 +129,13 @@ export function parseKeyLines(text: string, path: string, wanted: ReadonlySet<st
  * Opens the file without following a link and checks the open descriptor, so a swap after the check is
  * not read. A second hard link is refused: it could carry the real key file into a scratch home.
  */
-export function openKeyFile(path: string, flags: number, uid: number): number {
+export function openKeyFile(path: string, flags: number, uid: number, maker = "keys"): number {
 	let fd: number
 	try {
 		fd = openSync(path, flags | constants.O_NOFOLLOW, 0o600)
 	} catch (e) {
 		const code = (e as NodeJS.ErrnoException).code
-		throw new GuardError("keys", `${path} cannot be opened (${code ?? "error"}); run \`keys\` to create it`)
+		throw new GuardError("keys", `${path} cannot be opened (${code ?? "error"}); run \`${maker}\` to create it`)
 	}
 	try {
 		const st = fstatSync(fd)
@@ -146,16 +149,18 @@ export function openKeyFile(path: string, flags: number, uid: number): number {
 }
 
 /**
- * Reads exactly `specs` from the key file, after its directory and the file pass the owner and mode checks.
+ * Reads exactly `specs` from the key file, after its directory and the file pass the owner and mode checks. `maker`
+ * is the command a refusal tells the operator to run.
  * @throws GuardError `keys` naming the file, a line number or the first missing or malformed variable
  */
 export function loadKeys(
 	specs: readonly KeySpec[],
 	path: string = keyFilePath(),
 	uid: number = process.getuid?.() ?? -1,
+	maker = "keys",
 ): Record<string, `0x${string}`> {
-	assertKeyDir(dirname(path), uid)
-	const fd = openKeyFile(path, constants.O_RDONLY, uid)
+	assertKeyDir(dirname(path), uid, maker)
+	const fd = openKeyFile(path, constants.O_RDONLY, uid, maker)
 	let text: string
 	try {
 		text = readFileSync(fd, "utf8")
@@ -167,7 +172,7 @@ export function loadKeys(
 	const out: Record<string, `0x${string}`> = {}
 	for (const { name, kind } of specs) {
 		const v = values.get(name)
-		if (v === undefined) throw new GuardError("keys", `${path} has no ${name}; run \`keys\` to add it`)
+		if (v === undefined) throw new GuardError("keys", `${path} has no ${name}; run \`${maker}\` to add it`)
 		if (!isKeyValue(kind, v))
 			throw new GuardError("keys", `${name} in ${path} is not a valid ${kind === "l1" ? "L1 private key" : "L2 field element"}`)
 		out[name] = v
@@ -196,7 +201,7 @@ export function createListKey(
 	bytes: (n: number) => Uint8Array = randomBytes,
 ): Address {
 	mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-	assertKeyDir(dirname(path), uid)
+	assertKeyDir(dirname(path), uid, "gen-list-key")
 	let exists = true
 	try {
 		lstatSync(path)
@@ -205,7 +210,7 @@ export function createListKey(
 		exists = false
 	}
 	if (exists) throw new GuardError("keys", `${path} exists; a list key is written once and never replaced`)
-	const fd = openKeyFile(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, uid)
+	const fd = openKeyFile(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, uid, "gen-list-key")
 	try {
 		const key = generateKey(ASP_SIGNER_KEY.kind, bytes)
 		remember([key])

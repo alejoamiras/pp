@@ -861,6 +861,38 @@ describe("the keyed commands check the binary they run and the key file they ref
 		expect(existsSync(log) ? readFileSync(log, "utf8") : "").not.toContain("key=set")
 	}, 60_000)
 
+	it("open holds a bridge's pin to its standalone registry before it reads the guardian's key", async () => {
+		const home = scratchHome()
+		const guardianKey = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+		const recipient = word(44)
+		const path = deploymentFile(home, { pool: true }, { guardian: privateKeyToAccount(guardianKey).address, teeL2Recipient: recipient })
+		const d = JSON.parse(readFileSync(path, "utf8"))
+		const tee = { registry: addr(40), certManager: addr(41), nitroValidator: addr(42), deployBlock: "1" }
+		const pin = { teeRegistry: tee.registry, pcr0Hash: word(43), teeL2Recipient: recipient }
+		writeFileSync(
+			path,
+			JSON.stringify({ ...d, network: { ...d.network, l1ChainId: 31337, aztecNode: rpc }, tee, bridge: { ...d.bridge, ...pin } }),
+		)
+		const manifest = join(home, "own-stack.json")
+		const { accessRouter: _a, relay: _r, ...pool } = d.pool
+		writeFileSync(manifest, JSON.stringify({ version: 1, chainId: 31337, l1Rpc: rpc, aztecNode: rpc, pool }))
+		Object.assign(answers, { eth_chainId: "0x7a69", [NODE_INFO]: nodeInfo({ ...OWN.network, l1ChainId: 31337 }), eth_getCode: "0x" })
+		onTestFinished(() => {
+			for (const k of [NODE_INFO, "eth_getCode"]) delete answers[k]
+			answers.eth_chainId = "0xaa36a7"
+		})
+		seen.length = 0
+		const r = await cli("open", [path, "--factory", BRIDGE.factory, "--rehearse", manifest], home, {
+			PP_REHEARSE_GUARDIAN_KEY: guardianKey,
+		})
+		expect([r.code, /refused: pins: .*TeeRegistry/.test(r.out), r.out.includes("(after the key read)")], r.out).toEqual([
+			2,
+			true,
+			false,
+		])
+		expect(seen.filter((m) => m.startsWith("eth_send"))).toEqual([])
+	}, 60_000)
+
 	it("open refuses a guardian short of a replacement pause after this open's own cost, or with an unmined send", async () => {
 		const home = scratchHome()
 		// Anvil's first well-known key: the only kind a local-stack rehearsal reads.

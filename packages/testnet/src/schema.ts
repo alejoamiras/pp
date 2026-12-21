@@ -275,6 +275,7 @@ export const deploymentSchema = z
 		if (d.bridge && !d.tee && d.expected?.teeL2Recipient !== undefined)
 			issue(["expected", "teeL2Recipient"], "a bridge without a standalone registry names no recipient; its registry's is the hub")
 		if (d.bridge) teePinIssues(d.bridge, d.tee, d.expected?.teeL2Recipient, issue)
+		if (d.bridge) aspArgsIssues(d.bridge.registryArgs, d.expected, issue)
 		if (d.target === "own") ownIssues(d, issue)
 		else operatorIssues(d, issue)
 		if (d.network.l1ChainId !== LOCAL) localAspIssues(d, issue)
@@ -308,6 +309,20 @@ function teePinIssues(
 		issue(["bridge", "teeRegistry"], `${b.teeRegistry} is not the file's tee.registry ${tee.registry}`)
 	if (b.teeL2Recipient?.toLowerCase() !== recipient?.toLowerCase())
 		issue(["bridge", "teeL2Recipient"], `${b.teeL2Recipient} is not the file's expected.teeL2Recipient ${recipient}`)
+}
+
+/**
+ * `deploy` builds the registry from `expected`'s ASP key and window and records them in `registryArgs`, so the two
+ * agree: the bot signs exactly when the recorded registry pins a key, and never with another one.
+ */
+function aspArgsIssues(
+	args: { aspSigner?: string | undefined; aspWindowSec?: number | undefined } | undefined,
+	expected: { aspSigner?: string | undefined; aspWindowSec?: number | undefined } | undefined,
+	issue: (path: (string | number)[], message: string) => void,
+): void {
+	const key = (a: string | undefined) => a?.toLowerCase()
+	if (key(args?.aspSigner) === key(expected?.aspSigner) && args?.aspWindowSec === expected?.aspWindowSec) return
+	issue(["bridge", "registryArgs"], "the registry's ASP key and window are the file's expected.aspSigner and expected.aspWindowSec")
 }
 
 /** Off chain 31337, neither the key a deploy takes nor the one a deploy recorded may be the local stacks' public one. */

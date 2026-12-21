@@ -394,7 +394,7 @@ export function readListKey(
 function fileListKey(d: ListKeyHolder, mode: Mode, sources: { env: NodeJS.ProcessEnv; home?: string; accountHome?: string }): Hex {
 	const file = listKeyPath(generationName(d), mode.kind === "rehearse-fork" ? forkHome(sources.env) : sources.home)
 	if (mode.kind === "rehearse-fork") assertScratchKeyFile(file, sources.accountHome)
-	return loadKeys([ASP_SIGNER_KEY], file)[ASP_SIGNER_KEY.name] as Hex
+	return loadKeys([ASP_SIGNER_KEY], file, undefined, `gen-list-key ${generationName(d)}`)[ASP_SIGNER_KEY.name] as Hex
 }
 
 // Not held to anvil's keys: the local stacks' ASP key is none of them, and a local-stack run signs on chain 31337 only.

@@ -163,7 +163,13 @@ describe("the deployment file", () => {
 		const roles = { admin: word, poster: `0x${"22".repeat(32)}` as Hex, birthIntake: `0x${"12".repeat(32)}` as Hex }
 		const registryArgs = { ...roles, ...ASP }
 		const recorded = (r: unknown) =>
-			JSON.parse(serializeDeployment({ ...d, bridge: { ...d.bridge!, registryArgs: r as typeof registryArgs } }))
+			JSON.parse(
+				serializeDeployment({
+					...d,
+					...(expected && { expected: { ...expected, ...ASP } }),
+					bridge: { ...d.bridge!, registryArgs: r as typeof registryArgs },
+				}),
+			)
 		expect(toStackManifest(parseDeployment(recorded(registryArgs))).bridge?.registryArgs).toEqual(registryArgs)
 		const { poster: _, ...posterless } = registryArgs
 		expect(() => parseDeployment(recorded(posterless))).toThrow(/poster/)

@@ -55,6 +55,13 @@ describe("gen-list-key's file", () => {
 		symlinkSync(join(home, "elsewhere"), path)
 		expect(refusal(() => createListKey(path, UID))).toMatchObject({ guard: "keys" })
 		expect(() => lstatSync(join(home, "elsewhere"))).toThrow()
+		// A key directory that is a link, even to a private one, is refused.
+		const target = join(scratchHome(), "private")
+		mkdirSync(target, { mode: 0o700 })
+		const viaLink = listKeyPath("own-g8", scratchHome())
+		mkdirSync(dirname(dirname(viaLink)), { recursive: true })
+		symlinkSync(target, dirname(viaLink))
+		expect(refusal(() => createListKey(viaLink, UID)).message).toMatch(/is not a directory/)
 		const open = listKeyPath("own-g9", scratchHome())
 		mkdirSync(dirname(open), { recursive: true })
 		chmodSync(dirname(open), 0o755)
@@ -88,10 +95,19 @@ describe("the bot's list key", () => {
 		expect(other.message).toMatch(/bridge\.registryArgs\.aspSigner/)
 		expect(other.message).not.toContain(key.slice(2))
 		// Generation 9's bot never takes generation 8's key.
-		expect(refusal(() => readListKey(holder(address, 9), LIVE, { env: {}, home }))).toMatchObject({ guard: "keys" })
+		expect(refusal(() => readListKey(holder(address, 9), LIVE, { env: {}, home }))).toMatchObject({
+			guard: "keys",
+			message: expect.stringMatching(/run `gen-list-key own-g9`/),
+		})
 		const fork = { env: { PP_TESTNET_SCRATCH_HOME: home } }
 		expect(readListKey(holder(address), FORK, { ...fork, accountHome: scratchHome() })).toBe(key)
 		expect(refusal(() => readListKey(holder(address), FORK, { ...fork, accountHome: home })).message).toMatch(/scratch key file/)
+		expect(refusal(() => readListKey(holder(address), FORK, { env: {} })).message).toMatch(/PP_TESTNET_SCRATCH_HOME/)
+		// A list-key file that is a link is never followed, even to the generation's own key.
+		const linked = scratchHome()
+		mkdirSync(dirname(listKeyPath("own-g8", linked)), { recursive: true, mode: 0o700 })
+		symlinkSync(listKeyPath("own-g8", home), listKeyPath("own-g8", linked))
+		expect(refusal(() => readListKey(holder(address), LIVE, { env: {}, home: linked }))).toMatchObject({ guard: "keys" })
 	})
 
 	it("on the local stack is PP_REHEARSE_ASP_SIGNER_KEY, the stacks' public key included, and opens no file", () => {
@@ -121,7 +137,8 @@ describe("the bot's run", () => {
 		expect(signed.config.deployment).toMatchObject({ aspSigner, aspWindowSec: 900, rollupVersion: ownG7.network.rollupVersion })
 		expect(signed.secrets.aspSigner).toBe(aspKey)
 		expect(() => checkStandaloneConfig(signed.config, signed.secrets)).not.toThrow()
-		expect(() => standaloneBotRun(g8, secrets, 7)).toThrow(/list key/)
+		expect(() => standaloneBotRun(g8, secrets, 7)).toThrow(/no list key was read/)
+		expect(() => standaloneBotRun(ownG7, { ...secrets, aspSigner: aspKey }, 7)).toThrow(/a list key for a registry that pins none/)
 		const unsigned = standaloneBotRun(ownG7, secrets, 7)
 		for (const k of ["aspSigner", "aspWindowSec", "rollupVersion"]) expect(unsigned.config.deployment).not.toHaveProperty(k)
 		expect(unsigned.secrets).not.toHaveProperty("aspSigner")

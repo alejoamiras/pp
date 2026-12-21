@@ -83,14 +83,18 @@ async function pinned(
 }
 
 /**
- * Every contract the run acts on, each checked against its pin; the registry must pin `pcr0`. Beside a `tee` section
- * the implementation must bind that registry, which pins `expected.teeL2Recipient` and the section's CertManager and
- * NitroValidator; otherwise the registry is the generation's own and pins its hub.
+ * Every contract the run acts on, each checked against its pin; the registry must pin `pcr0`, and so must the bridge's
+ * recorded `pcr0Hash` when it has one, before any read. Beside a `tee` section the implementation must bind that
+ * registry, which pins `expected.teeL2Recipient` and the section's CertManager and NitroValidator; otherwise the
+ * registry is the generation's own and pins its hub.
  * @throws GuardError `pins`
  */
 export async function checkedTargets(l1: Reader, d: Full, pcr0: Hex): Promise<TeeTargets> {
 	const misplaced = portalPinsProblem(d)
 	if (misplaced) refuse(misplaced)
+	const pinnedHash = d.bridge.pcr0Hash
+	if (pinnedHash !== undefined && pinnedHash.toLowerCase() !== pcr0Hash(pcr0).toLowerCase())
+		refuse(`the bridge.pcr0Hash ${pinnedHash} the file records is not the measured image's ${pcr0Hash(pcr0)}`)
 	const portal = d.bridge.portal
 	const implementation = getContractAddress({ from: d.bridge.factory, nonce: 1n })
 	const clone = await l1.getCode({ address: portal })

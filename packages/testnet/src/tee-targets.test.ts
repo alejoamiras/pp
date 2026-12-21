@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest"
 import { forgeArtifact } from "./creation"
 import { parseDeployment } from "./schema"
 import { addressWord, pcr0Hash, TEST_ONLY_PCR0_HASHES, uintWord } from "./tee-pins"
-import { checkedTeePin, type Full } from "./tee-targets"
+import { checkedTargets, checkedTeePin, type Full } from "./tee-targets"
 import { deployedRuntime } from "./test-support"
 
 const g7 = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-own-g7.json"), "utf8"))
@@ -48,6 +48,23 @@ describe("a bridge pinned to a standalone registry", () => {
 				message: expect.stringMatching(/TEST-ONLY/),
 			})
 		expect(reads).toEqual([])
+	})
+
+	it("refuses, before any read, a pin without a tee section and register or settle under another image than the pin's", async () => {
+		const { l1, reads } = reader({})
+		const { tee: _tee, ...untied } = pinned(pcr0Hash(PCR0))
+		await expect(checkedTeePin(l1, untied as Full)).rejects.toMatchObject({
+			guard: "pins",
+			message: expect.stringMatching(/no tee section/),
+		})
+		await expect(checkedTargets(l1, pinned(pcr0Hash(`0x${"d8".repeat(48)}`)), PCR0)).rejects.toMatchObject({
+			guard: "pins",
+			message: expect.stringMatching(/bridge\.pcr0Hash/),
+		})
+		expect(reads).toEqual([])
+		// The pin's own image passes on to the chain, where this reader holds no portal.
+		await expect(checkedTargets(l1, pinned(pcr0Hash(PCR0)), PCR0)).rejects.toMatchObject({ message: expect.stringMatching(/clone/) })
+		expect(reads).toEqual([g7.bridge.portal])
 	})
 
 	// The build is forge's output; the unit-test job, which has none, skips this.

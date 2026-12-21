@@ -19,6 +19,7 @@ import { measuredPcr0 } from "../tee-pins"
 import { checkOperator } from "../operator"
 import { BRIDGE_FIELDS } from "../schema"
 import { cliArgs, guardedFile, guardedOnChain, main, report, runDir, sendLogPath, writeCandidate } from "./common"
+import { sendReads } from "./keyed-send"
 import { l1Chain, sendPathOf } from "./wallet"
 
 /** The L2 deploy and send waits on a public network, where proving and checkpoints take minutes. */
@@ -33,7 +34,8 @@ await main(async () => {
 	await checkOperator(l1, d)
 	const mismatch = deployBuildMismatch(mode, process.env)
 	if (mismatch) throw new GuardError("build", `the forge build is not the committed one: ${mismatch}`)
-	const tee = await teeRegistryFor(mode, l1, d, mode.kind === "rehearse" ? undefined : measuredPcr0())
+	// Read where the sends go, as the keyed tee commands do, so the binding is checked on the chain the factory lands on.
+	const tee = await teeRegistryFor(mode, sendReads(d), d, mode.kind === "rehearse" ? undefined : measuredPcr0())
 	const { L1_DEPLOYER_KEY, L2_DEPLOYER_SECRET } = readKeys(RUN_KEYS.deploy, mode, { env: process.env }, l1AddressOf)
 	const deployerKey = L1_DEPLOYER_KEY as `0x${string}`
 	const l2Secret = L2_DEPLOYER_SECRET as `0x${string}`

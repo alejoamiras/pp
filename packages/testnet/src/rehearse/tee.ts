@@ -286,6 +286,7 @@ async function standaloneCases(c: Ctx, s: Stack): Promise<{ out: string[]; promo
 		if (deployed.length !== 6) throw new Error(`deploy-tee-registry wrote ${deployed.length} ledger rows, not three sends' 6`)
 		const out = [`standalone: deployed CertManager, NitroValidator and TeeRegistry ${tee.registry}; ${deployed.join(" ")}`]
 		const file = standaloneDeployment(c, s, tee)
+		out.push(await keylessBinding(c, file, tee.registry))
 		const argv = [file, "--attestation", attestationDir(c, "nitro-run3"), "--ledger", c.ledger, ...fork(c)]
 		if ((await teeRegister(argv, RUN3_PCR0, c.env)) !== 0) throw new Error("tee-register on the standalone registry did not finish")
 		if (!(await c.l1.readContract({ address: tee.registry, abi: READS, functionName: "isTeeRegistered", args: [RUN3.tee] })))
@@ -299,6 +300,16 @@ async function standaloneCases(c: Ctx, s: Stack): Promise<{ out: string[]; promo
 		if (runs === undefined) delete process.env.PP_TESTNET_RUN_ROOT
 		else process.env.PP_TESTNET_RUN_ROOT = runs
 	}
+}
+
+/** Deploy's binding of the promoted registry before anything is registered on it: no key is held, and none is asked for. */
+async function keylessBinding(c: Ctx, file: string, registry: Address): Promise<string> {
+	if (await c.l1.readContract({ address: registry, abi: READS, functionName: "isTeeRegistered", args: [RUN3.tee] }))
+		throw new Error(`the fresh registry ${registry} already holds ${RUN3.tee}`)
+	const binding = await teeRegistryFor(forkMode(c), c.l1, parseDeployment(JSON.parse(readFileSync(file, "utf8"))), RUN3_PCR0)
+	if (binding.keyRequired || !binding.pin || !isAddressEqual(binding.registry, registry))
+		throw new Error("deploy's binding of the fresh registry asked for a key or bound another registry")
+	return `standalone, before any registration: deploy's binding takes ${registry} with no key held, pinning PCR0 hash ${binding.pin.pcr0Hash}`
 }
 
 async function registerCases(c: Ctx, file: string, s: Stack): Promise<string[]> {
@@ -417,6 +428,8 @@ function boundDeployment(c: Ctx, s: Stack, b: BoundParts, name: string, v: Varia
 			...expected,
 			l1Deployer: privateKeyToAccount(anvilKey(0)).address,
 			teeL2Recipient: STANDALONE_RECIPIENT,
+			aspSigner: b.listSigner,
+			aspWindowSec: 900,
 			...v.expected,
 		},
 		pool: { ...own.pool, poolVault: s.vault, asset: s.token, deployBlock: "1" },
@@ -526,9 +539,25 @@ async function fileRefusals(c: Ctx, s: Stack, b: BoundParts): Promise<string[]> 
 	const otherImage = variant("image", { bridge: { pcr0Hash: pcr0Hash(measuredPcr0()) } })
 	out.push(
 		await refusalOf("verify-deployment, another image pinned", /^pins: .*PCR0_HASH/, () => checkedTeePin(c.l1, fullOf(otherImage))),
+		...(await settleRefusals(c, s, b, variant("crossed", { bridge: crossed }), otherImage)),
 	)
 	if (ledgerRows(c).length !== before) throw new Error("a refused bound file wrote to the ledger")
 	return out
+}
+
+/** `cosign-settle` refuses, before any send, a portal binding another registry than the file's and a pin naming another image. */
+async function settleRefusals(c: Ctx, s: Stack, b: BoundParts, crossed: string, otherImage: string): Promise<string[]> {
+	const first = { registry: s.registry, portal: s.portal, hub: HUB }
+	const crossedExit = await settleArgv(c, crossed, s, first, 8, keccak256("0x63726f73736564"))
+	const imageExit = await settleArgv(c, otherImage, s, b, 8, keccak256("0x696d616765"))
+	return [
+		await refusalOf("cosign-settle, a portal binding another registry", /^pins: .*not the file's tee\.registry/, () =>
+			cosignSettle(crossedExit.argv, RUN3_PCR0, c.env),
+		),
+		await refusalOf("cosign-settle, another image pinned", /^pins: .*bridge\.pcr0Hash/, () =>
+			cosignSettle(imageExit.argv, RUN3_PCR0, c.env),
+		),
+	]
 }
 
 const fullOf = (file: string): Full => parseDeployment(JSON.parse(readFileSync(file, "utf8"))) as Full
@@ -572,7 +601,7 @@ async function listKeyCase(c: Ctx, d: Full): Promise<string[]> {
 async function boundCases(c: Ctx, s: Stack, promoted: string): Promise<string[]> {
 	const b = await boundGeneration(c, s, promoted)
 	const out = [
-		`bound: deploy's binding of the standalone ${b.registry} holds no key and pins PCR0 hash ${b.pin.pcr0Hash} and recipient ${b.pin.teeL2Recipient}; its factory ${b.factory} creates ${b.portal}`,
+		`bound: deploy's binding of the standalone ${b.registry} pins PCR0 hash ${b.pin.pcr0Hash} and recipient ${b.pin.teeL2Recipient}; its factory ${b.factory} creates ${b.portal}`,
 		...(await bindingRefusals(c, promoted)),
 	]
 	const file = boundDeployment(c, s, b, "file")

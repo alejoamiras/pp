@@ -199,6 +199,7 @@ async function deployOnto(o: DeployBridgeOptions, l1: L1Ctx, l2: L2Ctx): Promise
 		guardianL1: o.guardian ?? l1.account.address,
 		aspRegistry,
 		teeRegistry: o.teeRegistry,
+		teeKey: o.teeKey,
 	}
 	const gen = await deployGeneration(l1, l2, inputs, journal)
 	const token = await preCreateToken(l1, l2, gen, o.pool.asset, journal)
