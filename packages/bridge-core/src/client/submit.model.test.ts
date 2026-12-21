@@ -287,10 +287,13 @@ const AFTER_SEND: Record<Send, string> = {
 	other: "CONSUMED_ELSEWHERE",
 }
 
-/** I4 once a send went out: what landed decides, and a failed save or read of the outcome is UNCERTAIN. */
+/**
+ * I4 once a send went out: what landed decides, and a failed save or read of the outcome is UNCERTAIN,
+ * except that a read failing after its own success is MINED_UNREAD.
+ */
 function afterSend(s: Spec, b: Broadcast): Result {
 	const hash = s.fault === "ambiguous" ? undefined : b.hash
-	if (s.fault === "read") return { code: "UNCERTAIN", hash }
+	if (s.fault === "read") return { code: s.send === "land" || s.send === "landNoLog" ? "MINED_UNREAD" : "UNCERTAIN", hash }
 	if (s.send === "land") return { code: "RECEIPT", hash: b.hash }
 	if (s.fault !== "none") return { code: "UNCERTAIN", hash }
 	return { code: AFTER_SEND[s.send], hash }

@@ -406,7 +406,7 @@ function NoNotes({ session, none, onDeposit }: { session: Session; none: boolean
 
 function PoolNotes({ session, onDeposit }: { session: Session; onDeposit(): void }) {
 	const { connection, bridge } = useApp()
-	const pool = usePool(session, connection?.accounts ?? [], bridge.submitting)
+	const pool = usePool(session, connection?.accounts ?? [], bridge)
 	if (pool.isPending)
 		return (
 			<Loading status="Reading your pool notes…" paused={pool.isPaused}>
@@ -449,7 +449,7 @@ function PoolNotes({ session, onDeposit }: { session: Session; onDeposit(): void
 
 function PoolTotal({ session }: { session: Session }) {
 	const { source, connection, bridge } = useApp()
-	const notes = usePool(session, connection?.accounts ?? [], bridge.submitting).data?.notes
+	const notes = usePool(session, connection?.accounts ?? [], bridge).data?.notes
 	if (!notes) return null
 	const total = poolNotesView(notes).rows.reduce((sum, r) => sum + r.note.value, 0n)
 	return <Amount value={total} decimals={source.deployment.decimals} symbol={source.deployment.symbol} size="total" />

@@ -10,12 +10,12 @@ import { type Address, type Hash, type Hex, isAddressEqual } from "viem"
 import type { AztecAddress, BridgeRecordView, PoolNoteView } from "./stack-types"
 import type { Refusal } from "./actions"
 import type { BatchPick, BatchRun, BridgedPick, BridgeEvent, Drift, Failure, PickPatch } from "./bridge-machine"
-import { offerFor, RESUBMITS, readyChunk, sameTx } from "./bridge-machine"
+import { offerFor, RESUBMITS, readyChunk } from "./bridge-machine"
 import { claimsPerTx } from "./chunks"
 import { BridgeFailure, claimedOf, codeOf, isUserRejection, isWalletRefusal, NothingSent, type UiCode } from "./errors"
 import { parseAztecAddress } from "./parse"
 import type { Attempt, BatchOutcome, BatchPort, ClaimHooks, Deployment, Proved, Sent, Session, SubmitHooks, Timer } from "./ports"
-import { checkAttempt, type Found, isUnread, type PriorKind, priorAttempt } from "./reconcile"
+import { checkAttempt, type Found, isUnread, type PriorKind, priorAttempt, settlesMined } from "./reconcile"
 import { busyCode, type SendLock } from "./send-lock"
 
 /** The prover hangs without an error on some internal failures; 60 s covers the first use's 21 MB fetch. */
@@ -238,10 +238,17 @@ interface State {
 	seq: number
 	/** Bumped by every Check again, so an older reading of the note never replaces its answer. */
 	looks: number
+	/** The same for a batch pick's Check again, by note: only a note's latest reading places it. */
+	pickLooks: Map<bigint, number>
 	binding: Binding | null
 	active: Set<bigint>
 	/** Notes with a transaction pending at the RPC, from the session's answer or the last reconciliation. */
 	inFlight: ReadonlySet<bigint>
+	/**
+	 * Notes whose transaction went through here, its result unread, with its hash when known. A reconciliation
+	 * that leaves one out holds it still: only a reading that shows what became of it lets it go.
+	 */
+	mined: Map<bigint, Hash | undefined>
 	/**
 	 * Notes the last reconciliation found unconfirmed or still sending. A batch never picks them; a single
 	 * Submit asks the journal instead, so its explicit retry stays open.
@@ -387,9 +394,13 @@ function extraOf(err: unknown): Partial<Failure> {
 
 const CLOSES: ReadonlySet<UiCode> = new Set(["CONSUMED_ELSEWHERE"])
 
-/** Remembers what a code means for the note's next Submit; `null` for a batch's code, which names no one note. */
-function remember(st: State, code: UiCode, note: bigint | null): void {
+/**
+ * Remembers what a code means for the note's next Submit; `null` for a batch's code, which names no one note.
+ * `l1TxHash`: the transaction a `MINED_UNREAD` went through with, when known.
+ */
+function remember(st: State, code: UiCode, note: bigint | null, l1TxHash?: Hash): void {
 	// A transaction that went through holds its note as one still pending does, until a reading shows its bridge.
+	if (code === "MINED_UNREAD" && note !== null) st.mined.set(note, l1TxHash ?? st.mined.get(note))
 	if ((code === "IN_FLIGHT" || code === "MINED_UNREAD") && note !== null) st.inFlight = new Set([...st.inFlight, note])
 	if (CLOSES.has(code) && note !== null) st.closed.set(note, code)
 	// The sponsor's balance is read again by the next preflight, not proved against again on a binding that predates it.
@@ -413,8 +424,9 @@ function outcome(st: State, err: unknown, a: Attempt, run: RunState, note: bigin
 	if (handedOff && isWalletRefusal(err)) return { type: "declined" }
 	// Past the handoff, an error without a code may hide a sent transaction with no hash: UNCERTAIN.
 	const code = codeOf(err) ?? (handedOff ? "UNCERTAIN" : during === "preparing" ? "PROVE_FAILED" : "RPC_FAILED")
-	remember(st, code, note)
-	return failure(code, code === "REVERTED" ? "submitted" : during, extraOf(err))
+	const extra = extraOf(err)
+	remember(st, code, note, extra.l1TxHash)
+	return failure(code, code === "REVERTED" ? "submitted" : during, extra)
 }
 
 function freeze(st: State, input: { note: bigint; amount: bigint; recipient: string }, ctx: LiveContext): Attempt {
@@ -481,6 +493,7 @@ function refusalOf(st: State, input: SubmitInput, ctx: LiveContext): UiCode | nu
 	const n = input.note.commitment
 	const closed = st.closed.get(n)
 	if (closed !== undefined) return closed
+	if (st.mined.has(n)) return "MINED_UNREAD"
 	// As for Send the rest: a claim chunk's answer belongs to the screen this run would replace.
 	if (st.inFlight.has(n) || st.chunk.running) return "IN_FLIGHT"
 	return st.deps.claimRefusal() ?? submitRefusal(input, ctx, st.deps.deployment.chainId)
@@ -493,16 +506,17 @@ const PRIOR_CODES: Record<Exclude<PriorKind, "bridge">, UiCode> = {
 }
 
 /** Holds a note whose transaction went through, its result unread, as one still pending is held. */
-const holdMined = (st: State, note: bigint) => remember(st, "MINED_UNREAD", note)
+const holdMined = (st: State, note: bigint, l1TxHash: Hash | undefined) => remember(st, "MINED_UNREAD", note, l1TxHash)
 
 /** Lets that note go again once a reading shows what became of its transaction. */
 const releaseMined = (st: State, note: bigint) => {
+	st.mined.delete(note)
 	st.inFlight = new Set([...st.inFlight].filter((n) => n !== note))
 }
 
 /** What the journal and the chain show for a note, on screen: a record as it stands, or why nothing may send. */
 function foundEvent(st: State, found: Found, note: bigint): BridgeEvent {
-	if (found.kind === "closed" && isUnread(found.record)) holdMined(st, note)
+	if (found.kind === "closed" && isUnread(found.record)) holdMined(st, note, found.record.l1TxHash)
 	if (found.kind === "bridge" || found.kind === "closed") return { type: "record", record: found.record }
 	const code = PRIOR_CODES[found.kind]
 	remember(st, code, note)
@@ -904,7 +918,7 @@ function closedPick(record: BridgeRecordView, note: bigint): PickPatch {
 
 /** The one way a pick comes to read gone through, its result unread: Check again only, and its note held. */
 function held(st: State, note: bigint, l1TxHash: Hash | undefined, record?: BridgeRecordView): PickPatch {
-	holdMined(st, note)
+	holdMined(st, note, l1TxHash)
 	return { note, state: "unconfirmed", code: "MINED_UNREAD", ...hashOf({ l1TxHash }), ...(record ? { record } : {}) }
 }
 
@@ -942,23 +956,18 @@ const recordOf = (found: Found | null) => (found && "record" in found ? (found.r
  * evidence; a transaction the RPC does not show is no proof it left, since a node behind looks the same.
  */
 function minedEvidence(found: Found, h: Hash | undefined): boolean {
-	if (found.kind === "bridge") return true
-	if (found.kind !== "closed") return false
-	const { step, l1TxHash } = found.record
-	const error = typeof step === "object" ? step.error : null
-	return step === "claimed" || error === "CONSUMED_ELSEWHERE" || (error === "REVERTED" && sameTx(l1TxHash, h))
+	return found.kind === "bridge" || (found.kind === "closed" && settlesMined(found.record, h))
 }
 
 /**
  * A pick held gone through, its result unread, read again (`found` null: the read failed): with evidence it
- * is placed as Check again places it, keeping its hash, and its note goes free; anything else leaves it held,
- * an unread record's hash adopted by a pick without one.
+ * is placed as Check again places it, with that reading's record, and its note goes free; anything else
+ * leaves it held, an unread record's hash adopted by a pick without one.
  */
 function minedPick(st: State, pick: Pick<BatchPick, "note" | "l1TxHash" | "record">, found: Found | null): PickPatch {
 	if (found && minedEvidence(found, pick.l1TxHash)) {
 		releaseMined(st, pick.note)
-		const placed = foundPick(st, found, pick.note)
-		return placed.state === "bridged" || placed.state === "claimed" ? placed : { ...placed, ...hashOf(pick) }
+		return foundPick(st, found, pick.note)
 	}
 	const seen = recordOf(found)
 	return held(st, pick.note, pick.l1TxHash ?? (seen && isUnread(seen) ? seen.l1TxHash : undefined), pick.record)
@@ -1091,7 +1100,9 @@ async function checkPick(
 ): Promise<BridgeRecordView | null> {
 	if (st.active.has(pick.note)) return null
 	const seq = st.seq
-	const stale = () => signal.aborted || st.seq !== seq
+	const look = (st.pickLooks.get(pick.note) ?? 0) + 1
+	st.pickLooks.set(pick.note, look)
+	const stale = () => signal.aborted || st.seq !== seq || st.pickLooks.get(pick.note) !== look
 	try {
 		const found = await checkAttempt(st.deps.session, pick.note, recipient)
 		if (stale()) return null
@@ -1347,9 +1358,11 @@ export function createBridgeDriver(deps: DriverDeps) {
 		deps,
 		seq: 0,
 		looks: 0,
+		pickLooks: new Map(),
 		binding: null,
 		active,
 		inFlight: new Set(),
+		mined: new Map(),
 		unsettled: new Set(),
 		closed: new Map(),
 		claims,
@@ -1397,14 +1410,18 @@ export function createBridgeDriver(deps: DriverDeps) {
 		claimBatch: (picks: readonly BatchPick[], dispatch: Dispatch, signal: AbortSignal) => claimBatch(st, picks, dispatch, signal),
 		/** The notes with a Submit under way here, which reconciliation must not take for unconfirmed. */
 		submitting: (): ReadonlySet<bigint> => new Set(st.active),
+		/** The notes whose transaction went through here, its result unread, each with its hash when known. */
+		wentThrough: (): ReadonlyMap<bigint, Hash | undefined> => new Map(st.mined),
 		/** Whether a claim chunk of this page is out, read now rather than from the screen, which can lag it. */
 		claiming: (): boolean => st.chunk.running,
 		/**
 		 * The last reconciliation: notes pending at the RPC, each refusing a Submit until it leaves the set,
-		 * and notes unconfirmed or still sending, which a batch never picks.
+		 * notes unconfirmed or still sending, which a batch never picks, and notes gone through here that it
+		 * shows the fate of. Every other note gone through here stays held, whatever the reading omits.
 		 */
-		hold: (notes: ReadonlySet<bigint>, unsettled: ReadonlySet<bigint> = new Set()) => {
-			st.inFlight = notes
+		hold: (notes: ReadonlySet<bigint>, unsettled: ReadonlySet<bigint> = new Set(), released: ReadonlySet<bigint> = new Set()) => {
+			for (const n of released) st.mined.delete(n)
+			st.inFlight = new Set([...notes, ...st.mined.keys()])
 			st.unsettled = unsettled
 		},
 	}

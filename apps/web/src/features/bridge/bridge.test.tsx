@@ -564,6 +564,37 @@ describe("the bridge screen", () => {
 		for (const name of ["Send again", "Prove again", "Try again"]) expect(stop.queryByRole("button", { name })).toBeNull()
 	})
 
+	test("a note whose bridge went through stays held on its row through a pool reading that cannot see the transaction", async () => {
+		const hash = `0x${"cd".repeat(32)}` as const
+		const lagging = {
+			id: "lag",
+			nullifier: nullifierOf(NOTE),
+			recipient: ACCOUNTS.aztec,
+			amount: 70n,
+			l1TxHash: hash,
+			step: "submitted" as const,
+		}
+		let sent = false
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith(() => ({
+				submit: async () => {
+					sent = true
+					throw new BridgeFailure("MINED_UNREAD", { l1TxHash: hash })
+				},
+				records: async () => (sent ? [lagging] : []),
+				recover: async () => [],
+				l1TxState: async () => "unknown" as const,
+			})),
+		)
+		await submit(app)
+		await screen.findByRole("alert")
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		await waitFor(() => noteRow(NOTE).getByText(messageOf("MINED_UNREAD")))
+		expect(noteRow(NOTE).getByTestId("pending-tx").textContent).toBe(hash)
+		expect(noteRow(NOTE).queryByRole("button", { name: "Send again" })).toBeNull()
+	})
+
 	test("a mined bridge whose journal was forgotten comes back from the chain for the connected account", async () => {
 		const store = memoryStore()
 		const first = await openBridge(store)

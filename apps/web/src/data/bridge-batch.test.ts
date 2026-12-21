@@ -307,7 +307,7 @@ describe("a bridge of several notes", () => {
 		expect([b().state, b().code, b().l1TxHash, pickActions(b())]).toEqual(unread)
 		const note = (await p.session.notes()).find((n) => n.commitment === B) as PoolNoteView
 		await p.driver.submit({ note, amount: 60n * USDC, recipient: ACCOUNTS.aztec }, p.dispatch, p.signal)
-		expect(p.machine().notices.at(-1)).toEqual({ kind: "refused", code: "IN_FLIGHT" })
+		expect(p.machine().notices.at(-1)).toEqual({ kind: "refused", code: "MINED_UNREAD" })
 	})
 
 	describe("a pick whose transaction went through, unread, moves only on its bridge or on a record of that transaction", () => {
@@ -349,7 +349,7 @@ describe("a bridge of several notes", () => {
 			vi.spyOn(p.session, "submit").mockRejectedValueOnce(new BridgeFailure("MINED_UNREAD", how === "rest" ? { l1TxHash: H } : {}))
 			read()
 			await p.driver.sendRest(p.machine().batch as BatchRun, p.dispatch, p.signal)
-			if (verify === "fail") expect(await submitB(p)).toEqual({ kind: "refused", code: "IN_FLIGHT" })
+			if (verify === "fail") expect(await submitB(p)).toEqual({ kind: "refused", code: "MINED_UNREAD" })
 		}
 		/** What Check again on `of` (B unless named) reads after the run. */
 		type Reading = { records: Verify; recover?: BridgeRecordView[]; tx?: L1TxState; spent?: true; of?: bigint }
@@ -418,7 +418,7 @@ describe("a bridge of several notes", () => {
 				"rest",
 				"fail",
 				{ records: [ofB({ error: "CONSUMED_ELSEWHERE" }, OTHER)] },
-				["closed", "CONSUMED_ELSEWHERE", H, []],
+				["closed", "CONSUMED_ELSEWHERE", undefined, []],
 				null,
 				false,
 			],
@@ -427,7 +427,7 @@ describe("a bridge of several notes", () => {
 				"rest",
 				"fail",
 				{ records: [ofB({ error: "REVERTED" }, H)] },
-				["open", "REVERTED", H, ["send-rest"]],
+				["open", "REVERTED", undefined, ["send-rest"]],
 				null,
 				false,
 			],
@@ -436,7 +436,7 @@ describe("a bridge of several notes", () => {
 				"rest",
 				[ofB({ error: "REVERTED" }, H)],
 				{ records: "fail" },
-				["open", "REVERTED", H, ["send-rest"]],
+				["open", "REVERTED", undefined, ["send-rest"]],
 				null,
 				false,
 			],
@@ -493,7 +493,36 @@ describe("a bridge of several notes", () => {
 			expect([of(B).state, of(B).code, of(B).l1TxHash, actions]).toEqual(pick)
 			expect(p.machine().failure?.code ?? null).toBe(stop)
 			notes.mockRestore()
+			// A later pool reading that cannot see the note changes nothing: the pick's own reading decides.
+			p.driver.hold(new Set(), new Set())
 			expect(await busy(p)).toBe(held)
+		})
+
+		test("a pool reading that leaves a held note out keeps it held, refused as gone through, until a reading releases it", async () => {
+			const p = await page()
+			const records = vi.spyOn(p.session, "records")
+			await start(p, "rest", records, "fail")
+			p.driver.hold(new Set(), new Set())
+			expect([await busy(p), await submitB(p)]).toEqual([true, { kind: "refused", code: "MINED_UNREAD" }])
+			p.driver.hold(new Set(), new Set(), new Set([B]))
+			expect(await busy(p)).toBe(false)
+		})
+
+		test("of two overlapping Check again calls, only the later one's answer places the pick", async () => {
+			const p = await page()
+			const records = vi.spyOn(p.session, "records")
+			await start(p, "rest", records, "fail")
+			vi.spyOn(p.session, "recover").mockResolvedValue([])
+			vi.spyOn(p.session, "l1TxState").mockResolvedValue("unknown")
+			let fail = (_: unknown) => {}
+			records.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)))
+			records.mockResolvedValueOnce([ofB({ error: "REVERTED" }, H)])
+			const b = () => p.picks().find((x) => x.note === B) as BatchPick
+			const older = p.driver.checkPick(b(), ACCOUNTS.aztec, p.dispatch, p.signal)
+			await p.driver.checkPick(b(), ACCOUNTS.aztec, p.dispatch, p.signal)
+			fail(new BridgeFailure("RPC_FAILED"))
+			await older
+			expect([b().state, b().code, p.machine().failure, await busy(p)]).toEqual(["open", "REVERTED", null, false])
 		})
 
 		test("a one-note run replaced as it ends MINED_UNREAD still holds its note, with no reading to place it", async () => {
@@ -508,7 +537,7 @@ describe("a bridge of several notes", () => {
 			const records = vi.spyOn(p.session, "records")
 			await p.driver.sendRest(p.machine().batch as BatchRun, p.dispatch, replaced.signal)
 			expect(records).not.toHaveBeenCalled()
-			expect(await submitB(p)).toEqual({ kind: "refused", code: "IN_FLIGHT" })
+			expect(await submitB(p)).toEqual({ kind: "refused", code: "MINED_UNREAD" })
 		})
 	})
 
