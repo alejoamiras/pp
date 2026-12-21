@@ -12,10 +12,11 @@ name: Nightly
 on:
   schedule:
     - cron: "23 4 * * *"
-  # `edited` covers a pull request retargeted onto oxide; a title or body edit runs the same selection again.
+  # No `edited`: an edit would cancel a run in progress. A pull request retargeted onto oxide, or a changed body,
+  # counts from its next push, or from closing and reopening it.
   pull_request:
     branches: [oxide]
-    types: [opened, reopened, synchronize, ready_for_review, edited]
+    types: [opened, reopened, synchronize, ready_for_review]
   workflow_dispatch:
     inputs:
       ref:
@@ -71,7 +72,7 @@ jobs:
               - '**/.gitattributes'
               - 'package.json'
               - 'packages/*/tsconfig.json'
-              - 'packages/*/bunfig.toml'
+              - '**/bunfig.toml'
               - 'apps/*/tsconfig.json'
               - 'tsconfig.json'
               - 'bun.lock'
@@ -235,6 +236,8 @@ jobs:
             bridge-l1-fuzz-invariant:
               - *base
               - *foundry
+              # gen-remappings resolves the L1 artifacts through bridge-core's dependencies.
+              - 'packages/bridge-core/package.json'
               - 'contracts/bridge/evm/scripts/install-libs.sh'
               - 'packages/bridge-core/scripts/gen-remappings.ts'
               - 'contracts/bridge/evm/scripts/nightly.sh'
@@ -288,6 +291,9 @@ jobs:
               - *base
               - *aztec
               - *foundry
+              # Loading contracts/crates.json reads every crate's manifest, whatever crate the run names.
+              - 'contracts/bridge/aztec/*/Nargo.toml'
+              - 'contracts/bridge/aztec/*/txe-manifest.txt'
               - 'contracts/bridge/evm/scripts/install-libs.sh'
               - 'packages/bridge-core/scripts/gen-remappings.ts'
               - 'packages/bridge-spec/vectors/fresh.ts'
@@ -586,6 +592,8 @@ jobs:
               - *unit
             enclave-reproducible:
               - *base
+              # The build refuses a tree git calls dirty, and a nested .gitignore decides what is untracked.
+              - '**/*/.gitignore'
               - 'enclave/**'
               - 'scripts/enclave/**'
               - 'packages/tee-enclave/src/**'
@@ -631,13 +639,10 @@ jobs:
             printf 'suites=\nrun=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          suites=$(jq -r '[.[] | select(startswith("_") | not)] | join(" ")' <<< "$MATCHED")
-          # A name is a filter key of the workflow under test; one that is not a plain suite name never
-          # reaches the output file, whose lines it could otherwise split.
-          for name in $suites; do
-            [[ $name =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "pick: '$name' is not a suite name" >&2; exit 1; }
-          done
-          if [[ $suites == *$'\n'* ]]; then echo "pick: a suite name holds a newline" >&2; exit 1; fi
+          # A name is a filter key of the workflow under test; each is checked whole, before the join, so one that is
+          # not a plain suite name never reaches the output file, whose lines it could otherwise split.
+          suites=$(jq -r '[.[] | select(startswith("_") | not)]
+            | if all(test("\\A[a-z0-9][a-z0-9-]*\\z")) then join(" ") else error("pick: a filter key is not a suite name") end' <<< "$MATCHED")
           run=false
           [ -z "$suites" ] || run=true
           printf 'suites=%s\nrun=%s\n' "$suites" "$run" >> "$GITHUB_OUTPUT"
