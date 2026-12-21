@@ -736,6 +736,7 @@ describe("the local signer: the host in front of the enclave child process", () 
 
 	it("closes once, however often asked, with a client connected that sends nothing, and leaves no enclave process", async () => {
 		const signer = await startLocalSigner(guardOf({ proven: 7n, roots: new Map() }), LOOPBACK)
+		closers.push(signer.close)
 		expect(signer).not.toHaveProperty("httpUrl")
 		const idle = net.connect(signer.port, "127.0.0.1")
 		await once(idle, "connect")

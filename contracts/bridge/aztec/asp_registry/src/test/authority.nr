@@ -51,7 +51,7 @@ unconstrained fn constructor_rejects_zero_asp_signer() {
 }
 
 // `EthAddress`'s deserialization does not range-check, so the constructor must.
-#[test(should_fail)]
+#[test(should_fail_with = "call to assert_max_bit_size")]
 unconstrained fn constructor_rejects_wide_asp_signer() {
     let mut env = TestEnvironment::new();
     let deployer = env.create_light_account();
