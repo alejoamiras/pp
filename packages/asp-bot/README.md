@@ -130,7 +130,9 @@ the same rule before every post.
 
 With `secrets.aspSigner`, a 32-byte secp256k1 key whose address is `deployment.aspSigner`, the bot signs
 an ASP record v1 (`@pp/bridge-spec/aztec/asp-record`) on its ticks and hands it, with the two lists behind
-its root, to `onSigned`. The enclave accepts a screened request only with such a record, signed by that key
+its root, to `onSigned`. The enclave does not check these records yet: its policy signs no S1 for a
+screened request, and refuses every one. Nothing serves a signed record to a client either. The check is
+written but no policy method calls it: `checkAspRecord` (`@pp/tee-policy/asp`) takes a record signed by that key
 no longer than the registry's window (`deployment.aspWindowSec`) before the request's anchor.
 
 - It signs what the tick itself matched at the selected Ethereum block, at the pinned Aztec block's time:
