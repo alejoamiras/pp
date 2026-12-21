@@ -8,7 +8,6 @@ import { RegistryAbi } from "@aztec-foundation/l1-artifacts/RegistryAbi"
 import { RollupAbi } from "@aztec-foundation/l1-artifacts/RollupAbi"
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
-import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
 import {
 	type Account,
 	type Address,
@@ -24,12 +23,13 @@ import {
 } from "viem"
 import { tokenBridgeHubArtifact } from "../../src/artifacts"
 import { aspRootRegistryArtifact } from "../../src/asp-registry-artifact"
+import { classLockFault } from "../../src/class-lock"
 import { isNotFound } from "../../src/client/attempts"
 import { type ClientTiming, clientTiming, LOCAL_TIMING } from "../../src/client/timing"
 import { PORTAL_FACTORY_ABI } from "../../src/factory-abi"
 import { assertGenerationBindings, rollupEndpointsOf } from "../../src/generation-bindings"
 import { hubBindingAt, hubPortalAt } from "../../src/hub-l2"
-import { artifactClassIds, deriveHub, NO_ASP_REGISTRY } from "../generation"
+import { artifactClassIds, deriveHub, NO_ASP_REGISTRY, registryClassId } from "../generation"
 import { assertV1Hub } from "./v1-hub"
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
@@ -128,10 +128,17 @@ async function checkRollup(c: OpenContext, head: Head): Promise<void> {
 	same("node.rollupVersion", node.rollupVersion, r.rollupVersion)
 }
 
+/** Refuses an instance whose class could still change, as the generation deploy does. */
+async function checkLocked(c: OpenContext, check: string, instance: Hex): Promise<void> {
+	const fault = await classLockFault(c.node, instance)
+	if (fault) throw new OpenRefusedError(check, fault)
+}
+
 /** The hub is salted with its factory and takes the registry and token class as constructor arguments. */
 async function checkHub(c: OpenContext, tokenClassId: string): Promise<void> {
 	same("hub address", (await deriveHub(tokenClassId, c.factory, c.registry)).address.toString(), c.hub)
 	await assertV1Hub(c.node, AztecAddress.fromStringUnsafe(c.hub), tokenBridgeHubArtifact)
+	await checkLocked(c, "hub class lock", c.hub)
 }
 
 async function checkTokens(c: OpenContext, tokenClassId: string): Promise<void> {
@@ -153,14 +160,15 @@ async function readRole(c: OpenContext, name: "admin" | "poster" | "birth_intake
 	return (await c.node.getPublicStorageAt("latest", AztecAddress.fromStringUnsafe(c.registry), slot)).toString()
 }
 
-async function checkRegistry(c: OpenContext): Promise<void> {
+async function checkRegistry(c: OpenContext, registryClassId: string): Promise<void> {
 	const roles = c.expected.registryRoles
 	if (c.registry.toLowerCase() === NO_ASP_REGISTRY) {
 		if (roles) throw new OpenRefusedError("registry", "the zero registry runs no checked spends")
 		return
 	}
 	const deployed = await c.node.getContract(AztecAddress.fromStringUnsafe(c.registry))
-	same("registry class", deployed?.currentContractClassId, (await getContractClassFromArtifact(aspRootRegistryArtifact)).id)
+	same("registry class", deployed?.currentContractClassId, registryClassId)
+	await checkLocked(c, "registry class lock", c.registry)
 	if (!roles) return
 	same("registry.admin", await readRole(c, "admin"), roles.admin)
 	same("registry.poster", await readRole(c, "poster"), roles.poster)
@@ -172,8 +180,9 @@ async function checkRegistry(c: OpenContext): Promise<void> {
  * rollup, its Inbox, Outbox and version, and the node's, all equal to `expected.rollup`; every factory
  * and implementation binding (the implementation is the factory's nonce-1 CREATE), its rollup and
  * enclave registry included, and every portal; the hub address recomputed from its constructor
- * arguments, and its v1 class; each given L2 token's binding, the portal the hub records for it, and its
- * published class; the registry's class and, when given, its roles; no pending owner; and that head
+ * arguments, its v1 class and its class-update lock; each given L2 token's binding, the portal the hub records for
+ * it, and its published class; the registry's class, its class-update lock and, when given, its roles; no pending
+ * owner; and that head
  * still canonical. Every L1 read is at one head's hash.
  * @throws OpenRefusedError, BindingMismatchError or LegacyHubError; a failed read rejects with its own error.
  */
@@ -204,7 +213,7 @@ export async function checkBeforeOpen(c: OpenContext): Promise<void> {
 	const { tokenClassId } = await artifactClassIds()
 	await checkHub(c, tokenClassId)
 	await checkTokens(c, tokenClassId)
-	await checkRegistry(c)
+	await checkRegistry(c, await registryClassId())
 	await checkNoPendingOwner(c, head)
 	if ((await c.l1.getBlock({ blockNumber: head.number })).hash !== head.hash)
 		throw new OpenRefusedError("l1 head", "reorged during the check")

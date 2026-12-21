@@ -110,6 +110,8 @@ export function readCandidate(path: string): ManifestV2 | undefined {
 	return parseManifestV2(JSON.parse(readFileSync(path, "utf8")))
 }
 
+const issuesOf = (error: z.ZodError): string => error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")
+
 function parseEntry(line: string, n: number): DeployStep {
 	let raw: unknown
 	try {
@@ -118,10 +120,7 @@ function parseEntry(line: string, n: number): DeployStep {
 		throw new Error(`deploy journal entry ${n} is not JSON — the journal is the resume authority and must not be hand-edited`)
 	}
 	const parsed = journalLineSchema.safeParse(raw)
-	if (!parsed.success) {
-		const issues = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")
-		throw new Error(`deploy journal entry ${n} is not a valid step — ${issues}`)
-	}
+	if (!parsed.success) throw new Error(`deploy journal entry ${n} is not a valid step — ${issuesOf(parsed.error)}`)
 	return parsed.data.step
 }
 
@@ -177,6 +176,9 @@ export function openDeployJournal(path: string, identity?: DeployIdentity): Depl
 	const journal: DeployJournal = {
 		steps,
 		append(step: DeployStep): void {
+			// The reader refuses whatever this schema refuses, so a step it could not read back is never written.
+			const checked = deployStepSchema.safeParse(step)
+			if (!checked.success) throw new Error(`deploy journal step ${step.kind} is not a valid step — ${issuesOf(checked.error)}`)
 			const fd = openSync(path, "a", 0o600)
 			try {
 				writeSync(fd, `${JSON.stringify({ ts: new Date().toISOString(), step })}\n`)
