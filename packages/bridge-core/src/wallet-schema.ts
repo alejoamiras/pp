@@ -42,7 +42,10 @@ export type WalletRefusal = (typeof WALLET_REFUSALS)[number]
  */
 export const SPEND_WALLET_REFUSALS = [
 	...WALLET_REFUSALS,
-	/** A nullifier the simulation made answers no held note, or the creation witnesses, the request or its outputs could not be built. */
+	/**
+	 * A nullifier the simulation made answers no held note; the link, the chain's tip or the ASP registry could not be
+	 * read; or the creation witnesses, the request or its outputs could not be built.
+	 */
 	"SPEND_NOT_BUILT",
 	/** The wallet's simulation of the payload it built failed. */
 	"SIMULATION_FAILED",

@@ -17,11 +17,12 @@ import { type Address, bytesToHex, getAddress, type Hex, hexToBytes } from "viem
 
 /**
  * What the user is asked to allow: these accounts' keys go, sealed, to this enclave for this operation; a spend also
- * names the exit it makes, its amount a decimal string.
+ * names the exit or the transfer it makes, its amount a decimal string and a transfer's token its address.
  */
 export type ConsentRequest =
 	| { accounts: string[]; tee: Address; operation: "signValidity" }
 	| { accounts: string[]; tee: Address; operation: "sealSpend"; exit: { payee: Address; amount: string; label: Hex } }
+	| { accounts: string[]; tee: Address; operation: "sealSpend"; transfer: { to: Hex; amount: string; token: Hex; label: Hex } }
 
 export interface SealValidityDeps {
 	pin: DeploymentTeePin | null
