@@ -46,6 +46,7 @@ import {
 	byTransaction,
 	type Cosign,
 	type ExitContext,
+	exitCosignerOf,
 	exitMessageHash,
 	exitReads,
 	exitTicketEvents,
@@ -1072,6 +1073,29 @@ describe("settle", () => {
 		expect(writeContract).not.toHaveBeenCalled()
 		state.l1Final = state.head
 		expect([await status(policy, t), await decided(policy, t)]).toEqual(["ready", "ready"])
+	})
+
+	it("makes a ticket wait for a root at L1's finalized header under a co-signer factory's result, then asks it there", async () => {
+		const { c, state, l1, writeContract } = await world()
+		state.posted = true
+		state.postedAt = state.head
+		state.l1Final = state.head - 2n
+		const t = (await exitTickets(c, {}))[0]!
+		const exitId = exitIdOf(t.l2TxHash, t.messageIndexInTx)
+		const cosignTicket = vi.fn(async (_t: ExitTicket, _at: unknown) => ({ checkpointNumber: PROVEN, exitId, signature: SIG }))
+		const made = exitCosignerOf(
+			() => ({ cosignTicket }),
+			async () => ({ deployment: c.deployment, reader: c.reader, node: c.node as never }),
+		)
+		const policy = { ...c, cosigner: await made() }
+		expect(await status(c, t)).toBe("ready")
+		expect([await status(policy, t), await decided(policy, t)]).toEqual(["proving", "proving"])
+		await expect(settle(policy, t, l1)).rejects.toMatchObject({ code: "EXIT_NOT_READY" })
+		expect(cosignTicket).not.toHaveBeenCalled()
+		state.l1Final = state.head
+		await settle(policy, t, l1)
+		expect(cosignTicket.mock.calls).toEqual([[t, { number: state.l1Final, hash: toHex(state.l1Final, { size: 32 }) }]])
+		expect(writeContract).toHaveBeenCalledOnce()
 	})
 
 	it("asks a policy co-signer at the finalized header its readiness was read at, though a lagging replica then answers an older one, and retries one not served", async () => {
