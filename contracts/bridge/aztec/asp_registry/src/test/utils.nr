@@ -4,7 +4,7 @@ use aztec::{
     ephemeral::EphemeralArray,
     oracle::message_processing::get_tx_effects,
     protocol::{
-        address::AztecAddress,
+        address::{AztecAddress, EthAddress},
         constants::{DOM_SEP__EVENT_LOG_TAG, PUBLIC_LOG_HEADER_LENGTH},
         hash::compute_log_tag,
         traits::ToField,
@@ -16,6 +16,8 @@ pub global POOL_ROOT: Field = 0x1001;
 pub global BIRTH_ROOT: Field = 0x2002;
 pub global POOL_SIZE: u32 = 3;
 pub global BIRTH_SIZE: u32 = 2;
+pub global ASP_SIGNER: Field = 0xa5a5;
+pub global ASP_WINDOW: u32 = 900;
 
 pub struct Setup {
     pub env: TestEnvironment,
@@ -34,7 +36,13 @@ pub unconstrained fn setup() -> Setup {
     let intake = env.create_light_account();
     let registry = env.deploy("AspRootRegistry").with_public_initializer(
         admin,
-        AspRootRegistry::interface().constructor(admin, poster, intake),
+        AspRootRegistry::interface().constructor(
+            admin,
+            poster,
+            intake,
+            EthAddress::from_field(ASP_SIGNER),
+            ASP_WINDOW,
+        ),
     );
     let t0 = env.last_block_timestamp() + 100_000;
     Setup { env, admin, poster, intake, registry, t0 }

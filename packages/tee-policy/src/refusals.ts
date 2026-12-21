@@ -50,6 +50,11 @@ export const LINK_REFUSALS = [
 	/** The hub's preimage does not derive `core.hub`, or its second argument is no L1 address. */
 	"S1_LINK_HUB",
 	/**
+	 * The registry's preimage does not derive the registry the hub names, or its ASP key is no non-zero L1 address or
+	 * its window no non-zero u32: the values its constructor refuses.
+	 */
+	"S1_LINK_REGISTRY",
+	/**
 	 * No `register` message from the hub's factory, naming `core.portal`, is in the anchor's L1→L2 tree, or a metadata
 	 * word is wider than the 31 bytes the factory writes.
 	 */

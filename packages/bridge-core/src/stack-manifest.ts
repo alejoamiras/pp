@@ -11,6 +11,12 @@ import { DEBUG_MODE_PCR0_HASH } from "./tee-hashes.ts"
 
 /** The chain id every local stack's L1 answers; only it, over a loopback URL, may run mocks and well-known keys. */
 export const LOCAL_CHAIN_ID = 31337
+/**
+ * The local stacks' ASP key, by address (`LOCAL_ASP` in `scripts/sandbox`; a test pins the two). Its private key is
+ * public, so off chain 31337 a registry that takes it accepts roots anyone signs.
+ */
+export const LOCAL_ASP_SIGNER = "0x74738a7d6220ed1c5e3a5f0cda22dae524d710fc"
+const PUBLIC_ASP_KEY = `the local stacks' ASP key, whose private key is public, signs on chain ${LOCAL_CHAIN_ID} only`
 const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["127.0.0.1", "localhost", "[::1]"])
 
 /** Whether `url` parses and names a loopback host (`URL` keeps an IPv6 host's brackets). Reads nothing. */
@@ -36,6 +42,26 @@ const word = z
 	.string()
 	.regex(/^0x[0-9a-fA-F]{64}$/, "expected a 32-byte 0x hex word")
 	.transform((w) => w as Hex)
+/**
+ * The ASP registry's constructor arguments as deployed, which its address commits to; its poster and intake rotate
+ * later, these never do. The ASP key and window come together, and a record written before the registry took them
+ * has neither; its constructor refuses a zero key and a zero window.
+ */
+const registryArgsSchema = z
+	.object({
+		admin: aztecAddress,
+		poster: aztecAddress,
+		birthIntake: aztecAddress,
+		aspSigner: evmAddress.refine((a) => BigInt(a) !== 0n, "expected a non-zero address").optional(),
+		aspWindowSec: z
+			.number()
+			.int()
+			.min(1)
+			.max(2 ** 32 - 1)
+			.optional(),
+	})
+	.strict()
+	.refine((r) => (r.aspSigner === undefined) === (r.aspWindowSec === undefined), "expected the ASP key and window together")
 const decimalBigint = z
 	.string()
 	.regex(/^(0|[1-9][0-9]*)$/, "expected a non-negative decimal string")
@@ -84,11 +110,8 @@ const bridgeSchema = z
 		hub: aztecAddress,
 		token: aztecAddress,
 		registry: aztecAddress,
-		/**
-		 * The ASP registry's constructor arguments as deployed, which its address commits to; its poster and intake rotate
-		 * later, these never do. Absent in a manifest written before they were recorded, or without a registry.
-		 */
-		registryArgs: z.object({ admin: aztecAddress, poster: aztecAddress, birthIntake: aztecAddress }).strict().optional(),
+		/** Absent in a manifest written before they were recorded, or without a registry. */
+		registryArgs: registryArgsSchema.optional(),
 		deployBlock: decimalBigint,
 		/** The token's decimals and its name and symbol words as the factory registered them; `token` commits to all three. */
 		decimals: z.number().int().min(0).max(255),
@@ -159,6 +182,8 @@ export const stackManifestSchema = z
 	.superRefine((m, ctx) => {
 		if (m.bridge?.signer && m.chainId !== LOCAL_CHAIN_ID)
 			ctx.addIssue({ code: "custom", path: ["bridge", "signer"], message: `a local signer serves chain ${LOCAL_CHAIN_ID} only` })
+		if (m.chainId !== LOCAL_CHAIN_ID && m.bridge?.registryArgs?.aspSigner?.toLowerCase() === LOCAL_ASP_SIGNER)
+			ctx.addIssue({ code: "custom", path: ["bridge", "registryArgs", "aspSigner"], message: PUBLIC_ASP_KEY })
 		if (m.chainId !== LOCAL_CHAIN_ID) return
 		for (const { path, url } of urlsOf(m)) {
 			// The field's own check already reported a URL that does not parse.

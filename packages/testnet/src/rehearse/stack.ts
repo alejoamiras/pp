@@ -24,7 +24,7 @@ import { getFeeJuiceBalance } from "@aztec-labs/aztec.js/utils"
 import { isBotUserAgent } from "@pp/asp-bot/standalone"
 import { parseStackManifest, sponsoredFpcAddress } from "@pp/bridge-core"
 import { account, device } from "@pp/bridge-core/account"
-import { withBlockHeartbeat } from "@pp/bridge-core/sandbox"
+import { LOCAL_ASP, withBlockHeartbeat } from "@pp/bridge-core/sandbox"
 import { claimPort, releaseNamed } from "@pp/run-isolation/ports"
 import { CleanupStack, killGroup, type OwnedChild } from "@pp/run-isolation/process"
 import { createPublicClient, type Hex, http, parseAbi, toHex } from "viem"
@@ -450,7 +450,8 @@ export async function stackRehearsal(manifestPath: string, log: (line: string) =
 		})
 		const record: AspRecord = { front, marks: [], named }
 		asp = record
-		writeScratch(s, { ...loadScratch(s), expected: expectedOf(named, AMOUNTS) })
+		// The owner sets a testnet registry's ASP key and window; a rehearsal on the stack takes the stack's own.
+		writeScratch(s, { ...loadScratch(s), expected: { ...expectedOf(named, AMOUNTS), ...LOCAL_ASP } })
 		mark("deploy")
 		const factory = await step("deploy, verify-deployment", () => deployBridge(s))
 		mark("bot 1")

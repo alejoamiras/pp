@@ -15,7 +15,7 @@ import { assertDeployable, GuardError, readKeys, teeRegistryFor } from "../guard
 import { RUN_KEYS } from "../keys"
 import { checkOperator } from "../operator"
 import { BRIDGE_FIELDS } from "../schema"
-import { cliArgs, guarded, main, report, runDir, sendLogPath, writeCandidate } from "./common"
+import { cliArgs, guardedFile, guardedOnChain, main, report, runDir, sendLogPath, writeCandidate } from "./common"
 import { l1Chain, sendPathOf } from "./wallet"
 
 /** The L2 deploy and send waits on a public network, where proving and checkpoints take minutes. */
@@ -23,9 +23,11 @@ const L2_WAIT_SEC = 600
 
 await main(async () => {
 	const { file, mode } = cliArgs(process.argv.slice(2), {})
-	const { d, l1 } = await guarded(file, mode, ["expected", "pool"], true)
+	const checked = guardedFile(file, mode, ["expected", "pool"], true)
+	// The file alone decides these, so they refuse before any chain read.
+	const asp = assertDeployable(checked)
+	const { d, l1 } = await guardedOnChain(checked, mode, true)
 	await checkOperator(l1, d)
-	assertDeployable(d)
 	const mismatch = deployBuildMismatch(mode, process.env)
 	if (mismatch) throw new GuardError("build", `the forge build is not the committed one: ${mismatch}`)
 	const teeRegistry = await teeRegistryFor(mode, l1)
@@ -48,7 +50,7 @@ await main(async () => {
 		pool: { poolVault: d.pool.poolVault, asset: d.pool.asset },
 		deployerKey,
 		guardian: d.expected.guardian,
-		registry: { poster: d.expected.botPoster, birthIntake: d.expected.birthIntake },
+		registry: { poster: d.expected.botPoster, birthIntake: d.expected.birthIntake, ...asp },
 		teeRegistry,
 		dataDir,
 		l2Deployer: { secret: l2Secret, salt: SANDBOX_ACTOR_SALT },

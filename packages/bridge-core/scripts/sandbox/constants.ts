@@ -1,7 +1,8 @@
 /** Fixed values of the sandbox network the harness deploys onto. None is a credential. */
+import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { GasFees } from "@aztec-labs/stdlib/gas"
-import { type Address, defineChain, type Hex } from "viem"
-import { mnemonicToAccount } from "viem/accounts"
+import { type Address, defineChain, type Hex, keccak256, stringToHex } from "viem"
+import { mnemonicToAccount, privateKeyToAddress } from "viem/accounts"
 
 export const CHAIN_ID = 31337
 export const ZERO_L1 = "0x0000000000000000000000000000000000000000" as Address
@@ -51,3 +52,13 @@ export const sandboxChain = (rpcUrl: string) =>
 	})
 
 export const lc = (v: string) => v.toLowerCase() as Address
+
+/**
+ * The ASP key a local network's registries are deployed with, by address, and their window. The key is public and
+ * deterministic, as nothing it signs leaves a local network; 900 s exceeds the bot's default sign cadence, inclusion
+ * margin and checkpoint lag (660 s).
+ */
+export const LOCAL_ASP = { aspSigner: lc(privateKeyToAddress(keccak256(stringToHex("pp.local.asp-key.v1")))), aspWindowSec: 900 }
+
+/** `LOCAL_ASP` as the registry constructor's last two arguments. */
+export const localAspArgs = (): [EthAddress, number] => [EthAddress.fromString(LOCAL_ASP.aspSigner), LOCAL_ASP.aspWindowSec]

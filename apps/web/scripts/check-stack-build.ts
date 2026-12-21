@@ -81,7 +81,7 @@ const SEALING_MANIFEST = {
 		teeRegistry: A20("0d"),
 		pcr0Hash: A32("0e"),
 		teeL2Recipient: A32("1f"),
-		registryArgs: { admin: A32("1a"), poster: A32("1b"), birthIntake: A32("1c") },
+		registryArgs: { admin: A32("1a"), poster: A32("1b"), birthIntake: A32("1c"), aspSigner: A20("1e"), aspWindowSec: 900 },
 		signer: { url: "http://127.0.0.1:18900" },
 	},
 }
