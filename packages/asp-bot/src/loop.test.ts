@@ -1,7 +1,7 @@
 import { parseSignedAspLists } from "@pp/bridge-core/asp-record"
 import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
 import { MAX_OBSERVATION_LAG, parseAspSnapshot, type RootRecord } from "@pp/label-paths"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import type { L1Block, PostArgs } from "./decide"
 import { NO_BIRTHS } from "./births/reader"
 import { fixed } from "./error-text"
@@ -2196,12 +2196,35 @@ describe("record signing (D7 timed)", () => {
 		})
 	})
 
+	// Fails if the signature waits for the birth scan while the registry's births are in hand without it: a scan that
+	// outlasts the window's margin then costs the tick its signature.
+	it("signs before the birth scan when it holds the registry's births, and keeps that signature when the scan fails", async () => {
+		const t = signing()
+		const served = () => parseSignedAspLists(JSON.parse(t.route("/v1/records/latest").body))
+		let fail: (e: unknown) => void = () => {}
+		t.ports.birthLeaves = () =>
+			new Promise((_, reject) => {
+				fail = reject
+			})
+		const tick = t.bot.tick()
+		await vi.waitFor(() => expect(t.signed).toHaveLength(1))
+		expect(served()).toEqual(t.signed[0])
+		// The failed scan fails the tick at the births step, as it would have, and posts nothing.
+		fail(new Error("down"))
+		expect(await tick).toEqual({ post: false, reason: "error" })
+		expect(t.lines.filter((l) => l.event === "tick_failed").map((l) => l.step)).toEqual(["births"])
+		expect([t.posts(), t.signed.length]).toEqual([0, 1])
+		expect(served()).toEqual(t.signed[0])
+	})
+
 	it("signs nothing once teardown has begun", async () => {
 		let stop = false
 		const t = signing(0n, () => stop)
-		t.ports.birthLeaves = async () => {
+		// Before the signature, which no longer waits for the birth scan when the registry's births are in hand.
+		const ceiling = t.ports.l1PublishBlock
+		t.ports.l1PublishBlock = async (tip) => {
 			stop = true
-			return { leaves: [], counts: NO_BIRTHS }
+			return ceiling(tip)
 		}
 		await t.bot.tick()
 		expect(t.signed).toEqual([])
