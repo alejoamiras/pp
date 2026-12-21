@@ -1,6 +1,7 @@
 name: Bridge contracts
 
-# PR gate for the any-ERC-20 bridge contracts (contracts/bridge/**).
+# PR gate for the any-ERC-20 bridge contracts (contracts/bridge/**): the L1 and network suites in
+# `_bridge-contracts.yml`, the Noir suites in `_bridge-noir.yml`, each started by a filter of its own.
 #
 # NO `branches:` filter, deliberately — see the long note in pr-quick.yml. That key filters
 # on the PR's BASE, so a stacked arc targeting its parent branch would get zero CI.
@@ -31,7 +32,8 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      contracts: ${{ steps.override.outputs.full || steps.filter.outputs.contracts }}
+      contracts: ${{ steps.override.outputs.full || steps.filter.outputs.contracts == 'true' || steps.filter.outputs.pins == 'true' || steps.known.outputs.unknown == 'true' }}
+      noir: ${{ steps.override.outputs.full || steps.filter.outputs.noir == 'true' || steps.known.outputs.unknown == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,16 +48,19 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
           # The pushed branch too, so every push compares with its own `before`. Pull requests ignore it.
           base: ${{ github.ref }}
-          # Positive-only, no `!` negations — the dorny `some`-quantifier footgun. Whole-package for
-          # the contracts and for bridge-core (its scripts ARE the sandbox harness); vitest.base.ts
-          # and scripts/shard-plan.ts, which its vitest configs import. The npm packages bridge-core imports move with
-          # bun.lock.
+          # A file matches a filter when one of its patterns names it and none of its `!` patterns does.
+          # `contracts`: whole-package for the contracts and for bridge-core (its scripts ARE the
+          # sandbox harness); vitest.base.ts and scripts/shard-plan.ts, which its vitest configs import.
+          # The npm packages bridge-core imports move with bun.lock. No job it starts runs a workspace's unit
+          # test file but the forge job's pin tests (`pins`), or bridge-core's stack suites.
+          # `noir`: the crates, their manifest and its reader, and the scripts the Noir jobs run.
           # Pinned by scripts/ci-cd/behavior-gating.test.ts.
+          predicate-quantifier: some-with-excludes
           filters: |
             contracts:
+              # Every checkout applies these, wherever they sit.
+              - '**/.gitattributes'
               - 'contracts/bridge/**'
-              - 'contracts/crates.json'
-              - 'scripts/ci-cd/crates.ts'
               - 'packages/bridge-core/**'
               - 'packages/run-isolation/src/**'
               - 'packages/run-isolation/package.json'
@@ -100,7 +105,10 @@ jobs:
               - 'packages/asp-bot/src/**'
               - 'packages/asp-bot/package.json'
               - 'packages/pp-env/toolchain.json'
+              - 'packages/pp-env/types/**'
               - 'packages/pp-env/package.json'
+              # The image measurement the TEE deploy plan's pin test reads.
+              - 'enclave/measurements.json'
               - 'packages/testnet/vitest.config.ts'
               - 'packages/testnet/package.json'
               - 'vitest.base.ts'
@@ -111,10 +119,86 @@ jobs:
               - 'patches/**'
               - '.github/workflows/bridge-contracts.yml'
               - '.github/workflows/_bridge-contracts.yml'
-              - '.github/actions/nargo-cache/**'
               - '.github/actions/setup-aztec/**'
               - '.github/actions/setup-bun/**'
               - '.github/actions/setup-foundry/**'
+              # The mock enclave the local signer starts by path.
+              - 'packages/tee-enclave/src/**'
+              - 'packages/tee-enclave/package.json'
+              # Bun and Vite read the tsconfig.json nearest each file they load, and Bun the bunfig.toml where it runs.
+              - 'packages/*/tsconfig.json'
+              - 'packages/*/bunfig.toml'
+              - 'tsconfig.json'
+              - '!packages/*/src/**/*.test.ts'
+              - '!packages/*/src/**/*.test.tsx'
+              - '!packages/*/scripts/**/*.test.ts'
+              - '!packages/*/test/unit/**/*.test.ts'
+              - '!apps/*/src/**/*.test.ts'
+              - '!apps/*/src/**/*.test.tsx'
+              - '!apps/*/scripts/**/*.test.ts'
+              - '!packages/bridge-core/test/integration/stack/**/*.stack.test.ts'
+              - '!packages/bridge-core/test/integration/stack/**/*.recovery.test.ts'
+              - '!packages/bridge-core/vitest.stack.config.ts'
+              - '!packages/bridge-core/vitest.recovery.config.ts'
+            # The unit test files the forge job runs against its artifacts: vitest takes each name it is given as a
+            # case-blind substring of the path below the package.
+            pins:
+              - 'packages/bridge-core/**/*[fF][aA][cC][tT][oO][rR][yY]-[aA][bB][iI]*'
+              - 'packages/bridge-core/**/*[fF][aA][cC][tT][oO][rR][yY]-[aA][bB][iI]*/**'
+              - 'packages/bridge-core/**/*[tT][eE][eE]-[pP][iI][nN]*'
+              - 'packages/bridge-core/**/*[tT][eE][eE]-[pP][iI][nN]*/**'
+              - 'packages/testnet/**/*[sS][rR][cC]/[cC][rR][eE][aA][tT][iI][oO][nN].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/testnet/**/*[sS][rR][cC]/[cC][rR][eE][aA][tT][iI][oO][nN].[tT][eE][sS][tT].[tT][sS]*/**'
+              - 'packages/testnet/**/*[sS][rR][cC]/[cC][lL][iI]-[dD][eE][pP][lL][oO][yY].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/testnet/**/*[sS][rR][cC]/[cC][lL][iI]-[dD][eE][pP][lL][oO][yY].[tT][eE][sS][tT].[tT][sS]*/**'
+              - 'packages/testnet/**/*[sS][rR][cC]/[tT][eE][eE]-[dD][eE][pP][lL][oO][yY].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/testnet/**/*[sS][rR][cC]/[tT][eE][eE]-[dD][eE][pP][lL][oO][yY].[tT][eE][sS][tT].[tT][sS]*/**'
+            noir:
+              # Every checkout applies these, wherever they sit.
+              - '**/.gitattributes'
+              - 'contracts/bridge/aztec/**'
+              - 'contracts/crates.json'
+              - 'scripts/ci-cd/crates.ts'
+              # compile.sh's parity check, and the aztec pin setup-aztec and the toolchain reader take.
+              - 'packages/bridge-core/scripts/noir-artifact-parity.ts'
+              - 'packages/bridge-core/package.json'
+              - 'packages/run-isolation/src/**'
+              - 'packages/run-isolation/package.json'
+              # The Noir vector mutation, and the gate and fixture checks of the token's committed bench.
+              - 'packages/bridge-spec/**'
+              - 'packages/labelled-token/scripts/gates.ts'
+              - 'packages/labelled-token/scripts/fixtures.ts'
+              - 'packages/labelled-token/bench/**'
+              - 'packages/labelled-token/package.json'
+              - 'vitest.base.ts'
+              - 'package.json'
+              - 'bun.lock'
+              - 'bunfig.toml'
+              - 'patches/**'
+              - '.github/workflows/bridge-contracts.yml'
+              - '.github/workflows/_bridge-noir.yml'
+              - '.github/actions/nargo-cache/**'
+              - '.github/actions/setup-aztec/**'
+              - '.github/actions/setup-bun/**'
+              # Bun and Vite read the tsconfig.json nearest each file they load, and Bun the bunfig.toml where it runs.
+              - 'packages/*/tsconfig.json'
+              - 'packages/*/bunfig.toml'
+              - 'tsconfig.json'
+              - '!packages/*/src/**/*.test.ts'
+              - '!packages/*/src/**/*.test.tsx'
+              - '!packages/*/scripts/**/*.test.ts'
+              - '!packages/*/test/unit/**/*.test.ts'
+              - '!apps/*/src/**/*.test.ts'
+              - '!apps/*/src/**/*.test.tsx'
+              - '!apps/*/scripts/**/*.test.ts'
+      # A changed file no filter of any workflow names starts every gate. Shared by every PR workflow.
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: known
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.ref }}
+          base: ${{ github.ref }}
+          predicate-quantifier: some-with-excludes
+          filters: .github/known-paths.yml
       - name: Override for manual dispatch
         if: github.event_name == 'workflow_dispatch'
         id: override
@@ -126,10 +210,16 @@ jobs:
     if: needs.changes.outputs.contracts == 'true'
     uses: ./.github/workflows/_bridge-contracts.yml
 
+  noir:
+    name: Noir
+    needs: changes
+    if: needs.changes.outputs.noir == 'true'
+    uses: ./.github/workflows/_bridge-noir.yml
+
   status:
     name: bridge-contracts-status
     if: always()
-    needs: [changes, suites]
+    needs: [changes, suites, noir]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -141,4 +231,8 @@ jobs:
       - name: Aggregate results
         # The exact state machine lives in a script with its own truth-table test; an empty filter
         # verdict is an error there, never a skip.
-        run: bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.contracts }}" "${{ needs.suites.result }}"
+        run: |
+          fail=0
+          bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.contracts }}" "${{ needs.suites.result }}" || fail=1
+          bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.noir }}" "${{ needs.noir.result }}" || fail=1
+          exit "$fail"
