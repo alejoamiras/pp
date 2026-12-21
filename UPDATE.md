@@ -78,6 +78,13 @@ lockfile and in the TXE server's. The hub's class ids depend on these inputs.
 - **Noir wasm dedupe**: the test wallet's `packages/e2e-kit/test-wallet/vite.config.mts` dedupes
   `@aztec-foundation/noir-noirc_abi` and `@aztec-foundation/noir-acvm_js`; without it `initAbi()` and
   `abiEncode()` land in different module scopes and the wasm instance never resolves.
+- **Test harness reads of wallet internals.** `packages/bridge-core/test/integration/wallet-internals.ts`
+  (and its copy, `packages/labelled-token/test/net/internals.ts`) uses protected members of aztec.js's
+  `BaseWallet`: the node a send reaches, `pxe.proveTx` and the fee completion. `rediscovered` in
+  `packages/bridge-core/test/integration/stack/support/policy-kit.ts` reads a restored wallet's notes
+  through the PXE's debug API (`pxe.debug.getNotes` and `NoteDao`'s fields), which no product path
+  has. Re-check both against the new version; the hub and stack suites and the nightly
+  `policy-recovery` suite are their only canaries.
 - **Hub ↔ factory, a circular binding deployed as one unit.** The hub's address is salted with the
   factory's (`salt = Fr(factory)`) and the factory's constructor takes the hub.
   `packages/bridge-core/scripts/generation.ts` predicts the factory from the deployer's pending nonce
