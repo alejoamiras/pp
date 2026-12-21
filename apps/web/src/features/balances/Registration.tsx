@@ -3,7 +3,7 @@
  * in for the note list: senders cannot encrypt to the owner, or its spends have no keystore leaf.
  * Notes this client already found under its own viewing key still count in the total above it.
  */
-import { type Query, QueryObserver, useIsMutating, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useIsMutating, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
 import { type ReactNode, useCallback } from "react"
 import { isAddressEqual } from "viem"
 import { useApp, usePageMessage } from "../../app/context"
@@ -132,11 +132,10 @@ const runKey = (session: Session) => [REGISTRATION_KEY, "run", session.owner]
 const stepKey = (session: Session) => [REGISTRATION_KEY, session.owner]
 
 /**
- * Filled in as the run goes: `query`, the gate's query of the step when the run started, and `hold`, which ends the
- * run's observation of it; `decided`, the start number of
- * its last read of the step, the one behind its answer; `after`, the last read of the step started by its settle.
+ * Filled in as the run goes: `decided`, the start number of its last read of the step, the one behind its answer;
+ * `after`, the last read of the step started by its settle.
  */
-type RunReads = { query?: Query; hold?: () => void; decided?: number; after?: number }
+type RunReads = { decided?: number; after?: number }
 
 /** Numbers each read of the step as it starts, the page's and its runs' alike, so answers can be ordered by it. */
 let readsStarted = 0
@@ -172,6 +171,14 @@ function answerOf(result: RegisterResult | undefined): Answer | null {
 	return result && REFUSALS.has(result.code) ? { status: "refused", code: result.code } : null
 }
 
+/** The page's last run's conclusive answer, numbered as the run's read behind it started. */
+function useRunAnswer(session: Session): Read | undefined {
+	const last = useMutationState({ filters: { mutationKey: runKey(session) }, select: (m) => m.state }).at(-1)
+	const answer = last?.status === "success" ? answerOf(last.data as RegisterResult) : null
+	const decided = (last?.variables as RunReads | undefined)?.decided
+	return answer && decided !== undefined ? { ...answer, seq: decided } : undefined
+}
+
 /**
  * The run lives in the page's mutation cache, not in this step: leaving Balances while the wallet holds
  * a call keeps Register blocked when it shows again, and keeps the run's outcome. `read`: the start number of the
@@ -183,29 +190,13 @@ function useRegisterRun(session: Session, read: number) {
 	const mutationKey = runKey(session)
 	const run = useMutation({
 		mutationKey,
-		// From the click, before a run offline waits for the network: observed, never fetched, while the run is out, so
-		// leaving Balances then cannot end the query it answers into.
-		onMutate: (reads: RunReads) => {
-			reads.query = client.getQueryCache().find({ queryKey: stepKey(session), exact: true })
-			if (reads.query) reads.hold = new QueryObserver(client, { ...stepQuery(session), enabled: false }).subscribe(() => {})
-		},
 		mutationFn: (reads: RunReads) =>
 			registerOwner({ session: numbered(session, reads), live: live.walletContext, chainId: source.deployment.chainId }),
-		onSettled: (data, _error, reads) => {
+		onSettled: (_data, _error, reads) => {
 			reads.after = readsStarted
 			// Drops every read of the step still out, one left behind on another page included, so the refresh reads anew:
 			// a refetch would join a first read still out, and an inactive query's read lands on its own.
 			void client.cancelQueries({ queryKey: stepKey(session) })
-			const answer = answerOf(data)
-			// Only to the query the run read for: a sign-out drops it, and the query after holds only its own reads.
-			const same =
-				reads.query !== undefined && client.getQueryCache().find({ queryKey: stepKey(session), exact: true }) === reads.query
-			// The run's variables outlive it; they must not keep a query a sign-out dropped.
-			reads.query = undefined
-			if (answer && same && reads.decided !== undefined)
-				client.setQueryData<Read>(stepKey(session), { ...answer, seq: reads.decided })
-			reads.hold?.()
-			reads.hold = undefined
 			refresh()
 		},
 		// The outcome outlives every observer until a reload: once registered, the step that observed it is gone.
@@ -327,12 +318,10 @@ type Answer = RegistrationStep | { status: "refused"; code: UiCode }
 /** An answer numbered as its read started, a run's own answer as the run's read behind it started. */
 type Read = Answer & { seq: number }
 
-const seqOf = (data: unknown): number => (data as Read | undefined)?.seq ?? -1
+/** The start number of each failed read of the step, by its error. */
+const failedAt = new WeakMap<object, number>()
 
-/** No answer replaces one from a read that started later, whether a read lands or a run publishes its own. */
-const keepNewer = (prev: unknown, next: unknown): unknown => (seqOf(prev) > seqOf(next) ? prev : next)
-
-/** The gate's query of the step. A run observes it with these options too, since an observer sets the query's own. */
+/** The gate's query of the step. */
 const stepQuery = (session: Session) => ({
 	queryKey: stepKey(session),
 	queryFn: (): Promise<Read> => {
@@ -342,25 +331,30 @@ const stepQuery = (session: Session) => ({
 			(err: unknown) => {
 				const code = codeOf(err)
 				if (code !== null && REFUSALS.has(code)) return { status: "refused", code, seq }
+				if (typeof err === "object" && err !== null) failedAt.set(err, seq)
 				throw err
 			},
 		)
 	},
-	structuralSharing: keepNewer,
 })
 
 /** `children` once the owner is registered; until then, the step that registers it. */
 export function RegistrationGate({ session, children }: { session: Session; children: ReactNode }) {
 	const step = useQuery(stepQuery(session))
+	const run = useRunAnswer(session)
 	const check = useCallback(() => void step.refetch(), [step.refetch])
 	if (step.isPending) return <Callout tone="wait" busy role="status" title="Checking your pool registration…" />
-	// A failed read keeps the answer that stood: the step and its run's stop, or a refusal.
-	const readFailed = step.isError ? (codeOf(step.error) ?? "RPC_FAILED") : null
+	const error = step.isError ? (codeOf(step.error) ?? "RPC_FAILED") : null
 	if (step.data === undefined)
-		return <Unread session={session} code={readFailed ?? "RPC_FAILED"} refused={false} again={null} onCheck={check} />
-	if (step.data.status === "refused") return <Unread session={session} code={step.data.code} refused again={readFailed} onCheck={check} />
-	if (step.data.status === "registered") return children
-	return <RegisterStep session={session} next={step.data.call.function} read={step.data.seq} readFailed={readFailed} onCheck={check} />
+		return <Unread session={session} code={error ?? "RPC_FAILED"} refused={false} again={null} onCheck={check} />
+	// Weighed only against a read that landed: every read since a sign-out started after a run's read from before it.
+	const answer = run && run.seq > step.data.seq ? run : step.data
+	// A failed read keeps the answer that stood beside it, and is said only when it started after that answer's read.
+	const failed = typeof step.error === "object" && step.error !== null ? failedAt.get(step.error) : undefined
+	const readFailed = error !== null && (failed ?? Number.POSITIVE_INFINITY) > answer.seq ? error : null
+	if (answer.status === "refused") return <Unread session={session} code={answer.code} refused again={readFailed} onCheck={check} />
+	if (answer.status === "registered") return children
+	return <RegisterStep session={session} next={answer.call.function} read={answer.seq} readFailed={readFailed} onCheck={check} />
 }
 
 /**

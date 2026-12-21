@@ -702,6 +702,49 @@ describe("the pool registration step", () => {
 		expect(screen.queryByText("Notes by label")).toBeNull()
 	})
 
+	// Fails if a run's answer older than the step on screen clears a later read's failure: a cache write the newer
+	// answer outranks still counts as a read that landed.
+	test("a run's answer from before the read on screen leaves a later read's failure said", async () => {
+		const { user, script, answer } = scriptedReads()
+		answer()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		const run = held({ status: "registered" })
+		script.push(run.read, () => Promise.reject(new BridgeFailure("KEYS_REGISTERED_ELSEWHERE")))
+		await user.click(registerButton())
+		await waitFor(() => expect(script).toHaveLength(1))
+		refocus()
+		await screen.findByText(REFUSED)
+		const fail = () => Promise.reject(new BridgeFailure("RPC_FAILED"))
+		script.push(fail, fail)
+		refocus()
+		await screen.findByText(/^Reading your registration again failed\./, {}, { timeout: READ_RETRY_WAIT })
+		script.push(never)
+		act(() => run.land())
+		await waitFor(() => expect(script).toHaveLength(0))
+		await settled()
+		screen.getByText(REFUSED)
+		screen.getByText(/^Reading your registration again failed\./)
+	})
+
+	// Fails if a read that failed before a run's own read is said beside the run's answer, as if it came after it.
+	test("a read's failure from before a run's own read is not said beside the run's answer", async () => {
+		const { user, script, answer, net } = scriptedReads()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		await user.click(registerButton())
+		await waitFor(() => expect(net.asked).toBe(1))
+		const fail = () => Promise.reject(new BridgeFailure("RPC_FAILED"))
+		script.push(fail, fail)
+		refocus()
+		await screen.findByText(/^Reading your registration again failed\./, {}, { timeout: READ_RETRY_WAIT })
+		script.push(() => Promise.reject(new BridgeFailure("KEYS_REGISTERED_ELSEWHERE")), never)
+		answer()
+		await screen.findByText(REFUSED)
+		await settled()
+		expect(screen.queryByText(/^Reading your registration again failed/)).toBeNull()
+	})
+
 	test("a keystore refusal after an earlier run of this page sent a call says nothing of what was sent", async () => {
 		const { user, control } = unregistered()
 		await clickSignIn(user)
