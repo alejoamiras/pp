@@ -358,15 +358,18 @@ export const effectsOf = (p: Tx["data"]): SimulatedEffects => ({
 	l2ToL1Msgs: p.getNonEmptyL2ToL1Msgs(),
 })
 
+/** A ragequit of `notes` held by `holder`: one exit message to `payee` per part, in order. */
+type RagequitOf = { holder: Account; notes: readonly StoredNote[]; payee: Address; parts: readonly RagequitPart[] }
+
+const ragequitExits = (payee: Address, parts: readonly RagequitPart[]): ExitEntry[] =>
+	parts.map((p) => ({ kind: "ragequit", payee, parts: [{ label: new Fr(p.label), amount: p.amount }] }))
+
 /**
  * The request for the S1 of one sponsored transaction from `holder` that ragequits each of `parts` to `payee`, in order,
  * funded from `notes`, as simulated; and what sending it needs. The builder runs the policy on it, so the request is one
  * the policy signs.
  */
-export async function ragequitRequestOf(
-	k: Kit,
-	o: { holder: Account; notes: readonly StoredNote[]; payee: Address; parts: readonly RagequitPart[]; dev?: Device },
-) {
+export async function ragequitRequestOf(k: Kit, o: RagequitOf & { dev?: Device }) {
 	const token = AztecAddress.fromStringUnsafe(k.m.bridge.token)
 	const calls = await k.ragequitParts(o.payee, o.parts)
 	const simulation = await (o.dev ?? k.dev()).wallet.simulateTx(await sponsored(calls), { from: o.holder.address })
@@ -374,39 +377,35 @@ export async function ragequitRequestOf(
 	const { node, link } = await linkOn(k)
 	const spends = await spentNotes(k, o.holder, o.notes, simulation, anchor, link.core)
 	const outputs = outputsOf(simulation, token)
-	const exits: ExitEntry[] = o.parts.map((p) => ({
-		kind: "ragequit",
-		payee: o.payee,
-		parts: [{ label: new Fr(p.label), amount: p.amount }],
-	}))
-	const parts = { outputs, exits, anchor }
+	const parts = { outputs, exits: ragequitExits(o.payee, o.parts), anchor }
 	const request = await ragequitValidityRequest(node, link, spends, { ...parts, simulated: effectsOf(simulation.publicInputs) })
 	return { request, calls, token, anchor, node, link, spends, parts, outputs }
 }
 
 /**
- * `request` spending `notes` instead, each created by a transaction that published no S1: its creating effect proven at
- * the request's anchor and its S1 parts placeholders, as a client that skips its own S1 check would send them. Each
- * note's creating block must be an ancestor of the anchor.
+ * The request for the S1 of the full ragequit `o`, whose notes were each created by a transaction that published no S1,
+ * as a client that skips its own S1 check would send it: `base`'s link proof and anchor, each note's creating effect
+ * proven at that anchor, its S1 parts placeholders, and no change. Each note's creating block must be an ancestor of
+ * the anchor.
  */
-export async function spendingWithoutS1(k: Kit, request: ValidityRequestV1, holder: Account, notes: readonly StoredNote[]) {
+export async function ragequitWithoutS1(k: Kit, base: ValidityRequestV1, o: RagequitOf): Promise<ValidityRequestV1> {
 	const node = bridgeNode(k.m.aztecNode)
-	const nhkM = await nhkMOf(holder)
+	const nhkM = await nhkMOf(o.holder)
 	const spends = await Promise.all(
-		notes.map(async (s): Promise<SpentNote> => {
-			const tx = await creationTxAt(node, s.t0, request.anchor)
+		o.notes.map(async (s): Promise<SpentNote> => {
+			const tx = await creationTxAt(node, s.t0, base.anchor)
 			if (tx.anchorRelation.kind !== "txBlockIsAncestorOfAnchor") throw new Error("the note's creating block is the anchor")
 			const w = tx.anchorRelation.archiveMembershipWitness
 			const { archive, reg } = placeholderS1(tx.txEffectsHints.txBlockHeader, w.siblingPath)
 			return {
 				...s.note,
-				owner: holder.completeAddress,
+				owner: o.holder.completeAddress,
 				binder: { kind: "masterNhk", nhkM },
 				creation: { tx, reg, s1Anchor: archive },
 			}
 		}),
 	)
-	return { ...request, spends }
+	return { ...base, spends, exits: ragequitExits(o.payee, o.parts), outputs: [] }
 }
 
 /**

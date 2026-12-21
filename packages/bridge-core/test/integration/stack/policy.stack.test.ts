@@ -39,8 +39,8 @@ import {
 	policySigner,
 	ragequitRequestOf,
 	ragequitWithS1,
+	ragequitWithoutS1,
 	rediscovered,
-	spendingWithoutS1,
 	suiteSigner,
 	withoutS1,
 } from "./support/policy-kit"
@@ -203,11 +203,11 @@ describe("the policy signer, out of process", () => {
 				expect(await labelBalance(dev, holder.address, label)).toBe(15n)
 				expect(await publicBalance(dev, holder.address)).toBe(25n)
 				const payee = freshPayee()
-				await send(dev, holder.address, await client.exitPublicPayload({ payee, amount: 25n }))
+				const burn = await send(dev, holder.address, await client.exitPublicPayload({ payee, amount: 25n }))
 				expect(await publicBalance(dev, holder.address)).toBe(0n)
 				const [ticket, ...rest] = await client.exitTickets({ payee })
 				expect(rest).toEqual([])
-				expect(ticket).toMatchObject({ kind: "public", payee, amount: 25n })
+				expect(ticket).toMatchObject({ kind: "public", payee, amount: 25n, l2TxHash: burn.txHash.toString() })
 				await k.until(client, ticket!, "ready")
 
 				const c = await k.settleContext()
@@ -228,15 +228,20 @@ describe("the policy signer, out of process", () => {
 				expect(change.map((s) => [s.note.label.toBigInt(), s.note.value])).toEqual([[label, 15n]])
 				const exitChange = { holder, notes: change, payee: freshPayee(), parts: [{ label, amount: 15n }] }
 				await expect(ragequitRequestOf(k, exitChange)).rejects.toMatchObject({ code: "S1_INVALID" })
-				// A client that skips that check: an honest ragequit's request, with the change as its spend.
+				// A client that skips that check sends the same ragequit, on an honest ragequit's link proof and anchor.
 				const other = await claimedWithS1(k, signer, 100n, [10n], holder)
-				const { request } = await ragequitRequestOf(k, {
+				const { request: base } = await ragequitRequestOf(k, {
 					holder,
 					notes: other.notes,
 					payee: freshPayee(),
 					parts: [{ label: other.label, amount: 10n }],
 				})
-				const unchecked = await spendingWithoutS1(k, request, holder, change)
+				const unchecked = await ragequitWithoutS1(k, base, exitChange)
+				// Balanced per label with no change, so with an S1 it would pass conservation, which tee-policy keeps private.
+				expect(unchecked.spends.map((s) => [s.label.toBigInt(), s.value])).toEqual(
+					unchecked.exits.flatMap((e) => e.parts.map((p) => [p.label.toBigInt(), p.amount])),
+				)
+				expect(unchecked.outputs).toEqual([])
 				expect(await signer.signValidity(unchecked)).toEqual({ ok: false, error: "S1_INPUT_S1_MISSING" })
 			})
 		},
