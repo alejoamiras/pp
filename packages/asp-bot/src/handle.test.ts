@@ -417,6 +417,8 @@ describe("startBot, edges", SPAWNING, () => {
 				removeDataOnStop: true,
 				releasePorts: releaseNone,
 			})
+			// The holder waits on the child, so a stop on failure ends both.
+			onTestFinished(() => bot.stop())
 			const logPath = join(CACHE_LOGS, `${c.runId}.log`)
 			await vi.waitFor(() => expect(readFileSync(logPath, "utf8")).toContain("holding"), { timeout: 10_000 })
 			await bot.stop()
