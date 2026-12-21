@@ -1,4 +1,4 @@
-import { useApp } from "../../app/context"
+import { useApp, usePageMessage } from "../../app/context"
 import { useLive } from "../../app/live"
 import { chainName } from "../../data/chain"
 import { messageOf } from "../../data/errors"
@@ -11,6 +11,7 @@ export const NETWORK_UNKNOWN = "Your wallet has not said which network it is on 
 /** Signed out, signing, or failed: the chain is checked before the derivation signature is asked for. */
 export function EthereumSignIn() {
 	const { eth, live, source } = useApp()
+	const say = usePageMessage()
 	const { account, chainId } = useLive(live)
 	const target = source.deployment.chainId
 	const wrongChain = chainId !== null && chainId !== target
@@ -39,7 +40,7 @@ export function EthereumSignIn() {
 			<WrongNetwork then="sign in" />
 			{status.kind === "error" ? (
 				<Callout tone="bad" title="Not signed in" role="alert">
-					{messageOf(status.code)}
+					{say(status.code)}
 				</Callout>
 			) : null}
 			<ActionButton variant="primary" data-testid="eth-sign-in" disabledReason={reason} onClick={() => void eth.signIn()}>

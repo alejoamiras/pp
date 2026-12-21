@@ -6,7 +6,7 @@
 import { useIsMutating, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ReactNode } from "react"
 import { isAddressEqual } from "viem"
-import { useApp } from "../../app/context"
+import { useApp, usePageMessage } from "../../app/context"
 import { useLive } from "../../app/live"
 import { REGISTRATION_KEY } from "../../app/queries"
 import { codeOf, messageOf, type UiCode } from "../../data/errors"
@@ -32,9 +32,10 @@ const UNCONFIRMED: ReadonlySet<UiCode> = new Set(["UNCERTAIN", "TX_UNCONFIRMED",
 
 /** `quiet` leaves out the code's sentence, for a refusal something current on screen already answers. */
 function RegisterFailed({ failed, quiet, onCheck }: { failed: Failed; quiet: boolean; onCheck(): void }) {
+	const say = usePageMessage()
 	return (
 		<div className="mt-2 grid gap-1" role="alert" data-testid="register-failed" data-code={failed.code}>
-			{quiet ? null : <p>{REGISTER_MESSAGES[failed.code] ?? messageOf(failed.code)}</p>}
+			{quiet ? null : <p>{REGISTER_MESSAGES[failed.code] ?? say(failed.code)}</p>}
 			{failed.done ? (
 				<p className="text-xs" title={failed.done}>
 					An earlier transaction of this registration mined, and its key was set: {shortHex(failed.done)}.
@@ -141,13 +142,14 @@ function RegisterStep({ session, next, onCheck }: { session: Session; next: Regi
 
 /** `children` once the owner is registered; until then, the step that registers it. */
 export function RegistrationGate({ session, children }: { session: Session; children: ReactNode }) {
+	const say = usePageMessage()
 	const step = useQuery({ queryKey: [REGISTRATION_KEY, session.owner], queryFn: () => session.registrationStep() })
 	const check = () => void step.refetch()
 	if (step.isPending) return <Callout tone="wait" busy role="status" title="Checking your pool registration…" />
 	if (step.isError)
 		return (
 			<Callout tone="bad" title="We could not read your pool registration" role="alert">
-				<p>{messageOf(codeOf(step.error) ?? "RPC_FAILED")}</p>
+				<p>{say(codeOf(step.error) ?? "RPC_FAILED")}</p>
 				<div className="mt-2">
 					<ActionButton onClick={check}>Try again</ActionButton>
 				</div>

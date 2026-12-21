@@ -38,7 +38,9 @@ dev account, so the demo needs no second wallet account. Only that build bundles
 `#exit-cosigner`, the in-process signer with the well-known dev key. Every other stack build bundles
 `exit-cosigner.stub.ts` and closes **Withdraw to Ethereum** and **Leave to Ethereum** before any wallet
 request, with the reason in words: an exit's burn would land on Aztec with nothing to co-sign its settle.
-The connect request leaves them out, and Collect is closed with its own reason. The fixture builds
+The connect request leaves them out, and Collect is closed with its own reason. Such a page says
+before Bridge to Aztec that it can't move the funds back to Ethereum, describes no exit in its standing
+copy, and lists in Details the actions the build refuses apart from what the wallet allows. The fixture builds
 simulate exits in memory. It is served by `serve`, which also serves
 the three proving files of each circuit the app proves, from `PP_CIRCUITS_DIR`, the pool checkout's
 circuit builds that the stack's CLI prints; they are never part of a build. Those are `transact_1x1`,
@@ -57,7 +59,12 @@ A stack build whose manifest names the experimental generation's enclave signer 
 --experimental --page-origin <the page's origin>`) publishes an S1 with every claim. The page anchors
 the request two blocks behind the node's tip, reads the enclave's encryption key from the generation's
 pin on L1, seals the request to it in the browser, has the enclave sign it through the signer's front,
-and adds the token's `emit_validity` after the claims. The connect request asks for that call too, and a
+and adds the token's `emit_validity` after the claims. Before the Ethereum spend, at the recipient check
+and again right before the send, the page asks the signer's front for the enclave's key and reads it
+against the pin, as a seal does; a front that is down, or that admits another page origin than this one,
+stops the bridge there with nothing sent. An enclave key the pin does not vouch for halts the bridge
+instead: from then on the page sends and claims nothing more of it, as a claim goes through the same
+signer, and says where each of its notes stays. The connect request asks for `emit_validity` too, and a
 sponsored claim batch holds three claims, not four. The page keeps a claim's seed and anchor until a
 send of it lands, so a repeat asks the enclave for the same body, which it answers without counting
 another of the claim's few signing attempts; it draws them again only once the node no longer holds the
@@ -74,7 +81,8 @@ preflight, after its own checks, and again at the spend, before anything is spen
 words in place of what an earlier read showed, and is not read again on its own. A send whose notes no S1 covers (a private
 transfer, an unshield) would leave notes the wallet never shows, and the build's enclave registry holds
 no exit co-signer yet, so both are closed before any wallet request, with the reason in words; the
-connect request leaves them out. The pin is per token address, which a restarted local stack derives
+connect request leaves them out. That leaves nothing on the page that funds a public balance, which is
+what pays a payment request, so Request a payment is closed the same way. The pin is per token address, which a restarted local stack derives
 anew, so a restart never meets an earlier pin. Every other build bundles `discovery-pin.stub.ts`, which
 pins nothing and closes nothing.
 

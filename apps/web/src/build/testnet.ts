@@ -124,8 +124,16 @@ export function testnetTargetOf(file: string, d: ReturnType<typeof readTestnetDe
 			botUrl: SAME_ORIGIN.bot,
 			sponsoredFpc: fpc,
 			demoSender: null,
-			// The page caps a deposit where the ASP stops approving others' deposits; it does not offer one without that bound.
-			deposit: d.target === "own" && d.mockAsp ? { token: p.asset, maxValue: d.mockAsp.maxValue.toString() } : null,
+			// The page caps a deposit where the ASP stops approving others' deposits, and states the caps it cannot check; it
+			// does not offer one without those bounds.
+			deposit:
+				d.target === "own" && d.mockAsp
+					? {
+							token: p.asset,
+							maxValue: d.mockAsp.maxValue.toString(),
+							listCaps: { valueCap: d.mockAsp.valueCap.toString(), labelCap: d.mockAsp.labelCap },
+						}
+					: null,
 		},
 	}
 }

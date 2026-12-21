@@ -41,8 +41,12 @@ export function receiptsReading(s: DataSource, aztec: ReceiptPort["aztec"]): Rec
 	}
 }
 
-export function renderApp(o: { store?: KeyValue; patch?: (s: DataSource) => DataSource; poll?: number } = {}) {
-	const { source, control } = createFixtureSource(o.store ?? memoryStore())
+export { FIXTURE_PAGE } from "./page"
+
+export function renderApp(
+	o: { store?: KeyValue; patch?: (s: DataSource) => DataSource; poll?: number; build?: Parameters<typeof createFixtureSource>[1] } = {},
+) {
+	const { source, control } = createFixtureSource(o.store ?? memoryStore(), o.build)
 	const user = userEvent.setup({ pointerEventsCheck: 0 })
 	const used = o.patch ? o.patch(source) : source
 	const view = render(<AppRoot source={used} frame={async () => {}} poll={o.poll ?? false} />)

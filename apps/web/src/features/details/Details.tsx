@@ -1,9 +1,9 @@
 import { useState } from "react"
-import { useApp } from "../../app/context"
-import { RECOVERY_PRECISE } from "../../app/copy"
+import { useApp, usePageOffers } from "../../app/context"
+import { RECOVERY_PRECISE, RECOVERY_PRECISE_NO_EXITS } from "../../app/copy"
 import { useLive } from "../../app/live"
 import { useAllowList } from "../../app/queries"
-import type { AztecAction } from "../../data/capabilities"
+import { type AztecAction, buildRefusal, grantNeeds, offersExits } from "../../data/capabilities"
 import { chainName } from "../../data/chain"
 import { listPost } from "../../data/list-post"
 import { chainAge, bridgeView, REPOSTED_ON_CHANGE } from "../../data/model"
@@ -12,16 +12,48 @@ import { type AztecConnection, accountName } from "../../data/wallet/types"
 import { ActionButton, Callout, DetailsDrawer, type Fact, Facts } from "../../ui"
 import { NoticeLog } from "../bridge/NoticeLog"
 
-const ACTIONS: { action: AztecAction; name: string }[] = [
-	{ action: "balances", name: "Read balances" },
-	{ action: "claim", name: "Claim a bridge" },
-	{ action: "ragequit", name: "Leave to Ethereum (ragequit)" },
-	{ action: "transferPrivate", name: "Send privately" },
-	{ action: "transferLabels", name: "Send from several labels" },
-	{ action: "unshield", name: "Unshield" },
-	{ action: "exitPublic", name: "Withdraw to Ethereum" },
-	{ action: "shield", name: "Shield" },
-	{ action: "unshieldPublicNotes", name: "Unshield public notes" },
+/** Every action by the name the page gives it; the actions one button sends share its name. */
+const NAMES: Record<AztecAction, string> = {
+	balances: "Read balances",
+	notes: "Read notes",
+	claim: "Claim a bridge",
+	ragequit: "Leave to Ethereum (ragequit)",
+	publicBalance: "Read the public balance",
+	transferPrivate: "Send privately",
+	transferLabels: "Send from several labels",
+	transferPair: "Send privately",
+	unshield: "Unshield",
+	unshieldPair: "Unshield",
+	exitPublic: "Withdraw to Ethereum",
+	exitPrivate: "Withdraw to Ethereum",
+	exitPrivatePair: "Withdraw to Ethereum",
+	shield: "Shield",
+	openRequest: "Request a payment",
+	payRequest: "Pay a request",
+	requestCodes: "Read request codes",
+	publicNotes: "Read public notes",
+	publicNoteValues: "Read public notes",
+	unshieldPublicNotes: "Unshield public notes",
+}
+
+/** The grant lines Details shows, in order. */
+const GRANTED: readonly AztecAction[] = [
+	"balances",
+	"claim",
+	"ragequit",
+	"transferPrivate",
+	"transferLabels",
+	"unshield",
+	"exitPublic",
+	"shield",
+	"unshieldPublicNotes",
+	"openRequest",
+	"payRequest",
+]
+
+/** The names of every action the build refuses, read from its refusals, each name once. */
+const refusedNames = (d: Parameters<typeof buildRefusal>[1]): string[] => [
+	...new Set((Object.keys(NAMES) as AztecAction[]).filter((a) => buildRefusal(a, d) !== undefined).map((a) => NAMES[a])),
 ]
 
 const H3 = "text-cap font-bold tracking-[0.06em] text-ink-3 uppercase"
@@ -72,17 +104,38 @@ function Deployment() {
 	return <Facts facts={facts} />
 }
 
+/**
+ * What the wallet's grant allows, of the actions the build offers, each as its button needs it (`grantNeeds`): the
+ * build's own refusals are no grant's, and listed apart.
+ */
 function Grant() {
-	const { refusal, connection } = useApp()
+	const { refusal, connection, source } = useApp()
 	if (!connection) return <p className="text-meta text-ink-3">No Aztec wallet is connected.</p>
 	return (
-		<ul className="grid gap-1 text-meta text-ink-2">
-			{ACTIONS.map((a) => (
-				<li key={a.action}>
-					{a.name}: {refusal(a.action) === null ? "allowed" : "not allowed"}
+		<ul className="grid gap-1 text-meta text-ink-2" data-testid="wallet-allows">
+			{GRANTED.filter((a) => buildRefusal(a, source.deployment) === undefined).map((a) => (
+				<li key={a}>
+					{NAMES[a]}: {grantNeeds(a).every((n) => refusal(n) === null) ? "allowed" : "not allowed"}
 				</li>
 			))}
 		</ul>
+	)
+}
+
+/** The actions this build refuses whatever the wallet allows; nothing where it refuses none. */
+function PageRefuses() {
+	const { deployment } = useApp().source
+	const refused = refusedNames(deployment)
+	if (refused.length === 0) return null
+	return (
+		<section className="grid gap-2">
+			<h3 className={H3}>What this page doesn't offer</h3>
+			<ul className="grid gap-1 text-meta text-ink-2" data-testid="page-refuses">
+				{refused.map((name) => (
+					<li key={name}>{name}</li>
+				))}
+			</ul>
+		</section>
 	)
 }
 
@@ -144,8 +197,8 @@ function Forget() {
 }
 
 export function DetailsButton() {
-	const { bridge } = useApp()
-	const log = bridgeView(bridge.machine).log
+	const { bridge, source } = useApp()
+	const log = bridgeView(bridge.machine, usePageOffers()).log
 	return (
 		<DetailsDrawer title="Details" description="What this page is connected to and allowed to do." triggerLabel="Details">
 			<section className="grid gap-2">
@@ -156,6 +209,7 @@ export function DetailsButton() {
 				<h3 className={H3}>What the Aztec wallet allows</h3>
 				<Grant />
 			</section>
+			<PageRefuses />
 			<section className="grid gap-2">
 				<h3 className={H3}>Allow list</h3>
 				<AllowList />
@@ -167,7 +221,7 @@ export function DetailsButton() {
 			<section className="grid gap-2">
 				<h3 className={H3}>Recovery</h3>
 				<p className="text-meta text-ink-2" data-testid="recovery-precise">
-					<WithCode text={RECOVERY_PRECISE} />
+					<WithCode text={offersExits(source.deployment) ? RECOVERY_PRECISE : RECOVERY_PRECISE_NO_EXITS} />
 				</p>
 			</section>
 			<section className="grid gap-2">

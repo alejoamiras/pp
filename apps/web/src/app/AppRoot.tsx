@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { useState } from "react"
+import { offersExits } from "../data/capabilities"
 import type { DataSource } from "../data/source"
 import { accountName } from "../data/wallet/types"
 import { nextFrame, POLL_MS } from "../data/timer"
@@ -9,7 +10,7 @@ import { ExitsScreen } from "../features/exits/ExitsScreen"
 import { Home } from "../features/balances/Home"
 import { ConnectionPill, ModalFoot, shortHex, Tabs } from "../ui"
 import { AppProvider, useApp, type View } from "./context"
-import { RECOVERY_PLAIN } from "./copy"
+import { RECOVERY_PLAIN, RECOVERY_PLAIN_NO_EXITS } from "./copy"
 import { useLive } from "./live"
 import { StillWaiting } from "./StillWaiting"
 
@@ -28,13 +29,17 @@ const SECTIONS: { key: View; label: string }[] = [
 ]
 
 function Header() {
-	const { live, connection, aztecAccount: aztec } = useApp()
+	const { live, connection, aztecAccount: aztec, source } = useApp()
 	const { account } = useLive(live)
 	return (
 		<header className="flex flex-wrap items-center justify-between gap-3">
 			<div>
 				<h1 className="text-2xl font-bold tracking-[-0.02em]">Label bridge</h1>
-				<p className="text-ink-3">Move labelled funds between the pool on Ethereum and Aztec.</p>
+				<p className="text-ink-3">
+					{offersExits(source.deployment)
+						? "Move labelled funds between the pool on Ethereum and Aztec."
+						: "Move labelled funds from the pool on Ethereum to Aztec."}
+				</p>
 			</div>
 			<div className="flex flex-wrap items-center gap-1.5">
 				{account ? <ConnectionPill name="Ethereum" value={shortHex(account)} title={account} /> : null}
@@ -54,7 +59,7 @@ function Header() {
 }
 
 function Shell() {
-	const { view, go, bridge } = useApp()
+	const { view, go, bridge, source } = useApp()
 	// The bridge view exists only while a bridge is open (`go` closes a claimed one as the user leaves it);
 	// otherwise Balances is what shows.
 	const open = bridge.subject !== null
@@ -68,7 +73,7 @@ function Shell() {
 				<Tabs tabs={open ? SECTIONS : SECTIONS.filter((s) => s.key !== "bridge")} current={shown} onSelect={go} label="Sections" />
 			</div>
 			{shown === "bridge" ? <BridgeScreen /> : shown === "exits" ? <ExitsScreen /> : <Home />}
-			<p className="max-w-prose text-meta text-ink-3">{RECOVERY_PLAIN}</p>
+			<p className="max-w-prose text-meta text-ink-3">{offersExits(source.deployment) ? RECOVERY_PLAIN : RECOVERY_PLAIN_NO_EXITS}</p>
 		</main>
 	)
 }

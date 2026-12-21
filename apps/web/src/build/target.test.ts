@@ -121,7 +121,7 @@ describe("the build target", () => {
 				botUrl: MANIFEST.bot.url,
 				sponsoredFpc: FPC,
 				demoSender: null,
-				deposit: { token: MANIFEST.pool.asset, maxValue: null },
+				deposit: { token: MANIFEST.pool.asset, maxValue: null, listCaps: null },
 			},
 		} satisfies PublicTarget)
 		for (const value of Object.values(BOT_SENTINELS)) expect(JSON.stringify(t)).not.toContain(value.slice(2))

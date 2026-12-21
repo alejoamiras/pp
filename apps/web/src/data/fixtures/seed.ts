@@ -150,6 +150,8 @@ export interface WorldState {
 	declineNextGrant: boolean
 	/** Every later connect shares `ACCOUNTS.aztec2` after `ACCOUNTS.aztec`. */
 	shareSecond?: boolean
+	/** Every later connect's answer leaves out `data`, so the grant allows no private event read. */
+	withholdEvents?: boolean
 	/** Which of each Ethereum account's two keys the keystore holds, by lower-case address; an account absent here is registered. */
 	keystore?: Record<string, { authPolicy: boolean; viewingKey: boolean }>
 	/** Each Ethereum account's ETH in wei, by lower-case address; an account absent here holds 1 ETH. */

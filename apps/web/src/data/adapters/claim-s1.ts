@@ -57,6 +57,13 @@ export interface ClaimToSeal {
 
 export interface ClaimSealer {
 	/**
+	 * Asks the signer's front for the enclave's key and reads it against the pin, as every seal does first, and seals
+	 * nothing. A front that does not admit this page's origin fails it as one that is down does: a browser shows the page
+	 * neither apart.
+	 * @throws BridgeFailure with a `ClaimS1Code`, `RPC_FAILED`, `DEPLOYMENT_MISMATCH` or `NOT_SENT`
+	 */
+	ready(): Promise<void>
+	/**
 	 * `c.claims` with one output seed and the enclave's S1 for them. Until a send of them lands (`landed`), a repeat for
 	 * the same receipts, in the same order, and recipient reuses the first one's seed and anchor, so the enclave answers it
 	 * from memory without counting another of the few attempts each claim has; concurrent seals of them share it too.
@@ -224,6 +231,11 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 	}
 
 	return {
+		ready: () =>
+			encKey().then(
+				() => undefined,
+				(err: unknown) => Promise.reject(asSealFailure(err)),
+			),
 		seal: (c) => seal(c).catch((err: unknown) => Promise.reject(asSealFailure(err))),
 		landed: (recipient, receipts) => kept.delete(claimKey(recipient, receipts)),
 		unsent: staleAnchor,

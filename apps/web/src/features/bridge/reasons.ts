@@ -1,5 +1,4 @@
-import { useApp } from "../../app/context"
-import { messageOf } from "../../data/errors"
+import { useApp, usePageMessage } from "../../app/context"
 import type { AztecAddress } from "../../data/stack-types"
 
 /**
@@ -8,8 +7,9 @@ import type { AztecAddress } from "../../data/stack-types"
  */
 export function useClaimReason() {
 	const { tx } = useApp()
+	const say = usePageMessage()
 	return (recipient: AztecAddress | null | undefined): string | undefined => {
 		const code = recipient ? tx.claimBlocked(recipient) : null
-		return code === null ? undefined : messageOf(code)
+		return code === null ? undefined : say(code)
 	}
 }
