@@ -18,6 +18,7 @@
 			"#demo-sender": ["./src/data/adapters/demo-sender.ts"],
 			"#exit-cosigner": ["./src/data/adapters/exit-cosigner.ts"],
 			"#claim-s1": ["./src/data/adapters/claim-s1.ts"],
+			"#ragequit-s1": ["./src/data/adapters/ragequit-s1.ts"],
 			"#discovery-pin": ["./src/data/adapters/discovery-pin.ts"]
 		}
 	},

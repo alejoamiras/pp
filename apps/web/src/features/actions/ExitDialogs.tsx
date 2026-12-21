@@ -1,13 +1,15 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import type { Address } from "viem"
 import { useApp, usePageMessage } from "../../app/context"
 import { useLabelNotes } from "../../app/queries"
 import type { AztecAddress } from "../../data/stack-types"
+import { collectsAfterFinality } from "../../data/capabilities"
 import { ragequitChunks, singleCallAmounts } from "../../data/chunks"
 import { BridgeFailure, codeOf } from "../../data/errors"
 import { changesOf } from "../../data/pending"
 import type { AztecSendHooks, LabelBalance } from "../../data/ports"
 import { ActionButton, Callout, Choices, type Fact, Facts, LabelChip, plainAmount } from "../../ui"
+import { SignerStop } from "../bridge/SignerStop"
 import {
 	ActionShell,
 	AmountField,
@@ -28,11 +30,16 @@ import {
 
 const PUBLIC_LABEL = "Leaving to Ethereum is public: it shows this label on Ethereum, next to the payee."
 const COLLECT = "The exit is on Aztec. Collect it on Ethereum from Exits once its epoch is proven."
+const COLLECT_FINAL =
+	"The exit is on Aztec. Collect it on Ethereum from Exits once its epoch is proven and Ethereum has finalized that proof."
 const COLLECT_PAYER =
 	"Collecting it on Ethereum later takes a funded Ethereum account to pay the gas. Not your pool owner's: collecting from it links the owner to this payee in public."
 const BALANCE_PUBLIC = "Public: your Aztec account, the payee and the amount."
 export const PRIVATE_PUBLIC =
 	"Public: the payee and the amount. This transaction does not name your Aztec account, but the amount and the timing can still link it to you."
+
+/** What a sent exit says next on build `d`: where the enclave signer's policy co-signs collects, the wait for L1 finality too. */
+export const exitDone = (d: Parameters<typeof collectsAfterFinality>[0]): string => (collectsAfterFinality(d) ? COLLECT_FINAL : COLLECT)
 
 interface ReviewProps {
 	payee: Address
@@ -130,7 +137,7 @@ interface LabelProps {
  * and the send stays bound to the Aztec connection the confirm was made in.
  */
 export function RagequitDialog({ account, balance, onClose }: LabelProps) {
-	const { aztec, live, addPayee } = useApp()
+	const { source, aztec, live, addPayee } = useApp()
 	const say = usePageMessage()
 	const { notes, choices } = useChunkChoices(account, balance.label)
 	const payee = usePayee()
@@ -139,6 +146,11 @@ export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 	const act = useAction(account)
 	const exitFacts = useExitFacts()
 	const closed = useSendClosed(account)("ragequit")
+	const { ragequitSeed } = source
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a kept seed belongs to the form it was drawn for.
+	useEffect(() => {
+		ragequitSeed?.forget()
+	}, [ragequitSeed, pick, payee.text])
 	// A pick a refetch took out of the choices is no pick, so Review never shows a sum the notes no longer make.
 	const amount = pick !== null && choices.some((c) => c.key === pick) ? BigInt(pick) : null
 	const confirm = async (r: Reviewed) => {
@@ -170,11 +182,12 @@ export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 			action="ragequit"
 			state={act.state}
 			onClose={onClose}
-			done={COLLECT}
+			done={exitDone(source.deployment)}
 		>
 			<Callout tone="attn" title="This exit is public">
 				{PUBLIC_LABEL}
 			</Callout>
+			<SignerStop />
 			<PublicWithdrawWarning account={account} />
 			<LabelWithdrawWarning />
 			{review ? (
@@ -221,7 +234,7 @@ export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 
 /** Leaves the public balance to Ethereum; no label is shown there. The send stays bound to the Aztec connection the confirm was made in. */
 export function WithdrawDialog({ account, amount: available, onClose }: { account: AztecAddress; amount: bigint; onClose(): void }) {
-	const { aztec, live, addPayee } = useApp()
+	const { source, aztec, live, addPayee } = useApp()
 	const amount = useAmount(available)
 	const payee = usePayee()
 	const [review, setReview] = useState<Reviewed | null>(null)
@@ -252,7 +265,7 @@ export function WithdrawDialog({ account, amount: available, onClose }: { accoun
 			action="withdraw"
 			state={act.state}
 			onClose={onClose}
-			done={COLLECT}
+			done={exitDone(source.deployment)}
 		>
 			{review ? (
 				<ExitReview
@@ -288,7 +301,7 @@ export function WithdrawDialog({ account, amount: available, onClose }: { accoun
 }
 
 export function LabelExitDialog({ account, balance, onClose }: LabelProps) {
-	const { aztec, live, addPayee } = useApp()
+	const { source, aztec, live, addPayee } = useApp()
 	const spend = useSpendCap(account, balance)
 	const amount = useAmount(spend.max)
 	const payee = usePayee()
@@ -321,7 +334,7 @@ export function LabelExitDialog({ account, balance, onClose }: LabelProps) {
 			action="exit"
 			state={act.state}
 			onClose={onClose}
-			done={COLLECT}
+			done={exitDone(source.deployment)}
 		>
 			<PublicWithdrawWarning account={account} />
 			{review ? (

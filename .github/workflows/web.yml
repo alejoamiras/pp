@@ -33,8 +33,9 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      web: ${{ steps.override.outputs.full || steps.filter.outputs.web }}
-      experimental: ${{ steps.override.outputs.full || steps.filter.outputs.experimental }}
+      web: ${{ steps.override.outputs.full || steps.filter.outputs.web == 'true' || steps.known.outputs.unknown == 'true' }}
+      e2e: ${{ steps.override.outputs.full || steps.filter.outputs.e2e == 'true' || steps.known.outputs.unknown == 'true' }}
+      experimental: ${{ steps.override.outputs.full || steps.filter.outputs.experimental == 'true' || steps.known.outputs.unknown == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,14 +50,17 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
           # The pushed branch too, so every push compares with its own `before`. Pull requests ignore it.
           base: ${{ github.ref }}
-          # Positive-only, no `!` negations (dorny's some-quantifier footgun). The app and the kit
-          # whole; the sources of what they load (bridge-core with its sandbox harness in scripts/,
+          # A file matches a filter when one of its patterns names it and none of its `!` patterns does.
+          # The app and the kit whole; the sources of what they load (bridge-core with its sandbox harness in scripts/,
           # bridge-spec, pool-client, label-paths, run-isolation, testnet and the sepolia-fork helpers it loads, and the local stack the suite boots
           # with pp-env and asp-bot); contracts/bridge/**, which the sandbox and the stack build and
           # deploy; the actions these jobs run; the root files the install and the vitest config
           # read (lint lives in pr-quick.yml). Pinned by scripts/ci-cd/behavior-gating.test.ts.
+          predicate-quantifier: some-with-excludes
           filters: |
-            web:
+            web: &web
+              # Every checkout applies these, wherever they sit.
+              - '**/.gitattributes'
               - 'apps/web/**'
               - 'packages/e2e-kit/**'
               - 'packages/bridge-core/src/**'
@@ -93,76 +97,59 @@ jobs:
               - 'packages/labelled-token/src/**'
               - 'packages/labelled-token/package.json'
               - 'packages/labelled-token/test/net/testing.ts'
-              - 'contracts/bridge/**'
-              - 'package.json'
-              - 'bun.lock'
-              - 'bunfig.toml'
-              - 'vitest.base.ts'
-              - 'scripts/shard-plan.ts'
-              - 'patches/**'
-              - '.github/workflows/web.yml'
-              - '.github/actions/setup-aztec/**'
-              - '.github/actions/setup-bun/**'
-              - '.github/actions/setup-playwright/**'
-              - '.github/actions/ppv2-fetch/**'
-              - '.github/actions/bridge-evm-build/**'
-              - '.github/actions/setup-foundry/**'
-            # The experimental suite's: web's list, since it builds and drives the same app on a stack the
-            # same kit boots, and the enclave code the experimental stack's signer runs as a child process,
-            # which no import walk reaches.
-            experimental:
-              - 'apps/web/**'
-              - 'packages/e2e-kit/**'
-              - 'packages/bridge-core/src/**'
-              - 'packages/bridge-core/scripts/**'
-              - 'packages/bridge-core/package.json'
-              - 'packages/bridge-spec/src/**'
-              - 'packages/bridge-spec/package.json'
-              - 'packages/tee-signer/src/**'
-              - 'packages/tee-signer/package.json'
-              - 'packages/tee-policy/src/**'
-              - 'packages/tee-policy/fixtures/*.ts'
-              - 'packages/tee-policy/package.json'
-              - 'packages/tee-seal/src/**'
-              - 'packages/tee-seal/package.json'
-              - 'packages/bridge-spec/vectors/v1.json'
-              - 'packages/pool-client/src/**'
-              - 'packages/pool-client/package.json'
-              - 'packages/pool-client/test/support/**'
-              - 'packages/label-paths/src/**'
-              - 'packages/label-paths/package.json'
-              - 'packages/run-isolation/src/**'
-              - 'packages/run-isolation/package.json'
-              - 'packages/l1-http/src/**'
-              - 'packages/l1-http/package.json'
-              - 'packages/testnet/src/**'
-              - 'packages/testnet/package.json'
-              - 'packages/sepolia-fork/src/**'
-              - 'packages/sepolia-fork/package.json'
-              - 'packages/local-stack/src/**'
-              - 'packages/local-stack/package.json'
-              - 'packages/pp-env/**'
-              - 'packages/asp-bot/src/**'
-              - 'packages/asp-bot/package.json'
-              - 'packages/labelled-token/src/**'
-              - 'packages/labelled-token/package.json'
-              - 'packages/labelled-token/test/net/testing.ts'
-              - 'contracts/bridge/**'
-              - 'package.json'
-              - 'bun.lock'
-              - 'bunfig.toml'
-              - 'vitest.base.ts'
-              - 'scripts/shard-plan.ts'
-              - 'patches/**'
-              - '.github/workflows/web.yml'
-              - '.github/actions/setup-aztec/**'
-              - '.github/actions/setup-bun/**'
-              - '.github/actions/setup-playwright/**'
-              - '.github/actions/ppv2-fetch/**'
-              - '.github/actions/bridge-evm-build/**'
-              - '.github/actions/setup-foundry/**'
+              # What @pp/labelled-token/testing loads, less the network suite's own test files.
+              - 'packages/labelled-token/test/net/**'
+              # The mock enclave the local signer starts by path.
               - 'packages/tee-enclave/src/**'
               - 'packages/tee-enclave/package.json'
+              # What testnet's sources read by path.
+              - 'enclave/measurements.json'
+              - 'packages/testnet/creation-codes.json'
+              - 'packages/testnet/runtime-pins.json'
+              - 'packages/testnet/deployments/**'
+              # Bun and Vite read the tsconfig.json nearest each file they load, and Bun the bunfig.toml where it runs.
+              - 'packages/*/tsconfig.json'
+              - 'packages/*/bunfig.toml'
+              - 'tsconfig.json'
+              - '!packages/labelled-token/test/net/**/*.test.ts'
+              - 'contracts/bridge/**'
+              - 'package.json'
+              - 'bun.lock'
+              - 'bunfig.toml'
+              - 'vitest.base.ts'
+              - 'scripts/shard-plan.ts'
+              - 'patches/**'
+              - '.github/workflows/web.yml'
+              - '.github/actions/setup-aztec/**'
+              - '.github/actions/setup-bun/**'
+              - '.github/actions/setup-playwright/**'
+              - '.github/actions/ppv2-fetch/**'
+              - '.github/actions/bridge-evm-build/**'
+              - '.github/actions/setup-foundry/**'
+            # The browser suites build and drive the app on a stack the kit boots: web's list, less the unit test
+            # files that only the build job and the unit job run.
+            e2e: &browser
+              - *web
+              - '!packages/*/src/**/*.test.ts'
+              - '!packages/*/src/**/*.test.tsx'
+              - '!packages/*/scripts/**/*.test.ts'
+              - '!packages/*/test/unit/**/*.test.ts'
+              - '!apps/*/src/**/*.test.ts'
+              - '!apps/*/src/**/*.test.tsx'
+              - '!apps/*/scripts/**/*.test.ts'
+              - '!packages/e2e-kit/*.test.ts'
+              - '!packages/e2e-kit/real-wallet/**/*.test.ts'
+              - '!packages/e2e-kit/test-wallet/*.test.ts'
+            # The experimental suite builds and drives the same app on a stack the same kit boots.
+            experimental: *browser
+      # A changed file no filter of any workflow names starts every gate. Shared by every PR workflow.
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: known
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.ref }}
+          base: ${{ github.ref }}
+          predicate-quantifier: some-with-excludes
+          filters: .github/known-paths.yml
       - name: Override for manual dispatch
         if: github.event_name == 'workflow_dispatch'
         id: override
@@ -197,7 +184,7 @@ jobs:
   e2e:
     name: Browser suite (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [changes]
-    if: needs.changes.outputs.web == 'true'
+    if: needs.changes.outputs.e2e == 'true'
     runs-on: ubuntu-latest
     # The slowest measured shard took 7.5 min; the rest is room for a cold pool fetch or browser install.
     timeout-minutes: 20
@@ -263,9 +250,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # The claim's S1 on the experimental generation, whose enclave signer's front admits this run's app
-  # origin alone: its own runner and stack, beside the shards. It must finish within the slowest
-  # shard's time, so it never makes the check longer.
+  # The claim's S1, and the ragequit's S1 and its Collect, on the experimental generation, whose
+  # enclave signer's front admits this run's app origin alone: its own runner and stack, beside the
+  # shards. It must finish within the slowest shard's time, so it never makes the check longer.
   e2e-experimental:
     name: Browser suite (experimental)
     needs: [changes]
@@ -321,12 +308,13 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           RUN: ${{ needs.changes.outputs.web }}
           BUILD: ${{ needs.build.result }}
+          RUN_E2E: ${{ needs.changes.outputs.e2e }}
           E2E: ${{ needs.e2e.result }}
           RUN_X: ${{ needs.changes.outputs.experimental }}
           E2E_X: ${{ needs.e2e-experimental.result }}
         run: |
           fail=0
           bash scripts/ci-cd/aggregate-status.sh "$CHANGES" "$RUN" "$BUILD" || fail=1
-          bash scripts/ci-cd/aggregate-status.sh "$CHANGES" "$RUN" "$E2E" || fail=1
+          bash scripts/ci-cd/aggregate-status.sh "$CHANGES" "$RUN_E2E" "$E2E" || fail=1
           bash scripts/ci-cd/aggregate-status.sh "$CHANGES" "$RUN_X" "$E2E_X" || fail=1
           exit "$fail"

@@ -71,6 +71,9 @@ export interface GenerationInputs {
 	/** The enclave registry every portal of this generation takes exit co-signatures from: fixed for the
 	 *  generation, so one whose keys no enclave holds lets no exit pay. Must hold code. */
 	teeRegistry: Address
+	/** `"optional"` binds a registry that may hold no key yet, whose caller checked it otherwise; the default
+	 *  requires a registered key. */
+	teeKey?: "required" | "optional"
 }
 
 export interface GenerationRecord {
@@ -391,12 +394,13 @@ async function assertAspRegistry(node: AztecNode, aspRegistry: string): Promise<
 
 /**
  * Deploys a generation, or resumes one from `journal`, and reads it back.
- * @throws Error before any send, on a resume too, when `inputs.teeRegistry` holds no registered key ({@link registeredTee}),
+ * @throws Error before any send, on a resume too, when `inputs.teeRegistry` holds no registered key ({@link registeredTee})
+ * and `inputs.teeKey` is not `"optional"`,
  * or when a non-zero `inputs.aspRegistry` is not the committed registry class under its constructor's class-update lock
  */
 export async function deployGeneration(l1: L1Ctx, l2: L2Ctx, inputs: GenerationInputs, journal: DeployJournal): Promise<GenerationRecord> {
 	const aspRegistry = validAspRegistry(inputs.aspRegistry)
-	await registeredTee(l1.pub, inputs.teeRegistry)
+	if (inputs.teeKey !== "optional") await registeredTee(l1.pub, inputs.teeRegistry)
 	await assertAspRegistry(l2.node, aspRegistry)
 	const { tokenClassId } = await publishClasses(l2, journal)
 	const predicted = await predictFactory(l1, journal, inputs.teeRegistry)

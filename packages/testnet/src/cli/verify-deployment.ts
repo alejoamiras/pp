@@ -2,7 +2,8 @@
 // Read-only. --pool-only: the pool's code (the own pool's against the build, an operator's against its
 // `operator` block), its bindings, roles and asset config.
 // Otherwise also the bridge: the factory's creation transaction, the token class, the registry roles,
-// entries paused (open with --opened, which refuses paused ones) and `checkBeforeOpen`; with --bot, the
+// entries paused (open with --opened, which refuses paused ones), `checkBeforeOpen` and, for a bridge pinned to a
+// standalone TEE registry, that registry on its pins; with --bot, the
 // record against the registry's root and its block, the bot's snapshot of it with any leaf in both
 // lists, the declared births against the shields that landed and the birth headroom; with --label,
 // that label ACTIVE in the bot's latest snapshot at or after --min-sequence.
@@ -15,6 +16,7 @@ import { GuardError } from "../guards"
 import { loopback, SEPOLIA } from "../network"
 import { checkOperator } from "../operator"
 import type { TestnetDeployment } from "../schema"
+import { checkedTeePin } from "../tee-targets"
 import {
 	checkDeployBlock,
 	checkEntries,
@@ -61,6 +63,7 @@ async function checkBridge(d: Full, l1: Parameters<typeof checkPoolBindings>[0],
 		pool: d.pool.poolVault,
 		guardian: d.expected.guardian,
 		deployBlock: b.deployBlock,
+		...(b.teeRegistry ? { teeRegistry: b.teeRegistry } : {}),
 	})
 	const n = node as { getContract(a: AztecAddress): Promise<{ currentContractClassId: { toString(): string } } | undefined> }
 	const token = await n.getContract(AztecAddress.fromStringUnsafe(b.token))
@@ -69,6 +72,8 @@ async function checkBridge(d: Full, l1: Parameters<typeof checkPoolBindings>[0],
 	const head = await latestHead(l1)
 	await checkEntries(l1, b.factory, entries, head)
 	await checkBeforeOpen(openContextOf(d, l1, node))
+	const tee = await checkedTeePin(l1, d)
+	if (tee) report("tee-pin", tee)
 	await checkHeadKept(l1, head)
 	report("bridge", { factory: b.factory, token: b.token, paused: entries === "paused" })
 }
