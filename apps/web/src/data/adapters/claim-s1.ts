@@ -151,9 +151,13 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 		return key.encKey
 	}
 
-	/** Kept before its first await, so a seal that starts while another is preparing shares its seed and anchor. */
-	function prepare(id: string, drafts: Promise<ClaimsWithS1Input["drafts"]>): Promise<Prepared> {
-		const prepared = (async () => ({ seed: Fr.random(), anchor: await anchorOf(node, await link(), await drafts) }))()
+	/**
+	 * Kept before its first await, so a seal that starts while another is preparing shares its seed and anchor. It reads
+	 * nothing of one seal's own, so no seal's failed reads fail another's: the anchor needs only the receipts' leaf
+	 * indexes, which each claim's input copies.
+	 */
+	function prepare(id: string, receipts: readonly BridgeReceipt[]): Promise<Prepared> {
+		const prepared = (async () => ({ seed: Fr.random(), anchor: await anchorOf(node, await link(), receipts) }))()
 		kept.set(id, prepared)
 		prepared.catch(() => forget(id, prepared))
 		return prepared
@@ -165,9 +169,13 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 
 	async function seal(c: ClaimToSeal): Promise<ExecutionPayload> {
 		const id = claimKey(c.recipient, c.receipts)
-		const inputs = Promise.all(c.receipts.map((r) => c.client.claimInput(c.session, r)))
-		const prepared = kept.get(id) ?? prepare(id, inputs)
-		const [l, drafts, key, { seed, anchor }] = await Promise.all([link(), inputs, encKey(), prepared])
+		const prepared = kept.get(id) ?? prepare(id, c.receipts)
+		const [l, drafts, key, { seed, anchor }] = await Promise.all([
+			link(),
+			Promise.all(c.receipts.map((r) => c.client.claimInput(c.session, r))),
+			encKey(),
+			prepared,
+		])
 		const claims = withOneOutputSeed(c.claims, token, seed)
 		const recipient = SdkAddress.fromStringUnsafe(c.recipient)
 		try {

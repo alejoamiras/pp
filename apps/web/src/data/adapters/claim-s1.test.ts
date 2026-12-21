@@ -24,6 +24,7 @@ const [R1, R2] = [receipt(9n), receipt(10n)]
 /** The front's answer to `getAttestation`: a key whose address the pin read is asked about. */
 const ATTESTED = JSON.stringify({ ok: true, result: { userData: { publicKeyX: A32("4a"), publicKeyY: A32("4b") } } })
 const word = (n: string) => A32(n) as Hex
+const LINK = { registerIndex: 3n } as ValidityLink
 const KEY: TeePinResult = { ok: true, encKey: { x: word("5a"), y: word("5b") }, at: { number: 1n, hash: word("5c") }, local: true }
 const NODE_INFO = {
 	rollupVersion: 7,
@@ -34,7 +35,15 @@ const NODE_INFO = {
  * A sealer over fakes at each step; the anchor read fails with `anchorFailures` in turn, then answers a fresh anchor,
  * and `publish` answers `answers` in turn, then a sealed payload.
  */
-function sealerRig(o: { signer?: SealerSeams["signer"]; pin?: TeePinResult; answers?: unknown[]; anchorFailures?: unknown[] } = {}) {
+function sealerRig(
+	o: {
+		signer?: SealerSeams["signer"]
+		pin?: TeePinResult
+		answers?: unknown[]
+		anchorFailures?: unknown[]
+		link?: SealerSeams["link"]
+	} = {},
+) {
 	const answers = [...(o.answers ?? [])]
 	const anchorFailures = [...(o.anchorFailures ?? [])]
 	let anchors = 0
@@ -52,13 +61,13 @@ function sealerRig(o: { signer?: SealerSeams["signer"]; pin?: TeePinResult; answ
 		node: { getNodeInfo: async () => NODE_INFO } as never,
 		signer: o.signer ?? (async () => ATTESTED),
 		readPin: async () => o.pin ?? KEY,
-		link: async () => ({ registerIndex: 3n }) as ValidityLink,
+		link: o.link ?? (async () => LINK),
 		anchor,
 		publish,
 	})
 	if (!sealer) throw new Error("a manifest naming the signer gives a sealer")
-	const claim = (receipts: readonly BridgeReceipt[]): ClaimToSeal => ({
-		client: { claimInput: async (_s, r) => ({ leafIndex: r.leafIndex }) as never },
+	const claim = (receipts: readonly BridgeReceipt[], claimInput?: ClaimToSeal["client"]["claimInput"]): ClaimToSeal => ({
+		client: { claimInput: claimInput ?? (async (_s, r) => ({ leafIndex: r.leafIndex }) as never) },
 		session: {} as BridgeSession,
 		receipts,
 		recipient: RECIPIENT,
@@ -107,6 +116,40 @@ describe("the page's claims S1", () => {
 		await Promise.all([r.sealer.seal(r.claim([R1])), r.sealer.seal(r.claim([R1]))])
 		expect(r.anchor).toHaveBeenCalledTimes(2)
 		expect(r.seedOf(1)).toBe(r.seedOf(0))
+	})
+
+	// Fails if the seed and anchor a claim keeps wait on one seal's own claim inputs, so that seal's failed read fails the
+	// next seal of the claim.
+	test("a retry seals after an earlier seal's claim inputs failed while the link was still loading", async () => {
+		let loaded = () => {}
+		const loading = new Promise<void>((resolve) => {
+			loaded = resolve
+		})
+		const r = sealerRig({ link: () => loading.then(() => LINK) })
+		const unread = async () => Promise.reject(new Error("the pool did not answer"))
+		expect(await codeOf(r.sealer.seal(r.claim([R1], unread)))).toBe("NOT_SENT")
+		const retry = codeOf(r.sealer.seal(r.claim([R1])))
+		loaded()
+		expect(await retry).toBe("sealed")
+	})
+
+	// Fails if a seal from a fresh session waits on the claim inputs of an earlier seal still reading them, and fails
+	// with that read.
+	test("a retry from a fresh session seals while an earlier session's claim inputs are still being read", async () => {
+		const r = sealerRig()
+		let unread = (_e: Error) => {}
+		const stale = r.sealer.seal(
+			r.claim(
+				[R1],
+				() =>
+					new Promise((_resolve, reject) => {
+						unread = reject
+					}),
+			),
+		)
+		const fresh = codeOf(r.sealer.seal(r.claim([R1])))
+		unread(new Error("the session was closed"))
+		expect(await Promise.all([codeOf(stale), fresh])).toEqual(["NOT_SENT", "sealed"])
 	})
 
 	// Fails if a claim stays bound to an anchor the node no longer holds its messages at, which no wallet can prove.
