@@ -396,6 +396,9 @@ describe("each refusal sends nothing", () => {
 		await h.submit()
 		expect(h.machine().failure?.code).toBe("CONTEXT_CHANGED")
 		expect(h.machine().notices).not.toContainEqual({ kind: "declined" })
+		// Neither method sent: the stop is before the handoff, and Submitted is the step it failed.
+		expect(h.machine().failure?.during).toBe("prepared")
+		expect(bridgeView(h.machine(), FIXTURE_PAGE).steps.find((s) => s.key === "submitted")?.status).toBe("failed")
 	})
 
 	test("a second Submit for the note is ignored", async () => {

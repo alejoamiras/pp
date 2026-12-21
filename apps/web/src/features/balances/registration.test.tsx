@@ -7,7 +7,7 @@ import { LABELS } from "../../data/fixtures/seed"
 import type { DataSource } from "../../data/source"
 import type { RegistrationStep } from "../../data/stack-types"
 import { clickSignIn, renderApp, seededStore, signIn } from "../../test-utils/app"
-import { REGISTER_MESSAGES } from "./Registration"
+import { REFUSED_READ, REGISTER_MESSAGES } from "./Registration"
 
 afterEach(cleanup)
 
@@ -260,7 +260,7 @@ describe("the pool registration step", () => {
 			await screen.findByText("This account cannot register from this page")
 			expect(screen.queryByText("We could not read your pool registration")).toBeNull()
 			expect(reads).toBe(1)
-			screen.getByText(messageOf(code))
+			screen.getByText(REFUSED_READ[code] ?? messageOf(code))
 			await user.click(screen.getByRole("button", { name: "Try again" }))
 			await screen.findByTestId("register-step")
 			// The run's read and the read after it both refuse: the refusal stands, said once, and nothing was sent.
@@ -268,7 +268,7 @@ describe("the pool registration step", () => {
 			control.failNext("register", code)
 			await user.click(registerButton())
 			await screen.findByText("This account cannot register from this page")
-			expect(screen.getAllByText(messageOf(code))).toHaveLength(1)
+			expect(screen.getAllByText(REFUSED_READ[code] ?? messageOf(code))).toHaveLength(1)
 			expect(screen.queryByTestId("register-failed")).toBeNull()
 			expect(control.state().sent.l1).toBe(0)
 		},
@@ -489,7 +489,7 @@ describe("the pool registration step", () => {
 		screen.getByRole("button", { name: "Check again" })
 	})
 
-	test("a keystore refusal read after a call mined says it in registration's words, once, beside that call", async () => {
+	test("a keystore refusal read after a call mined says so once, beside that call, and nothing of what was sent", async () => {
 		const app = outageAfterCall("receipt", new BridgeFailure("KEYSTORE_MISMATCH"))
 		await clickSignIn(app.user)
 		await screen.findByTestId("register-step")
@@ -498,8 +498,8 @@ describe("the pool registration step", () => {
 		await screen.findByText("This account cannot register from this page", {}, { timeout: READ_RETRY_WAIT })
 		const stop = await screen.findByTestId("register-failed")
 		expect(within(stop).getByText(/^An earlier call of this registration mined on Ethereum/)).toBeTruthy()
-		expect(screen.getAllByText(REGISTER_MESSAGES.KEYSTORE_MISMATCH as string)).toHaveLength(1)
-		expect(screen.queryByText(messageOf("KEYSTORE_MISMATCH"))).toBeNull()
+		expect(screen.getAllByText(REFUSED_READ.KEYSTORE_MISMATCH as string)).toHaveLength(1)
+		expect(screen.queryByText(/nothing was sent|sent no further/)).toBeNull()
 		screen.getByRole("button", { name: "Check again" })
 	})
 
@@ -675,17 +675,54 @@ describe("the pool registration step", () => {
 		expect(screen.queryByText("Notes by label")).toBeNull()
 	})
 
-	test("a keystore refusal after this page registered the owner says so in registration's words", async () => {
+	test("a keystore refusal after an earlier run of this page sent a call says nothing of what was sent", async () => {
 		const { user, control } = unregistered()
 		await clickSignIn(user)
 		await screen.findByTestId("register-step")
+		control.failNext("send", "REVERTED")
 		await user.click(registerButton())
-		await screen.findByText("Notes by label")
+		expect((await screen.findByTestId("register-failed")).dataset.code).toBe("REVERTED")
+		await waitFor(() => expect(registerButton().disabled).toBe(false))
+		// The next run's own read and the read after it both refuse; that run sent nothing, the one before did.
+		control.failNext("register", "KEYSTORE_MISMATCH")
+		control.failNext("register", "KEYSTORE_MISMATCH")
+		await user.click(registerButton())
+		await screen.findByText(REFUSED)
+		expect(screen.queryByText(/nothing was sent/)).toBeNull()
+		screen.getByText(REFUSED_READ.KEYSTORE_MISMATCH as string)
+	})
+
+	test("a keystore refusal read while a run's call is with the wallet says nothing of what was sent", async () => {
+		const { user, control } = unregistered()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		control.hangNext("send")
+		await user.click(registerButton())
 		await settled()
 		control.failNext("register", "KEYSTORE_MISMATCH")
 		refocus()
-		await screen.findByText(REGISTER_MESSAGES.KEYSTORE_MISMATCH as string)
-		expect(screen.queryByText(messageOf("KEYSTORE_MISMATCH"))).toBeNull()
+		await screen.findByText(REFUSED)
+		expect(screen.queryByText(/nothing was sent/)).toBeNull()
+		screen.getByText(REFUSED_READ.KEYSTORE_MISMATCH as string)
+	})
+
+	test("a run's answer read before a sign-out is not shown after signing back in", async () => {
+		const { user, script, answer } = scriptedReads()
+		answer()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		// The run's read is out across the sign-out, which drops the step it was read for, and answers after it.
+		const run = held({ status: "registered" })
+		script.push(run.read)
+		await user.click(registerButton())
+		await waitFor(() => expect(script).toHaveLength(0))
+		await user.click(screen.getByRole("button", { name: "Sign out" }))
+		act(() => run.land())
+		await settled()
+		script.push(never)
+		await clickSignIn(user)
+		await screen.findByText("Checking your pool registration…")
+		expect(screen.queryByText("Notes by label")).toBeNull()
 	})
 
 	test("a run's stop and a failed read beside the keystore's refusal, with one cause, say it once", async () => {
@@ -699,7 +736,7 @@ describe("the pool registration step", () => {
 		await clickSignIn(user)
 		await screen.findByTestId("register-step")
 		await user.click(registerButton())
-		await screen.findByText(REGISTER_MESSAGES.KEYSTORE_MISMATCH as string)
+		await screen.findByText(REFUSED_READ.KEYSTORE_MISMATCH as string)
 		expect((await screen.findByTestId("register-failed")).dataset.code).toBe("RPC_FAILED")
 		const fail = () => Promise.reject(new BridgeFailure("RPC_FAILED"))
 		script.push(fail, fail)

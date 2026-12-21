@@ -479,8 +479,10 @@ function sendHooks(st: State, a: Attempt, emit: Dispatch, signal: AbortSignal, r
 		handoff: () => {
 			// bridge-core consumed the preflight before asking, so a refused handoff spends it too.
 			if (run.binding) run.binding.consumed = true
-			// viem can call this twice for one send (a -32601 retried as wallet_sendTransaction): a refused second call hands nothing off.
+			// viem can call this twice for one send (a -32601 retried as wallet_sendTransaction): a refused second call hands
+			// nothing off, and the first, which the wallet did not take, sent nothing either.
 			run.handedOff = false
+			run.during = "prepared"
 			assertLive(st, a, signal)
 			run.handedOff = true
 			run.during = "submitted"

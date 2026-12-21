@@ -3,7 +3,7 @@
  * in for the note list: senders cannot encrypt to the owner, or its spends have no keystore leaf.
  * Notes this client already found under its own viewing key still count in the total above it.
  */
-import { useIsMutating, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
+import { type Query, useIsMutating, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
 import { type ReactNode, useCallback } from "react"
 import { isAddressEqual } from "viem"
 import { useApp, usePageMessage } from "../../app/context"
@@ -31,6 +31,11 @@ export const REGISTER_MESSAGES: Partial<Record<UiCode, string>> = {
 	CONTEXT_CHANGED: "Your wallet changed before this registration call, so it was not sent.",
 	KEYSTORE_MISMATCH:
 		"The pool on chain reads another keystore than this app's deployment, so the page sent no further registration call. Reload the page.",
+}
+
+/** The gate's sentence for a read the keystore refused, which knows nothing of what any run sent. */
+export const REFUSED_READ: Partial<Record<UiCode, string>> = {
+	KEYSTORE_MISMATCH: "The pool on chain reads another keystore than this app's deployment. Reload the page.",
 }
 
 /** The refusals of a read that stand over any step read before them. */
@@ -127,10 +132,10 @@ const runKey = (session: Session) => [REGISTRATION_KEY, "run", session.owner]
 const stepKey = (session: Session) => [REGISTRATION_KEY, session.owner]
 
 /**
- * Filled in as the run goes: `decided`, the start number of its last read of the step, the one behind its answer;
- * `after`, the last read of the step started by its settle.
+ * Filled in as the run goes: `query`, the gate's query of the step when the run started; `decided`, the start number of
+ * its last read of the step, the one behind its answer; `after`, the last read of the step started by its settle.
  */
-type RunReads = { decided?: number; after?: number }
+type RunReads = { query?: Query; decided?: number; after?: number }
 
 /** Numbers each read of the step as it starts, the page's and its runs' alike, so answers can be ordered by it. */
 let readsStarted = 0
@@ -177,15 +182,21 @@ function useRegisterRun(session: Session, read: number) {
 	const mutationKey = runKey(session)
 	const run = useMutation({
 		mutationKey,
-		mutationFn: (reads: RunReads) =>
-			registerOwner({ session: numbered(session, reads), live: live.walletContext, chainId: source.deployment.chainId }),
+		mutationFn: (reads: RunReads) => {
+			reads.query = client.getQueryCache().find({ queryKey: stepKey(session), exact: true })
+			return registerOwner({ session: numbered(session, reads), live: live.walletContext, chainId: source.deployment.chainId })
+		},
 		onSettled: (data, _error, reads) => {
 			reads.after = readsStarted
 			// Drops every read of the step still out, one left behind on another page included, so the refresh reads anew:
 			// a refetch would join a first read still out, and an inactive query's read lands on its own.
 			void client.cancelQueries({ queryKey: stepKey(session) })
 			const answer = answerOf(data)
-			if (answer && reads.decided !== undefined) client.setQueryData<Read>(stepKey(session), { ...answer, seq: reads.decided })
+			// Only to the query the run read for: a sign-out drops it, and the query after holds only its own reads.
+			const same =
+				reads.query !== undefined && client.getQueryCache().find({ queryKey: stepKey(session), exact: true }) === reads.query
+			if (answer && same && reads.decided !== undefined)
+				client.setQueryData<Read>(stepKey(session), { ...answer, seq: reads.decided })
 			refresh()
 		},
 		// The outcome outlives every observer until a reload: once registered, the step that observed it is gone.
@@ -342,8 +353,8 @@ export function RegistrationGate({ session, children }: { session: Session; chil
 
 /**
  * No step stands to show: the failed read, or the keystore's refusal (`refused`), `again` a later read's failure, and
- * the page's last run's stop when it may have sent something. Once this page registered the owner, or ran a registration
- * that may have sent, a code speaks in registration's words.
+ * the page's last run's stop when it may have sent something. The read's own sentence says nothing of what was sent:
+ * an earlier run, or one still with the wallet, may have.
  */
 function Unread({
 	session,
@@ -362,10 +373,9 @@ function Unread({
 	const last = useLastRun(session)
 	const stop = last && !last.ok && (last.code === "UNCERTAIN" || last.txHash !== undefined || namesTx(last)) ? last : undefined
 	const title = refused ? "This account cannot register from this page" : "We could not read your pool registration"
-	const ran = stop !== undefined || last?.ok === true
 	return (
 		<Callout tone="bad" title={title} role="alert">
-			<p>{ran ? (REGISTER_MESSAGES[code] ?? say(code)) : say(code)}</p>
+			<p>{REFUSED_READ[code] ?? say(code)}</p>
 			{stop ? <RegisterFailed failed={stop} quiet={stop.code === code} checks={false} onCheck={onCheck} /> : null}
 			{again ? (
 				<p className="text-xs">
