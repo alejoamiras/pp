@@ -3,6 +3,13 @@
  * it sends, and the signed S1 published in the same transaction (the token's two capsules and an `emit_validity` call).
  */
 export { type AnchorNode, S1_ANCHOR_MARGIN, S1AnchorStale, s1Anchor, s1AnchorNumber, withS1Anchor } from "./anchor"
+export {
+	type AspRecordTrust,
+	parseSignedAspLists,
+	type SignedAspLists,
+	serializeSignedAspLists,
+	verifiedAspRecord,
+} from "./asp-record"
 export { claimsValidityRequest } from "./claims"
 export { type CreationNode, creationOf } from "./creation"
 export { type ValidityRequestFailure, ValidityRequestError } from "./errors"
