@@ -12,9 +12,10 @@ name: Nightly
 on:
   schedule:
     - cron: "23 4 * * *"
+  # `edited` covers a pull request retargeted onto oxide; a title or body edit runs the same selection again.
   pull_request:
     branches: [oxide]
-    types: [opened, reopened, synchronize, ready_for_review]
+    types: [opened, reopened, synchronize, ready_for_review, edited]
   workflow_dispatch:
     inputs:
       ref:
@@ -30,9 +31,10 @@ permissions:
   contents: read
 
 # A pull request's runs share its number, so a new push cancels the older run. A scheduled or dispatched run
-# keeps its old group, which no pull request joins: a ref holding `:` cannot be checked out.
+# keeps its old group, `nightly-<ref>`, which no pull request joins whatever the dispatch's free-text ref:
+# a pull request's group starts `nightly pr `, and every other starts `nightly-`.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('nightly-pr:{0}', github.event.pull_request.number) || format('nightly-{0}', inputs.ref || 'refs/heads/main') }}
+  group: ${{ github.event_name == 'pull_request' && format('nightly pr {0}', github.event.pull_request.number) || format('nightly-{0}', inputs.ref || 'refs/heads/main') }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -66,6 +68,9 @@ jobs:
           filters: |
             _base: &base
               - 'package.json'
+              - 'packages/*/tsconfig.json'
+              - 'apps/*/tsconfig.json'
+              - 'tsconfig.json'
               - 'bun.lock'
               - 'bunfig.toml'
               - 'patches/**'
@@ -75,12 +80,14 @@ jobs:
               - '.github/actions/setup-bun/**'
             _aztec: &aztec
               - '.github/actions/setup-aztec/**'
+              # The Aztec pin setup-aztec reads.
+              - 'packages/bridge-core/package.json'
             _foundry: &foundry
               - '.github/actions/setup-foundry/**'
             _pool: &pool
               - '.github/actions/ppv2-fetch/**'
               - 'packages/pp-env/**'
-              - '.github/actions/setup-aztec/**'
+              - *aztec
             _chromium: &chromium
               - '.github/actions/setup-playwright/**'
             _libs: &libs
@@ -104,11 +111,13 @@ jobs:
               - 'packages/tee-signer/package.json'
               - 'packages/tee-signer/src/**'
             _unit: &unit
-              - '!**/src/**/*.test.ts'
-              - '!**/src/**/*.test.tsx'
-              - '!**/scripts/**/*.test.ts'
-              - '!**/test/unit/**'
-              - '!**/*.md'
+              - '!packages/*/src/**/*.test.ts'
+              - '!packages/*/src/**/*.test.tsx'
+              - '!packages/*/scripts/**/*.test.ts'
+              - '!packages/*/test/unit/**/*.test.ts'
+              - '!apps/*/src/**/*.test.ts'
+              - '!apps/*/src/**/*.test.tsx'
+              - '!apps/*/scripts/**/*.test.ts'
               - '!packages/pp-env/test/vitest/**'
             # What the local stack loads, as local-stack.yml's stack filter names it, and the app web.yml builds.
             _stack: &stack
@@ -159,6 +168,8 @@ jobs:
               - '.github/actions/ppv2-fetch/**'
               - '.github/actions/bridge-evm-build/**'
               - '.github/actions/setup-foundry/**'
+              - 'packages/*/tsconfig.json'
+              - 'tsconfig.json'
             _web: &web
               - 'apps/web/**'
               - 'packages/e2e-kit/**'
@@ -197,6 +208,14 @@ jobs:
               - 'packages/labelled-token/package.json'
               - 'packages/labelled-token/test/net/testing.ts'
               - 'packages/labelled-token/test/net/**'
+              - 'packages/tee-enclave/src/**'
+              - 'packages/tee-enclave/package.json'
+              - 'enclave/measurements.json'
+              - 'packages/testnet/creation-codes.json'
+              - 'packages/testnet/runtime-pins.json'
+              - 'packages/testnet/deployments/**'
+              - 'packages/*/tsconfig.json'
+              - 'tsconfig.json'
               - 'contracts/bridge/**'
               - 'package.json'
               - 'bun.lock'
@@ -217,6 +236,8 @@ jobs:
               - 'packages/bridge-core/scripts/gen-remappings.ts'
               - 'contracts/bridge/evm/scripts/nightly.sh'
               - 'contracts/bridge/evm/**'
+              # What forge's tests may read (foundry.toml's fs_permissions).
+              - 'packages/bridge-spec/vectors/**'
               - 'packages/bridge-core/scripts/**'
               - *unit
             local-stack-long-idle:
@@ -245,21 +266,21 @@ jobs:
               - '!packages/labelled-token/test/net/**/*.test.ts'
             label-paths-properties:
               - *base
-              - 'packages/label-paths/src/codec.property.test.ts'
+              - 'packages/label-paths/**/*[sS][rR][cC]/[cC][oO][dD][eE][cC].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/label-paths/**/*[sS][rR][cC]/[cC][oO][dD][eE][cC].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*/**'
               - 'packages/label-paths/src/**'
               - 'packages/label-paths/package.json'
               - 'packages/label-paths/vitest.config.ts'
               - 'packages/bridge-spec/package.json'
               - 'packages/bridge-spec/src/**'
               - '!packages/bridge-spec/src/**/*.test.ts'
-              - '!**/*.md'
             bridge-spec-properties:
               - *base
-              - 'packages/bridge-spec/src/lean-imt.property.test.ts'
+              - 'packages/bridge-spec/**/*[sS][rR][cC]/[lL][eE][aA][nN]-[iI][mM][tT].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/bridge-spec/**/*[sS][rR][cC]/[lL][eE][aA][nN]-[iI][mM][tT].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*/**'
               - 'packages/bridge-spec/src/**'
               - 'packages/bridge-spec/package.json'
               - 'packages/bridge-spec/vitest.config.ts'
-              - '!**/*.md'
             bridge-spec-fresh-vectors:
               - *base
               - *aztec
@@ -268,6 +289,13 @@ jobs:
               - 'packages/bridge-core/scripts/gen-remappings.ts'
               - 'packages/bridge-spec/vectors/fresh.ts'
               - 'scripts/ci-cd/crates.ts'
+              # The crate manifest, the crates the keystone builds from and the wrapper nargo runs through.
+              - 'contracts/crates.json'
+              - 'contracts/bridge/aztec/scripts/nargo.sh'
+              - 'contracts/bridge/aztec/bridge_message/**'
+              - 'contracts/bridge/aztec/claim_secret/**'
+              - 'contracts/bridge/aztec/pp_hash/**'
+              - 'contracts/bridge/aztec/register_hash/**'
               - 'contracts/bridge/evm/**'
               - 'contracts/bridge/aztec/keystone/**'
               - 'packages/bridge-core/package.json'
@@ -280,12 +308,18 @@ jobs:
               - *unit
             bridge-client-model:
               - *base
-              - 'packages/bridge-core/src/client/submit.model.test.ts'
-              - 'packages/bridge-core/src/client/attempts.property.test.ts'
-              - 'packages/bridge-core/src/client/boundary.property.test.ts'
-              - 'packages/bridge-core/src/l1-gas.property.test.ts'
-              - 'packages/bridge-core/src/client/chunks.property.test.ts'
-              - 'packages/bridge-core/src/client/exits.property.test.ts'
+              - 'packages/bridge-core/**/*[sS][rR][cC]/[cC][lL][iI][eE][nN][tT]/[sS][uU][bB][mM][iI][tT].[mM][oO][dD][eE][lL].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/bridge-core/**/*[sS][rR][cC]/[cC][lL][iI][eE][nN][tT]/[sS][uU][bB][mM][iI][tT].[mM][oO][dD][eE][lL].[tT][eE][sS][tT].[tT][sS]*/**'
+              - 'packages/bridge-core/**/*[sS][rR][cC]/[cC][lL][iI][eE][nN][tT]/[aA][tT][tT][eE][mM][pP][tT][sS].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/bridge-core/**/*[sS][rR][cC]/[cC][lL][iI][eE][nN][tT]/[aA][tT][tT][eE][mM][pP][tT][sS].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*/**'
+              - 'packages/bridge-core/**/*[sS][rR][cC]/[cC][lL][iI][eE][nN][tT]/[bB][oO][uU][nN][dD][aA][rR][yY].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/bridge-core/**/*[sS][rR][cC]/[cC][lL][iI][eE][nN][tT]/[bB][oO][uU][nN][dD][aA][rR][yY].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*/**'
+              - 'packages/bridge-core/**/*[sS][rR][cC]/[lL]1-[gG][aA][sS].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/bridge-core/**/*[sS][rR][cC]/[lL]1-[gG][aA][sS].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*/**'
+              - 'packages/bridge-core/**/*[sS][rR][cC]/[cC][lL][iI][eE][nN][tT]/[cC][hH][uU][nN][kK][sS].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/bridge-core/**/*[sS][rR][cC]/[cC][lL][iI][eE][nN][tT]/[cC][hH][uU][nN][kK][sS].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*/**'
+              - 'packages/bridge-core/**/*[sS][rR][cC]/[cC][lL][iI][eE][nN][tT]/[eE][xX][iI][tT][sS].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/bridge-core/**/*[sS][rR][cC]/[cC][lL][iI][eE][nN][tT]/[eE][xX][iI][tT][sS].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*/**'
               - 'packages/bridge-core/src/**'
               - 'packages/bridge-core/package.json'
               - 'packages/bridge-core/vitest.config.ts'
@@ -304,11 +338,12 @@ jobs:
               - '!packages/pool-client/src/**/*.test.ts'
               - '!packages/tee-policy/src/**/*.test.ts'
               - '!packages/tee-seal/src/**/*.test.ts'
-              - '!**/*.md'
             asp-bot-properties:
               - *base
-              - 'packages/asp-bot/src/asp.property.test.ts'
-              - 'packages/asp-bot/src/births/incremental.property.test.ts'
+              - 'packages/asp-bot/**/*[sS][rR][cC]/[aA][sS][pP].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/asp-bot/**/*[sS][rR][cC]/[aA][sS][pP].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*/**'
+              - 'packages/asp-bot/**/*[sS][rR][cC]/[bB][iI][rR][tT][hH][sS]/[iI][nN][cC][rR][eE][mM][eE][nN][tT][aA][lL].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/asp-bot/**/*[sS][rR][cC]/[bB][iI][rR][tT][hH][sS]/[iI][nN][cC][rR][eE][mM][eE][nN][tT][aA][lL].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*/**'
               - 'packages/asp-bot/src/**'
               - 'packages/asp-bot/package.json'
               - 'packages/asp-bot/vitest.config.ts'
@@ -318,11 +353,12 @@ jobs:
               - 'packages/label-paths/src/**'
               - '!packages/bridge-spec/src/**/*.test.ts'
               - '!packages/label-paths/src/**/*.test.ts'
-              - '!**/*.md'
             web-properties:
               - *base
-              - 'apps/web/scripts/proxy.property.test.ts'
-              - 'apps/web/scripts/asp-allowance.property.test.ts'
+              - 'apps/web/**/*[sS][cC][rR][iI][pP][tT][sS]/[pP][rR][oO][xX][yY].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*'
+              - 'apps/web/**/*[sS][cC][rR][iI][pP][tT][sS]/[pP][rR][oO][xX][yY].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*/**'
+              - 'apps/web/**/*[sS][cC][rR][iI][pP][tT][sS]/[aA][sS][pP]-[aA][lL][lL][oO][wW][aA][nN][cC][eE].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*'
+              - 'apps/web/**/*[sS][cC][rR][iI][pP][tT][sS]/[aA][sS][pP]-[aA][lL][lL][oO][wW][aA][nN][cC][eE].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*/**'
               - 'apps/web/package.json'
               - 'apps/web/vitest.config.ts'
               - 'apps/web/scripts/**'
@@ -334,32 +370,38 @@ jobs:
               - 'packages/label-paths/src/**'
               - '!packages/bridge-spec/src/**/*.test.ts'
               - '!packages/label-paths/src/**/*.test.ts'
-              - '!**/*.md'
             testnet-properties:
               - *base
-              - 'packages/testnet/src/schema.property.test.ts'
+              - 'packages/testnet/**/*[sS][rR][cC]/[sS][cC][hH][eE][mM][aA].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/testnet/**/*[sS][rR][cC]/[sS][cC][hH][eE][mM][aA].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*/**'
               - 'packages/testnet/src/**'
               - 'packages/testnet/package.json'
               - 'packages/testnet/vitest.config.ts'
-              - '!**/*.md'
             tee-policy-properties:
               - *base
-              - 'packages/tee-policy/src/conservation.property.test.ts'
-              - 'packages/tee-policy/src/settle.property.test.ts'
-              - 'packages/tee-policy/src/validity.property.test.ts'
+              - 'packages/tee-policy/**/*[sS][rR][cC]/[cC][oO][nN][sS][eE][rR][vV][aA][tT][iI][oO][nN].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/tee-policy/**/*[sS][rR][cC]/[cC][oO][nN][sS][eE][rR][vV][aA][tT][iI][oO][nN].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*/**'
+              - 'packages/tee-policy/**/*[sS][rR][cC]/[sS][eE][tT][tT][lL][eE].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/tee-policy/**/*[sS][rR][cC]/[sS][eE][tT][tT][lL][eE].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*/**'
+              - 'packages/tee-policy/**/*[sS][rR][cC]/[vV][aA][lL][iI][dD][iI][tT][yY].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/tee-policy/**/*[sS][rR][cC]/[vV][aA][lL][iI][dD][iI][tT][yY].[pP][rR][oO][pP][eE][rR][tT][yY].[tT][eE][sS][tT].[tT][sS]*/**'
               - 'packages/tee-policy/src/**'
               - 'packages/tee-policy/package.json'
               - 'packages/tee-policy/vitest.config.ts'
               - 'packages/bridge-spec/package.json'
               - 'packages/bridge-spec/src/**'
               - 'packages/tee-policy/fixtures/**'
+              # The hub and token artifacts the validity properties read by path.
+              - 'contracts/bridge/aztec/token_bridge_hub/target/**'
+              - 'contracts/bridge/aztec/labelled_token/target/**'
               - '!packages/bridge-spec/src/**/*.test.ts'
-              - '!**/*.md'
             sepolia-fork:
               - *base
               - *foundry
               - *pool
               - 'packages/sepolia-fork/**'
+              # What forge's tests may read (foundry.toml's fs_permissions).
+              - 'packages/bridge-spec/vectors/**'
               - 'contracts/bridge/evm/scripts/install-libs.sh'
               - 'packages/bridge-core/scripts/gen-remappings.ts'
               - 'contracts/bridge/evm/**'
@@ -378,6 +420,7 @@ jobs:
               - *unit
             testnet-fork-rehearsal: &rehearsal
               - *base
+              - 'enclave/measurements.json'
               - *foundry
               - *pool
               - *libs
@@ -434,6 +477,7 @@ jobs:
               - '!packages/labelled-token/test/net/**/*.test.ts'
             testnet-stack-rehearsal:
               - *base
+              - 'enclave/measurements.json'
               - *stack
               - *aztec
               - *foundry
@@ -475,6 +519,8 @@ jobs:
               - *unit
             testnet-pause-rehearsal:
               - *base
+              - 'enclave/measurements.json'
+              - 'packages/pp-env/toolchain.json'
               - *foundry
               - *libs
               - 'packages/testnet/**'
@@ -499,6 +545,8 @@ jobs:
               - *base
               - *aztec
               - *libs
+              # The stub minter its stage deploys, read by path.
+              - 'contracts/bridge/aztec/bridge_stub/target/**'
               - 'packages/labelled-token/**'
               - 'packages/bridge-core/package.json'
               - 'packages/bridge-core/scripts/**'
@@ -552,6 +600,12 @@ jobs:
             exit 0
           fi
           suites=$(jq -r '[.[] | select(startswith("_") | not)] | join(" ")' <<< "$MATCHED")
+          # A name is a filter key of the workflow under test; one that is not a plain suite name never
+          # reaches the output file, whose lines it could otherwise split.
+          for name in $suites; do
+            [[ $name =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "pick: '$name' is not a suite name" >&2; exit 1; }
+          done
+          if [[ $suites == *$'\n'* ]]; then echo "pick: a suite name holds a newline" >&2; exit 1; fi
           run=false
           [ -z "$suites" ] || run=true
           printf 'suites=%s\nrun=%s\n' "$suites" "$run" >> "$GITHUB_OUTPUT"
@@ -623,6 +677,8 @@ jobs:
   suites:
     name: ${{ matrix.name }}
     needs: plan
+    # Explicit: the default condition would also read the changes job, which a schedule or dispatch skips.
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.timeout }}
     cache-mode: read

@@ -275,12 +275,12 @@ function importsOf(file: string): { local: string[]; workspaces: [string, string
  * and each `#` import nothing resolves. A file a `!` pattern leaves out starts nothing, but
  * one a gated file loads is a gap. Spawned binaries, computed imports and reads by path stay outside the walk.
  */
-function gateGaps(filters: readonly string[][], starts: readonly string[] = []): string[] {
+function gateGaps(filters: readonly string[][], starts: readonly string[] = [], walkSources = true): string[] {
 	const verdicts = filters.map(gatedBy)
 	const gated = (path: string) => verdicts.some((verdict) => verdict(path))
 	const targets = filters.flat().flatMap((p) => /^(?:packages|apps)\/([^/]+)\/\*\*$/.exec(p)?.[1] ?? [])
 	const whole = targets.map((target) => reachedFiles(target, gated))
-	const sources = allWalkable().filter((f) => SOURCE.test(f) && !/\.test\.tsx?$/.test(f) && gated(f))
+	const sources = walkSources ? allWalkable().filter((f) => SOURCE.test(f) && !/\.test\.tsx?$/.test(f) && gated(f)) : []
 	const rest = reach([...sources, ...starts])
 	const gaps = new Set<string>()
 	for (const { files, unfollowed } of [...whole, rest]) {
@@ -552,7 +552,22 @@ const RUNNERS: Record<string, (args: string) => Collection[]> = {
 	"packages/e2e-kit/scripts/e2e/agent.sh": () => [
 		{ label: "playwright", dir: "apps/web/e2e", include: [TEST_FILE], exclude: [], filters: [] },
 	],
-	"scripts/ci-cd/crates.ts": () => [walks("contracts/bridge/aztec")],
+	// agent.sh, with the real wallet.
+	"packages/e2e-kit/real-wallet/run.ts": (args) => RUNNERS["packages/e2e-kit/scripts/e2e/agent.sh"]?.(args) ?? [],
+	// Forge over the L1 tree, by `--root`.
+	"packages/sepolia-fork/src/cli.ts": () => forgeTree("contracts/bridge/evm"),
+	// The crate manifest, and the crates a subcommand names (`check-pins <crate>…`) or every crate.
+	"scripts/ci-cd/crates.ts": (args) => {
+		const [command, ...names] = positionals(args) ?? []
+		const named =
+			command === "check-pins" && names.length > 0 ? names.flatMap((n) => crateTree(`contracts/bridge/aztec/${n}`)) : undefined
+		return [
+			{ label: "contracts/crates.json", dir: "contracts", include: ["crates.json"], exclude: [], filters: [] },
+			...(named ?? [walks("contracts/bridge/aztec")]),
+		]
+	},
+	// Fresh corpora through the forge and Noir parity suites: the L1 tree, and the keystone crate with what it builds from.
+	"packages/bridge-spec/vectors/fresh.ts": () => [...forgeTree("contracts/bridge/evm"), ...crateTree("contracts/bridge/aztec/keystone")],
 	// It reads the vitest reports the job wrote.
 	"packages/bridge-core/scripts/check-cases.ts": () => [],
 	// These read forge's build of the L1 tree.
@@ -567,16 +582,36 @@ const RUNNERS: Record<string, (args: string) => Collection[]> = {
 }
 /** Scripts that live in a contract tree build, test or walk that tree. */
 const TREES = ["contracts/bridge/evm", "contracts/bridge/aztec"]
+
+/** A foundry tree, and every path its `fs_permissions` let a test read. */
+function forgeTree(root: string): Collection[] {
+	const toml = readFileSync(join(ROOT, root, "foundry.toml"), "utf8")
+	const reads = [...toml.matchAll(/access = "read(?:-write)?", path = "([^"]+)"/g)].map(([, path = ""]) => normalize(join(root, path)))
+	return [walks(root), ...[...new Set(reads)].filter((dir) => !dir.startsWith(`${root}/`)).map(walks)]
+}
+
+/** A Noir crate, the crates its manifest takes by path, and the wrapper every nargo run goes through. */
+function crateTree(dir: string, seen = new Set<string>()): Collection[] {
+	if (seen.has(dir)) return []
+	seen.add(dir)
+	const toml = readFileSync(join(ROOT, dir, "Nargo.toml"), "utf8")
+	const deps = [...toml.matchAll(/path = "([^"]+)"/g)].map(([, path = ""]) => normalize(join(dir, path)))
+	const nargo = { label: "nargo.sh", dir: "contracts/bridge/aztec/scripts", include: ["nargo.sh"], exclude: [], filters: [] }
+	const own = [walks(dir), ...(seen.size === 1 ? [nargo] : [])]
+	return [...own, ...deps.flatMap((dep) => crateTree(dep, seen))]
+}
 const NAMES_A_RUNNER = /\b(?:vitest|playwright|nargo|forge|halmos)\b|\bbun test\b/
 
 /** What a script a job hands to bun or bash collects, and, for a shell script, the scripts its own commands run. */
-function scriptRuns(path: string, args: string, depth: number): { collections: Collection[]; entries: string[] } {
+function scriptRuns(path: string, args: string, depth: number): Runs {
 	const declared = RUNNERS[path]
 	if (declared !== undefined) return { collections: declared(args), entries: [] }
 	const tree = TREES.find((dir) => path.startsWith(`${dir}/`))
-	if (tree !== undefined) return { collections: [walks(tree)], entries: [] }
 	const text = readFileSync(join(ROOT, path), "utf8")
-	if (path.endsWith(".sh")) return commandRuns(text, ".", depth + 1)
+	// A contract tree's scripts run from that tree.
+	const shell = path.endsWith(".sh") ? commandRuns(text, tree ?? ".", depth + 1) : { collections: [], entries: [] }
+	if (tree !== undefined) return { collections: [walks(tree), ...shell.collections], entries: shell.entries }
+	if (path.endsWith(".sh")) return shell
 	if (NAMES_A_RUNNER.test(text)) throw new Error(`${path} names a test runner: declare what it collects in RUNNERS`)
 	return { collections: [], entries: [] }
 }
@@ -600,42 +635,74 @@ function positionals(tail: string): string[] | undefined {
 }
 
 const TAIL = "([^\\n;&|]*)"
-/** The collections a shell text makes in `cwd`, and the scripts it hands to bun or bash, with their arguments. */
-function commandRuns(text: string, cwd: string, depth = 0): { collections: Collection[]; entries: string[] } {
-	if (depth > 4) throw new Error(`${cwd}: scripts nest past 4 levels`)
-	const collections: Collection[] = []
-	const entries: string[] = []
-	for (const [, dir = ".", script = "", tail = ""] of text.matchAll(
-		new RegExp(`\\bbun run(?: --cwd[= ]["']?([^\\s"']+)["']?)? ([\\w:.-]+)${TAIL}`, "g"),
-	)) {
-		const at = normalize(join(cwd, dir))
-		const command = JSON.parse(readFileSync(join(ROOT, at, "package.json"), "utf8")).scripts?.[script]
-		if (script.startsWith("-") || typeof command !== "string") continue
-		const inner = commandRuns(`${command} ${tail.replace(/^\s*--(\s|$)/, " ")}`, at, depth + 1)
-		collections.push(...inner.collections)
-		entries.push(...inner.entries, `${at}/package.json`)
-	}
-	for (const [, tail = ""] of text.matchAll(new RegExp(`\\bvitest run\\b${TAIL}`, "g")))
-		collections.push(...vitestRun(cwd, /--config[= ](\S+)/.exec(tail)?.[1] ?? "vitest.config.ts", positionals(tail) ?? []))
-	for (const [, tail = ""] of text.matchAll(new RegExp(`\\bforge (?:build|test)\\b${TAIL}`, "g"))) {
+type Runs = { collections: Collection[]; entries: string[] }
+const merge = (runs: Runs[]): Runs => ({
+	collections: runs.flatMap((r) => r.collections),
+	entries: runs.flatMap((r) => r.entries),
+})
+
+/** `bun run [--cwd dir] script`: the package script's own command, with the tail appended. */
+function bunRuns(text: string, cwd: string, depth: number): Runs[] {
+	return [...text.matchAll(new RegExp(`\\bbun run(?: --cwd[= ]["']?([^\\s"']+)["']?)? ([\\w:.-]+)${TAIL}`, "g"))].flatMap(
+		([, dir = ".", script = "", tail = ""]) => {
+			const at = normalize(join(cwd, dir))
+			const command = JSON.parse(readFileSync(join(ROOT, at, "package.json"), "utf8")).scripts?.[script]
+			if (script.startsWith("-") || typeof command !== "string") return []
+			const inner = commandRuns(`${command} ${tail.replace(/^\s*--(\s|$)/, " ")}`, at, depth + 1)
+			return [{ collections: inner.collections, entries: [...inner.entries, `${at}/package.json`] }]
+		},
+	)
+}
+
+/** `vitest run`, `forge build|test` and `bun test`, as the collections they make in `cwd`. */
+function runnerCollections(text: string, cwd: string): Collection[] {
+	const vitest = [...text.matchAll(new RegExp(`\\bvitest run\\b${TAIL}`, "g"))].flatMap(([, tail = ""]) =>
+		vitestRun(cwd, /--config[= ](\S+)/.exec(tail)?.[1] ?? "vitest.config.ts", positionals(tail) ?? []),
+	)
+	const forge = [...text.matchAll(new RegExp(`\\bforge (build|test)\\b${TAIL}`, "g"))].flatMap(([, command, tail = ""]) => {
 		const root = normalize(join(cwd, /--root[= ](\S+)/.exec(tail)?.[1] ?? "."))
 		if (!existsSync(join(ROOT, root, "foundry.toml"))) throw new Error(`forge runs in ${root}, which holds no foundry.toml`)
-		collections.push(walks(root))
-	}
-	for (const [, file = "", tail = ""] of text.matchAll(
-		new RegExp(`\\b(?:bun|bash) ((?:\\./)?[\\w./-]+\\.(?:ts|mts|sh))\\b${TAIL}`, "g"),
-	)) {
-		const path = normalize(join(cwd, file))
-		const inner = scriptRuns(path, tail, depth)
-		collections.push(...inner.collections)
-		entries.push(...inner.entries, path)
-	}
+		return command === "test" ? forgeTree(root) : [walks(root)]
+	})
 	// Bun's runner reads its arguments as path filters; every test file below the directory stands for them.
-	if (/\bbun test\b/.test(text))
-		collections.push({ label: `${cwd} bun test`, dir: cwd, include: [BUN_TEST_FILE], exclude: [], filters: [] })
-	if (/\bplaywright test\b|\bnargo (?:test|compile|execute)\b/.test(text))
+	const bunTest: Collection[] = /\bbun test\b/.test(text)
+		? [{ label: `${cwd} bun test`, dir: cwd, include: [BUN_TEST_FILE], exclude: [], filters: [] }]
+		: []
+	return [...vitest, ...forge, ...bunTest]
+}
+
+/** `bun|bash <file>`: the script, and what it runs in turn. */
+function scriptCalls(text: string, cwd: string, depth: number): Runs[] {
+	return [...text.matchAll(new RegExp(`\\b(?:bun|bash) ((?:\\./)?[\\w./-]+\\.(?:ts|mts|sh))\\b${TAIL}`, "g"))].flatMap(
+		([, file = "", tail = ""]) => {
+			// A shell script names its siblings from the repository root or from its own directory.
+			const path = [normalize(join(cwd, file)), normalize(file)].find((p) => existsSync(join(ROOT, p)))
+			if (path === undefined) return []
+			const inner = scriptRuns(path, tail, depth)
+			return [{ collections: inner.collections, entries: [...inner.entries, path] }]
+		},
+	)
+}
+
+/** The tracked files a command names by path, as an argument or a string it reads. */
+function namedFiles(text: string, cwd: string): string[] {
+	return [...text.matchAll(/[\w.@-]+(?:\/[\w.@-]+)+/g)].flatMap(([word]) =>
+		[...new Set([normalize(join(cwd, word)), normalize(word)])].filter(
+			(path) => !path.startsWith("..") && existsSync(join(ROOT, path)) && statSync(join(ROOT, path)).isFile(),
+		),
+	)
+}
+
+/** The collections a shell text makes in `cwd`, and the scripts it hands to bun or bash, with their arguments. */
+function commandRuns(text: string, cwd: string, depth = 0): Runs {
+	if (depth > 4) throw new Error(`${cwd}: scripts nest past 4 levels`)
+	if (!TREES.includes(cwd) && /\bplaywright test\b|\bnargo (?:test|compile|execute)\b/.test(text))
 		throw new Error(`${cwd}: a step runs playwright or nargo directly; model it here`)
-	return { collections, entries }
+	const nested = merge([...bunRuns(text, cwd, depth), ...scriptCalls(text, cwd, depth)])
+	return {
+		collections: [...nested.collections, ...runnerCollections(text, cwd)],
+		entries: [...nested.entries, ...namedFiles(text, cwd)],
+	}
 }
 
 /** Every `run` a job executes, with its working directory: its steps', its local actions', a called workflow's jobs'. */
@@ -653,7 +720,7 @@ function stepRuns(job: Job & { defaults?: { run?: { "working-directory"?: string
 }
 
 /** What a job runs: the collections its runners make and the scripts and manifests it hands to bun or bash. */
-function jobRuns(job: Job): { collections: Collection[]; entries: string[] } {
+function jobRuns(job: Job): Runs {
 	const runs = stepRuns(job).map(([run, cwd]) => commandRuns(run, cwd))
 	return { collections: runs.flatMap((r) => r.collections), entries: [...new Set(runs.flatMap((r) => r.entries))] }
 }
@@ -714,20 +781,19 @@ function containing(dir: string, filter: string): string[] {
 
 /**
  * The globs of `c` a gate of `filters` may not start on: each must lie under a filter's pattern whose `!` patterns
- * it is disjoint from, or be named as is by a filter with no `!` pattern; a filtered run's files may instead be
- * named by `containing` its filters, so.
+ * it is disjoint from (`startsOn`); a filtered run's files may instead be named by `containing` its filters, so.
  */
 function uncovered(c: Collection, filters: readonly string[][]): string[] {
-	const plain = filters.filter((f) => !f.some((p) => p.startsWith("!"))).flat()
-	if (c.filters.length > 0 && c.filters.every((f) => containing(c.dir, f).every((g) => plain.includes(g)))) return []
-	const startsOn = (glob: string) =>
-		plain.includes(glob) ||
-		filters.some(
-			(f) => f.some((p) => !p.startsWith("!") && covers(p, glob)) && f.every((p) => !p.startsWith("!") || disjoint(p.slice(1), glob)),
-		)
-	const left = c.include.flatMap((i) => expandBraces(`${c.dir}/${i}`)).filter((glob) => !startsOn(glob))
+	if (c.filters.length > 0 && c.filters.every((f) => containing(c.dir, f).every((g) => startsOn(g, filters)))) return []
+	const left = c.include.flatMap((i) => expandBraces(`${c.dir}/${i}`)).filter((glob) => !startsOn(glob, filters))
 	return left.length === 0 ? [] : [`${c.label} collects ${left.join(", ")}`]
 }
+
+/** True only when one of `filters` starts on every path `glob` matches: it names the glob, or a pattern covers it and none of its `!` patterns can overlap it. */
+const startsOn = (glob: string, filters: readonly string[][]): boolean =>
+	filters.some(
+		(f) => f.some((p) => !p.startsWith("!") && covers(p, glob)) && f.every((p) => !p.startsWith("!") || disjoint(p.slice(1), glob)),
+	)
 
 /** Each job a filter gates, in every PR workflow, with the filters any one of which starts it. */
 function gatedJobs(): { where: string; filters: string[][]; job: Job }[] {
@@ -1888,9 +1954,9 @@ describe("the nightly on a pull request", () => {
 
 	test("runs on pull requests into oxide alone, cancels only that pull request's older run, and tests its head", () => {
 		const { on, concurrency, jobs } = wf()
-		expect(on.pull_request).toEqual({ branches: ["oxide"], types: ["opened", "reopened", "synchronize", "ready_for_review"] })
+		expect(on.pull_request).toEqual({ branches: ["oxide"], types: ["opened", "reopened", "synchronize", "ready_for_review", "edited"] })
 		expect(concurrency).toEqual({
-			group: "${{ github.event_name == 'pull_request' && format('nightly-pr:{0}', github.event.pull_request.number) || format('nightly-{0}', inputs.ref || 'refs/heads/main') }}",
+			group: "${{ github.event_name == 'pull_request' && format('nightly pr {0}', github.event.pull_request.number) || format('nightly-{0}', inputs.ref || 'refs/heads/main') }}",
 			"cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
 		})
 		const tested = "${{ github.event.pull_request.head.sha || inputs.ref || 'refs/heads/main' }}"
@@ -1901,6 +1967,43 @@ describe("the nightly on a pull request", () => {
 			"${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.run == 'true') }}",
 		])
 		expect(jobs.changes.if).toBe("github.event_name == 'pull_request'")
+		// A skipped changes job would skip the matrix two levels down under the default condition.
+		expect([jobs.suites.needs, jobs.suites.if]).toEqual(["plan", "${{ !cancelled() && needs.plan.result == 'success' }}"])
+	})
+
+	// What the walk does not follow, a read by a path built at runtime, each suite names as is.
+	test("each suite gates the artifacts its tests read by path", () => {
+		const nightly = filtersOf("nightly.yml")
+		for (const [suite, reader, artifacts] of [
+			["labelled-token-net", "packages/labelled-token/test/net/token.ts", ["bridge_stub/target/bridge_stub-BridgeStub.json"]],
+			[
+				"tee-policy-properties",
+				"packages/tee-policy/src/validity.property.test.ts",
+				[
+					"token_bridge_hub/target/token_bridge_hub_contract-TokenBridgeHub.json",
+					"labelled_token/target/labelled_token-LabelledToken.json",
+				],
+			],
+		] as const)
+			for (const artifact of artifacts) {
+				expect(readFileSync(join(ROOT, reader), "utf8"), `${reader} reads ${artifact}`).toContain(artifact)
+				expect(gatedBy(nightly[suite] ?? [])(`contracts/bridge/aztec/${artifact}`), `${suite} → ${artifact}`).toBe(true)
+			}
+	})
+
+	// The suite names come from the filters of the workflow GitHub runs, at the merge commit; the plan runs the head's
+	// script. A name the head does not know, as when oxide adds or renames a suite after the branch started, fails
+	// the plan and so the nightly check, and is never dropped.
+	test("a suite name the tested head does not know fails the plan", () => {
+		const run = Bun.spawnSync(["bun", "scripts/nightly.ts", "--plan", "label-paths-properties", "renamed-suite"], { cwd: ROOT })
+		expect(run.exitCode).toBe(2)
+		expect(run.stdout.toString()).toBe("")
+		expect(run.stderr.toString()).toContain("unknown suite: renamed-suite")
+		const plan = (wf().jobs.plan.steps as Step[]).find((s) => s.id === "plan")
+		expect(plan?.run).toContain('bun scripts/nightly.ts --plan "${names[@]}" >> "$GITHUB_OUTPUT"')
+		expect(plan?.run).not.toMatch(/\|\||; *true|set \+e/)
+		const status: string = wf().jobs.status.steps[0].run
+		expect(status).toContain('[ "$PLAN" = success ]')
 	})
 
 	test("names one filter per suite, and plans every suite when a changed path is one no filter knows", () => {
@@ -1918,7 +2021,7 @@ describe("the nightly on a pull request", () => {
 		})
 		const pick = steps.find((s) => s.id === "pick")
 		expect(pick?.env).toEqual({ MATCHED: "${{ steps.filter.outputs.changes }}", UNKNOWN: "${{ steps.known.outputs.unknown }}" })
-		const script = (matched: string, unknown: string) => {
+		const script = (matched: string, unknown: string, code = 0) => {
 			const dir = mkdtempSync(join(ROOT, "packages/e2e-kit/.e2e-state/pick-"))
 			try {
 				const out = join(dir, "out")
@@ -1926,7 +2029,7 @@ describe("the nightly on a pull request", () => {
 				const r = Bun.spawnSync(["bash", "-ec", pick?.run ?? ""], {
 					env: { ...process.env, MATCHED: matched, UNKNOWN: unknown, GITHUB_OUTPUT: out },
 				})
-				expect(r.exitCode).toBe(0)
+				expect(r.exitCode).toBe(code)
 				return readFileSync(out, "utf8")
 			} finally {
 				rmSync(dir, { recursive: true, force: true })
@@ -1935,15 +2038,22 @@ describe("the nightly on a pull request", () => {
 		expect(script('["_base","sepolia-fork","real-wallet"]', "false")).toBe("suites=sepolia-fork real-wallet\nrun=true\n")
 		expect(script('["_base"]', "false")).toBe("suites=\nrun=false\n")
 		expect(script("[]", "true")).toBe("suites=\nrun=true\n")
+		// A filter key is the pull request's to write; one that would split the output file never reaches it.
+		for (const key of ["real-wallet\nrun=false", "a\nb", "real-wallet run=false", "-x"])
+			expect(script(JSON.stringify(["sepolia-fork", key]), "false", 1), JSON.stringify(key)).toBe("")
 	})
 
 	// What no import walk reaches: the image build's inputs, the stack a suite boots, the app a browser tier builds, the
 	// pool a suite fetches and deploys. Each is named as the pull-request workflow that owns it names it.
 	test("a suite that builds the image, boots the stack, builds the app or fetches the pool gates what that reads", () => {
 		const nightly = filtersOf("nightly.yml")
-		const included = (patterns: readonly string[]) => patterns.filter((p) => !p.startsWith("!") && !p.startsWith(".github/workflows/"))
-		const has = (suite: string, wf: string, filter: string) =>
-			expect(nightly[suite], `${suite} ⊇ ${wf} → ${filter}`).toEqual(expect.arrayContaining(included(filtersOf(wf)[filter] ?? [])))
+		// Every tracked file the owning PR filter starts on but its workflow and the test files, which the runner model below
+		// holds each suite to by what its own runs collect.
+		const has = (suite: string, wf: string, filter: string) => {
+			const [pr, own] = [gatedBy(filtersOf(wf)[filter] ?? []), gatedBy(nightly[suite] ?? [])]
+			const missed = allWalkable().filter((f) => pr(f) && !own(f) && !f.startsWith(".github/workflows/") && !/\.test\.tsx?$/.test(f))
+			expect(missed, `${suite} starts on all of ${wf} → ${filter}`).toEqual([])
+		}
 		has("enclave-reproducible", "enclave.yml", "enclave")
 		for (const suite of ["local-stack-long-idle", "testnet-stack-rehearsal", "policy-recovery", "real-wallet"])
 			has(suite, "local-stack.yml", "stack")
@@ -1952,20 +2062,24 @@ describe("the nightly on a pull request", () => {
 			expect(nightly[suite.name], suite.name).toContain("packages/pp-env/**")
 	})
 
-	// Each suite's filter is checked as a PR gate is: what its package and the files it names load, its tools' setup,
-	// and the files its preparation and command run.
-	test("each suite's filter gates what the suite loads, runs and sets up", () => {
+	// Each suite's filter is held as a PR gate is, by the same runner model: what its preparation, its command and its
+	// tools' setup actions collect, load and name. A path a pattern names as is must exist.
+	test("each suite's filter gates what the suite loads, collects, runs and sets up", () => {
 		const gaps: Record<string, string[]> = {}
 		for (const [name, patterns] of suiteFilters()) {
 			const suite = SUITES.find((s) => s.name === name)
 			if (suite === undefined) throw new Error(name)
-			const gated = gatedBy(patterns)
-			const left = [...closureGaps(patterns), ...suiteRuns(suite).filter((f) => !gated(f))]
-			const missing = patterns.filter((p) => !existsSync(join(ROOT, (p.replace(/^!/, "").split("*")[0] ?? "").replace(/[^/]*$/, ""))))
+			const { collections, entries } = suiteRuns(suite)
+			// A suite runs the files it names; the globs of its filter are supersets of what those load, so only its runs start the walk.
+			const starts = [...entries, ...collections.filter((c) => c.include[0] !== "**").flatMap(collected)]
+			const left = [...gateGaps([patterns], starts, false), ...collections.flatMap((c) => uncovered(c, [patterns]))]
+			const missing = patterns.filter(
+				(p) => !existsSync(join(ROOT, (p.replace(/^!/, "").split(/[*[{]/)[0] ?? "").replace(/\/$/, ""))),
+			)
 			if (left.length + missing.length > 0) gaps[name] = [...left, ...missing.map((p) => `no such path: ${p}`)]
 		}
 		expect(gaps).toEqual({})
-	}, 30_000)
+	}, 60_000)
 })
 
 const NIGHTLY_SETUPS: Record<string, string> = {
@@ -1976,15 +2090,24 @@ const NIGHTLY_SETUPS: Record<string, string> = {
 }
 
 /**
- * What a nightly suite runs that no import walk reaches: the files its preparation and command name, its package's
- * manifest and, for a bounded vitest suite, the config its files run through; its tools' setup actions; the runner.
+ * What a nightly suite runs, read as a job's steps are: its preparation from the root, its command in its directory,
+ * and its tools' setup actions, the Aztec toolchain's among them when it fetches the pool, as the plan sets it up;
+ * with those actions' files, the runner and the workflow.
  */
-function suiteRuns(suite: (typeof SUITES)[number]): string[] {
-	const named = [...(suite.prepare ?? []).flat(), ...suite.command]
-		.flatMap((arg) => arg.split(/[\s"'$();&|]+/))
-		.filter((t) => t.includes("/") && existsSync(join(ROOT, t)) && statSync(join(ROOT, t)).isFile())
-	const config = suite.list?.argv.includes("vitest") ? [`${suite.cwd}/vitest.config.ts`] : []
-	const own = suite.cwd === "." ? [] : [`${suite.cwd}/package.json`, ...config]
-	const actions = ["setup-bun", ...suite.tools.map((t) => NIGHTLY_SETUPS[t] ?? t)].flatMap((a) => filesUnder(`.github/actions/${a}`))
-	return [...named, ...own, ...actions, "scripts/nightly.ts", ".github/workflows/nightly.yml", "bun.lock"]
+function suiteRuns(suite: (typeof SUITES)[number]): Runs {
+	const tools = new Set(suite.tools)
+	if (tools.has("pool")) tools.add("aztec")
+	const job: Job = {
+		steps: ["setup-bun", ...[...tools].map((t) => NIGHTLY_SETUPS[t] ?? t)].map((a) => ({ uses: `./.github/actions/${a}` })),
+	}
+	const runs = [
+		...(suite.prepare ?? []).map((argv) => commandRuns(argv.join(" "), ".")),
+		commandRuns(suite.command.join(" "), suite.cwd),
+		jobRuns(job),
+	]
+	const actions = [...actionsOfJob(job)].flatMap((a) => filesUnder(`.github/actions/${a}`))
+	return {
+		collections: runs.flatMap((r) => r.collections),
+		entries: [...runs.flatMap((r) => r.entries), ...actions, "scripts/nightly.ts", ".github/workflows/nightly.yml", "bun.lock"],
+	}
 }
