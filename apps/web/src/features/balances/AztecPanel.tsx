@@ -1,7 +1,7 @@
 import { useApp } from "../../app/context"
 import { useAllowList, useAllowListProgress, useBalances, useBalancesCut, usePublicBalance } from "../../app/queries"
 import type { AztecAddress } from "../../data/stack-types"
-import { messageOf } from "../../data/errors"
+import { isPinFailure, messageOf } from "../../data/errors"
 import { listPost } from "../../data/list-post"
 import { accountName } from "../../data/wallet/types"
 import { chainAge, REPOSTED_ON_CHANGE } from "../../data/model"
@@ -206,9 +206,11 @@ function RequestSection({ account, onAction }: { account: AztecAddress; onAction
 function PrivateTotal({ account }: { account: AztecAddress }) {
 	const { source, aztec, refusal, tx } = useApp()
 	const refused = refusal("balances") !== null
-	// A disabled query still hands back what an earlier connection read; a refused read shows none of it.
-	const balances = useBalances(aztec, account, !refused).data
-	if (refused || !balances) return null
+	// A disabled query still hands back what an earlier connection read; a refused read shows none of it, nor does one
+	// the wallet's discovery pin failed, whose wallet's notes the page no longer trusts.
+	const read = useBalances(aztec, account, !refused)
+	const balances = read.data
+	if (refused || !balances || isPinFailure(read.error)) return null
 	const delta = pendingPrivate(tx.activity, account)
 	const total = balances.reduce((sum, b) => sum + b.balance, delta)
 	return (
@@ -226,6 +228,8 @@ function Balances({ account, onAction }: { account: AztecAddress; onAction(a: Ho
 	const { aztec, refusal, refresh, tx } = useApp()
 	const pubRefused = refusal("publicBalance") !== null
 	const pub = usePublicBalance(aztec, account, !pubRefused)
+	// After the pin fails a read, the wallet's earlier answer is no longer the page's to show.
+	const pinBroken = isPinFailure(pub.error)
 	// The one place a held send is read again: a hold ends only on a Refresh the user makes.
 	const reread = () => {
 		void tx.check()
@@ -249,8 +253,8 @@ function Balances({ account, onAction }: { account: AztecAddress; onAction(a: Ho
 			<PublicNotes account={account} onUnshield={(label) => onAction({ kind: "unshield-public-notes", label })} />
 			<p className={CAP}>Public</p>
 			<PublicRow
-				amount={pubRefused ? undefined : pub.data}
-				unreadable={!pubRefused && pub.isError && pub.data === undefined}
+				amount={pubRefused || pinBroken ? undefined : pub.data}
+				unreadable={!pubRefused && pub.isError && (pub.data === undefined || pinBroken)}
 				failure={pinFailure(pub.error)}
 				onAction={(kind) => onAction({ kind })}
 			/>

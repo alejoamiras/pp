@@ -431,16 +431,20 @@ describe("the stack session", () => {
 	})
 
 	// Fails if a wallet whose discovery cannot be pinned passes the preflight, so the Ethereum spend goes out for a claim
-	// that wallet could never show, or if an unpinned build registers anything there.
-	test("where discovery is pinned, preflight pins the wallet first and a failed pin stops it before the client's check", async () => {
+	// that wallet could never show; if a wallet the client's checks refuse (another network) is pinned at all; or if an
+	// unpinned build registers anything there.
+	test("where discovery is pinned, preflight pins the wallet after the client's checks, and a failed pin stops it", async () => {
 		const to = vi.fn(async (_w: unknown) => {})
 		to.mockRejectedValueOnce(new BridgeFailure("SYNCED_BEFORE_PIN"))
-		const r = rig({}, { scopes: [], prepare: async () => to })
+		const prepare = vi.fn(async () => to)
+		const r = rig({}, { scopes: [], prepare })
 		const session = await r.open()
+		r.client.preflight.mockRejectedValueOnce(new BridgeFailure("CHAIN_MISMATCH"))
+		await expect(session.preflight(RECIPIENT, 1)).rejects.toMatchObject({ code: "CHAIN_MISMATCH" })
+		expect([prepare.mock.calls.length, r.aztecWallet.calls.includes("registerContract")]).toEqual([0, false])
 		await expect(session.preflight(RECIPIENT, 1)).rejects.toMatchObject({ code: "SYNCED_BEFORE_PIN" })
-		expect(r.client.preflight).not.toHaveBeenCalled()
 		await session.preflight(RECIPIENT, 1)
-		expect(r.client.preflight).toHaveBeenCalledOnce()
+		expect(r.client.preflight).toHaveBeenCalledTimes(3)
 		expect(to.mock.calls.map(([w]) => w)).toEqual([r.aztecWallet.asWallet, r.aztecWallet.asWallet])
 		const plain = rig()
 		await (await plain.open()).preflight(RECIPIENT, 1)

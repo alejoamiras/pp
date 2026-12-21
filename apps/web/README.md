@@ -65,8 +65,8 @@ wallet first reads the token, the page writes the link's pin into its PXE, which
 protected note only under an S1 of that link. The link is read before the wallet learns the token, so a
 failed read leaves nothing registered. The connect request asks for the pin's two utility calls, and a
 grant without them closes every token action. A wallet that cannot be pinned stops at the bridge's
-preflight, before the Ethereum spend; a read the pin failed shows the pin's words and is not read again
-on its own. A send whose notes no S1 covers (a private
+preflight, after its own checks and before the Ethereum spend; a read the pin failed shows the pin's
+words in place of what an earlier read showed, and is not read again on its own. A send whose notes no S1 covers (a private
 transfer, an unshield) would leave notes the wallet never shows, and the build's enclave registry holds
 no exit co-signer yet, so both are closed before any wallet request, with the reason in words; the
 connect request leaves them out. The pin is per token address, which a restarted local stack derives

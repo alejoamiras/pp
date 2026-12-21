@@ -477,9 +477,10 @@ function stackSession(c: Ctx): Session {
 		nullifierOf: (commitment) => s.pool.nullifierOf(commitment),
 		async preflight(recipient, epoch) {
 			live()
-			// A wallet that cannot be pinned could never show the claim: stop it before the Ethereum spend.
-			if (deps.aztec.pin) await registerScoped(deps.aztec, boundTo(deps.aztec, epoch), ["token"])
 			await c.client.preflight({ recipient: sdk(recipient), wallet: preflightWallet(deps.aztec, epoch) })
+			// After the client's checks, so a wallet they refuse (another network, a missing account) is never pinned; before
+			// the Ethereum spend, since a wallet that cannot be pinned could never show the claim.
+			if (deps.aztec.pin) await registerScoped(deps.aztec, boundTo(deps.aztec, epoch), ["token"])
 		},
 		warmUp: c.warm,
 		async prove(a) {
