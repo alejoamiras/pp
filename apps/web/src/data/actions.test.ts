@@ -1,7 +1,8 @@
 import { describe, expect, test, vi } from "vitest"
 import type { AztecAddress } from "./stack-types"
-import { canDispatch, dispatchRefusal, guardAztec, NotGrantedError } from "./actions"
-import { type AztecAction, requiredScopes, stageManifest } from "./capabilities"
+import { canDispatch, dispatchRefusal, guardAztec, NotGrantedError, type Refusal } from "./actions"
+import { PIN_POLICY } from "./adapters/discovery-pin"
+import { type AztecAction, pinScopes, requiredScopes, stageManifest } from "./capabilities"
 import type { AztecPort, Stage } from "./ports"
 import { parseGrant } from "./wallet/grant"
 import type { Grant } from "./wallet/types"
@@ -119,7 +120,7 @@ describe("dispatch", () => {
 		)
 		expect(allowed(held, "transferLabels")).toBe(false)
 		const transferBatch = vi.fn(async () => ({ txHash: "0x01" as const, status: "success" as const }))
-		const port = guardAztec({ transferBatch } as unknown as AztecPort, (a) => allowed(held, a))
+		const port = guardAztec({ transferBatch } as unknown as AztecPort, (a) => (allowed(held, a) ? null : "NOT_GRANTED"))
 		const sends = [{ label: 1n, amount: 1n }]
 		await expect(port.transferBatch(ACCOUNT, { to: ACCOUNT, sends }, { epoch: 1, handoff: () => {} })).rejects.toMatchObject({
 			action: "transferLabels",
@@ -146,9 +147,64 @@ describe("dispatch", () => {
 		expect(requiredScopes("claim", s1).filter((k) => !plain.has(k))).toHaveLength(2)
 	})
 
+	// Fails if a pinned build lets an exit, or a send whose notes no S1 covers, reach the wallet, refuses anything else,
+	// or dispatches a token action under a grant without the pin's calls; or if an unpinned build refuses for the pin.
+	test("a pinned deployment refuses its exits and the sends that publish no S1 before the grant and the port", async () => {
+		const PINNED_AS: Record<AztecAction, Refusal | null> = {
+			balances: null,
+			notes: null,
+			claim: null,
+			ragequit: "EXITS_UNAVAILABLE",
+			publicBalance: null,
+			transferPrivate: "UNSIGNED_OUTPUTS",
+			transferLabels: "UNSIGNED_OUTPUTS",
+			transferPair: "UNSIGNED_OUTPUTS",
+			unshield: "UNSIGNED_OUTPUTS",
+			unshieldPair: "UNSIGNED_OUTPUTS",
+			exitPublic: "EXITS_UNAVAILABLE",
+			exitPrivate: "EXITS_UNAVAILABLE",
+			exitPrivatePair: "EXITS_UNAVAILABLE",
+			shield: null,
+			openRequest: null,
+			payRequest: null,
+			requestCodes: null,
+			publicNotes: null,
+			publicNoteValues: null,
+			unshieldPublicNotes: null,
+		}
+		const pinned = { ...T, claimS1: true, pin: PIN_POLICY }
+		const actions = Object.keys(PINNED_AS) as AztecAction[]
+		const scopes = new Set([...actions.flatMap((a) => requiredScopes(a, pinned)), ...pinScopes(pinned)])
+		const full: Grant = { accounts: [], contracts: [T.hub, T.token], scopes, privateEvents: [T.token] }
+		const pinless: Grant = { ...full, scopes: new Set([...scopes].filter((k) => !pinScopes(pinned).includes(k))) }
+		for (const [a, why] of Object.entries(PINNED_AS) as [AztecAction, Refusal | null][]) {
+			expect(dispatchRefusal(full, a, "2e", pinned), a).toBe(why)
+			expect(dispatchRefusal(null, a, "2e", pinned), a).toBe(why ?? "AZTEC_NOT_CONNECTED")
+			expect(dispatchRefusal(pinless, a, "2e", pinned), a).toBe(why ?? "NOT_GRANTED")
+			expect(dispatchRefusal(full, a, "2e", { ...T, claimS1: true }), a).toBeNull()
+		}
+		const refusal = (a: AztecAction) => dispatchRefusal(full, a, "2e", pinned)
+		const members: [keyof AztecPort, Refusal | null][] = [
+			["ragequit", "EXITS_UNAVAILABLE"],
+			["exitPrivateBatch", "EXITS_UNAVAILABLE"],
+			["transferBatch", "UNSIGNED_OUTPUTS"],
+			["unshieldBatch", "UNSIGNED_OUTPUTS"],
+			["shield", null],
+			["unshieldPublicNotes", null],
+		]
+		for (const [member, why] of members) {
+			const inner = vi.fn(async () => ({ txHash: "0x01" as const, status: "success" as const }))
+			const call = guardAztec({ [member]: inner } as unknown as AztecPort, refusal)[member] as (...a: unknown[]) => Promise<unknown>
+			const sent = call(ACCOUNT, {}, { epoch: 1, handoff: () => {} })
+			if (why === null) await expect(sent, member).resolves.toMatchObject({ status: "success" })
+			else await expect(sent, member).rejects.toMatchObject({ name: "BridgeFailure", code: why })
+			expect(inner, member).toHaveBeenCalledTimes(why === null ? 1 : 0)
+		}
+	})
+
 	test("the guarded port refuses before calling the inner port", async () => {
 		const ragequit = vi.fn(async () => ({ txHash: "0x01" as const, status: "success" as const }))
-		const port = guardAztec({ ragequit } as unknown as AztecPort, (a) => a !== "ragequit")
+		const port = guardAztec({ ragequit } as unknown as AztecPort, (a) => (a === "ragequit" ? "NOT_GRANTED" : null))
 		await expect(
 			port.ragequit(
 				ACCOUNT,
@@ -178,7 +234,7 @@ describe("dispatch", () => {
 		for (const [member, actions] of needs)
 			for (const withheld of actions) {
 				const inner = vi.fn(async () => ({ txHash: "0x01" as const, status: "success" as const }))
-				const port = guardAztec({ [member]: inner } as unknown as AztecPort, (a) => a !== withheld)
+				const port = guardAztec({ [member]: inner } as unknown as AztecPort, (a) => (a === withheld ? "NOT_GRANTED" : null))
 				const call = port[member] as (...a: unknown[]) => Promise<unknown>
 				await expect(call(ACCOUNT, {}, { epoch: 1, handoff: () => {} }), `${member} without ${withheld}`).rejects.toMatchObject({
 					action: withheld,
@@ -187,7 +243,7 @@ describe("dispatch", () => {
 			}
 		for (const [member] of needs) {
 			const inner = vi.fn(async () => ({ txHash: "0x01" as const, status: "success" as const }))
-			const call = guardAztec({ [member]: inner } as unknown as AztecPort, () => true)[member] as (
+			const call = guardAztec({ [member]: inner } as unknown as AztecPort, () => null)[member] as (
 				...a: unknown[]
 			) => Promise<unknown>
 			await expect(call(ACCOUNT, {}, { epoch: 1, handoff: () => {} }), `${member} granted`).resolves.toMatchObject({

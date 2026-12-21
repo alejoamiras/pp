@@ -2,6 +2,15 @@ export { type BridgeClient, createBridgeClient } from "./bridge-client"
 export { MAX_NOTES_PER_BURN, ragequitChunks } from "./chunks"
 export type { ClaimDraft, WaitClaimableOptions } from "./claim"
 export {
+	type DiscoveryPin,
+	DiscoveryPinError,
+	type DiscoveryPinFailure,
+	type DiscoveryPinWallet,
+	discoveryPinFor,
+	discoveryPinOf,
+	pinDiscovery,
+} from "./discovery-pin"
+export {
 	BridgeClientError,
 	type BridgeClientErrorCode,
 	isBridgeClientError,

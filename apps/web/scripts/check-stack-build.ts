@@ -7,7 +7,8 @@
  * (a guard that silently stopped running fails here too), no output file carries a manifest field the target leaves out (the bot's accounts hold a
  * sentinel each), and the demo sender is in the local stack build alone: its sentinel and address
  * there, neither anywhere else, and the dev account's key and the anvil mnemonic in no build at all. Only the build
- * naming the signer bundles the claims S1's sealing, and its connect-src names the signer's front.
+ * naming the signer bundles the claims S1's sealing and the discovery pin's policy (its scopes and its refusals), and its
+ * connect-src names the signer's front.
  * The testnet build must carry no value of the file's `expected` section and connect to its node and
  * L1 RPC alone. No build carries the mark of the test recipient that only end-to-end specs and tests may load, and
  * the seal guard reports from every build, with the page's workers among what it checked in each stack-mode one.
@@ -25,6 +26,7 @@ import { sponsoredFpcAddress } from "../src/build/sponsored-fpc.ts"
 import { testnetTarget } from "../src/build/testnet.ts"
 import { DEMO_SENDER_SENTINEL } from "../src/data/adapters/demo-sender.ts"
 import { CLAIM_S1_SENTINEL } from "../src/data/adapters/claim-s1.ts"
+import { DISCOVERY_PIN_SENTINEL } from "../src/data/adapters/discovery-pin.ts"
 import { EXIT_COSIGNER_SENTINEL } from "../src/data/adapters/exit-cosigner.ts"
 import { APP_ROOT, bunRun, envWithout, scratchDir } from "./proc"
 
@@ -121,6 +123,13 @@ function checkClaimS1(kind: Kind, files: Output[]): void {
 	if (kind !== "sealing" && found.length > 0) throw new Error(`the ${kind} build carries the claims S1's sealing: ${found.join(", ")}`)
 }
 
+/** The discovery pin's policy, which carries its scopes and its refusals: in the sealing build only, never its stub. */
+function checkDiscoveryPin(kind: Kind, files: Output[]): void {
+	const found = holding(files, DISCOVERY_PIN_SENTINEL)
+	if (kind === "sealing" && found.length === 0) throw new Error("the sealing build lost the discovery pin")
+	if (kind !== "sealing" && found.length > 0) throw new Error(`the ${kind} build carries the discovery pin: ${found.join(", ")}`)
+}
+
 /**
  * The demo sender's positive control and its absences: the local stack build carries its sentinel and
  * its address, every other build neither, and no build the dev account's key or the anvil mnemonic.
@@ -204,6 +213,7 @@ async function build(kind: Kind, work: string): Promise<string[]> {
 	checkDemoSender(kind, files)
 	checkExitCosigner(kind, files)
 	checkClaimS1(kind, files)
+	checkDiscoveryPin(kind, files)
 	const recipient = holding(files, TEST_RECIPIENT_MARK)
 	if (recipient.length > 0) throw new Error(`the ${kind} build carries the test recipient's mark: ${recipient.join(", ")}`)
 	const seal = sealGuardLine(out, kind, kind !== "fixture")
@@ -230,6 +240,7 @@ async function main(): Promise<void> {
 		console.log("demo sender: sentinel and address in the local stack builds only; no build holds its key or the anvil mnemonic")
 		console.log("exit cosigner: sentinel, dev enclave key and encryption point in the local stack builds only")
 		console.log("claims S1: its sealing in the build whose manifest names the enclave signer only, whose connect-src names it")
+		console.log("discovery pin: its policy, scopes and refusals, in the build whose manifest names the enclave signer only")
 		console.log("test recipient: its mark in no build; the seal guard passed every build, page and workers")
 	} finally {
 		rmSync(work, { recursive: true, force: true })

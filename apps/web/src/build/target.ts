@@ -203,6 +203,10 @@ export const exitCosignerModule = (t: Pick<PublicTarget, "stack">): string =>
 export const claimS1Module = (t: Pick<PublicTarget, "stack">): string =>
 	t.stack?.manifest.bridge.signer ? "claim-s1.ts" : "claim-s1.stub.ts"
 
+/** The file `#discovery-pin` names: the wallet's discovery is pinned only where the page seals claims' S1s. */
+export const discoveryPinModule = (t: Pick<PublicTarget, "stack">): string =>
+	t.stack?.manifest.bridge.signer ? "discovery-pin.ts" : "discovery-pin.stub.ts"
+
 type Bridge = NonNullable<StackManifest["bridge"]>
 
 /**

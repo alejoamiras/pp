@@ -3,7 +3,7 @@ import { join } from "node:path"
 import { afterAll, describe, expect, test } from "vitest"
 import { bunRun, envWithout, scratchDir } from "../../scripts/proc"
 import { A20, A32, BOT_SENTINELS, MANIFEST } from "./fixtures/stack-manifest"
-import { attempt, claimS1Module, demoSenderModule, type PublicTarget, resolveTarget, type TargetEnv } from "./target"
+import { attempt, claimS1Module, demoSenderModule, discoveryPinModule, type PublicTarget, resolveTarget, type TargetEnv } from "./target"
 
 /** One distinct value per field the handle holds but the bundle must never carry. */
 const SENTINELS = {
@@ -156,11 +156,9 @@ describe("the build target", () => {
 		expect(stack(pinned).stack?.manifest.bridge).toEqual(MANIFEST.bridge)
 		const { registryArgs: _args, ...argless } = sealing.bridge
 		expect(() => stack({ ...sealing, bridge: argless })).toThrow(/build target: .* names an enclave signer without/)
-		expect([stack(sealing), stack(pinned), { stack: null }].map(claimS1Module)).toEqual([
-			"claim-s1.ts",
-			"claim-s1.stub.ts",
-			"claim-s1.stub.ts",
-		])
+		const targets = [stack(sealing), stack(pinned), { stack: null }]
+		expect(targets.map(claimS1Module)).toEqual(["claim-s1.ts", "claim-s1.stub.ts", "claim-s1.stub.ts"])
+		expect(targets.map(discoveryPinModule)).toEqual(["discovery-pin.ts", "discovery-pin.stub.ts", "discovery-pin.stub.ts"])
 	})
 
 	test("refuses a stack manifest the schema, the target's URL rule or the build mode does not accept", () => {

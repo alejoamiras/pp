@@ -7,7 +7,16 @@
 import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
-import { type BridgeClient, type BridgeReceipt, type BridgeSession, type StackManifest, withOneOutputSeed } from "@pp/bridge-core"
+import {
+	type BridgeClient,
+	type BridgeReceipt,
+	type BridgeSession,
+	type DiscoveryPinWallet,
+	parseStackManifest,
+	pinDiscovery,
+	type StackManifest,
+	withOneOutputSeed,
+} from "@pp/bridge-core"
 import { rollupEndpointsOf } from "@pp/bridge-core/generation-bindings"
 import { bridgeNode } from "@pp/bridge-core/node-transport"
 import { httpSigner, PolicySignerRefused, type SignerTransport, SignerUnreachable, signerAddress } from "@pp/bridge-core/policy-signer"
@@ -24,6 +33,7 @@ import {
 	withS1Anchor,
 } from "@pp/bridge-core/validity-request"
 import type { PublicClient } from "viem"
+import type { StackManifestJson } from "../../build/target"
 import { BridgeFailure, type ClaimS1Code, codeOf, jsonString, type UiCode } from "../errors"
 import { loadOnce } from "../lazy"
 import type { AztecAddress } from "../stack-types"
@@ -59,6 +69,12 @@ export interface ClaimSealer {
 	landed(recipient: AztecAddress, receipts: readonly BridgeReceipt[]): void
 	/** For `sendThroughWallet`: `staleAnchor`. */
 	unsent(err: unknown, kind: WalletKind): Promise<BridgeFailure | undefined>
+	/**
+	 * Pins `wallet`'s discovery of the token to the link its claims' S1s carry, so the wallet stores a protected note
+	 * only under such an S1; again for the same link it changes nothing.
+	 * @throws BridgeFailure with a `PinCode`, `RPC_INCONSISTENT` or `DEPLOYMENT_MISMATCH`; any other failure as it is
+	 */
+	pin(wallet: DiscoveryPinWallet): Promise<void>
 }
 
 /** Tests replace the node, the signer's front, the pin read and bridge-core's steps. */
@@ -102,6 +118,9 @@ function asSealFailure(err: unknown): unknown {
 	return codeOf(err) === null ? new BridgeFailure("NOT_SENT") : err
 }
 
+/** A pin failure as the page names it: a link that did not derive by its code; any other as it is, the token's `PinCode`s included. */
+const asPinFailure = (err: unknown): unknown => (err instanceof ValidityRequestError ? new BridgeFailure(validityCode(err.code)) : err)
+
 /** One claim transaction's identity: its claims in order, and their recipient. */
 const claimKey = (recipient: AztecAddress, receipts: readonly BridgeReceipt[]) =>
 	[recipient, ...receipts.map((r) => r.nullifier.toString(16))].join(":")
@@ -123,6 +142,10 @@ export async function staleAnchor(err: unknown, kind: WalletKind): Promise<Bridg
 }
 
 type Prepared = { seed: Fr; anchor: Anchor }
+
+/** The page's sealer, for the build's manifest as its target carries it; `undefined` when it names no signer. */
+export const claimSealerFor = (json: StackManifestJson, reads: Pick<PublicClient, "readContract">): ClaimSealer | undefined =>
+	json.bridge.signer ? claimSealer(parseStackManifest(json), reads) : undefined
 
 /**
  * The sealer for `m`'s enclave signer, whose front admits this page's origin alone; `undefined` when `m` names none.
@@ -191,5 +214,9 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 		seal: (c) => seal(c).catch((err: unknown) => Promise.reject(asSealFailure(err))),
 		landed: (recipient, receipts) => kept.delete(claimKey(recipient, receipts)),
 		unsent: staleAnchor,
+		pin: (wallet) =>
+			link()
+				.then((l) => pinDiscovery(wallet, token, l.core))
+				.catch((err: unknown) => Promise.reject(asPinFailure(err))),
 	}
 }

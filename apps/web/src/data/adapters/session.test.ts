@@ -671,7 +671,7 @@ describe("a claim's handoff", () => {
 			),
 		})
 		async function sealRig(seal: ClaimSealer["seal"], kind: WalletKind = "web") {
-			const sealer = { seal: vi.fn(seal), landed: vi.fn(), unsent: vi.fn(staleAnchor) }
+			const sealer = { seal: vi.fn(seal), landed: vi.fn(), unsent: vi.fn(staleAnchor), pin: vi.fn() }
 			const c = await claimRig({ sealer })
 			c.replaceConnection({ epoch: 1, wallet: c.aztecWallet.asWallet, grant: S1_GRANT, kind })
 			return { ...c, sealer }

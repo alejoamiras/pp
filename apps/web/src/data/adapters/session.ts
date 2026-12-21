@@ -9,7 +9,6 @@
  * through the Aztec wallet of the connection it is bound to. The journal lives in the page's storage
  * under this app's own prefix, so `forget` can delete it without the session's keys.
  */
-import { claimSealer } from "#claim-s1"
 import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import {
@@ -107,7 +106,7 @@ export interface SessionDeps {
 	open?: typeof openBridgeSession
 	prepare?: typeof prepareBridgeSpend
 	client?: BridgeClient
-	/** Tests pass their own; otherwise `#claim-s1`'s for the manifest, which seals only where it names the enclave signer. */
+	/** `#claim-s1`'s for the manifest, which seals only where it names the enclave signer; claims publish no S1 without one. */
 	sealer?: ClaimSealer
 }
 
@@ -548,8 +547,8 @@ export function stackSessions(deps: SessionDeps): SessionPort {
 	const deposit = terms && { terms, manifest: { asset: getAddress(asset), entrypoint, poolVault, portal: bridge.portal } }
 	// Once per port, which the page makes once: every sign-in shares the files' first check.
 	const warm = loadOnce(() => warmUp(deps.artifacts))
-	// One per port too: the kept seeds and anchors outlive a sign-out, as the claims they belong to do.
-	const sealer = deps.sealer ?? claimSealer(manifest, deps.reads)
+	// One per page: the kept seeds and anchors outlive a sign-out, as the claims they belong to do.
+	const sealer = deps.sealer
 	return {
 		async open({ owner, sign }) {
 			const signature = await sign(secretDerivationTypedData(owner))

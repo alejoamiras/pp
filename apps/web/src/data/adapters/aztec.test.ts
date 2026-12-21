@@ -6,7 +6,7 @@ import { getFeeJuiceBalance } from "@aztec-labs/aztec.js/utils"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
 import { describe, expect, onTestFinished, test, vi } from "vitest"
-import { stageManifest } from "../capabilities"
+import { type Manifest, pinScopes, stageManifest } from "../capabilities"
 import type { Hex } from "viem"
 import { BridgeFailure, codeOf, NothingSent, ProviderError } from "../errors"
 import { kitNotMember, LEAN_TOKEN_MESSAGES, NOT_MEMBER_MESSAGE, sdkFailure } from "../../test-utils/wallet-errors"
@@ -19,6 +19,7 @@ import { parseGrant } from "../wallet/grant"
 import {
 	type AztecDeps,
 	aztecDeps,
+	type DiscoveryPinning,
 	entries,
 	grantedPayload,
 	noteValues,
@@ -31,14 +32,17 @@ import {
 	sponsoredBatch,
 	stackAztec,
 } from "./aztec"
+import { PIN_POLICY } from "./discovery-pin"
 
 const at = (n: string) => `0x${n.repeat(32)}` as AztecAddress
 const [HUB, TOKEN, FPC, ME, STRANGER] = [at("08"), at("09"), at("0c"), at("1c"), at("2d")]
 const MANIFEST = stageManifest("2a", { hub: HUB, token: TOKEN, sponsoredFpc: FPC })
 
-function grant(contracts = [HUB, TOKEN]) {
-	return parseGrant(MANIFEST, {
-		granted: MANIFEST.capabilities.map((c) =>
+const PINNED = { hub: HUB, token: TOKEN, sponsoredFpc: FPC, pin: PIN_POLICY }
+
+function grant(contracts = [HUB, TOKEN], manifest: Manifest = MANIFEST) {
+	return parseGrant(manifest, {
+		granted: manifest.capabilities.map((c) =>
 			c.type === "accounts" ? { ...c, accounts: [{ item: ME }] } : c.type === "contracts" ? { ...c, contracts } : c,
 		),
 	})
@@ -56,14 +60,28 @@ const receipt = (ok: boolean, hash: string = at("dd")) => ({
 	blockHash: { toString: () => BLOCK_HASH },
 })
 
-function rig(o: { contracts?: AztecAddress[]; served?: (a: { toString(): string }) => unknown; ok?: boolean; kind?: WalletKind } = {}) {
+type RigOptions = {
+	contracts?: AztecAddress[]
+	served?: (a: { toString(): string }) => unknown
+	ok?: boolean
+	kind?: WalletKind
+	/** The deployment's discovery pin, and the request the wallet granted in full. */
+	pin?: { pinning: DiscoveryPinning; request: Manifest }
+}
+
+function rig(o: RigOptions = {}) {
 	const wallet = {
 		getAccounts: vi.fn(async () => [{ alias: "me", item: SdkAddress.fromStringUnsafe(ME) }]),
 		getChainInfo: vi.fn(async () => ({ chainId: new Fr(31337n), version: new Fr(5n) })),
 		registerContract: vi.fn(async () => {}),
 		sendTx: vi.fn(async () => ({ txHash: { toString: () => at("dd") } })),
 	}
-	const held: HeldWallet = { epoch: 3, wallet: wallet as unknown as Wallet, grant: grant(o.contracts), kind: o.kind ?? "extension" }
+	const held: HeldWallet = {
+		epoch: 3,
+		wallet: wallet as unknown as Wallet,
+		grant: grant(o.contracts, o.pin?.request),
+		kind: o.kind ?? "extension",
+	}
 	let live: HeldWallet | null = held
 	const node = {
 		getContract: vi.fn(async (a: { toString(): string }) => (o.served ? o.served(a) : { address: a })),
@@ -71,7 +89,12 @@ function rig(o: { contracts?: AztecAddress[]; served?: (a: { toString(): string 
 		getNodeInfo: vi.fn(async () => ({ l1ChainId: 31337, rollupVersion: 5 })),
 		getPublicStorageAt: vi.fn(async (_b: unknown, _c: unknown, _s: Fr): Promise<Fr> => new Fr(10n ** 18n)),
 	}
-	const d: AztecDeps = { deployment: { hub: HUB, token: TOKEN, chainId: 31337 }, node: node as never, current: () => live }
+	const d: AztecDeps = {
+		deployment: { hub: HUB, token: TOKEN, chainId: 31337 },
+		node: node as never,
+		current: () => live,
+		...(o.pin ? { pin: o.pin.pinning } : {}),
+	}
 	return { d, wallet, node, held, drop: () => (live = null) }
 }
 
@@ -436,6 +459,34 @@ describe("the Aztec adapter", () => {
 		]) {
 			expect(entries(page)).toEqual([])
 		}
+	})
+
+	// Fails if a pinned deployment lets a wallet read the token before its discovery is pinned, pins a wallet again once
+	// pinned, keeps a failed pin, or pins under a grant that left the pin's calls out.
+	test("a pinned deployment pins each wallet's discovery once, after teaching it the token and before its first read", async () => {
+		const order: string[] = []
+		const pinning = { scopes: pinScopes(PINNED), to: vi.fn(async (_w: unknown) => void order.push("pin")) }
+		const r = rig({ pin: { pinning, request: stageManifest("2a", PINNED) } })
+		r.wallet.registerContract.mockImplementation(async () => void order.push("register"))
+		const read = vi.spyOn(Contract, "at").mockImplementation((() => {
+			order.push("read")
+			return { methods: { balance_of_public: () => ({ simulate: async () => 7n }) } }
+		}) as never)
+		onTestFinished(() => read.mockRestore())
+		pinning.to.mockRejectedValueOnce(new BridgeFailure("SYNCED_BEFORE_PIN"))
+		const views = stackAztec(r.d)
+		await expect(views.publicBalance(ME)).rejects.toMatchObject({ code: "SYNCED_BEFORE_PIN" })
+		await expect(views.publicBalance(ME)).resolves.toBe(7n)
+		await registerScoped(r.d, r.held, ["hub", "token"])
+		await expect(views.publicBalance(ME)).resolves.toBe(7n)
+		expect(order).toEqual(["register", "register", "pin", "read", "register", "read"])
+		expect(pinning.to.mock.calls.map(([w]) => w)).toEqual([r.held.wallet, r.held.wallet])
+
+		// A grant of the unpinned request lacks the pin's calls: the token is neither taught nor pinned.
+		const unpinned = rig({ pin: { pinning, request: MANIFEST } })
+		await expect(registerScoped(unpinned.d, unpinned.held, ["hub", "token"])).rejects.toMatchObject({ code: "NOT_GRANTED" })
+		expect(unpinned.wallet.registerContract).toHaveBeenCalledOnce()
+		expect(pinning.to).toHaveBeenCalledTimes(2)
 	})
 
 	test("reads the token's views only for a granted account of the live connection, after teaching its wallet the token", async () => {

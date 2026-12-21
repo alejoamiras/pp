@@ -38,11 +38,27 @@ export interface AztecDeps {
 	>
 	/** The live connection's wallet, or `null`. */
 	current(): HeldWallet | null
+	/** Where the wallet's discovery is pinned: the scope keys the pin's calls need, and the pin itself. */
+	pin?: DiscoveryPinning
+}
+
+export interface DiscoveryPinning {
+	readonly scopes: readonly string[]
+	/**
+	 * Pins `wallet`'s discovery of the token, idempotently.
+	 * @throws BridgeFailure with a `PinCode`, or the code of the failed read of what the pin names
+	 */
+	to(wallet: Wallet): Promise<void>
 }
 
 /** The deps over the target's node, each request ending at the bridge node's deadline; `current` is the page's connector's. */
-export function aztecDeps(nodeUrl: string, deployment: AztecDeps["deployment"], current: AztecDeps["current"]): AztecDeps {
-	return { deployment, node: bridgeNode(nodeUrl), current }
+export function aztecDeps(
+	nodeUrl: string,
+	deployment: AztecDeps["deployment"],
+	current: AztecDeps["current"],
+	pin?: DiscoveryPinning,
+): AztecDeps {
+	return { deployment, node: bridgeNode(nodeUrl), current, ...(pin ? { pin } : {}) }
 }
 
 export interface AztecSend {
@@ -110,11 +126,15 @@ export function boundTo(d: Pick<AztecDeps, "current">, epoch: number): HeldWalle
 
 const registrations = new WeakMap<Wallet, Map<string, Promise<void>>>()
 
+/** Registers `c`; where discovery is pinned, pins the token before anything reads it, which would sync it unpinned. */
 async function register(d: AztecDeps, held: HeldWallet, c: AppContract): Promise<void> {
+	const pin = c === "token" ? d.pin : undefined
+	if (pin && !pin.scopes.every((k) => held.grant.scopes.has(k))) throw new BridgeFailure("NOT_GRANTED")
 	const address = d.deployment[c]
 	const instance = await d.node.getContract(sdk(address))
 	if (!instance || parseAztecAddress(instance.address) !== address) throw new BridgeFailure("DEPLOYMENT_MISMATCH")
 	await held.wallet.registerContract(instance, REGISTERED[held.kind][c])
+	await pin?.to(held.wallet)
 }
 
 /** Teaches `held`'s wallet each of `which` once, and only a contract the grant lets the app register. */

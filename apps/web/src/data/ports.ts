@@ -19,6 +19,7 @@ import type {
 	SettlePlan,
 	StaleRootCode,
 } from "./stack-types"
+import type { PinPolicy } from "./capabilities"
 import type { UiCode } from "./errors"
 import type { OpenedRequest, RequestCode } from "./request-code"
 import type { LabelSend } from "./send-plan"
@@ -653,4 +654,6 @@ export interface Deployment {
 	readonly symbol: string
 	/** Its claims publish an S1 the page seals to the enclave signer; absent where they publish none. */
 	readonly claimS1?: true
+	/** The wallet's discovery is pinned to S1s; absent where it is not. */
+	readonly pin?: PinPolicy
 }

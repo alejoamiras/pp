@@ -28,6 +28,7 @@ export default defineConfig({
 			{ find: /^#demo-sender$/, replacement: join(root, "src", "data", "adapters", "demo-sender.ts") },
 			{ find: /^#exit-cosigner$/, replacement: join(root, "src", "data", "adapters", "exit-cosigner.ts") },
 			{ find: /^#claim-s1$/, replacement: join(root, "src", "data", "adapters", "claim-s1.ts") },
+			{ find: /^#discovery-pin$/, replacement: join(root, "src", "data", "adapters", "discovery-pin.ts") },
 		],
 	},
 	test: {
