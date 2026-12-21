@@ -1,11 +1,12 @@
 import { useState } from "react"
 import { type Address, type Hash, isAddressEqual } from "viem"
-import { useApp } from "../../app/context"
+import { useApp, useSignerVerdict } from "../../app/context"
 import { useLive } from "../../app/live"
-import { offersExits } from "../../data/capabilities"
+import { offersCollect } from "../../data/capabilities"
 import { messageOf } from "../../data/errors"
 import type { Deployment, ExitView } from "../../data/ports"
 import { ActionButton, Amount, Callout, Facts, Modal, shortHex } from "../../ui"
+import { SignerStop, signerReason } from "../bridge/SignerStop"
 import { SwitchNetwork } from "../connect/SwitchNetwork"
 
 /** The sender a confirmed collect is bound to; `asOwner` is the user's explicit yes to sending from the pool owner's address. */
@@ -20,9 +21,19 @@ export const sameAddress = (a: Address | null, b: Address | null): boolean => a 
 
 export const DEMO_NOTE = "Sent from the local demo's dev account, with no wallet prompt."
 
-/** Why this page offers no Collect at all: where it refuses exits, it holds no co-signer its registry accepts. */
+/** Why this page offers no Collect at all: where it offers no exit, it holds no co-signer its registry accepts. */
 export const cannotCollect = (d: Pick<Deployment, "pin" | "noExitCosigner">): string | undefined =>
-	offersExits(d) ? undefined : messageOf("COSIGNER_MISSING")
+	offersCollect(d) ? undefined : messageOf("COSIGNER_MISSING")
+
+/**
+ * Why every Collect is closed now: the page offers none, or its verdict on the enclave signer stands, where that signer
+ * co-signs each collect. `undefined` while they are open.
+ */
+export function useCollectClosed(): string | undefined {
+	const { source } = useApp()
+	const signer = signerReason(useSignerVerdict().verdict)
+	return cannotCollect(source.deployment) ?? signer
+}
 
 export function refusal(sender: Address | null, chainOk: boolean, ownerUnaccepted: boolean): string | undefined {
 	if (sender === null) return messageOf("NO_SENDER")
@@ -144,7 +155,7 @@ export function CollectReview({
 	const isOwner = sameAddress(ctx.owner, sender)
 	const asOwner = isOwner && sameAddress(accepted, sender)
 	const label = ticket.kind === "ragequit"
-	const reason = refusal(sender, ctx.chainId === source.deployment.chainId, isOwner && !asOwner)
+	const reason = useCollectClosed() ?? refusal(sender, ctx.chainId === source.deployment.chainId, isOwner && !asOwner)
 	return (
 		<Modal
 			open
@@ -167,6 +178,7 @@ export function CollectReview({
 				]}
 			/>
 			{ctx.demo && source.l1.demo ? <p className="text-xs text-ink-3">{DEMO_NOTE}</p> : null}
+			<SignerStop />
 			<EarlierCollects earlier={earlier} unread={unread} />
 			{sender === null ? null : isOwner ? (
 				<OwnerBlock

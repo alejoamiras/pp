@@ -107,7 +107,9 @@ describe("the page's sentences", () => {
 		// @ts-expect-error a code typed only as any code
 		const typed = (held: UiCode) => messageOf(held)
 		expect([typeof literal, typeof typed]).toEqual(["function", "function"])
-		expect(anyPageMessageOf("WAIT_FINALITY")).toBe(pageMessageOf("WAIT_FINALITY", { exits: false, sends: false, requests: false }))
+		expect(anyPageMessageOf("WAIT_FINALITY")).toBe(
+			pageMessageOf("WAIT_FINALITY", { exits: false, ragequit: false, sends: false, requests: false }),
+		)
 	})
 
 	// Fails if a page that offers exits loses the withdrawal from these sentences, or one that offers none gains it.
@@ -115,7 +117,7 @@ describe("the page's sentences", () => {
 		{ exits: true, names: true },
 		{ exits: false, names: false },
 	])("a page that offers exits: $exits; its waits and the unshield's revert name Withdraw from a label: $names", ({ exits, names }) => {
-		const page = { exits, sends: true, requests: true }
+		const page = { exits, ragequit: exits, sends: true, requests: true }
 		for (const code of ["UNSHIELD_REVERTED", "WAIT_FINALITY", "WAIT_REVERTED"] as const)
 			expect(pageMessageOf(code, page).includes("Withdraw from a label"), code).toBe(names)
 		expect(pageMessageOf("WAIT_REVERTED", page)).toMatch(exits ? /They open by themselves/ : /^Unshield waits .* It opens by itself/)
@@ -126,11 +128,14 @@ describe("the page's sentences", () => {
 	// a payment on a pinned page, Withdraw from a label on a page without exits.
 	test.each([
 		{
-			page: { exits: true, sends: true, requests: true },
+			page: { exits: true, ragequit: true, sends: true, requests: true },
 			waits: "Send, Shield, Unshield, Withdraw from a label, Request a payment and Claim",
 		},
-		{ page: { exits: false, sends: true, requests: true }, waits: "Send, Shield, Unshield, Request a payment and Claim" },
-		{ page: { exits: false, sends: false, requests: false }, waits: "Shield, Unshield and Claim" },
+		{
+			page: { exits: false, ragequit: false, sends: true, requests: true },
+			waits: "Send, Shield, Unshield, Request a payment and Claim",
+		},
+		{ page: { exits: false, ragequit: true, sends: false, requests: false }, waits: "Shield, Unshield and Claim" },
 	])("on a page offering $page, the wait after a reverted shield names $waits", ({ page, waits }) => {
 		expect(pageMessageOf("WAIT_FINALITY", page).startsWith(`${waits} wait until the reverted transaction's block is finalized;`)).toBe(
 			true,
@@ -160,12 +165,21 @@ describe("the page's sentences", () => {
 	// deployment that refuses them, or says an exit stays ready where nothing on the page can collect it.
 	test("no sentence promises another version of this page, and the exit refusals say only what stays true", () => {
 		for (const code of UI_CODES) expect(anyPageMessageOf(code), code).not.toMatch(/version of this page/)
-		expect(messageOf("EXITS_UNAVAILABLE")).toMatch(
+		expect(anyPageMessageOf("EXITS_UNAVAILABLE")).toMatch(
 			/Your funds stay in your Aztec wallet, and this page can't move them back to Ethereum\.$/,
 		)
-		expect(messageOf("EXITS_UNAVAILABLE")).not.toMatch(/\byet\b/)
+		expect(anyPageMessageOf("EXITS_UNAVAILABLE")).not.toMatch(/\byet\b/)
 		expect(messageOf("COSIGNER_MISSING")).not.toMatch(/stays ready|nothing is lost/)
 		expect(messageOf("COSIGNER_MISSING")).toMatch(/nothing was sent/)
+	})
+
+	// Fails if a page that offers the ragequit says it refuses one, or that nothing there moves funds back to Ethereum.
+	test("the withdrawal refusal names ragequit as refused only where the page does not offer it", () => {
+		const page = { exits: false, sends: false, requests: false }
+		expect(pageMessageOf("EXITS_UNAVAILABLE", { ...page, ragequit: false })).toMatch(/ragequit included/)
+		const offered = pageMessageOf("EXITS_UNAVAILABLE", { ...page, ragequit: true })
+		expect(offered).not.toMatch(/ragequit included|can't move them back/)
+		expect(offered).toMatch(/go back to Ethereum by ragequit/)
 	})
 
 	// Fails if a refusal met before any claim exists, at the check before the Ethereum spend, speaks of a claim.
