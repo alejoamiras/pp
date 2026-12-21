@@ -1,7 +1,9 @@
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { describe, expect, it } from "vitest"
+import { hubInstance } from "@pp/bridge-spec/aztec"
+import { tokenBridgeHubArtifact } from "./artifacts"
 import { deriveHubTokenInstance } from "./hub-token"
-import { assertManifestTokensDerive, deriveManifestHub, manifestToken, parseManifestV2, parseManifestV2Strict } from "./manifest-v2"
+import { assertManifestTokensDerive, manifestToken, parseManifestV2, parseManifestV2Strict } from "./manifest-v2"
 import { predictPortal } from "./portal-address"
 
 const TOKEN_CLASS_ID = "0x156875989b98626105fadf6e6b343939c7a8dd07c16036b382bd5c5a47149248"
@@ -18,12 +20,9 @@ const hubRecord = (registry: string) => ({
 	constructorArtifact: "constructor",
 	constructorArgs: [TOKEN_CLASS_ID, FACTORY, registry],
 })
+/** Derived as a deploy derives it (`hubInstance`), apart from the `deriveManifestHub` that strict parsing checks against. */
 const hubAt = async (registry: string) =>
-	(
-		await deriveManifestHub({ l2: { hub: { ...hubRecord(registry), address: "" } } } as unknown as Parameters<
-			typeof deriveManifestHub
-		>[0])
-	).address.toString()
+	(await hubInstance(tokenBridgeHubArtifact, { tokenClassId: TOKEN_CLASS_ID, factory: FACTORY, registry })).address.toString()
 const HUB = await hubAt(ASP_REGISTRY)
 
 async function fixture(registry = ASP_REGISTRY) {
