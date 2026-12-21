@@ -12,6 +12,7 @@ import { z } from "zod"
 // extensions); this module is self-contained and isomorphic.
 import { parseStackManifest, requireBlocks, type StackManifest } from "@pp/bridge-core/stack-manifest"
 import { isLocalStack } from "../data/local-chain"
+import { bundlesExitCosigner } from "./exit-cosigner"
 
 export type DataMode = "fixtures" | "stack"
 export type ConnectorMode = "fixture" | "real"
@@ -203,7 +204,7 @@ export const demoSenderModule = (t: Pick<PublicTarget, "stack">): string => (t.s
 
 /** The file `#exit-cosigner` names: the dev-key signer only where the demo sender is, on the local stack. */
 export const exitCosignerModule = (t: Pick<PublicTarget, "stack">): string =>
-	t.stack?.demoSender ? "exit-cosigner.ts" : "exit-cosigner.stub.ts"
+	bundlesExitCosigner(t) ? "exit-cosigner.ts" : "exit-cosigner.stub.ts"
 
 /** The file `#claim-s1` names: the page's S1 sealing only for a target whose manifest names the enclave signer. */
 export const claimS1Module = (t: Pick<PublicTarget, "stack">): string =>

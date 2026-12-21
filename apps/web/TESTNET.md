@@ -329,9 +329,10 @@ A restart costs this:
 
 ## Leave the pool
 
-In the pinned Nulo release, a ragequit asked for after a private exit never opens; the page waits
-until it is reloaded. When testing by hand, do the ragequit before any private exit, or exit the
-whole label privately.
+A page built from this repository offers no exit on testnet. Its testnet build bundles no exit
+co-signer, and an exit's burn on Aztec would land with nothing to co-sign its settle on Ethereum. So
+**Withdraw to Ethereum** and **Leave to Ethereum (ragequit)** stay disabled and say why before any
+wallet request, and your funds stay in your Aztec wallet. The connect request leaves both out.
 
 ## What to expect
 
@@ -370,8 +371,9 @@ that the list the page read is not the posted one, and it clears once the page r
 A gap in posts or a burst of root updates no longer closes Send and Unshield for a label already
 enabled.
 
-The other long wait comes after an exit, **Withdraw to Ethereum** or **Leave to Ethereum**: "Ready
-to collect" comes only once the proof of the exit's epoch lands on Sepolia. An epoch is 32 slots of
+The exit figures below are the canary's own, from its 2026-11-28 and 2026-11-29 runs, which collected
+their exits; the page offers none on testnet ("Leave the pool"). The other long wait comes after an
+exit, **Withdraw to Ethereum** or **Leave to Ethereum**: "Ready to collect" comes only once the proof of the exit's epoch lands on Sepolia. An epoch is 32 slots of
 72 seconds, 38.4 minutes. In each of the four canary runs, the epoch of its exits got a single root,
 over the whole epoch, 4.8 to 5.6 minutes after the epoch ended. So an exit waits for the rest of its
 epoch and about 5 minutes more: about 5 minutes from an epoch's last slot, about 44 minutes from its
@@ -396,7 +398,8 @@ How soon the page shows a deposit as approved is in "Get a test balance" and in 
 | After an exit, until "Ready to collect" (the epoch proof) | 8.6 min, then 34.3 min; 5 to 44 min by where the exit falls in its epoch | — |
 | **Collect on Ethereum** | 12 s, then 23 s | — |
 
-These own-pool rows predate its bot's 2-minute cadence for list changes: a new label, approved or
+The three exit rows are the canary's; the page offers no exit on testnet ("Leave the pool"). These
+own-pool rows predate its bot's 2-minute cadence for list changes: a new label, approved or
 shielded, can now wait up to about 2.5 minutes more for its post. They also predate the two live
 roots, so the "List out of date" row, which followed the gap in posts, would not recur.
 
@@ -414,7 +417,8 @@ roots, so the "List out of date" row, which followed the gap in posts, would not
 | After an exit, until "Ready to collect" (the epoch proof) | 10.0 min, then 36.9 min; 5 to 44 min by where the exit falls in its epoch | — |
 | **Collect on Ethereum** | 16 s, both runs | — |
 
-These pool1 rows predate its bot's 10-minute cadence for list changes: a new label, approved or
+The three exit rows are the canary's; the page offers no exit on testnet ("Leave the pool"). These
+pool1 rows predate its bot's 10-minute cadence for list changes: a new label, approved or
 shielded, can now wait up to about 10 minutes more for its post. They also predate the two live
 roots: the bot no longer posts on a heartbeat, and the "List out of date" row, which followed the
 burst of root updates, would not recur.
@@ -432,8 +436,8 @@ burst of root updates, would not recur.
 | "The pool's keystore holds other keys for this account, …" | The owner registered with another app's keys | Sign in with an owner this app registered, or a fresh one |
 | A note still shows "Not approved yet" well after its approval | On pool1 the page can lag (next row); rarely, the page failed to read the deposit's time from Sepolia | Reload the page and sign in again |
 | On pool1, a deposit the operator approved still shows as unapproved | `serve` asks the operator's ASP for the root and the leaves at most once every 5 minutes each | Wait up to 10 minutes, then press Refresh |
-| "Allow list #… being reset: wait for its next post" | The registry's poster was replaced, which clears the list until the new poster posts | Wait for the next post, then press Refresh; leaving to Ethereum still works |
-| A ragequit after a private exit never opens | The pinned Nulo release does not open it ("Leave the pool") | Reload the page |
+| "Allow list #… being reset: wait for its next post" | The registry's poster was replaced, which clears the list until the new poster posts | Wait for the next post, then press Refresh |
+| "Withdrawing to Ethereum, ragequit included, is not available on this build yet, …" | A testnet build bundles no exit co-signer, so it offers no exit ("Leave the pool") | Keep your funds on Aztec; nothing was burned |
 | "The Aztec node does not answer. …" | The public testnet node is unreachable | Wait, then try again |
 | "The Aztec node serves L1 chain …; this app is built for …" | The node is on another network or rollup | Report it: the deployment file is out of date |
 | "That wallet is no longer available. Search again." | The wallet you chose is not in the page's latest search | Open Nulo, unlock it, search again |

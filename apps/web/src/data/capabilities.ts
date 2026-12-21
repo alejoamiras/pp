@@ -20,10 +20,12 @@ export interface CapabilityTargets {
 	readonly claimS1?: boolean
 	/** The wallet's discovery is pinned to S1s: the pin's scopes, and the actions refused for it. */
 	readonly pin?: PinPolicy
+	/** The build bundles no exit co-signer, so no exit could settle: each is refused before any wallet request. */
+	readonly noExitCosigner?: true
 }
 
-/** Why a deployment whose wallet discovery is pinned refuses an action before any wallet request. */
-export type PinRefusal = "EXITS_UNAVAILABLE" | "UNSIGNED_OUTPUTS"
+/** Why the build refuses an action before any wallet request: its pinned discovery, or no exit co-signer. */
+export type BuildRefusal = "EXITS_UNAVAILABLE" | "UNSIGNED_OUTPUTS"
 
 /**
  * A pinned deployment's rules, from `#discovery-pin`. Pinned, the wallet stores a protected output only under an S1 of
@@ -34,7 +36,7 @@ export interface PinPolicy {
 	readonly marker: string
 	/** The token's utility functions that write and read the pin; the connect request asks for both. */
 	readonly functions: readonly string[]
-	readonly refused: Readonly<Partial<Record<AztecAction, PinRefusal>>>
+	readonly refused: Readonly<Partial<Record<AztecAction, BuildRefusal>>>
 }
 
 export interface FunctionScope {
@@ -135,6 +137,12 @@ const ridersOf = (action: AztecAction, t: CapabilityTargets): FunctionScope[] =>
 
 export const inStage = (action: AztecAction, stage: Stage): boolean => STAGE_ORDER[ACTIONS[action].stage] <= STAGE_ORDER[stage]
 
+const EXITS: ReadonlySet<AztecAction> = new Set(["ragequit", "exitPublic", "exitPrivate", "exitPrivatePair"])
+
+/** Why the build refuses `action` outright, whatever the wallet grants; `undefined` when it does not. */
+export const buildRefusal = (action: AztecAction, t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): BuildRefusal | undefined =>
+	t.pin?.refused[action] ?? (t.noExitCosigner && EXITS.has(action) ? "EXITS_UNAVAILABLE" : undefined)
+
 function actionsOf(stage: Stage): AztecAction[] {
 	return (Object.keys(ACTIONS) as AztecAction[]).filter((a) => inStage(a, stage))
 }
@@ -164,8 +172,8 @@ const inBucket = (bucket: ScopeBucket, kind: ActionSpec["kind"]): boolean =>
 
 function scopesIn(bucket: ScopeBucket, stage: Stage, t: CapabilityTargets): FunctionScope[] {
 	const out: FunctionScope[] = []
-	// A pinned deployment refuses some actions outright, so it never asks for them.
-	for (const a of actionsOf(stage).filter((a) => t.pin?.refused[a] === undefined)) {
+	// The build refuses some actions outright, so it never asks for them.
+	for (const a of actionsOf(stage).filter((a) => buildRefusal(a, t) === undefined)) {
 		const { contract, fn, kind } = ACTIONS[a]
 		if (!inBucket(bucket, kind)) continue
 		out.push({ contract: t[contract], function: fn })

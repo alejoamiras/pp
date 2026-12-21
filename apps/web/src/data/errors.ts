@@ -181,7 +181,8 @@ const MESSAGES: Record<UiCode, string> = {
 	SIGNER_UNPINNED: "The bridge's enclave signer is not the one this app's deployment pins, so nothing was sent. Reload the page.",
 	SIGNER_UNTRUSTED:
 		"The bridge's enclave signer runs code, a build or a key this app does not trust, so nothing was sent. Do not try again.",
-	EXITS_UNAVAILABLE: "Exits are not available on this build yet, so nothing was sent. Your funds stay in your Aztec wallet.",
+	EXITS_UNAVAILABLE:
+		"Withdrawing to Ethereum, ragequit included, is not available on this build yet, so nothing was sent. Your funds stay in your Aztec wallet, and you can withdraw them once this app offers withdrawals.",
 	UNSIGNED_OUTPUTS:
 		"On this build your Aztec wallet keeps only private notes the bridge's enclave signed for, and this send would make private notes it has not signed, which your wallet would not show. Nothing was sent, and your notes stay as they are.",
 	SYNCED_BEFORE_PIN:
