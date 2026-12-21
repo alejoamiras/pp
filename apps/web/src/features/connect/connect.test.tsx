@@ -347,7 +347,7 @@ describe("connect", () => {
 
 describe("the shell", () => {
 	// Fails if Details lists an action the build refuses as one the wallet did not allow, which no reconnect changes, or
-	// gives a page without exits the recovery sentence that promises leaving.
+	// gives a page without the ragequit the recovery sentence that promises leaving, or one with it the sentence without.
 	test.each([
 		{ build: "exits", b: {}, refused: [] as string[] },
 		{
@@ -384,7 +384,8 @@ describe("the shell", () => {
 						.map((li) => li.textContent),
 		).toEqual(refused)
 		const recovery = dialog.getByTestId("recovery-precise").textContent
-		expect(recovery).toBe((refused.length === 0 ? RECOVERY_PRECISE : RECOVERY_PRECISE_NO_EXITS).replaceAll("`", ""))
+		const leaves = !refused.includes("Leave to Ethereum (ragequit)")
+		expect(recovery).toBe((leaves ? RECOVERY_PRECISE : RECOVERY_PRECISE_NO_EXITS).replaceAll("`", ""))
 	})
 
 	// Fails if Details calls Request a payment allowed while the wallet withholds the read of its codes, which the button

@@ -183,6 +183,13 @@ export const offersRagequit = (t: Pick<CapabilityTargets, "pin" | "noExitCosigne
 /** Whether the build collects exits on Ethereum: wherever it offers one, since every exit it offers settles there. */
 export const offersCollect = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): boolean => offersExits(t) || offersRagequit(t)
 
+/**
+ * Whether the build's collects wait until Ethereum has finalized each exit's proof: where its claims publish an S1, its
+ * co-signer is the enclave signer's policy, which co-signs only an archive L1 has finalized.
+ */
+export const collectsAfterFinality = (t: Pick<CapabilityTargets, "claimS1" | "pin" | "noExitCosigner">): boolean =>
+	t.claimS1 === true && offersCollect(t)
+
 function actionsOf(stage: Stage): AztecAction[] {
 	return (Object.keys(ACTIONS) as AztecAction[]).filter((a) => inStage(a, stage))
 }

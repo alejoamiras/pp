@@ -3,7 +3,7 @@ import { useApp, usePageOffers } from "../../app/context"
 import { RECOVERY_PRECISE, RECOVERY_PRECISE_NO_EXITS } from "../../app/copy"
 import { useLive } from "../../app/live"
 import { useAllowList } from "../../app/queries"
-import { type AztecAction, buildRefusal, grantNeeds, offersExits } from "../../data/capabilities"
+import { type AztecAction, buildRefusal, grantNeeds, offersRagequit } from "../../data/capabilities"
 import { chainName } from "../../data/chain"
 import { listPost } from "../../data/list-post"
 import { chainAge, bridgeView, REPOSTED_ON_CHANGE } from "../../data/model"
@@ -221,7 +221,7 @@ export function DetailsButton() {
 			<section className="grid gap-2">
 				<h3 className={H3}>Recovery</h3>
 				<p className="text-meta text-ink-2" data-testid="recovery-precise">
-					<WithCode text={offersExits(source.deployment) ? RECOVERY_PRECISE : RECOVERY_PRECISE_NO_EXITS} />
+					<WithCode text={offersRagequit(source.deployment) ? RECOVERY_PRECISE : RECOVERY_PRECISE_NO_EXITS} />
 				</p>
 			</section>
 			<section className="grid gap-2">

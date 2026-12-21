@@ -128,13 +128,17 @@ type ExitSide = {
 /** Set once the exits load, so forgetting before then loads nothing. */
 let loadedExits: ExitPort | null = null
 let forgets = 0
-/** The exits and the withdrawals share one bridge client, in the chunk the build lets carry it. */
+/**
+ * The exits and the withdrawals share one bridge client, in the chunk the build lets carry it. Where the manifest names
+ * the enclave signer, its co-signature requests and each collect's signer check go through the claims sealer's.
+ */
 const loadExits = loadOnce(
 	(): Promise<ExitSide> =>
-		Promise.all([sessionChunk(), loadAztec()]).then(([m, side]) => {
-			const client = m.exitClient(manifest)
+		Promise.all([sessionChunk(), loadAztec(), loadSealer()]).then(([m, side, sealer]) => {
+			const enclave = sealer?.enclave
+			const client = m.exitClient(manifest, enclave)
 			const notes: AztecPort["notesByLabel"] = (owner, label) => side.port.notesByLabel(owner, label)
-			const exits = m.stackExits({ manifest, deployment, aztec: side.deps, notes, l1, client })
+			const exits = m.stackExits({ manifest, deployment, aztec: side.deps, notes, l1, client, enclave })
 			loadedExits = exits
 			return {
 				exits,

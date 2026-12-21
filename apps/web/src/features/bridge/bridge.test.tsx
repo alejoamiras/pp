@@ -137,16 +137,28 @@ async function openForm(app: Awaited<ReturnType<typeof demoApp>>) {
 }
 
 describe("a page with no way back out of Aztec", () => {
-	// Fails if a page that cannot move bridged funds back out lets the Ethereum spend start without saying so first.
+	// Fails if a page that cannot move bridged funds back out lets the Ethereum spend start without saying so first, or
+	// if a page whose ragequit moves them back says they stay on Aztec.
 	test.each([
-		{ build: "exits", b: undefined, warns: [] },
-		{ build: "no exit co-signer", b: { noExitCosigner: true as const }, warns: ["can't move funds from Aztec back to Ethereum"] },
-		{ build: "a pin", b: { pin: PIN_POLICY }, warns: ["can't move funds from Aztec back to Ethereum", "send them or unshield them"] },
-	])("on a page with $build, the form says before Bridge to Aztec what it can't do with the funds", async ({ b, warns }) => {
+		{ build: "exits", b: undefined, warns: [], back: true },
+		{
+			build: "no exit co-signer",
+			b: { noExitCosigner: true as const },
+			warns: ["can't move funds from Aztec back to Ethereum"],
+			back: false,
+		},
+		{
+			build: "a pin",
+			b: { pin: PIN_POLICY },
+			warns: ["can't send bridged funds or unshield them", "go back to Ethereum only by ragequit"],
+			back: true,
+		},
+	])("on a page with $build, the form says before Bridge to Aztec what it can't do with the funds", async ({ b, warns, back }) => {
 		await openBridge(memoryStore(), undefined, undefined, b)
 		const warning = within(screen.getByTestId("bridge-form")).queryByTestId("no-way-back")
 		expect(warning === null).toBe(warns.length === 0)
 		for (const words of warns) expect(warning?.textContent).toContain(words)
+		expect(/can't move funds from Aztec back|stay in your Aztec wallet/.test(warning?.textContent ?? "")).toBe(!back)
 	})
 })
 

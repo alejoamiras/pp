@@ -12,7 +12,7 @@ import { z } from "zod"
 // extensions); this module is self-contained and isomorphic.
 import { parseStackManifest, requireBlocks, type StackManifest } from "@pp/bridge-core/stack-manifest"
 import { isLocalStack } from "../data/local-chain"
-import { bundlesExitCosigner } from "./exit-cosigner"
+import { exitCosignerKind } from "./exit-cosigner"
 
 export type DataMode = "fixtures" | "stack"
 export type ConnectorMode = "fixture" | "real"
@@ -213,9 +213,13 @@ function localDemoSender(m: { chainId: number; l1Rpc: string }, address: string 
 /** The file `#demo-sender` names under `src/data/adapters/`: the real sender only for a target that carries one. */
 export const demoSenderModule = (t: Pick<PublicTarget, "stack">): string => (t.stack?.demoSender ? "demo-sender.ts" : "demo-sender.stub.ts")
 
-/** The file `#exit-cosigner` names: the dev-key signer only where the demo sender is, on the local stack. */
-export const exitCosignerModule = (t: Pick<PublicTarget, "stack">): string =>
-	bundlesExitCosigner(t) ? "exit-cosigner.ts" : "exit-cosigner.stub.ts"
+const EXIT_COSIGNER_FILES = { policy: "exit-cosigner.policy.ts", local: "exit-cosigner.ts" } as const
+
+/** The file `#exit-cosigner` names, by `exitCosignerKind`. */
+export const exitCosignerModule = (t: Pick<PublicTarget, "stack">): string => {
+	const kind = exitCosignerKind(t)
+	return kind === null ? "exit-cosigner.stub.ts" : EXIT_COSIGNER_FILES[kind]
+}
 
 /** The file `#claim-s1` names: the page's S1 sealing only for a target whose manifest names the enclave signer. */
 export const claimS1Module = (t: Pick<PublicTarget, "stack">): string =>

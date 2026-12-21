@@ -1,7 +1,9 @@
 /**
  * Exits for a stack build. A ragequit goes out through the connected Aztec wallet the way a claim does;
  * its tickets, their status and their settlement come from the bridge client over the manifest's RPC
- * and node; a settle sends as a bridge spend does, pinned to its sender, behind the guard.
+ * and node; a settle sends as a bridge spend does, pinned to its sender, behind the guard. Where the enclave signer
+ * co-signs exits, a collect runs the page's signer check first, and each co-signature request reaches the page's
+ * verdict as a claim's signing step does.
  */
 import {
 	type BridgeClient,
@@ -13,6 +15,7 @@ import {
 	ragequitChunks,
 	type TicketEvent,
 } from "@pp/bridge-core"
+import type { SignerTransport } from "@pp/bridge-core/policy-signer"
 import type { Address, Hex } from "viem"
 import { exitCosigner } from "#exit-cosigner"
 import type { StackManifestJson } from "../../build/target"
@@ -23,6 +26,7 @@ import type { AztecPort, Deployment, ExitBody, ExitPort, ExitRow } from "../port
 import { coalesced, readLimiter } from "../read-limiter"
 import type { AztecAddress, ExitTicket } from "../stack-types"
 import { type AztecDeps, sendThroughWallet } from "./aztec"
+import type { SealerEnclave } from "./claim-s1"
 import type { StackL1 } from "./l1"
 import { asCollectError } from "./page-error"
 import { bridgeTiming } from "./timing"
@@ -37,6 +41,11 @@ export interface ExitDeps {
 	l1: Pick<StackL1, "settleWallet">
 	/** Tests pass their own; otherwise one over the manifest. */
 	client?: BridgeClient
+	/**
+	 * The page's enclave signer, where it co-signs exits: its check runs before each collect, and a client made here
+	 * sends its co-signature requests through it (`exitClient`).
+	 */
+	enclave?: Pick<SealerEnclave, "tee" | "signing">
 }
 
 /** The exits client reads and settles tickets and never writes a bridge record. */
@@ -57,10 +66,28 @@ function appTicket(t: CoreExitTicket): ExitTicket {
 /** An event's body under the deployment's token, which the client matched every listed event against. */
 const bodyUnder = (token: AztecAddress, b: TicketEvent["body"]): ExitBody => ({ ...b, token })
 
-/** One bridge client over the manifest that keeps no journal, shared by the exits and both withdrawals. */
-export function exitClient(json: StackManifestJson): BridgeClient {
+/**
+ * The enclave signer's front for co-signature requests: each request is a signing step of `e`'s, so a front gone
+ * reaches the page's verdict as it would from a seal, and an answer, a refusal included, never does.
+ */
+export const cosignFront =
+	(e: Pick<SealerEnclave, "signing">): SignerTransport =>
+	(payload) => {
+		const step = e.signing()
+		return step.signer(payload).catch((err: unknown) => {
+			step.failed(err)
+			throw err
+		})
+	}
+
+/**
+ * One bridge client over the manifest that keeps no journal, shared by the exits and both withdrawals. `enclave`, where
+ * the build's co-signer is the enclave signer's policy, carries its requests (`cosignFront`).
+ */
+export function exitClient(json: StackManifestJson, enclave?: Pick<SealerEnclave, "signing">): BridgeClient {
 	const manifest = parseStackManifest(json)
-	return createBridgeClient({ manifest, journal: NO_JOURNAL, timing: bridgeTiming(manifest), cosigner: exitCosigner(manifest) })
+	const cosigner = exitCosigner(manifest, enclave && cosignFront(enclave))
+	return createBridgeClient({ manifest, journal: NO_JOURNAL, timing: bridgeTiming(manifest), cosigner })
 }
 
 /** Reads in flight from the exits list, across every payee, so a long list cannot flood the RPC or the node. */
@@ -74,11 +101,22 @@ const RE_READ = 0n
 const FIRST_READ = 1n << 128n
 const LISTING_RANK = 1n << 129n
 
-/** Collects send as a bridge spend does, pinned to their sender, behind the guard. */
-function collects(client: BridgeClient, l1: ExitDeps["l1"]): Pick<ExitPort, "settle" | "settleBatch" | "settleLimit"> {
+type Collects = Pick<ExitPort, "settle" | "settleBatch" | "settleLimit">
+
+/**
+ * Collects send as a bridge spend does, pinned to their sender, behind the guard. Where the enclave signer co-signs,
+ * each first runs the page's signer check, which reads the enclave's key against the pin and writes the verdict. The
+ * tickets are copied before it, as the client copies them at its call.
+ */
+function collects(client: BridgeClient, l1: ExitDeps["l1"], enclave: ExitDeps["enclave"]): Collects {
+	const checked = async () => {
+		await enclave?.tee()
+	}
 	// `lacks`: the wallet itself answered the send without the method, as the guard heard it.
 	return {
-		settle: (t, from, on) => {
+		settle: async (given, from, on) => {
+			const t = { ...given }
+			await checked()
 			let lacks = false
 			const wallet = l1.settleWallet(
 				from,
@@ -91,7 +129,9 @@ function collects(client: BridgeClient, l1: ExitDeps["l1"]): Pick<ExitPort, "set
 				throw asCollectError(err, lacks)
 			})
 		},
-		settleBatch: (ts, from, on) => {
+		settleBatch: async (given, from, on) => {
+			const ts = given.map((t) => ({ ...t }))
+			await checked()
 			let lacks = false
 			const wallet = l1.settleWallet(
 				from,
@@ -103,7 +143,7 @@ function collects(client: BridgeClient, l1: ExitDeps["l1"]): Pick<ExitPort, "set
 			return client
 				.settleBatch(ts, wallet, (plan) => on.plan?.(plan))
 				.catch((err: unknown) => {
-					throw asCollectError(err, lacks)
+					throw asCollectError(err, lacks, { batch: true })
 				})
 		},
 		// An unread pin leaves Collect all out, never the per-ticket collect.
@@ -112,7 +152,7 @@ function collects(client: BridgeClient, l1: ExitDeps["l1"]): Pick<ExitPort, "set
 }
 
 export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort {
-	const client = d.client ?? exitClient(d.manifest)
+	const client = d.client ?? exitClient(d.manifest, d.enclave)
 	const pool = readLimiter(READS_IN_FLIGHT)
 	// What the node has finalized cannot change, so it is kept for the session and never read again:
 	// each payee's ticket events up to the finalized block, and each transaction's tickets from inside it.
@@ -193,7 +233,7 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 				return pool(rank, () => client.exitStatus(t))
 			},
 		),
-		...collects(client, d.l1),
+		...collects(client, d.l1, d.enclave),
 		forget() {
 			generation++
 			finalEvents.clear()

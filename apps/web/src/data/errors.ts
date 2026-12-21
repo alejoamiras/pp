@@ -18,6 +18,7 @@ export type AppCode =
 	| "CLAIM_FAILED"
 	| ClaimS1Code
 	| SpendCode
+	| CollectCode
 	| BuildCode
 	| PinCode
 	| "NOT_GRANTED"
@@ -99,6 +100,13 @@ export type SpendCode =
 	| "SPEND_SEND_REFUSED"
 	| "SPEND_EXIT_UNSUPPORTED"
 	| "SPEND_WALLET_STUCK"
+
+/**
+ * Why a collect co-signed by the enclave signer's policy sent nothing, beside the signer's own answers (`ClaimS1Code`):
+ * the policy refused the exit, or one exit of a Collect all, which the page cannot name; the exit's transaction
+ * published no S1; or a part of its settle request is not yet in the archive Ethereum has finalized.
+ */
+export type CollectCode = "COLLECT_REFUSED" | "COLLECT_ALL_REFUSED" | "COLLECT_UNSIGNED_EXIT" | "COLLECT_NOT_FINAL"
 
 /** The page's code for the wallet's refusal `r` of a spend. */
 export const spendRefusalCode = (r: SpendWalletRefusal): SpendCode => (r === "DEPLOYMENT_MISMATCH" ? "WALLET_DEPLOYMENT_MISMATCH" : r)
@@ -252,6 +260,14 @@ const MESSAGES: Record<UiCode, string> = {
 		"This wallet doesn't send that exit on this deployment, so nothing was sent. Your protected notes go back to Ethereum by ragequit; a public balance has no way back here.",
 	SPEND_WALLET_STUCK:
 		"Your wallet is still held by an earlier send that never finished, so this ragequit was not sent. Reload the wallet, then try again. The earlier send may still have reached the network.",
+	COLLECT_REFUSED:
+		"The bridge's enclave signer refused to co-sign this exit, so nothing was sent. Try again in a few minutes; if it refuses again, this page can't collect this exit.",
+	COLLECT_ALL_REFUSED:
+		"The bridge's enclave signer refused one of these exits, or this page could not build what the signer checks for one, so nothing was sent. Collect each exit on its own row with Collect on Ethereum: the one that fails says why.",
+	COLLECT_UNSIGNED_EXIT:
+		"This exit's Aztec transaction carries no signature from the bridge's enclave, which its signer needs before it co-signs a collect, so nothing was sent. This page can't collect this exit.",
+	COLLECT_NOT_FINAL:
+		"Part of what the bridge's enclave signer checks for this collect is not yet in the Aztec state Ethereum has finalized, so nothing was sent. Try again in a few minutes.",
 	EXITS_UNAVAILABLE:
 		"Withdrawing to Ethereum, ragequit included, isn't available on this page, and nothing was sent. Your funds stay in your Aztec wallet, and this page can't move them back to Ethereum.",
 	REQUESTS_UNPAYABLE:

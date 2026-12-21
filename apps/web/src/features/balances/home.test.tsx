@@ -200,7 +200,8 @@ describe("home", () => {
 	})
 
 	// Fails if a page that offers no exit describes leaving, ragequit or a withdrawal as something it does, or if a page
-	// that offers exits loses those words; a pin that refuses the withdrawals still offers the ragequit.
+	// that offers exits loses those words; a pin that refuses the withdrawals still offers the ragequit, and with it the
+	// way back to Ethereum the header and the recovery sentence promise.
 	test.each([
 		{ build: "exits", b: {}, exits: true, ragequit: true },
 		{ build: "no exit co-signer", b: { noExitCosigner: true as const }, exits: false, ragequit: false },
@@ -209,11 +210,11 @@ describe("home", () => {
 		const app = renderApp({ build: b })
 		const page = () => document.body.textContent ?? ""
 		screen.getByText(
-			exits
+			ragequit
 				? "Move labelled funds between the pool on Ethereum and Aztec."
 				: "Move labelled funds from the pool on Ethereum to Aztec.",
 		)
-		screen.getByText(exits ? RECOVERY_PLAIN : RECOVERY_PLAIN_NO_EXITS)
+		screen.getByText(ragequit ? RECOVERY_PLAIN : RECOVERY_PLAIN_NO_EXITS)
 		await connectAztec(app.user)
 		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
 		await waitFor(() => screen.getByTestId("public-row"))
