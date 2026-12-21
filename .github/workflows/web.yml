@@ -285,7 +285,8 @@ jobs:
       - name: Browser suite (experimental)
         env:
           PP_E2E_STATE_DIR: ${{ runner.temp }}/web-e2e
-        run: bun run --cwd apps/web e2e:experimental
+          PP_E2E_EXPERIMENTAL: "1"
+        run: bun run --cwd apps/web e2e
       - name: Upload the Playwright report and logs on failure
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

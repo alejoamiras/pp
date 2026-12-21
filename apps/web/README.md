@@ -245,8 +245,7 @@ Run from the repository root with `bun run --cwd apps/web <script>`.
 | `test` | Unit and component tests (Vitest on Bun, jsdom for components) |
 | `test:headers` | Checks both servers' headers the way the e2e kit starts them; `-- --target <file>` checks `serve --deployment` over that file's testnet build instead |
 | `test:testnet-smoke` | `-- --target <file> [--no-upstreams]`: the testnet build in Chromium behind `serve --deployment`, reading the node and the L1 RPC from the page |
-| `e2e` | Runs the e2e kit in stack mode: the local stack, the test wallet and Playwright against `build:local` |
-| `e2e:experimental` | The same on the experimental generation, running the specs under `e2e/experimental` alone |
+| `e2e` | Runs the e2e kit in stack mode: the local stack, the test wallet and Playwright against `build:local`; with `PP_E2E_EXPERIMENTAL=1`, on the experimental generation and the specs under `e2e/experimental` alone |
 
 ## Recovery
 

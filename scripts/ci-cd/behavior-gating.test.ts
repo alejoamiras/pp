@@ -623,17 +623,13 @@ describe("CI behavior-gating guard", () => {
 		expect(wf.jobs.changes.outputs.experimental).toBe("${{ steps.override.outputs.full || steps.filter.outputs.experimental }}")
 		expect([x.needs, x.if]).toEqual([["changes"], "needs.changes.outputs.experimental == 'true'"])
 		const suite = x.steps.find((step: Step & { name?: string }) => step.name === "Browser suite (experimental)")
-		expect(suite.run).toBe("bun run --cwd apps/web e2e:experimental")
-		const scripts = JSON.parse(readFileSync(join(ROOT, "apps/web/package.json"), "utf8")).scripts
-		expect(scripts["e2e:experimental"]).toBe(
-			"PP_E2E_MODE=stack PP_E2E_EXPERIMENTAL=1 bun run --cwd ../../packages/e2e-kit test:browser",
-		)
+		expect([suite.run, suite.env.PP_E2E_EXPERIMENTAL]).toEqual(["bun run --cwd apps/web e2e", "1"])
 		// The same app on a stack the same kit boots, so web's paths, and the enclave code its signer runs as a child process.
 		const filters = filtersOf("web.yml")
 		const enclave = ["packages/tee-enclave/src/**", "packages/tee-enclave/package.json"]
 		expect(filters["experimental"]).toEqual([...(filters["web"] ?? []), ...enclave])
 		for (const [name, job] of Object.entries(wf.jobs) as [string, { steps?: Step[] }][])
-			if (name !== "e2e-experimental") expect(JSON.stringify(job.steps ?? []), name).not.toContain("e2e:experimental")
+			if (name !== "e2e-experimental") expect(JSON.stringify(job.steps ?? []), name).not.toContain("PP_E2E_EXPERIMENTAL")
 		const aggregate = wf.jobs.status.steps.find((step: Step & { name?: string }) => step.name === "Aggregate results")
 		expect(aggregate.env).toMatchObject({
 			RUN_X: "${{ needs.changes.outputs.experimental }}",
