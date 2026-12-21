@@ -36,12 +36,13 @@ const U32_LIMIT = 1n << 32n
  * The trust a screened request on `link` is checked under, from the link alone: the ASP key and window its ASP
  * registry's preimage commits to, within the policy's bounds, and the binding of its chain, its rollup and the registry
  * its hub's preimage names. `marginSec` is the caller's.
- * @throws ValidityRequestError `MANIFEST_INCOMPLETE` when the key or the window is missing or out of its bounds
+ * @throws ValidityRequestError `MANIFEST_INCOMPLETE` when the registry is missing or zero, or the key or the window is
+ *   missing or out of its bounds
  */
 export function aspTrustOf(link: Pick<ValidityLink, "core" | "proof">, marginSec: bigint = ASP_RECORD_MARGIN_SEC): AspRecordTrust {
 	const registry = link.proof.hubPreimage.constructorArgs[2]
 	const [, , , signer, window] = link.proof.aspRegistryPreimage.constructorArgs.map((a) => a.toBigInt())
-	if (registry === undefined || signer === undefined || window === undefined) return fail("MANIFEST_INCOMPLETE")
+	if (registry === undefined || registry.isZero() || signer === undefined || window === undefined) return fail("MANIFEST_INCOMPLETE")
 	if (!(signer > 0n && signer < L1_ADDRESS_LIMIT && window > 0n && window < U32_LIMIT)) return fail("MANIFEST_INCOMPLETE")
 	return {
 		signer: `0x${signer.toString(16).padStart(40, "0")}`,
@@ -104,12 +105,12 @@ export function parseSignedAspLists(json: unknown): SignedAspLists {
 	return { signed: signed.data, lists: { pool: poolLeaves, birth: birthLeaves } }
 }
 
-/** The version-1 wire form `parseSignedAspLists` reads back. It checks nothing. */
+/** The version-1 wire form `parseSignedAspLists` reads back, the signature in lower case. It checks nothing. */
 export function serializeSignedAspLists(x: SignedAspLists): string {
 	const record = Object.fromEntries(RECORD_KEYS.map((k) => [k, x.signed.record[k].toString()]))
 	return JSON.stringify({
 		version: 1,
-		signed: { record, signedAt: x.signed.signedAt.toString(), signature: x.signed.signature },
+		signed: { record, signedAt: x.signed.signedAt.toString(), signature: x.signed.signature.toLowerCase() },
 		lists: { pool: x.lists.pool.map(String), birth: x.lists.birth.map(String) },
 	})
 }

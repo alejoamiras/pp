@@ -56,7 +56,7 @@ export const SPEND_WALLET_REFUSALS = [
 	"ASP_RECORD_STALE",
 	/** Signed after the anchor, read too long before it was signed, or of a root the registry no longer holds. */
 	"ASP_RECORD_UNFIT",
-	/** Not the ASP's signature over this deployment, lists that do not rebuild its roots, or a window out of bounds. */
+	/** Not the ASP's signature over this deployment, words that are no posted record, or lists that do not rebuild its roots. */
 	"ASP_RECORD_UNTRUSTED",
 	/** The record's lists do not hold the label. Checked before consent only. */
 	"ASP_LABEL_UNLISTED",

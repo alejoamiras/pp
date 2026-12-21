@@ -166,7 +166,8 @@ export class SpendSends {
 		if ((await wireOf(payload)) !== (await wireOf(expected))) refuse()
 		// Nothing awaits from here to the record: the holder and the map are read and changed in one step.
 		this.slot.check(holder)
-		if (!this.s.kept.take(entry)) refuse()
+		// The entry may have expired during the L1 read.
+		if (!this.#live(entry) || !this.s.kept.take(entry)) refuse()
 		holder.protected = { entry, capsuleS1: s1, broadcastStarted: false }
 	}
 

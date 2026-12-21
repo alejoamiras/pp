@@ -247,7 +247,7 @@ type Transfer = { kind: "screened"; intent: Extract<SpendIntentV1, { kind: "scre
 type ListedTransfer = Transfer & { path: LabelPath }
 
 /** The record rides inside the intent as a JSON string, whose escapes at most double it. */
-const MAX_INTENT_CHARS = 2 * MAX_ASP_RECORD_BYTES + 4096
+export const MAX_INTENT_CHARS = 2 * MAX_ASP_RECORD_BYTES + 4096
 
 /**
  * The intent `SpendIntentV1Schema` takes from `json`, bounded before it is parsed, with a transfer's record read by
@@ -381,7 +381,6 @@ function recordAt(record: SignedAspLists, link: ValidityLink, time: bigint): Ret
 const RECORD_REFUSALS: Partial<Record<ValidityRequestFailure | ValidityRefusal, SpendWalletRefusal>> = {
 	ASP_RECORD_MARGIN: "ASP_RECORD_STALE",
 	S1_ASP_OBSERVATION: "ASP_RECORD_UNFIT",
-	S1_ASP_WINDOW: "ASP_RECORD_UNTRUSTED",
 	S1_ASP_RECORD: "ASP_RECORD_UNTRUSTED",
 	S1_ASP_SIGNATURE: "ASP_RECORD_UNTRUSTED",
 	ASP_LISTS_MISMATCH: "ASP_RECORD_UNTRUSTED",
@@ -401,9 +400,9 @@ function recordRefusal(e: unknown, early: boolean): SpendWalletRefusal {
 }
 
 /**
- * Seals the ragequit `intent` asks for, built by the wallet, to the key `tee` registered under the wallet's pin, with
- * the payload and the anchor it was built at; or refuses with the code of the first check that fails. An intent a kept
- * entry answers gets that entry's answer again; an identical one already building shares that build.
+ * Seals the ragequit or screened transfer `intent` asks for, built by the wallet, to the key `tee` registered under the
+ * wallet's pin, with the payload and the anchor it was built at; or refuses with the code of the first check that fails.
+ * An intent a kept entry answers gets that entry's answer again; an identical one already building shares that build.
  * @returns never a rejection for a failure inside: a dependency's throw is a refusal, its text dropped
  */
 export async function sealSpend(intent: string, tee: string, d: SealSpendDeps, s: SpendSeals): Promise<SealSpendResult> {
