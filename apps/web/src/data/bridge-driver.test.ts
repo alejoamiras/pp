@@ -1335,6 +1335,22 @@ describe("the bridge driver", () => {
 		}
 	})
 
+	// Fails if a single claim the reads refuse before the wallet keeps offering Claim, which every press refuses again:
+	// its own claim, read claimed, ends it, as a batch chunk's does; any other refusal is a read-only stop.
+	test.each([
+		["names its own claim", ["r1"], ["claimed", "done", undefined]],
+		["names another record's claim", ["r2"], [{ error: "NOT_CLAIMABLE" }, "failed", "check"]],
+		["names no claim", [], [{ error: "NOT_CLAIMABLE" }, "failed", "check"]],
+	] as const)("a single claim the reads refuse before the wallet, which %s, offers no Claim again", async (_name, claimed, after) => {
+		const h = harness()
+		h.session.claim = vi.fn(() => Promise.reject(new BridgeFailure("NOT_CLAIMABLE", { claimed })))
+		h.atClaimable()
+		await h.claim()
+		const m = h.machine()
+		expect([m.step, m.phase, m.failure?.offer]).toEqual(after)
+		expect(h.sent).toEqual([])
+	})
+
 	test("a send whose wallet request is still out when the session changes blocks its note under the next one until it settles", async () => {
 		const h = harness()
 		h.hold("wallet")
@@ -1533,5 +1549,81 @@ describe("the bridge driver", () => {
 		await h.check(RECIPIENT, shown)
 		const f = h.machine().failure
 		expect([f?.code, f?.during, f?.offer]).toEqual(["RPC_INCONSISTENT", "mined", "check"])
+	})
+
+	// Fails if a verified bridge's stop, on a record read submitted and not yet mined, says it was mined: its caption
+	// would say the note left the pool and its stepper mark Mined done. It names the record's own stage, and offers only
+	// Check again, whether its read failed or did not show the bridge unclaimed.
+	test.each([
+		["Check again's read fails, with its note on screen", "note"],
+		["the reads do not show it unclaimed, with no note on screen", "shown"],
+	] as const)("a stop on a verified bridge read submitted names that stage when %s", async (_name, way) => {
+		const sent: BridgeRecordView = { ...shown, step: "submitted", l1TxHash: `0x${"5e".repeat(32)}` }
+		const h = harness()
+		h.session.waitClaimable = async () => {
+			throw new BridgeFailure("RPC_FAILED")
+		}
+		await h.resume(sent)
+		if (way === "note") {
+			h.session.records = async () => {
+				throw new BridgeFailure("RPC_FAILED")
+			}
+			await h.check(RECIPIENT, sent)
+		} else await h.checkShown(sent)
+		const f = h.machine().failure
+		expect([f?.during, f?.offer]).toEqual(["submitted", "check"])
+	})
+
+	// Fails if Check again forgets a claim its first reading saw: the journal deletes a claimed record on the read that
+	// sees it, so a later read finds none, and a lagging recover listing would put a bridge claimed elsewhere back.
+	test("Check again keeps the stop when its first reading saw another message's claim, which the journal then dropped", async () => {
+		const h = harness()
+		h.session.waitClaimable = async () => {
+			throw new BridgeFailure("RPC_FAILED")
+		}
+		await h.resume(shown)
+		let journal: BridgeRecordView[] = [claimedBy(message("a2"))]
+		h.session.records = async () => {
+			const read = journal
+			journal = journal.filter((v) => v.step !== "claimed")
+			return read
+		}
+		h.session.recover = async () => [{ ...shown, step: "mined" as const }]
+		h.session.notes = async () => [{ ...NOTE, status: "spent" }]
+		await h.check(RECIPIENT, shown)
+		expect([h.machine().step, h.machine().phase, h.machine().failure?.offer]).toEqual(STOP)
+	})
+
+	// Fails if a failed recover read hides the journal's reading of the bridge's own claim.
+	test("Check again ends a verified bridge on its own claim in the journal while recover fails", async () => {
+		const h = harness()
+		h.session.waitClaimable = async () => {
+			throw new BridgeFailure("RPC_FAILED")
+		}
+		await h.resume(shown)
+		h.session.records = async () => [claimedBy(message("b1", "a1"))]
+		h.session.recover = async () => {
+			throw new BridgeFailure("RPC_INCONSISTENT")
+		}
+		await h.checkShown(shown)
+		expect([h.machine().step, h.machine().phase, h.machine().failure?.offer]).toEqual(CLAIMED)
+	})
+
+	// Fails if a bridge shown without a receipt is put back on an unclaimed reading of another amount or recipient,
+	// which is another attempt's record under its id.
+	test.each([
+		["another amount", { amount: 71n }],
+		["another recipient", { recipient: `0x${"2d".repeat(32)}` as AztecAddress }],
+	])("Check again on a bridge shown without a receipt keeps its stop on an unclaimed reading at %s", async (_name, other) => {
+		const bare: BridgeRecordView = { ...shown, receipt: undefined }
+		const h = harness()
+		h.session.waitClaimable = async () => {
+			throw new BridgeFailure("RPC_FAILED")
+		}
+		await h.resume(bare)
+		h.session.records = async () => [{ ...bare, ...other, step: "claimable" }]
+		h.session.recover = async () => [{ ...bare, ...other, step: "mined" as const }]
+		await h.checkShown(bare)
+		expect([h.machine().step, h.machine().phase, h.machine().failure?.offer]).toEqual(STOP)
 	})
 })

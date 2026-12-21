@@ -1031,6 +1031,43 @@ describe("a bridge of several notes", () => {
 		expect(app.control.state().sent).toEqual({ l1: 1, aztec: 1 })
 	})
 
+	// Fails if a note whose bridge a batch pick proves, read behind by the pool, gets a row that starts a new bridge of it,
+	// or a Balances Check again that replaces the batch screen: that screen holds the note's bridge verified.
+	test("notes a batch pick holds bridged keep the batch screen from their rows while the pool reads them behind", async () => {
+		let lagging = false
+		const behind = (n: bigint) => n === nullifierOf(A) || n === nullifierOf(B)
+		const app = await home(
+			storeWith(B60),
+			sessionWith((session) => ({
+				records: async () => {
+					const all = await session.records()
+					if (!lagging) return all
+					return all.flatMap((r) => {
+						if (r.nullifier === nullifierOf(B)) return []
+						if (r.nullifier !== nullifierOf(A)) return [r]
+						return [{ id: r.id, nullifier: r.nullifier, recipient: r.recipient, amount: r.amount, step: "submitted" as const }]
+					})
+				},
+				recover: async (to) => (await session.recover(to)).filter((r) => !lagging || !behind(r.nullifier)),
+				notes: async () =>
+					(await session.notes()).map((n) =>
+						lagging && (n.commitment === A || n.commitment === B) ? { ...n, status: "approved" as const } : n,
+					),
+			})),
+		)
+		await openMain(app, "160")
+		await submit(app)
+		await waitFor(() => expect(stage()).toBe("waiting"))
+		lagging = true
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		await waitFor(() => noteRow(B).getByText("Bridge in progress"))
+		expect(noteRow(B).queryByRole("button", { name: "Bridge to Aztec" })).toBeNull()
+		await waitFor(() => noteRow(A).getByText("We can't see your transaction yet"))
+		await app.user.click(noteRow(A).getByRole("button", { name: "Check again" }))
+		await waitFor(() => expect(stage()).toBe("waiting"))
+		expect(screen.queryByText("We can't see your transaction yet")).toBeNull()
+	})
+
 	test("after a claim fails, a retried claim that may have gone out shows as pending, not as the old failure", async () => {
 		const app = await home(storeWith(B60))
 		await openMain(app, "160")

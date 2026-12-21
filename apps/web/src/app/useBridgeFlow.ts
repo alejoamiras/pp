@@ -23,13 +23,16 @@ import {
 	bridgeReducer,
 	initialBridge,
 	offerFor,
+	provesBridge,
 	verifiedOf,
 } from "../data/bridge-machine"
 import { BridgeFailure, type UiCode } from "../data/errors"
+import { pickActions } from "../data/model"
 import type { Session } from "../data/ports"
 import { type BridgeKey, bridgeKey } from "../data/receipt"
 import type { SendLock } from "../data/send-lock"
 import { screenMode } from "../data/screen"
+import type { SignerVerdict } from "../data/signer-verdict"
 import type { DataSource } from "../data/source"
 import { type LiveStore, useLive } from "./live"
 import { useWatchedSigner } from "./useSigner"
@@ -171,20 +174,15 @@ function useCheck({ driver, dispatch, settled, fresh, run, subject, machine, set
 				return look({ note: subject.note, recipient: subject.recipient, ...(shown ? { shown } : {}) }, signal)
 			if (shown) await look({ note: null, recipient: shown.recipient, shown }, signal)
 		}, [machine, subject, look, run]),
-		/**
-		 * On a note the pool shows unconfirmed: opens it as the pool showed it, then reads. A bridge the screen holds
-		 * verified for the note, taken before the reset, opens instead, and only a reading of its fate moves it.
-		 */
+		/** On a note the pool shows unconfirmed whose bridge the screen does not hold: opens it as the pool showed it, then reads. */
 		recheck: useCallback(
 			async (note: PoolNoteView, record: BridgeRecordView) => {
-				const shown = verifiedOf(machine, record.id) ?? undefined
-				const r = shown ?? record
 				const signal = fresh()
-				setSubject({ note, amount: r.amount, recipient: r.recipient, shown: shownNow() })
-				dispatch(shown ? { type: "record", record: shown } : UNSEEN_STOP)
-				await look({ note, recipient: r.recipient, ...(shown ? { shown } : {}) }, signal)
+				setSubject({ note, amount: record.amount, recipient: record.recipient, shown: shownNow() })
+				dispatch(UNSEEN_STOP)
+				await look({ note, recipient: record.recipient }, signal)
 			},
-			[machine, fresh, setSubject, dispatch, look, shownNow],
+			[fresh, setSubject, dispatch, look, shownNow],
 		),
 	}
 }
@@ -365,6 +363,51 @@ function useBatch(deps: BatchDeps) {
 	}
 }
 
+interface HeldDeps {
+	machine: BridgeMachine
+	subject: BridgeSubject | null
+	picking: boolean
+	verdict: SignerVerdict | null
+	/** The screen's own Check again. */
+	check(): Promise<unknown>
+	/** Opens a note as the pool showed it, then reads (`useCheck`'s `recheck`). */
+	openAndCheck(note: PoolNoteView, record: BridgeRecordView): Promise<unknown>
+	checkPick(pick: BatchPick): Promise<unknown>
+}
+
+/** The screen's mode, and what the pool's rows may do to a note whose bridge the screen holds verified (`verifiedOf`). */
+function useHeld({ machine, subject, picking, verdict, check, openAndCheck, checkPick }: HeldDeps) {
+	const screen = useMemo(() => screenMode(machine, subject, picking, verdict), [machine, subject, picking, verdict])
+	return {
+		screen,
+		/**
+		 * Balances' Check again on a note the pool shows unconfirmed. A bridge the screen holds verified for it keeps
+		 * that screen, a claim out on it included: the screen's own Check again runs where the screen offers one, and
+		 * nothing else, so no read offers Claim before it decides. Any other note opens as the pool showed it.
+		 */
+		recheck: useCallback(
+			async (note: PoolNoteView, record: BridgeRecordView) => {
+				const held = verifiedOf(machine, record.id)
+				if (held === null) return openAndCheck(note, record)
+				if (held === machine.record) return screen.actions.includes("check") ? check() : undefined
+				const pick = machine.batch?.picks.find((p) => provesBridge(p) && p.record.id === record.id)
+				return pick && pickActions(pick).includes("check") ? checkPick(pick) : undefined
+			},
+			[machine, screen, openAndCheck, check, checkPick],
+		),
+		/**
+		 * Whether the screen holds the bridge of the pool note `commitment` verified: the single screen's record for its
+		 * own note, or a batch pick that proves it. While it does, nothing read of the note alone starts another bridge.
+		 */
+		holds: useCallback(
+			(commitment: bigint) =>
+				(subject?.note?.commitment === commitment && machine.record !== null && verifiedOf(machine, machine.record.id) !== null) ||
+				machine.batch?.picks.some((p) => p.note === commitment && provesBridge(p)) === true,
+			[machine, subject],
+		),
+	}
+}
+
 interface SingleDeps {
 	dispatch: Dispatch
 	subject: BridgeSubject | null
@@ -490,8 +533,9 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 
 	const send = useSend(driver, dispatch, settled)
 	const { submit, resend, retry } = useSingle({ dispatch, subject, setSubject, run, fresh, send, shownNow, bound })
-	const { check, recheck } = useCheck({ driver, dispatch, settled, fresh, run, subject, machine, setSubject, shownNow })
+	const { check, recheck: openAndCheck } = useCheck({ driver, dispatch, settled, fresh, run, subject, machine, setSubject, shownNow })
 	const batch = useBatch({ driver, dispatch, machine, subject, setSubject, run, fresh, send, settled, following, setPicking, shownNow })
+	const held = useHeld({ machine, subject, picking, verdict, check, openAndCheck, checkPick: batch.checkPick })
 
 	const claim = useCallback(async () => {
 		if (!driver || !machine.record) return
@@ -504,7 +548,7 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 		machine,
 		/** As screens show it: a stop opened from a context the page refused shows the wallet as it stands. */
 		subject: subject?.shown && !bound(subject.shown) ? { ...subject, shown: shownNow() } : subject,
-		screen: useMemo(() => screenMode(machine, subject, picking, verdict), [machine, subject, picking, verdict]),
+		...held,
 		/** The main form's Submit is reading the notes to pick, while the machine still reads idle. */
 		picking,
 		/** A claim of this page holds its Aztec send, even one whose screen a sign-out closed. */
@@ -516,7 +560,6 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 		resend,
 		retry,
 		check,
-		recheck,
 		claim,
 		preflight,
 		checkedFor,

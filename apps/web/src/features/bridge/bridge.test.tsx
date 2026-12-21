@@ -1112,6 +1112,80 @@ describe("stops and blocks", () => {
 		await screen.findByRole("button", { name: "Claim on Aztec" })
 	})
 
+	// Fails if Balances' Check again, on a note the pool reads unconfirmed while the bridge screen holds its bridge with a
+	// claim out, replaces that screen: it offers Claim while it reads, and its reading drops the claim's pending state.
+	test("Balances' Check again on a note read unconfirmed while its claim is out on screen keeps the claim pending", async () => {
+		let lagging = false
+		let held: Promise<void> | null = null
+		let release = () => {}
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({
+				records: async () => {
+					if (held) await held
+					const all = await session.records()
+					if (!lagging) return all
+					return all.map((r) => ({
+						id: r.id,
+						nullifier: r.nullifier,
+						recipient: r.recipient,
+						amount: r.amount,
+						step: "submitted" as const,
+					}))
+				},
+				recover: async (to) => (lagging ? [] : session.recover(to)),
+				notes: async () =>
+					(await session.notes()).map((n) => (lagging && n.commitment === NOTE ? { ...n, status: "approved" as const } : n)),
+			})),
+		)
+		await submit(app)
+		await landed()
+		act(() => app.control.advance(6))
+		await screen.findByText("Next, you")
+		app.control.failNext("claim", "DROPPED")
+		await app.user.click(screen.getByRole("button", { name: "Claim on Aztec" }))
+		await screen.findByText("Aztec has not included the claim yet")
+		lagging = true
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		await waitFor(() => noteRow(NOTE).getByText("We can't see your transaction yet"))
+		held = new Promise<void>((r) => (release = r))
+		await app.user.click(noteRow(NOTE).getByRole("button", { name: "Check again" }))
+		await screen.findByText("Aztec has not included the claim yet")
+		expect(screen.queryByRole("button", { name: "Claim on Aztec" })).toBeNull()
+		release()
+		held = null
+		await act(async () => {
+			await new Promise((r) => setTimeout(r, 0))
+		})
+		screen.getByText("Aztec has not included the claim yet")
+		expect(screen.queryByRole("button", { name: "Claim on Aztec" })).toBeNull()
+	})
+
+	// Fails if the note row offers Bridge to Aztec, which replaces the bridge screen with a new bridge of the note, while
+	// that screen holds the note's bridge verified and the pool, behind, reads the note unspent with no record.
+	test("a note whose bridge the screen holds verified offers no new bridge while the pool reads it unspent", async () => {
+		let behind = false
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({
+				records: async () => (behind ? [] : session.records()),
+				recover: async (to) => (behind ? [] : session.recover(to)),
+				notes: async () =>
+					(await session.notes()).map((n) => (behind && n.commitment === NOTE ? { ...n, status: "approved" as const } : n)),
+			})),
+		)
+		await submit(app)
+		await landed()
+		act(() => app.control.advance(6))
+		await screen.findByRole("button", { name: "Claim on Aztec" })
+		behind = true
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		await waitFor(() => noteRow(NOTE).getByText("Bridge in progress"))
+		expect(noteRow(NOTE).queryByRole("button", { name: "Bridge to Aztec" })).toBeNull()
+		await app.user.click(noteRow(NOTE).getByRole("button", { name: "Open" }))
+		await screen.findByRole("button", { name: "Claim on Aztec" })
+	})
+
 	// Fails if Check again on a bridge reopened with no note on screen (its note no longer listed) does nothing, or if
 	// Open on a stopped wait shows the dead stop again instead of following the record anew.
 	test.each(["Check again", "Open"] as const)(
