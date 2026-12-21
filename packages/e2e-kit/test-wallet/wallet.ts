@@ -24,6 +24,7 @@ import type { SealValidityResult } from "@pp/bridge-core/wallet-schema"
 import { sealRequest } from "@pp/tee-seal"
 import type { Seed, TestWalletIdentity, TestWalletProfile } from "./profile"
 import { BridgeKeys, type ConsentRequest, sealValidity } from "./seal-validity"
+import { type SpendConfig, spendConfigOf } from "./spend-config"
 
 const unsupported = (method: string) => new Error(`Unsupported wallet method: ${method}`)
 
@@ -46,6 +47,7 @@ export class TestWallet extends EmbeddedWallet {
 	private readonly registeredTokens = new Set<string>()
 	private readonly bridgeKeys = new BridgeKeys()
 	private teePin: DeploymentTeePin | null = null
+	private spend: SpendConfig = { manifest: null, policy: false, l1: null }
 	private imported = 0
 
 	static async createFor(profile: TestWalletProfile, identity: TestWalletIdentity): Promise<TestWallet> {
@@ -54,6 +56,7 @@ export class TestWallet extends EmbeddedWallet {
 		wallet.observeSubmissions()
 		wallet.profile = profile
 		wallet.teePin = identity.tee && identity.l1Rpc !== null ? { ...identity.tee, l1Rpc: identity.l1Rpc } : null
+		wallet.spend = spendConfigOf(identity)
 		// A wallet on a network with a sponsor knows the SponsoredFPC — a dApp names it as payer and
 		// never registers it. The local network pre-deploys it at the protocol salt.
 		const sponsor = await getContractInstanceFromInstantiationParams(SponsoredFPCContract.artifact, {
@@ -61,6 +64,11 @@ export class TestWallet extends EmbeddedWallet {
 		})
 		await wallet.registerContract(sponsor, SponsoredFPCContract.artifact)
 		return wallet
+	}
+
+	/** What a spend takes from the run this wallet booted for: its link's deployment, its policy flag and its L1 reads. */
+	get spendConfig(): SpendConfig {
+		return this.spend
 	}
 
 	/** Registers the Schnorr account a seed derives to; the suite deployed it in Node. Only a `dedicated` seed's

@@ -38,7 +38,8 @@ demo:prepare` once per worktree, Foundry 1.7.1 or `FORGE` pointing at it). `stac
 `<state>/stack.json` (the CLI's process group, the manifest path, the circuits directory the CLI
 printed, the anvil indices of the stack's seeded pool user and bridge sender; never a key) and
 `<state>/wallet/handle.json`, the node, chain and rollup version the test wallet builds from, with the L1 RPC
-and the enclave pin it checks before it seals anything. The
+and the enclave pin it checks before it seals anything, the manifest fields a validity request's link derives from
+(`link`) and whether the generation names a policy signer (`policy`). The
 app's own server gets that circuits directory as `PP_CIRCUITS_DIR`, and `up` fails at a ready line
 the circuits line did not precede. From the spawn on, `<state>/stack.pid` records the
 group and its leader's start time. `stack.ts down` stops that group (SIGTERM to the CLI that leads
@@ -76,7 +77,7 @@ block heartbeat, and actors are sponsor-deployed through bridge-core's `connectL
 | `fixtures/egress.ts` | aborts every non-loopback request; the record must be empty at teardown |
 | `fixtures/wallet-panel.ts` | parks the SDK's floating session panel in a corner so it covers no test id |
 | `fixtures/build-artifacts/handle.json` | placeholder handle for the build-only CI job; names no live network and holds no key |
-| `test-wallet/` | the wallet page: `profile.ts`, `wallet.ts` (embedded wallet, grant, wallet-specific RPCs), `main.ts` (the handler and the control hook `window.__ppTestWallet`), its own `vite.config.mts` |
+| `test-wallet/` | the wallet page: `profile.ts`, `wallet.ts` (embedded wallet, grant, wallet-specific RPCs), `main.ts` (the handler and the control hook `window.__ppTestWallet`), its own `vite.config.mts`, which bakes in the handle as `identity.ts` checks it |
 | `shard-reporter.ts` | under `--shard`, deals whole spec files by recorded duration instead of test count, through the repository's shared `scripts/shard-plan.ts` |
 | `shard-durations.json`, `scripts/e2e/shard-plan.ts` | the record the reporter reads (from green browser-suite run 46309137207) and the log reader that writes it; re-record it from a green run with `gh run view <run-id> --log \| bun scripts/e2e/record-shard-durations.ts` |
 | `scripts/e2e/resolve-ports.ts` | claims and releases the run's ports in the host registry |
