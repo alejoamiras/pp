@@ -74,7 +74,11 @@ describe("ValidityCosigner", () => {
 		for (let i = 0; i < MAX_DIGESTS_PER_NULLIFIER; i++) validity.sign(body([a], 10 + i))
 		validity.sign(body([c], 20))
 		const left = budget.remaining()
-		expect(validity.sign(body([a, b], 30))).toBe("CAP_REACHED")
+		for (const order of [
+			[a, b],
+			[b, a],
+		])
+			expect(validity.sign(body(order, 30))).toBe("CAP_REACHED")
 		expect([validity.countOf(a), validity.countOf(b), budget.remaining()]).toEqual([MAX_DIGESTS_PER_NULLIFIER, 0, left])
 
 		const t2 = t1 + 30 * 60_000
