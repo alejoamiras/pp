@@ -39,6 +39,7 @@
 		"./settle-request": "./src/client/settle-request.ts",
 		"./policy-signer": "./src/client/policy-signer.ts",
 		"./ragequit-payload": "./src/client/ragequit-payload.ts",
+		"./transfer-payload": "./src/client/transfer-payload.ts",
 		"./validity-request": "./src/client/validity-request/index.ts",
 		"./asp-record": "./src/client/validity-request/asp-record.ts",
 		"./tee-pin": "./src/client/tee-pin.ts",
