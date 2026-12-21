@@ -44,6 +44,7 @@ export const CASE_GROUPS = {
 		"M4",
 		"TP3",
 		"TP4",
+		"TP5",
 		"TP6",
 	],
 	/** The policy signer's cases, end to end; the bridge group gates each as it lands. */
@@ -53,7 +54,7 @@ export const CASE_GROUPS = {
 	 * without the dev key (AP2). "TP1 claims:"
 	 * names TP1's one landed case; its transfer case is still a todo.
 	 */
-	"stack-x": ["TP1 claims:", "TP3", "TP4", "TP6", "AP1", "AP2"],
+	"stack-x": ["TP1 claims:", "TP3", "TP4", "TP5", "TP6", "AP1", "AP2"],
 	"local-stack": ["L1"],
 } as const satisfies Record<string, readonly string[]>
 

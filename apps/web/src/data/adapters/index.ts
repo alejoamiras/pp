@@ -11,7 +11,7 @@
  */
 import { demoSender } from "#demo-sender"
 import { getAddress } from "viem"
-import { target } from "../../target"
+import { claimsPublishS1, target } from "../../target"
 import { stageManifest } from "../capabilities"
 import { importChunk, loadOnce } from "../lazy"
 import { parseAztecAddress } from "../parse"
@@ -48,6 +48,7 @@ const deployment: Omit<Deployment, "decimals" | "symbol"> = {
 	hub: aztecAddress(manifest.bridge.hub, "bridge.hub"),
 	token: aztecAddress(manifest.bridge.token, "bridge.token"),
 	sponsoredFpc: aztecAddress(stack.sponsoredFpc, "sponsoredFpc"),
+	...(claimsPublishS1 ? { claimS1: true } : {}),
 }
 /** The ASP root registry: its record for the allow list, its birth intake for shields, openings and payments. */
 const registry = aztecAddress(manifest.bridge.registry, "bridge.registry")

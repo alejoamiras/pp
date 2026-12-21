@@ -48,6 +48,18 @@ failed label check keeps the quoted source line and context by which the page re
 nothing sent and tries once more. The page reads that failure so only from a web wallet; the same text
 from an extension wallet holds the send as unconfirmed.
 
+A stack build whose manifest names the experimental generation's enclave signer (`bun run demo
+--experimental --page-origin <the page's origin>`) publishes an S1 with every claim. The page anchors
+the request two blocks behind the node's tip, reads the enclave's encryption key from the generation's
+pin on L1, seals the request to it in the browser, has the enclave sign it through the signer's front,
+and adds the token's `emit_validity` after the claims. The connect request asks for that call too, and a
+sponsored claim batch holds three claims, not four. The page keeps a claim's seed and anchor until a
+send of it lands, so a repeat asks the enclave for the same body, which it answers without counting
+another of the claim's few signing attempts; it draws them again only once the node no longer holds the
+claim's messages at that anchor. A web wallet behind the anchor fails the claim with nothing sent; from
+any other wallet the same failure holds the claim as pending. Every other build bundles
+`claim-s1.stub.ts` behind `#claim-s1`.
+
 A stack build whose target carries a deposit (the local stack, and the own pool on testnet when its
 deployment file bounds its mock ASP) offers Mint and deposit to a registered owner: one dialog that
 proves the deposit, mints the test token the owner lacks, approves the entrypoint and deposits, one
@@ -235,7 +247,7 @@ Run from the repository root with `bun run --cwd apps/web <script>`.
 | `test` | Unit and component tests (Vitest on Bun, jsdom for components) |
 | `test:headers` | Checks both servers' headers the way the e2e kit starts them; `-- --target <file>` checks `serve --deployment` over that file's testnet build instead |
 | `test:testnet-smoke` | `-- --target <file> [--no-upstreams]`: the testnet build in Chromium behind `serve --deployment`, reading the node and the L1 RPC from the page |
-| `e2e` | Runs the e2e kit in stack mode: the local stack, the test wallet and Playwright against `build:local` |
+| `e2e` | Runs the e2e kit in stack mode: the local stack, the test wallet and Playwright against `build:local`; with `PP_E2E_EXPERIMENTAL=1`, on the experimental generation and the specs under `e2e/experimental` alone |
 
 ## Recovery
 

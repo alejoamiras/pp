@@ -31,7 +31,8 @@ function memoryStore(): KeyValue {
 }
 
 /** One page load over a shared store: the world with four approved notes, the owner's session and one driver. */
-async function page(store: KeyValue = memoryStore()) {
+/** `deployment`: what the page's deployment adds to the world's, such as claims that publish an S1. */
+async function page(store: KeyValue = memoryStore(), deployment: { claimS1?: true } = {}) {
 	const world = createWorld({ chainId: 31337, storage: store })
 	if (!world.s.notes.some((n) => n.commitment === B))
 		world.update((s) => void s.notes.push(...EXTRA.map((n) => ({ ...n, label: LABELS.bridgeable, status: "approved" as const }))))
@@ -64,7 +65,7 @@ async function page(store: KeyValue = memoryStore()) {
 	const driver = createBridgeDriver({
 		outstanding,
 		session,
-		deployment: world.deployment,
+		deployment: { ...world.deployment, ...deployment },
 		timer: world.timer,
 		frame: async () => {},
 		context: ctx,
@@ -386,6 +387,22 @@ describe("a bridge of several notes", () => {
 		expect(claim.mock.calls.map(([ids]) => ids)).toEqual([[c.record?.id, d.record?.id]])
 		expect(p.picks().map((x) => x.state)).toEqual(["claimed", "bridged", "claimed", "claimed"])
 		expect(p.control.state().sent.aztec).toBe(1)
+	})
+
+	// Fails if a chunk of a deployment whose claims publish an S1 carries as many claims as one without, leaving the S1's
+	// `emit_validity` no room among the entrypoint's calls.
+	test("where the deployment's claims publish an S1, a claim chunk carries one claim fewer", async () => {
+		const p = await page(memoryStore(), { claimS1: true })
+		await p.bridge(230n * USDC)
+		const following = p.driver.followBatch(p.picks(), p.dispatch, p.signal)
+		p.control.advance(6)
+		await following
+		const ids = p.picks().map((x) => x.record?.id)
+		expect(ids).toHaveLength(4)
+		const claim = vi.spyOn(p.batchPort, "claim")
+		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
+		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
+		expect(claim.mock.calls.map(([x]) => x)).toEqual([ids.slice(0, 3), ids.slice(3)])
 	})
 
 	test("a second Submit while one is under way is refused before its own reads, so its disjoint picks never make a second wallet request", async () => {

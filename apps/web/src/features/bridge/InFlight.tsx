@@ -1,6 +1,6 @@
 import { useApp } from "../../app/context"
 import { type BatchRun, type BridgeMachine, pickAmount, readyChunk } from "../../data/bridge-machine"
-import { SPONSORED_CALLS_PER_TX } from "../../data/chunks"
+import { CLAIMS_PER_TX } from "../../target"
 import { type BatchStage, batchStage, batchSteps, bridgeView } from "../../data/model"
 import { parseAztecAddress } from "../../data/parse"
 import {
@@ -133,7 +133,7 @@ function ClaimCard({ batch, action }: { batch: BatchRun; action: boolean }) {
 	const labelOf = usePickLabels()
 	const { decimals, symbol } = source.deployment
 	const exact = (value: bigint) => `${plainAmount(value, decimals)} ${symbol}`
-	const chunk = readyChunk(batch.picks, SPONSORED_CALLS_PER_TX)
+	const chunk = readyChunk(batch.picks, CLAIMS_PER_TX)
 	const total = chunk.reduce((sum, p) => sum + pickAmount(p), 0n)
 	const into = chunk[0]?.record.recipient ?? batch.recipient
 	return (
@@ -211,7 +211,7 @@ function BatchSending({ m }: { m: BridgeMachine }) {
 /** What a batch shows once its run settled, by its stage; `stopped` lists each note with its actions. */
 function BatchSettled({ m, batch, stage }: { m: BridgeMachine; batch: BatchRun; stage: BatchStage }) {
 	const { bridge, go } = useApp()
-	const ready = readyChunk(batch.picks, SPONSORED_CALLS_PER_TX).length > 0
+	const ready = readyChunk(batch.picks, CLAIMS_PER_TX).length > 0
 	if (stage === "stopped")
 		return (
 			<>
@@ -221,7 +221,7 @@ function BatchSettled({ m, batch, stage }: { m: BridgeMachine; batch: BatchRun; 
 		)
 	if (stage === "claimable") {
 		// The notes this claim leaves out keep their rows: claimed, still waiting on Aztec, or unread.
-		const chunk = new Set(readyChunk(batch.picks, SPONSORED_CALLS_PER_TX).map((p) => p.note))
+		const chunk = new Set(readyChunk(batch.picks, CLAIMS_PER_TX).map((p) => p.note))
 		const rest = batch.picks.filter((p) => !chunk.has(p.note))
 		return (
 			<>
@@ -280,7 +280,7 @@ export function BatchFlight() {
 		<div className="grid gap-4" data-testid="batch">
 			<Stepper steps={batchSteps(m)} label="Bridge steps" />
 			<NoticeLog lines={bridgeView(m).log} />
-			{!batch.running && readyChunk(batch.picks, SPONSORED_CALLS_PER_TX).length > 0 ? <WrongNetwork then="claim" /> : null}
+			{!batch.running && readyChunk(batch.picks, CLAIMS_PER_TX).length > 0 ? <WrongNetwork then="claim" /> : null}
 			{stage === "proving" ? <BatchProving batch={batch} proving={m.phase === "proving"} /> : null}
 			{stage === "sending" ? <BatchSending m={m} /> : null}
 			{batch.running ? null : <BatchSettled m={m} batch={batch} stage={stage} />}

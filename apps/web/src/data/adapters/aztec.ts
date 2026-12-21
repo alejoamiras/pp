@@ -25,6 +25,7 @@ import { REGISTERED } from "../registered-artifacts"
 import type { AztecAddress } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { type ScopeBucket, scopeKey } from "../wallet/grant"
+import type { WalletKind } from "../wallet/types"
 
 /** A claim on the local network lands in a proposed block within seconds; past this the outcome is unknown, not dropped. */
 const SEND_TIMEOUT_S = 180
@@ -61,6 +62,12 @@ export interface AztecSend {
 	handoff(): void
 	/** Runs once the wallet returns the hash, before the wait for a block. */
 	sent?(): void
+	/**
+	 * Past the handoff, the failure the error of a wallet of `kind` proves sent nothing, as the page names it; `undefined`
+	 * when it proves no such thing. Only a failure the wallet hits before it broadcasts, in a shape measured on that kind
+	 * of wallet, may be named.
+	 */
+	unsent?(err: unknown, kind: WalletKind): Promise<unknown>
 }
 
 const sdk = (a: AztecAddress) => SdkAddress.fromStringUnsafe(a)
@@ -214,7 +221,8 @@ async function sponsorEmpty(node: AztecDeps["node"], payload: ExecutionPayload):
  * asking the user again; they stay the connect's.
  * @throws BridgeFailure `SPONSOR_EMPTY` before the handoff when the payload's fee payer reads empty
  * @throws `NothingSent` over `LIST_MOVED` past the handoff when the wallet's execution failed the label check
- *   in a shape measured on the held wallet's kind (`NOT_MEMBER_SHAPES`); any other failure there is unconfirmed
+ *   in a shape measured on the held wallet's kind (`NOT_MEMBER_SHAPES`), or over what `unsent` names; any other
+ *   failure there is unconfirmed
  */
 export async function sendThroughWallet(d: AztecDeps, s: AztecSend): Promise<Sent> {
 	const first = boundTo(d, s.epoch)
@@ -238,6 +246,9 @@ export async function sendThroughWallet(d: AztecDeps, s: AztecSend): Promise<Sen
 		// The wallet's no, and a checked spend's failed label check, sent nothing; any other failure past the
 		// handoff may follow a broadcast. Only a checked spend reads its record again, and only it checks a label.
 		if (isWalletRefusal(err)) throw err
+		// A classifier that fails proves nothing either way, so the send stays unconfirmed.
+		const unsent = s.unsent ? await s.unsent(err, held.kind).catch(() => undefined) : undefined
+		if (unsent !== undefined) throw new NothingSent(unsent)
 		if (s.unmoved && isNotMember(err, held.kind)) throw new NothingSent(new BridgeFailure("LIST_MOVED"))
 		return { status: "unconfirmed" }
 	}

@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest"
 import {
 	ACCOUNT_INIT_NULLIFIERS,
 	assertSpendable,
+	claimsPerTx,
 	exitFits,
 	fitsOneTx,
 	inPairs,
@@ -19,6 +20,7 @@ import {
 	txPrivateLogs,
 	worstHandshakes,
 } from "./chunks"
+import { CLAIMS_PER_TX } from "../target"
 
 describe("ragequit chunks", () => {
 	test("take only descending prefixes of at most 8 whole notes, never rounding", () => {
@@ -49,6 +51,14 @@ describe("ragequit chunks", () => {
 
 const parts = (...groups: [count: number, notes: number, change: 0 | 1][]): PartShape[] =>
 	groups.flatMap(([count, notes, change]) => Array.from({ length: count }, () => ({ notes, change })))
+
+describe("claims per transaction", () => {
+	// Fails if a claim batch whose S1 adds `emit_validity` asks the entrypoint for a sixth call, which it refuses past the handoff.
+	test("leave room for the S1's call where claims publish one, and this build's follow its target", () => {
+		expect([claimsPerTx(false), claimsPerTx(true)]).toEqual([4, 3])
+		expect(CLAIMS_PER_TX).toBe(4)
+	})
+})
 
 describe("the nullifier rule", () => {
 	test("takes the token's notes: largest first until covered, at most 8, change past the amount", () => {

@@ -32,11 +32,14 @@ const uniqueOrigins = (urls: readonly string[]): string[] => [...new Set(urls.ma
 /**
  * Every origin the page fetches from: the node and the L1 RPC; on a stack target also the pool's ASP
  * API, which the pool client reads note states from, and the ASP bot's snapshot server, unless they
- * are same-origin paths. Proving artifacts come from the page's own origin. Wallets are frames, not fetches.
+ * are same-origin paths, and the enclave signer a claim's S1 is sealed to, where the manifest names one.
+ * Proving artifacts come from the page's own origin. Wallets are frames, not fetches.
  */
 export function connectOrigins(t: PublicTarget): string[] {
-	const stack = t.stack ? [t.stack.manifest.pool.aspApiUrl, t.stack.botUrl].filter((u) => !isSameOriginPath(u)) : []
-	return uniqueOrigins([t.nodeUrl, t.l1RpcUrl, ...stack])
+	const s = t.stack
+	const stack = s ? [s.manifest.pool.aspApiUrl, s.botUrl].filter((u) => !isSameOriginPath(u)) : []
+	const signer = s?.manifest.bridge.signer ? [s.manifest.bridge.signer.url] : []
+	return uniqueOrigins([t.nodeUrl, t.l1RpcUrl, ...stack, ...signer])
 }
 
 export function frameOrigins(t: PublicTarget): string[] {

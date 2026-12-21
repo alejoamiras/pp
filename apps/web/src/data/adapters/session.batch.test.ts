@@ -25,6 +25,7 @@ import type { AztecAddress, BridgeRecordView } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { parseGrant } from "../wallet/grant"
 import type { AztecDeps } from "./aztec"
+import type { ClaimSealer } from "./claim-s1"
 import type { DelegatingProver } from "./prover"
 import { type PageStorage, type SessionDeps, stackSessions } from "./session"
 
@@ -101,9 +102,9 @@ const attempt = (seq: number, note: bigint): Attempt =>
 const storage = (): PageStorage => ({ getItem: () => null, setItem: () => {}, removeItem: () => {}, key: () => null, length: 0 })
 
 /** A stack session over a fake bridge client and Aztec wallet, the grant naming the SponsoredFPC bridge-core pays through. */
-async function rig() {
+async function rig(sealer?: ClaimSealer) {
 	const fpc = parseAztecAddress((await sponsoredFpcAddress()).toString()) as AztecAddress
-	const manifest = stageManifest("2a", { hub: HUB, token: TOKEN, sponsoredFpc: fpc })
+	const manifest = stageManifest("2a", { hub: HUB, token: TOKEN, sponsoredFpc: fpc, claimS1: sealer !== undefined })
 	const grant = parseGrant(manifest, {
 		granted: manifest.capabilities.map((c) => (c.type === "accounts" ? { ...c, accounts: [{ alias: "a", item: RECIPIENT }] } : c)),
 	})
@@ -167,6 +168,7 @@ async function rig() {
 			change: { label: 3n, value: 30n },
 		})) as unknown as SessionDeps["prepare"],
 		client: client as unknown as BridgeClient,
+		...(sealer ? { sealer } : {}),
 	}
 	const session = await stackSessions(deps).open({ owner: OWNER, sign: async () => `0x${"5a".repeat(65)}` })
 	return { session, batch: session.batch as BatchPort, client, wallet, sends, fpc }
@@ -281,6 +283,27 @@ describe("the stack session's batches", () => {
 		const seeds = payload?.capsules.map((c) => [parseAztecAddress(c.contractAddress), c.storageSlot.toString()])
 		expect(seeds, "one output seed for the transaction, not one per claim").toEqual([[TOKEN, OUTPUT_SEED_SLOT.toString()]])
 		expect(r.sends).toHaveLength(1)
+	})
+
+	// Fails if a batch whose claims publish an S1 sends without it, or seals other claims than the ones it sends, in
+	// another order or to another recipient.
+	test("where claims publish an S1, a chunk sends the sealed batch of its receipts in order, and a landed one is let go", async () => {
+		let sealed: ExecutionPayload | undefined
+		const emit = { to: SdkAddress.fromStringUnsafe(TOKEN), name: "emit_validity", args: [] } as never
+		const seal = async (c: Parameters<ClaimSealer["seal"]>[0]) => {
+			sealed = new ExecutionPayload([...c.claims.calls, emit], [], [], [], c.claims.feePayer)
+			return sealed
+		}
+		const sealer = { seal: vi.fn(seal), landed: vi.fn(), unsent: vi.fn(async () => undefined) }
+		const r = await rig(sealer)
+		await expect(r.batch.claim(["r1", "r2"], on, checked(70n, 70n))).resolves.toMatchObject({ status: "success" })
+		const [asked] = sealer.seal.mock.calls[0] ?? []
+		if (!asked) throw new Error("the chunk was not sealed")
+		expect(asked.receipts.map((x) => x.nullifier)).toEqual([91n, 92n])
+		expect(asked.recipient).toBe(RECIPIENT)
+		expect(asked.claims.calls.map((c) => c.name)).toEqual(["sponsor_unconditionally", "claim_from_pool", "claim_from_pool"])
+		expect(r.sends).toEqual([sealed])
+		expect(sealer.landed.mock.calls).toEqual([[RECIPIENT, asked.receipts]])
 	})
 
 	test("a chunk an empty sponsor cannot pay for fails before the wallet sees it; only emptiness is checked", async () => {

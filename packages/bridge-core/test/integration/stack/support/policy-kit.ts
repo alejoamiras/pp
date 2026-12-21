@@ -56,7 +56,7 @@ import {
 import { rollupEndpointsOf } from "../../../../src/generation-bindings"
 import { withOneOutputSeed } from "../../../../src/output-seed"
 import { type Account, fundedIndex, oweBeats, send } from "./actors"
-import { type exitKit, oneTransaction } from "./exit-kit"
+import { type exitKit, oneTransaction, type RagequitPart } from "./exit-kit"
 import type { AttachedStack } from "./stack"
 
 /** A signer's answer: what it signed, or the code it refused with (its own or its host's). */
@@ -234,11 +234,12 @@ async function claimTx(k: Kit, signer: ValiditySigner, b: Omit<Bridged, "receipt
 }
 
 /**
- * `k.bridged`'s notes, claimed in transactions of up to three claims, each publishing `signer`'s S1 for it. Each
- * simulation's outputs must be its request's (claim i mints output i under the transaction's seed), or the case fails.
+ * `k.bridged`'s notes, to `to` or a fresh account, claimed in transactions of up to three claims, each publishing
+ * `signer`'s S1 for it. Each simulation's outputs must be its request's (claim i mints output i under the transaction's
+ * seed), or the case fails.
  */
-export async function claimedWithS1(k: Kit, signer: ValiditySigner, deposit: bigint, values: readonly bigint[]) {
-	const { receipts, ...rest } = await k.bridged(deposit, values)
+export async function claimedWithS1(k: Kit, signer: ValiditySigner, deposit: bigint, values: readonly bigint[], to?: Account) {
+	const { receipts, ...rest } = await k.bridged(deposit, values, to)
 	const txs: Awaited<ReturnType<typeof claimTx>>[] = []
 	for (let i = 0; i < receipts.length; i += CALLS_PER_TX) txs.push(await claimTx(k, signer, rest, receipts.slice(i, i + CALLS_PER_TX)))
 	return { ...rest, link: txs[0]!.link, txs, notes: txs.flatMap((t) => t.notes) }
@@ -306,6 +307,32 @@ const effectsOf = (p: Tx["data"]): SimulatedEffects => ({
 })
 
 /**
+ * The request for the S1 of one sponsored transaction from `holder` that ragequits each of `parts` to `payee`, in order,
+ * funded from `notes`, as simulated; and what sending it needs. The builder runs the policy on it, so the request is one
+ * the policy signs.
+ */
+export async function ragequitRequestOf(
+	k: Kit,
+	o: { holder: Account; notes: readonly StoredNote[]; payee: Address; parts: readonly RagequitPart[] },
+) {
+	const token = AztecAddress.fromStringUnsafe(k.m.bridge.token)
+	const calls = await k.ragequitParts(o.payee, o.parts)
+	const simulation = await k.dev().wallet.simulateTx(await sponsored(calls), { from: o.holder.address })
+	const anchor = simulation.publicInputs.constants.anchorBlockHeader
+	const { node, link } = await linkOn(k)
+	const spends = await spentNotes(k, o.holder, o.notes, simulation, anchor, link.core)
+	const outputs = outputsOf(simulation, token)
+	const exits: ExitEntry[] = o.parts.map((p) => ({
+		kind: "ragequit",
+		payee: o.payee,
+		parts: [{ label: new Fr(p.label), amount: p.amount }],
+	}))
+	const parts = { outputs, exits, anchor }
+	const request = await ragequitValidityRequest(node, link, spends, { ...parts, simulated: effectsOf(simulation.publicInputs) })
+	return { request, calls, token, anchor, node, link, spends, parts, outputs }
+}
+
+/**
  * Ragequits of `amounts` under `label` to `payee`, sent from `holder` in one sponsored transaction that publishes
  * `signer`'s S1 for them, funded from `notes`; the transaction's tickets in message order, and the notes `holder` holds
  * after it. Each ragequit of one transaction must spend a note created before it.
@@ -316,20 +343,10 @@ export async function ragequitWithS1(
 	o: { holder: Account; notes: readonly StoredNote[]; label: bigint; payee: Address; amounts: readonly bigint[] },
 ) {
 	const dev = k.dev()
-	const token = AztecAddress.fromStringUnsafe(k.m.bridge.token)
-	const calls = await k.ragequitCalls(o.payee, o.label, o.amounts)
-	const simulation = await dev.wallet.simulateTx(await sponsored(calls), { from: o.holder.address })
-	const anchor = simulation.publicInputs.constants.anchorBlockHeader
-	const { node, link } = await linkOn(k)
-	const spends = await spentNotes(k, o.holder, o.notes, simulation, anchor, link.core)
-	const outputs = outputsOf(simulation, token)
-	const exits: ExitEntry[] = o.amounts.map((amount) => ({
-		kind: "ragequit",
-		payee: o.payee,
-		parts: [{ label: new Fr(o.label), amount }],
-	}))
-	const parts = { outputs, exits, anchor }
-	const request = await ragequitValidityRequest(node, link, spends, { ...parts, simulated: effectsOf(simulation.publicInputs) })
+	const { request, calls, token, anchor, node, link, spends, parts, outputs } = await ragequitRequestOf(k, {
+		...o,
+		parts: o.amounts.map((amount) => ({ label: o.label, amount })),
+	})
 	const s1 = await signedS1(k, signer, request, "the ragequits")
 	// The proof picks its notes again; the exact transaction sent must make the parts S1 lists, or its exits never settle.
 	const proven = await o.holder.prove(await sponsored(await withS1(calls, token, s1, anchor)))

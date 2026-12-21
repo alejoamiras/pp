@@ -190,7 +190,7 @@ export interface BatchPort {
 	 */
 	submit(ps: readonly Proved[], attempts: readonly Attempt[], on: SubmitHooks): Promise<readonly BatchOutcome[]>
 	/**
-	 * Claims 1 to `SPONSORED_CALLS_PER_TX` records of one recipient, `checked.from`, in one sponsored
+	 * Claims 1 to `CLAIMS_PER_TX` records of one recipient, `checked.from`, in one sponsored
 	 * transaction sent from it. `checked` is what the caller showed: the recipient and each id's amount,
 	 * in order, which no receipt this port read since may replace.
 	 * @throws RangeError for a count outside that or a second recipient, and `NOT_CLAIMABLE` for a record
@@ -651,4 +651,6 @@ export interface Deployment {
 	readonly sponsoredFpc: AztecAddress
 	readonly decimals: number
 	readonly symbol: string
+	/** Its claims publish an S1 the page seals to the enclave signer; absent where they publish none. */
+	readonly claimS1?: true
 }
