@@ -34,6 +34,7 @@ const timePasses = () =>
 		longTimers.clear()
 		for (const run of due) run()
 	})
+afterEach(() => longTimers.clear())
 
 const step = () => within(screen.getByTestId("register-step"))
 const registerButton = () => step().getByRole<HTMLButtonElement>("button", { name: "Register" })
@@ -768,6 +769,20 @@ describe("the pool registration step", () => {
 		answer()
 		await screen.findByText(REFUSED, {}, { timeout: READ_RETRY_WAIT })
 		expect(screen.queryByText("Notes by label")).toBeNull()
+	})
+
+	// Fails if the step's query outlives Balances when no run is out: back after five minutes, the page shows its
+	// answer from before as if just read, rather than reading the step anew.
+	test("after Balances is left for over five minutes with no run out, the step is read anew on return", async () => {
+		const { user, script } = scriptedReads()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		await user.click(screen.getByRole("button", { name: "Exits" }))
+		timePasses()
+		script.push(never)
+		await user.click(screen.getByRole("button", { name: "Balances" }))
+		await screen.findByText("Checking your pool registration…")
+		expect(screen.queryByTestId("register-step")).toBeNull()
 	})
 
 	// Fails if a settled run keeps the step's query it read for, and with it a query a sign-out has dropped.

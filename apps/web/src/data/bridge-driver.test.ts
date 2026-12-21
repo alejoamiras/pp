@@ -411,16 +411,16 @@ describe("each refusal sends nothing", () => {
 		expect(bridgeView(h.machine(), FIXTURE_PAGE).steps.find((s) => s.key === "submitted")?.status).toBe("failed")
 	})
 
-	// Fails if a send the wallet failed with an error viem falls back after (-32000), which may follow a broadcast, stops
-	// as one before the handoff when the wallet changes before that fallback.
-	test("a wallet change before viem's fallback after a -32000 keeps the stop after the handoff", async () => {
+	// Fails if a send the wallet failed with an error viem falls back after, which may follow a broadcast, stops as one
+	// before the handoff when the wallet changes before that fallback.
+	test.each([-32000, -32602])("a wallet change before viem's fallback after a %i keeps the stop after the handoff", async (code) => {
 		const h = harness()
 		h.session.submit = vi.fn(async (_p, a, on) => {
 			const wallet: Eip1193Provider = {
 				async request({ method }) {
 					if (method !== "eth_sendTransaction") return `0x${"ab".repeat(32)}`
 					Object.assign(h.ctx, { account: OTHER, selected: OTHER })
-					throw Object.assign(new Error("execution failed"), { code: -32000 })
+					throw Object.assign(new Error("the wallet failed the send"), { code })
 				},
 			}
 			const guarded = guardedProvider(wallet, on.handoff)
@@ -1402,10 +1402,10 @@ describe("the bridge driver", () => {
 			[new BridgeFailure("RPC_INCONSISTENT"), "CLAIMABLE_UNREAD", "mined"],
 			[new BridgeFailure("RPC_FAILED"), "CLAIMABLE_UNREAD", "submitted"],
 			[new Error("socket closed"), "CLAIMABLE_UNREAD", "mined"],
-			[new BridgeFailure("NOT_CLAIMABLE"), "NOT_CLAIMABLE", "mined"],
+			[new BridgeFailure("NOT_CLAIMABLE"), "CLAIMABLE_UNREAD", "mined"],
 			[new BridgeFailure("DEPLOYMENT_MISMATCH"), "DEPLOYMENT_MISMATCH", "mined"],
 			[new BridgeFailure("CHAIN_MISMATCH"), "CHAIN_MISMATCH", "submitted"],
-			// No receipt read yet for a sent transaction, as while it waits to be mined: unread, and never "cannot be claimed".
+			// No receipt found for a sent transaction, as while it waits to be mined: unread, and never "cannot be claimed".
 			[new BridgeFailure("NOT_CLAIMABLE"), "CLAIMABLE_UNREAD", "submitted"],
 			[new BridgeFailure("CONSUMED_ELSEWHERE"), "CONSUMED_ELSEWHERE", "submitted"],
 		] as const) {

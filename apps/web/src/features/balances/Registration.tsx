@@ -3,7 +3,7 @@
  * in for the note list: senders cannot encrypt to the owner, or its spends have no keystore leaf.
  * Notes this client already found under its own viewing key still count in the total above it.
  */
-import { type Query, useIsMutating, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
+import { type Query, QueryObserver, useIsMutating, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
 import { type ReactNode, useCallback } from "react"
 import { isAddressEqual } from "viem"
 import { useApp, usePageMessage } from "../../app/context"
@@ -132,10 +132,11 @@ const runKey = (session: Session) => [REGISTRATION_KEY, "run", session.owner]
 const stepKey = (session: Session) => [REGISTRATION_KEY, session.owner]
 
 /**
- * Filled in as the run goes: `query`, the gate's query of the step when the run started; `decided`, the start number of
+ * Filled in as the run goes: `query`, the gate's query of the step when the run started, and `hold`, which ends the
+ * run's observation of it; `decided`, the start number of
  * its last read of the step, the one behind its answer; `after`, the last read of the step started by its settle.
  */
-type RunReads = { query?: Query; decided?: number; after?: number }
+type RunReads = { query?: Query; hold?: () => void; decided?: number; after?: number }
 
 /** Numbers each read of the step as it starts, the page's and its runs' alike, so answers can be ordered by it. */
 let readsStarted = 0
@@ -184,6 +185,8 @@ function useRegisterRun(session: Session, read: number) {
 		mutationKey,
 		mutationFn: (reads: RunReads) => {
 			reads.query = client.getQueryCache().find({ queryKey: stepKey(session), exact: true })
+			// Observed, never fetched, while the run is out: leaving Balances then cannot end the query it answers into.
+			if (reads.query) reads.hold = new QueryObserver(client, { ...stepQuery(session), enabled: false }).subscribe(() => {})
 			return registerOwner({ session: numbered(session, reads), live: live.walletContext, chainId: source.deployment.chainId })
 		},
 		onSettled: (data, _error, reads) => {
@@ -199,6 +202,8 @@ function useRegisterRun(session: Session, read: number) {
 			reads.query = undefined
 			if (answer && same && reads.decided !== undefined)
 				client.setQueryData<Read>(stepKey(session), { ...answer, seq: reads.decided })
+			reads.hold?.()
+			reads.hold = undefined
 			refresh()
 		},
 		// The outcome outlives every observer until a reload: once registered, the step that observed it is gone.
@@ -325,25 +330,26 @@ const seqOf = (data: unknown): number => (data as Read | undefined)?.seq ?? -1
 /** No answer replaces one from a read that started later, whether a read lands or a run publishes its own. */
 const keepNewer = (prev: unknown, next: unknown): unknown => (seqOf(prev) > seqOf(next) ? prev : next)
 
+/** The gate's query of the step. A run observes it with these options too, since an observer sets the query's own. */
+const stepQuery = (session: Session) => ({
+	queryKey: stepKey(session),
+	queryFn: (): Promise<Read> => {
+		const seq = ++readsStarted
+		return session.registrationStep().then(
+			(answer) => ({ ...answer, seq }),
+			(err: unknown) => {
+				const code = codeOf(err)
+				if (code !== null && REFUSALS.has(code)) return { status: "refused", code, seq }
+				throw err
+			},
+		)
+	},
+	structuralSharing: keepNewer,
+})
+
 /** `children` once the owner is registered; until then, the step that registers it. */
 export function RegistrationGate({ session, children }: { session: Session; children: ReactNode }) {
-	const step = useQuery({
-		queryKey: stepKey(session),
-		queryFn: (): Promise<Read> => {
-			const seq = ++readsStarted
-			return session.registrationStep().then(
-				(answer) => ({ ...answer, seq }),
-				(err: unknown) => {
-					const code = codeOf(err)
-					if (code !== null && REFUSALS.has(code)) return { status: "refused", code, seq }
-					throw err
-				},
-			)
-		},
-		structuralSharing: keepNewer,
-		// Kept while Balances is left, so a run that settles meanwhile still answers into it; a sign-out drops it.
-		gcTime: Number.POSITIVE_INFINITY,
-	})
+	const step = useQuery(stepQuery(session))
 	const check = useCallback(() => void step.refetch(), [step.refetch])
 	if (step.isPending) return <Callout tone="wait" busy role="status" title="Checking your pool registration…" />
 	// A failed read keeps the answer that stood: the step and its run's stop, or a refusal.

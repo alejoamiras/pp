@@ -745,18 +745,18 @@ async function follow(st: State, record: BridgeRecordView, dispatch: Dispatch, s
 		// Whatever the cause, its one way on is Check again, a read: the bridge is out, or may be.
 		// A submitted record with no hash does not show that its transaction went out: its stop says it may be.
 		if (record.step === "submitted" && !record.l1TxHash) return dispatch(failure("UNCERTAIN", "submitted", { offer: "check" }))
-		dispatch(failure(waitFailure(err, record.step), record.step, { offer: "check", afterSend: true }))
+		dispatch(failure(waitFailure(err), record.step, { offer: "check", afterSend: true }))
 	}
 }
 
 /**
- * A read that failed during the wait is the wait's own stop, and so is a sent transaction with no receipt read yet,
- * as while it waits to be mined; any other answer keeps its cause beside the sent bridge.
+ * A read that failed during the wait is the wait's own stop, and so is `NOT_CLAIMABLE`, which there says only that no
+ * receipt was found for the record, as while its transaction waits to be mined; any other answer keeps its cause.
  */
-function waitFailure(err: unknown, step: BridgeRecordView["step"]): UiCode {
+function waitFailure(err: unknown): UiCode {
 	const code = codeOf(err)
-	const unread = code === null || code === "RPC_FAILED" || code === "RPC_INCONSISTENT"
-	return unread || (code === "NOT_CLAIMABLE" && step === "submitted") ? "CLAIMABLE_UNREAD" : code
+	const unread = code === null || code === "RPC_FAILED" || code === "RPC_INCONSISTENT" || code === "NOT_CLAIMABLE"
+	return unread ? "CLAIMABLE_UNREAD" : code
 }
 
 function claimRefusal(st: State, record: BridgeRecordView, ctx: LiveContext): UiCode | null {
