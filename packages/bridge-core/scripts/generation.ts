@@ -102,10 +102,14 @@ function assertSame(actual: string, expected: string, label: string): void {
 
 /** The class ids of the two artifacts a generation instantiates, computed from the artifacts once per
  *  run so a toolchain that moved either one is caught before it can be journalled as this generation's. */
-export async function artifactClassIds(): Promise<{ tokenClassId: string; hubClassId: string; registryClassId: string }> {
+export async function artifactClassIds(): Promise<{ tokenClassId: string; hubClassId: string }> {
 	const { token, hub } = await committedClassIds()
-	const registryClassId = (await getContractClassFromArtifact(aspRootRegistryArtifact)).id.toString()
-	return { tokenClassId: token, hubClassId: hub, registryClassId }
+	return { tokenClassId: token, hubClassId: hub }
+}
+
+/** The committed AspRootRegistry artifact's class id, the one class a generation's ASP registry may run. */
+export async function registryClassId(): Promise<string> {
+	return (await getContractClassFromArtifact(aspRootRegistryArtifact)).id.toString()
 }
 
 /** A class someone else already published (the token class on a shared network) is a no-op, not a
@@ -146,7 +150,7 @@ async function publishClasses(l2: L2Ctx, journal: DeployJournal): Promise<{ toke
 	}
 	await publishIfAbsent(l2, labelledTokenArtifact, "LabelledToken", ids.tokenClassId)
 	await publishIfAbsent(l2, tokenBridgeHubArtifact, "TokenBridgeHub", ids.hubClassId)
-	journal.append({ kind: "classes-published", ...ids })
+	journal.append({ kind: "classes-published", tokenClassId: ids.tokenClassId, hubClassId: ids.hubClassId })
 	return ids
 }
 
@@ -378,11 +382,10 @@ async function assertGeneration(l1: L1Ctx, l2: L2Ctx, record: GenerationRecord):
  */
 async function assertAspRegistry(node: AztecNode, aspRegistry: string): Promise<void> {
 	if (aspRegistry === NO_ASP_REGISTRY) return
-	const { registryClassId } = await artifactClassIds()
+	const want = await registryClassId()
 	const deployed = await node.getContract(AztecAddress.fromStringUnsafe(aspRegistry))
 	const classId = deployed?.currentContractClassId.toString()
-	if (classId !== registryClassId)
-		throw new Error(`ASP registry ${aspRegistry}: class ${classId ?? "none deployed"}, not the committed ${registryClassId}`)
+	if (classId !== want) throw new Error(`ASP registry ${aspRegistry}: class ${classId ?? "none deployed"}, not the committed ${want}`)
 	await assertClassLocked(node, aspRegistry, "ASP registry")
 }
 

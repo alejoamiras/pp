@@ -30,7 +30,7 @@ vi.mock("@aztec-labs/aztec.js/contracts", async (importOriginal) => {
 		Contract: {
 			...actual.Contract,
 			at: actual.Contract.at,
-			deploy: vi.fn(() => ({ send: vi.fn(async () => ({ receipt: { txHash: "0xhubtx" } })) })),
+			deploy: vi.fn(() => ({ send: vi.fn(async () => ({ receipt: { txHash: HUB_TX } })) })),
 		},
 	}
 })
@@ -51,8 +51,10 @@ vi.mock("../src/hub-l2", async (importOriginal) => {
 	}
 })
 
-const { artifactClassIds, deployGeneration, NO_ASP_REGISTRY, preCreateToken, recordedTeeRegistry } = await import("./generation")
-const CLASSES = await artifactClassIds()
+const { artifactClassIds, deployGeneration, NO_ASP_REGISTRY, preCreateToken, recordedTeeRegistry, registryClassId } = await import(
+	"./generation"
+)
+const CLASSES = { ...(await artifactClassIds()), registryClassId: await registryClassId() }
 
 /** A wallet that, like a PXE on a fresh store, knows only the instances it was taught this run. */
 function freshWallet() {
@@ -71,6 +73,7 @@ const DEPLOYER = "0x7777777777777777777777777777777777777777" as const
 // A key the enclave registry logged and still holds.
 const TEE = "0x7171717171717171717171717171717171717171" as const
 const DEPLOYER_L2 = `0x${"7".padStart(64, "0")}`
+const HUB_TX = `0x${"4b".repeat(32)}`
 const ASP_REGISTRY = `0x${"a5".padStart(64, "0")}`
 const inputs = {
 	registry: "0x1111111111111111111111111111111111111111",
@@ -227,7 +230,7 @@ function fakeChain(startNonce: bigint, predictedAt = startNonce, opts: ChainOpti
 			({
 				send: async () => {
 					hub = { landed: true }
-					return { receipt: { txHash: "0xhubtx" } }
+					return { receipt: { txHash: HUB_TX } }
 				},
 			}) as never,
 	)
@@ -294,6 +297,8 @@ describe("deployGeneration — crash-resume at every journalled step", () => {
 		expect(record.l2.hub.constructorArgs).toEqual([record.l2.tokenClassId, chain.expected.factory(), NO_ASP_REGISTRY])
 		expect(record.l2.aspRegistry).toBe(`0x${"0".repeat(64)}`)
 		expect(chain.deployed).toHaveLength(1)
+		// A resume reads the file back through the journal's strict schema, not these in-memory steps.
+		expect(openDeployJournal(join(dir, "clean.jsonl")).steps).toEqual(journal.steps)
 	})
 
 	it("refuses an enclave registry that holds no key before it publishes or deploys anything, on a resume too", async () => {

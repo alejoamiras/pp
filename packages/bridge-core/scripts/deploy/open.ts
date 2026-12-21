@@ -29,7 +29,7 @@ import { type ClientTiming, clientTiming, LOCAL_TIMING } from "../../src/client/
 import { PORTAL_FACTORY_ABI } from "../../src/factory-abi"
 import { assertGenerationBindings, rollupEndpointsOf } from "../../src/generation-bindings"
 import { hubBindingAt, hubPortalAt } from "../../src/hub-l2"
-import { artifactClassIds, deriveHub, NO_ASP_REGISTRY } from "../generation"
+import { artifactClassIds, deriveHub, NO_ASP_REGISTRY, registryClassId } from "../generation"
 import { assertV1Hub } from "./v1-hub"
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
@@ -210,10 +210,10 @@ export async function checkBeforeOpen(c: OpenContext): Promise<void> {
 		"open",
 		at(head),
 	)
-	const { tokenClassId, registryClassId } = await artifactClassIds()
+	const { tokenClassId } = await artifactClassIds()
 	await checkHub(c, tokenClassId)
 	await checkTokens(c, tokenClassId)
-	await checkRegistry(c, registryClassId)
+	await checkRegistry(c, await registryClassId())
 	await checkNoPendingOwner(c, head)
 	if ((await c.l1.getBlock({ blockNumber: head.number })).hash !== head.hash)
 		throw new OpenRefusedError("l1 head", "reorged during the check")

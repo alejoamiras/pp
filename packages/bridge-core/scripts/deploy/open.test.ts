@@ -26,7 +26,7 @@ import { tokenBridgeHubArtifact } from "../../src/artifacts"
 import { aspRootRegistryArtifact } from "../../src/asp-registry-artifact"
 import { UPDATE_DELAY } from "../../src/class-lock"
 import { hubTokenOfSlot } from "../../src/hub-l2"
-import { artifactClassIds, deriveHub } from "../generation"
+import { artifactClassIds, deriveHub, registryClassId } from "../generation"
 import {
 	checkBeforeOpen,
 	type GuardianL1,
@@ -71,8 +71,13 @@ type World = {
 let ids: { tokenClassId: string; hubClassId: string; registryClassId: string; hub: Hex }
 
 beforeAll(async () => {
-	const { tokenClassId, hubClassId, registryClassId } = await artifactClassIds()
-	ids = { tokenClassId, hubClassId, registryClassId, hub: (await deriveHub(tokenClassId, FACTORY, REGISTRY)).address.toString() as Hex }
+	const { tokenClassId, hubClassId } = await artifactClassIds()
+	ids = {
+		tokenClassId,
+		hubClassId,
+		registryClassId: await registryClassId(),
+		hub: (await deriveHub(tokenClassId, FACTORY, REGISTRY)).address.toString() as Hex,
+	}
 })
 
 const LOCKS = {
