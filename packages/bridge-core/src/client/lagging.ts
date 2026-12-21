@@ -3,7 +3,7 @@ import type { Transport } from "viem"
 /** A header the endpoint does not serve yet: the backend a load balancer picked is behind the block a read needs. */
 export class BlockNotServedError extends Error {
 	override readonly name = "BlockNotServedError"
-	constructor(readonly block: bigint | "latest") {
+	constructor(readonly block: bigint | "latest" | "finalized") {
 		super(`block ${block} is not served yet`)
 	}
 }

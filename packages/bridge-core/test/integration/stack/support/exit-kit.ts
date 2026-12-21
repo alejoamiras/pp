@@ -9,7 +9,7 @@ import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../../../../src/a
 import { localCosigner } from "../../../../scripts/local-cosigner"
 import { effectAnchorer } from "../../../../src/chain/tx-effect"
 import { type BridgeClient, clientIo, createBridgeClient } from "../../../../src/client/bridge-client"
-import { cosignAll, type ExitContext, type ExitCosigner, settleData } from "../../../../src/client/exits-chain"
+import { cosignAll, type ExitContext, type ExitCosigner, type PolicyExitCosigner, settleData } from "../../../../src/client/exits-chain"
 import { namedDeployment, verifyDeployment } from "../../../../src/client/deployment"
 import { bridgeNode } from "../../../../src/client/node-transport"
 import { exitReads } from "../../../../src/client/exits-chain"
@@ -155,7 +155,7 @@ export function kitOn(m: Stack, dev: () => Device, timings: Record<string, numbe
 	const chain = l1Client(m)
 
 	/** A client whose settles `cosigner` signs; with none, every settle it would send fails closed. */
-	const clientWith = (cosigner?: ExitCosigner): BridgeClient =>
+	const clientWith = (cosigner?: ExitCosigner | PolicyExitCosigner): BridgeClient =>
 		createBridgeClient({ manifest: m, journal: memoryStore().store, cosigner })
 	const client = (): BridgeClient => clientWith(localCosigner(m))
 
