@@ -659,6 +659,20 @@ describe("the pool registration step", () => {
 		expect(screen.queryByText("Notes by label")).toBeNull()
 	})
 
+	// Fails if a second click before the page renders the first run starts another run.
+	test("two clicks on Register before it renders busy start one run", async () => {
+		const { user, net } = scriptedReads()
+		await clickSignIn(user)
+		const button = await waitFor(() => registerButton())
+		act(() => {
+			button.click()
+			button.click()
+		})
+		await waitFor(() => expect(net.asked).toBe(1))
+		await settled()
+		expect(net.asked).toBe(1)
+	})
+
 	test("a run's answer yields to a read started after the run's own read", async () => {
 		const { user, script, answer } = scriptedReads()
 		answer()

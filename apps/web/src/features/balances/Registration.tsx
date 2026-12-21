@@ -210,7 +210,11 @@ function useRegisterRun(session: Session, read: number) {
 	const after = (latest?.variables as RunReads | undefined)?.after
 	// A settled run leaves the step on screen from before it until a read started after it lands.
 	const rereading = !busy && after !== undefined && read <= after
-	return { register: () => run.mutate({}), busy, failed, rereading }
+	const register = () => {
+		// A second click can land before the page renders the first run as busy.
+		if (client.isMutating({ mutationKey }) === 0) run.mutate({})
+	}
+	return { register, busy, failed, rereading }
 }
 
 /** Whether a stop names an earlier transaction of its run, which no later read accounts for. */
