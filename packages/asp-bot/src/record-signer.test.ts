@@ -22,14 +22,14 @@ const leaves = (labels: bigint[]) => labels.map(aspLeaf)
 const rootOf = (pool: bigint[], birth: bigint[]) =>
 	combineRoots(buildLeanImt(leaves(pool)).root, birth.length ? buildLeanImt([...leaves(birth)].sort()).root : 0n)
 
-function observed(pool: bigint[], birth: bigint[] | null, at: bigint, l1Block = at): Observation {
+function observed(pool: bigint[], birth: bigint[], at: bigint, l1Block = at): Observation {
 	return {
 		aztecTime: at,
 		sequence: 4n,
 		e: { number: l1Block, hash: `0x${"11".repeat(32)}`, timestamp: at - 24n },
 		pool: leaves(pool),
 		poolRoot: buildLeanImt(leaves(pool)).root,
-		birth: birth === null ? null : [...leaves(birth)].sort((a, b) => (a < b ? -1 : 1)),
+		birth: [...leaves(birth)].sort((a, b) => (a < b ? -1 : 1)),
 	}
 }
 
@@ -90,13 +90,18 @@ describe("RecordSigner", () => {
 		})
 	})
 
-	it("signs a pool removal at once over its own last birth list while a birth is unjudged, and nothing else", async () => {
+	// Fails if the callback is handed the signer's own record, through which it could change what the signer signs next.
+	it("hands its callback a copy: changing it changes nothing the signer signs next", async () => {
 		const t = signer()
-		expect(await t.s.observe(observed([1n, 2n], null, T0), 0n)).toEqual({ skipped: "births_pending" })
 		await t.s.observe(observed([1n, 2n], [7n], T0), 0n)
-		expect(await t.s.observe(observed([1n, 2n, 3n], null, T0 + 400n), 0n)).toEqual({ skipped: "births_pending" })
-		expect(await t.s.observe(observed([2n], null, T0 + 401n), 0n)).toHaveProperty("signed")
-		expect([t.last()!.record.root, t.last()!.record.priorRoot]).toEqual([rootOf([2n], [7n]), 0n])
+		const given = t.out[0] as SignedRecord
+		;(given.lists.pool as bigint[]).push(aspLeaf(9n))
+		;(given.lists.birth as bigint[]).length = 0
+		Object.assign(given.signed.record, { root: 1n, priorRoot: 1n })
+		// An addition keeps the first root as its prior, as it would had the callback changed nothing.
+		await t.s.observe(observed([1n, 2n, 3n], [7n], T0 + 10n), 0n)
+		expect([t.last()!.record.root, t.last()!.record.priorRoot]).toEqual([rootOf([1n, 2n, 3n], [7n]), rootOf([1n, 2n], [7n])])
+		expect(t.out[1]?.lists).toEqual({ pool: leaves([1n, 2n, 3n]), birth: leaves([7n]) })
 	})
 
 	it("never moves back in (l1Block, rootTime), nor signs an observation past the lag or one too late to use", async () => {

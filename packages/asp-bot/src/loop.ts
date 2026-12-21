@@ -116,15 +116,11 @@ const SIZE_MISMATCH = {
 	next: "the bot downloads the feed again on a later tick, no sooner than its request floor, and the halt clears once the lengths agree; otherwise compare both lists with the ASP's published list: if the feed is wrong, fix it; if the posted length is wrong, fix the feed first, then the admin calls set_poster, which clears the record, and the bot posts again",
 }
 
-function sizeMismatch(record: RootRecord, pool: Pool, birthLeaves: bigint[], birthRoot: bigint): Record<string, unknown> | null {
-	const lists = [
-		{ list: "pool", root: pool.root, posted: record.poolRoot, postedSize: record.poolSize, size: pool.leaves.length },
-		{ list: "birth", root: birthRoot, posted: record.birthRoot, postedSize: record.birthSize, size: birthLeaves.length },
-	]
-	for (const { list, root, posted, postedSize, size } of lists) {
-		if (posted !== 0n && posted === root && postedSize !== BigInt(size)) return { list, root, postedSize, size, ...SIZE_MISMATCH }
-	}
-	return null
+type Sized = { list: "pool" | "birth"; root: bigint; posted: bigint; postedSize: bigint; size: number }
+
+/** A list that builds to the record's root at another length than the record's. */
+function sizeMismatch({ list, root, posted, postedSize, size }: Sized): Record<string, unknown> | null {
+	return posted !== 0n && posted === root && postedSize !== BigInt(size) ? { list, root, postedSize, size, ...SIZE_MISMATCH } : null
 }
 
 /** The poster's state lives in memory only: a restart rebuilds it from the chain and the ASP. */
@@ -338,19 +334,18 @@ export class Poster {
 	): Promise<TickResult> {
 		const { pool, e } = at
 		const scan = await this.scanBirths(tip)
+		// The feed must not replace a length the record already holds for its root, for the signer either.
+		const poolSize = { root: pool.root, posted: record.poolRoot, postedSize: record.poolSize, size: pool.leaves.length }
+		const poolMismatch = sizeMismatch({ list: "pool", ...poolSize })
+		if (poolMismatch) return this.mismatched(poolMismatch)
 		await this.sign(tip, record, at, scan)
 		if (notPoster) return this.halt("not_poster", notPoster)
 		const birthLeaves = this.birthsFor(scan, record, pool)
 		if (!Array.isArray(birthLeaves)) return birthLeaves
 		const birthRoot = this.birthRoot(birthLeaves)
-		// The feed must not replace a length the record already holds for its root.
-		const mismatch = sizeMismatch(record, pool, birthLeaves, birthRoot)
-		if (mismatch) {
-			// The cached list builds to the root, which the API still claims, so only a forced download can
-			// bring back the honest one.
-			this.drop()
-			return this.halt("size_mismatch", mismatch)
-		}
+		const birthSize = { root: birthRoot, posted: record.birthRoot, postedSize: record.birthSize, size: birthLeaves.length }
+		const birthMismatch = sizeMismatch({ list: "birth", ...birthSize })
+		if (birthMismatch) return this.mismatched(birthMismatch)
 		this.holdCurrent(record, pool, birthLeaves, birthRoot)
 		// Lists the record already holds end a hold, as when a post that timed out lands later.
 		if (pool.root === record.poolRoot && birthRoot === record.birthRoot) this.holding = false
@@ -378,6 +373,15 @@ export class Poster {
 		if (at.earlier && !(await this.stillMatched(at))) return { post: false, reason: "matched_block_unconfirmed" }
 		this.ctx.step = "post"
 		return this.send(d, record, { pool, birthLeaves }, tip.time)
+	}
+
+	/**
+	 * The cached list builds to the root, which the API still claims, so only a forced download can bring back the
+	 * honest one.
+	 */
+	private mismatched(fields: Record<string, unknown>): TickResult {
+		this.drop()
+		return this.halt("size_mismatch", fields)
 	}
 
 	/** A decision not to post: a held change starts or keeps its hold; any other reason but no change is logged. */
@@ -567,25 +571,42 @@ export class Poster {
 
 	/**
 	 * Signs the tick's observation when the signer finds it due. Only a set matched at the selected block itself is an
-	 * observation: a set held from an earlier tick is not, and a stopping bot signs nothing.
+	 * observation: a set held from an earlier tick is not, and a stopping bot signs nothing. The birth list is the
+	 * registry's at the tip, so a birth reaches a signature once the registry holds it, and a pool change never waits
+	 * for one; with no list for the registry's birth root in hand, it signs nothing.
 	 */
 	private async sign(tip: AztecTip, record: RootRecord, at: ListAt, scan: Scan): Promise<void> {
 		const signer = this.opts.signer
 		if (!signer || at.earlier || this.stopping()) return
 		this.ctx.step = "sign"
-		const o = {
-			aztecTime: tip.time,
-			sequence: record.sequence,
-			e: at.e,
-			pool: at.pool.leaves,
-			poolRoot: at.pool.root,
-			birth: scan.leaves,
+		const birth = this.registryBirths(record, scan)
+		if (!birth) {
+			this.log("record_unsigned", { reason: "births_unheld", birthRoot: record.birthRoot, l1Block: at.e.number })
+			return
 		}
+		const o = { aztecTime: tip.time, sequence: record.sequence, e: at.e, pool: at.pool.leaves, poolRoot: at.pool.root, birth }
 		const out = await signer.observe(o, this.elapsedSec())
 		if ("signed" in out) {
 			const r = out.signed.signed.record
 			this.log("record_signed", { root: r.root, priorRoot: r.priorRoot, l1Block: r.l1Block, signedAt: out.signed.signed.signedAt })
 		} else if (out.skipped !== "not_due") this.log("record_unsigned", { reason: out.skipped, l1Block: at.e.number })
+	}
+
+	/**
+	 * The birth list `record` names: empty under a zero root, else one this process holds at the record's root and
+	 * length (the record's known lists, the last built list or the scan's), else `null`, as after a restart with
+	 * other tokens configured.
+	 */
+	private registryBirths(record: RootRecord, scan: Scan): readonly bigint[] | null {
+		if (record.birthRoot === 0n) return []
+		const known = this.known(record)
+		if (known) return known.lists.birth
+		const names = (leaves: readonly bigint[], root: () => bigint) =>
+			BigInt(leaves.length) === record.birthSize && root() === record.birthRoot
+		const last = this.births
+		if (last && names(last.leaves, () => last.root)) return last.leaves
+		const leaves = scan.leaves
+		return leaves && names(leaves, () => this.birthRoot(leaves)) ? leaves : null
 	}
 
 	/**

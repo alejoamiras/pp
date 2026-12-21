@@ -131,14 +131,19 @@ the same rule before every post.
 With `secrets.aspSigner`, a 32-byte secp256k1 key whose address is `deployment.aspSigner`, the bot signs
 an ASP record v1 (`@pp/bridge-spec/aztec/asp-record`) on its ticks and hands it, with the two lists behind
 its root, to `onSigned`, and serves the latest at `GET /v1/records/latest` (see [Snapshots](#snapshots)).
-The enclave's policy checks the record of every screened request (`checkAspLiveness`, `@pp/tee-policy/asp`):
-it takes a record signed by that key no longer than the registry's window (`deployment.aspWindowSec`)
-before the request's anchor.
+Every screened request the enclave's policy accepts has passed its record check (`checkAspLiveness`,
+`@pp/tee-policy/asp`): a record signed by that key no longer than the registry's window
+(`deployment.aspWindowSec`) before the request's anchor.
 
-- It signs what the tick itself matched at the selected Ethereum block, at the pinned Aztec block's time:
-  never the last set an earlier tick matched, and nothing while a birth is unjudged, except a pool removal,
-  which it signs over the birth list it last signed. The registry's stored record feeds it only the
-  sequence; it signs whether or not this account is the poster.
+- It signs the pool set the tick itself matched at the selected Ethereum block, at the pinned Aztec
+  block's time, never the last set an earlier tick matched. It signs it with the birth list the registry's
+  record names at that tip. A birth change reaches a signature only once the registry holds it. A pool
+  change never waits for a birth or a pending scan. A zero birth root is the empty list.
+- It signs nothing while it holds no list for the registry's birth root at the registry's length, as after
+  a restart with other tokens configured, and logs `record_unsigned {reason: "births_unheld", birthRoot}`.
+  It also signs nothing over a pool list that builds to the registry's pool root at another length
+  (`size_mismatch`, as for a post). Besides those roots and lengths, the registry's stored record feeds it
+  only the sequence; it signs whether or not this account is the poster.
 - A record names as its prior this process's last signed root, while both new lists keep every leaf of
   that root's lists; otherwise, and after a restart, it names none.
 - It signs a new root at once, and unchanged roots again once `signCadenceSec` (300 by default) of Aztec
@@ -315,7 +320,7 @@ read. A shield proven against an older anchor still delivers to the previous int
 
 Snapshot bodies are the `@pp/label-paths` wire format. Every answer is `cache-control: no-store` with no ETag,
 because a sequence the bot no longer holds must never be served from a cache. Any method but `GET`
-gets 405. The server never reads the query string, so a label a caller puts there reaches nothing. `@pp/label-paths`
+gets 405. The handler ignores the query string, so a label a caller puts there reaches nothing. `@pp/label-paths`
 checks each list's length and root against the registry's record, so the server can neither forge a path nor
 leave a label out.
 
@@ -334,17 +339,21 @@ those of the pool and birth lists:
 
 - It is serialized when signed and replaced by each later signature, a change of births alone included. A
   restart serves nothing until the next one.
-- It does not wait for a post: a bot that holds an addition for `listCadenceSec`, or that is not the
-  poster, serves what it signed. So it can show a removal before the post of that removal lands; that
-  removal is already public: a pool one in the ASP's root on Ethereum and the set its API serves for that
-  root, a birth one in Aztec's own data.
-- `sequence` is the registry's when the bot read the lists, `0` before its first post. It names no
-  snapshot, and the lists need none: `verifiedAspRecord` rebuilds both roots from them and checks each
-  list's bounds. The signed record carries no list length.
-- A 200 can already be too old for the client's anchor: the enclave takes a record signed at most
+- Its pool list does not wait for a post: a bot that holds an addition for `listCadenceSec`, or that is
+  not the poster, serves what it signed. So it can show a pool removal before the post of that removal
+  lands. That removal is already public, in the ASP's root on Ethereum and in the set its API serves for
+  that root. Its birth list is always the one the registry's record names, so it shows no birth change the
+  registry does not hold.
+- `sequence` is the registry's at the tip the bot observed, which `set_poster` can move before any post. It
+  names no snapshot, and the lists need none: `verifiedAspRecord` rebuilds both roots from them and checks
+  each list's bounds. The signed record carries no list length.
+- A 200 can already be too old for the client's anchor. The enclave takes a record signed at most
   `deployment.aspWindowSec` before it, and the client may want a margin on top. `verifiedAspRecord` refuses
-  such a record (`S1_ASP_STALE`, or `ASP_RECORD_MARGIN` for the margin). The client then reads the route
-  again after the next signature, which a running bot makes within its signing cadence.
+  such a record with `code: "POLICY_REFUSED"` and `refusal: "S1_ASP_STALE"`, or with
+  `code: "ASP_RECORD_MARGIN"` for the margin. A new record comes only with a later signature, and none has a
+  deadline: a bot that cannot sign (a failed read, lag, or no list for the registry's birth root) serves the
+  same 200. A record signed after the client's anchor (`S1_ASP_STALE` too) needs a newer anchor, not
+  another read.
 
 A post's sequence is served from the moment the node acknowledges its transaction, when the wallet
 returns the hash it computed, because the record names it as soon as the post is in a proposed block.

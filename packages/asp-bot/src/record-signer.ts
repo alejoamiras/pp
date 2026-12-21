@@ -59,14 +59,14 @@ export type Observation = {
 	e: L1Block
 	pool: readonly bigint[]
 	poolRoot: bigint
-	/** The approved birth leaves, sorted; null while a birth is unjudged or the scan failed. */
-	birth: readonly bigint[] | null
+	/** The birth list the registry's record names at the tip, sorted. */
+	birth: readonly bigint[]
 }
 
 /** A signed record and the lists behind its root, from which a client builds its label paths. */
 export type SignedRecord = { signed: SignedAspRecordV1; lists: { pool: readonly bigint[]; birth: readonly bigint[] } }
 
-export type SignOutcome = { signed: SignedRecord } | { skipped: "not_due" | "births_pending" | "regressed" | "lag" | "late" }
+export type SignOutcome = { signed: SignedRecord } | { skipped: "not_due" | "regressed" | "lag" | "late" }
 
 /** What the caller calls each schedule setting, so a refusal names the setting to change. */
 export type ScheduleNames = { cadence: string; margin: string; lag: string; window: string }
@@ -99,6 +99,11 @@ const superset = (before: readonly bigint[], after: readonly bigint[]): boolean 
 	return before.every((leaf) => kept.has(leaf))
 }
 
+const detached = (s: SignedRecord): SignedRecord => ({
+	signed: { ...s.signed, record: { ...s.signed.record } },
+	lists: { pool: [...s.lists.pool], birth: [...s.lists.birth] },
+})
+
 const rootOf = (sorted: readonly bigint[]): bigint => (sorted.length === 0 ? 0n : buildLeanImt(sorted).root)
 
 /**
@@ -123,8 +128,7 @@ export class RecordSigner {
 	 * `elapsedSec` so far, plus the inclusion margin and the checkpoint lag, must leave the window some time.
 	 */
 	async observe(o: Observation, elapsedSec: bigint): Promise<SignOutcome> {
-		const birth = this.birthFor(o)
-		if (!birth) return { skipped: "births_pending" }
+		const birth = o.birth
 		if (this.regresses(o)) return { skipped: "regressed" }
 		const rootTime = o.e.timestamp
 		if (rootTime > o.aztecTime || o.aztecTime - rootTime > MAX_OBSERVATION_LAG) return { skipped: "lag" }
@@ -152,15 +156,10 @@ export class RecordSigner {
 			lists: { pool: [...o.pool], birth: [...birth] },
 		}
 		this.last = signed
-		this.sink(signed)
-		return { signed }
-	}
-
-	/** The scan's birth list; while it is pending, this process's last signed one, and only to sign a pool removal. */
-	private birthFor(o: Observation): readonly bigint[] | null {
-		if (o.birth) return o.birth
-		const last = this.last
-		return last && !superset(last.lists.pool, o.pool) ? last.lists.birth : null
+		// The priors this process signs next read `last`: no caller holds a reference to it.
+		const copy = detached(signed)
+		this.sink(copy)
+		return { signed: copy }
 	}
 
 	/** One Ethereum block has one time, and neither the block, its time nor the tip moves back. */
