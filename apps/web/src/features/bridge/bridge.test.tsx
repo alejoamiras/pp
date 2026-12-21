@@ -10,6 +10,7 @@ import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { nullifierOf } from "../../data/fixtures/session"
 import { connectAztec, FIXTURE_PAGE, labelRow, memoryStore, noteRow, renderApp, sections, signIn } from "../../test-utils/app"
 import { shortHex } from "../../ui"
+import { AFTER_SEND } from "./Failure"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 
 afterEach(cleanup)
@@ -331,6 +332,25 @@ describe("the bridge screen", () => {
 
 		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
 		await waitFor(() => labelRow(LABELS.active).getAllByText(messageOf("TX_UNSETTLED")))
+	})
+
+	test("a Check again whose read fails leaves the UNCERTAIN stop and Send again on screen, and shows the failed read", async () => {
+		let down = false
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({
+				records: () => (down ? Promise.reject(new BridgeFailure("RPC_FAILED")) : session.records()),
+			})),
+		)
+		app.control.failNext("submit", "UNCERTAIN")
+		await submit(app)
+		await screen.findByText("We can't see your transaction yet")
+		down = true
+		await app.user.click(screen.getByRole("button", { name: "Check again" }))
+		await screen.findByText(messageOf("RPC_FAILED"))
+		screen.getByText("We can't see your transaction yet")
+		screen.getByText(UNCERTAIN_WORST_CASE)
+		screen.getByRole("button", { name: "Send again" })
 	})
 
 	test("UNCERTAIN states the worst case; Check again answers from the journal with no submit, Send again sends with the override", async () => {
@@ -988,20 +1008,50 @@ describe("stops and blocks", () => {
 			"a wait for Aztec that fails without a code, after the bridge was sent,",
 			"CLAIMABLE_UNREAD",
 			"Your bridge was sent",
+			false,
 			sessionWith(() => ({ waitClaimable: () => Promise.reject(new Error("node down")) })),
+		],
+		[
+			"a wait for Aztec refused by the deployment check, after the bridge was sent,",
+			"DEPLOYMENT_MISMATCH",
+			"Your bridge was sent",
+			true,
+			sessionWith(() => ({ waitClaimable: () => Promise.reject(new BridgeFailure("DEPLOYMENT_MISMATCH")) })),
 		],
 		[
 			"a record whose step is an error other than a revert",
 			"UNKNOWN",
 			"The bridge stopped",
+			false,
 			sessionWith((session) => ({
 				submit: async (p, a, on, o) => ({ ...(await session.submit(p, a, on, o)), step: { error: "DROPPED" } }),
 			})),
 		],
-	] as const)("%s stops as %s under %s with no next step", async (_branch, code, title, patch) => {
+	] as const)("%s stops as %s under %s with no next step", async (_branch, code, title, afterSend, patch) => {
 		const app = await openBridge(memoryStore(), patch)
 		await submit(app)
 		await expectStop(code, title, null)
+		expect(shown().queryByText(AFTER_SEND) !== null).toBe(afterSend)
+	})
+
+	test("a bridge whose wait for Aztec failed after its send opens again from Balances, reads again and reaches its claim with nothing resent", async () => {
+		let waits = 0
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({
+				waitClaimable: (id, signal) => (waits++ === 0 ? Promise.reject(new Error("node down")) : session.waitClaimable(id, signal)),
+			})),
+		)
+		await submit(app)
+		await expectStop("CLAIMABLE_UNREAD", "Your bridge was sent", null)
+		const sent = app.control.state().sent
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		await app.user.click(within(await screen.findByTestId("bridge-record")).getByRole("button", { name: "Open" }))
+		await landed()
+		act(() => app.control.advance(6))
+		await screen.findByRole("button", { name: "Claim on Aztec" })
+		expect(screen.queryByTestId("bridge-failure")).toBeNull()
+		expect(app.control.state().sent).toEqual(sent)
 	})
 
 	test("a claim reverted for a listed reason shows that reason's sentence", async () => {

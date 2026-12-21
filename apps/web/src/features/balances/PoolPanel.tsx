@@ -266,8 +266,10 @@ function BridgeRecordRow({ record: r, pool }: { record: BridgeRecordView; pool: 
 	const busy = useScreenBusy()
 	const m = bridge.machine
 	const onScreen = m.record?.id === r.id || m.batch?.picks.some((p) => p.record?.id === r.id) === true
+	// A stop of the wait after the send is read again from here: the screen offers nothing that would read it.
+	const reread = m.record?.id === r.id && m.failure?.afterSend === true
 	const open = () => {
-		if (!onScreen) bridge.resume(r, pool.noteOf.get(r.id) ?? null)
+		if (!onScreen || reread) bridge.resume(r, pool.noteOf.get(r.id) ?? null)
 		go("bridge")
 	}
 	return (

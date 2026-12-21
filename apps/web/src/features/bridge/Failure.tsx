@@ -25,6 +25,15 @@ export const TITLES: Partial<Record<UiCode, string>> = {
 	CLAIM_REVERTED: "The claim reverted",
 }
 
+/** Beside a stop that came while following a bridge already sent, unless its own sentence says so. */
+export const AFTER_SEND = "Your bridge was sent on Ethereum before this stop, and nothing more was sent."
+
+const titleOf = (f: Failure): string => TITLES[f.code] ?? (f.afterSend ? "Your bridge was sent" : "The bridge stopped")
+
+function AfterSendLine({ failure }: { failure: Failure }) {
+	return failure.afterSend && failure.code !== "CLAIMABLE_UNREAD" ? <p>{AFTER_SEND}</p> : null
+}
+
 /** The hash of a transaction that went through, its result unread, so the user can look it up. */
 function MinedTx({ code, hash }: { code: UiCode | undefined; hash: string | null | undefined }) {
 	return code === "MINED_UNREAD" && hash ? <p className="mt-1 w-full font-mono text-xs break-all">{hash}</p> : null
@@ -106,7 +115,8 @@ function OneFailure({ failure, actions, resendFacts }: { failure: Failure; actio
 	const check = actions.includes("check")
 	const s = bridge.subject
 	return (
-		<Callout tone="bad" title={TITLES[failure.code] ?? "The bridge stopped"} role="alert">
+		<Callout tone="bad" title={titleOf(failure)} role="alert">
+			<AfterSendLine failure={failure} />
 			<p data-testid="bridge-failure" data-code={failure.code}>
 				{say(failure.code)}
 			</p>

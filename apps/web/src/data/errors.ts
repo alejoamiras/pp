@@ -60,6 +60,7 @@ export type AppCode =
 	| "WALLET_CANNOT_SEND"
 	| "REGISTRATION_REPLACED"
 	| "REGISTRATION_UNREAD"
+	| "REGISTRATION_STALLED"
 	| "CLAIMABLE_UNREAD"
 	| "NOT_SENT"
 	| "PAGE_LOAD_FAILED"
@@ -270,9 +271,11 @@ const MESSAGES: Record<UiCode, string> = {
 	REGISTRATION_REPLACED:
 		"Your wallet replaced the registration with another transaction, so the key this step sets is still unset. Register again when you are ready.",
 	REGISTRATION_UNREAD:
-		"A transaction from this registration mined on Ethereum, but the page could not confirm what the keystore still needs. Check again reads Ethereum again and sends nothing; register again only if it then shows a step to send.",
+		"This registration sent a call that reverted on Ethereum, or that your wallet replaced with another transaction, and the page could not then read what the keystore still needs. The transaction below mined. Check again reads Ethereum again, from its block on, and sends nothing.",
+	REGISTRATION_STALLED:
+		"This registration sent two calls, the last of which reverted on Ethereum or was replaced by your wallet, and the keystore still asks for another, so the page stopped before sending a third. Check again reads Ethereum again, from the last one's block on, and sends nothing.",
 	CLAIMABLE_UNREAD:
-		"Your bridge was sent on Ethereum, but the page could not read whether it can be claimed yet, and it sent nothing more. Refresh in a minute to read it again.",
+		"Your bridge was sent on Ethereum, but the page could not read whether it can be claimed yet, and it sent nothing more. In a minute, open it again from Balances to read it again.",
 	NOT_SENT:
 		"Something failed before the transaction reached your wallet, so nothing was sent. Try again; if it fails the same way, reload the page.",
 	PAGE_LOAD_FAILED: "A part of this page failed to load. Reload the page.",

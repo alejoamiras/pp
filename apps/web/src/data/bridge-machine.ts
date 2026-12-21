@@ -25,6 +25,8 @@ export interface Failure {
 	/** Untrusted text from the chain (a revert reason); it reaches the screen only through `revertCopy`. */
 	reason?: string
 	l1TxHash?: Hash
+	/** The stop came while following a bridge already sent: it offers no send, and its code names only the cause. */
+	afterSend?: true
 }
 
 /** A passed preflight: valid for this recipient and Aztec epoch, from `at` on the injected timer. */

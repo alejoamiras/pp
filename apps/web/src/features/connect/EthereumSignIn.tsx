@@ -10,7 +10,7 @@ export const NETWORK_UNKNOWN = "Your wallet has not said which network it is on 
 
 /** Beside a sign-in failure that came once the wallet signed. */
 export const SIGNED_NOT_OPENED =
-	"Your wallet signed, but that signature only derives your pool keys in this page, so nothing was sent. Signing in again asks your wallet to sign again."
+	"Your wallet answered the sign-in request, and the page sent no transaction. Signing in again asks your wallet to sign again."
 
 /** Signed out, signing, or failed: the chain is checked before the derivation signature is asked for. */
 export function EthereumSignIn() {

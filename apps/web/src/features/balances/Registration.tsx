@@ -33,6 +33,7 @@ const UNCONFIRMED: ReadonlySet<UiCode> = new Set([
 	"TX_UNCONFIRMED",
 	"MINED_UNREAD",
 	"REGISTRATION_UNREAD",
+	"REGISTRATION_STALLED",
 	"RPC_INCONSISTENT",
 	"REVERTED",
 ])
@@ -46,6 +47,11 @@ function RegisterFailed({ failed, quiet, onCheck }: { failed: Failed; quiet: boo
 			{failed.done ? (
 				<p className="text-xs" title={failed.done}>
 					An earlier transaction of this registration mined, and its key was set: {shortHex(failed.done)}.
+				</p>
+			) : null}
+			{failed.earlier ? (
+				<p className="text-xs" title={failed.earlier}>
+					An earlier transaction from this registration mined on Ethereum: {shortHex(failed.earlier)}.
 				</p>
 			) : null}
 			{failed.txHash ? (
@@ -90,10 +96,21 @@ function useRegisterBlock(session: Session, busy: boolean, eth: bigint | undefin
 
 const runKey = (session: Session) => [REGISTRATION_KEY, "run", session.owner]
 
-/** Whether this page registered the owner since it loaded: the run's outcome stays in the mutation cache until a reload. */
-export function useRegisteredHere(session: Session): boolean {
+/** The page's last registration outcome, kept in the mutation cache until a reload. */
+function useLastRun(session: Session): RegisterResult | undefined {
 	const latest = useMutationState({ filters: { mutationKey: runKey(session) }, select: (m) => m.state }).at(-1)
-	return latest?.status === "success" && (latest.data as RegisterResult).ok
+	return latest?.status === "success" ? (latest.data as RegisterResult) : undefined
+}
+
+/** Whether this page registered the owner since it loaded. */
+export function useRegisteredHere(session: Session): boolean {
+	return useLastRun(session)?.ok === true
+}
+
+/** The block the last run's stop named: below it no read can settle that stop's call, so reads of the step go no earlier. */
+function useStepFloor(session: Session): bigint | undefined {
+	const last = useLastRun(session)
+	return last && !last.ok ? last.block : undefined
 }
 
 /**
@@ -103,9 +120,16 @@ export function useRegisteredHere(session: Session): boolean {
 function useRegisterRun(session: Session) {
 	const { source, live, refresh } = useApp()
 	const mutationKey = runKey(session)
+	const after = useStepFloor(session)
 	const run = useMutation({
 		mutationKey,
-		mutationFn: () => registerOwner({ session, live: live.walletContext, chainId: source.deployment.chainId }),
+		mutationFn: () =>
+			registerOwner({
+				session,
+				live: live.walletContext,
+				chainId: source.deployment.chainId,
+				...(after === undefined ? {} : { after }),
+			}),
 		onSettled: () => refresh(),
 		// The outcome outlives every observer until a reload: once registered, the step that observed it is gone.
 		gcTime: Number.POSITIVE_INFINITY,
@@ -118,7 +142,19 @@ function useRegisterRun(session: Session) {
 	return { register: () => run.mutate(), busy, failed }
 }
 
-function RegisterStep({ session, next, onCheck }: { session: Session; next: RegistrationCall["function"]; onCheck(): void }) {
+/** `readFailed`: the code of a read of the step that failed after an earlier one stood; the step shown is that earlier one. */
+function RegisterStep({
+	session,
+	next,
+	readFailed,
+	onCheck,
+}: {
+	session: Session
+	next: RegistrationCall["function"]
+	readFailed: UiCode | null
+	onCheck(): void
+}) {
+	const say = usePageMessage()
 	const { register, busy, failed } = useRegisterRun(session)
 	const refusedAt = failed?.code === "REGISTER_NO_ETH" ? failed.at : undefined
 	// After a refusal for no ETH, only a read from its block on speaks for the balance; an older one may predate it.
@@ -142,6 +178,11 @@ function RegisterStep({ session, next, onCheck }: { session: Session; next: Regi
 					<SwitchNetwork variant="secondary" />
 				</div>
 				{shown ? <RegisterFailed failed={shown} quiet={quiet} onCheck={onCheck} /> : null}
+				{readFailed ? (
+					<p className="text-xs" role="status" data-testid="register-read-failed">
+						Reading your registration again failed. {say(readFailed)}
+					</p>
+				) : null}
 			</div>
 		</Callout>
 	)
@@ -150,10 +191,13 @@ function RegisterStep({ session, next, onCheck }: { session: Session; next: Regi
 /** `children` once the owner is registered; until then, the step that registers it. */
 export function RegistrationGate({ session, children }: { session: Session; children: ReactNode }) {
 	const say = usePageMessage()
-	const step = useQuery({ queryKey: [REGISTRATION_KEY, session.owner], queryFn: () => session.registrationStep() })
+	const floor = useStepFloor(session)
+	// The floor is read at each fetch, not keyed: a new key would drop the step on screen, and the stop beside it.
+	const step = useQuery({ queryKey: [REGISTRATION_KEY, session.owner], queryFn: () => session.registrationStep(floor) })
 	const check = () => void step.refetch()
 	if (step.isPending) return <Callout tone="wait" busy role="status" title="Checking your pool registration…" />
-	if (step.isError)
+	// A read that fails once a step stood keeps that step, and any stop of its run, on screen beside the failure.
+	if (step.data === undefined)
 		return (
 			<Callout tone="bad" title="We could not read your pool registration" role="alert">
 				<p>{say(codeOf(step.error) ?? "RPC_FAILED")}</p>
@@ -163,5 +207,6 @@ export function RegistrationGate({ session, children }: { session: Session; chil
 			</Callout>
 		)
 	if (step.data.status === "registered") return children
-	return <RegisterStep session={session} next={step.data.call.function} onCheck={check} />
+	const readFailed = step.isError ? (codeOf(step.error) ?? "RPC_FAILED") : null
+	return <RegisterStep session={session} next={step.data.call.function} readFailed={readFailed} onCheck={check} />
 }

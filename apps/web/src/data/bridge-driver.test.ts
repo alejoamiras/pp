@@ -1357,18 +1357,21 @@ describe("the bridge driver", () => {
 		expect(h.session.waitClaimable).not.toHaveBeenCalled()
 		for (const step of ["mined", "submitted"] as const) await h.follow({ ...MINED, step })
 		expect(h.events.filter((e) => e.type === "claimable")).toHaveLength(2)
-		// The bridge went out before the wait: a failed read says so and offers no resend; the chain's own answers stay.
-		for (const [err, code, offer] of [
-			[new BridgeFailure("RPC_INCONSISTENT"), "CLAIMABLE_UNREAD", "none"],
-			[new BridgeFailure("RPC_FAILED"), "CLAIMABLE_UNREAD", "none"],
-			[new Error("socket closed"), "CLAIMABLE_UNREAD", "none"],
-			[new BridgeFailure("NOT_CLAIMABLE"), "NOT_CLAIMABLE", "none"],
+		// The bridge went out before the wait: no stop of it offers a resend, a failed read says it is unread, any other
+		// answer keeps its cause, and each stands at the record's own step.
+		for (const [err, code, step] of [
+			[new BridgeFailure("RPC_INCONSISTENT"), "CLAIMABLE_UNREAD", "mined"],
+			[new BridgeFailure("RPC_FAILED"), "CLAIMABLE_UNREAD", "submitted"],
+			[new Error("socket closed"), "CLAIMABLE_UNREAD", "mined"],
+			[new BridgeFailure("NOT_CLAIMABLE"), "NOT_CLAIMABLE", "mined"],
+			[new BridgeFailure("DEPLOYMENT_MISMATCH"), "DEPLOYMENT_MISMATCH", "mined"],
+			[new BridgeFailure("CHAIN_MISMATCH"), "CHAIN_MISMATCH", "submitted"],
 		] as const) {
 			h.session.waitClaimable = async () => {
 				throw err
 			}
-			await h.follow(MINED)
-			expect(h.machine().failure).toMatchObject({ code, offer })
+			await h.follow({ ...MINED, step })
+			expect(h.machine().failure).toStrictEqual({ code, during: step, offer: "none", afterSend: true })
 		}
 		let ready = () => {}
 		const claimable = new Promise<void>((r) => (ready = r))

@@ -692,11 +692,11 @@ async function follow(st: State, record: BridgeRecordView, dispatch: Dispatch, s
 		await st.deps.session.waitClaimable(record.id, signal)
 		if (!signal.aborted) dispatch({ type: "claimable" })
 	} catch (err) {
-		if (!signal.aborted) dispatch(failure(waitFailure(err), "mined"))
+		if (!signal.aborted) dispatch(failure(waitFailure(err), record.step, { offer: "none", afterSend: true }))
 	}
 }
 
-/** The bridge went out before the wait, so a read that failed during it says so; the chain's own answers stand. */
+/** A read that failed during the wait is the wait's own stop; any other answer keeps its cause beside the sent bridge. */
 function waitFailure(err: unknown): UiCode {
 	const code = codeOf(err)
 	return code === null || code === "RPC_FAILED" || code === "RPC_INCONSISTENT" ? "CLAIMABLE_UNREAD" : code

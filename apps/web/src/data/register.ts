@@ -10,14 +10,22 @@ import type { Session } from "./ports"
 import { bindOwnerSend, type SendContext } from "./sends"
 import type { RegistrationCall, RegistrationStep } from "./stack-types"
 
-/** `done`: a call of this run that mined and set its key before the run stopped; `at`: the block a no-ETH refusal read none at. */
-export type RegisterResult = { ok: true } | { ok: false; code: UiCode; txHash?: Hash; done?: Hash; at?: bigint }
+/**
+ * `done`: a call of this run that mined and set its key before the run stopped; `earlier`: the last call of this run
+ * that mined, when the stop names it neither as its own transaction nor as `done`; `block`: the receipt block of the
+ * call an unread stop names, below which no read can settle it; `at`: the block a no-ETH refusal read none at.
+ */
+export type RegisterResult =
+	| { ok: true }
+	| { ok: false; code: UiCode; txHash?: Hash; done?: Hash; earlier?: Hash; block?: bigint; at?: bigint }
 
 export interface RegisterDeps {
 	session: Pick<Session, "owner" | "registrationStep" | "sendRegistration" | "registrationReceipt" | "ethBalance">
 	/** `owner` is the signed-in owner, `null` once its session closes. */
 	live: () => SendContext & { readonly owner: Address | null }
 	chainId: number
+	/** A previous stop's `block`: the run's first read goes no earlier. */
+	after?: bigint
 }
 
 type Mined = { fn: RegistrationCall["function"]; hash: Hash; reverted: boolean; replaced: boolean; block: bigint }
@@ -67,7 +75,7 @@ export async function registerOwner(d: RegisterDeps): Promise<RegisterResult> {
 	const run = progress()
 	let last: Mined | undefined
 	for (let calls = 0; ; calls++) {
-		const step = await readStep(d, last)
+		const step = await readStep(d, last, d.after)
 		if ("ok" in step) return run.failed(step)
 		if (step.status === "registered") return { ok: true }
 		const stop = stopBefore(step.call, last, calls)
@@ -89,15 +97,20 @@ export async function registerOwner(d: RegisterDeps): Promise<RegisterResult> {
  */
 function progress() {
 	let done: Hash | undefined
+	let latest: Hash | undefined
 	return {
 		mined(m: Mined) {
+			latest = m.hash
 			if (!m.reverted && !m.replaced) done ??= m.hash
 		},
 		// What a replacement under another hash did shows only once the next step has moved on.
 		movedPast(last: Mined | undefined) {
 			if (last && !last.reverted) done ??= last.hash
 		},
-		failed: (f: Failed): Failed => (done && done !== f.txHash ? { ...f, done } : f),
+		failed(f: Failed): Failed {
+			const named = { ...f, ...(done && done !== f.txHash ? { done } : {}) }
+			return latest && latest !== f.txHash && latest !== done ? { ...named, earlier: latest } : named
+		},
 	}
 }
 
@@ -113,16 +126,19 @@ const READ_FAILED: ReadonlySet<UiCode> = new Set(["RPC_FAILED", "RPC_INCONSISTEN
 /** This run's own call went through as sent: neither reverted nor replaced. */
 const succeeded = (m: Mined | undefined): m is Mined => m !== undefined && !m.reverted && !m.replaced
 
-/** What a call of this run left unread: its success, or a revert or replacement whose effect the read did not settle. */
-const unread = (last: Mined): Failed => ({ ok: false, code: succeeded(last) ? "MINED_UNREAD" : "REGISTRATION_UNREAD", txHash: last.hash })
+/** A stop naming `last` as unread: no read at or past its block has settled what it did. */
+const unread = (last: Mined, code: UiCode): Failed => ({ ok: false, code, txHash: last.hash, block: last.block })
 
-/** The next step, read no earlier than `last`'s block; a read that fails once a call of this run mined names that call as unread. */
-async function readStep(d: RegisterDeps, last: Mined | undefined): Promise<RegistrationStep | Failed> {
+/**
+ * The next step, read no earlier than `last`'s block, or than `floor` before any call; a read that fails once a call of
+ * this run mined names that call as unread.
+ */
+async function readStep(d: RegisterDeps, last: Mined | undefined, floor: bigint | undefined): Promise<RegistrationStep | Failed> {
 	try {
-		return await d.session.registrationStep(last?.block)
+		return await d.session.registrationStep(last?.block ?? floor)
 	} catch (err) {
 		const code = codeOf(err)
-		if ((code === null || READ_FAILED.has(code)) && last) return unread(last)
+		if ((code === null || READ_FAILED.has(code)) && last) return unread(last, succeeded(last) ? "MINED_UNREAD" : "REGISTRATION_UNREAD")
 		return { ok: false, code: code ?? "RPC_FAILED" }
 	}
 }
@@ -135,6 +151,7 @@ function stopBefore(next: RegistrationCall, last: Mined | undefined, calls: numb
 	if (!last || (last.fn !== next.function && calls < MAX_CALLS)) return null
 	if (last.fn === next.function && last.replaced) return { ok: false, code: "REGISTRATION_REPLACED", txHash: last.hash }
 	if (last.fn === next.function && last.reverted) return { ok: false, code: "REVERTED", txHash: last.hash }
-	// The chain still asks after this run's calls mined: what is missing is a read that settles them, not a send.
-	return unread(last)
+	// The chain still asks after this run's own call succeeded: what is missing is the read, not the send. After a revert
+	// or a replacement it asks for a third call, which the run never sends.
+	return unread(last, succeeded(last) ? "MINED_UNREAD" : "REGISTRATION_STALLED")
 }
