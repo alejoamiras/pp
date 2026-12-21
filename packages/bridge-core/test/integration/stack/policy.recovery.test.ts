@@ -101,6 +101,7 @@ describe("the policy signer's recovery, out of process", () => {
 	// wallet or page in this repository builds an exit for a restored account.
 	it("TR1 a wallet restored from keys alone rediscovers its notes under the discovery pin, each kept only on its S1 from the node; with the notes the harness reads from it, it ragequits and settles", async ({
 		onTestFinished,
+		signal,
 	}) => {
 		await k.timed("TR1", async () => {
 			const signer = await kept(policySigner(k.m))
@@ -121,10 +122,13 @@ describe("the policy signer's recovery, out of process", () => {
 				]),
 			)
 
+			// A body Vitest abandoned at its timeout opens no device: one opened after the finish hooks ran would never stop.
+			signal.throwIfAborted()
 			const opening = device(k.m, "policy-recovery-restored")
 			// Registered before the first await, so a timeout while it opens still stops it once it is up.
 			onTestFinished(async () => (await opening.catch(() => undefined))?.stop())
 			const restored = await opening
+			signal.throwIfAborted()
 			const again = await account(restored, holder.secret)
 			expect(again.address.equals(holder.address)).toBe(true)
 			const { link } = await linkOn(k)
