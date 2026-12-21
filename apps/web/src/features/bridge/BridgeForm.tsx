@@ -10,7 +10,7 @@ import type { Bridgeable } from "../../data/bridge-driver"
 import type { BridgeMachine } from "../../data/bridge-machine"
 import { offersExits, offersLabelSpends } from "../../data/capabilities"
 import { chainName } from "../../data/chain"
-import { codeOf, messageOf, type UiCode } from "../../data/errors"
+import { codeOf, messageOf, pageMessageOf, type UiCode } from "../../data/errors"
 import { bridgeView } from "../../data/model"
 import { inputPrompt, parseAmount } from "../../data/parse"
 import { ActionButton, Amount, Bone, Callout, Facts, Field, LabelChip, plainAmount, shortHex } from "../../ui"
@@ -120,7 +120,8 @@ function useFormGate() {
 	const claim = refusal("claim")
 	const sender = senderOf(now, source.l1.demo?.address)
 	const signer = signerReason(useSignerVerdict().verdict)
-	const block = signer ?? (claim !== null ? messageOf(claim) : submitBlock(now, sender, m, source.deployment.chainId, recipient))
+	const block =
+		signer ?? (claim !== null ? pageMessageOf(claim, page) : submitBlock(now, sender, m, source.deployment.chainId, recipient))
 	return { m, now, sender, block, recipient, actions: bridge.screen.actions, lastNotice: bridgeView(m, page).log.at(-1) }
 }
 

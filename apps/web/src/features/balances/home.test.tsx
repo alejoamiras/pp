@@ -3,7 +3,8 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { withRoot } from "../../test-utils/record"
 import type { PoolNoteView } from "../../data/stack-types"
-import { AllowListError, BridgeFailure, messageOf } from "../../data/errors"
+import { pageOffers } from "../../data/capabilities"
+import { AllowListError, BridgeFailure, messageOf, pageMessageOf } from "../../data/errors"
 import { LABELS } from "../../data/fixtures/seed"
 import { clickSignIn, connectAztec, labelRow, noteRow, publicNoteRow, renderApp, signIn } from "../../test-utils/app"
 import { PUBLIC_NOTES_LINE } from "./PublicNotes"
@@ -168,7 +169,7 @@ describe("home", () => {
 		expect(exits.length).toBeGreaterThanOrEqual(4)
 		for (const button of exits) {
 			expect(isDisabled(button)).toBe(true)
-			expect(reasonOf(button)).toBe(messageOf("EXITS_UNAVAILABLE"))
+			expect(reasonOf(button)).toBe(pageMessageOf("EXITS_UNAVAILABLE", pageOffers(app.source.deployment)))
 		}
 		for (const name of ["Send from this label", "Unshield"])
 			expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name }))).toBe(false)
@@ -199,12 +200,12 @@ describe("home", () => {
 	})
 
 	// Fails if a page that offers no exit describes leaving, ragequit or a withdrawal as something it does, or if a page
-	// that offers exits loses those words.
+	// that offers exits loses those words; a pin that refuses the withdrawals still offers the ragequit.
 	test.each([
-		{ build: "exits", b: {}, exits: true },
-		{ build: "no exit co-signer", b: { noExitCosigner: true as const }, exits: false },
-		{ build: "a pin that refuses exits", b: { pin: PIN_POLICY }, exits: false },
-	])("a page with $build describes leaving only where it offers it", async ({ b, exits }) => {
+		{ build: "exits", b: {}, exits: true, ragequit: true },
+		{ build: "no exit co-signer", b: { noExitCosigner: true as const }, exits: false, ragequit: false },
+		{ build: "a pin that refuses the withdrawals", b: { pin: PIN_POLICY }, exits: false, ragequit: true },
+	])("a page with $build describes leaving only where it offers it", async ({ b, exits, ragequit }) => {
 		const app = renderApp({ build: b })
 		const page = () => document.body.textContent ?? ""
 		screen.getByText(
@@ -218,12 +219,12 @@ describe("home", () => {
 		await waitFor(() => screen.getByTestId("public-row"))
 		await waitFor(() => screen.getByText(/^Usable on Aztec/))
 		const leaving = [
-			/Ragequit is public/,
 			/Withdraw to Ethereum does not show the label/,
 			/Withdrawing from here shows no label/,
 			/protected exit to Ethereum/,
 		]
 		for (const words of leaving) expect(words.test(page()), String(words)).toBe(exits)
+		expect(/Ragequit is public/.test(page())).toBe(ragequit)
 		const shield = () => within(screen.getByTestId("public-row")).getByRole<HTMLButtonElement>("button", { name: "Shield" })
 		await waitFor(() => expect(shield().disabled).toBe(false))
 		await app.user.click(shield())
@@ -493,6 +494,23 @@ describe("home", () => {
 		act(() => app.control.advance(1))
 		await waitFor(() => expect(screen.queryByTestId("signer-stop")).toBeNull())
 		await waitFor(() => expect(buttons().map(isDisabled)).toEqual([false, false]))
+	})
+
+	// Fails if the signer's verdict leaves Leave to Ethereum open, which only the enclave signer's S1 lets out, or keeps it
+	// closed once a check passes.
+	test("the signer's verdict closes Leave to Ethereum with its reason, and a passing check reopens it", async () => {
+		const app = renderApp({ build: { signer: true } })
+		await connectAztec(app.user)
+		const leave = () => labelRow(LABELS.active).getByRole("button", { name: /Leave to Ethereum/ })
+		await waitFor(() => expect(isDisabled(leave())).toBe(false))
+		app.control.failSigner("SIGNER_UNTRUSTED")
+		await act(async () => app.source.signer?.check())
+		await waitFor(() =>
+			expect(reasonOf(leave())).toBe("The bridge's enclave signer runs code, a build or a key this app does not trust."),
+		)
+		app.control.failSigner(null)
+		await act(async () => app.source.signer?.check())
+		await waitFor(() => expect(isDisabled(leave())).toBe(false))
 	})
 
 	test.each([

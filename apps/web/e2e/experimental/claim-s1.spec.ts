@@ -22,7 +22,7 @@ import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
 import { s1Signer } from "@pp/tee-policy/s1"
 import { DEV_ENCLAVE_KEY } from "@pp/tee-signer"
 import { privateKeyToAccount } from "viem/accounts"
-import { messageOf } from "../../src/data/errors"
+import { pageMessageOf } from "../../src/data/errors"
 import { formatAmount, plainAmount } from "../../src/ui/format"
 import { approvedNote, seededStack } from "../stack"
 import { amountOf, connectWallet, inWallet, openForm, signInToPool, submitted, watchPage } from "../support"
@@ -127,7 +127,9 @@ test("claims a bridged note with an S1 the page sealed to the stack's enclave si
 	] as const) {
 		const button = row.getByRole("button", { name })
 		await expect(button, name).toBeDisabled()
-		await expect(button, name).toHaveAccessibleDescription(messageOf(code))
+		await expect(button, name).toHaveAccessibleDescription(
+			pageMessageOf(code, { exits: false, ragequit: true, sends: false, requests: false }),
+		)
 	}
 	expect(await submitted(frame)).toHaveLength(1)
 	await watch.clean()

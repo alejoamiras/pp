@@ -75,6 +75,7 @@ import { type DelegatingProver, delegatingProver, spawnWorker } from "./prover"
 // The exits run over the same bridge-core, whose SponsoredFPC artifact the build lets only this chunk carry.
 // Through this chunk, so the sealer, and the fee payer's artifact it reaches, stay in the chunk a session loads.
 export { claimSealerFor } from "#claim-s1"
+export { ragequitS1For } from "#ragequit-s1"
 export { exitClient, stackExits } from "./exits"
 export { stackWithdraw } from "./withdraw"
 

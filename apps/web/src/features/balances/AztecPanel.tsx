@@ -1,7 +1,7 @@
-import { useApp } from "../../app/context"
+import { useApp, usePageMessage } from "../../app/context"
 import { useAllowList, useAllowListProgress, useBalances, useBalancesCut, usePublicBalance } from "../../app/queries"
 import type { AztecAddress } from "../../data/stack-types"
-import { isPinFailure, messageOf } from "../../data/errors"
+import { isPinFailure } from "../../data/errors"
 import { listPost } from "../../data/list-post"
 import { accountName } from "../../data/wallet/types"
 import { chainAge, REPOSTED_ON_CHANGE } from "../../data/model"
@@ -97,6 +97,7 @@ function AllowListLine() {
 
 function PrivateBalances({ account, onAction }: { account: AztecAddress; onAction(a: HomeAction): void }) {
 	const { source, aztec, refusal, refresh } = useApp()
+	const say = usePageMessage()
 	const refused = refusal("balances")
 	const balances = useBalances(aztec, account, refused === null)
 	const cut = useBalancesCut(aztec, account, refused === null)
@@ -108,7 +109,7 @@ function PrivateBalances({ account, onAction }: { account: AztecAddress; onActio
 	if (refused)
 		return (
 			<Callout tone="attn" title="Your balances are hidden from this page">
-				{refused === "NOT_GRANTED" ? PARTIAL_GRANT : messageOf(refused)}
+				{refused === "NOT_GRANTED" ? PARTIAL_GRANT : say(refused)}
 			</Callout>
 		)
 	if (balances.isPending)

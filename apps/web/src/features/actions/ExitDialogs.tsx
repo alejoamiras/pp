@@ -8,6 +8,7 @@ import { BridgeFailure, codeOf } from "../../data/errors"
 import { changesOf } from "../../data/pending"
 import type { AztecSendHooks, LabelBalance } from "../../data/ports"
 import { ActionButton, Callout, Choices, type Fact, Facts, LabelChip, plainAmount } from "../../ui"
+import { SignerStop } from "../bridge/SignerStop"
 import {
 	ActionShell,
 	AmountField,
@@ -175,6 +176,7 @@ export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 			<Callout tone="attn" title="This exit is public">
 				{PUBLIC_LABEL}
 			</Callout>
+			<SignerStop />
 			<PublicWithdrawWarning account={account} />
 			<LabelWithdrawWarning />
 			{review ? (

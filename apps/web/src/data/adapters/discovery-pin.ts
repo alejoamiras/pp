@@ -11,12 +11,11 @@ export const PIN_POLICY: PinPolicy | undefined = {
 	marker: DISCOVERY_PIN_SENTINEL,
 	functions: ["store_discovery_pin", "discovery_pin"],
 	refused: {
-		// The build's enclave registry holds only the policy signer, which co-signs no exit yet: an exit would fail at
-		// settle, after its send. Lifted once the exit co-signer is the enclave's.
+		// Only the ragequit goes out through the enclave on this build (`#ragequit-s1`), and its wallet refuses to send any
+		// other hub exit.
 		exitPublic: "EXITS_UNAVAILABLE",
 		exitPrivate: "EXITS_UNAVAILABLE",
 		exitPrivatePair: "EXITS_UNAVAILABLE",
-		ragequit: "EXITS_UNAVAILABLE",
 		// Each makes protected notes in a transaction that publishes no S1, which a pinned wallet never stores.
 		transferPrivate: "UNSIGNED_OUTPUTS",
 		transferLabels: "UNSIGNED_OUTPUTS",

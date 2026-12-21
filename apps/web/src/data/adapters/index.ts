@@ -150,6 +150,20 @@ const loadExits = loadOnce(
 		}),
 )
 
+/**
+ * The ragequit where claims publish an S1: the wallet builds and seals it, and it goes through the claims sealer's
+ * signer check, verdict and front (`#ragequit-s1`). Every other build's goes out through the exits.
+ */
+const loadSealedRagequit = loadOnce(
+	(): Promise<AztecPort["ragequit"]> =>
+		Promise.all([sessionChunk(), loadAztec(), loadSealer()]).then(([m, side, sealer]) => {
+			const notes: AztecPort["notesByLabel"] = (owner, label) => side.port.notesByLabel(owner, label)
+			const ragequit = m.ragequitS1For(manifest, { sealer, aztec: side.deps, targets: deployment, notes, reads: l1.reads })
+			if (ragequit === undefined) throw new Error("a build whose claims publish an S1 bundled no ragequit for it")
+			return ragequit
+		}),
+)
+
 type SendSide = Pick<AztecPort, "transferPrivate" | "transferBatch" | "unshield" | "unshieldBatch" | "shield" | "unshieldPublicNotes">
 const loadSends = loadOnce(
 	(): Promise<SendSide> =>
@@ -201,7 +215,8 @@ const aztec: AztecPort = {
 		return (await loadSends()).unshieldBatch(from, { sends: rows }, on)
 	},
 	shield: async (from, a, on) => (await loadSends()).shield(from, a, on),
-	ragequit: async (from, a, on) => (await loadExits()).exits.ragequit(from, a, on),
+	ragequit: async (from, a, on) =>
+		claimsPublishS1 ? (await loadSealedRagequit())(from, a, on) : (await loadExits()).exits.ragequit(from, a, on),
 	exitPublic: async (from, a, on) => (await loadExits()).withdraw.exitPublic(from, a, on),
 	exitPrivate: async (from, a, on) => (await loadExits()).withdraw.exitPrivate(from, a, on),
 	exitPrivateBatch: async (from, { payee, sends }, on) => {

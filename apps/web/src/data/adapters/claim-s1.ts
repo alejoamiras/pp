@@ -22,6 +22,7 @@ import { bridgeNode } from "@pp/bridge-core/node-transport"
 import { httpSigner, PolicySignerRefused, type SignerTransport, SignerUnreachable, signerAddress } from "@pp/bridge-core/policy-signer"
 import { readTeePin, type TeePinRefusal, teePinInputOf } from "@pp/bridge-core/tee-pin"
 import {
+	type AnchorNode,
 	type ClaimsWithS1Input,
 	claimsAnchor,
 	claimsWithS1,
@@ -32,7 +33,7 @@ import {
 	validityLinkOf,
 	withS1Anchor,
 } from "@pp/bridge-core/validity-request"
-import type { PublicClient } from "viem"
+import type { Address, PublicClient } from "viem"
 import type { StackManifestJson } from "../../build/target"
 import { BridgeFailure, type ClaimS1Code, codeOf, jsonString, type UiCode } from "../errors"
 import type { Timer } from "../ports"
@@ -94,6 +95,32 @@ export interface ClaimSealer {
 	readonly watch: SignerWatch
 }
 
+/** The claims sealer, and what a ragequit the wallet seals shares with its claims. */
+export interface EnclaveSealer extends ClaimSealer {
+	readonly enclave: SealerEnclave
+}
+
+/** The claims sealer's parts a ragequit the wallet seals (`#ragequit-s1`) goes through. */
+export interface SealerEnclave {
+	/**
+	 * The enclave's L1 address, from the page's one signer check, the one `ready` runs.
+	 * @throws as `ready`
+	 */
+	tee(): Promise<Address>
+	/**
+	 * The link every validity request of the deployment carries, read once as the claims' is.
+	 * @throws BridgeFailure `RPC_INCONSISTENT` or `DEPLOYMENT_MISMATCH` when it does not derive; any other failure as it is
+	 */
+	link(): Promise<ValidityLink>
+	/**
+	 * One signing step: the signer's front, whose request takes the verdict writer as it reaches the signer, and
+	 * `failed`, which hands that writer the step's failure, as a seal's signing step does.
+	 */
+	signing(): { signer: SignerTransport; failed(err: unknown): void }
+	/** The node the claims' anchors are read from. */
+	readonly node: AnchorNode
+}
+
 /** Tests replace the node, the signer's front, the pin read, bridge-core's steps and the check's deadline timer. */
 export type SealerSeams = {
 	timer?: Timer
@@ -140,12 +167,15 @@ function validityCode(code: ValidityRequestFailure): UiCode {
 }
 
 /** A sealing failure as the page names it: a coded one as it is, and any other as `NOT_SENT`, since none is sent. */
-function asSealFailure(err: unknown): unknown {
+export function asSealFailure(err: unknown): unknown {
 	if (err instanceof SignerUnreachable) return new BridgeFailure("SIGNER_UNREACHABLE")
 	if (err instanceof PolicySignerRefused) return new BridgeFailure(SIGNER_CODES.get(err.code) ?? "SIGNER_REFUSED")
 	if (err instanceof ValidityRequestError) return new BridgeFailure(validityCode(err.code))
 	return codeOf(err) === null ? new BridgeFailure("NOT_SENT") : err
 }
+
+/** `p`, its failure named as `asSealFailure` names it. */
+const asSealing = <T>(p: Promise<T>): Promise<T> => p.catch((err: unknown) => Promise.reject(asSealFailure(err)))
 
 /** A failed read of the pin's link as the page names it: one that did not derive by its code, any other as it is. */
 const asLinkFailure = (err: unknown): unknown => (err instanceof ValidityRequestError ? new BridgeFailure(validityCode(err.code)) : err)
@@ -172,8 +202,21 @@ export async function staleAnchor(err: unknown, kind: WalletKind): Promise<Bridg
 
 type Prepared = { seed: Fr; anchor: Anchor }
 
+/**
+ * One signing step over `signer`: the verdict writer is taken as its request reaches the signer, not while it is built,
+ * since a check that passes meanwhile is older than it; `failed` hands that writer the step's failure.
+ */
+function signingStep(signer: SignerTransport, observer: () => (err: unknown) => void): ReturnType<SealerEnclave["signing"]> {
+	let observe: ((err: unknown) => void) | undefined
+	const step: SignerTransport = (payload) => {
+		observe = observer()
+		return signer(payload)
+	}
+	return { signer: step, failed: (err) => observe?.(err) }
+}
+
 /** The page's sealer, for the build's manifest as its target carries it; `undefined` when it names no signer. */
-export const claimSealerFor = (json: StackManifestJson, reads: Pick<PublicClient, "readContract">): ClaimSealer | undefined =>
+export const claimSealerFor = (json: StackManifestJson, reads: Pick<PublicClient, "readContract">): EnclaveSealer | undefined =>
 	json.bridge.signer ? claimSealer(parseStackManifest(json), reads) : undefined
 
 /**
@@ -181,7 +224,7 @@ export const claimSealerFor = (json: StackManifestJson, reads: Pick<PublicClient
  * The rollup's endpoints and the request's link are read once, again after a failed read; the enclave key is read for
  * each seal, so a key the registry rotated is never used.
  */
-export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readContract">, o: SealerSeams = {}): ClaimSealer | undefined {
+export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readContract">, o: SealerSeams = {}): EnclaveSealer | undefined {
 	const url = m.bridge?.signer?.url
 	if (url === undefined) return undefined
 	if (m.bridge === undefined) throw new Error(`${CLAIM_S1_SENTINEL}: the manifest names a signer and no bridge`)
@@ -198,12 +241,13 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 	async function readKey() {
 		const input = teePinInputOf(m, await endpoints())
 		if (input === undefined) throw new BridgeFailure("SIGNER_UNPINNED")
-		const key = await (o.readPin ?? readTeePin)(input, await signerAddress(signer))
+		const tee = await signerAddress(signer)
+		const key = await (o.readPin ?? readTeePin)(input, tee)
 		if (!key.ok) throw new BridgeFailure(PIN_CODES[key.refusal])
-		return key.encKey
+		return { tee, encKey: key.encKey }
 	}
 	const {
-		run: encKey,
+		run: checked,
 		watch,
 		observer,
 	} = signerCheck(readKey, {
@@ -232,27 +276,22 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 	async function seal(c: ClaimToSeal): Promise<ExecutionPayload> {
 		const id = claimKey(c.recipient, c.receipts)
 		const prepared = kept.get(id) ?? prepare(id, c.receipts)
-		const [l, drafts, key, { seed, anchor }] = await Promise.all([
+		const [l, drafts, { encKey }, { seed, anchor }] = await Promise.all([
 			link(),
 			Promise.all(c.receipts.map((r) => c.client.claimInput(c.session, r))),
-			encKey(),
+			checked(),
 			prepared,
 		])
 		const claims = withOneOutputSeed(c.claims, token, seed)
 		const recipient = SdkAddress.fromStringUnsafe(c.recipient)
-		// Taken as each request reaches the signer, not while it is built: a check that passes meanwhile is older than it.
-		let observe: ((err: unknown) => void) | undefined
-		const signing: SignerTransport = (payload) => {
-			observe = observer()
-			return signer(payload)
-		}
+		const step = signingStep(signer, observer)
 		try {
 			return await publish({
 				node,
 				reader: reads,
 				link: l,
-				signer: signing,
-				encKey: key,
+				signer: step.signer,
+				encKey,
 				token,
 				claims,
 				drafts,
@@ -264,25 +303,24 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 			// The node no longer holds the claims' messages at the anchor: the chain moved past it, and no wallet can prove it.
 			if (err instanceof ValidityRequestError && err.code === "MESSAGE_NOT_IN_ANCHOR") forget(id, prepared)
 			// A signer gone, or signing with a key the registry does not hold, refuses every claim, not this one only.
-			observe?.(err)
+			step.failed(err)
 			throw err
 		}
 	}
 
+	const pinLink = () => link().catch((err: unknown) => Promise.reject(asLinkFailure(err)))
 	return {
-		ready: () =>
-			encKey().then(
-				() => undefined,
-				(err: unknown) => Promise.reject(asSealFailure(err)),
-			),
-		seal: (c) => seal(c).catch((err: unknown) => Promise.reject(asSealFailure(err))),
+		ready: () => asSealing(checked()).then(() => undefined),
+		seal: (c) => asSealing(seal(c)),
 		landed: (recipient, receipts) => kept.delete(claimKey(recipient, receipts)),
 		unsent: staleAnchor,
 		watch,
-		pinner: () =>
-			link().then(
-				(l) => (wallet: DiscoveryPinWallet) => pinDiscovery(wallet, token, l.core),
-				(err: unknown) => Promise.reject(asLinkFailure(err)),
-			),
+		pinner: () => pinLink().then((l) => (wallet: DiscoveryPinWallet) => pinDiscovery(wallet, token, l.core)),
+		enclave: {
+			tee: () => asSealing(checked()).then((k) => k.tee),
+			link: pinLink,
+			signing: () => signingStep(signer, observer),
+			node,
+		},
 	}
 }

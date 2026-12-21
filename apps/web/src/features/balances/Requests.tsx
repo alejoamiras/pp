@@ -1,7 +1,7 @@
 import { useApp } from "../../app/context"
 import { useRequestCodes, useRequestStatus } from "../../app/queries"
 import { pageOffers } from "../../data/capabilities"
-import { codeOf, messageOf, pageMessageOf } from "../../data/errors"
+import { codeOf, pageMessageOf } from "../../data/errors"
 import { formatRequestCode, type OpenedRequest } from "../../data/request-code"
 import type { AztecAddress } from "../../data/stack-types"
 import { ActionButton, Amount, Callout, CopyButton, EmptyState, Loading, labelHex, SkeletonRow, StateBadge, shortHex } from "../../ui"
@@ -52,7 +52,7 @@ export function Requests({ account }: { account: AztecAddress }) {
 	if (refused)
 		return (
 			<Callout tone="attn" title="Your requests are hidden from this page">
-				{refused === "NOT_GRANTED" ? NOT_GRANTED : messageOf(refused)}
+				{refused === "NOT_GRANTED" ? NOT_GRANTED : pageMessageOf(refused, pageOffers(source.deployment))}
 			</Callout>
 		)
 	if (codes.isPending)

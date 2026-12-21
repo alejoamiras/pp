@@ -1,5 +1,5 @@
 import { type Answered, type AnswersAt, useAnsweredSince } from "../../app/answers"
-import { useApp } from "../../app/context"
+import { useApp, usePageMessage } from "../../app/context"
 import {
 	ALLOW_LIST_KEY,
 	balancesKey,
@@ -11,7 +11,6 @@ import {
 	useLabelsNotes,
 } from "../../app/queries"
 import { spendCap } from "../../data/chunks"
-import { messageOf } from "../../data/errors"
 import { type LabelView, labelOpen, listFailureView } from "../../data/labels"
 import type { LabelBalance } from "../../data/ports"
 import type { LabelFunds } from "../../data/send-plan"
@@ -67,6 +66,7 @@ const answered = (a: Answered | undefined): boolean => a !== undefined && (a.dat
  */
 export function useSendFunds(account: AztecAddress, at: AnswersAt | null = null, action: FundsFor = "transferPrivate"): SendFunds {
 	const { source, aztec, refusal } = useApp()
+	const say = usePageMessage()
 	const refused = refusal("balances") ?? refusal("notes")
 	const balances = useBalances(aztec, account, refused === null)
 	const listed = refused === null && !balances.isError ? (balances.data ?? []) : []
@@ -99,7 +99,7 @@ export function useSendFunds(account: AztecAddress, at: AnswersAt | null = null,
 		listed.map((b) => b.label),
 		payable,
 	)
-	if (refused !== null) return { ready: false, status: messageOf(refused), paused: false, failed: true }
+	if (refused !== null) return { ready: false, status: say(refused), paused: false, failed: true }
 	if (balances.isError) return { ready: false, status: "We could not read your private balances.", paused: false, failed: true }
 	const paused = [balances, allow, ...checks, ...notes].some((q) => q.isPaused)
 	const fresh =
