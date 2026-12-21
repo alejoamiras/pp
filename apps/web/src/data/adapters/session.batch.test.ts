@@ -190,7 +190,7 @@ describe("the stack session's batches", () => {
 		const outcomes = await r.batch.submit([p7, p8], [a7, a8], hooks)
 		expect(outcomes.map((o) => [o.note, o.outcome, "code" in o ? o.code : null, "record" in o ? o.record?.id : null])).toEqual([
 			[8n, "open", "REVERTED", "r2"],
-			[7n, "uncertain", "RPC_INCONSISTENT", null],
+			[7n, "uncertain", "MINED_UNREAD", null],
 		])
 		await expect(r.batch.submit([p7, p8], [a7, a8], hooks), "each proof spends once").rejects.toMatchObject({ code: "SPEND_MISMATCH" })
 		expect(r.client.submitBatch).toHaveBeenCalledTimes(1)

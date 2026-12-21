@@ -80,6 +80,12 @@ describe("resolveNullifier", () => {
 		expect(await resolveNullifier(client({ head: 200n }).c, D, INTENT, false)).toEqual({ kind: "open" })
 	})
 
+	it("refuses a log with no transaction hash as an inconsistent answer: no receipt may lack one", async () => {
+		const log = { ...(await bridgedLog(150n, INTENT.secretHash)), transactionHash: null }
+		const { c } = client({ head: 200n, log: log as unknown as Awaited<ReturnType<typeof bridgedLog>> })
+		await expect(resolveNullifier(c, D, INTENT, true)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+	})
+
 	it("ignores a removed log, and splits a scan one block past a window without overlap", async () => {
 		const removed = { ...(await bridgedLog(150n, INTENT.secretHash)), removed: true }
 		expect(await resolveNullifier(client({ head: 200n, log: removed }).c, D, INTENT, false)).toEqual({ kind: "open" })

@@ -2,7 +2,17 @@ import type { Account, Hash, Hex, WalletClient } from "viem"
 import { isAddressEqual } from "viem"
 import { BridgeClientError } from "./errors"
 import { exitState, settledAllAt, settledAt } from "./exits"
-import { type Cosign, cosignAll, type ExitContext, type ExitProof, exitReads, settleData, settlingAccount, walletSend } from "./exits-chain"
+import {
+	type Cosign,
+	cosignAll,
+	type ExitContext,
+	type ExitProof,
+	exitReads,
+	namedReceipt,
+	settleData,
+	settlingAccount,
+	walletSend,
+} from "./exits-chain"
 import { MAX_SETTLES, settleBatchCall } from "./multicall"
 import type { ExitTicket } from "./types"
 
@@ -109,7 +119,7 @@ async function passing(c: ExitContext, account: Account, live: readonly Live[], 
  * paid, never one unpaid.
  */
 async function readOutcomes(c: ExitContext, sent: readonly Live[], hash: Hash, outcomes: SettleOutcome[]): Promise<void> {
-	const receipt = await c.reader.waitForTransactionReceipt({ hash, timeout: c.timing.receiptTimeoutMs }).catch(() => null)
+	const receipt = await namedReceipt(c, hash)
 	const at = receipt ? { number: receipt.blockNumber, hash: receipt.blockHash } : null
 	const tickets = sent.map((x) => x.t)
 	const reads = at ? await settledAllAt(exitReads(c), tickets, at).catch(() => null) : null

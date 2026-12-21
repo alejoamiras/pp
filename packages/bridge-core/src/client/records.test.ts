@@ -115,11 +115,11 @@ describe("records", () => {
 })
 
 describe("records, errors", () => {
-	it("reports an own mined send with no bridge event as RPC_INCONSISTENT, and a note spent elsewhere as CONSUMED_ELSEWHERE", async () => {
+	it("reports an own mined send with no bridge event as MINED_UNREAD with that send's hash, and a note spent elsewhere as CONSUMED_ELSEWHERE", async () => {
 		const t = await setup()
-		await t.keep([{ l1TxHash: hash(1) }])
+		await t.keep([{ l1TxHash: hash(1) }, { l1TxHash: hash(2) }])
 		t.chain.receipts.set(hash(1), { status: "success", blockNumber: t.chain.head, transactionHash: hash(1) })
-		expect((await records(t.ctx, t.session))[0]).toMatchObject({ step: { error: "RPC_INCONSISTENT" }, l1TxHash: hash(1) })
+		expect((await records(t.ctx, t.session))[0]).toMatchObject({ step: { error: "MINED_UNREAD" }, l1TxHash: hash(1) })
 		t.chain.receipts.delete(hash(1))
 		t.chain.spentAt = 150n
 		expect((await records(t.ctx, t.session))[0]?.step).toEqual({ error: "CONSUMED_ELSEWHERE" })

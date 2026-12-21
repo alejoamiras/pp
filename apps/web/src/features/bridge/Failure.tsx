@@ -1,9 +1,9 @@
 import type { Address } from "viem"
 import { useApp } from "../../app/context"
-import { type BatchPick, type BatchRun, claimOut, type Failure, readyChunk } from "../../data/bridge-machine"
+import { type BatchPick, type BatchRun, claimOut, type Failure, holdsStop, readyChunk } from "../../data/bridge-machine"
 import { CLAIMS_PER_TX } from "../../target"
 import { messageOf, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
-import { pickActions } from "../../data/model"
+import { pickActions, unattributed } from "../../data/model"
 import { parseAztecAddress } from "../../data/parse"
 import type { ScreenAction } from "../../data/screen"
 import { ActionButton, Amount, Callout, Facts, shortHex } from "../../ui"
@@ -15,12 +15,18 @@ import { useClaimReason } from "./reasons"
 
 export const TITLES: Partial<Record<UiCode, string>> = {
 	UNCERTAIN: "We can't see your transaction yet",
+	MINED_UNREAD: "Your Ethereum transaction went through",
 	IN_FLIGHT: "Waiting for your Ethereum transaction",
 	CONSUMED_ELSEWHERE: "This note was spent elsewhere",
 	PROVE_TIMEOUT: "Proving took too long",
 	CONTEXT_CHANGED: "Your wallet changed",
 	REVERTED: "The Ethereum transaction reverted",
 	CLAIM_REVERTED: "The claim reverted",
+}
+
+/** The hash of a transaction that went through, its result unread, so the user can look it up. */
+function MinedTx({ code, hash }: { code: UiCode | undefined; hash: string | null | undefined }) {
+	return code === "MINED_UNREAD" && hash ? <p className="mt-1 w-full font-mono text-xs break-all">{hash}</p> : null
 }
 
 /** A stop's one primary button, from the screen's actions; Check again and the network switch sit beside it. */
@@ -102,6 +108,7 @@ function OneFailure({ failure, actions, resendFacts }: { failure: Failure; actio
 			<p data-testid="bridge-failure" data-code={failure.code}>
 				{messageOf(failure.code)}
 			</p>
+			<MinedTx code={failure.code} hash={failure.l1TxHash} />
 			<RevertLine reason={failure.reason} />
 			{actions.includes("send-again") ? <p className="mt-1 font-semibold">{UNCERTAIN_WORST_CASE}</p> : null}
 			{resendFacts && actions.some((a) => RESENDS.has(a)) ? (
@@ -153,12 +160,13 @@ const sendWait = (batch: BatchRun) => (claimOut(batch) ? CLAIM_OUT : "Wait until
  * bridge, while the screen's actions allow a retry: never beside a claim or a send of the batch,
  * whose answer its own screen would drop.
  */
-function PickActions({ pick, batch }: { pick: BatchPick; batch: BatchRun }) {
+function PickActions({ pick, batch, withheld }: { pick: BatchPick; batch: BatchRun; withheld: boolean }) {
 	const { bridge } = useApp()
-	const actions = pickActions(pick)
+	const actions = pickActions(pick, withheld)
 	if (!actions.includes("check")) return null
 	return (
 		<div className="flex flex-wrap gap-2">
+			<MinedTx code={pick.code} hash={pick.l1TxHash} />
 			<ActionButton onClick={() => void bridge.checkPick(pick)}>Check again</ActionButton>
 			{actions.includes("retry") ? (
 				<ActionButton
@@ -174,12 +182,12 @@ function PickActions({ pick, batch }: { pick: BatchPick; batch: BatchRun }) {
 }
 
 /** The actions on every note of one kind at once, as the screen's actions allow; Send the rest waits while a claim is out. */
-function BatchActions({ batch }: { batch: BatchRun }) {
+function BatchActions({ batch, withheld }: { batch: BatchRun; withheld: boolean }) {
 	const { bridge } = useApp()
 	const claimReason = useClaimReason()
 	const allowed = bridge.screen.actions
 	const claimable = allowed.includes("claim") ? readyChunk(batch.picks, CLAIMS_PER_TX) : []
-	const open = batch.running ? [] : batch.picks.filter((p) => pickActions(p).includes("send-rest"))
+	const open = batch.running ? [] : batch.picks.filter((p) => pickActions(p, withheld).includes("send-rest"))
 	const claiming = !allowed.includes("send-rest")
 	if (claimable.length === 0 && open.length === 0) return null
 	return (
@@ -214,7 +222,11 @@ function BatchActions({ batch }: { batch: BatchRun }) {
  */
 export function BatchFailure({ batch, failure }: { batch: BatchRun; failure: Failure | null }) {
 	const { bridge } = useApp()
-	const unsure = batch.picks.some((p) => pickActions(p).includes("retry"))
+	const withheld = unattributed(batch.picks, failure)
+	const unsure = batch.picks.some((p) => pickActions(p, withheld).includes("retry"))
+	const unread = failure?.code !== "MINED_UNREAD" && batch.picks.some((p) => p.code === "MINED_UNREAD")
+	// A pick that holds the stop's transaction shows its hash; otherwise the stop does.
+	const ownHash = batch.picks.some((p) => holdsStop(p, failure))
 	return (
 		<Callout tone="bad" title={batchTitle(batch, failure)} role="alert">
 			{failure ? (
@@ -222,7 +234,9 @@ export function BatchFailure({ batch, failure }: { batch: BatchRun; failure: Fai
 					{messageOf(failure.code)}
 				</p>
 			) : null}
+			{failure && !ownHash ? <MinedTx code={failure.code} hash={failure.l1TxHash} /> : null}
 			<RevertLine reason={failure?.reason} />
+			{unread ? <p className="mt-1">{messageOf("MINED_UNREAD")}</p> : null}
 			{unsure ? (
 				<>
 					<p className="mt-1">{messageOf("UNCERTAIN")}</p>
@@ -230,12 +244,12 @@ export function BatchFailure({ batch, failure }: { batch: BatchRun; failure: Fai
 				</>
 			) : null}
 			<div className="mt-2">
-				<PickRows picks={batch.picks} extra={(p) => <PickActions pick={p} batch={batch} />} />
+				<PickRows picks={batch.picks} extra={(p) => <PickActions pick={p} batch={batch} withheld={withheld} />} />
 			</div>
 			<div className="mt-2" data-testid="batch-send-facts">
 				<SendFacts sender={bridge.subject?.shown?.account ?? null} recipient={batch.recipient} />
 			</div>
-			<BatchActions batch={batch} />
+			<BatchActions batch={batch} withheld={withheld} />
 		</Callout>
 	)
 }

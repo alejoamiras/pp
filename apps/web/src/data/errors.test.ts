@@ -1,6 +1,16 @@
 import { describe, expect, test } from "vitest"
 import { WALLET_REFUSALS } from "@pp/bridge-core/wallet-schema"
-import { codeOf, isUserRejection, isWalletRefusal, ProviderError, providerCode, REFUSAL_SHAPES, WALLET_REFUSAL_MESSAGES } from "./errors"
+import {
+	codeOf,
+	isUserRejection,
+	isWalletRefusal,
+	messageOf,
+	ProviderError,
+	providerCode,
+	REFUSAL_SHAPES,
+	UI_CODES,
+	WALLET_REFUSAL_MESSAGES,
+} from "./errors"
 
 /** The released wallet's Reject, as wallet-sdk 6.0.0's extension transport throws it; the trace id varies. */
 const envelope = (walletErrorCode: string, code = 4001, over: Record<string, unknown> = {}) =>
@@ -74,5 +84,17 @@ describe("the wallet's seal refusals", () => {
 			expect(message, code).not.toMatch(/[A-Z0-9]+_[A-Z0-9_]+/)
 			expect(message, code).toMatch(/\.$/)
 		}
+	})
+})
+
+describe("the page's sentences", () => {
+	test("no two codes share one; the codes raised where the step sent nothing say so of the step, and a mined one never says it", () => {
+		expect(new Set(UI_CODES.map(messageOf)).size).toBe(UI_CODES.length)
+		for (const code of ["RPC_FAILED", "RPC_INCONSISTENT", "DEPLOYMENT_MISMATCH"] as const) {
+			expect(messageOf(code), code).toMatch(/this step sent nothing/)
+			expect(messageOf(code), code).not.toMatch(/nothing was sent/)
+		}
+		expect(messageOf("MINED_UNREAD")).toMatch(/went through/)
+		expect(messageOf("MINED_UNREAD")).not.toMatch(/sent nothing|nothing was sent|try again/i)
 	})
 })

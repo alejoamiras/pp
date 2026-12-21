@@ -104,14 +104,15 @@ const bridgeIntentOf = (s: PreparedBridgeSpend): BridgeIntent => ({
 })
 
 /**
- * A receipt for a verified event, a throw for another spend or an inconsistent RPC, `null` while
- * nothing landed. `hash` is the user's own transaction, when this run sent one.
+ * A receipt for a verified event, a throw for another spend or for a success whose event the RPC did
+ * not show, `null` while nothing landed. `hash` is the user's own successful transaction, when there is one.
  */
 export function outcome(r: Resolution, hash?: Hash): BridgeReceipt | null {
 	const own = hash ? { l1TxHash: hash } : {}
 	if (r.kind === "bridged") return r.receipt
 	if (r.kind === "elsewhere") throw new BridgeClientError("CONSUMED_ELSEWHERE", own)
-	if (r.kind === "inconsistent") throw new BridgeClientError("RPC_INCONSISTENT", own)
+	// The resolver answers `inconsistent` only after the user's own success, whose hash every such caller passes.
+	if (r.kind === "inconsistent") throw new BridgeClientError("MINED_UNREAD", own)
 	return null
 }
 

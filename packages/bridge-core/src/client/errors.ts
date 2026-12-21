@@ -51,6 +51,7 @@ const ERROR_CODES = [
 	"NO_EXACT_CHUNKS",
 	"RPC_FAILED",
 	"RPC_INCONSISTENT",
+	"MINED_UNREAD",
 ] as const
 
 /** Closed set: a new failure mode gets a new code here, never a free-text message. */

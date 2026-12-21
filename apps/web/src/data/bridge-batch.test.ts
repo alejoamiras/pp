@@ -1,20 +1,21 @@
-import type { Address } from "viem"
-import { describe, expect, test, vi } from "vitest"
+import type { Address, Hash } from "viem"
+import { describe, expect, type MockInstance, test, vi } from "vitest"
 import { claimSet, groupBridges } from "./bridge-group"
 import { createBridgeDriver, createOutstanding, type LiveContext, READY_TOGETHER_MS } from "./bridge-driver"
 import { type BatchPick, type BatchRun, type BridgeEvent, type BridgeMachine, bridgeReducer, initialBridge } from "./bridge-machine"
 import { openOwnerSession } from "./chain"
-import { BridgeFailure } from "./errors"
+import { BridgeFailure, messageOf, type UiCode } from "./errors"
 import { createControl } from "./fixtures/control"
 import { fixtureL1, selectedAccount } from "./fixtures/l1"
 import { ACCOUNTS, L1_BLOCK_SECONDS, LABELS } from "./fixtures/seed"
 import { fixtureSessions, nullifierOf } from "./fixtures/session"
 import { createWorld, type KeyValue } from "./fixtures/world"
 import { batchStage, pickActions } from "./model"
-import type { Attempt, BatchPort } from "./ports"
+import type { Attempt, BatchPort, L1TxState } from "./ports"
 import { holdsOf, readPool } from "./reconcile"
-import type { BridgeRecordView, PoolNoteView } from "./stack-types"
+import { screenMode } from "./screen"
 import { createSendLock } from "./send-lock"
+import type { BridgeRecordView, PoolNoteView } from "./stack-types"
 
 const USDC = 1_000_000n
 /** The seeded approved note, and three more, so one bridge can take four. */
@@ -268,6 +269,249 @@ describe("a bridge of several notes", () => {
 		expect(p.control.state().sent.l1).toBe(0)
 	})
 
+	test("a run stopped by one note's earlier transaction leaves the other picks open without that note's code", async () => {
+		const p = await page()
+		p.control.failNext("submit", "MINED_UNREAD")
+		await p.bridge(200n * USDC)
+		expect(p.picks().map((x) => [x.state, x.code])).toEqual(Array(3).fill(["open", undefined]))
+	})
+
+	test("a single note's Send the rest that went through stays so with its hash: past a failed read, a reading with no record, and a record read back unread, which holds the note", async () => {
+		const p = await page()
+		p.control.failNext("send", "COPIED")
+		await p.bridge(160n * USDC)
+		const b = () => p.picks().find((x) => x.note === B) as BatchPick
+		expect(b().state).toBe("open")
+		const l1TxHash = `0x${"cd".repeat(32)}` as const
+		vi.spyOn(p.session, "submit").mockRejectedValueOnce(new BridgeFailure("MINED_UNREAD", { l1TxHash }))
+		const records = vi.spyOn(p.session, "records").mockRejectedValue(new BridgeFailure("RPC_FAILED"))
+		await p.driver.sendRest(p.machine().batch as BatchRun, p.dispatch, p.signal)
+		const unread = ["unconfirmed", "MINED_UNREAD", l1TxHash, ["check"]]
+		expect([b().state, b().code, b().l1TxHash, pickActions(b())]).toEqual(unread)
+		// Check again with no record and no event for the note: nothing displaces what is known.
+		records.mockResolvedValue([])
+		vi.spyOn(p.session, "recover").mockResolvedValue([])
+		await p.driver.checkPick(b(), ACCOUNTS.aztec, p.dispatch, p.signal)
+		expect([b().state, b().code, b().l1TxHash, pickActions(b())]).toEqual(unread)
+		// The journal's record read back unread keeps it so, and holds the note against another Submit.
+		const record: BridgeRecordView = {
+			id: "unread",
+			nullifier: nullifierOf(B),
+			recipient: ACCOUNTS.aztec,
+			amount: 60n * USDC,
+			l1TxHash,
+			step: { error: "MINED_UNREAD" },
+		}
+		records.mockResolvedValue([record])
+		await p.driver.checkPick(b(), ACCOUNTS.aztec, p.dispatch, p.signal)
+		expect([b().state, b().code, b().l1TxHash, pickActions(b())]).toEqual(unread)
+		const note = (await p.session.notes()).find((n) => n.commitment === B) as PoolNoteView
+		await p.driver.submit({ note, amount: 60n * USDC, recipient: ACCOUNTS.aztec }, p.dispatch, p.signal)
+		expect(p.machine().notices.at(-1)).toEqual({ kind: "refused", code: "IN_FLIGHT" })
+	})
+
+	describe("a pick whose transaction went through, unread, moves only on its bridge or on a record of that transaction", () => {
+		const H = `0x${"cd".repeat(32)}` as const
+		const OTHER = `0x${"ef".repeat(32)}` as const
+		const ofB = (step: BridgeRecordView["step"], l1TxHash?: Hash): BridgeRecordView => ({
+			id: "b",
+			nullifier: nullifierOf(B),
+			recipient: ACCOUNTS.aztec,
+			amount: 60n * USDC,
+			...(l1TxHash ? { l1TxHash } : {}),
+			step,
+		})
+		const submitB = async (p: Page) => {
+			const note = (await p.session.notes()).find((n) => n.commitment === B) as PoolNoteView
+			await p.driver.submit({ note, amount: 60n * USDC, recipient: ACCOUNTS.aztec }, p.dispatch, p.signal)
+			return p.machine().notices.at(-1)
+		}
+		/** Whether a selection leaves B out as held: this page's hold, released only by evidence. */
+		const busy = async (p: Page) => (await p.driver.bridgeable()).left.some((l) => l.note === B && l.why === "busy")
+		type Verify = BridgeRecordView[] | "fail"
+		/**
+		 * `rest`: B's Send the rest ended MINED_UNREAD with H (`hashless`: with none), and the run's own reading of
+		 * B answered `verify`. `guard`: a three-note run whose guard raised MINED_UNREAD with H, naming no note,
+		 * its readings answering `verify`.
+		 */
+		async function start(p: Page, how: "rest" | "hashless" | "guard", records: MockInstance, verify: Verify) {
+			const read = () =>
+				verify === "fail" ? records.mockRejectedValue(new BridgeFailure("RPC_FAILED")) : records.mockResolvedValue(verify)
+			if (how === "guard") {
+				vi.spyOn(p.batchPort, "submit").mockImplementationOnce(async () => {
+					read()
+					throw new BridgeFailure("MINED_UNREAD", { l1TxHash: H })
+				})
+				return p.bridge(200n * USDC)
+			}
+			p.control.failNext("send", "COPIED")
+			await p.bridge(160n * USDC)
+			vi.spyOn(p.session, "submit").mockRejectedValueOnce(new BridgeFailure("MINED_UNREAD", how === "rest" ? { l1TxHash: H } : {}))
+			read()
+			await p.driver.sendRest(p.machine().batch as BatchRun, p.dispatch, p.signal)
+			if (verify === "fail") expect(await submitB(p)).toEqual({ kind: "refused", code: "IN_FLIGHT" })
+		}
+		/** What Check again on `of` (B unless named) reads after the run. */
+		type Reading = { records: Verify; recover?: BridgeRecordView[]; tx?: L1TxState; spent?: true; of?: bigint }
+		const HELD = ["unconfirmed", "MINED_UNREAD", H, ["check"]]
+		const H_UPPER = `0x${"CD".repeat(32)}` as const
+		const unreadOfA: BridgeRecordView = {
+			...ofB({ error: "MINED_UNREAD" }, OTHER),
+			id: "a",
+			nullifier: nullifierOf(A),
+			amount: 100n * USDC,
+		}
+		test.each<[string, "rest" | "hashless" | "guard", Verify, Reading, unknown[], UiCode | null, boolean]>([
+			["R1: the read fails", "rest", "fail", { records: "fail" }, HELD, "MINED_UNREAD", true],
+			["R2: no record and no event, the note unspent", "rest", "fail", { records: [] }, HELD, "MINED_UNREAD", true],
+			["R2: no record and no event, the note spent", "rest", "fail", { records: [], spent: true }, HELD, "MINED_UNREAD", true],
+			[
+				"R2: H not visible, its record open and the RPC without it",
+				"rest",
+				"fail",
+				{ records: [ofB("submitted", H)] },
+				HELD,
+				"MINED_UNREAD",
+				true,
+			],
+			[
+				"R2: an inconsistent record of H",
+				"rest",
+				"fail",
+				{ records: [ofB({ error: "RPC_INCONSISTENT" }, H)] },
+				HELD,
+				"MINED_UNREAD",
+				true,
+			],
+			["R3: H pending at the RPC", "rest", "fail", { records: [ofB("submitted", H)], tx: "pending" }, HELD, "MINED_UNREAD", true],
+			["R3: H read back unread", "rest", "fail", { records: [ofB({ error: "MINED_UNREAD" }, H)] }, HELD, "MINED_UNREAD", true],
+			[
+				"R3: a hashless pick takes an unread record's hash",
+				"hashless",
+				"fail",
+				{ records: [ofB({ error: "MINED_UNREAD" }, H)] },
+				HELD,
+				"MINED_UNREAD",
+				true,
+			],
+			[
+				"R4: an earlier attempt's revert",
+				"rest",
+				"fail",
+				{ records: [ofB({ error: "REVERTED" }, OTHER)] },
+				HELD,
+				"MINED_UNREAD",
+				true,
+			],
+			[
+				"R5: the note's bridge",
+				"rest",
+				"fail",
+				{ records: [], recover: [ofB("mined", H)] },
+				["bridged", undefined, undefined, []],
+				null,
+				false,
+			],
+			["R5: a claimed record", "rest", "fail", { records: [ofB("claimed", H)] }, ["claimed", undefined, undefined, []], null, false],
+			[
+				"R5: the note consumed by another transaction",
+				"rest",
+				"fail",
+				{ records: [ofB({ error: "CONSUMED_ELSEWHERE" }, OTHER)] },
+				["closed", "CONSUMED_ELSEWHERE", H, []],
+				null,
+				false,
+			],
+			[
+				"R6: H reverted",
+				"rest",
+				"fail",
+				{ records: [ofB({ error: "REVERTED" }, H)] },
+				["open", "REVERTED", H, ["send-rest"]],
+				null,
+				false,
+			],
+			[
+				"R6 at the run's own reading: the stop goes as it settles",
+				"rest",
+				[ofB({ error: "REVERTED" }, H)],
+				{ records: "fail" },
+				["open", "REVERTED", H, ["send-rest"]],
+				null,
+				false,
+			],
+			[
+				"a guard's, naming no note, its reads failing: no Send again",
+				"guard",
+				"fail",
+				{ records: "fail" },
+				["unconfirmed", "UNCERTAIN", undefined, ["check"]],
+				"MINED_UNREAD",
+				false,
+			],
+			[
+				"a guard's, one note unconfirmed and two open: no Send the rest either",
+				"guard",
+				[ofB("submitted", H)],
+				{ records: "fail" },
+				["unconfirmed", "UNCERTAIN", H, ["check"]],
+				"MINED_UNREAD",
+				false,
+			],
+			[
+				"a guard's, while another pick holds another transaction: still no Send again",
+				"guard",
+				"fail",
+				{ records: [unreadOfA], of: A },
+				["unconfirmed", "UNCERTAIN", undefined, ["check"]],
+				"MINED_UNREAD",
+				false,
+			],
+			[
+				"a guard's, then B's record read unread with H in any case: B holds it, and Send again returns",
+				"guard",
+				"fail",
+				{ records: [ofB({ error: "MINED_UNREAD" }, H_UPPER)] },
+				["unconfirmed", "MINED_UNREAD", H_UPPER, ["check", "retry"]],
+				"MINED_UNREAD",
+				true,
+			],
+		])("%s", async (_, how, verify, reading, pick, stop, held) => {
+			const p = await page()
+			const records = vi.spyOn(p.session, "records")
+			await start(p, how, records, verify)
+			if (reading.records === "fail") records.mockRejectedValue(new BridgeFailure("RPC_FAILED"))
+			else records.mockResolvedValue(reading.records)
+			vi.spyOn(p.session, "recover").mockResolvedValue((reading.recover ?? []) as never)
+			vi.spyOn(p.session, "l1TxState").mockResolvedValue(reading.tx ?? "unknown")
+			const notes = vi.spyOn(p.session, "notes")
+			if (reading.spent)
+				notes.mockResolvedValue((await p.session.notes()).map((n) => (n.commitment === B ? { ...n, status: "spent" as const } : n)))
+			const of = (note: bigint) => p.picks().find((x) => x.note === note) as BatchPick
+			await p.driver.checkPick(of(reading.of ?? B), ACCOUNTS.aztec, p.dispatch, p.signal)
+			const actions = screenMode(p.machine(), null, false).actions
+			expect([of(B).state, of(B).code, of(B).l1TxHash, actions]).toEqual(pick)
+			expect(p.machine().failure?.code ?? null).toBe(stop)
+			notes.mockRestore()
+			expect(await busy(p)).toBe(held)
+		})
+
+		test("a one-note run replaced as it ends MINED_UNREAD still holds its note, with no reading to place it", async () => {
+			const p = await page()
+			p.control.failNext("send", "COPIED")
+			await p.bridge(160n * USDC)
+			const replaced = new AbortController()
+			vi.spyOn(p.session, "submit").mockImplementationOnce(async () => {
+				replaced.abort()
+				throw new BridgeFailure("MINED_UNREAD", { l1TxHash: H })
+			})
+			const records = vi.spyOn(p.session, "records")
+			await p.driver.sendRest(p.machine().batch as BatchRun, p.dispatch, replaced.signal)
+			expect(records).not.toHaveBeenCalled()
+			expect(await submitB(p)).toEqual({ kind: "refused", code: "IN_FLIGHT" })
+		})
+	})
+
 	test("a mined revert leaves every pick open, each offering Send the rest", async () => {
 		const p = await page()
 		p.control.failNext("send", "REVERTED")
@@ -323,6 +567,12 @@ describe("a bridge of several notes", () => {
 		await p.driver.checkPick(first, ACCOUNTS.aztec, p.dispatch, p.signal)
 		expect(p.picks()[0]?.state).toBe("unconfirmed")
 		expect(p.bridges()).toEqual(journal)
+		// A Check again whose read fails sent nothing itself, and says so of that step; the pick still shows its send.
+		vi.spyOn(p.session, "records").mockRejectedValueOnce(new BridgeFailure("RPC_FAILED"))
+		await p.driver.checkPick(first, ACCOUNTS.aztec, p.dispatch, p.signal)
+		expect(p.machine().notices.at(-1)).toEqual({ kind: "refused", code: "RPC_FAILED" })
+		expect(messageOf("RPC_FAILED")).toMatch(/this step sent nothing/)
+		expect(p.picks()[0]?.state).toBe("unconfirmed")
 
 		// The retry is today's: one Submit of the pick's note, at its amount, with the override.
 		const submit = vi.spyOn(p.session, "submit")
@@ -631,7 +881,7 @@ describe("a bridge of several notes", () => {
 		})
 		p.control.failNext("send", "REJECTED")
 		await p.bridge(160n * USDC)
-		expect(p.picks().map((x) => [x.state, x.code])).toEqual(Array(2).fill(["unconfirmed", "RPC_FAILED"]))
+		expect(p.picks().map((x) => [x.state, x.code])).toEqual(Array(2).fill(["unconfirmed", "UNCERTAIN"]))
 	})
 
 	test("a batch claim and a batch send never overlap: Send the rest waits while a chunk is out, a chunk while a run is under way", async () => {

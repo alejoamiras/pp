@@ -1097,6 +1097,61 @@ describe("a bridge of several notes that did not all go through", () => {
 		expect(app.control.state().bridges.find((b) => b.state === "mined")?.amount).toBe((60n * USDC).toString())
 	})
 
+	test("a note whose transaction went through unread says so with its hash and offers Check again, never Send again", async () => {
+		const l1TxHash = `0x${"ab".repeat(32)}` as const
+		const patch = sessionWith((session) => {
+			const batch = session.batch as NonNullable<Session["batch"]>
+			return {
+				batch: {
+					...batch,
+					async submit(ps, as, on) {
+						const [first, ...rest] = await batch.submit(ps, as, on)
+						return [{ note: (first as { note: bigint }).note, outcome: "uncertain", code: "MINED_UNREAD", l1TxHash }, ...rest]
+					},
+				},
+			}
+		})
+		const app = await home(storeWith(B60), patch)
+		await openMain(app, "160")
+		await submit(app)
+		const alert = await screen.findByRole("alert")
+		await within(alert).findByText(messageOf("MINED_UNREAD"))
+		within(alert).getByText(l1TxHash)
+		within(alert).getByRole("button", { name: "Check again" })
+		expect(within(alert).queryByRole("button", { name: "Send again" })).toBeNull()
+		expect(within(alert).queryByText(UNCERTAIN_WORST_CASE)).toBeNull()
+	})
+
+	test("a batch stopped by one note's earlier transaction names it, and offers no Send again while no note holds it", async () => {
+		const l1TxHash = `0x${"ab".repeat(32)}` as const
+		let reads = true
+		const patch = sessionWith((session) => {
+			const batch = session.batch as NonNullable<Session["batch"]>
+			return {
+				async records() {
+					if (!reads) throw new BridgeFailure("RPC_FAILED")
+					return session.records()
+				},
+				batch: {
+					...batch,
+					async submit() {
+						reads = false
+						throw new BridgeFailure("MINED_UNREAD", { l1TxHash })
+					},
+				},
+			}
+		})
+		const app = await home(storeWith(B60), patch)
+		await openMain(app, "160")
+		await submit(app)
+		const alert = await screen.findByRole("alert")
+		await within(alert).findByText(messageOf("MINED_UNREAD"))
+		within(alert).getByText(l1TxHash)
+		expect(within(alert).getAllByRole("button", { name: "Check again" })).toHaveLength(2)
+		expect(within(alert).queryByRole("button", { name: "Send again" })).toBeNull()
+		expect(within(alert).queryByText(UNCERTAIN_WORST_CASE)).toBeNull()
+	})
+
 	test("an unconfirmed note's Send again refused before it starts opens that note's uncertain stop, the refusal below it", async () => {
 		const app = await home(storeWith(B60))
 		await openMain(app, "160")
