@@ -154,9 +154,9 @@ export function kitOn(m: Stack, dev: () => Device, timings: Record<string, numbe
 	const seed = seedOf(m)
 	const chain = l1Client(m)
 
-	/** A client whose settles `cosigner` signs; with none, every settle it would send fails closed. */
-	const clientWith = (cosigner?: ExitCosigner | PolicyExitCosigner): BridgeClient =>
-		createBridgeClient({ manifest: m, journal: memoryStore().store, cosigner })
+	/** A client whose settles `cosigner` signs; with none, every settle it would send fails closed. It reads L1 at `l1Rpc`. */
+	const clientWith = (cosigner?: ExitCosigner | PolicyExitCosigner, l1Rpc = m.l1Rpc): BridgeClient =>
+		createBridgeClient({ manifest: { ...m, l1Rpc }, journal: memoryStore().store, cosigner })
 	const client = (): BridgeClient => clientWith(localCosigner(m))
 
 	/**

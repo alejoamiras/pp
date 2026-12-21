@@ -3,6 +3,8 @@
  * attached stack's enclave registry, and the client's half of its framed requests, a validity request sealed as a
  * wallet seals one.
  */
+import { createServer } from "node:http"
+import type { AddressInfo } from "node:net"
 import { L1_TO_L2_MSG_TREE_HEIGHT } from "@aztec-labs/constants"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
@@ -29,7 +31,7 @@ import type {
 	SpentNote,
 	ValidityRequestV1,
 } from "@pp/tee-policy/policy-signer"
-import { type Address, createPublicClient, http, parseAbi } from "viem"
+import { type Address, createPublicClient, type Hex, http, parseAbi } from "viem"
 import { registerLocalEnclave } from "../../../../scripts/deploy/local-tee"
 import { attestedKeys, roundTrip } from "../../../../scripts/deploy/stack-signer"
 import { startLocalSigner } from "../../../../scripts/local-signer"
@@ -37,6 +39,7 @@ import { STACK_X_PAGE_ORIGIN } from "../../../../scripts/stack-x"
 import { anvilAccount } from "@pp/pool-client/testing"
 import type { BridgeClient } from "../../../../src/client/bridge-client"
 import type { Cosign } from "../../../../src/client/exits-chain"
+import type { ExitPin } from "../../../../src/client/exits"
 import { bridgeNode } from "../../../../src/client/node-transport"
 import { type SettlePublicParts, s1In } from "../../../../src/client/settle-request"
 import { readTeePin, teePinInputOf } from "../../../../src/client/tee-pin"
@@ -149,6 +152,47 @@ export async function readyFor(m: AttachedStack, payer: BridgeClient, t: ExitTic
 	}
 }
 
+/**
+ * A loopback front for `m`'s L1 RPC, for one client to read through, which records each header it serves for L1's
+ * finalized tag. `close` stops it.
+ */
+export async function finalizedReads(m: AttachedStack) {
+	const served: ExitPin[] = []
+	const server = createServer((req, res) => {
+		let body = ""
+		req.on("data", (chunk) => {
+			body += chunk
+		})
+		req.on("end", async () => {
+			try {
+				const upstream = await fetch(m.l1Rpc, { method: "POST", headers: { "content-type": "application/json" }, body })
+				const answer = await upstream.text()
+				served.push(...finalizedIn(body, answer))
+				res.writeHead(upstream.status, { "content-type": "application/json" }).end(answer)
+			} catch {
+				res.writeHead(502).end()
+			}
+		})
+	})
+	await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok))
+	const close = () => {
+		server.closeAllConnections()
+		return new Promise<void>((ok) => server.close(() => ok()))
+	}
+	return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, served, close }
+}
+
+/** The finalized headers `answer` gives to the requests in `body`, one or a batch. */
+function finalizedIn(body: string, answer: string): ExitPin[] {
+	type Ask = { id: unknown; method: string; params?: unknown[] }
+	type Answer = { id: unknown; result?: { number?: Hex; hash?: Hex } | null }
+	const answers = [JSON.parse(answer)].flat() as Answer[]
+	return ([JSON.parse(body)].flat() as Ask[])
+		.filter((a) => a.method === "eth_getBlockByNumber" && a.params?.[0] === "finalized")
+		.map((a) => answers.find((x) => x.id === a.id)?.result)
+		.flatMap((r) => (r?.number && r.hash ? [{ number: BigInt(r.number), hash: r.hash }] : []))
+}
+
 /** `m`'s rollup checkpoints, pending or proven, read at an L1 block or at L1's finalized block. */
 async function rollupTipsOf(m: AttachedStack) {
 	const reader = createPublicClient({ transport: http(m.l1Rpc), ccipRead: false })
@@ -165,10 +209,10 @@ export const provenCheckpointAt = async (m: AttachedStack, blockNumber: bigint):
 	(await rollupTipsOf(m)).tip("getProvenCheckpointNumber", { blockNumber })
 
 /**
- * Returns once the stack is idle with a proof L1 has not finalized. At one head no checkpoint awaits its proof and the
- * proven one is above the finalized one's; then that head holds for `IDLE_MS`, so no beat is owed either: an owed beat
- * mines as soon as nothing awaits a proof. A proof in flight is waited for; a head with nothing fresh owes beats, whose
- * last block is a proof.
+ * Returns once one head shows a proof L1 has not finalized, no checkpoint awaiting its proof, and then holds for
+ * `IDLE_MS`: setup under which a request built at the latest block names a proof the signer's host does not take yet.
+ * The quiet interval is observed, not proven: a beat still reading the node can land later. A proof in flight is waited
+ * for; a head with nothing fresh owes beats, whose last block is a proof.
  */
 export async function idleWithFreshProof(m: AttachedStack): Promise<void> {
 	const { reader, tip } = await rollupTipsOf(m)
