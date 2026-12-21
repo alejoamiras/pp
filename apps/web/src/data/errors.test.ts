@@ -124,6 +124,21 @@ describe("the page's sentences", () => {
 		expect(pageMessageOf("NOT_GRANTED", page)).toBe(messageOf("NOT_GRANTED"))
 	})
 
+	// Fails if a held account's sentences leave out leaving to Ethereum where the page offers a way back (an exit or the
+	// ragequit), both of which the hold closes, or name it where the page offers none.
+	test.each([
+		{ exits: true, ragequit: false, names: true },
+		{ exits: false, ragequit: true, names: true },
+		{ exits: false, ragequit: false, names: false },
+	])("exits: $exits, ragequit: $ragequit; a held account's sentences name leaving to Ethereum: $names", ({ names, ...offers }) => {
+		const page = { ...offers, sends: true, requests: true }
+		for (const code of ["TX_DROPPED", "TX_UNCONFIRMED", "TX_UNSETTLED_NO_HASH"] as const)
+			expect(pageMessageOf(code, page).includes("leaving to Ethereum"), code).toBe(names)
+		expect(pageMessageOf("TX_UNSETTLED_NO_HASH", page)).toMatch(
+			names ? / Sending, claiming and leaving to Ethereum stay closed / : / Sending and claiming stay closed /,
+		)
+	})
+
 	// Fails if a sentence names an action the page refuses as one that waits or still works: Send, Unshield and Request
 	// a payment on a pinned page, Withdraw from a label on a page without exits.
 	test.each([

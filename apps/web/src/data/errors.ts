@@ -414,8 +414,17 @@ const BARE: PageOffers = { exits: false, ragequit: false, sends: false, requests
 const listed = (names: readonly string[]): string =>
 	names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`
 
+/** Whether the page offers a way back to Ethereum (an exit or the ragequit), which an account hold also closes. */
+const leaves = (p: PageOffers): boolean => p.exits || p.ragequit
+
 /** The codes whose sentence names an action some page refuses, each built from what the page offers. */
 const PAGE_SENTENCES = {
+	TX_DROPPED: (p: PageOffers) =>
+		`Aztec has not included the transaction yet, and it may still be. The page will not send it again, and ${leaves(p) ? "sending, claiming or leaving to Ethereum" : "sending or claiming"} with this account waits until Refresh reads it included, or reads that its deadline passed without it.`,
+	TX_UNCONFIRMED: (p: PageOffers) =>
+		`Your wallet sent the transaction, but the page could not read whether it landed. The page will not send it again, and ${leaves(p) ? "sending, claiming or leaving to Ethereum" : "sending or claiming"} with this account waits until Refresh reads it included, or reads that its deadline passed without it.`,
+	TX_UNSETTLED_NO_HASH: (p: PageOffers) =>
+		`Your last send from this account may have gone out, and the page has no transaction to check. ${leaves(p) ? "Sending, claiming and leaving to Ethereum" : "Sending and claiming"} stay closed until you reload; check your wallet's activity first, or the same funds can go out twice.`,
 	EXITS_UNAVAILABLE: (p: PageOffers) =>
 		p.ragequit
 			? "Withdrawing to Ethereum isn't available on this page, and nothing was sent. Your protected notes go back to Ethereum by ragequit; a public balance has no way back here."

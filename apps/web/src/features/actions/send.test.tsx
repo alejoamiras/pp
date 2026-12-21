@@ -2,14 +2,14 @@
 import { onlineManager } from "@tanstack/react-query"
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
-import { AllowListError, messageOf, ProviderError } from "../../data/errors"
+import { AllowListError, pageMessageOf, ProviderError } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { listFailureView } from "../../data/labels"
 import { STAGE_COPY } from "../../data/pending"
 import type { AztecSendHooks, Sent } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import type { AztecAddress } from "../../data/stack-types"
-import { connectAztec, labelRow, renderApp, seededStore } from "../../test-utils/app"
+import { connectAztec, FIXTURE_PAGE, labelRow, renderApp, seededStore } from "../../test-utils/app"
 import { OFFLINE, shortHex } from "../../ui"
 import { COUNT_SEEN, FIRST_SEND } from "./shared"
 
@@ -409,7 +409,7 @@ describe("the Send dialog", () => {
 			await app.user.click(dialog.getByRole("button", { name: "Send" }))
 			const alert = within(await dialog.findByRole("alert"))
 			alert.getByText("Not confirmed")
-			alert.getByText(`Transaction 2 of 2, 5 USDC: ${messageOf("TX_UNCONFIRMED")}`)
+			alert.getByText(`Transaction 2 of 2, 5 USDC: ${pageMessageOf("TX_UNCONFIRMED", FIXTURE_PAGE)}`)
 			alert.getByText(`Transaction ${shortHex(unsure)}`)
 			dialog.getByText("90 USDC of 95 USDC went out in 1 of 2 transactions.")
 			within(dialog.getByTestId("sent-tx")).getByText(shortHex(b.hashes[0] as string))

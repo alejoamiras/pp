@@ -498,6 +498,13 @@ describe("the page's ragequit through the wallet's seal", () => {
 		expect(r.events).toEqual(STEPS.slice(0, 10))
 	})
 
+	// Fails if the send's own deadline does not reach the page's hold: a dropped ragequit would keep its account closed,
+	// leaving to Ethereum included, until a reload.
+	test("hands the send's own deadline to the caller", async () => {
+		const unconfirmed = { status: "unconfirmed" as const, txHash: A32("dd") as Hex, expiresAt: 1_700_000_600n }
+		await expect(rig({ send: async () => unconfirmed }).run()).resolves.toEqual(unconfirmed)
+	})
+
 	// Fails if a read of the anchor that failed on the way to the page's node drops the seed, which proves nothing about the
 	// chain: the retry would make the wallet build and seal again, and could spend another of the enclave's signatures.
 	test("keeps the seed across a failed read of the anchor", async () => {

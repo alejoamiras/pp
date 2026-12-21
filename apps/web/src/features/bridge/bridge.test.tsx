@@ -336,7 +336,7 @@ describe("the bridge screen", () => {
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), `0x${"2d".repeat(32)}`)
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
-		await dialog.findByText(messageOf("TX_UNCONFIRMED"))
+		await dialog.findByText(pageMessageOf("TX_UNCONFIRMED", FIXTURE_PAGE))
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
 		await waitFor(() => labelRow(LABELS.active).getAllByText(messageOf("TX_UNSETTLED")))
 		const sent = app.control.state().sent
