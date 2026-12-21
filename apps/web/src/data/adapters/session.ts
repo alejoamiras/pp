@@ -9,7 +9,6 @@
  * through the Aztec wallet of the connection it is bound to. The journal lives in the page's storage
  * under this app's own prefix, so `forget` can delete it without the session's keys.
  */
-import { claimSealer } from "#claim-s1"
 import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import {
@@ -63,7 +62,7 @@ import type {
 } from "../ports"
 import type { AztecAddress, BridgeRecordView, RecoveredView } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
-import { type AztecDeps, type AztecSend, boundTo, grantedPayload, sendThroughWallet, sponsoredBatch } from "./aztec"
+import { type AztecDeps, type AztecSend, boundTo, grantedPayload, registerScoped, sendThroughWallet, sponsoredBatch } from "./aztec"
 import type { ClaimSealer } from "./claim-s1"
 import { PROVED_CIRCUIT } from "./circuit"
 import { type DepositDeps, depositPort, depositTerms } from "./deposit"
@@ -74,6 +73,8 @@ import { bridgeTiming } from "./timing"
 import { type DelegatingProver, delegatingProver, spawnWorker } from "./prover"
 
 // The exits run over the same bridge-core, whose SponsoredFPC artifact the build lets only this chunk carry.
+// Through this chunk, so the sealer, and the fee payer's artifact it reaches, stay in the chunk a session loads.
+export { claimSealerFor } from "#claim-s1"
 export { exitClient, stackExits } from "./exits"
 export { stackWithdraw } from "./withdraw"
 
@@ -107,7 +108,7 @@ export interface SessionDeps {
 	open?: typeof openBridgeSession
 	prepare?: typeof prepareBridgeSpend
 	client?: BridgeClient
-	/** Tests pass their own; otherwise `#claim-s1`'s for the manifest, which seals only where it names the enclave signer. */
+	/** `#claim-s1`'s for the manifest, which seals only where it names the enclave signer; claims publish no S1 without one. */
 	sealer?: ClaimSealer
 }
 
@@ -269,8 +270,21 @@ async function prove(c: Ctx, a: Attempt): Promise<Proved> {
 	return proved
 }
 
+/**
+ * Where discovery is pinned, pins the spend's wallet on connection `a.epoch` before anything is spent, whatever the
+ * client's preflight recorded: a cached registration once the preflight pinned it. Called only for proofs the spend
+ * would take, and before any is taken, so a failed pin, or a connection replaced while it ran, spends nothing and
+ * keeps them.
+ */
+async function pinFor(c: Ctx, a: Attempt): Promise<void> {
+	await registerScoped(c.deps.aztec, boundTo(c.deps.aztec, a.epoch), ["token"])
+	boundTo(c.deps.aztec, a.epoch)
+}
+
 /** Refuses a proof made under another attempt, or spent already, before anything reaches the bridge client. */
 async function submit(c: Ctx, p: Proved, a: Attempt, on: SubmitHooks, o?: { acceptUncertain?: true }): Promise<BridgeRecordView> {
+	// Unpinned, nothing is awaited before the take, as before; a proof it refuses is refused without a pin.
+	if (c.deps.aztec.pin && c.proofs.get(p)?.attempt === a) await pinFor(c, a)
 	const bound = c.proofs.get(p)
 	c.proofs.delete(p)
 	if (bound?.attempt !== a) throw new BridgeFailure("SPEND_MISMATCH")
@@ -290,6 +304,18 @@ const oneRun = (a: Attempt, b: Attempt) =>
 	a.deployment === b.deployment &&
 	a.chainId === b.chainId &&
 	a.epoch === b.epoch
+
+/** Whether `boundSpends` would take these proofs, read without taking any. */
+const takeable = (c: Ctx, ps: readonly Proved[], attempts: readonly Attempt[]): boolean => {
+	const [first] = attempts
+	return (
+		first !== undefined &&
+		ps.length === attempts.length &&
+		new Set(ps).size === ps.length &&
+		attempts.every((a) => oneRun(a, first)) &&
+		ps.every((p, i) => c.proofs.get(p)?.attempt === attempts[i])
+	)
+}
 
 /** Each proof's spend, refused unless every proof answers for its own attempt, once, and the attempts are one run's. */
 function boundSpends(c: Ctx, ps: readonly Proved[], attempts: readonly Attempt[]): PreparedBridgeSpend[] {
@@ -360,6 +386,7 @@ async function outcomesOf(c: Ctx, items: readonly BatchItem[], notes: ReadonlyMa
 }
 
 async function submitBatch(c: Ctx, ps: readonly Proved[], attempts: readonly Attempt[], on: SubmitHooks): Promise<BatchOutcome[]> {
+	if (c.deps.aztec.pin && takeable(c, ps, attempts)) await pinFor(c, attempts[0] as Attempt)
 	const spends = boundSpends(c, ps, attempts)
 	const first = attempts[0] as Attempt
 	const wallet = c.deps.l1.spendWallet(first, on.handoff, on)
@@ -479,6 +506,9 @@ function stackSession(c: Ctx): Session {
 		async preflight(recipient, epoch) {
 			live()
 			await c.client.preflight({ recipient: sdk(recipient), wallet: preflightWallet(deps.aztec, epoch) })
+			// After the client's checks, so a wallet they refuse (another network, a missing account) is never pinned; before
+			// the Ethereum spend, since a wallet that cannot be pinned could never show the claim.
+			if (deps.aztec.pin) await registerScoped(deps.aztec, boundTo(deps.aztec, epoch), ["token"])
 		},
 		warmUp: c.warm,
 		async prove(a) {
@@ -548,8 +578,8 @@ export function stackSessions(deps: SessionDeps): SessionPort {
 	const deposit = terms && { terms, manifest: { asset: getAddress(asset), entrypoint, poolVault, portal: bridge.portal } }
 	// Once per port, which the page makes once: every sign-in shares the files' first check.
 	const warm = loadOnce(() => warmUp(deps.artifacts))
-	// One per port too: the kept seeds and anchors outlive a sign-out, as the claims they belong to do.
-	const sealer = deps.sealer ?? claimSealer(manifest, deps.reads)
+	// One per page: the kept seeds and anchors outlive a sign-out, as the claims they belong to do.
+	const sealer = deps.sealer
 	return {
 		async open({ owner, sign }) {
 			const signature = await sign(secretDerivationTypedData(owner))

@@ -3,7 +3,7 @@ import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import type { FunctionCall } from "@aztec-labs/stdlib/abi"
 import { type LinkCore, linkHashV1 } from "@pp/bridge-spec/aztec"
 import { describe, expect, it } from "vitest"
-import { DiscoveryPinError, discoveryPinArgs, pinDiscovery } from "./discovery-pin"
+import { DiscoveryPinError, discoveryPinArgs, discoveryPinFor, discoveryPinOf, pinDiscovery } from "./discovery-pin"
 
 const LINK: LinkCore = {
 	chainId: 31337n,
@@ -55,6 +55,18 @@ describe("pinDiscovery", () => {
 		const [registry, recipient, [hi, lo]] = discoveryPinArgs(LINK)
 		const w = wallet([Fr.ONE, registry.toField(), recipient.toField(), hi, lo.add(Fr.ONE)])
 		await expect(pinDiscovery(w as never, token(), LINK)).rejects.toEqual(new DiscoveryPinError("PIN_NOT_READ_BACK"))
+	})
+
+	// Fails if a reader of the pin cannot tell no pin from the link's, or reads an answer of another shape as a pin.
+	it("reads no pin as none and a written pin as its link's, with no scopes", async () => {
+		const w = wallet()
+		expect(await discoveryPinOf(w as never, token())).toBeNull()
+		await pinDiscovery(w as never, token(), LINK)
+		expect(await discoveryPinOf(w as never, token())).toEqual(discoveryPinFor(LINK))
+		const odd = wallet([new Fr(2n), Fr.ZERO, Fr.ZERO, Fr.ZERO, Fr.ZERO])
+		await odd.executeUtility({ name: "store_discovery_pin", args: [] } as never, { scopes: [] })
+		await expect(discoveryPinOf(odd as never, token())).rejects.toEqual(new DiscoveryPinError("PIN_NOT_READ_BACK"))
+		for (const c of [...w.calls, ...odd.calls]) expect(c.scopes).toEqual([])
 	})
 
 	it("names the token's refusals, and passes any other failure through", async () => {

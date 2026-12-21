@@ -26,7 +26,14 @@ import {
 	stackBuildGuard,
 } from "./src/build/plugins.ts"
 import { sponsoredFpcAddress } from "./src/build/sponsored-fpc.ts"
-import { claimS1Module, demoSenderModule, exitCosignerModule, parseDataMode, resolveTarget } from "./src/build/target.ts"
+import {
+	claimS1Module,
+	demoSenderModule,
+	discoveryPinModule,
+	exitCosignerModule,
+	parseDataMode,
+	resolveTarget,
+} from "./src/build/target.ts"
 import { testnetTarget } from "./src/build/testnet.ts"
 import { REGISTERED } from "./src/data/registered-artifacts.ts"
 
@@ -79,6 +86,7 @@ export default defineConfig(async ({ mode, isPreview }): Promise<UserConfig> => 
 				{ find: /^#demo-sender$/, replacement: join(root, "src", "data", "adapters", demoSenderModule(target)) },
 				{ find: /^#exit-cosigner$/, replacement: join(root, "src", "data", "adapters", exitCosignerModule(target)) },
 				{ find: /^#claim-s1$/, replacement: join(root, "src", "data", "adapters", claimS1Module(target)) },
+				{ find: /^#discovery-pin$/, replacement: join(root, "src", "data", "adapters", discoveryPinModule(target)) },
 				// Every module's "zod", dependencies included, is the setup, which runs before its importer in
 				// whatever chunk either lands; the setup itself reaches zod through "zod/v4".
 				{ find: /^zod$/, replacement: join(root, "src", "zod-setup.ts") },

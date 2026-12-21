@@ -108,7 +108,7 @@ function useAztecSide(source: DataSource, live: LiveStore) {
 		[connection, stage, source],
 	)
 	const aztec = useMemo(
-		() => guardAztec(source.aztec, (a) => dispatchRefusal(grant.current, a, stage, source.deployment) === null),
+		() => guardAztec(source.aztec, (a) => dispatchRefusal(grant.current, a, stage, source.deployment)),
 		[source, stage],
 	)
 	return { connect, connection, aztecAccount, selectAztecAccount, refusal, aztec }

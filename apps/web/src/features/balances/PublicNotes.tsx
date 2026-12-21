@@ -5,7 +5,7 @@ import type { LabelBalance } from "../../data/ports"
 import type { AztecAddress } from "../../data/stack-types"
 import { ActionButton, Amount, Callout, LabelChip } from "../../ui"
 import { busyReasonId, PendingAmount } from "./Pending"
-import { useActionReason, WALLET_READ_FAILED } from "./reasons"
+import { pinFailure, useActionReason, WALLET_READ_FAILED } from "./reasons"
 
 const CAP = "text-cap font-bold tracking-[0.06em] text-ink-3 uppercase"
 
@@ -82,7 +82,7 @@ export function PublicNotes({ account, onUnshield }: { account: AztecAddress; on
 			<section data-testid="public-notes" className="grid gap-2">
 				<p className={CAP}>Public notes</p>
 				<Callout tone="bad" title="We could not read your public notes" role="alert">
-					<p>{WALLET_READ_FAILED}</p>
+					<p>{pinFailure(notes.error) ?? WALLET_READ_FAILED}</p>
 					<div className="mt-2">
 						<ActionButton onClick={() => void notes.refetch()}>Try again</ActionButton>
 					</div>

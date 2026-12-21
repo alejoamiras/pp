@@ -109,7 +109,8 @@ The wallet accepts only the app id `pp` and the sandbox's chain. Only the app or
 `window.__ppTestWallet` on the wallet origin: `addAccount` (`dedicated` for the bridge), `calls`, `submitted`,
 `failNext`, `holdNext` (park until `release`), `swallowNext` (run, never answer), `dropNextSubmission` (record
 the transaction at the node hand-off, never forward it), `declineNextGrant`, `denyNextConsent`, `consents`,
-`completeAddress`, `sealValidityRequest` and `openResponse`. `sealValidityRequest` reaches the wallet through the
+`completeAddress`, `sealValidityRequest`, `openResponse` and `utility` (a utility call with no scopes, outside
+`calls`, so a spec reads what the PXE holds without syncing). `sealValidityRequest` reaches the wallet through the
 `getWallet` the SDK's handler holds (`endpoint.ts`), so it runs the method an app's call runs.
 
 ## Blocks come on demand

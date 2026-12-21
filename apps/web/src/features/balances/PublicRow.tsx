@@ -10,10 +10,13 @@ export type PublicAction = "shield" | "withdraw" | "pay-request"
 export function PublicRow({
 	amount,
 	unreadable = false,
+	failure,
 	onAction,
 }: {
 	amount: bigint | undefined
 	unreadable?: boolean
+	/** The words for an unreadable balance when the wallet's discovery pin failed the read. */
+	failure?: string | undefined
 	onAction(kind: PublicAction, amount: bigint): void
 }) {
 	const { tx, aztecAccount } = useApp()
@@ -23,7 +26,8 @@ export function PublicRow({
 		amount !== undefined
 			? undefined
 			: unreadable
-				? "Your public balance could not be read. Check that your Aztec wallet is open and unlocked; the page reads again by itself."
+				? (failure ??
+					"Your public balance could not be read. Check that your Aztec wallet is open and unlocked; the page reads again by itself.")
 				: "Your public balance has not been read yet."
 	const empty = amount === 0n ? "Your public balance is empty." : undefined
 	const shieldReason = reasonOf("shield") ?? unread ?? empty

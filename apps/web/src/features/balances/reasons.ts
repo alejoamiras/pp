@@ -1,6 +1,6 @@
 import { useApp } from "../../app/context"
 import type { AztecAction } from "../../data/capabilities"
-import { messageOf } from "../../data/errors"
+import { codeOf, isPinFailure, messageOf } from "../../data/errors"
 import { type LabelView, labelOpen } from "../../data/labels"
 import type { TxAction } from "../../data/tx"
 
@@ -10,6 +10,12 @@ import type { TxAction } from "../../data/tx"
  */
 export const WALLET_READ_FAILED =
 	"Check that your Aztec wallet is open and unlocked. The page reads again by itself and shows them once your wallet answers, or try again now."
+
+/** A failed read's words when the wallet's discovery pin failed it, which no retry mends; `undefined` for any other. */
+export function pinFailure(error: unknown): string | undefined {
+	const code = codeOf(error)
+	return code !== null && isPinFailure(error) ? messageOf(code) : undefined
+}
 
 /**
  * Why an Aztec action is closed, first reason first: the grant or stage, a send already in flight, one

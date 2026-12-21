@@ -9,6 +9,7 @@ import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { type LinkCore, linkHashV1 } from "@pp/bridge-spec/aztec"
+import type { Hex } from "viem"
 import { labelledTokenArtifact } from "../artifacts"
 import { callPayload } from "./payload"
 
@@ -47,25 +48,65 @@ export function discoveryPinArgs(link: LinkCore): [EthAddress, AztecAddress, [Fr
 	return [EthAddress.fromString(link.teeRegistry), AztecAddress.fromStringUnsafe(link.teeL2Recipient), halves]
 }
 
+/** A discovery pin as the token stores it: the TEE registry, its L2 recipient, and the link's `linkHashV1`. */
+export type DiscoveryPin = { teeRegistry: Hex; teeL2Recipient: Hex; linkHash: Hex }
+
+/** `link`'s pin in `DiscoveryPin`'s form, to compare with `discoveryPinOf`'s. */
+export const discoveryPinFor = (link: LinkCore): DiscoveryPin => ({
+	teeRegistry: link.teeRegistry.toLowerCase() as Hex,
+	teeL2Recipient: link.teeL2Recipient.toLowerCase() as Hex,
+	linkHash: linkHashV1(link).toLowerCase() as Hex,
+})
+
+/** `token`'s utility `name` on `wallet`, with no scopes: a utility call first syncs the token for each scope it is given. */
+async function utility(wallet: DiscoveryPinWallet, token: AztecAddress, name: string, args: unknown[]): Promise<Fr[]> {
+	const [call] = (await callPayload(labelledTokenArtifact, token, name, args)).calls
+	if (call === undefined) throw new Error(`no call for ${name}`)
+	return (await wallet.executeUtility(call, { scopes: [] })).result as Fr[]
+}
+
+const HALF = 1n << 128n
+const hexOf = (f: Fr, bytes: number) =>
+	`0x${f
+		.toBigInt()
+		.toString(16)
+		.padStart(bytes * 2, "0")}`
+
 /**
- * Writes `link`'s discovery pin for `token` into `wallet`'s PXE, then reads it back, both with no scopes: a utility
- * call first syncs the token for each scope it is given, and outputs a sync stores before the pin go unchecked.
+ * The pin `wallet`'s PXE holds for `token`, read with no scopes so the read syncs nothing; `null` when it holds none.
+ * @throws DiscoveryPinError `PIN_NOT_READ_BACK` when the answer is not an `Option<DiscoveryPin>`; any other failure of
+ * the wallet as it is
+ */
+export async function discoveryPinOf(wallet: DiscoveryPinWallet, token: AztecAddress): Promise<DiscoveryPin | null> {
+	// `Option<DiscoveryPin>` as Noir serializes it: the is-some flag, then the pin's fields, present either way.
+	const [some, registry, recipient, hi, lo, ...rest] = await utility(wallet, token, "discovery_pin", [])
+	if (some === undefined || registry === undefined || recipient === undefined || hi === undefined || lo === undefined || rest.length > 0)
+		throw new DiscoveryPinError("PIN_NOT_READ_BACK")
+	if (some.isZero()) return null
+	if (!some.equals(Fr.ONE) || registry.toBigInt() >= 1n << 160n || hi.toBigInt() >= HALF || lo.toBigInt() >= HALF)
+		throw new DiscoveryPinError("PIN_NOT_READ_BACK")
+	return {
+		teeRegistry: hexOf(registry, 20) as Hex,
+		teeL2Recipient: hexOf(recipient, 32) as Hex,
+		linkHash: `${hexOf(hi, 16)}${hexOf(lo, 16).slice(2)}` as Hex,
+	}
+}
+
+const samePin = (a: DiscoveryPin, b: DiscoveryPin) =>
+	a.teeRegistry === b.teeRegistry && a.teeL2Recipient === b.teeL2Recipient && a.linkHash === b.linkHash
+
+/**
+ * Writes `link`'s discovery pin for `token` into `wallet`'s PXE, then reads it back, both with no scopes, since outputs
+ * a sync stores before the pin go unchecked.
  * @throws DiscoveryPinError when the token refuses the write or the pin read back is not `link`'s; any other failure
  * of the wallet as it is
  */
 export async function pinDiscovery(wallet: DiscoveryPinWallet, token: AztecAddress, link: LinkCore): Promise<void> {
 	const [registry, recipient, halves] = discoveryPinArgs(link)
-	const run = async (name: string, args: unknown[]) => {
-		const [call] = (await callPayload(labelledTokenArtifact, token, name, args)).calls
-		if (call === undefined) throw new Error(`no call for ${name}`)
-		return (await wallet.executeUtility(call, { scopes: [] })).result
-	}
-	await run("store_discovery_pin", [registry, recipient, halves]).catch((e: unknown) => {
+	await utility(wallet, token, "store_discovery_pin", [registry, recipient, halves]).catch((e: unknown) => {
 		const refusal = REFUSALS.find(([text]) => e instanceof Error && e.message.includes(text))
 		throw refusal ? new DiscoveryPinError(refusal[1]) : e
 	})
-	// `Option<DiscoveryPin>` as Noir serializes it: the is-some flag, then the pin's fields.
-	const want = [Fr.ONE, registry.toField(), recipient.toField(), ...halves]
-	const stored = await run("discovery_pin", [])
-	if (stored.length !== want.length || !stored.every((f, i) => f.equals(want[i] as Fr))) throw new DiscoveryPinError("PIN_NOT_READ_BACK")
+	const stored = await discoveryPinOf(wallet, token)
+	if (stored === null || !samePin(stored, discoveryPinFor(link))) throw new DiscoveryPinError("PIN_NOT_READ_BACK")
 }
