@@ -75,6 +75,8 @@ export interface App {
 	setDepositRun: Dispatch<SetStateAction<DepositRun | null>>
 	refresh(): void
 	forget(): Promise<void>
+	/** Whether the page re-checks an unreachable enclave signer by itself now: only while signed in to the pool and shown. */
+	signerRechecks: boolean
 }
 
 const AppContext = createContext<App | null>(null)
@@ -98,14 +100,14 @@ export function usePageMessage(): (code: UiCode) => string {
 }
 
 /**
- * The page's verdict on the enclave signer, the one every screen reads to withhold what the signer would refuse, and
- * whether a check is out. Clear on a build without one.
+ * The page's verdict on the enclave signer, the one every screen reads to withhold what the signer would refuse, whether
+ * a check is out, and whether the page re-checks by itself now. Clear on a build without one.
  */
-export function useSignerVerdict(): { verdict: SignerVerdict | null; checking: boolean; check(): void } {
-	const { source } = useApp()
+export function useSignerVerdict(): { verdict: SignerVerdict | null; checking: boolean; rechecks: boolean; check(): void } {
+	const { source, signerRechecks } = useApp()
 	const read = useWatchedSigner(source.signer)
 	const check = useCallback(() => void source.signer?.check(), [source])
-	return { ...read, check }
+	return { ...read, rechecks: signerRechecks, check }
 }
 
 /** The Aztec side: the connection, kept in the live store, and the port behind the grant. */
@@ -136,6 +138,12 @@ function useAztecSide(source: DataSource, live: LiveStore) {
 		() => guardAztec(source.aztec, (a) => dispatchRefusal(grant.current, a, stage, source.deployment)),
 		[source, stage],
 	)
+	const { ragequitSeed } = source
+	const epoch = connection?.epoch ?? null
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a kept seed belongs to the account and connection it was drawn under.
+	useEffect(() => {
+		ragequitSeed?.forget()
+	}, [ragequitSeed, aztecAccount, epoch])
 	return { connect, connection, aztecAccount, selectAztecAccount, refusal, aztec }
 }
 
@@ -157,7 +165,8 @@ export function AppProvider({ source, frame, children }: Props) {
 	const tx = useTx(source, refresh, sendLock)
 	const session = eth.status.kind === "in" ? eth.status.session : null
 	const shown = usePageShown()
-	useSignerRecovery(source.signer, source.timer, session !== null && shown)
+	const signerRechecks = session !== null && shown
+	useSignerRecovery(source.signer, source.timer, signerRechecks)
 	const bridge = useBridgeFlow({
 		source,
 		live,
@@ -234,6 +243,7 @@ export function AppProvider({ source, frame, children }: Props) {
 		setDepositRun,
 		refresh,
 		forget,
+		signerRechecks,
 	}
 	return <AppContext.Provider value={app}>{children}</AppContext.Provider>
 }

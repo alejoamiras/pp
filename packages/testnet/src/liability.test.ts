@@ -45,6 +45,21 @@ describe("a run's worst-case L1 cost", () => {
 		expect(worstCost(legacy)).toEqual({ nonce: 4, wei: 21_000n * 3n * gwei })
 	})
 
+	it("refuses a blob transaction, whose blob fee its gas limit and max fee leave out", async () => {
+		const blob = await account.signTransaction({
+			chainId: 11155111,
+			nonce: 5,
+			to: account.address,
+			gas: 21_000n,
+			maxFeePerGas: gwei,
+			maxPriorityFeePerGas: 1n,
+			maxFeePerBlobGas: gwei,
+			blobVersionedHashes: [`0x01${"00".repeat(31)}`],
+			type: "eip4844",
+		})
+		expect(() => worstCost(blob)).toThrow(/^fees: a eip4844 transaction/)
+	})
+
 	it("adds costs across nonces, counts a replacement at its nonce's worst, and refuses past the cap before the send", async () => {
 		const { send, sent } = capped(50_000_000n * gwei)
 		await send(await sign(0, 30_000_000n, gwei))
