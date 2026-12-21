@@ -87,8 +87,9 @@ function settlesWithin(p: Promise<unknown>, ms: number): Promise<boolean> {
 }
 
 /**
- * Logs the child's stdout and stderr, and gives its stdout `lines`. `end` ends the log once both have closed, which is
- * after their last line or chunk is in it, or `OUTPUT_DRAIN_MS` after the call: the child's exit can come first.
+ * Logs the child's stdout and stderr, and gives its stdout `lines`. `end` waits until both have closed, which is after
+ * their last line or chunk is in the log, or `OUTPUT_DRAIN_MS`: the child's exit can come first. It then closes the
+ * parent's ends and ends the log.
  */
 function logOutput(child: ChildProcess, log: WriteStream) {
 	child.stderr?.pipe(log, { end: false })
@@ -99,7 +100,9 @@ function logOutput(child: ChildProcess, log: WriteStream) {
 		// A child that never started has no output; Bun never closes its pipes.
 		if (child.pid !== undefined && !(await settlesWithin(closed, OUTPUT_DRAIN_MS)) && log.writable)
 			log.write(`[asp-bot] output still open ${OUTPUT_DRAIN_MS} ms after the group's exit; the log ends here\n`)
-		child.stderr?.unpipe(log)
+		// A pipe still held from outside the group would otherwise keep the caller's process alive.
+		child.stdout?.destroy()
+		child.stderr?.destroy()
 		await new Promise((r) => (log.destroyed ? r(undefined) : log.end(r)))
 	}
 	return { lines, end }

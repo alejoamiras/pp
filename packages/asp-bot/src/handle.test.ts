@@ -70,7 +70,7 @@ function config(tag: string): BotConfig {
 }
 
 afterAll(() => {
-	for (const id of runIds) rmSync(join(homedir(), ".cache", "pp", "asp-bot", "logs", `${id}.log`), { force: true })
+	for (const id of runIds) for (const ext of ["log", "holder"]) rmSync(join(CACHE_LOGS, `${id}.${ext}`), { force: true })
 })
 
 // A spawned child loads the bridge-core sandbox on a cold transpiler cache: about 2 s alone, past 5 s on a loaded host.
@@ -400,16 +400,21 @@ describe("startBot, edges", SPAWNING, () => {
 
 	// A process outside the group can keep the child's output open after the group has gone, and write to it later. The
 	// holder learns the child has gone from its own stdin, which the child holds, so no start-up time falls in the bound.
+	// Once "held", it writes a tick every 50 ms until a write finds no reader, so the bound cuts the log and the report
+	// shows the parent's end closed; it gives up after 10 s, which only a parent that keeps its end open reaches.
 	it.each([
-		{ stream: "stdout", holdMs: 0, logged: ["late", "bye"], cut: false },
-		{ stream: "stdout", holdMs: 4_000, logged: ["late"], cut: true },
-		{ stream: "stderr", holdMs: 0, logged: ["late", "bye"], cut: false },
+		{ stream: "stdout", held: false },
+		{ stream: "stdout", held: true },
+		{ stream: "stderr", held: false },
+		{ stream: "stderr", held: true },
 	])(
-		"logs the child's $stream until it closes, held $holdMs ms past its last line by a process outside the group, for at most OUTPUT_DRAIN_MS",
-		async ({ stream, holdMs, logged, cut }) => {
-			const c = config(`drain-${stream}-${holdMs}`)
-			const out = `process.${stream}.write`
-			const holder = `${out}("holding\\n"); process.stdin.on("end", () => setTimeout(() => { ${out}("late\\n"); setTimeout(() => ${out}("bye\\n"), ${holdMs}) }, 300)); process.stdin.resume()`
+		"logs the child's $stream until a process outside the group closes it, or for OUTPUT_DRAIN_MS while it holds it (held: $held), then closes the parent's end",
+		async ({ stream, held }) => {
+			const c = config(`drain-${stream}-${held}`)
+			const report = join(CACHE_LOGS, `${c.runId}.holder`)
+			const fd = stream === "stdout" ? 1 : 2
+			const ticks = `const until = Date.now() + ${held ? 10_000 : 0}; const step = () => { let r; try { if (Date.now() < until) { w("tick"); return setTimeout(step, 50) } w("bye"); r = "read" } catch (e) { r = e.code } fs.writeFileSync(${JSON.stringify(report)}, r) }`
+			const holder = `const fs = require("node:fs"); const w = (s) => fs.writeSync(${fd}, s + "\\n"); w("holding"); process.stdin.on("end", () => setTimeout(() => { w("late"); ${ticks}; step() }, 300)); process.stdin.resume()`
 			const stdio = stream === "stdout" ? ["pipe", "inherit", "ignore"] : ["pipe", "ignore", "inherit"]
 			const spawnHolder = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(holder)}], { detached: true, stdio: ${JSON.stringify(stdio)} }).unref()`
 			const bot = await startBot(c, {
@@ -423,8 +428,9 @@ describe("startBot, edges", SPAWNING, () => {
 			await vi.waitFor(() => expect(readFileSync(logPath, "utf8")).toContain("holding"), { timeout: 10_000 })
 			await bot.stop()
 			const log = readFileSync(logPath, "utf8")
-			expect(log.split("\n").filter((l) => l === "late" || l === "bye")).toEqual(logged)
-			expect(log.includes("the log ends here")).toBe(cut)
+			expect(log.split("\n").filter((l) => l === "late" || l === "bye")).toEqual(held ? ["late"] : ["late", "bye"])
+			expect(log.includes("the log ends here")).toBe(held)
+			await vi.waitFor(() => expect(readFileSync(report, "utf8")).toBe(held ? "EPIPE" : "read"), { timeout: 12_000 })
 		},
 	)
 
