@@ -4,8 +4,8 @@ import type { Address, Hex } from "viem"
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { RECOVERY_PLAIN, RECOVERY_PRECISE, RECOVERY_PRECISE_NO_EXITS } from "../../app/copy"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
-import { messageOf } from "../../data/errors"
-import { NETWORK_UNKNOWN } from "./EthereumSignIn"
+import { BridgeFailure, messageOf } from "../../data/errors"
+import { NETWORK_UNKNOWN, SIGNED_NOT_OPENED } from "./EthereumSignIn"
 import { FAKE_SIGNATURE } from "../../data/fixtures/l1"
 import { ACCOUNTS } from "../../data/fixtures/seed"
 import type { L1Port } from "../../data/ports"
@@ -82,6 +82,35 @@ describe("connect", () => {
 		app.control.failNext("open", "RPC_FAILED")
 		await clickSignIn(app.user)
 		await screen.findByText(messageOf("RPC_FAILED"))
+		await clickSignIn(app.user, "Sign in again")
+		await screen.findByText("Notes by label")
+	})
+
+	test("a sign-in that fails after the wallet signed says the wallet signed and nothing was sent; one that fails before does not", async () => {
+		let failAfterSigning = true
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				sessions: {
+					...s.sessions,
+					async open(a) {
+						const session = await s.sessions.open(a)
+						if (!failAfterSigning) return session
+						session.close()
+						throw new BridgeFailure("RPC_FAILED")
+					},
+				},
+			}),
+		})
+		await clickSignIn(app.user)
+		const callout = await screen.findByRole("alert")
+		within(callout).getByText(messageOf("RPC_FAILED"))
+		within(callout).getByText(SIGNED_NOT_OPENED)
+		failAfterSigning = false
+		app.control.failNext("open", "RPC_FAILED")
+		await clickSignIn(app.user, "Sign in again")
+		await waitFor(() => expect(screen.queryByText(SIGNED_NOT_OPENED)).toBeNull())
+		screen.getByText(messageOf("RPC_FAILED"))
 		await clickSignIn(app.user, "Sign in again")
 		await screen.findByText("Notes by label")
 	})

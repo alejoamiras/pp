@@ -163,16 +163,34 @@ describe("registerOwner", () => {
 		["a handed-off send with no hash", { wallets: ["lose"] as Wallet[] }, { code: "UNCERTAIN" }, ["setAuthPolicy"]],
 		["an uncoded failure before the handoff", { wallets: ["rpc-fail"] as Wallet[] }, { code: "RPC_FAILED" }, []],
 		[
-			"a read failing after a sped-up first call, naming nothing yet",
+			"a read failing after a sped-up first call, naming the replacement that mined as unread",
 			{ wallets: ["speed-up"] as Wallet[], stepFailsAt: 2 },
-			{ code: "RPC_FAILED" },
+			{ code: "REGISTRATION_UNREAD", txHash: REPLACEMENT },
 			["setAuthPolicy"],
 		],
 		[
-			"a read failing after a reverted first call",
+			"a read failing after a reverted first call, naming that call as unread",
 			{ wallets: ["revert"] as Wallet[], stepFailsAt: 2 },
-			{ code: "RPC_FAILED" },
+			{ code: "REGISTRATION_UNREAD", txHash: hash(1) },
 			["setAuthPolicy"],
+		],
+		[
+			"a read failing RPC_INCONSISTENT after a reverted first call, naming that call as unread",
+			{ wallets: ["revert"] as Wallet[], stepFailsAt: 2, stepFailsWith: "RPC_INCONSISTENT" as UiCode },
+			{ code: "REGISTRATION_UNREAD", txHash: hash(1) },
+			["setAuthPolicy"],
+		],
+		[
+			"a refusal of its own after a reverted first call, kept as it came",
+			{ wallets: ["revert"] as Wallet[], stepFailsAt: 2, stepFailsWith: "KEYS_REGISTERED_ELSEWHERE" as UiCode },
+			{ code: "KEYS_REGISTERED_ELSEWHERE" },
+			["setAuthPolicy"],
+		],
+		[
+			"a read failing before any call, naming nothing",
+			{ stepFailsAt: 1, stepFailsWith: "RPC_INCONSISTENT" as UiCode },
+			{ code: "RPC_INCONSISTENT" },
+			[],
 		],
 		["a call with no receipt", { wallets: ["no-receipt"] as Wallet[] }, { code: "TX_UNCONFIRMED", txHash: hash(1) }, ["setAuthPolicy"]],
 		[
@@ -237,8 +255,8 @@ describe("registerOwner", () => {
 	)
 
 	it.each([
-		["replaced", "speed-up", REPLACEMENT, "RPC_INCONSISTENT"],
-		["reverted", "revert", hash(2), "RPC_INCONSISTENT"],
+		["replaced", "speed-up", REPLACEMENT, "REGISTRATION_UNREAD"],
+		["reverted", "revert", hash(2), "REGISTRATION_UNREAD"],
 		["mined", "send", hash(2), "MINED_UNREAD"],
 	] as const)("reads a third call asked for, the second %s, as %s", async (_, second, txHash, code) => {
 		const w = world({ wallets: ["send", second] })

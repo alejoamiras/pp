@@ -308,6 +308,51 @@ describe("the pool registration step", () => {
 		expect(registerButton().disabled).toBe(false)
 	})
 
+	test("a reverted call whose next read fails stops as unread with its hash, and Check again reads without sending", async () => {
+		let failed = false
+		let reads = 0
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				sessions: {
+					...s.sessions,
+					async open(a) {
+						const session = await s.sessions.open(a)
+						return {
+							...session,
+							// The run's read at its call's receipt block fails once; every other read goes through.
+							registrationStep: (after) => {
+								reads++
+								if (after !== undefined && !failed) {
+									failed = true
+									return Promise.reject(new Error("the RPC dropped the read"))
+								}
+								return session.registrationStep(after)
+							},
+							registrationReceipt: async (h) => {
+								const r = await session.registrationReceipt(h)
+								return r && { ...r, status: "reverted" as const }
+							},
+						}
+					},
+				},
+			}),
+		})
+		app.control.unregisterOwner()
+		await clickSignIn(app.user)
+		await screen.findByTestId("register-step")
+		await app.user.click(registerButton())
+		const stop = await screen.findByTestId("register-failed")
+		expect(stop.dataset.code).toBe("REGISTRATION_UNREAD")
+		within(stop).getByText(messageOf("REGISTRATION_UNREAD"))
+		expect(within(stop).getByText(/^Transaction 0x/)).toBeTruthy()
+		expect(app.control.state().sent.l1).toBe(1)
+		const before = reads
+		await app.user.click(within(stop).getByRole("button", { name: "Check again" }))
+		await waitFor(() => expect(reads).toBeGreaterThan(before))
+		expect(app.control.state().sent.l1).toBe(1)
+	})
+
 	test("is closed with the chain's reason while the wallet is on another chain", async () => {
 		const { user, control } = unregistered()
 		await clickSignIn(user)

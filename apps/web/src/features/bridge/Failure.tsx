@@ -16,6 +16,7 @@ import { useClaimReason } from "./reasons"
 export const TITLES: Partial<Record<UiCode, string>> = {
 	UNCERTAIN: "We can't see your transaction yet",
 	MINED_UNREAD: "Your Ethereum transaction went through",
+	CLAIMABLE_UNREAD: "Your bridge was sent",
 	IN_FLIGHT: "Waiting for your Ethereum transaction",
 	CONSUMED_ELSEWHERE: "This note was spent elsewhere",
 	PROVE_TIMEOUT: "Proving took too long",

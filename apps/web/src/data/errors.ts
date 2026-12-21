@@ -59,6 +59,8 @@ export type AppCode =
 	| "SENDER_NO_ETH"
 	| "WALLET_CANNOT_SEND"
 	| "REGISTRATION_REPLACED"
+	| "REGISTRATION_UNREAD"
+	| "CLAIMABLE_UNREAD"
 	| "NOT_SENT"
 	| "PAGE_LOAD_FAILED"
 	| "PROVING_FILES_FAILED"
@@ -267,6 +269,10 @@ const MESSAGES: Record<UiCode, string> = {
 		"Your Ethereum wallet cannot send this transaction, so nothing was sent. Switch to an account in it that can send, or make another wallet your browser's Ethereum wallet and reload this page, then collect again: the money still goes to the same address. If the exit is not listed after the reload, look up its payee on Exits.",
 	REGISTRATION_REPLACED:
 		"Your wallet replaced the registration with another transaction, so the key this step sets is still unset. Register again when you are ready.",
+	REGISTRATION_UNREAD:
+		"A transaction from this registration mined on Ethereum, but the page could not confirm what the keystore still needs. Check again reads Ethereum again and sends nothing; register again only if it then shows a step to send.",
+	CLAIMABLE_UNREAD:
+		"Your bridge was sent on Ethereum, but the page could not read whether it can be claimed yet, and it sent nothing more. Refresh in a minute to read it again.",
 	NOT_SENT:
 		"Something failed before the transaction reached your wallet, so nothing was sent. Try again; if it fails the same way, reload the page.",
 	PAGE_LOAD_FAILED: "A part of this page failed to load. Reload the page.",

@@ -985,21 +985,23 @@ describe("stops and blocks", () => {
 
 	test.each([
 		[
-			"a wait for Aztec that fails without a code",
-			"NOT_CLAIMABLE",
+			"a wait for Aztec that fails without a code, after the bridge was sent,",
+			"CLAIMABLE_UNREAD",
+			"Your bridge was sent",
 			sessionWith(() => ({ waitClaimable: () => Promise.reject(new Error("node down")) })),
 		],
 		[
 			"a record whose step is an error other than a revert",
 			"UNKNOWN",
+			"The bridge stopped",
 			sessionWith((session) => ({
 				submit: async (p, a, on, o) => ({ ...(await session.submit(p, a, on, o)), step: { error: "DROPPED" } }),
 			})),
 		],
-	] as const)("%s stops as %s with no next step", async (_branch, code, patch) => {
+	] as const)("%s stops as %s under %s with no next step", async (_branch, code, title, patch) => {
 		const app = await openBridge(memoryStore(), patch)
 		await submit(app)
-		await expectStop(code, "The bridge stopped", null)
+		await expectStop(code, title, null)
 	})
 
 	test("a claim reverted for a listed reason shows that reason's sentence", async () => {

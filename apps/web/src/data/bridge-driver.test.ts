@@ -897,6 +897,17 @@ describe("the bridge driver", () => {
 		expect(h.order).toEqual(["preflight", "prove"])
 	})
 
+	test("a Check again whose read fails keeps the UNCERTAIN stop and its offer, and notes the failed read", async () => {
+		const h = harness({ submitThrows: new BridgeFailure("UNCERTAIN") })
+		await h.submit()
+		h.session.records = async () => {
+			throw new BridgeFailure("RPC_FAILED")
+		}
+		await expect(h.check()).resolves.toBeNull()
+		expect(h.machine().failure).toMatchObject({ code: "UNCERTAIN", offer: "send-again" })
+		expect(h.machine().notices.at(-1)).toEqual({ kind: "refused", code: "RPC_FAILED" })
+	})
+
 	test("after UNCERTAIN a Submit without the override still reaches the session and the override is passed on; after IN_FLIGHT nothing is sent", async () => {
 		const h = harness({ submitThrows: new BridgeFailure("UNCERTAIN") })
 		await h.submit()
@@ -1205,7 +1216,7 @@ describe("the bridge driver", () => {
 		expect(h.session.submit).toHaveBeenCalledTimes(2)
 	})
 
-	test("Check again does nothing while a Submit holds the note, refuses an invalid recipient, and shows a failed read unless replaced", async () => {
+	test("Check again does nothing while a Submit holds the note, refuses an invalid recipient, and notes a failed read unless replaced", async () => {
 		const h = harness()
 		h.hold("prove")
 		const run = h.submit()
@@ -1225,7 +1236,7 @@ describe("the bridge driver", () => {
 				throw err
 			}
 			await expect(h.check()).resolves.toBeNull()
-			expect(h.machine().failure?.code).toBe(code)
+			expect(h.machine().notices.at(-1)).toEqual({ kind: "refused", code })
 		}
 		let fail = () => {}
 		const failing = new Promise<void>((r) => (fail = r))
@@ -1346,15 +1357,18 @@ describe("the bridge driver", () => {
 		expect(h.session.waitClaimable).not.toHaveBeenCalled()
 		for (const step of ["mined", "submitted"] as const) await h.follow({ ...MINED, step })
 		expect(h.events.filter((e) => e.type === "claimable")).toHaveLength(2)
-		for (const [err, code] of [
-			[new BridgeFailure("RPC_INCONSISTENT"), "RPC_INCONSISTENT"],
-			[new Error("socket closed"), "NOT_CLAIMABLE"],
+		// The bridge went out before the wait: a failed read says so and offers no resend; the chain's own answers stay.
+		for (const [err, code, offer] of [
+			[new BridgeFailure("RPC_INCONSISTENT"), "CLAIMABLE_UNREAD", "none"],
+			[new BridgeFailure("RPC_FAILED"), "CLAIMABLE_UNREAD", "none"],
+			[new Error("socket closed"), "CLAIMABLE_UNREAD", "none"],
+			[new BridgeFailure("NOT_CLAIMABLE"), "NOT_CLAIMABLE", "none"],
 		] as const) {
 			h.session.waitClaimable = async () => {
 				throw err
 			}
 			await h.follow(MINED)
-			expect(h.machine().failure?.code).toBe(code)
+			expect(h.machine().failure).toMatchObject({ code, offer })
 		}
 		let ready = () => {}
 		const claimable = new Promise<void>((r) => (ready = r))

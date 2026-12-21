@@ -28,7 +28,14 @@ const REGISTER_MESSAGES: Partial<Record<UiCode, string>> = {
 	MINED_UNREAD: "The registration mined, but the keystore does not show it yet. Wait a moment, then check again.",
 }
 
-const UNCONFIRMED: ReadonlySet<UiCode> = new Set(["UNCERTAIN", "TX_UNCONFIRMED", "MINED_UNREAD", "RPC_INCONSISTENT", "REVERTED"])
+const UNCONFIRMED: ReadonlySet<UiCode> = new Set([
+	"UNCERTAIN",
+	"TX_UNCONFIRMED",
+	"MINED_UNREAD",
+	"REGISTRATION_UNREAD",
+	"RPC_INCONSISTENT",
+	"REVERTED",
+])
 
 /** `quiet` leaves out the code's sentence, for a refusal something current on screen already answers. */
 function RegisterFailed({ failed, quiet, onCheck }: { failed: Failed; quiet: boolean; onCheck(): void }) {

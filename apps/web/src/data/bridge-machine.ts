@@ -198,6 +198,7 @@ const OFFERS: Partial<Record<UiCode, Offer>> = {
 	CONSUMED_ELSEWHERE: "none",
 	UNKNOWN: "none",
 	MINED_UNREAD: "none",
+	CLAIMABLE_UNREAD: "none",
 	NOT_GRANTED: "none",
 	NOT_CLAIMABLE: "none",
 	CHAIN_MISMATCH: "switch-chain",

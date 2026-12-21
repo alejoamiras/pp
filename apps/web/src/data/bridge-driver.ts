@@ -621,7 +621,8 @@ async function check(st: State, input: CheckInput, dispatch: Dispatch, signal: A
 		event = foundEvent(st, found, n)
 	} catch (err) {
 		if (stale()) return null
-		event = failure(codeOf(err) ?? "RPC_FAILED", "preparing")
+		// Check again runs under the stop that says an attempt may be out: a failed read is noted, never put in its place.
+		event = { type: "refused", code: codeOf(err) ?? "RPC_FAILED" }
 	}
 	dispatch(event)
 	return event.type === "record" ? event.record : null
@@ -691,8 +692,14 @@ async function follow(st: State, record: BridgeRecordView, dispatch: Dispatch, s
 		await st.deps.session.waitClaimable(record.id, signal)
 		if (!signal.aborted) dispatch({ type: "claimable" })
 	} catch (err) {
-		if (!signal.aborted) dispatch(failure(codeOf(err) ?? "NOT_CLAIMABLE", "mined"))
+		if (!signal.aborted) dispatch(failure(waitFailure(err), "mined"))
 	}
+}
+
+/** The bridge went out before the wait, so a read that failed during it says so; the chain's own answers stand. */
+function waitFailure(err: unknown): UiCode {
+	const code = codeOf(err)
+	return code === null || code === "RPC_FAILED" || code === "RPC_INCONSISTENT" ? "CLAIMABLE_UNREAD" : code
 }
 
 function claimRefusal(st: State, record: BridgeRecordView, ctx: LiveContext): UiCode | null {

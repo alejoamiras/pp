@@ -113,26 +113,28 @@ const READ_FAILED: ReadonlySet<UiCode> = new Set(["RPC_FAILED", "RPC_INCONSISTEN
 /** This run's own call went through as sent: neither reverted nor replaced. */
 const succeeded = (m: Mined | undefined): m is Mined => m !== undefined && !m.reverted && !m.replaced
 
-/** The next step, read no earlier than `last`'s block; a read that fails after `last` succeeded names `last` as unread. */
+/** What a call of this run left unread: its success, or a revert or replacement whose effect the read did not settle. */
+const unread = (last: Mined): Failed => ({ ok: false, code: succeeded(last) ? "MINED_UNREAD" : "REGISTRATION_UNREAD", txHash: last.hash })
+
+/** The next step, read no earlier than `last`'s block; a read that fails once a call of this run mined names that call as unread. */
 async function readStep(d: RegisterDeps, last: Mined | undefined): Promise<RegistrationStep | Failed> {
 	try {
 		return await d.session.registrationStep(last?.block)
 	} catch (err) {
 		const code = codeOf(err)
-		if ((code === null || READ_FAILED.has(code)) && succeeded(last)) return { ok: false, code: "MINED_UNREAD", txHash: last.hash }
+		if ((code === null || READ_FAILED.has(code)) && last) return unread(last)
 		return { ok: false, code: code ?? "RPC_FAILED" }
 	}
 }
 
-/** The chain asking again for the call that just mined, or for a third call, stops the run. */
+/**
+ * The chain asking again for the call that just mined, or for a third call, stops the run. Either needs a call
+ * of this run to have mined, so the stop always names one.
+ */
 function stopBefore(next: RegistrationCall, last: Mined | undefined, calls: number): Failed | null {
-	if (last?.fn !== next.function && calls < MAX_CALLS) return null
-	return { ok: false, code: stopCode(last?.fn === next.function, last), ...(last ? { txHash: last.hash } : {}) }
-}
-
-function stopCode(again: boolean, last: Mined | undefined): UiCode {
-	if (again && last?.replaced) return "REGISTRATION_REPLACED"
-	if (again && last?.reverted) return "REVERTED"
-	// The chain still asks after this run's own call succeeded: what is missing is the read, not the send.
-	return succeeded(last) ? "MINED_UNREAD" : "RPC_INCONSISTENT"
+	if (!last || (last.fn !== next.function && calls < MAX_CALLS)) return null
+	if (last.fn === next.function && last.replaced) return { ok: false, code: "REGISTRATION_REPLACED", txHash: last.hash }
+	if (last.fn === next.function && last.reverted) return { ok: false, code: "REVERTED", txHash: last.hash }
+	// The chain still asks after this run's calls mined: what is missing is a read that settles them, not a send.
+	return unread(last)
 }
