@@ -14,13 +14,15 @@ import {
 } from "@aztec-labs/stdlib/contract"
 import { PublicKeys } from "@aztec-labs/stdlib/keys"
 import { Capsule, ExecutionPayload } from "@aztec-labs/stdlib/tx"
-import { publishedValidityV1, type ValidityBodyV1, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
+import { registerSignerLeaf } from "@pp/bridge-spec/aztec/register-signer"
+import vectors from "@pp/bridge-spec/vectors/v1.json" with { type: "json" }
+import { publishedValidityV1, type ValidityBodyV1, type ValidityV1, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
 import { type ClaimsWorld, claimsWorld, type Deposit, expectedBody } from "@pp/tee-policy/fixtures/claims-world"
 import type { L1ToL2Witness } from "@pp/tee-policy/policy-signer"
 import { checkValidity } from "@pp/tee-policy/validity"
 import type { Hex } from "viem"
-import { generatePrivateKey, privateKeyToAccount, sign } from "viem/accounts"
-import { describe, expect, it } from "vitest"
+import { generatePrivateKey, privateKeyToAccount, publicKeyToAddress, sign } from "viem/accounts"
+import { describe, expect, it, vi } from "vitest"
 import { aspRootRegistryArtifact } from "../asp-registry-artifact"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../artifacts"
 import { outputRandomness } from "../output-seed"
@@ -29,12 +31,16 @@ import type { ClaimDraft } from "./claim"
 import { callPayload } from "./payload"
 import {
 	ASP_REGISTRY_CONSTRUCTOR,
+	checkPublishedS1,
 	claimsValidityRequest,
 	HUB_CONSTRUCTOR,
 	publishedS1,
+	publishedSpendS1,
+	type SpendS1Expectation,
 	VALIDITY_ANCHOR_SLOT,
 	VALIDITY_PAYLOAD_SLOT,
 	validityCapsule,
+	validityFromCapsule,
 	type ValidityLink,
 	type ValidityLinkContext,
 	ValidityRequestError,
@@ -490,5 +496,163 @@ describe("withS1", () => {
 		const { w, s1 } = await anchored()
 		const carrying = new ExecutionPayload([], [], [new Capsule(TOKEN, slot, [new Fr(1)])])
 		await expect(withS1(carrying, TOKEN, s1, w.anchor)).rejects.toThrow("the payload already carries an S1 for this token")
+	})
+})
+
+/** `body` signed by `privateKey`, as the enclave answers it. */
+async function signedBody(body: ValidityBodyV1, privateKey: Hex) {
+	const signature = await sign({ hash: validityDigestV1(body), privateKey, to: "hex" })
+	return { ...body, signer: privateKeyToAccount(privateKey).address, signature }
+}
+const readerOf = (key: Hex, index: bigint) => ({ readContract: async () => [key, index] }) as unknown as Parameters<typeof publishedS1>[0]
+const REGISTRY = "0x7e00000000000000000000000000000000000007"
+
+describe("validityFromCapsule", () => {
+	const TOKEN = AztecAddress.fromBigIntUnsafe(0x70c3n)
+	const data = async () => {
+		const w = await oneRecipientWorld()
+		const s1 = publishedValidityV1(await signedBody((await expectedBody(w)) as ValidityBodyV1, generatePrivateKey()), 41n)
+		return { s1, data: validityCapsule(TOKEN, s1).data }
+	}
+
+	it("reads back the S1 validityCapsule writes", async () => {
+		const { s1, data: fields } = await data()
+		expect(validityFromCapsule(fields)).toEqual(s1)
+	})
+
+	it("refuses another length, a length out of the bound, a non-zero pad, and a prefix that is no payload", async () => {
+		const { data: fields } = await data()
+		const max = fields.length - 1
+		const length = Number(fields[max]!.toBigInt())
+		const at = (i: number, v: bigint) => fields.map((f, j) => (j === i ? new Fr(v) : f))
+		const refused = [
+			fields.slice(1),
+			[...fields, Fr.ZERO],
+			at(max, 0n),
+			at(max, BigInt(max) + 1n),
+			at(length, 1n),
+			at(max - 1, 1n),
+			at(max, BigInt(length) - 1n),
+			at(max, BigInt(length) + 1n),
+		]
+		for (const r of refused) expect(validityFromCapsule(r)).toBeUndefined()
+	})
+})
+
+describe("checkPublishedS1", () => {
+	/** A world's request, the S1 published for it at leaf 41, and a reader holding that key's registration there. */
+	async function world(privateKey = generatePrivateKey()) {
+		const w = await oneRecipientWorld()
+		const signed = await signedBody((await expectedBody(w)) as ValidityBodyV1, privateKey)
+		const publicKey = Buffer.from(privateKeyToAccount(privateKey).publicKey.slice(4), "hex")
+		const leaf = async (index: bigint) => (await registerSignerLeaf(w.core, publicKey, index)).toString() as Hex
+		return {
+			request: w.request,
+			s1: publishedValidityV1(signed, 41n),
+			tee: signed.signer,
+			leaf,
+			registered: readerOf(await leaf(41n), 41n),
+		}
+	}
+
+	it("passes the S1 the enclave registered at its leaf signed for the request, as given at the call", async () => {
+		const { request, s1, tee, registered } = await world()
+		await expect(
+			checkPublishedS1(registered, REGISTRY, tee.toUpperCase().replace("0X", "0x") as Hex, s1, request),
+		).resolves.toBeUndefined()
+		const live = { ...request }
+		const given = structuredClone(s1)
+		const pending = checkPublishedS1(registered, REGISTRY, tee, given, live)
+		live.outputs = []
+		given.registrationLeafIndex = 40n
+		await expect(pending).resolves.toBeUndefined()
+	})
+
+	it("refuses another enclave, a signature that does not verify, another leaf, another key and another body", async () => {
+		const privateKey = generatePrivateKey()
+		const { request, s1, tee, leaf, registered } = await world(privateKey)
+		const other = privateKeyToAccount(generatePrivateKey()).address
+		const { signature: forged } = await signedBody({ ...s1, linkHash: `0x${"ab".repeat(32)}` }, privateKey)
+		const { request: another } = await world(privateKey)
+		const cases: [Promise<void>, string][] = [
+			[checkPublishedS1(registered, REGISTRY, other, s1, request), "S1_INVALID"],
+			[checkPublishedS1(registered, REGISTRY, tee, { ...s1, signature: forged }, request), "S1_INVALID"],
+			[checkPublishedS1(registered, REGISTRY, tee, { ...s1, registrationLeafIndex: 40n }, request), "S1_INVALID"],
+			[checkPublishedS1(readerOf(await leaf(42n), 41n), REGISTRY, tee, s1, request), "SIGNER_UNREGISTERED"],
+			[checkPublishedS1(readerOf(`0x${"00".repeat(32)}`, 0n), REGISTRY, tee, s1, request), "SIGNER_UNREGISTERED"],
+			[checkPublishedS1(registered, REGISTRY, tee, s1, another), "S1_INVALID"],
+		]
+		for (const [check, code] of cases) expect(await codeOf(check)).toBe(code)
+	})
+
+	it("refuses, before any L1 read, an S1 whose signature ECDSA takes only modulo n: its rebuilt point's x is r + n", async () => {
+		const { request } = await world()
+		// The spec's first `validitySignature` vector, which every reader refuses for that reason alone.
+		const { accepted: _, registrationLeafIndex, ...row } = vectors.validitySignature[0]!
+		const s1 = { ...row, registrationLeafIndex: BigInt(registrationLeafIndex) } as ValidityV1
+		const tee = publicKeyToAddress(`0x04${s1.signerKey.slice(2)}`)
+		const read = vi.fn(async () => [`0x${"00".repeat(32)}`, 0n])
+		const reader = { readContract: read } as unknown as Parameters<typeof checkPublishedS1>[0]
+		expect(await codeOf(checkPublishedS1(reader, REGISTRY, tee, s1, request))).toBe("S1_INVALID")
+		expect(read).not.toHaveBeenCalled()
+	})
+})
+
+describe("publishedSpendS1", () => {
+	const word = (v: bigint) => `0x${v.toString(16).padStart(64, "0")}` as Hex
+	const body: ValidityBodyV1 = {
+		kind: "ragequit",
+		linkHash: word(0x11n),
+		anchorBlockHash: word(0xa0n),
+		requiredNullifiers: [word(0x5100n)],
+		siloedNoteHashes: [word(0x7e00n)],
+		exitMessageHashes: [word(0xe1n), word(0xe2n)],
+	}
+	const privateKey = generatePrivateKey()
+	const tee = privateKeyToAccount(privateKey).address
+	const expected: SpendS1Expectation = {
+		kind: "ragequit",
+		tee,
+		linkHash: body.linkHash,
+		anchorHash: body.anchorBlockHash,
+		exitMessageHashes: body.exitMessageHashes,
+	}
+	const registered = readerOf(`0x${"ab".repeat(32)}`, 41n)
+
+	it("publishes the enclave's answer to what the page asked, at its signer's leaf", async () => {
+		const signed = await signedBody(body, privateKey)
+		const { signer: _, ...rest } = signed
+		const s1: ValidityV1 = { ...rest, signerKey: `0x${privateKeyToAccount(privateKey).publicKey.slice(4)}`, registrationLeafIndex: 41n }
+		expect(await publishedSpendS1(registered, REGISTRY, signed, expected)).toEqual(s1)
+		const upper = (h: Hex) => `0x${h.slice(2).toUpperCase()}` as Hex
+		const spelled = {
+			...expected,
+			tee: upper(tee),
+			linkHash: upper(body.linkHash),
+			exitMessageHashes: body.exitMessageHashes.map(upper),
+		}
+		expect(await publishedSpendS1(registered, REGISTRY, signed, spelled)).toEqual(s1)
+	})
+
+	it("refuses another signer, kind, link, anchor or exits, an unregistered signer and a leaf outside the tree", async () => {
+		const signed = await signedBody(body, privateKey)
+		const other = privateKeyToAccount(generatePrivateKey()).address
+		const [e1, e2] = body.exitMessageHashes as [Hex, Hex]
+		const cases: [Promise<unknown>, string][] = [
+			[publishedSpendS1(registered, REGISTRY, signed, { ...expected, tee: other }), "S1_INVALID"],
+			[publishedSpendS1(registered, REGISTRY, { ...signed, signer: other }, { ...expected, tee: other }), "S1_INVALID"],
+			[publishedSpendS1(registered, REGISTRY, await signedBody({ ...body, kind: "screened" }, privateKey), expected), "S1_INVALID"],
+			[publishedSpendS1(registered, REGISTRY, signed, { ...expected, linkHash: word(0x12n) }), "S1_INVALID"],
+			[publishedSpendS1(registered, REGISTRY, signed, { ...expected, anchorHash: word(0xa1n) }), "S1_INVALID"],
+			[publishedSpendS1(registered, REGISTRY, signed, { ...expected, exitMessageHashes: [e2, e1] }), "S1_INVALID"],
+			[publishedSpendS1(registered, REGISTRY, signed, { ...expected, exitMessageHashes: [e1] }), "S1_INVALID"],
+			[publishedSpendS1(registered, REGISTRY, signed, { ...expected, exitMessageHashes: [e1, e2, e2] }), "S1_INVALID"],
+			[publishedSpendS1(readerOf(`0x${"00".repeat(32)}`, 0n), REGISTRY, signed, expected), "SIGNER_UNREGISTERED"],
+			[
+				publishedSpendS1(readerOf(`0x${"ab".repeat(32)}`, 1n << BigInt(L1_TO_L2_MSG_TREE_HEIGHT)), REGISTRY, signed, expected),
+				"NODE_INCONSISTENT",
+			],
+		]
+		for (const [check, code] of cases) expect(await codeOf(check)).toBe(code)
 	})
 })

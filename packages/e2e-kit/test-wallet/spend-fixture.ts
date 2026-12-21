@@ -1,0 +1,250 @@
+/**
+ * Test support for `sealSpendRequest` and the send-time check: the policy fixtures' ragequit world, a wallet's builder
+ * over its store, node and simulation behind a frame endpoint, and gates that hold a step until a test opens them.
+ */
+import { L1_TO_L2_MSG_TREE_HEIGHT } from "@aztec-labs/constants"
+import { Fr } from "@aztec-labs/foundation/curves/bn254"
+import { EthAddress } from "@aztec-labs/foundation/eth-address"
+import { SiblingPath } from "@aztec-labs/foundation/trees"
+import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import type { ExecutionPayload } from "@aztec-labs/stdlib/tx"
+import { outputRandomness } from "@pp/bridge-core"
+import { labelledTokenArtifact, OUTPUT_SEED_SLOT, tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
+import type { TeePinResult } from "@pp/bridge-core/tee-pin"
+import { OUTPUT_EFFECT_ID, type ValidityLink } from "@pp/bridge-core/validity-request"
+import { SPEND_SEAL_REQUEST } from "@pp/bridge-core/wallet-schema"
+import { ragequitContentV1 } from "@pp/bridge-spec"
+import { noteHashNonce, uniqueNoteHash } from "@pp/bridge-spec/aztec/notes"
+import { METADATA, REGISTER_AT, registerMessage } from "@pp/tee-policy/fixtures/claims-world"
+import { LABEL, type RagequitWorld, ragequitWorld } from "@pp/tee-policy/fixtures/ragequit-world"
+import { PRIVATE_BALANCES_SLOT, siloedLabelledNote } from "@pp/tee-policy/notes"
+import type { SpentNote } from "@pp/tee-policy/policy-signer"
+import { bytesToHex, type Hex } from "viem"
+import { appSession } from "./app-session"
+import type { HeldNote } from "./debug-notes"
+import { type SealSpendDeps, type SpendSimulation, SpendSeals, sealSpend } from "./seal-spend"
+import type { ConsentRequest } from "./seal-validity"
+
+export const word = (b: string) => `0x${b.repeat(32)}` as Hex
+
+export const keyAt = (number: bigint, x = "11"): TeePinResult => ({
+	ok: true,
+	encKey: { x: word(x), y: word("22") },
+	at: { number, hash: word("33") },
+	local: true,
+})
+
+const FILLER = "0x00000000000000000000000000000000000000e1"
+const PIN = {
+	deployment: { chainId: 31337, factory: FILLER, portal: FILLER, asset: FILLER, hub: word("01"), poolVault: FILLER },
+	pin: { teeRegistry: FILLER, pcr0Hash: word("02"), teeL2Recipient: word("03") },
+	l1Rpc: "http://127.0.0.1:8545",
+} as const
+
+/** The ragequit world, its one spent note, the link of its request, and that note as the wallet's store holds it. */
+export type SpendWorld = { w: RagequitWorld; spend: SpentNote; link: ValidityLink; stored: HeldNote }
+
+async function worldOf(w: RagequitWorld): Promise<SpendWorld> {
+	const spend = w.request.spends[0]!
+	const { register, ...proof } = w.request.proof
+	const link = {
+		core: w.core,
+		proof,
+		registerKey: await registerMessage(w.core, w.core.portal, METADATA),
+		registerIndex: register.leafIndex,
+	}
+	const stored = {
+		note: { owner: w.owner.address, label: spend.label, value: spend.value, randomness: spend.randomness },
+		t0: w.t0.txHash,
+	}
+	return { w, spend, link, stored }
+}
+
+const CLASSES = { hub: tokenBridgeHubArtifact, token: labelledTokenArtifact }
+let main: SpendWorld | undefined
+
+/** The ragequit world every helper here defaults to: its exit leaves change. */
+export async function spendWorld(): Promise<SpendWorld> {
+	main ??= await worldOf(await ragequitWorld(CLASSES))
+	return main
+}
+
+/** A world whose exit spends the whole note, so its request makes no output and its body does not depend on the seed. */
+export async function spendWorldWithoutChange(): Promise<SpendWorld> {
+	const { spend } = await spendWorld()
+	return worldOf(await ragequitWorld(CLASSES, { amounts: [spend.value] }))
+}
+
+function loaded(): SpendWorld {
+	if (!main) throw new Error("spendWorld() has not run")
+	return main
+}
+
+/** The world's change note under `seed`, the token's first output, and its siloed hash; `undefined` when it makes none. */
+export async function changeUnder(seed: Fr, { w } = loaded()) {
+	const [change] = w.request.outputs
+	if (!change) return undefined
+	const note = { ...change, randomness: await outputRandomness(seed, 0) }
+	const fields = { owner: note.owner, label: note.label.toBigInt(), value: note.value, randomness: note.randomness.toBigInt() }
+	return { note, siloed: await siloedLabelledNote(fields, AztecAddress.fromStringUnsafe(w.core.token)) }
+}
+
+/**
+ * What a simulation of `tx`, the world's ragequit, reports: the note's nullifier, the hash of its change under `tx`'s
+ * output seed, and the hub's message.
+ */
+export async function simulated(tx: ExecutionPayload, world = loaded()): Promise<SpendSimulation> {
+	const { w } = world
+	const token = AztecAddress.fromStringUnsafe(w.core.token)
+	const [seed] = tx.capsules.find((c) => c.storageSlot.equals(OUTPUT_SEED_SLOT))!.data
+	const change = await changeUnder(seed!, world)
+	const [exit] = w.request.exits
+	const first = Fr.random()
+	const noteNonce = await noteHashNonce({ firstNullifier: first.toBigInt(), noteIndex: 0 })
+	const content = ragequitContentV1({ payee: exit!.payee, amount: exit!.parts[0]!.amount, label: LABEL })
+	const { note, siloed } = change ?? {}
+	return {
+		anchor: w.anchor,
+		effects: {
+			nullifiers: [first, Fr.fromHexString(w.expected.requiredNullifiers[0]!)],
+			noteHashes: siloed === undefined ? [] : [new Fr(await uniqueNoteHash({ noteNonce, siloedNoteHash: siloed }))],
+			l2ToL1Msgs: [
+				{
+					contractAddress: AztecAddress.fromStringUnsafe(w.core.hub),
+					message: { recipient: EthAddress.fromString(w.core.portal), content: new Fr(content) },
+				},
+			],
+		},
+		offchainEffects: note
+			? [
+					{
+						contractAddress: token,
+						data: [
+							OUTPUT_EFFECT_ID,
+							note.owner.toField(),
+							new Fr(PRIVATE_BALANCES_SLOT),
+							note.randomness,
+							note.label,
+							new Fr(note.value),
+						],
+					},
+				]
+			: [],
+	}
+}
+
+/** The world's ragequit asked with `seed` as its output seed. */
+export const intent = (seed = "05", over: Record<string, unknown> = {}, { w } = loaded()) => {
+	const [exit] = w.request.exits
+	return {
+		v: 1,
+		kind: "ragequit",
+		from: w.owner.address.toString(),
+		exits: [{ payee: exit!.payee, amount: exit!.parts[0]!.amount.toString(), label: new Fr(LABEL).toString() }],
+		outputSeed: word(seed),
+		...over,
+	}
+}
+
+/** Resolves once `open` is called; every wait after that passes at once. */
+export function gate() {
+	let open = () => {}
+	const wait = new Promise<void>((r) => {
+		open = r
+	})
+	return { wait, open: () => open() }
+}
+
+/** Returns once `cond` holds, letting the calls in flight run between checks. */
+export async function until(cond: () => boolean): Promise<void> {
+	for (let i = 0; i < 500 && !cond(); i++) await new Promise((r) => setTimeout(r, 1))
+	if (!cond()) throw new Error("the condition never held")
+}
+
+/**
+ * A wallet's builder over the world's store, node and simulation, behind a frame endpoint, asking `tee` by default:
+ * each step logs its call, a pin read takes the next queued result (`keyAt(10n)` when none is), and `seal` records each
+ * recipient and plaintext.
+ */
+export async function harness(tee: string, world = loaded()) {
+	const { w, spend, link, stored } = world
+	const calls: string[] = []
+	const consents: ConsentRequest[] = []
+	const sealed: { x: Hex; plaintext: string }[] = []
+	const pins: TeePinResult[] = []
+	const clock = { now: 0 }
+	const node = {
+		getTxReceipt: async () => ({ txHash: w.t0.txHash, txEffect: w.t0 }),
+		getL1ToL2MessageMembershipWitness: async (): Promise<[bigint, SiblingPath<typeof L1_TO_L2_MSG_TREE_HEIGHT>]> => [
+			REGISTER_AT,
+			new SiblingPath(
+				L1_TO_L2_MSG_TREE_HEIGHT,
+				w.l1ToL2.path(REGISTER_AT).map((f) => f.toBuffer()),
+			),
+		],
+	}
+	const deps: SealSpendDeps = {
+		setup: {
+			pin: PIN,
+			bridge: { hub: w.core.hub, token: w.core.token, portal: w.core.portal },
+			link: async () => link,
+			creation: async (_core, t0) => {
+				calls.push("creation")
+				return t0.equals(w.t0.txHash) ? spend.creation : Promise.reject(new Error("another t0"))
+			},
+		},
+		endpoints: async () => {
+			calls.push("endpoints")
+			return { rollup: FILLER, inbox: FILLER, outbox: FILLER, rollupVersion: w.core.rollupVersion }
+		},
+		readPin: async (_i, enclave) => {
+			calls.push(`readPin ${enclave}`)
+			return pins.shift() ?? keyAt(10n)
+		},
+		consent: async (c) => {
+			calls.push("consent")
+			consents.push(c)
+			return true
+		},
+		held: async () => {
+			calls.push("held")
+			return [w.owner.address.toString()]
+		},
+		nhkOf: () => {
+			calls.push("nhkOf")
+			return w.nhkM
+		},
+		completeAddressOf: async () => w.owner,
+		simulate: async (tx) => {
+			calls.push("simulate")
+			return simulated(tx, world)
+		},
+		notes: async () => {
+			calls.push("notes")
+			return [stored]
+		},
+		node: node as unknown as SealSpendDeps["node"],
+		seal: async (recipient, plaintext) => {
+			calls.push("seal")
+			sealed.push({ x: bytesToHex(recipient.x), plaintext: new TextDecoder().decode(plaintext) })
+			return { payload: Uint8Array.of(0xab, sealed.length), responseKey: new Uint8Array(16).fill(0xef) }
+		},
+		now: () => clock.now,
+	}
+	const seals = new SpendSeals()
+	const session = await appSession({ [SPEND_SEAL_REQUEST]: (i: string, t: string) => sealSpend(i, t, deps, seals) })
+	const ask = (i: unknown = intent("05", {}, world), to = tee) =>
+		session.sealSpendRequest(typeof i === "string" ? i : JSON.stringify(i), to)
+	const count = (call: string) => calls.filter((c) => c.startsWith(call)).length
+	/** `simulate` parks every call until the gate opens. */
+	const holdSimulation = () => {
+		const g = gate()
+		deps.simulate = async (tx) => {
+			calls.push("simulate")
+			await g.wait
+			return simulated(tx, world)
+		}
+		return g.open
+	}
+	return { deps, seals, node, calls, consents, sealed, pins, clock, ask, count, holdSimulation, appCall: session.appCall }
+}

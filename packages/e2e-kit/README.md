@@ -38,7 +38,8 @@ demo:prepare` once per worktree, Foundry 1.7.1 or `FORGE` pointing at it). `stac
 `<state>/stack.json` (the CLI's process group, the manifest path, the circuits directory the CLI
 printed, the anvil indices of the stack's seeded pool user and bridge sender; never a key) and
 `<state>/wallet/handle.json`, the node, chain and rollup version the test wallet builds from, with the L1 RPC
-and the enclave pin it checks before it seals anything. The
+and the enclave pin it checks before it seals anything, the manifest fields a validity request's link derives from
+(`link`) and whether the generation names a policy signer (`policy`). The
 app's own server gets that circuits directory as `PP_CIRCUITS_DIR`, and `up` fails at a ready line
 the circuits line did not precede. From the spawn on, `<state>/stack.pid` records the
 group and its leader's start time. `stack.ts down` stops that group (SIGTERM to the CLI that leads
@@ -76,7 +77,7 @@ block heartbeat, and actors are sponsor-deployed through bridge-core's `connectL
 | `fixtures/egress.ts` | aborts every non-loopback request; the record must be empty at teardown |
 | `fixtures/wallet-panel.ts` | parks the SDK's floating session panel in a corner so it covers no test id |
 | `fixtures/build-artifacts/handle.json` | placeholder handle for the build-only CI job; names no live network and holds no key |
-| `test-wallet/` | the wallet page: `profile.ts`, `wallet.ts` (embedded wallet, grant, wallet-specific RPCs), `main.ts` (the handler and the control hook `window.__ppTestWallet`), its own `vite.config.mts` |
+| `test-wallet/` | the wallet page: `profile.ts`, `wallet.ts` (embedded wallet, grant, wallet-specific RPCs), `main.ts` (the handler and the control hook `window.__ppTestWallet`), its own `vite.config.mts`, which bakes in the handle as `identity.ts` checks it |
 | `shard-reporter.ts` | under `--shard`, deals whole spec files by recorded duration instead of test count, through the repository's shared `scripts/shard-plan.ts` |
 | `shard-durations.json`, `scripts/e2e/shard-plan.ts` | the record the reporter reads (from green browser-suite run 46309137207) and the log reader that writes it; re-record it from a green run with `gh run view <run-id> --log \| bun scripts/e2e/record-shard-durations.ts` |
 | `scripts/e2e/resolve-ports.ts` | claims and releases the run's ports in the host registry |
@@ -96,7 +97,16 @@ takes the next unused actor, a retry takes a spare, and no actor is reused.
   `isTokenRegistered`, then registers `@pp/bridge-core/wallet-schema` and answers `sealValidityRequest`:
   in the closed list's order it checks the draft, its own enclave pin against L1, the consent and the
   accounts, then seals the request with each spend's `nhkM`. Only an account imported with `dedicated`
-  keeps an `nhkM`, in memory only.
+  keeps an `nhkM`, in memory only. It also answers `sealSpendRequest`, building and sealing a ragequit
+  itself; the notes it spends come from the PXE's debug note read (`test-wallet/debug-notes.ts`), which is
+  test-only, and no production wallet implements the method.
+
+On a generation whose manifest names a policy signer (`policy`), every `sendTx` runs a send-time check
+(`test-wallet/spend-sends.ts`): sends hold one slot in turn, with a 10-minute deadline; a hub `ragequit`
+is sent only as the payload a kept `sealSpendRequest` entry was built as, with the S1 signed for it,
+and only when its proof spends that request's notes; `exit_private`, `exit_private_pair` and
+`exit_public` are refused. A refused send fails with one of `SPEND_SEND_MESSAGES`
+(`@pp/bridge-core/wallet-schema`) and nothing else.
 
 Each profile is served on its own loopback origin from the same build. The SDK's discovery probe
 tells wallet frames apart by origin alone, so same-origin profiles answer each other's probe.
@@ -109,9 +119,9 @@ The wallet accepts only the app id `pp` and the sandbox's chain. Only the app or
 `window.__ppTestWallet` on the wallet origin: `addAccount` (`dedicated` for the bridge), `calls`, `submitted`,
 `failNext`, `holdNext` (park until `release`), `swallowNext` (run, never answer), `dropNextSubmission` (record
 the transaction at the node hand-off, never forward it), `declineNextGrant`, `denyNextConsent`, `consents`,
-`completeAddress`, `sealValidityRequest`, `openResponse` and `utility` (a utility call with no scopes, outside
-`calls`, so a spec reads what the PXE holds without syncing). `sealValidityRequest` reaches the wallet through the
-`getWallet` the SDK's handler holds (`endpoint.ts`), so it runs the method an app's call runs.
+`completeAddress`, `sealValidityRequest`, `sealSpendRequest`, `openResponse` and `utility` (a utility call with no
+scopes, outside `calls`, so a spec reads what the PXE holds without syncing). The two seals reach the wallet through the
+`getWallet` the SDK's handler holds (`endpoint.ts`), so each runs the method an app's call runs.
 
 ## Blocks come on demand
 
