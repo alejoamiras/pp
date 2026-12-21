@@ -52,8 +52,10 @@ export function checkConservation({ inputs, outputs, exits }: Flows): void {
 	const outflows = [...outputs, ...exits.flat()]
 	const all = [...inputs, ...outflows]
 	if (all.some(({ label }) => label < 1n || label >= Fr.MODULUS)) refuse("S1_LABEL_RANGE")
-	// An exit message with no part pays out an amount of 0.
-	if (exits.some((parts) => parts.length === 0) || all.some(({ value }) => value < 1n || value > MAX_VALUE)) refuse("S1_VALUE_RANGE")
+	// An exit message with no part pays out an amount of 0; a pair's message carries its parts' sum, which the hub adds.
+	const total = (parts: readonly LabelledValue[]) => parts.reduce((sum, p) => sum + p.value, 0n)
+	if (exits.some((parts) => parts.length === 0 || total(parts) > MAX_VALUE) || all.some(({ value }) => value < 1n || value > MAX_VALUE))
+		refuse("S1_VALUE_RANGE")
 	const net = new Map<bigint, bigint>()
 	for (const { label, value } of inputs) net.set(label, (net.get(label) ?? 0n) + value)
 	for (const { label, value } of outflows) net.set(label, (net.get(label) ?? 0n) - value)

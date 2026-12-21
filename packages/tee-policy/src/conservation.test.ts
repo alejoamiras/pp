@@ -123,6 +123,21 @@ const CASES: { why: string; code: ValidityRefusal; flows: Flows }[] = [
 	},
 	{ why: "an exit message with no part, an exit of nothing", code: "S1_VALUE_RANGE", flows: { ...PAIR, exits: [...PAIR.exits, []] } },
 	{
+		why: "a pair exit of two parts of 2^127, whose message's sum the hub cannot hold",
+		code: "S1_VALUE_RANGE",
+		flows: {
+			...PAIR,
+			inputs: [...PAIR.inputs, { label: 3n, value: 2n ** 127n, nullifier: 13n }, { label: 4n, value: 2n ** 127n, nullifier: 14n }],
+			exits: [
+				...PAIR.exits,
+				[
+					{ label: 3n, value: 2n ** 127n },
+					{ label: 4n, value: 2n ** 127n },
+				],
+			],
+		},
+	},
+	{
 		why: "a negative label, balanced on both sides",
 		code: "S1_LABEL_RANGE",
 		flows: {
@@ -297,7 +312,7 @@ describe("per-label conservation", () => {
 		expect([refusalOf(claim), refusalOf(ragequit)]).toEqual([undefined, undefined])
 	})
 
-	it("takes the bounds themselves: a label of p - 1, an amount of 2^128 - 1, a tx's full counts, and a label's total past 2^128", () => {
+	it("takes the bounds themselves: a label of p - 1, an amount of 2^128 - 1, a pair exit summing to it, a tx's full counts, and a label's total past 2^128", () => {
 		const top = Fr.MODULUS - 1n
 		const edge: Flows = {
 			inputs: [{ label: top, value: 2n ** 128n - 1n, nullifier: 1n }],
@@ -316,7 +331,25 @@ describe("per-label conservation", () => {
 			outputs: [1n, 2n].map((siloedHash) => ({ label: 1n, value: max, siloedHash })),
 			exits: [],
 		}
-		expect([refusalOf(edge), refusalOf(full), refusalOf(wide)]).toEqual([undefined, undefined, undefined])
+		const topPair: Flows = {
+			inputs: [
+				{ label: 1n, value: 2n ** 127n, nullifier: 1n },
+				{ label: 2n, value: 2n ** 127n - 1n, nullifier: 2n },
+			],
+			outputs: [],
+			exits: [
+				[
+					{ label: 1n, value: 2n ** 127n },
+					{ label: 2n, value: 2n ** 127n - 1n },
+				],
+			],
+		}
+		expect([refusalOf(edge), refusalOf(full), refusalOf(wide), refusalOf(topPair)]).toEqual([
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+		])
 	})
 
 	it.each(CASES)("refuses $why with $code", ({ code, flows }) => {
