@@ -268,8 +268,17 @@ async function prove(c: Ctx, a: Attempt): Promise<Proved> {
 	return proved
 }
 
+/**
+ * Where discovery is pinned, the spend's wallet is pinned before anything is spent: a cached registration once the
+ * preflight pinned it, and no spend, its proofs kept, when it cannot be, whatever the client's preflight recorded.
+ */
+async function pinnedFor(c: Ctx, a: Attempt | undefined): Promise<void> {
+	if (c.deps.aztec.pin && a) await registerScoped(c.deps.aztec, boundTo(c.deps.aztec, a.epoch), ["token"])
+}
+
 /** Refuses a proof made under another attempt, or spent already, before anything reaches the bridge client. */
 async function submit(c: Ctx, p: Proved, a: Attempt, on: SubmitHooks, o?: { acceptUncertain?: true }): Promise<BridgeRecordView> {
+	await pinnedFor(c, a)
 	const bound = c.proofs.get(p)
 	c.proofs.delete(p)
 	if (bound?.attempt !== a) throw new BridgeFailure("SPEND_MISMATCH")
@@ -359,6 +368,7 @@ async function outcomesOf(c: Ctx, items: readonly BatchItem[], notes: ReadonlyMa
 }
 
 async function submitBatch(c: Ctx, ps: readonly Proved[], attempts: readonly Attempt[], on: SubmitHooks): Promise<BatchOutcome[]> {
+	await pinnedFor(c, attempts[0])
 	const spends = boundSpends(c, ps, attempts)
 	const first = attempts[0] as Attempt
 	const wallet = c.deps.l1.spendWallet(first, on.handoff, on)

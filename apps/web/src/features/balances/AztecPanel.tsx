@@ -160,7 +160,7 @@ function LabelsButtons({ account, onAction }: { account: AztecAddress; onAction(
 	const labelsReason = useLabelsReason()
 	const refused = refusal("balances") !== null
 	const balances = useBalances(aztec, account, !refused)
-	if (refused || !balances.data || balances.data.length === 0) return null
+	if (refused || !balances.data || balances.data.length === 0 || isPinFailure(balances.error)) return null
 	const reason = sendReason()
 	const unshield = labelsReason("unshield")
 	const exit = labelsReason("exitPrivate")

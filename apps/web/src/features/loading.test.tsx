@@ -106,12 +106,16 @@ test("a read the wallet's discovery pin failed says so in the pin's words and is
 		"[role=alert]",
 	)
 	expect(callout?.textContent).toContain(words)
-	expect(screen.queryByText(WALLET_READ_FAILED)).toBeNull()
 	const shield = within(screen.getByTestId("public-row")).getByRole("button", { name: "Shield" })
 	expect(document.getElementById(shield.getAttribute("aria-describedby") ?? "")?.textContent).toBe(words)
+	for (const title of ["We could not read your public notes", "We could not read your requests"]) {
+		const other = (await screen.findByText(title, undefined, { timeout: 5_000 })).closest("[role=alert]")
+		expect(other?.textContent, title).toContain(words)
+	}
 	await waitFor(() =>
 		expect(Object.keys(reads).sort()).toEqual(["balancesByLabel", "publicBalance", "publicNotesByLabel", "requestCodes"]),
 	)
+	expect(screen.queryByText(WALLET_READ_FAILED)).toBeNull()
 	act(() => {
 		focusManager.setFocused(false)
 		focusManager.setFocused(true)
@@ -124,7 +128,7 @@ test("a read the wallet's discovery pin failed says so in the pin's words and is
 }, 15_000)
 
 // Fails if a pin failure on a later read leaves an earlier read's amounts on screen, with the actions they open.
-test("a pin failure on a later read hides what an earlier read showed: the private total and the public balance", async () => {
+test("a pin failure on a later read hides what an earlier read showed: the total, the labels' actions, the public balance", async () => {
 	let broken = false
 	const app = renderApp({
 		patch: (s) => ({
@@ -147,5 +151,6 @@ test("a pin failure on a later read hides what an earlier read showed: the priva
 	await waitFor(() =>
 		expect(document.getElementById(shield.getAttribute("aria-describedby") ?? "")?.textContent).toBe(messageOf("PIN_DIFFERS")),
 	)
-	expect([screen.queryByText(/ private$/), within(row).queryByText(/\d/)]).toEqual([null, null])
+	const left = [screen.queryByText(/ private$/), within(row).queryByText(/\d/), screen.queryByTestId("labels-actions")]
+	expect(left).toEqual([null, null, null])
 }, 15_000)

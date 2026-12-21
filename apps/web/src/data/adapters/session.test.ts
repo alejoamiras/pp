@@ -181,6 +181,7 @@ function rig(o: Partial<Pick<SessionDeps, "open" | "prepare" | "reads" | "l1" | 
 	const client = {
 		preflight: vi.fn(async () => {}),
 		checkSponsor: vi.fn(async (_limit: bigint) => {}),
+		submitBatch: vi.fn(async () => []),
 		submit: vi.fn(async () => RECEIPT),
 		waitClaimable: vi.fn(async () => {}),
 		claimPayload: vi.fn(async () => {
@@ -449,6 +450,27 @@ describe("the stack session", () => {
 		const plain = rig()
 		await (await plain.open()).preflight(RECIPIENT, 1)
 		expect(plain.aztecWallet.calls).not.toContain("registerContract")
+	})
+
+	// Fails if a pinned build's spend can leave from a wallet whose discovery could not be pinned because the client's
+	// preflight passed before the pin failed, or if that refusal spends the proof.
+	test("where discovery is pinned, a spend pins its wallet first, and a failed pin sends nothing and keeps the proof", async () => {
+		const to = vi.fn(async (_w: unknown) => {})
+		const r = rig({}, { scopes: [], prepare: async () => to })
+		const session = await r.open()
+		const a = attempt(1)
+		const proved = await session.prove(a)
+		to.mockRejectedValue(new BridgeFailure("PIN_DIFFERS"))
+		await expect(session.preflight(RECIPIENT, 1)).rejects.toMatchObject({ code: "PIN_DIFFERS" })
+		expect(r.client.preflight).toHaveBeenCalledOnce()
+		await expect(session.submit(proved, a, hooks())).rejects.toMatchObject({ code: "PIN_DIFFERS" })
+		await expect(session.batch?.submit([proved], [a], hooks())).rejects.toMatchObject({ code: "PIN_DIFFERS" })
+		expect([r.client.submit.mock.calls.length, r.client.submitBatch.mock.calls.length, r.spendWallet.mock.calls.length]).toEqual([
+			0, 0, 0,
+		])
+		to.mockResolvedValue(undefined)
+		await session.submit(proved, a, hooks())
+		expect(r.client.submit).toHaveBeenCalledOnce()
 	})
 
 	test("records and recover carry the recipient as the app's hex, recover keeps the step core read, and a claim waits on and sends the record they named", async () => {
