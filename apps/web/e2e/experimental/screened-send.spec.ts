@@ -3,11 +3,11 @@
  * note with an S1, and the page sends part of it to the file's other account. The page reads the ASP's signed record from
  * the bot under its CSP and CORS, the wallet builds and seals the label's `transfer_private` under that record, the
  * stack's enclave signer signs it through the front, and the page sends the wallet's payload with the S1; the other
- * account's tab then reads the note, which its pinned wallet stores only under that S1. First, a record that leaves the
- * label out stops the send before the wallet is asked anything. No cheaper layer shows these: the bot's real record read
- * by the bundled page, the SDK's iframe transport carrying the screened intent and its answer, the enclave's record
- * checks against a real record, and the recipient's pinned wallet keeping the note. Payer: anvil's dev accounts and the
- * SponsoredFPC. Estimated 6 min, the stack's boot aside: up to one bot tick for a record that holds the new label.
+ * account's tab then reads the note, which its pinned wallet stores only under that S1. First, the bot's record with
+ * one signature digit changed stops the send before the wallet is asked anything. No cheaper layer shows these: the
+ * bot's real record read by the bundled page, the SDK's iframe transport carrying the screened intent and its answer,
+ * the enclave's record checks against a real record, and the recipient's pinned wallet keeping the note. Payer: anvil's
+ * dev accounts and the SponsoredFPC. Estimated 3 min, the stack's boot aside.
  */
 import { parseSignedAspLists } from "@pp/bridge-core/asp-record"
 import { anvilKey } from "@pp/bridge-core/sandbox"
@@ -33,8 +33,8 @@ test.use({ family: "screened-send", cells: 2, spares: 0 })
 test.skip(({ run }) => !run.experimental, "only the experimental generation runs an enclave signer a page reaches")
 
 /**
- * The claim's as the ragequit spec sizes it. `listed` bounds the wait for a record that holds the new label: the stack's
- * bot signs one about every 300 s of chain time.
+ * The claim's as the ragequit spec sizes it. `listed` bounds the wait for a record that holds the seeded label, which the
+ * pool approved at seeding: the stack's bot signs one about every 300 s of chain time.
  */
 const WAIT = { mined: 45_000, claimable: 15_000, claimed: 120_000, active: 60_000, listed: 360_000, sent: 120_000, read: 60_000 }
 
@@ -58,6 +58,15 @@ function holds(text: string, label: bigint): boolean {
 	return lists.pool.includes(leaf) || lists.birth.includes(leaf)
 }
 
+/** `text` with one hex digit of its signature changed, so the ASP's key no longer signs it; still a well-formed record. */
+function withChangedSignature(text: string): string {
+	const record = JSON.parse(text) as { signed: { signature: string } }
+	const sig = record.signed.signature
+	const at = 10
+	record.signed.signature = `${sig.slice(0, at)}${sig[at] === "0" ? "1" : "0"}${sig.slice(at + 1)}`
+	return JSON.stringify(record)
+}
+
 /** Serves `text` to the page as the bot's latest record, with the bot's own headers, until `unroute`. */
 async function serveRecord(page: Page, s: Seeded, text: string): Promise<() => Promise<void>> {
 	const url = recordUrl(s)
@@ -65,10 +74,10 @@ async function serveRecord(page: Page, s: Seeded, text: string): Promise<() => P
 	return () => page.unroute(url)
 }
 
-// Fails if the page cannot read the bot's record under its CSP and CORS, asks the wallet anything for a send from a
-// label the record leaves out, cannot have the wallet build and seal a screened transfer through the SDK's transport,
+// Fails if the page cannot read the bot's record under its CSP and CORS, asks the wallet anything for a send under a
+// record the ASP's key did not sign, cannot have the wallet build and seal a screened transfer through the SDK's transport,
 // sends anything the wallet's send-time check refuses, or if the recipient's pinned wallet does not keep the note.
-test("sends part of a bridged label to the other account under the ASP's signed record, after a record without the label stopped it", async ({
+test("sends part of a bridged label to the other account under the ASP's signed record, after a record the ASP did not sign stopped it", async ({
 	page,
 	run,
 	actor,
@@ -83,9 +92,6 @@ test("sends part of a bridged label to the other account under the ASP's signed 
 	const sent = amount / 2n
 	const other = pool.take()
 	const shown = (v: bigint) => `${formatAmount(v, s.decimals)}${s.symbol}`
-	// Signed before the claim's birth, so its lists leave the label out.
-	const beforeClaim = await latestRecord(s)
-	expect(holds(beforeClaim, note.label), "a record signed before the claim holds the label").toBe(false)
 
 	await page.goto("/")
 	await l1.setAccount(anvilKey(s.stack.accounts.user.index))
@@ -125,19 +131,17 @@ test("sends part of a bridged label to the other account under the ASP's signed 
 	})
 	const claimedOnly = await asked()
 
-	// The freshest record without the label, since the page takes one at most the window less its margin old (600 s here).
-	const latest = await latestRecord(s)
-	const before = holds(latest, note.label) ? beforeClaim : latest
-	// The posted list holds the label, so the page says the signed one is behind it, and asks the wallet nothing. A label
-	// neither list holds (`ASP_LABEL_UNLISTED`) cannot be sent from at all: its row reads Not enabled yet, with Send closed.
-	const unroute = await serveRecord(page, s, before)
+	// The page checks the signature before the record's age or lists, so this refusal waits on no bot tick. A record behind
+	// the posted list is not served here: once a deposit is active the bot has signed a list that holds it, and an earlier
+	// record soon passes the page's age limit. The page's component tests cover that case.
+	const unroute = await serveRecord(page, s, withChangedSignature(await latestRecord(s)))
 	await sendFromLabel()
 	await expect(dialog).toHaveAttribute("data-state", "failed", { timeout: WAIT.sent })
-	await expect(dialog).toContainText("is older than the posted one and does not include label")
-	expect(await asked(), "a record that leaves the label out reaches no wallet call").toEqual(claimedOnly)
+	await expect(dialog).toContainText("was not signed for this bridge")
+	expect(await asked(), "a record the ASP did not sign reaches no seal, consent or send in the wallet").toEqual(claimedOnly)
 	await unroute()
 	await dialog.getByRole("button", { name: "Close" }).click()
-	step("refused under a record without the label")
+	step("refused under a record the ASP did not sign")
 
 	await expect.poll(async () => holds(await latestRecord(s), note.label), { timeout: WAIT.listed, intervals: [5_000] }).toBe(true)
 	step("record holds the label")

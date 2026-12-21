@@ -3,7 +3,8 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import type { Hex } from "viem"
 import type { AztecAddress } from "../../data/stack-types"
-import { BridgeFailure, messageOf, pageMessageOf, PAYEE_MESSAGES, ProviderError, revertCopy } from "../../data/errors"
+import { AspRecordRefused } from "../../data/adapters/screened-record"
+import { aspRecordMessageOf, BridgeFailure, messageOf, pageMessageOf, PAYEE_MESSAGES, ProviderError, revertCopy } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { createWorld } from "../../data/fixtures/world"
 import { STAGE_COPY } from "../../data/pending"
@@ -320,6 +321,32 @@ describe("the action dialogs", () => {
 		alert.getByText("Not confirmed")
 		alert.getByText(pageMessageOf("TX_UNCONFIRMED", FIXTURE_PAGE))
 		alert.getByText(/Transaction 0x5e5e/)
+	})
+
+	// Fails if the label's own send, where the wallet seals it, hides that the signed record is behind the posted list, or
+	// names no label. The browser suite cannot reach this: the bot signs a list that holds a label as it posts it.
+	test("a label's send that the signed record leaves behind the posted list says so with the label, and sends nothing", async () => {
+		const facts = { label: "0x0000…0002" }
+		const app = renderApp({
+			build: { pin: PIN_POLICY, claimS1: true },
+			patch: (s) => ({
+				...s,
+				aztec: {
+					...s.aztec,
+					transferPrivate: async () => {
+						throw new AspRecordRefused("ASP_LABEL_BEHIND", facts)
+					},
+				},
+			}),
+		})
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		const dialog = await openDialog(app, LABELS.active, "Send from this label")
+		await app.user.type(dialog.getByLabelText(/Amount/), "5")
+		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
+		within(await dialog.findByRole("alert")).getByText(aspRecordMessageOf("ASP_LABEL_BEHIND", facts))
+		expect(app.control.state().sent.aztec).toBe(0)
 	})
 
 	test("a send that may still land holds its account until a Refresh reads it included, through a pending answer and a failed read", async () => {
