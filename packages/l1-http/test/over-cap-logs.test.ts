@@ -48,7 +48,7 @@ const reader = (url: string, retryCount: number) =>
 	createPublicClient({ transport: boundedHttp(url, { timeout: 10_000, retryCount }), ccipRead: false })
 const getLogs = (url: string, filter: object) => reader(url, 3).request({ method: "eth_getLogs", params: [filter as never] })
 
-/** A vault `Note` log with empty `bytes`, in geth's compact JSON: 600 bytes. */
+/** A log with two topics and 64 data bytes, in geth's compact JSON: 600 bytes. */
 const NOTE_LOG = {
 	address: `0x${"11".repeat(20)}`,
 	topics: [`0x${"22".repeat(32)}`, `0x${"33".repeat(32)}`],

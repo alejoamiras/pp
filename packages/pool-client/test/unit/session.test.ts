@@ -156,7 +156,7 @@ it("splits a log window answered over l1-http's cap, asking for each such range 
 
 const NOTE_TOPIC = toEventSelector("Note(bytes32,bytes)")
 
-it("a full block's logs always fit: discovery splits each range around a block whose Note logs pass 10 MiB, then reads the block in one answer", async () => {
+it("a full block's logs always fit: discovery splits each range around a block whose logs pass 10 MiB, then reads the block in one answer", async () => {
 	const block = deployBlock + 7n
 	const note = (i: number) => ({
 		address: pool.poolVault,
