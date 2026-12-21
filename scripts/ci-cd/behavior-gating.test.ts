@@ -138,16 +138,16 @@ function reachedFiles(target: string): { files: Set<string>; packages: Set<strin
 /**
  * What `file` loads directly: its relative imports, `@pp/*` imports through the named workspace's exports, what a
  * `bun run --cwd` it names runs, and each relative `new URL(…, import.meta.url)` that `runtimeLoads` finds, as a
- * worker's entry is loaded. `unfollowed` holds every other load `runtimeLoads` finds that `RUNTIME_LOADS` does not
- * already list for the file.
+ * worker's entry is loaded. `unfollowed` holds its `#` imports, and every other load `runtimeLoads` finds that
+ * `RUNTIME_LOADS` does not already list for the file.
  */
 function loadsOf(file: string): { next: string[]; unfollowed: string[] } {
 	const manifest = (pkg: string) => `${dirOf(pkg)}/${pkg}/package.json`
 	const next = runsNamedIn(file).flatMap(([pkg, script]) => [...scriptFiles(pkg, script), manifest(pkg)])
 	if (!SOURCE.test(file)) return { next, unfollowed: [] }
-	const { local, workspaces } = importsOf(file)
+	const { local, workspaces, mapped } = importsOf(file)
 	next.push(...local, ...workspaces.flatMap(([pkg, sub]) => [...entriesOf(pkg, sub), manifest(pkg)]))
-	const unfollowed: string[] = []
+	const unfollowed = mapped.map((spec) => `${file}: import ${spec}`)
 	for (const site of runtimeLoads(readFileSync(join(ROOT, file), "utf8"))) {
 		const url = /^url (\.\.?\/\S+)$/.exec(site)?.[1]
 		const hit = url === undefined ? undefined : resolveFile(join(dirname(file), url))
@@ -191,14 +191,18 @@ function scriptFiles(pkg: string, script: string | undefined): string[] {
 	return [...command.matchAll(/[\w./-]+\.(?:ts|mts|js|mjs|sh)\b/g)].flatMap(([token]) => resolveFile(join(dir, token)) ?? [])
 }
 
-/** A source file's imports: the repo files its relative specifiers name, and the workspaces its `@pp/*` specifiers name, with subpath. */
-function importsOf(file: string): { local: string[]; workspaces: [string, string][] } {
+/**
+ * A source file's imports: the repo files its relative specifiers name, the workspaces its `@pp/*` specifiers name, with
+ * subpath, and its `#` specifiers, which a manifest's `imports` map resolves and this walk does not.
+ */
+function importsOf(file: string): { local: string[]; workspaces: [string, string][]; mapped: string[] } {
 	const local: string[] = []
 	const workspaces: [string, string][] = []
 	const loader = file.endsWith(".tsx") ? "tsx" : /\.m?js$/.test(file) ? "js" : "ts"
 	// The scan rejects a shebang line.
 	const code = readFileSync(join(ROOT, file), "utf8").replace(/^#!.*/, "")
-	for (const { path: spec } of new Bun.Transpiler({ loader }).scanImports(code)) {
+	const specs = new Bun.Transpiler({ loader }).scanImports(code).map((i) => i.path)
+	for (const spec of specs) {
 		if (spec.startsWith(".")) {
 			const hit = resolveFile(join(dirname(file), spec))
 			if (hit) local.push(hit)
@@ -207,7 +211,7 @@ function importsOf(file: string): { local: string[]; workspaces: [string, string
 		const [, pkg, rest] = /^@pp\/([\w-]+)(\/.*)?$/.exec(spec) ?? []
 		if (pkg && isWorkspace(pkg)) workspaces.push([pkg, rest ?? ""])
 	}
-	return { local, workspaces }
+	return { local, workspaces, mapped: specs.filter((spec) => spec.startsWith("#")) }
 }
 
 /**
