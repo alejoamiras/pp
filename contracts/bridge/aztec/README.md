@@ -28,10 +28,11 @@ and `pp_hash` (circom Poseidon, label paths, birth hashes, the S1's DA layout) i
 [`packages/bridge-spec`](../../../packages/bridge-spec/README.md) specifies; keystone runs its
 generated `src/vectors_v1.nr` against them.
 
-Each hub and token constructor sets its instance's class-update delay to about ten years
+Each hub, token and ASP registry constructor sets its instance's class-update delay to about ten years
 (`asp_registry::update_lock`). Only an instance can schedule its own class update, and none of these
-contracts has a call that does; the generation deploy refuses a hub without the lock or with an update
-scheduled (`@pp/bridge-core`'s `assertClassLocked`).
+contracts has a call that does. The generation deploy and the guardian's open check refuse a hub, or a
+non-zero ASP registry, without the lock or with an update scheduled (`@pp/bridge-core`'s `classLockFault`);
+the deploy also refuses a registry of any class but the committed one.
 
 `labelled_token` is the token every note of which carries a deposit label; its
 surface, budgets and network suite are described in [`@pp/labelled-token`](../../../packages/labelled-token/README.md).

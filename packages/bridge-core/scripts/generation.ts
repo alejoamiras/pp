@@ -20,9 +20,11 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
+import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
 import { fromWord, hubInstance, hubSalt } from "@pp/bridge-spec/aztec"
 import { type Address, getContractAddress, type Hex } from "viem"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../src/artifacts"
+import { aspRootRegistryArtifact } from "../src/asp-registry-artifact"
 import { assertClassLocked } from "../src/class-lock"
 import { committedClassIds } from "../src/committed-classes"
 import { PORTAL_FACTORY_ABI } from "../src/factory-abi"
@@ -100,9 +102,10 @@ function assertSame(actual: string, expected: string, label: string): void {
 
 /** The class ids of the two artifacts a generation instantiates, computed from the artifacts once per
  *  run so a toolchain that moved either one is caught before it can be journalled as this generation's. */
-export async function artifactClassIds(): Promise<{ tokenClassId: string; hubClassId: string }> {
+export async function artifactClassIds(): Promise<{ tokenClassId: string; hubClassId: string; registryClassId: string }> {
 	const { token, hub } = await committedClassIds()
-	return { tokenClassId: token, hubClassId: hub }
+	const registryClassId = (await getContractClassFromArtifact(aspRootRegistryArtifact)).id.toString()
+	return { tokenClassId: token, hubClassId: hub, registryClassId }
 }
 
 /** A class someone else already published (the token class on a shared network) is a no-op, not a
@@ -369,15 +372,29 @@ async function assertGeneration(l1: L1Ctx, l2: L2Ctx, record: GenerationRecord):
 }
 
 /**
+ * Every token's checked spends read the registry's storage at the committed class's slots, and the hub binds the address
+ * for good, so a non-zero registry must run that class under its constructor's lock. Another locked class, such as a hub
+ * or a token, would pass the lock alone.
+ */
+async function assertAspRegistry(node: AztecNode, aspRegistry: string): Promise<void> {
+	if (aspRegistry === NO_ASP_REGISTRY) return
+	const { registryClassId } = await artifactClassIds()
+	const deployed = await node.getContract(AztecAddress.fromStringUnsafe(aspRegistry))
+	const classId = deployed?.currentContractClassId.toString()
+	if (classId !== registryClassId)
+		throw new Error(`ASP registry ${aspRegistry}: class ${classId ?? "none deployed"}, not the committed ${registryClassId}`)
+	await assertClassLocked(node, aspRegistry, "ASP registry")
+}
+
+/**
  * Deploys a generation, or resumes one from `journal`, and reads it back.
  * @throws Error before any send, on a resume too, when `inputs.teeRegistry` holds no registered key ({@link registeredTee}),
- * or when a non-zero `inputs.aspRegistry` lacks its constructor's class-update lock ({@link assertClassLocked})
+ * or when a non-zero `inputs.aspRegistry` is not the committed registry class under its constructor's class-update lock
  */
 export async function deployGeneration(l1: L1Ctx, l2: L2Ctx, inputs: GenerationInputs, journal: DeployJournal): Promise<GenerationRecord> {
 	const aspRegistry = validAspRegistry(inputs.aspRegistry)
 	await registeredTee(l1.pub, inputs.teeRegistry)
-	// Every token's checked spends read the registry's storage, so its class is as much the generation's as the hub's.
-	if (aspRegistry !== NO_ASP_REGISTRY) await assertClassLocked(l2.node, aspRegistry, "ASP registry")
+	await assertAspRegistry(l2.node, aspRegistry)
 	const { tokenClassId } = await publishClasses(l2, journal)
 	const predicted = await predictFactory(l1, journal, inputs.teeRegistry)
 	const args = hubConstructorArgs(tokenClassId, predicted.factory, aspRegistry)
