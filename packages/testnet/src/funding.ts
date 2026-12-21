@@ -185,14 +185,15 @@ export function topUpLimitOf(maxTopUps: string | undefined): bigint {
 }
 
 /** `limit`: the run's spending limit, {@link topUpLimitOf}'s. */
+/** `sent`: the most the run's earlier sends can cost, their gas at its signed caps included. */
 export type SpendCheck = { start: bigint; now: bigint; sent: bigint; amount: bigint; gasCost: bigint; limit: bigint }
 
 /**
  * Why sending `amount`, at most `gasCost` in gas, would break the run's limits, or undefined when it would
  * not: the deployer's spending since the run began, with this send's amount and gas, must stay within
  * `limit`, and the deployer must keep its floor after it. Spending is the fall of its live balance from
- * `start`, or what the run sent if that is more, so a top-up that landed after a wrong "not landed"
- * verdict counts.
+ * `start`, or the most the run's sends can have cost if that is more, so a top-up that landed after a wrong
+ * "not landed" verdict counts.
  */
 export function limitBreach(o: SpendCheck): string | undefined {
 	const fallen = o.start > o.now ? o.start - o.now : 0n
@@ -201,7 +202,7 @@ export function limitBreach(o: SpendCheck): string | undefined {
 	if (after > o.limit)
 		return `sending ${formatEther(o.amount)} ETH, at most ${formatEther(o.gasCost)} ETH in gas, would take this run's spending to ${formatEther(after)} ETH, over its ${formatEther(o.limit)} ETH limit`
 	if (o.now < FUNDING_LIMITS.deployerFloorWei + o.amount + o.gasCost)
-		return `sending ${formatEther(o.amount)} ETH would leave the deployer under its ${formatEther(FUNDING_LIMITS.deployerFloorWei)} ETH floor (it holds ${formatEther(o.now)} ETH)`
+		return `sending ${formatEther(o.amount)} ETH, at most ${formatEther(o.gasCost)} ETH in gas, would leave the deployer under its ${formatEther(FUNDING_LIMITS.deployerFloorWei)} ETH floor (it holds ${formatEther(o.now)} ETH)`
 	return undefined
 }
 

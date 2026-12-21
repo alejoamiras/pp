@@ -9,7 +9,7 @@
 // deployer's live balance against them again before each send. A fork run funds fresh keys from the
 // fork's own ETH, so the limits only show in its quote. Each top-up carries the gas limit and fee caps it
 // was checked at, and the nonce the snapshot gives it, so a transaction that lands after the snapshot makes
-// it fail rather than repeat; none is signed while the latest base fee is above those caps.
+// it fail rather than repeat; none is signed while the next block's base fee is above those caps.
 import { createPublicClient } from "viem"
 import { l1AddressOf } from "../accounts"
 import { topUpLimitOf } from "../funding"
@@ -20,7 +20,9 @@ import { fundRun } from "./fund-run"
 import { l1Read, sendRpcOf } from "./wallet"
 
 await main(async () => {
-	const { file, mode, values } = cliArgs(process.argv.slice(2), { quote: { type: "boolean" }, "max-top-ups": { type: "string" } })
+	const { file, mode, values, rest } = cliArgs(process.argv.slice(2), { quote: { type: "boolean" }, "max-top-ups": { type: "string" } })
+	// A limit typed without its flag would otherwise leave the run at the 0.8 ETH default.
+	if (rest.length > 0) throw new GuardError("argv", "fund takes the deployment file as its only positional argument")
 	if (mode.kind === "rehearse")
 		throw new GuardError("argv", "the local stack's anvil accounts are funded; fund runs live or on a Sepolia fork")
 	const topUpLimit = topUpLimitOf(values["max-top-ups"])

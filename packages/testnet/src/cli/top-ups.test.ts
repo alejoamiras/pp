@@ -17,7 +17,16 @@ const answer = (method: string, params: unknown[]): object => {
 	if (method === "eth_chainId") return { result: "0xaa36a7" }
 	if (method === "eth_getTransactionCount") return { result: `0x${(LANDED_NONCE + 1).toString(16)}` }
 	if (method === "eth_getBlockByNumber")
-		return { result: { number: "0x1", hash: `0x${"0".repeat(64)}`, baseFeePerGas: "0x1", transactions: [] } }
+		return {
+			result: {
+				number: "0x1",
+				hash: `0x${"0".repeat(64)}`,
+				baseFeePerGas: "0x1",
+				gasUsed: "0x0",
+				gasLimit: "0x1c9c380",
+				transactions: [],
+			},
+		}
 	if (method === "eth_sendRawTransaction") {
 		const raw = params[0] as Hex
 		sends.push(raw)
@@ -81,7 +90,7 @@ describe("a top-up run", () => {
 		}
 		const sender = { wallet: { chain: undefined, sendTransaction }, path: { visible: async () => 10 } }
 		const l1 = {
-			getBlock: async () => ({ baseFeePerGas: 1n }),
+			getBlock: async () => ({ baseFeePerGas: 1n, gasUsed: 0n, gasLimit: 30_000_000n }),
 			waitForTransactionReceipt: async () => {
 				throw Object.assign(new Error("upstream said: secret-node-text"), { name: "TimeoutError" })
 			},
@@ -109,18 +118,19 @@ describe("a top-up run", () => {
 		expect(sent).toBe(1)
 	})
 
-	it("signs no further top-up once the latest base fee has risen past the plan's max fee", async () => {
+	/** Two one-wei top-ups of 21,000 gas each, signed at `maxFeePerGas`, against a chain whose latest blocks are `blocks`. */
+	function twoTopUps(blocks: object[], o: { maxFeePerGas: bigint; topUps: bigint }) {
 		const hash: Hex = `0x${"cd".repeat(32)}`
 		const deployer: Address = "0x00000000000000000000000000000000000000a4"
-		let sent = 0
-		const sendTransaction = async () => {
-			sent++
+		const signed: unknown[] = []
+		const sendTransaction = async (tx: unknown) => {
+			signed.push(tx)
 			return hash
 		}
 		const sender = { wallet: { chain: undefined, sendTransaction }, path: { visible: async () => 10 } }
-		const baseFees = [1n, 3n]
 		const l1 = {
-			getBlock: async () => ({ baseFeePerGas: baseFees.shift() }),
+			getBlock: async () => blocks.shift(),
+			// A balance read that lags: it never shows the first top-up's spend.
 			getBalance: async () => 10n ** 19n,
 			waitForTransactionReceipt: async () => ({ transactionHash: hash, status: "success", from: deployer }),
 		}
@@ -137,11 +147,37 @@ describe("a top-up run", () => {
 			l1: l1 as unknown as TopUpRun["l1"],
 			sender: sender as unknown as TopUpRun["sender"],
 			deployer,
-			limits: { from: 10n ** 19n, topUps: 10n ** 17n },
-			fees: { maxFeePerGas: 2n, maxPriorityFeePerGas: 1n },
+			limits: { from: 10n ** 19n, topUps: o.topUps },
+			fees: { maxFeePerGas: o.maxFeePerGas, maxPriorityFeePerGas: 1n },
 			nonce: 0,
 		})
-		await expect(run).rejects.toThrow(/^fees: the latest base fee 3 wei is above the top-ups' max fee 2 wei/)
-		expect(sent).toBe(1)
+		return { run, signed }
+	}
+	const LIMIT = 30_000_000n
+
+	it("signs a top-up the next block's base fee admits and none once it passes the max fee, or is unknown", async () => {
+		// An empty block at 105 implies 92 next; a full one at 100 implies 112.
+		const rising = twoTopUps(
+			[
+				{ baseFeePerGas: 105n, gasUsed: 0n, gasLimit: LIMIT },
+				{ baseFeePerGas: 100n, gasUsed: LIMIT, gasLimit: LIMIT },
+			],
+			{ maxFeePerGas: 100n, topUps: 10n ** 17n },
+		)
+		await expect(rising.run).rejects.toThrow(/^fees: the next block's base fee 112 wei is above the top-ups' max fee 100 wei/)
+		expect(rising.signed).toHaveLength(1)
+		const unknown = twoTopUps([{ baseFeePerGas: null, gasUsed: 0n, gasLimit: LIMIT }], { maxFeePerGas: 100n, topUps: 10n ** 17n })
+		await expect(unknown.run).rejects.toThrow(/^fees: the latest block names no base fee, gas used or gas limit/)
+		expect(unknown.signed).toHaveLength(0)
+	})
+
+	it("counts an earlier top-up's gas against the run's limit when the balance read has not caught up", async () => {
+		const block = { baseFeePerGas: 1n, gasUsed: 0n, gasLimit: LIMIT }
+		// Each top-up can cost 1 wei plus 21,000 gas at 2 wei: the limit holds the first, not both.
+		const capped = twoTopUps([{ ...block }, { ...block }], { maxFeePerGas: 2n, topUps: 2n * 42_001n - 1n })
+		await expect(capped.run).rejects.toThrow(
+			/^funds: sending 0.000000000000000001 ETH, at most 0.000000000000042 ETH in gas, would take this run's spending to 0.000000000000084002 ETH/,
+		)
+		expect(capped.signed).toHaveLength(1)
 	})
 })

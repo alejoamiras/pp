@@ -151,8 +151,10 @@ All keys live in `~/.config/pp/testnet.env`, outside every repository: directory
   either, is never planned again; otherwise the run is refused, to be run again. Each top-up carries the gas limit and fee caps
   it was checked at, so it cannot cost more than the check allowed, and the nonce its place in the
   plan gives it from the snapshot count, so a transaction that lands after the snapshot makes it fail
-  at the send rather than pay twice. None is signed while the latest base fee is above those caps
-  (`fees`): it would wait unmined, and could land after the run had stopped.
+  at the send rather than pay twice. None is signed while the next block's base fee, as the latest block
+  implies it, is above its max fee (`fees`). A fee that rises after that check can still leave a top-up
+  waiting, to land after the run has stopped; it pays at most the caps it was signed with, inside the run's
+  limit.
 - The budgets are Prague gas, which the rehearsals check, times live Sepolia's measured cost over Prague
   for the role's kind of transaction: 7.67 for creations, 5.01 for fresh storage. Sepolia's fork since
   2026-10-06 reprices state creation, which a rehearsal on anvil 1.7.1 cannot show; a role still short
@@ -177,7 +179,7 @@ read has signed and sent nothing. These refusals can also come after it, and the
 - `account`: a key is for another account than the file's; for `fund-sponsor`, also an L2 deployer that is
   not deployed.
 - `balance` (`seed`), `fees` (`deploy-pool`, any send but `open`'s whose max fee would pass its chain's cap,
-  and a `fund` top-up whose max fee the latest base fee has passed) and `gas` (`open`): what the signer holds or would pay. For
+  and a `fund` top-up whose max fee the next block's base fee passes) and `gas` (`open`): what the signer holds or would pay. For
   `open`, `gas` also refuses a guardian with unmined transactions, or endpoints that disagree on its nonce. For
   the spend ledger's three commands, `fees` refuses a latest base fee above 0.15 gwei, and `gas` a deployer with a
   transaction in flight, a send with no canonical receipt 10 blocks after it went out, or after 600 polls whatever
@@ -226,7 +228,7 @@ skips the certificates already cached, and a `deploy-tee-registry` rerun is refu
 | `keys` | writes every missing name | creates the key file; prints addresses |
 | `addresses` | every name | prints every key's address, for `expected`; no network |
 | `gen-list-key <generation>` | writes the list key | creates the generation's list-key file; prints its address; no network |
-| `fund [--quote] [--max-top-ups <eth>]` | L1 deployer | tops the other L1 addresses up to their roles' budgets, the pool deployer only while the file has no pool; spends at most `--max-top-ups` ETH, or 0.8, on top-ups and their gas |
+| `fund [--quote] [--max-top-ups <eth>]` | L1 deployer | tops the other L1 addresses up to their roles' budgets, the pool deployer only while the file has no pool; a live run spends at most `--max-top-ups` ETH, or 0.8, on top-ups and their gas |
 | `fund-sponsor --to <sponsor \| L2 address> [--mints <n> [--many]] [--pay sponsor\|sender] [--quote] [--deposit-only] [--new]` | L1 deployer; L2 deployer unless `--deposit-only` | credits an L2 address (`sponsor` is the file's SponsoredFPC, checked against the canonical one) with Fee Juice: mints the fee asset the deployer lacks from the rollup's handler (20 mints by default, 20,000 at today's 1,000 per mint; past 100 only with `--many`, never past 1,000), approves the Fee Juice portal, deposits, waits for the message and claims it from the L2 deployer, paid by the SponsoredFPC or, with `--pay sender`, by the L2 deployer. The portal comes from the rollup, the asset from the portal and the handler from the node, each checked against the others. Prints the balances before and after; `--quote` loads no key and sends nothing |
 | `verify-inputs` | none | a clean working tree (naming HEAD), frozen lockfile, the pinned Forge binary (`PP_FORGE`, else `~/.cache/pp/tools/foundry-1.7.1/forge`, where `deploy-pool` takes it), and from its checked copy FFI off, a forced bridge build and the pool build against their pins, L2 class ids, and both endpoints' reads by block hash |
 | `deploy-pool` (own) | pool deployer | the pinned pool, built with no key and checked against `pool-creation-codes.json` before its key reaches Forge; the test token minted to the canary owner, the postman role for the ASP key, every contract's runtime code checked against the build |

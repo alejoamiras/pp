@@ -433,6 +433,12 @@ describe("every key-reading CLI on a fork", () => {
 			])
 	}, 60_000)
 
+	it("fund refuses a second positional argument, so a limit typed without --max-top-ups is not dropped", async () => {
+		const home = scratchHome()
+		const r = await cli("fund", [deploymentFile(home, { pool: false }), "0.09", "--rehearse-fork", rpc], home)
+		expect([r.code, /refused: argv: fund takes the deployment file as its only positional argument$/m.test(r.out)]).toEqual([2, true])
+	}, 60_000)
+
 	it("fund refuses a plan whose snapshot block misses a top-up that landed after it, before reading a key", async () => {
 		const home = scratchHome()
 		answers.eth_getTransactionCount = (p: unknown) => ((p as unknown[])[1] === "pending" ? "0x1" : "0x0")
