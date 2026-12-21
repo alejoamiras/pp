@@ -143,8 +143,9 @@ Every screened request the enclave's policy accepts has passed its record check 
   before the birth scan, so a slow scan does not delay the signature. A zero birth root is the empty list.
 - It signs nothing while it holds no list for the registry's birth root at the registry's length, as after
   a restart with other tokens configured, and logs `record_unsigned {reason: "births_unheld", birthRoot, l1Block}`.
-  It does the same after another account in the poster's role posts an older birth list than the bot's,
-  until its scan names that list or a newer post lands.
+  If another poster restores an older birth list the bot no longer holds, the bot skips signing while that
+  list is unavailable. It becomes eligible to sign again when its scan recovers the registered list or the
+  registry names a list it holds.
   It also signs nothing over a pool list that builds to the registry's pool root at another length
   (`size_mismatch`, as for a post). Besides those roots and lengths, the registry's stored record feeds it
   only the sequence; it signs whether or not this account is the poster.

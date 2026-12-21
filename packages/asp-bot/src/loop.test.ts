@@ -2246,6 +2246,11 @@ describe("record signing (D7 timed)", () => {
 			t.advance(root(set2), set2)
 			await other.bot.tick()
 			expect([order, other.signed.length]).toEqual([["sign", "scan"], 2])
+			// An unchanged tick before the cadence asks the signer once, before the scan, and signs nothing new.
+			order.length = 0
+			t.s.aztecTime += 30n
+			await other.bot.tick()
+			expect([order, other.signed.length]).toEqual([["sign", "scan"], 2])
 		} finally {
 			spy.mockRestore()
 		}
