@@ -35,6 +35,9 @@ import {
 import type { PublicClient } from "viem"
 import type { StackManifestJson } from "../../build/target"
 import { BridgeFailure, type ClaimS1Code, codeOf, jsonString, type UiCode } from "../errors"
+import type { Timer } from "../ports"
+import { type SignerWatch, signerCheck } from "../signer-verdict"
+import { browserTimer } from "../timer"
 import { loadOnce } from "../lazy"
 import { claimKey } from "../receipt"
 import type { AztecAddress } from "../stack-types"
@@ -85,10 +88,16 @@ export interface ClaimSealer {
 	 *   as it is; the write throws `DiscoveryPinError` (a `PinCode`) or the wallet's failure
 	 */
 	pinner(): Promise<(wallet: DiscoveryPinWallet) => Promise<void>>
+	/**
+	 * The page's verdict from every key read here, `ready`'s and each seal's, which are one check, never two at once, and
+	 * from a seal's signing step where the signer was gone or signed with a key the registry does not hold.
+	 */
+	readonly watch: SignerWatch
 }
 
-/** Tests replace the node, the signer's front, the pin read and bridge-core's steps. */
+/** Tests replace the node, the signer's front, the pin read, bridge-core's steps and the check's deadline timer. */
 export type SealerSeams = {
+	timer?: Timer
 	node?: Node
 	signer?: SignerTransport
 	readPin?: typeof readTeePin
@@ -183,13 +192,23 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 	const { anchor: anchorOf = claimsAnchor, publish = claimsWithS1 } = o
 	const kept = new Map<string, Promise<Prepared>>()
 
-	async function encKey() {
+	async function readKey() {
 		const input = teePinInputOf(m, await endpoints())
 		if (input === undefined) throw new BridgeFailure("SIGNER_UNPINNED")
 		const key = await (o.readPin ?? readTeePin)(input, await signerAddress(signer))
 		if (!key.ok) throw new BridgeFailure(PIN_CODES[key.refusal])
 		return key.encKey
 	}
+	const {
+		run: encKey,
+		watch,
+		observer,
+	} = signerCheck(readKey, {
+		timer: o.timer ?? browserTimer,
+		classify: (err) => codeOf(asSealFailure(err)),
+		// The deadline spans the node and L1 reads too, so its failure says the check did not finish, not who was silent.
+		timedOut: () => new BridgeFailure("SIGNER_CHECK_TIMED_OUT"),
+	})
 
 	/**
 	 * Kept before its first await, so a seal that starts while another is preparing shares its seed and anchor. It reads
@@ -218,11 +237,31 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 		])
 		const claims = withOneOutputSeed(c.claims, token, seed)
 		const recipient = SdkAddress.fromStringUnsafe(c.recipient)
+		// Taken as each request reaches the signer, not while it is built: a check that passes meanwhile is older than it.
+		let observe: ((err: unknown) => void) | undefined
+		const signing: SignerTransport = (payload) => {
+			observe = observer()
+			return signer(payload)
+		}
 		try {
-			return await publish({ node, reader: reads, link: l, signer, encKey: key, token, claims, drafts, recipient, seed, anchor })
+			return await publish({
+				node,
+				reader: reads,
+				link: l,
+				signer: signing,
+				encKey: key,
+				token,
+				claims,
+				drafts,
+				recipient,
+				seed,
+				anchor,
+			})
 		} catch (err) {
 			// The node no longer holds the claims' messages at the anchor: the chain moved past it, and no wallet can prove it.
 			if (err instanceof ValidityRequestError && err.code === "MESSAGE_NOT_IN_ANCHOR") forget(id, prepared)
+			// A signer gone, or signing with a key the registry does not hold, refuses every claim, not this one only.
+			observe?.(err)
 			throw err
 		}
 	}
@@ -236,6 +275,7 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 		seal: (c) => seal(c).catch((err: unknown) => Promise.reject(asSealFailure(err))),
 		landed: (recipient, receipts) => kept.delete(claimKey(recipient, receipts)),
 		unsent: staleAnchor,
+		watch,
 		pinner: () =>
 			link().then(
 				(l) => (wallet: DiscoveryPinWallet) => pinDiscovery(wallet, token, l.core),

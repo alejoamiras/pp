@@ -494,7 +494,7 @@ describe("a bridge of several notes", () => {
 				notes.mockResolvedValue((await p.session.notes()).map((n) => (n.commitment === B ? { ...n, status: "spent" as const } : n)))
 			const of = (note: bigint) => p.picks().find((x) => x.note === note) as BatchPick
 			await p.driver.checkPick(of(reading.of ?? B), ACCOUNTS.aztec, p.dispatch, p.signal)
-			const actions = screenMode(p.machine(), null, false).actions
+			const actions = screenMode(p.machine(), null, false, null).actions
 			expect([of(B).state, of(B).code, of(B).l1TxHash, actions]).toEqual(pick)
 			expect(p.machine().failure?.code ?? null).toBe(stop)
 			notes.mockRestore()

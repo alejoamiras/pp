@@ -4,7 +4,7 @@ import type { PoolNoteView } from "./stack-types"
 import { type BridgeMachine, bridgeReducer, initialBridge, type Notice } from "./bridge-machine"
 import { messageOf, pageMessageOf } from "./errors"
 import { BARE_PAGE, FIXTURE_PAGE } from "../test-utils/page"
-import { allowListAge, bridgeView, chainAge, haltedLine, poolNotesView } from "./model"
+import { allowListAge, bridgeView, chainAge, heldNotesLine, poolNotesView } from "./model"
 
 const note = (commitment: bigint, value: bigint, status: PoolNoteView["status"]): PoolNoteView => ({
 	commitment,
@@ -58,16 +58,16 @@ describe("view models", () => {
 		])
 	})
 
-	// Fails if the halt line says of every bridged note what holds only of those whose claim is known not to be out.
-	test("a halted batch's line says a note stays unclaimed only of those waiting for Aztec or ready to claim", () => {
+	// Fails if the line under a signer verdict says of every bridged note what holds only of those whose claim is known
+	// not to be out.
+	test("a held batch's line says a note stays unclaimed only of those waiting for Aztec or ready to claim", () => {
 		const bridged = (note: bigint, claim: "waiting" | "ready" | "pending" | "unread") =>
 			({ note, amount: 1n, state: "bridged", claim }) as const
-		const HALT = "This page sends and claims nothing more of this bridge."
 		const STAYS =
 			"Its notes waiting for Aztec or ready to claim stay unclaimed, and can be picked up again from your Ethereum signature and the chain."
-		expect(haltedLine([bridged(1n, "pending"), bridged(2n, "ready")], false)).toBe(`${HALT} ${STAYS}`)
-		expect(haltedLine([bridged(1n, "pending")], false)).toBe(HALT)
-		expect(haltedLine([bridged(1n, "unread")], false)).toBe(`${HALT} Check again only reads, and sends nothing.`)
+		expect(heldNotesLine([bridged(1n, "pending"), bridged(2n, "ready")], false)).toBe(STAYS)
+		expect(heldNotesLine([bridged(1n, "pending")], false)).toBe("")
+		expect(heldNotesLine([bridged(1n, "unread")], false)).toBe("Check again only reads, and sends nothing.")
 	})
 
 	test("the step bar marks the steps before the current one done, a failure marks the step it stopped, and notices keep their words", () => {

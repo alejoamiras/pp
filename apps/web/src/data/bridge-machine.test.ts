@@ -16,6 +16,10 @@ import {
 	showsBridge,
 } from "./bridge-machine"
 import type { Attempt } from "./ports"
+import { screenMode } from "./screen"
+import type { SignerVerdict } from "./signer-verdict"
+
+const VERDICT: SignerVerdict = { kind: "untrusted", code: "SIGNER_UNTRUSTED" }
 
 const recipient = `0x${"1c".repeat(32)}` as AztecAddress
 const attempt: Attempt = {
@@ -72,22 +76,25 @@ describe("the bridge machine", () => {
 		expect(bridgeReducer(claiming, { type: "picks", picks: [{ note: 8n, state: "open" }] }).failure).toBeNull()
 	})
 
-	// Fails if a claim the page says not to try again can start again, or a reading of its notes clears the stop.
-	test("a claim stopped with no offer starts no claim, and its stop outlives its notes' reads", () => {
-		const untrusted = { code: "SIGNER_UNTRUSTED", during: "claiming", offer: "none" } as const
+	// Fails if a stop the signer gave keeps a claim or a send from going again once a check passes, by an offer of none
+	// or a stop that outlives its notes' reads: the page's verdict alone withholds them, on screen, while it stands.
+	test("a claim or a spend the signer stopped keeps its own offer, and its stop goes as any other's", () => {
+		expect([offerFor("SIGNER_UNTRUSTED", "preparing"), offerFor("SIGNER_UNTRUSTED", "claiming")]).toEqual(["prove-again", "claim"])
+		const untrusted = { code: "SIGNER_UNTRUSTED", during: "claiming", offer: "claim" } as const
 		const single = bridgeReducer(S.claiming(), { type: "failed", failure: untrusted })
-		expect(bridgeReducer(single, { type: "claiming" })).toBe(single)
+		expect(screenMode(single, null, false, VERDICT).actions).toEqual([])
+		expect(screenMode(single, null, false, null).actions).toEqual(["claim"])
 		const batch = run(
 			{ type: "batch", attempts: [attempt] },
 			{ type: "batch-settled", picks: [{ note: 7n, state: "bridged", record: record("claimable"), claim: "ready" }] },
 			{ type: "failed", failure: untrusted },
 		)
-		expect(offerFor("SIGNER_UNTRUSTED", "claiming")).toBe("none")
-		expect(bridgeReducer(batch, { type: "picks", picks: [{ note: 7n, claim: "ready" }] }).failure).toEqual(untrusted)
-		// Once Check again reads the last pick claimed, from another tab, no claim is left to withhold and the stop goes.
-		const done = bridgeReducer(batch, { type: "picks", picks: [{ note: 7n, state: "claimed", record: record("claimed") }] })
-		expect([done.failure, done.phase]).toEqual([null, "idle"])
-		// With two notes, the stop stands while one is still ready to claim, and goes only once both read claimed.
+		const read = bridgeReducer(batch, { type: "picks", picks: [{ note: 7n, claim: "ready" }] })
+		expect([read.failure, read.phase]).toEqual([null, "idle"])
+		expect(screenMode(read, null, false, VERDICT).actions).toEqual([])
+		expect(screenMode(read, null, false, null).actions).toEqual(["claim"])
+		// With two notes, the one still ready stays withheld under the verdict once the other reads claimed, comes back
+		// after a pass, and nothing is left to offer once both read claimed.
 		const pair = run(
 			{ type: "batch", attempts: [attempt, { ...attempt, seq: 2, note: 8n }] },
 			{
@@ -98,17 +105,18 @@ describe("the bridge machine", () => {
 		)
 		const claimed = (note: bigint) => ({ note, state: "claimed" as const, record: record("claimed") })
 		const half = bridgeReducer(pair, { type: "picks", picks: [claimed(7n)] })
-		expect(half.failure).toEqual(untrusted)
-		expect(bridgeReducer(half, { type: "picks", picks: [claimed(8n)] }).failure).toBeNull()
-		// Stopped before a spend, the same code stands through its notes' reads too, though no note stalls the batch.
-		const before = { code: "SIGNER_UNTRUSTED", during: "preparing", offer: "none" } as const
+		expect([screenMode(half, null, false, VERDICT).actions, screenMode(half, null, false, null).actions]).toEqual([[], ["claim"]])
+		const both = bridgeReducer(half, { type: "picks", picks: [claimed(8n)] })
+		expect([both.failure, screenMode(both, null, false, null).actions]).toEqual([null, []])
+		// Stopped before a spend, the same code goes with its notes' reads too.
+		const before = { code: "SIGNER_UNTRUSTED", during: "preparing", offer: "prove-again" } as const
 		const waiting = run(
 			{ type: "batch", attempts: [attempt] },
 			{ type: "batch-settled", picks: [{ note: 7n, state: "bridged", record: record("mined"), claim: "waiting" }] },
 			{ type: "failed", failure: before },
 		)
-		expect(bridgeReducer(waiting, { type: "picks", picks: [{ note: 7n, claim: "ready" }] }).failure).toEqual(before)
-		// Any other claim stop goes once its notes read ready again.
+		expect(bridgeReducer(waiting, { type: "picks", picks: [{ note: 7n, claim: "ready" }] }).failure).toBeNull()
+		// As any other claim stop does.
 		const reverted = { code: "CLAIM_REVERTED", during: "claiming", offer: "claim" } as const
 		const other = bridgeReducer(batch, { type: "failed", failure: reverted })
 		expect(bridgeReducer(other, { type: "picks", picks: [{ note: 7n, claim: "ready" }] }).failure).toBeNull()
@@ -267,7 +275,7 @@ test("no stop after the handoff offers a send, but an unconfirmed or reverted se
 		((r.code === "UNCERTAIN" && r.offer === "send-again") || (r.code === "REVERTED" && r.offer === "prove-again"))
 	expect(rows.filter((r) => sends(r.offer) && !own(r))).toEqual([])
 	expect(rows.filter((r) => (r.during === "mined" || r.during === "claimable") && r.offer !== "check")).toEqual([])
-	expect(rows.filter((r) => r.during === "claiming" && r.offer !== (r.code === "SIGNER_UNTRUSTED" ? "none" : "claim"))).toEqual([])
+	expect(rows.filter((r) => r.during === "claiming" && r.offer !== "claim")).toEqual([])
 	expect(rows.filter((r) => r.during === "claimed" && r.offer !== "none")).toEqual([])
 	expect([offerFor("UNCERTAIN", "submitted"), offerFor("REVERTED", "submitted"), offerFor("RPC_FAILED", "submitted")]).toEqual([
 		"send-again",
@@ -347,7 +355,6 @@ describe("the single screen's events, in every state", () => {
 		preflighted: { event: { type: "preflighted", binding }, moves: ["preflight"], rest: "only the check under way takes its answer" },
 		invalidate: { event: { type: "invalidate" }, moves: ["idle", "preflight", "ready"], rest: "a binding drops only before Submit" },
 		refused: { event: { type: "refused", code: "TX_BUSY" }, moves: ALL, rest: "a notice, in every state" },
-		"earlier-unconfirmed": { event: { type: "earlier-unconfirmed" }, moves: ALL, rest: "a notice, in every state" },
 		submit: {
 			event: { type: "submit", attempt },
 			moves: ["idle", "preflight", "ready", ...RETRIES],

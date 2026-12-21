@@ -10,7 +10,7 @@ import { type Address, type Hash, type Hex, isAddressEqual } from "viem"
 import type { AztecAddress, BridgeRecordView, PoolNoteView } from "./stack-types"
 import type { Refusal } from "./actions"
 import type { BatchPick, BatchRun, BridgedPick, BridgeEvent, Drift, Failure, PickPatch } from "./bridge-machine"
-import { halted, NO_RETRY, offerFor, RESUBMITS, readyChunk } from "./bridge-machine"
+import { offerFor, RESUBMITS, readyChunk } from "./bridge-machine"
 import { claimsPerTx } from "./chunks"
 import { BridgeFailure, claimedOf, codeOf, isUserRejection, isWalletRefusal, NothingSent, type UiCode } from "./errors"
 import { parseAztecAddress } from "./parse"
@@ -579,17 +579,11 @@ const ABOUT_EARLIER: ReadonlySet<UiCode> = new Set(["UNCERTAIN", "IN_FLIGHT", "C
 /**
  * Puts a stop on screen, and says whether Check again's reading follows. A Send again stopped before its handoff, on a
  * screen it still owns, for a reason of its own run, puts back the stop it was pressed from, the failure as its latest
- * notice. A halted one stands instead, since that stop would offer the Send again it says not to try, and keeps that
- * stop's news that the earlier transaction is unconfirmed. Any other stop shows as it is.
+ * notice. Any other stop shows as it is.
  */
 function showStop(flags: Flags, run: RunState, signal: AbortSignal, stopped: BridgeEvent, emit: Dispatch): boolean {
 	const resend = flags.acceptUncertain === true && !run.handedOff && !signal.aborted
 	if (stopped.type !== "failed" || !resend || ABOUT_EARLIER.has(stopped.failure.code)) {
-		emit(stopped)
-		return false
-	}
-	if (halted(stopped.failure)) {
-		emit({ type: "earlier-unconfirmed" })
 		emit(stopped)
 		return false
 	}
@@ -750,7 +744,7 @@ function claimOutcome(st: State, err: unknown, c: ClaimContext, handedOff: boole
 	const stopped = stoppedBefore(st, claimCurrent(c, st.deps.context()))
 	if (stopped !== null) return failure(stopped, "claiming", { offer: "claim" })
 	const code = codeOf(cause) ?? "CLAIM_FAILED"
-	return failure(code, "claiming", { offer: NO_RETRY.has(code) ? "none" : "claim" })
+	return failure(code, "claiming", { offer: "claim" })
 }
 
 function sentOutcome(sent: Sent): BridgeEvent {

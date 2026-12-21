@@ -146,9 +146,12 @@ describe("the page's sentences", () => {
 			expect(messageOf(code), code).toMatch(/this step sent nothing/)
 			expect(messageOf(code), code).not.toMatch(/nothing was sent/)
 		}
-		// An enclave the app does not trust is not mended by a retry or a reload.
-		expect(messageOf("SIGNER_UNTRUSTED")).toMatch(/nothing was sent\. Do not try again\.$/)
-		expect(messageOf("SIGNER_UNTRUSTED")).not.toMatch(/reload/i)
+		// A pin refusal ends at what was sent: the page's verdict line carries what to do, Check again, and no sentence
+		// sends the user to a retry or a reload that would only hit the same refusal.
+		for (const code of ["SIGNER_UNTRUSTED", "SIGNER_UNPINNED"] as const) {
+			expect(messageOf(code), code).toMatch(/nothing was sent\.$/)
+			expect(messageOf(code), code).not.toMatch(/reload|try again/i)
+		}
 		expect(messageOf("MINED_UNREAD")).toMatch(/went through/)
 		expect(messageOf("MINED_UNREAD")).not.toMatch(/sent nothing|nothing was sent|try again/i)
 	})
@@ -169,6 +172,14 @@ describe("the page's sentences", () => {
 	test("the signer's refusal speaks of no claim, since the check before the spend meets it too", () => {
 		expect(messageOf("SIGNER_REFUSED")).toMatch(/nothing was sent/)
 		expect(messageOf("SIGNER_REFUSED")).not.toMatch(/claim/)
+	})
+
+	// Fails if the signer's limit reads as lasting until its next key, names one deposit for a request that may cover
+	// several, or says the enclave reached it: the host can answer the code before any enclave answer is opened.
+	test("a request at the signer's limit is told nothing was sent by this attempt and to try again in an hour", () => {
+		const words = messageOf("SIGNER_CAP_REACHED")
+		expect(words).toMatch(/reported a limit for this request.*nothing was sent by this attempt\. Try again in an hour\.$/s)
+		expect(words).not.toMatch(/deposit|still yours|key|reached its limit/i)
 	})
 
 	// Fails if the signer's silence reads only as a signer that is down: a front that admits another origin than this

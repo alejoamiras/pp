@@ -13,7 +13,7 @@ import {
 } from "./bridge-driver"
 import { type BridgeEvent, type BridgeMachine, bridgeReducer, initialBridge } from "./bridge-machine"
 import { openOwnerSession } from "./chain"
-import { BridgeFailure, ProviderError, type UiCode } from "./errors"
+import { BridgeFailure, messageOf, ProviderError, type UiCode } from "./errors"
 import { bridgeView } from "./model"
 import { screenMode } from "./screen"
 import { FIXTURE_PAGE } from "../test-utils/page"
@@ -270,10 +270,10 @@ describe("each refusal sends nothing", () => {
 		["SENDER_IS_OWNER", "prepare-again"],
 		["FEE_PATH_FAILED", "prepare-again"],
 		["SPONSOR_SHORT", "prepare-again"],
-		// The signer check before the spend: a retry where one can work, and none for an enclave the app does not trust.
+		// The signer check: a stop like any other, whose retry the page's verdict withholds while it stands.
 		["SIGNER_UNREACHABLE", "prepare-again"],
 		["SIGNER_BUSY", "prepare-again"],
-		["SIGNER_UNTRUSTED", "none"],
+		["SIGNER_UNTRUSTED", "prepare-again"],
 		["NOT_GRANTED", "none"],
 		["UNKNOWN", "none"],
 	] as const)("a preflight that fails with %s offers %s", async (code, offer) => {
@@ -989,17 +989,16 @@ describe("the bridge driver", () => {
 		},
 	)
 
-	// Fails if a Send again stopped where no retry mends it puts back the stop it was pressed from, whose Send again that
-	// stop says not to try.
-	test("a Send again stopped before its handoff where no retry mends it keeps that stop, offering nothing", async () => {
+	// Fails if a Send again the signer stopped loses the stop it was pressed from, whose news is that the earlier
+	// transaction is as unconfirmed as it was, or if that stop's Send again shows while the page's verdict stands.
+	test("a Send again the signer stopped before its handoff puts back the stop it was pressed from, its Send again withheld", async () => {
 		const h = harness({ submitThrows: new BridgeFailure("SIGNER_UNTRUSTED") })
 		h.session.records = vi.fn(async () => [])
 		await h.submit(INPUT, { acceptUncertain: true })
-		expect([h.machine().failure?.code, h.machine().failure?.offer]).toEqual(["SIGNER_UNTRUSTED", "none"])
-		// The stop it was pressed from leaves its news: the earlier transaction is as unconfirmed as it was.
-		expect(bridgeView(h.machine(), FIXTURE_PAGE).log).toEqual([
-			"Your earlier transaction for this note is still unconfirmed, and nothing here says it failed. Balances shows where it stands.",
-		])
+		expect([h.machine().failure?.code, h.machine().failure?.offer]).toEqual(["UNCERTAIN", "send-again"])
+		expect(bridgeView(h.machine(), FIXTURE_PAGE).log).toEqual([messageOf("SIGNER_UNTRUSTED")])
+		expect(screenMode(h.machine(), {}, false, { kind: "untrusted", code: "SIGNER_UNTRUSTED" }).actions).toEqual(["check"])
+		expect(screenMode(h.machine(), {}, false, null).actions).toEqual(["check", "send-again"])
 	})
 
 	test("a Send again stopped before its handoff shows the open send at once, and frees the note while the reading is out", async () => {
@@ -1438,7 +1437,7 @@ describe("the bridge driver", () => {
 		await h.resume(MINED)
 		const m = h.machine()
 		expect([m.failure?.code, m.failure?.during, m.failure?.offer]).toEqual([code, "mined", "check"])
-		expect(screenMode(m, { main: true }, false)).toEqual({ mode: "frozen", view: "flight", actions: ["check"] })
+		expect(screenMode(m, { main: true }, false, null)).toEqual({ mode: "frozen", view: "flight", actions: ["check"] })
 		for (const e of [{ type: "submit", attempt: {} }, { type: "preflight" }] as BridgeEvent[]) expect(bridgeReducer(m, e)).toBe(m)
 		// Its Check again's own read fails: the stop and its one action stay, the failure as a notice, never Prove again.
 		h.session.records = async () => {

@@ -12,7 +12,7 @@ on TCP loopback (`OXIDE_TEE_LISTEN_PORT`, default 5001) for a vsock bridge besid
 | `encryption.ts` | HPKE (P-256, HKDF-SHA256, AES-128-GCM) requests, optionally bound to caller-supplied domain bytes; responses framed nonce ‖ ciphertext+tag, the nonce drawn per response |
 | `rpc.ts` | plaintext and sealed dispatch (`cosignSettle` plaintext only, `signValidity` sealed only); never throws; at most 64 connections, each holding its slot until it has closed and been answered, and each closed 30 s after it opens |
 | `policy-signer.ts` | the policy the image runs, `@pp/tee-policy`'s `checkSettle` and `checkValidity`, on the workers; a refusal keeps its code, and anything else a check throws is answered `UNAVAILABLE` |
-| `cosigner.ts` | the settle memo, the validity signer's cap of 4 signed bodies per nullifier, and the one key that signs both, on the main thread; a worker's asks reach it through the pool |
+| `cosigner.ts` | the settle memo, the validity signer's cap of 4 signed bodies per nullifier in the hour from its first, and the one key that signs both, on the main thread; a worker's asks reach it through the pool |
 | `worker-pool.ts`, `worker-entry.ts`, `worker-data.ts` | the workers, each booting Barretenberg (WASM) over the shared keys; a worker that dies takes the process down |
 | `libsecp256k1-signer.ts`, `signature-budget.ts`, `signer-with-budget.ts` | the native secp256k1 signer and the cap its settle and validity signatures share; the first signature past it ends the process |
 

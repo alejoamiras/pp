@@ -28,6 +28,7 @@ import type { AztecDeps } from "./aztec"
 import type { ClaimSealer } from "./claim-s1"
 import type { DelegatingProver } from "./prover"
 import { type PageStorage, type SessionDeps, stackSessions } from "./session"
+import { QUIET_WATCH } from "../../test-utils/signer"
 
 const A20 = (n: string) => `0x${n.repeat(20)}` as Address
 const A32 = (n: string) => `0x${n.repeat(32)}`
@@ -340,6 +341,7 @@ describe("the stack session's batches", () => {
 			landed: vi.fn(),
 			unsent: vi.fn(async () => undefined),
 			pinner: vi.fn(),
+			watch: QUIET_WATCH,
 		}
 		const r = await rig(sealer)
 		await expect(r.batch.claim(["r1", "r2"], on, checked(70n, 70n))).resolves.toMatchObject({ status: "success" })

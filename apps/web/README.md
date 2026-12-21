@@ -62,10 +62,16 @@ pin on L1, seals the request to it in the browser, has the enclave sign it throu
 and adds the token's `emit_validity` after the claims. Before the Ethereum spend, at the recipient check
 and again right before the send, the page asks the signer's front for the enclave's key and reads it
 against the pin, as a seal does; a front that is down, or that admits another page origin than this one,
-stops the bridge there with nothing sent. An enclave key the pin does not vouch for halts the bridge
-instead: from then on the page sends and claims nothing more of it, as a claim goes through the same
-signer, and says where each of its notes stays. The connect request asks for `emit_validity` too, and a
-sponsored claim batch holds three claims, not four. The page keeps a claim's seed and anchor until a
+stops the bridge there with nothing sent. Every one of these checks, the seal's included, is one check
+at a time, with a 20 s deadline, and writes the page's verdict on the signer, kept in memory for the
+page's life: not trusted (a pin refusal), not the pinned one, or unreachable (not answering, or a check
+past its deadline, which spans the node and L1 reads too). While a verdict stands,
+every screen that sends or claims through the signer says so once, with Check again, and offers none of
+those actions; a check that passes clears it, and only that. An unreachable signer is checked again by
+the page itself, 30 s, 1 min and 2 min after, then every 5 min, while the page is shown and
+someone is signed in; a pin refusal waits for Check again. The verdict only withholds what screens
+offer: every spend and seal still runs its own check. The connect request asks for `emit_validity` too,
+and a sponsored claim batch holds three claims, not four. The page keeps a claim's seed and anchor until a
 send of it lands, so a repeat asks the enclave for the same body, which it answers without counting
 another of the claim's few signing attempts; it draws them again only once the node no longer holds the
 claim's messages at that anchor. A web wallet behind the anchor fails the claim with nothing sent; from

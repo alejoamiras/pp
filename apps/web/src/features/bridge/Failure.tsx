@@ -1,18 +1,9 @@
 import type { Address } from "viem"
-import { useApp, usePageMessage } from "../../app/context"
-import {
-	type BatchPick,
-	type BatchRun,
-	claimOut,
-	type Failure,
-	halted,
-	holdsStop,
-	provesBridge,
-	readyChunk,
-} from "../../data/bridge-machine"
+import { useApp, usePageMessage, useSignerVerdict } from "../../app/context"
+import { type BatchPick, type BatchRun, claimOut, type Failure, holdsStop, provesBridge, readyChunk } from "../../data/bridge-machine"
 import { CLAIMS_PER_TX } from "../../target"
 import { messageOf, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
-import { haltedLine, pickActions, unattributed } from "../../data/model"
+import { heldNotesLine, pickActions, unattributed } from "../../data/model"
 import { parseAztecAddress } from "../../data/parse"
 import type { ScreenAction } from "../../data/screen"
 import { ActionButton, Amount, Callout, Facts, shortHex } from "../../ui"
@@ -126,7 +117,7 @@ function OneFailure({ failure, actions, resendFacts }: { failure: Failure; actio
 					<SendFacts amount={s?.amount ?? null} sender={s?.shown?.account ?? null} recipient={s?.recipient ?? null} />
 				</div>
 			) : null}
-			{primary || check ? (
+			{primary || check || actions.includes("switch-chain") ? (
 				<div className="mt-2 flex flex-wrap gap-2">
 					{check ? <ActionButton onClick={() => void bridge.check()}>Check again</ActionButton> : null}
 					{actions.includes("switch-chain") ? <SwitchNetwork variant="secondary" /> : null}
@@ -168,7 +159,7 @@ const sendWait = (batch: BatchRun) => (claimOut(batch) ? CLAIM_OUT : "Wait until
 /**
  * An unconfirmed pick's own two: Check again reads only; Send again resends it alone, as a single
  * bridge, while the screen's actions allow a retry: never beside a claim or a send of the batch,
- * whose answer its own screen would drop. A halted stop leaves Check again alone.
+ * whose answer its own screen would drop. While the page's signer verdict stands (`stopped`), Check again alone.
  */
 function PickActions({ pick, batch, withheld, stopped }: { pick: BatchPick; batch: BatchRun; withheld: boolean; stopped: boolean }) {
 	const { bridge } = useApp()
@@ -193,7 +184,7 @@ function PickActions({ pick, batch, withheld, stopped }: { pick: BatchPick; batc
 
 /**
  * The actions on every note of one kind at once, as the screen's actions allow; Send the rest waits while a
- * claim is out. A halted stop leaves neither.
+ * claim is out. While the page's signer verdict stands (`stopped`), neither.
  */
 function BatchActions({ batch, withheld, stopped }: { batch: BatchRun; withheld: boolean; stopped: boolean }) {
 	const { bridge } = useApp()
@@ -237,8 +228,9 @@ export function BatchFailure({ batch, failure }: { batch: BatchRun; failure: Fai
 	const { bridge } = useApp()
 	const say = usePageMessage()
 	const withheld = unattributed(batch.picks, failure)
-	const stopped = halted(failure)
-	// A halt keeps what is unconfirmed about a note, and drops only the warning that goes with its Send again.
+	const stopped = useSignerVerdict().verdict !== null
+	const held = stopped ? heldNotesLine(batch.picks, withheld) : ""
+	// The verdict keeps what is unconfirmed about a note, and drops only the warning that goes with its Send again.
 	const unsure = batch.picks.some((p) => pickActions(p, withheld).includes("retry"))
 	const unread = failure?.code !== "MINED_UNREAD" && batch.picks.some((p) => p.code === "MINED_UNREAD")
 	// A pick that holds the stop's transaction shows its hash; otherwise the stop does.
@@ -250,9 +242,9 @@ export function BatchFailure({ batch, failure }: { batch: BatchRun; failure: Fai
 					{say(failure.code)}
 				</p>
 			) : null}
-			{stopped ? (
-				<p className="mt-1 font-semibold" data-testid="batch-halted">
-					{haltedLine(batch.picks, withheld)}
+			{held ? (
+				<p className="mt-1 font-semibold" data-testid="batch-held">
+					{held}
 				</p>
 			) : null}
 			{failure && !ownHash ? <MinedTx code={failure.code} hash={failure.l1TxHash} /> : null}
