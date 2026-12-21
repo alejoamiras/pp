@@ -141,8 +141,10 @@ describe("the policy signer client", () => {
 	})
 
 	it("says in plain words what a refusal leaves the user to do, and names any other code as it is", () => {
-		expect(refusalWords("CAP_REACHED")).toMatch(/limit for this request.*nothing was sent by this attempt.*try again in an hour$/is)
-		expect(refusalWords("CAP_REACHED")).not.toMatch(/deposit|still yours|key/i)
+		expect(refusalWords("CAP_REACHED")).toMatch(
+			/reported a limit for this request.*nothing was sent by this attempt.*try again in an hour$/is,
+		)
+		expect(refusalWords("CAP_REACHED")).not.toMatch(/deposit|still yours|key|reached its limit/i)
 		expect(refusalWords("ARCHIVE_UNPROVEN")).toMatch(/try again/)
 		expect(refusalWords("S2_S1_MISSING")).toBe("S2_S1_MISSING")
 		for (const code of ["toString", "constructor", "__proto__", "hasOwnProperty"]) expect(refusalWords(code)).toBe(code)

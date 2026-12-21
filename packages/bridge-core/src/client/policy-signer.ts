@@ -42,7 +42,7 @@ const REFUSAL_WORDS: Record<string, string> = {
 	ARCHIVE_UNPROVEN: "the exit's checkpoint is proven but not yet final on Ethereum; try again in a minute",
 	BUSY: "the enclave signer is busy; try again in a moment",
 	UNAVAILABLE: "the enclave signer could not reach its chain; try again in a moment",
-	CAP_REACHED: "the enclave signer reached its limit for this request, so nothing was sent by this attempt. Try again in an hour",
+	CAP_REACHED: "the signing service reported a limit for this request, so nothing was sent by this attempt. Try again in an hour",
 }
 
 /**

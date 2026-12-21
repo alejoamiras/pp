@@ -171,12 +171,12 @@ describe("the page's sentences", () => {
 		expect(messageOf("SIGNER_REFUSED")).not.toMatch(/claim/)
 	})
 
-	// Fails if the signer's limit reads as lasting until its next key, or names one deposit for a request that may cover
-	// several: the enclave counts each note's attempts by the hour and answers the whole request.
+	// Fails if the signer's limit reads as lasting until its next key, names one deposit for a request that may cover
+	// several, or says the enclave reached it: the host can answer the code before any enclave answer is opened.
 	test("a request at the signer's limit is told nothing was sent by this attempt and to try again in an hour", () => {
 		const words = messageOf("SIGNER_CAP_REACHED")
-		expect(words).toMatch(/limit for this request.*nothing was sent by this attempt\. Try again in an hour\.$/s)
-		expect(words).not.toMatch(/deposit|still yours|key/i)
+		expect(words).toMatch(/reported a limit for this request.*nothing was sent by this attempt\. Try again in an hour\.$/s)
+		expect(words).not.toMatch(/deposit|still yours|key|reached its limit/i)
 	})
 
 	// Fails if the signer's silence reads only as a signer that is down: a front that admits another origin than this
