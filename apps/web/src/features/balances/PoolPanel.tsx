@@ -9,7 +9,7 @@ import { awaitsWallet, type BridgeMachine, claimOut, holdsBridges, showsBridge, 
 import { claimSet, groupBridges } from "../../data/bridge-group"
 import type { BridgeRecordView, PoolNoteView } from "../../data/stack-types"
 import { codeOf, messageOf, UNCERTAIN_WORST_CASE } from "../../data/errors"
-import { bridgeFinished, type NoteRow, poolNotesView } from "../../data/model"
+import { bridgeFinished, IN_FLIGHT_STATE, type NoteRow, poolNotesView } from "../../data/model"
 import type { Session } from "../../data/ports"
 import { GONE, isUnread, type PoolState } from "../../data/reconcile"
 import {
@@ -326,10 +326,7 @@ function OpenRecordRow({ record: r, state }: { record: BridgeRecordView; state: 
 function openRecords(pool: PoolState): ReadonlyMap<string, { record: BridgeRecordView; state: string }> {
 	const hashed = (m: ReadonlyMap<bigint, BridgeRecordView>, state: string) =>
 		[...m.values()].flatMap((record) => (record.l1TxHash ? [[record.id, { record, state }] as const] : []))
-	return new Map([
-		...hashed(pool.inFlight, "Waiting for the Ethereum transaction"),
-		...hashed(pool.uncertain, "Unconfirmed; see its note below"),
-	])
+	return new Map([...hashed(pool.inFlight, IN_FLIGHT_STATE), ...hashed(pool.uncertain, "Unconfirmed; see its note below")])
 }
 
 /**

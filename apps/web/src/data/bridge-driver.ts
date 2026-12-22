@@ -28,7 +28,7 @@ import type {
 	SubmitHooks,
 	Timer,
 } from "./ports"
-import { checkAttempt, type Found, isUnread, type PriorKind, priorAttempt, settlesMined } from "./reconcile"
+import { checkAttempt, type Found, isPrior, isUnread, type PriorKind, priorAttempt, settlesMined } from "./reconcile"
 import { busyCode, type SendLock } from "./send-lock"
 
 /** The prover hangs without an error on some internal failures; 60 s covers the first use's 21 MB fetch. */
@@ -971,6 +971,7 @@ async function pickAndSend(st: State, input: BatchInput, dispatch: Dispatch, sig
 		emit(failure(codeOf(err) ?? "RPC_FAILED", "preparing"))
 		return []
 	}
+	if (signal.aborted) return []
 	// The context and the holds as they are after the reads; nothing awaits from here to the freeze, so
 	// the attempt freezes the context the click took.
 	if (!sameContext(clicked, st.deps.context())) return refuse("CONTEXT_CHANGED")
@@ -991,6 +992,8 @@ async function pickAndSend(st: State, input: BatchInput, dispatch: Dispatch, sig
 /** Proves every pick, the deadline restarting at each proof, and renews the preflight if proving outlasted it. */
 async function proveAll(st: State, attempts: readonly Attempt[], emit: Dispatch, signal: AbortSignal): Promise<Proved[]> {
 	const first = attempts[0] as Attempt
+	// A stopped run must not preflight: that replaces the binding and asks the wallet to simulate.
+	assertLive(st, first, signal)
 	if (!fresh(st, first)) await runPreflight(st, first.recipient, first.epoch, emit, false)
 	assertLive(st, first, signal)
 	emit({ type: "proving" })
@@ -1175,6 +1178,51 @@ async function afterRun(st: State, err: unknown, attempts: readonly Attempt[], r
 	if (!signal.aborted) emit({ type: "batch-settled", picks: await verifyPicks(st, attempts, code, mined) })
 }
 
+/**
+ * The run's picks whose note has a record a one-note Submit answers from first (`priorAttempt`), each placed as Check
+ * again places it (`foundPick`), the others open; `null` when none has one, or once the run was stopped, before
+ * anything is remembered. One journal read, which both marks the picks and classifies them, and only these picks'
+ * nullifiers: the pool client derives none for a note it no longer holds.
+ */
+async function earlierPicks(st: State, attempts: readonly Attempt[], signal: AbortSignal): Promise<PickPatch[] | null> {
+	const session = st.deps.session
+	const records = await session.records()
+	if (signal.aborted) return null
+	const prior = new Set(records.filter(isPrior).map((r) => r.nullifier))
+	if (prior.size === 0) return null
+	const nullifiers = await Promise.all(attempts.map((a) => session.nullifierOf(a.note)))
+	const marked = attempts.filter((_, i) => prior.has(nullifiers[i] ?? -1n))
+	const found = await Promise.all(marked.map((a) => priorAttempt(session, a.note, records)))
+	if (signal.aborted) return null
+	const placed = new Map<bigint, PickPatch>()
+	marked.forEach((a, i) => {
+		const f = found[i]
+		if (f) placed.set(a.note, foundPick(st, f, a.note))
+	})
+	return placed.size === 0 ? null : attempts.map((a) => placed.get(a.note) ?? { note: a.note, state: "open" })
+}
+
+/**
+ * Settles a run before its proofs when a pick's note has an earlier record (`earlierPicks`): nothing is proved or sent,
+ * and the screen shows each pick as that record, or its absence, says. A journal read that fails settles it so too,
+ * as a failure with every pick open. A run stopped during the read ends here too, its screen dropping both; `false`
+ * lets the run go on to its proofs.
+ */
+async function settledOnJournal(st: State, attempts: readonly Attempt[], emit: Dispatch, signal: AbortSignal): Promise<boolean> {
+	let placed: PickPatch[] | null
+	try {
+		placed = await earlierPicks(st, attempts, signal)
+	} catch (err) {
+		emit(failure(codeOf(err) ?? "RPC_FAILED", "preparing"))
+		emit({ type: "batch-settled", picks: attempts.map((a): PickPatch => ({ note: a.note, state: "open" })) })
+		return true
+	}
+	if (signal.aborted) return true
+	if (placed === null) return false
+	emit({ type: "batch-settled", picks: placed })
+	return true
+}
+
 /** Proves and sends `picks` as one run, then places each pick. The caller has checked the context and the notes. */
 async function runBatch(
 	st: State,
@@ -1194,6 +1242,7 @@ async function runBatch(
 	emit({ type: "batch", attempts })
 	const run: RunState = { during: "preparing", handedOff: false, binding: null }
 	try {
+		if (await settledOnJournal(st, attempts, emit, signal)) return []
 		const proofs = await proveAll(st, attempts, emit, signal)
 		run.during = "prepared"
 		run.binding = st.binding

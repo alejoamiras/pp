@@ -196,10 +196,11 @@ function harness(
 			driver = make()
 		},
 		follow: (r: BridgeRecordView, signal = run.signal) => driver.follow(r, dispatch, signal),
-		/** What Open of a listed bridge does (`useBridgeFlow`'s `resume`): a fresh run, its record on screen, then its follow. */
+		/** What Open of a listed bridge does (`useBridgeFlow`'s `resume`): a fresh run and screen, its record on it, then its follow. */
 		resume: (r: BridgeRecordView) => {
 			run.abort()
 			run = new AbortController()
+			dispatch({ type: "reset" })
 			dispatch({ type: "record", record: r })
 			return driver.follow(r, dispatch, run.signal)
 		},
