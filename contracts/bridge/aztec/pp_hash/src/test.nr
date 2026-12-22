@@ -5,6 +5,7 @@ use crate::birth::{
     birth_id, birth_label, birth_nullifier, DOM_SEP__PP_BIRTH_ID, DOM_SEP__PP_BIRTH_LABEL,
     DOM_SEP__PP_BIRTH_NULLIFIER,
 };
+use crate::validity_da::DOM_SEP__PP_VALIDITY_PAYLOAD;
 use aztec::hash::compute_siloed_nullifier;
 use aztec::protocol::address::AztecAddress;
 use aztec::protocol::traits::FromField;
@@ -98,6 +99,17 @@ fn neither_root_is_refused() {
 #[test(should_fail_with = "ZeroRoot")]
 fn zero_prior_admits_nothing() {
     assert_lean_imt_member_of(0, witness(path(0, [])), witness(0), witness(0));
+}
+
+// The S1 payload hash's separator is the ASCII word "pvp1"; the TS codec hashes under the same one, or keystone's
+// `validity` vectors fail.
+#[test]
+fn validity_payload_separator_is_pvp1() {
+    let mut word: u32 = 0;
+    for b in "pvp1".as_bytes() {
+        word = word * 256 + b as u32;
+    }
+    assert(DOM_SEP__PP_VALIDITY_PAYLOAD == word);
 }
 
 // The same inputs and outputs as birth.test.ts in @pp/bridge-spec.
