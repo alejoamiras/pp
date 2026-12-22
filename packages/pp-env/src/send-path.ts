@@ -389,8 +389,8 @@ export class SendPath {
 		return out
 	}
 
-	/** True when either endpoint knows `tx`, pending or mined. */
-	async known(tx: SentTx): Promise<boolean> {
+	/** True when either endpoint knows `tx`, pending or mined, which then counts as sent. */
+	private async known(tx: SentTx): Promise<boolean> {
 		const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getTransactionByHash", params: [tx.hash] })
 		for (const [endpoint, url] of [
 			["read", this.o.readUrl],

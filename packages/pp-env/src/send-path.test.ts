@@ -430,6 +430,29 @@ describe("a send", () => {
 		},
 	)
 
+	it("keeps the holder's nonce and ends the repricing whose first attempt the journal did not take", async () => {
+		read.set(() => ({ result: null }))
+		send.set((m, q) => (m === "eth_sendRawTransaction" ? { result: keccak256(q[0] as Hex) } : { result: null }))
+		let full = false
+		const p = path({
+			journal: (e) => {
+				if (full && e.event === "attempt 1: sending") throw new Error("disk full")
+			},
+		})
+		const [holder, next] = [await signed(84), await repriced(84)]
+		await p.send(holder)
+		p.reprice(keccak256(holder))
+		full = true
+		const e = failure(await p.send(next).catch((x) => x))
+		expect([e.kind, e.mayBeOut, send.sends()]).toEqual(["journal", false, [holder]])
+		full = false
+		// The holder keeps nonce 84 and its release is spent; with no repricing under way it can be released again.
+		expect(failure(await p.send(next).catch((x) => x)).message).toMatch(/already sent .* is waiting on it$/)
+		p.reprice(keccak256(holder))
+		expect(await p.send(next)).toBe(keccak256(next))
+		p.close()
+	})
+
 	it("frees the nonce of a send whose first attempt the journal did not take, since its bytes never left", async () => {
 		read.set(() => ({ result: null }))
 		send.set((m, q) => (m === "eth_sendRawTransaction" ? { result: keccak256(q[0] as Hex) } : { result: null }))

@@ -12,6 +12,7 @@ import {
 	padHex,
 	type PublicClient,
 	parseAbiItem,
+	parseTransaction,
 	toHex,
 	type WalletClient,
 } from "viem"
@@ -643,7 +644,13 @@ function realPathRig(o: {
 		read.stop()
 		send.stop()
 	}
-	return { approver, node, sends: () => send.sends().length, stop }
+	return {
+		approver,
+		node,
+		sends: () => send.sends().length,
+		fees: () => send.sends().map((r) => parseTransaction(r as Hex).maxFeePerGas),
+		stop,
+	}
 }
 
 test("lands a first post the send path refused as unpaid once the postman is topped up, without a restart", async () => {
@@ -690,15 +697,86 @@ test("waits for a post an endpoint took though the send log refused its answer, 
 		},
 	})
 	try {
-		expect(await rig.approver.tick().catch((e: Error) => e.message)).toMatch(/i\/o error/)
-		// Its receipt wait runs out, and nothing else goes out meanwhile.
-		await rig.approver.tick().catch(() => {})
-		expect([rig.approver.root(), rig.sends()]).toEqual([0n, 1])
-		for (let i = 0; i < 4 && rig.approver.root() === 0n; i++) await rig.approver.tick().catch(() => {})
-		expect([rig.approver.root(), rig.sends()]).toEqual([1n, 3])
+		const ends: string[] = []
+		for (let i = 0; i < 6; i++)
+			ends.push(
+				await rig.approver.tick().then(
+					() => "posted",
+					(e: Error) => (e.name === "WaitForTransactionReceiptTimeoutError" ? "waited" : (e as SendPathError).kind),
+				),
+			)
+		// Each send that went out unlogged gets its receipt wait, sending nothing, before the next reprices it.
+		expect([ends, rig.approver.root(), rig.sends()]).toEqual([["journal", "waited", "journal", "waited", "journal", "posted"], 1n, 3])
 	} finally {
 		rig.stop()
 	}
+})
+
+test.each([
+	["its answer", /^attempt 1: final/],
+	["the lookup after it", /^lookup: not found$/],
+])(
+	"raises nothing for a repricing answered final when the send log refused the line of %s, so a top-up lets the next out",
+	async (_, line) => {
+		// The first post is admitted and never mined; its repricing at a 419.5 Mwei base fee is refused for funds.
+		let sent = 0
+		let refused = false
+		const unpaid = { error: { code: -32000, message: "insufficient funds for gas * price + value" } }
+		const rig = realPathRig({
+			answer: (raw) => (++sent === 2 ? unpaid : { result: keccak256(raw) }),
+			mines: (_, nth) => nth >= 1,
+			journal: (e) => {
+				if (!refused && line.test(e.event)) {
+					refused = true
+					throw new Error("ENOSPC: no space left on device")
+				}
+			},
+		})
+		try {
+			expect(await rig.approver.tick().catch((e: Error) => e.name)).toBe("WaitForTransactionReceiptTimeoutError")
+			rig.node.base = 419_500_000n
+			expect(await rig.approver.tick().catch((e: Error) => (e as SendPathError).kind)).toBe("journal")
+			// Topped up, and the base fee back at 50 Mwei: the next repricing outbids only the first post.
+			rig.node.base = 50_000_000n
+			await rig.approver.tick()
+			expect([rig.fees(), rig.approver.root()]).toEqual([[1_176_000n, 840_000_000n, 101_000_000n], 1n])
+		} finally {
+			rig.stop()
+		}
+	},
+)
+
+test("names a repricing whose answer the send log refused when it lands in place of the next", async () => {
+	// The first post is admitted and never mined; its repricing `hash(98)` may be out though its answer went
+	// unlogged; the next, `hash(100)`, is admitted, and the receipt wait finds `hash(98)` mined at the nonce.
+	const writes: Write[] = []
+	const unlogged = { hash: hash(98), nonce: 12, sender: POSTMAN }
+	const postman = {
+		account: { address: POSTMAN },
+		writeContract: async (w: Write) => {
+			writes.push(w)
+			if (writes.length !== 2) return writes.length === 1 ? hash(99) : hash(100)
+			throw new SendPathError("journal", "the send log refused", unlogged, undefined, undefined, true)
+		},
+	}
+	const replaced = { transactionHash: hash(98), status: "0x1", blockNumber: "0x1", logs: [] }
+	const receipt = (h: Hex) => (h === hash(99) ? null : h === hash(100) ? replaced : undefined)
+	const lines: string[] = []
+	const approver = createApprover({
+		client: fakeClient([deposit(1, OWNER)], { mined: () => 12, receipt }),
+		wallet: postman as never,
+		path,
+		labels,
+		owners: [OWNER],
+		deployment,
+		log: (l) => lines.push(l),
+		receiptTimeoutMs: 50,
+	})
+	for (let i = 0; i < 3; i++) await approver.tick().catch(() => {})
+	expect([approver.root(), lines]).toEqual([
+		1n,
+		[`root 1 posted in ${hash(98)} over 1 labels, in place of ${hash(99)}, ${hash(100)} at nonce 12`],
+	])
 })
 
 test("outbids sends that may be out at their nonce, and past the fee cap sends the one holding it again, naming them", async () => {
