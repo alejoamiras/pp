@@ -64,7 +64,7 @@ with warm package and toolchain caches.
 | Nightly suite counts (lists each bounded suite, runs none) | `bun scripts/nightly.ts --counts` | 4 s |
 | Workflow lint | `bun run lint:actions` | < 1 s |
 | Quality and Web build without the pool checkout | `bun run test:unfetched` | 3 min |
-| L1 build + hermetic tests | `forge build && forge test --no-match-contract Fork` in `contracts/bridge/evm` | 2 min |
+| L1 build + hermetic tests | `forge build` in `contracts/bridge/evm`, then `bash contracts/bridge/evm/scripts/check-hermetic.sh` | 2 min |
 | L1 artifact metadata (no checkout path, so builds reproduce) | `bun packages/bridge-core/scripts/check-l1-metadata.ts` after `forge build` | < 1 s |
 | L1 contract sizes (every deployable contract: runtime under EIP-170, creation code under EIP-3860) | `bun packages/bridge-core/scripts/check-contract-sizes.ts` after `forge build` | < 1 s |
 | L1 deployed-code pins | `bun packages/bridge-core/scripts/expected-code.ts --check` after `forge build`; without `--check` it rewrites `packages/bridge-core/src/client/expected-code.json` | < 1 s |
