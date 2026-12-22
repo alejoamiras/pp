@@ -18,7 +18,7 @@ import { anvilKey } from "@pp/bridge-core/sandbox"
 import { s1In } from "@pp/bridge-core/settle-request"
 import { receiptFor } from "@pp/bridge-core/tx-effect"
 import { aspLeaf } from "@pp/bridge-spec"
-import { provesAgainst, readRootRecord } from "@pp/label-paths"
+import { readRootRecord } from "@pp/label-paths"
 import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
 import { s1Signer } from "@pp/tee-policy/s1"
 import type { Page } from "@playwright/test"
@@ -66,10 +66,25 @@ function holds(text: string, label: bigint): boolean {
 	return lists.pool.includes(leaf) || lists.birth.includes(leaf)
 }
 
-/** Whether the registry's record now holds `text`'s signed root, which the page requires before it asks the wallet. */
-async function posted(s: Seeded, text: string): Promise<boolean> {
+/**
+ * Whether `text`'s signed root is the registry's current root. The page also takes the prior root, but a post that
+ * removes a label clears the prior, so a record already behind the current one can be retired before Send.
+ */
+async function current(s: Seeded, text: string): Promise<boolean> {
 	const record = await readRootRecord({ aztecNode: s.manifest.aztecNode, registry: s.manifest.bridge.registry })
-	return provesAgainst(record, parseSignedAspLists(JSON.parse(text)).signed.record.root)
+	return record.root !== 0n && record.root === parseSignedAspLists(JSON.parse(text)).signed.record.root
+}
+
+/**
+ * The bot's latest record as the page reads it, with the app's own request options: under the page's CSP and the bot's
+ * CORS, which a fulfilled route no longer proves, since Playwright adds CORS headers a fulfilled response lacks.
+ */
+function recordInPage(page: Page, s: Seeded): Promise<string> {
+	return page.evaluate(async (url) => {
+		const res = await fetch(url, { cache: "no-store", redirect: "error", credentials: "omit" })
+		if (!res.ok) throw new Error(`the bot answered ${res.status} for its latest record`)
+		return res.text()
+	}, recordUrl(s))
 }
 
 /** `text` with one hex digit of its signature changed, so the ASP's key no longer signs it; still a well-formed record. */
@@ -163,15 +178,16 @@ test("sends part of a bridged label to the other account under the ASP's signed 
 	// The bot signs a root before its post lands, and the page refuses one the registry does not hold yet.
 	let live = ""
 	const ready = async () => {
-		const text = await latestRecord(s)
-		if (!holds(text, note.label) || !(await posted(s, text))) return false
+		const text = await recordInPage(page, s)
+		if (!holds(text, note.label) || !(await current(s, text))) return false
 		live = text
 		return true
 	}
 	await expect.poll(ready, { timeout: WAIT.listed, intervals: [5_000] }).toBe(true)
 	step("record holds the label, and its root is posted")
 	// The page reads the record again at Send, and the bot may sign a new root in between: the record served is the one
-	// the poll saw posted, which the registry still proves once a newer root lands, as its prior.
+	// the poll read in the page with the registry's current root. A newer root posted before Send leaves it the prior,
+	// unless that post removes a label: then the page refuses it as unposted and the spec fails, never passes falsely.
 	const unrouteLive = await serveRecord(page, s, live)
 	await dialog.getByRole("button", { name: "Send", exact: true }).click()
 	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })

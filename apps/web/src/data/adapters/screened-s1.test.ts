@@ -394,6 +394,7 @@ describe("the page's private send through the wallet's seal", () => {
 			const r = rig({ posted: async () => "ACTIVE", postedL1Block: RECORD.l1Block - 1n, sign: refusing(code) })
 			expect(await refusal(r.run())).toBe("SIGNER_REFUSED")
 			expect(r.events).not.toContain("posted")
+			expect(r.events.filter((e) => e === "tip")).toHaveLength(1)
 		},
 	)
 

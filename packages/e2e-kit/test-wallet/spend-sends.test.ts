@@ -766,8 +766,10 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 			const { payload, entry, s1, body } = await h.sealed()
 			let proved = 0
 			h.prover.prove = async (p) => {
+				// Counted once the proof is built, so a fixture that throws reads as no proof.
+				const tx = provenTx(await proof(p, s1, body))
 				proved++
-				return provenTx(await proof(p, s1, body))
+				return tx
 			}
 			refused(h, await h.send(payload), "SPEND_SEND_REFUSED", entry)
 			// Refused by the check of this proof, not by one before it.
@@ -985,8 +987,9 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		const claims = await s1Logs(await signedS1({ ...body, kind: "claims" }), h.world.w.core.token)
 		let proved = 0
 		h.prover.prove = async () => {
+			const tx = provenTx({ logs: [...claims, ...claims] })
 			proved++
-			return provenTx({ logs: [...claims, ...claims] })
+			return tx
 		}
 		refused(h, await h.send(await h.ordinary()), "SPEND_SEND_REFUSED")
 		expect(proved).toBe(1)
