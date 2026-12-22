@@ -133,8 +133,8 @@ all at once, set up with only its suites' tools; dispatch the workflow with a `r
 branch, such as one that adds a suite, and with `suites` (names separated by spaces) to run only
 those. A pull request into `oxide` runs, on its head commit, the suites whose filter in
 `nightly.yml` its changes reach (every suite when a changed path is one no PR filter names), as the
-check `nightly` a merge into `oxide` requires; a newer push cancels the older run, and a scheduled
-or dispatched run reports `nightly-run` instead. A new
+check `nightly-status` a merge into `oxide` requires; a newer push cancels the older run, and a
+scheduled or dispatched run reports `nightly`, which nothing requires. A new
 suite needs a filter there named as the suite. A suite that passes no test fails, and so does one that passes any number but its `expected`. Every pull request's unit job
 runs `bun scripts/nightly.ts --counts`, which lists each bounded suite's tests without running them
 and fails at a count that differs from `expected`, naming the line to change; a bounded suite that
@@ -224,13 +224,14 @@ when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no su
   `quality-status`, `bridge-contracts-status`, `actionlint-status`, `pp-env-status`,
   `local-stack-status`, `commit-messages-status`, `pool-client-status` and `web-status`, and `oxide`
   those and `enclave-status`. Each is an exact-state aggregator's check but `commit-messages-status`,
-  which one job produces directly. `oxide` also requires `nightly`, the slow suites' check
-  (`.github/workflows/nightly.yml`). It starts when a pull request into `oxide` is opened, reopened,
-  pushed or marked ready for review, and on nothing else. After anything else (a retarget, GitHub's
-  own when a lower stacked pull request merges included; a `[skip ci]` commit; a push by a
-  workflow's token) push again or close and reopen it, or `nightly` never reports and the merge
-  waits; a merge conflict also keeps it from starting. A head that lacks a suite `oxide` has since
-  added fails it at the plan: merge `oxide` in, since a re-run tests the same head.
+  which one job produces directly. `oxide` also requires `nightly-status`, the slow suites' check on
+  a pull request (`.github/workflows/nightly.yml`). It starts when a pull request into `oxide` is
+  opened, reopened, pushed or marked ready for review, and on nothing else. After a retarget (GitHub's
+  own when a lower stacked pull request merges included) or a push by a workflow's token, push again
+  or close and reopen it; after a head commit that carries `[skip ci]`, push a commit without it.
+  Otherwise `nightly-status` never reports and the merge waits; a merge conflict also keeps it from
+  starting. A head that lacks a suite `oxide` has since added fails it at the plan when its changes
+  reach that suite: merge `oxide` in, since a re-run tests the same head.
 - Renaming an aggregator blocks every merge until the protection follows it. Record the old → new
   pair in `RENAMES` (`scripts/ci-cd/required-checks.ts`), run
   `scripts/ci-cd/required-checks.sh print --branch main --json > <file>` and review it, then

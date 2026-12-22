@@ -8,7 +8,7 @@
 import { describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join, normalize, relative } from "node:path"
-import { SUITES, TOOLS } from "../nightly"
+import { JOBS, SUITES, TOOLS } from "../nightly"
 import { RUNTIME_LOADS, runtimeLoads } from "./enclave-closure"
 import { forgeTests, testCommand } from "./forge-tests"
 import { SKIPS_RUN_IN } from "../../packages/bridge-core/scripts/check-cases"
@@ -1028,14 +1028,16 @@ describe("CI aggregator check names", () => {
 	})
 
 	// The nightly's aggregator is not in AGGREGATOR_CHECKS: it counts its legs through the API, not `needs`. A job's
-	// check is named by its `name` alone only without a matrix or a called workflow.
-	test("the nightly's aggregator reports the check oxide requires on a pull request alone, and `nightly-run` otherwise", () => {
+	// check is named by its `name` alone only without a matrix or a called workflow. No revision before this one
+	// produced `nightly-status`, so a dispatch or re-run of an older one cannot report the check oxide requires.
+	test("the nightly's aggregator reports `nightly-status` on a pull request alone, and no leg takes either name", () => {
 		const status = workflow("nightly.yml").jobs.status
 		expect([status.name, status.strategy, status.uses]).toEqual([
-			"${{ github.event_name == 'pull_request' && 'nightly' || 'nightly-run' }}",
+			"${{ github.event_name == 'pull_request' && 'nightly-status' || 'nightly' }}",
 			undefined,
 			undefined,
 		])
+		expect(JOBS.map((j) => j.name).filter((n) => n === "nightly-status" || n === "nightly")).toEqual([])
 	})
 
 	test("the protection runbook renames onto exactly these names", async () => {
