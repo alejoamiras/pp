@@ -56,6 +56,8 @@ let batchSeen: unknown = null
 const exitCalls: string[] = []
 /** Which private send a `transferPrivate` reached, and each drop of the sealed one's seed, in order. */
 const sendCalls: string[] = []
+/** What the session chunk's `screenedS1For` was handed. */
+let sealedDeps: Record<string, unknown> | null = null
 /** The allow list's own progress callback, and its answer to a Check again. */
 let allowProgress: ((p: unknown) => void) | null = null
 
@@ -111,10 +113,13 @@ const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> 
 			}),
 			stackWithdraw: () => ({}),
 			claimSealerFor: () => ({ watch: {} }),
-			screenedS1For: () => ({
-				transferPrivate: async () => sendCalls.push("sealed") && { status: "success" },
-				forget: () => sendCalls.push("forget"),
-			}),
+			screenedS1For: (_manifest: unknown, d: Record<string, unknown>) => {
+				sealedDeps = d
+				return {
+					transferPrivate: async () => sendCalls.push("sealed") && { status: "success" },
+					forget: () => sendCalls.push("forget"),
+				}
+			},
 		},
 	},
 	"allow-list": {
@@ -147,6 +152,7 @@ beforeEach(() => {
 	allowProgress = null
 	exitCalls.length = 0
 	sendCalls.length = 0
+	sealedDeps = null
 	vi.resetModules()
 	for (const [name, { path, module }] of Object.entries(CHUNKS))
 		vi.doMock(path, () => {
@@ -316,8 +322,8 @@ test.each(["ragequitSeed", "sendSeed"] as const)(
 )
 
 // Fails if a build whose claims publish an S1 sends privately through the token sends, whose transaction publishes none
-// and whose outputs a pinned wallet never stores, or another build through the wallet's seal; or if a drop of the seed
-// after the sealed send loads does not reach it.
+// and whose outputs a pinned wallet never stores, or another build through the wallet's seal; if a drop of the seed
+// after the sealed send loads does not reach it; or if the sealed send reads another bot or allow list.
 test.each([
 	{ s1: true, sent: ["sealed", "forget"] },
 	{ s1: false, sent: ["token sends"] },
@@ -330,6 +336,8 @@ test.each([
 	})
 	source.sendSeed?.forget()
 	expect(sendCalls).toEqual(sent)
+	if (s1) expect(sealedDeps).toMatchObject({ botUrl: "http://127.0.0.1:9", allowList: source.allowList })
+	else expect(sealedDeps).toBeNull()
 })
 
 test("an exits read asked for before a forget that comes while the exits load is forgotten once it starts", async () => {

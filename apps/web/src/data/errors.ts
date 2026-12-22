@@ -111,8 +111,10 @@ export type CollectCode = "COLLECT_REFUSED" | "COLLECT_ALL_REFUSED" | "COLLECT_U
 
 /**
  * Why the ASP's signed record could not vouch for a private send, so nothing was sent: none could be read, it is too
- * old, it does not fit the chain, it was not signed for this bridge, or it leaves the label out, which the posted allow
- * list explains (not on it either, on it already, or unreadable).
+ * old, it does not fit the chain, it did not pass the checks for this bridge (a key, binding or lists not the
+ * bridge's or the record's own, or a window the page's margin fills), or it leaves the label out, which the posted
+ * allow list and both records' Ethereum blocks explain (not on the list, on it only in a post older than the record,
+ * on it in a post the record is behind, or the posted list unreadable).
  */
 export type AspRecordCode =
 	| "ASP_RECORD_MISSING"
@@ -216,7 +218,7 @@ const ASP_RECORD_SENTENCES: Record<AspRecordCode, (f: AspRecordFacts) => string>
 	ASP_RECORD_UNFIT: () =>
 		"The signed allow list the server sent does not fit the chain right now, so it was not used. Nothing was sent. Try again in a few minutes.",
 	ASP_RECORD_UNTRUSTED: () =>
-		"The signed allow list the server sent was not signed for this bridge, so it was not used. Nothing was sent. Report this to the bridge's operators.",
+		"The signed allow list the server sent did not pass the checks for this bridge, so it was not used. Nothing was sent. Report this to the bridge's operators.",
 	ASP_LABEL_UNLISTED: (f) =>
 		`${labelOr(f, (l) => `Label ${l} is`, "This label is")} not on the allow list, so the enclave will not approve a private send from it. Nothing was sent, and your notes stay as they are. You can still leave to Ethereum with this label's notes.`,
 	ASP_LABEL_BEHIND: (f) =>
@@ -233,8 +235,7 @@ const isAspRecordCode = (code: UiCode): code is AspRecordCode => Object.hasOwn(A
 /** Why the wallet built and sealed no spend: `WALLET_REFUSAL_MESSAGES`, then the build's own refusals. */
 export const SPEND_REFUSAL_MESSAGES: Record<SpendWalletRefusal, string> = {
 	...WALLET_REFUSAL_MESSAGES,
-	SPEND_NOT_BUILT:
-		"Your wallet could not build the enclave's request from the notes it holds, so nothing was sent. Refresh your balances, then try again.",
+	SPEND_NOT_BUILT: "Your wallet could not build the enclave's request, so nothing was sent. Refresh your balances, then try again.",
 	SIMULATION_FAILED: "Your wallet found that this transaction would fail, so nothing was sent. Refresh your balances, then try again.",
 	SPEND_BUSY: "Your wallet is still building other requests for the enclave, so nothing was sent. Try again in a moment.",
 	ASP_RECORD_STALE: ASP_RECORD_SENTENCES.ASP_RECORD_STALE({}),

@@ -280,7 +280,7 @@ function EndCallout({ end, steps, copy }: { end: Ended; steps: readonly SeriesSt
 			{end.failure ? (
 				<p>{`Transaction ${end.landed + 1}: ${failureMessageOf(end.failure.code, page, end.failure.facts)}`}</p>
 			) : end.stopped ? (
-				<p>You stopped it before your wallet was asked.</p>
+				<p>You stopped it before it was submitted.</p>
 			) : null}
 			{end.failure?.txHash ? <p className="font-mono text-meta">Transaction {shortHex(end.failure.txHash)}</p> : null}
 			<RevertLine reason={end.failure?.reason} />
