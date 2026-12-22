@@ -3,6 +3,7 @@
  * `VerifyError` naming the first disagreement; none signs or writes.
  */
 import { L1_LOG_WINDOW } from "@pp/l1-http"
+import { verifiedCheckout } from "@pp/pp-env/verified-checkout"
 import {
 	type Address,
 	decodeAbiParameters,
@@ -19,6 +20,9 @@ import {
 } from "viem"
 import { CREATION_CODES, creationCodeHash } from "./creation"
 import { firstLine } from "./errors"
+import { SEPOLIA } from "./network"
+import { checkOperator } from "./operator"
+import type { TestnetDeployment } from "./schema"
 
 export class VerifyError extends Error {
 	override readonly name = "VerifyError"
@@ -117,6 +121,10 @@ export async function checkDepositDebit(
 		)
 }
 
+/** Why `held` cannot pay one deposit's `debit`, or `undefined` when it can. */
+export const depositShortfall = (owner: Address, asset: Address, held: bigint, debit: bigint): string | undefined =>
+	held < debit ? `${owner} holds ${held} of ${asset}, ${debit - held} short of the deposit's debit ${debit}` : undefined
+
 const INITIALIZED = parseAbiItem("event Initialized(uint64 version)")
 /** How far from the deploy block the vault's `Initialized` log is looked for. */
 const INITIALIZED_SPAN = 10_000n
@@ -153,6 +161,36 @@ export async function checkDeployBlock(l1: PublicClient, p: PoolBindings & { dep
 		return at
 	}
 	throw new VerifyError("deploy block", `the vault has no Initialized log in blocks ${p.deployBlock} to ${last}`)
+}
+
+export type WithPool = TestnetDeployment & Required<Pick<TestnetDeployment, "expected" | "pool">>
+type Report = (event: string, fields: Record<string, string | number | bigint | boolean>) => void
+
+/**
+ * What `verify-deployment` holds a file's pool to, and so what `deploy` checks before it spends: the own pool's code on
+ * Sepolia against the build, an operator's pool against its `operator` block, the pool's bindings and its deploy block.
+ * Each check that passes is reported through `report`.
+ * @throws VerifyError, or GuardError `operator`, naming the first that fails; Error for a fetched checkout that changed
+ */
+export async function checkPool(d: WithPool, l1: PublicClient, report: Report): Promise<void> {
+	const p = d.pool
+	if (d.target === "own" && d.network.l1ChainId === SEPOLIA) {
+		if (!p.accessRouter || !p.relay) throw new VerifyError("pool", "the own pool's section names no access router or relay")
+		const deployment = { ...p, pool: p.poolVault, accessRouter: p.accessRouter, relay: p.relay }
+		// The Sepolia entry evaluates fetched code as it loads, and `deploy` reads its keys in this process after.
+		await verifiedCheckout()
+		const { verifyPoolCode } = await import("@pp/pp-env/sepolia")
+		// The own target's test token predates the reproducible fixture build.
+		const matched = await verifyPoolCode({ rpcUrl: d.network.l1Rpc, chainId: SEPOLIA, deployment, legacyTestToken: true })
+		report("pool-code", { matched: matched.length })
+	}
+	const read = await checkOperator(l1, d)
+	if (read !== undefined && d.operator) report("operator", { block: read, reviewedAt: d.operator.evidence.forkBlock })
+	const o = d.operator?.asset
+	const asset = o ? { minAmount: o.minDeposit, vettingFeeBps: BigInt(o.vettingFeeBps) } : OWN_ASSET
+	await checkPoolBindings(l1, p, d.expected.aspPostman, asset)
+	report("pool-bindings", { entrypoint: p.entrypoint, asset: p.asset })
+	report("deploy-block", { deployBlock: p.deployBlock, initializedAt: await checkDeployBlock(l1, p) })
 }
 
 const FACTORY_ARGS = [

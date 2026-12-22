@@ -15,6 +15,7 @@ export {
 export {
 	type BeforePauseSign,
 	checkBeforeOpen,
+	checkL1Rollup,
 	type ExpectedRollup,
 	type GuardianL1,
 	type GuardianWallet,

@@ -494,8 +494,9 @@ export const SUITES: Suite[] = [
 	},
 	// packages/testnet owns the part `pause`, run here as its two parts: `pause-finality`, the case that waits out the
 	// CLI's 30-minute finality budget, and `pause-rest`, the guardian's other failure and recovery cases and `deploy`'s
-	// stale-build refusal, all at once, each on a bare local anvil with anvil's well-known keys. Not bounded here: each
-	// case runs the CLI as a group of its own. Its factory comes from the L1 build, which must be the committed one.
+	// stale-build and older-class refusals, all at once, each on a bare local anvil with anvil's well-known keys. Not
+	// bounded here: each case runs the CLI as a group of its own. Its factory comes from the L1 build, which must be the
+	// committed one.
 	pauseRehearsal({
 		name: "testnet-pause-finality",
 		part: "pause-finality",
@@ -504,7 +505,7 @@ export const SUITES: Suite[] = [
 	pauseRehearsal({
 		name: "testnet-pause-rest",
 		part: "pause-rest",
-		expected: 6,
+		expected: 7,
 	}),
 	// packages/testnet owns the cases: deploy-tee-registry, tee-register and cosign-settle through their command bodies
 	// on a bare anvil it owns, against a recorded enclave attestation, under the committed L1 build. It keeps no case
@@ -559,7 +560,7 @@ export interface Job {
  * job of `JOBS` or `ADVISORY_JOBS`.
  */
 export const JOBS: Job[] = [
-	// The six cases at once; stalled and nonce-gap each wait out the CLI's 10-minute stall budget.
+	// The seven cases at once; stalled and nonce-gap each wait out the CLI's 10-minute stall budget.
 	{ name: "pause-rest", minutes: 25, suites: ["testnet-pause-rest"] },
 	// The invariant campaigns about 9 minutes, ProcessorPortalInvariant's two tests most of it.
 	{ name: "l1-fuzz", minutes: 20, suites: ["bridge-l1-fuzz-invariant"] },

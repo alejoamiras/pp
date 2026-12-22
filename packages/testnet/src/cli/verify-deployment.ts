@@ -13,46 +13,24 @@ import { checkBeforeOpen } from "@pp/bridge-core/deploy"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import { labelState, parseAspSnapshot, readRootRecord, SnapshotError } from "@pp/label-paths"
 import { GuardError } from "../guards"
-import { loopback, SEPOLIA } from "../network"
-import { checkOperator } from "../operator"
+import { loopback } from "../network"
 import type { TestnetDeployment } from "../schema"
 import { checkedTeePin } from "../tee-targets"
 import {
-	checkDeployBlock,
 	checkEntries,
 	checkFactoryCreation,
 	checkHeadKept,
-	checkPoolBindings,
+	checkPool,
+	type checkPoolBindings,
 	checkRecordRoot,
 	latestHead,
-	OWN_ASSET,
 	VerifyError,
 } from "../verify"
 import { birthShortfall, liveBirthLogs, stillCanonical, watchFields, watchLists } from "../watch"
 import { openContextOf } from "./context"
 import { cliArgs, guarded, main, report } from "./common"
 
-type WithPool = TestnetDeployment & Required<Pick<TestnetDeployment, "expected" | "pool">>
 type Full = TestnetDeployment & Required<Pick<TestnetDeployment, "expected" | "pool" | "bridge">>
-
-async function checkPool(d: WithPool, l1: Parameters<typeof checkPoolBindings>[0]): Promise<void> {
-	const p = d.pool
-	if (d.target === "own" && d.network.l1ChainId === SEPOLIA) {
-		if (!p.accessRouter || !p.relay) throw new VerifyError("pool", "the own pool's section names no access router or relay")
-		const deployment = { ...p, pool: p.poolVault, accessRouter: p.accessRouter, relay: p.relay }
-		const { verifyPoolCode } = await import("@pp/pp-env/sepolia")
-		// The own target's test token predates the reproducible fixture build.
-		const matched = await verifyPoolCode({ rpcUrl: d.network.l1Rpc, chainId: SEPOLIA, deployment, legacyTestToken: true })
-		report("pool-code", { matched: matched.length })
-	}
-	const read = await checkOperator(l1, d)
-	if (read !== undefined && d.operator) report("operator", { block: read, reviewedAt: d.operator.evidence.forkBlock })
-	const o = d.operator?.asset
-	const asset = o ? { minAmount: o.minDeposit, vettingFeeBps: BigInt(o.vettingFeeBps) } : OWN_ASSET
-	await checkPoolBindings(l1, p, d.expected.aspPostman, asset)
-	report("pool-bindings", { entrypoint: p.entrypoint, asset: p.asset })
-	report("deploy-block", { deployBlock: p.deployBlock, initializedAt: await checkDeployBlock(l1, p) })
-}
 
 async function checkBridge(d: Full, l1: Parameters<typeof checkPoolBindings>[0], node: unknown, entries: "paused" | "open"): Promise<void> {
 	const b = d.bridge
@@ -156,11 +134,11 @@ await main(async () => {
 		throw new GuardError("argv", "--pool-only checks the pool alone: drop --opened, --bot and --label")
 	if (values["pool-only"]) {
 		const { d, l1 } = await guarded(file, mode, ["expected", "pool"], false)
-		await checkPool(d, l1)
+		await checkPool(d, l1, report)
 		return 0
 	}
 	const { d, l1, node } = await guarded(file, mode, ["expected", "pool", "bridge"], true)
-	await checkPool(d, l1)
+	await checkPool(d, l1, report)
 	await checkBridge(d, l1, node, values.opened ? "open" : "paused")
 	if (values.bot) await checkBot(d, l1, node as BotNode, label, minSequence)
 	report("verified", { target: d.target })
