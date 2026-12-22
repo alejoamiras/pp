@@ -47,30 +47,43 @@ function shortfall(birthSize: bigint, c: BirthCounts, block: number) {
 	return birthShortfall(record, w, block)
 }
 
+/** The reads `birthsRehearsal` makes, each of both histories from block 1 through its block. */
+export type BirthReads = Record<"firstShield" | "beforeSecond" | "payment" | "tip" | "otherContract" | "wrongHash", BirthCounts>
+
 /**
- * Throws unless the tip counts both shields and the payment, the block before the second shield only the
- * first shield, and three declared births are covered while a fourth is named short. Returns that message.
+ * Throws unless each read counts exactly the births through its block: the bounds inclusive at the first
+ * shield's and the payment's own blocks, exclusive before the second shield, none for another contract, and
+ * neither history from a read anchored at a hash the node never had. Three declared births must be covered and a
+ * fourth named short, whose message it returns.
  */
-export function birthChecks(tip: BirthCounts, before: BirthCounts, tipBlock: number): string {
-	expectCounts("at the tip", tip, 2n, 1n)
-	expectCounts("before the second shield", before, 1n, 0n)
-	const covered = shortfall(3n, tip, tipBlock)
+export function birthChecks(r: BirthReads, tipBlock: number): string {
+	expectCounts("at the first shield's block", r.firstShield, 1n, 0n)
+	expectCounts("before the second shield", r.beforeSecond, 1n, 0n)
+	expectCounts("at the payment's block", r.payment, 2n, 1n)
+	expectCounts("at the tip", r.tip, 2n, 1n)
+	expectCounts("on another contract", r.otherContract, 0n, 0n)
+	for (const [k, c] of Object.entries(r.wrongHash))
+		if (c.kind === "counted") throw new Error(`anchored at a hash the node never had: ${k} counted ${c.count}`)
+	const covered = shortfall(3n, r.tip, tipBlock)
 	if (covered) throw new Error(`three births read as short: ${covered.message}`)
-	const short = shortfall(4n, tip, tipBlock)
+	const short = shortfall(4n, r.tip, tipBlock)
 	if (short?.kind !== "over") throw new Error("four births declared over three landed read as covered")
 	return short.message
 }
 
 type Node = Awaited<ReturnType<typeof connectL2>>["node"]
 
-/** Both counts from block 1 through `n`, each page anchored at `n`. */
-async function countedAt(node: Node, token: string, n: number): Promise<BirthCounts> {
+/** Both counts of `contract`'s logs from block 1 through `n`, each page anchored at `n` under `hash`, its own by default. */
+async function countedAt(node: Node, contract: string, n: number, hash?: string): Promise<BirthCounts> {
 	const data = await node.getBlockData(BlockNumber(n))
 	if (!data) throw new Error(`the node serves no block ${n}`)
-	const io = liveBirthLogs(node, token, { number: n, hash: data.blockHash.toString() })
+	const io = liveBirthLogs(node, contract, { number: n, hash: hash ?? data.blockHash.toString() })
 	const [shields, payments] = await Promise.all([countLogs(io.shields, n), countLogs(io.payments, n)])
 	return { shields, payments }
 }
+
+/** A field-sized hash no block has, as a reorg leaves the hash a record was read at. */
+const NEVER_A_BLOCK = `0x${"0a".repeat(32)}`
 
 function minedIn(what: string, r: TxReceipt): number {
 	if (r.executionResult !== TxExecutionResult.SUCCESS || r.blockNumber === undefined)
@@ -78,9 +91,17 @@ function minedIn(what: string, r: TxReceipt): number {
 	return Number(r.blockNumber)
 }
 
-/** Mint, unshield, two shields, one request opened and paid, then `birthChecks` at the tip; returns its summary. */
+/** Mint, unshield, two shields, one request opened and paid, then `birthChecks` over their blocks; returns its summary. */
 export async function birthsRehearsal(nodeUrl: string): Promise<string> {
 	const base = await connectL2(nodeUrl)
+	try {
+		return await births(base)
+	} finally {
+		await (base.wallet as unknown as { stop(): Promise<void> }).stop()
+	}
+}
+
+async function births(base: Awaited<ReturnType<typeof connectL2>>): Promise<string> {
 	const admin = { wallet: base.wallet, from: base.relayer, fee: base.fee }
 	const registry = await deployRegistry(admin, base.node)
 	const deployed = await deployStage(admin, registry.address)
@@ -103,9 +124,17 @@ export async function birthsRehearsal(nodeUrl: string): Promise<string> {
 	const second = minedIn("second shield", (await shield(h, base.node, 1n)).receipt)
 	if (second <= first) throw new Error(`both shields landed in block ${first}`)
 	const { request } = await openRequest(h, base.node)
-	minedIn("request payment", (await payRequest(h, base.node, request, 1n)).receipt)
+	const paid = minedIn("request payment", (await payRequest(h, base.node, request, 1n)).receipt)
 	const tip = await base.node.getBlockNumber()
-	const at = (n: number) => countedAt(base.node, token.toString(), n)
-	const short = birthChecks(await at(tip), await at(second - 1), tip)
-	return `2 shields and 1 payment through block ${tip}, 1 shield through ${second - 1}; ${short}`
+	const at = (n: number, contract = token.toString(), hash?: string) => countedAt(base.node, contract, n, hash)
+	const reads: BirthReads = {
+		firstShield: await at(first),
+		beforeSecond: await at(second - 1),
+		payment: await at(paid),
+		tip: await at(tip),
+		otherContract: await at(tip, registry.address.toString()),
+		wrongHash: await at(tip, token.toString(), NEVER_A_BLOCK),
+	}
+	const short = birthChecks(reads, tip)
+	return `shields at ${first} and ${second}, payment at ${paid}, read through ${tip}; ${short}`
 }

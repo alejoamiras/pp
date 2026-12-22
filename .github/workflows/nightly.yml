@@ -441,7 +441,7 @@ jobs:
               - 'packages/bridge-core/src/**'
               - 'packages/labelled-token/package.json'
               - 'packages/labelled-token/src/**'
-              # rehearse loads stack.ts, whose births step reads the stub token's stage and artifact.
+              # rehearse loads one part on demand, but the gating walk follows every part's imports: stack's births step loads the stub token's stage and artifact.
               - 'packages/labelled-token/test/net/**'
               - 'contracts/bridge/aztec/bridge_stub/target/**'
               - 'packages/pool-client/test/support/**'
@@ -548,7 +548,7 @@ jobs:
               - 'packages/bridge-core/src/**'
               - 'packages/labelled-token/package.json'
               - 'packages/labelled-token/src/**'
-              # rehearse loads stack.ts, whose births step reads the stub token's stage and artifact.
+              # rehearse loads one part on demand, but the gating walk follows every part's imports: stack's births step loads the stub token's stage and artifact.
               - 'packages/labelled-token/test/net/**'
               - 'contracts/bridge/aztec/bridge_stub/target/**'
               - 'packages/pool-client/test/support/**'
