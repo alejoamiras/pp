@@ -30,6 +30,7 @@ import {
 } from "viem"
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
 import { revertOf } from "../cosign-settle"
+import { reread } from "../reread"
 import { CanaryError } from "../report"
 import { TEE_REGISTRY_ABI } from "../tee-targets"
 
@@ -176,13 +177,9 @@ export async function checkAfterSettle(
 	if (transfers.length !== 1 || !isAddressEqual(transfers[0]!.args.to, ticket.payee) || transfers[0]!.args.value !== ticket.amount)
 		fail(`the settle's receipt holds no single transfer of ${ticket.amount} from the portal to ${ticket.payee}`)
 	const at = { blockHash: receipt.blockHash, requireCanonical: true } as const
-	const paid = await l1.readContract({
-		address: t.portal,
-		abi: PROCESSOR_PORTAL_ABI,
-		functionName: "exitPaid",
-		args: [seen.exitId],
-		...at,
-	})
+	const paid = await reread(() =>
+		l1.readContract({ address: t.portal, abi: PROCESSOR_PORTAL_ABI, functionName: "exitPaid", args: [seen.exitId], ...at }),
+	)
 	if (!paid) fail(`exitPaid(${seen.exitId}) is false at the settle's block`)
 	const what = `replaying the settle of ${seen.exitId}`
 	const replay = await revertOf(l1, from, t.portal, seen.data, receipt.blockHash).catch((e: unknown) =>
@@ -194,7 +191,7 @@ export async function checkAfterSettle(
 	// The portal checks its reserve before the Outbox: once the canary's own bridge is paid out, a replay stops there.
 	const [gross, paidOut] = await Promise.all(
 		(["grossAccepted", "totalPaid"] as const).map((functionName) =>
-			l1.readContract({ address: t.portal, abi: PROCESSOR_PORTAL_ABI, functionName, ...at }),
+			reread(() => l1.readContract({ address: t.portal, abi: PROCESSOR_PORTAL_ABI, functionName, ...at })),
 		),
 	)
 	const reserve = (gross as bigint) - (paidOut as bigint)

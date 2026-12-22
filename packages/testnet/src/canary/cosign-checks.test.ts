@@ -21,7 +21,7 @@ import {
 	type TransactionReceipt,
 } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
-import { describe, expect, it, vi } from "vitest"
+import { describe, expect, it, onTestFinished, vi } from "vitest"
 import { PORTAL_ABI } from "../tee-targets"
 import {
 	type CosignSeen,
@@ -209,8 +209,10 @@ const transfer = (o: { to?: Address; value?: bigint } = {}): Log =>
 type Replay = "ExitAlreadyPaid" | "Outbox__AlreadyNullified" | "ExceedsReserve" | "CosignRejected" | "none" | "rpc"
 
 /** L1 after a settle mined in `BLOCK`: `exitPaid` and the portal's reserve there, and the replay's answer there. */
-function after(o: { paid?: boolean; replay?: Replay; reserve?: bigint } = {}) {
+function after(o: { paid?: boolean; replay?: Replay; reserve?: bigint; lagging?: string[] } = {}) {
 	const reads: Record<string, unknown> = { exitPaid: o.paid ?? true, grossAccepted: 1000n, totalPaid: 1000n - (o.reserve ?? 0n) }
+	/** Reads a backend that has not seen the settle's block yet answers first, once each. */
+	const lagging = new Set(o.lagging)
 	const replay = o.replay ?? "ExitAlreadyPaid"
 	const answers: Record<Exclude<Replay, "none" | "rpc">, readonly unknown[]> = {
 		ExitAlreadyPaid: [ticketExitId(TICKET)],
@@ -221,6 +223,7 @@ function after(o: { paid?: boolean; replay?: Replay; reserve?: bigint } = {}) {
 	return {
 		readContract: async ({ functionName, blockHash }: { functionName: string; blockHash?: Hex }) => {
 			if (blockHash !== BLOCK) throw new Error(`${functionName} must read the settle's block`)
+			if (lagging.delete(functionName)) throw new Error(`block not found: ${BLOCK}`)
 			return reads[functionName]
 		},
 		call: async ({ blockHash }: { blockHash?: Hex }) => {
@@ -242,6 +245,21 @@ describe("the checks after a co-signed settle", () => {
 	it("pass when the receipt pays the ticket exactly, exitPaid holds and the replay is refused as a second payment", async () => {
 		await expect(check({ replay: "ExitAlreadyPaid" })).resolves.toEqual({ replay: "ExitAlreadyPaid" })
 		await expect(check({ replay: "Outbox__AlreadyNullified" })).resolves.toEqual({ replay: "Outbox__AlreadyNullified" })
+	})
+
+	it("read exitPaid and the reserve again while a backend has not seen the settle's block", async () => {
+		vi.useFakeTimers()
+		onTestFinished(() => void vi.useRealTimers())
+		const run = checkAfterSettle(
+			after({ replay: "ExceedsReserve", reserve: 49n, lagging: ["exitPaid", "grossAccepted"] }),
+			FROM,
+			t,
+			TICKET,
+			seen,
+			receipt([settled(), transfer()]),
+		)
+		await vi.advanceTimersByTimeAsync(10_000)
+		await expect(run).resolves.toEqual({ replay: "ExceedsReserve", replayNote: NOTHING_LEFT })
 	})
 
 	it("pass on ExceedsReserve only while the reserve at the settle's block is below the exit's amount, saying so", async () => {

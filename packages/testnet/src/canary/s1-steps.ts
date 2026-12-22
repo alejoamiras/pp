@@ -40,7 +40,7 @@ import type { CanaryContext } from "./context"
 import type { Burn } from "./exits"
 import { type Holder, landed, sendProven } from "./l2"
 import { capped } from "./deadline"
-import { rereadUntil } from "./poll"
+import { rereadUntil, sleep } from "./poll"
 
 /** A protected note the holder holds, as the request of the transaction that created it lists it. */
 export type Held = { note: CreatedNote; t0: TxHash }
@@ -50,6 +50,8 @@ type S1Context = CanaryContext
 const RECORD_POLL_MS = 15_000
 /** The bot signs every 300 s; two of its periods, and a post's landing, bound the wait for a fitting record. */
 const RECORD_BUDGET_MS = 12 * 60_000
+/** The pause before a claim anchors again, so a wallet behind its first anchor has synced past the second. */
+const ANCHOR_RETRY_PAUSE_MS = 5_000
 
 const tokenOf = (c: S1Context) => AztecAddress.fromStringUnsafe(c.d.bridge.token)
 const nodeOf = (c: S1Context) => bridgeNode(c.d.network.aztecNode)
@@ -121,7 +123,7 @@ export async function claimWithS1(c: S1Context, h: Holder, s: BridgeSession, r: 
 	const { request, proven, provingMs } = await once().catch((e: unknown) => {
 		if (!(e instanceof S1AnchorStale)) throw e
 		c.log("the wallet was behind the claim's S1 anchor; anchoring once more")
-		return once()
+		return sleep(ANCHOR_RETRY_PAUSE_MS).then(once)
 	})
 	await c.client.checkSponsor(proven.tx.getGasSettings().getFeeLimit().toBigInt())
 	landed(await sendProven(c, "claim", proven, provingMs), "claim")
