@@ -581,6 +581,50 @@ function spendParts(r: Recorded): Leaf[][] {
 		.filter((g) => g.length > 0)
 }
 
+// --- spellings ---------------------------------------------------------------------------------------------------
+
+const textAt = (r: Recorded, leaf: Leaf) => slotOf(r.wire, leaf.path).value as string
+const textLeaves = (r: Recorded, form: RegExp) =>
+	r.leaves.filter((l) => l.word === undefined && typeof slotOf(r.wire, l.path).value === "string" && form.test(textAt(r, l)))
+
+/** `v` with its hex letters alternately upper and lower case, from the first; `v` itself when it has no letter. */
+function mixedCase(v: string): string {
+	let n = 0
+	return `0x${v.slice(2).replace(/[a-f]/gi, (c) => (n++ % 2 ? c.toLowerCase() : c.toUpperCase()))}`
+}
+
+/**
+ * Whether the codec refuses `r` with `value` at `leaf`. A refusal must name the leaf or an object that holds it: the
+ * codec reads a block header whole, so it names the header.
+ */
+async function codecRefuses(r: Recorded, leaf: Leaf, value: string): Promise<boolean> {
+	const paths = await codecRefusals(r.kind, changed(r.wire, [{ leaf, value }]))
+	const holds = (p: (string | number)[]) => p.length > 0 && p.every((k, i) => leaf.path[i] === k)
+	if (paths.length > 0) expect(paths.every(holds), `${r.name}: ${nameOf(leaf)} as ${value} is refused elsewhere`).toBe(true)
+	return paths.length > 0
+}
+
+/**
+ * The changes that write `r`'s hex in mixed case and that the codec reads, and how many hex leaves changed. A pull
+ * request asks the codec once for each accepted shape, since the signed request carries every leaf it reads; it asks
+ * for every leaf the codec refuses, and the slow run asks for every leaf.
+ */
+async function mixedCaseRead(r: Recorded, accepted: Set<string>) {
+	const read: { leaf: Leaf; value: string }[] = []
+	let changes = 0
+	for (const leaf of textLeaves(r, HEX)) {
+		const value = mixedCase(textAt(r, leaf))
+		if (value === textAt(r, leaf)) continue
+		changes++
+		const shape = `${r.kind === "settle"} ${shapeOf(leaf)}`
+		if ((SCALE < 10 && accepted.has(shape)) || !(await codecRefuses(r, leaf, value))) {
+			accepted.add(shape)
+			read.push({ leaf, value })
+		}
+	}
+	return { read, changes }
+}
+
 // --- the suite -----------------------------------------------------------------------------------------------------
 
 const FILES = RECORDINGS.map((s) => s.name)
@@ -757,37 +801,25 @@ describe("the policy on its recordings", () => {
 		(stride === 1 ? 30 : 5) * 60_000,
 	)
 
-	// The codec reads a block header whole, so it names the header, not the field in it. Leaves of one shape pass the same
-	// schema, so a pull request tries each shape once per schema; the slow run tries every leaf.
 	it("reads hex in mixed case as the same value or refuses it at that field, and refuses a decimal with a leading zero at that field", async () => {
-		const valueAt = (r: Recorded, leaf: Leaf) => slotOf(r.wire, leaf.path).value as string
-		const strings = (r: Recorded, form: RegExp) =>
-			r.leaves.filter((l) => l.word === undefined && typeof slotOf(r.wire, l.path).value === "string" && form.test(valueAt(r, l)))
-		const mixed = (v: string) => `0x${[...v.slice(2)].map((c, i) => (i % 2 ? c.toUpperCase() : c.toLowerCase())).join("")}`
-		const within = (leaf: Leaf) => (p: (string | number)[]) => p.every((k, i) => leaf.path[i] === k)
-		const refusedAt = async (r: Recorded, leaf: Leaf, value: string) => {
-			const paths = await codecRefusals(r.kind, changed(r.wire, [{ leaf, value }]))
-			if (paths.length > 0)
-				expect(paths.every(within(leaf)), `${r.name}: ${nameOf(leaf)} as ${value} is refused elsewhere`).toBe(true)
-			return paths.length > 0
-		}
-		const tried = new Map<string, boolean>()
-		const refused = async (r: Recorded, leaf: Leaf, value: string) => {
-			const key = `${r.kind === "settle"} ${shapeOf(leaf)} ${value.startsWith("0x")}`
-			if (SCALE < 10 && tried.has(key)) return tried.get(key)!
-			tried.set(key, await refusedAt(r, leaf, value))
-			return tried.get(key)!
-		}
+		const accepted = new Set<string>()
+		const tried = new Map<Kind, { hex: number; decimal: number }>()
 		for (const r of recs) {
-			const read = []
-			for (const leaf of strings(r, HEX)) {
-				const value = mixed(valueAt(r, leaf))
-				if (!(await refused(r, leaf, value))) read.push({ leaf, value })
-			}
+			const count = tried.get(r.kind) ?? { hex: 0, decimal: 0 }
+			tried.set(r.kind, count)
+			const { read, changes } = await mixedCaseRead(r, accepted)
+			count.hex += changes
 			expect(await verdict(r.kind, changed(r.wire, read)), `${r.name} in mixed case`).toMatchObject({ signed: r.digest })
-			for (const leaf of strings(r, DECIMAL))
-				expect(await refused(r, leaf, `0${valueAt(r, leaf)}`), `${r.name}: ${nameOf(leaf)} with a leading zero`).toBe(true)
+			for (const leaf of textLeaves(r, DECIMAL)) {
+				count.decimal++
+				expect(await codecRefuses(r, leaf, `0${textAt(r, leaf)}`), `${r.name}: ${nameOf(leaf)} with a leading zero`).toBe(true)
+			}
 		}
+		for (const kind of ["claims", "screened", "ragequit", "settle"] as const)
+			expect(
+				Math.min(tried.get(kind)?.hex ?? 0, tried.get(kind)?.decimal ?? 0),
+				`${kind}: hex changed and decimals tried`,
+			).toBeGreaterThan(0)
 	}, 120_000)
 
 	const many =
