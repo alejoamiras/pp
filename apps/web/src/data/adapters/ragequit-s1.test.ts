@@ -538,6 +538,22 @@ describe("the page's ragequit through the wallet's seal", () => {
 		expect(r.events).toEqual(STEPS.slice(0, 10))
 	})
 
+	// Fails if the enclave's refusal outranks a drop made while it was asked: the page would say why a ragequit it
+	// already dropped did not go, instead of that it was dropped.
+	test("a drop during the enclave's request outranks its refusal", async () => {
+		let forget = () => {}
+		const r = rig({
+			sign: async (t) => {
+				await t("{}")
+				forget()
+				return { ok: false as const, error: "CAP_REACHED" }
+			},
+		})
+		forget = r.forget
+		expect(await outcome(r.run())).toBe("CONTEXT_CHANGED")
+		expect(r.events.at(-1)).toBe("sign")
+	})
+
 	// Fails if the send's own deadline does not reach the page's hold: a dropped ragequit would keep its account closed,
 	// leaving to Ethereum included, until a reload.
 	test("hands the send's own deadline to the caller", async () => {

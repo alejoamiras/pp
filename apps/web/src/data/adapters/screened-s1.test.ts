@@ -439,6 +439,41 @@ describe("the page's private send through the wallet's seal", () => {
 		expect(r.wallet.sealSpendRequest).not.toHaveBeenCalled()
 	})
 
+	// Fails if the wallet's or the enclave's answer outranks a drop made while it was asked: the page would say why a send
+	// it already dropped did not go, instead of that it was dropped.
+	test.each([
+		[
+			"a Stop during the seal, then the wallet's label refusal",
+			"stop",
+			"seal",
+			async () => ({ ok: false, refusal: "ASP_LABEL_UNLISTED" }),
+		],
+		["a Stop during the seal, then a failed seal call", "stop", "seal", () => Promise.reject(new Error("transport"))],
+		["a forget during the enclave's request, then its refusal", "forget", "sign", refusing("S1_ASP_NOT_MEMBER")],
+	] as const)("%s reads as dropped", async (_, by, at, answer) => {
+		let live = true
+		let forget = () => {}
+		const drop = () => {
+			if (by === "forget") forget()
+			else live = false
+		}
+		const asked =
+			<A, R>(f: (a: A) => R) =>
+			(a: A) => {
+				drop()
+				return f(a)
+			}
+		const r = rig({
+			live: () => live,
+			...(at === "seal"
+				? { seal: asked(answer as NonNullable<RigOptions["seal"]>) }
+				: { sign: asked(answer as NonNullable<ScreenedSeams["sign"]>) }),
+		})
+		forget = r.forget
+		expect(await outcome(r.run())).toBe("CONTEXT_CHANGED")
+		expect(r.events.at(-1)).toBe(at)
+	})
+
 	// Fails if an attempt the page ended (a Stop, a closed dialog) still asks the wallet to seal it or the enclave to sign
 	// it: either would spend the user's consent, or one of the enclave's few signatures for these notes, on a dropped send.
 	test.each([
