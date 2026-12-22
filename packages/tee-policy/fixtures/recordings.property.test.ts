@@ -5,8 +5,9 @@
  * change to what a spend claims of its creating transaction is refused; and a single change anywhere else is refused
  * unless `ACCEPTED` allows its field for that request kind. A sweep makes fixed changes to every leaf of every
  * recording in the slow run; on a pull request, to each own field once per request kind and anchor binding, and to a
- * fiftieth of each recording's witness and hint leaves. A refusal is the policy's own error with a listed code, or the
- * codec's refusal to parse.
+ * fiftieth of each recording's witness and hint leaves. Hex in mixed case is read as the same value or refused at its
+ * field, and a decimal with a leading zero is refused at its field. A refusal is the policy's own error with a listed
+ * code, or the codec's refusal to parse.
  *
  * Limits: changes are made one leaf at a time (the re-splits apart), so a change that needs two coupled leaves, such
  * as a header and the witness that proves it, is never tried; and only the request shapes the recordings have are.
@@ -14,11 +15,22 @@
 import { readFileSync } from "node:fs"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import { computeAppNullifierHidingKey } from "@aztec-labs/stdlib/keys"
 import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
-import { labelledNoteHash, siloedNoteHash } from "@pp/bridge-spec/aztec/notes"
+import { bridgeMessageKey, claimNullifier } from "@pp/bridge-spec/aztec"
+import {
+	labelledNoteHash,
+	noteHashNonce,
+	noteNullifier,
+	siloedNoteHash,
+	siloedNullifier,
+	uniqueNoteHash,
+} from "@pp/bridge-spec/aztec/notes"
 import { type ValidityBodyV1, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
 import { type CosignExitV2, cosignExitDigestV2, exitIdOf, l2ToL1MessageHash } from "@pp/bridge-spec/cosign"
+import { tokenClaimSecretHash } from "@pp/bridge-spec/claim-secret"
 import { exitContentV1, ragequitContentV1 } from "@pp/bridge-spec/encode"
+import { changeCommitment } from "@pp/bridge-spec/hash"
 import * as fc from "fast-check"
 import { beforeAll, describe, expect, it } from "vitest"
 import { propertyParams } from "../../../vitest.base"
@@ -184,7 +196,6 @@ type Recorded = {
 	kind: Kind
 	wire: Wire
 	digest: Hex
-	body?: ValidityBodyV1
 	leaves: Leaf[]
 	/** Leaves grouped by path with list indices and witness siblings folded, so each shape is drawn alike. */
 	shapes: Leaf[][]
@@ -221,14 +232,52 @@ async function verdict(kind: Kind, wire: unknown): Promise<Verdict> {
 	}
 }
 
+/** The paths at which the codec refuses `wire`; none when it parses. */
+async function codecRefusals(kind: Kind, wire: unknown): Promise<(string | number)[][]> {
+	const parsed = await (kind === "settle" ? SettleRequestV2Schema : ValidityRequestV1Schema).safeParseAsync(wire)
+	return parsed.success ? [] : parsed.error.issues.map((i) => i.path.map((p) => (typeof p === "symbol" ? String(p) : p)))
+}
+
 const word = (v: bigint) => new Fr(v).toString() as Hex
 
+/** The nullifier the hub pushes when it consumes the message `c` names, siloed by the hub. */
+async function claimedNullifier(q: ValidityRequestV1, c: ValidityRequestV1["claims"][number]): Promise<Hex> {
+	const { portal, chainId, hub, rollupVersion } = q.core
+	const event = {
+		nullifier: c.nullifier.toBigInt(),
+		changeCommitment: changeCommitment(c.changePrecommitment.toBigInt(), c.label.toBigInt()),
+		amount: c.amount,
+		leafIndex: c.message.leafIndex,
+	}
+	const secretHash = (await tokenClaimSecretHash(c.salt, c.recipient)).toBigInt()
+	const key = await bridgeMessageKey({ portal, chainId: Number(chainId), hub, rollupVersion }, event, secretHash)
+	const inner = await claimNullifier(hub, key, c.salt.toBigInt(), c.recipient.toString())
+	return word(await siloedNullifier({ contract: inner.contractAddress, nullifier: inner.nullifier.toBigInt() }))
+}
+
+/** A spent note's nullifier under its owner's key, over the unique hash its creating transaction holds it at. */
+async function spentNullifier(token: AztecAddress, s: ValidityRequestV1["spends"][number]): Promise<Hex> {
+	const note = { owner: s.owner.address, label: s.label.toBigInt(), value: s.value, randomness: s.randomness.toBigInt() }
+	const siloed = await siloedNoteHash({
+		contract: token,
+		noteHash: await labelledNoteHash({ ...note, storageSlot: PRIVATE_BALANCES_SLOT }),
+	})
+	const { noteHashes, nullifiers } = s.creation.tx.txEffectsHints.txEffect
+	const nhkApp = (await computeAppNullifierHidingKey(s.binder.nhkM, token)).toBigInt()
+	for (const [noteIndex, held] of noteHashes.entries()) {
+		const noteNonce = await noteHashNonce({ firstNullifier: nullifiers[0]!.toBigInt(), noteIndex })
+		const unique = await uniqueNoteHash({ noteNonce, siloedNoteHash: siloed })
+		if (unique === held.toBigInt())
+			return word(await siloedNullifier({ contract: token, nullifier: await noteNullifier({ uniqueNoteHash: unique, nhkApp }) }))
+	}
+	throw new Error("the creating transaction holds no such note")
+}
+
 /**
- * The S1 body for `q`, from the spec's hashes and none of the policy's code: the link, the anchor, each output's siloed
- * hash and each exit's message. The required nullifiers come from `recorded`: no change derived here touches a spend
- * or a claim.
+ * The S1 body for `q`, from the spec's hashes and none of the policy's code: the link, the anchor, each claim's or
+ * spend's nullifier, each output's siloed hash and each exit's message.
  */
-async function derivedBody(q: ValidityRequestV1, recorded: ValidityBodyV1): Promise<ValidityBodyV1> {
+async function derivedBody(q: ValidityRequestV1): Promise<ValidityBodyV1> {
 	const token = AztecAddress.fromStringUnsafe(q.core.token)
 	const siloed = async (o: ValidityRequestV1["outputs"][number]) => {
 		const note = { owner: o.owner, label: o.label.toBigInt(), value: o.value, randomness: o.randomness.toBigInt() }
@@ -249,7 +298,9 @@ async function derivedBody(q: ValidityRequestV1, recorded: ValidityBodyV1): Prom
 		kind: q.kind,
 		linkHash: linkHashV1(q.core),
 		anchorBlockHash: (await q.anchor.hash()).toString() as Hex,
-		requiredNullifiers: recorded.requiredNullifiers,
+		requiredNullifiers: await Promise.all(
+			q.kind === "claims" ? q.claims.map((c) => claimedNullifier(q, c)) : q.spends.map((s) => spentNullifier(token, s)),
+		),
 		siloedNoteHashes: await Promise.all(q.outputs.map(siloed)),
 		exitMessageHashes: q.exits.map(message),
 	}
@@ -266,9 +317,9 @@ function derivedCosign(q: SettleRequestV2): CosignExitV2 {
 	}
 }
 
-async function derivedDigest(v: Exclude<Verdict, { refused: string }>, r: Recorded): Promise<Hex> {
+async function derivedDigest(v: Exclude<Verdict, { refused: string }>): Promise<Hex> {
 	if ("settle" in v) return cosignExitDigestV2(derivedCosign(v.settle)).toLowerCase() as Hex
-	return validityDigestV1(await derivedBody(v.validity, r.body!)).toLowerCase() as Hex
+	return validityDigestV1(await derivedBody(v.validity)).toLowerCase() as Hex
 }
 
 // --- changes ------------------------------------------------------------------------------------------------------
@@ -376,7 +427,7 @@ async function problemOf(r: Recorded, leaf: Leaf, value: unknown, v: Exclude<Ver
 	const field = nameOf(leaf)
 	const entry = allowed(r, field, value)
 	if (!entry) return `${r.name}: ${field} is signed, and ACCEPTED allows no such change for a ${r.kind} request`
-	if (v.signed !== (await derivedDigest(v, r))) return `${r.name}: ${field}'s digest is not the derivation's`
+	if (v.signed !== (await derivedDigest(v))) return `${r.name}: ${field}'s digest is not the derivation's`
 	if ((v.signed === r.digest) !== (entry.digest === "recorded")) return `${r.name}: ${field}'s digest is not the ${entry.digest} one`
 	return undefined
 }
@@ -550,7 +601,6 @@ describe("the policy on its recordings", () => {
 				kind,
 				wire: raw.request,
 				digest: v.signed,
-				body: "body" in v ? v.body : undefined,
 				leaves: all,
 				shapes: shapesOf(all),
 			})
@@ -558,11 +608,10 @@ describe("the policy on its recordings", () => {
 	}, 60_000)
 	const of = (kinds: readonly Kind[]) => recs.filter((r) => kinds.includes(r.kind))
 
-	// The required nullifiers are the recorded body's; the published S1s below check them for the five settled recordings.
-	it("derives every recording's signed digest from its request, nullifiers apart, and each settled S1 is the one its transaction published", async () => {
+	it("derives every recording's signed digest from its request, and each settled S1 is the one its transaction published", async () => {
 		for (const r of recs) {
 			const v = await verdict(r.kind, r.wire)
-			expect(await derivedDigest(v as Exclude<Verdict, { refused: string }>, r), r.name).toBe(r.digest)
+			expect(await derivedDigest(v as Exclude<Verdict, { refused: string }>), r.name).toBe(r.digest)
 		}
 		for (const s of RECORDINGS.filter((x) => x.settles)) {
 			const settle = (await verdict("settle", recs.find((r) => r.name === s.name)!.wire)) as { settle: SettleRequestV2 }
@@ -606,7 +655,7 @@ describe("the policy on its recordings", () => {
 					const v = await verdict(r.kind, withFlows(r.wire, flows))
 					expect(v, `${r.name}: a balanced re-split is signed`).toHaveProperty("signed")
 					const s = v as Exclude<Verdict, { refused: string }>
-					expect(s.signed, `${r.name}: the re-split's digest is the derivation's`).toBe(await derivedDigest(s, r))
+					expect(s.signed, `${r.name}: the re-split's digest is the derivation's`).toBe(await derivedDigest(s))
 				}),
 				keepRuns.fc,
 			)
@@ -707,6 +756,39 @@ describe("the policy on its recordings", () => {
 		},
 		(stride === 1 ? 30 : 5) * 60_000,
 	)
+
+	// The codec reads a block header whole, so it names the header, not the field in it. Leaves of one shape pass the same
+	// schema, so a pull request tries each shape once per schema; the slow run tries every leaf.
+	it("reads hex in mixed case as the same value or refuses it at that field, and refuses a decimal with a leading zero at that field", async () => {
+		const valueAt = (r: Recorded, leaf: Leaf) => slotOf(r.wire, leaf.path).value as string
+		const strings = (r: Recorded, form: RegExp) =>
+			r.leaves.filter((l) => l.word === undefined && typeof slotOf(r.wire, l.path).value === "string" && form.test(valueAt(r, l)))
+		const mixed = (v: string) => `0x${[...v.slice(2)].map((c, i) => (i % 2 ? c.toUpperCase() : c.toLowerCase())).join("")}`
+		const within = (leaf: Leaf) => (p: (string | number)[]) => p.every((k, i) => leaf.path[i] === k)
+		const refusedAt = async (r: Recorded, leaf: Leaf, value: string) => {
+			const paths = await codecRefusals(r.kind, changed(r.wire, [{ leaf, value }]))
+			if (paths.length > 0)
+				expect(paths.every(within(leaf)), `${r.name}: ${nameOf(leaf)} as ${value} is refused elsewhere`).toBe(true)
+			return paths.length > 0
+		}
+		const tried = new Map<string, boolean>()
+		const refused = async (r: Recorded, leaf: Leaf, value: string) => {
+			const key = `${r.kind === "settle"} ${shapeOf(leaf)} ${value.startsWith("0x")}`
+			if (SCALE < 10 && tried.has(key)) return tried.get(key)!
+			tried.set(key, await refusedAt(r, leaf, value))
+			return tried.get(key)!
+		}
+		for (const r of recs) {
+			const read = []
+			for (const leaf of strings(r, HEX)) {
+				const value = mixed(valueAt(r, leaf))
+				if (!(await refused(r, leaf, value))) read.push({ leaf, value })
+			}
+			expect(await verdict(r.kind, changed(r.wire, read)), `${r.name} in mixed case`).toMatchObject({ signed: r.digest })
+			for (const leaf of strings(r, DECIMAL))
+				expect(await refused(r, leaf, `0${valueAt(r, leaf)}`), `${r.name}: ${nameOf(leaf)} with a leading zero`).toBe(true)
+		}
+	}, 120_000)
 
 	const many =
 		"answers two to four changes at once with a signature, the codec's refusal or the policy's own coded one, never another error"
