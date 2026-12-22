@@ -58,8 +58,10 @@ const exitCalls: string[] = []
 const sendCalls: string[] = []
 /** What the session chunk's `screenedS1For` was handed. */
 let sealedDeps: Record<string, unknown> | null = null
+/** What the ASP record's background read was built with. */
+let feedDeps: Record<string, unknown> | null = null
 /** The session chunk's claims sealer, which the sealed send must be handed. */
-const claimsSealer = { watch: { subscribe: () => () => {} } }
+const claimsSealer = { watch: { subscribe: () => () => {} }, enclave: { link: async () => ({}) } }
 /** The allow list's own progress callback, and its answer to a Check again. */
 let allowProgress: ((p: unknown) => void) | null = null
 
@@ -139,6 +141,15 @@ const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> 
 		},
 	},
 	connector: { path: "../wallet/connector", module: { createRealConnector: () => ({ current: () => heldWallet }) } },
+	"record-feed": {
+		path: "./record-feed",
+		module: {
+			recordFeed: (d: Record<string, unknown>) => {
+				feedDeps = d
+				return { read: async () => ({ everyMs: 60_000 }), lastRead: async () => "record" }
+			},
+		},
+	},
 }
 
 const failing = new Set<string>()
@@ -155,6 +166,7 @@ beforeEach(() => {
 	exitCalls.length = 0
 	sendCalls.length = 0
 	sealedDeps = null
+	feedDeps = null
 	vi.resetModules()
 	for (const [name, { path, module }] of Object.entries(CHUNKS))
 		vi.doMock(path, () => {
@@ -328,8 +340,8 @@ test.each(["ragequitSeed", "sendSeed"] as const)(
 
 // Fails if a build whose claims publish an S1 sends privately through the token sends, whose transaction publishes none
 // and whose outputs a pinned wallet never stores, or another build through the wallet's seal; if a drop of the seed
-// after the sealed send loads does not reach it; if the sealed send checks under another allow list; or if a build
-// without it reads the ASP's record, or one with it has no background read for its send to take.
+// after the sealed send loads does not reach it; if the sealed send checks under another allow list; if a build
+// without it reads the ASP's record, or one with it has no background read for its send to take, or reads another bot.
 test.each([
 	{ s1: true, sent: ["sealed", "forget"] },
 	{ s1: false, sent: ["token sends"] },
@@ -348,6 +360,8 @@ test.each([
 			"function",
 		])
 		expect(sealedDeps?.sealer).toBe(claimsSealer)
+		await source.aspRecord?.read()
+		expect(feedDeps).toMatchObject({ botUrl: "http://127.0.0.1:9", link: claimsSealer.enclave.link })
 	} else expect([sealedDeps, source.aspRecord]).toEqual([null, undefined])
 })
 
