@@ -28,7 +28,14 @@ import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../artifacts"
 import { type BridgeClient, bridgeClientOver, type ClientIo, clientIo, createBridgeClient, l1Reader } from "./bridge-client"
 import type { WaitClaimableOptions } from "./claim"
 import { BridgeClientError } from "./errors"
-import { type ClientCosigner, type ExitContext, type ExitCosignerFactory, settle, ticketExitId } from "./exits-chain"
+import {
+	type ClientCosigner,
+	type ExitContext,
+	type ExitCosignerFactory,
+	type PolicyExitCosigner,
+	settle,
+	ticketExitId,
+} from "./exits-chain"
 import { MAX_SETTLES, MULTICALL3 } from "./multicall"
 import { policyExitCosigner } from "./policy-signer"
 import type { prepareBridgeSpend } from "./prepare"
@@ -523,7 +530,7 @@ describe("createBridgeClient", () => {
 		}
 		const settled = vi.mocked(settle)
 
-		it("calls it once, only after the deployment check passes, over the client's reader and node and a deep-frozen copy of the checked deployment", async () => {
+		it("calls it once, only after the deployment check passes, over the client's reader and node and a frozen copy of the checked deployment", async () => {
 			const factory = vi.fn<ExitCosignerFactory>(() => ({ cosignTicket: vi.fn() }))
 			const o: Setup = { chainId: 1, cosigner: factory }
 			const t = setup(o)
@@ -541,6 +548,31 @@ describe("createBridgeClient", () => {
 			expect(ctx.deployment.outbox).toBe(OUTBOX)
 			expect(() => Object.assign(ctx.deployment, { portal: OTHER })).toThrow(TypeError)
 			expect([ctx.deployment.portal, checked.portal]).toEqual([PORTAL, PORTAL])
+		})
+
+		it("keeps a settle on the policy path when the factory's result changes after it was made", async () => {
+			const pin = { number: 9n, hash: toHex(9n, { size: 32 }) }
+			const first = vi.fn(async () => ({ exitId: ticketExitId(TICKET) }) as never)
+			const made: Record<string, unknown> = { cosignTicket: first }
+			const t = setup({ cosigner: () => made as never })
+			const seen: ExitContext["cosigner"][] = []
+			settled.mockImplementation(async (c: ExitContext) => {
+				seen.push(c.cosigner)
+				return c.timing as never
+			})
+			try {
+				await t.client.settle(TICKET, {} as never)
+				Reflect.deleteProperty(made, "cosignTicket")
+				made.signExit = vi.fn()
+				await t.client.settle(TICKET, {} as never)
+			} finally {
+				settled.mockImplementation(async (c: ExitContext) => c.timing as never)
+			}
+			const kept = seen[1] as PolicyExitCosigner
+			expect(Object.keys(kept)).toEqual(["cosignTicket"])
+			await kept.cosignTicket(TICKET, pin)
+			expect(first.mock.contexts).toHaveLength(1)
+			expect(first.mock.contexts[0]).toBe(made)
 		})
 
 		it.each([

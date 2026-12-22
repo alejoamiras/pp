@@ -11,6 +11,8 @@ import { nullifierOf } from "../../data/fixtures/session"
 import { connectAztec, FIXTURE_PAGE, labelRow, memoryStore, noteRow, renderApp, sections, signIn } from "../../test-utils/app"
 import { shortHex } from "../../ui"
 import { AFTER_SEND } from "./Failure"
+import { fromNote } from "./InFlight"
+import { initialBridge } from "../../data/bridge-machine"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 
 afterEach(cleanup)
@@ -866,6 +868,22 @@ describe("stops and blocks", () => {
 		expect(app.control.state().sent).toEqual({ l1: 0, aztec: 0 })
 	})
 
+	// Fails if a stop after the handoff whose code says nothing of the note reads it sent before a receipt said so.
+	test.each([
+		["submitted", "May have left the pool"],
+		["mined", "Sent from the pool"],
+	] as const)("a stop at %s whose code names no note state shows the note as %s", (during, caption) => {
+		const failure = { code: "CLAIMABLE_UNREAD", during, offer: "check", afterSend: true } as const
+		const m = {
+			...initialBridge,
+			step: { error: "CLAIMABLE_UNREAD" },
+			phase: "failed",
+			failure,
+			l1TxHash: `0x${"ab".repeat(32)}`,
+		} as const
+		expect(fromNote(m)).toBe(caption)
+	})
+
 	test.each([
 		["STALE", "Still in the pool"],
 		["SIMULATION_REVERTED", "Still in the pool"],
@@ -1237,6 +1255,47 @@ describe("stops and blocks", () => {
 		await screen.findByRole("button", { name: "Claim on Aztec" })
 	})
 
+	// Fails if Check again on a bridge already sent, whose read fails, reads as a stop before the send ("The bridge
+	// stopped", "this step sent nothing"): a failed read is the wait's own stop, and any other cause keeps its sentence
+	// beside the after-send line. Each starts from another stop, so the one asserted is Check again's.
+	test.each([
+		[
+			"fails",
+			() => new BridgeFailure("DEPLOYMENT_MISMATCH"),
+			"DEPLOYMENT_MISMATCH",
+			() => new BridgeFailure("RPC_FAILED"),
+			"CLAIMABLE_UNREAD",
+			false,
+		],
+		[
+			"is refused by the deployment check",
+			() => new Error("node down"),
+			"CLAIMABLE_UNREAD",
+			() => new BridgeFailure("DEPLOYMENT_MISMATCH"),
+			"DEPLOYMENT_MISMATCH",
+			true,
+		],
+	] as const)(
+		"Check again on a sent bridge whose read %s keeps it sent, offering only Check again",
+		async (_branch, waitErr, first, readErr, code, line) => {
+			let down = false
+			const app = await openBridge(
+				memoryStore(),
+				sessionWith((session) => ({
+					waitClaimable: () => Promise.reject(waitErr()),
+					records: () => (down ? Promise.reject(readErr()) : session.records()),
+				})),
+			)
+			await submit(app)
+			await expectStop(first, "Your bridge was sent", "Check again")
+			down = true
+			await app.user.click(shown().getByRole("button", { name: "Check again" }))
+			await waitFor(() => expect(screen.getByTestId("bridge-failure").dataset.code).toBe(code))
+			await expectStop(code, "Your bridge was sent", "Check again")
+			expect(shown().queryByText(AFTER_SEND) !== null).toBe(line)
+		},
+	)
+
 	// Fails if Check again on a verified bridge's stop, its note on screen, takes the journal's earlier revert of that
 	// note for the bridge's fate and offers Prove again of the note that bridged; it waits on the bridge again instead.
 	test("a wait for Aztec that fails, then a journal showing only an earlier revert, still waits again on Check again", async () => {
@@ -1286,7 +1345,8 @@ describe("stops and blocks", () => {
 		behind = true
 		fails = false
 		await app.user.click(shown().getByRole("button", { name: "Check again" }))
-		await expectStop("NOT_CLAIMABLE", "The bridge stopped", "Check again")
+		await expectStop("NOT_CLAIMABLE", "Your bridge was sent", "Check again")
+		shown().getByText(AFTER_SEND)
 		behind = false
 		await app.user.click(shown().getByRole("button", { name: "Check again" }))
 		act(() => app.control.advance(6))
@@ -1326,7 +1386,8 @@ describe("stops and blocks", () => {
 		await waitFor(() => noteRow(NOTE).getByText("We can't see your transaction yet"))
 		expect(noteRow(NOTE).queryByRole("button", { name: "Send again" })).toBeNull()
 		await app.user.click(noteRow(NOTE).getByRole("button", { name: "Check again" }))
-		await expectStop("NOT_CLAIMABLE", "The bridge stopped", "Check again")
+		await expectStop("NOT_CLAIMABLE", "Your bridge was sent", "Check again")
+		shown().getByText(AFTER_SEND)
 		lagging = false
 		fails = false
 		await app.user.click(shown().getByRole("button", { name: "Check again" }))
