@@ -59,8 +59,9 @@ async function started(s: Scratch, n: number, o: StandInRun, teeRegistry: Addres
 		...["--run-id", `${o.runId}-signer-${n}`, "--account", String(REGISTRANT_INDEX), "--ready", ready],
 	]
 	const child = spawnOwned(process.execPath, [SCRIPT, ...args], log, process.env, { graceMs: GRACE_MS })
+	// The cleanup stack collects what a step throws, so a group that outlives SIGKILL fails the rehearsal's teardown.
 	o.cleanup.push(async () => {
-		await killGroup(child, GRACE_MS)
+		if (!(await killGroup(child, GRACE_MS))) throw new Error(`stand-in ${n}'s process group survived SIGKILL; see ${log}`)
 	})
 	const t0 = Date.now()
 	while (!existsSync(ready)) {

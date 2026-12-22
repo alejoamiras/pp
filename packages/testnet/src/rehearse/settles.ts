@@ -1,5 +1,7 @@
 /** The canary runs a rehearsal checks, and what one that settles its burns must show. */
 import { readFileSync } from "node:fs"
+import { EXIT_AMOUNT } from "../canary/amounts"
+import { refusesSecondPayment } from "../canary/cosign-checks"
 import { type Event, runCli } from "./runner"
 import type { Scratch } from "./scratch"
 
@@ -84,5 +86,21 @@ export function settleChecks(run: CanaryRun, e: SettleExpected): Record<string, 
 			(s) => otherKey(s.otherCheckpointSigner, e.cosigner) && otherKey(s.unregisteredSigner, e.cosigner),
 		),
 		"the owner gained the burns' total": e.total !== undefined && amountOf(r.balanceDelta) === e.total,
+	}
+}
+
+/**
+ * What a full canary run's burns must be, from the file rather than its report: a screened exit of `EXIT_AMOUNT` and a
+ * ragequit of the rest of `bridged`; and one settle's replay refused as a second payment, not only stopped by the reserve.
+ */
+export function fullRunChecks(run: CanaryRun, bridged: bigint): Record<string, boolean> {
+	const burns = (run.report.burns ?? []) as { kind?: unknown; amount?: unknown }[]
+	const settles = (run.report.settles ?? []) as { replay?: unknown }[]
+	const burned = (kind: string, amount: bigint) => burns.some((b) => b.kind === kind && amountOf(b.amount) === amount)
+	return {
+		"two burns": burns.length === 2,
+		"a screened exit of one unit": burned("public", EXIT_AMOUNT),
+		"a ragequit of the rest": burned("ragequit", bridged - EXIT_AMOUNT),
+		"a replay refused as a second payment": settles.some((t) => refusesSecondPayment(t.replay)),
 	}
 }

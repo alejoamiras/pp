@@ -36,7 +36,7 @@ import { withL2Blocks } from "./l2-blocks"
 import { type Recorded, type Recorder, startRecorder } from "./recorder"
 import { type Event, startCli, untilEvent } from "./runner"
 import { assertNoKeyIn, expectedOf, loadScratch, must, promote, refuses, type Scratch, writeScratch } from "./scratch"
-import { burnsOf, burnsTotal, canaryToEnd, expectAll, settleChecks } from "./settles"
+import { burnsOf, canaryToEnd, expectAll, fullRunChecks, settleChecks } from "./settles"
 import { signerFlag, type StandIn, standIn } from "./stand-in"
 import { STACK_STEPS, stepsOf } from "./steps"
 
@@ -388,8 +388,9 @@ async function canary(s: Scratch, post: Event, signer: StandIn): Promise<CanaryS
 	const until = String(Math.floor(Date.now() / 1000) + 2 * 60 * 60)
 	const args = [s.file, ...signerFlag(signer), "--until", until, "--min-sequence", String(post.sequence), "--post", String(post.txHash)]
 	const run = await canaryToEnd(s, args)
-	const expected = { burns: burnsOf(run.report), total: burnsTotal(run.report), s1Signer: signer.address, cosigner: signer.address }
-	expectAll("the canary", settleChecks(run, expected), run.report)
+	const bridged = AMOUNTS.bridge
+	const expected = { burns: burnsOf(run.report), total: bridged, s1Signer: signer.address, cosigner: signer.address }
+	expectAll("the canary", { ...settleChecks(run, expected), ...fullRunChecks(run, bridged) }, run.report)
 	const settles = run.report.settles as { replay?: unknown }[]
 	const summary = {
 		signer: signer.address,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { burnsTotal, type CanaryRun, settleChecks } from "./settles"
+import { burnsTotal, type CanaryRun, fullRunChecks, settleChecks } from "./settles"
 
 const [A, B, C] = ["a", "b", "c"].map((d) => `0x${d.repeat(64)}`) as [string, string, string]
 const [S1, CO, OTHER, THROWAWAY] = ["a", "b", "c", "d"].map((d) => `0x${d.repeat(40)}`) as [string, string, string, string]
@@ -69,5 +69,28 @@ describe("settleChecks", () => {
 		expect(burnsTotal({ burns: [{ amount: "1" }, { amount: "9" }] })).toBe(10n)
 		expect(burnsTotal({})).toBeUndefined()
 		expect(burnsTotal({ burns: [{ amount: "1" }, { txHash: A }] })).toBeUndefined()
+	})
+})
+
+describe("fullRunChecks", () => {
+	const run = (burns: { kind: string; amount: string }[], replays: string[]): CanaryRun => ({
+		...paid,
+		report: { ...paid.report, burns, settles: replays.map((replay) => ({ ...settle(A, "1"), replay })) },
+	})
+	const both = [
+		{ kind: "public", amount: "1" },
+		{ kind: "ragequit", amount: "9" },
+	]
+
+	it("holds a full run's burns to the bridged amount, not its report, and wants one replay refused as a second payment", () => {
+		expect(failedOf(fullRunChecks(run(both, ["Outbox__AlreadyNullified", "ExceedsReserve"]), 10n))).toEqual([])
+		expect(failedOf(fullRunChecks(run(both, ["ExceedsReserve", "ExceedsReserve"]), 10n))).toEqual([
+			"a replay refused as a second payment",
+		])
+		expect(failedOf(fullRunChecks(run(both, ["ExitAlreadyPaid"]), 11n))).toEqual(["a ragequit of the rest"])
+		expect(failedOf(fullRunChecks(run([both[1] as { kind: string; amount: string }], ["ExitAlreadyPaid"]), 10n))).toEqual([
+			"two burns",
+			"a screened exit of one unit",
+		])
 	})
 })
