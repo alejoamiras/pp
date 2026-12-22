@@ -244,8 +244,8 @@ payload hash included, and `pp_hash::validity`'s decoder to each payload's recor
 
 ## The ASP record signature
 
-An ASP key signs the ASP root registry's record as it read it, bound to one deployment
-(`@pp/bridge-spec/aztec/asp-record`). The digest is the full `sha256` of a 384-byte preimage, twelve 32-byte
+An ASP key signs what it observed, laid out as the ASP root registry's `RootRecord` and bound to one
+deployment (`@pp/bridge-spec/aztec/asp-record`). The digest is the full `sha256` of a 384-byte preimage, twelve 32-byte
 words in this order, each value big-endian in its word as `abi.encode` lays out a `uint256`:
 
 | Word | Value | Range |
@@ -253,7 +253,7 @@ words in this order, each value big-endian in its word as `abi.encode` lays out 
 | 0 | `ASP_RECORD_V1`: the ASCII `pp.bridge.asp.record.v1` read as a big-endian integer | fixed |
 | 1 | `chainId`, the L1 chain | 1 to 2²⁵⁶ − 1 |
 | 2 | `rollupVersion` | 0 to 2²⁵⁶ − 1 |
-| 3 | `registry`, the registry's Aztec address | 1 to p − 1 |
+| 3 | `registry`, the registry's Aztec address, as its 32 bytes | 1 to p − 1 |
 | 4 | `sequence` | 0 to 2⁶⁴ − 1 |
 | 5 | `poolRoot` | 1 to p − 1 |
 | 6 | `birthRoot` | 0 to p − 1 |
@@ -263,10 +263,10 @@ words in this order, each value big-endian in its word as `abi.encode` lays out 
 | 10 | `priorRoot`, a replaced root still live, or 0 | 0 to p − 1 |
 | 11 | `signedAt`, the Aztec time of the signature | 0 to 2⁶⁴ − 1 |
 
-Words 4 to 10 are the registry's `RootRecord`, field for field and in its storage order. The digest
-refuses a value outside its range and checks nothing else: what makes a record live, `root =
-combineRoots(poolRoot, birthRoot)` included, is the verifier's rule. The key signs the digest raw, with no
-prefix, as 65 bytes `r ‖ s ‖ v`, as the enclave signs S1 and S2.
+Words 4 to 10 follow the registry's `RootRecord`, field for field and in its storage order. The digest
+refuses a value outside its range and checks no relation between words: what makes a record live, `root =
+combineRoots(poolRoot, birthRoot)` included, is the verifier's rule. The signature is 65 bytes `r ‖ s ‖ v`
+over the raw digest (no EIP-191 prefix), `v ∈ {27, 28}` and `s ≤ n/2`; a verifier refuses any other form.
 
 `vectors/asp-record-gen.ts` writes `vectors/asp-record-v1.json` (`vectors:asp`, `vectors:asp:check`):
 - `cases`: every word at its smallest, then at its largest, then four drawn records, each with its preimage,
@@ -275,7 +275,8 @@ prefix, as 65 bytes `r ‖ s ‖ v`, as the enclave signs S1 and S2.
 
 Read by `src/aztec/asp-record.test.ts`, bridge-core's `src/client/validity-request/asp-record.test.ts`, and
 `contracts/bridge/evm/test/AspRecordV1.t.sol`, which builds each case's preimage from the words and this
-section's layout, then checks the digest with the `sha256` precompile and the signer with `ecrecover`.
+section's layout, then checks the digest with the `sha256` precompile, the signature's form, and the signer
+with `ecrecover`. The TypeScript test also rebuilds each preimage with viem's ABI encoder.
 
 ## Vectors
 
