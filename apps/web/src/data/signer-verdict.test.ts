@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest"
 import { virtualTimer } from "../test-utils/timer"
 import { BridgeFailure, codeOf } from "./errors"
 import { SIGNER_DEADLINE_MS, signerCheck, watchRelay } from "./signer-verdict"
+import { handled } from "../test-utils/handled"
 
 /** A read whose every call waits for the test to settle it, in call order. */
 function scripted() {
@@ -79,7 +80,7 @@ describe("the page's signer check", () => {
 	// Fails if a check that never answers holds the page, or is not counted as unreachable.
 	test("a check past its deadline fails as unreachable, and the next check starts afresh", async () => {
 		const r = rig()
-		const hung = r.run()
+		const hung = handled(r.run())
 		r.timer.advance(SIGNER_DEADLINE_MS - 1)
 		await settle()
 		expect(r.watch.checking()).toBe(true)

@@ -21,6 +21,8 @@ export {
 	chainOf,
 	type Device,
 	fundedIndex,
+	type Holder,
+	keyedAccount,
 	type Note,
 	type Owner,
 	owner,

@@ -378,7 +378,7 @@ describe("connect", () => {
 
 describe("the shell", () => {
 	// Fails if Details lists an action the build refuses as one the wallet did not allow, which no reconnect changes, or
-	// gives a page without exits the recovery sentence that promises leaving.
+	// gives a page without the ragequit the recovery sentence that promises leaving, or one with it the sentence without.
 	test.each([
 		{ build: "exits", b: {}, refused: [] as string[] },
 		{
@@ -389,14 +389,7 @@ describe("the shell", () => {
 		{
 			build: "a pin",
 			b: { pin: PIN_POLICY },
-			refused: [
-				"Leave to Ethereum (ragequit)",
-				"Send privately",
-				"Send from several labels",
-				"Unshield",
-				"Withdraw to Ethereum",
-				"Request a payment",
-			],
+			refused: ["Send privately", "Send from several labels", "Unshield", "Withdraw to Ethereum", "Request a payment"],
 		},
 	])("Details on a page with $build lists the build's refusals apart from what the wallet allows", async ({ b, refused }) => {
 		const app = renderApp({ build: b })
@@ -422,7 +415,19 @@ describe("the shell", () => {
 						.map((li) => li.textContent),
 		).toEqual(refused)
 		const recovery = dialog.getByTestId("recovery-precise").textContent
-		expect(recovery).toBe((refused.length === 0 ? RECOVERY_PRECISE : RECOVERY_PRECISE_NO_EXITS).replaceAll("`", ""))
+		const leaves = !refused.includes("Leave to Ethereum (ragequit)")
+		expect(recovery).toBe((leaves ? RECOVERY_PRECISE : RECOVERY_PRECISE_NO_EXITS).replaceAll("`", ""))
+	})
+
+	// Fails if a page whose ragequit only a wallet that builds spend requests can make shows, on the page or in Details, a
+	// recovery sentence that leaves that wallet and the account it needs unsaid.
+	test("a page whose wallet builds its ragequit names that wallet and the account in both recovery sentences", async () => {
+		const app = renderApp({ build: { pin: PIN_POLICY, claimS1: true } })
+		const needs = /a wallet that builds spend requests.*added (to it )?for the bridge/
+		expect(screen.getByText(/^You can leave from any device/).textContent).toMatch(needs)
+		await connectAztec(app.user)
+		await app.user.click(button("Details"))
+		expect(screen.getByTestId("recovery-precise").textContent).toMatch(needs)
 	})
 
 	// Fails if Details calls Request a payment allowed while the wallet withholds the read of its codes, which the button

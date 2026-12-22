@@ -41,4 +41,5 @@ enters the store needs a verdict in `load-trace.txt`, so a new or bumped package
 image's sources load, every pulled image to a digest, the PCR comparison, and `start.sh`'s checks to before the
 app starts. `scripts/ci-cd/enclave-closure.test.ts` pins `closure.txt` to the lockfile's production install
 without `PRUNED`, each pruned package to a `none` verdict in the trace, and the closure comparison. A source that
-stops serving a pinned input fails the nightly rebuild before a pull request meets it.
+stops serving a pinned input fails the `enclave-reproducible` suite of `bun run nightly`. `nightly.yml` runs
+`bun run nightly` each night on `main`, and on another ref only when a manual dispatch names it.

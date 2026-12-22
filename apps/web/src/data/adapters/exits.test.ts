@@ -16,14 +16,15 @@ import { describe, expect, onTestFinished, test, vi } from "vitest"
 import { exitKey } from "../../app/queries"
 import type { StackManifestJson } from "../../build/target"
 import { stageManifest } from "../capabilities"
-import { ProviderError } from "../errors"
+import { BridgeFailure, ProviderError } from "../errors"
 import { bindAztecSend, bindL1Send, type SendContext } from "../sends"
-import type { AztecAddress, ExitTicket } from "../stack-types"
+import type { AztecAddress, ExitTicket, SettleOutcome } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { parseGrant } from "../wallet/grant"
 import type { AztecDeps } from "./aztec"
 import { type ExitDeps, stackExits } from "./exits"
 import { stackL1 } from "./l1"
+import { handled } from "../../test-utils/handled"
 
 const A32 = (n: string) => `0x${n.repeat(32)}` as AztecAddress
 const [HUB, TOKEN, FPC, ME] = [A32("08"), A32("09"), A32("0c"), A32("1c")]
@@ -87,6 +88,7 @@ function rig(notes: bigint[] = [40n], over: Partial<ExitDeps> = {}) {
 		),
 		exitStatus: vi.fn(async (_t: CoreExitTicket): Promise<ExitStatus> => "proving"),
 		settle: vi.fn(async (_t: CoreExitTicket, _w: WalletClient): Promise<Hash> => L1_TX),
+		settleBatch: vi.fn(async (_ts: readonly CoreExitTicket[], _w: WalletClient): Promise<SettleOutcome[]> => []),
 	}
 	const readNotes = vi.fn(async (_owner: AztecAddress, _label: bigint) => notes)
 	const exits = stackExits({
@@ -175,7 +177,7 @@ describe("the exits adapter", () => {
 		async (change) => {
 			const r = rig()
 			const reached = r.holdPayload()
-			const run = r.ragequit(40n)
+			const run = handled(r.ragequit(40n))
 			await reached
 			const next = CHANGES[change](r)
 			r.gate.release()
@@ -519,5 +521,49 @@ describe("the exits adapter", () => {
 		await expect(r.exits.settle(t, { sender: SENDER, demo: false }, on)).rejects.toBeInstanceOf(ProviderError)
 		r.client.settle.mockRejectedValueOnce(new BridgeClientError("RPC_FAILED", { source: "HttpRequestError" }))
 		await expect(r.exits.settle(t, { sender: SENDER, demo: false }, on)).rejects.toMatchObject({ code: "RPC_FAILED" })
+	})
+
+	// Fails if a collect asks the client, and so the enclave's policy, before the page's signer check passes, or if a
+	// failed check lets the wallet be asked for anything.
+	test("a collect runs the page's signer check before the client, and one whose check fails asks nothing more", async () => {
+		const asked: string[] = []
+		let check: () => Promise<unknown> = async () => undefined
+		const tee = vi.fn(async () => {
+			asked.push("check")
+			return check()
+		})
+		const settleWallet = vi.fn((..._a: unknown[]) => ({}) as WalletClient)
+		const enclave = { tee, signing: vi.fn() } as unknown as ExitDeps["enclave"]
+		const r = rig([40n], { enclave, l1: { settleWallet } as unknown as ExitDeps["l1"] })
+		r.client.settle.mockImplementation(async () => {
+			asked.push("settle")
+			return L1_TX
+		})
+		r.client.settleBatch.mockImplementation(async () => {
+			asked.push("batch")
+			return []
+		})
+		const t = { kind: "ragequit", token: TOKEN, payee: PAYEE, amount: 25n, label: LABEL, l2TxHash: L2_TX, messageIndexInTx: 0 } as const
+		const on = bindL1Send(() => r.ctx, SENDER, 31337)
+		await r.exits.settle(t, { sender: SENDER, demo: false }, on)
+		await r.exits.settleBatch([t], { sender: SENDER, demo: false }, on)
+		expect(asked).toEqual(["check", "settle", "check", "batch"])
+		check = async () => Promise.reject(new BridgeFailure("SIGNER_UNTRUSTED"))
+		await expect(r.exits.settle(t, { sender: SENDER, demo: false }, on)).rejects.toMatchObject({ code: "SIGNER_UNTRUSTED" })
+		await expect(r.exits.settleBatch([t], { sender: SENDER, demo: false }, on)).rejects.toMatchObject({ code: "SIGNER_UNTRUSTED" })
+		expect(asked).toEqual(["check", "settle", "check", "batch", "check", "check"])
+		expect(settleWallet).toHaveBeenCalledTimes(2)
+	})
+
+	// Fails if a Collect all names the exit the policy refused, which one batch cannot tell, or a single collect loses it.
+	test("a batch the policy refused for one exit reads as Collect all's refusal, which names none; a single collect as its own", async () => {
+		const r = rig([40n])
+		const t = { kind: "ragequit", token: TOKEN, payee: PAYEE, amount: 25n, label: LABEL, l2TxHash: L2_TX, messageIndexInTx: 0 } as const
+		const on = bindL1Send(() => r.ctx, SENDER, 31337)
+		const refused = new BridgeClientError("RPC_FAILED", { source: "S2_EXPIRED" })
+		r.client.settle.mockRejectedValueOnce(refused)
+		r.client.settleBatch.mockRejectedValueOnce(refused)
+		await expect(r.exits.settle(t, { sender: SENDER, demo: false }, on)).rejects.toMatchObject({ code: "COLLECT_REFUSED" })
+		await expect(r.exits.settleBatch([t], { sender: SENDER, demo: false }, on)).rejects.toMatchObject({ code: "COLLECT_ALL_REFUSED" })
 	})
 })

@@ -28,8 +28,9 @@ import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../artifacts"
 import { type BridgeClient, bridgeClientOver, type ClientIo, clientIo, createBridgeClient, l1Reader } from "./bridge-client"
 import type { WaitClaimableOptions } from "./claim"
 import { BridgeClientError } from "./errors"
-import type { ExitContext } from "./exits-chain"
+import { type ClientCosigner, type ExitContext, type ExitCosignerFactory, settle, ticketExitId } from "./exits-chain"
 import { MAX_SETTLES, MULTICALL3 } from "./multicall"
+import { policyExitCosigner } from "./policy-signer"
 import type { prepareBridgeSpend } from "./prepare"
 import { MAX_BATCH } from "./select"
 import type { BridgeSession } from "./session"
@@ -86,6 +87,7 @@ type Setup = {
 	timing?: ClientTiming
 	/** What `eth_getCode` answers at Multicall3's address; an Error makes the read fail, a promise holds it. Unset, the read fails. */
 	code?: Hex | Error | Promise<never>
+	cosigner?: ClientCosigner
 }
 
 function setup(o: Setup = {}) {
@@ -148,7 +150,7 @@ function setup(o: Setup = {}) {
 	}
 	const { store } = memoryStore()
 	const io = { reader, node, sponsorNode, store } as unknown as ClientIo
-	const client = bridgeClientOver(m, io, o.timing ? { timing: o.timing } : {})
+	const client = bridgeClientOver(m, io, { ...(o.timing ? { timing: o.timing } : {}), ...(o.cosigner ? { cosigner: o.cosigner } : {}) })
 	const bindingReads = () => readContract.mock.calls.filter(([q]) => q.functionName in BINDINGS).length
 	return { chain, client, reader, node, sponsorNode, readContract, bindingReads }
 }
@@ -508,6 +510,86 @@ describe("createBridgeClient", () => {
 		const run = setup().client.settleBatch(given, {} as never)
 		given[1] = ticket("0x000000000000000000000000000000000000dEaD", 1)
 		await expect(run).rejects.toMatchObject({ code: "STAGE_UNSUPPORTED" })
+	})
+
+	describe("with a co-signer factory", () => {
+		const TICKET: ExitTicket = {
+			kind: "public",
+			token: HUB,
+			payee: "0x000000000000000000000000000000000000bEEF",
+			amount: 1n,
+			l2TxHash: toHex(1n, { size: 32 }),
+			messageIndexInTx: 0,
+		}
+		const settled = vi.mocked(settle)
+
+		it("calls it once, only after the deployment check passes, over the client's reader and node and a deep-frozen copy of the checked deployment", async () => {
+			const factory = vi.fn<ExitCosignerFactory>(() => ({ cosignTicket: vi.fn() }))
+			const o: Setup = { chainId: 1, cosigner: factory }
+			const t = setup(o)
+			await expect(t.client.settle(TICKET, {} as never)).rejects.toMatchObject({ code: "CHAIN_MISMATCH" })
+			expect(factory).not.toHaveBeenCalled()
+			o.chainId = 31337
+			await Promise.all([t.client.settle(TICKET, {} as never), t.client.settle(TICKET, {} as never)])
+			await t.client.settle(TICKET, {} as never)
+			expect(factory).toHaveBeenCalledOnce()
+			const [ctx] = factory.mock.calls[0]!
+			expect(ctx.reader).toBe(t.reader)
+			expect(ctx.node).toBe(t.node)
+			const checked = settled.mock.lastCall![0].deployment
+			expect(ctx.deployment).toEqual(checked)
+			expect(ctx.deployment.outbox).toBe(OUTBOX)
+			expect(() => Object.assign(ctx.deployment, { portal: OTHER })).toThrow(TypeError)
+			expect([ctx.deployment.portal, checked.portal]).toEqual([PORTAL, PORTAL])
+		})
+
+		it.each([
+			["no object", null],
+			["no cosignTicket", {}],
+			["a cosignTicket that is not a function", { cosignTicket: "0x01" }],
+		])("refuses a result with %s at each status read and settle, and sends no ticket", async (_, made) => {
+			const factory = vi.fn(() => made as never)
+			const t = setup({ cosigner: factory })
+			const calls = settled.mock.calls.length
+			const refused = { code: "COSIGNER_MISSING", source: "CosignerInvalid" }
+			await expect(t.client.settle(TICKET, {} as never)).rejects.toMatchObject(refused)
+			await expect(t.client.exitStatus(TICKET)).rejects.toMatchObject(refused)
+			expect(settled.mock.calls.length).toBe(calls)
+			expect(factory).toHaveBeenCalledOnce()
+		})
+
+		it("hands each settle its result, which asks for the request built over the checked context and refuses an answer for another exit", async () => {
+			const pin = { number: 9n, hash: toHex(9n, { size: 32 }) }
+			const signature = `0x${"cd".repeat(65)}`
+			let exitId = ticketExitId(TICKET)
+			const request = vi.fn(async (..._: unknown[]) => ({ checkpointNumber: 5n }) as never)
+			const factory = vi.fn<ExitCosignerFactory>((ctx) =>
+				policyExitCosigner(
+					async () => JSON.stringify({ ok: true, result: { checkpointNumber: "5", exitId, signature } }),
+					(ticket, at) => request(ctx, ticket, at),
+				),
+			)
+			const t = setup({ cosigner: factory })
+			settled.mockImplementation(async (c, ticket) => {
+				if (!c.cosigner || !("cosignTicket" in c.cosigner)) throw new Error("no policy co-signer")
+				return (await c.cosigner.cosignTicket(ticket, pin)).exitId
+			})
+			try {
+				expect(await t.client.settle(TICKET, {} as never)).toBe(exitId)
+				exitId = ticketExitId({ ...TICKET, messageIndexInTx: 1 })
+				await expect(t.client.settle(TICKET, {} as never)).rejects.toMatchObject({
+					code: "RPC_FAILED",
+					source: "RESPONSE_MISMATCH",
+				})
+			} finally {
+				settled.mockImplementation(async (c: ExitContext) => c.timing as never)
+			}
+			const [ctx] = factory.mock.calls[0]!
+			expect(request.mock.calls).toEqual([
+				[ctx, TICKET, pin],
+				[ctx, TICKET, pin],
+			])
+		})
 	})
 
 	it("refuses to wait for a claim when the deployment check fails", async () => {

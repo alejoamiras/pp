@@ -63,6 +63,7 @@ async function checkBridge(d: Full, l1: Parameters<typeof checkPoolBindings>[0],
 		pool: d.pool.poolVault,
 		guardian: d.expected.guardian,
 		deployBlock: b.deployBlock,
+		...(b.teeRegistry ? { teeRegistry: b.teeRegistry } : {}),
 	})
 	const n = node as { getContract(a: AztecAddress): Promise<{ currentContractClassId: { toString(): string } } | undefined> }
 	const token = await n.getContract(AztecAddress.fromStringUnsafe(b.token))
