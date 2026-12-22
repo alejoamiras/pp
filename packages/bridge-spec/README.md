@@ -13,6 +13,7 @@ a new version (§ Adding v2), never an edit of v1.
 |---|---|---|
 | `@pp/bridge-spec` | `TAGS`, `BN254_P`, `U128_MAX`, `MAX_DEPTH`, `MAX_SUBTREE_DEPTH`, `POOL_SIDE`, `BIRTH_SIDE`, `sha256ToField`, `bridgeDataV1`, `bridgeContentV1`, `exitContentV1`, `ragequitContentV1`, `circomPoseidon1/2`, `changeCommitment`, `aspLeaf`, `buildLeanImt`, `leanImtRoot`, `assertLeanImtMember`, `combineRoots`, `combinedPath`, `deriveClaimKey`, `deriveClaimSalt`, `claimSecretHash`, `SpecRangeError` | no (`claimSecretHash` imports the mirror lazily) |
 | `@pp/bridge-spec/cosign` | the exit co-signature digest and exit id (`cosignExitDigestV2`, `cosignExitPreimageV2`, `exitIdOf`, `l2ToL1MessageHash`, `COSIGN_EXIT_V2`, `MAX_L2_TO_L1_MSGS_PER_TX`), also on the root entry | no |
+| `@pp/bridge-spec/aztec/asp-record` | the ASP record and its signature's digest (`aspRecordPreimageV1`, `aspRecordDigestV1`, `ASP_RECORD_V1`, `MAX_OBSERVATION_LAG`; § The ASP record signature) | no |
 | `@pp/bridge-spec/claim-secret` | the claim-secret mirror of Noir `claim_secret_lib` (`deriveTokenClaimSecret`, `tokenClaimSecretHash`) | yes |
 | `@pp/bridge-spec/birth` | `birthLabel`, `birthNullifier`, `siloedBirthNullifier`, `birthId` | yes |
 | `@pp/bridge-spec/note-commitment` | `noteCommitment`, `DOM_SEP__PARTIAL_NOTE_COMMITMENT` (§ Birth hashes) | on the first call (async Poseidon) |
@@ -238,7 +239,43 @@ the payload's chunks:
 and exactly its chunks, with exact lengths and a matching hash, and unless the payload decodes to one record.
 `validityLogCountV1` (the package root, which loads nothing that loads `@aztec-labs/*`, so a page can import it at startup)
 gives the number of logs from the lists' sizes alone. Keystone's `validity` vectors bind
-`pp_hash::validity_da`, the layout the token's `emit_validity` publishes, to the header and chunks here.
+`pp_hash::validity_da`, the layout the token's `emit_validity` publishes, to the header and chunks here, its
+payload hash included, and `pp_hash::validity`'s decoder to each payload's record, digest and signature.
+
+## The ASP record signature
+
+An ASP key signs the ASP root registry's record as it read it, bound to one deployment
+(`@pp/bridge-spec/aztec/asp-record`). The digest is the full `sha256` of a 384-byte preimage, twelve 32-byte
+words in this order, each value big-endian in its word as `abi.encode` lays out a `uint256`:
+
+| Word | Value | Range |
+|---|---|---|
+| 0 | `ASP_RECORD_V1`: the ASCII `pp.bridge.asp.record.v1` read as a big-endian integer | fixed |
+| 1 | `chainId`, the L1 chain | 1 to 2²⁵⁶ − 1 |
+| 2 | `rollupVersion` | 0 to 2²⁵⁶ − 1 |
+| 3 | `registry`, the registry's Aztec address | 1 to p − 1 |
+| 4 | `sequence` | 0 to 2⁶⁴ − 1 |
+| 5 | `poolRoot` | 1 to p − 1 |
+| 6 | `birthRoot` | 0 to p − 1 |
+| 7 | `l1Block`, the Ethereum block the pool's root was read at | 0 to 2⁶⁴ − 1 |
+| 8 | `rootTime`, that block's time | 0 to 2⁶⁴ − 1 |
+| 9 | `root` | 1 to p − 1 |
+| 10 | `priorRoot`, a replaced root still live, or 0 | 0 to p − 1 |
+| 11 | `signedAt`, the Aztec time of the signature | 0 to 2⁶⁴ − 1 |
+
+Words 4 to 10 are the registry's `RootRecord`, field for field and in its storage order. The digest
+refuses a value outside its range and checks nothing else: what makes a record live, `root =
+combineRoots(poolRoot, birthRoot)` included, is the verifier's rule. The key signs the digest raw, with no
+prefix, as 65 bytes `r ‖ s ‖ v`, as the enclave signs S1 and S2.
+
+`vectors/asp-record-gen.ts` writes `vectors/asp-record-v1.json` (`vectors:asp`, `vectors:asp:check`):
+- `cases`: every word at its smallest, then at its largest, then four drawn records, each with its preimage,
+  digest, signer and signature (viem's RFC 6979);
+- `rejections`: the smallest record with one word past one bound per row, with the error code.
+
+Read by `src/aztec/asp-record.test.ts`, bridge-core's `src/client/validity-request/asp-record.test.ts`, and
+`contracts/bridge/evm/test/AspRecordV1.t.sol`, which builds each case's preimage from the words and this
+section's layout, then checks the digest with the `sha256` precompile and the signer with `ecrecover`.
 
 ## Vectors
 
@@ -268,7 +305,7 @@ from a 131,073-leaf tree) copied into the corpus.
 | `messageNullifier` | 14: 0, 1 and p − 1 for the message hash and the secret, contract p − 1, six drawn | TS, Noir |
 | `logTag` | 14: 0, 1 and p − 1 for the tag and the contract, seven drawn | TS, Noir |
 | `linkHash` | 16: a fixed row, the bounds of each word, five drawn | TS |
-| `validity` | 18: the smallest and largest lists, two-chunk and three-chunk payload edges, every kind, extreme anchors, link hashes and leaf indices, three drawn; each signed, with its signer key, DA payload and header | TS |
+| `validity` | 18: the smallest and largest lists, two-chunk and three-chunk payload edges, every kind, extreme anchors, link hashes and leaf indices, three drawn; each signed, with its signer key, DA payload and header | TS, Noir (the header and chunks, then the decoded record, digest and signature) |
 
 Plus `counts` and `noirTests` (the generated Noir test names). Each suite writes its required
 sections, sizes and rejection names by hand, so a generator that drops a vector together with its
@@ -291,6 +328,7 @@ by independent code (RFC 5869, WebCrypto HKDF, viem `encodeAbiParameters`); thos
 | `vectors` | — (writes both files; commit both) |
 | `vectors:check` | unit tests (both files equal a fresh generation, byte for byte) |
 | `vectors:cosign:check` | unit tests (`cosign-v2.json` equals a fresh generation) |
+| `vectors:asp:check` | unit tests (`asp-record-v1.json` equals a fresh generation) |
 | `vectors:mutate -- --suite ts`, `-- --suite cosign-ts` | unit tests |
 | `vectors:mutate -- --suite sol`, `-- --suite cosign-sol` | forge (needs Foundry 1.7.1 on `PATH`) |
 | `vectors:nargo`, `vectors:mutate -- --suite nr` | nargo (needs the Aztec toolchain: `AZTEC_HOME`, else `~/.aztec/versions/<pin>`) |
