@@ -1,19 +1,20 @@
 /**
- * The ragequit on the experimental generation, from claim to collect, across two devices: a `full` wallet whose account
- * it holds for the bridge claims a bridged note with an S1; a second device that holds nothing of the account, whose
- * wallet gets the account from its secret alone, shows the balance, leaves that note to Ethereum, and its page collects
- * the exit to a fresh payee. That wallet finds the note by syncing, builds the ragequit and seals its request, the
- * stack's enclave signer signs it through the front that admits this page's origin alone, the wallet's send-time check
- * passes the payload the page sends with that S1, and the signer's policy co-signs the collect. No cheaper layer shows
- * these: a restored account leaving through the page, the SDK's real iframe transport carrying `sealSpendRequest` and
- * its answer, the bundled page sending without asking the wallet to simulate, the test wallet's check against a real
- * proof, and the policy co-signing a settle request the page built against what L1 has finalized. The test wallet
- * reads the notes it spends through the PXE's debug API; no production wallet implements `sealSpendRequest`, so a
- * restored account of a real wallet cannot leave this way yet. From the claiming device the ragequit would run the
- * same seal, send and co-sign; leaving from that device is held only by the stack ragequit spec, on a build without
- * the signer.
- * Payer: anvil's dev accounts and the SponsoredFPC. Estimated 3 min, measured 2.0 min (the second device's sync 32 s)
- * on a 192-core host, the stack's boot aside.
+ * The ragequit on the experimental generation, from claim to collect, across two devices: a `full` wallet claims a
+ * bridged note with an S1; a second device that holds nothing of the account, whose wallet gets the account from its
+ * secret alone, shows the balance, leaves that note to Ethereum, and its page collects the exit to a fresh payee. That
+ * wallet finds the note by syncing, builds the ragequit and seals its request, the stack's enclave signer signs it
+ * through the front that admits this page's origin alone, the wallet's send-time check passes the payload the page
+ * sends with that S1, and the signer's policy co-signs the collect. No cheaper layer shows these: a restored account
+ * leaving through the page, the SDK's real iframe transport carrying `sealSpendRequest` and its answer, the bundled
+ * page sending without asking the wallet to simulate, the test wallet's check against a real proof, and the policy
+ * co-signing a settle request the page built against what L1 has finalized. The test wallet reads the notes it spends
+ * through the PXE's debug API; no production wallet implements `sealSpendRequest`, so a restored account of a real
+ * wallet cannot leave this way yet. From the claiming device the ragequit would run the same seal, send and co-sign;
+ * leaving from that device is held by the stack ragequit spec and the real-wallet suite, both on builds without the
+ * signer.
+ * Payer: anvil's dev accounts and the SponsoredFPC. Estimated 3 min, measured 1.7 min on a fresh stack on a 192-core
+ * host, the stack's boot aside: the second device took 10 s from a new context to connected, and 16 s more until it
+ * showed the balance.
  */
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { WalletSchema } from "@aztec-labs/aztec.js/wallet"
@@ -90,15 +91,20 @@ async function l1Beat(s: Seeded): Promise<() => Promise<void>> {
 async function secondDevice(browser: Browser, run: RunEnv, network: Network, l1Index: number) {
 	const { defaultBrowserType: _, ...desktop } = devices["Desktop Chrome"]
 	const context = await browser.newContext({ ...desktop, baseURL: run.appOrigin, viewport: { width: 1440, height: 1000 } })
-	context.setDefaultTimeout(60_000)
-	context.setDefaultNavigationTimeout(60_000)
-	const egress = await confineEgress(context)
-	await parkWalletPanel(context, Object.values(run.testWalletOrigins))
-	const { rpcUrl, chainId, privateKey } = network.l1(l1Index)
-	const l1 = await installL1Wallet(context, { rpcUrl, privateKey, chainId, appOrigin: run.appOrigin })
-	const page = await context.newPage()
-	forwardLog(page)
-	return { context, egress, l1, page }
+	try {
+		context.setDefaultTimeout(60_000)
+		context.setDefaultNavigationTimeout(60_000)
+		const egress = await confineEgress(context)
+		await parkWalletPanel(context, Object.values(run.testWalletOrigins))
+		const { rpcUrl, chainId, privateKey } = network.l1(l1Index)
+		const l1 = await installL1Wallet(context, { rpcUrl, privateKey, chainId, appOrigin: run.appOrigin })
+		const page = await context.newPage()
+		forwardLog(page)
+		return { context, egress, l1, page }
+	} catch (err) {
+		await context.close()
+		throw err
+	}
 }
 
 /** The accounts `frame`'s wallet holds. */
@@ -147,9 +153,9 @@ test("claims with an S1, then a second device given the account's secret alone l
 	await page.goto("/")
 	await l1.setAccount(anvilKey(s.stack.accounts.user.index))
 	await signInToPool(page)
+	// This device only claims, and a claim spends no note: its wallet keeps the account as the seed imported it, with no
+	// key a spend request is sealed with.
 	const frame = await connectWallet(page, { profile: "full", origin: run.testWalletOrigins.full, account: actor.address })
-	// Imported again for the bridge: only then does the wallet keep the key a ragequit's request is sealed with.
-	expect(await addDedicatedAccount(frame, actor.seed.secret)).toBe(actor.address)
 	await l1.setAccount(anvilKey(s.stack.accounts.sender.index))
 	const form = await openForm(page, note.commitment, plainAmount(amount, s.decimals))
 	step("start")
@@ -171,9 +177,13 @@ test("claims with an S1, then a second device given the account's secret alone l
 	expect(await submitted(frame), "the first device sent the claim alone").toHaveLength(1)
 
 	// The second device: a fresh context, so no storage of the page or the wallet, and no seed, so a wallet with no account.
+	step("start")
 	const device = await secondDevice(browser, run, network, l1Index)
 	try {
-		expect(await device.context.storageState(), "the second device stores nothing").toEqual({ cookies: [], origins: [] })
+		expect(await device.context.storageState({ indexedDB: true }), "the second device stores nothing").toEqual({
+			cookies: [],
+			origins: [],
+		})
 		const otherWatch = await watchPage(device.page)
 		await device.page.goto("/")
 		const other = await connectWallet(device.page, {
@@ -187,6 +197,7 @@ test("claims with an S1, then a second device given the account's secret alone l
 				expect(await walletAccounts(f)).toEqual([actor.address])
 			},
 		})
+		step("second device connected")
 		// Read before any other action here: the balance can come only from this wallet's own sync.
 		const otherRow = device.page.locator(`[data-testid="label-row"][data-label="${note.label}"]`)
 		await expect(amountOf(otherRow), "the second device shows the claimed balance").toHaveText(
@@ -196,10 +207,14 @@ test("claims with an S1, then a second device given the account's secret alone l
 		step("second device synced")
 		await device.l1.setAccount(anvilKey(s.stack.accounts.sender.index))
 		await leaveAndCollect(device.page, other, s, { hub, row: otherRow, payee, amount, label: note.label })
-		expect(await walletCalls(frame, "sealSpendRequest"), "the first device built no ragequit").toBe(0)
+		expect(
+			{ seals: await walletCalls(frame, "sealSpendRequest"), submitted: (await submitted(frame)).length },
+			"the first device built no ragequit and sent the claim alone",
+		).toEqual({ seals: 0, submitted: 1 })
 		await otherWatch.clean()
-		expect(device.egress.blocked, "every request of the second device stayed on loopback").toEqual([])
 	} finally {
+		// Soft, so a request that left the machine shows beside whatever failed first.
+		expect.soft(device.egress.blocked, "every request of the second device stayed on loopback").toEqual([])
 		await device.context.close()
 	}
 	await watch.clean()
@@ -236,13 +251,15 @@ async function leaveAndCollect(
 		{ seals: await walletCalls(frame, "sealSpendRequest"), sends: await walletCalls(frame, "sendTx") },
 		"the wallet built the ragequit once and was asked to send once",
 	).toEqual({ seals: 1, sends: sends + 1 })
-	expect(await submitted(frame), "the ragequit, once").toHaveLength(1)
+	const [ragequit, ...more] = await submitted(frame)
+	expect(more, "the ragequit, once").toEqual([])
 
 	const client = stackClient(s)
 	const [ticket, ...none] = await client.exitTickets({ payee })
 	expect(none, "one ticket to the payee").toEqual([])
 	expect(ticket).toMatchObject({ kind: "ragequit", payee, amount, label: o.label })
-	if (!ticket) throw new Error("no ticket")
+	if (!ticket || !ragequit) throw new Error("no ticket or no ragequit")
+	expect(ticket.l2TxHash.toLowerCase(), "the ticket is this wallet's ragequit").toBe(ragequit.hash.toLowerCase())
 
 	await dialog.getByRole("button", { name: "Close" }).click()
 	await page.getByRole("button", { name: "Exits" }).click()
