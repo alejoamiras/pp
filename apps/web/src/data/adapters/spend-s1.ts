@@ -163,6 +163,8 @@ export async function signedS1(
 		return await (o.publish ?? publishedSpendS1)(reads, link.core.teeRegistry, answer.result, expect)
 	} catch (err) {
 		step.failed(err)
+		// A drop while the enclave was asked outranks its answer, which would explain a send already dropped.
+		attempt.check()
 		throw err
 	}
 }
@@ -176,14 +178,16 @@ export async function sealedSpend(
 	attempt: Pick<SpendAttempt, "check">,
 ): Promise<SealedSpend> {
 	const wallet = boundTo(d, epoch).wallet as unknown as SpendSealing
-	let answer: SealSpendResult
+	let answer: SealSpendResult | BridgeFailure
 	try {
 		answer = await wallet.sealSpendRequest(intent, tee)
 	} catch (err) {
-		throw sealCallFailure(err)
+		// A throw before the call returns a promise included, as a wallet without the method makes.
+		answer = sealCallFailure(err)
 	}
-	if (!answer.ok) throw new BridgeFailure(spendRefusalCode(answer.refusal))
-	// The seal can wait on the wallet's user; a drop of the intent meanwhile ends the attempt here.
+	// The seal can wait on the wallet's user; a drop of the intent meanwhile ends the attempt here, whatever it answered.
 	attempt.check()
+	if (answer instanceof BridgeFailure) throw answer
+	if (!answer.ok) throw new BridgeFailure(spendRefusalCode(answer.refusal))
 	return answer
 }

@@ -5,7 +5,18 @@ import type { L1Port, Session } from "../data/ports"
 import type { DataSource } from "../data/source"
 import type { LiveStore } from "./live"
 
-export type EthStatus = { kind: "out" } | { kind: "signing" } | { kind: "in"; session: Session } | { kind: "error"; code: UiCode }
+/** `signed`: the failure came once the wallet had signed. */
+export type EthStatus =
+	| { kind: "out" }
+	| { kind: "signing" }
+	| { kind: "in"; session: Session }
+	| { kind: "error"; code: UiCode; signed?: true }
+
+const openFailure = (o: { code: UiCode; signed?: true }): EthStatus => ({
+	kind: "error",
+	code: o.code,
+	...(o.signed ? { signed: true } : {}),
+})
 
 const signInFailure = (err: unknown): EthStatus => ({
 	kind: "error",
@@ -111,7 +122,7 @@ export function useEthereum(source: DataSource, live: LiveStore) {
 				current: () => mine === run.current,
 			})
 			if (mine !== run.current) return opened.ok ? opened.session.close() : undefined
-			if (!opened.ok) return setStatus({ kind: "error", code: opened.code })
+			if (!opened.ok) return setStatus(openFailure(opened))
 			session.current = opened.session
 			live.set({ owner: opened.session.owner })
 			setStatus({ kind: "in", session: opened.session })

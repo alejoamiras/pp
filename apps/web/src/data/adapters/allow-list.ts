@@ -68,14 +68,14 @@ const blockData = z.object({
 })
 
 /** The latest block's hash and timestamp, from one answer. */
-async function latestBlock(nodeUrl: string, fetchFn: typeof fetch): Promise<{ hash: Hex; timestamp: bigint }> {
+async function latestBlock(nodeUrl: string, fetchFn: typeof fetch, signal?: AbortSignal): Promise<{ hash: Hex; timestamp: bigint }> {
 	const res = await fetchFn(nodeUrl, {
 		method: "POST",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "node_getBlockData", params: ["latest"] }),
 		cache: "no-store",
 		redirect: "error",
-		signal: AbortSignal.timeout(NODE_TIMEOUT_MS),
+		signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(NODE_TIMEOUT_MS)]) : AbortSignal.timeout(NODE_TIMEOUT_MS),
 	})
 	if (!res.ok) throw new Error(`node_getBlockData: HTTP ${res.status}`)
 	const parsed = blockData.safeParse(await res.json())
@@ -127,9 +127,16 @@ class StackAllowList implements AllowListPort {
 		this.fetchFn = d.fetch ?? ((input, init) => fetch(input, init))
 	}
 
-	async current(): Promise<AllowListView> {
-		const block = await latestBlock(this.d.nodeUrl, this.fetchFn)
-		const record = await readRootRecord({ aztecNode: this.d.nodeUrl, registry: this.d.registry, at: block.hash })
+	current(): Promise<AllowListView> {
+		return this.viewAt()
+	}
+
+	/** The record and its time, both read at one block; `signal` ends both reads, so a stopped one asks nothing more. */
+	private async viewAt(signal?: AbortSignal): Promise<AllowListView> {
+		const block = await latestBlock(this.d.nodeUrl, this.fetchFn, signal)
+		signal?.throwIfAborted()
+		const at = { aztecNode: this.d.nodeUrl, registry: this.d.registry, at: block.hash }
+		const record = await readRootRecord(signal ? { ...at, signal } : at)
 		return { record, nowSec: block.timestamp }
 	}
 
@@ -139,14 +146,19 @@ class StackAllowList implements AllowListPort {
 		return this.queued(() => this.run(view, label))
 	}
 
-	checkRecord(c: RecordCheck): Promise<RecordResult> {
+	checkRecord(c: Omit<RecordCheck, "tipSec">): Promise<{ view: AllowListView; result: RecordResult }> {
 		return this.queued(() =>
-			this.asActive((signal) =>
-				this.ask({ kind: "record", check: c }, signal).then((reply) => {
+			this.asActive(async (signal) => {
+				try {
+					// Read once the checks queued before it are done, so a long one ahead does not age the time it is judged at.
+					const view = await unlessCancelled(this.viewAt(signal), signal)
+					const reply = await this.ask({ kind: "record", check: { ...c, tipSec: view.nowSec } }, signal)
 					if (reply.kind !== "recordChecked") throw new AllowListError("LIST_UNAVAILABLE")
-					return reply.result
-				}),
-			),
+					return { view, result: reply.result }
+				} catch (err) {
+					throw err instanceof AllowListError ? err : new AllowListError("LIST_UNAVAILABLE")
+				}
+			}),
 		)
 	}
 

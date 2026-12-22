@@ -351,10 +351,13 @@ const failure = (code: UiCode, during: Failure["during"], extra: Partial<Failure
 
 /**
  * A verified bridge's read-only stop: at its record's own stage, since one read submitted was not read mined, and
- * offering only Check again, which `offerFor` alone would not at `submitted`.
+ * offering only Check again, which `offerFor` alone would not at `submitted`. The bridge went out, so its stop says so,
+ * unless it is a submitted record with no hash, which does not show that: its stop says it may be, as `follow`'s does.
  */
-const bridgeStop = (code: UiCode, shown: BridgeRecordView): BridgeEvent =>
-	failure(code, shown.step === "submitted" ? "submitted" : "mined", { offer: "check" })
+function bridgeStop(code: UiCode, shown: BridgeRecordView): BridgeEvent {
+	if (shown.step === "submitted" && !shown.l1TxHash) return failure("UNCERTAIN", "submitted", { offer: "check" })
+	return failure(code, shown.step === "submitted" ? "submitted" : "mined", { offer: "check", afterSend: true })
+}
 
 const fresh = (st: State, a: Attempt) =>
 	st.binding !== null &&
@@ -503,8 +506,10 @@ function sendHooks(st: State, a: Attempt, emit: Dispatch, signal: AbortSignal, r
 		handoff: () => {
 			// bridge-core consumed the preflight before asking, so a refused handoff spends it too.
 			if (run.binding) run.binding.consumed = true
-			// viem can call this twice for one send (a -32601 retried as wallet_sendTransaction): a refused second call hands nothing off.
+			// The guard runs this again only after the wallet answered that it lacks the method (-32601 or -32004), viem's
+			// retry: a refused second call hands nothing off, and the first, which the wallet did not take, sent nothing either.
 			run.handedOff = false
+			run.during = "prepared"
 			assertLive(st, a, signal)
 			run.handedOff = true
 			run.during = "submitted"
@@ -565,8 +570,12 @@ const releaseMined = (st: State, note: bigint) => {
 	st.inFlight = new Set([...st.inFlight].filter((n) => n !== note))
 }
 
+const reverted = (r: BridgeRecordView) => typeof r.step === "object" && r.step.error === "REVERTED"
+
 /** What the journal and the chain show for a note, on screen: a record as it stands, or why nothing may send. */
 function foundEvent(st: State, found: Found, note: bigint): BridgeEvent {
+	// A revert left the note unspent; spent in the same reading, it went elsewhere since, and nothing may resend it.
+	if (found.kind === "closed" && found.spent && reverted(found.record)) return foundEvent(st, { kind: "consumed" }, note)
 	if (found.kind === "closed" && isUnread(found.record)) holdMined(st, note, found.record.l1TxHash)
 	if (found.kind === "bridge" || found.kind === "closed") return { type: "record", record: found.record }
 	const code = PRIOR_CODES[found.kind]
@@ -628,7 +637,7 @@ async function reread(st: State, a: Attempt, emit: Dispatch, signal: AbortSignal
  * Submit owns the note and the screen, and so is one that lands after a later Check again started.
  * A failed read changes no stop: it is pressed on stops after the send too, where a stop of its own would
  * offer a send, so the screen keeps its stop and its actions, the failure as the latest notice. On a verified
- * bridge it is that bridge's read-only stop, as `standing`'s.
+ * bridge it is that bridge's read-only stop, as `standing`'s, a failed read as the wait's own (`waitFailure`).
  */
 async function check(st: State, input: CheckInput, dispatch: Dispatch, signal: AbortSignal): Promise<BridgeRecordView | null> {
 	if (input.note !== null && st.active.has(input.note.commitment)) return null
@@ -646,7 +655,7 @@ async function check(st: State, input: CheckInput, dispatch: Dispatch, signal: A
 	} catch (err) {
 		if (stale()) return null
 		const code = codeOf(err) ?? "RPC_FAILED"
-		if (input.shown) event = bridgeStop(code, input.shown)
+		if (input.shown) event = bridgeStop(waitFailure(err), input.shown)
 		else {
 			dispatch({ type: "refused", code })
 			return null
@@ -754,8 +763,22 @@ async function follow(st: State, record: BridgeRecordView, dispatch: Dispatch, s
 		await st.deps.session.waitClaimable(record, signal)
 		if (!signal.aborted) dispatch({ type: "claimable" })
 	} catch (err) {
-		if (!signal.aborted) dispatch(failure(codeOf(err) ?? "NOT_CLAIMABLE", "mined"))
+		if (signal.aborted) return
+		// Whatever the cause, its one way on is Check again, a read: the bridge is out, or may be.
+		// A submitted record with no hash does not show that its transaction went out: its stop says it may be.
+		if (record.step === "submitted" && !record.l1TxHash) return dispatch(failure("UNCERTAIN", "submitted", { offer: "check" }))
+		dispatch(failure(waitFailure(err), record.step, { offer: "check", afterSend: true }))
 	}
+}
+
+/**
+ * A read that failed during the wait is the wait's own stop, and so is `NOT_CLAIMABLE`, which there says only that no
+ * receipt was found for the record, as while its transaction waits to be mined; any other answer keeps its cause.
+ */
+function waitFailure(err: unknown): UiCode {
+	const code = codeOf(err)
+	const unread = code === null || code === "RPC_FAILED" || code === "RPC_INCONSISTENT" || code === "NOT_CLAIMABLE"
+	return unread ? "CLAIMABLE_UNREAD" : code
 }
 
 function claimRefusal(st: State, record: BridgeRecordView, ctx: LiveContext): UiCode | null {
@@ -1040,6 +1063,7 @@ function held(st: State, note: bigint, l1TxHash: Hash | undefined, record?: Brid
 
 /** A pick as the journal and the chain show its note. */
 function foundPick(st: State, found: Found, note: bigint): PickPatch {
+	if (found.kind === "closed" && found.spent && reverted(found.record)) return foundPick(st, { kind: "consumed" }, note)
 	if (found.kind === "bridge") return { note, state: "bridged", record: found.record, claim: "waiting" }
 	if (found.kind === "closed")
 		return isUnread(found.record) ? held(st, note, found.record.l1TxHash, found.record) : closedPick(found.record, note)
@@ -1055,12 +1079,14 @@ function foundPick(st: State, found: Found, note: bigint): PickPatch {
  * shows the note unspent: no record at all, or a last record that reverted, and `code` says why.
  */
 function afterThrow(st: State, found: Found, note: bigint, code: UiCode): PickPatch {
-	// A code about one note's earlier attempt names no other note, so an open pick keeps its own.
+	// A code about one note's earlier attempt names no other note, so an open pick gets none.
 	const why = ABOUT_EARLIER.has(code) ? {} : { code }
 	if (found.kind === "uncertain" && !("record" in found)) return { note, state: "open", ...why }
 	const patch = foundPick(st, found, note)
 	if (patch.state !== "open") return patch
-	return found.kind === "closed" && found.unspent ? { ...patch, ...why } : foundPick(st, { kind: "consumed" }, note)
+	// Why it is open is this run's to say: an older record's revert is not, as when the run stopped before its send.
+	const { code: _older, ...open } = patch
+	return found.kind === "closed" && found.unspent ? { ...open, ...why } : foundPick(st, { kind: "consumed" }, note)
 }
 
 /** The record a reading carries: an open one's (`Prior`), a closed one's, or the bridge's. */

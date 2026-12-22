@@ -19,15 +19,20 @@ export type OpenReaders = { l1: PublicClient; send?: PublicClient }
 /**
  * The guardian's nonce and balance at one block, once the read and the send endpoint both count exactly
  * that nonce pending: none past it, since the balance does not show what one will spend, and none short of
- * it. Then the open's caps, once that balance covers them and a replacement pause after the most this open
- * can cost, priced under `cap`.
+ * it; and once the read endpoint counts that nonce at its finalized block's hash too. Then the open's caps, once
+ * that balance covers them and a replacement pause after the most this open can cost, priced under `cap`.
  * @throws GuardError `gas`, also when the price with its headroom passes `cap`
  */
 export async function fundedOpen(r: OpenReaders, address: Address, factory: Address, cap: bigint): Promise<OpenCaps & { nonce: number }> {
-	const { number: blockNumber } = await r.l1.getBlock({ blockTag: "latest" })
-	const [nonce, balance, ...pending] = await Promise.all([
+	const [{ number: blockNumber }, { number: finalBlock, hash: finalHash }] = await Promise.all([
+		r.l1.getBlock({ blockTag: "latest" }),
+		r.l1.getBlock({ blockTag: "finalized" }),
+	])
+	const [nonce, balance, final, ...pending] = await Promise.all([
 		r.l1.getTransactionCount({ address, blockNumber }),
 		r.l1.getBalance({ address, blockNumber }),
+		// By hash, canonical only: a backend still on a discarded fork answers another block for that number.
+		r.l1.getTransactionCount({ address, blockHash: finalHash, requireCanonical: true }),
 		...[r.l1, ...(r.send ? [r.send] : [])].map((c) => c.getTransactionCount({ address, blockTag: "pending" })),
 	])
 	const ahead = Math.max(...pending) - nonce
@@ -43,6 +48,18 @@ export async function fundedOpen(r: OpenReaders, address: Address, factory: Addr
 		throw new GuardError(
 			"gas",
 			`the read endpoint has the guardian at nonce ${nonce} at block ${blockNumber}, an endpoint counts ${behind} pending; they must agree, run open again`,
+		)
+	// Above a transaction a reorg can still drop, the open could outlive a pause that later takes that lower
+	// nonce and becomes final. A finalized count past the checked one means the reads disagree.
+	if (final < nonce)
+		throw new GuardError(
+			"gas",
+			`the guardian's transactions from nonce ${final} are not final at block ${finalBlock}; run open again once they are`,
+		)
+	if (final > nonce)
+		throw new GuardError(
+			"gas",
+			`the read endpoint has the guardian at nonce ${nonce} at block ${blockNumber}, ${final} at finalized block ${finalBlock}; they must agree, run open again`,
 		)
 	const [gas, fees] = await Promise.all([
 		r.l1.estimateContractGas({

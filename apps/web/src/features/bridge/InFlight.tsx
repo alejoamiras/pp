@@ -1,5 +1,6 @@
 import { useApp, usePageOffers } from "../../app/context"
-import { type BatchRun, type BridgeMachine, pickAmount, readyChunk } from "../../data/bridge-machine"
+import { awaitsWallet, type BatchRun, type BridgeMachine, pickAmount, readyChunk } from "../../data/bridge-machine"
+import type { UiCode } from "../../data/errors"
 import { CLAIMS_PER_TX } from "../../target"
 import { type BatchStage, batchStage, batchSteps, bridgeView } from "../../data/model"
 import { parseAztecAddress } from "../../data/parse"
@@ -22,12 +23,35 @@ import { NoticeLog } from "./NoticeLog"
 import { PickRow, PickRows, usePickLabels } from "./Picks"
 import { useClaimReason } from "./reasons"
 
+const PREPARED = "Checking the proof against the chain"
+
 const NOW: Record<string, { title: string; body: string }> = {
-	prepared: { title: "Checking the proof against the chain", body: "Your Ethereum wallet will ask you to send the bridge." },
+	// Core sends nothing once the chain shows the note bridged, so neither caption promises a send.
+	prepared: { title: PREPARED, body: "If the note still needs bridging, your Ethereum wallet will ask you to send it." },
 	submitted: { title: "Sent: waiting for the Ethereum transaction to be mined", body: "Nothing to do; this takes a block or two." },
 	mined: { title: "Mined: waiting for Aztec to include the message", body: "Nothing to do; it follows Aztec's blocks (chain time)." },
 	claiming: { title: "Approve the claim in your Aztec wallet", body: "It asks for one transaction; the fee is sponsored." },
 }
+
+/** Submitted, before the wallet answered with a hash: nothing is known to have gone out. */
+const WALLET_NOW = {
+	title: "Your Ethereum wallet has the bridge",
+	body: "Approve or decline it there. Until it answers, the page has no transaction from it.",
+}
+
+/** The same, for an attempt the local dev account sends, which asks no one. */
+const DEV_NOW = {
+	title: "The local dev account is sending the bridge",
+	body: "Nothing to approve. Until it answers, the page has no transaction from it.",
+}
+
+const walletNow = (m: BridgeMachine) => (m.attempt?.demo || m.batch?.demo ? DEV_NOW : WALLET_NOW)
+
+/** Prepared, for an attempt the local dev account sends. */
+const DEV_PREPARED = { title: PREPARED, body: "If the note still needs bridging, the local dev account will send it." }
+
+const nowOf = (m: BridgeMachine, step: string) =>
+	awaitsWallet(m) ? walletNow(m) : step === "prepared" && m.attempt?.demo ? DEV_PREPARED : NOW[step]
 
 function crossing(m: BridgeMachine): CrossingState {
 	if (m.step === "claimed") return "arrived"
@@ -38,7 +62,7 @@ function crossing(m: BridgeMachine): CrossingState {
 function NowPanel({ m }: { m: BridgeMachine }) {
 	const step = m.step as string
 	if (m.phase === "pending") return <PendingClaim />
-	const now = NOW[step]
+	const now = nowOf(m, step)
 	if (!now) return null
 	return (
 		<Callout tone="wait" busy role="status" title={now.title}>
@@ -110,7 +134,11 @@ function BatchProving({ batch, proving }: { batch: BatchRun; proving: boolean })
 		<div className="grid gap-3" data-testid="proving">
 			<Callout tone="wait" busy role="status" title={proving ? `Proving ${i} of ${batch.of}` : "Preparing the proofs"}>
 				<p>Each proof takes about 10 s, and the page may pause while it runs. Do not reload.</p>
-				<p className="mt-1">Nothing is sent yet; your Ethereum wallet asks after the last proof.</p>
+				<p className="mt-1">
+					{batch.demo
+						? "Nothing is sent yet; the local dev account sends after the last proof."
+						: "Nothing is sent yet; your Ethereum wallet asks after the last proof."}
+				</p>
 			</Callout>
 			<ul className="grid gap-2" aria-label="Proofs">
 				{run.map((p, k) => (
@@ -187,7 +215,14 @@ const BATCH_NOW: Partial<Record<BatchStage, { title: string; body: string }>> = 
 }
 
 function BatchSending({ m }: { m: BridgeMachine }) {
-	const n = m.batch?.picks.filter((p) => p.state === "picked").length ?? 0
+	if (awaitsWallet(m)) {
+		const now = walletNow(m)
+		return (
+			<Callout tone="wait" busy role="status" title={now.title}>
+				{now.body}
+			</Callout>
+		)
+	}
 	const sent = m.step === "submitted"
 	return (
 		<Callout
@@ -196,9 +231,12 @@ function BatchSending({ m }: { m: BridgeMachine }) {
 			role="status"
 			title={sent ? "Sent: waiting for the Ethereum transaction to be mined" : "Checking the proofs against the chain"}
 		>
+			{/* The send leaves out a note the chain shows bridged by then, so no count of the picks is promised. */}
 			{sent
 				? "Nothing to do; this takes a block or two."
-				: `Your Ethereum wallet will ask you to send one transaction for all ${n} notes.`}
+				: m.batch?.demo
+					? "The local dev account will send any notes that still need bridging."
+					: "Your Ethereum wallet will ask you to send any notes that still need bridging."}
 			{sent && m.l1TxHash ? (
 				<p className="mt-1 font-mono text-xs break-all" data-testid="pending-tx">
 					{m.l1TxHash}
@@ -299,6 +337,27 @@ export function BatchFlight() {
 	)
 }
 
+/** What a stop says of the note on its own, whenever it came. */
+const NOTE_AT: Partial<Record<UiCode, string>> = {
+	UNCERTAIN: "May have left the pool",
+	REVERTED: "Still in the pool",
+	// An earlier transaction for the note waits for its receipt.
+	IN_FLIGHT: "Leaving the pool",
+	MINED_UNREAD: "Sent from the pool",
+	CONSUMED_ELSEWHERE: "Spent elsewhere",
+}
+
+/** Where the note stands: only a transaction known to have mined without reverting sent it. */
+export function fromNote(m: BridgeMachine): string {
+	const f = m.failure
+	if (f === null) return m.step === "prepared" || m.step === "submitted" ? "Leaving the pool" : "Sent from the pool"
+	const said = NOTE_AT[f.code]
+	if (said) return said
+	// Before the wallet was asked, nothing of this attempt went out; after, only a receipt says it went.
+	if (f.during === "preparing" || f.during === "prepared") return "Still in the pool"
+	return f.during === "submitted" ? "May have left the pool" : "Sent from the pool"
+}
+
 export function InFlight() {
 	const { bridge, go } = useApp()
 	const m = bridge.machine
@@ -310,7 +369,7 @@ export function InFlight() {
 				<LabelCrossing
 					label={label}
 					state={crossing(m)}
-					fromNote={m.step === "prepared" ? "Leaving the pool" : "Sent from the pool"}
+					fromNote={fromNote(m)}
 					toNote={m.step === "claimed" ? "Arrived on Aztec" : "Arrives when claimed"}
 				/>
 			) : null}

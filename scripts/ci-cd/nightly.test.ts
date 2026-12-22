@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, test } from "bun:test"
+import { LIVE_CASES } from "../../packages/bridge-core/scripts/live-cases"
 import { REAL_WALLET_TESTS } from "../../packages/e2e-kit/real-wallet/count-reporter"
 import { FORK_CASES } from "../../packages/sepolia-fork/src/forge"
 import { CANARY_FAILURES_STEPS, FORK_STEPS, PAUSE_CASES, SEND_FAULTS_STEPS, STACK_STEPS } from "../../packages/testnet/src/rehearse/steps"
@@ -244,6 +245,10 @@ test("the sepolia-fork suite expects exactly its runner's named cases", () => {
 	expect(SUITES.find((s) => s.name === "sepolia-fork")?.expected).toBe(FORK_CASES.length)
 })
 
+test("the policy-recordings suite expects exactly its live record cases", () => {
+	expect(SUITES.find((s) => s.name === "policy-recordings")?.expected).toBe(LIVE_CASES.length)
+})
+
 test("the pool1 rehearsal counts the steps of its one `rehearsed` line, at the steps the rehearsal lists", () => {
 	expect(SUITES.find((s) => s.name === "testnet-pool1-rehearsal")?.expected).toBe(OPERATOR_FORK_STEPS.length)
 	const count = rehearsedSteps("pool1", "asp")
@@ -379,5 +384,25 @@ test("the plan keeps only the named suites, sets up only the tools they need, an
 		},
 	])
 	expect(plan(["web-properties"]).include[0]).toMatchObject({ aztec: false, foundry: false, pool: false, chromium: false })
+	// The policy's properties share a job with the record cases, and set up nothing the cases' stack needs.
+	const recordings = JOBS.find((j) => j.name === "policy-recordings")
+	expect(plan(["tee-policy-properties"]).include).toEqual([
+		{
+			name: "policy-recordings",
+			suites: "tee-policy-properties",
+			minutes: recordings?.minutes,
+			timeout: (recordings?.minutes ?? 0) + JOB_SLACK_MINUTES,
+			aztec: false,
+			foundry: false,
+			pool: false,
+			chromium: false,
+		},
+	])
+	expect(plan(["policy-recordings", "tee-policy-properties"]).include[0]).toMatchObject({
+		suites: "tee-policy-properties policy-recordings",
+		aztec: true,
+		foundry: true,
+		pool: true,
+	})
 	expect(plan(["testnet-pause-rehearsal"]).include[0]).toMatchObject({ aztec: false, foundry: true, pool: false, chromium: false })
 })

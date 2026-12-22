@@ -4,11 +4,11 @@
  * the bot under its CSP and CORS, the wallet builds and seals the label's `transfer_private` under that record, the
  * stack's enclave signer signs it through the front, and the page sends the wallet's payload with the S1; the other
  * account's tab then reads the note, which its pinned wallet stores only under that S1. The mined transaction carries
- * the enclave's screened S1, and the wallet refuses the same payload a second time. First, the bot's record with
- * one signature digit changed stops the send before the wallet is asked anything. No cheaper layer shows these: the
+ * the enclave's screened S1, and the kit's wallet refuses the same payload a second time. First, the bot's record with
+ * one signature digit changed stops the send with no seal, consent or send in the wallet. No cheaper layer shows these: the
  * bot's real record read by the bundled page, the SDK's iframe transport carrying the screened intent and its answer,
  * the enclave's record checks against a real record, and the recipient's pinned wallet keeping the note. Payer: anvil's
- * dev accounts and the SponsoredFPC. Estimated 3 min, the stack's boot aside.
+ * dev accounts and the SponsoredFPC. Measured 1.0 min on a local stack (22 Dec 2026), the stack's boot aside.
  */
 import { TxHash } from "@aztec-labs/aztec.js/tx"
 import { parseSignedAspLists } from "@pp/bridge-core/asp-record"
@@ -18,6 +18,7 @@ import { anvilKey } from "@pp/bridge-core/sandbox"
 import { s1In } from "@pp/bridge-core/settle-request"
 import { receiptFor } from "@pp/bridge-core/tx-effect"
 import { aspLeaf } from "@pp/bridge-spec"
+import { readRootRecord } from "@pp/label-paths"
 import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
 import { s1Signer } from "@pp/tee-policy/s1"
 import type { Page } from "@playwright/test"
@@ -65,6 +66,27 @@ function holds(text: string, label: bigint): boolean {
 	return lists.pool.includes(leaf) || lists.birth.includes(leaf)
 }
 
+/**
+ * Whether `text`'s signed root is the registry's current root. The page also takes the prior root, but a post that
+ * removes a label clears the prior, so a record already behind the current one can be retired before Send.
+ */
+async function current(s: Seeded, text: string): Promise<boolean> {
+	const record = await readRootRecord({ aztecNode: s.manifest.aztecNode, registry: s.manifest.bridge.registry })
+	return record.root !== 0n && record.root === parseSignedAspLists(JSON.parse(text)).signed.record.root
+}
+
+/**
+ * The bot's latest record as the page reads it, with the app's own request options: under the page's CSP and the bot's
+ * CORS, which a fulfilled route no longer proves, since Playwright adds CORS headers a fulfilled response lacks.
+ */
+function recordInPage(page: Page, s: Seeded): Promise<string> {
+	return page.evaluate(async (url) => {
+		const res = await fetch(url, { cache: "no-store", redirect: "error", credentials: "omit" })
+		if (!res.ok) throw new Error(`the bot answered ${res.status} for its latest record`)
+		return res.text()
+	}, recordUrl(s))
+}
+
 /** `text` with one hex digit of its signature changed, so the ASP's key no longer signs it; still a well-formed record. */
 function withChangedSignature(text: string): string {
 	const record = JSON.parse(text) as { signed: { signature: string } }
@@ -81,10 +103,10 @@ async function serveRecord(page: Page, s: Seeded, text: string): Promise<() => P
 	return () => page.unroute(url)
 }
 
-// Fails if the page cannot read the bot's record under its CSP and CORS, asks the wallet anything for a send under a
-// record the ASP's key did not sign, cannot have the wallet build and seal a screened transfer through the SDK's transport,
-// sends anything the wallet's send-time check refuses, publishes an S1 other than the enclave's screened one for the
-// transfer, sends the consumed payload again, or if the recipient's pinned wallet does not keep the note.
+// Fails if the page cannot read the bot's record under its CSP and CORS, has the wallet seal, approve or send anything
+// under a record the ASP's key did not sign, cannot have the wallet build and seal a screened transfer through the SDK's
+// transport, sends the transfer more than once, publishes an S1 other than the enclave's screened one for the transfer,
+// or if the recipient's pinned wallet does not keep the note.
 test("sends part of a bridged label to the other account under the ASP's signed record, after a record the ASP did not sign stopped it", async ({
 	page,
 	run,
@@ -147,16 +169,29 @@ test("sends part of a bridged label to the other account under the ASP's signed 
 	const unroute = await serveRecord(page, s, withChangedSignature(await latestRecord(s)))
 	await sendFromLabel()
 	await expect(dialog).toHaveAttribute("data-state", "failed", { timeout: WAIT.sent })
-	await expect(dialog).toContainText("was not signed for this bridge")
+	await expect(dialog).toContainText("did not pass the checks for this bridge")
 	expect(await asked(), "a record the ASP did not sign reaches no seal, consent or send in the wallet").toEqual(claimedOnly)
 	await unroute()
 	step("refused under a record the ASP did not sign")
 
 	// The refused dialog keeps its form, so the user's retry is a second Send from it, under the bot's live record.
-	await expect.poll(async () => holds(await latestRecord(s), note.label), { timeout: WAIT.listed, intervals: [5_000] }).toBe(true)
-	step("record holds the label")
+	// The bot signs a root before its post lands, and the page refuses one the registry does not hold yet.
+	let live = ""
+	const ready = async () => {
+		const text = await recordInPage(page, s)
+		if (!holds(text, note.label) || !(await current(s, text))) return false
+		live = text
+		return true
+	}
+	await expect.poll(ready, { timeout: WAIT.listed, intervals: [5_000] }).toBe(true)
+	step("record holds the label, and its root is posted")
+	// The page reads the record again at Send, and the bot may sign a new root in between: the record served is the one
+	// the poll read in the page with the registry's current root. A newer root posted before Send leaves it the prior,
+	// unless that post removes a label: then the page refuses it as unposted and the spec fails, never passes falsely.
+	const unrouteLive = await serveRecord(page, s, live)
 	await dialog.getByRole("button", { name: "Send", exact: true }).click()
 	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })
+	await unrouteLive()
 	step("screened send sent")
 	expect(await asked(), "the wallet built, approved and sent the transfer once").toEqual({
 		seals: claimedOnly.seals + 1,
@@ -170,7 +205,8 @@ test("sends part of a bridged label to the other account under the ASP's signed 
 	const s1 = await s1In(effect, s.manifest.bridge.token)
 	expect([s1.kind, s1.exitMessageHashes]).toEqual(["screened", []])
 	expect(s1Signer(s1)?.address).toBe((await signerAddress(httpSigner(front, { origin: run.appOrigin }))).toLowerCase())
-	// The wallet sends a sealed spend once: the same payload and S1 again are refused before they reach the node.
+	// The kit's wallet, not the page, refuses the same payload and S1 again before they reach the node: this drives its
+	// test-only `sendAgain`, so it holds whatever the page does. The page's one send is the count above.
 	const once = { sent: (await submitted(frame)).length, sendTx: await walletCalls(frame, "sendTx") }
 	expect(await inWallet(frame, "sendAgain")).toContain("SPEND_SEND_REFUSED")
 	expect({ sent: (await submitted(frame)).length, sendTx: await walletCalls(frame, "sendTx") }).toEqual({

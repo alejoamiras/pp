@@ -105,6 +105,8 @@ let rpc: string
 // An answer is a value, or a function of the call's params.
 const answers: Record<string, unknown> = {}
 const seen: string[] = []
+/** Each eth_getTransactionCount: the host it was sent to (the endpoint) and its block parameter, `hash` for a block hash. */
+const counts: string[] = []
 const ASSETS = toFunctionSelector("assets(address)")
 const BALANCE_OF = toFunctionSelector("balanceOf(address)")
 const ASSET_CONFIG = encodeAbiParameters(
@@ -112,8 +114,10 @@ const ASSET_CONFIG = encodeAbiParameters(
 	[true, 1n, 150n, maxUint256],
 )
 type Call = { id: number; method: string; params?: [{ data?: string }] }
-function answerCall({ id, method, params }: Call) {
+function answerCall({ id, method, params }: Call, host = "") {
 	seen.push(method)
+	const at = (params as unknown[] | undefined)?.[1]
+	if (method === "eth_getTransactionCount") counts.push(`${host.split(":")[0]} ${typeof at === "object" ? "hash" : at}`)
 	const answer = answers[method]
 	const call = params?.[0] as { to?: string; data?: string } | undefined
 	const result =
@@ -151,7 +155,8 @@ beforeAll(async () => {
 			// The Aztec node client sends a batch of one; viem sends single calls.
 			const call = JSON.parse(body) as Call | Call[]
 			res.setHeader("content-type", "application/json")
-			res.end(JSON.stringify(Array.isArray(call) ? call.map(answerCall) : answerCall(call)))
+			const host = req.headers.host ?? ""
+			res.end(JSON.stringify(Array.isArray(call) ? call.map((c) => answerCall(c, host)) : answerCall(call, host)))
 		})
 	})
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
@@ -433,10 +438,33 @@ describe("every key-reading CLI on a fork", () => {
 			])
 	}, 60_000)
 
-	it("fund refuses a second positional argument, so a limit typed without --max-top-ups is not dropped", async () => {
+	it("fund holds its plan to --max-top-ups, not the 0.8 ETH default, and refuses a limit above it or typed without the flag", async () => {
 		const home = scratchHome()
-		const r = await cli("fund", [deploymentFile(home, { pool: false }), "0.09", "--rehearse-fork", rpc], home)
-		expect([r.code, /refused: argv: fund takes the deployment file as its only positional argument$/m.test(r.out)]).toEqual([2, true])
+		// Every recipient empty and the deployer at 100 ETH: each role's whole need is a top-up.
+		answers.eth_getBalance = (p: unknown) => ((p as string[])[0]?.toLowerCase() === addr(2) ? "0x56bc75e2d63100000" : "0x0")
+		onTestFinished(() => {
+			answers.eth_getBalance = "0x56bc75e2d63100000"
+		})
+		const file = deploymentFile(home, { pool: false })
+		const [flagged, over, typed] = await Promise.all(
+			[["--quote", "--max-top-ups", "0.05"], ["--quote", "--max-top-ups", "0.81"], ["0.09"]].map((args) =>
+				cli("fund", [file, ...args, "--rehearse-fork", rpc], home),
+			),
+		)
+		expect(flagged?.code, flagged?.out).toBe(0)
+		expect(JSON.parse(flagged?.out.trim().split("\n").at(-1) ?? "{}"), flagged?.out).toMatchObject({
+			event: "funding-quote",
+			topUpLimit: "50000000000000000",
+			limits: expect.stringMatching(/^exceeded: .* over its 0\.05 ETH limit$/),
+		})
+		expect([
+			over?.code,
+			/refused: argv: --max-top-ups must be above 0 and at most 0\.8 ETH, not 0\.81$/m.test(over?.out ?? ""),
+		]).toEqual([2, true])
+		expect([
+			typed?.code,
+			/refused: argv: fund takes the deployment file as its only positional argument$/m.test(typed?.out ?? ""),
+		]).toEqual([2, true])
 	}, 60_000)
 
 	it("fund refuses a plan whose snapshot block misses a top-up that landed after it, before reading a key", async () => {
@@ -651,7 +679,7 @@ describe("an operator target", () => {
 				[
 					["deploy", [stack.file]],
 					["open", [full.file, "--factory", BRIDGE.factory]],
-					["canary", [full.file, "--min-sequence", "1", "--post", word(24)]],
+					["canary", [full.file, "--signer", "127.0.0.1:1", "--min-sequence", "1", "--post", word(24)]],
 				] as const
 			).map(async ([name, args]) => [name, await cli(name, [...args, ...full.mode], home)] as const),
 		)
@@ -671,6 +699,61 @@ describe("an operator target", () => {
 				r.code,
 				/refused: operator: target pool1 uses the operator's pool and ASP; this command serves the own pool/.test(r.out),
 			]).toEqual([2, true])
+	}, 60_000)
+})
+
+describe("canary", () => {
+	const RUN = ["--min-sequence", "1", "--post", word(24)]
+	const beforeKeyRead = (r: Run) => [r.code, r.out.includes("(after the key read)"), seen.filter((m) => m.startsWith("eth_send"))]
+
+	it("refuses --until with too little time left, or not a unix second, before it loads the file", async () => {
+		const home = scratchHome()
+		seen.length = 0
+		const full = pool1File(home, { stack: true, bridge: true })
+		const soon = String(Math.floor(Date.now() / 1000) + 60)
+		const runs = await Promise.all(
+			[soon, "tomorrow"].map((until) =>
+				cli("canary", [full.file, "--signer", "127.0.0.1:9", ...RUN, "--until", until, ...full.mode], home),
+			),
+		)
+		expect(runs.map((r) => [r.code, r.out.match(/refused: (until|argv): (\S+ \S+)/)?.slice(1), seen.length])).toEqual([
+			[2, ["until", "--until leaves"], 0],
+			[2, ["argv", "--until takes"], 0],
+		])
+	}, 60_000)
+
+	it("refuses a run without --signer before it loads the file", async () => {
+		const home = scratchHome()
+		seen.length = 0
+		const full = pool1File(home, { stack: true, bridge: true })
+		const r = await cli("canary", [full.file, ...RUN, ...full.mode], home)
+		expect([...beforeKeyRead(r), /^refused: argv: --signer takes 127\.0\.0\.1:<port>/m.test(r.out), seen], r.out).toEqual([
+			2,
+			false,
+			[],
+			true,
+			[],
+		])
+	}, 60_000)
+
+	// A run reads the operator's pool first, which the operator target's test holds; --settle reads none.
+	it("refuses a --settle against a generation that binds no enclave registry, before any key read", async () => {
+		const home = scratchHome()
+		answers.eth_chainId = "0x7a69"
+		answers[NODE_INFO] = nodeInfo({ ...POOL1.network, l1ChainId: 31337 })
+		onTestFinished(() => {
+			delete answers[NODE_INFO]
+			answers.eth_chainId = "0xaa36a7"
+		})
+		seen.length = 0
+		const full = pool1File(home, { stack: true, bridge: true })
+		const signer = ["--signer", "127.0.0.1:9"]
+		const r = await cli("canary", [full.file, ...signer, "--settle", word(24), ...full.mode], home)
+		expect(
+			[...beforeKeyRead(r), /refused: enclave: the stack manifest .* has no generation whose enclave registry to bind/.test(r.out)],
+			r.out,
+		).toEqual([2, false, [], true])
+		expect(existsSync(keyFilePath(home))).toBe(false)
 	}, 60_000)
 })
 
@@ -927,22 +1010,38 @@ describe("the keyed commands check the binary they run and the key file they ref
 			[short.code, /refused: gas: .*short of a replacement pause .* after this open's most of/.test(short.out)],
 			short.out,
 		).toEqual([2, true])
+		// The latest block is 16 and the finalized one 12, with a hash of its own.
+		const head = answers.eth_getBlockByNumber as object
 		Object.assign(answers, {
 			eth_getBalance: "0x56bc75e2d63100000",
 			eth_getTransactionCount: (p: unknown) => ((p as unknown[])[1] === "pending" ? "0x1" : "0x0"),
+			eth_getBlockByNumber: (p: unknown) =>
+				(p as unknown[])[0] === "finalized" ? { ...head, number: "0xc", hash: `0x${"c".repeat(64)}` } : { ...head, number: "0x10" },
 		})
 		onTestFinished(() => {
-			answers.eth_getTransactionCount = "0x0"
+			Object.assign(answers, { eth_getTransactionCount: "0x0", eth_getBlockByNumber: head })
 		})
 		// A send endpoint of its own is asked for the pending count too.
 		writeFileSync(path, JSON.stringify({ ...d, network: { ...d.network, l1SendRpc: rpc.replace("127.0.0.1", "localhost") } }))
 		seen.length = 0
+		counts.length = 0
 		const pending = await open()
 		expect(
 			[pending.code, /refused: gas: the guardian has 1 unmined transactions from nonce 0 at block 16/.test(pending.out)],
 			pending.out,
 		).toEqual([2, true])
-		expect(seen.filter((m) => m === "eth_getTransactionCount")).toHaveLength(3)
+		// The read endpoint at the checked block and at the finalized one's hash, and each endpoint pending.
+		expect(counts.sort()).toEqual(["127.0.0.1 0x10", "127.0.0.1 hash", "127.0.0.1 pending", "localhost pending"])
+		// Mined and pending at nonce 1, one transaction not final yet at the finalized block's hash.
+		answers.eth_getTransactionCount = (p: unknown) => (typeof (p as unknown[])[1] === "object" ? "0x0" : "0x1")
+		const notFinal = await open()
+		expect(
+			[
+				notFinal.code,
+				/refused: gas: the guardian's transactions from nonce 0 are not final at block 12; run open again/.test(notFinal.out),
+			],
+			notFinal.out,
+		).toEqual([2, true])
 		expect(seen.filter((m) => m.startsWith("eth_send"))).toEqual([])
 	}, 60_000)
 

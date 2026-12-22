@@ -62,6 +62,9 @@ export type AppCode =
 	| "SENDER_NO_ETH"
 	| "WALLET_CANNOT_SEND"
 	| "REGISTRATION_REPLACED"
+	| "REGISTRATION_UNREAD"
+	| "REGISTRATION_STALLED"
+	| "CLAIMABLE_UNREAD"
 	| "NOT_SENT"
 	| "PAGE_LOAD_FAILED"
 	| "PROVING_FILES_FAILED"
@@ -111,8 +114,11 @@ export type CollectCode = "COLLECT_REFUSED" | "COLLECT_ALL_REFUSED" | "COLLECT_U
 
 /**
  * Why the ASP's signed record could not vouch for a private send, so nothing was sent: none could be read, it is too
- * old, it does not fit the chain, it was not signed for this bridge, or it leaves the label out, which the posted allow
- * list explains (not on it either, on it already, or unreadable).
+ * old, it does not fit the chain, it did not pass the checks for this bridge (a key, binding or lists not the
+ * bridge's or the record's own, or a window the page's margin fills), or it leaves the label out, which the posted
+ * allow list and both records' Ethereum blocks explain (not on the list, on it only in a post older than the record,
+ * on it in a post the record is behind, or the posted list unreadable), or the wallet leaves out a label the page's own
+ * check found on the same record.
  */
 export type AspRecordCode =
 	| "ASP_RECORD_MISSING"
@@ -122,6 +128,7 @@ export type AspRecordCode =
 	| "ASP_LABEL_UNLISTED"
 	| "ASP_LABEL_BEHIND"
 	| "ASP_LABEL_UNCHECKED"
+	| "WALLET_LABEL_REFUSED"
 
 /** The page's code for the wallet's refusal `r` of a spend. */
 export const spendRefusalCode = (r: SpendWalletRefusal): SpendCode => (r === "DEPLOYMENT_MISMATCH" ? "WALLET_DEPLOYMENT_MISMATCH" : r)
@@ -216,13 +223,15 @@ const ASP_RECORD_SENTENCES: Record<AspRecordCode, (f: AspRecordFacts) => string>
 	ASP_RECORD_UNFIT: () =>
 		"The signed allow list the server sent does not fit the chain right now, so it was not used. Nothing was sent. Try again in a few minutes.",
 	ASP_RECORD_UNTRUSTED: () =>
-		"The signed allow list the server sent was not signed for this bridge, so it was not used. Nothing was sent. Report this to the bridge's operators.",
+		"The signed allow list the server sent did not pass the checks for this bridge, so it was not used. Nothing was sent. Report this to the bridge's operators.",
 	ASP_LABEL_UNLISTED: (f) =>
 		`${labelOr(f, (l) => `Label ${l} is`, "This label is")} not on the allow list, so the enclave will not approve a private send from it. Nothing was sent, and your notes stay as they are. You can still leave to Ethereum with this label's notes.`,
 	ASP_LABEL_BEHIND: (f) =>
 		`The signed allow list the server sent is older than the posted one and does not include ${labelOr(f, (l) => `label ${l}`, "this label")} yet. Nothing was sent. Try again in a few minutes.`,
 	ASP_LABEL_UNCHECKED: (f) =>
 		`The signed allow list the server sent does not include ${labelOr(f, (l) => `label ${l}`, "this label")}, and the posted allow list could not be read to tell whether it should. Nothing was sent. Try again in a few minutes.`,
+	WALLET_LABEL_REFUSED: (f) =>
+		`Your wallet and this page disagree about ${labelOr(f, (l) => `label ${l}`, "this label")}: the page found it on the signed allow list, your wallet did not. Nothing was sent. Try again in a few minutes; Leave to Ethereum still works.`,
 }
 
 /** An `AspRecordCode`'s sentence with what the page knows of the record and the label; without facts, as `messageOf`. */
@@ -233,8 +242,7 @@ const isAspRecordCode = (code: UiCode): code is AspRecordCode => Object.hasOwn(A
 /** Why the wallet built and sealed no spend: `WALLET_REFUSAL_MESSAGES`, then the build's own refusals. */
 export const SPEND_REFUSAL_MESSAGES: Record<SpendWalletRefusal, string> = {
 	...WALLET_REFUSAL_MESSAGES,
-	SPEND_NOT_BUILT:
-		"Your wallet could not build the enclave's request from the notes it holds, so nothing was sent. Refresh your balances, then try again.",
+	SPEND_NOT_BUILT: "Your wallet could not build the enclave's request, so nothing was sent. Refresh your balances, then try again.",
 	SIMULATION_FAILED: "Your wallet found that this transaction would fail, so nothing was sent. Refresh your balances, then try again.",
 	SPEND_BUSY: "Your wallet is still building other requests for the enclave, so nothing was sent. Try again in a moment.",
 	ASP_RECORD_STALE: ASP_RECORD_SENTENCES.ASP_RECORD_STALE({}),
@@ -317,6 +325,7 @@ const MESSAGES: Record<UiCode, string> = {
 	ASP_RECORD_MISSING: ASP_RECORD_SENTENCES.ASP_RECORD_MISSING({}),
 	ASP_LABEL_BEHIND: ASP_RECORD_SENTENCES.ASP_LABEL_BEHIND({}),
 	ASP_LABEL_UNCHECKED: ASP_RECORD_SENTENCES.ASP_LABEL_UNCHECKED({}),
+	WALLET_LABEL_REFUSED: ASP_RECORD_SENTENCES.WALLET_LABEL_REFUSED({}),
 	EXITS_UNAVAILABLE:
 		"Withdrawing to Ethereum, ragequit included, isn't available on this page, and nothing was sent. Your funds stay in your Aztec wallet, and this page can't move them back to Ethereum.",
 	REQUESTS_UNPAYABLE:
@@ -395,6 +404,12 @@ const MESSAGES: Record<UiCode, string> = {
 		"Your Ethereum wallet cannot send this transaction, so nothing was sent. Switch to an account in it that can send, or make another wallet your browser's Ethereum wallet and reload this page, then collect again: the money still goes to the same address. If the exit is not listed after the reload, look up its payee on Exits.",
 	REGISTRATION_REPLACED:
 		"Your wallet replaced the registration with another transaction, so the key this step sets is still unset. Register again when you are ready.",
+	REGISTRATION_UNREAD:
+		"This registration sent a call that reverted on Ethereum, or that your wallet replaced with another transaction, and the page could not then read what the keystore still needs. The transaction below mined. Check again reads Ethereum again, from its block on, and sends nothing.",
+	REGISTRATION_STALLED:
+		"This registration sent two calls, and the keystore still asks for another, so the page stopped before sending a third. Check again reads Ethereum again, from the last one's block on, and sends nothing.",
+	CLAIMABLE_UNREAD:
+		"Your bridge was sent on Ethereum, but the page could not read whether it can be claimed yet, and it sent nothing more. In a minute, Check again reads it again and sends nothing.",
 	NOT_SENT:
 		"Something failed before the transaction reached your wallet, so nothing was sent. Try again; if it fails the same way, reload the page.",
 	PAGE_LOAD_FAILED: "A part of this page failed to load. Reload the page.",

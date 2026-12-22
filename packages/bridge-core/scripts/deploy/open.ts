@@ -12,13 +12,18 @@ import { computeInitializationHashFromEncodedArgs } from "@aztec-labs/stdlib/con
 import {
 	type Account,
 	type Address,
+	bytesToHex,
 	type Chain,
+	concat,
 	encodeFunctionData,
 	getContractAddress,
 	type Hash,
 	type Hex,
+	hexToBigInt,
 	keccak256,
+	numberToHex,
 	type PublicClient,
+	size,
 	type TransactionReceipt,
 	type WalletClient,
 } from "viem"
@@ -288,7 +293,10 @@ export type GuardianWallet = Pick<WalletClient, "prepareTransactionRequest" | "s
 }
 
 export type GuardianL1 = OpenL1 &
-	Pick<PublicClient, "waitForTransactionReceipt" | "getTransactionReceipt" | "getTransactionCount" | "estimateFeesPerGas" | "estimateGas">
+	Pick<
+		PublicClient,
+		"waitForTransactionReceipt" | "getTransactionReceipt" | "getTransactionCount" | "estimateFeesPerGas" | "estimateGas" | "call"
+	>
 
 /**
  * Called with the signed transaction's hash and nonce before it is broadcast, so a lost response still names it,
@@ -320,6 +328,9 @@ function feesOf(est: Fees, factor: bigint, pending?: Fees): Fees {
 	}
 }
 
+/** A pause's fresh calldata suffix: at most 256 more gas, 16 per nonzero byte. */
+const PAUSE_SALT_BYTES = 16
+
 async function signEntriesPaused(
 	l1: GuardianL1,
 	guardian: GuardianWallet,
@@ -335,7 +346,10 @@ async function signEntriesPaused(
 		minGas?: bigint
 	},
 ): Promise<Signed> {
-	const data = encodeFunctionData({ abi: PORTAL_FACTORY_ABI, functionName: "setEntriesPaused", args: [paused] })
+	const call = encodeFunctionData({ abi: PORTAL_FACTORY_ABI, functionName: "setEntriesPaused", args: [paused] })
+	// A pause carries 16 fresh bytes after its argument, which the contract's decoder ignores: no two signatures are the
+	// same bytes, so a receipt found by a pause's hash is that signature's own, never an earlier run's at the same nonce.
+	const data = paused ? concat([call, bytesToHex(crypto.getRandomValues(new Uint8Array(PAUSE_SALT_BYTES)))]) : call
 	const priced = o.caps ?? (o.feeFactor ? feesOf(await l1.estimateFeesPerGas(), o.feeFactor, o.outbid) : undefined)
 	// viem estimates a missing gas limit with the request's fee fields, which a geth node checks against the latest
 	// block's base fee and the sender's balance; estimated without them, a pause the base fee outran still reaches
@@ -537,7 +551,7 @@ function conflictWords(e: unknown): string | undefined {
 	return undefined
 }
 
-type Sent = { hash: Hash; nonce: number; taken?: true }
+type Sent = { hash: Hash; nonce: number; serialized: Hex; taken?: true }
 
 /** `e`'s class name when it is a plain identifier, else "Error": never text an endpoint could have put there. */
 function nameOf(e: unknown): string {
@@ -566,15 +580,20 @@ async function sendPause(
 	o: PauseOptions,
 	nonce: number | undefined,
 	replace: PendingTx | undefined,
-	resend: boolean,
+	run: Run,
 ): Promise<Sent> {
 	const address = guardian.account.address
 	const chosen =
 		nonce ??
 		Math.max(
+			run.floor,
 			await l1.getTransactionCount({ address, blockTag: "latest" }),
 			await l1.getTransactionCount({ address, blockTag: "pending" }),
 		)
+	// A nonce this run signed before, whatever came of it: those bytes again, never a second signature there. A reorg
+	// that freed it lets them land; counts that only lag see them refused, or find their own receipt again.
+	const before = run.signed.get(chosen)
+	if (before) return broadcast(guardian, { hash: before.hash, nonce: before.nonce, serialized: before.serialized })
 	if (replace) {
 		same("replace.from", replace.from, address)
 		same("replace.nonce", replace.nonce, chosen)
@@ -585,13 +604,27 @@ async function sendPause(
 		...(replace ? { outbid: replace } : {}),
 		...(o.beforeSign ? { beforeSign: o.beforeSign } : {}),
 		...(o.minGas === undefined ? {} : { minGas: o.minGas }),
-		resend,
+		resend: run.signed.size > 0,
 	})
-	const { serialized: _, ...fields } = signed
+	const { serialized, ...fields } = signed
 	o.onSigned?.(fields)
-	const sent = { hash: signed.hash, nonce: signed.nonce }
+	const sent = { hash: signed.hash, nonce: signed.nonce, serialized }
+	run.signed.set(sent.nonce, sent)
+	return broadcast(guardian, sent)
+}
+
+/** What one {@link pauseEntries} run keeps between its sends. */
+type Run = {
+	/** Each nonce the run signed, with its bytes. */
+	signed: Map<number, Sent>
+	/** The least nonce a send may take: one above a pause whose block the finalized history held before a reopen. */
+	floor: number
+}
+
+/** Sends `sent`'s bytes: `taken` when another transaction already took its nonce. */
+async function broadcast(guardian: GuardianWallet, sent: Sent): Promise<Sent> {
 	try {
-		await guardian.sendRawTransaction({ serializedTransaction: signed.serialized })
+		await guardian.sendRawTransaction({ serializedTransaction: sent.serialized })
 		return sent
 	} catch (e) {
 		const text = conflictWords(e) ?? errorText(e)
@@ -601,7 +634,7 @@ async function sendPause(
 		if (/replacement (?:transaction )?underpriced|replacement fee too low/i.test(text))
 			throw new PauseError(
 				"PAUSE_NONCE_OCCUPIED",
-				signed.nonce,
+				sent.nonce,
 				"a pending transaction holds this nonce: wait for it, or replace it by its hash (an open's is in its log)",
 			)
 		throw unconfirmed(sent, "was signed and its broadcast failed", e)
@@ -669,9 +702,35 @@ async function awaitPause(
 }
 
 /**
- * "reopened" when entries are open at the pause's own block, or, once that block is canonical under a
- * finalized header, at that header's hash or a fresh head's, as an open queued behind a nonce gap the
- * pause filled leaves them; else "paused".
+ * Init code whose creation result is one word, 1 when BLOCKHASH(`n`) is `hash`, else 0: run at a header's hash, it
+ * asks whether that header's history holds `hash` at height `n`. It returns the word, never the hash, since a
+ * creation result opening with 0xef is refused.
+ */
+const holdsCode = (n: bigint, hash: Hash): Hex => concat(["0x7f", hash, "0x67", numberToHex(n, { size: 8 }), "0x401460005260206000f3"])
+
+/**
+ * Whether `finalized`'s history holds the receipt's block; at the header's own height, where BLOCKHASH answers 0, by
+ * comparing hashes. BLOCKHASH reaches 256 blocks below the header, 51 minutes at 12 s: more than the default receipt
+ * and finality waits (10 and 30 minutes) put between the pause's block and the header. Beyond it the answer is 0,
+ * which reads as reorged out: a failure, never a pause.
+ */
+async function inFinalized(l1: GuardianL1, finalized: Head, receipt: TransactionReceipt): Promise<boolean> {
+	if (receipt.blockNumber === finalized.number) return receipt.blockHash === finalized.hash
+	const { data } = await l1.call({
+		data: holdsCode(receipt.blockNumber, receipt.blockHash),
+		blockHash: finalized.hash,
+		requireCanonical: true,
+	})
+	const word = data !== undefined && size(data) === 32 ? hexToBigInt(data) : undefined
+	if (word !== 0n && word !== 1n) throw new Error("the ancestry check answered neither 0 nor 1")
+	return word === 1n
+}
+
+/**
+ * "reopened" when entries are open at the pause's own block; "superseded" when, once a finalized header's history
+ * holds that block, they are open at that header's hash or a fresh head's, as an open queued behind a nonce gap the
+ * pause filled leaves them, its nonce then spent for good; else "paused".
+ * @throws PauseError `PAUSE_UNCONFIRMED` when the finalized header's history does not hold the pause's block.
  */
 async function confirmFinal(
 	l1: GuardianL1,
@@ -680,7 +739,7 @@ async function confirmFinal(
 	sent: Sent,
 	timing: ClientTiming,
 	waits: PauseWaits,
-): Promise<"paused" | "reopened"> {
+): Promise<Confirmed> {
 	// An open queued right behind the pause can run after it in the same block.
 	if (!(await pausedAt(l1, factory, receipt.blockHash))) return "reopened"
 	const deadline = Date.now() + waits.finalityMs
@@ -696,15 +755,15 @@ async function confirmFinal(
 		await sleep(timing.pollingIntervalMs)
 		finalized = await l1.getBlock({ blockTag: "finalized" })
 	}
-	if ((await l1.getBlock({ blockNumber: receipt.blockNumber })).hash !== receipt.blockHash)
+	if (!(await inFinalized(l1, finalized, receipt)))
 		throw new PauseError(
 			"PAUSE_UNCONFIRMED",
 			sent.nonce,
-			`the pause's block ${receipt.blockNumber} was reorged out`,
+			`the pause's block ${receipt.blockNumber} is not in finalized block ${finalized.number}'s history`,
 			sent.hash,
 			"mined; its block was reorged out",
 		)
-	if (!(await pausedAt(l1, factory, finalized.hash))) return "reopened"
+	if (!(await pausedAt(l1, factory, finalized.hash))) return "superseded"
 	const head = await headAtLeast(
 		l1,
 		finalized.number,
@@ -719,8 +778,10 @@ async function confirmFinal(
 			sent.hash,
 			"final; the endpoint's head stayed below its finalized block",
 		)
-	return (await pausedAt(l1, factory, head.hash)) ? "paused" : "reopened"
+	return (await pausedAt(l1, factory, head.hash)) ? "paused" : "superseded"
 }
+
+type Confirmed = "paused" | "reopened" | "superseded"
 
 /** A head at or above `floor` by `deadline`: a lagging backend's older head can predate an open that already mined. */
 async function headAtLeast(l1: OpenL1, floor: bigint, deadline: number, timing: ClientTiming): Promise<Head | undefined> {
@@ -766,7 +827,7 @@ async function confirmed(
 	sent: Sent,
 	timing: ClientTiming,
 	waits: PauseWaits,
-): Promise<"paused" | "reopened"> {
+): Promise<Confirmed> {
 	if (receipt.status !== "success")
 		throw new PauseError(
 			"PAUSE_UNCONFIRMED",
@@ -786,12 +847,14 @@ async function confirmed(
 /**
  * Always writes `setEntriesPaused(true)` (idempotent on chain), at `o.nonce` if given, else at the
  * higher of the guardian's mined and pending nonce, so it mines after any open still in flight. Sends
- * again at a fresh nonce, at most {@link PAUSE_SENDS} sends in all, when another transaction takes its
- * nonce or entries are open again once its pause is final. Done only when its receipt succeeded, the
- * receipt's block is canonical under a finalized header with entries paused at its hash, and a fresh
- * head after that still has them paused. Needs only L1; never runs
- * {@link checkBeforeOpen}. No automatic fee replacement: the owner's manual branches are `o.nonce`
- * and `o.replace`, which must name the guardian's transaction at `o.nonce`.
+ * again, at most {@link PAUSE_SENDS} sends in all, when another transaction takes its nonce or entries are open
+ * again: at the counts' nonce, but above that of a pause whose block the finalized history held before entries
+ * reopened. A nonce the run signed before gets those bytes again, whatever came of them, so it never signs twice at
+ * one nonce; every signature carries fresh bytes (see {@link PAUSE_SALT_BYTES}), so a receipt found by a hash is that
+ * signature's own. Done only when its receipt succeeded, a finalized header's history holds the receipt's block, and
+ * entries are paused at that header and at a fresh head after it. Needs only L1; never runs {@link checkBeforeOpen}.
+ * No automatic fee replacement: the owner's manual branches are `o.nonce` and `o.replace`, which must name the
+ * guardian's transaction at `o.nonce`.
  * @returns `wasPaused` is the read before sending, which an open still pending then does not show.
  * @throws PauseError naming what the owner acts on; `PAUSE_UNCONFIRMED` after the last send names its nonce.
  */
@@ -806,31 +869,32 @@ export async function pauseEntries(
 	const wasPaused = await pausedAt(f.l1, f.factory)
 	let nonce = o.nonce
 	let last: Last | undefined
+	const run: Run = { signed: new Map(), floor: 0 }
 	for (let send = 0; send < PAUSE_SENDS; send++) {
 		if (send > 0) await sleep(timing.pollingIntervalMs)
-		// Only the first send replaces: a resend goes to a fresh nonce, where nothing of ours is pending.
-		const sent = await sendPause(f.l1, guardian, f.factory, o, nonce, send === 0 ? o.replace : undefined, send > 0).catch(
-			(e: unknown) => {
-				if (!last || e instanceof PauseError) throw e
-				// A refusal is the caller's own words, which name what to change; any other failure only its class.
-				throw afterLast(
-					last,
-					e instanceof PauseRefusedError
-						? `the next send was refused: ${e.message}`
-						: `preparing the next send failed (${nameOf(e)})`,
-				)
-			},
-		)
+		// Only the first send replaces: a later one is a nonce's own bytes again or a new pause at the counts' nonce.
+		const sent = await sendPause(f.l1, guardian, f.factory, o, nonce, send === 0 ? o.replace : undefined, run).catch((e: unknown) => {
+			if (!last || e instanceof PauseError) throw e
+			// A refusal is the caller's own words, which name what to change; any other failure only its class.
+			throw afterLast(
+				last,
+				e instanceof PauseRefusedError
+					? `the next send was refused: ${e.message}`
+					: `preparing the next send failed (${nameOf(e)})`,
+			)
+		})
 		const landed = await landing(f.l1, guardian.account.address, sent, timing, waits)
 		const outcome = landed === "taken" ? landed : await confirmed(f.l1, f.factory, landed, sent, timing, waits)
 		if (outcome === "paused") return { hash: sent.hash, nonce: sent.nonce, wasPaused }
+		// Its nonce is spent for good: a send back there would find its old receipt, and a stale head could read paused.
+		if (outcome === "superseded") run.floor = Math.max(run.floor, sent.nonce + 1)
 		last = { ...sent, outcome }
 		nonce = undefined
 	}
 	throw afterLast(last as Last, `after ${PAUSE_SENDS} sends`)
 }
 
-type Last = Sent & { outcome: "taken" | "reopened" }
+type Last = Sent & { outcome: "taken" | "reopened" | "superseded" }
 
 /** PAUSE_UNCONFIRMED naming the last send and why it did not hold, then `then`. */
 function afterLast(last: Last, then: string): PauseError {

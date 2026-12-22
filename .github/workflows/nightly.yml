@@ -441,6 +441,9 @@ jobs:
               - 'packages/bridge-core/src/**'
               - 'packages/labelled-token/package.json'
               - 'packages/labelled-token/src/**'
+              # rehearse loads one part on demand, but the gating walk follows every part's imports: stack's births step loads the stub token's stage and artifact.
+              - 'packages/labelled-token/test/net/**'
+              - 'contracts/bridge/aztec/bridge_stub/target/**'
               - 'packages/pool-client/test/support/**'
               - 'packages/pp-env/package.json'
               - 'packages/pp-env/src/**'
@@ -526,6 +529,22 @@ jobs:
               - 'packages/tee-policy/fixtures/**'
               - 'scripts/shard-plan.ts'
               - *unit
+            policy-recordings:
+              - *base
+              - *stack
+              - *aztec
+              - *foundry
+              - *pool
+              - *libs
+              - 'packages/bridge-core/**'
+              - 'contracts/bridge/evm/scripts/install-libs.sh'
+              - 'packages/bridge-core/scripts/gen-remappings.ts'
+              - 'contracts/bridge/evm/**'
+              - 'packages/pool-client/test/support/**'
+              - 'packages/pp-env/src/**'
+              - 'packages/tee-policy/fixtures/**'
+              - 'scripts/shard-plan.ts'
+              - *unit
             testnet-pause-rehearsal:
               - *base
               - 'enclave/measurements.json'
@@ -545,6 +564,9 @@ jobs:
               - 'packages/bridge-core/src/**'
               - 'packages/labelled-token/package.json'
               - 'packages/labelled-token/src/**'
+              # rehearse loads one part on demand, but the gating walk follows every part's imports: stack's births step loads the stub token's stage and artifact.
+              - 'packages/labelled-token/test/net/**'
+              - 'contracts/bridge/aztec/bridge_stub/target/**'
               - 'packages/pool-client/test/support/**'
               - 'packages/pp-env/package.json'
               - 'packages/pp-env/src/**'
@@ -572,6 +594,9 @@ jobs:
               - 'packages/bridge-core/src/**'
               - 'packages/labelled-token/package.json'
               - 'packages/labelled-token/src/**'
+              # rehearse loads one part on demand, but the gating walk follows every part's imports: stack's births step loads the stub token's stage and artifact.
+              - 'packages/labelled-token/test/net/**'
+              - 'contracts/bridge/aztec/bridge_stub/target/**'
               - 'packages/pool-client/test/support/**'
               - 'packages/pp-env/package.json'
               - 'packages/pp-env/src/**'

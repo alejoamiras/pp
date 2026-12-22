@@ -7,7 +7,7 @@ import type { ExitCosigner, StackManifest } from "@pp/bridge-core"
 import type { SignerTransport } from "@pp/bridge-core/policy-signer"
 import { DEV_ENCLAVE_KEY, LocalEnclave } from "@pp/tee-signer"
 
-/** In every local-stack bundle and in no other: the bundle check's positive control. */
+/** In every local-stack bundle that names no enclave signer, and in no other: the bundle check's positive control. */
 export const EXIT_COSIGNER_SENTINEL = "pp-exit-cosigner:local-stack-only"
 
 const LOOPBACK: ReadonlySet<string> = new Set(["127.0.0.1", "localhost"])

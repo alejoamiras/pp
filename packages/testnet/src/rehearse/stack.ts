@@ -3,9 +3,10 @@
  * `verify-deployment` (and `--opened` refused while paused), `bot` stopped and restarted,
  * `verify-deployment --bot`, `open`, `verify-deployment` refused and `--opened --bot` passing on the
  * opened entries. Then a second generation on the same target, as a redeploy runs it: its own file,
- * `deploy` and `verify-deployment` while the first bot runs, its bot beside that one, `open`, the canary
- * with its shield up to its settle ({@link settleChecks}), and `pause` of the first generation alone. Each
- * `deploy` binds the stack's own enclave registry. All through the real CLIs with
+ * `deploy` and `verify-deployment` while the first bot runs, its bot beside that one, `open`, a stand-in
+ * enclave registered on the registry its portal takes ({@link standIn}), the canary signing with it through
+ * each co-signed settle ({@link settleChecks}), and `pause` of the first generation alone. Each `deploy`
+ * binds the stack's own enclave registry. All through the real CLIs with
  * `--rehearse` and anvil's well-known keys, never the key file; then each generation's gas against the
  * budgets. The bots and the canary reach the stack's ASP through a recording front, and the run lists
  * every request each made.
@@ -15,16 +16,12 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
-import { SetPublicAuthwitContractInteraction } from "@aztec-labs/aztec.js/authorization"
-import { SponsoredFeePaymentMethod } from "@aztec-labs/aztec.js/fee"
-import { Fr } from "@aztec-labs/aztec.js/fields"
 import { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
-import { TxHash, TxStatus } from "@aztec-labs/aztec.js/tx"
+import { TxHash } from "@aztec-labs/aztec.js/tx"
 import { getFeeJuiceBalance } from "@aztec-labs/aztec.js/utils"
 import { isBotUserAgent } from "@pp/asp-bot/standalone"
-import { parseStackManifest, sponsoredFpcAddress } from "@pp/bridge-core"
-import { account, device } from "@pp/bridge-core/account"
-import { LOCAL_ASP, LOCAL_ASP_KEY, withBlockHeartbeat } from "@pp/bridge-core/sandbox"
+import { parseStackManifest } from "@pp/bridge-core"
+import { LOCAL_ASP, LOCAL_ASP_KEY } from "@pp/bridge-core/sandbox"
 import { claimPort, releaseNamed } from "@pp/run-isolation/ports"
 import { CleanupStack, killGroup, type OwnedChild } from "@pp/run-isolation/process"
 import { createPublicClient, type Hex, http, parseAbi, toHex } from "viem"
@@ -34,12 +31,15 @@ import { ASP_SIGNER_KEY, generateKey, KEY_NAMES } from "../keyfile"
 import { LOCAL } from "../network"
 import { parseDeployment, type TestnetDeployment } from "../schema"
 import { aspLines, type Mark } from "./asp-log"
+import { birthsRehearsal } from "./births"
 import { addGas, budgetCheck, gasBySender } from "./gas"
+import { withL2Blocks } from "./l2-blocks"
 import { type Recorded, type Recorder, startRecorder } from "./recorder"
 import { type Event, startCli, untilEvent } from "./runner"
 import { assertNoKeyIn, expectedOf, loadScratch, must, promote, refuses, type Scratch, writeScratch } from "./scratch"
-import { burnsOf, canaryToEnd, expectAll, settleChecks } from "./settles"
-import { CANARY_STEP, STACK_STEPS, stepsOf } from "./steps"
+import { burnsOf, canaryToEnd, expectAll, fullRunChecks, settleChecks } from "./settles"
+import { signerFlag, type StandIn, standIn } from "./stand-in"
+import { STACK_STEPS, stepsOf } from "./steps"
 
 const OWN = fileURLToPath(new URL("../../deployments/testnet-own.json", import.meta.url))
 const ANVIL_MNEMONIC = "test test test test test test test test test test test junk"
@@ -48,7 +48,7 @@ const ANVIL_MNEMONIC = "test test test test test test test test test test test j
  * 13, the stack's seeded user with two approved 100-unit notes, is the canary owner; 14 deployed the
  * stack's pool and holds its postman role, so `expected` names it for both and nothing here signs with it.
  * The demo accounts are named here, never signed with: 5 and 6, which neither the stack nor the suites
- * that share its anvil (9 to 12) use.
+ * that share its anvil (9 to 12) use. 7, no role's key, sends the stand-in enclaves' registrations.
  */
 type L1KeyName = Extract<(typeof KEY_NAMES)[number], { kind: "l1" }>["name"]
 const L1_INDEX: Record<L1KeyName, number> = {
@@ -65,8 +65,17 @@ const PERMISSIONED_ABI = parseAbi(["function ACCESS_ROUTER() view returns (addre
 export const AMOUNTS = { debit: 100n, note: 100n, bridge: 10n, shield: 2n }
 const BOT_READY_MS = 15 * 60_000
 
-/** What the canary's report records of the one-transaction claim, the spend windows left and the parities. */
-export type CanarySummary = { oneTx: boolean; windowLeftSec: string[]; parity: boolean }
+/** The enclave the canary signed with, what its settles paid the owner, and each settle's replay revert. */
+/** The canary's signer and settles, and its report's timings: each step's and wait's, and each send's proving, inclusion and checkpoint. */
+export type CanarySummary = {
+	signer: string
+	settled: number
+	balanceDelta: string
+	replays: string[]
+	steps: Record<string, number>
+	waits: Record<string, number>
+	sends: Record<string, unknown>[]
+}
 
 type RoleGas = Partial<Record<FundedRole, bigint>>
 
@@ -79,6 +88,8 @@ export type StackResult = {
 	canary: CanarySummary
 	/** How many requests the canary itself sent through the ASP front. */
 	canaryAsp: number
+	/** Two shields and a request payment on a stub token, as the watch's readers count them. */
+	births: string
 	steps: string[]
 }
 
@@ -219,18 +230,18 @@ async function openedWithBot(s: Scratch): Promise<void> {
 }
 
 /**
- * `verify-deployment --opened --bot` once the canary's births are approved: open entries, and a list watch
- * that counts, through the live log readers, at least one shield and one request payment and one of
- * either per birth, so a reader that finds nothing fails here.
+ * `verify-deployment --opened --bot` after the canary: open entries, and a list watch that reads both birth histories
+ * whole through the live log readers, one shield or request payment per birth. The canary makes no birth, so a reader
+ * that finds nothing passes here.
  */
-async function openedWithBirths(s: Scratch): Promise<void> {
+async function openedWithLists(s: Scratch): Promise<void> {
 	const opened = await must(s, "verify-deployment", [s.file, "--opened", "--bot"])
 	const bridge = opened.find((e) => e.event === "bridge")
 	const lists = opened.find((e) => e.event === "bot-lists")
 	const [births, shields, payments] = [lists?.birthSize, lists?.shields, lists?.payments].map((v) =>
 		/^\d+$/.test(String(v)) ? BigInt(String(v)) : -1n,
 	) as [bigint, bigint, bigint]
-	const counted = births >= 2n && shields >= 1n && payments >= 1n && shields + payments >= births
+	const counted = births >= 0n && shields >= 0n && payments >= 0n && shields + payments >= births
 	if (bridge?.paused !== false || !counted)
 		throw new Error(
 			`verify-deployment --opened --bot reported ${JSON.stringify(opened)}, not open entries with each birth's shield or payment counted`,
@@ -243,27 +254,6 @@ export async function deployBridge(s: Scratch): Promise<`0x${string}`> {
 	await must(s, "verify-deployment", [s.file])
 	await refuses(s, "verify-deployment", [s.file, "--opened"], /failed: entries: paused/)
 	return loadScratch(s).bridge?.factory as `0x${string}`
-}
-
-/**
- * Runs `fn` while the L2 deployer sends a no-op every two seconds: this network builds a block only when a
- * transaction arrives, and an L1→L2 message enters the tree only with a block.
- */
-async function withL2Blocks<T>(s: Scratch, l2Secret: Hex, fn: () => Promise<T>): Promise<T> {
-	const d = loadScratch(s)
-	if (!d.bridge) throw new Error("the scratch file has no bridge to open a device on")
-	const dev = await device({ aztecNode: d.network.aztecNode, bridge: d.bridge }, { sandboxKeysOnly: false })
-	try {
-		const from = (await account(dev, l2Secret)).address
-		const fee = { paymentMethod: new SponsoredFeePaymentMethod(await sponsoredFpcAddress()) }
-		const forceBlock = async () => {
-			const revoke = await SetPublicAuthwitContractInteraction.create(dev.wallet as never, from, Fr.random(), false)
-			return revoke.send({ from, fee, wait: { waitForStatus: TxStatus.PROPOSED } } as never)
-		}
-		return await withBlockHeartbeat({ forceBlock } as never, fn)
-	} finally {
-		await dev.stop()
-	}
 }
 
 const SPONSOR_MINTS = 2
@@ -391,22 +381,30 @@ async function fundSponsor(s: Scratch, l2Secret: Hex, previous: string[]): Promi
 	if ((await nonce()) !== sent) throw new Error("the rerun after a landed claim sent from the L1 deployer")
 }
 
-type ReportCheck = { windowLeftSec: string; poolRootParity: boolean; rootTimeParity: boolean }
-
 /**
- * The canary must run every step to its settle and end as {@link settleChecks} holds it; its report stays in its run
- * dir for a failure. A passing part's run dir is deleted with the rest, so its summary is logged here and returned.
+ * The canary must run every step to its settle with `signer` and end as {@link settleChecks} holds it: each burn's S1
+ * and co-signature the stand-in's. Its report stays in its run dir for a failure. A passing part's run dir is deleted
+ * with the rest, so its summary is logged here and returned.
  */
-async function canary(s: Scratch, post: Event): Promise<CanarySummary> {
-	const run = await canaryToEnd(s, [s.file, "--min-sequence", String(post.sequence), "--post", String(post.txHash)])
-	expectAll("the canary", settleChecks(run, burnsOf(run.report)), run.report)
-	const { oneTx, checks } = run.report as { oneTx: boolean; checks: ReportCheck[] }
+async function canary(s: Scratch, post: Event, signer: StandIn): Promise<CanarySummary> {
+	// `--until` two hours out: the wiring of a host's deadline runs, and no wait or burn here comes near it.
+	const until = String(Math.floor(Date.now() / 1000) + 2 * 60 * 60)
+	const args = [s.file, ...signerFlag(signer), "--until", until, "--min-sequence", String(post.sequence), "--post", String(post.txHash)]
+	const run = await canaryToEnd(s, args)
+	const bridged = AMOUNTS.bridge
+	const expected = { burns: burnsOf(run.report), total: bridged, s1Signer: signer.address, cosigner: signer.address }
+	expectAll("the canary", { ...settleChecks(run, expected), ...fullRunChecks(run, bridged) }, run.report)
+	const settles = run.report.settles as { replay?: unknown }[]
 	const summary = {
-		oneTx,
-		windowLeftSec: checks.map((c) => c.windowLeftSec),
-		parity: checks.length > 0 && checks.every((c) => c.poolRootParity && c.rootTimeParity),
+		signer: signer.address,
+		settled: settles.length,
+		balanceDelta: String(run.report.balanceDelta),
+		replays: settles.map((t) => String(t.replay)),
+		steps: (run.report.steps ?? {}) as Record<string, number>,
+		waits: (run.report.waits ?? {}) as Record<string, number>,
+		sends: (run.report.sends ?? []) as Record<string, unknown>[],
 	}
-	s.log(`[stack] canary oneTx ${oneTx}, windows left ${summary.windowLeftSec.join(" ")} s, parity ${summary.parity}`)
+	s.log(`[stack] canary settled ${summary.settled} burns co-signed by ${signer.address}; the owner gained ${summary.balanceDelta}`)
 	return summary
 }
 
@@ -428,6 +426,20 @@ export function stackRun(tag: string, manifestPath: string, log: (line: string) 
 	return { runId, dir, keys, s }
 }
 
+/** Each generation's L1 spend within its roles' budgets. */
+async function generationGas(
+	s: Scratch,
+	named: Record<string, string>,
+	b: Record<"from" | "g2From" | "pauseFrom" | "sponsorFrom", bigint>,
+) {
+	const addresses = Object.fromEntries(Object.entries(named).filter(([k]) => k !== "event"))
+	const url = loadScratch(s).network.l1Rpc
+	// Each generation is funded for its own deploy, opening, canary and pause. g1's pause lands after
+	// g2's canary, so the blocks from it on are g1's again.
+	const g1 = addGas(await gasBySender(url, b.from, b.g2From), await gasBySender(url, b.pauseFrom, b.sponsorFrom))
+	return { g1: budgetCheck(g1, addresses), g2: budgetCheck(await gasBySender(url, b.g2From, b.pauseFrom), addresses) }
+}
+
 /** No request to the ASP carried a named account, and the canary sent some itself; returns those. */
 function aspRequests(s: Scratch, record: AspRecord): Recorded[] {
 	const carrying = logAsp(s, record)
@@ -443,6 +455,7 @@ export async function stackRehearsal(manifestPath: string, log: (line: string) =
 	let asp: AspRecord | undefined
 	const mark = (step: string) => asp?.marks.push([step, asp.front.requests.length])
 	const { step, ran } = stepsOf(STACK_STEPS)
+	const standIns = { manifestPath, runId, l2Secret: keys.L2_DEPLOYER_SECRET as Hex, cleanup }
 	try {
 		const front = await step("stack file and ASP front", async () => {
 			await stackFile(s, manifestPath, runId)
@@ -485,14 +498,15 @@ export async function stackRehearsal(manifestPath: string, log: (line: string) =
 			await must(g2.s, "open", [g2.s.file, "--factory", g2.factory])
 			await openedWithBot(g2.s)
 		})
+		const signer = await step("stand-in enclave registered, its key in the L2 tree", () => standIn(g2.s, 1, standIns))
 		mark("canary")
-		const canaryRun = await step(CANARY_STEP, () => canary(g2.s, g2Bot.ready))
+		const canaryRun = await step("canary on generation 2, each burn settled co-signed", () => canary(g2.s, g2Bot.ready, signer))
 		mark("pause, bots stop")
 		const pauseFrom = await l1.getBlockNumber()
-		await step("pause generation 1; generation 2 stays open, its births counted", async () => {
+		await step("pause generation 1; generation 2 stays open, its lists watched", async () => {
 			await must(s, "pause", [s.file, "--factory", factory])
 			await refuses(s, "verify-deployment", [s.file, "--opened"], /failed: entries: paused/)
-			await openedWithBirths(g2.s)
+			await openedWithLists(g2.s)
 		})
 		await step("both bots stop", async () => {
 			await stopBot(s, second)
@@ -508,14 +522,10 @@ export async function stackRehearsal(manifestPath: string, log: (line: string) =
 		)
 		await step("no key left", async () => assertNoKeyIn(s.outputs, Object.values(keys)))
 		const own = await step("ASP requests", async () => aspRequests(s, record))
-		const gas = await step("gas within budgets, per generation", async () => {
-			const addresses = Object.fromEntries(Object.entries(named).filter(([k]) => k !== "event"))
-			const url = loadScratch(s).network.l1Rpc
-			// Each generation is funded for its own deploy, opening, canary and pause. g1's pause lands after
-			// g2's canary, so the blocks from it on are g1's again.
-			const g1 = addGas(await gasBySender(url, from, g2From), await gasBySender(url, pauseFrom, sponsorFrom))
-			return { g1: budgetCheck(g1, addresses), g2: budgetCheck(await gasBySender(url, g2From, pauseFrom), addresses) }
-		})
+		const gas = await step("gas within budgets, per generation", () =>
+			generationGas(s, named, { from, g2From, pauseFrom, sponsorFrom }),
+		)
+		const births = await step("births on a stub token, read back by the watch", () => birthsRehearsal(loadScratch(s).network.aztecNode))
 		rmSync(dir, { recursive: true, force: true })
 		return {
 			gas,
@@ -524,6 +534,7 @@ export async function stackRehearsal(manifestPath: string, log: (line: string) =
 			secondGenerationPost: BigInt(String(g2Bot.ready.sequence)),
 			canary: canaryRun,
 			canaryAsp: own.length,
+			births,
 			steps: ran(),
 		}
 	} catch (e) {

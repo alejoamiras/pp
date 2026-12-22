@@ -177,6 +177,24 @@ describe("the page's sentences", () => {
 		expect(messageOf("MINED_UNREAD")).not.toMatch(/sent nothing|nothing was sent|try again/i)
 	})
 
+	// Fails if a stop raised after a transaction went out reads as one where nothing did, or names a resend as the next step.
+	test("a stop after this run's transaction went out says it went out, and that the next step only reads", () => {
+		// A replacement may be a cancel: what mined is "the transaction below", never named a registration call.
+		expect(messageOf("REGISTRATION_UNREAD")).toMatch(
+			/^This registration sent a call that reverted on Ethereum, or that your wallet replaced/,
+		)
+		expect(messageOf("REGISTRATION_STALLED")).toMatch(
+			/^This registration sent two calls, and the keystore still asks for another, so the page stopped before sending a third\./,
+		)
+		for (const code of ["REGISTRATION_UNREAD", "REGISTRATION_STALLED"] as const)
+			expect(messageOf(code), code).toMatch(/Check again reads Ethereum again, from .* block on, and sends nothing\.$/)
+		expect(messageOf("CLAIMABLE_UNREAD")).toMatch(/^Your bridge was sent on Ethereum/)
+		expect(messageOf("CLAIMABLE_UNREAD")).toMatch(/Check again reads it again and sends nothing\.$/)
+		for (const code of ["REGISTRATION_UNREAD", "REGISTRATION_STALLED", "CLAIMABLE_UNREAD"] as const) {
+			expect(messageOf(code), code).not.toMatch(/this step sent nothing|nothing was sent|try again|prove again/i)
+		}
+	})
+
 	// Fails if a sentence sends the user to a version of this page that offers withdrawals, which no build here is for a
 	// deployment that refuses them, or says an exit stays ready where nothing on the page can collect it.
 	test("no sentence promises another version of this page, and the exit refusals say only what stays true", () => {

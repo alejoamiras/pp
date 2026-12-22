@@ -3,7 +3,7 @@ import { useApp, usePageMessage, useSignerVerdict } from "../../app/context"
 import { type BatchPick, type BatchRun, claimOut, type Failure, holdsStop, provesBridge, readyChunk } from "../../data/bridge-machine"
 import { CLAIMS_PER_TX } from "../../target"
 import { messageOf, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
-import { heldNotesLine, pickActions, unattributed } from "../../data/model"
+import { heldNotesLine, pickActions, pickReverted, unattributed } from "../../data/model"
 import { parseAztecAddress } from "../../data/parse"
 import type { ScreenAction } from "../../data/screen"
 import { ActionButton, Amount, Callout, Facts, shortHex } from "../../ui"
@@ -16,12 +16,22 @@ import { useClaimReason } from "./reasons"
 export const TITLES: Partial<Record<UiCode, string>> = {
 	UNCERTAIN: "We can't see your transaction yet",
 	MINED_UNREAD: "Your Ethereum transaction went through",
+	CLAIMABLE_UNREAD: "Your bridge was sent",
 	IN_FLIGHT: "Waiting for your Ethereum transaction",
 	CONSUMED_ELSEWHERE: "This note was spent elsewhere",
 	PROVE_TIMEOUT: "Proving took too long",
 	CONTEXT_CHANGED: "Your wallet changed",
 	REVERTED: "The Ethereum transaction reverted",
 	CLAIM_REVERTED: "The claim reverted",
+}
+
+/** Beside a stop that came while following a bridge already sent, unless its own sentence says so. */
+export const AFTER_SEND = "Your bridge was sent on Ethereum before this stop, and nothing more was sent."
+
+const titleOf = (f: Failure): string => TITLES[f.code] ?? (f.afterSend ? "Your bridge was sent" : "The bridge stopped")
+
+function AfterSendLine({ failure }: { failure: Failure }) {
+	return failure.afterSend && failure.code !== "CLAIMABLE_UNREAD" ? <p>{AFTER_SEND}</p> : null
 }
 
 /** The hash of a transaction that went through, its result unread, so the user can look it up. */
@@ -105,7 +115,8 @@ function OneFailure({ failure, actions, resendFacts }: { failure: Failure; actio
 	const check = actions.includes("check")
 	const s = bridge.subject
 	return (
-		<Callout tone="bad" title={TITLES[failure.code] ?? "The bridge stopped"} role="alert">
+		<Callout tone="bad" title={titleOf(failure)} role="alert">
+			<AfterSendLine failure={failure} />
 			<p data-testid="bridge-failure" data-code={failure.code}>
 				{say(failure.code)}
 			</p>
@@ -148,7 +159,8 @@ const counted = (n: number, one: string, many: string) => (n === 1 ? one : many.
 function batchTitle(b: BatchRun, f: Failure | null): string {
 	if (f) return TITLES[f.code] ?? "The bridge stopped"
 	if (b.picks.every(provesBridge)) return "Every note went through; check again before claiming"
-	return b.picks.every((p) => p.state === "open") ? "Nothing was sent" : "Not every note went through"
+	if (!b.picks.every((p) => p.state === "open")) return "Not every note went through"
+	return b.picks.some(pickReverted) ? "The Ethereum transaction reverted" : "Nothing was sent"
 }
 
 const CLAIM_OUT = "Wait until the claim settles."
@@ -211,7 +223,7 @@ function BatchActions({ batch, withheld, stopped }: { batch: BatchRun; withheld:
 					disabledReason={claiming ? CLAIM_OUT : undefined}
 					onClick={() => void bridge.sendRest()}
 				>
-					{counted(open.length, "Send the 1 unsent note", "Send the N unsent notes")}
+					{counted(open.length, "Send the 1 note left", "Send the N notes left")}
 				</ActionButton>
 			) : null}
 		</div>

@@ -13,11 +13,11 @@ import { redact } from "./redact"
 export const EXIT_CODES = {
 	PASS: 0,
 	FAILED: 1,
-	/** The one-transaction deploy and claim was sent and its fate is open: nothing else is sent. */
-	I10_UNRESOLVED: 1,
 	REFUSED: 2,
 	/** No Outbox root covered a burn within the epoch-proof budget. */
 	EPOCH_PROOF_TIMEOUT: 3,
+	/** `--settle` found every listed burn with a ticket paid before it ran, so it checked none. */
+	PAID_BEFORE: 4,
 } as const
 
 export type ExitClass = keyof typeof EXIT_CODES
@@ -53,16 +53,15 @@ export function outcomeOf(e: unknown): Outcome {
 }
 
 export const STEPS = [
+	"preflight",
+	"botRecord",
 	"attach",
 	"account",
 	"bridge",
 	"claimable",
-	"deployClaim",
-	"selfTransfer",
-	"shield",
-	"request",
-	"exitPublic",
-	"exitPrivate",
+	"deploy",
+	"claim",
+	"screenedExit",
 	"ragequit",
 	"epochProof",
 	"settle",
@@ -70,7 +69,7 @@ export const STEPS = [
 export type Step = (typeof STEPS)[number]
 
 /** Named waits, apart from the steps that contain them. */
-export const WAITS = ["claimable", "bridgeFinality", "birthRoot", "requestRoot", "epochProof"] as const
+export const WAITS = ["claimable", "bridgeFinality", "epochProof"] as const
 export type Wait = (typeof WAITS)[number]
 
 /** Top-level fields that hold a primitive or a list of primitives. */
@@ -84,39 +83,71 @@ const SCALARS = [
 	"exitClass",
 	"exitCode",
 	"errorClass",
-	"oneTx",
-	"oneTxError",
+	"signer",
+	"teeRegistry",
+	"pcr0Hash",
 	"bridgeL1Tx",
 	"bridgeL1Block",
 	"balanceDelta",
 	"unsettled",
 ] as const
 
+/** `list` with `extra` right after `name`. */
+const after = (list: readonly string[], name: string, extra: readonly string[]): string[] => {
+	const i = list.indexOf(name) + 1
+	return [...list.slice(0, i), ...extra, ...list.slice(i)]
+}
+
+// Names only earlier reports carry, in the place they hold there, so a committed report rewrites unchanged; no run
+// records them now.
+const LEGACY_STEPS = ["deployClaim", "selfTransfer", "shield", "request", "exitPublic", "exitPrivate"]
+const LEGACY_WAITS = ["birthRoot", "requestRoot"]
+const LEGACY_SCALARS = ["oneTx", "oneTxError"]
+const LEGACY_CHECKS = [
+	"step",
+	"txHash",
+	"anchorBlock",
+	"anchorTime",
+	"sequence",
+	"l1Block",
+	"l1BlockHash",
+	"poolRootParity",
+	"rootTimeParity",
+	"marginSec",
+	"windowLeftSec",
+	"failed",
+]
+
 /** Top-level maps of milliseconds, keyed by a closed set of names. */
-const TIMINGS = { steps: STEPS, waits: WAITS } as const
+const TIMINGS = { steps: after(STEPS, "claim", LEGACY_STEPS), waits: after(WAITS, "bridgeFinality", LEGACY_WAITS) }
 
 /** Top-level lists of entries, each entry limited to these fields. */
 const ENTRIES = {
 	/** Every L2 transaction the canary proved, in order. */
 	sends: ["step", "txHash", "provingMs", "inclusionMs", "checkpointMs", "outcome"],
-	/** Every checked spend's checks against its proof's anchor. */
-	checks: [
-		"step",
-		"txHash",
-		"anchorBlock",
-		"anchorTime",
-		"sequence",
-		"l1Block",
-		"l1BlockHash",
-		"poolRootParity",
-		"rootTimeParity",
-		// The root-age slack reports written before records stopped ageing out carry.
-		"marginSec",
-		"windowLeftSec",
-		"failed",
+	checks: LEGACY_CHECKS,
+	/** Each burn the run sent, recorded before its broadcast. */
+	burns: ["txHash", "amount", "kind"],
+	/**
+	 * Each settle, under the exit id a keyless reader can ask the portal's `exitPaid` about: the enclave key that signed
+	 * its burn's S1, the one that co-signed it, the keys the two calls that had to fail before it was sent named, and the
+	 * replay's revert after it, with a note when the paid-out reserve stopped it.
+	 */
+	settles: [
+		"l2TxHash",
+		"exitId",
+		"l1TxHash",
+		"amount",
+		"s1Signer",
+		"cosigner",
+		"checkpoint",
+		"otherCheckpointSigner",
+		"unregisteredSigner",
+		"replay",
+		"replayNote",
 	],
-	burns: ["txHash", "amount"],
-	settles: ["l2TxHash", "l1TxHash", "amount"],
+	/** Each burn `--settle` found paid as it started: skipped, never checked here. */
+	paidBefore: ["l2TxHash", "amount", "exitId"],
 } as const
 
 type Primitive = string | number | bigint | boolean
@@ -135,7 +166,7 @@ function pick(o: unknown, fields: readonly string[], keep: (v: unknown) => boole
 
 /** `raw` reduced to the allowlisted fields, each holding only the shape its field allows. */
 export function allowlisted(raw: Record<string, unknown>): Record<string, unknown> {
-	const out = pick(raw, SCALARS, isPlain)
+	const out = pick(raw, after(SCALARS, "pcr0Hash", LEGACY_SCALARS), isPlain)
 	for (const [field, names] of Object.entries(TIMINGS)) {
 		const timings = pick(raw[field], names, (v) => typeof v === "number")
 		if (Object.keys(timings).length) out[field] = timings
@@ -152,7 +183,7 @@ const bigints = (_k: string, v: unknown) => (typeof v === "bigint" ? v.toString(
 /** `report.json`'s text: the allowlisted fields, scrubbed of every value this process loaded. */
 export const reportText = (raw: Record<string, unknown>): string => `${redact(JSON.stringify(allowlisted(raw), bigints, "\t"))}\n`
 
-type EntryField = keyof typeof ENTRIES
+type EntryField = Exclude<keyof typeof ENTRIES, "checks">
 
 /** One run's report, rewritten in full to `<dir>/report.json` (0600) on every `flush`. */
 export class CanaryReport {

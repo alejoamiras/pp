@@ -368,7 +368,8 @@ export interface Session {
 	/** What the Ethereum RPC knows of a journal record's hash. */
 	l1TxState(hash: Hash): Promise<L1TxState>
 	/**
-	 * `registered`, or the owner's next keystore call, read at the head or at block `after` if that is newer.
+	 * `registered`, or the owner's next keystore call, read at the head or at block `after` if that is newer, and never
+	 * below a block a registration call the owner sent from this page mined at, so no read answers from before that call.
 	 * @throws BridgeFailure `KEYSTORE_MISMATCH`, `KEYS_REGISTERED_ELSEWHERE`
 	 */
 	registrationStep(after?: bigint): Promise<RegistrationStep>
@@ -386,8 +387,9 @@ export interface Session {
 	 */
 	sendRegistration(call: RegistrationCall, handoff: () => void): Promise<Hash>
 	/**
-	 * The receipt within the deployment's receipt wait, `null` when none came in time. `hash` is the
-	 * transaction that mined: another than the one asked for when the wallet replaced it.
+	 * The receipt within the deployment's receipt wait, `null` when none came in time, or when it is not of a hash
+	 * `sendRegistration` returned for the owner, from the owner. `hash` is the transaction that mined: another than the
+	 * one asked for when the wallet replaced it. Its block becomes the owner's floor for `registrationStep`.
 	 */
 	registrationReceipt(hash: Hash): Promise<{ status: "success" | "reverted"; blockNumber: bigint; hash: Hash } | null>
 	/** Absent where the session sends one note at a time. */
@@ -589,12 +591,14 @@ export type RecordCheck = { text: string; trust: AspRecordTrust; tipSec: bigint;
 
 /**
  * A record check's outcome: the checked record; text that is no record (`missing`); a record that leaves the label out
- * (`unlisted`); a check that failed without refusing the record (`unchecked`); or the record check's own refusal code,
- * the enclave's for a policy refusal, with the record's signing time, which the page says in its own words.
+ * (`unlisted`), with the Ethereum block it was observed at; a check that failed without refusing the record
+ * (`unchecked`); or the record check's own refusal code, the enclave's for a policy refusal, with the record's signing
+ * time, which the page says in its own words.
  */
 export type RecordResult =
 	| { ok: true; checked: CheckedRecord }
-	| { ok: false; refusal: "missing" | "unlisted" | "unchecked" }
+	| { ok: false; refusal: "missing" | "unchecked" }
+	| { ok: false; refusal: "unlisted"; l1Block: bigint }
 	| { ok: false; refusal: "check"; code: string; signedAt: bigint }
 
 export interface AllowListPort {
@@ -620,11 +624,12 @@ export interface AllowListPort {
 	/** Lets the next check of `view`'s list try again, once the failure's backoff has passed; whether it did. */
 	checkAgain(view: AllowListView): boolean
 	/**
-	 * The ASP's signed record checked for a private send, off the page's main thread where the page has a worker: queued
-	 * with the checks, shown and stopped by `cancel` as they are.
-	 * @throws AllowListError `LIST_CANCELLED`; `LIST_UNAVAILABLE` when the check could not run, never for the record
+	 * The ASP's signed record checked for a private send at the tip read when its turn comes, which it answers with: off
+	 * the page's main thread where the page has a worker, queued with the checks, shown and stopped by `cancel` as they are.
+	 * @throws AllowListError `LIST_CANCELLED`; `LIST_UNAVAILABLE` when the tip or the check could not be had, never for
+	 *   the record
 	 */
-	checkRecord(c: RecordCheck): Promise<RecordResult>
+	checkRecord(c: Omit<RecordCheck, "tipSec">): Promise<{ view: AllowListView; result: RecordResult }>
 }
 
 /** Latest block timestamps in seconds: chain time, which on a local chain moves only with blocks. Never `Date.now()`. */

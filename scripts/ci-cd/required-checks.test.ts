@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import { expectationMatches, GITHUB_ACTIONS_APP_ID, LABELS, normalize, planAdd, planRename } from "./required-checks"
+import { expectationMatches, GITHUB_ACTIONS_APP_ID, LABELS, normalize, planAdd, planRename, writeBodies } from "./required-checks"
 
 const RENAME = { "contracts-status": "bridge-contracts-status" }
 const live = {
@@ -60,6 +60,20 @@ describe("required-checks", () => {
 		const r = expectationMatches(normalize(live), normalize(drifted))
 		expect(r.ok).toBe(false)
 		expect(r.diff).toContain("new-thing")
+	})
+
+	test("a check any app may report stays so through a write and its rollback: sent as -1, read back as null", () => {
+		const anyApp = normalize({ strict: false, checks: [{ context: "pp-env-status", app_id: null }] })
+		const plan = planAdd(anyApp, ["nightly"])
+		const { patch, rollback } = writeBodies(anyApp, plan)
+		expect([patch, rollback].map((body) => body.includes("null"))).toEqual([false, false])
+		expect(JSON.parse(patch).checks).toEqual([
+			{ context: "nightly", app_id: GITHUB_ACTIONS_APP_ID },
+			{ context: "pp-env-status", app_id: -1 },
+		])
+		expect(JSON.parse(rollback).checks).toEqual([{ context: "pp-env-status", app_id: -1 }])
+		expect([normalize(JSON.parse(patch)), normalize(JSON.parse(rollback))]).toEqual([plan, anyApp])
+		expect(() => planAdd(anyApp, ["pp-env-status"])).toThrow("pp-env-status (apps any app, 15368)")
 	})
 
 	test("the force-run labels are exactly the ones the PR workflows honor", () => {
