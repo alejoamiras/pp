@@ -2,7 +2,7 @@
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { chainName } from "../../data/chain"
-import { BridgeFailure, messageOf, UNCERTAIN_WORST_CASE } from "../../data/errors"
+import { BridgeFailure, messageOf, REVERTED_READ_SINCE, UNCERTAIN_WORST_CASE } from "../../data/errors"
 import { IN_FLIGHT_STATE } from "../../data/model"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { nullifierOf } from "../../data/fixtures/session"
@@ -1496,6 +1496,33 @@ describe("a bridge of several notes that did not all go through", () => {
 		await waitFor(() => alert.getByText(title))
 		expect([[A, B].map((n) => pickRow(n).getByText("Not sent").textContent), batchSteps()]).toEqual([["Not sent", "Not sent"], steps])
 	})
+
+	// Fails if a revert's stop says the note is unspent, and invites proving again, once the note's own reading says
+	// otherwise: its line shows where the note stands, and the stop says only that the transaction reverted.
+	test.each(["exiting", "spent", "approved"] as const)(
+		"a one-note run that reverts, its note then read %s, says only what is so",
+		async (status) => {
+			let after = false
+			const app = await home(
+				storeWith(B60),
+				sessionWith((session) => ({
+					notes: async () => (await session.notes()).map((n) => (after && n.commitment === B ? { ...n, status } : n)),
+				})),
+			)
+			await openMain(app, "160")
+			app.control.failNext("send", "COPIED")
+			await submit(app)
+			const rest = await screen.findByRole("button", { name: /^Send the/ })
+			after = true
+			app.control.failNext("send", "REVERTED")
+			await app.user.click(rest)
+			const alert = within(await screen.findByRole("alert"))
+			const [says, not] =
+				status === "approved" ? [messageOf("REVERTED"), REVERTED_READ_SINCE] : [REVERTED_READ_SINCE, messageOf("REVERTED")]
+			await waitFor(() => alert.getByText(says))
+			expect(alert.queryByText(not)).toBeNull()
+		},
+	)
 
 	test("claims the bridged note and sends only the unsent ones, and an unconfirmed note never holds back the claim", async () => {
 		const { seen, patch } = counting()

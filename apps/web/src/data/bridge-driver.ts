@@ -28,7 +28,7 @@ import type {
 	SubmitHooks,
 	Timer,
 } from "./ports"
-import { checkAttempt, type Found, isPrior, isUnread, type Prior, type PriorKind, priorAttempt, settlesMined } from "./reconcile"
+import { checkAttempt, type Found, isPrior, isUnread, type PriorKind, priorAttempt, settlesMined } from "./reconcile"
 import { busyCode, type SendLock } from "./send-lock"
 
 /** The prover hangs without an error on some internal failures; 60 s covers the first use's 21 MB fetch. */
@@ -585,8 +585,7 @@ function revertRead(found: Found): Found {
 		case "spent":
 			return { kind: "consumed" }
 		case "neither": {
-			const prior: Prior = { kind: "note-unread", record: found.record }
-			return prior
+			return { kind: "note-unread", record: found.record }
 		}
 	}
 }
@@ -1091,7 +1090,7 @@ function foundPick(st: State, read: Found, note: bigint): PickPatch {
 		return isUnread(found.record) ? held(st, note, found.record.l1TxHash, found.record) : closedPick(found.record, note)
 	const code = PRIOR_CODES[found.kind]
 	remember(st, code, note)
-	const record = "record" in found ? (found.record as BridgeRecordView) : undefined
+	const record = "record" in found ? found.record : undefined
 	const seen = record ? { record, ...hashOf(record) } : {}
 	return { note, state: found.kind === "consumed" ? "closed" : "unconfirmed", code, ...seen }
 }
@@ -1112,7 +1111,7 @@ function afterThrow(st: State, found: Found, note: bigint, code: UiCode): PickPa
 }
 
 /** The record a reading carries: an open one's (`Prior`), a closed one's, or the bridge's. */
-const recordOf = (found: Found | null) => (found && "record" in found ? (found.record as BridgeRecordView) : undefined)
+const recordOf = (found: Found | null) => (found && "record" in found ? found.record : undefined)
 
 /**
  * Whether a reading shows what became of a pick held gone through with hash `h`: the note's bridge or claim,
