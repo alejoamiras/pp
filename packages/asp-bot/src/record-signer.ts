@@ -9,6 +9,7 @@ import {
 import type { Hex } from "viem"
 import { privateKeyToAddress, sign } from "viem/accounts"
 import type { L1Block } from "./decide"
+import { scheduleSec, signingSchedule } from "./schedule"
 
 const SECP256K1_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n
 
@@ -38,15 +39,13 @@ export type SignerSettings = {
 	checkpointLagSec?: number | undefined
 }
 
-/** `s` as the signer takes it: cadence 300 s and checkpoint lag 60 s unless set. Checks nothing; the signer does. */
+/** `s` as the signer takes it, its schedule as `signingSchedule` reads it. Checks nothing; the signer does. */
 export function signerConfig(s: SignerSettings): SignerConfig {
 	return {
 		privateKey: s.privateKey,
 		binding: { chainId: BigInt(s.chainId), rollupVersion: BigInt(s.rollupVersion), registry: s.registry },
-		cadenceSec: BigInt(s.cadenceSec ?? 300),
 		windowSec: BigInt(s.windowSec),
-		inclusionMarginSec: BigInt(s.inclusionMarginSec),
-		checkpointLagSec: BigInt(s.checkpointLagSec ?? 60),
+		...signingSchedule(s),
 	}
 }
 
@@ -86,7 +85,7 @@ export function checkSignerConfig(c: SignerConfig, n: ScheduleNames = OWN_NAMES)
 	if (c.cadenceSec < 1n) throw new RangeError(`cadenceSec must be positive: ${c.cadenceSec}`)
 	if (c.inclusionMarginSec < 0n || c.checkpointLagSec < 0n)
 		throw new RangeError("inclusionMarginSec and checkpointLagSec must not be negative")
-	const sum = c.cadenceSec + c.inclusionMarginSec + c.checkpointLagSec
+	const sum = scheduleSec(c)
 	if (sum >= c.windowSec)
 		throw new RangeError(
 			`${n.window} ${c.windowSec} must exceed ${n.cadence} ${c.cadenceSec} + ${n.margin} ${c.inclusionMarginSec} + ` +

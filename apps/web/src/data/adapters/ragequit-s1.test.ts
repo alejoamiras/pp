@@ -16,6 +16,7 @@ import { l2ToL1MessageHash } from "@pp/bridge-spec/cosign"
 import type { Address, Hex } from "viem"
 import { describe, expect, onTestFinished, test, vi } from "vitest"
 import { A20, A32, MANIFEST } from "../../build/fixtures/stack-manifest"
+import type { StackManifestJson } from "../../build/target"
 import { type CapabilityTargets, stageManifest } from "../capabilities"
 import { anyPageMessageOf, BridgeFailure, codeOf, NothingSent, SPEND_REFUSAL_MESSAGES, spendRefusalCode } from "../errors"
 import type { AztecAddress } from "../stack-types"
@@ -23,7 +24,7 @@ import type { HeldWallet } from "../wallet/connector"
 import { parseGrant } from "../wallet/grant"
 import type { Grant, WalletKind } from "../wallet/types"
 import { claimSealer } from "./claim-s1"
-import { type RagequitSeams, ragequitS1 } from "./ragequit-s1"
+import { RAGEQUIT_S1_SENTINEL, type RagequitSeams, ragequitS1, ragequitS1For } from "./ragequit-s1"
 import { handled } from "../../test-utils/handled"
 
 const PIN = { teeRegistry: A20("1e"), pcr0Hash: A32("3c"), teeL2Recipient: A32("1d") }
@@ -690,5 +691,24 @@ describe("the page's ragequit through the wallet's seal", () => {
 		const r = rig(o)
 		expect(await outcome(r.run())).toBe(code)
 		expect(r.sealer.watch.verdict()?.kind ?? null).toBe(verdict)
+	})
+})
+
+describe("ragequitS1For", () => {
+	const { bot: _bot, ...PAGE } = MANIFEST
+	/** The manifest as the build hands it to the page: no bot, and a signer only beside its pin and registry arguments. */
+	const manifest = (signer?: { url: string }): StackManifestJson => ({
+		...PAGE,
+		version: 1,
+		bridge: { ...PAGE.bridge, ...(signer && { ...PIN, registryArgs: REGISTRY_ARGS, signer }) },
+	})
+	test("leaves a build naming no signer to the exits adapter, refuses a signer build without a sealer, and returns a ragequit and a forget with one", () => {
+		const { sealer } = rig()
+		const deps = { aztec: {} as never, targets: TARGETS, notes: async () => [], reads: {} as never }
+		const signerBuild = manifest({ url: "http://127.0.0.1:40109" })
+		expect(ragequitS1For(manifest(), { ...deps, sealer })).toBeUndefined()
+		expect(() => ragequitS1For(signerBuild, { ...deps, sealer: undefined })).toThrow(RAGEQUIT_S1_SENTINEL)
+		const sealed = Object.entries(ragequitS1For(signerBuild, { ...deps, sealer }) ?? {})
+		expect(Object.fromEntries(sealed.map(([k, v]) => [k, typeof v]))).toEqual({ forget: "function", ragequit: "function" })
 	})
 })

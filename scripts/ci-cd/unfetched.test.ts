@@ -11,7 +11,7 @@ const parse = (file: string) => Bun.YAML.parse(workflow(file)) as Workflow
 /** Quality's and Web's jobs that run no `ppv2-fetch` and that test:unfetched leaves out, with why. */
 const LEFT_OUT: Record<string, string> = {
 	"pr-quick.yml changes": "a path filter",
-	"pr-quick.yml commitlint": "lints commit messages",
+	"pr-quick.yml commitlint": "lints commit messages and ratchets the complexity baseline against the base",
 	"pr-quick.yml status": "an aggregator",
 	"pr-quick.yml build-e2e-kit": "@pp/e2e-kit and its workspace dependencies declare no @pp/pp-env",
 	"web.yml changes": "a path filter",

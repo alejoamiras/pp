@@ -114,6 +114,7 @@ jobs:
               - 'vitest.base.ts'
               - 'scripts/shard-plan.ts'
               - 'scripts/ci-cd/forge-tests.ts'
+              - 'scripts/ci-cd/vitest-ran.sh'
               - 'package.json'
               - 'bun.lock'
               - 'bunfig.toml'

@@ -5,6 +5,7 @@
 	"type": "module",
 	"exports": {
 		".": "./src/index.ts",
+		"./schedule": "./src/schedule.ts",
 		"./standalone": {
 			"browser": null,
 			"default": "./src/standalone.ts"
