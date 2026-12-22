@@ -2,7 +2,7 @@
 // bun run --cwd packages/testnet rehearse [fork | send-faults | pool1 | stack | canary-failures | pause | tee]
 // bun run --cwd packages/testnet rehearse <canary-failures-a | canary-failures-b | pause-finality | pause-rest>   (a part's cases split in two)
 // bun run --cwd packages/testnet rehearse stack canary-failures   (each in turn on one stack)
-// bun run --cwd packages/testnet rehearse <part> --list   (its step count, for every part but the pause ones; loads no part)
+// bun run --cwd packages/testnet rehearse <part> --list   (its step count, for every part but the pause ones and tee; loads no part)
 // Rehearses the testnet commands, never against a live network and never with the key file. Part `fork`
 // runs on an anvil fork of Sepolia this run owns, with keys generated into a scratch home; part
 // `send-faults` runs `fund` and `deploy-pool` on such a fork through fronts that inject send faults; part

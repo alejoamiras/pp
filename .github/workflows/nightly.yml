@@ -692,9 +692,10 @@ jobs:
     timeout-minutes: 10
     cache-mode: read
     # A tested ref whose plan predates the advisory jobs prints `matrix` alone: every job, all counted by `nightly`.
-    # `split` says whether the plan has advisory jobs at all.
+    # `split` says whether the plan has advisory jobs at all; the gates hold the two lists to `matrix`.
     outputs:
       sha: ${{ steps.tested.outputs.sha }}
+      matrix: ${{ steps.plan.outputs.matrix }}
       required: ${{ steps.plan.outputs.required || steps.plan.outputs.matrix }}
       advisory: ${{ steps.plan.outputs.advisory || '{"include":[]}' }}
       split: ${{ steps.plan.outputs.required != '' }}
@@ -864,10 +865,11 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.advisory) }}
     steps: *suite-steps
 
-  # A leg GitHub cancels because no runner took it still leaves `needs.suites.result` at success, so
-  # this job counts the legs that passed against the plan. It checks out nothing and runs no code of
-  # the tested ref, so it and `nightly advisory` alone may read the run's jobs. The plan is the tested ref's: both
-  # read it only as a list of plain leg names, each once and none a job of this workflow, before writing anything.
+  # A leg GitHub cancels because no runner took it still leaves its matrix job's result at success, so
+  # each gate counts its legs against the plan. Neither checks out anything or runs code of the tested ref,
+  # so they alone may read the run's jobs. Both run one script: the plan is the tested ref's, so before
+  # writing anything it reads both lists only as plain leg names, each once and none a job of this
+  # workflow, which together are the plan's `matrix`, entry for entry.
   status:
     name: nightly
     needs: [changes, plan, suites]
@@ -879,25 +881,28 @@ jobs:
       actions: read
     steps:
       # Each job's latest execution, so a re-run of the failed jobs counts the legs it kept. Only a pull request, or a
-      # hand run that names its suites, may plan no leg of this check, and then its matrix job was skipped.
+      # hand run that names its suites, may plan no leg of a gate, and then its matrix job was skipped; a plan that
+      # predates the advisory jobs (`split` false) put every suite in `nightly`'s legs.
       - name: Every planned leg passed
         env:
           GH_TOKEN: ${{ github.token }}
           JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?filter=latest
           PLAN: ${{ needs.plan.result }}
-          MATRIX: ${{ needs.plan.outputs.required }}
+          ALL: ${{ needs.plan.outputs.matrix }}
+          REQUIRED: ${{ needs.plan.outputs.required }}
           ADVISORY: ${{ needs.plan.outputs.advisory }}
+          SPLIT: ${{ needs.plan.outputs.split }}
+          COUNTS: required
           LEGS: ${{ needs.suites.result }}
           EVENT: ${{ github.event_name }}
           CHANGES: ${{ needs.changes.result }}
           RUN: ${{ needs.changes.outputs.run }}
           NAMED: ${{ inputs.suites }}
-        run: |
+        run: &gate |
           legs() {
             jq -nr --argjson plan "$1" '
-              $plan.include as $legs
-              | if ($legs | type) != "array" then error("the plan is not a list of legs") else . end
-              | [$legs[] | .name] as $names
+              if ($plan | type) != "object" or ($plan | keys) != ["include"] or ($plan.include | type) != "array" then error("the plan is not a list of legs") else . end
+              | [$plan.include[] | .name] as $names
               | if any($names[]; type != "string" or (test("\\A[a-z0-9][a-z0-9-]*\\z") | not)) then error("a leg name is not plain")
                 elif ($names | unique | length) != ($names | length) then error("two legs share a name")
                 elif any($names[]; IN("pick the suites a pull request reaches", "plan the nightly jobs", "nightly", "nightly advisory")) then error("a leg is named as a job of this workflow")
@@ -910,26 +915,38 @@ jobs:
           fi
           echo "plan: $PLAN"
           [ "$PLAN" = success ]
-          required=$(legs "$MATRIX")
+          required=$(legs "$REQUIRED")
           advisory=$(legs "$ADVISORY")
-          if [ -n "$advisory" ]; then
-            mapfile -t names <<< "$advisory"
-            {
-              echo 'This check does not wait for these legs: read each in its job of this run, and all of them in the "nightly advisory" check.'
-              printf -- '- %s (advisory)\n' "${names[@]}"
-            } | tee -a "$GITHUB_STEP_SUMMARY"
+          jq -ne --argjson all "$ALL" --argjson r "$REQUIRED" --argjson a "$ADVISORY" '($r.include + $a.include) as $both
+            | ($both | map(.name) | unique | length) == ($both | length) and ($both | sort) == ($all.include | sort)' > /dev/null ||
+            { echo "the two lists together are not the plan's matrix"; exit 1; }
+          if [ "$COUNTS" = advisory ]; then
+            mine=$advisory
+            succeeded='s/^success \(.*\) (advisory)$/\1/p'
+          else
+            mine=$required
+            succeeded='s/^success //p'
+            if [ -n "$advisory" ]; then
+              mapfile -t names <<< "$advisory"
+              {
+                echo 'This check does not wait for these legs: read each in its job of this run, and all of them in the "nightly advisory" check.'
+                printf -- '- %s (advisory)\n' "${names[@]}"
+              } | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
           fi
-          if [ -z "$required" ]; then
-            echo "no leg of this check planned; suites: $LEGS"
+          if [ -z "$mine" ]; then
+            echo "no leg of this check planned; its matrix job: $LEGS"
             [ "$LEGS" = skipped ]
-            [ -n "$advisory" ]
-            if [ "$EVENT" != pull_request ] && [ -z "${NAMED// /}" ]; then echo "a schedule or a hand run of every suite plans every job"; exit 1; fi
+            [ -n "$required$advisory" ]
+            if [ "$EVENT" != pull_request ] && [ -z "${NAMED// /}" ] && [ "$SPLIT" != false ]; then echo "a schedule or a hand run of every suite plans every job"; exit 1; fi
             exit 0
           fi
-          planned=$(wc -l <<< "$required")
+          # A leg the plan does not name, from a matrix GitHub expanded past it, shows here.
+          [ "$LEGS" = success ]
+          planned=$(wc -l <<< "$mine")
           gh api --paginate "$JOBS" --jq '.jobs[] | "\(.conclusion) \(.name)"' > "$RUNNER_TEMP/jobs.txt"
           cat "$RUNNER_TEMP/jobs.txt"
-          passed=$(sed -n 's/^success //p' "$RUNNER_TEMP/jobs.txt" | sort -u | { grep -cxFf <(printf '%s\n' "$required") || true; })
+          passed=$(sed -n "$succeeded" "$RUNNER_TEMP/jobs.txt" | sort -u | { grep -cxFf <(printf '%s\n' "$mine") || true; })
           echo "legs passed: $passed of $planned"
           [ "$passed" -eq "$planned" ]
 
@@ -944,47 +961,19 @@ jobs:
     permissions:
       actions: read
     steps:
-      # A plan that predates the advisory jobs (`split` false) put every suite in `nightly`'s legs.
       - name: Every planned advisory leg passed
         env:
           GH_TOKEN: ${{ github.token }}
           JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?filter=latest
           PLAN: ${{ needs.plan.result }}
-          MATRIX: ${{ needs.plan.outputs.advisory }}
+          ALL: ${{ needs.plan.outputs.matrix }}
+          REQUIRED: ${{ needs.plan.outputs.required }}
+          ADVISORY: ${{ needs.plan.outputs.advisory }}
           SPLIT: ${{ needs.plan.outputs.split }}
+          COUNTS: advisory
           LEGS: ${{ needs.advisory.result }}
           EVENT: ${{ github.event_name }}
           CHANGES: ${{ needs.changes.result }}
           RUN: ${{ needs.changes.outputs.run }}
           NAMED: ${{ inputs.suites }}
-        run: |
-          legs() {
-            jq -nr --argjson plan "$1" '
-              $plan.include as $legs
-              | if ($legs | type) != "array" then error("the plan is not a list of legs") else . end
-              | [$legs[] | .name] as $names
-              | if any($names[]; type != "string" or (test("\\A[a-z0-9][a-z0-9-]*\\z") | not)) then error("a leg name is not plain")
-                elif ($names | unique | length) != ($names | length) then error("two legs share a name")
-                elif any($names[]; IN("pick the suites a pull request reaches", "plan the nightly jobs", "nightly", "nightly advisory")) then error("a leg is named as a job of this workflow")
-                else $names[] end'
-          }
-          if [ "$EVENT" = pull_request ]; then
-            echo "changes: $CHANGES, run: $RUN"
-            [ "$CHANGES" = success ]
-            if [ "$RUN" = false ]; then echo "no suite reads this change"; exit 0; fi
-          fi
-          echo "plan: $PLAN"
-          [ "$PLAN" = success ]
-          advisory=$(legs "$MATRIX")
-          if [ -z "$advisory" ]; then
-            echo "no advisory leg planned; advisory: $LEGS"
-            [ "$LEGS" = skipped ]
-            if [ "$EVENT" != pull_request ] && [ -z "${NAMED// /}" ] && [ "$SPLIT" = true ]; then echo "a schedule or a hand run of every suite plans every job"; exit 1; fi
-            exit 0
-          fi
-          planned=$(wc -l <<< "$advisory")
-          gh api --paginate "$JOBS" --jq '.jobs[] | "\(.conclusion) \(.name)"' > "$RUNNER_TEMP/jobs.txt"
-          cat "$RUNNER_TEMP/jobs.txt"
-          passed=$(sed -n 's/^success \(.*\) (advisory)$/\1/p' "$RUNNER_TEMP/jobs.txt" | sort -u | { grep -cxFf <(printf '%s\n' "$advisory") || true; })
-          echo "advisory legs passed: $passed of $planned"
-          [ "$passed" -eq "$planned" ]
+        run: *gate
