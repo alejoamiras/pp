@@ -3,6 +3,7 @@ import { UI_CODES } from "./errors"
 import type { AztecAddress, BridgeRecordView } from "./stack-types"
 import {
 	awaitsWallet,
+	type BatchRun,
 	type BridgeEvent,
 	type BridgeMachine,
 	bridgeReducer,
@@ -11,6 +12,7 @@ import {
 	initialBridge,
 	MAX_NOTICES,
 	offerFor,
+	type PickPatch,
 	type PlainStep,
 	RESUBMITS,
 	showsBridge,
@@ -315,36 +317,45 @@ test("the screen holds a note's bridge verified only as a record with no error, 
 	]).toEqual(["mined", null, null, "mined", null])
 })
 
-// Fails if a Send the rest press moves a pick its screen no longer shows open, leaves a word when it moved none, or
-// leaves the batch reading as the run before it: a press that placed holds proved and sent nothing.
-test("a Send the rest press moves only picks still open, and the batch then reads as stopped before its proofs", () => {
-	const bridged = { note: 1n, amount: 5n, state: "bridged", record: record("mined"), claim: "waiting" } as const
-	const s: BridgeMachine = {
-		...initialBridge,
-		batch: {
-			picks: [bridged, { note: 2n, amount: 5n, state: "open", code: "WALLET_REJECTED" }],
-			recipient,
-			proved: 2,
-			of: 2,
-			l1TxHash: null,
-			running: false,
-		},
+// Fails if a Send the rest press moves a pick its screen no longer shows open or one beside a run, names a pick it did
+// not move, keeps the stop of the run before it, or leaves the batch reading as that run: a press that placed holds
+// proved and sent nothing, as a run's start clears the stop before it, save one saying a transaction went through that
+// a pick still holds.
+test("a Send the rest press moves only picks still open, names the first it moves, and reads as stopped before its proofs", () => {
+	const batch: BatchRun = {
+		picks: [
+			{ note: 1n, amount: 5n, state: "bridged", record: record("mined"), claim: "waiting" },
+			{ note: 2n, amount: 5n, state: "open", code: "WALLET_REJECTED" },
+		],
+		recipient,
+		proved: 2,
+		of: 2,
+		l1TxHash: null,
+		running: false,
 	}
-	const closed = (note: bigint) => ({ note, state: "closed", code: "CONSUMED_ELSEWHERE" }) as const
-	const press = (...notes: bigint[]) =>
-		bridgeReducer(s, {
-			type: "picks",
-			picks: notes.map(closed),
-			notice: { kind: "refused", code: "CONSUMED_ELSEWHERE" },
-			pressed: true,
-		})
-	const both = press(1n, 2n)
-	expect([press(1n), both.batch?.picks.map((p) => p.state), both.batch?.proved, both.notices.length]).toEqual([
-		s,
+	const at = (failure: Failure | null, b: Partial<BatchRun> = {}): BridgeMachine => ({
+		...initialBridge,
+		...(failure ? { phase: "failed", failure } : {}),
+		batch: { ...batch, ...b },
+	})
+	const stop = (code: "RPC_FAILED" | "MINED_UNREAD") => ({ code, during: "preparing", offer: "check" }) as Failure
+	const patches: PickPatch[] = [
+		{ note: 1n, state: "unconfirmed", code: "MINED_UNREAD" },
+		{ note: 2n, state: "closed", code: "CONSUMED_ELSEWHERE" },
+	]
+	const press = (s: BridgeMachine, picks = patches) => bridgeReducer(s, { type: "picks", picks, pressed: true })
+	const idle = at(null)
+	const running = at(null, { running: true })
+	expect([press(idle, patches.slice(0, 1)), press(running)]).toEqual([idle, running])
+	const read = press(at(stop("RPC_FAILED")))
+	expect([read.failure, read.batch?.picks.map((p) => p.state), read.batch?.proved, read.notices]).toEqual([
+		null,
 		["bridged", "closed"],
 		0,
-		1,
+		[{ kind: "refused", code: "CONSUMED_ELSEWHERE" }],
 	])
+	const unsure = { note: 3n, amount: 5n, state: "unconfirmed", code: "UNCERTAIN" } as const
+	expect(press(at(stop("MINED_UNREAD"), { picks: [...batch.picks, unsure] })).failure?.code).toBe("MINED_UNREAD")
 })
 
 test("Open returns to a single screen only while it shows the listed bridge alive, or stopped at its claim", () => {

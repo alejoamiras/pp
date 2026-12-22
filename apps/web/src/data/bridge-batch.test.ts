@@ -10,7 +10,7 @@ import { fixtureL1, selectedAccount } from "./fixtures/l1"
 import { ACCOUNTS, L1_BLOCK_SECONDS, LABELS } from "./fixtures/seed"
 import { fixtureSessions, nullifierOf } from "./fixtures/session"
 import { createWorld, type KeyValue } from "./fixtures/world"
-import { batchStage, pickActions } from "./model"
+import { batchStage, pickActions, stoppedBeforeProof } from "./model"
 import type { Attempt, BatchPort, L1TxState, Sent } from "./ports"
 import { holdsOf, type PoolState, readPool } from "./reconcile"
 import { screenMode } from "./screen"
@@ -819,7 +819,6 @@ describe("a bridge of several notes", () => {
 				{
 					type: "picks",
 					picks: [{ note: B, state: "unconfirmed", code: "MINED_UNREAD", l1TxHash: H }],
-					notice: { kind: "refused", code: "MINED_UNREAD" },
 					pressed: true,
 				},
 			])
@@ -1873,6 +1872,25 @@ describe("Send the rest on open picks a hold has since taken", () => {
 		])
 		await rest(p)
 		expect(proved(prove)).toEqual([C])
+	})
+
+	// Fails if a press that places a session hold after a failed journal read keeps that read's stop: it proved and sent
+	// nothing, as a press the journal read settles, and its screen reads so.
+	test("after a failed journal read, a press that places a session hold clears that read's stop", async () => {
+		const p = await page()
+		const fails = vi.spyOn(p.session, "records").mockRejectedValueOnce(new BridgeFailure("RPC_FAILED"))
+		await p.bridge(200n * USDC)
+		fails.mockRestore()
+		expect(p.machine().failure?.code).toBe("RPC_FAILED")
+		spentElsewhere(p, A)
+		await p.driver.check({ note: await noteOf(p, A), recipient: ACCOUNTS.aztec }, () => {}, p.signal)
+		await rest(p)
+		const m = p.machine()
+		expect([m.failure, states(p)[0], stoppedBeforeProof(m.batch as BatchRun, m.failure)]).toEqual([
+			null,
+			[A, "closed", "CONSUMED_ELSEWHERE", undefined, []],
+			true,
+		])
 	})
 
 	// Fails if a press places a pick this session holds while another run sends one of the batch's notes: that run

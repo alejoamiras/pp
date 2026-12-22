@@ -1298,9 +1298,8 @@ async function sendRest(
 	// hold is not placed from memory: the run's journal read places a note still held before any proof, and a hold with
 	// no record left lifts at the next reading.
 	const holds = open.flatMap((p) => heldPick(st, p.note) ?? [])
-	const [first] = holds
-	if (first) {
-		emit({ type: "picks", picks: holds, notice: { kind: "refused", code: first.code }, pressed: true })
+	if (holds.length > 0) {
+		emit({ type: "picks", picks: holds, pressed: true })
 		return []
 	}
 	return asBatchRun(st, signal, () => runBatch(st, open, batch.recipient, emit, signal))
