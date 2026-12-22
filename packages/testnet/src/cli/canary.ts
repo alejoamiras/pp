@@ -86,7 +86,7 @@ async function canary(file: string, mode: Mode, a: Extract<CanaryArgs, { kind: "
 	const { g, co } = await checkedFile(file, mode, a, r)
 	const { d } = g
 	const botUrl = loopback(d.network.botPort)
-	const { link, aspTrust } = await r.step("botRecord", () => screenable(g, co, botUrl))
+	const { link, aspTrust } = await r.step("botRecord", () => screenable(g, co, botUrl, a.untilMs))
 	const keys = readKeys(RUN_KEYS.canary, mode, { env: process.env }, l1AddressOf)
 	const ownerKey = keys.CANARY_OWNER_KEY as Hex
 	const owner = l1AddressOf(ownerKey)

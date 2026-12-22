@@ -2,7 +2,7 @@ import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import type { AspRecordTrust, SignedAspLists, ValidityLink } from "@pp/bridge-core/validity-request"
 import type { Hex } from "viem"
 import { describe, expect, it, vi } from "vitest"
-import { ASP_MARGIN_SEC, aspTrustOf, latestAspRecord, recordFit } from "./asp"
+import { ASP_MARGIN_SEC, aspTrustOf, fittingRecord, latestAspRecord, recordFit } from "./asp"
 
 const BOT = "http://127.0.0.1:9"
 
@@ -64,5 +64,48 @@ describe("a record's fit for an anchor", () => {
 	it("fits from its signing to the window less the margin, is ahead of an earlier anchor and stale after", () => {
 		const at = (age: bigint) => recordFit(x, t, signedAt + age)
 		expect([at(0n), at(600n), at(601n), at(-1n)]).toEqual(["fits", "fits", "stale", "ahead"])
+	})
+})
+
+describe("the preflight's wait for a record that fits the tip", () => {
+	const t = { windowSec: 900n, marginSec: 300n } as AspRecordTrust
+	const at = (signedAt: bigint) => ({ signed: { signedAt } }) as SignedAspLists
+	/** The bot's records and the node's tip times, one per read, the last repeated; `bad` fails every verify. */
+	function io(records: SignedAspLists[], tips: bigint[], bad?: string) {
+		const reads = { records: 0, verified: [] as bigint[] }
+		return {
+			reads,
+			record: async () => records[Math.min(reads.records++, records.length - 1)],
+			tipTime: async () => tips[Math.min(reads.records - 1, tips.length - 1)],
+			verify: (_: SignedAspLists, anchorTime: bigint) => {
+				reads.verified.push(anchorTime)
+				if (bad) throw new Error(bad)
+			},
+		}
+	}
+	const soon = () => ({ deadline: Date.now() + 5_000, pollMs: 1 })
+
+	it("reads again while the record is ahead of the tip or stale, and takes the first that fits", async () => {
+		const ahead = io([at(150n)], [100n, 120n, 200n])
+		await fittingRecord(ahead, t, soon())
+		expect([ahead.reads.records, ahead.reads.verified.at(-1)]).toEqual([3, 200n])
+		const stale = io([at(100n), at(1_000n)], [1_000n])
+		await fittingRecord(stale, t, soon())
+		expect(stale.reads.records).toBe(2)
+	})
+
+	it("refuses at once a record that fails at its own signing time, and one still ahead or stale at its deadline", async () => {
+		const forged = io([at(150n)], [100n], "ASP_RECORD_SIGNATURE")
+		await expect(fittingRecord(forged, t, soon())).rejects.toMatchObject({
+			guard: "bot",
+			message: expect.stringContaining("ASP_RECORD_SIGNATURE"),
+		})
+		expect([forged.reads.records, forged.reads.verified]).toEqual([1, [150n]])
+		const late = io([at(100n)], [10_000n])
+		await expect(fittingRecord(late, t, { deadline: Date.now(), pollMs: 1 })).rejects.toMatchObject({
+			guard: "bot",
+			message: expect.stringContaining("stale at the node's tip"),
+		})
+		await expect(fittingRecord(io([], [1n]), t, soon())).rejects.toMatchObject({ guard: "bot" })
 	})
 })

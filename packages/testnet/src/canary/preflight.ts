@@ -7,17 +7,27 @@ import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import { bridgeNode } from "@pp/bridge-core"
 import { rollupEndpointsOf } from "@pp/bridge-core/generation-bindings"
 import { SignerUnreachable } from "@pp/bridge-core/policy-signer"
-import { type AspRecordTrust, type ValidityLink, validityLinkOf, verifiedAspRecord } from "@pp/bridge-core/validity-request"
+import {
+	type AspRecordTrust,
+	type SignedAspLists,
+	type ValidityLink,
+	validityLinkOf,
+	verifiedAspRecord,
+} from "@pp/bridge-core/validity-request"
 import { type Hex, isAddressEqual, type PublicClient } from "viem"
 import { GuardError, type Mode } from "../guards"
 import { toStackManifest } from "../manifest"
 import type { CanaryReport } from "../report"
-import { aspTrustOf, latestAspRecord } from "./asp"
+import { aspTrustOf, fittingRecord, latestAspRecord } from "./asp"
 import type { Full } from "./context"
 import type { SettleTarget } from "./cosign-checks"
 import { framedSigner } from "./framed"
 import { capped } from "./deadline"
 import { type CheckedSigner, checkedSigner, pinnedManifest, REGISTRATION_BUDGET_MS } from "./signer"
+
+/** How long the preflight waits out a record only ahead of the tip or stale: the bot signs every 5 min. */
+const RECORD_FIT_MS = 6 * 60_000
+const RECORD_POLL_MS = 10_000
 
 type Checked = { d: Full; l1: PublicClient; node: AztecNode }
 
@@ -68,24 +78,27 @@ export async function cosigning(
 
 /**
  * The validity link every request carries, and the ASP trust a screened request is checked under, once the bot serves
- * a record signed by the file's ASP key that is fresh with margin at the node's tip.
+ * a record signed by the file's ASP key that is fresh with margin at the node's tip. A record only ahead of the tip or
+ * stale is waited out for `RECORD_FIT_MS`, capped by `--until`.
  * @throws GuardError `bot` naming what the bot does not serve
  */
-export async function screenable(g: Checked, c: Cosigning, botUrl: string): Promise<{ link: ValidityLink; aspTrust: AspRecordTrust }> {
+export async function screenable(
+	g: Checked,
+	c: Cosigning,
+	botUrl: string,
+	until?: number,
+): Promise<{ link: ValidityLink; aspTrust: AspRecordTrust }> {
 	const { rollupVersion } = await rollupEndpointsOf(g.node)
 	const link = await validityLinkOf({ manifest: c.manifest, rollupVersion, reader: g.l1, node: bridgeNode(g.d.network.aztecNode) })
 	const aspTrust = aspTrustOf(link, g.d.bridge.registry as Hex)
 	const fileSigner = g.d.expected.aspSigner
 	if (!fileSigner || !isAddressEqual(fileSigner, aspTrust.signer))
 		throw new GuardError("bot", `the ASP registry takes records signed by ${aspTrust.signer}, the file expects ${fileSigner ?? "none"}`)
-	const record = await latestAspRecord(botUrl)
-	if (!record) throw new GuardError("bot", "the bot serves no signed record: it signs none, or has not since it started")
-	const tip = await g.node.getBlockData("latest")
-	if (!tip) throw new GuardError("bot", "the node serves no tip to check the bot's record against")
-	try {
-		verifiedAspRecord(record, aspTrust, tip.header.globalVariables.timestamp)
-	} catch (e) {
-		throw new GuardError("bot", `the bot's latest record does not pass at the tip: ${(e as Error).message}`)
+	const io = {
+		record: () => latestAspRecord(botUrl),
+		tipTime: async () => (await g.node.getBlockData("latest"))?.header.globalVariables.timestamp,
+		verify: (x: SignedAspLists, anchorTime: bigint) => void verifiedAspRecord(x, aspTrust, anchorTime),
 	}
+	await fittingRecord(io, aspTrust, { deadline: Date.now() + capped(until, RECORD_FIT_MS), pollMs: RECORD_POLL_MS })
 	return { link, aspTrust }
 }

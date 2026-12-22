@@ -4,7 +4,9 @@
  */
 import { type AspRecordTrust, parseSignedAspLists, type SignedAspLists, type ValidityLink } from "@pp/bridge-core/validity-request"
 import type { Hex } from "viem"
+import { GuardError } from "../guards"
 import { CanaryError } from "../report"
+import { sleep } from "./poll"
 
 /** The part of the registry's window a request keeps for its transaction to land: a screened spend expires 600 s after its anchor. */
 export const ASP_MARGIN_SEC = 300n
@@ -48,4 +50,41 @@ export function recordFit(x: SignedAspLists, t: AspRecordTrust, anchorTime: bigi
 	const age = anchorTime - x.signed.signedAt
 	if (age < 0n) return "ahead"
 	return age <= t.windowSec - t.marginSec ? "fits" : "stale"
+}
+
+/** What the preflight reads for the bot's record: the record, the node's tip time, and the record's check at an anchor. */
+export type RecordIo = {
+	record(): Promise<SignedAspLists | undefined>
+	tipTime(): Promise<bigint | undefined>
+	/** Throws when `x` does not pass for an anchor at `anchorTime`. */
+	verify(x: SignedAspLists, anchorTime: bigint): void
+}
+
+const refuseRecord = (detail: string): never => {
+	throw new GuardError("bot", detail)
+}
+
+/**
+ * Waits until the bot's latest record fits the node's tip. Each read checks the record at its own signing time first,
+ * so a wrong signature, key or list refuses at once; a record only ahead of the tip or stale is read again every
+ * `pollMs` until `deadline`, since the next block or the bot's next signing fits.
+ * @throws GuardError `bot` when the bot serves no record or the node no tip, the record fails, or it does not fit by `deadline`
+ */
+export async function fittingRecord(io: RecordIo, t: AspRecordTrust, o: { deadline: number; pollMs: number }): Promise<void> {
+	for (;;) {
+		const record = (await io.record()) ?? refuseRecord("the bot serves no signed record: it signs none, or has not since it started")
+		const tip = (await io.tipTime()) ?? refuseRecord("the node serves no tip to check the bot's record against")
+		const pass = (anchorTime: bigint, where: string) => {
+			try {
+				io.verify(record, anchorTime)
+			} catch (e) {
+				refuseRecord(`the bot's latest record does not pass ${where}: ${(e as Error).message}`)
+			}
+		}
+		pass(record.signed.signedAt, "when it was signed")
+		const fit = recordFit(record, t, tip)
+		if (fit === "fits") return pass(tip, "at the tip")
+		if (Date.now() >= o.deadline) refuseRecord(`the bot's latest record is still ${fit} at the node's tip`)
+		await sleep(o.pollMs)
+	}
 }
