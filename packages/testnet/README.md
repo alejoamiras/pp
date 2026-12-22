@@ -447,7 +447,8 @@ reused pid's files belong to its new owner, and another pid namespace can hold t
 
 `bun run nightly` runs `rehearse fork`, `rehearse send-faults` and `rehearse pool1` as bounded suites, and
 `rehearse stack canary-failures` on one stack and `rehearse pause` as unbounded suites. `nightly.yml` runs it each
-night on `main`, and on another branch or commit only when a manual dispatch names that ref. Each part but `pause`
+night on `main`, on another branch or commit when a manual dispatch names that ref, and each of those suites on a
+pull request into `oxide` whose changes reach its filter there, as a check no merge requires. Each part but `pause`
 fails unless it ran exactly the steps it lists (`src/rehearse/steps.ts`, `src/rehearse/operator-steps.ts`), and every pull
 request checks those counts with `rehearse <part> --list`. The commands a fork part runs get `PATH`, `HOME`, its scratch home and run root, and `PP_FORGE`
 when it is set, since pp-env never takes forge from `PATH`. The `pause` suite fails unless the part ran
