@@ -335,12 +335,14 @@ export class Poster {
 		notPoster: Record<string, unknown> | null,
 	): Promise<TickResult> {
 		const { pool, e } = at
-		const scan = await this.scanBirths(tip)
 		// The feed must not replace a length the record already holds for its root, for the signer either.
 		const poolSize = { root: pool.root, posted: record.poolRoot, postedSize: record.poolSize, size: pool.leaves.length }
 		const poolMismatch = sizeMismatch({ list: "pool", ...poolSize })
+		// Before the scan when the registry's births are in hand without it, so a slow scan costs no signature.
+		const signed = !poolMismatch && (await this.sign(tip, record, at, null))
+		const scan = await this.scanBirths(tip)
 		if (poolMismatch) return this.mismatched(poolMismatch)
-		await this.sign(tip, record, at, scan)
+		if (!signed) await this.sign(tip, record, at, scan)
 		if (notPoster) return this.halt("not_poster", notPoster)
 		const birthLeaves = this.birthsFor(scan, record, pool)
 		if (!Array.isArray(birthLeaves)) return birthLeaves
@@ -577,16 +579,18 @@ export class Poster {
 	 * registry's at the tip, so a birth reaches a signature once the registry holds it. A pending judgment does not
 	 * prevent signing a pool change when the registered birth list matches the signer's cached registry, posted, or
 	 * last-built list, or when the registered birth root is zero. With no list for the registry's birth root in hand, it
-	 * signs nothing.
+	 * signs nothing. Without `scan`, it answers `false`, having done nothing, when only the scan could name the
+	 * registry's births.
 	 */
-	private async sign(tip: AztecTip, record: RootRecord, at: ListAt, scan: Scan): Promise<void> {
+	private async sign(tip: AztecTip, record: RootRecord, at: ListAt, scan: Scan | null): Promise<boolean> {
 		const signer = this.opts.signer
-		if (!signer || at.earlier || this.stopping()) return
+		if (!signer || at.earlier || this.stopping()) return true
 		this.ctx.step = "sign"
 		const birth = this.registryBirths(record, scan)
+		if (!birth && !scan) return false
 		if (!birth) {
 			this.log("record_unsigned", { reason: "births_unheld", birthRoot: record.birthRoot, l1Block: at.e.number })
-			return
+			return true
 		}
 		const o = { aztecTime: tip.time, sequence: record.sequence, e: at.e, pool: at.pool.leaves, poolRoot: at.pool.root, birth }
 		const out = await signer.observe(o, this.elapsedSec())
@@ -594,6 +598,7 @@ export class Poster {
 			const r = out.signed.signed.record
 			this.log("record_signed", { root: r.root, priorRoot: r.priorRoot, l1Block: r.l1Block, signedAt: out.signed.signed.signedAt })
 		} else if (out.skipped !== "not_due") this.log("record_unsigned", { reason: out.skipped, l1Block: at.e.number })
+		return true
 	}
 
 	/**
@@ -601,7 +606,7 @@ export class Poster {
 	 * length (the registry's it last held, the one it last posted, the one it last built, or the scan's), else `null`, as
 	 * after a restart with other tokens configured.
 	 */
-	private registryBirths(record: RootRecord, scan: Scan): readonly bigint[] | null {
+	private registryBirths(record: RootRecord, scan: Scan | null): readonly bigint[] | null {
 		if (record.birthRoot === 0n) {
 			this.registryBirth = null
 			return []
@@ -617,7 +622,7 @@ export class Poster {
 		else if (posted && names(posted.lists.birth, () => posted.birthRoot)) leaves = posted.lists.birth
 		// Before the scan's check, which rebuilds the memo.
 		else if (built && names(built.leaves, () => built.root)) leaves = built.leaves
-		else if (scan.leaves && names(scan.leaves, () => this.birthRoot(scan.leaves ?? []))) leaves = scan.leaves
+		else if (scan?.leaves && names(scan.leaves, () => this.birthRoot(scan.leaves ?? []))) leaves = scan.leaves
 		if (leaves) this.registryBirth = { leaves, root: record.birthRoot }
 		return leaves
 	}

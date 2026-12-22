@@ -139,10 +139,13 @@ Every screened request the enclave's policy accepts has passed its record check 
   block's time, never the last set an earlier tick matched. It signs it with the birth list the registry's
   record names at that tip. A birth change reaches a signature only once the registry holds it. A pending
   judgment does not prevent signing a pool change when the registered birth list matches the signer's
-  cached registry, posted, or last-built list, or when the registered birth root is zero. A zero birth
-  root is the empty list.
+  cached registry, posted, or last-built list, or when the registered birth root is zero; it then signs
+  before the birth scan, so a slow scan does not delay the signature. A zero birth root is the empty list.
 - It signs nothing while it holds no list for the registry's birth root at the registry's length, as after
   a restart with other tokens configured, and logs `record_unsigned {reason: "births_unheld", birthRoot, l1Block}`.
+  If another poster restores an older birth list the bot no longer holds, the bot skips signing while that
+  list is unavailable. It becomes eligible to sign again when its scan recovers the registered list or the
+  registry names a list it holds.
   It also signs nothing over a pool list that builds to the registry's pool root at another length
   (`size_mismatch`, as for a post). Besides those roots and lengths, the registry's stored record feeds it
   only the sequence; it signs whether or not this account is the poster.
@@ -327,9 +330,9 @@ checks each list's length and root against the registry's record, so the server 
 leave a label out.
 
 The record route serves the record this process signed last, in `@pp/bridge-core/asp-record`'s signed-lists
-wire form, which `parseSignedAspLists` reads and `verifiedAspRecord` checks under the binding the client pins
-from its own deployment. `version` is the number 1; every other number is a decimal string, and the leaves are
-those of the pool and birth lists:
+wire form. A client parses it with `parseSignedAspLists` and must check it with `verifiedAspRecord`, under the
+binding it pins from its own deployment. `version` is the number 1; every other number is a decimal string, and the
+leaves are those of the pool and birth lists:
 
 ```json
 { "version": 1,

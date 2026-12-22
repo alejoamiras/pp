@@ -1,7 +1,7 @@
 import { parseSignedAspLists } from "@pp/bridge-core/asp-record"
 import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
 import { MAX_OBSERVATION_LAG, parseAspSnapshot, type RootRecord } from "@pp/label-paths"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import type { L1Block, PostArgs } from "./decide"
 import { NO_BIRTHS } from "./births/reader"
 import { fixed } from "./error-text"
@@ -621,10 +621,10 @@ describe("a tick, edges", () => {
 		const log = (event: string, f?: Record<string, unknown>) => lines.push({ event, ...f })
 		const failing = async () => Promise.reject(unprintable)
 		expect(await poster({ ...ports, tip: failing, log }).tick()).toEqual({ post: false, reason: "error" })
-		const pending = async () => ({ leaves: null, counts: NO_BIRTHS, error: unprintable })
+		const pending = async () => ({ leaves: null, counts: { ...NO_BIRTHS, pending: 1 }, error: unprintable })
 		expect(await poster({ ...ports, birthLeaves: pending, log }).tick()).toEqual({ post: false, reason: "births_pending" })
 		// Pending reads with no failure among them carry no error at all.
-		const waiting = async () => ({ leaves: null, counts: NO_BIRTHS })
+		const waiting = async () => ({ leaves: null, counts: { ...NO_BIRTHS, pending: 1 } })
 		expect(await poster({ ...ports, birthLeaves: waiting, log }).tick()).toEqual({ post: false, reason: "births_pending" })
 		expect(lines.filter((l) => l.event !== "tick").map((l) => [l.event, l.error])).toEqual([
 			["tick_failed", "a rejection that is not an Error"],
@@ -642,7 +642,7 @@ describe("a tick, edges", () => {
 		// As the Aztec node client builds a failed call's error.
 		const client = new Error(`Error 500 from server ${leak}: {"echo":"body"}`, { cause: { code: -32702, message: leak } })
 		await poster({ ...ports, tip: async () => Promise.reject(client), log }).tick()
-		const pending = async () => ({ leaves: null, counts: NO_BIRTHS, error: new TypeError(`fetch ${leak} failed`) })
+		const pending = async () => ({ leaves: null, counts: { ...NO_BIRTHS, pending: 1 }, error: new TypeError(`fetch ${leak} failed`) })
 		await poster({ ...ports, birthLeaves: pending, log }).tick()
 		// The bot's own errors, and the record reader's, are fixed words and logged whole.
 		const own = fixed(new Error("node_getBlockData: no block for 0x07"))
@@ -2215,12 +2215,89 @@ describe("record signing (D7 timed)", () => {
 		})
 	})
 
+	// Fails if the signature waits for the birth scan while the registry's births are in hand without it: a scan that
+	// outlasts the window's margin then costs the tick its signature.
+	it("signs before the birth scan when it holds the registry's births, and keeps that signature when the scan fails", async () => {
+		const t = signing()
+		const served = () => parseSignedAspLists(JSON.parse(t.route("/v1/records/latest").body))
+		let fail: (e: unknown) => void = () => {}
+		t.ports.birthLeaves = () =>
+			new Promise((_, reject) => {
+				fail = reject
+			})
+		const tick = t.bot.tick()
+		await vi.waitFor(() => expect(t.signed).toHaveLength(1))
+		expect(served()).toEqual(t.signed[0])
+		// The failed scan fails the tick at the births step, as it would have, and posts nothing.
+		fail(new Error("down"))
+		expect(await tick).toEqual({ post: false, reason: "error" })
+		expect(t.lines.filter((l) => l.event === "tick_failed").map((l) => l.step)).toEqual(["births"])
+		expect([t.posts(), t.signed.length]).toEqual([0, 1])
+		expect(served()).toEqual(t.signed[0])
+	})
+
+	// Fails if a tick asks the signer twice or after the scan with the births in hand, or if the try before the scan logs
+	// the births as unheld.
+	it("asks the signer once a tick: after the scan with no births in hand, before it with them", async () => {
+		const t = signing()
+		const births = [aspLeaf(70n)]
+		t.ports.birthLeaves = async () => ({ leaves: births, counts: NO_BIRTHS })
+		expect((await t.bot.tick()).post).toBe(true)
+		const order: string[] = []
+		const observe = RecordSigner.prototype.observe
+		const spy = vi.spyOn(RecordSigner.prototype, "observe").mockImplementation(function (this: RecordSigner, ...a) {
+			order.push("sign")
+			return observe.apply(this, a)
+		})
+		t.ports.birthLeaves = async () => {
+			order.push("scan")
+			return { leaves: births, counts: NO_BIRTHS }
+		}
+		try {
+			// Restarted, it holds nothing the registry names until the scan.
+			const other = restarted(t.ports)
+			t.s.aztecTime += 30n
+			await other.bot.tick()
+			const unheld = t.lines.filter((l) => l.reason === "births_unheld")
+			expect([order, other.signed.map((r) => r.lists.birth), unheld]).toEqual([["scan", "sign"], [births], []])
+			// Now in hand, a pool change signs before the scan.
+			order.length = 0
+			t.advance(root(set2), set2)
+			await other.bot.tick()
+			expect([order, other.signed.length]).toEqual([["sign", "scan"], 2])
+			// An unchanged tick before the cadence asks the signer once, before the scan, and signs nothing new.
+			order.length = 0
+			t.s.aztecTime += 30n
+			await other.bot.tick()
+			expect([order, other.signed.length]).toEqual([["sign", "scan"], 2])
+		} finally {
+			spy.mockRestore()
+		}
+	})
+
+	// Fails if the signature after the scan ignores a teardown begun during the scan.
+	it("signs nothing after a scan during which teardown began, with no births in hand before it", async () => {
+		let stop = false
+		const t = signing(0n, () => stop)
+		const births = [aspLeaf(70n)]
+		t.s.poster = 0xbadn
+		theirs(t, set1, births)
+		t.ports.birthLeaves = async () => {
+			stop = true
+			return { leaves: births, counts: NO_BIRTHS }
+		}
+		await t.bot.tick()
+		expect(t.signed).toEqual([])
+	})
+
 	it("signs nothing once teardown has begun", async () => {
 		let stop = false
 		const t = signing(0n, () => stop)
-		t.ports.birthLeaves = async () => {
+		// Before the signature, which no longer waits for the birth scan when the registry's births are in hand.
+		const ceiling = t.ports.l1PublishBlock
+		t.ports.l1PublishBlock = async (tip) => {
 			stop = true
-			return { leaves: [], counts: NO_BIRTHS }
+			return ceiling(tip)
 		}
 		await t.bot.tick()
 		expect(t.signed).toEqual([])

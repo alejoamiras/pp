@@ -4,8 +4,9 @@ import { readdirSync, readFileSync } from "node:fs"
 import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
 import { TxHash } from "@aztec-labs/aztec.js/tx"
-import { connectL2 } from "@pp/bridge-core/sandbox"
-import { type Hex, readRootRecord } from "@pp/label-paths"
+import { parseSignedAspLists, verifiedAspRecord } from "@pp/bridge-core/asp-record"
+import { connectL2, LOCAL_ASP, LOCAL_ASP_KEY } from "@pp/bridge-core/sandbox"
+import { type Hex, pathFor, readRootRecord } from "@pp/label-paths"
 import { claimPort, registryPath, releaseRows } from "@pp/run-isolation/ports"
 import { beforeAll, describe, expect, it, onTestFinished } from "vitest"
 import { actorAddressOf, botSecret } from "../../src/accounts"
@@ -89,20 +90,25 @@ function exitOf(config: StandaloneBotConfig, secrets: { poster: Hex; intake?: He
 const storesOf = (pid: number) => readdirSync("/dev/shm").filter((n) => n.startsWith("pp-aspbot-") && n.includes(`-${pid}-`))
 
 describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
-	it("posts with keys given as values, reports its own checkpointed post, and stops on a signal leaving no port row or store", async () => {
+	it("posts with keys given as values, serves its signed record, reports its own checkpointed post, and stops on a signal leaving no port row or store", async () => {
 		const m = JSON.parse(readFileSync(MANIFEST as string, "utf8")) as Manifest
 		const stackRunId = `it-standalone-${process.pid}-${randomBytes(3).toString("hex")}`
 		const runId = `${stackRunId}-bot`
-		await approve(m.pool.aspApiUrl, 0x5eed11n)
+		const label = 0x5eed11n
+		await approve(m.pool.aspApiUrl, label)
 		const l2 = await connectL2(m.aztecNode)
 		const registry = await deployRegistry(l2, stackRunId)
 		const l1 = await recordRpc(`${stackRunId}-l1`, m.l1Rpc)
 		onTestFinished(() => l1.close())
-		const config = configOf({ ...m, l1Rpc: l1.url }, registry, runId, await freePort())
+		const { rollupVersion } = await l2.node.getNodeInfo()
+		const base = configOf({ ...m, l1Rpc: l1.url }, registry, runId, await freePort())
+		const asp = { aspSigner: LOCAL_ASP.aspSigner, aspWindowSec: LOCAL_ASP.aspWindowSec, rollupVersion }
+		const config = { ...base, deployment: { ...base.deployment, ...asp } }
+		const secrets = { poster: botSecret("poster", stackRunId), aspSigner: LOCAL_ASP_KEY }
 		const stderr: string[] = []
 		const child = spawn(process.execPath, [DRIVER], {
 			stdio: ["ignore", "pipe", "pipe"],
-			env: { ...process.env, PP_STANDALONE_TEST: JSON.stringify({ config, poster: botSecret("poster", stackRunId) }) },
+			env: { ...process.env, PP_STANDALONE_TEST: JSON.stringify({ config, ...secrets }) },
 		})
 		child.stderr?.on("data", (b: Buffer) => stderr.push(b.toString()))
 		const exited = new Promise<number | null>((ok) => child.once("exit", (code) => ok(code)))
@@ -116,6 +122,21 @@ describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 			expect(Number(receipt.blockNumber)).toBe(ready.post.l2Block)
 			expect(Number(await l2.node.getBlockNumber("checkpointed" as never))).toBeGreaterThanOrEqual(ready.post.l2Block)
 			expect((await fetch(`${ready.url}/v1/snapshots/latest`)).status).toBe(200)
+			let served: Response | undefined
+			const servedStatus = async () => {
+				served = await fetch(`${ready.url}/v1/records/latest`, { redirect: "error" })
+				return served.status
+			}
+			await expect.poll(servedStatus, { timeout: 120_000, interval: 2_000 }).toBe(200)
+			const x = parseSignedAspLists(await (served as Response).json())
+			// Read after the body: the bot signs at the checkpointed tip, never later than this block.
+			const tip = await l2.node.getBlockData("latest")
+			if (!tip) throw new Error("node: no latest block")
+			const binding = { chainId: BigInt(m.chainId), rollupVersion: BigInt(rollupVersion), registry }
+			const trust = { signer: LOCAL_ASP.aspSigner, windowSec: BigInt(LOCAL_ASP.aspWindowSec), binding, marginSec: 300n }
+			const checked = verifiedAspRecord(x, trust, tip.header.globalVariables.timestamp)
+			expect(checked.liveness.record.root).toBe(record.root)
+			expect(pathFor(checked.snapshot, label)).not.toBeNull()
 			expect(storesOf(child.pid as number)).toHaveLength(1)
 		} finally {
 			child.kill("SIGTERM")
