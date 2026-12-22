@@ -11,6 +11,7 @@ import {
 	discoveryPinModule,
 	exitCosignerModule,
 	type PublicTarget,
+	ragequitS1Module,
 	resolveTarget,
 	type TargetEnv,
 } from "./target"
@@ -175,7 +176,8 @@ describe("the build target", () => {
 		const beforeAsp = { ...sealing, bridge: { ...sealing.bridge, registryArgs: roles } }
 		expect(() => stack(beforeAsp)).toThrow(/build target: .* names an enclave signer without/)
 		const targets = [stack(sealing), stack(pinned), { stack: null }]
-		// The sealing build is the local stack's: with the demo sender it bundles the dev-key co-signer, and its pin refuses exits.
+		// The sealing build co-signs its exits through the enclave signer's policy, with or without the demo sender, and
+		// never through the local stack's in-process enclave.
 		const sender = "0xFABB0ac9d68B0B445fB7357272Ff202C5651694a"
 		const sealingDemo = resolveTarget({
 			local: true,
@@ -184,9 +186,16 @@ describe("the build target", () => {
 			sponsoredFpc: FPC,
 			demoSender: sender,
 		})
-		expect([sealingDemo, ...targets].map(bundlesExitCosigner)).toEqual([true, false, false, false])
+		expect([sealingDemo, ...targets].map(bundlesExitCosigner)).toEqual([true, true, false, false])
+		expect([sealingDemo, ...targets].map(exitCosignerModule)).toEqual([
+			"exit-cosigner.policy.ts",
+			"exit-cosigner.policy.ts",
+			"exit-cosigner.stub.ts",
+			"exit-cosigner.stub.ts",
+		])
 		expect(targets.map(claimS1Module)).toEqual(["claim-s1.ts", "claim-s1.stub.ts", "claim-s1.stub.ts"])
 		expect(targets.map(discoveryPinModule)).toEqual(["discovery-pin.ts", "discovery-pin.stub.ts", "discovery-pin.stub.ts"])
+		expect(targets.map(ragequitS1Module)).toEqual(["ragequit-s1.ts", "ragequit-s1.stub.ts", "ragequit-s1.stub.ts"])
 	})
 
 	test("refuses a stack manifest the schema, the target's URL rule or the build mode does not accept", () => {

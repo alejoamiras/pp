@@ -21,7 +21,20 @@ import { LOCAL_TIMING } from "../../../../src/client/timing"
 import type { BridgeReceipt, ExitStatus, ExitTicket } from "../../../../src/client/types"
 import { outputSeedCapsule, withOneOutputSeed } from "../../../../src/output-seed"
 import { memoryStore } from "../../../../src/test/client-fakes"
-import { type Account, account, type Device, device, type Owner, oweBeats, owner, seedOf, send, sender, sessionOf } from "./actors"
+import {
+	type Account,
+	account,
+	type Device,
+	device,
+	type Holder,
+	type Owner,
+	oweBeats,
+	owner,
+	seedOf,
+	send,
+	sender,
+	sessionOf,
+} from "./actors"
 import { poolPath } from "./pool-path"
 import { attached, l1Client } from "./stack"
 
@@ -112,7 +125,7 @@ const ragequitCallsOn = (m: Stack, payee: Address, label: bigint, amounts: reado
  * bot's latest post. A case file runs alone and every approval is an actor's own call, so no other label is approved
  * between that read and the unshield's inclusion.
  */
-async function unshieldOn(m: Stack, d: Device, holder: Account, label: bigint, amount: bigint) {
+async function unshieldOn(m: Stack, d: Device, holder: Holder, label: bigint, amount: bigint) {
 	const path = await poolPath(m, d, label)
 	const arg = { index: path.index, depth: path.depth, siblings: [...path.siblings] }
 	const call = await callPayload(labelledTokenArtifact, d.token, "unshield", [amount, new Fr(label), arg], [outputSeedCapsule(d.token)])
@@ -164,10 +177,10 @@ export function kitOn(m: Stack, dev: () => Device, timings: Record<string, numbe
 	 * bridge spending the change of the one before, so every bridged note carries that note's label. Returns once every
 	 * bridge is claimable and, for a fresh account, once it is deployed, sponsored.
 	 */
-	async function bridgedFrom(o: Owner, values: readonly bigint[], to?: Account) {
+	async function bridgedFrom<H extends Holder = Account>(o: Owner, values: readonly bigint[], to?: H) {
 		const session: BridgeSession = await sessionOf(m, o)
 		const c = client()
-		const holder: Account = to ?? (await account(dev()))
+		const holder: H | Account = to ?? (await account(dev()))
 		const receipts: BridgeReceipt[] = []
 		let note = o.notes[0]!.commitment
 		for (const amount of values) {
@@ -183,7 +196,7 @@ export function kitOn(m: Stack, dev: () => Device, timings: Record<string, numbe
 	}
 
 	/** One owner's deposit of `deposit`, bridged as `bridgedFrom` bridges it. */
-	const bridged = async (deposit: bigint, values: readonly bigint[], to?: Account) =>
+	const bridged = async <H extends Holder = Account>(deposit: bigint, values: readonly bigint[], to?: H) =>
 		bridgedFrom(await owner(m, seed, [deposit]), values, to)
 
 	/** `bridged`'s notes, all claimed in one sponsored transaction. */
@@ -195,7 +208,7 @@ export function kitOn(m: Stack, dev: () => Device, timings: Record<string, numbe
 	}
 
 	/** One sponsored transaction from `holder` holding one `ragequit` per amount, all under `label` to `payee`, and one seed. */
-	async function ragequit(holder: Account, payee: Address, label: bigint, amounts: readonly bigint[]) {
+	async function ragequit(holder: Holder, payee: Address, label: bigint, amounts: readonly bigint[]) {
 		return send(dev(), holder.address, await sponsored(await ragequitCallsOn(m, payee, label, amounts)))
 	}
 
@@ -255,7 +268,7 @@ export function kitOn(m: Stack, dev: () => Device, timings: Record<string, numbe
 		bridgedFrom,
 		claimed,
 		ragequit,
-		unshield: (holder: Account, label: bigint, amount: bigint) => unshieldOn(m, dev(), holder, label, amount),
+		unshield: (holder: Holder, label: bigint, amount: bigint) => unshieldOn(m, dev(), holder, label, amount),
 		until,
 		intoLaterEpoch,
 		balanceOf,

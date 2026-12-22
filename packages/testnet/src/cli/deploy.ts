@@ -1,22 +1,26 @@
 // deploy <deployment file>
 // Deploys the bridge generation onto the file's pool with entries paused: the L1 factory from the
-// committed build, the hub, the labelled token and the ASP registry, proving on and the node's gas.
+// committed build, the hub, the labelled token and the ASP registry, proving on and the node's gas. On Sepolia its
+// portals bind the file's standalone TEE registry (`tee`), held to its pins and enclave/measurements.json's PCR0; it
+// need hold no key yet.
 // Writes the candidate `bridge` section, with the factory's creation transaction, to its run dir.
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { deployBridgeGeneration, readDeployJournal } from "@pp/bridge-core/deploy"
 import { SANDBOX_ACTOR_SALT } from "@pp/bridge-core/sandbox"
 import { journalTo } from "@pp/pp-env/send-log"
-import { sendThrough } from "@pp/pp-env/send-path"
 import { isAddressEqual } from "viem"
 import { l1AddressOf, l2AddressOf } from "../accounts"
 import { deployBuildMismatch } from "../creation"
 import { assertDeployable, GuardError, readKeys, teeRegistryFor } from "../guards"
 import { RUN_KEYS } from "../keys"
+import { measuredPcr0 } from "../tee-pins"
 import { checkOperator } from "../operator"
 import { BRIDGE_FIELDS } from "../schema"
 import { cliArgs, guardedFile, guardedOnChain, main, report, runDir, sendLogPath, writeCandidate } from "./common"
-import { l1Chain, sendPathOf } from "./wallet"
+import { expectedRollupOf } from "./context"
+import { sendReads } from "./keyed-send"
+import { deployTransport, l1Chain } from "./wallet"
 
 /** The L2 deploy and send waits on a public network, where proving and checkpoints take minutes. */
 const L2_WAIT_SEC = 600
@@ -30,7 +34,8 @@ await main(async () => {
 	await checkOperator(l1, d)
 	const mismatch = deployBuildMismatch(mode, process.env)
 	if (mismatch) throw new GuardError("build", `the forge build is not the committed one: ${mismatch}`)
-	const teeRegistry = await teeRegistryFor(mode, l1)
+	// Read where the sends go, as the keyed tee commands do, so the binding is checked on the chain the factory lands on.
+	const tee = await teeRegistryFor(mode, sendReads(d), d, mode.kind === "rehearse" ? undefined : measuredPcr0())
 	const { L1_DEPLOYER_KEY, L2_DEPLOYER_SECRET } = readKeys(RUN_KEYS.deploy, mode, { env: process.env }, l1AddressOf)
 	const deployerKey = L1_DEPLOYER_KEY as `0x${string}`
 	const l2Secret = L2_DEPLOYER_SECRET as `0x${string}`
@@ -43,15 +48,17 @@ await main(async () => {
 	if (existsSync(journalPath)) throw new GuardError("journal", `${journalPath} exists: a resumed deploy is the owner's call`)
 	const u = await deployBridgeGeneration({
 		l1Rpc: d.network.l1Rpc,
-		wrapL1WalletTransport: (t) => sendThrough(t, sendPathOf(d, [d.expected.l1Deployer], journalTo(sendLogPath(d, "deploy", mode)))),
+		wrapL1WalletTransport: deployTransport(d, journalTo(sendLogPath(d, "deploy", mode))),
 		l1ChainFees: l1Chain(d).fees,
 		aztecNode: d.network.aztecNode,
 		chainId: d.network.l1ChainId,
+		expectedRollup: expectedRollupOf(d),
 		pool: { poolVault: d.pool.poolVault, asset: d.pool.asset },
 		deployerKey,
 		guardian: d.expected.guardian,
 		registry: { poster: d.expected.botPoster, birthIntake: d.expected.birthIntake, ...asp },
-		teeRegistry,
+		teeRegistry: tee.registry,
+		teeKey: tee.keyRequired ? "required" : "optional",
 		dataDir,
 		l2Deployer: { secret: l2Secret, salt: SANDBOX_ACTOR_SALT },
 		proverEnabled: true,
@@ -62,8 +69,16 @@ await main(async () => {
 		const step = readDeployJournal(journalPath).find((s) => s.kind === "factory-deployed")
 		const factoryTx = step && "txHash" in step ? step.txHash : undefined
 		if (!factoryTx) throw new Error(`${journalPath} has no factory creation transaction`)
-		const path = writeCandidate(runDir(d, "deploy", mode), "bridge", { ...u.block, factoryTx }, BRIDGE_FIELDS)
-		report("deployed", { factory: u.block.factory, portal: u.block.portal, hub: u.block.hub, factoryTx, candidate: path })
+		const path = writeCandidate(runDir(d, "deploy", mode), "bridge", { ...u.block, factoryTx, ...tee.pin }, BRIDGE_FIELDS)
+		report("deployed", {
+			factory: u.block.factory,
+			portal: u.block.portal,
+			hub: u.block.hub,
+			factoryTx,
+			candidate: path,
+			teeRegistry: tee.registry,
+			teeKey: tee.keyRequired ? "required" : "optional",
+		})
 		return 0
 	} finally {
 		await u.stop()

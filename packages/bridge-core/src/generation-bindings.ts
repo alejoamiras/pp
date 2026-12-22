@@ -63,6 +63,11 @@ export interface RollupInfoSource {
 	}>
 }
 
+/** A node answer naming another L1 chain, registry, rollup, Inbox, Outbox or rollup version than the approved ones. */
+export class NodeMovedError extends Error {
+	override readonly name = "NodeMovedError"
+}
+
 /** The rollup `node` follows, its Inbox, Outbox and version: the expected values for a hub on it. */
 export async function rollupEndpointsOf(
 	node: RollupInfoSource,

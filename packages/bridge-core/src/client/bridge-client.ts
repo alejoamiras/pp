@@ -26,9 +26,9 @@ import { type ExitPrivateNode, type ExitPrivateRequest, exitPrivatePayload } fro
 import { exitPublicPayload } from "./exit-public"
 import { exitStatus } from "./exits"
 import {
+	type ClientCosigner,
 	type ExitContext,
-	type ExitCosigner,
-	type PolicyExitCosigner,
+	exitCosignerOf,
 	type ExitNode,
 	type ExitReader,
 	exitReads,
@@ -43,6 +43,7 @@ import type { KeyValueStore } from "./journal"
 import { laggingTolerant } from "./lagging"
 import { MAX_SETTLES } from "./multicall"
 import { type SettleOutcome, type SettlePlan, settleBatch } from "./settle-batch"
+import type { SettleRequestNode } from "./settle-request"
 import { bridgeNode, checkNode } from "./node-transport"
 import { assertSponsorCovers, assertSponsorHolds, type PreflightNode, type PreflightWallet, Preflights, preflight } from "./preflight"
 import { prepareBridgeSpend } from "./prepare"
@@ -156,7 +157,7 @@ export interface BridgeClient {
 
 export type ClientIo = {
 	reader: SubmitReader & DeploymentReader & ExitReader
-	node: ClaimNode & DeploymentNode & ExitNode & ExitPrivateNode
+	node: ClaimNode & DeploymentNode & ExitNode & ExitPrivateNode & SettleRequestNode
 	/** The node the deposit's sponsor checks, in `preflight` and `broadcast`, read: a {@link checkNode} over the same URL. */
 	sponsorNode: PreflightNode
 	store: KeyValueStore
@@ -169,7 +170,10 @@ export type ClientIo = {
  * waits, past which a sent transaction is reported `UNCERTAIN` and never sent again by itself, and
  * sets the L1 polling interval; it is copied here. `manifest` is `parseStackManifest`'s output: the
  * type alone admits an Aztec address outside the field, which the first read fails on as `RPC_FAILED`.
- * `cosigner` signs each exit a settle sends; without one, such a settle fails with `COSIGNER_MISSING`.
+ * `cosigner` signs each exit a settle sends; without one, such a settle fails with `COSIGNER_MISSING`. A factory
+ * (`ExitCosignerFactory`) is called once, after the deployment check first passes, with the client's L1 reader and
+ * Aztec node and a deep-frozen copy of the checked deployment; a result without a `cosignTicket` function fails each
+ * status read and settle with `COSIGNER_MISSING`, source `CosignerInvalid`, before anything is sent.
  * @throws RangeError when a `timing` value is not a positive finite number
  * @throws BridgeClientError `DEPLOYMENT_MISMATCH` when the manifest carries no bridge
  */
@@ -177,7 +181,7 @@ export function createBridgeClient(a: {
 	manifest: StackManifest
 	journal: KeyValueStore
 	timing?: ClientTiming
-	cosigner?: ExitCosigner | PolicyExitCosigner
+	cosigner?: ClientCosigner
 }): BridgeClient {
 	const timing = clientTiming(a.timing)
 	try {
@@ -216,7 +220,7 @@ export const l1Reader = (url: string, timing: ClientTiming) =>
 export function bridgeClientOver(
 	manifest: StackManifest,
 	io: ClientIo,
-	o: { timing?: ClientTiming; cosigner?: ExitCosigner | PolicyExitCosigner } = {},
+	o: { timing?: ClientTiming; cosigner?: ClientCosigner } = {},
 ): BridgeClient {
 	const timing = clientTiming(o.timing)
 	const named = namedDeployment(manifest)
@@ -244,9 +248,13 @@ export function bridgeClientOver(
 		receiptTimeoutMs,
 	})
 	const recordsContext = async (): Promise<RecordsContext> => ({ deployment: await deployment(), reader, node, store })
-	const exitIo = { reader, node, timing, cosigner: o.cosigner, effects: effectAnchorer(node) }
+	const exitIo = { reader, node, timing, effects: effectAnchorer(node) }
 	const exitContext = async (batch = false): Promise<ExitContext> => ({ deployment: await deployment(batch), ...exitIo })
 	const exits = <T>(f: (c: ExitContext) => Promise<T>, batch = false) => guarded(async () => f(await exitContext(batch)))
+	// Resolved only by the calls that read it, so a factory's unusable result leaves listings and payloads working.
+	const cosigner = exitCosignerOf(o.cosigner, async () => ({ deployment: await deployment(), reader, node }))
+	const signing = <T>(f: (c: ExitContext) => Promise<T>, batch = false) =>
+		exits(async (c) => f({ ...c, cosigner: await cosigner() }), batch)
 	// `read` takes the request at the call, before anything awaits: an app that reuses a mutable
 	// form object or list would otherwise get a payload or batch other than the one its user
 	// confirmed. A read that throws still rejects as the client's error.
@@ -307,12 +315,12 @@ export function bridgeClientOver(
 		exitTickets: (a) => exits((c) => exitTickets(c, a)),
 		exitTicketEvents: (a) => exits((c) => exitTicketEvents(c, a)),
 		exitTicketsInTx: (tx, group) => exits((c) => exitTicketsInTx(c, tx, group)),
-		exitStatus: (t) => exits((c) => exitStatus(exitReads(c), t)),
-		settle: (t, l1) => exits((c) => settle(c, t, l1)),
+		exitStatus: (t) => signing((c) => exitStatus(exitReads(c), t)),
+		settle: (t, l1) => signing((c) => settle(c, t, l1)),
 		settleBatch: (tickets, l1, onPlan) =>
 			atCall(
 				() => tickets.map((t) => ({ ...t })),
-				(own) => exits((c) => settleBatch(c, own, l1, onPlan), true),
+				(own) => signing((c) => settleBatch(c, own, l1, onPlan), true),
 			),
 		settleLimit: () => exits(async (c) => (c.deployment.maxBatch > 1 ? MAX_SETTLES : 0), true),
 	} satisfies BridgeClient)

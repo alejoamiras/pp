@@ -64,8 +64,9 @@ file's own endpoint. The files pin the keyless Tenderly gateway, which keeps ful
 endpoint keeps about 34 hours. `@pp/testnet/schema` exports the file's schema without Node or key-file
 imports, for builds that read a deployment file.
 
-A file may instead name a standalone TEE registry: a `tee` section (`registry`, `certManager`, `nitroValidator`,
-`deployBlock`) that `deploy-tee-registry` writes as its candidate, and no `bridge`; the schema refuses a file with both.
+A file may also name a standalone TEE registry: a `tee` section (`registry`, `certManager`, `nitroValidator`,
+`deployBlock`) that `deploy-tee-registry` writes as its candidate. A bridge deployed beside it pins it (`teeRegistry`,
+`pcr0Hash`, `teeL2Recipient`); the schema holds that pin to the section and to `expected`, and refuses a pin without one.
 Such a file names in `expected.teeL2Recipient` the L2 recipient its registry's registrations go to, the registry's
 `L2_RECIPIENT` immutable: a non-zero field element below BN254's modulus, as the Inbox requires of a message's recipient.
 
@@ -115,6 +116,12 @@ All keys live in `~/.config/pp/testnet.env`, outside every repository: directory
 
 - `keys` creates the file and appends a key for every missing name, drawn from the OS's CSPRNG, and prints
   addresses only. It never rewrites a name.
+- A generation whose ASP registry pins a key (`expected.aspSigner`) has a list key of its own, in
+  `~/.config/pp/testnet-list-<generation>.key` (for example `testnet-list-own-g8.key`), one `ASP_SIGNER_KEY=`
+  line held to the same checks. `gen-list-key <generation>` creates it once, refusing any existing path, and
+  prints its address only, which goes into `expected.aspSigner` before `deploy`. Only `bot` reads it, and
+  refuses a key whose address is not `bridge.registryArgs.aspSigner`. It signs records off chain; nothing
+  funds it or sends from it.
 - Each command parses the file itself and keeps only the names it needs. It refuses a file or directory
   another user owns or that group or others can read, a link, and a file with a second hard link. Only
   `deploy-pool`'s Forge child gets a key in its environment, and that child is a private copy of the bytes
@@ -128,21 +135,26 @@ All keys live in `~/.config/pp/testnet.env`, outside every repository: directory
   loaded. Every command refuses to run while `SEED` is set, which makes Aztec's randomness predictable.
 - One address is funded by hand: the L1 deployer. `fund` tops each other L1 address up to the summed
   gas budgets of the roles it holds (`src/funding.ts`) at twice the fee estimate, never below 0.1 gwei,
-  or 1 gwei for the guardian, whose pauses must clear through a fee rise the other roles can wait out;
+  or 1 gwei for the guardian, whose pauses must clear through a fee rise the other roles can wait out.
+  The pool deployer is budgeted only while the file has no `pool` section: its key signs `deploy-pool`
+  alone, which refuses a file whose pool stands.
   `fund --quote` reads no key and prints what the deployer must hold, the top-ups' own gas included.
   Each top-up reports the seconds until the read endpoint showed it and until its receipt; one not shown
   within 60 s stops the run, and so does a read after it that fails, naming the top-up's hash and the
   error's class. The quote says whether the plan fits the owner's limits (`FUNDING_LIMITS`):
-  at most 0.8 ETH spent and at least 1.0 ETH kept by the deployer. A live run refuses a plan that does
-  not before it reads its key, and checks the deployer's live balance against them again before each
-  send, counting what it already sent, so a top-up repeated after a wrong "not landed" verdict is
-  refused. A fork run funds fresh keys from the fork's own ETH, so the limits only show in its quote.
+  at most 0.8 ETH spent on top-ups and their gas, or the lower `--max-top-ups <eth>` given for the run,
+  and at least 1.0 ETH kept by the deployer. A live run refuses a plan that does not before it reads its
+  key, and checks the deployer's live balance against them again before each send, counting what it
+  already sent, so a top-up repeated after a wrong "not landed" verdict is refused. A fork run funds fresh keys from the fork's own ETH, so the limits only show in its quote.
   Every balance is read at one block, and the deployer's count there must equal the higher of its
   pending counts on the two endpoints, so a top-up that landed after that block, or is still pending on
   either, is never planned again; otherwise the run is refused, to be run again. Each top-up carries the gas limit and fee caps
   it was checked at, so it cannot cost more than the check allowed, and the nonce its place in the
   plan gives it from the snapshot count, so a transaction that lands after the snapshot makes it fail
-  at the send rather than pay twice.
+  at the send rather than pay twice. None is signed while the next block's base fee, as the latest block
+  implies it, is above its max fee (`fees`). A fee that rises after that check can still leave a top-up
+  waiting, to land after the run has stopped; it pays at most the caps it was signed with, inside the run's
+  limit.
 - The budgets are Prague gas, which the rehearsals check, times live Sepolia's measured cost over Prague
   for the role's kind of transaction: 7.67 for creations, 5.01 for fresh storage. Sepolia's fork since
   2026-10-06 reprices state creation, which a rehearsal on anvil 1.7.1 cannot show; a role still short
@@ -161,13 +173,13 @@ All keys live in `~/.config/pp/testnet.env`, outside every repository: directory
 hashes and allowlisted URLs only. A guard refusal exits 2 and a failure exits 1. A refusal before the key
 read has signed and sent nothing. These refusals can also come after it, and then their line ends
 `(after the key read)`: `account`, `balance`, `env`, `fees`, `funds`, `gas`, `journal`, `keys`, `ledger`,
-`simulate`, `spend` and `time`.
+`node`, `simulate`, `spend` and `time`.
 
 - `keys`: a line, name or value of the key file, or a rehearsal's key variable, is not right.
 - `account`: a key is for another account than the file's; for `fund-sponsor`, also an L2 deployer that is
   not deployed.
-- `balance` (`seed`), `fees` (`deploy-pool`, and any send but `open`'s whose max fee would pass its chain's cap)
-  and `gas` (`open`): what the signer holds or would pay. For
+- `balance` (`seed`), `fees` (`deploy-pool`, any send but `open`'s whose max fee would pass its chain's cap,
+  and a `fund` top-up whose max fee the next block's base fee passes) and `gas` (`open`): what the signer holds or would pay. For
   `open`, `gas` also refuses a guardian with unmined transactions, or endpoints that disagree on its nonce. For
   the spend ledger's three commands, `fees` refuses a latest base fee above 0.15 gwei, and `gas` a deployer with a
   transaction in flight, a send with no canonical receipt 10 blocks after it went out, or after 600 polls whatever
@@ -186,6 +198,8 @@ read has signed and sent nothing. These refusals can also come after it, and the
 - `ledger`: the spend ledger is missing, malformed, not a regular file of this
   user's that only this user can write, or holds a reserved transaction that has not mined, an obligation to resolve
   before any send.
+- `node`: an Aztec node answer during `deploy` names another L1 chain, registry, rollup, Inbox, Outbox or rollup
+  version than the file's `network`. No L1 send follows a moved answer.
 - `simulate`: the transaction about to be signed reverts in an `eth_call` at the latest block, or a creation's returned
   runtime is off its pin.
 - `spend`: what the ledger records plus the most the run's remaining transactions can cost would pass the program's
@@ -193,26 +207,28 @@ read has signed and sent nothing. These refusals can also come after it, and the
 - `time`: `tee-register` starts more than 30 minutes after the attestation, by chain time, or its remaining
   transactions, at 60 s each, would end more than 55 minutes after it; the registry takes an attestation for 60.
 - `env`: a canary rehearsal's `PP_TESTNET_EPOCH_PROOF_BUDGET_MS` is not a whole number of milliseconds.
-- `funds`: a live `fund` checks its limits again before each top-up; `fund-sponsor` refuses while the L1
-  deployer has transactions waiting, or holds or has approved less than it deposits, and before a deposit
+- `funds`: a live `fund` checks its limits (`--max-top-ups` or 0.8 ETH, gas included) again before each
+  top-up; `fund-sponsor` refuses while the L1 deployer has transactions waiting, or holds or has approved less than it deposits, and before a deposit
   whose claim the SponsoredFPC cannot pay for (it holds no Fee Juice, which a `--deposit-only` run off a fork
   checks before its key read, or a transaction it pays for from the L2 deployer fails in simulation with fee
   enforcement on) or, under `--pay sender`, the L2 deployer cannot (it holds less than one claim's fee limit,
   or, for a claim to itself, less than two less the amount).
 
-Each comes before the run signs anything, except `funds` and `fund-sponsor`'s `journal`: a live `fund`'s
-`funds` can follow top-ups it already sent, each named by its `funded` line; `fund-sponsor`'s `funds` can
-follow its mints and approval, named by its `minted` and `approved` lines, and its `journal` can follow its
-own deposit, named by its `deposited` line, when that deposit then leaves the chain. `tee-register`'s and
-`deploy-tee-registry`'s refusals after the key read can follow transactions they already sent, each named by its `mined`
-line; a `tee-register` rerun on a fresh attestation skips the certificates already cached, and a `deploy-tee-registry`
-rerun is refused (`journal`).
+A refusal after the key read can follow transactions the run already sent. For example: `deploy`'s `fees`, after
+the L2 transactions and L1 sends it already made, and its `node`, after its L2 transactions (its account, the ASP
+registry, missing classes, paid in Fee Juice); a live `fund`'s `funds`, after earlier top-ups; `fund-sponsor`'s
+`funds`, after its mints and approval, and its `journal`, after its own deposit when that deposit then leaves the
+chain; and the per-send checks of `tee-register`, `deploy-tee-registry` and `cosign-settle`. The run's own lines
+(`mined`, `funded`, `minted`, `approved`, `deposited`) and its journal say what was sent. A `deploy` that leaves its
+journal is refused on a rerun (`journal`) until the owner resolves it; a `tee-register` rerun on a fresh attestation
+skips the certificates already cached, and a `deploy-tee-registry` rerun is refused (`journal`).
 
 | Command | Keys | Does |
 |---|---|---|
 | `keys` | writes every missing name | creates the key file; prints addresses |
 | `addresses` | every name | prints every key's address, for `expected`; no network |
-| `fund [--quote]` | L1 deployer | tops the other L1 addresses up to their roles' budgets |
+| `gen-list-key <generation>` | writes the list key | creates the generation's list-key file; prints its address; no network |
+| `fund [--quote] [--max-top-ups <eth>]` | L1 deployer | tops the other L1 addresses up to their roles' budgets, the pool deployer only while the file has no pool; a live run spends at most `--max-top-ups` ETH, or 0.8, on top-ups and their gas |
 | `fund-sponsor --to <sponsor \| L2 address> [--mints <n> [--many]] [--pay sponsor\|sender] [--quote] [--deposit-only] [--new]` | L1 deployer; L2 deployer unless `--deposit-only` | credits an L2 address (`sponsor` is the file's SponsoredFPC, checked against the canonical one) with Fee Juice: mints the fee asset the deployer lacks from the rollup's handler (20 mints by default, 20,000 at today's 1,000 per mint; past 100 only with `--many`, never past 1,000), approves the Fee Juice portal, deposits, waits for the message and claims it from the L2 deployer, paid by the SponsoredFPC or, with `--pay sender`, by the L2 deployer. The portal comes from the rollup, the asset from the portal and the handler from the node, each checked against the others. Prints the balances before and after; `--quote` loads no key and sends nothing |
 | `verify-inputs` | none | a clean working tree (naming HEAD), frozen lockfile, the pinned Forge binary (`PP_FORGE`, else `~/.cache/pp/tools/foundry-1.7.1/forge`, where `deploy-pool` takes it), and from its checked copy FFI off, a forced bridge build and the pool build against their pins, L2 class ids, and both endpoints' reads by block hash |
 | `deploy-pool` (own) | pool deployer | the pinned pool, built with no key and checked against `pool-creation-codes.json` before its key reaches Forge; the test token minted to the canary owner, the postman role for the ASP key, every contract's runtime code checked against the build |
@@ -220,13 +236,13 @@ rerun is refused (`journal`).
 | `asp --any-depositor [--owner <address>…]` (own) | ASP postman | the same, approving the owners' deposits (zero or more) and anyone else's within the file's `mockAsp` bounds, which no flag overrides; refused before any key without that block; one root post attempt per `postWindowSec`, and a `post_unpaid` line naming the postman when it cannot pay |
 | `asp --any-depositor [--owner <address>…] --dry-run --previous <url>` (own) | ASP postman | plans that run against the mock ASP running at the loopback `--previous`, posting nothing and claiming no port: reports `asp-dry-run` with the counts and the new root, and fails unless that ASP serves the same public key, its leaves rebuild the registry's latest root, and every one of them stays in the new set |
 | `seed [--no-register \| --recipient <address> \| --demo]` | canary owner; demo owner with `--demo` | registers and makes the canary deposit, refusing before any signature when the owner holds less of the asset than the debit, and before registering when the keystore holds either half under other keys than the owner's signature derives; with `--no-register`, registers nothing and checks the owner's registration instead; with `--recipient`, deposits for that registered address instead; with `--demo`, registers the demo owner's keystore from its own key and gas, then deposits for it |
-| `deploy` | L1 deployer, L2 deployer | the bridge generation with entries paused, bound to an enclave registry that holds a signer's key, its ASP registry deployed with `expected.aspSigner` and `expected.aspWindowSec`. Refused before any chain read (`expected`) when either is unset: the owner sets both. Refused before any key (`enclave`) on Sepolia and its forks, where no registry holds one yet, so no exit of a generation deployed now could pay; a `--rehearse` run binds the registry the stack's own generation binds, and is refused the same way if it holds no key |
+| `deploy` | L1 deployer, L2 deployer | the bridge generation with entries paused, its ASP registry deployed with `expected.aspSigner` and `expected.aspWindowSec`. Refused before any chain read (`expected`) when either is unset: the owner sets both. Every node answer it derives a binding from is held to the file's `network` (L1 chain, Aztec registry, rollup, Inbox, Outbox and rollup version), the first before its PXE starts, and an answer that moved is refused (`node`). On Sepolia it binds the file's standalone registry, checked before any key on the send endpoint against its code, the file's Inbox, rollup version and `expected.teeL2Recipient`, and `enclave/measurements.json`'s PCR0; the registry need hold no key yet. A file without a `tee` section or that recipient is refused (`enclave`). Its candidate records the pin and `registryArgs`. Each L1 send it signs is held, before any endpoint sees it, to a worst case for the whole run (each nonce's costliest signed gas limit × max fee, summed) of 60 M gas at the chain's operational fee cap, 0.06 ETH on Sepolia (`fees`); the factory creation alone takes about 41 M there, under EIP-8037's state gas. A fork has no Aztec node, so a fork rehearsal reaches only that binding's guard (`rehearse tee`). A `--rehearse` run binds the registry the stack's own generation binds, refuses a file with a `tee` section (`enclave`), and is refused if that registry holds no key |
 | `verify-deployment [--pool-only \| --opened] [--bot] [--label <l> --min-sequence <s>]` | none | code, bindings, the deploy block's history, the factory's creation, class ids, paused entries (open ones with `--opened`), the checks before opening, the bot's record and lists (more births than shields and request payments, or a history of either the node does not serve from block 1, fails) |
 | `deploy-tee-registry --ledger <file>` | L1 deployer | deploys a standalone TEE registry from the checkout's forge build: CertManager, NitroValidator over it and TeeRegistry over both, at the deployer's next three nonces, pinning `enclave/measurements.json`'s PCR0, the file's Aztec registry, rollup version and `expected.teeL2Recipient`. Before any key it refuses a file that names a `bridge` or a `tee` (`tee`) or no `expected.teeL2Recipient` (`expected`), a forge build off `creation-codes.json`, checked on the very bytes each creation encodes (`build`), an Aztec registry that names another rollup for the file's version, or a rollup that names another Inbox (`pins`), and a ledger that holds an earlier deploy's reserve (`journal`), checked once the run holds the ledger's lock. Each creation's simulation must return its pinned runtime with the immutables the plan gives it; after the receipts, each created address and the three runtimes at the last receipt's canonical block hash are checked again, a mismatch failing the run (exit 1) with no candidate written, and the `tee` section is written as the run's candidate. Each created address is logged as soon as its receipt confirms. Reports `tee-registry-deployed` |
 | `tee-register --attestation <dir> --ledger <file>` | L1 deployer | registers the enclave whose `attestation.cose` and `rpc_result.json` are in `<dir>` on the TeeRegistry the file's portal binds, or the one its `tee` section names: each certificate CertManager has not cached, the attestation's hash and signature, then `registerTee`, one transaction at a time, within 55 minutes of the attestation's time. Deploys nothing. Before any key it refuses an attestation whose `user_data` does not commit to the reply's keys under `pp.bridge.v1`, or that NitroValidator would revert on (a document key or type it does not read, a field outside `validateAttestation`'s bounds, a header other than ES384's, a signature other than 96 bytes) (`attestation`), a PCR0 other than `enclave/measurements.json`'s or a TEST-ONLY one (`enclave`), and a portal, implementation, TeeRegistry, CertManager or NitroValidator whose runtime code or immutables are off `runtime-pins.json` and the file (`pins`). First settles the ledger's open reserves (one with no receipt refuses, `ledger`); then reports `tee-registered`, sending nothing when the key is registered at the block two below the head, reached by parent hash and read at that block's hash, and after sending reads it at the last confirmed receipt's block hash. That block is at or past the ledger's floor, the plan reads CertManager and NitroValidator at its hash, and the sends wait for a head at or past it |
 | `cosign-settle --exit <file> --ledger <file>` | L1 deployer | settles one public exit with the enclave's co-signature. `<file>` is JSON: `portal`, `payee`, `amount`, `epoch`, `numCheckpointsInEpoch`, `leafIndex` (decimal strings), `path` (32-byte words), `cosign` (`checkpointNumber`, `exitId`, 65-byte `signature`) and `rejectionCheckpoint`, a proven checkpoint other than the co-signed one; any other field, or a malformed one, is refused (`exit`). Before any key: every contract on its pin, the same co-signature over `rejectionCheckpoint` reverting `UnregisteredSigner` on a key the registry does not hold, and the real settle not reverting, both by `eth_call`. After the send: its confirmed receipt holds the portal's `ExitSettled` for the payee, amount and exit id and the asset's transfer of exactly `amount` to the payee, `exitPaid` holds at its block hash, and replaying the exit there reverts; only an error viem classifies as a revert counts as one, and any other failed read is no answer |
 | `spend-ledger init <file> \| show <file>` | none | creates the spend ledger, mode 600, refusing an existing file; `show` prints what it records |
-| `bot` | bot poster, bot intake | the ASP-root poster, snapshot server and birth intake, on the file's loopback port |
+| `bot` | bot poster, bot intake; the list key when the registry pins one | the ASP-root poster, snapshot server and birth intake, on the file's loopback port; signs records with the list key, for the registry's ASP key, window and rollup version |
 | `open --factory <address>` | guardian | opens entries once every check before opening passes, the read and the send endpoint both count the guardian's nonce pending (no unmined transaction, and neither endpoint behind), and it holds gas for this open and three pauses at its fee caps and, after the most this open can cost (its gas estimate at those caps), for a replacement pause through a 9 gwei estimate (135,000 gas at four times it) |
 | `pause --factory <address> [--nonce <n> [--replace --pending <hash>]] [--estimate-ceiling-gwei <n>]` | guardian | pauses entries; done only when finalized |
 | `canary --min-sequence <s> --post <txHash>` | canary owner, canary sender | the end-to-end canary: bridge, claim, checked spends, a shield and a request it opens and pays itself, each a public note it unshields back once a root approves the label the bot derives, a public and a private exit of one base unit each, the ragequit of the rest, and every burn settled; the shield's and the request's value stays in the holder's public balance (no policy co-signs `exit_public` on this generation), and the burns plus that remainder must equal the bridged amount to the unit; exit 3 when the epoch proof is not seen in time. A settle needs a co-signature this CLI cannot make yet, so the first one fails with `COSIGNER_MISSING`, listing every burn unsettled |
@@ -370,8 +386,8 @@ of that label is made, which removes those whose owner is gone, or the host rebo
 
 | Flag | Runs a command |
 |---|---|
-| `--rehearse <stack manifest>` | against the local stack, at exactly that manifest's L1 and node URLs, with sandbox keys from `PP_REHEARSE_<name>` (L1 keys must be anvil's); it never opens a key file |
-| `--rehearse-fork <url>` | L1 commands only (a fork has no Aztec node of its own) against a loopback anvil fork of Sepolia, once the URL answers as the pinned anvil; it reads there and sends there. Its key file is the one under `PP_TESTNET_SCRATCH_HOME`, which must be set and must be neither `$HOME`'s, which a live run reads, nor that of this account's home in the password database; a key file that is a link is refused. Never put a copy of the live key file in a rehearsal's scratch home: a fork signs with Sepolia's chain id, so a transaction it signs with a live key can be sent to Sepolia until that key's nonce moves past it |
+| `--rehearse <stack manifest>` | against the local stack, at exactly that manifest's L1 and node URLs, with sandbox keys from `PP_REHEARSE_<name>` (L1 keys must be anvil's, except the list key `PP_REHEARSE_ASP_SIGNER_KEY`); it never opens a key file |
+| `--rehearse-fork <url>` | L1 commands only (a fork has no Aztec node of its own) against a loopback anvil fork of Sepolia, once the URL answers as the pinned anvil; it reads there and sends there. Its key files are the ones under `PP_TESTNET_SCRATCH_HOME`, which must be set and must be neither `$HOME`'s, which a live run reads, nor that of this account's home in the password database; a key file that is a link is refused. Never put a copy of the live key file in a rehearsal's scratch home: a fork signs with Sepolia's chain id, so a transaction it signs with a live key can be sent to Sepolia until that key's nonce moves past it |
 | `--rehearse-fork-send <url>` | with `--rehearse-fork` only, refused alone: sends go to this loopback endpoint in front of the fork instead, which must be the file's `l1SendRpc` and answer as the pinned anvil too. The command line names it; the file alone cannot move where a fork run sends |
 
 ## Stopping the bot
@@ -427,11 +443,12 @@ reused pid's files belong to its new owner, and another pid namespace can hold t
 | `rehearse stack` | on a local stack (the one at `PP_STACK_MANIFEST`, else one bridge-core's with-stack boots, stops and checks for residue), with `--rehearse` and anvil's well-known keys: `addresses`, `deploy` (bound to the stack generation's enclave registry), `verify-deployment` with `--opened` refused while paused, the bot stopped and restarted, `verify-deployment --bot`, `open`, `verify-deployment` refused and `--opened --bot` passing on the open entries; then a second generation on the same target while the first bot runs (`deploy`, `verify-deployment`, its own bot beside the first, `verify-deployment --bot`, `open`, `--opened --bot`), the canary on it with real proofs, its shield, its request, both exits and its ragequit, up to its first settle, which must fail with `COSIGNER_MISSING` and list every burn unsettled until this CLI co-signs (`TESTNET_COSIGNS` in `src/rehearse/steps.ts` flips each settle step back to paying), `pause` of the first generation while the second stays open, and `verify-deployment --opened --bot` on the second counting at least one shield or request payment per birth, then `fund-sponsor` to the L2 deployer, its claim paid by the SponsoredFPC while the L2 deployer keeps blocks coming and its Fee Juice gaining exactly the amount, and its rerun sending nothing from the L1 deployer and running no L2 wallet (the first run's output shows one); every request the bots and the canary make to the ASP passes a recording front and must carry no named account; then each generation's gas against the budgets. About 5 min on a kept stack (needs `bun run demo:prepare`) |
 | `rehearse canary-failures` | on such a stack, each case staged behind a loopback proxy: an approval the bot posts while its `finalized` is held below it, a self-transfer the node refuses (red before any burn), an Outbox with no root (exit 3, then `canary --settle` over every burn), a canary interrupted once its public exit landed (then `canary --settle` over its burns), each `--settle` held to `COSIGNER_MISSING` as in `rehearse stack`, and an interrupted canary followed by `pause`. About 19 min. `rehearse stack canary-failures` runs both in turn on one stack: about 27 min with its boot and stop |
 | `rehearse pause` | the guardian's failure and recovery cases (a pending open with a lost send, a nonce gap, an occupied nonce and both manual branches, a finality time-out, a pause stalled by a base fee ten times its cap and recovered with a raised estimate ceiling, the refusal before signing under a base fee past what the default ceiling signs at) and `deploy`'s stale-build refusal, through the real CLIs with real sends, each on a bare local anvil; about 33 min, since the CLI's own 10- and 30-minute budgets run in full (needs `contracts/bridge/evm/out` at the committed build) |
-| `rehearse tee` | `deploy-tee-registry`, `tee-register` and `cosign-settle` through their command bodies on a bare anvil at Sepolia's chain id and a 60M block gas limit, each reading `l1Rpc` through a recording front and sending to the anvil itself, the front serving them only the guards' chain checks, with genesis at the time of the enclave attestation recorded in `fixtures/nitro-run3.rpc-result.json`, over the real TeeRegistry, CertManager and NitroValidator and the forge test fakes, signing with anvil's well-known keys from a scratch key file: that attestation refused under the committed `enclave/measurements.json`, which no longer names its image, and registered in seven transactions under `fixtures/nitro-run3.measurements.json`, its rerun sending nothing; an attestation committing to another domain refused; a standalone registry deployed in three creations, its candidate promoted into a file without a bridge, run 3 registered there, and a second deploy refused (`journal`); anvil caps no transaction at 2^24, so admission past it is not shown; then a settle refused under the committed image and paid under the recorded one, co-signed by an anvil key the case plants as registered (only an enclave holds a registered key), its replay reverting `ExitAlreadyPaid`. The measured image is a parameter of each command's body, which the commands bind to the committed file; no flag overrides it. About 130 s (needs `contracts/bridge/evm/out` at the committed build) |
+| `rehearse tee` | `deploy-tee-registry`, `tee-register` and `cosign-settle` through their command bodies on a bare anvil at Sepolia's chain id and a 60M block gas limit, each reading `l1Rpc` through a recording front and sending to the anvil itself, the front serving them only the guards' chain checks, with genesis at the time of the enclave attestation recorded in `fixtures/nitro-run3.rpc-result.json`, over the real TeeRegistry, CertManager and NitroValidator and the forge test fakes, signing with anvil's well-known keys from a scratch key file: that attestation refused under the committed `enclave/measurements.json`, which no longer names its image, and registered in seven transactions under `fixtures/nitro-run3.measurements.json`, its rerun sending nothing; an attestation committing to another domain refused; a standalone registry deployed in three creations, its candidate promoted into a file without a bridge, `deploy`'s guard binding it before any registration with no key held, run 3 registered there, and a second deploy refused (`journal`); anvil caps no transaction at 2^24, so admission past it is not shown; then a settle refused under the committed image and paid under the recorded one, co-signed by an anvil key the case plants as registered (only an enclave holds a registered key), its replay reverting `ExitAlreadyPaid`; then a second portal generation bound to the standalone registry as `deploy` binds it (`deploy`'s guard returning the pin, then the factory; `deploy`'s L2 half needs an Aztec node, and `bridge-core`'s unit tests cover its keyless path), `verify-deployment`'s pin check, `tee-register` through the bound portal sending nothing for the registered key, a settle paid through it, and refusals of a registry pinning another image or recipient, a file with no tee section, no pin or a pin naming another registry, `tee-register` and `cosign-settle` through a portal binding another registry than the file's, and a pin naming another image (`verify-deployment` and `cosign-settle`); and the bot's list key read from the scratch home as `bot` reads it, its signer signing a record that recovers to the registry's `aspSigner`, another registry's `aspSigner` refused. The bot's poster does not run, so posting on L2 is not shown. The measured image is a parameter of each command's body, which the commands bind to the committed file; no flag overrides it. About 160 s (needs `contracts/bridge/evm/out` at the committed build) |
 
-`bun run nightly` runs `rehearse fork`, `rehearse send-faults` and `rehearse pool1` every night as bounded
-suites, and `rehearse stack canary-failures` on one stack and `rehearse pause` as unbounded suites. Each part fails unless it
-ran exactly the steps it lists (`src/rehearse/steps.ts`, `src/rehearse/operator-steps.ts`), and every pull
+`bun run nightly` runs `rehearse fork`, `rehearse send-faults` and `rehearse pool1` as bounded suites, and
+`rehearse stack canary-failures` on one stack and `rehearse pause` as unbounded suites. `nightly.yml` runs it each
+night on `main`, and on another branch or commit only when a manual dispatch names that ref. Each part but `pause`
+fails unless it ran exactly the steps it lists (`src/rehearse/steps.ts`, `src/rehearse/operator-steps.ts`), and every pull
 request checks those counts with `rehearse <part> --list`. The commands a fork part runs get `PATH`, `HOME`, its scratch home and run root, and `PP_FORGE`
 when it is set, since pp-env never takes forge from `PATH`. The `pause` suite fails unless the part ran
 every case it holds (`PAUSE_CASES` in `src/rehearse/steps.ts`).

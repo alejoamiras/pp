@@ -5,7 +5,7 @@ import { type CollectFailure, useApp, usePageOffers } from "../../app/context"
 import { useLive } from "../../app/live"
 import { exitKey, useExitStatus, useExits, useExitViews } from "../../app/queries"
 import type { ExitStatus } from "../../data/stack-types"
-import { offersExits } from "../../data/capabilities"
+import { collectsAfterFinality, offersCollect, offersExits, offersRagequit } from "../../data/capabilities"
 import { PAYEE_MESSAGES } from "../../data/errors"
 import { inputPrompt, parsePayee } from "../../data/parse"
 import type { ExitBody, ExitRow as ListedRow, ExitView } from "../../data/ports"
@@ -24,9 +24,10 @@ import {
 	shortHex,
 	type Tone,
 } from "../../ui"
+import { SignerStop } from "../bridge/SignerStop"
 import { CollectAll } from "./CollectAll"
 import { afterRetry, collectHandoff, collectMessage, failureOf, pendingOf, REFRESH_FIRST, unconfirmed, unread } from "./collect"
-import { type CollectFrom, CollectReview, cannotCollect, TxHashes } from "./CollectReview"
+import { type CollectFrom, CollectReview, cannotCollect, TxHashes, useCollectClosed } from "./CollectReview"
 
 const STATUS: Record<ExitStatus, { text: string; tone: Tone; note: string }> = {
 	proving: {
@@ -104,13 +105,21 @@ function CollectFailed({ failed }: { failed: Failed }) {
 /** A proving exit's note on a page that cannot collect: true before its proof, unlike the ready button's reason. */
 export const PROVING_UNCOLLECTABLE = "This page can't collect exits, so it can't pay this one out once its epoch is proven."
 
+/** A proving exit's note where the enclave signer's policy co-signs collects (`collectsAfterFinality`). */
+export const PROVING_UNTIL_FINAL =
+	"The exit is on Aztec. It can be collected once its epoch is proven and Ethereum has finalized that proof, since the bridge's enclave signer co-signs only what Ethereum has finalized; if an identical exit was paid in its place, also once that exit's epoch is proven."
+
+/** A proving exit's badge where the enclave signer's policy co-signs collects (`collectsAfterFinality`). */
+const PROVING_UNTIL_FINAL_BADGE = "Waiting for a finalized epoch proof"
+
 /**
  * A row's note, `null` for none. Where the page cannot collect, a ready exit's button carries the reason and a proving
  * one, with no button, says it in place of the promise to collect.
  */
-function noteOf(status: ExitStatus, fromDemo: boolean, closed: string | undefined): string | null {
+function noteOf(status: ExitStatus, fromDemo: boolean, closed: string | undefined, final: boolean): string | null {
 	if (status === "ready") return closed ? null : fromDemo ? DEMO_COLLECT_NOTE : STATUS.ready.note
-	return status === "proving" && closed ? PROVING_UNCOLLECTABLE : STATUS[status].note
+	if (status !== "proving") return STATUS[status].note
+	return closed ? PROVING_UNCOLLECTABLE : final ? PROVING_UNTIL_FINAL : STATUS.proving.note
 }
 
 function ReadExit({ view }: { view: ExitView }) {
@@ -120,10 +129,13 @@ function ReadExit({ view }: { view: ExitView }) {
 	const s = STATUS[view.status]
 	const fromDemo = useLive(live).demo && source.l1.demo !== undefined
 	const closed = cannotCollect(source.deployment)
-	const note = noteOf(view.status, fromDemo, closed)
+	const shut = useCollectClosed()
+	const final = collectsAfterFinality(source.deployment)
+	const note = noteOf(view.status, fromDemo, closed, final)
+	const badge = view.status === "proving" && final ? PROVING_UNTIL_FINAL_BADGE : s.text
 	const collecting = view.status === "ready" && state.kind === "collecting"
 	return (
-		<ExitItem body={view.ticket} rowKey={exitKey(view)} status={view.status} badge={<StateBadge tone={s.tone}>{s.text}</StateBadge>}>
+		<ExitItem body={view.ticket} rowKey={exitKey(view)} status={view.status} badge={<StateBadge tone={s.tone}>{badge}</StateBadge>}>
 			{collecting ? (
 				<Callout tone="wait" busy role="status" title="Collecting on Ethereum">
 					This row updates once it is mined.
@@ -132,7 +144,7 @@ function ReadExit({ view }: { view: ExitView }) {
 				<>
 					{note === null ? null : <p className="text-xs text-ink-3">{note}</p>}
 					{view.status === "ready" ? (
-						<ActionButton variant="primary" disabledReason={closed} onClick={() => setReviewing(true)}>
+						<ActionButton variant="primary" disabledReason={shut} onClick={() => setReviewing(true)}>
 							Collect on Ethereum
 						</ActionButton>
 					) : null}
@@ -236,6 +248,12 @@ function PayeeLookup({ onAdd }: { onAdd(p: Address): void }) {
 	)
 }
 
+/** Where exits come from, by what the page offers: Withdraw, the ragequit, or neither. */
+function emptyNote(d: Parameters<typeof offersExits>[0]): string {
+	if (offersExits(d)) return "Exits you start from a label or your public balance show here."
+	return offersRagequit(d) ? "Exits you start from a label show here." : "Exits that pay you or a payee you look up show here."
+}
+
 /** Exits are read from the chain for each payee: the pool owner, the selected account and any payee used or looked up here. */
 export function ExitsScreen() {
 	const { source, live, payees, addPayee } = useApp()
@@ -249,12 +267,13 @@ export function ExitsScreen() {
 			data-testid="exits-screen"
 			title="Exits"
 			subtitle={
-				!offersExits(source.deployment)
-					? "This page offers no withdrawals to Ethereum. Exits made elsewhere that pay you show here."
-					: "Leaving to Ethereum takes two steps: the exit on Aztec, then collecting it on Ethereum."
+				offersCollect(source.deployment)
+					? "Leaving to Ethereum takes two steps: the exit on Aztec, then collecting it on Ethereum."
+					: "This page offers no withdrawals to Ethereum. Exits made elsewhere that pay you show here."
 			}
 		>
 			<div className="grid gap-3">
+				<SignerStop />
 				{all.length === 0 ? (
 					<EmptyState title="No payee to look up">Connect your Ethereum wallet, or enter a payee below.</EmptyState>
 				) : null}
@@ -274,11 +293,7 @@ export function ExitsScreen() {
 					</Loading>
 				) : null}
 				{all.length > 0 && !exits.pending && exits.failed.length === 0 && exits.rows.length === 0 ? (
-					<EmptyState title="No exits yet">
-						{!offersExits(source.deployment)
-							? "Exits that pay you or a payee you look up show here."
-							: "Exits you start from a label or your public balance show here."}
-					</EmptyState>
+					<EmptyState title="No exits yet">{emptyNote(source.deployment)}</EmptyState>
 				) : null}
 				<CollectAll views={views} />
 				{exits.rows.length > 0 ? (

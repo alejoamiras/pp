@@ -32,6 +32,7 @@ import {
 	discoveryPinModule,
 	exitCosignerModule,
 	parseDataMode,
+	ragequitS1Module,
 	resolveTarget,
 } from "./src/build/target.ts"
 import { testnetTarget } from "./src/build/testnet.ts"
@@ -86,6 +87,7 @@ export default defineConfig(async ({ mode, isPreview }): Promise<UserConfig> => 
 				{ find: /^#demo-sender$/, replacement: join(root, "src", "data", "adapters", demoSenderModule(target)) },
 				{ find: /^#exit-cosigner$/, replacement: join(root, "src", "data", "adapters", exitCosignerModule(target)) },
 				{ find: /^#claim-s1$/, replacement: join(root, "src", "data", "adapters", claimS1Module(target)) },
+				{ find: /^#ragequit-s1$/, replacement: join(root, "src", "data", "adapters", ragequitS1Module(target)) },
 				{ find: /^#discovery-pin$/, replacement: join(root, "src", "data", "adapters", discoveryPinModule(target)) },
 				// Every module's "zod", dependencies included, is the setup, which runs before its importer in
 				// whatever chunk either lands; the setup itself reaches zod through "zod/v4".
