@@ -4,6 +4,7 @@ import { type Hex, recoverAddress } from "viem"
 import { privateKeyToAddress } from "viem/accounts"
 import { describe, expect, it } from "vitest"
 import { checkSignerConfig, type Observation, RecordSigner, type SignedRecord, type SignerConfig } from "./record-signer"
+import { scheduleSec, signingSchedule } from "./schedule"
 
 // A throwaway key from a public seed, for this test only.
 const KEY: Hex = "0x5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed0001"
@@ -138,6 +139,14 @@ describe("RecordSigner", () => {
 })
 
 describe("checkSignerConfig", () => {
+	it("refuses a window at the time its schedule takes, as a deploy computes it from the same settings, and takes one second more", () => {
+		const s = signingSchedule({ inclusionMarginSec: 300 })
+		expect(s).toEqual({ cadenceSec: 300n, inclusionMarginSec: 300n, checkpointLagSec: 60n })
+		const at = (windowSec: bigint) => () => checkSignerConfig({ ...CONFIG, ...s, windowSec })
+		expect(at(scheduleSec(s))).toThrow("windowSec 660 must exceed")
+		expect(at(scheduleSec(s) + 1n)).not.toThrow()
+	})
+
 	it("refuses a window out of u32, a zero cadence, a schedule that leaves no time, and a key out of range", () => {
 		const bad: [string, Partial<SignerConfig>][] = [
 			["windowSec", { windowSec: 0n }],

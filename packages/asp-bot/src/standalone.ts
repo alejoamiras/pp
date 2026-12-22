@@ -10,6 +10,7 @@ import { type LivePost, liveFrom } from "./live"
 import { ownPosts } from "./own-posts"
 import { Poster, type Ports } from "./loop"
 import { checkSignerConfig, RecordSigner, type SignedRecord, type SignerConfig, signerConfig } from "./record-signer"
+import { scheduleSettings } from "./schedule"
 import { Runner } from "./runner"
 import { LatestRecord, SnapshotBook, serve } from "./server"
 import { errorText, fixed } from "./error-text"
@@ -144,9 +145,7 @@ export function signerConfigOf(c: StandaloneBotConfig, s: BotSecrets): SignerCon
 		rollupVersion: d.rollupVersion ?? 0,
 		registry: d.registry,
 		windowSec: d.aspWindowSec ?? 0,
-		inclusionMarginSec: c.inclusionMarginSec,
-		cadenceSec: c.signCadenceSec,
-		checkpointLagSec: c.checkpointLagSec,
+		...scheduleSettings(c),
 	})
 }
 
