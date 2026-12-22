@@ -13,8 +13,7 @@
  * - the local hash: admitted. Another hash: refused at once.
  * - exactly "already known" or "transaction already imported", in any case: admitted.
  * - "nonce too low" or "replacement (transaction) underpriced": admitted if either endpoint knows the
- *   local hash; else a conflict, reported with the hash and nonce, which frees the nonce as a failed send
- *   below does when no attempt went unanswered.
+ *   local hash; else a conflict, reported with the hash and nonce.
  * - refused (HTTP 429 or 503, a JSON-RPC error alloy retries, a connection refused before the write) and
  *   ambiguous (a timeout, a reset, HTTP 500, 502 or 504, an unreadable body): the same bytes go again,
  *   inside one budget shorter than forge's 45 s request timeout, the last attempt just before it ends.
@@ -119,15 +118,11 @@ function termsOf(raw: Hex): Terms {
 
 export type SendPathErrorKind = "envelope" | "nonce" | "final" | "other-hash" | "conflict" | "budget" | "closed"
 
-/** Failures whose `mayBeOut` false frees the nonce: no attempt of their bytes may have left. */
-const FREEING: ReadonlySet<SendPathErrorKind> = new Set(["budget", "closed", "conflict"])
-
 /**
  * Why a send was not admitted. `upstream` holds a final answer as the endpoint gave it; `data` the
  * endpoint's words for a refusal, kept out of `message` so no client reads a rate limit into it and retries.
- * `mayBeOut`, on a send that ran out of budget, was cut or lost its nonce (`budget`, `closed`, `conflict`): whether
- * any attempt of its bytes went unanswered or was admitted, so that it may still land. Without one, its nonce is
- * free again.
+ * `mayBeOut`, on a send that ran out of budget or was cut (`budget`, `closed`): whether any attempt of its
+ * bytes went unanswered or was admitted, so that it may still land. Without one, its nonce is free again.
  */
 export class SendPathError extends Error {
 	readonly kind: SendPathErrorKind
@@ -400,14 +395,7 @@ export class SendPath {
 			}
 			case "conflict":
 				if (await this.known(tx)) return this.admitted(raw, tx, stop)
-				return new SendPathError(
-					"conflict",
-					`${tx.hash} lost nonce ${tx.nonce} to another transaction`,
-					tx,
-					undefined,
-					out.detail,
-					this.mayBeOut(tx),
-				)
+				return new SendPathError("conflict", `${tx.hash} lost nonce ${tx.nonce} to another transaction`, tx, undefined, out.detail)
 			default:
 				return undefined
 		}
@@ -511,7 +499,7 @@ export class SendPath {
 		const run = this.attempts(raw, tx, stop)
 			.catch((e: unknown) => {
 				this.endRepricing(tx, false)
-				if (e instanceof SendPathError && FREEING.has(e.kind) && !e.mayBeOut) this.unclaim(tx)
+				if (e instanceof SendPathError && (e.kind === "budget" || e.kind === "closed") && !e.mayBeOut) this.unclaim(tx)
 				throw e
 			})
 			.finally(() => this.inflight.delete(tx.hash))

@@ -347,8 +347,8 @@ async function signEntriesPaused(
 	},
 ): Promise<Signed> {
 	const call = encodeFunctionData({ abi: PORTAL_FACTORY_ABI, functionName: "setEntriesPaused", args: [paused] })
-	// A pause carries 16 fresh bytes after its argument, which the contract's decoder ignores: no two sends sign the
-	// same bytes, so a receipt found by a pause's hash is that send's own, never an earlier run's at the same nonce.
+	// A pause carries 16 fresh bytes after its argument, which the contract's decoder ignores: no two signatures are the
+	// same bytes, so a receipt found by a pause's hash is that signature's own, never an earlier run's at the same nonce.
 	const data = paused ? concat([call, bytesToHex(crypto.getRandomValues(new Uint8Array(PAUSE_SALT_BYTES)))]) : call
 	const priced = o.caps ?? (o.feeFactor ? feesOf(await l1.estimateFeesPerGas(), o.feeFactor, o.outbid) : undefined)
 	// viem estimates a missing gas limit with the request's fee fields, which a geth node checks against the latest
@@ -551,7 +551,7 @@ function conflictWords(e: unknown): string | undefined {
 	return undefined
 }
 
-type Sent = { hash: Hash; nonce: number; taken?: true }
+type Sent = { hash: Hash; nonce: number; serialized: Hex; taken?: true }
 
 /** `e`'s class name when it is a plain identifier, else "Error": never text an endpoint could have put there. */
 function nameOf(e: unknown): string {
@@ -580,7 +580,7 @@ async function sendPause(
 	o: PauseOptions,
 	nonce: number | undefined,
 	replace: PendingTx | undefined,
-	resend: boolean,
+	last: Last | undefined,
 ): Promise<Sent> {
 	const address = guardian.account.address
 	const chosen =
@@ -589,6 +589,10 @@ async function sendPause(
 			await l1.getTransactionCount({ address, blockTag: "latest" }),
 			await l1.getTransactionCount({ address, blockTag: "pending" }),
 		)
+	// The nonce another transaction took, still the counts' answer: the same bytes again, never a second signature
+	// there. A reorg that freed it lets them land; counts that only lag see them refused again.
+	if (last?.outcome === "taken" && chosen === last.nonce)
+		return broadcast(guardian, { hash: last.hash, nonce: last.nonce, serialized: last.serialized })
 	if (replace) {
 		same("replace.from", replace.from, address)
 		same("replace.nonce", replace.nonce, chosen)
@@ -599,13 +603,17 @@ async function sendPause(
 		...(replace ? { outbid: replace } : {}),
 		...(o.beforeSign ? { beforeSign: o.beforeSign } : {}),
 		...(o.minGas === undefined ? {} : { minGas: o.minGas }),
-		resend,
+		resend: last !== undefined,
 	})
-	const { serialized: _, ...fields } = signed
+	const { serialized, ...fields } = signed
 	o.onSigned?.(fields)
-	const sent = { hash: signed.hash, nonce: signed.nonce }
+	return broadcast(guardian, { hash: signed.hash, nonce: signed.nonce, serialized })
+}
+
+/** Sends `sent`'s bytes: `taken` when another transaction already took its nonce. */
+async function broadcast(guardian: GuardianWallet, sent: Sent): Promise<Sent> {
 	try {
-		await guardian.sendRawTransaction({ serializedTransaction: signed.serialized })
+		await guardian.sendRawTransaction({ serializedTransaction: sent.serialized })
 		return sent
 	} catch (e) {
 		const text = conflictWords(e) ?? errorText(e)
@@ -615,7 +623,7 @@ async function sendPause(
 		if (/replacement (?:transaction )?underpriced|replacement fee too low/i.test(text))
 			throw new PauseError(
 				"PAUSE_NONCE_OCCUPIED",
-				signed.nonce,
+				sent.nonce,
 				"a pending transaction holds this nonce: wait for it, or replace it by its hash (an open's is in its log)",
 			)
 		throw unconfirmed(sent, "was signed and its broadcast failed", e)
@@ -826,11 +834,12 @@ async function confirmed(
 /**
  * Always writes `setEntriesPaused(true)` (idempotent on chain), at `o.nonce` if given, else at the
  * higher of the guardian's mined and pending nonce, so it mines after any open still in flight. Sends
- * again at a fresh nonce, at most {@link PAUSE_SENDS} sends in all, when another transaction takes its
- * nonce or entries are open again once its pause is final. Each send's bytes are its own (see
- * {@link PAUSE_SALT_BYTES}), so a receipt found by its hash is that send's. Done only when its receipt succeeded,
- * a finalized header's history holds the receipt's block, and entries are paused at that header and at a fresh head
- * after it. Needs only L1; never runs {@link checkBeforeOpen}. No automatic fee replacement: the owner's manual
+ * again, at most {@link PAUSE_SENDS} sends in all, when another transaction takes its nonce or entries are open
+ * again once its pause is final: at the counts' nonce, with the same bytes when that is still the nonce another
+ * transaction took, else signed anew. Every signature carries fresh bytes (see {@link PAUSE_SALT_BYTES}) and a send
+ * again at its nonce is the same transaction, so a receipt found by its hash is that signature's own. Done only when
+ * its receipt succeeded, a finalized header's history holds the receipt's block, and entries are paused at that
+ * header and at a fresh head after it. Needs only L1; never runs {@link checkBeforeOpen}. No automatic fee replacement: the owner's manual
  * branches are `o.nonce` and `o.replace`, which must name the guardian's transaction at `o.nonce`.
  * @returns `wasPaused` is the read before sending, which an open still pending then does not show.
  * @throws PauseError naming what the owner acts on; `PAUSE_UNCONFIRMED` after the last send names its nonce.
@@ -848,19 +857,17 @@ export async function pauseEntries(
 	let last: Last | undefined
 	for (let send = 0; send < PAUSE_SENDS; send++) {
 		if (send > 0) await sleep(timing.pollingIntervalMs)
-		// Only the first send replaces: a resend goes to a fresh nonce, where nothing of ours is pending.
-		const sent = await sendPause(f.l1, guardian, f.factory, o, nonce, send === 0 ? o.replace : undefined, send > 0).catch(
-			(e: unknown) => {
-				if (!last || e instanceof PauseError) throw e
-				// A refusal is the caller's own words, which name what to change; any other failure only its class.
-				throw afterLast(
-					last,
-					e instanceof PauseRefusedError
-						? `the next send was refused: ${e.message}`
-						: `preparing the next send failed (${nameOf(e)})`,
-				)
-			},
-		)
+		// Only the first send replaces: a later one is the last one's bytes again or a new pause at the counts' nonce.
+		const sent = await sendPause(f.l1, guardian, f.factory, o, nonce, send === 0 ? o.replace : undefined, last).catch((e: unknown) => {
+			if (!last || e instanceof PauseError) throw e
+			// A refusal is the caller's own words, which name what to change; any other failure only its class.
+			throw afterLast(
+				last,
+				e instanceof PauseRefusedError
+					? `the next send was refused: ${e.message}`
+					: `preparing the next send failed (${nameOf(e)})`,
+			)
+		})
 		const landed = await landing(f.l1, guardian.account.address, sent, timing, waits)
 		const outcome = landed === "taken" ? landed : await confirmed(f.l1, f.factory, landed, sent, timing, waits)
 		if (outcome === "paused") return { hash: sent.hash, nonce: sent.nonce, wasPaused }

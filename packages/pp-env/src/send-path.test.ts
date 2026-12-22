@@ -370,36 +370,6 @@ describe("a send", () => {
 		p.close()
 	})
 
-	it("frees the nonce of a send that lost it to another transaction, unless an attempt of it went unanswered", async () => {
-		read.set(() => ({ result: null }))
-		const other = (nonce: number) =>
-			SENDER.signTransaction({
-				chainId: 11155111,
-				type: "eip1559",
-				nonce,
-				gas: 21_000n,
-				maxFeePerGas: 3n,
-				maxPriorityFeePerGas: 1n,
-				to: SENDER.address,
-			})
-		const p = path()
-		// Every attempt answered "nonce too low" but the second of all, which goes unanswered.
-		let attempt = 0
-		send.set((m) => {
-			if (m !== "eth_sendRawTransaction") return { result: null }
-			attempt += 1
-			return attempt === 2 ? { hangMs: 300 } : { error: { code: -32000, message: "nonce too low" } }
-		})
-		const lost = failure(await p.send(await signed(80)).catch((x) => x))
-		const unanswered = failure(await p.send(await signed(81)).catch((x) => x))
-		expect([lost.kind, lost.mayBeOut, unanswered.kind, unanswered.mayBeOut]).toEqual(["conflict", false, "conflict", true])
-		send.set((m, q) => (m === "eth_sendRawTransaction" ? { result: keccak256(q[0] as Hex) } : { result: null }))
-		const [again, held] = [await other(80), await other(81)]
-		expect(await p.send(again)).toBe(keccak256(again))
-		expect(failure(await p.send(held).catch((x) => x)).message).toMatch(/already sent .* is waiting on it$/)
-		p.close()
-	})
-
 	it("takes a released nonce only for the same call at strictly higher fees, once, and refuses every other transaction there", async () => {
 		// The endpoint takes every send but one it answers as final, as a node does a repricing it finds underpriced.
 		let final: Hex | undefined
