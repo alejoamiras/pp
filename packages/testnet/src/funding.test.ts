@@ -16,6 +16,7 @@ import {
 	recipientsOf,
 	scriptFees,
 	staleSnapshot,
+	topUpLimitOf,
 } from "./funding"
 import { parseDeployment } from "./schema"
 
@@ -73,13 +74,14 @@ describe("fundingPlan", () => {
 
 describe("a top-up within the owner's limits", () => {
 	const eth = (x: number) => BigInt(Math.round(x * 1e6)) * 10n ** 12n
-	const at = (o: { start?: number; now: number; sent?: number; amount: number }) => () =>
+	const at = (o: { start?: number; now: number; sent?: number; amount: number; limit?: number }) => () =>
 		assertWithinLimits({
 			start: eth(o.start ?? 1.873),
 			now: eth(o.now),
 			sent: eth(o.sent ?? 0),
 			amount: eth(o.amount),
 			gasCost: eth(0.001),
+			limit: o.limit === undefined ? topUpLimitOf(undefined) : eth(o.limit),
 		})
 
 	it("goes while spending stays at most 0.8 ETH and the deployer keeps 1.0 ETH, counting a landed top-up and a pending one", () => {
@@ -93,6 +95,14 @@ describe("a top-up within the owner's limits", () => {
 		// The whole plan, before any send: a 0.72 ETH plan passes, a 0.85 ETH one does not.
 		expect(at({ now: 1.873, amount: 0.722886 })).not.toThrow()
 		expect(at({ now: 1.873, amount: 0.849196 })).toThrow(/over its 0.8 ETH limit/)
+	})
+
+	it("holds a run to a lower --max-top-ups limit, the top-up's gas counted, and takes no limit above 0.8 ETH", () => {
+		expect(topUpLimitOf("0.09")).toBe(eth(0.09))
+		expect(at({ now: 1.873, amount: 0.089, limit: 0.09 })).not.toThrow()
+		// 0.0895 ETH sent plus at most 0.001 ETH in gas passes 0.09.
+		expect(at({ now: 1.873, amount: 0.0895, limit: 0.09 })).toThrow(/to 0.0905 ETH, over its 0.09 ETH limit/)
+		for (const bad of ["0.81", "0", "1e-2", "-0.1", ".1", "0.1 "]) expect(() => topUpLimitOf(bad)).toThrow(/^argv: --max-top-ups/)
 	})
 })
 
@@ -171,9 +181,9 @@ describe("the deployment file's addresses", () => {
 describe("recipientsOf", () => {
 	it("refuses a zero-address role even when the file's parse was skipped", () => {
 		const expected = { guardian: a(0), canaryOwner: a(2), canarySender: a(3) } as Parameters<typeof recipientsOf>[0]
-		expect(() => recipientsOf(expected)).toThrow("guardian is the zero address")
-		expect(recipientsOf({ ...expected, guardian: a(1) }).map((r) => r.role)).toEqual(["guardian", "canaryOwner", "canarySender"])
-		const all = recipientsOf({ ...expected, guardian: a(1), poolDeployer: a(5), aspPostman: a(6) })
+		expect(() => recipientsOf(expected, false)).toThrow("guardian is the zero address")
+		expect(recipientsOf({ ...expected, guardian: a(1) }, false).map((r) => r.role)).toEqual(["guardian", "canaryOwner", "canarySender"])
+		const all = recipientsOf({ ...expected, guardian: a(1), poolDeployer: a(5), aspPostman: a(6) }, false)
 		expect(all.slice(0, 2)).toEqual([
 			{ role: "poolDeployer", address: a(5) },
 			{ role: "aspPostman", address: a(6) },
@@ -182,9 +192,9 @@ describe("recipientsOf", () => {
 
 	it("adds each demo account the file names under the same rules: no zero address, one top-up per address", () => {
 		const expected = { guardian: a(1), canaryOwner: a(2), canarySender: a(3) } as Parameters<typeof recipientsOf>[0]
-		expect(() => recipientsOf({ ...expected, demoOwner: a(4), demoSender: a(0) })).toThrow("demoSender is the zero address")
+		expect(() => recipientsOf({ ...expected, demoOwner: a(4), demoSender: a(0) }, false)).toThrow("demoSender is the zero address")
 		const fee = FEE_FLOOR_WEI
-		const recipients = recipientsOf({ ...expected, demoOwner: a(4), demoSender: a(3) }).map((r) => ({
+		const recipients = recipientsOf({ ...expected, demoOwner: a(4), demoSender: a(3) }, false).map((r) => ({
 			...r,
 			balance: 0n,
 			transferGas: 21_000n,
