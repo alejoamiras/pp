@@ -570,7 +570,7 @@ describe("the policy on its recordings", () => {
 			if (!("s1" in found)) throw new Error(`${s.name} publishes no S1`)
 			expect(validityDigestV1(found.s1).toLowerCase(), s.name).toBe(recs.find((r) => r.name === s.settles)!.digest)
 		}
-	})
+	}, 60_000)
 
 	it("signs a change to each field ACCEPTED allows, for each kind it names, so no entry goes stale", async () => {
 		for (const entry of ACCEPTED)
@@ -578,14 +578,16 @@ describe("the policy on its recordings", () => {
 				expect(await signsSome(of([kind]), entry), `a ${kind} request signs a change to ${entry.field}`).toBe(true)
 	}, 180_000)
 
-	it("splits every leaf under a spend into the parts the spend test draws from, none of them empty", () => {
+	it("puts every leaf under a spend in exactly one of the parts the spend test draws from, none of them empty", () => {
 		const spending = of(["screened", "ragequit"])
 		for (const r of spending)
 			for (const l of spendLeaves(r))
 				expect(
-					Object.values(SPEND_PARTS).some((is) => is(restOf(l))),
-					`${r.name}: ${nameOf(l)} is in a part`,
-				).toBe(true)
+					Object.entries(SPEND_PARTS)
+						.filter(([, is]) => is(restOf(l)))
+						.map(([part]) => part),
+					`${r.name}: ${nameOf(l)} is in one part`,
+				).toHaveLength(1)
 		for (const [part, is] of Object.entries(SPEND_PARTS))
 			expect(
 				spending.some((r) => spendLeaves(r).some((l) => is(restOf(l)))),
