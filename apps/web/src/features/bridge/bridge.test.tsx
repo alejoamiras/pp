@@ -11,7 +11,7 @@ import { IN_FLIGHT_STATE, WENT_THROUGH_STATE } from "../../data/model"
 import { nullifierOf } from "../../data/fixtures/session"
 import { connectAztec, FIXTURE_PAGE, labelRow, memoryStore, noteRow, renderApp, sections, signIn } from "../../test-utils/app"
 import { shortHex } from "../../ui"
-import { AFTER_SEND } from "./Failure"
+import { AFTER_SEND, RESENDS_EARLIER } from "./Failure"
 import { fromNote } from "./InFlight"
 import { initialBridge } from "../../data/bridge-machine"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
@@ -58,6 +58,42 @@ async function openBridge(
 }
 
 type App = Awaited<ReturnType<typeof openBridge>>
+
+/** As `openBridge`, with the Aztec wallet sharing its second account too; the form bridges into the first. */
+async function openSharing(patch: (s: DataSource) => DataSource) {
+	const app = renderApp({ store: memoryStore(), patch })
+	await signIn(app.user)
+	act(() => app.control.shareSecondAccount())
+	await app.user.click(screen.getByTestId("connect-button"))
+	await app.user.click(await screen.findByTestId("wallet-option"))
+	await app.user.click(await screen.findByTestId("emoji-confirm"))
+	await waitFor(() => expect(screen.getAllByTestId("aztec-account")).toHaveLength(2))
+	act(() => app.control.selectL1Account("sender"))
+	await app.user.click(noteRow(NOTE).getByRole("button", { name: "Bridge to Aztec" }))
+	await app.user.type(screen.getByLabelText(/Amount to bridge/), "70")
+	return app
+}
+
+/** A session whose proofs, once `hold` is called, wait for `release`. */
+function heldProof() {
+	let gate: Promise<void> | null = null
+	let release = () => {}
+	const patch = sessionWith((session) => ({
+		prove: async (a) => {
+			await gate
+			return session.prove(a)
+		},
+	}))
+	return {
+		patch,
+		hold: () => {
+			gate = new Promise((r) => {
+				release = r
+			})
+		},
+		release: () => release(),
+	}
+}
 
 async function submit(app: App) {
 	const button = () => within(screen.getByTestId("bridge-form")).getByRole<HTMLButtonElement>("button", { name: "Bridge to Aztec" })
@@ -455,32 +491,103 @@ describe("the bridge screen", () => {
 		expect(submits.options.at(-1)).toEqual({ acceptUncertain: true })
 	})
 
-	// Fails if Send again after a Submit stopped on an earlier unconfirmed record sends what the form holds: that
-	// record's amount and Aztec account are what may already be out, so Send again repeats them, and says so beside it.
-	test("Send again after a Submit stopped on an earlier unconfirmed record repeats that record's amount, shown beside it", async () => {
-		const earlier = {
-			id: "earlier",
-			nullifier: nullifierOf(NOTE),
-			recipient: ACCOUNTS.aztec,
-			amount: 70_005_000n,
-			step: "submitted",
-		} as const
-		let journalled = false
-		const app = await openBridge(
-			memoryStore(),
-			sessionWith((session) => ({ records: async () => [...(await session.records()), ...(journalled ? [earlier] : [])] })),
-		)
-		// Another tab's attempt, journalled after this form opened.
-		journalled = true
-		await submit(app)
-		await screen.findByText("We can't see your transaction yet")
-		const facts = within(screen.getByTestId("resend-facts"))
-		expect(facts.getByText("Amount").nextElementSibling?.textContent).toBe("70.005USDC")
-		journalled = false
-		await app.user.click(screen.getByRole("button", { name: "Send again" }))
-		await landed()
-		expect(app.control.state().bridges.map((b) => b.amount)).toEqual(["70005000"])
-	})
+	// Fails if Send again on a stop about an earlier unconfirmed record sends the form's amount or Aztec account in place of
+	// the record's, shows the form's beside it or leaves the screen on the form's amount, or if the stop does not say that
+	// the earlier transaction, not the form, is what goes again: bridge-core repeats an uncertain attempt only at its own
+	// intent, so any other send proves for nothing.
+	test.each([
+		["another amount into the same account", 70_005_000n, "aztec", "70.005"],
+		["the same amount into another account", 70_000_000n, "aztec2", "70"],
+	] as const)(
+		"Send again on an earlier unconfirmed record at %s repeats that record, shown beside it and after",
+		async (_, amount, who, shown) => {
+			const earlier = { id: "earlier", nullifier: nullifierOf(NOTE), recipient: ACCOUNTS[who], amount, step: "submitted" } as const
+			let journalled = false
+			const proving = heldProof()
+			const sent: Pick<Attempt, "amount" | "recipient">[] = []
+			const app = await openSharing((s) =>
+				proving.patch(
+					sessionWith((session) => ({
+						records: async () => [...(await session.records()), ...(journalled ? [earlier] : [])],
+						submit: (p, a, on, o) => {
+							sent.push({ amount: a.amount, recipient: a.recipient })
+							return session.submit(p, a, on, o)
+						},
+					}))(s),
+				),
+			)
+			// Another tab's attempt, journalled after this form opened.
+			journalled = true
+			await submit(app)
+			await screen.findByText("We can't see your transaction yet")
+			const form = within(screen.getByTestId("bridge-form"))
+			expect(form.getAllByText("Into (Aztec)")[0]?.nextElementSibling?.textContent).toContain(shortHex(ACCOUNTS.aztec))
+			screen.getByText(RESENDS_EARLIER)
+			const facts = within(screen.getByTestId("resend-facts"))
+			expect(facts.getByText("Amount").nextElementSibling?.textContent).toBe(`${shown}USDC`)
+			expect(facts.getByText("Into (Aztec)").nextElementSibling?.textContent).toContain(shortHex(ACCOUNTS[who]))
+			journalled = false
+			proving.hold()
+			await app.user.click(screen.getByRole("button", { name: "Send again" }))
+			await waitFor(() => expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(`${shown} USDC to Aztec`))
+			proving.release()
+			await landed()
+			expect(sent).toEqual([{ amount, recipient: ACCOUNTS[who] }])
+			expect(app.control.state().bridges.map((b) => b.amount)).toEqual([amount.toString()])
+		},
+	)
+
+	// Fails if a Check again that reads the earlier attempt closed or gone keeps its amount on the stop, or if a send
+	// after it repeats that attempt: the stop it was taken for is gone, so the form's own amount goes. Reverted, the
+	// record's own stop shows what Prove again binds; gone, the note's stop is this page's own, beside the form.
+	test.each([
+		["reverted, the note unspent", "reverted", "Prove again", "70USDC"],
+		["gone from the journal", "gone", "Send again", null],
+	] as const)(
+		"a Check again that reads the earlier attempt %s drops its amount, and the next send is the form's",
+		async (_, then, button, binds) => {
+			const earlier = {
+				id: "earlier",
+				nullifier: nullifierOf(NOTE),
+				recipient: ACCOUNTS.aztec,
+				amount: 70_005_000n,
+				step: "submitted",
+			} as const
+			let now: "hidden" | "open" | "reverted" | "gone" = "hidden"
+			const seen = submitsOf()
+			const sent: bigint[] = []
+			const app = await openBridge(memoryStore(), (s) =>
+				seen.patch(
+					sessionWith((session) => ({
+						records: async () => [
+							...(await session.records()),
+							...(now === "open"
+								? [earlier]
+								: now === "reverted"
+									? [{ ...earlier, step: { error: "REVERTED" as const } }]
+									: []),
+						],
+						submit: (p, a, on, o) => {
+							sent.push(a.amount)
+							return session.submit(p, a, on, o)
+						},
+					}))(s),
+				),
+			)
+			now = "open"
+			await submit(app)
+			await screen.findByText("We can't see your transaction yet")
+			screen.getByTestId("resend-facts")
+			now = then
+			await checkAgain(app, seen)
+			expect(screen.queryByText(RESENDS_EARLIER)).toBeNull()
+			const facts = screen.queryByTestId("resend-facts")
+			expect(facts && within(facts).getByText("Amount").nextElementSibling?.textContent).toBe(binds)
+			await app.user.click(screen.getByRole("button", { name: button }))
+			await landed()
+			expect(sent).toEqual([70_000_000n])
+		},
+	)
 
 	test("a reload with an unanswered Ethereum wallet and no hash shows UNCERTAIN on the note, and Send again bridges it", async () => {
 		const store = memoryStore()

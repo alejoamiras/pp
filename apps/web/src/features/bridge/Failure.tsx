@@ -26,6 +26,9 @@ export const TITLES: Partial<Record<UiCode, string>> = {
 	NOTE_UNREAD: "This note's state is not known yet",
 }
 
+/** Above what a Send again of an earlier attempt sends: that attempt's own amount and account, never the form's. */
+export const RESENDS_EARLIER = "Send again repeats the earlier transaction, with the amount and Aztec account below."
+
 /** Beside a stop that came while following a bridge already sent, unless its own sentence says so. */
 export const AFTER_SEND = "Your bridge was sent on Ethereum before this stop, and nothing more was sent."
 
@@ -122,7 +125,6 @@ function OneFailure({ failure, actions, resendFacts }: { failure: Failure; actio
 	}
 	const primary = PRIMARY.find(([a]) => actions.includes(a))
 	const check = actions.includes("check")
-	const s = bridge.subject
 	return (
 		<Callout tone="bad" title={titleOf(failure)} role="alert">
 			<AfterSendLine failure={failure} />
@@ -132,15 +134,7 @@ function OneFailure({ failure, actions, resendFacts }: { failure: Failure; actio
 			<MinedTx code={failure.code} hash={failure.l1TxHash} />
 			<RevertLine reason={failure.reason} />
 			{actions.includes("send-again") ? <p className="mt-1 font-semibold">{UNCERTAIN_WORST_CASE}</p> : null}
-			{(resendFacts || failure.intent) && actions.some((a) => RESENDS.has(a)) ? (
-				<div className="mt-2" data-testid="resend-facts">
-					<SendFacts
-						amount={failure.intent?.amount ?? s?.amount ?? null}
-						sender={s?.shown?.account ?? null}
-						recipient={failure.intent?.recipient ?? s?.recipient ?? null}
-					/>
-				</div>
-			) : null}
+			{actions.some((a) => RESENDS.has(a)) ? <ResendFacts failure={failure} always={resendFacts} /> : null}
 			{primary || check || actions.includes("switch-chain") ? (
 				<div className="mt-2 flex flex-wrap gap-2">
 					{check ? <ActionButton onClick={() => void bridge.check()}>Check again</ActionButton> : null}
@@ -150,6 +144,33 @@ function OneFailure({ failure, actions, resendFacts }: { failure: Failure; actio
 			) : null}
 		</Callout>
 	)
+}
+
+/** What a Send again of an earlier attempt sends: its own amount and Aztec account, from the account the screen shows. */
+function EarlierFacts({ amount, recipient }: { amount: bigint; recipient: string }) {
+	const { bridge } = useApp()
+	return (
+		<div data-testid="resend-facts">
+			<p className="mb-1">{RESENDS_EARLIER}</p>
+			<SendFacts amount={amount} sender={bridge.subject?.shown?.account ?? null} recipient={recipient} />
+		</div>
+	)
+}
+
+/** What a stop's resend binds: an earlier attempt's own, which it repeats; else, where `always`, the subject's. */
+function ResendFacts({ failure, always }: { failure: Failure; always: boolean }) {
+	const s = useApp().bridge.subject
+	if (failure.intent)
+		return (
+			<div className="mt-2">
+				<EarlierFacts {...failure.intent} />
+			</div>
+		)
+	return always ? (
+		<div className="mt-2" data-testid="resend-facts">
+			<SendFacts amount={s?.amount ?? null} sender={s?.shown?.account ?? null} recipient={s?.recipient ?? null} />
+		</div>
+	) : null
 }
 
 /** A stop's primary button; Claim again says why it waits, as the driver would refuse the claim. */
@@ -186,29 +207,40 @@ const CLAIM_OUT = "Wait until the claim settles."
 /** Why the screen's actions leave out a send for now: a claim of the batch is out, or a send of it runs. */
 const sendWait = (batch: BatchRun) => (claimOut(batch) ? CLAIM_OUT : "Wait until the send in progress settles.")
 
+/** A pick's record when its amount or Aztec account is not the one its row and the batch show: the run's own record never is. */
+const earlierOf = (pick: BatchPick, batch: BatchRun) =>
+	pick.record && (pick.record.amount !== pick.amount || pick.record.recipient !== batch.recipient) ? pick.record : undefined
+
 /**
  * An unconfirmed pick's own two: Check again reads only; Send again resends it alone, as a single
  * bridge, while the screen's actions allow a retry: never beside a claim or a send of the batch,
- * whose answer its own screen would drop. While the page's signer verdict stands (`stopped`), Check again alone.
+ * whose answer its own screen would drop. Its Send again repeats its record, whose amount and Aztec account show
+ * above them where the row and the batch show others (`earlierOf`). While the page's signer verdict stands
+ * (`stopped`), Check again alone.
  */
 function PickActions({ pick, batch, withheld, stopped }: { pick: BatchPick; batch: BatchRun; withheld: boolean; stopped: boolean }) {
 	const { bridge } = useApp()
 	const actions = pickActions(pick, withheld)
 	if (!actions.includes("check")) return null
+	const resend = actions.includes("retry") && !stopped
+	const earlier = resend ? earlierOf(pick, batch) : undefined
 	return (
-		<div className="flex flex-wrap gap-2">
-			{pick.code === "MINED_UNREAD" || pick.code === "IN_FLIGHT" ? <TxHash hash={pick.l1TxHash} /> : null}
-			<ActionButton onClick={() => void bridge.checkPick(pick)}>Check again</ActionButton>
-			{actions.includes("retry") && !stopped ? (
-				<ActionButton
-					variant="primary"
-					disabledReason={bridge.screen.actions.includes("retry") ? undefined : sendWait(batch)}
-					onClick={() => void bridge.retryPick(pick)}
-				>
-					Send again
-				</ActionButton>
-			) : null}
-		</div>
+		<>
+			{earlier ? <EarlierFacts amount={earlier.amount} recipient={earlier.recipient} /> : null}
+			<div className="flex flex-wrap gap-2">
+				{pick.code === "MINED_UNREAD" || pick.code === "IN_FLIGHT" ? <TxHash hash={pick.l1TxHash} /> : null}
+				<ActionButton onClick={() => void bridge.checkPick(pick)}>Check again</ActionButton>
+				{resend ? (
+					<ActionButton
+						variant="primary"
+						disabledReason={bridge.screen.actions.includes("retry") ? undefined : sendWait(batch)}
+						onClick={() => void bridge.retryPick(pick)}
+					>
+						Send again
+					</ActionButton>
+				) : null}
+			</div>
+		</>
 	)
 }
 

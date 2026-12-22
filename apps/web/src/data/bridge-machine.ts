@@ -96,7 +96,8 @@ export const provesBridge = (p: BatchPick): p is BridgedPick => (p.state === "br
 
 /**
  * A pick's amount wherever the screen shows it: once it proves its bridge, its record's, which its claim
- * mints; otherwise the amount it was picked for, which a resend binds.
+ * mints; otherwise the amount it was picked for, which Send the rest binds (an unconfirmed pick's Send
+ * again repeats its record, whose amount its row shows beside it).
  */
 export const pickAmount = (p: BatchPick): bigint => (provesBridge(p) ? p.record.amount : p.amount)
 

@@ -13,6 +13,7 @@ import type { BridgeRecordView, PoolNoteView } from "../../data/stack-types"
 import { target } from "../../target"
 import { connectAztec, memoryStore, noteRow, renderApp, sections, signIn } from "../../test-utils/app"
 import { labelHex, shortHex } from "../../ui"
+import { RESENDS_EARLIER } from "./Failure"
 import { signerReason } from "./SignerStop"
 
 afterEach(cleanup)
@@ -75,6 +76,20 @@ async function home(store: ReturnType<typeof memoryStore>, patch?: (s: DataSourc
 }
 
 type App = Awaited<ReturnType<typeof home>>
+
+/** As `home`, with the Aztec wallet sharing its second account too; a bridge goes into the first. */
+async function homeSharing(store: ReturnType<typeof memoryStore>, patch: (s: DataSource) => DataSource): Promise<App> {
+	const app = renderApp({ store, patch })
+	act(() => app.control.selectL1Account("owner"))
+	await signIn(app.user)
+	act(() => app.control.shareSecondAccount())
+	await app.user.click(screen.getByTestId("connect-button"))
+	await app.user.click(await screen.findByTestId("wallet-option"))
+	await app.user.click(await screen.findByTestId("emoji-confirm"))
+	await waitFor(() => expect(screen.getAllByTestId("aztec-account")).toHaveLength(2))
+	act(() => app.control.selectL1Account("sender"))
+	return app
+}
 
 const mainEntry = () => within(screen.getByTestId("bridge-main"))
 const formButton = () => within(screen.getByTestId("bridge-form")).getByRole<HTMLButtonElement>("button", { name: "Bridge to Aztec" })
@@ -1580,6 +1595,70 @@ describe("a bridge of several notes that did not all go through", () => {
 		expect(seen.proved).toEqual([A, B, B])
 		expect(app.control.state().bridges.find((b) => b.state === "mined")?.amount).toBe((60n * USDC).toString())
 	})
+
+	// Fails if a note placed unconfirmed by an earlier record at another amount or into another Aztec account sends, on its
+	// Send again, the amount it was picked for or the batch's account, shows those beside its button or on the screen it
+	// opens, or is claimed into any account but the one it went to: bridge-core repeats an uncertain attempt only at its
+	// own intent, so any other send proves for nothing. The batch's own claim never carries it: it leaves the batch.
+	test.each([
+		["another amount into the batch's account", 70n * USDC, "aztec"],
+		["the picked amount into another account", 100n * USDC, "aztec2"],
+	] as const)(
+		"a note placed unconfirmed by an earlier record at %s: its Send again repeats that record and claims there",
+		async (_, amount, who) => {
+			const earlier: BridgeRecordView = {
+				id: "earlier",
+				nullifier: nullifierOf(A),
+				recipient: ACCOUNTS[who],
+				amount,
+				step: "submitted",
+			}
+			let journalled = false
+			let gate: Promise<void> | null = null
+			let release = () => {}
+			const sent: { amount: bigint; recipient: string }[] = []
+			const app = await homeSharing(
+				storeWith(B60),
+				sessionWith((session) => ({
+					records: async () => [...(await session.records()), ...(journalled ? [earlier] : [])],
+					prove: async (a) => {
+						await gate
+						return session.prove(a)
+					},
+					submit: (p, a, on, o) => {
+						sent.push({ amount: a.amount, recipient: a.recipient })
+						return session.submit(p, a, on, o)
+					},
+				})),
+			)
+			await openMain(app, "160")
+			journalled = true
+			await submit(app)
+			await waitFor(() => within(screen.getByRole("alert")).getByText("Nothing new was sent"))
+			expect(within(screen.getByTestId("batch-send-facts")).getByText("Into (Aztec)").nextElementSibling?.textContent).toContain(
+				shortHex(ACCOUNTS.aztec),
+			)
+			pickRow(A).getByText(RESENDS_EARLIER)
+			const facts = within(pickRow(A).getByTestId("resend-facts"))
+			expect(facts.getByText("Amount").nextElementSibling?.textContent).toBe(`${amount / USDC}USDC`)
+			expect(facts.getByText("Into (Aztec)").nextElementSibling?.textContent).toContain(shortHex(ACCOUNTS[who]))
+			expect(pickRow(B).queryByTestId("resend-facts")).toBeNull()
+			journalled = false
+			gate = new Promise((r) => {
+				release = r
+			})
+			await app.user.click(pickRow(A).getByRole("button", { name: "Send again" }))
+			await waitFor(() => expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(`${amount / USDC} USDC to Aztec`))
+			release()
+			await waitFor(() => expect(["mined", "claimable"]).toContain(screen.getByTestId("bridge-screen").dataset.step))
+			expect(sent).toEqual([{ amount, recipient: ACCOUNTS[who] }])
+			act(() => app.control.advance(6))
+			await app.user.click(await screen.findByRole("button", { name: "Claim on Aztec" }))
+			await waitFor(() => expect(screen.getByTestId("bridge-screen").dataset.step).toBe("claimed"))
+			const into = app.control.state().balances.filter((b) => b.value === amount.toString())
+			expect(into.map((b) => b.owner)).toEqual([ACCOUNTS[who]])
+		},
+	)
 
 	test("a note whose transaction went through unread says so with its hash and offers Check again, never Send again", async () => {
 		const l1TxHash = `0x${"ab".repeat(32)}` as const

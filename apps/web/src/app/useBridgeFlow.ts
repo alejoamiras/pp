@@ -346,17 +346,19 @@ function useBatch(deps: BatchDeps) {
 		claimMain: useCallback(() => onBatch((d, b, signal) => d.claimBatch(b.picks, dispatch, signal)), [onBatch, dispatch]),
 		/**
 		 * Send again for one unconfirmed pick: today's single retry, with `acceptUncertain`, on its own
-		 * screen, from the context the batch screen showed. Nothing happens while a claim chunk is out, as
-		 * its own screen would drop the claim's answer.
+		 * screen, from the context the batch screen showed. It repeats the pick's record, at its own amount
+		 * and Aztec account, as bridge-core repeats an uncertain attempt at no other; a pick with none, the run's.
+		 * Nothing happens while a claim chunk is out, as its own screen would drop the claim's answer.
 		 */
 		retryPick: useCallback(
 			async (pick: BatchPick) => {
 				const note = subject?.picked?.find((n) => n.commitment === pick.note)
 				if (!driver || !batch || !note || driver.claiming()) return
+				const { amount, recipient } = pick.record ?? { amount: pick.amount, recipient: batch.recipient }
 				const signal = fresh()
-				setSubject({ note, amount: pick.amount, recipient: batch.recipient, ...(shown ? { shown } : {}) })
+				setSubject({ note, amount, recipient, ...(shown ? { shown } : {}) })
 				dispatch(UNSEEN_STOP)
-				await send(note, pick.amount, batch.recipient, true, signal, shown)
+				await send(note, amount, recipient, true, signal, shown)
 			},
 			[driver, batch, subject, fresh, setSubject, dispatch, send, shown],
 		),
