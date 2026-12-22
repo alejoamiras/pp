@@ -329,6 +329,7 @@ const loadAllowList = loadOnce(
 const allowList: AllowListPort = {
 	current: async () => (await loadAllowList()).current(),
 	check: async (view, label) => (await loadAllowList()).check(view, label),
+	checkRecord: async (c) => (await loadAllowList()).checkRecord(c),
 	onProgress(f) {
 		progress.add(f)
 		return () => void progress.delete(f)

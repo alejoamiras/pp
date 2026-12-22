@@ -23,12 +23,12 @@ import { type CapabilityTargets, registeredBy, requiredScopes } from "../capabil
 import { assertSpendable } from "../chunks"
 import { AllowListError, BridgeFailure, codeOf } from "../errors"
 import { isAztecPoint } from "../parse"
-import type { AllowListPort, AllowListView, AztecPort, IntentHooks, Sent, Timer } from "../ports"
+import type { AllowListPort, AllowListView, AztecPort, CheckedRecord, IntentHooks, Sent, Timer } from "../ports"
 import type { AztecAddress } from "../stack-types"
 import { labelHex, shortHex } from "../../ui/format"
 import { type AztecDeps, boundTo, feePayerEmpty, registerScoped, sendThroughWallet } from "./aztec"
 import { asSealFailure, type EnclaveSealer, type SealerEnclave } from "./claim-s1"
-import { aged, type CheckedRecord, checkedRecord, checkRefusal, latestRecordText, RECORD_LIMITS, unlistedBy } from "./screened-record"
+import { aged, checkRefusal, latestRecordText, RECORD_LIMITS, recordOutcome, unlistedBy } from "./screened-record"
 import {
 	AnchorStale,
 	anchorHeader,
@@ -59,7 +59,7 @@ export interface ScreenedDeps {
 	notes: AztecPort["notesByLabel"]
 	reads: Pick<PublicClient, "readContract">
 	/** The registry's record at the tip, its time, and the posted list's answer for a label the signed record leaves out. */
-	allowList: Pick<AllowListPort, "current" | "check">
+	allowList: Pick<AllowListPort, "current" | "check" | "checkRecord">
 	/** The bot that serves the ASP's signed record. */
 	botUrl: string
 	timer: Timer
@@ -122,14 +122,17 @@ const unlistedNow = async (allowList: ScreenedDeps["allowList"], label: bigint) 
 	unlisted(allowList, await allowList.current().catch(() => null), label)
 
 /**
- * The bot's latest record, as served, once the page's own checks take it for `label` at the tip.
- * @throws as `latestRecordText` and `checkedRecord`, a record that leaves the label out said as `unlistedBy`
+ * The bot's latest record, as served, once the page's own checks take it for `label` at the tip, off the main thread
+ * in the allow list's worker.
+ * @throws as `latestRecordText`, the list's `checkRecord` and `recordOutcome`, a record that leaves the label out said
+ *   as `unlistedBy`
  */
 async function recordFor(d: ScreenedDeps, trust: AspRecordTrust, label: bigint, fetchFn: typeof fetch) {
 	const text = await latestRecordText(d.botUrl, { fetch: fetchFn, timer: d.timer, limits: RECORD_LIMITS })
 	const view = await tipNow(d.allowList)
+	const result = await d.allowList.checkRecord({ text, trust, tipSec: view.nowSec, label })
 	try {
-		return { text, checked: checkedRecord(text, trust, view.nowSec, label) }
+		return { text, checked: recordOutcome(result, trust, view.nowSec) }
 	} catch (err) {
 		throw codeOf(err) === "ASP_LABEL_UNLISTED" ? await unlisted(d.allowList, view, label) : err
 	}

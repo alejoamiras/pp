@@ -25,6 +25,7 @@ import type { HeldWallet } from "../wallet/connector"
 import { parseGrant } from "../wallet/grant"
 import type { Grant } from "../wallet/types"
 import { claimSealer } from "./claim-s1"
+import { checkRecord } from "./record-check"
 import { AspRecordRefused } from "./screened-record"
 import { type ScreenedSeams, screenedS1 } from "./screened-s1"
 
@@ -183,6 +184,7 @@ function rig(o: RigOptions = {}) {
 			allowList: {
 				current: log("tip", tip),
 				check: log("posted", async () => ({ state: await (o.posted ?? (async () => "ABSENT"))() }) as never),
+				checkRecord: async (c) => checkRecord(c),
 			},
 			botUrl: "http://bot",
 			timer: virtualTimer(),

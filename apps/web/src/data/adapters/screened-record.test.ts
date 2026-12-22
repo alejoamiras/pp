@@ -4,7 +4,13 @@ import { OTHER_KEY, RECORD, SIGNED_AT, served, signedBeforeTip, TIP, TRUST } fro
 import { virtualTimer } from "../../test-utils/timer"
 import { AllowListError, aspRecordMessageOf, codeOf, failureMessageOf } from "../errors"
 import { beforeHandoffOutcome } from "../tx"
-import { AspRecordRefused, checkedRecord, latestRecordText, unlistedBy } from "./screened-record"
+import type { AspRecordTrust } from "../stack-types"
+import { checkRecord } from "./record-check"
+import { AspRecordRefused, latestRecordText, recordOutcome, unlistedBy } from "./screened-record"
+
+/** The worker's check and the page's words for it, on this thread. */
+const checkedRecord = (text: string, trust: AspRecordTrust, tipSec: bigint, label: bigint) =>
+	recordOutcome(checkRecord({ text, trust, tipSec, label }), trust, tipSec)
 
 const PAGE = { exits: false, ragequit: true, send: true, unshield: false, requests: false }
 

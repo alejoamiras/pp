@@ -1,11 +1,24 @@
 import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
 import { RECORD_LAYOUT, type RootRecord, serializeAspSnapshot } from "@pp/label-paths"
 import { afterEach, describe, expect, test, vi } from "vitest"
+import { served, TIP, TRUST } from "../../test-utils/asp-record"
 import { virtualTimer } from "../../test-utils/timer"
-import type { AllowListView } from "../ports"
+import type { AllowListView, RecordCheck } from "../ports"
 import { type JobWorker, stackAllowList } from "./allow-list"
 import { snapshotJobs } from "./snapshot-jobs"
 import type { JobRequest } from "./snapshot-protocol"
+
+/** Every record check run on this thread, the in-process workers' included. */
+const recordChecks = vi.hoisted(() => ({ runs: 0 }))
+vi.mock("./record-check", async (load) => {
+	const real = await load<typeof import("./record-check")>()
+	return {
+		checkRecord: (c: RecordCheck) => {
+			recordChecks.runs++
+			return real.checkRecord(c)
+		},
+	}
+})
 
 const NODE = "http://127.0.0.1:8080"
 const BOT = "http://127.0.0.1:9090"
@@ -89,8 +102,8 @@ function chain() {
 }
 
 /**
- * In-process workers over the real job code; `hold` keeps each check unanswered until a `release`, and
- * `holdLoads` each load until a `releaseLoads`.
+ * In-process workers over the real job code; `hold` keeps each check, the record's too, unanswered until a `release`,
+ * and `holdLoads` each load until a `releaseLoads`.
  */
 function workers(o: { hold?: boolean; holdLoads?: boolean } = {}) {
 	const made: { requests: JobRequest[]; terminated: boolean; crash(): void; release(): void; releaseLoads(): void }[] = []
@@ -100,7 +113,7 @@ function workers(o: { hold?: boolean; holdLoads?: boolean } = {}) {
 		const jobs = snapshotJobs((r) => reply(r))
 		let released = 0
 		const release = () => {
-			const checks = log.requests.filter((req) => req.kind === "check")
+			const checks = log.requests.filter((req) => req.kind !== "load")
 			for (const req of checks.slice(released)) jobs.handle(req)
 			released = checks.length
 		}
@@ -112,7 +125,7 @@ function workers(o: { hold?: boolean; holdLoads?: boolean } = {}) {
 		return {
 			post(req) {
 				log.requests.push(req)
-				const held = req.kind === "check" ? o.hold : o.holdLoads
+				const held = req.kind === "load" ? o.holdLoads : o.hold
 				if (!held) queueMicrotask(() => jobs.handle(req))
 			},
 			onReply(f) {
@@ -137,6 +150,8 @@ function rig(o: { hold?: boolean; holdLoads?: boolean } = {}) {
 	const port = stackAllowList({ nodeUrl: NODE, registry: REGISTRY, botUrl: BOT, timer, worker: w.factory, fetch: c.fetchFn })
 	return { ...c, w, timer, port }
 }
+
+type Rig = ReturnType<typeof rig>
 
 afterEach(() => void vi.unstubAllGlobals())
 
@@ -455,6 +470,34 @@ describe("the stack's allow list", () => {
 		await vi.waitFor(() => expect(r.w.made).toHaveLength(2))
 		r.w.made[1]?.crash()
 		await expect(queued).rejects.toMatchObject({ code: "LIST_UNAVAILABLE" })
+	})
+
+	test("a private send's record check is the worker's: the page posts the text as served, runs none of it, and returns the answer", async () => {
+		const r = rig({ hold: true })
+		const check: RecordCheck = { text: served(), trust: TRUST, tipSec: TIP, label: 2n }
+		const runs = recordChecks.runs
+		const answer = r.port.checkRecord(check)
+		await vi.waitFor(() => expect(r.w.made[0]?.requests).toEqual([{ kind: "record", check }]))
+		expect(recordChecks.runs).toBe(runs)
+		r.w.made[0]?.release()
+		await expect(answer).resolves.toMatchObject({ ok: true, checked: { path: { index: 1 } } })
+		expect(recordChecks.runs).toBe(runs + 1)
+	})
+
+	test.each([
+		[
+			"a worker that dies says the check could not run, never that the record is bad",
+			"LIST_UNAVAILABLE",
+			(r: Rig) => r.w.made[0]?.crash(),
+		],
+		["Cancel ends it as it ends a list check", "LIST_CANCELLED", (r: Rig) => r.port.cancel()],
+	])("a record check under way: %s", async (_, code, stop) => {
+		const r = rig({ hold: true })
+		const answer = r.port.checkRecord({ text: served(), trust: TRUST, tipSec: TIP, label: 2n })
+		await vi.waitFor(() => expect(r.w.made[0]?.requests.map((q) => q.kind)).toEqual(["record"]))
+		stop(r)
+		await expect(answer).rejects.toMatchObject({ code })
+		expect(r.w.made[0]?.terminated).toBe(true)
 	})
 
 	test("a worker that dies between checks has the list loaded into the next one", async () => {

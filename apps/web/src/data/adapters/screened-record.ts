@@ -1,16 +1,15 @@
 /**
  * The ASP's signed record as the page takes it for a private send, before any wallet request: the bot's latest, read
- * within a size bound, then checked at the page's tip with the enclave's own record checks, the lists against their
- * roots and the margin the page keeps for its transaction to land, and last for the label's path. The wallet checks the
- * same record again itself; this check only lets the page say why it stops, with nothing sent.
+ * within a size bound, then checked at the page's tip (`checkRecord`, in the allow list's worker) with the enclave's own
+ * record checks, the lists against their roots and the margin the page keeps for its transaction to land, and last for
+ * the label's path; here, the read and the check's answer in the page's words. The wallet checks the same record again
+ * itself; this check only lets the page say why it stops, with nothing sent.
  */
-import { type AspRecordTrust, parseSignedAspLists, verifiedAspRecord } from "@pp/bridge-core/asp-record"
-import { ValidityRequestError } from "@pp/bridge-core/validity-request"
+import type { AspRecordTrust } from "@pp/bridge-core/asp-record"
 import { MAX_ASP_RECORD_BYTES } from "@pp/bridge-core/wallet-schema"
-import type { SignedAspRecordV1 } from "@pp/bridge-spec/aztec/asp-record"
-import { type AspSnapshot, type LabelPath, type LabelState, pathFor } from "@pp/label-paths"
+import type { LabelState } from "@pp/label-paths"
 import { AllowListError, type AspRecordCode, type AspRecordFacts, BridgeFailure } from "../errors"
-import type { Timer } from "../ports"
+import type { CheckedRecord, RecordResult, Timer } from "../ports"
 import { DOWNLOAD_LIMITS, downloadSnapshot } from "./snapshot-download"
 
 /** A record the page will not send with: its code and what the page knows to say it with. */
@@ -50,9 +49,6 @@ export async function latestRecordText(botUrl: string, d: RecordReadDeps): Promi
 	if (text === null) throw new AspRecordRefused("ASP_RECORD_MISSING")
 	return text
 }
-
-/** A checked record: the signed part the wallet's request carries, the lists for paths, and the label's path. */
-export type CheckedRecord = { liveness: SignedAspRecordV1; snapshot: AspSnapshot; path: LabelPath }
 
 /** The record checks' refusals in the page's words: none of them depends on the record's age. */
 const BY_CHECK: Readonly<Record<string, AspRecordCode>> = {
@@ -94,35 +90,20 @@ export function checkRefusal(
 	return code === undefined ? undefined : new AspRecordRefused(code)
 }
 
-/** The record check's failure `err` in the page's words, as `checkRefusal`; undefined for one that is no refusal. */
-export function recordRefusal(err: unknown, signedAt: bigint, trust: AspRecordTrust, atSec: bigint): AspRecordRefused | undefined {
-	if (!(err instanceof ValidityRequestError)) return undefined
-	return checkRefusal(err.code === "POLICY_REFUSED" ? err.refusal : err.code, signedAt, trust, atSec)
-}
-
 /**
- * `text` checked for a send from `label` at the page's tip time `tipSec`, under `trust` (the link's, with the page's
- * margin). A record that leaves the label out is `ASP_LABEL_UNLISTED`; the posted allow list tells the caller which
- * of the label's sentences is true.
- * @throws AspRecordRefused `ASP_RECORD_MISSING` for text that is no record, else as `recordRefusal`;
- *   `ASP_LABEL_UNLISTED`; any other failure of the checks as it is
+ * A record check's result `r` in the page's words, its age read at the tip `atSec` it was checked at. A record that
+ * leaves the label out is `ASP_LABEL_UNLISTED`; the posted allow list tells the caller which of the label's sentences
+ * is true.
+ * @throws AspRecordRefused `ASP_RECORD_MISSING` for text that is no record, `ASP_LABEL_UNLISTED`, else as
+ *   `checkRefusal`; AllowListError `LIST_UNAVAILABLE` for a check that could not run, or a refusal the page has no
+ *   words for, which no check gives
  */
-export function checkedRecord(text: string, trust: AspRecordTrust, tipSec: bigint, label: bigint): CheckedRecord {
-	let lists: ReturnType<typeof parseSignedAspLists>
-	try {
-		lists = parseSignedAspLists(JSON.parse(text))
-	} catch {
-		throw new AspRecordRefused("ASP_RECORD_MISSING")
-	}
-	let checked: ReturnType<typeof verifiedAspRecord>
-	try {
-		checked = verifiedAspRecord(lists, trust, tipSec)
-	} catch (err) {
-		throw recordRefusal(err, lists.signed.signedAt, trust, tipSec) ?? err
-	}
-	const path = pathFor(checked.snapshot, label)
-	if (path === null) throw new AspRecordRefused("ASP_LABEL_UNLISTED")
-	return { ...checked, path }
+export function recordOutcome(r: RecordResult, trust: AspRecordTrust, atSec: bigint): CheckedRecord {
+	if (r.ok) return r.checked
+	if (r.refusal === "check") throw checkRefusal(r.code, r.signedAt, trust, atSec) ?? new AllowListError("LIST_UNAVAILABLE")
+	if (r.refusal === "missing") throw new AspRecordRefused("ASP_RECORD_MISSING")
+	if (r.refusal === "unlisted") throw new AspRecordRefused("ASP_LABEL_UNLISTED")
+	throw new AllowListError("LIST_UNAVAILABLE")
 }
 
 /**

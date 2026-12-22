@@ -6,17 +6,21 @@
 import type { Address, Hash, Hex, TypedDataDefinition } from "viem"
 import type {
 	LabelCheck,
+	AspRecordTrust,
+	AspSnapshot,
 	AztecAddress,
 	BridgeRecordView,
 	ExitStatus,
 	ExitTicket,
 	PoolNoteView,
 	RecoveredView,
+	LabelPath,
 	RegistrationCall,
 	RegistrationStep,
 	RootRecord,
 	SettleOutcome,
 	SettlePlan,
+	SignedAspRecordV1,
 	StaleRootCode,
 } from "./stack-types"
 import type { PinPolicy } from "./capabilities"
@@ -578,6 +582,22 @@ export interface AllowListProgress {
 	total: number
 }
 
+/** A checked ASP record: the signed part the wallet's request carries, the lists for paths, and the label's path. */
+export type CheckedRecord = { liveness: SignedAspRecordV1; snapshot: AspSnapshot; path: LabelPath }
+
+/** A private send's check of the ASP's record: the text as served, the link's trust with the page's margin, the tip's time and the label. */
+export type RecordCheck = { text: string; trust: AspRecordTrust; tipSec: bigint; label: bigint }
+
+/**
+ * A record check's outcome: the checked record; text that is no record (`missing`); a record that leaves the label out
+ * (`unlisted`); a check that failed without refusing the record (`unchecked`); or the record check's own refusal code,
+ * the enclave's for a policy refusal, with the record's signing time, which the page says in its own words.
+ */
+export type RecordResult =
+	| { ok: true; checked: CheckedRecord }
+	| { ok: false; refusal: "missing" | "unlisted" | "unchecked" }
+	| { ok: false; refusal: "check"; code: string; signedAt: bigint }
+
 export interface AllowListPort {
 	/** The record and its time, both read at one block. */
 	current(): Promise<AllowListView>
@@ -600,6 +620,12 @@ export interface AllowListPort {
 	cancel(): void
 	/** Lets the next check of `view`'s list try again, once the failure's backoff has passed; whether it did. */
 	checkAgain(view: AllowListView): boolean
+	/**
+	 * The ASP's signed record checked for a private send, off the page's main thread where the page has a worker: queued
+	 * with the checks, shown and stopped by `cancel` as they are.
+	 * @throws AllowListError `LIST_CANCELLED`; `LIST_UNAVAILABLE` when the check could not run, never for the record
+	 */
+	checkRecord(c: RecordCheck): Promise<RecordResult>
 }
 
 /** Latest block timestamps in seconds: chain time, which on a local chain moves only with blocks. Never `Date.now()`. */
