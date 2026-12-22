@@ -620,11 +620,12 @@ export interface AllowListPort {
 	/** Lets the next check of `view`'s list try again, once the failure's backoff has passed; whether it did. */
 	checkAgain(view: AllowListView): boolean
 	/**
-	 * The ASP's signed record checked for a private send, off the page's main thread where the page has a worker: queued
-	 * with the checks, shown and stopped by `cancel` as they are.
-	 * @throws AllowListError `LIST_CANCELLED`; `LIST_UNAVAILABLE` when the check could not run, never for the record
+	 * The ASP's signed record checked for a private send at the tip read when its turn comes, which it answers with: off
+	 * the page's main thread where the page has a worker, queued with the checks, shown and stopped by `cancel` as they are.
+	 * @throws AllowListError `LIST_CANCELLED`; `LIST_UNAVAILABLE` when the tip or the check could not be had, never for
+	 *   the record
 	 */
-	checkRecord(c: RecordCheck): Promise<RecordResult>
+	checkRecord(c: Omit<RecordCheck, "tipSec">): Promise<{ view: AllowListView; result: RecordResult }>
 }
 
 /** Latest block timestamps in seconds: chain time, which on a local chain moves only with blocks. Never `Date.now()`. */

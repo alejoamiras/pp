@@ -474,13 +474,14 @@ describe("the stack's allow list", () => {
 
 	test("a private send's record check is the worker's: the page posts the text as served, runs none of it, and returns the answer", async () => {
 		const r = rig({ hold: true })
+		r.post(40, Number(TIP), recordOf(7n))
 		const check: RecordCheck = { text: served(), trust: TRUST, tipSec: TIP, label: 2n }
 		const runs = recordChecks.runs
-		const answer = r.port.checkRecord(check)
+		const answer = r.port.checkRecord({ text: check.text, trust: TRUST, label: 2n })
 		await vi.waitFor(() => expect(r.w.made[0]?.requests).toEqual([{ kind: "record", check }]))
 		expect(recordChecks.runs).toBe(runs)
 		r.w.made[0]?.release()
-		await expect(answer).resolves.toMatchObject({ ok: true, checked: { path: { index: 1 } } })
+		await expect(answer).resolves.toMatchObject({ result: { ok: true, checked: { path: { index: 1 } } } })
 		expect(recordChecks.runs).toBe(runs + 1)
 	})
 
@@ -493,11 +494,45 @@ describe("the stack's allow list", () => {
 		["Cancel ends it as it ends a list check", "LIST_CANCELLED", (r: Rig) => r.port.cancel()],
 	])("a record check under way: %s", async (_, code, stop) => {
 		const r = rig({ hold: true })
-		const answer = r.port.checkRecord({ text: served(), trust: TRUST, tipSec: TIP, label: 2n })
+		r.post(40, Number(TIP), recordOf(7n))
+		const answer = r.port.checkRecord({ text: served(), trust: TRUST, label: 2n })
 		await vi.waitFor(() => expect(r.w.made[0]?.requests.map((q) => q.kind)).toEqual(["record"]))
 		stop(r)
 		await expect(answer).rejects.toMatchObject({ code })
 		expect(r.w.made[0]?.terminated).toBe(true)
+	})
+
+	test("a record check reads the tip when its turn comes, so one queued behind a list check is judged at that tip", async () => {
+		const r = rig({ hold: true })
+		r.s.snapshots.set(7n, body(7n))
+		r.post(40, 1_500, recordOf(7n))
+		const list = r.port.check({ record: recordOf(7n), nowSec: 1_500n }, 11n)
+		const record = r.port.checkRecord({ text: served(), trust: TRUST, label: 2n })
+		await vi.waitFor(() => expect(r.w.made[0]?.requests.map((q) => q.kind)).toEqual(["load", "check"]))
+		r.post(41, Number(TIP), recordOf(7n))
+		r.w.made[0]?.release()
+		await expect(list).resolves.toMatchObject({ state: "ACTIVE" })
+		await vi.waitFor(() => expect(r.w.made[0]?.requests.at(-1)).toMatchObject({ kind: "record", check: { tipSec: TIP } }))
+		r.w.made[0]?.release()
+		await expect(record).resolves.toMatchObject({ view: { nowSec: TIP }, result: { ok: true } })
+	})
+
+	test.each([
+		["the tip cannot be read", false],
+		["the worker cannot take the request", true],
+	])("a record check where %s says the check could not run, not the error as it came", async (_, tip) => {
+		const c = chain()
+		if (tip) c.post(40, 1_500, recordOf(7n))
+		const worker = (): JobWorker => ({
+			post() {
+				throw new DOMException("could not clone", "DataCloneError")
+			},
+			onReply() {},
+			onError() {},
+			terminate() {},
+		})
+		const port = stackAllowList({ nodeUrl: NODE, registry: REGISTRY, botUrl: BOT, timer: virtualTimer(), worker, fetch: c.fetchFn })
+		await expect(port.checkRecord({ text: served(), trust: TRUST, label: 2n })).rejects.toMatchObject({ code: "LIST_UNAVAILABLE" })
 	})
 
 	test("a worker that dies between checks has the list loaded into the next one", async () => {

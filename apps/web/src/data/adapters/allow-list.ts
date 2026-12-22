@@ -139,14 +139,19 @@ class StackAllowList implements AllowListPort {
 		return this.queued(() => this.run(view, label))
 	}
 
-	checkRecord(c: RecordCheck): Promise<RecordResult> {
+	checkRecord(c: Omit<RecordCheck, "tipSec">): Promise<{ view: AllowListView; result: RecordResult }> {
 		return this.queued(() =>
-			this.asActive((signal) =>
-				this.ask({ kind: "record", check: c }, signal).then((reply) => {
+			this.asActive(async (signal) => {
+				try {
+					// Read once the checks queued before it are done, so a long one ahead does not age the time it is judged at.
+					const view = await unlessCancelled(this.current(), signal)
+					const reply = await this.ask({ kind: "record", check: { ...c, tipSec: view.nowSec } }, signal)
 					if (reply.kind !== "recordChecked") throw new AllowListError("LIST_UNAVAILABLE")
-					return reply.result
-				}),
-			),
+					return { view, result: reply.result }
+				} catch (err) {
+					throw err instanceof AllowListError ? err : new AllowListError("LIST_UNAVAILABLE")
+				}
+			}),
 		)
 	}
 

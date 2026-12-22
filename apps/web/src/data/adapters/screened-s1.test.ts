@@ -18,7 +18,7 @@ import { A20, A32, MANIFEST } from "../../build/fixtures/stack-manifest"
 import { ASP_KEY, BINDING, OTHER_KEY, SIGNED_AT, served, signedBeforeTip, TIP, TRUST, WINDOW } from "../../test-utils/asp-record"
 import { virtualTimer } from "../../test-utils/timer"
 import { type CapabilityTargets, stageManifest } from "../capabilities"
-import { codeOf, NothingSent } from "../errors"
+import { AllowListError, codeOf, NothingSent } from "../errors"
 import type { AllowListView } from "../ports"
 import type { AztecAddress } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
@@ -156,6 +156,7 @@ function rig(o: RigOptions = {}) {
 		if (nowSec === null || nowSec === undefined) throw new Error("the node did not answer")
 		return { record: {} as never, nowSec }
 	}
+	const current = log("tip", tip)
 	const seams: ScreenedSeams = {
 		fetch: log("record", (async () => (o.record ?? (() => new Response(served())))()) as typeof fetch),
 		sign: log("sign", o.sign ?? ((t) => answered(t, { ok: true as const, result: {} as never }))),
@@ -182,9 +183,13 @@ function rig(o: RigOptions = {}) {
 			notes: log("notes", async () => o.notes ?? [SEND.amount]),
 			reads: {} as never,
 			allowList: {
-				current: log("tip", tip),
+				current,
 				check: log("posted", async () => ({ state: await (o.posted ?? (async () => "ABSENT"))() }) as never),
-				checkRecord: async (c) => checkRecord(c),
+				// As the port: the tip read at the check's turn, and a failed read said as a check that could not run.
+				checkRecord: async (c) => {
+					const view = await current().catch(() => Promise.reject(new AllowListError("LIST_UNAVAILABLE")))
+					return { view, result: checkRecord({ ...c, tipSec: view.nowSec }) }
+				},
 			},
 			botUrl: "http://bot",
 			timer: virtualTimer(),

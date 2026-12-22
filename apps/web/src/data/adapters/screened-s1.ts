@@ -21,7 +21,7 @@ import type { Address, Hex, PublicClient } from "viem"
 import type { StackManifestJson } from "../../build/target"
 import { type CapabilityTargets, registeredBy, requiredScopes } from "../capabilities"
 import { assertSpendable } from "../chunks"
-import { AllowListError, BridgeFailure, codeOf } from "../errors"
+import { BridgeFailure, codeOf } from "../errors"
 import { isAztecPoint } from "../parse"
 import type { AllowListPort, AllowListView, AztecPort, CheckedRecord, IntentHooks, Sent, Timer } from "../ports"
 import type { AztecAddress } from "../stack-types"
@@ -96,12 +96,6 @@ const intentOf = (from: AztecAddress, a: Transfer, seed: Fr, record: string): st
 		record,
 	})
 
-/** The registry's record at the tip. A read that fails leaves the list unreadable, as the token sends say it. */
-const tipNow = (allowList: ScreenedDeps["allowList"]): Promise<AllowListView> =>
-	allowList.current().catch((err: unknown) => {
-		throw codeOf(err) ? err : new AllowListError("LIST_UNAVAILABLE")
-	})
-
 /**
  * A record that leaves `label` out, said with what the posted list answers for it under `view` (none without a view or
  * an answer), and the label as its chip shows it, since a send of several transactions names one label in each.
@@ -129,8 +123,7 @@ const unlistedNow = async (allowList: ScreenedDeps["allowList"], label: bigint) 
  */
 async function recordFor(d: ScreenedDeps, trust: AspRecordTrust, label: bigint, fetchFn: typeof fetch) {
 	const text = await latestRecordText(d.botUrl, { fetch: fetchFn, timer: d.timer, limits: RECORD_LIMITS })
-	const view = await tipNow(d.allowList)
-	const result = await d.allowList.checkRecord({ text, trust, tipSec: view.nowSec, label })
+	const { view, result } = await d.allowList.checkRecord({ text, trust, label })
 	try {
 		return { text, checked: recordOutcome(result, trust, view.nowSec) }
 	} catch (err) {
