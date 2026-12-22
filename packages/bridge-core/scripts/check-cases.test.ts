@@ -1,5 +1,5 @@
 import { expect, test } from "vitest"
-import { CASE_GROUPS, missingCases } from "./check-cases"
+import { CASE_GROUPS, missingCases, SKIPS_RUN_IN, unrunTests } from "./check-cases"
 
 const report = (...a: [string, string][]) => ({ testResults: [{ assertionResults: a.map(([title, status]) => ({ title, status })) }] })
 
@@ -32,4 +32,14 @@ test("the experimental stack's group needs each of its cases, TP1's three by nam
 		const todo = report(...passed.filter(([t]) => t !== id), [id, "todo"])
 		expect(missingCases(CASE_GROUPS["stack-x"], [todo]), id).toHaveLength(1)
 	}
+})
+
+test("a report fails on any test skipped or left to do, but a case the group's other job requires skipped here", () => {
+	const elsewhere = CASE_GROUPS[SKIPS_RUN_IN.bridge ?? "stack-x"]
+	const r = report(["OL1 opens", "passed"], ["TP7 sent after expiry", "skipped"], ["TP1 pair: two labels", "skipped"])
+	expect(unrunTests([r], elsewhere)).toEqual([])
+	expect(unrunTests([r])).toEqual(["TP7 sent after expiry: skipped", "TP1 pair: two labels: skipped"])
+	const bad = report(["OL2 refuses", "skipped"], ["a helper with no id", "skipped"], ["TP7 sent after expiry", "todo"])
+	expect(unrunTests([bad], elsewhere)).toEqual(["OL2 refuses: skipped", "a helper with no id: skipped", "TP7 sent after expiry: todo"])
+	expect(CASE_GROUPS.bridge).toEqual(expect.arrayContaining(["OL1", "OL2"]))
 })
