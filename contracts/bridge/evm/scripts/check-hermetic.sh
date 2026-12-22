@@ -22,10 +22,11 @@ results=$(forge test --json "${filters[@]}")
 for json in "$kept" "$every" "$results"; do
 	jq -e 'type == "object"' >/dev/null <<<"$json" || { echo "::error::forge printed something other than a JSON object"; exit 1; }
 done
-# Each as `file:Contract.test`; a result counts only with status "Success".
+# Each as `file:Contract.test`: the reported tests must be exactly the listed ones, and every status "Success".
 listed=$(jq -r 'to_entries[] | .key as $f | .value | to_entries[] | .key as $c | .value[] | "\($f):\($c).\(.)"' <<<"$kept" | LC_ALL=C sort)
-passed=$(jq -r 'to_entries[] | .key as $k | .value.test_results | to_entries[] | select(.value.status == "Success")
-	| "\($k).\(.key | sub("\\(.*"; ""))"' <<<"$results" | LC_ALL=C sort)
+reported=$(jq -r 'to_entries[] | .key as $k | .value.test_results | to_entries[] | "\($k).\(.key | sub("\\(.*"; ""))"' <<<"$results" | LC_ALL=C sort)
+unpassed=$(jq -r 'to_entries[] | .key as $k | .value.test_results | to_entries[] | select(.value.status != "Success")
+	| "\($k).\(.key | sub("\\(.*"; "")): \(.value.status)"' <<<"$results")
 dropped=$(jq -rn --argjson every "$every" --argjson kept "$kept" '$every | to_entries[] | .key as $file | .value | keys[]
 	| . as $contract | select($kept[$file] // {} | has($contract) | not) | "\($file): \($contract)"')
 
@@ -33,9 +34,13 @@ fail=0
 if [ -z "$listed" ]; then
 	echo "::error::forge lists no test under these filters"
 	fail=1
-elif [ "$listed" != "$passed" ]; then
-	echo "::error::want every listed test to pass; listed but not passed (<), passed but not listed (>):"
-	diff <(printf '%s\n' "$listed") <(printf '%s\n' "$passed") | grep -E '^[<>]' || true
+elif [ "$listed" != "$reported" ]; then
+	echo "::error::want forge's results to be exactly its listed tests; listed but not reported (<), reported but not listed (>):"
+	diff <(printf '%s\n' "$listed") <(printf '%s\n' "$reported") | grep -E '^[<>]' || true
+	fail=1
+fi
+if [ -n "$unpassed" ]; then
+	echo "::error::want every result to be Success:"$'\n'"$unpassed"
 	fail=1
 fi
 if [ "$dropped" != "$fork" ]; then
