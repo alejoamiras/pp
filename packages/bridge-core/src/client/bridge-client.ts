@@ -172,8 +172,9 @@ export type ClientIo = {
  * type alone admits an Aztec address outside the field, which the first read fails on as `RPC_FAILED`.
  * `cosigner` signs each exit a settle sends; without one, such a settle fails with `COSIGNER_MISSING`. A factory
  * (`ExitCosignerFactory`) is called once, after the deployment check first passes, with the client's L1 reader and
- * Aztec node and a deep-frozen copy of the checked deployment; a result without a `cosignTicket` function fails each
- * status read and settle with `COSIGNER_MISSING`, source `CosignerInvalid`, before anything is sent.
+ * Aztec node and a frozen copy of the checked deployment (a record of primitives); a result without a `cosignTicket`
+ * function fails each status read and settle with `COSIGNER_MISSING`, source `CosignerInvalid`, before anything is
+ * sent.
  * @throws RangeError when a `timing` value is not a positive finite number
  * @throws BridgeClientError `DEPLOYMENT_MISMATCH` when the manifest carries no bridge
  */
