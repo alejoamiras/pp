@@ -46,7 +46,7 @@ const refusal = (p: Promise<unknown>) =>
 describe("the page's ASP record, read in the background", () => {
 	// Fails if a read that fails, or brings text that is no record, replaces the record held: one bad answer from the bot
 	// would leave the next send with nothing, or with that text.
-	test("keeps the newest record that parses, through a 404, a failed download and a malformed one", async () => {
+	test("keeps the last record read that parses, through a 404, a failed download and a malformed one", async () => {
 		const [a, b] = [served({ signedAt: 1n }), served()]
 		const { feed, urls } = feedOver([
 			() => new Response(a),
@@ -56,7 +56,7 @@ describe("the page's ASP record, read in the background", () => {
 			() => Promise.reject(new Error("offline")),
 		])
 		for (let i = 0; i < 5; i++) await feed.read()
-		expect(await feed.newest()).toBe(b)
+		expect(await feed.lastRead()).toBe(b)
 		expect(urls).toEqual(Array(5).fill("http://bot/v1/records/latest"))
 	})
 
@@ -66,7 +66,7 @@ describe("the page's ASP record, read in the background", () => {
 		const { feed, urls } = feedOver([() => new Response(served({ signedAt: 1n })), () => new Promise<Response>((r) => (release = r))])
 		await feed.read()
 		const reading = feed.read()
-		const taken = feed.newest()
+		const taken = feed.lastRead()
 		await vi.waitFor(() => expect(urls).toHaveLength(2))
 		release(new Response(served()))
 		await reading
@@ -74,26 +74,42 @@ describe("the page's ASP record, read in the background", () => {
 		expect(urls).toHaveLength(2)
 	})
 
+	// Fails if a read that comes while one is under way downloads again: the download that ends last would set the record
+	// held, an older one included.
+	test("a read that comes while one is under way shares it, so one download sets the record held", async () => {
+		const answers: ((r: Response) => void)[] = []
+		const { feed, urls } = feedOver([() => new Promise<Response>((r) => answers.push(r))])
+		const reads = [feed.read(), feed.read()]
+		await vi.waitFor(() => expect(urls.length).toBeGreaterThan(0))
+		await new Promise((r) => setTimeout(r, 0))
+		for (const answer of answers) answer(new Response(served()))
+		await Promise.all(reads)
+		expect(urls).toHaveLength(1)
+		expect(await feed.lastRead()).toBe(served())
+	})
+
 	// Fails if a send with no record held and no read under way reads the bot itself, or says something other than that
 	// the record is missing.
 	test("with nothing held and no read under way, a send is refused as missing, reading nothing", async () => {
 		const { feed, urls } = feedOver([() => new Response(null, { status: 404 })])
-		expect(await refusal(feed.newest())).toBe("ASP_RECORD_MISSING")
+		expect(await refusal(feed.lastRead())).toBe("ASP_RECORD_MISSING")
 		await feed.read()
-		expect(await refusal(feed.newest())).toBe("ASP_RECORD_MISSING")
+		expect(await refusal(feed.lastRead())).toBe("ASP_RECORD_MISSING")
 		expect(urls).toHaveLength(1)
 	})
 
-	// Fails if the interval is a copied number rather than the trust's, or if a trust that leaves no age reads the bot in
-	// a loop: an interval of zero or less would refetch without pause.
-	test("reads every quarter of the oldest age a send takes, and refuses a trust that leaves none", async () => {
-		expect(recordEveryMs({ ...TRUST, windowSec: 900n, marginSec: 300n })).toBe(150_000)
-		expect(recordEveryMs({ ...TRUST, windowSec: 661n, marginSec: 300n })).toBe(90_250)
+	// Fails if the interval is a copied number rather than the trust's, if it passes what the browser's timer holds (a
+	// longer one fires at once, so reads would run without pause), or if a trust that leaves no age reads the bot in a
+	// loop: an interval of zero or less would refetch without pause.
+	test("reads every tenth of the oldest age a send takes, within the browser's timer, and refuses a trust that leaves none", async () => {
+		expect(recordEveryMs({ ...TRUST, windowSec: 900n, marginSec: 300n })).toBe(60_000)
+		expect(recordEveryMs({ ...TRUST, windowSec: 661n, marginSec: 300n })).toBe(36_100)
+		expect(recordEveryMs({ ...TRUST, windowSec: 2n ** 32n - 1n, marginSec: 300n })).toBe(2 ** 31 - 1)
 		const { feed, urls } = feedOver([() => new Response(served())], MARGIN)
 		expect(await refusal(feed.read())).toBe("ASP_RECORD_UNTRUSTED")
 		expect(urls).toEqual([])
 		await expect(feedOver([() => new Response(served())]).feed.read()).resolves.toEqual({
-			everyMs: Number(((WINDOW - MARGIN) * 1000n) / 4n),
+			everyMs: Number(((WINDOW - MARGIN) * 1000n) / 10n),
 		})
 	})
 })

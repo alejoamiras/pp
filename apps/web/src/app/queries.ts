@@ -1,6 +1,6 @@
 /**
- * Reads, through TanStack Query; every transaction invalidates them all. Keys name what they read and
- * for whom, so a sign-out can drop the pool side alone.
+ * Reads, through TanStack Query; every transaction invalidates them all but those that read the ASP's bot. Keys name
+ * what they read and for whom, so a sign-out can drop the pool side alone.
  */
 import { type QueryClient, queryOptions, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useCallback, useRef, useState, useSyncExternalStore } from "react"
@@ -178,25 +178,34 @@ export function useLabelsNotes(aztec: AztecPort, account: AztecAddress, labels: 
 export const ASP_RECORD_KEY = "asp-record"
 
 /**
- * The ASP record's background read, where the build has one, at the interval its last answer names; before one, at the
- * page's poll. Hidden, the page reads nothing until it shows again.
+ * The ASP record's background read, where the build has one and an Aztec wallet is `connected`, at the interval its last
+ * answer names; before one, at the page's poll. Its pace is the same hidden or shown, and focus reads nothing, so no
+ * read follows what the user does; a computer asleep or a tab the browser froze can still hold a record older than one
+ * interval.
  */
-export function useAspRecord(source: DataSource) {
+export function useAspRecord(source: DataSource, connected: boolean) {
 	const poll = useQueryClient().getDefaultOptions().queries?.refetchInterval
 	const { aspRecord } = source
 	return useQuery({
 		queryKey: [ASP_RECORD_KEY],
 		queryFn: () => (aspRecord ? aspRecord.read() : Promise.reject(new Error("no ASP record on this build"))),
-		enabled: aspRecord !== undefined,
+		enabled: aspRecord !== undefined && connected,
 		retry: false,
 		refetchInterval: (q) => (typeof poll === "number" ? (q.state.data?.everyMs ?? poll) : false),
+		refetchIntervalInBackground: true,
+		refetchOnWindowFocus: false,
 	})
 }
 
+/** A refresh the user asks for: every query but the ASP record's, whose pace nothing the user does moves. */
+export const refreshAll = (client: QueryClient) => client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== ASP_RECORD_KEY })
+
 /**
- * After a send, every query but the ASP record's: reading the bot then would tell whoever runs it when each send ended.
+ * After a transaction, every query but the ASP record's and the allow list's: a check under lists posted meanwhile
+ * downloads them from the bot, which would tell whoever runs it when each transaction ended. The lists' own poll keeps them.
  */
-export const refreshAfterSend = (client: QueryClient) => client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== ASP_RECORD_KEY })
+export const refreshAfterSend = (client: QueryClient) =>
+	client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== ASP_RECORD_KEY && q.queryKey[0] !== ALLOW_LIST_KEY })
 
 export const ALLOW_LIST_KEY = "allow-list"
 

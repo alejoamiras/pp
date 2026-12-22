@@ -193,8 +193,8 @@ const loadSealedRagequit = loadOnce(
 )
 
 /**
- * The ASP record's background read where a private send is sealed: `useAspRecord` drives it while the page is open, and
- * the send takes what it holds.
+ * The ASP record's background read where a private send is sealed: `useAspRecord` drives it while an Aztec wallet is
+ * connected, which loads the session code anyway, and the send takes the last record it read.
  */
 const loadRecordFeed = loadOnce(() =>
 	Promise.all([importChunk(import("./record-feed")), loadSealer()]).then(([m, sealer]) => {
@@ -218,7 +218,7 @@ const loadSealedSend = loadOnce(
 				notes: (owner, label) => side.port.notesByLabel(owner, label),
 				reads: l1.reads,
 				allowList,
-				record: async () => (await loadRecordFeed()).newest(),
+				record: async () => (await loadRecordFeed()).lastRead(),
 			})
 			if (sealed === undefined) throw new Error("a build whose claims publish an S1 bundled no private send for it")
 			loadedSend = sealed

@@ -31,6 +31,16 @@ export type RecordLimits = { maxBytes: number; idleMs: number; totalMs: number }
 /** The wallet's bound on the record, read with the snapshot's own waits. */
 export const RECORD_LIMITS: RecordLimits = { ...DOWNLOAD_LIMITS, maxBytes: MAX_ASP_RECORD_BYTES }
 
+/**
+ * The oldest age a send takes a record at: the window less the margin the page keeps for its transaction to land.
+ * @throws AspRecordRefused `ASP_RECORD_UNTRUSTED` for a margin at or past the window, which no record could meet
+ */
+export function oldestRecordAgeSec(trust: Pick<AspRecordTrust, "windowSec" | "marginSec">): bigint {
+	const age = trust.windowSec - trust.marginSec
+	if (age <= 0n) throw new AspRecordRefused("ASP_RECORD_UNTRUSTED")
+	return age
+}
+
 export interface RecordReadDeps {
 	fetch: typeof fetch
 	timer: Timer
