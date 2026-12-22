@@ -1900,6 +1900,12 @@ test("the nightly gates read the run's jobs without the tested ref's code, throu
 		NAMED: "${{ inputs.suites }}",
 	})
 	expect(jobs.status?.steps.map((s) => s.env)).toEqual([env("required", "suites")])
+	// GitHub's `bash -eo pipefail`, which the scenario test runs, not the `bash -e` a step without `shell` gets.
+	for (const gate of gates)
+		expect(
+			jobs[gate]?.steps.map((s) => (s as { shell?: string }).shell),
+			gate,
+		).toEqual(["bash"])
 	expect(jobs["advisory-status"]?.steps.map((s) => s.env)).toEqual([env("advisory", "advisory")])
 	// One script, an alias of the first gate's, so the two cannot drift.
 	expect(text).toContain("        run: &gate |\n")
@@ -1927,7 +1933,7 @@ test("the nightly gates pass only when every planned leg passed, and only on a p
 			[
 				"#!/bin/bash",
 				'[ "$#" -eq 5 ] && [ "$1" = api ] && [ "$2" = --paginate ] && [ "$3" = "$STUB_URL" ] && [ "$4" = --jq ] || { echo "gh stub: $*" >&2; exit 64; }',
-				'for page in "$STUB_PAGES"/*.json; do jq -r "$5" "$page"; done',
+				'for page in "$STUB_PAGES"/*.json; do jq -r "$5" "$page" || exit $?; done',
 				"",
 			].join("\n"),
 			{ mode: 0o755 },
@@ -1977,7 +1983,6 @@ test("the nightly gates pass only when every planned leg passed, and only on a p
 			})
 			return { code: r.exitCode, summary: readFileSync(join(dir, "summary.md"), "utf8") }
 		}
-		const none = m()
 		const schedule = { EVENT: "schedule", CHANGES: "skipped", RUN: "" }
 		const dispatch = { EVENT: "workflow_dispatch", CHANGES: "skipped", RUN: "" }
 		const cases: [string, string, Record<string, string>, string[], "passes" | "fails"][] = [
@@ -2113,6 +2118,10 @@ test("the nightly gates pass only when every planned leg passed, and only on a p
 			["a plan that is not a list", { REQUIRED: "{}", ADVISORY: m("x") }],
 			["no plan output", { REQUIRED: "", ADVISORY: m("x") }],
 			["a plan with a key besides its legs", { REQUIRED: '{"include":[{"name":"a"}],"x":[1,2]}', ADVISORY: m("x") }],
+			[
+				"a matrix that names a job outside its legs",
+				{ REQUIRED: m("a"), ADVISORY: m("x"), ALL: JSON.stringify({ ...JSON.parse(m("a", "x")), suite: ["sepolia-fork"] }) },
+			],
 			["a leg named as this workflow's check", { REQUIRED: m("a", "nightly"), ADVISORY: m("x") }],
 			["two legs of one name", { REQUIRED: m("a", "a"), ADVISORY: m("x") }],
 			["an advisory name that is not plain", { REQUIRED: m("a"), ADVISORY: m("x", "[y](z)") }],

@@ -898,6 +898,8 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           RUN: ${{ needs.changes.outputs.run }}
           NAMED: ${{ inputs.suites }}
+        # `-eo pipefail`, not the default `-e`.
+        shell: bash
         run: &gate |
           legs() {
             jq -nr --argjson plan "$1" '
@@ -917,6 +919,7 @@ jobs:
           [ "$PLAN" = success ]
           required=$(legs "$REQUIRED")
           advisory=$(legs "$ADVISORY")
+          legs "$ALL" > /dev/null
           jq -ne --argjson all "$ALL" --argjson r "$REQUIRED" --argjson a "$ADVISORY" '($r.include + $a.include) as $both
             | ($both | map(.name) | unique | length) == ($both | length) and ($both | sort) == ($all.include | sort)' > /dev/null ||
             { echo "the two lists together are not the plan's matrix"; exit 1; }
@@ -942,6 +945,7 @@ jobs:
             exit 0
           fi
           # A leg the plan does not name, from a matrix GitHub expanded past it, shows here.
+          echo "matrix job: $LEGS"
           [ "$LEGS" = success ]
           planned=$(wc -l <<< "$mine")
           gh api --paginate "$JOBS" --jq '.jobs[] | "\(.conclusion) \(.name)"' > "$RUNNER_TEMP/jobs.txt"
@@ -976,4 +980,5 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           RUN: ${{ needs.changes.outputs.run }}
           NAMED: ${{ inputs.suites }}
+        shell: bash
         run: *gate
