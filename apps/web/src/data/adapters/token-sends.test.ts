@@ -17,6 +17,7 @@ import type { WalletKind } from "../wallet/types"
 import { parseGrant } from "../wallet/grant"
 import type { AztecDeps } from "./aztec"
 import { checkedPaths, stackTokenSends, type TokenSendDeps } from "./token-sends"
+import { handled } from "../../test-utils/handled"
 
 const at = (n: string) => `0x${n.repeat(32)}` as AztecAddress
 const [HUB, TOKEN, FPC, ME, YOU, REGISTRY] = [at("08"), at("09"), at("0c"), at("1c"), at("2d"), at("0e")]
@@ -104,7 +105,7 @@ describe("the token's checked spends", () => {
 		for (const send of [transfer, unshield])
 			for (const [what, change, code] of changes) {
 				const r = rig()
-				const sent = send(r)
+				const sent = handled(send(r))
 				await settle()
 				change(r)
 				r.release()

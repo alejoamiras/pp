@@ -50,9 +50,11 @@ describe("WorkerPool", () => {
 	it("rejects a request still in flight when it closes", async () => {
 		pool = new WorkerPool(1, NO_WORKER_DATA, TEST_ENTRY)
 		await pool.start()
-		const rejected = expect(pool.dispatch(Buffer.from("sleep:2000"))).rejects.toThrow("worker pool closed")
+		const inFlight = pool.dispatch(Buffer.from("sleep:2000"))
+		// Handled from the start: it rejects at the close, before the assertion below awaits it.
+		inFlight.catch(() => {})
 		await pool.close()
-		await rejected
+		await expect(inFlight).rejects.toThrow("worker pool closed")
 	})
 
 	it("answers a worker's signature asks with the main thread's signature, a cap's code, or nothing when it throws", async () => {
