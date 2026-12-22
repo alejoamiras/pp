@@ -402,24 +402,47 @@ describe("a send", () => {
 	})
 
 	it.each([
-		["admitted", /^attempt 1: admitted$/, (raw: Hex): StubAnswer => ({ result: keccak256(raw) }), false, 2_000],
-		["known", /^attempt 1: known$/, (): StubAnswer => ({ error: { code: -32000, message: "already known" } }), false, 2_000],
-		["left unanswered", /^attempt 1: ambiguous/, (): StubAnswer => ({ until: new Promise(() => {}) }), false, 50],
+		["admitted", /^attempt 1: admitted$/, (raw: Hex): StubAnswer => ({ result: keccak256(raw) }), false, 2_000, true],
+		["known", /^attempt 1: known$/, (): StubAnswer => ({ error: { code: -32000, message: "already known" } }), false, 2_000, true],
+		["left unanswered", /^attempt 1: ambiguous/, (): StubAnswer => ({ until: new Promise(() => {}) }), false, 50, false],
 		// Every attempt refused, then the lookup at the budget's end finds the hash: only the lookup marks it.
-		["found by the last lookup", /^lookup: found$/, (): StubAnswer => ({ status: 429 }), true, 500],
-	])("keeps a send %s as may be out when the journal does not take that", async (_, refused, answer, readKnows, attemptTimeoutMs) => {
-		const raw = await signed(81)
-		read.set(readKnows ? knownOn([keccak256(raw)]) : () => ({ result: null }))
-		send.set((m, q) => (m === "eth_sendRawTransaction" ? answer(q[0] as Hex) : { result: null }))
-		const journal = (e: JournalEntry) => {
-			if (refused.test(e.event)) throw new Error("disk full")
-		}
-		const p = path({ budgetMs: attemptTimeoutMs * 6, attemptTimeoutMs, journal })
-		await expect(p.send(raw)).rejects.toThrow("disk full")
-		// Its sender stops: the same bytes sent again end there, and must not free the nonce they may hold.
-		const e = failure(await p.send(raw, AbortSignal.abort()).catch((x) => x))
-		expect([e.kind, e.mayBeOut]).toEqual(["closed", true])
-		expect(failure(await p.send(await repriced(81)).catch((x) => x)).message).toMatch(/already sent .* is waiting on it$/)
+		["found by the last lookup", /^lookup: found$/, (): StubAnswer => ({ status: 429 }), true, 500, true],
+	])(
+		"keeps a send %s as may be out when the journal does not take that",
+		async (_, refused, answer, readKnows, attemptTimeoutMs, taken) => {
+			const raw = await signed(81)
+			read.set(readKnows ? knownOn([keccak256(raw)]) : () => ({ result: null }))
+			send.set((m, q) => (m === "eth_sendRawTransaction" ? answer(q[0] as Hex) : { result: null }))
+			const journal = (e: JournalEntry) => {
+				if (refused.test(e.event)) throw new Error("disk full")
+			}
+			const p = path({ budgetMs: attemptTimeoutMs * 6, attemptTimeoutMs, journal })
+			const e = failure(await p.send(raw).catch((x) => x))
+			expect([e.kind, e.mayBeOut, e.tx?.hash, (e.cause as Error).message]).toEqual(["journal", true, keccak256(raw), "disk full"])
+			expect(failure(await p.send(await repriced(81)).catch((x) => x)).message).toMatch(/already sent .* is waiting on it$/)
+			// A send an endpoint took counts as sent, so a wallet reading its head count signs past it, never over it.
+			expect(p.floorCount([SENDER.address, "pending"], "0x51")).toBe(taken ? "0x52" : "0x51")
+			// Its sender stops: the same bytes sent again end there, and must not free the nonce they may hold.
+			const stopped = failure(await p.send(raw, AbortSignal.abort()).catch((x) => x))
+			expect([stopped.kind, stopped.mayBeOut]).toEqual(["closed", true])
+			p.close()
+		},
+	)
+
+	it("frees the nonce of a send whose first attempt the journal did not take, since its bytes never left", async () => {
+		read.set(() => ({ result: null }))
+		send.set((m, q) => (m === "eth_sendRawTransaction" ? { result: keccak256(q[0] as Hex) } : { result: null }))
+		let full = true
+		const p = path({
+			journal: (e) => {
+				if (full && e.event === "attempt 1: sending") throw new Error("disk full")
+			},
+		})
+		const e = failure(await p.send(await signed(83)).catch((x) => x))
+		expect([e.kind, e.mayBeOut, e.tx?.nonce, (e.cause as Error).message, send.sends()]).toEqual(["journal", false, 83, "disk full", []])
+		full = false
+		const other = await repriced(83)
+		expect(await p.send(other)).toBe(keccak256(other))
 		p.close()
 	})
 

@@ -32,7 +32,9 @@
  * the same bytes go to the send endpoint again, until an answer other than an admission or a refusal.
  * Every attempt goes to `journal` with its hash and nonce before its bytes can leave, and its answer
  * after, so the log holds every send that could have reached an endpoint; an attempt the journal does
- * not take is never sent. Both endpoints are fetched with redirects refused.
+ * not take is never sent. A journal that refuses an entry ends the send (`journal`): one an endpoint took
+ * already counts as sent, and one no attempt of which may have left frees its nonce. Both endpoints are
+ * fetched with redirects refused.
  */
 import { type Address, type Hex, isAddressEqual, keccak256, parseTransaction, recoverTransactionAddress } from "viem"
 
@@ -130,13 +132,14 @@ function termsOf(raw: Hex): Terms {
 	}
 }
 
-export type SendPathErrorKind = "envelope" | "nonce" | "final" | "other-hash" | "conflict" | "budget" | "closed"
+export type SendPathErrorKind = "envelope" | "nonce" | "final" | "other-hash" | "conflict" | "budget" | "closed" | "journal"
 
 /**
  * Why a send was not admitted. `upstream` holds a final answer as the endpoint gave it; `data` the
  * endpoint's words for a refusal, kept out of `message` so no client reads a rate limit into it and retries.
  * `mayBeOut`: whether any attempt of its bytes got an answer other than a refusal, so that it may still
- * land. A send that ran out of budget or was cut (`budget`, `closed`) without one frees its nonce again.
+ * land. A send that ran out of budget, was cut, or whose journal refused an entry (`budget`, `closed`,
+ * `journal`, the journal's error as `cause`) without one frees its nonce again.
  */
 export class SendPathError extends Error {
 	readonly kind: SendPathErrorKind
@@ -152,8 +155,9 @@ export class SendPathError extends Error {
 		upstream?: { status: number; body: string },
 		data?: string,
 		mayBeOut = false,
+		cause?: unknown,
 	) {
-		super(message)
+		super(message, cause === undefined ? undefined : { cause })
 		this.name = "SendPathError"
 		this.kind = kind
 		this.tx = tx
@@ -353,7 +357,20 @@ export class SendPath {
 	}
 
 	private note(tx: SentTx, endpoint: JournalEntry["endpoint"], event: string): void {
-		this.o.journal({ at: new Date().toISOString(), hash: tx.hash, nonce: tx.nonce, endpoint, event: short(event) })
+		try {
+			this.o.journal({ at: new Date().toISOString(), hash: tx.hash, nonce: tx.nonce, endpoint, event: short(event) })
+		} catch (cause) {
+			const why = cause instanceof Error ? cause.message : String(cause)
+			throw new SendPathError(
+				"journal",
+				`${tx.hash} (nonce ${tx.nonce}): the send log refused "${short(event)}": ${why}`,
+				tx,
+				undefined,
+				undefined,
+				this.mayBeOut(tx),
+				cause,
+			)
+		}
 	}
 
 	private async attempt(raw: Hex, tx: SentTx, n: number, timeoutMs: number, stop?: AbortSignal): Promise<Outcome> {
@@ -367,6 +384,7 @@ export class SendPath {
 			out = classifyThrown(e)
 		}
 		if (out.kind !== "refused") this.perhapsOut.add(tx.hash)
+		if (out.kind === "admitted" || out.kind === "known") this.taken(tx)
 		this.note(tx, "send", `attempt ${n}: ${out.kind}${"detail" in out ? ` (${out.detail})` : ""}`)
 		return out
 	}
@@ -386,16 +404,25 @@ export class SendPath {
 				found = classifyThrown(e).kind
 			}
 			// Outside the fetch's catch: a journal that throws is not a lookup that failed.
-			if (found === "found") this.perhapsOut.add(tx.hash)
+			if (found === "found") this.taken(tx)
 			this.note(tx, endpoint, `lookup: ${found}`)
 			if (found === "found") return true
 		}
 		return false
 	}
 
-	private admitted(raw: Hex, tx: SentTx, stop?: AbortSignal): Hex {
+	/**
+	 * Counts `tx` as sent once an endpoint took it: it holds its nonce and raises its sender's head count.
+	 * Recorded before the journal takes that answer, which may throw.
+	 */
+	private taken(tx: SentTx): void {
+		this.perhapsOut.add(tx.hash)
 		this.endRepricing(tx, true)
 		this.sent.set(tx.hash, tx)
+	}
+
+	private admitted(raw: Hex, tx: SentTx, stop?: AbortSignal): Hex {
+		this.taken(tx)
 		if (this.watches.has(tx.hash)) return tx.hash
 		// A watch whose journal fails ends unseen rather than rejecting where nobody may await it.
 		this.watches.set(
@@ -550,7 +577,8 @@ export class SendPath {
 		const run = this.attempts(raw, tx, stop)
 			.catch((e: unknown) => {
 				this.endRepricing(tx, false)
-				if (e instanceof SendPathError && (e.kind === "budget" || e.kind === "closed") && !e.mayBeOut) this.unclaim(tx)
+				if (e instanceof SendPathError && (e.kind === "budget" || e.kind === "closed" || e.kind === "journal") && !e.mayBeOut)
+					this.unclaim(tx)
 				throw e
 			})
 			.finally(() => this.inflight.delete(tx.hash))

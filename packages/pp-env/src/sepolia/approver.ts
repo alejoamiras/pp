@@ -375,9 +375,11 @@ export function createApprover(o: ApproverOptions) {
 		// Only a repricing that may be out can land, and must be outbid in turn, once its own receipt wait runs
 		// out: outbidding at each tick would climb to the fee cap within an outage of minutes. One answered final
 		// raises nothing: both endpoints were asked for it first, and its fee, priced at a spike or refused for
-		// funds, would hold the next repricing above the cap. Any other failure changes nothing.
+		// funds, would hold the next repricing above the cap. Any other failure changes nothing. One the path
+		// took (its log refused the answer) holds the nonce in place of `s.held`, so the next reprices it.
 		const hash = await sending(write(s.root, s.leaves.length, { ...fees, nonce: s.nonce }), (out, kind) => {
-			if (kind !== "final") stranded = { ...s, fees, hashes: [...s.hashes, out.hash], timedOut: false }
+			const held = o.path.nonceOf(out.hash) === undefined ? s.held : out.hash
+			if (kind !== "final") stranded = { ...s, fees, held, hashes: [...s.hashes, out.hash], timedOut: false }
 		})
 		await landed({ ...s, fees, held: hash, hashes: [...s.hashes, hash] })
 	}

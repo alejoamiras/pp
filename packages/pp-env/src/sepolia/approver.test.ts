@@ -15,8 +15,8 @@ import {
 	toHex,
 	type WalletClient,
 } from "viem"
-import { SENDER, stub } from "../send-path.fixtures.ts"
-import { SendPath, SendPathError } from "../send-path.ts"
+import { SENDER, type StubAnswer, stub } from "../send-path.fixtures.ts"
+import { type JournalEntry, SendPath, SendPathError } from "../send-path.ts"
 import { type ApproverOptions, createApprover, planAssociationSet } from "./approver.ts"
 import type { Labels } from "./labels.ts"
 
@@ -141,7 +141,7 @@ function fakeClient(
 
 const labels: Labels = { publicKey: "0x", labelOf: (_c, commitment) => commitment, leafOf: (l) => l, rootOf: async (l) => BigInt(l.length) }
 const wallet = { writeContract: async () => hash(99) } as unknown as WalletClient as never
-/** A send path as the approver sees it: post `hash(99 + n)` admitted at nonce `12 + n`, each release and re-send logged. */
+/** A send path as the approver sees it: post `hash(99 + n)` admitted at nonce `12 + n`, and no other, each release and re-send logged. */
 const sendPath = () => {
 	const released: Hex[] = []
 	const resent: Hex[] = []
@@ -149,7 +149,15 @@ const sendPath = () => {
 		resent.push(h)
 		return h
 	}
-	return { released, resent, path: { nonceOf: (h: Hex) => Number(BigInt(h)) - 87, reprice: (h: Hex) => void released.push(h), resend } }
+	return {
+		released,
+		resent,
+		path: {
+			nonceOf: (h: Hex) => (BigInt(h) >= 99n ? Number(BigInt(h)) - 87 : undefined),
+			reprice: (h: Hex) => void released.push(h),
+			resend,
+		},
+	}
 }
 const { path } = sendPath()
 const deployment = { aspRegistry: REGISTRY, pool: POOL, entrypoint: ENTRYPOINT, deployBlock: 1n }
@@ -573,16 +581,22 @@ test("raises nothing for a repricing answered final, so a spike or a missing top
 	expect([resent, approver.root()]).toEqual([[], 1n])
 })
 
-test("lands a first post the send path refused as unpaid once the postman is topped up, without a restart", async () => {
-	// The real send path, over a loopback endpoint that refuses every send for funds until `funded`.
+/**
+ * The approver over the real send path and loopback endpoints: `answer` answers each send, every send
+ * admitted is a receipt once `mines` says so, `journal` is the send log, and `node.base` the next base fee.
+ */
+function realPathRig(o: {
+	answer: (raw: Hex) => StubAnswer
+	mines?: (h: Hex, nth: number) => boolean
+	journal?: (e: JournalEntry) => void
+}) {
 	const [read, send] = [stub(), stub()]
-	let funded = false
-	const admitted = new Set<string>()
+	const admitted: Hex[] = []
 	send.set((m, q) => {
 		if (m !== "eth_sendRawTransaction") return { result: null }
-		if (!funded) return { error: { code: -32000, message: "insufficient funds for gas * price + value" } }
-		admitted.add(keccak256(q[0] as Hex))
-		return { result: keccak256(q[0] as Hex) }
+		const a = o.answer(q[0] as Hex)
+		if (a.result !== undefined) admitted.push(keccak256(q[0] as Hex))
+		return a
 	})
 	const real = new SendPath({
 		readUrl: read.url,
@@ -593,6 +607,7 @@ test("lands a first post the send path refused as unpaid once the postman is top
 		attemptTimeoutMs: 1_000,
 		delayMs: 10,
 		visibilityMs: 60_000,
+		...(o.journal && { journal: o.journal }),
 	})
 	// Signs what the approver writes, as its wallet does, and hands it to the path; gas is not estimated here.
 	const postman = {
@@ -611,9 +626,10 @@ test("lands a first post the send path refused as unpaid once the postman is top
 				}),
 			),
 	}
-	const receipt = (h: Hex) => (h === hash(1) || admitted.has(h) ? undefined : null)
-	const o: ApproverOptions = {
-		client: fakeClient([deposit(1, OWNER)], { mined: () => 12, receipt }),
+	const mined = (h: Hex) => h === hash(1) || (admitted.includes(h) && (o.mines?.(h, admitted.indexOf(h)) ?? true))
+	const node = { mined: () => 12, receipt: (h: Hex) => (mined(h) ? undefined : null), base: 88_000n }
+	const approver = createApprover({
+		client: fakeClient([deposit(1, OWNER)], node),
 		wallet: postman as never,
 		path: real,
 		labels,
@@ -621,17 +637,67 @@ test("lands a first post the send path refused as unpaid once the postman is top
 		deployment,
 		log: () => {},
 		receiptTimeoutMs: 50,
-	}
-	const approver = createApprover(o)
-	try {
-		expect(await approver.tick().catch((e: Error) => e.message)).toMatch(/insufficient funds/)
-		funded = true
-		for (let i = 0; i < 3 && approver.root() === 0n; i++) await approver.tick().catch(() => {})
-		expect([approver.root(), send.sends().length]).toEqual([1n, 2])
-	} finally {
+	})
+	const stop = () => {
 		real.close()
 		read.stop()
 		send.stop()
+	}
+	return { approver, node, sends: () => send.sends().length, stop }
+}
+
+test("lands a first post the send path refused as unpaid once the postman is topped up, without a restart", async () => {
+	let funded = false
+	const unpaid = { error: { code: -32000, message: "insufficient funds for gas * price + value" } }
+	const rig = realPathRig({ answer: (raw) => (funded ? { result: keccak256(raw) } : unpaid) })
+	try {
+		expect(await rig.approver.tick().catch((e: Error) => e.message)).toMatch(/insufficient funds/)
+		funded = true
+		for (let i = 0; i < 3 && rig.approver.root() === 0n; i++) await rig.approver.tick().catch(() => {})
+		expect([rig.approver.root(), rig.sends()]).toEqual([1n, 2])
+	} finally {
+		rig.stop()
+	}
+})
+
+test("posts at the same nonce without a restart once the send log takes entries again after refusing a post's first", async () => {
+	let full = true
+	const rig = realPathRig({
+		answer: (raw) => ({ result: keccak256(raw) }),
+		journal: (e) => {
+			if (full && e.event === "attempt 1: sending") throw new Error("ENOSPC: no space left on device")
+		},
+	})
+	try {
+		expect(await rig.approver.tick().catch((e: Error) => e.message)).toMatch(/no space left on device/)
+		full = false
+		// The base fee moved, so the next post is other bytes at nonce 12, which the first never took.
+		rig.node.base = 90_000n
+		await rig.approver.tick()
+		expect([rig.approver.root(), rig.sends()]).toEqual([1n, 1])
+	} finally {
+		rig.stop()
+	}
+})
+
+test("waits for a post an endpoint took though the send log refused its answer, then reprices the one holding its nonce", async () => {
+	// Every answer goes unlogged; only the third send mines, so the first two are each waited out and repriced.
+	const rig = realPathRig({
+		answer: (raw) => ({ result: keccak256(raw) }),
+		mines: (_, nth) => nth >= 2,
+		journal: (e) => {
+			if (e.event === "attempt 1: admitted") throw new Error("EIO: i/o error, write")
+		},
+	})
+	try {
+		expect(await rig.approver.tick().catch((e: Error) => e.message)).toMatch(/i\/o error/)
+		// Its receipt wait runs out, and nothing else goes out meanwhile.
+		await rig.approver.tick().catch(() => {})
+		expect([rig.approver.root(), rig.sends()]).toEqual([0n, 1])
+		for (let i = 0; i < 4 && rig.approver.root() === 0n; i++) await rig.approver.tick().catch(() => {})
+		expect([rig.approver.root(), rig.sends()]).toEqual([1n, 3])
+	} finally {
+		rig.stop()
 	}
 })
 
