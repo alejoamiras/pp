@@ -2074,6 +2074,25 @@ describe("record signing (D7 timed)", () => {
 		expect(other.signed.map((r) => r.lists.birth)).toEqual([[aspLeaf(70n)]])
 	})
 
+	// Fails if a birth list at the registry's birth root but another length stands in for the registry's.
+	it("signs nothing over a birth root another account posted at another length", async () => {
+		const t = signing()
+		t.ports.birthLeaves = async () => ({ leaves: [aspLeaf(70n)], counts: NO_BIRTHS })
+		expect((await t.bot.tick()).post).toBe(true)
+		t.s.aztecTime += 30n
+		await t.bot.tick()
+		const signed = t.signed.length
+		t.s.poster = 0xbadn
+		t.advance(root(set2), set2)
+		const { birthRoot, birthSize } = t.s.record
+		const at = { l1Block: t.s.l1.number, rootTime: t.s.l1.timestamp, keepPrior: 0n }
+		const pool = { poolRoot: root(set2), poolSize: BigInt(set2.length) }
+		t.s.record = recordAfter(t.s.record, { sequence: t.s.record.sequence + 1n, ...pool, birthRoot, birthSize: birthSize + 1n, ...at })
+		expect(await t.bot.tick()).toEqual({ post: false, reason: "not_poster" })
+		expect(t.signed).toHaveLength(signed)
+		expect(t.lines.filter((l) => l.event === "record_unsigned").at(-1)).toMatchObject({ reason: "births_unheld", birthRoot })
+	})
+
 	// Fails if the birth list last built stands in for the registry's: a new birth rebuilds it, and a pool change after
 	// it then waits for that birth's post.
 	it("signs a pool change over the registry's births after a new birth, while it holds no lists the registry names", async () => {
