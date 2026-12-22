@@ -2,7 +2,9 @@
  * The policy's recordings (`@pp/tee-policy/fixtures`), made on the experimental generation's stack by
  * `bun run record-fixtures`, and skipped unless it sets PP_RECORD_FIXTURES. Each case runs the stack suite's own
  * builders from a fixture account and writes `<name>.json` only once `fixtures:check` finds no problem in it: no
- * spend key of another account, and the policy's verdict on replay.
+ * spend key of another account, and the policy's verdict on replay. It writes into `PP_RECORD_OUT` when that is set
+ * (a live run's own folder), else into the committed fixtures. A case's title starts with the names it records and a
+ * colon, which the live run's filter matches (`LIVE_CASES`).
  */
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -42,7 +44,7 @@ async function record(name: string, method: RecordedMethod, request: ValidityReq
 	expect(spec?.method).toBe(method)
 	const text = await canonicalText({ ...spec, request })
 	expect(await fileProblems(name, text, RECORDINGS)).toEqual([])
-	writeFileSync(join(FIXTURES_DIR, `${name}.json`), text)
+	writeFileSync(join(process.env.PP_RECORD_OUT || FIXTURES_DIR, `${name}.json`), text)
 }
 
 describe.skipIf(process.env.PP_RECORD_FIXTURES !== "1")("the policy's recordings, from fixture accounts", () => {

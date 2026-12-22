@@ -594,6 +594,8 @@ function spreadConfigs(dir: string, config: string, text: string): string[] {
 const RUNNERS: Record<string, (args: string) => Collection[]> = {
 	"packages/bridge-core/scripts/stack-tests.ts": (args) =>
 		vitestRun("packages/bridge-core", /--config[= ](\S+)/.exec(args)?.[1] ?? "vitest.stack.config.ts", []),
+	// It runs the record cases through stack-tests, on the record config.
+	"packages/bridge-core/scripts/record-fixtures.ts": () => vitestRun("packages/bridge-core", "vitest.record.config.ts", []),
 	// It runs the commands it is handed, which the job's own text spells out.
 	"packages/bridge-core/scripts/with-stack.ts": () => [],
 	"packages/bridge-spec/vectors/mutate.ts": (args) => {
@@ -2427,7 +2429,7 @@ describe("the nightly on a pull request", () => {
 			expect(missed, `${suite} starts on all of ${wf} → ${filter}`).toEqual([])
 		}
 		has("enclave-reproducible", "enclave.yml", "enclave")
-		for (const suite of ["local-stack-long-idle", "testnet-stack-rehearsal", "policy-recovery", "real-wallet"])
+		for (const suite of ["local-stack-long-idle", "testnet-stack-rehearsal", "policy-recovery", "policy-recordings", "real-wallet"])
 			has(suite, "local-stack.yml", "stack")
 		has("real-wallet", "web.yml", "web")
 		for (const suite of SUITES.filter((s) => s.tools.includes("pool"))) {

@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, test } from "bun:test"
+import { LIVE_CASES } from "../../packages/bridge-core/scripts/live-cases"
 import { REAL_WALLET_TESTS } from "../../packages/e2e-kit/real-wallet/count-reporter"
 import { FORK_CASES } from "../../packages/sepolia-fork/src/forge"
 import { CANARY_FAILURES_STEPS, FORK_STEPS, PAUSE_CASES, SEND_FAULTS_STEPS, STACK_STEPS } from "../../packages/testnet/src/rehearse/steps"
@@ -242,6 +243,10 @@ test("the unit-test workflow checks the counts on every pull request", () => {
 
 test("the sepolia-fork suite expects exactly its runner's named cases", () => {
 	expect(SUITES.find((s) => s.name === "sepolia-fork")?.expected).toBe(FORK_CASES.length)
+})
+
+test("the policy-recordings suite expects exactly its live record cases", () => {
+	expect(SUITES.find((s) => s.name === "policy-recordings")?.expected).toBe(LIVE_CASES.length)
 })
 
 test("the pool1 rehearsal counts the steps of its one `rehearsed` line, at the steps the rehearsal lists", () => {
