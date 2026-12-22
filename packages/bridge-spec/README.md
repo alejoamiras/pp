@@ -291,7 +291,7 @@ from a 131,073-leaf tree) copied into the corpus.
 | `tags` | 4 | TS, Solidity, Noir (no data tag) |
 | `data` | 66 | TS, Solidity |
 | `in`, `out`, `ragequit` | 73, 69, 71 | TS, Solidity, Noir |
-| `rejections` | 37, each tagged with the languages whose types hold its input | TS, Solidity, Noir |
+| `rejections` | 50, each tagged with the languages whose types hold its input | TS, Solidity, Noir |
 | `hash1`, `hash2`, `commitment`, `aspLeaf` | 20, 19, 17, 17 | TS, Noir |
 | `leanImt` | 31: every leaf of 1-, 2-, 3-, 4-, 5- and 7-leaf trees, two of 11, the anchor paths | TS, Noir |
 | `combinedRoot` | 16 | TS, Noir |
@@ -300,13 +300,16 @@ from a 131,073-leaf tree) copied into the corpus.
 | `birth` | 12 | TS, Noir (the siloed nullifier through the protocol's silo helper) |
 | `request` | 12: a request's label, nullifier, key hash, validity and completion, plain and siloed; birth secret and key at 1 and p − 1, eight drawn | TS, Noir |
 | `sealedRequest` | 14: a sealed request's secret, label, key hash, validity and ephemeral nullifier, plain and siloed; the shared secret and the ephemeral x at 0, 1 and p − 1, eight drawn | TS, Noir |
-| `registerSigner` | 12: `register_signer` leaves; the first is the key of the real Nitro attestation as `NitroRealFixture`'s registry sends it, then the largest chain id, rollup version, registry, recipient and index Aztec's actors hold, then drawn keys | TS, Solidity (the first, through `TeeRegistry`) |
+| `registerSigner` | 12: `register_signer` leaves; the first is the key of the real Nitro attestation as `NitroRealFixture`'s registry sends it, then the largest chain id, rollup version, registry, recipient and index Aztec's actors hold, then drawn keys | TS, Solidity (the first, through `TeeRegistry`), Noir |
 | `noteCommitment` | 18: 0, 1 and p − 1 for each input, a small fixed row, eight drawn | TS, Noir |
 | `noteHash` | 18: the anchor (labelled_token's frozen note), 0, 1 and the maximum for slot, value and note index, p − 1 for contract, first nullifier and nhkApp, five drawn | TS, Noir |
 | `messageNullifier` | 14: 0, 1 and p − 1 for the message hash and the secret, contract p − 1, six drawn | TS, Noir |
 | `logTag` | 14: 0, 1 and p − 1 for the tag and the contract, seven drawn | TS, Noir |
 | `linkHash` | 16: a fixed row, the bounds of each word, five drawn | TS |
 | `validity` | 18: the smallest and largest lists, two-chunk and three-chunk payload edges, every kind, extreme anchors, link hashes and leaf indices, three drawn; each signed, with its signer key, DA payload and header | TS, Noir (the header and chunks, then the decoded record, digest and signature) |
+| `validitySignature` | 10: an S1's `r ‖ s`, each verified under the published key without recovering it, and each payload re-encoded to itself | TS, Noir |
+| `validityDiscovery` | 28: a transaction's S1 logs as discovery reads them, check by check in its order, each with its first refusal or 0 when taken | TS, Noir |
+| `blockHeader` | 5: block headers and their `hash()`, which an S1's `anchorBlockHash` is | TS, Noir |
 
 Plus `counts` and `noirTests` (the generated Noir test names). Each suite writes its required
 sections, sizes and rejection names by hand, so a generator that drops a vector together with its

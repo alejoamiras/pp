@@ -186,7 +186,7 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.e2e == 'true'
     runs-on: ubuntu-latest
-    # The slowest measured shard took 7.5 min; the rest is room for a cold pool fetch or browser install.
+    # The two shard jobs took 14 and 15 min on 22 Dec 2026 (their tests 9.4 and 11.3); a cold pool fetch adds about 3.5.
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -252,9 +252,9 @@ jobs:
 
   # The claim's S1, the ragequit's S1 and its Collect, and the private send, on the experimental
   # generation, whose enclave signer's front admits this run's app origin alone: its own runner and
-  # stack, beside the shards. It must finish within the slowest shard's time, so it never makes the
-  # check longer: 7 min against the shards' 13 and 14 (22 Dec 2026). The private send bounds itself at
-  # 15 min, most of it a wait for the bot to sign a record that holds the label.
+  # stack, beside the shards. It took 7 min against the shard jobs' 14 and 15 (22 Dec 2026), so it does not
+  # make the check longer; but the private send bounds itself at 15 min, most of it a wait for the bot to sign
+  # a record that holds the label, so a slow bot can.
   e2e-experimental:
     name: Browser suite (experimental)
     needs: [changes]
