@@ -30,9 +30,11 @@ generated `src/vectors_v1.nr` against them.
 
 Each hub, token and ASP registry constructor sets its instance's class-update delay to about ten years
 (`asp_registry::update_lock`). Only an instance can schedule its own class update, and none of these
-contracts has a call that does. The generation deploy and the guardian's open check refuse a hub, or a
-non-zero ASP registry, without the lock or with an update scheduled (`@pp/bridge-core`'s `classLockFault`);
-the deploy also refuses a registry of any class but the committed one.
+contracts has a call that does: `scripts/check-no-class-update.sh` refuses any source but `update_lock`'s
+`set_update_delay` call that names the protocol's instance registry. The generation deploy and the
+guardian's open check refuse a hub, or a non-zero ASP registry, without the lock or with an update
+scheduled (`@pp/bridge-core`'s `classLockFault`); the deploy also refuses a registry of any class but the
+committed one.
 
 `labelled_token` is the token every note of which carries a deposit label; its
 surface, budgets and network suite are described in [`@pp/labelled-token`](../../../packages/labelled-token/README.md).

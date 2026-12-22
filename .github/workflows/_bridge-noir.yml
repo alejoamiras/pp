@@ -204,3 +204,11 @@ jobs:
 
       - name: check-sole-consumer
         run: bash contracts/bridge/aztec/scripts/check-sole-consumer.sh
+
+      # No contract here may schedule a class update: only update_lock's set_update_delay call names
+      # the protocol's instance registry. Self-test first, for the same reason as above.
+      - name: check-no-class-update (self-test)
+        run: bash contracts/bridge/aztec/scripts/check-no-class-update.sh --self-test
+
+      - name: check-no-class-update
+        run: bash contracts/bridge/aztec/scripts/check-no-class-update.sh
