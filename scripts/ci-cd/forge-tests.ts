@@ -63,15 +63,21 @@ function identifiers(node: ts.Node): string[] {
 	return names
 }
 
-/** The conditions of every `.skipIf(c)` and `.runIf(c)`; it fails on any `.skip(` call, whose reason it cannot read. */
+/** Whether `node` is called, or read a member of: `x.skip(…)`, `x.skip.each`. */
+const heads = (node: ts.Expression): boolean =>
+	(ts.isCallExpression(node.parent) || ts.isPropertyAccessExpression(node.parent)) && node.parent.expression === node
+
+/** The conditions of every `.skipIf(c)` and `.runIf(c)`; it fails on any `.skip` (`.skip(`, `.skip.each`), whose reason it cannot read. */
 function skipConditions(file: string, sf: ts.SourceFile): ts.Expression[] {
 	const found: ts.Expression[] = []
 	const visit = (node: ts.Node) => {
 		if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
 			const method = node.expression.name.text
 			if ((method === "skipIf" || method === "runIf") && node.arguments[0] !== undefined) found.push(node.arguments[0])
-			if (method === "skip") throw new Error(`forge-tests: ${file}: a \`.skip(\` it cannot read; use skipIf or runIf`)
 		}
+		// `.skip(`, `.skip.each(…)`, `.skip.concurrent(…)`; a data field named skip (`o.skip = []`) is not one.
+		if (ts.isPropertyAccessExpression(node) && node.name.text === "skip" && heads(node))
+			throw new Error(`forge-tests: ${file}: a \`.skip\` it cannot read; use skipIf or runIf`)
 		ts.forEachChild(node, visit)
 	}
 	visit(sf)
@@ -105,15 +111,13 @@ function moduleBindings(file: string, node: ts.ImportDeclaration | ts.ExportDecl
 function declarationBindings(sf: ts.SourceFile, node: ts.Node): Named {
 	if (ts.isVariableDeclaration(node)) return declaredNames(node.name).map((n) => [n, { text: node.getText(sf) }])
 	if (ts.isExportAssignment(node)) return [["default", { text: node.getText(sf) }]]
-	if (!(ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) || node.name === undefined) return []
+	// `export { a as b }` of the module's own `a`: b is read as a.
+	if (ts.isExportDeclaration(node) && node.exportClause !== undefined && ts.isNamedExports(node.exportClause))
+		return node.exportClause.elements.map((e) => [e.name.text, { text: (e.propertyName ?? e.name).text }])
+	if (!(ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node))) return []
 	const text = { text: node.getText(sf) }
-	const asDefault = node.modifiers?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)
-	return asDefault
-		? [
-				[node.name.text, text],
-				["default", text],
-			]
-		: [[node.name.text, text]]
+	const asDefault = node.modifiers?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword) ? ["default"] : []
+	return [...(node.name ? [node.name.text] : []), ...asDefault].map((n): [string, Binding] => [n, text])
 }
 
 /** Every name a module declares at any depth, imports or re-exports. */
@@ -154,13 +158,15 @@ function importReaches(file: string, b: { from: string; module?: string }, impor
 			throw new Error(`forge-tests: ${file}: cannot resolve ${b.from}, so cannot say whether it reaches the forge build`)
 		return false
 	}
-	if (imported === "*") return FORGE_OUT.test(readFileSync(b.module, "utf8"))
+	const module = b.module
+	if (imported === "*")
+		return FORGE_OUT.test(readFileSync(module, "utf8")) || [...scopeOf(module).keys()].some((n) => reaches(module, n, seen))
 	return reaches(b.module, imported, seen)
 }
 
 /** Whether a test file skips some test when the forge build is absent. */
 export function needsForgeBuild(file: string, source = readFileSync(file, "utf8")): boolean {
-	if (!/\.(skipIf|runIf|skip)\(/.test(source)) return false
+	if (!/\.(skipIf|runIf|skip)\b/.test(source)) return false
 	scopes.delete(file)
 	scopeOf(file, source)
 	const seen = new Set<string>()
@@ -221,10 +227,14 @@ if (import.meta.main) {
 		const out = join(dir, "report.json")
 		const [cmd = "bun", ...args] = testCommand(workspace, files)
 		const reporters = ["--reporter=default", "--reporter=json", `--outputFile.json=${out}`]
-		const run = spawnSync(cmd, [...args, ...reporters], { cwd: ROOT, stdio: "inherit" })
-		if (run.status !== 0) process.exit(run.status ?? 1)
-		const unran = unranFiles(JSON.parse(readFileSync(out, "utf8")) as Report, workspace, files)
-		rmSync(dir, { recursive: true, force: true })
+		let [status, unran]: [number | null, string[]] = [null, []]
+		try {
+			status = spawnSync(cmd, [...args, ...reporters], { cwd: ROOT, stdio: "inherit" }).status
+			if (status === 0) unran = unranFiles(JSON.parse(readFileSync(out, "utf8")) as Report, workspace, files)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+		if (status !== 0) process.exit(status ?? 1)
 		if (unran.length > 0) {
 			console.error(`forge-tests: ${unran.join("; ")}`)
 			process.exit(1)

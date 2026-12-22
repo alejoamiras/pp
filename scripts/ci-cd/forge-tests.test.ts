@@ -23,11 +23,14 @@ describe("forge-tests", () => {
 		).toBe(false)
 		expect(needs(`import { isAddress } from "viem"\nit.skipIf(!isAddress("0x"))("a", () => {})`)).toBe(false)
 		expect(needs(`it.skipIf(!process.env.PP_ENV_INTEGRATION)("a", () => {})`)).toBe(false)
+		// A data field named skip is no skip.
+		expect(needs(`const o = { skip: [1] }\no.skip = []\nit.skipIf(!process.env.X)("a", () => {})`)).toBe(false)
 	})
 
 	test("refuses a skip it cannot read, and an import of this repository it cannot resolve", () => {
-		expect(() => needs(`it("a", (ctx) => {\n\tctx.skip()\n})`)).toThrow(/probe\.test\.ts: a `\.skip\(`/)
-		expect(() => needs(`it.skip("a", () => {})`)).toThrow(/\.skip\(/)
+		expect(() => needs(`it("a", (ctx) => {\n\tctx.skip()\n})`)).toThrow(/probe\.test\.ts: a `\.skip`/)
+		expect(() => needs(`it.skip("a", () => {})`)).toThrow(/\.skip`/)
+		expect(() => needs(`it.skip.each([1])("a", () => {})`)).toThrow(/\.skip`/)
 		expect(() => needs(`import { forgeArtifact } from "@pp/testnet/creation"\nit.skipIf(!forgeArtifact("X"))("a", () => {})`)).toThrow(
 			/cannot resolve @pp\/testnet\/creation/,
 		)

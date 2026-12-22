@@ -26,6 +26,11 @@ function rootName(callee: ts.Expression): string | undefined {
 	return undefined
 }
 
+/** An import of `it` or `test` under another name, or of vitest whole under a namespace. */
+const importsAnotherName = (node: ts.Node): boolean =>
+	(ts.isImportSpecifier(node) && node.propertyName !== undefined && TEST_CALLS.has(node.propertyName.text)) ||
+	(ts.isNamespaceImport(node) && (node.parent.parent.moduleSpecifier as ts.StringLiteral).text === "vitest")
+
 /**
  * The title of each `it`/`test` call in a file. A title that is not one literal string, and another name for `it` or
  * `test` (an alias, an import under another name, `test.extend`), is refused by its line.
@@ -35,21 +40,23 @@ export function testTitles(file: string, source: string): { titles: string[]; un
 	const titles: string[] = []
 	const unread = new Set<string>()
 	const line = (node: ts.Node) => `${file}:${sf.getLineAndCharacterOfPosition(node.getStart()).line + 1}`
-	// A file's own `test` (a viem test client, say) is not vitest's, so its calls are not tests.
-	const own = new Set<string>()
-	const declare = (node: ts.Node) => {
-		if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && TEST_CALLS.has(node.name.text)) own.add(node.name.text)
-		ts.forEachChild(node, declare)
+	// A `test` an enclosing scope declares (a viem test client, say) is not vitest's, so its calls are not tests there.
+	const declares = (s: ts.Node, name: string) =>
+		ts.isVariableStatement(s) && s.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === name)
+	const shadowed = (at: ts.Node, name: string): boolean => {
+		for (let n: ts.Node | undefined = at.parent; n !== undefined; n = n.parent) {
+			if ((ts.isBlock(n) || ts.isSourceFile(n)) && n.statements.some((s) => declares(s, name))) return true
+			if (ts.isFunctionLike(n) && n.parameters.some((p) => ts.isIdentifier(p.name) && p.name.text === name)) return true
+		}
+		return false
 	}
-	declare(sf)
 	const calls = (callee: ts.Expression) => {
 		const root = rootName(callee) ?? ""
-		return TEST_CALLS.has(root) && !own.has(root)
+		return TEST_CALLS.has(root) && !shadowed(callee, root)
 	}
 	const visit = (node: ts.Node) => {
 		const renamed =
-			(ts.isVariableDeclaration(node) && node.initializer !== undefined && calls(node.initializer)) ||
-			(ts.isImportSpecifier(node) && node.propertyName !== undefined && TEST_CALLS.has(node.propertyName.text))
+			(ts.isVariableDeclaration(node) && node.initializer !== undefined && calls(node.initializer)) || importsAnotherName(node)
 		if (renamed) unread.add(line(node))
 		// A call whose callee is itself a call (`it.skipIf(c)(title, …)`) is the test; the inner call carries no title.
 		if (ts.isCallExpression(node) && calls(node.expression) && !(ts.isCallExpression(node.parent) && node.parent.expression === node)) {
@@ -77,12 +84,12 @@ function checkedGroups(): CaseGroup[] {
 }
 
 /** The files a bridge-core vitest config's `include` takes, each a string literal; relative to the package. */
-function configIncludes(config: string): Bun.Glob[] {
+function configIncludes(config: string): string[] {
 	const text = readFileSync(join(ROOT, "packages/bridge-core", config), "utf8")
 	const list = /\binclude:\s*\[([^\]]*)\]/.exec(text)?.[1] ?? ""
 	const globs = [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1] as string)
 	if (globs.length === 0 || list.replace(/"[^"]*"|[\s,]/g, "") !== "") throw new Error(`${config}: include is not a list of strings`)
-	return globs.map((g) => new Bun.Glob(g))
+	return globs
 }
 
 /** Every module under stack/, as a path relative to bridge-core. */
@@ -99,8 +106,13 @@ describe("the stack suite's cases", () => {
 		expect(required.length, "a workflow checks some group").toBeGreaterThan(0)
 		const recovery = configIncludes("vitest.recovery.config.ts")
 		const stack = configIncludes("vitest.stack.config.ts")
-		const files = modulesUnder(STACK).filter((f) => !recovery.some((g) => g.match(f)))
-		expect(files.filter((f) => stack.some((g) => g.match(f))).length, "the stack config collects some of them").toBeGreaterThan(0)
+		expect(
+			stack.filter((g) => !g.startsWith(`${STACK}/`)),
+			"the stack config collects only under stack/",
+		).toEqual([])
+		const takes = (globs: string[], f: string) => globs.some((g) => new Bun.Glob(g).match(f))
+		const files = modulesUnder(STACK).filter((f) => !takes(recovery, f))
+		expect(files.filter((f) => takes(stack, f)).length, "the stack config collects some of them").toBeGreaterThan(0)
 		const unread: string[] = []
 		const unlisted: string[] = []
 		for (const f of files) {
@@ -132,6 +144,9 @@ describe("the stack suite's cases", () => {
 		})
 		// A file's own `test`, such as a viem test client, makes no test.
 		expect(testTitles("y.ts", "const test = createTestClient({})\ntest.mine({ blocks: 1 })")).toEqual({ titles: [], unread: [] })
+		const scoped = 'function f() {\n\tconst test = client()\n\ttest.mine(1)\n}\ntest("Z9 still a test", () => {})'
+		expect(testTitles("z.ts", scoped)).toEqual({ titles: ["Z9 still a test"], unread: [] })
+		expect(testTitles("v.ts", 'import * as v from "vitest"\nv.it("Z7 through a namespace", () => {})').unread).toEqual(["v.ts:1"])
 		expect(CASE_ID.test("TP1 claims: two notes")).toBe(true)
 		expect(CASE_ID.test("a helper with no id")).toBe(false)
 	})
