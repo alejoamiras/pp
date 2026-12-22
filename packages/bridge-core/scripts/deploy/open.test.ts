@@ -389,8 +389,14 @@ type Chain = {
 	sendError?: string
 	/** Another transaction pending at a nonce: a send there must outbid both fee fields by geth's 10%, or is refused. */
 	pendingAt?: Map<number, { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }>
+	/** Nonces below this are spent, though the counts may lag: a send there is "nonce too low". */
+	takenBelow?: number
+	/** A block's timestamp in seconds; absent, now. */
+	times: Map<bigint, bigint>
 	tick?: () => void
 }
+
+const nowS = () => BigInt(Math.floor(Date.now() / 1000))
 
 function chainOf(init: Partial<Chain> = {}): {
 	c: Chain
@@ -409,6 +415,7 @@ function chainOf(init: Partial<Chain> = {}): {
 		history: [],
 		receiptMisses: 0,
 		pins: [],
+		times: new Map(),
 		...init,
 	}
 	const initial = c.paused
@@ -445,12 +452,13 @@ function chainOf(init: Partial<Chain> = {}): {
 			if (!r) throw new Error("timed out")
 			return r
 		},
-		getBlock: async (q: { blockTag?: string; blockNumber?: bigint }) => {
-			const n =
-				q.blockTag === "finalized"
+		getBlock: async (q: { blockTag?: string; blockNumber?: bigint; blockHash?: Hex }) => {
+			const n = q.blockHash
+				? BigInt(q.blockHash)
+				: q.blockTag === "finalized"
 					? (c.finalized ?? c.block)
 					: (q.blockNumber ?? c.block - (q.blockTag ? (c.latestLag.shift() ?? 0n) : 0n))
-			return { number: n, hash: w(Number(n)) }
+			return { number: n, hash: w(Number(n)), timestamp: c.times.get(n) ?? nowS() }
 		},
 		readContract: async (q: { blockHash?: Hex }) => pausedAt(q.blockHash),
 	} as unknown as GuardianL1
@@ -484,6 +492,7 @@ function chainOf(init: Partial<Chain> = {}): {
 				hash: keccak256(serializedTransaction),
 				paused: data?.endsWith("1") ?? false,
 			}
+			if (c.takenBelow !== undefined && tx.nonce < c.takenBelow) throw new Error("nonce too low")
 			const held = c.pendingAt?.get(tx.nonce)
 			if (
 				held &&
@@ -802,6 +811,33 @@ describe("pauseEntries", () => {
 		const r = await pauseEntries(target(l1), guardian, FAST)
 		expect(c.sent.map((t) => t.nonce)).toEqual([5])
 		expect(r.nonce).toBe(5)
+	})
+
+	/**
+	 * An earlier run's pause at 5, final and mined 20 minutes ago, then an open signed at 6 that no endpoint here
+	 * shows: both counts still answer 5, so this run rebuilds the old pause byte for byte, and the endpoint calls it
+	 * "nonce too low" with its receipt known.
+	 */
+	async function afterAnOldPause(pendingAtSix?: { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }) {
+		const chain = chainOf({ paused: true })
+		await pauseEntries(target(chain.l1), chain.guardian, FAST)
+		const old = chain.c.sent[0] as Tx
+		chain.c.times.set(chain.c.receipts.get(old.hash)?.blockNumber as bigint, nowS() - 1200n)
+		Object.assign(chain.c, { latest: 5, pending: 5, takenBelow: 6 })
+		if (pendingAtSix) chain.c.pendingAt = new Map([[6, pendingAtSix]])
+		return { ...chain, old }
+	}
+
+	it("counts no earlier pause's receipt as its own, and pauses again above that pause's nonce", async () => {
+		const { c, l1, guardian, old } = await afterAnOldPause()
+		const r = await pauseEntries(target(l1), guardian, FAST)
+		expect([r.nonce, c.sent.map((t) => (t.hash === old.hash ? "old" : t.nonce))]).toEqual([6, ["old", 6]])
+	})
+
+	it("stops with PAUSE_NONCE_OCCUPIED when the nonce above an earlier pause holds a pending transaction", async () => {
+		const { c, l1, guardian } = await afterAnOldPause({ maxFeePerGas: 10n ** 12n, maxPriorityFeePerGas: 10n ** 11n })
+		const e = await pauseEntries(target(l1), guardian, FAST).catch((x: unknown) => x)
+		expect([e, c.sent]).toMatchObject([{ code: "PAUSE_NONCE_OCCUPIED", nonce: 6 }, [{ nonce: 5 }]])
 	})
 
 	it("pauses again when an open queued behind the gap it filled mines after it, reading each state at a header's hash", async () => {
