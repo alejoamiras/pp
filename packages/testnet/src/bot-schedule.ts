@@ -1,4 +1,4 @@
 import type { StandaloneBotConfig } from "@pp/asp-bot/standalone"
 
-/** The schedule settings the testnet bot runs with; `deploy` holds a generation's ASP window to them. */
+/** The testnet bot's inclusion margin; its cadence and checkpoint lag are asp-bot's defaults. `deploy` holds an ASP window to all three. */
 export const BOT_SCHEDULE = { inclusionMarginSec: 300 } as const satisfies Pick<StandaloneBotConfig, "inclusionMarginSec">
