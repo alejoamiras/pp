@@ -7,9 +7,9 @@
  *
  *   bun run nightly [suite...]   every suite, or only the named ones
  *   bun scripts/nightly.ts --counts   each listed suite's count against its `expected`, running no suite
- *   bun scripts/nightly.ts --plan [suite...]   the workflow's two job matrices for those suites, as `matrix=<json>`
- *                                              (`JOBS`) and `advisory=<json>` (`ADVISORY_JOBS`), each with its
- *                                              number of legs (`legs=`, `advisory_legs=`)
+ *   bun scripts/nightly.ts --plan [suite...]   the workflow's job matrices for those suites: `required=<json>` (`JOBS`),
+ *                                              `advisory=<json>` (`ADVISORY_JOBS`), and `matrix=<json>`, both in one,
+ *                                              for a workflow that predates the advisory jobs
  */
 import { spawn, spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
@@ -554,9 +554,9 @@ export interface Job {
 }
 
 /**
- * The jobs whose legs `nightly`, the check a pull request into oxide waits for, counts: run at once, split by
- * measured duration so that each ends in about 16 minutes. Every suite is in exactly one job of `JOBS` or
- * `ADVISORY_JOBS`.
+ * The jobs whose legs the `nightly` check counts, run at once, split by measured duration so that each ends in about
+ * 16 minutes. No branch protection requires `nightly` today; the owner decides that. Every suite is in exactly one
+ * job of `JOBS` or `ADVISORY_JOBS`.
  */
 export const JOBS: Job[] = [
 	// The six cases at once; stalled and nonce-gap each wait out the CLI's 10-minute stall budget.
@@ -598,14 +598,15 @@ export const JOBS: Job[] = [
 	},
 ]
 
-/** A job no merge waits for, and the one line that says why it cannot end in 20 minutes. */
+/** A job `nightly` does not wait for, and the one line that names the real clock it waits on. */
 export interface AdvisoryJob extends Job {
 	reason: string
 }
 
 /**
- * The jobs whose legs `nightly advisory` counts, not `nightly`: on a pull request a red one does not block the
- * merge; on a schedule or a dispatch it fails the run as any other. `nightly.test.ts` pins these three.
+ * The jobs whose legs `nightly advisory` counts, not `nightly`: advisory because each waits on a real clock past
+ * 20 minutes, never because it was red. Whoever merges next into oxide reads the last `nightly advisory` first; on a
+ * schedule or a dispatch a red one fails the run as any other. `nightly.test.ts` pins these three.
  */
 export const ADVISORY_JOBS: AdvisoryJob[] = [
 	{
@@ -751,15 +752,12 @@ function suiteNames(names: string[]): string[] {
 	return names
 }
 
-// A matrix job with no leg fails, so each matrix comes with its count for the job's condition.
+// A workflow that predates the advisory jobs reads only `matrix`, and counts every leg of it.
 if (import.meta.main && process.argv[2] === "--plan") {
 	const names = suiteNames(process.argv.slice(3))
-	const required = plan(names)
-	const advisory = plan(names, ADVISORY_JOBS)
-	console.log(`matrix=${JSON.stringify(required)}`)
-	console.log(`legs=${required.include.length}`)
-	console.log(`advisory=${JSON.stringify(advisory)}`)
-	console.log(`advisory_legs=${advisory.include.length}`)
+	console.log(`matrix=${JSON.stringify(plan(names, [...JOBS, ...ADVISORY_JOBS]))}`)
+	console.log(`required=${JSON.stringify(plan(names))}`)
+	console.log(`advisory=${JSON.stringify(plan(names, ADVISORY_JOBS))}`)
 	process.exit(0)
 }
 

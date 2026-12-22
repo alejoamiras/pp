@@ -64,7 +64,7 @@ export async function pauseRehearsal(
 	const rows = new CleanupStack()
 	rows.push(() => releasePorts(runId))
 	try {
-		log(`[pause] ${names.length} cases at once, each on its own anvil`)
+		log(`[pause] ${names.length === 1 ? "one case, on" : `${names.length} cases at once, each on`} its own anvil: ${names.join(", ")}`)
 		const settled = await Promise.allSettled(names.map((name) => runCase(p, name, CASES[name])))
 		const failed = settled.flatMap((s, i) => (s.status === "rejected" ? [names[i]] : []))
 		if (failed.length) throw new Error(`cases failed: ${failed.join(", ")}`)

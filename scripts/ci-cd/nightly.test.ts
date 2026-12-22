@@ -341,23 +341,27 @@ test("the stack rehearsal's parts each run on a stack of their own, and the cana
 })
 
 test("the pause rehearsal runs as two parts that hold each case once, each counting the cases of its `rehearsed` line", () => {
+	// The advisory part waits out the 30-minute finality budget and nothing else; every other case stays in `nightly`.
+	expect(PAUSE_SHARDS["pause-finality"]).toEqual(["finality-timeout"])
 	const shards = Object.entries(PAUSE_SHARDS)
 	expect(shards.flatMap(([, cases]) => cases).toSorted()).toEqual([...PAUSE_CASES].toSorted())
-	for (const [part, cases] of shards) {
-		const suite = SUITES.find((s) => s.name === `testnet-${part}`)
-		expect(suite).toMatchObject({ cwd: "packages/testnet", command: ["bun", "run", "rehearse", part], tools: ["foundry"] })
-		expect(suite?.expected).toBe(cases.length)
-		// Each case runs the CLI as a group of its own, which a bounded suite's kill would orphan.
-		expect(suite?.list).toBeUndefined()
-		expect(suite?.prepare?.at(-1)).toEqual(["forge", "build", "--root", "contracts/bridge/evm", "--skip", "test", "script"])
-	}
-	const count = rehearsedSteps("pause", "cases")
 	const line = (part: string, n: number, field = "cases") =>
 		`${JSON.stringify({ event: "rehearsed", part, [field]: Array.from({ length: n }, (_, i) => ({ case: `c${i}`, ms: 1, outcome: [] })) })}\n`
-	expect(count(`[pause] 6 cases at once, each on its own anvil\n${line("pause", 6)}`)).toBe(6)
-	expect(count(line("pause", 6, "steps")), "the other parts' field is not its").toBe(0)
-	expect(count(line("pause", 6) + line("pause", 6))).toBe(0)
-	expect(count("[rehearse] pause failed: cases failed: stalled\n")).toBe(0)
+	for (const [part, cases] of shards) {
+		const suite = SUITES.find((s) => s.name === `testnet-${part}`)
+		if (suite === undefined) throw new Error(part)
+		expect(suite).toMatchObject({ cwd: "packages/testnet", command: ["bun", "run", "rehearse", part], tools: ["foundry"] })
+		expect(suite.expected).toBe(cases.length)
+		// Each case runs the CLI as a group of its own, which a bounded suite's kill would orphan.
+		expect(suite.list).toBeUndefined()
+		expect(suite.prepare?.at(-1)).toEqual(["forge", "build", "--root", "contracts/bridge/evm", "--skip", "test", "script"])
+		const n = cases.length
+		expect(suite.passed(`[${part}] ${n} cases at once, each on its own anvil\n${line(part, n)}`), part).toBe(n)
+		expect(suite.passed(line("pause", n)), `${part}: the whole part's line is not its`).toBe(0)
+		expect(suite.passed(line(part, n, "steps")), `${part}: the other parts' field is not its`).toBe(0)
+		expect(suite.passed(line(part, n) + line(part, n)), part).toBe(0)
+		expect(suite.passed(`[rehearse] ${part} failed: cases failed: stalled\n`), part).toBe(0)
+	}
 })
 
 test("the tee rehearsal counts the outcome lines of its one `rehearsed` line, unbounded, after the L1 build", () => {
@@ -402,11 +406,31 @@ test("only the three suites that wait on wall-clock budgets are advisory, each w
 	const out = spawnSync("bun", [join(ROOT, "scripts", "nightly.ts"), "--plan", "sepolia-fork"], { encoding: "utf8" })
 	expect(out.status).toBe(0)
 	expect(out.stdout.trimEnd().split("\n")).toEqual([
-		'matrix={"include":[]}',
-		"legs=0",
+		`matrix=${JSON.stringify(plan(["sepolia-fork"], ADVISORY_JOBS))}`,
+		'required={"include":[]}',
 		`advisory=${JSON.stringify(plan(["sepolia-fork"], ADVISORY_JOBS))}`,
-		"advisory_legs=1",
 	])
+})
+
+// A dispatch can run a workflow from before the advisory jobs on a ref with them: that workflow reads `matrix` alone, and
+// counts every leg of it in `nightly`. behavior-gating.test.ts holds the other pairing, this workflow on an older plan.
+test("the plan's `matrix` holds every job of both lists, for a workflow that predates the advisory jobs", () => {
+	const out = spawnSync("bun", [join(ROOT, "scripts", "nightly.ts"), "--plan"], { encoding: "utf8" })
+	expect(out.status).toBe(0)
+	const lines = Object.fromEntries(
+		out.stdout
+			.trimEnd()
+			.split("\n")
+			.map((l) => [
+				l.slice(0, l.indexOf("=")),
+				JSON.parse(l.slice(l.indexOf("=") + 1)) as { include: { name: string; suites: string }[] },
+			]),
+	)
+	expect(Object.keys(lines)).toEqual(["matrix", "required", "advisory"])
+	expect(lines.matrix).toEqual(plan([], [...JOBS, ...ADVISORY_JOBS]))
+	expect(lines.matrix?.include.flatMap((j) => j.suites.split(" ")).toSorted()).toEqual(SUITES.map((s) => s.name).toSorted())
+	expect(lines.required).toEqual(plan([]))
+	expect(lines.advisory).toEqual(plan([], ADVISORY_JOBS))
 })
 
 test("the plan keeps only the named suites, sets up only the tools they need, and the pool brings Aztec", () => {

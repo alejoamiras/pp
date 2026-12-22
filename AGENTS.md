@@ -134,11 +134,12 @@ every day on `main`, each job on a runner of its own and all at once, set up wit
 tools; dispatch the workflow with a `ref` to test another branch, such as one that adds a suite, and
 with `suites` (names separated by spaces) to run only those. A pull request into `oxide` runs, on its
 head commit, the suites whose filter in `nightly.yml` its changes reach (every suite when a changed path
-is one no PR filter names), as a check no merge requires; a newer push cancels the older run. The
-`nightly` check counts the legs of `JOBS`, and `nightly advisory` those of `ADVISORY_JOBS`: the three
-suites that wait out a wall-clock budget past 20 minutes, which `nightly` does not wait for. A red
-advisory leg stops the next merge into `oxide` until its cause is known, as a red nightly does. A new
-suite needs a filter there named as the suite. A suite that passes no test fails, and so does one that passes any number but its `expected`. Every pull request's unit job
+is one no PR filter names); a newer push cancels the older run. The `nightly` check counts the legs of
+`JOBS`, and `nightly advisory` those of `ADVISORY_JOBS`, which `nightly` does not wait for. No branch
+protection requires either today; the owner decides that. The three advisory suites are advisory
+because each waits on a real clock past 20 minutes, never because one was red. Whoever merges next into
+`oxide` reads the last `nightly advisory` check first, and finds the cause of a red one before merging;
+`main`'s daily run fails on them as before. A new suite needs a filter there named as the suite. A suite that passes no test fails, and so does one that passes any number but its `expected`. Every pull request's unit job
 runs `bun scripts/nightly.ts --counts`, which lists each bounded suite's tests without running them
 and fails at a count that differs from `expected`, naming the line to change; a bounded suite that
 cannot be listed is refused when the file loads. A failed run keeps the real-wallet tier's reports

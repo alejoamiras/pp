@@ -43,7 +43,7 @@ const LISTED: Record<string, readonly string[]> = {
 	"canary-failures": CANARY_FAILURES_STEPS,
 	...Object.fromEntries(Object.entries(CANARY_FAILURES_SHARDS).map(([part, cases]) => [part, canaryFailuresSteps(cases)])),
 }
-// Loaded on demand, so `--list` and `pause` need no pool checkout.
+// Loaded on demand, so `--list` and the parts in `BARE` need no pool checkout.
 const PARTS: Record<string, () => Promise<Part>> = {
 	fork: async () => (await import("../src/rehearse/fork")).forkRehearsal,
 	"send-faults": async () => (await import("../src/rehearse/send-faults")).sendFaultsRehearsal,
