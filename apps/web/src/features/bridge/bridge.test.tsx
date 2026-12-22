@@ -7,6 +7,7 @@ import type { Attempt, Sent, Session } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import type { FixtureControl } from "../../data/fixtures/control"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
+import { IN_FLIGHT_STATE } from "../../data/model"
 import { nullifierOf } from "../../data/fixtures/session"
 import { connectAztec, FIXTURE_PAGE, labelRow, memoryStore, noteRow, renderApp, sections, signIn } from "../../test-utils/app"
 import { shortHex } from "../../ui"
@@ -1678,6 +1679,7 @@ describe("stops and blocks", () => {
 		["pending, its note spent", "pending", "spent"],
 		["pending, its note missing from the reading", "pending", "missing"],
 		["mined, its event unread, its note missing from the reading", "mined", "missing"],
+		["pending, the reading showing no note at all", "pending", "none"],
 	] as const)("a bridge %s is listed in flight with its hash", async (_name, tx, note) => {
 		const H = `0x${"ab".repeat(32)}` as const
 		const out = {
@@ -1694,6 +1696,7 @@ describe("stops and blocks", () => {
 				records: async () => [...(await session.records()), out],
 				notes: async () =>
 					(await session.notes()).flatMap((n) => {
+						if (note === "none") return []
 						if (n.commitment !== NOTE) return [n]
 						return note === "missing" ? [] : [{ ...n, status: "spent" as const }]
 					}),
@@ -1704,6 +1707,28 @@ describe("stops and blocks", () => {
 		await connectAztec(app.user)
 		const hash = await screen.findByText(H)
 		within(hash.closest("[role]") as HTMLElement).getByText(messageOf("IN_FLIGHT"))
+	})
+
+	// Fails if one transaction's records whose notes have no row leave its group: three on one hash show as one group of
+	// three, each in flight with that hash, never as a smaller group beside a record on its own.
+	test("one transaction's in-flight records whose notes the reading misses show as one group, each in flight with its hash", async () => {
+		const H = `0x${"ac".repeat(32)}` as const
+		const out = [0xa1n, 0xa2n, 0xa3n].map(
+			(n) =>
+				({ id: `out-${n}`, nullifier: n, recipient: ACCOUNTS.aztec, amount: 10_000_000n, step: "submitted", l1TxHash: H }) as const,
+		)
+		const app = renderApp({
+			store: memoryStore(),
+			patch: sessionWith((session) => ({
+				records: async () => [...(await session.records()), ...out],
+				l1TxState: async (h) => (h === H ? "pending" : session.l1TxState(h)),
+			})),
+		})
+		await signIn(app.user)
+		await connectAztec(app.user)
+		const group = within(await screen.findByTestId("bridge-group"))
+		group.getByText("One Ethereum transaction · 3 notes")
+		expect([group.getAllByText(IN_FLIGHT_STATE).length, group.getAllByText(H).length]).toEqual([3, 3])
 	})
 
 	test("an unconfirmed send's Check again and Send again close while no Aztec wallet is connected", async () => {

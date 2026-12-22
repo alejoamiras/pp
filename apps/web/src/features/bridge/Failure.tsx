@@ -3,7 +3,7 @@ import { useApp, usePageMessage, useSignerVerdict } from "../../app/context"
 import { type BatchPick, type BatchRun, claimOut, type Failure, holdsStop, provesBridge, readyChunk } from "../../data/bridge-machine"
 import { CLAIMS_PER_TX } from "../../target"
 import { messageOf, type PlainCode, REVERTED_READ_SINCE, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
-import { heldNotesLine, pickActions, pickReverted, stoppedBeforeProof, unattributed } from "../../data/model"
+import { heldNotesLine, pickActions, pickReverted, revertLeavesUnspent, stoppedBeforeProof, unattributed } from "../../data/model"
 import { parseAztecAddress } from "../../data/parse"
 import type { ScreenAction } from "../../data/screen"
 import { ActionButton, Amount, Callout, Facts, shortHex } from "../../ui"
@@ -262,13 +262,11 @@ export function BatchFailure({ batch, failure }: { batch: BatchRun; failure: Fai
 	const said = PICK_SAYS.filter((code) => failure?.code !== code && batch.picks.some((p) => p.code === code))
 	// A pick that holds the stop's transaction shows its hash; otherwise the stop does.
 	const ownHash = batch.picks.some((p) => holdsStop(p, failure))
-	// A revert's own sentence calls the note unspent, true only while a pick reads open as reverted.
-	const revertOpen = batch.picks.some((p) => p.state === "open" && p.code === "REVERTED")
 	return (
 		<Callout tone="bad" title={batchTitle(batch, failure)} role="alert">
 			{failure ? (
 				<p data-testid="bridge-failure" data-code={failure.code}>
-					{failure.code === "REVERTED" && !revertOpen ? REVERTED_READ_SINCE : say(failure.code)}
+					{failure.code === "REVERTED" && !revertLeavesUnspent(batch.picks, failure) ? REVERTED_READ_SINCE : say(failure.code)}
 				</p>
 			) : null}
 			{held ? (

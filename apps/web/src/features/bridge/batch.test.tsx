@@ -1499,8 +1499,8 @@ describe("a bridge of several notes that did not all go through", () => {
 
 	// Fails if a revert's stop says the note is unspent, and invites proving again, once the note's own reading says
 	// otherwise: its line shows where the note stands, and the stop says only that the transaction reverted.
-	test.each(["exiting", "spent"] as const)(
-		"a one-note run that reverts, its note then read %s, says only that it reverted",
+	test.each(["exiting", "spent", "approved"] as const)(
+		"a one-note run that reverts, its note then read %s, says only what is so",
 		async (status) => {
 			let after = false
 			const app = await home(
@@ -1517,8 +1517,10 @@ describe("a bridge of several notes that did not all go through", () => {
 			app.control.failNext("send", "REVERTED")
 			await app.user.click(rest)
 			const alert = within(await screen.findByRole("alert"))
-			await waitFor(() => alert.getByText(REVERTED_READ_SINCE))
-			expect(alert.queryByText(messageOf("REVERTED"))).toBeNull()
+			const [says, not] =
+				status === "approved" ? [messageOf("REVERTED"), REVERTED_READ_SINCE] : [REVERTED_READ_SINCE, messageOf("REVERTED")]
+			await waitFor(() => alert.getByText(says))
+			expect(alert.queryByText(not)).toBeNull()
 		},
 	)
 

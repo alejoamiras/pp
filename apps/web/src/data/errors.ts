@@ -567,10 +567,10 @@ export const REQUEST_CODE_MESSAGES: Record<RequestCodeRefusal, string> = {
 	token: "That code is for another token, so this page cannot pay it.",
 }
 
-/** The worst case of sending again after `UNCERTAIN`, said before the button. */
-/** A revert's stop once no pick reads open as reverted: the note's reading since, on its own line, says where it is. */
+/** A revert's stop once its own transaction's pick does not read open as reverted: the note's line says where it is. */
 export const REVERTED_READ_SINCE = "The Ethereum transaction reverted. The note's own line says where it stands now."
 
+/** The worst case of sending again after `UNCERTAIN`, said before the button. */
 export const UNCERTAIN_WORST_CASE = "A note can be spent only once, so if both transactions go out, one fails and costs gas only."
 
 /** Which root an internal re-proof follows, in the page's words. */

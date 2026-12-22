@@ -312,12 +312,14 @@ function BridgeRecordRow({ record: r, pool }: { record: BridgeRecordView; pool: 
 }
 
 /** A grouped record the chain has not shown as a bridge: its state only, as its note's row carries what it allows. */
-function OpenRecordRow({ record: r, state }: { record: BridgeRecordView; state: string }) {
+/** `hash`: its note has no row to show its transaction on. */
+function OpenRecordRow({ record: r, state, hash }: { record: BridgeRecordView; state: string; hash: boolean }) {
 	const { source } = useApp()
 	return (
 		<div data-testid="bridge-record" className="grid rounded-row border border-edge bg-glass-2 px-3 py-2.5">
 			<Amount value={r.amount} decimals={source.deployment.decimals} symbol={source.deployment.symbol} qualifier="to Aztec" />
 			<span className="text-xs text-ink-3">{state}</span>
+			{hash && r.l1TxHash ? <span className="font-mono text-xs break-all">{r.l1TxHash}</span> : null}
 		</div>
 	)
 }
@@ -326,7 +328,12 @@ function OpenRecordRow({ record: r, state }: { record: BridgeRecordView; state: 
 function openRecords(pool: PoolState): ReadonlyMap<string, { record: BridgeRecordView; state: string }> {
 	const hashed = (m: ReadonlyMap<bigint, BridgeRecordView>, state: string) =>
 		[...m.values()].flatMap((record) => (record.l1TxHash ? [[record.id, { record, state }] as const] : []))
-	return new Map([...hashed(pool.inFlight, IN_FLIGHT_STATE), ...hashed(pool.uncertain, "Unconfirmed; see its note below")])
+	return new Map([
+		...hashed(pool.inFlight, IN_FLIGHT_STATE),
+		...hashed(pool.uncertain, "Unconfirmed; see its note below"),
+		// By id, so one also keyed under a spent note's commitment comes once.
+		...pool.inFlightNoRow.map((record) => [record.id, { record, state: IN_FLIGHT_STATE }] as const),
+	])
 }
 
 /**
@@ -387,11 +394,16 @@ function BridgesInProgress({ pool, onCheck }: { pool: PoolState; onCheck(): void
 	const grouped = new Set(groups.flatMap((g) => g.records.map((r) => r.id)))
 	// Its note has no row to show it on, so it shows here unless its transaction's group already does.
 	const alone = pool.inFlightNoRow.filter((r) => !grouped.has(r.id))
+	const rowless = new Set(pool.inFlightNoRow.map((r) => r.id))
 	const claimed = claimedAway(bridge)
 	if (groups.length === 0 && alone.length === 0 && !showsBridges({ ...pool, inFlightNoRow: [] }, claimed)) return null
 	const row = (r: BridgeRecordView) => {
 		const o = open.get(r.id)
-		return o ? <OpenRecordRow key={r.id} record={r} state={o.state} /> : <BridgeRecordRow key={r.id} record={r} pool={pool} />
+		return o ? (
+			<OpenRecordRow key={r.id} record={r} state={o.state} hash={rowless.has(r.id)} />
+		) : (
+			<BridgeRecordRow key={r.id} record={r} pool={pool} />
+		)
 	}
 	return (
 		<div className="grid gap-2">

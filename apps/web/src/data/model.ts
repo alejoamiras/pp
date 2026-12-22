@@ -17,6 +17,7 @@ import {
 	type Offer,
 	type PickState,
 	provesBridge,
+	sameTx,
 	stalls,
 } from "./bridge-machine"
 import { chainName } from "./chain"
@@ -280,6 +281,10 @@ const STEPS_AT: Record<Exclude<BatchStage, "stopped">, readonly [StepStatus, Ste
  * A settled batch whose last run ended with no failure before its first proof: the journal placed its picks, and that
  * run proved and sent nothing. A batch read back after a reload ran nothing on this page (`of` 0), and is not one.
  */
+/** Whether a revert's stop may call its note unspent: the pick holding its own transaction reads open as reverted. */
+export const revertLeavesUnspent = (picks: readonly BatchPick[], stop: Failure): boolean =>
+	picks.some((p) => p.state === "open" && p.code === "REVERTED" && sameTx(p.record?.l1TxHash ?? p.l1TxHash, stop.l1TxHash))
+
 export const stoppedBeforeProof = (b: BatchRun, f: Failure | null): boolean => f === null && !b.running && b.of > 0 && b.proved === 0
 
 function stoppedSteps(m: BridgeMachine, picks: readonly BatchPick[]): readonly [StepStatus, StepStatus, StepStatus] {
