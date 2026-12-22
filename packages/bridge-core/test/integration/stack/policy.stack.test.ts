@@ -62,7 +62,7 @@ import {
 	landed,
 	provenWithS1,
 	recordPath,
-	screenedPairExit,
+	screenedExit,
 	screenedTransfer,
 	signedAspRecord,
 	simulatedTransfer,
@@ -295,7 +295,7 @@ describe("the policy signer, out of process", () => {
 					{ label: a.label, amount: 25n },
 					{ label: b.label, amount: 10n },
 				] as const
-				const t = await screenedPairExit(k, { holder: a.holder, notes: [...a.notes, ...b.notes], payee, parts })
+				const t = await screenedExit(k, { holder: a.holder, notes: [...a.notes, ...b.notes], payee, parts })
 				const { request, proven } = await provenWithS1(k, signer, t)
 				expect(proven.tx.data.expirationTimestamp).toBe(request.anchor.globalVariables.timestamp + SPEND_WINDOW)
 				const receipt = await landed(k, proven)
