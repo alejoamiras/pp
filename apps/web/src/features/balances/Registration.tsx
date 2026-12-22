@@ -33,9 +33,15 @@ export const REGISTER_MESSAGES: Partial<Record<UiCode, string>> = {
 		"The pool on chain reads another keystore than this app's deployment, so the page sent no further registration call. Reload the page.",
 }
 
-/** The gate's sentence for a read the keystore refused, which knows nothing of what any run sent. */
-export const REFUSED_READ: Partial<Record<UiCode, string>> = {
+/**
+ * The gate's sentences for a read of the step that failed or that the keystore refused, where the page's own would say
+ * this step sent nothing: a read knows nothing of what any run sent, and one may be out beside it.
+ */
+export const READ_SENTENCES: Partial<Record<UiCode, string>> = {
 	KEYSTORE_MISMATCH: "The pool on chain reads another keystore than this app's deployment. Reload the page.",
+	RPC_FAILED: "A network request failed.",
+	RPC_INCONSISTENT: "The network gave inconsistent answers. Wait a moment, then reload.",
+	DEPLOYMENT_MISMATCH: "The bridge on chain does not match this app's deployment. Reload the page.",
 }
 
 /** The refusals of a read that stand over any step read before them. */
@@ -71,13 +77,28 @@ const doneLine = (d: RunTx): string =>
 
 /**
  * `quiet` leaves out the code's sentence, for a refusal something current on screen already answers; `checks` offers
- * Check again, which reads the step and sends nothing.
+ * Check again, which reads the step and sends nothing; `later`, a later run's stop that sent nothing.
  */
-function RegisterFailed({ failed, quiet, checks, onCheck }: { failed: Failed; quiet: boolean; checks: boolean; onCheck(): void }) {
+function RegisterFailed({
+	failed,
+	quiet,
+	checks,
+	later,
+	onCheck,
+}: {
+	failed: Failed
+	quiet: boolean
+	checks: boolean
+	later?: Failed | undefined
+	onCheck(): void
+}) {
 	const say = usePageMessage()
 	return (
 		<div className="mt-2 grid gap-1" role="alert" data-testid="register-failed" data-code={failed.code}>
 			{quiet ? null : <p>{REGISTER_MESSAGES[failed.code] ?? say(failed.code)}</p>}
+			{later ? (
+				<p>Registering again sent nothing. {READ_SENTENCES[later.code] ?? REGISTER_MESSAGES[later.code] ?? say(later.code)}</p>
+			) : null}
 			{failed.done ? (
 				<p className="text-xs" title={failed.done.hash}>
 					{doneLine(failed.done)}
@@ -175,10 +196,35 @@ function numbered(session: Session, reads: RunReads, gate: () => Read | undefine
 	}
 }
 
-/** The page's last registration outcome, kept in the mutation cache until a reload. */
-function useLastRun(session: Session): RegisterResult | undefined {
-	const latest = useMutationState({ filters: { mutationKey: runKey(session) }, select: (m) => m.state }).at(-1)
-	return latest?.status === "success" ? (latest.data as RegisterResult) : undefined
+/** A stop as it stands: `later`, the stop of a later run that sent nothing and named no transaction. */
+type Stop = Failed & { later?: Failed }
+
+/** Whether a stop says a call of its run may be out: one the page could not confirm, or one it names. */
+const mayBeOut = (f: Failed): boolean => f.code === "UNCERTAIN" || f.txHash !== undefined || namesTx(f)
+
+type RunState = { status: string; data?: unknown; error?: unknown }
+
+/**
+ * The page's runs as their stops stand, oldest first, `undefined` while the last one runs. As exits' `afterRetry`
+ * folds retries: a run whose stop sent nothing and names no transaction leaves standing an earlier stop that may be
+ * out, its own stop beside it; a run that threw says nothing of what it sent, so it stands alone.
+ */
+function standing(runs: readonly RunState[]): { ok: true } | Stop | undefined {
+	const last = runs.at(-1)?.status
+	if (last !== "success" && last !== "error") return undefined
+	let kept: { ok: true } | Stop | undefined
+	for (const m of runs) {
+		if (m.status !== "success" && m.status !== "error") continue
+		const r: RegisterResult = m.status === "success" ? (m.data as RegisterResult) : { ok: false, code: codeOf(m.error) ?? "UNKNOWN" }
+		const sentNothing = m.status === "success" && !r.ok && !mayBeOut(r)
+		kept = kept && !kept.ok && mayBeOut(kept) && sentNothing && !r.ok ? { ...kept, later: r } : r
+	}
+	return kept
+}
+
+/** The page's registration outcome as it stands, kept in the mutation cache until a reload. */
+function useLastRun(session: Session): { ok: true } | Stop | undefined {
+	return standing(useMutationState({ filters: { mutationKey: runKey(session) }, select: (m) => m.state }))
 }
 
 /** Whether this page registered the owner since it loaded. */
@@ -228,10 +274,10 @@ function useRegisterRun(session: Session, read: number) {
 		gcTime: Number.POSITIVE_INFINITY,
 	})
 	const busy = useIsMutating({ mutationKey }) > 0
-	const latest = useMutationState({ filters: { mutationKey }, select: (m) => m.state }).at(-1)
-	const result = latest?.status === "success" ? (latest.data as RegisterResult) : undefined
-	const failed: Failed | undefined =
-		result?.ok === false ? result : latest?.status === "error" ? { ok: false, code: codeOf(latest.error) ?? "UNKNOWN" } : undefined
+	const runs = useMutationState({ filters: { mutationKey }, select: (m) => m.state })
+	const latest = runs.at(-1)
+	const result = standing(runs)
+	const failed: Stop | undefined = result?.ok === false ? result : undefined
 	const after = (latest?.variables as RunReads | undefined)?.after
 	// A settled run leaves the step on screen from before it until a read started after it lands.
 	const rereading = !busy && after !== undefined && read <= after
@@ -244,6 +290,10 @@ function useRegisterRun(session: Session, read: number) {
 
 /** Whether a stop names an earlier transaction of its run, which no later read accounts for. */
 const namesTx = (f: Failed): boolean => f.done !== undefined || f.earlier !== undefined
+
+/** Whether a later read answered a refusal: for no ETH, a balance read from its block on; for the keystore, a step read started after the run. */
+const answeredBy = (f: Failed, read: { eth: boolean; step: boolean }): boolean =>
+	(f.code === "REGISTER_NO_ETH" && read.eth) || (REFUSALS.has(f.code) && read.step)
 
 /**
  * The calls the step on screen sends; an unconfirmed step is only the last one read, so it names no count. The viewing
@@ -274,7 +324,11 @@ function ReadFailed({ code, checks, same, onCheck }: { code: UiCode; checks: boo
 	const say = usePageMessage()
 	return (
 		<div className="grid gap-1 text-xs" role="status" data-testid="register-read-failed">
-			<p>{same ? "Reading your registration again failed too." : `Reading your registration again failed. ${say(code)}`}</p>
+			<p>
+				{same
+					? "Reading your registration again failed too."
+					: `Reading your registration again failed. ${READ_SENTENCES[code] ?? say(code)}`}
+			</p>
 			{checks ? null : (
 				<div>
 					<ActionButton onClick={onCheck}>Check again</ActionButton>
@@ -293,11 +347,12 @@ function ReadFailed({ code, checks, same, onCheck }: { code: UiCode; checks: boo
  * names: for no ETH, a balance read from its block on (`read.eth`); for the keystore, a step read started after the run
  * (`read.step`).
  */
-function stopView(f: Failed | undefined, busy: boolean, read: { eth: boolean; step: boolean }, readFailed: UiCode | null) {
-	const quiet = f !== undefined && ((f.code === "REGISTER_NO_ETH" && read.eth) || (REFUSALS.has(f.code) && read.step))
+function stopView(f: Stop | undefined, busy: boolean, read: { eth: boolean; step: boolean }, readFailed: UiCode | null) {
+	const quiet = f !== undefined && answeredBy(f, read)
 	const shown = f && !busy && !(quiet && !namesTx(f)) ? f : undefined
+	const later = shown?.later && !answeredBy(shown.later, read) ? shown.later : undefined
 	const checks = shown !== undefined && (UNCONFIRMED.has(shown.code) || readFailed !== null)
-	return { quiet, shown, checks }
+	return { quiet, shown, later, checks }
 }
 
 function RegisterStep({
@@ -314,14 +369,16 @@ function RegisterStep({
 	onCheck(): void
 }) {
 	const { register, busy, failed, rereading } = useRegisterRun(session, read)
-	const refusedAt = failed?.code === "REGISTER_NO_ETH" ? failed.at : undefined
+	// The no-ETH refusal is the latest run's, whether its stop stands alone or beside an earlier one.
+	const own = failed?.later ?? failed
+	const refusedAt = own?.code === "REGISTER_NO_ETH" ? own.at : undefined
 	// After a refusal for no ETH, only a read from its block on speaks for the balance; an older one may predate it.
 	const eth = useEthBalance(session, refusedAt)
 	// No send rests on a step that a later read failed, or has yet, to confirm.
 	const block = useRegisterBlock(session, busy, eth) ?? (readFailed ? READ_FIRST : rereading ? REREADING : undefined)
 	const unconfirmed = readFailed !== null || rereading
 	const answered = { eth: refusedAt !== undefined && eth !== undefined, step: !rereading }
-	const { quiet, shown, checks } = stopView(failed, busy, answered, readFailed)
+	const { quiet, shown, later, checks } = stopView(failed, busy, answered, readFailed)
 	return (
 		<Callout tone="attn" title="Register with the pool" role="status">
 			<div data-testid="register-step" data-next={next} className="grid gap-2">
@@ -332,9 +389,14 @@ function RegisterStep({
 					</ActionButton>
 					<SwitchNetwork variant="secondary" />
 				</div>
-				{shown ? <RegisterFailed failed={shown} quiet={quiet} checks={checks} onCheck={onCheck} /> : null}
+				{shown ? <RegisterFailed failed={shown} quiet={quiet} checks={checks} later={later} onCheck={onCheck} /> : null}
 				{readFailed ? (
-					<ReadFailed code={readFailed} checks={checks} same={!quiet && shown?.code === readFailed} onCheck={onCheck} />
+					<ReadFailed
+						code={readFailed}
+						checks={checks}
+						same={(!quiet && shown?.code === readFailed) || later?.code === readFailed}
+						onCheck={onCheck}
+					/>
 				) : null}
 			</div>
 		</Callout>
@@ -388,8 +450,8 @@ export function RegistrationGate({ session, children }: { session: Session; chil
 
 /**
  * No step stands to show: the failed read, or the keystore's refusal (`refused`), `again` a later read's failure, and
- * the page's last run's stop when it may have sent something. The read's own sentence says nothing of what was sent:
- * an earlier run, or one still with the wallet, may have.
+ * the page's runs' stop when it may have sent something. A read's sentence is `READ_SENTENCES`' where the code's own
+ * would say this step sent nothing, since an earlier run, or one still with the wallet, may have sent.
  */
 function Unread({
 	session,
@@ -406,17 +468,25 @@ function Unread({
 }) {
 	const say = usePageMessage()
 	const last = useLastRun(session)
-	const stop = last && !last.ok && (last.code === "UNCERTAIN" || last.txHash !== undefined || namesTx(last)) ? last : undefined
+	const stop = last && !last.ok && mayBeOut(last) ? last : undefined
 	const title = refused ? "This account cannot register from this page" : "We could not read your pool registration"
 	return (
 		<Callout tone="bad" title={title} role="alert">
-			<p>{REFUSED_READ[code] ?? say(code)}</p>
-			{stop ? <RegisterFailed failed={stop} quiet={stop.code === code} checks={false} onCheck={onCheck} /> : null}
+			<p>{READ_SENTENCES[code] ?? say(code)}</p>
+			{stop ? (
+				<RegisterFailed
+					failed={stop}
+					quiet={stop.code === code}
+					checks={false}
+					later={stop.later?.code === code ? undefined : stop.later}
+					onCheck={onCheck}
+				/>
+			) : null}
 			{again ? (
 				<p className="text-xs">
 					{stop?.code === again
 						? "Reading your registration again failed too."
-						: `Reading your registration again failed. ${say(again)}`}
+						: `Reading your registration again failed. ${READ_SENTENCES[again] ?? say(again)}`}
 				</p>
 			) : null}
 			<div className="mt-2">
