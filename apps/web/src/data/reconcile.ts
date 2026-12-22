@@ -51,6 +51,9 @@ const isOpen = (r: BridgeRecordView) => typeof r.step !== "object" && r.step !==
 /** A record bridge-core read as our own successful transaction whose event it did not see yet. */
 export const isUnread = (r: BridgeRecordView) => typeof r.step === "object" && r.step.error === "MINED_UNREAD"
 
+/** A record that `priorAttempt` answers a Submit of its note from, before anything is sent: open, or gone through unread. */
+export const isPrior = (r: BridgeRecordView) => isOpen(r) || isUnread(r)
+
 /** The RPC's answer for a record's hash; an unread record's transaction is our own, mined. */
 const txOf = (r: BridgeRecordView, txs: ReadonlyMap<Hash, L1TxState>): L1TxState | undefined =>
 	isUnread(r) ? "mined" : r.l1TxHash ? txs.get(r.l1TxHash) : undefined

@@ -679,10 +679,10 @@ describe("the bridge screen", () => {
 	})
 
 	// Fails if a bridge the local dev account sends says the user's wallet will ask, before it is sent, or promises a
-	// send that core skips when the chain already shows the note bridged.
+	// send that the run may still skip.
 	test.each([
 		["while it proves", "prove", "Nothing is sent until the proof is ready and the local dev account sends it."],
-		["once its proof is made", "handoff", "If the note still needs bridging, the local dev account will send it."],
+		["once its proof is made", "handoff", "Any transaction this run still sends comes from the local dev account."],
 	] as const)("a bridge from the dev account says who sends it, %s", async (_when, hold, said) => {
 		const app = renderApp({
 			patch: (s) => ({
@@ -706,13 +706,13 @@ describe("the bridge screen", () => {
 	})
 
 	// Fails if the caption once the proof is made promises a send that core skips when the chain shows the note bridged.
-	test("a bridge with its proof made says the wallet will ask only if the note still needs bridging", async () => {
+	test("a bridge with its proof made promises no send, only the wallet's approval of any", async () => {
 		const app = await openBridge(
 			memoryStore(),
 			sessionWith(() => ({ submit: () => new Promise(() => {}) })),
 		)
 		await submit(app)
-		await screen.findByText("If the note still needs bridging, your Ethereum wallet will ask you to send it.")
+		await screen.findByText("Any transaction this run still sends needs your Ethereum wallet's approval.")
 	})
 
 	test("a record whose transaction is pending at the RPC shows IN_FLIGHT with its hash and offers no send", async () => {
@@ -1069,6 +1069,8 @@ describe("stops and blocks", () => {
 			await submit(app)
 			await screen.findByText(/Checking the proof against the chain/)
 			act(() => app.control.disconnectAztec())
+			// The run stops before its handoff: until then the caption promises no send, only the wallet's say over any.
+			screen.getByText("Any transaction this run still sends needs your Ethereum wallet's approval.")
 			await release()
 			await expectStop("CONTEXT_CHANGED", "Your wallet changed", "Start again")
 			expect(app.control.state().sent).toEqual({ l1: 0, aztec: 0 })

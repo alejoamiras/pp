@@ -244,6 +244,58 @@ describe("a bridge of several notes", () => {
 		expect(second.bridges().find((b) => b.note === A)).toMatchObject({ state: "pending" })
 	})
 
+	// Fails if a batch takes a note whose open record no hold of this driver names yet, as before a reload's first
+	// reading lands: a one-note Submit answers from that record first (`priorOutcome`).
+	test("a batch that would take a note with an open journal record sends nothing, and holds that note as a reading would", async () => {
+		const store = memoryStore()
+		const first = await page(store)
+		const [note] = await first.session.notes()
+		first.control.hangNext("send")
+		void first.driver.submit(
+			{ note: note as PoolNoteView, amount: 100n * USDC, recipient: ACCOUNTS.aztec },
+			first.dispatch,
+			first.signal,
+		)
+		await vi.waitFor(() => expect(first.bridges()).toMatchObject([{ state: "pending" }]))
+
+		const second = await page(store)
+		expect((await second.driver.bridgeable()).max).toBe(230n * USDC)
+		await second.bridge(230n * USDC)
+		expect([second.events.at(-1), second.picks()]).toEqual([{ type: "refused", code: "SELECTION_CHANGED" }, []])
+		const figure = await second.driver.bridgeable()
+		expect(figure.max).toBe(130n * USDC)
+		expect(figure.left).toContainEqual({ note: A, why: "busy" })
+		expect(second.bridges()).toMatchObject([{ note: A, state: "pending" }])
+	})
+
+	// Fails if a note whose record went through unread, which no hold names yet, can join a batch while the pool's
+	// reading still lists it approved: a one-note Submit answers from that record first.
+	test("a batch that would take a note whose journal record went through unread sends nothing", async () => {
+		const p = await page()
+		const unread: BridgeRecordView = {
+			id: "u",
+			nullifier: nullifierOf(A),
+			recipient: ACCOUNTS.aztec,
+			amount: 100n * USDC,
+			step: { error: "MINED_UNREAD" },
+			l1TxHash: `0x${"cd".repeat(32)}`,
+		}
+		vi.spyOn(p.session, "records").mockResolvedValue([unread])
+		const before = p.bridges()
+		await p.bridge(230n * USDC)
+		expect([p.events.at(-1), p.picks(), p.bridges()]).toEqual([{ type: "refused", code: "SELECTION_CHANGED" }, [], before])
+	})
+
+	// Fails if a batch whose journal read fails sends anyway: it cannot tell which notes a Submit would answer first.
+	test("a batch whose journal read fails sends nothing", async () => {
+		const p = await page()
+		const before = p.bridges()
+		vi.spyOn(p.session, "records").mockRejectedValue(new BridgeFailure("RPC_FAILED"))
+		await p.bridge(130n * USDC)
+		expect([p.machine().failure?.code, p.picks()]).toEqual(["RPC_FAILED", []])
+		expect(p.bridges()).toEqual(before)
+	})
+
 	test("the wallet's no puts every record back as it was and leaves each pick open", async () => {
 		const p = await page()
 		const [note] = await p.session.notes()

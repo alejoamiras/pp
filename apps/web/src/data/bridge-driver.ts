@@ -28,7 +28,7 @@ import type {
 	SubmitHooks,
 	Timer,
 } from "./ports"
-import { checkAttempt, type Found, isUnread, type PriorKind, priorAttempt, settlesMined } from "./reconcile"
+import { checkAttempt, type Found, isPrior, isUnread, type PriorKind, priorAttempt, settlesMined } from "./reconcile"
 import { busyCode, type SendLock } from "./send-lock"
 
 /** The prover hangs without an error on some internal failures; 60 s covers the first use's 21 MB fetch. */
@@ -925,6 +925,26 @@ async function readSelection(st: State): Promise<Omit<SelectionInput, "busy">> {
 	return { notes, asset: limits.asset, maxBatch: limits.maxBatch }
 }
 
+/** The notes with a record a one-note Submit answers from first (`priorAttempt`), whether or not a reading holds them yet. */
+async function journaledNotes(st: State, notes: readonly PoolNoteView[]): Promise<ReadonlySet<bigint>> {
+	const session = st.deps.session
+	const prior = new Set((await session.records()).filter(isPrior).map((r) => r.nullifier))
+	if (prior.size === 0) return prior
+	const nullifiers = await Promise.all(notes.map((n) => session.nullifierOf(n.commitment)))
+	return new Set(notes.filter((_, i) => prior.has(nullifiers[i] ?? -1n)).map((n) => n.commitment))
+}
+
+/**
+ * Whether a batch would take a note whose record a one-note Submit answers from first, before any reading holds it;
+ * those notes are then held as that reading would hold them, so the form shows them busy. One pick goes to Submit,
+ * which reads its record itself.
+ */
+function heldFromJournal(st: State, picks: readonly BridgePick[], journaled: ReadonlySet<bigint>): boolean {
+	const prior = picks.length > 1 ? picks.filter((p) => journaled.has(p.note)) : []
+	if (prior.length > 0) st.unsettled = new Set([...st.unsettled, ...prior.map((p) => p.note)])
+	return prior.length > 0
+}
+
 async function bridgeable(st: State): Promise<Bridgeable> {
 	const input = { ...(await readSelection(st)), busy: busyNotes(st) }
 	// An amount of 0 picks nothing and reports every note left out.
@@ -965,8 +985,10 @@ async function pickAndSend(st: State, input: BatchInput, dispatch: Dispatch, sig
 	const early = batchRefusal(st, input, clicked)
 	if (early !== null) return refuse(early)
 	let read: Omit<SelectionInput, "busy">
+	let journaled: ReadonlySet<bigint>
 	try {
 		read = await readSelection(st)
+		journaled = await journaledNotes(st, read.notes)
 	} catch (err) {
 		emit(failure(codeOf(err) ?? "RPC_FAILED", "preparing"))
 		return []
@@ -979,6 +1001,7 @@ async function pickAndSend(st: State, input: BatchInput, dispatch: Dispatch, sig
 	const picks = selectBridgeNotes({ ...read, busy: busyNotes(st) }, input.amount)
 	if (!picks.ok) return refuse(SELECTION_CODES[picks.code])
 	if (input.shown && !samePicks(input.shown, picks.picks)) return refuse("SELECTION_CHANGED")
+	if (heldFromJournal(st, picks.picks, journaled)) return refuse("SELECTION_CHANGED")
 	const [one] = picks.picks
 	const note = one && picks.picks.length === 1 ? read.notes.find((n) => n.commitment === one.note) : undefined
 	if (one && note) {
