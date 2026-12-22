@@ -460,6 +460,61 @@ describe("a bridge of several notes", () => {
 		])
 	})
 
+	// Fails if the run's journal settle takes a note read neither unspent nor spent as spent elsewhere and closes it, or
+	// takes our own pending hash as beaten when the note reads spent or neither way: that pick shows what is known, and
+	// nothing is proved.
+	test.each([
+		[
+			"an open record with no live transaction, the note exiting",
+			undefined,
+			"unknown",
+			"exiting",
+			["unconfirmed", "NOTE_UNREAD"],
+			false,
+		],
+		[
+			"an open record with no live transaction, the note missing from the reading",
+			undefined,
+			"unknown",
+			"missing",
+			["unconfirmed", "NOTE_UNREAD"],
+			false,
+		],
+		["its own hash pending, the note spent", `0x${"cd".repeat(32)}`, "pending", "spent", ["unconfirmed", "IN_FLIGHT"], true],
+		["its own hash pending, the note exiting", `0x${"cd".repeat(32)}`, "pending", "exiting", ["unconfirmed", "IN_FLIGHT"], true],
+	] as const)(
+		"a batch run whose pick has %s settles that pick as known, before any proof",
+		async (_name, l1TxHash, tx, status, placed, held) => {
+			const p = await page()
+			const open: BridgeRecordView = {
+				id: "o",
+				nullifier: nullifierOf(A),
+				recipient: ACCOUNTS.aztec,
+				amount: 100n * USDC,
+				step: "submitted",
+				...(l1TxHash ? { l1TxHash } : {}),
+			}
+			const all = await p.session.notes()
+			const read =
+				status === "missing" ? all.filter((n) => n.commitment !== A) : all.map((n) => (n.commitment === A ? { ...n, status } : n))
+			// The selection reads A approved; the run's own read, from its journal read on, does not.
+			const notes = vi.spyOn(p.session, "notes")
+			const records = vi.spyOn(p.session, "records").mockImplementation(async () => {
+				notes.mockResolvedValue(read)
+				return [open]
+			})
+			vi.spyOn(p.session, "recover").mockResolvedValue([])
+			vi.spyOn(p.session, "l1TxState").mockResolvedValue(tx)
+			const prove = vi.spyOn(p.session, "prove")
+			await p.bridge(230n * USDC)
+			expect([prove.mock.calls.length, p.picks()[0]?.state, p.picks()[0]?.code]).toEqual([0, ...placed])
+			// Only a hold of our own pending hash keeps A busy; nothing closes it.
+			records.mockResolvedValue([])
+			notes.mockRestore()
+			expect((await p.driver.bridgeable()).left.some((l) => l.note === A && l.why === "busy")).toBe(held)
+		},
+	)
+
 	// Fails if a batch whose journal read fails proves or sends anyway, or says a pick may be out: the run stopped
 	// before its proofs, so each pick is open.
 	test("a batch run whose journal read fails ends as that failure with nothing proved, every pick open", async () => {
@@ -612,7 +667,7 @@ describe("a bridge of several notes", () => {
 			if (verify === "fail") expect(await submitB(p)).toEqual({ kind: "refused", code: "MINED_UNREAD" })
 		}
 		/** What Check again on `of` (B unless named) reads after the run. */
-		type Reading = { records: Verify; recover?: BridgeRecordView[]; tx?: L1TxState; spent?: true; of?: bigint }
+		type Reading = { records: Verify; recover?: BridgeRecordView[]; tx?: L1TxState; spent?: true; exiting?: true; of?: bigint }
 		const HELD = ["unconfirmed", "MINED_UNREAD", H, ["check"]]
 		const H_UPPER = `0x${"CD".repeat(32)}` as const
 		const unreadOfA: BridgeRecordView = {
@@ -691,6 +746,17 @@ describe("a bridge of several notes", () => {
 				null,
 				false,
 			],
+			// Fails if a held pick released on its own revert is left open while the same reading shows its note neither
+			// unspent nor spent: its state is not known, and only Check again reads it.
+			[
+				"R6: H reverted, the note read exiting",
+				"rest",
+				"fail",
+				{ records: [ofB({ error: "REVERTED" }, H)], exiting: true },
+				["unconfirmed", "NOTE_UNREAD", H, ["check"]],
+				null,
+				false,
+			],
 			[
 				"R6 at the run's own reading: the stop goes as it settles",
 				"rest",
@@ -745,8 +811,10 @@ describe("a bridge of several notes", () => {
 			vi.spyOn(p.session, "recover").mockResolvedValue((reading.recover ?? []) as never)
 			vi.spyOn(p.session, "l1TxState").mockResolvedValue(reading.tx ?? "unknown")
 			const notes = vi.spyOn(p.session, "notes")
-			if (reading.spent)
-				notes.mockResolvedValue((await p.session.notes()).map((n) => (n.commitment === B ? { ...n, status: "spent" as const } : n)))
+			if (reading.spent || reading.exiting) {
+				const status = reading.spent ? ("spent" as const) : ("exiting" as const)
+				notes.mockResolvedValue((await p.session.notes()).map((n) => (n.commitment === B ? { ...n, status } : n)))
+			}
 			const of = (note: bigint) => p.picks().find((x) => x.note === note) as BatchPick
 			await p.driver.checkPick(of(reading.of ?? B), ACCOUNTS.aztec, p.dispatch, p.signal)
 			const actions = screenMode(p.machine(), null, false, null).actions
@@ -920,10 +988,12 @@ describe("a bridge of several notes", () => {
 	})
 
 	// Fails if Check again on a pick reads a reverted last record as leaving the note free after the same reading shows
-	// it spent: the pick would offer Send the rest for a note gone elsewhere.
+	// it spent, or shows it neither unspent nor spent: the pick would offer Send the rest for a note gone elsewhere, or
+	// one whose state is not known.
 	test.each([
 		["spent", { state: "closed", code: "CONSUMED_ELSEWHERE" }],
-		["exiting", { state: "open", code: "REVERTED" }],
+		["exiting", { state: "unconfirmed", code: "NOTE_UNREAD" }],
+		["missing", { state: "unconfirmed", code: "NOTE_UNREAD" }],
 	] as const)("Check again on an unconfirmed pick whose last attempt reverted, its note read %s", async (status, placed) => {
 		const p = await page()
 		p.control.failNext("send", "LOST")
@@ -939,7 +1009,11 @@ describe("a bridge of several notes", () => {
 			step: { error: "REVERTED" },
 		}
 		vi.spyOn(p.session, "records").mockResolvedValue([reverted])
-		const notes = (await p.session.notes()).map((n) => (n.commitment === first.note ? { ...n, status } : n))
+		const all = await p.session.notes()
+		const notes =
+			status === "missing"
+				? all.filter((n) => n.commitment !== first.note)
+				: all.map((n) => (n.commitment === first.note ? { ...n, status } : n))
 		vi.spyOn(p.session, "notes").mockResolvedValue(notes)
 		await p.driver.checkPick(first, ACCOUNTS.aztec, p.dispatch, p.signal)
 		expect(p.picks()[0]).toMatchObject(placed)
@@ -1692,6 +1766,41 @@ describe("a bridge of several notes", () => {
 			[D, "bridged", "waiting"],
 		])
 	})
+
+	// Fails if a run that threw takes a note read neither unspent nor spent as spent elsewhere and closes it, or as unspent
+	// and leaves it open: its state is not known, and only Check again reads it.
+	test.each(["exiting", "missing"] as const)(
+		"a run that threw shows a note read %s between its reads as not known yet, whether its last record reverted or it has none",
+		async (status) => {
+			const p = await page()
+			const b = (await p.session.notes()).find((n) => n.commitment === B) as PoolNoteView
+			p.control.failNext("send", "REVERTED")
+			await p.driver.submit({ note: b, amount: 60n * USDC, recipient: ACCOUNTS.aztec }, p.dispatch, p.signal)
+			p.dispatch({ type: "reset" })
+			const before = await p.session.notes()
+			const after =
+				status === "missing"
+					? before.filter((n) => n.commitment !== B && n.commitment !== C)
+					: before.map((n) => (n.commitment === B || n.commitment === C ? { ...n, status } : n))
+			const notes = vi.spyOn(p.session, "notes")
+			const submit = p.batchPort.submit.bind(p.batchPort)
+			vi.spyOn(p.batchPort, "submit").mockImplementationOnce(async (ps, as, on) => {
+				// The first read after the throw still finds B and C unspent; every later one finds them neither way.
+				notes.mockImplementationOnce(async () => {
+					notes.mockResolvedValue(after)
+					return before
+				})
+				return submit(ps, as, on)
+			})
+			p.control.failNext("send", "REJECTED")
+			await p.bridge(200n * USDC)
+			expect(p.picks().map((x) => [x.note, x.state, x.code])).toEqual([
+				[A, "open", "WALLET_REJECTED"],
+				[B, "unconfirmed", "NOTE_UNREAD"],
+				[C, "unconfirmed", "NOTE_UNREAD"],
+			])
+		},
+	)
 
 	test("a run that threw shows a note spent between its reads closed, whether its last record reverted or it has none", async () => {
 		const p = await page()

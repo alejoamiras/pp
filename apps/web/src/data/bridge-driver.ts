@@ -28,7 +28,7 @@ import type {
 	SubmitHooks,
 	Timer,
 } from "./ports"
-import { checkAttempt, type Found, isPrior, isUnread, type PriorKind, priorAttempt, settlesMined } from "./reconcile"
+import { checkAttempt, type Found, isPrior, isUnread, type Prior, type PriorKind, priorAttempt, settlesMined } from "./reconcile"
 import { busyCode, type SendLock } from "./send-lock"
 
 /** The prover hangs without an error on some internal failures; 60 s covers the first use's 21 MB fetch. */
@@ -559,6 +559,7 @@ const PRIOR_CODES: Record<Exclude<PriorKind, "bridge">, UiCode> = {
 	"in-flight": "IN_FLIGHT",
 	uncertain: "UNCERTAIN",
 	consumed: "CONSUMED_ELSEWHERE",
+	"note-unread": "NOTE_UNREAD",
 }
 
 /** Holds a note whose transaction went through, its result unread, as one still pending is held. */
@@ -572,10 +573,27 @@ const releaseMined = (st: State, note: bigint) => {
 
 const reverted = (r: BridgeRecordView) => typeof r.step === "object" && r.step.error === "REVERTED"
 
+/**
+ * A closed record that reverted speaks for its note only while the same reading shows it unspent: spent, the note went
+ * elsewhere since and nothing may resend it; neither way, its state is not known yet.
+ */
+function revertRead(found: Found): Found {
+	if (found.kind !== "closed" || !reverted(found.record)) return found
+	switch (found.reading) {
+		case "unspent":
+			return found
+		case "spent":
+			return { kind: "consumed" }
+		case "neither": {
+			const prior: Prior = { kind: "note-unread", record: found.record }
+			return prior
+		}
+	}
+}
+
 /** What the journal and the chain show for a note, on screen: a record as it stands, or why nothing may send. */
-function foundEvent(st: State, found: Found, note: bigint): BridgeEvent {
-	// A revert left the note unspent; spent in the same reading, it went elsewhere since, and nothing may resend it.
-	if (found.kind === "closed" && found.spent && reverted(found.record)) return foundEvent(st, { kind: "consumed" }, note)
+function foundEvent(st: State, read: Found, note: bigint): BridgeEvent {
+	const found = revertRead(read)
 	if (found.kind === "closed" && isUnread(found.record)) holdMined(st, note, found.record.l1TxHash)
 	if (found.kind === "bridge" || found.kind === "closed") return { type: "record", record: found.record }
 	const code = PRIOR_CODES[found.kind]
@@ -1065,8 +1083,8 @@ function held(st: State, note: bigint, l1TxHash: Hash | undefined, record?: Brid
 }
 
 /** A pick as the journal and the chain show its note. */
-function foundPick(st: State, found: Found, note: bigint): PickPatch {
-	if (found.kind === "closed" && found.spent && reverted(found.record)) return foundPick(st, { kind: "consumed" }, note)
+function foundPick(st: State, read: Found, note: bigint): PickPatch {
+	const found = revertRead(read)
 	if (found.kind === "bridge") return { note, state: "bridged", record: found.record, claim: "waiting" }
 	if (found.kind === "closed")
 		return isUnread(found.record) ? held(st, note, found.record.l1TxHash, found.record) : closedPick(found.record, note)
@@ -1079,7 +1097,7 @@ function foundPick(st: State, found: Found, note: bigint): PickPatch {
 
 /**
  * A pick after a run that threw, from one reading of its note. It is open only when that same reading
- * shows the note unspent: no record at all, or a last record that reverted, and `code` says why.
+ * shows the note unspent: no record at all, or a last record that reverted (`revertRead`), and `code` says why.
  */
 function afterThrow(st: State, found: Found, note: bigint, code: UiCode): PickPatch {
 	// A code about one note's earlier attempt names no other note, so an open pick gets none.
@@ -1089,7 +1107,7 @@ function afterThrow(st: State, found: Found, note: bigint, code: UiCode): PickPa
 	if (patch.state !== "open") return patch
 	// Why it is open is this run's to say: an older record's revert is not, as when the run stopped before its send.
 	const { code: _older, ...open } = patch
-	return found.kind === "closed" && found.unspent ? { ...open, ...why } : foundPick(st, { kind: "consumed" }, note)
+	return { ...open, ...why }
 }
 
 /** The record a reading carries: an open one's (`Prior`), a closed one's, or the bridge's. */
@@ -1134,7 +1152,7 @@ function provesFate(shown: BridgeRecordView, found: Found): boolean {
 	if (found.kind === "bridge") return true
 	if (seen.step === "claimed") return sameClaim(shown.receipt, seen.receipt)
 	const reverted = typeof seen.step === "object" && seen.step.error === "REVERTED"
-	return reverted && shown.receipt === undefined && found.unspent
+	return reverted && shown.receipt === undefined && found.reading === "unspent"
 }
 
 /** A pick read again: one verified bridged moves only on a reading that proves its fate (`provesFate`), else stays bridged and `unread`, for Check again. */

@@ -4,7 +4,7 @@ import type { PoolNoteView } from "./stack-types"
 import { type BridgeMachine, bridgeReducer, initialBridge, type Notice } from "./bridge-machine"
 import { messageOf, pageMessageOf } from "./errors"
 import { BARE_PAGE, FIXTURE_PAGE } from "../test-utils/page"
-import { allowListAge, bridgeView, chainAge, heldNotesLine, poolNotesView } from "./model"
+import { allowListAge, bridgeView, chainAge, heldNotesLine, pickActions, pickBadge, poolNotesView } from "./model"
 
 const note = (commitment: bigint, value: bigint, status: PoolNoteView["status"]): PoolNoteView => ({
 	commitment,
@@ -15,6 +15,13 @@ const note = (commitment: bigint, value: bigint, status: PoolNoteView["status"])
 })
 
 describe("view models", () => {
+	// Fails if a pick whose note the pool shows neither unspent nor spent offers a send, or reads as unconfirmed: only
+	// Check again reads it, and nothing is known of its note yet.
+	test("a pick whose note is not known yet offers Check again only, under its own badge", () => {
+		const pick = { note: 1n, amount: 5n, state: "unconfirmed", code: "NOTE_UNREAD" } as const
+		expect([pickActions(pick), pickBadge(pick).text]).toEqual([["check"], "Not known yet"])
+	})
+
 	test("ages come from the chain clock, never Date.now()", async () => {
 		const now = vi.spyOn(Date, "now").mockReturnValue(0)
 		const clock = { aztecNow: vi.fn(async () => 1_000_240n), l1Now: vi.fn(async () => 9n) }

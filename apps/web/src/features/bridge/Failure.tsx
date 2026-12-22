@@ -45,7 +45,7 @@ function MinedTx({ code, hash }: { code: UiCode | undefined; hash: string | null
 }
 
 /** A pick's codes whose words its row needs beside it: a transaction gone through, one still pending, a spend elsewhere. */
-const PICK_SAYS: readonly PlainCode[] = ["MINED_UNREAD", "IN_FLIGHT", "CONSUMED_ELSEWHERE"]
+const PICK_SAYS: readonly PlainCode[] = ["MINED_UNREAD", "IN_FLIGHT", "CONSUMED_ELSEWHERE", "NOTE_UNREAD"]
 
 /** A stop's one primary button, from the screen's actions; Check again and the network switch sit beside it. */
 const PRIMARY: readonly (readonly [ScreenAction, string])[] = [

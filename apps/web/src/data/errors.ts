@@ -10,6 +10,8 @@ import type { SpendWalletRefusal, WalletRefusal } from "@pp/bridge-core/wallet-s
 
 /** Outcomes the app names itself, beside bridge-core's closed set. */
 export type AppCode =
+	/** The pool shows a note neither unspent nor spent (an exit under way, or a reading that missed it): read again. */
+	| "NOTE_UNREAD"
 	| "PROVE_TIMEOUT"
 	| "PROVE_FAILED"
 	| "CONTEXT_CHANGED"
@@ -267,6 +269,8 @@ const MESSAGES: Record<UiCode, string> = {
 	SIMULATION_REVERTED: "The bridge would fail on Ethereum, so nothing was sent.",
 	REVERTED: "The Ethereum transaction reverted; your note is unspent. Prove again to retry.",
 	CONSUMED_ELSEWHERE: "This note was spent by another bridge or outside the bridge.",
+	NOTE_UNREAD:
+		"The pool does not show this note as unspent or as spent. Another exit of it may be under way, or the last reading missed it. Check again reads the pool again; it sends nothing.",
 	NOTE_NOT_FOUND: "This note is not in your pool account.",
 	OPENING_MISMATCH: "The note does not match the bridge record, so nothing was claimed.",
 	NOT_CLAIMABLE: "This bridge cannot be claimed.",

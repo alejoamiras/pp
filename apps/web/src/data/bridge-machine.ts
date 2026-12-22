@@ -205,6 +205,8 @@ const OFFERS: Partial<Record<UiCode, Offer>> = {
 	UNCERTAIN: "send-again",
 	IN_FLIGHT: "none",
 	CONSUMED_ELSEWHERE: "none",
+	// Only a new reading places the note: Check again, never a send.
+	NOTE_UNREAD: "check",
 	UNKNOWN: "none",
 	MINED_UNREAD: "none",
 	NOT_GRANTED: "none",

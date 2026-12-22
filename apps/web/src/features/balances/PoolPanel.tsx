@@ -358,7 +358,19 @@ function ClaimTogether({ pool }: { pool: PoolState }) {
 	)
 }
 
-function BridgesInProgress({ pool }: { pool: PoolState }) {
+/** Records whose note the reading shows neither unspent nor spent: never listed as not landed, only read again. */
+function NotesNotKnown({ records, onCheck }: { records: readonly BridgeRecordView[]; onCheck(): void }) {
+	return records.map((r) => (
+		<Callout key={r.id} tone="attn" title="A bridge's note is not known yet" role="status">
+			<p>{messageOf("NOTE_UNREAD")}</p>
+			<div className="mt-2">
+				<ActionButton onClick={onCheck}>Check again</ActionButton>
+			</div>
+		</Callout>
+	))
+}
+
+function BridgesInProgress({ pool, onCheck }: { pool: PoolState; onCheck(): void }) {
 	const { bridge, go } = useApp()
 	const open = openRecords(pool)
 	// An open record alone stays on its note's row only; one sharing its transaction joins that group.
@@ -367,7 +379,7 @@ function BridgesInProgress({ pool }: { pool: PoolState }) {
 	)
 	// Leaving a claimed bridge closes it, so one still open here was claimed while the user was elsewhere.
 	const claimed = bridge.subject !== null && bridgeFinished(bridge.machine)
-	if (groups.length === 0 && pool.consumed.length === 0 && !claimed) return null
+	if (groups.length === 0 && pool.consumed.length === 0 && pool.unknown.length === 0 && !claimed) return null
 	const row = (r: BridgeRecordView) => {
 		const o = open.get(r.id)
 		return o ? <OpenRecordRow key={r.id} record={r} state={o.state} /> : <BridgeRecordRow key={r.id} record={r} pool={pool} />
@@ -403,6 +415,7 @@ function BridgesInProgress({ pool }: { pool: PoolState }) {
 					{messageOf("CONSUMED_ELSEWHERE")}
 				</Callout>
 			))}
+			<NotesNotKnown records={pool.unknown} onCheck={onCheck} />
 		</div>
 	)
 }
@@ -462,7 +475,7 @@ function PoolNotes({ session, onDeposit }: { session: Session; onDeposit(): void
 		return <NoNotes session={session} none={pool.data.notes.length === 0} onDeposit={onDeposit} />
 	return (
 		<div className="grid gap-3">
-			<BridgesInProgress pool={pool.data} />
+			<BridgesInProgress pool={pool.data} onCheck={() => void pool.refetch()} />
 			{view.rows.length > 0 ? <MainBridge pool={pool.data} /> : null}
 			{session.deposit ? (
 				<div>

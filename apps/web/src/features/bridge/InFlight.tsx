@@ -345,6 +345,8 @@ const NOTE_AT: Partial<Record<UiCode, string>> = {
 	IN_FLIGHT: "Leaving the pool",
 	MINED_UNREAD: "Sent from the pool",
 	CONSUMED_ELSEWHERE: "Spent elsewhere",
+	// The pool shows the note neither unspent nor spent: an exit under way, or a reading that missed it.
+	NOTE_UNREAD: "State not known yet",
 }
 
 /** Where the note stands: only a transaction known to have mined without reverting sent it. */

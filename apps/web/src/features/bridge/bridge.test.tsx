@@ -868,6 +868,13 @@ describe("stops and blocks", () => {
 		expect(app.control.state().sent).toEqual({ l1: 0, aztec: 0 })
 	})
 
+	// Fails if a stop on a note the pool shows neither unspent nor spent says where the note is: the page does not know.
+	test("a stop on a note read neither unspent nor spent shows its state as not known yet", () => {
+		const failure = { code: "NOTE_UNREAD", during: "preparing", offer: "check" } as const
+		const m = { ...initialBridge, step: { error: "NOTE_UNREAD" }, phase: "failed", failure } as const
+		expect(fromNote(m)).toBe("State not known yet")
+	})
+
 	// Fails if a stop after the handoff whose code says nothing of the note reads it sent before a receipt said so.
 	test.each([
 		["submitted", "May have left the pool"],
@@ -1611,6 +1618,38 @@ describe("stops and blocks", () => {
 		screen.getByText(messageOf("CONSUMED_ELSEWHERE"))
 		expect(screen.queryAllByTestId("note-row").map((r) => r.dataset.commitment)).not.toContain(NOTE.toString())
 	})
+
+	// Fails if an unconfirmed bridge whose note the pool shows neither unspent nor spent is listed as not landed: its note
+	// may be leaving by another exit, or the reading missed it, and Check again reads the pool again.
+	test.each(["exiting", "missing"] as const)(
+		"an unconfirmed bridge whose note reads %s at the next refresh says its note is not known yet, with Check again",
+		async (status) => {
+			let neither = false
+			const app = await openBridge(
+				memoryStore(),
+				sessionWith((session) => ({
+					notes: async () => {
+						const notes = await session.notes()
+						if (!neither) return notes
+						return status === "missing"
+							? notes.filter((n) => n.commitment !== NOTE)
+							: notes.map((n) => (n.commitment === NOTE ? { ...n, status } : n))
+					},
+				})),
+			)
+			app.control.failNext("submit", "UNCERTAIN")
+			await submit(app)
+			await screen.findByText("We can't see your transaction yet")
+			await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+			await waitFor(() => noteRow(NOTE).getByText(UNCERTAIN_WORST_CASE))
+			neither = true
+			await app.user.click(screen.getByRole("button", { name: "Refresh" }))
+			const callout = (await screen.findByText("A bridge's note is not known yet")).closest("[role]") as HTMLElement
+			within(callout).getByText(messageOf("NOTE_UNREAD"))
+			within(callout).getByRole("button", { name: "Check again" })
+			expect(screen.queryByText("A bridge did not land")).toBeNull()
+		},
+	)
 
 	test("an unconfirmed send's Check again and Send again close while no Aztec wallet is connected", async () => {
 		const app = await openBridge()
