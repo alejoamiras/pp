@@ -1,12 +1,12 @@
 import { spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { readdirSync, readFileSync } from "node:fs"
-import { createInterface } from "node:readline"
+import { createInterface, type Interface } from "node:readline"
 import { fileURLToPath } from "node:url"
 import { TxHash } from "@aztec-labs/aztec.js/tx"
 import { parseSignedAspLists, verifiedAspRecord } from "@pp/bridge-core/asp-record"
 import { connectL2, LOCAL_ASP, LOCAL_ASP_KEY } from "@pp/bridge-core/sandbox"
-import { type Hex, pathFor, readRootRecord } from "@pp/label-paths"
+import { type Hex, parseAspSnapshot, pathFor, readRootRecord } from "@pp/label-paths"
 import { claimPort, registryPath, releaseRows } from "@pp/run-isolation/ports"
 import { beforeAll, describe, expect, it, onTestFinished } from "vitest"
 import { actorAddressOf, botSecret } from "../../src/accounts"
@@ -37,10 +37,10 @@ async function freePort(): Promise<number> {
 }
 
 /** The child's first `ready` line, or a rejection carrying its stderr when it exits or times out first. */
-function readyOf(child: ReturnType<typeof spawn>, stderr: string[]): Promise<Ready> {
+function readyOf(child: ReturnType<typeof spawn>, lines: Interface, stderr: string[]): Promise<Ready> {
 	return new Promise((ok, fail) => {
 		const timer = setTimeout(() => fail(new Error(`no ready line in ${READY_TIMEOUT_MS} ms:\n${stderr.join("")}`)), READY_TIMEOUT_MS)
-		createInterface({ input: child.stdout as NodeJS.ReadableStream }).on("line", (text) => {
+		lines.on("line", (text) => {
 			const e = JSON.parse(text) as { event: string } & Ready
 			if (e.event !== "ready") return
 			clearTimeout(timer)
@@ -89,7 +89,7 @@ function exitOf(config: StandaloneBotConfig, secrets: { poster: Hex; intake?: He
 
 const storesOf = (pid: number) => readdirSync("/dev/shm").filter((n) => n.startsWith("pp-aspbot-") && n.includes(`-${pid}-`))
 
-/** Runs the driver with stdout piped for its `ready` line; `exited` settles with its exit code. */
+/** Runs the driver until the test ends; `exited` settles with its exit code, and `signed` counts its `signed` lines. */
 function startDriver(config: StandaloneBotConfig, secrets: { poster: Hex; aspSigner?: Hex }) {
 	const stderr: string[] = []
 	const child = spawn(process.execPath, [DRIVER], {
@@ -97,17 +97,34 @@ function startDriver(config: StandaloneBotConfig, secrets: { poster: Hex; aspSig
 		env: { ...process.env, PP_STANDALONE_TEST: JSON.stringify({ config, ...secrets }) },
 	})
 	child.stderr?.on("data", (b: Buffer) => stderr.push(b.toString()))
+	const lines = createInterface({ input: child.stdout as NodeJS.ReadableStream })
+	let signed = 0
+	let markStopped = () => {}
+	const stopped = new Promise<void>((ok) => (markStopped = ok))
+	lines.on("line", (text) => {
+		const { event } = JSON.parse(text) as { event: string }
+		if (event === "signed") signed++
+		if (event === "stopped") markStopped()
+	})
 	const exited = new Promise<number | null>((ok) => child.once("exit", (code) => ok(code)))
-	return { child, stderr, exited }
+	// A failed assertion must not leave the bot running beside the next test.
+	onTestFinished(() => exited.then(() => undefined))
+	// The driver writes `stopped` after every `signed` line and before it exits 0, so read the count only after an exit 0.
+	const signedCount = async () => {
+		await stopped
+		return signed
+	}
+	return { child, lines, stderr, exited, signed: signedCount }
 }
 
-/** At `ready`: the bot holds its port row, and its own post is the registry's record, checkpointed and served. */
+/** At `ready`: the bot holds its port row, and its own post is the registry's record, checkpointed and served with `label` listed. */
 async function expectOwnPostServed(
 	m: Manifest,
 	l2: Awaited<ReturnType<typeof connectL2>>,
 	registry: Hex,
 	config: StandaloneBotConfig,
 	ready: Ready,
+	label: bigint,
 ) {
 	expect(ready.url).toBe(`http://127.0.0.1:${config.port}`)
 	expect(readFileSync(registryPath(), "utf8")).toContain(`| ${config.port} | asp-bot | ${config.runId} |`)
@@ -116,7 +133,11 @@ async function expectOwnPostServed(
 	const receipt = await l2.node.getTxReceipt(TxHash.fromString(ready.post.txHash))
 	expect(Number(receipt.blockNumber)).toBe(ready.post.l2Block)
 	expect(Number(await l2.node.getBlockNumber("checkpointed" as never))).toBeGreaterThanOrEqual(ready.post.l2Block)
-	expect((await fetch(`${ready.url}/v1/snapshots/latest`)).status).toBe(200)
+	const res = await fetch(`${ready.url}/v1/snapshots/latest`)
+	expect(res.status).toBe(200)
+	const snap = parseAspSnapshot(await res.json())
+	expect([snap.sequence, snap.poolRoot, snap.birthRoot]).toEqual([record.sequence, record.poolRoot, record.birthRoot])
+	expect(pathFor(snap, label)).not.toBeNull()
 	return record
 }
 
@@ -143,10 +164,10 @@ describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 		const asp = { aspSigner: LOCAL_ASP.aspSigner, aspWindowSec: LOCAL_ASP.aspWindowSec, rollupVersion }
 		const config = { ...base, deployment: { ...base.deployment, ...asp } }
 		const secrets = { poster: botSecret("poster", stackRunId), aspSigner: LOCAL_ASP_KEY }
-		const { child, stderr, exited } = startDriver(config, secrets)
+		const { child, lines, stderr, exited, signed } = startDriver(config, secrets)
 		try {
-			const ready = await readyOf(child, stderr)
-			const record = await expectOwnPostServed(m, l2, registry, config, ready)
+			const ready = await readyOf(child, lines, stderr)
+			const record = await expectOwnPostServed(m, l2, registry, config, ready, label)
 			let served: Response | undefined
 			const servedStatus = async () => {
 				served = await fetch(`${ready.url}/v1/records/latest`, { redirect: "error" })
@@ -167,6 +188,7 @@ describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 			child.kill("SIGTERM")
 		}
 		await expectStoppedClean(child.pid as number, exited, runId)
+		expect(await signed()).toBeGreaterThan(0)
 		// Block selection starts at `latest`, never at a finality tag.
 		const tags = l1.calls
 			.filter((c) => c.method === "eth_getBlockByNumber")
@@ -176,18 +198,19 @@ describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 		expect(new Set(tags)).toEqual(new Set(["latest"]))
 	})
 
-	it("runs with the poster secret alone, as a bot without the ASP key: posts and serves its snapshot but no signed record, and stops on a signal leaving no port row or store", async () => {
+	it("runs with the poster secret alone, as a bot without the ASP key: posts and serves its snapshot, signs no record and serves none, and stops on a signal leaving no port row or store", async () => {
 		const m = JSON.parse(readFileSync(MANIFEST as string, "utf8")) as Manifest
 		const stackRunId = `it-standalone-keyless-${process.pid}-${randomBytes(3).toString("hex")}`
 		const runId = `${stackRunId}-bot`
-		await approve(m.pool.aspApiUrl, 0x5eed12n)
+		const label = 0x5eed12n
+		await approve(m.pool.aspApiUrl, label)
 		const l2 = await connectL2(m.aztecNode)
 		const registry = await deployRegistry(l2, stackRunId)
 		const config = configOf(m, registry, runId, await freePort())
-		const { child, stderr, exited } = startDriver(config, { poster: botSecret("poster", stackRunId) })
+		const { child, lines, stderr, exited, signed } = startDriver(config, { poster: botSecret("poster", stackRunId) })
 		try {
-			const ready = await readyOf(child, stderr)
-			await expectOwnPostServed(m, l2, registry, config, ready)
+			const ready = await readyOf(child, lines, stderr)
+			await expectOwnPostServed(m, l2, registry, config, ready, label)
 			// Without the key the bot holds no record, so the route answers as for an unknown path, never with a body.
 			const records = await fetch(`${ready.url}/v1/records/latest`, { redirect: "error" })
 			expect([records.status, await records.text()]).toEqual([404, ""])
@@ -196,6 +219,7 @@ describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 			child.kill("SIGTERM")
 		}
 		await expectStoppedClean(child.pid as number, exited, runId)
+		expect(await signed()).toBe(0)
 	})
 })
 
