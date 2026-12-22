@@ -96,7 +96,7 @@ function run(cli: URL, args: string[], home: string, keys: Record<string, string
 	})
 }
 
-/** The ASP key and window a test file's registry takes; no committed file names one. */
+/** The ASP key and window these tests add to testnet-own.json, which names neither. */
 const ASP = { aspSigner: addr(0xa5a5), aspWindowSec: 900 }
 const POOL = { poolVault: addr(11), entrypoint: addr(12), aspRegistry: addr(13), keystore: addr(14), asset: addr(15) }
 
