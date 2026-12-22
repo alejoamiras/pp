@@ -16,7 +16,7 @@ import { PolicySignerRefused } from "@pp/bridge-core/policy-signer"
 import { screenedTransferCalls } from "@pp/bridge-core/transfer-payload"
 import { type SpendS1Expectation, type ValidityLink, withS1 } from "@pp/bridge-core/validity-request"
 import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
-import type { LabelPath } from "@pp/label-paths"
+import { type LabelPath, provesAgainst } from "@pp/label-paths"
 import type { Address, Hex, PublicClient } from "viem"
 import type { StackManifestJson } from "../../build/target"
 import { type CapabilityTargets, registeredBy, requiredScopes } from "../capabilities"
@@ -28,7 +28,7 @@ import type { AztecAddress } from "../stack-types"
 import { labelHex, shortHex } from "../../ui/format"
 import { type AztecDeps, boundTo, feePayerEmpty, registerScoped, sendThroughWallet } from "./aztec"
 import { asSealFailure, type EnclaveSealer, type SealerEnclave } from "./claim-s1"
-import { aged, checkRefusal, latestRecordText, RECORD_LIMITS, recordOutcome, unlistedBy } from "./screened-record"
+import { AspRecordRefused, aged, checkRefusal, latestRecordText, RECORD_LIMITS, recordOutcome, unlistedBy } from "./screened-record"
 import {
 	AnchorStale,
 	anchorHeader,
@@ -119,15 +119,19 @@ const unlistedNow = async (allowList: ScreenedDeps["allowList"], label: bigint, 
 
 /**
  * The bot's latest record, as served, once the page's own checks take it for `label` at the tip, off the main thread
- * in the allow list's worker.
+ * in the allow list's worker, and the registry's record at that tip holds its root.
  * @throws as `latestRecordText`, the list's `checkRecord` and `recordOutcome`, a record that leaves the label out said
- *   as `unlistedBy`
+ *   as `unlistedBy`; AspRecordRefused `ASP_RECORD_UNFIT` for a root the registry has not posted yet or has retired
  */
 async function recordFor(d: ScreenedDeps, trust: AspRecordTrust, label: bigint, fetchFn: typeof fetch) {
 	const text = await latestRecordText(d.botUrl, { fetch: fetchFn, timer: d.timer, limits: RECORD_LIMITS })
 	const { view, result } = await d.allowList.checkRecord({ text, trust, label })
 	if (!result.ok && result.refusal === "unlisted") throw await unlisted(d.allowList, view, label, result.l1Block)
-	return { text, checked: recordOutcome(result, trust, view.nowSec) }
+	const checked = recordOutcome(result, trust, view.nowSec)
+	// The bot signs a new root before its post lands; the wallet refuses one the registry does not hold only after the
+	// user's approval and a simulation.
+	if (!provesAgainst(view.record, checked.liveness.record.root)) throw new AspRecordRefused("ASP_RECORD_UNFIT")
+	return { text, checked }
 }
 
 /**

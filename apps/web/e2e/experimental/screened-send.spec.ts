@@ -4,11 +4,11 @@
  * the bot under its CSP and CORS, the wallet builds and seals the label's `transfer_private` under that record, the
  * stack's enclave signer signs it through the front, and the page sends the wallet's payload with the S1; the other
  * account's tab then reads the note, which its pinned wallet stores only under that S1. The mined transaction carries
- * the enclave's screened S1, and the wallet refuses the same payload a second time. First, the bot's record with
- * one signature digit changed stops the send before the wallet is asked anything. No cheaper layer shows these: the
+ * the enclave's screened S1, and the kit's wallet refuses the same payload a second time. First, the bot's record with
+ * one signature digit changed stops the send with no seal, consent or send in the wallet. No cheaper layer shows these: the
  * bot's real record read by the bundled page, the SDK's iframe transport carrying the screened intent and its answer,
  * the enclave's record checks against a real record, and the recipient's pinned wallet keeping the note. Payer: anvil's
- * dev accounts and the SponsoredFPC. Estimated 3 min, the stack's boot aside.
+ * dev accounts and the SponsoredFPC. Measured 1.0 min on a local stack (22 Dec 2026), the stack's boot aside.
  */
 import { TxHash } from "@aztec-labs/aztec.js/tx"
 import { parseSignedAspLists } from "@pp/bridge-core/asp-record"
@@ -81,10 +81,10 @@ async function serveRecord(page: Page, s: Seeded, text: string): Promise<() => P
 	return () => page.unroute(url)
 }
 
-// Fails if the page cannot read the bot's record under its CSP and CORS, asks the wallet anything for a send under a
-// record the ASP's key did not sign, cannot have the wallet build and seal a screened transfer through the SDK's transport,
-// sends anything the wallet's send-time check refuses, publishes an S1 other than the enclave's screened one for the
-// transfer, sends the consumed payload again, or if the recipient's pinned wallet does not keep the note.
+// Fails if the page cannot read the bot's record under its CSP and CORS, has the wallet seal, approve or send anything
+// under a record the ASP's key did not sign, cannot have the wallet build and seal a screened transfer through the SDK's
+// transport, sends the transfer more than once, publishes an S1 other than the enclave's screened one for the transfer,
+// or if the recipient's pinned wallet does not keep the note.
 test("sends part of a bridged label to the other account under the ASP's signed record, after a record the ASP did not sign stopped it", async ({
 	page,
 	run,
@@ -147,7 +147,7 @@ test("sends part of a bridged label to the other account under the ASP's signed 
 	const unroute = await serveRecord(page, s, withChangedSignature(await latestRecord(s)))
 	await sendFromLabel()
 	await expect(dialog).toHaveAttribute("data-state", "failed", { timeout: WAIT.sent })
-	await expect(dialog).toContainText("did not pass this page's checks for this bridge")
+	await expect(dialog).toContainText("did not pass the checks for this bridge")
 	expect(await asked(), "a record the ASP did not sign reaches no seal, consent or send in the wallet").toEqual(claimedOnly)
 	await unroute()
 	step("refused under a record the ASP did not sign")
@@ -170,7 +170,8 @@ test("sends part of a bridged label to the other account under the ASP's signed 
 	const s1 = await s1In(effect, s.manifest.bridge.token)
 	expect([s1.kind, s1.exitMessageHashes]).toEqual(["screened", []])
 	expect(s1Signer(s1)?.address).toBe((await signerAddress(httpSigner(front, { origin: run.appOrigin }))).toLowerCase())
-	// The wallet sends a sealed spend once: the same payload and S1 again are refused before they reach the node.
+	// The kit's wallet, not the page, refuses the same payload and S1 again before they reach the node: this drives its
+	// test-only `sendAgain`, so it holds whatever the page does. The page's one send is the count above.
 	const once = { sent: (await submitted(frame)).length, sendTx: await walletCalls(frame, "sendTx") }
 	expect(await inWallet(frame, "sendAgain")).toContain("SPEND_SEND_REFUSED")
 	expect({ sent: (await submitted(frame)).length, sendTx: await walletCalls(frame, "sendTx") }).toEqual({

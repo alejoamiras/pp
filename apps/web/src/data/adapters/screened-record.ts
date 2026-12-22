@@ -6,8 +6,10 @@
  * itself; this check only lets the page say why it stops, with nothing sent.
  */
 import type { AspRecordTrust } from "@pp/bridge-core/asp-record"
+import type { ValidityRequestFailure } from "@pp/bridge-core/validity-request"
 import { MAX_ASP_RECORD_BYTES } from "@pp/bridge-core/wallet-schema"
 import type { LabelState } from "@pp/label-paths"
+import type { ValidityRefusal } from "@pp/tee-policy/refusals"
 import { AllowListError, type AspRecordCode, type AspRecordFacts, BridgeFailure } from "../errors"
 import type { CheckedRecord, RecordResult, Timer } from "../ports"
 import { DOWNLOAD_LIMITS, downloadSnapshot } from "./snapshot-download"
@@ -33,17 +35,15 @@ export interface RecordReadDeps {
 	fetch: typeof fetch
 	timer: Timer
 	limits: RecordLimits
-	signal?: AbortSignal
 }
 
 /**
- * The text of the bot's latest record, as served.
+ * The text of the bot's latest record, as served. Nothing ends the download before its waits do.
  * @throws AspRecordRefused `ASP_RECORD_MISSING` for no record (404), a failed or slow download, one over the bound or
- *   not UTF-8; AllowListError `LIST_CANCELLED` when `signal` aborts
+ *   not UTF-8
  */
 export async function latestRecordText(botUrl: string, d: RecordReadDeps): Promise<string> {
-	const text = await downloadSnapshot(latestRecordUrl(botUrl), d).catch((err: unknown) => {
-		if (err instanceof AllowListError && err.code === "LIST_CANCELLED") throw err
+	const text = await downloadSnapshot(latestRecordUrl(botUrl), d).catch(() => {
 		throw new AspRecordRefused("ASP_RECORD_MISSING")
 	})
 	if (text === null) throw new AspRecordRefused("ASP_RECORD_MISSING")
@@ -51,7 +51,7 @@ export async function latestRecordText(botUrl: string, d: RecordReadDeps): Promi
 }
 
 /** The record checks' refusals in the page's words: none of them depends on the record's age. */
-const BY_CHECK: Readonly<Record<string, AspRecordCode>> = {
+const BY_CHECK: Readonly<Partial<Record<ValidityRequestFailure | ValidityRefusal, AspRecordCode>>> = {
 	ASP_RECORD_MALFORMED: "ASP_RECORD_MISSING",
 	ASP_LISTS_MISMATCH: "ASP_RECORD_UNTRUSTED",
 	INPUT_INVALID: "ASP_RECORD_UNTRUSTED",
@@ -86,7 +86,7 @@ export function checkRefusal(
 	atSec: bigint,
 ): AspRecordRefused | undefined {
 	if (check === "S1_ASP_STALE" || check === "ASP_RECORD_MARGIN") return aged(signedAt, trust, atSec)
-	const code = check === undefined || !Object.hasOwn(BY_CHECK, check) ? undefined : BY_CHECK[check]
+	const code = check === undefined || !Object.hasOwn(BY_CHECK, check) ? undefined : BY_CHECK[check as keyof typeof BY_CHECK]
 	return code === undefined ? undefined : new AspRecordRefused(code)
 }
 

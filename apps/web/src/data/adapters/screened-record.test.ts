@@ -2,11 +2,12 @@ import { aspLeaf } from "@pp/bridge-spec"
 import { describe, expect, test } from "vitest"
 import { OTHER_KEY, RECORD, SIGNED_AT, served, signedBeforeTip, TIP, TRUST } from "../../test-utils/asp-record"
 import { virtualTimer } from "../../test-utils/timer"
-import { AllowListError, aspRecordMessageOf, codeOf, failureMessageOf } from "../errors"
+import { MAX_ASP_RECORD_BYTES } from "@pp/bridge-core/wallet-schema"
+import { AllowListError, aspRecordMessageOf, codeOf, failureMessageOf, SPEND_REFUSAL_MESSAGES } from "../errors"
 import { beforeHandoffOutcome } from "../tx"
 import type { AspRecordTrust } from "../stack-types"
 import { checkRecord } from "./record-check"
-import { AspRecordRefused, latestRecordText, recordOutcome, unlistedBy } from "./screened-record"
+import { AspRecordRefused, latestRecordText, RECORD_LIMITS, recordOutcome, unlistedBy } from "./screened-record"
 
 /** The worker's check and the page's words for it, on this thread. */
 const checkedRecord = (text: string, trust: AspRecordTrust, tipSec: bigint, label: bigint) =>
@@ -47,6 +48,7 @@ describe("the ASP record a private send checks first", () => {
 		["a record another key signed", () => served({ key: OTHER_KEY }), { code: "ASP_RECORD_UNTRUSTED" }],
 		["another bridge's record", () => served({ binding: { registry: `0x${"0b".repeat(32)}` } }), { code: "ASP_RECORD_UNTRUSTED" }],
 		["lists that are not the record's", () => served({ pool: [1n, 2n].map(aspLeaf) }), { code: "ASP_RECORD_UNTRUSTED" }],
+		["a record whose root is not its two roots'", () => served({ record: { root: 5n } }), { code: "ASP_RECORD_UNTRUSTED" }],
 		// Rounded apart: a second past the limit reads as a minute past it, never as the limit itself.
 		["one past the page's margin", () => signedBeforeTip(901n), { code: "ASP_RECORD_STALE", ageMin: 16, limitMin: 15 }],
 		["one past the window", () => signedBeforeTip(1500n), { code: "ASP_RECORD_STALE", ageMin: 25, limitMin: 15 }],
@@ -110,18 +112,20 @@ describe("the ASP record a private send checks first", () => {
 		const outcome = beforeHandoffOutcome(refused(check))
 		if (outcome.ok) throw new Error("the record was taken")
 		expect(failureMessageOf(outcome.code, PAGE, outcome.facts)).toBe(
-			"The signed allow list the server sent did not pass this page's checks for this bridge, so it was not used. Nothing was sent. Report this to the bridge's operators.",
+			"The signed allow list the server sent did not pass the checks for this bridge, so it was not used. Nothing was sent. Report this to the bridge's operators.",
 		)
+		// The wallet's and the enclave's refusals of a record the page passed say the same: neither is the page's check.
+		expect(SPEND_REFUSAL_MESSAGES.ASP_RECORD_UNTRUSTED).toBe(failureMessageOf(outcome.code, PAGE, outcome.facts))
 	})
 })
 
 describe("the latest record's download", () => {
 	const LIMITS = { maxBytes: 64, idleMs: 1_000, totalMs: 5_000 }
 	const serving = (res: () => Response): typeof fetch => (async () => res()) as typeof fetch
-	const read = (fetchFn: typeof fetch, signal?: AbortSignal) =>
-		latestRecordText("http://bot", { fetch: fetchFn, timer: virtualTimer(), limits: LIMITS, ...(signal ? { signal } : {}) })
+	const read = (fetchFn: typeof fetch) => latestRecordText("http://bot", { fetch: fetchFn, timer: virtualTimer(), limits: LIMITS })
 
-	// Fails if a missing, failed or oversized answer reaches the checks, or a Cancel reads as a missing record.
+	// Fails if a missing, failed or oversized answer reaches the checks, or if the page's bound on the record is not the
+	// wallet's: the page would refuse records the wallet takes, or pass ones the wallet then refuses.
 	test("reads the body, and says no record for a 404, a failure or one past the bound", async () => {
 		let asked = ""
 		const ok: typeof fetch = (async (url: string) => {
@@ -133,6 +137,6 @@ describe("the latest record's download", () => {
 		expect(asked, "a bot URL with a trailing slash names the same route").toBe("http://bot/v1/records/latest")
 		for (const res of [new Response(null, { status: 404 }), new Response("x", { status: 503 }), new Response("x".repeat(65))])
 			await expect(read(serving(() => res))).rejects.toMatchObject({ code: "ASP_RECORD_MISSING" })
-		await expect(read(ok, AbortSignal.abort())).rejects.toEqual(new AllowListError("LIST_CANCELLED"))
+		expect(RECORD_LIMITS.maxBytes).toBe(MAX_ASP_RECORD_BYTES)
 	})
 })

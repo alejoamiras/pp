@@ -111,6 +111,9 @@ type RigOptions = {
 	posted?: () => Promise<LabelState>
 	/** The posted record's Ethereum block; one past the served record's by default, so the served one is older. */
 	postedL1Block?: bigint
+	/** The posted record's root and prior root; the served record's root and none by default. */
+	postedRoot?: bigint
+	postedPrior?: bigint
 	seal?: (intent: string) => Promise<unknown>
 	/** Runs as the wallet registers a contract. */
 	register?: () => void
@@ -158,7 +161,12 @@ function rig(o: RigOptions = {}) {
 	const tip = async (): Promise<AllowListView> => {
 		const nowSec = tips.length > 1 ? tips.shift() : tips[0]
 		if (nowSec === null || nowSec === undefined) throw new Error("the node did not answer")
-		return { record: { l1Block: o.postedL1Block ?? RECORD.l1Block + 1n } as never, nowSec }
+		const record = {
+			l1Block: o.postedL1Block ?? RECORD.l1Block + 1n,
+			root: o.postedRoot ?? RECORD.root,
+			priorRoot: o.postedPrior ?? 0n,
+		}
+		return { record: record as never, nowSec }
 	}
 	const current = log("tip", tip)
 	const seams: ScreenedSeams = {
@@ -200,7 +208,8 @@ function rig(o: RigOptions = {}) {
 		},
 		seams,
 	)
-	const run = (a = SEND) => transferPrivate(FROM, a, { epoch: 3, handoff: () => {}, live: o.live ?? (() => true) })
+	const handoff = () => void events.push("page-handoff")
+	const run = (a = SEND) => transferPrivate(FROM, a, { epoch: 3, handoff, live: o.live ?? (() => true) })
 	const intents = () => wallet.sealSpendRequest.mock.calls.map(([intent]) => JSON.parse(intent) as Record<string, string>)
 	return { run, forget, events, wallet, intents }
 }
@@ -247,6 +256,7 @@ const STEPS = [
 	"sign",
 	"check",
 	"epoch",
+	"page-handoff",
 	"send",
 ]
 
@@ -268,6 +278,8 @@ describe("the page's private send through the wallet's seal", () => {
 			STEPS.slice(0, 6),
 		],
 		["a record past the page's margin", "ASP_RECORD_STALE", { record: () => new Response(signedBeforeTip(901n)) }, STEPS.slice(0, 6)],
+		["a record whose root the registry does not hold", "ASP_RECORD_UNFIT", { postedRoot: 999n, postedPrior: 998n }, STEPS.slice(0, 6)],
+		["a record whose root the registry holds as its prior", "sent", { postedRoot: 999n, postedPrior: RECORD.root }, STEPS],
 		["notes that cannot pay it in one transaction", "OVER_NOTE_CAP", { notes: [10n] }, STEPS.slice(0, 10)],
 		["an anchor the page's node holds another block at", "RPC_INCONSISTENT", { anchorHash: A32("0f") as Hex }, STEPS.slice(0, 13)],
 	] as [string, string, RigOptions & { to?: string }, readonly string[]][])("%s: %s", async (_, code, o, steps) => {
@@ -382,6 +394,7 @@ describe("the page's private send through the wallet's seal", () => {
 			{ code: "ASP_RECORD_STALE", ageMin: 21, limitMin: 15 },
 		],
 		["the enclave's bad signature", { sign: refusing("S1_ASP_SIGNATURE") }, { code: "ASP_RECORD_UNTRUSTED" }],
+		["the enclave's malformed record", { sign: refusing("S1_ASP_RECORD") }, { code: "ASP_RECORD_UNTRUSTED" }],
 		["the enclave's limit for these notes", { sign: refusing("CAP_REACHED") }, "SIGNER_CAP_REACHED"],
 		["another of the enclave's refusals", { sign: refusing("S1_UNBALANCED") }, "SIGNER_REFUSED"],
 	] as [string, RigOptions, unknown][])("%s", async (_, o, said) => {
@@ -389,7 +402,8 @@ describe("the page's private send through the wallet's seal", () => {
 	})
 
 	// Fails if a drop of the intent while the record downloads lets the attempt ask the wallet to seal, or one after the
-	// signing request lets it be handed to the wallet: the page would send an intent it dropped.
+	// signing request lets it be handed to the wallet or reach the page's own hand-off hook: the page would send an intent
+	// it dropped, or hold the account for a send that never left.
 	test.each([
 		["while the record downloads", "record", STEPS.slice(0, 6)],
 		["after the signing request", "check", STEPS.slice(0, 16)],
@@ -455,6 +469,14 @@ describe("the page's private send through the wallet's seal", () => {
 	test("hands the send's own deadline to the caller", async () => {
 		const unconfirmed = { status: "unconfirmed" as const, txHash: A32("dd") as Hex, expiresAt: 1_700_000_600n }
 		await expect(rig({ send: async () => unconfirmed }).run()).resolves.toEqual(unconfirmed)
+	})
+
+	// Fails if a send handed to the wallet keeps its seed: the next one of the same transfer would reuse it.
+	test("draws a new seed for the next send once one is handed to the wallet", async () => {
+		const r = rig()
+		expect([await outcome(r.run()), await outcome(r.run())]).toEqual(["sent", "sent"])
+		const [first, next] = r.intents().map((i) => i.outputSeed)
+		expect(next).not.toBe(first)
 	})
 
 	// Fails if a repeat of the same transfer draws a new seed, so the wallet builds and seals again, or if the page's drop
