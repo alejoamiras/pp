@@ -272,6 +272,9 @@ function useRegisterRun(session: Session, read: number) {
 	const mutationKey = runKey(session)
 	const run = useMutation({
 		mutationKey,
+		// Starts at once, never on the browser's online flag: a run paused offline would leave Register blocked on a
+		// wallet never asked, then open the wallet by itself once the network returns. Offline, its first read fails.
+		networkMode: "always",
 		mutationFn: (reads: RunReads) =>
 			registerOwner({
 				session: numbered(session, reads, () => client.getQueryData<Read>(stepKey(session))),

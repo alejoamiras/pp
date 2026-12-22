@@ -703,7 +703,11 @@ describe("the pool registration step", () => {
 						const session = await s.sessions.open(a)
 						return {
 							...session,
-							registrationStep: (after) => (script.shift() ?? (() => session.registrationStep(after)))(),
+							// Offline, as in the browser, every read fails; online, the script answers first.
+							registrationStep: (after) =>
+								onlineManager.isOnline()
+									? (script.shift() ?? (() => session.registrationStep(after)))()
+									: Promise.reject(new BridgeFailure("RPC_FAILED")),
 							sendRegistration: async (call, handoff) => {
 								const n = ++net.asked
 								await wallet
@@ -1154,31 +1158,22 @@ describe("the pool registration step", () => {
 		expect(screen.queryByText("Notes by label")).toBeNull()
 	})
 
-	// Fails if a run takes the step's query only once its call starts: clicked offline, the run waits for the network,
-	// and five minutes away from Balances end the query before it is taken. Its refusal then reaches no query, and a
-	// read from before it stands through the failed read after it.
-	test("a run clicked offline answers into the step's query after Balances is left for over five minutes", async () => {
-		const { user, script, answer, net } = scriptedReads()
+	// Fails if a run clicked offline waits for the network: the page then says the wallet has the registration while
+	// nothing asked it, and the network's return opens the wallet with no click.
+	test("a run clicked offline stops at its first read, and the network's return opens no wallet", async () => {
+		const { user, net } = scriptedReads()
 		await clickSignIn(user)
 		await screen.findByTestId("register-step")
 		act(() => onlineManager.setOnline(false))
 		onTestFinished(() => onlineManager.setOnline(true))
 		await user.click(registerButton())
-		await user.click(screen.getByRole("button", { name: "Exits" }))
-		timePasses()
+		const stop = await screen.findByTestId("register-failed")
+		expect([stop.dataset.code, stop.textContent]).toEqual(["RPC_FAILED", messageOf("RPC_FAILED")])
+		expect(step().queryByText("Your Ethereum wallet has the registration.")).toBeNull()
 		act(() => onlineManager.setOnline(true))
-		await waitFor(() => expect(net.asked).toBe(1))
-		// Back before the run settles, a read answers registered.
-		script.push(async () => ({ status: "registered" }))
-		await user.click(screen.getByRole("button", { name: "Balances" }))
-		await screen.findByText("Notes by label")
-		const fail = () => Promise.reject(new BridgeFailure("RPC_FAILED"))
-		// Once the resumed run is done, TanStack's reconnect reads the step too: it, the refresh and its retry all fail.
-		script.push(() => Promise.reject(new BridgeFailure("KEYS_REGISTERED_ELSEWHERE")), fail, fail, fail)
-		answer()
-		await screen.findByText(/^Reading your registration again failed\./, {}, { timeout: READ_RETRY_WAIT })
-		screen.getByText(REFUSED)
-		expect(screen.queryByText("Notes by label")).toBeNull()
+		await waitFor(() => expect(registerButton().disabled).toBe(false))
+		await settled()
+		expect(net.asked).toBe(0)
 	})
 
 	// Fails if the step's query outlives Balances when no run is out: back after five minutes, the page shows its

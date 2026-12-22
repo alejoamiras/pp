@@ -28,7 +28,7 @@ export interface Failure {
 	l1TxHash?: Hash
 	/** The stop came while following a bridge already sent: it offers no send, and its code names only the cause. */
 	afterSend?: true
-	/** An earlier unconfirmed attempt's own amount and Aztec account: what may already be out, and what Send again repeats. */
+	/** The stop's attempt, which may be out, by amount and Aztec account: Check again looks there; Send again, if offered, repeats it. */
 	intent?: { amount: bigint; recipient: AztecAddress }
 }
 
