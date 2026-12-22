@@ -3,9 +3,10 @@
  * it. A re-split of the outputs and exit parts that keeps every label's total is signed, with the body an independent
  * derivation gives; any amount off, or part moved to another label, is refused with the conservation or range code; any
  * change to what a spend claims of its creating transaction is refused; and a single change anywhere else is refused
- * unless `ACCEPTED` lists its field for that request kind. A sweep makes fixed changes to every leaf of every
- * recording in the slow run, and to a twentieth of them on a pull request. A refusal is the policy's own error with a
- * listed code, or the codec's refusal to parse.
+ * unless `ACCEPTED` allows its field for that request kind. A sweep makes fixed changes to every leaf of every
+ * recording in the slow run; on a pull request, to each own field once per request kind and anchor binding, and to a
+ * fiftieth of each recording's witness and hint leaves. A refusal is the policy's own error with a listed code, or the
+ * codec's refusal to parse.
  *
  * Limits: changes are made one leaf at a time (the re-splits apart), so a change that needs two coupled leaves, such
  * as a header and the witness that proves it, is never tried; and only the request shapes the recordings have are.
@@ -34,11 +35,58 @@ import { DECIMAL, HEX, type Leaf, leaves, nameOf, slotOf } from "./wire"
 type Hex = `0x${string}`
 type Kind = ValidityRequestV1["kind"] | "settle"
 
+type Wire = Record<string, unknown>
+
+/** One field a single change may leave signed, for the request kinds it names and, where `when` says, only then. */
+type Entry = {
+	field: RegExp
+	kinds: readonly Kind[]
+	digest: "recorded" | "new"
+	why: string
+	/** Whether the change to `value` is allowed on the recording `wire`; every change when absent. */
+	when?: (wire: Wire, value: unknown) => boolean
+}
+
+/** Whether a spend's creating transaction is in the anchor block itself, which then binds every anchor field. */
+const spendAtAnchor = (w: Wire) =>
+	((w.spends ?? []) as { creation: { tx: { anchorRelation: { kind: string } } } }[]).some(
+		(s) => s.creation.tx.anchorRelation.kind === "txBlockIsAnchor",
+	)
+
+/** Whether `value`, as the anchor's time, keeps the screened request's ASP record signed within its window before it. */
+function inAspWindow(w: Wire, value: unknown): boolean {
+	const asp = w.asp as { liveness: { signedAt: string } }
+	const proof = w.proof as { aspRegistryPreimage: { constructorArgs: string[] } }
+	try {
+		const t = BigInt(value as string)
+		const signedAt = BigInt(asp.liveness.signedAt)
+		return signedAt <= t && t - signedAt <= BigInt(proof.aspRegistryPreimage.constructorArgs[4]!)
+	} catch {
+		return false
+	}
+}
+
+const freeAnchor = (w: Wire) => !spendAtAnchor(w)
+const BOUND_ANCHOR = "S1 binds the anchor's hash, which S2 and every later spend prove into an archive L1 holds"
+
+/** An anchor header field no check reads: free on a claims request, and on a screened one whose spends are older. */
+const anchorField = (path: string): Entry[] => [
+	{ field: new RegExp(`^anchor\\.${path.replaceAll(".", "\\.")}$`), kinds: ["claims"], digest: "new", why: BOUND_ANCHOR },
+	{
+		field: new RegExp(`^anchor\\.${path.replaceAll(".", "\\.")}$`),
+		kinds: ["screened"],
+		digest: "new",
+		why: `${BOUND_ANCHOR}; refused where a spend's creating block is the anchor`,
+		when: freeAnchor,
+	},
+]
+
 /**
- * Every field a single change may leave signed, per request kind. Each is signed with a digest an independent
- * derivation from the changed request gives: the recorded one where `digest` says so, a new one otherwise.
+ * Every field a single change may leave signed, one entry per field and request kind. Each is signed with a digest an
+ * independent derivation from the changed request gives: the recorded one where `digest` says so, a new one
+ * otherwise. The anchor's L1→L2 root is never here: the link and every claim are proven in it.
  */
-const ACCEPTED: readonly { field: RegExp; kinds: readonly Kind[]; digest: "recorded" | "new"; why: string }[] = [
+const ACCEPTED: readonly Entry[] = [
 	{
 		field: /^checkpointNumber$/,
 		kinds: ["settle"],
@@ -70,16 +118,57 @@ const ACCEPTED: readonly { field: RegExp; kinds: readonly Kind[]; digest: "recor
 		why: "the payee is the client's and its exit's message hash carries it; zero and the portal are refused",
 	},
 	{
-		field: /^anchor\./,
-		kinds: ["claims", "screened"],
-		digest: "new",
-		why: "S1 binds the anchor's hash, which S2 and every later spend prove into an archive L1 holds",
-	},
-	{
-		field: /^core\.(teeRegistry|teeL2Recipient)$/,
+		field: /^core\.teeRegistry$/,
 		kinds: ["claims"],
 		digest: "new",
-		why: "S1 binds the link hash, which S2 and every later spend hold to a core that proves the signer's registration",
+		why: "S1 binds the link hash; S2 and every later spend hold it to a core whose registry proves the signer's registration",
+	},
+	{
+		field: /^core\.teeL2Recipient$/,
+		kinds: ["claims"],
+		digest: "new",
+		why: "S1 binds the link hash; S2 and every later spend hold it to a core whose recipient proves the signer's registration",
+	},
+	...[
+		"globalVariables.blockNumber",
+		"globalVariables.chainId",
+		"globalVariables.coinbase",
+		"globalVariables.feeRecipient",
+		"globalVariables.gasFees.feePerDaGas",
+		"globalVariables.gasFees.feePerL2Gas",
+		"globalVariables.slotNumber",
+		"globalVariables.version",
+		"lastArchive.nextAvailableLeafIndex",
+		"spongeBlobHash",
+		"state.l1ToL2MessageTree.nextAvailableLeafIndex",
+		"state.partial.noteHashTree.root",
+		"state.partial.noteHashTree.nextAvailableLeafIndex",
+		"state.partial.nullifierTree.root",
+		"state.partial.nullifierTree.nextAvailableLeafIndex",
+		"state.partial.publicDataTree.root",
+		"state.partial.publicDataTree.nextAvailableLeafIndex",
+		"totalFees",
+		"totalManaUsed",
+		"txEffectsTreeRoot",
+	].flatMap(anchorField),
+	{
+		field: /^anchor\.lastArchive\.root$/,
+		kinds: ["claims"],
+		digest: "new",
+		why: `${BOUND_ANCHOR}; a claims request has no spend proven in its archive`,
+	},
+	{
+		field: /^anchor\.globalVariables\.timestamp$/,
+		kinds: ["claims"],
+		digest: "new",
+		why: `${BOUND_ANCHOR}; no claims check reads the anchor's time`,
+	},
+	{
+		field: /^anchor\.globalVariables\.timestamp$/,
+		kinds: ["screened"],
+		digest: "new",
+		why: `${BOUND_ANCHOR}; only inside the ASP record's window, and not where a spend's creating block is the anchor`,
+		when: (w, v) => freeAnchor(w) && inAspWindow(w, v),
 	},
 ]
 
@@ -88,12 +177,12 @@ const VALIDITY_CODES = new Set<string>(VALIDITY_REFUSALS)
 const SETTLE_CODES = new Set<string>(SETTLE_REFUSALS)
 const SPEND_CODES = new Set<string>(["unparsed", ...SPEND_REFUSALS])
 /** The names a `kind` leaf takes anywhere in a request. */
-const NAMES = ["claims", "screened", "ragequit", "txIsInAnchorBlock", "txBlockIsAncestorOfAnchor", "masterNhk"]
+const NAMES = ["claims", "screened", "ragequit", "txBlockIsAnchor", "txBlockIsAncestorOfAnchor", "masterNhk"]
 
 type Recorded = {
 	name: string
 	kind: Kind
-	wire: unknown
+	wire: Wire
 	digest: Hex
 	body?: ValidityBodyV1
 	leaves: Leaf[]
@@ -278,40 +367,62 @@ const singleChange = (r: Recorded) =>
 		.chain((shape) => fc.constantFrom(...shape))
 		.chain((leaf) => changeOf(slotOf(r.wire, leaf.path).value, leaf).map((value) => ({ leaf, value })))
 
-const allowed = (kind: Kind, field: string) => ACCEPTED.find((a) => a.kinds.includes(kind) && a.field.test(field))
+/** The entry that allows setting `field` of `r` to `value`, if one does. */
+const allowed = (r: Recorded, field: string, value: unknown) =>
+	ACCEPTED.find((a) => a.kinds.includes(r.kind) && a.field.test(field) && (a.when?.(r.wire, value) ?? true))
 
-/** Holds a signed single change to its allow-list entry and to the digest the derivation gives. */
-async function holdSigned(r: Recorded, field: string, v: Exclude<Verdict, { refused: string }>): Promise<void> {
-	const entry = allowed(r.kind, field)
-	expect(entry, `${r.name}: ${field} is signed, and ACCEPTED lists no such field for a ${r.kind} request`).toBeDefined()
-	expect(v.signed, `${r.name}: ${field}'s digest is the derivation's`).toBe(await derivedDigest(v, r))
-	if (entry!.digest === "recorded") expect(v.signed, `${r.name}: ${field} leaves the digest`).toBe(r.digest)
-	else expect(v.signed, `${r.name}: ${field} changes the digest`).not.toBe(r.digest)
+/** What is wrong with a signed single change, if anything: no entry allows it, or its digest is not the one it must be. */
+async function problemOf(r: Recorded, leaf: Leaf, value: unknown, v: Exclude<Verdict, { refused: string }>): Promise<string | undefined> {
+	const field = nameOf(leaf)
+	const entry = allowed(r, field, value)
+	if (!entry) return `${r.name}: ${field} is signed, and ACCEPTED allows no such change for a ${r.kind} request`
+	if (v.signed !== (await derivedDigest(v, r))) return `${r.name}: ${field}'s digest is not the derivation's`
+	if ((v.signed === r.digest) !== (entry.digest === "recorded")) return `${r.name}: ${field}'s digest is not the ${entry.digest} one`
+	return undefined
 }
 
-/** Whether a nudge to some leaf `field` names, in one of `recs`, is signed; the first one signed is held to its entry. */
-async function signsSome(recs: readonly Recorded[], field: RegExp): Promise<boolean> {
+async function holdSigned(r: Recorded, leaf: Leaf, value: unknown, v: Exclude<Verdict, { refused: string }>): Promise<void> {
+	expect(await problemOf(r, leaf, value, v)).toBeUndefined()
+}
+
+/** Whether a nudge `entry` allows, to a leaf it names in one of `recs`, is signed; the first one signed is held to it. */
+async function signsSome(recs: readonly Recorded[], entry: Entry): Promise<boolean> {
 	for (const r of recs) {
-		for (const leaf of r.leaves.filter((l) => field.test(nameOf(l)))) {
-			const v = await verdict(r.kind, changed(r.wire, [{ leaf, value: nudge(slotOf(r.wire, leaf.path).value, leaf) }]))
+		for (const leaf of r.leaves.filter((l) => entry.field.test(nameOf(l)))) {
+			const value = nudge(slotOf(r.wire, leaf.path).value, leaf)
+			if (entry.when && !entry.when(r.wire, value)) continue
+			const v = await verdict(r.kind, changed(r.wire, [{ leaf, value }]))
 			if ("refused" in v) continue
-			await holdSigned(r, nameOf(leaf), v)
+			await holdSigned(r, leaf, value, v)
 			return true
 		}
 	}
 	return false
 }
 
-/** Makes each fixed change to each leaf of `r` that `take` picks by index, holding whatever is signed to `ACCEPTED`. */
-async function sweepLeaves(r: Recorded, take: (i: number) => boolean): Promise<void> {
+/** Makes each fixed change to each leaf of `r` that `take` picks; returns every signed one `ACCEPTED` does not allow. */
+async function sweepLeaves(r: Recorded, take: (leaf: Leaf, i: number) => boolean): Promise<string[]> {
+	const problems = new Set<string>()
 	for (const [i, leaf] of r.leaves.entries()) {
-		if (!take(i)) continue
+		if (!take(leaf, i)) continue
 		for (const value of fixedChanges(slotOf(r.wire, leaf.path).value, leaf)) {
 			const v = await verdict(r.kind, changed(r.wire, [{ leaf, value }]))
-			if (!("refused" in v)) await holdSigned(r, nameOf(leaf), v)
+			const problem = "refused" in v ? undefined : await problemOf(r, leaf, value, v)
+			if (problem) problems.add(problem)
 		}
 	}
+	return [...problems]
 }
+
+/** A request's own fields, as against its witnesses and hints: a pull request sweeps every one of them. */
+const OWN: Record<"validity" | "settle", ReadonlySet<string>> = {
+	validity: new Set(["core", "kind", "anchor", "outputs", "exits"]),
+	settle: new Set(["core", "checkpointNumber", "archiveRoot", "indexInTx"]),
+}
+const ownField = (r: Recorded, leaf: Leaf) => OWN[r.kind === "settle" ? "settle" : "validity"].has(String(leaf.path[0]))
+
+/** The slow run's `FC_RUNS_SCALE`, which `propertyParams` also reads: 1 on a pull request. */
+const SCALE = Number(process.env.FC_RUNS_SCALE || "1")
 
 // --- outputs and exit parts -----------------------------------------------------------------------------------------
 
@@ -402,18 +513,20 @@ const SPEND_PARTS: Record<string, (rest: string) => boolean> = {
 	amount: (r) => r === "value",
 	label: (r) => r === "label",
 	randomness: (r) => r === "randomness",
-	owner: (r) => r.startsWith("owner."),
+	owner: (r) => r === "owner",
+	binder: (r) => r.startsWith("binder."),
 	position: (r) => r.endsWith("leafIndex") || r.endsWith("#0"),
 	sibling: (r) => /(siblingPath\.\d+|#[1-9]\d*)$/.test(r),
 	effect: (r) => r.startsWith("creation.tx.txEffectsHints.txEffect."),
 	header: (r) => /creation\..*(header|txBlockHeader|anchorRelation\.kind)/i.test(r) && !r.endsWith("#0"),
 }
 
+const spendLeaves = (r: Recorded) => r.leaves.filter((l) => l.path[0] === "spends")
+const restOf = (l: Leaf) => nameOf(l).replace(/^spends\.\d+\./, "")
+
 function spendParts(r: Recorded): Leaf[][] {
-	const under = r.leaves.filter((l) => l.path[0] === "spends")
-	const rest = (l: Leaf) => nameOf(l).replace(/^spends\.\d+\./, "")
 	return Object.values(SPEND_PARTS)
-		.map((is) => under.filter((l) => is(rest(l))))
+		.map((is) => spendLeaves(r).filter((l) => is(restOf(l))))
 		.filter((g) => g.length > 0)
 }
 
@@ -442,10 +555,11 @@ describe("the policy on its recordings", () => {
 				shapes: shapesOf(all),
 			})
 		}
-	})
+	}, 60_000)
 	const of = (kinds: readonly Kind[]) => recs.filter((r) => kinds.includes(r.kind))
 
-	it("derives every recording's signed digest, and each settled S1's is the one its transaction published", async () => {
+	// The required nullifiers are the recorded body's; the published S1s below check them for the five settled recordings.
+	it("derives every recording's signed digest from its request, nullifiers apart, and each settled S1 is the one its transaction published", async () => {
 		for (const r of recs) {
 			const v = await verdict(r.kind, r.wire)
 			expect(await derivedDigest(v as Exclude<Verdict, { refused: string }>, r), r.name).toBe(r.digest)
@@ -458,14 +572,29 @@ describe("the policy on its recordings", () => {
 		}
 	})
 
-	it("signs a change to each field ACCEPTED lists, for each kind it names, so the list cannot go stale", async () => {
+	it("signs a change to each field ACCEPTED allows, for each kind it names, so no entry goes stale", async () => {
 		for (const entry of ACCEPTED)
 			for (const kind of entry.kinds)
-				expect(await signsSome(of([kind]), entry.field), `a ${kind} request signs a change to ${entry.field}`).toBe(true)
-	}, 120_000)
+				expect(await signsSome(of([kind]), entry), `a ${kind} request signs a change to ${entry.field}`).toBe(true)
+	}, 180_000)
+
+	it("splits every leaf under a spend into the parts the spend test draws from, none of them empty", () => {
+		const spending = of(["screened", "ragequit"])
+		for (const r of spending)
+			for (const l of spendLeaves(r))
+				expect(
+					Object.values(SPEND_PARTS).some((is) => is(restOf(l))),
+					`${r.name}: ${nameOf(l)} is in a part`,
+				).toBe(true)
+		for (const [part, is] of Object.entries(SPEND_PARTS))
+			expect(
+				spending.some((r) => spendLeaves(r).some((l) => is(restOf(l)))),
+				`${part} has leaves`,
+			).toBe(true)
+	})
 
 	const keeps = "signs every re-split that keeps each label's total, with the derivation's digest"
-	const keepRuns = propertyParams(import.meta.url, keeps, 100, 20_000)
+	const keepRuns = propertyParams(import.meta.url, keeps, 100, 60_000)
 	it(
 		keeps,
 		async () => {
@@ -484,10 +613,17 @@ describe("the policy on its recordings", () => {
 	)
 
 	const off = "refuses a re-split with any amount off or any part moved, with the conservation or range code"
-	const offRuns = propertyParams(import.meta.url, off, 150, 20_000)
+	const offRuns = propertyParams(import.meta.url, off, 150, 60_000)
 	it(
 		off,
 		async () => {
+			// An exit's parts may each be in range while their sum, which the message carries, is not.
+			const pair = recs.find((r) => r.name === "s1-exit-private-pair")!
+			const flows = flowsOf(pair.wire)
+			const at = flows.findIndex((f) => f.exit === 0)
+			expect(expectedOff(flows, { at, value: U128 })).toBe("S1_VALUE_RANGE")
+			const over = flows.map((f, i) => (i === at ? { ...f, value: U128 } : f))
+			expect(await verdict(pair.kind, withFlows(pair.wire, over))).toEqual({ refused: "S1_VALUE_RANGE" })
 			const arb = fc
 				.constantFrom(...of(["screened", "ragequit"]))
 				.chain((r) => resplit(r.wire).chain((flows) => offOf(flows).map((o) => ({ r, flows, o }))))
@@ -504,7 +640,7 @@ describe("the policy on its recordings", () => {
 	)
 
 	const spend = "refuses any change to what a spend claims of its creating transaction, at the spend's own checks"
-	const spendRuns = propertyParams(import.meta.url, spend, 150, 20_000)
+	const spendRuns = propertyParams(import.meta.url, spend, 150, 60_000)
 	it(
 		spend,
 		async () => {
@@ -527,8 +663,8 @@ describe("the policy on its recordings", () => {
 		spendRuns.testTimeout,
 	)
 
-	const single = "refuses any single change unless ACCEPTED lists its field, and signs a listed one with the derivation's digest"
-	const singleRuns = propertyParams(import.meta.url, single, 300, 30_000)
+	const single = "refuses any single change ACCEPTED does not allow; an allowed one that is signed carries the derivation's digest"
+	const singleRuns = propertyParams(import.meta.url, single, 300, 90_000)
 	it(
 		single,
 		async () => {
@@ -536,7 +672,7 @@ describe("the policy on its recordings", () => {
 			await fc.assert(
 				fc.asyncProperty(arb, async ({ r, leaf, value }) => {
 					const v = await verdict(r.kind, changed(r.wire, [{ leaf, value }]))
-					if (!("refused" in v)) await holdSigned(r, nameOf(leaf), v)
+					if (!("refused" in v)) await holdSigned(r, leaf, value, v)
 				}),
 				singleRuns.fc,
 			)
@@ -544,27 +680,45 @@ describe("the policy on its recordings", () => {
 		singleRuns.testTimeout,
 	)
 
-	const sweep = "refuses every fixed change to every leaf ACCEPTED does not list, a twentieth of the leaves on a pull request"
-	const sweepRuns = propertyParams(import.meta.url, sweep, 1, 30_000)
+	// A pull request sweeps each own field on the first recording of its kind and anchor binding that has it, and every
+	// fiftieth witness or hint leaf from an offset of each recording's own; the slow run's tenfold scale sweeps every leaf.
+	const stride = SCALE >= 10 ? 1 : 50
 	it(
-		sweep,
+		"refuses every fixed change ACCEPTED does not allow, to the request's own fields and its witnesses and hints",
 		async () => {
-			// One run on a pull request takes every twentieth leaf; the slow run's tenfold scale takes them all.
-			const stride = sweepRuns.fc.numRuns >= 10 ? 1 : 20
-			const offset = Math.abs(sweepRuns.fc.seed) % stride
-			for (const r of recs) await sweepLeaves(r, (i) => (i + offset) % stride === 0)
+			const problems: string[] = []
+			const seen = new Set<string>()
+			const firstOwn = (r: Recorded, leaf: Leaf) => {
+				const key = `${r.kind} ${spendAtAnchor(r.wire)} ${nameOf(leaf)}`
+				if (seen.has(key)) return false
+				seen.add(key)
+				return true
+			}
+			for (const [k, r] of recs.entries())
+				problems.push(
+					...(await sweepLeaves(
+						r,
+						(leaf, i) => stride === 1 || (ownField(r, leaf) ? firstOwn(r, leaf) : (i + k) % stride === 0),
+					)),
+				)
+			expect(problems).toEqual([])
 		},
-		sweepRuns.testTimeout * 20,
+		(stride === 1 ? 30 : 5) * 60_000,
 	)
 
-	const many = "answers up to four changes at once with a signature or its own coded refusal, never another error"
-	const manyRuns = propertyParams(import.meta.url, many, 100, 15_000)
+	const many =
+		"answers two to four changes at once with a signature, the codec's refusal or the policy's own coded one, never another error"
+	const manyRuns = propertyParams(import.meta.url, many, 100, 60_000)
 	it(
 		many,
 		async () => {
 			const arb = fc
 				.constantFrom(...recs)
-				.chain((r) => fc.array(singleChange(r), { minLength: 2, maxLength: 4 }).map((edits) => ({ r, edits })))
+				.chain((r) =>
+					fc
+						.uniqueArray(singleChange(r), { minLength: 2, maxLength: 4, selector: (c) => nameOf(c.leaf) })
+						.map((edits) => ({ r, edits })),
+				)
 			await fc.assert(
 				fc.asyncProperty(arb, async ({ r, edits }) => {
 					await verdict(r.kind, changed(r.wire, edits))

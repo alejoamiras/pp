@@ -331,7 +331,7 @@ export const SUITES: Suite[] = [
 	}),
 	// The policy's per-label conservation, its settle check's exit multiset and field binding, its validity check's
 	// refusals near a real request, and its answers to changes of the committed recordings, at ten times their
-	// pull-request runs, the recordings' sweep over every leaf; about four minutes locally.
+	// pull-request runs, the recordings' sweep over every leaf; about six minutes on a loaded host.
 	boundedSuite({
 		name: "tee-policy-properties",
 		cwd: "packages/tee-policy",
@@ -344,8 +344,8 @@ export const SUITES: Suite[] = [
 			"src/validity.property.test.ts",
 			"fixtures/recordings.property.test.ts",
 		],
-		minutes: 12,
-		expected: 22,
+		minutes: 20,
+		expected: 23,
 		env: { FC_RUNS_SCALE: "10" },
 	}),
 	// packages/sepolia-fork owns the cases: the bridge's L1 side against the live Sepolia pool and Aztec
@@ -524,8 +524,9 @@ export interface Job {
 export const JOBS: Job[] = [
 	{ name: "long-idle", minutes: 50, suites: ["local-stack-long-idle"] },
 	{ name: "pause-rehearsal", minutes: 45, suites: ["testnet-pause-rehearsal"] },
-	// Four cases in about 6 minutes on a fast host, and its stack's boot in about 2.
-	{ name: "policy-recordings", minutes: 25, suites: ["policy-recordings"] },
+	// The policy's properties first, with no tool, so a change that reaches only them boots no stack: their 20-minute
+	// bound, then 25 for the four record cases, about 6 minutes on a fast host, and their stack's boot, about 2.
+	{ name: "policy-recordings", minutes: 45, suites: ["tee-policy-properties", "policy-recordings"] },
 	// 161 s on a 188-core host after a 30 s L1 build.
 	{ name: "tee-rehearsal", minutes: 20, suites: ["testnet-tee-rehearsal"] },
 	{ name: "stack-rehearsal", minutes: 45, suites: ["testnet-stack-rehearsal"] },
@@ -537,10 +538,10 @@ export const JOBS: Job[] = [
 	{ name: "enclave-reproducible", minutes: 20, suites: ["enclave-reproducible"] },
 	{
 		name: "short-suites",
-		// 63 minutes for the bounded suites' bounds, 33 for sepolia-fork's own deadline, and 11 for what has no bound:
+		// 59 minutes for the bounded suites' bounds, 33 for sepolia-fork's own deadline, and 11 for what has no bound:
 		// bridge-l1-fuzz-invariant (449 s at most, measured) and the two suites' L1 builds (sepolia-fork's 46 s), with a
-		// quarter in hand. At their measured times all thirteen take about 40.
-		minutes: 107,
+		// quarter in hand. At their measured times all twelve take about 40.
+		minutes: 103,
 		suites: [
 			"bridge-l1-fuzz-invariant",
 			"label-paths-properties",
@@ -550,7 +551,6 @@ export const JOBS: Job[] = [
 			"asp-bot-properties",
 			"web-properties",
 			"testnet-properties",
-			"tee-policy-properties",
 			"sepolia-fork",
 			"testnet-fork-rehearsal",
 			"testnet-send-faults-rehearsal",
