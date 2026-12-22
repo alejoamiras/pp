@@ -1,13 +1,15 @@
 /**
  * `bun run nightly`: suites too slow for a pull request's required checks. `.github/workflows/nightly.yml`
  * runs this file from the ref it tests, main unless a dispatch names another or a pull request into the
- * integration branch brings its head, as the `JOBS` that file plans, so a branch's new deep suite runs in a
+ * integration branch brings its head, as the `JOBS` and `ADVISORY_JOBS` that file plans, so a branch's new deep suite runs in a
  * dispatch of that branch before it lands. A pull request runs only the suites its changes reach. Every suite must pass at
  * least one test: a filter that matches nothing exits 0 and would read as green.
  *
  *   bun run nightly [suite...]   every suite, or only the named ones
  *   bun scripts/nightly.ts --counts   each listed suite's count against its `expected`, running no suite
- *   bun scripts/nightly.ts --plan [suite...]   the workflow's job matrix for those suites, as `matrix=<json>`
+ *   bun scripts/nightly.ts --plan [suite...]   the workflow's two job matrices for those suites, as `matrix=<json>`
+ *                                              (`JOBS`) and `advisory=<json>` (`ADVISORY_JOBS`), each with its
+ *                                              number of legs (`legs=`, `advisory_legs=`)
  */
 import { spawn, spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
@@ -147,48 +149,32 @@ export const expectedPassed =
 type StepsField = "asp" | "cases" | "outcome" | "steps"
 
 /**
- * Sums the steps of the `rehearsed` lines that testnet's `rehearse` prints as parts pass, one line per
- * part in `parts`' order: the length of each line's array field (pool1 keeps its steps in `asp`, pause
- * its cases in `cases`, tee its outcome lines in `outcome`, the others in `steps`). Any other number of lines, a line of another part or in
- * another place, one without that array or one that does not parse counts 0.
+ * Counts the steps of the one `rehearsed` line that testnet's `rehearse` prints when `part` passes: the length of
+ * its array `field` (pool1 keeps its steps in `asp`, pause its cases in `cases`, tee its outcome lines in `outcome`,
+ * the others in `steps`). No such line or more than one, a line of another part, one without that array or one that
+ * does not parse counts 0.
  */
-export const rehearsedSequence =
-	(parts: readonly (readonly [part: string, field: StepsField])[]) =>
+export const rehearsedSteps =
+	(part: string, field: StepsField) =>
 	(output: string): number => {
 		const lines = Bun.stripANSI(output)
 			.split("\n")
 			.filter((l) => l.startsWith('{"event":"rehearsed",'))
-		if (lines.length !== parts.length) return 0
-		let n = 0
-		for (const [i, [part, field]] of parts.entries()) {
-			try {
-				const r = JSON.parse(lines[i] as string) as Record<string, unknown>
-				const steps = r[field]
-				if (r.part !== part || !Array.isArray(steps)) return 0
-				n += steps.length
-			} catch {
-				return 0
-			}
+		if (lines.length !== 1) return 0
+		try {
+			const r = JSON.parse(lines[0] as string) as Record<string, unknown>
+			const steps = r[field]
+			return r.part === part && Array.isArray(steps) ? steps.length : 0
+		} catch {
+			return 0
 		}
-		return n
 	}
-
-/** {@link rehearsedSequence} for a suite that runs one part. */
-export const rehearsedSteps = (part: string, field: StepsField) => rehearsedSequence([[part, field]])
 
 /** Reads `rehearse <part> --list`'s one line. */
 export const rehearseListed =
 	(part: string) =>
 	(stdout: string): number =>
 		Number(new RegExp(`^rehearse ${part}: (\\d+) steps listed$`, "m").exec(stdout)?.[1] ?? 0)
-
-/** Sums each part's `--list` line; a part without its line counts the whole listing 0. */
-export const rehearseListedAll =
-	(parts: readonly string[]) =>
-	(stdout: string): number => {
-		const counts = parts.map((part) => rehearseListed(part)(stdout))
-		return counts.includes(0) ? 0 : counts.reduce((a, b) => a + b, 0)
-	}
 
 /**
  * A public Sepolia gateway that needs no key and serves state at every age. Committed on purpose: it is
@@ -219,8 +205,51 @@ mkdir -p "$root"
 out=$(mktemp -d "$root/enclave.XXXXXX")
 bash scripts/enclave/build-enclave.sh --check "$out"`
 
-/** The parts the stack rehearsal suite runs, in order, on one stack. */
-const ON_STACK_PARTS = ["stack", "canary-failures"] as const
+/** A rehearsal part on a stack bridge-core's with-stack boots for it, after the L1 build the stack deploys the bridge from. */
+function rehearsalOnStack({ name, part, expected }: { name: string; part: string; expected: number }): Suite {
+	return {
+		name,
+		tools: ["aztec", "foundry", "pool"],
+		prepare: [...L1_BUILD],
+		cwd: "packages/testnet",
+		command: ["bun", "run", "rehearse", part],
+		passed: rehearsedSteps(part, "steps"),
+		expected,
+		list: { argv: ["bun", "scripts/rehearse.ts", part, "--list"], count: rehearseListed(part) },
+	}
+}
+
+/** A part of the pause rehearsal: its cases at once, on bare anvils, after the committed L1 build. */
+function pauseRehearsal({ name, part, expected }: { name: string; part: string; expected: number }): Suite {
+	return {
+		name,
+		tools: ["foundry"],
+		prepare: [...L1_BUILD],
+		cwd: "packages/testnet",
+		command: ["bun", "run", "rehearse", part],
+		passed: rehearsedSteps(part, "cases"),
+		expected,
+	}
+}
+
+/**
+ * The labelled-token network suite's files in two sets, with each set's test count; together they hold every file
+ * under packages/labelled-token/test/net exactly once, which nightly.test.ts checks against the directory.
+ */
+export const LABELLED_TOKEN_NET_SHARDS: Record<string, { files: string[]; expected: number }> = {
+	"labelled-token-net-a": { files: ["test/net/batch.test.ts", "test/net/move.test.ts", "test/net/request.test.ts"], expected: 14 },
+	"labelled-token-net-b": {
+		files: [
+			"test/net/births.test.ts",
+			"test/net/change.test.ts",
+			"test/net/hold.test.ts",
+			"test/net/phase.test.ts",
+			"test/net/recovery.test.ts",
+			"test/net/validity.test.ts",
+		],
+		expected: 18,
+	},
+}
 
 export const SUITES: Suite[] = [
 	// contracts/bridge/evm owns the script and the Foundry `nightly` profile it runs; the libraries and
@@ -417,25 +446,28 @@ export const SUITES: Suite[] = [
 		passed: expectedPassed("real-wallet", REAL_WALLET_TESTS),
 		expected: REAL_WALLET_TESTS,
 	},
-	// packages/testnet owns the parts: `stack` (deploy, verify, the bot and its restart, open, a canary
-	// with real proofs, pause, sender-pays from an L2 deployer at 0, a Fee Juice top-up of the L2 deployer and its rerun, births
-	// on a stub token read back by the watch) then `canary-failures` (its four failure paths), on one stack that
-	// bridge-core's with-stack boots, stops and checks for residue. Sandbox keys only. Not bounded here:
-	// the stack is a set of detached groups. The stack deploys the bridge from its L1 build, which the
-	// workflow does not make.
-	{
+	// packages/testnet owns the part `stack`: deploy, verify, the bot and its restart, open, a canary with real proofs,
+	// pause, sender-pays from an L2 deployer at 0, a Fee Juice top-up of the L2 deployer and its rerun, births on a stub
+	// token read back by the watch; on a stack that bridge-core's with-stack boots, stops and checks for residue. Sandbox
+	// keys only. Not bounded here: the stack is a set of detached groups. The stack deploys the bridge from its L1 build,
+	// which the workflow does not make.
+	rehearsalOnStack({
 		name: "testnet-stack-rehearsal",
-		tools: ["aztec", "foundry", "pool"],
-		prepare: [...L1_BUILD],
-		cwd: "packages/testnet",
-		command: ["bun", "run", "rehearse", ...ON_STACK_PARTS],
-		passed: rehearsedSequence(ON_STACK_PARTS.map((part) => [part, "steps"] as const)),
-		expected: 30,
-		list: {
-			argv: ["bash", "-c", ON_STACK_PARTS.map((part) => `bun scripts/rehearse.ts ${part} --list`).join(" && ")],
-			count: rehearseListedAll(ON_STACK_PARTS),
-		},
-	},
+		part: "stack",
+		expected: 22,
+	}),
+	// The parts `canary-failures-a` and `-b`: part `canary-failures`'s five failure paths in two parts, each with its own
+	// deploy, open, bot and stand-in on a stack of its own, as above.
+	rehearsalOnStack({
+		name: "testnet-canary-failures-a",
+		part: "canary-failures-a",
+		expected: 6,
+	}),
+	rehearsalOnStack({
+		name: "testnet-canary-failures-b",
+		part: "canary-failures-b",
+		expected: 5,
+	}),
 	// packages/bridge-core owns the cases: the policy signer's recovery on one stack that its with-stack boots and stops,
 	// each case starting and stopping its own signers. Not bounded here, and unlisted: the stack is a set of detached
 	// groups, and `vitest list` runs the setup that attaches to it. The stack deploys the bridge from its L1 build.
@@ -460,19 +492,20 @@ export const SUITES: Suite[] = [
 		passed: vitestPassed,
 		expected: 4,
 	},
-	// packages/testnet owns the part `pause`: the guardian's failure and recovery cases and `deploy`'s
-	// stale-build refusal, all at once, each on a bare local anvil with anvil's well-known keys. It lasts as
-	// long as its longest case, the CLI's 30-minute finality budget. Not bounded here: each case runs the CLI
-	// as a group of its own. Its factory comes from the L1 build, which must be the committed one.
-	{
-		name: "testnet-pause-rehearsal",
-		tools: ["foundry"],
-		prepare: [...L1_BUILD],
-		cwd: "packages/testnet",
-		command: ["bun", "run", "rehearse", "pause"],
-		passed: rehearsedSteps("pause", "cases"),
-		expected: 7,
-	},
+	// packages/testnet owns the part `pause`, run here as its two parts: `pause-finality`, the case that waits out the
+	// CLI's 30-minute finality budget, and `pause-rest`, the guardian's other failure and recovery cases and `deploy`'s
+	// stale-build refusal, all at once, each on a bare local anvil with anvil's well-known keys. Not bounded here: each
+	// case runs the CLI as a group of its own. Its factory comes from the L1 build, which must be the committed one.
+	pauseRehearsal({
+		name: "testnet-pause-finality",
+		part: "pause-finality",
+		expected: 1,
+	}),
+	pauseRehearsal({
+		name: "testnet-pause-rest",
+		part: "pause-rest",
+		expected: 6,
+	}),
 	// packages/testnet owns the cases: deploy-tee-registry, tee-register and cosign-settle through their command bodies
 	// on a bare anvil it owns, against a recorded enclave attestation, under the committed L1 build. It keeps no case
 	// list: it throws on a failed case, and prints its outcome line only when every case passed. Each case writes a
@@ -487,17 +520,19 @@ export const SUITES: Suite[] = [
 		expected: 41,
 	},
 	// packages/labelled-token owns the cases: the token across three PXEs on one local network, from
-	// discovery with no registered sender to births. Not bounded here: its global setup boots detached
-	// groups, stops them and checks nothing is left. No listing either: `vitest list` runs that setup.
-	// Owning the network runs its idle and expiry cases, which an attached run skips.
-	{
-		name: "labelled-token-net",
-		tools: ["aztec"],
-		cwd: "packages/labelled-token",
-		command: ["bun", "run", "test:net"],
-		passed: vitestPassed,
-		expected: 32,
-	},
+	// discovery with no registered sender to births, run here as two sets of files, each on a network of its own.
+	// Not bounded here: its global setup boots detached groups, stops them and checks nothing is left. No listing
+	// either: `vitest list` runs that setup. Owning the network runs its idle and expiry cases, which an attached run skips.
+	...Object.entries(LABELLED_TOKEN_NET_SHARDS).map(
+		([name, { files, expected }]): Suite => ({
+			name,
+			tools: ["aztec"],
+			cwd: "packages/labelled-token",
+			command: ["bun", "run", "test:net", ...files],
+			passed: vitestPassed,
+			expected,
+		}),
+	),
 	// The enclave image rebuilt from scratch: its base images, Debian snapshots, crates, npm tarballs and RPMs are
 	// all fetched again by pin, so a source that stops serving the pinned bytes fails here before a pull request.
 	{
@@ -519,32 +554,35 @@ export interface Job {
 }
 
 /**
- * The workflow's jobs, run at once, split by measured duration so that none outlasts the longest suite.
- * Every suite is in exactly one.
+ * The jobs whose legs `nightly`, the check a pull request into oxide waits for, counts: run at once, split by
+ * measured duration so that each ends in about 16 minutes. Every suite is in exactly one job of `JOBS` or
+ * `ADVISORY_JOBS`.
  */
 export const JOBS: Job[] = [
-	{ name: "long-idle", minutes: 50, suites: ["local-stack-long-idle"] },
-	{ name: "pause-rehearsal", minutes: 45, suites: ["testnet-pause-rehearsal"] },
+	// The six cases at once; stalled and nonce-gap each wait out the CLI's 10-minute stall budget.
+	{ name: "pause-rest", minutes: 25, suites: ["testnet-pause-rest"] },
+	// The invariant campaigns about 9 minutes, ProcessorPortalInvariant's two tests most of it.
+	{ name: "l1-fuzz", minutes: 20, suites: ["bridge-l1-fuzz-invariant"] },
 	// The policy's properties first, with no tool, so a change that reaches only them boots no stack: their 20-minute
 	// bound, then 25 for the four record cases, about 6 minutes on a fast host, and their stack's boot, about 2.
 	{ name: "policy-recordings", minutes: 45, suites: ["tee-policy-properties", "policy-recordings"] },
-	// 161 s on a 188-core host after a 30 s L1 build.
-	{ name: "tee-rehearsal", minutes: 20, suites: ["testnet-tee-rehearsal"] },
-	{ name: "stack-rehearsal", minutes: 45, suites: ["testnet-stack-rehearsal"] },
 	{ name: "policy-recovery", minutes: 30, suites: ["policy-recovery"] },
-	// About 21 minutes when it held 30 tests, its local network's boot included.
-	{ name: "labelled-token-net", minutes: 30, suites: ["labelled-token-net"] },
 	{ name: "real-wallet", minutes: 20, suites: ["real-wallet"] },
+	// Each about 12 minutes, its stack's boot and the part's own deploy and setup included.
+	{ name: "stack", minutes: 30, suites: ["testnet-stack-rehearsal"] },
+	{ name: "canary-failures-a", minutes: 30, suites: ["testnet-canary-failures-a"] },
+	{ name: "canary-failures-b", minutes: 30, suites: ["testnet-canary-failures-b"] },
+	// Each about 11 minutes, its network's boot included.
+	{ name: "labelled-token-net-a", minutes: 25, suites: ["labelled-token-net-a"] },
+	{ name: "labelled-token-net-b", minutes: 25, suites: ["labelled-token-net-b"] },
 	// Two hosted builds took about 3 minutes each; the image needs about 6 GB of the runner's disk.
 	{ name: "enclave-reproducible", minutes: 20, suites: ["enclave-reproducible"] },
 	{
 		name: "short-suites",
-		// 59 minutes for the bounded suites' bounds, 33 for sepolia-fork's own deadline, and 11 for what has no bound:
-		// bridge-l1-fuzz-invariant (449 s at most, measured) and the two suites' L1 builds (sepolia-fork's 46 s), with a
-		// quarter in hand. At their measured times all twelve take about 40.
-		minutes: 103,
+		// 59 minutes for the bounded suites' bounds and 5 for what has no bound, the tee rehearsal (161 s on a fast
+		// host) and the L1 builds, with a quarter in hand. At their measured times all eleven take about 10.
+		minutes: 80,
 		suites: [
-			"bridge-l1-fuzz-invariant",
 			"label-paths-properties",
 			"bridge-spec-properties",
 			"bridge-spec-fresh-vectors",
@@ -552,11 +590,42 @@ export const JOBS: Job[] = [
 			"asp-bot-properties",
 			"web-properties",
 			"testnet-properties",
-			"sepolia-fork",
 			"testnet-fork-rehearsal",
 			"testnet-send-faults-rehearsal",
 			"testnet-pool1-rehearsal",
+			"testnet-tee-rehearsal",
 		],
+	},
+]
+
+/** A job no merge waits for, and the one line that says why it cannot end in 20 minutes. */
+export interface AdvisoryJob extends Job {
+	reason: string
+}
+
+/**
+ * The jobs whose legs `nightly advisory` counts, not `nightly`: on a pull request a red one does not block the
+ * merge; on a schedule or a dispatch it fails the run as any other. `nightly.test.ts` pins these three.
+ */
+export const ADVISORY_JOBS: AdvisoryJob[] = [
+	{
+		name: "long-idle",
+		minutes: 50,
+		suites: ["local-stack-long-idle"],
+		reason: "it watches an idle stack for 32 minutes of real time, the span its slow timers need",
+	},
+	{
+		name: "pause-finality",
+		minutes: 45,
+		suites: ["testnet-pause-finality"],
+		reason: "it waits out the pause CLI's own 30-minute finality budget, which a shorter wait would not prove",
+	},
+	{
+		name: "sepolia-fork",
+		// Its own 33-minute deadline and the L1 build.
+		minutes: 40,
+		suites: ["sepolia-fork"],
+		reason: "its pool user syncs 1.26 M blocks of logs through the public gateway, one 1,000-block window at a time",
 	},
 ]
 
@@ -567,13 +636,13 @@ export const JOB_SLACK_MINUTES = 25
 export type MatrixJob = { name: string; suites: string; minutes: number; timeout: number } & Record<Tool, boolean>
 
 /**
- * The workflow's matrix: every job that holds one of `names` (every job when none), with only those of its
- * suites and the tools they need. The pool's fetch takes corepack from the Aztec setup's Node 24, so a job
+ * A matrix of the workflow: every job of `jobs` that holds one of `names` (every job when none), with only those of
+ * its suites and the tools they need. The pool's fetch takes corepack from the Aztec setup's Node 24, so a job
  * that gets the pool gets Aztec too.
  */
-export function plan(names: readonly string[]): { include: MatrixJob[] } {
+export function plan(names: readonly string[], jobs: readonly Job[] = JOBS): { include: MatrixJob[] } {
 	const include: MatrixJob[] = []
-	for (const job of JOBS) {
+	for (const job of jobs) {
 		const suites = SUITES.filter((s) => job.suites.includes(s.name) && (!names.length || names.includes(s.name)))
 		if (!suites.length) continue
 		const tools = new Set(suites.flatMap((s) => s.tools))
@@ -682,8 +751,15 @@ function suiteNames(names: string[]): string[] {
 	return names
 }
 
+// A matrix job with no leg fails, so each matrix comes with its count for the job's condition.
 if (import.meta.main && process.argv[2] === "--plan") {
-	console.log(`matrix=${JSON.stringify(plan(suiteNames(process.argv.slice(3))))}`)
+	const names = suiteNames(process.argv.slice(3))
+	const required = plan(names)
+	const advisory = plan(names, ADVISORY_JOBS)
+	console.log(`matrix=${JSON.stringify(required)}`)
+	console.log(`legs=${required.include.length}`)
+	console.log(`advisory=${JSON.stringify(advisory)}`)
+	console.log(`advisory_legs=${advisory.include.length}`)
 	process.exit(0)
 }
 

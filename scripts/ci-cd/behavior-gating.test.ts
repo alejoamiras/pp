@@ -1710,7 +1710,7 @@ type NightlyJob = {
 /** A nightly job is bounded, reads caches only, keeps no credentials and calls this commit's actions. */
 function expectNightlyJobReadsOnly(name: string, job: NightlyJob): void {
 	// The suites' jobs take their bound from the plan, which nightly.test.ts holds to a positive slack.
-	if (name === "suites") expect(job["timeout-minutes"]).toBe("${{ matrix.timeout }}")
+	if (name === "suites" || name === "advisory") expect(job["timeout-minutes"], name).toBe("${{ matrix.timeout }}")
 	else expect(job["timeout-minutes"], name).toBeGreaterThan(0)
 	expect(job["cache-mode"], `${name}: only reads caches`).toBe("read")
 	for (const step of job.steps.filter((s) => s.uses)) {
@@ -1747,7 +1747,7 @@ test("the nightly reads only: restore-only caches, this commit's actions, no cre
 	expect(text).not.toContain("secrets.")
 	expect(Object.keys(wf.on).sort()).toEqual(["pull_request", "schedule", "workflow_dispatch"])
 	const jobs = Object.entries(wf.jobs) as [string, NightlyJob][]
-	expect(jobs.map(([name]) => name)).toEqual(["changes", "plan", "suites", "status"])
+	expect(jobs.map(([name]) => name)).toEqual(["changes", "plan", "suites", "advisory", "status", "advisory-status"])
 	for (const [name, job] of jobs) expectNightlyJobReadsOnly(name, job)
 	// Every composite action the job calls, so a new one cannot bring a saving cache along.
 	const actions = jobs
@@ -1773,6 +1773,9 @@ test("the nightly takes suite names as data and uploads only reports and logs, o
 	const [run, drop, upload] = [steps[runAt], steps[dropAt], steps[uploadAt]]
 	// On a pull request the names are the changes job's, which come from its filters' names.
 	expect(planRun?.env).toEqual({ SUITES: "${{ github.event_name == 'pull_request' && needs.changes.outputs.suites || inputs.suites }}" })
+	// The advisory legs run the very same steps, an alias of these.
+	expect(jobs.advisory?.steps).toEqual(steps)
+	expect(text).toContain("    steps: *suite-steps\n")
 	// Whole scripts: a guard without its exit, or a cleanup that deletes nothing, still reads alike.
 	expect(planRun?.run).toBe(
 		[
@@ -1826,10 +1829,21 @@ test("the nightly takes suite names as data and uploads only reports and logs, o
 // failure must neither stop the others nor leave the run green.
 test("the nightly runs the tested ref's plan at one commit, sets up each tool only on request, and reports every job", () => {
 	const jobs = workflow("nightly.yml").jobs as Record<string, NightlyJob>
-	const { plan, suites, status } = jobs as Record<string, NightlyJob>
-	expect(plan?.outputs).toEqual({ sha: "${{ steps.tested.outputs.sha }}", matrix: "${{ steps.plan.outputs.matrix }}" })
+	const { plan, suites, advisory, status } = jobs as Record<string, NightlyJob>
+	expect(plan?.outputs).toEqual({
+		sha: "${{ steps.tested.outputs.sha }}",
+		matrix: "${{ steps.plan.outputs.matrix }}",
+		legs: "${{ steps.plan.outputs.legs }}",
+		advisory: "${{ steps.plan.outputs.advisory }}",
+		advisory_legs: "${{ steps.plan.outputs.advisory_legs }}",
+	})
 	expect(suites?.needs).toBe("plan")
 	expect(suites?.strategy).toEqual({ "fail-fast": false, matrix: "${{ fromJSON(needs.plan.outputs.matrix) }}" })
+	// A second matrix, which `nightly` does not wait for; its legs' names keep them apart from the required ones.
+	expect([advisory?.needs, (advisory as { name?: string }).name]).toEqual(["plan", "${{ matrix.name }} (advisory)"])
+	expect(advisory?.strategy).toEqual({ "fail-fast": false, matrix: "${{ fromJSON(needs.plan.outputs.advisory) }}" })
+	// Nothing turns an advisory leg's failure green.
+	for (const [name, job] of Object.entries(jobs)) expect(JSON.stringify(job), name).not.toContain("continue-on-error")
 	const tested = suites?.steps[0]
 	expect(tested?.uses).toStartWith("actions/checkout@")
 	expect(tested?.with?.ref).toBe("${{ needs.plan.outputs.sha }}")
@@ -1848,45 +1862,84 @@ test("the nightly runs the tested ref's plan at one commit, sets up each tool on
 	const order = gated.map((s) => s.if)
 	expect(order.indexOf("matrix.aztec"), "ppv2-fetch takes corepack from setup-aztec's Node 24").toBeLessThan(order.indexOf("matrix.pool"))
 	expect([status?.needs, status?.if]).toEqual([["changes", "plan", "suites"], "always()"])
+	expect([jobs["advisory-status"]?.needs, jobs["advisory-status"]?.if]).toEqual([["changes", "plan", "advisory"], "always()"])
 })
 
 // A matrix leg GitHub cancels before any runner takes it still reads as success in `needs`, so the
 // gate counts the legs itself; the token it reads them with stays out of reach of the tested ref.
 test("the nightly gate counts every planned leg that passed, reading the run's jobs without the tested ref's code", () => {
 	const jobs = workflow("nightly.yml").jobs as Record<string, NightlyJob & { permissions?: unknown }>
-	const status = jobs.status
-	expect(status?.permissions).toEqual({ actions: "read" })
+	const gates = ["status", "advisory-status"]
 	for (const [name, job] of Object.entries(jobs))
 		if (name === "changes") expect(job.permissions).toEqual({ contents: "read", "pull-requests": "read" })
-		else if (name !== "status") expect(job.permissions, name).toBeUndefined()
+		else if (gates.includes(name)) expect(job.permissions, name).toEqual({ actions: "read" })
+		else expect(job.permissions, name).toBeUndefined()
 	// No checkout and no action: nothing of the tested ref runs beside the token.
-	expect(status?.steps.filter((s) => s.uses !== undefined)).toEqual([])
-	expect(status?.steps.map((s) => [s.env, s.run])).toEqual([
+	for (const gate of gates)
+		expect(
+			jobs[gate]?.steps.filter((s) => s.uses !== undefined),
+			gate,
+		).toEqual([])
+	const env = (matrix: string, legs: string, more: Record<string, string> = {}) => ({
+		GH_TOKEN: "${{ github.token }}",
+		JOBS: "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?filter=latest",
+		PLAN: "${{ needs.plan.result }}",
+		MATRIX: `\${{ needs.plan.outputs.${matrix} }}`,
+		...more,
+		LEGS: `\${{ needs.${legs}.result }}`,
+		EVENT: "${{ github.event_name }}",
+		CHANGES: "${{ needs.changes.result }}",
+		RUN: "${{ needs.changes.outputs.run }}",
+	})
+	const head = [
+		'if [ "$EVENT" = pull_request ]; then',
+		'  echo "changes: $CHANGES, run: $RUN"',
+		'  [ "$CHANGES" = success ]',
+		'  if [ "$RUN" = false ]; then echo "no suite reads this change"; exit 0; fi',
+		"fi",
+		'echo "plan: $PLAN"',
+		'[ "$PLAN" = success ]',
+	]
+	const count = (suffix: string, what: string) => [
+		`gh api --paginate "$JOBS" --jq '.jobs[] | "\\(.conclusion) \\(.name)"' > "$RUNNER_TEMP/jobs.txt"`,
+		'cat "$RUNNER_TEMP/jobs.txt"',
+		`passed=$(jq -r '.include[].name${suffix}' <<< "$MATRIX" | { grep -cxFf - <(sed -n 's/^success //p' "$RUNNER_TEMP/jobs.txt") || true; })`,
+		`echo "${what} passed: $passed of $planned"`,
+		'[ "$passed" -eq "$planned" ]',
+		"",
+	]
+	expect(jobs.status?.steps.map((s) => [s.env, s.run])).toEqual([
 		[
-			{
-				GH_TOKEN: "${{ github.token }}",
-				JOBS: "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?filter=latest",
-				PLAN: "${{ needs.plan.result }}",
-				MATRIX: "${{ needs.plan.outputs.matrix }}",
-				EVENT: "${{ github.event_name }}",
-				CHANGES: "${{ needs.changes.result }}",
-				RUN: "${{ needs.changes.outputs.run }}",
-			},
+			env("matrix", "suites", { ADVISORY: "${{ needs.plan.outputs.advisory }}" }),
 			[
-				'if [ "$EVENT" = pull_request ]; then',
-				'  echo "changes: $CHANGES, run: $RUN"',
-				'  [ "$CHANGES" = success ]',
-				'  if [ "$RUN" = false ]; then echo "no suite reads this change"; exit 0; fi',
+				...head,
+				`advisory=$(jq -r '.include[] | "- \\(.name) (advisory)"' <<< "$ADVISORY")`,
+				'if [ -n "$advisory" ]; then',
+				`  printf '%s\\n%s\\n' 'This check does not wait for these legs: read each in its job of this run, and all of them in the "nightly advisory" check.' "$advisory" | tee -a "$GITHUB_STEP_SUMMARY"`,
 				"fi",
-				'echo "plan: $PLAN"',
-				'[ "$PLAN" = success ]',
-				`gh api --paginate "$JOBS" --jq '.jobs[] | "\\(.conclusion) \\(.name)"' > "$RUNNER_TEMP/jobs.txt"`,
-				'cat "$RUNNER_TEMP/jobs.txt"',
 				"planned=$(jq '.include | length' <<< \"$MATRIX\")",
-				`passed=$(jq -r '.include[].name' <<< "$MATRIX" | { grep -cxFf - <(sed -n 's/^success //p' "$RUNNER_TEMP/jobs.txt") || true; })`,
-				'echo "legs passed: $passed of $planned"',
-				'[ "$planned" -gt 0 ] && [ "$passed" -eq "$planned" ]',
-				"",
+				'if [ "$planned" -eq 0 ]; then',
+				'  echo "no required suite reads this change; suites: $LEGS"',
+				'  [ "$LEGS" = skipped ]',
+				'  [ -n "$advisory" ]',
+				"  exit 0",
+				"fi",
+				...count("", "legs"),
+			].join("\n"),
+		],
+	])
+	expect(jobs["advisory-status"]?.steps.map((s) => [s.env, s.run])).toEqual([
+		[
+			env("advisory", "advisory"),
+			[
+				...head,
+				"planned=$(jq '.include | length' <<< \"$MATRIX\")",
+				'if [ "$planned" -eq 0 ]; then',
+				'  echo "no advisory suite reads this change; advisory: $LEGS"',
+				'  [ "$LEGS" = skipped ]',
+				"  exit 0",
+				"fi",
+				...count(' + " (advisory)"', "advisory legs"),
 			].join("\n"),
 		],
 	])
@@ -2402,21 +2455,38 @@ describe("the nightly on a pull request", () => {
 		])
 		expect(jobs.changes.if).toBe("github.event_name == 'pull_request'")
 		// A skipped changes job would skip the matrix two levels down under the default condition.
-		expect([jobs.suites.needs, jobs.suites.if]).toEqual(["plan", "${{ !cancelled() && needs.plan.result == 'success' }}"])
+		expect([jobs.suites.needs, jobs.suites.if]).toEqual([
+			"plan",
+			"${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.legs != '0' }}",
+		])
+		expect([jobs.advisory.needs, jobs.advisory.if]).toEqual([
+			"plan",
+			"${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.advisory_legs != '0' }}",
+		])
 	})
 
 	// What the walk does not follow, a read by a path built at runtime, each suite names as is.
 	test("each suite gates the artifacts its tests read by path", () => {
 		const nightly = filtersOf("nightly.yml")
 		for (const [suite, reader, artifacts] of [
-			["labelled-token-net", "packages/labelled-token/test/net/token.ts", ["bridge_stub/target/bridge_stub-BridgeStub.json"]],
-			...(["stack", "fork", "send-faults", "pool1", "pause"] as const).map(
-				(part) =>
-					[
-						`testnet-${part}-rehearsal`,
-						"packages/labelled-token/test/net/token.ts",
-						["bridge_stub/target/bridge_stub-BridgeStub.json"],
-					] as const,
+			...(["labelled-token-net-a", "labelled-token-net-b"] as const).map(
+				(suite) =>
+					[suite, "packages/labelled-token/test/net/token.ts", ["bridge_stub/target/bridge_stub-BridgeStub.json"]] as const,
+			),
+			...(
+				[
+					"testnet-stack-rehearsal",
+					"testnet-canary-failures-a",
+					"testnet-canary-failures-b",
+					"testnet-fork-rehearsal",
+					"testnet-send-faults-rehearsal",
+					"testnet-pool1-rehearsal",
+					"testnet-pause-finality",
+					"testnet-pause-rest",
+				] as const
+			).map(
+				(suite) =>
+					[suite, "packages/labelled-token/test/net/token.ts", ["bridge_stub/target/bridge_stub-BridgeStub.json"]] as const,
 			),
 			[
 				"tee-policy-properties",
@@ -2498,7 +2568,15 @@ describe("the nightly on a pull request", () => {
 			expect(missed, `${suite} starts on all of ${wf} → ${filter}`).toEqual([])
 		}
 		has("enclave-reproducible", "enclave.yml", "enclave")
-		for (const suite of ["local-stack-long-idle", "testnet-stack-rehearsal", "policy-recovery", "policy-recordings", "real-wallet"])
+		for (const suite of [
+			"local-stack-long-idle",
+			"testnet-stack-rehearsal",
+			"testnet-canary-failures-a",
+			"testnet-canary-failures-b",
+			"policy-recovery",
+			"policy-recordings",
+			"real-wallet",
+		])
 			has(suite, "local-stack.yml", "stack")
 		has("real-wallet", "web.yml", "web")
 		for (const suite of SUITES.filter((s) => s.tools.includes("pool"))) {

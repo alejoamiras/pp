@@ -4,7 +4,9 @@ name: Nightly
 # main unless a dispatch names another. A pull request into the integration branch runs the suites whose
 # filter its changes reach, on its head commit, as a check no merge requires; a newer push cancels the run.
 # That ref also splits its suites into jobs (`bun scripts/nightly.ts --plan`),
-# which run at once, each set up with only the tools its suites need; `nightly` reports them together.
+# which run at once, each set up with only the tools its suites need. `nightly` reports the required jobs together,
+# and `nightly advisory` the advisory ones, the suites that wait out a wall-clock budget past 20 minutes: no merge
+# waits for those, but a red one stays red, and on a schedule or a dispatch it fails the run as any other.
 # A dispatched ref runs its own code in main's cache scope, so every job may only read caches
 # (`cache-mode`, which binds any code the job runs, not just the cache actions), every cache action is
 # restore-only, the toolchain actions come from this workflow's own commit, and no secret is used.
@@ -487,7 +489,7 @@ jobs:
               - *unit
               - '!packages/pp-env/test/vitest/**'
               - '!packages/labelled-token/test/net/**/*.test.ts'
-            testnet-stack-rehearsal:
+            testnet-stack-rehearsal: &stack-rehearsal
               - *base
               - 'enclave/measurements.json'
               - *stack
@@ -513,6 +515,10 @@ jobs:
               - 'packages/sepolia-fork/package.json'
               - 'packages/sepolia-fork/src/**'
               - *unit
+            testnet-canary-failures-a:
+              - *stack-rehearsal
+            testnet-canary-failures-b:
+              - *stack-rehearsal
             policy-recovery:
               - *base
               - *stack
@@ -545,7 +551,7 @@ jobs:
               - 'packages/tee-policy/fixtures/**'
               - 'scripts/shard-plan.ts'
               - *unit
-            testnet-pause-rehearsal:
+            testnet-pause-finality: &pause-rehearsal
               - *base
               - 'enclave/measurements.json'
               - 'packages/pp-env/toolchain.json'
@@ -574,6 +580,8 @@ jobs:
               - 'packages/sepolia-fork/package.json'
               - 'packages/sepolia-fork/src/**'
               - *unit
+            testnet-pause-rest:
+              - *pause-rehearsal
             # The tee rehearsal runs through the same entry, on its own anvil, under the same L1 build.
             testnet-tee-rehearsal:
               - *base
@@ -604,7 +612,7 @@ jobs:
               - 'packages/sepolia-fork/package.json'
               - 'packages/sepolia-fork/src/**'
               - *unit
-            labelled-token-net:
+            labelled-token-net-a: &labelled-token-net
               - *base
               - *aztec
               - *libs
@@ -615,6 +623,8 @@ jobs:
               - 'packages/bridge-core/scripts/**'
               - 'packages/bridge-core/src/**'
               - *unit
+            labelled-token-net-b:
+              - *labelled-token-net
             enclave-reproducible:
               - *base
               # The build refuses a tree git calls dirty, and a nested .gitignore decides what is untracked.
@@ -683,6 +693,9 @@ jobs:
     outputs:
       sha: ${{ steps.tested.outputs.sha }}
       matrix: ${{ steps.plan.outputs.matrix }}
+      legs: ${{ steps.plan.outputs.legs }}
+      advisory: ${{ steps.plan.outputs.advisory }}
+      advisory_legs: ${{ steps.plan.outputs.advisory_legs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -739,15 +752,16 @@ jobs:
   suites:
     name: ${{ matrix.name }}
     needs: plan
-    # Explicit: the default condition would also read the changes job, which a schedule or dispatch skips.
-    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    # Explicit: the default condition would also read the changes job, which a schedule or dispatch skips. A matrix
+    # with no leg fails its job, so a change that reaches only advisory suites skips this one.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.legs != '0' }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.timeout }}
     cache-mode: read
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    steps:
+    steps: &suite-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -834,9 +848,23 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
+  # The suites `ADVISORY_JOBS` names, each waiting out a wall-clock budget past 20 minutes, with the same steps.
+  # `nightly` does not wait for them; `nightly advisory` counts them.
+  advisory:
+    name: ${{ matrix.name }} (advisory)
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.advisory_legs != '0' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.timeout }}
+    cache-mode: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.advisory) }}
+    steps: *suite-steps
+
   # A leg GitHub cancels because no runner took it still leaves `needs.suites.result` at success, so
   # this job counts the legs that passed against the plan. It checks out nothing and runs no code of
-  # the tested ref, so it alone may read the run's jobs.
+  # the tested ref, so it and `nightly advisory` alone may read the run's jobs.
   status:
     name: nightly
     needs: [changes, plan, suites]
@@ -847,13 +875,16 @@ jobs:
     permissions:
       actions: read
     steps:
-      # Each job's latest execution, so a re-run of the failed jobs counts the legs it kept.
+      # Each job's latest execution, so a re-run of the failed jobs counts the legs it kept. With no required leg
+      # planned, the matrix job must have been skipped, and something must have been planned.
       - name: Every planned leg passed
         env:
           GH_TOKEN: ${{ github.token }}
           JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?filter=latest
           PLAN: ${{ needs.plan.result }}
           MATRIX: ${{ needs.plan.outputs.matrix }}
+          ADVISORY: ${{ needs.plan.outputs.advisory }}
+          LEGS: ${{ needs.suites.result }}
           EVENT: ${{ github.event_name }}
           CHANGES: ${{ needs.changes.result }}
           RUN: ${{ needs.changes.outputs.run }}
@@ -865,9 +896,61 @@ jobs:
           fi
           echo "plan: $PLAN"
           [ "$PLAN" = success ]
+          advisory=$(jq -r '.include[] | "- \(.name) (advisory)"' <<< "$ADVISORY")
+          if [ -n "$advisory" ]; then
+            printf '%s\n%s\n' 'This check does not wait for these legs: read each in its job of this run, and all of them in the "nightly advisory" check.' "$advisory" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          planned=$(jq '.include | length' <<< "$MATRIX")
+          if [ "$planned" -eq 0 ]; then
+            echo "no required suite reads this change; suites: $LEGS"
+            [ "$LEGS" = skipped ]
+            [ -n "$advisory" ]
+            exit 0
+          fi
           gh api --paginate "$JOBS" --jq '.jobs[] | "\(.conclusion) \(.name)"' > "$RUNNER_TEMP/jobs.txt"
           cat "$RUNNER_TEMP/jobs.txt"
-          planned=$(jq '.include | length' <<< "$MATRIX")
           passed=$(jq -r '.include[].name' <<< "$MATRIX" | { grep -cxFf - <(sed -n 's/^success //p' "$RUNNER_TEMP/jobs.txt") || true; })
           echo "legs passed: $passed of $planned"
-          [ "$planned" -gt 0 ] && [ "$passed" -eq "$planned" ]
+          [ "$passed" -eq "$planned" ]
+
+  # The same count for the advisory legs. On a pull request no merge waits for it; on a schedule or a dispatch the
+  # run fails with it as with `nightly`.
+  advisory-status:
+    name: nightly advisory
+    needs: [changes, plan, advisory]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    cache-mode: read
+    permissions:
+      actions: read
+    steps:
+      - name: Every planned advisory leg passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?filter=latest
+          PLAN: ${{ needs.plan.result }}
+          MATRIX: ${{ needs.plan.outputs.advisory }}
+          LEGS: ${{ needs.advisory.result }}
+          EVENT: ${{ github.event_name }}
+          CHANGES: ${{ needs.changes.result }}
+          RUN: ${{ needs.changes.outputs.run }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            echo "changes: $CHANGES, run: $RUN"
+            [ "$CHANGES" = success ]
+            if [ "$RUN" = false ]; then echo "no suite reads this change"; exit 0; fi
+          fi
+          echo "plan: $PLAN"
+          [ "$PLAN" = success ]
+          planned=$(jq '.include | length' <<< "$MATRIX")
+          if [ "$planned" -eq 0 ]; then
+            echo "no advisory suite reads this change; advisory: $LEGS"
+            [ "$LEGS" = skipped ]
+            exit 0
+          fi
+          gh api --paginate "$JOBS" --jq '.jobs[] | "\(.conclusion) \(.name)"' > "$RUNNER_TEMP/jobs.txt"
+          cat "$RUNNER_TEMP/jobs.txt"
+          passed=$(jq -r '.include[].name + " (advisory)"' <<< "$MATRIX" | { grep -cxFf - <(sed -n 's/^success //p' "$RUNNER_TEMP/jobs.txt") || true; })
+          echo "advisory legs passed: $passed of $planned"
+          [ "$passed" -eq "$planned" ]

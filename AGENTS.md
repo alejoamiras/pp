@@ -129,12 +129,15 @@ Quality's jobs and Web's build job never fetch the pool checkout, so a worktree 
 so run one at a time per worktree.
 
 Suites too slow for a pull request go in `SUITES` in [`scripts/nightly.ts`](scripts/nightly.ts)
-(`bun run nightly`), each naming the tools it needs, and in one of its `JOBS`. `nightly.yml` runs it
+(`bun run nightly`), each naming the tools it needs, and in one job of its `JOBS` or `ADVISORY_JOBS`. `nightly.yml` runs it
 every day on `main`, each job on a runner of its own and all at once, set up with only its suites'
 tools; dispatch the workflow with a `ref` to test another branch, such as one that adds a suite, and
 with `suites` (names separated by spaces) to run only those. A pull request into `oxide` runs, on its
 head commit, the suites whose filter in `nightly.yml` its changes reach (every suite when a changed path
-is one no PR filter names), as a check no merge requires; a newer push cancels the older run. A new
+is one no PR filter names), as a check no merge requires; a newer push cancels the older run. The
+`nightly` check counts the legs of `JOBS`, and `nightly advisory` those of `ADVISORY_JOBS`: the three
+suites that wait out a wall-clock budget past 20 minutes, which `nightly` does not wait for. A red
+advisory leg stops the next merge into `oxide` until its cause is known, as a red nightly does. A new
 suite needs a filter there named as the suite. A suite that passes no test fails, and so does one that passes any number but its `expected`. Every pull request's unit job
 runs `bun scripts/nightly.ts --counts`, which lists each bounded suite's tests without running them
 and fails at a count that differs from `expected`, naming the line to change; a bounded suite that
@@ -143,11 +146,12 @@ and logs as an artifact for three days. The L1 fuzz and invariant suites are
 `contracts/bridge/evm/scripts/nightly.sh` at that package's `nightly` Foundry profile; local-stack's
 32-minute idle case is its `test:integration:long`; the Sepolia fork suite is sepolia-fork's `run`,
 against the keyless public endpoint committed in that file; testnet's fork, send-faults and pool1
-rehearsals are its `rehearse fork`, `rehearse send-faults` and `rehearse pool1`, and its stack
-rehearsal is `rehearse stack canary-failures` on one stack, whose steps `src/rehearse/steps.ts` and
-`src/rehearse/operator-steps.ts` list, its pause rehearsal is `rehearse pause`, and its tee rehearsal is
+rehearsals are its `rehearse fork`, `rehearse send-faults` and `rehearse pool1`, its stack
+rehearsal is `rehearse stack`, `rehearse canary-failures-a` and `rehearse canary-failures-b`, each on a
+stack of its own, whose steps `src/rehearse/steps.ts` and `src/rehearse/operator-steps.ts` list, its
+pause rehearsal is `rehearse pause-finality` and `rehearse pause-rest`, and its tee rehearsal is
 `rehearse tee`; the real-wallet tier is e2e-kit's `test:real-wallet`; the
-labelled token's network suite is its `test:net`. Every `*.property.test.ts` file runs there at ten
+labelled token's network suite is its `test:net`, in the two sets of files `LABELLED_TOKEN_NET_SHARDS` names. Every `*.property.test.ts` file runs there at ten
 times its pull-request runs, under a drawn `FC_SEED` that its suite prints before it starts and again
 when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no suite runs at that scale.
 

@@ -1,7 +1,8 @@
 /**
  * Rehearsal part `pause`: the guardian's failure and recovery cases and `deploy`'s stale-build refusal,
  * each on a bare local anvil of its own, all at once. The part takes as long as its longest case, the
- * CLI's 30-minute finality budget. Needs `contracts/bridge/evm/out` at the committed build.
+ * CLI's 30-minute finality budget; parts `pause-finality` and `pause-rest` run that case and the others
+ * apart (`PAUSE_SHARDS`). Needs `contracts/bridge/evm/out` at the committed build.
  */
 import { mkdirSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
@@ -12,7 +13,7 @@ import { buildMismatch } from "../creation"
 import { feeCeiling, finalityTimeout, nonceGap, occupiedNonce, pendingOpenResend, stalledPause } from "./pause-cases"
 import type { CaseCtx } from "./pause-stage"
 import { staleBuild } from "./stale-build"
-import type { PAUSE_CASES } from "./steps"
+import { PAUSE_CASES } from "./steps"
 
 const CASES: Record<(typeof PAUSE_CASES)[number], (c: CaseCtx) => Promise<string[]>> = {
 	"pending-open": pendingOpenResend,
@@ -48,7 +49,10 @@ async function runCase(p: Part, name: string, body: (c: CaseCtx) => Promise<stri
 	}
 }
 
-export async function pauseRehearsal(log: (line: string) => void): Promise<{ cases: CaseResult[] }> {
+export async function pauseRehearsal(
+	log: (line: string) => void,
+	names: readonly (typeof PAUSE_CASES)[number][] = PAUSE_CASES,
+): Promise<{ cases: CaseResult[] }> {
 	const mismatch = buildMismatch()
 	if (mismatch)
 		throw new Error(`contracts/bridge/evm/out is not the committed build (${mismatch}); the factory and the stale-build case need it`)
@@ -60,9 +64,9 @@ export async function pauseRehearsal(log: (line: string) => void): Promise<{ cas
 	const rows = new CleanupStack()
 	rows.push(() => releasePorts(runId))
 	try {
-		log(`[pause] ${Object.keys(CASES).length} cases at once, each on its own anvil`)
-		const settled = await Promise.allSettled(Object.entries(CASES).map(([name, body]) => runCase(p, name, body)))
-		const failed = settled.flatMap((s, i) => (s.status === "rejected" ? [Object.keys(CASES)[i]] : []))
+		log(`[pause] ${names.length} cases at once, each on its own anvil`)
+		const settled = await Promise.allSettled(names.map((name) => runCase(p, name, CASES[name])))
+		const failed = settled.flatMap((s, i) => (s.status === "rejected" ? [names[i]] : []))
 		if (failed.length) throw new Error(`cases failed: ${failed.join(", ")}`)
 		await releasePorts(runId)
 		if (rowsOwnedBy(runId) !== 0) throw new Error(`${runId} still holds port rows`)
