@@ -1,18 +1,24 @@
 // A process that runs `runStandaloneBot` as the testnet CLI will: config and secrets as values (here
 // stack-bound sandbox secrets in PP_STANDALONE_TEST), stdin unread, SIGTERM to stop.
 import { Fr } from "@aztec-labs/aztec.js/fields"
+import type { Hex } from "@pp/label-paths"
 import { runStandaloneBot, type StandaloneBotConfig } from "../../src/standalone"
 
-const { config, poster, intake } = JSON.parse(process.env.PP_STANDALONE_TEST ?? "") as {
+const { config, poster, intake, aspSigner } = JSON.parse(process.env.PP_STANDALONE_TEST ?? "") as {
 	config: StandaloneBotConfig
 	poster: string
 	intake?: string
+	aspSigner?: Hex
 }
 const abort = new AbortController()
 process.on("SIGTERM", () => abort.abort())
 await runStandaloneBot(
 	config,
-	{ poster: Fr.fromHexString(poster), ...(intake === undefined ? {} : { intake: Fr.fromHexString(intake) }) },
+	{
+		poster: Fr.fromHexString(poster),
+		...(intake === undefined ? {} : { intake: Fr.fromHexString(intake) }),
+		...(aspSigner === undefined ? {} : { aspSigner }),
+	},
 	{
 		signal: abort.signal,
 		onReady: (r) =>
