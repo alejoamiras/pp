@@ -10,10 +10,13 @@ import type { ExitContext } from "./context"
 import { checkAfterSettle, refusesSecondPayment } from "./cosign-checks"
 import { epochProofDeadline } from "./deadline"
 import { EPOCH_PROOF_POLL_MS, exitIo, settleEach, ticketsOf, waitEpochProof } from "./exits"
+import { rereadUntil } from "./poll"
 
 /** Ticket reads after the burns before a burn without its ticket counts as a failure; the node indexes logs after the receipt. */
 const TICKET_READS = 15
 const TICKET_PAUSE_MS = 4_000
+/** The pause between reads of a burn's effect after a node fault, which up to `MAX_FAULTS` in a row absorb. */
+const EFFECT_PAUSE_MS = 3_000
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -36,10 +39,19 @@ export async function burnTickets(c: ExitContext, reads = TICKET_READS): Promise
 
 /**
  * The enclave key that signed the S1 `t`'s burn published, read from the burn's effect.
- * @throws CanaryError `S1_MISSING` when the node serves no effect for it or it published no S1 that recovers a key
+ * @throws CanaryError `S1_MISSING` when the node serves no effect for it or it published no S1 that recovers a key;
+ *   `READ_FAULT` after more than `MAX_FAULTS` failed reads in a row
  */
 async function s1SignerOf(c: ExitContext, t: ExitTicket): Promise<Address> {
-	const effect = (await receiptFor(c.node, TxHash.fromString(t.l2TxHash)))?.txEffect
+	const effect = await rereadUntil({
+		read: async () => (await receiptFor(c.node, TxHash.fromString(t.l2TxHash)))?.txEffect,
+		done: () => true,
+		over: () => true,
+		pauseMs: EFFECT_PAUSE_MS,
+		errorClass: "S1_MISSING",
+		what: `the node serves no effect for L2 tx ${t.l2TxHash}`,
+		log: c.log,
+	})
 	if (!effect) throw new CanaryError("FAILED", "S1_MISSING", `the node serves no effect for L2 tx ${t.l2TxHash}`)
 	const signer = s1Signer(await s1In(effect, c.d.bridge.token as Hex))
 	if (!signer) throw new CanaryError("FAILED", "S1_MISSING", `L2 tx ${t.l2TxHash}'s S1 recovers no key`)
@@ -114,9 +126,19 @@ export async function epochThenSettle(c: ExitContext, tickets: readonly ExitTick
 		throw new CanaryError("FAILED", "COSIGN_CHECK", "no settle's replay met the Outbox's or the portal's refusal of a second payment")
 }
 
-/** The portal's `exitPaid` for `t` at L1's latest block. No node read, so a node fault stays the epoch-proof poll's to absorb. */
+/**
+ * The portal's `exitPaid` for `t` at L1's finalized block, which no reorg undoes; a burn paid since stays open, and its
+ * settle fails `SETTLED_UNCHECKED` until a later `--settle` finds it final. No node read, so a node fault stays the
+ * epoch-proof poll's to absorb.
+ */
 const paidOnL1 = (c: Pick<ExitContext, "l1" | "d">, t: ExitTicket) =>
-	c.l1.readContract({ address: c.d.bridge.portal, abi: PROCESSOR_PORTAL_ABI, functionName: "exitPaid", args: [ticketExitId(t)] })
+	c.l1.readContract({
+		address: c.d.bridge.portal,
+		abi: PROCESSOR_PORTAL_ABI,
+		functionName: "exitPaid",
+		args: [ticketExitId(t)],
+		blockTag: "finalized",
+	})
 
 /**
  * The tickets still to pay. Each one the portal already paid as this run starts is named "paid before this run" with its

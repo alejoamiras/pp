@@ -10,9 +10,14 @@ import { SETTLE_RESERVE_MS } from "./deadline"
 import { settleListed } from "./settle"
 
 const S1_SIGNER: Address = `0x${"51".repeat(20)}`
+/** Node faults the next effect reads throw before one answers. */
+const effectFaults = vi.hoisted(() => ({ left: 0 }))
 vi.mock("@pp/bridge-core/tx-effect", async (actual) => ({
 	...(await actual<typeof import("@pp/bridge-core/tx-effect")>()),
-	receiptFor: async () => ({ txEffect: {} }),
+	receiptFor: async () => {
+		if (effectFaults.left-- > 0) throw new Error("fetch failed")
+		return { txEffect: {} }
+	},
 }))
 vi.mock("@pp/bridge-core/settle-request", async (actual) => ({
 	...(await actual<typeof import("@pp/bridge-core/settle-request")>()),
@@ -85,6 +90,7 @@ function chain(o: { credit?: (t: ExitTicket) => bigint; raced?: Hex[]; stolen?: 
 	const order: Hex[] = []
 	let seen = new Map<string, CosignSeen>()
 	let refused = new Map<string, unknown>()
+	const paidReads: string[] = []
 	const client = {
 		exitTickets: async () => [...tickets],
 		exitStatus: async (t: ExitTicket) => (paid.has(t.l2TxHash) ? "settled" : "ready"),
@@ -110,6 +116,8 @@ function chain(o: { credit?: (t: ExitTicket) => bigint; raced?: Hex[]; stolen?: 
 	}
 	return {
 		tickets,
+		/** The block each paid-before read named. */
+		paidReads,
 		sends: () => sends,
 		order,
 		/** One `--settle` of `listed`, as the CLI builds it; resolves to its error class, or PASS. */
@@ -128,8 +136,11 @@ function chain(o: { credit?: (t: ExitTicket) => bigint; raced?: Hex[]; stolen?: 
 			const c = {
 				d: { bridge: { portal: PORTAL, token: h(9) }, pool: { asset: `0x${"ab".repeat(20)}` } },
 				l1: {
-					readContract: async (r: { functionName: string; args?: readonly Hex[] }) =>
-						r.functionName === "exitPaid" ? [...byL1.values()].some((t) => ticketExitId(t) === r.args?.[0]) : balance,
+					readContract: async (r: { functionName: string; args?: readonly Hex[]; blockTag?: string }) => {
+						if (r.functionName !== "exitPaid") return balance
+						paidReads.push(r.blockTag ?? "latest")
+						return [...byL1.values()].some((t) => ticketExitId(t) === r.args?.[0])
+					},
 					waitForTransactionReceipt: async ({ hash }: { hash: Hex }) => ({ logs: [settledLog(byL1.get(hash) as ExitTicket)] }),
 				},
 				node: { getTxReceipt: async () => ({ txEffect: { l2ToL1Msgs: [1n] } }) },
@@ -200,6 +211,8 @@ describe("canary --settle", () => {
 			[{ l2TxHash: h(2), exitId: ticketExitId(exitTicket(2, 3n)) }],
 			"3",
 		])
+		// Final, so no reorg can unpay a burn this run skipped.
+		expect(new Set(ch.paidReads)).toEqual(new Set(["finalized"]))
 		expect(out.filter((l) => l.includes('"event":"paidBefore"'))).toEqual([
 			`{"event":"paidBefore","l2TxHash":"${h(1)}","amount":"5"}\n`,
 		])
@@ -245,6 +258,14 @@ describe("canary --settle", () => {
 		ch.tickets.push(exitTicket(1))
 		const run = await ch.settle([h(1)])
 		expect([run.outcome, run.message, ch.sends()]).toEqual(["COSIGN_CHECK", "COSIGN_CHECK: the co-signature recovers another key", 0])
+	})
+
+	it("absorbs a node fault reading a burn's S1 before its epoch-proof wait", async () => {
+		printed()
+		const ch = chain()
+		ch.tickets.push(exitTicket(1))
+		effectFaults.left = 1
+		expect((await ch.settle([h(1)])).outcome).toBe("PASS")
 	})
 
 	it("settles the smallest burn first, and fails COSIGN_CHECK when no settle's replay was refused as a second payment", async () => {
