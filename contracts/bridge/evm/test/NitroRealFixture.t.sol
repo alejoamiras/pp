@@ -330,8 +330,9 @@ contract NitroRealFixtureTest is Test {
     }
 
     /// Through the mock validator, which hands the registry the user data it is given: a key that is no secp256k1 point
-    /// is refused even when the user data binds it, and user data of 31 or 33 bytes is refused even when it holds the key
-    /// digest. The digests are computed first: sha256 is a call, and would take a pending `expectRevert`.
+    /// is refused even when the user data binds it, and user data declared as 31 or 33 bytes is refused even when the
+    /// bytes behind it start with the key digest. The digests are computed first: sha256 is a call, and would take a
+    /// pending `expectRevert`.
     function test_offCurveKeyOrUserDataNot32Bytes_isRefused() public {
         MockNitroValidator mock = new MockNitroValidator();
         mock.setCertManager(certs);
