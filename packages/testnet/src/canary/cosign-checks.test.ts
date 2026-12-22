@@ -23,7 +23,15 @@ import {
 import { privateKeyToAccount } from "viem/accounts"
 import { describe, expect, it, vi } from "vitest"
 import { PORTAL_ABI } from "../tee-targets"
-import { type CosignSeen, checkAfterSettle, checkBeforeSettle, checkingSender, type SettleCall, type SettleTarget } from "./cosign-checks"
+import {
+	type CosignSeen,
+	checkAfterSettle,
+	checkBeforeSettle,
+	checkingSender,
+	NOTHING_LEFT,
+	type SettleCall,
+	type SettleTarget,
+} from "./cosign-checks"
 
 const a = (n: number): Address => getAddress(`0x${n.toString(16).padStart(40, "0")}`)
 const w = (n: number): Hex => `0x${n.toString(16).padStart(64, "0")}`
@@ -76,9 +84,15 @@ async function settleCall(
 	return { functionName: name, args: name === "settleRagequit" ? [PAYEE, 50n, 11n, ...rest] : [PAYEE, 50n, ...rest] }
 }
 
-/** A portal revert as viem nests an endpoint's JSON-RPC answer. */
-function reverted(errorName: "UnregisteredSigner" | "CosignRejected" | "ExitAlreadyPaid", args?: readonly unknown[]): Error {
-	const data = encodeErrorResult({ abi: PORTAL_ABI, errorName, args } as Parameters<typeof encodeErrorResult>[0])
+const OUTBOX_ERRORS = parseAbi(["error Outbox__AlreadyNullified(uint256 checkpoint, uint256 leafIndex)"])
+
+/** A portal revert, or the Outbox's `Outbox__AlreadyNullified`, as viem nests an endpoint's JSON-RPC answer. */
+function reverted(
+	errorName: "UnregisteredSigner" | "CosignRejected" | "ExitAlreadyPaid" | "ExceedsReserve" | "Outbox__AlreadyNullified",
+	args?: readonly unknown[],
+): Error {
+	const abi = errorName === "Outbox__AlreadyNullified" ? OUTBOX_ERRORS : PORTAL_ABI
+	const data = encodeErrorResult({ abi, errorName, args } as Parameters<typeof encodeErrorResult>[0])
 	const raw = new RpcRequestError({ body: {}, error: { code: 3, message: "execution reverted", data }, url: "http://127.0.0.1" })
 	return new ExecutionRevertedError({ cause: raw })
 }
@@ -192,14 +206,28 @@ const transfer = (o: { to?: Address; value?: bigint } = {}): Log =>
 		data: encodeAbiParameters([{ type: "uint256" }], [o.value ?? 50n]),
 	}) as unknown as Log
 
-/** L1 after a settle mined in `BLOCK`: `exitPaid` there, and the replay's answer there. */
-function after(o: { paid?: boolean; replays?: boolean } = {}) {
+type Replay = "ExitAlreadyPaid" | "Outbox__AlreadyNullified" | "ExceedsReserve" | "CosignRejected" | "none" | "rpc"
+
+/** L1 after a settle mined in `BLOCK`: `exitPaid` and the portal's reserve there, and the replay's answer there. */
+function after(o: { paid?: boolean; replay?: Replay; reserve?: bigint } = {}) {
+	const reads: Record<string, unknown> = { exitPaid: o.paid ?? true, grossAccepted: 1000n, totalPaid: 1000n - (o.reserve ?? 0n) }
+	const replay = o.replay ?? "ExitAlreadyPaid"
+	const answers: Record<Exclude<Replay, "none" | "rpc">, readonly unknown[]> = {
+		ExitAlreadyPaid: [ticketExitId(TICKET)],
+		Outbox__AlreadyNullified: [3n, 4n],
+		ExceedsReserve: [o.reserve ?? 0n, 50n],
+		CosignRejected: [],
+	}
 	return {
-		readContract: async ({ blockHash }: { blockHash?: Hex }) => blockHash === BLOCK && (o.paid ?? true),
+		readContract: async ({ functionName, blockHash }: { functionName: string; blockHash?: Hex }) => {
+			if (blockHash !== BLOCK) throw new Error(`${functionName} must read the settle's block`)
+			return reads[functionName]
+		},
 		call: async ({ blockHash }: { blockHash?: Hex }) => {
 			if (blockHash !== BLOCK) throw new Error("the replay must read the settle's block")
-			if (o.replays ?? true) throw reverted("ExitAlreadyPaid", [ticketExitId(TICKET)])
-			return { data: "0x" as Hex }
+			if (replay === "none") return { data: "0x" as Hex }
+			if (replay === "rpc") throw new Error("socket hang up")
+			throw reverted(replay, answers[replay])
 		},
 	} as never
 }
@@ -208,19 +236,39 @@ describe("the checks after a co-signed settle", () => {
 	const seen = { exitId: ticketExitId(TICKET), data: "0x1234" } as unknown as CosignSeen
 	const receipt = (logs: Log[]) => ({ logs, blockHash: BLOCK }) as unknown as TransactionReceipt
 
-	it("pass when the receipt pays the ticket exactly, exitPaid holds and a replay reverts", async () => {
-		await expect(checkAfterSettle(after(), FROM, t, TICKET, seen, receipt([settled(), transfer()]))).resolves.toEqual({
-			replay: "ExitAlreadyPaid",
+	const check = (chain: Parameters<typeof after>[0]) =>
+		checkAfterSettle(after(chain), FROM, t, TICKET, seen, receipt([settled(), transfer()]))
+
+	it("pass when the receipt pays the ticket exactly, exitPaid holds and the replay is refused as a second payment", async () => {
+		await expect(check({ replay: "ExitAlreadyPaid" })).resolves.toEqual({ replay: "ExitAlreadyPaid" })
+		await expect(check({ replay: "Outbox__AlreadyNullified" })).resolves.toEqual({ replay: "Outbox__AlreadyNullified" })
+	})
+
+	it("pass on ExceedsReserve only while the reserve at the settle's block is below the exit's amount, saying so", async () => {
+		await expect(check({ replay: "ExceedsReserve", reserve: 49n })).resolves.toEqual({
+			replay: "ExceedsReserve",
+			replayNote: NOTHING_LEFT,
+		})
+		await expect(check({ replay: "ExceedsReserve", reserve: 50n })).rejects.toMatchObject({
+			errorClass: "COSIGN_CHECK",
+			message: expect.stringMatching(/reverts ExceedsReserve while the reserve 50 at its block covers 50/),
 		})
 	})
 
-	it.each<[string, { paid?: boolean; replays?: boolean }, Log[], RegExp]>([
+	it.each<[string, Parameters<typeof after>[0], Log[], RegExp]>([
 		["no ExitSettled for the exit", {}, [settled({ exitId: w(0x66) }), transfer()], /no single ExitSettled paying 50/],
 		["an ExitSettled of another amount", {}, [settled({ amount: 49n }), transfer()], /no single ExitSettled paying 50/],
 		["a transfer to another address", {}, [settled(), transfer({ to: STRANGER })], /no single transfer of 50 from the portal/],
 		["two transfers", {}, [settled(), transfer(), transfer()], /no single transfer of 50 from the portal/],
 		["exitPaid false at the settle's block", { paid: false }, [settled(), transfer()], /is false at the settle's block/],
-		["a replay that does not revert", { replays: false }, [settled(), transfer()], /does not revert/],
+		["a replay that does not revert", { replay: "none" }, [settled(), transfer()], /does not revert/],
+		[
+			"a replay refused for another reason",
+			{ replay: "CosignRejected" },
+			[settled(), transfer()],
+			/reverts CosignRejected, which refuses no second payment/,
+		],
+		["a replay the RPC does not answer", { replay: "rpc" }, [settled(), transfer()], /could not be read: .*socket hang up/],
 	])("fail COSIGN_CHECK on %s", async (_, chain, logs, why) => {
 		await expect(checkAfterSettle(after(chain), FROM, t, TICKET, seen, receipt(logs))).rejects.toMatchObject({
 			errorClass: "COSIGN_CHECK",

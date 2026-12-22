@@ -7,7 +7,7 @@ import { type Address, erc20Abi, type Hex } from "viem"
 import { report } from "../cli/common"
 import { CanaryError } from "../report"
 import type { ExitContext } from "./context"
-import { checkAfterSettle } from "./cosign-checks"
+import { checkAfterSettle, refusesSecondPayment } from "./cosign-checks"
 import { EPOCH_PROOF_POLL_MS, exitIo, settleEach, ticketsOf, waitEpochProof } from "./exits"
 
 /** Ticket reads after the burns before a burn without its ticket counts as a failure; the node indexes logs after the receipt. */
@@ -53,8 +53,10 @@ export const ownerBalance = (c: Pick<ExitContext, "l1" | "d" | "payee">) =>
  * Names the burns `tickets` cover and the enclave key each one's S1 recovers, then waits for an Outbox root to cover
  * every ticket at L1's finalized block, within one shared budget, then settles each with the enclave's co-signature.
  * Each settle's checks (`checkingSender` before the send, `checkAfterSettle` after it) must all have run; each settled
- * burn enters the report, with what they saw, as it settles.
- * @throws CanaryError `SETTLED_UNCHECKED` for a ticket settled without this run's checks, as by another transaction
+ * burn enters the report, with what they saw, as it settles. At least one settle's replay must be refused as a second
+ * payment, not only stopped by the paid-out reserve.
+ * @throws CanaryError `SETTLED_UNCHECKED` for a ticket settled without this run's checks, as by another transaction;
+ *   `COSIGN_CHECK` when no settle's replay was refused as a second payment
  */
 export async function epochThenSettle(c: ExitContext, tickets: readonly ExitTicket[]): Promise<void> {
 	report("tickets", { burns: tickets.map((t) => t.l2TxHash).join(" ") })
@@ -72,12 +74,16 @@ export async function epochThenSettle(c: ExitContext, tickets: readonly ExitTick
 		receipt: (hash: `0x${string}`) => c.l1.waitForTransactionReceipt({ hash, timeout: PUBLIC_CHAIN_TIMING.receiptTimeoutMs }),
 	}
 	const from = c.sender.account.address
+	// Smallest first: the reserve the later burns hold then covers the first settle's replay, which reaches the Outbox.
+	const ordered = [...tickets].sort((a, b) => (a.amount < b.amount ? -1 : a.amount > b.amount ? 1 : 0))
+	let refused = false
 	await c.report.step("settle", () =>
-		settleEach(io, c.d.bridge.portal, tickets, async (t, l1TxHash, receipt) => {
+		settleEach(io, c.d.bridge.portal, ordered, async (t, l1TxHash, receipt) => {
 			const seen = c.seen.get(ticketExitId(t).toLowerCase())
 			if (!seen)
 				throw new CanaryError("FAILED", "SETTLED_UNCHECKED", `L2 tx ${t.l2TxHash} settled in ${l1TxHash} without this run's checks`)
-			const { replay } = await checkAfterSettle(c.l1, from, c.target, t, seen, receipt)
+			const { replay, replayNote } = await checkAfterSettle(c.l1, from, c.target, t, seen, receipt)
+			refused ||= refusesSecondPayment(replay)
 			c.settled.add(t.l2TxHash.toLowerCase())
 			const entry = {
 				l2TxHash: t.l2TxHash,
@@ -89,12 +95,15 @@ export async function epochThenSettle(c: ExitContext, tickets: readonly ExitTick
 				otherCheckpointSigner: seen.otherCheckpoint,
 				unregisteredSigner: seen.unregistered,
 				replay,
+				replayNote,
 			}
 			c.report.push("settles", entry)
 			c.report.flush()
 			report("settled", { l2TxHash: t.l2TxHash, l1TxHash, amount: t.amount, cosigner: seen.cosigner })
 		}),
 	)
+	if (ordered.length && !refused)
+		throw new CanaryError("FAILED", "COSIGN_CHECK", "no settle's replay met the Outbox's or the portal's refusal of a second payment")
 }
 
 /**

@@ -138,10 +138,21 @@ export async function checkBeforeSettle(
 	return { exitId, checkpoint, cosigner, otherCheckpoint, unregistered, data }
 }
 
+/** Reverts that refuse a second payment of one exit: the Outbox's of a consumed message, and the portal's own mark. */
+const SECOND_PAYMENT_REFUSALS: readonly string[] = ["Outbox__AlreadyNullified", "ExitAlreadyPaid"]
+
+/** Whether a replay's revert is a refusal of a second payment. */
+export const refusesSecondPayment = (replay: unknown): boolean => SECOND_PAYMENT_REFUSALS.includes(String(replay))
+
+/** The report's note on a replay that the paid-out reserve stopped before the Outbox could refuse it. */
+export const NOTHING_LEFT =
+	"nothing left to pay; the double payment itself is shown by the first settle's replay and by the L1 suite's settle-twice cases"
+
 /**
  * The checks after `seen`'s settle of `ticket` mined in `receipt`: its `ExitSettled` and the asset's transfer pay the
- * ticket exactly, `exitPaid` holds at its block, and replaying it there reverts.
- * @throws CanaryError `COSIGN_CHECK`
+ * ticket exactly, `exitPaid` holds at its block, and a replay there is refused as a second payment, or meets
+ * `ExceedsReserve` while the reserve at that block is below the ticket's amount (`replayNote` then says so).
+ * @throws CanaryError `COSIGN_CHECK`, also when the replay cannot be read
  */
 export async function checkAfterSettle(
 	l1: Pick<PublicClient, "call" | "readContract">,
@@ -150,7 +161,7 @@ export async function checkAfterSettle(
 	ticket: ExitTicket,
 	seen: CosignSeen,
 	receipt: TransactionReceipt,
-): Promise<{ replay: string }> {
+): Promise<{ replay: string; replayNote?: string }> {
 	if (seen.exitId.toLowerCase() !== ticketExitId(ticket).toLowerCase()) fail(`the settle's exit id is not ${ticket.l2TxHash}'s`)
 	const settled = parseEventLogs({ abi: PROCESSOR_PORTAL_ABI, eventName: "ExitSettled", logs: receipt.logs }).filter(
 		(l) => isAddressEqual(l.address, t.portal) && l.args.exitId.toLowerCase() === seen.exitId.toLowerCase(),
@@ -171,9 +182,23 @@ export async function checkAfterSettle(
 		...at,
 	})
 	if (!paid) fail(`exitPaid(${seen.exitId}) is false at the settle's block`)
-	const replay = await revertOf(l1, from, t.portal, seen.data, receipt.blockHash)
-	if (!replay) return fail(`replaying the settle of ${seen.exitId} does not revert`)
-	return { replay: replay.name }
+	const what = `replaying the settle of ${seen.exitId}`
+	const replay = await revertOf(l1, from, t.portal, seen.data, receipt.blockHash).catch((e: unknown) =>
+		fail(`${what} could not be read: ${e instanceof Error ? e.message.split("\n")[0] : String(e)}`),
+	)
+	if (!replay) return fail(`${what} does not revert`)
+	if (refusesSecondPayment(replay.name)) return { replay: replay.name }
+	if (replay.name !== "ExceedsReserve") return fail(`${what} reverts ${replay.name}, which refuses no second payment`)
+	// The portal checks its reserve before the Outbox: once the canary's own bridge is paid out, a replay stops there.
+	const [gross, paidOut] = await Promise.all(
+		(["grossAccepted", "totalPaid"] as const).map((functionName) =>
+			l1.readContract({ address: t.portal, abi: PROCESSOR_PORTAL_ABI, functionName, ...at }),
+		),
+	)
+	const reserve = (gross as bigint) - (paidOut as bigint)
+	if (reserve >= ticket.amount)
+		return fail(`${what} reverts ExceedsReserve while the reserve ${reserve} at its block covers ${ticket.amount}`)
+	return { replay: replay.name, replayNote: NOTHING_LEFT }
 }
 
 /**

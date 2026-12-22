@@ -128,7 +128,7 @@ const ENTRIES = {
 	burns: ["txHash", "amount", "kind"],
 	/**
 	 * Each settle: the enclave key that signed its burn's S1, the one that co-signed it, the keys the two calls that had
-	 * to fail before it was sent named, and the replay's revert after it.
+	 * to fail before it was sent named, and the replay's revert after it, with a note when the paid-out reserve stopped it.
 	 */
 	settles: [
 		"l2TxHash",
@@ -140,6 +140,7 @@ const ENTRIES = {
 		"otherCheckpointSigner",
 		"unregisteredSigner",
 		"replay",
+		"replayNote",
 	],
 } as const
 

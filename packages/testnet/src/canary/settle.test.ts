@@ -19,9 +19,11 @@ vi.mock("@pp/bridge-core/validity-request", async (actual) => ({
 	...(await actual<typeof import("@pp/bridge-core/validity-request")>()),
 	s1Signer: () => ({ address: `0x${"51".repeat(20)}` }),
 }))
+/** Each settle's replay, in settle order; `ExitAlreadyPaid` once these run out. */
+const replays = vi.hoisted(() => [] as string[])
 vi.mock("./cosign-checks", async (actual) => ({
 	...(await actual<typeof import("./cosign-checks")>()),
-	checkAfterSettle: async () => ({ replay: "ExitAlreadyPaid" }),
+	checkAfterSettle: async () => ({ replay: replays.shift() ?? "ExitAlreadyPaid" }),
 }))
 
 const { settleListed } = await import("./settle")
@@ -31,11 +33,11 @@ const PAYEE: Address = `0x${"77".repeat(20)}`
 const PORTAL: Address = `0x${"99".repeat(20)}`
 const SENDER: Address = `0x${"88".repeat(20)}`
 
-const exitTicket = (tx: number): ExitTicket => ({
+const exitTicket = (tx: number, amount = 1n): ExitTicket => ({
 	kind: "public",
 	token: h(9),
 	payee: PAYEE,
-	amount: 1n,
+	amount,
 	l2TxHash: h(tx),
 	messageIndexInTx: 0,
 })
@@ -62,6 +64,7 @@ function chain(credit = (t: ExitTicket) => t.amount) {
 	const byL1 = new Map<Hex, ExitTicket>()
 	let balance = 0n
 	let sends = 0
+	const order: Hex[] = []
 	let seen = new Map<string, CosignSeen>()
 	const client = {
 		exitTickets: async () => [...tickets],
@@ -71,6 +74,7 @@ function chain(credit = (t: ExitTicket) => t.amount) {
 			if (done) return done
 			const exitId = ticketExitId(t)
 			seen.set(exitId.toLowerCase(), { exitId, checkpoint: 14n, cosigner: S1_SIGNER } as CosignSeen)
+			order.push(t.l2TxHash)
 			const l1 = h(0x1000 + ++sends)
 			paid.set(t.l2TxHash, l1)
 			byL1.set(l1, t)
@@ -81,6 +85,7 @@ function chain(credit = (t: ExitTicket) => t.amount) {
 	return {
 		tickets,
 		sends: () => sends,
+		order,
 		/** One `--settle` of `listed`, as the CLI builds it; resolves to its error class, or PASS. */
 		settle: async (listed: Hex[]): Promise<{ outcome: string; settled: Set<string>; message?: string }> => {
 			seen = new Map()
@@ -142,6 +147,21 @@ describe("canary --settle", () => {
 		const again = await ch.settle([h(1)])
 		expect([again.outcome, [...again.settled], ch.sends()]).toEqual(["SETTLED_UNCHECKED", [], 1])
 		expect(again.message).toMatch(new RegExp(`L2 tx ${h(1)} settled in 0x0+1001 without this run's checks`))
+	})
+
+	it("settles the smallest burn first, and fails COSIGN_CHECK when no settle's replay was refused as a second payment", async () => {
+		printed()
+		const ch = chain()
+		ch.tickets.push(exitTicket(1, 9n), exitTicket(2, 1n))
+		expect([(await ch.settle([h(1), h(2)])).outcome, ch.order]).toEqual(["PASS", [h(2), h(1)]])
+		ch.tickets.push(exitTicket(3), exitTicket(4))
+		replays.push("ExceedsReserve", "ExceedsReserve")
+		const run = await ch.settle([h(3), h(4)])
+		expect([run.outcome, run.settled.size, run.message]).toEqual([
+			"COSIGN_CHECK",
+			2,
+			"COSIGN_CHECK: no settle's replay met the Outbox's or the portal's refusal of a second payment",
+		])
 	})
 
 	it("fails BALANCE_DELTA when the owner's balance moved by other than what the settles paid", async () => {
