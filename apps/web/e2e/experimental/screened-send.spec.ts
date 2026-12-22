@@ -9,7 +9,8 @@
  * the send with no seal, consent or send in the wallet. No cheaper layer shows these: the bot's real record read by the
  * bundled page, the SDK's iframe transport carrying the screened intent and its answer, the enclave's record checks
  * against a real record, and the recipient's pinned wallet keeping the note. Payer: anvil's dev accounts and the
- * SponsoredFPC. Measured 1.0 min on a local stack (22 Dec 2026), the stack's boot aside.
+ * SponsoredFPC. Measured 2.4 min on CI's local stack (22 Dec 2026), the stack's boot aside, most of it the two waits for
+ * the page's background read.
  */
 import { TxHash } from "@aztec-labs/aztec.js/tx"
 import { parseSignedAspLists } from "@pp/bridge-core/asp-record"
