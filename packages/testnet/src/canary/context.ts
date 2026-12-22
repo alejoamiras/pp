@@ -52,6 +52,8 @@ export type CanaryContext = ExitContext & {
 	minSequence: bigint
 	/** The bot's first post, `--post`, as `attachKeyless` resolved it. */
 	post: BlockRef
+	/** The circuit checkout the owner's session loads, as `attachKeyless` resolved it. */
+	circuits: string
 	spendIo: SpendIo
 	link: ValidityLink
 	aspTrust: AspRecordTrust

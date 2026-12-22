@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { BridgeClientError } from "@pp/bridge-core"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, onTestFinished, vi } from "vitest"
 import { GuardError } from "./errors"
 import { remember } from "./redact"
 import { CanaryError, CanaryReport, outcomeOf, reportText } from "./report"
@@ -10,11 +10,12 @@ import { scratchHome } from "./test-support"
 describe("the canary's report", () => {
 	it("adds a step's second timing to its first, so a step split around the key read is timed whole", async () => {
 		const r = new CanaryReport(scratchHome(), { command: "canary", target: "t", l1ChainId: 1 })
-		const slow = (ms: number) => async () => void (await new Promise((res) => setTimeout(res, ms)))
-		await r.step("attach", slow(30))
-		await r.step("attach", slow(30))
-		const steps = JSON.parse(readFileSync(r.flush(), "utf8")).steps
-		expect(steps.attach).toBeGreaterThanOrEqual(55)
+		const times = [0, 30, 100, 145]
+		const clock = vi.spyOn(performance, "now").mockImplementation(() => times.shift() ?? 0)
+		onTestFinished(() => clock.mockRestore())
+		await r.step("attach", async () => {})
+		await r.step("attach", async () => {})
+		expect(JSON.parse(readFileSync(r.flush(), "utf8")).steps.attach).toBe(75)
 	})
 
 	it("keeps only allowlisted fields, entry fields and timing names, and scrubs every loaded value", () => {

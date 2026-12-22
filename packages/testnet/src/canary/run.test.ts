@@ -20,6 +20,7 @@ const m = vi.hoisted(() => ({
 	prepareBridgeSpend: vi.fn(),
 	burnTickets: vi.fn(),
 	epochThenSettle: vi.fn(),
+	circuitsDir: vi.fn(() => "/no-circuits"),
 }))
 vi.mock("@pp/bridge-core", async (actual) => ({
 	...(await actual<typeof import("@pp/bridge-core")>()),
@@ -35,7 +36,7 @@ vi.mock("../checked-transfer", async (actual) => ({ ...(await actual<typeof impo
 vi.mock("../watch", async (actual) => ({ ...(await actual<typeof import("../watch")>()), watchLists: m.watchLists }))
 vi.mock("../keyfile", async (actual) => ({ ...(await actual<typeof import("../keyfile")>()), generateKey: m.generateKey }))
 vi.mock("../manifest", async (actual) => ({ ...(await actual<typeof import("../manifest")>()), toStackManifest: () => ({}) }))
-vi.mock("@pp/pool-client/testing", () => ({ circuitsDir: () => "/no-circuits" }))
+vi.mock("@pp/pool-client/testing", () => ({ circuitsDir: m.circuitsDir }))
 vi.mock("../token", async (actual) => ({ ...(await actual<typeof import("../token")>()), tokenView: () => ({}) }))
 vi.mock("./settle", () => ({ burnTickets: m.burnTickets, epochThenSettle: m.epochThenSettle }))
 
@@ -64,17 +65,8 @@ function context(stop: () => Promise<void>) {
 			bridge: { factory: ASSET, token: h(9) },
 			network: { aztecNode: "n" },
 		},
-		l1: { readContract: async () => false },
-		node: {
-			getTxReceipt: async () => ({ status: "checkpointed", executionResult: "success", blockNumber: 7, blockHash: h(70) }),
-			getBlockData: async () => ({ blockHash: h(70) }),
-		},
 		post: { block: 7, blockHash: h(70) },
-		spendIo: {
-			tip: async () => ({ number: 7, hash: h(70), timestamp: 0n }),
-			record: async () => ({ sequence: 5n, birthSize: 2n }),
-			snapshot: async () => ({}),
-		},
+		circuits: "/run-circuits",
 		ownerKey: OWNER_KEY,
 		payee: PAYEE,
 		minSequence: 5n,
@@ -86,7 +78,7 @@ describe("the canary's checks that need no key", () => {
 	const POSTED = { status: "checkpointed", executionResult: "success", blockNumber: 7, blockHash: h(70) }
 	const counted = { kind: "counted", count: 1n }
 	const WITHIN = { overlap: [], shields: counted, payments: counted, birthBound: "within", headroom: 1n }
-	function attachable(o: { paused?: boolean; status?: string; blockHash?: Hex; snapshot?: boolean } = {}) {
+	function attachable(o: { paused?: boolean; status?: string; blockHash?: Hex; snapshot?: boolean; until?: number } = {}) {
 		const calls: string[] = []
 		const called = <T>(name: string, v: T): T => {
 			calls.push(name)
@@ -100,6 +92,7 @@ describe("the canary's checks that need no key", () => {
 				getBlockData: async () => called("block", { blockHash: o.blockHash ?? h(70) }),
 			},
 			postHash: h(1),
+			until: o.until,
 			spendIo: {
 				tip: async () => called("tip", { number: 7, hash: h(70), timestamp: 0n }),
 				record: async () => ({ sequence: 5n, birthSize: 2n }),
@@ -107,6 +100,7 @@ describe("the canary's checks that need no key", () => {
 			},
 		}
 		const readKeys = vi.fn(() => called("keys", { CANARY_OWNER_KEY: OWNER_KEY }))
+		m.circuitsDir.mockImplementation(() => called("circuits", "/circuits"))
 		return { c: c as never, readKeys, calls }
 	}
 
@@ -149,6 +143,20 @@ describe("the canary's checks that need no key", () => {
 			await expect(attachKeyless(a.c, a.readKeys), name).rejects.toMatchObject({ errorClass })
 			expect(a.readKeys, name).not.toHaveBeenCalled()
 		}
+		m.watchLists.mockResolvedValue(WITHIN)
+		const all = ["entriesPaused", "post", "block", "tip", "snapshot", "circuits"]
+		// The circuit checkout, a local prerequisite of the owner's session.
+		const noCheckout = attachable()
+		m.circuitsDir.mockImplementation(() => {
+			noCheckout.calls.push("circuits")
+			throw new Error("no circuit checkout")
+		})
+		await expect(attachKeyless(noCheckout.c, noCheckout.readKeys)).rejects.toThrow("no circuit checkout")
+		expect(noCheckout.calls).toEqual(all)
+		// The bridge's deadline, checked again after the watch, which takes time.
+		const late = attachable({ until: Date.now() + 60_000 })
+		await expect(attachKeyless(late.c, late.readKeys)).rejects.toMatchObject({ guard: "until" })
+		expect(late.calls).toEqual(all)
 	})
 
 	it("reads the keys once every check that needs none has passed, last", async () => {
@@ -158,9 +166,10 @@ describe("the canary's checks that need no key", () => {
 		const open = attachable()
 		await expect(attachKeyless(open.c, open.readKeys)).resolves.toEqual({
 			post: { block: 7, blockHash: h(70) },
+			circuits: "/circuits",
 			keys: { CANARY_OWNER_KEY: OWNER_KEY },
 		})
-		expect(open.calls).toEqual(["entriesPaused", "post", "block", "tip", "snapshot", "keys"])
+		expect(open.calls).toEqual(["entriesPaused", "post", "block", "tip", "snapshot", "circuits", "keys"])
 	})
 })
 
@@ -169,14 +178,14 @@ describe("the canary's attach and account steps", () => {
 		const quiet = vi.spyOn(process.stdout, "write").mockReturnValue(true)
 		onTestFinished(() => quiet.mockRestore())
 		const stop = vi.fn(async () => {})
-		const counted = { kind: "counted", count: 1n }
 		m.watchLists.mockClear()
-		m.watchLists.mockResolvedValue({ overlap: [], shields: counted, payments: counted, birthBound: "within", headroom: 1n })
+		m.circuitsDir.mockClear()
 		await expect(runCanary({ ...context(stop), post: { block: 9, blockHash: h(90) } } as never)).rejects.toThrow("no account")
 		const signature = await privateKeyToAccount(OWNER_KEY).signTypedData(secretDerivationTypedData(PAYEE))
 		const { signingKey, secretKey } = await deriveNuloAccountKeys(Fr.fromHexString(SECRET))
 		// The watch ran before the key read (`attachKeyless`); the attached line names the post that resolved there.
-		expect(m.watchLists.mock.calls.length).toBe(0)
+		expect([m.watchLists.mock.calls.length, m.circuitsDir.mock.calls.length]).toEqual([0, 0])
+		expect(m.openBridgeSession.mock.calls[0]?.[0].artifacts.path).toBe("/run-circuits")
 		const attached = quiet.mock.calls.map(([line]) => String(line)).find((line) => line.includes('"event":"attached"'))
 		expect(JSON.parse(attached ?? "{}")).toMatchObject({ postBlock: 9 })
 		expect([stop.mock.calls.length, m.device.mock.calls[0]?.[1]]).toEqual([1, { proverEnabled: true, sandboxKeysOnly: false }])
@@ -189,8 +198,6 @@ describe("the canary's attach and account steps", () => {
 		const quiet = vi.spyOn(process.stdout, "write").mockReturnValue(true)
 		onTestFinished(() => quiet.mockRestore())
 		const stop = vi.fn(async () => {})
-		const counted = { kind: "counted", count: 1n }
-		m.watchLists.mockResolvedValue({ overlap: [], shields: counted, payments: counted, birthBound: "within", headroom: 1n })
 		const c = context(stop)
 		m.account.mockResolvedValue({ address: { toString: () => h(3) } })
 		const preflight = vi.fn(async () => {})
@@ -202,8 +209,6 @@ describe("the canary's attach and account steps", () => {
 	it("checks the time again at the deposit's own send, after the preflight and the proof, and refuses it as DEADLINE", async () => {
 		const quiet = vi.spyOn(process.stdout, "write").mockReturnValue(true)
 		onTestFinished(() => quiet.mockRestore())
-		const counted = { kind: "counted", count: 1n }
-		m.watchLists.mockResolvedValue({ overlap: [], shields: counted, payments: counted, birthBound: "within", headroom: 1n })
 		const c = context(vi.fn(async () => {}))
 		m.account.mockResolvedValue({ address: { toString: () => h(3) } })
 		m.prepareBridgeSpend.mockResolvedValue({})

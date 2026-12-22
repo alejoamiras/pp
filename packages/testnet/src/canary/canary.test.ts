@@ -96,10 +96,16 @@ describe("canary arguments", () => {
 		expect([out.code, /refused: argv: burn hash 1/.test(out.text), out.text.includes("SENTINEL")]).toEqual([2, true, false])
 	}, 60_000)
 
-	it("reads a run's keys only in the thunk attachKeyless calls once the checks that need no key pass", () => {
+	// No unit drives the command to its key read (it needs an enclave and a bot), so its source is held instead.
+	it("reads a run's keys only in the function it hands attachKeyless, after the bot's record and the deadline", () => {
 		const cli = readFileSync(fileURLToPath(new URL("../cli/canary.ts", import.meta.url)), "utf8")
-		expect(cli.match(/readKeys\(RUN_KEYS\.canary\b/g)).toHaveLength(1)
-		expect(cli).toMatch(/attachKeyless\([^;]*\(\) =>\s*readKeys\(RUN_KEYS\.canary,/)
+		expect(cli.match(/readKeys\(/g)).toHaveLength(2)
+		expect(cli).toMatch(/attachKeyless\(\{[^{}]*\}, \(\) =>\s*readKeys\(RUN_KEYS\.canary,/)
+		const at = ["screenable(", "refuseShortBridge(", "attachKeyless("].map((s) => cli.indexOf(s))
+		expect(
+			at.every((i, n) => i > 0 && (n === 0 || i > (at[n - 1] ?? 0))),
+			String(at),
+		).toBe(true)
 	})
 
 	it("lists --settle's burns when the file cannot load, before any report exists", async () => {

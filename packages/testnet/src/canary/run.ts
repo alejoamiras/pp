@@ -36,7 +36,7 @@ import type { CanaryContext } from "./context"
 import { errorName } from "../errors"
 import { remainderProblem } from "./remainder"
 import type { Holder } from "./l2"
-import { capped, gateBridge, gateBurns } from "./deadline"
+import { capped, gateBridge, gateBurns, refuseShortBridge } from "./deadline"
 import { claimWithS1, ragequitWithS1, screenedExitWithS1 } from "./s1-steps"
 import { burnTickets, epochThenSettle } from "./settle"
 
@@ -46,8 +46,11 @@ const FINALITY_POLL_MS = 12_000
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-/** What step 1 reads before any key: the factory's entries, the bot's first post (`--post`) and the public lists. */
-type Keyless = Pick<CanaryContext, "d" | "l1" | "node" | "spendIo"> & { postHash: Hex }
+/**
+ * What step 1 reads before any key: the factory's entries, the bot's first post (`--post`), the public lists, the
+ * circuit checkout and `--until`.
+ */
+type Keyless = Pick<CanaryContext, "d" | "l1" | "node" | "spendIo" | "until"> & { postHash: Hex }
 
 /** The bot's first post, which must be checkpointed and successful, as the block that holds it. */
 export async function resolvePost(c: Pick<Keyless, "node" | "postHash">): Promise<BlockRef> {
@@ -71,7 +74,7 @@ async function openSession(c: CanaryContext): Promise<BridgeSession> {
 		manifest: toStackManifest(c.d),
 		l1Address: c.payee,
 		signature,
-		artifacts: { kind: "dir", path: circuitsDir(), bundle: c.d.bundle },
+		artifacts: { kind: "dir", path: c.circuits, bundle: c.d.bundle },
 	})
 }
 
@@ -109,15 +112,18 @@ async function watch(c: Keyless): Promise<void> {
 }
 
 /**
- * Step 1's checks that need no key: entries open, the bot's post checkpointed, and the list watch. `readKeys` runs
- * only once all pass, so a run one of them stops has read no key.
+ * Step 1's checks that need no key: entries open, the bot's post checkpointed, the list watch, the circuit checkout
+ * the owner's session loads, and the bridge's deadline again, since the watch takes time. `readKeys` runs only once
+ * all pass, so a run one of them stops has read no key.
  */
-export async function attachKeyless<K>(c: Keyless, readKeys: () => K): Promise<{ post: BlockRef; keys: K }> {
+export async function attachKeyless<K>(c: Keyless, readKeys: () => K): Promise<{ post: BlockRef; circuits: string; keys: K }> {
 	const paused = await c.l1.readContract({ address: c.d.bridge.factory, abi: PORTAL_FACTORY_ABI, functionName: "entriesPaused" })
 	if (paused) throw new CanaryError("FAILED", "ENTRIES_PAUSED", "entries are paused: `open` runs before the canary")
 	const post = await resolvePost(c)
 	await watch(c)
-	return { post, keys: readKeys() }
+	const circuits = circuitsDir()
+	refuseShortBridge(c.until)
+	return { post, circuits, keys: readKeys() }
 }
 
 /** The rest of step 1, after {@link attachKeyless}: the owner's session and its approved note. */
