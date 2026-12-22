@@ -18,7 +18,9 @@
 # bridge-spec's hash.ts. Method: the image of that change (PCR0 7fd1f291) plus strace, under docker run --network none,
 # ran `strace -f -y -qq --status=successful -e trace=openat,open` on bun making one call of checkAspLiveness, whose
 # root check runs poseidon-lite before it refuses the record. It opened poseidon-lite's .js files, and no code of any
-# other package this trace marks none. The requests above do not reach the ASP check: no enclave method calls it yet.
+# other package this trace marks none. When this row was traced, the requests above did not reach the ASP check, which
+# no enclave method called then; later versions reach it (`signValidity` through `checkValidity`), and the direct call
+# above is what records its loads.
 # Counts with this row: 59 code, 242 none.
 @adraffy+ens-normalize@1.10.1	none
 @adraffy+ens-normalize@1.11.1	none
