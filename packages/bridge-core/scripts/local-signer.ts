@@ -155,12 +155,26 @@ async function answer(g: ArchiveGuard, enclavePort: number, socket: net.Socket, 
 export type Host = { server: net.Server; close: () => Promise<void> }
 
 /**
+ * What the host binds for `listen`: its host and port alone, once the host is a loopback address; never every
+ * interface, a name to resolve or a path. No other field of `listen` reaches the bind.
+ * @throws Error naming what it would have bound
+ */
+function loopbackListen(listen: net.ListenOptions): { host: string; port: number | undefined } {
+	const { host, path, port } = listen
+	const loopback = host !== undefined && ((net.isIPv4(host) && host.startsWith("127.")) || host === "::1")
+	if (!loopback || path !== undefined) throw new Error(`the host binds a loopback address only, not ${path ?? host ?? "every interface"}`)
+	return { host, port }
+}
+
+/**
  * A framed server on `listen` that answers each connection's one request. A connection keeps one of the enclave's
  * number of slots until it has closed and been answered; one past them is answered `BUSY`. `close` stops accepting,
  * ends every open connection and forward, starts no forward after, and resolves once the server has closed; every
  * call returns that one promise.
+ * @throws Error before anything binds when `listen` names no loopback address (127.0.0.0/8 or ::1), or names a path
  */
 export function startHost(g: ArchiveGuard, enclavePort: number, listen: net.ListenOptions): Host {
+	const at = loopbackListen(listen)
 	const live: Live = { sockets: new Set(), closing: false }
 	let open = 0
 	const server = net.createServer((socket) => {
@@ -182,7 +196,7 @@ export function startHost(g: ArchiveGuard, enclavePort: number, listen: net.List
 			.catch(() => socket.destroy())
 			.finally(free)
 	})
-	server.listen(listen)
+	server.listen(at)
 	let closed: Promise<void> | undefined
 	const close = () => {
 		closed ??= new Promise<void>((resolve) => {
@@ -222,8 +236,8 @@ export function listeningPort(output: NodeJS.ReadableStream): Promise<number> {
  * (none below 10); the first signature past the cap is refused and ends the enclave. `release` names the port registry
  * rows that group frees once it has stopped after this process died, SIGKILL included. `close` stops the fronts, then
  * ends that group and waits for it; every call returns that one promise.
- * @throws Error when the enclave or a front fails to start, a refused `http` origin or port included; nothing it started
- * is left running
+ * @throws Error when the enclave or a front fails to start, a refused `listen` and a refused `http` origin or port
+ * included; nothing it started is left running
  */
 export async function startLocalSigner(
 	g: ArchiveGuard,

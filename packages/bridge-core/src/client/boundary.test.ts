@@ -8,6 +8,7 @@ import { CLAIM_KEY, foreignError, SIGNATURE } from "../test/client-fakes"
 import { guarded, innermostSource, isUserRejection, translate } from "./boundary"
 import { BridgeClientError, rebuildError } from "./errors"
 import { PolicySignerRefused, SignerUnreachable } from "./policy-signer"
+import { SettleRequestError } from "./settle-request"
 
 const MAPPED: Record<PoolClientErrorCode, object> = {
 	SIGNATURE_INVALID: { code: "SPEND_MISMATCH", source: "SIGNATURE_INVALID" },
@@ -146,6 +147,11 @@ describe("error boundary", () => {
 		expect(translate(new PolicySignerRefused("CAP_REACHED"))).toMatchObject({ code: "RPC_FAILED", source: "CAP_REACHED" })
 		expect(translate(new PolicySignerRefused("not an identifier"))).toMatchObject({ code: "RPC_FAILED", source: "PolicySignerRefused" })
 		expect(translate(new SignerUnreachable())).toMatchObject({ code: "RPC_FAILED", source: "SignerUnreachable" })
+	})
+
+	it("carries a settle request's failure code as the source, and only a code of its list", () => {
+		expect(translate(new SettleRequestError("S1_MISSING"))).toMatchObject({ code: "RPC_FAILED", source: "S1_MISSING" })
+		expect(translate(new SettleRequestError("BRAND_NEW" as never))).toMatchObject({ code: "RPC_FAILED", source: "SettleRequestError" })
 	})
 
 	it("refuses detail values outside each field's allowed set, and translate still never throws", () => {

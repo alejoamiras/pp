@@ -33,6 +33,7 @@ import {
 	stackAztec,
 } from "./aztec"
 import { PIN_POLICY } from "./discovery-pin"
+import { handled } from "../../test-utils/handled"
 
 const at = (n: string) => `0x${n.repeat(32)}` as AztecAddress
 const [HUB, TOKEN, FPC, ME, STRANGER] = [at("08"), at("09"), at("0c"), at("1c"), at("2d")]
@@ -398,7 +399,9 @@ describe("the Aztec adapter", () => {
 					asked()
 				}),
 		)
-		const sending = sendThroughWallet(r.d, { epoch: 3, from: ME, payload: CLAIM, contracts: ["hub", "token"], handoff: () => {} })
+		const sending = handled(
+			sendThroughWallet(r.d, { epoch: 3, from: ME, payload: CLAIM, contracts: ["hub", "token"], handoff: () => {} }),
+		)
 		await nodeAsked
 		r.wallet.getAccounts.mockResolvedValue([])
 		answer()

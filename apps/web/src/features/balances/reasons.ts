@@ -1,9 +1,10 @@
-import { useApp } from "../../app/context"
+import { useApp, useSignerVerdict } from "../../app/context"
 import type { AztecAction } from "../../data/capabilities"
 import { grantNeeds, pageOffers } from "../../data/capabilities"
 import { messageOf, pageMessageOf, pinCodeOf } from "../../data/errors"
 import { type LabelView, labelOpen } from "../../data/labels"
 import type { TxAction } from "../../data/tx"
+import { signerReason } from "../bridge/SignerStop"
 
 /**
  * What to do when the Aztec wallet does not answer a read: a locked wallet refuses every call, and one still syncing a
@@ -19,15 +20,17 @@ export function pinFailure(error: unknown): string | undefined {
 }
 
 /**
- * Why an Aztec action is closed, first reason first: the grant or stage, a send already in flight, one
- * from this account that may still land, or the finality wait, then the label's state. `undefined`
- * when it is open. `label` is `null` while the allow list is still being read, which closes the
- * checked spends only.
+ * Why an Aztec action is closed, first reason first: for the ragequit, which goes through the enclave signer where the
+ * page has one, the page's verdict on it; then the grant or stage, a send already in flight, one from this account that
+ * may still land, or the finality wait, then the label's state. `undefined` when it is open. `label` is `null` while
+ * the allow list is still being read, which closes the checked spends only.
  */
 export function useActionReason() {
 	const { refusal, tx, aztecAccount, source } = useApp()
 	const page = pageOffers(source.deployment)
+	const signer = signerReason(useSignerVerdict().verdict)
 	return (action: AztecAction & TxAction, label?: LabelView | null): string | undefined => {
+		if (action === "ragequit" && signer !== undefined) return signer
 		const code = refusal(action) ?? tx.blocked(action, aztecAccount)
 		if (code !== null) return pageMessageOf(code, page)
 		if (label === undefined || !isLabelSpend(action)) return undefined

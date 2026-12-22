@@ -30,8 +30,8 @@ describe("public exit", () => {
 			expect(rest).toEqual([])
 			expect(ticket).toMatchObject({ kind: "public", payee, amount: 25n, l2TxHash: burn.txHash.toString() })
 			await k.until(client, ticket!, "ready")
-			// T's effect proves into the proven archive under the policy's own checks; no token emits an S1 yet, so
-			// the whole request is refused for it.
+			// T's effect proves into the proven archive under the policy's own checks; this exit is sent without an S1,
+			// so the whole request is refused for it (`S1_MISSING`).
 			const c = await k.settleContext()
 			const { at } = (await k.witness(ticket!))!
 			const parts = await settlePublicParts(c, ticket!, at)

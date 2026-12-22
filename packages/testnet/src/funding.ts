@@ -1,4 +1,4 @@
-import { type Address, formatEther, formatGwei, type Hex, isAddressEqual } from "viem"
+import { type Address, formatEther, formatGwei, type Hex, isAddressEqual, parseEther } from "viem"
 import { GuardError } from "./errors"
 import type { TestnetDeployment } from "./schema"
 
@@ -81,10 +81,14 @@ export const pauseHeadroomShort = (balance: bigint): bigint => {
 
 export type Recipient = { role: Exclude<FundedRole, "l1Deployer">; address: Address }
 
-/** The keys `fund` tops up from the deployer: the file's committed addresses, never ones a key derives. */
-export function recipientsOf(e: NonNullable<TestnetDeployment["expected"]>): Recipient[] {
+/**
+ * The keys `fund` tops up from the deployer: the file's committed addresses, never ones a key derives. The
+ * pool deployer only while `poolStands` is false: its key signs `deploy-pool` alone, which refuses a file
+ * whose pool stands, so its budget, the largest, would buy nothing.
+ */
+export function recipientsOf(e: NonNullable<TestnetDeployment["expected"]>, poolStands: boolean): Recipient[] {
 	const out: Recipient[] = []
-	if (e.poolDeployer) out.push({ role: "poolDeployer", address: e.poolDeployer })
+	if (e.poolDeployer && !poolStands) out.push({ role: "poolDeployer", address: e.poolDeployer })
 	if (e.aspPostman) out.push({ role: "aspPostman", address: e.aspPostman })
 	out.push(
 		{ role: "guardian", address: e.guardian },
@@ -159,24 +163,48 @@ export function fundingPlan(deployer: Address, recipients: readonly FundedRecipi
 	return { sends, deployerNeed, transferGas, total: deployerNeed + transferGas + sends.reduce((t, s) => t + s.amount, 0n) }
 }
 
-/** The owner's limits for one live `fund` run: what it may send in top-ups, and what the L1 deployer keeps. */
+/** The owner's limits for one live `fund` run: what it may spend on top-ups and their gas, and what the L1 deployer keeps. */
 export const FUNDING_LIMITS = { topUpsWei: 800_000_000_000_000_000n, deployerFloorWei: 1_000_000_000_000_000_000n } as const
 
-export type SpendCheck = { start: bigint; now: bigint; sent: bigint; amount: bigint; gasCost: bigint }
+/**
+ * The spending limit for one run: {@link FUNDING_LIMITS}' unless `maxTopUps`, a decimal ETH amount, names a
+ * lower one.
+ * @throws GuardError `argv` for an amount that is not a positive decimal of at most 18 places, or is above the limit
+ */
+export function topUpLimitOf(maxTopUps: string | undefined): bigint {
+	if (maxTopUps === undefined) return FUNDING_LIMITS.topUpsWei
+	if (!/^(0|[1-9][0-9]{0,5})(\.[0-9]{1,18})?$/.test(maxTopUps))
+		throw new GuardError("argv", `--max-top-ups takes an amount of ETH such as 0.05, not ${JSON.stringify(maxTopUps)}`)
+	const wei = parseEther(maxTopUps)
+	if (wei === 0n || wei > FUNDING_LIMITS.topUpsWei)
+		throw new GuardError(
+			"argv",
+			`--max-top-ups must be above 0 and at most ${formatEther(FUNDING_LIMITS.topUpsWei)} ETH, not ${maxTopUps}`,
+		)
+	return wei
+}
 
 /**
- * Why sending `amount`, at most `gasCost` in gas, would break {@link FUNDING_LIMITS}, or undefined when it
- * would not: the deployer's spending since the run began must stay within the top-up limit with it, and the
- * deployer must keep its floor after it. Spending is the fall of its live balance from `start`, or what the
- * run sent if that is more, so a top-up that landed after a wrong "not landed" verdict counts.
+ * `sent`: the most the run's earlier sends can cost, their gas at its signed caps included; `limit`: the run's
+ * spending limit, {@link topUpLimitOf}'s.
+ */
+export type SpendCheck = { start: bigint; now: bigint; sent: bigint; amount: bigint; gasCost: bigint; limit: bigint }
+
+/**
+ * Why sending `amount`, at most `gasCost` in gas, would break the run's limits, or undefined when it would
+ * not: the deployer's spending since the run began, with this send's amount and gas, must stay within
+ * `limit`, and the deployer must keep its floor after it. Spending is the fall of its live balance from
+ * `start`, or the most the run's sends can have cost if that is more, so a top-up that landed after a wrong
+ * "not landed" verdict counts.
  */
 export function limitBreach(o: SpendCheck): string | undefined {
 	const fallen = o.start > o.now ? o.start - o.now : 0n
 	const spent = fallen > o.sent ? fallen : o.sent
-	if (spent + o.amount > FUNDING_LIMITS.topUpsWei)
-		return `sending ${formatEther(o.amount)} ETH would take this run's spending to ${formatEther(spent + o.amount)} ETH, over its ${formatEther(FUNDING_LIMITS.topUpsWei)} ETH limit`
+	const after = spent + o.amount + o.gasCost
+	if (after > o.limit)
+		return `sending ${formatEther(o.amount)} ETH, at most ${formatEther(o.gasCost)} ETH in gas, would take this run's spending to ${formatEther(after)} ETH, over its ${formatEther(o.limit)} ETH limit`
 	if (o.now < FUNDING_LIMITS.deployerFloorWei + o.amount + o.gasCost)
-		return `sending ${formatEther(o.amount)} ETH would leave the deployer under its ${formatEther(FUNDING_LIMITS.deployerFloorWei)} ETH floor (it holds ${formatEther(o.now)} ETH)`
+		return `sending ${formatEther(o.amount)} ETH, at most ${formatEther(o.gasCost)} ETH in gas, would leave the deployer under its ${formatEther(FUNDING_LIMITS.deployerFloorWei)} ETH floor (it holds ${formatEther(o.now)} ETH)`
 	return undefined
 }
 

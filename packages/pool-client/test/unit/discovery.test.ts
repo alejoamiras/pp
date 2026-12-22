@@ -62,6 +62,8 @@ describe("discovery", () => {
 
 		const first = sync()
 		const second = sync()
+		// Handled from the start: it rejects as soon as its pass fails, before the assertion below awaits it.
+		second.catch(() => {})
 		await tick()
 		expect(started).toHaveLength(1)
 		started[0]?.()

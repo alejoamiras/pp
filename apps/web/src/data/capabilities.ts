@@ -17,7 +17,10 @@ export interface CapabilityTargets {
 	readonly hub: AztecAddress
 	readonly token: AztecAddress
 	readonly sponsoredFpc: AztecAddress
-	/** The deployment's claims publish an S1, which their transaction emits through the token's `emit_validity`. */
+	/**
+	 * The deployment's claims publish an S1, which their transaction emits through the token's `emit_validity`; so does
+	 * its ragequit's.
+	 */
 	readonly claimS1?: boolean
 	/** The wallet's discovery is pinned to S1s: the pin's scopes, and the actions refused for it. */
 	readonly pin?: PinPolicy
@@ -137,9 +140,9 @@ const SPONSOR = "sponsor_unconditionally"
 /** The token's call that publishes a transaction's S1, after its own calls; a send like the action it rides in. */
 const EMIT_S1 = "emit_validity"
 
-/** The token calls `action`'s send adds beside its own: `emit_validity` for a claim where claims publish an S1. */
+/** The token calls `action`'s send adds beside its own: `emit_validity` for a claim or a ragequit where claims publish an S1. */
 const ridersOf = (action: AztecAction, t: CapabilityTargets): FunctionScope[] =>
-	action === "claim" && t.claimS1 === true ? [{ contract: t.token, function: EMIT_S1 }] : []
+	(action === "claim" || action === "ragequit") && t.claimS1 === true ? [{ contract: t.token, function: EMIT_S1 }] : []
 
 export const inStage = (action: AztecAction, stage: Stage): boolean => STAGE_ORDER[ACTIONS[action].stage] <= STAGE_ORDER[stage]
 
@@ -156,6 +159,7 @@ export const offersLabelSpends = (t: Pick<CapabilityTargets, "pin" | "noExitCosi
 /** What the build's page offers of the actions its sentences name (`pageMessageOf`). */
 export const pageOffers = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): PageOffers => ({
 	exits: offersExits(t),
+	ragequit: offersRagequit(t),
 	sends: offersLabelSpends(t),
 	requests: buildRefusal("openRequest", t) === undefined,
 })
@@ -167,8 +171,31 @@ export const pageOffers = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">)
 export const grantNeeds = (action: AztecAction): readonly AztecAction[] =>
 	action === "openRequest" ? ["openRequest", "requestCodes"] : [action]
 
-/** Whether the build offers exits at all: refused together, by its pin or for want of an exit co-signer, never one by one. */
+/**
+ * Whether the build offers the withdrawals, public and private: refused together, by its pin or for want of an exit
+ * co-signer, never one by one. The ragequit is `offersRagequit`'s.
+ */
 export const offersExits = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): boolean => buildRefusal("exitPublic", t) === undefined
+
+/** Whether the build offers the ragequit: a pin that refuses the withdrawals can still let it through. */
+export const offersRagequit = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): boolean => buildRefusal("ragequit", t) === undefined
+
+/**
+ * Whether the build's ragequit goes out only through a wallet that builds and seals it (`sealSpendRequest`), from an
+ * account the wallet holds for the bridge: where its claims publish an S1.
+ */
+export const ragequitNeedsSpendWallet = (t: Pick<CapabilityTargets, "claimS1" | "pin" | "noExitCosigner">): boolean =>
+	t.claimS1 === true && offersRagequit(t)
+
+/** Whether the build collects exits on Ethereum: wherever it offers one, since every exit it offers settles there. */
+export const offersCollect = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): boolean => offersExits(t) || offersRagequit(t)
+
+/**
+ * Whether the build's collects wait until Ethereum has finalized each exit's proof: where its claims publish an S1, its
+ * co-signer is the enclave signer's policy, which co-signs only an archive L1 has finalized.
+ */
+export const collectsAfterFinality = (t: Pick<CapabilityTargets, "claimS1" | "pin" | "noExitCosigner">): boolean =>
+	t.claimS1 === true && offersCollect(t)
 
 function actionsOf(stage: Stage): AztecAction[] {
 	return (Object.keys(ACTIONS) as AztecAction[]).filter((a) => inStage(a, stage))
@@ -204,7 +231,9 @@ function scopesIn(bucket: ScopeBucket, stage: Stage, t: CapabilityTargets): Func
 		const { contract, fn, kind } = ACTIONS[a]
 		if (!inBucket(bucket, kind)) continue
 		out.push({ contract: t[contract], function: fn })
-		if (kind === "send") out.push(...ridersOf(a, t))
+		// A rider two sends share is asked for once.
+		if (kind === "send")
+			out.push(...ridersOf(a, t).filter((r) => !out.some((s) => s.contract === r.contract && s.function === r.function)))
 	}
 	if (bucket === "simulation.utilities") out.push(...(t.pin?.functions ?? []).map((f) => ({ contract: t.token, function: f })))
 	else out.push({ contract: t.sponsoredFpc, function: SPONSOR })

@@ -37,6 +37,8 @@ export interface PoolState {
 	released: ReadonlyMap<bigint, Hash | undefined>
 	/** Each bridge's or open record's note (spent once mined), by record id: where its label and value come from. */
 	noteOf: ReadonlyMap<string, PoolNoteView>
+	/** Each note's nullifier, by commitment, where the reading computed them: how a bridge on screen finds its note's row. */
+	nullifiers: ReadonlyMap<bigint, bigint>
 	/** The session has no bridge part in this build: notes only, and no bridge to start. */
 	bridgeUnavailable: boolean
 }
@@ -341,6 +343,7 @@ export async function readPool(
 		consumed: [],
 		released: new Map(),
 		noteOf: new Map(),
+		nullifiers: new Map(),
 		bridgeUnavailable,
 	})
 	if (records === null) return notesOnly(true)
@@ -366,7 +369,8 @@ export async function readPool(
 			return note ? [[r.id, note] as const] : []
 		}),
 	)
-	return { notes, noteOf, ...found, bridgeUnavailable: false }
+	const byCommitment = new Map(notes.map((n, i) => [n.commitment, nullifiers[i] as bigint]))
+	return { notes, noteOf, nullifiers: byCommitment, ...found, bridgeUnavailable: false }
 }
 
 /** The session's journal, or `null` when this build's session has no bridge part. */
