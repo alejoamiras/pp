@@ -13,12 +13,13 @@ describe("the read limiter", () => {
 				if (how === "throw") throw new Error(name)
 				return how === "reject" ? Promise.reject(new Error(name)) : Promise.resolve(name)
 			})
-		const reads = [read("low", 1n), read("tie-a", 5n, "throw"), read("tie-b", 5n, "reject"), read("high", 9n)]
+		// Settled from the start: two reads reject as soon as the slot frees, before the test awaits them.
+		const reads = Promise.allSettled([read("low", 1n), read("tie-a", 5n, "throw"), read("tie-b", 5n, "reject"), read("high", 9n)])
 		await new Promise((ok) => setTimeout(ok, 0))
 		expect(started).toEqual([])
 		release()
 		await first
-		const settled = await Promise.allSettled(reads)
+		const settled = await reads
 		expect(started).toEqual(["high", "tie-a", "tie-b", "low"])
 		expect(settled.map((s) => s.status)).toEqual(["fulfilled", "rejected", "rejected", "fulfilled"])
 	})
