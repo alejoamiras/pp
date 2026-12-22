@@ -76,6 +76,11 @@ function faultFor(method: string, args: unknown[]): Promise<never> | "swallow" |
 const parked: Array<() => void> = []
 /** How often each wallet method was asked, since this frame loaded — what "nothing was submitted" is read from. */
 const calls: Record<string, number> = {}
+/** The last `sendTx` the page asked for, through the traced wallet it asked, for `sendAgain`. */
+let lastSend: { via: TestWallet; args: unknown[] } | undefined
+const keepSend = (prop: string, via: unknown, args: unknown[]) => {
+	if (prop === "sendTx") lastSend = { via: via as TestWallet, args }
+}
 
 function traced(wallet: TestWallet): TestWallet {
 	return new Proxy(wallet, {
@@ -83,6 +88,7 @@ function traced(wallet: TestWallet): TestWallet {
 			const value = Reflect.get(target, prop, receiver)
 			if (typeof value !== "function" || typeof prop !== "string") return value
 			return (...args: unknown[]) => {
+				keepSend(prop, receiver, args)
 				const id = ++callSeq
 				calls[prop] = (calls[prop] ?? 0) + 1
 				const t0 = performance.now()
@@ -186,6 +192,15 @@ window.__ppTestWallet = {
 	completeAddress: async (address) => (await boot()).completeAddressOf(address),
 	sealValidityRequest,
 	sealSpendRequest,
+	sendAgain: async () => {
+		if (!lastSend) throw new Error("test wallet: no sendTx to send again")
+		const { via, args } = lastSend
+		const send = via.sendTx as (...a: unknown[]) => Promise<unknown>
+		return send(...args).then(
+			() => null,
+			(e: unknown) => (e instanceof Error ? e.message : String(e)),
+		)
+	},
 	utility: async (call) => {
 		const run = await (await boot()).executeUtility(jsonParseWithSchema(call, FunctionCall.schema), { scopes: [] })
 		return (run.result as Fr[]).map((f) => f.toString())

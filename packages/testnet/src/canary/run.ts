@@ -1,14 +1,16 @@
 /**
- * The canary's run: a fresh Aztec account bridges the owner's approved note, deploys and claims in one
- * sponsored transaction, makes a checked private spend of its pool label, shields and pays a request it opened, unshields
- * both public notes back once the bot approves their labels, exits one base unit from its public balance and one from
- * its pool label, ragequits the rest to the owner and settles every burn on Ethereum. The shield's and the request's
- * value stays in its public balance.
+ * The canary's run, on a generation whose exits the enclave co-signs: a fresh Aztec account bridges the owner's approved
+ * note, deploys, claims it in a transaction carrying the enclave's S1, exits one base unit of its label to the owner in a
+ * screened private exit over the bot's signed record, ragequits the rest to the owner, and settles both burns on
+ * Ethereum with the enclave's co-signature. Every L2 transaction from the claim on carries the enclave's S1.
+ *
+ * Known limit: the account's secret lives only in this process and its tmpfs wallet store, never on disk, so a crash
+ * after the bridge and before both burns strands what is still unburned.
  */
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { TxHash } from "@aztec-labs/stdlib/tx"
 import { deriveNuloAccountKeys } from "@nulo-sh/wallet-crypto"
-import { account, device, type ProvenTx } from "@pp/bridge-core/account"
+import { account, device } from "@pp/bridge-core/account"
 import {
 	BridgeClientError,
 	type BridgeReceipt,
@@ -32,13 +34,11 @@ import { tokenView } from "../token"
 import { birthShortfall, liveBirthLogs, watchFields, watchLists } from "../watch"
 import type { CanaryContext } from "./context"
 import { errorName } from "../errors"
-import { EXIT_AMOUNT, REQUEST_AMOUNT, shieldOf } from "./amounts"
 import { remainderProblem } from "./remainder"
-import type { Burn } from "./exits"
-import { type Holder, landed, proveAndLand, sendProven, spendLabel, until, waitApproved } from "./l2"
-import { payOwnRequest } from "./request"
+import type { Holder } from "./l2"
+import { capped, gateBridge, gateBurns } from "./deadline"
+import { claimWithS1, ragequitWithS1, screenedExitWithS1 } from "./s1-steps"
 import { burnTickets, epochThenSettle } from "./settle"
-import { countedByLabel, sweepLabels } from "./sweep"
 
 const CLAIMABLE_BUDGET_MS = 10 * 60_000
 const FINALITY_BUDGET_MS = 40 * 60_000
@@ -141,7 +141,7 @@ async function freshHolder(c: CanaryContext): Promise<Holder> {
 function trackFinality(c: CanaryContext, block: bigint, blockTime: bigint): () => void {
 	const stop = new AbortController()
 	void (async () => {
-		const end = Date.now() + FINALITY_BUDGET_MS
+		const end = Date.now() + capped(c.until, FINALITY_BUDGET_MS)
 		while (!stop.signal.aborted && Date.now() < end) {
 			const finalized = await c.l1.getBlock({ blockTag: "finalized" })
 			if (finalized.number >= block) return c.report.wait("bridgeFinality", Date.now() - Number(blockTime) * 1000)
@@ -151,7 +151,26 @@ function trackFinality(c: CanaryContext, block: bigint, blockTime: bigint): () =
 	return () => stop.abort()
 }
 
-/** Step 3. Bridges `amounts.bridge` of the note to the holder from the sender, never the owner. */
+/**
+ * The sender with `gateBridge` checked again at the deposit's own send, the bridge's only L1 send: the gate before the
+ * bridge step ran ahead of the preflight and the proof, and of any proof the client makes again. Its refusal is kept,
+ * since the client reports any error from a send as UNCERTAIN.
+ */
+function gatedSender(c: CanaryContext): { sender: CanaryContext["sender"]; refusal: () => unknown } {
+	let refusal: unknown
+	const writeContract = (async (a: never) => {
+		try {
+			gateBridge(c.until)
+		} catch (e) {
+			refusal = e
+			throw e
+		}
+		return c.sender.writeContract(a)
+	}) as CanaryContext["sender"]["writeContract"]
+	return { sender: { ...c.sender, writeContract }, refusal: () => refusal }
+}
+
+/** Bridges `amounts.bridge` of the note to the holder from the sender, never the owner. */
 async function bridge(c: CanaryContext, h: Holder, s: BridgeSession, note: { commitment: bigint }) {
 	await c.client.preflight({ recipient: h.account.address, wallet: h.device.wallet })
 	const spend = await prepareBridgeSpend(s, {
@@ -160,7 +179,9 @@ async function bridge(c: CanaryContext, h: Holder, s: BridgeSession, note: { com
 		portal: c.d.bridge.portal,
 		recipient: h.account.address,
 	})
-	const receipt = await c.client.submit(spend, c.sender, s).catch((e: unknown) => {
+	const gated = gatedSender(c)
+	const receipt = await c.client.submit(spend, gated.sender, s).catch((e: unknown) => {
+		if (gated.refusal()) throw gated.refusal()
 		// An UNCERTAIN end that knows its hash names a transaction that may still land.
 		if (e instanceof BridgeClientError && e.l1TxHash) {
 			c.report.set("bridgeL1Tx", e.l1TxHash)
@@ -179,214 +200,57 @@ async function bridge(c: CanaryContext, h: Holder, s: BridgeSession, note: { com
 	return { receipt, stopFinality: trackFinality(c, mined.blockNumber, timestamp) }
 }
 
-/** Step 4. */
 async function claimable(c: CanaryContext, r: BridgeReceipt): Promise<void> {
 	const t0 = performance.now()
-	await c.client.waitClaimable(r, { signal: AbortSignal.timeout(CLAIMABLE_BUDGET_MS) })
+	await c.client.waitClaimable(r, { signal: AbortSignal.timeout(capped(c.until, CLAIMABLE_BUDGET_MS)) })
 	c.report.wait("claimable", performance.now() - t0)
-}
-
-/**
- * Refuses, before the send, a claim whose own fee limit the SponsoredFPC does not hold: the node would not admit it.
- * @throws BridgeClientError `SPONSOR_SHORT`
- */
-const sponsorHolds = (c: CanaryContext, proven: ProvenTx) => c.client.checkSponsor(proven.tx.getGasSettings().getFeeLimit().toBigInt())
-
-/**
- * The fallback once the one transaction failed definitively: the deploy, then the claim from the deployed account.
- * The deploy goes out through the wallet, which proves and sends in one call, so only the claim is checked first.
- * The claim is a new draft, with a new output seed: the joint transaction's notes may already have been seen.
- */
-async function claimApart(c: CanaryContext, h: Holder, s: BridgeSession, r: BridgeReceipt) {
-	await h.account.deploy()
-	const payload = await c.client.claimPayload(s, r)
-	const t0 = performance.now()
-	const proven = await h.account.prove(payload)
-	const provingMs = performance.now() - t0
-	await sponsorHolds(c, proven)
-	landed(await sendProven(c, "claim", proven, provingMs), "claim")
-}
-
-/**
- * Step 5. Deploy and claim in one sponsored transaction. Only a failure of its proof or a checkpointed
- * revert splits it; any other open outcome sends nothing more.
- * @throws CanaryError `I10_UNRESOLVED`; BridgeClientError `SPONSOR_SHORT` before a claim's send, or
- *   `RPC_FAILED` when the sponsor's balance cannot be read: either ends the run with the deposit unclaimed
- */
-export async function deployAndClaim(c: CanaryContext, h: Holder, s: BridgeSession, r: BridgeReceipt): Promise<void> {
-	const payload = await c.client.claimPayload(s, r)
-	const t0 = performance.now()
-	let proven: ProvenTx
-	try {
-		proven = await h.account.proveDeployAndClaim(payload)
-	} catch (e) {
-		c.report.set("oneTx", false)
-		c.report.set("oneTxError", `PROVE_${errorName(e)}`)
-		c.log(`deploy and claim failed before its broadcast (${errorName(e)}); deploying, then claiming`)
-		return claimApart(c, h, s, r)
-	}
-	const provingMs = performance.now() - t0
-	await sponsorHolds(c, proven)
-	const out = await sendProven(c, "deployClaim", proven, provingMs)
-	c.report.set("oneTx", out.status === "checkpointed")
-	if (out.status === "checkpointed") return
-	if (out.status === "unresolved") {
-		c.report.set("oneTxError", `UNRESOLVED_${out.reason.toUpperCase()}`)
-		throw new CanaryError(
-			"I10_UNRESOLVED",
-			"I10_UNRESOLVED",
-			`deploy and claim in L2 tx ${out.txHash} is ${out.reason}; nothing else is sent`,
-		)
-	}
-	c.report.set("oneTxError", "REVERTED")
-	c.log(`deploy and claim reverted in L2 tx ${out.txHash}; deploying, then claiming`)
-	await claimApart(c, h, s, r)
-}
-
-/**
- * Step 7's birth: the one label of the holder's public notes, once its wallet has found the shielded note. The account
- * is fresh, so nothing else can have reached it.
- */
-async function bornLabel(h: Holder): Promise<bigint> {
-	const isBorn = (r: { label: bigint; balance: bigint }) => r.balance > 0n
-	const rows = await until(
-		() => h.token.publicNotes(),
-		(rs) => rs.some(isBorn),
-		"NOTES_NOT_SYNCED",
-		"the shielded note never showed in the wallet",
-	)
-	const born = [...new Set(rows.filter(isBorn).map((r) => r.label))]
-	if (born.length !== 1) throw new CanaryError("FAILED", "BIRTH_LABELS", `the account holds ${born.length} birth labels`)
-	return born[0] as bigint
-}
-
-/**
- * Steps 6 and 7: a checked self-transfer of the pool label; then unshield, shield, the birth root and the birth's
- * public note unshielded back, and the request the holder opens, pays itself and unshields back. The unshield leaves
- * `REQUEST_AMOUNT` public for the payment and `EXIT_AMOUNT` for step 8.
- */
-async function checkedSpends(c: CanaryContext, h: Holder, poolLabel: bigint, post: BlockRef): Promise<void> {
-	const self = h.account.address
-	await c.report.step("selfTransfer", () =>
-		spendLabel(c, h, "selfTransfer", { label: poolLabel, post }, (path) => h.token.transfer(self, 1n, poolLabel, path)),
-	)
-	const amount = shieldOf(c.d.expected.amounts)
-	await c.report.step("shield", async () => {
-		await spendLabel(c, h, "unshield", { label: poolLabel, post }, (path) =>
-			h.token.unshield(amount + REQUEST_AMOUNT + EXIT_AMOUNT, poolLabel, path),
-		)
-		await proveAndLand(c, h, "shield", await h.token.shield(self, amount))
-		const born = await bornLabel(h)
-		await waitApproved(c, born, "birthRoot", "birth")
-		await proveAndLand(c, h, "birthUnshield", await h.token.unshieldPublicNotes(amount, born))
-	})
-	await c.report.step("request", () => payOwnRequest(c, h))
 }
 
 const total = (vs: readonly bigint[]) => vs.reduce((s, v) => s + v, 0n)
 
-/** Enters `proven` as a burn in the context and the report; its hash is on file before its broadcast. */
-function recordBurn(c: CanaryContext, proven: ProvenTx, burn: Omit<Burn, "txHash" | "block">): Burn {
-	const b: Burn = { txHash: proven.txHash.toString() as Hex, ...burn }
-	c.burns.push(b)
-	c.report.push("burns", { txHash: b.txHash, amount: burn.amount })
-	return b
-}
-
-const blockOf = (out: { receipt: { blockNumber?: unknown } }) =>
-	out.receipt.blockNumber === undefined ? undefined : Number(out.receipt.blockNumber)
-
-/** Step 8: the hub's public exit of the `EXIT_AMOUNT` the unshield left public. */
-async function exitPublic(c: CanaryContext, h: Holder): Promise<void> {
-	const t0 = performance.now()
-	const proven = await h.account.prove(await c.client.exitPublicPayload({ payee: c.payee, amount: EXIT_AMOUNT }))
-	const burn = recordBurn(c, proven, { kind: "public", amount: EXIT_AMOUNT })
-	const out = await sendProven(c, "exitPublic", proven, performance.now() - t0)
-	landed(out, "exitPublic")
-	burn.block = blockOf(out)
-}
-
-/** Step 9: the hub's private exit of `EXIT_AMOUNT` of the pool label, a checked spend like step 6. */
-async function exitPrivate(c: CanaryContext, h: Holder, poolLabel: bigint, post: BlockRef): Promise<void> {
-	const sent: { burn?: Burn } = {}
-	const out = await spendLabel(
-		c,
-		h,
-		"exitPrivate",
-		{ label: poolLabel, post },
-		(path) => c.client.exitPrivatePayload({ payee: c.payee, amount: EXIT_AMOUNT, label: poolLabel, path }),
-		(proven) => {
-			sent.burn = recordBurn(c, proven, { kind: "public", amount: EXIT_AMOUNT })
-		},
-	)
-	if (sent.burn) sent.burn.block = blockOf(out)
-}
-
-/** Ragequits exactly `amount` of `label`'s notes; the burn's hash enters the report before its broadcast. */
-async function burnOnce(c: CanaryContext, h: Holder, label: bigint, amount: bigint): Promise<void> {
-	const t0 = performance.now()
-	const proven = await h.account.prove(await c.client.ragequitPayload({ payee: c.payee, amount, label }))
-	const burn = recordBurn(c, proven, { kind: "ragequit", amount, label })
-	const out = await sendProven(c, "burn", proven, performance.now() - t0)
-	landed(out, "burn")
-	burn.block = blockOf(out)
-}
-
-/**
- * The shield's and the request's value, back in the holder's public balance, where it stays: no policy co-signs
- * `exit_public` on this generation, so public value has no exit to L1 (item 8 revisits it).
- */
-const keptPublic = (c: CanaryContext) => shieldOf(c.d.expected.amounts) + REQUEST_AMOUNT
-
-/**
- * Step 10: once the wallet shows every note (its transfers to itself keep the bridged total, less what
- * the exits burned and what stays public), the whole private balance to the owner, label by label.
- */
-async function ragequitAll(c: CanaryContext, h: Holder, bridged: bigint): Promise<void> {
-	const left = bridged - total(c.burns.map((b) => b.amount ?? 0n)) - keptPublic(c)
-	const rows = await until(
-		() => h.token.labels(),
-		(rs) => total(rs.map((r) => r.balance)) === left,
-		"NOTES_NOT_SYNCED",
-		`the wallet never showed the ${left} left of the bridged ${bridged} in its notes`,
-	)
-	const io = { values: (label: bigint) => h.token.values(label), burn: (label: bigint, amount: bigint) => burnOnce(c, h, label, amount) }
-	await sweepLabels(io, countedByLabel(rows))
-}
-
 const ownerBalance = (c: CanaryContext) =>
 	c.l1.readContract({ address: c.d.pool.asset, abi: erc20Abi, functionName: "balanceOf", args: [c.payee] })
 
-/** The burns and the public remainder against the bridge, then steps 11 and 12, then the owner's balance delta against what the burns carried. */
-async function exitAll(c: CanaryContext, h: Holder, bridged: bigint): Promise<void> {
+/** The burns against the bridge, then the tickets, the epoch proof and the settles, then the owner's balance delta. */
+export async function exitAll(c: CanaryContext, h: Holder, bridged: bigint): Promise<void> {
 	const burned = total(c.burns.map((b) => b.amount ?? 0n))
-	// Hardening: the holder is fresh and the sweep burns every label the wallet counted to zero, so the burns and
-	// the public remainder carry exactly what was bridged; anything less is a note left behind. Checked before the
-	// settles, so it holds even when a settle cannot run.
-	const problem = remainderProblem({ bridged, burned, publicLeft: await h.token.publicBalance(), publicExpected: keptPublic(c) })
+	// Hardening: the holder is fresh and its two burns spend its one note to zero, so they carry exactly what was
+	// bridged and nothing is public; anything else is value left behind. Checked before the settles, so it holds even
+	// when a settle cannot run.
+	const problem = remainderProblem({ bridged, burned, publicLeft: await h.token.publicBalance() })
 	if (problem) throw new CanaryError("FAILED", problem.code, problem.detail)
 	// Read before any ticket can be settled: none is until its epoch is proven.
 	const before = await ownerBalance(c)
-	await epochThenSettle(c, await burnTickets(c))
+	// This run's own S1s came from the enclave behind --signer; `--settle` may meet an older run's from another.
+	await epochThenSettle(c, await burnTickets(c), c.target.cosigner)
 	const delta = (await ownerBalance(c)) - before
 	c.report.set("balanceDelta", delta)
 	if (delta !== burned) throw new CanaryError("FAILED", "BALANCE_DELTA", `the owner received ${delta}, the burns carried ${burned}`)
 }
 
-/** Steps 1 to 12; step 13, the report, is the caller's on every outcome. */
+/** Every step but the report, which is the caller's on every outcome. */
 export async function runCanary(c: CanaryContext): Promise<void> {
-	const { post, session, note } = await c.report.step("attach", () => attach(c))
+	const { session, note } = await c.report.step("attach", () => attach(c))
 	const h = await c.report.step("account", () => freshHolder(c))
 	let stopFinality = () => {}
 	try {
+		gateBridge(c.until)
 		const bridged = await c.report.step("bridge", () => bridge(c, h, session, note))
 		stopFinality = bridged.stopFinality
 		await c.report.step("claimable", () => claimable(c, bridged.receipt))
-		await c.report.step("deployClaim", () => deployAndClaim(c, h, session, bridged.receipt))
-		await checkedSpends(c, h, note.label, post)
-		await c.report.step("exitPublic", () => exitPublic(c, h))
-		await c.report.step("exitPrivate", () => exitPrivate(c, h, note.label, post))
-		await c.report.step("ragequit", () => ragequitAll(c, h, bridged.receipt.amount))
+		await c.report.step("deploy", () => h.account.deploy())
+		const claimed = await c.report.step("claim", () => claimWithS1(c, h, session, bridged.receipt))
+		if (claimed.note.value !== bridged.receipt.amount)
+			throw new CanaryError(
+				"FAILED",
+				"CLAIM_OUTPUTS",
+				`the claim lists ${claimed.note.value}, the bridge carried ${bridged.receipt.amount}`,
+			)
+		// Both burns are gated before the first, and the ragequit is not gated again: the change a screened exit leaves is
+		// reachable only through this process, so refusing it strands the change, while a late ragequit is recorded first.
+		gateBurns(c.until, 2)
+		const change = await c.report.step("screenedExit", () => screenedExitWithS1(c, h, claimed))
+		await c.report.step("ragequit", () => ragequitWithS1(c, h, change))
 		await exitAll(c, h, bridged.receipt.amount)
 	} finally {
 		stopFinality()

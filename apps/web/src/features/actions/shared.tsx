@@ -1,12 +1,14 @@
-import { type ReactNode, useRef, useState } from "react"
+import { type ReactNode, useEffect, useRef, useState } from "react"
 import { type Address, type Hex, isAddressEqual } from "viem"
 import { type App, useApp, usePageMessage, useSignerVerdict } from "../../app/context"
 import { useLive } from "../../app/live"
 import { type NoteSet, useLabelNotes } from "../../app/queries"
 import { spendCap } from "../../data/chunks"
 import {
+	type AspRecordFacts,
 	BridgeFailure,
 	codeOf,
+	failureMessageOf,
 	messageOf,
 	PAYEE_MESSAGES,
 	pageMessageOf,
@@ -18,12 +20,14 @@ import { accountName } from "../../data/wallet/types"
 import { inputPrompt, isAztecPoint, parseAmount, parseAztecAddress, parsePayee } from "../../data/parse"
 import { bindAztecSend } from "../../data/sends"
 import type { AztecSendHooks, Deployment, LabelBalance, Sent } from "../../data/ports"
+import type { SeedHold } from "../../data/source"
 import { type AztecAction, offersExits, pageOffers } from "../../data/capabilities"
 import type { AztecAddress } from "../../data/stack-types"
 import { type Change, STAGE_COPY, type Stage } from "../../data/pending"
 import { type TxAction, type TxOutcome, UNCONFIRMED } from "../../data/tx"
 import type { SendHooks } from "../../app/useTx"
 import { AccountTag, ActionButton, Callout, type Fact, Facts, Field, LabelChip, Modal, plainAmount, shortHex } from "../../ui"
+import { THROUGH_SIGNER } from "../balances/reasons"
 import { signerReason } from "../bridge/SignerStop"
 import { useDialogLife } from "./useDialogLife"
 
@@ -36,7 +40,7 @@ import { useDialogLife } from "./useDialogLife"
 export type ActionState =
 	| { kind: "idle" }
 	| { kind: "sending"; stage: Stage; summary: readonly Fact[] }
-	| { kind: "failed"; code: UiCode; reason?: string; txHash?: Hex }
+	| { kind: "failed"; code: UiCode; reason?: string; txHash?: Hex; facts?: AspRecordFacts }
 	| { kind: "done"; read: boolean; landed: Landed }
 
 /** Wraps a send's hooks so its handoff refuses once the attempt was stopped. */
@@ -60,13 +64,16 @@ export interface Landed {
 const handedOff = (s: ActionState) => s.kind === "sending" && s.stage !== "preparing"
 
 /**
- * `on` for one attempt of `run`: its handoff refuses once `current()` is false, so nothing reaches the wallet
- * after a stop, and with the page's reason once `hooks` refuses the send. `held` runs the moment the wallet has
- * it, before any render can show that.
+ * `on` for one attempt of `run`: once `current()` is false its handoff refuses, and so does an intent's `live`, which a
+ * sealed spend checks before the wallet's seal and the enclave's signing; so a stop or a close asks nothing more of the
+ * wallet or the signer. The handoff also refuses with the page's reason once `hooks` refuses the send. `held` runs the
+ * moment the wallet has it, before any render can show that.
  */
 export function guarded<H extends AztecSendHooks>(on: H, current: () => boolean, hooks: SendHooks, held?: () => void): H {
+	const intent = "live" in on && typeof on.live === "function" ? (on.live as () => boolean) : undefined
 	return {
 		...on,
+		...(intent ? { live: () => current() && intent() } : {}),
 		handoff() {
 			if (!current()) throw new BridgeFailure("CONTEXT_CHANGED")
 			const refused = hooks.refused()
@@ -146,16 +153,16 @@ export function useAction(from: AztecAddress) {
 }
 
 /**
- * Why a dialog's send from `account` is closed now, as the panel's own buttons say it: for the ragequit, the page's
- * verdict on the enclave signer; its grant, a send in flight, one from `account` that may still land, or the finality
- * wait. `undefined` when it is open.
+ * Why a dialog's send from `account` is closed now, as the panel's own buttons say it: for an action the enclave signer
+ * co-signs, the page's verdict on it; its grant, a send in flight, one from `account` that may still land, or the
+ * finality wait. `undefined` when it is open.
  */
 export function useSendClosed(account: AztecAddress) {
 	const { refusal, tx, source } = useApp()
 	const page = pageOffers(source.deployment)
 	const signer = signerReason(useSignerVerdict().verdict)
 	return (action: AztecAction & TxAction): string | undefined => {
-		if (action === "ragequit" && signer !== undefined) return signer
+		if (THROUGH_SIGNER.has(action) && signer !== undefined) return signer
 		const code = refusal(action) ?? tx.blocked(action, account)
 		return code === null ? undefined : pageMessageOf(code, page)
 	}
@@ -164,6 +171,7 @@ export function useSendClosed(account: AztecAddress) {
 export const detailOf = (o: Extract<TxOutcome, { ok: false }>) => ({
 	...(o.reason ? { reason: o.reason } : {}),
 	...(o.txHash ? { txHash: o.txHash } : {}),
+	...(o.facts ? { facts: o.facts } : {}),
 })
 
 /** A typed amount in base units, checked against `0 < amount ≤ max`; the error shows once something is typed, `prompt` until it is valid. */
@@ -186,6 +194,18 @@ export function useFactsOf() {
 		amount: (amount: bigint): Fact => ({ key: "amount", term: "Amount", value: `${plainAmount(amount, decimals)} ${symbol}` }),
 		label: (label: bigint): Fact => ({ key: "label", term: "Label", value: <LabelChip label={label} /> }),
 	}
+}
+
+/**
+ * A sealed send's hold on the form it is confirmed from: drops `seed`'s kept output seed whenever `form` changes, and
+ * gives each Confirm its `IntentHooks.live`, to be taken before anything awaits. Where no seed is kept, always live.
+ */
+export function useHeldIntent(seed: SeedHold | undefined, form: string): () => () => boolean {
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a kept seed belongs to the form it was drawn for.
+	useEffect(() => {
+		seed?.forget()
+	}, [seed, form])
+	return () => seed?.attempt() ?? (() => true)
 }
 
 /** The send bound to the connection that lists `account` at the click, or `null` with the dialog failed. */
@@ -388,13 +408,25 @@ export const FIRST_SEND = "A first send to someone new is visible to anyone who 
 export const COUNT_SEEN = "Anyone can see roughly how many labels each transaction uses; the recipient sees which."
 
 /** What a failed send says, with its hash when it has one and its revert reason when listed. */
-export function FailedCallout({ code, reason, txHash, prefix = "" }: { code: UiCode; reason?: string; txHash?: Hex; prefix?: string }) {
+export function FailedCallout({
+	code,
+	reason,
+	txHash,
+	facts,
+	prefix = "",
+}: {
+	code: UiCode
+	reason?: string
+	txHash?: Hex
+	facts?: AspRecordFacts
+	prefix?: string
+}) {
 	const { source } = useApp()
 	return (
 		<Callout tone="bad" title={UNCONFIRMED.has(code) ? "Not confirmed" : "It did not go through"} role="alert">
 			<p>
 				{prefix}
-				{pageMessageOf(code, pageOffers(source.deployment))}
+				{failureMessageOf(code, pageOffers(source.deployment), facts)}
 			</p>
 			{txHash ? <p className="font-mono text-meta">Transaction {shortHex(txHash)}</p> : null}
 			<RevertLine reason={reason} />

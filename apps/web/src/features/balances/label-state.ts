@@ -1,5 +1,5 @@
 import { AllowListError, HELD_LIST_CODES } from "../../data/errors"
-import { labelView, listFailureView } from "../../data/labels"
+import { BOTH_SPENDS, type LabelSpends, labelView, listFailureView } from "../../data/labels"
 import type { LabelCheck } from "../../data/stack-types"
 
 /**
@@ -8,7 +8,10 @@ import type { LabelCheck } from "../../data/stack-types"
  * until a Check again, so nothing may offer one. A transient failure keeps the earlier state. `spends` as
  * `labelView` takes it.
  */
-export function labelStateOf(check: { data?: LabelCheck | undefined; error: unknown; isError: boolean }, spends = true) {
+export function labelStateOf(
+	check: { data?: LabelCheck | undefined; error: unknown; isError: boolean },
+	spends: LabelSpends = BOTH_SPENDS,
+) {
 	const failure = check.error instanceof AllowListError ? check.error : check.isError ? new AllowListError("LIST_UNAVAILABLE") : null
 	const state = failure && HELD_LIST_CODES.has(failure.code) ? null : (check.data?.state ?? null)
 	const view = state ? labelView(state, spends) : failure ? listFailureView(failure.code, spends) : null

@@ -2109,7 +2109,7 @@ describe("narrowed gates", () => {
 		}
 		const nonzero = Object.fromEntries(Object.entries(counts).filter(([, n]) => n > 0))
 		expect(nonzero, "a load the guard cannot see changed: gate what it reads, then set the count").toEqual({
-			"apps/web": 153,
+			"apps/web": 156,
 			"packages/asp-bot": 7,
 			"packages/bridge-core": 45,
 			"packages/bridge-spec": 7,
@@ -2122,7 +2122,7 @@ describe("narrowed gates", () => {
 			"packages/sepolia-fork": 142,
 			"packages/tee-enclave": 9,
 			"packages/tee-policy": 7,
-			"packages/testnet": 292,
+			"packages/testnet": 291,
 		})
 	})
 
@@ -2349,6 +2349,14 @@ describe("the nightly on a pull request", () => {
 		const nightly = filtersOf("nightly.yml")
 		for (const [suite, reader, artifacts] of [
 			["labelled-token-net", "packages/labelled-token/test/net/token.ts", ["bridge_stub/target/bridge_stub-BridgeStub.json"]],
+			...(["stack", "fork", "send-faults", "pool1", "pause"] as const).map(
+				(part) =>
+					[
+						`testnet-${part}-rehearsal`,
+						"packages/labelled-token/test/net/token.ts",
+						["bridge_stub/target/bridge_stub-BridgeStub.json"],
+					] as const,
+			),
 			[
 				"tee-policy-properties",
 				"packages/tee-policy/src/validity.property.test.ts",

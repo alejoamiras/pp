@@ -117,6 +117,11 @@ export function fixtureAllowList(w: World): AllowListPort {
 			if (none) throw new AllowListError(none)
 			return checkIn({ ...posted(w), record: view.record }, label)
 		},
+		// The fixture world serves no ASP record: its private send is not the sealed one.
+		checkRecord: async () => ({
+			view: { record: posted(w).record, nowSec: w.aztecTime() },
+			result: { ok: false, refusal: "unchecked" },
+		}),
 		onProgress: () => () => {},
 		cancel() {},
 		checkAgain: () => true,

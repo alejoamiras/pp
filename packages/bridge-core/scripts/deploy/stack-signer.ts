@@ -29,8 +29,11 @@ export type StackSignerOptions = {
 	origin: string
 }
 
-/** The front's origin, the enclave's signing address, its process group leader, and the teardown of both. */
-export type StackSigner = { url: string; address: Address; pid: number; close: () => Promise<void> }
+/**
+ * The front's origin, the host's framed loopback port, the enclave's signing address, its process group leader, and the
+ * teardown of both.
+ */
+export type StackSigner = { url: string; port: number; address: Address; pid: number; close: () => Promise<void> }
 
 export type StackSignerDeps = {
 	claimPort: (runId: string, service: string) => Promise<number>
@@ -132,7 +135,7 @@ export async function startStackSigner(o: StackSignerOptions, d: StackSignerDeps
 		if (!signer.httpUrl) throw new Error("the signer started without its HTTP front")
 		const { keys, address } = await d.attest(signer.port)
 		await d.register({ l1Rpc: o.l1Rpc, account: o.account, teeRegistry: o.teeRegistry, keys, address })
-		return { url: signer.httpUrl, address, pid: signer.pid, close }
+		return { url: signer.httpUrl, port: signer.port, address, pid: signer.pid, close }
 	} catch (err) {
 		await close()
 		throw err

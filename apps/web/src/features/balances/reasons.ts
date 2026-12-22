@@ -1,6 +1,6 @@
 import { useApp, useSignerVerdict } from "../../app/context"
 import type { AztecAction } from "../../data/capabilities"
-import { grantNeeds, pageOffers } from "../../data/capabilities"
+import { grantNeeds, pageOffers, sendNeedsSpendWallet } from "../../data/capabilities"
 import { messageOf, pageMessageOf, pinCodeOf } from "../../data/errors"
 import { type LabelView, labelOpen } from "../../data/labels"
 import type { TxAction } from "../../data/tx"
@@ -20,8 +20,8 @@ export function pinFailure(error: unknown): string | undefined {
 }
 
 /**
- * Why an Aztec action is closed, first reason first: for the ragequit, which goes through the enclave signer where the
- * page has one, the page's verdict on it; then the grant or stage, a send already in flight, one from this account that
+ * Why an Aztec action is closed, first reason first: for the ragequit and Send, which go through the enclave signer
+ * where the page has one, the page's verdict on it; then the grant or stage, a send already in flight, one from this account that
  * may still land, or the finality wait, then the label's state. `undefined` when it is open. `label` is `null` while
  * the allow list is still being read, which closes the checked spends only.
  */
@@ -30,7 +30,7 @@ export function useActionReason() {
 	const page = pageOffers(source.deployment)
 	const signer = signerReason(useSignerVerdict().verdict)
 	return (action: AztecAction & TxAction, label?: LabelView | null): string | undefined => {
-		if (action === "ragequit" && signer !== undefined) return signer
+		if (THROUGH_SIGNER.has(action) && signer !== undefined) return signer
 		const code = refusal(action) ?? tx.blocked(action, aztecAccount)
 		if (code !== null) return pageMessageOf(code, page)
 		if (label === undefined || !isLabelSpend(action)) return undefined
@@ -38,6 +38,12 @@ export function useActionReason() {
 		return labelOpen(action, label) ? undefined : label.reason
 	}
 }
+
+/**
+ * The actions the enclave signer co-signs where the page has one: no verdict but a clear one lets them open, in the
+ * panel's buttons and in their dialogs alike.
+ */
+export const THROUGH_SIGNER: ReadonlySet<TxAction> = new Set(["ragequit", "transferPrivate"])
 
 const isLabelSpend = (a: TxAction): a is Parameters<typeof labelOpen>[0] =>
 	a === "transferPrivate" || a === "unshield" || a === "exitPrivate"
@@ -71,15 +77,21 @@ export function useRequestReason() {
 }
 
 /**
- * Why the account's Send is closed: the grant of what it dispatches (`transferBatch` needs `transferLabels`,
- * `transferPair` and `notes`; `transferPrivate`, for a one-label transaction, comes with them, since a grant keeps the token's scopes
- * only all together), then a send in flight or one from this account that may still land. `undefined` when it is open.
+ * Why the account's Send is closed: where the wallet seals each transaction, the page's verdict on the enclave signer
+ * and the grant of the one-label `transferPrivate` it dispatches; elsewhere the grant of what it dispatches
+ * (`transferBatch` needs `transferLabels`, `transferPair` and `notes`; `transferPrivate`, for a one-label transaction,
+ * comes with them, since a grant keeps the token's scopes only all together); then a send in flight or one from this
+ * account that may still land. `undefined` when it is open.
  */
 export function useSendReason() {
 	const { refusal, tx, aztecAccount, source } = useApp()
 	const page = pageOffers(source.deployment)
+	const sealed = sendNeedsSpendWallet(source.deployment)
+	const signer = signerReason(useSignerVerdict().verdict)
 	return (): string | undefined => {
-		const code = refusal("transferLabels") ?? tx.blocked("transferPrivate", aztecAccount) ?? refusal("notes")
+		if (sealed && signer !== undefined) return signer
+		const code =
+			refusal(sealed ? "transferPrivate" : "transferLabels") ?? tx.blocked("transferPrivate", aztecAccount) ?? refusal("notes")
 		return code === null ? undefined : pageMessageOf(code, page)
 	}
 }

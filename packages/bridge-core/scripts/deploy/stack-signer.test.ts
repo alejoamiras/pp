@@ -57,7 +57,7 @@ describe("the stack's enclave signer", () => {
 	it("starts behind a loopback HTTP front for the page's origin, guards the rollup the node follows, registers its own key, and names the front; its enclave frees the port row if this process dies", async () => {
 		const f = fakes()
 		const s = await startStackSigner(OPTIONS, f.deps)
-		expect(s).toMatchObject({ url: "http://127.0.0.1:19004", address: ENCLAVE, pid: 4242 })
+		expect(s).toMatchObject({ url: "http://127.0.0.1:19004", port: 40001, address: ENCLAVE, pid: 4242 })
 		expect(f.guard()).toMatchObject({ rollup: ROLLUP, teeRegistries: [REGISTRY] })
 		expect(f.calls).toEqual([
 			"chainId",

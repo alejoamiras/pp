@@ -1,11 +1,11 @@
 import { useApp } from "../../app/context"
-import { offersLabelSpends } from "../../data/capabilities"
+import { labelSpendsOf } from "../../data/capabilities"
 import { labelView } from "../../data/labels"
 import { StateBadge } from "../../ui"
 
 /** What each label state means, so no state is read from its colour, and only of the spends the build offers. */
 export function StateKey() {
-	const spends = offersLabelSpends(useApp().source.deployment)
+	const spends = labelSpendsOf(useApp().source.deployment)
 	const keys = (["ACTIVE", "ABSENT", "STALE_ROOT"] as const).map((s) => labelView(s, spends))
 	return (
 		<section aria-label="Label states" className="rounded-card border border-rim bg-glass px-3.5 py-3 text-meta text-ink-2">
