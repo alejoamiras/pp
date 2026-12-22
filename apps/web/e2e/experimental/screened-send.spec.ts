@@ -147,7 +147,7 @@ test("sends part of a bridged label to the other account under the ASP's signed 
 	const unroute = await serveRecord(page, s, withChangedSignature(await latestRecord(s)))
 	await sendFromLabel()
 	await expect(dialog).toHaveAttribute("data-state", "failed", { timeout: WAIT.sent })
-	await expect(dialog).toContainText("does not check out against this bridge's key and lists")
+	await expect(dialog).toContainText("did not pass this page's checks for this bridge")
 	expect(await asked(), "a record the ASP did not sign reaches no seal, consent or send in the wallet").toEqual(claimedOnly)
 	await unroute()
 	step("refused under a record the ASP did not sign")

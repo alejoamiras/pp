@@ -311,7 +311,8 @@ describe("the page's private send through the wallet's seal", () => {
 	test.each([
 		["not on the posted list either", async () => "ABSENT" as const, "ASP_LABEL_UNLISTED"],
 		["already on a posted list newer than the record", async () => "ACTIVE" as const, "ASP_LABEL_BEHIND"],
-		["still on a posted list no newer than the record", async () => "ACTIVE" as const, "ASP_LABEL_UNLISTED", RECORD.l1Block],
+		["on a posted list at the record's own block", async () => "ACTIVE" as const, "ASP_LABEL_BEHIND", RECORD.l1Block],
+		["still on a posted list older than the record", async () => "ACTIVE" as const, "ASP_LABEL_UNLISTED", RECORD.l1Block - 1n],
 		["with no answer from the posted list", () => Promise.reject(new Error("offline")), "ASP_LABEL_UNCHECKED"],
 	] as [string, () => Promise<LabelState>, string, bigint?][])(
 		"a label the record leaves out, %s: %s",
@@ -345,6 +346,15 @@ describe("the page's private send through the wallet's seal", () => {
 			"the wallet's label left out",
 			{ posted: async () => "ACTIVE", seal: async () => ({ ok: false, refusal: "ASP_LABEL_UNLISTED" }) },
 			{ code: "ASP_LABEL_BEHIND", label: "0x0000…0002" },
+		],
+		[
+			"the wallet's label left out, still on a posted list older than the record",
+			{
+				posted: async () => "ACTIVE",
+				postedL1Block: RECORD.l1Block - 1n,
+				seal: async () => ({ ok: false, refusal: "ASP_LABEL_UNLISTED" }),
+			},
+			{ code: "ASP_LABEL_UNLISTED", label: "0x0000…0002" },
 		],
 		[
 			"the wallet's label left out, with no posted list to read",

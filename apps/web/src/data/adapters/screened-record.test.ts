@@ -56,8 +56,9 @@ describe("the ASP record a private send checks first", () => {
 		expect(refusalOf(() => checkedRecord(text(), TRUST, TIP, 2n))).toEqual(refusal)
 	})
 
-	// Fails if a record signed after a removal the registry has not posted yet reads as one the posted list is ahead of:
-	// "try again" would not help, since the next record leaves the label out too.
+	// Fails if a record signed after a pool removal the registry has not posted yet reads as one the posted list is ahead
+	// of ("try again" would not help), or if a record the bot signed before posting a new birth label at the same block
+	// reads as leaving the label out, which would send a listed user to leave to Ethereum.
 	test("refuses a label the record leaves out, and the posted list and both records' Ethereum blocks say which sentence is true", () => {
 		expect(checkRecord({ text: served(), trust: TRUST, tipSec: TIP, label: 9n })).toEqual({
 			ok: false,
@@ -72,11 +73,13 @@ describe("the ASP record a private send checks first", () => {
 				unlistedBy(at, { state: "ACTIVE", l1Block: at + 1n }),
 				unlistedBy(at, { state: "ACTIVE", l1Block: at }),
 				unlistedBy(at + 1n, { state: "ACTIVE", l1Block: at }),
+				unlistedBy(at + 1n, { state: "ABSENT", l1Block: at }),
 				unlistedBy(at, { state: "STALE_ROOT", l1Block: at + 1n }),
 				unlistedBy(at, null),
 			].map(codeOf),
 		).toEqual([
 			"ASP_LABEL_UNLISTED",
+			"ASP_LABEL_BEHIND",
 			"ASP_LABEL_BEHIND",
 			"ASP_LABEL_UNLISTED",
 			"ASP_LABEL_UNLISTED",
@@ -95,13 +98,19 @@ describe("the ASP record a private send checks first", () => {
 		expect(aspRecordMessageOf("ASP_LABEL_BEHIND", { label: "0x0000…0009" })).toContain("does not include label 0x0000…0009 yet")
 	})
 
-	// Fails if a record with a good signature and lists that are not its own reads as signed for another bridge: one
-	// sentence covers a wrong key, binding, window or lists.
-	test("says a record that does not check out in words true of each cause", () => {
-		const outcome = beforeHandoffOutcome(refused(() => checkedRecord(served({ pool: [1n, 2n].map(aspLeaf) }), TRUST, TIP, 2n)))
-		if (outcome.ok) throw new Error("lists that are not the record's were taken")
+	// Fails if a record with a good signature and lists that are not its own reads as signed for another bridge, or a good
+	// record under a bridge window the page's margin fills reads as a bad key or lists: one sentence covers each cause.
+	test.each([
+		["lists that are not the record's", () => checkedRecord(served({ pool: [1n, 2n].map(aspLeaf) }), TRUST, TIP, 2n)],
+		[
+			"a bridge window no longer than the page's margin",
+			() => checkedRecord(served(), { ...TRUST, windowSec: TRUST.marginSec }, TIP, 2n),
+		],
+	])("says a record refused for %s in words true of each cause", (_, check) => {
+		const outcome = beforeHandoffOutcome(refused(check))
+		if (outcome.ok) throw new Error("the record was taken")
 		expect(failureMessageOf(outcome.code, PAGE, outcome.facts)).toBe(
-			"The signed allow list the server sent does not check out against this bridge's key and lists, so it was not used. Nothing was sent. Report this to the bridge's operators.",
+			"The signed allow list the server sent did not pass this page's checks for this bridge, so it was not used. Nothing was sent. Report this to the bridge's operators.",
 		)
 	})
 })
