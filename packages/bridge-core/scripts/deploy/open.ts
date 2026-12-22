@@ -580,19 +580,20 @@ async function sendPause(
 	o: PauseOptions,
 	nonce: number | undefined,
 	replace: PendingTx | undefined,
-	last: Last | undefined,
+	run: Run,
 ): Promise<Sent> {
 	const address = guardian.account.address
 	const chosen =
 		nonce ??
 		Math.max(
+			run.floor,
 			await l1.getTransactionCount({ address, blockTag: "latest" }),
 			await l1.getTransactionCount({ address, blockTag: "pending" }),
 		)
-	// The nonce another transaction took, still the counts' answer: the same bytes again, never a second signature
-	// there. A reorg that freed it lets them land; counts that only lag see them refused again.
-	if (last?.outcome === "taken" && chosen === last.nonce)
-		return broadcast(guardian, { hash: last.hash, nonce: last.nonce, serialized: last.serialized })
+	// A nonce this run signed before, whatever came of it: those bytes again, never a second signature there. A reorg
+	// that freed it lets them land; counts that only lag see them refused, or find their own receipt again.
+	const before = run.signed.get(chosen)
+	if (before) return broadcast(guardian, { hash: before.hash, nonce: before.nonce, serialized: before.serialized })
 	if (replace) {
 		same("replace.from", replace.from, address)
 		same("replace.nonce", replace.nonce, chosen)
@@ -603,11 +604,21 @@ async function sendPause(
 		...(replace ? { outbid: replace } : {}),
 		...(o.beforeSign ? { beforeSign: o.beforeSign } : {}),
 		...(o.minGas === undefined ? {} : { minGas: o.minGas }),
-		resend: last !== undefined,
+		resend: run.signed.size > 0,
 	})
 	const { serialized, ...fields } = signed
 	o.onSigned?.(fields)
-	return broadcast(guardian, { hash: signed.hash, nonce: signed.nonce, serialized })
+	const sent = { hash: signed.hash, nonce: signed.nonce, serialized }
+	run.signed.set(sent.nonce, sent)
+	return broadcast(guardian, sent)
+}
+
+/** What one {@link pauseEntries} run keeps between its sends. */
+type Run = {
+	/** Each nonce the run signed, with its bytes. */
+	signed: Map<number, Sent>
+	/** The least nonce a send may take: one above a pause whose block the finalized history held before a reopen. */
+	floor: number
 }
 
 /** Sends `sent`'s bytes: `taken` when another transaction already took its nonce. */
@@ -716,9 +727,9 @@ async function inFinalized(l1: GuardianL1, finalized: Head, receipt: Transaction
 }
 
 /**
- * "reopened" when entries are open at the pause's own block, or, once a finalized header's history holds that
- * block, at that header's hash or a fresh head's, as an open queued behind a nonce gap the pause filled leaves
- * them; else "paused".
+ * "reopened" when entries are open at the pause's own block; "superseded" when, once a finalized header's history
+ * holds that block, they are open at that header's hash or a fresh head's, as an open queued behind a nonce gap the
+ * pause filled leaves them, its nonce then spent for good; else "paused".
  * @throws PauseError `PAUSE_UNCONFIRMED` when the finalized header's history does not hold the pause's block.
  */
 async function confirmFinal(
@@ -728,7 +739,7 @@ async function confirmFinal(
 	sent: Sent,
 	timing: ClientTiming,
 	waits: PauseWaits,
-): Promise<"paused" | "reopened"> {
+): Promise<Confirmed> {
 	// An open queued right behind the pause can run after it in the same block.
 	if (!(await pausedAt(l1, factory, receipt.blockHash))) return "reopened"
 	const deadline = Date.now() + waits.finalityMs
@@ -752,7 +763,7 @@ async function confirmFinal(
 			sent.hash,
 			"mined; its block was reorged out",
 		)
-	if (!(await pausedAt(l1, factory, finalized.hash))) return "reopened"
+	if (!(await pausedAt(l1, factory, finalized.hash))) return "superseded"
 	const head = await headAtLeast(
 		l1,
 		finalized.number,
@@ -767,8 +778,10 @@ async function confirmFinal(
 			sent.hash,
 			"final; the endpoint's head stayed below its finalized block",
 		)
-	return (await pausedAt(l1, factory, head.hash)) ? "paused" : "reopened"
+	return (await pausedAt(l1, factory, head.hash)) ? "paused" : "superseded"
 }
+
+type Confirmed = "paused" | "reopened" | "superseded"
 
 /** A head at or above `floor` by `deadline`: a lagging backend's older head can predate an open that already mined. */
 async function headAtLeast(l1: OpenL1, floor: bigint, deadline: number, timing: ClientTiming): Promise<Head | undefined> {
@@ -814,7 +827,7 @@ async function confirmed(
 	sent: Sent,
 	timing: ClientTiming,
 	waits: PauseWaits,
-): Promise<"paused" | "reopened"> {
+): Promise<Confirmed> {
 	if (receipt.status !== "success")
 		throw new PauseError(
 			"PAUSE_UNCONFIRMED",
@@ -835,12 +848,13 @@ async function confirmed(
  * Always writes `setEntriesPaused(true)` (idempotent on chain), at `o.nonce` if given, else at the
  * higher of the guardian's mined and pending nonce, so it mines after any open still in flight. Sends
  * again, at most {@link PAUSE_SENDS} sends in all, when another transaction takes its nonce or entries are open
- * again once its pause is final: at the counts' nonce, with the same bytes when that is still the nonce another
- * transaction took, else signed anew. Every signature carries fresh bytes (see {@link PAUSE_SALT_BYTES}) and a send
- * again at its nonce is the same transaction, so a receipt found by its hash is that signature's own. Done only when
- * its receipt succeeded, a finalized header's history holds the receipt's block, and entries are paused at that
- * header and at a fresh head after it. Needs only L1; never runs {@link checkBeforeOpen}. No automatic fee replacement: the owner's manual
- * branches are `o.nonce` and `o.replace`, which must name the guardian's transaction at `o.nonce`.
+ * again: at the counts' nonce, but above that of a pause whose block the finalized history held before entries
+ * reopened. A nonce the run signed before gets those bytes again, whatever came of them, so it never signs twice at
+ * one nonce; every signature carries fresh bytes (see {@link PAUSE_SALT_BYTES}), so a receipt found by a hash is that
+ * signature's own. Done only when its receipt succeeded, a finalized header's history holds the receipt's block, and
+ * entries are paused at that header and at a fresh head after it. Needs only L1; never runs {@link checkBeforeOpen}.
+ * No automatic fee replacement: the owner's manual branches are `o.nonce` and `o.replace`, which must name the
+ * guardian's transaction at `o.nonce`.
  * @returns `wasPaused` is the read before sending, which an open still pending then does not show.
  * @throws PauseError naming what the owner acts on; `PAUSE_UNCONFIRMED` after the last send names its nonce.
  */
@@ -855,10 +869,11 @@ export async function pauseEntries(
 	const wasPaused = await pausedAt(f.l1, f.factory)
 	let nonce = o.nonce
 	let last: Last | undefined
+	const run: Run = { signed: new Map(), floor: 0 }
 	for (let send = 0; send < PAUSE_SENDS; send++) {
 		if (send > 0) await sleep(timing.pollingIntervalMs)
-		// Only the first send replaces: a later one is the last one's bytes again or a new pause at the counts' nonce.
-		const sent = await sendPause(f.l1, guardian, f.factory, o, nonce, send === 0 ? o.replace : undefined, last).catch((e: unknown) => {
+		// Only the first send replaces: a later one is a nonce's own bytes again or a new pause at the counts' nonce.
+		const sent = await sendPause(f.l1, guardian, f.factory, o, nonce, send === 0 ? o.replace : undefined, run).catch((e: unknown) => {
 			if (!last || e instanceof PauseError) throw e
 			// A refusal is the caller's own words, which name what to change; any other failure only its class.
 			throw afterLast(
@@ -871,13 +886,15 @@ export async function pauseEntries(
 		const landed = await landing(f.l1, guardian.account.address, sent, timing, waits)
 		const outcome = landed === "taken" ? landed : await confirmed(f.l1, f.factory, landed, sent, timing, waits)
 		if (outcome === "paused") return { hash: sent.hash, nonce: sent.nonce, wasPaused }
+		// Its nonce is spent for good: a send back there would find its old receipt, and a stale head could read paused.
+		if (outcome === "superseded") run.floor = Math.max(run.floor, sent.nonce + 1)
 		last = { ...sent, outcome }
 		nonce = undefined
 	}
 	throw afterLast(last as Last, `after ${PAUSE_SENDS} sends`)
 }
 
-type Last = Sent & { outcome: "taken" | "reopened" }
+type Last = Sent & { outcome: "taken" | "reopened" | "superseded" }
 
 /** PAUSE_UNCONFIRMED naming the last send and why it did not hold, then `then`. */
 function afterLast(last: Last, then: string): PauseError {

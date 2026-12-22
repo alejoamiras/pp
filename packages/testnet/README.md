@@ -104,10 +104,10 @@ replacement whose outbid needs more than four times the ceiling, and one whose g
 confirmed balance (which does not count its other pending sends); each refusal names the numbers and the funding or the
 ceiling to rerun with, the one that signs at the market's price, and, under a base fee past the max fee, the least that
 lands while it holds. A pause that could still land goes out, though the base fee is past the ceiling. Every pause
-it signs carries 16 fresh bytes after its argument, and a resend at a nonce another transaction took, while the counts
-still name it, sends those same bytes again, never a second signature; so a receipt found by a hash is that pause's
-own, and `pause` is done only once a finalized block's history holds the pause's block, with entries paused there and
-at a newer head.
+it signs carries 16 fresh bytes after its argument, and a run never signs twice at one nonce: a nonce it signed before
+gets those same bytes again, and once a pause's block was final before entries reopened, no send goes back to its
+nonce. So a receipt found by a hash is that pause's own, and `pause` is done only once a finalized block's history
+holds the pause's block, with entries paused there and at a newer head.
 `open` signs at exactly the operational fees. Each keyed run logs every send's hash and
 nonce to `send-path.jsonl` in its run directory before its bytes leave, and each answer after; `seed`
 names that file when it fails after it may have sent. `pause`
