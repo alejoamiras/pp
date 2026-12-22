@@ -178,7 +178,13 @@ export async function sealedSpend(
 	attempt: Pick<SpendAttempt, "check">,
 ): Promise<SealedSpend> {
 	const wallet = boundTo(d, epoch).wallet as unknown as SpendSealing
-	const answer = await wallet.sealSpendRequest(intent, tee).catch(sealCallFailure)
+	let answer: SealSpendResult | BridgeFailure
+	try {
+		answer = await wallet.sealSpendRequest(intent, tee)
+	} catch (err) {
+		// A throw before the call returns a promise included, as a wallet without the method makes.
+		answer = sealCallFailure(err)
+	}
 	// The seal can wait on the wallet's user; a drop of the intent meanwhile ends the attempt here, whatever it answered.
 	attempt.check()
 	if (answer instanceof BridgeFailure) throw answer

@@ -538,21 +538,44 @@ describe("the page's ragequit through the wallet's seal", () => {
 		expect(r.events).toEqual(STEPS.slice(0, 10))
 	})
 
-	// Fails if the enclave's refusal outranks a drop made while it was asked: the page would say why a ragequit it
-	// already dropped did not go, instead of that it was dropped.
-	test("a drop during the enclave's request outranks its refusal", async () => {
-		let forget = () => {}
-		const r = rig({
-			sign: async (t) => {
-				await t("{}")
-				forget()
-				return { ok: false as const, error: "CAP_REACHED" }
-			},
-		})
-		forget = r.forget
-		expect(await outcome(r.run())).toBe("CONTEXT_CHANGED")
-		expect(r.events.at(-1)).toBe("sign")
-	})
+	// Fails if a drop while the enclave is asked, or while its S1 is checked, keeps the failure from the page's verdict on
+	// the signer, or if the failure outranks the drop: the page would keep a signer it found gone or unregistered, or say
+	// why a ragequit it already dropped did not go.
+	test.each([
+		[
+			"the request finds the signer gone",
+			"unreachable",
+			"sign",
+			(drop: () => void): RigOptions => ({
+				sign: async (t) => {
+					await t("{}")
+					drop()
+					throw new SignerUnreachable()
+				},
+			}),
+		],
+		[
+			"the S1's check finds its key unregistered",
+			"unpinned",
+			"check",
+			(drop: () => void): RigOptions => ({
+				publish: async () => {
+					drop()
+					throw new ValidityRequestError("SIGNER_UNREGISTERED")
+				},
+			}),
+		],
+	] as [string, string, string, (drop: () => void) => RigOptions][])(
+		"a drop while %s reads as dropped, with the verdict %s",
+		async (_, verdict, at, options) => {
+			let forget = () => {}
+			const r = rig(options(() => forget()))
+			forget = r.forget
+			expect(await outcome(r.run())).toBe("CONTEXT_CHANGED")
+			expect(r.sealer.watch.verdict()?.kind ?? null).toBe(verdict)
+			expect(r.events.at(-1)).toBe(at)
+		},
+	)
 
 	// Fails if the send's own deadline does not reach the page's hold: a dropped ragequit would keep its account closed,
 	// leaving to Ethereum included, until a reload.

@@ -440,38 +440,75 @@ describe("the page's private send through the wallet's seal", () => {
 	})
 
 	// Fails if the wallet's or the enclave's answer outranks a drop made while it was asked: the page would say why a send
-	// it already dropped did not go, instead of that it was dropped.
+	// it already dropped did not go, instead of that it was dropped, and a dropped stale refusal would read the tip again.
 	test.each([
 		[
 			"a Stop during the seal, then the wallet's label refusal",
-			"stop",
 			"seal",
-			async () => ({ ok: false, refusal: "ASP_LABEL_UNLISTED" }),
+			(drop: () => void): RigOptions => ({
+				seal: async () => {
+					drop()
+					return { ok: false, refusal: "ASP_LABEL_UNLISTED" }
+				},
+			}),
 		],
-		["a Stop during the seal, then a failed seal call", "stop", "seal", () => Promise.reject(new Error("transport"))],
-		["a forget during the enclave's request, then its refusal", "forget", "sign", refusing("S1_ASP_NOT_MEMBER")],
-	] as const)("%s reads as dropped", async (_, by, at, answer) => {
+		[
+			"a Stop during the seal, then the wallet's too old",
+			"seal",
+			(drop: () => void): RigOptions => ({
+				seal: async () => {
+					drop()
+					return { ok: false, refusal: "ASP_RECORD_STALE" }
+				},
+			}),
+		],
+		[
+			"a Stop during the seal, then a failed seal call",
+			"seal",
+			(drop: () => void): RigOptions => ({
+				seal: async () => {
+					drop()
+					throw new Error("transport")
+				},
+			}),
+		],
+		[
+			"a forget during the enclave's request, then its refusal",
+			"sign",
+			(drop: () => void): RigOptions => ({
+				sign: async (...request) => {
+					drop()
+					return refusing("S1_ASP_NOT_MEMBER")(...request)
+				},
+			}),
+		],
+	] as [string, string, (drop: () => void) => RigOptions][])("%s reads as dropped", async (name, at, options) => {
 		let live = true
 		let forget = () => {}
 		const drop = () => {
-			if (by === "forget") forget()
+			if (name.includes("forget")) forget()
 			else live = false
 		}
-		const asked =
-			<A, R>(f: (a: A) => R) =>
-			(a: A) => {
-				drop()
-				return f(a)
-			}
-		const r = rig({
-			live: () => live,
-			...(at === "seal"
-				? { seal: asked(answer as NonNullable<RigOptions["seal"]>) }
-				: { sign: asked(answer as NonNullable<ScreenedSeams["sign"]>) }),
-		})
+		const r = rig({ live: () => live, ...options(drop) })
 		forget = r.forget
 		expect(await outcome(r.run())).toBe("CONTEXT_CHANGED")
 		expect(r.events.at(-1)).toBe(at)
+		expect(r.events.filter((e) => e === "tip")).toHaveLength(1)
+	})
+
+	// Fails if a seal call that throws before it returns a promise escapes the seal's own failure, or the check of a drop
+	// made meanwhile: the page would name an unknown error.
+	test("a seal call that throws at once reads as a failed seal, or as dropped after a Stop", async () => {
+		let live = true
+		const r = rig({ live: () => live })
+		const throwing = (stop: boolean) => () => {
+			if (stop) live = false
+			throw new TypeError("wallet.sealSpendRequest is not a function")
+		}
+		r.wallet.sealSpendRequest.mockImplementation(throwing(false))
+		expect(await outcome(r.run())).toBe("SPEND_SEAL_FAILED")
+		r.wallet.sealSpendRequest.mockImplementation(throwing(true))
+		expect(await outcome(r.run())).toBe("CONTEXT_CHANGED")
 	})
 
 	// Fails if an attempt the page ended (a Stop, a closed dialog) still asks the wallet to seal it or the enclave to sign
