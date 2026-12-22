@@ -52,7 +52,8 @@ describe("the ASP trust", () => {
 		})
 	})
 
-	// The outcome these had before the shared trust: a refusal before any key, as the bot guard, exit 2.
+	// A refusal before any key, as the bot guard, exit 2: the outcome these had before the shared trust, but for the
+	// "missing" preimage, which then failed as BOT_RECORD (FAILED, exit 1).
 	const REFUSED_BOT = { exitClass: "REFUSED", exitCode: 2, errorClass: "bot" }
 	const refusal = (f: () => unknown): Error => {
 		try {

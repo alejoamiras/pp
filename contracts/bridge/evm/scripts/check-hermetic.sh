@@ -2,16 +2,17 @@
 # CI's hermetic run: every test under test/ but the fork runner's contract (packages/sepolia-fork runs
 # test/PortalFork.t.sol:PortalForkTest against an RPC) and the invariant campaigns (check-invariant.sh runs those).
 # Forge exits 0 on an empty match and on a skipped test, so the tests that forge's JSON results show passed must be
-# exactly the tests it lists under these filters, and some, and the filters must drop exactly the fork runner's
-# contract. The gate holds the run to what forge lists: an edit that takes a test out of that list (deleted, renamed,
-# made internal, its contract made abstract) shows only in the diff's review. Needs lib/, remappings.txt, jq and the
-# pinned Foundry on PATH (see the README).
+# exactly the tests it lists under these filters, as many as `listed_want`, and the filters must drop exactly the fork
+# runner's contract. A change that adds or removes a test updates `listed_want`, so a test that leaves the list any other
+# way (renamed off its prefix, made internal, its contract made abstract) turns the gate red. Needs lib/,
+# remappings.txt, jq and the pinned Foundry on PATH (see the README).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=SCRIPTDIR/forge-ran.sh
 source scripts/forge-ran.sh
 
 fork='test/PortalFork.t.sol: PortalForkTest'
+listed_want=167
 filters=(--no-match-contract '^PortalForkTest$' --no-match-test '^invariant_')
 # The readable run, for the log; its exit code counts, and so does the JSON run's below.
 forge test "${filters[@]}"
@@ -31,6 +32,12 @@ dropped=$(jq -rn --argjson every "$every" --argjson kept "$kept" '$every | to_en
 	| . as $contract | select($kept[$file] // {} | has($contract) | not) | "\($file): \($contract)"')
 
 fail=0
+# awk rather than grep -c, which exits 1 on no match: a counter that fails stops the script rather than read as a count.
+count=$(awk 'NF { n++ } END { print n + 0 }' <<<"$listed")
+if [ -n "$listed" ] && [ "$count" -ne "$listed_want" ]; then
+	echo "::error::forge lists $count tests under these filters, want $listed_want: the change that adds or removes a test updates listed_want in this script"
+	fail=1
+fi
 if [ -z "$listed" ]; then
 	echo "::error::forge lists no test under these filters"
 	fail=1

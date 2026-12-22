@@ -27,7 +27,8 @@ a source outside this root by its absolute path, which would make the bytecode d
 ```bash
 # from the repository root:
 bun packages/bridge-core/scripts/gen-remappings.ts        # writes remappings.txt and the node_modules/ link
-(cd contracts/bridge/evm && forge build && forge test --no-match-contract Fork)
+(cd contracts/bridge/evm && forge build)
+bash contracts/bridge/evm/scripts/check-hermetic.sh       # the hermetic tests as CI runs them, its count pinned
 bun packages/bridge-core/scripts/check-l1-metadata.ts      # no artifact's metadata names this checkout
 bun packages/bridge-core/scripts/check-contract-sizes.ts   # deployable runtime under EIP-170, creation code under EIP-3860
 bash contracts/bridge/evm/scripts/check-gas.sh             # .gas-snapshot within 2%, every case ran
@@ -69,7 +70,7 @@ bash contracts/bridge/evm/scripts/nightly.sh               # the nightly profile
 
 ## Tests
 
-Hermetic forge tests (`forge test --no-match-contract Fork`), **16 halmos proofs**
+Hermetic forge tests (`bash contracts/bridge/evm/scripts/check-hermetic.sh`), **16 halmos proofs**
 (`FormalFactoryTest 2 · FormalProcessorPortalTest 14`; each guard-shaped proof carries a forge canary
 showing the property fails without the guard), and a committed `.gas-snapshot` for `createPortal` on
 a fresh token, `bridgeFromPool` and both settles. Fuzz runs 256 times and invariant campaigns run 256
