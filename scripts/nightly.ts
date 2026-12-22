@@ -515,12 +515,12 @@ export interface Job {
 export const JOBS: Job[] = [
 	{ name: "long-idle", minutes: 50, suites: ["local-stack-long-idle"] },
 	{ name: "pause-rehearsal", minutes: 45, suites: ["testnet-pause-rehearsal"] },
+	// Four cases in about 6 minutes on a fast host, and its stack's boot in about 2.
+	{ name: "policy-recordings", minutes: 25, suites: ["policy-recordings"] },
 	// 161 s on a 188-core host after a 30 s L1 build.
 	{ name: "tee-rehearsal", minutes: 20, suites: ["testnet-tee-rehearsal"] },
 	{ name: "stack-rehearsal", minutes: 45, suites: ["testnet-stack-rehearsal"] },
 	{ name: "policy-recovery", minutes: 30, suites: ["policy-recovery"] },
-	// Four cases in about 6 minutes on a fast host, and its stack's boot in about 2.
-	{ name: "policy-recordings", minutes: 25, suites: ["policy-recordings"] },
 	// 30 tests in about 21 minutes, its local network's boot included.
 	{ name: "labelled-token-net", minutes: 30, suites: ["labelled-token-net"] },
 	{ name: "real-wallet", minutes: 20, suites: ["real-wallet"] },
