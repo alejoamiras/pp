@@ -22,6 +22,7 @@ import { httpSigner, PolicySignerRefused, policyExitCosigner, type SignerTranspo
 import { s1In, settlePublicParts, settleRequestFor } from "../../../src/client/settle-request"
 import { readTeePin, teePinInputOf } from "../../../src/client/tee-pin"
 import {
+	aspTrustOf,
 	claimsValidityRequest,
 	claimsWithS1,
 	claimsAnchor,
@@ -56,7 +57,6 @@ import {
 	withoutS1,
 } from "./support/policy-kit"
 import {
-	aspTrustOf,
 	holdsLabels,
 	lacksLabel,
 	landed,
@@ -315,7 +315,7 @@ describe("the policy signer, out of process", () => {
 		async () => {
 			await k.timed("TP2", async () => {
 				const { client, holder, label, notes } = await claimedWithS1(k, signer, 100n, [40n])
-				const trust = aspTrustOf((await linkOn(k)).link, k.m.bridge.registry as `0x${string}`)
+				const trust = aspTrustOf((await linkOn(k)).link)
 				const listed = await signedAspRecord(k.m, holdsLabels(k.m, k.dev(), trust, [label]))
 				const path = recordPath(listed, label)
 				await seedOf(k.m).revokeLabel(label)

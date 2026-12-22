@@ -22,12 +22,12 @@ import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../../../../src/a
 import { callPayload, sponsored } from "../../../../src/client/payload"
 import {
 	type AspRecordTrust,
+	aspTrustOf,
 	outputsOf,
 	parseSignedAspLists,
 	type SignedAspLists,
 	type SimulatedEffects,
 	screenedValidityRequest,
-	type ValidityLink,
 	verifiedAspRecord,
 	withS1,
 } from "../../../../src/client/validity-request"
@@ -44,8 +44,6 @@ type Kit = ReturnType<typeof exitKit>
 
 /** The bot signs on its first tick and every 300 s of chain time after; a post it signs lands about 150 s later. */
 const RECORD_TIMEOUT_MS = 240_000
-/** The part of the registry's 900 s window a request keeps for its transaction to land. */
-const MARGIN_SEC = 300n
 /** How much older a record may grow between the wait that picks it and the simulation's anchor. */
 const FRESH_SLACK_SEC = 60n
 
@@ -148,18 +146,6 @@ export const lacksLabel = (m: AttachedStack, dev: Device, trust: AspRecordTrust,
 		registry: (r, root) => r.root === root && !provesAgainst(r, retired),
 	})
 
-/** The trust a screened request is checked under: the ASP key and window the registry's preimage commits to. */
-export function aspTrustOf(link: ValidityLink, registry: Hex): AspRecordTrust {
-	const [, , , signer, window] = link.proof.aspRegistryPreimage.constructorArgs
-	if (!signer || !window) throw new Error("the registry's preimage holds no ASP key and window")
-	return {
-		signer: `0x${signer.toBigInt().toString(16).padStart(40, "0")}`,
-		windowSec: window.toBigInt(),
-		binding: { chainId: link.core.chainId, rollupVersion: link.core.rollupVersion, registry },
-		marginSec: MARGIN_SEC,
-	}
-}
-
 const pathArg = (p: LabelPath) => ({ index: p.index, depth: p.depth, siblings: [...p.siblings] })
 
 /** A screened transaction as simulated, before its S1. */
@@ -193,7 +179,7 @@ type ScreenedCall = {
  */
 async function screened(k: Kit, o: ScreenedCall): Promise<Screened> {
 	const { node, link } = await linkOn(k)
-	const trust = aspTrustOf(link, k.m.bridge.registry as Hex)
+	const trust = aspTrustOf(link)
 	const record = await signedAspRecord(k.m, holdsLabels(k.m, k.dev(), trust, o.labels))
 	const pathsIn = (s: AspSnapshot) => new Map(o.labels.map((l) => [l, pathFor(s, l) as LabelPath]))
 	const token = AztecAddress.fromStringUnsafe(k.m.bridge.token)

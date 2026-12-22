@@ -4,11 +4,12 @@
  * closed list.
  * - `sealValidityRequest`: the page sends a validity request without binders and an enclave address, and gets back
  *   the sealed request.
- * - `sealSpendRequest`: the page sends a ragequit intent and an enclave address; the wallet builds the payload and its
- *   validity request itself, and gets back the sealed request, the anchor it was built at and the payload.
+ * - `sealSpendRequest`: the page sends a spend intent (a ragequit, or a screened transfer under the ASP's signed record)
+ *   and an enclave address; the wallet builds the payload and its validity request itself, and gets back the sealed
+ *   request, the anchor it was built at and the payload.
  */
 import { ExecutionPayloadSchema } from "@aztec-labs/aztec.js/wallet"
-import { BN254_P, ragequitContentV1, U128_MAX } from "@pp/bridge-spec"
+import { BN254_P, MAX_SUBTREE_DEPTH, ragequitContentV1, U128_MAX } from "@pp/bridge-spec"
 import type { Address, Hex } from "viem"
 import { z } from "zod"
 import { TEE_PIN_REFUSALS } from "./client/tee-pin"
@@ -41,12 +42,24 @@ export type WalletRefusal = (typeof WALLET_REFUSALS)[number]
  */
 export const SPEND_WALLET_REFUSALS = [
 	...WALLET_REFUSALS,
-	/** A nullifier the simulation made answers no held note, or the creation witnesses, the request or its outputs could not be built. */
+	/**
+	 * A nullifier the simulation made answers no held note; the link, the chain's tip or the ASP registry could not be
+	 * read; or the creation witnesses, the request or its outputs could not be built.
+	 */
 	"SPEND_NOT_BUILT",
 	/** The wallet's simulation of the payload it built failed. */
 	"SIMULATION_FAILED",
 	/** One build is running and two are waiting. */
 	"SPEND_BUSY",
+	// A screened transfer's record: checked before consent, at the tip, and again at the simulation's anchor.
+	/** Too old: less than the wallet's margin of the window is left. */
+	"ASP_RECORD_STALE",
+	/** Signed after the anchor, read too long before it was signed, or of a root the registry no longer holds. */
+	"ASP_RECORD_UNFIT",
+	/** Not the ASP's signature over this deployment, words that are no posted record, or lists that do not rebuild its roots. */
+	"ASP_RECORD_UNTRUSTED",
+	/** The record's lists do not hold the label. Checked before consent only. */
+	"ASP_LABEL_UNLISTED",
 ] as const
 
 export type SpendWalletRefusal = (typeof SPEND_WALLET_REFUSALS)[number]
@@ -80,6 +93,19 @@ const responseKey = hexBytes.refine((h) => h.length === 2 + 32, "a 16-byte respo
 const isField = (v: unknown, min: bigint): v is Hex =>
 	typeof v === "string" && /^0x[0-9a-f]{64}$/.test(v) && BigInt(v) >= min && BigInt(v) < BN254_P
 const field = z.custom<Hex>((v) => isField(v, 0n), "a 32-byte lower-case word below the field modulus")
+const nonZeroField = z.custom<Hex>((v) => isField(v, 1n), "a non-zero 32-byte lower-case word below the field modulus")
+/** A decimal string with no leading zero. */
+const amount = z
+	.string()
+	.refine((s) => /^[1-9][0-9]{0,38}$/.test(s) && BigInt(s) <= U128_MAX, "a decimal amount from 1 to 2^128 − 1")
+	.transform((s) => BigInt(s))
+
+/**
+ * The longest record text a screened intent carries: both lists full (`MAX_LEAVES` each, the registry's bound), every
+ * leaf a 77-digit decimal in quotes with its comma, and 4 KiB for the signed record around them. The wallet
+ * refuses a longer one before it parses anything.
+ */
+export const MAX_ASP_RECORD_BYTES = 2 * 2 ** MAX_SUBTREE_DEPTH * 80 + 4096
 
 /** The method's result; `strict` on both arms, so neither side passes free text or request material through a refusal. */
 export const SealValidityResultSchema = z.discriminatedUnion("ok", [
@@ -112,11 +138,7 @@ const RagequitExitSchema = z
 	.object({
 		/** 20 bytes, any case; the wallet checks a mixed-case checksum and the portal (`assertExitPayee`) itself. */
 		payee: z.custom<Address>((v) => typeof v === "string" && /^0x[0-9a-fA-F]{40}$/.test(v), "a 20-byte address"),
-		/** A decimal string with no leading zero. */
-		amount: z
-			.string()
-			.refine((s) => /^[1-9][0-9]{0,38}$/.test(s) && BigInt(s) <= U128_MAX, "a decimal amount from 1 to 2^128 − 1")
-			.transform((s) => BigInt(s)),
+		amount,
 		label: field,
 	})
 	.strict()
@@ -130,20 +152,38 @@ const RagequitExitSchema = z
 	}, "an exit the ragequit content refuses")
 
 /**
- * What the page asks a wallet to ragequit, as JSON: `from` is the account's address, `exits` the one exit of the
- * hub's `ragequit` call, and `outputSeed` the seed the wallet puts in the token's output-seed capsule, which the page
- * draws and keeps for this intent until a send lands. The wallet never takes the payload, the link or the notes from
- * the page.
+ * What the page asks a wallet to spend, as JSON. `from` is the account's address and `outputSeed` the seed the wallet
+ * puts in the token's output-seed capsule, which the page draws and keeps for this intent until a send lands.
+ * - `ragequit`: `exits` is the one exit of the hub's `ragequit` call.
+ * - `screened`: the token's `transfer_private` of `amount` of `label` to `to`, under `record`, the ASP's signed record
+ *   and lists as the route serves them (`serializeSignedAspLists`' wire form), which the wallet checks itself. The
+ *   wallet refuses an address `to` that is not on the curve.
+ *
+ * The wallet never takes the payload, the link or the notes from the page.
  */
-export const SpendIntentV1Schema = z
-	.object({
-		v: z.literal(1),
-		kind: z.literal("ragequit"),
-		from: field,
-		exits: z.tuple([RagequitExitSchema]),
-		outputSeed: z.custom<Hex>((v) => isField(v, 1n), "a non-zero 32-byte lower-case word below the field modulus"),
-	})
-	.strict()
+export const SpendIntentV1Schema = z.discriminatedUnion("kind", [
+	z
+		.object({
+			v: z.literal(1),
+			kind: z.literal("ragequit"),
+			from: field,
+			exits: z.tuple([RagequitExitSchema]),
+			outputSeed: nonZeroField,
+		})
+		.strict(),
+	z
+		.object({
+			v: z.literal(1),
+			kind: z.literal("screened"),
+			from: field,
+			to: nonZeroField,
+			amount,
+			label: nonZeroField,
+			outputSeed: nonZeroField,
+			record: z.string().max(MAX_ASP_RECORD_BYTES),
+		})
+		.strict(),
+])
 
 export type SpendIntentV1 = z.output<typeof SpendIntentV1Schema>
 
