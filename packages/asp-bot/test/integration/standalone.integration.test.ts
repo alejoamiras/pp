@@ -18,6 +18,7 @@ const MANIFEST = process.env.PP_STACK_MANIFEST
 const RUN = process.env.PP_BOT_INTEGRATION === "1" && MANIFEST !== undefined
 const DRIVER = fileURLToPath(new URL("./standalone-driver.ts", import.meta.url))
 const READY_TIMEOUT_MS = 840_000
+const STOPPED_LINE_MS = 10_000
 
 type Manifest = {
 	l1Rpc: string
@@ -107,14 +108,26 @@ function startDriver(config: StandaloneBotConfig, secrets: { poster: Hex; aspSig
 		if (event === "stopped") markStopped()
 	})
 	const exited = new Promise<number | null>((ok) => child.once("exit", (code) => ok(code)))
-	// A failed assertion must not leave the bot running beside the next test.
-	onTestFinished(() => exited.then(() => undefined))
+	const stop = () => {
+		if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM")
+		return exited
+	}
+	// A timed-out or failed case can reach its hooks before its own `finally`; the bot must not outlive it.
+	onTestFinished(async () => void (await stop()))
 	// The driver writes `stopped` after every `signed` line and before it exits 0, so read the count only after an exit 0.
 	const signedCount = async () => {
-		await stopped
+		let timer: ReturnType<typeof setTimeout> | undefined
+		const late = new Promise<never>((_, fail) => {
+			timer = setTimeout(() => fail(new Error(`no stopped line ${STOPPED_LINE_MS} ms after exit`)), STOPPED_LINE_MS)
+		})
+		try {
+			await Promise.race([stopped, late])
+		} finally {
+			clearTimeout(timer)
+		}
 		return signed
 	}
-	return { child, lines, stderr, exited, signed: signedCount }
+	return { child, lines, stderr, exited, stop, signed: signedCount }
 }
 
 /** At `ready`: the bot holds its port row, and its own post is the registry's record, checkpointed and served with `label` listed. */
@@ -164,7 +177,7 @@ describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 		const asp = { aspSigner: LOCAL_ASP.aspSigner, aspWindowSec: LOCAL_ASP.aspWindowSec, rollupVersion }
 		const config = { ...base, deployment: { ...base.deployment, ...asp } }
 		const secrets = { poster: botSecret("poster", stackRunId), aspSigner: LOCAL_ASP_KEY }
-		const { child, lines, stderr, exited, signed } = startDriver(config, secrets)
+		const { child, lines, stderr, exited, stop, signed } = startDriver(config, secrets)
 		try {
 			const ready = await readyOf(child, lines, stderr)
 			const record = await expectOwnPostServed(m, l2, registry, config, ready, label)
@@ -185,7 +198,7 @@ describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 			expect(pathFor(checked.snapshot, label)).not.toBeNull()
 			expect(storesOf(child.pid as number)).toHaveLength(1)
 		} finally {
-			child.kill("SIGTERM")
+			void stop()
 		}
 		await expectStoppedClean(child.pid as number, exited, runId)
 		expect(await signed()).toBeGreaterThan(0)
@@ -207,7 +220,7 @@ describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 		const l2 = await connectL2(m.aztecNode)
 		const registry = await deployRegistry(l2, stackRunId)
 		const config = configOf(m, registry, runId, await freePort())
-		const { child, lines, stderr, exited, signed } = startDriver(config, { poster: botSecret("poster", stackRunId) })
+		const { child, lines, stderr, exited, stop, signed } = startDriver(config, { poster: botSecret("poster", stackRunId) })
 		try {
 			const ready = await readyOf(child, lines, stderr)
 			await expectOwnPostServed(m, l2, registry, config, ready, label)
@@ -216,7 +229,7 @@ describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 			expect([records.status, await records.text()]).toEqual([404, ""])
 			expect(storesOf(child.pid as number)).toHaveLength(1)
 		} finally {
-			child.kill("SIGTERM")
+			void stop()
 		}
 		await expectStoppedClean(child.pid as number, exited, runId)
 		expect(await signed()).toBe(0)
