@@ -11,6 +11,7 @@ import {IRegistry} from "@aztec/governance/interfaces/IRegistry.sol";
 import {Errors} from "../src/tee/Errors.sol";
 import {INitroValidator} from "../src/tee/TEERegistrationLib.sol";
 import {TeeRegistry} from "../src/tee/TeeRegistry.sol";
+import {CborElement} from "../src/tee/nitro/CborDecode.sol";
 import {ICertManager} from "../src/tee/nitro/ICertManager.sol";
 import {CapturingInbox, FakeRegistry, FakeRollup} from "./mocks/AztecFakes.sol";
 import {MockNitroValidator} from "./mocks/MockNitroValidator.sol";
@@ -236,6 +237,153 @@ contract NitroRealFixtureTest is Test {
         registry.verifyTeeClientCert(leaf, parent);
         freshCerts.verifyClientCert(leaf, freshParent);
         registry.verifyTeeAttestationSig(tbsHash, signature, keccak256(leaf));
+    }
+
+    /// A certificate whose signature its parent's key did not make is refused, a CA under the root as much as the leaf,
+    /// and so is the leaf under a CA that did not issue it. The wrong parent is tried before the leaf is verified, since a
+    /// verified certificate is answered from the cache.
+    function test_certificateItsParentDidNotSign_isRefused() public {
+        bytes32 root = keccak256(cabundle[0]);
+        vm.expectRevert(bytes("invalid sig"));
+        registry.verifyTeeCACert(_lastByteFlipped(cabundle[1]), root);
+
+        bytes32 parent = root;
+        for (uint256 i = 1; i < cabundle.length; ++i) {
+            parent = registry.verifyTeeCACert(cabundle[i], parent);
+        }
+        vm.expectRevert(bytes("invalid sig"));
+        registry.verifyTeeClientCert(_lastByteFlipped(leaf), parent);
+        vm.expectRevert(bytes("issuer / subject mismatch"));
+        registry.verifyTeeClientCert(leaf, keccak256(cabundle[1]));
+
+        _stage();
+        _register(registry, keys);
+    }
+
+    /// A certificate is refused before its validity starts. The leaf's notBefore, read from its DER validity field, is
+    /// pinned by the pair: refused one second before it, accepted at it.
+    function test_leafCertificateBeforeItsNotBefore_isRefused() public {
+        uint256 leafNotBefore = 1_797_638_887;
+        vm.warp(leafNotBefore - 1);
+        ICertManagerViews freshCerts = _deployCertManager();
+        bytes32 parent = keccak256(cabundle[0]);
+        for (uint256 i = 1; i < cabundle.length; ++i) {
+            parent = freshCerts.verifyCACert(cabundle[i], parent);
+        }
+        vm.expectRevert(bytes("certificate not valid yet"));
+        freshCerts.verifyClientCert(leaf, parent);
+
+        vm.warp(leafNotBefore);
+        freshCerts.verifyClientCert(leaf, parent);
+    }
+
+    /// The registry keeps exactly the attested keys, the encryption key included, and the (key, index) the Inbox gave
+    /// its `register_signer` leaf; a key registers once, so a second registration sends no leaf and changes neither.
+    function test_registration_recordsTheAttestedKeysAndItsLeafOnce() public {
+        address tee = vm.parseJsonAddress(json, ".attestation.tee");
+        _stage();
+        (bytes32 key, uint256 index) = registry.registerTee(tbs, signature, keys[0], keys[1], keys[2], keys[3]);
+        _assertRecorded(tee, key, index);
+
+        vm.expectRevert(Errors.TEERegistration__AlreadyRegistered.selector);
+        _register(registry, keys);
+        assertEq(inbox.sent(), 1, "one leaf per key");
+        _assertRecorded(tee, key, index);
+    }
+
+    /// Each argument a registry is built from is refused when unusable; the last deploy differs from each refused one
+    /// only in that argument.
+    function test_deploy_refusesEachUnusableConfiguration() public {
+        bytes32 pcr0Hash = vm.parseJsonBytes32(json, ".pcr0Keccak");
+        // A debug-mode enclave reports PCR0 as 48 zero bytes.
+        bytes32 debugPcr0Hash = keccak256(new bytes(48));
+        // Its CertManager is unset, so only the zero-CertManager check can refuse the deploy that uses it.
+        MockNitroValidator unbound = new MockNitroValidator();
+        ICertManager otherCerts = _deployCertManager();
+        IRegistry noInbox = IRegistry(address(new FakeRegistry(address(new FakeRollup(address(0), address(0))))));
+
+        vm.expectRevert(Errors.TEERegistration__ZeroTEEPcr0Hash.selector);
+        new TeeRegistry(bytes32(0), certs, validator, rollups, VERSION, HUB);
+        vm.expectRevert(Errors.TEERegistration__DebugModeTEEPcr0Hash.selector);
+        new TeeRegistry(debugPcr0Hash, certs, validator, rollups, VERSION, HUB);
+        vm.expectRevert(Errors.TeeRegistry__ZeroCertManager.selector);
+        new TeeRegistry(pcr0Hash, ICertManager(address(0)), unbound, rollups, VERSION, HUB);
+        vm.expectRevert(Errors.TeeRegistry__ZeroNitroValidator.selector);
+        new TeeRegistry(pcr0Hash, certs, INitroValidator(address(0)), rollups, VERSION, HUB);
+        vm.expectRevert(Errors.TeeRegistry__CertManagerMismatch.selector);
+        new TeeRegistry(pcr0Hash, otherCerts, validator, rollups, VERSION, HUB);
+        vm.expectRevert(Errors.TeeRegistry__ZeroL2Recipient.selector);
+        new TeeRegistry(pcr0Hash, certs, validator, rollups, VERSION, bytes32(0));
+        vm.expectRevert(Errors.TeeRegistry__ZeroInbox.selector);
+        new TeeRegistry(pcr0Hash, certs, validator, noInbox, VERSION, HUB);
+
+        new TeeRegistry(pcr0Hash, certs, validator, rollups, VERSION, HUB);
+    }
+
+    /// Through the mock validator, which hands the registry the user data it is given: a key that is no secp256k1 point
+    /// is refused even when the user data binds it, and user data longer than 32 bytes is refused even when its first 32
+    /// are the key digest. The digests are computed first: sha256 is a call, and would take a pending `expectRevert`.
+    function test_offCurveKeyOrLongerUserData_isRefused() public {
+        MockNitroValidator mock = new MockNitroValidator();
+        mock.setCertManager(certs);
+        bytes memory pcr0 = vm.parseJsonBytes(json, ".pcr0");
+        TeeRegistry deployed = new TeeRegistry(keccak256(pcr0), certs, mock, rollups, VERSION, HUB);
+        uint64 nowMillis = uint64(block.timestamp * 1000);
+
+        // (1, 1) is not on y² = x³ + 7.
+        bytes32 one = bytes32(uint256(1));
+        bytes32 offCurveDigest = sha256(abi.encodePacked(bytes12("pp.bridge.v1"), one, one, bytes32(0), bytes32(0)));
+        mock.setRegistrationPtrs(nowMillis, 0, pcr0.length);
+        vm.expectRevert(Errors.TEERegistration__OffCurveTEEPubKey.selector);
+        deployed.registerTee(abi.encodePacked(pcr0, offCurveDigest), "", one, one, bytes32(0), bytes32(0));
+
+        mock.setPtrs(_registrationPtrs(mock, nowMillis, pcr0.length, 33));
+        vm.expectRevert(Errors.TEERegistration__InvalidTEERegistrationUserData.selector);
+        deployed.registerTee(
+            abi.encodePacked(pcr0, DEPLOYED_DOMAIN_VECTOR, bytes1(0)), "", keys[0], keys[1], keys[2], keys[3]
+        );
+
+        mock.setRegistrationPtrs(nowMillis, 0, pcr0.length);
+        deployed.registerTee(abi.encodePacked(pcr0, DEPLOYED_DOMAIN_VECTOR), "", keys[0], keys[1], keys[2], keys[3]);
+    }
+
+    function _assertRecorded(address tee, bytes32 key, uint256 index) internal view {
+        (bytes32 pubKeyX, bytes32 pubKeyY, bytes32 encPubKeyX, bytes32 encPubKeyY) = registry.$teeKeys(tee);
+        assertEq(pubKeyX, keys[0], "signing key x");
+        assertEq(pubKeyY, keys[1], "signing key y");
+        assertEq(encPubKeyX, keys[2], "encryption key x");
+        assertEq(encPubKeyY, keys[3], "encryption key y");
+        (bytes32 recordedKey, uint256 recordedIndex) = registry.$registrationMessages(tee);
+        assertEq(recordedKey, key, "leaf key");
+        assertEq(recordedIndex, index, "leaf index");
+    }
+
+    /// The last byte of a DER certificate is the last byte of its signature's `s`.
+    function _lastByteFlipped(bytes memory cert) internal pure returns (bytes memory flipped) {
+        flipped = bytes.concat(cert);
+        flipped[flipped.length - 1] ^= 0x01;
+    }
+
+    /// `setRegistrationPtrs`' layout (PCR0 at 0, user data right after it) with user data of `userDataLength` bytes.
+    function _registrationPtrs(
+        MockNitroValidator mock,
+        uint64 timestampMillis,
+        uint256 pcr0Length,
+        uint256 userDataLength
+    ) internal view returns (INitroValidator.Ptrs memory ptrs) {
+        CborElement[] memory pcrs = new CborElement[](1);
+        pcrs[0] = mock.ptr(0x40, 0, pcr0Length);
+        ptrs = INitroValidator.Ptrs({
+            moduleID: CborElement.wrap(0),
+            timestamp: timestampMillis,
+            digest: CborElement.wrap(0),
+            pcrs: pcrs,
+            cert: CborElement.wrap(0),
+            cabundle: new CborElement[](0),
+            publicKey: CborElement.wrap(0xf6),
+            userData: mock.ptr(0x40, pcr0Length, userDataLength),
+            nonce: CborElement.wrap(0xf6)
+        });
     }
 
     function _registryPinning(bytes32 pcr0Hash) internal returns (TeeRegistry) {
