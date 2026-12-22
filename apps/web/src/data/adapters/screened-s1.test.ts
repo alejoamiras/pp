@@ -387,8 +387,8 @@ describe("the page's private send through the wallet's seal", () => {
 	)
 
 	// Fails if a refusal of the record by the wallet or by the enclave loses what the page's sentence says: the record's
-	// age where it was checked and the oldest one taken, the posted list's answer for a label, or the enclave's limit for
-	// these notes; any other refusal of the enclave's reads as a record's.
+	// age where it was checked and the oldest one taken, or the enclave's limit for these notes; the enclave's other
+	// refusals of a record read as the record's.
 	test.each([
 		[
 			"the wallet's too old, its age read at the tip then",
@@ -406,40 +406,6 @@ describe("the page's private send through the wallet's seal", () => {
 			"ASP_RECORD_STALE",
 		],
 		[
-			"the wallet's label left out",
-			{ posted: async () => "ACTIVE", seal: async () => ({ ok: false, refusal: "ASP_LABEL_UNLISTED" }) },
-			{ code: "ASP_LABEL_BEHIND", label: "0x0000…0002" },
-		],
-		[
-			"the wallet's label left out, still on a posted list older than the record",
-			{
-				posted: async () => "ACTIVE",
-				postedL1Block: RECORD.l1Block - 1n,
-				seal: async () => ({ ok: false, refusal: "ASP_LABEL_UNLISTED" }),
-			},
-			{ code: "ASP_LABEL_UNLISTED", label: "0x0000…0002" },
-		],
-		[
-			"the wallet's label left out, with no posted list to read",
-			{ tips: [TIP, null], seal: async () => ({ ok: false, refusal: "ASP_LABEL_UNLISTED" }) },
-			{ code: "ASP_LABEL_UNCHECKED", label: "0x0000…0002" },
-		],
-		[
-			"the enclave's label not a member, on the posted list",
-			{ posted: async () => "ACTIVE", sign: refusing("S1_ASP_NOT_MEMBER") },
-			{ code: "ASP_LABEL_BEHIND", label: "0x0000…0002" },
-		],
-		[
-			"the enclave's label not a member, still on a posted list older than the record",
-			{ posted: async () => "ACTIVE", postedL1Block: RECORD.l1Block - 1n, sign: refusing("S1_ASP_NOT_MEMBER") },
-			{ code: "ASP_LABEL_UNLISTED", label: "0x0000…0002" },
-		],
-		[
-			"the enclave's labels refused, not on the posted list",
-			{ sign: refusing("S1_ASP_LABELS") },
-			{ code: "ASP_LABEL_UNLISTED", label: "0x0000…0002" },
-		],
-		[
 			"the enclave's too old, its age read at the anchor",
 			{ anchorSec: SIGNED_AT + 1260n, sign: refusing("S1_ASP_STALE") },
 			{ code: "ASP_RECORD_STALE", ageMin: 21, limitMin: 15 },
@@ -451,6 +417,31 @@ describe("the page's private send through the wallet's seal", () => {
 	] as [string, RigOptions, unknown][])("%s", async (_, o, said) => {
 		expect(await refusal(rig(o).run())).toEqual(said)
 	})
+
+	// Fails if the wallet's refusal of a label the page's own check found on this record is said through the posted list,
+	// as a label left out: the wallet checked the same record text, so the two disagree, whatever the posted list holds.
+	test.each([
+		["on the posted list", { posted: async () => "ACTIVE" }],
+		["still on a posted list older than the record", { posted: async () => "ACTIVE", postedL1Block: RECORD.l1Block - 1n }],
+		["with no posted list to read", { tips: [TIP, null] }],
+	] as [string, RigOptions][])("the wallet's label left out, %s, reads as the wallet and the page disagreeing", async (_, o) => {
+		const r = rig({ ...o, seal: async () => ({ ok: false, refusal: "ASP_LABEL_UNLISTED" }) })
+		expect(await refusal(r.run())).toEqual({ code: "WALLET_LABEL_REFUSED", label: "0x0000…0002" })
+		expect(r.events).not.toContain("posted")
+		expect(r.events.filter((e) => e === "tip")).toHaveLength(1)
+	})
+
+	// Fails if the enclave's refusal of a label the page's own check found on this record is said through the posted list,
+	// as a label left out: the request's members and spends differ, or its path proves neither root, which is the signer's.
+	test.each(["S1_ASP_NOT_MEMBER", "S1_ASP_LABELS"])(
+		"the enclave's %s reads as the signer's refusal, with no posted-list read",
+		async (code) => {
+			const r = rig({ posted: async () => "ACTIVE", postedL1Block: RECORD.l1Block - 1n, sign: refusing(code) })
+			expect(await refusal(r.run())).toBe("SIGNER_REFUSED")
+			expect(r.events).not.toContain("posted")
+			expect(r.events.filter((e) => e === "tip")).toHaveLength(1)
+		},
+	)
 
 	// Fails if a drop of the intent while the send waits for the record's read lets the attempt ask the wallet to seal, or one after the
 	// signing request lets it be handed to the wallet or reach the page's own hand-off hook: the page would send an intent
@@ -504,6 +495,78 @@ describe("the page's private send through the wallet's seal", () => {
 			expect(r.wallet.sealSpendRequest).not.toHaveBeenCalled()
 		},
 	)
+
+	// Fails if the wallet's or the enclave's answer outranks a drop made while it was asked: the page would say why a send
+	// it already dropped did not go, instead of that it was dropped, and a dropped stale refusal would read the tip again.
+	test.each([
+		[
+			"a Stop during the seal, then the wallet's label refusal",
+			"seal",
+			(drop: () => void): RigOptions => ({
+				seal: async () => {
+					drop()
+					return { ok: false, refusal: "ASP_LABEL_UNLISTED" }
+				},
+			}),
+		],
+		[
+			"a Stop during the seal, then the wallet's too old",
+			"seal",
+			(drop: () => void): RigOptions => ({
+				seal: async () => {
+					drop()
+					return { ok: false, refusal: "ASP_RECORD_STALE" }
+				},
+			}),
+		],
+		[
+			"a Stop during the seal, then a failed seal call",
+			"seal",
+			(drop: () => void): RigOptions => ({
+				seal: async () => {
+					drop()
+					throw new Error("transport")
+				},
+			}),
+		],
+		[
+			"a forget during the enclave's request, then its refusal",
+			"sign",
+			(drop: () => void): RigOptions => ({
+				sign: async (...request) => {
+					drop()
+					return refusing("S1_ASP_NOT_MEMBER")(...request)
+				},
+			}),
+		],
+	] as [string, string, (drop: () => void) => RigOptions][])("%s reads as dropped", async (name, at, options) => {
+		let live = true
+		let forget = () => {}
+		const drop = () => {
+			if (name.includes("forget")) forget()
+			else live = false
+		}
+		const r = rig({ live: () => live, ...options(drop) })
+		forget = r.forget
+		expect(await outcome(r.run())).toBe("CONTEXT_CHANGED")
+		expect(r.events.at(-1)).toBe(at)
+		expect(r.events.filter((e) => e === "tip")).toHaveLength(1)
+	})
+
+	// Fails if a seal call that throws before it returns a promise escapes the seal's own failure, or the check of a drop
+	// made meanwhile: the page would name an unknown error.
+	test("a seal call that throws at once reads as a failed seal, or as dropped after a Stop", async () => {
+		let live = true
+		const r = rig({ live: () => live })
+		const throwing = (stop: boolean) => () => {
+			if (stop) live = false
+			throw new TypeError("wallet.sealSpendRequest is not a function")
+		}
+		r.wallet.sealSpendRequest.mockImplementation(throwing(false))
+		expect(await outcome(r.run())).toBe("SPEND_SEAL_FAILED")
+		r.wallet.sealSpendRequest.mockImplementation(throwing(true))
+		expect(await outcome(r.run())).toBe("CONTEXT_CHANGED")
+	})
 
 	// Fails if an attempt the page ended (a Stop, a closed dialog) still asks the wallet to seal it or the enclave to sign
 	// it: either would spend the user's consent, or one of the enclave's few signatures for these notes, on a dropped send.
