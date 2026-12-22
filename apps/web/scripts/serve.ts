@@ -8,6 +8,8 @@
  * kit takes from the local stack's CLI) and checked against the pinned manifest before the first byte
  * leaves; they are GPL and never part of a build. It refuses to start unless that names an absolute
  * directory; a directory without the files answers 503 on their routes and serves everything else.
+ * Every file, proving files included, goes gzipped to a client that accepts gzip, and is revalidated
+ * by an ETag of its bytes and headers, so a reload fetches only what changed.
  *
  * With `--deployment <file>` (a testnet build) it also proxies the ASP bot and the pool's ASP under
  * `/bot/` and `/asp/` (see `proxy.ts`). It then binds 127.0.0.1 only, refuses a build that is not the
@@ -19,10 +21,12 @@
  *   [--deployment <file> [--claim]]
  * (the port is always strict: a taken port is an error, never another port).
  */
+import { createHash } from "node:crypto"
 import { existsSync, readFileSync, statSync } from "node:fs"
-import { createServer, type IncomingMessage } from "node:http"
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import { extname, isAbsolute, join, normalize, relative, resolve } from "node:path"
-import { parseArgs } from "node:util"
+import { parseArgs, promisify } from "node:util"
+import { gzip } from "node:zlib"
 import { createArtifacts, type PinnedCircuit } from "@pp/pool-client/circuits"
 import { claimRows, releaseRows } from "@pp/run-isolation/ports"
 import { HEADER_FILE, parseHeaderFile, type SecurityHeaders } from "../src/build/headers.ts"
@@ -70,6 +74,8 @@ interface Reply {
 	type: string
 	body: Uint8Array | string
 	headers?: Readonly<Record<string, string>>
+	/** A file or proving file: gzipped where the request accepts it, revalidated by its ETag. */
+	file?: true
 }
 
 const text = (status: number, body: string): Reply => ({ status, type: TYPES[".txt"] as string, body })
@@ -111,7 +117,7 @@ let artifacts: ReturnType<typeof createArtifacts> | null = null
 async function pinnedReply(cid: string, entry: { circuit: string; get: Getter }, circuits: string): Promise<Reply> {
 	try {
 		artifacts ??= createArtifacts({ kind: "dir", path: circuits })
-		return { status: 200, type: "application/octet-stream", body: await artifacts[entry.get](entry.circuit) }
+		return { status: 200, type: "application/octet-stream", body: await artifacts[entry.get](entry.circuit), file: true }
 	} catch (err) {
 		console.error(`serve: ${cid}: ${err instanceof Error ? err.message : String(err)}`)
 		return text(503, "proving files unavailable")
@@ -143,7 +149,71 @@ const fileReply = (path: string): Reply => ({
 	status: 200,
 	type: TYPES[extname(path)] ?? "application/octet-stream",
 	body: readFileSync(path),
+	file: true,
 })
+
+/** Already compressed, so gzip would only add to them. */
+const PACKED: ReadonlySet<string> = new Set([".png", ".ico", ".woff", ".woff2"].map((e) => TYPES[e] as string))
+
+const acceptsGzip = (req: IncomingMessage): boolean =>
+	(req.headers["accept-encoding"] ?? "").split(",").some((part) => {
+		const [coding, ...params] = part.split(";").map((p) => p.trim().toLowerCase())
+		const q = params.find((p) => p.startsWith("q="))
+		return coding === "gzip" && (q === undefined || Number(q.slice(2)) > 0)
+	})
+
+const gzipAsync = promisify(gzip)
+
+/**
+ * Each file's gzip form by the digest of its bytes, `null` where it is not smaller, made once however many requests
+ * wait; a failed one is dropped, and the oldest past the bound.
+ */
+const gzipped = new Map<string, { form: Promise<Buffer | null>; bytes: number }>()
+const GZIP_KEPT_BYTES = 256 * 1024 * 1024
+function gzipOf(digest: string, body: Uint8Array): Promise<Buffer | null> {
+	const kept = gzipped.get(digest)
+	if (kept) return kept.form
+	const entry = { form: gzipAsync(body).then((gz) => (gz.byteLength < body.byteLength ? gz : null)), bytes: 0 }
+	gzipped.set(digest, entry)
+	entry.form.then(
+		(gz) => {
+			entry.bytes = gz?.byteLength ?? 0
+			let total = 0
+			for (const e of gzipped.values()) total += e.bytes
+			for (const [k, e] of gzipped) {
+				if (total <= GZIP_KEPT_BYTES) break
+				gzipped.delete(k)
+				total -= e.bytes
+			}
+		},
+		() => gzipped.get(digest) === entry && gzipped.delete(digest),
+	)
+	return entry.form
+}
+
+/**
+ * Writes `r`. A file's weak ETag hashes its bytes with every header but Content-Encoding, one tag for both forms,
+ * checked before anything is compressed; a changed policy changes it, so a stored copy never keeps an old one.
+ */
+async function send(req: IncomingMessage, res: ServerResponse, r: Reply, base: SecurityHeaders): Promise<void> {
+	let body: Uint8Array = typeof r.body === "string" ? Buffer.from(r.body) : r.body
+	const head: Record<string, string | number> = { ...base, ...r.headers, "Content-Type": r.type }
+	if (r.file) {
+		const digest = createHash("sha256").update(body).digest("base64url")
+		Object.assign(head, { "Cache-Control": "no-cache", Vary: "Accept-Encoding" })
+		const tag = `"${createHash("sha256").update(JSON.stringify(head)).update(digest).digest("base64url")}"`
+		head.ETag = `W/${tag}`
+		const match = req.headers["if-none-match"]?.split(",").some((t) => ["*", tag].includes(t.trim().replace(/^W\//, "")))
+		if (match) return void res.writeHead(304, head).end()
+		const gz = !PACKED.has(r.type) && acceptsGzip(req) ? await gzipOf(digest, body).catch(() => null) : null
+		if (gz) {
+			body = gz
+			head["Content-Encoding"] = "gzip"
+		}
+	}
+	res.writeHead(r.status, { ...head, "Content-Length": body.byteLength })
+	res.end(req.method === "HEAD" ? undefined : body)
+}
 
 async function proxied(method: string | undefined, rawTarget: string, testnet: Testnet): Promise<Reply> {
 	if (method !== "GET") return text(405, "method not allowed")
@@ -273,10 +343,7 @@ async function main(): Promise<void> {
 	const server = createServer((req, res) => {
 		void reply(req, served)
 			.catch((): Reply => text(500, "internal error"))
-			.then((r) => {
-				res.writeHead(r.status, { ...headers, ...r.headers, "Content-Type": r.type, "Content-Length": Buffer.byteLength(r.body) })
-				res.end(req.method === "HEAD" ? undefined : r.body)
-			})
+			.then((r) => send(req, res, r, headers))
 	})
 	// Bun's node:http runs this timer while a response is still being written, so a client that stops reading for longer is
 	// cut mid-file; five minutes still drops a dead one.
