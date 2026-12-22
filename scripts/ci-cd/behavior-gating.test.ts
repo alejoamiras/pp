@@ -228,29 +228,37 @@ function plainSource(file: string): string {
 
 /**
  * `code` with each suite's and case's title blank: a string literal, or a template without an expression, as the
- * first argument of `describe`, `it`, `test` or `bench`, a modifier of one included. A title names the case to its
- * runner and loads nothing, so a runner's name in one is prose.
+ * first argument of a case's call (`namesACase`). A title names the case to its runner and loads nothing, so a loader's
+ * name in one (`fork`, `Worker`, `URL`, `require`) is prose. The arguments of a modifier's own call (`.each`'s table,
+ * `.skipIf`'s condition) stay as written.
  */
 function withoutTitles(code: string): string {
 	const source = ts.createSourceFile("titles.ts", code, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS)
 	const titles: ts.Node[] = []
+	const modifierCalls = new Set<ts.Node>()
 	const visit = (node: ts.Node): void => {
-		if (ts.isCallExpression(node) && namesACase(node.expression)) {
+		if (ts.isCallExpression(node) && !modifierCalls.has(node) && namesACase(node.expression)) {
+			if (ts.isCallExpression(node.expression)) modifierCalls.add(node.expression)
 			const [title] = node.arguments
 			if (title !== undefined && ts.isStringLiteralLike(title)) titles.push(title)
 		}
 		ts.forEachChild(node, visit)
 	}
 	visit(source)
+	// Spliced from the end, so in source order: a callee's title can come after its call's in the walk.
+	titles.sort((a, b) => a.getStart(source) - b.getStart(source))
 	return titles.reduceRight((out, t) => `${out.slice(0, t.getStart(source))}""${out.slice(t.getEnd())}`, code)
 }
 
 /** `describe`, `it`, `test` or `bench`, bare or under modifiers (`test.skip`, `it.concurrent.only`). */
-function namesACase(callee: ts.Expression): boolean {
-	let e = callee
+function caseName(e: ts.Expression): boolean {
 	while (ts.isPropertyAccessExpression(e)) e = e.expression
 	return ts.isIdentifier(e) && /^(?:describe|it|test|bench)$/.test(e.text)
 }
+
+/** A case's callee: a case name, or the call of a modified one (`describe.skipIf(c)`, `it.each(table)`). */
+const namesACase = (callee: ts.Expression): boolean =>
+	caseName(callee) || (ts.isCallExpression(callee) && ts.isPropertyAccessExpression(callee.expression) && caseName(callee.expression))
 
 /** Every file `starts` load, themselves included, following `loadsOf`; and the loads the walk could not follow. */
 function reach(starts: Iterable<string>): { files: Set<string>; unfollowed: string[] } {
@@ -2150,14 +2158,22 @@ describe("narrowed gates", () => {
 			"packages/sepolia-fork": 131,
 			"packages/tee-enclave": 9,
 			"packages/tee-policy": 8,
-			"packages/testnet": 262,
+			"packages/testnet": 261,
 		})
 	})
 
 	// A title names a case to its runner, so its wording must not move the count above.
-	test("a runner's name in a suite's or case's title is no load, and a call of that name still is", () => {
-		const source = 'describe.skip(`after a fork`, () => {\n\tit("signs at another fork\'s block", () => void fork("./child.js"))\n})\n'
-		expect(runtimeLoads(withoutTitles(source))).toEqual(["unrecognized fork"])
+	test("a loader's name in a suite's or case's title is no load, and a call of that name still is", () => {
+		const left = (source: string) => runtimeLoads(withoutTitles(source))
+		expect(
+			left('describe.skip(`after a fork`, () => {\n\tit("signs at another fork\'s block", () => void fork("./child.js"))\n})\n'),
+		).toEqual(["unrecognized fork"])
+		// A modifier's call: its title is blank, its own arguments are code.
+		expect(left('describe.skipIf(!fork)("after a fork", () => {})\n')).toEqual(["unrecognized fork"])
+		expect(left('it.each([fork("./child.js")])("at a fork %s", () => {})\n')).toEqual(["unrecognized fork"])
+		expect(left('it.each("fork")("at a fork %s", () => {})\n')).toEqual(["unrecognized fork"])
+		// A call of a bare case name is no modifier: what it is given and what its result is given both count.
+		expect(left('test(fork)("after a fork")\n')).toEqual(["unrecognized fork", "unrecognized fork"])
 	})
 
 	// The guard reads globs, flags and configs in the forms the repository writes them; any other form fails it by name.

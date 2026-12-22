@@ -33,12 +33,17 @@ type Ready = { url: string; post: { sequence: string; txHash: Hex; l2Block: numb
 /**
  * A port the registry lists for the bot's service from now on, under a holder that has exited: no other run picks it
  * before the bot's own claim (`reapDeadHolder`) takes the row over. The row goes with the case if the bot never took it.
+ * Another bot asking for this exact port could take the row over as well; this case's bot would then fail to claim it.
  */
 function reservedPort(): number {
 	const holder = `standalone-probe-${process.pid}-${randomBytes(3).toString("hex")}`
+	// Before the spawn, so a holder stopped after its claim leaves no row. A release with no row of the holder's left, as
+	// once the bot took it over, is true too: false is only a registry that stayed locked.
+	onTestFinished(async () => {
+		if (!(await releaseRows(holder))) throw new Error(`the port registry stayed locked; ${holder} may still hold a row`)
+	})
 	const run = spawnSync(process.execPath, [HOLDER, holder], { encoding: "utf8" })
 	if (run.status !== 0) throw new Error(`the port holder exited ${run.status}:\n${run.stderr}`)
-	onTestFinished(async () => void (await releaseRows(holder)))
 	const port = Number(run.stdout)
 	expect(portOwner(port), "the port stays listed until the bot takes it").toBe(holder)
 	return port
