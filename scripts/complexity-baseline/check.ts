@@ -2,10 +2,9 @@
  * Fast local enforcement of the complexity-budget baseline (sub-second: one git grep).
  * Chained into `bun run lint` and the pre-commit hook so a violation reds the agent's
  * local loop, not just CI. The tree must match the manifest exactly, entry by entry.
- * scripts/ci-cd/complexity-baseline.test.ts is the CI mirror and adds the ratchet against
- * the PR's base branch (a hand-edited manifest passes here but not there);
- * scripts/ci-cd/complexity-rescore.test.ts holds every stamp to the function's observed value
- * (that one needs Biome, so it is CI + on-demand: `bun run baseline:rescore`).
+ * CI adds two checks: on a pull request `ratchet.ts` compares the manifest with the base branch's
+ * (a hand-edited manifest passes here but not there), and `bun run baseline:rescore` holds every
+ * stamp to the function's observed value (it needs Biome, so it stays out of this loop).
  */
 import { readFileSync } from "node:fs"
 import { type BaselineManifest, diffEntries, hasEntries, installedBiomeVersion, ruleCountsOf, scanTree, toManifestEntries } from "./scan"

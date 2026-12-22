@@ -76,7 +76,7 @@ describe("required-checks", () => {
 		expect(() => planAdd(anyApp, ["pp-env-status"])).toThrow("pp-env-status (apps any app, 15368)")
 	})
 
-	test("the force-run labels are exactly the ones the PR workflows honor", () => {
+	test("the labels are exactly the ones the PR workflows honor", () => {
 		const dir = join(import.meta.dir, "../../.github/workflows")
 		const honored = readdirSync(dir).flatMap((file) =>
 			[...readFileSync(join(dir, file), "utf8").matchAll(/labels\.\*\.name, '([^']+)'/g)].map((m) => m[1]),

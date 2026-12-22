@@ -29,6 +29,10 @@ jobs:
       - name: Lint
         run: bun run lint
 
+      # Each accepted stamp equals its function's observed score (Biome on the accepted files only).
+      - name: Complexity stamps
+        run: bun run baseline:rescore
+
       # The pre-commit hook runs this too, but a hook can be skipped; CI cannot.
       - name: No absolute local paths
         run: bash scripts/check-no-local-paths.sh
