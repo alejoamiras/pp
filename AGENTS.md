@@ -183,7 +183,7 @@ when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no su
   holds the accepted exceptions (none today); the list only shrinks, and only
   `bun run baseline:complexity` writes it. On a pull request CI compares it with the base branch's
   (`scripts/complexity-baseline/ratchet.ts`); moving an accepted function needs the
-  `baseline:move-approved` label.
+  `baseline:move-approved` label, except as part of a Biome upgrade that changes its score.
 - **Local services are parallel-safe.** The sandbox claims its ports from the host registry
   `~/.agents/ports.md`, runs each child in its own process group, keeps data under `~/.cache/pp/`
   and tears down only what it started. Never stop a service by name. Process-group liveness and

@@ -68,7 +68,7 @@ jobs:
         run: bun packages/bridge-core/scripts/check-contract-sizes.ts
 
       # Forge exits 0 on an empty match and on a skipped test: the script requires every test it lists under the same
-      # filters to pass, some listed, and checks that the filters drop only fork files and no test is internal.
+      # filters to pass, some listed, and the filters to drop exactly the fork runner's contract.
       - name: forge test (hermetic, count checked)
         run: bash contracts/bridge/evm/scripts/check-hermetic.sh
 
