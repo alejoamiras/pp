@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # CI's hermetic run: every test under test/ but the fork runner's contract (packages/sepolia-fork runs
 # test/PortalFork.t.sol:PortalForkTest against an RPC) and the invariant campaigns (check-invariant.sh runs those).
-# Forge exits 0 on an empty match and on a skipped test, so the tests forge lists under these filters must be some,
-# all passed and none skipped, and the filters must drop exactly the fork runner's contract. The gate holds the run to
-# what forge lists: an edit that takes a test out of that list (deleted, renamed, made internal, its contract made
-# abstract) shows only in the diff's review. Needs lib/, remappings.txt, jq and the pinned Foundry on PATH (see the
-# README).
+# Forge exits 0 on an empty match and on a skipped test, so the tests that forge's JSON results show passed must be
+# exactly the tests it lists under these filters, and some, and the filters must drop exactly the fork runner's
+# contract. The gate holds the run to what forge lists: an edit that takes a test out of that list (deleted, renamed,
+# made internal, its contract made abstract) shows only in the diff's review. Needs lib/, remappings.txt, jq and the
+# pinned Foundry on PATH (see the README).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=SCRIPTDIR/forge-ran.sh
@@ -13,21 +13,29 @@ source scripts/forge-ran.sh
 
 fork='test/PortalFork.t.sol: PortalForkTest'
 filters=(--no-match-contract '^PortalForkTest$' --no-match-test '^invariant_')
-mkdir -p out
-log=$(mktemp out/forge-hermetic.XXXXXX)
-trap 'rm -f "$log"' EXIT
-forge test "${filters[@]}" | tee "$log"
+# The readable run, for the log; its exit code counts, and so does the JSON run's below.
+forge test "${filters[@]}"
 
 kept=$(forge test --list --json "${filters[@]}")
 every=$(forge test --list --json --no-match-test '^invariant_')
-listed=$(jq '[.[][] | length] | add // 0' <<<"$kept")
-got=$(grep -oE '[0-9]+ tests passed, 0 failed, 0 skipped \([0-9]+ total tests\)' "$log" | tail -1 | grep -oE '^[0-9]+' || true)
+results=$(forge test --json "${filters[@]}")
+for json in "$kept" "$every" "$results"; do
+	jq -e 'type == "object"' >/dev/null <<<"$json" || { echo "::error::forge printed something other than a JSON object"; exit 1; }
+done
+# Each as `file:Contract.test`; a result counts only with status "Success".
+listed=$(jq -r 'to_entries[] | .key as $f | .value | to_entries[] | .key as $c | .value[] | "\($f):\($c).\(.)"' <<<"$kept" | LC_ALL=C sort)
+passed=$(jq -r 'to_entries[] | .key as $k | .value.test_results | to_entries[] | select(.value.status == "Success")
+	| "\($k).\(.key | sub("\\(.*"; ""))"' <<<"$results" | LC_ALL=C sort)
 dropped=$(jq -rn --argjson every "$every" --argjson kept "$kept" '$every | to_entries[] | .key as $file | .value | keys[]
 	| . as $contract | select($kept[$file] // {} | has($contract) | not) | "\($file): \($contract)"')
 
 fail=0
-if [ "$listed" -eq 0 ] || [ "${got:-0}" != "$listed" ]; then
-	echo "::error::want all ${listed} listed tests to pass, none failed or skipped, and some listed; forge: $(grep -oE '[0-9]+ tests passed.*' "$log" | tail -1 || true)"
+if [ -z "$listed" ]; then
+	echo "::error::forge lists no test under these filters"
+	fail=1
+elif [ "$listed" != "$passed" ]; then
+	echo "::error::want every listed test to pass; listed but not passed (<), passed but not listed (>):"
+	diff <(printf '%s\n' "$listed") <(printf '%s\n' "$passed") | grep -E '^[<>]' || true
 	fail=1
 fi
 if [ "$dropped" != "$fork" ]; then
