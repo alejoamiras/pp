@@ -328,11 +328,12 @@ until then. With the sponsor empty and the deployer holding nothing, run in this
 
 `pause` prints a `pause-failed` line with a code and the nonce to act on. PAUSE_UNCONFIRMED also
 carries the last send's hash and a `reason` in fixed words, and, when the run gives up after its sends,
-`signed`: every hash the run signed, in order, separated by spaces. PAUSE_STALLED and PAUSE_UNFINALIZED
+`signed`: every hash the run signed, in order, separated by spaces, unless it was a late receipt's own
+confirmation that failed, which names that pause. PAUSE_STALLED and PAUSE_UNFINALIZED
 carry the hash; PAUSE_BLOCKED, whose nonce is the gap, and a resend's PAUSE_NONCE_OCCUPIED carry
-neither. Before giving up, `pause` reads again, up to 30 times one poll apart (about 2 minutes), the
-receipt of each send it counted as taken by another transaction, since an endpoint's receipt reads can
-lag its nonce counts; one that shows is confirmed as any pause is, and the run ends `paused`. Every
+neither. Before giving up after a last send it counted as taken by another transaction, `pause` reads
+that send's receipt again, up to 30 times one poll apart (about 2 minutes), since an endpoint's receipt
+reads can lag its nonce counts; one that shows is confirmed as any pause is, and the run ends `paused`. Every
 signed hash is on an earlier `pause-signed` line, with its gas limit, fee fields and estimate ceiling.
 A refusal before signing (exit 2, `fees`) names the `--estimate-ceiling-gwei` to rerun with, the same
 arguments otherwise; when it refuses an automatic resend, the run ends PAUSE_UNCONFIRMED on the last

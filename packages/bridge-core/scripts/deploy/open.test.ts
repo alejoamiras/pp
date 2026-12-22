@@ -580,7 +580,7 @@ describe("pauseEntries", () => {
 		expect(lost.c.sent.map((t) => t.nonce)).toEqual([5, 6, 7])
 	})
 
-	it("gives up at once when no send was counted taken, with no receipt to read again", async () => {
+	it("gives up at once when the last send was not counted taken, with no receipt to read again", async () => {
 		const { c, l1, guardian, mine } = chainOf()
 		// An open queued right behind each pause mines in its block, so each ends reopened, none taken.
 		c.onSend = (tx) => {
@@ -591,7 +591,7 @@ describe("pauseEntries", () => {
 		const e = await pauseEntries(target(l1), guardian, { ...FAST, timing: { receiptTimeoutMs: 50, pollingIntervalMs: 40 } }).catch(
 			(x: unknown) => x,
 		)
-		// Two polls between the three sends; a re-read over no sends would add many more.
+		// Two polls between the three sends; a re-read would add up to 29 more.
 		expect([e, Date.now() - started < 600]).toMatchObject([
 			{
 				code: "PAUSE_UNCONFIRMED",
@@ -602,9 +602,105 @@ describe("pauseEntries", () => {
 		])
 	})
 
-	it("takes as its own a pause whose receipt shows only after three sends found their nonces passed", async () => {
-		// The backend serving receipts lags the one counting nonces: each pause mines, and four reads miss it.
-		const { c, l1, guardian } = chainOf({ receiptMisses: 15 })
+	it("never reads again a taken send's receipt behind a pause seen reopened, which a stale head could read paused", async () => {
+		// Send 1 mines but its receipt lags past its four reads; send 2 is reopened by an open queued behind it; the next send
+		// is refused. The finalized header holds send 1's block, and the head first read lags one block, below the open.
+		const { c, l1, guardian, mine } = chainOf({ receiptMisses: 5, finalized: 11n, latestLag: [1n] })
+		c.onSend = (tx) => {
+			mine(tx)
+			if (c.sent.length === 2) mine({ ...tx, nonce: tx.nonce + 1, hash: keccak256(tx.hash), paused: false }, true)
+		}
+		let checks = 0
+		const e = await pauseEntries(target(l1), guardian, {
+			...FAST,
+			beforeSign: async () => {
+				if (checks++ > 1) throw new PauseRefusedError("rerun with --estimate-ceiling-gwei 40")
+			},
+		}).catch((x: unknown) => x)
+		expect([e, c.paused]).toMatchObject([
+			{
+				code: "PAUSE_UNCONFIRMED",
+				nonce: 6,
+				reason: "entries reopened after the last pause, the next send was refused: rerun with --estimate-ceiling-gwei 40",
+			},
+			false,
+		])
+	})
+
+	it("never takes an earlier taken send's late receipt as its own once another transaction took the last nonce", async () => {
+		// Sends 1 and 2 mine, their receipts lagging past their reads; an open takes send 3's nonce. Send 2's receipt then
+		// shows, its block final, and the head first read lags one block, below the open.
+		const { c, l1, guardian, mine } = chainOf({ receiptMisses: 10, finalized: 12n, latestLag: [1n] })
+		c.onSend = (tx) => (c.sent.length < 3 ? mine(tx) : mine({ ...tx, hash: keccak256(tx.hash), paused: false }))
+		const e = await pauseEntries(target(l1), guardian, FAST).catch((x: unknown) => x)
+		expect([e, c.paused]).toMatchObject([
+			{ code: "PAUSE_UNCONFIRMED", nonce: 7, reason: "another transaction took the last send's nonce, after 3 sends" },
+			false,
+		])
+	})
+
+	it("bounds the late re-read by its polls in all, though each receipt read is slow", async () => {
+		const lost = chainOf()
+		lost.c.onSend = (tx) => {
+			lost.c.latest = tx.nonce + 1
+			lost.c.pending = lost.c.latest
+		}
+		const l1 = lost.l1 as unknown as { getTransactionReceipt: (q: { hash: Hex }) => Promise<unknown> }
+		const read = l1.getTransactionReceipt
+		l1.getTransactionReceipt = async (q) => {
+			await new Promise((r) => setTimeout(r, 40))
+			return read(q)
+		}
+		const started = Date.now()
+		const e = await pauseEntries(target(lost.l1), lost.guardian, {
+			...FAST,
+			timing: { receiptTimeoutMs: 50, pollingIntervalMs: 5 },
+		}).catch((x: unknown) => x)
+		// Its three sends read 15 receipts (0.6 s); 30 reads more at 40 ms each would add 1.2 s, the 30 polls allowed 0.15 s.
+		expect([e, Date.now() - started < 1_300]).toMatchObject([
+			{ code: "PAUSE_UNCONFIRMED", signed: lost.c.sent.map((t) => t.hash) },
+			true,
+		])
+	})
+
+	/**
+	 * Receipt reads of the run's `n`th send that miss through its read `missUntil[n]`, and, at each read in `fail[n]`,
+	 * fail as a lagging backend's "header not found" does: the backend serving receipts behind the one counting nonces.
+	 */
+	function lagReceipts(c: Chain, l1: GuardianL1, missUntil: number[], fail: number[][] = []) {
+		const reads = new Map<Hex, number>()
+		const r = l1 as unknown as { getTransactionReceipt: (q: { hash: Hex }) => Promise<unknown> }
+		const read = r.getTransactionReceipt
+		r.getTransactionReceipt = async (q) => {
+			const n = c.sent.findIndex((t) => t.hash === q.hash)
+			const k = (reads.get(q.hash) ?? 0) + 1
+			reads.set(q.hash, k)
+			if (fail[n]?.includes(k)) throw new Error("header not found")
+			if (k <= (missUntil[n] ?? 0)) throw new TransactionReceiptNotFoundError({ hash: q.hash })
+			return read(q)
+		}
+	}
+
+	it("gives up on a last pause seen superseded without confirming it again against a staler head", async () => {
+		// Sends 1 and 2 are reopened by opens in their own blocks; send 3 by an open in the next block, which the first
+		// head read shows. Its block is final, and the next head read would lag one block, back to it.
+		const { c, l1, guardian, mine } = chainOf({ finalized: 13n, latestLag: [0n, 1n] })
+		c.onSend = (tx) => {
+			mine(tx)
+			mine({ ...tx, nonce: tx.nonce + 1, hash: keccak256(tx.hash), paused: false }, c.sent.length < 3)
+		}
+		const e = await pauseEntries(target(l1), guardian, FAST).catch((x: unknown) => x)
+		expect([e, c.paused]).toMatchObject([
+			{ code: "PAUSE_UNCONFIRMED", nonce: 9, reason: "entries reopened after the last pause, after 3 sends" },
+			false,
+		])
+	})
+
+	it("takes as its own the last pause, whose receipt shows reads into its re-read, though earlier ones show first", async () => {
+		// Each pause mines and its four reads after the count passes miss it, so each counts taken. Sends 1 and 2 then
+		// show at once; send 3's receipt misses four reads more and fails one between them before it shows.
+		const { c, l1, guardian } = chainOf()
+		lagReceipts(c, l1, [5, 5, 9], [[], [], [7]])
 		const r = await pauseEntries(target(l1), guardian, FAST)
 		expect([r.nonce, r.hash, c.sent.map((t) => t.nonce)]).toEqual([7, c.sent[2]?.hash, [5, 6, 7]])
 	})
