@@ -1242,7 +1242,13 @@ describe("a bridge of several notes", () => {
 			)
 			await p.driver.checkPick(a, ACCOUNTS.aztec, p.dispatch, p.signal)
 			const now = p.picks()[0] as BatchPick
-			expect([now.state, now.claim, now.code, pickActions(now)]).toEqual(["bridged", "unread", undefined, ["check"]])
+			expect([now.state, now.claim, now.code, now.record, pickActions(now)]).toEqual([
+				"bridged",
+				"unread",
+				undefined,
+				a.record,
+				["check"],
+			])
 		},
 	)
 

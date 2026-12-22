@@ -475,7 +475,7 @@ describe("the bridge screen", () => {
 	test("UNCERTAIN states the worst case; Check again answers from the journal with no submit, Send again sends with the override", async () => {
 		const submits = submitsOf()
 		const app = await openBridge(memoryStore(), submits.patch)
-		app.control.failNext("submit", "UNCERTAIN")
+		app.control.failNext("send", "LOST")
 		await submit(app)
 		await screen.findByText("We can't see your transaction yet")
 		screen.getByText(UNCERTAIN_WORST_CASE)
@@ -536,6 +536,190 @@ describe("the bridge screen", () => {
 			expect(app.control.state().bridges.map((b) => b.amount)).toEqual([amount.toString()])
 		},
 	)
+
+	// Fails if Send again writes the earlier attempt into what the form froze: once it is refused, and Check again reads
+	// that attempt reverted, the form would show, and Prove again send, the earlier amount in place of the one typed.
+	test("a refused Send again of an earlier attempt leaves the form's own, which Prove again sends once that attempt reverted", async () => {
+		const earlier = {
+			id: "earlier",
+			nullifier: nullifierOf(NOTE),
+			recipient: ACCOUNTS.aztec,
+			amount: 70_005_000n,
+			step: "submitted",
+		} as const
+		let now: "hidden" | "open" | "reverted" = "hidden"
+		const seen = submitsOf()
+		const sent: bigint[] = []
+		const app = await openBridge(memoryStore(), (s) =>
+			seen.patch(
+				sessionWith((session) => ({
+					records: async () => [
+						...(await session.records()),
+						...(now === "open" ? [earlier] : now === "reverted" ? [{ ...earlier, step: { error: "REVERTED" as const } }] : []),
+					],
+					submit: (p, a, on, o) => {
+						sent.push(a.amount)
+						return session.submit(p, a, on, o)
+					},
+				}))(s),
+			),
+		)
+		now = "open"
+		await submit(app)
+		await screen.findByText(RESENDS_EARLIER)
+		act(() => app.control.selectL1Account("owner"))
+		await app.user.click(screen.getByRole("button", { name: "Send again" }))
+		await screen.findByText(/^Your wallet changed; nothing was sent\./)
+		act(() => app.control.selectL1Account("sender"))
+		expect(screen.getByLabelText<HTMLInputElement>(/Amount to bridge/).value).toBe("70")
+		now = "reverted"
+		await checkAgain(app, seen)
+		await app.user.click(screen.getByRole("button", { name: "Prove again" }))
+		await landed()
+		expect(sent).toEqual([70_000_000n])
+	})
+
+	// Fails if a Send again of an earlier attempt whose own request may be out leaves a stop naming no attempt: the next
+	// Send again would send the form's, which bridge-core refuses, where it must repeat the attempt that may be out.
+	test("a Send again of an earlier attempt lost after its handoff stops on that attempt, which the next Send again repeats", async () => {
+		const earlier = {
+			id: "earlier",
+			nullifier: nullifierOf(NOTE),
+			recipient: ACCOUNTS.aztec,
+			amount: 70_005_000n,
+			step: "submitted",
+		} as const
+		let journalled = false
+		const sent: bigint[] = []
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({
+				records: async () => [...(await session.records()), ...(journalled ? [earlier] : [])],
+				submit: (p, a, on, o) => {
+					sent.push(a.amount)
+					return session.submit(p, a, on, o)
+				},
+			})),
+		)
+		journalled = true
+		await submit(app)
+		await screen.findByText(RESENDS_EARLIER)
+		journalled = false
+		app.control.failNext("send", "LOST")
+		await app.user.click(screen.getByRole("button", { name: "Send again" }))
+		await waitFor(() => expect(sent).toHaveLength(1))
+		await screen.findByText(RESENDS_EARLIER)
+		expect(within(screen.getByTestId("resend-facts")).getByText("Amount").nextElementSibling?.textContent).toBe("70.005USDC")
+		await app.user.click(screen.getByRole("button", { name: "Send again" }))
+		await landed()
+		expect(sent).toEqual([70_005_000n, 70_005_000n])
+	})
+
+	// Fails if a Send again of an earlier attempt that stops before its handoff puts back a stop naming no attempt: with
+	// its reading failed, the next Send again would send the form's, which bridge-core refuses.
+	test("a Send again of an earlier attempt stopped before its handoff, its reading failed, puts back that attempt", async () => {
+		const earlier = {
+			id: "earlier",
+			nullifier: nullifierOf(NOTE),
+			recipient: ACCOUNTS.aztec,
+			amount: 70_005_000n,
+			step: "submitted",
+		} as const
+		let journalled = false
+		let failing = false
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({
+				records: async () => {
+					if (failing) throw new BridgeFailure("RPC_FAILED")
+					return [...(await session.records()), ...(journalled ? [earlier] : [])]
+				},
+			})),
+		)
+		journalled = true
+		await submit(app)
+		await screen.findByText(RESENDS_EARLIER)
+		failing = true
+		app.control.failNext("prove", "PROVE_FAILED")
+		await app.user.click(screen.getByRole("button", { name: "Send again" }))
+		await screen.findByText(messageOf("PROVE_FAILED"))
+		screen.getByText(RESENDS_EARLIER)
+		expect(within(screen.getByTestId("resend-facts")).getByText("Amount").nextElementSibling?.textContent).toBe("70.005USDC")
+	})
+
+	// Fails if an UNCERTAIN that the send's own journal check gives before the wallet is asked names no earlier attempt:
+	// another tab's, journalled after Submit's read, would then meet every Send again with the form's and stop it.
+	test("an earlier attempt the send's own journal check meets is read at once, and Send again repeats it", async () => {
+		const earlier = {
+			id: "earlier",
+			nullifier: nullifierOf(NOTE),
+			recipient: ACCOUNTS.aztec,
+			amount: 70_005_000n,
+			step: "submitted",
+		} as const
+		let journalled = false
+		const sent: bigint[] = []
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({
+				records: async () => [...(await session.records()), ...(journalled ? [earlier] : [])],
+				prove: async (a) => {
+					const proved = await session.prove(a)
+					journalled = true
+					return proved
+				},
+				// As bridge-core's own check: an attempt of another intent in the journal refuses before the wallet is asked.
+				submit: async (p, a, on, o) => {
+					if (journalled && a.amount !== earlier.amount) throw new BridgeFailure("UNCERTAIN")
+					sent.push(a.amount)
+					return session.submit(p, a, on, o)
+				},
+			})),
+		)
+		await submit(app)
+		await screen.findByText(RESENDS_EARLIER)
+		expect(within(screen.getByTestId("resend-facts")).getByText("Amount").nextElementSibling?.textContent).toBe("70.005USDC")
+		await app.user.click(screen.getByRole("button", { name: "Send again" }))
+		await landed()
+		expect(sent).toEqual([70_005_000n])
+	})
+
+	// Fails if Check again asks the chain for the form's Aztec account once the journal no longer holds the earlier
+	// attempt: one into another account that went through would read as the note spent elsewhere, and close it.
+	test("a Check again after the earlier attempt's record is gone looks for its bridge in that attempt's own account", async () => {
+		const earlier = {
+			id: "earlier",
+			nullifier: nullifierOf(NOTE),
+			recipient: ACCOUNTS.aztec2,
+			amount: 70_000_000n,
+			step: "submitted",
+		} as const
+		let now: "hidden" | "open" | "landed" = "hidden"
+		const seen = submitsOf()
+		const app = await openSharing((s) =>
+			seen.patch(
+				sessionWith((session) => ({
+					records: async () => [...(await session.records()), ...(now === "open" ? [earlier] : [])],
+					recover: async (to) => [
+						...(await session.recover(to)),
+						...(now === "landed" && to === ACCOUNTS.aztec2 ? [{ ...earlier, step: "mined" as const }] : []),
+					],
+					notes: async () =>
+						(await session.notes()).map((n) =>
+							now === "landed" && n.commitment === NOTE ? { ...n, status: "spent" as const } : n,
+						),
+				}))(s),
+			),
+		)
+		now = "open"
+		await submit(app)
+		await screen.findByText(RESENDS_EARLIER)
+		now = "landed"
+		await checkAgain(app, seen)
+		// Found in that account: the bridge was sent, and the fixture chain, which never saw it, cannot say it is claimable.
+		expect(screen.queryByText("This note was spent elsewhere")).toBeNull()
+		expect(screen.getByTestId("bridge-failure").dataset.code).toBe("CLAIMABLE_UNREAD")
+	})
 
 	// Fails if a Check again that reads the earlier attempt closed or gone keeps its amount on the stop, or if a send
 	// after it repeats that attempt: the stop it was taken for is gone, so the form's own amount goes. Reverted, the

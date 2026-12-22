@@ -254,6 +254,8 @@ export type Dispatch = (e: BridgeEvent) => void
 
 interface Flags {
 	acceptUncertain?: true
+	/** The earlier attempt a Send again repeats (`Failure.intent`), which its stop, put back, still names. */
+	intent?: Failure["intent"]
 	/** What the frozen screen sending this shows; a send whose wallets moved off it is refused before any hold. */
 	shown?: ShownContext
 }
@@ -347,6 +349,10 @@ function submitRefusal(input: SubmitInput, ctx: LiveContext, chainId: number): U
 const failure = (code: UiCode, during: Failure["during"], extra: Partial<Failure> = {}): BridgeEvent => ({
 	type: "failed",
 	failure: { code, during, offer: offerFor(code, during), ...extra },
+})
+
+const intentOf = (x: { amount: bigint; recipient: AztecAddress }): Partial<Failure> => ({
+	intent: { amount: x.amount, recipient: x.recipient },
 })
 
 /**
@@ -479,7 +485,9 @@ function outcome(st: State, err: unknown, a: Attempt, run: RunState, note: bigin
 	const code = codeOf(err) ?? (handedOff ? "UNCERTAIN" : during === "preparing" ? "PROVE_FAILED" : "RPC_FAILED")
 	const extra = extraOf(err)
 	remember(st, code, note, extra.l1TxHash)
-	return failure(code, code === "REVERTED" ? "submitted" : during, extra)
+	// Past the handoff, this run's own attempt is what may be out, and what a Send again repeats.
+	const own = code === "UNCERTAIN" && handedOff ? intentOf(a) : {}
+	return failure(code, code === "REVERTED" ? "submitted" : during, { ...extra, ...own })
 }
 
 function freeze(st: State, input: { note: bigint; amount: bigint; recipient: string }, ctx: LiveContext): Attempt {
@@ -598,7 +606,7 @@ function foundEvent(st: State, read: Found, note: bigint): BridgeEvent {
 	const code = PRIOR_CODES[found.kind]
 	remember(st, code, note)
 	const earlier = code === "UNCERTAIN" ? recordOf(found) : undefined
-	return failure(code, "preparing", earlier ? { intent: { amount: earlier.amount, recipient: earlier.recipient } } : {})
+	return failure(code, "preparing", earlier ? intentOf(earlier) : {})
 }
 
 /** Without the override, the note's open attempt answers a Submit first. `null`: none is open, so prove and send. */
@@ -617,16 +625,18 @@ const ABOUT_EARLIER: ReadonlySet<UiCode> = new Set(["UNCERTAIN", "IN_FLIGHT", "C
 /**
  * Puts a stop on screen, and says whether Check again's reading follows. A Send again stopped before its handoff, on a
  * screen it still owns, for a reason of its own run, puts back the stop it was pressed from, the failure as its latest
- * notice. Any other stop shows as it is.
+ * notice. An `UNCERTAIN` before the handoff is bridge-core's own journal check meeting an earlier attempt, which the
+ * reading names. Any other stop shows as it is.
  */
 function showStop(flags: Flags, run: RunState, signal: AbortSignal, stopped: BridgeEvent, emit: Dispatch): boolean {
-	const resend = flags.acceptUncertain === true && !run.handedOff && !signal.aborted
-	if (stopped.type !== "failed" || !resend || ABOUT_EARLIER.has(stopped.failure.code)) {
+	const before = !run.handedOff && !signal.aborted
+	const earlier = stopped.type === "failed" && stopped.failure.code === "UNCERTAIN"
+	if (stopped.type !== "failed" || !before || !flags.acceptUncertain || ABOUT_EARLIER.has(stopped.failure.code)) {
 		emit(stopped)
-		return false
+		return before && earlier
 	}
 	emit({ type: "refused", code: stopped.failure.code })
-	emit(failure("UNCERTAIN", "preparing"))
+	emit(failure("UNCERTAIN", "preparing", flags.intent ? { intent: flags.intent } : {}))
 	return true
 }
 

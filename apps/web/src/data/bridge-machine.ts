@@ -118,7 +118,7 @@ export function readyChunk(picks: readonly BatchPick[], max: number, free: (p: B
 	return ready.filter((p) => p.record.recipient === to).slice(0, max)
 }
 
-/** What was learned of one pick. A new `state` drops every field the old one carried. */
+/** What was learned of one pick. A patch with a `state` is the pick's whole new place; one without changes only what it names. */
 export type PickPatch = { readonly note: bigint } & Partial<Omit<BatchPick, "note" | "amount">>
 
 /** One bridge of several notes, kept while the screen is open, so every pick shows whatever its sends did. */
@@ -341,7 +341,7 @@ function patched(b: BatchRun, patches: readonly PickPatch[]): BatchRun {
 	const picks = b.picks.map((p): BatchPick => {
 		const u = by.get(p.note)
 		if (!u || p.state === "claimed") return p
-		return u.state !== undefined && u.state !== p.state ? { amount: p.amount, ...u, state: u.state } : { ...p, ...u }
+		return u.state !== undefined ? { amount: p.amount, ...u, state: u.state } : { ...p, ...u }
 	})
 	return { ...b, picks }
 }

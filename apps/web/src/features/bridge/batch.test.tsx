@@ -1660,6 +1660,76 @@ describe("a bridge of several notes that did not all go through", () => {
 		},
 	)
 
+	// Fails if a note placed unconfirmed by an earlier record keeps that record once its Check again reads none: its row
+	// would still show it, and its Send again repeat an attempt the journal no longer holds, where a one-note stop read
+	// so sends the form's own.
+	test("a note whose earlier record is gone on its Check again shows it no more, and its Send again sends the note's own", async () => {
+		const earlier: BridgeRecordView = {
+			id: "earlier",
+			nullifier: nullifierOf(A),
+			recipient: ACCOUNTS.aztec,
+			amount: 70n * USDC,
+			step: "submitted",
+		}
+		let journalled = false
+		const sent: { amount: bigint; recipient: string }[] = []
+		const app = await home(
+			storeWith(B60),
+			sessionWith((session) => ({
+				records: async () => [...(await session.records()), ...(journalled ? [earlier] : [])],
+				submit: (p, a, on, o) => {
+					sent.push({ amount: a.amount, recipient: a.recipient })
+					return session.submit(p, a, on, o)
+				},
+			})),
+		)
+		await openMain(app, "160")
+		journalled = true
+		await submit(app)
+		await waitFor(() => pickRow(A).getByTestId("resend-facts"))
+		journalled = false
+		await app.user.click(pickRow(A).getByRole("button", { name: "Check again" }))
+		await waitFor(() => expect(pickRow(A).queryByTestId("resend-facts")).toBeNull())
+		pickRow(A).getByText("Unconfirmed")
+		await app.user.click(pickRow(A).getByRole("button", { name: "Send again" }))
+		await waitFor(() => expect(["mined", "claimable"]).toContain(screen.getByTestId("bridge-screen").dataset.step))
+		expect(sent).toEqual([{ amount: 100n * USDC, recipient: ACCOUNTS.aztec }])
+	})
+
+	// Fails if a pick's Check again asks the chain for the batch's Aztec account once the journal no longer holds its
+	// earlier record: an attempt into another account that went through would read as the note spent elsewhere.
+	test("an unconfirmed note's Check again, its earlier record gone, looks for its bridge in that record's own account", async () => {
+		const earlier: BridgeRecordView = {
+			id: "earlier",
+			nullifier: nullifierOf(A),
+			recipient: ACCOUNTS.aztec2,
+			amount: 100n * USDC,
+			step: "submitted",
+		}
+		let now: "hidden" | "open" | "landed" = "hidden"
+		const app = await homeSharing(
+			storeWith(B60),
+			sessionWith((session) => ({
+				records: async () => [...(await session.records()), ...(now === "open" ? [earlier] : [])],
+				recover: async (to) => [
+					...(await session.recover(to)),
+					...(now === "landed" && to === ACCOUNTS.aztec2 ? [{ ...earlier, step: "mined" as const }] : []),
+				],
+				notes: async () =>
+					(await session.notes()).map((n) => (now === "landed" && n.commitment === A ? { ...n, status: "spent" as const } : n)),
+			})),
+		)
+		await openMain(app, "160")
+		now = "open"
+		await submit(app)
+		await waitFor(() => pickRow(A).getByTestId("resend-facts"))
+		now = "landed"
+		await app.user.click(pickRow(A).getByRole("button", { name: "Check again" }))
+		await waitFor(() => expect(pickRow(A).queryByText("Unconfirmed")).toBeNull())
+		expect(pickRow(A).queryByText("Spent elsewhere")).toBeNull()
+		expect(screen.getAllByTestId("pick-row").find((r) => r.dataset.note === A.toString())?.dataset.state).toBe("bridged")
+	})
+
 	test("a note whose transaction went through unread says so with its hash and offers Check again, never Send again", async () => {
 		const l1TxHash = `0x${"ab".repeat(32)}` as const
 		const patch = sessionWith((session) => {

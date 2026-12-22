@@ -21,6 +21,7 @@ import {
 	type BridgeEvent,
 	type BridgeMachine,
 	bridgeReducer,
+	type Failure,
 	initialBridge,
 	offerFor,
 	provesBridge,
@@ -170,8 +171,10 @@ function useCheck({ driver, dispatch, settled, fresh, run, subject, machine, set
 		check: useCallback(async () => {
 			const shown = machine.record ? (verifiedOf(machine, machine.record.id) ?? undefined) : undefined
 			const signal = run.current.signal
-			if (subject?.note && subject.recipient !== null)
-				return look({ note: subject.note, recipient: subject.recipient, ...(shown ? { shown } : {}) }, signal)
+			// With no record left, `recover` looks in the earlier attempt's account, which may not be the form's.
+			const recipient = machine.failure?.intent?.recipient ?? subject?.recipient
+			if (subject?.note && recipient !== null && recipient !== undefined)
+				return look({ note: subject.note, recipient, ...(shown ? { shown } : {}) }, signal)
 			if (shown) await look({ note: null, recipient: shown.recipient, shown }, signal)
 		}, [machine, subject, look, run]),
 		/** On a note the pool shows unconfirmed whose bridge the screen does not hold: opens it as the pool showed it, then reads. */
@@ -194,16 +197,18 @@ type Send = (
 	acceptUncertain: boolean,
 	signal: AbortSignal,
 	shown?: ShownContext,
+	intent?: Failure["intent"],
 ) => Promise<void>
 
 /** One note's Submit through the driver, then the reads catch up and the record is followed; `shown` binds a frozen screen's context. */
 function useSend(driver: BridgeDriver | null, dispatch: Dispatch, settled: () => void): Send {
 	return useCallback(
-		async (note, amount, recipient, acceptUncertain, signal, shown) => {
+		async (note, amount, recipient, acceptUncertain, signal, shown, intent) => {
 			if (!driver) return
 			const record = await driver.submit({ note, amount, recipient }, dispatch, signal, {
 				...(acceptUncertain ? { acceptUncertain: true } : {}),
 				...(shown ? { shown } : {}),
+				...(intent ? { intent } : {}),
 			})
 			settled()
 			if (record && !signal.aborted) await driver.follow(record, dispatch, signal)
@@ -338,7 +343,7 @@ function useBatch(deps: BatchDeps) {
 		checkPick: useCallback(
 			(pick: BatchPick) => {
 				following.current.delete(pick.note)
-				return onBatch((d, b, signal) => d.checkPick(pick, b.recipient, dispatch, signal))
+				return onBatch((d, b, signal) => d.checkPick(pick, pick.record?.recipient ?? b.recipient, dispatch, signal))
 			},
 			[onBatch, dispatch, following],
 		),
@@ -441,20 +446,21 @@ function useSingle({ dispatch, machine, subject, setSubject, run, fresh, send, s
 			[subject, setSubject, send, run, shownNow],
 		),
 		/**
-		 * A frozen stop's Send again, Prove again or Try again: the subject's note, amount and recipient,
-		 * bound to the context its screen shows, which stays as it was. A screen opened from a context the
-		 * page refused (the wrong network, the owner's account, none) binds nothing: following its notice
-		 * is not a wallet change, so the press takes the wallet as it stands.
+		 * A frozen stop's Send again, Prove again or Try again: the subject's note, amount and recipient, or, for a Send
+		 * again of a stop naming an earlier attempt, that attempt's amount and recipient, which bridge-core repeats at no
+		 * other; the subject keeps what the form froze. It binds the context the screen shows, which stays as it was. A
+		 * screen opened from a context the page refused (the wrong network, the owner's account, none) binds nothing:
+		 * following its notice is not a wallet change, so the press takes the wallet as it stands.
 		 */
 		resend: useCallback(
 			async (acceptUncertain: boolean) => {
 				const s = subject
 				if (!s?.note || s.amount === null || s.recipient === null) return
 				const shown = s.shown && !bound(s.shown) ? shownNow() : s.shown
-				// Send again of an earlier attempt repeats that attempt, which bridge-core refuses at any other intent.
-				const { amount, recipient } = (acceptUncertain && intent) || { amount: s.amount, recipient: s.recipient }
-				if (shown !== s.shown || amount !== s.amount || recipient !== s.recipient) setSubject({ ...s, amount, recipient, shown })
-				await send(s.note, amount, recipient, acceptUncertain, run.current.signal, shown)
+				const repeats = acceptUncertain ? intent : undefined
+				const { amount, recipient } = repeats ?? { amount: s.amount, recipient: s.recipient }
+				if (shown !== s.shown) setSubject({ ...s, shown })
+				await send(s.note, amount, recipient, acceptUncertain, run.current.signal, shown, repeats)
 			},
 			[subject, setSubject, send, run, shownNow, bound, intent],
 		),

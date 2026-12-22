@@ -146,7 +146,6 @@ function OneFailure({ failure, actions, resendFacts }: { failure: Failure; actio
 	)
 }
 
-/** What a Send again of an earlier attempt sends: its own amount and Aztec account, from the account the screen shows. */
 function EarlierFacts({ amount, recipient }: { amount: bigint; recipient: string }) {
 	const { bridge } = useApp()
 	return (
@@ -157,7 +156,6 @@ function EarlierFacts({ amount, recipient }: { amount: bigint; recipient: string
 	)
 }
 
-/** What a stop's resend binds: an earlier attempt's own, which it repeats; else, where `always`, the subject's. */
 function ResendFacts({ failure, always }: { failure: Failure; always: boolean }) {
 	const s = useApp().bridge.subject
 	if (failure.intent)
