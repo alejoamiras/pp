@@ -103,7 +103,12 @@ resend's refusal ends PAUSE_UNCONFIRMED on the send before it), a pause whose ma
 replacement whose outbid needs more than four times the ceiling, and one whose gas at its max fee passes the guardian's
 confirmed balance (which does not count its other pending sends); each refusal names the numbers and the funding or the
 ceiling to rerun with, the one that signs at the market's price, and, under a base fee past the max fee, the least that
-lands while it holds. A pause that could still land goes out, though the base fee is past the ceiling.
+lands while it holds. A pause that could still land goes out, though the base fee is past the ceiling. Every pause
+it signs carries 16 fresh bytes after its argument, and a run never signs twice at one nonce: a nonce it signed before
+gets those same bytes again, and once a pause's block was final before entries reopened, no send goes back to its
+nonce. So a receipt found by a hash is that pause's own, and `pause` is done only once a finalized block's history
+holds the pause's block, with entries paused there and at a newer head. Run one guardian command at a time: an `open`
+sent while `pause` still runs can leave entries open, while `pause`, reading a head from before that open, ends paused.
 `open` signs at exactly the operational fees. Each keyed run logs every send's hash and
 nonce to `send-path.jsonl` in its run directory before its bytes leave, and each answer after; `seed`
 names that file when it fails after it may have sent. `pause`
@@ -180,7 +185,8 @@ read has signed and sent nothing. These refusals can also come after it, and the
   not deployed.
 - `balance` (`seed`), `fees` (`deploy-pool`, any send but `open`'s whose max fee would pass its chain's cap,
   and a `fund` top-up whose max fee the next block's base fee passes) and `gas` (`open`): what the signer holds or would pay. For
-  `open`, `gas` also refuses a guardian with unmined transactions, or endpoints that disagree on its nonce. For
+  `open`, `gas` also refuses a guardian with unmined transactions or transactions not yet final, or endpoints that
+  disagree on its nonce. For
   the spend ledger's three commands, `fees` refuses a latest base fee above 0.15 gwei, and `gas` a deployer with a
   transaction in flight, a send with no canonical receipt 10 blocks after it went out, or after 600 polls whatever
   the endpoint's head does, which stays an obligation, a creation whose gas limit passes the latest block's or whose
@@ -243,7 +249,7 @@ skips the certificates already cached, and a `deploy-tee-registry` rerun is refu
 | `cosign-settle --exit <file> --ledger <file>` | L1 deployer | settles one public exit with the enclave's co-signature. `<file>` is JSON: `portal`, `payee`, `amount`, `epoch`, `numCheckpointsInEpoch`, `leafIndex` (decimal strings), `path` (32-byte words), `cosign` (`checkpointNumber`, `exitId`, 65-byte `signature`) and `rejectionCheckpoint`, a proven checkpoint other than the co-signed one; any other field, or a malformed one, is refused (`exit`). Before any key: every contract on its pin, the same co-signature over `rejectionCheckpoint` reverting `UnregisteredSigner` on a key the registry does not hold, and the real settle not reverting, both by `eth_call`. After the send: its confirmed receipt holds the portal's `ExitSettled` for the payee, amount and exit id and the asset's transfer of exactly `amount` to the payee, `exitPaid` holds at its block hash, and replaying the exit there reverts; only an error viem classifies as a revert counts as one, and any other failed read is no answer |
 | `spend-ledger init <file> \| show <file>` | none | creates the spend ledger, mode 600, refusing an existing file; `show` prints what it records |
 | `bot` | bot poster, bot intake; the list key when the registry pins one | the ASP-root poster, snapshot server and birth intake, on the file's loopback port; signs records with the list key, for the registry's ASP key, window and rollup version |
-| `open --factory <address>` | guardian | opens entries once every check before opening passes, the read and the send endpoint both count the guardian's nonce pending (no unmined transaction, and neither endpoint behind), and it holds gas for this open and three pauses at its fee caps and, after the most this open can cost (its gas estimate at those caps), for a replacement pause through a 9 gwei estimate (135,000 gas at four times it) |
+| `open --factory <address>` | guardian | opens entries once every check before opening passes, the read and the send endpoint both count the guardian's nonce pending (no unmined transaction, and neither endpoint behind), the read endpoint counts that nonce at its finalized block (every earlier transaction of the guardian's final), and it holds gas for this open and three pauses at its fee caps and, after the most this open can cost (its gas estimate at those caps), for a replacement pause through a 9 gwei estimate (135,000 gas at four times it) |
 | `pause --factory <address> [--nonce <n> [--replace --pending <hash>]] [--estimate-ceiling-gwei <n>]` | guardian | pauses entries; done only when finalized |
 | `canary --min-sequence <s> --post <txHash>` | canary owner, canary sender | the end-to-end canary: bridge, claim, checked spends, a shield and a request it opens and pays itself, each a public note it unshields back once a root approves the label the bot derives, a public and a private exit of one base unit each, the ragequit of the rest, and every burn settled; the shield's and the request's value stays in the holder's public balance (no policy co-signs `exit_public` on this generation), and the burns plus that remainder must equal the bridged amount to the unit; exit 3 when the epoch proof is not seen in time. A settle needs a co-signature this CLI cannot make yet, so the first one fails with `COSIGNER_MISSING`, listing every burn unsettled |
 | `canary --settle <l2TxHash>…` | canary sender | settles burns an earlier canary left, ragequits and exits alike: every one with a ticket, then fails naming any without one, which stay listed unsettled; `COSIGNER_MISSING` until this CLI co-signs, as above |
@@ -334,8 +340,8 @@ up on a block explorer before running `pause` again: another run sends a new tra
 pinned endpoint, refuses one that is not the guardian's at that nonce, and outbids each of its fee fields
 by a quarter, paying at least four times the estimate.
 
-When `open` exits on a lagging read, or on the two endpoints disagreeing on the guardian's nonce, run it
-again.
+When `open` exits on a lagging read, or on two counts of the guardian's nonce disagreeing, run it
+again; when it exits on the guardian's transactions not being final yet, run it again once they are.
 
 `deploy-pool`, `asp`, `seed` and every rehearsal part but `pause` check pp-env's fetched checkout against
 its fetch before they load any of its code, and refuse one that changed since, naming the file. Delete

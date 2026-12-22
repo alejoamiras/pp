@@ -105,6 +105,8 @@ let rpc: string
 // An answer is a value, or a function of the call's params.
 const answers: Record<string, unknown> = {}
 const seen: string[] = []
+/** Each eth_getTransactionCount: the host it was sent to (the endpoint) and its block parameter, `hash` for a block hash. */
+const counts: string[] = []
 const ASSETS = toFunctionSelector("assets(address)")
 const BALANCE_OF = toFunctionSelector("balanceOf(address)")
 const ASSET_CONFIG = encodeAbiParameters(
@@ -112,8 +114,10 @@ const ASSET_CONFIG = encodeAbiParameters(
 	[true, 1n, 150n, maxUint256],
 )
 type Call = { id: number; method: string; params?: [{ data?: string }] }
-function answerCall({ id, method, params }: Call) {
+function answerCall({ id, method, params }: Call, host = "") {
 	seen.push(method)
+	const at = (params as unknown[] | undefined)?.[1]
+	if (method === "eth_getTransactionCount") counts.push(`${host.split(":")[0]} ${typeof at === "object" ? "hash" : at}`)
 	const answer = answers[method]
 	const call = params?.[0] as { to?: string; data?: string } | undefined
 	const result =
@@ -151,7 +155,8 @@ beforeAll(async () => {
 			// The Aztec node client sends a batch of one; viem sends single calls.
 			const call = JSON.parse(body) as Call | Call[]
 			res.setHeader("content-type", "application/json")
-			res.end(JSON.stringify(Array.isArray(call) ? call.map(answerCall) : answerCall(call)))
+			const host = req.headers.host ?? ""
+			res.end(JSON.stringify(Array.isArray(call) ? call.map((c) => answerCall(c, host)) : answerCall(call, host)))
 		})
 	})
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
@@ -950,22 +955,38 @@ describe("the keyed commands check the binary they run and the key file they ref
 			[short.code, /refused: gas: .*short of a replacement pause .* after this open's most of/.test(short.out)],
 			short.out,
 		).toEqual([2, true])
+		// The latest block is 16 and the finalized one 12, with a hash of its own.
+		const head = answers.eth_getBlockByNumber as object
 		Object.assign(answers, {
 			eth_getBalance: "0x56bc75e2d63100000",
 			eth_getTransactionCount: (p: unknown) => ((p as unknown[])[1] === "pending" ? "0x1" : "0x0"),
+			eth_getBlockByNumber: (p: unknown) =>
+				(p as unknown[])[0] === "finalized" ? { ...head, number: "0xc", hash: `0x${"c".repeat(64)}` } : { ...head, number: "0x10" },
 		})
 		onTestFinished(() => {
-			answers.eth_getTransactionCount = "0x0"
+			Object.assign(answers, { eth_getTransactionCount: "0x0", eth_getBlockByNumber: head })
 		})
 		// A send endpoint of its own is asked for the pending count too.
 		writeFileSync(path, JSON.stringify({ ...d, network: { ...d.network, l1SendRpc: rpc.replace("127.0.0.1", "localhost") } }))
 		seen.length = 0
+		counts.length = 0
 		const pending = await open()
 		expect(
 			[pending.code, /refused: gas: the guardian has 1 unmined transactions from nonce 0 at block 16/.test(pending.out)],
 			pending.out,
 		).toEqual([2, true])
-		expect(seen.filter((m) => m === "eth_getTransactionCount")).toHaveLength(3)
+		// The read endpoint at the checked block and at the finalized one's hash, and each endpoint pending.
+		expect(counts.sort()).toEqual(["127.0.0.1 0x10", "127.0.0.1 hash", "127.0.0.1 pending", "localhost pending"])
+		// Mined and pending at nonce 1, one transaction not final yet at the finalized block's hash.
+		answers.eth_getTransactionCount = (p: unknown) => (typeof (p as unknown[])[1] === "object" ? "0x0" : "0x1")
+		const notFinal = await open()
+		expect(
+			[
+				notFinal.code,
+				/refused: gas: the guardian's transactions from nonce 0 are not final at block 12; run open again/.test(notFinal.out),
+			],
+			notFinal.out,
+		).toEqual([2, true])
 		expect(seen.filter((m) => m.startsWith("eth_send"))).toEqual([])
 	}, 60_000)
 
