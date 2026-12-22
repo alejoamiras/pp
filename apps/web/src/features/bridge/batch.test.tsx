@@ -1730,6 +1730,55 @@ describe("a bridge of several notes that did not all go through", () => {
 		expect(screen.getAllByTestId("pick-row").find((r) => r.dataset.note === A.toString())?.dataset.state).toBe("bridged")
 	})
 
+	// Fails if a note left unconfirmed by a run that sent nothing, its reading failed, offers Send again: what may be out
+	// is not known, and the run's own amount and account are a guess bridge-core may refuse after the proof. Its state is
+	// the note's, not known yet, whatever stopped the run before its handoff; a good reading then places it.
+	test.each(["UNCERTAIN", "RPC_FAILED"] as const)(
+		"a run stopped before its handoff (%s), its notes' reading failed, offers Check again alone until one reads",
+		async (code) => {
+			const earlier: BridgeRecordView = {
+				id: "earlier",
+				nullifier: nullifierOf(A),
+				recipient: ACCOUNTS.aztec,
+				amount: 70n * USDC,
+				step: "submitted",
+			}
+			let journalled = false
+			let failing = false
+			const app = await home(
+				storeWith(B60),
+				sessionWith((session) => {
+					const port = session.batch as NonNullable<Session["batch"]>
+					return {
+						records: async () => {
+							if (failing) throw new BridgeFailure("RPC_FAILED")
+							return [...(await session.records()), ...(journalled ? [earlier] : [])]
+						},
+						batch: {
+							...port,
+							submit: async () => {
+								journalled = true
+								failing = true
+								throw new BridgeFailure(code)
+							},
+						},
+					}
+				}),
+			)
+			await openMain(app, "160")
+			await submit(app)
+			await waitFor(() => expect([A, B].map((n) => pickRow(n).queryByText("Not known yet") !== null)).toEqual([true, true]))
+			expect(screen.queryAllByRole("button", { name: "Send again" })).toEqual([])
+			within(screen.getByRole("alert")).getByText(messageOf("NOTE_UNREAD"))
+			failing = false
+			await app.user.click(pickRow(A).getByRole("button", { name: "Check again" }))
+			await waitFor(() => pickRow(A).getByRole("button", { name: "Send again" }))
+			pickRow(A).getByTestId("resend-facts")
+			pickRow(B).getByText("Not known yet")
+			expect(pickRow(B).queryByRole("button", { name: "Send again" })).toBeNull()
+		},
+	)
+
 	test("a note whose transaction went through unread says so with its hash and offers Check again, never Send again", async () => {
 		const l1TxHash = `0x${"ab".repeat(32)}` as const
 		const patch = sessionWith((session) => {

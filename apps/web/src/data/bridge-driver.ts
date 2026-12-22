@@ -626,14 +626,16 @@ const ABOUT_EARLIER: ReadonlySet<UiCode> = new Set(["UNCERTAIN", "IN_FLIGHT", "C
  * Puts a stop on screen, and says whether Check again's reading follows. A Send again stopped before its handoff, on a
  * screen it still owns, for a reason of its own run, puts back the stop it was pressed from, the failure as its latest
  * notice. An `UNCERTAIN` before the handoff is bridge-core's own journal check meeting an earlier attempt, which the
- * reading names; until one does, it offers Check again alone, as a Send again would send what that check refused.
- * Any other stop shows as it is.
+ * reading names; until one does, it offers Check again alone, as a Send again would send what that check refused, and
+ * keeps the attempt a Send again was pressed with only for Check again's account and the amounts. Any other stop shows
+ * as it is.
  */
 function showStop(flags: Flags, run: RunState, signal: AbortSignal, stopped: BridgeEvent, emit: Dispatch): boolean {
 	const before = !run.handedOff && !signal.aborted
 	const unnamed = before && stopped.type === "failed" && stopped.failure.code === "UNCERTAIN"
 	if (stopped.type !== "failed" || !before || !flags.acceptUncertain || ABOUT_EARLIER.has(stopped.failure.code)) {
-		emit(unnamed ? { ...stopped, failure: { ...stopped.failure, offer: "check" } } : stopped)
+		const pressed = flags.intent ? { intent: flags.intent } : {}
+		emit(unnamed ? { ...stopped, failure: { ...stopped.failure, offer: "check", ...pressed } } : stopped)
 		return unnamed
 	}
 	emit({ type: "refused", code: stopped.failure.code })
@@ -642,9 +644,9 @@ function showStop(flags: Flags, run: RunState, signal: AbortSignal, stopped: Bri
 }
 
 /**
- * After a Send again stopped before its handoff, which sent nothing: Check again's reading of the note,
- * taken once the note is free and dropped as Check again's is once a Submit has started or the screen
- * was replaced. A failed read leaves the stop as it was put back.
+ * After a stop before the handoff that sent nothing (a Send again's own, or bridge-core's own journal check on any
+ * send): Check again's reading of the note, taken once the note is free and dropped as Check again's is once a Submit
+ * has started or the screen was replaced. A failed read leaves the stop as it was shown.
  */
 async function reread(st: State, a: Attempt, emit: Dispatch, signal: AbortSignal): Promise<BridgeRecordView | null> {
 	const { seq, looks } = st
@@ -1183,14 +1185,23 @@ function rereadPick(st: State, pick: BatchPick, found: Found): PickPatch {
  * another way (a copy of its proof, another device). So each note is read as Check again reads it,
  * `recover` included, and a record still open reads unconfirmed. `mined`: the run was one pick's and ended
  * `MINED_UNREAD`, so that pick went through, with this hash if it carried one, and `minedPick` places it.
+ * `sent`: the run reached its handoff.
  */
-async function verifyPicks(st: State, attempts: readonly Attempt[], code: UiCode, mined?: { l1TxHash?: Hash }): Promise<PickPatch[]> {
+async function verifyPicks(
+	st: State,
+	attempts: readonly Attempt[],
+	code: UiCode,
+	sent: boolean,
+	mined?: { l1TxHash?: Hash },
+): Promise<PickPatch[]> {
 	return Promise.all(
 		attempts.map(async ({ note, recipient }): Promise<PickPatch> => {
 			const found = await checkAttempt(st.deps.session, note, recipient).catch(() => null)
 			if (mined) return minedPick(st, { note, ...hashOf(mined) }, found)
-			// The run may have sent this pick, and the read that would tell failed.
-			return found ? afterThrow(st, found, note, code) : { note, state: "unconfirmed", code: "UNCERTAIN" }
+			if (found) return afterThrow(st, found, note, code)
+			// The read that would tell failed. Past the handoff this run's own send may be out; before it, the run sent
+			// nothing, and what is not known is the note, which only Check again reads.
+			return { note, state: "unconfirmed", code: sent ? "UNCERTAIN" : "NOTE_UNREAD" }
 		}),
 	)
 }
@@ -1204,7 +1215,7 @@ async function afterRun(st: State, err: unknown, attempts: readonly Attempt[], r
 	emit(event)
 	const code = event.type === "failed" ? event.failure.code : "WALLET_REJECTED"
 	const mined = one && event.type === "failed" && code === "MINED_UNREAD" ? event.failure : undefined
-	if (!signal.aborted) emit({ type: "batch-settled", picks: await verifyPicks(st, attempts, code, mined) })
+	if (!signal.aborted) emit({ type: "batch-settled", picks: await verifyPicks(st, attempts, code, run.handedOff, mined) })
 }
 
 /**

@@ -27,7 +27,7 @@ export const TITLES: Partial<Record<UiCode, string>> = {
 }
 
 /** Beside an unconfirmed stop that offers Check again and no Send again, as until a reading names the attempt. */
-export const UNCERTAIN_CHECK_ONLY = "Check again reads where that earlier transaction stands; it sends nothing."
+export const UNCERTAIN_CHECK_ONLY = "Check again looks that transaction up; it sends nothing."
 
 /** Above what a Send again of an earlier attempt sends: that attempt's own amount and account, never the form's. */
 export const RESENDS_EARLIER = "Send again repeats the earlier transaction, with the amount and Aztec account below."

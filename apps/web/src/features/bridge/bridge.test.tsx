@@ -737,6 +737,53 @@ describe("the bridge screen", () => {
 		expect(sent).toEqual([70_005_000n])
 	})
 
+	// Fails if a stop that offers Check again alone drops the account of the attempt its Send again was pressed with: once
+	// its reading failed and the journal no longer holds that attempt, Check again would look in the form's account.
+	test("a Send again that bridge-core's journal check stops, its reading failed, still looks in that attempt's account", async () => {
+		const earlier = {
+			id: "earlier",
+			nullifier: nullifierOf(NOTE),
+			recipient: ACCOUNTS.aztec2,
+			amount: 70_000_000n,
+			step: "submitted",
+		} as const
+		let now: "hidden" | "open" | "landed" = "hidden"
+		let failing = false
+		const seen = submitsOf()
+		const app = await openSharing((s) =>
+			seen.patch(
+				sessionWith((session) => ({
+					records: async () => {
+						if (failing) throw new BridgeFailure("RPC_FAILED")
+						return [...(await session.records()), ...(now === "open" ? [earlier] : [])]
+					},
+					recover: async (to) => [
+						...(await session.recover(to)),
+						...(now === "landed" && to === ACCOUNTS.aztec2 ? [{ ...earlier, step: "mined" as const }] : []),
+					],
+					notes: async () =>
+						(await session.notes()).map((n) =>
+							now === "landed" && n.commitment === NOTE ? { ...n, status: "spent" as const } : n,
+						),
+					submit: async () => {
+						failing = true
+						throw new BridgeFailure("UNCERTAIN")
+					},
+				}))(s),
+			),
+		)
+		now = "open"
+		await submit(app)
+		await screen.findByText(RESENDS_EARLIER)
+		await app.user.click(screen.getByRole("button", { name: "Send again" }))
+		await screen.findByText(UNCERTAIN_CHECK_ONLY)
+		failing = false
+		now = "landed"
+		await checkAgain(app, seen)
+		expect(screen.queryByText("This note was spent elsewhere")).toBeNull()
+		expect(screen.getByTestId("bridge-failure").dataset.code).toBe("CLAIMABLE_UNREAD")
+	})
+
 	// Fails if Check again asks the chain for the form's Aztec account once the journal no longer holds the earlier
 	// attempt: one into another account that went through would read as the note spent elsewhere, and close it.
 	test("a Check again after the earlier attempt's record is gone looks for its bridge in that attempt's own account", async () => {
