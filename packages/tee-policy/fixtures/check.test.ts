@@ -33,10 +33,10 @@ const DIR = import.meta.dirname
 /** The committed recordings, read once so the suite's title can say how many it checks. */
 const FILES = readdirSync(DIR).filter((f) => f.endsWith(".json"))
 
-/** A settle request whose every part folds to its root, from the shared synthetic world. */
 /** The committed recordings, parsed. */
 const committed = () => Promise.all(FILES.map((f) => RecordingSchema.parseAsync(JSON.parse(readFileSync(join(DIR, f), "utf8")))))
 
+/** A settle request whose every part folds to its root, from the shared synthetic world. */
 const settleRequest = async (): Promise<SettleRequestV2> => (await settleWorld(SYNTHETIC_CORE)).request
 
 /** `path` with its first sibling changed, so it folds to another root. */
@@ -118,7 +118,7 @@ describe("fixtures:check", () => {
 		const all = await committed()
 		expect(await settledProblems(all, RECORDINGS)).toEqual([])
 		const elsewhere = RECORDINGS.map((s) => (s.name === "s2-ragequit" ? { ...s, settles: "s1-exit-private" } : s))
-		expect(await settledProblems(all, elsewhere)).toEqual(["s2-ragequit does not settle the exits of s1-exit-private"])
+		expect(await settledProblems(all, elsewhere)).toEqual(["s2-ragequit does not publish the S1 of s1-exit-private"])
 		const alone = all.filter((r) => r.name !== "s1-ragequit")
 		expect(await settledProblems(alone, RECORDINGS)).toEqual(["s2-ragequit settles s1-ragequit, which is not here"])
 	})

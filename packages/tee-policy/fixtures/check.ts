@@ -5,9 +5,9 @@
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import type { GrumpkinScalar } from "@aztec-labs/foundation/curves/grumpkin"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
+import { validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
 import { inArchive as foldIn } from "../src/archive"
 import { publicInput } from "../src/constrained"
-import { exitMessageHash } from "../src/exits"
 import type { ArchiveWitness, SettleRequestV2, ValidityRequestV1 } from "../src/policy-signer"
 import { type SettleRefusal, ValidityRefusedError } from "../src/refusals"
 import { checkSettle, SettleRefusedError } from "../src/settle"
@@ -132,11 +132,11 @@ export async function scenarioProblems(r: Recording, spec: RecordingSpec | undef
 export const chainProblems = (r: Recording): string[] =>
 	r.request.core.chainId === BigInt(LOCAL_CHAIN_ID) ? [] : [`${r.name} is not of the local chain ${LOCAL_CHAIN_ID}`]
 
-/** The message hashes of a validity recording's exits, or none when one of them has no hash. */
-function exitHashes(r: Recording): string[] | undefined {
+/** The digest of the S1 body the policy derives from a validity recording, or none when it refuses the request. */
+async function bodyDigest(r: Recording): Promise<string | undefined> {
 	if (r.method !== "signValidity") return undefined
 	try {
-		return r.request.exits.map((e) => exitMessageHash(r.request.core, e).toLowerCase())
+		return validityDigestV1(await checkValidity(r.request)).toLowerCase()
 	} catch {
 		return undefined
 	}
@@ -144,7 +144,8 @@ function exitHashes(r: Recording): string[] | undefined {
 
 /**
  * Each settle recording among `recordings` against the validity recording its spec `settles`: the S1 its transaction
- * publishes lists exactly that recording's exit messages, so a settle recorded from another transaction fails.
+ * publishes has the digest of the body the policy derives from that recording (its anchor, link, nullifiers, note
+ * hashes and exit messages), so a settle recorded from any other transaction fails.
  */
 export async function settledProblems(recordings: readonly Recording[], specs: readonly RecordingSpec[]): Promise<string[]> {
 	const problems: string[] = []
@@ -157,9 +158,9 @@ export async function settledProblems(recordings: readonly Recording[], specs: r
 			continue
 		}
 		const found = await publishedS1(r.request)
-		const listed = "s1" in found ? found.s1.exitMessageHashes.map((h) => h.toLowerCase()) : undefined
-		const expected = exitHashes(s1)
-		if (!listed || !expected || listed.join() !== expected.join()) problems.push(`${r.name} does not settle the exits of ${of}`)
+		const published = "s1" in found ? validityDigestV1(found.s1).toLowerCase() : undefined
+		const expected = await bodyDigest(s1)
+		if (!published || published !== expected) problems.push(`${r.name} does not publish the S1 of ${of}`)
 	}
 	return problems
 }

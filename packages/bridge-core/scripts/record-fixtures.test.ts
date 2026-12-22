@@ -24,8 +24,8 @@ function manifestFile(name: string, chainId: number, rpc: string): string {
 /** Bun's transpiler: this package's unit tests run only on Bun, and its types are Node's. */
 const transpiler = (globalThis as unknown as { Bun: { Transpiler: new (o: { loader: "ts" }) => { transformSync(s: string): string } } }).Bun
 
-/** A string literal with no escape and no substitution: its text. */
-const LITERAL = /^(?:"([^"\\]*)"|'([^'\\]*)'|`([^`\\$]*)`)/
+/** A string literal with no escape and no substitution, the whole argument: its text. */
+const LITERAL = /^(?:"([^"\\]*)"|'([^'\\]*)'|`([^`\\$]*)`)\s*[,)]/
 
 /**
  * The titles in `source` of its one describe and of its tests; vitest's `-t` matches the two joined by a space. Comments
@@ -59,7 +59,9 @@ describe("record-fixtures", () => {
 	it("filters the live cases by their recordings' names, which start exactly one record case's title each", () => {
 		// Every file `vitest.record.config.ts` includes.
 		const stack = join(import.meta.dirname, "../test/integration/stack")
-		const files = readdirSync(stack, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".record.test.ts"))
+		const files = readdirSync(stack, { recursive: true, encoding: "utf8" })
+			.filter((f) => f.endsWith(".record.test.ts"))
+			.sort()
 		const filter = new RegExp(liveFilter())
 		const matched = files.flatMap((f) => {
 			const { suite, tests } = titles(readFileSync(join(stack, f), "utf8"))
@@ -75,6 +77,7 @@ describe("record-fixtures", () => {
 		expect(read).toEqual({ suite: "d", tests: ["a: x", "b"] })
 		expect(() => titles(suite('it.each([1])("e", () => {})'))).toThrow("a test through a modifier")
 		expect(() => titles(suite('for (const t of ["a"]) it(t, () => {})'))).toThrow("not a literal title")
+		expect(() => titles(suite('it("a: " + "b", () => {})'))).toThrow("not a literal title")
 		expect(() => titles(suite('describe("inner", () => {})'))).toThrow("expects one describe, found 2")
 	})
 
@@ -89,6 +92,14 @@ describe("record-fixtures", () => {
 		writeFileSync(join(out, "s2-unrelated-logs.json"), misfiled)
 		expect(await folderProblems(out, pair)).toEqual([
 			"s2-unrelated-logs was not asked for",
+			"s2-unrelated-logs does not carry its scenario: the settle of a ragequit whose transaction also carries a complete S1 under another tag",
+			"s2-unrelated-logs settles s1-unrelated-logs, which is not here",
+		])
+		// A file cut short is one problem of its own, beside every other.
+		writeFileSync(join(out, "s1-claim.json"), "{")
+		expect(await folderProblems(out, [...pair, "s1-claim"])).toEqual([
+			"s2-unrelated-logs was not asked for",
+			"s1-claim does not parse as a recording",
 			"s2-unrelated-logs does not carry its scenario: the settle of a ragequit whose transaction also carries a complete S1 under another tag",
 			"s2-unrelated-logs settles s1-unrelated-logs, which is not here",
 		])

@@ -81,11 +81,11 @@ form of a recording that parses, matches its listed method and verdict, carries 
 (`fixtures/scenarios.ts`: three labels, a complete S1 under another tag, the second of two identical exits, and so on,
 so a file filed under another recording's name fails), is of the local chain 31337, and whose spends' `binder.nhkM`
 are fixture accounts' keys (derived from public seeds); that a settle request's effect, anchor and registration
-headers fold to the archive root it names, and each spend's creating effect to its anchor; that each settle's S1
-lists exactly the exit messages of the validity recording it settles (`settledProblems`); and that every listed
-recording is a file or pending, never both. A refused `cosignSettle` recording may break only the hint its rule names; every hint of a
-`signValidity` recording must hold. No other value is scanned for
-keys, `asp.liveness` included: a recording must be of the local chain, and is made with fixture accounts. It then replays
+headers fold to the archive root it names, and each spend's creating effect to its anchor; that the S1 each settle's
+transaction publishes is the one the policy derives from the validity recording it settles (`settledProblems`); and
+that every listed recording is a file or pending, never both. A refused `cosignSettle` recording may break only the
+hint its rule names; every hint of a `signValidity` recording must hold. No other value is scanned for keys,
+`asp.liveness` included: a recording must be of the local chain, and is made with fixture accounts. It then replays
 each recording through the policy itself, `checkValidity` or `checkSettle` by its method, which must give the
 recorded verdict and code, so S1's contents and the L1→L2 leaves are checked too. `bun run --cwd packages/bridge-core
 record-fixtures` makes the recordings on the experimental generation's local stack, and writes a file only once this

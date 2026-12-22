@@ -46,10 +46,19 @@ export async function folderProblems(dir: string, asked: readonly string[]): Pro
 	const held = readdirSync(dir)
 		.filter((f) => f.endsWith(".json"))
 		.map((f) => f.slice(0, -5))
+		.sort()
 	const texts = held.map((n) => readFileSync(join(dir, `${n}.json`), "utf8"))
 	const each = await Promise.all(held.map((n, i) => fileProblems(n, texts[i]!, RECORDINGS)))
 	// A file that does not parse, or names another recording, is already a problem of its own.
-	const parsed = await Promise.all(texts.map((t) => RecordingSchema.parseAsync(JSON.parse(t)).catch(() => undefined)))
+	const parsed = await Promise.all(
+		texts.map(async (t) => {
+			try {
+				return await RecordingSchema.parseAsync(JSON.parse(t))
+			} catch {
+				return undefined
+			}
+		}),
+	)
 	const recordings = parsed.filter((r, i): r is Recording => r?.name === held[i])
 	return [
 		...asked.filter((n) => !held.includes(n)).map((n) => `${n} was not recorded`),

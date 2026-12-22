@@ -16,7 +16,7 @@ export type RecordedMethod = "signValidity" | "cosignSettle"
 
 /**
  * A recording's name, method, verdict, and the scenario its name claims, which `fixtures:check` holds its request to.
- * A settle recording names in `settles` the validity recording whose exits its transaction's S1 lists.
+ * A settle recording names in `settles` the validity recording whose S1 its transaction publishes.
  */
 export type RecordingSpec = { name: string; method: RecordedMethod; scenario: Scenario; settles?: string } & Expectation
 
