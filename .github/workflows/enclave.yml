@@ -82,6 +82,8 @@ jobs:
               - 'bunfig.toml'
               - 'patches/**'
               - '**/.gitattributes'
+              # The build refuses a tree git calls dirty, and a nested .gitignore decides what is untracked.
+              - '**/*/.gitignore'
               - '**/.dockerignore'
               - '.github/workflows/enclave.yml'
       # A changed file no filter of any workflow names starts every gate. Shared by every PR workflow.
