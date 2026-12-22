@@ -1,4 +1,5 @@
 import { BridgeClientError } from "@pp/bridge-core"
+import { SETTLE_REFUSALS } from "@pp/tee-policy/refusals"
 import { describe, expect, test } from "vitest"
 import { asCollectError, asPageError } from "./page-error"
 
@@ -37,8 +38,8 @@ describe("bridge-core's errors as the page reads them", () => {
 		})
 	})
 
-	// Fails if a collect's failure at the enclave signer reads as a network failure, if one exit's own failure reads as
-	// the signer's, or if a Collect all names the one exit the batch cannot tell apart.
+	// Fails if a collect's failure at the enclave signer, or any refusal the policy can give, reads as a network failure,
+	// if one exit's own failure reads as the signer's, or if a Collect all names the one exit the batch cannot tell apart.
 	test("reads the signer's answers to a co-signature and one exit's own failures by the page's codes, and a batch's as one refused exit", () => {
 		const read = (source: string, batch?: boolean) =>
 			(asCollectError(new BridgeClientError("RPC_FAILED", { source }), false, { batch }) as { code?: unknown }).code
@@ -48,6 +49,10 @@ describe("bridge-core's errors as the page reads them", () => {
 			UNAVAILABLE: "SIGNER_BUSY",
 			CAP_REACHED: "SIGNER_CAP_REACHED",
 			ARCHIVE_UNPROVEN: "COLLECT_NOT_FINAL",
+			REGISTRY_REFUSED: "SIGNER_REFUSED",
+			REQUEST_MALFORMED: "SIGNER_REFUSED",
+			METHOD_REFUSED: "SIGNER_REFUSED",
+			RESPONSE_MALFORMED: "SIGNER_REFUSED",
 			RESPONSE_MISMATCH: "SIGNER_REFUSED",
 			PolicySignerRefused: "SIGNER_REFUSED",
 		}
@@ -56,8 +61,7 @@ describe("bridge-core's errors as the page reads them", () => {
 			S1_MISSING: "COLLECT_UNSIGNED_EXIT",
 			REGISTRATION_NOT_IN_ARCHIVE: "COLLECT_NOT_FINAL",
 			ANCHOR_NOT_IN_ARCHIVE: "COLLECT_NOT_FINAL",
-			S2_EXPIRED: "COLLECT_REFUSED",
-			S2_SIGNER_UNREGISTERED: "COLLECT_REFUSED",
+			...Object.fromEntries(SETTLE_REFUSALS.map((code) => [code, "COLLECT_REFUSED"])),
 		}
 		for (const [source, code] of Object.entries(own))
 			expect([read(source), read(source, true)], source).toEqual([code, "COLLECT_ALL_REFUSED"])
