@@ -130,7 +130,10 @@ Suites too slow for a pull request go in `SUITES` in [`scripts/nightly.ts`](scri
 (`bun run nightly`), each naming the tools it needs, and in one of its `JOBS`. `nightly.yml` runs it
 every day on `main`, each job on a runner of its own and all at once, set up with only its suites'
 tools; dispatch the workflow with a `ref` to test another branch, such as one that adds a suite, and
-with `suites` (names separated by spaces) to run only those. A suite that passes no test fails, and so does one that passes any number but its `expected`. Every pull request's unit job
+with `suites` (names separated by spaces) to run only those. A pull request into `oxide` runs, on its
+head commit, the suites whose filter in `nightly.yml` its changes reach (every suite when a changed path
+is one no PR filter names), as a check no merge requires; a newer push cancels the older run. A new
+suite needs a filter there named as the suite. A suite that passes no test fails, and so does one that passes any number but its `expected`. Every pull request's unit job
 runs `bun scripts/nightly.ts --counts`, which lists each bounded suite's tests without running them
 and fails at a count that differs from `expected`, naming the line to change; a bounded suite that
 cannot be listed is refused when the file loads. A failed run keeps the real-wallet tier's reports
@@ -202,7 +205,15 @@ when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no su
   filter of its own. The guard test holds each job to what it loads and to what its runners collect
   (vitest configs and CLI filters, Playwright, Forge, the trees a script walks), so a new runner or a
   script that starts one is declared there. A changed path that no PR filter names starts every gate
-  (`.github/known-paths.yml`); the guard asks for each new pattern there too.
+  (`.github/known-paths.yml`); the guard asks for each new pattern there too. A command, glob, flag or
+  config form the guard does not read fails it by name.
+- The guard does not follow a load built at run time: a spawn, `import(x)`, a computed `new URL`, a
+  directory a path is joined onto. About 735 sit in the files PR gates read today, counted per
+  workspace by the guard, so a new one fails it until its target is gated and the count is updated.
+  A file reached only that way can still be missed by a pull request's gates, and by the push to
+  `main` that merges it, which runs the same filters. The miss shows on the next run of that gate:
+  a later pull request that starts it, a manual dispatch (which runs every gate), or, for a nightly
+  suite, the night's run of every suite.
 - The required checks are what each branch's protection on GitHub lists, and that list is the
   record: `gh api 'repos/{owner}/{repo}/branches/<branch>/protection' --jq
   '[.required_status_checks.checks[].context]'` prints it. On 2026-12-21 `main` required
