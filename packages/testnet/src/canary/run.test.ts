@@ -39,7 +39,7 @@ vi.mock("@pp/pool-client/testing", () => ({ circuitsDir: () => "/no-circuits" })
 vi.mock("../token", async (actual) => ({ ...(await actual<typeof import("../token")>()), tokenView: () => ({}) }))
 vi.mock("./settle", () => ({ burnTickets: m.burnTickets, epochThenSettle: m.epochThenSettle }))
 
-const { exitAll, runCanary } = await import("./run")
+const { attachKeyless, exitAll, runCanary } = await import("./run")
 
 const h = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex
 const OWNER_KEY = `0x${"11".repeat(32)}` as Hex
@@ -69,7 +69,7 @@ function context(stop: () => Promise<void>) {
 			getTxReceipt: async () => ({ status: "checkpointed", executionResult: "success", blockNumber: 7, blockHash: h(70) }),
 			getBlockData: async () => ({ blockHash: h(70) }),
 		},
-		postHash: h(1),
+		post: { block: 7, blockHash: h(70) },
 		spendIo: {
 			tip: async () => ({ number: 7, hash: h(70), timestamp: 0n }),
 			record: async () => ({ sequence: 5n, birthSize: 2n }),
@@ -81,6 +81,43 @@ function context(stop: () => Promise<void>) {
 		report: new CanaryReport(scratchHome(), { command: "canary", target: "t", l1ChainId: 1 }),
 	}
 }
+
+describe("the canary's refusals that need no key", () => {
+	const POSTED = { status: "checkpointed", executionResult: "success", blockNumber: 7, blockHash: h(70) }
+	function attachable(o: { paused?: boolean; status?: string } = {}) {
+		const calls: string[] = []
+		const called = <T>(name: string, v: T): T => {
+			calls.push(name)
+			return v
+		}
+		const c = {
+			d: { bridge: { factory: ASSET } },
+			l1: { readContract: async () => called("entriesPaused", o.paused ?? false) },
+			node: {
+				getTxReceipt: async () => called("post", { ...POSTED, status: o.status ?? POSTED.status }),
+				getBlockData: async () => ({ blockHash: h(70) }),
+			},
+			postHash: h(1),
+		}
+		const readKeys = vi.fn(() => called("keys", { CANARY_OWNER_KEY: OWNER_KEY }))
+		return { c: c as never, readKeys, calls }
+	}
+
+	it("refuses paused entries and a --post not checkpointed before it reads a key, and reads the keys once both pass", async () => {
+		const paused = attachable({ paused: true })
+		await expect(attachKeyless(paused.c, paused.readKeys)).rejects.toMatchObject({ errorClass: "ENTRIES_PAUSED" })
+		expect(paused.calls).toEqual(["entriesPaused"])
+		const pending = attachable({ status: "pending" })
+		await expect(attachKeyless(pending.c, pending.readKeys)).rejects.toMatchObject({ errorClass: "POST_NOT_CHECKPOINTED" })
+		expect(pending.calls).toEqual(["entriesPaused", "post"])
+		const open = attachable()
+		await expect(attachKeyless(open.c, open.readKeys)).resolves.toEqual({
+			post: { block: 7, blockHash: h(70) },
+			keys: { CANARY_OWNER_KEY: OWNER_KEY },
+		})
+		expect(open.calls).toEqual(["entriesPaused", "post", "keys"])
+	})
+})
 
 describe("the canary's attach and account steps", () => {
 	it("scrubs the owner's derivation signature and the fresh account's secrets, and stops the device when the account fails", async () => {

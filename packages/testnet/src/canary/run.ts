@@ -46,8 +46,11 @@ const FINALITY_POLL_MS = 12_000
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
+/** What step 1 reads before any key: the factory's entries and the bot's first post, `--post`. */
+type Keyless = Pick<CanaryContext, "d" | "l1" | "node"> & { postHash: Hex }
+
 /** The bot's first post, which must be checkpointed and successful, as the block that holds it. */
-export async function resolvePost(c: Pick<CanaryContext, "node" | "postHash">): Promise<BlockRef> {
+export async function resolvePost(c: Pick<Keyless, "node" | "postHash">): Promise<BlockRef> {
 	const receipt = await c.node.getTxReceipt(TxHash.fromString(c.postHash))
 	const block = receipt.blockNumber
 	if (!["checkpointed", "proven", "finalized"].includes(receipt.status) || receipt.executionResult !== "success" || block === undefined)
@@ -105,16 +108,24 @@ async function watch(c: CanaryContext): Promise<void> {
 	if (short) throw new CanaryError("FAILED", short.kind === "over" ? "BIRTHS_OVER_SOURCES" : "BIRTH_HISTORY_MISSING", short.message)
 }
 
-/** Step 1. Every attach check already ran in the guards; entries must be open and the bot's post checkpointed. */
-async function attach(c: CanaryContext) {
+/**
+ * Step 1's refusals that need no key: entries must be open and the bot's post checkpointed. `readKeys` runs only once
+ * both pass, so a run either one refuses has read no key.
+ */
+export async function attachKeyless<K>(c: Keyless, readKeys: () => K): Promise<{ post: BlockRef; keys: K }> {
 	const paused = await c.l1.readContract({ address: c.d.bridge.factory, abi: PORTAL_FACTORY_ABI, functionName: "entriesPaused" })
 	if (paused) throw new CanaryError("FAILED", "ENTRIES_PAUSED", "entries are paused: `open` runs before the canary")
 	const post = await resolvePost(c)
+	return { post, keys: readKeys() }
+}
+
+/** The rest of step 1, after {@link attachKeyless}: the list watch, the owner's session and its approved note. */
+async function attach(c: CanaryContext) {
 	await watch(c)
 	const session = await openSession(c)
 	const note = await approvedNote(c, session)
-	report("attached", { postBlock: post.block, label: note.label, sequenceAtLeast: c.minSequence })
-	return { post, session, note }
+	report("attached", { postBlock: c.post.block, label: note.label, sequenceAtLeast: c.minSequence })
+	return { session, note }
 }
 
 /**

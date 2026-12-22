@@ -6,7 +6,7 @@ import { settleRequestFor } from "@pp/bridge-core/settle-request"
 import type { StackManifest } from "@pp/bridge-core/stack-manifest"
 import type { AspRecordTrust, ValidityLink } from "@pp/bridge-core/validity-request"
 import type { Address, Hex, PublicClient } from "viem"
-import type { SpendIo } from "../checked-transfer"
+import type { BlockRef, SpendIo } from "../checked-transfer"
 import type { CanaryReport } from "../report"
 import type { TestnetDeployment } from "../schema"
 import type { l1Wallet } from "../cli/wallet"
@@ -50,7 +50,8 @@ export type ExitContext = {
 export type CanaryContext = ExitContext & {
 	ownerKey: Hex
 	minSequence: bigint
-	postHash: Hex
+	/** The bot's first post, `--post`, as `attachKeyless` resolved it. */
+	post: BlockRef
 	spendIo: SpendIo
 	link: ValidityLink
 	aspTrust: AspRecordTrust

@@ -24,7 +24,7 @@ import { type CosignSeen, checkingSender } from "../canary/cosign-checks"
 import { type Burn, epochProofBudgetMs } from "../canary/exits"
 import { refuseShortBridge, refuseShortStart } from "../canary/deadline"
 import { type Cosigning, cosigning, screenable } from "../canary/preflight"
-import { runCanary } from "../canary/run"
+import { attachKeyless, runCanary } from "../canary/run"
 import { settleListed } from "../canary/settle"
 import { liveSpendIo } from "../checked-transfer"
 import { errorName, firstLine, refusalLine } from "../errors"
@@ -91,7 +91,9 @@ async function canary(file: string, mode: Mode, a: Extract<CanaryArgs, { kind: "
 	const botUrl = loopback(d.network.botPort)
 	const { link, aspTrust } = await r.step("botRecord", () => screenable(g, co, botUrl, logLine, a.untilMs))
 	refuseShortBridge(a.untilMs)
-	const keys = readKeys(RUN_KEYS.canary, mode, { env: process.env }, l1AddressOf)
+	const { post, keys } = await attachKeyless({ ...g, postHash: a.post }, () =>
+		readKeys(RUN_KEYS.canary, mode, { env: process.env }, l1AddressOf),
+	)
 	const ownerKey = keys.CANARY_OWNER_KEY as Hex
 	const owner = l1AddressOf(ownerKey)
 	if (!isAddressEqual(owner, d.expected.canaryOwner))
@@ -113,7 +115,7 @@ async function canary(file: string, mode: Mode, a: Extract<CanaryArgs, { kind: "
 		aspRegistry: d.pool.aspRegistry,
 		botUrl,
 	})
-	const c: CanaryContext = { ...base, ownerKey, minSequence: a.minSequence, postHash: a.post, spendIo, link, aspTrust, botUrl }
+	const c: CanaryContext = { ...base, ownerKey, minSequence: a.minSequence, post, spendIo, link, aspTrust, botUrl }
 	await runCanary(c)
 }
 

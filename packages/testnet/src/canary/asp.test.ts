@@ -1,8 +1,8 @@
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
+import { ASP_RECORD_MARGIN_SEC, aspTrustOf as sharedAspTrustOf } from "@pp/bridge-core/asp-record"
 import type { AspRecordTrust, SignedAspLists, ValidityLink } from "@pp/bridge-core/validity-request"
-import type { Hex } from "viem"
 import { describe, expect, it, vi } from "vitest"
-import { ASP_MARGIN_SEC, aspTrustOf, fittingRecord, latestAspRecord, recordFit } from "./asp"
+import { fittingRecord, latestAspRecord, recordFit, screenedTrustOf } from "./asp"
 
 const BOT = "http://127.0.0.1:9"
 
@@ -32,27 +32,47 @@ describe("the bot's latest record", () => {
 })
 
 describe("the ASP trust", () => {
-	const REGISTRY = `0x${"22".repeat(32)}` as Hex
-	const link = (args: Fr[]) =>
+	const REGISTRY = new Fr(0x22n)
+	const link = (args: Fr[], registry = REGISTRY) =>
 		({
 			core: { chainId: 11155111, rollupVersion: 7n },
-			proof: { aspRegistryPreimage: { constructorArgs: args } },
+			proof: { hubPreimage: { constructorArgs: [Fr.ZERO, Fr.ZERO, registry] }, aspRegistryPreimage: { constructorArgs: args } },
 		}) as unknown as ValidityLink
+	const asp = (signer: Fr, window: Fr) => [Fr.ZERO, Fr.ZERO, Fr.ZERO, signer, window]
 
-	it("takes the key and window the registry's preimage commits to, bound to the link's chain, rollup and registry", () => {
-		const args = [Fr.ZERO, Fr.ZERO, Fr.ZERO, new Fr(0xa5n), new Fr(900n)]
-		expect(aspTrustOf(link(args), REGISTRY)).toEqual({
+	it("is the page's and the wallet's: the registry's key and window, the hub's registry, and the wallet's margin", () => {
+		const l = link(asp(new Fr(0xa5n), new Fr(900n)))
+		expect(screenedTrustOf(l)).toEqual(sharedAspTrustOf(l))
+		expect(screenedTrustOf(l)).toEqual({
 			signer: `0x${"a5".padStart(40, "0")}`,
 			windowSec: 900n,
-			binding: { chainId: 11155111, rollupVersion: 7n, registry: REGISTRY },
-			marginSec: ASP_MARGIN_SEC,
+			binding: { chainId: 11155111, rollupVersion: 7n, registry: REGISTRY.toString() },
+			marginSec: ASP_RECORD_MARGIN_SEC,
 		})
 	})
 
-	it("fails BOT_RECORD on a preimage that holds no key and window", () => {
-		expect(() => aspTrustOf(link([Fr.ZERO, Fr.ZERO, Fr.ZERO]), REGISTRY)).toThrow(
-			/^BOT_RECORD: the ASP registry's preimage holds no key and window$/,
+	it("fails BOT_RECORD on a preimage whose key or window is missing, zero or out of bounds, or a hub naming no registry", () => {
+		const bad: [string, ValidityLink][] = [
+			["missing", link([Fr.ZERO, Fr.ZERO, Fr.ZERO])],
+			["zero key", link(asp(Fr.ZERO, new Fr(900n)))],
+			["zero window", link(asp(new Fr(0xa5n), Fr.ZERO))],
+			["window past u32", link(asp(new Fr(0xa5n), new Fr(1n << 32n)))],
+			["zero registry", link(asp(new Fr(0xa5n), new Fr(900n)), Fr.ZERO)],
+		]
+		for (const [name, l] of bad)
+			expect(() => screenedTrustOf(l), name).toThrow(
+				expect.objectContaining({
+					errorClass: "BOT_RECORD",
+					message: "BOT_RECORD: the ASP registry's preimage holds no usable key and window (MANIFEST_INCOMPLETE)",
+				}),
+			)
+	})
+
+	it("fails BOT_RECORD, naming the window, when the window leaves nothing of the margin", () => {
+		expect(() => screenedTrustOf(link(asp(new Fr(0xa5n), new Fr(ASP_RECORD_MARGIN_SEC))))).toThrow(
+			/^BOT_RECORD: the ASP registry's window of 300 s leaves nothing of the 300 s margin a request keeps for its transaction$/,
 		)
+		expect(screenedTrustOf(link(asp(new Fr(0xa5n), new Fr(ASP_RECORD_MARGIN_SEC + 1n)))).windowSec).toBe(301n)
 	})
 })
 
