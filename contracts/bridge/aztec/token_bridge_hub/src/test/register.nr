@@ -3,7 +3,7 @@ use crate::test::utils::{
     register_a, send_register_message, send_register_message_from, setup, SYMBOL_A, SYMBOL_B, word,
 };
 use crate::TokenBridgeHub;
-use asp_registry::update_lock::{update_delay_of, UPDATE_DELAY};
+use asp_registry::update_lock::update_delay_of;
 use aztec::protocol::{
     address::{AztecAddress, EthAddress}, constants::CONTRACT_INSTANCE_REGISTRY_CONTRACT_ADDRESS, traits::FromField,
 };
@@ -148,8 +148,9 @@ unconstrained fn hub_and_token_lock_class_updates() {
         CONTRACT_INSTANCE_REGISTRY_CONTRACT_ADDRESS,
         |context| (update_delay_of(context, hub), update_delay_of(context, token)),
     );
-    assert_eq(hub_delay, UPDATE_DELAY);
-    assert_eq(token_delay, UPDATE_DELAY);
+    // About ten years, as a literal: a comparison with `UPDATE_DELAY` would pass any value it is set to.
+    assert_eq(hub_delay, 315_360_000);
+    assert_eq(token_delay, 315_360_000);
 }
 
 #[test]

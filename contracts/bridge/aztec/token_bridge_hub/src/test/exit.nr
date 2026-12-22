@@ -21,7 +21,7 @@ global PAYEE: EthAddress = EthAddress::from_field(0xbeef);
 
 /// A registered token and an account holding 10 of it publicly and nothing privately: the claim's
 /// label is the registry's only pool label, so its path is the join alone.
-unconstrained fn public_holder() -> (Hub, AztecAddress, AztecAddress) {
+pub(crate) unconstrained fn public_holder() -> (Hub, AztecAddress, AztecAddress) {
     let mut h = setup_with_asp();
     let user = h.env.create_light_account();
     let token = register_a(h);
@@ -34,11 +34,11 @@ unconstrained fn public_holder() -> (Hub, AztecAddress, AztecAddress) {
     (h, user, token)
 }
 
-unconstrained fn exit_public(h: Hub, from: AztecAddress, token: AztecAddress, payee: EthAddress, amount: u128) {
+pub(crate) unconstrained fn exit_public(h: Hub, from: AztecAddress, token: AztecAddress, payee: EthAddress, amount: u128) {
     h.env.call_public(from, TokenBridgeHub::at(h.hub).exit_public(token, payee, amount));
 }
 
-unconstrained fn public_balance(h: Hub, token: AztecAddress, owner: AztecAddress) -> u128 {
+pub(crate) unconstrained fn public_balance(h: Hub, token: AztecAddress, owner: AztecAddress) -> u128 {
     h.env.view_public(LabelledToken::at(token).balance_of_public(owner))
 }
 
