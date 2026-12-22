@@ -13,8 +13,6 @@ import { redact } from "./redact"
 export const EXIT_CODES = {
 	PASS: 0,
 	FAILED: 1,
-	/** The one-transaction deploy and claim was sent and its fate is open: nothing else is sent. */
-	I10_UNRESOLVED: 1,
 	REFUSED: 2,
 	/** No Outbox root covered a burn within the epoch-proof budget. */
 	EPOCH_PROOF_TIMEOUT: 3,

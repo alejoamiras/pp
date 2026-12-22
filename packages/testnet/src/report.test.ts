@@ -86,7 +86,6 @@ describe("exit classes", () => {
 			[undefined, "PASS", 0, undefined],
 			[new GuardError("argv", "bad"), "REFUSED", 2, "argv"],
 			[new CanaryError("EPOCH_PROOF_TIMEOUT", "EPOCH_PROOF_TIMEOUT", "late"), "EPOCH_PROOF_TIMEOUT", 3, "EPOCH_PROOF_TIMEOUT"],
-			[new CanaryError("I10_UNRESOLVED", "I10_UNRESOLVED", "dropped"), "I10_UNRESOLVED", 1, "I10_UNRESOLVED"],
 			[new BridgeClientError("FEE_PATH_FAILED"), "FAILED", 1, "FEE_PATH_FAILED"],
 			[new TypeError("library text"), "FAILED", 1, "TypeError"],
 			[Object.assign(new Error("x"), { name: "0xdeadbeef: Leak" }), "FAILED", 1, "Error"],
