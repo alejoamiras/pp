@@ -394,8 +394,8 @@ type Chain = {
 	pendingAt?: Map<number, { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }>
 	/** Nonces below this are spent, though the counts may lag: a send there is "nonce too low". */
 	takenBelow?: number
-	/** The guardian's count at a header's hash; absent, the latest count. */
-	countAtHash?: number
+	/** Blocks whose hash a later header's history does not hold: a branch the finalized chain left. */
+	offBranch?: bigint[]
 	tick?: () => void
 }
 
@@ -464,6 +464,14 @@ function chainOf(init: Partial<Chain> = {}): {
 			return { number: n, hash: w(Number(n)) }
 		},
 		readContract: async (q: { blockHash?: Hex }) => pausedAt(q.blockHash),
+		// Only the ancestry check's init code, at a header's hash: one word, BLOCKHASH(n) == hash.
+		call: async (q: { to?: Hex; data?: Hex; blockHash?: Hex; requireCanonical?: boolean }) => {
+			const m = /^0x7f([0-9a-f]{64})67([0-9a-f]{16})401460005260206000f3$/.exec(q.data ?? "")
+			if (!m || q.to !== undefined || !q.blockHash || !q.requireCanonical) throw new Error("not the ancestry check")
+			const [at, n] = [BigInt(q.blockHash), BigInt(`0x${m[2]}`)]
+			const held = n < at && at - n <= 256n && !c.offBranch?.includes(n) && BigInt(`0x${m[1]}`) === n
+			return { data: pad(held ? "0x01" : "0x00") }
+		},
 	} as unknown as GuardianL1
 	const guardian = {
 		account: { address: GUARDIAN, type: "local" },
@@ -753,13 +761,12 @@ describe("pauseEntries", () => {
 
 	it("names the pause's hash and a fixed reason when its block is reorged out", async () => {
 		const { c, l1, guardian } = chainOf()
-		const getBlock = l1.getBlock
-		;(l1 as { getBlock: unknown }).getBlock = async (q: { blockTag?: string; blockNumber?: bigint }) =>
-			q.blockNumber === undefined ? getBlock(q as Parameters<typeof getBlock>[0]) : { number: q.blockNumber, hash: w(0x999) }
-		// The endpoint's receipt names another hash; the error names the one this pause signed.
+		// The receipt's block is not the finalized one at its height, and the endpoint's receipt names another
+		// transaction hash; the error names the one this pause signed.
 		const read = l1.getTransactionReceipt
 		;(l1 as { getTransactionReceipt: unknown }).getTransactionReceipt = async (q: Parameters<typeof read>[0]) => ({
 			...(await read(q)),
+			blockHash: w(0x999),
 			transactionHash: w(0xbad),
 		})
 		const e = await pauseEntries(target(l1), guardian, FAST).catch((x: unknown) => x)
@@ -861,15 +868,15 @@ describe("pauseEntries", () => {
 		expect([e, signed, c.sent]).toMatchObject([{ code: "PAUSE_UNCONFIRMED", nonce: 5 }, [5, 5, 5], [old]])
 	})
 
-	it("ends PAUSE_UNCONFIRMED when the guardian's count at the finalized header has not passed the pause's nonce", async () => {
-		const { c, l1, guardian } = chainOf({ countAtHash: 5 })
+	it("ends PAUSE_UNCONFIRMED when the pause's block, the one at its height, is not in the finalized header's history", async () => {
+		// Mined at 11 on a branch the chain left; three blocks on, that chain's header is final.
+		const { c, l1, guardian, mine } = chainOf({ offBranch: [11n] })
+		c.onSend = (tx) => {
+			mine(tx)
+			c.block += 3n
+		}
 		const e = await pauseEntries(target(l1), guardian, FAST).catch((x: unknown) => x)
-		expect(e).toMatchObject({
-			code: "PAUSE_UNCONFIRMED",
-			nonce: 5,
-			hash: c.sent[0]?.hash,
-			reason: "final; its nonce unspent at the finalized header",
-		})
+		expect(e).toMatchObject({ code: "PAUSE_UNCONFIRMED", nonce: 5, hash: c.sent[0]?.hash, reason: "mined; its block was reorged out" })
 	})
 
 	it("pauses again when an open queued behind the gap it filled mines after it, reading each state at a header's hash", async () => {
