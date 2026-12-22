@@ -656,17 +656,20 @@ describe("the page's ragequit through the wallet's seal", () => {
 })
 
 describe("ragequitS1For", () => {
-	test("leaves a build naming no signer to the exits adapter, refuses a signer build without a sealer, and seals with one", () => {
+	const { bot: _bot, ...PAGE } = MANIFEST
+	/** The manifest as the build hands it to the page: no bot, and a signer only beside its pin and registry arguments. */
+	const manifest = (signer?: { url: string }): StackManifestJson => ({
+		...PAGE,
+		version: 1,
+		bridge: { ...PAGE.bridge, ...(signer && { ...PIN, registryArgs: REGISTRY_ARGS, signer }) },
+	})
+	test("leaves a build naming no signer to the exits adapter, refuses a signer build without a sealer, and returns a ragequit and a forget with one", () => {
+		const { sealer } = rig()
 		const deps = { aztec: {} as never, targets: TARGETS, notes: async () => [], reads: {} as never }
-		const sealer = { enclave: vi.fn() } as never
-		const manifest = (signer?: { url: string }): StackManifestJson => ({
-			...MANIFEST,
-			version: 1,
-			bridge: { ...MANIFEST.bridge, ...(signer && { signer }) },
-		})
 		const signerBuild = manifest({ url: "http://127.0.0.1:40109" })
 		expect(ragequitS1For(manifest(), { ...deps, sealer })).toBeUndefined()
 		expect(() => ragequitS1For(signerBuild, { ...deps, sealer: undefined })).toThrow(RAGEQUIT_S1_SENTINEL)
-		expect(Object.keys(ragequitS1For(signerBuild, { ...deps, sealer }) ?? {}).sort()).toEqual(["forget", "ragequit"])
+		const sealed = Object.entries(ragequitS1For(signerBuild, { ...deps, sealer }) ?? {})
+		expect(Object.fromEntries(sealed.map(([k, v]) => [k, typeof v]))).toEqual({ forget: "function", ragequit: "function" })
 	})
 })
