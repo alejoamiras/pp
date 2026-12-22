@@ -236,6 +236,12 @@ describe("fixtures:check", () => {
 		}
 		expect(await problems("S2_TX_NOT_IN_ARCHIVE", outside)).toEqual([])
 		expect(await problems("S2_TX_NOT_IN_ARCHIVE", { ...outside, indexInTx: 2 })).toEqual(["s2-refused: tx has no message at indexInTx"])
+		expect(await problems("S2_NO_MESSAGE", { ...good, indexInTx: 2 })).toEqual([])
+		const unregistered = {
+			...good,
+			reg: { ...good.reg, archive: { ...good.reg.archive, siblingPath: bump(good.reg.archive.siblingPath) } },
+		}
+		expect(await problems("S2_SIGNER_UNREGISTERED", unregistered)).toEqual([])
 	})
 
 	it("refuses a file that is not its recording's canonical form, names another recording, or breaks its spec", async () => {
