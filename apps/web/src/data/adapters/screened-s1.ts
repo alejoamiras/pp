@@ -1,8 +1,9 @@
 /**
  * The private send of a build whose manifest names the enclave signer; every other build bundles `screened-s1.stub.ts`,
  * and its send goes out through the token sends. Here the wallet builds the sponsored `transfer_private` under the ASP's
- * signed record, its validity request and their seal (`sealSpendRequest`). The page first takes the record itself, so
- * it can say why a record will not do before any wallet request; then, as for a ragequit, it checks the payload against
+ * signed record, its validity request and their seal (`sealSpendRequest`). The page first takes the newest record its
+ * background read holds (`record-feed.ts`) and checks it, so it can say why a record will not do before any wallet
+ * request, and the send itself reads nothing from the bot; then, as for a ragequit, it checks the payload against
  * its intent and the anchor against its own node, has the enclave sign the request through the signer's front, checks
  * the S1 against what it asked, and sends the wallet's payload with the S1 published. Nothing before that send sends
  * anything.
@@ -23,12 +24,12 @@ import { type CapabilityTargets, registeredBy, requiredScopes } from "../capabil
 import { assertSpendable } from "../chunks"
 import { BridgeFailure, codeOf } from "../errors"
 import { isAztecPoint } from "../parse"
-import type { AllowListPort, AllowListView, AztecPort, CheckedRecord, IntentHooks, Sent, Timer } from "../ports"
+import type { AllowListPort, AllowListView, AztecPort, CheckedRecord, IntentHooks, Sent } from "../ports"
 import type { AztecAddress } from "../stack-types"
 import { labelHex, shortHex } from "../../ui/format"
 import { type AztecDeps, boundTo, feePayerEmpty, registerScoped, sendThroughWallet } from "./aztec"
 import { asSealFailure, type EnclaveSealer, type SealerEnclave } from "./claim-s1"
-import { AspRecordRefused, aged, checkRefusal, latestRecordText, RECORD_LIMITS, recordOutcome, unlistedBy } from "./screened-record"
+import { AspRecordRefused, aged, checkRefusal, recordOutcome, unlistedBy } from "./screened-record"
 import {
 	AnchorStale,
 	anchorHeader,
@@ -60,9 +61,8 @@ export interface ScreenedDeps {
 	reads: Pick<PublicClient, "readContract">
 	/** The registry's record at the tip, its time, and the posted list's answer for a label the signed record leaves out. */
 	allowList: Pick<AllowListPort, "current" | "check" | "checkRecord">
-	/** The bot that serves the ASP's signed record. */
-	botUrl: string
-	timer: Timer
+	/** The newest ASP record the page's background read holds, as served; `RecordFeed.newest`. */
+	record(): Promise<string>
 }
 
 /** The page's private send where the wallet seals it, and the drop of the output seed it keeps for a repeat. */
@@ -76,9 +76,8 @@ export interface SealedSend {
 	forget(): void
 }
 
-/** Tests replace the record's download, the signing request, the S1's check, its publication and the send. */
+/** Tests replace the signing request, the S1's check, its publication and the send. */
 export type ScreenedSeams = SpendSeams & {
-	fetch?: typeof fetch
 	withS1?: typeof withS1
 	send?: typeof sendThroughWallet
 }
@@ -118,13 +117,13 @@ const unlistedNow = async (allowList: ScreenedDeps["allowList"], label: bigint, 
 	unlisted(allowList, await allowList.current().catch(() => null), label, record.liveness.record.l1Block)
 
 /**
- * The bot's latest record, as served, once the page's own checks take it for `label` at the tip, off the main thread
+ * The newest record held, as served, once the page's own checks take it for `label` at the tip, off the main thread
  * in the allow list's worker, and the registry's record at that tip holds its root.
- * @throws as `latestRecordText`, the list's `checkRecord` and `recordOutcome`, a record that leaves the label out said
- *   as `unlistedBy`; AspRecordRefused `ASP_RECORD_UNFIT` for a root the registry has not posted yet or has retired
+ * @throws as `d.record`, the list's `checkRecord` and `recordOutcome`, a record that leaves the label out said as
+ *   `unlistedBy`; AspRecordRefused `ASP_RECORD_UNFIT` for a root the registry has not posted yet or has retired
  */
-async function recordFor(d: ScreenedDeps, trust: AspRecordTrust, label: bigint, fetchFn: typeof fetch) {
-	const text = await latestRecordText(d.botUrl, { fetch: fetchFn, timer: d.timer, limits: RECORD_LIMITS })
+async function recordFor(d: ScreenedDeps, trust: AspRecordTrust, label: bigint) {
+	const text = await d.record()
 	const { view, result } = await d.allowList.checkRecord({ text, trust, label })
 	if (!result.ok && result.refusal === "unlisted") throw await unlisted(d.allowList, view, label, result.l1Block)
 	const checked = recordOutcome(result, trust, view.nowSec)
@@ -233,12 +232,11 @@ export function screenedS1(d: ScreenedDeps & { sealer: Pick<EnclaveSealer, "encl
 	const { enclave } = d.sealer
 	const seeds = seedKeeper()
 	const token = SdkAddress.fromStringUnsafe(d.targets.token)
-	const fetchFn = o.fetch ?? ((input, init) => fetch(input, init))
 
 	async function prepared(from: AztecAddress, a: Transfer, epoch: number, attempt: SpendAttempt): Promise<ExecutionPayload> {
 		const { tee, link, trust } = await admitted(d, enclave, from, a, epoch)
 		// A drop while the record was read outranks the record's refusal, which would explain a send already dropped.
-		const { text, checked } = await recordFor(d, trust, a.label, fetchFn).catch((err: unknown) => {
+		const { text, checked } = await recordFor(d, trust, a.label).catch((err: unknown) => {
 			attempt.check()
 			throw err
 		})

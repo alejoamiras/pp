@@ -2,7 +2,7 @@
  * Reads, through TanStack Query; every transaction invalidates them all. Keys name what they read and
  * for whom, so a sign-out can drop the pool side alone.
  */
-import { queryOptions, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
+import { type QueryClient, queryOptions, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useCallback, useRef, useState, useSyncExternalStore } from "react"
 import type { Address, Hash } from "viem"
 import { codeOf, isPinFailure, StatusLimitReached } from "../data/errors"
@@ -174,6 +174,29 @@ export function useLabelsNotes(aztec: AztecPort, account: AztecAddress, labels: 
 	const read = useAztecRead()
 	return useQueries({ queries: labels.map((label, i) => ({ ...labelNotes(aztec, account, label, enabled[i] ?? false), ...read })) })
 }
+
+export const ASP_RECORD_KEY = "asp-record"
+
+/**
+ * The ASP record's background read, where the build has one, at the interval its last answer names; before one, at the
+ * page's poll. Hidden, the page reads nothing until it shows again.
+ */
+export function useAspRecord(source: DataSource) {
+	const poll = useQueryClient().getDefaultOptions().queries?.refetchInterval
+	const { aspRecord } = source
+	return useQuery({
+		queryKey: [ASP_RECORD_KEY],
+		queryFn: () => (aspRecord ? aspRecord.read() : Promise.reject(new Error("no ASP record on this build"))),
+		enabled: aspRecord !== undefined,
+		retry: false,
+		refetchInterval: (q) => (typeof poll === "number" ? (q.state.data?.everyMs ?? poll) : false),
+	})
+}
+
+/**
+ * After a send, every query but the ASP record's: reading the bot then would tell whoever runs it when each send ended.
+ */
+export const refreshAfterSend = (client: QueryClient) => client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== ASP_RECORD_KEY })
 
 export const ALLOW_LIST_KEY = "allow-list"
 

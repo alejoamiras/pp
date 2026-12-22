@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { focusManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query"
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { afterEach, describe, expect, test, vi } from "vitest"
@@ -10,7 +10,7 @@ import { labelStateOf } from "../features/balances/label-state"
 import type { AllowListView, RequestStatus } from "../data/ports"
 import type { DataSource } from "../data/source"
 import type { LabelCheck } from "../data/stack-types"
-import { useLabelCheck, useRequestStatus } from "./queries"
+import { ASP_RECORD_KEY, refreshAfterSend, useAspRecord, useLabelCheck, useRequestStatus } from "./queries"
 
 afterEach(() => {
 	cleanup()
@@ -184,5 +184,45 @@ describe("a request's status", () => {
 		first.unmount()
 		render()
 		await waitFor(() => expect(requestStatus).toHaveBeenCalledTimes(2))
+	})
+})
+
+describe("the ASP record's background read", () => {
+	/** The read's interval as the query computes it now. */
+	const intervalOf = (client: QueryClient) => {
+		const q = client.getQueryCache().find({ queryKey: [ASP_RECORD_KEY] })
+		const every = q?.observers[0]?.options.refetchInterval
+		return typeof every === "function" && q ? every(q as never) : every
+	}
+
+	// Fails if a send's refresh reads the bot, which would tell whoever runs it when each send ended, or if the read runs
+	// at another interval than the one its answer names, or, failing, at none the page's poll does not bound.
+	test("reads at the interval its answer names, never on a send's refresh, and at the page's poll while it fails", async () => {
+		const { source: base } = createFixtureSource(null)
+		const read = vi.fn(async () => ({ everyMs: 60_000 }))
+		const other = vi.fn(async () => 1)
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchInterval: 6_000 } } })
+		const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+		const { result } = renderHook(
+			() => {
+				useQuery({ queryKey: ["other"], queryFn: other })
+				return useAspRecord({ ...base, aspRecord: { read } })
+			},
+			{ wrapper },
+		)
+		await waitFor(() => expect(result.current.data).toEqual({ everyMs: 60_000 }))
+		expect(intervalOf(client)).toBe(60_000)
+		await refreshAfterSend(client)
+		expect([read.mock.calls.length, other.mock.calls.length]).toEqual([1, 2])
+
+		const failing = new QueryClient({ defaultOptions: { queries: { retry: false, refetchInterval: 6_000 } } })
+		const failingWrapper = ({ children }: { children: ReactNode }) => (
+			<QueryClientProvider client={failing}>{children}</QueryClientProvider>
+		)
+		const refused = renderHook(() => useAspRecord({ ...base, aspRecord: { read: () => Promise.reject(new Error("refused")) } }), {
+			wrapper: failingWrapper,
+		})
+		await waitFor(() => expect(refused.result.current.isError).toBe(true))
+		expect(intervalOf(failing)).toBe(6_000)
 	})
 })

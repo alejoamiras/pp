@@ -25,7 +25,7 @@ import type { AztecConnection } from "../data/wallet/types"
 import type { DepositRun } from "../features/balances/DepositDialog"
 import { type Connect, useConnect } from "../features/connect/useConnect"
 import { createLiveStore, type LiveStore } from "./live"
-import { POOL_KEY, REGISTRATION_KEY, usePool } from "./queries"
+import { POOL_KEY, REGISTRATION_KEY, refreshAfterSend, useAspRecord, usePool } from "./queries"
 import { type BridgeFlow, useBridgeFlow } from "./useBridgeFlow"
 import { type Ethereum, useEthereum } from "./useEthereum"
 import { type InFlight, useInFlight } from "./useInFlight"
@@ -161,7 +161,8 @@ export function AppProvider({ source, frame, children }: Props) {
 	const side = useAztecSide(source, live)
 	const [view, setView] = useState<View>("home")
 	const [payees, setPayees] = useState<readonly Address[]>([])
-	const refresh = useCallback(() => void queryClient.invalidateQueries(), [queryClient])
+	const refresh = useCallback(() => void refreshAfterSend(queryClient), [queryClient])
+	useAspRecord(source)
 	const [sendLock] = useState(createSendLock)
 	const tx = useTx(source, refresh, sendLock)
 	const session = eth.status.kind === "in" ? eth.status.session : null

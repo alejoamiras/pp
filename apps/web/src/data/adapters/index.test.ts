@@ -323,7 +323,8 @@ test.each(["ragequitSeed", "sendSeed"] as const)(
 
 // Fails if a build whose claims publish an S1 sends privately through the token sends, whose transaction publishes none
 // and whose outputs a pinned wallet never stores, or another build through the wallet's seal; if a drop of the seed
-// after the sealed send loads does not reach it; or if the sealed send reads another bot or allow list.
+// after the sealed send loads does not reach it; if the sealed send checks under another allow list; or if a build
+// without it reads the ASP's record, or one with it has no background read for its send to take.
 test.each([
 	{ s1: true, sent: ["sealed", "forget"] },
 	{ s1: false, sent: ["token sends"] },
@@ -336,8 +337,12 @@ test.each([
 	})
 	source.sendSeed?.forget()
 	expect(sendCalls).toEqual(sent)
-	if (s1) expect(sealedDeps).toMatchObject({ botUrl: "http://127.0.0.1:9", allowList: source.allowList })
-	else expect(sealedDeps).toBeNull()
+	if (s1)
+		expect([sealedDeps, typeof source.aspRecord?.read]).toMatchObject([
+			{ allowList: source.allowList, record: expect.any(Function) },
+			"function",
+		])
+	else expect([sealedDeps, source.aspRecord]).toEqual([null, undefined])
 })
 
 test("an exits read asked for before a forget that comes while the exits load is forgotten once it starts", async () => {
