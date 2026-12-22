@@ -14,6 +14,7 @@ import {
 	ExecutionRevertedError,
 	getAddress,
 	type Hex,
+	type PublicClient,
 	type Log,
 	parseAbi,
 	RpcRequestError,
@@ -318,6 +319,26 @@ describe("the checking sender", () => {
 			"settleRagequit",
 			"settleRagequit",
 		])
+	})
+
+	it("drops an exit's earlier refusal once a new check of it passes, so a later send error is not masked", async () => {
+		const inner = {
+			writeContract: vi.fn(async (_: unknown): Promise<Hex> => {
+				throw new Error("nonce too low")
+			}),
+			account: { address: FROM },
+		}
+		const [paid, open] = [before({ paid: true }).l1, before().l1] as unknown as Pick<PublicClient, "call" | "readContract">[]
+		let l1 = paid
+		const switching = { call: (a: never) => l1.call(a), readContract: (a: never) => l1.readContract(a) } as never
+		const refused = new Map<string, unknown>()
+		const sender = checkingSender(inner, switching, t, new Map(), refused)
+		await expect(sender.writeContract((await settleCall("settleRagequit")) as never)).rejects.toMatchObject({
+			errorClass: "COSIGN_CHECK",
+		})
+		l1 = open
+		await expect(sender.writeContract((await settleCall("settleRagequit")) as never)).rejects.toThrow("nonce too low")
+		expect(refused.size).toBe(0)
 	})
 
 	it("records no settle whose send threw, so another transaction paying its exit counts as unchecked", async () => {

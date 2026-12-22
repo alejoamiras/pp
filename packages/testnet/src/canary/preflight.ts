@@ -86,6 +86,7 @@ export async function screenable(
 	g: Checked,
 	c: Cosigning,
 	botUrl: string,
+	log: (line: string) => void,
 	until?: number,
 ): Promise<{ link: ValidityLink; aspTrust: AspRecordTrust }> {
 	const { rollupVersion } = await rollupEndpointsOf(g.node)
@@ -99,6 +100,7 @@ export async function screenable(
 		tipTime: async () => (await g.node.getBlockData("latest"))?.header.globalVariables.timestamp,
 		verify: (x: SignedAspLists, anchorTime: bigint) => void verifiedAspRecord(x, aspTrust, anchorTime),
 	}
-	await fittingRecord(io, aspTrust, { deadline: Date.now() + capped(until, RECORD_FIT_MS), pollMs: RECORD_POLL_MS })
+	const deadline = Date.now() + capped(until, RECORD_FIT_MS)
+	await fittingRecord(io, aspTrust, { deadline, pollMs: RECORD_POLL_MS, log })
 	return { link, aspTrust }
 }

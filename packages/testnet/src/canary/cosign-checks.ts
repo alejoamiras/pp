@@ -217,6 +217,7 @@ export function checkingSender<W extends { writeContract: (a: never) => Promise<
 	const writeContract = async (a: { functionName?: unknown; args?: readonly unknown[] }) => {
 		if (!isSettleCall(a as never)) return w.writeContract(a as never)
 		const exitKey = ((a as SettleCall).args.at(-1) as Cosign).exitId.toLowerCase()
+		refused.delete(exitKey)
 		const s = await checkBeforeSettle(l1, from, t, a as SettleCall).catch((e: unknown) => {
 			refused.set(exitKey, e)
 			throw e

@@ -70,8 +70,12 @@ const refuseRecord = (detail: string): never => {
  * `pollMs` until `deadline`, since the next block or the bot's next signing fits.
  * @throws GuardError `bot` when the bot serves no record or the node no tip, the record fails, or it does not fit by `deadline`
  */
-export async function fittingRecord(io: RecordIo, t: AspRecordTrust, o: { deadline: number; pollMs: number }): Promise<void> {
-	for (;;) {
+export async function fittingRecord(
+	io: RecordIo,
+	t: AspRecordTrust,
+	o: { deadline: number; pollMs: number; log(line: string): void },
+): Promise<void> {
+	for (let waited = false; ; waited = true) {
 		const record = (await io.record()) ?? refuseRecord("the bot serves no signed record: it signs none, or has not since it started")
 		const tip = (await io.tipTime()) ?? refuseRecord("the node serves no tip to check the bot's record against")
 		const pass = (anchorTime: bigint, where: string) => {
@@ -84,7 +88,10 @@ export async function fittingRecord(io: RecordIo, t: AspRecordTrust, o: { deadli
 		pass(record.signed.signedAt, "when it was signed")
 		const fit = recordFit(record, t, tip)
 		if (fit === "fits") return pass(tip, "at the tip")
-		if (Date.now() >= o.deadline) refuseRecord(`the bot's latest record is still ${fit} at the node's tip`)
-		await sleep(o.pollMs)
+		const left = o.deadline - Date.now()
+		if (left <= 0) refuseRecord(`the bot's latest record is still ${fit} at the node's tip`)
+		if (!waited)
+			o.log(`the bot's latest record is ${fit} at the node's tip; reading it again until ${new Date(o.deadline).toISOString()}`)
+		await sleep(Math.min(o.pollMs, left))
 	}
 }

@@ -83,7 +83,7 @@ describe("the preflight's wait for a record that fits the tip", () => {
 			},
 		}
 	}
-	const soon = () => ({ deadline: Date.now() + 5_000, pollMs: 1 })
+	const soon = () => ({ deadline: Date.now() + 5_000, pollMs: 1, log: () => {} })
 
 	it("reads again while the record is ahead of the tip or stale, and takes the first that fits", async () => {
 		const ahead = io([at(150n)], [100n, 120n, 200n])
@@ -102,10 +102,18 @@ describe("the preflight's wait for a record that fits the tip", () => {
 		})
 		expect([forged.reads.records, forged.reads.verified]).toEqual([1, [150n]])
 		const late = io([at(100n)], [10_000n])
-		await expect(fittingRecord(late, t, { deadline: Date.now(), pollMs: 1 })).rejects.toMatchObject({
+		await expect(fittingRecord(late, t, { deadline: Date.now(), pollMs: 1, log: () => {} })).rejects.toMatchObject({
 			guard: "bot",
 			message: expect.stringContaining("stale at the node's tip"),
 		})
 		await expect(fittingRecord(io([], [1n]), t, soon())).rejects.toMatchObject({ guard: "bot" })
+	})
+
+	it("sleeps no further than its deadline, and says once that it waits", async () => {
+		const log = vi.fn()
+		const t0 = Date.now()
+		const run = fittingRecord(io([at(100n)], [10_000n]), t, { deadline: t0 + 50, pollMs: 60_000, log })
+		await expect(run).rejects.toMatchObject({ guard: "bot" })
+		expect([Date.now() - t0 < 2_000, log.mock.calls.length]).toEqual([true, 1])
 	})
 })
