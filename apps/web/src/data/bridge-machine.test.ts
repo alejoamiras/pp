@@ -239,9 +239,17 @@ describe("the bridge machine", () => {
 		const reverted = { code: "REVERTED", during: "submitted", offer: "prove-again" }
 		expect(failed({ ...record({ error: "REVERTED" }), l1TxHash })).toStrictEqual({ ...reverted, l1TxHash })
 		expect(failed(record({ error: "REVERTED" }))).toStrictEqual(reverted)
-		const hashed = bridgeReducer(S.sending(), { type: "record", record: { ...record("mined"), l1TxHash } })
-		const replaced = bridgeReducer(hashed, { type: "record", record: record({ error: "REVERTED" }) })
-		expect([hashed.l1TxHash, replaced.l1TxHash, replaced.failure]).toStrictEqual([l1TxHash, null, reverted])
+		// A hashless record that replaces a hashed one on screen keeps none of its hash.
+		const hashed = bridgeReducer(S.sending(), { type: "record", record: { ...record({ error: "REVERTED" }), l1TxHash } })
+		const replaced = bridgeReducer(hashed, { type: "record", record: record({ error: "MINED_UNREAD" }) })
+		expect([replaced.l1TxHash, replaced.failure?.l1TxHash]).toEqual([null, undefined])
+		// A hashless submitted record replacing a hashed one: its hash goes, and the screen waits on the wallet again.
+		const sent = bridgeReducer(S.sending(), { type: "record", record: { ...record("submitted"), l1TxHash } })
+		const hashless = bridgeReducer(sent, { type: "record", record: record("submitted") })
+		expect([sent.l1TxHash, awaitsWallet(sent), hashless.l1TxHash, awaitsWallet(hashless)]).toEqual([l1TxHash, false, null, true])
+		const mined = bridgeReducer(S.sending(), { type: "record", record: { ...record("mined"), l1TxHash } })
+		const reverts = bridgeReducer(mined, { type: "record", record: record({ error: "REVERTED" }) })
+		expect([mined.l1TxHash, reverts.l1TxHash, reverts.failure]).toStrictEqual([l1TxHash, null, reverted])
 	})
 })
 

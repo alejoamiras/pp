@@ -1,5 +1,5 @@
 use crate::{LabelledToken, test::utils::{DECIMALS, NAME, setup, SYMBOL}};
-use asp_registry::update_lock::{update_delay_of, UPDATE_DELAY};
+use asp_registry::update_lock::update_delay_of;
 use aztec::{
     protocol::{address::AztecAddress, constants::CONTRACT_INSTANCE_REGISTRY_CONTRACT_ADDRESS},
     test::helpers::test_environment::TestEnvironment,
@@ -37,5 +37,6 @@ unconstrained fn constructor_locks_class_updates() {
         CONTRACT_INSTANCE_REGISTRY_CONTRACT_ADDRESS,
         |context| update_delay_of(context, token),
     );
-    assert_eq(delay, UPDATE_DELAY);
+    // About ten years, as a literal: a comparison with `UPDATE_DELAY` would pass any value it is set to.
+    assert_eq(delay, 315_360_000);
 }

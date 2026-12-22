@@ -203,11 +203,16 @@ mod test {
         );
     }
 
+    /// Each input alone moves the note's hash.
     #[test]
-    fn commitment_binds_label_and_owner() {
+    fn note_hash_binds_label_owner_and_randomness() {
         let owner = AztecAddress::from_field(50);
-        let c = note_commitment(owner, 7, 42);
-        assert(c != note_commitment(owner, 8, 42));
-        assert(c != note_commitment(AztecAddress::from_field(51), 7, 42));
+        let note = LabelledNote { label: 7, value: 17 };
+        let h = note.compute_note_hash(owner, 13, 42);
+        assert(h != LabelledNote { label: 8, value: 17 }.compute_note_hash(owner, 13, 42), "label");
+        assert(h != note.compute_note_hash(AztecAddress::from_field(51), 13, 42), "owner");
+        assert(h != note.compute_note_hash(owner, 13, 43), "randomness");
+        assert(h != LabelledNote { label: 7, value: 18 }.compute_note_hash(owner, 13, 42), "value");
+        assert(h != note.compute_note_hash(owner, 14, 42), "storage slot");
     }
 }

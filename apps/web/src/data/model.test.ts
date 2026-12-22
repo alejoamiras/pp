@@ -4,7 +4,7 @@ import type { PoolNoteView } from "./stack-types"
 import { type BridgeMachine, bridgeReducer, initialBridge, type Notice } from "./bridge-machine"
 import { messageOf, pageMessageOf } from "./errors"
 import { BARE_PAGE, FIXTURE_PAGE } from "../test-utils/page"
-import { allowListAge, bridgeView, chainAge, heldNotesLine, poolNotesView } from "./model"
+import { allowListAge, batchSteps, bridgeView, chainAge, heldNotesLine, poolNotesView } from "./model"
 
 const note = (commitment: bigint, value: bigint, status: PoolNoteView["status"]): PoolNoteView => ({
 	commitment,
@@ -15,6 +15,28 @@ const note = (commitment: bigint, value: bigint, status: PoolNoteView["status"])
 })
 
 describe("view models", () => {
+	// Fails if a batch the journal stopped before its proofs shows its claim in progress once nothing is left to
+	// claim: a pick claimed earlier waits on nothing.
+	test("a batch stopped before its proofs beside a pick already claimed shows no step in progress", () => {
+		const record = { id: "a", nullifier: 1n, recipient: `0x${"1c".repeat(32)}`, amount: 5n, step: "claimed" } as const
+		const m: BridgeMachine = {
+			...initialBridge,
+			batch: {
+				picks: [
+					{ note: 1n, amount: 5n, state: "claimed", record },
+					{ note: 2n, amount: 5n, state: "unconfirmed", code: "UNCERTAIN" },
+					{ note: 3n, amount: 5n, state: "open" },
+				],
+				recipient: record.recipient,
+				proved: 0,
+				of: 2,
+				l1TxHash: null,
+				running: false,
+			},
+		} as unknown as BridgeMachine
+		expect(batchSteps(m).map((s) => s.status)).toEqual(["todo", "todo", "todo"])
+	})
+
 	test("ages come from the chain clock, never Date.now()", async () => {
 		const now = vi.spyOn(Date, "now").mockReturnValue(0)
 		const clock = { aztecNow: vi.fn(async () => 1_000_240n), l1Now: vi.fn(async () => 9n) }

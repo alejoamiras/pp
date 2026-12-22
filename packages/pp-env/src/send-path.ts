@@ -14,13 +14,15 @@
  * - exactly "already known" or "transaction already imported", in any case: admitted.
  * - "nonce too low" or "replacement (transaction) underpriced": admitted if either endpoint knows the
  *   local hash; else a conflict, reported with the hash and nonce.
- * - refused (HTTP 429 or 503, a JSON-RPC error alloy retries, a connection refused before the write) and
- *   ambiguous (a timeout, a reset, HTTP 500, 502 or 504, an unreadable body): the same bytes go again,
- *   inside one budget shorter than forge's 45 s request timeout, the last attempt just before it ends.
- *   Then either endpoint knowing the hash makes it admitted; else it fails, with the hash and nonce and
- *   whether any attempt went unanswered. One with none never left, and frees its nonce.
+ * - refused (HTTP 429, a JSON-RPC limit alloy retries, a connection refused before the write) and
+ *   ambiguous (a timeout, a reset, any other HTTP 5xx, the other errors alloy retries, an unreadable
+ *   body): the same bytes go again, inside one budget shorter than forge's 45 s request timeout, the
+ *   last attempt just before it ends. Then either endpoint knowing the hash makes it admitted; else it
+ *   fails, with the hash and nonce and whether any attempt got an answer other than a refusal. One with
+ *   none never left, and frees its nonce.
  * - anything else, however worded: admitted if either endpoint knows the local hash; else final, passed
- *   through as the endpoint gave it, and the same bytes sent again get that answer without leaving.
+ *   through as the endpoint gave it, and the same bytes sent again get that answer without leaving,
+ *   but through `resend`.
  * - a message that is not a string is read as no words at all: only its code counts.
  *
  * The same bytes sent while a send of them is under way join it.
@@ -30,7 +32,9 @@
  * the same bytes go to the send endpoint again, until an answer other than an admission or a refusal.
  * Every attempt goes to `journal` with its hash and nonce before its bytes can leave, and its answer
  * after, so the log holds every send that could have reached an endpoint; an attempt the journal does
- * not take is never sent. Both endpoints are fetched with redirects refused.
+ * not take is never sent. A journal that refuses an entry ends the send (`journal`): one an endpoint took
+ * already counts as sent, and one no attempt of which may have left frees its nonce. Both endpoints are
+ * fetched with redirects refused.
  */
 import { type Address, type Hex, isAddressEqual, keccak256, parseTransaction, recoverTransactionAddress } from "viem"
 
@@ -41,15 +45,22 @@ const KNOWN = /^\s*(?:already known|transaction already imported)\s*$/i
  */
 export const CONFLICT_WORDS = ["nonce too low", "replacement transaction underpriced", "replacement underpriced"] as const
 const CONFLICT = new RegExp(CONFLICT_WORDS.map((w) => `\\b${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).join("|"), "i")
-/** Codes alloy-json-rpc 2.0.1 retries whatever the message, and those it retries with a message part. */
-const RETRIED_CODES = new Set([429, -32005, 1008, -32055])
-const RETRIED_WITH: ReadonlyMap<number, string> = new Map([
+/**
+ * The answers alloy-json-rpc 2.0.1 retries, split by what they say. A limit (rate, credits, concurrent
+ * requests) is a gateway's refusal before it handles the request, so the bytes never left. "upstream
+ * error" (-32055), "too busy" (1008) and "header not found" may come after a gateway forwarded them, so
+ * they are re-sent alike but count as unanswered; one whose words name a limit stays a refusal.
+ */
+const LIMITED_CODES = new Set([429, -32005])
+const BUSY_CODES = new Set([1008, -32055])
+const LIMITED_WITH: ReadonlyMap<number, string> = new Map([
 	[-32016, "rate limit"],
 	[-32012, "credits"],
 	[-32007, "request limit reached"],
 ])
-const RETRIED_EXACT = new Set(["header not found", "daily request count exceeded, request rate limited"])
-const RETRIED_PARTS = [
+const LIMITED_EXACT = new Set(["daily request count exceeded, request rate limited"])
+const BUSY_EXACT = new Set(["header not found"])
+const LIMITED_PARTS = [
 	"rate limit",
 	"rate exceeded",
 	"too many requests",
@@ -62,7 +73,12 @@ const TYPES: ReadonlySet<string> = new Set(["legacy", "eip2930", "eip1559"])
 /** Upstream words go to the send log; a raw transaction an endpoint echoes back is cut to its length. */
 const LONG_HEX = /0x[0-9a-fA-F]{80,}/g
 const MAX_DETAIL = 300
-const REFUSED_STATUS = new Set([429, 503])
+/**
+ * A gateway refuses with 429 before it forwards anything, but may answer 503 after it did, so a 503 is
+ * ambiguous: a send that a down endpoint answers only 503 keeps its nonce, and its caller reprices it
+ * rather than risk a second transaction at that nonce.
+ */
+const REFUSED_STATUS = new Set([429])
 const JSON_HEADERS = { "content-type": "application/json" }
 
 export type SendPathOptions = {
@@ -116,13 +132,14 @@ function termsOf(raw: Hex): Terms {
 	}
 }
 
-export type SendPathErrorKind = "envelope" | "nonce" | "final" | "other-hash" | "conflict" | "budget" | "closed"
+export type SendPathErrorKind = "envelope" | "nonce" | "final" | "other-hash" | "conflict" | "budget" | "closed" | "journal"
 
 /**
  * Why a send was not admitted. `upstream` holds a final answer as the endpoint gave it; `data` the
  * endpoint's words for a refusal, kept out of `message` so no client reads a rate limit into it and retries.
- * `mayBeOut`, on a send that ran out of budget or was cut (`budget`, `closed`): whether any attempt of its
- * bytes went unanswered or was admitted, so that it may still land. Without one, its nonce is free again.
+ * `mayBeOut`: whether any attempt of its bytes got an answer other than a refusal, so that it may still
+ * land. A send that ran out of budget, was cut, or whose journal refused an entry (`budget`, `closed`,
+ * `journal`, the journal's error as `cause`) without one frees its nonce again.
  */
 export class SendPathError extends Error {
 	readonly kind: SendPathErrorKind
@@ -138,8 +155,9 @@ export class SendPathError extends Error {
 		upstream?: { status: number; body: string },
 		data?: string,
 		mayBeOut = false,
+		cause?: unknown,
 	) {
-		super(message)
+		super(message, cause === undefined ? undefined : { cause })
 		this.name = "SendPathError"
 		this.kind = kind
 		this.tx = tx
@@ -172,15 +190,20 @@ export function parseAnswer(text: string): Answer | undefined {
 /**
  * Whether alloy would repeat this error answer on its own: `ErrorPayload::is_retry_err` of
  * alloy-json-rpc 2.0.1, the version forge 1.7.1 carries, rule for rule and case-sensitive. Here such an
- * answer is a refusal, re-sent inside the budget, so no client re-sends behind the path.
+ * answer is re-sent inside the budget, so no client re-sends behind the path.
  */
 export function isRefusal(error: NonNullable<Answer["error"]>): boolean {
+	return isLimit(error) || BUSY_CODES.has(Number(error.code)) || BUSY_EXACT.has(textOf(error))
+}
+
+/** Of the answers {@link isRefusal} takes, those that say a limit refused the request before it was handled. */
+function isLimit(error: NonNullable<Answer["error"]>): boolean {
 	const code = Number(error.code)
 	const message = textOf(error)
-	if (RETRIED_CODES.has(code)) return true
-	const part = RETRIED_WITH.get(code)
+	if (LIMITED_CODES.has(code)) return true
+	const part = LIMITED_WITH.get(code)
 	if (part !== undefined && message.includes(part)) return true
-	return RETRIED_EXACT.has(message) || RETRIED_PARTS.some((p) => message.includes(p))
+	return LIMITED_EXACT.has(message) || LIMITED_PARTS.some((p) => message.includes(p))
 }
 
 /** An error's message, or "" when it is not a string: no rule reads words into another type. */
@@ -191,7 +214,7 @@ function classifyError(status: number, text: string, error: NonNullable<Answer["
 	const detail = `${error.code} ${String(error.message ?? "")}`
 	if (KNOWN.test(message)) return { kind: "known" }
 	if (CONFLICT.test(message)) return { kind: "conflict", detail }
-	if (isRefusal(error)) return { kind: "refused", detail }
+	if (isRefusal(error)) return isLimit(error) ? { kind: "refused", detail } : { kind: "ambiguous", detail }
 	return { kind: "final", status, body: text, detail }
 }
 
@@ -311,8 +334,11 @@ export class SendPath {
 	private readonly claimed = new Map<string, Hex>()
 	/** Each claimed hash's call and fees, which a repricing of it is held to, its sender and nonce, and its bytes. */
 	private readonly terms = new Map<Hex, Terms & { key: string; raw: Hex }>()
-	/** Hashes an attempt of which went unanswered (a timeout, a reset, an unreadable answer): they may be out. */
-	private readonly unanswered = new Set<Hex>()
+	/**
+	 * Hashes an attempt of which got any answer but a refusal, or a lookup found: they may be out, since only
+	 * a refusal says the bytes never left. Recorded before the journal takes the answer, which may throw.
+	 */
+	private readonly perhapsOut = new Set<Hex>()
 	/** Per sender and nonce, the holder one repricing may take it from, as {@link SendPath.reprice} released it. */
 	private readonly released = new Map<string, Hex>()
 	/** Per sender and nonce, the repricing under way; it takes the nonce once admitted. */
@@ -331,7 +357,20 @@ export class SendPath {
 	}
 
 	private note(tx: SentTx, endpoint: JournalEntry["endpoint"], event: string): void {
-		this.o.journal({ at: new Date().toISOString(), hash: tx.hash, nonce: tx.nonce, endpoint, event: short(event) })
+		try {
+			this.o.journal({ at: new Date().toISOString(), hash: tx.hash, nonce: tx.nonce, endpoint, event: short(event) })
+		} catch (cause) {
+			const why = cause instanceof Error ? cause.message : String(cause)
+			throw new SendPathError(
+				"journal",
+				`${tx.hash} (nonce ${tx.nonce}): the send log refused "${short(event)}": ${why}`,
+				tx,
+				undefined,
+				undefined,
+				this.mayBeOut(tx),
+				cause,
+			)
+		}
 	}
 
 	private async attempt(raw: Hex, tx: SentTx, n: number, timeoutMs: number, stop?: AbortSignal): Promise<Outcome> {
@@ -344,32 +383,46 @@ export class SendPath {
 		} catch (e) {
 			out = classifyThrown(e)
 		}
+		if (out.kind !== "refused") this.perhapsOut.add(tx.hash)
+		if (out.kind === "admitted" || out.kind === "known") this.taken(tx)
 		this.note(tx, "send", `attempt ${n}: ${out.kind}${"detail" in out ? ` (${out.detail})` : ""}`)
 		return out
 	}
 
-	/** True when either endpoint knows `tx`, pending or mined. */
-	async known(tx: SentTx): Promise<boolean> {
+	/** True when either endpoint knows `tx`, pending or mined, which then counts as sent. */
+	private async known(tx: SentTx): Promise<boolean> {
 		const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getTransactionByHash", params: [tx.hash] })
 		for (const [endpoint, url] of [
 			["read", this.o.readUrl],
 			["send", this.o.sendUrl],
 		] as const) {
+			let found: string
 			try {
 				const { status, text } = await postJson(url, body, LOOKUP_TIMEOUT_MS)
-				const found = names(status, text, tx.hash)
-				this.note(tx, endpoint, found ? "lookup: found" : "lookup: not found")
-				if (found) return true
+				found = names(status, text, tx.hash) ? "found" : "not found"
 			} catch (e) {
-				this.note(tx, endpoint, `lookup: ${classifyThrown(e).kind}`)
+				found = classifyThrown(e).kind
 			}
+			// Outside the fetch's catch: a journal that throws is not a lookup that failed.
+			if (found === "found") this.taken(tx)
+			this.note(tx, endpoint, `lookup: ${found}`)
+			if (found === "found") return true
 		}
 		return false
 	}
 
-	private admitted(raw: Hex, tx: SentTx, stop?: AbortSignal): Hex {
+	/**
+	 * Counts `tx` as sent once an endpoint took it: it holds its nonce and raises its sender's head count.
+	 * Recorded before the journal takes that answer, which may throw.
+	 */
+	private taken(tx: SentTx): void {
+		this.perhapsOut.add(tx.hash)
 		this.endRepricing(tx, true)
 		this.sent.set(tx.hash, tx)
+	}
+
+	private admitted(raw: Hex, tx: SentTx, stop?: AbortSignal): Hex {
+		this.taken(tx)
 		if (this.watches.has(tx.hash)) return tx.hash
 		// A watch whose journal fails ends unseen rather than rejecting where nobody may await it.
 		this.watches.set(
@@ -386,16 +439,37 @@ export class SendPath {
 			case "known":
 				return this.admitted(raw, tx, stop)
 			case "other-hash":
-				return new SendPathError("other-hash", `the send endpoint answered ${out.got} for ${tx.hash}`, tx)
+				return new SendPathError(
+					"other-hash",
+					`the send endpoint answered ${out.got} for ${tx.hash}`,
+					tx,
+					undefined,
+					undefined,
+					this.mayBeOut(tx),
+				)
 			case "final": {
 				if (await this.known(tx)) return this.admitted(raw, tx, stop)
-				const final = new SendPathError("final", `${tx.hash} (nonce ${tx.nonce}) was refused: ${out.detail}`, tx, out)
+				const final = new SendPathError(
+					"final",
+					`${tx.hash} (nonce ${tx.nonce}) was refused: ${out.detail}`,
+					tx,
+					out,
+					undefined,
+					this.mayBeOut(tx),
+				)
 				this.finals.set(tx.hash, final)
 				return final
 			}
 			case "conflict":
 				if (await this.known(tx)) return this.admitted(raw, tx, stop)
-				return new SendPathError("conflict", `${tx.hash} lost nonce ${tx.nonce} to another transaction`, tx, undefined, out.detail)
+				return new SendPathError(
+					"conflict",
+					`${tx.hash} lost nonce ${tx.nonce} to another transaction`,
+					tx,
+					undefined,
+					out.detail,
+					this.mayBeOut(tx),
+				)
 			default:
 				return undefined
 		}
@@ -414,6 +488,8 @@ export class SendPath {
 			if (why) throw new SendPathError("nonce", `refused: ${tx.hash} would reuse nonce ${tx.nonce}; ${why}`, tx)
 			this.released.delete(key)
 			this.repricing.set(key, tx.hash)
+			// Released again for it, as `resend` is a holder: a final answer it got before is a moment's.
+			this.finals.delete(tx.hash)
 		}
 		if (held === undefined) this.claimed.set(key, tx.hash)
 		this.terms.set(tx.hash, { ...terms, key, raw })
@@ -454,14 +530,16 @@ export class SendPath {
 	}
 
 	/**
-	 * Sends again the bytes of `hash`, which holds its nonce here, under the rules of {@link send}: a
-	 * holder a caller cannot outbid is kept before the endpoints while it waits.
+	 * Sends again the bytes of `hash`, which holds its nonce here, under the rules of {@link send}, a final
+	 * answer they got before included: a holder a caller cannot outbid is kept before the endpoints while it waits.
 	 * @throws SendPathError (`nonce`) when `hash` holds no nonce here; otherwise as {@link send}
 	 */
 	async resend(hash: Hex, stop?: AbortSignal): Promise<Hex> {
 		const h = hash.toLowerCase() as Hex
 		const t = this.terms.get(h)
 		if (!t || this.claimed.get(t.key) !== h) throw new SendPathError("nonce", `refused: ${h} holds no nonce on this send path`)
+		// A final answer is a moment's: funds or a base fee may have changed since. Only `send` keeps answering it.
+		this.finals.delete(h)
 		return this.send(t.raw, stop)
 	}
 
@@ -499,7 +577,8 @@ export class SendPath {
 		const run = this.attempts(raw, tx, stop)
 			.catch((e: unknown) => {
 				this.endRepricing(tx, false)
-				if (e instanceof SendPathError && (e.kind === "budget" || e.kind === "closed") && !e.mayBeOut) this.unclaim(tx)
+				if (e instanceof SendPathError && (e.kind === "budget" || e.kind === "closed" || e.kind === "journal") && !e.mayBeOut)
+					this.unclaim(tx)
 				throw e
 			})
 			.finally(() => this.inflight.delete(tx.hash))
@@ -516,9 +595,9 @@ export class SendPath {
 		this.terms.delete(tx.hash)
 	}
 
-	/** Whether `tx`'s bytes may be out: an attempt of them went unanswered, or they were admitted. */
+	/** Whether `tx`'s bytes may be out: an attempt of them got an answer other than a refusal, or a lookup found them. */
 	private mayBeOut(tx: SentTx): boolean {
-		return this.unanswered.has(tx.hash) || this.sent.has(tx.hash)
+		return this.perhapsOut.has(tx.hash) || this.sent.has(tx.hash)
 	}
 
 	/** Why no further attempt of `tx` may leave: a final answer it got, the path closed, or its sender stopped. */
@@ -546,7 +625,6 @@ export class SendPath {
 			const ended = this.ended(tx, stop)
 			if (ended) throw ended
 			const out = await this.attempt(raw, tx, n, Math.min(this.o.attemptTimeoutMs, Math.max(1, deadline - this.clock.now())), stop)
-			if (out.kind === "ambiguous") this.unanswered.add(tx.hash)
 			const end = await this.settle(raw, tx, out, stop)
 			if (typeof end === "string") return end
 			if (end) throw end
