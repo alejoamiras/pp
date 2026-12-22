@@ -422,7 +422,7 @@ describe("the Send dialog", () => {
 	// `last`: the read after the click held longest, so each row proves that read alone keeps the plan away.
 	test.each([
 		["the wallet declines the second transaction", "decline", "Transaction 2: The wallet declined; nothing was sent.", "record"],
-		["the user stops it before the wallet is asked", "stop", "You stopped it before your wallet was asked.", "notes"],
+		["the user stops it before it is submitted", "stop", "You stopped it before it was submitted.", "notes"],
 	] as const)("after %s, says what went out and offers the rest, filled in and planned again", async (_, how, why, last) => {
 		const stop = how === "stop"
 		let release = () => {}

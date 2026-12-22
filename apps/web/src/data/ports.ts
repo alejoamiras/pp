@@ -589,12 +589,14 @@ export type RecordCheck = { text: string; trust: AspRecordTrust; tipSec: bigint;
 
 /**
  * A record check's outcome: the checked record; text that is no record (`missing`); a record that leaves the label out
- * (`unlisted`); a check that failed without refusing the record (`unchecked`); or the record check's own refusal code,
- * the enclave's for a policy refusal, with the record's signing time, which the page says in its own words.
+ * (`unlisted`), with the Ethereum block it was observed at; a check that failed without refusing the record
+ * (`unchecked`); or the record check's own refusal code, the enclave's for a policy refusal, with the record's signing
+ * time, which the page says in its own words.
  */
 export type RecordResult =
 	| { ok: true; checked: CheckedRecord }
-	| { ok: false; refusal: "missing" | "unlisted" | "unchecked" }
+	| { ok: false; refusal: "missing" | "unchecked" }
+	| { ok: false; refusal: "unlisted"; l1Block: bigint }
 	| { ok: false; refusal: "check"; code: string; signedAt: bigint }
 
 export interface AllowListPort {

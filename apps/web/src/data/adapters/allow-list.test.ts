@@ -562,11 +562,11 @@ describe("the stack's allow list", () => {
 		const list = r.port.check({ record: recordOf(7n), nowSec: 1_500n }, 11n)
 		const record = r.port.checkRecord({ text: served(), trust: TRUST, label: 2n })
 		await vi.waitFor(() => expect(r.w.made[0]?.requests.map((q) => q.kind)).toEqual(["load", "check"]))
-		const reads = r.s.rpc.length
+		expect(r.s.rpc).toEqual([])
 		r.port.cancel()
 		await expect(list).rejects.toMatchObject({ code: "LIST_CANCELLED" })
 		await expect(record).rejects.toMatchObject({ code: "LIST_CANCELLED" })
-		expect([r.s.rpc.length, r.w.made.flatMap((w) => w.requests).some((q) => q.kind === "record")]).toEqual([reads, false])
+		expect([r.s.rpc, r.w.made.flatMap((w) => w.requests).some((q) => q.kind === "record")]).toEqual([[], false])
 	})
 
 	test("a worker that dies between checks has the list loaded into the next one", async () => {

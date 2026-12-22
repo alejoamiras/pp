@@ -97,23 +97,25 @@ const intentOf = (from: AztecAddress, a: Transfer, seed: Fr, record: string): st
 	})
 
 /**
- * A record that leaves `label` out, said with what the posted list answers for it under `view` (none without a view or
- * an answer), and the label as its chip shows it, since a send of several transactions names one label in each.
+ * A record observed at Ethereum block `signedL1Block` that leaves `label` out, said with what the posted list answers
+ * for it under `view` (none without a view or an answer) and that view's block, and the label as its chip shows it,
+ * since a send of several transactions names one label in each.
  */
-const unlisted = async (allowList: ScreenedDeps["allowList"], view: AllowListView | null, label: bigint) =>
-	unlistedBy(
+async function unlisted(allowList: ScreenedDeps["allowList"], view: AllowListView | null, label: bigint, signedL1Block: bigint) {
+	const state =
 		view === null
 			? null
 			: await allowList.check(view, label).then(
 					(c) => c.state,
 					() => null,
-				),
-		shortHex(labelHex(label)),
-	)
+				)
+	const posted = view === null || state === null ? null : { state, l1Block: view.record.l1Block }
+	return unlistedBy(signedL1Block, posted, shortHex(labelHex(label)))
+}
 
-/** As `unlisted`, under the posted list as it reads now. */
-const unlistedNow = async (allowList: ScreenedDeps["allowList"], label: bigint) =>
-	unlisted(allowList, await allowList.current().catch(() => null), label)
+/** As `unlisted` for the checked record, under the posted list as it reads now. */
+const unlistedNow = async (allowList: ScreenedDeps["allowList"], label: bigint, record: CheckedRecord) =>
+	unlisted(allowList, await allowList.current().catch(() => null), label, record.liveness.record.l1Block)
 
 /**
  * The bot's latest record, as served, once the page's own checks take it for `label` at the tip, off the main thread
@@ -124,11 +126,8 @@ const unlistedNow = async (allowList: ScreenedDeps["allowList"], label: bigint) 
 async function recordFor(d: ScreenedDeps, trust: AspRecordTrust, label: bigint, fetchFn: typeof fetch) {
 	const text = await latestRecordText(d.botUrl, { fetch: fetchFn, timer: d.timer, limits: RECORD_LIMITS })
 	const { view, result } = await d.allowList.checkRecord({ text, trust, label })
-	try {
-		return { text, checked: recordOutcome(result, trust, view.nowSec) }
-	} catch (err) {
-		throw codeOf(err) === "ASP_LABEL_UNLISTED" ? await unlisted(d.allowList, view, label) : err
-	}
+	if (!result.ok && result.refusal === "unlisted") throw await unlisted(d.allowList, view, label, result.l1Block)
+	return { text, checked: recordOutcome(result, trust, view.nowSec) }
 }
 
 /**
@@ -138,7 +137,7 @@ async function recordFor(d: ScreenedDeps, trust: AspRecordTrust, label: bigint, 
  */
 async function walletRefusal(err: unknown, d: ScreenedDeps, record: CheckedRecord, trust: AspRecordTrust, label: bigint) {
 	const code = codeOf(err)
-	if (code === "ASP_LABEL_UNLISTED") return unlistedNow(d.allowList, label)
+	if (code === "ASP_LABEL_UNLISTED") return unlistedNow(d.allowList, label, record)
 	if (code !== "ASP_RECORD_STALE") return err
 	const view = await d.allowList.current().catch(() => null)
 	const { signedAt } = record.liveness
@@ -162,7 +161,7 @@ async function enclaveRefusal(
 	label: bigint,
 ) {
 	if (!(err instanceof PolicySignerRefused) || !err.code.startsWith("S1_ASP_")) return err
-	if (LABEL_LEFT_OUT.has(err.code)) return unlistedNow(d.allowList, label)
+	if (LABEL_LEFT_OUT.has(err.code)) return unlistedNow(d.allowList, label, record)
 	return checkRefusal(err.code, record.liveness.signedAt, trust, anchorSec) ?? err
 }
 
@@ -235,9 +234,11 @@ export function screenedS1(d: ScreenedDeps & { sealer: Pick<EnclaveSealer, "encl
 	async function prepared(from: AztecAddress, a: Transfer, epoch: number, attempt: SpendAttempt): Promise<ExecutionPayload> {
 		const { tee, link, trust } = await admitted(d, enclave, from, a, epoch)
 		const { text, checked } = await recordFor(d, trust, a.label, fetchFn)
-		// The record's read can be long: an intent dropped meanwhile asks the wallet nothing, its registrations included.
+		// The record's read can be long: an intent dropped meanwhile asks the wallet nothing, its registrations included,
+		// and one dropped during them is not asked for its notes.
 		attempt.check()
 		await registered(d, epoch)
+		attempt.check()
 		// Read after the record's wait, so notes spent meanwhile (from another tab) refuse here, not in the wallet.
 		assertSpendable(await d.notes(from, a.label), a.amount)
 		// No await between this and the wallet's seal, so an attempt `forget` ended meanwhile asks the wallet nothing.

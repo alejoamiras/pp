@@ -107,12 +107,15 @@ export function recordOutcome(r: RecordResult, trust: AspRecordTrust, atSec: big
 }
 
 /**
- * A record that leaves the label out, said with what the posted allow list answers for the label: not on it either,
- * already on it (the record is older than the post), or no answer (`null`, or a view the post has moved past). `label`
+ * A record observed at Ethereum block `signedL1Block` that leaves the label out, said with what the posted allow list
+ * answers for the label and the block its record was observed at: on it, from an observation after the signed one, is
+ * a record behind the post; not on it, or on it from an observation no later, is a label left out, since the bot signs
+ * a removal before the registry posts it; no answer (`null`, or a view the post has moved past) says neither. `label`
  * names it in the sentence.
  */
-export function unlistedBy(posted: LabelState | null, label?: string): AspRecordRefused {
+export function unlistedBy(signedL1Block: bigint, posted: { state: LabelState; l1Block: bigint } | null, label?: string): AspRecordRefused {
 	const facts = label === undefined ? undefined : { label }
-	if (posted === "ABSENT") return new AspRecordRefused("ASP_LABEL_UNLISTED", facts)
-	return new AspRecordRefused(posted === "ACTIVE" ? "ASP_LABEL_BEHIND" : "ASP_LABEL_UNCHECKED", facts)
+	if (posted === null || posted.state === "STALE_ROOT") return new AspRecordRefused("ASP_LABEL_UNCHECKED", facts)
+	const behind = posted.state === "ACTIVE" && signedL1Block < posted.l1Block
+	return new AspRecordRefused(behind ? "ASP_LABEL_BEHIND" : "ASP_LABEL_UNLISTED", facts)
 }

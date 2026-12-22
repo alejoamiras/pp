@@ -15,7 +15,7 @@ import { type LabelState, pathFor } from "@pp/label-paths"
 import type { Hex } from "viem"
 import { describe, expect, test, vi } from "vitest"
 import { A20, A32, MANIFEST } from "../../build/fixtures/stack-manifest"
-import { ASP_KEY, BINDING, OTHER_KEY, SIGNED_AT, served, signedBeforeTip, TIP, TRUST, WINDOW } from "../../test-utils/asp-record"
+import { ASP_KEY, BINDING, OTHER_KEY, RECORD, SIGNED_AT, served, signedBeforeTip, TIP, TRUST, WINDOW } from "../../test-utils/asp-record"
 import { virtualTimer } from "../../test-utils/timer"
 import { type CapabilityTargets, stageManifest } from "../capabilities"
 import { AllowListError, codeOf, NothingSent } from "../errors"
@@ -109,7 +109,11 @@ type RigOptions = {
 	tips?: readonly (bigint | null)[]
 	/** The posted list's answer for the label. */
 	posted?: () => Promise<LabelState>
+	/** The posted record's Ethereum block; one past the served record's by default, so the served one is older. */
+	postedL1Block?: bigint
 	seal?: (intent: string) => Promise<unknown>
+	/** Runs as the wallet registers a contract. */
+	register?: () => void
 	anchorHash?: Hex
 	/** The anchor's time: the enclave's own record checks read the record's age there. */
 	anchorSec?: bigint
@@ -141,7 +145,7 @@ function rig(o: RigOptions = {}) {
 	})
 	if (!sealer) throw new Error("a manifest naming the signer gives a sealer")
 	const wallet = {
-		registerContract: log("register", async () => {}),
+		registerContract: log("register", async () => o.register?.()),
 		sealSpendRequest: vi.fn(
 			log("seal", async (intent: string, _tee: string) =>
 				SealSpendResultSchema.parseAsync(JSON.parse(jsonStringify(await (o.seal ?? honest)(intent)))),
@@ -154,7 +158,7 @@ function rig(o: RigOptions = {}) {
 	const tip = async (): Promise<AllowListView> => {
 		const nowSec = tips.length > 1 ? tips.shift() : tips[0]
 		if (nowSec === null || nowSec === undefined) throw new Error("the node did not answer")
-		return { record: {} as never, nowSec }
+		return { record: { l1Block: o.postedL1Block ?? RECORD.l1Block + 1n } as never, nowSec }
 	}
 	const current = log("tip", tip)
 	const seams: ScreenedSeams = {
@@ -302,17 +306,21 @@ describe("the page's private send through the wallet's seal", () => {
 		expect(await outcome(rig({ seal: another }).run())).toBe("SPEND_MISMATCH")
 	})
 
-	// Fails if a label the record leaves out reads as one sentence whatever the posted list says, or if the wallet is
-	// asked to build a send the page knows the enclave refuses.
+	// Fails if a label the record leaves out reads as one sentence whatever the posted list says and whichever record is
+	// newer, or if the wallet is asked to build a send the page knows the enclave refuses.
 	test.each([
 		["not on the posted list either", async () => "ABSENT" as const, "ASP_LABEL_UNLISTED"],
-		["already on the posted list", async () => "ACTIVE" as const, "ASP_LABEL_BEHIND"],
+		["already on a posted list newer than the record", async () => "ACTIVE" as const, "ASP_LABEL_BEHIND"],
+		["still on a posted list no newer than the record", async () => "ACTIVE" as const, "ASP_LABEL_UNLISTED", RECORD.l1Block],
 		["with no answer from the posted list", () => Promise.reject(new Error("offline")), "ASP_LABEL_UNCHECKED"],
-	] as [string, () => Promise<LabelState>, string][])("a label the record leaves out, %s: %s", async (_, posted, code) => {
-		const r = rig({ posted })
-		expect(await outcome(r.run({ ...SEND, label: 9n }))).toBe(code)
-		expect(r.events).toEqual([...STEPS.slice(0, 6), "posted"])
-	})
+	] as [string, () => Promise<LabelState>, string, bigint?][])(
+		"a label the record leaves out, %s: %s",
+		async (_, posted, code, postedL1Block) => {
+			const r = rig({ posted, ...(postedL1Block === undefined ? {} : { postedL1Block }) })
+			expect(await outcome(r.run({ ...SEND, label: 9n }))).toBe(code)
+			expect(r.events).toEqual([...STEPS.slice(0, 6), "posted"])
+		},
+	)
 
 	// Fails if a refusal of the record by the wallet or by the enclave loses what the page's sentence says: the record's
 	// age where it was checked and the oldest one taken, the posted list's answer for a label, or the enclave's limit for
@@ -347,6 +355,11 @@ describe("the page's private send through the wallet's seal", () => {
 			"the enclave's label not a member, on the posted list",
 			{ posted: async () => "ACTIVE", sign: refusing("S1_ASP_NOT_MEMBER") },
 			{ code: "ASP_LABEL_BEHIND", label: "0x0000…0002" },
+		],
+		[
+			"the enclave's label not a member, still on a posted list older than the record",
+			{ posted: async () => "ACTIVE", postedL1Block: RECORD.l1Block - 1n, sign: refusing("S1_ASP_NOT_MEMBER") },
+			{ code: "ASP_LABEL_UNLISTED", label: "0x0000…0002" },
 		],
 		[
 			"the enclave's labels refused, not on the posted list",
@@ -395,6 +408,7 @@ describe("the page's private send through the wallet's seal", () => {
 	// it: either would spend the user's consent, or one of the enclave's few signatures for these notes, on a dropped send.
 	test.each([
 		["before the seal", "record", 0, STEPS.slice(0, 6)],
+		["during the registrations, before the notes", "register", 0, STEPS.slice(0, 9)],
 		["during the seal, before the signing", "seal", 1, STEPS.slice(0, 12)],
 	])("an attempt the page ends %s asks nothing more", async (_, at, seals, steps) => {
 		let live = true
@@ -403,6 +417,9 @@ describe("the page's private send through the wallet's seal", () => {
 			record: () => {
 				if (at === "record") live = false
 				return new Response(served())
+			},
+			register: () => {
+				if (at === "register") live = false
 			},
 			seal: async (intent) => {
 				if (at === "seal") live = false

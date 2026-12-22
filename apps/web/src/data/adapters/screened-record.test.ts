@@ -56,11 +56,30 @@ describe("the ASP record a private send checks first", () => {
 		expect(refusalOf(() => checkedRecord(text(), TRUST, TIP, 2n))).toEqual(refusal)
 	})
 
-	test("refuses a label the record leaves out, and the posted list says which sentence is true", () => {
+	// Fails if a record signed after a removal the registry has not posted yet reads as one the posted list is ahead of:
+	// "try again" would not help, since the next record leaves the label out too.
+	test("refuses a label the record leaves out, and the posted list and both records' Ethereum blocks say which sentence is true", () => {
+		expect(checkRecord({ text: served(), trust: TRUST, tipSec: TIP, label: 9n })).toEqual({
+			ok: false,
+			refusal: "unlisted",
+			l1Block: RECORD.l1Block,
+		})
 		expect(refusalOf(() => checkedRecord(served(), TRUST, TIP, 9n))).toEqual({ code: "ASP_LABEL_UNLISTED" })
-		expect([unlistedBy("ABSENT"), unlistedBy("ACTIVE"), unlistedBy("STALE_ROOT"), unlistedBy(null)].map(codeOf)).toEqual([
+		const at = RECORD.l1Block
+		expect(
+			[
+				unlistedBy(at, { state: "ABSENT", l1Block: at + 1n }),
+				unlistedBy(at, { state: "ACTIVE", l1Block: at + 1n }),
+				unlistedBy(at, { state: "ACTIVE", l1Block: at }),
+				unlistedBy(at + 1n, { state: "ACTIVE", l1Block: at }),
+				unlistedBy(at, { state: "STALE_ROOT", l1Block: at + 1n }),
+				unlistedBy(at, null),
+			].map(codeOf),
+		).toEqual([
 			"ASP_LABEL_UNLISTED",
 			"ASP_LABEL_BEHIND",
+			"ASP_LABEL_UNLISTED",
+			"ASP_LABEL_UNLISTED",
 			"ASP_LABEL_UNCHECKED",
 			"ASP_LABEL_UNCHECKED",
 		])
@@ -74,6 +93,16 @@ describe("the ASP record a private send checks first", () => {
 			"The signed allow list the server sent is 25 min old, and a private send takes one up to 15 min old. Nothing was sent. A new one is signed about every 5 minutes; try again then.",
 		)
 		expect(aspRecordMessageOf("ASP_LABEL_BEHIND", { label: "0x0000…0009" })).toContain("does not include label 0x0000…0009 yet")
+	})
+
+	// Fails if a record with a good signature and lists that are not its own reads as signed for another bridge: one
+	// sentence covers a wrong key, binding, window or lists.
+	test("says a record that does not check out in words true of each cause", () => {
+		const outcome = beforeHandoffOutcome(refused(() => checkedRecord(served({ pool: [1n, 2n].map(aspLeaf) }), TRUST, TIP, 2n)))
+		if (outcome.ok) throw new Error("lists that are not the record's were taken")
+		expect(failureMessageOf(outcome.code, PAGE, outcome.facts)).toBe(
+			"The signed allow list the server sent does not check out against this bridge's key and lists, so it was not used. Nothing was sent. Report this to the bridge's operators.",
+		)
 	})
 })
 
