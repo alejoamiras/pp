@@ -81,11 +81,12 @@ describe("the canary's report", () => {
 })
 
 describe("exit classes", () => {
-	it("maps a pass to 0, a refusal to 2, an epoch-proof time-out to 3 and every other failure to 1", () => {
+	it("maps a pass to 0, a refusal to 2, an epoch-proof time-out to 3, a --settle with every burn paid before to 4 and every other failure to 1", () => {
 		const cases: [unknown, string, number, string | undefined][] = [
 			[undefined, "PASS", 0, undefined],
 			[new GuardError("argv", "bad"), "REFUSED", 2, "argv"],
 			[new CanaryError("EPOCH_PROOF_TIMEOUT", "EPOCH_PROOF_TIMEOUT", "late"), "EPOCH_PROOF_TIMEOUT", 3, "EPOCH_PROOF_TIMEOUT"],
+			[new CanaryError("PAID_BEFORE", "PAID_BEFORE", "x"), "PAID_BEFORE", 4, "PAID_BEFORE"],
 			[new BridgeClientError("FEE_PATH_FAILED"), "FAILED", 1, "FEE_PATH_FAILED"],
 			[new TypeError("library text"), "FAILED", 1, "TypeError"],
 			[Object.assign(new Error("x"), { name: "0xdeadbeef: Leak" }), "FAILED", 1, "Error"],

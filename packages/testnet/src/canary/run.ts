@@ -212,7 +212,7 @@ const ownerBalance = (c: CanaryContext) =>
 	c.l1.readContract({ address: c.d.pool.asset, abi: erc20Abi, functionName: "balanceOf", args: [c.payee] })
 
 /** The burns against the bridge, then the tickets, the epoch proof and the settles, then the owner's balance delta. */
-async function exitAll(c: CanaryContext, h: Holder, bridged: bigint): Promise<void> {
+export async function exitAll(c: CanaryContext, h: Holder, bridged: bigint): Promise<void> {
 	const burned = total(c.burns.map((b) => b.amount ?? 0n))
 	// Hardening: the holder is fresh and its two burns spend its one note to zero, so they carry exactly what was
 	// bridged and nothing is public; anything else is value left behind. Checked before the settles, so it holds even
@@ -221,7 +221,8 @@ async function exitAll(c: CanaryContext, h: Holder, bridged: bigint): Promise<vo
 	if (problem) throw new CanaryError("FAILED", problem.code, problem.detail)
 	// Read before any ticket can be settled: none is until its epoch is proven.
 	const before = await ownerBalance(c)
-	await epochThenSettle(c, await burnTickets(c))
+	// This run's own S1s came from the enclave behind --signer; `--settle` may meet an older run's from another.
+	await epochThenSettle(c, await burnTickets(c), c.target.cosigner)
 	const delta = (await ownerBalance(c)) - before
 	c.report.set("balanceDelta", delta)
 	if (delta !== burned) throw new CanaryError("FAILED", "BALANCE_DELTA", `the owner received ${delta}, the burns carried ${burned}`)

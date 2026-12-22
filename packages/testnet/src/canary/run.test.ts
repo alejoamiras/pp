@@ -18,6 +18,8 @@ const m = vi.hoisted(() => ({
 	generateKey: vi.fn(),
 	watchLists: vi.fn(),
 	prepareBridgeSpend: vi.fn(),
+	burnTickets: vi.fn(),
+	epochThenSettle: vi.fn(),
 }))
 vi.mock("@pp/bridge-core", async (actual) => ({
 	...(await actual<typeof import("@pp/bridge-core")>()),
@@ -35,14 +37,16 @@ vi.mock("../keyfile", async (actual) => ({ ...(await actual<typeof import("../ke
 vi.mock("../manifest", async (actual) => ({ ...(await actual<typeof import("../manifest")>()), toStackManifest: () => ({}) }))
 vi.mock("@pp/pool-client/testing", () => ({ circuitsDir: () => "/no-circuits" }))
 vi.mock("../token", async (actual) => ({ ...(await actual<typeof import("../token")>()), tokenView: () => ({}) }))
+vi.mock("./settle", () => ({ burnTickets: m.burnTickets, epochThenSettle: m.epochThenSettle }))
 
-const { runCanary } = await import("./run")
+const { exitAll, runCanary } = await import("./run")
 
 const h = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex
 const OWNER_KEY = `0x${"11".repeat(32)}` as Hex
 const SECRET = `0x${"22".repeat(32)}` as Hex
 const PAYEE = privateKeyToAccount(OWNER_KEY).address
 const ASSET: Address = `0x${"ab".repeat(20)}`
+const SIGNER: Address = `0x${"5e".repeat(20)}`
 
 /** The attach step's context: a fresh account that fails, so a run that gets past the watch stops there. */
 function context(stop: () => Promise<void>) {
@@ -170,5 +174,45 @@ describe("the canary's attach and account steps", () => {
 		} as never)
 		await expect(run).rejects.toMatchObject({ errorClass: "DEADLINE" })
 		expect([preflight.mock.calls.length, deposit.mock.calls.length]).toEqual([1, 0])
+	})
+})
+
+describe("the run's accounting", () => {
+	/** Two burns of 1 and 9 from a holder bridged `bridged`, with `publicLeft` public, whose settles credit the owner `credit`. */
+	async function exits(o: { bridged?: bigint; publicLeft?: bigint; credit?: bigint }) {
+		let balance = 100n
+		m.burnTickets.mockResolvedValue([])
+		m.epochThenSettle.mockImplementation(async () => {
+			balance += o.credit ?? 10n
+		})
+		const set = vi.fn()
+		const c = {
+			burns: [{ amount: 1n }, { amount: 9n }],
+			payee: PAYEE,
+			target: { cosigner: SIGNER },
+			d: { pool: { asset: ASSET } },
+			l1: { readContract: async () => balance },
+			report: { set },
+		}
+		const holder = { token: { publicBalance: async () => o.publicLeft ?? 0n } }
+		await exitAll(c as never, holder as never, o.bridged ?? 10n)
+		return { set, settled: m.epochThenSettle.mock.calls.map((call) => call[2]) }
+	}
+
+	it("passes when the burns carry what was bridged, nothing is public and the owner gains the burns' total", async () => {
+		m.epochThenSettle.mockClear()
+		const { set, settled } = await exits({})
+		// Each settled burn's S1 is held to the --signer's key.
+		expect([set.mock.calls, settled]).toEqual([[["balanceDelta", 10n]], [SIGNER]])
+	})
+
+	it.each([
+		["the owner gains less than the burns carried", { credit: 0n }, "BALANCE_DELTA"],
+		["the burns carry less than was bridged, before any settle", { bridged: 11n }, "BURNS_INCOMPLETE"],
+		["a public balance is left, before any settle", { publicLeft: 1n }, "PUBLIC_LEFT"],
+	])("fails when %s", async (_, o, errorClass) => {
+		m.epochThenSettle.mockClear()
+		await expect(exits(o)).rejects.toMatchObject({ errorClass })
+		if (errorClass !== "BALANCE_DELTA") expect(m.epochThenSettle).not.toHaveBeenCalled()
 	})
 })

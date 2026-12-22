@@ -15,6 +15,7 @@ import {
 	nextPoll,
 	type Observation,
 	paysTicket,
+	settleEach,
 	ticketsOf,
 	waitEpochProof,
 } from "./exits"
@@ -187,6 +188,14 @@ describe("burns and their tickets", () => {
 		// An exit's settle carries label 0.
 		expect(paysTicket([log({ amount: 1n, label: 0n })], portal, exitTicket(1))).toBe(true)
 		expect(paysTicket([log({ amount: 1n })], portal, exitTicket(1))).toBe(false)
+	})
+
+	it("fails SETTLED_EVENT on a settling transaction with no ExitSettled for the ticket, before the after-settle checks", async () => {
+		const handed: Hex[] = []
+		const io = { settle: async () => h(0xe1), receipt: async () => ({ logs: [] }) as never }
+		const run = settleEach(io, a(0x99), [ticket(1)], async (_, tx) => void handed.push(tx))
+		await expect(run).rejects.toMatchObject({ errorClass: "SETTLED_EVENT" })
+		expect(handed).toEqual([])
 	})
 })
 

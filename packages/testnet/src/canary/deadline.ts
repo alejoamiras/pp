@@ -1,13 +1,19 @@
 /**
  * `--until`: the time, in ms since the epoch, by which the canary must be done, for a host that stops then. Without it
- * every wait keeps its own budget. Times on Sepolia are the generation-7 canary reports'.
+ * every wait keeps its own budget. Times on Sepolia are the generation-7 canary reports', from before exits were co-signed.
  */
 import { GuardError } from "../guards"
 import { CanaryError } from "../report"
 
-/** What the settles need once an Outbox root covers the burns: two co-signed settles took up to 91 s on Sepolia. */
+/**
+ * What the settles need once an Outbox root covers the burns. Four settles without a co-signature took up to 91 s on
+ * Sepolia and a co-signed pair 8.4 s on the local stack; no co-signed settle is measured on Sepolia.
+ */
 export const SETTLE_RESERVE_MS = 5 * 60_000
-/** What one burn needs from its proof to its checkpoint: up to about 2.5 min on Sepolia. */
+/**
+ * What one burn needs from its proof to its checkpoint: an allowance of about 2.5 min on Sepolia, not a measurement (the
+ * reports hold no proving time, and at most 67 s of inclusion and checkpoint for a burn).
+ */
 export const BURN_MS = 5 * 60_000
 /** From the bridge's send to its claim: L1 finality (up to 17 min on Sepolia), then claimable, deploy and the claim. */
 export const BRIDGE_TO_BURNS_MS = 25 * 60_000

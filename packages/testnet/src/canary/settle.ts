@@ -3,7 +3,7 @@ import { type ExitTicket, PROCESSOR_PORTAL_ABI, PUBLIC_CHAIN_TIMING, ticketExitI
 import { s1In } from "@pp/bridge-core/settle-request"
 import { receiptFor } from "@pp/bridge-core/tx-effect"
 import { s1Signer } from "@pp/bridge-core/validity-request"
-import { type Address, erc20Abi, type Hex } from "viem"
+import { type Address, erc20Abi, type Hex, isAddressEqual } from "viem"
 import { report } from "../cli/common"
 import { CanaryError } from "../report"
 import type { ExitContext } from "./context"
@@ -63,19 +63,25 @@ export const ownerBalance = (c: Pick<ExitContext, "l1" | "d" | "payee">) =>
 	c.l1.readContract({ address: c.d.pool.asset, abi: erc20Abi, functionName: "balanceOf", args: [c.payee] })
 
 /**
- * Names the burns `tickets` cover and the enclave key each one's S1 recovers, then waits for an Outbox root to cover
+ * Names the burns `tickets` cover and the enclave key each one's S1 recovers, which must be `s1From` when given, then waits for an Outbox root to cover
  * every ticket at L1's finalized block, within one shared budget or up to `--until` less the settles' reserve, then
  * settles each with the enclave's co-signature.
  * Each settle's checks (`checkingSender` before the send, `checkAfterSettle` after it) must all have run; each settled
  * burn enters the report, with what they saw, as it settles. At least one settle's replay must be refused as a second
  * payment, not only stopped by the paid-out reserve.
- * @throws CanaryError `SETTLED_UNCHECKED` for a ticket settled by a transaction no checked send of this run returned;
+ * @throws CanaryError `S1_SIGNER` before any wait when a burn's S1 recovers another key than `s1From`;
+ *   `SETTLED_UNCHECKED` for a ticket settled by a transaction no checked send of this run returned;
  *   `COSIGN_CHECK` when no settle's replay was refused as a second payment
  */
-export async function epochThenSettle(c: ExitContext, tickets: readonly ExitTicket[]): Promise<void> {
+export async function epochThenSettle(c: ExitContext, tickets: readonly ExitTicket[], s1From?: Address): Promise<void> {
 	report("tickets", { burns: tickets.map((t) => t.l2TxHash).join(" ") })
 	const s1Signers = new Map<string, Address>()
-	for (const t of tickets) s1Signers.set(t.l2TxHash.toLowerCase(), await s1SignerOf(c, t))
+	for (const t of tickets) {
+		const s1 = await s1SignerOf(c, t)
+		if (s1From && !isAddressEqual(s1, s1From))
+			throw new CanaryError("FAILED", "S1_SIGNER", `L2 tx ${t.l2TxHash}'s S1 was signed by ${s1}, not by --signer's ${s1From}`)
+		s1Signers.set(t.l2TxHash.toLowerCase(), s1)
+	}
 	await c.report.step("epochProof", async () => {
 		const t0 = performance.now()
 		const deadline = epochProofDeadline(c.until, c.epochProofBudgetMs)

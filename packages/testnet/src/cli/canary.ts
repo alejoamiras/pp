@@ -2,14 +2,17 @@
 // canary <deployment file> --signer 127.0.0.1:<port> [--until <unix s>] --settle <l2TxHash>... [--rehearse <manifest>]
 // Only on a generation whose portal takes exits co-signed by an enclave registry; any other is refused. `--signer` is
 // the enclave's loopback forward. The first form runs the canary with the owner's and the sender's keys: bridge,
-// deploy, a claim, a screened private exit of one unit and a ragequit of the rest, each carrying the enclave's S1, and
-// the co-signed settle of both burns. The second settles the listed burns' tickets to the canary owner with the
-// sender's key alone; its signer may be another registered boot than the one that signed the burns. `--until` caps
+// deploy, a claim, a screened private exit of one unit and a ragequit of the rest, each carrying the enclave's S1,
+// which must recover `--signer`'s key, and the co-signed settle of both burns. The second settles the listed burns'
+// tickets to the canary owner with the sender's key alone; its signer may be another registered boot than the one that
+// signed the burns. `--until` caps
 // every wait at the time left, extends the epoch-proof wait to it less the settles' reserve, refuses a start with too
 // little left and sends no bridge or screened exit too late for both burns. Exits 0 on a pass, 1 on a failure, 2 on a
 // refusal, 3 when no epoch proof covered a burn within 75 min (or by `--until`), 4 when `--settle` found every listed
-// burn with a ticket paid before it ran; exits 1 and 3 list every unsettled burn hash. Once the file loads, each writes
-// `report.json` to its run directory on every outcome, an interrupt included.
+// burn with a ticket paid before it ran. Exit 0 means each payout was in a canonical block when read, not a final one.
+// Every non-zero exit lists the burns this command did not settle and check, one the portal paid whose after-settle
+// checks then failed included. Once the file loads, each writes `report.json` to its run directory on every outcome, an
+// interrupt included.
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import { BridgeClientError } from "@pp/bridge-core"
 import { type Hex, isAddressEqual, type PublicClient } from "viem"

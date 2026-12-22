@@ -7,7 +7,7 @@ import { scratchHome } from "../test-support"
 import { type ExitContext, unsettledOf } from "./context"
 import type { CosignSeen } from "./cosign-checks"
 import { SETTLE_RESERVE_MS } from "./deadline"
-import { settleListed } from "./settle"
+import { epochThenSettle, settleListed } from "./settle"
 
 const S1_SIGNER: Address = `0x${"51".repeat(20)}`
 /** Node faults the next effect reads throw before one answers. */
@@ -122,9 +122,11 @@ function chain(o: { credit?: (t: ExitTicket) => bigint; raced?: Hex[]; stolen?: 
 		sends: () => sends,
 		order,
 		/** One `--settle` of `listed`, as the CLI builds it; resolves to its error class, or PASS. */
+		/** As a run settles its burns, holding each S1 to `s1From`, when that is given. */
 		settle: async (
 			listed: Hex[],
 			until?: number,
+			s1From?: Address,
 		): Promise<{
 			outcome: string
 			exitClass?: string
@@ -160,7 +162,14 @@ function chain(o: { credit?: (t: ExitTicket) => bigint; raced?: Hex[]; stolen?: 
 				until,
 				log: () => {},
 			} as unknown as ExitContext
-			const failure = await settleListed(c).then(
+			const run = s1From
+				? epochThenSettle(
+						c,
+						tickets.filter((t) => listed.includes(t.l2TxHash)),
+						s1From,
+					)
+				: settleListed(c)
+			const failure = await run.then(
 				() => undefined,
 				(e: { errorClass?: string; exitClass?: string; message?: string }) => e,
 			)
@@ -278,6 +287,20 @@ describe("canary --settle", () => {
 		ch.tickets.push(exitTicket(1))
 		effectFaults.left = 1
 		expect((await ch.settle([h(1)])).outcome).toBe("PASS")
+	})
+
+	it("in a run, fails S1_SIGNER before any settle when a burn's S1 recovers another key than --signer's", async () => {
+		printed()
+		const ch = chain()
+		ch.tickets.push(exitTicket(1))
+		expect((await ch.settle([h(1)], undefined, S1_SIGNER)).outcome).toBe("PASS")
+		ch.tickets.push(exitTicket(2))
+		const other = await ch.settle([h(2)], undefined, `0x${"52".repeat(20)}`)
+		expect([other.outcome, other.message, ch.sends()]).toEqual([
+			"S1_SIGNER",
+			`S1_SIGNER: L2 tx ${h(2)}'s S1 was signed by ${S1_SIGNER}, not by --signer's 0x${"52".repeat(20)}`,
+			1,
+		])
 	})
 
 	it("settles the smallest burn first, and fails COSIGN_CHECK when no settle's replay was refused as a second payment", async () => {

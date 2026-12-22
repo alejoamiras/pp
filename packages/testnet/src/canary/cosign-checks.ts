@@ -15,7 +15,7 @@ import { computeL2ToL1MessageHash } from "@aztec-labs/stdlib/hash"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
-import { type Cosign, type ExitTicket, PROCESSOR_PORTAL_ABI, ticketExitId } from "@pp/bridge-core"
+import { type Cosign, type ExitTicket, PROCESSOR_PORTAL_ABI } from "@pp/bridge-core"
 import { cosignExitDigestV2, exitContentV1, ragequitContentV1 } from "@pp/bridge-spec"
 import {
 	type Address,
@@ -165,7 +165,6 @@ export async function checkAfterSettle(
 	seen: CosignSeen,
 	receipt: TransactionReceipt,
 ): Promise<{ replay: string; replayNote?: string }> {
-	if (seen.exitId.toLowerCase() !== ticketExitId(ticket).toLowerCase()) fail(`the settle's exit id is not ${ticket.l2TxHash}'s`)
 	const settled = parseEventLogs({ abi: PROCESSOR_PORTAL_ABI, eventName: "ExitSettled", logs: receipt.logs }).filter(
 		(l) => isAddressEqual(l.address, t.portal) && l.args.exitId.toLowerCase() === seen.exitId.toLowerCase(),
 	)

@@ -189,13 +189,13 @@ const TRANSFER = parseAbi(["event Transfer(address indexed from, address indexed
 const TICKET: ExitTicket = { kind: "ragequit", token: w(9), payee: PAYEE, amount: 50n, label: 11n, l2TxHash: w(0x55), messageIndexInTx: 0 }
 const BLOCK = w(0xb1)
 
-const settled = (o: { exitId?: Hex; amount?: bigint } = {}): Log =>
+const settled = (o: { exitId?: Hex; amount?: bigint; payee?: Address } = {}): Log =>
 	({
 		address: t.portal,
 		topics: encodeEventTopics({
 			abi: PROCESSOR_PORTAL_ABI,
 			eventName: "ExitSettled",
-			args: { payee: PAYEE, label: 11n, exitId: o.exitId ?? ticketExitId(TICKET) },
+			args: { payee: o.payee ?? PAYEE, label: 11n, exitId: o.exitId ?? ticketExitId(TICKET) },
 		}),
 		data: encodeAbiParameters([{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }], [o.amount ?? 50n, 3n, 4n]),
 	}) as unknown as Log
@@ -277,6 +277,8 @@ describe("the checks after a co-signed settle", () => {
 	it.each<[string, Parameters<typeof after>[0], Log[], RegExp]>([
 		["no ExitSettled for the exit", {}, [settled({ exitId: w(0x66) }), transfer()], /no single ExitSettled paying 50/],
 		["an ExitSettled of another amount", {}, [settled({ amount: 49n }), transfer()], /no single ExitSettled paying 50/],
+		["an ExitSettled to another payee", {}, [settled({ payee: STRANGER }), transfer()], /no single ExitSettled paying 50/],
+		["a transfer of another amount", {}, [settled(), transfer({ value: 49n })], /no single transfer of 50 from the portal/],
 		["a transfer to another address", {}, [settled(), transfer({ to: STRANGER })], /no single transfer of 50 from the portal/],
 		["two transfers", {}, [settled(), transfer(), transfer()], /no single transfer of 50 from the portal/],
 		["exitPaid false at the settle's block", { paid: false }, [settled(), transfer()], /is false at the settle's block/],
