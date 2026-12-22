@@ -13,6 +13,7 @@ import { DISCOVERY_PIN_SENTINEL } from "../src/data/adapters/discovery-pin.ts"
 import { EXIT_COSIGNER_SENTINEL } from "../src/data/adapters/exit-cosigner.ts"
 import { POLICY_COSIGNER_SENTINEL } from "../src/data/adapters/exit-cosigner.policy.ts"
 import { RAGEQUIT_S1_SENTINEL } from "../src/data/adapters/ragequit-s1.ts"
+import { SCREENED_S1_SENTINEL } from "../src/data/adapters/screened-s1.ts"
 
 /** The local stack, the same manifest naming the enclave signer, a remote stack, the testnet file, the fixture world. */
 export type Kind = "local" | "sealing" | "remote" | "testnet" | "fixture"
@@ -44,6 +45,7 @@ export const MARKERS: readonly Marker[] = [
 	{ what: "the enclave signer's policy co-signer", needle: POLICY_COSIGNER_SENTINEL, in: SEALING },
 	{ what: "the claims S1's sealing", needle: CLAIM_S1_SENTINEL, in: SEALING },
 	{ what: "the ragequit's sealing", needle: RAGEQUIT_S1_SENTINEL, in: SEALING },
+	{ what: "the private send's sealing", needle: SCREENED_S1_SENTINEL, in: SEALING },
 	{ what: "the discovery pin's policy", needle: DISCOVERY_PIN_SENTINEL, in: SEALING },
 	{ what: "the test recipient's mark", needle: TEST_RECIPIENT_MARK, in: [] },
 ]

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import type { Address } from "viem"
 import { useApp, usePageMessage } from "../../app/context"
 import { useLabelNotes } from "../../app/queries"
@@ -23,6 +23,7 @@ import {
 	useAction,
 	useAmount,
 	useFactsOf,
+	useHeldIntent,
 	usePayee,
 	useSendClosed,
 	useSpendCap,
@@ -101,7 +102,7 @@ interface Reviewed {
 const reviewed = (payee: Address | null, amount: bigint | null): Reviewed | null => (payee && amount !== null ? { payee, amount } : null)
 
 /** `on` behind the attempt's guard, with the payee joining Exits at the handoff: an exit whose outcome is never read must still be listed. */
-export function listedAt(guard: Guard, on: AztecSendHooks, list: () => void): AztecSendHooks {
+export function listedAt<H extends AztecSendHooks>(guard: Guard, on: H, list: () => void): H {
 	const g = guard(on)
 	return {
 		...g,
@@ -146,15 +147,13 @@ export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 	const act = useAction(account)
 	const exitFacts = useExitFacts()
 	const closed = useSendClosed(account)("ragequit")
-	const { ragequitSeed } = source
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a kept seed belongs to the form it was drawn for.
-	useEffect(() => {
-		ragequitSeed?.forget()
-	}, [ragequitSeed, pick, payee.text])
+	const attempt = useHeldIntent(source.ragequitSeed, `${pick}|${payee.text}`)
 	// A pick a refetch took out of the choices is no pick, so Review never shows a sum the notes no longer make.
 	const amount = pick !== null && choices.some((c) => c.key === pick) ? BigInt(pick) : null
 	const confirm = async (r: Reviewed) => {
 		const { payee: to, amount: value } = r
+		// Taken before anything awaits, so a drop of the intent during the note read below ends this attempt too.
+		const current = attempt()
 		const on = bound(live, account, act)
 		if (!on) return
 		// The note read runs under the send lock, so a second click or a Cancel meanwhile sends nothing more.
@@ -171,7 +170,7 @@ export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 			return aztec.ragequit(
 				account,
 				{ payee: to, label: balance.label, amount: value },
-				listedAt(guard, on, () => addPayee(to)),
+				listedAt(guard, { ...on, live: current }, () => addPayee(to)),
 			)
 		})
 	}

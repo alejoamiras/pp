@@ -356,7 +356,7 @@ describe("the shell", () => {
 			refused: ["Leave to Ethereum (ragequit)", "Withdraw to Ethereum"],
 		},
 		{
-			build: "a pin",
+			build: "a pin, with claims that publish no S1",
 			b: { pin: PIN_POLICY },
 			refused: ["Send privately", "Send from several labels", "Unshield", "Withdraw to Ethereum", "Request a payment"],
 		},

@@ -101,11 +101,7 @@ function rig(notes: bigint[] = [40n], over: Partial<ExitDeps> = {}) {
 		...over,
 	})
 	const ragequit = (amount: bigint) =>
-		exits.ragequit(
-			ME,
-			{ payee: PAYEE, label: LABEL, amount },
-			bindAztecSend(() => ctx, ME),
-		)
+		exits.ragequit(ME, { payee: PAYEE, label: LABEL, amount }, { ...bindAztecSend(() => ctx, ME), live: () => true })
 	return {
 		exits,
 		wallet,

@@ -83,12 +83,12 @@ describe("claims that publish an S1", () => {
 describe("a deployment whose wallet discovery is pinned", () => {
 	// Fails if a pinned build connects without the pin's calls, which the wallet would refuse before any token read, asks
 	// for a send it refuses or leaves out the ragequit it lets through, or if an unpinned build asks for either pin call.
-	test("asks for the token's two pin calls as utilities, the ragequit, and no send it refuses", () => {
+	test("asks for the token's two pin calls as utilities, the ragequit, the one-label send, and no send it refuses", () => {
 		const emit = fn(T.token, "emit_validity")
 		const pinned = stageManifest("2e", { ...T, claimS1: true, pin: PIN_POLICY })
 		const kept = [A[0], emit, fn(T.hub, "ragequit")]
 		const pins = [fn(T.token, "store_discovery_pin"), fn(T.token, "discovery_pin")]
-		const payable = C.filter((s) => s.function !== "open_request")
+		const payable = [B[0], ...C.filter((s) => s.function !== "open_request")]
 		expect(pinned).toEqual(manifest([...kept, PUBLIC, ...payable], [...kept, ...payable], [events], [...publicNoteViews, ...pins]))
 		expect(JSON.stringify(stageManifest("2e", { ...T, claimS1: true }))).not.toMatch(/discovery_pin/)
 	})
@@ -100,7 +100,7 @@ describe("a build that bundles no exit co-signer", () => {
 		expect(stageManifest("2e", { ...T, noExitCosigner: true })).toEqual(manifest([A[0], PUBLIC, ...B, ...C], [A[0], ...B, ...C]))
 		const kept = [A[0], fn(T.token, "emit_validity")]
 		const pins = [fn(T.token, "store_discovery_pin"), fn(T.token, "discovery_pin")]
-		const payable = C.filter((s) => s.function !== "open_request")
+		const payable = [B[0], ...C.filter((s) => s.function !== "open_request")]
 		expect(stageManifest("2e", { ...T, claimS1: true, pin: PIN_POLICY, noExitCosigner: true })).toEqual(
 			manifest([...kept, PUBLIC, ...payable], [...kept, ...payable], [events], [...publicNoteViews, ...pins]),
 		)

@@ -19,6 +19,7 @@ export type AppCode =
 	| ClaimS1Code
 	| SpendCode
 	| CollectCode
+	| AspRecordCode
 	| BuildCode
 	| PinCode
 	| "NOT_GRANTED"
@@ -86,10 +87,10 @@ export type ClaimS1Code =
 	| "SIGNER_UNTRUSTED"
 
 /**
- * Why a ragequit the wallet builds and seals (`sealSpendRequest`) stopped with nothing sent: the wallet's refusal, each
+ * Why a spend the wallet builds and seals (`sealSpendRequest`) stopped with nothing sent: the wallet's refusal, each
  * by its own name but `DEPLOYMENT_MISMATCH`, which the page's own code of that name already says of the page; its
- * missing method or any other failure of the call; the enclave's limit for its notes; or the wallet's refusal of its
- * send, which also sent nothing.
+ * missing method or any other failure of the call; the enclave's limit for a ragequit's notes; or the wallet's refusal
+ * of its send, which also sent nothing.
  */
 export type SpendCode =
 	| Exclude<SpendWalletRefusal, "DEPLOYMENT_MISMATCH">
@@ -107,6 +108,22 @@ export type SpendCode =
  * published no S1; or a part of its settle request is not yet in the archive Ethereum has finalized.
  */
 export type CollectCode = "COLLECT_REFUSED" | "COLLECT_ALL_REFUSED" | "COLLECT_UNSIGNED_EXIT" | "COLLECT_NOT_FINAL"
+
+/**
+ * Why the ASP's signed record could not vouch for a private send, so nothing was sent: none could be read, it is too
+ * old, it does not fit the chain, it did not pass the checks for this bridge (a key, binding or lists not the
+ * bridge's or the record's own, or a window the page's margin fills), or it leaves the label out, which the posted
+ * allow list and both records' Ethereum blocks explain (not on the list, on it only in a post older than the record,
+ * on it in a post the record is behind, or the posted list unreadable).
+ */
+export type AspRecordCode =
+	| "ASP_RECORD_MISSING"
+	| "ASP_RECORD_STALE"
+	| "ASP_RECORD_UNFIT"
+	| "ASP_RECORD_UNTRUSTED"
+	| "ASP_LABEL_UNLISTED"
+	| "ASP_LABEL_BEHIND"
+	| "ASP_LABEL_UNCHECKED"
 
 /** The page's code for the wallet's refusal `r` of a spend. */
 export const spendRefusalCode = (r: SpendWalletRefusal): SpendCode => (r === "DEPLOYMENT_MISMATCH" ? "WALLET_DEPLOYMENT_MISMATCH" : r)
@@ -188,21 +205,43 @@ export const WALLET_REFUSAL_MESSAGES: Record<WalletRefusal, string> = {
 		"This account was not added to your wallet for the bridge, so its key stays in the wallet. Use an account added for the bridge.",
 }
 
-/** Why the wallet built and sealed no ragequit: `WALLET_REFUSAL_MESSAGES`, then the build's own refusals. */
+/** What the page knows when an `AspRecordCode` is said: the record's age and the oldest a private send takes, and the label. */
+export type AspRecordFacts = { ageMin?: number; limitMin?: number; label?: string }
+
+const labelOr = (f: AspRecordFacts, named: (label: string) => string, unnamed: string) => (f.label === undefined ? unnamed : named(f.label))
+
+const ASP_RECORD_SENTENCES: Record<AspRecordCode, (f: AspRecordFacts) => string> = {
+	ASP_RECORD_MISSING: () =>
+		"No signed allow list could be read, so the enclave cannot check this send. Nothing was sent. Try again in a few minutes. Leave to Ethereum still works without it.",
+	ASP_RECORD_STALE: (f) =>
+		`${f.ageMin === undefined || f.limitMin === undefined ? "The signed allow list the server sent is older than a private send takes." : `The signed allow list the server sent is ${f.ageMin} min old, and a private send takes one up to ${f.limitMin} min old.`} Nothing was sent. A new one is signed about every 5 minutes; try again then.`,
+	ASP_RECORD_UNFIT: () =>
+		"The signed allow list the server sent does not fit the chain right now, so it was not used. Nothing was sent. Try again in a few minutes.",
+	ASP_RECORD_UNTRUSTED: () =>
+		"The signed allow list the server sent did not pass the checks for this bridge, so it was not used. Nothing was sent. Report this to the bridge's operators.",
+	ASP_LABEL_UNLISTED: (f) =>
+		`${labelOr(f, (l) => `Label ${l} is`, "This label is")} not on the allow list, so the enclave will not approve a private send from it. Nothing was sent, and your notes stay as they are. You can still leave to Ethereum with this label's notes.`,
+	ASP_LABEL_BEHIND: (f) =>
+		`The signed allow list the server sent is older than the posted one and does not include ${labelOr(f, (l) => `label ${l}`, "this label")} yet. Nothing was sent. Try again in a few minutes.`,
+	ASP_LABEL_UNCHECKED: (f) =>
+		`The signed allow list the server sent does not include ${labelOr(f, (l) => `label ${l}`, "this label")}, and the posted allow list could not be read to tell whether it should. Nothing was sent. Try again in a few minutes.`,
+}
+
+/** An `AspRecordCode`'s sentence with what the page knows of the record and the label; without facts, as `messageOf`. */
+export const aspRecordMessageOf = (code: AspRecordCode, facts: AspRecordFacts): string => ASP_RECORD_SENTENCES[code](facts)
+
+const isAspRecordCode = (code: UiCode): code is AspRecordCode => Object.hasOwn(ASP_RECORD_SENTENCES, code)
+
+/** Why the wallet built and sealed no spend: `WALLET_REFUSAL_MESSAGES`, then the build's own refusals. */
 export const SPEND_REFUSAL_MESSAGES: Record<SpendWalletRefusal, string> = {
 	...WALLET_REFUSAL_MESSAGES,
-	SPEND_NOT_BUILT:
-		"Your wallet could not build this ragequit's request for the enclave from the notes it holds, so nothing was sent. Refresh your balances, then try again.",
-	SIMULATION_FAILED: "Your wallet found that this ragequit would fail, so nothing was sent. Refresh your balances, then try again.",
-	SPEND_BUSY: "Your wallet is still building other ragequit requests, so nothing was sent. Try again in a moment.",
-	ASP_RECORD_STALE:
-		"The signed allow list the server sent is older than the enclave takes. Nothing was sent. A new one is signed about every 5 minutes; try again then.",
-	ASP_RECORD_UNFIT:
-		"The signed allow list the server sent does not fit the chain right now, so it was not used. Nothing was sent. Try again in a few minutes.",
-	ASP_RECORD_UNTRUSTED:
-		"The signed allow list the server sent was not signed for this bridge, so it was not used. Nothing was sent. Report this to the bridge's operators.",
-	ASP_LABEL_UNLISTED:
-		"This label is not on the allow list, so the enclave will not approve a private send from it. Nothing was sent, and your notes stay as they are. You can still leave to Ethereum with this label's notes.",
+	SPEND_NOT_BUILT: "Your wallet could not build the enclave's request, so nothing was sent. Refresh your balances, then try again.",
+	SIMULATION_FAILED: "Your wallet found that this transaction would fail, so nothing was sent. Refresh your balances, then try again.",
+	SPEND_BUSY: "Your wallet is still building other requests for the enclave, so nothing was sent. Try again in a moment.",
+	ASP_RECORD_STALE: ASP_RECORD_SENTENCES.ASP_RECORD_STALE({}),
+	ASP_RECORD_UNFIT: ASP_RECORD_SENTENCES.ASP_RECORD_UNFIT({}),
+	ASP_RECORD_UNTRUSTED: ASP_RECORD_SENTENCES.ASP_RECORD_UNTRUSTED({}),
+	ASP_LABEL_UNLISTED: ASP_RECORD_SENTENCES.ASP_LABEL_UNLISTED({}),
 }
 
 const { DEPLOYMENT_MISMATCH: WALLET_DEPLOYMENT_MISMATCH, ...SPEND_REFUSED } = SPEND_REFUSAL_MESSAGES
@@ -257,17 +296,17 @@ const MESSAGES: Record<UiCode, string> = {
 	...SPEND_REFUSED,
 	WALLET_DEPLOYMENT_MISMATCH,
 	SPEND_SEAL_MISSING:
-		"Your Aztec wallet can't build this ragequit's request for the enclave, so nothing was sent and your notes stay in your wallet. This page's ragequit needs a wallet that builds spend requests.",
+		"Your Aztec wallet can't build requests for the enclave, so nothing was sent and your notes stay in your wallet. On this page, leaving to Ethereum by ragequit and sending privately need a wallet that builds spend requests.",
 	SPEND_SEAL_FAILED:
-		"Your Aztec wallet could not answer this ragequit's request for the enclave, so nothing was sent and your notes stay in your wallet. Try again.",
+		"Your Aztec wallet could not answer the request for the enclave, so nothing was sent and your notes stay in your wallet. Try again.",
 	RAGEQUIT_CAP_REACHED:
 		"The signing service reported a limit for this ragequit's notes, so nothing was sent by this attempt. Try again in an hour.",
 	SPEND_SEND_REFUSED:
-		"Your wallet refused this ragequit before sending it, so nothing was sent. Try again; a new attempt may use one of the enclave's limited signatures for these notes.",
+		"Your wallet refused this transaction before sending it, so nothing was sent. Try again; a new attempt may use one of the enclave's limited signatures for these notes.",
 	SPEND_EXIT_UNSUPPORTED:
 		"This wallet doesn't send that exit on this deployment, so nothing was sent. Your protected notes go back to Ethereum by ragequit; a public balance has no way back here.",
 	SPEND_WALLET_STUCK:
-		"Your wallet is still held by an earlier send that never finished, so this ragequit was not sent. Reload the wallet, then try again. The earlier send may still have reached the network.",
+		"Your wallet is still held by an earlier send that never finished, so this one was not sent. Reload the wallet, then try again. The earlier send may still have reached the network.",
 	COLLECT_REFUSED:
 		"The bridge's enclave signer refused to co-sign this exit, or this page could not build what the signer checks for it, so nothing was sent. Try again in a few minutes; if it fails again, this page can't collect this exit.",
 	COLLECT_ALL_REFUSED:
@@ -276,6 +315,9 @@ const MESSAGES: Record<UiCode, string> = {
 		"This exit's Aztec transaction carries no signature from the bridge's enclave, which its signer needs before it co-signs a collect, so nothing was sent. This page can't collect this exit.",
 	COLLECT_NOT_FINAL:
 		"Part of what the bridge's enclave signer checks for this collect is not yet in the Aztec state Ethereum has finalized, so nothing was sent. Try again in a few minutes.",
+	ASP_RECORD_MISSING: ASP_RECORD_SENTENCES.ASP_RECORD_MISSING({}),
+	ASP_LABEL_BEHIND: ASP_RECORD_SENTENCES.ASP_LABEL_BEHIND({}),
+	ASP_LABEL_UNCHECKED: ASP_RECORD_SENTENCES.ASP_LABEL_UNCHECKED({}),
 	EXITS_UNAVAILABLE:
 		"Withdrawing to Ethereum, ragequit included, isn't available on this page, and nothing was sent. Your funds stay in your Aztec wallet, and this page can't move them back to Ethereum.",
 	REQUESTS_UNPAYABLE:
@@ -406,24 +448,34 @@ const KNOWN_CODES: ReadonlySet<string> = new Set(UI_CODES)
 
 /**
  * What a page offers that some sentences name: exits (`offersExits`), the ragequit (`offersRagequit`), Send and
- * Unshield from a label (`offersLabelSpends`), and opening a payment request.
+ * Unshield from a label (`labelSpendsOf`), and opening a payment request.
  */
 export interface PageOffers {
 	readonly exits: boolean
 	readonly ragequit: boolean
-	readonly sends: boolean
+	readonly send: boolean
+	readonly unshield: boolean
 	readonly requests: boolean
 }
 
 /** A page that offers none of them: a sentence for it is true on any page. */
-const BARE: PageOffers = { exits: false, ragequit: false, sends: false, requests: false }
+const BARE: PageOffers = { exits: false, ragequit: false, send: false, unshield: false, requests: false }
 
 /** `names` as a sentence lists them: "A, B and C". */
 const listed = (names: readonly string[]): string =>
 	names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`
 
+/** Whether the page offers a way back to Ethereum (an exit or the ragequit), which an account hold also closes. */
+const leaves = (p: PageOffers): boolean => p.exits || p.ragequit
+
 /** The codes whose sentence names an action some page refuses, each built from what the page offers. */
 const PAGE_SENTENCES = {
+	TX_DROPPED: (p: PageOffers) =>
+		`Aztec has not included the transaction yet, and it may still be. The page will not send it again, and ${leaves(p) ? "sending, claiming or leaving to Ethereum" : "sending or claiming"} with this account waits until Refresh reads it included, or reads that its deadline passed without it.`,
+	TX_UNCONFIRMED: (p: PageOffers) =>
+		`Your wallet sent the transaction, but the page could not read whether it landed. The page will not send it again, and ${leaves(p) ? "sending, claiming or leaving to Ethereum" : "sending or claiming"} with this account waits until Refresh reads it included, or reads that its deadline passed without it.`,
+	TX_UNSETTLED_NO_HASH: (p: PageOffers) =>
+		`Your last send from this account may have gone out, and the page has no transaction to check. ${leaves(p) ? "Sending, claiming and leaving to Ethereum" : "Sending and claiming"} stay closed until you reload; check your wallet's activity first, or the same funds can go out twice.`,
 	EXITS_UNAVAILABLE: (p: PageOffers) =>
 		p.ragequit
 			? "Withdrawing to Ethereum isn't available on this page, and nothing was sent. Your protected notes go back to Ethereum by ragequit; a public balance has no way back here."
@@ -434,9 +486,9 @@ const PAGE_SENTENCES = {
 			: "The unshield reverted, which can happen when the allow list changes before it lands. The fee was sponsored. Until its block is final or its deadline has passed, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. Unshield waits until then; try again after that if your balances do not show it.",
 	WAIT_FINALITY: (p: PageOffers) => {
 		const waiting = [
-			...(p.sends ? ["Send"] : []),
+			...(p.send ? ["Send"] : []),
 			"Shield",
-			"Unshield",
+			...(p.unshield ? ["Unshield"] : []),
 			...(p.exits ? ["Withdraw from a label"] : []),
 			...(p.requests ? ["Request a payment"] : []),
 			"Claim",
@@ -463,6 +515,10 @@ const isPageCode = (code: UiCode): code is PageCode => Object.hasOwn(PAGE_SENTEN
 
 /** A code's sentence on a page that offers `page` (`pageOffers`): it names only actions that page offers. */
 export const pageMessageOf = (code: UiCode, page: PageOffers): string => (isPageCode(code) ? PAGE_SENTENCES[code](page) : MESSAGES[code])
+
+/** A failure's sentence on `page`, with the facts it carried where its sentence takes them (`AspRecordFacts`). */
+export const failureMessageOf = (code: UiCode, page: PageOffers, facts?: AspRecordFacts): string =>
+	isAspRecordCode(code) ? aspRecordMessageOf(code, facts ?? {}) : pageMessageOf(code, page)
 
 /**
  * A plain code's sentence. It takes no `PageCode`, nor a code typed only as `UiCode`, so a sentence that
@@ -703,17 +759,23 @@ export class BridgeFailure extends Error {
 	readonly l1TxHash?: `0x${string}`
 	/** On a claim's `NOT_CLAIMABLE`: the record ids the chain read as claimed. */
 	readonly claimed?: readonly string[]
+	/** On an `AspRecordCode`: what the page knew of the record when it refused it. */
+	readonly facts?: AspRecordFacts
 	constructor(
 		readonly code: UiCode,
-		extra: { stale?: StaleRootCode | null; l1TxHash?: `0x${string}`; claimed?: readonly string[] } = {},
+		extra: { stale?: StaleRootCode | null; l1TxHash?: `0x${string}`; claimed?: readonly string[]; facts?: AspRecordFacts } = {},
 	) {
 		super(code)
 		this.name = "BridgeFailure"
 		if (extra.stale !== undefined) this.stale = extra.stale
 		if (extra.l1TxHash !== undefined) this.l1TxHash = extra.l1TxHash
 		if (extra.claimed !== undefined) this.claimed = extra.claimed
+		if (extra.facts !== undefined) this.facts = extra.facts
 	}
 }
+
+/** The facts a failure carries for its sentence, if any (`BridgeFailure.facts`). */
+export const factsOf = (err: unknown): AspRecordFacts | undefined => (err instanceof BridgeFailure ? err.facts : undefined)
 
 /** The record ids a claim's `NOT_CLAIMABLE` names as read claimed; empty for any other error. */
 export function claimedOf(err: unknown): ReadonlySet<string> {

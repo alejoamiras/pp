@@ -39,6 +39,12 @@ export interface TestWalletControl {
 	/** The wallet method an app's `sealSpendRequest` reaches, the same way. */
 	sealSpendRequest: (intent: string, tee: string) => Promise<SealSpendResult>
 	/**
+	 * Runs the last `sendTx` the app asked for again, with the same arguments, through the same traced wallet: `null` once
+	 * it is sent, else its error's message.
+	 * @throws Error when no `sendTx` ran yet
+	 */
+	sendAgain: () => Promise<string | null>
+	/**
 	 * Runs a utility call (`jsonStringify` of a `FunctionCall`) with no scopes, so it syncs nothing, and outside the
 	 * method count; its result fields as hex.
 	 */

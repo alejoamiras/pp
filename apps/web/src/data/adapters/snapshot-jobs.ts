@@ -5,6 +5,7 @@
  * hashed, and both lists must build to their roots before it is held: a check never builds a tree.
  */
 import { type AspSnapshot, LabelPathCache, parseAspSnapshotUnverified, SnapshotError } from "@pp/label-paths"
+import { checkRecord } from "./record-check"
 import type { JobReply, JobRequest, ListFailure } from "./snapshot-protocol"
 
 /** Progress replies per tree build, at most: one per percent. */
@@ -53,11 +54,21 @@ export function snapshotJobs(post: (reply: JobReply) => void) {
 		}
 	}
 
+	/** A private send's record check holds nothing, so the list held stays for the checks after it, whatever it answers. */
+	function record(req: Extract<JobRequest, { kind: "record" }>): JobReply {
+		try {
+			return { kind: "recordChecked", result: checkRecord(req.check) }
+		} catch {
+			return { kind: "recordChecked", result: { ok: false, refusal: "unchecked" } }
+		}
+	}
+
 	return {
 		handle(req: JobRequest): void {
 			let reply: JobReply
 			try {
-				reply = req.kind === "load" ? load(req) : check(req)
+				if (req.kind === "record") reply = record(req)
+				else reply = req.kind === "load" ? load(req) : check(req)
 			} catch (err) {
 				reply = { kind: "failed", failure: failureOf(err) }
 			}

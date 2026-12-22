@@ -14,6 +14,9 @@ import { AspLivenessSchema } from "@pp/tee-policy/requests"
 import { fail, ValidityRequestError } from "./errors"
 import type { ValidityLink } from "./link"
 
+/** What this module's checks throw, for a caller that must not load the validity-request entry and what it bundles. */
+export { ValidityRequestError } from "./errors"
+
 type Hex = `0x${string}`
 
 /** A signed record and the leaves (`hash_1(label)`) of its pool and birth lists, birth leaves ascending. */

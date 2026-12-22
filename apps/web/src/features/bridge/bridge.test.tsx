@@ -145,36 +145,54 @@ describe("a page with no way back out of Aztec", () => {
 	// page whose ragequit moves them back says they stay on Aztec, or if a page whose ragequit only a wallet that builds
 	// spend requests can make leaves that wallet, and the account it needs, unsaid; or says it where the ragequit needs neither.
 	test.each([
-		{ build: "exits", b: undefined, warns: [] as string[], back: true },
+		{ build: "exits", b: undefined, warns: [] as string[], back: true, send: true },
 		{
 			build: "no exit co-signer",
 			b: { noExitCosigner: true as const },
 			warns: ["can't move funds from Aztec back to Ethereum"],
 			back: false,
+			send: true,
 		},
 		{
 			build: "a pin",
 			b: { pin: PIN_POLICY },
 			warns: ["can't send bridged funds or unshield them", "go back to Ethereum only by ragequit"],
 			back: true,
+			send: false,
 		},
 		{
 			build: "a pin, with claims that publish an S1",
 			b: { pin: PIN_POLICY, claimS1: true as const },
 			warns: [
+				"can't unshield bridged funds",
 				"go back to Ethereum only by ragequit",
 				"a wallet that builds spend requests",
 				"the account added to it for the bridge",
+				"Sending privately needs the same.",
 			],
 			back: true,
+			send: true,
 		},
-	])("on a page with $build, the form says before Bridge to Aztec what it can't do with the funds", async ({ b, warns, back }) => {
+		{
+			build: "a pin that refuses Send, with claims that publish an S1",
+			b: {
+				pin: PIN_POLICY && { ...PIN_POLICY, refused: { ...PIN_POLICY.refused, transferPrivate: "UNSIGNED_OUTPUTS" as const } },
+				claimS1: true as const,
+			},
+			warns: ["can't send bridged funds or unshield them", "a wallet that builds spend requests"],
+			back: true,
+			send: false,
+		},
+	])("on a page with $build, the form says before Bridge to Aztec what it can't do with the funds", async ({ b, warns, back, send }) => {
 		await openBridge(memoryStore(), undefined, undefined, b)
 		const warning = within(screen.getByTestId("bridge-form")).queryByTestId("no-way-back")
 		expect(warning === null).toBe(warns.length === 0)
 		for (const words of warns) expect(warning?.textContent).toContain(words)
 		expect(/can't move funds from Aztec back|stay in your Aztec wallet/.test(warning?.textContent ?? "")).toBe(!back)
 		expect(/spend requests/.test(warning?.textContent ?? "")).toBe(warns.includes("a wallet that builds spend requests"))
+		expect(/Sending privately/.test(warning?.textContent ?? "")).toBe(warns.includes("Sending privately needs the same."))
+		// A pin leaves Send open only where its private send publishes an S1, through the wallet's seal.
+		expect(/\bsend\b/.test(warning?.textContent ?? "")).toBe(!send)
 	})
 })
 
@@ -365,7 +383,7 @@ describe("the bridge screen", () => {
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), `0x${"2d".repeat(32)}`)
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
-		await dialog.findByText(messageOf("TX_UNCONFIRMED"))
+		await dialog.findByText(pageMessageOf("TX_UNCONFIRMED", FIXTURE_PAGE))
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
 		await waitFor(() => labelRow(LABELS.active).getAllByText(messageOf("TX_UNSETTLED")))
 		const sent = app.control.state().sent

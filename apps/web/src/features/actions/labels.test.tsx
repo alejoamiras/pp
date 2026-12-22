@@ -364,7 +364,7 @@ describe("one amount from as many labels as it takes", () => {
 		expect([
 			remaining(dialog) > 0,
 			dialog.queryByText(/^Transaction 2:/),
-			dialog.queryByText("You stopped it before your wallet was asked."),
+			dialog.queryByText("You stopped it before it was submitted."),
 		]).toEqual([true, null, null])
 		dialog.getByText(/went out in 2 of 3 transactions/)
 		expect(within(dialog.getAllByTestId("sent-tx")[1] as HTMLElement).getByText(shortHex(txHash))).toBeTruthy()

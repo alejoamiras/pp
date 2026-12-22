@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest"
 import type { AllowListCode } from "./errors"
-import { labelView, listFailureView } from "./labels"
+import { labelView, listFailureView, NO_SPENDS } from "./labels"
 
 describe("label states", () => {
 	test.each([
@@ -26,7 +26,7 @@ describe("label states", () => {
 	// Fails if a page whose build refuses Send and Unshield says either works, or opens once its label is in the list.
 	test("on a page that offers neither Send nor Unshield, no state promises either, and an absent label offers no fresh read", () => {
 		for (const state of ["ACTIVE", "ABSENT", "STALE_ROOT"] as const) {
-			const [offered, refused] = [labelView(state), labelView(state, false)]
+			const [offered, refused] = [labelView(state), labelView(state, NO_SPENDS)]
 			expect(refused.meaning, state).not.toMatch(/Send|Unshield|Check again/)
 			expect([refused.text, refused.tone, refused.can, refused.reason], state).toEqual([
 				offered.text,
@@ -36,6 +36,16 @@ describe("label states", () => {
 			])
 			expect(refused.checkAgain, state).toBe(false)
 		}
+	})
+
+	// Fails if a page that offers Send alone, where the wallet seals it, says Unshield works or opens once the label is in.
+	test("on a page that offers Send alone, each state names Send alone", () => {
+		const send = { send: true, unshield: false }
+		expect(labelView("ACTIVE", send).meaning).toBe("In the posted allow list: Send works.")
+		expect(labelView("STALE_ROOT", send).meaning).toMatch(/ Send waits until the page reads the posted list\.$/)
+		expect(labelView("ABSENT", send).meaning).toMatch(/ Send opens once it is in\. Check again later\.$/)
+		expect(labelView("ABSENT", send).checkAgain).toBe(true)
+		expect(listFailureView("LIST_NOT_POSTED", send).reason).toBe("Send waits for the next allow-list post")
 	})
 
 	// Fails if a page that offers neither Send nor Unshield offers or advises a fresh read of a list that opens nothing.
@@ -50,7 +60,7 @@ describe("label states", () => {
 			"LIST_NOT_POSTED",
 		] as const satisfies readonly AllowListCode[]
 		for (const code of codes) {
-			const v = listFailureView(code, false)
+			const v = listFailureView(code, NO_SPENDS)
 			expect(v.checkAgain, code).toBe(false)
 			expect(v.meaning, code).not.toMatch(/check again/i)
 			expect([v.text, v.can], code).toEqual([listFailureView(code).text, listFailureView(code).can])
