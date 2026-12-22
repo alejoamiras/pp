@@ -15,6 +15,7 @@ import {
 	InsufficientFundsError,
 	IntrinsicGasTooHighError,
 	IntrinsicGasTooLowError,
+	isAddress,
 	isHash,
 	NonceMaxValueError,
 	NonceTooHighError,
@@ -90,6 +91,8 @@ export interface MinedReceipt {
 	blockHash: Hash
 	/** The transaction that mined: another than the one asked for when the wallet replaced it. */
 	hash: Hash
+	/** Its sender, absent when the node named none that parses. */
+	from?: Address
 }
 
 /** The receipt within `timing`'s wait, `null` when none came in time or the read failed. */
@@ -102,7 +105,13 @@ export function receiptWithin(
 	return reads.waitForTransactionReceipt({ hash, timeout: timing.receiptTimeoutMs, pollingInterval: timing.pollingIntervalMs }).then(
 		(r) =>
 			isHash(r.transactionHash) && isHash(r.blockHash)
-				? { status: r.status, blockNumber: r.blockNumber, blockHash: r.blockHash, hash: r.transactionHash }
+				? {
+						status: r.status,
+						blockNumber: r.blockNumber,
+						blockHash: r.blockHash,
+						hash: r.transactionHash,
+						...(isAddress(r.from, { strict: false }) ? { from: r.from } : {}),
+					}
 				: null,
 		() => null,
 	)

@@ -985,6 +985,15 @@ describe("a bridge of several notes", () => {
 		expect(disabled(noteRow(C).getByRole("button", { name: "Bridge to Aztec" }))).toBe(false)
 	})
 
+	test("a batch whose wallet has not answered says so, and not that it was sent", async () => {
+		const app = await home(storeWith(B60))
+		await openMain(app, "160")
+		app.control.hangNext("send")
+		await submit(app)
+		await screen.findByText("Your Ethereum wallet has the bridge")
+		expect(screen.queryByText(/^Sent/)).toBeNull()
+	})
+
 	test("after a reload, records still pending at the RPC show as one transaction's group, each note's row keeping its own", async () => {
 		const store = storeWith(B60)
 		const first = await home(store)

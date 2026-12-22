@@ -3,16 +3,16 @@
  * in for the note list: senders cannot encrypt to the owner, or its spends have no keystore leaf.
  * Notes this client already found under its own viewing key still count in the total above it.
  */
-import { useIsMutating, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
-import type { ReactNode } from "react"
+import { type Query, QueryObserver, useIsMutating, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
+import { type ReactNode, useCallback } from "react"
 import { isAddressEqual } from "viem"
 import { useApp, usePageMessage } from "../../app/context"
 import { useLive } from "../../app/live"
 import { REGISTRATION_KEY } from "../../app/queries"
 import { codeOf, messageOf, type UiCode } from "../../data/errors"
 import type { Session } from "../../data/ports"
-import { type RegisterResult, registerOwner } from "../../data/register"
-import type { RegistrationCall } from "../../data/stack-types"
+import { type RegisterDeps, type RegisterResult, type RunTx, registerOwner } from "../../data/register"
+import type { RegistrationCall, RegistrationStep } from "../../data/stack-types"
 import { ActionButton, Callout, shortHex } from "../../ui"
 import { SwitchNetwork } from "../connect/SwitchNetwork"
 
@@ -21,24 +21,71 @@ type Failed = Extract<RegisterResult, { ok: false }>
 const CHECK_FIRST = "Check again before registering again: a repeated first step fails on Ethereum and still costs gas."
 
 /** Where the page's sentence for a code speaks of a bridge, registration says what it means for the keystore. */
-const REGISTER_MESSAGES: Partial<Record<UiCode, string>> = {
+export const REGISTER_MESSAGES: Partial<Record<UiCode, string>> = {
 	UNCERTAIN: `This page could not confirm whether your wallet sent the registration. ${CHECK_FIRST}`,
 	TX_UNCONFIRMED: `Your wallet sent the registration, but the page could not read whether it landed. ${CHECK_FIRST}`,
 	REVERTED: "The registration reverted on Ethereum and set nothing. Check again: another tab may have registered this account first.",
 	MINED_UNREAD: "The registration mined, but the keystore does not show it yet. Wait a moment, then check again.",
+	// These name the call they refused, not the run, which may have sent an earlier one.
+	WALLET_REJECTED: "Your wallet declined this registration call, so it was not sent.",
+	CONTEXT_CHANGED: "Your wallet changed before this registration call, so it was not sent.",
+	KEYSTORE_MISMATCH:
+		"The pool on chain reads another keystore than this app's deployment, so the page sent no further registration call. Reload the page.",
 }
 
-const UNCONFIRMED: ReadonlySet<UiCode> = new Set(["UNCERTAIN", "TX_UNCONFIRMED", "MINED_UNREAD", "RPC_INCONSISTENT", "REVERTED"])
+/** The gate's sentence for a read the keystore refused, which knows nothing of what any run sent. */
+export const REFUSED_READ: Partial<Record<UiCode, string>> = {
+	KEYSTORE_MISMATCH: "The pool on chain reads another keystore than this app's deployment. Reload the page.",
+}
 
-/** `quiet` leaves out the code's sentence, for a refusal something current on screen already answers. */
-function RegisterFailed({ failed, quiet, onCheck }: { failed: Failed; quiet: boolean; onCheck(): void }) {
+/** The refusals of a read that stand over any step read before them. */
+const REFUSALS: ReadonlySet<UiCode> = new Set(["KEYSTORE_MISMATCH", "KEYS_REGISTERED_ELSEWHERE"])
+
+/** Why Register waits while the step on screen is one a later read failed to confirm. */
+const READ_FIRST = "Check again first: the last read of your registration failed."
+
+/** Why Register waits after a run stopped, until a read of the step started after it lands. */
+const REREADING = "Reading your registration again first."
+
+const UNCONFIRMED: ReadonlySet<UiCode> = new Set([
+	"UNCERTAIN",
+	"TX_UNCONFIRMED",
+	"MINED_UNREAD",
+	"REGISTRATION_UNREAD",
+	"REGISTRATION_STALLED",
+	"RPC_INCONSISTENT",
+	"REVERTED",
+])
+
+const replacedLine = (hash: RunTx["hash"]): string =>
+	`Your wallet replaced an earlier call of this registration with a transaction that mined on Ethereum: ${shortHex(hash)}.`
+
+const earlierLine = (e: RunTx): string =>
+	e.replaced ? replacedLine(e.hash) : `An earlier call of this registration mined on Ethereum: ${shortHex(e.hash)}.`
+
+/** A replacement only mined; the later read found the key set, by it or by another transaction. */
+const doneLine = (d: RunTx): string =>
+	d.replaced
+		? `${replacedLine(d.hash)} A later read found that call's key set.`
+		: `An earlier transaction of this registration mined, and its key was set: ${shortHex(d.hash)}.`
+
+/**
+ * `quiet` leaves out the code's sentence, for a refusal something current on screen already answers; `checks` offers
+ * Check again, which reads the step and sends nothing.
+ */
+function RegisterFailed({ failed, quiet, checks, onCheck }: { failed: Failed; quiet: boolean; checks: boolean; onCheck(): void }) {
 	const say = usePageMessage()
 	return (
 		<div className="mt-2 grid gap-1" role="alert" data-testid="register-failed" data-code={failed.code}>
 			{quiet ? null : <p>{REGISTER_MESSAGES[failed.code] ?? say(failed.code)}</p>}
 			{failed.done ? (
-				<p className="text-xs" title={failed.done}>
-					An earlier transaction of this registration mined, and its key was set: {shortHex(failed.done)}.
+				<p className="text-xs" title={failed.done.hash}>
+					{doneLine(failed.done)}
+				</p>
+			) : null}
+			{failed.earlier ? (
+				<p className="text-xs" title={failed.earlier.hash}>
+					{earlierLine(failed.earlier)}
 				</p>
 			) : null}
 			{failed.txHash ? (
@@ -46,7 +93,7 @@ function RegisterFailed({ failed, quiet, onCheck }: { failed: Failed; quiet: boo
 					Transaction {shortHex(failed.txHash)}
 				</p>
 			) : null}
-			{UNCONFIRMED.has(failed.code) ? (
+			{checks ? (
 				<div>
 					<ActionButton onClick={onCheck}>Check again</ActionButton>
 				</div>
@@ -82,24 +129,85 @@ function useRegisterBlock(session: Session, busy: boolean, eth: bigint | undefin
 }
 
 const runKey = (session: Session) => [REGISTRATION_KEY, "run", session.owner]
+const stepKey = (session: Session) => [REGISTRATION_KEY, session.owner]
 
-/** Whether this page registered the owner since it loaded: the run's outcome stays in the mutation cache until a reload. */
-export function useRegisteredHere(session: Session): boolean {
+/**
+ * Filled in as the run goes: `query`, the gate's query of the step when the run started, and `hold`, which ends the
+ * run's observation of it; `decided`, the start number of
+ * its last read of the step, the one behind its answer; `after`, the last read of the step started by its settle.
+ */
+type RunReads = { query?: Query; hold?: () => void; decided?: number; after?: number }
+
+/** Numbers each read of the step as it starts, the page's and its runs' alike, so answers can be ordered by it. */
+let readsStarted = 0
+
+/** The session, with each of the run's reads of the step numbered as it starts. */
+function numbered(session: Session, reads: RunReads): RegisterDeps["session"] {
+	return {
+		owner: session.owner,
+		registrationStep: (after) => {
+			reads.decided = ++readsStarted
+			return session.registrationStep(after)
+		},
+		sendRegistration: (call, handoff) => session.sendRegistration(call, handoff),
+		registrationReceipt: (hash) => session.registrationReceipt(hash),
+		ethBalance: (after) => session.ethBalance(after),
+	}
+}
+
+/** The page's last registration outcome, kept in the mutation cache until a reload. */
+function useLastRun(session: Session): RegisterResult | undefined {
 	const latest = useMutationState({ filters: { mutationKey: runKey(session) }, select: (m) => m.state }).at(-1)
-	return latest?.status === "success" && (latest.data as RegisterResult).ok
+	return latest?.status === "success" ? (latest.data as RegisterResult) : undefined
+}
+
+/** Whether this page registered the owner since it loaded. */
+export function useRegisteredHere(session: Session): boolean {
+	return useLastRun(session)?.ok === true
+}
+
+/** A run's conclusive answer, which the gate shows until a read after it answers otherwise. */
+function answerOf(result: RegisterResult | undefined): Answer | null {
+	if (result?.ok) return { status: "registered" }
+	return result && REFUSALS.has(result.code) ? { status: "refused", code: result.code } : null
 }
 
 /**
  * The run lives in the page's mutation cache, not in this step: leaving Balances while the wallet holds
- * a call keeps Register blocked when it shows again, and keeps the run's outcome.
+ * a call keeps Register blocked when it shows again, and keeps the run's outcome. `read`: the start number of the
+ * read behind the step on screen.
  */
-function useRegisterRun(session: Session) {
+function useRegisterRun(session: Session, read: number) {
 	const { source, live, refresh } = useApp()
+	const client = useQueryClient()
 	const mutationKey = runKey(session)
 	const run = useMutation({
 		mutationKey,
-		mutationFn: () => registerOwner({ session, live: live.walletContext, chainId: source.deployment.chainId }),
-		onSettled: () => refresh(),
+		// From the click, before a run offline waits for the network: observed, never fetched, while the run is out, so
+		// leaving Balances then cannot end the query it answers into.
+		onMutate: (reads: RunReads) => {
+			reads.query = client.getQueryCache().find({ queryKey: stepKey(session), exact: true })
+			if (reads.query) reads.hold = new QueryObserver(client, { ...stepQuery(session), enabled: false }).subscribe(() => {})
+		},
+		mutationFn: (reads: RunReads) =>
+			registerOwner({ session: numbered(session, reads), live: live.walletContext, chainId: source.deployment.chainId }),
+		onSettled: (data, _error, reads) => {
+			reads.after = readsStarted
+			// Drops every read of the step still out, one left behind on another page included, so the refresh reads anew:
+			// a refetch would join a first read still out, and an inactive query's read lands on its own.
+			void client.cancelQueries({ queryKey: stepKey(session) })
+			const answer = answerOf(data)
+			// Only to the query the run read for: a sign-out drops it, and the query after holds only its own reads.
+			const same =
+				reads.query !== undefined && client.getQueryCache().find({ queryKey: stepKey(session), exact: true }) === reads.query
+			// The run's variables outlive it; they must not keep a query a sign-out dropped.
+			reads.query = undefined
+			if (answer && same && reads.decided !== undefined)
+				client.setQueryData<Read>(stepKey(session), { ...answer, seq: reads.decided })
+			reads.hold?.()
+			reads.hold = undefined
+			refresh()
+		},
 		// The outcome outlives every observer until a reload: once registered, the step that observed it is gone.
 		gcTime: Number.POSITIVE_INFINITY,
 	})
@@ -108,53 +216,190 @@ function useRegisterRun(session: Session) {
 	const result = latest?.status === "success" ? (latest.data as RegisterResult) : undefined
 	const failed: Failed | undefined =
 		result?.ok === false ? result : latest?.status === "error" ? { ok: false, code: codeOf(latest.error) ?? "UNKNOWN" } : undefined
-	return { register: () => run.mutate(), busy, failed }
+	const after = (latest?.variables as RunReads | undefined)?.after
+	// A settled run leaves the step on screen from before it until a read started after it lands.
+	const rereading = !busy && after !== undefined && read <= after
+	return { register: () => run.mutate({}), busy, failed, rereading }
 }
 
-function RegisterStep({ session, next, onCheck }: { session: Session; next: RegistrationCall["function"]; onCheck(): void }) {
-	const { register, busy, failed } = useRegisterRun(session)
+/** Whether a stop names an earlier transaction of its run, which no later read accounts for. */
+const namesTx = (f: Failed): boolean => f.done !== undefined || f.earlier !== undefined
+
+/**
+ * The calls the step on screen sends; an unconfirmed step is only the last one read, so it names no count. The viewing
+ * key can already be set while the authorisation key is not, so the first step may need only one.
+ */
+const callsOf = (next: RegistrationCall["function"], unconfirmed: boolean): string =>
+	unconfirmed
+		? "the Ethereum transactions it still needs"
+		: next === "setAuthPolicy"
+			? "up to two Ethereum transactions"
+			: "one more Ethereum transaction"
+
+function KeystoreLine({ owner, next, unconfirmed }: { owner: Session["owner"]; next: RegistrationCall["function"]; unconfirmed: boolean }) {
+	return (
+		<p>
+			{unconfirmed ? "When last read, the pool's keystore did not hold" : "The pool's keystore does not hold"} both of{" "}
+			{shortHex(owner)}'s keys yet: the key that authorises your spends, and the key senders encrypt your notes to. Registering sends{" "}
+			{callsOf(next, unconfirmed)} from that account, paid in its ETH.
+		</p>
+	)
+}
+
+/**
+ * A failed re-read of the step; `checks` when a stop on screen already offers Check again, `same` when that stop
+ * already says this code's sentence.
+ */
+function ReadFailed({ code, checks, same, onCheck }: { code: UiCode; checks: boolean; same: boolean; onCheck(): void }) {
+	const say = usePageMessage()
+	return (
+		<div className="grid gap-1 text-xs" role="status" data-testid="register-read-failed">
+			<p>{same ? "Reading your registration again failed too." : `Reading your registration again failed. ${say(code)}`}</p>
+			{checks ? null : (
+				<div>
+					<ActionButton onClick={onCheck}>Check again</ActionButton>
+				</div>
+			)}
+		</div>
+	)
+}
+
+/**
+ * `readFailed`: the code of a read of the step that failed after an earlier one stood; the step shown is that earlier
+ * one. `read`: the start number of the read behind `next`.
+ */
+/**
+ * The run's stop as the step shows it. A later read answers a refusal, which then leaves only the transactions it
+ * names: for no ETH, a balance read from its block on (`read.eth`); for the keystore, a step read started after the run
+ * (`read.step`).
+ */
+function stopView(f: Failed | undefined, busy: boolean, read: { eth: boolean; step: boolean }, readFailed: UiCode | null) {
+	const quiet = f !== undefined && ((f.code === "REGISTER_NO_ETH" && read.eth) || (REFUSALS.has(f.code) && read.step))
+	const shown = f && !busy && !(quiet && !namesTx(f)) ? f : undefined
+	const checks = shown !== undefined && (UNCONFIRMED.has(shown.code) || readFailed !== null)
+	return { quiet, shown, checks }
+}
+
+function RegisterStep({
+	session,
+	next,
+	read,
+	readFailed,
+	onCheck,
+}: {
+	session: Session
+	next: RegistrationCall["function"]
+	read: number
+	readFailed: UiCode | null
+	onCheck(): void
+}) {
+	const { register, busy, failed, rereading } = useRegisterRun(session, read)
 	const refusedAt = failed?.code === "REGISTER_NO_ETH" ? failed.at : undefined
 	// After a refusal for no ETH, only a read from its block on speaks for the balance; an older one may predate it.
 	const eth = useEthBalance(session, refusedAt)
-	const block = useRegisterBlock(session, busy, eth)
-	// A read from the refusal's block on answers it: none is the button's reason, and ETH means it was added since.
-	const quiet = refusedAt !== undefined && eth !== undefined
-	const shown = failed && !busy && !(quiet && failed.done === undefined) ? failed : undefined
-	const calls = next === "setAuthPolicy" ? "two Ethereum transactions" : "one more Ethereum transaction"
+	// No send rests on a step that a later read failed, or has yet, to confirm.
+	const block = useRegisterBlock(session, busy, eth) ?? (readFailed ? READ_FIRST : rereading ? REREADING : undefined)
+	const unconfirmed = readFailed !== null || rereading
+	const answered = { eth: refusedAt !== undefined && eth !== undefined, step: !rereading }
+	const { quiet, shown, checks } = stopView(failed, busy, answered, readFailed)
 	return (
 		<Callout tone="attn" title="Register with the pool" role="status">
 			<div data-testid="register-step" data-next={next} className="grid gap-2">
-				<p>
-					The pool's keystore does not hold both of {shortHex(session.owner)}'s keys yet. Registering sends {calls} from that
-					account, paid in its ETH: one sets the key that authorises your spends, one the key senders encrypt your notes to.
-				</p>
+				<KeystoreLine owner={session.owner} next={next} unconfirmed={unconfirmed} />
 				<div className="flex flex-wrap items-start gap-2">
 					<ActionButton variant="primary" disabledReason={block} onClick={register}>
 						Register
 					</ActionButton>
 					<SwitchNetwork variant="secondary" />
 				</div>
-				{shown ? <RegisterFailed failed={shown} quiet={quiet} onCheck={onCheck} /> : null}
+				{shown ? <RegisterFailed failed={shown} quiet={quiet} checks={checks} onCheck={onCheck} /> : null}
+				{readFailed ? (
+					<ReadFailed code={readFailed} checks={checks} same={!quiet && shown?.code === readFailed} onCheck={onCheck} />
+				) : null}
 			</div>
 		</Callout>
 	)
 }
 
+/** The step, or a refusal, which stands as an answer until a later read answers otherwise. */
+type Answer = RegistrationStep | { status: "refused"; code: UiCode }
+
+/** An answer numbered as its read started, a run's own answer as the run's read behind it started. */
+type Read = Answer & { seq: number }
+
+const seqOf = (data: unknown): number => (data as Read | undefined)?.seq ?? -1
+
+/** No answer replaces one from a read that started later, whether a read lands or a run publishes its own. */
+const keepNewer = (prev: unknown, next: unknown): unknown => (seqOf(prev) > seqOf(next) ? prev : next)
+
+/** The gate's query of the step. A run observes it with these options too, since an observer sets the query's own. */
+const stepQuery = (session: Session) => ({
+	queryKey: stepKey(session),
+	queryFn: (): Promise<Read> => {
+		const seq = ++readsStarted
+		return session.registrationStep().then(
+			(answer) => ({ ...answer, seq }),
+			(err: unknown) => {
+				const code = codeOf(err)
+				if (code !== null && REFUSALS.has(code)) return { status: "refused", code, seq }
+				throw err
+			},
+		)
+	},
+	structuralSharing: keepNewer,
+})
+
 /** `children` once the owner is registered; until then, the step that registers it. */
 export function RegistrationGate({ session, children }: { session: Session; children: ReactNode }) {
-	const say = usePageMessage()
-	const step = useQuery({ queryKey: [REGISTRATION_KEY, session.owner], queryFn: () => session.registrationStep() })
-	const check = () => void step.refetch()
+	const step = useQuery(stepQuery(session))
+	const check = useCallback(() => void step.refetch(), [step.refetch])
 	if (step.isPending) return <Callout tone="wait" busy role="status" title="Checking your pool registration…" />
-	if (step.isError)
-		return (
-			<Callout tone="bad" title="We could not read your pool registration" role="alert">
-				<p>{say(codeOf(step.error) ?? "RPC_FAILED")}</p>
-				<div className="mt-2">
-					<ActionButton onClick={check}>Try again</ActionButton>
-				</div>
-			</Callout>
-		)
+	// A failed read keeps the answer that stood: the step and its run's stop, or a refusal.
+	const readFailed = step.isError ? (codeOf(step.error) ?? "RPC_FAILED") : null
+	if (step.data === undefined)
+		return <Unread session={session} code={readFailed ?? "RPC_FAILED"} refused={false} again={null} onCheck={check} />
+	if (step.data.status === "refused") return <Unread session={session} code={step.data.code} refused again={readFailed} onCheck={check} />
 	if (step.data.status === "registered") return children
-	return <RegisterStep session={session} next={step.data.call.function} onCheck={check} />
+	return <RegisterStep session={session} next={step.data.call.function} read={step.data.seq} readFailed={readFailed} onCheck={check} />
+}
+
+/**
+ * No step stands to show: the failed read, or the keystore's refusal (`refused`), `again` a later read's failure, and
+ * the page's last run's stop when it may have sent something. The read's own sentence says nothing of what was sent:
+ * an earlier run, or one still with the wallet, may have.
+ */
+function Unread({
+	session,
+	code,
+	refused,
+	again,
+	onCheck,
+}: {
+	session: Session
+	code: UiCode
+	refused: boolean
+	again: UiCode | null
+	onCheck(): void
+}) {
+	const say = usePageMessage()
+	const last = useLastRun(session)
+	const stop = last && !last.ok && (last.code === "UNCERTAIN" || last.txHash !== undefined || namesTx(last)) ? last : undefined
+	const title = refused ? "This account cannot register from this page" : "We could not read your pool registration"
+	return (
+		<Callout tone="bad" title={title} role="alert">
+			<p>{REFUSED_READ[code] ?? say(code)}</p>
+			{stop ? <RegisterFailed failed={stop} quiet={stop.code === code} checks={false} onCheck={onCheck} /> : null}
+			{again ? (
+				<p className="text-xs">
+					{stop?.code === again
+						? "Reading your registration again failed too."
+						: `Reading your registration again failed. ${say(again)}`}
+				</p>
+			) : null}
+			<div className="mt-2">
+				{/* The stops name Check again; with none shown, the read is just tried again. */}
+				<ActionButton onClick={onCheck}>{stop ? "Check again" : "Try again"}</ActionButton>
+			</div>
+		</Callout>
+	)
 }

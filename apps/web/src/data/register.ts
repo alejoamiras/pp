@@ -10,8 +10,27 @@ import type { Session } from "./ports"
 import { bindOwnerSend, type SendContext } from "./sends"
 import type { RegistrationCall, RegistrationStep } from "./stack-types"
 
-/** `done`: a call of this run that mined and set its key before the run stopped; `at`: the block a no-ETH refusal read none at. */
-export type RegisterResult = { ok: true } | { ok: false; code: UiCode; txHash?: Hash; done?: Hash; at?: bigint }
+/**
+ * A transaction of the run that mined: `replaced` when the wallet sent it in place of the call, which then says
+ * nothing of what that transaction did.
+ */
+export type RunTx = { hash: Hash; replaced: boolean }
+
+/**
+ * `done`: the run's first call whose key a later read found set, under its own hash or a replacement's; `earlier`: the
+ * last transaction of this run that mined, when the stop names it neither as its own nor as `done`; `at`: the block a
+ * no-ETH refusal read none at.
+ */
+export type RegisterResult =
+	| { ok: true }
+	| {
+			ok: false
+			code: UiCode
+			txHash?: Hash
+			done?: RunTx
+			earlier?: RunTx
+			at?: bigint
+	  }
 
 export interface RegisterDeps {
 	session: Pick<Session, "owner" | "registrationStep" | "sendRegistration" | "registrationReceipt" | "ethBalance">
@@ -72,7 +91,7 @@ export async function registerOwner(d: RegisterDeps): Promise<RegisterResult> {
 		if (step.status === "registered") return { ok: true }
 		const stop = stopBefore(step.call, last, calls)
 		if (stop) return run.failed(stop)
-		run.movedPast(last)
+		run.movedPast(last, step.call)
 		// Only a read of exactly none refuses: a failed read leaves the send, and the wallet, to decide.
 		const eth = await d.session.ethBalance(last?.block).catch(() => null)
 		if (eth?.wei === 0n) return run.failed({ ok: false, code: "REGISTER_NO_ETH", at: eth.at })
@@ -85,19 +104,27 @@ export async function registerOwner(d: RegisterDeps): Promise<RegisterResult> {
 
 /**
  * The run's first call that mined while its key got set: at its own successful receipt, or, for a
- * replacement, once the chain moved past its step (the key is then set, if not necessarily by it).
+ * replacement, once a read asks for the viewing key after it replaced the authorisation call (that key is then set,
+ * if not necessarily by it). A read asking for the authorisation key says nothing of the viewing key.
  */
 function progress() {
-	let done: Hash | undefined
+	let done: RunTx | undefined
+	let latest: Mined | undefined
 	return {
 		mined(m: Mined) {
-			if (!m.reverted && !m.replaced) done ??= m.hash
+			latest = m
+			if (!m.reverted && !m.replaced) done ??= { hash: m.hash, replaced: false }
 		},
 		// What a replacement under another hash did shows only once the next step has moved on.
-		movedPast(last: Mined | undefined) {
-			if (last && !last.reverted) done ??= last.hash
+		movedPast(last: Mined | undefined, next: RegistrationCall) {
+			if (last && !last.reverted && last.fn === "setAuthPolicy" && next.function === "setViewingKey")
+				done ??= { hash: last.hash, replaced: last.replaced }
 		},
-		failed: (f: Failed): Failed => (done && done !== f.txHash ? { ...f, done } : f),
+		failed(f: Failed): Failed {
+			const named = { ...f, ...(done && done.hash !== f.txHash ? { done } : {}) }
+			if (!latest || latest.hash === f.txHash || latest.hash === done?.hash) return named
+			return { ...named, earlier: { hash: latest.hash, replaced: latest.replaced } }
+		},
 	}
 }
 
@@ -113,26 +140,28 @@ const READ_FAILED: ReadonlySet<UiCode> = new Set(["RPC_FAILED", "RPC_INCONSISTEN
 /** This run's own call went through as sent: neither reverted nor replaced. */
 const succeeded = (m: Mined | undefined): m is Mined => m !== undefined && !m.reverted && !m.replaced
 
-/** The next step, read no earlier than `last`'s block; a read that fails after `last` succeeded names `last` as unread. */
+/** The next step, read no earlier than `last`'s block; a read that fails once a call of this run mined names that call as unread. */
 async function readStep(d: RegisterDeps, last: Mined | undefined): Promise<RegistrationStep | Failed> {
 	try {
 		return await d.session.registrationStep(last?.block)
 	} catch (err) {
 		const code = codeOf(err)
-		if ((code === null || READ_FAILED.has(code)) && succeeded(last)) return { ok: false, code: "MINED_UNREAD", txHash: last.hash }
+		if ((code === null || READ_FAILED.has(code)) && last)
+			return { ok: false, code: succeeded(last) ? "MINED_UNREAD" : "REGISTRATION_UNREAD", txHash: last.hash }
 		return { ok: false, code: code ?? "RPC_FAILED" }
 	}
 }
 
-/** The chain asking again for the call that just mined, or for a third call, stops the run. */
+/**
+ * A third call asked for, whichever, or the chain asking again for the call that just mined, stops the run. Either
+ * needs a call of this run to have mined, so the stop always names one.
+ */
 function stopBefore(next: RegistrationCall, last: Mined | undefined, calls: number): Failed | null {
-	if (last?.fn !== next.function && calls < MAX_CALLS) return null
-	return { ok: false, code: stopCode(last?.fn === next.function, last), ...(last ? { txHash: last.hash } : {}) }
-}
-
-function stopCode(again: boolean, last: Mined | undefined): UiCode {
-	if (again && last?.replaced) return "REGISTRATION_REPLACED"
-	if (again && last?.reverted) return "REVERTED"
-	// The chain still asks after this run's own call succeeded: what is missing is the read, not the send.
-	return succeeded(last) ? "MINED_UNREAD" : "RPC_INCONSISTENT"
+	if (!last) return null
+	if (calls >= MAX_CALLS) return { ok: false, code: "REGISTRATION_STALLED", txHash: last.hash }
+	if (last.fn !== next.function) return null
+	if (last.replaced) return { ok: false, code: "REGISTRATION_REPLACED", txHash: last.hash }
+	if (last.reverted) return { ok: false, code: "REVERTED", txHash: last.hash }
+	// The chain asks again for the call that just succeeded: what is missing is the read, not the send.
+	return { ok: false, code: "MINED_UNREAD", txHash: last.hash }
 }

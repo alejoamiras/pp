@@ -503,8 +503,10 @@ function sendHooks(st: State, a: Attempt, emit: Dispatch, signal: AbortSignal, r
 		handoff: () => {
 			// bridge-core consumed the preflight before asking, so a refused handoff spends it too.
 			if (run.binding) run.binding.consumed = true
-			// viem can call this twice for one send (a -32601 retried as wallet_sendTransaction): a refused second call hands nothing off.
+			// The guard runs this again only after the wallet answered that it lacks the method (-32601 or -32004), viem's
+			// retry: a refused second call hands nothing off, and the first, which the wallet did not take, sent nothing either.
 			run.handedOff = false
+			run.during = "prepared"
 			assertLive(st, a, signal)
 			run.handedOff = true
 			run.during = "submitted"
@@ -754,8 +756,22 @@ async function follow(st: State, record: BridgeRecordView, dispatch: Dispatch, s
 		await st.deps.session.waitClaimable(record, signal)
 		if (!signal.aborted) dispatch({ type: "claimable" })
 	} catch (err) {
-		if (!signal.aborted) dispatch(failure(codeOf(err) ?? "NOT_CLAIMABLE", "mined"))
+		if (signal.aborted) return
+		// Whatever the cause, its one way on is Check again, a read: the bridge is out, or may be.
+		// A submitted record with no hash does not show that its transaction went out: its stop says it may be.
+		if (record.step === "submitted" && !record.l1TxHash) return dispatch(failure("UNCERTAIN", "submitted", { offer: "check" }))
+		dispatch(failure(waitFailure(err), record.step, { offer: "check", afterSend: true }))
 	}
+}
+
+/**
+ * A read that failed during the wait is the wait's own stop, and so is `NOT_CLAIMABLE`, which there says only that no
+ * receipt was found for the record, as while its transaction waits to be mined; any other answer keeps its cause.
+ */
+function waitFailure(err: unknown): UiCode {
+	const code = codeOf(err)
+	const unread = code === null || code === "RPC_FAILED" || code === "RPC_INCONSISTENT" || code === "NOT_CLAIMABLE"
+	return unread ? "CLAIMABLE_UNREAD" : code
 }
 
 function claimRefusal(st: State, record: BridgeRecordView, ctx: LiveContext): UiCode | null {

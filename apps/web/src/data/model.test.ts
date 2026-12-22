@@ -85,6 +85,9 @@ describe("view models", () => {
 			messageOf("NOT_CLAIMABLE"),
 			"none",
 		])
+		// A send that may not have gone out leaves Submitted itself unconfirmed, whatever step its record reached.
+		const unsure = bridgeReducer(mined, { type: "failed", failure: { code: "UNCERTAIN", during: "submitted", offer: "send-again" } })
+		expect(marks(unsure)).toEqual(["done", "failed", "todo", "todo", "todo", "todo"])
 		const notices: Notice[] = [{ kind: "refused", code: "NOT_CLAIMABLE" }, { kind: "claim-declined" }]
 		expect(bridgeView({ ...initialBridge, notices }, FIXTURE_PAGE).log).toEqual([
 			messageOf("NOT_CLAIMABLE"),
