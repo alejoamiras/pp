@@ -8,6 +8,7 @@
 import { describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join, normalize, relative } from "node:path"
+import ts from "typescript"
 import { SUITES, TOOLS } from "../nightly"
 import { RUNTIME_LOADS, runtimeLoads } from "./enclave-closure"
 import { forgeTests, testCommand } from "./forge-tests"
@@ -218,10 +219,37 @@ const TSX = new Bun.Transpiler({ loader: "tsx" })
 const TS = new Bun.Transpiler({ loader: "ts" })
 const codeOf = (file: string): string =>
 	(file.endsWith(".tsx") ? TSX : TS).transformSync(readFileSync(join(ROOT, file), "utf8").replace(/^#!.*/, ""))
-/** A source file as `runtimeLoads` parses it: no shebang, and JSX already compiled. */
+/** A source file as `runtimeLoads` parses it: no shebang, JSX already compiled, and a test file's titles blank. */
 function plainSource(file: string): string {
 	const code = readFileSync(join(ROOT, file), "utf8").replace(/^#!.*/, "")
-	return file.endsWith(".tsx") ? TSX.transformSync(code) : code
+	const plain = file.endsWith(".tsx") ? TSX.transformSync(code) : code
+	return /\.(?:test|spec)\.tsx?$/.test(file) ? withoutTitles(plain) : plain
+}
+
+/**
+ * `code` with each suite's and case's title blank: a string literal, or a template without an expression, as the
+ * first argument of `describe`, `it`, `test` or `bench`, a modifier of one included. A title names the case to its
+ * runner and loads nothing, so a runner's name in one is prose.
+ */
+function withoutTitles(code: string): string {
+	const source = ts.createSourceFile("titles.ts", code, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS)
+	const titles: ts.Node[] = []
+	const visit = (node: ts.Node): void => {
+		if (ts.isCallExpression(node) && namesACase(node.expression)) {
+			const [title] = node.arguments
+			if (title !== undefined && ts.isStringLiteralLike(title)) titles.push(title)
+		}
+		ts.forEachChild(node, visit)
+	}
+	visit(source)
+	return titles.reduceRight((out, t) => `${out.slice(0, t.getStart(source))}""${out.slice(t.getEnd())}`, code)
+}
+
+/** `describe`, `it`, `test` or `bench`, bare or under modifiers (`test.skip`, `it.concurrent.only`). */
+function namesACase(callee: ts.Expression): boolean {
+	let e = callee
+	while (ts.isPropertyAccessExpression(e)) e = e.expression
+	return ts.isIdentifier(e) && /^(?:describe|it|test|bench)$/.test(e.text)
 }
 
 /** Every file `starts` load, themselves included, following `loadsOf`; and the loads the walk could not follow. */
@@ -2109,21 +2137,27 @@ describe("narrowed gates", () => {
 		}
 		const nonzero = Object.fromEntries(Object.entries(counts).filter(([, n]) => n > 0))
 		expect(nonzero, "a load the guard cannot see changed: gate what it reads, then set the count").toEqual({
-			"apps/web": 157,
-			"packages/asp-bot": 7,
-			"packages/bridge-core": 45,
-			"packages/bridge-spec": 7,
-			"packages/e2e-kit": 19,
-			"packages/label-paths": 3,
+			"apps/web": 153,
+			"packages/asp-bot": 6,
+			"packages/bridge-core": 41,
+			"packages/bridge-spec": 6,
+			"packages/e2e-kit": 18,
+			"packages/label-paths": 2,
 			"packages/local-stack": 5,
-			"packages/pool-client": 14,
-			"packages/pp-env": 47,
+			"packages/pool-client": 13,
+			"packages/pp-env": 43,
 			"packages/run-isolation": 3,
-			"packages/sepolia-fork": 142,
+			"packages/sepolia-fork": 131,
 			"packages/tee-enclave": 9,
 			"packages/tee-policy": 8,
-			"packages/testnet": 291,
+			"packages/testnet": 262,
 		})
+	})
+
+	// A title names a case to its runner, so its wording must not move the count above.
+	test("a runner's name in a suite's or case's title is no load, and a call of that name still is", () => {
+		const source = 'describe.skip(`after a fork`, () => {\n\tit("signs at another fork\'s block", () => void fork("./child.js"))\n})\n'
+		expect(runtimeLoads(withoutTitles(source))).toEqual(["unrecognized fork"])
 	})
 
 	// The guard reads globs, flags and configs in the forms the repository writes them; any other form fails it by name.
