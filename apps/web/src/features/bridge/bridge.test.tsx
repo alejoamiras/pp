@@ -7,8 +7,19 @@ import type { Attempt, Sent, Session } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import type { FixtureControl } from "../../data/fixtures/control"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
+import { IN_FLIGHT_STATE, WENT_THROUGH_STATE } from "../../data/model"
 import { nullifierOf } from "../../data/fixtures/session"
-import { connectAztec, FIXTURE_PAGE, labelRow, memoryStore, noteRow, renderApp, sections, signIn } from "../../test-utils/app"
+import {
+	connectAztec,
+	FIXTURE_PAGE,
+	invalidations,
+	labelRow,
+	memoryStore,
+	noteRow,
+	renderApp,
+	sections,
+	signIn,
+} from "../../test-utils/app"
 import { shortHex } from "../../ui"
 import { AFTER_SEND } from "./Failure"
 import { fromNote } from "./InFlight"
@@ -322,6 +333,17 @@ describe("the bridge screen", () => {
 		await screen.findByText("The funds are on Aztec under the same label.")
 		expect(app.control.state().bridges).toMatchObject([{ state: "claimed", amount: "70000000" }])
 		expect(app.control.state().sent).toEqual({ l1: 1, aztec: 1 })
+	})
+
+	// Fails if a bridge step's end reads the posted lists: a check under lists posted meanwhile downloads them from the
+	// bot, which would tell whoever runs it when the bridge was sent.
+	test("a bridge's send ends with a refresh that leaves the allow list alone", async () => {
+		const app = await openBridge()
+		const count = invalidations()
+		await submit(app)
+		await landed()
+		await waitFor(() => expect(count().all).toBeGreaterThan(0))
+		expect(count().allowList).toBe(0)
 	})
 
 	test("shows the proving pause first; a prove that hangs stops at 60 s of chain time with nothing sent, and Prove again recovers", async () => {
@@ -866,6 +888,33 @@ describe("stops and blocks", () => {
 		await submit(app)
 		await expectStop(code, title, button)
 		expect(app.control.state().sent).toEqual({ l1: 0, aztec: 0 })
+	})
+
+	// Fails if a stop on a note the pool shows neither unspent nor spent says where the note is, offers a send, or closes
+	// the note: the page does not know, and once a reading shows it unspent again, Send again goes.
+	test("a Check again on a note read exiting stops as not known yet, Check again only, and leaves the note open", async () => {
+		let exiting = false
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({
+				notes: async () =>
+					(await session.notes()).map((n) => (exiting && n.commitment === NOTE ? { ...n, status: "exiting" as const } : n)),
+			})),
+		)
+		app.control.failNext("submit", "UNCERTAIN")
+		await submit(app)
+		await screen.findByText("We can't see your transaction yet")
+		exiting = true
+		await app.user.click(screen.getByRole("button", { name: "Check again" }))
+		const alert = within(await screen.findByRole("alert"))
+		await waitFor(() => alert.getByText("This note's state is not known yet"))
+		alert.getByText(messageOf("NOTE_UNREAD"))
+		expect(screen.queryByRole("button", { name: "Send again" })).toBeNull()
+		exiting = false
+		await app.user.click(screen.getByRole("button", { name: "Check again" }))
+		await screen.findByText("We can't see your transaction yet")
+		await app.user.click(screen.getByRole("button", { name: "Send again" }))
+		await landed()
 	})
 
 	// Fails if a stop after the handoff whose code says nothing of the note reads it sent before a receipt said so.
@@ -1611,6 +1660,106 @@ describe("stops and blocks", () => {
 		screen.getByText(messageOf("CONSUMED_ELSEWHERE"))
 		expect(screen.queryAllByTestId("note-row").map((r) => r.dataset.commitment)).not.toContain(NOTE.toString())
 	})
+
+	// Fails if an unconfirmed bridge whose note the pool shows neither unspent nor spent is listed as not landed: its note
+	// may be leaving by another exit, or the reading missed it, and Check again reads the pool again.
+	test.each(["exiting", "missing", "missing, the last note"] as const)(
+		"an unconfirmed bridge whose note reads %s at the next refresh says its note is not known yet, with Check again",
+		async (status) => {
+			let neither = false
+			const app = await openBridge(
+				memoryStore(),
+				sessionWith((session) => ({
+					notes: async () => {
+						const notes = await session.notes()
+						if (!neither) return notes
+						if (status === "exiting") return notes.map((n) => (n.commitment === NOTE ? { ...n, status } : n))
+						return status === "missing" ? notes.filter((n) => n.commitment !== NOTE) : []
+					},
+				})),
+			)
+			app.control.failNext("submit", "UNCERTAIN")
+			await submit(app)
+			await screen.findByText("We can't see your transaction yet")
+			await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+			await waitFor(() => noteRow(NOTE).getByText(UNCERTAIN_WORST_CASE))
+			neither = true
+			await app.user.click(screen.getByRole("button", { name: "Refresh" }))
+			const callout = (await screen.findByText("A bridge's note is not known yet")).closest("[role]") as HTMLElement
+			within(callout).getByText(messageOf("NOTE_UNREAD"))
+			expect(screen.queryByText("A bridge did not land")).toBeNull()
+			neither = false
+			await app.user.click(within(callout).getByRole("button", { name: "Check again" }))
+			await waitFor(() => expect(screen.queryByText("A bridge's note is not known yet")).toBeNull())
+		},
+	)
+
+	// Fails if a bridge whose own transaction is out shows nowhere because its note has no row: spent, exited or missing
+	// from the reading, it is listed under the bridges in progress, in flight, with its hash.
+	test.each([
+		["pending, its note spent", "pending", "spent"],
+		["pending, its note missing from the reading", "pending", "missing"],
+		["mined, its event unread, its note missing from the reading", "mined", "missing"],
+		["pending, the reading showing no note at all", "pending", "none"],
+	] as const)("a bridge %s is listed in flight with its hash", async (_name, tx, note) => {
+		const H = `0x${"ab".repeat(32)}` as const
+		const out = {
+			id: "out",
+			nullifier: nullifierOf(NOTE),
+			recipient: ACCOUNTS.aztec,
+			amount: 70_000_000n,
+			step: "submitted",
+			l1TxHash: H,
+		} as const
+		const app = renderApp({
+			store: memoryStore(),
+			patch: sessionWith((session) => ({
+				records: async () => [...(await session.records()), out],
+				notes: async () =>
+					(await session.notes()).flatMap((n) => {
+						if (note === "none") return []
+						if (n.commitment !== NOTE) return [n]
+						return note === "missing" ? [] : [{ ...n, status: "spent" as const }]
+					}),
+				l1TxState: async (h) => (h === H ? tx : session.l1TxState(h)),
+			})),
+		})
+		await signIn(app.user)
+		await connectAztec(app.user)
+		const hash = await screen.findByText(H)
+		within(hash.closest("[role]") as HTMLElement).getByText(messageOf("IN_FLIGHT"))
+	})
+
+	// Fails if one transaction's records whose notes have no row leave its group, or read as waiting once it went through:
+	// they show as one group, each with that hash and the words of its own state.
+	test.each([
+		["pending at the RPC", 3, "submitted", "pending"],
+		["gone through, their results unread", 2, { error: "MINED_UNREAD" }, "unknown"],
+	] as const)(
+		"one transaction's records %s, whose notes the reading misses, show as one group, each with its state and hash",
+		async (_name, n, step, tx) => {
+			const H = `0x${"ac".repeat(32)}` as const
+			const out = [0xa1n, 0xa2n, 0xa3n]
+				.slice(0, n)
+				.map(
+					(nullifier) =>
+						({ id: `out-${nullifier}`, nullifier, recipient: ACCOUNTS.aztec, amount: 10_000_000n, step, l1TxHash: H }) as const,
+				)
+			const app = renderApp({
+				store: memoryStore(),
+				patch: sessionWith((session) => ({
+					records: async () => [...(await session.records()), ...out],
+					l1TxState: async (h) => (h === H ? tx : session.l1TxState(h)),
+				})),
+			})
+			await signIn(app.user)
+			await connectAztec(app.user)
+			const group = within(await screen.findByTestId("bridge-group"))
+			group.getByText(`One Ethereum transaction · ${n} notes`)
+			const words = tx === "pending" ? IN_FLIGHT_STATE : WENT_THROUGH_STATE
+			expect([group.getAllByText(words).length, group.getAllByText(H).length]).toEqual([n, n])
+		},
+	)
 
 	test("an unconfirmed send's Check again and Send again close while no Aztec wallet is connected", async () => {
 		const app = await openBridge()

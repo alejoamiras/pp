@@ -25,7 +25,7 @@ import type { AztecConnection } from "../data/wallet/types"
 import type { DepositRun } from "../features/balances/DepositDialog"
 import { type Connect, useConnect } from "../features/connect/useConnect"
 import { createLiveStore, type LiveStore } from "./live"
-import { POOL_KEY, REGISTRATION_KEY, usePool } from "./queries"
+import { POOL_KEY, REGISTRATION_KEY, refreshAfterTx, refreshAll, useAspRecord, usePool } from "./queries"
 import { type BridgeFlow, useBridgeFlow } from "./useBridgeFlow"
 import { type Ethereum, useEthereum } from "./useEthereum"
 import { type InFlight, useInFlight } from "./useInFlight"
@@ -73,7 +73,10 @@ export interface App {
 	 */
 	depositRun: DepositRun | null
 	setDepositRun: Dispatch<SetStateAction<DepositRun | null>>
+	/** Reads again what the user asked to (Refresh, Check again): every query but the ASP record's. */
 	refresh(): void
+	/** Reads again after a transaction ends: `refresh` less the allow list (`refreshAfterTx`). */
+	refreshAfterTx(): void
 	forget(): Promise<void>
 	/** Whether the page re-checks an unreachable enclave signer by itself now: only while signed in to the pool and shown. */
 	signerRechecks: boolean
@@ -161,9 +164,11 @@ export function AppProvider({ source, frame, children }: Props) {
 	const side = useAztecSide(source, live)
 	const [view, setView] = useState<View>("home")
 	const [payees, setPayees] = useState<readonly Address[]>([])
-	const refresh = useCallback(() => void queryClient.invalidateQueries(), [queryClient])
+	const refresh = useCallback(() => void refreshAll(queryClient), [queryClient])
+	const afterSend = useCallback(() => void refreshAfterTx(queryClient), [queryClient])
+	useAspRecord(source, side.connection !== null)
 	const [sendLock] = useState(createSendLock)
-	const tx = useTx(source, refresh, sendLock)
+	const tx = useTx(source, afterSend, sendLock)
 	const session = eth.status.kind === "in" ? eth.status.session : null
 	const shown = usePageShown()
 	const signerRechecks = session !== null && shown
@@ -176,7 +181,7 @@ export function AppProvider({ source, frame, children }: Props) {
 		sendLock,
 		sendRefusal: tx.claimBlocked,
 		frame,
-		settled: refresh,
+		settled: afterSend,
 	})
 	const pool = usePool(session, side.connection?.accounts ?? [], bridge).data
 	const leaving = useRef({ view, finished: false })
@@ -243,6 +248,7 @@ export function AppProvider({ source, frame, children }: Props) {
 		depositRun,
 		setDepositRun,
 		refresh,
+		refreshAfterTx: afterSend,
 		forget,
 		signerRechecks,
 	}
