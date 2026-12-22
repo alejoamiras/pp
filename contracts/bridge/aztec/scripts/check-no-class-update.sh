@@ -43,15 +43,15 @@ scan() {
 	links=$(cd "$dir" && find . "${skip[@]}" -type l -print) ||
 		{ echo "CLASS-UPDATE: could not list every file under $dir" >&2; return 1; }
 	[ -z "$links" ] || { echo "CLASS-UPDATE: symbolic link: ${links//$'\n'/, }" >&2; return 1; }
-	# NUL-separated through a file, so `find`'s own status is checked and no name is split: a directory
-	# it cannot read fails the scan instead of shortening the list.
+	# NUL-separated through a file, so each step's status is checked and no name is split: a directory
+	# `find` cannot read fails the scan instead of shortening the list.
 	listed=$(mktemp)
-	if ! (cd "$dir" && find . "${skip[@]}" -name '*.nr' -type f -print0) >"$listed"; then
+	if ! (cd "$dir" && find . "${skip[@]}" -name '*.nr' -type f -print0) >"$listed" ||
+		! LC_ALL=C sort -z -o "$listed" "$listed" || ! mapfile -d '' -t files <"$listed"; then
 		rm -f "$listed"
 		echo "CLASS-UPDATE: could not list every Noir source under $dir" >&2
 		return 1
 	fi
-	mapfile -d '' -t files < <(LC_ALL=C sort -z "$listed")
 	rm -f "$listed"
 	files=("${files[@]#./}")
 	[ ${#files[@]} -gt 0 ] || { echo "CLASS-UPDATE: no Noir source under $dir" >&2; return 1; }
@@ -64,7 +64,7 @@ scan() {
 		printf '%s\0' "$f"
 		clean <"$dir/$f" || { echo "CLASS-UPDATE: could not read $f" >&2; exit 1; }
 		printf '\0'
-	done | ALLOWED_TEXTS="$allowed" ALLOWED_FILE="$ALLOWED_FILE" perl -0 -e '
+	done | ALLOWED_TEXTS="$allowed" perl -0 -e '
 		use strict; use warnings;
 		sub tight { my ($s) = @_; $s =~ s/ ?([(){}\[\],.;:<>]) ?/$1/g; $s }
 		my %allow;
