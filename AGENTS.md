@@ -129,18 +129,19 @@ Quality's jobs and Web's build job never fetch the pool checkout, so a worktree 
 `bun run test:unfetched`: it runs those jobs' steps with this worktree's checkout link moved aside,
 so run one at a time per worktree.
 
-Suites too slow for a pull request go in `SUITES` in [`scripts/nightly.ts`](scripts/nightly.ts)
+Suites too slow for `main`'s required checks go in `SUITES` in [`scripts/nightly.ts`](scripts/nightly.ts)
 (`bun run nightly`), each naming the tools it needs, and in one job of its `JOBS` or `ADVISORY_JOBS`. `nightly.yml` runs it
 every day on `main`, each job on a runner of its own and all at once, set up with only its suites'
 tools; dispatch the workflow with a `ref` to test another branch, such as one that adds a suite, and
 with `suites` (names separated by spaces) to run only those. A pull request into `oxide` runs, on its
 head commit, the suites whose filter in `nightly.yml` its changes reach (every suite when a changed path
-is one no PR filter names); a newer push cancels the older run. The `nightly` check counts the legs of
-`JOBS`, and `nightly advisory` those of `ADVISORY_JOBS`, which `nightly` does not wait for. No branch
-protection requires either today; the owner decides that. The three advisory suites are advisory
-because each waits on a real clock past 20 minutes, never because one was red. Whoever merges next into
-`oxide` reads the last `nightly advisory` check first, and finds the cause of a red one before merging;
-`main`'s daily run fails on them as before. A new suite needs a filter there named as the suite. A suite that passes no test fails, and so does one that passes any number but its `expected`. Every pull request's unit job
+is one no PR filter names); a newer push cancels the older run. There the check `nightly-status` counts
+the legs of `JOBS`, and a merge into `oxide` requires it; a scheduled or dispatched run reports the same
+count as `nightly`, which nothing requires. `nightly advisory` counts the legs of `ADVISORY_JOBS`, which
+neither waits for, and nothing requires it. The three advisory suites are advisory because each waits
+on a real clock past 20 minutes, never because one was red. Whoever merges next into `oxide` reads the
+last `nightly advisory` check first, and finds the cause of a red one before merging; `main`'s daily
+run fails on them as before. A new suite needs a filter there named as the suite. A suite that passes no test fails, and so does one that passes any number but its `expected`. Every pull request's unit job
 runs `bun scripts/nightly.ts --counts`, which lists each bounded suite's tests without running them
 and fails at a count that differs from `expected`, naming the line to change; a bounded suite that
 cannot be listed is refused when the file loads. A failed run keeps the real-wallet tier's reports
@@ -207,9 +208,10 @@ when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no su
   title becomes the commit subject, so write it as a Conventional Commit of at most 93 characters.
   `commit-messages-status` lints "<title> (#<number>)" and the PR's own commits, never main's (a sync
   carries those), and re-runs on a title edit or a retarget.
-- Pull-request workflows have no `branches:` filter, so CI runs whatever the base: `main`, an
-  integration branch or a lower PR in a stack. They also run on every push to `main`, keyed by
-  commit so that run and a pull request's never cancel each other.
+- Pull-request workflows other than `nightly.yml` have no `branches:` filter, so CI runs whatever
+  the base: `main`, an integration branch or a lower PR in a stack. All but `commit-messages.yml`
+  also run on every push to `main`, keyed by commit so that run and a pull request's never cancel
+  each other.
   `scripts/ci-cd/behavior-gating.test.ts` pins both.
 - Each job starts on the files it reads. A heavy gate leaves out workspace unit test files, since the
   unit job runs them on every pull request; a unit file a job runs itself, by name or by config, has a
@@ -232,7 +234,22 @@ when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no su
   `quality-status`, `bridge-contracts-status`, `actionlint-status`, `pp-env-status`,
   `local-stack-status`, `commit-messages-status`, `pool-client-status` and `web-status`, and `oxide`
   those and `enclave-status`. Each is an exact-state aggregator's check but `commit-messages-status`,
-  which one job produces directly.
+  which one job produces directly. `oxide` also requires `nightly-status`, the slow suites' check on a
+  pull request (`.github/workflows/nightly.yml`), which counts its legs through the API, not `needs`.
+  It starts when a pull request into `oxide` is opened, reopened, pushed or marked ready for review,
+  and on nothing else. After a retarget (GitHub's own when a lower stacked pull request merges
+  included) or a push by a workflow's token, push again, close and reopen it, or mark a draft ready
+  for review; after a head commit that carries `[skip ci]`, push a commit without it. Otherwise
+  `nightly-status` never reports and the merge waits; a merge conflict also keeps it from starting.
+  If a cancelled run leaves `nightly-status` red or cancelled, re-run it or start another: a push,
+  a reopen, or a draft marked ready for review. The check waits for the plan and the blocking legs
+  alone, so it can report before the advisory legs end, and right after the plan when the pull
+  request reaches only advisory suites; once it has reported, cancelling the run leaves it as it
+  was.
+  A head that lacks a suite `oxide` has since added fails it at the plan when that suite's filter
+  reaches its changes: merge `oxide` in, since a re-run tests the same head. If its changes also
+  reach a path no filter names, it plans every suite the head knows instead, and can pass without
+  the new one. `nightly advisory` stays out of the required set.
 - Renaming an aggregator blocks every merge until the protection follows it. Record the old → new
   pair in `RENAMES` (`scripts/ci-cd/required-checks.ts`), run
   `scripts/ci-cd/required-checks.sh print --branch main --json > <file>` and review it, then
