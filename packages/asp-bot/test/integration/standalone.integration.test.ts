@@ -122,12 +122,21 @@ describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 			expect(Number(receipt.blockNumber)).toBe(ready.post.l2Block)
 			expect(Number(await l2.node.getBlockNumber("checkpointed" as never))).toBeGreaterThanOrEqual(ready.post.l2Block)
 			expect((await fetch(`${ready.url}/v1/snapshots/latest`)).status).toBe(200)
-			const signed = `${ready.url}/v1/records/latest`
-			await expect.poll(async () => (await fetch(signed)).status, { timeout: 120_000, interval: 2_000 }).toBe(200)
-			const x = parseSignedAspLists(await (await fetch(signed)).json())
+			let served: Response | undefined
+			const servedStatus = async () => {
+				served = await fetch(`${ready.url}/v1/records/latest`, { redirect: "error" })
+				return served.status
+			}
+			await expect.poll(servedStatus, { timeout: 120_000, interval: 2_000 }).toBe(200)
+			const x = parseSignedAspLists(await (served as Response).json())
+			// Read after the body: the bot signs at the checkpointed tip, never later than this block.
+			const tip = await l2.node.getBlockData("latest")
+			if (!tip) throw new Error("node: no latest block")
 			const binding = { chainId: BigInt(m.chainId), rollupVersion: BigInt(rollupVersion), registry }
-			const trust = { signer: LOCAL_ASP.aspSigner, windowSec: BigInt(LOCAL_ASP.aspWindowSec), binding, marginSec: 0n }
-			expect(pathFor(verifiedAspRecord(x, trust, x.signed.signedAt).snapshot, label)).not.toBeNull()
+			const trust = { signer: LOCAL_ASP.aspSigner, windowSec: BigInt(LOCAL_ASP.aspWindowSec), binding, marginSec: 300n }
+			const checked = verifiedAspRecord(x, trust, tip.header.globalVariables.timestamp)
+			expect(checked.liveness.record.root).toBe(record.root)
+			expect(pathFor(checked.snapshot, label)).not.toBeNull()
 			expect(storesOf(child.pid as number)).toHaveLength(1)
 		} finally {
 			child.kill("SIGTERM")
