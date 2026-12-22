@@ -16,6 +16,7 @@ import { l2ToL1MessageHash } from "@pp/bridge-spec/cosign"
 import type { Address, Hex } from "viem"
 import { describe, expect, onTestFinished, test, vi } from "vitest"
 import { A20, A32, MANIFEST } from "../../build/fixtures/stack-manifest"
+import type { StackManifestJson } from "../../build/target"
 import { type CapabilityTargets, stageManifest } from "../capabilities"
 import { anyPageMessageOf, BridgeFailure, codeOf, NothingSent, SPEND_REFUSAL_MESSAGES, spendRefusalCode } from "../errors"
 import type { AztecAddress } from "../stack-types"
@@ -23,7 +24,7 @@ import type { HeldWallet } from "../wallet/connector"
 import { parseGrant } from "../wallet/grant"
 import type { Grant, WalletKind } from "../wallet/types"
 import { claimSealer } from "./claim-s1"
-import { type RagequitSeams, ragequitS1 } from "./ragequit-s1"
+import { RAGEQUIT_S1_SENTINEL, type RagequitSeams, ragequitS1, ragequitS1For } from "./ragequit-s1"
 import { handled } from "../../test-utils/handled"
 
 const PIN = { teeRegistry: A20("1e"), pcr0Hash: A32("3c"), teeL2Recipient: A32("1d") }
@@ -651,5 +652,21 @@ describe("the page's ragequit through the wallet's seal", () => {
 		const r = rig(o)
 		expect(await outcome(r.run())).toBe(code)
 		expect(r.sealer.watch.verdict()?.kind ?? null).toBe(verdict)
+	})
+})
+
+describe("ragequitS1For", () => {
+	test("leaves a build naming no signer to the exits adapter, refuses a signer build without a sealer, and seals with one", () => {
+		const deps = { aztec: {} as never, targets: TARGETS, notes: async () => [], reads: {} as never }
+		const sealer = { enclave: vi.fn() } as never
+		const manifest = (signer?: { url: string }): StackManifestJson => ({
+			...MANIFEST,
+			version: 1,
+			bridge: { ...MANIFEST.bridge, ...(signer && { signer }) },
+		})
+		const signerBuild = manifest({ url: "http://127.0.0.1:40109" })
+		expect(ragequitS1For(manifest(), { ...deps, sealer })).toBeUndefined()
+		expect(() => ragequitS1For(signerBuild, { ...deps, sealer: undefined })).toThrow(RAGEQUIT_S1_SENTINEL)
+		expect(Object.keys(ragequitS1For(signerBuild, { ...deps, sealer }) ?? {}).sort()).toEqual(["forget", "ragequit"])
 	})
 })
