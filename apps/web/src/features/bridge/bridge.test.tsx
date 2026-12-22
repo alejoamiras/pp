@@ -382,11 +382,29 @@ describe("the bridge screen", () => {
 		expect(count().allowList).toBe(0)
 	})
 
-	test("shows the proving pause first; a prove that hangs stops at 60 s of chain time with nothing sent, and Prove again recovers", async () => {
-		const app = await openBridge()
+	// Fails if the page says it proves while Submit still reads the note's journal, which may end the attempt unproved.
+	test("says it prepares the proof, then that it proves; a prove that hangs stops at 60 s of chain time with nothing sent, and Prove again recovers", async () => {
+		const PROVING = "Proving. The page may pause for a few seconds; it loads the proving files first if they are not loaded yet."
+		let journal: Promise<void> = Promise.resolve()
+		let read = () => {}
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({
+				records: async () => {
+					await journal
+					return session.records()
+				},
+			})),
+		)
 		app.control.hangNext("prove")
+		journal = new Promise((r) => (read = r))
 		await submit(app)
-		await screen.findByText("Proving — the page may pause for a few seconds; the first use downloads about 21 MB")
+		const proving = within(await screen.findByTestId("proving"))
+		await waitFor(() => expect(proving.getAllByText("Preparing the proof")).toHaveLength(2))
+		expect([proving.queryByText(PROVING), proving.queryByText("Proving in this browser")]).toEqual([null, null])
+		await act(async () => read())
+		await proving.findByText(PROVING)
+		expect([proving.queryByText("Preparing the proof"), proving.queryByText("Proving in this browser") !== null]).toEqual([null, true])
 		act(() => app.control.advance(5))
 		await screen.findByText(messageOf("PROVE_TIMEOUT"))
 		expect(app.control.state().sent.l1).toBe(0)
