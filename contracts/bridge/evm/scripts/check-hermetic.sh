@@ -32,8 +32,9 @@ dropped=$(jq -rn --argjson every "$every" --argjson kept "$kept" '$every | to_en
 	| . as $contract | select($kept[$file] // {} | has($contract) | not) | "\($file): \($contract)"')
 
 fail=0
-count=$(grep -c . <<<"$listed" || true)
-if [ "$count" -ne "$listed_want" ]; then
+# awk rather than grep -c, which exits 1 on no match: a counter that fails stops the script rather than read as a count.
+count=$(awk 'NF { n++ } END { print n + 0 }' <<<"$listed")
+if [ -n "$listed" ] && [ "$count" -ne "$listed_want" ]; then
 	echo "::error::forge lists $count tests under these filters, want $listed_want: the change that adds or removes a test updates listed_want in this script"
 	fail=1
 fi

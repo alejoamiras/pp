@@ -45,5 +45,12 @@ it("prints no signed field for a pause that names no signed hashes", () => {
 		hash: hash(3),
 	})
 	const none = new PauseError("PAUSE_UNCONFIRMED", 5, "detail", hash(3), "fixed words", [])
-	expect(printed(none)).not.toContain("signed")
+	expect(JSON.parse(printed(none))).toEqual({
+		event: "pause-failed",
+		factory: FACTORY,
+		code: "PAUSE_UNCONFIRMED",
+		nonce: 5,
+		hash: hash(3),
+		reason: "fixed words",
+	})
 })

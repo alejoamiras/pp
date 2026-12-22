@@ -214,15 +214,18 @@ test("claims with an S1, then a second device given the account's secret alone l
 	} catch (err) {
 		first = { err }
 	}
-	// Closed before the egress check, so a request the page fires while it unloads is checked too.
+	const stayed = "every request of the second device stayed on loopback"
+	// Read before the close. Soft beside the run's own failure, so an attempted request off loopback shows with it.
+	const blocked = [...device.egress.blocked]
+	if (first) expect.soft(blocked, stayed).toEqual([])
 	const closing = await device.context.close().then(
 		() => undefined,
 		(err: unknown) => ({ err }),
 	)
-	// Soft, so an attempted request off loopback shows beside whatever failed first.
-	expect.soft(device.egress.blocked, "every request of the second device stayed on loopback").toEqual([])
-	// The run's own error before the close's: a close that fails while it unwinds would otherwise hide it.
+	// The run's own error first, then a request off loopback, then the close's, logged when one of the others is thrown.
+	if (closing && (first || blocked.length > 0)) console.log(`[device 2 close] ${String(closing.err)}`)
 	if (first) throw first.err
+	expect(blocked, stayed).toEqual([])
 	if (closing) throw closing.err
 	await watch.clean()
 })
