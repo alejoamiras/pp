@@ -335,7 +335,8 @@ confirmation that failed, which names that pause. PAUSE_STALLED and PAUSE_UNFINA
 carry the hash; PAUSE_BLOCKED, whose nonce is the gap, and a resend's PAUSE_NONCE_OCCUPIED carry
 neither. Before giving up after a last send it counted as taken by another transaction, `pause` reads
 that send's receipt again, up to 30 times one poll apart (about 2 minutes), since an endpoint's receipt
-reads can lag its nonce counts; one that shows is confirmed as any pause is, and the run ends `paused`. Every
+reads can lag its nonce counts, unless a count it read showed a later nonce mined; one that shows is
+confirmed as any pause is, and the run ends `paused`. Every
 signed hash is on an earlier `pause-signed` line, with its gas limit, fee fields and estimate ceiling.
 A refusal before signing (exit 2, `fees`) names the `--estimate-ceiling-gwei` to rerun with, the same
 arguments otherwise; when it refuses an automatic resend, the run ends PAUSE_UNCONFIRMED on the last

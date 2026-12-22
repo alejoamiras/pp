@@ -784,6 +784,59 @@ describe("pauseEntries", () => {
 		expect([e, c.paused, c.sent.map((t) => t.nonce)]).toMatchObject([{ code: "PAUSE_BLOCKED", nonce: 5 }, false, [5, 6, 6]])
 	})
 
+	type OpenAt6 = "seen by the next send's count" | "seen only by the receipt wait's count"
+
+	/**
+	 * `--nonce 5`: the pause mines in block 11, its receipt missing its five reads, so it counts taken; then the next send is
+	 * refused. An open queued behind it, if any, mines at 6 in block 12: after the receipt wait's count read, or with the
+	 * pause, the next send's counts then lagging back at 6. The finalized header sits at block 11; the head first read lags
+	 * one block.
+	 */
+	async function manualThenRefused(open?: OpenAt6) {
+		const { c, l1, guardian, mine } = chainOf({ finalized: 11n, latestLag: [1n] })
+		lagReceipts(c, l1, [5])
+		const openAt6 = (tx: Tx) => mine({ ...tx, nonce: 6, hash: keccak256(tx.hash), paused: false })
+		c.onSend = (tx) => {
+			mine(tx)
+			if (open === "seen only by the receipt wait's count") openAt6(tx)
+		}
+		let reads = 0
+		c.tick = () => {
+			if (++reads === 1) return
+			if (open === "seen only by the receipt wait's count") Object.assign(c, { latest: 6, pending: 6 })
+			else if (open && reads === 2) openAt6(c.sent[0] as Tx)
+		}
+		let checks = 0
+		const out = await pauseEntries(target(l1), guardian, {
+			...FAST,
+			nonce: 5,
+			beforeSign: async () => {
+				if (checks++ > 0) throw new PauseRefusedError("rerun with --estimate-ceiling-gwei 40")
+			},
+		}).catch((x: unknown) => x)
+		return { c, out }
+	}
+
+	it("reads its last send's receipt again and ends paused when no count shows a nonce above that send mined", async () => {
+		const { c, out } = await manualThenRefused()
+		expect([out, c.paused]).toEqual([{ hash: c.sent[0]?.hash, nonce: 5, wasPaused: false }, true])
+	})
+
+	it.each<OpenAt6>(["seen by the next send's count", "seen only by the receipt wait's count"])(
+		"never reads its last send's receipt again once an open mined above it, %s",
+		async (open) => {
+			const { c, out } = await manualThenRefused(open)
+			expect([out, c.paused]).toMatchObject([
+				{
+					code: "PAUSE_UNCONFIRMED",
+					nonce: 5,
+					reason: "another transaction took the last send's nonce, the next send was refused: rerun with --estimate-ceiling-gwei 40",
+				},
+				false,
+			])
+		},
+	)
+
 	it("runs the caller's check before every signature, a resend's too, on the fields it would sign, and signs nothing it refuses", async () => {
 		const { c, l1, guardian, mine } = chainOf()
 		let first = true
