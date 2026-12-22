@@ -25,7 +25,7 @@ import { FOUNDRY, forgeBin } from "@pp/pp-env/toolchain"
 import { classIds, committedClassIds, committedPoolCodes, pinMismatches, poolCreationCodes, sha256File } from "./pins"
 import type { TestnetDeployment } from "./schema"
 import { firstLine } from "./errors"
-import { checkDepositDebit, checkPool, depositShortfall } from "./verify"
+import { checkDepositDebit, checkPool, depositShortfall, ownAmountsProblem } from "./verify"
 
 export const ROOT = fileURLToPath(new URL("../../../", import.meta.url))
 export const EVM = join(ROOT, "contracts/bridge/evm")
@@ -128,10 +128,13 @@ const poolYetToCome = (d: TestnetDeployment): boolean => d.target === "own" && !
  * The canary owner's balance of the pool's asset against one deposit's debit, after the debit is held to the asset's
  * config as `seed` holds it. Short of it, an own file fails, offering the test token's open mint only when `poolPassed`
  * (the pool check held the asset's code to the test token); an operator's asset may arrive after `deploy`, so its
- * shortfall is reported, not failed.
+ * shortfall is reported, not failed. Before the own pool exists, the file's amounts are held to its settings instead.
  */
 export async function checkCanaryFunds(l1: PublicClient, d: TestnetDeployment, poolPassed: boolean): Promise<CheckResult> {
-	if (poolYetToCome(d)) return pass("canary-funds", NO_POOL_YET)
+	if (poolYetToCome(d)) {
+		const wrong = d.expected && ownAmountsProblem(d.expected.amounts)
+		return wrong ? fail("canary-funds", wrong) : pass("canary-funds", NO_POOL_YET)
+	}
 	if (!d.pool || !d.expected) return fail("canary-funds", `the file has no ${d.pool ? "expected" : "pool"} section`)
 	const [owner, asset, debit] = [d.expected.canaryOwner, d.pool.asset, d.expected.amounts.debit]
 	try {

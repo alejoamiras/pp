@@ -121,6 +121,24 @@ export async function checkDepositDebit(
 		)
 }
 
+/** Canary runs `deploy-pool`'s one test-token mint covers; the token's mint is open, so more can be minted later. */
+export const MINTED_RUNS = 5n
+
+/** Why `deploy-pool`'s mint of `debit` × {@link MINTED_RUNS} cannot be encoded, or `undefined` when it can. */
+export const mintOverflow = (debit: bigint): string | undefined =>
+	debit * MINTED_RUNS > maxUint256 ? `deploy-pool mints ${MINTED_RUNS} × the debit ${debit}, past a uint256` : undefined
+
+/**
+ * Why the own pool cannot take `amounts`, or `undefined`: pp-env's `enableAsset` sets the test token's minimum to 1
+ * and its fee to 0, so a note's debit is the note itself.
+ */
+export function ownAmountsProblem(amounts: { note: bigint; debit: bigint }): string | undefined {
+	const { note, debit } = amounts
+	if (note < 1n) return `a note of ${note} is below the own pool's minimum of 1`
+	if (debit !== note) return `the own pool charges no fee, so a note of ${note} debits ${note}; the file expects ${debit}`
+	return mintOverflow(debit)
+}
+
 /** Why `held` cannot pay one deposit's `debit`, or `undefined` when it can. */
 export const depositShortfall = (owner: Address, asset: Address, held: bigint, debit: bigint): string | undefined =>
 	held < debit ? `${owner} holds ${held} of ${asset}, ${debit - held} short of the deposit's debit ${debit}` : undefined

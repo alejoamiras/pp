@@ -85,7 +85,7 @@ export type Recipient = { role: Exclude<FundedRole, "l1Deployer">; address: Addr
 /**
  * The keys `fund` tops up from the deployer: the file's committed addresses, never ones a key derives. The
  * pool deployer only while `poolStands` is false: its key signs `deploy-pool` alone, which refuses a file
- * whose pool stands, so its budget, the largest, would buy nothing.
+ * whose pool stands or that names a bridge, so its budget, the largest, would buy nothing.
  */
 export function recipientsOf(e: NonNullable<TestnetDeployment["expected"]>, poolStands: boolean): Recipient[] {
 	const out: Recipient[] = []

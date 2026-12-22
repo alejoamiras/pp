@@ -250,6 +250,22 @@ describe("the canary owner's funds", () => {
 		})
 	})
 
+	it("fails an own file with no pool yet whose amounts the own pool cannot take", async () => {
+		const { pool: _none, bridge: _first, ...bare } = own
+		const e = bare.expected as NonNullable<typeof bare.expected>
+		const amounts = (a: { note: bigint; debit: bigint }) => ({ ...bare, expected: { ...e, amounts: { ...e.amounts, ...a } } })
+		const huge = maxUint256 / 5n + 1n
+		const cases: [{ note: bigint; debit: bigint }, RegExp][] = [
+			[{ note: 0n, debit: 0n }, /a note of 0 is below the own pool's minimum of 1/],
+			[{ note: 100n, debit: 101n }, /the own pool charges no fee, so a note of 100 debits 100; the file expects 101/],
+			[{ note: huge, debit: huge }, /past a uint256/],
+		]
+		for (const [a, why] of cases) {
+			const r = await checkCanaryFunds(holding(0n, 0n), amounts(a), false)
+			expect([r.ok, why.test(r.detail)], r.detail).toEqual([false, true])
+		}
+	})
+
 	it("passes an own file with no pool yet, for this check and the pool's, and fails one whose bridge outlived it", async () => {
 		const { pool: _none, bridge: _first, ...bare } = own
 		const yet = "no pool yet: deploy-pool makes it and mints to the canary owner"
