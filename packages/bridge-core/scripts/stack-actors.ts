@@ -13,7 +13,7 @@ import type { requireBlocks } from "../src/stack-manifest"
 import { type Account, account as accountOf, type Device } from "./account"
 import { freshActorSecret } from "./sandbox/l2"
 
-export { type Account, type Device, device, memoryJournal, send } from "./account"
+export { type Account, type Device, device, type Holder, keyedAccount, memoryJournal, send } from "./account"
 
 /** A stack manifest that carries a bridge. */
 export type BridgeStack = ReturnType<typeof requireBlocks<"bridge">>

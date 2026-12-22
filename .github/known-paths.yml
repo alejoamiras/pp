@@ -6,6 +6,7 @@
 unknown:
   - '**'
   # Every path a pull-request workflow's filters name.
+  - '!**/*/.gitignore'
   - '!**/.dockerignore'
   - '!**/.gitattributes'
   - '!**/.shellcheckrc'

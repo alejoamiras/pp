@@ -7,6 +7,7 @@ import type { AllowListView, RecordCheck } from "../ports"
 import { type JobWorker, stackAllowList } from "./allow-list"
 import { snapshotJobs } from "./snapshot-jobs"
 import type { JobRequest } from "./snapshot-protocol"
+import { handled } from "../../test-utils/handled"
 
 /** Every record check run on this thread, the in-process workers' included. */
 const recordChecks = vi.hoisted(() => ({ runs: 0 }))
@@ -373,7 +374,7 @@ describe("the stack's allow list", () => {
 		const r = rig()
 		r.s.holdNode = true
 		const view = { record: recordOf(7n), nowSec: 1_100n }
-		const checking = r.port.check(view, 11n)
+		const checking = handled(r.port.check(view, 11n))
 		await vi.waitFor(() => expect(r.s.rpc).toHaveLength(1))
 		r.port.cancel()
 		await expect(checking).rejects.toMatchObject({ code: "LIST_CANCELLED" })
@@ -434,9 +435,9 @@ describe("the stack's allow list", () => {
 		const r = rig({ hold: true })
 		r.s.snapshots.set(7n, body(7n))
 		const view = { record: recordOf(7n), nowSec: 1_100n }
-		const held = r.port.check(view, 11n)
-		const queued = r.port.check(view, 22n)
-		const other = r.port.check({ record: { ...recordOf(8n), poolSize: 3n }, nowSec: 1_100n }, 11n)
+		const held = handled(r.port.check(view, 11n))
+		const queued = handled(r.port.check(view, 22n))
+		const other = handled(r.port.check({ record: { ...recordOf(8n), poolSize: 3n }, nowSec: 1_100n }, 11n))
 		await vi.waitFor(() => expect(r.w.made[0]?.requests.some((q) => q.kind === "check")).toBe(true))
 		r.port.cancel()
 		await expect(held).rejects.toMatchObject({ code: "LIST_CANCELLED" })
@@ -460,8 +461,8 @@ describe("the stack's allow list", () => {
 		const view = { record: recordOf(7n), nowSec: 1_100n }
 		const progress: unknown[] = []
 		r.port.onProgress((p) => progress.push(p))
-		const held = r.port.check(view, 11n)
-		const queued = r.port.check(view, 22n)
+		const held = handled(r.port.check(view, 11n))
+		const queued = handled(r.port.check(view, 22n))
 		await vi.waitFor(() => expect(progress[0]).toEqual({ hashed: 0, total: 0 }))
 		await vi.waitFor(() => expect(r.w.made[0]?.requests.some((q) => q.kind === "check")).toBe(true))
 		r.w.made[0]?.crash()
@@ -514,7 +515,7 @@ describe("the stack's allow list", () => {
 		const r = rig()
 		r.s.holdBot = true
 		const view = { record: recordOf(7n), nowSec: 1_100n }
-		const downloading = r.port.check(view, 11n)
+		const downloading = handled(r.port.check(view, 11n))
 		await vi.waitFor(() => expect(r.s.bot).toHaveLength(1))
 		r.port.cancel()
 		await expect(downloading).rejects.toMatchObject({ code: "LIST_CANCELLED" })

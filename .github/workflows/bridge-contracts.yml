@@ -140,6 +140,7 @@ jobs:
               - '!packages/bridge-core/test/integration/stack/**/*.recovery.test.ts'
               - '!packages/bridge-core/vitest.stack.config.ts'
               - '!packages/bridge-core/vitest.recovery.config.ts'
+              - '!packages/bridge-core/vitest.record.config.ts'
             # The unit test files the forge job runs against its artifacts: vitest takes each name it is given as a
             # case-blind substring of the path below the package.
             pins:
