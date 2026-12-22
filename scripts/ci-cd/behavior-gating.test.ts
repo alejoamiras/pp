@@ -379,8 +379,9 @@ const AGGREGATOR_CHECKS: Record<string, string> = {
 const workflow = (file: string): any => Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows", file), "utf8"))
 
 type Step = { id?: string; if?: string; uses?: string; run?: string; env?: Record<string, string>; with?: Record<string, unknown> }
-const actionSteps = (action: string): Step[] =>
-	Bun.YAML.parse(readFileSync(join(ROOT, ".github/actions", action, "action.yml"), "utf8")).runs.steps
+// biome-ignore lint/suspicious/noExplicitAny: parsed-YAML shape is dynamic.
+const readAction = (action: string): any => Bun.YAML.parse(readFileSync(join(ROOT, ".github/actions", action, "action.yml"), "utf8"))
+const actionSteps = (action: string): Step[] => readAction(action).runs.steps
 
 /**
  * The actions a composite action calls: through a nested `uses: ./.github/actions/<name>`, or by
@@ -831,30 +832,47 @@ function commandRuns(raw: string, cwd: string, depth = 0): Runs {
 	}
 }
 
-/**
- * A composite action step's working directory, with each `${{ inputs.<name> }}` read as that input's default. It fails
- * when a workflow passes that input or the directory holds another expression, which the guard does not read.
- */
-function actionDir(action: string, dir: string): string {
-	const inputs = Bun.YAML.parse(readFileSync(join(ROOT, ".github/actions", action, "action.yml"), "utf8")).inputs ?? {}
-	const resolved = dir.replace(/\$\{\{\s*inputs\.([\w-]+)\s*\}\}/g, (_, name: string) => {
-		const passed = readdirSync(join(ROOT, ".github/workflows"))
-			.filter((file) => file.endsWith(".yml"))
-			.flatMap((file) => Object.values(workflow(file).jobs as Record<string, Job>).flatMap((job) => job.steps ?? []))
-			.some((step) => step.uses?.endsWith(`actions/${action}`) && step.with?.[name] !== undefined)
-		const value = inputs[name]?.default
-		if (passed || typeof value !== "string")
-			throw new Error(`${action}: a step's working-directory reads input ${name}, set by a caller`)
-		return value
+/** A call of a local action, with the inputs it passes, each `${{ inputs.<name> }}` of a calling action's read as that caller's. */
+type ActionCall = { action: string; inputs: Record<string, unknown> }
+
+/** `text` with each `${{ inputs.<name> }}` read as the value `call` passes, else the input's default; one with neither stays. */
+function withInputs(call: ActionCall, text: string, read = readAction): string {
+	const declared = read(call.action).inputs ?? {}
+	return text.replace(/\$\{\{\s*inputs\.([\w-]+)\s*\}\}/g, (all, name: string) => {
+		const value = call.inputs[name] ?? declared[name]?.default
+		return typeof value === "string" ? value : all
 	})
-	if (resolved.includes("${{")) throw new Error(`${action}: a step's working-directory holds an expression: ${dir}`)
+}
+
+/** The local actions `steps` call, each with the inputs that call passes, and the actions those call in turn. */
+function actionCalls(steps: readonly Step[], read = readAction, caller?: ActionCall, depth = 0): ActionCall[] {
+	if (depth > 4) throw new Error(`${caller?.action}: local actions nest past 4 levels`)
+	return steps.flatMap((step) => {
+		const action = step.uses === undefined ? undefined : LOCAL_ACTION.exec(step.uses)?.[1]
+		if (action === undefined) return []
+		const passed = Object.entries(step.with ?? {}).map(([name, value]) => [
+			name,
+			caller !== undefined && typeof value === "string" ? withInputs(caller, value, read) : value,
+		])
+		const call = { action, inputs: Object.fromEntries(passed) }
+		return [call, ...actionCalls(read(action).runs.steps, read, call, depth + 1)]
+	})
+}
+
+/** A step's working directory in action `call`, its inputs read; it fails on any expression left, which the guard does not read. */
+function actionDir(call: ActionCall, dir: string, read = readAction): string {
+	const resolved = withInputs(call, dir, read)
+	if (resolved.includes("${{")) throw new Error(`${call.action}: a step's working-directory holds an expression: ${dir}`)
 	return resolved
 }
 
 /** A step's `run` with each variable its `env` sets spelled out. */
 const withEnv = (step: Step): string => (step.run ?? "").replace(/"?\$\{?(\w+)\}?"?/g, (all, name: string) => step.env?.[name] ?? all)
 
-/** Every `run` a job executes, with its working directory: its steps', its local actions', a called workflow's jobs'. */
+/**
+ * Every `run` a job executes, with its working directory: its steps', each local action call's (in the directory its
+ * inputs give), a called workflow's jobs'. An action reached only through a sibling's script path counts with its defaults.
+ */
 function stepRuns(job: Job & { defaults?: { run?: { "working-directory"?: string } } }): [string, string][] {
 	if (job.uses !== undefined)
 		return (Object.values(workflow(LOCAL_WORKFLOW.exec(job.uses)?.[1] ?? "").jobs) as Job[]).flatMap((inner) => stepRuns(inner))
@@ -862,9 +880,12 @@ function stepRuns(job: Job & { defaults?: { run?: { "working-directory"?: string
 	const own = (job.steps ?? []).flatMap((s): [string, string][] =>
 		s.run === undefined ? [] : [[withEnv(s), (s as { "working-directory"?: string })["working-directory"] ?? base]],
 	)
-	const actions = [...actionsOfJob(job)].flatMap((a) =>
-		actionSteps(a).flatMap((s): [string, string][] =>
-			s.run === undefined ? [] : [[withEnv(s), actionDir(a, (s as { "working-directory"?: string })["working-directory"] ?? ".")]],
+	const calls = actionCalls(job.steps ?? [])
+	const called = new Set(calls.map((c) => c.action))
+	const unreached = [...actionsOfJob(job)].filter((a) => !called.has(a)).map((action): ActionCall => ({ action, inputs: {} }))
+	const actions = [...calls, ...unreached].flatMap((call) =>
+		actionSteps(call.action).flatMap((s): [string, string][] =>
+			s.run === undefined ? [] : [[withEnv(s), actionDir(call, (s as { "working-directory"?: string })["working-directory"] ?? ".")]],
 		),
 	)
 	return [...own, ...actions].map(([run, cwd]) => [run.replace(/\\\n\s*/g, " "), cwd])
@@ -1550,8 +1571,10 @@ describe("CI behavior-gating guard", () => {
 			"bunfig.toml",
 			"patches/**",
 		]
+		// Named, and no `!` pattern takes any of it back.
 		for (const p of [...calls.map((c) => `${c.slice(2)}/**`), ...roots]) {
 			expect(poolClient, `pool-client must gate ${p}`).toContain(p)
+			expect(startsOn(p, [poolClient]), `pool-client must gate all of ${p}`).toBe(true)
 		}
 		for (const job of ["unit", "suites"]) expect(jobs[job].if, job).toBe("needs.changes.outputs.pool-client == 'true'")
 	})
@@ -2129,6 +2152,28 @@ describe("narrowed gates", () => {
 		)
 	})
 
+	test("the guard runs a local action's steps in the directory its caller passes, through a nested call, and refuses an expression", () => {
+		const input = (name: string) => `\${{ inputs.${name} }}`
+		const actions: Record<string, unknown> = {
+			outer: {
+				inputs: { dir: { default: "." } },
+				runs: { steps: [{ uses: "./.github/actions/inner", with: { "working-directory": input("dir") } }] },
+			},
+			inner: {
+				inputs: { "working-directory": { default: "." } },
+				runs: { steps: [{ run: "bun run test", "working-directory": input("working-directory") }] },
+			},
+		}
+		const read = (action: string) => actions[action]
+		const innerDir = (passed?: Record<string, unknown>) => {
+			const inner = actionCalls([{ uses: "./.github/actions/outer", with: passed }], read).find((c) => c.action === "inner")
+			return inner && actionDir(inner, input("working-directory"), read)
+		}
+		expect(innerDir({ dir: "packages/pool-client" })).toBe("packages/pool-client")
+		expect(innerDir()).toBe(".")
+		expect(() => innerDir({ dir: "${{ matrix.dir }}" })).toThrow(/holds an expression/)
+	})
+
 	test("no filter pattern holds an extglob, which Bun.Glob, standing in here for paths-filter's picomatch, reads otherwise", () => {
 		const patterns = [...FILTER_WORKFLOWS, "nightly.yml"].flatMap((wf) => Object.values(filtersOf(wf)).flat())
 		expect(patterns.filter((p) => EXTGLOB.test(p))).toEqual([])
@@ -2370,8 +2415,13 @@ describe("the nightly on a pull request", () => {
 		for (const suite of ["local-stack-long-idle", "testnet-stack-rehearsal", "policy-recovery", "real-wallet"])
 			has(suite, "local-stack.yml", "stack")
 		has("real-wallet", "web.yml", "web")
-		for (const suite of SUITES.filter((s) => s.tools.includes("pool")))
+		for (const suite of SUITES.filter((s) => s.tools.includes("pool"))) {
 			expect(nightly[suite.name], suite.name).toContain("packages/pp-env/**")
+			// No `!` pattern takes back a file of it but a test file, which the runner model holds each suite to below.
+			const starts = gatedBy(nightly[suite.name] ?? [])
+			const missed = allWalkable().filter((f) => f.startsWith("packages/pp-env/") && !/\.test\.tsx?$/.test(f) && !starts(f))
+			expect(missed, `${suite.name} gates all of pp-env`).toEqual([])
+		}
 	})
 
 	// Each suite's filter is held as a PR gate is, by the same runner model: what its preparation, its command and its
