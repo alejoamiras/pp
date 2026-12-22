@@ -1,9 +1,9 @@
 /**
  * The ASP record's checks for a private send, as the allow list's worker runs them: plain data in and out, and none of
- * the page's words, which `recordOutcome` gives the result.
+ * the page's words, which `recordOutcome` gives the result. Imports nothing from the validity-request entry, which
+ * would bundle contract artifacts into the worker.
  */
-import { parseSignedAspLists, verifiedAspRecord } from "@pp/bridge-core/asp-record"
-import { ValidityRequestError } from "@pp/bridge-core/validity-request"
+import { parseSignedAspLists, ValidityRequestError, verifiedAspRecord } from "@pp/bridge-core/asp-record"
 import { pathFor } from "@pp/label-paths"
 import type { RecordCheck, RecordResult } from "../ports"
 
