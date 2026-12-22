@@ -6,7 +6,8 @@
  *
  * A file needs the build when a `skipIf`/`runIf` condition of one of its `it`, `test` or `describe` calls names
  * something that reaches `contracts/bridge/evm/out`: a declaration of the file whose text names that directory or
- * another such name, or an import from a relative module whose text names it.
+ * another such name, or an import from a relative or workspace module whose text names it. A condition that reaches
+ * a name from any other package but vitest or a runtime's own fails the run, since its module is not read.
  */
 import { spawnSync } from "node:child_process"
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
@@ -15,6 +16,8 @@ import ts from "typescript"
 
 const ROOT = join(import.meta.dir, "..", "..")
 const WORKSPACES = ["apps", "packages"]
+/** Modules whose names no skip condition can reach the forge build through. */
+const OPAQUE_SAFE = /^(vitest|node:.+|bun:.+)$/
 /** The forge build's directory, as a path or as `join` segments. */
 const FORGE_OUT = /contracts\/bridge\/evm\/out|["']evm["'],\s*["']out["']/
 const GATED_CALLS = new Set(["it", "test", "describe"])
@@ -29,9 +32,19 @@ function testFiles(dir: string): string[] {
 	})
 }
 
-/** The module a relative import names, as a file; a package import is never the forge build's reader here. */
+/** The file a workspace package's import names, through its manifest's `exports` as Bun reads them. */
+function resolveWorkspace(spec: string): string | undefined {
+	const [, name, sub = ""] = /^@pp\/([\w-]+)(\/.+)?$/.exec(spec) ?? []
+	const dir = WORKSPACES.map((top) => join(ROOT, top, name ?? "")).find((d) => name && existsSync(join(d, "package.json")))
+	if (dir === undefined) return undefined
+	const target = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).exports?.[`.${sub}`]
+	const path = typeof target === "string" ? target : (target?.bun ?? target?.default)
+	return typeof path === "string" ? join(dir, path) : undefined
+}
+
+/** The file a relative or workspace import names, if it is one. */
 function resolveImport(from: string, spec: string): string | undefined {
-	if (!spec.startsWith(".")) return undefined
+	if (!spec.startsWith(".")) return resolveWorkspace(spec)
 	const base = join(dirname(from), spec)
 	return [base, `${base}.ts`, `${base}.tsx`, join(base, "index.ts")].find((p) => existsSync(p) && statSync(p).isFile())
 }
@@ -72,12 +85,14 @@ function importedNames(clause: ts.ImportClause | undefined): string[] {
 	return clause?.name ? [clause.name.text, ...rest] : rest
 }
 
-type Binding = { text: string; module?: string }
+/** A declaration's text, or an import's specifier and the file it resolves to when relative. */
+type Binding = { text: string; from?: string; module?: string }
 
 function statementBindings(file: string, sf: ts.SourceFile, stmt: ts.Statement): [string, Binding][] {
 	if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
-		const module = resolveImport(file, stmt.moduleSpecifier.text)
-		return importedNames(stmt.importClause).map((name) => [name, { text: "", module }])
+		const from = stmt.moduleSpecifier.text
+		const module = resolveImport(file, from)
+		return importedNames(stmt.importClause).map((name) => [name, { text: "", from, module }])
 	}
 	if (ts.isVariableStatement(stmt))
 		return stmt.declarationList.declarations.flatMap((d): [string, Binding][] =>
@@ -104,6 +119,10 @@ export function needsForgeBuild(file: string, source = readFileSync(file, "utf8"
 		const b = bound.get(name)
 		if (b === undefined) return false
 		if (b.module !== undefined) return FORGE_OUT.test(readFileSync(b.module, "utf8"))
+		if (b.from !== undefined) {
+			if (OPAQUE_SAFE.test(b.from)) return false
+			throw new Error(`forge-tests: ${file}: a skip condition reaches ${name} from ${b.from}, whose module it does not read`)
+		}
 		if (FORGE_OUT.test(b.text)) return true
 		const inner = ts.createSourceFile("d.ts", b.text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
 		return identifiers(inner).some((n) => n !== name && reaches(n))
@@ -126,6 +145,17 @@ export function forgeTests(root = ROOT): { workspace: string; files: string[] }[
 		.filter((w) => w.files.length > 0)
 }
 
+/** The command that runs `files` of `workspace`, through the workspace's own `test` script. */
+export const testCommand = (workspace: string, files: readonly string[]): string[] => [
+	"bun",
+	"run",
+	"--cwd",
+	workspace,
+	"test",
+	"--",
+	...files,
+]
+
 if (import.meta.main) {
 	const list = process.argv[2] === "--list"
 	const runs = forgeTests()
@@ -136,7 +166,8 @@ if (import.meta.main) {
 	for (const { workspace, files } of runs) {
 		console.log(`forge-tests: ${workspace}: ${files.join(" ")}`)
 		if (list) continue
-		const run = spawnSync("bun", ["run", "--cwd", workspace, "test", "--", ...files], { cwd: ROOT, stdio: "inherit" })
+		const [cmd = "bun", ...args] = testCommand(workspace, files)
+		const run = spawnSync(cmd, args, { cwd: ROOT, stdio: "inherit" })
 		if (run.status !== 0) process.exit(run.status ?? 1)
 	}
 }

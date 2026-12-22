@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { dirname, join, normalize, relative } from "node:path"
 import { SUITES, TOOLS } from "../nightly"
 import { RUNTIME_LOADS, runtimeLoads } from "./enclave-closure"
-import { forgeTests } from "./forge-tests"
+import { forgeTests, testCommand } from "./forge-tests"
 
 const ROOT = join(import.meta.dir, "..", "..")
 // Deployable leaves live under apps/, libraries under packages/.
@@ -642,7 +642,8 @@ const RUNNERS: Record<string, (args: string) => Collection[]> = {
 	// A rehearsal fetches through pp-env and builds the checkout it pins with forge.
 	"packages/testnet/scripts/rehearse.ts": () => [walks("packages/pp-env/contracts")],
 	// Each workspace's test files that skip without the forge build, through its own `bun run test`.
-	"scripts/ci-cd/forge-tests.ts": () => forgeTests().flatMap(({ workspace, files }) => vitestRun(workspace, "vitest.config.ts", files)),
+	"scripts/ci-cd/forge-tests.ts": () =>
+		forgeTests().flatMap(({ workspace, files }) => commandRuns(testCommand(workspace, files).join(" "), ".").collections),
 	// It prints where a pinned toolchain binary lives.
 	"packages/run-isolation/src/aztec-toolchain-cli.ts": () => [],
 }
