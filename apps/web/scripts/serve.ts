@@ -278,6 +278,9 @@ async function main(): Promise<void> {
 				res.end(req.method === "HEAD" ? undefined : r.body)
 			})
 	})
+	// Bun's node:http runs this timer while a response is still being written, so a client that stops reading for longer is
+	// cut mid-file; five minutes still drops a dead one.
+	server.keepAliveTimeout = 300_000
 	server.once("error", (err) => {
 		console.error(`serve: ${host}:${port}: ${err.message}`)
 		stop(1)
