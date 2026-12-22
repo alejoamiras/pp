@@ -68,7 +68,27 @@ function grantOf(targets: CapabilityTargets, accounts = [FROM, OTHER_ACCOUNT]): 
 	return parseGrant(request, { granted })
 }
 
+/** Holds the page's own build of the payload once armed, so a test can act while the payload check awaits. */
+const payloadCheck = vi.hoisted(() => ({ armed: false, reached: () => {}, held: Promise.resolve() }))
+vi.mock("@pp/bridge-core/ragequit-payload", async (original) => {
+	const real = await original<typeof import("@pp/bridge-core/ragequit-payload")>()
+	return {
+		...real,
+		ragequitCalls: async (...a: Parameters<typeof real.ragequitCalls>) => {
+			const calls = await real.ragequitCalls(...a)
+			if (payloadCheck.armed) {
+				payloadCheck.armed = false
+				payloadCheck.reached()
+				await payloadCheck.held
+			}
+			return calls
+		},
+	}
+})
+
 type RigOptions = {
+	/** The page's hold on the attempt (`RagequitHooks.live`); live by default. */
+	live?: () => boolean
 	/** The label's note values the wallet reports. */
 	notes?: bigint[]
 	pin?: TeePinResult
@@ -155,12 +175,17 @@ function rig(o: RigOptions = {}) {
 		await t("{}")
 		return { ok: true, result: {} as never }
 	}
-	const sent = async () => ({ txHash: A32("dd") as Hex, status: "success" as const })
+	// As `sendThroughWallet`: the hand-off runs right before the wallet is asked, and what it throws sends nothing.
+	const sent: NonNullable<RagequitSeams["send"]> = async (_d, s) => {
+		s.handoff()
+		events.push("send")
+		return { txHash: A32("dd") as Hex, status: "success" as const }
+	}
 	const seams: RagequitSeams = {
 		sign: log("sign", o.sign ?? signed),
 		publish: log("check", o.publish ?? (async () => S1)),
 		withS1: o.withS1 ?? (async (p) => p),
-		...(o.sendTx === undefined ? { send: log("send", o.send ?? sent) } : {}),
+		...(o.sendTx === undefined ? { send: o.send ? log("send", o.send) : sent } : {}),
 	}
 	const { ragequit: quit, forget } = ragequitS1(
 		{
@@ -178,12 +203,25 @@ function rig(o: RigOptions = {}) {
 	)
 	/** The output seed of each intent the wallet was asked to seal. */
 	const seeds = () => wallet.sealSpendRequest.mock.calls.map(([intent]) => JSON.parse(intent).outputSeed as string)
-	const run = (exit = EXIT, from = FROM, epoch = 3) => quit(from, exit, { epoch, handoff: () => {} })
+	const run = (exit = EXIT, from = FROM, epoch = 3) => quit(from, exit, { epoch, handoff: () => {}, live: o.live ?? (() => true) })
 	/** A new connection, with epoch `epoch`. */
 	const reconnect = (epoch: number) => {
 		epochs = [epoch]
 	}
 	return { run, reconnect, forget, events, sealer, wallet, seeds }
+}
+
+/** A promise a test lets go of, and one that resolves once the code under test reaches it. */
+function held() {
+	let reach = () => {}
+	const reached = new Promise<void>((r) => {
+		reach = r
+	})
+	let release = () => {}
+	const gate = new Promise<void>((r) => {
+		release = r
+	})
+	return { reach, reached, held: gate, release }
 }
 
 /** An attempt held at its link read, inside its admission, while the page drops the kept seed; then let go. */
@@ -498,6 +536,114 @@ describe("the page's ragequit through the wallet's seal", () => {
 		forget = r.forget
 		expect(await outcome(r.run())).toBe("CONTEXT_CHANGED")
 		expect(r.events).toEqual(STEPS.slice(0, 10))
+	})
+
+	// Fails if a drop while the enclave is asked, or while its S1 is checked, keeps the failure from the page's verdict on
+	// the signer, or if the failure outranks the drop: the page would keep a signer it found gone or unregistered, or say
+	// why a ragequit it already dropped did not go.
+	test.each([
+		[
+			"the request finds the signer gone",
+			"unreachable",
+			"sign",
+			(drop: () => void): RigOptions => ({
+				sign: async (t) => {
+					await t("{}")
+					drop()
+					throw new SignerUnreachable()
+				},
+			}),
+		],
+		[
+			"the S1's check finds its key unregistered",
+			"unpinned",
+			"check",
+			(drop: () => void): RigOptions => ({
+				publish: async () => {
+					drop()
+					throw new ValidityRequestError("SIGNER_UNREGISTERED")
+				},
+			}),
+		],
+	] as [string, string, string, (drop: () => void) => RigOptions][])(
+		"a drop while %s reads as dropped, with the verdict %s",
+		async (_, verdict, at, options) => {
+			let forget = () => {}
+			const r = rig(options(() => forget()))
+			forget = r.forget
+			expect(await outcome(r.run())).toBe("CONTEXT_CHANGED")
+			expect(r.sealer.watch.verdict()?.kind ?? null).toBe(verdict)
+			expect(r.events.at(-1)).toBe(at)
+		},
+	)
+
+	// Fails if the send's own deadline does not reach the page's hold: a dropped ragequit would keep its account closed,
+	// leaving to Ethereum included, until a reload.
+	test("hands the send's own deadline to the caller", async () => {
+		const unconfirmed = { status: "unconfirmed" as const, txHash: A32("dd") as Hex, expiresAt: 1_700_000_600n }
+		await expect(rig({ send: async () => unconfirmed }).run()).resolves.toEqual(unconfirmed)
+	})
+
+	// Fails if a drop of the intent while the payload is checked, or while the anchor is read, lets that attempt reach the
+	// signing request: it would spend one of the enclave's few signatures for these notes on an intent the page dropped.
+	test.each(["the payload check", "the anchor's read, which then finds the anchor"])(
+		"an attempt a drop overtook during %s stops before the enclave signs",
+		async (during) => {
+			const gate = held()
+			let r: ReturnType<typeof rig>
+			if (during === "the payload check") {
+				r = rig({
+					seal: async (intent) => {
+						const answer = await honest(intent)
+						Object.assign(payloadCheck, { armed: true, reached: gate.reach, held: gate.held })
+						return answer
+					},
+				})
+			} else {
+				const header = { getBlockNumber: () => ANCHOR.number, hash: async () => Fr.fromHexString(ANCHOR.hash) }
+				r = rig({
+					blockData: async () => {
+						gate.reach()
+						await gate.held
+						return { header }
+					},
+				})
+			}
+			const attempt = r.run()
+			await gate.reached
+			r.forget()
+			gate.release()
+			expect(await outcome(attempt)).toBe("CONTEXT_CHANGED")
+			expect(r.events).toEqual(STEPS.slice(0, 11))
+		},
+	)
+
+	// Fails if an attempt dropped after its signing request is still handed to the wallet: the page would send an intent it
+	// dropped, the account change or edit that dropped it notwithstanding.
+	test("an attempt a drop overtook after its signing request sends nothing", async () => {
+		const gate = held()
+		const r = rig({
+			publish: async () => {
+				gate.reach()
+				await gate.held
+				return S1
+			},
+		})
+		const attempt = r.run()
+		await gate.reached
+		r.forget()
+		gate.release()
+		expect(await outcome(attempt)).toBe("CONTEXT_CHANGED")
+		expect(r.events).toEqual(STEPS.slice(0, 14))
+	})
+
+	// Fails if an attempt the page dropped before the adapter began, as a drop while the ragequit's chunk first loads is,
+	// asks the wallet to seal: the page's own hold reads false from the Confirm on, whatever the adapter kept.
+	test("an attempt the page dropped before it began asks the wallet nothing", async () => {
+		const r = rig({ live: () => false })
+		expect(await outcome(r.run())).toBe("CONTEXT_CHANGED")
+		expect(r.wallet.sealSpendRequest).not.toHaveBeenCalled()
+		expect(r.events).toEqual(STEPS.slice(0, 8))
 	})
 
 	// Fails if a read of the anchor that failed on the way to the page's node drops the seed, which proves nothing about the

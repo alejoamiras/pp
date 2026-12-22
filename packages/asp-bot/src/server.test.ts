@@ -1,8 +1,13 @@
+import { parseSignedAspLists, verifiedAspRecord } from "@pp/bridge-core/asp-record"
 import { aspLeaf, buildLeanImt } from "@pp/bridge-spec"
+import type { AspRecordBindingV1 } from "@pp/bridge-spec/aztec/asp-record"
 import { combineRoots, parseAspSnapshot } from "@pp/label-paths"
+import type { Hex } from "viem"
+import { privateKeyToAddress } from "viem/accounts"
 import { describe, expect, it } from "vitest"
 import { type BlockSource, selectBlock } from "./l1"
-import { respond, SnapshotBook, serve } from "./server"
+import { type Observation, RecordSigner, type SignedRecord } from "./record-signer"
+import { LatestRecord, respond, SnapshotBook, serve } from "./server"
 
 const leaves = [1n, 2n, 3n].map(aspLeaf)
 const snapshot = (sequence: bigint) => ({
@@ -154,6 +159,134 @@ describe("snapshot routes", () => {
 		for (const [i, list] of [A, flipped, A, flipped, A].entries()) alternating.hold(of(BigInt(i + 1), list))
 		settle(alternating, current(5n, A, rootOf(flipped)))
 		expect(["1", "2", "3", "4", "5"].map(status(alternating))).toEqual([404, 404, 404, 200, 200])
+	})
+})
+
+describe("record route", () => {
+	// A throwaway key from a public seed, for this test only.
+	const KEY: Hex = "0x5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed0002"
+	const BINDING: AspRecordBindingV1 = { chainId: 31337n, rollupVersion: 1n, registry: `0x${"0a".repeat(31)}02` }
+	const WINDOW = 600n
+	const T0 = 1_800_000_000n
+
+	type Lists = { pool: bigint[]; birth: bigint[] }
+	const lists = (pool: bigint[], birth: bigint[]): Lists => ({
+		pool: pool.map(aspLeaf),
+		birth: birth.map(aspLeaf).sort((a, b) => (a < b ? -1 : 1)),
+	})
+	const rootOf = (leaves: bigint[]) => (leaves.length ? buildLeanImt(leaves).root : 0n)
+	const observed = (l: Lists, at: bigint): Observation => ({
+		aztecTime: at,
+		sequence: 0n,
+		e: { number: at, hash: `0x${"11".repeat(32)}`, timestamp: at - 24n },
+		pool: l.pool,
+		poolRoot: rootOf(l.pool),
+		birth: l.birth,
+	})
+	function signing() {
+		const latest = new LatestRecord()
+		const seen: SignedRecord[] = []
+		const config = {
+			privateKey: KEY,
+			binding: BINDING,
+			cadenceSec: 300n,
+			windowSec: WINDOW,
+			inclusionMarginSec: 144n,
+			checkpointLagSec: 60n,
+		}
+		const sink = (r: SignedRecord) => {
+			latest.put(r)
+			seen.push(r)
+		}
+		return { latest, seen, signer: new RecordSigner(config, sink) }
+	}
+	const trust = { signer: privateKeyToAddress(KEY), windowSec: WINDOW, binding: BINDING, marginSec: 0n }
+	const get = (latest: LatestRecord | undefined, url = "/v1/records/latest", book = new SnapshotBook()) =>
+		respond("GET", url, book, latest)
+
+	it("serves the last signature in the signed-lists wire form, which the client's checks accept under the binding it pins", async () => {
+		const A = lists([1n, 2n], [7n, 8n])
+		const { latest, signer } = signing()
+		await signer.observe(observed(A, T0), 0n)
+		await signer.observe(observed(A, T0 + 300n), 0n)
+		// No snapshot is held: the body carries its own lists.
+		const res = get(latest)
+		expect(res.status).toBe(200)
+		expect(res.headers).toEqual({
+			"cache-control": "no-store",
+			"access-control-allow-origin": "*",
+			"cross-origin-resource-policy": "cross-origin",
+			"content-type": "application/json",
+		})
+		const body = JSON.parse(res.body)
+		expect(Object.keys(body)).toEqual(["version", "signed", "lists"])
+		expect([body.version, body.signed.signedAt, body.signed.record.sequence]).toEqual([1, (T0 + 300n).toString(), "0"])
+		const x = parseSignedAspLists(body)
+		expect(x.lists).toEqual(A)
+		const root = combineRoots(rootOf(A.pool), rootOf(A.birth))
+		expect(verifiedAspRecord(x, trust, T0 + 300n).liveness.record.root).toBe(root)
+		expect(() => verifiedAspRecord(x, { ...trust, binding: { ...BINDING, chainId: 1n } }, T0 + 300n)).toThrow()
+
+		const live = await serve(new SnapshotBook(), 0, latest)
+		try {
+			const r = await fetch(`${live.url}/v1/records/latest`)
+			expect([r.status, r.headers.get("cache-control"), await r.text()]).toEqual([200, "no-store", res.body])
+		} finally {
+			await live.close()
+		}
+	})
+
+	it("answers 404 with no signer and before the first signature", async () => {
+		const { latest, signer } = signing()
+		expect([get(undefined).status, get(latest).status]).toEqual([404, 404])
+		await signer.observe(observed(lists([1n], []), T0), 0n)
+		expect([get(undefined).status, get(latest).status]).toEqual([404, 200])
+	})
+
+	it("serves each new signature in place of the last, a change of births alone included", async () => {
+		const [A, B] = [lists([1n, 2n], [7n]), lists([1n, 2n], [7n, 9n])]
+		const { latest, signer } = signing()
+		await signer.observe(observed(A, T0), 0n)
+		expect(parseSignedAspLists(JSON.parse(get(latest).body)).lists).toEqual(A)
+		await signer.observe(observed(B, T0 + 10n), 0n)
+		const x = parseSignedAspLists(JSON.parse(get(latest).body))
+		expect([x.lists, x.signed.signedAt]).toEqual([B, T0 + 10n])
+		expect(verifiedAspRecord(x, trust, T0 + 10n).liveness.record.root).toBe(combineRoots(rootOf(B.pool), rootOf(B.birth)))
+	})
+
+	it("serves the record as signed, whatever another sink does with the object afterwards", async () => {
+		const { latest, seen, signer } = signing()
+		await signer.observe(observed(lists([1n, 2n], [7n]), T0), 0n)
+		const before = get(latest)
+		expect(before.status).toBe(200)
+		const r = seen[0] as SignedRecord
+		;(r.lists.pool as bigint[]).push(aspLeaf(3n))
+		;(r.lists.birth as bigint[]).length = 0
+		Object.assign(r.signed, { signedAt: T0 + 1n, signature: `0x${"00".repeat(65)}` })
+		Object.assign(r.signed.record, { poolRoot: 1n })
+		expect(get(latest).body).toBe(before.body)
+	})
+
+	it("takes GET only, reads no query string, and answers no other path", async () => {
+		const { latest, signer } = signing()
+		await signer.observe(observed(lists([1n], []), T0), 0n)
+		const ok = get(latest)
+		expect(ok.status).toBe(200)
+		expect(get(latest, "/v1/records/latest?label=1").body).toBe(ok.body)
+		for (const method of ["POST", "HEAD", "OPTIONS", "PUT"])
+			expect(respond(method, "/v1/records/latest", new SnapshotBook(), latest), method).toMatchObject({
+				status: 405,
+				headers: { allow: "GET" },
+			})
+		for (const path of [
+			"/v1/records",
+			"/v1/records/",
+			"/v1/records/1",
+			"/v1/records/latest/",
+			"/v1/records/latest/x",
+			"/x/v1/records/latest",
+		])
+			expect(get(latest, path).status, path).toBe(404)
 	})
 })
 

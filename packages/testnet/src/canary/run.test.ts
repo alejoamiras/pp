@@ -1,10 +1,10 @@
 import { Fr } from "@aztec-labs/aztec.js/fields"
-import { Gas, GasFees, GasSettings } from "@aztec-labs/stdlib/gas"
 import { deriveNuloAccountKeys } from "@nulo-sh/wallet-crypto"
 import { secretDerivationTypedData } from "@pp/pool-client"
 import type { Address, Hex } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { describe, expect, it, onTestFinished, vi } from "vitest"
+import { BridgeClientError } from "@pp/bridge-core"
 import { SnapshotError } from "@pp/label-paths"
 import { redact } from "../redact"
 import { CanaryReport } from "../report"
@@ -17,10 +17,14 @@ const m = vi.hoisted(() => ({
 	account: vi.fn(),
 	generateKey: vi.fn(),
 	watchLists: vi.fn(),
+	prepareBridgeSpend: vi.fn(),
+	burnTickets: vi.fn(),
+	epochThenSettle: vi.fn(),
 }))
 vi.mock("@pp/bridge-core", async (actual) => ({
 	...(await actual<typeof import("@pp/bridge-core")>()),
 	openBridgeSession: m.openBridgeSession,
+	prepareBridgeSpend: m.prepareBridgeSpend,
 }))
 vi.mock("@pp/bridge-core/account", async (actual) => ({
 	...(await actual<typeof import("@pp/bridge-core/account")>()),
@@ -32,14 +36,17 @@ vi.mock("../watch", async (actual) => ({ ...(await actual<typeof import("../watc
 vi.mock("../keyfile", async (actual) => ({ ...(await actual<typeof import("../keyfile")>()), generateKey: m.generateKey }))
 vi.mock("../manifest", async (actual) => ({ ...(await actual<typeof import("../manifest")>()), toStackManifest: () => ({}) }))
 vi.mock("@pp/pool-client/testing", () => ({ circuitsDir: () => "/no-circuits" }))
+vi.mock("../token", async (actual) => ({ ...(await actual<typeof import("../token")>()), tokenView: () => ({}) }))
+vi.mock("./settle", () => ({ burnTickets: m.burnTickets, epochThenSettle: m.epochThenSettle }))
 
-const { deployAndClaim, runCanary } = await import("./run")
+const { exitAll, runCanary } = await import("./run")
 
 const h = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex
 const OWNER_KEY = `0x${"11".repeat(32)}` as Hex
 const SECRET = `0x${"22".repeat(32)}` as Hex
 const PAYEE = privateKeyToAccount(OWNER_KEY).address
 const ASSET: Address = `0x${"ab".repeat(20)}`
+const SIGNER: Address = `0x${"5e".repeat(20)}`
 
 /** The attach step's context: a fresh account that fails, so a run that gets past the watch stops there. */
 function context(stop: () => Promise<void>) {
@@ -124,49 +131,88 @@ describe("the canary's attach and account steps", () => {
 			expect(m.openBridgeSession.mock.calls.length, name).toBe(0)
 		}
 	})
-})
 
-describe("the canary's deploy-and-claim step", () => {
-	it("holds the sponsor to each claim's own fee limit and sends no claim it does not cover, alone or after the split's deploy", async () => {
-		const { BridgeClientError } = await import("@pp/bridge-core")
-		// 10 DA and 20 L2 gas at (1, 2) per unit: a fee limit of 50.
-		const gasSettings = GasSettings.fallback({ gasLimits: new Gas(10, 20), maxFeesPerGas: new GasFees(1, 2) })
-		const proven = { tx: { getGasSettings: () => gasSettings }, txHash: h(5) }
-		for (const apart of [false, true]) {
-			const client = {
-				checkSponsor: vi.fn(async (_limit: bigint) => Promise.reject(new BridgeClientError("SPONSOR_SHORT"))),
-				claimPayload: vi.fn(async () => ({})),
-			}
-			const account = {
-				proveDeployAndClaim: vi.fn(async () => (apart ? Promise.reject(new Error("no proof")) : proven)),
-				deploy: vi.fn(async () => {}),
-				prove: vi.fn(async () => proven),
-			}
-			const report = { set: vi.fn(), push: vi.fn(), flush: vi.fn() }
-			const c = { client, report, log: () => {} } as never
-			await expect(deployAndClaim(c, { account } as never, {} as never, {} as never), `apart: ${apart}`).rejects.toMatchObject({
-				code: "SPONSOR_SHORT",
-			})
-			expect([client.checkSponsor.mock.calls, report.push.mock.calls.length], `apart: ${apart}`).toEqual([[[50n]], 0])
-			expect([account.deploy.mock.calls.length, account.prove.mock.calls.length]).toEqual(apart ? [1, 1] : [0, 0])
-		}
+	it("sends no bridge when the time left before --until could not take it to both burns, and stops the device", async () => {
+		const quiet = vi.spyOn(process.stdout, "write").mockReturnValue(true)
+		onTestFinished(() => quiet.mockRestore())
+		const stop = vi.fn(async () => {})
+		const counted = { kind: "counted", count: 1n }
+		m.watchLists.mockResolvedValue({ overlap: [], shields: counted, payments: counted, birthBound: "within", headroom: 1n })
+		const c = context(stop)
+		m.account.mockResolvedValue({ address: { toString: () => h(3) } })
+		const preflight = vi.fn(async () => {})
+		const run = runCanary({ ...c, client: { preflight }, until: Date.now() + 30 * 60_000 } as never)
+		await expect(run).rejects.toMatchObject({ errorClass: "DEADLINE" })
+		expect([preflight.mock.calls.length, stop.mock.calls.length]).toEqual([0, 1])
 	})
 
-	// The split's claim is a new proof, so it takes a new draft and with it a new output seed: the first draft's notes
-	// may already have been seen in a transaction that failed or reverted.
-	it("proves the split's claim from a fresh draft, never the one the joint transaction carried", async () => {
-		let drafts = 0
-		const client = {
-			checkSponsor: vi.fn(async () => {}),
-			claimPayload: vi.fn(async () => ({ draft: ++drafts })),
+	it("checks the time again at the deposit's own send, after the preflight and the proof, and refuses it as DEADLINE", async () => {
+		const quiet = vi.spyOn(process.stdout, "write").mockReturnValue(true)
+		onTestFinished(() => quiet.mockRestore())
+		const counted = { kind: "counted", count: 1n }
+		m.watchLists.mockResolvedValue({ overlap: [], shields: counted, payments: counted, birthBound: "within", headroom: 1n })
+		const c = context(vi.fn(async () => {}))
+		m.account.mockResolvedValue({ address: { toString: () => h(3) } })
+		m.prepareBridgeSpend.mockResolvedValue({})
+		const start = Date.now()
+		let elapsed = 0
+		const clock = vi.spyOn(Date, "now").mockImplementation(() => start + elapsed)
+		onTestFinished(() => clock.mockRestore())
+		// The proof takes 2 of the 36 minutes the first gate found.
+		const preflight = vi.fn(async () => void (elapsed += 2 * 60_000))
+		const deposit = vi.fn(async () => h(5))
+		// As bridge-core does, a send that throws comes back UNCERTAIN.
+		const submit = async (_: unknown, sender: { writeContract(a: unknown): Promise<Hex> }) =>
+			sender.writeContract({ functionName: "bridgeFromPool" }).catch(() => {
+				throw new BridgeClientError("UNCERTAIN")
+			})
+		const run = runCanary({
+			...c,
+			client: { preflight, submit },
+			sender: { writeContract: deposit },
+			until: start + 36 * 60_000,
+		} as never)
+		await expect(run).rejects.toMatchObject({ errorClass: "DEADLINE" })
+		expect([preflight.mock.calls.length, deposit.mock.calls.length]).toEqual([1, 0])
+	})
+})
+
+describe("the run's accounting", () => {
+	/** Two burns of 1 and 9 from a holder bridged `bridged`, with `publicLeft` public, whose settles credit the owner `credit`. */
+	async function exits(o: { bridged?: bigint; publicLeft?: bigint; credit?: bigint }) {
+		let balance = 100n
+		m.burnTickets.mockResolvedValue([])
+		m.epochThenSettle.mockImplementation(async () => {
+			balance += o.credit ?? 10n
+		})
+		const set = vi.fn()
+		const c = {
+			burns: [{ amount: 1n }, { amount: 9n }],
+			payee: PAYEE,
+			target: { cosigner: SIGNER },
+			d: { pool: { asset: ASSET } },
+			l1: { readContract: async () => balance },
+			report: { set },
 		}
-		const account = {
-			proveDeployAndClaim: vi.fn(async (_draft: unknown) => Promise.reject(new Error("no proof"))),
-			deploy: vi.fn(async () => {}),
-			prove: vi.fn(async (_draft: unknown) => Promise.reject(new Error("stop after the proof"))),
-		}
-		const c = { client, report: { set: vi.fn(), push: vi.fn(), flush: vi.fn() }, log: () => {} } as never
-		await expect(deployAndClaim(c, { account } as never, {} as never, {} as never)).rejects.toThrow("stop after the proof")
-		expect([account.proveDeployAndClaim.mock.calls[0]?.[0], account.prove.mock.calls[0]?.[0]]).toEqual([{ draft: 1 }, { draft: 2 }])
+		const holder = { token: { publicBalance: async () => o.publicLeft ?? 0n } }
+		await exitAll(c as never, holder as never, o.bridged ?? 10n)
+		return { set, settled: m.epochThenSettle.mock.calls.map((call) => call[2]) }
+	}
+
+	it("passes when the burns carry what was bridged, nothing is public and the owner gains the burns' total", async () => {
+		m.epochThenSettle.mockClear()
+		const { set, settled } = await exits({})
+		// Each settled burn's S1 is held to the --signer's key.
+		expect([set.mock.calls, settled]).toEqual([[["balanceDelta", 10n]], [SIGNER]])
+	})
+
+	it.each([
+		["the owner gains less than the burns carried", { credit: 0n }, "BALANCE_DELTA"],
+		["the burns carry less than was bridged, before any settle", { bridged: 11n }, "BURNS_INCOMPLETE"],
+		["a public balance is left, before any settle", { publicLeft: 1n }, "PUBLIC_LEFT"],
+	])("fails when %s", async (_, o, errorClass) => {
+		m.epochThenSettle.mockClear()
+		await expect(exits(o)).rejects.toMatchObject({ errorClass })
+		if (errorClass !== "BALANCE_DELTA") expect(m.epochThenSettle).not.toHaveBeenCalled()
 	})
 })

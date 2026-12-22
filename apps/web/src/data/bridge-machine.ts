@@ -26,6 +26,8 @@ export interface Failure {
 	/** Untrusted text from the chain (a revert reason); it reaches the screen only through `revertCopy`. */
 	reason?: string
 	l1TxHash?: Hash
+	/** The stop came while following a bridge already sent: it offers no send, and its code names only the cause. */
+	afterSend?: true
 }
 
 /** A passed preflight: valid for this recipient and Aztec epoch, from `at` on the injected timer. */
@@ -130,6 +132,8 @@ export interface BatchRun {
 	running: boolean
 	/** Rebuilt from records after a reload: each pick's claim readiness is waited on alone, so none holds another. */
 	readBack?: true
+	/** The page chose the local demo's dev account as the run's sender, which asks no one. */
+	demo?: true
 }
 
 export interface BridgeMachine {
@@ -273,9 +277,13 @@ const PHASE_OF: Record<PlainStep, Phase> = {
 	claimed: "done",
 }
 
-/** A record read back from the session: its step is the chain's, so it replaces what the page assumed. */
+/**
+ * A record read back from the session: its step is the chain's, so it replaces what the page assumed, and its
+ * transaction is the screen's, none when it names none, never one the screen showed before it.
+ */
 function fromRecord(s: BridgeMachine, record: BridgeRecordView): BridgeMachine {
-	if (!isError(record.step)) return { ...s, record, step: record.step, phase: PHASE_OF[record.step], failure: null }
+	const l1TxHash = record.l1TxHash ?? null
+	if (!isError(record.step)) return { ...s, record, l1TxHash, step: record.step, phase: PHASE_OF[record.step], failure: null }
 	const { error } = record.step
 	const code = (error === "REVERTED" || error === "MINED_UNREAD" ? error : "UNKNOWN") satisfies UiCode
 	const failure: Failure = {
@@ -284,7 +292,7 @@ function fromRecord(s: BridgeMachine, record: BridgeRecordView): BridgeMachine {
 		offer: offerFor(code, "submitted"),
 		...(record.l1TxHash ? { l1TxHash: record.l1TxHash } : {}),
 	}
-	return { ...s, record, step: { error: code }, phase: "failed", failure }
+	return { ...s, record, l1TxHash, step: { error: code }, phase: "failed", failure }
 }
 
 /** The wallet has been asked to send and has not answered (no hash yet): replacing this screen would strand it. */
@@ -309,7 +317,15 @@ function startBatch(s: BridgeMachine, attempts: readonly Attempt[]): BridgeMachi
 	})
 	const known = new Set(kept.map((p) => p.note))
 	const picks = [...kept, ...attempts.filter((a) => !known.has(a.note)).map(picked)]
-	const batch: BatchRun = { picks, recipient: first.recipient, proved: 0, of: attempts.length, l1TxHash: null, running: true }
+	const batch: BatchRun = {
+		picks,
+		recipient: first.recipient,
+		proved: 0,
+		of: attempts.length,
+		l1TxHash: null,
+		running: true,
+		...(first.demo ? { demo: true } : {}),
+	}
 	return { ...s, step: "preparing", phase: "starting", attempt: null, record: null, failure: null, l1TxHash: null, batch }
 }
 

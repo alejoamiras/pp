@@ -418,7 +418,8 @@ export const SUITES: Suite[] = [
 		expected: REAL_WALLET_TESTS,
 	},
 	// packages/testnet owns the parts: `stack` (deploy, verify, the bot and its restart, open, a canary
-	// with real proofs, pause, sender-pays from an L2 deployer at 0, a Fee Juice top-up of the L2 deployer and its rerun) then `canary-failures` (its four failure paths), on one stack that
+	// with real proofs, pause, sender-pays from an L2 deployer at 0, a Fee Juice top-up of the L2 deployer and its rerun, births
+	// on a stub token read back by the watch) then `canary-failures` (its four failure paths), on one stack that
 	// bridge-core's with-stack boots, stops and checks for residue. Sandbox keys only. Not bounded here:
 	// the stack is a set of detached groups. The stack deploys the bridge from its L1 build, which the
 	// workflow does not make.
@@ -429,7 +430,7 @@ export const SUITES: Suite[] = [
 		cwd: "packages/testnet",
 		command: ["bun", "run", "rehearse", ...ON_STACK_PARTS],
 		passed: rehearsedSequence(ON_STACK_PARTS.map((part) => [part, "steps"] as const)),
-		expected: 28,
+		expected: 30,
 		list: {
 			argv: ["bash", "-c", ON_STACK_PARTS.map((part) => `bun scripts/rehearse.ts ${part} --list`).join(" && ")],
 			count: rehearseListedAll(ON_STACK_PARTS),

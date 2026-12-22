@@ -10,6 +10,9 @@ import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { nullifierOf } from "../../data/fixtures/session"
 import { connectAztec, FIXTURE_PAGE, labelRow, memoryStore, noteRow, renderApp, sections, signIn } from "../../test-utils/app"
 import { shortHex } from "../../ui"
+import { AFTER_SEND } from "./Failure"
+import { fromNote } from "./InFlight"
+import { initialBridge } from "../../data/bridge-machine"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 
 afterEach(cleanup)
@@ -22,6 +25,13 @@ const HELD_NOTE = "A note listed here has a bridge on the bridge screen. Finish 
 
 /** The seeded approved note: 100 of the token under one label. */
 const NOTE = 0x1001n
+/** The title while the wallet has not answered the bridge's send. */
+const WALLET_HAS_IT = "Your Ethereum wallet has the bridge"
+/** A step's status on the single note's stepper. */
+const stepStatus = (name: string) =>
+	within(screen.getByRole("list", { name: "Bridge steps" }))
+		.getByText(name)
+		.closest("li")?.dataset.status
 /** The Ethereum transaction mined; whether Aztec has a block past it yet depends on the blocks already advanced. */
 const landed = () =>
 	waitFor(() => expect(["mined", "claimable"]).toContain(screen.getByTestId("bridge-screen").dataset.step), { timeout: 3_000 })
@@ -145,36 +155,54 @@ describe("a page with no way back out of Aztec", () => {
 	// page whose ragequit moves them back says they stay on Aztec, or if a page whose ragequit only a wallet that builds
 	// spend requests can make leaves that wallet, and the account it needs, unsaid; or says it where the ragequit needs neither.
 	test.each([
-		{ build: "exits", b: undefined, warns: [] as string[], back: true },
+		{ build: "exits", b: undefined, warns: [] as string[], back: true, send: true },
 		{
 			build: "no exit co-signer",
 			b: { noExitCosigner: true as const },
 			warns: ["can't move funds from Aztec back to Ethereum"],
 			back: false,
+			send: true,
 		},
 		{
 			build: "a pin",
 			b: { pin: PIN_POLICY },
 			warns: ["can't send bridged funds or unshield them", "go back to Ethereum only by ragequit"],
 			back: true,
+			send: false,
 		},
 		{
 			build: "a pin, with claims that publish an S1",
 			b: { pin: PIN_POLICY, claimS1: true as const },
 			warns: [
+				"can't unshield bridged funds",
 				"go back to Ethereum only by ragequit",
 				"a wallet that builds spend requests",
 				"the account added to it for the bridge",
+				"Sending privately needs the same.",
 			],
 			back: true,
+			send: true,
 		},
-	])("on a page with $build, the form says before Bridge to Aztec what it can't do with the funds", async ({ b, warns, back }) => {
+		{
+			build: "a pin that refuses Send, with claims that publish an S1",
+			b: {
+				pin: PIN_POLICY && { ...PIN_POLICY, refused: { ...PIN_POLICY.refused, transferPrivate: "UNSIGNED_OUTPUTS" as const } },
+				claimS1: true as const,
+			},
+			warns: ["can't send bridged funds or unshield them", "a wallet that builds spend requests"],
+			back: true,
+			send: false,
+		},
+	])("on a page with $build, the form says before Bridge to Aztec what it can't do with the funds", async ({ b, warns, back, send }) => {
 		await openBridge(memoryStore(), undefined, undefined, b)
 		const warning = within(screen.getByTestId("bridge-form")).queryByTestId("no-way-back")
 		expect(warning === null).toBe(warns.length === 0)
 		for (const words of warns) expect(warning?.textContent).toContain(words)
 		expect(/can't move funds from Aztec back|stay in your Aztec wallet/.test(warning?.textContent ?? "")).toBe(!back)
 		expect(/spend requests/.test(warning?.textContent ?? "")).toBe(warns.includes("a wallet that builds spend requests"))
+		expect(/Sending privately/.test(warning?.textContent ?? "")).toBe(warns.includes("Sending privately needs the same."))
+		// A pin leaves Send open only where its private send publishes an S1, through the wallet's seal.
+		expect(/\bsend\b/.test(warning?.textContent ?? "")).toBe(!send)
 	})
 })
 
@@ -313,6 +341,8 @@ describe("the bridge screen", () => {
 		app.control.failNext("send", "REVERTED")
 		await submit(app)
 		await screen.findByText(messageOf("REVERTED"))
+		screen.getByText("Still in the pool")
+		expect(screen.queryByText("Sent from the pool")).toBeNull()
 		await app.user.click(screen.getByRole("button", { name: "Prove again" }))
 		await landed()
 		expect(app.control.state().sent.l1).toBe(2)
@@ -365,7 +395,7 @@ describe("the bridge screen", () => {
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), `0x${"2d".repeat(32)}`)
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
-		await dialog.findByText(messageOf("TX_UNCONFIRMED"))
+		await dialog.findByText(pageMessageOf("TX_UNCONFIRMED", FIXTURE_PAGE))
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
 		await waitFor(() => labelRow(LABELS.active).getAllByText(messageOf("TX_UNSETTLED")))
 		const sent = app.control.state().sent
@@ -386,6 +416,25 @@ describe("the bridge screen", () => {
 		await waitFor(() => labelRow(LABELS.active).getAllByText(messageOf("TX_UNSETTLED")))
 	})
 
+	test("a Check again whose read fails leaves the UNCERTAIN stop and Send again on screen, and shows the failed read", async () => {
+		let down = false
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({
+				records: () => (down ? Promise.reject(new BridgeFailure("RPC_FAILED")) : session.records()),
+			})),
+		)
+		app.control.failNext("submit", "UNCERTAIN")
+		await submit(app)
+		await screen.findByText("We can't see your transaction yet")
+		down = true
+		await app.user.click(screen.getByRole("button", { name: "Check again" }))
+		await screen.findByText(messageOf("RPC_FAILED"))
+		screen.getByText("We can't see your transaction yet")
+		screen.getByText(UNCERTAIN_WORST_CASE)
+		screen.getByRole("button", { name: "Send again" })
+	})
+
 	test("UNCERTAIN states the worst case; Check again answers from the journal with no submit, Send again sends with the override", async () => {
 		const submits = submitsOf()
 		const app = await openBridge(memoryStore(), submits.patch)
@@ -393,6 +442,8 @@ describe("the bridge screen", () => {
 		await submit(app)
 		await screen.findByText("We can't see your transaction yet")
 		screen.getByText(UNCERTAIN_WORST_CASE)
+		expect(screen.queryByText("Sent from the pool")).toBeNull()
+		screen.getByText("May have left the pool")
 		expect(screen.queryByRole("button", { name: "Prove again" })).toBeNull()
 		await app.user.click(screen.getByRole("button", { name: "Check again" }))
 		await screen.findByText("We can't see your transaction yet")
@@ -408,7 +459,7 @@ describe("the bridge screen", () => {
 		const first = await openBridge(store)
 		first.control.hangNext("send")
 		await submit(first)
-		await screen.findByText("Sent: waiting for the Ethereum transaction to be mined")
+		await screen.findByText(WALLET_HAS_IT)
 		first.unmount()
 
 		const second = await reload(store)
@@ -430,7 +481,7 @@ describe("the bridge screen", () => {
 		await first.user.type(field, "70.005")
 		first.control.hangNext("send")
 		await submit(first)
-		await screen.findByText("Sent: waiting for the Ethereum transaction to be mined")
+		await screen.findByText(WALLET_HAS_IT)
 		first.unmount()
 
 		const second = await reload(store)
@@ -483,7 +534,7 @@ describe("the bridge screen", () => {
 		const first = await openBridge(store)
 		first.control.hangNext("send")
 		await submit(first)
-		await screen.findByText("Sent: waiting for the Ethereum transaction to be mined")
+		await screen.findByText(WALLET_HAS_IT)
 		first.unmount()
 
 		const seen = submitsOf()
@@ -534,20 +585,24 @@ describe("the bridge screen", () => {
 		const app = await openBridge()
 		app.control.hangNext("send")
 		await submit(app)
-		await screen.findByText("Sent: waiting for the Ethereum transaction to be mined")
+		// Nothing says it was sent while the wallet has not answered.
+		await screen.findByText(WALLET_HAS_IT)
+		screen.getByText("Leaving the pool")
+		expect(screen.queryByText(/^Sent/)).toBeNull()
+		expect(stepStatus("Submitted")).toBe("current")
 		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
 		await waitFor(() => noteRow(NOTE).getByText("Bridge in progress"))
 		expect(noteRow(NOTE).queryByText("We can't see your transaction yet")).toBeNull()
 		expect(noteRow(NOTE).queryAllByRole("button")).toEqual([])
 		await app.user.click(sections().getByRole("button", { name: "Bridge" }))
-		screen.getByText("Sent: waiting for the Ethereum transaction to be mined")
+		screen.getByText(WALLET_HAS_IT)
 	})
 
 	test("a send still waiting on the wallet across a sign-out and back stays in progress, and nothing more is sent", async () => {
 		const app = await openBridge()
 		app.control.hangNext("send")
 		await submit(app)
-		await screen.findByText("Sent: waiting for the Ethereum transaction to be mined")
+		await screen.findByText(WALLET_HAS_IT)
 		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
 		await app.user.click(screen.getByRole("button", { name: "Sign out" }))
 		act(() => app.control.selectL1Account("owner"))
@@ -568,7 +623,7 @@ describe("the bridge screen", () => {
 		await app.user.type(screen.getByLabelText(/Amount to bridge/), "10")
 		app.control.hangNext("send")
 		await submit(app)
-		await screen.findByText("Sent: waiting for the Ethereum transaction to be mined")
+		await screen.findByText(WALLET_HAS_IT)
 		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
 		const open = within(await screen.findByTestId("bridge-record")).getByRole<HTMLButtonElement>("button", { name: "Open" })
 		expect(open.disabled).toBe(true)
@@ -576,7 +631,7 @@ describe("the bridge screen", () => {
 			"Your Ethereum wallet has not answered the bridge in progress yet.",
 		)
 		await app.user.click(sections().getByRole("button", { name: "Bridge" }))
-		screen.getByText("Sent: waiting for the Ethereum transaction to be mined")
+		screen.getByText(WALLET_HAS_IT)
 	})
 
 	test("a send pending at the RPC shows its hash on the bridge screen while it waits, with no send offered", async () => {
@@ -590,6 +645,74 @@ describe("the bridge screen", () => {
 			expect(within(screen.getByTestId("bridge-screen")).getByTestId("pending-tx").textContent).toBe(hash)
 		})
 		for (const name of ["Send again", "Prove again", "Check again"]) expect(screen.queryByRole("button", { name })).toBeNull()
+		// Until its receipt, the transaction has not taken the note.
+		screen.getByText("Leaving the pool")
+		expect(screen.queryByText("Sent from the pool")).toBeNull()
+	})
+
+	test("a bridge from the dev account, before it answers, asks no one to approve it", async () => {
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				l1: { ...s.l1, demo: { address: DEV, ready: async () => {} } },
+				sessions: {
+					...s.sessions,
+					open: async (a) => ({
+						...(await s.sessions.open(a)),
+						submit: (_p, _a, hooks) => {
+							hooks.handoff()
+							return new Promise(() => {})
+						},
+					}),
+				},
+			}),
+		})
+		await signIn(app.user)
+		await connectAztec(app.user)
+		await openForm(app)
+		await app.user.click(screen.getByRole("button", OFFER))
+		await screen.findByTestId("demo-sender")
+		await submit(app)
+		await screen.findByText("The local dev account is sending the bridge")
+		expect(screen.queryByText(WALLET_HAS_IT)).toBeNull()
+		expect(screen.queryByText(/Approve or decline/)).toBeNull()
+	})
+
+	// Fails if a bridge the local dev account sends says the user's wallet will ask, before it is sent, or promises a
+	// send that core skips when the chain already shows the note bridged.
+	test.each([
+		["while it proves", "prove", "Nothing is sent until the proof is ready and the local dev account sends it."],
+		["once its proof is made", "handoff", "If the note still needs bridging, the local dev account will send it."],
+	] as const)("a bridge from the dev account says who sends it, %s", async (_when, hold, said) => {
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				l1: { ...s.l1, demo: { address: DEV, ready: async () => {} } },
+				sessions: {
+					...s.sessions,
+					open: async (a) => ({ ...(await s.sessions.open(a)), submit: () => new Promise(() => {}) }),
+				},
+			}),
+		})
+		await signIn(app.user)
+		await connectAztec(app.user)
+		await openForm(app)
+		await app.user.click(screen.getByRole("button", OFFER))
+		await screen.findByTestId("demo-sender")
+		if (hold === "prove") app.control.hangNext("prove")
+		await submit(app)
+		await screen.findByText(said)
+		expect(screen.queryByText(/your Ethereum wallet/i)).toBeNull()
+	})
+
+	// Fails if the caption once the proof is made promises a send that core skips when the chain shows the note bridged.
+	test("a bridge with its proof made says the wallet will ask only if the note still needs bridging", async () => {
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith(() => ({ submit: () => new Promise(() => {}) })),
+		)
+		await submit(app)
+		await screen.findByText("If the note still needs bridging, your Ethereum wallet will ask you to send it.")
 	})
 
 	test("a record whose transaction is pending at the RPC shows IN_FLIGHT with its hash and offers no send", async () => {
@@ -743,6 +866,34 @@ describe("stops and blocks", () => {
 		await submit(app)
 		await expectStop(code, title, button)
 		expect(app.control.state().sent).toEqual({ l1: 0, aztec: 0 })
+	})
+
+	// Fails if a stop after the handoff whose code says nothing of the note reads it sent before a receipt said so.
+	test.each([
+		["submitted", "May have left the pool"],
+		["mined", "Sent from the pool"],
+	] as const)("a stop at %s whose code names no note state shows the note as %s", (during, caption) => {
+		const failure = { code: "CLAIMABLE_UNREAD", during, offer: "check", afterSend: true } as const
+		const m = {
+			...initialBridge,
+			step: { error: "CLAIMABLE_UNREAD" },
+			phase: "failed",
+			failure,
+			l1TxHash: `0x${"ab".repeat(32)}`,
+		} as const
+		expect(fromNote(m)).toBe(caption)
+	})
+
+	test.each([
+		["STALE", "Still in the pool"],
+		["SIMULATION_REVERTED", "Still in the pool"],
+		["CONSUMED_ELSEWHERE", "Spent elsewhere"],
+	] as const)("a submit that ends %s before the wallet is asked shows the note as %s", async (code, caption) => {
+		const app = await openBridge()
+		app.control.failNext("submit", code)
+		await submit(app)
+		await screen.findByText(caption)
+		expect(screen.queryByText("Sent from the pool")).toBeNull()
 	})
 
 	async function claimable(patch?: (s: DataSource) => DataSource) {
@@ -1036,22 +1187,58 @@ describe("stops and blocks", () => {
 		expect(screen.queryByText(/^Safe to close this tab/)).toBeNull()
 	})
 
-	test("a record whose step is an error other than a revert stops as UNKNOWN with no next step", async () => {
-		const app = await openBridge(
-			memoryStore(),
+	test.each([
+		[
+			"a wait for Aztec refused by the deployment check, after the bridge was sent,",
+			"DEPLOYMENT_MISMATCH",
+			"Your bridge was sent",
+			"Check again",
+			true,
+			sessionWith(() => ({ waitClaimable: () => Promise.reject(new BridgeFailure("DEPLOYMENT_MISMATCH")) })),
+		],
+		[
+			"a record whose step is an error other than a revert",
+			"UNKNOWN",
+			"The bridge stopped",
+			null,
+			false,
 			sessionWith((session) => ({
 				submit: async (p, a, on, o) => ({ ...(await session.submit(p, a, on, o)), step: { error: "DROPPED" } }),
 			})),
+		],
+	] as const)("%s stops as %s under %s, offering only %s", async (_branch, code, title, button, afterSend, patch) => {
+		const app = await openBridge(memoryStore(), patch)
+		await submit(app)
+		await expectStop(code, title, button)
+		expect(shown().queryByText(AFTER_SEND) !== null).toBe(afterSend)
+	})
+
+	test("a bridge whose wait for Aztec failed after its send opens again from Balances, reads again and reaches its claim with nothing resent", async () => {
+		let waits = 0
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({
+				waitClaimable: (record, signal) =>
+					waits++ === 0 ? Promise.reject(new Error("node down")) : session.waitClaimable(record, signal),
+			})),
 		)
 		await submit(app)
-		await expectStop("UNKNOWN", "The bridge stopped", null)
+		await expectStop("CLAIMABLE_UNREAD", "Your bridge was sent", "Check again")
+		const sent = app.control.state().sent
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		await app.user.click(within(await screen.findByTestId("bridge-record")).getByRole("button", { name: "Open" }))
+		await landed()
+		act(() => app.control.advance(6))
+		await screen.findByRole("button", { name: "Claim on Aztec" })
+		expect(screen.queryByTestId("bridge-failure")).toBeNull()
+		expect(app.control.state().sent).toEqual(sent)
 	})
 
 	// Fails if a wait for Aztec that fails on a bridge already mined offers a send of the note that bridged (Prove
 	// again), or no way on: its one step is Check again, which reads and waits again, and then Claim.
 	test.each([
-		["fails without a code", "NOT_CLAIMABLE", () => new Error("node down")],
-		["fails with a node down", "RPC_FAILED", () => new BridgeFailure("RPC_FAILED")],
+		["fails without a code", "CLAIMABLE_UNREAD", () => new Error("node down")],
+		["fails with a node down", "CLAIMABLE_UNREAD", () => new BridgeFailure("RPC_FAILED")],
 	] as const)("a wait for Aztec that %s stops as %s with Check again, which waits again", async (_branch, code, err) => {
 		let fails = true
 		const app = await openBridge(
@@ -1061,12 +1248,53 @@ describe("stops and blocks", () => {
 			})),
 		)
 		await submit(app)
-		await expectStop(code, "The bridge stopped", "Check again")
+		await expectStop(code, "Your bridge was sent", "Check again")
 		fails = false
 		await app.user.click(shown().getByRole("button", { name: "Check again" }))
 		act(() => app.control.advance(6))
 		await screen.findByRole("button", { name: "Claim on Aztec" })
 	})
+
+	// Fails if Check again on a bridge already sent, whose read fails, reads as a stop before the send ("The bridge
+	// stopped", "this step sent nothing"): a failed read is the wait's own stop, and any other cause keeps its sentence
+	// beside the after-send line. Each starts from another stop, so the one asserted is Check again's.
+	test.each([
+		[
+			"fails",
+			() => new BridgeFailure("DEPLOYMENT_MISMATCH"),
+			"DEPLOYMENT_MISMATCH",
+			() => new BridgeFailure("RPC_FAILED"),
+			"CLAIMABLE_UNREAD",
+			false,
+		],
+		[
+			"is refused by the deployment check",
+			() => new Error("node down"),
+			"CLAIMABLE_UNREAD",
+			() => new BridgeFailure("DEPLOYMENT_MISMATCH"),
+			"DEPLOYMENT_MISMATCH",
+			true,
+		],
+	] as const)(
+		"Check again on a sent bridge whose read %s keeps it sent, offering only Check again",
+		async (_branch, waitErr, first, readErr, code, line) => {
+			let down = false
+			const app = await openBridge(
+				memoryStore(),
+				sessionWith((session) => ({
+					waitClaimable: () => Promise.reject(waitErr()),
+					records: () => (down ? Promise.reject(readErr()) : session.records()),
+				})),
+			)
+			await submit(app)
+			await expectStop(first, "Your bridge was sent", "Check again")
+			down = true
+			await app.user.click(shown().getByRole("button", { name: "Check again" }))
+			await waitFor(() => expect(screen.getByTestId("bridge-failure").dataset.code).toBe(code))
+			await expectStop(code, "Your bridge was sent", "Check again")
+			expect(shown().queryByText(AFTER_SEND) !== null).toBe(line)
+		},
+	)
 
 	// Fails if Check again on a verified bridge's stop, its note on screen, takes the journal's earlier revert of that
 	// note for the bridge's fate and offers Prove again of the note that bridged; it waits on the bridge again instead.
@@ -1088,7 +1316,7 @@ describe("stops and blocks", () => {
 			})),
 		)
 		await submit(app)
-		await expectStop("RPC_FAILED", "The bridge stopped", "Check again")
+		await expectStop("CLAIMABLE_UNREAD", "Your bridge was sent", "Check again")
 		earlier = true
 		fails = false
 		await app.user.click(shown().getByRole("button", { name: "Check again" }))
@@ -1113,11 +1341,12 @@ describe("stops and blocks", () => {
 			})),
 		)
 		await submit(app)
-		await expectStop("RPC_FAILED", "The bridge stopped", "Check again")
+		await expectStop("CLAIMABLE_UNREAD", "Your bridge was sent", "Check again")
 		behind = true
 		fails = false
 		await app.user.click(shown().getByRole("button", { name: "Check again" }))
-		await expectStop("NOT_CLAIMABLE", "The bridge stopped", "Check again")
+		await expectStop("NOT_CLAIMABLE", "Your bridge was sent", "Check again")
+		shown().getByText(AFTER_SEND)
 		behind = false
 		await app.user.click(shown().getByRole("button", { name: "Check again" }))
 		act(() => app.control.advance(6))
@@ -1151,13 +1380,14 @@ describe("stops and blocks", () => {
 			})),
 		)
 		await submit(app)
-		await expectStop("RPC_FAILED", "The bridge stopped", "Check again")
+		await expectStop("CLAIMABLE_UNREAD", "Your bridge was sent", "Check again")
 		lagging = true
 		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
 		await waitFor(() => noteRow(NOTE).getByText("We can't see your transaction yet"))
 		expect(noteRow(NOTE).queryByRole("button", { name: "Send again" })).toBeNull()
 		await app.user.click(noteRow(NOTE).getByRole("button", { name: "Check again" }))
-		await expectStop("NOT_CLAIMABLE", "The bridge stopped", "Check again")
+		await expectStop("NOT_CLAIMABLE", "Your bridge was sent", "Check again")
+		shown().getByText(AFTER_SEND)
 		lagging = false
 		fails = false
 		await app.user.click(shown().getByRole("button", { name: "Check again" }))
@@ -1333,7 +1563,7 @@ describe("stops and blocks", () => {
 			const open = async () =>
 				app.user.click(within(await screen.findByTestId("bridge-record")).getByRole("button", { name: "Open" }))
 			await open()
-			await expectStop("RPC_FAILED", "The bridge stopped", "Check again")
+			await expectStop("CLAIMABLE_UNREAD", "Your bridge was sent", "Check again")
 			fails = false
 			if (way === "Check again") await app.user.click(shown().getByRole("button", { name: "Check again" }))
 			else {

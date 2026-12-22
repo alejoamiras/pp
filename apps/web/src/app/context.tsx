@@ -138,12 +138,13 @@ function useAztecSide(source: DataSource, live: LiveStore) {
 		() => guardAztec(source.aztec, (a) => dispatchRefusal(grant.current, a, stage, source.deployment)),
 		[source, stage],
 	)
-	const { ragequitSeed } = source
+	const { ragequitSeed, sendSeed } = source
 	const epoch = connection?.epoch ?? null
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a kept seed belongs to the account and connection it was drawn under.
 	useEffect(() => {
 		ragequitSeed?.forget()
-	}, [ragequitSeed, aztecAccount, epoch])
+		sendSeed?.forget()
+	}, [ragequitSeed, sendSeed, aztecAccount, epoch])
 	return { connect, connection, aztecAccount, selectAztecAccount, refusal, aztec }
 }
 
