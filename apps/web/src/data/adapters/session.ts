@@ -77,6 +77,7 @@ import { type DelegatingProver, delegatingProver, spawnWorker } from "./prover"
 // Through this chunk, so the sealer, and the fee payer's artifact it reaches, stay in the chunk a session loads.
 export { claimSealerFor } from "#claim-s1"
 export { ragequitS1For } from "#ragequit-s1"
+export { screenedS1For } from "#screened-s1"
 export { exitClient, stackExits } from "./exits"
 export { stackWithdraw } from "./withdraw"
 
@@ -201,7 +202,38 @@ interface Ctx {
 	warm: () => Promise<void>
 	/** Present exactly where the build's claims publish an S1. */
 	sealer: ClaimSealer | undefined
+	registrationFloor: RegistrationFloor
 }
+
+/**
+ * Per owner, for the page's life: the highest block a registration call the owner sent from this page mined at. A step
+ * read below it can answer from before that call and ask for it again, which would revert and still cost gas. Only a
+ * hash this page sent for the owner, answered by a receipt from the owner (a replacement included), raises it.
+ */
+export function registrationFloor() {
+	const sent = new Map<string, string>()
+	const mined = new Map<string, bigint>()
+	return {
+		sent(owner: Address, hash: Hash) {
+			sent.set(hash.toLowerCase(), owner.toLowerCase())
+		},
+		/** Whether `receipt` is of a call the owner sent from this page; only then it raises the owner's floor. */
+		mined(owner: Address, asked: Hash, receipt: { blockNumber: bigint; from?: Address }): boolean {
+			const key = owner.toLowerCase()
+			if (sent.get(asked.toLowerCase()) !== key || receipt.from?.toLowerCase() !== key) return false
+			const floor = mined.get(key)
+			if (floor === undefined || receipt.blockNumber > floor) mined.set(key, receipt.blockNumber)
+			return true
+		},
+		/** `after`, raised to the owner's floor. */
+		at(owner: Address, after: bigint | undefined): bigint | undefined {
+			const floor = mined.get(owner.toLowerCase())
+			return floor !== undefined && (after === undefined || after < floor) ? floor : after
+		},
+	}
+}
+
+type RegistrationFloor = ReturnType<typeof registrationFloor>
 
 /** The pool client's refusals of a keystore this app cannot register in, in the page's codes. */
 const REGISTRATION_CODES: Partial<Record<PoolClientErrorCode, UiCode>> = {
@@ -219,7 +251,7 @@ function registration(
 	return {
 		async registrationStep(after) {
 			live()
-			return s.pool.registrationStep(after).catch((err: unknown) => {
+			return s.pool.registrationStep(c.registrationFloor.at(s.l1Address, after)).catch((err: unknown) => {
 				const code = err instanceof PoolClientError ? REGISTRATION_CODES[err.code] : undefined
 				throw code ? new BridgeFailure(code) : err
 			})
@@ -227,9 +259,14 @@ function registration(
 		async sendRegistration(call, handoff) {
 			live()
 			if (!isAddressEqual(call.from, s.l1Address)) throw new BridgeFailure("REGISTER_FROM_OWNER")
-			return sendFromOwner(deps.l1, s.l1Address, call, handoff, open)
+			const hash = await sendFromOwner(deps.l1, s.l1Address, call, handoff, open)
+			c.registrationFloor.sent(s.l1Address, hash)
+			return hash
 		},
-		registrationReceipt: (hash) => receiptWithin(deps.reads, timing, hash),
+		async registrationReceipt(hash) {
+			const receipt = await receiptWithin(deps.reads, timing, hash)
+			return receipt && c.registrationFloor.mined(s.l1Address, hash, receipt) ? receipt : null
+		},
 	}
 }
 
@@ -594,6 +631,7 @@ export function stackSessions(deps: SessionDeps): SessionPort {
 	const warm = loadOnce(() => warmUp(deps.artifacts))
 	// One per page: the kept seeds and anchors outlive a sign-out, as the claims they belong to do.
 	const sealer = deps.sealer
+	const floor = registrationFloor()
 	return {
 		async open({ owner, sign }) {
 			const signature = await sign(secretDerivationTypedData(owner))
@@ -609,6 +647,7 @@ export function stackSessions(deps: SessionDeps): SessionPort {
 				proofs: new WeakMap(),
 				timing,
 				warm,
+				registrationFloor: floor,
 				sealer,
 			})
 		},

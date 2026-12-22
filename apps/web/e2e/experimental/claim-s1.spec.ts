@@ -121,16 +121,15 @@ test("claims a bridged note with an S1 the page sealed to the stack's enclave si
 	await screen.getByRole("button", { name: "Back to balances" }).last().click()
 	const row = page.locator(`[data-testid="label-row"][data-label="${note.label}"]`)
 	await expect(amountOf(row)).toHaveText(`${formatAmount(note.value / 2n, s.decimals)}${s.symbol}`, { timeout: 30_000 })
-	// Its sends that make notes no S1 covers, and its withdrawals, stay closed and say why.
+	// Its spends that make notes no S1 covers, and its withdrawals, stay closed and say why.
 	for (const [name, code] of [
-		["Send from this label", "UNSIGNED_OUTPUTS"],
 		["Unshield", "UNSIGNED_OUTPUTS"],
 		["Withdraw to Ethereum", "EXITS_UNAVAILABLE"],
 	] as const) {
 		const button = row.getByRole("button", { name })
 		await expect(button, name).toBeDisabled()
 		await expect(button, name).toHaveAccessibleDescription(
-			pageMessageOf(code, { exits: false, ragequit: true, sends: false, requests: false }),
+			pageMessageOf(code, { exits: false, ragequit: true, send: true, unshield: false, requests: false }),
 		)
 	}
 	// The ragequit opens, and this wallet's answer to `sealSpendRequest` stops it: no transaction, nothing sealed to the front.

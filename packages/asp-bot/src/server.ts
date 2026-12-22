@@ -1,6 +1,8 @@
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
+import { serializeSignedAspLists } from "@pp/bridge-core/asp-record"
 import { type AspSnapshot, combineRoots, type RootRecord, serializeAspSnapshot } from "@pp/label-paths"
+import type { SignedRecord } from "./record-signer"
 
 type Lists = { poolRoot: bigint; birthRoot: bigint; poolSize: bigint; birthSize: bigint }
 type Held = Lists & { body: string }
@@ -107,6 +109,27 @@ export class SnapshotBook {
 	}
 }
 
+/**
+ * The record this bot instance signed last, with the lists behind its root, in memory only: a restart, or another
+ * instance in the same process, serves none until its own first signature. It is serialized as it arrives, so
+ * neither a later change to that object nor the book moving changes what is served. It does not wait for a post of
+ * those lists: the pool set is the ASP API's set that hashes to the root on Ethereum, and the birth list is the one
+ * the registry's record already names.
+ */
+export class LatestRecord {
+	private last: string | undefined
+
+	/** The signer's sink: each record replaces the one before. */
+	put(r: SignedRecord): void {
+		this.last = serializeSignedAspLists(r)
+	}
+
+	/** The body of `/v1/records/latest`: the signed-lists wire form `parseSignedAspLists` reads, or nothing yet. */
+	body(): string | undefined {
+		return this.last
+	}
+}
+
 export type Reply = { status: number; headers: Record<string, string>; body: string }
 
 const HEADERS = {
@@ -116,23 +139,33 @@ const HEADERS = {
 }
 const SEQUENCE = /^\/v1\/snapshots\/([1-9][0-9]{0,19})$/
 
-/**
- * The two snapshot routes. The query string is dropped unread, so no request can name a label. The page
- * verifies both lists of a snapshot when it downloads it, before it checks any label.
- */
-export function respond(method: string, url: string, book: SnapshotBook): Reply {
-	if (method !== "GET") return { status: 405, headers: { ...HEADERS, allow: "GET" }, body: "" }
-	const path = url.split("?", 1)[0]
+function routed(path: string | undefined, book: SnapshotBook, latest: LatestRecord | undefined): string | undefined {
+	if (path === "/v1/snapshots/latest") return book.body("latest")
+	if (path === "/v1/records/latest") return latest?.body()
 	const digits = path?.match(SEQUENCE)?.[1]
-	const body = path === "/v1/snapshots/latest" ? book.body("latest") : digits ? book.body(BigInt(digits)) : undefined
+	return digits ? book.body(BigInt(digits)) : undefined
+}
+
+/**
+ * The two snapshot routes and the record route, which `latest` serves; without it, that route answers 404. The query
+ * string is dropped unread, so no request can name a label. The page verifies both lists of a snapshot when it
+ * downloads it, before it checks any label.
+ */
+export function respond(method: string, url: string, book: SnapshotBook, latest?: LatestRecord): Reply {
+	if (method !== "GET") return { status: 405, headers: { ...HEADERS, allow: "GET" }, body: "" }
+	const body = routed(url.split("?", 1)[0], book, latest)
 	if (body === undefined) return { status: 404, headers: HEADERS, body: "" }
 	return { status: 200, headers: { ...HEADERS, "content-type": "application/json" }, body }
 }
 
 /** Listens on 127.0.0.1; `port` 0 picks a free one, reported in `url`. */
-export async function serve(book: SnapshotBook, port = 0): Promise<{ url: string; port: number; close(): Promise<void> }> {
+export async function serve(
+	book: SnapshotBook,
+	port = 0,
+	latest?: LatestRecord,
+): Promise<{ url: string; port: number; close(): Promise<void> }> {
 	const server: Server = createServer((req, res) => {
-		const r = respond(req.method ?? "", req.url ?? "/", book)
+		const r = respond(req.method ?? "", req.url ?? "/", book, latest)
 		res.writeHead(r.status, r.headers).end(r.body)
 	})
 	await new Promise<void>((ok, fail) => server.once("error", fail).listen(port, "127.0.0.1", ok))

@@ -130,16 +130,25 @@ the same rule before every post.
 
 With `secrets.aspSigner`, a 32-byte secp256k1 key whose address is `deployment.aspSigner`, the bot signs
 an ASP record v1 (`@pp/bridge-spec/aztec/asp-record`) on its ticks and hands it, with the two lists behind
-its root, to `onSigned`. The enclave does not check these records yet: its policy signs no S1 for a
-screened request, and refuses every one. No service hands a signed record to a client either: only the
-local stack writes one, to a file its integration suites read. The check is written but no policy method
-calls it: `checkAspRecord` (`@pp/tee-policy/asp`) takes a record signed by that key no longer than the
-registry's window (`deployment.aspWindowSec`) before the request's anchor.
+its root, to `onSigned`, and serves the latest at `GET /v1/records/latest` (see [Snapshots](#snapshots)).
+Every screened request the enclave's policy accepts has passed its record check (`checkAspLiveness`,
+`@pp/tee-policy/asp`): a record signed by that key no longer than the registry's window
+(`deployment.aspWindowSec`) before the request's anchor.
 
-- It signs what the tick itself matched at the selected Ethereum block, at the pinned Aztec block's time:
-  never the last set an earlier tick matched, and nothing while a birth is unjudged, except a pool removal,
-  which it signs over the birth list it last signed. The registry's stored record feeds it only the
-  sequence; it signs whether or not this account is the poster.
+- It signs the pool set the tick itself matched at the selected Ethereum block, at the pinned Aztec
+  block's time, never the last set an earlier tick matched. It signs it with the birth list the registry's
+  record names at that tip. A birth change reaches a signature only once the registry holds it. A pending
+  judgment does not prevent signing a pool change when the registered birth list matches the signer's
+  cached registry, posted, or last-built list, or when the registered birth root is zero; it then signs
+  before the birth scan, so a slow scan does not delay the signature. A zero birth root is the empty list.
+- It signs nothing while it holds no list for the registry's birth root at the registry's length, as after
+  a restart with other tokens configured, and logs `record_unsigned {reason: "births_unheld", birthRoot, l1Block}`.
+  If another poster restores an older birth list the bot no longer holds, the bot skips signing while that
+  list is unavailable. It becomes eligible to sign again when its scan recovers the registered list or the
+  registry names a list it holds.
+  It also signs nothing over a pool list that builds to the registry's pool root at another length
+  (`size_mismatch`, as for a post). Besides those roots and lengths, the registry's stored record feeds it
+  only the sequence; it signs whether or not this account is the poster.
 - A record names as its prior this process's last signed root, while both new lists keep every leaf of
   that root's lists; otherwise, and after a restart, it names none.
 - It signs a new root at once, and unchanged roots again once `signCadenceSec` (300 by default) of Aztec
@@ -312,11 +321,44 @@ read. A shield proven against an older anchor still delivers to the previous int
 |---|---|
 | `GET /v1/snapshots/latest` | The snapshot of the record the registry holds. |
 | `GET /v1/snapshots/<sequence>` | That sequence, while held; else 404. |
+| `GET /v1/records/latest` | The record this bot instance signed last, with the lists behind its root; 404 before its first signature or without a key. |
 
-Bodies are the `@pp/label-paths` wire format. Every answer is `cache-control: no-store` with no ETag,
+Snapshot bodies are the `@pp/label-paths` wire format. Every answer is `cache-control: no-store` with no ETag,
 because a sequence the bot no longer holds must never be served from a cache. Any method but `GET`
-gets 405. `@pp/label-paths` checks each list's length and root against the record, so the server can
-neither forge a path nor leave a label out.
+gets 405. The handler ignores the query string, so a label a caller puts there reaches nothing. `@pp/label-paths`
+checks each list's length and root against the registry's record, so the server can neither forge a path nor
+leave a label out.
+
+The record route serves the record this bot instance signed last, in `@pp/bridge-core/asp-record`'s
+signed-lists wire form. A client parses it with `parseSignedAspLists` and must check it with
+`verifiedAspRecord`, under the binding it pins from its own deployment. `version` is the number 1; every
+other number is a decimal string, and the leaves are those of the pool and birth lists:
+
+```json
+{ "version": 1,
+  "signed": { "record": { "sequence": "…", "poolRoot": "…", "birthRoot": "…", "l1Block": "…",
+                          "rootTime": "…", "root": "…", "priorRoot": "…" },
+              "signedAt": "…", "signature": "0x…" },
+  "lists": { "pool": ["…"], "birth": ["…"] } }
+```
+
+- It is serialized when signed and replaced by each later signature, a change of births alone included. A
+  restart, or another bot instance started in the same process, serves nothing until its own first one.
+- Its pool list does not wait for a post: a bot that holds an addition for `listCadenceSec`, or that is
+  not the poster, serves what it signed. So it can show a pool removal before the post of that removal
+  lands. That removal is already public, in the ASP's root on Ethereum and in a set its API served for
+  that root. Its birth list is the one the registry's record named at the tip the bot observed, so it shows
+  no birth change the registry did not hold then.
+- `sequence` is the registry's at the tip the bot observed, which `set_poster` can move before any post. It
+  names no snapshot, and the lists need none: `verifiedAspRecord` rebuilds both roots from them and checks
+  each list's bounds. The signed record carries no list length.
+- A 200 can already be too old for the client's anchor. The enclave takes a record signed at most
+  `deployment.aspWindowSec` before it, and the client may want a margin on top. `verifiedAspRecord` refuses
+  such a record with `code: "POLICY_REFUSED"` and `refusal: "S1_ASP_STALE"`, or with
+  `code: "ASP_RECORD_MARGIN"` for the margin. A new record comes only with a later signature, and none has a
+  deadline: a bot that cannot sign (a failed read, lag, or no list for the registry's birth root) serves the
+  same 200. A record signed after the client's anchor (`S1_ASP_STALE` too) needs a newer anchor, not
+  another read.
 
 A post's sequence is served from the moment the node acknowledges its transaction, when the wallet
 returns the hash it computed, because the record names it as soon as the post is in a proposed block.
@@ -452,6 +494,14 @@ Two checks bound what it takes.
   keeps posting, so the Ethereum endpoint is still trusted for a root that stays unchanged. A halt on a
   lasting difference comes once a run on the testnet has measured how long an honest API and the
   registry differ.
+
+The ASP API's leaves are trusted as well. For a root the registry does not already hold at another
+length, the bot signs, and as poster can post, any list from the API that rebuilds the root Ethereum names.
+Such a list that is not the ASP's leaves, as the root alone or an inner level of its tree, leaves out
+the labels folded into its nodes: senders with only those labels read as unlisted, while the birth
+list's senders stay listed. Once such a list is posted, its length stays with that root, so the right
+list for the same root needs the admin's reset (step 4 of What a tick does); another root from the ASP
+needs none.
 
 What the lines mean to an operator. The last two are observations made on ticks where Ethereum's root is
 the matched one, whether or not that tick posts:

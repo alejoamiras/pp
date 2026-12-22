@@ -10,7 +10,7 @@ import { type Hex, readRootRecord } from "@pp/label-paths"
 import { z } from "zod"
 import { type AllowListCode, AllowListError, HELD_LIST_CODES } from "../errors"
 import { noListCode } from "../list-post"
-import type { AllowListPort, AllowListProgress, AllowListView, Timer } from "../ports"
+import type { AllowListPort, AllowListProgress, AllowListView, RecordCheck, RecordResult, Timer } from "../ports"
 import type { LabelCheck } from "../stack-types"
 import { type DownloadLimits, downloadSnapshot } from "./snapshot-download"
 import { type JobReply, type JobRequest, type ListFailure, listsKey } from "./snapshot-protocol"
@@ -68,14 +68,14 @@ const blockData = z.object({
 })
 
 /** The latest block's hash and timestamp, from one answer. */
-async function latestBlock(nodeUrl: string, fetchFn: typeof fetch): Promise<{ hash: Hex; timestamp: bigint }> {
+async function latestBlock(nodeUrl: string, fetchFn: typeof fetch, signal?: AbortSignal): Promise<{ hash: Hex; timestamp: bigint }> {
 	const res = await fetchFn(nodeUrl, {
 		method: "POST",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "node_getBlockData", params: ["latest"] }),
 		cache: "no-store",
 		redirect: "error",
-		signal: AbortSignal.timeout(NODE_TIMEOUT_MS),
+		signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(NODE_TIMEOUT_MS)]) : AbortSignal.timeout(NODE_TIMEOUT_MS),
 	})
 	if (!res.ok) throw new Error(`node_getBlockData: HTTP ${res.status}`)
 	const parsed = blockData.safeParse(await res.json())
@@ -127,22 +127,71 @@ class StackAllowList implements AllowListPort {
 		this.fetchFn = d.fetch ?? ((input, init) => fetch(input, init))
 	}
 
-	async current(): Promise<AllowListView> {
-		const block = await latestBlock(this.d.nodeUrl, this.fetchFn)
-		const record = await readRootRecord({ aztecNode: this.d.nodeUrl, registry: this.d.registry, at: block.hash })
+	current(): Promise<AllowListView> {
+		return this.viewAt()
+	}
+
+	/** The record and its time, both read at one block; `signal` ends both reads, so a stopped one asks nothing more. */
+	private async viewAt(signal?: AbortSignal): Promise<AllowListView> {
+		const block = await latestBlock(this.d.nodeUrl, this.fetchFn, signal)
+		signal?.throwIfAborted()
+		const at = { aztecNode: this.d.nodeUrl, registry: this.d.registry, at: block.hash }
+		const record = await readRootRecord(signal ? { ...at, signal } : at)
 		return { record, nowSec: block.timestamp }
 	}
 
 	check(view: AllowListView, label: bigint): Promise<LabelCheck> {
 		const none = noListCode(view.record)
 		if (none) return Promise.reject(new AllowListError(none))
+		return this.queued(() => this.run(view, label))
+	}
+
+	checkRecord(c: Omit<RecordCheck, "tipSec">): Promise<{ view: AllowListView; result: RecordResult }> {
+		return this.queued(() =>
+			this.asActive(async (signal) => {
+				try {
+					// Read once the checks queued before it are done, so a long one ahead does not age the time it is judged at.
+					const view = await unlessCancelled(this.viewAt(signal), signal)
+					const reply = await this.ask({ kind: "record", check: { ...c, tipSec: view.nowSec } }, signal)
+					if (reply.kind !== "recordChecked") throw new AllowListError("LIST_UNAVAILABLE")
+					return { view, result: reply.result }
+				} catch (err) {
+					throw err instanceof AllowListError ? err : new AllowListError("LIST_UNAVAILABLE")
+				}
+			}),
+		)
+	}
+
+	/** `job` after every check queued before it, unless a Cancel came first. */
+	private queued<T>(job: () => Promise<T>): Promise<T> {
 		const mine = this.generation
-		const job = this.queue.then(() => {
+		const next = this.queue.then(() => {
 			if (mine !== this.generation) throw new AllowListError("LIST_CANCELLED")
-			return this.run(view, label)
+			return job()
 		})
-		this.queue = job.catch(() => {})
-		return job
+		this.queue = next.catch(() => {})
+		return next
+	}
+
+	/**
+	 * `body` as the running check, which Cancel aborts: one that answers within a frame shows nothing, one that runs on
+	 * shows, with its Cancel, until it ends.
+	 */
+	private async asActive<T>(body: (signal: AbortSignal) => Promise<T>): Promise<T> {
+		const abort = new AbortController()
+		this.active = abort
+		const answered = new AbortController()
+		void this.d.timer.sleep(QUIET_CHECK_MS, answered.signal).then((late) => {
+			if (late && this.active === abort && !this.showing) this.progress({ hashed: 0, total: 0 })
+		})
+		try {
+			return await body(abort.signal)
+		} finally {
+			answered.abort()
+			this.active = null
+			this.answer = null
+			this.progress(null)
+		}
 	}
 
 	onProgress(f: (p: AllowListProgress | null) => void): () => void {
@@ -260,27 +309,17 @@ class StackAllowList implements AllowListPort {
 		const key = listsKey(view.record)
 		const held = this.failures.get(key)
 		if (held) throw new AllowListError(held.code, this.waitLeft(key, held))
-		const abort = new AbortController()
-		this.active = abort
-		// A check of a loaded list answers in milliseconds and shows nothing; one that runs on still shows, with its Cancel.
-		const answered = new AbortController()
-		void this.d.timer.sleep(QUIET_CHECK_MS, answered.signal).then((late) => {
-			if (late && this.active === abort && !this.showing) this.progress({ hashed: 0, total: 0 })
+		return this.asActive(async (signal) => {
+			try {
+				// Not a failure of these lists: `view` is no longer the posted record, so the caller reads it again.
+				if (!(await this.ensureLoaded(view, key, signal))) return { state: "STALE_ROOT" }
+				const reply = await this.ask({ kind: "check", key, record: view.record, label }, signal)
+				if (reply.kind !== "checked") throw new AllowListError("LIST_UNAVAILABLE")
+				return reply.result
+			} catch (err) {
+				throw this.failed(key, err instanceof AllowListError ? err.code : "LIST_UNAVAILABLE")
+			}
 		})
-		try {
-			// Not a failure of these lists: `view` is no longer the posted record, so the caller reads it again.
-			if (!(await this.ensureLoaded(view, key, abort.signal))) return { state: "STALE_ROOT" }
-			const reply = await this.ask({ kind: "check", key, record: view.record, label }, abort.signal)
-			if (reply.kind !== "checked") throw new AllowListError("LIST_UNAVAILABLE")
-			return reply.result
-		} catch (err) {
-			throw this.failed(key, err instanceof AllowListError ? err.code : "LIST_UNAVAILABLE")
-		} finally {
-			answered.abort()
-			this.active = null
-			this.answer = null
-			this.progress(null)
-		}
 	}
 }
 

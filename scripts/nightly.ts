@@ -329,14 +329,23 @@ export const SUITES: Suite[] = [
 		expected: 6,
 		env: { FC_RUNS_SCALE: "10" },
 	}),
-	// The policy's per-label conservation, its settle check's exit multiset and field binding, and its validity check's
-	// refusals near a real request, at ten times their pull-request runs; about 22 seconds locally.
+	// The policy's per-label conservation, its settle check's exit multiset and field binding, its validity check's
+	// refusals near a real request, and its answers to changes of the committed recordings, at ten times their
+	// pull-request runs, the recordings' sweep over every leaf; about six minutes on a loaded host.
 	boundedSuite({
 		name: "tee-policy-properties",
 		cwd: "packages/tee-policy",
-		argv: ["bun", "run", "test", "src/conservation.property.test.ts", "src/settle.property.test.ts", "src/validity.property.test.ts"],
-		minutes: 4,
-		expected: 14,
+		argv: [
+			"bun",
+			"run",
+			"test",
+			"src/conservation.property.test.ts",
+			"src/settle.property.test.ts",
+			"src/validity.property.test.ts",
+			"fixtures/recordings.property.test.ts",
+		],
+		minutes: 20,
+		expected: 23,
 		env: { FC_RUNS_SCALE: "10" },
 	}),
 	// packages/sepolia-fork owns the cases: the bridge's L1 side against the live Sepolia pool and Aztec
@@ -409,7 +418,8 @@ export const SUITES: Suite[] = [
 		expected: REAL_WALLET_TESTS,
 	},
 	// packages/testnet owns the parts: `stack` (deploy, verify, the bot and its restart, open, a canary
-	// with real proofs, pause, sender-pays from an L2 deployer at 0, a Fee Juice top-up of the L2 deployer and its rerun) then `canary-failures` (its four failure paths), on one stack that
+	// with real proofs, pause, sender-pays from an L2 deployer at 0, a Fee Juice top-up of the L2 deployer and its rerun, births
+	// on a stub token read back by the watch) then `canary-failures` (its four failure paths), on one stack that
 	// bridge-core's with-stack boots, stops and checks for residue. Sandbox keys only. Not bounded here:
 	// the stack is a set of detached groups. The stack deploys the bridge from its L1 build, which the
 	// workflow does not make.
@@ -420,7 +430,7 @@ export const SUITES: Suite[] = [
 		cwd: "packages/testnet",
 		command: ["bun", "run", "rehearse", ...ON_STACK_PARTS],
 		passed: rehearsedSequence(ON_STACK_PARTS.map((part) => [part, "steps"] as const)),
-		expected: 28,
+		expected: 30,
 		list: {
 			argv: ["bash", "-c", ON_STACK_PARTS.map((part) => `bun scripts/rehearse.ts ${part} --list`).join(" && ")],
 			count: rehearseListedAll(ON_STACK_PARTS),
@@ -515,8 +525,9 @@ export interface Job {
 export const JOBS: Job[] = [
 	{ name: "long-idle", minutes: 50, suites: ["local-stack-long-idle"] },
 	{ name: "pause-rehearsal", minutes: 45, suites: ["testnet-pause-rehearsal"] },
-	// Four cases in about 6 minutes on a fast host, and its stack's boot in about 2.
-	{ name: "policy-recordings", minutes: 25, suites: ["policy-recordings"] },
+	// The policy's properties first, with no tool, so a change that reaches only them boots no stack: their 20-minute
+	// bound, then 25 for the four record cases, about 6 minutes on a fast host, and their stack's boot, about 2.
+	{ name: "policy-recordings", minutes: 45, suites: ["tee-policy-properties", "policy-recordings"] },
 	// 161 s on a 188-core host after a 30 s L1 build.
 	{ name: "tee-rehearsal", minutes: 20, suites: ["testnet-tee-rehearsal"] },
 	{ name: "stack-rehearsal", minutes: 45, suites: ["testnet-stack-rehearsal"] },
@@ -528,10 +539,10 @@ export const JOBS: Job[] = [
 	{ name: "enclave-reproducible", minutes: 20, suites: ["enclave-reproducible"] },
 	{
 		name: "short-suites",
-		// 63 minutes for the bounded suites' bounds, 33 for sepolia-fork's own deadline, and 11 for what has no bound:
+		// 59 minutes for the bounded suites' bounds, 33 for sepolia-fork's own deadline, and 11 for what has no bound:
 		// bridge-l1-fuzz-invariant (449 s at most, measured) and the two suites' L1 builds (sepolia-fork's 46 s), with a
-		// quarter in hand. At their measured times all thirteen take about 40.
-		minutes: 107,
+		// quarter in hand. At their measured times all twelve take about 40.
+		minutes: 103,
 		suites: [
 			"bridge-l1-fuzz-invariant",
 			"label-paths-properties",
@@ -541,7 +552,6 @@ export const JOBS: Job[] = [
 			"asp-bot-properties",
 			"web-properties",
 			"testnet-properties",
-			"tee-policy-properties",
 			"sepolia-fork",
 			"testnet-fork-rehearsal",
 			"testnet-send-faults-rehearsal",

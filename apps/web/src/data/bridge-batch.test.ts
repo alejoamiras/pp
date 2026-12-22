@@ -281,6 +281,25 @@ describe("a bridge of several notes", () => {
 		expect(p.picks().map((x) => [x.state, x.code])).toEqual(Array(3).fill(["open", undefined]))
 	})
 
+	// Fails if a run stopped before its send by one note's earlier transaction keeps another pick's older revert as its
+	// code: that pick would read Reverted for a run that sent nothing.
+	test("a run stopped by one note's earlier transaction leaves a pick whose older attempt reverted open without that revert", async () => {
+		const p = await page()
+		const b = (await p.session.notes()).find((n) => n.commitment === B) as PoolNoteView
+		p.control.failNext("send", "REVERTED")
+		await p.driver.submit({ note: b, amount: 60n * USDC, recipient: ACCOUNTS.aztec }, p.dispatch, p.signal)
+		p.dispatch({ type: "reset" })
+		const sent = p.control.state().sent.l1
+		p.control.failNext("submit", "MINED_UNREAD")
+		await p.bridge(200n * USDC)
+		expect(p.picks().map((x) => [x.note, x.state, x.code])).toEqual([
+			[A, "open", undefined],
+			[B, "open", undefined],
+			[C, "open", undefined],
+		])
+		expect(p.control.state().sent.l1).toBe(sent)
+	})
+
 	test("a single note's Send the rest that went through stays so with its hash: past a failed read, a reading with no record, and a record read back unread, which holds the note", async () => {
 		const p = await page()
 		p.control.failNext("send", "COPIED")
@@ -658,6 +677,32 @@ describe("a bridge of several notes", () => {
 		await p.driver.submit({ note, amount: first.amount, recipient }, p.dispatch, p.signal, { acceptUncertain: true })
 		expect(submit.mock.calls.map((c) => c[3])).toEqual([{ acceptUncertain: true }])
 		expect(p.bridges().find((b) => b.note === first.note)).toMatchObject({ state: "mined" })
+	})
+
+	// Fails if Check again on a pick reads a reverted last record as leaving the note free after the same reading shows
+	// it spent: the pick would offer Send the rest for a note gone elsewhere.
+	test.each([
+		["spent", { state: "closed", code: "CONSUMED_ELSEWHERE" }],
+		["exiting", { state: "open", code: "REVERTED" }],
+	] as const)("Check again on an unconfirmed pick whose last attempt reverted, its note read %s", async (status, placed) => {
+		const p = await page()
+		p.control.failNext("send", "LOST")
+		await p.bridge(200n * USDC)
+		const first = p.picks()[0] as BatchPick
+		expect(pickActions(first)).toContain("check")
+		const reverted: BridgeRecordView = {
+			id: "reverted",
+			nullifier: await p.session.nullifierOf(first.note),
+			recipient: ACCOUNTS.aztec,
+			amount: first.amount,
+			l1TxHash: `0x${"ef".repeat(32)}`,
+			step: { error: "REVERTED" },
+		}
+		vi.spyOn(p.session, "records").mockResolvedValue([reverted])
+		const notes = (await p.session.notes()).map((n) => (n.commitment === first.note ? { ...n, status } : n))
+		vi.spyOn(p.session, "notes").mockResolvedValue(notes)
+		await p.driver.checkPick(first, ACCOUNTS.aztec, p.dispatch, p.signal)
+		expect(p.picks()[0]).toMatchObject(placed)
 	})
 
 	test("a reload's claim set is the connected account's bridges with a note the session lists, as picks not yet ready", async () => {

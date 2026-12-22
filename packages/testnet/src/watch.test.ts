@@ -13,6 +13,7 @@ import {
 	liveBirthLogs,
 	stillCanonical,
 	type Watch,
+	watchLists,
 } from "./watch"
 
 // A one-leaf list's root is its leaf, so these snapshots verify without a hash. A record's root is its
@@ -80,6 +81,20 @@ describe("the list watch", () => {
 		expect(birthBound(record({ birthSize: 3n }), shields, payments(0n))).toBe("within")
 		expect(birthBound(record({ birthSize: 4n }), shields, payments(0n))).toBe("over")
 		expect(birthBound(record({ birthSize: 4n }), shields, payments(1n))).toBe("within")
+	})
+
+	it("watches a record: its overlap, each history counted through its block, the bound and the headroom", async () => {
+		const both = { poolRoot: 7n, birthRoot: 7n }
+		const io = { shields: pages([2, 1]), payments: pages([1]) }
+		const w = await watchLists(io, record(both), 40, snapshot({ ...both, poolLeaves: [7n], birthLeaves: [7n] }))
+		expect(w).toEqual({
+			overlap: [7n],
+			shields: { kind: "counted", count: 3n },
+			payments: { kind: "counted", count: 1n },
+			birthBound: "within",
+			headroom: BigInt(MAX_LEAVES) - 1n,
+		})
+		expect([io.shields.throughs, io.payments.throughs]).toEqual([[40, 40], [40]])
 	})
 
 	it("is indeterminate, never within, when the node serves no block 1 or a read fails", async () => {

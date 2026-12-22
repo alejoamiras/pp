@@ -117,7 +117,13 @@ export async function revertOf(
 	return reread(() => decodedRevert(() => l1.call({ account: from, to, data, blockHash, requireCanonical: true })), pollMs)
 }
 
-/** The revert `call` meets, decoded against the portal's errors, or `undefined`; any other failure is rethrown. */
+/**
+ * The portal's errors and the Aztec Outbox's refusal of a message it already consumed, which a replayed settle meets
+ * once the portal's reserve covers the exit.
+ */
+const REVERT_ABI = [...PORTAL_ABI, ...parseAbi(["error Outbox__AlreadyNullified(uint256 checkpoint, uint256 leafIndex)"])]
+
+/** The revert `call` meets, decoded against `REVERT_ABI`, or `undefined`; any other failure is rethrown. */
 async function decodedRevert(call: () => Promise<unknown>): Promise<{ name: string; args: readonly unknown[] } | undefined> {
 	try {
 		await call()
@@ -127,7 +133,7 @@ async function decodedRevert(call: () => Promise<unknown>): Promise<{ name: stri
 		if (!r) throw e
 		if (!r.data) return { name: "revert without data", args: [] }
 		try {
-			const decoded = decodeErrorResult({ abi: PORTAL_ABI, data: r.data })
+			const decoded = decodeErrorResult({ abi: REVERT_ABI, data: r.data })
 			return { name: decoded.errorName, args: decoded.args ?? [] }
 		} catch {
 			return { name: r.data.slice(0, 10), args: [] }
