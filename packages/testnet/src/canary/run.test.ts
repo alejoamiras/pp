@@ -31,6 +31,7 @@ vi.mock("../watch", async (actual) => ({ ...(await actual<typeof import("../watc
 vi.mock("../keyfile", async (actual) => ({ ...(await actual<typeof import("../keyfile")>()), generateKey: m.generateKey }))
 vi.mock("../manifest", async (actual) => ({ ...(await actual<typeof import("../manifest")>()), toStackManifest: () => ({}) }))
 vi.mock("@pp/pool-client/testing", () => ({ circuitsDir: () => "/no-circuits" }))
+vi.mock("../token", async (actual) => ({ ...(await actual<typeof import("../token")>()), tokenView: () => ({}) }))
 
 const { runCanary } = await import("./run")
 
@@ -122,5 +123,19 @@ describe("the canary's attach and account steps", () => {
 			// A refusal at the watch opens no session.
 			expect(m.openBridgeSession.mock.calls.length, name).toBe(0)
 		}
+	})
+
+	it("sends no bridge when the time left before --until could not take it to both burns, and stops the device", async () => {
+		const quiet = vi.spyOn(process.stdout, "write").mockReturnValue(true)
+		onTestFinished(() => quiet.mockRestore())
+		const stop = vi.fn(async () => {})
+		const counted = { kind: "counted", count: 1n }
+		m.watchLists.mockResolvedValue({ overlap: [], shields: counted, payments: counted, birthBound: "within", headroom: 1n })
+		const c = context(stop)
+		m.account.mockResolvedValue({ address: { toString: () => h(3) } })
+		const preflight = vi.fn(async () => {})
+		const run = runCanary({ ...c, client: { preflight }, until: Date.now() + 30 * 60_000 } as never)
+		await expect(run).rejects.toMatchObject({ errorClass: "DEADLINE" })
+		expect([preflight.mock.calls.length, stop.mock.calls.length]).toEqual([0, 1])
 	})
 })

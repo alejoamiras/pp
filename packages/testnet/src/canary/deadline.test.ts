@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest"
 import {
+	BRIDGE_TO_BURNS_MS,
 	BURN_MS,
 	capped,
 	epochProofDeadline,
+	gateBridge,
 	gateBurns,
 	RUN_MIN_LEFT_MS,
 	refuseShortStart,
@@ -43,5 +45,15 @@ describe("--until", () => {
 			expect.objectContaining({ name: "CanaryError", errorClass: "DEADLINE", exitClass: "FAILED" }),
 		)
 		expect(() => gateBurns(NOW + BURN_MS, 1, NOW)).not.toThrow()
+	})
+
+	it("sends no bridge the time left could not take to both burns, and starts a run with room for that and its preflight", () => {
+		const need = BRIDGE_TO_BURNS_MS + 2 * BURN_MS
+		expect(() => gateBridge(undefined, NOW)).not.toThrow()
+		expect(() => gateBridge(NOW + need, NOW)).not.toThrow()
+		expect(() => gateBridge(NOW + need - 1, NOW)).toThrow(
+			expect.objectContaining({ name: "CanaryError", errorClass: "DEADLINE", exitClass: "FAILED" }),
+		)
+		expect(RUN_MIN_LEFT_MS).toBeGreaterThan(need)
 	})
 })

@@ -9,8 +9,10 @@ import { CanaryError } from "../report"
 export const SETTLE_RESERVE_MS = 5 * 60_000
 /** What one burn needs from its proof to its checkpoint: up to about 2.5 min on Sepolia. */
 export const BURN_MS = 5 * 60_000
-/** The least time a run starts with: its sends up to both burns took 8 to 12 min on Sepolia, before their waits. */
-export const RUN_MIN_LEFT_MS = 30 * 60_000
+/** From the bridge's send to its claim: L1 finality (up to 17 min on Sepolia), then claimable, deploy and the claim. */
+export const BRIDGE_TO_BURNS_MS = 25 * 60_000
+/** The least time a run starts with: its preflight's waits, then what the bridge's gate asks for. */
+export const RUN_MIN_LEFT_MS = 40 * 60_000
 /** The least time a `--settle` starts with: its signer checks, a short epoch-proof wait and its settles. */
 export const SETTLE_MIN_LEFT_MS = 10 * 60_000
 
@@ -31,6 +33,21 @@ export function refuseShortStart(until: number | undefined, kind: "run" | "settl
 	const min = kind === "run" ? RUN_MIN_LEFT_MS : SETTLE_MIN_LEFT_MS
 	if (until - now < min)
 		throw new GuardError("until", `--until leaves ${Math.max(0, Math.round((until - now) / 1000))} s; a ${kind} needs ${min / 1000} s`)
+}
+
+/**
+ * Sends no bridge that could not reach both burns before `until`: once bridged, the value sits with a fresh account
+ * only this process can spend.
+ * @throws CanaryError `DEADLINE`
+ */
+export function gateBridge(until: number | undefined, now = Date.now()): void {
+	const need = BRIDGE_TO_BURNS_MS + 2 * BURN_MS
+	if (until === undefined || until - now >= need) return
+	throw new CanaryError(
+		"FAILED",
+		"DEADLINE",
+		`${Math.round((until - now) / 1000)} s left before --until; the bridge and both burns need ${need / 1000} s`,
+	)
 }
 
 /**

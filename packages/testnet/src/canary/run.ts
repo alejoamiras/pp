@@ -36,7 +36,7 @@ import type { CanaryContext } from "./context"
 import { errorName } from "../errors"
 import { remainderProblem } from "./remainder"
 import type { Holder } from "./l2"
-import { capped, gateBurns } from "./deadline"
+import { capped, gateBridge, gateBurns } from "./deadline"
 import { claimWithS1, ragequitWithS1, screenedExitWithS1 } from "./s1-steps"
 import { burnTickets, epochThenSettle } from "./settle"
 
@@ -212,6 +212,7 @@ export async function runCanary(c: CanaryContext): Promise<void> {
 	const h = await c.report.step("account", () => freshHolder(c))
 	let stopFinality = () => {}
 	try {
+		gateBridge(c.until)
 		const bridged = await c.report.step("bridge", () => bridge(c, h, session, note))
 		stopFinality = bridged.stopFinality
 		await c.report.step("claimable", () => claimable(c, bridged.receipt))
@@ -223,10 +224,10 @@ export async function runCanary(c: CanaryContext): Promise<void> {
 				"CLAIM_OUTPUTS",
 				`the claim lists ${claimed.note.value}, the bridge carried ${bridged.receipt.amount}`,
 			)
-		// Both burns are gated before the first: the change a screened exit leaves is reachable only through this process.
+		// Both burns are gated before the first, and the ragequit is not gated again: the change a screened exit leaves is
+		// reachable only through this process, so refusing it strands the change, while a late ragequit is recorded first.
 		gateBurns(c.until, 2)
 		const change = await c.report.step("screenedExit", () => screenedExitWithS1(c, h, claimed))
-		gateBurns(c.until, 1)
 		await c.report.step("ragequit", () => ragequitWithS1(c, h, change))
 		await exitAll(c, h, bridged.receipt.amount)
 	} finally {
