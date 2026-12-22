@@ -278,21 +278,30 @@ contract NitroRealFixtureTest is Test {
     }
 
     /// The registry keeps exactly the attested keys, the encryption key included, and the (key, index) the Inbox gave
-    /// its `register_signer` leaf; a key registers once, so a second registration sends no leaf and changes neither.
+    /// its `register_signer` leaf. A key registers once: a second registration, from another caller, is refused, sends
+    /// no leaf and changes neither record. The Inbox holds one message first, so the leaf's index is not a default 0;
+    /// `CapturingInbox` keys a message by its content and secret hashes.
     function test_registration_recordsTheAttestedKeysAndItsLeafOnce() public {
         address tee = vm.parseJsonAddress(json, ".attestation.tee");
+        inbox.sendL2Message(
+            DataStructures.L2Actor(bytes32(uint256(1)), VERSION), bytes32(uint256(2)), bytes32(uint256(3))
+        );
         _stage();
         (bytes32 key, uint256 index) = registry.registerTee(tbs, signature, keys[0], keys[1], keys[2], keys[3]);
-        _assertRecorded(tee, key, index);
+        bytes32 leafKey = keccak256(abi.encode(inbox.lastContentHash(), inbox.lastSecretHash()));
+        assertEq(key, leafKey, "returned leaf key");
+        assertEq(index, 1, "returned leaf index");
+        _assertRecorded(tee, leafKey, 1);
 
+        vm.prank(address(0xCA11E2));
         vm.expectRevert(Errors.TEERegistration__AlreadyRegistered.selector);
         _register(registry, keys);
-        assertEq(inbox.sent(), 1, "one leaf per key");
-        _assertRecorded(tee, key, index);
+        assertEq(inbox.sent(), 2, "one leaf per key");
+        _assertRecorded(tee, leafKey, 1);
     }
 
-    /// Each argument a registry is built from is refused when unusable; the last deploy differs from each refused one
-    /// only in that argument.
+    /// Each unusable constructor argument is refused with its own error, and the configuration they depart from is
+    /// accepted.
     function test_deploy_refusesEachUnusableConfiguration() public {
         bytes32 pcr0Hash = vm.parseJsonBytes32(json, ".pcr0Keccak");
         // A debug-mode enclave reports PCR0 as 48 zero bytes.
@@ -321,9 +330,9 @@ contract NitroRealFixtureTest is Test {
     }
 
     /// Through the mock validator, which hands the registry the user data it is given: a key that is no secp256k1 point
-    /// is refused even when the user data binds it, and user data longer than 32 bytes is refused even when its first 32
-    /// are the key digest. The digests are computed first: sha256 is a call, and would take a pending `expectRevert`.
-    function test_offCurveKeyOrLongerUserData_isRefused() public {
+    /// is refused even when the user data binds it, and user data of 31 or 33 bytes is refused even when it holds the key
+    /// digest. The digests are computed first: sha256 is a call, and would take a pending `expectRevert`.
+    function test_offCurveKeyOrUserDataNot32Bytes_isRefused() public {
         MockNitroValidator mock = new MockNitroValidator();
         mock.setCertManager(certs);
         bytes memory pcr0 = vm.parseJsonBytes(json, ".pcr0");
@@ -337,6 +346,9 @@ contract NitroRealFixtureTest is Test {
         vm.expectRevert(Errors.TEERegistration__OffCurveTEEPubKey.selector);
         deployed.registerTee(abi.encodePacked(pcr0, offCurveDigest), "", one, one, bytes32(0), bytes32(0));
 
+        mock.setPtrs(_registrationPtrs(mock, nowMillis, pcr0.length, 31));
+        vm.expectRevert(Errors.TEERegistration__InvalidTEERegistrationUserData.selector);
+        deployed.registerTee(abi.encodePacked(pcr0, DEPLOYED_DOMAIN_VECTOR), "", keys[0], keys[1], keys[2], keys[3]);
         mock.setPtrs(_registrationPtrs(mock, nowMillis, pcr0.length, 33));
         vm.expectRevert(Errors.TEERegistration__InvalidTEERegistrationUserData.selector);
         deployed.registerTee(
@@ -358,7 +370,7 @@ contract NitroRealFixtureTest is Test {
         assertEq(recordedIndex, index, "leaf index");
     }
 
-    /// The last byte of a DER certificate is the last byte of its signature's `s`.
+    /// The recorded certificates end in the low byte of their ECDSA signature's `s`.
     function _lastByteFlipped(bytes memory cert) internal pure returns (bytes memory flipped) {
         flipped = bytes.concat(cert);
         flipped[flipped.length - 1] ^= 0x01;
