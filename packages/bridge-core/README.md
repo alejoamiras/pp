@@ -10,6 +10,8 @@ package re-derives it rather than trusting a file.
 
 ## Entry points
 
+The four most used; `package.json`'s `exports` lists every entry point.
+
 | Import | What |
 |---|---|
 | `@pp/bridge-core` | `src/index.ts`: the bridge client (`openBridgeSession`, `prepareBridgeSpend`, `createBridgeClient`), hub reads, readiness, hashes, secrets. |
@@ -30,7 +32,7 @@ package re-derives it rather than trusting a file.
 | `factory-abi.ts` / `factory-registry.ts` / `erc20.ts` | Hand-written ABIs pinned against the forge artifacts; the factory's frozen registration; gas-capped ERC-20 metadata reads decoded from the factory's own bytes. |
 | `manifest-v2.ts` | Strict schema for the generation manifest; every derivable address is re-derived on parse. Exported through `./sandbox`. |
 | `wallet-chain-id.ts` / `artifacts.ts` | `walletChainIdOf`, the hub and labelled-token artifacts. |
-| `wallet-schema.ts` | `sealValidityRequest`, the one method this repository adds to the wallet SDK's `WalletSchema`, and `WALLET_REFUSALS`, the closed list of why a wallet sealed nothing: the wallet's own checks in order, the enclave pin's codes standing for one read of L1. The wallet frame and the page each register it with `registerWalletSchema`, which touches no other entry. |
+| `wallet-schema.ts` | `sealValidityRequest` and `sealSpendRequest`, the two methods this repository adds to the wallet SDK's `WalletSchema`, and `WALLET_REFUSALS` and `SPEND_WALLET_REFUSALS`, the closed lists of why a wallet sealed nothing: the wallet's own checks in order, the enclave pin's codes standing for one read of L1. The wallet frame and the page each register them with `registerWalletSchema`, which touches no other entry. |
 
 ## Scripts
 

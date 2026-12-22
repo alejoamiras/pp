@@ -112,8 +112,9 @@ still once and to its message's payee. Only the two settles pay the clone's own 
 The registry is fixed when the implementation deploys, and every exit needs its co-signature,
 `settleRagequit` included, which no pause blocks: no exit of a generation pays until an enclave of the
 registry's pinned image holds a registered key and signs, and if every such enclave stops signing, every
-exit waits until another registers. The deploy refuses a registry that holds no key
-(`registeredTee` in `@pp/bridge-core`).
+exit waits until another registers. A local stack's deploy, and testnet's rehearsal on one, refuse a
+registry that holds no key (`registeredTee` in `@pp/bridge-core`). A deploy on Sepolia or a fork of it binds
+a fresh registry before any key is registered, by design, so its exits wait until an enclave registers one.
 Every settle also trusts the token's issuer: a
 blacklist on the clone, a fee charged to it on transfer, or an upgrade that refuses its transfers makes
 settles revert (the token's own error or `InexactTransfer`), and the clone's whole holding stays stuck.

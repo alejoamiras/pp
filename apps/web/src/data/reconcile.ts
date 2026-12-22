@@ -51,6 +51,9 @@ const isOpen = (r: BridgeRecordView) => typeof r.step !== "object" && r.step !==
 /** A record bridge-core read as our own successful transaction whose event it did not see yet. */
 export const isUnread = (r: BridgeRecordView) => typeof r.step === "object" && r.step.error === "MINED_UNREAD"
 
+/** A record that `priorAttempt` answers a Submit of its note from, before anything is sent: open, or gone through unread. */
+export const isPrior = (r: BridgeRecordView) => isOpen(r) || isUnread(r)
+
 /** The RPC's answer for a record's hash; an unread record's transaction is our own, mined. */
 const txOf = (r: BridgeRecordView, txs: ReadonlyMap<Hash, L1TxState>): L1TxState | undefined =>
 	isUnread(r) ? "mined" : r.l1TxHash ? txs.get(r.l1TxHash) : undefined
@@ -271,8 +274,8 @@ export type Found =
 	| ({ kind: "closed"; record: BridgeRecordView } & NoteReading)
 	| { kind: Exclude<PriorKind, "bridge"> }
 
-async function journalOf(session: Session, commitment: bigint) {
-	const [nullifier, records, notes] = await Promise.all([session.nullifierOf(commitment), session.records(), session.notes()])
+async function journalOf(session: Session, commitment: bigint, journal?: readonly BridgeRecordView[]) {
+	const [nullifier, records, notes] = await Promise.all([session.nullifierOf(commitment), journal ?? session.records(), session.notes()])
 	const note = notes.find((n) => n.commitment === commitment)
 	const reading: NoteReading = { unspent: isUnspent(note), spent: isSpent(note) }
 	return { nullifier, mine: records.filter((x) => x.nullifier === nullifier), reading }
@@ -298,10 +301,12 @@ async function readUnread(session: Session, r: BridgeRecordView, reading: NoteRe
 
 /**
  * The note's open journal record, read against the chain exactly as `reconcile` reads it; else its record
- * read as gone through, unread, as `readUnread` reads it; `null` when it has neither.
+ * read as gone through, unread, as `readUnread` reads it; `null` when it has neither. `journal`, when given,
+ * is read in place of the session's records: a caller that chose the note on a snapshot classifies that same
+ * snapshot, so a record that moves in between is read against the chain, never dropped.
  */
-export async function priorAttempt(session: Session, commitment: bigint): Promise<Found | null> {
-	const { mine, reading } = await journalOf(session, commitment)
+export async function priorAttempt(session: Session, commitment: bigint, journal?: readonly BridgeRecordView[]): Promise<Found | null> {
+	const { mine, reading } = await journalOf(session, commitment, journal)
 	const r = mine.find(isOpen)
 	if (r) return readOpen(session, r, reading.unspent)
 	const unread = mine.find(isUnread)

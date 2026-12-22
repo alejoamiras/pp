@@ -16,6 +16,7 @@ import { l2ToL1MessageHash } from "@pp/bridge-spec/cosign"
 import type { Address, Hex } from "viem"
 import { describe, expect, onTestFinished, test, vi } from "vitest"
 import { A20, A32, MANIFEST } from "../../build/fixtures/stack-manifest"
+import type { StackManifestJson } from "../../build/target"
 import { type CapabilityTargets, stageManifest } from "../capabilities"
 import { anyPageMessageOf, BridgeFailure, codeOf, NothingSent, SPEND_REFUSAL_MESSAGES, spendRefusalCode } from "../errors"
 import type { AztecAddress } from "../stack-types"
@@ -23,7 +24,7 @@ import type { HeldWallet } from "../wallet/connector"
 import { parseGrant } from "../wallet/grant"
 import type { Grant, WalletKind } from "../wallet/types"
 import { claimSealer } from "./claim-s1"
-import { type RagequitSeams, ragequitS1 } from "./ragequit-s1"
+import { RAGEQUIT_S1_SENTINEL, type RagequitSeams, ragequitS1, ragequitS1For } from "./ragequit-s1"
 import { handled } from "../../test-utils/handled"
 
 const PIN = { teeRegistry: A20("1e"), pcr0Hash: A32("3c"), teeL2Recipient: A32("1d") }
@@ -538,6 +539,45 @@ describe("the page's ragequit through the wallet's seal", () => {
 		expect(r.events).toEqual(STEPS.slice(0, 10))
 	})
 
+	// Fails if a drop while the enclave is asked, or while its S1 is checked, keeps the failure from the page's verdict on
+	// the signer, or if the failure outranks the drop: the page would keep a signer it found gone or unregistered, or say
+	// why a ragequit it already dropped did not go.
+	test.each([
+		[
+			"the request finds the signer gone",
+			"unreachable",
+			"sign",
+			(drop: () => void): RigOptions => ({
+				sign: async (t) => {
+					await t("{}")
+					drop()
+					throw new SignerUnreachable()
+				},
+			}),
+		],
+		[
+			"the S1's check finds its key unregistered",
+			"unpinned",
+			"check",
+			(drop: () => void): RigOptions => ({
+				publish: async () => {
+					drop()
+					throw new ValidityRequestError("SIGNER_UNREGISTERED")
+				},
+			}),
+		],
+	] as [string, string, string, (drop: () => void) => RigOptions][])(
+		"a drop while %s reads as dropped, with the verdict %s",
+		async (_, verdict, at, options) => {
+			let forget = () => {}
+			const r = rig(options(() => forget()))
+			forget = r.forget
+			expect(await outcome(r.run())).toBe("CONTEXT_CHANGED")
+			expect(r.sealer.watch.verdict()?.kind ?? null).toBe(verdict)
+			expect(r.events.at(-1)).toBe(at)
+		},
+	)
+
 	// Fails if the send's own deadline does not reach the page's hold: a dropped ragequit would keep its account closed,
 	// leaving to Ethereum included, until a reload.
 	test("hands the send's own deadline to the caller", async () => {
@@ -651,5 +691,24 @@ describe("the page's ragequit through the wallet's seal", () => {
 		const r = rig(o)
 		expect(await outcome(r.run())).toBe(code)
 		expect(r.sealer.watch.verdict()?.kind ?? null).toBe(verdict)
+	})
+})
+
+describe("ragequitS1For", () => {
+	const { bot: _bot, ...PAGE } = MANIFEST
+	/** The manifest as the build hands it to the page: no bot, and a signer only beside its pin and registry arguments. */
+	const manifest = (signer?: { url: string }): StackManifestJson => ({
+		...PAGE,
+		version: 1,
+		bridge: { ...PAGE.bridge, ...(signer && { ...PIN, registryArgs: REGISTRY_ARGS, signer }) },
+	})
+	test("leaves a build naming no signer to the exits adapter, refuses a signer build without a sealer, and returns a ragequit and a forget with one", () => {
+		const { sealer } = rig()
+		const deps = { aztec: {} as never, targets: TARGETS, notes: async () => [], reads: {} as never }
+		const signerBuild = manifest({ url: "http://127.0.0.1:40109" })
+		expect(ragequitS1For(manifest(), { ...deps, sealer })).toBeUndefined()
+		expect(() => ragequitS1For(signerBuild, { ...deps, sealer: undefined })).toThrow(RAGEQUIT_S1_SENTINEL)
+		const sealed = Object.entries(ragequitS1For(signerBuild, { ...deps, sealer }) ?? {})
+		expect(Object.fromEntries(sealed.map(([k, v]) => [k, typeof v]))).toEqual({ forget: "function", ragequit: "function" })
 	})
 })

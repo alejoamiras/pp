@@ -234,7 +234,7 @@ describe("the policy signer, out of process", () => {
 		},
 	)
 	it.skipIf(!k.m.bridge.signer)(
-		"AP2 the experimental generation's enclave registry holds the stack's signer and refuses the dev enclave key",
+		"AP2 the experimental generation's enclave registry holds the stack's signer and has not registered the dev enclave key",
 		async () => {
 			await k.timed("AP2", async () => {
 				const pin = teePinInputOf(k.m, await rollupEndpointsOf(bridgeNode(k.m.aztecNode)))!

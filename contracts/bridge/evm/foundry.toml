@@ -36,7 +36,7 @@ compilation_restrictions = [
   { paths = "src/tee/nitro/CertManager.sol", via_ir = false, optimizer_runs = 1, bytecode_hash = "None" },
   { paths = "src/tee/nitro/NitroValidator.sol", via_ir = false, optimizer_runs = 1, bytecode_hash = "None" },
 ]
-# Read: test/BridgeMessageV1.t.sol, CosignV2 and PortalVectors read the shared vectors; NitroRealFixture reads
+# Read: test/BridgeMessageV1.t.sol, CosignV2, PortalVectors and AspRecordV1 read the shared vectors; NitroRealFixture reads
 # its recorded attestation and deploys the nitro pair from their artifacts; ExitPaths reads the portal's ABI from its
 # build artifact.
 # Write: ProcessorPortalInvariant and PortalFactoryInvariant append each run's counts for scripts/check-invariant.sh.

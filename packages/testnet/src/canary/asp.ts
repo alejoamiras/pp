@@ -2,14 +2,11 @@
  * The bot's signed ASP record, as a screened exit's request carries it: the latest one the bot signed, checked against
  * the key and window the ASP registry's preimage commits to, and fit for the anchor the exit is proven at.
  */
+import { aspTrustOf, ValidityRequestError } from "@pp/bridge-core/asp-record"
 import { type AspRecordTrust, parseSignedAspLists, type SignedAspLists, type ValidityLink } from "@pp/bridge-core/validity-request"
-import type { Hex } from "viem"
 import { GuardError } from "../guards"
 import { CanaryError } from "../report"
 import { sleep } from "./poll"
-
-/** The part of the registry's window a request keeps for its transaction to land: a screened spend expires 600 s after its anchor. */
-export const ASP_MARGIN_SEC = 300n
 
 /**
  * The bot's latest signed record and lists, or `undefined` while it has signed none since it started.
@@ -27,19 +24,25 @@ export async function latestAspRecord(botUrl: string, f: typeof fetch = fetch): 
 }
 
 /**
- * The trust a screened request is checked under: the ASP key and window the registry's preimage commits to, bound to
- * the link's chain and rollup and to `registry`, the ASP registry's L2 address.
- * @throws CanaryError `BOT_RECORD` when the preimage holds no key or window
+ * The trust a screened request is checked under, as the page and the wallet derive it from `link`: the ASP key and
+ * window the registry's preimage commits to, the registry the hub's preimage names, and the wallet's margin.
+ * @throws GuardError `bot` when the preimages hold no usable key, window or registry, or the window leaves nothing of
+ *   the margin: a refusal before any key, as a record signed by another key is
  */
-export function aspTrustOf(link: ValidityLink, registry: Hex, marginSec = ASP_MARGIN_SEC): AspRecordTrust {
-	const [, , , signer, window] = link.proof.aspRegistryPreimage.constructorArgs
-	if (!signer || !window) throw new CanaryError("FAILED", "BOT_RECORD", "the ASP registry's preimage holds no key and window")
-	return {
-		signer: `0x${signer.toBigInt().toString(16).padStart(40, "0")}`,
-		windowSec: window.toBigInt(),
-		binding: { chainId: link.core.chainId, rollupVersion: link.core.rollupVersion, registry },
-		marginSec,
+export function screenedTrustOf(link: Pick<ValidityLink, "core" | "proof">): AspRecordTrust {
+	let t: AspRecordTrust
+	try {
+		t = aspTrustOf(link)
+	} catch (e) {
+		if (!(e instanceof ValidityRequestError)) throw e
+		throw new GuardError("bot", `the link's preimages hold no usable ASP key, window or registry (${e.code})`)
 	}
+	if (t.marginSec >= t.windowSec)
+		throw new GuardError(
+			"bot",
+			`the ASP registry's window of ${t.windowSec} s leaves nothing of the ${t.marginSec} s margin a request keeps for its transaction`,
+		)
+	return t
 }
 
 /**

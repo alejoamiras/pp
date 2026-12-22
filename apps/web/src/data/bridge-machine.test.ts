@@ -3,6 +3,7 @@ import { UI_CODES } from "./errors"
 import type { AztecAddress, BridgeRecordView } from "./stack-types"
 import {
 	awaitsWallet,
+	type BatchRun,
 	type BridgeEvent,
 	type BridgeMachine,
 	bridgeReducer,
@@ -11,6 +12,7 @@ import {
 	initialBridge,
 	MAX_NOTICES,
 	offerFor,
+	type PickPatch,
 	type PlainStep,
 	RESUBMITS,
 	showsBridge,
@@ -237,6 +239,14 @@ describe("the bridge machine", () => {
 		const reverted = { code: "REVERTED", during: "submitted", offer: "prove-again" }
 		expect(failed({ ...record({ error: "REVERTED" }), l1TxHash })).toStrictEqual({ ...reverted, l1TxHash })
 		expect(failed(record({ error: "REVERTED" }))).toStrictEqual(reverted)
+		// A hashless record that replaces a hashed one on screen keeps none of its hash.
+		const hashed = bridgeReducer(S.sending(), { type: "record", record: { ...record({ error: "REVERTED" }), l1TxHash } })
+		const replaced = bridgeReducer(hashed, { type: "record", record: record({ error: "MINED_UNREAD" }) })
+		expect([replaced.l1TxHash, replaced.failure?.l1TxHash]).toEqual([null, undefined])
+		// A hashless submitted record replacing a hashed one: its hash goes, and the screen waits on the wallet again.
+		const sent = bridgeReducer(S.sending(), { type: "record", record: { ...record("submitted"), l1TxHash } })
+		const hashless = bridgeReducer(sent, { type: "record", record: record("submitted") })
+		expect([sent.l1TxHash, awaitsWallet(sent), hashless.l1TxHash, awaitsWallet(hashless)]).toEqual([l1TxHash, false, null, true])
 	})
 })
 
@@ -305,6 +315,47 @@ test("the screen holds a note's bridge verified only as a record with no error, 
 		verifiedOf(batch("bridged"), "r")?.step,
 		verifiedOf(batch("unconfirmed"), "r"),
 	]).toEqual(["mined", null, null, "mined", null])
+})
+
+// Fails if a Send the rest press moves a pick its screen no longer shows open or one beside a run, names a pick it did
+// not move, keeps the stop of the run before it, or leaves the batch reading as that run: a press that placed holds
+// proved and sent nothing, as a run's start clears the stop before it, save one saying a transaction went through that
+// a pick still holds.
+test("a Send the rest press moves only picks still open, names the first it moves, and reads as stopped before its proofs", () => {
+	const batch: BatchRun = {
+		picks: [
+			{ note: 1n, amount: 5n, state: "bridged", record: record("mined"), claim: "waiting" },
+			{ note: 2n, amount: 5n, state: "open", code: "WALLET_REJECTED" },
+		],
+		recipient,
+		proved: 2,
+		of: 2,
+		l1TxHash: null,
+		running: false,
+	}
+	const at = (failure: Failure | null, b: Partial<BatchRun> = {}): BridgeMachine => ({
+		...initialBridge,
+		...(failure ? { phase: "failed", failure } : {}),
+		batch: { ...batch, ...b },
+	})
+	const stop = (code: "RPC_FAILED" | "MINED_UNREAD") => ({ code, during: "preparing", offer: "check" }) as Failure
+	const patches: PickPatch[] = [
+		{ note: 1n, state: "unconfirmed", code: "MINED_UNREAD" },
+		{ note: 2n, state: "closed", code: "CONSUMED_ELSEWHERE" },
+	]
+	const press = (s: BridgeMachine, picks = patches) => bridgeReducer(s, { type: "picks", picks, pressed: true })
+	const idle = at(null)
+	const running = at(null, { running: true })
+	expect([press(idle, patches.slice(0, 1)), press(running)]).toEqual([idle, running])
+	const read = press(at(stop("RPC_FAILED")))
+	expect([read.failure, read.batch?.picks.map((p) => p.state), read.batch?.proved, read.notices]).toEqual([
+		null,
+		["bridged", "closed"],
+		0,
+		[{ kind: "refused", code: "CONSUMED_ELSEWHERE" }],
+	])
+	const unsure = { note: 3n, amount: 5n, state: "unconfirmed", code: "UNCERTAIN" } as const
+	expect(press(at(stop("MINED_UNREAD"), { picks: [...batch.picks, unsure] })).failure?.code).toBe("MINED_UNREAD")
 })
 
 test("Open returns to a single screen only while it shows the listed bridge alive, or stopped at its claim", () => {
