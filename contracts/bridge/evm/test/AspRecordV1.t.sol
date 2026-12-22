@@ -62,7 +62,9 @@ contract AspRecordV1Test is Test {
             assertEq(digest, vm.parseJsonBytes32(json, string.concat(c, "digest")), string.concat(row, " digest"));
             bytes memory signature = vm.parseJsonBytes(json, string.concat(c, "signature"));
             address signer = vm.parseJsonAddress(json, string.concat(c, "signer"));
-            assertEq(_recover(digest, signature, row), signer, string.concat(row, " signer"));
+            address recovered = _recover(digest, signature, row);
+            assertNotEq(recovered, address(0), string.concat(row, " signer"));
+            assertEq(recovered, signer, string.concat(row, " signer"));
             // Every word is in the digest: changing any one changes it, and the signature recovers another address.
             for (uint256 k; k < WORDS; ++k) {
                 string memory at = string.concat(row, " word ", vm.toString(k));
