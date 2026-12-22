@@ -46,8 +46,14 @@ const FINALITY_POLL_MS = 12_000
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
+/**
+ * What step 1 reads before any key: the factory's entries, the bot's first post (`--post`), the public lists, the
+ * circuit checkout and `--until`.
+ */
+type Keyless = Pick<CanaryContext, "d" | "l1" | "node" | "spendIo" | "until"> & { postHash: Hex }
+
 /** The bot's first post, which must be checkpointed and successful, as the block that holds it. */
-export async function resolvePost(c: Pick<CanaryContext, "node" | "postHash">): Promise<BlockRef> {
+export async function resolvePost(c: Pick<Keyless, "node" | "postHash">): Promise<BlockRef> {
 	const receipt = await c.node.getTxReceipt(TxHash.fromString(c.postHash))
 	const block = receipt.blockNumber
 	if (!["checkpointed", "proven", "finalized"].includes(receipt.status) || receipt.executionResult !== "success" || block === undefined)
@@ -68,7 +74,7 @@ async function openSession(c: CanaryContext): Promise<BridgeSession> {
 		manifest: toStackManifest(c.d),
 		l1Address: c.payee,
 		signature,
-		artifacts: { kind: "dir", path: circuitsDir(), bundle: c.d.bundle },
+		artifacts: { kind: "dir", path: c.circuits, bundle: c.d.bundle },
 	})
 }
 
@@ -91,7 +97,7 @@ async function approvedNote(c: CanaryContext, s: BridgeSession) {
  * Step 1's list watch at the tip's record: a leaf in both lists is reported; more births than shields and
  * request payments fails, and so does a history of either the node did not serve whole.
  */
-async function watch(c: CanaryContext): Promise<void> {
+async function watch(c: Keyless): Promise<void> {
 	const tip = await c.spendIo.tip()
 	if (!tip) throw new CanaryError("FAILED", "RPC_EVIDENCE_MISSING", "the node serves no tip")
 	const record = await c.spendIo.record(tip.hash)
@@ -105,16 +111,28 @@ async function watch(c: CanaryContext): Promise<void> {
 	if (short) throw new CanaryError("FAILED", short.kind === "over" ? "BIRTHS_OVER_SOURCES" : "BIRTH_HISTORY_MISSING", short.message)
 }
 
-/** Step 1. Every attach check already ran in the guards; entries must be open and the bot's post checkpointed. */
-async function attach(c: CanaryContext) {
+/**
+ * Step 1's checks that need no key: entries open, the bot's post checkpointed, the list watch, the circuit checkout
+ * the owner's session loads, and the bridge's gate, since the watch takes time; a deadline crossed after the
+ * command's own check fails `DEADLINE`, as at the bridge step. `readKeys` runs only once all pass, so a run one of
+ * them stops has read no key.
+ */
+export async function attachKeyless<K>(c: Keyless, readKeys: () => K): Promise<{ post: BlockRef; circuits: string; keys: K }> {
 	const paused = await c.l1.readContract({ address: c.d.bridge.factory, abi: PORTAL_FACTORY_ABI, functionName: "entriesPaused" })
 	if (paused) throw new CanaryError("FAILED", "ENTRIES_PAUSED", "entries are paused: `open` runs before the canary")
 	const post = await resolvePost(c)
 	await watch(c)
+	const circuits = circuitsDir()
+	gateBridge(c.until)
+	return { post, circuits, keys: readKeys() }
+}
+
+/** The rest of step 1, after {@link attachKeyless}: the owner's session and its approved note. */
+async function attach(c: CanaryContext) {
 	const session = await openSession(c)
 	const note = await approvedNote(c, session)
-	report("attached", { postBlock: post.block, label: note.label, sequenceAtLeast: c.minSequence })
-	return { post, session, note }
+	report("attached", { postBlock: c.post.block, label: note.label, sequenceAtLeast: c.minSequence })
+	return { session, note }
 }
 
 /**
