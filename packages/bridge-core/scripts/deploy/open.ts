@@ -681,14 +681,15 @@ async function ownReceipt(l1: GuardianL1, hash: Hash, timing: ClientTiming, dead
 	}
 }
 
-/** Its receipt, or "taken" once the guardian's mined nonce passes it without one, by `deadline`. */
+/** Its receipt, or "taken" once the guardian's mined nonce passes it without one. */
 async function awaitPause(
 	l1: GuardianL1,
 	address: Address,
 	sent: Sent,
 	timing: ClientTiming,
-	deadline: number,
+	waits: PauseWaits,
 ): Promise<TransactionReceipt | "taken"> {
+	const deadline = Date.now() + waits.stallMs
 	for (;;) {
 		const receipt = await receiptOf(l1, sent.hash)
 		if (receipt && !(receipt instanceof ReadFailed)) return receipt
@@ -798,16 +799,18 @@ async function headAtLeast(l1: OpenL1, floor: bigint, deadline: number, timing: 
 
 const PAUSE_SENDS = 3
 
-/** Its receipt or "taken", as {@link awaitPause} or {@link ownReceipt} read it by `deadline`; a failed read names the send. */
+/** Its receipt or "taken", as {@link awaitPause} or {@link ownReceipt} read it; a failed read names the send. */
 async function landing(
 	l1: GuardianL1,
 	address: Address,
 	sent: Sent,
 	timing: ClientTiming,
-	deadline: number,
+	waits: PauseWaits,
 ): Promise<TransactionReceipt | "taken"> {
 	try {
-		return sent.taken ? await ownReceipt(l1, sent.hash, timing, deadline) : await awaitPause(l1, address, sent, timing, deadline)
+		return sent.taken
+			? await ownReceipt(l1, sent.hash, timing, Date.now() + waits.stallMs)
+			: await awaitPause(l1, address, sent, timing, waits)
 	} catch (e) {
 		if (e instanceof PauseError) throw e
 		throw unconfirmed(
@@ -853,9 +856,9 @@ async function confirmed(
  * reopened. A nonce the run signed before gets those bytes again, whatever came of them, so it never signs twice at
  * one nonce; every signature carries fresh bytes (see {@link PAUSE_SALT_BYTES}), so a receipt found by a hash is that
  * signature's own. Done only when its receipt succeeded, a finalized header's history holds the receipt's block, and
- * entries are paused at that header and at a fresh head after it. Before giving up, it reads again, until the last
- * send's stall deadline, the receipts of the sends it counted taken, since the backend serving receipts can lag the one
- * counting nonces; one that shows settles as any receipt does. Needs only L1; never runs {@link checkBeforeOpen}.
+ * entries are paused at that header and at a fresh head after it. Before giving up, it reads again the receipts of the
+ * sends it counted taken, {@link LATE_RECEIPT_ROUNDS} rounds one poll apart, since the backend serving receipts can lag
+ * the one counting nonces; one that shows settles as any receipt does. Needs only L1; never runs {@link checkBeforeOpen}.
  * No automatic fee replacement: the owner's manual branches are `o.nonce` and `o.replace`, which must name the
  * guardian's transaction at `o.nonce`.
  * @returns `wasPaused` is the read before sending, which an open still pending then does not show.
@@ -873,17 +876,15 @@ export async function pauseEntries(
 	const wasPaused = await pausedAt(f.l1, f.factory)
 	let nonce = o.nonce
 	let last: Last | undefined
-	let deadline = 0
 	const run: Run = { signed: new Map(), taken: [], floor: 0 }
-	const giveUp = (then: string) => settleLate({ ...f, timing, waits, wasPaused }, run, last as Last, deadline, then)
+	const giveUp = (then: string) => settleLate({ ...f, timing, waits, wasPaused }, run, last as Last, then)
 	for (let send = 0; send < PAUSE_SENDS; send++) {
 		if (send > 0) await sleep(timing.pollingIntervalMs)
 		// Only the first send replaces: a later one is a nonce's own bytes again or a new pause at the counts' nonce.
 		const replace = send === 0 ? o.replace : undefined
 		const sent = await sendPause(f.l1, guardian, f.factory, o, nonce, replace, run).catch((e: unknown) => cannotSend(e, last))
 		if (typeof sent === "string") return giveUp(sent)
-		deadline = Date.now() + waits.stallMs
-		const landed = await landing(f.l1, guardian.account.address, sent, timing, deadline)
+		const landed = await landing(f.l1, guardian.account.address, sent, timing, waits)
 		const outcome = landed === "taken" ? landed : await confirmed(f.l1, f.factory, landed, sent, timing, waits)
 		if (outcome === "paused") return { hash: sent.hash, nonce: sent.nonce, wasPaused }
 		last = didNotHold(run, sent, outcome)
@@ -913,33 +914,40 @@ type Last = Sent & { outcome: "taken" | "reopened" | "superseded" }
 type Settling = { l1: GuardianL1; factory: Address; timing: ClientTiming; waits: PauseWaits; wasPaused: boolean }
 
 /**
- * The latest of `sends` whose receipt an endpoint now shows, read again until `deadline`; a failed read counts as none.
- * Each hash is one of the run's own signatures, so a receipt found by it is that pause's.
+ * Rounds of receipt reads over a run's taken sends before it gives up, one poll apart: about 2 minutes at a 4 s poll.
+ * A backend serving receipts more than ten blocks behind the one counting nonces is stuck, and only a finalized read
+ * settles that.
+ */
+const LATE_RECEIPT_ROUNDS = 30
+
+/**
+ * The latest of `sends` whose receipt an endpoint now shows, over {@link LATE_RECEIPT_ROUNDS} rounds; a failed read
+ * counts as none. Each hash is one of the run's own signatures, so a receipt found by it is that pause's.
  */
 async function lateReceipt(
 	l1: GuardianL1,
 	sends: readonly Sent[],
 	timing: ClientTiming,
-	deadline: number,
 ): Promise<{ sent: Sent; receipt: TransactionReceipt } | undefined> {
-	for (;;) {
+	if (sends.length === 0) return undefined
+	for (let round = 0; round < LATE_RECEIPT_ROUNDS; round++) {
+		if (round > 0) await sleep(timing.pollingIntervalMs)
 		for (const sent of [...sends].reverse()) {
 			const receipt = await receiptOf(l1, sent.hash)
 			if (receipt && !(receipt instanceof ReadFailed)) return { sent, receipt }
 		}
-		if (Date.now() >= deadline) return undefined
-		await sleep(timing.pollingIntervalMs)
 	}
+	return undefined
 }
 
 /**
- * Settles a run about to give up on `last`: a send it counted taken whose receipt shows by `deadline`, the last send's
- * stall deadline, goes through {@link confirmed} as any receipt does.
+ * Settles a run about to give up on `last`: a send it counted taken whose receipt {@link lateReceipt} finds goes through
+ * {@link confirmed} as any receipt does.
  * @throws PauseError `PAUSE_UNCONFIRMED` naming the last send that did not hold, then `then`, and every hash the run signed
  */
-async function settleLate(s: Settling, run: Run, last: Last, deadline: number, then: string): Promise<PauseResult> {
+async function settleLate(s: Settling, run: Run, last: Last, then: string): Promise<PauseResult> {
 	const signed = [...run.signed.values()].map((t) => t.hash)
-	const late = await lateReceipt(s.l1, run.taken, s.timing, deadline)
+	const late = await lateReceipt(s.l1, run.taken, s.timing)
 	if (!late) throw afterLast(last, then, signed)
 	const outcome = await confirmed(s.l1, s.factory, late.receipt, late.sent, s.timing, s.waits)
 	if (outcome === "paused") return { hash: late.sent.hash, nonce: late.sent.nonce, wasPaused: s.wasPaused }

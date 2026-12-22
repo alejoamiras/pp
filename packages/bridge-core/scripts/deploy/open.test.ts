@@ -580,6 +580,28 @@ describe("pauseEntries", () => {
 		expect(lost.c.sent.map((t) => t.nonce)).toEqual([5, 6, 7])
 	})
 
+	it("gives up at once when no send was counted taken, with no receipt to read again", async () => {
+		const { c, l1, guardian, mine } = chainOf()
+		// An open queued right behind each pause mines in its block, so each ends reopened, none taken.
+		c.onSend = (tx) => {
+			mine(tx)
+			mine({ ...tx, nonce: tx.nonce + 1, hash: keccak256(tx.hash), paused: false }, true)
+		}
+		const started = Date.now()
+		const e = await pauseEntries(target(l1), guardian, { ...FAST, timing: { receiptTimeoutMs: 50, pollingIntervalMs: 40 } }).catch(
+			(x: unknown) => x,
+		)
+		// Two polls between the three sends; a re-read over no sends would add many more.
+		expect([e, Date.now() - started < 600]).toMatchObject([
+			{
+				code: "PAUSE_UNCONFIRMED",
+				reason: "entries reopened after the last pause, after 3 sends",
+				signed: c.sent.filter((t) => t.paused).map((t) => t.hash),
+			},
+			true,
+		])
+	})
+
 	it("takes as its own a pause whose receipt shows only after three sends found their nonces passed", async () => {
 		// The backend serving receipts lags the one counting nonces: each pause mines, and four reads miss it.
 		const { c, l1, guardian } = chainOf({ receiptMisses: 15 })

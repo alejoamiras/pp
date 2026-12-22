@@ -12,8 +12,7 @@ const CHAIN = 11155111
 const FACTORY = "0x00000000000000000000000000000000000000fa"
 const GUARDIAN = "0x00000000000000000000000000000000000000aa"
 const hashAt = (n: number) => pad(toHex(n), { size: 32 })
-// The stall bounds a give-up's re-read of its taken sends' receipts too, which runs to the last send's stall deadline.
-const FAST = { timing: { receiptTimeoutMs: 1000, pollingIntervalMs: 1 }, waits: { stallMs: 200, finalityMs: 5000 } }
+const FAST = { timing: { receiptTimeoutMs: 1000, pollingIntervalMs: 1 }, waits: { stallMs: 5000, finalityMs: 5000 } }
 
 /** A successful receipt for `hash` in block `n`. */
 const minedIn = (hash: unknown, n: number) => ({
