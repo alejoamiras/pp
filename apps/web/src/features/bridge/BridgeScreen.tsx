@@ -84,14 +84,14 @@ function Source({ mode }: { mode: View }) {
 }
 
 /**
- * The amount on screen: a batch's notes together; else the record's once there is one, as an adopted
- * record keeps its own; else the run's own attempt's, which a Send again takes from the earlier attempt it
- * repeats; else, and whenever the stop offers a resend, Submit's, beside what that resend sends.
+ * The amount on screen: a batch's notes together; else the attempt the stop names, which its Send again
+ * repeats; else the record's once there is one, as an adopted record keeps its own, then the run's own
+ * attempt's, unless the stop offers a resend; else Submit's, which such a resend sends.
  */
 function amountOf(m: BridgeMachine, subject: { amount: bigint | null } | null): bigint | null {
 	if (m.batch) return m.batch.picks.reduce((sum, p) => sum + pickAmount(p), 0n)
 	const resends = m.failure !== null && RESUBMITS.has(m.failure.offer)
-	return (resends ? null : (m.record?.amount ?? m.attempt?.amount)) ?? subject?.amount ?? null
+	return m.failure?.intent?.amount ?? (resends ? null : (m.record?.amount ?? m.attempt?.amount)) ?? subject?.amount ?? null
 }
 
 function Form({ screen }: { screen: Screen }) {

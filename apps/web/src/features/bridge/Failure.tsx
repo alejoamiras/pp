@@ -26,6 +26,9 @@ export const TITLES: Partial<Record<UiCode, string>> = {
 	NOTE_UNREAD: "This note's state is not known yet",
 }
 
+/** Beside an unconfirmed stop that offers Check again and no Send again, as until a reading names the attempt. */
+export const UNCERTAIN_CHECK_ONLY = "Check again reads where that earlier transaction stands; it sends nothing."
+
 /** Above what a Send again of an earlier attempt sends: that attempt's own amount and account, never the form's. */
 export const RESENDS_EARLIER = "Send again repeats the earlier transaction, with the amount and Aztec account below."
 
@@ -134,6 +137,9 @@ function OneFailure({ failure, actions, resendFacts }: { failure: Failure; actio
 			<MinedTx code={failure.code} hash={failure.l1TxHash} />
 			<RevertLine reason={failure.reason} />
 			{actions.includes("send-again") ? <p className="mt-1 font-semibold">{UNCERTAIN_WORST_CASE}</p> : null}
+			{failure.code === "UNCERTAIN" && check && !actions.includes("send-again") ? (
+				<p className="mt-1">{UNCERTAIN_CHECK_ONLY}</p>
+			) : null}
 			{actions.some((a) => RESENDS.has(a)) ? <ResendFacts failure={failure} always={resendFacts} /> : null}
 			{primary || check || actions.includes("switch-chain") ? (
 				<div className="mt-2 flex flex-wrap gap-2">

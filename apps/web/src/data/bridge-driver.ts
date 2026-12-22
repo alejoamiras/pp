@@ -626,14 +626,15 @@ const ABOUT_EARLIER: ReadonlySet<UiCode> = new Set(["UNCERTAIN", "IN_FLIGHT", "C
  * Puts a stop on screen, and says whether Check again's reading follows. A Send again stopped before its handoff, on a
  * screen it still owns, for a reason of its own run, puts back the stop it was pressed from, the failure as its latest
  * notice. An `UNCERTAIN` before the handoff is bridge-core's own journal check meeting an earlier attempt, which the
- * reading names. Any other stop shows as it is.
+ * reading names; until one does, it offers Check again alone, as a Send again would send what that check refused.
+ * Any other stop shows as it is.
  */
 function showStop(flags: Flags, run: RunState, signal: AbortSignal, stopped: BridgeEvent, emit: Dispatch): boolean {
 	const before = !run.handedOff && !signal.aborted
-	const earlier = stopped.type === "failed" && stopped.failure.code === "UNCERTAIN"
+	const unnamed = before && stopped.type === "failed" && stopped.failure.code === "UNCERTAIN"
 	if (stopped.type !== "failed" || !before || !flags.acceptUncertain || ABOUT_EARLIER.has(stopped.failure.code)) {
-		emit(stopped)
-		return before && earlier
+		emit(unnamed ? { ...stopped, failure: { ...stopped.failure, offer: "check" } } : stopped)
+		return unnamed
 	}
 	emit({ type: "refused", code: stopped.failure.code })
 	emit(failure("UNCERTAIN", "preparing", flags.intent ? { intent: flags.intent } : {}))

@@ -364,8 +364,8 @@ function snapshotOf(s: BridgeSubject | null): { amount: bigint | null; preview: 
 
 /**
  * Either form, frozen on what Submit froze while its notes are picked or after a stop before any send:
- * read-only, it shows only the subject, what a resend binds included, and the only buttons are the
- * stop's own. A stop's last notice shows beside it, so a refused resend says why.
+ * read-only, it shows only the subject, which a resend binds unless its stop names an earlier attempt,
+ * and the only buttons are the stop's own. A stop's last notice shows beside it, so a refused resend says why.
  */
 export function FrozenForm() {
 	const { bridge, source } = useApp()

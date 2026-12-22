@@ -11,7 +11,7 @@ import { IN_FLIGHT_STATE, WENT_THROUGH_STATE } from "../../data/model"
 import { nullifierOf } from "../../data/fixtures/session"
 import { connectAztec, FIXTURE_PAGE, labelRow, memoryStore, noteRow, renderApp, sections, signIn } from "../../test-utils/app"
 import { shortHex } from "../../ui"
-import { AFTER_SEND, RESENDS_EARLIER } from "./Failure"
+import { AFTER_SEND, RESENDS_EARLIER, UNCERTAIN_CHECK_ONLY } from "./Failure"
 import { fromNote } from "./InFlight"
 import { initialBridge } from "../../data/bridge-machine"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
@@ -610,6 +610,9 @@ describe("the bridge screen", () => {
 		await waitFor(() => expect(sent).toHaveLength(1))
 		await screen.findByText(RESENDS_EARLIER)
 		expect(within(screen.getByTestId("resend-facts")).getByText("Amount").nextElementSibling?.textContent).toBe("70.005USDC")
+		// The screen says the amount that may be out, as its facts do, not the one typed.
+		expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("70.005 USDC to Aztec")
+		screen.getByText(/29\.995 stays in the pool under the same label\.$/)
 		await app.user.click(screen.getByRole("button", { name: "Send again" }))
 		await landed()
 		expect(sent).toEqual([70_005_000n, 70_005_000n])
@@ -679,6 +682,56 @@ describe("the bridge screen", () => {
 		await submit(app)
 		await screen.findByText(RESENDS_EARLIER)
 		expect(within(screen.getByTestId("resend-facts")).getByText("Amount").nextElementSibling?.textContent).toBe("70.005USDC")
+		await app.user.click(screen.getByRole("button", { name: "Send again" }))
+		await landed()
+		expect(sent).toEqual([70_005_000n])
+	})
+
+	// Fails if a stop from bridge-core's own journal check offers Send again before a reading names the attempt it met:
+	// with that reading failed, a press would send the form's, which bridge-core refuses, again and again.
+	test("an earlier attempt the send's own journal check meets, its reading failed, offers Check again alone until one names it", async () => {
+		const earlier = {
+			id: "earlier",
+			nullifier: nullifierOf(NOTE),
+			recipient: ACCOUNTS.aztec,
+			amount: 70_005_000n,
+			step: "submitted",
+		} as const
+		let journalled = false
+		let failing = false
+		const sent: bigint[] = []
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({
+				records: async () => {
+					if (failing) throw new BridgeFailure("RPC_FAILED")
+					return [...(await session.records()), ...(journalled ? [earlier] : [])]
+				},
+				submit: async (p, a, on, o) => {
+					if (!o?.acceptUncertain) {
+						journalled = true
+						failing = true
+						throw new BridgeFailure("UNCERTAIN")
+					}
+					sent.push(a.amount)
+					return session.submit(p, a, on, o)
+				},
+			})),
+		)
+		await submit(app)
+		await screen.findByText("We can't see your transaction yet")
+		await act(() => new Promise((r) => setTimeout(r, 20)))
+		expect(screen.queryByRole("button", { name: "Send again" })).toBeNull()
+		expect(screen.queryByText(UNCERTAIN_WORST_CASE)).toBeNull()
+		screen.getByText(UNCERTAIN_CHECK_ONLY)
+		// A Check again whose read fails too leaves it as it was, Check again still there to press.
+		await app.user.click(screen.getByRole("button", { name: "Check again" }))
+		await screen.findByText(messageOf("RPC_FAILED"))
+		expect(screen.queryByRole("button", { name: "Send again" })).toBeNull()
+		failing = false
+		await app.user.click(screen.getByRole("button", { name: "Check again" }))
+		await screen.findByText(RESENDS_EARLIER)
+		expect(screen.queryByText(UNCERTAIN_CHECK_ONLY)).toBeNull()
 		await app.user.click(screen.getByRole("button", { name: "Send again" }))
 		await landed()
 		expect(sent).toEqual([70_005_000n])
