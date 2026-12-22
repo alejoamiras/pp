@@ -843,8 +843,11 @@ describe("a claim's handoff", () => {
 		c.client.records.mockResolvedValue(at("mined"))
 		c.client.recover.mockResolvedValue([])
 		await c.claim()
-		const stops = c.seen.filter((e) => (e as BridgeEvent).type === "failed")
-		expect(stops.map((e) => (e as { failure: { code: string } }).failure.code)).toEqual(["NOT_CLAIMABLE", "NOT_CLAIMABLE"])
+		const ends = c.seen.filter((e) => ["failed", "claimed"].includes((e as BridgeEvent).type)) as BridgeEvent[]
+		expect(ends.map((e) => (e.type === "failed" ? [e.failure.code, e.failure.offer] : e.type))).toEqual([
+			"claimed",
+			["NOT_CLAIMABLE", "check"],
+		])
 		expect([c.client.claimPayload.mock.calls.length, c.aztecWallet.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
 		c.client.records.mockResolvedValue(at("claimable"))
 		await c.claim()
