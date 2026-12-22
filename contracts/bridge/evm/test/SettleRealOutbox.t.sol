@@ -168,8 +168,9 @@ contract SettleRealOutboxTest is PortalFixture {
         assertEq(token.balanceOf(address(portal)), RESERVE - 575, "reserve");
     }
 
-    /// Two identical exits are two L2 exits with their own ids, and each pays once at its own leaf. The
-    /// same message also sits at leaves nobody has consumed (epoch 8 and `EPOCH`), and a settle there
+    /// Two identical exits of one L2 transaction, at indexes 0 and 1, have their own ids, and each pays
+    /// once at its own leaf: the second's leaf is refused under the first's paid id and stays unconsumed.
+    /// The same message also sits at leaves nobody has consumed (epoch 8 and `EPOCH`), and a settle there
     /// under either paid id is refused although the Outbox would let it consume; a third exit id pays
     /// at one of those leaves, so the refusal is the id's and not the leaf's.
     function test_identicalExits_payOncePerExitId() public {
@@ -177,12 +178,15 @@ contract SettleRealOutboxTest is PortalFixture {
         _insert(pair, 1, _parent(_parent(aliceLeaf, aliceLeaf), emptyPair));
         Epoch twin = Epoch.wrap(8);
         _insert(twin, 1, root);
-        bytes32 first = _exitId(keccak256("alice tx 1"), 0);
-        bytes32 second = _exitId(keccak256("alice tx 2"), 0);
+        bytes32 first = _exitId(keccak256("alice tx"), 0);
+        bytes32 second = _exitId(keccak256("alice tx"), 1);
 
         vm.expectEmit(address(portal));
         emit ProcessorPortalImpl.ExitSettled(alice, 200, LABEL, first, pair, 4);
         _settleRagequitAt(portal, alice, 200, LABEL, pair, 1, 0, _path(aliceLeaf, emptyPair), first);
+        _expectSettleRevert(abi.encodeWithSelector(ProcessorPortalImpl.ExitAlreadyPaid.selector, first));
+        _settleRagequitAt(portal, alice, 200, LABEL, pair, 1, 1, _path(aliceLeaf, emptyPair), first);
+        assertFalse(real.hasMessageBeenConsumedAtEpoch(pair, 5), "a refused settle consumed the second leaf");
         vm.expectEmit(address(portal));
         emit ProcessorPortalImpl.ExitSettled(alice, 200, LABEL, second, pair, 5);
         _settleRagequitAt(portal, alice, 200, LABEL, pair, 1, 1, _path(aliceLeaf, emptyPair), second);
