@@ -171,7 +171,7 @@ describe("canary --settle", () => {
 		expect(out.filter((l) => l.includes('"event":"tickets"'))).toEqual([`{"event":"tickets","burns":"${h(1)}"}\n`])
 	})
 
-	it("names a listed burn paid before this run with its amount and skips it, keeping it apart from the settles it checks", async () => {
+	it("names a listed burn paid before this run with its amount and exit id and skips it, apart from the settles it checks", async () => {
 		const out = printed()
 		const ch = chain()
 		ch.tickets.push(exitTicket(1, 5n))
@@ -180,9 +180,11 @@ describe("canary --settle", () => {
 		const run = await ch.settle([h(1), h(2)])
 		expect([run.outcome, [...run.settled].sort(), ch.sends()]).toEqual(["PASS", [h(1), h(2)], 2])
 		const report = run.report()
-		expect([report.paidBefore, (report.settles as { l2TxHash: Hex }[]).map((e) => e.l2TxHash), report.balanceDelta]).toEqual([
-			[{ l2TxHash: h(1), amount: "5" }],
-			[h(2)],
+		const settles = (report.settles as { l2TxHash: Hex; exitId: Hex }[]).map(({ l2TxHash, exitId }) => ({ l2TxHash, exitId }))
+		// A keyless reader asks the portal whether each exit id is paid.
+		expect([report.paidBefore, settles, report.balanceDelta]).toEqual([
+			[{ l2TxHash: h(1), amount: "5", exitId: ticketExitId(exitTicket(1, 5n)) }],
+			[{ l2TxHash: h(2), exitId: ticketExitId(exitTicket(2, 3n)) }],
 			"3",
 		])
 		expect(out.filter((l) => l.includes('"event":"paidBefore"'))).toEqual([

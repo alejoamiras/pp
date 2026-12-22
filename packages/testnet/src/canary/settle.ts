@@ -81,7 +81,8 @@ export async function epochThenSettle(c: ExitContext, tickets: readonly ExitTick
 	let refused = false
 	await c.report.step("settle", () =>
 		settleEach(io, c.d.bridge.portal, ordered, async (t, l1TxHash, receipt) => {
-			const seen = c.seen.get(ticketExitId(t).toLowerCase())
+			const exitId = ticketExitId(t)
+			const seen = c.seen.get(exitId.toLowerCase())
 			if (!seen)
 				throw new CanaryError("FAILED", "SETTLED_UNCHECKED", `L2 tx ${t.l2TxHash} settled in ${l1TxHash} without this run's checks`)
 			const { replay, replayNote } = await checkAfterSettle(c.l1, from, c.target, t, seen, receipt)
@@ -89,6 +90,7 @@ export async function epochThenSettle(c: ExitContext, tickets: readonly ExitTick
 			c.settled.add(t.l2TxHash.toLowerCase())
 			const entry = {
 				l2TxHash: t.l2TxHash,
+				exitId,
 				l1TxHash,
 				amount: t.amount,
 				s1Signer: s1Signers.get(t.l2TxHash.toLowerCase()),
@@ -125,7 +127,7 @@ async function skipPaidBefore(c: ExitContext, tickets: readonly ExitTicket[]): P
 			continue
 		}
 		c.settled.add(t.l2TxHash.toLowerCase())
-		c.report.push("paidBefore", { l2TxHash: t.l2TxHash, amount: t.amount })
+		c.report.push("paidBefore", { l2TxHash: t.l2TxHash, amount: t.amount, exitId: ticketExitId(t) })
 		c.log(`L2 tx ${t.l2TxHash} was paid before this run (${t.amount}); skipping it`)
 		report("paidBefore", { l2TxHash: t.l2TxHash, amount: t.amount })
 	}

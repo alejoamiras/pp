@@ -129,11 +129,13 @@ const ENTRIES = {
 	/** Each burn the run sent, recorded before its broadcast. */
 	burns: ["txHash", "amount", "kind"],
 	/**
-	 * Each settle: the enclave key that signed its burn's S1, the one that co-signed it, the keys the two calls that had
-	 * to fail before it was sent named, and the replay's revert after it, with a note when the paid-out reserve stopped it.
+	 * Each settle, under the exit id a keyless reader can ask the portal's `exitPaid` about: the enclave key that signed
+	 * its burn's S1, the one that co-signed it, the keys the two calls that had to fail before it was sent named, and the
+	 * replay's revert after it, with a note when the paid-out reserve stopped it.
 	 */
 	settles: [
 		"l2TxHash",
+		"exitId",
 		"l1TxHash",
 		"amount",
 		"s1Signer",
@@ -145,7 +147,7 @@ const ENTRIES = {
 		"replayNote",
 	],
 	/** Each burn `--settle` found paid as it started: skipped, never checked here. */
-	paidBefore: ["l2TxHash", "amount"],
+	paidBefore: ["l2TxHash", "amount", "exitId"],
 } as const
 
 type Primitive = string | number | bigint | boolean
