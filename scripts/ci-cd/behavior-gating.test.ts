@@ -8,6 +8,7 @@
 import { describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join, normalize, relative } from "node:path"
+import ts from "typescript"
 import { ADVISORY_JOBS, JOBS, SUITES, TOOLS } from "../nightly"
 import { RUNTIME_LOADS, runtimeLoads } from "./enclave-closure"
 import { forgeTests, testCommand } from "./forge-tests"
@@ -218,10 +219,54 @@ const TSX = new Bun.Transpiler({ loader: "tsx" })
 const TS = new Bun.Transpiler({ loader: "ts" })
 const codeOf = (file: string): string =>
 	(file.endsWith(".tsx") ? TSX : TS).transformSync(readFileSync(join(ROOT, file), "utf8").replace(/^#!.*/, ""))
-/** A source file as `runtimeLoads` parses it: no shebang, and JSX already compiled. */
+/** A source file as `runtimeLoads` parses it: no shebang, JSX already compiled, and a test file's titles blank. */
 function plainSource(file: string): string {
 	const code = readFileSync(join(ROOT, file), "utf8").replace(/^#!.*/, "")
-	return file.endsWith(".tsx") ? TSX.transformSync(code) : code
+	const plain = file.endsWith(".tsx") ? TSX.transformSync(code) : code
+	return /\.(?:test|spec)\.tsx?$/.test(file) ? withoutTitles(plain) : plain
+}
+
+/**
+ * `code` with each suite's and case's title blank: a string literal, or a template without an expression, as the
+ * first argument of a case's call (`namesACase`). A title names the case to its runner and loads nothing, so a loader's
+ * name in one (`fork`, `Worker`, `URL`, `require`) is prose. A call in any other form keeps its arguments counted.
+ */
+function withoutTitles(code: string): string {
+	const source = ts.createSourceFile("titles.ts", code, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS)
+	const titles: ts.Node[] = []
+	const visit = (node: ts.Node): void => {
+		if (ts.isCallExpression(node) && namesACase(node.expression)) {
+			const [title] = node.arguments
+			if (title !== undefined && ts.isStringLiteralLike(title)) titles.push(title)
+		}
+		ts.forEachChild(node, visit)
+	}
+	visit(source)
+	// Spliced from the end, so in source order: a callee's title can come after its call's in the walk.
+	titles.sort((a, b) => a.getStart(source) - b.getStart(source))
+	return titles.reduceRight((out, t) => `${out.slice(0, t.getStart(source))}""${out.slice(t.getEnd())}`, code)
+}
+
+const CASE = /^(?:describe|it|test|bench)$/
+/** The modifiers bun:test, Vitest and Playwright read as a property: `test.skip`, `it.concurrent.only`, `test.describe.serial`. */
+const MODIFIER = /^(?:only|skip|todo|fails|failing|fail|fixme|concurrent|sequential|serial|parallel|shuffle|describe)$/
+/** Theirs that take an argument and return a case function: `describe.skipIf(c)`, `it.each(table)`, `test.extend(fixtures)`. */
+const CURRIED = /^(?:each|for|if|skipIf|runIf|todoIf|failingIf|extend)$/
+// Both lists are closed: a form they do not name keeps its title counted, so it can raise a count, never hide a load.
+
+/**
+ * A case function: `describe`, `it`, `test` or `bench` under any chain of those modifiers, the curried ones called
+ * (`test.skipIf(c).each(table)`). A curried modifier's own arguments are no title, so they stay counted.
+ */
+function namesACase(e: ts.Expression): boolean {
+	if (ts.isIdentifier(e)) return CASE.test(e.text)
+	if (ts.isPropertyAccessExpression(e)) return MODIFIER.test(e.name.text) && namesACase(e.expression)
+	return (
+		ts.isCallExpression(e) &&
+		ts.isPropertyAccessExpression(e.expression) &&
+		CURRIED.test(e.expression.name.text) &&
+		namesACase(e.expression.expression)
+	)
 }
 
 /** Every file `starts` load, themselves included, following `loadsOf`; and the loads the walk could not follow. */
@@ -2393,21 +2438,37 @@ describe("narrowed gates", () => {
 		}
 		const nonzero = Object.fromEntries(Object.entries(counts).filter(([, n]) => n > 0))
 		expect(nonzero, "a load the guard cannot see changed: gate what it reads, then set the count").toEqual({
-			"apps/web": 158,
-			"packages/asp-bot": 7,
-			"packages/bridge-core": 45,
-			"packages/bridge-spec": 7,
-			"packages/e2e-kit": 19,
-			"packages/label-paths": 3,
+			"apps/web": 154,
+			"packages/asp-bot": 6,
+			"packages/bridge-core": 41,
+			"packages/bridge-spec": 6,
+			"packages/e2e-kit": 18,
+			"packages/label-paths": 2,
 			"packages/local-stack": 5,
-			"packages/pool-client": 14,
-			"packages/pp-env": 47,
+			"packages/pool-client": 13,
+			"packages/pp-env": 43,
 			"packages/run-isolation": 3,
-			"packages/sepolia-fork": 142,
+			"packages/sepolia-fork": 131,
 			"packages/tee-enclave": 9,
 			"packages/tee-policy": 8,
-			"packages/testnet": 296,
+			"packages/testnet": 266,
 		})
+	})
+
+	// A title names a case to its runner, so its wording must not move the count above.
+	test("a loader's name in a suite's or case's title is no load, and a call of that name still is", () => {
+		const left = (source: string) => runtimeLoads(withoutTitles(source))
+		expect(
+			left('describe.skip(`after a fork`, () => {\n\tit("signs at another fork\'s block", () => void fork("./child.js"))\n})\n'),
+		).toEqual(["unrecognized fork"])
+		// A modifier's call: its title is blank, its own arguments are code.
+		expect(left('describe.skipIf(!fork)("after a fork", () => {})\n')).toEqual(["unrecognized fork"])
+		expect(left('it.each([fork("./child.js")])("at a fork %s", () => {})\n')).toEqual(["unrecognized fork"])
+		expect(left('it.each("fork")("at a fork %s", () => {})\n')).toEqual(["unrecognized fork"])
+		expect(left('it.skipIf(!fork).each(["fork"])("at a fork %s", () => {})\n')).toEqual(["unrecognized fork", "unrecognized fork"])
+		// A call of a bare case name, or a property that is no runner's modifier, is no case: what it is given counts.
+		expect(left('test(fork)("after a fork")\n')).toEqual(["unrecognized fork", "unrecognized fork"])
+		expect(left('test.compile(c)("fork")\ntest.compile("fork")\n')).toEqual(["unrecognized fork", "unrecognized fork"])
 	})
 
 	// The guard reads globs, flags and configs in the forms the repository writes them; any other form fails it by name.
