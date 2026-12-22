@@ -64,12 +64,9 @@ it("reads the testnet client's null receipts as absent: four of them count a tak
 		getChainId: async () => CHAIN,
 		estimateFeesPerGas: async () => ({ maxFeePerGas: 100n, maxPriorityFeePerGas: 10n }),
 		estimateGas: async () => 30_000n,
-		getTransactionCount: async () => latest,
-		getBlock: async (q: { blockNumber?: bigint }) => ({
-			number: q.blockNumber ?? 10n,
-			hash: hashAt(Number(q.blockNumber ?? 10n)),
-			timestamp: BigInt(Math.floor(Date.now() / 1000)),
-		}),
+		// At the finalized header's hash, the count past the pause that mined at 6.
+		getTransactionCount: async (q: { blockHash?: Hex }) => (q.blockHash ? latest + 1 : latest),
+		getBlock: async (q: { blockNumber?: bigint }) => ({ number: q.blockNumber ?? 10n, hash: hashAt(Number(q.blockNumber ?? 10n)) }),
 		readContract: async (q: { blockHash?: Hex }) => q.blockHash !== undefined,
 		getTransactionReceipt: client.getTransactionReceipt,
 	} as unknown as GuardianL1

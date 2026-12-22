@@ -103,9 +103,9 @@ resend's refusal ends PAUSE_UNCONFIRMED on the send before it), a pause whose ma
 replacement whose outbid needs more than four times the ceiling, and one whose gas at its max fee passes the guardian's
 confirmed balance (which does not count its other pending sends); each refusal names the numbers and the funding or the
 ceiling to rerun with, the one that signs at the market's price, and, under a base fee past the max fee, the least that
-lands while it holds. A pause that could still land goes out, though the base fee is past the ceiling. A receipt
-mined over two minutes before `pause` started is an earlier pause's, never this run's: its nonce counts as taken, and
-each resend goes above the last send's nonce. The host's clock must not run that far ahead of the chain's.
+lands while it holds. A pause that could still land goes out, though the base fee is past the ceiling. Each pause
+send carries 16 fresh bytes after its argument, so a receipt found by its hash is that send's own, and `pause` is done
+only once the guardian's count at the finalized block's hash has passed the pause's nonce.
 `open` signs at exactly the operational fees. Each keyed run logs every send's hash and
 nonce to `send-path.jsonl` in its run directory before its bytes leave, and each answer after; `seed`
 names that file when it fails after it may have sent. `pause`

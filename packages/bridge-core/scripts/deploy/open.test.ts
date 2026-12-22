@@ -28,6 +28,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest"
 import { tokenBridgeHubArtifact } from "../../src/artifacts"
 import { aspRootRegistryArtifact } from "../../src/asp-registry-artifact"
 import { UPDATE_DELAY } from "../../src/class-lock"
+import { PORTAL_FACTORY_ABI } from "../../src/factory-abi"
 import { ASP_REGISTRY_CONSTRUCTOR } from "../../src/client/validity-request/link"
 import { hubTokenOfSlot } from "../../src/hub-l2"
 import { artifactClassIds, deriveHub, registryClassId } from "../generation"
@@ -395,12 +396,8 @@ type Chain = {
 	takenBelow?: number
 	/** The guardian's count at a header's hash; absent, the latest count. */
 	countAtHash?: number
-	/** A block's timestamp in seconds; absent, now. */
-	times: Map<bigint, bigint>
 	tick?: () => void
 }
-
-const nowS = () => BigInt(Math.floor(Date.now() / 1000))
 
 function chainOf(init: Partial<Chain> = {}): {
 	c: Chain
@@ -419,7 +416,6 @@ function chainOf(init: Partial<Chain> = {}): {
 		history: [],
 		receiptMisses: 0,
 		pins: [],
-		times: new Map(),
 		...init,
 	}
 	const initial = c.paused
@@ -460,13 +456,12 @@ function chainOf(init: Partial<Chain> = {}): {
 			if (!r) throw new Error("timed out")
 			return r
 		},
-		getBlock: async (q: { blockTag?: string; blockNumber?: bigint; blockHash?: Hex }) => {
-			const n = q.blockHash
-				? BigInt(q.blockHash)
-				: q.blockTag === "finalized"
+		getBlock: async (q: { blockTag?: string; blockNumber?: bigint }) => {
+			const n =
+				q.blockTag === "finalized"
 					? (c.finalized ?? c.block)
 					: (q.blockNumber ?? c.block - (q.blockTag ? (c.latestLag.shift() ?? 0n) : 0n))
-			return { number: n, hash: w(Number(n)), timestamp: c.times.get(n) ?? nowS() }
+			return { number: n, hash: w(Number(n)) }
 		},
 		readContract: async (q: { blockHash?: Hex }) => pausedAt(q.blockHash),
 	} as unknown as GuardianL1

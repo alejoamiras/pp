@@ -19,19 +19,20 @@ export type OpenReaders = { l1: PublicClient; send?: PublicClient }
 /**
  * The guardian's nonce and balance at one block, once the read and the send endpoint both count exactly
  * that nonce pending: none past it, since the balance does not show what one will spend, and none short of
- * it; and once the read endpoint counts that nonce at its finalized block too. Then the open's caps, once
+ * it; and once the read endpoint counts that nonce at its finalized block's hash too. Then the open's caps, once
  * that balance covers them and a replacement pause after the most this open can cost, priced under `cap`.
  * @throws GuardError `gas`, also when the price with its headroom passes `cap`
  */
 export async function fundedOpen(r: OpenReaders, address: Address, factory: Address, cap: bigint): Promise<OpenCaps & { nonce: number }> {
-	const [{ number: blockNumber }, { number: finalBlock }] = await Promise.all([
+	const [{ number: blockNumber }, { number: finalBlock, hash: finalHash }] = await Promise.all([
 		r.l1.getBlock({ blockTag: "latest" }),
 		r.l1.getBlock({ blockTag: "finalized" }),
 	])
 	const [nonce, balance, final, ...pending] = await Promise.all([
 		r.l1.getTransactionCount({ address, blockNumber }),
 		r.l1.getBalance({ address, blockNumber }),
-		r.l1.getTransactionCount({ address, blockNumber: finalBlock }),
+		// By hash, canonical only: a backend still on a discarded fork answers another block for that number.
+		r.l1.getTransactionCount({ address, blockHash: finalHash, requireCanonical: true }),
 		...[r.l1, ...(r.send ? [r.send] : [])].map((c) => c.getTransactionCount({ address, blockTag: "pending" })),
 	])
 	const ahead = Math.max(...pending) - nonce

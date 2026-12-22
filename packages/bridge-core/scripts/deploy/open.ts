@@ -12,7 +12,9 @@ import { computeInitializationHashFromEncodedArgs } from "@aztec-labs/stdlib/con
 import {
 	type Account,
 	type Address,
+	bytesToHex,
 	type Chain,
+	concat,
 	encodeFunctionData,
 	getContractAddress,
 	type Hash,
@@ -320,6 +322,9 @@ function feesOf(est: Fees, factor: bigint, pending?: Fees): Fees {
 	}
 }
 
+/** A pause's fresh calldata suffix: at most 256 more gas, 16 per nonzero byte. */
+const PAUSE_SALT_BYTES = 16
+
 async function signEntriesPaused(
 	l1: GuardianL1,
 	guardian: GuardianWallet,
@@ -335,7 +340,10 @@ async function signEntriesPaused(
 		minGas?: bigint
 	},
 ): Promise<Signed> {
-	const data = encodeFunctionData({ abi: PORTAL_FACTORY_ABI, functionName: "setEntriesPaused", args: [paused] })
+	const call = encodeFunctionData({ abi: PORTAL_FACTORY_ABI, functionName: "setEntriesPaused", args: [paused] })
+	// A pause carries 16 fresh bytes after its argument, which the contract's decoder ignores: no two sends sign the
+	// same bytes, so a receipt found by a pause's hash is that send's own, never an earlier run's at the same nonce.
+	const data = paused ? concat([call, bytesToHex(crypto.getRandomValues(new Uint8Array(PAUSE_SALT_BYTES)))]) : call
 	const priced = o.caps ?? (o.feeFactor ? feesOf(await l1.estimateFeesPerGas(), o.feeFactor, o.outbid) : undefined)
 	// viem estimates a missing gas limit with the request's fee fields, which a geth node checks against the latest
 	// block's base fee and the sender's balance; estimated without them, a pause the base fee outran still reaches
@@ -537,7 +545,7 @@ function conflictWords(e: unknown): string | undefined {
 	return undefined
 }
 
-type Sent = { hash: Hash; nonce: number; taken?: true }
+type Sent = { hash: Hash; nonce: number; from: Address; taken?: true }
 
 /** `e`'s class name when it is a plain identifier, else "Error": never text an endpoint could have put there. */
 function nameOf(e: unknown): string {
@@ -567,13 +575,11 @@ async function sendPause(
 	nonce: number | undefined,
 	replace: PendingTx | undefined,
 	resend: boolean,
-	floor: number,
 ): Promise<Sent> {
 	const address = guardian.account.address
 	const chosen =
 		nonce ??
 		Math.max(
-			floor,
 			await l1.getTransactionCount({ address, blockTag: "latest" }),
 			await l1.getTransactionCount({ address, blockTag: "pending" }),
 		)
@@ -591,7 +597,7 @@ async function sendPause(
 	})
 	const { serialized: _, ...fields } = signed
 	o.onSigned?.(fields)
-	const sent = { hash: signed.hash, nonce: signed.nonce }
+	const sent = { hash: signed.hash, nonce: signed.nonce, from: address }
 	try {
 		await guardian.sendRawTransaction({ serializedTransaction: signed.serialized })
 		return sent
@@ -674,6 +680,8 @@ async function awaitPause(
  * "reopened" when entries are open at the pause's own block, or, once that block is canonical under a
  * finalized header, at that header's hash or a fresh head's, as an open queued behind a nonce gap the
  * pause filled leaves them; else "paused".
+ * @throws PauseError `PAUSE_UNCONFIRMED` when the guardian's count at that header's hash has not passed the pause's
+ *   nonce: the receipt came from a block the finalized chain does not hold.
  */
 async function confirmFinal(
 	l1: GuardianL1,
@@ -705,6 +713,15 @@ async function confirmFinal(
 			`the pause's block ${receipt.blockNumber} was reorged out`,
 			sent.hash,
 			"mined; its block was reorged out",
+		)
+	const spent = await l1.getTransactionCount({ address: sent.from, blockHash: finalized.hash, requireCanonical: true })
+	if (spent <= sent.nonce)
+		throw new PauseError(
+			"PAUSE_UNCONFIRMED",
+			sent.nonce,
+			`the guardian's count at finalized block ${finalized.number} is ${spent}, not past nonce ${sent.nonce}`,
+			sent.hash,
+			"final; its nonce unspent at the finalized header",
 		)
 	if (!(await pausedAt(l1, factory, finalized.hash))) return "reopened"
 	const head = await headAtLeast(
@@ -760,23 +777,6 @@ async function landing(
 	}
 }
 
-/** How long before a run's start a receipt's block may be mined and still be the run's own. */
-const OWN_BLOCK_SLACK_S = 120n
-
-/**
- * Whether `receipt`'s block was mined over {@link OWN_BLOCK_SLACK_S} before `startedS`: then the receipt is an
- * earlier pause's, whose bytes a lagging count rebuilt, never this run's. A pause an open was signed above is final,
- * so at least about 12 minutes old. Assumes the chain's clock is not behind the host's.
- */
-async function minedBefore(l1: GuardianL1, receipt: TransactionReceipt, sent: Sent, startedS: bigint): Promise<boolean> {
-	try {
-		const { timestamp } = await l1.getBlock({ blockHash: receipt.blockHash })
-		return timestamp + OWN_BLOCK_SLACK_S < startedS
-	} catch (e) {
-		throw unconfirmed(sent, "mined; reading its state failed", e)
-	}
-}
-
 /** {@link confirmFinal} after a broadcast: a failed read there is `PAUSE_UNCONFIRMED` naming the send, never a bare RPC error. */
 async function confirmed(
 	l1: GuardianL1,
@@ -806,11 +806,10 @@ async function confirmed(
  * Always writes `setEntriesPaused(true)` (idempotent on chain), at `o.nonce` if given, else at the
  * higher of the guardian's mined and pending nonce, so it mines after any open still in flight. Sends
  * again at a fresh nonce, at most {@link PAUSE_SENDS} sends in all, when another transaction takes its
- * nonce or entries are open again once its pause is final; a resend goes above the last send's nonce. A receipt
- * mined over {@link OWN_BLOCK_SLACK_S} before the call began is an earlier pause's, rebuilt byte for byte from a
- * lagging count, and counts as its nonce taken. Done only when its receipt succeeded, the
- * receipt's block is canonical under a finalized header with entries paused at its hash, and a fresh
- * head after that still has them paused. Needs only L1; never runs
+ * nonce or entries are open again once its pause is final. Each send's bytes are its own (see
+ * {@link PAUSE_SALT_BYTES}), so a receipt found by its hash is that send's. Done only when its receipt succeeded,
+ * the receipt's block is canonical under a finalized header at whose hash the guardian's count has passed its nonce
+ * and entries are paused, and a fresh head after that still has them paused. Needs only L1; never runs
  * {@link checkBeforeOpen}. No automatic fee replacement: the owner's manual branches are `o.nonce`
  * and `o.replace`, which must name the guardian's transaction at `o.nonce`.
  * @returns `wasPaused` is the read before sending, which an open still pending then does not show.
@@ -821,19 +820,16 @@ export async function pauseEntries(
 	guardian: GuardianWallet,
 	o: PauseOptions = {},
 ): Promise<PauseResult> {
-	const startedS = BigInt(Math.floor(Date.now() / 1000))
 	await assertGuardian(f.chainId, guardian, f.l1)
 	const timing = clientTiming(o.timing ?? LOCAL_TIMING)
 	const waits = o.waits ?? PAUSE_WAITS
 	const wasPaused = await pausedAt(f.l1, f.factory)
 	let nonce = o.nonce
-	// A resend goes above the last send's nonce, which a lagging count could otherwise pick again.
-	let floor = 0
 	let last: Last | undefined
 	for (let send = 0; send < PAUSE_SENDS; send++) {
 		if (send > 0) await sleep(timing.pollingIntervalMs)
 		// Only the first send replaces: a resend goes to a fresh nonce, where nothing of ours is pending.
-		const sent = await sendPause(f.l1, guardian, f.factory, o, nonce, send === 0 ? o.replace : undefined, send > 0, floor).catch(
+		const sent = await sendPause(f.l1, guardian, f.factory, o, nonce, send === 0 ? o.replace : undefined, send > 0).catch(
 			(e: unknown) => {
 				if (!last || e instanceof PauseError) throw e
 				// A refusal is the caller's own words, which name what to change; any other failure only its class.
@@ -846,14 +842,10 @@ export async function pauseEntries(
 			},
 		)
 		const landed = await landing(f.l1, guardian.account.address, sent, timing, waits)
-		const outcome =
-			landed === "taken" || (await minedBefore(f.l1, landed, sent, startedS))
-				? "taken"
-				: await confirmed(f.l1, f.factory, landed, sent, timing, waits)
+		const outcome = landed === "taken" ? landed : await confirmed(f.l1, f.factory, landed, sent, timing, waits)
 		if (outcome === "paused") return { hash: sent.hash, nonce: sent.nonce, wasPaused }
 		last = { ...sent, outcome }
 		nonce = undefined
-		floor = sent.nonce + 1
 	}
 	throw afterLast(last as Last, `after ${PAUSE_SENDS} sends`)
 }

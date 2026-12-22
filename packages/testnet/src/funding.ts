@@ -69,7 +69,8 @@ export const PAUSE_CEILING_WEI = 9_000_000_000n
 const REPLACEMENT_FEE_FACTOR = 4n
 /**
  * A pause's gas on live Sepolia, where it writes a fresh slot: the own target's first pause used 130,062
- * under viem's estimate of 131,161, about five times what anvil charges for it.
+ * under viem's estimate of 131,161, about five times what anvil charges for it. A pause's 16 fresh calldata bytes
+ * (bridge-core's `pauseEntries`) add at most 256.
  */
 export const PAUSE_LIVE_GAS = 135_000n
 
