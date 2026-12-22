@@ -1,5 +1,5 @@
 import { selectBridgeNotes } from "@pp/bridge-core/batch"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import { type Address, isAddressEqual } from "viem"
 import { useApp, usePageMessage, usePageOffers, useSignerVerdict } from "../../app/context"
 import { type Live, useLive } from "../../app/live"
@@ -22,13 +22,24 @@ import { signerReason } from "./SignerStop"
 /** The account a bridge sends from: the local demo's dev account once chosen, else the wallet's selected one. */
 export const senderOf = (live: Live, demo: Address | undefined): Address | null => (live.demo && demo ? demo : live.account)
 
+/** The preflight's two parts, one after the other: the recipient check, then the proving files' first load. */
+const PREFLIGHT_WAIT = {
+	recipient: "Checking the recipient…",
+	files: "Loading the proving files; the first time this can take a minute or two…",
+}
+
+/** What the running preflight is doing, said beside a busy mark; `undefined` outside a preflight. */
+const preflightWait = (m: BridgeMachine): string | undefined =>
+	m.phase === "preflight" ? (m.warming ? PREFLIGHT_WAIT.files : PREFLIGHT_WAIT.recipient) : undefined
+
 /** Why Submit is closed, first cause first; `undefined` when it is open. A missing amount is the button's prompt, not a reason. */
 function submitBlock(live: Live, sender: Address | null, m: BridgeMachine, chainId: number, recipient: string | null): string | undefined {
 	if (!recipient) return messageOf("AZTEC_NOT_CONNECTED")
 	if (sender === null) return messageOf("NO_SENDER")
 	if (live.chainId !== chainId) return messageOf("CHAIN_MISMATCH")
 	if (live.owner !== null && isAddressEqual(sender, live.owner)) return "Switch your Ethereum wallet to a separate account first."
-	if (m.phase === "preflight") return "Checking the recipient…"
+	const waiting = preflightWait(m)
+	if (waiting) return waiting
 	// A live form after a stop waits for no check: the driver runs a stale or missing one itself.
 	return m.phase === "ready" || m.phase === "failed" ? undefined : "Waiting for the recipient check."
 }
@@ -123,7 +134,9 @@ function useFormGate() {
 	const signer = signerReason(useSignerVerdict().verdict)
 	const block =
 		signer ?? (claim !== null ? pageMessageOf(claim, page) : submitBlock(now, sender, m, source.deployment.chainId, recipient))
-	return { m, now, sender, block, recipient, actions: bridge.screen.actions, lastNotice: bridgeView(m, page).log.at(-1) }
+	// The preflight's reason is a wait, so it shows with the page's busy mark rather than as plain text under the button.
+	const busy = block !== undefined && block === preflightWait(m)
+	return { m, now, sender, block, busy, recipient, actions: bridge.screen.actions, lastNotice: bridgeView(m, page).log.at(-1) }
 }
 
 type Gate = ReturnType<typeof useFormGate>
@@ -169,7 +182,8 @@ function NoWayBack() {
 
 /** A stop the form is live after, with only the live actions the screen allows, then the last notice and Submit. */
 function SubmitArea({ gate, prompt, onSubmit }: { gate: Gate; prompt: string | undefined; onSubmit(): void }) {
-	const { m, block, actions, lastNotice } = gate
+	const { m, block, busy, actions, lastNotice } = gate
+	const waitId = useId()
 	return (
 		<>
 			<NoWayBack />
@@ -179,7 +193,18 @@ function SubmitArea({ gate, prompt, onSubmit }: { gate: Gate; prompt: string | u
 					{lastNotice}
 				</Callout>
 			) : null}
-			<ActionButton variant="primary" disabledReason={block} prompt={prompt} onClick={onSubmit}>
+			{busy ? (
+				<Callout tone="wait" busy role="status">
+					<span id={waitId}>{block}</span>
+				</Callout>
+			) : null}
+			<ActionButton
+				variant="primary"
+				disabledReason={block}
+				sharedReasonId={busy ? waitId : undefined}
+				prompt={prompt}
+				onClick={onSubmit}
+			>
 				Bridge to Aztec
 			</ActionButton>
 		</>

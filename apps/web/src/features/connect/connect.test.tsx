@@ -254,7 +254,7 @@ describe("connect", () => {
 			}),
 		})
 		await clickSignIn(app.user)
-		await screen.findByText("Approve the signature in your Ethereum wallet")
+		await screen.findByText("Loading the pool code")
 		await app.user.click(button("Details"))
 		await app.user.click(button("Forget this device"))
 		await app.user.click(button("Forget"))
@@ -266,6 +266,12 @@ describe("connect", () => {
 	test("a sign-in replaced while the wallet's account prompt is open reads nothing more once it closes", async () => {
 		let answer: () => void = () => {}
 		let reads = 0
+		const requestAccounts = vi.fn(
+			() =>
+				new Promise<Address[]>((r) => {
+					answer = () => r([ACCOUNTS.owner])
+				}),
+		)
 		const app = renderApp({
 			patch: (s) => ({
 				...s,
@@ -275,15 +281,13 @@ describe("connect", () => {
 						reads++
 						return []
 					},
-					requestAccounts: () =>
-						new Promise<Address[]>((r) => {
-							answer = () => r([ACCOUNTS.owner])
-						}),
+					requestAccounts,
 				},
 			}),
 		})
 		await clickSignIn(app.user)
-		await screen.findByText("Approve the signature in your Ethereum wallet")
+		await screen.findByText("Share your account in your Ethereum wallet")
+		expect(requestAccounts).toHaveBeenCalledOnce()
 		await app.user.click(button("Details"))
 		await app.user.click(button("Forget this device"))
 		await app.user.click(button("Forget"))
@@ -293,8 +297,10 @@ describe("connect", () => {
 		expect(reads).toBe(before)
 	})
 
+	// Fails if the page tells the user to share an account while it only reads the one the wallet already shared.
 	test("Sign in clicked before the first account read lands does not ask a wallet that already shared one", async () => {
-		let first = true
+		let calls = 0
+		let listed = () => {}
 		const requestAccounts = vi.fn(async (): Promise<never> => {
 			throw Object.assign(new Error("eth_requestAccounts is not supported"), { code: 4200 })
 		})
@@ -304,15 +310,19 @@ describe("connect", () => {
 				l1: {
 					...s.l1,
 					accounts: () => {
-						if (!first) return s.l1.accounts()
-						first = false
-						return new Promise<never>(() => {})
+						calls++
+						if (calls === 1) return new Promise<never>(() => {})
+						if (calls > 2) return s.l1.accounts()
+						return new Promise<Address[]>((r) => (listed = () => void s.l1.accounts().then(r)))
 					},
 					requestAccounts,
 				},
 			}),
 		})
 		await clickSignIn(app.user)
+		await screen.findByText("Loading the pool code")
+		expect(screen.queryByText("Share your account in your Ethereum wallet")).toBeNull()
+		await act(async () => listed())
 		await screen.findByText("Notes by label")
 		expect(requestAccounts).not.toHaveBeenCalled()
 	})
@@ -461,6 +471,69 @@ describe("the shell", () => {
 		await screen.findByRole("button", { name: "Sign in with Ethereum" })
 	})
 
+	// Fails if a sign-in's words name a wait other than the one under way: the wallet's account prompt, the pool code,
+	// the signature, then the session's reads after the wallet signed.
+	test("a sign-in says what it waits on: the account, the pool code, the signature, then the session's reads", async () => {
+		const gate = () => {
+			let open = () => {}
+			return { held: new Promise<void>((r) => (open = r)), open: () => open() }
+		}
+		const [share, code, reads] = [gate(), gate(), gate()]
+		let shared = false
+		let answer: (signature: Hex) => void = () => {}
+		const signTypedData = vi.fn(() => new Promise<Hex>((resolve) => (answer = resolve)))
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				l1: {
+					...s.l1,
+					signTypedData,
+					accounts: async () => (shared ? s.l1.accounts() : []),
+					requestAccounts: async () => {
+						await share.held
+						shared = true
+						return s.l1.accounts()
+					},
+				},
+				sessions: {
+					...s.sessions,
+					open: (a) =>
+						code.held.then(() =>
+							s.sessions.open({
+								...a,
+								sign: async (td) => {
+									const signature = await a.sign(td)
+									await reads.held
+									return signature
+								},
+							}),
+						),
+				},
+			}),
+		})
+		const TITLES = [
+			"Share your account in your Ethereum wallet",
+			"Loading the pool code",
+			"Approve the signature in your Ethereum wallet",
+			"Opening your pool session",
+		]
+		const shown = async (title: string) => {
+			await screen.findByText(title)
+			expect(TITLES.filter((t) => screen.queryByText(t) !== null)).toEqual([title])
+		}
+		await clickSignIn(app.user)
+		await shown("Share your account in your Ethereum wallet")
+		await act(async () => share.open())
+		await shown("Loading the pool code")
+		await act(async () => code.open())
+		await shown("Approve the signature in your Ethereum wallet")
+		expect(signTypedData).toHaveBeenCalledOnce()
+		await act(async () => answer(FAKE_SIGNATURE))
+		await shown("Opening your pool session")
+		await act(async () => reads.open())
+		await screen.findByText("Notes by label")
+	})
+
 	test("a sign-in replaced by Forget this device before its signature is asked for never reaches the wallet", async () => {
 		let resume = () => {}
 		const held = new Promise<void>((r) => (resume = r))
@@ -473,7 +546,7 @@ describe("the shell", () => {
 			}),
 		})
 		await clickSignIn(app.user)
-		await screen.findByText("Approve the signature in your Ethereum wallet")
+		await screen.findByText("Loading the pool code")
 		await app.user.click(button("Details"))
 		await app.user.click(button("Forget this device"))
 		await app.user.click(button("Forget"))

@@ -338,6 +338,8 @@ describe("each refusal sends nothing", () => {
 
 	test("an account switched while the session reads before signing, or a newer sign-in, never reaches the wallet", async () => {
 		const selected = { account: OWNER as Address | null, chainId: 31337 as number | null }
+		// The page would tell the user to approve a signature the wallet is never asked for.
+		const waiting = vi.fn()
 		let release = () => {}
 		const reads: Promise<void>[] = [Promise.resolve(), new Promise<void>((r) => (release = r))]
 		const signTypedData = vi.fn(async () => "0x00" as const)
@@ -356,7 +358,7 @@ describe("each refusal sends nothing", () => {
 			},
 		} as unknown as SessionPort
 		// eth_accounts answers first; the wallet reports the switch before eth_chainId answers.
-		const opening = openOwnerSession({ l1, sessions, chainId: 31337, selected: () => selected, current: () => true })
+		const opening = openOwnerSession({ l1, sessions, chainId: 31337, selected: () => selected, current: () => true, waiting })
 		await new Promise((r) => setTimeout(r, 0))
 		selected.account = OTHER
 		release()
@@ -367,9 +369,10 @@ describe("each refusal sends nothing", () => {
 			chainId: 31337,
 			selected: () => ({ ...selected, account: OWNER }),
 			current: () => false,
+			waiting,
 		})
 		expect(await superseded).toEqual({ ok: false, code: "CONTEXT_CHANGED" })
-		expect(signTypedData).not.toHaveBeenCalled()
+		expect([signTypedData.mock.calls.length, waiting.mock.calls.length]).toEqual([0, 0])
 	})
 
 	test("a bridge made under the demo choice sends nothing once the choice is cleared, even with the wallet on the dev address", async () => {
@@ -897,6 +900,7 @@ describe("the bridge driver", () => {
 		await h.submit()
 		expect(h.order).toEqual(["preflight", "frame", "frame", "prove"])
 		expect(h.session.warmUp).not.toHaveBeenCalled()
+		expect(h.events.map((e) => e.type)).not.toContain("warming")
 		for (const at of [1, 2]) {
 			let n = 0
 			const c = harness({
@@ -924,6 +928,120 @@ describe("the bridge driver", () => {
 		h.order.length = 0
 		await h.submit()
 		expect(h.order).toEqual(["preflight", "prove"])
+	})
+
+	// Fails if the form names the recipient check while the proving files load, or the files before the check answers.
+	test("the form's preflight checks the recipient, then loads the proving files, then is ready", async () => {
+		const h = harness()
+		h.hold("preflight")
+		let loaded = () => {}
+		h.session.warmUp = () => new Promise<void>((r) => (loaded = r))
+		const run = h.preflight()
+		await h.reached("preflight")
+		expect([h.events.map((e) => e.type), h.machine().warming]).toEqual([["preflight"], false])
+		h.open("preflight")
+		await vi.waitFor(() => expect(h.machine().warming).toBe(true))
+		expect(h.order).toEqual(["preflight"])
+		expect([h.events.map((e) => e.type), h.machine().phase]).toEqual([["preflight", "warming"], "preflight"])
+		loaded()
+		await run
+		expect([h.events.map((e) => e.type), h.machine().phase]).toEqual([["preflight", "warming", "preflighted"], "ready"])
+	})
+
+	/** The newer check, a minute younger than the one replaced, still binds a Submit near its end: the older would not. */
+	const keepsNewerBinding = async (h: ReturnType<typeof harness>) => {
+		expect([h.machine().phase, h.machine().warming]).toEqual(["ready", false])
+		h.timer.advance(PREFLIGHT_FRESH_MS - 1)
+		h.order.length = 0
+		h.session.preflight = async () => {
+			h.order.push("preflight")
+		}
+		await h.submit()
+		expect(h.order).toEqual(["prove"])
+	}
+
+	// Fails if a recipient check the page replaced moves the screen of the check after it, or replaces its binding.
+	test.each(["before", "after"] as const)(
+		"a replaced recipient check that answers %s the next one leaves it its screen and binding",
+		async (when) => {
+			const h = harness()
+			const answers: (() => void)[] = []
+			h.session.preflight = () => new Promise<void>((r) => answers.push(r))
+			const first = h.preflight()
+			await vi.waitFor(() => expect(answers).toHaveLength(1))
+			h.supersede()
+			h.timer.advance(60_000)
+			const second = h.preflight()
+			await vi.waitFor(() => expect(answers).toHaveLength(2))
+			const replaced = () => {
+				answers[0]?.()
+				return first
+			}
+			const next = () => {
+				answers[1]?.()
+				return second
+			}
+			if (when === "before") {
+				await replaced()
+				expect([h.machine().phase, h.machine().warming]).toEqual(["preflight", false])
+				await next()
+			} else {
+				await next()
+				await replaced()
+			}
+			await keepsNewerBinding(h)
+		},
+	)
+
+	// Fails if a check stopped before it answers, with no run after it (the screen closed), still loads the proving files.
+	test("a recipient check stopped before it answers never starts the proving files' load", async () => {
+		const h = harness()
+		h.hold("preflight")
+		h.session.warmUp = vi.fn(async () => {})
+		const run = h.preflight()
+		await h.reached("preflight")
+		h.supersede()
+		h.open("preflight")
+		await run
+		expect(h.session.warmUp).not.toHaveBeenCalled()
+	})
+
+	test("a recipient check replaced during its warm-up leaves the next one its binding", async () => {
+		const h = harness()
+		let loaded = () => {}
+		h.session.warmUp = () => new Promise<void>((r) => (loaded = r))
+		const replaced = h.preflight()
+		await vi.waitFor(() => expect(h.machine().warming).toBe(true))
+		h.supersede()
+		h.timer.advance(60_000)
+		h.session.warmUp = async () => {}
+		await h.preflight()
+		loaded()
+		await replaced
+		await keepsNewerBinding(h)
+	})
+
+	// Fails if a Submit stopped during its journal read still preflights: that clears the binding a newer check set.
+	test("a Submit replaced during its journal read leaves the newer check's binding", async () => {
+		const h = harness()
+		const other = `0x${"2d".repeat(32)}` as AztecAddress
+		Object.assign(h.ctx, { aztecAccounts: [RECIPIENT, other] })
+		let reading = false
+		let read = () => {}
+		h.session.records = () => {
+			reading = true
+			return new Promise((r) => (read = () => r([])))
+		}
+		const replaced = h.submit()
+		await vi.waitFor(() => expect(reading).toBe(true))
+		h.supersede()
+		h.session.records = async () => []
+		await h.preflight(other)
+		read()
+		await replaced
+		h.order.length = 0
+		await h.submit({ ...INPUT, recipient: other })
+		expect(h.order).toEqual(["prove"])
 	})
 
 	test("a preflight's age counts from its answer, not from the warm-up after it", async () => {

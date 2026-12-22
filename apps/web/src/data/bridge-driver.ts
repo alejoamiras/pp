@@ -383,12 +383,28 @@ async function preflightAt(st: State, recipient: AztecAddress, epoch: number): P
 	return at
 }
 
-async function runPreflight(st: State, recipient: AztecAddress, epoch: number, dispatch: Dispatch, warm: boolean): Promise<void> {
+/**
+ * A run stopped while it waits leaves the binding to the run after it, which may already have set its own, and one
+ * stopped before its warm-up never starts it.
+ */
+async function runPreflight(
+	st: State,
+	recipient: AztecAddress,
+	epoch: number,
+	dispatch: Dispatch,
+	warm: boolean,
+	signal: AbortSignal,
+): Promise<void> {
 	st.binding = null
 	dispatch({ type: "preflight" })
 	// A slow warm-up must not make the entry look younger either.
 	const at = await preflightAt(st, recipient, epoch)
-	if (warm) await st.deps.session.warmUp()
+	if (signal.aborted) return
+	if (warm) {
+		dispatch({ type: "warming" })
+		await st.deps.session.warmUp()
+		if (signal.aborted) return
+	}
 	st.binding = { recipient, epoch, at, consumed: false }
 	dispatch({ type: "preflighted", binding: { recipient, epoch, at } })
 }
@@ -400,7 +416,7 @@ async function preflight(st: State, rawRecipient: string, dispatch: Dispatch, si
 	if (ctx.epoch === null || !ctx.aztecAccounts.includes(recipient)) return dispatch({ type: "refused", code: "RECIPIENT_NOT_IN_WALLET" })
 	const epoch = ctx.epoch
 	try {
-		await runPreflight(st, recipient, epoch, dispatch, true)
+		await runPreflight(st, recipient, epoch, ownScreen(dispatch, signal), true, signal)
 	} catch (err) {
 		if (signal.aborted) return
 		// The preflight and the warm-up only read and simulate: an uncoded failure still sent nothing.
@@ -732,7 +748,9 @@ async function standing(st: State, shown: BridgeRecordView, stale: () => boolean
 
 async function prepareAndProve(st: State, a: Attempt, dispatch: Dispatch, signal: AbortSignal): Promise<Proved> {
 	const { deps } = st
-	if (!fresh(st, a)) await runPreflight(st, a.recipient, a.epoch, dispatch, false)
+	// A stopped run must not preflight: that clears the binding a newer run may have set.
+	assertLive(st, a, signal)
+	if (!fresh(st, a)) await runPreflight(st, a.recipient, a.epoch, dispatch, false, signal)
 	assertLive(st, a, signal)
 	dispatch({ type: "proving" })
 	await deps.frame()
@@ -1025,7 +1043,7 @@ async function proveAll(st: State, attempts: readonly Attempt[], emit: Dispatch,
 	const first = attempts[0] as Attempt
 	// A stopped run must not preflight: that replaces the binding and asks the wallet to simulate.
 	assertLive(st, first, signal)
-	if (!fresh(st, first)) await runPreflight(st, first.recipient, first.epoch, emit, false)
+	if (!fresh(st, first)) await runPreflight(st, first.recipient, first.epoch, emit, false, signal)
 	assertLive(st, first, signal)
 	emit({ type: "proving" })
 	const proofs: Proved[] = []
@@ -1040,8 +1058,8 @@ async function proveAll(st: State, attempts: readonly Attempt[], emit: Dispatch,
 	// Called directly: the reducer drops a preflight's events while proving.
 	if (!fresh(st, first)) {
 		const at = await preflightAt(st, first.recipient, first.epoch)
-		st.binding = { recipient: first.recipient, epoch: first.epoch, at, consumed: false }
 		assertLive(st, first, signal)
+		st.binding = { recipient: first.recipient, epoch: first.epoch, at, consumed: false }
 	}
 	return proofs
 }

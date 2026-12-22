@@ -221,6 +221,35 @@ describe("a bridge of several notes", () => {
 		expect(p.picks().map((x) => x.state)).toEqual(["bridged", "bridged", "bridged"])
 	})
 
+	// Fails if a batch run stopped during its renewed preflight still writes that binding over a newer check's.
+	test("a batch run stopped during its renewed preflight leaves the newer check's binding", async () => {
+		const p = await page()
+		await p.driver.preflight(ACCOUNTS.aztec, p.dispatch, p.signal)
+		p.control.advance(42)
+		const proofs = slowProofs(p, 3)
+		const answer = p.session.preflight.bind(p.session)
+		let renewing = false
+		let renewed = () => {}
+		const preflight = vi.spyOn(p.session, "preflight").mockImplementationOnce((r, e) => {
+			renewing = true
+			return new Promise<void>((done) => (renewed = () => void answer(r, e).then(done)))
+		})
+		const stop = new AbortController()
+		const run = p.driver.submitBatch({ amount: 200n * USDC, recipient: ACCOUNTS.aztec }, p.dispatch, stop.signal)
+		await vi.waitFor(() => expect(renewing).toBe(true))
+		stop.abort()
+		p.control.advance(1)
+		await p.driver.preflight(ACCOUNTS.aztec, p.dispatch, p.signal)
+		renewed()
+		await run
+		proofs.mockRestore()
+		// The newer check, a block younger, still binds a run at its end: the renewal's would not.
+		p.control.advance(45)
+		preflight.mockClear()
+		await p.bridge(200n * USDC)
+		expect([preflight.mock.calls.length, p.picks().map((x) => x.state)]).toEqual([0, ["bridged", "bridged", "bridged"]])
+	})
+
 	test("a hashless attempt read back after a reload keeps its note out of the figure and the selection", async () => {
 		const store = memoryStore()
 		const first = await page(store)

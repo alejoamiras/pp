@@ -1577,7 +1577,8 @@ describe("stops and blocks", () => {
 		const amount = () => screen.getByLabelText(/Amount to bridge/)
 		type Step = ((app: App, lock: () => void) => unknown) | undefined
 		// A missing or invalid amount is the button's own prompt; every other block is a reason under it.
-		const rows: [branch: string, arm: ((app: App) => void) | undefined, after: Step, button: string, text: string][] = [
+		// `busy`: a wait, said beside the page's busy mark and tied to the closed button.
+		const rows: [branch: string, arm: ((app: App) => void) | undefined, after: Step, button: string, text: string, busy?: true][] = [
 			["a wallet that shares no account", undefined, (_, lock) => act(lock), "Bridge to Aztec", messageOf("NO_SENDER")],
 			["no amount", undefined, (app) => app.user.clear(amount()), "Enter an amount", "Enter an amount"],
 			[
@@ -1596,9 +1597,18 @@ describe("stops and blocks", () => {
 				undefined,
 				"Bridge to Aztec",
 				"Checking the recipient…",
+				true,
+			],
+			[
+				"the proving files loading",
+				(app) => app.control.hangNext("warmUp"),
+				undefined,
+				"Bridge to Aztec",
+				"Loading the proving files; the first time this can take a minute or two…",
+				true,
 			],
 		]
-		test.each(rows)("keeps Bridge closed with %s", async (_branch, arm, after, button, text) => {
+		test.each(rows)("keeps Bridge closed with %s", async (_branch, arm, after, button, text, busy) => {
 			// A locked wallet tells the page it shares no account.
 			const listeners: ((a: Address[]) => void)[] = []
 			const lockable = (s: DataSource): DataSource => ({
@@ -1617,7 +1627,11 @@ describe("stops and blocks", () => {
 			})
 			const form = within(screen.getByTestId("bridge-form"))
 			await waitFor(() => expect(form.getByRole<HTMLButtonElement>("button", { name: button }).disabled).toBe(true))
-			form.getByText(text)
+			const reason = await form.findByText(text)
+			if (busy) {
+				expect(form.getByRole("button", { name: button }).getAttribute("aria-describedby")).toBe(reason.id)
+				expect(reason.closest('[role="status"]')?.querySelector(".animate-spin")).toBeInstanceOf(Element)
+			}
 		})
 	})
 

@@ -407,6 +407,23 @@ test("Open returns to a single screen only while it shows the listed bridge aliv
 	})
 })
 
+test("a preflight starts at the recipient check, even after one that reached the proving files", () => {
+	const loading = run({ type: "preflight" }, { type: "warming" })
+	expect([loading.phase, loading.warming]).toEqual(["preflight", true])
+	const again = bridgeReducer(bridgeReducer(loading, { type: "invalidate" }), { type: "preflight" })
+	expect([again.phase, again.warming]).toEqual(["preflight", false])
+	const ends: BridgeEvent[] = [
+		{ type: "preflighted", binding },
+		{ type: "invalidate" },
+		{ type: "failed", failure: { code: "NOT_SENT", during: "preparing", offer: offerFor("NOT_SENT", "preparing") } },
+	]
+	expect(ends.map((e) => bridgeReducer(loading, e)).map((m) => [m.phase, m.warming])).toEqual([
+		["ready", false],
+		["idle", false],
+		["failed", false],
+	])
+})
+
 /**
  * Every event against every single-screen state: the states each one moves, with why it leaves the rest as they are.
  * Fails if an event lands where it must not (a second Submit, a claim beside one out), or is dropped where the screen
@@ -445,6 +462,7 @@ describe("the single screen's events, in every state", () => {
 			moves: ["idle", "ready", "starting", ...RETRIES],
 			rest: "a check only before a send, or from a stop that may send again",
 		},
+		warming: { event: { type: "warming" }, moves: ["preflight"], rest: "only the check under way loads the proving files" },
 		preflighted: { event: { type: "preflighted", binding }, moves: ["preflight"], rest: "only the check under way takes its answer" },
 		invalidate: { event: { type: "invalidate" }, moves: ["idle", "preflight", "ready"], rest: "a binding drops only before Submit" },
 		refused: { event: { type: "refused", code: "TX_BUSY" }, moves: ALL, rest: "a notice, in every state" },
