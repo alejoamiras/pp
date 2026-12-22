@@ -39,6 +39,7 @@ import { latestAspRecord, recordFit } from "./asp"
 import type { CanaryContext } from "./context"
 import type { Burn } from "./exits"
 import { type Holder, landed, sendProven } from "./l2"
+import { capped } from "./deadline"
 import { rereadUntil } from "./poll"
 
 /** A protected note the holder holds, as the request of the transaction that created it lists it. */
@@ -151,7 +152,7 @@ type Screening = { record: SignedAspLists; payload: ExecutionPayload; sim: Simul
  * @throws CanaryError `ASP_RECORD_TIMEOUT` when none fits within the budget; `LABEL_NOT_LISTED`
  */
 async function screening(c: S1Context, h: Holder, label: bigint, seed: Fr): Promise<Screening> {
-	const end = Date.now() + RECORD_BUDGET_MS
+	const end = Date.now() + capped(c.until, RECORD_BUDGET_MS)
 	const attempt = async (): Promise<Screening | undefined> => {
 		const record = await latestAspRecord(c.botUrl)
 		if (!record) return undefined

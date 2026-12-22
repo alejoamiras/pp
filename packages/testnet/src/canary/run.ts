@@ -36,6 +36,7 @@ import type { CanaryContext } from "./context"
 import { errorName } from "../errors"
 import { remainderProblem } from "./remainder"
 import type { Holder } from "./l2"
+import { capped, gateBurns } from "./deadline"
 import { claimWithS1, ragequitWithS1, screenedExitWithS1 } from "./s1-steps"
 import { burnTickets, epochThenSettle } from "./settle"
 
@@ -140,7 +141,7 @@ async function freshHolder(c: CanaryContext): Promise<Holder> {
 function trackFinality(c: CanaryContext, block: bigint, blockTime: bigint): () => void {
 	const stop = new AbortController()
 	void (async () => {
-		const end = Date.now() + FINALITY_BUDGET_MS
+		const end = Date.now() + capped(c.until, FINALITY_BUDGET_MS)
 		while (!stop.signal.aborted && Date.now() < end) {
 			const finalized = await c.l1.getBlock({ blockTag: "finalized" })
 			if (finalized.number >= block) return c.report.wait("bridgeFinality", Date.now() - Number(blockTime) * 1000)
@@ -180,7 +181,7 @@ async function bridge(c: CanaryContext, h: Holder, s: BridgeSession, note: { com
 
 async function claimable(c: CanaryContext, r: BridgeReceipt): Promise<void> {
 	const t0 = performance.now()
-	await c.client.waitClaimable(r, { signal: AbortSignal.timeout(CLAIMABLE_BUDGET_MS) })
+	await c.client.waitClaimable(r, { signal: AbortSignal.timeout(capped(c.until, CLAIMABLE_BUDGET_MS)) })
 	c.report.wait("claimable", performance.now() - t0)
 }
 
@@ -222,7 +223,10 @@ export async function runCanary(c: CanaryContext): Promise<void> {
 				"CLAIM_OUTPUTS",
 				`the claim lists ${claimed.note.value}, the bridge carried ${bridged.receipt.amount}`,
 			)
+		// Both burns are gated before the first: the change a screened exit leaves is reachable only through this process.
+		gateBurns(c.until, 2)
 		const change = await c.report.step("screenedExit", () => screenedExitWithS1(c, h, claimed))
+		gateBurns(c.until, 1)
 		await c.report.step("ragequit", () => ragequitWithS1(c, h, change))
 		await exitAll(c, h, bridged.receipt.amount)
 	} finally {

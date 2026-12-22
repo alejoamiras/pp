@@ -38,8 +38,10 @@ export type ExitContext = {
 	burns: Burn[]
 	/** Lower-case L2 hashes of the burns settled. */
 	settled: Set<string>
-	/** The one budget every burn's epoch proof shares. */
+	/** The one budget every burn's epoch proof shares, unless `until` is set. */
 	epochProofBudgetMs: number
+	/** `--until`, in ms since the epoch: every wait is capped by it, and the epoch-proof wait runs up to it (`deadline.ts`). */
+	until?: number
 	log(line: string): void
 }
 

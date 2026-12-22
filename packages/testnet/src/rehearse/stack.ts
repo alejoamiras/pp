@@ -384,7 +384,9 @@ async function fundSponsor(s: Scratch, l2Secret: Hex, previous: string[]): Promi
  * with the rest, so its summary is logged here and returned.
  */
 async function canary(s: Scratch, post: Event, signer: StandIn): Promise<CanarySummary> {
-	const args = [s.file, ...signerFlag(signer), "--min-sequence", String(post.sequence), "--post", String(post.txHash)]
+	// `--until` two hours out: the wiring of a host's deadline runs, and no wait or burn here comes near it.
+	const until = String(Math.floor(Date.now() / 1000) + 2 * 60 * 60)
+	const args = [s.file, ...signerFlag(signer), "--until", until, "--min-sequence", String(post.sequence), "--post", String(post.txHash)]
 	const run = await canaryToEnd(s, args)
 	const expected = { burns: burnsOf(run.report), total: burnsTotal(run.report), s1Signer: signer.address, cosigner: signer.address }
 	expectAll("the canary", settleChecks(run, expected), run.report)

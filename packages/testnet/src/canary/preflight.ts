@@ -16,7 +16,8 @@ import { aspTrustOf, latestAspRecord } from "./asp"
 import type { Full } from "./context"
 import type { SettleTarget } from "./cosign-checks"
 import { framedSigner } from "./framed"
-import { type CheckedSigner, checkedSigner, pinnedManifest } from "./signer"
+import { capped } from "./deadline"
+import { type CheckedSigner, checkedSigner, pinnedManifest, REGISTRATION_BUDGET_MS } from "./signer"
 
 type Checked = { d: Full; l1: PublicClient; node: AztecNode }
 
@@ -32,15 +33,22 @@ export type Cosigning = {
  * each settle is checked against. Records the signer, the registry and the pin's PCR0 hash in the report.
  * @throws GuardError `enclave`, also when no enclave answers on `port`
  */
-export async function cosigning(g: Checked, mode: Mode, port: number, r: CanaryReport, log: (l: string) => void): Promise<Cosigning> {
+export async function cosigning(
+	g: Checked,
+	mode: Mode,
+	port: number,
+	r: CanaryReport,
+	log: (l: string) => void,
+	until?: number,
+): Promise<Cosigning> {
 	const manifest = await pinnedManifest(mode, g.l1, g.d, toStackManifest(g.d))
 	const transport = framedSigner(port)
-	const signer = await checkedSigner({ transport, manifest, l1: g.l1, node: g.node, live: mode.kind !== "rehearse", log }).catch(
-		(e: unknown) => {
-			if (e instanceof SignerUnreachable) throw new GuardError("enclave", `no enclave answers on 127.0.0.1:${port}`)
-			throw e
-		},
-	)
+	const live = mode.kind !== "rehearse"
+	const budgetMs = capped(until, REGISTRATION_BUDGET_MS)
+	const signer = await checkedSigner({ transport, manifest, l1: g.l1, node: g.node, live, log, budgetMs }).catch((e: unknown) => {
+		if (e instanceof SignerUnreachable) throw new GuardError("enclave", `no enclave answers on 127.0.0.1:${port}`)
+		throw e
+	})
 	r.set("signer", signer.address)
 	r.set("teeRegistry", signer.pin.teeRegistry)
 	r.set("pcr0Hash", signer.pin.pcr0Hash)

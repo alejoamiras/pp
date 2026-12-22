@@ -8,6 +8,7 @@ import { report } from "../cli/common"
 import { CanaryError } from "../report"
 import type { ExitContext } from "./context"
 import { checkAfterSettle, refusesSecondPayment } from "./cosign-checks"
+import { epochProofDeadline } from "./deadline"
 import { EPOCH_PROOF_POLL_MS, exitIo, settleEach, ticketsOf, waitEpochProof } from "./exits"
 
 /** Ticket reads after the burns before a burn without its ticket counts as a failure; the node indexes logs after the receipt. */
@@ -51,7 +52,8 @@ export const ownerBalance = (c: Pick<ExitContext, "l1" | "d" | "payee">) =>
 
 /**
  * Names the burns `tickets` cover and the enclave key each one's S1 recovers, then waits for an Outbox root to cover
- * every ticket at L1's finalized block, within one shared budget, then settles each with the enclave's co-signature.
+ * every ticket at L1's finalized block, within one shared budget or up to `--until` less the settles' reserve, then
+ * settles each with the enclave's co-signature.
  * Each settle's checks (`checkingSender` before the send, `checkAfterSettle` after it) must all have run; each settled
  * burn enters the report, with what they saw, as it settles. At least one settle's replay must be refused as a second
  * payment, not only stopped by the paid-out reserve.
@@ -64,7 +66,7 @@ export async function epochThenSettle(c: ExitContext, tickets: readonly ExitTick
 	for (const t of tickets) s1Signers.set(t.l2TxHash.toLowerCase(), await s1SignerOf(c, t))
 	await c.report.step("epochProof", async () => {
 		const t0 = performance.now()
-		const deadline = Date.now() + c.epochProofBudgetMs
+		const deadline = epochProofDeadline(c.until, c.epochProofBudgetMs)
 		const io = exitIo(c.node, c.client)
 		for (const t of tickets) await waitEpochProof(io, t, { deadline, pollMs: EPOCH_PROOF_POLL_MS, log: c.log })
 		c.report.wait("epochProof", performance.now() - t0)

@@ -672,6 +672,22 @@ describe("canary", () => {
 	const RUN = ["--min-sequence", "1", "--post", word(24)]
 	const beforeKeyRead = (r: Run) => [r.code, r.out.includes("(after the key read)"), seen.filter((m) => m.startsWith("eth_send"))]
 
+	it("refuses --until with too little time left, or not a unix second, before it loads the file", async () => {
+		const home = scratchHome()
+		seen.length = 0
+		const full = pool1File(home, { stack: true, bridge: true })
+		const soon = String(Math.floor(Date.now() / 1000) + 60)
+		const runs = await Promise.all(
+			[soon, "tomorrow"].map((until) =>
+				cli("canary", [full.file, "--signer", "127.0.0.1:9", ...RUN, "--until", until, ...full.mode], home),
+			),
+		)
+		expect(runs.map((r) => [r.code, r.out.match(/refused: (until|argv): (\S+ \S+)/)?.slice(1), seen.length])).toEqual([
+			[2, ["until", "--until leaves"], 0],
+			[2, ["argv", "--until takes"], 0],
+		])
+	}, 60_000)
+
 	it("refuses a run without --signer before it loads the file", async () => {
 		const home = scratchHome()
 		seen.length = 0

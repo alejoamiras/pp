@@ -146,7 +146,7 @@ export const refusesSecondPayment = (replay: unknown): boolean => SECOND_PAYMENT
 
 /** The report's note on a replay that the paid-out reserve stopped before the Outbox could refuse it. */
 export const NOTHING_LEFT =
-	"nothing left to pay; the double payment itself is shown by the first settle's replay and by the L1 suite's settle-twice cases"
+	"nothing left to pay; the double payment itself is shown by the first settle's replay, by the stack suite's TP4 and by the L1 suite's test_eachTicketPaysOnce and test_settle_exitIdPaysOnceAtAnyLeaf"
 
 /**
  * The checks after `seen`'s settle of `ticket` mined in `receipt`: its `ExitSettled` and the asset's transfer pay the

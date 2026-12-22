@@ -26,7 +26,21 @@ vi.mock("./cosign-checks", async (actual) => ({
 	checkAfterSettle: async () => ({ replay: replays.shift() ?? "ExitAlreadyPaid" }),
 }))
 
+/** Each epoch-proof wait's deadline, in order. */
+const deadlines = vi.hoisted(() => [] as number[])
+vi.mock("./exits", async (actual) => {
+	const real = await actual<typeof import("./exits")>()
+	return {
+		...real,
+		waitEpochProof: (io: unknown, t: unknown, o: { deadline: number }) => {
+			deadlines.push(o.deadline)
+			return real.waitEpochProof(io as never, t as never, o as never)
+		},
+	}
+})
+
 const { settleListed } = await import("./settle")
+const { SETTLE_RESERVE_MS } = await import("./deadline")
 
 const h = (n: number): Hex => `0x${n.toString(16).padStart(64, "0")}`
 const PAYEE: Address = `0x${"77".repeat(20)}`
@@ -87,7 +101,7 @@ function chain(credit = (t: ExitTicket) => t.amount) {
 		sends: () => sends,
 		order,
 		/** One `--settle` of `listed`, as the CLI builds it; resolves to its error class, or PASS. */
-		settle: async (listed: Hex[]): Promise<{ outcome: string; settled: Set<string>; message?: string }> => {
+		settle: async (listed: Hex[], until?: number): Promise<{ outcome: string; settled: Set<string>; message?: string }> => {
 			seen = new Map()
 			const c = {
 				d: { bridge: { portal: PORTAL, token: h(9) }, pool: { asset: `0x${"ab".repeat(20)}` } },
@@ -104,6 +118,7 @@ function chain(credit = (t: ExitTicket) => t.amount) {
 				burns: listed.map((txHash) => ({ txHash })),
 				settled: new Set<string>(),
 				epochProofBudgetMs: 60_000,
+				until,
 				log: () => {},
 			} as unknown as ExitContext
 			const failure = await settleListed(c).then(
@@ -162,6 +177,16 @@ describe("canary --settle", () => {
 			2,
 			"COSIGN_CHECK: no settle's replay met the Outbox's or the portal's refusal of a second payment",
 		])
+	})
+
+	it("waits for the epoch proof up to --until less the settles' reserve, past its own budget", async () => {
+		printed()
+		const ch = chain()
+		ch.tickets.push(exitTicket(1))
+		deadlines.length = 0
+		const until = Date.now() + 3 * 60 * 60_000
+		expect((await ch.settle([h(1)], until)).outcome).toBe("PASS")
+		expect(deadlines).toEqual([until - SETTLE_RESERVE_MS])
 	})
 
 	it("fails BALANCE_DELTA when the owner's balance moved by other than what the settles paid", async () => {
