@@ -3,8 +3,8 @@
  * in for the note list: senders cannot encrypt to the owner, or its spends have no keystore leaf.
  * Notes this client already found under its own viewing key still count in the total above it.
  */
-import { useIsMutating, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
-import { type ReactNode, useCallback } from "react"
+import { onlineManager, useIsMutating, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
+import { type ReactNode, useCallback, useSyncExternalStore } from "react"
 import { isAddressEqual } from "viem"
 import { useApp, usePageMessage } from "../../app/context"
 import { useLive } from "../../app/live"
@@ -376,6 +376,10 @@ function stopView(f: Stop | undefined, busy: boolean, read: { eth: boolean; step
 	return { quiet, shown, later, checks }
 }
 
+/** Why Register waits for a read of the step: `offline`, that read is paused with the browser offline. */
+const readBlock = (readFailed: UiCode | null, rereading: boolean, offline: boolean): string | undefined =>
+	readFailed ? READ_FIRST : rereading ? (offline ? REREAD_OFFLINE : REREADING) : undefined
+
 function RegisterStep({
 	session,
 	next,
@@ -392,15 +396,15 @@ function RegisterStep({
 	onCheck(): void
 }) {
 	const { register, busy, failed, rereading } = useRegisterRun(session, read)
+	// A read also pauses its retry while the tab is hidden, online: only the online flag says offline.
+	const online = useSyncExternalStore(onlineManager.subscribe.bind(onlineManager), () => onlineManager.isOnline())
 	// The no-ETH refusal is the latest run's, whether its stop stands alone or beside an earlier one.
 	const own = failed?.later ?? failed
 	const refusedAt = own?.code === "REGISTER_NO_ETH" ? own.at : undefined
 	// After a refusal for no ETH, only a read from its block on speaks for the balance; an older one may predate it.
 	const eth = useEthBalance(session, refusedAt)
 	// No send rests on a step that a later read failed, or has yet, to confirm.
-	const block =
-		useRegisterBlock(session, busy, eth.wei) ??
-		(readFailed ? READ_FIRST : rereading ? (paused ? REREAD_OFFLINE : REREADING) : undefined)
+	const block = useRegisterBlock(session, busy, eth.wei) ?? readBlock(readFailed, rereading, paused && !online)
 	const unconfirmed = readFailed !== null || rereading
 	const answered = { eth: refusedAt !== undefined && eth.read, step: !rereading }
 	const { quiet, shown, later, checks } = stopView(failed, busy, answered, readFailed)

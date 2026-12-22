@@ -1159,6 +1159,23 @@ describe("the pool registration step", () => {
 		expect(screen.queryByText("Notes by label")).toBeNull()
 	})
 
+	// Fails if the offline sentence follows the paused read alone: a retry also pauses while the tab is hidden, online.
+	test("a read after a run paused while online keeps the reading reason", async () => {
+		const { user, script } = scriptedReads()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		const fail = () => Promise.reject(new BridgeFailure("RPC_FAILED"))
+		// The run's read, then the read after it, which waits a second before its retry.
+		script.push(fail, fail)
+		await user.click(registerButton())
+		await screen.findByTestId("register-failed")
+		act(() => focusManager.setFocused(false))
+		onTestFinished(() => void focusManager.setFocused(undefined))
+		await act(() => new Promise((r) => setTimeout(r, 1_500)))
+		expect(step().queryByText("You are offline. The page reads your registration again once you are back online.")).toBeNull()
+		step().getByText("Reading your registration again first.")
+	})
+
 	// Fails if the step says the wallet has the registration while the run still reads, before any wallet is asked.
 	test("a run whose first read is out says it is under way, and no wallet is asked yet", async () => {
 		const { user, script, net } = scriptedReads()
