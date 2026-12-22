@@ -161,14 +161,21 @@ test("sends part of a bridged label to the other account under the ASP's signed 
 
 	// The refused dialog keeps its form, so the user's retry is a second Send from it, under the bot's live record.
 	// The bot signs a root before its post lands, and the page refuses one the registry does not hold yet.
+	let live = ""
 	const ready = async () => {
 		const text = await latestRecord(s)
-		return holds(text, note.label) && (await posted(s, text))
+		if (!holds(text, note.label) || !(await posted(s, text))) return false
+		live = text
+		return true
 	}
 	await expect.poll(ready, { timeout: WAIT.listed, intervals: [5_000] }).toBe(true)
 	step("record holds the label, and its root is posted")
+	// The page reads the record again at Send, and the bot may sign a new root in between: the record served is the one
+	// the poll saw posted, which the registry still proves once a newer root lands, as its prior.
+	const unrouteLive = await serveRecord(page, s, live)
 	await dialog.getByRole("button", { name: "Send", exact: true }).click()
 	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })
+	await unrouteLive()
 	step("screened send sent")
 	expect(await asked(), "the wallet built, approved and sent the transfer once").toEqual({
 		seals: claimedOnly.seals + 1,
