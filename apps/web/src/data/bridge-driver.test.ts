@@ -1661,7 +1661,7 @@ describe("the bridge driver", () => {
 		h.session.records = async () => [earlier]
 		await h.check(RECIPIENT, shown)
 		const f = h.machine().failure
-		expect([f?.code, f?.during, f?.offer]).toEqual(["RPC_INCONSISTENT", "mined", "check"])
+		expect([f?.code, f?.during, f?.offer, f?.afterSend]).toEqual(["CLAIMABLE_UNREAD", "mined", "check", true])
 	})
 
 	// Fails if a verified bridge's stop, on a record read submitted and not yet mined, says it was mined: its caption
@@ -1712,7 +1712,8 @@ describe("the bridge driver", () => {
 	})
 
 	// Fails if a failed journal read counts as an empty journal while recover lists the bridge: the journal's reading of
-	// its claim outranks a recover listing, which can lag behind the claim, so the stop stays and names the failed read.
+	// its claim outranks a recover listing, which can lag behind the claim, so the stop stays, as the wait's own for a
+	// failed read.
 	test("Check again keeps a verified bridge's stop when its journal read fails and recover lists it", async () => {
 		const h = harness()
 		h.session.waitClaimable = async () => {
@@ -1725,7 +1726,7 @@ describe("the bridge driver", () => {
 		h.session.recover = async () => [{ ...shown, step: "mined" as const }]
 		await h.checkShown(shown)
 		const f = h.machine().failure
-		expect([h.machine().phase, f?.code, f?.offer]).toEqual(["failed", "RPC_INCONSISTENT", "check"])
+		expect([h.machine().phase, f?.code, f?.offer]).toEqual(["failed", "CLAIMABLE_UNREAD", "check"])
 	})
 
 	// Fails if a failed recover read hides the journal's reading of the bridge's own claim.
