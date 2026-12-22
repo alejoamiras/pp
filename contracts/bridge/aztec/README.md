@@ -30,8 +30,9 @@ generated `src/vectors_v1.nr` against them.
 
 Each hub, token and ASP registry constructor sets its instance's class-update delay to about ten years
 (`asp_registry::update_lock`). Only an instance can schedule its own class update, and none of these
-contracts has a call that does: `scripts/check-no-class-update.sh` refuses any source but `update_lock`'s
-`set_update_delay` call that names the protocol's instance registry. The generation deploy and the
+contracts has a call that does: `scripts/check-no-class-update.sh` refuses any source that names the
+protocol's instance registry, except `update_lock`'s `set_update_delay` call and the three lock tests'
+read of the delay. The generation deploy and the
 guardian's open check refuse a hub, or a non-zero ASP registry, without the lock or with an update
 scheduled (`@pp/bridge-core`'s `classLockFault`); the deploy also refuses a registry of any class but the
 committed one.

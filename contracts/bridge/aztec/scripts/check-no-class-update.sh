@@ -10,8 +10,9 @@
 # A lexical tripwire beside the TXE lock tests, which read only the delay. Each `.nr` file is cleaned by
 # noir-clean.sh (comments removed, nested ones included; string literals hex-encoded), then whitespace
 # is normalized. Test files count too: Noir compiles a crate's `mod test` with the contract. Only a
-# crate's `target/` and `node_modules/` are skipped. A symbolic link anywhere, a source list that is
-# empty or could not be read whole, or an allowed text missing, repeated or in a file not scanned fails.
+# crate's own `target/` and `node_modules/` directories are skipped; a link by either name is not. A
+# symbolic link anywhere else, a source list that is empty or could not be read whole, a source that
+# could not be read, or an allowed text missing, repeated or in a file not scanned fails.
 # `--self-test` replays crafted trees, each of which must fail with its own reason, or pass.
 #
 # Usage: check-no-class-update.sh [--self-test | <bridge aztec dir>]
@@ -34,25 +35,34 @@ ALLOWED_FILE=asp_registry/src/update_lock.nr
 
 # Prints one `CLASS-UPDATE:` line per violation under <dir>; returns 1 if there is any.
 scan() {
-	local dir=$1 list links f files=() entry allowed=""
+	local dir=$1 links listed f files=() entry allowed=""
 	[ -d "$dir" ] || { echo "CLASS-UPDATE: $dir is not a directory" >&2; return 1; }
 	# `find` does not descend into a linked directory, while nargo follows it. `-regex`, since `-path`'s
-	# `*` also matches a `/`: only a crate's own target/ and node_modules/ are skipped.
-	links=$(cd "$dir" && find . -regextype posix-extended -regex '\./[^/]+/(target|node_modules)' -prune -o -type l -print) ||
+	# `*` also matches a `/`; `-type d`, so a link named target/ or node_modules/ is still found.
+	local skip=(-type d -regextype posix-extended -regex '\./[^/]+/(target|node_modules)' -prune -o)
+	links=$(cd "$dir" && find . "${skip[@]}" -type l -print) ||
 		{ echo "CLASS-UPDATE: could not list every file under $dir" >&2; return 1; }
 	[ -z "$links" ] || { echo "CLASS-UPDATE: symbolic link: ${links//$'\n'/, }" >&2; return 1; }
-	# A command substitution, so a directory `find` cannot read fails the scan instead of shortening it.
-	list=$(set -o pipefail; cd "$dir" && find . -regextype posix-extended -regex '\./[^/]+/(target|node_modules)' -prune -o \
-		-name '*.nr' -type f -print | sed 's|^\./||' | LC_ALL=C sort) ||
-		{ echo "CLASS-UPDATE: could not list every Noir source under $dir" >&2; return 1; }
-	[ -z "$list" ] || mapfile -t files <<<"$list"
+	# NUL-separated through a file, so `find`'s own status is checked and no name is split: a directory
+	# it cannot read fails the scan instead of shortening the list.
+	listed=$(mktemp)
+	if ! (cd "$dir" && find . "${skip[@]}" -name '*.nr' -type f -print0) >"$listed"; then
+		rm -f "$listed"
+		echo "CLASS-UPDATE: could not list every Noir source under $dir" >&2
+		return 1
+	fi
+	mapfile -d '' -t files < <(LC_ALL=C sort -z "$listed")
+	rm -f "$listed"
+	files=("${files[@]#./}")
 	[ ${#files[@]} -gt 0 ] || { echo "CLASS-UPDATE: no Noir source under $dir" >&2; return 1; }
 	for entry in "${ALLOWED[@]}"; do
 		allowed+="${entry%%|*}"$'\t'"$(printf '%s' "${entry#*|}" | clean)"$'\n'
 	done
+	# `scan` runs where errexit is off (`if`, `&&`), so a source `clean` cannot read must end the loop
+	# itself; pipefail then fails the pipeline.
 	for f in "${files[@]}"; do
 		printf '%s\0' "$f"
-		clean <"$dir/$f"
+		clean <"$dir/$f" || { echo "CLASS-UPDATE: could not read $f" >&2; exit 1; }
 		printf '\0'
 	done | ALLOWED_TEXTS="$allowed" ALLOWED_FILE="$ALLOWED_FILE" perl -0 -e '
 		use strict; use warnings;
@@ -184,6 +194,10 @@ unconstrained fn again() { let _ = TestEnvironment::new().public_context_at(CONT
 		hub/src/real.txt 'contract Elsewhere {}' hub/src/linked.nr '->real.txt'
 	case_ linked_directory fail 'symbolic link: ./hub/src/more' \
 		hub/elsewhere/x.txt 'contract Elsewhere {}' hub/src/more '->../elsewhere'
+	case_ link_named_target fail 'symbolic link: ./hub/target' \
+		hub/elsewhere/x.nr 'contract Elsewhere {}' hub/target '->elsewhere'
+	case_ name_with_newline fail $'hub/src/a\nb.nr: names ContractInstanceRegistry' \
+		$'hub/src/a\nb.nr' 'use contract_instance_registry_interface::ContractInstanceRegistry;'
 	# A directory `find` cannot read must fail the scan, not shorten the list. Skipped as root, which reads it.
 	if [ "$(id -u)" != 0 ]; then
 		mkdir -p "$SELF_TEST_TMP/unreadable/hub/src"
@@ -197,6 +211,17 @@ unconstrained fn again() { let _ = TestEnvironment::new().public_context_at(CONT
 			echo "✔ self-test unreadable"
 		fi
 		chmod 755 "$SELF_TEST_TMP/unreadable/hub/src"
+		mkdir -p "$SELF_TEST_TMP/unreadable_file"
+		cp -r "$SELF_TEST_TMP/clean/." "$SELF_TEST_TMP/unreadable_file/"
+		printf '%s\n' "$call" >"$SELF_TEST_TMP/unreadable_file/hub/src/main.nr"
+		chmod 000 "$SELF_TEST_TMP/unreadable_file/hub/src/main.nr"
+		if out=$(scan "$SELF_TEST_TMP/unreadable_file" 2>&1) || ! grep -qF 'could not read hub/src/main.nr' <<<"$out"; then
+			echo "✖ self-test unreadable_file: $out" >&2
+			fails=1
+		else
+			echo "✔ self-test unreadable_file"
+		fi
+		chmod 644 "$SELF_TEST_TMP/unreadable_file/hub/src/main.nr"
 	fi
 	mkdir -p "$SELF_TEST_TMP/empty/hub/src"
 	printf 'not noir\n' >"$SELF_TEST_TMP/empty/hub/src/main.txt"
