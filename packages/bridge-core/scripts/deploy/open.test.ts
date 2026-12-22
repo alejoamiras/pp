@@ -698,11 +698,90 @@ describe("pauseEntries", () => {
 
 	it("takes as its own the last pause, whose receipt shows reads into its re-read, though earlier ones show first", async () => {
 		// Each pause mines and its four reads after the count passes miss it, so each counts taken. Sends 1 and 2 then
-		// show at once; send 3's receipt misses four reads more and fails one between them before it shows.
+		// show at once; send 3's receipt misses three reads more and fails one between them before it shows.
 		const { c, l1, guardian } = chainOf()
 		lagReceipts(c, l1, [5, 5, 9], [[], [], [7]])
 		const r = await pauseEntries(target(l1), guardian, FAST)
 		expect([r.nonce, r.hash, c.sent.map((t) => t.nonce)]).toEqual([7, c.sent[2]?.hash, [5, 6, 7]])
+	})
+
+	/** From the `from`th count read on, the counts read 5: a backend behind the one that counted the run's sends. */
+	function countsBackAt(c: Chain, from: number, then?: () => void) {
+		let reads = 0
+		c.tick = () => {
+			if (++reads < from) return
+			if (reads === from) then?.()
+			Object.assign(c, { latest: 5, pending: 5 })
+		}
+	}
+
+	it.each([
+		["among its resend's own reads", 6],
+		["only in the re-read before giving up", 9],
+	])("never ends paused on send 1's receipt, showing %s, once an open took nonce 6 after it", async (_, missUntil) => {
+		// Send 1 pauses at 5 in block 11, its receipt lagging past its reads; an open takes nonce 6 in block 12; the counts
+		// then fall back to 5. The finalized header and the head first read sit at block 11, below the open.
+		const { c, l1, guardian, mine } = chainOf({ finalized: 11n, latestLag: [1n] })
+		lagReceipts(c, l1, [missUntil])
+		c.onSend = (tx) => {
+			if (c.sent.length === 1) return mine(tx)
+			mine({ ...tx, hash: keccak256(tx.hash), paused: false })
+			c.takenBelow = 7
+		}
+		countsBackAt(c, 7)
+		const e = await pauseEntries(target(l1), guardian, FAST).catch((x: unknown) => x)
+		expect([e, c.paused]).toMatchObject([
+			{
+				code: "PAUSE_UNCONFIRMED",
+				nonce: 6,
+				hash: c.sent[1]?.hash,
+				reason: "another transaction took the last send's nonce, after 3 sends",
+			},
+			false,
+		])
+	})
+
+	it("never ends paused on send 1's receipt once an open queued behind send 2 reopened at 6, though the counts fall back to 5", async () => {
+		const { c, l1, guardian, mine } = chainOf({ finalized: 11n, latestLag: [1n] })
+		lagReceipts(c, l1, [6])
+		c.onSend = (tx) => {
+			mine(tx)
+			if (c.sent.length < 2) return
+			mine({ ...tx, nonce: 7, hash: keccak256(tx.hash), paused: false }, true)
+			c.takenBelow = 8
+		}
+		countsBackAt(c, 6)
+		const e = await pauseEntries(target(l1), guardian, FAST).catch((x: unknown) => x)
+		expect([e, c.paused]).toMatchObject([
+			{ code: "PAUSE_UNCONFIRMED", nonce: 6, reason: "entries reopened after the last pause, after 3 sends" },
+			false,
+		])
+	})
+
+	it("ends paused on send 2's bytes, never back at 5, when both pauses mined and the counts fall back to 5", async () => {
+		const { c, l1, guardian, mine } = chainOf()
+		lagReceipts(c, l1, [5, 5])
+		c.onSend = (tx) => {
+			mine(tx)
+			if (c.sent.length === 2) c.takenBelow = 7
+		}
+		countsBackAt(c, 7)
+		const r = await pauseEntries(target(l1), guardian, FAST)
+		expect([r.nonce, r.hash, c.sent.map((t) => t.nonce)]).toEqual([6, c.sent[1]?.hash, [5, 6]])
+	})
+
+	it("ends PAUSE_BLOCKED at 5, never paused, when a reorg frees nonces 5 and 6 and send 1 never mines again", async () => {
+		// Send 1 mines at 5, its receipt lagging past its reads; an open takes 6. A reorg then drops both blocks, and only a
+		// send at 5 mines again.
+		const { c, l1, guardian, mine } = chainOf()
+		lagReceipts(c, l1, [5])
+		c.onSend = (tx) => {
+			if (c.sent.length === 2) mine({ ...tx, hash: keccak256(tx.hash), paused: false })
+			else if (tx.nonce === 5) mine(tx)
+		}
+		countsBackAt(c, 7, () => Object.assign(c, { block: 10n, history: [], receipts: new Map(), paused: false }))
+		const e = await pauseEntries(target(l1), guardian, FAST).catch((x: unknown) => x)
+		expect([e, c.paused, c.sent.map((t) => t.nonce)]).toMatchObject([{ code: "PAUSE_BLOCKED", nonce: 5 }, false, [5, 6, 6]])
 	})
 
 	it("runs the caller's check before every signature, a resend's too, on the fields it would sign, and signs nothing it refuses", async () => {

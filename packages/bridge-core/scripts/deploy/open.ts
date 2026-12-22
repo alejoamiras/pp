@@ -592,8 +592,8 @@ async function sendPause(
 			await l1.getTransactionCount({ address, blockTag: "latest" }),
 			await l1.getTransactionCount({ address, blockTag: "pending" }),
 		)
-	// A nonce this run signed before, whatever came of it: those bytes again, never a second signature there. A reorg
-	// that freed it lets them land; counts that only lag see them refused, or find their own receipt again.
+	// The floor's nonce, when the counts name none higher, is the last send's: its bytes again, never a second signature
+	// there. A reorg that freed it lets them land; counts that only lag see them refused, or find their own receipt again.
 	const before = run.signed.get(chosen)
 	if (before) return broadcast(guardian, { hash: before.hash, nonce: before.nonce, serialized: before.serialized })
 	if (replace) {
@@ -619,7 +619,11 @@ async function sendPause(
 type Run = {
 	/** Each nonce the run signed, with its bytes. */
 	signed: Map<number, Sent>
-	/** The least nonce a send may take: one above a pause whose block the finalized history held before a reopen. */
+	/**
+	 * The least nonce a send may take: the last send's, or one above it once a finalized header held that pause's block
+	 * before a reopen. A send below would pause ahead of whatever took the higher nonce, so a reorg that frees it and a
+	 * lower one the chain never mines again ends the run PAUSE_BLOCKED at the lower, a gap a run at that nonce fills.
+	 */
 	floor: number
 }
 
@@ -850,13 +854,14 @@ async function confirmed(
  * Always writes `setEntriesPaused(true)` (idempotent on chain), at `o.nonce` if given, else at the
  * higher of the guardian's mined and pending nonce, so it mines after any open still in flight. Sends
  * again, at most {@link PAUSE_SENDS} sends in all, when another transaction takes its nonce or entries are open
- * again: at the counts' nonce, but above that of a pause whose block the finalized history held before entries
- * reopened. A nonce the run signed before gets those bytes again, whatever came of them, so it never signs twice at
- * one nonce; every signature carries fresh bytes (see {@link PAUSE_SALT_BYTES}), so a receipt found by a hash is that
- * signature's own. Done only when its receipt succeeded, a finalized header's history holds the receipt's block, and
- * entries are paused at that header and at a fresh head after it. Before giving up after a last send it counted taken,
- * it reads that send's receipt again, at most {@link LATE_RECEIPT_ROUNDS} times, since the backend serving receipts can
- * lag the one counting nonces; one that shows settles as any receipt does. Needs only L1; never runs {@link checkBeforeOpen}.
+ * again: at the counts' nonce, but never below the last send's, and above it when the finalized history held that
+ * pause's block before entries reopened. The last send's nonce named again gets its bytes again, whatever came of
+ * them, so the run never signs twice at one nonce and its last send holds the highest nonce it signed; every
+ * signature carries fresh bytes (see {@link PAUSE_SALT_BYTES}), so a receipt found by a hash is that signature's own.
+ * Done only when its receipt succeeded, a finalized header's history holds the receipt's block, and entries are
+ * paused at that header and at a fresh head after it. Before giving up after a last send it counted taken, it reads
+ * that send's receipt again, at most {@link LATE_RECEIPT_ROUNDS} times, since the backend serving receipts can lag the
+ * one counting nonces; one that shows settles as any receipt does. Needs only L1; never runs {@link checkBeforeOpen}.
  * No automatic fee replacement: the owner's manual branches are `o.nonce` and `o.replace`, which must name the
  * guardian's transaction at `o.nonce`.
  * @returns `wasPaused` is the read before sending, which an open still pending then does not show.
@@ -898,10 +903,10 @@ function cannotSend(e: unknown, last: Last | undefined): string {
 	return e instanceof PauseRefusedError ? `the next send was refused: ${e.message}` : `preparing the next send failed (${nameOf(e)})`
 }
 
-/** Notes a send that did not hold in `run`: a nonce spent for good raises its floor. */
+/** Notes a send that did not hold in `run`: no later send goes below its nonce, and none to it once it is spent for good. */
 function didNotHold(run: Run, sent: Sent, outcome: Last["outcome"]): Last {
-	// Its nonce is spent for good: a send back there would find its old receipt, and a stale head could read paused.
-	if (outcome === "superseded") run.floor = Math.max(run.floor, sent.nonce + 1)
+	// A superseded nonce is spent for good: a send back there would find its old receipt, and a stale head could read paused.
+	run.floor = Math.max(run.floor, outcome === "superseded" ? sent.nonce + 1 : sent.nonce)
 	return { ...sent, outcome }
 }
 
@@ -930,9 +935,10 @@ async function lateReceipt(l1: GuardianL1, sent: Sent, timing: ClientTiming): Pr
 }
 
 /**
- * Settles a run about to give up on `last`. Only a last send counted taken is read again: its receipt showing late means
- * this pause holds the run's highest nonce, as a receipt found in time does, and it goes through {@link confirmed}. An
- * earlier one's would not: a later nonce may have gone to another transaction, and a stale head could read it paused.
+ * Settles a run about to give up on `last`. Only a last send counted taken is read again: its nonce is the run's highest
+ * (see {@link Run.floor}), so its receipt showing late means this pause holds it, as a receipt found in time does, and
+ * it goes through {@link confirmed}. An earlier send's would not: a later nonce may have gone to another transaction,
+ * and a stale head could read it paused.
  * @throws PauseError `PAUSE_UNCONFIRMED` naming `last`, then `then`, and every hash the run signed; or what
  *   {@link confirmed} throws for its late receipt
  */

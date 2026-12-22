@@ -188,14 +188,14 @@ it("signs a new pause at the next nonce once the counts pass the one another tra
 	expect([signed, hashes.length, new Set(hashes).size, out]).toMatchObject([[5, 6], 2, 2, { nonce: 6, hash: hashes[1] }])
 })
 
-it("sends a nonce's own bytes again whenever the counts return to it, and names a hash that left", async () => {
+it("sends the last nonce's bytes again when the counts fall below it, since a pause below would precede what took it", async () => {
 	let reads = 0
 	// Each send reads two counts: 5, then 6, then 5 again.
 	const { hashes, signed, out } = await throughSendPath({ count: () => (++reads > 4 || reads < 3 ? 5 : 6), takes: () => false })
 	expect([signed, hashes, out]).toMatchObject([
 		[5, 6],
-		[hashes[0], hashes[1], hashes[0]],
-		{ code: "PAUSE_UNCONFIRMED", nonce: 5, hash: hashes[0] },
+		[hashes[0], hashes[1], hashes[1]],
+		{ code: "PAUSE_UNCONFIRMED", nonce: 6, hash: hashes[1] },
 	])
 })
 
