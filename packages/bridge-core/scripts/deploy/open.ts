@@ -567,11 +567,13 @@ async function sendPause(
 	nonce: number | undefined,
 	replace: PendingTx | undefined,
 	resend: boolean,
+	floor: number,
 ): Promise<Sent> {
 	const address = guardian.account.address
 	const chosen =
 		nonce ??
 		Math.max(
+			floor,
 			await l1.getTransactionCount({ address, blockTag: "latest" }),
 			await l1.getTransactionCount({ address, blockTag: "pending" }),
 		)
@@ -758,6 +760,23 @@ async function landing(
 	}
 }
 
+/** How long before a run's start a receipt's block may be mined and still be the run's own. */
+const OWN_BLOCK_SLACK_S = 120n
+
+/**
+ * Whether `receipt`'s block was mined over {@link OWN_BLOCK_SLACK_S} before `startedS`: then the receipt is an
+ * earlier pause's, whose bytes a lagging count rebuilt, never this run's. A pause an open was signed above is final,
+ * so at least about 12 minutes old. Assumes the chain's clock is not behind the host's.
+ */
+async function minedBefore(l1: GuardianL1, receipt: TransactionReceipt, sent: Sent, startedS: bigint): Promise<boolean> {
+	try {
+		const { timestamp } = await l1.getBlock({ blockHash: receipt.blockHash })
+		return timestamp + OWN_BLOCK_SLACK_S < startedS
+	} catch (e) {
+		throw unconfirmed(sent, "mined; reading its state failed", e)
+	}
+}
+
 /** {@link confirmFinal} after a broadcast: a failed read there is `PAUSE_UNCONFIRMED` naming the send, never a bare RPC error. */
 async function confirmed(
 	l1: GuardianL1,
@@ -787,7 +806,9 @@ async function confirmed(
  * Always writes `setEntriesPaused(true)` (idempotent on chain), at `o.nonce` if given, else at the
  * higher of the guardian's mined and pending nonce, so it mines after any open still in flight. Sends
  * again at a fresh nonce, at most {@link PAUSE_SENDS} sends in all, when another transaction takes its
- * nonce or entries are open again once its pause is final. Done only when its receipt succeeded, the
+ * nonce or entries are open again once its pause is final; a resend goes above the last send's nonce. A receipt
+ * mined over {@link OWN_BLOCK_SLACK_S} before the call began is an earlier pause's, rebuilt byte for byte from a
+ * lagging count, and counts as its nonce taken. Done only when its receipt succeeded, the
  * receipt's block is canonical under a finalized header with entries paused at its hash, and a fresh
  * head after that still has them paused. Needs only L1; never runs
  * {@link checkBeforeOpen}. No automatic fee replacement: the owner's manual branches are `o.nonce`
@@ -800,16 +821,19 @@ export async function pauseEntries(
 	guardian: GuardianWallet,
 	o: PauseOptions = {},
 ): Promise<PauseResult> {
+	const startedS = BigInt(Math.floor(Date.now() / 1000))
 	await assertGuardian(f.chainId, guardian, f.l1)
 	const timing = clientTiming(o.timing ?? LOCAL_TIMING)
 	const waits = o.waits ?? PAUSE_WAITS
 	const wasPaused = await pausedAt(f.l1, f.factory)
 	let nonce = o.nonce
+	// A resend goes above the last send's nonce, which a lagging count could otherwise pick again.
+	let floor = 0
 	let last: Last | undefined
 	for (let send = 0; send < PAUSE_SENDS; send++) {
 		if (send > 0) await sleep(timing.pollingIntervalMs)
 		// Only the first send replaces: a resend goes to a fresh nonce, where nothing of ours is pending.
-		const sent = await sendPause(f.l1, guardian, f.factory, o, nonce, send === 0 ? o.replace : undefined, send > 0).catch(
+		const sent = await sendPause(f.l1, guardian, f.factory, o, nonce, send === 0 ? o.replace : undefined, send > 0, floor).catch(
 			(e: unknown) => {
 				if (!last || e instanceof PauseError) throw e
 				// A refusal is the caller's own words, which name what to change; any other failure only its class.
@@ -822,10 +846,14 @@ export async function pauseEntries(
 			},
 		)
 		const landed = await landing(f.l1, guardian.account.address, sent, timing, waits)
-		const outcome = landed === "taken" ? landed : await confirmed(f.l1, f.factory, landed, sent, timing, waits)
+		const outcome =
+			landed === "taken" || (await minedBefore(f.l1, landed, sent, startedS))
+				? "taken"
+				: await confirmed(f.l1, f.factory, landed, sent, timing, waits)
 		if (outcome === "paused") return { hash: sent.hash, nonce: sent.nonce, wasPaused }
 		last = { ...sent, outcome }
 		nonce = undefined
+		floor = sent.nonce + 1
 	}
 	throw afterLast(last as Last, `after ${PAUSE_SENDS} sends`)
 }

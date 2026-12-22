@@ -103,7 +103,9 @@ resend's refusal ends PAUSE_UNCONFIRMED on the send before it), a pause whose ma
 replacement whose outbid needs more than four times the ceiling, and one whose gas at its max fee passes the guardian's
 confirmed balance (which does not count its other pending sends); each refusal names the numbers and the funding or the
 ceiling to rerun with, the one that signs at the market's price, and, under a base fee past the max fee, the least that
-lands while it holds. A pause that could still land goes out, though the base fee is past the ceiling.
+lands while it holds. A pause that could still land goes out, though the base fee is past the ceiling. A receipt
+mined over two minutes before `pause` started is an earlier pause's, never this run's: its nonce counts as taken, and
+each resend goes above the last send's nonce. The host's clock must not run that far ahead of the chain's.
 `open` signs at exactly the operational fees. Each keyed run logs every send's hash and
 nonce to `send-path.jsonl` in its run directory before its bytes leave, and each answer after; `seed`
 names that file when it fails after it may have sent. `pause`
@@ -335,7 +337,7 @@ up on a block explorer before running `pause` again: another run sends a new tra
 pinned endpoint, refuses one that is not the guardian's at that nonce, and outbids each of its fee fields
 by a quarter, paying at least four times the estimate.
 
-When `open` exits on a lagging read, or on the two endpoints disagreeing on the guardian's nonce, run it
+When `open` exits on a lagging read, or on two counts of the guardian's nonce disagreeing, run it
 again; when it exits on the guardian's transactions not being final yet, run it again once they are.
 
 `deploy-pool`, `asp`, `seed` and every rehearsal part but `pause` check pp-env's fetched checkout against

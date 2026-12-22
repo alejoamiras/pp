@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 const READ = "http://read.test"
 const SEND = "http://send.test"
 const FACTORY = "0x00000000000000000000000000000000000000fa"
-const BLOCK = { number: 11n, hash: `0x${"0b".repeat(32)}` as Hex }
+const BLOCK = { number: 11n, hash: `0x${"0b".repeat(32)}` as Hex, timestamp: BigInt(Math.floor(Date.now() / 1000)) }
 /** anvil's first well-known account. */
 const GUARDIAN = privateKeyToAccount("0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80")
 const FAST = { timing: { receiptTimeoutMs: 50, pollingIntervalMs: 1 }, waits: { stallMs: 20, finalityMs: 20 } }

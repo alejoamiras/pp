@@ -39,7 +39,7 @@ function endpoint(latest: number, pending: number[], base = 88_000n, final = lat
 		if (method === "eth_getTransactionCount") return toHex(count((params as string[])[1]))
 		const answers: Record<string, unknown> = {
 			eth_chainId: toHex(sepolia.id),
-			eth_getBlockByNumber: block(base, (params as string[])[0] as string),
+			eth_getBlockByNumber: block(base, String(params?.[0])),
 			eth_getBalance: toHex(10n ** 19n),
 			eth_estimateGas: toHex(60_000),
 			eth_maxPriorityFeePerGas: "0x2",
