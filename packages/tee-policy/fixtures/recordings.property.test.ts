@@ -129,8 +129,8 @@ const ACCEPTED: readonly Entry[] = [
 		kinds: ["screened", "ragequit"],
 		digest: "new",
 		why:
-			"the payee is the client's and its exit's message hash carries it; zero and the portal are refused, the zero payee " +
-			"by bridge-spec's encoding (payeeWord) before the policy signs, the portal in src/ragequit.test.ts and src/screened.test.ts",
+			"the payee is the client's and its exit's message hash carries it; src/exits.ts refuses zero and the portal as " +
+			"S1_EXIT_PAYEE before it encodes (src/ragequit.test.ts holds both, src/screened.test.ts the portal)",
 	},
 	{
 		field: /^core\.teeRegistry$/,
@@ -751,8 +751,8 @@ describe("the policy on its recordings", () => {
 						.constantFrom(...part)
 						.chain((leaf) => changeOf(slotOf(r.wire, leaf.path).value, leaf).map((value) => ({ r, leaf, value }))),
 				)
-			// A codec refusal passes a draw, so a full run must also hold draws the spend's own checks refuse; a replay of
-			// one draw (`FC_PATH`) need not.
+			// A codec refusal passes a draw, so a full run must also hold draws the spend's own checks refuse. A replay along
+			// a shrink path (`FC_PATH` with a `:`) need not; an index alone starts a full run there.
 			let reached = 0
 			await fc.assert(
 				fc.asyncProperty(arb, async ({ r, leaf, value }) => {
@@ -762,7 +762,7 @@ describe("the policy on its recordings", () => {
 				}),
 				spendRuns.fc,
 			)
-			if (!spendRuns.fc.path) expect(reached, "draws refused at the spend's own checks").toBeGreaterThan(0)
+			if (!spendRuns.fc.path?.includes(":")) expect(reached, "draws refused at the spend's own checks").toBeGreaterThan(0)
 		},
 		spendRuns.testTimeout,
 	)
