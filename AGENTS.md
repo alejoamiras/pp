@@ -210,7 +210,8 @@ when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no su
   config form the guard does not read fails it by name.
 - The guard does not follow a load built at run time: a spawn, `import(x)`, a computed `new URL`, a
   directory a path is joined onto. The guard pins how many sit in the files PR gates read, per
-  workspace, so a new one fails it until its target is gated and the count is updated.
+  workspace: a net change in a workspace's count fails it, so check each new load's target and its
+  gate before the count moves.
   A file reached only that way can still be missed by a pull request's gates, and by the push to
   `main` that merges it, which runs the same filters. The miss shows on the next run of that gate:
   a later pull request that starts it, a manual dispatch (which runs every gate), or, for a nightly

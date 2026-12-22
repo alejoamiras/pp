@@ -1,6 +1,6 @@
 import { type ExitCosignerFactory, parseStackManifest } from "@pp/bridge-core"
 import { type SignerTransport, SignerUnreachable } from "@pp/bridge-core/policy-signer"
-import { expect, test, vi } from "vitest"
+import { expect, onTestFinished, test, vi } from "vitest"
 import type { SealerSeams } from "./claim-s1"
 import { loadSource } from "./index"
 
@@ -61,9 +61,11 @@ const NODE_INFO = {
 }
 const ATTESTED = JSON.stringify({ ok: true, result: { userData: { publicKeyX: word("4a"), publicKeyY: word("4b") } } })
 
-// Fails if a build naming the enclave signer collects before the page's signer check, or sends a co-signature request
-// anywhere but the claims sealer's front, where a signer gone writes the page's verdict.
-test("a build naming the enclave signer checks it before a collect, and co-signs through the claims sealer's front", async () => {
+// The adapters' wiring only: the target, the alias, `claimSealerFor`'s outer branch and the client are set above, and
+// `check:stack-build` holds which modules the sealing build bundles. Fails if the adapters collect before the page's
+// signer check, or send a co-signature request anywhere but the claims sealer's front, where a signer gone writes the
+// page's verdict.
+test("the adapters of a build naming the enclave signer check it before a collect, and co-sign through the claims sealer's front", async () => {
 	const asked: string[] = []
 	const front: SignerTransport = async (payload) => {
 		const { method } = JSON.parse(payload) as { method: string }
@@ -78,6 +80,7 @@ test("a build naming the enclave signer checks it before a collect, and co-signs
 	}
 	// A co-signer built off the front would go out over fetch: none may leave the test.
 	vi.stubGlobal("fetch", () => Promise.reject(new TypeError("no request leaves this test")))
+	onTestFinished(() => void vi.unstubAllGlobals())
 	const source = await loadSource()
 	const collect = source.exits.settle({} as never, {} as never, { handoff: () => {} })
 	await expect(collect).rejects.toMatchObject({ name: "BridgeFailure", code: "SIGNER_UNTRUSTED" })

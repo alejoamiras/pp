@@ -433,7 +433,7 @@ describe("every key-reading CLI on a fork", () => {
 			])
 	}, 60_000)
 
-	it("fund holds its plan to --max-top-ups, not the 0.8 ETH default, and refuses a limit typed without the flag", async () => {
+	it("fund holds its plan to --max-top-ups, not the 0.8 ETH default, and refuses a limit above it or typed without the flag", async () => {
 		const home = scratchHome()
 		// Every recipient empty and the deployer at 100 ETH: each role's whole need is a top-up.
 		answers.eth_getBalance = (p: unknown) => ((p as string[])[0]?.toLowerCase() === addr(2) ? "0x56bc75e2d63100000" : "0x0")
@@ -441,14 +441,21 @@ describe("every key-reading CLI on a fork", () => {
 			answers.eth_getBalance = "0x56bc75e2d63100000"
 		})
 		const file = deploymentFile(home, { pool: false })
-		const [flagged, typed] = await Promise.all(
-			[["--quote", "--max-top-ups", "0.05"], ["0.09"]].map((args) => cli("fund", [file, ...args, "--rehearse-fork", rpc], home)),
+		const [flagged, over, typed] = await Promise.all(
+			[["--quote", "--max-top-ups", "0.05"], ["--quote", "--max-top-ups", "0.81"], ["0.09"]].map((args) =>
+				cli("fund", [file, ...args, "--rehearse-fork", rpc], home),
+			),
 		)
+		expect(flagged?.code, flagged?.out).toBe(0)
 		expect(JSON.parse(flagged?.out.trim().split("\n").at(-1) ?? "{}"), flagged?.out).toMatchObject({
 			event: "funding-quote",
 			topUpLimit: "50000000000000000",
 			limits: expect.stringMatching(/^exceeded: .* over its 0\.05 ETH limit$/),
 		})
+		expect([
+			over?.code,
+			/refused: argv: --max-top-ups must be above 0 and at most 0\.8 ETH, not 0\.81$/m.test(over?.out ?? ""),
+		]).toEqual([2, true])
 		expect([
 			typed?.code,
 			/refused: argv: fund takes the deployment file as its only positional argument$/m.test(typed?.out ?? ""),

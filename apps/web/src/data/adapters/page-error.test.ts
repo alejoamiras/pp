@@ -65,7 +65,7 @@ describe("bridge-core's errors as the page reads them", () => {
 		}
 		for (const [source, code] of Object.entries(own))
 			expect([read(source), read(source, true)], source).toEqual([code, "COLLECT_ALL_REFUSED"])
-		for (const source of ["HttpRequestError", "S2_", "s2_expired"]) expect(read(source), source).toBe("RPC_FAILED")
+		for (const source of ["HttpRequestError", "S2_", "s2_expired", "S2_foo"]) expect(read(source), source).toBe("RPC_FAILED")
 		expect(asCollectError(new BridgeClientError("COSIGNER_MISSING", { source: "S2_EXPIRED" }), false)).toMatchObject({
 			code: "COSIGNER_MISSING",
 		})

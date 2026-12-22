@@ -3,7 +3,7 @@ import { resolve } from "node:path"
 import type { PublicClient } from "viem"
 import { expect, test } from "vitest"
 import { parseDeployment, requireSections } from "../schema"
-import { openContextOf } from "./context"
+import { expectedRollupOf, openContextOf } from "./context"
 
 // `checkTokens` skips a portal without its L2 token, so dropping it would silently skip the hub's token and portal reads.
 test("the checks before opening get the file's token for its portal", () => {
@@ -34,4 +34,13 @@ test("the checks before opening hold the implementation to the standalone regist
 	}
 	expect(openContextOf({ ...d, bridge: { ...d.bridge, ...pin } }, {} as PublicClient, {}).expected.teeRegistry).toBe(pin.teeRegistry)
 	expect(openContextOf(d, {} as PublicClient, {}).expected.teeRegistry).toBeUndefined()
+})
+
+// A field swapped or dropped would hold deploy's node and open's checks to a contract the file does not approve.
+test("deploy and open hold the node to the file's own registry, rollup, Inbox, Outbox and rollup version", () => {
+	const file = resolve(import.meta.dirname, "../../deployments/testnet-own.json")
+	const d = parseDeployment(JSON.parse(readFileSync(file, "utf8")))
+	const [l1Registry, rollup, inbox, outbox] = (["a1", "a2", "a3", "a4"] as const).map((b) => `0x${b.repeat(20)}` as const)
+	const network = { ...d.network, l1Registry, rollup, inbox, outbox, rollupVersion: 5 }
+	expect(expectedRollupOf({ ...d, network })).toEqual({ l1Registry, rollup, inbox, outbox, rollupVersion: 5n })
 })

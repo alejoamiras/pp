@@ -41,12 +41,9 @@ describe("check-stack-build's markers", () => {
 		])
 	})
 
-	// Fails if the demo sender's key, the anvil mnemonic or the test recipient's mark leaves the markers no build may carry.
-	test("no build may carry the demo sender's key, the anvil mnemonic or the test recipient's mark", () => {
-		expect(MARKERS.filter((m) => m.in.length === 0).map((m) => m.needle)).toEqual([
-			anvilKey(DEMO_SENDER_INDEX).slice(2),
-			ANVIL_MNEMONIC,
-			TEST_RECIPIENT_MARK,
-		])
+	// Fails if a build could carry the demo sender's key, the anvil mnemonic or the test recipient's mark unreported.
+	test("every build that carries the demo sender's key, the anvil mnemonic or the test recipient's mark fails", () => {
+		for (const [i, needle] of [anvilKey(DEMO_SENDER_INDEX).slice(2), ANVIL_MNEMONIC, TEST_RECIPIENT_MARK].entries())
+			for (const kind of KINDS) expect(markerFindings(kind, [meeting(kind), holdingOnly(needle)]), `${kind} ${i}`).toHaveLength(1)
 	})
 })

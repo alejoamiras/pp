@@ -1,6 +1,6 @@
 // deploy checks the forge build before the enclave registry, and verify-deployment holds the factory's creation to the
-// committed code, so this file runs only beside the committed build: CI's forge job runs it whole, after the
-// creation-code test has held the build to its pins.
+// committed code, so the enclave-registry, moved-node and factory-creation cases run only beside the committed build:
+// CI's forge job runs the file whole, after the creation-code test has held the build to its pins.
 import { spawn } from "node:child_process"
 import { readFileSync, writeFileSync } from "node:fs"
 import { createServer, type Server } from "node:http"
@@ -188,7 +188,7 @@ describe("deploy's node", () => {
 		"refuses a node whose answer left the file's rollup after its guard read, before the deployer's PXE starts",
 		async () => {
 			const home = scratchHome()
-			// Anvil's first well-known key: the only kind a local-stack rehearsal reads.
+			// Anvil's first well-known key: a local-stack rehearsal's L1 deployer key must be one of anvil's.
 			const l1Key = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
 			const l2Secret = generateKey("l2")
 			const network = { ...OWN.network, l1ChainId: 31337, l1Rpc: rpc, l1SendRpc: undefined, aztecNode: rpc }
