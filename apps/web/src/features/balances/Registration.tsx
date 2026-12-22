@@ -3,8 +3,8 @@
  * in for the note list: senders cannot encrypt to the owner, or its spends have no keystore leaf.
  * Notes this client already found under its own viewing key still count in the total above it.
  */
-import { useIsMutating, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
-import { type ReactNode, useCallback } from "react"
+import { onlineManager, useIsMutating, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
+import { type ReactNode, useCallback, useSyncExternalStore } from "react"
 import { isAddressEqual } from "viem"
 import { useApp, usePageMessage } from "../../app/context"
 import { useLive } from "../../app/live"
@@ -52,6 +52,9 @@ const READ_FIRST = "Check again first: the last read of your registration failed
 
 /** Why Register waits after a run stopped, until a read of the step started after it lands. */
 const REREADING = "Reading your registration again first."
+
+/** `REREADING` while that read waits for the browser to be online. */
+const REREAD_OFFLINE = "You are offline. The page reads your registration again once you are back online."
 
 const UNCONFIRMED: ReadonlySet<UiCode> = new Set([
 	"UNCERTAIN",
@@ -143,7 +146,7 @@ function useEthBalance(session: Session, after: bigint | undefined): { wei: bigi
 function useRegisterBlock(session: Session, busy: boolean, eth: bigint | undefined): string | undefined {
 	const { source, live } = useApp()
 	const { account, chainId } = useLive(live)
-	if (busy) return "Your Ethereum wallet has the registration."
+	if (busy) return "A registration is under way; your Ethereum wallet asks before each transaction."
 	if (account === null || !isAddressEqual(account, session.owner)) return messageOf("REGISTER_FROM_OWNER")
 	if (chainId !== source.deployment.chainId) return messageOf("CHAIN_MISMATCH")
 	if (eth === 0n) return messageOf("REGISTER_NO_ETH")
@@ -272,6 +275,9 @@ function useRegisterRun(session: Session, read: number) {
 	const mutationKey = runKey(session)
 	const run = useMutation({
 		mutationKey,
+		// Starts at once, never on the browser's online flag: a run paused offline would leave Register blocked on a
+		// wallet never asked, then open the wallet by itself once the network returns. Offline, its first read fails.
+		networkMode: "always",
 		mutationFn: (reads: RunReads) =>
 			registerOwner({
 				session: numbered(session, reads, () => client.getQueryData<Read>(stepKey(session))),
@@ -370,27 +376,35 @@ function stopView(f: Stop | undefined, busy: boolean, read: { eth: boolean; step
 	return { quiet, shown, later, checks }
 }
 
+/** Why Register waits for a read of the step: `offline`, that read is paused with the browser offline. */
+const readBlock = (readFailed: UiCode | null, rereading: boolean, offline: boolean): string | undefined =>
+	readFailed ? READ_FIRST : rereading ? (offline ? REREAD_OFFLINE : REREADING) : undefined
+
 function RegisterStep({
 	session,
 	next,
 	read,
 	readFailed,
+	paused,
 	onCheck,
 }: {
 	session: Session
 	next: RegistrationCall["function"]
 	read: number
 	readFailed: UiCode | null
+	paused: boolean
 	onCheck(): void
 }) {
 	const { register, busy, failed, rereading } = useRegisterRun(session, read)
+	// A read also pauses its retry while the tab is hidden, online: only the online flag says offline.
+	const online = useSyncExternalStore(onlineManager.subscribe, () => onlineManager.isOnline())
 	// The no-ETH refusal is the latest run's, whether its stop stands alone or beside an earlier one.
 	const own = failed?.later ?? failed
 	const refusedAt = own?.code === "REGISTER_NO_ETH" ? own.at : undefined
 	// After a refusal for no ETH, only a read from its block on speaks for the balance; an older one may predate it.
 	const eth = useEthBalance(session, refusedAt)
 	// No send rests on a step that a later read failed, or has yet, to confirm.
-	const block = useRegisterBlock(session, busy, eth.wei) ?? (readFailed ? READ_FIRST : rereading ? REREADING : undefined)
+	const block = useRegisterBlock(session, busy, eth.wei) ?? readBlock(readFailed, rereading, paused && !online)
 	const unconfirmed = readFailed !== null || rereading
 	const answered = { eth: refusedAt !== undefined && eth.read, step: !rereading }
 	const { quiet, shown, later, checks } = stopView(failed, busy, answered, readFailed)
@@ -460,7 +474,16 @@ export function RegistrationGate({ session, children }: { session: Session; chil
 	const readFailed = error !== null && (failed ?? Number.POSITIVE_INFINITY) > answer.seq ? error : null
 	if (answer.status === "refused") return <Unread session={session} code={answer.code} refused again={readFailed} onCheck={check} />
 	if (answer.status === "registered") return children
-	return <RegisterStep session={session} next={answer.call.function} read={answer.seq} readFailed={readFailed} onCheck={check} />
+	return (
+		<RegisterStep
+			session={session}
+			next={answer.call.function}
+			read={answer.seq}
+			readFailed={readFailed}
+			paused={step.fetchStatus === "paused"}
+			onCheck={check}
+		/>
+	)
 }
 
 /**
