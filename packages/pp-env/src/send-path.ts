@@ -14,11 +14,12 @@
  * - exactly "already known" or "transaction already imported", in any case: admitted.
  * - "nonce too low" or "replacement (transaction) underpriced": admitted if either endpoint knows the
  *   local hash; else a conflict, reported with the hash and nonce.
- * - refused (HTTP 429, a JSON-RPC error alloy retries, a connection refused before the write) and
- *   ambiguous (a timeout, a reset, any other HTTP 5xx, an unreadable body): the same bytes go again,
- *   inside one budget shorter than forge's 45 s request timeout, the last attempt just before it ends.
- *   Then either endpoint knowing the hash makes it admitted; else it fails, with the hash and nonce and
- *   whether any attempt went unanswered. One with none never left, and frees its nonce.
+ * - refused (HTTP 429, a JSON-RPC limit alloy retries, a connection refused before the write) and
+ *   ambiguous (a timeout, a reset, any other HTTP 5xx, the other errors alloy retries, an unreadable
+ *   body): the same bytes go again, inside one budget shorter than forge's 45 s request timeout, the
+ *   last attempt just before it ends. Then either endpoint knowing the hash makes it admitted; else it
+ *   fails, with the hash and nonce and whether any attempt got an answer other than a refusal. One with
+ *   none never left, and frees its nonce.
  * - anything else, however worded: admitted if either endpoint knows the local hash; else final, passed
  *   through as the endpoint gave it, and the same bytes sent again get that answer without leaving.
  * - a message that is not a string is read as no words at all: only its code counts.
@@ -41,15 +42,22 @@ const KNOWN = /^\s*(?:already known|transaction already imported)\s*$/i
  */
 export const CONFLICT_WORDS = ["nonce too low", "replacement transaction underpriced", "replacement underpriced"] as const
 const CONFLICT = new RegExp(CONFLICT_WORDS.map((w) => `\\b${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).join("|"), "i")
-/** Codes alloy-json-rpc 2.0.1 retries whatever the message, and those it retries with a message part. */
-const RETRIED_CODES = new Set([429, -32005, 1008, -32055])
-const RETRIED_WITH: ReadonlyMap<number, string> = new Map([
+/**
+ * The answers alloy-json-rpc 2.0.1 retries, split by what they say. A limit (rate, credits, concurrent
+ * requests) is a gateway's refusal before it handles the request, so the bytes never left. "upstream
+ * error" (-32055), "too busy" (1008) and "header not found" may come after a gateway forwarded them, so
+ * they are re-sent alike but count as unanswered.
+ */
+const LIMITED_CODES = new Set([429, -32005])
+const BUSY_CODES = new Set([1008, -32055])
+const LIMITED_WITH: ReadonlyMap<number, string> = new Map([
 	[-32016, "rate limit"],
 	[-32012, "credits"],
 	[-32007, "request limit reached"],
 ])
-const RETRIED_EXACT = new Set(["header not found", "daily request count exceeded, request rate limited"])
-const RETRIED_PARTS = [
+const LIMITED_EXACT = new Set(["daily request count exceeded, request rate limited"])
+const BUSY_EXACT = new Set(["header not found"])
+const LIMITED_PARTS = [
 	"rate limit",
 	"rate exceeded",
 	"too many requests",
@@ -126,8 +134,8 @@ export type SendPathErrorKind = "envelope" | "nonce" | "final" | "other-hash" | 
 /**
  * Why a send was not admitted. `upstream` holds a final answer as the endpoint gave it; `data` the
  * endpoint's words for a refusal, kept out of `message` so no client reads a rate limit into it and retries.
- * `mayBeOut`, on a send that ran out of budget or was cut (`budget`, `closed`): whether any attempt of its
- * bytes went unanswered or was admitted, so that it may still land. Without one, its nonce is free again.
+ * `mayBeOut`: whether any attempt of its bytes got an answer other than a refusal, so that it may still
+ * land. A send that ran out of budget or was cut (`budget`, `closed`) without one frees its nonce again.
  */
 export class SendPathError extends Error {
 	readonly kind: SendPathErrorKind
@@ -177,15 +185,20 @@ export function parseAnswer(text: string): Answer | undefined {
 /**
  * Whether alloy would repeat this error answer on its own: `ErrorPayload::is_retry_err` of
  * alloy-json-rpc 2.0.1, the version forge 1.7.1 carries, rule for rule and case-sensitive. Here such an
- * answer is a refusal, re-sent inside the budget, so no client re-sends behind the path.
+ * answer is re-sent inside the budget, so no client re-sends behind the path.
  */
 export function isRefusal(error: NonNullable<Answer["error"]>): boolean {
+	return isLimit(error) || BUSY_CODES.has(Number(error.code)) || BUSY_EXACT.has(textOf(error))
+}
+
+/** Of the answers {@link isRefusal} takes, those that say a limit refused the request before it was handled. */
+function isLimit(error: NonNullable<Answer["error"]>): boolean {
 	const code = Number(error.code)
 	const message = textOf(error)
-	if (RETRIED_CODES.has(code)) return true
-	const part = RETRIED_WITH.get(code)
+	if (LIMITED_CODES.has(code)) return true
+	const part = LIMITED_WITH.get(code)
 	if (part !== undefined && message.includes(part)) return true
-	return RETRIED_EXACT.has(message) || RETRIED_PARTS.some((p) => message.includes(p))
+	return LIMITED_EXACT.has(message) || LIMITED_PARTS.some((p) => message.includes(p))
 }
 
 /** An error's message, or "" when it is not a string: no rule reads words into another type. */
@@ -196,7 +209,7 @@ function classifyError(status: number, text: string, error: NonNullable<Answer["
 	const detail = `${error.code} ${String(error.message ?? "")}`
 	if (KNOWN.test(message)) return { kind: "known" }
 	if (CONFLICT.test(message)) return { kind: "conflict", detail }
-	if (isRefusal(error)) return { kind: "refused", detail }
+	if (isRefusal(error)) return isLimit(error) ? { kind: "refused", detail } : { kind: "ambiguous", detail }
 	return { kind: "final", status, body: text, detail }
 }
 
@@ -317,8 +330,8 @@ export class SendPath {
 	/** Each claimed hash's call and fees, which a repricing of it is held to, its sender and nonce, and its bytes. */
 	private readonly terms = new Map<Hex, Terms & { key: string; raw: Hex }>()
 	/**
-	 * Hashes an attempt of which was admitted or went unanswered (a timeout, a reset, a 5xx, an unreadable
-	 * answer), or a lookup found: they may be out. Recorded before the journal takes the answer, which may throw.
+	 * Hashes an attempt of which got any answer but a refusal, or a lookup found: they may be out, since only
+	 * a refusal says the bytes never left. Recorded before the journal takes the answer, which may throw.
 	 */
 	private readonly perhapsOut = new Set<Hex>()
 	/** Per sender and nonce, the holder one repricing may take it from, as {@link SendPath.reprice} released it. */
@@ -352,7 +365,7 @@ export class SendPath {
 		} catch (e) {
 			out = classifyThrown(e)
 		}
-		if (out.kind === "admitted" || out.kind === "known" || out.kind === "ambiguous") this.perhapsOut.add(tx.hash)
+		if (out.kind !== "refused") this.perhapsOut.add(tx.hash)
 		this.note(tx, "send", `attempt ${n}: ${out.kind}${"detail" in out ? ` (${out.detail})` : ""}`)
 		return out
 	}
@@ -398,16 +411,37 @@ export class SendPath {
 			case "known":
 				return this.admitted(raw, tx, stop)
 			case "other-hash":
-				return new SendPathError("other-hash", `the send endpoint answered ${out.got} for ${tx.hash}`, tx)
+				return new SendPathError(
+					"other-hash",
+					`the send endpoint answered ${out.got} for ${tx.hash}`,
+					tx,
+					undefined,
+					undefined,
+					this.mayBeOut(tx),
+				)
 			case "final": {
 				if (await this.known(tx)) return this.admitted(raw, tx, stop)
-				const final = new SendPathError("final", `${tx.hash} (nonce ${tx.nonce}) was refused: ${out.detail}`, tx, out)
+				const final = new SendPathError(
+					"final",
+					`${tx.hash} (nonce ${tx.nonce}) was refused: ${out.detail}`,
+					tx,
+					out,
+					undefined,
+					this.mayBeOut(tx),
+				)
 				this.finals.set(tx.hash, final)
 				return final
 			}
 			case "conflict":
 				if (await this.known(tx)) return this.admitted(raw, tx, stop)
-				return new SendPathError("conflict", `${tx.hash} lost nonce ${tx.nonce} to another transaction`, tx, undefined, out.detail)
+				return new SendPathError(
+					"conflict",
+					`${tx.hash} lost nonce ${tx.nonce} to another transaction`,
+					tx,
+					undefined,
+					out.detail,
+					this.mayBeOut(tx),
+				)
 			default:
 				return undefined
 		}

@@ -92,9 +92,10 @@ describe("an endpoint's answer to a send", () => {
 			rpcError(-32007, "100/second request limit reached - reduce calls per second or upgrade your account at quicknode.com"),
 			"refused",
 		],
-		["alloy: header not found", 200, rpcError(-32000, "header not found"), "refused"],
-		["alloy: 1008 alone", 200, rpcError(1008, "too busy"), "refused"],
-		["alloy: -32055 alone", 200, rpcError(-32055, "upstream error"), "refused"],
+		// alloy retries these too, but a gateway may answer them after it forwarded the bytes.
+		["alloy: header not found", 200, rpcError(-32000, "header not found"), "ambiguous"],
+		["alloy: 1008 alone", 200, rpcError(1008, "too busy"), "ambiguous"],
+		["alloy: -32055 alone", 200, rpcError(-32055, "upstream error"), "ambiguous"],
 		["alloy: -32016 with rate limit", 200, rpcError(-32016, "over rate limit"), "refused"],
 		["alloy: -32016 without it", 200, rpcError(-32016, "over quota"), "final"],
 		["alloy: -32012 with credits", 200, rpcError(-32012, "credits limited to 6000/sec"), "refused"],
@@ -401,27 +402,37 @@ describe("a send", () => {
 	})
 
 	it.each([
-		["admitted", /^attempt 1: admitted$/, (raw: Hex): StubAnswer => ({ result: keccak256(raw) }), false],
-		["left unanswered", /^attempt 1: ambiguous/, (): StubAnswer => ({ hangMs: 100, result: null }), false],
-		[
-			"found by a lookup after a final answer",
-			/^lookup: found$/,
-			(): StubAnswer => ({ error: { code: -32000, message: "unknown transaction" } }),
-			true,
-		],
-	])("keeps a send %s as may be out when the journal does not take that", async (_, refused, answer, readKnows) => {
+		["admitted", /^attempt 1: admitted$/, (raw: Hex): StubAnswer => ({ result: keccak256(raw) }), false, 2_000],
+		["known", /^attempt 1: known$/, (): StubAnswer => ({ error: { code: -32000, message: "already known" } }), false, 2_000],
+		["left unanswered", /^attempt 1: ambiguous/, (): StubAnswer => ({ until: new Promise(() => {}) }), false, 50],
+		// Every attempt refused, then the lookup at the budget's end finds the hash: only the lookup marks it.
+		["found by the last lookup", /^lookup: found$/, (): StubAnswer => ({ status: 429 }), true, 50],
+	])("keeps a send %s as may be out when the journal does not take that", async (_, refused, answer, readKnows, attemptTimeoutMs) => {
 		const raw = await signed(81)
 		read.set(readKnows ? knownOn([keccak256(raw)]) : () => ({ result: null }))
 		send.set((m, q) => (m === "eth_sendRawTransaction" ? answer(q[0] as Hex) : { result: null }))
 		const journal = (e: JournalEntry) => {
 			if (refused.test(e.event)) throw new Error("disk full")
 		}
-		const p = path({ budgetMs: 300, attemptTimeoutMs: 50, journal })
+		const p = path({ budgetMs: attemptTimeoutMs * 6, attemptTimeoutMs, journal })
 		await expect(p.send(raw)).rejects.toThrow("disk full")
 		// Its sender stops: the same bytes sent again end there, and must not free the nonce they may hold.
 		const e = failure(await p.send(raw, AbortSignal.abort()).catch((x) => x))
 		expect([e.kind, e.mayBeOut]).toEqual(["closed", true])
 		expect(failure(await p.send(await repriced(81)).catch((x) => x)).message).toMatch(/already sent .* is waiting on it$/)
+		p.close()
+	})
+
+	it.each([
+		["final", { error: { code: -32000, message: "insufficient funds for gas * price + value" } }],
+		["conflict", { error: { code: -32000, message: "nonce too low" } }],
+		["other-hash", { result: `0x${"cd".repeat(32)}` }],
+	])("reports a send ended %s as may be out, since only a refusal says its bytes never left", async (kind, answer) => {
+		read.set(() => ({ result: null }))
+		send.set((m) => (m === "eth_sendRawTransaction" ? (answer as StubAnswer) : { result: null }))
+		const p = path({ attemptTimeoutMs: 2_000, budgetMs: 4_000 })
+		const e = failure(await p.send(await signed(82)).catch((x) => x))
+		expect([e.kind, e.mayBeOut]).toEqual([kind, true])
 		p.close()
 	})
 

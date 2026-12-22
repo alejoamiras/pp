@@ -508,6 +508,29 @@ test("posts afresh after sends of which no attempt may have left, however many, 
 	expect(new Set(writes.map(fees).map(String))).toEqual(new Set([String([undefined, 1_176_000n, 1_000_000n])]))
 })
 
+test("waits out a post that may be out before it outbids it, so an outage raises the fee once a receipt wait, not once a tick", async () => {
+	// A send endpoint answering 503 while the read endpoint is healthy: every send may be out, and nothing is mined.
+	const { writes, fees, postman } = budgetPostman(Array.from({ length: 4 }, (_, i) => ({ hash: hash(i + 97), mayBeOut: true })))
+	const { path } = sendPath()
+	// The deposit's receipt reads as usual; no post's receipt is ever found.
+	const client = fakeClient([deposit(1, OWNER)], { mined: () => 12, receipt: (h) => (BigInt(h) >= 97n ? null : undefined) })
+	const o: ApproverOptions = { client, wallet: postman, path, labels, owners: [OWNER], deployment, log: () => {}, receiptTimeoutMs: 50 }
+	const approver = createApprover(o)
+	const ends: string[] = []
+	for (let i = 0; i < 4; i++)
+		ends.push(
+			await approver.tick().then(
+				() => "posted",
+				(e: Error) => (e.name === "WaitForTransactionReceiptTimeoutError" ? "waited" : e.message),
+			),
+		)
+	expect(ends).toEqual(["the send failed", "waited", "the send failed", "waited"])
+	expect(writes.map(fees)).toEqual([
+		[undefined, 1_176_000n, 1_000_000n],
+		[12, 1_470_001n, 1_250_001n],
+	])
+})
+
 test("outbids sends that may be out at their nonce, and past the fee cap sends the one holding it again, naming them", async () => {
 	// At a 350,000,000-wei base fee a post is priced 701,000,000 wei; one 1.25-fold bump fits under 1 gwei, two do not.
 	const outs = [
@@ -517,7 +540,9 @@ test("outbids sends that may be out at their nonce, and past the fee cap sends t
 	const { writes, fees, postman } = budgetPostman(outs)
 	const { released, resent, path } = sendPath()
 	const lines: string[] = []
-	const client = fakeClient([deposit(1, OWNER)], { mined: () => 12, base: 350_000_000n })
+	// No post's receipt is found until the one holding the nonce goes out again.
+	const receipt = (h: Hex) => (BigInt(h) >= 97n && !resent.includes(h) ? null : undefined)
+	const client = fakeClient([deposit(1, OWNER)], { mined: () => 12, base: 350_000_000n, receipt })
 	const o: ApproverOptions = {
 		client,
 		wallet: postman,
@@ -529,9 +554,16 @@ test("outbids sends that may be out at their nonce, and past the fee cap sends t
 		receiptTimeoutMs: 50,
 	}
 	const approver = createApprover(o)
-	expect(await approver.tick().catch((e: Error) => e.message)).toBe("the send failed")
-	expect(await approver.tick().catch((e: Error) => e.message)).toBe("the send failed")
-	await approver.tick()
+	const ends: string[] = []
+	for (let i = 0; i < 5; i++)
+		ends.push(
+			await approver.tick().then(
+				() => "posted",
+				(e: Error) => (e.name === "WaitForTransactionReceiptTimeoutError" ? "waited" : e.message),
+			),
+		)
+	// Each send that may be out gets its receipt wait before the next outbids it.
+	expect(ends).toEqual(["the send failed", "waited", "the send failed", "waited", "posted"])
 	expect(writes.map(fees)).toEqual([
 		[undefined, 701_000_000n, 1_000_000n],
 		[12, 876_250_001n, 1_250_001n],

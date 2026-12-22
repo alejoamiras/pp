@@ -234,8 +234,8 @@ type Pending = {
 }
 
 /**
- * Awaits `send`. When it fails with a transaction that may still be out (it ran out of budget or was cut
- * after an attempt went unanswered), hands that transaction to `strand` before rethrowing.
+ * Awaits `send`. When it fails with a transaction that may still be out (an attempt of it got an answer
+ * other than a refusal), hands that transaction to `strand` before rethrowing.
  */
 async function sending(send: Promise<Hex>, strand: (out: SentTx) => void): Promise<Hex> {
 	try {
@@ -370,9 +370,11 @@ export function createApprover(o: ApproverOptions) {
 			return landed(s)
 		}
 		o.path.reprice(s.held)
-		// Only a repricing that may be out can land, and must be outbid in turn; any other failure changes nothing.
+		// Only a repricing that may be out can land, and must be outbid in turn, once its own receipt wait runs
+		// out: outbidding at each tick would climb to the fee cap within an outage of minutes. Any other failure
+		// changes nothing.
 		const hash = await sending(write(s.root, s.leaves.length, { ...fees, nonce: s.nonce }), (out) => {
-			stranded = { ...s, fees, hashes: [...s.hashes, out.hash] }
+			stranded = { ...s, fees, hashes: [...s.hashes, out.hash], timedOut: false }
 		})
 		await landed({ ...s, fees, held: hash, hashes: [...s.hashes, hash] })
 	}
@@ -388,9 +390,9 @@ export function createApprover(o: ApproverOptions) {
 		attempted = now()
 		const fees = await l1FeesPerGas(client, OPS_FEE_CAP_WEI)
 		const at = { fees, root: want, leaves: setLeaves }
-		// A send that may be out holds its nonce: the next attempt settles it as one whose wait ran out.
+		// A send that may be out holds its nonce: the next attempt waits for its receipt before it outbids it.
 		const hash = await sending(write(want, setLeaves.length, fees), (out) => {
-			stranded = firstPost(at, out.hash, out.nonce, true)
+			stranded = firstPost(at, out.hash, out.nonce, false)
 		})
 		const nonce = o.path.nonceOf(hash)
 		if (nonce === undefined) throw new Error(`updateASPRoot ${hash} went out without the send path`)
