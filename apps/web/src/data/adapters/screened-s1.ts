@@ -237,7 +237,11 @@ export function screenedS1(d: ScreenedDeps & { sealer: Pick<EnclaveSealer, "encl
 
 	async function prepared(from: AztecAddress, a: Transfer, epoch: number, attempt: SpendAttempt): Promise<ExecutionPayload> {
 		const { tee, link, trust } = await admitted(d, enclave, from, a, epoch)
-		const { text, checked } = await recordFor(d, trust, a.label, fetchFn)
+		// A drop while the record was read outranks the record's refusal, which would explain a send already dropped.
+		const { text, checked } = await recordFor(d, trust, a.label, fetchFn).catch((err: unknown) => {
+			attempt.check()
+			throw err
+		})
 		// The record's read can be long: an intent dropped meanwhile asks the wallet nothing, its registrations included,
 		// and one dropped during them is not asked for its notes.
 		attempt.check()

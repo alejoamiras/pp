@@ -18,6 +18,7 @@ import { anvilKey } from "@pp/bridge-core/sandbox"
 import { s1In } from "@pp/bridge-core/settle-request"
 import { receiptFor } from "@pp/bridge-core/tx-effect"
 import { aspLeaf } from "@pp/bridge-spec"
+import { provesAgainst, readRootRecord } from "@pp/label-paths"
 import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
 import { s1Signer } from "@pp/tee-policy/s1"
 import type { Page } from "@playwright/test"
@@ -63,6 +64,12 @@ function holds(text: string, label: bigint): boolean {
 	const { lists } = parseSignedAspLists(JSON.parse(text))
 	const leaf = aspLeaf(label)
 	return lists.pool.includes(leaf) || lists.birth.includes(leaf)
+}
+
+/** Whether the registry's record now holds `text`'s signed root, which the page requires before it asks the wallet. */
+async function posted(s: Seeded, text: string): Promise<boolean> {
+	const record = await readRootRecord({ aztecNode: s.manifest.aztecNode, registry: s.manifest.bridge.registry })
+	return provesAgainst(record, parseSignedAspLists(JSON.parse(text)).signed.record.root)
 }
 
 /** `text` with one hex digit of its signature changed, so the ASP's key no longer signs it; still a well-formed record. */
@@ -153,8 +160,13 @@ test("sends part of a bridged label to the other account under the ASP's signed 
 	step("refused under a record the ASP did not sign")
 
 	// The refused dialog keeps its form, so the user's retry is a second Send from it, under the bot's live record.
-	await expect.poll(async () => holds(await latestRecord(s), note.label), { timeout: WAIT.listed, intervals: [5_000] }).toBe(true)
-	step("record holds the label")
+	// The bot signs a root before its post lands, and the page refuses one the registry does not hold yet.
+	const ready = async () => {
+		const text = await latestRecord(s)
+		return holds(text, note.label) && (await posted(s, text))
+	}
+	await expect.poll(ready, { timeout: WAIT.listed, intervals: [5_000] }).toBe(true)
+	step("record holds the label, and its root is posted")
 	await dialog.getByRole("button", { name: "Send", exact: true }).click()
 	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })
 	step("screened send sent")

@@ -428,6 +428,26 @@ describe("the page's private send through the wallet's seal", () => {
 		expect(r.wallet.sealSpendRequest).toHaveBeenCalledTimes(at === "record" ? 0 : 1)
 	})
 
+	// Fails if a record the page refuses outranks a drop made while it downloaded: the page would say why a send it already
+	// dropped will not do, instead of that it was dropped.
+	test.each([
+		["a root the registry does not hold", { postedRoot: 999n, postedPrior: 998n }, SEND.label],
+		["a record past the page's margin", { body: signedBeforeTip(901n) }, SEND.label],
+		["a label the record leaves out", {}, 9n],
+	] as [string, RigOptions & { body?: string }, bigint][])("a drop while the record downloads outranks %s", async (_, o, label) => {
+		let forget = () => {}
+		const r = rig({
+			...o,
+			record: () => {
+				forget()
+				return new Response(o.body ?? served())
+			},
+		})
+		forget = r.forget
+		expect(await outcome(r.run({ ...SEND, label }))).toBe("CONTEXT_CHANGED")
+		expect(r.wallet.sealSpendRequest).not.toHaveBeenCalled()
+	})
+
 	// Fails if an attempt the page ended (a Stop, a closed dialog) still asks the wallet to seal it or the enclave to sign
 	// it: either would spend the user's consent, or one of the enclave's few signatures for these notes, on a dropped send.
 	test.each([
