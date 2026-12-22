@@ -67,8 +67,8 @@ jobs:
       - name: deployable runtime within EIP-170, creation code within EIP-3860
         run: bun packages/bridge-core/scripts/check-contract-sizes.ts
 
-      # Forge exits 0 on an empty match and on a skipped test: the script also holds the passed count to the tests
-      # declared outside the fork file.
+      # Forge exits 0 on an empty match and on a skipped test: the script holds its passed count to the tests it lists
+      # under the same filters, and that list to the tests declared in the contracts the filters keep.
       - name: forge test (hermetic, count checked)
         run: bash contracts/bridge/evm/scripts/check-hermetic.sh
 
@@ -144,14 +144,14 @@ jobs:
           bun packages/bridge-core/scripts/gen-remappings.ts
           forge build --root contracts/bridge/evm
 
-      # Vitest exits 0 on a skipped test or file, so each network suite is held to its report: every named file
-      # passed, nothing skipped or left to do.
+      # Vitest exits 0 on a skipped test or file, so each network suite is held to its report: exactly the named files
+      # (relative to bridge-core), each with a test, every test passed.
       - name: Integration suite
         run: |
           bun run --cwd packages/bridge-core test:integration --reporter=verbose --reporter=json \
             --outputFile.json="$RUNNER_TEMP/integration.json"
           bash scripts/ci-cd/vitest-ran.sh "$RUNNER_TEMP/integration.json" \
-            generation.integration.test.ts parent-death.integration.test.ts
+            test/integration/generation.integration.test.ts test/integration/parent-death.integration.test.ts
 
       # Boots a local network of its own: the claim, the ragequit and its settlement count beats and
       # the Outbox depth, which another client's transactions would change.
@@ -159,7 +159,8 @@ jobs:
         run: |
           bun run --cwd packages/bridge-core test:hub --reporter=verbose --reporter=json --outputFile.json="$RUNNER_TEMP/hub.json"
           bash scripts/ci-cd/vitest-ran.sh "$RUNNER_TEMP/hub.json" \
-            discovery-pin.network.test.ts hub.network.test.ts pairs.network.test.ts
+            test/integration/hub/discovery-pin.network.test.ts test/integration/hub/hub.network.test.ts \
+            test/integration/hub/pairs.network.test.ts
 
       - name: Upload sandbox logs on failure
         if: failure()
@@ -191,7 +192,8 @@ jobs:
         run: |
           bun run --cwd packages/bridge-core test:registry --reporter=verbose --reporter=json \
             --outputFile.json="$RUNNER_TEMP/registry.json"
-          bash scripts/ci-cd/vitest-ran.sh "$RUNNER_TEMP/registry.json" asp-registry.network.test.ts
+          bash scripts/ci-cd/vitest-ran.sh "$RUNNER_TEMP/registry.json" \
+            test/integration/registry/asp-registry.network.test.ts
 
       - name: Upload sandbox logs on failure
         if: failure()

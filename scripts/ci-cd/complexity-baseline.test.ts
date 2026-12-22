@@ -25,11 +25,15 @@ describe("complexity-baseline ratchet against the base branch", () => {
 		expect(ratchetAgainstBase(manifest([entry]), manifest([{ ...entry, accepted: 17 }]), false)).toEqual([])
 	})
 
-	test("a move needs the label; a Biome bump may grow the set; a base without entries fails", () => {
+	test("a move needs the label; only an upgrade between exact versions may grow the set; a base without entries fails", () => {
 		const moved = manifest([{ ...entry, file: "packages/x/src/b.ts" }])
 		expect(ratchetAgainstBase(manifest([entry]), moved, false)[0]).toContain("baseline:move-approved")
 		expect(ratchetAgainstBase(manifest([entry]), moved, true)).toEqual([])
 		expect(ratchetAgainstBase(manifest([]), manifest([entry], "2.6.0"), false)).toEqual([])
+		expect(ratchetAgainstBase(manifest([]), manifest([entry], "=2.5.13"), false)).toHaveLength(1)
+		expect(ratchetAgainstBase(manifest([]), manifest([entry], "^2.6.0"), false)).toHaveLength(1)
+		expect(ratchetAgainstBase(manifest([]), manifest([entry], "2.5.12"), false)).toHaveLength(1)
+		expect(ratchetAgainstBase(manifest([entry]), manifest(moved.accepted, "2.6.0"), false)).toHaveLength(1)
 		const countsOnly = { ...manifest([]), accepted: undefined } as unknown as BaselineManifest
 		expect(ratchetAgainstBase(countsOnly, manifest([]), false)).toHaveLength(1)
 	})

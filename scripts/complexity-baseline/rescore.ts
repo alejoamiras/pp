@@ -79,6 +79,8 @@ function isBaselined(category: string): category is BaselinedRule {
 
 /** Audits the given directives (normally `scanTree().accepted`; a test may inject its own). */
 export function rescore(directives: AcceptedDirective[], opts: { cwd?: string } = {}): RescoreResult {
+	// Biome given no path lints the whole tree, and with no directive there is nothing to pair its diagnostics with.
+	if (directives.length === 0) return { checked: 0, violations: [] }
 	const cwd = opts.cwd ?? process.cwd()
 	const byFile = new Map<string, AcceptedDirective[]>()
 	for (const d of directives) byFile.set(d.file, [...(byFile.get(d.file) ?? []), d])

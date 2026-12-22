@@ -29,7 +29,7 @@ jobs:
       - name: Lint
         run: bun run lint
 
-      # Each accepted stamp equals its function's observed score (Biome, about 2 s).
+      # Each accepted stamp equals its function's observed score (Biome on the accepted files only).
       - name: Complexity stamps
         run: bun run baseline:rescore
 

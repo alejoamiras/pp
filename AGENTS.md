@@ -120,8 +120,8 @@ with warm package and toolchain caches.
 After any change: lint, typecheck and the unit tests of the touched package. Before a PR: every row
 the change can reach. CI runs the same commands in `pr-quick.yml`, `bridge-contracts.yml`,
 `pool-client.yml`, `pp-env.yml`, `enclave.yml`, `local-stack.yml`, `actionlint.yml`, `web.yml` and `nightly.yml`,
-except sepolia-fork's `test:net`, the testnet inputs and the web testnet smoke, which read live endpoints and run by
-hand.
+except sepolia-fork's `test:net`, the testnet inputs and the web testnet smoke, which read live endpoints, and the
+two benches and `sandbox:smoke`; all of these run by hand.
 
 Quality's jobs and Web's build job never fetch the pool checkout, so a worktree that ran pp-env's
 `fetch` resolves `#ppv2` where CI cannot. Before a PR whose code can reach `@pp/pp-env`, run

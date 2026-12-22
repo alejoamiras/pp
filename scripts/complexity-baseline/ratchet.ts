@@ -7,13 +7,20 @@
 import { readFileSync } from "node:fs"
 import { type BaselineManifest, diffEntries, hasEntries, ratchetViolations } from "./scan"
 
-/** Every growth of the acceptance set from `base` to `head`. A Biome bump (the two pins differ)
- *  is the one change allowed to add or raise acceptances, as `generate.ts --adopt` is; the tree's
- *  pin is held to the installed Biome by `check.ts`. A base with no entries is refused. */
+/** The version an exact pin names (`2.5.13`, `=2.5.13`); a range names none. */
+const exactVersion = (pin: string) => /^=?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/.exec(pin.trim())?.[1]
+
+/** Every growth of the acceptance set from `base` to `head`. A Biome upgrade, from one exact version
+ *  to a later one, is the one change allowed to add or raise acceptances, as `generate.ts --adopt`
+ *  is; a respelled pin, a range or a downgrade is not, and a move needs the label either way. A base
+ *  with no entries is refused. */
 export function ratchetAgainstBase(base: BaselineManifest, head: BaselineManifest, movesApproved: boolean): string[] {
 	if (!hasEntries(base)) return ["the base branch's manifest carries no per-acceptance entries"]
-	const violations = ratchetViolations(diffEntries(base.accepted, head.accepted), { movesApproved })
-	return base.biomeVersion === head.biomeVersion ? violations : []
+	const diff = diffEntries(base.accepted, head.accepted)
+	const from = exactVersion(base.biomeVersion)
+	const to = exactVersion(head.biomeVersion)
+	const bumped = from !== undefined && to !== undefined && Bun.semver.order(from, to) < 0
+	return ratchetViolations(bumped ? { ...diff, added: [], restamped: [] } : diff, { movesApproved })
 }
 
 if (import.meta.main) {
