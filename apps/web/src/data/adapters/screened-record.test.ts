@@ -71,7 +71,7 @@ describe("the ASP record a private send checks first", () => {
 		const outcome = beforeHandoffOutcome(refused(() => checkedRecord(signedBeforeTip(1500n), TRUST, TIP, 2n)))
 		if (outcome.ok) throw new Error("a stale record was taken")
 		expect(failureMessageOf(outcome.code, PAGE, outcome.facts)).toBe(
-			"The signed allow list the server sent is 25 min old, and the enclave takes one up to 15 min old. Nothing was sent. A new one is signed about every 5 minutes; try again then.",
+			"The signed allow list the server sent is 25 min old, and a private send takes one up to 15 min old. Nothing was sent. A new one is signed about every 5 minutes; try again then.",
 		)
 		expect(aspRecordMessageOf("ASP_LABEL_BEHIND", { label: "0x0000…0009" })).toContain("does not include label 0x0000…0009 yet")
 	})

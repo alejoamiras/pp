@@ -28,5 +28,6 @@ export function checkRecord(c: RecordCheck): RecordResult {
 		return { ok: false, refusal: "check", code, signedAt: lists.signed.signedAt }
 	}
 	const path = pathFor(checked.snapshot, c.label)
-	return path === null ? { ok: false, refusal: "unlisted" } : { ok: true, checked: { ...checked, path } }
+	// The lists stay here: a reply's structured clone is read on the main thread, and the main thread needs only these.
+	return path === null ? { ok: false, refusal: "unlisted" } : { ok: true, checked: { liveness: checked.liveness, path } }
 }

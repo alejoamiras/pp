@@ -203,7 +203,7 @@ export const WALLET_REFUSAL_MESSAGES: Record<WalletRefusal, string> = {
 		"This account was not added to your wallet for the bridge, so its key stays in the wallet. Use an account added for the bridge.",
 }
 
-/** What the page knows when an `AspRecordCode` is said: the record's age and the oldest the enclave takes, and the label. */
+/** What the page knows when an `AspRecordCode` is said: the record's age and the oldest a private send takes, and the label. */
 export type AspRecordFacts = { ageMin?: number; limitMin?: number; label?: string }
 
 const labelOr = (f: AspRecordFacts, named: (label: string) => string, unnamed: string) => (f.label === undefined ? unnamed : named(f.label))
@@ -212,7 +212,7 @@ const ASP_RECORD_SENTENCES: Record<AspRecordCode, (f: AspRecordFacts) => string>
 	ASP_RECORD_MISSING: () =>
 		"No signed allow list could be read, so the enclave cannot check this send. Nothing was sent. Try again in a few minutes. Leave to Ethereum still works without it.",
 	ASP_RECORD_STALE: (f) =>
-		`${f.ageMin === undefined || f.limitMin === undefined ? "The signed allow list the server sent is older than the enclave takes." : `The signed allow list the server sent is ${f.ageMin} min old, and the enclave takes one up to ${f.limitMin} min old.`} Nothing was sent. A new one is signed about every 5 minutes; try again then.`,
+		`${f.ageMin === undefined || f.limitMin === undefined ? "The signed allow list the server sent is older than a private send takes." : `The signed allow list the server sent is ${f.ageMin} min old, and a private send takes one up to ${f.limitMin} min old.`} Nothing was sent. A new one is signed about every 5 minutes; try again then.`,
 	ASP_RECORD_UNFIT: () =>
 		"The signed allow list the server sent does not fit the chain right now, so it was not used. Nothing was sent. Try again in a few minutes.",
 	ASP_RECORD_UNTRUSTED: () =>

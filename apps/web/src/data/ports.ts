@@ -7,7 +7,6 @@ import type { Address, Hash, Hex, TypedDataDefinition } from "viem"
 import type {
 	LabelCheck,
 	AspRecordTrust,
-	AspSnapshot,
 	AztecAddress,
 	BridgeRecordView,
 	ExitStatus,
@@ -582,8 +581,8 @@ export interface AllowListProgress {
 	total: number
 }
 
-/** A checked ASP record: the signed part the wallet's request carries, the lists for paths, and the label's path. */
-export type CheckedRecord = { liveness: SignedAspRecordV1; snapshot: AspSnapshot; path: LabelPath }
+/** A checked ASP record: the signed part the wallet's request carries and the label's path, never the lists. */
+export type CheckedRecord = { liveness: SignedAspRecordV1; path: LabelPath }
 
 /** A private send's check of the ASP's record: the text as served, the link's trust with the page's margin, the tip's time and the label. */
 export type RecordCheck = { text: string; trust: AspRecordTrust; tipSec: bigint; label: bigint }

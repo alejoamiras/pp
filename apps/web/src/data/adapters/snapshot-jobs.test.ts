@@ -117,7 +117,8 @@ describe("the allow-list worker", () => {
 		const w = rig()
 		expect(outcome(w.load())).toEqual({ kind: "loaded" })
 		const check: RecordCheck = { text: served(), trust: TRUST, tipSec: TIP, label: 2n }
-		expect(w.send({ kind: "record", check })).toEqual([{ kind: "recordChecked", result: expect.objectContaining({ ok: true }) }])
+		const checked = { liveness: expect.anything(), path: expect.anything() }
+		expect(w.send({ kind: "record", check })).toEqual([{ kind: "recordChecked", result: { ok: true, checked } }])
 		const broken = { ...check, trust: null as unknown as AspRecordTrust }
 		expect(w.send({ kind: "record", check: broken })).toEqual([{ kind: "recordChecked", result: { ok: false, refusal: "unchecked" } }])
 		expect(outcome(w.check(11n))).toMatchObject({ kind: "checked", result: { state: "ACTIVE" } })

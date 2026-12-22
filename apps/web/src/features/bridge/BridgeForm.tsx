@@ -8,7 +8,7 @@ import type { BridgeSubject, Preview } from "../../app/useBridgeFlow"
 import type { PoolNoteView } from "../../data/stack-types"
 import type { Bridgeable } from "../../data/bridge-driver"
 import type { BridgeMachine } from "../../data/bridge-machine"
-import { labelSpendsOf, offersRagequit, ragequitNeedsSpendWallet } from "../../data/capabilities"
+import { labelSpendsOf, offersRagequit, ragequitNeedsSpendWallet, sendNeedsSpendWallet } from "../../data/capabilities"
 import type { LabelSpends } from "../../data/labels"
 import { chainName } from "../../data/chain"
 import { codeOf, messageOf, pageMessageOf, type UiCode } from "../../data/errors"
@@ -137,7 +137,8 @@ const refusedSpends = (s: LabelSpends): string[] => [...(s.send ? [] : ["send"])
 /**
  * What the page can't do with bridged funds, said before the spend: with no ragequit, move them back to Ethereum; where
  * it refuses Send or Unshield, those too, and with a ragequit, that it is their only way back and, where the wallet
- * builds it, what that takes. Nothing where it offers the ragequit, Send and Unshield.
+ * builds it, what that takes, which a Send it offers there takes too. Nothing where it offers the ragequit, Send and
+ * Unshield.
  */
 function NoWayBack() {
 	const { deployment } = useApp().source
@@ -150,6 +151,7 @@ function NoWayBack() {
 					This page can't {refused.length > 1 ? "send bridged funds or unshield them" : `${refused[0]} bridged funds`}. They go
 					back to Ethereum only by ragequit, from their label
 					{ragequitNeedsSpendWallet(deployment) ? SPEND_WALLET_NEEDS : ""}.
+					{sendNeedsSpendWallet(deployment) ? " Sending privately needs the same." : ""}
 				</span>
 			</Callout>
 		)

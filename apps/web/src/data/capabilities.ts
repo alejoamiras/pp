@@ -181,7 +181,7 @@ export const sendNeedsSpendWallet = (t: Pick<CapabilityTargets, "claimS1" | "pin
 	t.claimS1 === true && labelSpendsOf(t).send
 
 /** What the build's page offers of the actions its sentences name (`pageMessageOf`). */
-export const pageOffers = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): PageOffers => ({
+export const pageOffers = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner" | "claimS1">): PageOffers => ({
 	exits: offersExits(t),
 	ragequit: offersRagequit(t),
 	...labelSpendsOf(t),
