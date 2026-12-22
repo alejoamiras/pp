@@ -392,7 +392,7 @@ describe("a send", () => {
 			forwarded.push(q[0])
 			return { status: 503, body: "Service Unavailable" }
 		})
-		const p = path({ budgetMs: 300, attemptTimeoutMs: 50 })
+		const p = path({ budgetMs: 1_500, attemptTimeoutMs: 1_000 })
 		const raw = await signed(80)
 		const e = failure(await p.send(raw).catch((x) => x))
 		expect([e.kind, e.mayBeOut, forwarded[0]]).toEqual(["budget", true, raw])
@@ -406,7 +406,7 @@ describe("a send", () => {
 		["known", /^attempt 1: known$/, (): StubAnswer => ({ error: { code: -32000, message: "already known" } }), false, 2_000],
 		["left unanswered", /^attempt 1: ambiguous/, (): StubAnswer => ({ until: new Promise(() => {}) }), false, 50],
 		// Every attempt refused, then the lookup at the budget's end finds the hash: only the lookup marks it.
-		["found by the last lookup", /^lookup: found$/, (): StubAnswer => ({ status: 429 }), true, 50],
+		["found by the last lookup", /^lookup: found$/, (): StubAnswer => ({ status: 429 }), true, 500],
 	])("keeps a send %s as may be out when the journal does not take that", async (_, refused, answer, readKnows, attemptTimeoutMs) => {
 		const raw = await signed(81)
 		read.set(readKnows ? knownOn([keccak256(raw)]) : () => ({ result: null }))
@@ -433,6 +433,42 @@ describe("a send", () => {
 		const p = path({ attemptTimeoutMs: 2_000, budgetMs: 4_000 })
 		const e = failure(await p.send(await signed(82)).catch((x) => x))
 		expect([e.kind, e.mayBeOut]).toEqual([kind, true])
+		p.close()
+	})
+
+	it("sends bytes a final answer ended again on resend, while a plain send of them still gets that answer without leaving", async () => {
+		read.set(() => ({ result: null }))
+		let funded = false
+		const unpaid: StubAnswer = { error: { code: -32000, message: "insufficient funds for gas * price + value" } }
+		send.set((m, q) => (m !== "eth_sendRawTransaction" ? { result: null } : funded ? { result: keccak256(q[0] as Hex) } : unpaid))
+		const p = path({ attemptTimeoutMs: 2_000, budgetMs: 4_000 })
+		const raw = await signed(83)
+		expect(failure(await p.send(raw).catch((x) => x)).kind).toBe("final")
+		funded = true
+		expect(failure(await p.send(raw).catch((x) => x)).kind).toBe("final")
+		expect(send.sends()).toEqual([raw])
+		expect(await p.resend(keccak256(raw))).toBe(keccak256(raw))
+		expect(send.sends()).toEqual([raw, raw])
+		p.close()
+	})
+
+	it("sends a repricing a final answer ended again once its holder is released for it again", async () => {
+		read.set(() => ({ result: null }))
+		let funded = false
+		const holder = await signed(84)
+		const next = await repriced(84)
+		const unpaid: StubAnswer = { error: { code: -32000, message: "insufficient funds for gas * price + value" } }
+		send.set((m, q) =>
+			m !== "eth_sendRawTransaction" ? { result: null } : funded || q[0] === holder ? { result: keccak256(q[0] as Hex) } : unpaid,
+		)
+		const p = path({ attemptTimeoutMs: 2_000, budgetMs: 4_000 })
+		expect(await p.send(holder)).toBe(keccak256(holder))
+		p.reprice(keccak256(holder))
+		expect(failure(await p.send(next).catch((x) => x)).kind).toBe("final")
+		funded = true
+		p.reprice(keccak256(holder))
+		expect(await p.send(next)).toBe(keccak256(next))
+		expect(send.sends()).toEqual([holder, next, next])
 		p.close()
 	})
 

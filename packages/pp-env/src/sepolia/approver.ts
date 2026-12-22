@@ -237,13 +237,13 @@ type Pending = {
  * Awaits `send`. When it fails with a transaction that may still be out (an attempt of it got an answer
  * other than a refusal), hands that transaction to `strand` before rethrowing.
  */
-async function sending(send: Promise<Hex>, strand: (out: SentTx) => void): Promise<Hex> {
+async function sending(send: Promise<Hex>, strand: (out: SentTx, kind: SendPathError["kind"]) => void): Promise<Hex> {
 	try {
 		return await send
 	} catch (err) {
 		for (let e = err, depth = 0; e instanceof Error && depth < 16; e = e.cause, depth++) {
 			if (!(e instanceof SendPathError)) continue
-			if (e.mayBeOut && e.tx) strand(e.tx)
+			if (e.mayBeOut && e.tx) strand(e.tx, e.kind)
 			break
 		}
 		throw err
@@ -371,10 +371,11 @@ export function createApprover(o: ApproverOptions) {
 		}
 		o.path.reprice(s.held)
 		// Only a repricing that may be out can land, and must be outbid in turn, once its own receipt wait runs
-		// out: outbidding at each tick would climb to the fee cap within an outage of minutes. Any other failure
-		// changes nothing.
-		const hash = await sending(write(s.root, s.leaves.length, { ...fees, nonce: s.nonce }), (out) => {
-			stranded = { ...s, fees, hashes: [...s.hashes, out.hash], timedOut: false }
+		// out: outbidding at each tick would climb to the fee cap within an outage of minutes. One answered final
+		// raises nothing: both endpoints were asked for it first, and its fee, priced at a spike or refused for
+		// funds, would hold the next repricing above the cap. Any other failure changes nothing.
+		const hash = await sending(write(s.root, s.leaves.length, { ...fees, nonce: s.nonce }), (out, kind) => {
+			if (kind !== "final") stranded = { ...s, fees, hashes: [...s.hashes, out.hash], timedOut: false }
 		})
 		await landed({ ...s, fees, held: hash, hashes: [...s.hashes, hash] })
 	}

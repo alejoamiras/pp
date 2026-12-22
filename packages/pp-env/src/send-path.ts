@@ -21,7 +21,8 @@
  *   fails, with the hash and nonce and whether any attempt got an answer other than a refusal. One with
  *   none never left, and frees its nonce.
  * - anything else, however worded: admitted if either endpoint knows the local hash; else final, passed
- *   through as the endpoint gave it, and the same bytes sent again get that answer without leaving.
+ *   through as the endpoint gave it, and the same bytes sent again get that answer without leaving,
+ *   but through `resend`.
  * - a message that is not a string is read as no words at all: only its code counts.
  *
  * The same bytes sent while a send of them is under way join it.
@@ -46,7 +47,7 @@ const CONFLICT = new RegExp(CONFLICT_WORDS.map((w) => `\\b${w.replace(/[.*+?^${}
  * The answers alloy-json-rpc 2.0.1 retries, split by what they say. A limit (rate, credits, concurrent
  * requests) is a gateway's refusal before it handles the request, so the bytes never left. "upstream
  * error" (-32055), "too busy" (1008) and "header not found" may come after a gateway forwarded them, so
- * they are re-sent alike but count as unanswered.
+ * they are re-sent alike but count as unanswered; one whose words name a limit stays a refusal.
  */
 const LIMITED_CODES = new Set([429, -32005])
 const BUSY_CODES = new Set([1008, -32055])
@@ -460,6 +461,8 @@ export class SendPath {
 			if (why) throw new SendPathError("nonce", `refused: ${tx.hash} would reuse nonce ${tx.nonce}; ${why}`, tx)
 			this.released.delete(key)
 			this.repricing.set(key, tx.hash)
+			// Released again for it, as `resend` is a holder: a final answer it got before is a moment's.
+			this.finals.delete(tx.hash)
 		}
 		if (held === undefined) this.claimed.set(key, tx.hash)
 		this.terms.set(tx.hash, { ...terms, key, raw })
@@ -500,14 +503,16 @@ export class SendPath {
 	}
 
 	/**
-	 * Sends again the bytes of `hash`, which holds its nonce here, under the rules of {@link send}: a
-	 * holder a caller cannot outbid is kept before the endpoints while it waits.
+	 * Sends again the bytes of `hash`, which holds its nonce here, under the rules of {@link send}, a final
+	 * answer they got before included: a holder a caller cannot outbid is kept before the endpoints while it waits.
 	 * @throws SendPathError (`nonce`) when `hash` holds no nonce here; otherwise as {@link send}
 	 */
 	async resend(hash: Hex, stop?: AbortSignal): Promise<Hex> {
 		const h = hash.toLowerCase() as Hex
 		const t = this.terms.get(h)
 		if (!t || this.claimed.get(t.key) !== h) throw new SendPathError("nonce", `refused: ${h} holds no nonce on this send path`)
+		// A final answer is a moment's: funds or a base fee may have changed since. Only `send` keeps answering it.
+		this.finals.delete(h)
 		return this.send(t.raw, stop)
 	}
 
@@ -562,7 +567,7 @@ export class SendPath {
 		this.terms.delete(tx.hash)
 	}
 
-	/** Whether `tx`'s bytes may be out: an attempt of them was admitted or went unanswered, or a lookup found them. */
+	/** Whether `tx`'s bytes may be out: an attempt of them got an answer other than a refusal, or a lookup found them. */
 	private mayBeOut(tx: SentTx): boolean {
 		return this.perhapsOut.has(tx.hash) || this.sent.has(tx.hash)
 	}
