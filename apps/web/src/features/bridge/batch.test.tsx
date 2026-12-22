@@ -579,7 +579,7 @@ describe("the bridge screen, live or frozen", () => {
 			act(() => app.control.selectL1Account("owner"))
 			const button =
 				path === "Send the rest"
-					? await screen.findByRole("button", { name: "Send the 2 unsent notes" })
+					? await screen.findByRole("button", { name: "Send the 2 notes left" })
 					: pickRow(B).getByRole("button", { name: "Send again" })
 			await app.user.click(button)
 			await screen.findByText(switchBack(ACCOUNTS.sender))
@@ -985,6 +985,55 @@ describe("a bridge of several notes", () => {
 		expect(disabled(noteRow(C).getByRole("button", { name: "Bridge to Aztec" }))).toBe(false)
 	})
 
+	test("a batch whose wallet has not answered says so, and not that it was sent", async () => {
+		const app = await home(storeWith(B60))
+		await openMain(app, "160")
+		app.control.hangNext("send")
+		await submit(app)
+		await screen.findByText("Your Ethereum wallet has the bridge")
+		expect(screen.queryByText(/^Sent/)).toBeNull()
+	})
+
+	/** The sessions with a batch send that never reaches its handoff, so the run holds once its proofs are made. */
+	const unsent = (sessions: DataSource["sessions"]): DataSource["sessions"] => ({
+		...sessions,
+		open: async (a) => {
+			const session = await sessions.open(a)
+			return session.batch ? { ...session, batch: { ...session.batch, submit: () => new Promise(() => {}) } } : session
+		},
+	})
+
+	// Fails if a batch the local dev account sends tells the user their wallet will ask, or has it, or counts notes a
+	// send may leave out.
+	test.each([
+		["while it proves", "prove", "Nothing is sent yet; the local dev account sends after the last proof."],
+		["once its proofs are made", "handoff", "The local dev account will send any notes that still need bridging."],
+		["while it sends", "send", "The local dev account is sending the bridge"],
+	] as const)("a batch from the local dev account asks no one to approve it, %s", async (_when, hang, said) => {
+		const dev = { address: "0x00000000000000000000000000000000000000aA" as const, ready: async () => {} }
+		const app = renderApp({
+			store: storeWith(B60),
+			patch: (s) => ({ ...s, l1: { ...s.l1, demo: dev }, ...(hang === "handoff" ? { sessions: unsent(s.sessions) } : {}) }),
+		})
+		await signIn(app.user)
+		await connectAztec(app.user)
+		await openMain(app, "160")
+		await app.user.click(screen.getByRole("button", { name: "Send from the local dev account" }))
+		await screen.findByTestId("demo-sender")
+		if (hang !== "handoff") app.control.hangNext(hang)
+		await submit(app)
+		await screen.findByText(said)
+		expect(screen.queryByText(/your Ethereum wallet/i)).toBeNull()
+	})
+
+	// Fails if a batch's caption once its proofs are made counts the picked notes: the send leaves out any bridged since.
+	test("a batch with its proofs made says the wallet will ask for the notes that still need bridging", async () => {
+		const app = await home(storeWith(B60), (s) => ({ ...s, sessions: unsent(s.sessions) }))
+		await openMain(app, "160")
+		await submit(app)
+		await screen.findByText("Your Ethereum wallet will ask you to send any notes that still need bridging.")
+	})
+
 	test("after a reload, records still pending at the RPC show as one transaction's group, each note's row keeping its own", async () => {
 		const store = storeWith(B60)
 		const first = await home(store)
@@ -1204,12 +1253,13 @@ describe("a bridge of several notes the page's signer verdict holds", () => {
 		app.control.failNext("send", "COPIED")
 		await submit(app)
 		app.control.failSigner("SIGNER_UNTRUSTED")
-		await app.user.click(await screen.findByRole("button", { name: "Send the 2 unsent notes" }))
+		await app.user.click(await screen.findByRole("button", { name: "Send the 2 notes left" }))
 		const alert = () => within(screen.getByRole("alert"))
 		await waitFor(() => alert().getByText(messageOf("SIGNER_UNTRUSTED")))
+		// The refused send of the rest sent nothing, so its notes read Not sent, not the earlier batch's Reverted.
 		await waitFor(() => expect([B, C].map((n) => pickRow(n).getByText(/^Not sent/).textContent)).toEqual(["Not sent", "Not sent"]))
 		expect(alert().getByTestId("batch-held").textContent).toBe(
-			"Its notes marked Not sent stay in the pool. Its notes waiting for Aztec or ready to claim stay unclaimed, and can be picked up again from your Ethereum signature and the chain.",
+			"Its notes left to send stay in the pool. Its notes waiting for Aztec or ready to claim stay unclaimed, and can be picked up again from your Ethereum signature and the chain.",
 		)
 		act(() => app.control.advance(6))
 		await waitFor(() => expect(pickRow(A).getByText("Ready to claim")).toBeDefined())
@@ -1217,7 +1267,7 @@ describe("a bridge of several notes the page's signer verdict holds", () => {
 		expect(screen.queryAllByRole("button", { name: /^(Claim|Send)/ })).toEqual([])
 		expect(app.control.state().sent).toEqual({ l1: 1, aztec: 0 })
 		await passAgain(app)
-		expect(buttonsOf(screen.getByTestId("batch-actions"))).toEqual(["Claim 1 note", "Send the 2 unsent notes"])
+		expect(buttonsOf(screen.getByTestId("batch-actions"))).toEqual(["Claim 1 note", "Send the 2 notes left"])
 	})
 
 	// Fails if the verdict beside unconfirmed notes offers their Send again, or drops what is unconfirmed about them along
@@ -1228,9 +1278,9 @@ describe("a bridge of several notes the page's signer verdict holds", () => {
 		app.control.failNext("send", "COPIED")
 		await submit(app)
 		act(() => app.control.advance(6))
-		await waitFor(() => expect(buttonsOf(screen.getByTestId("batch-actions"))).toEqual(["Claim 1 note", "Send the 2 unsent notes"]))
+		await waitFor(() => expect(buttonsOf(screen.getByTestId("batch-actions"))).toEqual(["Claim 1 note", "Send the 2 notes left"]))
 		app.control.failNext("send", "LOST")
-		await app.user.click(screen.getByRole("button", { name: "Send the 2 unsent notes" }))
+		await app.user.click(screen.getByRole("button", { name: "Send the 2 notes left" }))
 		await waitFor(() =>
 			expect([B, C].map((n) => pickRow(n).getByText("Unconfirmed").textContent)).toEqual(["Unconfirmed", "Unconfirmed"]),
 		)
@@ -1259,6 +1309,26 @@ describe("a bridge of several notes the page's signer verdict holds", () => {
 })
 
 describe("a bridge of several notes that did not all go through", () => {
+	// Fails if a batch whose one transaction reverted says nothing was sent: it went out and paid its gas, and its notes
+	// stay in the pool. A batch the wallet declined sent nothing, and its notes read Not sent.
+	test.each([
+		["reverted", "REVERTED", "The Ethereum transaction reverted", "Reverted", 1],
+		["the wallet declined", "REJECTED", "Nothing was sent", "Not sent", 0],
+	] as const)(
+		"a batch whose transaction %s (%s) is titled %s, its notes read %s, and they go again as the notes left",
+		async (_how, fault, title, badge, sent) => {
+			const app = await home(storeWith(B60, C40))
+			await openMain(app, "200")
+			app.control.failNext("send", fault)
+			await submit(app)
+			const alert = within(await screen.findByRole("alert"))
+			await waitFor(() => alert.getByText(title))
+			expect([A, B, C].map((n) => pickRow(n).getByText(/^(Reverted|Not sent)/).textContent)).toEqual([badge, badge, badge])
+			expect(buttonsOf(screen.getByTestId("batch-actions"))).toEqual(["Send the 3 notes left"])
+			expect(app.control.state().sent.l1).toBe(sent)
+		},
+	)
+
 	test("claims the bridged note and sends only the unsent ones, and an unconfirmed note never holds back the claim", async () => {
 		const { seen, patch } = counting()
 		const app = await home(storeWith(B60, C40), patch)
@@ -1267,18 +1337,18 @@ describe("a bridge of several notes that did not all go through", () => {
 		await submit(app)
 		const alert = await screen.findByRole("alert")
 		within(alert).getByText("Not every note went through")
-		expect([pickRow(A), pickRow(B), pickRow(C)].map((r) => r.getByText(/^(Bridged|Not sent)/).textContent)).toEqual([
+		expect([pickRow(A), pickRow(B), pickRow(C)].map((r) => r.getByText(/^(Bridged|Reverted)/).textContent)).toEqual([
 			"Bridged; waiting for Aztec",
-			"Not sent",
-			"Not sent",
+			"Reverted",
+			"Reverted",
 		])
 		act(() => app.control.advance(6))
-		await waitFor(() => expect(buttonsOf(screen.getByTestId("batch-actions"))).toEqual(["Claim 1 note", "Send the 2 unsent notes"]))
+		await waitFor(() => expect(buttonsOf(screen.getByTestId("batch-actions"))).toEqual(["Claim 1 note", "Send the 2 notes left"]))
 		screen.getByText("It claims 1 of 3 notes.")
 		expect(screen.queryByRole("button", { name: "Send again" })).toBeNull()
 
 		app.control.failNext("send", "LOST")
-		await app.user.click(screen.getByRole("button", { name: "Send the 2 unsent notes" }))
+		await app.user.click(screen.getByRole("button", { name: "Send the 2 notes left" }))
 		await waitFor(() => expect(pickRow(C).getByText("Unconfirmed")).toBeDefined())
 		expect(seen.proved).toEqual([A, B, C, B, C])
 		pickRow(B).getByText("Unconfirmed")
@@ -1394,14 +1464,14 @@ describe("a bridge of several notes that did not all go through", () => {
 		app.control.failNext("send", "COPIED")
 		await submit(app)
 		act(() => app.control.advance(6))
-		await waitFor(() => expect(buttonsOf(screen.getByTestId("batch-actions"))).toEqual(["Claim 1 note", "Send the 2 unsent notes"]))
+		await waitFor(() => expect(buttonsOf(screen.getByTestId("batch-actions"))).toEqual(["Claim 1 note", "Send the 2 notes left"]))
 		act(() => app.control.setL1Chain(1))
 		await app.user.click(await screen.findByRole("button", { name: "Switch to the local chain (31337)" }))
 		await waitFor(() => expect(screen.queryByTestId("switch-network")).toBeNull())
 		app.control.hangNext("claim")
 		await app.user.click(screen.getByRole("button", { name: "Claim 1 note" }))
 		await waitFor(() => expect(pickRow(A).getByText("Claiming")).toBeDefined())
-		expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send the 2 unsent notes" }).disabled).toBe(true)
+		expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send the 2 notes left" }).disabled).toBe(true)
 	})
 
 	test("while a claim is out, an unconfirmed note's Send again waits, a retry sends nothing, and the claim's outcome lands", async () => {
@@ -1421,9 +1491,9 @@ describe("a bridge of several notes that did not all go through", () => {
 		app.control.failNext("send", "COPIED")
 		await submit(app)
 		act(() => app.control.advance(6))
-		await waitFor(() => expect(buttonsOf(screen.getByTestId("batch-actions"))).toEqual(["Claim 1 note", "Send the 2 unsent notes"]))
+		await waitFor(() => expect(buttonsOf(screen.getByTestId("batch-actions"))).toEqual(["Claim 1 note", "Send the 2 notes left"]))
 		app.control.failNext("send", "LOST")
-		await app.user.click(screen.getByRole("button", { name: "Send the 2 unsent notes" }))
+		await app.user.click(screen.getByRole("button", { name: "Send the 2 notes left" }))
 		await waitFor(() => expect(pickRow(B).getByText("Unconfirmed")).toBeDefined())
 		const proved = [...seen.proved]
 		const sent = app.control.state().sent

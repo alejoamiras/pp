@@ -5,6 +5,7 @@
  */
 import type { PoolNoteStatus, PoolNoteView, RootRecord } from "./stack-types"
 import {
+	awaitsWallet,
 	type BatchPick,
 	type BridgeMachine,
 	type ClaimStage,
@@ -140,10 +141,16 @@ function noticeText(n: Notice, page: PageOffers): string {
 	return "The wallet declined the claim. Claim again when you are ready."
 }
 
-/** The step list: steps before the current one are done; a failure marks the step it stopped. Sentences are `page`'s. */
+/**
+ * The step list: steps before the current one are done; a failure marks the step it stopped, and a send that may not
+ * have gone out marks Submitted itself, as do a stop after the handoff with no transaction known and a send the wallet
+ * has not answered. Sentences are `page`'s.
+ */
 export function bridgeView(m: BridgeMachine, page: PageOffers): BridgeView {
 	const failed = m.failure !== null && typeof m.step === "object"
-	const current = failed ? INDEX[m.failure?.during ?? "preparing"] : INDEX[m.step as string]
+	const unhashed = m.failure?.during === "submitted" && m.l1TxHash === null && m.failure.l1TxHash === undefined
+	const stopped = m.failure?.code === "UNCERTAIN" || unhashed ? "prepared" : (m.failure?.during ?? "preparing")
+	const current = failed ? INDEX[stopped] : INDEX[awaitsWallet(m) ? "prepared" : (m.step as string)]
 	const steps = STEPS.map((s, i) => ({
 		...s,
 		status: (i < (current ?? 0) ? "done" : i === current ? (failed ? "failed" : "current") : "todo") as StepStatus,
@@ -189,7 +196,7 @@ export function pickActions(p: BatchPick, withheld = false): readonly PickAction
 export function heldNotesLine(picks: readonly BatchPick[], withheld: boolean): string {
 	const unclaimed = picks.some((p) => p.state === "bridged" && (p.claim === "waiting" || p.claim === "ready"))
 	return [
-		...(picks.some((p) => p.state === "open") ? ["Its notes marked Not sent stay in the pool."] : []),
+		...(picks.some((p) => p.state === "open") ? ["Its notes left to send stay in the pool."] : []),
 		...(unclaimed
 			? [
 					"Its notes waiting for Aztec or ready to claim stay unclaimed, and can be picked up again from your Ethereum signature and the chain.",
@@ -216,9 +223,13 @@ const CLAIM_COPY: Record<ClaimStage, { text: string; tone: Tone }> = {
 	unread: { text: "Bridged; could not check Aztec", tone: "attn" },
 }
 
+/** An open pick whose transaction went out and reverted: its note stays in the pool, and it was sent. */
+export const pickReverted = (p: BatchPick): boolean => p.state === "open" && p.code === "REVERTED"
+
 /** A pick's state as a word on its tone; a bridged pick shows its claim's stage. */
 export function pickBadge(p: BatchPick): { text: string; tone: Tone } {
-	return p.state === "bridged" && p.claim ? CLAIM_COPY[p.claim] : PICK_COPY[p.state]
+	if (p.state === "bridged" && p.claim) return CLAIM_COPY[p.claim]
+	return pickReverted(p) ? { text: "Reverted", tone: "attn" } : PICK_COPY[p.state]
 }
 
 /**
