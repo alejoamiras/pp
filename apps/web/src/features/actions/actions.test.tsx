@@ -3,7 +3,8 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import type { Hex } from "viem"
 import type { AztecAddress } from "../../data/stack-types"
-import { BridgeFailure, messageOf, pageMessageOf, PAYEE_MESSAGES, ProviderError, revertCopy } from "../../data/errors"
+import { AspRecordRefused } from "../../data/adapters/screened-record"
+import { aspRecordMessageOf, BridgeFailure, messageOf, pageMessageOf, PAYEE_MESSAGES, ProviderError, revertCopy } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { createWorld } from "../../data/fixtures/world"
 import { STAGE_COPY } from "../../data/pending"
@@ -12,6 +13,7 @@ import type { DataSource } from "../../data/source"
 import { target } from "../../target"
 import { connectAztec, FIXTURE_PAGE, labelRow, memoryStore, publicNoteRow, receiptsReading, renderApp, signIn } from "../../test-utils/app"
 import { TX_STATUS_ID } from "../balances/Pending"
+import { signerReason } from "../bridge/SignerStop"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 import { exitDone } from "./ExitDialogs"
 import { UNREAD, unshieldDone } from "./shared"
@@ -20,6 +22,7 @@ afterEach(cleanup)
 
 const OTHER = `0x${"2d".repeat(32)}` as AztecAddress
 const disabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled
+const reasonOf = (el: HTMLElement) => document.getElementById(el.getAttribute("aria-describedby") ?? "")?.textContent ?? null
 
 async function openDialog(app: ReturnType<typeof renderApp>, label: bigint, action: string | RegExp) {
 	await app.user.click(labelRow(label).getByRole("button", { name: action }))
@@ -59,7 +62,7 @@ describe("the action dialogs", () => {
 			app.source.aztec.transferPrivate(
 				ACCOUNTS.aztec,
 				{ to: OTHER, amount: 15_000_000n, label: LABELS.active },
-				{ epoch: 0, handoff: () => {} },
+				{ epoch: 0, handoff: () => {}, live: () => true },
 			),
 		)
 		const sent = app.control.state().sent.aztec
@@ -74,7 +77,7 @@ describe("the action dialogs", () => {
 	// a retry from the same review would then make the wallet seal again and could spend another enclave signature.
 	test("an edit of the ragequit's form, a pick of another account and a disconnect each drop the kept seed, and nothing else does", async () => {
 		const forget = vi.fn()
-		const app = renderApp({ patch: (s) => ({ ...s, ragequitSeed: { forget } }) })
+		const app = renderApp({ patch: (s) => ({ ...s, ragequitSeed: { forget, attempt: () => () => true } }) })
 		act(() => app.control.shareSecondAccount())
 		await app.user.click(screen.getByTestId("connect-button"))
 		await app.user.click(await screen.findByTestId("wallet-option"))
@@ -106,6 +109,131 @@ describe("the action dialogs", () => {
 		expect(await drops(() => app.user.click(other)), "a pick of another account").toBe(1)
 		expect(await drops(() => app.user.click(screen.getByTestId("disconnect-button"))), "a disconnect").toBe(1)
 		expect(app.control.state().sent.aztec).toBe(0)
+	})
+
+	// Fails if a Confirm takes the attempt's hold after its note read: a drop of the intent during that read, as an account
+	// change, would leave the attempt live, and it could spend one of the enclave's signatures on a dropped intent.
+	test("a Confirm takes the page's hold on its attempt before the note read, so a drop during that read ends it", async () => {
+		let forgets = 0
+		const ragequitSeed = {
+			forget: () => void forgets++,
+			attempt: () => {
+				const at = forgets
+				return () => at === forgets
+			},
+		}
+		const read = { armed: false, reached: () => {}, held: new Promise<void>(() => {}) }
+		let release = () => {}
+		let live: (() => boolean) | undefined
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				ragequitSeed,
+				aztec: {
+					...s.aztec,
+					notesByLabel: async (owner, label) => {
+						if (read.armed) {
+							read.armed = false
+							read.reached()
+							await read.held
+						}
+						return s.aztec.notesByLabel(owner, label)
+					},
+					ragequit: async (from, a, on) => {
+						live = on.live
+						return s.aztec.ragequit(from, a, on)
+					},
+				},
+			}),
+		})
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		const dialog = await openDialog(app, LABELS.active, /Leave to Ethereum/)
+		await app.user.click(await dialog.findByLabelText(/^40 USDC/))
+		await app.user.clear(dialog.getByLabelText("Payee on Ethereum"))
+		await app.user.type(dialog.getByLabelText("Payee on Ethereum"), ACCOUNTS.sender)
+		await app.user.click(dialog.getByRole("button", { name: "Review" }))
+		const reached = new Promise<void>((r) => {
+			read.reached = r
+		})
+		read.held = new Promise<void>((r) => {
+			release = r
+		})
+		read.armed = true
+		await app.user.click(dialog.getByRole("button", { name: /Leave to Ethereum/ }))
+		await reached
+		ragequitSeed.forget()
+		release()
+		await waitFor(() => expect(live).toBeDefined())
+		expect(live?.()).toBe(false)
+	})
+
+	// Fails if the label's own Send stays open, or says nothing, while the page's verdict on the enclave signer stands: the
+	// panel's button closes, but a dialog opened before the verdict would still ask the wallet to seal and the signer to sign.
+	test("an open label Send closes with the signer's reason and its notice while the verdict stands, and reopens after", async () => {
+		const app = renderApp({ build: { pin: PIN_POLICY, claimS1: true, signer: true } })
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		const dialog = await openDialog(app, LABELS.active, "Send from this label")
+		await app.user.type(dialog.getByLabelText(/Amount/), "5")
+		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
+		const send = () => dialog.getByRole("button", { name: "Send" })
+		await waitFor(() => expect(disabled(send())).toBe(false))
+		app.control.failSigner("SIGNER_UNREACHABLE")
+		await act(async () => app.source.signer?.check())
+		await waitFor(() => expect(reasonOf(send())).toBe(signerReason({ kind: "unreachable", code: "SIGNER_UNREACHABLE" })))
+		dialog.getByTestId("signer-stop")
+		app.control.failSigner(null)
+		await act(async () => app.source.signer?.check())
+		await waitFor(() => expect(disabled(send())).toBe(false))
+		expect(dialog.queryByTestId("signer-stop")).toBeNull()
+	})
+
+	// Fails if closing a dialog whose sealed spend is still being prepared leaves the attempt live: the wallet would still
+	// be asked to seal it and the enclave to sign it, spending one of the enclave's few signatures for these notes on a
+	// spend the user walked away from.
+	test.each([
+		[
+			"the label's Send",
+			async (app: ReturnType<typeof renderApp>) => {
+				const dialog = await openDialog(app, LABELS.active, "Send from this label")
+				await app.user.type(dialog.getByLabelText(/Amount/), "5")
+				await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
+				await app.user.click(dialog.getByRole("button", { name: "Send" }))
+				return dialog
+			},
+		],
+		[
+			"the ragequit",
+			async (app: ReturnType<typeof renderApp>) => {
+				const dialog = await openDialog(app, LABELS.active, /Leave to Ethereum/)
+				await app.user.click(await dialog.findByLabelText(/^40 USDC/))
+				await app.user.clear(dialog.getByLabelText("Payee on Ethereum"))
+				await app.user.type(dialog.getByLabelText("Payee on Ethereum"), ACCOUNTS.sender)
+				await app.user.click(dialog.getByRole("button", { name: "Review" }))
+				await app.user.click(dialog.getByRole("button", { name: /Leave to Ethereum/ }))
+				return dialog
+			},
+		],
+	])("closing %s while it is prepared ends the attempt its seal and signing check", async (_, start) => {
+		let live: (() => boolean) | undefined
+		const parked = (on: { live: () => boolean }) => {
+			live = on.live
+			return new Promise<never>(() => {})
+		}
+		const app = renderApp({
+			build: { pin: PIN_POLICY, claimS1: true },
+			patch: (s) => ({
+				...s,
+				aztec: { ...s.aztec, transferPrivate: (_f, _a, on) => parked(on), ragequit: (_f, _a, on) => parked(on) },
+			}),
+		})
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		const dialog = await start(app)
+		await waitFor(() => expect(live?.()).toBe(true))
+		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
+		expect(live?.()).toBe(false)
 	})
 
 	test("a ragequit amount a refetch took out of the notes is no longer picked, so Back does not reopen its review", async () => {
@@ -261,8 +389,34 @@ describe("the action dialogs", () => {
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
 		const alert = within(await dialog.findByRole("alert"))
 		alert.getByText("Not confirmed")
-		alert.getByText(messageOf("TX_UNCONFIRMED"))
+		alert.getByText(pageMessageOf("TX_UNCONFIRMED", FIXTURE_PAGE))
 		alert.getByText(/Transaction 0x5e5e/)
+	})
+
+	// Fails if the label's own send, where the wallet seals it, hides that the signed record is behind the posted list, or
+	// names no label. The browser suite cannot reach this: the bot signs a list that holds a label as it posts it.
+	test("a label's send that the signed record leaves behind the posted list says so with the label, and sends nothing", async () => {
+		const facts = { label: "0x0000…0002" }
+		const app = renderApp({
+			build: { pin: PIN_POLICY, claimS1: true },
+			patch: (s) => ({
+				...s,
+				aztec: {
+					...s.aztec,
+					transferPrivate: async () => {
+						throw new AspRecordRefused("ASP_LABEL_BEHIND", facts)
+					},
+				},
+			}),
+		})
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		const dialog = await openDialog(app, LABELS.active, "Send from this label")
+		await app.user.type(dialog.getByLabelText(/Amount/), "5")
+		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
+		within(await dialog.findByRole("alert")).getByText(aspRecordMessageOf("ASP_LABEL_BEHIND", facts))
+		expect(app.control.state().sent.aztec).toBe(0)
 	})
 
 	test("a send that may still land holds its account until a Refresh reads it included, through a pending answer and a failed read", async () => {
@@ -295,7 +449,7 @@ describe("the action dialogs", () => {
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
-		await dialog.findByText(messageOf("TX_UNCONFIRMED"))
+		await dialog.findByText(pageMessageOf("TX_UNCONFIRMED", FIXTURE_PAGE))
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
 		const row = () => labelRow(LABELS.active)
 		const held = () =>
@@ -346,7 +500,7 @@ describe("the action dialogs", () => {
 		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
 		dialog.getByText("First send to this recipient")
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
-		await dialog.findByText(messageOf("TX_UNCONFIRMED"))
+		await dialog.findByText(pageMessageOf("TX_UNCONFIRMED", FIXTURE_PAGE))
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
 		const row = () => labelRow(LABELS.active)
 		const send = () => row().getByRole("button", { name: "Send from this label" })
@@ -409,7 +563,7 @@ describe("the action dialogs", () => {
 		within(await lost.findByRole("alert")).getByText("Not confirmed")
 		lost.getByText(messageOf("UNKNOWN"))
 		await app.user.click(lost.getByRole("button", { name: "Cancel" }))
-		await waitFor(() => labelRow(LABELS.active).getAllByText(messageOf("TX_UNSETTLED_NO_HASH")))
+		await waitFor(() => labelRow(LABELS.active).getAllByText(pageMessageOf("TX_UNSETTLED_NO_HASH", FIXTURE_PAGE)))
 		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
 		await act(async () => {})
 		expect(disabled(labelRow(LABELS.active).getByRole("button", { name: "Send from this label" }))).toBe(true)
@@ -891,7 +1045,7 @@ describe("the action dialogs", () => {
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
 		const alert = within(await dialog.findByRole("alert"))
 		alert.getByText(title)
-		alert.getByText(messageOf(code))
+		alert.getByText(pageMessageOf(code, FIXTURE_PAGE))
 		expect(app.control.state().sent.aztec).toBe(fault ? 1 : 0)
 	})
 

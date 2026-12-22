@@ -1,7 +1,10 @@
 import { aspLeaf, buildLeanImt, leanImtRoot } from "@pp/bridge-spec"
 import { MAX_LEAVES, type RootRecord, serializeAspSnapshot } from "@pp/label-paths"
 import { describe, expect, test } from "vitest"
+import { served, TIP, TRUST } from "../../test-utils/asp-record"
 import { withRoot } from "../../test-utils/record"
+import type { RecordCheck } from "../ports"
+import type { AspRecordTrust } from "../stack-types"
 import { snapshotJobs } from "./snapshot-jobs"
 import { type JobReply, type JobRequest, type Lists, listsKey } from "./snapshot-protocol"
 
@@ -22,7 +25,7 @@ function rig() {
 	}
 	const load = (body = text(), lists: Lists = record) => send({ kind: "load", key: KEY, text: body, lists })
 	const check = (label: bigint, at: RootRecord = record) => send({ kind: "check", key: listsKey(at), record: at, label })
-	return { load, check }
+	return { load, check, send }
 }
 
 const hashing = (replies: JobReply[]) => replies.filter((r) => r.kind === "progress")
@@ -108,6 +111,17 @@ describe("the allow-list worker", () => {
 		expect(outcome(w.load())).toEqual({ kind: "loaded" })
 		expect(w.load(text(), { ...record, poolSize: 5n })).toEqual([{ kind: "failed", failure: "MISMATCH" }])
 		expect(w.check(11n)).toEqual([{ kind: "failed", failure: "NOT_LOADED" }])
+	})
+
+	test("a private send's record check keeps the list held, whatever it answers, and says when it could not run", () => {
+		const w = rig()
+		expect(outcome(w.load())).toEqual({ kind: "loaded" })
+		const check: RecordCheck = { text: served(), trust: TRUST, tipSec: TIP, label: 2n }
+		const checked = { liveness: expect.anything(), path: expect.anything() }
+		expect(w.send({ kind: "record", check })).toEqual([{ kind: "recordChecked", result: { ok: true, checked } }])
+		const broken = { ...check, trust: null as unknown as AspRecordTrust }
+		expect(w.send({ kind: "record", check: broken })).toEqual([{ kind: "recordChecked", result: { ok: false, refusal: "unchecked" } }])
+		expect(outcome(w.check(11n))).toMatchObject({ kind: "checked", result: { state: "ACTIVE" } })
 	})
 
 	test("reports a new list's build from its start when it loads, after another list's build ended", () => {

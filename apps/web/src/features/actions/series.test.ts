@@ -65,7 +65,7 @@ describe("one step's transaction", () => {
 		["2^128", 1n << 128n],
 	])("refuses one label's amount of %s before either entry is called", async (_, amount) => {
 		const port = { transferPrivate: vi.fn(), transferBatch: vi.fn() }
-		const on = { epoch: 1, handoff: () => {} }
+		const on = { epoch: 1, handoff: () => {}, live: () => true }
 		await expect(sendStep(port, FROM, TO, [{ label: 3n, amount }], on)).rejects.toBeInstanceOf(RangeError)
 		expect([port.transferPrivate, port.transferBatch].map((f) => f.mock.calls.length)).toEqual([0, 0])
 	})

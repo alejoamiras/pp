@@ -32,37 +32,59 @@ const CLOSED = { send: false, unshield: false, ragequit: true }
 export const labelOpen = (action: Extract<TxAction, "transferPrivate" | "unshield" | "exitPrivate">, view: LabelView): boolean =>
 	action === "transferPrivate" ? view.can.send : view.can.unshield
 
+/** Which of the spends a label's allow-list state opens the build offers, Send and Unshield (`labelSpendsOf`). */
+export type LabelSpends = { readonly send: boolean; readonly unshield: boolean }
+
+export const BOTH_SPENDS: LabelSpends = { send: true, unshield: true }
+export const NO_SPENDS: LabelSpends = { send: false, unshield: false }
+
 /**
- * `state` as a label shows it. `spends`: whether the build offers Send and Unshield, the spends the state opens; where it
- * does not, no meaning promises either and an absent label offers no fresh read, which would open nothing.
+ * The offered spends as a sentence's subject, with the verb `plural` or, for one spend, `single`; `null` for none. A
+ * reason on a closed button names both where none is offered, since the build's own refusal goes before it.
  */
-export function labelView(state: LabelState, spends = true): LabelView {
-	const either = (offered: string, plain: string) => (spends ? offered : plain)
-	if (state === "ACTIVE")
+function spendsDo(s: LabelSpends, plural: string, single: string): string | null {
+	const names = [...(s.send ? ["Send"] : []), ...(s.unshield ? ["Unshield"] : [])]
+	return names.length === 0 ? null : `${names.join(" and ")} ${names.length === 1 ? single : plural}`
+}
+
+const reasonOf = (s: LabelSpends, plural: string, single: string, rest: string): string =>
+	`${spendsDo(s, plural, single) ?? `Send and Unshield ${plural}`} ${rest}`
+
+/**
+ * `state` as a label shows it. `spends`: the spends the state opens that the build offers; no meaning promises one it
+ * does not, and where it offers neither, an absent label offers no fresh read, which would open nothing.
+ */
+export function labelView(state: LabelState, spends: LabelSpends = BOTH_SPENDS): LabelView {
+	if (state === "ACTIVE") {
+		const work = spendsDo(spends, "work", "works")
 		return {
 			text: "Enabled",
 			tone: "ok",
-			meaning: either("In the posted allow list: Send and Unshield work.", "In the posted allow list."),
+			meaning: work ? `In the posted allow list: ${work}.` : "In the posted allow list.",
 			can: { send: true, unshield: true, ragequit: true },
 			reason: "",
 			checkAgain: false,
 		}
-	if (state === "STALE_ROOT")
+	}
+	if (state === "STALE_ROOT") {
+		const wait = spendsDo(spends, "wait", "waits")
 		return {
 			text: "List out of date",
 			tone: "wait",
-			meaning: `The list this page read is not the one posted on Aztec.${either(" Send and Unshield wait until the page reads the posted list.", "")}`,
+			meaning: `The list this page read is not the one posted on Aztec.${wait ? ` ${wait} until the page reads the posted list.` : ""}`,
 			can: CLOSED,
-			reason: "Send and Unshield wait until the page reads the posted list",
+			reason: reasonOf(spends, "wait", "waits", "until the page reads the posted list"),
 			checkAgain: false,
 		}
+	}
+	const open = spendsDo(spends, "open", "opens")
 	return {
 		text: "Not enabled yet",
 		tone: "wait",
-		meaning: `Not in the allow list this page last read, which does not show the label was dropped.${either(" Send and Unshield open once it is in. Check again later.", "")}`,
+		meaning: `Not in the allow list this page last read, which does not show the label was dropped.${open ? ` ${open} once it is in. Check again later.` : ""}`,
 		can: CLOSED,
-		reason: "Send and Unshield open once the label is in the allow list",
-		checkAgain: spends,
+		reason: reasonOf(spends, "open", "opens", "once the label is in the allow list"),
+		checkAgain: open !== null,
 	}
 }
 
@@ -87,16 +109,15 @@ const WITHOUT_RECHECK: Partial<Record<AllowListCode, string>> = {
  * record with no list waits for a post, which the next refresh reads: nothing to check again. `spends` as
  * `labelView` takes it: where the build offers neither spend, no check is offered or advised.
  */
-export function listFailureView(code: AllowListCode, spends = true): LabelView {
+export function listFailureView(code: AllowListCode, spends: LabelSpends = BOTH_SPENDS): LabelView {
 	const waiting = NO_LIST_CODES.has(code)
+	const any = spends.send || spends.unshield
 	return {
 		text: FAILURE_TEXT[code],
 		tone: code === "LIST_CANCELLED" ? "neutral" : waiting ? "wait" : "bad",
-		meaning: spends ? messageOf(code) : (WITHOUT_RECHECK[code] ?? messageOf(code)),
+		meaning: any ? messageOf(code) : (WITHOUT_RECHECK[code] ?? messageOf(code)),
 		can: CLOSED,
-		reason: waiting
-			? "Send and Unshield wait for the next allow-list post"
-			: "Send and Unshield wait until the allow list can be checked",
-		checkAgain: spends && code !== "LIST_UNAVAILABLE" && !waiting,
+		reason: reasonOf(spends, "wait", "waits", waiting ? "for the next allow-list post" : "until the allow list can be checked"),
+		checkAgain: any && code !== "LIST_UNAVAILABLE" && !waiting,
 	}
 }

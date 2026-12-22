@@ -199,7 +199,7 @@ describe("payment requests", () => {
 		await connectAztec(app.user)
 		const dialog = await openDialog(app, "Request a payment")
 		await app.user.click(dialog.getByRole("button", { name: "Create the code" }))
-		await dialog.findByText(messageOf("TX_DROPPED"))
+		await dialog.findByText(pageMessageOf("TX_DROPPED", FIXTURE_PAGE))
 		// The page's own Refresh, behind the open dialog: a pointer cannot reach it there.
 		fireEvent.click(screen.getByRole("button", { name: "Refresh", hidden: true }))
 		const shown = (await dialog.findByTestId("request-code")).textContent

@@ -1,0 +1,438 @@
+import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
+import { Fr } from "@aztec-labs/aztec.js/fields"
+import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
+import type { Wallet } from "@aztec-labs/aztec.js/wallet"
+import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
+import { parseStackManifest, sponsoredFpcAddress, withOneOutputSeed } from "@pp/bridge-core"
+import { parseSignedAspLists, verifiedAspRecord } from "@pp/bridge-core/asp-record"
+import { signerAddress } from "@pp/bridge-core/policy-signer"
+import type { TeePinResult } from "@pp/bridge-core/tee-pin"
+import { screenedTransferCalls } from "@pp/bridge-core/transfer-payload"
+import type { ValidityLink } from "@pp/bridge-core/validity-request"
+import { SealSpendResultSchema, SpendIntentV1Schema } from "@pp/bridge-core/wallet-schema"
+import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
+import { type LabelState, pathFor } from "@pp/label-paths"
+import type { Hex } from "viem"
+import { describe, expect, test, vi } from "vitest"
+import { A20, A32, MANIFEST } from "../../build/fixtures/stack-manifest"
+import { ASP_KEY, BINDING, OTHER_KEY, SIGNED_AT, served, signedBeforeTip, TIP, TRUST, WINDOW } from "../../test-utils/asp-record"
+import { virtualTimer } from "../../test-utils/timer"
+import { type CapabilityTargets, stageManifest } from "../capabilities"
+import { codeOf, NothingSent } from "../errors"
+import type { AllowListView } from "../ports"
+import type { AztecAddress } from "../stack-types"
+import type { HeldWallet } from "../wallet/connector"
+import { parseGrant } from "../wallet/grant"
+import type { Grant } from "../wallet/types"
+import { claimSealer } from "./claim-s1"
+import { checkRecord } from "./record-check"
+import { AspRecordRefused } from "./screened-record"
+import { type ScreenedSeams, screenedS1 } from "./screened-s1"
+
+const PIN = { teeRegistry: A20("1e"), pcr0Hash: A32("3c"), teeL2Recipient: A32("1d") }
+const REGISTRY_ARGS = { admin: A32("1a"), poster: A32("1b"), birthIntake: A32("1c"), aspSigner: A20("1f"), aspWindowSec: 900 }
+const SEALING = parseStackManifest({
+	...MANIFEST,
+	bridge: { ...MANIFEST.bridge, ...PIN, registryArgs: REGISTRY_ARGS, signer: { url: "http://127.0.0.1:40109" } },
+})
+const TARGETS = {
+	hub: A32("08") as AztecAddress,
+	token: A32("09") as AztecAddress,
+	sponsoredFpc: (await sponsoredFpcAddress()).toString() as AztecAddress,
+	claimS1: true,
+}
+const CORE = {
+	chainId: BINDING.chainId,
+	rollupVersion: BINDING.rollupVersion,
+	...PIN,
+	hub: TARGETS.hub,
+	token: TARGETS.token,
+	portal: A20("07"),
+}
+/** A link whose registry preimages carry the fixture's ASP key and window, so `aspTrustOf` reads `TRUST` from it. */
+const LINK = {
+	registerIndex: 3n,
+	core: CORE,
+	proof: {
+		hubPreimage: { constructorArgs: [new Fr(1n), new Fr(2n), Fr.fromHexString(BINDING.registry)] },
+		aspRegistryPreimage: { constructorArgs: [new Fr(1n), new Fr(2n), new Fr(3n), new Fr(BigInt(ASP_KEY.address)), new Fr(WINDOW)] },
+	},
+} as unknown as ValidityLink
+const NODE_INFO = {
+	l1ChainId: 31337,
+	rollupVersion: 7,
+	l1ContractAddresses: { rollupAddress: A20("61"), inboxAddress: A20("62"), outboxAddress: A20("63") },
+}
+const ATTESTED = JSON.stringify({ ok: true, result: { userData: { publicKeyX: A32("4a"), publicKeyY: A32("4b") } } })
+const TEE = await signerAddress(async () => ATTESTED)
+const KEY: TeePinResult = {
+	ok: true,
+	encKey: { x: A32("5a") as Hex, y: A32("5b") as Hex },
+	at: { number: 1n, hash: A32("5c") as Hex },
+	local: true,
+}
+const FROM = A32("1c") as AztecAddress
+const word = (x: bigint) => `0x${x.toString(16).padStart(64, "0")}` as AztecAddress
+/** On the curve: the generator's x. */
+const TO = word(1n)
+const SEND = { to: TO, amount: 50n, label: 2n }
+const ANCHOR = { number: 5, hash: A32("0e") as Hex }
+const S1 = { kind: "screened" } as never
+
+function grantOf(targets: CapabilityTargets): Grant {
+	const request = stageManifest("2b", targets)
+	const granted = request.capabilities.map((c) => (c.type === "accounts" ? { ...c, accounts: [{ item: FROM }] } : c))
+	return parseGrant(request, { granted })
+}
+
+/** The test wallet's build for `intent`: the record's path for the label, as `verifiedAspRecord` gives it, in the shared payload. */
+async function honest(intent: string): Promise<unknown> {
+	const i = SpendIntentV1Schema.parse(JSON.parse(intent))
+	if (i.kind !== "screened") throw new Error("the private send asked the wallet for another spend")
+	const { snapshot } = verifiedAspRecord(parseSignedAspLists(JSON.parse(i.record)), TRUST, TIP)
+	const path = pathFor(snapshot, BigInt(i.label))
+	if (path === null) return { ok: false, refusal: "ASP_LABEL_UNLISTED" }
+	const to = SdkAddress.fromStringUnsafe(i.to)
+	const calls = await screenedTransferCalls(TARGETS, { to, amount: i.amount, label: BigInt(i.label), path })
+	const tx = withOneOutputSeed(calls, SdkAddress.fromStringUnsafe(TARGETS.token), Fr.fromHexString(i.outputSeed))
+	return { ok: true, payload: `0x${"ab".repeat(80)}`, responseKey: `0x${"cd".repeat(16)}`, anchor: ANCHOR, tx: { ...tx } }
+}
+
+type RigOptions = {
+	live?: () => boolean
+	notes?: bigint[]
+	pin?: TeePinResult
+	grant?: Grant
+	/** The bot's answer to the record's read. */
+	record?: () => Response
+	/** The tip's time at each read of it, the last one from then on; `null` is a failed read. */
+	tips?: readonly (bigint | null)[]
+	/** The posted list's answer for the label. */
+	posted?: () => Promise<LabelState>
+	seal?: (intent: string) => Promise<unknown>
+	anchorHash?: Hex
+	/** The anchor's time: the enclave's own record checks read the record's age there. */
+	anchorSec?: bigint
+} & ScreenedSeams
+
+/**
+ * The page's private send over fakes that log each step: each read of the live connection (`epoch`), the signer check
+ * (`signer`), the link, the registration, the fee payer (`sponsor`), the record's download, the tip's read, the posted
+ * list's answer, the wallet's notes, its seal, the anchor's read, the signing request, the S1's check and the send.
+ */
+function rig(o: RigOptions = {}) {
+	const events: string[] = []
+	const log =
+		<A extends unknown[], R>(name: string, f: (...a: A) => R) =>
+		(...a: A): R => {
+			events.push(name)
+			return f(...a)
+		}
+	const header = {
+		getBlockNumber: () => ANCHOR.number,
+		hash: async () => Fr.fromHexString(o.anchorHash ?? ANCHOR.hash),
+		globalVariables: { timestamp: o.anchorSec ?? TIP },
+	}
+	const sealer = claimSealer(SEALING, {} as never, {
+		node: { getNodeInfo: async () => NODE_INFO, getBlockData: log("anchor", async () => ({ header })) } as never,
+		signer: async () => ATTESTED,
+		readPin: log("signer", async () => o.pin ?? KEY),
+		link: log("link", async () => LINK),
+	})
+	if (!sealer) throw new Error("a manifest naming the signer gives a sealer")
+	const wallet = {
+		registerContract: log("register", async () => {}),
+		sealSpendRequest: vi.fn(
+			log("seal", async (intent: string, _tee: string) =>
+				SealSpendResultSchema.parseAsync(JSON.parse(jsonStringify(await (o.seal ?? honest)(intent)))),
+			),
+		),
+	}
+	const held = (): HeldWallet => ({ epoch: 3, wallet: wallet as unknown as Wallet, grant: o.grant ?? grantOf(TARGETS), kind: "web" })
+	const node = { getContract: async (a: unknown) => ({ address: a }), getPublicStorageAt: log("sponsor", async () => new Fr(10n ** 18n)) }
+	const tips = [...(o.tips ?? [TIP])]
+	const tip = async (): Promise<AllowListView> => {
+		const nowSec = tips.length > 1 ? tips.shift() : tips[0]
+		if (nowSec === null || nowSec === undefined) throw new Error("the node did not answer")
+		return { record: {} as never, nowSec }
+	}
+	const seams: ScreenedSeams = {
+		fetch: log("record", (async () => (o.record ?? (() => new Response(served())))()) as typeof fetch),
+		sign: log("sign", o.sign ?? ((t) => answered(t, { ok: true as const, result: {} as never }))),
+		publish: log("check", o.publish ?? (async () => S1)),
+		withS1: async (p) => p,
+		// As `sendThroughWallet`: the hand-off runs right before the wallet is asked, and what it throws sends nothing.
+		send: o.send
+			? log("send", o.send)
+			: async (_d, s) => {
+					s.handoff()
+					events.push("send")
+					return { txHash: A32("dd") as Hex, status: "success" as const }
+				},
+	}
+	const { transferPrivate, forget } = screenedS1(
+		{
+			sealer,
+			aztec: {
+				deployment: { hub: TARGETS.hub, token: TARGETS.token, chainId: 31337 },
+				node: node as never,
+				current: log("epoch", held),
+			},
+			targets: TARGETS,
+			notes: log("notes", async () => o.notes ?? [SEND.amount]),
+			reads: {} as never,
+			allowList: {
+				current: log("tip", tip),
+				check: log("posted", async () => ({ state: await (o.posted ?? (async () => "ABSENT"))() }) as never),
+				checkRecord: async (c) => checkRecord(c),
+			},
+			botUrl: "http://bot",
+			timer: virtualTimer(),
+		},
+		seams,
+	)
+	const run = (a = SEND) => transferPrivate(FROM, a, { epoch: 3, handoff: () => {}, live: o.live ?? (() => true) })
+	const intents = () => wallet.sealSpendRequest.mock.calls.map(([intent]) => JSON.parse(intent) as Record<string, string>)
+	return { run, forget, events, wallet, intents }
+}
+
+/** The signing request through the front `t`, answered `answer`. */
+async function answered<T>(t: (payload: string) => Promise<string>, answer: T): Promise<T> {
+	await t("{}")
+	return answer
+}
+
+/** The enclave's refusal `error`. */
+const refusing =
+	(error: string): NonNullable<ScreenedSeams["sign"]> =>
+	(t) =>
+		answered(t, { ok: false as const, error })
+
+const outcome = (p: Promise<unknown>) =>
+	p.then(
+		() => "sent",
+		(e: unknown) => (e instanceof NothingSent ? `nothing sent: ${codeOf(e.failure)}` : codeOf(e)),
+	)
+
+/** The refusal's code and the facts its sentence says. */
+const refusal = (p: Promise<unknown>) =>
+	p.then(
+		() => "sent",
+		(e: unknown) => (e instanceof AspRecordRefused ? { code: codeOf(e), ...e.facts } : codeOf(e)),
+	)
+
+const STEPS = [
+	"epoch",
+	"signer",
+	"link",
+	"epoch",
+	"record",
+	"tip",
+	"epoch",
+	"register",
+	"sponsor",
+	"notes",
+	"epoch",
+	"seal",
+	"anchor",
+	"sign",
+	"check",
+	"epoch",
+	"send",
+]
+
+describe("the page's private send through the wallet's seal", () => {
+	// Fails if a step runs out of the order that keeps each one before anything it could spend, if the wallet is asked
+	// before the page took the record, or if a refusal lets a later step run: the record's own refusals ask the wallet
+	// nothing, and nothing before the signing request spends one of the enclave's few signatures for these notes.
+	test.each([
+		["passes every step", "sent", {}, STEPS],
+		["a recipient off the curve", "RECIPIENT_INVALID", { to: word(3n) }, STEPS.slice(0, 1)],
+		["an enclave the pin does not trust", "SIGNER_UNTRUSTED", { pin: { ok: false, refusal: "PCR0_REFUSED" } }, STEPS.slice(0, 2)],
+		["a grant without the S1's emit_validity", "NOT_GRANTED", { grant: grantOf({ ...TARGETS, claimS1: false }) }, STEPS.slice(0, 4)],
+		["no record from the bot", "ASP_RECORD_MISSING", { record: () => new Response(null, { status: 404 }) }, STEPS.slice(0, 5)],
+		[
+			"a record another key signed",
+			"ASP_RECORD_UNTRUSTED",
+			{ record: () => new Response(served({ key: OTHER_KEY })) },
+			STEPS.slice(0, 6),
+		],
+		["a record past the page's margin", "ASP_RECORD_STALE", { record: () => new Response(signedBeforeTip(901n)) }, STEPS.slice(0, 6)],
+		["notes that cannot pay it in one transaction", "OVER_NOTE_CAP", { notes: [10n] }, STEPS.slice(0, 10)],
+		["an anchor the page's node holds another block at", "RPC_INCONSISTENT", { anchorHash: A32("0f") as Hex }, STEPS.slice(0, 13)],
+	] as [string, string, RigOptions & { to?: string }, readonly string[]][])("%s: %s", async (_, code, o, steps) => {
+		const r = rig(o)
+		expect(await outcome(r.run({ ...SEND, to: (o.to ?? TO) as AztecAddress }))).toBe(code)
+		expect(r.events).toEqual(steps)
+	})
+
+	// Fails if the wallet is asked for anything but the transfer, the kept seed and the record exactly as the bot served
+	// it, or if the page's own build of the payload differs from the wallet's on the record's path: then every honest send
+	// would read as `SPEND_MISMATCH`, or a wallet's other transfer would pass.
+	test("asks the wallet for the transfer under the record as served, and checks its payload on the record's path", async () => {
+		const publish = vi.fn(async () => S1)
+		const r = rig({ publish })
+		expect(await outcome(r.run())).toBe("sent")
+		const [intent] = r.intents()
+		expect(intent).toMatchObject({ v: 1, kind: "screened", from: FROM, to: TO, amount: "50", record: served() })
+		expect(BigInt(intent?.label ?? 0)).toBe(SEND.label)
+		expect(r.wallet.sealSpendRequest.mock.calls[0]?.[1]).toBe(TEE)
+		const [, , , asked] = publish.mock.calls[0] as unknown as [unknown, unknown, unknown, Record<string, unknown>]
+		expect(asked).toEqual({
+			kind: "screened",
+			tee: TEE,
+			linkHash: linkHashV1(LINK.core),
+			anchorHash: ANCHOR.hash,
+			exitMessageHashes: [],
+		})
+		const another = async (i: string) => {
+			const answer = (await honest(i)) as { tx: ExecutionPayload }
+			const { snapshot } = verifiedAspRecord(parseSignedAspLists(JSON.parse(served())), TRUST, TIP)
+			const path = pathFor(snapshot, 1n)
+			if (path === null) throw new Error("the fixture lists label 1")
+			const { calls } = await screenedTransferCalls(TARGETS, { to: SdkAddress.fromStringUnsafe(TO), amount: 50n, label: 2n, path })
+			return { ...answer, tx: { ...answer.tx, calls } }
+		}
+		expect(await outcome(rig({ seal: another }).run())).toBe("SPEND_MISMATCH")
+	})
+
+	// Fails if a label the record leaves out reads as one sentence whatever the posted list says, or if the wallet is
+	// asked to build a send the page knows the enclave refuses.
+	test.each([
+		["not on the posted list either", async () => "ABSENT" as const, "ASP_LABEL_UNLISTED"],
+		["already on the posted list", async () => "ACTIVE" as const, "ASP_LABEL_BEHIND"],
+		["with no answer from the posted list", () => Promise.reject(new Error("offline")), "ASP_LABEL_UNCHECKED"],
+	] as [string, () => Promise<LabelState>, string][])("a label the record leaves out, %s: %s", async (_, posted, code) => {
+		const r = rig({ posted })
+		expect(await outcome(r.run({ ...SEND, label: 9n }))).toBe(code)
+		expect(r.events).toEqual([...STEPS.slice(0, 6), "posted"])
+	})
+
+	// Fails if a refusal of the record by the wallet or by the enclave loses what the page's sentence says: the record's
+	// age where it was checked and the oldest one taken, the posted list's answer for a label, or the enclave's limit for
+	// these notes; any other refusal of the enclave's reads as a record's.
+	test.each([
+		[
+			"the wallet's too old, its age read at the tip then",
+			{ tips: [TIP, TIP + 900n], seal: async () => ({ ok: false, refusal: "ASP_RECORD_STALE" }) },
+			{ code: "ASP_RECORD_STALE", ageMin: 17, limitMin: 15 },
+		],
+		[
+			"the wallet's too old, where the page's tip does not find it so",
+			{ seal: async () => ({ ok: false, refusal: "ASP_RECORD_STALE" }) },
+			{ code: "ASP_RECORD_STALE" },
+		],
+		[
+			"the wallet's too old, with the page's tip behind the record's signing",
+			{ tips: [TIP, SIGNED_AT - 10n], seal: async () => ({ ok: false, refusal: "ASP_RECORD_STALE" }) },
+			"ASP_RECORD_STALE",
+		],
+		[
+			"the wallet's label left out",
+			{ posted: async () => "ACTIVE", seal: async () => ({ ok: false, refusal: "ASP_LABEL_UNLISTED" }) },
+			{ code: "ASP_LABEL_BEHIND", label: "0x0000…0002" },
+		],
+		[
+			"the wallet's label left out, with no posted list to read",
+			{ tips: [TIP, null], seal: async () => ({ ok: false, refusal: "ASP_LABEL_UNLISTED" }) },
+			{ code: "ASP_LABEL_UNCHECKED", label: "0x0000…0002" },
+		],
+		[
+			"the enclave's label not a member, on the posted list",
+			{ posted: async () => "ACTIVE", sign: refusing("S1_ASP_NOT_MEMBER") },
+			{ code: "ASP_LABEL_BEHIND", label: "0x0000…0002" },
+		],
+		[
+			"the enclave's labels refused, not on the posted list",
+			{ sign: refusing("S1_ASP_LABELS") },
+			{ code: "ASP_LABEL_UNLISTED", label: "0x0000…0002" },
+		],
+		[
+			"the enclave's too old, its age read at the anchor",
+			{ anchorSec: SIGNED_AT + 1260n, sign: refusing("S1_ASP_STALE") },
+			{ code: "ASP_RECORD_STALE", ageMin: 21, limitMin: 15 },
+		],
+		["the enclave's bad signature", { sign: refusing("S1_ASP_SIGNATURE") }, { code: "ASP_RECORD_UNTRUSTED" }],
+		["the enclave's limit for these notes", { sign: refusing("CAP_REACHED") }, "SIGNER_CAP_REACHED"],
+		["another of the enclave's refusals", { sign: refusing("S1_UNBALANCED") }, "SIGNER_REFUSED"],
+	] as [string, RigOptions, unknown][])("%s", async (_, o, said) => {
+		expect(await refusal(rig(o).run())).toEqual(said)
+	})
+
+	// Fails if a drop of the intent while the record downloads lets the attempt ask the wallet to seal, or one after the
+	// signing request lets it be handed to the wallet: the page would send an intent it dropped.
+	test.each([
+		["while the record downloads", "record", STEPS.slice(0, 6)],
+		["after the signing request", "check", STEPS.slice(0, 16)],
+	])("an attempt a drop overtook %s sends nothing", async (_, at, steps) => {
+		let forget = () => {}
+		const dropAt = (step: string) => {
+			if (at === step) forget()
+		}
+		const r = rig({
+			record: () => {
+				dropAt("record")
+				return new Response(served())
+			},
+			publish: async () => {
+				dropAt("check")
+				return S1
+			},
+		})
+		forget = r.forget
+		expect(await outcome(r.run())).toBe("CONTEXT_CHANGED")
+		expect(r.events).toEqual(steps)
+		expect(r.wallet.sealSpendRequest).toHaveBeenCalledTimes(at === "record" ? 0 : 1)
+	})
+
+	// Fails if an attempt the page ended (a Stop, a closed dialog) still asks the wallet to seal it or the enclave to sign
+	// it: either would spend the user's consent, or one of the enclave's few signatures for these notes, on a dropped send.
+	test.each([
+		["before the seal", "record", 0, STEPS.slice(0, 6)],
+		["during the seal, before the signing", "seal", 1, STEPS.slice(0, 12)],
+	])("an attempt the page ends %s asks nothing more", async (_, at, seals, steps) => {
+		let live = true
+		const r = rig({
+			live: () => live,
+			record: () => {
+				if (at === "record") live = false
+				return new Response(served())
+			},
+			seal: async (intent) => {
+				if (at === "seal") live = false
+				return honest(intent)
+			},
+		})
+		expect(await outcome(r.run())).toBe("CONTEXT_CHANGED")
+		expect(r.events).toEqual(steps)
+		expect(r.wallet.sealSpendRequest).toHaveBeenCalledTimes(seals)
+	})
+
+	// Fails if a stale anchor keeps the seed: the repeat would get the wallet's kept answer on the same stale anchor.
+	test("drops the seed on a stale anchor, so the repeat draws a new one", async () => {
+		const r = rig({ anchorHash: A32("0f") as Hex })
+		expect(await outcome(r.run())).toBe("RPC_INCONSISTENT")
+		await outcome(r.run())
+		const [first, repeat] = r.intents().map((i) => i.outputSeed)
+		expect(repeat).not.toBe(first)
+	})
+
+	// Fails if the send's own deadline does not reach the page's hold: an unmined send would keep its account closed,
+	// leaving to Ethereum included, until a reload.
+	test("hands the send's own deadline to the caller", async () => {
+		const unconfirmed = { status: "unconfirmed" as const, txHash: A32("dd") as Hex, expiresAt: 1_700_000_600n }
+		await expect(rig({ send: async () => unconfirmed }).run()).resolves.toEqual(unconfirmed)
+	})
+
+	// Fails if a repeat of the same transfer draws a new seed, so the wallet builds and seals again, or if the page's drop
+	// leaves the next attempt on the old one.
+	test("keeps one seed per transfer until the page drops it", async () => {
+		const r = rig({ sign: refusing("BUSY") })
+		expect(await outcome(r.run())).toBe("SIGNER_BUSY")
+		await outcome(r.run())
+		r.forget()
+		await outcome(r.run())
+		const [first, repeat, after] = r.intents().map((i) => i.outputSeed)
+		expect([repeat === first, after === first]).toEqual([true, false])
+	})
+})

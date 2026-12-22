@@ -77,6 +77,7 @@ import { type DelegatingProver, delegatingProver, spawnWorker } from "./prover"
 // Through this chunk, so the sealer, and the fee payer's artifact it reaches, stay in the chunk a session loads.
 export { claimSealerFor } from "#claim-s1"
 export { ragequitS1For } from "#ragequit-s1"
+export { screenedS1For } from "#screened-s1"
 export { exitClient, stackExits } from "./exits"
 export { stackWithdraw } from "./withdraw"
 

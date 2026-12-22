@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from "react"
 import { useApp, usePageMessage } from "../../app/context"
 import { useLabelCheck } from "../../app/queries"
-import { offersExits, offersLabelSpends, offersRagequit } from "../../data/capabilities"
+import { labelSpendsOf, offersExits, offersRagequit } from "../../data/capabilities"
 import { pendingDelta } from "../../data/pending"
 import type { LabelView } from "../../data/labels"
 import type { AllowListView, LabelBalance } from "../../data/ports"
@@ -52,7 +52,7 @@ function CheckAgain({ waitMs, onClick }: { waitMs: number; onClick(): void }) {
 
 function useLabelState(allow: AllowListView | undefined, balance: LabelBalance) {
 	const { source } = useApp()
-	return labelStateOf(useLabelCheck(source, allow, balance.label), offersLabelSpends(source.deployment))
+	return labelStateOf(useLabelCheck(source, allow, balance.label), labelSpendsOf(source.deployment))
 }
 
 /** One label's private balance, its allow-list state in words, and what it can do. */

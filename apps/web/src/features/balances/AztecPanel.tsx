@@ -240,7 +240,7 @@ function Balances({ account, onAction }: { account: AztecAddress; onAction(a: Ho
 	return (
 		<div className="mt-4 grid gap-2">
 			{/* Signed in, the pool panel says it once. Signed out, the page re-checks only by hand, so the stop and its Check
-			    again stand here, beside the ragequit the verdict closes. */}
+			    again stand here, beside the ragequit and Send the verdict closes. */}
 			{eth.status.kind === "in" ? null : <SignerStop />}
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<AllowListLine />

@@ -2,14 +2,16 @@
 import { onlineManager } from "@tanstack/react-query"
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
-import { AllowListError, messageOf, ProviderError } from "../../data/errors"
+import { PIN_POLICY } from "../../data/adapters/discovery-pin"
+import { AspRecordRefused } from "../../data/adapters/screened-record"
+import { AllowListError, pageMessageOf, ProviderError } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { listFailureView } from "../../data/labels"
 import { STAGE_COPY } from "../../data/pending"
-import type { AztecSendHooks, Sent } from "../../data/ports"
+import type { IntentHooks, Sent } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import type { AztecAddress } from "../../data/stack-types"
-import { connectAztec, labelRow, renderApp, seededStore } from "../../test-utils/app"
+import { connectAztec, FIXTURE_PAGE, labelRow, renderApp, seededStore } from "../../test-utils/app"
 import { OFFLINE, shortHex } from "../../ui"
 import { COUNT_SEEN, FIRST_SEND } from "./shared"
 
@@ -41,19 +43,19 @@ const EIGHT = Array.from({ length: 8 }, () => 1.25)
  */
 const twoTxs = () => withLabels(Array.from({ length: 6 }, () => EIGHT))
 
-type Send = (on: AztecSendHooks) => Promise<Sent>
+type Send = (on: IntentHooks) => Promise<Sent>
 type Entry = "transferPrivate" | "transferBatch"
 
 /**
  * Each transaction the dialog sends, by its labels and the token entry it goes through, through `step` (the
  * fixture's own send unless it says otherwise).
  */
-function txs(step: (n: number, send: Send, on: AztecSendHooks) => Promise<Sent> = (_, send, on) => send(on)) {
+function txs(step: (n: number, send: Send, on: IntentHooks) => Promise<Sent> = (_, send, on) => send(on)) {
 	const calls: bigint[][] = []
 	const entries: Entry[] = []
 	const to: AztecAddress[] = []
 	const hashes: string[] = []
-	const through = async (entry: Entry, labels: bigint[], recipient: AztecAddress, send: Send, on: AztecSendHooks) => {
+	const through = async (entry: Entry, labels: bigint[], recipient: AztecAddress, send: Send, on: IntentHooks) => {
 		calls.push(labels)
 		entries.push(entry)
 		to.push(recipient)
@@ -72,7 +74,7 @@ function txs(step: (n: number, send: Send, on: AztecSendHooks) => Promise<Sent> 
 					a.sends.map((x) => x.label),
 					a.to,
 					(o) => s.aztec.transferBatch(from, a, o),
-					on,
+					{ ...on, live: () => true },
 				),
 		},
 	})
@@ -409,7 +411,7 @@ describe("the Send dialog", () => {
 			await app.user.click(dialog.getByRole("button", { name: "Send" }))
 			const alert = within(await dialog.findByRole("alert"))
 			alert.getByText("Not confirmed")
-			alert.getByText(`Transaction 2 of 2, 5 USDC: ${messageOf("TX_UNCONFIRMED")}`)
+			alert.getByText(`Transaction 2 of 2, 5 USDC: ${pageMessageOf("TX_UNCONFIRMED", FIXTURE_PAGE)}`)
 			alert.getByText(`Transaction ${shortHex(unsure)}`)
 			dialog.getByText("90 USDC of 95 USDC went out in 1 of 2 transactions.")
 			within(dialog.getByTestId("sent-tx")).getByText(shortHex(b.hashes[0] as string))
@@ -504,5 +506,101 @@ describe("the Send dialog", () => {
 		const unavailable = `10 USDC: ${listFailureView("LIST_UNAVAILABLE").text}`
 		await waitFor(() => expect(room.getAllByTestId("left-out").map((r) => r.lastElementChild?.textContent)).toContain(unavailable))
 		expect(dialog.queryByTestId("send-preview"), "a check that only failed since the click pays nothing").toBeNull()
+	})
+})
+
+describe("the Send dialog where the wallet seals each transaction", () => {
+	// Fails if a build whose wallet seals the send plans two labels into one transaction, which its pin refuses, if the
+	// review hides how many transactions it takes or what each sends, if a step that stops is retried by itself or lets a
+	// later one go out, if the end hides what went out (amount and hash) or the record's age and limit, or if a step runs
+	// outside the hold the Confirm took on the form.
+	test("plans one label per transaction, and a stop at step 2 of 3 says what went out and offers only the rest", async () => {
+		let holding = true
+		const attempt = vi.fn(() => () => holding)
+		const sendSeed = { forget: vi.fn(), attempt }
+		const b = txs(async (n, send, on) => {
+			if (n === 2) throw new AspRecordRefused("ASP_RECORD_STALE", { ageMin: 16, limitMin: 15 })
+			return send(on)
+		})
+		const lives: unknown[] = []
+		const app = renderApp({
+			build: { pin: PIN_POLICY, claimS1: true },
+			store: withLabels([[10], [10]]),
+			patch: (s) => {
+				const patched = b.patch({ ...s, sendSeed })
+				const sendPrivately = patched.aztec.transferPrivate
+				return {
+					...patched,
+					aztec: {
+						...patched.aztec,
+						transferPrivate: (from, a, on) => {
+							lives.push(on.live)
+							return sendPrivately(from, a, on)
+						},
+					},
+				}
+			},
+		})
+		const dialog = await openSend(app)
+		await fill(app, dialog, "55")
+		expect(sendSeed.forget).toHaveBeenCalled()
+		const preview = within(await dialog.findByTestId("send-preview"))
+		preview.getByText(/^3 approvals in your wallet/)
+		expect(preview.getAllByTestId("send-preview-tx").map((t) => t.textContent)).toEqual([
+			expect.stringMatching(/^Transaction 1.*40 USDC$/),
+			expect.stringMatching(/^Transaction 2.*10 USDC$/),
+			expect.stringMatching(/^Transaction 3.*5 USDC$/),
+		])
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
+		await ended("partial")
+		expect(b.calls).toEqual([[LABELS.active], [EXTRA[0]]])
+		expect(b.entries).toEqual(["transferPrivate", "transferPrivate"])
+		expect(attempt).toHaveBeenCalledTimes(1)
+		// Both steps read the one hold the Confirm took: dropped, it ends either.
+		const read = () => lives.map((l) => (l as () => boolean)())
+		expect(read()).toEqual([true, true])
+		holding = false
+		expect(read()).toEqual([false, false])
+		const alert = within(dialog.getByRole("alert"))
+		alert.getByText("40 USDC of 55 USDC went out in 1 of 3 transactions. The rest was not sent.")
+		alert.getByText(
+			/^Transaction 2: The signed allow list the server sent is 16 min old, and a private send takes one up to 15 min old\./,
+		)
+		within(dialog.getByTestId("sent-tx")).getByText(shortHex(b.hashes[0] as string))
+		dialog.getByRole("button", { name: "Send the remaining 15 USDC" })
+		expect(app.control.state().sent.aztec).toBe(1)
+	})
+
+	// Fails if a Stop while the sealed send is prepared leaves the attempt live: the wallet would still be asked to seal it
+	// and the enclave to sign it, spending one of the enclave's few signatures for these notes on a send the user stopped.
+	test("a Stop while the send is prepared ends the attempt the wallet's seal and the enclave's signing check", async () => {
+		let live: (() => boolean) | undefined
+		let release = () => {}
+		const app = renderApp({
+			build: { pin: PIN_POLICY, claimS1: true },
+			store: withLabels([[10]]),
+			patch: (s) => ({
+				...s,
+				aztec: {
+					...s.aztec,
+					transferPrivate: async (from, a, on) => {
+						live = on.live
+						await new Promise<void>((r) => {
+							release = r
+						})
+						return s.aztec.transferPrivate(from, a, on)
+					},
+				},
+			}),
+		})
+		const dialog = await openSend(app)
+		await fill(app, dialog, "5")
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
+		await waitFor(() => expect(live?.()).toBe(true))
+		await app.user.click(await dialog.findByRole("button", { name: "Stop" }))
+		expect(live?.()).toBe(false)
+		release()
+		await applied()
+		expect(app.control.state().sent.aztec).toBe(0)
 	})
 })
