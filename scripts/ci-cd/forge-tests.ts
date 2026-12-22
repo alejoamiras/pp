@@ -1,8 +1,9 @@
 #!/usr/bin/env bun
 /**
  * `bun scripts/ci-cd/forge-tests.ts [--list]`: runs, package by package, every test file that skips without the forge
- * build, so the one job that has the build runs each. The unit job has no build, and its skips would pass silently.
- * `--list` prints the files and runs nothing.
+ * build, so the one job that has the build runs each, and fails unless vitest's report shows each file run with every
+ * test passed: vitest drops a file its config excludes without a word. The unit job has no build, and its skips would
+ * pass silently. `--list` prints the files and runs nothing.
  *
  * A file needs the build when a `skipIf`/`runIf` condition in it names something that reaches
  * `contracts/bridge/evm/out`: a declaration, at any depth, whose text names that directory or another such name,
@@ -11,7 +12,8 @@
  * the run, since it cannot say whether the build decides it.
  */
 import { spawnSync } from "node:child_process"
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { dirname, join, relative } from "node:path"
 import ts from "typescript"
 
@@ -193,6 +195,18 @@ export const testCommand = (workspace: string, files: readonly string[]): string
 	...files,
 ]
 
+type Report = { testResults: { name: string; assertionResults: { title: string; status: string }[] }[] }
+
+/** Each of `files` of `workspace` that the report shows not run, run with no test, or with a test that did not pass. */
+export function unranFiles(report: Report, workspace: string, files: readonly string[]): string[] {
+	return files.flatMap((file) => {
+		const result = report.testResults.find((t) => t.name.endsWith(`/${workspace}/${file}`))
+		if (result === undefined || result.assertionResults.length === 0) return [`${workspace}/${file}: not run`]
+		const bad = result.assertionResults.filter((a) => a.status !== "passed")
+		return bad.map((a) => `${workspace}/${file}: ${a.title.slice(0, 60)}: ${a.status}`)
+	})
+}
+
 if (import.meta.main) {
 	const list = process.argv[2] === "--list"
 	const runs = forgeTests()
@@ -203,8 +217,17 @@ if (import.meta.main) {
 	for (const { workspace, files } of runs) {
 		console.log(`forge-tests: ${workspace}: ${files.join(" ")}`)
 		if (list) continue
+		const dir = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "forge-tests-"))
+		const out = join(dir, "report.json")
 		const [cmd = "bun", ...args] = testCommand(workspace, files)
-		const run = spawnSync(cmd, args, { cwd: ROOT, stdio: "inherit" })
+		const reporters = ["--reporter=default", "--reporter=json", `--outputFile.json=${out}`]
+		const run = spawnSync(cmd, [...args, ...reporters], { cwd: ROOT, stdio: "inherit" })
 		if (run.status !== 0) process.exit(run.status ?? 1)
+		const unran = unranFiles(JSON.parse(readFileSync(out, "utf8")) as Report, workspace, files)
+		rmSync(dir, { recursive: true, force: true })
+		if (unran.length > 0) {
+			console.error(`forge-tests: ${unran.join("; ")}`)
+			process.exit(1)
+		}
 	}
 }

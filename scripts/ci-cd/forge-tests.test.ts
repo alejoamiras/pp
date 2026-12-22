@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { join } from "node:path"
-import { needsForgeBuild } from "./forge-tests"
+import { needsForgeBuild, unranFiles } from "./forge-tests"
 
 const AT = join(import.meta.dir, "..", "..", "packages/testnet/src/probe.test.ts")
 const needs = (source: string) =>
@@ -32,5 +32,23 @@ describe("forge-tests", () => {
 			/cannot resolve @pp\/testnet\/creation/,
 		)
 		expect(() => needs(`import { gone } from "./no-such"\nit.skipIf(!gone())("a", () => {})`)).toThrow(/cannot resolve \.\/no-such/)
+	})
+
+	test("a derived file counts only when the report shows it run with every test passed", () => {
+		const file = (name: string, ...status: string[]) => ({
+			name,
+			assertionResults: status.map((st, i) => ({ title: `t${i}`, status: st })),
+		})
+		const report = {
+			testResults: [file("/w/packages/testnet/src/a.test.ts", "passed"), file("/w/packages/testnet/src/b.test.ts", "skipped")],
+		}
+		expect(unranFiles(report, "packages/testnet", ["src/a.test.ts"])).toEqual([])
+		expect(unranFiles(report, "packages/testnet", ["src/a.test.ts", "src/b.test.ts", "src/c.test.ts"])).toEqual([
+			"packages/testnet/src/b.test.ts: t0: skipped",
+			"packages/testnet/src/c.test.ts: not run",
+		])
+		expect(unranFiles({ testResults: [file("/w/packages/testnet/src/a.test.ts")] }, "packages/testnet", ["src/a.test.ts"])).toEqual([
+			"packages/testnet/src/a.test.ts: not run",
+		])
 	})
 })
