@@ -107,7 +107,8 @@ lands while it holds. A pause that could still land goes out, though the base fe
 it signs carries 16 fresh bytes after its argument, and a run never signs twice at one nonce: a nonce it signed before
 gets those same bytes again, and once a pause's block was final before entries reopened, no send goes back to its
 nonce. So a receipt found by a hash is that pause's own, and `pause` is done only once a finalized block's history
-holds the pause's block, with entries paused there and at a newer head.
+holds the pause's block, with entries paused there and at a newer head. Run one guardian command at a time: an `open`
+sent while `pause` still runs can leave entries open, while `pause`, reading a head from before that open, ends paused.
 `open` signs at exactly the operational fees. Each keyed run logs every send's hash and
 nonce to `send-path.jsonl` in its run directory before its bytes leave, and each answer after; `seed`
 names that file when it fails after it may have sent. `pause`
