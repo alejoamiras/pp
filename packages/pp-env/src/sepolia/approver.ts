@@ -290,8 +290,9 @@ export type ApproverOptions = ScannerOptions & {
  * `anyDepositor`, a post attempt waits until `postWindowMs` has passed since the last one, failed or not.
  * A post whose receipt wait fails, or whose send may be out unadmitted, is stranded, and the next attempts
  * settle it before posting anything else: they wait for it again, or, after a wait that ran out of time,
- * send it again at its nonce, the same call strictly outbidding every fee that may be out there (or, past
- * the fee cap, the bytes that hold the nonce again), rather than queueing a new post behind it.
+ * send it again at its nonce, the same call strictly outbidding every fee that may be out there but that of
+ * a repricing answered final which neither endpoint knew (or, past the fee cap, the bytes that hold the
+ * nonce again), rather than queueing a new post behind it.
  * @throws Error when `anyDepositor` is unset and `owners` is empty
  */
 export function createApprover(o: ApproverOptions) {
@@ -346,7 +347,8 @@ export function createApprover(o: ApproverOptions) {
 	 * Settles stranded post `s`. Once its nonce is mined, it publishes the set if the registry holds its
 	 * root, and otherwise logs it dropped; while pending, it waits again after a failed wait, or after one
 	 * that ran out of time sends the same call at its nonce, strictly outbidding every fee that may be out
-	 * there, or, when that would pass the operational cap, sends the holder again and waits for it.
+	 * there but that of a repricing answered final which neither endpoint knew, or, when that would pass the
+	 * operational cap, sends the holder again and waits for it.
 	 * @throws Error when a read, a wait or the send fails
 	 */
 	async function recover(s: Pending): Promise<void> {
