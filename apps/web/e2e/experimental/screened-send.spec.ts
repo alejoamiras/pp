@@ -110,20 +110,21 @@ function withChangedSignature(text: string): string {
 
 /**
  * Serves `text` to the page as the bot's latest record, with the bot's own headers, until the returned unroute, and waits
- * until the page's background read has received it whole. The wait matches the body, not only the URL: a read already
- * under way when the route goes on answers with the bot's own record. A refused or broken answer does not count, because
- * the page's read discards it; a read the page gave up on gives no response, and the spec's own reads (`recordInPage`)
- * all come while no route is on. The wait starts before the route, so a read the route answers at once is not missed. A
- * send waits for a read under way, so a Send after this one goes under `text`.
+ * until the route has answered one of the page's reads with it. Only a read that began under the route reaches its
+ * handler: a read already under way answers with the bot's own record, and the spec's own reads (`recordInPage`) all come
+ * while no route is on. A refused answer does not count, since the page's read discards it. The handler sets the flag
+ * because the browser's copy of a body the page has read can be gone before `Response.text()` asks for it. A send waits
+ * for a read under way, so a Send after this one goes under `text`.
  */
 async function serveRecord(page: Page, s: Seeded, text: string): Promise<() => Promise<void>> {
 	const url = recordUrl(s)
-	await Promise.all([
-		page.waitForResponse(async (r) => r.url() === url && r.ok() && (await r.text().catch(() => null)) === text, {
-			timeout: WAIT.feed,
-		}),
-		page.route(url, async (route) => route.fulfill({ response: await route.fetch(), body: text })),
-	])
+	let answered = false
+	await page.route(url, async (route) => {
+		const response = await route.fetch()
+		await route.fulfill({ response, body: text })
+		if (response.ok()) answered = true
+	})
+	await expect.poll(() => answered, { message: "the page's read is answered with the served record", timeout: WAIT.feed }).toBe(true)
 	return () => page.unroute(url)
 }
 
