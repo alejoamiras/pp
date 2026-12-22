@@ -2,7 +2,8 @@ name: Nightly
 
 # Suites too slow for a pull request's required checks: `bun run nightly`, as defined by the ref under test,
 # main unless a dispatch names another. A pull request into the integration branch runs the suites whose
-# filter its changes reach, on its head commit, as a check no merge requires; a newer push cancels the run.
+# filter its changes reach, on its head commit, as the check `nightly` a merge into oxide requires; a newer
+# push cancels the run.
 # That ref also splits its suites into jobs (`bun scripts/nightly.ts --plan`),
 # which run at once, each set up with only the tools its suites need; `nightly` reports them together.
 # A dispatched ref runs its own code in main's cache scope, so every job may only read caches

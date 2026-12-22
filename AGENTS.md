@@ -222,7 +222,10 @@ when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no su
   `quality-status`, `bridge-contracts-status`, `actionlint-status`, `pp-env-status`,
   `local-stack-status`, `commit-messages-status`, `pool-client-status` and `web-status`, and `oxide`
   those and `enclave-status`. Each is an exact-state aggregator's check but `commit-messages-status`,
-  which one job produces directly.
+  which one job produces directly. `oxide` also requires `nightly`, the slow suites' check
+  (`.github/workflows/nightly.yml`), which a pull request into `oxide` starts when it is opened,
+  pushed or reopened, but not when it is retargeted: after a retarget onto `oxide`, push to the pull
+  request or close and reopen it, or `nightly` never reports and the merge waits.
 - Renaming an aggregator blocks every merge until the protection follows it. Record the old → new
   pair in `RENAMES` (`scripts/ci-cd/required-checks.ts`), run
   `scripts/ci-cd/required-checks.sh print --branch main --json > <file>` and review it, then
