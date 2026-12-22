@@ -31,6 +31,7 @@ import { ASP_SIGNER_KEY, generateKey, KEY_NAMES } from "../keyfile"
 import { LOCAL } from "../network"
 import { parseDeployment, type TestnetDeployment } from "../schema"
 import { aspLines, type Mark } from "./asp-log"
+import { birthsRehearsal } from "./births"
 import { addGas, budgetCheck, gasBySender } from "./gas"
 import { withL2Blocks } from "./l2-blocks"
 import { type Recorded, type Recorder, startRecorder } from "./recorder"
@@ -87,6 +88,8 @@ export type StackResult = {
 	canary: CanarySummary
 	/** How many requests the canary itself sent through the ASP front. */
 	canaryAsp: number
+	/** Two shields and a request payment on a stub token, as the watch's readers count them. */
+	births: string
 	steps: string[]
 }
 
@@ -423,6 +426,20 @@ export function stackRun(tag: string, manifestPath: string, log: (line: string) 
 	return { runId, dir, keys, s }
 }
 
+/** Each generation's L1 spend within its roles' budgets. */
+async function generationGas(
+	s: Scratch,
+	named: Record<string, string>,
+	b: Record<"from" | "g2From" | "pauseFrom" | "sponsorFrom", bigint>,
+) {
+	const addresses = Object.fromEntries(Object.entries(named).filter(([k]) => k !== "event"))
+	const url = loadScratch(s).network.l1Rpc
+	// Each generation is funded for its own deploy, opening, canary and pause. g1's pause lands after
+	// g2's canary, so the blocks from it on are g1's again.
+	const g1 = addGas(await gasBySender(url, b.from, b.g2From), await gasBySender(url, b.pauseFrom, b.sponsorFrom))
+	return { g1: budgetCheck(g1, addresses), g2: budgetCheck(await gasBySender(url, b.g2From, b.pauseFrom), addresses) }
+}
+
 /** No request to the ASP carried a named account, and the canary sent some itself; returns those. */
 function aspRequests(s: Scratch, record: AspRecord): Recorded[] {
 	const carrying = logAsp(s, record)
@@ -505,14 +522,10 @@ export async function stackRehearsal(manifestPath: string, log: (line: string) =
 		)
 		await step("no key left", async () => assertNoKeyIn(s.outputs, Object.values(keys)))
 		const own = await step("ASP requests", async () => aspRequests(s, record))
-		const gas = await step("gas within budgets, per generation", async () => {
-			const addresses = Object.fromEntries(Object.entries(named).filter(([k]) => k !== "event"))
-			const url = loadScratch(s).network.l1Rpc
-			// Each generation is funded for its own deploy, opening, canary and pause. g1's pause lands after
-			// g2's canary, so the blocks from it on are g1's again.
-			const g1 = addGas(await gasBySender(url, from, g2From), await gasBySender(url, pauseFrom, sponsorFrom))
-			return { g1: budgetCheck(g1, addresses), g2: budgetCheck(await gasBySender(url, g2From, pauseFrom), addresses) }
-		})
+		const gas = await step("gas within budgets, per generation", () =>
+			generationGas(s, named, { from, g2From, pauseFrom, sponsorFrom }),
+		)
+		const births = await step("births on a stub token, read back by the watch", () => birthsRehearsal(loadScratch(s).network.aztecNode))
 		rmSync(dir, { recursive: true, force: true })
 		return {
 			gas,
@@ -521,6 +534,7 @@ export async function stackRehearsal(manifestPath: string, log: (line: string) =
 			secondGenerationPost: BigInt(String(g2Bot.ready.sequence)),
 			canary: canaryRun,
 			canaryAsp: own.length,
+			births,
 			steps: ran(),
 		}
 	} catch (e) {

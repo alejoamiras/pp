@@ -2271,6 +2271,14 @@ describe("the nightly on a pull request", () => {
 		const nightly = filtersOf("nightly.yml")
 		for (const [suite, reader, artifacts] of [
 			["labelled-token-net", "packages/labelled-token/test/net/token.ts", ["bridge_stub/target/bridge_stub-BridgeStub.json"]],
+			...(["stack", "fork", "send-faults", "pool1", "pause"] as const).map(
+				(part) =>
+					[
+						`testnet-${part}-rehearsal`,
+						"packages/labelled-token/test/net/token.ts",
+						["bridge_stub/target/bridge_stub-BridgeStub.json"],
+					] as const,
+			),
 			[
 				"tee-policy-properties",
 				"packages/tee-policy/src/validity.property.test.ts",

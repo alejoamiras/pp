@@ -49,6 +49,7 @@ export const STACK_STEPS = [
 	"no key left",
 	"ASP requests",
 	"gas within budgets, per generation",
+	"births on a stub token, read back by the watch",
 ] as const
 
 export const CANARY_FAILURES_STEPS = [
