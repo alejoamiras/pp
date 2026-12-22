@@ -138,8 +138,9 @@ async function groupEnds(pid: number): Promise<void> {
 }
 
 describe("the policy signer's recovery, out of process", () => {
-	// The notes' preimages come from the harness's read of the restored PXE (`rediscovered`), not from a product path: no
-	// wallet or page in this repository builds an exit for a restored account.
+	// The notes' preimages come from the harness's read of the restored PXE (`rediscovered`). Through the page, only the
+	// test wallet builds an exit for a restored account (`apps/web/e2e/experimental/ragequit-s1.spec.ts`), from the same
+	// debug read of its notes; no production wallet implements `sealSpendRequest`.
 	it("TR1 a wallet restored from keys alone rediscovers its notes under the discovery pin, each kept only on its S1 from the node; with the notes the harness reads from it, it ragequits and settles", async ({
 		onTestFinished,
 		signal,
