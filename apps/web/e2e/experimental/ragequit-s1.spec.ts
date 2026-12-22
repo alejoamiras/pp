@@ -6,12 +6,12 @@
  * through the front that admits this page's origin alone, the wallet's send-time check passes the payload the page
  * sends with that S1, and the signer's policy co-signs the collect. No cheaper layer shows these: a restored account
  * leaving through the page, the SDK's real iframe transport carrying `sealSpendRequest` and its answer, the bundled
- * page sending without asking the wallet to simulate, the test wallet's check against a real proof, and the policy
- * co-signing a settle request the page built against what L1 has finalized. The test wallet reads the notes it spends
- * through the PXE's debug API; no production wallet implements `sealSpendRequest`, so a restored account of a real
- * wallet cannot leave this way yet. From the claiming device the ragequit would run the same seal, send and co-sign;
- * leaving from that device is held by the stack ragequit spec and the real-wallet suite, both on builds without the
- * signer.
+ * page sending without asking the wallet to simulate, the test wallet's send-time check against the transaction it is
+ * handed, and the policy co-signing a settle request the page built against what L1 has finalized. The test wallet
+ * reads the notes it spends through the PXE's debug API; no production wallet implements `sealSpendRequest`, so a
+ * restored account of a real wallet cannot leave this way yet. From the claiming device, once the account is imported
+ * there for the bridge, the ragequit would run the same seal, send and co-sign; leaving from that device is held by the
+ * stack ragequit spec and the real-wallet suite, both on builds without the signer.
  * Payer: anvil's dev accounts and the SponsoredFPC. Estimated 3 min, measured 1.7 min on a fresh stack on a 192-core
  * host, the stack's boot aside: the second device took 10 s from a new context to connected, and 16 s more until it
  * showed the balance.
@@ -153,8 +153,8 @@ test("claims with an S1, then a second device given the account's secret alone l
 	await page.goto("/")
 	await l1.setAccount(anvilKey(s.stack.accounts.user.index))
 	await signInToPool(page)
-	// This device only claims, and a claim spends no note: its wallet keeps the account as the seed imported it, with no
-	// key a spend request is sealed with.
+	// This device only claims, and a claim spends no note: its wallet keeps the account as the seed imported it, without
+	// the account's bridge key (`nhkM`) that a spend request carries.
 	const frame = await connectWallet(page, { profile: "full", origin: run.testWalletOrigins.full, account: actor.address })
 	await l1.setAccount(anvilKey(s.stack.accounts.sender.index))
 	const form = await openForm(page, note.commitment, plainAmount(amount, s.decimals))
@@ -213,7 +213,7 @@ test("claims with an S1, then a second device given the account's secret alone l
 		).toEqual({ seals: 0, submitted: 1 })
 		await otherWatch.clean()
 	} finally {
-		// Soft, so a request that left the machine shows beside whatever failed first.
+		// Soft, so an attempted request off loopback shows beside whatever failed first.
 		expect.soft(device.egress.blocked, "every request of the second device stayed on loopback").toEqual([])
 		await device.context.close()
 	}
