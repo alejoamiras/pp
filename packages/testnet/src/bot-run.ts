@@ -5,6 +5,9 @@ import { GuardError } from "./errors"
 import { generationName } from "./schema"
 import type { Full } from "./tee-targets"
 
+/** The schedule settings the testnet bot runs with; `deploy` holds a generation's ASP window to them. */
+export const BOT_SCHEDULE = { inclusionMarginSec: 300 } as const satisfies Pick<StandaloneBotConfig, "inclusionMarginSec">
+
 /**
  * The standalone bot's config and secrets for a generation file. The registry's ASP key, its window and the
  * rollup version go in exactly when the registry pins a key, with `keys.aspSigner` the list key
@@ -38,7 +41,7 @@ export function standaloneBotRun(
 			},
 			runId: `pp-testnet-bot-${generationName(d)}-${pid}`,
 			port: d.network.botPort,
-			inclusionMarginSec: 300,
+			...BOT_SCHEDULE,
 			postTimeoutSec: 600,
 			listCadenceSec: d.network.botListCadenceSec ?? 0,
 		},
