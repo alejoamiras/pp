@@ -6,8 +6,8 @@ import {Test} from "forge-std/Test.sol";
 /// The ASP record signature as `packages/bridge-spec/README.md` states it (§ The ASP record signature), rebuilt from
 /// that layout alone against `packages/bridge-spec/vectors/asp-record-v1.json`: each case's words in their ranges, its
 /// 384-byte preimage, the `sha256` digest, the signature's form, and the signer `ecrecover` gives for the raw digest.
-/// The case count and the two edge rows are written here by hand, so a generator that drops or flattens a case still
-/// fails. `BRIDGE_SPEC_ASP_VECTORS` points the suite at another copy inside the read grant.
+/// The case count and the two edge rows are written here by hand. The suite detects a changed case count or incorrect
+/// endpoints in either edge row. `BRIDGE_SPEC_ASP_VECTORS` points the suite at another copy inside the read grant.
 contract AspRecordV1Test is Test {
     uint256 internal constant CASES = 6;
     uint256 internal constant WORDS = 12;
@@ -45,7 +45,8 @@ contract AspRecordV1Test is Test {
             [uint256(_tag()), max, max, P - 1, U64_MAX, P - 1, P - 1, U64_MAX, U64_MAX, P - 1, P - 1, U64_MAX];
         bytes32[WORDS] memory first = _words(".cases[0].", "cases[0]");
         bytes32[WORDS] memory second = _words(".cases[1].", "cases[1]");
-        for (uint256 k; k < WORDS; ++k) {
+        // Word 0 is the tag, which `test_tag` holds.
+        for (uint256 k = 1; k < WORDS; ++k) {
             assertEq(uint256(first[k]), low[k], string.concat("cases[0] word ", vm.toString(k)));
             assertEq(uint256(second[k]), high[k], string.concat("cases[1] word ", vm.toString(k)));
         }
