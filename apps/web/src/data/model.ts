@@ -227,6 +227,8 @@ const CLAIM_COPY: Record<ClaimStage, { text: string; tone: Tone }> = {
 
 /** The words for a note an earlier transaction of ours holds while the RPC has it pending, wherever the page lists one. */
 export const IN_FLIGHT_STATE = "Waiting for the Ethereum transaction"
+/** A record's state once its transaction went through and the page has not read the result. */
+export const WENT_THROUGH_STATE = "Went through; its result not read yet"
 
 /** An open pick whose transaction went out and reverted: its note stays in the pool, and it was sent. */
 export const pickReverted = (p: BatchPick): boolean => p.state === "open" && p.code === "REVERTED"
@@ -277,14 +279,14 @@ const STEPS_AT: Record<Exclude<BatchStage, "stopped">, readonly [StepStatus, Ste
 	claimed: ["done", "done", "done"],
 }
 
-/**
- * A settled batch whose last run ended with no failure before its first proof: the journal placed its picks, and that
- * run proved and sent nothing. A batch read back after a reload ran nothing on this page (`of` 0), and is not one.
- */
 /** Whether a revert's stop may call its note unspent: the pick holding its own transaction reads open as reverted. */
 export const revertLeavesUnspent = (picks: readonly BatchPick[], stop: Failure): boolean =>
 	picks.some((p) => p.state === "open" && p.code === "REVERTED" && sameTx(p.record?.l1TxHash ?? p.l1TxHash, stop.l1TxHash))
 
+/**
+ * A settled batch whose last run ended with no failure before its first proof: the journal placed its picks, and that
+ * run proved and sent nothing. A batch read back after a reload ran nothing on this page (`of` 0), and is not one.
+ */
 export const stoppedBeforeProof = (b: BatchRun, f: Failure | null): boolean => f === null && !b.running && b.of > 0 && b.proved === 0
 
 function stoppedSteps(m: BridgeMachine, picks: readonly BatchPick[]): readonly [StepStatus, StepStatus, StepStatus] {

@@ -9,7 +9,7 @@ import { awaitsWallet, type BridgeMachine, claimOut, holdsBridges, showsBridge, 
 import { claimSet, groupBridges } from "../../data/bridge-group"
 import type { BridgeRecordView, PoolNoteView } from "../../data/stack-types"
 import { codeOf, messageOf, UNCERTAIN_WORST_CASE } from "../../data/errors"
-import { bridgeFinished, IN_FLIGHT_STATE, type NoteRow, poolNotesView } from "../../data/model"
+import { bridgeFinished, IN_FLIGHT_STATE, type NoteRow, poolNotesView, WENT_THROUGH_STATE } from "../../data/model"
 import type { Session } from "../../data/ports"
 import { GONE, isUnread, type PoolState } from "../../data/reconcile"
 import {
@@ -311,8 +311,10 @@ function BridgeRecordRow({ record: r, pool }: { record: BridgeRecordView; pool: 
 	)
 }
 
-/** A grouped record the chain has not shown as a bridge: its state only, as its note's row carries what it allows. */
-/** `hash`: its note has no row to show its transaction on. */
+/**
+ * A grouped record the chain has not shown as a bridge: its state only, as its note's row carries what it allows.
+ * `hash`: its note has no row, so this row shows its transaction.
+ */
 function OpenRecordRow({ record: r, state, hash }: { record: BridgeRecordView; state: string; hash: boolean }) {
 	const { source } = useApp()
 	return (
@@ -324,15 +326,18 @@ function OpenRecordRow({ record: r, state, hash }: { record: BridgeRecordView; s
 	)
 }
 
-/** Hashed records pending at the RPC or unconfirmed, by id, with their state's words. */
+/** An in-flight record's words: one read gone through, unread, has its transaction mined. */
+const inFlightState = (r: BridgeRecordView) => (isUnread(r) ? WENT_THROUGH_STATE : IN_FLIGHT_STATE)
+
+/** Hashed records in flight or unconfirmed, by id, with their state's words. */
 function openRecords(pool: PoolState): ReadonlyMap<string, { record: BridgeRecordView; state: string }> {
-	const hashed = (m: ReadonlyMap<bigint, BridgeRecordView>, state: string) =>
-		[...m.values()].flatMap((record) => (record.l1TxHash ? [[record.id, { record, state }] as const] : []))
+	const hashed = (records: Iterable<BridgeRecordView>, state: (r: BridgeRecordView) => string) =>
+		[...records].flatMap((record) => (record.l1TxHash ? [[record.id, { record, state: state(record) }] as const] : []))
 	return new Map([
-		...hashed(pool.inFlight, IN_FLIGHT_STATE),
-		...hashed(pool.uncertain, "Unconfirmed; see its note below"),
+		...hashed(pool.inFlight.values(), inFlightState),
+		...hashed(pool.uncertain.values(), () => "Unconfirmed; see its note below"),
 		// By id, so one also keyed under a spent note's commitment comes once.
-		...pool.inFlightNoRow.map((record) => [record.id, { record, state: IN_FLIGHT_STATE }] as const),
+		...hashed(pool.inFlightNoRow, inFlightState),
 	])
 }
 
