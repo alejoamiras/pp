@@ -12,7 +12,7 @@
  * new acceptance or a raised stamp needs `--adopt`, and `--adopt` is accepted ONLY when the
  * installed Biome differs from the manifest's pin — a version bump, the one legitimate reason
  * numbers rise — never as a general-purpose bypass. CI applies the same ratchet against the PR's
- * base branch, so a hand-edited manifest does not get past review either.
+ * base branch (`ratchet.ts`), so a hand-edited manifest does not get past review either.
  */
 import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"

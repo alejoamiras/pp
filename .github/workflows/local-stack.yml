@@ -214,6 +214,7 @@ jobs:
             and ($suite != "heartbeat"
               or [.testResults[].assertionResults[] | select(.title | startswith("a lone Inbox message becomes consumable")) | .status] == ["passed"])' \
             integration.json
+          if [ "$SUITE" = bridge ]; then bun packages/bridge-core/scripts/check-cases.ts local-stack integration.json; fi
 
       - name: Upload stack logs on failure
         if: failure()

@@ -10,8 +10,9 @@ on:
     # targeting its parent branch would get no CI at all rather than red CI.
     # `ready_for_review` so a draft marked ready without a new push still reports the required
     # `quality-status`; otherwise it waits as "Expected" forever.
-    # No `labeled`/`unlabeled`: nothing here reads labels, so a label event would only cancel the
-    # in-flight run (leaving a cancelled `quality-status` behind) or redo it.
+    # No `labeled`/`unlabeled`: a label event would cancel the in-flight run (leaving a cancelled
+    # `quality-status` behind) or redo it. Only the complexity ratchet reads a label, the rare
+    # `baseline:move-approved`; after adding it, push again or close and reopen.
     # Gap: retargeting a PR fires `edited`, which is not listed because every title or body edit
     # fires it too (and would cancel the in-flight run). After a retarget with no new push, close
     # and reopen the PR so a real pull_request run judges it against its new base; a
@@ -180,6 +181,15 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: bash scripts/ci-cd/commitlint-own.sh "$HEAD_SHA" "$BASE_SHA" origin/main
+      # The complexity baseline only shrinks: the manifest this merge lands against the base's, which
+      # the lint job's tree-to-manifest check cannot see. The move label is read from this run's event.
+      - name: Complexity baseline ratchet
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MOVES: ${{ contains(github.event.pull_request.labels.*.name, 'baseline:move-approved') && '--moves-approved' || '' }}
+        run: |
+          git show "$BASE_SHA:scripts/complexity-baseline/manifest.json" > "$RUNNER_TEMP/base-manifest.json"
+          bun scripts/complexity-baseline/ratchet.ts "$RUNNER_TEMP/base-manifest.json" ${MOVES:+"$MOVES"}
 
   lint-and-typecheck:
     name: Lint + Typecheck

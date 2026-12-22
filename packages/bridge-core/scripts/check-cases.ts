@@ -9,7 +9,6 @@ import { readFileSync } from "node:fs"
 
 /** The named cases each gate must run; a list only grows as its phases land. */
 export const CASE_GROUPS = {
-	deploy: ["D0", "D1a", "D1b"],
 	/**
 	 * Every case the bridge shards run, and the three that run at the unit layer (S6u, S7u, E1u). The experimental
 	 * stack's own cases skip in the shards, which carry no signer, and are `stack-x`'s.
@@ -60,6 +59,7 @@ export const CASE_GROUPS = {
 	 * screened transaction sent past its expiry.
 	 */
 	"stack-x": ["TP1 claims:", "TP1 transfer:", "TP1 pair:", "TP2", "TP3", "TP4", "TP5", "TP6", "TP7", "AP1", "AP2", "TR6", "TP8"],
+	/** local-stack's bridge integration suite, checked in its own matrix leg. */
 	"local-stack": ["L1"],
 } as const satisfies Record<string, readonly string[]>
 

@@ -11,8 +11,7 @@
  * closed). Copies are untracked siblings (the manifest's `git grep` never sees them), created
  * exclusively and removed in `finally`.
  *
- * `bun run baseline:rescore` runs it over the tree; scripts/ci-cd/complexity-rescore.test.ts is
- * the CI mirror and exercises the audit with injected descriptors.
+ * `bun run baseline:rescore` runs it over the tree; CI's lint job runs the same command.
  */
 import { spawnSync } from "node:child_process"
 import { readFileSync, rmSync, writeFileSync } from "node:fs"
