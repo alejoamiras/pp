@@ -167,6 +167,7 @@ describe.skipIf(process.env.PP_RECORD_FIXTURES !== "1")("the policy's recordings
 		await record("s2-identical-exits-first", "cosignSettle", await cosigned(client, tickets[0]!))
 		await record("s2-identical-exits-second", "cosignSettle", await cosigned(client, tickets[1]!))
 	})
+
 	it("s1-unrelated-logs, s2-unrelated-logs: another token's validity log in the spent note's creating transaction and in the exit's", async () => {
 		const { client, holder, label, notes } = await claimedWithS1(k, tape.signer, 100n, [40n], await fixtureHolder(9))
 		const token = AztecAddress.fromStringUnsafe(k.m.bridge.token)

@@ -46,6 +46,17 @@ describe("oneS1", () => {
 		expect(await run([...broken, ...complete])).toEqual({ problem: "malformed" })
 	})
 
+	it("finds the token's S1 behind another token's complete S1, reading each only under its own token's tag", async () => {
+		const { validityLogsV1, validitySiloedTagV1 } = await import("@pp/bridge-spec/aztec/da")
+		const { s1 } = await settleWorld(CORE)
+		const under = async (x: ValidityV1, token: `0x${string}`) => {
+			const tag = await validitySiloedTagV1(token)
+			return (await validityLogsV1(x)).map((l) => [tag, ...l.slice(1)])
+		}
+		const theirs = await under({ ...s1, linkHash: `0x${"ab".repeat(32)}` }, `0x${"0c".repeat(32)}`)
+		expect(await oneS1([...theirs, ...(await under(s1, CORE.token))].map(privateLog), CORE.token)).toEqual({ s1 })
+	})
+
 	it("takes S1's signature only as exactly 65 bytes r ‖ s ‖ v", async () => {
 		const { s1 } = await settleWorld(CORE)
 		const rs = s1.signature.slice(0, 130)

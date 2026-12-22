@@ -217,7 +217,6 @@ async function screened(k: Kit, o: ScreenedCall): Promise<Screened> {
 /** A transfer of `amount` of `label` from `holder` to `to`, or to `holder` itself when `to` is absent. */
 type Transfer = { holder: Holder; label: bigint; amount: bigint; to?: AztecAddress }
 
-/** `o`'s `transfer_private`, checked against `path`. */
 const transferCall = (k: Kit, o: Transfer, path: LabelPath) =>
 	callPayload(labelledTokenArtifact, AztecAddress.fromStringUnsafe(k.m.bridge.token), "transfer_private", [
 		o.to ?? o.holder.address,
@@ -261,7 +260,7 @@ export function screenedLabelsTransfer(k: Kit, o: PartsFrom & { parts: readonly 
 		const empty = {
 			amount: 0n,
 			label: Fr.ZERO,
-			path: { ...used[0]!.path, index: 0, depth: 0, siblings: used[0]!.path.siblings.map(() => 0n) },
+			path: { index: 0, depth: 0, siblings: used[0]!.path.siblings.map(() => 0n) },
 		}
 		const slots = [...used, ...Array(unused).fill(empty)] as typeof used
 		return callPayload(labelledTokenArtifact, token, "transfer_private_labels", [
