@@ -62,6 +62,8 @@ let sealedDeps: Record<string, unknown> | null = null
 let ragequitDeps: Record<string, unknown> | null = null
 /** What the ASP record's background read was built with. */
 let feedDeps: Record<string, unknown> | null = null
+/** Each record feed built, as the calls made of it, in order. */
+const feeds: string[][] = []
 /** The session chunk's claims sealer, which the sealed send must be handed. */
 const claimsSealer = { watch: { subscribe: () => () => {} }, enclave: { link: async () => ({}) } }
 /** The allow list's own progress callback, and its answer to a Check again. */
@@ -155,7 +157,12 @@ const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> 
 		module: {
 			recordFeed: (d: Record<string, unknown>) => {
 				feedDeps = d
-				return { read: async () => ({ everyMs: 60_000 }), lastRead: async () => "the last record read" }
+				const calls: string[] = []
+				feeds.push(calls)
+				return {
+					read: async () => calls.push("read") && { everyMs: 60_000 },
+					lastRead: async () => calls.push("lastRead") && "the last record read",
+				}
 			},
 		},
 	},
@@ -177,6 +184,7 @@ beforeEach(() => {
 	sealedDeps = null
 	ragequitDeps = null
 	feedDeps = null
+	feeds.length = 0
 	vi.resetModules()
 	for (const [name, { path, module }] of Object.entries(CHUNKS))
 		vi.doMock(path, () => {
@@ -359,7 +367,7 @@ test.each(["ragequitSeed", "sendSeed"] as const)(
 // and whose outputs a pinned wallet never stores, or another build through the wallet's seal; if a drop of the seed
 // after the sealed send loads does not reach it; if the sealed send checks under another allow list; if a build
 // without it reads the ASP's record, or one with it has no background read for its send to take, reads another bot, or
-// hands its send another record than the last the read took.
+// hands its send anything but the last record its one feed read, as a send that reads the bot itself.
 test.each([
 	{ s1: true, sent: ["sealed", "forget"] },
 	{ s1: false, sent: ["token sends"] },
@@ -382,6 +390,7 @@ test.each([
 		expect(feedDeps).toMatchObject({ botUrl: "http://127.0.0.1:9", link: claimsSealer.enclave.link })
 		const record = sealedDeps?.record as () => Promise<unknown>
 		await expect(record()).resolves.toBe("the last record read")
+		expect(feeds).toEqual([["read", "lastRead"]])
 	} else expect([sealedDeps, source.aspRecord]).toEqual([null, undefined])
 })
 
