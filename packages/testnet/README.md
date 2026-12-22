@@ -104,10 +104,12 @@ replacement whose outbid needs more than four times the ceiling, and one whose g
 confirmed balance (which does not count its other pending sends); each refusal names the numbers and the funding or the
 ceiling to rerun with, the one that signs at the market's price, and, under a base fee past the max fee, the least that
 lands while it holds. A pause that could still land goes out, though the base fee is past the ceiling. Every pause
-it signs carries 16 fresh bytes after its argument, and a run never signs twice at one nonce: a nonce it signed before
-gets those same bytes again, and once a pause's block was final before entries reopened, no send goes back to its
-nonce. So a receipt found by a hash is that pause's own, and `pause` is done only once a finalized block's history
-holds the pause's block, with entries paused there and at a newer head. Run one guardian command at a time: an `open`
+it signs carries 16 fresh bytes after its argument, and a run never signs twice at one nonce or goes below its last
+send's: counts that name that nonce again get those same bytes again, and once a pause's block was final before entries
+reopened, no send goes back to its nonce. So a receipt found by a hash is that pause's own, and `pause` is done only
+once a finalized block's history holds the pause's block, with entries paused there and at a newer head. A reorg that
+frees the last send's nonce and one below it, the lower never mined again, ends PAUSE_BLOCKED at the lower (see below
+for the rerun). Run one guardian command at a time: an `open`
 sent while `pause` still runs can leave entries open, while `pause`, reading a head from before that open, ends paused.
 `open` signs at exactly the operational fees. Each keyed run logs every send's hash and
 nonce to `send-path.jsonl` in its run directory before its bytes leave, and each answer after; `seed`
@@ -327,18 +329,25 @@ until then. With the sponsor empty and the deployer holding nothing, run in this
 `--new` would start another.
 
 `pause` prints a `pause-failed` line with a code and the nonce to act on. PAUSE_UNCONFIRMED also
-carries the last send's hash and a `reason` in fixed words; PAUSE_STALLED and PAUSE_UNFINALIZED carry
-the hash; PAUSE_BLOCKED, whose nonce is the gap, and a resend's PAUSE_NONCE_OCCUPIED carry neither.
-Every signed hash is on an earlier `pause-signed` line, with its gas limit, fee fields and estimate ceiling. A refusal
-before signing (exit 2, `fees`) names the `--estimate-ceiling-gwei` to rerun with, the same arguments otherwise; when it
-refuses an automatic resend, the run ends PAUSE_UNCONFIRMED on the last hash with the refusal as its reason, and the rerun
-it names drops `--nonce`, `--replace` and `--pending`, since the resend went to a fresh nonce. After PAUSE_BLOCKED, run
-`pause --nonce <n>`. After PAUSE_STALLED, run `pause --nonce <n> --replace --pending <hash>`, passing
-the hash on that line. After PAUSE_NONCE_OCCUPIED, wait for the pending transaction, or replace it the
-same way with its hash (an open's is in `open`'s log). After PAUSE_UNCONFIRMED, look the printed hash
-up on a block explorer before running `pause` again: another run sends a new transaction. A replacement reads that transaction from every
-pinned endpoint, refuses one that is not the guardian's at that nonce, and outbids each of its fee fields
-by a quarter, paying at least four times the estimate.
+carries the last send's hash and a `reason` in fixed words, and, when the run gives up after its sends,
+`signed`: every hash the run signed, in order, separated by spaces, unless it was a late receipt's own
+confirmation that failed, which names that pause. PAUSE_STALLED and PAUSE_UNFINALIZED
+carry the hash; PAUSE_BLOCKED, whose nonce is the gap, and a resend's PAUSE_NONCE_OCCUPIED carry
+neither. Before giving up after a last send it counted as taken by another transaction, `pause` reads
+that send's receipt again, up to 30 times one poll apart (about 2 minutes), since an endpoint's receipt
+reads can lag its nonce counts, unless a count it read showed a later nonce mined; one that shows is
+confirmed as any pause is, and the run ends `paused`. Every
+signed hash is on an earlier `pause-signed` line, with its gas limit, fee fields and estimate ceiling.
+A refusal before signing (exit 2, `fees`) names the `--estimate-ceiling-gwei` to rerun with, the same
+arguments otherwise; when it refuses an automatic resend, the run ends PAUSE_UNCONFIRMED on the last
+hash with the refusal as its reason, and the rerun it names drops `--nonce`, `--replace` and
+`--pending`, since the resend went to a fresh nonce. After PAUSE_BLOCKED, run `pause --nonce <n>`.
+After PAUSE_STALLED, run `pause --nonce <n> --replace --pending <hash>`, passing the hash on that line.
+After PAUSE_NONCE_OCCUPIED, wait for the pending transaction, or replace it the same way with its hash
+(an open's is in `open`'s log). After PAUSE_UNCONFIRMED, look the printed hash, and each in `signed`,
+up on a block explorer before running `pause` again: another run sends a new transaction. A replacement
+reads that transaction from every pinned endpoint, refuses one that is not the guardian's at that
+nonce, and outbids each of its fee fields by a quarter, paying at least four times the estimate.
 
 When `open` exits on a lagging read, or on two counts of the guardian's nonce disagreeing, run it
 again; when it exits on the guardian's transactions not being final yet, run it again once they are.
