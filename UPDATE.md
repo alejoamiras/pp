@@ -65,7 +65,7 @@ lockfile and in the TXE server's. The hub's class ids depend on these inputs.
   `vectors:nargo`; fix the implementation, never regenerate v1 (`packages/bridge-spec/README.md`).
 - CI resolves two toolchains separately: `.github/actions/setup-aztec` installs the toolchain at the
   `@aztec-labs/aztec.js` pin read from `packages/bridge-core/package.json`, and
-  `_bridge-contracts.yml` installs the Noir toolchain at the one aztec-nr tag the crates pin
+  `_bridge-noir.yml` installs the Noir toolchain at the one aztec-nr tag the crates pin
   (`bun scripts/ci-cd/crates.ts aztec-version`, which refuses two).
 
 ## Couplings

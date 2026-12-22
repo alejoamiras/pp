@@ -8,13 +8,16 @@ import {
 	encodeEventTopics,
 	type Hex,
 	InsufficientFundsError,
+	keccak256,
 	padHex,
 	type PublicClient,
 	parseAbiItem,
+	parseTransaction,
 	toHex,
 	type WalletClient,
 } from "viem"
-import { SendPathError } from "../send-path.ts"
+import { SENDER, type StubAnswer, stub } from "../send-path.fixtures.ts"
+import { type JournalEntry, SendPath, SendPathError } from "../send-path.ts"
 import { type ApproverOptions, createApprover, planAssociationSet } from "./approver.ts"
 import type { Labels } from "./labels.ts"
 
@@ -139,7 +142,7 @@ function fakeClient(
 
 const labels: Labels = { publicKey: "0x", labelOf: (_c, commitment) => commitment, leafOf: (l) => l, rootOf: async (l) => BigInt(l.length) }
 const wallet = { writeContract: async () => hash(99) } as unknown as WalletClient as never
-/** A send path as the approver sees it: post `hash(99 + n)` admitted at nonce `12 + n`, each release and re-send logged. */
+/** A send path as the approver sees it: post `hash(99 + n)` admitted at nonce `12 + n`, and no other, each release and re-send logged. */
 const sendPath = () => {
 	const released: Hex[] = []
 	const resent: Hex[] = []
@@ -147,7 +150,15 @@ const sendPath = () => {
 		resent.push(h)
 		return h
 	}
-	return { released, resent, path: { nonceOf: (h: Hex) => Number(BigInt(h)) - 87, reprice: (h: Hex) => void released.push(h), resend } }
+	return {
+		released,
+		resent,
+		path: {
+			nonceOf: (h: Hex) => (BigInt(h) >= 99n ? Number(BigInt(h)) - 87 : undefined),
+			reprice: (h: Hex) => void released.push(h),
+			resend,
+		},
+	}
 }
 const { path } = sendPath()
 const deployment = { aspRegistry: REGISTRY, pool: POOL, entrypoint: ENTRYPOINT, deployBlock: 1n }
@@ -508,6 +519,273 @@ test("posts afresh after sends of which no attempt may have left, however many, 
 	expect(new Set(writes.map(fees).map(String))).toEqual(new Set([String([undefined, 1_176_000n, 1_000_000n])]))
 })
 
+test("waits out a post that may be out before it outbids it, so an outage raises the fee once a receipt wait, not once a tick", async () => {
+	// A send endpoint answering 503 while the read endpoint is healthy: every send may be out, and nothing is mined.
+	const { writes, fees, postman } = budgetPostman(Array.from({ length: 4 }, (_, i) => ({ hash: hash(i + 97), mayBeOut: true })))
+	const { path } = sendPath()
+	// The deposit's receipt reads as usual; no post's receipt is ever found.
+	const client = fakeClient([deposit(1, OWNER)], { mined: () => 12, receipt: (h) => (BigInt(h) >= 97n ? null : undefined) })
+	const o: ApproverOptions = { client, wallet: postman, path, labels, owners: [OWNER], deployment, log: () => {}, receiptTimeoutMs: 50 }
+	const approver = createApprover(o)
+	const ends: string[] = []
+	for (let i = 0; i < 4; i++)
+		ends.push(
+			await approver.tick().then(
+				() => "posted",
+				(e: Error) => (e.name === "WaitForTransactionReceiptTimeoutError" ? "waited" : e.message),
+			),
+		)
+	expect(ends).toEqual(["the send failed", "waited", "the send failed", "waited"])
+	expect(writes.map(fees)).toEqual([
+		[undefined, 1_176_000n, 1_000_000n],
+		[12, 1_470_001n, 1_250_001n],
+	])
+})
+
+test("raises nothing for a repricing answered final, so a spike or a missing top-up does not hold the next above the cap", async () => {
+	// The first post is admitted and never mined; its repricing at a 419.5 Mwei base fee is refused for funds.
+	const fo = { mined: () => 12, base: 88_000n, receipt: (h: Hex) => (h === hash(99) ? null : undefined) }
+	const writes: Write[] = []
+	const postman = {
+		account: { address: POSTMAN },
+		writeContract: async (w: Write) => {
+			writes.push(w)
+			if (writes.length !== 2) return writes.length === 1 ? hash(99) : hash(100)
+			const tx = { hash: hash(98), nonce: 12, sender: POSTMAN }
+			throw new Error("the send failed", { cause: new SendPathError("final", "insufficient funds", tx, undefined, undefined, true) })
+		},
+	}
+	const { resent, path } = sendPath()
+	const o: ApproverOptions = {
+		client: fakeClient([deposit(1, OWNER)], fo),
+		wallet: postman as never,
+		path,
+		labels,
+		owners: [OWNER],
+		deployment,
+		log: () => {},
+		receiptTimeoutMs: 50,
+	}
+	const approver = createApprover(o)
+	expect(await approver.tick().catch((e: Error) => e.name)).toBe("WaitForTransactionReceiptTimeoutError")
+	fo.base = 419_500_000n
+	expect(await approver.tick().catch((e: Error) => e.message)).toBe("the send failed")
+	// Topped up, and the base fee back at 50 Mwei: the next repricing outbids only the first post.
+	fo.base = 50_000_000n
+	await approver.tick()
+	const fees = (w: Write) => [w.nonce, w.maxFeePerGas, w.maxPriorityFeePerGas]
+	expect(writes.map(fees)).toEqual([
+		[undefined, 1_176_000n, 1_000_000n],
+		[12, 840_000_000n, 1_250_001n],
+		[12, 101_000_000n, 1_250_001n],
+	])
+	expect([resent, approver.root()]).toEqual([[], 1n])
+})
+
+/**
+ * The approver over the real send path and loopback endpoints: `answer` answers each send, every send
+ * admitted is a receipt once `mines` says so, `journal` is the send log, and `node.base` the next base fee.
+ */
+function realPathRig(o: {
+	answer: (raw: Hex) => StubAnswer
+	mines?: (h: Hex, nth: number) => boolean
+	journal?: (e: JournalEntry) => void
+}) {
+	const [read, send] = [stub(), stub()]
+	const admitted: Hex[] = []
+	send.set((m, q) => {
+		if (m !== "eth_sendRawTransaction") return { result: null }
+		const a = o.answer(q[0] as Hex)
+		if (a.result !== undefined) admitted.push(keccak256(q[0] as Hex))
+		return a
+	})
+	const real = new SendPath({
+		readUrl: read.url,
+		sendUrl: send.url,
+		chainId: 11155111,
+		senders: [SENDER.address],
+		budgetMs: 2_000,
+		attemptTimeoutMs: 1_000,
+		delayMs: 10,
+		visibilityMs: 60_000,
+		...(o.journal && { journal: o.journal }),
+	})
+	// Signs what the approver writes, as its wallet does, and hands it to the path; gas is not estimated here.
+	const postman = {
+		account: { address: SENDER.address },
+		writeContract: async (w: Write) =>
+			real.send(
+				await SENDER.signTransaction({
+					chainId: 11155111,
+					type: "eip1559",
+					nonce: w.nonce ?? 12,
+					gas: 100_000n,
+					maxFeePerGas: w.maxFeePerGas,
+					maxPriorityFeePerGas: w.maxPriorityFeePerGas,
+					to: REGISTRY,
+					data: toHex(w.args[0] as bigint, { size: 32 }),
+				}),
+			),
+	}
+	const mined = (h: Hex) => h === hash(1) || (admitted.includes(h) && (o.mines?.(h, admitted.indexOf(h)) ?? true))
+	const node = { mined: () => 12, receipt: (h: Hex) => (mined(h) ? undefined : null), base: 88_000n }
+	const approver = createApprover({
+		client: fakeClient([deposit(1, OWNER)], node),
+		wallet: postman as never,
+		path: real,
+		labels,
+		owners: [OWNER],
+		deployment,
+		log: () => {},
+		receiptTimeoutMs: 50,
+	})
+	const stop = () => {
+		real.close()
+		read.stop()
+		send.stop()
+	}
+	return {
+		approver,
+		node,
+		sends: () => send.sends().length,
+		fees: () => send.sends().map((r) => parseTransaction(r as Hex).maxFeePerGas),
+		stop,
+	}
+}
+
+test("lands a first post the send path refused as unpaid once the postman is topped up, without a restart", async () => {
+	let funded = false
+	const unpaid = { error: { code: -32000, message: "insufficient funds for gas * price + value" } }
+	const rig = realPathRig({ answer: (raw) => (funded ? { result: keccak256(raw) } : unpaid) })
+	try {
+		expect(await rig.approver.tick().catch((e: Error) => e.message)).toMatch(/insufficient funds/)
+		funded = true
+		for (let i = 0; i < 3 && rig.approver.root() === 0n; i++) await rig.approver.tick().catch(() => {})
+		expect([rig.approver.root(), rig.sends()]).toEqual([1n, 2])
+	} finally {
+		rig.stop()
+	}
+})
+
+test("posts at the same nonce without a restart once the send log takes entries again after refusing a post's first", async () => {
+	let full = true
+	const rig = realPathRig({
+		answer: (raw) => ({ result: keccak256(raw) }),
+		journal: (e) => {
+			if (full && e.event === "attempt 1: sending") throw new Error("ENOSPC: no space left on device")
+		},
+	})
+	try {
+		expect(await rig.approver.tick().catch((e: Error) => e.message)).toMatch(/no space left on device/)
+		full = false
+		// The base fee moved, so the next post is other bytes at nonce 12, which the first never took.
+		rig.node.base = 90_000n
+		await rig.approver.tick()
+		expect([rig.approver.root(), rig.sends()]).toEqual([1n, 1])
+	} finally {
+		rig.stop()
+	}
+})
+
+test("waits for a post an endpoint took though the send log refused its answer, then reprices the one holding its nonce", async () => {
+	// Every answer goes unlogged; only the third send mines, so the first two are each waited out and repriced.
+	const rig = realPathRig({
+		answer: (raw) => ({ result: keccak256(raw) }),
+		mines: (_, nth) => nth >= 2,
+		journal: (e) => {
+			if (e.event === "attempt 1: admitted") throw new Error("EIO: i/o error, write")
+		},
+	})
+	try {
+		const ends: string[] = []
+		for (let i = 0; i < 6; i++)
+			ends.push(
+				await rig.approver.tick().then(
+					() => "posted",
+					(e: Error) => (e.name === "WaitForTransactionReceiptTimeoutError" ? "waited" : (e as SendPathError).kind),
+				),
+			)
+		// Each send that went out unlogged gets its receipt wait, sending nothing, before the next reprices it.
+		expect([ends, rig.approver.root(), rig.sends()]).toEqual([["journal", "waited", "journal", "waited", "journal", "posted"], 1n, 3])
+	} finally {
+		rig.stop()
+	}
+})
+
+test.each([
+	["its answer", /^attempt 1: final/],
+	["the lookup after it", /^lookup: not found$/],
+])(
+	"raises nothing for a repricing answered final when the send log refused the line of %s, so a top-up lets the next out",
+	async (_, line) => {
+		// The first post is admitted and never mined; its repricing at a 419.5 Mwei base fee is refused for funds.
+		let sent = 0
+		let refused = false
+		const unpaid = { error: { code: -32000, message: "insufficient funds for gas * price + value" } }
+		const rig = realPathRig({
+			answer: (raw) => (++sent === 2 ? unpaid : { result: keccak256(raw) }),
+			mines: (_, nth) => nth >= 1,
+			journal: (e) => {
+				if (!refused && line.test(e.event)) {
+					refused = true
+					throw new Error("ENOSPC: no space left on device")
+				}
+			},
+		})
+		try {
+			expect(await rig.approver.tick().catch((e: Error) => e.name)).toBe("WaitForTransactionReceiptTimeoutError")
+			rig.node.base = 419_500_000n
+			expect(await rig.approver.tick().catch((e: Error) => (e as SendPathError).kind)).toBe("journal")
+			// Topped up, and the base fee back at 50 Mwei: the next repricing outbids only the first post.
+			rig.node.base = 50_000_000n
+			await rig.approver.tick()
+			expect([rig.fees(), rig.approver.root()]).toEqual([[1_176_000n, 840_000_000n, 101_000_000n], 1n])
+		} finally {
+			rig.stop()
+		}
+	},
+)
+
+test.each([
+	["final", 98],
+	["journal", 98],
+	["final", 100],
+	["journal", 100],
+] as const)("names once a repricing ended %s, which may be out, among a post's hashes, whichever lands (hash %d)", async (kind, lands) => {
+	// The first post is admitted and never mined; its repricing `hash(98)` ends `kind` twice, the same bytes each
+	// time, though it may be out; the next, `hash(100)`, is admitted, and its receipt wait finds `hash(lands)` mined.
+	const writes: Write[] = []
+	const ended = { hash: hash(98), nonce: 12, sender: POSTMAN }
+	const postman = {
+		account: { address: POSTMAN },
+		writeContract: async (w: Write) => {
+			writes.push(w)
+			if (writes.length === 2 || writes.length === 3) throw new SendPathError(kind, "not admitted", ended, undefined, undefined, true)
+			return writes.length === 1 ? hash(99) : hash(100)
+		},
+	}
+	const mined = { transactionHash: hash(lands), status: "0x1", blockNumber: "0x1", logs: [] }
+	const receipt = (h: Hex) => (h === hash(99) ? null : h === hash(100) ? mined : undefined)
+	const lines: string[] = []
+	const approver = createApprover({
+		client: fakeClient([deposit(1, OWNER)], { mined: () => 12, receipt }),
+		wallet: postman as never,
+		path,
+		labels,
+		owners: [OWNER],
+		deployment,
+		log: (l) => lines.push(l),
+		receiptTimeoutMs: 50,
+	})
+	for (let i = 0; i < 4; i++) await approver.tick().catch(() => {})
+	const others = [hash(99), hash(98), hash(100)].filter((h) => h !== hash(lands)).join(", ")
+	expect([writes.length, approver.root(), lines]).toEqual([
+		4,
+		1n,
+		[`root 1 posted in ${hash(lands)} over 1 labels, in place of ${others} at nonce 12`],
+	])
+})
+
 test("outbids sends that may be out at their nonce, and past the fee cap sends the one holding it again, naming them", async () => {
 	// At a 350,000,000-wei base fee a post is priced 701,000,000 wei; one 1.25-fold bump fits under 1 gwei, two do not.
 	const outs = [
@@ -517,7 +795,9 @@ test("outbids sends that may be out at their nonce, and past the fee cap sends t
 	const { writes, fees, postman } = budgetPostman(outs)
 	const { released, resent, path } = sendPath()
 	const lines: string[] = []
-	const client = fakeClient([deposit(1, OWNER)], { mined: () => 12, base: 350_000_000n })
+	// No post's receipt is found until the one holding the nonce goes out again.
+	const receipt = (h: Hex) => (BigInt(h) >= 97n && !resent.includes(h) ? null : undefined)
+	const client = fakeClient([deposit(1, OWNER)], { mined: () => 12, base: 350_000_000n, receipt })
 	const o: ApproverOptions = {
 		client,
 		wallet: postman,
@@ -529,9 +809,16 @@ test("outbids sends that may be out at their nonce, and past the fee cap sends t
 		receiptTimeoutMs: 50,
 	}
 	const approver = createApprover(o)
-	expect(await approver.tick().catch((e: Error) => e.message)).toBe("the send failed")
-	expect(await approver.tick().catch((e: Error) => e.message)).toBe("the send failed")
-	await approver.tick()
+	const ends: string[] = []
+	for (let i = 0; i < 5; i++)
+		ends.push(
+			await approver.tick().then(
+				() => "posted",
+				(e: Error) => (e.name === "WaitForTransactionReceiptTimeoutError" ? "waited" : e.message),
+			),
+		)
+	// Each send that may be out gets its receipt wait before the next outbids it.
+	expect(ends).toEqual(["the send failed", "waited", "the send failed", "waited", "posted"])
 	expect(writes.map(fees)).toEqual([
 		[undefined, 701_000_000n, 1_000_000n],
 		[12, 876_250_001n, 1_250_001n],

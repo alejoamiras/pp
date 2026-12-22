@@ -7,7 +7,7 @@ import { type Address, type Hex, keccak256, stringToHex } from "viem"
 import { privateKeyToAddress } from "viem/accounts"
 import { describe, expect, it } from "vitest"
 import { standaloneBotRun } from "./bot-run"
-import { type Mode, readListKey } from "./guards"
+import { assertDeployable, type Mode, readListKey } from "./guards"
 import { createListKey, generateKey, listKeyPath } from "./keyfile"
 import { redact } from "./redact"
 import { parseDeployment } from "./schema"
@@ -144,5 +144,20 @@ describe("the bot's run", () => {
 		expect(unsigned.secrets).not.toHaveProperty("aspSigner")
 		expect(unsigned.secrets.poster).toEqual(Fr.fromHexString(secrets.poster))
 		expect(() => checkStandaloneConfig(unsigned.config, unsigned.secrets)).not.toThrow()
+	})
+
+	it("signs under the shortest ASP window `deploy` takes and refuses the one second shorter that `deploy` refuses", () => {
+		const aspKey = generateKey("l1")
+		const aspSigner = privateKeyToAddress(aspKey).toLowerCase() as Address
+		const bot = (aspWindowSec: number) => () => {
+			const registryArgs = { ...(ownG7.bridge.registryArgs ?? holder().bridge.registryArgs), aspSigner, aspWindowSec }
+			const run = standaloneBotRun({ ...ownG7, bridge: { ...ownG7.bridge, registryArgs } }, { ...secrets, aspSigner: aspKey }, 7)
+			checkStandaloneConfig(run.config, run.secrets)
+		}
+		const deploy = (aspWindowSec: number) => () => assertDeployable({ network: ownG7.network, expected: { aspSigner, aspWindowSec } })
+		expect(bot(660)).toThrow("deployment.aspWindowSec 660 must exceed")
+		expect(deploy(660)).toThrow("expected.aspWindowSec 660 s is too short")
+		expect(bot(661)).not.toThrow()
+		expect(deploy(661)).not.toThrow()
 	})
 })

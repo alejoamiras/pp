@@ -1,6 +1,7 @@
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { BotSecrets, StandaloneBotConfig } from "@pp/asp-bot/standalone"
 import type { Hex } from "viem"
+import { BOT_SCHEDULE } from "./bot-schedule"
 import { GuardError } from "./errors"
 import { generationName } from "./schema"
 import type { Full } from "./tee-targets"
@@ -38,7 +39,7 @@ export function standaloneBotRun(
 			},
 			runId: `pp-testnet-bot-${generationName(d)}-${pid}`,
 			port: d.network.botPort,
-			inclusionMarginSec: 300,
+			...BOT_SCHEDULE,
 			postTimeoutSec: 600,
 			listCadenceSec: d.network.botListCadenceSec ?? 0,
 		},

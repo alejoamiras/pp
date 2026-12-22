@@ -94,13 +94,19 @@ await main(async () => {
 	} catch (e) {
 		if (e instanceof PauseRefusedError) throw new GuardError("fees", e.message)
 		if (!(e instanceof PauseError)) throw e
-		report("pause-failed", {
-			factory,
-			code: e.code,
-			nonce: e.nonce,
-			...(e.hash ? { hash: e.hash } : {}),
-			...(e.reason ? { reason: e.reason } : {}),
-		})
+		report("pause-failed", failedLine(factory, e))
 		return 1
 	}
 })
+
+/** The `pause-failed` line: what the owner acts on, and, for a run that gave up, every hash it signed. */
+function failedLine(factory: string, e: PauseError): Record<string, string | number> {
+	return {
+		factory,
+		code: e.code,
+		nonce: e.nonce,
+		...(e.hash ? { hash: e.hash } : {}),
+		...(e.reason ? { reason: e.reason } : {}),
+		...(e.signed?.length ? { signed: e.signed.join(" ") } : {}),
+	}
+}

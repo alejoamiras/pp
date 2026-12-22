@@ -101,7 +101,8 @@ takes the next unused actor, a retry takes a spare, and no actor is reused.
   or a screened `transfer_private` itself. A transfer's ASP record it checks under its own link's trust,
   before consent at the tip and again at the simulation's anchor. The notes it spends come from the PXE's
   debug note read (`test-wallet/debug-notes.ts`), which is test-only, and no production wallet implements
-  the method.
+  the method. The account may be one it got from its secret alone, on a device that held nothing of it:
+  `apps/web/e2e/experimental/ragequit-s1.spec.ts` leaves that way.
 
 On a generation whose manifest names a policy signer (`policy`), every `sendTx` runs a send-time check
 (`test-wallet/spend-sends.ts`): sends hold one slot in turn, with a 10-minute deadline. A hub `ragequit`

@@ -23,6 +23,8 @@ bun run demo:prepare                                # once per worktree: the poo
 bun run --cwd packages/bridge-core test:integration # boots and reaps its own local network
 bun run --cwd packages/bridge-core test:hub         # the hub's own network suite, likewise
 bun run --cwd packages/bridge-core test:integration:stack  # the whole stack suite on a demo stack it boots and stops
+bun run --cwd packages/bridge-core test:integration:stack --experimental test/integration/stack/policy.stack.test.ts
+                                                    # the enclave policy's cases, which skip on the default stack
 ```
 
 The contract suites need Foundry 1.7.1, halmos 0.3.3 and the Aztec 6.0.0 toolchain.

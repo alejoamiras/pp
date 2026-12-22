@@ -110,10 +110,11 @@ export class SnapshotBook {
 }
 
 /**
- * The record this process signed last, with the lists behind its root, in memory only: a restart serves none until the
- * next signature. It is serialized as it arrives, so neither a later change to that object nor the book moving changes
- * what is served. It does not wait for a post of those lists: the pool set is the ASP API's set that hashes to the
- * root on Ethereum, and the birth list is the one the registry's record already names.
+ * The record this bot instance signed last, with the lists behind its root, in memory only: a restart, or another
+ * instance in the same process, serves none until its own first signature. It is serialized as it arrives, so
+ * neither a later change to that object nor the book moving changes what is served. It does not wait for a post of
+ * those lists: the pool set is the ASP API's set that hashes to the root on Ethereum, and the birth list is the one
+ * the registry's record already names.
  */
 export class LatestRecord {
 	private last: string | undefined

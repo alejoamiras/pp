@@ -6,5 +6,6 @@ mod exit_pair;
 mod exit_private;
 mod guards;
 mod keystone;
+mod paused;
 mod ragequit;
 mod register;

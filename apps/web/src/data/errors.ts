@@ -119,7 +119,8 @@ export type CollectCode = "COLLECT_REFUSED" | "COLLECT_ALL_REFUSED" | "COLLECT_U
  * old, it does not fit the chain, it did not pass the checks for this bridge (a key, binding or lists not the
  * bridge's or the record's own, or a window the page's margin fills), or it leaves the label out, which the posted
  * allow list and both records' Ethereum blocks explain (not on the list, on it only in a post older than the record,
- * on it in a post the record is behind, or the posted list unreadable).
+ * on it in a post the record is behind, or the posted list unreadable), or the wallet leaves out a label the page's own
+ * check found on the same record.
  */
 export type AspRecordCode =
 	| "ASP_RECORD_MISSING"
@@ -129,6 +130,7 @@ export type AspRecordCode =
 	| "ASP_LABEL_UNLISTED"
 	| "ASP_LABEL_BEHIND"
 	| "ASP_LABEL_UNCHECKED"
+	| "WALLET_LABEL_REFUSED"
 
 /** The page's code for the wallet's refusal `r` of a spend. */
 export const spendRefusalCode = (r: SpendWalletRefusal): SpendCode => (r === "DEPLOYMENT_MISMATCH" ? "WALLET_DEPLOYMENT_MISMATCH" : r)
@@ -230,6 +232,8 @@ const ASP_RECORD_SENTENCES: Record<AspRecordCode, (f: AspRecordFacts) => string>
 		`The signed allow list the server sent is older than the posted one and does not include ${labelOr(f, (l) => `label ${l}`, "this label")} yet. Nothing was sent. Try again in a few minutes.`,
 	ASP_LABEL_UNCHECKED: (f) =>
 		`The signed allow list the server sent does not include ${labelOr(f, (l) => `label ${l}`, "this label")}, and the posted allow list could not be read to tell whether it should. Nothing was sent. Try again in a few minutes.`,
+	WALLET_LABEL_REFUSED: (f) =>
+		`Your wallet and this page disagree about ${labelOr(f, (l) => `label ${l}`, "this label")}: the page found it on the signed allow list, your wallet did not. Nothing was sent. Try again in a few minutes; Leave to Ethereum still works.`,
 }
 
 /** An `AspRecordCode`'s sentence with what the page knows of the record and the label; without facts, as `messageOf`. */
@@ -327,6 +331,7 @@ const MESSAGES: Record<UiCode, string> = {
 	ASP_RECORD_MISSING: ASP_RECORD_SENTENCES.ASP_RECORD_MISSING({}),
 	ASP_LABEL_BEHIND: ASP_RECORD_SENTENCES.ASP_LABEL_BEHIND({}),
 	ASP_LABEL_UNCHECKED: ASP_RECORD_SENTENCES.ASP_LABEL_UNCHECKED({}),
+	WALLET_LABEL_REFUSED: ASP_RECORD_SENTENCES.WALLET_LABEL_REFUSED({}),
 	EXITS_UNAVAILABLE:
 		"Withdrawing to Ethereum, ragequit included, isn't available on this page, and nothing was sent. Your funds stay in your Aztec wallet, and this page can't move them back to Ethereum.",
 	REQUESTS_UNPAYABLE:
