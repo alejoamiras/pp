@@ -85,7 +85,7 @@ with warm package and toolchain caches.
 | Policy fixtures | `bun run --cwd packages/tee-policy fixtures:check` (also part of the package's `test`) | 2 s |
 | Integration (local network) | `bun run --cwd packages/bridge-core test:integration` | 10 min |
 | Hub network suite | `bun run --cwd packages/bridge-core test:hub` | 2.5 min |
-| Sandbox smoke | `bun run --cwd packages/bridge-core sandbox:smoke` | 7.5 min |
+| Sandbox smoke (a timed one-shot of what CI's sandbox integration job checks) | `bun run --cwd packages/bridge-core sandbox:smoke` | 7.5 min |
 | Labelled token, two devices | `bun run --cwd packages/labelled-token test:net` | 6.5 min |
 | Labelled token proving bench | `bun run --cwd packages/labelled-token bench:prove` (real prover; run it alone on the host) | 5 min |
 | ASP bot tick bench (a fake node with latency; `--steady=0` skips the 2^18 history) | `bun run --cwd packages/asp-bot bench:tick` | 22 min |
@@ -143,7 +143,8 @@ and logs as an artifact for three days. The L1 fuzz and invariant suites are
 against the keyless public endpoint committed in that file; testnet's fork, send-faults and pool1
 rehearsals are its `rehearse fork`, `rehearse send-faults` and `rehearse pool1`, and its stack
 rehearsal is `rehearse stack canary-failures` on one stack, whose steps `src/rehearse/steps.ts` and
-`src/rehearse/operator-steps.ts` list, and its pause rehearsal is `rehearse pause`; the real-wallet tier is e2e-kit's `test:real-wallet`; the
+`src/rehearse/operator-steps.ts` list, its pause rehearsal is `rehearse pause`, and its tee rehearsal is
+`rehearse tee`; the real-wallet tier is e2e-kit's `test:real-wallet`; the
 labelled token's network suite is its `test:net`. Every `*.property.test.ts` file runs there at ten
 times its pull-request runs, under a drawn `FC_SEED` that its suite prints before it starts and again
 when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no suite runs at that scale.

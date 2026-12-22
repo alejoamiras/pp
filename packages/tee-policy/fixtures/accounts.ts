@@ -4,7 +4,7 @@ import type { GrumpkinScalar } from "@aztec-labs/foundation/curves/grumpkin"
 import { deriveMasterNullifierHidingSecretKey } from "@aztec-labs/stdlib/keys"
 
 /** How many accounts a recording run may use. */
-export const FIXTURE_ACCOUNTS = 8
+export const FIXTURE_ACCOUNTS = 10
 
 /**
  * The secret key of fixture account `i`, derived from a public seed, so a recording holds only keys anyone can
