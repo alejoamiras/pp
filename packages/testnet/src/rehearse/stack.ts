@@ -65,7 +65,16 @@ export const AMOUNTS = { debit: 100n, note: 100n, bridge: 10n, shield: 2n }
 const BOT_READY_MS = 15 * 60_000
 
 /** The enclave the canary signed with, what its settles paid the owner, and each settle's replay revert. */
-export type CanarySummary = { signer: string; settled: number; balanceDelta: string; replays: string[] }
+/** The canary's signer and settles, and its report's timings: each step's and wait's, and each send's proving, inclusion and checkpoint. */
+export type CanarySummary = {
+	signer: string
+	settled: number
+	balanceDelta: string
+	replays: string[]
+	steps: Record<string, number>
+	waits: Record<string, number>
+	sends: Record<string, unknown>[]
+}
 
 type RoleGas = Partial<Record<FundedRole, bigint>>
 
@@ -385,6 +394,9 @@ async function canary(s: Scratch, post: Event, signer: StandIn): Promise<CanaryS
 		settled: settles.length,
 		balanceDelta: String(run.report.balanceDelta),
 		replays: settles.map((t) => String(t.replay)),
+		steps: (run.report.steps ?? {}) as Record<string, number>,
+		waits: (run.report.waits ?? {}) as Record<string, number>,
+		sends: (run.report.sends ?? []) as Record<string, unknown>[],
 	}
 	s.log(`[stack] canary settled ${summary.settled} burns co-signed by ${signer.address}; the owner gained ${summary.balanceDelta}`)
 	return summary
