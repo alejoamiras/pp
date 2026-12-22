@@ -1,5 +1,5 @@
 /**
- * `bun run nightly`: suites too slow for a pull request's required checks. `.github/workflows/nightly.yml`
+ * `bun run nightly`: suites too slow for `main`'s required checks. `.github/workflows/nightly.yml`
  * runs this file from the ref it tests, main unless a dispatch names another or a pull request into the
  * integration branch brings its head, as the `JOBS` and `ADVISORY_JOBS` that file plans, so a branch's new deep suite runs in a
  * dispatch of that branch before it lands. A pull request runs only the suites its changes reach. Every suite must pass at
@@ -555,9 +555,9 @@ export interface Job {
 }
 
 /**
- * The jobs whose legs the `nightly` check counts, run at once, split by measured duration so that each ends in about
- * 16 minutes. No branch protection requires `nightly` today; the owner decides that. Every suite is in exactly one
- * job of `JOBS` or `ADVISORY_JOBS`.
+ * The jobs whose legs `nightly-status` counts on a pull request into oxide, which a merge there requires, and
+ * `nightly` on a schedule or a dispatch, run at once, split by measured duration so that each ends in about 16
+ * minutes. Every suite is in exactly one job of `JOBS` or `ADVISORY_JOBS`, and no job takes a check's name.
  */
 export const JOBS: Job[] = [
 	// The seven cases at once; stalled and nonce-gap each wait out the CLI's 10-minute stall budget.
@@ -599,15 +599,15 @@ export const JOBS: Job[] = [
 	},
 ]
 
-/** A job `nightly` does not wait for, and the one line that names the real clock it waits on. */
+/** A job neither `nightly-status` nor `nightly` waits for, and the one line that names the real clock it waits on. */
 export interface AdvisoryJob extends Job {
 	reason: string
 }
 
 /**
- * The jobs whose legs `nightly advisory` counts, not `nightly`: advisory because each waits on a real clock past
- * 20 minutes, never because it was red. Whoever merges next into oxide reads the last `nightly advisory` first; on a
- * schedule or a dispatch a red one fails the run as any other. `nightly.test.ts` pins these three.
+ * The jobs whose legs `nightly advisory` counts, a check nothing requires: advisory because each waits on a real
+ * clock past 20 minutes, never because it was red. Whoever merges next into oxide reads the last `nightly advisory`
+ * first; on a schedule or a dispatch a red one fails the run as any other. `nightly.test.ts` pins these three.
  */
 export const ADVISORY_JOBS: AdvisoryJob[] = [
 	{

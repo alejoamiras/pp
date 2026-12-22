@@ -341,7 +341,7 @@ test("the stack rehearsal's parts each run on a stack of their own, and the cana
 })
 
 test("the pause rehearsal runs as two parts that hold each case once, each counting the cases of its `rehearsed` line", () => {
-	// The advisory part waits out the 30-minute finality budget and nothing else; every other case stays in `nightly`.
+	// The advisory part waits out the 30-minute finality budget and nothing else; every other case stays in a blocking job.
 	expect(PAUSE_SHARDS["pause-finality"]).toEqual(["finality-timeout"])
 	const shards = Object.entries(PAUSE_SHARDS)
 	expect(shards.flatMap(([, cases]) => cases).toSorted()).toEqual([...PAUSE_CASES].toSorted())

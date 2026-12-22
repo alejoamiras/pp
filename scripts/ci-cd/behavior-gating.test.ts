@@ -8,7 +8,7 @@
 import { describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join, normalize, relative } from "node:path"
-import { SUITES, TOOLS } from "../nightly"
+import { ADVISORY_JOBS, JOBS, SUITES, TOOLS } from "../nightly"
 import { RUNTIME_LOADS, runtimeLoads } from "./enclave-closure"
 import { forgeTests, testCommand } from "./forge-tests"
 import { SKIPS_RUN_IN } from "../../packages/bridge-core/scripts/check-cases"
@@ -1027,6 +1027,24 @@ describe("CI aggregator check names", () => {
 		}
 	})
 
+	// The nightly's gates are not in AGGREGATOR_CHECKS: they count their legs through the API, not `needs`. A job's
+	// check is named by its `name` alone only without a matrix or a called workflow. No gate on main or oxide before
+	// this one reports `nightly-status`, and each leg's check carries a suffix, so no leg can take a check's name.
+	test("the nightly's gates report `nightly-status` on a pull request alone, and no leg takes a check's name", () => {
+		const jobs = workflow("nightly.yml").jobs
+		const gates = ["status", "advisory-status"].map((gate) => [jobs[gate].name, jobs[gate].strategy, jobs[gate].uses])
+		expect(gates).toEqual([
+			["${{ github.event_name == 'pull_request' && 'nightly-status' || 'nightly' }}", undefined, undefined],
+			["nightly advisory", undefined, undefined],
+		])
+		expect([jobs.suites.name, jobs.advisory.name]).toEqual(["${{ matrix.name }} (nightly)", "${{ matrix.name }} (advisory)"])
+		const checks = [jobs.changes.name, jobs.plan.name, "nightly-status", "nightly", jobs["advisory-status"].name]
+		expect([...JOBS, ...ADVISORY_JOBS].map((j) => j.name).filter((n) => checks.includes(n))).toEqual([])
+		// The gate script refuses the same names in a tested ref's plan.
+		const names = /IN\(([^)]*)\)\) then error\("a leg is named as a check/.exec(jobs.status.steps[0].run)?.[1]
+		expect(names).toBe(checks.map((c) => JSON.stringify(c)).join(", "))
+	})
+
 	test("the protection runbook renames onto exactly these names", async () => {
 		const { RENAMES } = await import("./required-checks")
 		for (const target of Object.values(RENAMES)) {
@@ -1787,7 +1805,7 @@ test("the nightly takes suite names as data and uploads only reports and logs, o
 test("the nightly runs the tested ref's plan at one commit, sets up each tool only on request, and reports every job", () => {
 	const jobs = workflow("nightly.yml").jobs as Record<string, NightlyJob>
 	const { plan, suites, advisory, status } = jobs as Record<string, NightlyJob>
-	// A plan that predates the advisory jobs prints `matrix` alone, every job, which `nightly` then counts.
+	// A plan that predates the advisory jobs prints `matrix` alone, every job, which `status` then counts.
 	expect(plan?.outputs).toEqual({
 		sha: "${{ steps.tested.outputs.sha }}",
 		matrix: "${{ steps.plan.outputs.matrix }}",
@@ -1797,7 +1815,7 @@ test("the nightly runs the tested ref's plan at one commit, sets up each tool on
 	})
 	expect(suites?.needs).toBe("plan")
 	expect(suites?.strategy).toEqual({ "fail-fast": false, matrix: "${{ fromJSON(needs.plan.outputs.required) }}" })
-	// A second matrix, which `nightly` does not wait for; its legs' names keep them apart from the required ones.
+	// A second matrix, which `status` does not wait for; its legs' names keep them apart from the required ones.
 	expect([advisory?.needs, (advisory as { name?: string }).name]).toEqual(["plan", "${{ matrix.name }} (advisory)"])
 	expect(advisory?.strategy).toEqual({ "fail-fast": false, matrix: "${{ fromJSON(needs.plan.outputs.advisory) }}" })
 	// Nothing turns an advisory leg's failure green.
@@ -1941,21 +1959,28 @@ test("the nightly gates pass only when every planned leg passed, and only on a p
 		const schedule = { EVENT: "schedule", CHANGES: "skipped", RUN: "" }
 		const dispatch = { EVENT: "workflow_dispatch", CHANGES: "skipped", RUN: "" }
 		const cases: [string, string, Record<string, string>, string[], "passes" | "fails"][] = [
-			// `nightly`
+			// `status`
 			[
 				"every leg passed",
 				"status",
 				{ REQUIRED: m("a", "b"), ADVISORY: m("x") },
-				["success a", "success b", "failure x (advisory)"],
+				["success a (nightly)", "success b (nightly)", "failure x (advisory)"],
 				"passes",
 			],
-			["a leg cancelled before a runner took it", "status", { REQUIRED: m("a", "b") }, ["success a", "cancelled b"], "fails"],
+			[
+				"a leg cancelled before a runner took it",
+				"status",
+				{ REQUIRED: m("a", "b") },
+				["success a (nightly)", "cancelled b (nightly)"],
+				"fails",
+			],
+			["a leg's bare name is not the leg's", "status", { REQUIRED: m("a") }, ["success a"], "fails"],
 			["an advisory leg's success is not the leg's", "status", { REQUIRED: m("a") }, ["success a (advisory)"], "fails"],
 			[
 				"a duplicate success beside a failed leg",
 				"status",
 				{ REQUIRED: m("a", "b") },
-				["success a", "success a", "failure b"],
+				["success a (nightly)", "success a (nightly)", "failure b (nightly)"],
 				"fails",
 			],
 			["a failed plan", "status", { PLAN: "failure", REQUIRED: "", ADVISORY: "" }, [], "fails"],
@@ -1982,18 +2007,30 @@ test("the nightly gates pass only when every planned leg passed, and only on a p
 				"a plan from before the advisory jobs, every leg in it",
 				"status",
 				{ ...dispatch, REQUIRED: m("a", "long-idle"), SPLIT: "false" },
-				["success a", "success long-idle"],
+				["success a (nightly)", "success long-idle (nightly)"],
 				"passes",
 			],
-			["a failed leg the plan does not name", "status", { REQUIRED: m("a"), LEGS: "failure" }, ["success a", "failure a"], "fails"],
-			["a split plan short of its matrix", "status", { REQUIRED: m("a"), ALL: m("a", "x") }, ["success a"], "fails"],
-			["one leg in both lists", "status", { REQUIRED: m("a"), ADVISORY: m("a") }, ["success a", "success a (advisory)"], "fails"],
+			[
+				"a failed leg the plan does not name",
+				"status",
+				{ REQUIRED: m("a"), LEGS: "failure" },
+				["success a (nightly)", "failure a (nightly)"],
+				"fails",
+			],
+			["a split plan short of its matrix", "status", { REQUIRED: m("a"), ALL: m("a", "x") }, ["success a (nightly)"], "fails"],
+			[
+				"one leg in both lists",
+				"status",
+				{ REQUIRED: m("a"), ADVISORY: m("a") },
+				["success a (nightly)", "success a (advisory)"],
+				"fails",
+			],
 			// `nightly advisory`
 			[
 				"every advisory leg passed",
 				"advisory-status",
 				{ ADVISORY: m("x", "y") },
-				["success x (advisory)", "success y (advisory)", "failure a"],
+				["success x (advisory)", "success y (advisory)", "failure a (nightly)"],
 				"passes",
 			],
 			[
@@ -2004,10 +2041,10 @@ test("the nightly gates pass only when every planned leg passed, and only on a p
 				"fails",
 			],
 			[
-				"a leg of `nightly` of the same name is not the advisory leg",
+				"a blocking leg of the same name is not the advisory leg",
 				"advisory-status",
 				{ ADVISORY: m("x") },
-				["success x"],
+				["success x (nightly)"],
 				"fails",
 			],
 			[
@@ -2036,7 +2073,7 @@ test("the nightly gates pass only when every planned leg passed, and only on a p
 			["a schedule with no advisory leg", "advisory-status", { ...schedule, REQUIRED: m("a"), LEGS: "skipped" }, [], "fails"],
 			["a full hand run with no advisory leg", "advisory-status", { ...dispatch, REQUIRED: m("a"), LEGS: "skipped" }, [], "fails"],
 			[
-				"a hand run naming only a suite of `nightly`",
+				"a hand run naming only a blocking suite",
 				"advisory-status",
 				{ ...dispatch, NAMED: "a", REQUIRED: m("a"), LEGS: "skipped" },
 				[],
@@ -2078,14 +2115,15 @@ test("the nightly gates pass only when every planned leg passed, and only on a p
 				{ REQUIRED: m("a"), ADVISORY: m("x"), ALL: JSON.stringify({ ...JSON.parse(m("a", "x")), suite: ["sepolia-fork"] }) },
 			],
 			["a leg named as this workflow's check", { REQUIRED: m("a", "nightly"), ADVISORY: m("x") }],
+			["a leg named as the pull request's check", { REQUIRED: m("a", "nightly-status"), ADVISORY: m("x") }],
 			["two legs of one name", { REQUIRED: m("a", "a"), ADVISORY: m("x") }],
 			["an advisory name that is not plain", { REQUIRED: m("a"), ADVISORY: m("x", "[y](z)") }],
 		]
 		for (const [what, vars] of refused) {
-			const r = gate("status", vars, ["success a", "success nightly"])
+			const r = gate("status", vars, ["success a (nightly)", "success nightly (nightly)", "success nightly-status (nightly)"])
 			expect([r.code === 0, r.summary], what).toEqual([false, ""])
 		}
-		expect(gate("status", { REQUIRED: m("a"), ADVISORY: m("x", "y") }, ["success a"]).summary).toBe(
+		expect(gate("status", { REQUIRED: m("a"), ADVISORY: m("x", "y") }, ["success a (nightly)"]).summary).toBe(
 			'This check does not wait for these legs: read each in its job of this run, and all of them in the "nightly advisory" check.\n- x (advisory)\n- y (advisory)\n',
 		)
 	} finally {
