@@ -41,6 +41,7 @@ afterEach(() => {
 
 const step = () => within(screen.getByTestId("register-step"))
 const registerButton = () => step().getByRole<HTMLButtonElement>("button", { name: "Register" })
+const UNDER_WAY = "A registration is under way; your Ethereum wallet asks before each transaction."
 
 /** The fixture session with its owner's ETH read through `read`, at `after` or else at block 5. */
 const withBalance =
@@ -259,7 +260,7 @@ describe("the pool registration step", () => {
 		await user.click(screen.getByRole("button", { name: "Exits" }))
 		await user.click(screen.getByRole("button", { name: "Balances" }))
 		await waitFor(() => expect(registerButton().disabled).toBe(true))
-		expect(step().getByText("Your Ethereum wallet has the registration.")).toBeTruthy()
+		expect(step().getByText(UNDER_WAY)).toBeTruthy()
 	})
 
 	test("reads the keystore again after a sign-out, never the answer from before it", async () => {
@@ -295,7 +296,7 @@ describe("the pool registration step", () => {
 		await clickSignIn(user)
 		await screen.findByTestId("register-step")
 		expect(registerButton().disabled).toBe(true)
-		expect(step().getByText("Your Ethereum wallet has the registration.")).toBeTruthy()
+		expect(step().getByText(UNDER_WAY)).toBeTruthy()
 	})
 
 	test("keeps each account's keys apart", async () => {
@@ -1158,6 +1159,17 @@ describe("the pool registration step", () => {
 		expect(screen.queryByText("Notes by label")).toBeNull()
 	})
 
+	// Fails if the step says the wallet has the registration while the run still reads, before any wallet is asked.
+	test("a run whose first read is out says it is under way, and no wallet is asked yet", async () => {
+		const { user, script, net } = scriptedReads()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		script.push(never)
+		await user.click(registerButton())
+		await step().findByText(UNDER_WAY)
+		expect([registerButton().disabled, net.asked]).toEqual([true, 0])
+	})
+
 	// Fails if a run clicked offline waits for the network: the page then says the wallet has the registration while
 	// nothing asked it, and the network's return opens the wallet with no click.
 	test("a run clicked offline stops at its first read, and the network's return opens no wallet", async () => {
@@ -1169,7 +1181,9 @@ describe("the pool registration step", () => {
 		await user.click(registerButton())
 		const stop = await screen.findByTestId("register-failed")
 		expect([stop.dataset.code, stop.textContent]).toEqual(["RPC_FAILED", messageOf("RPC_FAILED")])
-		expect(step().queryByText("Your Ethereum wallet has the registration.")).toBeNull()
+		expect(step().queryByText(UNDER_WAY)).toBeNull()
+		await step().findByText("You are offline. The page reads your registration again once you are back online.")
+		expect(registerButton().disabled).toBe(true)
 		act(() => onlineManager.setOnline(true))
 		await waitFor(() => expect(registerButton().disabled).toBe(false))
 		await settled()

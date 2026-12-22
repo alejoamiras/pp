@@ -53,6 +53,9 @@ const READ_FIRST = "Check again first: the last read of your registration failed
 /** Why Register waits after a run stopped, until a read of the step started after it lands. */
 const REREADING = "Reading your registration again first."
 
+/** `REREADING` while that read waits for the browser to be online. */
+const REREAD_OFFLINE = "You are offline. The page reads your registration again once you are back online."
+
 const UNCONFIRMED: ReadonlySet<UiCode> = new Set([
 	"UNCERTAIN",
 	"TX_UNCONFIRMED",
@@ -143,7 +146,7 @@ function useEthBalance(session: Session, after: bigint | undefined): { wei: bigi
 function useRegisterBlock(session: Session, busy: boolean, eth: bigint | undefined): string | undefined {
 	const { source, live } = useApp()
 	const { account, chainId } = useLive(live)
-	if (busy) return "Your Ethereum wallet has the registration."
+	if (busy) return "A registration is under way; your Ethereum wallet asks before each transaction."
 	if (account === null || !isAddressEqual(account, session.owner)) return messageOf("REGISTER_FROM_OWNER")
 	if (chainId !== source.deployment.chainId) return messageOf("CHAIN_MISMATCH")
 	if (eth === 0n) return messageOf("REGISTER_NO_ETH")
@@ -378,12 +381,14 @@ function RegisterStep({
 	next,
 	read,
 	readFailed,
+	paused,
 	onCheck,
 }: {
 	session: Session
 	next: RegistrationCall["function"]
 	read: number
 	readFailed: UiCode | null
+	paused: boolean
 	onCheck(): void
 }) {
 	const { register, busy, failed, rereading } = useRegisterRun(session, read)
@@ -393,7 +398,9 @@ function RegisterStep({
 	// After a refusal for no ETH, only a read from its block on speaks for the balance; an older one may predate it.
 	const eth = useEthBalance(session, refusedAt)
 	// No send rests on a step that a later read failed, or has yet, to confirm.
-	const block = useRegisterBlock(session, busy, eth.wei) ?? (readFailed ? READ_FIRST : rereading ? REREADING : undefined)
+	const block =
+		useRegisterBlock(session, busy, eth.wei) ??
+		(readFailed ? READ_FIRST : rereading ? (paused ? REREAD_OFFLINE : REREADING) : undefined)
 	const unconfirmed = readFailed !== null || rereading
 	const answered = { eth: refusedAt !== undefined && eth.read, step: !rereading }
 	const { quiet, shown, later, checks } = stopView(failed, busy, answered, readFailed)
@@ -463,7 +470,16 @@ export function RegistrationGate({ session, children }: { session: Session; chil
 	const readFailed = error !== null && (failed ?? Number.POSITIVE_INFINITY) > answer.seq ? error : null
 	if (answer.status === "refused") return <Unread session={session} code={answer.code} refused again={readFailed} onCheck={check} />
 	if (answer.status === "registered") return children
-	return <RegisterStep session={session} next={answer.call.function} read={answer.seq} readFailed={readFailed} onCheck={check} />
+	return (
+		<RegisterStep
+			session={session}
+			next={answer.call.function}
+			read={answer.seq}
+			readFailed={readFailed}
+			paused={step.fetchStatus === "paused"}
+			onCheck={check}
+		/>
+	)
 }
 
 /**
