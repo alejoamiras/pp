@@ -114,7 +114,7 @@ describe("fixtures:check", () => {
 		).toEqual([false, false, false, false, false])
 	})
 
-	it("holds each committed settle to the exits of the validity recording it settles", async () => {
+	it("holds each committed settle to the S1 of the validity recording it settles", async () => {
 		const all = await committed()
 		expect(await settledProblems(all, RECORDINGS)).toEqual([])
 		const elsewhere = RECORDINGS.map((s) => (s.name === "s2-ragequit" ? { ...s, settles: "s1-exit-private" } : s))
