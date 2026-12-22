@@ -39,7 +39,7 @@ function l1Of(mined: Set<Hex>): GuardianL1 {
 		getChainId: async () => sepolia.id,
 		estimateFeesPerGas: async () => ({ maxFeePerGas: 100n, maxPriorityFeePerGas: 10n }),
 		estimateGas: async () => 30_000n,
-		getTransactionCount: async (q: { blockHash?: Hex }) => (q.blockHash ? 6 : 5),
+		getTransactionCount: async () => 5,
 		readContract: async (q: { blockHash?: Hex }) => q.blockHash !== undefined,
 		getTransactionReceipt: async ({ hash }: { hash: Hex }) => {
 			if (!mined.has(hash)) throw new Error(`Transaction receipt with hash "${hash}" could not be found.`)

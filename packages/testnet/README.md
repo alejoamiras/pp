@@ -105,7 +105,7 @@ confirmed balance (which does not count its other pending sends); each refusal n
 ceiling to rerun with, the one that signs at the market's price, and, under a base fee past the max fee, the least that
 lands while it holds. A pause that could still land goes out, though the base fee is past the ceiling. Each pause
 send carries 16 fresh bytes after its argument, so a receipt found by its hash is that send's own, and `pause` is done
-only once the guardian's count at the finalized block's hash has passed the pause's nonce.
+only once a finalized block's history holds the pause's block, with entries paused there and at a newer head.
 `open` signs at exactly the operational fees. Each keyed run logs every send's hash and
 nonce to `send-path.jsonl` in its run directory before its bytes leave, and each answer after; `seed`
 names that file when it fails after it may have sent. `pause`

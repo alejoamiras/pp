@@ -437,12 +437,8 @@ function chainOf(init: Partial<Chain> = {}): {
 		getChainId: async () => CHAIN,
 		estimateFeesPerGas: async () => ({ maxFeePerGas: 100n, maxPriorityFeePerGas: 10n }),
 		estimateGas: async () => 30_000n,
-		getTransactionCount: async (q: { blockTag?: string; blockHash?: Hex; requireCanonical?: boolean }) => {
+		getTransactionCount: async (q: { blockTag?: string }) => {
 			c.tick?.()
-			if (q.blockHash) {
-				if (!q.requireCanonical) throw new Error("a count by hash must require the canonical chain")
-				return c.countAtHash ?? c.latest
-			}
 			return q.blockTag === "pending" ? c.pending : c.latest
 		},
 		getTransactionReceipt: async ({ hash }: { hash: Hex }) => {

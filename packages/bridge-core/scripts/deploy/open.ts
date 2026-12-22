@@ -19,8 +19,11 @@ import {
 	getContractAddress,
 	type Hash,
 	type Hex,
+	hexToBigInt,
 	keccak256,
+	numberToHex,
 	type PublicClient,
+	size,
 	type TransactionReceipt,
 	type WalletClient,
 } from "viem"
@@ -290,7 +293,10 @@ export type GuardianWallet = Pick<WalletClient, "prepareTransactionRequest" | "s
 }
 
 export type GuardianL1 = OpenL1 &
-	Pick<PublicClient, "waitForTransactionReceipt" | "getTransactionReceipt" | "getTransactionCount" | "estimateFeesPerGas" | "estimateGas">
+	Pick<
+		PublicClient,
+		"waitForTransactionReceipt" | "getTransactionReceipt" | "getTransactionCount" | "estimateFeesPerGas" | "estimateGas" | "call"
+	>
 
 /**
  * Called with the signed transaction's hash and nonce before it is broadcast, so a lost response still names it,
@@ -545,7 +551,7 @@ function conflictWords(e: unknown): string | undefined {
 	return undefined
 }
 
-type Sent = { hash: Hash; nonce: number; from: Address; taken?: true }
+type Sent = { hash: Hash; nonce: number; taken?: true }
 
 /** `e`'s class name when it is a plain identifier, else "Error": never text an endpoint could have put there. */
 function nameOf(e: unknown): string {
@@ -597,7 +603,7 @@ async function sendPause(
 	})
 	const { serialized: _, ...fields } = signed
 	o.onSigned?.(fields)
-	const sent = { hash: signed.hash, nonce: signed.nonce, from: address }
+	const sent = { hash: signed.hash, nonce: signed.nonce }
 	try {
 		await guardian.sendRawTransaction({ serializedTransaction: signed.serialized })
 		return sent
@@ -677,11 +683,35 @@ async function awaitPause(
 }
 
 /**
- * "reopened" when entries are open at the pause's own block, or, once that block is canonical under a
- * finalized header, at that header's hash or a fresh head's, as an open queued behind a nonce gap the
- * pause filled leaves them; else "paused".
- * @throws PauseError `PAUSE_UNCONFIRMED` when the guardian's count at that header's hash has not passed the pause's
- *   nonce: the receipt came from a block the finalized chain does not hold.
+ * Init code whose creation result is one word, 1 when BLOCKHASH(`n`) is `hash`, else 0: run at a header's hash, it
+ * asks whether that header's history holds `hash` at height `n`. It returns the word, never the hash, since a
+ * creation result opening with 0xef is refused.
+ */
+const holdsCode = (n: bigint, hash: Hash): Hex => concat(["0x7f", hash, "0x67", numberToHex(n, { size: 8 }), "0x401460005260206000f3"])
+
+/**
+ * Whether `finalized`'s history holds the receipt's block; at the header's own height, where BLOCKHASH answers 0, by
+ * comparing hashes. BLOCKHASH reaches 256 blocks below the header, 51 minutes at 12 s: more than the default receipt
+ * and finality waits (10 and 30 minutes) put between the pause's block and the header. Beyond it the answer is 0,
+ * which reads as reorged out: a failure, never a pause.
+ */
+async function inFinalized(l1: GuardianL1, finalized: Head, receipt: TransactionReceipt): Promise<boolean> {
+	if (receipt.blockNumber === finalized.number) return receipt.blockHash === finalized.hash
+	const { data } = await l1.call({
+		data: holdsCode(receipt.blockNumber, receipt.blockHash),
+		blockHash: finalized.hash,
+		requireCanonical: true,
+	})
+	const word = data !== undefined && size(data) === 32 ? hexToBigInt(data) : undefined
+	if (word !== 0n && word !== 1n) throw new Error("the ancestry check answered neither 0 nor 1")
+	return word === 1n
+}
+
+/**
+ * "reopened" when entries are open at the pause's own block, or, once a finalized header's history holds that
+ * block, at that header's hash or a fresh head's, as an open queued behind a nonce gap the pause filled leaves
+ * them; else "paused".
+ * @throws PauseError `PAUSE_UNCONFIRMED` when the finalized header's history does not hold the pause's block.
  */
 async function confirmFinal(
 	l1: GuardianL1,
@@ -706,22 +736,13 @@ async function confirmFinal(
 		await sleep(timing.pollingIntervalMs)
 		finalized = await l1.getBlock({ blockTag: "finalized" })
 	}
-	if ((await l1.getBlock({ blockNumber: receipt.blockNumber })).hash !== receipt.blockHash)
+	if (!(await inFinalized(l1, finalized, receipt)))
 		throw new PauseError(
 			"PAUSE_UNCONFIRMED",
 			sent.nonce,
-			`the pause's block ${receipt.blockNumber} was reorged out`,
+			`the pause's block ${receipt.blockNumber} is not in finalized block ${finalized.number}'s history`,
 			sent.hash,
 			"mined; its block was reorged out",
-		)
-	const spent = await l1.getTransactionCount({ address: sent.from, blockHash: finalized.hash, requireCanonical: true })
-	if (spent <= sent.nonce)
-		throw new PauseError(
-			"PAUSE_UNCONFIRMED",
-			sent.nonce,
-			`the guardian's count at finalized block ${finalized.number} is ${spent}, not past nonce ${sent.nonce}`,
-			sent.hash,
-			"final; its nonce unspent at the finalized header",
 		)
 	if (!(await pausedAt(l1, factory, finalized.hash))) return "reopened"
 	const head = await headAtLeast(
@@ -808,10 +829,9 @@ async function confirmed(
  * again at a fresh nonce, at most {@link PAUSE_SENDS} sends in all, when another transaction takes its
  * nonce or entries are open again once its pause is final. Each send's bytes are its own (see
  * {@link PAUSE_SALT_BYTES}), so a receipt found by its hash is that send's. Done only when its receipt succeeded,
- * the receipt's block is canonical under a finalized header at whose hash the guardian's count has passed its nonce
- * and entries are paused, and a fresh head after that still has them paused. Needs only L1; never runs
- * {@link checkBeforeOpen}. No automatic fee replacement: the owner's manual branches are `o.nonce`
- * and `o.replace`, which must name the guardian's transaction at `o.nonce`.
+ * a finalized header's history holds the receipt's block, and entries are paused at that header and at a fresh head
+ * after it. Needs only L1; never runs {@link checkBeforeOpen}. No automatic fee replacement: the owner's manual
+ * branches are `o.nonce` and `o.replace`, which must name the guardian's transaction at `o.nonce`.
  * @returns `wasPaused` is the read before sending, which an open still pending then does not show.
  * @throws PauseError naming what the owner acts on; `PAUSE_UNCONFIRMED` after the last send names its nonce.
  */
