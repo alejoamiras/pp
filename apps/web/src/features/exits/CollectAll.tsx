@@ -254,7 +254,7 @@ function CollectAllDialog(p: {
 	onClose(): void
 	onRemaining(views: readonly ExitView[]): void
 }) {
-	const { source, live, collecting, refresh, addPayee } = useApp()
+	const { source, live, collecting, refreshAfterTx, addPayee } = useApp()
 	const [phase, setPhase] = useState<Phase>({ kind: "review" })
 	const start = async (from: CollectFrom) => {
 		// Kept listed when the person switches accounts to collect from another, as a failure may ask.
@@ -262,7 +262,7 @@ function CollectAllDialog(p: {
 		setPhase({ kind: "sending", from })
 		// Committed before it returns, so the dialog says what is sent before the wallet is asked to sign it.
 		const onPlan = (plan: readonly SettlePlan[]) => flushSync(() => setPhase((ph) => (ph.kind === "sending" ? { ...ph, plan } : ph)))
-		const end = await runCollectAll({ source, live, collecting, refresh }, p.views, from, onPlan)
+		const end = await runCollectAll({ source, live, collecting, refresh: refreshAfterTx }, p.views, from, onPlan)
 		setPhase({ kind: "ended", from, ...end })
 	}
 	return (

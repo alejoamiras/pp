@@ -4,9 +4,8 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 import { AspRecordRefused } from "../../data/adapters/screened-record"
-import { AllowListError, pageMessageOf, ProviderError } from "../../data/errors"
+import { pageMessageOf, ProviderError } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
-import { listFailureView } from "../../data/labels"
 import { STAGE_COPY } from "../../data/pending"
 import type { IntentHooks, Sent } from "../../data/ports"
 import type { DataSource } from "../../data/source"
@@ -113,16 +112,6 @@ function heldNotes() {
 	const patch = (s: DataSource): DataSource => ({
 		...s,
 		aztec: { ...s.aztec, notesByLabel: (...a) => h.through(() => s.aztec.notesByLabel(...a)) },
-	})
-	return Object.assign(h, { patch })
-}
-
-/** Holds the allow-list record reads made while held. */
-function heldRecord() {
-	const h = holder()
-	const patch = (s: DataSource): DataSource => ({
-		...s,
-		allowList: { ...s.allowList, current: () => h.through(() => s.allowList.current()) },
 	})
 	return Object.assign(h, { patch })
 }
@@ -419,11 +408,10 @@ describe("the Send dialog", () => {
 		},
 	)
 
-	// `last`: the read after the click held longest, so each row proves that read alone keeps the plan away.
 	test.each([
-		["the wallet declines the second transaction", "decline", "Transaction 2: The wallet declined; nothing was sent.", "record"],
-		["the user stops it before it is submitted", "stop", "You stopped it before it was submitted.", "notes"],
-	] as const)("after %s, says what went out and offers the rest, filled in and planned again", async (_, how, why, last) => {
+		["the wallet declines the second transaction", "decline", "Transaction 2: The wallet declined; nothing was sent."],
+		["the user stops it before it is submitted", "stop", "You stopped it before it was submitted."],
+	] as const)("after %s, says what went out and offers the rest, filled in and planned again", async (_, how, why) => {
 		const stop = how === "stop"
 		let release = () => {}
 		const held = new Promise<void>((r) => (release = r))
@@ -437,8 +425,7 @@ describe("the Send dialog", () => {
 			throw new ProviderError(4001, "User rejected the request.")
 		})
 		const notes = heldNotes()
-		const record = heldRecord()
-		const app = renderApp({ store: twoTxs(), patch: (s) => b.patch(notes.patch(record.patch(s))) })
+		const app = renderApp({ store: twoTxs(), patch: (s) => b.patch(notes.patch(s)) })
 		const dialog = await openSend(app)
 		await fill(app, dialog, "95")
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
@@ -458,25 +445,24 @@ describe("the Send dialog", () => {
 		within(dialog.getByTestId("loading")).getByText(OFFLINE)
 		expect(dialog.queryByTestId("send-preview"), "offline, nothing is read again, so nothing is planned").toBeNull()
 		notes.hold()
-		record.hold()
 		act(() => onlineManager.setOnline(true))
 		await dialog.findByText("Reading your labels again…")
-		const [first, longest] = last === "notes" ? [record, notes] : [notes, record]
-		await waitFor(() => expect(first.busy).toBeGreaterThan(0))
-		await act(async () => first.release())
-		await waitFor(() => expect(first.busy).toBe(0))
+		await waitFor(() => expect(notes.busy).toBeGreaterThan(0))
 		await applied()
 		dialog.getByText("Reading your labels again…")
-		expect(dialog.queryByTestId("send-preview"), `nothing is planned before the ${last} read after the click`).toBeNull()
-		await act(async () => longest.release())
+		expect(dialog.queryByTestId("send-preview"), "nothing is planned before the notes read after the click").toBeNull()
+		await act(async () => notes.release())
 		expect(((await dialog.findByLabelText(/Amount/)) as HTMLInputElement).value).toBe("5")
 		expect((dialog.getByLabelText("Recipient on Aztec") as HTMLInputElement).value).toBe(OTHER)
 		await waitFor(() => within(dialog.getByTestId("send-preview")).getByText("1 approval in your wallet, about 1 min"))
 		expect(app.control.state().sent.aztec, "nothing reached the wallet after the stop").toBe(1)
 	})
 
-	test("leaves out of the rest a label whose check fails after the click, though its earlier state stands on the rows", async () => {
-		let failing = false
+	// Fails if a step's end or the rest reads the posted lists or checks a label again: a check under lists posted meanwhile
+	// downloads them from the bot, which would tell whoever runs it when a step ended. The lists' own poll keeps them, as for
+	// the first send.
+	test("plans the rest under the lists as last read, reading no list and checking no label from the send on", async () => {
+		let reads = 0
 		const b = txs(async (n, send, on) => {
 			if (n === 1) return send(on)
 			on.handoff()
@@ -489,8 +475,12 @@ describe("the Send dialog", () => {
 					...s,
 					allowList: {
 						...s.allowList,
+						current: async () => {
+							reads++
+							return s.allowList.current()
+						},
 						check: async (...a) => {
-							if (failing) throw new AllowListError("LIST_UNAVAILABLE")
+							reads++
 							return s.allowList.check(...a)
 						},
 					},
@@ -498,14 +488,15 @@ describe("the Send dialog", () => {
 		})
 		const dialog = await openSend(app)
 		await fill(app, dialog, "95")
+		await applied()
+		const before = reads
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
 		await ended("partial")
-		failing = true
+		await applied()
+		expect(reads, "a step's end reads no list and checks no label").toBe(before)
 		await app.user.click(dialog.getByRole("button", { name: "Send the remaining 5 USDC" }))
-		const room = within(await dialog.findByTestId("send-room"))
-		const unavailable = `10 USDC: ${listFailureView("LIST_UNAVAILABLE").text}`
-		await waitFor(() => expect(room.getAllByTestId("left-out").map((r) => r.lastElementChild?.textContent)).toContain(unavailable))
-		expect(dialog.queryByTestId("send-preview"), "a check that only failed since the click pays nothing").toBeNull()
+		await waitFor(() => within(dialog.getByTestId("send-preview")).getByText("1 approval in your wallet, about 1 min"))
+		expect(reads, "the rest reads no list and checks no label").toBe(before)
 	})
 })
 
@@ -569,6 +560,56 @@ describe("the Send dialog where the wallet seals each transaction", () => {
 		within(dialog.getByTestId("sent-tx")).getByText(shortHex(b.hashes[0] as string))
 		dialog.getByRole("button", { name: "Send the remaining 15 USDC" })
 		expect(app.control.state().sent.aztec).toBe(1)
+	})
+
+	// Fails if a step refused for leaving its label out keeps that label in the rest's plan until the lists' next poll, or
+	// if the page then checks labels under the lists from before the refusal: the refusal read the lists posted now, and a
+	// check under the earlier ones would download those again from the bot.
+	test("a step refused as left out drops its label from the rest, checking nothing under the earlier lists", async () => {
+		let moved = false
+		let earlier = 0
+		const b = txs(async (n, send, on) => {
+			if (n !== 2) return send(on)
+			moved = true
+			throw new AspRecordRefused("ASP_LABEL_UNLISTED")
+		})
+		const app = renderApp({
+			build: { pin: PIN_POLICY, claimS1: true },
+			store: withLabels([[10], [10], [10]]),
+			patch: (s) =>
+				b.patch({
+					...s,
+					allowList: {
+						...s.allowList,
+						current: async () => {
+							const v = await s.allowList.current()
+							return moved ? { ...v, record: { ...v.record, poolRoot: v.record.poolRoot + 1n } } : v
+						},
+						check: async (view, label) => {
+							const posted = (await s.allowList.current()).record
+							if (!moved || view.record.poolRoot === posted.poolRoot) {
+								if (moved) earlier++
+								return s.allowList.check(view, label)
+							}
+							return label === EXTRA[0] ? { state: "ABSENT" } : s.allowList.check({ ...view, record: posted }, label)
+						},
+					},
+				}),
+		})
+		const dialog = await openSend(app)
+		await fill(app, dialog, "55")
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
+		await ended("partial")
+		expect(b.calls[1]).toEqual([EXTRA[0]])
+		await applied()
+		await app.user.click(dialog.getByRole("button", { name: "Send the remaining 15 USDC" }))
+		const room = within(await dialog.findByTestId("send-room"))
+		await waitFor(() =>
+			expect(room.getAllByTestId("left-out").map((r) => r.lastElementChild?.textContent)).toContainEqual(
+				expect.stringMatching(/^10 USDC: /),
+			),
+		)
+		expect(earlier, "no label is checked under the lists from before the refusal").toBe(0)
 	})
 
 	// Fails if a Stop while the sealed send is prepared leaves the attempt live: the wallet would still be asked to seal it

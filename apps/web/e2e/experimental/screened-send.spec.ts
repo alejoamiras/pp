@@ -1,14 +1,16 @@
 /**
  * A private send on the experimental generation: a `full` wallet whose account it holds for the bridge claims a bridged
  * note with an S1, and the page sends part of it to the file's other account. The page reads the ASP's signed record from
- * the bot under its CSP and CORS, the wallet builds and seals the label's `transfer_private` under that record, the
- * stack's enclave signer signs it through the front, and the page sends the wallet's payload with the S1; the other
- * account's tab then reads the note, which its pinned wallet stores only under that S1. The mined transaction carries
- * the enclave's screened S1, and the kit's wallet refuses the same payload a second time. First, the bot's record with
- * one signature digit changed stops the send with no seal, consent or send in the wallet. No cheaper layer shows these: the
- * bot's real record read by the bundled page, the SDK's iframe transport carrying the screened intent and its answer,
- * the enclave's record checks against a real record, and the recipient's pinned wallet keeping the note. Payer: anvil's
- * dev accounts and the SponsoredFPC. Measured 1.0 min on a local stack (22 Dec 2026), the stack's boot aside.
+ * the bot in the background under its CSP and CORS, never at Send; the send takes the last record read, the wallet builds
+ * and seals the label's `transfer_private` under it, the stack's enclave signer signs it through the front, and the page
+ * sends the wallet's payload with the S1; the other account's tab then reads the note, which its pinned wallet stores
+ * only under that S1. The mined transaction carries the enclave's screened S1, and the kit's wallet refuses the same
+ * payload a second time. First, a record with one signature digit changed, served to the page's background read, stops
+ * the send with no seal, consent or send in the wallet. No cheaper layer shows these: the bot's real record read by the
+ * bundled page, the SDK's iframe transport carrying the screened intent and its answer, the enclave's record checks
+ * against a real record, and the recipient's pinned wallet keeping the note. Payer: anvil's dev accounts and the
+ * SponsoredFPC. Measured 2.4 min on CI's local stack (22 Dec 2026), the stack's boot aside, most of it the two waits for
+ * the page's background read.
  */
 import { TxHash } from "@aztec-labs/aztec.js/tx"
 import { parseSignedAspLists } from "@pp/bridge-core/asp-record"
@@ -42,9 +44,20 @@ test.skip(({ run }) => !run.experimental, "only the experimental generation runs
 
 /**
  * The claim's as the ragequit spec sizes it. `listed` bounds the wait for a record that holds the seeded label, which the
- * pool approved at seeding: the stack's bot signs one about every 300 s of chain time.
+ * pool approved at seeding: the stack's bot signs one about every 300 s of chain time. `feed` bounds the wait for the
+ * page's next background read of the record: it reads every tenth of the stack's 900 s window less the 300 s margin,
+ * 60 s, with 30 s for the read itself and a slow tick.
  */
-const WAIT = { mined: 45_000, claimable: 15_000, claimed: 120_000, active: 60_000, listed: 360_000, sent: 120_000, read: 60_000 }
+const WAIT = {
+	mined: 45_000,
+	claimable: 15_000,
+	claimed: 120_000,
+	active: 60_000,
+	listed: 360_000,
+	sent: 120_000,
+	read: 60_000,
+	feed: 90_000,
+}
 
 const step = stepLog("screened-send-spec")
 
@@ -96,10 +109,23 @@ function withChangedSignature(text: string): string {
 	return JSON.stringify(record)
 }
 
-/** Serves `text` to the page as the bot's latest record, with the bot's own headers, until `unroute`. */
+/**
+ * Serves `text` to the page as the bot's latest record, with the bot's own headers, until the returned unroute, and waits
+ * until the route has answered one of the page's reads with it. Only a read that began under the route reaches its
+ * handler: a read already under way answers with the bot's own record, and the spec's own reads (`recordInPage`) all come
+ * while no route is on. A refused answer does not count, since the page's read discards it. The handler sets the flag
+ * because the browser's copy of a body the page has read can be gone before `Response.text()` asks for it. A send waits
+ * for a read under way, so a Send after this one goes under `text`.
+ */
 async function serveRecord(page: Page, s: Seeded, text: string): Promise<() => Promise<void>> {
 	const url = recordUrl(s)
-	await page.route(url, async (route) => route.fulfill({ response: await route.fetch(), body: text }))
+	let answered = false
+	await page.route(url, async (route) => {
+		const response = await route.fetch()
+		await route.fulfill({ response, body: text })
+		if (response.ok()) answered = true
+	})
+	await expect.poll(() => answered, { message: "the page's read is answered with the served record", timeout: WAIT.feed }).toBe(true)
 	return () => page.unroute(url)
 }
 
@@ -163,6 +189,7 @@ test("sends part of a bridged label to the other account under the ASP's signed 
 	})
 	const claimedOnly = await asked()
 
+	// The page reads the record in the background, never at Send, so the altered record must reach its next read first.
 	// The page checks the signature before the record's age or lists, so this refusal waits on no bot tick. A record behind
 	// the posted list is not served here: once a deposit is active the bot has signed a list that holds it, and an earlier
 	// record soon passes the page's age limit. The page's component tests cover that case.
@@ -185,9 +212,10 @@ test("sends part of a bridged label to the other account under the ASP's signed 
 	}
 	await expect.poll(ready, { timeout: WAIT.listed, intervals: [5_000] }).toBe(true)
 	step("record holds the label, and its root is posted")
-	// The page reads the record again at Send, and the bot may sign a new root in between: the record served is the one
-	// the poll read in the page with the registry's current root. A newer root posted before Send leaves it the prior,
-	// unless that post removes a label: then the page refuses it as unposted and the spec fails, never passes falsely.
+	// The bot may sign a new root before the page's next background read: the record served to that read is the one the
+	// poll read in the page with the registry's current root, and the send takes it. A newer root posted before Send leaves
+	// it the prior, unless that post removes a label: then the page refuses it as unposted and the spec fails, never passes
+	// falsely.
 	const unrouteLive = await serveRecord(page, s, live)
 	await dialog.getByRole("button", { name: "Send", exact: true }).click()
 	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })

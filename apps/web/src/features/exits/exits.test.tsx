@@ -9,7 +9,7 @@ import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import type { ExitPort, ExitView } from "../../data/ports"
 import { shortHex } from "../../ui"
-import { clickSignIn, renderApp, signIn } from "../../test-utils/app"
+import { clickSignIn, invalidations, renderApp, signIn } from "../../test-utils/app"
 import type { CollectFailure } from "../../app/context"
 import type { InFlight } from "../../app/useInFlight"
 import { collectable } from "./collect-batch"
@@ -143,6 +143,24 @@ describe("exits", () => {
 			expect(alert.queryByTitle(L1_TX) !== null).toBe(l1TxHash !== undefined)
 		},
 	)
+
+	// Fails if a collect's end reads the posted lists: a check under lists posted meanwhile downloads them from the bot,
+	// which would tell whoever runs it when the collect ended.
+	test("a collect's end reads the exits again, and leaves the allow list alone", async () => {
+		let settled = false
+		const settle = async () => {
+			settled = true
+			return L2_TX
+		}
+		const tickets = async (d: Parameters<typeof oneReady>[0]) =>
+			oneReady(d).map((v): ExitView => ({ ...v, status: settled ? "settled" : v.status }))
+		const app = renderApp({ patch: (s) => ({ ...s, exits: withViews({ tickets: () => tickets(s.deployment), settle }) }) })
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		const count = invalidations()
+		await confirmCollect(app.user)
+		await waitFor(() => expect(screen.getByTestId("exit-row").dataset.status).toBe("settled"))
+		expect(count().allowList).toBe(0)
+	})
 
 	test("a declined retry keeps every earlier unread collect on the row and says so in the review", async () => {
 		const outcomes = [
@@ -801,6 +819,18 @@ describe("collect all", () => {
 		expect(atWallet.states).toEqual(["already", "refused", "sending"])
 		act(() => mined([{ kind: "already", tx: L1_TX_2 }, { kind: "refused" }, { kind: "collected", tx: L1_TX }]))
 		await allReview().findByText("2 of 3 collected")
+	})
+
+	// Fails if a Collect all's end reads the posted lists, as a single collect's must not.
+	test("a Collect all's end leaves the allow list alone", async () => {
+		const status: ExitStatus[] = ["ready", "ready"]
+		const app = collectAllApp(owned(2), status, batchOver(status))
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await app.user.click(await screen.findByRole("button", { name: /^Collect all 2 paying/ }))
+		const count = invalidations()
+		await app.user.click(allReview().getByRole("button", { name: "Collect all 2" }))
+		await allReview().findByText("All 2 exits are collected")
+		expect([count().all > 0, count().allowList]).toEqual([true, 0])
 	})
 
 	test("a refused retry of each exit a batch may have paid keeps it held, so no Collect all offers them again", async () => {

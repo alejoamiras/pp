@@ -106,11 +106,15 @@ exit reads ready only once Ethereum has finalized its proof, since the policy co
 a policy refusal of any exit in Collect all sends nothing and points to each row's Collect. Every other
 build bundles `ragequit-s1.stub.ts`, and its ragequit goes out through the exits adapter.
 
-The same build's private send from one label goes out through the enclave as well (`#screened-s1`). Before
-any wallet request the page reads the ASP bot's latest signed record (`/v1/records/latest`, within the
-wallet's size bound) and checks it at its own tip with the enclave's record checks, so it can say why a
-record will not do with nothing sent. The wallet then builds the sponsored `transfer_private` under that
-record, checks the record again itself, and seals the validity request (`sealSpendRequest`); the page
+The same build's private send from one label goes out through the enclave as well (`#screened-s1`). While
+an Aztec wallet is connected, the page reads the ASP bot's latest signed record (`/v1/records/latest`,
+within the wallet's size bound) in the background, every tenth of the oldest age a send takes, at the same
+pace whether the tab shows or not. A send reads nothing from the bot itself, except that one the page
+refuses because the record leaves its label out asks the posted list about that label, which downloads the
+lists when they moved since the last check. Before any wallet request it takes the last record read and
+checks it at its own tip with the enclave's record checks, so it can say why a record will not do with
+nothing sent. The wallet then builds the sponsored `transfer_private` under that record, checks the
+record again itself, and seals the validity request (`sealSpendRequest`); the page
 checks and sends it as it does a ragequit. Every other build bundles `screened-s1.stub.ts`, and its send
 goes out through the token sends.
 
