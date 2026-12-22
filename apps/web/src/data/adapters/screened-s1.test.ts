@@ -336,8 +336,8 @@ describe("the page's private send through the wallet's seal", () => {
 	)
 
 	// Fails if a refusal of the record by the wallet or by the enclave loses what the page's sentence says: the record's
-	// age where it was checked and the oldest one taken, the posted list's answer for a label, or the enclave's limit for
-	// these notes; any other refusal of the enclave's reads as a record's.
+	// age where it was checked and the oldest one taken, the posted list's answer for a label the wallet leaves out, or the
+	// enclave's limit for these notes; the enclave's other refusals of a record read as the record's.
 	test.each([
 		[
 			"the wallet's too old, its age read at the tip then",
@@ -374,21 +374,6 @@ describe("the page's private send through the wallet's seal", () => {
 			{ code: "ASP_LABEL_UNCHECKED", label: "0x0000…0002" },
 		],
 		[
-			"the enclave's label not a member, on the posted list",
-			{ posted: async () => "ACTIVE", sign: refusing("S1_ASP_NOT_MEMBER") },
-			{ code: "ASP_LABEL_BEHIND", label: "0x0000…0002" },
-		],
-		[
-			"the enclave's label not a member, still on a posted list older than the record",
-			{ posted: async () => "ACTIVE", postedL1Block: RECORD.l1Block - 1n, sign: refusing("S1_ASP_NOT_MEMBER") },
-			{ code: "ASP_LABEL_UNLISTED", label: "0x0000…0002" },
-		],
-		[
-			"the enclave's labels refused, not on the posted list",
-			{ sign: refusing("S1_ASP_LABELS") },
-			{ code: "ASP_LABEL_UNLISTED", label: "0x0000…0002" },
-		],
-		[
 			"the enclave's too old, its age read at the anchor",
 			{ anchorSec: SIGNED_AT + 1260n, sign: refusing("S1_ASP_STALE") },
 			{ code: "ASP_RECORD_STALE", ageMin: 21, limitMin: 15 },
@@ -400,6 +385,17 @@ describe("the page's private send through the wallet's seal", () => {
 	] as [string, RigOptions, unknown][])("%s", async (_, o, said) => {
 		expect(await refusal(rig(o).run())).toEqual(said)
 	})
+
+	// Fails if the enclave's refusal of a label the page's own check found on this record is said through the posted list,
+	// as a label left out: the request's members and spends differ, or its path proves neither root, which is the signer's.
+	test.each(["S1_ASP_NOT_MEMBER", "S1_ASP_LABELS"])(
+		"the enclave's %s reads as the signer's refusal, with no posted-list read",
+		async (code) => {
+			const r = rig({ posted: async () => "ACTIVE", postedL1Block: RECORD.l1Block - 1n, sign: refusing(code) })
+			expect(await refusal(r.run())).toBe("SIGNER_REFUSED")
+			expect(r.events).not.toContain("posted")
+		},
+	)
 
 	// Fails if a drop of the intent while the record downloads lets the attempt ask the wallet to seal, or one after the
 	// signing request lets it be handed to the wallet or reach the page's own hand-off hook: the page would send an intent
