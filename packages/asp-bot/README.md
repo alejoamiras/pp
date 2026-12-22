@@ -318,7 +318,7 @@ read. A shield proven against an older anchor still delivers to the previous int
 |---|---|
 | `GET /v1/snapshots/latest` | The snapshot of the record the registry holds. |
 | `GET /v1/snapshots/<sequence>` | That sequence, while held; else 404. |
-| `GET /v1/records/latest` | The ASP key's last signed record with the lists behind its root; 404 before the first signature or without a key. |
+| `GET /v1/records/latest` | The record this process signed last, with the lists behind its root; 404 before its first signature or without a key. |
 
 Snapshot bodies are the `@pp/label-paths` wire format. Every answer is `cache-control: no-store` with no ETag,
 because a sequence the bot no longer holds must never be served from a cache. Any method but `GET`
@@ -326,7 +326,7 @@ gets 405. The handler ignores the query string, so a label a caller puts there r
 checks each list's length and root against the registry's record, so the server can neither forge a path nor
 leave a label out.
 
-The record route serves the last record the ASP key signed, in `@pp/bridge-core/asp-record`'s signed-lists
+The record route serves the record this process signed last, in `@pp/bridge-core/asp-record`'s signed-lists
 wire form, which `parseSignedAspLists` reads and `verifiedAspRecord` checks under the binding the client pins
 from its own deployment. `version` is the number 1; every other number is a decimal string, and the leaves are
 those of the pool and birth lists:
@@ -491,6 +491,10 @@ Two checks bound what it takes.
   keeps posting, so the Ethereum endpoint is still trusted for a root that stays unchanged. A halt on a
   lasting difference comes once a run on the testnet has measured how long an honest API and the
   registry differ.
+
+The ASP API's leaves are trusted as well: the bot signs any pool list from the API that rebuilds the
+root Ethereum names. Such a list that is not the ASP's leaves, as the root alone or a full level of
+its tree, lists no label, so every sender reads as unlisted until the next record.
 
 What the lines mean to an operator. The last two are observations made on ticks where Ethereum's root is
 the matched one, whether or not that tick posts:
