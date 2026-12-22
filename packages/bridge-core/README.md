@@ -119,7 +119,8 @@ gives is folded to its root with the policy's own verifiers before it is used; o
 is `NODE_INCONSISTENT`. `settlePublicParts` builds the parts that need no S1. Each part that cannot be
 built is a `SettleRequestError` naming it; zero S1s under the tag are `S1_MISSING` and two complete
 ones are `S1_MANY`. `bun run record-fixtures` records the policy's
-fixtures from the local stack only, and records none until a token emits S1.
+fixtures from fixture accounts on the experimental generation's local stack only, the one `PP_STACK_MANIFEST` names
+or else one it boots.
 
 ## Known limits
 
