@@ -6,6 +6,7 @@
 import { z } from "zod"
 import { SETTLE_REFUSALS, type SettleRefusal, VALIDITY_REFUSALS, type ValidityRefusal } from "../src/refusals"
 import { SettleRequestV2Schema, ValidityRequestV1Schema } from "../src/requests"
+import { SCENARIOS, type Scenario } from "./scenarios"
 
 /** The verdict a recording expects: accepted, or refused with the code of the first check it fails. */
 export type Expectation = { expect: "accepted" } | { expect: "refused"; rule: SettleRefusal | ValidityRefusal }
@@ -13,7 +14,14 @@ export type Expectation = { expect: "accepted" } | { expect: "refused"; rule: Se
 /** Which `PolicySigner` method a recording's request is for. */
 export type RecordedMethod = "signValidity" | "cosignSettle"
 
-export type RecordingSpec = { name: string; method: RecordedMethod } & Expectation
+/**
+ * A recording's name, method, verdict, and the scenario its name claims, which `fixtures:check` holds its request to.
+ * A settle recording names in `settles` the validity recording whose S1 its transaction publishes.
+ */
+export type RecordingSpec = { name: string; method: RecordedMethod; scenario: Scenario; settles?: string } & Expectation
+
+/** The chain every recording is made on: the local stack's anvil, whose accounts and keys are public. */
+export const LOCAL_CHAIN_ID = 31337
 
 const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
@@ -33,7 +41,17 @@ export const RecordingSchema = z.union([
 
 export type Recording = z.output<typeof RecordingSchema>
 
-const accepted = (name: string, method: RecordedMethod): RecordingSpec => ({ name, method, expect: "accepted" })
+const accepted = (name: keyof typeof SCENARIOS, method: RecordedMethod): RecordingSpec => ({
+	name,
+	method,
+	expect: "accepted",
+	scenario: SCENARIOS[name],
+})
+
+const settles = (name: keyof typeof SCENARIOS, s1: keyof typeof SCENARIOS): RecordingSpec => ({
+	...accepted(name, "cosignSettle"),
+	settles: s1,
+})
 
 /**
  * Every recording the suite holds: an S1 for each operation the token signs, and an S2 for each exit message those
@@ -50,10 +68,10 @@ export const RECORDINGS: readonly RecordingSpec[] = [
 	accepted("s1-ragequit", "signValidity"),
 	accepted("s1-identical-exits", "signValidity"),
 	accepted("s1-unrelated-logs", "signValidity"),
-	accepted("s2-exit-private", "cosignSettle"),
-	accepted("s2-exit-private-pair", "cosignSettle"),
-	accepted("s2-ragequit", "cosignSettle"),
-	accepted("s2-identical-exits-first", "cosignSettle"),
-	accepted("s2-identical-exits-second", "cosignSettle"),
-	accepted("s2-unrelated-logs", "cosignSettle"),
+	settles("s2-exit-private", "s1-exit-private"),
+	settles("s2-exit-private-pair", "s1-exit-private-pair"),
+	settles("s2-ragequit", "s1-ragequit"),
+	settles("s2-identical-exits-first", "s1-identical-exits"),
+	settles("s2-identical-exits-second", "s1-identical-exits"),
+	settles("s2-unrelated-logs", "s1-unrelated-logs"),
 ]
