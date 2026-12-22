@@ -329,14 +329,23 @@ export const SUITES: Suite[] = [
 		expected: 6,
 		env: { FC_RUNS_SCALE: "10" },
 	}),
-	// The policy's per-label conservation, its settle check's exit multiset and field binding, and its validity check's
-	// refusals near a real request, at ten times their pull-request runs; about 22 seconds locally.
+	// The policy's per-label conservation, its settle check's exit multiset and field binding, its validity check's
+	// refusals near a real request, and its answers to changes of the committed recordings, at ten times their
+	// pull-request runs, the recordings' sweep over every leaf; about four minutes locally.
 	boundedSuite({
 		name: "tee-policy-properties",
 		cwd: "packages/tee-policy",
-		argv: ["bun", "run", "test", "src/conservation.property.test.ts", "src/settle.property.test.ts", "src/validity.property.test.ts"],
-		minutes: 4,
-		expected: 14,
+		argv: [
+			"bun",
+			"run",
+			"test",
+			"src/conservation.property.test.ts",
+			"src/settle.property.test.ts",
+			"src/validity.property.test.ts",
+			"fixtures/recordings.property.test.ts",
+		],
+		minutes: 12,
+		expected: 22,
 		env: { FC_RUNS_SCALE: "10" },
 	}),
 	// packages/sepolia-fork owns the cases: the bridge's L1 side against the live Sepolia pool and Aztec

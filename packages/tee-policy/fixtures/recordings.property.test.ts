@@ -1,0 +1,577 @@
+/**
+ * The policy on the committed recordings, each a request a local stack produced, changed the ways a client can change
+ * it. A re-split of the outputs and exit parts that keeps every label's total is signed, with the body an independent
+ * derivation gives; any amount off, or part moved to another label, is refused with the conservation or range code; any
+ * change to what a spend claims of its creating transaction is refused; and a single change anywhere else is refused
+ * unless `ACCEPTED` lists its field for that request kind. A sweep makes fixed changes to every leaf of every
+ * recording in the slow run, and to a twentieth of them on a pull request. A refusal is the policy's own error with a
+ * listed code, or the codec's refusal to parse.
+ *
+ * Limits: changes are made one leaf at a time (the re-splits apart), so a change that needs two coupled leaves, such
+ * as a header and the witness that proves it, is never tried; and only the request shapes the recordings have are.
+ */
+import { readFileSync } from "node:fs"
+import { Fr } from "@aztec-labs/foundation/curves/bn254"
+import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
+import { labelledNoteHash, siloedNoteHash } from "@pp/bridge-spec/aztec/notes"
+import { type ValidityBodyV1, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
+import { type CosignExitV2, cosignExitDigestV2, exitIdOf, l2ToL1MessageHash } from "@pp/bridge-spec/cosign"
+import { exitContentV1, ragequitContentV1 } from "@pp/bridge-spec/encode"
+import * as fc from "fast-check"
+import { beforeAll, describe, expect, it } from "vitest"
+import { propertyParams } from "../../../vitest.base"
+import { PRIVATE_BALANCES_SLOT } from "../src/notes"
+import type { SettleRequestV2, ValidityRequestV1 } from "../src/policy-signer"
+import { SETTLE_REFUSALS, SPEND_REFUSALS, VALIDITY_REFUSALS, ValidityRefusedError } from "../src/refusals"
+import { SettleRequestV2Schema, ValidityRequestV1Schema } from "../src/requests"
+import { checkSettle, SettleRefusedError } from "../src/settle"
+import { checkValidity } from "../src/validity"
+import { publishedS1 } from "./scenarios"
+import { RECORDINGS } from "./schema"
+import { DECIMAL, HEX, type Leaf, leaves, nameOf, slotOf } from "./wire"
+
+type Hex = `0x${string}`
+type Kind = ValidityRequestV1["kind"] | "settle"
+
+/**
+ * Every field a single change may leave signed, per request kind. Each is signed with a digest an independent
+ * derivation from the changed request gives: the recorded one where `digest` says so, a new one otherwise.
+ */
+const ACCEPTED: readonly { field: RegExp; kinds: readonly Kind[]; digest: "recorded" | "new"; why: string }[] = [
+	{
+		field: /^checkpointNumber$/,
+		kinds: ["settle"],
+		digest: "recorded",
+		why: "the co-signature binds archiveRoot, and the portal checks it is archiveAt(checkpointNumber) before it pays",
+	},
+	{
+		field: /^indexInTx$/,
+		kinds: ["settle"],
+		digest: "new",
+		why: "another index of T carries the same message, which S1 lists as often; exitId names the index",
+	},
+	{
+		field: /^outputs\.\d+\.randomness$/,
+		kinds: ["claims", "screened", "ragequit"],
+		digest: "new",
+		why: "a created note's randomness is the client's, and its siloed hash carries it",
+	},
+	{
+		field: /^outputs\.\d+\.owner$/,
+		kinds: ["screened"],
+		digest: "new",
+		why: "a screened request pays anyone, and the output's siloed hash carries its owner",
+	},
+	{
+		field: /^exits\.\d+\.payee$/,
+		kinds: ["screened", "ragequit"],
+		digest: "new",
+		why: "the payee is the client's and its exit's message hash carries it; zero and the portal are refused",
+	},
+	{
+		field: /^anchor\./,
+		kinds: ["claims", "screened"],
+		digest: "new",
+		why: "S1 binds the anchor's hash, which S2 and every later spend prove into an archive L1 holds",
+	},
+	{
+		field: /^core\.(teeRegistry|teeL2Recipient)$/,
+		kinds: ["claims"],
+		digest: "new",
+		why: "S1 binds the link hash, which S2 and every later spend hold to a core that proves the signer's registration",
+	},
+]
+
+const U128 = 2n ** 128n - 1n
+const VALIDITY_CODES = new Set<string>(VALIDITY_REFUSALS)
+const SETTLE_CODES = new Set<string>(SETTLE_REFUSALS)
+const SPEND_CODES = new Set<string>(["unparsed", ...SPEND_REFUSALS])
+/** The names a `kind` leaf takes anywhere in a request. */
+const NAMES = ["claims", "screened", "ragequit", "txIsInAnchorBlock", "txBlockIsAncestorOfAnchor", "masterNhk"]
+
+type Recorded = {
+	name: string
+	kind: Kind
+	wire: unknown
+	digest: Hex
+	body?: ValidityBodyV1
+	leaves: Leaf[]
+	/** Leaves grouped by path with list indices and witness siblings folded, so each shape is drawn alike. */
+	shapes: Leaf[][]
+}
+
+type Verdict =
+	| { refused: string }
+	| { signed: Hex; validity: ValidityRequestV1; body: ValidityBodyV1 }
+	| { signed: Hex; settle: SettleRequestV2 }
+
+/**
+ * What the policy makes of `wire`: the codec's refusal (`unparsed`), the policy's refusal code, or the digest it signs.
+ * Any other error, or a code its list does not hold, is rethrown.
+ */
+async function verdict(kind: Kind, wire: unknown): Promise<Verdict> {
+	if (kind !== "settle") {
+		const parsed = await ValidityRequestV1Schema.safeParseAsync(wire).catch(() => undefined)
+		if (!parsed?.success) return { refused: "unparsed" }
+		try {
+			const body = await checkValidity(parsed.data)
+			return { signed: validityDigestV1(body).toLowerCase() as Hex, validity: parsed.data, body }
+		} catch (e) {
+			if (e instanceof ValidityRefusedError && VALIDITY_CODES.has(e.code)) return { refused: e.code }
+			throw e
+		}
+	}
+	const parsed = await SettleRequestV2Schema.safeParseAsync(wire).catch(() => undefined)
+	if (!parsed?.success) return { refused: "unparsed" }
+	try {
+		return { signed: cosignExitDigestV2(await checkSettle(parsed.data)).toLowerCase() as Hex, settle: parsed.data }
+	} catch (e) {
+		if (e instanceof SettleRefusedError && SETTLE_CODES.has(e.code)) return { refused: e.code }
+		throw e
+	}
+}
+
+const word = (v: bigint) => new Fr(v).toString() as Hex
+
+/**
+ * The S1 body for `q`, from the spec's hashes and none of the policy's code: the link, the anchor, each output's siloed
+ * hash and each exit's message. The required nullifiers come from `recorded`: no change derived here touches a spend
+ * or a claim.
+ */
+async function derivedBody(q: ValidityRequestV1, recorded: ValidityBodyV1): Promise<ValidityBodyV1> {
+	const token = AztecAddress.fromStringUnsafe(q.core.token)
+	const siloed = async (o: ValidityRequestV1["outputs"][number]) => {
+		const note = { owner: o.owner, label: o.label.toBigInt(), value: o.value, randomness: o.randomness.toBigInt() }
+		return word(
+			await siloedNoteHash({ contract: token, noteHash: await labelledNoteHash({ ...note, storageSlot: PRIVATE_BALANCES_SLOT }) }),
+		)
+	}
+	const message = (e: ValidityRequestV1["exits"][number]) => {
+		const amount = e.parts.reduce((sum, p) => sum + p.amount, 0n)
+		const content =
+			e.kind === "ragequit"
+				? ragequitContentV1({ payee: e.payee, amount, label: e.parts[0]!.label.toBigInt() })
+				: exitContentV1({ payee: e.payee, amount })
+		const { hub, rollupVersion, portal, chainId } = q.core
+		return l2ToL1MessageHash({ hub, rollupVersion, portal, chainId, content })
+	}
+	return {
+		kind: q.kind,
+		linkHash: linkHashV1(q.core),
+		anchorBlockHash: (await q.anchor.hash()).toString() as Hex,
+		requiredNullifiers: recorded.requiredNullifiers,
+		siloedNoteHashes: await Promise.all(q.outputs.map(siloed)),
+		exitMessageHashes: q.exits.map(message),
+	}
+}
+
+/** The co-signature's fields for `q`, read from its hints as the codec parsed them. */
+function derivedCosign(q: SettleRequestV2): CosignExitV2 {
+	const effect = q.tx.txEffectsHints.txEffect
+	return {
+		teeRegistry: q.core.teeRegistry,
+		archiveRoot: Fr.fromHexString(q.archiveRoot).toString() as Hex,
+		messageHash: effect.l2ToL1Msgs[q.indexInTx]!.toString() as Hex,
+		exitId: exitIdOf(effect.txHash.toString() as Hex, q.indexInTx),
+	}
+}
+
+async function derivedDigest(v: Exclude<Verdict, { refused: string }>, r: Recorded): Promise<Hex> {
+	if ("settle" in v) return cosignExitDigestV2(derivedCosign(v.settle)).toLowerCase() as Hex
+	return validityDigestV1(await derivedBody(v.validity, r.body!)).toLowerCase() as Hex
+}
+
+// --- changes ------------------------------------------------------------------------------------------------------
+
+const hexOf = (digits: number, n: bigint) => `0x${n.toString(16).padStart(digits, "0")}`
+const wordAt = (v: string, leaf: Leaf) => Buffer.from(v, "base64").subarray(leaf.word! * 32, leaf.word! * 32 + 32)
+
+/** Whether `c` is `v`'s own value at `leaf`, so setting it changes nothing. */
+function sameValue(v: unknown, leaf: Leaf, c: unknown): boolean {
+	if (leaf.word !== undefined) return wordAt(v as string, leaf).equals(c as Uint8Array)
+	const numeric = (x: unknown) => typeof x === "string" && (HEX.test(x) || DECIMAL.test(x))
+	return numeric(v) && numeric(c) ? BigInt(v as string) === BigInt(c as string) : v === c
+}
+
+/** The smallest change to `v` at `leaf`: one more, or its low bit flipped. */
+function nudge(v: unknown, leaf: Leaf): unknown {
+	if (typeof v === "number") return v + 1
+	if (leaf.word !== undefined) return Uint8Array.from(wordAt(v as string, leaf), (b, j) => (j === 31 ? b ^ 1 : b))
+	if (typeof v === "string" && DECIMAL.test(v)) return String(BigInt(v) + 1n)
+	if (typeof v === "string" && HEX.test(v)) return hexOf(v.length - 2, BigInt(v) ^ 1n)
+	return v
+}
+
+/** The fixed changes the sweep makes at `leaf`: the nudge, the top bit flipped, zero; never `v` itself. */
+function fixedChanges(v: unknown, leaf: Leaf): unknown[] {
+	let all: unknown[] = [nudge(v, leaf)]
+	if (typeof v === "number") all = [v + 1, 0, -1]
+	else if (leaf.word !== undefined)
+		all.push(
+			Uint8Array.from(wordAt(v as string, leaf), (b, j) => (j === 0 ? b ^ 0x80 : b)),
+			new Uint8Array(32),
+		)
+	else if (leaf.path.at(-1) === "kind") all = NAMES
+	else if (typeof v === "string" && DECIMAL.test(v)) all.push("0", String(2n ** 64n))
+	else if (typeof v === "string" && HEX.test(v))
+		all.push(hexOf(v.length - 2, BigInt(v) ^ (1n << BigInt((v.length - 2) * 4 - 1))), hexOf(v.length - 2, 0n))
+	return all.filter((c) => !sameValue(v, leaf, c))
+}
+
+/** Another value of `v`'s wire kind: a bit flipped at either end, zero, or anything of that kind; never `v` itself. */
+function changeOf(v: unknown, leaf: Leaf): fc.Arbitrary<unknown> {
+	let arb: fc.Arbitrary<unknown>
+	if (typeof v === "number") arb = fc.oneof(fc.constantFrom(v + 1, v - 1, 0), fc.integer({ min: -1, max: 2 ** 32 }))
+	else if (typeof v === "boolean") arb = fc.constant(!v)
+	else if (typeof v !== "string") arb = fc.constant(v)
+	else if (leaf.word !== undefined) {
+		const w = wordAt(v, leaf)
+		const flip = (i: number, bit: number) => Uint8Array.from(w, (b, j) => (j === i ? b ^ bit : b))
+		arb = fc.oneof(fc.constantFrom(flip(31, 1), flip(0, 0x10), new Uint8Array(32)), fc.uint8Array({ minLength: 32, maxLength: 32 }))
+	} else if (leaf.path.at(-1) === "kind") arb = fc.constantFrom(...NAMES)
+	else if (DECIMAL.test(v)) {
+		const n = BigInt(v)
+		arb = fc.oneof(fc.constantFrom(n + 1n, n === 0n ? 2n : n - 1n, 0n), fc.bigInt({ min: 0n, max: 2n ** 256n })).map(String)
+	} else if (HEX.test(v)) {
+		const digits = v.length - 2
+		const n = BigInt(v)
+		const top = 1n << BigInt(digits * 4 - 1)
+		const any = fc.bigInt({ min: 0n, max: (1n << BigInt(digits * 4)) - 1n })
+		arb = fc.oneof(fc.constantFrom(n ^ 1n, n ^ top, 0n), any).map((x) => hexOf(digits, x))
+	} else arb = fc.constant(v)
+	return arb.filter((c) => !sameValue(v, leaf, c))
+}
+
+function apply(wire: unknown, leaf: Leaf, value: unknown): void {
+	const slot = slotOf(wire, leaf.path)
+	if (leaf.word === undefined) {
+		slot.set(value)
+		return
+	}
+	const bytes = Buffer.from(slot.value as string, "base64")
+	bytes.set(value as Uint8Array, leaf.word * 32)
+	slot.set(bytes.toString("base64"))
+}
+
+function changed(wire: unknown, edits: readonly { leaf: Leaf; value: unknown }[]): unknown {
+	const copy = structuredClone(wire)
+	for (const { leaf, value } of edits) apply(copy, leaf, value)
+	return copy
+}
+
+const shapeOf = (leaf: Leaf) =>
+	nameOf(leaf)
+		.replace(/\.\d+(?=\.|#|$)/g, ".N")
+		.replace(/#[1-9]\d*$/, "#sibling")
+
+function shapesOf(all: Leaf[]): Leaf[][] {
+	const by = new Map<string, Leaf[]>()
+	for (const leaf of all) by.set(shapeOf(leaf), [...(by.get(shapeOf(leaf)) ?? []), leaf])
+	return [...by.values()]
+}
+
+/** A random single change to `r`: a shape drawn alike, then one of its leaves. */
+const singleChange = (r: Recorded) =>
+	fc
+		.constantFrom(...r.shapes)
+		.chain((shape) => fc.constantFrom(...shape))
+		.chain((leaf) => changeOf(slotOf(r.wire, leaf.path).value, leaf).map((value) => ({ leaf, value })))
+
+const allowed = (kind: Kind, field: string) => ACCEPTED.find((a) => a.kinds.includes(kind) && a.field.test(field))
+
+/** Holds a signed single change to its allow-list entry and to the digest the derivation gives. */
+async function holdSigned(r: Recorded, field: string, v: Exclude<Verdict, { refused: string }>): Promise<void> {
+	const entry = allowed(r.kind, field)
+	expect(entry, `${r.name}: ${field} is signed, and ACCEPTED lists no such field for a ${r.kind} request`).toBeDefined()
+	expect(v.signed, `${r.name}: ${field}'s digest is the derivation's`).toBe(await derivedDigest(v, r))
+	if (entry!.digest === "recorded") expect(v.signed, `${r.name}: ${field} leaves the digest`).toBe(r.digest)
+	else expect(v.signed, `${r.name}: ${field} changes the digest`).not.toBe(r.digest)
+}
+
+/** Whether a nudge to some leaf `field` names, in one of `recs`, is signed; the first one signed is held to its entry. */
+async function signsSome(recs: readonly Recorded[], field: RegExp): Promise<boolean> {
+	for (const r of recs) {
+		for (const leaf of r.leaves.filter((l) => field.test(nameOf(l)))) {
+			const v = await verdict(r.kind, changed(r.wire, [{ leaf, value: nudge(slotOf(r.wire, leaf.path).value, leaf) }]))
+			if ("refused" in v) continue
+			await holdSigned(r, nameOf(leaf), v)
+			return true
+		}
+	}
+	return false
+}
+
+/** Makes each fixed change to each leaf of `r` that `take` picks by index, holding whatever is signed to `ACCEPTED`. */
+async function sweepLeaves(r: Recorded, take: (i: number) => boolean): Promise<void> {
+	for (const [i, leaf] of r.leaves.entries()) {
+		if (!take(i)) continue
+		for (const value of fixedChanges(slotOf(r.wire, leaf.path).value, leaf)) {
+			const v = await verdict(r.kind, changed(r.wire, [{ leaf, value }]))
+			if (!("refused" in v)) await holdSigned(r, nameOf(leaf), v)
+		}
+	}
+}
+
+// --- outputs and exit parts -----------------------------------------------------------------------------------------
+
+/** An output's value or an exit part's amount, with its label and, for a part, its exit. */
+type Flow = { path: (string | number)[]; label: bigint; value: bigint; exit?: number }
+
+function flowsOf(wire: unknown): Flow[] {
+	const q = wire as { outputs: { label: string; value: string }[]; exits: { parts: { label: string; amount: string }[] }[] }
+	const outs = q.outputs.map((o, i): Flow => ({ path: ["outputs", i, "value"], label: BigInt(o.label), value: BigInt(o.value) }))
+	const parts = q.exits.flatMap((e, i) =>
+		e.parts.map(
+			(p, k): Flow => ({ path: ["exits", i, "parts", k, "amount"], label: BigInt(p.label), value: BigInt(p.amount), exit: i }),
+		),
+	)
+	return [...outs, ...parts]
+}
+
+/** `total` cut into `n` amounts of at least 1, at random points. */
+function cut(total: bigint, n: number): fc.Arbitrary<bigint[]> {
+	if (n === 1) return fc.constant([total])
+	return fc.uniqueArray(fc.bigInt({ min: 1n, max: total - 1n }), { minLength: n - 1, maxLength: n - 1 }).map((cuts) => {
+		const edges = [0n, ...cuts.sort((a, b) => (a < b ? -1 : 1)), total]
+		return edges.slice(1).map((e, i) => e - edges[i]!)
+	})
+}
+
+/** The flows of `wire` with each label's total re-cut across that label's flows. */
+function resplit(wire: unknown): fc.Arbitrary<Flow[]> {
+	const flows = flowsOf(wire)
+	const labels = [...new Set(flows.map((f) => f.label))]
+	const groups = labels.map((l) => flows.filter((f) => f.label === l))
+	return fc
+		.tuple(
+			...groups.map((g) =>
+				cut(
+					g.reduce((s, f) => s + f.value, 0n),
+					g.length,
+				),
+			),
+		)
+		.map((amounts) => groups.flatMap((g, i) => g.map((f, k) => ({ ...f, value: amounts[i]![k]! }))))
+}
+
+function withFlows(wire: unknown, flows: readonly Flow[]): unknown {
+	const copy = structuredClone(wire)
+	for (const f of flows) {
+		slotOf(copy, f.path).set(String(f.value))
+		slotOf(copy, [...f.path.slice(0, -1), "label"]).set(hexOf(64, f.label))
+	}
+	return copy
+}
+
+/** One flow off: its amount anywhere else, or its label another one. */
+type Off = { at: number; value?: bigint; label?: bigint }
+
+const offOf = (flows: readonly Flow[]): fc.Arbitrary<Off> => {
+	const others = [...new Set(flows.map((f) => f.label))]
+	return fc.nat({ max: flows.length - 1 }).chain((at) => {
+		const f = flows[at]!
+		const value = fc
+			.oneof(fc.constantFrom(f.value + 1n, f.value - 1n, 0n, -1n, U128, U128 + 1n), fc.bigInt({ min: -(2n ** 64n), max: 2n ** 200n }))
+			.filter((v) => v !== f.value)
+		const label = fc
+			.oneof(fc.constantFrom(...others, 0n, Fr.MODULUS - 1n, Fr.MODULUS), fc.bigInt({ min: 1n, max: Fr.MODULUS - 1n }))
+			.filter((l) => l !== f.label)
+		return fc.oneof(
+			value.map((v): Off => ({ at, value: v })),
+			label.map((l): Off => ({ at, label: l })),
+		)
+	})
+}
+
+/** The refusal an off flow must get, checking in conservation's order: codec, label range, value range, balance. */
+function expectedOff(flows: readonly Flow[], off: Off): string {
+	if (off.label !== undefined) return off.label >= Fr.MODULUS ? "unparsed" : off.label === 0n ? "S1_LABEL_RANGE" : "S1_UNBALANCED"
+	const v = off.value!
+	if (v < 0n) return "unparsed"
+	if (v === 0n || v > U128) return "S1_VALUE_RANGE"
+	const exit = flows[off.at]!.exit
+	const sum = flows.filter((f, i) => exit !== undefined && f.exit === exit && i !== off.at).reduce((s, f) => s + f.value, v)
+	return sum > U128 ? "S1_VALUE_RANGE" : "S1_UNBALANCED"
+}
+
+// --- spends --------------------------------------------------------------------------------------------------------
+
+/** What a spend claims of its creating transaction, in the parts a client could lie about. */
+const SPEND_PARTS: Record<string, (rest: string) => boolean> = {
+	amount: (r) => r === "value",
+	label: (r) => r === "label",
+	randomness: (r) => r === "randomness",
+	owner: (r) => r.startsWith("owner."),
+	position: (r) => r.endsWith("leafIndex") || r.endsWith("#0"),
+	sibling: (r) => /(siblingPath\.\d+|#[1-9]\d*)$/.test(r),
+	effect: (r) => r.startsWith("creation.tx.txEffectsHints.txEffect."),
+	header: (r) => /creation\..*(header|txBlockHeader|anchorRelation\.kind)/i.test(r) && !r.endsWith("#0"),
+}
+
+function spendParts(r: Recorded): Leaf[][] {
+	const under = r.leaves.filter((l) => l.path[0] === "spends")
+	const rest = (l: Leaf) => nameOf(l).replace(/^spends\.\d+\./, "")
+	return Object.values(SPEND_PARTS)
+		.map((is) => under.filter((l) => is(rest(l))))
+		.filter((g) => g.length > 0)
+}
+
+// --- the suite -----------------------------------------------------------------------------------------------------
+
+const FILES = RECORDINGS.map((s) => s.name)
+const kindOf = (wire: unknown, method: string): Kind =>
+	method === "cosignSettle" ? "settle" : ((wire as { kind: ValidityRequestV1["kind"] }).kind as Kind)
+
+describe("the policy on its recordings", () => {
+	const recs: Recorded[] = []
+	beforeAll(async () => {
+		for (const name of FILES) {
+			const raw = JSON.parse(readFileSync(new URL(`./${name}.json`, import.meta.url), "utf8"))
+			const kind = kindOf(raw.request, raw.method)
+			const v = await verdict(kind, raw.request)
+			if ("refused" in v) throw new Error(`${name} is refused with ${v.refused}`)
+			const all = leaves(raw.request, [], new Set(["kind"]))
+			recs.push({
+				name,
+				kind,
+				wire: raw.request,
+				digest: v.signed,
+				body: "body" in v ? v.body : undefined,
+				leaves: all,
+				shapes: shapesOf(all),
+			})
+		}
+	})
+	const of = (kinds: readonly Kind[]) => recs.filter((r) => kinds.includes(r.kind))
+
+	it("derives every recording's signed digest, and each settled S1's is the one its transaction published", async () => {
+		for (const r of recs) {
+			const v = await verdict(r.kind, r.wire)
+			expect(await derivedDigest(v as Exclude<Verdict, { refused: string }>, r), r.name).toBe(r.digest)
+		}
+		for (const s of RECORDINGS.filter((x) => x.settles)) {
+			const settle = (await verdict("settle", recs.find((r) => r.name === s.name)!.wire)) as { settle: SettleRequestV2 }
+			const found = await publishedS1(settle.settle)
+			if (!("s1" in found)) throw new Error(`${s.name} publishes no S1`)
+			expect(validityDigestV1(found.s1).toLowerCase(), s.name).toBe(recs.find((r) => r.name === s.settles)!.digest)
+		}
+	})
+
+	it("signs a change to each field ACCEPTED lists, for each kind it names, so the list cannot go stale", async () => {
+		for (const entry of ACCEPTED)
+			for (const kind of entry.kinds)
+				expect(await signsSome(of([kind]), entry.field), `a ${kind} request signs a change to ${entry.field}`).toBe(true)
+	}, 120_000)
+
+	const keeps = "signs every re-split that keeps each label's total, with the derivation's digest"
+	const keepRuns = propertyParams(import.meta.url, keeps, 100, 20_000)
+	it(
+		keeps,
+		async () => {
+			const arb = fc.constantFrom(...of(["screened", "ragequit"])).chain((r) => resplit(r.wire).map((flows) => ({ r, flows })))
+			await fc.assert(
+				fc.asyncProperty(arb, async ({ r, flows }) => {
+					const v = await verdict(r.kind, withFlows(r.wire, flows))
+					expect(v, `${r.name}: a balanced re-split is signed`).toHaveProperty("signed")
+					const s = v as Exclude<Verdict, { refused: string }>
+					expect(s.signed, `${r.name}: the re-split's digest is the derivation's`).toBe(await derivedDigest(s, r))
+				}),
+				keepRuns.fc,
+			)
+		},
+		keepRuns.testTimeout,
+	)
+
+	const off = "refuses a re-split with any amount off or any part moved, with the conservation or range code"
+	const offRuns = propertyParams(import.meta.url, off, 150, 20_000)
+	it(
+		off,
+		async () => {
+			const arb = fc
+				.constantFrom(...of(["screened", "ragequit"]))
+				.chain((r) => resplit(r.wire).chain((flows) => offOf(flows).map((o) => ({ r, flows, o }))))
+			await fc.assert(
+				fc.asyncProperty(arb, async ({ r, flows, o }) => {
+					const moved = flows.map((f, i) => (i === o.at ? { ...f, value: o.value ?? f.value, label: o.label ?? f.label } : f))
+					const v = await verdict(r.kind, withFlows(r.wire, moved))
+					expect(v, `${r.name}: flow ${o.at} off by ${o.value ?? `label ${o.label}`}`).toEqual({ refused: expectedOff(flows, o) })
+				}),
+				offRuns.fc,
+			)
+		},
+		offRuns.testTimeout,
+	)
+
+	const spend = "refuses any change to what a spend claims of its creating transaction, at the spend's own checks"
+	const spendRuns = propertyParams(import.meta.url, spend, 150, 20_000)
+	it(
+		spend,
+		async () => {
+			const arb = fc
+				.constantFrom(...of(["screened", "ragequit"]))
+				.chain((r) => fc.constantFrom(...spendParts(r)).map((part) => ({ r, part })))
+				.chain(({ r, part }) =>
+					fc
+						.constantFrom(...part)
+						.chain((leaf) => changeOf(slotOf(r.wire, leaf.path).value, leaf).map((value) => ({ r, leaf, value }))),
+				)
+			await fc.assert(
+				fc.asyncProperty(arb, async ({ r, leaf, value }) => {
+					const v = await verdict(r.kind, changed(r.wire, [{ leaf, value }]))
+					expect("refused" in v && SPEND_CODES.has(v.refused), `${r.name}: ${nameOf(leaf)} gives ${JSON.stringify(v)}`).toBe(true)
+				}),
+				spendRuns.fc,
+			)
+		},
+		spendRuns.testTimeout,
+	)
+
+	const single = "refuses any single change unless ACCEPTED lists its field, and signs a listed one with the derivation's digest"
+	const singleRuns = propertyParams(import.meta.url, single, 300, 30_000)
+	it(
+		single,
+		async () => {
+			const arb = fc.constantFrom(...recs).chain((r) => singleChange(r).map((c) => ({ r, ...c })))
+			await fc.assert(
+				fc.asyncProperty(arb, async ({ r, leaf, value }) => {
+					const v = await verdict(r.kind, changed(r.wire, [{ leaf, value }]))
+					if (!("refused" in v)) await holdSigned(r, nameOf(leaf), v)
+				}),
+				singleRuns.fc,
+			)
+		},
+		singleRuns.testTimeout,
+	)
+
+	const sweep = "refuses every fixed change to every leaf ACCEPTED does not list, a twentieth of the leaves on a pull request"
+	const sweepRuns = propertyParams(import.meta.url, sweep, 1, 30_000)
+	it(
+		sweep,
+		async () => {
+			// One run on a pull request takes every twentieth leaf; the slow run's tenfold scale takes them all.
+			const stride = sweepRuns.fc.numRuns >= 10 ? 1 : 20
+			const offset = Math.abs(sweepRuns.fc.seed) % stride
+			for (const r of recs) await sweepLeaves(r, (i) => (i + offset) % stride === 0)
+		},
+		sweepRuns.testTimeout * 20,
+	)
+
+	const many = "answers up to four changes at once with a signature or its own coded refusal, never another error"
+	const manyRuns = propertyParams(import.meta.url, many, 100, 15_000)
+	it(
+		many,
+		async () => {
+			const arb = fc
+				.constantFrom(...recs)
+				.chain((r) => fc.array(singleChange(r), { minLength: 2, maxLength: 4 }).map((edits) => ({ r, edits })))
+			await fc.assert(
+				fc.asyncProperty(arb, async ({ r, edits }) => {
+					await verdict(r.kind, changed(r.wire, edits))
+				}),
+				manyRuns.fc,
+			)
+		},
+		manyRuns.testTimeout,
+	)
+})
