@@ -142,6 +142,8 @@ export interface BatchRun {
 export interface BridgeMachine {
 	step: UiStep
 	phase: Phase
+	/** In `preflight`, the recipient check has answered and the proving files are loading. */
+	warming: boolean
 	binding: PreflightBinding | null
 	attempt: Attempt | null
 	record: BridgeRecordView | null
@@ -162,6 +164,8 @@ export interface BridgeMachine {
 
 export type BridgeEvent =
 	| { type: "preflight" }
+	/** The preflight's recipient check answered; the proving files load before it is done. */
+	| { type: "warming" }
 	| { type: "preflighted"; binding: PreflightBinding }
 	| { type: "invalidate" }
 	| { type: "refused"; code: UiCode; drift?: Drift }
@@ -194,6 +198,7 @@ export const MAX_NOTICES = 12
 export const initialBridge: BridgeMachine = {
 	step: "preparing",
 	phase: "idle",
+	warming: false,
 	binding: null,
 	attempt: null,
 	record: null,
@@ -404,7 +409,8 @@ const settleBatch = (s: BridgeMachine, patches: readonly PickPatch[]): BridgeMac
 type Handlers = { [K in BridgeEvent["type"]]: (s: BridgeMachine, e: Extract<BridgeEvent, { type: K }>) => BridgeMachine }
 
 const HANDLERS: Handlers = {
-	preflight: (s) => (canPreflight(s) ? { ...s, step: "preparing", phase: "preflight", binding: null, failure: null } : s),
+	preflight: (s) => (canPreflight(s) ? { ...s, step: "preparing", phase: "preflight", warming: false, binding: null, failure: null } : s),
+	warming: (s) => (at(s, "preparing", "preflight") ? { ...s, warming: true } : s),
 	preflighted: (s, e) =>
 		at(s, "preparing", "preflight") ? { ...s, phase: s.attempt || s.batch?.running ? "starting" : "ready", binding: e.binding } : s,
 	invalidate: (s) =>
@@ -458,7 +464,8 @@ const HANDLERS: Handlers = {
 
 export function bridgeReducer(s: BridgeMachine, e: BridgeEvent): BridgeMachine {
 	const handle = HANDLERS[e.type] as (s: BridgeMachine, e: BridgeEvent) => BridgeMachine
-	return handle(s, e)
+	const next = handle(s, e)
+	return next.warming && next.phase !== "preflight" ? { ...next, warming: false } : next
 }
 
 type ListedBridge = Pick<BridgeRecordView, "id" | "receipt">

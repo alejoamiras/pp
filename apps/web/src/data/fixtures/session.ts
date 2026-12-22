@@ -438,7 +438,10 @@ function makeSession(c: Ctx, signature: Hex): Session {
 			await c.signer?.()
 			c.preflights.set(recipient, w.timer.now() + PREFLIGHT_MS)
 		},
-		warmUp: async () => live(),
+		async warmUp() {
+			live()
+			if (w.takeHang("warmUp")) await never()
+		},
 		async prove(a) {
 			live()
 			if (w.takeHang("prove"))

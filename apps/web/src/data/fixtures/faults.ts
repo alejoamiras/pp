@@ -7,6 +7,7 @@ import type { World } from "./world"
  *
  * - `preflight`, `prove`, `submit`: throw the code before anything is sent (`submit` with `UNCERTAIN`
  *   also journals a record with no hash for the note, so later submits need `acceptUncertain`).
+ * - `warmUp`: `hangNext` holds the proving files' first load forever, after the recipient check answered.
  * - `send`: at the Ethereum send, `REVERTED` (mined and reverted, note unspent), `REJECTED` (the
  *   wallet says no), `LOST` (the request fails with no code, so it may have gone out) or `PENDING` (a
  *   hash that is never mined); `hangNext("send")` is a wallet that never answers, leaving the journal
@@ -35,6 +36,7 @@ import type { World } from "./world"
 export const FIXTURE_OPS = [
 	"open",
 	"preflight",
+	"warmUp",
 	"prove",
 	"submit",
 	"send",
