@@ -400,9 +400,12 @@ describe("a bridge of several notes", () => {
 		})
 		const preflight = vi.spyOn(p.session, "preflight")
 		const prove = vi.spyOn(p.session, "prove")
+		const nullifiers = vi.spyOn(p.session, "nullifierOf")
 		await p.driver.submitBatch({ amount: 230n * USDC, recipient: ACCOUNTS.aztec }, p.dispatch, stop.signal)
 		records.mockResolvedValue([])
 		expect([preflight.mock.calls.length, prove.mock.calls.length]).toEqual([0, 0])
+		// Stopped at the journal read, it reads nothing more for its picks.
+		if (at === "records") expect(nullifiers).not.toHaveBeenCalled()
 		expect((await p.driver.bridgeable()).left).not.toContainEqual({ note: A, why: "busy" })
 	})
 
@@ -436,7 +439,8 @@ describe("a bridge of several notes", () => {
 	})
 
 	// Fails if the run reads the journal twice, to mark its picks and then to classify them: a record that is claimed
-	// in between leaves the second read without it, and the pick would be proved again.
+	// in between leaves the second read without it, and the pick would be proved again. `recover` lists no claimed
+	// bridge, so only its own mined hash speaks for it.
 	test("a batch run classifies its picks on the journal read that marked them, so a record claimed meanwhile is never proved again", async () => {
 		const p = await page()
 		const moved: BridgeRecordView = {
@@ -448,12 +452,13 @@ describe("a bridge of several notes", () => {
 			l1TxHash: `0x${"cd".repeat(32)}`,
 		}
 		vi.spyOn(p.session, "records").mockResolvedValue([]).mockResolvedValueOnce([moved])
-		vi.spyOn(p.session, "recover").mockResolvedValue([{ ...moved, step: "mined" }])
+		vi.spyOn(p.session, "recover").mockResolvedValue([])
+		vi.spyOn(p.session, "l1TxState").mockResolvedValue("mined")
 		const prove = vi.spyOn(p.session, "prove")
 		await p.bridge(230n * USDC)
 		expect(prove).not.toHaveBeenCalled()
 		expect(p.picks().map((x) => [x.note, x.state, x.record?.id])).toEqual([
-			[A, "bridged", "moved"],
+			[A, "unconfirmed", "moved"],
 			[B, "open", undefined],
 			[C, "open", undefined],
 			[D, "open", undefined],

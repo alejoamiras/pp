@@ -283,8 +283,9 @@ export const stoppedBeforeProof = (b: BatchRun, f: Failure | null): boolean => f
 
 function stoppedSteps(m: BridgeMachine, picks: readonly BatchPick[]): readonly [StepStatus, StepStatus, StepStatus] {
 	if (m.failure?.during === "preparing") return ["failed", "todo", "todo"]
-	// Nothing of that run was proved or sent; only a pick bridged earlier has a claim to wait on.
-	if (m.batch && stoppedBeforeProof(m.batch, m.failure)) return ["todo", "todo", picks.some(provesBridge) ? "current" : "todo"]
+	// Nothing of that run was proved or sent; only a pick bridged earlier and not yet claimed has a claim to wait on.
+	if (m.batch && stoppedBeforeProof(m.batch, m.failure))
+		return ["todo", "todo", picks.some((p) => p.state === "bridged") ? "current" : "todo"]
 	return picks.some(provesBridge) ? ["done", "done", "current"] : ["done", "failed", "todo"]
 }
 

@@ -261,7 +261,9 @@ const MESSAGES: Record<UiCode, string> = {
 	PREFLIGHT_REQUIRED: "The pre-check expired; nothing was sent. Run it again.",
 	SPEND_MISMATCH: "The prepared spend failed its checks, so nothing was sent.",
 	SENDER_IS_OWNER: "Switch your Ethereum wallet to a separate account: sending from the pool owner's address links it to this bridge.",
-	IN_FLIGHT: "Your earlier transaction for this note is waiting to be mined. Wait for it; the page sends nothing more meanwhile.",
+	// Our own hash pending at the RPC, or mined with its event not read yet: `classify` holds both as in flight.
+	IN_FLIGHT:
+		"Your earlier transaction for this note is waiting to be mined, or was just mined and the page has not read its result yet. Wait for it; the page sends nothing more meanwhile.",
 	UNCERTAIN: "This page could not confirm whether your wallet sent the earlier transaction for this note.",
 	STALE: "The pool kept changing while proving; nothing was sent. Prove again.",
 	SIMULATION_REVERTED: "The bridge would fail on Ethereum, so nothing was sent.",
