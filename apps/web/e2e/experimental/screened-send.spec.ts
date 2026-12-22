@@ -109,26 +109,17 @@ function withChangedSignature(text: string): string {
 }
 
 /**
- * Serves `text` to the page as the bot's latest record, with the bot's own headers, until `unroute`. `requested` turns true
- * in the route's own handler, once the page has asked for the record under it: the spec's own reads (`recordInPage`) all come
- * before a route goes on, so only the page's background read sets it.
+ * Serves `text` to the page as the bot's latest record, with the bot's own headers, until the returned unroute, and waits
+ * until the page's background read has received it whole. The wait matches the body, not only the URL: a read already
+ * under way when the route goes on answers with the bot's own record. A read the page gave up on gives no response, and
+ * the spec's own reads (`recordInPage`) all come while no route is on. A send waits for a read under way, so a Send after
+ * this one goes under `text`.
  */
-async function serveRecord(page: Page, s: Seeded, text: string): Promise<{ requested: () => boolean; unroute: () => Promise<void> }> {
+async function serveRecord(page: Page, s: Seeded, text: string): Promise<() => Promise<void>> {
 	const url = recordUrl(s)
-	let requested = false
-	await page.route(url, async (route) => {
-		requested = true
-		await route.fulfill({ response: await route.fetch(), body: text })
-	})
-	return { requested: () => requested, unroute: () => page.unroute(url) }
-}
-
-/**
- * Waits until the page's background read has asked for the record under `served`'s route. A send waits for a read under
- * way and then takes its record, so a Send after this one sends under the record served.
- */
-async function readByThePage(served: { requested: () => boolean }): Promise<void> {
-	await expect.poll(served.requested, { message: "the page's background read asks for the record", timeout: WAIT.feed }).toBe(true)
+	await page.route(url, async (route) => route.fulfill({ response: await route.fetch(), body: text }))
+	await page.waitForResponse(async (r) => r.url() === url && (await r.text()) === text, { timeout: WAIT.feed })
+	return () => page.unroute(url)
 }
 
 // Fails if the page cannot read the bot's record under its CSP and CORS, has the wallet seal, approve or send anything
@@ -195,13 +186,12 @@ test("sends part of a bridged label to the other account under the ASP's signed 
 	// The page checks the signature before the record's age or lists, so this refusal waits on no bot tick. A record behind
 	// the posted list is not served here: once a deposit is active the bot has signed a list that holds it, and an earlier
 	// record soon passes the page's age limit. The page's component tests cover that case.
-	const altered = await serveRecord(page, s, withChangedSignature(await latestRecord(s)))
-	await readByThePage(altered)
+	const unroute = await serveRecord(page, s, withChangedSignature(await latestRecord(s)))
 	await sendFromLabel()
 	await expect(dialog).toHaveAttribute("data-state", "failed", { timeout: WAIT.sent })
 	await expect(dialog).toContainText("did not pass the checks for this bridge")
 	expect(await asked(), "a record the ASP did not sign reaches no seal, consent or send in the wallet").toEqual(claimedOnly)
-	await altered.unroute()
+	await unroute()
 	step("refused under a record the ASP did not sign")
 
 	// The refused dialog keeps its form, so the user's retry is a second Send from it, under the bot's live record.
@@ -219,11 +209,10 @@ test("sends part of a bridged label to the other account under the ASP's signed 
 	// poll read in the page with the registry's current root, and the send takes it. A newer root posted before Send leaves
 	// it the prior, unless that post removes a label: then the page refuses it as unposted and the spec fails, never passes
 	// falsely.
-	const served = await serveRecord(page, s, live)
-	await readByThePage(served)
+	const unrouteLive = await serveRecord(page, s, live)
 	await dialog.getByRole("button", { name: "Send", exact: true }).click()
 	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })
-	await served.unroute()
+	await unrouteLive()
 	step("screened send sent")
 	expect(await asked(), "the wallet built, approved and sent the transfer once").toEqual({
 		seals: claimedOnly.seals + 1,
