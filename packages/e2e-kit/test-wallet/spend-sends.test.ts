@@ -731,9 +731,9 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		expect(h.count("simulate")).toBe(0)
 	})
 
-	it("refuses a proof that spends other notes, or publishes no S1 or two, and drops the entry", async () => {
+	it("refuses a proof that spends other notes, or publishes no S1, two, or another, and drops the entry", async () => {
 		const h = await sendHarness()
-		const proofs: ((payload: ExecutionPayload, s1: ValidityV1) => Promise<Proven>)[] = [
+		const proofs: ((payload: ExecutionPayload, s1: ValidityV1, body: ValidityBodyV1) => Promise<Proven>)[] = [
 			async (payload, s1) => {
 				const { effects } = await simulated(payload, h.world)
 				const others = { ...effects, nullifiers: [effects.nullifiers[0]!, Fr.random()] }
@@ -755,10 +755,16 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 					effects: (await simulated(payload, h.world)).effects,
 				}
 			},
+			// One S1, but not the one the wallet checked: the same body, registered at another leaf.
+			async (payload, _s1, body) => ({
+				enqueued: [await enqueued(h.hub, "_ragequit_ticket", ticketArgs(h.world))],
+				logs: await s1Logs(await signedS1(body, KEY, LEAF + 1n), h.world.w.core.token),
+				effects: (await simulated(payload, h.world)).effects,
+			}),
 		]
 		for (const proof of proofs) {
-			const { payload, entry, s1 } = await h.sealed()
-			h.prover.prove = async (p) => provenTx(await proof(p, s1))
+			const { payload, entry, s1, body } = await h.sealed()
+			h.prover.prove = async (p) => provenTx(await proof(p, s1, body))
 			refused(h, await h.send(payload), "SPEND_SEND_REFUSED", entry)
 		}
 	})
@@ -786,6 +792,20 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		refused(whole, await whole.send(older.payload), "SPEND_SEND_REFUSED", newer.entry)
 		expect(whole.count("simulate")).toBe(0)
 		expect(await whole.send((await whole.sealed("06")).payload)).toBe(SENT)
+	})
+
+	it("refuses a send whose entry a newer one of the same digest replaced during its registration read, and keeps the newer", async () => {
+		const h = await sendHarness({ world: await spendWorldWithoutChange() })
+		const older = await h.sealed("05")
+		const read = h.hold("l1")
+		const sending = h.send(older.payload)
+		await h.reached("l1")
+		const newer = await h.sealed("06")
+		expect(newer.entry.digest).toBe(older.entry.digest)
+		read()
+		refused(h, await sending, "SPEND_SEND_REFUSED")
+		expect(h.seal.seals.kept.byDigest(newer.entry.digest, h.seal.clock.now)).toBe(newer.entry)
+		expect(h.count("simulate")).toBe(0)
 	})
 
 	it("re-checks right before the node that the entry is still live and sealed to the latest recipient", async () => {
@@ -951,6 +971,14 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		expect(await h.send(ordinary)).toBe("wallet: SPEND_SEND_REFUSED")
 		h.failing.set("transport", "SPEND_SEND_REFUSED")
 		expect(await h.send(ordinary)).toBe("wallet: SPEND_SEND_REFUSED")
+	})
+
+	it("refuses an ordinary send whose proof publishes two claims S1s", async () => {
+		const h = await sendHarness()
+		const { body } = await h.sealed()
+		const claims = await s1Logs(await signedS1({ ...body, kind: "claims" }), h.world.w.core.token)
+		h.prover.prove = async () => provenTx({ logs: [...claims, ...claims] })
+		refused(h, await h.send(await h.ordinary()), "SPEND_SEND_REFUSED")
 	})
 
 	it("sends a claim with its S1 and a payload that calls no hub exit", async () => {

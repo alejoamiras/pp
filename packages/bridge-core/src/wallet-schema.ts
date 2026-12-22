@@ -44,7 +44,8 @@ export const SPEND_WALLET_REFUSALS = [
 	...WALLET_REFUSALS,
 	/**
 	 * A nullifier the simulation made answers no held note; the link, the chain's tip or the ASP registry could not be
-	 * read; or the creation witnesses, the request or its outputs could not be built.
+	 * read; the link names no ASP registry, an ASP key or window out of the policy's bounds, or a window no longer than
+	 * the wallet's margin; or the creation witnesses, the request or its outputs could not be built.
 	 */
 	"SPEND_NOT_BUILT",
 	/** The wallet's simulation of the payload it built failed. */
@@ -54,7 +55,10 @@ export const SPEND_WALLET_REFUSALS = [
 	// A screened transfer's record: checked before consent, at the tip, and again at the simulation's anchor.
 	/** Too old: less than the wallet's margin of the window is left. */
 	"ASP_RECORD_STALE",
-	/** Signed after the anchor, read too long before it was signed, or of a root the registry no longer holds. */
+	/**
+	 * Signed after the tip or the anchor, its root read after it was signed or too long before, or a root the registry
+	 * no longer holds.
+	 */
 	"ASP_RECORD_UNFIT",
 	/** Not the ASP's signature over this deployment, words that are no posted record, or lists that do not rebuild its roots. */
 	"ASP_RECORD_UNTRUSTED",
@@ -102,8 +106,8 @@ const amount = z
 
 /**
  * The longest record text a screened intent carries: both lists full (`MAX_LEAVES` each, the registry's bound), every
- * leaf a 77-digit decimal in quotes with its comma, and 4 KiB for the signed record around them. The wallet
- * refuses a longer one before it parses anything.
+ * leaf a 77-digit decimal in quotes with its comma, and 4 KiB for the signed record around them. The schema refuses
+ * a longer one; a wallet bounds the intent's whole text from it before parsing.
  */
 export const MAX_ASP_RECORD_BYTES = 2 * 2 ** MAX_SUBTREE_DEPTH * 80 + 4096
 
