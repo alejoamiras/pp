@@ -199,6 +199,10 @@ jobs:
       # anchor proof and a screened S1's window. --self-test first:
       # it replays crafted regressions, so a guard whose own parser has broken fails here rather
       # than reporting a clean scan of a source it can no longer read.
+      # The comment and string scanner both guards read every source through.
+      - name: noir-clean (self-test)
+        run: bash contracts/bridge/aztec/scripts/noir-clean.sh --self-test
+
       - name: check-sole-consumer (self-test)
         run: bash contracts/bridge/aztec/scripts/check-sole-consumer.sh --self-test
 

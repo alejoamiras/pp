@@ -329,9 +329,11 @@ unconstrained fn a_second_s1_under_the_tag_voids_the_first() {
     for i in 0..VALIDITY_FIELDS_PER_LOG + 1 {
         long.push(0x7000 + i as Field);
     }
-    let mut one = [PrivateLog::empty(); MAX_PRIVATE_LOGS_PER_TX];
-    let _ = put_s1(&mut one, 0, tag, first);
-    assert(validity_payload_from_logs(one, tag).expect(f"one S1") == first);
+    for alone in [first, long] {
+        let mut one = [PrivateLog::empty(); MAX_PRIVATE_LOGS_PER_TX];
+        let _ = put_s1(&mut one, 0, tag, alone);
+        assert(validity_payload_from_logs(one, tag).expect(f"one S1") == alone);
+    }
     for second in [first, long] {
         let mut two = [PrivateLog::empty(); MAX_PRIVATE_LOGS_PER_TX];
         let next = put_s1(&mut two, 0, tag, first);
