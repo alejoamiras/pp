@@ -10,6 +10,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { dirname, join, normalize, relative } from "node:path"
 import { SUITES, TOOLS } from "../nightly"
 import { RUNTIME_LOADS, runtimeLoads } from "./enclave-closure"
+import { forgeTests, testCommand } from "./forge-tests"
+import { SKIPS_RUN_IN } from "../../packages/bridge-core/scripts/check-cases"
 
 const ROOT = join(import.meta.dir, "..", "..")
 // Deployable leaves live under apps/, libraries under packages/.
@@ -378,8 +380,9 @@ const AGGREGATOR_CHECKS: Record<string, string> = {
 const workflow = (file: string): any => Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows", file), "utf8"))
 
 type Step = { id?: string; if?: string; uses?: string; run?: string; env?: Record<string, string>; with?: Record<string, unknown> }
-const actionSteps = (action: string): Step[] =>
-	Bun.YAML.parse(readFileSync(join(ROOT, ".github/actions", action, "action.yml"), "utf8")).runs.steps
+// biome-ignore lint/suspicious/noExplicitAny: parsed-YAML shape is dynamic.
+const readAction = (action: string): any => Bun.YAML.parse(readFileSync(join(ROOT, ".github/actions", action, "action.yml"), "utf8"))
+const actionSteps = (action: string): Step[] => readAction(action).runs.steps
 
 /**
  * The actions a composite action calls: through a nested `uses: ./.github/actions/<name>`, or by
@@ -639,6 +642,9 @@ const RUNNERS: Record<string, (args: string) => Collection[]> = {
 	"packages/pp-env/scripts/fetch.ts": () => [walks("packages/pp-env/contracts")],
 	// A rehearsal fetches through pp-env and builds the checkout it pins with forge.
 	"packages/testnet/scripts/rehearse.ts": () => [walks("packages/pp-env/contracts")],
+	// Each workspace's test files that skip without the forge build, through its own `bun run test`.
+	"scripts/ci-cd/forge-tests.ts": () =>
+		forgeTests().flatMap(({ workspace, files }) => commandRuns(testCommand(workspace, files).join(" "), ".").collections),
 	// It prints where a pinned toolchain binary lives.
 	"packages/run-isolation/src/aztec-toolchain-cli.ts": () => [],
 }
@@ -828,40 +834,62 @@ function commandRuns(raw: string, cwd: string, depth = 0): Runs {
 	}
 }
 
-/**
- * A composite action step's working directory, with each `${{ inputs.<name> }}` read as that input's default. It fails
- * when a workflow passes that input or the directory holds another expression, which the guard does not read.
- */
-function actionDir(action: string, dir: string): string {
-	const inputs = Bun.YAML.parse(readFileSync(join(ROOT, ".github/actions", action, "action.yml"), "utf8")).inputs ?? {}
-	const resolved = dir.replace(/\$\{\{\s*inputs\.([\w-]+)\s*\}\}/g, (_, name: string) => {
-		const passed = readdirSync(join(ROOT, ".github/workflows"))
-			.filter((file) => file.endsWith(".yml"))
-			.flatMap((file) => Object.values(workflow(file).jobs as Record<string, Job>).flatMap((job) => job.steps ?? []))
-			.some((step) => step.uses?.endsWith(`actions/${action}`) && step.with?.[name] !== undefined)
-		const value = inputs[name]?.default
-		if (passed || typeof value !== "string")
-			throw new Error(`${action}: a step's working-directory reads input ${name}, set by a caller`)
-		return value
+/** A call of a local action, with the inputs it passes, each `${{ inputs.<name> }}` of a calling action's read as that caller's. */
+type ActionCall = { action: string; inputs: Record<string, unknown> }
+
+/** `text` with each `${{ inputs.<name> }}` read as the value `call` passes, else the input's default; one with neither stays. */
+function withInputs(call: ActionCall, text: string, read = readAction): string {
+	const declared = read(call.action).inputs ?? {}
+	return text.replace(/\$\{\{\s*inputs\.([\w-]+)\s*\}\}/g, (all, name: string) => {
+		const value = call.inputs[name] ?? declared[name]?.default
+		return typeof value === "string" ? value : all
 	})
-	if (resolved.includes("${{")) throw new Error(`${action}: a step's working-directory holds an expression: ${dir}`)
+}
+
+/** The local actions `steps` call, each with the inputs that call passes, and the actions those call in turn. */
+function actionCalls(steps: readonly Step[], read = readAction, caller?: ActionCall, depth = 0): ActionCall[] {
+	if (depth > 4) throw new Error(`${caller?.action}: local actions nest past 4 levels`)
+	return steps.flatMap((step) => {
+		const action = step.uses === undefined ? undefined : LOCAL_ACTION.exec(step.uses)?.[1]
+		if (action === undefined) return []
+		const passed = Object.entries(step.with ?? {}).map(([name, value]) => [
+			name,
+			caller !== undefined && typeof value === "string" ? withInputs(caller, value, read) : value,
+		])
+		const call = { action, inputs: Object.fromEntries(passed) }
+		return [call, ...actionCalls(read(action).runs.steps, read, call, depth + 1)]
+	})
+}
+
+/** A step's working directory in action `call`, its inputs read; it fails on any expression left, which the guard does not read. */
+function actionDir(call: ActionCall, dir: string, read = readAction): string {
+	const resolved = withInputs(call, dir, read)
+	if (resolved.includes("${{")) throw new Error(`${call.action}: a step's working-directory holds an expression: ${dir}`)
 	return resolved
 }
 
 /** A step's `run` with each variable its `env` sets spelled out. */
 const withEnv = (step: Step): string => (step.run ?? "").replace(/"?\$\{?(\w+)\}?"?/g, (all, name: string) => step.env?.[name] ?? all)
 
-/** Every `run` a job executes, with its working directory: its steps', its local actions', a called workflow's jobs'. */
+/**
+ * Every `run` a job executes, with its working directory: its steps', each local action call's (in the directory its
+ * inputs give), a called workflow's jobs'. An action reached only through a sibling's script path counts with its defaults.
+ */
 function stepRuns(job: Job & { defaults?: { run?: { "working-directory"?: string } } }): [string, string][] {
 	if (job.uses !== undefined)
 		return (Object.values(workflow(LOCAL_WORKFLOW.exec(job.uses)?.[1] ?? "").jobs) as Job[]).flatMap((inner) => stepRuns(inner))
 	const base = job.defaults?.run?.["working-directory"] ?? "."
-	const own = (job.steps ?? []).flatMap((s): [string, string][] =>
-		s.run === undefined ? [] : [[withEnv(s), (s as { "working-directory"?: string })["working-directory"] ?? base]],
-	)
-	const actions = [...actionsOfJob(job)].flatMap((a) =>
-		actionSteps(a).flatMap((s): [string, string][] =>
-			s.run === undefined ? [] : [[withEnv(s), actionDir(a, (s as { "working-directory"?: string })["working-directory"] ?? ".")]],
+	const own = (job.steps ?? []).flatMap((s): [string, string][] => {
+		const dir = (s as { "working-directory"?: string })["working-directory"] ?? base
+		if (dir.includes("${{")) throw new Error(`a step's working-directory holds an expression the guard does not read: ${dir}`)
+		return s.run === undefined ? [] : [[withEnv(s), dir]]
+	})
+	const calls = actionCalls(job.steps ?? [])
+	const called = new Set(calls.map((c) => c.action))
+	const unreached = [...actionsOfJob(job)].filter((a) => !called.has(a)).map((action): ActionCall => ({ action, inputs: {} }))
+	const actions = [...calls, ...unreached].flatMap((call) =>
+		actionSteps(call.action).flatMap((s): [string, string][] =>
+			s.run === undefined ? [] : [[withEnv(s), actionDir(call, (s as { "working-directory"?: string })["working-directory"] ?? ".")]],
 		),
 	)
 	return [...own, ...actions].map(([run, cwd]) => [run.replace(/\\\n\s*/g, " "), cwd])
@@ -1274,19 +1302,25 @@ describe("CI behavior-gating guard", () => {
 	})
 
 	// The pin suites skip without the forge artifacts or anvil, and this is the one job that has both.
-	test("the forge job runs every artifact pin and the deploy registry test behind its artifact checks, and its filter covers both", () => {
+	test("the forge job runs every test file that skips without the build behind its artifact checks, and its filter covers them", () => {
 		const step = workflow("_bridge-contracts.yml").jobs.forge.steps.find((s: Step) => s.name?.startsWith("ABI pins"))
 		const lines: string[] = step.run
 			.trim()
 			.split("\n")
 			.filter((l: string) => !l.trim().startsWith("#"))
-		const runs = [
-			"bun run --cwd packages/bridge-core test -- factory-abi",
-			"bun run --cwd packages/bridge-core test -- tee-pin",
-			"bun run --cwd packages/testnet test -- src/creation.test.ts",
-			"bun run --cwd packages/testnet test -- src/cli-deploy.test.ts",
-			"bun run --cwd packages/testnet test -- src/tee-deploy.test.ts",
-		]
+		const runs = ["bun scripts/ci-cd/forge-tests.ts"]
+		// The files the derivation must find today: a skip condition it stopped reading would drop one.
+		expect(forgeTests().flatMap(({ workspace, files }) => files.map((f) => `${workspace}/${f}`))).toEqual(
+			expect.arrayContaining([
+				"packages/bridge-core/src/client/tee-pin.test.ts",
+				"packages/bridge-core/src/factory-abi.test.ts",
+				"packages/testnet/src/cli-deploy.test.ts",
+				"packages/testnet/src/creation.test.ts",
+				"packages/testnet/src/guards.test.ts",
+				"packages/testnet/src/tee-deploy.test.ts",
+				"packages/testnet/src/tee-targets.test.ts",
+			]),
+		)
 		const checks = [
 			"test -f contracts/bridge/evm/out/PortalFactory.sol/PortalFactory.json",
 			"test -f contracts/bridge/evm/out/ProcessorPortalImpl.sol/ProcessorPortalImpl.json",
@@ -1491,7 +1525,12 @@ describe("CI behavior-gating guard", () => {
 		expect(x.needs).toBe("changes")
 		expect(x.if).toBe("needs.changes.outputs.stack == 'true'")
 		const run = x.steps.find((s: { name?: string }) => s.name === "Policy and app-path cases")
-		expect(run.run).toContain("bun run test:integration:stack --experimental test/integration/stack/policy.stack.test.ts")
+		// The one file whose skips the bridge shards may show, so it runs whole: no other file, no name filter.
+		const allowed = SKIPS_RUN_IN.bridge
+		expect(allowed?.group).toBe("stack-x")
+		expect(/bun run test:integration:stack [^|]*/.exec(run.run.replace(/\\\n\s*/g, ""))?.[0].trim()).toBe(
+			`bun run test:integration:stack --experimental ${allowed?.file} --reporter=verbose --reporter=json --outputFile.json="$GITHUB_WORKSPACE/stack-x.json" 2>&1`,
+		)
 		expect(run.run).toContain('check-cases.ts stack-x "$GITHUB_WORKSPACE/stack-x.json"')
 		expect(jobs.status.needs).toContain("stack-x")
 		for (const [name, job] of Object.entries(jobs) as [string, { steps?: { run?: string }[] }][])
@@ -1541,8 +1580,10 @@ describe("CI behavior-gating guard", () => {
 			"bunfig.toml",
 			"patches/**",
 		]
+		// Named, and no `!` pattern takes any of it back.
 		for (const p of [...calls.map((c) => `${c.slice(2)}/**`), ...roots]) {
 			expect(poolClient, `pool-client must gate ${p}`).toContain(p)
+			expect(startsOn(p, [poolClient]), `pool-client must gate all of ${p}`).toBe(true)
 		}
 		for (const job of ["unit", "suites"]) expect(jobs[job].if, job).toBe("needs.changes.outputs.pool-client == 'true'")
 	})
@@ -1985,6 +2026,8 @@ describe("narrowed gates", () => {
 			"packages/bridge-core/src/client/validity-request/link.ts",
 			"packages/bridge-core/src/client/exits.test.ts",
 			"README.md",
+			// A policy recording: only the fixtures check of the unit tests every pull request runs reads one.
+			"packages/tee-policy/fixtures/s9-new.json",
 		])
 			expect(unknown(path), path).toBe(false)
 	})
@@ -2118,6 +2161,34 @@ describe("narrowed gates", () => {
 		)
 	})
 
+	test("the guard runs a local action's steps in the directory its caller passes, and refuses a directory it cannot read", () => {
+		const input = (name: string) => `\${{ inputs.${name} }}`
+		const actions: Record<string, unknown> = {
+			outer: {
+				inputs: { dir: { default: "." } },
+				runs: { steps: [{ uses: "./.github/actions/inner", with: { "working-directory": input("dir") } }] },
+			},
+			inner: {
+				inputs: { "working-directory": { default: "." } },
+				runs: { steps: [{ run: "bun run test", "working-directory": input("working-directory") }] },
+			},
+		}
+		const read = (action: string) => actions[action]
+		const innerDir = (passed?: Record<string, unknown>) => {
+			const inner = actionCalls([{ uses: "./.github/actions/outer", with: passed }], read).find((c) => c.action === "inner")
+			return inner && actionDir(inner, input("working-directory"), read)
+		}
+		expect(innerDir({ dir: "packages/pool-client" })).toBe("packages/pool-client")
+		expect(innerDir()).toBe(".")
+		expect(() => innerDir({ dir: "${{ matrix.dir }}" })).toThrow(/holds an expression/)
+		// A workflow's own step, or its job's default, is held to the same, a called workflow's through its jobs.
+		const step = { run: "bun scripts/x.ts", "working-directory": input("dir") } as Step
+		expect(() => stepRuns({ steps: [step] })).toThrow(/holds an expression/)
+		expect(() => stepRuns({ defaults: { run: { "working-directory": input("dir") } }, steps: [{ run: "bun x" }] })).toThrow(
+			/holds an expression/,
+		)
+	})
+
 	test("no filter pattern holds an extglob, which Bun.Glob, standing in here for paths-filter's picomatch, reads otherwise", () => {
 		const patterns = [...FILTER_WORKFLOWS, "nightly.yml"].flatMap((wf) => Object.values(filtersOf(wf)).flat())
 		expect(patterns.filter((p) => EXTGLOB.test(p))).toEqual([])
@@ -2129,7 +2200,7 @@ describe("narrowed gates", () => {
 		const [stack = [], localUnit = []] = ["stack", "local-unit"].map((key) => filtersOf("local-stack.yml")[key] ?? [])
 		const e2e = filtersOf("web.yml")["e2e"] ?? []
 		const [unit, integration, localStack] = [
-			vitestRun("packages/bridge-core", "vitest.config.ts", ["tee-pin"]),
+			vitestRun("packages/bridge-core", "vitest.config.ts", ["src/client/tee-pin.test.ts"]),
 			vitestRun("packages/bridge-core", "vitest.integration.config.ts", []),
 			vitestRun("packages/local-stack", "vitest.config.ts", []),
 		].map(([run]) => run as Collection)
@@ -2137,7 +2208,12 @@ describe("narrowed gates", () => {
 		const refused = (c: Collection | undefined, filters: string[][]) => (c === undefined ? [] : uncovered(c, filters))
 		const cases: [string, Collection | undefined, string[][], string[][]][] = [
 			["a Solidity test under test/unit", walks("contracts/bridge/evm"), [contracts], [[...contracts, "!**/test/unit/**"]]],
-			["a pin test in a tee-pin directory", unit, [contracts, pins], [contracts, ["packages/bridge-core/**/*tee-pin*.test.ts"]]],
+			[
+				"a pin test whose name vitest reads case-blind",
+				unit,
+				[contracts, pins],
+				[contracts, ["packages/bridge-core/src/client/tee-pin.test.ts"]],
+			],
 			["a sandbox suite under stack/", integration, [contracts], [[...contracts, "!packages/bridge-core/test/integration/stack/**"]]],
 			["a browser spec under test/unit", playwright, [e2e], [[...e2e, "!**/test/unit/**"]]],
 			["a Markdown entry the sole-consumer guard walks", walks("contracts/bridge/aztec"), [noir], [[...noir, "!**/*.md"]]],
@@ -2221,13 +2297,13 @@ describe("narrowed gates", () => {
 	// A unit file a job runs by name is left out of its gate with every other, so a filter of its own names it back,
 	// as vitest reads the name: a case-blind substring of the path below the package.
 	test("the forge job's pin tests and the bridge cases' unit files each start their job", () => {
-		const forge = workflow("_bridge-contracts.yml").jobs.forge.steps.find((s: Step) => s.name?.startsWith("ABI pins"))
-		const named = [...(forge.run as string).matchAll(/^ *bun run --cwd (packages\/[\w-]+) test -- (\S+)$/gm)]
-		expect(named.length).toBe(5)
-		expect(filtersOf("bridge-contracts.yml")["pins"]).toEqual(named.flatMap(([, dir = "", arg = ""]) => containing(dir, arg)))
+		const derived = forgeTests()
+		expect(derived.flatMap(({ files }) => files).length, "the forge job runs some test file").toBeGreaterThan(0)
+		expect(filtersOf("bridge-contracts.yml")["pins"]).toEqual(
+			derived.flatMap(({ workspace, files }) => files.flatMap((f) => containing(workspace, f))),
+		)
 		const pins = gatedBy(filtersOf("bridge-contracts.yml")["pins"] ?? [])
-		for (const path of ["packages/bridge-core/src/client/tee-pin/registry.test.ts", "packages/bridge-core/src/TEE-PIN.test.ts"])
-			expect(pins(path), path).toBe(true)
+		expect(pins("packages/testnet/SRC/Guards.test.ts"), "as vitest reads a name: case-blind").toBe(true)
 		const outputs = workflow("bridge-contracts.yml").jobs.changes.outputs
 		expect(outputs.contracts).toContain("steps.filter.outputs.pins == 'true'")
 		const jobs = workflow("local-stack.yml").jobs
@@ -2354,8 +2430,13 @@ describe("the nightly on a pull request", () => {
 		for (const suite of ["local-stack-long-idle", "testnet-stack-rehearsal", "policy-recovery", "real-wallet"])
 			has(suite, "local-stack.yml", "stack")
 		has("real-wallet", "web.yml", "web")
-		for (const suite of SUITES.filter((s) => s.tools.includes("pool")))
+		for (const suite of SUITES.filter((s) => s.tools.includes("pool"))) {
 			expect(nightly[suite.name], suite.name).toContain("packages/pp-env/**")
+			// No `!` pattern takes back a file of it but a test file, which the runner model holds each suite to below.
+			const starts = gatedBy(nightly[suite.name] ?? [])
+			const missed = allWalkable().filter((f) => f.startsWith("packages/pp-env/") && !/\.test\.tsx?$/.test(f) && !starts(f))
+			expect(missed, `${suite.name} gates all of pp-env`).toEqual([])
+		}
 	})
 
 	// Each suite's filter is held as a PR gate is, by the same runner model: what its preparation, its command and its
