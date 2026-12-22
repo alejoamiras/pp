@@ -11,6 +11,7 @@ import { SYNTHETIC_CORE as CORE, seededSigner } from "@pp/tee-policy/fixtures/sy
 import { ValidityRefusedError } from "@pp/tee-policy/refusals"
 import { describe, expect, it } from "vitest"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../../artifacts"
+import { MAX_ASP_RECORD_BYTES } from "../../wallet-schema"
 import {
 	ASP_RECORD_MARGIN_SEC,
 	type AspRecordTrust,
@@ -199,6 +200,14 @@ describe("parseSignedAspLists: the version-1 wire form", () => {
 		)
 	})
 
+	it("writes the largest record within the text a screened intent may carry", () => {
+		const most = BN254_P - 1n
+		const full = Array<bigint>(MAX_LEAVES).fill(most)
+		const record = Object.fromEntries(Object.keys(RECORD).map((k) => [k, most])) as AspRecordV1
+		const largest = { signed: { record, signedAt: most, signature: `0x${"ff".repeat(65)}` as Hex }, lists: { pool: full, birth: full } }
+		expect(serializeSignedAspLists(largest).length).toBeLessThanOrEqual(MAX_ASP_RECORD_BYTES)
+	})
+
 	it("reads back the committed record vectors and the claims-world fixture's record, and the vectors' signatures pass", async () => {
 		const path = fileURLToPath(new URL("../../../../bridge-spec/vectors/asp-record-v1.json", import.meta.url))
 		const vectors = (JSON.parse(readFileSync(path, "utf8")) as { cases: Record<string, string>[] }).cases
@@ -270,5 +279,7 @@ describe("aspTrustOf", () => {
 			noRegistry,
 		]
 		expect(refused.map((l) => clientCode(() => aspTrustOf(l)))).toEqual(refused.map(() => "MANIFEST_INCOMPLETE"))
+		// An address with leading zero nibbles keeps all 40 digits, as the policy compares the key's text.
+		expect(aspTrustOf(withRegistry(1n, 900n)).signer).toBe(`0x${"0".repeat(39)}1`)
 	})
 })

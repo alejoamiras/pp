@@ -18,7 +18,7 @@ import type { SpentNote } from "@pp/tee-policy/policy-signer"
 import { ValidityRequestV1Schema } from "@pp/tee-policy/requests"
 import { checkValidity } from "@pp/tee-policy/validity"
 import { getAddress, type Hex } from "viem"
-import { beforeAll, describe, expect, it } from "vitest"
+import { beforeAll, describe, expect, it, vi } from "vitest"
 import { KEPT_SPEND_MS, type KeptSpend, KeptSpends, MAX_INTENT_CHARS, type SealSpendDeps, sealSpend } from "./seal-spend"
 import {
 	changeUnder,
@@ -290,6 +290,26 @@ describe("sealSpend", () => {
 		expect(h.sealed.map((s) => s.x)).toEqual([word("11"), word("44"), word("44")])
 	})
 
+	it("answers a waiting intent from the entry an identical one waiting before it kept under the same new key", async () => {
+		const h = await harness()
+		const open = h.holdSimulation()
+		const running = h.ask()
+		await until(() => h.count("simulate") === 1)
+		const first = h.ask(intent("06"))
+		await until(() => h.count("nhkOf") === 2)
+		// Read under a rotated key, the same intent neither finds an entry nor shares the build waiting under the old one.
+		h.pins.push(keyAt(11n, "44"), keyAt(11n, "44"), keyAt(11n, "44"))
+		const second = h.ask(intent("06"))
+		await until(() => h.count("nhkOf") === 3)
+		open()
+		const [, a, b] = await Promise.all([running, first, second])
+		expect(a.ok).toBe(true)
+		expect(b).toEqual(a)
+		expect(h.sealed.map((s) => s.x)).toEqual([word("11"), word("44")])
+		// Each waited its own turn and read the pin again there.
+		expect([h.count("readPin"), h.pins.length]).toEqual([5, 0])
+	})
+
 	it("deletes the old key's entries on a newer key's read, even when the build under the new key fails", async () => {
 		const h = await harness()
 		await h.ask()
@@ -459,8 +479,10 @@ describe("sealSpend, a screened transfer", () => {
 			const s = await simulated(tx, t)
 			return { ...s, effects: { ...s.effects, nullifiers: [s.effects.nullifiers[0]!, Fr.random()] } }
 		}
+		const owner = vi.spyOn(none.deps, "completeAddressOf")
 		expect(await none.ask()).toEqual(refused("SPEND_NOT_BUILT"))
 		expect(none.calls.at(-1)).toBe("notes")
+		expect(owner).not.toHaveBeenCalled()
 	})
 
 	it("keys its kept entry by the record's canonical form: another spelling is answered from it, another signing builds afresh", async () => {

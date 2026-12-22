@@ -20,6 +20,8 @@ describe("screenedTransferCalls", () => {
 		const words = [9n, 25n, 0xabe1n, 1n, 2n, 3n, 4n, ...Array<bigint>(MAX_DEPTH - 2).fill(0n)]
 		expect(call?.args.map((a) => a.toBigInt())).toEqual(words)
 		expect(p.feePayer?.equals(await sponsoredFpcAddress())).toBe(true)
+		const fresh = p.capsules.filter((c) => c.storageSlot.equals(OUTPUT_SEED_SLOT))
+		expect(fresh.map((c) => [c.contractAddress.toString(), c.data.length, c.data[0]?.isZero()])).toEqual([[TOKEN.toString(), 1, false]])
 		const seeded = withOneOutputSeed(p, TOKEN, new Fr(5n))
 		const seeds = seeded.capsules.filter((c) => c.storageSlot.equals(OUTPUT_SEED_SLOT))
 		expect(seeds.map((c) => [c.contractAddress.toString(), c.data.map((f) => f.toBigInt())])).toEqual([[TOKEN.toString(), [5n]]])
