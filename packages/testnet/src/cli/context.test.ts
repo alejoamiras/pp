@@ -36,7 +36,7 @@ test("the checks before opening hold the implementation to the standalone regist
 	expect(openContextOf(d, {} as PublicClient, {}).expected.teeRegistry).toBeUndefined()
 })
 
-// A field swapped or dropped would hold deploy's node and open's checks to a contract the file does not approve.
+// Deploy and open share this mapping, so each expected field must come from its matching deployment field.
 test("deploy and open hold the node to the file's own registry, rollup, Inbox, Outbox and rollup version", () => {
 	const file = resolve(import.meta.dirname, "../../deployments/testnet-own.json")
 	const d = parseDeployment(JSON.parse(readFileSync(file, "utf8")))
