@@ -6,7 +6,7 @@ import type { BridgeClientErrorCode, StaleRootCode } from "./stack-types"
 import type { PayeeRefusal } from "./parse"
 import type { RequestCodeRefusal } from "./request-code"
 import type { WalletKind } from "./wallet/types"
-import type { WalletRefusal } from "@pp/bridge-core/wallet-schema"
+import type { SpendWalletRefusal, WalletRefusal } from "@pp/bridge-core/wallet-schema"
 
 /** Outcomes the app names itself, beside bridge-core's closed set. */
 export type AppCode =
@@ -17,6 +17,8 @@ export type AppCode =
 	| "CLAIM_REVERTED"
 	| "CLAIM_FAILED"
 	| ClaimS1Code
+	| SpendCode
+	| CollectCode
 	| BuildCode
 	| PinCode
 	| "NOT_GRANTED"
@@ -83,6 +85,32 @@ export type ClaimS1Code =
 	| "SIGNER_UNPINNED"
 	| "SIGNER_UNTRUSTED"
 
+/**
+ * Why a ragequit the wallet builds and seals (`sealSpendRequest`) stopped with nothing sent: the wallet's refusal, each
+ * by its own name but `DEPLOYMENT_MISMATCH`, which the page's own code of that name already says of the page; its
+ * missing method or any other failure of the call; the enclave's limit for its notes; or the wallet's refusal of its
+ * send, which also sent nothing.
+ */
+export type SpendCode =
+	| Exclude<SpendWalletRefusal, "DEPLOYMENT_MISMATCH">
+	| "WALLET_DEPLOYMENT_MISMATCH"
+	| "SPEND_SEAL_MISSING"
+	| "SPEND_SEAL_FAILED"
+	| "RAGEQUIT_CAP_REACHED"
+	| "SPEND_SEND_REFUSED"
+	| "SPEND_EXIT_UNSUPPORTED"
+	| "SPEND_WALLET_STUCK"
+
+/**
+ * Why a collect co-signed by the enclave signer's policy sent nothing, beside the signer's own answers (`ClaimS1Code`):
+ * the policy refused the exit, or one exit of a Collect all, which the page cannot name; the exit's transaction
+ * published no S1; or a part of its settle request is not yet in the archive Ethereum has finalized.
+ */
+export type CollectCode = "COLLECT_REFUSED" | "COLLECT_ALL_REFUSED" | "COLLECT_UNSIGNED_EXIT" | "COLLECT_NOT_FINAL"
+
+/** The page's code for the wallet's refusal `r` of a spend. */
+export const spendRefusalCode = (r: SpendWalletRefusal): SpendCode => (r === "DEPLOYMENT_MISMATCH" ? "WALLET_DEPLOYMENT_MISMATCH" : r)
+
 /** An action the build refuses before any wallet request (`BuildRefusal`): it bundles no exit co-signer, or pins S1s. */
 export type BuildCode = "EXITS_UNAVAILABLE" | "UNSIGNED_OUTPUTS" | "REQUESTS_UNPAYABLE"
 
@@ -142,6 +170,35 @@ export const HELD_LIST_CODES: ReadonlySet<AllowListCode> = new Set(["LIST_TIMEOU
 
 export type UiCode = BridgeClientErrorCode | AppCode
 
+/** Why the wallet sealed nothing for the enclave, each with what to do next; the wallet's code is never shown. */
+export const WALLET_REFUSAL_MESSAGES: Record<WalletRefusal, string> = {
+	INVALID_REQUEST: "Your wallet could not read this page's request, so it sealed nothing. Reload the page, then try again.",
+	PIN_MISSING: "Your wallet has no enclave pinned for this bridge, so it sealed nothing. Use a wallet set up for this bridge.",
+	L1_UNAVAILABLE:
+		"Your wallet could not check the enclave on Ethereum, so it sealed nothing. Check its Ethereum connection, then try again.",
+	DEPLOYMENT_MISMATCH:
+		"The bridge on Ethereum is not the one your wallet is set up for, so it sealed nothing. Use this bridge's own app and wallet setup.",
+	CODE_MISMATCH: "A contract behind the enclave does not run the bridge's code, so your wallet sealed nothing. Do not try again.",
+	PCR0_REFUSED: "The enclave registry trusts an enclave build your wallet does not, so it sealed nothing. Do not try again.",
+	TEE_NOT_REGISTERED: "The enclave this page named is not registered, so your wallet sealed nothing. Reload the page, then try again.",
+	ENC_KEY_INVALID: "The enclave's registered key is not one your wallet accepts, so it sealed nothing. Do not try again.",
+	CONSENT_DENIED: "You declined in your wallet, so nothing was sent. Try again when you are ready.",
+	ACCOUNT_NOT_HELD: "The connected wallet does not hold this note's account. Connect the wallet that holds it.",
+	ACCOUNT_NOT_DEDICATED:
+		"This account was not added to your wallet for the bridge, so its key stays in the wallet. Use an account added for the bridge.",
+}
+
+/** Why the wallet built and sealed no ragequit: `WALLET_REFUSAL_MESSAGES`, then the build's own refusals. */
+export const SPEND_REFUSAL_MESSAGES: Record<SpendWalletRefusal, string> = {
+	...WALLET_REFUSAL_MESSAGES,
+	SPEND_NOT_BUILT:
+		"Your wallet could not build this ragequit's request for the enclave from the notes it holds, so nothing was sent. Refresh your balances, then try again.",
+	SIMULATION_FAILED: "Your wallet found that this ragequit would fail, so nothing was sent. Refresh your balances, then try again.",
+	SPEND_BUSY: "Your wallet is still building other ragequit requests, so nothing was sent. Try again in a moment.",
+}
+
+const { DEPLOYMENT_MISMATCH: WALLET_DEPLOYMENT_MISMATCH, ...SPEND_REFUSED } = SPEND_REFUSAL_MESSAGES
+
 const MESSAGES: Record<UiCode, string> = {
 	FORGED_SESSION: "This sign-in is no longer valid. Sign in with Ethereum again.",
 	SESSION_DEPLOYMENT_MISMATCH: "This sign-in belongs to another deployment. Sign in with Ethereum again.",
@@ -189,6 +246,28 @@ const MESSAGES: Record<UiCode, string> = {
 	SIGNER_REFUSED: "The bridge's enclave signer refused, or answered another request, so nothing was sent. Try again later.",
 	SIGNER_UNPINNED: "The bridge's enclave signer was not the one this app's deployment pins, so nothing was sent.",
 	SIGNER_UNTRUSTED: "The bridge's enclave signer answered with code, a build or a key this app did not trust, so nothing was sent.",
+	...SPEND_REFUSED,
+	WALLET_DEPLOYMENT_MISMATCH,
+	SPEND_SEAL_MISSING:
+		"Your Aztec wallet can't build this ragequit's request for the enclave, so nothing was sent and your notes stay in your wallet. This page's ragequit needs a wallet that builds spend requests.",
+	SPEND_SEAL_FAILED:
+		"Your Aztec wallet could not answer this ragequit's request for the enclave, so nothing was sent and your notes stay in your wallet. Try again.",
+	RAGEQUIT_CAP_REACHED:
+		"The signing service reported a limit for this ragequit's notes, so nothing was sent by this attempt. Try again in an hour.",
+	SPEND_SEND_REFUSED:
+		"Your wallet refused this ragequit before sending it, so nothing was sent. Try again; a new attempt may use one of the enclave's limited signatures for these notes.",
+	SPEND_EXIT_UNSUPPORTED:
+		"This wallet doesn't send that exit on this deployment, so nothing was sent. Your protected notes go back to Ethereum by ragequit; a public balance has no way back here.",
+	SPEND_WALLET_STUCK:
+		"Your wallet is still held by an earlier send that never finished, so this ragequit was not sent. Reload the wallet, then try again. The earlier send may still have reached the network.",
+	COLLECT_REFUSED:
+		"The bridge's enclave signer refused to co-sign this exit, or this page could not build what the signer checks for it, so nothing was sent. Try again in a few minutes; if it fails again, this page can't collect this exit.",
+	COLLECT_ALL_REFUSED:
+		"The bridge's enclave signer refused one of these exits, or this page could not build what the signer checks for one, so nothing was sent. Collect each exit on its own row with Collect on Ethereum: the one that fails says why.",
+	COLLECT_UNSIGNED_EXIT:
+		"This exit's Aztec transaction carries no signature from the bridge's enclave, which its signer needs before it co-signs a collect, so nothing was sent. This page can't collect this exit.",
+	COLLECT_NOT_FINAL:
+		"Part of what the bridge's enclave signer checks for this collect is not yet in the Aztec state Ethereum has finalized, so nothing was sent. Try again in a few minutes.",
 	EXITS_UNAVAILABLE:
 		"Withdrawing to Ethereum, ragequit included, isn't available on this page, and nothing was sent. Your funds stay in your Aztec wallet, and this page can't move them back to Ethereum.",
 	REQUESTS_UNPAYABLE:
@@ -318,17 +397,18 @@ export const UI_CODES = Object.keys(MESSAGES) as readonly UiCode[]
 const KNOWN_CODES: ReadonlySet<string> = new Set(UI_CODES)
 
 /**
- * What a page offers that some sentences name: exits (`offersExits`), Send and Unshield from a label
- * (`offersLabelSpends`), and opening a payment request.
+ * What a page offers that some sentences name: exits (`offersExits`), the ragequit (`offersRagequit`), Send and
+ * Unshield from a label (`offersLabelSpends`), and opening a payment request.
  */
 export interface PageOffers {
 	readonly exits: boolean
+	readonly ragequit: boolean
 	readonly sends: boolean
 	readonly requests: boolean
 }
 
 /** A page that offers none of them: a sentence for it is true on any page. */
-const BARE: PageOffers = { exits: false, sends: false, requests: false }
+const BARE: PageOffers = { exits: false, ragequit: false, sends: false, requests: false }
 
 /** `names` as a sentence lists them: "A, B and C". */
 const listed = (names: readonly string[]): string =>
@@ -336,6 +416,10 @@ const listed = (names: readonly string[]): string =>
 
 /** The codes whose sentence names an action some page refuses, each built from what the page offers. */
 const PAGE_SENTENCES = {
+	EXITS_UNAVAILABLE: (p: PageOffers) =>
+		p.ragequit
+			? "Withdrawing to Ethereum isn't available on this page, and nothing was sent. Your protected notes go back to Ethereum by ragequit; a public balance has no way back here."
+			: MESSAGES.EXITS_UNAVAILABLE,
 	UNSHIELD_REVERTED: (p: PageOffers) =>
 		p.exits
 			? MESSAGES.UNSHIELD_REVERTED
@@ -393,24 +477,6 @@ export const PAYEE_MESSAGES: Record<PayeeRefusal, string> = {
 }
 
 export const RECIPIENT_MESSAGE = "Enter an Aztec address: 0x followed by 64 hex digits."
-
-/** Why the wallet sealed nothing for the enclave, each with what to do next; the wallet's code is never shown. */
-export const WALLET_REFUSAL_MESSAGES: Record<WalletRefusal, string> = {
-	INVALID_REQUEST: "Your wallet could not read this page's request, so it sealed nothing. Reload the page, then try again.",
-	PIN_MISSING: "Your wallet has no enclave pinned for this bridge, so it sealed nothing. Use a wallet set up for this bridge.",
-	L1_UNAVAILABLE:
-		"Your wallet could not check the enclave on Ethereum, so it sealed nothing. Check its Ethereum connection, then try again.",
-	DEPLOYMENT_MISMATCH:
-		"The bridge on Ethereum is not the one your wallet is set up for, so it sealed nothing. Use this bridge's own app and wallet setup.",
-	CODE_MISMATCH: "A contract behind the enclave does not run the bridge's code, so your wallet sealed nothing. Do not try again.",
-	PCR0_REFUSED: "The enclave registry trusts an enclave build your wallet does not, so it sealed nothing. Do not try again.",
-	TEE_NOT_REGISTERED: "The enclave this page named is not registered, so your wallet sealed nothing. Reload the page, then try again.",
-	ENC_KEY_INVALID: "The enclave's registered key is not one your wallet accepts, so it sealed nothing. Do not try again.",
-	CONSENT_DENIED: "You declined in your wallet, so nothing was sent. Try again when you are ready.",
-	ACCOUNT_NOT_HELD: "The connected wallet does not hold this note's account. Connect the wallet that holds it.",
-	ACCOUNT_NOT_DEDICATED:
-		"This account was not added to your wallet for the bridge, so its key stays in the wallet. Use an account added for the bridge.",
-}
 
 /** Why a pasted request code is refused, each with what to do instead. */
 export const REQUEST_CODE_MESSAGES: Record<RequestCodeRefusal, string> = {

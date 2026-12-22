@@ -1,14 +1,14 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { type Address, decodeDeployData, getAddress, getContractAddress, type Hex, size, toHex } from "viem"
+import { type Address, decodeDeployData, getAddress, getContractAddress, type Hex, size } from "viem"
 import { describe, expect, it } from "vitest"
 import { forgeArtifact } from "./creation"
 import type { TestnetDeployment } from "./schema"
 import { GuardError } from "./errors"
 import { deployedRegistry, planTeeDeploy, TEE_CREATION_GAS } from "./tee-deploy"
-import { addressWord, pcr0Hash, RUNTIME_PINS, type RuntimePin, uintWord } from "./tee-pins"
+import { addressWord, pcr0Hash, uintWord } from "./tee-pins"
 import { TX_GAS_CAP } from "./tee-send"
-import { scratchHome } from "./test-support"
+import { type Artifact, deployedRuntime, scratchHome } from "./test-support"
 
 const FROM: Address = "0x7473c0B7E59440401ec33A0b2b9263C98D92e270"
 const PCR0: Hex = `0x${"d9".repeat(48)}`
@@ -19,17 +19,8 @@ const network = {
 	rollupVersion: 679261766,
 } as const
 
-type Artifact = { abi: never; bytecode: { object: Hex }; deployedBytecode: { object: Hex } }
 const artifact = (name: string) => JSON.parse(readFileSync(forgeArtifact(name), "utf8")) as Artifact
-
-/** The artifact's runtime with each immutable written in place, as a deployed contract holds it. */
-function deployed(name: "CertManager" | "NitroValidator" | "TeeRegistry", words: Record<string, Hex>): Hex {
-	const pin: RuntimePin = RUNTIME_PINS[name]
-	const bytes = Buffer.from(artifact(name).deployedBytecode.object.slice(2), "hex")
-	for (const [imm, ranges] of Object.entries(pin.immutables))
-		for (const [start] of ranges) Buffer.from((words[imm] as Hex).slice(2), "hex").copy(bytes, start)
-	return toHex(bytes)
-}
+const deployed = deployedRuntime
 
 describe("the TEE registry's creations", () => {
 	it("each carry a gas limit above Sepolia's measured simulation, all three past 2^24 into EIP-8037's reservoir", () => {

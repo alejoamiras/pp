@@ -14,7 +14,7 @@ import { privateKeyToAccount } from "viem/accounts"
 import { aspRootRegistryArtifact } from "../../src/asp-registry-artifact"
 import { PORTAL_FACTORY_ABI } from "../../src/factory-abi"
 import type { L1Ctx } from "../l1-ctx"
-import { type ExpectedBindings, rollupEndpointsOf } from "../../src/generation-bindings"
+import { type ExpectedBindings, NodeMovedError, rollupEndpointsOf } from "../../src/generation-bindings"
 import { hubTokenFor } from "../../src/hub-l2"
 import { registeredTee } from "../../src/tee-registry"
 import type { StackManifest } from "../../src/stack-manifest"
@@ -25,7 +25,7 @@ import { createActor, SANDBOX_ACTOR_SALT, SANDBOX_ACTOR_SECRET } from "../sandbo
 import { createL1Clients, createL2Wallet, createNode } from "../script-bootstrap"
 import { missingEvmArtifacts } from "../script-artifacts"
 import { registerHub, sponsoredFpcFee } from "../script-l2"
-import { checkBeforeOpen, checkStillOpenable, type OpenContext } from "./open"
+import { checkBeforeOpen, checkStillOpenable, type ExpectedRollup, type OpenContext } from "./open"
 
 export type StackBridgeBlock = NonNullable<StackManifest["bridge"]>
 
@@ -55,8 +55,13 @@ export type DeployBridgeOptions = {
 	 * the hub and its token get the zero registry.
 	 */
 	registry?: { poster: Hex; birthIntake: Hex; aspSigner: Address; aspWindowSec: number }
-	/** The enclave registry every portal of the generation takes exit co-signatures from; it must hold a key already. */
+	/** The enclave registry every portal of the generation takes exit co-signatures from. */
 	teeRegistry: Address
+	/**
+	 * Whether `teeRegistry` must already hold a key; default `"required"`. `"optional"` is for a live network, whose
+	 * enclave keys live only as long as their instance and register when one co-signs: until then no exit pays.
+	 */
+	teeKey?: "required" | "optional"
 	/** Only an orchestrator passes this, before its heartbeat runs; absent, blocks come from beats. */
 	forceBlock?: () => Promise<void>
 	/** The deploy journal, and the deployer's PXE store unless `l2Deployer` is given; the caller owns and removes it. */
@@ -70,6 +75,50 @@ export type DeployBridgeOptions = {
 	gasSettings?: "node"
 	/** The L2 deploy and send waits; default aztec.js's. */
 	l2WaitTimeoutSec?: number
+	/**
+	 * The node's L1 registry and rollup as the caller approved them. Given, every node-info answer the deploy reads is
+	 * held to them and to `chainId` ({@link heldNode}), the first before the PXE starts; absent, the node is trusted.
+	 */
+	expectedRollup?: ExpectedRollup
+}
+
+/** The node-info fields a deploy derives its L1 bindings from. */
+interface NodeIdentitySource {
+	getNodeInfo(): Promise<{
+		l1ChainId: number
+		rollupVersion: number
+		l1ContractAddresses: Record<"registryAddress" | "rollupAddress" | "inboxAddress" | "outboxAddress", { toString(): string }>
+	}>
+}
+
+/**
+ * `node`, with each `getNodeInfo` answer held to `chainId` and `approved`: one naming another L1 chain, registry,
+ * rollup, Inbox, Outbox or rollup version rejects with {@link NodeMovedError}, so nothing derived from it is sent.
+ * Every other member is `node`'s own.
+ */
+export function heldNode<N extends NodeIdentitySource>(node: N, chainId: number, approved: ExpectedRollup): N {
+	const getNodeInfo = async () => {
+		const info = await node.getNodeInfo()
+		const a = info.l1ContractAddresses
+		const fields: [string, string, string][] = [
+			["L1 chain", String(info.l1ChainId), String(chainId)],
+			["registry", lc(a.registryAddress.toString()), lc(approved.l1Registry)],
+			["rollup", lc(a.rollupAddress.toString()), lc(approved.rollup)],
+			["inbox", lc(a.inboxAddress.toString()), lc(approved.inbox)],
+			["outbox", lc(a.outboxAddress.toString()), lc(approved.outbox)],
+			["rollup version", String(info.rollupVersion), String(approved.rollupVersion)],
+		]
+		for (const [field, seen, want] of fields)
+			if (seen !== want) throw new NodeMovedError(`the node's ${field} ${seen} is not the approved ${want}`)
+		return info
+	}
+	return new Proxy(node, {
+		get(target, prop) {
+			if (prop === "getNodeInfo") return getNodeInfo
+			const v = Reflect.get(target, prop, target)
+			return typeof v === "function" ? v.bind(target) : v
+		},
+	})
 }
 
 /** A deployed generation whose entries are still paused. */
@@ -194,6 +243,7 @@ async function deployOnto(o: DeployBridgeOptions, l1: L1Ctx, l2: L2Ctx): Promise
 		guardianL1: o.guardian ?? l1.account.address,
 		aspRegistry,
 		teeRegistry: o.teeRegistry,
+		teeKey: o.teeKey,
 	}
 	const gen = await deployGeneration(l1, l2, inputs, journal)
 	const token = await preCreateToken(l1, l2, gen, o.pool.asset, journal)
@@ -224,12 +274,18 @@ export function deployerWalletOptions(o: Pick<DeployBridgeOptions, "aztecNode" |
  * Deploys a generation and pre-creates the pool asset's portal, with entries paused. The deployer's
  * PXE is stopped before this rejects; on success the caller owns `stop()` from the moment it returns.
  * @throws Error before the PXE starts and before any send when `teeRegistry` holds no registered key ({@link registeredTee})
+ *   and `teeKey` is not `"optional"`
+ * @throws NodeMovedError when a node answer leaves `expectedRollup`: before the PXE starts for the first, and for a later
+ *   one before any send derived from it; no `getNodeInfo` answer is read after the first L1 send
  */
 export async function deployBridgeGeneration(o: DeployBridgeOptions): Promise<UnopenedBridge> {
 	const l1 = l1For(o)
 	// Before the PXE starts and before any send, the deployer's account and the ASP registry included.
-	await registeredTee(l1.pub, o.teeRegistry)
-	const node = createNode(o.aztecNode)
+	if (o.teeKey !== "optional") await registeredTee(l1.pub, o.teeRegistry)
+	const node = o.expectedRollup ? heldNode(createNode(o.aztecNode), o.chainId, o.expectedRollup) : createNode(o.aztecNode)
+	// The bindings' rollup, read once and first: held, it refuses a moved node before the PXE starts, and no read that
+	// could refuse one follows an L1 send.
+	const rollup = await rollupEndpointsOf(node)
 	const wallet = (await createL2Wallet(deployerWalletOptions(o))) as unknown as Wallet
 	let stopped: Promise<void> | undefined
 	const stop = () => {
@@ -244,7 +300,7 @@ export async function deployBridgeGeneration(o: DeployBridgeOptions): Promise<Un
 			implementation: gen.l1.implementation,
 			hub: block.hub,
 			guardian: lc(o.guardian ?? l1.account.address),
-			...(await rollupEndpointsOf(node)),
+			...rollup,
 			pool: lc(o.pool.poolVault),
 			teeRegistry: lc(o.teeRegistry),
 			portals: [{ token: lc(o.pool.asset), portal: lc(block.portal) }],

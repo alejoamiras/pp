@@ -23,3 +23,15 @@ test("the checks before opening get the record's registry arguments and the ASP 
 	expect([ctx.registryArgs, ctx.expected.asp]).toEqual([registryArgs, asp])
 	expect(openContextOf(d, {} as PublicClient, {}).expected.asp).toBeUndefined()
 })
+
+test("the checks before opening hold the implementation to the standalone registry the bridge pins, and to none without a pin", () => {
+	const file = resolve(import.meta.dirname, "../../deployments/testnet-own.json")
+	const d = requireSections(parseDeployment(JSON.parse(readFileSync(file, "utf8"))), ["pool", "bridge", "expected"])
+	const pin = {
+		teeRegistry: `0x${"a1".repeat(20)}` as const,
+		pcr0Hash: `0x${"5e".repeat(32)}` as const,
+		teeL2Recipient: `0x${"0b".repeat(32)}` as const,
+	}
+	expect(openContextOf({ ...d, bridge: { ...d.bridge, ...pin } }, {} as PublicClient, {}).expected.teeRegistry).toBe(pin.teeRegistry)
+	expect(openContextOf(d, {} as PublicClient, {}).expected.teeRegistry).toBeUndefined()
+})

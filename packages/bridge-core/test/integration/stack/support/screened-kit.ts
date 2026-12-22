@@ -29,7 +29,7 @@ import {
 } from "../../../../src/client/validity-request"
 import { withOneOutputSeed } from "../../../../src/output-seed"
 import type { ProvenTx } from "../../../../scripts/account"
-import type { Account, Device } from "./actors"
+import type { Device, Holder } from "./actors"
 import type { exitKit } from "./exit-kit"
 import { effectsOf, linkOn, type PolicySigner, signedS1, type StoredNote, spentNotes } from "./policy-kit"
 import { by, DeadlineError } from "./pool-path"
@@ -171,7 +171,7 @@ export type Screened = {
 }
 
 type ScreenedCall = {
-	holder: Account
+	holder: Holder
 	notes: readonly StoredNote[]
 	/** The labels the call spends, each checked against the bot's record. */
 	labels: readonly bigint[]
@@ -207,7 +207,7 @@ async function screened(k: Kit, o: ScreenedCall): Promise<Screened> {
 	}
 }
 
-type Transfer = { holder: Account; label: bigint; amount: bigint }
+type Transfer = { holder: Holder; label: bigint; amount: bigint }
 
 /** `holder` paying itself `amount` of `label` (`transfer_private`), checked against `path`. */
 const transferCall = (k: Kit, o: Transfer, path: LabelPath) =>
@@ -240,7 +240,7 @@ export function recordPath(x: SignedAspLists, label: bigint): LabelPath {
 /** `holder` exits two parts of two labels from `notes` to `payee` in one message (`exit_private_pair`). */
 export function screenedPairExit(
 	k: Kit,
-	o: { holder: Account; notes: readonly StoredNote[]; payee: Address; parts: readonly [LabelAmount, LabelAmount] },
+	o: { holder: Holder; notes: readonly StoredNote[]; payee: Address; parts: readonly [LabelAmount, LabelAmount] },
 ) {
 	const token = AztecAddress.fromStringUnsafe(k.m.bridge.token)
 	const hub = AztecAddress.fromStringUnsafe(k.m.bridge.hub)

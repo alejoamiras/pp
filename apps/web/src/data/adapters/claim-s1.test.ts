@@ -14,6 +14,7 @@ import { virtualTimer } from "../../test-utils/timer"
 import type { AztecAddress } from "../stack-types"
 import type { WalletKind } from "../wallet/types"
 import { type ClaimToSeal, claimSealer, type SealerSeams, staleAnchor } from "./claim-s1"
+import { handled } from "../../test-utils/handled"
 
 const PIN = { teeRegistry: A20("1e"), pcr0Hash: A32("3c"), teeL2Recipient: A32("1d") }
 const REGISTRY_ARGS = { admin: A32("1a"), poster: A32("1b"), birthIntake: A32("1c"), aspSigner: A20("1f"), aspWindowSec: 900 }
@@ -166,7 +167,7 @@ describe("the page's claims S1", () => {
 				build = resolve
 			}),
 		})
-		const sealed = r.sealer.seal(r.claim([R1]))
+		const sealed = handled(r.sealer.seal(r.claim([R1])))
 		await vi.waitFor(() => expect(r.publish).toHaveBeenCalledOnce())
 		expect(await codeOf(r.sealer.ready())).toBe("sealed")
 		build()
@@ -212,7 +213,7 @@ describe("the page's claims S1", () => {
 				fail = reject
 			}),
 		})
-		const stale = r.sealer.seal(r.claim([R1]))
+		const stale = handled(r.sealer.seal(r.claim([R1])))
 		await vi.waitFor(() => expect(r.publish).toHaveBeenCalledOnce())
 		pin = later
 		await r.sealer.ready().catch(() => {})
@@ -271,13 +272,15 @@ describe("the page's claims S1", () => {
 	test("a retry from a fresh session seals while an earlier session's claim inputs are still being read", async () => {
 		const r = sealerRig()
 		let unread = (_e: Error) => {}
-		const stale = r.sealer.seal(
-			r.claim(
-				[R1],
-				() =>
-					new Promise((_resolve, reject) => {
-						unread = reject
-					}),
+		const stale = handled(
+			r.sealer.seal(
+				r.claim(
+					[R1],
+					() =>
+						new Promise((_resolve, reject) => {
+							unread = reject
+						}),
+				),
 			),
 		)
 		expect(await codeOf(r.sealer.seal(r.claim([R1])))).toBe("sealed")

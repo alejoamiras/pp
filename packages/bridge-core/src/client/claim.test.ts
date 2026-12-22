@@ -170,6 +170,8 @@ describe("waitClaimable", () => {
 		}
 		const abort = new AbortController()
 		const waiting = waitClaimable(node, receipt(), { signal: abort.signal })
+		// Handled from the start: it rejects at the abort, before the assertion below awaits it.
+		waiting.catch(() => {})
 		await vi.waitFor(() => expect(node.getL1ToL2MessageIndex).toHaveBeenCalled())
 		abort.abort()
 		answer(40n)

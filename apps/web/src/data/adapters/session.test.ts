@@ -29,6 +29,7 @@ import type { DelegatingProver } from "./prover"
 import { JOURNAL_PREFIX, journalStore, l1TxState, type PageStorage, type SessionDeps, stackSessions } from "./session"
 import { QUIET_WATCH } from "../../test-utils/signer"
 import { signerCheck } from "../signer-verdict"
+import { handled } from "../../test-utils/handled"
 
 vi.mock("@pp/pool-client", async (actual) => {
 	const m = await actual<typeof import("@pp/pool-client")>()
@@ -608,7 +609,7 @@ describe("the stack session", () => {
 
 		const kept = await session.prove(a)
 		land = () => {}
-		const sent = session.submit(kept, a, hooks())
+		const sent = handled(session.submit(kept, a, hooks()))
 		await vi.waitFor(() => expect(to).toHaveBeenCalledOnce())
 		r.replaceConnection({ epoch: 2, wallet: freshWallet().asWallet, grant: GRANT, kind: "extension" })
 		land()
@@ -843,8 +844,11 @@ describe("a claim's handoff", () => {
 		c.client.records.mockResolvedValue(at("mined"))
 		c.client.recover.mockResolvedValue([])
 		await c.claim()
-		const stops = c.seen.filter((e) => (e as BridgeEvent).type === "failed")
-		expect(stops.map((e) => (e as { failure: { code: string } }).failure.code)).toEqual(["NOT_CLAIMABLE", "NOT_CLAIMABLE"])
+		const ends = c.seen.filter((e) => ["failed", "claimed"].includes((e as BridgeEvent).type)) as BridgeEvent[]
+		expect(ends.map((e) => (e.type === "failed" ? [e.failure.code, e.failure.offer] : e.type))).toEqual([
+			"claimed",
+			["NOT_CLAIMABLE", "check"],
+		])
 		expect([c.client.claimPayload.mock.calls.length, c.aztecWallet.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
 		c.client.records.mockResolvedValue(at("claimable"))
 		await c.claim()
