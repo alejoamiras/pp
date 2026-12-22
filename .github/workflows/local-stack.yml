@@ -50,8 +50,8 @@ jobs:
           list=$(find "$dir" -maxdepth 1 -type f -regextype posix-extended -regex '.*/[a-z0-9-]+\.integration\.test\.ts' \
             -printf '%f\n' | sed 's/\.integration\.test\.ts$//' | sort)
           if [ "$all" -eq 0 ] || [ "$(grep -c . <<<"$list")" -ne "$all" ]; then echo "unexpected suite file name"; exit 1; fi
-          # The suite step requires the bridge suite's L1 by name, which no leg checks once its file is gone.
-          grep -qx bridge <<<"$list" || { echo "::error::no bridge suite: its L1 case is required"; exit 1; }
+          # The suite step requires a case by name in these two, which no leg checks once its file is gone.
+          for need in bridge heartbeat; do grep -qx "$need" <<<"$list" || { echo "::error::no $need suite"; exit 1; }; done
           echo "list=$(jq -Rnc '[inputs]' <<<"$list")" >> "$GITHUB_OUTPUT"
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter

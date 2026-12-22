@@ -12,8 +12,9 @@ const exactVersion = (pin: string) => /^=?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$
 
 /** Every growth of the acceptance set from `base` to `head`. A Biome upgrade, from one exact version
  *  to a later one, is the one change allowed to add or raise acceptances, as `generate.ts --adopt`
- *  is; a respelled pin, a range or a downgrade is not, and a move needs the label either way. A base
- *  with no entries is refused. */
+ *  is; a respelled pin, a range or a downgrade is not. A move the diff pairs (same rule, stamp and
+ *  sentence) needs the label either way; one whose score the upgrade changed reads as a removal and
+ *  an addition, which the upgrade allows. A base with no entries is refused. */
 export function ratchetAgainstBase(base: BaselineManifest, head: BaselineManifest, movesApproved: boolean): string[] {
 	if (!hasEntries(base)) return ["the base branch's manifest carries no per-acceptance entries"]
 	const diff = diffEntries(base.accepted, head.accepted)
