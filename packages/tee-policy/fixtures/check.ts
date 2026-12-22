@@ -8,8 +8,9 @@ import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { inArchive as foldIn } from "../src/archive"
 import { publicInput } from "../src/constrained"
 import type { ArchiveWitness, SettleRequestV2, ValidityRequestV1 } from "../src/policy-signer"
-import type { SettleRefusal } from "../src/refusals"
+import { type SettleRefusal, ValidityRefusedError } from "../src/refusals"
 import { checkSettle, SettleRefusedError } from "../src/settle"
+import { checkValidity } from "../src/validity"
 import { verifyAndDecodeArchivedTxEffects, verifyAndDecodeTxEffectsAtAnchor } from "../src/verify-and-decode-tx-effects"
 import { fixtureNhkMs } from "./accounts"
 import { type Recording, RecordingSchema, type RecordingSpec } from "./schema"
@@ -31,7 +32,10 @@ const MESSAGE = "tx has no message at indexInTx"
 const ANCHOR = "anchor is not in archiveRoot"
 const REG = "reg.archive is not in archiveRoot"
 
-/** The one hint problem a refused recording may have: the one its rule refuses it for. Every other hint must fold. */
+/**
+ * The one hint problem a refused settle recording may have: the one its rule refuses it for. Every other hint must fold,
+ * and every hint of a validity recording.
+ */
 const EXEMPT: Partial<Record<SettleRefusal, string>> = {
 	S2_TX_NOT_IN_ARCHIVE: TX,
 	S2_NO_MESSAGE: MESSAGE,
@@ -70,25 +74,27 @@ export async function validityHintProblems(req: ValidityRequestV1): Promise<stri
 	return each.flat()
 }
 
-/**
- * The recording's verdict against the policy itself: `checkSettle` must accept an accepted settle recording and
- * refuse a refused one with its rule. No `signValidity` implementation exists yet, so such a recording cannot replay.
- */
-export async function replayProblems(r: Recording): Promise<string[]> {
-	if (r.method === "signValidity") return [`${r.name} cannot replay: no signValidity implementation exists yet`]
-	try {
-		await checkSettle(r.request)
-	} catch (e) {
-		if (!(e instanceof SettleRefusedError)) return [`${r.name}: checkSettle failed outside its refusals`]
-		if (r.expect === "accepted") return [`${r.name} expects acceptance, checkSettle refused it with ${e.code}`]
-		return e.code === r.rule ? [] : [`${r.name} expects ${r.rule}, checkSettle refused it with ${e.code}`]
-	}
-	return r.expect === "accepted" ? [] : [`${r.name} expects ${r.rule}, checkSettle accepted it`]
+/** The policy check a recording's method runs, its name, and the error it refuses with. */
+function policyOf(r: Recording) {
+	return r.method === "signValidity"
+		? { name: "checkValidity", run: () => checkValidity(r.request), Refused: ValidityRefusedError }
+		: { name: "checkSettle", run: () => checkSettle(r.request), Refused: SettleRefusedError }
 }
 
-/** Each name still pending once a token emits S1, when nothing should be. */
-export function pendingProblems(pending: readonly string[], s1Emitted: boolean): string[] {
-	return s1Emitted ? pending.map((n) => `${n} is still pending, but a token emits S1`) : []
+/**
+ * The recording's verdict against the policy itself: its method's check (`checkValidity` or `checkSettle`) must
+ * accept an accepted recording and refuse a refused one with its rule.
+ */
+export async function replayProblems(r: Recording): Promise<string[]> {
+	const policy = policyOf(r)
+	try {
+		await policy.run()
+	} catch (e) {
+		if (!(e instanceof policy.Refused)) return [`${r.name}: ${policy.name} failed outside its refusals`]
+		if (r.expect === "accepted") return [`${r.name} expects acceptance, ${policy.name} refused it with ${e.code}`]
+		return e.code === r.rule ? [] : [`${r.name} expects ${r.rule}, ${policy.name} refused it with ${e.code}`]
+	}
+	return r.expect === "accepted" ? [] : [`${r.name} expects ${r.rule}, ${policy.name} accepted it`]
 }
 
 /** The names that break the list: listed twice, recorded but unknown, pending but recorded, or neither recorded nor pending. */

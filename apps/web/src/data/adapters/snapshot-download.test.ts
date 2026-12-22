@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest"
 import { virtualTimer } from "../../test-utils/timer"
 import { downloadSnapshot, MAX_SNAPSHOT_BYTES } from "./snapshot-download"
+import { handled } from "../../test-utils/handled"
 
 const LIMITS = { maxBytes: 10, idleMs: 1_000, totalMs: 5_000 }
 const AT = "http://bot/v1/snapshots/7"
@@ -44,22 +45,26 @@ describe("the snapshot download", () => {
 	test("times out on a silence between chunks and on a body that never ends, and reads a 404 as no snapshot", async () => {
 		const timer = virtualTimer()
 		const silent = feed()
-		const stalled = downloadSnapshot("http://bot/v1/snapshots/7", {
-			fetch: serving(() => new Response(silent.body)),
-			timer,
-			limits: LIMITS,
-		})
+		const stalled = handled(
+			downloadSnapshot("http://bot/v1/snapshots/7", {
+				fetch: serving(() => new Response(silent.body)),
+				timer,
+				limits: LIMITS,
+			}),
+		)
 		silent.push(bytes(1))
 		await flush()
 		timer.advance(LIMITS.idleMs)
 		await expect(stalled).rejects.toMatchObject({ code: "LIST_TIMEOUT" })
 
 		const dripping = feed()
-		const slow = downloadSnapshot("http://bot/v1/snapshots/7", {
-			fetch: serving(() => new Response(dripping.body)),
-			timer,
-			limits: LIMITS,
-		})
+		const slow = handled(
+			downloadSnapshot("http://bot/v1/snapshots/7", {
+				fetch: serving(() => new Response(dripping.body)),
+				timer,
+				limits: LIMITS,
+			}),
+		)
 		for (let i = 0; i < 6; i++) {
 			dripping.push(bytes(1))
 			await flush()

@@ -47,8 +47,6 @@ export const CASE_GROUPS = {
 		"TP5",
 		"TP6",
 	],
-	/** The policy signer's cases, end to end; the bridge group gates each as it lands. */
-	policy: ["TP1", "TP2", "TP3", "TP4", "TP5", "TP6"],
 	/**
 	 * The experimental stack: the policy cases on its own signer's HTTP front, a page's claims (AP1), its registry
 	 * without the dev key (AP2), an unshield whose public exit and change no S1 covers (TR6), and a client's own settle
