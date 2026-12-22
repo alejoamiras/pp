@@ -52,7 +52,8 @@ test.skip(({ run }) => !run.experimental, "only the experimental generation runs
 
 /**
  * The claim's as the claim spec sizes it; the ragequit adds the wallet's build and the enclave's round trip to the stack
- * ragequit spec's send, and the ticket waits for L1 to finalize its proof as well.
+ * ragequit spec's send, and the ticket waits for L1 to finalize its proof as well. `synced`, the second device's wait for
+ * the balance once its wallet holds the account, measured 16 s.
  */
 const WAIT = { mined: 45_000, claimable: 15_000, claimed: 120_000, synced: 120_000, sent: 120_000, ready: 240_000, settled: 60_000 }
 
@@ -102,7 +103,8 @@ async function secondDevice(browser: Browser, run: RunEnv, network: Network, l1I
 		forwardLog(page)
 		return { context, egress, l1, page }
 	} catch (err) {
-		await context.close()
+		// A close that fails here would hide the error that brought it.
+		await context.close().catch(() => {})
 		throw err
 	}
 }
@@ -179,6 +181,7 @@ test("claims with an S1, then a second device given the account's secret alone l
 	// The second device: a fresh context, so no storage of the page or the wallet, and no seed, so a wallet with no account.
 	step("start")
 	const device = await secondDevice(browser, run, network, l1Index)
+	let first: { err: unknown } | undefined
 	try {
 		const otherWatch = await watchPage(device.page)
 		await device.page.goto("/")
@@ -208,11 +211,19 @@ test("claims with an S1, then a second device given the account's secret alone l
 			"the first device built no ragequit and sent the claim alone",
 		).toEqual({ seals: 0, submitted: 1 })
 		await otherWatch.clean()
-	} finally {
-		// Soft, so an attempted request off loopback shows beside whatever failed first.
-		expect.soft(device.egress.blocked, "every request of the second device stayed on loopback").toEqual([])
-		await device.context.close()
+	} catch (err) {
+		first = { err }
 	}
+	// Closed before the egress check, so a request the page fires while it unloads is checked too.
+	const closing = await device.context.close().then(
+		() => undefined,
+		(err: unknown) => ({ err }),
+	)
+	// Soft, so an attempted request off loopback shows beside whatever failed first.
+	expect.soft(device.egress.blocked, "every request of the second device stayed on loopback").toEqual([])
+	// The run's own error before the close's: a close that fails while it unwinds would otherwise hide it.
+	if (first) throw first.err
+	if (closing) throw closing.err
 	await watch.clean()
 })
 
