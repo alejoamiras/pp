@@ -2413,7 +2413,7 @@ describe("narrowed gates", () => {
 			"packages/sepolia-fork": 131,
 			"packages/tee-enclave": 9,
 			"packages/tee-policy": 8,
-			"packages/testnet": 264,
+			"packages/testnet": 266,
 		})
 	})
 
