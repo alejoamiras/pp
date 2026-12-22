@@ -89,6 +89,44 @@ function exitOf(config: StandaloneBotConfig, secrets: { poster: Hex; intake?: He
 
 const storesOf = (pid: number) => readdirSync("/dev/shm").filter((n) => n.startsWith("pp-aspbot-") && n.includes(`-${pid}-`))
 
+/** Runs the driver with stdout piped for its `ready` line; `exited` settles with its exit code. */
+function startDriver(config: StandaloneBotConfig, secrets: { poster: Hex; aspSigner?: Hex }) {
+	const stderr: string[] = []
+	const child = spawn(process.execPath, [DRIVER], {
+		stdio: ["ignore", "pipe", "pipe"],
+		env: { ...process.env, PP_STANDALONE_TEST: JSON.stringify({ config, ...secrets }) },
+	})
+	child.stderr?.on("data", (b: Buffer) => stderr.push(b.toString()))
+	const exited = new Promise<number | null>((ok) => child.once("exit", (code) => ok(code)))
+	return { child, stderr, exited }
+}
+
+/** At `ready`: the bot holds its port row, and its own post is the registry's record, checkpointed and served. */
+async function expectOwnPostServed(
+	m: Manifest,
+	l2: Awaited<ReturnType<typeof connectL2>>,
+	registry: Hex,
+	config: StandaloneBotConfig,
+	ready: Ready,
+) {
+	expect(ready.url).toBe(`http://127.0.0.1:${config.port}`)
+	expect(readFileSync(registryPath(), "utf8")).toContain(`| ${config.port} | asp-bot | ${config.runId} |`)
+	const record = await readRootRecord({ aztecNode: m.aztecNode, registry })
+	expect(record.sequence).toBe(BigInt(ready.post.sequence))
+	const receipt = await l2.node.getTxReceipt(TxHash.fromString(ready.post.txHash))
+	expect(Number(receipt.blockNumber)).toBe(ready.post.l2Block)
+	expect(Number(await l2.node.getBlockNumber("checkpointed" as never))).toBeGreaterThanOrEqual(ready.post.l2Block)
+	expect((await fetch(`${ready.url}/v1/snapshots/latest`)).status).toBe(200)
+	return record
+}
+
+/** After SIGTERM: exit 0, no port row for `runId` and no store of `pid`'s. */
+async function expectStoppedClean(pid: number, exited: Promise<number | null>, runId: string) {
+	expect(await exited).toBe(0)
+	expect(readFileSync(registryPath(), "utf8")).not.toContain(runId)
+	expect(storesOf(pid)).toEqual([])
+}
+
 describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 	it("posts with keys given as values, serves its signed record, reports its own checkpointed post, and stops on a signal leaving no port row or store", async () => {
 		const m = JSON.parse(readFileSync(MANIFEST as string, "utf8")) as Manifest
@@ -105,23 +143,10 @@ describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 		const asp = { aspSigner: LOCAL_ASP.aspSigner, aspWindowSec: LOCAL_ASP.aspWindowSec, rollupVersion }
 		const config = { ...base, deployment: { ...base.deployment, ...asp } }
 		const secrets = { poster: botSecret("poster", stackRunId), aspSigner: LOCAL_ASP_KEY }
-		const stderr: string[] = []
-		const child = spawn(process.execPath, [DRIVER], {
-			stdio: ["ignore", "pipe", "pipe"],
-			env: { ...process.env, PP_STANDALONE_TEST: JSON.stringify({ config, ...secrets }) },
-		})
-		child.stderr?.on("data", (b: Buffer) => stderr.push(b.toString()))
-		const exited = new Promise<number | null>((ok) => child.once("exit", (code) => ok(code)))
+		const { child, stderr, exited } = startDriver(config, secrets)
 		try {
 			const ready = await readyOf(child, stderr)
-			expect(ready.url).toBe(`http://127.0.0.1:${config.port}`)
-			expect(readFileSync(registryPath(), "utf8")).toContain(`| ${config.port} | asp-bot | ${runId} |`)
-			const record = await readRootRecord({ aztecNode: m.aztecNode, registry })
-			expect(record.sequence).toBe(BigInt(ready.post.sequence))
-			const receipt = await l2.node.getTxReceipt(TxHash.fromString(ready.post.txHash))
-			expect(Number(receipt.blockNumber)).toBe(ready.post.l2Block)
-			expect(Number(await l2.node.getBlockNumber("checkpointed" as never))).toBeGreaterThanOrEqual(ready.post.l2Block)
-			expect((await fetch(`${ready.url}/v1/snapshots/latest`)).status).toBe(200)
+			const record = await expectOwnPostServed(m, l2, registry, config, ready)
 			let served: Response | undefined
 			const servedStatus = async () => {
 				served = await fetch(`${ready.url}/v1/records/latest`, { redirect: "error" })
@@ -141,9 +166,7 @@ describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 		} finally {
 			child.kill("SIGTERM")
 		}
-		expect(await exited).toBe(0)
-		expect(readFileSync(registryPath(), "utf8")).not.toContain(runId)
-		expect(storesOf(child.pid as number)).toEqual([])
+		await expectStoppedClean(child.pid as number, exited, runId)
 		// Block selection starts at `latest`, never at a finality tag.
 		const tags = l1.calls
 			.filter((c) => c.method === "eth_getBlockByNumber")
@@ -151,6 +174,28 @@ describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 			.filter((t) => typeof t === "string" && !t.startsWith("0x"))
 		expect(tags.length).toBeGreaterThan(0)
 		expect(new Set(tags)).toEqual(new Set(["latest"]))
+	})
+
+	it("runs with the poster secret alone, as a bot without the ASP key: posts and serves its snapshot but no signed record, and stops on a signal leaving no port row or store", async () => {
+		const m = JSON.parse(readFileSync(MANIFEST as string, "utf8")) as Manifest
+		const stackRunId = `it-standalone-keyless-${process.pid}-${randomBytes(3).toString("hex")}`
+		const runId = `${stackRunId}-bot`
+		await approve(m.pool.aspApiUrl, 0x5eed12n)
+		const l2 = await connectL2(m.aztecNode)
+		const registry = await deployRegistry(l2, stackRunId)
+		const config = configOf(m, registry, runId, await freePort())
+		const { child, stderr, exited } = startDriver(config, { poster: botSecret("poster", stackRunId) })
+		try {
+			const ready = await readyOf(child, stderr)
+			await expectOwnPostServed(m, l2, registry, config, ready)
+			// Without the key the bot holds no record, so the route answers as for an unknown path, never with a body.
+			const records = await fetch(`${ready.url}/v1/records/latest`, { redirect: "error" })
+			expect([records.status, await records.text()]).toEqual([404, ""])
+			expect(storesOf(child.pid as number)).toHaveLength(1)
+		} finally {
+			child.kill("SIGTERM")
+		}
+		await expectStoppedClean(child.pid as number, exited, runId)
 	})
 })
 
