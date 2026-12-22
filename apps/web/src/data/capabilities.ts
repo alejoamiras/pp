@@ -9,6 +9,7 @@
  * contract under `data`, which aztec.js 6.0.0 scopes per contract, not per event.
  */
 import type { BuildCode, PageOffers } from "./errors"
+import type { LabelSpends } from "./labels"
 import type { AztecAddress } from "./stack-types"
 import type { Stage } from "./ports"
 import { type ScopeBucket, scopeKey } from "./wallet/grant"
@@ -18,8 +19,8 @@ export interface CapabilityTargets {
 	readonly token: AztecAddress
 	readonly sponsoredFpc: AztecAddress
 	/**
-	 * The deployment's claims publish an S1, which their transaction emits through the token's `emit_validity`; so does
-	 * its ragequit's.
+	 * The deployment's claims publish an S1, which their transaction emits through the token's `emit_validity`; so do
+	 * its ragequit's and its private send's.
 	 */
 	readonly claimS1?: boolean
 	/** The wallet's discovery is pinned to S1s: the pin's scopes, and the actions refused for it. */
@@ -140,27 +141,50 @@ const SPONSOR = "sponsor_unconditionally"
 /** The token's call that publishes a transaction's S1, after its own calls; a send like the action it rides in. */
 const EMIT_S1 = "emit_validity"
 
-/** The token calls `action`'s send adds beside its own: `emit_validity` for a claim or a ragequit where claims publish an S1. */
+/** The sends whose transaction publishes an S1 where claims publish one. */
+const WITH_S1: ReadonlySet<AztecAction> = new Set(["claim", "ragequit", "transferPrivate"])
+
+/** The token calls `action`'s send adds beside its own: `emit_validity` for one of `WITH_S1` where claims publish an S1. */
 const ridersOf = (action: AztecAction, t: CapabilityTargets): FunctionScope[] =>
-	(action === "claim" || action === "ragequit") && t.claimS1 === true ? [{ contract: t.token, function: EMIT_S1 }] : []
+	WITH_S1.has(action) && t.claimS1 === true ? [{ contract: t.token, function: EMIT_S1 }] : []
 
 export const inStage = (action: AztecAction, stage: Stage): boolean => STAGE_ORDER[ACTIONS[action].stage] <= STAGE_ORDER[stage]
 
 const EXITS: ReadonlySet<AztecAction> = new Set(["ragequit", "exitPublic", "exitPrivate", "exitPrivatePair"])
 
-/** Why the build refuses `action` outright, whatever the wallet grants; `undefined` when it does not. */
-export const buildRefusal = (action: AztecAction, t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): BuildRefusal | undefined =>
-	t.pin?.refused[action] ?? (t.noExitCosigner && EXITS.has(action) ? "EXITS_UNAVAILABLE" : undefined)
+/**
+ * Why the build refuses `action` outright, whatever the wallet grants; `undefined` when it does not. A pin lets a
+ * private send out only where the wallet seals it, which needs claims that publish an S1.
+ */
+export const buildRefusal = (
+	action: AztecAction,
+	t: Pick<CapabilityTargets, "pin" | "noExitCosigner" | "claimS1">,
+): BuildRefusal | undefined =>
+	t.pin?.refused[action] ??
+	(action === "transferPrivate" && t.pin && t.claimS1 !== true ? "UNSIGNED_OUTPUTS" : undefined) ??
+	(t.noExitCosigner && EXITS.has(action) ? "EXITS_UNAVAILABLE" : undefined)
 
-/** Whether the build offers both spends a label's allow-list state opens, Send and Unshield; a pin refuses both. */
-export const offersLabelSpends = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): boolean =>
-	buildRefusal("transferPrivate", t) === undefined && buildRefusal("unshield", t) === undefined
+/**
+ * Which spends a label's allow-list state opens the build offers: a pin refuses Unshield, and Send unless the wallet
+ * seals it under the ASP's signed record.
+ */
+export const labelSpendsOf = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner" | "claimS1">): LabelSpends => ({
+	send: buildRefusal("transferPrivate", t) === undefined,
+	unshield: buildRefusal("unshield", t) === undefined,
+})
+
+/**
+ * Whether the build's private send goes out only through a wallet that builds and seals it (`sealSpendRequest`), one
+ * label per transaction: where its claims publish an S1.
+ */
+export const sendNeedsSpendWallet = (t: Pick<CapabilityTargets, "claimS1" | "pin" | "noExitCosigner">): boolean =>
+	t.claimS1 === true && labelSpendsOf(t).send
 
 /** What the build's page offers of the actions its sentences name (`pageMessageOf`). */
-export const pageOffers = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): PageOffers => ({
+export const pageOffers = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner" | "claimS1">): PageOffers => ({
 	exits: offersExits(t),
 	ragequit: offersRagequit(t),
-	sends: offersLabelSpends(t),
+	...labelSpendsOf(t),
 	requests: buildRefusal("openRequest", t) === undefined,
 })
 

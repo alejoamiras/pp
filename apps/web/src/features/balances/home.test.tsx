@@ -187,16 +187,21 @@ describe("home", () => {
 		expect(reasonOf(request())).toMatch(/public balance/)
 	})
 
-	// Fails if a page that refuses Send and Unshield says in its legend or a label row that either works or opens later.
-	test("a pinned page's legend and label rows promise neither Send nor Unshield, and offer no Check again", async () => {
-		const app = renderApp({ build: { pin: PIN_POLICY } })
+	// Fails if a pinned page, which refuses Unshield, promises Unshield in its legend or a label row, or names Send other
+	// than where its wallet seals it: only claims that publish an S1 let a pinned page's private send out.
+	test.each([
+		{ build: "whose wallet seals Send", b: { pin: PIN_POLICY, claimS1: true as const }, send: true },
+		{ build: "whose claims publish no S1", b: { pin: PIN_POLICY }, send: false },
+	])("a pinned page $build names Send in its legend and label rows only there", async ({ b, send }) => {
+		const app = renderApp({ build: b })
 		await connectAztec(app.user)
 		await waitFor(() => labelRow(LABELS.revoked).getByText("Not enabled yet"))
-		expect(screen.getByRole("region", { name: "Label states" }).textContent).not.toMatch(/Send|Unshield|Check again/)
-		for (const row of screen.getAllByTestId("label-row")) {
-			expect(row.textContent).not.toMatch(/Send and Unshield (work|open|wait)|Check again later/)
-			expect(within(row).queryByRole("button", { name: "Check again" })).toBeNull()
-		}
+		const legend = screen.getByRole("region", { name: "Label states" }).textContent
+		expect(/Send works\./.test(legend ?? "")).toBe(send)
+		expect(legend).not.toMatch(/Unshield/)
+		for (const row of screen.getAllByTestId("label-row")) expect(row.textContent).not.toMatch(/Send and Unshield (work|open|wait)/)
+		// A fresh read of a label not yet in would open nothing where neither spend is offered.
+		expect(labelRow(LABELS.revoked).queryByRole("button", { name: "Check again" }) !== null).toBe(send)
 	})
 
 	// Fails if a page that offers no exit describes leaving, ragequit or a withdrawal as something it does, or if a page

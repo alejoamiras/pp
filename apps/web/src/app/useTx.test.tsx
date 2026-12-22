@@ -829,23 +829,31 @@ const unansweredBy =
 		return { status: "unconfirmed", txHash: TX_HASH, ...(expiresAt === undefined ? {} : { expiresAt }) }
 	}
 
-test("Refresh releases a held send it reads dropped once two views put the checkpointed tip past its own deadline, and says it expired until dismissed", async () => {
-	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "dropped" })
-	const read = vi.fn<ReceiptPort["aztecRevertView"]>().mockResolvedValue(view({ status: "dropped" }, PAST, null))
-	const { result } = tx({ receipts: receiptsOf(aztec, read) })
-	await act(async () => {
-		await result.current.run("transferPrivate", FROM, unansweredBy(EXPIRES), { ...OPTS, recipient: OTHER })
-	})
-	expect(result.current.blocked("transferPrivate", FROM)).toBe("TX_UNSETTLED")
-	await act(async () => {
-		await result.current.check()
-	})
-	expect([result.current.blocked("transferPrivate", FROM), result.current.claimBlocked(FROM)]).toEqual([null, null])
-	expect(read.mock.calls).toEqual([[TX_HASH], [TX_HASH]])
-	expect(result.current.expired).toEqual([{ txHash: TX_HASH, from: FROM, action: "transferPrivate", amount: 5n, recipient: OTHER }])
-	act(() => result.current.dismiss(TX_HASH))
-	expect(result.current.expired).toEqual([])
-})
+// Fails if an unmined send or ragequit leaves Send open while it may still land, or if its own deadline does not end the
+// hold: a dropped one would keep the account closed, leaving to Ethereum included, until a reload.
+test.each(["transferPrivate", "ragequit"] as const)(
+	"Refresh releases a held %s it reads dropped once two views put the checkpointed tip past its own deadline, and says it expired until dismissed",
+	async (action) => {
+		const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "dropped" })
+		const read = vi.fn<ReceiptPort["aztecRevertView"]>().mockResolvedValue(view({ status: "dropped" }, PAST, null))
+		const { result } = tx({ receipts: receiptsOf(aztec, read) })
+		await act(async () => {
+			await result.current.run(action, FROM, unansweredBy(EXPIRES), { ...OPTS, recipient: OTHER })
+		})
+		expect([result.current.blocked("transferPrivate", FROM), result.current.blocked("ragequit", FROM)]).toEqual([
+			"TX_UNSETTLED",
+			"TX_UNSETTLED",
+		])
+		await act(async () => {
+			await result.current.check()
+		})
+		expect([result.current.blocked("transferPrivate", FROM), result.current.claimBlocked(FROM)]).toEqual([null, null])
+		expect(read.mock.calls).toEqual([[TX_HASH], [TX_HASH]])
+		expect(result.current.expired).toEqual([{ txHash: TX_HASH, from: FROM, action, amount: 5n, recipient: OTHER }])
+		act(() => result.current.dismiss(TX_HASH))
+		expect(result.current.expired).toEqual([])
+	},
+)
 
 test("Refresh asks the second view only once the first has returned", async () => {
 	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "dropped" })

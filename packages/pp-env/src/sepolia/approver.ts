@@ -234,16 +234,16 @@ type Pending = {
 }
 
 /**
- * Awaits `send`. When it fails with a transaction that may still be out (it ran out of budget or was cut
- * after an attempt went unanswered), hands that transaction to `strand` before rethrowing.
+ * Awaits `send`. When it fails with a transaction that may still be out (an attempt of it got an answer
+ * other than a refusal), hands that transaction to `strand` before rethrowing.
  */
-async function sending(send: Promise<Hex>, strand: (out: SentTx) => void): Promise<Hex> {
+async function sending(send: Promise<Hex>, strand: (out: SentTx, kind: SendPathError["kind"]) => void): Promise<Hex> {
 	try {
 		return await send
 	} catch (err) {
 		for (let e = err, depth = 0; e instanceof Error && depth < 16; e = e.cause, depth++) {
 			if (!(e instanceof SendPathError)) continue
-			if (e.mayBeOut && e.tx) strand(e.tx)
+			if (e.mayBeOut && e.tx) strand(e.tx, e.kind)
 			break
 		}
 		throw err
@@ -290,8 +290,9 @@ export type ApproverOptions = ScannerOptions & {
  * `anyDepositor`, a post attempt waits until `postWindowMs` has passed since the last one, failed or not.
  * A post whose receipt wait fails, or whose send may be out unadmitted, is stranded, and the next attempts
  * settle it before posting anything else: they wait for it again, or, after a wait that ran out of time,
- * send it again at its nonce, the same call strictly outbidding every fee that may be out there (or, past
- * the fee cap, the bytes that hold the nonce again), rather than queueing a new post behind it.
+ * send it again at its nonce, the same call strictly outbidding every fee that may be out there but that of
+ * a repricing answered final which neither endpoint knew (or, past the fee cap, the bytes that hold the
+ * nonce again), rather than queueing a new post behind it.
  * @throws Error when `anyDepositor` is unset and `owners` is empty
  */
 export function createApprover(o: ApproverOptions) {
@@ -346,7 +347,8 @@ export function createApprover(o: ApproverOptions) {
 	 * Settles stranded post `s`. Once its nonce is mined, it publishes the set if the registry holds its
 	 * root, and otherwise logs it dropped; while pending, it waits again after a failed wait, or after one
 	 * that ran out of time sends the same call at its nonce, strictly outbidding every fee that may be out
-	 * there, or, when that would pass the operational cap, sends the holder again and waits for it.
+	 * there but that of a repricing answered final which neither endpoint knew, or, when that would pass the
+	 * operational cap, sends the holder again and waits for it.
 	 * @throws Error when a read, a wait or the send fails
 	 */
 	async function recover(s: Pending): Promise<void> {
@@ -370,9 +372,12 @@ export function createApprover(o: ApproverOptions) {
 			return landed(s)
 		}
 		o.path.reprice(s.held)
-		// Only a repricing that may be out can land, and must be outbid in turn; any other failure changes nothing.
-		const hash = await sending(write(s.root, s.leaves.length, { ...fees, nonce: s.nonce }), (out) => {
-			stranded = { ...s, fees, hashes: [...s.hashes, out.hash] }
+		// Only a repricing that may be out can land, and must be outbid in turn, once its own receipt wait runs
+		// out: outbidding at each tick would climb to the fee cap within an outage of minutes. One answered final
+		// raises nothing: both endpoints were asked for it first, and its fee, priced at a spike or refused for
+		// funds, would hold the next repricing above the cap. Any other failure changes nothing.
+		const hash = await sending(write(s.root, s.leaves.length, { ...fees, nonce: s.nonce }), (out, kind) => {
+			if (kind !== "final") stranded = { ...s, fees, hashes: [...s.hashes, out.hash], timedOut: false }
 		})
 		await landed({ ...s, fees, held: hash, hashes: [...s.hashes, hash] })
 	}
@@ -388,9 +393,9 @@ export function createApprover(o: ApproverOptions) {
 		attempted = now()
 		const fees = await l1FeesPerGas(client, OPS_FEE_CAP_WEI)
 		const at = { fees, root: want, leaves: setLeaves }
-		// A send that may be out holds its nonce: the next attempt settles it as one whose wait ran out.
+		// A send that may be out holds its nonce: the next attempt waits for its receipt before it outbids it.
 		const hash = await sending(write(want, setLeaves.length, fees), (out) => {
-			stranded = firstPost(at, out.hash, out.nonce, true)
+			stranded = firstPost(at, out.hash, out.nonce, false)
 		})
 		const nonce = o.path.nonceOf(hash)
 		if (nonce === undefined) throw new Error(`updateASPRoot ${hash} went out without the send path`)

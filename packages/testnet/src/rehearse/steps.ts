@@ -3,22 +3,6 @@
  * them; a part fails unless it ran exactly its list. Imports nothing, so `rehearse <part> --list` reads it
  * without the pool checkout, and the nightly's tests read it, with `pause`'s case names, without the parts.
  */
-/**
- * Whether the testnet CLIs co-sign a settle. They cannot yet: the canary's bridge client has no cosigner, so its first
- * settle stops with `COSIGNER_MISSING` before it signs or sends. Until then each step below where a settle would pay
- * asserts that refusal instead, and is named for it; set this once the canary signs, and each must pay again.
- */
-export const TESTNET_COSIGNS = false
-
-const settleStep = <P extends string, R extends string>(paid: P, refused: R): P | R => (TESTNET_COSIGNS ? paid : refused)
-
-export const CANARY_STEP = settleStep("canary on generation 2", "canary on generation 2, its settle refused without a cosigner")
-export const EXIT_3_SETTLE_STEP = settleStep("exit 3, then --settle", "exit 3, then --settle refused without a cosigner")
-export const INTERRUPTED_SETTLE_STEP = settleStep(
-	"interrupted at an exit, then --settle",
-	"interrupted at an exit, then --settle refused without a cosigner",
-)
-
 export const FORK_STEPS = [
 	"keys",
 	"fund",
@@ -56,23 +40,25 @@ export const STACK_STEPS = [
 	"generation 2: file, deploy, verify-deployment",
 	"generation 2: bot posts beside bot 2",
 	"generation 2: verify-deployment --bot, open, --opened --bot",
-	CANARY_STEP,
-	"pause generation 1; generation 2 stays open, its births counted",
+	"stand-in enclave registered, its key in the L2 tree",
+	"canary on generation 2, each burn settled co-signed",
+	"pause generation 1; generation 2 stays open, its lists watched",
 	"both bots stop",
 	"fund-sponsor --pay sender from a deployer at 0: to itself, then to another address",
 	"fund-sponsor to the L2 deployer, credited exactly, then a rerun that sends nothing",
 	"no key left",
 	"ASP requests",
 	"gas within budgets, per generation",
+	"births on a stub token, read back by the watch",
 ] as const
 
 export const CANARY_FAILURES_STEPS = [
-	"deploy, open, bot",
+	"deploy, open, bot, stand-in enclave",
 	"approval before finality",
-	"refused self-transfer",
-	EXIT_3_SETTLE_STEP,
-	INTERRUPTED_SETTLE_STEP,
-	"interrupted, then pause",
+	"refused screened exit",
+	"exit 3, then --settle co-signed by a second stand-in",
+	"interrupted at the screened exit, then --settle",
+	"interrupted at the ragequit, then pause",
 	"bot stops",
 	"no key left",
 ] as const

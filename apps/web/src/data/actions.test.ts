@@ -31,7 +31,7 @@ const PINNED_AS: Record<AztecAction, Refusal | null> = {
 	claim: null,
 	ragequit: null,
 	publicBalance: null,
-	transferPrivate: "UNSIGNED_OUTPUTS",
+	transferPrivate: null,
 	transferLabels: "UNSIGNED_OUTPUTS",
 	transferPair: "UNSIGNED_OUTPUTS",
 	unshield: "UNSIGNED_OUTPUTS",
@@ -265,7 +265,7 @@ describe("dispatch", () => {
 			port.ragequit(
 				ACCOUNT,
 				{ payee: "0x0000000000000000000000000000000000000001", label: 1n, amount: 1n },
-				{ epoch: 1, handoff: () => {} },
+				{ epoch: 1, handoff: () => {}, live: () => true },
 			),
 		).rejects.toBeInstanceOf(NotGrantedError)
 		expect(ragequit).not.toHaveBeenCalled()

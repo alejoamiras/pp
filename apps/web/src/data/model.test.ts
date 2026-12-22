@@ -70,6 +70,16 @@ describe("view models", () => {
 		expect(heldNotesLine([bridged(1n, "unread")], false)).toBe("Check again only reads, and sends nothing.")
 	})
 
+	// Fails if a stop after the handoff marks Submitted done while no transaction of it is known.
+	test("a stop after the handoff marks Submitted done only once a transaction of it is known", () => {
+		const marks = (m: BridgeMachine) => bridgeView(m, FIXTURE_PAGE).steps.map((s) => s.status)
+		const handedOff: BridgeMachine = { ...initialBridge, step: "submitted", phase: "waiting" }
+		const stop = { type: "failed", failure: { code: "RPC_FAILED", during: "submitted", offer: "check" } } as const
+		expect(marks(bridgeReducer(handedOff, stop))).toEqual(["done", "failed", "todo", "todo", "todo", "todo"])
+		const sent: BridgeMachine = { ...handedOff, l1TxHash: `0x${"ab".repeat(32)}` }
+		expect(marks(bridgeReducer(sent, stop))).toEqual(["done", "done", "failed", "todo", "todo", "todo"])
+	})
+
 	test("the step bar marks the steps before the current one done, a failure marks the step it stopped, and notices keep their words", () => {
 		const marks = (m: BridgeMachine) => bridgeView(m, FIXTURE_PAGE).steps.map((s) => s.status)
 		const mined: BridgeMachine = { ...initialBridge, step: "mined", phase: "waiting" }
@@ -85,6 +95,9 @@ describe("view models", () => {
 			messageOf("NOT_CLAIMABLE"),
 			"none",
 		])
+		// A send that may not have gone out leaves Submitted itself unconfirmed, whatever step its record reached.
+		const unsure = bridgeReducer(mined, { type: "failed", failure: { code: "UNCERTAIN", during: "submitted", offer: "send-again" } })
+		expect(marks(unsure)).toEqual(["done", "failed", "todo", "todo", "todo", "todo"])
 		const notices: Notice[] = [{ kind: "refused", code: "NOT_CLAIMABLE" }, { kind: "claim-declined" }]
 		expect(bridgeView({ ...initialBridge, notices }, FIXTURE_PAGE).log).toEqual([
 			messageOf("NOT_CLAIMABLE"),

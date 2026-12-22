@@ -250,9 +250,11 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # The claim's S1, and the ragequit's S1 and its Collect, on the experimental generation, whose
-  # enclave signer's front admits this run's app origin alone: its own runner and stack, beside the
-  # shards. It must finish within the slowest shard's time, so it never makes the check longer.
+  # The claim's S1, the ragequit's S1 and its Collect, and the private send, on the experimental
+  # generation, whose enclave signer's front admits this run's app origin alone: its own runner and
+  # stack, beside the shards. It must finish within the slowest shard's time, so it never makes the
+  # check longer: 7 min against the shards' 13 and 14 (22 Dec 2026). The private send bounds itself at
+  # 15 min, most of it a wait for the bot to sign a record that holds the label.
   e2e-experimental:
     name: Browser suite (experimental)
     needs: [changes]

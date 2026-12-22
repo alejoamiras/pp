@@ -54,6 +54,12 @@ let heldWallet: unknown = null
 let batchSeen: unknown = null
 /** What the loaded exits were asked, in order. */
 const exitCalls: string[] = []
+/** Which private send a `transferPrivate` reached, and each drop of the sealed one's seed, in order. */
+const sendCalls: string[] = []
+/** What the session chunk's `screenedS1For` was handed. */
+let sealedDeps: Record<string, unknown> | null = null
+/** The session chunk's claims sealer, which the sealed send must be handed. */
+const claimsSealer = { watch: { subscribe: () => () => {} } }
 /** The allow list's own progress callback, and its answer to a Check again. */
 let allowProgress: ((p: unknown) => void) | null = null
 
@@ -87,6 +93,7 @@ const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> 
 					batchSeen = structuredClone(a)
 					return { status: "success" }
 				},
+				transferPrivate: async () => sendCalls.push("token sends") && { status: "success" },
 			}),
 		},
 	},
@@ -107,6 +114,14 @@ const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> 
 				ragequit: async () => exitCalls.push("ragequit") && { status: "success" },
 			}),
 			stackWithdraw: () => ({}),
+			claimSealerFor: () => claimsSealer,
+			screenedS1For: (_manifest: unknown, d: Record<string, unknown>) => {
+				sealedDeps = d
+				return {
+					transferPrivate: async () => sendCalls.push("sealed") && { status: "success" },
+					forget: () => sendCalls.push("forget"),
+				}
+			},
 		},
 	},
 	"allow-list": {
@@ -133,10 +148,13 @@ beforeEach(() => {
 	failing.clear()
 	buildFailure = null
 	mocked.exitsCosigned = false
+	mocked.claimsPublishS1 = false
 	liveWallet = null
 	heldWallet = null
 	allowProgress = null
 	exitCalls.length = 0
+	sendCalls.length = 0
+	sealedDeps = null
 	vi.resetModules()
 	for (const [name, { path, module }] of Object.entries(CHUNKS))
 		vi.doMock(path, () => {
@@ -171,20 +189,23 @@ test.each([
 	{ chunk: "session", read: "the sessions", call: (s: DataSource) => s.sessions.forget(), loaded: "forgotten" },
 	{ chunk: "session", read: "the exit tickets", call: (s: DataSource) => s.exits.tickets(`0x${"99".repeat(20)}`), loaded: [] },
 	{ chunk: "allow-list", read: "the allow list", call: (s: DataSource) => s.allowList.current(), loaded: "record" },
-	{ chunk: "connector", read: "the wallet connector", call: (s: DataSource) => s.wallet(), loaded: { current: expect.any(Function) } },
-])(
-	"$read: a $chunk chunk that fails to load reads PAGE_LOAD_FAILED, and the next call loads it",
-	async ({ chunk, call, loaded }) => {
-		const source = await (await import("./index")).loadSource()
-		failing.add(chunk)
-		await expect(call(source)).rejects.toMatchObject({ name: "BridgeFailure", code: "PAGE_LOAD_FAILED" })
-		failing.delete(chunk)
-		await expect(call(source)).resolves.toEqual(loaded)
-		// The first session case's second call transforms that chunk's real import graph, about 4 s cold on its own, inside
-		// the case; on a loaded host that crosses the default 5 s.
+	{
+		chunk: "session",
+		read: "a sealed private send",
+		s1: true,
+		call: (s: DataSource) =>
+			s.aztec.transferPrivate(OWNER, { to: OWNER, amount: 1n, label: 1n }, { epoch: 1, handoff: () => {}, live: () => true }),
+		loaded: { status: "success" },
 	},
-	15_000,
-)
+	{ chunk: "connector", read: "the wallet connector", call: (s: DataSource) => s.wallet(), loaded: { current: expect.any(Function) } },
+])("$read: a $chunk chunk that fails to load reads PAGE_LOAD_FAILED, and the next call loads it", async ({ chunk, call, loaded, s1 }) => {
+	mocked.claimsPublishS1 = s1 === true
+	const source = await (await import("./index")).loadSource()
+	failing.add(chunk)
+	await expect(call(source)).rejects.toMatchObject({ name: "BridgeFailure", code: "PAGE_LOAD_FAILED" })
+	failing.delete(chunk)
+	await expect(call(source)).resolves.toEqual(loaded)
+})
 
 test("the token's read is held to the manifest's portal and pins", async () => {
 	await (await import("./index")).loadSource()
@@ -277,10 +298,53 @@ test.each([
 		privateEvents: [],
 	}
 	const aztec = guardAztec(source.aztec, (a) => dispatchRefusal(grant, a, d.stage, d))
-	const quit = aztec.ragequit(OWNER, { payee: `0x${"99".repeat(20)}`, label: 1n, amount: 1n }, { epoch: 1, handoff: () => {} })
+	const quit = aztec.ragequit(
+		OWNER,
+		{ payee: `0x${"99".repeat(20)}`, label: 1n, amount: 1n },
+		{
+			epoch: 1,
+			handoff: () => {},
+			live: () => true,
+		},
+	)
 	if (cosigned) await expect(quit).resolves.toMatchObject({ status: "success" })
 	else await expect(quit).rejects.toMatchObject({ name: "BridgeFailure", code: "EXITS_UNAVAILABLE" })
 	expect(exitCalls).toEqual(sent)
+})
+
+// Fails if a drop of a sealed send's intent before its chunk loads ends nothing: an attempt a Confirm began before it, as
+// one waiting on that load, would go on once the chunk arrives.
+test.each(["ragequitSeed", "sendSeed"] as const)(
+	"a drop of the intent before its chunk loads ends the attempts begun before it, and only those (%s)",
+	async (hold) => {
+		mocked.claimsPublishS1 = true
+		const seed = (await (await import("./index")).loadSource())[hold]
+		if (!seed) throw new Error(`a build whose claims publish an S1 keeps ${hold}`)
+		const before = seed.attempt()
+		seed.forget()
+		expect([before(), seed.attempt()()]).toEqual([false, true])
+	},
+)
+
+// Fails if a build whose claims publish an S1 sends privately through the token sends, whose transaction publishes none
+// and whose outputs a pinned wallet never stores, or another build through the wallet's seal; if a drop of the seed
+// after the sealed send loads does not reach it; or if the sealed send reads another bot or allow list.
+test.each([
+	{ s1: true, sent: ["sealed", "forget"] },
+	{ s1: false, sent: ["token sends"] },
+])("a build whose claims publish an S1: $s1; its private send and drops reach $sent", async ({ s1, sent }) => {
+	mocked.claimsPublishS1 = s1
+	const source = await (await import("./index")).loadSource()
+	const on = { epoch: 1, handoff: () => {}, live: () => true }
+	await expect(source.aztec.transferPrivate(OWNER, { to: OWNER, amount: 1n, label: 1n }, on)).resolves.toMatchObject({
+		status: "success",
+	})
+	source.sendSeed?.forget()
+	expect(sendCalls).toEqual(sent)
+	if (s1) {
+		expect(sealedDeps).toMatchObject({ botUrl: "http://127.0.0.1:9", allowList: source.allowList })
+		expect(sealedDeps?.sealer).toBe(claimsSealer)
+	} else expect(sealedDeps).toBeNull()
 })
 
 test("an exits read asked for before a forget that comes while the exits load is forgotten once it starts", async () => {

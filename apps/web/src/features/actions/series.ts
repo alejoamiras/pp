@@ -4,9 +4,9 @@
  * offered again only when none of it can still land.
  */
 import type { Hex } from "viem"
-import type { UiCode } from "../../data/errors"
+import type { AspRecordFacts, UiCode } from "../../data/errors"
 import { type Change, changesOf } from "../../data/pending"
-import type { AztecPort, AztecSendHooks, Sent } from "../../data/ports"
+import type { AztecPort, IntentHooks, Sent } from "../../data/ports"
 import { checkedBatch, type LabelSend } from "../../data/send-plan"
 import type { AztecAddress } from "../../data/stack-types"
 import { UNCONFIRMED } from "../../data/tx"
@@ -47,7 +47,7 @@ export async function sendStep(
 	from: AztecAddress,
 	to: AztecAddress,
 	sends: readonly LabelSend[],
-	on: AztecSendHooks,
+	on: IntentHooks,
 ): Promise<Sent> {
 	const rows = checkedBatch(sends)
 	const [only] = rows
@@ -58,7 +58,7 @@ export async function sendStep(
 /** What one transaction came to; `stopped`: the user stopped it before the wallet held it. */
 export type StepResult =
 	| { kind: "landed"; read: boolean; txHash?: Hex }
-	| { kind: "failed"; code: UiCode; reason?: string; txHash?: Hex }
+	| { kind: "failed"; code: UiCode; reason?: string; txHash?: Hex; facts?: AspRecordFacts }
 	| { kind: "stopped" }
 
 export type StepFailure = Extract<StepResult, { kind: "failed" }>
