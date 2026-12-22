@@ -86,7 +86,14 @@ describe("the canary's checks that need no key", () => {
 		}
 		const c = {
 			d: { bridge: { factory: ASSET, token: h(9) } },
-			l1: { readContract: async () => called("entriesPaused", o.paused ?? false) },
+			l1: {
+				// The factory's pause flag, and only it: any other read is a change the case must see.
+				readContract: async (r: { address: string; functionName: string; args?: unknown }) => {
+					if (r.address !== ASSET || r.functionName !== "entriesPaused" || r.args !== undefined)
+						throw new Error(`unexpected L1 read ${r.functionName} at ${r.address}`)
+					return called("entriesPaused", o.paused ?? false)
+				},
+			},
 			node: {
 				getTxReceipt: async () => called("post", { ...POSTED, status: o.status ?? POSTED.status }),
 				getBlockData: async () => called("block", { blockHash: o.blockHash ?? h(70) }),

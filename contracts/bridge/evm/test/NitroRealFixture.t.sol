@@ -282,7 +282,7 @@ contract NitroRealFixtureTest is Test {
     }
 
     /// The registry keeps exactly the attested keys, the encryption key included, and the (key, index) the Inbox gave
-    /// its `register_signer` leaf. A signing key registers once: a second registration, from another caller, is
+    /// its `register_signer` leaf, and announces them in one `TEEAdded`. A signing key registers once: a second registration, from another caller, is
     /// refused, sends no leaf and changes neither record, and so is one through the mock validator with another
     /// encryption key and a later attestation. The Inbox holds one message first, so the leaf's index is not a default
     /// 0; `CapturingInbox` keys a message by its content and secret hashes.
@@ -292,11 +292,13 @@ contract NitroRealFixtureTest is Test {
             DataStructures.L2Actor(bytes32(uint256(1)), VERSION), bytes32(uint256(2)), bytes32(uint256(3))
         );
         _stage();
+        vm.recordLogs();
         (bytes32 key, uint256 index) = registry.registerTee(tbs, signature, keys[0], keys[1], keys[2], keys[3]);
         bytes32 leafKey = keccak256(abi.encode(inbox.lastContentHash(), inbox.lastSecretHash()));
         assertEq(key, leafKey, "returned leaf key");
         assertEq(index, 1, "returned leaf index");
         _assertRecorded(registry, tee, leafKey, 1);
+        _assertAnnounced(vm.getRecordedLogs(), registry, tee, leafKey, 1);
 
         vm.prank(address(0xCA11E2));
         vm.expectRevert(Errors.TEERegistration__AlreadyRegistered.selector);
@@ -393,6 +395,22 @@ contract NitroRealFixtureTest is Test {
         (bytes32 recordedKey, uint256 recordedIndex) = r.$registrationMessages(tee);
         assertEq(recordedKey, key, "leaf key");
         assertEq(recordedIndex, index, "leaf index");
+    }
+
+    /// `logs` hold one `TEEAdded` from `r`, naming `tee`, the attested keys and the leaf's (key, index).
+    function _assertAnnounced(Vm.Log[] memory logs, TeeRegistry r, address tee, bytes32 key, uint256 index)
+        internal
+        view
+    {
+        uint256 announced;
+        for (uint256 i; i < logs.length; i++) {
+            if (logs[i].emitter != address(r) || logs[i].topics[0] != TeeRegistry.TEEAdded.selector) continue;
+            announced++;
+            assertEq(logs[i].topics.length, 2, "TEEAdded indexes the tee alone");
+            assertEq(logs[i].topics[1], bytes32(uint256(uint160(tee))), "TEEAdded tee");
+            assertEq(logs[i].data, abi.encode(keys[0], keys[1], keys[2], keys[3], key, index), "TEEAdded keys and leaf");
+        }
+        assertEq(announced, 1, "one TEEAdded");
     }
 
     /// A registry binding the deployed domain behind the mock validator, which hands it the user data it is given.
