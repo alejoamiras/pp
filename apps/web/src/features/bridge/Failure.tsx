@@ -131,9 +131,13 @@ function OneFailure({ failure, actions, resendFacts }: { failure: Failure; actio
 			<MinedTx code={failure.code} hash={failure.l1TxHash} />
 			<RevertLine reason={failure.reason} />
 			{actions.includes("send-again") ? <p className="mt-1 font-semibold">{UNCERTAIN_WORST_CASE}</p> : null}
-			{resendFacts && actions.some((a) => RESENDS.has(a)) ? (
+			{(resendFacts || failure.intent) && actions.some((a) => RESENDS.has(a)) ? (
 				<div className="mt-2" data-testid="resend-facts">
-					<SendFacts amount={s?.amount ?? null} sender={s?.shown?.account ?? null} recipient={s?.recipient ?? null} />
+					<SendFacts
+						amount={failure.intent?.amount ?? s?.amount ?? null}
+						sender={s?.shown?.account ?? null}
+						recipient={failure.intent?.recipient ?? s?.recipient ?? null}
+					/>
 				</div>
 			) : null}
 			{primary || check || actions.includes("switch-chain") ? (

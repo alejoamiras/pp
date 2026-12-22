@@ -412,6 +412,8 @@ function useHeld({ machine, subject, picking, verdict, check, openAndCheck, chec
 
 interface SingleDeps {
 	dispatch: Dispatch
+	/** Its stop's earlier attempt (`Failure.intent`), whose own amount and account a Send again repeats. */
+	machine: BridgeMachine
 	subject: BridgeSubject | null
 	setSubject(s: BridgeSubject): void
 	run: RefObject<AbortController>
@@ -423,7 +425,8 @@ interface SingleDeps {
 }
 
 /** One note's sends: a live Submit and a pool Send again take the context at the click; a frozen resend binds the subject's. */
-function useSingle({ dispatch, subject, setSubject, run, fresh, send, shownNow, bound }: SingleDeps) {
+function useSingle({ dispatch, machine, subject, setSubject, run, fresh, send, shownNow, bound }: SingleDeps) {
+	const intent = machine.failure?.intent
 	return {
 		/** The live per-note form's Submit: the context is taken at the click, as the driver freezes it. */
 		submit: useCallback(
@@ -446,10 +449,12 @@ function useSingle({ dispatch, subject, setSubject, run, fresh, send, shownNow, 
 				const s = subject
 				if (!s?.note || s.amount === null || s.recipient === null) return
 				const shown = s.shown && !bound(s.shown) ? shownNow() : s.shown
-				if (shown !== s.shown) setSubject({ ...s, shown })
-				await send(s.note, s.amount, s.recipient, acceptUncertain, run.current.signal, shown)
+				// Send again of an earlier attempt repeats that attempt, which bridge-core refuses at any other intent.
+				const { amount, recipient } = (acceptUncertain && intent) || { amount: s.amount, recipient: s.recipient }
+				if (shown !== s.shown || amount !== s.amount || recipient !== s.recipient) setSubject({ ...s, amount, recipient, shown })
+				await send(s.note, amount, recipient, acceptUncertain, run.current.signal, shown)
 			},
-			[subject, setSubject, send, run, shownNow, bound],
+			[subject, setSubject, send, run, shownNow, bound, intent],
 		),
 		/** Sends a bridge the page could not confirm again, with `acceptUncertain`. */
 		retry: useCallback(
@@ -534,7 +539,7 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 	)
 
 	const send = useSend(driver, dispatch, settled)
-	const { submit, resend, retry } = useSingle({ dispatch, subject, setSubject, run, fresh, send, shownNow, bound })
+	const { submit, resend, retry } = useSingle({ dispatch, machine, subject, setSubject, run, fresh, send, shownNow, bound })
 	const { check, recheck: openAndCheck } = useCheck({ driver, dispatch, settled, fresh, run, subject, machine, setSubject, shownNow })
 	const batch = useBatch({ driver, dispatch, machine, subject, setSubject, run, fresh, send, settled, following, setPicking, shownNow })
 	const held = useHeld({ machine, subject, picking, verdict, check, openAndCheck, checkPick: batch.checkPick })

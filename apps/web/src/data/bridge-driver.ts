@@ -598,7 +598,8 @@ function foundEvent(st: State, read: Found, note: bigint): BridgeEvent {
 	if (found.kind === "bridge" || found.kind === "closed") return { type: "record", record: found.record }
 	const code = PRIOR_CODES[found.kind]
 	remember(st, code, note)
-	return failure(code, "preparing")
+	const earlier = code === "UNCERTAIN" ? recordOf(found) : undefined
+	return failure(code, "preparing", earlier ? { intent: { amount: earlier.amount, recipient: earlier.recipient } } : {})
 }
 
 /** Without the override, the note's open attempt answers a Submit first. `null`: none is open, so prove and send. */

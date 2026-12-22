@@ -454,6 +454,33 @@ describe("the bridge screen", () => {
 		expect(submits.options.at(-1)).toEqual({ acceptUncertain: true })
 	})
 
+	// Fails if Send again after a Submit stopped on an earlier unconfirmed record sends what the form holds: that
+	// record's amount and Aztec account are what may already be out, so Send again repeats them, and says so beside it.
+	test("Send again after a Submit stopped on an earlier unconfirmed record repeats that record's amount, shown beside it", async () => {
+		const earlier = {
+			id: "earlier",
+			nullifier: nullifierOf(NOTE),
+			recipient: ACCOUNTS.aztec,
+			amount: 70_005_000n,
+			step: "submitted",
+		} as const
+		let journalled = false
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({ records: async () => [...(await session.records()), ...(journalled ? [earlier] : [])] })),
+		)
+		// Another tab's attempt, journalled after this form opened.
+		journalled = true
+		await submit(app)
+		await screen.findByText("We can't see your transaction yet")
+		const facts = within(screen.getByTestId("resend-facts"))
+		expect(facts.getByText("Amount").nextElementSibling?.textContent).toBe("70.005USDC")
+		journalled = false
+		await app.user.click(screen.getByRole("button", { name: "Send again" }))
+		await landed()
+		expect(app.control.state().bridges.map((b) => b.amount)).toEqual(["70005000"])
+	})
+
 	test("a reload with an unanswered Ethereum wallet and no hash shows UNCERTAIN on the note, and Send again bridges it", async () => {
 		const store = memoryStore()
 		const first = await openBridge(store)
