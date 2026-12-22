@@ -1,11 +1,11 @@
 name: Nightly
 
-# Suites too slow for a pull request's required checks: `bun run nightly`, as defined by the ref under test,
+# Suites too slow for `main`'s required checks: `bun run nightly`, as defined by the ref under test,
 # main unless a dispatch names another. A pull request into the integration branch runs the suites whose
 # filter its changes reach, on its head commit, as the check `nightly` a merge into oxide requires; a newer
-# push cancels the run.
+# push cancels the run. A scheduled or dispatched run reports `nightly-run`, so it never stands in for it.
 # That ref also splits its suites into jobs (`bun scripts/nightly.ts --plan`),
-# which run at once, each set up with only the tools its suites need; `nightly` reports them together.
+# which run at once, each set up with only the tools its suites need; `status` reports them together.
 # A dispatched ref runs its own code in main's cache scope, so every job may only read caches
 # (`cache-mode`, which binds any code the job runs, not just the cache actions), every cache action is
 # restore-only, the toolchain actions come from this workflow's own commit, and no secret is used.
@@ -830,7 +830,7 @@ jobs:
   # this job counts the legs that passed against the plan. It checks out nothing and runs no code of
   # the tested ref, so it alone may read the run's jobs.
   status:
-    name: nightly
+    name: ${{ github.event_name == 'pull_request' && 'nightly' || 'nightly-run' }}
     needs: [changes, plan, suites]
     if: always()
     runs-on: ubuntu-latest

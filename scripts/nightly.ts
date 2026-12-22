@@ -1,5 +1,5 @@
 /**
- * `bun run nightly`: suites too slow for a pull request's required checks. `.github/workflows/nightly.yml`
+ * `bun run nightly`: suites too slow for `main`'s required checks. `.github/workflows/nightly.yml`
  * runs this file from the ref it tests, main unless a dispatch names another or a pull request into the
  * integration branch brings its head, as the `JOBS` that file plans, so a branch's new deep suite runs in a
  * dispatch of that branch before it lands. A pull request runs only the suites its changes reach. Every suite must pass at

@@ -1027,16 +1027,21 @@ describe("CI aggregator check names", () => {
 		}
 	})
 
-	// The nightly's aggregator is not in AGGREGATOR_CHECKS: it counts its legs through the API, not `needs`.
-	test("the nightly's aggregator produces the check oxide requires, and always runs", () => {
+	// The nightly's aggregator is not in AGGREGATOR_CHECKS: it counts its legs through the API, not `needs`. A job's
+	// check is named by its `name` alone only without a matrix or a called workflow.
+	test("the nightly's aggregator reports the check oxide requires on a pull request alone, and `nightly-run` otherwise", () => {
 		const status = workflow("nightly.yml").jobs.status
-		expect([status.name, status.if]).toEqual(["nightly", "always()"])
+		expect([status.name, status.strategy, status.uses]).toEqual([
+			"${{ github.event_name == 'pull_request' && 'nightly' || 'nightly-run' }}",
+			undefined,
+			undefined,
+		])
 	})
 
 	test("the protection runbook renames onto exactly these names", async () => {
 		const { RENAMES } = await import("./required-checks")
 		for (const target of Object.values(RENAMES)) {
-			expect([...Object.values(AGGREGATOR_CHECKS), "nightly"], `rename target '${target}' must be a produced check`).toContain(target)
+			expect(Object.values(AGGREGATOR_CHECKS), `rename target '${target}' must be a produced check`).toContain(target)
 		}
 	})
 })
