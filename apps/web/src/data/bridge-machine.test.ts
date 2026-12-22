@@ -315,6 +315,38 @@ test("the screen holds a note's bridge verified only as a record with no error, 
 	]).toEqual(["mined", null, null, "mined", null])
 })
 
+// Fails if a Send the rest press moves a pick its screen no longer shows open, leaves a word when it moved none, or
+// leaves the batch reading as the run before it: a press that placed holds proved and sent nothing.
+test("a Send the rest press moves only picks still open, and the batch then reads as stopped before its proofs", () => {
+	const bridged = { note: 1n, amount: 5n, state: "bridged", record: record("mined"), claim: "waiting" } as const
+	const s: BridgeMachine = {
+		...initialBridge,
+		batch: {
+			picks: [bridged, { note: 2n, amount: 5n, state: "open", code: "WALLET_REJECTED" }],
+			recipient,
+			proved: 2,
+			of: 2,
+			l1TxHash: null,
+			running: false,
+		},
+	}
+	const closed = (note: bigint) => ({ note, state: "closed", code: "CONSUMED_ELSEWHERE" }) as const
+	const press = (...notes: bigint[]) =>
+		bridgeReducer(s, {
+			type: "picks",
+			picks: notes.map(closed),
+			notice: { kind: "refused", code: "CONSUMED_ELSEWHERE" },
+			pressed: true,
+		})
+	const both = press(1n, 2n)
+	expect([press(1n), both.batch?.picks.map((p) => p.state), both.batch?.proved, both.notices.length]).toEqual([
+		s,
+		["bridged", "closed"],
+		0,
+		1,
+	])
+})
+
 test("Open returns to a single screen only while it shows the listed bridge alive, or stopped at its claim", () => {
 	const listed = { id: "r", receipt: undefined }
 	const follow = { code: "RPC_FAILED", during: "mined", offer: "check" } as const

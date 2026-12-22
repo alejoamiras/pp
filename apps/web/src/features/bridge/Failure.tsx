@@ -172,7 +172,7 @@ function batchTitle(b: BatchRun, f: Failure | null): string {
 	if (b.picks.every(wentThrough)) return "Every note went through; check again before claiming"
 	// A run that stopped before its proofs sent nothing; only an earlier transaction can have taken a note.
 	if (!b.picks.every((p) => p.state === "open"))
-		return stoppedBeforeProof(b, f) && !b.picks.some(wentThrough) ? "Nothing was sent" : "Not every note went through"
+		return stoppedBeforeProof(b, f) && !b.picks.some(wentThrough) ? "Nothing new was sent" : "Not every note went through"
 	return b.picks.some(pickReverted) ? "The Ethereum transaction reverted" : "Nothing was sent"
 }
 

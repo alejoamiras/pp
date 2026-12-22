@@ -183,7 +183,8 @@ export type BridgeEvent =
 	| { type: "read-back"; recipient: AztecAddress; picks: readonly BridgedPick[] }
 	| { type: "batch-proved" }
 	| { type: "batch-settled"; picks: readonly PickPatch[] }
-	| { type: "picks"; picks: readonly PickPatch[]; notice?: Notice }
+	/** `pressed`: a Send the rest press placed these and sent nothing (`pressedPicks`). */
+	| { type: "picks"; picks: readonly PickPatch[]; notice?: Notice; pressed?: true }
 
 export const MAX_NOTICES = 12
 
@@ -374,6 +375,17 @@ function patchPicks(s: BridgeMachine, b: BatchRun, patches: readonly PickPatch[]
 	return gone ? cleared(s, batch) : { ...s, batch }
 }
 
+/**
+ * A Send the rest press that placed held picks and sent nothing: only picks the screen still shows open move, from a
+ * press on a screen since moved on nothing does, and the batch reads as a run stopped before its proofs.
+ */
+function pressedPicks(s: BridgeMachine, b: BatchRun, patches: readonly PickPatch[], n?: Notice): BridgeMachine {
+	const open = patches.filter((u) => b.picks.some((p) => p.note === u.note && p.state === "open"))
+	if (open.length === 0) return s
+	const next = patchPicks(s, { ...b, proved: 0, of: open.length }, open)
+	return n ? notice(next, n) : next
+}
+
 const settleBatch = (s: BridgeMachine, patches: readonly PickPatch[]): BridgeMachine => {
 	if (!s.batch?.running) return s
 	const batch = { ...patched(s.batch, patches), running: false }
@@ -430,6 +442,7 @@ const HANDLERS: Handlers = {
 	"batch-settled": (s, e) => settleBatch(s, e.picks),
 	picks: (s, e) => {
 		if (!s.batch) return s
+		if (e.pressed) return pressedPicks(s, s.batch, e.picks, e.notice)
 		const next = patchPicks(s, s.batch, e.picks)
 		return e.notice ? notice(next, e.notice) : next
 	},

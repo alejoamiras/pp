@@ -1269,16 +1269,13 @@ function restRefusal(st: State, batch: BatchRun, open: readonly BatchPick[]): Ui
 }
 
 /**
- * An open pick whose note this session or a reading holds, placed as that hold says: closed, or unconfirmed, which
- * offers Check again. `null` while nothing holds it.
+ * An open pick whose note this session holds itself, which no journal read shows: gone through, its result unread,
+ * which outranks a reading of its note spent, or closed. `null` while neither holds it.
  */
 function heldPick(st: State, note: bigint): (PickPatch & { code: UiCode }) | null {
+	if (st.mined.has(note)) return { ...held(st, note, st.mined.get(note)), code: "MINED_UNREAD" }
 	const closed = st.closed.get(note)
-	if (closed !== undefined) return { note, state: "closed", code: closed }
-	const hold = holdOf(st, note)
-	if (hold === "MINED_UNREAD") return { ...held(st, note, st.mined.get(note)), code: hold }
-	if (hold !== null) return { note, state: "unconfirmed", code: hold }
-	return st.unsettled.has(note) ? { note, state: "unconfirmed", code: "UNCERTAIN" } : null
+	return closed === undefined ? null : { note, state: "closed", code: closed }
 }
 
 async function sendRest(
@@ -1297,12 +1294,13 @@ async function sendRest(
 		emit(refused)
 		return []
 	}
-	// A hold a reading found since the screen placed these picks: the press places every pick it holds, as the run's
-	// journal read places one, and sends nothing; the next press takes the others.
+	// This session's own holds are placed at once, and the press sends nothing; the next takes the others. A reading's
+	// hold is not placed from memory: the run's journal read places a note still held before any proof, and a hold with
+	// no record left lifts at the next reading.
 	const holds = open.flatMap((p) => heldPick(st, p.note) ?? [])
 	const [first] = holds
 	if (first) {
-		emit({ type: "picks", picks: holds, notice: { kind: "refused", code: first.code } })
+		emit({ type: "picks", picks: holds, notice: { kind: "refused", code: first.code }, pressed: true })
 		return []
 	}
 	return asBatchRun(st, signal, () => runBatch(st, open, batch.recipient, emit, signal))

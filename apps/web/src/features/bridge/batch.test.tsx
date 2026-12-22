@@ -1397,12 +1397,12 @@ describe("a bridge of several notes that did not all go through", () => {
 	// that is false for its picks, or a pick without its own words: it proved and sent nothing, and each placed pick says
 	// what its record says, in that code's words.
 	test.each([
-		["an open record", "open", "160", "Nothing was sent", "Unconfirmed", ["todo", "todo", "todo"], "UNCERTAIN", false],
+		["an open record", "open", "160", "Nothing new was sent", "Unconfirmed", ["todo", "todo", "todo"], "UNCERTAIN", false],
 		[
 			"a transaction pending at the RPC",
 			"pending",
 			"160",
-			"Nothing was sent",
+			"Nothing new was sent",
 			IN_FLIGHT_STATE,
 			["todo", "todo", "todo"],
 			"IN_FLIGHT",
@@ -1413,7 +1413,7 @@ describe("a bridge of several notes that did not all go through", () => {
 			"our own transaction mined, its event not read yet",
 			"mined",
 			"160",
-			"Nothing was sent",
+			"Nothing new was sent",
 			IN_FLIGHT_STATE,
 			["todo", "todo", "todo"],
 			"IN_FLIGHT",
@@ -1443,7 +1443,7 @@ describe("a bridge of several notes that did not all go through", () => {
 			"a note spent since",
 			"spent",
 			"160",
-			"Nothing was sent",
+			"Nothing new was sent",
 			"Spent elsewhere",
 			["todo", "todo", "todo"],
 			"CONSUMED_ELSEWHERE",
