@@ -13,12 +13,10 @@ import { POOL_FIELDS } from "../schema"
 import { feeAboveBudget, scriptFees } from "../funding"
 import { pinnedForge, withPinnedForge } from "../forge"
 import { redact } from "../redact"
+import { mintOverflow, MINTED_RUNS } from "../verify"
 import { assertOwnPool } from "./context"
 import { cliArgs, guarded, logDetail, logLine, main, report, runDir, runRoot, writeCandidate } from "./common"
 import { sendRpcOf } from "./wallet"
-
-/** Canary runs one test-token mint covers; the token's mint is open, so more can be minted later. */
-const MINTED_RUNS = 5n
 
 /** The pool and test-token artifacts pp-env just built are the ones `pool-creation-codes.json` pins. */
 async function checkPoolPins(): Promise<void> {
@@ -38,6 +36,9 @@ await main(async () => {
 	const { d, l1 } = await guarded(file, mode, ["expected"], false)
 	assertOwnPool(d)
 	if (d.pool) throw new GuardError("file", "the file already has a pool section; a second deploy would orphan it")
+	if (d.bridge) throw new GuardError("file", "the file names a bridge, whose factory binds the pool it was deployed with")
+	const overflow = mintOverflow(d.expected.amounts.debit)
+	if (overflow) throw new GuardError("file", overflow)
 	const forgeBytes = pinnedForge()
 	const keys = readKeys(RUN_KEYS["deploy-pool"], mode, { env: process.env }, l1AddressOf)
 	const deployerKey = keys.POOL_DEPLOYER_KEY as `0x${string}`

@@ -336,6 +336,11 @@ export const FORGE_TESTS = [
 			"test_deployedDomain_givesTheSharedVector()",
 			"test_attestationPastMaxAge_isRefused()",
 			"test_expiredLeafCertificate_isRefused()",
+			"test_certificateItsParentDidNotSign_isRefused()",
+			"test_certificateBeforeItsNotBefore_isRefused()",
+			"test_registration_recordsTheAttestedKeysAndItsLeafOnce()",
+			"test_deploy_refusesEachUnusableConfiguration()",
+			"test_offCurveKeyOrUserDataNot32Bytes_isRefused()",
 		].map((t) => `test/NitroRealFixture.t.sol:NitroRealFixtureTest:${t}`),
 	)
 

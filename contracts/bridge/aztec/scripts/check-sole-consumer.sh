@@ -95,44 +95,9 @@ exempt stub_validity_nullifier bridge_stub src/main.nr \
 	'#[external("private")] fn mint_with_validity(token: AztecAddress, to: AztecAddress, amount: u128, label: Field, nullifier: Field) {' \
 	'self.context.push_nullifier_unsafe(nullifier);'
 
-# Removes comments (nested block comments included, as Noir nests them) and hex-encodes each string
-# literal's contents, raw strings (`r#"…"#`) included, in one string-aware pass, so neither a comment
-# nor a string can hide or fake live code.
-clean() {
-	perl -0777 -ne '
-		my ($s, $o, $i, $d) = ($_, "", 0, 0);
-		my $n = length $s;
-		while ($i < $n) {
-			my $two = substr($s, $i, 2);
-			if ($d > 0) {
-				if ($two eq "/*") { $d++; $i += 2 } elsif ($two eq "*/") { $d--; $i += 2; $o .= " " if !$d } else { $i++ }
-				next;
-			}
-			if ($two eq "/*") { $d = 1; $i += 2; next }
-			if ($two eq "//") { my $j = index($s, "\n", $i); $i = $j < 0 ? $n : $j; next }
-			my $c = substr($s, $i, 1);
-			if ($c eq "r" && ($i == 0 || substr($s, $i - 1, 1) !~ /\w/) && substr($s, $i, 300) =~ /^r(#*)"/) {
-				my $end = "\"" . $1;
-				my $from = $i + length($1) + 2;
-				my $j = index($s, $end, $from);
-				$j = $n if $j < 0;
-				$o .= "\"x" . unpack("H*", substr($s, $from, $j - $from)) . "\"";
-				$i = $j + length $end;
-				next;
-			}
-			if ($c eq "\"") {
-				my $j = $i + 1;
-				while ($j < $n && substr($s, $j, 1) ne "\"") { $j += substr($s, $j, 1) eq "\\" ? 2 : 1 }
-				$o .= "\"x" . unpack("H*", substr($s, $i + 1, $j - $i - 1)) . "\"";
-				$i = $j + 1;
-				next;
-			}
-			$o .= $c;
-			$i++;
-		}
-		print $o;
-	' | tr '\n\t' '  ' | tr -s ' '
-}
+# `clean`: Noir source with comments removed and string literals hex-encoded (noir-clean.sh).
+# shellcheck source=SCRIPTDIR/noir-clean.sh
+. "$here/scripts/noir-clean.sh"
 
 violation() {
 	echo "SOLE-CONSUMER VIOLATION: $*" >&2

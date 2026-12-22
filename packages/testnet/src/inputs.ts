@@ -8,13 +8,24 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
-import { type Address, decodeFunctionResult, encodeFunctionData, type Hex, isAddressEqual, parseAbi, type PublicClient } from "viem"
+import {
+	type Address,
+	decodeFunctionResult,
+	encodeFunctionData,
+	erc20Abi,
+	type Hex,
+	isAddressEqual,
+	parseAbi,
+	type PublicClient,
+} from "viem"
+import { tokenClassProblem, treeTokenClassId } from "./class-pins"
 import { buildMismatch } from "./creation"
 import { forgeEnv } from "@pp/pp-env/tools"
 import { FOUNDRY, forgeBin } from "@pp/pp-env/toolchain"
 import { classIds, committedClassIds, committedPoolCodes, pinMismatches, poolCreationCodes, sha256File } from "./pins"
 import type { TestnetDeployment } from "./schema"
 import { firstLine } from "./errors"
+import { checkDepositDebit, checkPool, depositShortfall, ownAmountsProblem } from "./verify"
 
 export const ROOT = fileURLToPath(new URL("../../../", import.meta.url))
 export const EVM = join(ROOT, "contracts/bridge/evm")
@@ -99,6 +110,65 @@ export function checkPoolPins(): CheckResult {
 export async function checkClassIds(): Promise<CheckResult> {
 	const bad = pinMismatches(await classIds(), committedClassIds())
 	return bad.length ? fail("class-ids", bad.join("; ")) : pass("class-ids", `${Object.keys(committedClassIds()).length} classes`)
+}
+
+/** The file names the LabelledToken class this tree builds, which `deploy` creates whatever the file says. */
+export async function checkTokenClass(d: TestnetDeployment): Promise<CheckResult> {
+	if (!d.expected) return fail("token-class", "the file has no expected section")
+	const wrong = await tokenClassProblem(d.expected.tokenClassId)
+	return wrong ? fail("token-class", wrong) : pass("token-class", await treeTokenClassId())
+}
+
+/** What the pool and funds checks say of an own file before `deploy-pool` has written its pool section. */
+const NO_POOL_YET = "no pool yet: deploy-pool makes it and mints to the canary owner"
+/** A bridge binds the pool its factory names, so a file that has one but no pool lost it rather than awaits it. */
+const poolYetToCome = (d: TestnetDeployment): boolean => d.target === "own" && !d.pool && !d.bridge
+
+/**
+ * The canary owner's balance of the pool's asset against one deposit's debit, after the debit is held to the asset's
+ * config as `seed` holds it. Short of it, an own file fails, offering the test token's open mint only when `poolPassed`
+ * (the pool check held the asset's code to the test token); an operator's asset may arrive after `deploy`, so its
+ * shortfall is reported, not failed. Before the own pool exists, the file's amounts are held to its settings instead.
+ */
+export async function checkCanaryFunds(l1: PublicClient, d: TestnetDeployment, poolPassed: boolean): Promise<CheckResult> {
+	if (poolYetToCome(d)) {
+		const wrong = d.expected && ownAmountsProblem(d.expected.amounts)
+		return wrong ? fail("canary-funds", wrong) : pass("canary-funds", NO_POOL_YET)
+	}
+	if (!d.pool || !d.expected) return fail("canary-funds", `the file has no ${d.pool ? "expected" : "pool"} section`)
+	const [owner, asset, debit] = [d.expected.canaryOwner, d.pool.asset, d.expected.amounts.debit]
+	try {
+		await checkDepositDebit(l1, d.pool.entrypoint, asset, d.expected.amounts)
+		const held = await l1.readContract({ address: asset, abi: erc20Abi, functionName: "balanceOf", args: [owner] })
+		const short = depositShortfall(owner, asset, held, debit)
+		if (!short) {
+			const demo = d.expected.demoOwner ? "; seed makes one and seed --demo a second" : ""
+			return pass("canary-funds", `${owner} holds ${held} of ${asset}, enough for ${held / debit} deposits of ${debit}${demo}`)
+		}
+		if (d.target !== "own") return pass("canary-funds", `${short}; ${debit - held} of ${asset} must arrive at ${owner} before seed`)
+		return fail("canary-funds", poolPassed ? `${short}; the test token's mint is open: mint the shortfall to ${owner}` : short)
+	} catch (e) {
+		return fail("canary-funds", firstLine(e))
+	}
+}
+
+/** The file's pool as `deploy` and `verify-deployment` hold it ({@link checkPool}), each passed check in the detail. */
+export async function checkPoolOnChain(l1: PublicClient, d: TestnetDeployment): Promise<CheckResult> {
+	if (poolYetToCome(d)) return pass("pool", NO_POOL_YET)
+	if (!d.pool || !d.expected) return fail("pool", `the file has no ${d.pool ? "expected" : "pool"} section`)
+	const passed: string[] = []
+	try {
+		await checkPool({ ...d, pool: d.pool, expected: d.expected }, l1, (event, fields) =>
+			passed.push(
+				`${event} ${Object.entries(fields)
+					.map(([k, v]) => `${k}=${v}`)
+					.join(" ")}`,
+			),
+		)
+		return pass("pool", passed.join("; "))
+	} catch (e) {
+		return fail("pool", firstLine(e))
+	}
 }
 
 const REGISTRY_ABI = parseAbi(["function getCanonicalRollup() view returns (address)"])

@@ -1,15 +1,7 @@
-import { type Answered, type AnswersAt, useAnsweredSince } from "../../app/answers"
+import type { QueryClient } from "@tanstack/react-query"
+import { type Answered, type AnswersAt, rereadFrom, useAnsweredSince } from "../../app/answers"
 import { useApp, usePageMessage } from "../../app/context"
-import {
-	ALLOW_LIST_KEY,
-	balancesKey,
-	labelCheckKey,
-	labelNotesKey,
-	useAllowList,
-	useBalances,
-	useLabelChecks,
-	useLabelsNotes,
-} from "../../app/queries"
+import { balancesKey, labelNotesKey, useAllowList, useBalances, useLabelChecks, useLabelsNotes } from "../../app/queries"
 import { spendCap } from "../../data/chunks"
 import { type LabelView, labelOpen, listFailureView } from "../../data/labels"
 import type { LabelBalance } from "../../data/ports"
@@ -58,11 +50,16 @@ const UNREADABLE = listFailureView("LIST_UNAVAILABLE")
 const answered = (a: Answered | undefined): boolean => a !== undefined && (a.data || a.error)
 
 /**
+ * Reads again what a remainder plans from, the account's Aztec reads, for `useSendFunds`'s `at`. Never the allow list:
+ * a check under lists posted meanwhile downloads them from the bot, which would tell whoever runs it when a step ended.
+ * The lists' own poll keeps them, as for the first send.
+ */
+export const rereadForRest = (client: QueryClient, account: AztecAddress): AnswersAt => rereadFrom(client, [["aztec", account]])
+
+/**
  * Every read a spend across labels plans from (Send, or `action`'s), under the keys the label rows read, so neither reads twice.
- * With `at`, funds are ready only once each read they rest on answered since: the balances with data,
- * the allow-list record, each listed label's check and each payable label's notes. A check that answered
- * only with a failure since leaves its label out, though an earlier state would stand on the rows. A read
- * that cannot run (offline) or still runs keeps them reading.
+ * With `at` (`rereadForRest`), funds are ready only once the balances answered with data since, and each payable
+ * label's notes answered. A read that cannot run (offline) or still runs keeps them reading.
  */
 export function useSendFunds(account: AztecAddress, at: AnswersAt | null = null, action: FundsFor = "transferPrivate"): SendFunds {
 	const { source, aztec, refusal } = useApp()
@@ -76,22 +73,12 @@ export function useSendFunds(account: AztecAddress, at: AnswersAt | null = null,
 		allow.data,
 		listed.map((b) => b.label),
 	)
-	const [balancesSince, recordSince] = useAnsweredSince(at, [balancesKey(account), [ALLOW_LIST_KEY]])
-	const checksSince = useAnsweredSince(
-		at,
-		listed.map((b) => labelCheckKey(allow.data, b.label)),
-	)
+	const [balancesSince] = useAnsweredSince(at, [balancesKey(account)])
 	const notesSince = useAnsweredSince(
 		at,
 		listed.map((b) => labelNotesKey(account, b.label)),
 	)
-	const views = listed.map((b, i) => {
-		if (allow.isError) return UNREADABLE
-		const check = checks[i] ?? { error: null, isError: false }
-		const since = checksSince[i]
-		const failedSince = since?.error === true && !since.data
-		return labelStateOf(failedSince ? { error: check.error, isError: true } : check).view
-	})
+	const views = listed.map((_, i) => (allow.isError ? UNREADABLE : labelStateOf(checks[i] ?? { error: null, isError: false }).view))
 	const payable = views.map((v) => v !== null && labelOpen(action, v))
 	const notes = useLabelsNotes(
 		aztec,
@@ -102,12 +89,7 @@ export function useSendFunds(account: AztecAddress, at: AnswersAt | null = null,
 	if (refused !== null) return { ready: false, status: say(refused), paused: false, failed: true }
 	if (balances.isError) return { ready: false, status: "We could not read your private balances.", paused: false, failed: true }
 	const paused = [balances, allow, ...checks, ...notes].some((q) => q.isPaused)
-	const fresh =
-		at === null ||
-		(balancesSince?.data === true &&
-			answered(recordSince) &&
-			(allow.isError || checksSince.every(answered)) &&
-			notesSince.every((n, i) => !payable[i] || answered(n)))
+	const fresh = at === null || (balancesSince?.data === true && notesSince.every((n, i) => !payable[i] || answered(n)))
 	const reading = { ready: false, status: fresh ? "Reading your labels…" : "Reading your labels again…", paused, failed: false } as const
 	if (!balances.data || !fresh) return reading
 	const funds = listed.map((balance, i) => fundsOf({ balance, view: views[i] ?? null, notes: notes[i] ?? { isError: false } }, action))

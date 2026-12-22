@@ -31,6 +31,8 @@ export async function openOwnerSession(a: {
 	selected(): { account: Address | null; chainId: number | null }
 	/** Whether this sign-in is still the page's latest; a replaced one never reaches the wallet. */
 	current(): boolean
+	/** `signing` as the wallet is asked to sign, after every check, and `opening` once it signed: the session reads on. */
+	waiting?(on: "signing" | "opening"): void
 }): Promise<{ ok: true; session: Session } | { ok: false; code: OpenRefusal } | { ok: false; code: UiCode; signed: true }> {
 	const [owner] = await a.l1.accounts()
 	if (!owner) return { ok: false, code: "NO_SENDER" }
@@ -43,8 +45,10 @@ export async function openOwnerSession(a: {
 		refused.code = moved(owner, account, chainId, a.chainId) ?? moved(owner, now.account, now.chainId, a.chainId)
 		if (refused.code === null && !a.current()) refused.code = "CONTEXT_CHANGED"
 		if (refused.code !== null) throw new BridgeFailure(refused.code)
+		a.waiting?.("signing")
 		const signature = await a.l1.signTypedData(owner, td)
 		signed = true
+		a.waiting?.("opening")
 		return signature
 	}
 	try {

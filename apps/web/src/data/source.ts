@@ -51,6 +51,11 @@ export interface DataSource {
 	readonly ragequitSeed?: SeedHold
 	/** As `ragequitSeed`, for the private send where the wallet seals it. */
 	readonly sendSeed?: SeedHold
+	/**
+	 * Where the wallet seals the private send, one background read of the ASP's record (`RecordFeed.read`), answering the
+	 * time to the next. Absent, the page reads no record.
+	 */
+	readonly aspRecord?: { read(): Promise<{ everyMs: number }> }
 	/** The Aztec wallet connector this build uses, loaded on first call. */
 	wallet(): Promise<WalletPort>
 }

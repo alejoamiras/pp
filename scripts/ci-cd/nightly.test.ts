@@ -1,13 +1,23 @@
 import { spawnSync } from "node:child_process"
-import { readFileSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, test } from "bun:test"
 import { LIVE_CASES } from "../../packages/bridge-core/scripts/live-cases"
 import { REAL_WALLET_TESTS } from "../../packages/e2e-kit/real-wallet/count-reporter"
 import { FORK_CASES } from "../../packages/sepolia-fork/src/forge"
-import { CANARY_FAILURES_STEPS, FORK_STEPS, PAUSE_CASES, SEND_FAULTS_STEPS, STACK_STEPS } from "../../packages/testnet/src/rehearse/steps"
+import {
+	CANARY_FAILURES_SHARDS,
+	CANARY_FAILURES_STEPS,
+	canaryFailuresSteps,
+	FORK_STEPS,
+	PAUSE_CASES,
+	PAUSE_SHARDS,
+	SEND_FAULTS_STEPS,
+	STACK_STEPS,
+} from "../../packages/testnet/src/rehearse/steps"
 import { OPERATOR_FORK_STEPS } from "../../packages/testnet/src/rehearse/operator-steps"
 import {
+	ADVISORY_JOBS,
 	boundedSuite,
 	countVerdict,
 	enclavePcrsMatched,
@@ -16,11 +26,10 @@ import {
 	forgePassed,
 	JOB_SLACK_MINUTES,
 	JOBS,
+	LABELLED_TOKEN_NET_SHARDS,
 	plan,
 	SEPOLIA_FORK_ENDPOINT,
 	rehearseListed,
-	rehearseListedAll,
-	rehearsedSequence,
 	rehearsedSteps,
 	SUITES,
 	type Suite,
@@ -108,13 +117,26 @@ test("the sepolia-fork suite gets a committed keyless gateway, and counts only i
 	expect(sepoliaForkPassed("Suite result: ok. 4 passed; 0 failed; 0 skipped")).toBe(0)
 })
 
-test("the labelled-token network suite runs unbounded and unlisted, at all 32 of its tests", () => {
-	const suite = SUITES.find((s) => s.name === "labelled-token-net")
-	expect(suite).toMatchObject({ cwd: "packages/labelled-token", command: ["bun", "run", "test:net"], expected: 32 })
-	// Its global setup starts detached groups, which a bounded suite's kill would orphan, and `vitest list` runs it.
-	expect(suite?.command[0]).not.toBe("bash")
-	expect(suite?.list).toBeUndefined()
-	expect(suite?.env).toBeUndefined()
+test("the labelled-token network suite runs as two sets of files, unbounded and unlisted, that hold each of its files once", () => {
+	const dir = join(ROOT, "packages", "labelled-token")
+	// The network config's own include, so a file it would collect is one this test lists.
+	expect(readFileSync(join(dir, "vitest.net.config.ts"), "utf8")).toContain('include: ["test/net/**/*.test.ts"]')
+	const files = readdirSync(join(dir, "test", "net"), { recursive: true, encoding: "utf8" })
+		.filter((f) => f.endsWith(".test.ts"))
+		.map((f) => `test/net/${f}`)
+	const shards = Object.entries(LABELLED_TOKEN_NET_SHARDS)
+	expect(shards.flatMap(([, s]) => s.files).toSorted(), "a new file goes in one set").toEqual(files.toSorted())
+	expect(
+		shards.reduce((n, [, s]) => n + s.expected, 0),
+		"the 32 tests of one run of every file",
+	).toBe(32)
+	for (const [name, { files, expected }] of shards) {
+		const suite = SUITES.find((s) => s.name === name)
+		expect(suite).toMatchObject({ cwd: "packages/labelled-token", command: ["bun", "run", "test:net", ...files], expected })
+		// Its global setup starts detached groups, which a bounded suite's kill would orphan, and `vitest list` runs it.
+		expect(suite?.list).toBeUndefined()
+		expect(suite?.env).toBeUndefined()
+	}
 })
 
 test("the enclave suite passes only on the build's own match line, at all three PCRs", () => {
@@ -287,41 +309,59 @@ test("the fork and send-faults rehearsals count the steps of their one `rehearse
 	}
 })
 
-test("the stack rehearsal runs stack then canary-failures on one stack, counting both parts' steps as each lists", () => {
-	const suite = SUITES.find((s) => s.name === "testnet-stack-rehearsal")
-	expect(suite?.command).toEqual(["bun", "run", "rehearse", "stack", "canary-failures"])
-	expect(suite?.expected).toBe(STACK_STEPS.length + CANARY_FAILURES_STEPS.length)
-	const count = rehearsedSequence([
-		["stack", "steps"],
-		["canary-failures", "steps"],
+test("the stack rehearsal's parts each run on a stack of their own, and the canary-failures parts hold each case once", () => {
+	const parts: [suite: string, part: string, steps: readonly string[]][] = [
+		["testnet-stack-rehearsal", "stack", STACK_STEPS],
+		...Object.entries(CANARY_FAILURES_SHARDS).map(
+			([part, cases]) => [`testnet-${part}`, part, canaryFailuresSteps(cases)] as [string, string, readonly string[]],
+		),
+	]
+	for (const [name, part, steps] of parts) {
+		const suite = SUITES.find((s) => s.name === name)
+		expect(suite, name).toMatchObject({ cwd: "packages/testnet", command: ["bun", "run", "rehearse", part], expected: steps.length })
+		expect(suite?.list?.argv).toEqual(["bun", "scripts/rehearse.ts", part, "--list"])
+		expect(suite?.prepare?.at(-1)).toEqual(["forge", "build", "--root", "contracts/bridge/evm", "--skip", "test", "script"])
+		const line = (p: string, n: number) =>
+			`${JSON.stringify({ event: "rehearsed", part: p, steps: Array.from({ length: n }, (_, i) => `s${i}`) })}\n`
+		expect(suite?.passed(`[${part}] run pp-stack-1 pid 1\n${line(part, steps.length)}`)).toBe(steps.length)
+		expect(suite?.passed(line(part, steps.length) + line(part, steps.length))).toBe(0)
+		expect(suite?.passed(line("pool1", steps.length)), "another part's line is not its").toBe(0)
+	}
+	// Every step that is not a shard's case is the setup or the checks each shard repeats, so a new case placed in
+	// neither shard fails here rather than running in both.
+	const cases = Object.values(CANARY_FAILURES_SHARDS).flat()
+	expect(new Set(cases).size).toBe(cases.length)
+	expect(CANARY_FAILURES_STEPS.filter((s) => !(cases as readonly string[]).includes(s))).toEqual([
+		"deploy, open, bot, stand-in enclave",
+		"bot stops",
+		"no key left",
 	])
-	const line = (part: string, n: number) =>
-		`${JSON.stringify({ event: "rehearsed", part, steps: Array.from({ length: n }, (_, i) => `s${i}`) })}\n`
-	const [stack, failures] = [line("stack", 15), line("canary-failures", 7)]
-	expect(count(`[stack] run pp-stack-1 pid 1\n${stack}[canary-failures] approval before finality passed in 1 ms\n${failures}`)).toBe(22)
-	expect(count(failures + stack), "the parts in the other order").toBe(0)
-	expect(count(stack), "canary-failures never ran").toBe(0)
-	expect(count(stack + failures + failures)).toBe(0)
-	expect(count(stack + line("pool1", 7))).toBe(0)
-	const listed = rehearseListedAll(["stack", "canary-failures"])
-	expect(listed("rehearse stack: 15 steps listed\nrehearse canary-failures: 7 steps listed\n")).toBe(22)
-	expect(listed("rehearse stack: 15 steps listed\n")).toBe(0)
+	// That case leaves burns unsettled and the entries paused, so nothing may follow it on its stack.
+	expect(CANARY_FAILURES_SHARDS["canary-failures-b"].at(-1)).toBe("interrupted at the ragequit, then pause")
 })
 
-test("the pause rehearsal counts the cases of its one `rehearsed` line, at every case the part runs", () => {
-	const suite = SUITES.find((s) => s.name === "testnet-pause-rehearsal")
-	expect(suite).toMatchObject({ cwd: "packages/testnet", command: ["bun", "run", "rehearse", "pause"], tools: ["foundry"] })
-	expect(suite?.expected).toBe(PAUSE_CASES.length)
-	// Each case runs the CLI as a group of its own, which a bounded suite's kill would orphan.
-	expect(suite?.list).toBeUndefined()
-	expect(suite?.prepare?.at(-1)).toEqual(["forge", "build", "--root", "contracts/bridge/evm", "--skip", "test", "script"])
-	const count = rehearsedSteps("pause", "cases")
+test("the pause rehearsal runs as two parts that hold each case once, each counting the cases of its `rehearsed` line", () => {
+	// The advisory part waits out the 30-minute finality budget and nothing else; every other case stays in a blocking job.
+	expect(PAUSE_SHARDS["pause-finality"]).toEqual(["finality-timeout"])
+	const shards = Object.entries(PAUSE_SHARDS)
+	expect(shards.flatMap(([, cases]) => cases).toSorted()).toEqual([...PAUSE_CASES].toSorted())
 	const line = (part: string, n: number, field = "cases") =>
 		`${JSON.stringify({ event: "rehearsed", part, [field]: Array.from({ length: n }, (_, i) => ({ case: `c${i}`, ms: 1, outcome: [] })) })}\n`
-	expect(count(`[pause] 6 cases at once, each on its own anvil\n${line("pause", 6)}`)).toBe(6)
-	expect(count(line("pause", 6, "steps")), "the other parts' field is not its").toBe(0)
-	expect(count(line("pause", 6) + line("pause", 6))).toBe(0)
-	expect(count("[rehearse] pause failed: cases failed: stalled\n")).toBe(0)
+	for (const [part, cases] of shards) {
+		const suite = SUITES.find((s) => s.name === `testnet-${part}`)
+		if (suite === undefined) throw new Error(part)
+		expect(suite).toMatchObject({ cwd: "packages/testnet", command: ["bun", "run", "rehearse", part], tools: ["foundry"] })
+		expect(suite.expected).toBe(cases.length)
+		// Each case runs the CLI as a group of its own, which a bounded suite's kill would orphan.
+		expect(suite.list).toBeUndefined()
+		expect(suite.prepare?.at(-1)).toEqual(["forge", "build", "--root", "contracts/bridge/evm", "--skip", "test", "script"])
+		const n = cases.length
+		expect(suite.passed(`[${part}] ${n} cases at once, each on its own anvil\n${line(part, n)}`), part).toBe(n)
+		expect(suite.passed(line("pause", n)), `${part}: the whole part's line is not its`).toBe(0)
+		expect(suite.passed(line(part, n, "steps")), `${part}: the other parts' field is not its`).toBe(0)
+		expect(suite.passed(line(part, n) + line(part, n)), part).toBe(0)
+		expect(suite.passed(`[rehearse] ${part} failed: cases failed: stalled\n`), part).toBe(0)
+	}
 })
 
 test("the tee rehearsal counts the outcome lines of its one `rehearsed` line, unbounded, after the L1 build", () => {
@@ -332,10 +372,7 @@ test("the tee rehearsal counts the outcome lines of its one `rehearsed` line, un
 	expect(suite?.prepare?.at(-1)).toEqual(["forge", "build", "--root", "contracts/bridge/evm", "--skip", "test", "script"])
 	expect(suite?.list).toBeUndefined()
 	expect(suite?.expected).toBe(41)
-	expect(JOBS.find((j) => j.suites.includes("testnet-tee-rehearsal"))).toMatchObject({
-		name: "tee-rehearsal",
-		suites: ["testnet-tee-rehearsal"],
-	})
+	expect(JOBS.find((j) => j.suites.includes("testnet-tee-rehearsal"))?.name).toBe("short-suites")
 	const count = rehearsedSteps("tee", "outcome")
 	const line = (part: string, n: number, field = "outcome") =>
 		`${JSON.stringify({ event: "rehearsed", part, [field]: Array.from({ length: n }, (_, i) => `case ${i}`) })}\n`
@@ -351,19 +388,59 @@ test("the tee rehearsal counts the outcome lines of its one `rehearsed` line, un
 	expect(verdict(suite, 0, line("tee", 0))).toBe("testnet-tee-rehearsal: matched no test")
 })
 
-test("every suite runs in exactly one nightly job, whose step bound leaves the job time to set up and upload", () => {
-	const placed = JOBS.flatMap((j) => j.suites)
-	expect(placed.toSorted()).toEqual(SUITES.map((s) => s.name).toSorted())
-	expect(new Set(JOBS.map((j) => j.name)).size).toBe(JOBS.length)
-	for (const job of JOBS) expect(job.name, "a job name is safe in a check's name").toMatch(/^[a-z0-9][a-z0-9-]*$/)
+test("every suite runs in exactly one nightly job, required or advisory, whose step bound leaves the job time to set up and upload", () => {
+	const jobs = [...JOBS, ...ADVISORY_JOBS]
+	expect(jobs.flatMap((j) => j.suites).toSorted(), "a new suite goes in one list").toEqual(SUITES.map((s) => s.name).toSorted())
+	expect(new Set(jobs.map((j) => j.name)).size).toBe(jobs.length)
+	for (const job of jobs) expect(job.name, "a job name is safe in a check's name").toMatch(/^[a-z0-9][a-z0-9-]*$/)
 	expect(JOB_SLACK_MINUTES).toBeGreaterThanOrEqual(20)
+})
+
+test("only the three suites that wait on wall-clock budgets are advisory, each with its reason in one line", () => {
+	expect(ADVISORY_JOBS.map((j) => [j.name, j.suites])).toEqual([
+		["long-idle", ["local-stack-long-idle"]],
+		["pause-finality", ["testnet-pause-finality"]],
+		["sepolia-fork", ["sepolia-fork"]],
+	])
+	for (const job of ADVISORY_JOBS) expect(job.reason, job.name).toMatch(/^[^\n]{20,120}$/)
+	const out = spawnSync("bun", [join(ROOT, "scripts", "nightly.ts"), "--plan", "sepolia-fork"], { encoding: "utf8" })
+	expect(out.status).toBe(0)
+	expect(out.stdout.trimEnd().split("\n")).toEqual([
+		`matrix=${JSON.stringify(plan(["sepolia-fork"], ADVISORY_JOBS))}`,
+		'required={"include":[]}',
+		`advisory=${JSON.stringify(plan(["sepolia-fork"], ADVISORY_JOBS))}`,
+	])
+})
+
+// A dispatch can run a workflow from before the advisory jobs on a ref with them: that workflow reads `matrix` alone, and
+// counts every leg of it in `nightly`. behavior-gating.test.ts holds the other pairing, this workflow on an older plan.
+test("the plan's `matrix` holds every job of both lists, for a workflow that predates the advisory jobs", () => {
+	const out = spawnSync("bun", [join(ROOT, "scripts", "nightly.ts"), "--plan"], { encoding: "utf8" })
+	expect(out.status).toBe(0)
+	const lines = Object.fromEntries(
+		out.stdout
+			.trimEnd()
+			.split("\n")
+			.map((l) => [
+				l.slice(0, l.indexOf("=")),
+				JSON.parse(l.slice(l.indexOf("=") + 1)) as { include: { name: string; suites: string }[] },
+			]),
+	)
+	expect(Object.keys(lines)).toEqual(["matrix", "required", "advisory"])
+	expect(lines.matrix).toEqual(plan([], [...JOBS, ...ADVISORY_JOBS]))
+	expect(lines.matrix?.include.flatMap((j) => j.suites.split(" ")).toSorted()).toEqual(SUITES.map((s) => s.name).toSorted())
+	expect(lines.required).toEqual(plan([]))
+	expect(lines.advisory).toEqual(plan([], ADVISORY_JOBS))
 })
 
 test("the plan keeps only the named suites, sets up only the tools they need, and the pool brings Aztec", () => {
 	const all = plan([]).include
 	expect(all.map((j) => j.name)).toEqual(JOBS.map((j) => j.name))
 	expect(all.flatMap((j) => j.suites.split(" "))).toEqual(JOBS.flatMap((j) => j.suites))
-	for (const job of all) {
+	const advisory = plan([], ADVISORY_JOBS).include
+	expect(advisory.map((j) => j.name)).toEqual(ADVISORY_JOBS.map((j) => j.name))
+	expect(plan(["local-stack-long-idle"]).include, "an advisory suite is in no required leg").toEqual([])
+	for (const job of [...all, ...advisory]) {
 		expect(job.timeout - job.minutes, job.name).toBe(JOB_SLACK_MINUTES)
 		if (job.pool) expect(job.aztec, `${job.name}: ppv2-fetch takes corepack from setup-aztec's Node 24`).toBe(true)
 	}
@@ -371,10 +448,10 @@ test("the plan keeps only the named suites, sets up only the tools they need, an
 		{ name: "real-wallet", suites: "real-wallet", minutes: 20, timeout: 45, aztec: true, foundry: true, pool: true, chromium: true },
 	])
 	const short = JOBS.find((j) => j.name === "short-suites")
-	expect(plan(["web-properties", "sepolia-fork"]).include).toEqual([
+	expect(plan(["web-properties", "testnet-pool1-rehearsal"]).include).toEqual([
 		{
 			name: "short-suites",
-			suites: "web-properties sepolia-fork",
+			suites: "web-properties testnet-pool1-rehearsal",
 			minutes: short?.minutes,
 			timeout: (short?.minutes ?? 0) + JOB_SLACK_MINUTES,
 			aztec: true,
@@ -404,5 +481,5 @@ test("the plan keeps only the named suites, sets up only the tools they need, an
 		foundry: true,
 		pool: true,
 	})
-	expect(plan(["testnet-pause-rehearsal"]).include[0]).toMatchObject({ aztec: false, foundry: true, pool: false, chromium: false })
+	expect(plan(["testnet-pause-rest"]).include[0]).toMatchObject({ aztec: false, foundry: true, pool: false, chromium: false })
 })

@@ -2,16 +2,18 @@
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { chainName } from "../../data/chain"
-import { BridgeFailure, messageOf, UNCERTAIN_WORST_CASE } from "../../data/errors"
+import { BridgeFailure, messageOf, REVERTED_READ_SINCE, UNCERTAIN_WORST_CASE } from "../../data/errors"
+import { IN_FLIGHT_STATE } from "../../data/model"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { nullifierOf } from "../../data/fixtures/session"
 import { createWorld } from "../../data/fixtures/world"
 import type { Session } from "../../data/ports"
 import type { DataSource } from "../../data/source"
-import type { PoolNoteView } from "../../data/stack-types"
+import type { BridgeRecordView, PoolNoteView } from "../../data/stack-types"
 import { target } from "../../target"
 import { connectAztec, memoryStore, noteRow, renderApp, sections, signIn } from "../../test-utils/app"
 import { labelHex, shortHex } from "../../ui"
+import { RESENDS_EARLIER } from "./Failure"
 import { signerReason } from "./SignerStop"
 
 afterEach(cleanup)
@@ -74,6 +76,20 @@ async function home(store: ReturnType<typeof memoryStore>, patch?: (s: DataSourc
 }
 
 type App = Awaited<ReturnType<typeof home>>
+
+/** As `home`, with the Aztec wallet sharing its second account too; a bridge goes into the first. */
+async function homeSharing(store: ReturnType<typeof memoryStore>, patch: (s: DataSource) => DataSource): Promise<App> {
+	const app = renderApp({ store, patch })
+	act(() => app.control.selectL1Account("owner"))
+	await signIn(app.user)
+	act(() => app.control.shareSecondAccount())
+	await app.user.click(screen.getByTestId("connect-button"))
+	await app.user.click(await screen.findByTestId("wallet-option"))
+	await app.user.click(await screen.findByTestId("emoji-confirm"))
+	await waitFor(() => expect(screen.getAllByTestId("aztec-account")).toHaveLength(2))
+	act(() => app.control.selectL1Account("sender"))
+	return app
+}
 
 const mainEntry = () => within(screen.getByTestId("bridge-main"))
 const formButton = () => within(screen.getByTestId("bridge-form")).getByRole<HTMLButtonElement>("button", { name: "Bridge to Aztec" })
@@ -1007,7 +1023,7 @@ describe("a bridge of several notes", () => {
 	// send may leave out.
 	test.each([
 		["while it proves", "prove", "Nothing is sent yet; the local dev account sends after the last proof."],
-		["once its proofs are made", "handoff", "The local dev account will send any notes that still need bridging."],
+		["once its proofs are made", "handoff", "Any transaction this run still sends comes from the local dev account."],
 		["while it sends", "send", "The local dev account is sending the bridge"],
 	] as const)("a batch from the local dev account asks no one to approve it, %s", async (_when, hang, said) => {
 		const dev = { address: "0x00000000000000000000000000000000000000aA" as const, ready: async () => {} }
@@ -1026,12 +1042,17 @@ describe("a bridge of several notes", () => {
 		expect(screen.queryByText(/your Ethereum wallet/i)).toBeNull()
 	})
 
-	// Fails if a batch's caption once its proofs are made counts the picked notes: the send leaves out any bridged since.
-	test("a batch with its proofs made says the wallet will ask for the notes that still need bridging", async () => {
+	// Fails if a batch's caption once its proofs are made counts the picked notes, or promises a send: the send leaves
+	// out any bridged since, and a wallet that changes before the handoff stops the run with nothing sent.
+	test("a batch with its proofs made promises no send, also once the Aztec wallet disconnects before its handoff", async () => {
 		const app = await home(storeWith(B60), (s) => ({ ...s, sessions: unsent(s.sessions) }))
 		await openMain(app, "160")
 		await submit(app)
-		await screen.findByText("Your Ethereum wallet will ask you to send any notes that still need bridging.")
+		const caption = "Any transaction this run still sends needs your Ethereum wallet's approval."
+		await screen.findByText(caption)
+		act(() => app.control.disconnectAztec())
+		screen.getByText(caption)
+		expect(screen.queryByText(/will ask you to send/)).toBeNull()
 	})
 
 	test("after a reload, records still pending at the RPC show as one transaction's group, each note's row keeping its own", async () => {
@@ -1308,6 +1329,64 @@ describe("a bridge of several notes the page's signer verdict holds", () => {
 	})
 })
 
+/** The batch stepper's Prove, Send and Claim, by status. */
+const batchSteps = () =>
+	within(screen.getByRole("list", { name: "Bridge steps" }))
+		.getAllByRole("listitem")
+		.map((li) => li.dataset.status)
+
+type LateKind = "open" | "pending" | "mined" | "unread" | "bridge" | "spent" | "every-unread" | "fails"
+
+/**
+ * A journal record of `kind` for note A (for A and B with `every-unread`) that the page first reads at the batch run, as
+ * from another tab: the selection takes A as approved, and the run's journal read finds the record. `spent` reads A spent
+ * from then on; `fails` fails that read. `bridge` is a mined bridge of A in the world from the start, which the pool
+ * lists while it still reads A approved; `store` holds it.
+ */
+function lateRecord(kind: LateKind) {
+	const store = storeWith(B60)
+	if (kind === "bridge") {
+		const nullifier = nullifierOf(A)
+		createWorld({ chainId: target.l1ChainId, storage: store }).update((s) => {
+			s.bridges.push({
+				id: `fx-${nullifier.toString(16)}`,
+				owner: ACCOUNTS.owner,
+				note: A,
+				nullifier,
+				recipient: ACCOUNTS.aztec,
+				label: LABELS.bridgeable,
+				amount: 100n * USDC,
+				l1TxHash: `0x${"ab".repeat(32)}`,
+				state: "mined",
+				minedAtAztecBlock: 0,
+			})
+		})
+	}
+	const armed = { on: false, spent: false }
+	const hash = `0x${"ab".repeat(32)}` as const
+	const of = (note: bigint, amount: bigint): BridgeRecordView => ({
+		id: `late-${note}`,
+		nullifier: nullifierOf(note),
+		recipient: ACCOUNTS.aztec,
+		amount,
+		step: kind === "unread" || kind === "every-unread" ? { error: "MINED_UNREAD" } : "submitted",
+		...(kind === "open" || kind === "spent" ? {} : { l1TxHash: hash }),
+	})
+	const late = kind === "every-unread" ? [of(A, 100n * USDC), of(B, 60n * USDC)] : [of(A, 100n * USDC)]
+	const patch = sessionWith((session) => ({
+		records: async () => {
+			if (!armed.on) return session.records()
+			if (kind === "fails") throw new BridgeFailure("RPC_FAILED")
+			if (kind === "bridge") return session.records()
+			armed.spent = kind === "spent"
+			return [...(await session.records()), ...late]
+		},
+		notes: async () => (await session.notes()).map((n) => (armed.spent && n.commitment === A ? { ...n, status: "spent" as const } : n)),
+		l1TxState: async (h) => (armed.on && (kind === "pending" || kind === "mined") ? kind : session.l1TxState(h)),
+	}))
+	return { armed, hash, patch, store }
+}
+
 describe("a bridge of several notes that did not all go through", () => {
 	// Fails if a batch whose one transaction reverted says nothing was sent: it went out and paid its gas, and its notes
 	// stay in the pool. A batch the wallet declined sent nothing, and its notes read Not sent.
@@ -1326,6 +1405,137 @@ describe("a bridge of several notes that did not all go through", () => {
 			expect([A, B, C].map((n) => pickRow(n).getByText(/^(Reverted|Not sent)/).textContent)).toEqual([badge, badge, badge])
 			expect(buttonsOf(screen.getByTestId("batch-actions"))).toEqual(["Send the 3 notes left"])
 			expect(app.control.state().sent.l1).toBe(sent)
+		},
+	)
+
+	// Fails if a batch the journal stopped before its first proof shows a step done or failed that never ran, a title
+	// that is false for its picks, or a pick without its own words: it proved and sent nothing, and each placed pick says
+	// what its record says, in that code's words.
+	test.each([
+		["an open record", "open", "160", "Nothing new was sent", "Unconfirmed", ["todo", "todo", "todo"], "UNCERTAIN", false],
+		[
+			"a transaction pending at the RPC",
+			"pending",
+			"160",
+			"Nothing new was sent",
+			IN_FLIGHT_STATE,
+			["todo", "todo", "todo"],
+			"IN_FLIGHT",
+			true,
+		],
+		// Our own hash mined while its event is not read yet waits as one pending does, and its words say both.
+		[
+			"our own transaction mined, its event not read yet",
+			"mined",
+			"160",
+			"Nothing new was sent",
+			IN_FLIGHT_STATE,
+			["todo", "todo", "todo"],
+			"IN_FLIGHT",
+			true,
+		],
+		[
+			"a transaction gone through, unread",
+			"unread",
+			"160",
+			"Not every note went through",
+			"Unconfirmed",
+			["todo", "todo", "todo"],
+			"MINED_UNREAD",
+			true,
+		],
+		[
+			"a listed bridge",
+			"bridge",
+			"160",
+			"Not every note went through",
+			"Bridged; waiting for Aztec",
+			["todo", "todo", "current"],
+			null,
+			false,
+		],
+		[
+			"a note spent since",
+			"spent",
+			"160",
+			"Nothing new was sent",
+			"Spent elsewhere",
+			["todo", "todo", "todo"],
+			"CONSUMED_ELSEWHERE",
+			false,
+		],
+		[
+			"every note gone through, unread",
+			"every-unread",
+			"160",
+			"Every note went through; check again before claiming",
+			"Unconfirmed",
+			["todo", "todo", "todo"],
+			"MINED_UNREAD",
+			true,
+		],
+	] as const)(
+		"a batch the journal stops before its proofs on %s says only what is so",
+		async (_name, kind, amount, title, badge, steps, code, hashed) => {
+			const { seen, patch: counted } = counting()
+			const late = lateRecord(kind)
+			const app = await home(late.store, (s) => late.patch(counted(s)))
+			await openMain(app, amount)
+			late.armed.on = true
+			await submit(app)
+			const alert = within(await screen.findByRole("alert"))
+			await waitFor(() => alert.getByText(title))
+			expect([pickRow(A).getByText(badge).textContent, batchSteps()]).toEqual([badge, steps])
+			if (code !== null) alert.getByText(messageOf(code))
+			if (code === "IN_FLIGHT") alert.getByText(/waiting to be mined, or was just mined and the page has not read its result yet/)
+			if (hashed) expect(alert.getAllByText(late.hash).length).toBeGreaterThan(0)
+			screen.getByText("From 2 pool notes.")
+			expect([seen.proved, app.control.state().sent.l1]).toEqual([[], 0])
+		},
+	)
+
+	// Fails if the steps or the title of a batch that stops in the ordinary ways change: a failed journal read and a
+	// failed proof stop at Prove, and a declined send at Send, each under its own title.
+	test.each([
+		["its journal read fails", "fails", null, "The bridge stopped", ["failed", "todo", "todo"]],
+		["its first proof fails", null, ["prove", "PROVE_FAILED"], "The bridge stopped", ["failed", "todo", "todo"]],
+		["the wallet declines its send", null, ["send", "REJECTED"], "Nothing was sent", ["done", "failed", "todo"]],
+	] as const)("a batch whose %s keeps its steps and title", async (_name, kind, fault, title, steps) => {
+		const late = lateRecord(kind ?? "open")
+		const app = await home(storeWith(B60), kind ? late.patch : undefined)
+		await openMain(app, "160")
+		if (kind) late.armed.on = true
+		if (fault) app.control.failNext(fault[0], fault[1])
+		await submit(app)
+		const alert = within(await screen.findByRole("alert"))
+		await waitFor(() => alert.getByText(title))
+		expect([[A, B].map((n) => pickRow(n).getByText("Not sent").textContent), batchSteps()]).toEqual([["Not sent", "Not sent"], steps])
+	})
+
+	// Fails if a revert's stop says the note is unspent, and invites proving again, once the note's own reading says
+	// otherwise: its line shows where the note stands, and the stop says only that the transaction reverted.
+	test.each(["exiting", "spent", "approved"] as const)(
+		"a one-note run that reverts, its note then read %s, says only what is so",
+		async (status) => {
+			let after = false
+			const app = await home(
+				storeWith(B60),
+				sessionWith((session) => ({
+					notes: async () => (await session.notes()).map((n) => (after && n.commitment === B ? { ...n, status } : n)),
+				})),
+			)
+			await openMain(app, "160")
+			app.control.failNext("send", "COPIED")
+			await submit(app)
+			const rest = await screen.findByRole("button", { name: /^Send the/ })
+			after = true
+			app.control.failNext("send", "REVERTED")
+			await app.user.click(rest)
+			const alert = within(await screen.findByRole("alert"))
+			const [says, not] =
+				status === "approved" ? [messageOf("REVERTED"), REVERTED_READ_SINCE] : [REVERTED_READ_SINCE, messageOf("REVERTED")]
+			await waitFor(() => alert.getByText(says))
+			expect(alert.queryByText(not)).toBeNull()
 		},
 	)
 
@@ -1385,6 +1595,189 @@ describe("a bridge of several notes that did not all go through", () => {
 		expect(seen.proved).toEqual([A, B, B])
 		expect(app.control.state().bridges.find((b) => b.state === "mined")?.amount).toBe((60n * USDC).toString())
 	})
+
+	// Fails if a note placed unconfirmed by an earlier record at another amount or into another Aztec account sends, on its
+	// Send again, the amount it was picked for or the batch's account, shows those beside its button or on the screen it
+	// opens, or is claimed into any account but the one it went to: bridge-core repeats an uncertain attempt only at its
+	// own intent, so any other send proves for nothing. The batch's own claim never carries it: it leaves the batch.
+	test.each([
+		["another amount into the batch's account", 70n * USDC, "aztec"],
+		["the picked amount into another account", 100n * USDC, "aztec2"],
+	] as const)(
+		"a note placed unconfirmed by an earlier record at %s: its Send again repeats that record and claims there",
+		async (_, amount, who) => {
+			const earlier: BridgeRecordView = {
+				id: "earlier",
+				nullifier: nullifierOf(A),
+				recipient: ACCOUNTS[who],
+				amount,
+				step: "submitted",
+			}
+			let journalled = false
+			let gate: Promise<void> | null = null
+			let release = () => {}
+			const sent: { amount: bigint; recipient: string }[] = []
+			const app = await homeSharing(
+				storeWith(B60),
+				sessionWith((session) => ({
+					records: async () => [...(await session.records()), ...(journalled ? [earlier] : [])],
+					prove: async (a) => {
+						await gate
+						return session.prove(a)
+					},
+					submit: (p, a, on, o) => {
+						sent.push({ amount: a.amount, recipient: a.recipient })
+						return session.submit(p, a, on, o)
+					},
+				})),
+			)
+			await openMain(app, "160")
+			journalled = true
+			await submit(app)
+			await waitFor(() => within(screen.getByRole("alert")).getByText("Nothing new was sent"))
+			expect(within(screen.getByTestId("batch-send-facts")).getByText("Into (Aztec)").nextElementSibling?.textContent).toContain(
+				shortHex(ACCOUNTS.aztec),
+			)
+			pickRow(A).getByText(RESENDS_EARLIER)
+			const facts = within(pickRow(A).getByTestId("resend-facts"))
+			expect(facts.getByText("Amount").nextElementSibling?.textContent).toBe(`${amount / USDC}USDC`)
+			expect(facts.getByText("Into (Aztec)").nextElementSibling?.textContent).toContain(shortHex(ACCOUNTS[who]))
+			expect(pickRow(B).queryByTestId("resend-facts")).toBeNull()
+			journalled = false
+			gate = new Promise((r) => {
+				release = r
+			})
+			await app.user.click(pickRow(A).getByRole("button", { name: "Send again" }))
+			await waitFor(() => expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(`${amount / USDC} USDC to Aztec`))
+			release()
+			await waitFor(() => expect(["mined", "claimable"]).toContain(screen.getByTestId("bridge-screen").dataset.step))
+			expect(sent).toEqual([{ amount, recipient: ACCOUNTS[who] }])
+			act(() => app.control.advance(6))
+			await app.user.click(await screen.findByRole("button", { name: "Claim on Aztec" }))
+			await waitFor(() => expect(screen.getByTestId("bridge-screen").dataset.step).toBe("claimed"))
+			const into = app.control.state().balances.filter((b) => b.value === amount.toString())
+			expect(into.map((b) => b.owner)).toEqual([ACCOUNTS[who]])
+		},
+	)
+
+	// Fails if a note placed unconfirmed by an earlier record keeps that record once its Check again reads none: its row
+	// would still show it, and its Send again repeat an attempt the journal no longer holds, where a one-note stop read
+	// so sends the form's own.
+	test("a note whose earlier record is gone on its Check again shows it no more, and its Send again sends the note's own", async () => {
+		const earlier: BridgeRecordView = {
+			id: "earlier",
+			nullifier: nullifierOf(A),
+			recipient: ACCOUNTS.aztec,
+			amount: 70n * USDC,
+			step: "submitted",
+		}
+		let journalled = false
+		const sent: { amount: bigint; recipient: string }[] = []
+		const app = await home(
+			storeWith(B60),
+			sessionWith((session) => ({
+				records: async () => [...(await session.records()), ...(journalled ? [earlier] : [])],
+				submit: (p, a, on, o) => {
+					sent.push({ amount: a.amount, recipient: a.recipient })
+					return session.submit(p, a, on, o)
+				},
+			})),
+		)
+		await openMain(app, "160")
+		journalled = true
+		await submit(app)
+		await waitFor(() => pickRow(A).getByTestId("resend-facts"))
+		journalled = false
+		await app.user.click(pickRow(A).getByRole("button", { name: "Check again" }))
+		await waitFor(() => expect(pickRow(A).queryByTestId("resend-facts")).toBeNull())
+		pickRow(A).getByText("Unconfirmed")
+		await app.user.click(pickRow(A).getByRole("button", { name: "Send again" }))
+		await waitFor(() => expect(["mined", "claimable"]).toContain(screen.getByTestId("bridge-screen").dataset.step))
+		expect(sent).toEqual([{ amount: 100n * USDC, recipient: ACCOUNTS.aztec }])
+	})
+
+	// Fails if a pick's Check again asks the chain for the batch's Aztec account once the journal no longer holds its
+	// earlier record: an attempt into another account that went through would read as the note spent elsewhere.
+	test("an unconfirmed note's Check again, its earlier record gone, looks for its bridge in that record's own account", async () => {
+		const earlier: BridgeRecordView = {
+			id: "earlier",
+			nullifier: nullifierOf(A),
+			recipient: ACCOUNTS.aztec2,
+			amount: 100n * USDC,
+			step: "submitted",
+		}
+		let now: "hidden" | "open" | "landed" = "hidden"
+		const app = await homeSharing(
+			storeWith(B60),
+			sessionWith((session) => ({
+				records: async () => [...(await session.records()), ...(now === "open" ? [earlier] : [])],
+				recover: async (to) => [
+					...(await session.recover(to)),
+					...(now === "landed" && to === ACCOUNTS.aztec2 ? [{ ...earlier, step: "mined" as const }] : []),
+				],
+				notes: async () =>
+					(await session.notes()).map((n) => (now === "landed" && n.commitment === A ? { ...n, status: "spent" as const } : n)),
+			})),
+		)
+		await openMain(app, "160")
+		now = "open"
+		await submit(app)
+		await waitFor(() => pickRow(A).getByTestId("resend-facts"))
+		now = "landed"
+		await app.user.click(pickRow(A).getByRole("button", { name: "Check again" }))
+		await waitFor(() => expect(pickRow(A).queryByText("Unconfirmed")).toBeNull())
+		expect(pickRow(A).queryByText("Spent elsewhere")).toBeNull()
+		expect(screen.getAllByTestId("pick-row").find((r) => r.dataset.note === A.toString())?.dataset.state).toBe("bridged")
+	})
+
+	// Fails if a note left unconfirmed by a run that sent nothing, its reading failed, offers Send again: what may be out
+	// is not known, and the run's own amount and account are a guess bridge-core may refuse after the proof. Its state is
+	// the note's, not known yet, whatever stopped the run before its handoff; a good reading then places it.
+	test.each(["UNCERTAIN", "RPC_FAILED"] as const)(
+		"a run stopped before its handoff (%s), its notes' reading failed, offers Check again alone until one reads",
+		async (code) => {
+			const earlier: BridgeRecordView = {
+				id: "earlier",
+				nullifier: nullifierOf(A),
+				recipient: ACCOUNTS.aztec,
+				amount: 70n * USDC,
+				step: "submitted",
+			}
+			let journalled = false
+			let failing = false
+			const app = await home(
+				storeWith(B60),
+				sessionWith((session) => {
+					const port = session.batch as NonNullable<Session["batch"]>
+					return {
+						records: async () => {
+							if (failing) throw new BridgeFailure("RPC_FAILED")
+							return [...(await session.records()), ...(journalled ? [earlier] : [])]
+						},
+						batch: {
+							...port,
+							submit: async () => {
+								journalled = true
+								failing = true
+								throw new BridgeFailure(code)
+							},
+						},
+					}
+				}),
+			)
+			await openMain(app, "160")
+			await submit(app)
+			await waitFor(() => expect([A, B].map((n) => pickRow(n).queryByText("Not known yet") !== null)).toEqual([true, true]))
+			expect(screen.queryAllByRole("button", { name: "Send again" })).toEqual([])
+			within(screen.getByRole("alert")).getByText(messageOf("NOTE_UNREAD"))
+			failing = false
+			await app.user.click(pickRow(A).getByRole("button", { name: "Check again" }))
+			await waitFor(() => pickRow(A).getByRole("button", { name: "Send again" }))
+			pickRow(A).getByTestId("resend-facts")
+			pickRow(B).getByText("Not known yet")
+			expect(pickRow(B).queryByRole("button", { name: "Send again" })).toBeNull()
+		},
+	)
 
 	test("a note whose transaction went through unread says so with its hash and offers Check again, never Send again", async () => {
 		const l1TxHash = `0x${"ab".repeat(32)}` as const

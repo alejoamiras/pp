@@ -1,9 +1,8 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { type ReactNode, useState } from "react"
 import type { Address } from "viem"
-import { type AnswersAt, rereadFrom } from "../../app/answers"
+import type { AnswersAt } from "../../app/answers"
 import { useApp } from "../../app/context"
-import { ALLOW_LIST_KEY } from "../../app/queries"
 import { inPairs } from "../../data/chunks"
 import { changesOf } from "../../data/pending"
 import type { LabelSend } from "../../data/send-plan"
@@ -12,6 +11,7 @@ import { ActionButton, Facts, Modal, plainAmount } from "../../ui"
 import { useLabelsReason } from "../balances/reasons"
 import { listedAt, PRIVATE_PUBLIC } from "./ExitDialogs"
 import { type PlanForm, usePlanForm } from "./SendDialog"
+import { rereadForRest } from "./send-funds"
 import { type EndCopy, FundsSkeleton, Parts, ReadFailed, RoomNote, SendEnd, SendProgress, type SpendWords } from "./SendViews"
 import { type SeriesStep, seriesEnd, stepsOf } from "./series"
 import {
@@ -120,7 +120,7 @@ function useLabelsSpend(account: AztecAddress, action: LabelsAction) {
 	const rest = (amount: bigint) => {
 		series.reset()
 		form.amount.setText(plainAmount(amount, source.deployment.decimals))
-		setAt(rereadFrom(client, [["aztec", account], [ALLOW_LIST_KEY]]))
+		setAt(rereadForRest(client, account))
 	}
 	const end = state.kind === "ended" ? seriesEnd(state.series.steps, state.results) : null
 	const closed = useLabelsReason()(action)

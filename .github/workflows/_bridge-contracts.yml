@@ -67,9 +67,10 @@ jobs:
       - name: deployable runtime within EIP-170, creation code within EIP-3860
         run: bun packages/bridge-core/scripts/check-contract-sizes.ts
 
-      - name: forge test (hermetic)
-        working-directory: contracts/bridge/evm
-        run: forge test --no-match-contract Fork --no-match-test '^invariant_'
+      # Forge exits 0 on an empty match and on a skipped test: the script requires every test it lists under the same
+      # filters to pass, some listed, and the filters to drop exactly the fork runner's contract.
+      - name: forge test (hermetic, count checked)
+        run: bash contracts/bridge/evm/scripts/check-hermetic.sh
 
       # Every invariant_ test runs here, not above: the script fails when a campaign never reached a
       # replay, a forged payout, the reserve or the guard, which forge alone reports as a pass.
@@ -143,13 +144,23 @@ jobs:
           bun packages/bridge-core/scripts/gen-remappings.ts
           forge build --root contracts/bridge/evm
 
+      # Vitest exits 0 on a skipped test or file, so each network suite is held to its report: exactly the named files
+      # under bridge-core, each with a test, every test passed.
       - name: Integration suite
-        run: bun run --cwd packages/bridge-core test:integration
+        run: |
+          bun run --cwd packages/bridge-core test:integration --reporter=verbose --reporter=json \
+            --outputFile.json="$RUNNER_TEMP/integration.json"
+          bash scripts/ci-cd/vitest-ran.sh "$RUNNER_TEMP/integration.json" "$GITHUB_WORKSPACE/packages/bridge-core" \
+            test/integration/generation.integration.test.ts test/integration/parent-death.integration.test.ts
 
       # Boots a local network of its own: the claim, the ragequit and its settlement count beats and
       # the Outbox depth, which another client's transactions would change.
       - name: Hub network suite
-        run: bun run --cwd packages/bridge-core test:hub
+        run: |
+          bun run --cwd packages/bridge-core test:hub --reporter=verbose --reporter=json --outputFile.json="$RUNNER_TEMP/hub.json"
+          bash scripts/ci-cd/vitest-ran.sh "$RUNNER_TEMP/hub.json" "$GITHUB_WORKSPACE/packages/bridge-core" \
+            test/integration/hub/discovery-pin.network.test.ts test/integration/hub/hub.network.test.ts \
+            test/integration/hub/pairs.network.test.ts
 
       - name: Upload sandbox logs on failure
         if: failure()
@@ -178,7 +189,11 @@ jobs:
 
       # No forge build: the suite deploys only the committed registry and probe artifacts on L2.
       - name: Registry network suite
-        run: bun run --cwd packages/bridge-core test:registry
+        run: |
+          bun run --cwd packages/bridge-core test:registry --reporter=verbose --reporter=json \
+            --outputFile.json="$RUNNER_TEMP/registry.json"
+          bash scripts/ci-cd/vitest-ran.sh "$RUNNER_TEMP/registry.json" "$GITHUB_WORKSPACE/packages/bridge-core" \
+            test/integration/registry/asp-registry.network.test.ts
 
       - name: Upload sandbox logs on failure
         if: failure()

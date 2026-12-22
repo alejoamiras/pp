@@ -1,5 +1,6 @@
 import { useApp, usePageMessage } from "../../app/context"
 import { useLive } from "../../app/live"
+import type { SignInWait } from "../../app/useEthereum"
 import { chainName } from "../../data/chain"
 import { messageOf } from "../../data/errors"
 import { ActionButton, Callout } from "../../ui"
@@ -12,7 +13,26 @@ export const NETWORK_UNKNOWN = "Your wallet has not said which network it is on 
 export const SIGNED_NOT_OPENED =
 	"Your wallet answered the sign-in request, and the page sent no transaction. Signing in again asks your wallet to sign again."
 
-/** Signed out, signing, or failed: the chain is checked before the derivation signature is asked for. */
+const WAITS: Record<SignInWait, { title: string; body: string }> = {
+	sharing: {
+		title: "Share your account in your Ethereum wallet",
+		body: "The page asks which account signs in. A signature comes next.",
+	},
+	loading: {
+		title: "Loading the pool code",
+		body: "On a slow connection this can take a minute or two. Your Ethereum wallet asks for a signature next.",
+	},
+	signing: {
+		title: "Approve the signature in your Ethereum wallet",
+		body: "It derives your pool keys in this page. It sends nothing and costs nothing.",
+	},
+	opening: {
+		title: "Opening your pool session",
+		body: "Your wallet has signed. The page checks the signature and connects to the pool; this sends nothing.",
+	},
+}
+
+/** Signed out, waiting, or failed: the chain is checked before the derivation signature is asked for. */
 export function EthereumSignIn() {
 	const { eth, live, source } = useApp()
 	const say = usePageMessage()
@@ -20,10 +40,10 @@ export function EthereumSignIn() {
 	const target = source.deployment.chainId
 	const wrongChain = chainId !== null && chainId !== target
 	const status = eth.status
-	if (status.kind === "signing")
+	if (status.kind === "waiting")
 		return (
-			<Callout tone="wait" busy role="status" title="Approve the signature in your Ethereum wallet">
-				It derives your pool keys in this page. It sends nothing and costs nothing.
+			<Callout tone="wait" busy role="status" title={WAITS[status.on].title}>
+				{WAITS[status.on].body}
 			</Callout>
 		)
 	// With a wallet but no account, the click is what asks the wallet, and unlocks a locked one.

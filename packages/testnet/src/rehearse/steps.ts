@@ -63,6 +63,24 @@ export const CANARY_FAILURES_STEPS = [
 	"no key left",
 ] as const
 
+type CanaryFailuresStep = (typeof CANARY_FAILURES_STEPS)[number]
+
+/**
+ * The cases of part `canary-failures` split in two parts that each set up, stop and check for keys on their own. Every
+ * case starts from that setup alone: the refused exit keeps a run root of its own, and the exit-3 and screened-exit
+ * cases settle what they burn. The ragequit's pause closes the entries, so it stays last in its part.
+ */
+export const CANARY_FAILURES_SHARDS = {
+	"canary-failures-a": ["approval before finality", "refused screened exit", "exit 3, then --settle co-signed by a second stand-in"],
+	"canary-failures-b": ["interrupted at the screened exit, then --settle", "interrupted at the ragequit, then pause"],
+} as const satisfies Record<string, readonly CanaryFailuresStep[]>
+
+const CANARY_FAILURES_CASES: readonly CanaryFailuresStep[] = Object.values(CANARY_FAILURES_SHARDS).flat()
+
+/** The steps a part running `cases` takes: the part's own steps, with only those cases, in the part's order. */
+export const canaryFailuresSteps = (cases: readonly CanaryFailuresStep[]): CanaryFailuresStep[] =>
+	CANARY_FAILURES_STEPS.filter((s) => !CANARY_FAILURES_CASES.includes(s) || cases.includes(s))
+
 /** The cases part `pause` runs at once; the record in pause.ts must hold exactly these. */
 export const PAUSE_CASES = [
 	"pending-open",
@@ -70,9 +88,16 @@ export const PAUSE_CASES = [
 	"nonce-occupied",
 	"finality-timeout",
 	"stale-build",
+	"older-class",
 	"stalled",
 	"fee-ceiling",
 ] as const
+
+/** `pause` split in two parts: the case that waits out the CLI's 30-minute finality budget, and the others. */
+export const PAUSE_SHARDS = {
+	"pause-finality": ["finality-timeout"],
+	"pause-rest": ["pending-open", "nonce-gap", "nonce-occupied", "stale-build", "older-class", "stalled", "fee-ceiling"],
+} as const satisfies Record<string, readonly (typeof PAUSE_CASES)[number][]>
 
 /** Runs each step in turn and keeps its name; `ran` throws unless the names kept are exactly `list`. */
 export function stepsOf<S extends string>(list: readonly S[]) {

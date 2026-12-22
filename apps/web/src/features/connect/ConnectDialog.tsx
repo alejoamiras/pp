@@ -59,7 +59,8 @@ function EmojiCheck({ emoji, onAnswer }: { emoji: readonly string[]; onAnswer: P
 
 const WAITING: Partial<Record<ConnectStep["kind"], string>> = {
 	opening: "Opening a secure channel to the wallet…",
-	granting: "Approve the request in your wallet.",
+	granting:
+		"Waiting for your wallet. Approve the request there if it asks. A wallet that runs on a web page loads its own code first, which can take a minute or two on a slow connection.",
 }
 
 function Body({ step, onChoose, onAnswer, onRetry }: Omit<Props, "onClose">) {

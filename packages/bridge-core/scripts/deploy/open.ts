@@ -105,7 +105,7 @@ export interface OpenContext {
 export class OpenRefusedError extends Error {
 	constructor(
 		readonly check: string,
-		detail: string,
+		readonly detail: string,
 	) {
 		super(`refusing to open entries: ${check}: ${detail}`)
 		this.name = "OpenRefusedError"
@@ -126,23 +126,32 @@ async function latestHead(l1: OpenL1): Promise<Head> {
 	return { number, hash }
 }
 
-async function checkCanonicalRollup(c: OpenContext, head: Head): Promise<void> {
-	const r = c.expected.rollup
+async function checkCanonicalRollup(l1: OpenL1, r: ExpectedRollup, head: Head): Promise<void> {
 	same(
 		"registry.getCanonicalRollup",
-		await c.l1.readContract({ address: r.l1Registry, abi: RegistryAbi, functionName: "getCanonicalRollup", ...at(head) }),
+		await l1.readContract({ address: r.l1Registry, abi: RegistryAbi, functionName: "getCanonicalRollup", ...at(head) }),
 		r.rollup,
 	)
 }
 
-/** At one fresh head, never `finalized`: an upgrade already mined after the finalized block must fail here. */
+/**
+ * The registry's canonical rollup and that rollup's inbox, outbox and version, at `head` or else a fresh latest one,
+ * never `finalized`: an upgrade already mined after the finalized block must fail here.
+ * @throws OpenRefusedError naming the first read that is not `r`'s
+ */
+export async function checkL1Rollup(l1: OpenL1, r: ExpectedRollup, head?: Head): Promise<void> {
+	const h = head ?? (await latestHead(l1))
+	await checkCanonicalRollup(l1, r, h)
+	const rollup = { address: r.rollup, abi: RollupAbi, ...at(h) } as const
+	same("rollup.getInbox", await l1.readContract({ ...rollup, functionName: "getInbox" }), r.inbox)
+	same("rollup.getOutbox", await l1.readContract({ ...rollup, functionName: "getOutbox" }), r.outbox)
+	same("rollup.getVersion", await l1.readContract({ ...rollup, functionName: "getVersion" }), r.rollupVersion)
+}
+
+/** {@link checkL1Rollup} at `head`, then the node's view of the same rollup. */
 async function checkRollup(c: OpenContext, head: Head): Promise<void> {
-	await checkCanonicalRollup(c, head)
+	await checkL1Rollup(c.l1, c.expected.rollup, head)
 	const r = c.expected.rollup
-	const rollup = { address: r.rollup, abi: RollupAbi, ...at(head) } as const
-	same("rollup.getInbox", await c.l1.readContract({ ...rollup, functionName: "getInbox" }), r.inbox)
-	same("rollup.getOutbox", await c.l1.readContract({ ...rollup, functionName: "getOutbox" }), r.outbox)
-	same("rollup.getVersion", await c.l1.readContract({ ...rollup, functionName: "getVersion" }), r.rollupVersion)
 	const info = await c.node.getNodeInfo()
 	same("node.l1ChainId", info.l1ChainId, c.chainId)
 	same("node.registry", info.l1ContractAddresses.registryAddress, r.l1Registry)
@@ -281,7 +290,7 @@ async function checkNoPendingOwner(c: OpenContext, head: Head): Promise<void> {
  */
 export async function checkStillOpenable(c: OpenContext): Promise<void> {
 	const head = await latestHead(c.l1)
-	await checkCanonicalRollup(c, head)
+	await checkCanonicalRollup(c.l1, c.expected.rollup, head)
 	await checkNoPendingOwner(c, head)
 }
 

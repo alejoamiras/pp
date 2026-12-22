@@ -21,7 +21,7 @@ import {
 	type TxAction,
 	type TxOutcome,
 } from "../data/tx"
-import { useAztecFinalized } from "./queries"
+import { ALLOW_LIST_KEY, useAztecFinalized } from "./queries"
 
 /**
  * A send from one account that may still land: `txHash` is what a Refresh reads, absent when the wallet's send
@@ -610,6 +610,7 @@ function useRecheck(source: DataSource, w: ReturnType<typeof useWaits>, land: Re
  * balance shows its change as pending until its own read lands: never settled before, never twice.
  */
 export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
+	const client = useQueryClient()
 	const holder = useSyncExternalStore(lock.subscribe, lock.holder)
 	const [activity, setActivity, update] = useActivity()
 	const waits = useWaits(source)
@@ -701,10 +702,13 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 				const outcome = await attempt(action, from, send, o, since)
 				if (outcome.ok) return { ok: true, read: await landed(from, o.recipient, since, watch) }
 				refresh()
+				// The refusal read the lists posted now, so their record alone is read again: a check under them asks the bot
+				// nothing new, while one under the lists before would load those again.
+				if (outcome.code === "ASP_LABEL_UNLISTED") void client.invalidateQueries({ queryKey: [ALLOW_LIST_KEY], exact: true })
 				return outcome
 			})
 		},
-		[refresh, closed, heldBy, attempt, shown, landed, lock, eraNow],
+		[refresh, client, closed, heldBy, attempt, shown, landed, lock, eraNow],
 	)
 
 	return { run, blocked, claimBlocked, reverting, check, activity, ...page }

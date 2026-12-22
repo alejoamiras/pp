@@ -82,6 +82,7 @@ with warm package and toolchain caches.
 | Labelled token fixtures | `bun run --cwd packages/labelled-token fixtures:check` | 27 s |
 | Wire-format vectors | `bun run --cwd packages/bridge-spec vectors:check`, then `vectors:mutate -- --suite ts\|sol\|nr` | < 1 s, then 3 s · 5 s · 45 s |
 | Sole consumer | `bash contracts/bridge/aztec/scripts/check-sole-consumer.sh` | < 1 s |
+| No class update | `bash contracts/bridge/aztec/scripts/check-no-class-update.sh` (and `--self-test`) | < 1 s |
 | Policy fixtures | `bun run --cwd packages/tee-policy fixtures:check` (also part of the package's `test`) | 2 s |
 | Integration (local network) | `bun run --cwd packages/bridge-core test:integration` | 10 min |
 | Hub network suite | `bun run --cwd packages/bridge-core test:hub` | 2.5 min |
@@ -92,7 +93,7 @@ with warm package and toolchain caches.
 | Local stack prerequisites | `bun run demo:prepare`, once per worktree before any integration suite: it links pp-env's pool checkout, installs the forge libraries and builds the bridge contracts, all gitignored and per worktree | 15 s once the host has built the pool (about 3.5 min cold) |
 | Local stack | `bun run demo` (`--keep` holds it up) | 1 min 45 s (ready in 97 s) |
 | Local stack integration | `bun run --cwd packages/local-stack test:integration` | imports 4 s · bridge 1.5 min · bot 3 min · teardown 5 min · shared-anvil 6 min · heartbeat 7 min |
-| Bridge stack suite | `bun run --cwd packages/bridge-core test:integration:stack` (boots its own stack unless `PP_STACK_MANIFEST` is set; `-- deploy` runs one file in 2.5 min) | 18 min (boot 2.5 min, cases 15 min, stop 1 min) |
+| Bridge stack suite | `bun run --cwd packages/bridge-core test:integration:stack` (boots its own stack unless `PP_STACK_MANIFEST` is set; `-- deploy` runs one file in 2.5 min). The enclave policy's cases (AP1, AP2, TP1's transfer and pair, TP2, TP7, TP8, TR6) skip on that stack, which has no signer: run them with `--experimental test/integration/stack/policy.stack.test.ts` | 18 min (boot 2.5 min, cases 15 min, stop 1 min) |
 | First-path smoke | `bun run demo:smoke` against a kept stack (`PP_STACK_MANIFEST`) | 30 s |
 | E2E kit build | `bun run --cwd packages/e2e-kit build:test-wallet` (see its README for inputs) | 15 s |
 | Enclave image (needs a Docker daemon that may run `--privileged` containers, and about 6 GB of disk) | `bash scripts/enclave/build-enclave.sh --check ~/.cache/pp/enclave-build` | 3 min |
@@ -114,26 +115,33 @@ with warm package and toolchain caches.
 | Testnet send path through injected faults (Sepolia fork, keyless reads) | `bun run --cwd packages/testnet rehearse send-faults` (after pp-env's `fetch`; Foundry 1.7.1 on `PATH`, and the pinned forge at `PP_FORGE` or `~/.cache/pp/tools/foundry-1.7.1/forge`) | 100 s |
 | Testnet stack parts, `stack` then `canary-failures` on one local stack (anvil keys, real proofs) | `bun run --cwd packages/testnet rehearse stack canary-failures` (after `bun run demo:prepare`) | 27 min |
 | Testnet operator target, pool1 (Sepolia fork; its ASP requests recorded at a stand-in) | `bun run --cwd packages/testnet rehearse pool1` (after pp-env's `fetch`; Foundry 1.7.1 on `PATH`) | 28 s |
-| Testnet inputs, live (keyless reads of the pinned endpoints; forced bridge build) | `bun packages/testnet/src/cli/verify-inputs.ts packages/testnet/deployments/testnet-own.json` (the pinned forge at `PP_FORGE` or `~/.cache/pp/tools/foundry-1.7.1/forge`, after pp-env's `fetch` and the L2 artifacts) | 57 s |
+| Testnet inputs, live (keyless reads of the pinned endpoints; forced bridge build) | `bun packages/testnet/src/cli/verify-inputs.ts <the file of the generation about to deploy>` (the pinned forge at `PP_FORGE` or `~/.cache/pp/tools/foundry-1.7.1/forge`, after pp-env's `fetch` and the L2 artifacts; an earlier generation's file fails its `token-class` check once this tree's token class has moved) | 57 s |
 | Sepolia fork, against Sepolia | `SEPOLIA_RPC_URL=<public endpoint with archive state> bun run --cwd packages/sepolia-fork test:net`, then `run` after `forge build` in `contracts/bridge/evm` (`run --prepare-only` stops before Forge) | 14 s · 5 min 15 s (the pool user's sync 4 min 15 s) |
 
 After any change: lint, typecheck and the unit tests of the touched package. Before a PR: every row
 the change can reach. CI runs the same commands in `pr-quick.yml`, `bridge-contracts.yml`,
-`pool-client.yml`, `local-stack.yml`, `actionlint.yml` and `web.yml`.
+`pool-client.yml`, `pp-env.yml`, `enclave.yml`, `local-stack.yml`, `actionlint.yml`, `web.yml` and `nightly.yml`,
+except sepolia-fork's `test:net`, the testnet inputs and the web testnet smoke, which read live endpoints, and the
+two benches and `sandbox:smoke`; all of these run by hand.
 
 Quality's jobs and Web's build job never fetch the pool checkout, so a worktree that ran pp-env's
 `fetch` resolves `#ppv2` where CI cannot. Before a PR whose code can reach `@pp/pp-env`, run
 `bun run test:unfetched`: it runs those jobs' steps with this worktree's checkout link moved aside,
 so run one at a time per worktree.
 
-Suites too slow for a pull request go in `SUITES` in [`scripts/nightly.ts`](scripts/nightly.ts)
-(`bun run nightly`), each naming the tools it needs, and in one of its `JOBS`. `nightly.yml` runs it
+Suites too slow for `main`'s required checks go in `SUITES` in [`scripts/nightly.ts`](scripts/nightly.ts)
+(`bun run nightly`), each naming the tools it needs, and in one job of its `JOBS` or `ADVISORY_JOBS`. `nightly.yml` runs it
 every day on `main`, each job on a runner of its own and all at once, set up with only its suites'
 tools; dispatch the workflow with a `ref` to test another branch, such as one that adds a suite, and
 with `suites` (names separated by spaces) to run only those. A pull request into `oxide` runs, on its
 head commit, the suites whose filter in `nightly.yml` its changes reach (every suite when a changed path
-is one no PR filter names), as a check no merge requires; a newer push cancels the older run. A new
-suite needs a filter there named as the suite. A suite that passes no test fails, and so does one that passes any number but its `expected`. Every pull request's unit job
+is one no PR filter names); a newer push cancels the older run. There the check `nightly-status` counts
+the legs of `JOBS`, and a merge into `oxide` requires it; a scheduled or dispatched run reports the same
+count as `nightly`, which nothing requires. `nightly advisory` counts the legs of `ADVISORY_JOBS`, which
+neither waits for, and nothing requires it. The three advisory suites are advisory because each waits
+on a real clock past 20 minutes, never because one was red. Whoever merges next into `oxide` reads the
+last `nightly advisory` check first, and finds the cause of a red one before merging; `main`'s daily
+run fails on them as before. A new suite needs a filter there named as the suite. A suite that passes no test fails, and so does one that passes any number but its `expected`. Every pull request's unit job
 runs `bun scripts/nightly.ts --counts`, which lists each bounded suite's tests without running them
 and fails at a count that differs from `expected`, naming the line to change; a bounded suite that
 cannot be listed is refused when the file loads. A failed run keeps the real-wallet tier's reports
@@ -141,11 +149,12 @@ and logs as an artifact for three days. The L1 fuzz and invariant suites are
 `contracts/bridge/evm/scripts/nightly.sh` at that package's `nightly` Foundry profile; local-stack's
 32-minute idle case is its `test:integration:long`; the Sepolia fork suite is sepolia-fork's `run`,
 against the keyless public endpoint committed in that file; testnet's fork, send-faults and pool1
-rehearsals are its `rehearse fork`, `rehearse send-faults` and `rehearse pool1`, and its stack
-rehearsal is `rehearse stack canary-failures` on one stack, whose steps `src/rehearse/steps.ts` and
-`src/rehearse/operator-steps.ts` list, its pause rehearsal is `rehearse pause`, and its tee rehearsal is
+rehearsals are its `rehearse fork`, `rehearse send-faults` and `rehearse pool1`, its stack
+rehearsal is `rehearse stack`, `rehearse canary-failures-a` and `rehearse canary-failures-b`, each on a
+stack of its own, whose steps `src/rehearse/steps.ts` and `src/rehearse/operator-steps.ts` list, its
+pause rehearsal is `rehearse pause-finality` and `rehearse pause-rest`, and its tee rehearsal is
 `rehearse tee`; the real-wallet tier is e2e-kit's `test:real-wallet`; the
-labelled token's network suite is its `test:net`. Every `*.property.test.ts` file runs there at ten
+labelled token's network suite is its `test:net`, in the two sets of files `LABELLED_TOKEN_NET_SHARDS` names. Every `*.property.test.ts` file runs there at ten
 times its pull-request runs, under a drawn `FC_SEED` that its suite prints before it starts and again
 when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no suite runs at that scale.
 
@@ -179,7 +188,9 @@ when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no su
 - **Complexity budgets** are Biome errors: cognitive complexity ≤ 15, ≤ 80 non-blank lines per
   production function. [`scripts/complexity-baseline/manifest.json`](scripts/complexity-baseline/manifest.json)
   holds the accepted exceptions (none today); the list only shrinks, and only
-  `bun run baseline:complexity` writes it.
+  `bun run baseline:complexity` writes it. On a pull request CI compares it with the base branch's
+  (`scripts/complexity-baseline/ratchet.ts`); moving an accepted function needs the
+  `baseline:move-approved` label, except as part of a Biome upgrade that changes its score.
 - **Local services are parallel-safe.** The sandbox claims its ports from the host registry
   `~/.agents/ports.md`, runs each child in its own process group, keeps data under `~/.cache/pp/`
   and tears down only what it started. Never stop a service by name. Process-group liveness and
@@ -197,9 +208,10 @@ when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no su
   title becomes the commit subject, so write it as a Conventional Commit of at most 93 characters.
   `commit-messages-status` lints "<title> (#<number>)" and the PR's own commits, never main's (a sync
   carries those), and re-runs on a title edit or a retarget.
-- Pull-request workflows have no `branches:` filter, so CI runs whatever the base: `main`, an
-  integration branch or a lower PR in a stack. They also run on every push to `main`, keyed by
-  commit so that run and a pull request's never cancel each other.
+- Pull-request workflows other than `nightly.yml` have no `branches:` filter, so CI runs whatever
+  the base: `main`, an integration branch or a lower PR in a stack. All but `commit-messages.yml`
+  also run on every push to `main`, keyed by commit so that run and a pull request's never cancel
+  each other.
   `scripts/ci-cd/behavior-gating.test.ts` pins both.
 - Each job starts on the files it reads. A heavy gate leaves out workspace unit test files, since the
   unit job runs them on every pull request; a unit file a job runs itself, by name or by config, has a
@@ -224,7 +236,22 @@ when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no su
   those and `enclave-status`. Each is an exact-state aggregator's check but `commit-messages-status`,
   which one job produces directly. Since 2026-12-22 both branches also require signed commits:
   `gh api 'repos/{owner}/{repo}/branches/<branch>/protection/required_signatures' --jq .enabled`
-  prints `true`.
+  prints `true`. `oxide` also requires `nightly-status`, the slow suites' check on a
+  pull request (`.github/workflows/nightly.yml`), which counts its legs through the API, not `needs`.
+  It starts when a pull request into `oxide` is opened, reopened, pushed or marked ready for review,
+  and on nothing else. After a retarget (GitHub's own when a lower stacked pull request merges
+  included) or a push by a workflow's token, push again, close and reopen it, or mark a draft ready
+  for review; after a head commit that carries `[skip ci]`, push a commit without it. Otherwise
+  `nightly-status` never reports and the merge waits; a merge conflict also keeps it from starting.
+  If a cancelled run leaves `nightly-status` red or cancelled, re-run it or start another: a push,
+  a reopen, or a draft marked ready for review. The check waits for the plan and the blocking legs
+  alone, so it can report before the advisory legs end, and right after the plan when the pull
+  request reaches only advisory suites; once it has reported, cancelling the run leaves it as it
+  was.
+  A head that lacks a suite `oxide` has since added fails it at the plan when that suite's filter
+  reaches its changes: merge `oxide` in, since a re-run tests the same head. If its changes also
+  reach a path no filter names, it plans every suite the head knows instead, and can pass without
+  the new one. `nightly advisory` stays out of the required set.
 - Renaming an aggregator blocks every merge until the protection follows it. Record the old → new
   pair in `RENAMES` (`scripts/ci-cd/required-checks.ts`), run
   `scripts/ci-cd/required-checks.sh print --branch main --json > <file>` and review it, then

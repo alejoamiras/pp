@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 // bun run --cwd packages/testnet rehearse [fork | send-faults | pool1 | stack | canary-failures | pause | tee]
+// bun run --cwd packages/testnet rehearse <canary-failures-a | canary-failures-b | pause-finality | pause-rest>   (a part's cases split in two)
 // bun run --cwd packages/testnet rehearse stack canary-failures   (each in turn on one stack)
-// bun run --cwd packages/testnet rehearse <part> --list   (its step count, for every part but pause; loads no part)
+// bun run --cwd packages/testnet rehearse <part> --list   (its step count, for every part but the pause ones and tee; loads no part)
 // Rehearses the testnet commands, never against a live network and never with the key file. Part `fork`
 // runs on an anvil fork of Sepolia this run owns, with keys generated into a scratch home; part
 // `send-faults` runs `fund` and `deploy-pool` on such a fork through fronts that inject send faults; part
@@ -16,13 +17,23 @@ import { spawnSync } from "node:child_process"
 import { verifiedCheckout } from "@pp/pp-env/verified-checkout"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { CANARY_FAILURES_STEPS, FORK_STEPS, SEND_FAULTS_STEPS, STACK_STEPS } from "../src/rehearse/steps"
+import {
+	CANARY_FAILURES_SHARDS,
+	CANARY_FAILURES_STEPS,
+	canaryFailuresSteps,
+	FORK_STEPS,
+	PAUSE_SHARDS,
+	SEND_FAULTS_STEPS,
+	STACK_STEPS,
+} from "../src/rehearse/steps"
 import { OPERATOR_FORK_STEPS } from "../src/rehearse/operator-steps"
 
 type Part = (log: (line: string) => void) => Promise<object>
 
 const manifest = process.env.PP_STACK_MANIFEST
-const ON_STACK = new Set(["stack", "canary-failures"])
+const ON_STACK = new Set(["stack", "canary-failures", ...Object.keys(CANARY_FAILURES_SHARDS)])
+// Parts that run on bare anvils of their own and load no pool checkout.
+const BARE = new Set(["pause", ...Object.keys(PAUSE_SHARDS), "tee"])
 // The step lists the nightly's pull-request count check reads, without the pool checkout.
 const LISTED: Record<string, readonly string[]> = {
 	fork: FORK_STEPS,
@@ -30,8 +41,9 @@ const LISTED: Record<string, readonly string[]> = {
 	pool1: OPERATOR_FORK_STEPS,
 	stack: STACK_STEPS,
 	"canary-failures": CANARY_FAILURES_STEPS,
+	...Object.fromEntries(Object.entries(CANARY_FAILURES_SHARDS).map(([part, cases]) => [part, canaryFailuresSteps(cases)])),
 }
-// Loaded on demand, so `--list` and `pause` need no pool checkout.
+// Loaded on demand, so `--list` and the parts in `BARE` need no pool checkout.
 const PARTS: Record<string, () => Promise<Part>> = {
 	fork: async () => (await import("../src/rehearse/fork")).forkRehearsal,
 	"send-faults": async () => (await import("../src/rehearse/send-faults")).sendFaultsRehearsal,
@@ -47,7 +59,25 @@ const PARTS: Record<string, () => Promise<Part>> = {
 		const { canaryFailuresRehearsal } = await import("../src/rehearse/canary-failures")
 		return (log) => canaryFailuresRehearsal(manifest as string, log)
 	},
+	...Object.fromEntries(
+		Object.entries(CANARY_FAILURES_SHARDS).map(([part, cases]) => [
+			part,
+			async (): Promise<Part> => {
+				const { canaryFailuresRehearsal } = await import("../src/rehearse/canary-failures")
+				return (log) => canaryFailuresRehearsal(manifest as string, log, part, cases)
+			},
+		]),
+	),
 	pause: async () => (await import("../src/rehearse/pause")).pauseRehearsal,
+	...Object.fromEntries(
+		Object.entries(PAUSE_SHARDS).map(([part, cases]) => [
+			part,
+			async (): Promise<Part> => {
+				const { pauseRehearsal } = await import("../src/rehearse/pause")
+				return (log) => pauseRehearsal(log, cases)
+			},
+		]),
+	),
 	tee: async () => (await import("../src/rehearse/tee")).teeRehearsal,
 }
 
@@ -77,9 +107,9 @@ if (process.env.SEED !== undefined) {
 	console.error("refused: SEED is set, which makes Aztec's randomness predictable; unset it")
 	process.exit(2)
 }
-// Every part but pause and tee loads pp-env's entries, here or in the stack with-stack boots, and they evaluate the
+// Every part but the bare ones loads pp-env's entries, here or in the stack with-stack boots, and they evaluate the
 // fetched SDKs as they load: the checkout is verified before either.
-if (part !== "pause" && part !== "tee") await verifiedCheckout()
+if (!BARE.has(part)) await verifiedCheckout()
 const self = fileURLToPath(import.meta.url)
 if (ON_STACK.has(part) && !manifest) {
 	const withStack = join(dirname(fileURLToPath(import.meta.resolve("@pp/bridge-core"))), "..", "scripts", "with-stack.ts")

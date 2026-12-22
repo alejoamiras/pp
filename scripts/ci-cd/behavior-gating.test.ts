@@ -8,7 +8,7 @@
 import { describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join, normalize, relative } from "node:path"
-import { SUITES, TOOLS } from "../nightly"
+import { ADVISORY_JOBS, JOBS, SUITES, TOOLS } from "../nightly"
 import { RUNTIME_LOADS, runtimeLoads } from "./enclave-closure"
 import { forgeTests, testCommand } from "./forge-tests"
 import { SKIPS_RUN_IN } from "../../packages/bridge-core/scripts/check-cases"
@@ -1027,6 +1027,24 @@ describe("CI aggregator check names", () => {
 		}
 	})
 
+	// The nightly's gates are not in AGGREGATOR_CHECKS: they count their legs through the API, not `needs`. A job's
+	// check is named by its `name` alone only without a matrix or a called workflow. No gate on main or oxide before
+	// this one reports `nightly-status`, and each leg's check carries a suffix, so no leg can take a check's name.
+	test("the nightly's gates report `nightly-status` on a pull request alone, and no leg takes a check's name", () => {
+		const jobs = workflow("nightly.yml").jobs
+		const gates = ["status", "advisory-status"].map((gate) => [jobs[gate].name, jobs[gate].strategy, jobs[gate].uses])
+		expect(gates).toEqual([
+			["${{ github.event_name == 'pull_request' && 'nightly-status' || 'nightly' }}", undefined, undefined],
+			["nightly advisory", undefined, undefined],
+		])
+		expect([jobs.suites.name, jobs.advisory.name]).toEqual(["${{ matrix.name }} (nightly)", "${{ matrix.name }} (advisory)"])
+		const checks = [jobs.changes.name, jobs.plan.name, "nightly-status", "nightly", jobs["advisory-status"].name]
+		expect([...JOBS, ...ADVISORY_JOBS].map((j) => j.name).filter((n) => checks.includes(n))).toEqual([])
+		// The gate script refuses the same names in a tested ref's plan.
+		const names = /IN\(([^)]*)\)\) then error\("a leg is named as a check/.exec(jobs.status.steps[0].run)?.[1]
+		expect(names).toBe(checks.map((c) => JSON.stringify(c)).join(", "))
+	})
+
 	test("the protection runbook renames onto exactly these names", async () => {
 		const { RENAMES } = await import("./required-checks")
 		for (const target of Object.values(RENAMES)) {
@@ -1665,7 +1683,7 @@ type NightlyJob = {
 /** A nightly job is bounded, reads caches only, keeps no credentials and calls this commit's actions. */
 function expectNightlyJobReadsOnly(name: string, job: NightlyJob): void {
 	// The suites' jobs take their bound from the plan, which nightly.test.ts holds to a positive slack.
-	if (name === "suites") expect(job["timeout-minutes"]).toBe("${{ matrix.timeout }}")
+	if (name === "suites" || name === "advisory") expect(job["timeout-minutes"], name).toBe("${{ matrix.timeout }}")
 	else expect(job["timeout-minutes"], name).toBeGreaterThan(0)
 	expect(job["cache-mode"], `${name}: only reads caches`).toBe("read")
 	for (const step of job.steps.filter((s) => s.uses)) {
@@ -1702,7 +1720,7 @@ test("the nightly reads only: restore-only caches, this commit's actions, no cre
 	expect(text).not.toContain("secrets.")
 	expect(Object.keys(wf.on).sort()).toEqual(["pull_request", "schedule", "workflow_dispatch"])
 	const jobs = Object.entries(wf.jobs) as [string, NightlyJob][]
-	expect(jobs.map(([name]) => name)).toEqual(["changes", "plan", "suites", "status"])
+	expect(jobs.map(([name]) => name)).toEqual(["changes", "plan", "suites", "advisory", "status", "advisory-status"])
 	for (const [name, job] of jobs) expectNightlyJobReadsOnly(name, job)
 	// Every composite action the job calls, so a new one cannot bring a saving cache along.
 	const actions = jobs
@@ -1728,6 +1746,9 @@ test("the nightly takes suite names as data and uploads only reports and logs, o
 	const [run, drop, upload] = [steps[runAt], steps[dropAt], steps[uploadAt]]
 	// On a pull request the names are the changes job's, which come from its filters' names.
 	expect(planRun?.env).toEqual({ SUITES: "${{ github.event_name == 'pull_request' && needs.changes.outputs.suites || inputs.suites }}" })
+	// The advisory legs run the very same steps, an alias of these.
+	expect(jobs.advisory?.steps).toEqual(steps)
+	expect(text).toContain("    steps: *suite-steps\n")
 	// Whole scripts: a guard without its exit, or a cleanup that deletes nothing, still reads alike.
 	expect(planRun?.run).toBe(
 		[
@@ -1764,7 +1785,9 @@ test("the nightly takes suite names as data and uploads only reports and logs, o
 		].join("\n"),
 	)
 	// Context keys are case-insensitive, in either notation.
-	expect(text.match(/inputs\s*(\.\s*suites\b|\[\s*['"]suites['"]\s*\])/gi)).toHaveLength(1)
+	// The plan's names, and the gates' `NAMED`, which only tells a hand run that names its suites from a full one.
+	expect(text.match(/inputs\s*(\.\s*suites\b|\[\s*['"]suites['"]\s*\])/gi)).toHaveLength(3)
+	for (const gate of ["status", "advisory-status"]) expect(jobs[gate]?.steps[0]?.env?.NAMED, gate).toBe("${{ inputs.suites }}")
 	expect(runAt < dropAt && dropAt < uploadAt, "run, then drop symlinks, then upload").toBe(true)
 	expect(steps.filter((s) => s.uses?.startsWith("actions/upload-artifact@"))).toHaveLength(1)
 	expect([drop?.id, drop?.if, upload?.if]).toEqual(["drop", "failure()", "failure() && steps.drop.outcome == 'success'"])
@@ -1781,10 +1804,22 @@ test("the nightly takes suite names as data and uploads only reports and logs, o
 // failure must neither stop the others nor leave the run green.
 test("the nightly runs the tested ref's plan at one commit, sets up each tool only on request, and reports every job", () => {
 	const jobs = workflow("nightly.yml").jobs as Record<string, NightlyJob>
-	const { plan, suites, status } = jobs as Record<string, NightlyJob>
-	expect(plan?.outputs).toEqual({ sha: "${{ steps.tested.outputs.sha }}", matrix: "${{ steps.plan.outputs.matrix }}" })
+	const { plan, suites, advisory, status } = jobs as Record<string, NightlyJob>
+	// A plan that predates the advisory jobs prints `matrix` alone, every job, which `status` then counts.
+	expect(plan?.outputs).toEqual({
+		sha: "${{ steps.tested.outputs.sha }}",
+		matrix: "${{ steps.plan.outputs.matrix }}",
+		required: "${{ steps.plan.outputs.required || steps.plan.outputs.matrix }}",
+		advisory: `\${{ steps.plan.outputs.advisory || '{"include":[]}' }}`,
+		split: "${{ steps.plan.outputs.required != '' }}",
+	})
 	expect(suites?.needs).toBe("plan")
-	expect(suites?.strategy).toEqual({ "fail-fast": false, matrix: "${{ fromJSON(needs.plan.outputs.matrix) }}" })
+	expect(suites?.strategy).toEqual({ "fail-fast": false, matrix: "${{ fromJSON(needs.plan.outputs.required) }}" })
+	// A second matrix, which `status` does not wait for; its legs' names keep them apart from the required ones.
+	expect([advisory?.needs, (advisory as { name?: string }).name]).toEqual(["plan", "${{ matrix.name }} (advisory)"])
+	expect(advisory?.strategy).toEqual({ "fail-fast": false, matrix: "${{ fromJSON(needs.plan.outputs.advisory) }}" })
+	// Nothing turns an advisory leg's failure green.
+	for (const [name, job] of Object.entries(jobs)) expect(JSON.stringify(job), name).not.toContain("continue-on-error")
 	const tested = suites?.steps[0]
 	expect(tested?.uses).toStartWith("actions/checkout@")
 	expect(tested?.with?.ref).toBe("${{ needs.plan.outputs.sha }}")
@@ -1803,48 +1838,297 @@ test("the nightly runs the tested ref's plan at one commit, sets up each tool on
 	const order = gated.map((s) => s.if)
 	expect(order.indexOf("matrix.aztec"), "ppv2-fetch takes corepack from setup-aztec's Node 24").toBeLessThan(order.indexOf("matrix.pool"))
 	expect([status?.needs, status?.if]).toEqual([["changes", "plan", "suites"], "always()"])
+	expect([jobs["advisory-status"]?.needs, jobs["advisory-status"]?.if]).toEqual([["changes", "plan", "advisory"], "always()"])
 })
 
 // A matrix leg GitHub cancels before any runner takes it still reads as success in `needs`, so the
 // gate counts the legs itself; the token it reads them with stays out of reach of the tested ref.
-test("the nightly gate counts every planned leg that passed, reading the run's jobs without the tested ref's code", () => {
+test("the nightly gates read the run's jobs without the tested ref's code, through one script", () => {
+	const text = readFileSync(join(ROOT, ".github/workflows/nightly.yml"), "utf8")
 	const jobs = workflow("nightly.yml").jobs as Record<string, NightlyJob & { permissions?: unknown }>
-	const status = jobs.status
-	expect(status?.permissions).toEqual({ actions: "read" })
+	const gates = ["status", "advisory-status"]
 	for (const [name, job] of Object.entries(jobs))
 		if (name === "changes") expect(job.permissions).toEqual({ contents: "read", "pull-requests": "read" })
-		else if (name !== "status") expect(job.permissions, name).toBeUndefined()
+		else if (gates.includes(name)) expect(job.permissions, name).toEqual({ actions: "read" })
+		else expect(job.permissions, name).toBeUndefined()
 	// No checkout and no action: nothing of the tested ref runs beside the token.
-	expect(status?.steps.filter((s) => s.uses !== undefined)).toEqual([])
-	expect(status?.steps.map((s) => [s.env, s.run])).toEqual([
-		[
-			{
-				GH_TOKEN: "${{ github.token }}",
-				JOBS: "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?filter=latest",
-				PLAN: "${{ needs.plan.result }}",
-				MATRIX: "${{ needs.plan.outputs.matrix }}",
-				EVENT: "${{ github.event_name }}",
-				CHANGES: "${{ needs.changes.result }}",
-				RUN: "${{ needs.changes.outputs.run }}",
-			},
+	for (const gate of gates)
+		expect(
+			jobs[gate]?.steps.filter((s) => s.uses !== undefined),
+			gate,
+		).toEqual([])
+	const env = (counts: string, legs: string) => ({
+		GH_TOKEN: "${{ github.token }}",
+		JOBS: "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?filter=latest",
+		PLAN: "${{ needs.plan.result }}",
+		ALL: "${{ needs.plan.outputs.matrix }}",
+		REQUIRED: "${{ needs.plan.outputs.required }}",
+		ADVISORY: "${{ needs.plan.outputs.advisory }}",
+		SPLIT: "${{ needs.plan.outputs.split }}",
+		COUNTS: counts,
+		LEGS: `\${{ needs.${legs}.result }}`,
+		EVENT: "${{ github.event_name }}",
+		CHANGES: "${{ needs.changes.result }}",
+		RUN: "${{ needs.changes.outputs.run }}",
+		NAMED: "${{ inputs.suites }}",
+	})
+	expect(jobs.status?.steps.map((s) => s.env)).toEqual([env("required", "suites")])
+	// GitHub's `bash -eo pipefail`, which the scenario test runs, not the `bash -e` a step without `shell` gets.
+	for (const gate of gates)
+		expect(
+			jobs[gate]?.steps.map((s) => (s as { shell?: string }).shell),
+			gate,
+		).toEqual(["bash"])
+	expect(jobs["advisory-status"]?.steps.map((s) => s.env)).toEqual([env("advisory", "advisory")])
+	// One script, an alias of the first gate's, so the two cannot drift.
+	expect(text).toContain("        run: &gate |\n")
+	expect(text).toContain("        run: *gate\n")
+	const run = jobs.status?.steps[0]?.run ?? ""
+	expect(jobs["advisory-status"]?.steps[0]?.run).toBe(run)
+	// Both lists pass the check before the summary names any leg.
+	const checked = run.indexOf('advisory=$(legs "$ADVISORY")')
+	expect(checked).toBeGreaterThanOrEqual(0)
+	expect(checked).toBeLessThan(run.indexOf("GITHUB_STEP_SUMMARY"))
+})
+
+// The plan is the tested ref's, and the gates are what the run's result rests on: each runs here as GitHub runs it,
+// `bash -eo pipefail`, with its own environment's `COUNTS`, against a stub `gh` that answers only the gates' own call,
+// running its `--jq` filter over the run's jobs in two pages as `--paginate` joins them; a plan from before the
+// advisory jobs included. Each case names what it holds; a gate that always passed or always failed would fail some.
+test("the nightly gates pass only when every planned leg passed, and only on a plan of plain, unique leg names", () => {
+	const jobs = workflow("nightly.yml").jobs as Record<string, NightlyJob>
+	mkdirSync(join(ROOT, "packages/e2e-kit/.e2e-state"), { recursive: true })
+	const dir = mkdtempSync(join(ROOT, "packages/e2e-kit/.e2e-state/gates-"))
+	try {
+		const url = "repos/o/r/actions/runs/1/jobs?filter=latest"
+		writeFileSync(
+			join(dir, "gh"),
 			[
-				'if [ "$EVENT" = pull_request ]; then',
-				'  echo "changes: $CHANGES, run: $RUN"',
-				'  [ "$CHANGES" = success ]',
-				'  if [ "$RUN" = false ]; then echo "no suite reads this change"; exit 0; fi',
-				"fi",
-				'echo "plan: $PLAN"',
-				'[ "$PLAN" = success ]',
-				`gh api --paginate "$JOBS" --jq '.jobs[] | "\\(.conclusion) \\(.name)"' > "$RUNNER_TEMP/jobs.txt"`,
-				'cat "$RUNNER_TEMP/jobs.txt"',
-				"planned=$(jq '.include | length' <<< \"$MATRIX\")",
-				`passed=$(jq -r '.include[].name' <<< "$MATRIX" | { grep -cxFf - <(sed -n 's/^success //p' "$RUNNER_TEMP/jobs.txt") || true; })`,
-				'echo "legs passed: $passed of $planned"',
-				'[ "$planned" -gt 0 ] && [ "$passed" -eq "$planned" ]',
+				"#!/bin/bash",
+				'[ "$#" -eq 5 ] && [ "$1" = api ] && [ "$2" = --paginate ] && [ "$3" = "$STUB_URL" ] && [ "$4" = --jq ] || { echo "gh stub: $*" >&2; exit 64; }',
+				'for page in "$STUB_PAGES"/*.json; do jq -r "$5" "$page" || exit $?; done',
 				"",
 			].join("\n"),
-		],
-	])
+			{ mode: 0o755 },
+		)
+		mkdirSync(join(dir, "pages"))
+		const m = (...names: string[]) => JSON.stringify({ include: names.map((name) => ({ name, suites: name })) })
+		// The plan's `matrix`: both lists together, unless a case says otherwise.
+		const union = (required: string, advisory: string) => {
+			try {
+				const [r, a] = [JSON.parse(required), JSON.parse(advisory)]
+				return JSON.stringify({ include: [...r.include, ...a.include] })
+			} catch {
+				return ""
+			}
+		}
+		const gate = (job: string, vars: Record<string, string>, done: string[]) => {
+			const page = (lines: string[]) =>
+				JSON.stringify({
+					total_count: done.length,
+					jobs: lines.map((l) => ({ conclusion: l.slice(0, l.indexOf(" ")), name: l.slice(l.indexOf(" ") + 1) })),
+				})
+			const half = Math.ceil(done.length / 2)
+			writeFileSync(join(dir, "pages", "1.json"), page(done.slice(0, half)))
+			writeFileSync(join(dir, "pages", "2.json"), page(done.slice(half)))
+			writeFileSync(join(dir, "summary.md"), "")
+			const step = jobs[job]?.steps[0]
+			const lists = { REQUIRED: m(), ADVISORY: m(), ...vars }
+			const r = Bun.spawnSync(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step?.run ?? ""], {
+				env: {
+					PATH: `${dir}:${process.env.PATH}`,
+					RUNNER_TEMP: dir,
+					GITHUB_STEP_SUMMARY: join(dir, "summary.md"),
+					JOBS: url,
+					STUB_URL: url,
+					STUB_PAGES: join(dir, "pages"),
+					COUNTS: String(step?.env?.COUNTS),
+					EVENT: "pull_request",
+					CHANGES: "success",
+					RUN: "true",
+					PLAN: "success",
+					NAMED: "",
+					SPLIT: "true",
+					LEGS: "success",
+					ALL: union(lists.REQUIRED, lists.ADVISORY),
+					...lists,
+				},
+			})
+			return { code: r.exitCode, summary: readFileSync(join(dir, "summary.md"), "utf8") }
+		}
+		const schedule = { EVENT: "schedule", CHANGES: "skipped", RUN: "" }
+		const dispatch = { EVENT: "workflow_dispatch", CHANGES: "skipped", RUN: "" }
+		const cases: [string, string, Record<string, string>, string[], "passes" | "fails"][] = [
+			// `status`
+			[
+				"every leg passed",
+				"status",
+				{ REQUIRED: m("a", "b"), ADVISORY: m("x") },
+				["success a (nightly)", "success b (nightly)", "failure x (advisory)"],
+				"passes",
+			],
+			[
+				"a leg cancelled before a runner took it",
+				"status",
+				{ REQUIRED: m("a", "b") },
+				["success a (nightly)", "cancelled b (nightly)"],
+				"fails",
+			],
+			["a leg's bare name is not the leg's", "status", { REQUIRED: m("a") }, ["success a"], "fails"],
+			["an advisory leg's success is not the leg's", "status", { REQUIRED: m("a") }, ["success a (advisory)"], "fails"],
+			[
+				"a duplicate success beside a failed leg",
+				"status",
+				{ REQUIRED: m("a", "b") },
+				["success a (nightly)", "success a (nightly)", "failure b (nightly)"],
+				"fails",
+			],
+			["a failed plan", "status", { PLAN: "failure", REQUIRED: "", ADVISORY: "" }, [], "fails"],
+			["a pull request no suite reads", "status", { RUN: "false", PLAN: "skipped", REQUIRED: "", ADVISORY: "" }, [], "passes"],
+			["a pull request that reaches only advisory suites", "status", { ADVISORY: m("x"), LEGS: "skipped" }, [], "passes"],
+			["no leg planned, yet the matrix job ran", "status", { ADVISORY: m("x"), LEGS: "failure" }, [], "fails"],
+			["no leg planned at all", "status", { LEGS: "skipped" }, [], "fails"],
+			["a schedule that plans no leg of it", "status", { ...schedule, ADVISORY: m("x"), LEGS: "skipped" }, [], "fails"],
+			[
+				"a full hand run that plans no leg of it",
+				"status",
+				{ ...dispatch, NAMED: " ", ADVISORY: m("x"), LEGS: "skipped" },
+				[],
+				"fails",
+			],
+			[
+				"a hand run naming only an advisory suite",
+				"status",
+				{ ...dispatch, NAMED: "x", ADVISORY: m("x"), LEGS: "skipped" },
+				[],
+				"passes",
+			],
+			[
+				"a plan from before the advisory jobs, every leg in it",
+				"status",
+				{ ...dispatch, REQUIRED: m("a", "long-idle"), SPLIT: "false" },
+				["success a (nightly)", "success long-idle (nightly)"],
+				"passes",
+			],
+			[
+				"a failed leg the plan does not name",
+				"status",
+				{ REQUIRED: m("a"), LEGS: "failure" },
+				["success a (nightly)", "failure a (nightly)"],
+				"fails",
+			],
+			["a split plan short of its matrix", "status", { REQUIRED: m("a"), ALL: m("a", "x") }, ["success a (nightly)"], "fails"],
+			[
+				"one leg in both lists",
+				"status",
+				{ REQUIRED: m("a"), ADVISORY: m("a") },
+				["success a (nightly)", "success a (advisory)"],
+				"fails",
+			],
+			// `nightly advisory`
+			[
+				"every advisory leg passed",
+				"advisory-status",
+				{ ADVISORY: m("x", "y") },
+				["success x (advisory)", "success y (advisory)", "failure a (nightly)"],
+				"passes",
+			],
+			[
+				"a red advisory leg on a schedule",
+				"advisory-status",
+				{ ...schedule, ADVISORY: m("x", "y") },
+				["success x (advisory)", "failure y (advisory)"],
+				"fails",
+			],
+			[
+				"a blocking leg of the same name is not the advisory leg",
+				"advisory-status",
+				{ ADVISORY: m("x") },
+				["success x (nightly)"],
+				"fails",
+			],
+			[
+				"a duplicate advisory success beside a failed leg",
+				"advisory-status",
+				{ ADVISORY: m("x", "y") },
+				["success x (advisory)", "success x (advisory)", "failure y (advisory)"],
+				"fails",
+			],
+			["a pull request that reaches no advisory suite", "advisory-status", { REQUIRED: m("a"), LEGS: "skipped" }, [], "passes"],
+			[
+				"a pull request whose changes job failed",
+				"advisory-status",
+				{ CHANGES: "failure", ADVISORY: m("x") },
+				["success x (advisory)"],
+				"fails",
+			],
+			[
+				"a pull request no suite reads",
+				"advisory-status",
+				{ RUN: "false", PLAN: "skipped", REQUIRED: "", ADVISORY: "" },
+				[],
+				"passes",
+			],
+			["no advisory leg planned, yet its matrix job ran", "advisory-status", { REQUIRED: m("a"), LEGS: "failure" }, [], "fails"],
+			["a schedule with no advisory leg", "advisory-status", { ...schedule, REQUIRED: m("a"), LEGS: "skipped" }, [], "fails"],
+			["a full hand run with no advisory leg", "advisory-status", { ...dispatch, REQUIRED: m("a"), LEGS: "skipped" }, [], "fails"],
+			[
+				"a hand run naming only a blocking suite",
+				"advisory-status",
+				{ ...dispatch, NAMED: "a", REQUIRED: m("a"), LEGS: "skipped" },
+				[],
+				"passes",
+			],
+			[
+				"a full hand run of a plan from before the advisory jobs",
+				"advisory-status",
+				{ ...dispatch, REQUIRED: m("a"), LEGS: "skipped", SPLIT: "false" },
+				[],
+				"passes",
+			],
+			[
+				"a full hand run with no word on the split",
+				"advisory-status",
+				{ ...dispatch, REQUIRED: m("a"), LEGS: "skipped", SPLIT: "" },
+				[],
+				"fails",
+			],
+			["an advisory plan that is not a list", "advisory-status", { ADVISORY: "[]" }, [], "fails"],
+			[
+				"a required name that is not plain",
+				"advisory-status",
+				{ REQUIRED: m("a b"), ADVISORY: m("x") },
+				["success x (advisory)"],
+				"fails",
+			],
+		]
+		// Any status but 0 fails the gate, jq's own on a plan it refuses included.
+		for (const [what, job, vars, done, outcome] of cases)
+			expect(gate(job, vars, done).code === 0 ? "passes" : "fails", what).toBe(outcome)
+		// A plan that fails the check fails the gate before the summary names anything.
+		const refused: [string, Record<string, string>][] = [
+			["a plan that is not a list", { REQUIRED: "{}", ADVISORY: m("x") }],
+			["no plan output", { REQUIRED: "", ADVISORY: m("x") }],
+			["a plan with a key besides its legs", { REQUIRED: '{"include":[{"name":"a"}],"x":[1,2]}', ADVISORY: m("x") }],
+			[
+				"a matrix that names a job outside its legs",
+				{ REQUIRED: m("a"), ADVISORY: m("x"), ALL: JSON.stringify({ ...JSON.parse(m("a", "x")), suite: ["sepolia-fork"] }) },
+			],
+			["a leg named as this workflow's check", { REQUIRED: m("a", "nightly"), ADVISORY: m("x") }],
+			["a leg named as the pull request's check", { REQUIRED: m("a", "nightly-status"), ADVISORY: m("x") }],
+			["two legs of one name", { REQUIRED: m("a", "a"), ADVISORY: m("x") }],
+			["an advisory name that is not plain", { REQUIRED: m("a"), ADVISORY: m("x", "[y](z)") }],
+		]
+		for (const [what, vars] of refused) {
+			const r = gate("status", vars, ["success a (nightly)", "success nightly (nightly)", "success nightly-status (nightly)"])
+			expect([r.code === 0, r.summary], what).toEqual([false, ""])
+		}
+		expect(gate("status", { REQUIRED: m("a"), ADVISORY: m("x", "y") }, ["success a (nightly)"]).summary).toBe(
+			'This check does not wait for these legs: read each in its job of this run, and all of them in the "nightly advisory" check.\n- x (advisory)\n- y (advisory)\n',
+		)
+	} finally {
+		rmSync(dir, { recursive: true, force: true })
+	}
 })
 
 // foundryup fetches an attestation at run time, and that endpoint's outage failed every job that
@@ -2109,7 +2393,7 @@ describe("narrowed gates", () => {
 		}
 		const nonzero = Object.fromEntries(Object.entries(counts).filter(([, n]) => n > 0))
 		expect(nonzero, "a load the guard cannot see changed: gate what it reads, then set the count").toEqual({
-			"apps/web": 156,
+			"apps/web": 158,
 			"packages/asp-bot": 7,
 			"packages/bridge-core": 45,
 			"packages/bridge-spec": 7,
@@ -2121,8 +2405,8 @@ describe("narrowed gates", () => {
 			"packages/run-isolation": 3,
 			"packages/sepolia-fork": 142,
 			"packages/tee-enclave": 9,
-			"packages/tee-policy": 7,
-			"packages/testnet": 291,
+			"packages/tee-policy": 8,
+			"packages/testnet": 296,
 		})
 	})
 
@@ -2341,21 +2625,38 @@ describe("the nightly on a pull request", () => {
 		])
 		expect(jobs.changes.if).toBe("github.event_name == 'pull_request'")
 		// A skipped changes job would skip the matrix two levels down under the default condition.
-		expect([jobs.suites.needs, jobs.suites.if]).toEqual(["plan", "${{ !cancelled() && needs.plan.result == 'success' }}"])
+		expect([jobs.suites.needs, jobs.suites.if]).toEqual([
+			"plan",
+			`\${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.required != '{"include":[]}' }}`,
+		])
+		expect([jobs.advisory.needs, jobs.advisory.if]).toEqual([
+			"plan",
+			`\${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.advisory != '{"include":[]}' }}`,
+		])
 	})
 
 	// What the walk does not follow, a read by a path built at runtime, each suite names as is.
 	test("each suite gates the artifacts its tests read by path", () => {
 		const nightly = filtersOf("nightly.yml")
 		for (const [suite, reader, artifacts] of [
-			["labelled-token-net", "packages/labelled-token/test/net/token.ts", ["bridge_stub/target/bridge_stub-BridgeStub.json"]],
-			...(["stack", "fork", "send-faults", "pool1", "pause"] as const).map(
-				(part) =>
-					[
-						`testnet-${part}-rehearsal`,
-						"packages/labelled-token/test/net/token.ts",
-						["bridge_stub/target/bridge_stub-BridgeStub.json"],
-					] as const,
+			...(["labelled-token-net-a", "labelled-token-net-b"] as const).map(
+				(suite) =>
+					[suite, "packages/labelled-token/test/net/token.ts", ["bridge_stub/target/bridge_stub-BridgeStub.json"]] as const,
+			),
+			...(
+				[
+					"testnet-stack-rehearsal",
+					"testnet-canary-failures-a",
+					"testnet-canary-failures-b",
+					"testnet-fork-rehearsal",
+					"testnet-send-faults-rehearsal",
+					"testnet-pool1-rehearsal",
+					"testnet-pause-finality",
+					"testnet-pause-rest",
+				] as const
+			).map(
+				(suite) =>
+					[suite, "packages/labelled-token/test/net/token.ts", ["bridge_stub/target/bridge_stub-BridgeStub.json"]] as const,
 			),
 			[
 				"tee-policy-properties",
@@ -2437,7 +2738,15 @@ describe("the nightly on a pull request", () => {
 			expect(missed, `${suite} starts on all of ${wf} → ${filter}`).toEqual([])
 		}
 		has("enclave-reproducible", "enclave.yml", "enclave")
-		for (const suite of ["local-stack-long-idle", "testnet-stack-rehearsal", "policy-recovery", "policy-recordings", "real-wallet"])
+		for (const suite of [
+			"local-stack-long-idle",
+			"testnet-stack-rehearsal",
+			"testnet-canary-failures-a",
+			"testnet-canary-failures-b",
+			"policy-recovery",
+			"policy-recordings",
+			"real-wallet",
+		])
 			has(suite, "local-stack.yml", "stack")
 		has("real-wallet", "web.yml", "web")
 		for (const suite of SUITES.filter((s) => s.tools.includes("pool"))) {

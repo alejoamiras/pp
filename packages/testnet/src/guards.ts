@@ -4,9 +4,12 @@ import { spawnSync } from "node:child_process"
 import { homedir } from "node:os"
 import { dirname } from "node:path"
 import { PORTAL_FACTORY_ABI, PROCESSOR_PORTAL_ABI, parseStackManifest, registeredTee, type TeeRegistryReader } from "@pp/bridge-core"
+import { type SigningSchedule, scheduleSec, standaloneSchedule } from "@pp/asp-bot/schedule"
+import { ASP_RECORD_MARGIN_SEC } from "@pp/bridge-core/asp-record"
 import { ANVIL_CLIENT_VERSION } from "@pp/sepolia-fork/anvil"
 import { type Address, type Hex, isAddressEqual, type PublicClient } from "viem"
 import { mnemonicToAccount, privateKeyToAddress } from "viem/accounts"
+import { BOT_SCHEDULE } from "./bot-schedule"
 import { firstLine, GuardError, markKeysRead } from "./errors"
 import { ASP_SIGNER_KEY, isKeyValue, type KeySpec, keyFilePath, listKeyPath, loadKeys } from "./keyfile"
 import { isLoopbackUrl, isPinned, LOCAL, MAINNET, SEPOLIA } from "./network"
@@ -156,9 +159,26 @@ export async function assertNode(node: { getNodeInfo(): Promise<NodeInfoLike> },
 type DeployInputs = { aspSigner?: Address | undefined; aspWindowSec?: number | undefined; lifetimeCap?: bigint | undefined }
 
 /**
+ * The shortest ASP window that works, and what sets it: the wallet refuses every record under a window no longer than
+ * its margin (`ASP_RECORD_MARGIN_SEC`), and the bot `bot-run` starts refuses to sign under one no longer than its
+ * schedule (`BOT_SCHEDULE`, as the bot's own start check reads it).
+ */
+export function aspWindowFloor(bot: SigningSchedule = standaloneSchedule(BOT_SCHEDULE)): {
+	minSec: bigint
+	setBy: string
+} {
+	const botSec = scheduleSec(bot)
+	if (botSec < ASP_RECORD_MARGIN_SEC)
+		return { minSec: ASP_RECORD_MARGIN_SEC + 1n, setBy: `the wallet's ${ASP_RECORD_MARGIN_SEC} s margin` }
+	const parts = `cadence ${bot.cadenceSec} s + margin ${bot.inclusionMarginSec} s + checkpoint lag ${bot.checkpointLagSec} s`
+	return { minSec: botSec + 1n, setBy: `the bot's signing schedule (${parts} = ${botSec} s)` }
+}
+
+/**
  * A file `deploy` may act on: no bridge yet; no `expected.lifetimeCap`, which only records what a generation built
  * before the cap's removal was deployed with, as this build's factory takes none; and the ASP key and window its
- * registry is deployed with, which no default stands in for, the key never the local stacks' public one off chain 31337.
+ * registry is deployed with, which no default stands in for, the key never the local stacks' public one off chain 31337,
+ * the window at least {@link aspWindowFloor}'s, which the registry then holds for good.
  * The schema refuses that key at parse too; this holds for a caller that builds `d` itself.
  * @returns that key and window
  * @throws GuardError `bridge`, `expected`
@@ -175,6 +195,12 @@ export function assertDeployable(d: { bridge?: unknown; network: { l1ChainId: nu
 		throw new GuardError(
 			"expected",
 			"expected.aspSigner and expected.aspWindowSec are not set: the registry's ASP key and window are set under the owner's ASP key decision",
+		)
+	const floor = aspWindowFloor()
+	if (BigInt(aspWindowSec) < floor.minSec)
+		throw new GuardError(
+			"expected",
+			`expected.aspWindowSec ${aspWindowSec} s is too short: the shortest window that works is ${floor.minSec} s, set by ${floor.setBy}`,
 		)
 	if (d.network.l1ChainId !== LOCAL && aspSigner.toLowerCase() === LOCAL_ASP_SIGNER)
 		throw new GuardError(

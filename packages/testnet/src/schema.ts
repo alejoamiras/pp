@@ -25,6 +25,7 @@ const word = z
 	.transform((a) => a as Hex)
 /** BN254's scalar field modulus: an Aztec address is a field element below it. */
 const FIELD_MODULUS = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n
+const aztecAddress = word.refine((w) => BigInt(w) < FIELD_MODULUS, "an Aztec address is a field element below BN254's modulus")
 const selector = z
 	.string()
 	.regex(/^0x[0-9a-fA-F]{8}$/, "expected a 4-byte 0x hex selector")
@@ -86,7 +87,7 @@ const expectedSchema = z
 		lifetimeCap: decimal.optional(),
 		l1Deployer: evmAddress,
 		l2Deployer: word,
-		botPoster: word,
+		botPoster: aztecAddress,
 		aspPostman: evmAddress.optional(),
 		/** The own pool's deployer; an operator target has none. */
 		poolDeployer: evmAddress.optional(),
@@ -96,7 +97,7 @@ const expectedSchema = z
 		demoOwner: evmAddress.optional(),
 		demoSender: evmAddress.optional(),
 		/** Zero keeps shields paused. */
-		birthIntake: word,
+		birthIntake: aztecAddress,
 		/**
 		 * The ASP key, by address, and the window the generation's registry is deployed with. Both are set under the
 		 * owner's ASP key decision, and `deploy` refuses a file without them.

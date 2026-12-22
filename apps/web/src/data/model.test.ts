@@ -1,10 +1,20 @@
 import { describe, expect, test, vi } from "vitest"
 import { withRoot } from "../test-utils/record"
-import type { PoolNoteView } from "./stack-types"
+import type { BridgeRecordView, PoolNoteView } from "./stack-types"
 import { type BridgeMachine, bridgeReducer, initialBridge, type Notice } from "./bridge-machine"
 import { messageOf, pageMessageOf } from "./errors"
 import { BARE_PAGE, FIXTURE_PAGE } from "../test-utils/page"
-import { allowListAge, bridgeView, chainAge, heldNotesLine, poolNotesView } from "./model"
+import {
+	allowListAge,
+	batchSteps,
+	bridgeView,
+	chainAge,
+	heldNotesLine,
+	pickActions,
+	pickBadge,
+	poolNotesView,
+	revertLeavesUnspent,
+} from "./model"
 
 const note = (commitment: bigint, value: bigint, status: PoolNoteView["status"]): PoolNoteView => ({
 	commitment,
@@ -15,6 +25,59 @@ const note = (commitment: bigint, value: bigint, status: PoolNoteView["status"])
 })
 
 describe("view models", () => {
+	// Fails if a revert's stop calls its note unspent on another pick's revert, or with no hash to tie it to a pick: only
+	// the pick holding the stop's own transaction, read open as reverted, shows its note unspent.
+	test("a revert's stop calls its note unspent only while the pick of its own transaction reads open as reverted", () => {
+		const own = `0x${"aa".repeat(32)}` as const
+		const other = `0x${"bb".repeat(32)}` as const
+		const record = (l1TxHash: `0x${string}`) =>
+			({
+				id: l1TxHash,
+				nullifier: 1n,
+				recipient: `0x${"1c".repeat(32)}` as BridgeRecordView["recipient"],
+				amount: 5n,
+				step: { error: "REVERTED" },
+				l1TxHash,
+			}) as const
+		const open = (h: `0x${string}`) => ({ note: 1n, amount: 5n, state: "open", code: "REVERTED", record: record(h) }) as const
+		const stop = (l1TxHash?: `0x${string}`) =>
+			({ code: "REVERTED", during: "submitted", offer: "prove-again", ...(l1TxHash ? { l1TxHash } : {}) }) as const
+		expect([
+			revertLeavesUnspent([open(own)], stop(own)),
+			revertLeavesUnspent([open(other)], stop(own)),
+			revertLeavesUnspent([open(own)], stop()),
+		]).toEqual([true, false, false])
+	})
+
+	// Fails if a pick whose note the pool shows neither unspent nor spent offers a send, or reads as unconfirmed: only
+	// Check again reads it, and nothing is known of its note yet.
+	test("a pick whose note is not known yet offers Check again only, under its own badge", () => {
+		const pick = { note: 1n, amount: 5n, state: "unconfirmed", code: "NOTE_UNREAD" } as const
+		expect([pickActions(pick), pickBadge(pick).text]).toEqual([["check"], "Not known yet"])
+	})
+
+	// Fails if a batch the journal stopped before its proofs shows its claim in progress once nothing is left to
+	// claim: a pick claimed earlier waits on nothing.
+	test("a batch stopped before its proofs beside a pick already claimed shows no step in progress", () => {
+		const record = { id: "a", nullifier: 1n, recipient: `0x${"1c".repeat(32)}`, amount: 5n, step: "claimed" } as const
+		const m: BridgeMachine = {
+			...initialBridge,
+			batch: {
+				picks: [
+					{ note: 1n, amount: 5n, state: "claimed", record },
+					{ note: 2n, amount: 5n, state: "unconfirmed", code: "UNCERTAIN" },
+					{ note: 3n, amount: 5n, state: "open" },
+				],
+				recipient: record.recipient,
+				proved: 0,
+				of: 2,
+				l1TxHash: null,
+				running: false,
+			},
+		} as unknown as BridgeMachine
+		expect(batchSteps(m).map((s) => s.status)).toEqual(["todo", "todo", "todo"])
+	})
+
 	test("ages come from the chain clock, never Date.now()", async () => {
 		const now = vi.spyOn(Date, "now").mockReturnValue(0)
 		const clock = { aztecNow: vi.fn(async () => 1_000_240n), l1Now: vi.fn(async () => 9n) }

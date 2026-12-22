@@ -43,4 +43,5 @@ app starts. `scripts/ci-cd/enclave-closure.test.ts` pins `closure.txt` to the lo
 without `PRUNED`, each pruned package to a `none` verdict in the trace, and the closure comparison. A source that
 stops serving a pinned input fails the `enclave-reproducible` suite of `bun run nightly`. `nightly.yml` runs
 `bun run nightly` each night on `main`, on another ref when a manual dispatch names it, and that suite on a pull
-request into `oxide` whose changes reach its filter there, as a check no merge requires.
+request into `oxide` whose changes reach its filter there, within the check `nightly-status` a merge into `oxide`
+requires.

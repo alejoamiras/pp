@@ -11,17 +11,24 @@ import { concat, encodeAbiParameters, maxUint256, parseAbiParameters, toEventSel
 import { privateKeyToAccount } from "viem/accounts"
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest"
 import { l2AddressOf } from "./accounts"
+import { treeTokenClassId } from "./class-pins"
 import { buildMismatch, forgeArtifact } from "./creation"
 import { generateKey } from "./keyfile"
 import { loopback } from "./network"
 import { NODE_INFO, nodeInfo } from "./rehearse/node-stub"
 import { scratchHome } from "./test-support"
 
-const OWN = JSON.parse(readFileSync(fileURLToPath(new URL("../deployments/testnet-own.json", import.meta.url)), "utf8"))
+const committed = (name: string) => JSON.parse(readFileSync(fileURLToPath(new URL(`../deployments/${name}`, import.meta.url)), "utf8"))
+const OWN = committed("testnet-own.json")
+/** The LabelledToken class this tree builds, which `deploy` creates and so requires the file to name. */
+let TREE_CLASS: string
 const addr = (n: number) => `0x${n.toString(16).padStart(40, "0")}` as const
-const word = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as const
+const word = (n: number | bigint) => `0x${n.toString(16).padStart(64, "0")}` as const
 const asWord = (a: string) => `0x${a.slice(2).padStart(64, "0")}`
 const [FACTORY, IMPLEMENTATION, REGISTRY, TEE] = [addr(18), addr(50), addr(51), addr(52)]
+const POOL = { poolVault: addr(11), entrypoint: addr(12), aspRegistry: addr(13), keystore: addr(14), asset: addr(15), deployBlock: "1" }
+const N = OWN.network
+const read = (to: string, signature: string) => `${to.toLowerCase()}:${toFunctionSelector(signature)}`
 
 /**
  * The calls the stack generation answers: its implementation, that implementation's enclave registry, and that
@@ -31,7 +38,25 @@ const READS: Record<string, string> = {
 	[`${FACTORY}:${toFunctionSelector("IMPLEMENTATION()")}`]: asWord(IMPLEMENTATION),
 	[`${IMPLEMENTATION}:${toFunctionSelector("TEE_REGISTRY()")}`]: asWord(REGISTRY),
 	[`${REGISTRY}:${toFunctionSelector("isTeeRegistered(address)")}`]: word(1),
+	// The file's pool as its own deploy sets it up, and the file's rollup as the L1 registry names it.
+	[read(POOL.entrypoint, "poolVault()")]: asWord(POOL.poolVault),
+	[read(POOL.poolVault, "aspRegistry()")]: asWord(POOL.aspRegistry),
+	[read(POOL.poolVault, "keystore()")]: asWord(POOL.keystore),
+	[read(OWN.pool.accessRouter, "hasRole(bytes32,address)")]: word(1),
+	[read(POOL.entrypoint, "assets(address)")]: encodeAbiParameters(parseAbiParameters("bool, uint256, uint256, uint256"), [
+		true,
+		1n,
+		0n,
+		maxUint256,
+	]),
+	[read(N.l1Registry, "getCanonicalRollup()")]: asWord(N.rollup),
+	[read(N.rollup, "getInbox()")]: asWord(N.inbox),
+	[read(N.rollup, "getOutbox()")]: asWord(N.outbox),
+	[read(N.rollup, "getVersion()")]: word(BigInt(N.rollupVersion)),
 }
+const POOL_CONTRACTS = [POOL.poolVault, POOL.keystore, POOL.entrypoint]
+/** The vault's initialization, in `POOL.deployBlock`. */
+const INITIALIZED = { address: POOL.poolVault, topics: [toEventSelector("Initialized(uint64)")], data: word(1), blockNumber: "0x1" }
 
 /** The registry's log of a key `TEE` added. */
 const TEE_ADDED = {
@@ -42,26 +67,43 @@ const TEE_ADDED = {
 }
 
 // A loopback chain 31337 whose registry logged no key unless a test overrides it; anything it is not told errors. `seen`
-// records every method.
+// records every method, `logsFrom` every log filter's address. Under `/send` it is a file's separate send endpoint.
 let server: Server
 let rpc: string
 const seen: string[] = []
-/** A test's own answers by method, over the defaults; a function is asked on each call. */
+const logsFrom: string[] = []
+/** A test's own answers by method, over the defaults, for every path or for `/send` alone; a function is asked on each call. */
 const overrides: Record<string, unknown> = {}
-type Call = { id: number; method: string; params?: [{ to?: string; data?: string }] }
-function answer({ id, method, params }: Call) {
+const sendOverrides: Record<string, unknown> = {}
+type Call = { id: number; method: string; params?: [{ to?: string; data?: string; address?: string } | string] }
+/** `READS` with `answers` over it, as a test's `eth_call` override. */
+const reads = (answers: Record<string, string>) => (c: { to: string; data: string }) =>
+	({ ...READS, ...answers })[`${c.to.toLowerCase()}:${c.data.slice(0, 10)}`]
+function answer({ id, method, params }: Call, path: string) {
 	seen.push(method)
-	const call = params?.[0]
+	const first = params?.[0]
+	const call = typeof first === "object" ? first : undefined
+	if (method === "eth_getLogs") logsFrom.push(String(call?.address).toLowerCase())
 	const answers: Record<string, unknown> = {
 		eth_chainId: "0x7a69",
 		eth_blockNumber: "0x10",
-		eth_getLogs: [],
-		eth_call: call?.to && call.data ? READS[`${call.to.toLowerCase()}:${call.data.slice(0, 10)}`] : undefined,
+		eth_getBlockByNumber: { number: "0x10", hash: word(0x10), parentHash: word(0xf), timestamp: "0x1", transactions: [] },
+		eth_getCode: typeof first === "string" && POOL_CONTRACTS.includes(first.toLowerCase() as never) ? "0x" : undefined,
+		eth_getLogs: call?.address?.toLowerCase() === POOL.poolVault ? [INITIALIZED] : [],
+		eth_call: call?.to && call.data ? reads({})(call as { to: string; data: string }) : undefined,
 		[NODE_INFO]: nodeInfo({ ...OWN.network, l1ChainId: 31337 }),
 	}
-	const over = overrides[method]
+	const over = (path === "/send" && method in sendOverrides ? sendOverrides : overrides)[method]
 	const result = typeof over === "function" ? over(call) : (over ?? answers[method])
 	return result === undefined ? { jsonrpc: "2.0", id, error: { code: -32601, message: "no" } } : { jsonrpc: "2.0", id, result }
+}
+/** `o` over the stub's answers, on every path or on the send endpoint's alone, until the test ends. */
+function override(o: Record<string, unknown>, on: "all" | "send" = "all"): void {
+	Object.assign(on === "send" ? sendOverrides : overrides, o)
+	onTestFinished(() => {
+		for (const k of Object.keys(overrides)) delete overrides[k]
+		for (const k of Object.keys(sendOverrides)) delete sendOverrides[k]
+	})
 }
 beforeAll(async () => {
 	server = createServer((req, res) => {
@@ -71,11 +113,13 @@ beforeAll(async () => {
 			// The Aztec node client sends a batch of one; viem sends single calls.
 			const call = JSON.parse(body) as Call | Call[]
 			res.setHeader("content-type", "application/json")
-			res.end(JSON.stringify(Array.isArray(call) ? call.map(answer) : answer(call)))
+			const path = req.url ?? "/"
+			res.end(JSON.stringify(Array.isArray(call) ? call.map((c) => answer(c, path)) : answer(call, path)))
 		})
 	})
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
 	rpc = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+	TREE_CLASS = await treeTokenClassId()
 })
 afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())))
 
@@ -98,7 +142,24 @@ function run(cli: URL, args: string[], home: string, keys: Record<string, string
 
 /** The ASP key and window these tests add to testnet-own.json, which names neither. */
 const ASP = { aspSigner: addr(0xa5a5), aspWindowSec: 900 }
-const POOL = { poolVault: addr(11), entrypoint: addr(12), aspRegistry: addr(13), keystore: addr(14), asset: addr(15) }
+
+/** The own file on the stub's chain without its bridge, as a deployable one: the ASP pair and this tree's class. */
+function deployFile(home: string, name: string, expected: Record<string, unknown> = {}, endpoints: object = {}): string {
+	const { bridge: _committed, ...target } = OWN
+	const { lifetimeCap: _cap, ...unset } = OWN.expected
+	const network = { ...N, l1ChainId: 31337, l1Rpc: rpc, l1SendRpc: undefined, aztecNode: rpc, ...endpoints }
+	const file = join(home, name)
+	writeFileSync(
+		file,
+		JSON.stringify({
+			...target,
+			network,
+			expected: { ...unset, ...ASP, tokenClassId: TREE_CLASS, ...expected },
+			pool: { ...OWN.pool, ...POOL },
+		}),
+	)
+	return file
+}
 
 const BRIDGE = {
 	factory: FACTORY,
@@ -114,7 +175,7 @@ const BRIDGE = {
 
 /** A stack manifest under `home` whose generation's factory is `FACTORY`, as `--rehearse` reads it. */
 function stackManifest(home: string): string {
-	const pool = { ...POOL, deployBlock: "1", aspApiUrl: loopback(OWN.network.aspPort) }
+	const pool = { ...POOL, aspApiUrl: loopback(OWN.network.aspPort) }
 	const path = join(home, "stack.json")
 	writeFileSync(path, JSON.stringify({ version: 1, chainId: 31337, l1Rpc: rpc, aztecNode: rpc, pool, bridge: BRIDGE }))
 	return path
@@ -154,6 +215,27 @@ describe("deploy's registry inputs", () => {
 		).toEqual([2, true])
 		expect(seen).toEqual([])
 	}, 60_000)
+
+	it("refuses a file that keeps an older generation's token class before any chain read, and lets this tree's class through", async () => {
+		const home = scratchHome()
+		// Made as a new generation's file is: an earlier one's (g7's), its bridge dropped, its token class left as it was.
+		const g7 = committed("testnet-own-g7.json")
+		const { bridge: _committed, ...target } = g7
+		const { lifetimeCap: _cap, ...kept } = g7.expected
+		const network = { ...g7.network, l1ChainId: 31337, l1Rpc: rpc, l1SendRpc: undefined, aztecNode: rpc }
+		const pool = { ...g7.pool, ...POOL }
+		const [older, tree] = [join(home, "older-class.json"), join(home, "tree-class.json")]
+		writeFileSync(older, JSON.stringify({ ...target, network, pool, expected: { ...kept, ...ASP } }))
+		writeFileSync(tree, JSON.stringify({ ...target, network, pool, expected: { ...kept, ...ASP, tokenClassId: TREE_CLASS } }))
+		expect(BigInt(kept.tokenClassId)).not.toBe(BigInt(TREE_CLASS))
+		seen.length = 0
+		const r = await run(DEPLOY, [older, "--rehearse", stackManifest(home)], home)
+		const refusal = `refused: class: expected.tokenClassId ${kept.tokenClassId} is not this tree's LabelledToken class ${TREE_CLASS}, the class deploy creates`
+		expect([r.code, r.out.includes(refusal)], r.out).toEqual([2, true])
+		expect(seen).toEqual([])
+		const through = await run(DEPLOY, [tree, "--rehearse", stackManifest(home)], home)
+		expect([through.out.includes("refused: class"), seen.includes("eth_chainId")], through.out).toEqual([false, true])
+	}, 60_000)
 })
 
 describe("deploy's enclave registry", () => {
@@ -161,13 +243,9 @@ describe("deploy's enclave registry", () => {
 		"refuses a rehearsal whose stack generation binds a registry holding no key, before reading one",
 		async () => {
 			const home = scratchHome()
-			const network = { ...OWN.network, l1ChainId: 31337, l1Rpc: rpc, l1SendRpc: undefined, aztecNode: rpc }
-			const { bridge: _committed, ...target } = OWN
-			const { lifetimeCap: _cap, ...unset } = OWN.expected
-			const expected = { ...unset, ...ASP }
-			const file = join(home, "stack-deploy.json")
-			writeFileSync(file, JSON.stringify({ ...target, network, expected, pool: { ...OWN.pool, ...POOL } }))
+			const file = deployFile(home, "stack-deploy.json")
 			seen.length = 0
+			logsFrom.length = 0
 			const r = await run(DEPLOY, [file, "--rehearse", stackManifest(home)], home)
 			expect(
 				[
@@ -177,7 +255,48 @@ describe("deploy's enclave registry", () => {
 				],
 				r.out,
 			).toEqual([2, true, false])
-			expect([seen.includes("eth_getLogs"), seen.filter((m) => m.startsWith("eth_send"))]).toEqual([true, []])
+			expect([logsFrom.includes(REGISTRY), seen.filter((m) => m.startsWith("eth_send"))]).toEqual([true, []])
+		},
+		60_000,
+	)
+})
+
+describe("deploy's pool and rollup, which verify-deployment holds it to", () => {
+	it.skipIf(buildMismatch() !== undefined)(
+		"refuses a pool whose entrypoint routes to another vault, before any key is read",
+		async () => {
+			const home = scratchHome()
+			const file = deployFile(home, "other-vault.json")
+			override({ eth_call: reads({ [read(POOL.entrypoint, "poolVault()")]: asWord(addr(99)) }) })
+			const r = await run(DEPLOY, [file, "--rehearse", stackManifest(home)], home)
+			const refusal = `refused: pool: entrypoint.poolVault: ${addr(99)}, the file names ${POOL.poolVault}`
+			expect([r.code, r.out.includes(refusal), r.out.includes("(after the key read)")], r.out).toEqual([2, true, false])
+		},
+		60_000,
+	)
+
+	it.skipIf(buildMismatch() !== undefined)(
+		"refuses a send endpoint whose registry names another rollup than the read endpoint's, before any key is read",
+		async () => {
+			const home = scratchHome()
+			const file = deployFile(home, "send-rollup.json", {}, { l1SendRpc: `${rpc}/send` })
+			override({ eth_call: reads({ [read(N.l1Registry, "getCanonicalRollup()")]: asWord(addr(53)) }) }, "send")
+			const r = await run(DEPLOY, [file, "--rehearse", stackManifest(home)], home)
+			const refusal = `refused: rollup: registry.getCanonicalRollup: ${addr(53)}, expected ${N.rollup}`
+			expect([r.code, r.out.includes(refusal), r.out.includes("(after the key read)")], r.out).toEqual([2, true, false])
+		},
+		60_000,
+	)
+
+	it.skipIf(buildMismatch() !== undefined)(
+		"refuses a registry whose canonical rollup is not the file's, before any key is read",
+		async () => {
+			const home = scratchHome()
+			const file = deployFile(home, "other-rollup.json")
+			override({ eth_call: reads({ [read(N.l1Registry, "getCanonicalRollup()")]: asWord(addr(53)) }) })
+			const r = await run(DEPLOY, [file, "--rehearse", stackManifest(home)], home)
+			const refusal = `refused: rollup: registry.getCanonicalRollup: ${addr(53)}, expected ${N.rollup}`
+			expect([r.code, r.out.includes(refusal), r.out.includes("(after the key read)")], r.out).toEqual([2, true, false])
 		},
 		60_000,
 	)
@@ -191,21 +310,16 @@ describe("deploy's node", () => {
 			// Anvil's first well-known key: a local-stack rehearsal's L1 deployer key must be one of anvil's.
 			const l1Key = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
 			const l2Secret = generateKey("l2")
-			const network = { ...OWN.network, l1ChainId: 31337, l1Rpc: rpc, l1SendRpc: undefined, aztecNode: rpc }
-			const { bridge: _committed, ...target } = OWN
-			const { lifetimeCap: _cap, ...unset } = OWN.expected
-			const expected = { ...unset, ...ASP, l1Deployer: privateKeyToAccount(l1Key).address, l2Deployer: await l2AddressOf(l2Secret) }
-			const file = join(home, "moved-node.json")
-			writeFileSync(file, JSON.stringify({ ...target, network, expected, pool: { ...OWN.pool, ...POOL } }))
-			const info = nodeInfo({ ...OWN.network, l1ChainId: 31337 })
+			const file = deployFile(home, "moved-node.json", {
+				l1Deployer: privateKeyToAccount(l1Key).address,
+				l2Deployer: await l2AddressOf(l2Secret),
+			})
+			const info = nodeInfo({ ...N, l1ChainId: 31337 })
 			const moved = { ...info, l1ContractAddresses: { ...info.l1ContractAddresses, rollupAddress: addr(53) } }
-			Object.assign(overrides, {
-				eth_getLogs: [TEE_ADDED],
+			override({
+				eth_getLogs: (c: { address?: string }) => (c.address?.toLowerCase() === POOL.poolVault ? [INITIALIZED] : [TEE_ADDED]),
 				// The node guard's read answers the file's rollup; every later read another.
 				[NODE_INFO]: () => (seen.filter((m) => m === NODE_INFO).length > 1 ? moved : info),
-			})
-			onTestFinished(() => {
-				for (const k of Object.keys(overrides)) delete overrides[k]
 			})
 			seen.length = 0
 			const r = await run(DEPLOY, [file, "--rehearse", stackManifest(home)], home, {
@@ -232,7 +346,7 @@ describe("verify-deployment's factory check", () => {
 			const pin = { teeRegistry: tee.registry, pcr0Hash: word(43), teeL2Recipient: word(44) }
 			const network = { ...OWN.network, l1ChainId: 31337, l1Rpc: rpc, l1SendRpc: undefined, aztecNode: rpc }
 			const expected = { ...OWN.expected, teeL2Recipient: pin.teeL2Recipient }
-			const pool = { ...POOL, deployBlock: "1", aspApiUrl: loopback(OWN.network.aspPort) }
+			const pool = { ...POOL, aspApiUrl: loopback(OWN.network.aspPort) }
 			const bridge = { ...BRIDGE, factoryTx: word(23), ...pin }
 			const file = join(home, "pinned.json")
 			writeFileSync(file, JSON.stringify({ ...OWN, network, expected, pool, bridge, tee }))
@@ -245,27 +359,10 @@ describe("verify-deployment's factory check", () => {
 				addr(45),
 				expected.guardian,
 			])
-			const poolReads: Record<string, string> = {
-				[`${POOL.entrypoint}:${toFunctionSelector("poolVault()")}`]: asWord(POOL.poolVault),
-				[`${POOL.poolVault}:${toFunctionSelector("aspRegistry()")}`]: asWord(POOL.aspRegistry),
-				[`${POOL.poolVault}:${toFunctionSelector("keystore()")}`]: asWord(POOL.keystore),
-				[`${POOL.entrypoint}:${toFunctionSelector("assets(address)")}`]: encodeAbiParameters(
-					parseAbiParameters("bool, uint256, uint256, uint256"),
-					[true, 1n, 0n, maxUint256],
-				),
-			}
 			const created = { blockNumber: "0x2", from: expected.l1Deployer, to: null }
-			Object.assign(overrides, {
-				eth_call: (c: { to: string; data: string }) => poolReads[`${c.to.toLowerCase()}:${c.data.slice(0, 10)}`],
-				eth_getCode: "0x",
-				eth_getLogs: [
-					{ address: POOL.poolVault, topics: [toEventSelector("Initialized(uint64)")], data: word(1), blockNumber: "0x1" },
-				],
+			override({
 				eth_getTransactionByHash: { ...created, hash: bridge.factoryTx, input: concat([code, args]) },
 				eth_getTransactionReceipt: { ...created, transactionHash: bridge.factoryTx, contractAddress: FACTORY, logs: [] },
-			})
-			onTestFinished(() => {
-				for (const k of Object.keys(overrides)) delete overrides[k]
 			})
 			const r = await run(VERIFY, [file, "--rehearse", stackManifest(home)], home)
 			const refusal = new RegExp(`^failed: factory tee registry: ${addr(45)}, the file names ${tee.registry}$`, "im")

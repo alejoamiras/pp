@@ -28,6 +28,8 @@ export interface Failure {
 	l1TxHash?: Hash
 	/** The stop came while following a bridge already sent: it offers no send, and its code names only the cause. */
 	afterSend?: true
+	/** The stop's attempt, which may be out, by amount and Aztec account: Check again looks there; Send again, if offered, repeats it. */
+	intent?: { amount: bigint; recipient: AztecAddress }
 }
 
 /** A passed preflight: valid for this recipient and Aztec epoch, from `at` on the injected timer. */
@@ -94,7 +96,8 @@ export const provesBridge = (p: BatchPick): p is BridgedPick => (p.state === "br
 
 /**
  * A pick's amount wherever the screen shows it: once it proves its bridge, its record's, which its claim
- * mints; otherwise the amount it was picked for, which a resend binds.
+ * mints; otherwise the amount it was picked for, which Send the rest binds (an unconfirmed pick's Send
+ * again repeats its record, whose amount its row shows beside it).
  */
 export const pickAmount = (p: BatchPick): bigint => (provesBridge(p) ? p.record.amount : p.amount)
 
@@ -115,7 +118,7 @@ export function readyChunk(picks: readonly BatchPick[], max: number, free: (p: B
 	return ready.filter((p) => p.record.recipient === to).slice(0, max)
 }
 
-/** What was learned of one pick. A new `state` drops every field the old one carried. */
+/** What was learned of one pick. A patch with a `state` is the pick's whole new place; one without changes only what it names. */
 export type PickPatch = { readonly note: bigint } & Partial<Omit<BatchPick, "note" | "amount">>
 
 /** One bridge of several notes, kept while the screen is open, so every pick shows whatever its sends did. */
@@ -139,6 +142,8 @@ export interface BatchRun {
 export interface BridgeMachine {
 	step: UiStep
 	phase: Phase
+	/** In `preflight`, the recipient check has answered and the proving files are loading. */
+	warming: boolean
 	binding: PreflightBinding | null
 	attempt: Attempt | null
 	record: BridgeRecordView | null
@@ -159,6 +164,8 @@ export interface BridgeMachine {
 
 export type BridgeEvent =
 	| { type: "preflight" }
+	/** The preflight's recipient check answered; the proving files load before it is done. */
+	| { type: "warming" }
 	| { type: "preflighted"; binding: PreflightBinding }
 	| { type: "invalidate" }
 	| { type: "refused"; code: UiCode; drift?: Drift }
@@ -183,13 +190,15 @@ export type BridgeEvent =
 	| { type: "read-back"; recipient: AztecAddress; picks: readonly BridgedPick[] }
 	| { type: "batch-proved" }
 	| { type: "batch-settled"; picks: readonly PickPatch[] }
-	| { type: "picks"; picks: readonly PickPatch[]; notice?: Notice }
+	/** `pressed`: a Send the rest press placed these and sent nothing; its refusal is the reducer's (`pressedPicks`). */
+	| { type: "picks"; picks: readonly PickPatch[]; notice?: Notice; pressed?: true }
 
 export const MAX_NOTICES = 12
 
 export const initialBridge: BridgeMachine = {
 	step: "preparing",
 	phase: "idle",
+	warming: false,
 	binding: null,
 	attempt: null,
 	record: null,
@@ -205,6 +214,8 @@ const OFFERS: Partial<Record<UiCode, Offer>> = {
 	UNCERTAIN: "send-again",
 	IN_FLIGHT: "none",
 	CONSUMED_ELSEWHERE: "none",
+	// Only a new reading places the note: Check again, never a send.
+	NOTE_UNREAD: "check",
 	UNKNOWN: "none",
 	MINED_UNREAD: "none",
 	NOT_GRANTED: "none",
@@ -335,7 +346,7 @@ function patched(b: BatchRun, patches: readonly PickPatch[]): BatchRun {
 	const picks = b.picks.map((p): BatchPick => {
 		const u = by.get(p.note)
 		if (!u || p.state === "claimed") return p
-		return u.state !== undefined && u.state !== p.state ? { amount: p.amount, ...u, state: u.state } : { ...p, ...u }
+		return u.state !== undefined ? { amount: p.amount, ...u, state: u.state } : { ...p, ...u }
 	})
 	return { ...b, picks }
 }
@@ -374,6 +385,20 @@ function patchPicks(s: BridgeMachine, b: BatchRun, patches: readonly PickPatch[]
 	return gone ? cleared(s, batch) : { ...s, batch }
 }
 
+/**
+ * A Send the rest press that placed held picks and sent nothing: only picks the screen still shows open move, none
+ * beside a run, and the refusal names the first that does. The batch reads as a run stopped before its proofs, whose
+ * start clears the stop before it, save one saying a transaction went through that a pick still holds (`settleBatch`).
+ */
+function pressedPicks(s: BridgeMachine, b: BatchRun, patches: readonly PickPatch[]): BridgeMachine {
+	const open = patches.filter((u) => b.picks.some((p) => p.note === u.note && p.state === "open"))
+	const code = open[0]?.code
+	if (b.running || code === undefined) return s
+	const batch = patched({ ...b, proved: 0, of: open.length }, open)
+	const kept = s.failure?.code === "MINED_UNREAD" && stands(batch.picks, s.failure)
+	return notice(kept ? { ...s, batch } : cleared(s, batch), { kind: "refused", code })
+}
+
 const settleBatch = (s: BridgeMachine, patches: readonly PickPatch[]): BridgeMachine => {
 	if (!s.batch?.running) return s
 	const batch = { ...patched(s.batch, patches), running: false }
@@ -384,7 +409,8 @@ const settleBatch = (s: BridgeMachine, patches: readonly PickPatch[]): BridgeMac
 type Handlers = { [K in BridgeEvent["type"]]: (s: BridgeMachine, e: Extract<BridgeEvent, { type: K }>) => BridgeMachine }
 
 const HANDLERS: Handlers = {
-	preflight: (s) => (canPreflight(s) ? { ...s, step: "preparing", phase: "preflight", binding: null, failure: null } : s),
+	preflight: (s) => (canPreflight(s) ? { ...s, step: "preparing", phase: "preflight", warming: false, binding: null, failure: null } : s),
+	warming: (s) => (at(s, "preparing", "preflight") ? { ...s, warming: true } : s),
 	preflighted: (s, e) =>
 		at(s, "preparing", "preflight") ? { ...s, phase: s.attempt || s.batch?.running ? "starting" : "ready", binding: e.binding } : s,
 	invalidate: (s) =>
@@ -430,6 +456,7 @@ const HANDLERS: Handlers = {
 	"batch-settled": (s, e) => settleBatch(s, e.picks),
 	picks: (s, e) => {
 		if (!s.batch) return s
+		if (e.pressed) return pressedPicks(s, s.batch, e.picks)
 		const next = patchPicks(s, s.batch, e.picks)
 		return e.notice ? notice(next, e.notice) : next
 	},
@@ -437,7 +464,8 @@ const HANDLERS: Handlers = {
 
 export function bridgeReducer(s: BridgeMachine, e: BridgeEvent): BridgeMachine {
 	const handle = HANDLERS[e.type] as (s: BridgeMachine, e: BridgeEvent) => BridgeMachine
-	return handle(s, e)
+	const next = handle(s, e)
+	return next.warming && next.phase !== "preflight" ? { ...next, warming: false } : next
 }
 
 type ListedBridge = Pick<BridgeRecordView, "id" | "receipt">
