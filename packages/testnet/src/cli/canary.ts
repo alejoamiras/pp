@@ -91,8 +91,16 @@ async function canary(file: string, mode: Mode, a: Extract<CanaryArgs, { kind: "
 	const botUrl = loopback(d.network.botPort)
 	const { link, aspTrust } = await r.step("botRecord", () => screenable(g, co, botUrl, logLine, a.untilMs))
 	refuseShortBridge(a.untilMs)
-	const { post, keys } = await attachKeyless({ ...g, postHash: a.post }, () =>
-		readKeys(RUN_KEYS.canary, mode, { env: process.env }, l1AddressOf),
+	const spendIo = liveSpendIo({
+		node: g.node,
+		l1: g.l1,
+		aztecNode: d.network.aztecNode,
+		registry: d.bridge.registry.toLowerCase() as Hex,
+		aspRegistry: d.pool.aspRegistry,
+		botUrl,
+	})
+	const { post, keys } = await r.step("attach", () =>
+		attachKeyless({ ...g, spendIo, postHash: a.post }, () => readKeys(RUN_KEYS.canary, mode, { env: process.env }, l1AddressOf)),
 	)
 	const ownerKey = keys.CANARY_OWNER_KEY as Hex
 	const owner = l1AddressOf(ownerKey)
@@ -107,14 +115,6 @@ async function canary(file: string, mode: Mode, a: Extract<CanaryArgs, { kind: "
 	)
 	if (isAddressEqual(sender.account.address, owner)) throw new GuardError("account", "the canary sender is the owner")
 	const base = exitContext(g, mode, co, sender, r, s, a.untilMs)
-	const spendIo = liveSpendIo({
-		node: base.node,
-		l1: g.l1,
-		aztecNode: d.network.aztecNode,
-		registry: d.bridge.registry.toLowerCase() as Hex,
-		aspRegistry: d.pool.aspRegistry,
-		botUrl,
-	})
 	const c: CanaryContext = { ...base, ownerKey, minSequence: a.minSequence, post, spendIo, link, aspTrust, botUrl }
 	await runCanary(c)
 }

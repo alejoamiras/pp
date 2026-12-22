@@ -46,8 +46,8 @@ const FINALITY_POLL_MS = 12_000
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-/** What step 1 reads before any key: the factory's entries and the bot's first post, `--post`. */
-type Keyless = Pick<CanaryContext, "d" | "l1" | "node"> & { postHash: Hex }
+/** What step 1 reads before any key: the factory's entries, the bot's first post (`--post`) and the public lists. */
+type Keyless = Pick<CanaryContext, "d" | "l1" | "node" | "spendIo"> & { postHash: Hex }
 
 /** The bot's first post, which must be checkpointed and successful, as the block that holds it. */
 export async function resolvePost(c: Pick<Keyless, "node" | "postHash">): Promise<BlockRef> {
@@ -94,7 +94,7 @@ async function approvedNote(c: CanaryContext, s: BridgeSession) {
  * Step 1's list watch at the tip's record: a leaf in both lists is reported; more births than shields and
  * request payments fails, and so does a history of either the node did not serve whole.
  */
-async function watch(c: CanaryContext): Promise<void> {
+async function watch(c: Keyless): Promise<void> {
 	const tip = await c.spendIo.tip()
 	if (!tip) throw new CanaryError("FAILED", "RPC_EVIDENCE_MISSING", "the node serves no tip")
 	const record = await c.spendIo.record(tip.hash)
@@ -109,19 +109,19 @@ async function watch(c: CanaryContext): Promise<void> {
 }
 
 /**
- * Step 1's refusals that need no key: entries must be open and the bot's post checkpointed. `readKeys` runs only once
- * both pass, so a run either one refuses has read no key.
+ * Step 1's checks that need no key: entries open, the bot's post checkpointed, and the list watch. `readKeys` runs
+ * only once all pass, so a run one of them stops has read no key.
  */
 export async function attachKeyless<K>(c: Keyless, readKeys: () => K): Promise<{ post: BlockRef; keys: K }> {
 	const paused = await c.l1.readContract({ address: c.d.bridge.factory, abi: PORTAL_FACTORY_ABI, functionName: "entriesPaused" })
 	if (paused) throw new CanaryError("FAILED", "ENTRIES_PAUSED", "entries are paused: `open` runs before the canary")
 	const post = await resolvePost(c)
+	await watch(c)
 	return { post, keys: readKeys() }
 }
 
-/** The rest of step 1, after {@link attachKeyless}: the list watch, the owner's session and its approved note. */
+/** The rest of step 1, after {@link attachKeyless}: the owner's session and its approved note. */
 async function attach(c: CanaryContext) {
-	await watch(c)
 	const session = await openSession(c)
 	const note = await approvedNote(c, session)
 	report("attached", { postBlock: c.post.block, label: note.label, sequenceAtLeast: c.minSequence })

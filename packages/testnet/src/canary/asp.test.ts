@@ -2,6 +2,7 @@ import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { ASP_RECORD_MARGIN_SEC, aspTrustOf as sharedAspTrustOf } from "@pp/bridge-core/asp-record"
 import type { AspRecordTrust, SignedAspLists, ValidityLink } from "@pp/bridge-core/validity-request"
 import { describe, expect, it, vi } from "vitest"
+import { outcomeOf } from "../report"
 import { fittingRecord, latestAspRecord, recordFit, screenedTrustOf } from "./asp"
 
 const BOT = "http://127.0.0.1:9"
@@ -51,7 +52,18 @@ describe("the ASP trust", () => {
 		})
 	})
 
-	it("fails BOT_RECORD on a preimage whose key or window is missing, zero or out of bounds, or a hub naming no registry", () => {
+	// The outcome these had before the shared trust: a refusal before any key, as the bot guard, exit 2.
+	const REFUSED_BOT = { exitClass: "REFUSED", exitCode: 2, errorClass: "bot" }
+	const refusal = (f: () => unknown): Error => {
+		try {
+			f()
+		} catch (e) {
+			return e as Error
+		}
+		throw new Error("expected a refusal")
+	}
+
+	it("refuses as the bot guard a preimage whose key or window is missing, zero or out of bounds, or a hub naming no registry", () => {
 		const bad: [string, ValidityLink][] = [
 			["missing", link([Fr.ZERO, Fr.ZERO, Fr.ZERO])],
 			["zero key", link(asp(Fr.ZERO, new Fr(900n)))],
@@ -59,19 +71,23 @@ describe("the ASP trust", () => {
 			["window past u32", link(asp(new Fr(0xa5n), new Fr(1n << 32n)))],
 			["zero registry", link(asp(new Fr(0xa5n), new Fr(900n)), Fr.ZERO)],
 		]
-		for (const [name, l] of bad)
-			expect(() => screenedTrustOf(l), name).toThrow(
-				expect.objectContaining({
-					errorClass: "BOT_RECORD",
-					message: "BOT_RECORD: the ASP registry's preimage holds no usable key and window (MANIFEST_INCOMPLETE)",
-				}),
-			)
+		for (const [name, l] of bad) {
+			const e = refusal(() => screenedTrustOf(l))
+			expect([e.message, outcomeOf(e)], name).toEqual([
+				"bot: the link's preimages hold no usable ASP key, window or registry (MANIFEST_INCOMPLETE)",
+				REFUSED_BOT,
+			])
+		}
 	})
 
-	it("fails BOT_RECORD, naming the window, when the window leaves nothing of the margin", () => {
-		expect(() => screenedTrustOf(link(asp(new Fr(0xa5n), new Fr(ASP_RECORD_MARGIN_SEC))))).toThrow(
-			/^BOT_RECORD: the ASP registry's window of 300 s leaves nothing of the 300 s margin a request keeps for its transaction$/,
-		)
+	it("refuses as the bot guard, naming the window, a window that leaves nothing of the margin", () => {
+		for (const w of [ASP_RECORD_MARGIN_SEC - 1n, ASP_RECORD_MARGIN_SEC]) {
+			const e = refusal(() => screenedTrustOf(link(asp(new Fr(0xa5n), new Fr(w)))))
+			expect([e.message, outcomeOf(e)]).toEqual([
+				`bot: the ASP registry's window of ${w} s leaves nothing of the 300 s margin a request keeps for its transaction`,
+				REFUSED_BOT,
+			])
+		}
 		expect(screenedTrustOf(link(asp(new Fr(0xa5n), new Fr(ASP_RECORD_MARGIN_SEC + 1n)))).windowSec).toBe(301n)
 	})
 })

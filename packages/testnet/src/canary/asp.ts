@@ -26,8 +26,8 @@ export async function latestAspRecord(botUrl: string, f: typeof fetch = fetch): 
 /**
  * The trust a screened request is checked under, as the page and the wallet derive it from `link`: the ASP key and
  * window the registry's preimage commits to, the registry the hub's preimage names, and the wallet's margin.
- * @throws CanaryError `BOT_RECORD` when the preimages hold no usable key, window or registry, or the window leaves
- *   nothing of the margin
+ * @throws GuardError `bot` when the preimages hold no usable key, window or registry, or the window leaves nothing of
+ *   the margin: a refusal before any key, as a record signed by another key is
  */
 export function screenedTrustOf(link: Pick<ValidityLink, "core" | "proof">): AspRecordTrust {
 	let t: AspRecordTrust
@@ -35,12 +35,11 @@ export function screenedTrustOf(link: Pick<ValidityLink, "core" | "proof">): Asp
 		t = aspTrustOf(link)
 	} catch (e) {
 		if (!(e instanceof ValidityRequestError)) throw e
-		throw new CanaryError("FAILED", "BOT_RECORD", `the ASP registry's preimage holds no usable key and window (${e.code})`)
+		throw new GuardError("bot", `the link's preimages hold no usable ASP key, window or registry (${e.code})`)
 	}
 	if (t.marginSec >= t.windowSec)
-		throw new CanaryError(
-			"FAILED",
-			"BOT_RECORD",
+		throw new GuardError(
+			"bot",
 			`the ASP registry's window of ${t.windowSec} s leaves nothing of the ${t.marginSec} s margin a request keeps for its transaction`,
 		)
 	return t

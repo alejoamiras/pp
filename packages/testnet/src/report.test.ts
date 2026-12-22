@@ -8,6 +8,15 @@ import { CanaryError, CanaryReport, outcomeOf, reportText } from "./report"
 import { scratchHome } from "./test-support"
 
 describe("the canary's report", () => {
+	it("adds a step's second timing to its first, so a step split around the key read is timed whole", async () => {
+		const r = new CanaryReport(scratchHome(), { command: "canary", target: "t", l1ChainId: 1 })
+		const slow = (ms: number) => async () => void (await new Promise((res) => setTimeout(res, ms)))
+		await r.step("attach", slow(30))
+		await r.step("attach", slow(30))
+		const steps = JSON.parse(readFileSync(r.flush(), "utf8")).steps
+		expect(steps.attach).toBeGreaterThanOrEqual(55)
+	})
+
 	it("keeps only allowlisted fields, entry fields and timing names, and scrubs every loaded value", () => {
 		const secret = `0x${"5e".repeat(32)}`
 		remember([secret])
