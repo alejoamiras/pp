@@ -21,7 +21,7 @@
  */
 import { existsSync, readFileSync, statSync } from "node:fs"
 import { createServer, type IncomingMessage } from "node:http"
-import { extname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path"
+import { extname, isAbsolute, join, normalize, relative, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { createArtifacts, type PinnedCircuit } from "@pp/pool-client/circuits"
 import { claimRows, releaseRows } from "@pp/run-isolation/ports"
@@ -139,10 +139,6 @@ function distFile(outDir: string, pathname: string): string | null {
 	}
 }
 
-/** Vite's names under `assets/`, `<name>-<8-character hash>.<ext>`: changed bytes get a new name, so a browser may keep one. */
-const HASHED_ASSET = /^assets\/[^/]+-[\w-]{8}\.[a-z0-9]+$/
-const IMMUTABLE = { "Cache-Control": "public, max-age=31536000, immutable" } as const
-
 const fileReply = (path: string): Reply => ({
 	status: 200,
 	type: TYPES[extname(path)] ?? "application/octet-stream",
@@ -207,8 +203,7 @@ async function reply(req: IncomingMessage, { outDir, circuits, pinned, testnet }
 	const pin = pinned.get(pathname.slice(1))
 	if (pin) return pinnedReply(pathname.slice(1), pin, circuits)
 	const file = distFile(outDir, pathname)
-	if (file)
-		return HASHED_ASSET.test(relative(outDir, file).split(sep).join("/")) ? { ...fileReply(file), headers: IMMUTABLE } : fileReply(file)
+	if (file) return fileReply(file)
 	if ((req.headers.accept ?? "").includes("text/html")) return fileReply(join(outDir, "index.html"))
 	return text(404, "not found")
 }

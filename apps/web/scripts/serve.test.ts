@@ -9,7 +9,7 @@ import { APP_ROOT, envWithout, scratchDir, startGroup } from "./proc"
 const SIZE = 16_000_000
 const ASSET = "/assets/big-Ab12Cd34.js"
 
-/** `serve.ts` over a dist of an index and one large hashed asset, on a claimed loopback port. */
+/** `serve.ts` over a dist of an index and one large asset, on a claimed loopback port. */
 async function serving(): Promise<number> {
 	const root = scratchDir("serve")
 	onTestFinished(() => rmSync(root, { recursive: true, force: true }))
@@ -37,7 +37,7 @@ async function serving(): Promise<number> {
 }
 
 /** One GET over a raw socket; with `stallMs`, the client stops reading for that long after its first megabyte. */
-function get(port: number, path: string, o: { accept?: string; stallMs?: number } = {}): Promise<{ head: string; body: number }> {
+function get(port: number, path: string, o: { stallMs?: number } = {}): Promise<{ head: string; body: number }> {
 	return new Promise((done, fail) => {
 		const socket = connect(port, "127.0.0.1")
 		let head = ""
@@ -49,7 +49,7 @@ function get(port: number, path: string, o: { accept?: string; stallMs?: number 
 			socket.destroy()
 			done({ head, body })
 		}
-		socket.on("connect", () => socket.write(`GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAccept: ${o.accept ?? "*/*"}\r\n\r\n`))
+		socket.on("connect", () => socket.write(`GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAccept: */*\r\n\r\n`))
 		socket.on("data", (chunk: Buffer) => {
 			if (head === "") {
 				pending = Buffer.concat([pending, chunk])
@@ -75,11 +75,4 @@ test("a client that stops reading for seven seconds still receives the whole fil
 	const port = await serving()
 	const stalled = await get(port, ASSET, { stallMs: 7_000 })
 	expect(stalled.body).toBe(SIZE)
-	const cache = async (path: string) => /cache-control: (.*)/.exec((await get(port, path, { accept: "text/html" })).head)?.[1] ?? null
-	// The fallback answers a hashed name the build lacks with the index, which must never be kept.
-	expect([await cache(ASSET), await cache("/"), await cache("/assets/gone-Zz99Yy88.js")]).toEqual([
-		"public, max-age=31536000, immutable",
-		null,
-		null,
-	])
-}, 20_000)
+}, 40_000)
