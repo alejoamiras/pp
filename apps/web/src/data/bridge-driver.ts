@@ -1258,21 +1258,27 @@ async function runBatch(
 	}
 }
 
-/** Why the open picks of `batch` must not go again, or `null`. */
+/** Why the open picks of `batch` must not go again at all, or `null`. */
 function restRefusal(st: State, batch: BatchRun, open: readonly BatchPick[]): UiCode | null {
 	// A claim chunk's answer would otherwise land as the screen's failure in the middle of the run.
 	if (batchRunning(st) || st.chunk.running) return "IN_FLIGHT"
 	const refused = st.deps.claimRefusal() ?? contextRefusal(batch.recipient, st.deps.context(), st.deps.deployment.chainId)
 	if (refused !== null) return refused
-	for (const { note } of open) {
-		const closed = st.closed.get(note)
-		if (closed !== undefined) return closed
-		const held = holdOf(st, note)
-		if (held !== null) return held
-		if (st.active.has(note)) return "IN_FLIGHT"
-		if (st.unsettled.has(note)) return "UNCERTAIN"
-	}
-	return null
+	// Another run's hold ends with that run, which places its note.
+	return open.some((p) => st.active.has(p.note)) ? "IN_FLIGHT" : null
+}
+
+/**
+ * An open pick whose note this session or a reading holds, placed as that hold says: closed, or unconfirmed, which
+ * offers Check again. `null` while nothing holds it.
+ */
+function heldPick(st: State, note: bigint): (PickPatch & { code: UiCode }) | null {
+	const closed = st.closed.get(note)
+	if (closed !== undefined) return { note, state: "closed", code: closed }
+	const hold = holdOf(st, note)
+	if (hold === "MINED_UNREAD") return { ...held(st, note, st.mined.get(note)), code: hold }
+	if (hold !== null) return { note, state: "unconfirmed", code: hold }
+	return st.unsettled.has(note) ? { note, state: "unconfirmed", code: "UNCERTAIN" } : null
 }
 
 async function sendRest(
@@ -1289,6 +1295,14 @@ async function sendRest(
 	const refused = drifted(st, shown) ?? refusalEvent(restRefusal(st, batch, open))
 	if (refused !== null) {
 		emit(refused)
+		return []
+	}
+	// A hold a reading found since the screen placed these picks: the press places every pick it holds, as the run's
+	// journal read places one, and sends nothing; the next press takes the others.
+	const holds = open.flatMap((p) => heldPick(st, p.note) ?? [])
+	const [first] = holds
+	if (first) {
+		emit({ type: "picks", picks: holds, notice: { kind: "refused", code: first.code } })
 		return []
 	}
 	return asBatchRun(st, signal, () => runBatch(st, open, batch.recipient, emit, signal))

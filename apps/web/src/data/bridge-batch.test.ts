@@ -814,7 +814,12 @@ describe("a bridge of several notes", () => {
 			expect(await held(p.again())).toEqual([true, false])
 			const seen: BridgeEvent[] = []
 			await later.sendRest(batch, (e) => void seen.push(e), p.signal)
-			expect(seen.at(-1)).toEqual({ type: "refused", code: "MINED_UNREAD" })
+			// Still refused, and the held pick is placed as its hold says, with its hash and Check again.
+			expect(seen.at(-1)).toEqual({
+				type: "picks",
+				picks: [{ note: B, state: "unconfirmed", code: "MINED_UNREAD", l1TxHash: H }],
+				notice: { kind: "refused", code: "MINED_UNREAD" },
+			})
 		})
 
 		test("of two overlapping Check again calls, only the later one's answer places the pick", async () => {
@@ -1722,5 +1727,129 @@ describe("a bridge of several notes", () => {
 			[B, "closed"],
 			[C, "closed"],
 		])
+	})
+})
+
+describe("Send the rest on open picks a later reading holds", () => {
+	const H = `0x${"cd".repeat(32)}` as const
+	/** An earlier record of `note`, from another tab: pending at the RPC with `hash`, else hashless and unconfirmed. */
+	const earlier = (note: bigint, amount: bigint, hash?: Hash): BridgeRecordView => ({
+		id: `earlier-${note}`,
+		nullifier: nullifierOf(note),
+		recipient: ACCOUNTS.aztec,
+		amount,
+		step: "submitted",
+		...(hash ? { l1TxHash: hash } : {}),
+	})
+	/** A pool reading over `extra` beside the journal, its holds handed to the driver, as the page's refresh does. */
+	async function reading(p: Page, extra: BridgeRecordView[]) {
+		const records = p.session.records.bind(p.session)
+		vi.spyOn(p.session, "records").mockImplementation(async () => [...(await records()), ...extra])
+		vi.spyOn(p.session, "l1TxState").mockImplementation(async (h) => (h === H ? "pending" : "unknown"))
+		const held = holdsOf(await readPool(p.session, [ACCOUNTS.aztec]))
+		p.driver.hold(held.inFlight, held.unsettled)
+	}
+	const states = (p: Page) => p.picks().map((x) => [x.note, x.state, x.code, pickActions(x)])
+
+	// Fails if Send the rest refuses on an open pick a later reading holds and leaves it open: the pick has no Check
+	// again, and every press refuses the whole batch. The press places it as its hold says, and the next sends the rest.
+	test.each([
+		["a failed journal read", "fail", H, "IN_FLIGHT", undefined],
+		["a declined send", "decline", undefined, "UNCERTAIN", "WALLET_REJECTED"],
+	] as const)(
+		"after %s, a press places the held pick with Check again, and the next sends only the others",
+		async (_how, how, hash, code, others) => {
+			const p = await page()
+			const fails = vi.spyOn(p.session, "records")
+			if (how === "fail") fails.mockRejectedValueOnce(new BridgeFailure("RPC_FAILED"))
+			else p.control.failNext("send", "REJECTED")
+			await p.bridge(200n * USDC)
+			fails.mockRestore()
+			expect(p.picks().map((x) => x.state)).toEqual(["open", "open", "open"])
+			await reading(p, [earlier(A, 100n * USDC, hash)])
+			const prove = vi.spyOn(p.session, "prove")
+			await p.driver.sendRest(p.machine().batch as BatchRun, p.dispatch, p.signal)
+			expect(states(p)).toEqual([
+				[A, "unconfirmed", code, code === "IN_FLIGHT" ? ["check"] : ["check", "retry"]],
+				[B, "open", others, ["send-rest"]],
+				[C, "open", others, ["send-rest"]],
+			])
+			expect([prove.mock.calls.length, p.machine().notices.at(-1)]).toEqual([0, { kind: "refused", code }])
+			await p.driver.sendRest(p.machine().batch as BatchRun, p.dispatch, p.signal)
+			expect(prove.mock.calls.map(([a]) => (a as Attempt).note)).toEqual([B, C])
+			expect(p.picks().map((x) => x.state)).toEqual(["unconfirmed", "bridged", "bridged"])
+		},
+	)
+
+	// Fails if a press places one held pick at a time: each would cost the user another refused press.
+	test("one press places every held pick, each with its own hold's code", async () => {
+		const p = await page()
+		p.control.failNext("send", "REJECTED")
+		await p.bridge(200n * USDC)
+		await reading(p, [earlier(A, 100n * USDC, H), earlier(B, 60n * USDC)])
+		await p.driver.sendRest(p.machine().batch as BatchRun, p.dispatch, p.signal)
+		expect(p.picks().map((x) => [x.note, x.state, x.code])).toEqual([
+			[A, "unconfirmed", "IN_FLIGHT"],
+			[B, "unconfirmed", "UNCERTAIN"],
+			[C, "open", "WALLET_REJECTED"],
+		])
+	})
+
+	// Fails if a press proves a note this session already read spent elsewhere because the batch screen still shows it
+	// open: the press places it closed, and the next takes the others.
+	test("a press places an open pick whose note this session closed, and proves nothing", async () => {
+		const p = await page()
+		p.control.failNext("send", "REJECTED")
+		await p.bridge(200n * USDC)
+		const a = (await p.session.notes()).find((n) => n.commitment === A) as PoolNoteView
+		spentElsewhere(p, A)
+		await p.driver.check({ note: a, recipient: ACCOUNTS.aztec }, p.dispatch, p.signal)
+		const prove = vi.spyOn(p.session, "prove")
+		await p.driver.sendRest(p.machine().batch as BatchRun, p.dispatch, p.signal)
+		expect([prove.mock.calls.length, p.picks()[0]?.state, p.picks()[0]?.code]).toEqual([0, "closed", "CONSUMED_ELSEWHERE"])
+	})
+
+	// Fails if a press places an open pick that another run is sending while a reading holds it: that run places it.
+	test("a press while another run sends one of its notes places nothing", async () => {
+		const p = await page()
+		p.control.failNext("send", "REJECTED")
+		await p.bridge(200n * USDC)
+		const shown = p.machine().batch as BatchRun
+		const a = (await p.session.notes()).find((n) => n.commitment === A) as PoolNoteView
+		p.control.hangNext("send")
+		const other = new AbortController()
+		void p.driver.submit({ note: a, amount: 100n * USDC, recipient: ACCOUNTS.aztec }, () => {}, other.signal)
+		await vi.waitFor(() => expect(p.driver.submitting().has(A)).toBe(true))
+		p.driver.hold(new Set([A]), new Set())
+		await p.driver.sendRest(shown, p.dispatch, p.signal)
+		expect([p.picks().map((x) => x.state), p.machine().notices.at(-1)]).toEqual([
+			["open", "open", "open"],
+			{ kind: "refused", code: "IN_FLIGHT" },
+		])
+		other.abort()
+	})
+
+	// Fails if a press while the batch's own run holds its picks places them: that hold is the run itself, which
+	// settles them.
+	test("a press while the batch's own run holds its picks places none of them", async () => {
+		const p = await page()
+		p.control.failNext("send", "REJECTED")
+		await p.bridge(200n * USDC)
+		let release = () => {}
+		const held = new Promise<void>((r) => (release = r))
+		const prove = p.session.prove.bind(p.session)
+		vi.spyOn(p.session, "prove").mockImplementation(async (a: Attempt) => {
+			await held
+			return prove(a)
+		})
+		// The screen's batch as it stood at the first press: settled, its picks open.
+		const shown = p.machine().batch as BatchRun
+		const running = p.driver.sendRest(shown, p.dispatch, p.signal)
+		await vi.waitFor(() => expect(p.machine().batch?.running).toBe(true))
+		const before = p.picks()
+		await p.driver.sendRest(shown, p.dispatch, p.signal)
+		expect([p.picks(), p.machine().notices.at(-1)]).toEqual([before, { kind: "refused", code: "IN_FLIGHT" }])
+		release()
+		await running
 	})
 })
