@@ -110,7 +110,9 @@ with the S1 signed for it, and only when its proof spends that request's notes; 
 live and sealed to the latest enclave key when the transaction goes to the node. `exit_private`,
 `exit_private_pair` and `exit_public` are refused, and so is every other token call that spends a private
 note: the token's top-level calls are an explicit list (`test-wallet/hub-calls.ts`), and an unshield's
-public step is refused in the proof. A refused send fails with one of `SPEND_SEND_MESSAGES`
+public step is refused in the proof. Not covered: a hub or token call made from another contract's code,
+which the check sees at most through the public steps the transaction enqueues; the user still consents
+to such a transaction in the wallet. A refused send fails with one of `SPEND_SEND_MESSAGES`
 (`@pp/bridge-core/wallet-schema`) and nothing else.
 
 Each profile is served on its own loopback origin from the same build. The SDK's discovery probe
