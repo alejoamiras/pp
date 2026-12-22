@@ -14,8 +14,11 @@ export type Expectation = { expect: "accepted" } | { expect: "refused"; rule: Se
 /** Which `PolicySigner` method a recording's request is for. */
 export type RecordedMethod = "signValidity" | "cosignSettle"
 
-/** A recording's name, method, verdict, and the scenario its name claims, which `fixtures:check` holds its request to. */
-export type RecordingSpec = { name: string; method: RecordedMethod; scenario: Scenario } & Expectation
+/**
+ * A recording's name, method, verdict, and the scenario its name claims, which `fixtures:check` holds its request to.
+ * A settle recording names in `settles` the validity recording whose exits its transaction's S1 lists.
+ */
+export type RecordingSpec = { name: string; method: RecordedMethod; scenario: Scenario; settles?: string } & Expectation
 
 /** The chain every recording is made on: the local stack's anvil, whose accounts and keys are public. */
 export const LOCAL_CHAIN_ID = 31337
@@ -45,6 +48,11 @@ const accepted = (name: keyof typeof SCENARIOS, method: RecordedMethod): Recordi
 	scenario: SCENARIOS[name],
 })
 
+const settles = (name: keyof typeof SCENARIOS, s1: keyof typeof SCENARIOS): RecordingSpec => ({
+	...accepted(name, "cosignSettle"),
+	settles: s1,
+})
+
 /**
  * Every recording the suite holds: an S1 for each operation the token signs, and an S2 for each exit message those
  * operations leave. Screened requests carry their signed ASP record in `asp.liveness`.
@@ -60,10 +68,10 @@ export const RECORDINGS: readonly RecordingSpec[] = [
 	accepted("s1-ragequit", "signValidity"),
 	accepted("s1-identical-exits", "signValidity"),
 	accepted("s1-unrelated-logs", "signValidity"),
-	accepted("s2-exit-private", "cosignSettle"),
-	accepted("s2-exit-private-pair", "cosignSettle"),
-	accepted("s2-ragequit", "cosignSettle"),
-	accepted("s2-identical-exits-first", "cosignSettle"),
-	accepted("s2-identical-exits-second", "cosignSettle"),
-	accepted("s2-unrelated-logs", "cosignSettle"),
+	settles("s2-exit-private", "s1-exit-private"),
+	settles("s2-exit-private-pair", "s1-exit-private-pair"),
+	settles("s2-ragequit", "s1-ragequit"),
+	settles("s2-identical-exits-first", "s1-identical-exits"),
+	settles("s2-identical-exits-second", "s1-identical-exits"),
+	settles("s2-unrelated-logs", "s1-unrelated-logs"),
 ]

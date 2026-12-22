@@ -18,7 +18,7 @@ module, so the enclave and a wallet run the same code. `scripts/ci-cd/tee-fence.
 | `./validity` | `checkValidity`: the S1 checks over a `ValidityRequestV1`, and the body an enclave signs once they hold, for claims, ragequit and screened requests |
 | `./s1` | `oneS1` and `s1Signer`: the one S1 among a tx's logs, and the key that signed it |
 | `./refusals` | the code of each check the policy refuses a settle or validity request at; a screened S1 whose transaction lands past its spend window is `S2_EXPIRED` |
-| `./fixtures` | the recording schema, the list of recordings with the scenario each name claims, the ones still pending, the fixture accounts, `fixtures:check`'s offline checks (`fileProblems`, `canonicalText`, `foreignKeys`, `listProblems`) and `FIXTURES_DIR`, where the recordings sit |
+| `./fixtures` | the recording schema, the list of recordings with the scenario each name claims, the ones still pending, the fixture accounts, `fixtures:check`'s offline checks (`fileProblems`, `canonicalText`, `foreignKeys`, `listProblems`, `settledProblems`) and `FIXTURES_DIR`, where the recordings sit |
 | `./fixtures/synthetic` | Merkle trees and `register_signer` leaves built as the chain builds them, for tests whose requests must fold |
 
 The brand certifies TypeScript-side checks only and says nothing about a Noir circuit. Outside `src/constrained.ts`,
@@ -78,11 +78,12 @@ policy must give it (`accepted`, or `refused` with a code from `./refusals`). `R
 `PENDING` the ones not made yet, each waiting for a call the stack's kits cannot build yet.
 `bun run --cwd packages/tee-policy fixtures:check` (part of `test`) checks offline that each file is the canonical
 form of a recording that parses, matches its listed method and verdict, carries the scenario its name claims
-(`fixtures/scenarios.ts`: three labels, another token's S1, the second of two identical exits, and so on, so a file
-filed under another recording's name fails), is of the local chain 31337, and whose spends' `binder.nhkM` are fixture
-accounts' keys (derived from public seeds); that a settle request's effect, anchor and registration headers fold to
-the archive root it names, and each spend's creating effect to its anchor; and that every listed recording is a file
-or pending, never both. A refused `cosignSettle` recording may break only the hint its rule names; every hint of a
+(`fixtures/scenarios.ts`: three labels, a complete S1 under another tag, the second of two identical exits, and so on,
+so a file filed under another recording's name fails), is of the local chain 31337, and whose spends' `binder.nhkM`
+are fixture accounts' keys (derived from public seeds); that a settle request's effect, anchor and registration
+headers fold to the archive root it names, and each spend's creating effect to its anchor; that each settle's S1
+lists exactly the exit messages of the validity recording it settles (`settledProblems`); and that every listed
+recording is a file or pending, never both. A refused `cosignSettle` recording may break only the hint its rule names; every hint of a
 `signValidity` recording must hold. No other value is scanned for
 keys, `asp.liveness` included: a recording must be of the local chain, and is made with fixture accounts. It then replays
 each recording through the policy itself, `checkValidity` or `checkSettle` by its method, which must give the

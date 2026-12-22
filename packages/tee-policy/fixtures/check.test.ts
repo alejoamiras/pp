@@ -4,10 +4,11 @@ import { ARCHIVE_HEIGHT } from "@aztec-labs/constants"
 import { type ContractArtifact, loadContractArtifact } from "@aztec-labs/stdlib/abi"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { GrumpkinScalar } from "@aztec-labs/foundation/curves/grumpkin"
+import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
 import { MAX_DEPTH } from "@pp/bridge-spec"
 import { describe, expect, it } from "vitest"
-import type { SettleRequestV2, ValidityRequestV1 } from "../src/policy-signer"
+import type { ExitEntry, SettleRequestV2, ValidityRequestV1 } from "../src/policy-signer"
 import type { SettleRefusal, ValidityRefusal } from "../src/refusals"
 import { LABEL_PATH_MAX_SIBLINGS } from "../src/requests"
 import { fixtureNhkMs } from "./accounts"
@@ -19,6 +20,7 @@ import {
 	listProblems,
 	replayProblems,
 	scenarioProblems,
+	settledProblems,
 	settleHintProblems,
 } from "./check"
 import { PENDING } from "./pending"
@@ -32,6 +34,9 @@ const DIR = import.meta.dirname
 const FILES = readdirSync(DIR).filter((f) => f.endsWith(".json"))
 
 /** A settle request whose every part folds to its root, from the shared synthetic world. */
+/** The committed recordings, parsed. */
+const committed = () => Promise.all(FILES.map((f) => RecordingSchema.parseAsync(JSON.parse(readFileSync(join(DIR, f), "utf8")))))
+
 const settleRequest = async (): Promise<SettleRequestV2> => (await settleWorld(SYNTHETIC_CORE)).request
 
 /** `path` with its first sibling changed, so it folds to another root. */
@@ -67,11 +72,8 @@ describe("fixtures:check", () => {
 	})
 
 	it("refuses each committed recording under every other name of its method, as that name's scenario", async () => {
-		const committed = await Promise.all(
-			FILES.map(async (f) => RecordingSchema.parseAsync(JSON.parse(readFileSync(join(DIR, f), "utf8")))),
-		)
 		const held: string[] = []
-		for (const r of committed)
+		for (const r of await committed())
 			for (const spec of RECORDINGS.filter((s) => s.method === r.method && s.name !== r.name))
 				if ((await scenarioProblems({ ...r, name: spec.name }, spec)).length === 0) held.push(`${r.name} as ${spec.name}`)
 		expect(held).toEqual([])
@@ -81,6 +83,44 @@ describe("fixtures:check", () => {
 		expect(await fileProblems("s2-identical-exits-first", swapped, RECORDINGS)).toEqual([
 			"s2-identical-exits-first does not carry its scenario: the settle of the first of two identical ragequit messages",
 		])
+	})
+
+	it("refuses a transfer that leaves a label behind or reaches two accounts, an exit beside a transfer, and two spends", async () => {
+		const all = await committed()
+		type Validity = Extract<Recording, { method: "signValidity" }>
+		const recording = (name: string) => all.find((r) => r.name === name) as Validity
+		const request = (name: string) => recording(name).request
+		const holds = (name: string, q: Validity["request"]) =>
+			RECORDINGS.find((s) => s.name === name)!.scenario.holds({ ...recording(name), request: q })
+		const third = AztecAddress.fromNumberUnsafe(0xdead)
+		const pair = request("s1-transfer-pair")
+		const sent = pair.outputs.find((o) => !o.owner.equals(pair.spends[0]!.owner.address))!
+		const resend = (owner: AztecAddress) => ({ ...pair, outputs: pair.outputs.map((o) => (o === sent ? { ...o, owner } : o)) })
+		const exit = request("s1-exit-private")
+		const exitPair = request("s1-exit-private-pair")
+		const [first] = exitPair.exits as [ExitEntry]
+		const ragequit = request("s1-ragequit")
+		expect(
+			await Promise.all([
+				holds("s1-transfer-pair", resend(pair.spends[0]!.owner.address)),
+				holds("s1-transfer-pair", resend(third)),
+				holds("s1-exit-private", { ...exit, outputs: [...exit.outputs, { ...exit.outputs[0]!, owner: third }] }),
+				holds("s1-exit-private-pair", {
+					...exitPair,
+					exits: [{ ...first, parts: first.parts.map((p) => ({ ...p, label: first.parts[0]!.label })) }],
+				}),
+				holds("s1-ragequit", { ...ragequit, spends: [...ragequit.spends, ragequit.spends[0]!] }),
+			]),
+		).toEqual([false, false, false, false, false])
+	})
+
+	it("holds each committed settle to the exits of the validity recording it settles", async () => {
+		const all = await committed()
+		expect(await settledProblems(all, RECORDINGS)).toEqual([])
+		const elsewhere = RECORDINGS.map((s) => (s.name === "s2-ragequit" ? { ...s, settles: "s1-exit-private" } : s))
+		expect(await settledProblems(all, elsewhere)).toEqual(["s2-ragequit does not settle the exits of s1-exit-private"])
+		const alone = all.filter((r) => r.name !== "s1-ragequit")
+		expect(await settledProblems(alone, RECORDINGS)).toEqual(["s2-ragequit settles s1-ragequit, which is not here"])
 	})
 
 	it("refuses a recording of any chain but the local one", async () => {

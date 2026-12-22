@@ -7,7 +7,7 @@ import type { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { decodeValidityLogsV1, validitySiloedTagV1 } from "@pp/bridge-spec/aztec/da"
 import type { ValidityV1 } from "@pp/bridge-spec/aztec/validity"
 import type { ExitEntry, SettleRequestV2, ValidityRequestV1 } from "../src/policy-signer"
-import { oneS1 } from "../src/s1"
+import { type OneS1, oneS1 } from "../src/s1"
 import type { Recording } from "./schema"
 
 type Hex = `0x${string}`
@@ -25,14 +25,23 @@ const settle = (claim: string, test: (q: SettleRequestV2, s1: ValidityV1) => boo
 	claim,
 	holds: async (r) => {
 		if (r.method !== "cosignSettle") return false
-		const found = await oneS1(wrapped(r.request.tx.txEffectsHints.txEffect.privateLogs), r.request.core.token)
+		const found = await publishedS1(r.request)
 		return "s1" in found && (await test(r.request, found.s1))
 	},
 })
 
-const wrapped = (logs: readonly Fr[][]) => logs.map((l) => ({ getEmittedFields: () => l }))
+/** The S1 a settle request's transaction publishes for the link's token, as the policy reads it. */
+export const publishedS1 = (q: SettleRequestV2): Promise<OneS1> =>
+	oneS1(
+		q.tx.txEffectsHints.txEffect.privateLogs.map((l) => ({ getEmittedFields: () => l })),
+		q.core.token,
+	)
 
-/** How many tags other than the token's own carry logs that decode as a complete S1. */
+/**
+ * How many tags other than the token's own carry one complete S1 alone: a header, its chunks and the payload hash. It
+ * cannot tell whose tag it is or check a signature, and a tag holding more than one S1 counts as none. The record case
+ * reads the second token's S1 under that token's own tag.
+ */
 async function otherS1s(logs: readonly Fr[][], token: Hex): Promise<number> {
 	const own = await validitySiloedTagV1(token)
 	const fields = logs.map((l) => l.map((f) => f.toBigInt()))
@@ -52,14 +61,21 @@ async function otherS1s(logs: readonly Fr[][], token: Hex): Promise<number> {
 	return found
 }
 
-const labelsOf = (q: ValidityRequestV1) => new Set(q.spends.map((s) => s.label.toString())).size
+const spentLabels = (q: ValidityRequestV1) => new Set(q.spends.map((s) => s.label.toString()))
 const holders = (q: ValidityRequestV1) => new Set(q.spends.map((s) => s.owner.address.toString()))
-/** Some output goes to an account that spends nothing in the request. */
-const toAnother = (q: ValidityRequestV1) => q.outputs.some((o) => !holders(q).has(o.owner.toString()))
+/** The outputs to accounts that spend nothing in the request. */
+const toOthers = (q: ValidityRequestV1) => q.outputs.filter((o) => !holders(q).has(o.owner.toString()))
+const toAnother = (q: ValidityRequestV1) => toOthers(q).length > 0
 /** Some output goes back to an account that spends in the request: change, or the whole transfer to itself. */
 const toHolder = (q: ValidityRequestV1) => q.outputs.some((o) => holders(q).has(o.owner.toString()))
-const screened = (q: ValidityRequestV1, labels: number) => q.kind === "screened" && labelsOf(q) === labels
-const transfer = (q: ValidityRequestV1, labels: number) => screened(q, labels) && q.exits.length === 0 && toAnother(q)
+const screened = (q: ValidityRequestV1, labels: number) => q.kind === "screened" && spentLabels(q).size === labels
+/** A screened transfer of `labels` labels and no exit, every spent label reaching the one other account. */
+function transfer(q: ValidityRequestV1, labels: number): boolean {
+	const sent = toOthers(q)
+	const reached = new Set(sent.map((o) => o.label.toString()))
+	const sole = new Set(sent.map((o) => o.owner.toString())).size === 1
+	return screened(q, labels) && q.exits.length === 0 && sole && [...spentLabels(q)].every((l) => reached.has(l))
+}
 const oneExit = (q: ValidityRequestV1, kind: ExitEntry["kind"], parts: number) =>
 	q.exits.length === 1 && q.exits[0]?.kind === kind && q.exits[0].parts.length === parts
 const sameExit = (a: ExitEntry, b: ExitEntry) =>
@@ -83,29 +99,40 @@ const oneSettled = (q: SettleRequestV2, s1: ValidityV1, kind: ValidityV1["kind"]
 
 export const SCENARIOS = {
 	"s1-claim": validity("two bridged notes claimed in one transaction", (q) => q.kind === "claims" && q.claims.length === 2),
-	"s1-transfer-single": validity("a screened transfer of part of one label to another account", (q) => transfer(q, 1) && toHolder(q)),
-	"s1-transfer-pair": validity("a screened transfer of two labels to another account", (q) => transfer(q, 2)),
-	"s1-transfer-labels": validity("a screened transfer of three labels to another account", (q) => transfer(q, 3)),
+	"s1-transfer-single": validity(
+		"a screened transfer of part of one label to one other account, its change kept",
+		(q) => transfer(q, 1) && toHolder(q),
+	),
+	"s1-transfer-pair": validity("a screened transfer of two labels, each reaching one other account", (q) => transfer(q, 2)),
+	"s1-transfer-labels": validity("a screened transfer of three labels, each reaching one other account", (q) => transfer(q, 3)),
 	"s1-transfer-self": validity(
 		"a screened transfer of one label to its holder",
 		(q) => screened(q, 1) && q.exits.length === 0 && q.outputs.length > 0 && !toAnother(q),
 	),
 	"s1-exit-private": validity(
-		"one screened exit of part of one label",
-		(q) => screened(q, 1) && oneExit(q, "screened", 1) && toHolder(q),
+		"one screened exit of part of one label, its change kept, with nothing sent to another account",
+		(q) => screened(q, 1) && oneExit(q, "screened", 1) && toHolder(q) && !toAnother(q),
 	),
-	"s1-exit-private-pair": validity("one screened exit of two labels", (q) => screened(q, 2) && oneExit(q, "screened", 2)),
+	"s1-exit-private-pair": validity(
+		"one screened exit of two parts of two labels, with nothing sent to another account",
+		(q) =>
+			screened(q, 2) &&
+			oneExit(q, "screened", 2) &&
+			new Set(q.exits[0]?.parts.map((p) => p.label.toString())).size === 2 &&
+			!toAnother(q),
+	),
 	"s1-ragequit": validity(
-		"a ragequit of part of a note, its change kept, with no other token's S1 in the creating transaction",
-		async (q) => q.kind === "ragequit" && oneExit(q, "ragequit", 1) && toHolder(q) && !(await creatingOtherS1s(q)),
+		"a ragequit of part of one note, its change kept, with no complete S1 under another tag in the creating transaction",
+		async (q) =>
+			q.kind === "ragequit" && q.spends.length === 1 && oneExit(q, "ragequit", 1) && toHolder(q) && !(await creatingOtherS1s(q)),
 	),
 	"s1-identical-exits": validity(
 		"two identical ragequits in one transaction",
-		(q) => q.kind === "ragequit" && q.exits.length === 2 && sameExit(q.exits[0]!, q.exits[1]!),
+		(q) => q.kind === "ragequit" && q.exits.length === 2 && q.exits[0]?.kind === "ragequit" && sameExit(q.exits[0], q.exits[1]!),
 	),
 	"s1-unrelated-logs": validity(
-		"a ragequit whose spent note's creating transaction also carries another token's S1",
-		async (q) => q.kind === "ragequit" && oneExit(q, "ragequit", 1) && (await creatingOtherS1s(q)),
+		"a ragequit of one note whose creating transaction also carries a complete S1 under another tag",
+		async (q) => q.kind === "ragequit" && q.spends.length === 1 && oneExit(q, "ragequit", 1) && (await creatingOtherS1s(q)),
 	),
 	"s2-exit-private": settle(
 		"the settle of a screened exit of one note",
@@ -116,7 +143,7 @@ export const SCENARIOS = {
 		(q, s1) => oneSettled(q, s1, "screened") && s1.requiredNullifiers.length === 2,
 	),
 	"s2-ragequit": settle(
-		"the settle of a ragequit, with no other token's S1 in its transaction",
+		"the settle of a ragequit, with no complete S1 under another tag in its transaction",
 		async (q, s1) => oneSettled(q, s1, "ragequit") && (await settledOther(q)) === 0,
 	),
 	"s2-identical-exits-first": settle(
@@ -128,7 +155,7 @@ export const SCENARIOS = {
 		(q, s1) => s1.kind === "ragequit" && s1.exitMessageHashes.length === 2 && copies(q).of === 2 && copies(q).rank === 1,
 	),
 	"s2-unrelated-logs": settle(
-		"the settle of a ragequit whose transaction also carries another token's S1",
+		"the settle of a ragequit whose transaction also carries a complete S1 under another tag",
 		async (q, s1) => oneSettled(q, s1, "ragequit") && (await settledOther(q)) > 0,
 	),
 } satisfies Record<string, Scenario>

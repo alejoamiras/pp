@@ -7,12 +7,14 @@ import type { GrumpkinScalar } from "@aztec-labs/foundation/curves/grumpkin"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { inArchive as foldIn } from "../src/archive"
 import { publicInput } from "../src/constrained"
+import { exitMessageHash } from "../src/exits"
 import type { ArchiveWitness, SettleRequestV2, ValidityRequestV1 } from "../src/policy-signer"
 import { type SettleRefusal, ValidityRefusedError } from "../src/refusals"
 import { checkSettle, SettleRefusedError } from "../src/settle"
 import { checkValidity } from "../src/validity"
 import { verifyAndDecodeArchivedTxEffects, verifyAndDecodeTxEffectsAtAnchor } from "../src/verify-and-decode-tx-effects"
 import { fixtureNhkMs } from "./accounts"
+import { publishedS1 } from "./scenarios"
 import { LOCAL_CHAIN_ID, type Recording, RecordingSchema, type RecordingSpec } from "./schema"
 
 /** Whether `check` resolves; a rejection is the problem `what`. */
@@ -129,6 +131,38 @@ export async function scenarioProblems(r: Recording, spec: RecordingSpec | undef
 /** The local chain, whose keys are public: what lets the key scan read the spend keys alone. */
 export const chainProblems = (r: Recording): string[] =>
 	r.request.core.chainId === BigInt(LOCAL_CHAIN_ID) ? [] : [`${r.name} is not of the local chain ${LOCAL_CHAIN_ID}`]
+
+/** The message hashes of a validity recording's exits, or none when one of them has no hash. */
+function exitHashes(r: Recording): string[] | undefined {
+	if (r.method !== "signValidity") return undefined
+	try {
+		return r.request.exits.map((e) => exitMessageHash(r.request.core, e).toLowerCase())
+	} catch {
+		return undefined
+	}
+}
+
+/**
+ * Each settle recording among `recordings` against the validity recording its spec `settles`: the S1 its transaction
+ * publishes lists exactly that recording's exit messages, so a settle recorded from another transaction fails.
+ */
+export async function settledProblems(recordings: readonly Recording[], specs: readonly RecordingSpec[]): Promise<string[]> {
+	const problems: string[] = []
+	for (const r of recordings) {
+		const of = specs.find((s) => s.name === r.name)?.settles
+		if (r.method !== "cosignSettle" || of === undefined) continue
+		const s1 = recordings.find((x) => x.name === of)
+		if (!s1) {
+			problems.push(`${r.name} settles ${of}, which is not here`)
+			continue
+		}
+		const found = await publishedS1(r.request)
+		const listed = "s1" in found ? found.s1.exitMessageHashes.map((h) => h.toLowerCase()) : undefined
+		const expected = exitHashes(s1)
+		if (!listed || !expected || listed.join() !== expected.join()) problems.push(`${r.name} does not settle the exits of ${of}`)
+	}
+	return problems
+}
 
 /**
  * The text a recording's file must hold: the recording parsed afresh, so no cached value a check left on it is

@@ -121,9 +121,9 @@ built is a `SettleRequestError` naming it; zero S1s under the tag are `S1_MISSIN
 ones are `S1_MANY`. `bun run record-fixtures` records the policy's
 fixtures from fixture accounts on the experimental generation's local stack only, the one `PP_STACK_MANIFEST` names
 or else one it boots. `bun scripts/record-fixtures.ts --live`, the nightly `policy-recordings` suite, makes again only
-the cases whose shapes no other live suite sends (`LIVE_CASES`): a pair and a three-label transfer, a one-part
-`exit_private` and its settle, and another token's S1 in the same transactions. It writes into a fresh folder under
-`~/.cache/pp/recordings/`, never into the committed fixtures, and then holds that folder to `fixtures:check`.
+the cases whose shapes no other live suite sends (`scripts/live-cases.ts`): a pair and a three-label transfer, a
+one-part `exit_private` and its settle, and another token's S1 in the same transactions. It writes into a fresh folder
+under `~/.cache/pp/recordings/`, never into the committed fixtures, and then holds that folder to `fixtures:check`.
 
 ## Known limits
 

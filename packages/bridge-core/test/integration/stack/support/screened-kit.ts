@@ -11,10 +11,10 @@ import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { type ExecutionPayload, TxStatus } from "@aztec-labs/stdlib/tx"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { waitForTx } from "@aztec-labs/aztec.js/node"
-import { validitySiloedTagV1 } from "@pp/bridge-spec/aztec/da"
 import type { ValidityV1 } from "@pp/bridge-spec/aztec/validity"
 import { type AspSnapshot, type Hex, type LabelPath, pathFor, provesAgainst, type RootRecord, readRootRecord } from "@pp/label-paths"
 import type { CreatedNote, ExitEntry, SpentNote, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
+import { oneS1 } from "@pp/tee-policy/s1"
 import { decodeTxEffectHint } from "@pp/tee-policy/tx-effect-hint"
 import type { Address } from "viem"
 import { inject } from "vitest"
@@ -329,10 +329,10 @@ export async function otherToken(k: Kit, holder: Holder): Promise<AztecAddress> 
 	return sent.contract.address
 }
 
-/** Which of `tokens` publish a validity log in the transaction effect `hint` encodes: each token's siloed tag found. */
+/** Which of `tokens` publish one complete S1 in the transaction effect `hint` encodes, each read under its own tag. */
 export async function validityTokensIn(hint: Parameters<typeof decodeTxEffectHint>[0], tokens: readonly AztecAddress[]) {
-	const tags = new Set(decodeTxEffectHint(hint).privateLogs.map((l) => l.getEmittedFields()[0]?.toBigInt()))
-	const found = await Promise.all(tokens.map(async (t) => tags.has(await validitySiloedTagV1(t.toString() as Hex))))
+	const logs = decodeTxEffectHint(hint).privateLogs
+	const found = await Promise.all(tokens.map(async (t) => "s1" in (await oneS1(logs, t.toString() as Hex))))
 	return tokens.filter((_, i) => found[i])
 }
 
