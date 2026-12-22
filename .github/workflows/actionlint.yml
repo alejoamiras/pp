@@ -55,6 +55,9 @@ jobs:
               - 'scripts/**/*.sh'
               - 'enclave/**/*.sh'
               - 'packages/e2e-kit/scripts/**/*.sh'
+              - 'packages/pp-env/scripts/**/*.sh'
+              - 'packages/pool-client/scripts/**/*.sh'
+              - '.github/actions/**/*.sh'
               - 'contracts/bridge/evm/scripts/**/*.sh'
               - 'contracts/bridge/aztec/scripts/**/*.sh'
               - '.githooks/**'
@@ -101,7 +104,10 @@ jobs:
       - name: Run shellcheck
         shell: bash
         run: |
-          mapfile -t FILES < <(find scripts enclave packages/e2e-kit/scripts contracts/bridge/aztec/scripts contracts/bridge/evm/scripts -type f -name '*.sh'; find .githooks -type f)
+          # Each find is its own assignment, so a directory that has moved fails the step instead of shrinking the list.
+          scripts=$(find scripts enclave packages/e2e-kit/scripts packages/pp-env/scripts packages/pool-client/scripts .github/actions contracts/bridge/aztec/scripts contracts/bridge/evm/scripts -type f -name '*.sh')
+          hooks=$(find .githooks -type f)
+          mapfile -t FILES < <(printf '%s\n%s\n' "$scripts" "$hooks" | grep .)
           if [ ${#FILES[@]} -eq 0 ]; then
             echo "::error::no shell files found; the paths above have moved"
             exit 1

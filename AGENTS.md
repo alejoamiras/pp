@@ -64,7 +64,7 @@ with warm package and toolchain caches.
 | Nightly suite counts (lists each bounded suite, runs none) | `bun scripts/nightly.ts --counts` | 4 s |
 | Workflow lint | `bun run lint:actions` | < 1 s |
 | Quality and Web build without the pool checkout | `bun run test:unfetched` | 3 min |
-| L1 build + hermetic tests | `forge build && forge test --no-match-contract Fork` in `contracts/bridge/evm` | 2 min |
+| L1 build + hermetic tests | `forge build` in `contracts/bridge/evm`, then `bash contracts/bridge/evm/scripts/check-hermetic.sh` | 2 min |
 | L1 artifact metadata (no checkout path, so builds reproduce) | `bun packages/bridge-core/scripts/check-l1-metadata.ts` after `forge build` | < 1 s |
 | L1 contract sizes (every deployable contract: runtime under EIP-170, creation code under EIP-3860) | `bun packages/bridge-core/scripts/check-contract-sizes.ts` after `forge build` | < 1 s |
 | L1 deployed-code pins | `bun packages/bridge-core/scripts/expected-code.ts --check` after `forge build`; without `--check` it rewrites `packages/bridge-core/src/client/expected-code.json` | < 1 s |
@@ -92,7 +92,7 @@ with warm package and toolchain caches.
 | Local stack prerequisites | `bun run demo:prepare`, once per worktree before any integration suite: it links pp-env's pool checkout, installs the forge libraries and builds the bridge contracts, all gitignored and per worktree | 15 s once the host has built the pool (about 3.5 min cold) |
 | Local stack | `bun run demo` (`--keep` holds it up) | 1 min 45 s (ready in 97 s) |
 | Local stack integration | `bun run --cwd packages/local-stack test:integration` | imports 4 s · bridge 1.5 min · bot 3 min · teardown 5 min · shared-anvil 6 min · heartbeat 7 min |
-| Bridge stack suite | `bun run --cwd packages/bridge-core test:integration:stack` (boots its own stack unless `PP_STACK_MANIFEST` is set; `-- deploy` runs one file in 2.5 min) | 18 min (boot 2.5 min, cases 15 min, stop 1 min) |
+| Bridge stack suite | `bun run --cwd packages/bridge-core test:integration:stack` (boots its own stack unless `PP_STACK_MANIFEST` is set; `-- deploy` runs one file in 2.5 min). The enclave policy's cases (AP1, AP2, TP1's transfer and pair, TP2, TP7, TP8, TR6) skip on that stack, which has no signer: run them with `--experimental test/integration/stack/policy.stack.test.ts` | 18 min (boot 2.5 min, cases 15 min, stop 1 min) |
 | First-path smoke | `bun run demo:smoke` against a kept stack (`PP_STACK_MANIFEST`) | 30 s |
 | E2E kit build | `bun run --cwd packages/e2e-kit build:test-wallet` (see its README for inputs) | 15 s |
 | Enclave image (needs a Docker daemon that may run `--privileged` containers, and about 6 GB of disk) | `bash scripts/enclave/build-enclave.sh --check ~/.cache/pp/enclave-build` | 3 min |
@@ -119,7 +119,9 @@ with warm package and toolchain caches.
 
 After any change: lint, typecheck and the unit tests of the touched package. Before a PR: every row
 the change can reach. CI runs the same commands in `pr-quick.yml`, `bridge-contracts.yml`,
-`pool-client.yml`, `local-stack.yml`, `actionlint.yml` and `web.yml`.
+`pool-client.yml`, `pp-env.yml`, `enclave.yml`, `local-stack.yml`, `actionlint.yml`, `web.yml` and `nightly.yml`,
+except sepolia-fork's `test:net`, the testnet inputs and the web testnet smoke, which read live endpoints, and the
+two benches and `sandbox:smoke`; all of these run by hand.
 
 Quality's jobs and Web's build job never fetch the pool checkout, so a worktree that ran pp-env's
 `fetch` resolves `#ppv2` where CI cannot. Before a PR whose code can reach `@pp/pp-env`, run
@@ -179,7 +181,9 @@ when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no su
 - **Complexity budgets** are Biome errors: cognitive complexity ≤ 15, ≤ 80 non-blank lines per
   production function. [`scripts/complexity-baseline/manifest.json`](scripts/complexity-baseline/manifest.json)
   holds the accepted exceptions (none today); the list only shrinks, and only
-  `bun run baseline:complexity` writes it.
+  `bun run baseline:complexity` writes it. On a pull request CI compares it with the base branch's
+  (`scripts/complexity-baseline/ratchet.ts`); moving an accepted function needs the
+  `baseline:move-approved` label, except as part of a Biome upgrade that changes its score.
 - **Local services are parallel-safe.** The sandbox claims its ports from the host registry
   `~/.agents/ports.md`, runs each child in its own process group, keeps data under `~/.cache/pp/`
   and tears down only what it started. Never stop a service by name. Process-group liveness and

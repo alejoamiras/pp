@@ -10,6 +10,8 @@ import type { SpendWalletRefusal, WalletRefusal } from "@pp/bridge-core/wallet-s
 
 /** Outcomes the app names itself, beside bridge-core's closed set. */
 export type AppCode =
+	/** The pool shows a note neither unspent nor spent (an exit under way, or a reading that missed it): read again. */
+	| "NOTE_UNREAD"
 	| "PROVE_TIMEOUT"
 	| "PROVE_FAILED"
 	| "CONTEXT_CHANGED"
@@ -117,7 +119,8 @@ export type CollectCode = "COLLECT_REFUSED" | "COLLECT_ALL_REFUSED" | "COLLECT_U
  * old, it does not fit the chain, it did not pass the checks for this bridge (a key, binding or lists not the
  * bridge's or the record's own, or a window the page's margin fills), or it leaves the label out, which the posted
  * allow list and both records' Ethereum blocks explain (not on the list, on it only in a post older than the record,
- * on it in a post the record is behind, or the posted list unreadable).
+ * on it in a post the record is behind, or the posted list unreadable), or the wallet leaves out a label the page's own
+ * check found on the same record.
  */
 export type AspRecordCode =
 	| "ASP_RECORD_MISSING"
@@ -127,6 +130,7 @@ export type AspRecordCode =
 	| "ASP_LABEL_UNLISTED"
 	| "ASP_LABEL_BEHIND"
 	| "ASP_LABEL_UNCHECKED"
+	| "WALLET_LABEL_REFUSED"
 
 /** The page's code for the wallet's refusal `r` of a spend. */
 export const spendRefusalCode = (r: SpendWalletRefusal): SpendCode => (r === "DEPLOYMENT_MISMATCH" ? "WALLET_DEPLOYMENT_MISMATCH" : r)
@@ -228,6 +232,8 @@ const ASP_RECORD_SENTENCES: Record<AspRecordCode, (f: AspRecordFacts) => string>
 		`The signed allow list the server sent is older than the posted one and does not include ${labelOr(f, (l) => `label ${l}`, "this label")} yet. Nothing was sent. Try again in a few minutes.`,
 	ASP_LABEL_UNCHECKED: (f) =>
 		`The signed allow list the server sent does not include ${labelOr(f, (l) => `label ${l}`, "this label")}, and the posted allow list could not be read to tell whether it should. Nothing was sent. Try again in a few minutes.`,
+	WALLET_LABEL_REFUSED: (f) =>
+		`Your wallet and this page disagree about ${labelOr(f, (l) => `label ${l}`, "this label")}: the page found it on the signed allow list, your wallet did not. Nothing was sent. Try again in a few minutes; Leave to Ethereum still works.`,
 }
 
 /** An `AspRecordCode`'s sentence with what the page knows of the record and the label; without facts, as `messageOf`. */
@@ -261,12 +267,16 @@ const MESSAGES: Record<UiCode, string> = {
 	PREFLIGHT_REQUIRED: "The pre-check expired; nothing was sent. Run it again.",
 	SPEND_MISMATCH: "The prepared spend failed its checks, so nothing was sent.",
 	SENDER_IS_OWNER: "Switch your Ethereum wallet to a separate account: sending from the pool owner's address links it to this bridge.",
-	IN_FLIGHT: "Your earlier transaction for this note is waiting to be mined. Wait for it; the page sends nothing more meanwhile.",
+	// Our own hash pending at the RPC, or mined with its event not read yet: `classify` holds both as in flight.
+	IN_FLIGHT:
+		"Your earlier transaction for this note is waiting to be mined, or was just mined and the page has not read its result yet. Wait for it; the page sends nothing more meanwhile.",
 	UNCERTAIN: "This page could not confirm whether your wallet sent the earlier transaction for this note.",
 	STALE: "The pool kept changing while proving; nothing was sent. Prove again.",
 	SIMULATION_REVERTED: "The bridge would fail on Ethereum, so nothing was sent.",
 	REVERTED: "The Ethereum transaction reverted; your note is unspent. Prove again to retry.",
 	CONSUMED_ELSEWHERE: "This note was spent by another bridge or outside the bridge.",
+	NOTE_UNREAD:
+		"The pool does not show this note as unspent or as spent. An exit of it may be under way, or the last reading missed it. Check again reads the pool again; it sends nothing.",
 	NOTE_NOT_FOUND: "This note is not in your pool account.",
 	OPENING_MISMATCH: "The note does not match the bridge record, so nothing was claimed.",
 	NOT_CLAIMABLE: "This bridge cannot be claimed.",
@@ -321,6 +331,7 @@ const MESSAGES: Record<UiCode, string> = {
 	ASP_RECORD_MISSING: ASP_RECORD_SENTENCES.ASP_RECORD_MISSING({}),
 	ASP_LABEL_BEHIND: ASP_RECORD_SENTENCES.ASP_LABEL_BEHIND({}),
 	ASP_LABEL_UNCHECKED: ASP_RECORD_SENTENCES.ASP_LABEL_UNCHECKED({}),
+	WALLET_LABEL_REFUSED: ASP_RECORD_SENTENCES.WALLET_LABEL_REFUSED({}),
 	EXITS_UNAVAILABLE:
 		"Withdrawing to Ethereum, ragequit included, isn't available on this page, and nothing was sent. Your funds stay in your Aztec wallet, and this page can't move them back to Ethereum.",
 	REQUESTS_UNPAYABLE:
@@ -560,6 +571,9 @@ export const REQUEST_CODE_MESSAGES: Record<RequestCodeRefusal, string> = {
 	field: "That code holds a value no request can have. Copy it again from whoever sent it.",
 	token: "That code is for another token, so this page cannot pay it.",
 }
+
+/** A revert's stop once its own transaction's pick does not read open as reverted: the note's line says where it is. */
+export const REVERTED_READ_SINCE = "The Ethereum transaction reverted. The note's own line says where it stands now."
 
 /** The worst case of sending again after `UNCERTAIN`, said before the button. */
 export const UNCERTAIN_WORST_CASE = "A note can be spent only once, so if both transactions go out, one fails and costs gas only."

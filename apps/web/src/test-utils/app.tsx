@@ -3,10 +3,12 @@
  * as the browser's `sessionStorage` carries the world across one. Frames resolve at once, and nothing
  * polls unless `poll` sets a refetch interval.
  */
+import { type Query, QueryClient } from "@tanstack/react-query"
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { expect } from "vitest"
+import { expect, onTestFinished, vi } from "vitest"
 import { AppRoot } from "../app/AppRoot"
+import { ALLOW_LIST_KEY } from "../app/queries"
 import { createFixtureSource, type KeyValue } from "../data/fixtures"
 import { encode } from "../data/fixtures/codec"
 import { seedWorld, type WorldState } from "../data/fixtures/seed"
@@ -42,6 +44,19 @@ export function receiptsReading(s: DataSource, aztec: ReceiptPort["aztec"]): Rec
 }
 
 export { FIXTURE_PAGE } from "./page"
+
+/**
+ * The page's query invalidations from this call to the end of the test: how many, and how many reach the allow list's
+ * query, which reads the lists again wherever they are shown.
+ */
+export function invalidations(): () => { all: number; allowList: number } {
+	const spy = vi.spyOn(QueryClient.prototype, "invalidateQueries")
+	onTestFinished(() => spy.mockRestore())
+	const allowList = { queryKey: [ALLOW_LIST_KEY] } as unknown as Query
+	const reaches = (f: Parameters<QueryClient["invalidateQueries"]>[0]) =>
+		f?.predicate ? f.predicate(allowList) : f?.queryKey === undefined || f.queryKey[0] === ALLOW_LIST_KEY
+	return () => ({ all: spy.mock.calls.length, allowList: spy.mock.calls.filter(([f]) => reaches(f)).length })
+}
 
 export function renderApp(
 	o: { store?: KeyValue; patch?: (s: DataSource) => DataSource; poll?: number; build?: Parameters<typeof createFixtureSource>[1] } = {},

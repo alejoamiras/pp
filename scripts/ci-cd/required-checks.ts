@@ -13,7 +13,7 @@
  *   required-checks.sh print --branch main [--json]           # read-only; save the JSON as the snapshot
  *   required-checks.sh --apply --branch main --expect <file>   # rename per RENAMES, verify, print rollback
  *   required-checks.sh --add a,b --branch main --expect <file> # append checks (app_id = GitHub Actions)
- *   required-checks.sh labels                                 # create/update the force-run labels (idempotent)
+ *   required-checks.sh labels                                 # create/update the labels the PR gates honor (idempotent)
  */
 import { parseArgs } from "node:util"
 
@@ -27,8 +27,10 @@ export const GITHUB_ACTIONS_APP_ID = 15368
 /** Old aggregator name → new, applied by `--apply`; empty until an aggregator is renamed. */
 export const RENAMES: Readonly<Record<string, string>> = {}
 
-/** The force-run labels the PR gates honor; `labels` creates them so a PR can carry them. */
-export const LABELS: readonly { name: string; description: string; color: string }[] = []
+/** The labels the PR gates honor; `labels` creates them so a PR can carry them. */
+export const LABELS: readonly { name: string; description: string; color: string }[] = [
+	{ name: "baseline:move-approved", description: "The complexity ratchet lets an accepted function move", color: "c5def5" },
+]
 
 const byContext = (a: Check, b: Check) => a.context.localeCompare(b.context) || (a.app_id ?? -1) - (b.app_id ?? -1)
 

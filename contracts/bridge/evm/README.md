@@ -27,7 +27,8 @@ a source outside this root by its absolute path, which would make the bytecode d
 ```bash
 # from the repository root:
 bun packages/bridge-core/scripts/gen-remappings.ts        # writes remappings.txt and the node_modules/ link
-(cd contracts/bridge/evm && forge build && forge test --no-match-contract Fork)
+(cd contracts/bridge/evm && forge build)
+bash contracts/bridge/evm/scripts/check-hermetic.sh       # the hermetic tests as CI runs them, its count pinned
 bun packages/bridge-core/scripts/check-l1-metadata.ts      # no artifact's metadata names this checkout
 bun packages/bridge-core/scripts/check-contract-sizes.ts   # deployable runtime under EIP-170, creation code under EIP-3860
 bash contracts/bridge/evm/scripts/check-gas.sh             # .gas-snapshot within 2%, every case ran
@@ -69,7 +70,7 @@ bash contracts/bridge/evm/scripts/nightly.sh               # the nightly profile
 
 ## Tests
 
-Hermetic forge tests (`forge test --no-match-contract Fork`), **16 halmos proofs**
+Hermetic forge tests (`bash contracts/bridge/evm/scripts/check-hermetic.sh`), **16 halmos proofs**
 (`FormalFactoryTest 2 · FormalProcessorPortalTest 14`; each guard-shaped proof carries a forge canary
 showing the property fails without the guard), and a committed `.gas-snapshot` for `createPortal` on
 a fresh token, `bridgeFromPool` and both settles. Fuzz runs 256 times and invariant campaigns run 256
@@ -112,8 +113,9 @@ still once and to its message's payee. Only the two settles pay the clone's own 
 The registry is fixed when the implementation deploys, and every exit needs its co-signature,
 `settleRagequit` included, which no pause blocks: no exit of a generation pays until an enclave of the
 registry's pinned image holds a registered key and signs, and if every such enclave stops signing, every
-exit waits until another registers. The deploy refuses a registry that holds no key
-(`registeredTee` in `@pp/bridge-core`).
+exit waits until another registers. A local stack's deploy, and testnet's rehearsal on one, refuse a
+registry that holds no key (`registeredTee` in `@pp/bridge-core`). A deploy on Sepolia or a fork of it binds
+a fresh registry before any key is registered, by design, so its exits wait until an enclave registers one.
 Every settle also trusts the token's issuer: a
 blacklist on the clone, a fee charged to it on transfer, or an upgrade that refuses its transfers makes
 settles revert (the token's own error or `InexactTransfer`), and the clone's whole holding stays stuck.

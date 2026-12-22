@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest"
 import {
 	accountHome,
 	assertDeployable,
+	aspWindowFloor,
 	assertForkNode,
 	assertL1Chain,
 	assertNode,
@@ -29,7 +30,7 @@ import { toStackManifest } from "./manifest"
 import { serializeStackManifest } from "@pp/bridge-core"
 import { DEPLOYED_BRIDGE_FIELDS } from "@pp/bridge-core/deploy"
 import { LOCAL_ASP } from "@pp/bridge-core/sandbox"
-import { type ValidityLinkContext, ValidityRequestError, validityLinkOf } from "@pp/bridge-core/validity-request"
+import { ASP_RECORD_MARGIN_SEC, type ValidityLinkContext, ValidityRequestError, validityLinkOf } from "@pp/bridge-core/validity-request"
 import { loopback } from "./network"
 import { BRIDGE_FIELDS, configuredTarget, parseDeployment, requireSections, serializeDeployment, type TestnetDeployment } from "./schema"
 
@@ -224,6 +225,30 @@ describe("the guards", () => {
 		const unset = { ...fresh, expected: { ...fresh.expected, aspSigner: undefined, aspWindowSec: undefined } }
 		expect(() => assertDeployable(unset)).toThrow(refusedBy("expected"))
 		expect(() => assertDeployable(unset)).toThrow(/expected\.aspSigner and expected\.aspWindowSec .*the owner's ASP key decision/)
+	})
+
+	it("deploys an ASP window only above what the wallet's margin and the testnet bot's signing schedule take", () => {
+		const recorded = requireSections(own, ["expected"])
+		const at = (aspWindowSec: number) => ({
+			network: recorded.network,
+			expected: { ...recorded.expected, lifetimeCap: undefined, ...ASP, aspWindowSec },
+		})
+		// bot-run's 300 s inclusion margin, with the bot's default cadence (300 s) and checkpoint lag (60 s).
+		for (const w of [1, Number(ASP_RECORD_MARGIN_SEC), 660]) {
+			expect(() => assertDeployable(at(w))).toThrow(refusedBy("expected"))
+			expect(() => assertDeployable(at(w))).toThrow(
+				`expected.aspWindowSec ${w} s is too short: the shortest window the wallet and the bot accept is 661 s, set by the bot's signing ` +
+					"schedule (cadence 300 s + margin 300 s + checkpoint lag 60 s = 660 s)",
+			)
+		}
+		expect(assertDeployable(at(661))).toEqual({ ...ASP, aspWindowSec: 661 })
+	})
+
+	it("names the wallet's margin as what sets the shortest window when the bot's schedule is shorter", () => {
+		expect(aspWindowFloor({ cadenceSec: 1n, inclusionMarginSec: 0n, checkpointLagSec: 0n })).toEqual({
+			minSec: ASP_RECORD_MARGIN_SEC + 1n,
+			setBy: `the wallet's ${ASP_RECORD_MARGIN_SEC} s margin`,
+		})
 	})
 
 	it("deploys with the local stacks' public ASP key on chain 31337 only", () => {

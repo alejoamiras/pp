@@ -28,7 +28,7 @@ import type {
 	SubmitHooks,
 	Timer,
 } from "./ports"
-import { checkAttempt, type Found, isUnread, type PriorKind, priorAttempt, settlesMined } from "./reconcile"
+import { checkAttempt, type Found, isPrior, isUnread, type PriorKind, priorAttempt, settlesMined } from "./reconcile"
 import { busyCode, type SendLock } from "./send-lock"
 
 /** The prover hangs without an error on some internal failures; 60 s covers the first use's 21 MB fetch. */
@@ -254,6 +254,8 @@ export type Dispatch = (e: BridgeEvent) => void
 
 interface Flags {
 	acceptUncertain?: true
+	/** The earlier attempt a Send again repeats (`Failure.intent`), which its stop, put back, still names. */
+	intent?: Failure["intent"]
 	/** What the frozen screen sending this shows; a send whose wallets moved off it is refused before any hold. */
 	shown?: ShownContext
 }
@@ -347,6 +349,10 @@ function submitRefusal(input: SubmitInput, ctx: LiveContext, chainId: number): U
 const failure = (code: UiCode, during: Failure["during"], extra: Partial<Failure> = {}): BridgeEvent => ({
 	type: "failed",
 	failure: { code, during, offer: offerFor(code, during), ...extra },
+})
+
+const intentOf = (x: { amount: bigint; recipient: AztecAddress }): Partial<Failure> => ({
+	intent: { amount: x.amount, recipient: x.recipient },
 })
 
 /**
@@ -479,7 +485,9 @@ function outcome(st: State, err: unknown, a: Attempt, run: RunState, note: bigin
 	const code = codeOf(err) ?? (handedOff ? "UNCERTAIN" : during === "preparing" ? "PROVE_FAILED" : "RPC_FAILED")
 	const extra = extraOf(err)
 	remember(st, code, note, extra.l1TxHash)
-	return failure(code, code === "REVERTED" ? "submitted" : during, extra)
+	// Past the handoff, this run's own attempt is what may be out, and what a Send again repeats.
+	const own = code === "UNCERTAIN" && handedOff ? intentOf(a) : {}
+	return failure(code, code === "REVERTED" ? "submitted" : during, { ...extra, ...own })
 }
 
 function freeze(st: State, input: { note: bigint; amount: bigint; recipient: string }, ctx: LiveContext): Attempt {
@@ -559,6 +567,7 @@ const PRIOR_CODES: Record<Exclude<PriorKind, "bridge">, UiCode> = {
 	"in-flight": "IN_FLIGHT",
 	uncertain: "UNCERTAIN",
 	consumed: "CONSUMED_ELSEWHERE",
+	"note-unread": "NOTE_UNREAD",
 }
 
 /** Holds a note whose transaction went through, its result unread, as one still pending is held. */
@@ -572,15 +581,32 @@ const releaseMined = (st: State, note: bigint) => {
 
 const reverted = (r: BridgeRecordView) => typeof r.step === "object" && r.step.error === "REVERTED"
 
+/**
+ * A closed record that reverted speaks for its note only while the same reading shows it unspent: spent, the note went
+ * elsewhere since and nothing may resend it; neither way, its state is not known yet.
+ */
+function revertRead(found: Found): Found {
+	if (found.kind !== "closed" || !reverted(found.record)) return found
+	switch (found.reading) {
+		case "unspent":
+			return found
+		case "spent":
+			return { kind: "consumed" }
+		case "neither": {
+			return { kind: "note-unread", record: found.record }
+		}
+	}
+}
+
 /** What the journal and the chain show for a note, on screen: a record as it stands, or why nothing may send. */
-function foundEvent(st: State, found: Found, note: bigint): BridgeEvent {
-	// A revert left the note unspent; spent in the same reading, it went elsewhere since, and nothing may resend it.
-	if (found.kind === "closed" && found.spent && reverted(found.record)) return foundEvent(st, { kind: "consumed" }, note)
+function foundEvent(st: State, read: Found, note: bigint): BridgeEvent {
+	const found = revertRead(read)
 	if (found.kind === "closed" && isUnread(found.record)) holdMined(st, note, found.record.l1TxHash)
 	if (found.kind === "bridge" || found.kind === "closed") return { type: "record", record: found.record }
 	const code = PRIOR_CODES[found.kind]
 	remember(st, code, note)
-	return failure(code, "preparing")
+	const earlier = code === "UNCERTAIN" ? recordOf(found) : undefined
+	return failure(code, "preparing", earlier ? intentOf(earlier) : {})
 }
 
 /** Without the override, the note's open attempt answers a Submit first. `null`: none is open, so prove and send. */
@@ -599,23 +625,28 @@ const ABOUT_EARLIER: ReadonlySet<UiCode> = new Set(["UNCERTAIN", "IN_FLIGHT", "C
 /**
  * Puts a stop on screen, and says whether Check again's reading follows. A Send again stopped before its handoff, on a
  * screen it still owns, for a reason of its own run, puts back the stop it was pressed from, the failure as its latest
- * notice. Any other stop shows as it is.
+ * notice. An `UNCERTAIN` before the handoff is bridge-core's own journal check meeting an earlier attempt, which the
+ * reading names; until one does, it offers Check again alone, as a Send again would send what that check refused, and
+ * keeps the attempt a Send again was pressed with only for Check again's account and the amounts. Any other stop shows
+ * as it is.
  */
 function showStop(flags: Flags, run: RunState, signal: AbortSignal, stopped: BridgeEvent, emit: Dispatch): boolean {
-	const resend = flags.acceptUncertain === true && !run.handedOff && !signal.aborted
-	if (stopped.type !== "failed" || !resend || ABOUT_EARLIER.has(stopped.failure.code)) {
-		emit(stopped)
-		return false
+	const before = !run.handedOff && !signal.aborted
+	const unnamed = before && stopped.type === "failed" && stopped.failure.code === "UNCERTAIN"
+	if (stopped.type !== "failed" || !before || !flags.acceptUncertain || ABOUT_EARLIER.has(stopped.failure.code)) {
+		const pressed = flags.intent ? { intent: flags.intent } : {}
+		emit(unnamed ? { ...stopped, failure: { ...stopped.failure, offer: "check", ...pressed } } : stopped)
+		return unnamed
 	}
 	emit({ type: "refused", code: stopped.failure.code })
-	emit(failure("UNCERTAIN", "preparing"))
+	emit(failure("UNCERTAIN", "preparing", flags.intent ? { intent: flags.intent } : {}))
 	return true
 }
 
 /**
- * After a Send again stopped before its handoff, which sent nothing: Check again's reading of the note,
- * taken once the note is free and dropped as Check again's is once a Submit has started or the screen
- * was replaced. A failed read leaves the stop as it was put back.
+ * After a stop before the handoff that sent nothing (a Send again's own, or bridge-core's own journal check on any
+ * send): Check again's reading of the note, taken once the note is free and dropped as Check again's is once a Submit
+ * has started or the screen was replaced. A failed read leaves the stop as it was shown.
  */
 async function reread(st: State, a: Attempt, emit: Dispatch, signal: AbortSignal): Promise<BridgeRecordView | null> {
 	const { seq, looks } = st
@@ -971,6 +1002,7 @@ async function pickAndSend(st: State, input: BatchInput, dispatch: Dispatch, sig
 		emit(failure(codeOf(err) ?? "RPC_FAILED", "preparing"))
 		return []
 	}
+	if (signal.aborted) return []
 	// The context and the holds as they are after the reads; nothing awaits from here to the freeze, so
 	// the attempt freezes the context the click took.
 	if (!sameContext(clicked, st.deps.context())) return refuse("CONTEXT_CHANGED")
@@ -991,6 +1023,8 @@ async function pickAndSend(st: State, input: BatchInput, dispatch: Dispatch, sig
 /** Proves every pick, the deadline restarting at each proof, and renews the preflight if proving outlasted it. */
 async function proveAll(st: State, attempts: readonly Attempt[], emit: Dispatch, signal: AbortSignal): Promise<Proved[]> {
 	const first = attempts[0] as Attempt
+	// A stopped run must not preflight: that replaces the binding and asks the wallet to simulate.
+	assertLive(st, first, signal)
 	if (!fresh(st, first)) await runPreflight(st, first.recipient, first.epoch, emit, false)
 	assertLive(st, first, signal)
 	emit({ type: "proving" })
@@ -1062,21 +1096,21 @@ function held(st: State, note: bigint, l1TxHash: Hash | undefined, record?: Brid
 }
 
 /** A pick as the journal and the chain show its note. */
-function foundPick(st: State, found: Found, note: bigint): PickPatch {
-	if (found.kind === "closed" && found.spent && reverted(found.record)) return foundPick(st, { kind: "consumed" }, note)
+function foundPick(st: State, read: Found, note: bigint): PickPatch {
+	const found = revertRead(read)
 	if (found.kind === "bridge") return { note, state: "bridged", record: found.record, claim: "waiting" }
 	if (found.kind === "closed")
 		return isUnread(found.record) ? held(st, note, found.record.l1TxHash, found.record) : closedPick(found.record, note)
 	const code = PRIOR_CODES[found.kind]
 	remember(st, code, note)
-	const record = "record" in found ? (found.record as BridgeRecordView) : undefined
+	const record = "record" in found ? found.record : undefined
 	const seen = record ? { record, ...hashOf(record) } : {}
 	return { note, state: found.kind === "consumed" ? "closed" : "unconfirmed", code, ...seen }
 }
 
 /**
  * A pick after a run that threw, from one reading of its note. It is open only when that same reading
- * shows the note unspent: no record at all, or a last record that reverted, and `code` says why.
+ * shows the note unspent: no record at all, or a last record that reverted (`revertRead`), and `code` says why.
  */
 function afterThrow(st: State, found: Found, note: bigint, code: UiCode): PickPatch {
 	// A code about one note's earlier attempt names no other note, so an open pick gets none.
@@ -1086,11 +1120,11 @@ function afterThrow(st: State, found: Found, note: bigint, code: UiCode): PickPa
 	if (patch.state !== "open") return patch
 	// Why it is open is this run's to say: an older record's revert is not, as when the run stopped before its send.
 	const { code: _older, ...open } = patch
-	return found.kind === "closed" && found.unspent ? { ...open, ...why } : foundPick(st, { kind: "consumed" }, note)
+	return { ...open, ...why }
 }
 
 /** The record a reading carries: an open one's (`Prior`), a closed one's, or the bridge's. */
-const recordOf = (found: Found | null) => (found && "record" in found ? (found.record as BridgeRecordView) : undefined)
+const recordOf = (found: Found | null) => (found && "record" in found ? found.record : undefined)
 
 /**
  * Whether a reading shows what became of a pick held gone through with hash `h`: the note's bridge or claim,
@@ -1131,7 +1165,7 @@ function provesFate(shown: BridgeRecordView, found: Found): boolean {
 	if (found.kind === "bridge") return true
 	if (seen.step === "claimed") return sameClaim(shown.receipt, seen.receipt)
 	const reverted = typeof seen.step === "object" && seen.step.error === "REVERTED"
-	return reverted && shown.receipt === undefined && found.unspent
+	return reverted && shown.receipt === undefined && found.reading === "unspent"
 }
 
 /** A pick read again: one verified bridged moves only on a reading that proves its fate (`provesFate`), else stays bridged and `unread`, for Check again. */
@@ -1151,14 +1185,23 @@ function rereadPick(st: State, pick: BatchPick, found: Found): PickPatch {
  * another way (a copy of its proof, another device). So each note is read as Check again reads it,
  * `recover` included, and a record still open reads unconfirmed. `mined`: the run was one pick's and ended
  * `MINED_UNREAD`, so that pick went through, with this hash if it carried one, and `minedPick` places it.
+ * `sent`: the run reached its handoff.
  */
-async function verifyPicks(st: State, attempts: readonly Attempt[], code: UiCode, mined?: { l1TxHash?: Hash }): Promise<PickPatch[]> {
+async function verifyPicks(
+	st: State,
+	attempts: readonly Attempt[],
+	code: UiCode,
+	sent: boolean,
+	mined?: { l1TxHash?: Hash },
+): Promise<PickPatch[]> {
 	return Promise.all(
 		attempts.map(async ({ note, recipient }): Promise<PickPatch> => {
 			const found = await checkAttempt(st.deps.session, note, recipient).catch(() => null)
 			if (mined) return minedPick(st, { note, ...hashOf(mined) }, found)
-			// The run may have sent this pick, and the read that would tell failed.
-			return found ? afterThrow(st, found, note, code) : { note, state: "unconfirmed", code: "UNCERTAIN" }
+			if (found) return afterThrow(st, found, note, code)
+			// The read that would tell failed. Past the handoff this run's own send may be out; before it, the run sent
+			// nothing, and what is not known is the note, which only Check again reads.
+			return { note, state: "unconfirmed", code: sent ? "UNCERTAIN" : "NOTE_UNREAD" }
 		}),
 	)
 }
@@ -1172,7 +1215,52 @@ async function afterRun(st: State, err: unknown, attempts: readonly Attempt[], r
 	emit(event)
 	const code = event.type === "failed" ? event.failure.code : "WALLET_REJECTED"
 	const mined = one && event.type === "failed" && code === "MINED_UNREAD" ? event.failure : undefined
-	if (!signal.aborted) emit({ type: "batch-settled", picks: await verifyPicks(st, attempts, code, mined) })
+	if (!signal.aborted) emit({ type: "batch-settled", picks: await verifyPicks(st, attempts, code, run.handedOff, mined) })
+}
+
+/**
+ * The run's picks whose note has a record a one-note Submit answers from first (`priorAttempt`), each placed as Check
+ * again places it (`foundPick`), the others open; `null` when none has one, or once the run was stopped, before
+ * anything is remembered. One journal read, which both marks the picks and classifies them, and only these picks'
+ * nullifiers: the pool client derives none for a note it no longer holds.
+ */
+async function earlierPicks(st: State, attempts: readonly Attempt[], signal: AbortSignal): Promise<PickPatch[] | null> {
+	const session = st.deps.session
+	const records = await session.records()
+	if (signal.aborted) return null
+	const prior = new Set(records.filter(isPrior).map((r) => r.nullifier))
+	if (prior.size === 0) return null
+	const nullifiers = await Promise.all(attempts.map((a) => session.nullifierOf(a.note)))
+	const marked = attempts.filter((_, i) => prior.has(nullifiers[i] ?? -1n))
+	const found = await Promise.all(marked.map((a) => priorAttempt(session, a.note, records)))
+	if (signal.aborted) return null
+	const placed = new Map<bigint, PickPatch>()
+	marked.forEach((a, i) => {
+		const f = found[i]
+		if (f) placed.set(a.note, foundPick(st, f, a.note))
+	})
+	return placed.size === 0 ? null : attempts.map((a) => placed.get(a.note) ?? { note: a.note, state: "open" })
+}
+
+/**
+ * Settles a run before its proofs when a pick's note has an earlier record (`earlierPicks`): nothing is proved or sent,
+ * and the screen shows each pick as that record, or its absence, says. A journal read that fails settles it so too,
+ * as a failure with every pick open. A run stopped during the read ends here too, its screen dropping both; `false`
+ * lets the run go on to its proofs.
+ */
+async function settledOnJournal(st: State, attempts: readonly Attempt[], emit: Dispatch, signal: AbortSignal): Promise<boolean> {
+	let placed: PickPatch[] | null
+	try {
+		placed = await earlierPicks(st, attempts, signal)
+	} catch (err) {
+		emit(failure(codeOf(err) ?? "RPC_FAILED", "preparing"))
+		emit({ type: "batch-settled", picks: attempts.map((a): PickPatch => ({ note: a.note, state: "open" })) })
+		return true
+	}
+	if (signal.aborted) return true
+	if (placed === null) return false
+	emit({ type: "batch-settled", picks: placed })
+	return true
 }
 
 /** Proves and sends `picks` as one run, then places each pick. The caller has checked the context and the notes. */
@@ -1194,6 +1282,7 @@ async function runBatch(
 	emit({ type: "batch", attempts })
 	const run: RunState = { during: "preparing", handedOff: false, binding: null }
 	try {
+		if (await settledOnJournal(st, attempts, emit, signal)) return []
 		const proofs = await proveAll(st, attempts, emit, signal)
 		run.during = "prepared"
 		run.binding = st.binding
@@ -1209,21 +1298,24 @@ async function runBatch(
 	}
 }
 
-/** Why the open picks of `batch` must not go again, or `null`. */
+/** Why the open picks of `batch` must not go again at all, or `null`. */
 function restRefusal(st: State, batch: BatchRun, open: readonly BatchPick[]): UiCode | null {
 	// A claim chunk's answer would otherwise land as the screen's failure in the middle of the run.
 	if (batchRunning(st) || st.chunk.running) return "IN_FLIGHT"
 	const refused = st.deps.claimRefusal() ?? contextRefusal(batch.recipient, st.deps.context(), st.deps.deployment.chainId)
 	if (refused !== null) return refused
-	for (const { note } of open) {
-		const closed = st.closed.get(note)
-		if (closed !== undefined) return closed
-		const held = holdOf(st, note)
-		if (held !== null) return held
-		if (st.active.has(note)) return "IN_FLIGHT"
-		if (st.unsettled.has(note)) return "UNCERTAIN"
-	}
-	return null
+	// Another run's hold ends with that run, which places its note.
+	return open.some((p) => st.active.has(p.note)) ? "IN_FLIGHT" : null
+}
+
+/**
+ * An open pick whose note this session holds itself, which no journal read shows: gone through, its result unread,
+ * which outranks a reading of its note spent, or closed. `null` while neither holds it.
+ */
+function heldPick(st: State, note: bigint): (PickPatch & { code: UiCode }) | null {
+	if (st.mined.has(note)) return { ...held(st, note, st.mined.get(note)), code: "MINED_UNREAD" }
+	const closed = st.closed.get(note)
+	return closed === undefined ? null : { note, state: "closed", code: closed }
 }
 
 async function sendRest(
@@ -1240,6 +1332,14 @@ async function sendRest(
 	const refused = drifted(st, shown) ?? refusalEvent(restRefusal(st, batch, open))
 	if (refused !== null) {
 		emit(refused)
+		return []
+	}
+	// This session's own holds are placed at once, and the press sends nothing; the next takes the others. A reading's
+	// hold is not placed from memory: the run's journal read places a note still held before any proof, and a hold with
+	// no record left lifts at the next reading.
+	const holds = open.flatMap((p) => heldPick(st, p.note) ?? [])
+	if (holds.length > 0) {
+		emit({ type: "picks", picks: holds, pressed: true })
 		return []
 	}
 	return asBatchRun(st, signal, () => runBatch(st, open, batch.recipient, emit, signal))

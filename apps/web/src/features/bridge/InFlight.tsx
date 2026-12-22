@@ -26,8 +26,8 @@ import { useClaimReason } from "./reasons"
 const PREPARED = "Checking the proof against the chain"
 
 const NOW: Record<string, { title: string; body: string }> = {
-	// Core sends nothing once the chain shows the note bridged, so neither caption promises a send.
-	prepared: { title: PREPARED, body: "If the note still needs bridging, your Ethereum wallet will ask you to send it." },
+	// The run may still send nothing (the chain shows the note bridged, or a wallet changed), so neither caption promises a send.
+	prepared: { title: PREPARED, body: "Any transaction this run still sends needs your Ethereum wallet's approval." },
 	submitted: { title: "Sent: waiting for the Ethereum transaction to be mined", body: "Nothing to do; this takes a block or two." },
 	mined: { title: "Mined: waiting for Aztec to include the message", body: "Nothing to do; it follows Aztec's blocks (chain time)." },
 	claiming: { title: "Approve the claim in your Aztec wallet", body: "It asks for one transaction; the fee is sponsored." },
@@ -48,7 +48,7 @@ const DEV_NOW = {
 const walletNow = (m: BridgeMachine) => (m.attempt?.demo || m.batch?.demo ? DEV_NOW : WALLET_NOW)
 
 /** Prepared, for an attempt the local dev account sends. */
-const DEV_PREPARED = { title: PREPARED, body: "If the note still needs bridging, the local dev account will send it." }
+const DEV_PREPARED = { title: PREPARED, body: "Any transaction this run still sends comes from the local dev account." }
 
 const nowOf = (m: BridgeMachine, step: string) =>
 	awaitsWallet(m) ? walletNow(m) : step === "prepared" && m.attempt?.demo ? DEV_PREPARED : NOW[step]
@@ -235,8 +235,8 @@ function BatchSending({ m }: { m: BridgeMachine }) {
 			{sent
 				? "Nothing to do; this takes a block or two."
 				: m.batch?.demo
-					? "The local dev account will send any notes that still need bridging."
-					: "Your Ethereum wallet will ask you to send any notes that still need bridging."}
+					? "Any transaction this run still sends comes from the local dev account."
+					: "Any transaction this run still sends needs your Ethereum wallet's approval."}
 			{sent && m.l1TxHash ? (
 				<p className="mt-1 font-mono text-xs break-all" data-testid="pending-tx">
 					{m.l1TxHash}

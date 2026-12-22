@@ -1,6 +1,6 @@
 import { useApp } from "../../app/context"
-import { type BatchPick, type BridgeMachine, pickAmount, RESUBMITS } from "../../data/bridge-machine"
-import { batchStage } from "../../data/model"
+import { type BridgeMachine, pickAmount, RESUBMITS } from "../../data/bridge-machine"
+import { batchStage, stoppedBeforeProof } from "../../data/model"
 import type { Screen } from "../../data/screen"
 import { ActionButton, Callout, LabelCrossing, Panel, plainAmount } from "../../ui"
 import { WrongNetwork } from "../connect/SwitchNetwork"
@@ -44,8 +44,13 @@ function eyebrow(m: BridgeMachine, mode: View): string {
 	return `Bridge in progress · step ${n} of 6`
 }
 
-/** A batch's notes and its Ethereum transactions: one for a run, any number for bridges read back together. */
-function batchSource(picks: readonly BatchPick[]): string {
+/**
+ * A batch's notes and its Ethereum transactions: one for a run, any number for bridges read back together, and none
+ * counted for a run that stopped before its first proof, which sent nothing.
+ */
+function batchSource(m: BridgeMachine): string {
+	const picks = m.batch?.picks ?? []
+	if (m.batch && stoppedBeforeProof(m.batch, m.failure)) return `From ${picks.length} pool notes.`
 	// A pick's own hash goes when its state changes; its record keeps the one it was bridged in.
 	const txs = new Set(
 		picks.flatMap((p) => {
@@ -65,7 +70,7 @@ function Source({ mode }: { mode: View }) {
 	const { subject, machine: m } = bridge
 	const note = subject?.note ?? null
 	const amount = amountOf(m, subject)
-	if (mode === "batch") return <p className="text-meta text-ink-3">{batchSource(m.batch?.picks ?? [])}</p>
+	if (mode === "batch") return <p className="text-meta text-ink-3">{batchSource(m)}</p>
 	// The main form lists its own picks, live or frozen.
 	if (!note || (subject?.main && mode === "form")) return null
 	return (
@@ -79,13 +84,14 @@ function Source({ mode }: { mode: View }) {
 }
 
 /**
- * The amount on screen: a batch's notes together; else the record's once there is one, as an adopted
- * record keeps its own; else, and whenever the stop offers a resend, which sends it, Submit's.
+ * The amount on screen: a batch's notes together; else the attempt the stop names, which its Send again
+ * repeats; else the record's once there is one, as an adopted record keeps its own, then the run's own
+ * attempt's, unless the stop offers a resend; else Submit's, which such a resend sends.
  */
 function amountOf(m: BridgeMachine, subject: { amount: bigint | null } | null): bigint | null {
 	if (m.batch) return m.batch.picks.reduce((sum, p) => sum + pickAmount(p), 0n)
 	const resends = m.failure !== null && RESUBMITS.has(m.failure.offer)
-	return (resends ? null : m.record?.amount) ?? subject?.amount ?? null
+	return m.failure?.intent?.amount ?? (resends ? null : (m.record?.amount ?? m.attempt?.amount)) ?? subject?.amount ?? null
 }
 
 function Form({ screen }: { screen: Screen }) {

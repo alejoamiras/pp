@@ -17,6 +17,7 @@ import { pendingToReplace, replaceArgs, type TxReader } from "../pending"
 import { requireSections, type TestnetDeployment } from "../schema"
 import { journalTo } from "@pp/pp-env/send-log"
 import { assertSendChain, cliArgs, clientsOf, loadDeployment, main, report, sendLogPath } from "./common"
+import { failedLine } from "./pause-failed"
 import { l1Readers, l1Wallet, type Pricing } from "./wallet"
 
 /**
@@ -94,13 +95,7 @@ await main(async () => {
 	} catch (e) {
 		if (e instanceof PauseRefusedError) throw new GuardError("fees", e.message)
 		if (!(e instanceof PauseError)) throw e
-		report("pause-failed", {
-			factory,
-			code: e.code,
-			nonce: e.nonce,
-			...(e.hash ? { hash: e.hash } : {}),
-			...(e.reason ? { reason: e.reason } : {}),
-		})
+		report("pause-failed", failedLine(factory, e))
 		return 1
 	}
 })
