@@ -2109,7 +2109,7 @@ describe("narrowed gates", () => {
 		}
 		const nonzero = Object.fromEntries(Object.entries(counts).filter(([, n]) => n > 0))
 		expect(nonzero, "a load the guard cannot see changed: gate what it reads, then set the count").toEqual({
-			"apps/web": 156,
+			"apps/web": 158,
 			"packages/asp-bot": 7,
 			"packages/bridge-core": 45,
 			"packages/bridge-spec": 7,
@@ -2121,7 +2121,7 @@ describe("narrowed gates", () => {
 			"packages/run-isolation": 3,
 			"packages/sepolia-fork": 142,
 			"packages/tee-enclave": 9,
-			"packages/tee-policy": 6,
+			"packages/tee-policy": 8,
 			"packages/testnet": 291,
 		})
 	})

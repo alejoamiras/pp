@@ -124,7 +124,7 @@ export async function checkLanded(
 
 /** The dialog's stages; a later click, Back or closing makes every earlier run's next handoff refuse. */
 function useDepositFlow(session: Session, port: DepositPort) {
-	const { source, live, refresh, depositRun: kept, setDepositRun } = useApp()
+	const { source, live, refreshAfterTx, depositRun: kept, setDepositRun } = useApp()
 	const [view, setView] = useState<View>({ kind: "form" })
 	// The kept run takes the dialog over at any render where its deposit may be out, and keeps it once its run
 	// ends, so how it ended stays on screen; only Start again or closing leaves it.
@@ -172,7 +172,7 @@ function useDepositFlow(session: Session, port: DepositPort) {
 				if (e.kind === "done") show({ done: e.index + 1 })
 			})
 			show({ result })
-			refresh()
+			refreshAfterTx()
 		},
 		back() {
 			attempt.current++
@@ -193,7 +193,7 @@ function useDepositFlow(session: Session, port: DepositPort) {
 			if (typeof landed !== "boolean") return setView({ kind: "run", recheck: landed })
 			setDepositRun(checked(kept.id, landed))
 			setView(landed ? { kind: "run" } : { kind: "form" })
-			if (landed) refresh()
+			if (landed) refreshAfterTx()
 		},
 	}
 }

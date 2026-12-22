@@ -5,10 +5,16 @@ use crate::birth::{
     birth_id, birth_label, birth_nullifier, DOM_SEP__PP_BIRTH_ID, DOM_SEP__PP_BIRTH_LABEL,
     DOM_SEP__PP_BIRTH_NULLIFIER,
 };
-use crate::validity_da::DOM_SEP__PP_VALIDITY_PAYLOAD;
+use crate::validity::validity_payload_from_logs;
+use crate::validity_da::{
+    DOM_SEP__PP_VALIDITY_PAYLOAD, MAX_VALIDITY_CHUNKS, MAX_VALIDITY_PAYLOAD, VALIDITY_FIELDS_PER_LOG, VALIDITY_HEADER_LEN,
+    validity_chunk, validity_header,
+};
+use aztec::protocol::abis::private_log::PrivateLog;
+use aztec::protocol::constants::{MAX_PRIVATE_LOGS_PER_TX, PRIVATE_LOG_SIZE_IN_FIELDS};
 use aztec::hash::compute_siloed_nullifier;
 use aztec::protocol::address::AztecAddress;
-use aztec::protocol::traits::FromField;
+use aztec::protocol::traits::{Empty, FromField};
 
 fn siblings<let N: u32>(head: [Field; N]) -> [Field; MAX_DEPTH] {
     let mut out = [0; MAX_DEPTH];
@@ -279,4 +285,59 @@ fn valid_paths_match_the_reference(leaf: Field, index: u32, depth: u8) {
     let d = (depth % 20) as u32;
     let p = full_path(((index as u64) & ((1 as u64 << d as u64) - 1)) as u32, d);
     assert(lean_imt_root(leaf, p) == reference_root(leaf, p));
+}
+
+/// `payload` as one S1 publishes it under `tag`: its header, then its chunks, from log `at` on. Returns the next free log.
+unconstrained fn put_s1<let L: u32>(
+    logs: &mut [PrivateLog; L],
+    at: u32,
+    tag: Field,
+    payload: BoundedVec<Field, MAX_VALIDITY_PAYLOAD>,
+) -> u32 {
+    let header = validity_header(payload);
+    let mut h = [0; PRIVATE_LOG_SIZE_IN_FIELDS];
+    h[0] = tag;
+    for k in 0..VALIDITY_HEADER_LEN {
+        h[k + 1] = header[k];
+    }
+    logs[at] = PrivateLog::new(h, 1 + VALIDITY_HEADER_LEN);
+    let mut next = at + 1;
+    for c in 0..MAX_VALIDITY_CHUNKS {
+        let chunk = validity_chunk(payload, c);
+        if chunk.len() > 0 {
+            let mut f = [0; PRIVATE_LOG_SIZE_IN_FIELDS];
+            f[0] = tag;
+            for k in 0..VALIDITY_FIELDS_PER_LOG {
+                if k < chunk.len() {
+                    f[k + 1] = chunk.get_unchecked(k);
+                }
+            }
+            logs[next] = PrivateLog::new(f, 1 + chunk.len());
+            next += 1;
+        }
+    }
+    next
+}
+
+// One S1 per transaction and token: a second complete S1 under the same tag, a copy or another payload, voids the
+// transaction's S1, as `decodeValidityLogsV1` reads it.
+#[test]
+unconstrained fn a_second_s1_under_the_tag_voids_the_first() {
+    let tag = 0x5100;
+    let first = BoundedVec::<Field, MAX_VALIDITY_PAYLOAD>::from_array([1, 2, 3]);
+    let mut long = BoundedVec::<Field, MAX_VALIDITY_PAYLOAD>::new();
+    for i in 0..VALIDITY_FIELDS_PER_LOG + 1 {
+        long.push(0x7000 + i as Field);
+    }
+    for alone in [first, long] {
+        let mut one = [PrivateLog::empty(); MAX_PRIVATE_LOGS_PER_TX];
+        let _ = put_s1(&mut one, 0, tag, alone);
+        assert(validity_payload_from_logs(one, tag).expect(f"one S1") == alone);
+    }
+    for second in [first, long] {
+        let mut two = [PrivateLog::empty(); MAX_PRIVATE_LOGS_PER_TX];
+        let next = put_s1(&mut two, 0, tag, first);
+        let _ = put_s1(&mut two, next, tag, second);
+        assert(validity_payload_from_logs(two, tag).is_none(), "a second S1 under the tag");
+    }
 }

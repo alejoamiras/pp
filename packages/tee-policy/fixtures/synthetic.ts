@@ -38,6 +38,7 @@ import { exitContentV1, l2ToL1MessageHash } from "@pp/bridge-spec"
 import {
 	type LinkCore,
 	linkHashV1,
+	type ValidityBodyV1,
 	type ValidityKind,
 	type ValidityV1,
 	validityDigestV1,
@@ -46,7 +47,7 @@ import {
 } from "@pp/bridge-spec/aztec"
 import { registerSignerLeaf } from "@pp/bridge-spec/aztec/register-signer"
 import { MAX_TX_EFFECTS_TREE_DEPTH } from "../src/hints"
-import type { InstancePreimage, SettleRequestV2, SpentNote, ValidityRequestV1 } from "../src/policy-signer"
+import type { ArchiveWitness, InstancePreimage, SettleRequestV2, SpentNote, ValidityRequestV1 } from "../src/policy-signer"
 import { toTxEffectHintData } from "../src/tx-effect-hint"
 
 type Hex = `0x${string}`
@@ -117,6 +118,13 @@ export type WorldChange = {
 	tAt?: bigint
 	/** The L1→L2 tree position of the registration leaf, which the registry made for index 5. */
 	regAt?: bigint
+	/**
+	 * The S1 body T carries, which the registered key signs: T then spends its required nullifiers and sends its first
+	 * exit message at index 1. By default a body over T's own burn and exit, anchored at block 2.
+	 */
+	body?: ValidityBodyV1
+	/** The anchor the request proves S1's anchor block by; block 2 in the archive by default. */
+	anchor?: ArchiveWitness
 }
 
 /** The anchor block's timestamp: far from 0, so a check that drops it reads another bound. */
@@ -132,7 +140,7 @@ export const EXIT = { payee: "0x00000000000000000000000000000000000000Ee", amoun
 
 /** S1 over T's burn and exit, and its logs under the token's tag. */
 async function signedS1(core: LinkCore, anchor: BlockHeader, nullifiers: Fr[], exit: Fr, change: WorldChange) {
-	const body = {
+	const body = change.body ?? {
 		kind: change.kind ?? ("screened" as const),
 		linkHash: linkHashV1(core),
 		anchorBlockHash: (await anchor.hash()).toString() as Hex,
@@ -171,9 +179,12 @@ async function archiveOf(anchor: BlockHeader, tBlock: BlockHeader, tAt: bigint, 
  */
 export async function settleWorld(core: LinkCore, change: WorldChange = {}) {
 	const [before, after, drawn] = await Promise.all([0, 1, 2].map(() => TxEffect.random({ maxEffects: 2, numPublicCallsPerTx: 0 })))
-	const exit = Fr.fromHexString(l2ToL1MessageHash({ ...core, content: exitContentV1({ payee: EXIT.payee, amount: EXIT.amount }) }))
+	const exit = Fr.fromHexString(
+		change.body?.exitMessageHashes[0] ??
+			l2ToL1MessageHash({ ...core, content: exitContentV1({ payee: EXIT.payee, amount: EXIT.amount }) }),
+	)
 	const anchor = headerAt(2, {}, ANCHOR_TIME)
-	const nullifiers = [Fr.random(), Fr.random()]
+	const nullifiers = change.body ? change.body.requiredNullifiers.map((n) => Fr.fromHexString(n)) : [Fr.random(), Fr.random()]
 	const { s1, logs } = await signedS1(core, anchor, nullifiers, exit, change)
 	const unrelated = privateLog([await validitySiloedTagV1(`0x${"0de1".padStart(64, "0")}`), 1n, 2n])
 	const messages = (change.messages ?? ((m) => [Fr.random(), m]))(exit)
@@ -212,7 +223,7 @@ export async function settleWorld(core: LinkCore, change: WorldChange = {}) {
 			},
 		},
 		indexInTx: EXIT.indexInTx,
-		anchor: at(anchor),
+		anchor: change.anchor ?? at(anchor),
 		reg: { archive: at(tip), leaf: new MembershipWitness(L1_TO_L2_MSG_TREE_HEIGHT, regAt, l1ToL2.path(regAt) as never) },
 	}
 	return { core, exit, t, txs: [before!, t, after!], effects, anchor, tBlock, tip, archive, l1ToL2, key, s1, request }

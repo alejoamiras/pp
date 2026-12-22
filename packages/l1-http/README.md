@@ -76,8 +76,8 @@ answer with no body past 10 MiB included, reaches it as its `HttpRequestError`.
 
 `L1_LOG_WINDOW` is the widest `eth_getLogs` block range a log scan asks for. Every production L1 log scan windows by
 it but one (local integration tests still query their own anvil in single ranges): bridge-core's `registeredTee` reads an enclave registry's `TEEAdded` logs from block 0 in one
-request. That holds only on a short local chain: testnet's deploy calls `teeRegistryFor` first, which refuses every
-mode but a rehearsal on a local stack's anvil (Sepolia and its forks included), and local-stack deploys on its own
-chain. A registry on a public chain needs a deploy block to scan from first.
+request. That holds only on a short local chain: the scan runs only where a deploy requires a key, which is a local stack's
+own deploy and testnet's rehearsal on a local stack's anvil. A deploy on Sepolia or a fork of it binds a registry that
+may hold no key yet (`teeKey: "optional"`), so the scan never starts there. A registry on a public chain needs a deploy block to scan from first.
 
 `@pp/l1-http/testing` (Bun and Node only) holds the local JSON-RPC server these tests use, with a stalled-body answer.

@@ -384,5 +384,25 @@ test("the plan keeps only the named suites, sets up only the tools they need, an
 		},
 	])
 	expect(plan(["web-properties"]).include[0]).toMatchObject({ aztec: false, foundry: false, pool: false, chromium: false })
+	// The policy's properties share a job with the record cases, and set up nothing the cases' stack needs.
+	const recordings = JOBS.find((j) => j.name === "policy-recordings")
+	expect(plan(["tee-policy-properties"]).include).toEqual([
+		{
+			name: "policy-recordings",
+			suites: "tee-policy-properties",
+			minutes: recordings?.minutes,
+			timeout: (recordings?.minutes ?? 0) + JOB_SLACK_MINUTES,
+			aztec: false,
+			foundry: false,
+			pool: false,
+			chromium: false,
+		},
+	])
+	expect(plan(["policy-recordings", "tee-policy-properties"]).include[0]).toMatchObject({
+		suites: "tee-policy-properties policy-recordings",
+		aztec: true,
+		foundry: true,
+		pool: true,
+	})
 	expect(plan(["testnet-pause-rehearsal"]).include[0]).toMatchObject({ aztec: false, foundry: true, pool: false, chromium: false })
 })

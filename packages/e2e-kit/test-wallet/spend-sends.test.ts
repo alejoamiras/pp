@@ -256,6 +256,8 @@ async function sendHarness<W extends RagequitWorld | ScreenedWorld = RagequitWor
 		},
 	}
 	const prover = { prove: (payload: ExecutionPayload) => proofOf(payload, world) }
+	/** Proofs the prover finished, so a fixture that throws reads as no proof. */
+	let proofs = 0
 	const proven = (tx: Tx) => ({
 		getOffchainEffects: () => [],
 		publicInputs: { constants: { anchorBlockHeader: { globalVariables: { timestamp: 0n } } } },
@@ -265,7 +267,9 @@ async function sendHarness<W extends RagequitWorld | ScreenedWorld = RagequitWor
 		sync: async () => {},
 		proveTx: async (payload: ExecutionPayload) => {
 			await pass("prove")
-			return proven(await prover.prove(payload))
+			const tx = await prover.prove(payload)
+			proofs++
+			return proven(tx)
 		},
 	}
 	const wallet = new TestWallet(pxe as never, node as never, {} as never, {} as never, silent)
@@ -356,6 +360,7 @@ async function sendHarness<W extends RagequitWorld | ScreenedWorld = RagequitWor
 		send,
 		hold,
 		count,
+		proved: () => proofs,
 		sealed,
 		dropped,
 		ordinary,
@@ -554,6 +559,7 @@ describe("the send slot", { timeout: 30_000 }, () => {
 		const { payload, entry } = await h.sealed()
 		h.prover.prove = async () => provenTx({})
 		refused(h, await h.send(payload), "SPEND_SEND_REFUSED", entry)
+		expect(h.proved()).toBe(1)
 	})
 
 	it("refuses a proof that reaches the node while no send holds the slot", async () => {
@@ -652,6 +658,7 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 			h.prover.prove = async () => provenTx(proof)
 			refused(h, await h.send(ordinary), code)
 		}
+		expect(h.proved()).toBe(cases.length)
 	})
 
 	it("refuses, before any proof, a validity capsule out of its one layout, or two of them", async () => {
@@ -762,10 +769,12 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 				effects: (await simulated(payload, h.world)).effects,
 			}),
 		]
-		for (const proof of proofs) {
+		for (const [i, proof] of proofs.entries()) {
 			const { payload, entry, s1, body } = await h.sealed()
 			h.prover.prove = async (p) => provenTx(await proof(p, s1, body))
 			refused(h, await h.send(payload), "SPEND_SEND_REFUSED", entry)
+			// Refused by the check of this proof, not by one before it.
+			expect(h.proved()).toBe(i + 1)
 		}
 	})
 
@@ -846,7 +855,7 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 			expect(await h.send(next.payload), step.request.contractAddress.toString()).toBe("SPEND_SEND_REFUSED")
 			expect(h.dropped(next.entry)).toBe(true)
 		}
-		expect(h.transported).toHaveLength(1)
+		expect([h.transported.length, h.proved()]).toEqual([1, 1 + publicSteps.length])
 	})
 
 	it("refuses, before any proof, a screened transfer whose argument or seed differs from its entry's, or a transfer carrying a ragequit's S1, and drops the entry", async () => {
@@ -895,7 +904,7 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 			expect(await h.send(payload), what).toBe("SPEND_SEND_REFUSED")
 			expect(h.dropped(entry), what).toBe(true)
 		}
-		expect(h.transported).toHaveLength(1)
+		expect([h.transported.length, h.proved()]).toEqual([1, 1 + lapses.length])
 	})
 
 	it("refuses, before any proof, a token call that spends a private note or that the token lacks, and both protected spends at once", async () => {
@@ -938,6 +947,7 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 			h.prover.prove = async () => provenTx(proof)
 			refused(h, await h.send(await h.ordinary()), "SPEND_SEND_REFUSED")
 		}
+		expect(h.proved()).toBe(cases.length)
 	})
 
 	it("maps a protected send's other failures by whether the node was called, never by their words, and drops the entry", async () => {
@@ -979,6 +989,7 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		const claims = await s1Logs(await signedS1({ ...body, kind: "claims" }), h.world.w.core.token)
 		h.prover.prove = async () => provenTx({ logs: [...claims, ...claims] })
 		refused(h, await h.send(await h.ordinary()), "SPEND_SEND_REFUSED")
+		expect(h.proved()).toBe(1)
 	})
 
 	it("sends a claim with its S1 and a payload that calls no hub exit", async () => {

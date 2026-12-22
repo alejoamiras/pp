@@ -71,7 +71,9 @@ let connector: RealConnector | null = null
 const loadConnector = loadOnce(() => loadRealConnector(stageManifest(deployment.stage, deployment), waits).then((c) => (connector = c)))
 const current = (): HeldWallet | null => connector?.current() ?? null
 
-const sessionChunk = () => importChunk(import("./session"))
+// One import shared by every concurrent caller: vitest's mocker hands a second import of a mocked module, made from the
+// same module while the first is pending, the real one.
+const sessionChunk = loadOnce(() => importChunk(import("./session")))
 /** The page's signer verdict: the sealer's, once it loads, and clear before, when no check has run. */
 const signer = watchRelay()
 /**
@@ -193,6 +195,17 @@ const loadSealedRagequit = loadOnce(
 )
 
 /**
+ * The ASP record's background read where a private send is sealed: `useAspRecord` drives it while an Aztec wallet is
+ * connected, which loads the session code anyway, and the send takes the last record it read.
+ */
+const loadRecordFeed = loadOnce(() =>
+	Promise.all([importChunk(import("./record-feed")), loadSealer()]).then(([m, sealer]) => {
+		if (sealer === undefined) throw new Error("a build whose claims publish an S1 bundled no claims sealer")
+		return m.recordFeed({ link: sealer.enclave.link, botUrl: stack.botUrl, timer: browserTimer })
+	}),
+)
+
+/**
  * The private send where claims publish an S1: the wallet builds and seals it under the ASP's signed record, and it goes
  * through the claims sealer's signer check, verdict and front (`#screened-s1`). Every other build's goes out through the
  * token sends.
@@ -207,8 +220,7 @@ const loadSealedSend = loadOnce(
 				notes: (owner, label) => side.port.notesByLabel(owner, label),
 				reads: l1.reads,
 				allowList,
-				botUrl: stack.botUrl,
-				timer: browserTimer,
+				record: async () => (await loadRecordFeed()).lastRead(),
 			})
 			if (sealed === undefined) throw new Error("a build whose claims publish an S1 bundled no private send for it")
 			loadedSend = sealed
@@ -353,7 +365,9 @@ const ports: Omit<DataSource, "deployment"> = {
 	aztec,
 	exits,
 	allowList,
-	...(claimsPublishS1 ? { signer: signer.watch, ragequitSeed, sendSeed } : {}),
+	...(claimsPublishS1
+		? { signer: signer.watch, ragequitSeed, sendSeed, aspRecord: { read: async () => (await loadRecordFeed()).read() } }
+		: {}),
 	wallet: loadConnector,
 }
 
