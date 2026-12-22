@@ -9,22 +9,14 @@ import { MAX_LIST_CADENCE_SEC } from "./decide"
 import { type LivePost, liveFrom } from "./live"
 import { ownPosts } from "./own-posts"
 import { Poster, type Ports } from "./loop"
-import {
-	checkSignerConfig,
-	RecordSigner,
-	type SignedRecord,
-	type SignerConfig,
-	type SigningSchedule,
-	signerConfig,
-	signingSchedule,
-} from "./record-signer"
+import { checkSignerConfig, RecordSigner, type SignedRecord, type SignerConfig, signerConfig } from "./record-signer"
+import { scheduleSettings } from "./schedule"
 import { Runner } from "./runner"
 import { LatestRecord, SnapshotBook, serve } from "./server"
 import { errorText, fixed } from "./error-text"
 import { privateKeyToAddress } from "viem/accounts"
 
 export { isBotUserAgent } from "./asp"
-export { scheduleSec } from "./record-signer"
 
 export type StandaloneBotConfig = {
 	deployment: {
@@ -142,17 +134,6 @@ export const signedSink =
 	(r: SignedRecord): void => {
 		if (!o.signal.aborted) o.onSigned?.(r)
 	}
-
-type ScheduleFields = Pick<StandaloneBotConfig, "inclusionMarginSec" | "signCadenceSec" | "checkpointLagSec">
-
-const scheduleSettings = (c: ScheduleFields) => ({
-	inclusionMarginSec: c.inclusionMarginSec,
-	cadenceSec: c.signCadenceSec,
-	checkpointLagSec: c.checkpointLagSec,
-})
-
-/** The schedule a bot run with `c` signs on, as its start check reads it: its window must be longer than `scheduleSec` of it. */
-export const standaloneSchedule = (c: ScheduleFields): SigningSchedule => signingSchedule(scheduleSettings(c))
 
 /** The signer's settings, or null when the bot signs nothing; read only after `checkStandaloneConfig`. */
 export function signerConfigOf(c: StandaloneBotConfig, s: BotSecrets): SignerConfig | null {

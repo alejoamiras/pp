@@ -3,15 +3,8 @@ import { type AspRecordBindingV1, aspRecordDigestV1, MAX_OBSERVATION_LAG } from 
 import { type Hex, recoverAddress } from "viem"
 import { privateKeyToAddress } from "viem/accounts"
 import { describe, expect, it } from "vitest"
-import {
-	checkSignerConfig,
-	type Observation,
-	RecordSigner,
-	type SignedRecord,
-	type SignerConfig,
-	scheduleSec,
-	signingSchedule,
-} from "./record-signer"
+import { checkSignerConfig, type Observation, RecordSigner, type SignedRecord, type SignerConfig } from "./record-signer"
+import { scheduleSec, signingSchedule } from "./schedule"
 
 // A throwaway key from a public seed, for this test only.
 const KEY: Hex = "0x5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed0001"

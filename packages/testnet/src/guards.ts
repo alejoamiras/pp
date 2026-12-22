@@ -4,12 +4,12 @@ import { spawnSync } from "node:child_process"
 import { homedir } from "node:os"
 import { dirname } from "node:path"
 import { PORTAL_FACTORY_ABI, PROCESSOR_PORTAL_ABI, parseStackManifest, registeredTee, type TeeRegistryReader } from "@pp/bridge-core"
-import { scheduleSec, standaloneSchedule } from "@pp/asp-bot/standalone"
+import { type SigningSchedule, scheduleSec, standaloneSchedule } from "@pp/asp-bot/schedule"
 import { ASP_RECORD_MARGIN_SEC } from "@pp/bridge-core/asp-record"
 import { ANVIL_CLIENT_VERSION } from "@pp/sepolia-fork/anvil"
 import { type Address, type Hex, isAddressEqual, type PublicClient } from "viem"
 import { mnemonicToAccount, privateKeyToAddress } from "viem/accounts"
-import { BOT_SCHEDULE } from "./bot-run"
+import { BOT_SCHEDULE } from "./bot-schedule"
 import { firstLine, GuardError, markKeysRead } from "./errors"
 import { ASP_SIGNER_KEY, isKeyValue, type KeySpec, keyFilePath, listKeyPath, loadKeys } from "./keyfile"
 import { isLoopbackUrl, isPinned, LOCAL, MAINNET, SEPOLIA } from "./network"
@@ -163,7 +163,7 @@ type DeployInputs = { aspSigner?: Address | undefined; aspWindowSec?: number | u
  * its margin (`ASP_RECORD_MARGIN_SEC`), and the bot `bot-run` starts refuses to sign under one no longer than its
  * schedule (`BOT_SCHEDULE`, as the bot's own start check reads it).
  */
-export function aspWindowFloor(bot: ReturnType<typeof standaloneSchedule> = standaloneSchedule(BOT_SCHEDULE)): {
+export function aspWindowFloor(bot: SigningSchedule = standaloneSchedule(BOT_SCHEDULE)): {
 	minSec: bigint
 	setBy: string
 } {

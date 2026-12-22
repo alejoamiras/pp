@@ -9,6 +9,7 @@ import {
 import type { Hex } from "viem"
 import { privateKeyToAddress, sign } from "viem/accounts"
 import type { L1Block } from "./decide"
+import { scheduleSec, signingSchedule } from "./schedule"
 
 const SECP256K1_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n
 
@@ -37,21 +38,6 @@ export type SignerSettings = {
 	cadenceSec?: number | undefined
 	checkpointLagSec?: number | undefined
 }
-
-/** The three settings that take time out of the window. */
-export type SigningSchedule = Pick<SignerConfig, "cadenceSec" | "inclusionMarginSec" | "checkpointLagSec">
-
-/** A signer's schedule from its settings: cadence 300 s and checkpoint lag 60 s unless set. Checks nothing. */
-export function signingSchedule(s: Pick<SignerSettings, "cadenceSec" | "inclusionMarginSec" | "checkpointLagSec">): SigningSchedule {
-	return {
-		cadenceSec: BigInt(s.cadenceSec ?? 300),
-		inclusionMarginSec: BigInt(s.inclusionMarginSec),
-		checkpointLagSec: BigInt(s.checkpointLagSec ?? 60),
-	}
-}
-
-/** The time `s` takes of the window: a signer runs only under a longer window (`checkSignerConfig`). */
-export const scheduleSec = (s: SigningSchedule): bigint => s.cadenceSec + s.inclusionMarginSec + s.checkpointLagSec
 
 /** `s` as the signer takes it, its schedule as `signingSchedule` reads it. Checks nothing; the signer does. */
 export function signerConfig(s: SignerSettings): SignerConfig {

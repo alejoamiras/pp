@@ -1,12 +1,10 @@
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { BotSecrets, StandaloneBotConfig } from "@pp/asp-bot/standalone"
 import type { Hex } from "viem"
+import { BOT_SCHEDULE } from "./bot-schedule"
 import { GuardError } from "./errors"
 import { generationName } from "./schema"
 import type { Full } from "./tee-targets"
-
-/** The schedule settings the testnet bot runs with; `deploy` holds a generation's ASP window to them. */
-export const BOT_SCHEDULE = { inclusionMarginSec: 300 } as const satisfies Pick<StandaloneBotConfig, "inclusionMarginSec">
 
 /**
  * The standalone bot's config and secrets for a generation file. The registry's ASP key, its window and the
