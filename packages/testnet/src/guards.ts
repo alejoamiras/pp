@@ -159,9 +159,11 @@ export async function assertNode(node: { getNodeInfo(): Promise<NodeInfoLike> },
 type DeployInputs = { aspSigner?: Address | undefined; aspWindowSec?: number | undefined; lifetimeCap?: bigint | undefined }
 
 /**
- * The shortest ASP window that works, and what sets it: the wallet refuses every record under a window no longer than
- * its margin (`ASP_RECORD_MARGIN_SEC`), and the bot `bot-run` starts refuses to sign under one no longer than its
- * schedule (`BOT_SCHEDULE`, as the bot's own start check reads it).
+ * The shortest ASP window the wallet and the bot accept, and what sets it: the wallet refuses every record under a
+ * window no longer than its margin (`ASP_RECORD_MARGIN_SEC`), and the bot `bot-run` starts refuses to sign under one
+ * no longer than its schedule (asp-bot's default cadence and checkpoint lag with `BOT_SCHEDULE`'s inclusion margin, as
+ * the bot's own start check reads it). The page's read interval is not in it: just above it, the page can hold a record
+ * too old between reads (the README's `deploy` row).
  */
 export function aspWindowFloor(bot: SigningSchedule = standaloneSchedule(BOT_SCHEDULE)): {
 	minSec: bigint
@@ -200,7 +202,7 @@ export function assertDeployable(d: { bridge?: unknown; network: { l1ChainId: nu
 	if (BigInt(aspWindowSec) < floor.minSec)
 		throw new GuardError(
 			"expected",
-			`expected.aspWindowSec ${aspWindowSec} s is too short: the shortest window that works is ${floor.minSec} s, set by ${floor.setBy}`,
+			`expected.aspWindowSec ${aspWindowSec} s is too short: the shortest window the wallet and the bot accept is ${floor.minSec} s, set by ${floor.setBy}`,
 		)
 	if (d.network.l1ChainId !== LOCAL && aspSigner.toLowerCase() === LOCAL_ASP_SIGNER)
 		throw new GuardError(

@@ -17,6 +17,7 @@ import { pendingToReplace, replaceArgs, type TxReader } from "../pending"
 import { requireSections, type TestnetDeployment } from "../schema"
 import { journalTo } from "@pp/pp-env/send-log"
 import { assertSendChain, cliArgs, clientsOf, loadDeployment, main, report, sendLogPath } from "./common"
+import { failedLine } from "./pause-failed"
 import { l1Readers, l1Wallet, type Pricing } from "./wallet"
 
 /**
@@ -98,15 +99,3 @@ await main(async () => {
 		return 1
 	}
 })
-
-/** The `pause-failed` line: what the owner acts on, and, for a run that gave up, every hash it signed. */
-function failedLine(factory: string, e: PauseError): Record<string, string | number> {
-	return {
-		factory,
-		code: e.code,
-		nonce: e.nonce,
-		...(e.hash ? { hash: e.hash } : {}),
-		...(e.reason ? { reason: e.reason } : {}),
-		...(e.signed?.length ? { signed: e.signed.join(" ") } : {}),
-	}
-}

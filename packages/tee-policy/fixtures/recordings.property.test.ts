@@ -1,9 +1,10 @@
 /**
  * The policy on the committed recordings, each a request a local stack produced, changed the ways a client can change
- * it. A re-split of the outputs and exit parts that keeps every label's total is signed, with the body an independent
- * derivation gives; any amount off, or part moved to another label, is refused with the conservation or range code; any
- * change to what a spend claims of its creating transaction is refused; and a single change anywhere else is refused
- * unless `ACCEPTED` allows its field for that request kind. A sweep makes fixed changes to every leaf of every
+ * it. On a spend request (screened or ragequit), a re-split of the outputs and exit parts that keeps every label's total
+ * is signed, with the body an independent derivation gives; any amount off, or part moved to another label, is refused
+ * with the conservation or range code; and any change to what a spend claims of its creating transaction is refused,
+ * by the codec or the spend's own checks, which a full run must reach. On every recording, a single change anywhere else
+ * is refused unless `ACCEPTED` allows its field for that request kind. A sweep makes fixed changes to every leaf of every
  * recording in the slow run; on a pull request, to each own field once per request kind and anchor binding, and to a
  * fiftieth of each recording's witness and hint leaves. Hex in mixed case is read as the same value or refused at its
  * field, and a decimal with a leading zero is refused at its field. A refusal is the policy's own error with a listed
@@ -127,7 +128,9 @@ const ACCEPTED: readonly Entry[] = [
 		field: /^exits\.\d+\.payee$/,
 		kinds: ["screened", "ragequit"],
 		digest: "new",
-		why: "the payee is the client's and its exit's message hash carries it; zero and the portal are refused",
+		why:
+			"the payee is the client's and its exit's message hash carries it; src/exits.ts refuses zero and the portal as " +
+			"S1_EXIT_PAYEE before it encodes (src/ragequit.test.ts holds both, src/screened.test.ts the portal)",
 	},
 	{
 		field: /^core\.teeRegistry$/,
@@ -208,7 +211,8 @@ type Verdict =
 
 /**
  * What the policy makes of `wire`: the codec's refusal (`unparsed`), the policy's refusal code, or the digest it signs.
- * Any other error, or a code its list does not hold, is rethrown.
+ * The codec's refusal includes whatever it throws, as the enclave reads it: every throw out of its parse is
+ * REQUEST_MALFORMED. Any other error, or a code its list does not hold, is rethrown.
  */
 async function verdict(kind: Kind, wire: unknown): Promise<Verdict> {
 	if (kind !== "settle") {
@@ -734,7 +738,7 @@ describe("the policy on its recordings", () => {
 		offRuns.testTimeout,
 	)
 
-	const spend = "refuses any change to what a spend claims of its creating transaction, at the spend's own checks"
+	const spend = "refuses any change to what a spend claims of its creating transaction, some at the spend's own checks"
 	const spendRuns = propertyParams(import.meta.url, spend, 150, 60_000)
 	it(
 		spend,
@@ -747,13 +751,18 @@ describe("the policy on its recordings", () => {
 						.constantFrom(...part)
 						.chain((leaf) => changeOf(slotOf(r.wire, leaf.path).value, leaf).map((value) => ({ r, leaf, value }))),
 				)
+			// A codec refusal passes a draw, so a full run must also hold draws the spend's own checks refuse. A replay along
+			// a shrink path (`FC_PATH` with a `:`) need not; an index alone starts a full run there.
+			let reached = 0
 			await fc.assert(
 				fc.asyncProperty(arb, async ({ r, leaf, value }) => {
 					const v = await verdict(r.kind, changed(r.wire, [{ leaf, value }]))
 					expect("refused" in v && SPEND_CODES.has(v.refused), `${r.name}: ${nameOf(leaf)} gives ${JSON.stringify(v)}`).toBe(true)
+					if ("refused" in v && v.refused !== "unparsed") reached++
 				}),
 				spendRuns.fc,
 			)
+			if (!spendRuns.fc.path?.includes(":")) expect(reached, "draws refused at the spend's own checks").toBeGreaterThan(0)
 		},
 		spendRuns.testTimeout,
 	)

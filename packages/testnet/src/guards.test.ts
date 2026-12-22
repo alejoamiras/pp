@@ -237,7 +237,7 @@ describe("the guards", () => {
 		for (const w of [1, Number(ASP_RECORD_MARGIN_SEC), 660]) {
 			expect(() => assertDeployable(at(w))).toThrow(refusedBy("expected"))
 			expect(() => assertDeployable(at(w))).toThrow(
-				`expected.aspWindowSec ${w} s is too short: the shortest window that works is 661 s, set by the bot's signing ` +
+				`expected.aspWindowSec ${w} s is too short: the shortest window the wallet and the bot accept is 661 s, set by the bot's signing ` +
 					"schedule (cadence 300 s + margin 300 s + checkpoint lag 60 s = 660 s)",
 			)
 		}

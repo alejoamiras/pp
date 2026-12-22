@@ -5,6 +5,7 @@ import { codeOf } from "../errors"
 import { ASP_KEY, BINDING, MARGIN, served, TRUST, WINDOW } from "../../test-utils/asp-record"
 import { virtualTimer } from "../../test-utils/timer"
 import { recordEveryMs, recordFeed } from "./record-feed"
+import { RECORD_LIMITS } from "./screened-record"
 
 /** A link whose ASP registry holds the fixture's key and the window `windowSec`. */
 const linkWith = (windowSec = WINDOW) =>
@@ -58,6 +59,19 @@ describe("the page's ASP record, read in the background", () => {
 		for (let i = 0; i < 5; i++) await feed.read()
 		expect(await feed.lastRead()).toBe(b)
 		expect(urls).toEqual(Array(5).fill("http://bot/v1/records/latest"))
+	})
+
+	// Fails if the read takes another bound than the wallet's: a smaller one (the list snapshot's) refuses a record the
+	// wallet takes, and a larger one holds a record it refuses at the seal.
+	test("holds a record at the wallet's size bound, and keeps it through one a byte past that bound", async () => {
+		const padded = (text: string, bytes: number) => text + " ".repeat(bytes - new TextEncoder().encode(text).length)
+		const atBound = padded(served({ signedAt: 1n }), RECORD_LIMITS.maxBytes)
+		const past = padded(served(), RECORD_LIMITS.maxBytes + 1)
+		const { feed } = feedOver([() => new Response(atBound), () => new Response(past)])
+		await feed.read()
+		expect(await feed.lastRead()).toBe(atBound)
+		await feed.read()
+		expect(await feed.lastRead()).toBe(atBound)
 	})
 
 	// Fails if a send that finds a read under way starts a download of its own, or takes the record held before it.
