@@ -1007,7 +1007,7 @@ describe("a bridge of several notes", () => {
 	// send may leave out.
 	test.each([
 		["while it proves", "prove", "Nothing is sent yet; the local dev account sends after the last proof."],
-		["once its proofs are made", "handoff", "The local dev account will send any notes that still need bridging."],
+		["once its proofs are made", "handoff", "Any transaction this run still sends comes from the local dev account."],
 		["while it sends", "send", "The local dev account is sending the bridge"],
 	] as const)("a batch from the local dev account asks no one to approve it, %s", async (_when, hang, said) => {
 		const dev = { address: "0x00000000000000000000000000000000000000aA" as const, ready: async () => {} }
@@ -1026,12 +1026,17 @@ describe("a bridge of several notes", () => {
 		expect(screen.queryByText(/your Ethereum wallet/i)).toBeNull()
 	})
 
-	// Fails if a batch's caption once its proofs are made counts the picked notes: the send leaves out any bridged since.
-	test("a batch with its proofs made says the wallet will ask for the notes that still need bridging", async () => {
+	// Fails if a batch's caption once its proofs are made counts the picked notes, or promises a send: the send leaves
+	// out any bridged since, and a wallet that changes before the handoff stops the run with nothing sent.
+	test("a batch with its proofs made promises no send, also once the Aztec wallet disconnects before its handoff", async () => {
 		const app = await home(storeWith(B60), (s) => ({ ...s, sessions: unsent(s.sessions) }))
 		await openMain(app, "160")
 		await submit(app)
-		await screen.findByText("Your Ethereum wallet will ask you to send any notes that still need bridging.")
+		const caption = "Any transaction this run still sends needs your Ethereum wallet's approval."
+		await screen.findByText(caption)
+		act(() => app.control.disconnectAztec())
+		screen.getByText(caption)
+		expect(screen.queryByText(/will ask you to send/)).toBeNull()
 	})
 
 	test("after a reload, records still pending at the RPC show as one transaction's group, each note's row keeping its own", async () => {

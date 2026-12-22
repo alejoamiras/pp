@@ -244,17 +244,23 @@ export function reconcile(
 }
 
 /**
- * What the driver holds from a reading, for `hold`: the notes pending at the RPC, those unconfirmed or still
- * sending, and those gone through on this page that it lets go.
+ * What the driver holds from a reading, for `hold`: the notes pending at the RPC; those unconfirmed, still sending, or
+ * listed as bridged while the reading still shows them unspent; and those gone through on this page that it lets go.
  */
-export function holdsOf(p: Pick<PoolState, "inFlight" | "uncertain" | "sending" | "released"> | undefined): {
+export function holdsOf(p: Pick<PoolState, "inFlight" | "uncertain" | "sending" | "released" | "bridges" | "noteOf"> | undefined): {
 	inFlight: ReadonlySet<bigint>
 	unsettled: ReadonlySet<bigint>
 	released: ReadonlyMap<bigint, Hash | undefined>
 } {
+	// A listed bridge's note that still reads unspent is a lagging reading of a spend: a batch never takes it, and a
+	// one-note Submit answers from its record.
+	const lagging = (p?.bridges ?? []).flatMap((b) => {
+		const note = p?.noteOf.get(b.id)
+		return note && isUnspent(note) ? [note.commitment] : []
+	})
 	return {
 		inFlight: new Set(p?.inFlight.keys()),
-		unsettled: new Set([...(p?.uncertain.keys() ?? []), ...(p?.sending.keys() ?? [])]),
+		unsettled: new Set([...(p?.uncertain.keys() ?? []), ...(p?.sending.keys() ?? []), ...lagging]),
 		released: new Map(p?.released),
 	}
 }

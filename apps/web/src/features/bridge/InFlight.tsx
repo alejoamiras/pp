@@ -235,8 +235,8 @@ function BatchSending({ m }: { m: BridgeMachine }) {
 			{sent
 				? "Nothing to do; this takes a block or two."
 				: m.batch?.demo
-					? "The local dev account will send any notes that still need bridging."
-					: "Your Ethereum wallet will ask you to send any notes that still need bridging."}
+					? "Any transaction this run still sends comes from the local dev account."
+					: "Any transaction this run still sends needs your Ethereum wallet's approval."}
 			{sent && m.l1TxHash ? (
 				<p className="mt-1 font-mono text-xs break-all" data-testid="pending-tx">
 					{m.l1TxHash}
