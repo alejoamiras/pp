@@ -23,16 +23,19 @@ const history = (base: bigint) => ({
 })
 
 /**
- * One JSON-RPC endpoint's view of the guardian: its count at block 16, and its pending count on each ask
- * (the last value repeats), so a count can move between the check and the signature; `base` is the next
- * block's base fee.
+ * One JSON-RPC endpoint's view of the guardian: its count at block 16, its pending count on each ask
+ * (the last value repeats), so a count can move between the check and the signature, and its count at the
+ * finalized block; `base` is the next block's base fee.
  */
-function endpoint(latest: number, pending: number[], base = 88_000n) {
+function endpoint(latest: number, pending: number[], base = 88_000n, final = latest) {
 	const asked: string[] = []
+	const count = (at: string) => {
+		if (at === "pending") return pending.length > 1 ? (pending.shift() as number) : pending[0]
+		return at === "finalized" ? final : latest
+	}
 	const request = async ({ method, params }: { method: string; params?: unknown[] }) => {
 		asked.push(method === "eth_getTransactionCount" ? `count@${(params as string[])[1]}` : method)
-		if (method === "eth_getTransactionCount")
-			return toHex((params as string[])[1] === "pending" ? (pending.length > 1 ? (pending.shift() as number) : pending[0]) : latest)
+		if (method === "eth_getTransactionCount") return toHex(count((params as string[])[1]))
 		const answers: Record<string, unknown> = {
 			eth_chainId: toHex(sepolia.id),
 			eth_getBlockByNumber: block(base),
@@ -85,7 +88,7 @@ describe("openFunded", () => {
 		const [read, send] = [endpoint(4, [4]), endpoint(4, [4, 5])]
 		const { hash, signed } = await run(read, send)
 		expect(hash).not.toBeInstanceOf(Error)
-		expect(read.asked).toContain("count@0x10")
+		expect(read.asked).toEqual(expect.arrayContaining(["count@0x10", "count@finalized"]))
 		// Priced from the blocks' tips, floored at 1,000,000 wei, not the endpoint's 2 wei, under twice the base fee.
 		expect(signed.map((t) => [t.nonce, t.gas, t.maxFeePerGas, t.maxPriorityFeePerGas])).toEqual([
 			[4, 60_000n, 2n * 88_000n + 1_000_000n, 1_000_000n],
@@ -97,6 +100,15 @@ describe("openFunded", () => {
 		const { hash, signed } = await run(endpoint(4, [4], half), endpoint(4, [4], half))
 		expect([String(hash), signed]).toEqual([
 			expect.stringMatching(/gas: a send now takes a max fee of 1001000000 wei .* above its cap of 1000000000 wei; .*run open again/),
+			[],
+		])
+	})
+
+	it("signs nothing while a transaction of the guardian's below the nonce it would sign is not final", async () => {
+		// Signed above it, the open could outlive a reorg that drops it, and a later pause could take its nonce.
+		const { hash, signed } = await run(endpoint(5, [5], 88_000n, 4), endpoint(5, [5]))
+		expect([String(hash), signed]).toEqual([
+			expect.stringMatching(/gas: the guardian's transactions from nonce 4 are not final yet; run open again once they are$/),
 			[],
 		])
 	})
