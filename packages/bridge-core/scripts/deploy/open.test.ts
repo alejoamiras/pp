@@ -857,11 +857,23 @@ describe("pauseEntries", () => {
 		expect([r.nonce, c.sent.map((t) => (t.hash === old.hash ? "old" : t.nonce))]).toEqual([6, ["old", 6]])
 	})
 
-	it("ends PAUSE_UNCONFIRMED after three sends, never paused, while the counts keep lagging below a spent nonce", async () => {
+	it("ends PAUSE_UNCONFIRMED after one signature sent three times, never paused, while the counts lag below a spent nonce", async () => {
 		const { c, l1, guardian, old } = await afterAnOldPause()
 		const signed: number[] = []
+		const sent: Hex[] = []
+		const send = guardian.sendRawTransaction
+		guardian.sendRawTransaction = (async (q: { serializedTransaction: Hex }) => {
+			sent.push(keccak256(q.serializedTransaction))
+			return send(q as never)
+		}) as never
 		const e = await pauseEntries(target(l1), guardian, { ...FAST, onSigned: (s) => signed.push(s.nonce) }).catch((x: unknown) => x)
-		expect([e, signed, c.sent]).toMatchObject([{ code: "PAUSE_UNCONFIRMED", nonce: 5 }, [5, 5, 5], [old]])
+		expect([e, signed, sent.length, new Set(sent).size, c.sent]).toMatchObject([
+			{ code: "PAUSE_UNCONFIRMED", nonce: 5, hash: sent[0] },
+			[5],
+			3,
+			1,
+			[old],
+		])
 	})
 
 	it("ends PAUSE_UNCONFIRMED when the pause's block, the one at its height, is not in the finalized header's history", async () => {
