@@ -231,12 +231,17 @@ describe("the bridge machine", () => {
 		expect([S.sending(), S.submitted(), sent].map(awaitsWallet)).toEqual([false, true, false])
 	})
 
-	test("a reverted record's failure carries its hash only when it has one", () => {
+	// Fails if a hashless error record keeps the hash of the record it replaces, on the screen or on its stop, as a
+	// reopened bridge would then name a transaction that is not its own.
+	test("a reverted record's failure carries its hash only when it has one, never the replaced record's", () => {
 		const l1TxHash = `0x${"cd".repeat(32)}` as const
 		const failed = (r: BridgeRecordView) => bridgeReducer(S.sending(), { type: "record", record: r }).failure
 		const reverted = { code: "REVERTED", during: "submitted", offer: "prove-again" }
 		expect(failed({ ...record({ error: "REVERTED" }), l1TxHash })).toStrictEqual({ ...reverted, l1TxHash })
 		expect(failed(record({ error: "REVERTED" }))).toStrictEqual(reverted)
+		const hashed = bridgeReducer(S.sending(), { type: "record", record: { ...record("mined"), l1TxHash } })
+		const replaced = bridgeReducer(hashed, { type: "record", record: record({ error: "REVERTED" }) })
+		expect([hashed.l1TxHash, replaced.l1TxHash, replaced.failure]).toStrictEqual([l1TxHash, null, reverted])
 	})
 })
 

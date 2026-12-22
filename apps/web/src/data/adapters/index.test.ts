@@ -58,6 +58,8 @@ const exitCalls: string[] = []
 const sendCalls: string[] = []
 /** What the session chunk's `screenedS1For` was handed. */
 let sealedDeps: Record<string, unknown> | null = null
+/** What the session chunk's `ragequitS1For` was handed. */
+let ragequitDeps: Record<string, unknown> | null = null
 /** What the ASP record's background read was built with. */
 let feedDeps: Record<string, unknown> | null = null
 /** The session chunk's claims sealer, which the sealed send must be handed. */
@@ -117,6 +119,13 @@ const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> 
 			}),
 			stackWithdraw: () => ({}),
 			claimSealerFor: () => claimsSealer,
+			ragequitS1For: (_manifest: unknown, d: Record<string, unknown>) => {
+				ragequitDeps = d
+				return {
+					ragequit: async () => exitCalls.push("sealed ragequit") && { status: "success" },
+					forget: () => exitCalls.push("forget sealed ragequit"),
+				}
+			},
 			screenedS1For: (_manifest: unknown, d: Record<string, unknown>) => {
 				sealedDeps = d
 				return {
@@ -146,7 +155,7 @@ const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> 
 		module: {
 			recordFeed: (d: Record<string, unknown>) => {
 				feedDeps = d
-				return { read: async () => ({ everyMs: 60_000 }), lastRead: async () => "record" }
+				return { read: async () => ({ everyMs: 60_000 }), lastRead: async () => "the last record read" }
 			},
 		},
 	},
@@ -166,6 +175,7 @@ beforeEach(() => {
 	exitCalls.length = 0
 	sendCalls.length = 0
 	sealedDeps = null
+	ragequitDeps = null
 	feedDeps = null
 	vi.resetModules()
 	for (const [name, { path, module }] of Object.entries(CHUNKS))
@@ -208,6 +218,13 @@ test.each([
 		call: (s: DataSource) =>
 			s.aztec.transferPrivate(OWNER, { to: OWNER, amount: 1n, label: 1n }, { epoch: 1, handoff: () => {}, live: () => true }),
 		loaded: { status: "success" },
+	},
+	{
+		chunk: "record-feed",
+		read: "the ASP record",
+		s1: true,
+		call: (s: DataSource) => s.aspRecord?.read(),
+		loaded: { everyMs: 60_000 },
 	},
 	{ chunk: "connector", read: "the wallet connector", call: (s: DataSource) => s.wallet(), loaded: { current: expect.any(Function) } },
 ])("$read: a $chunk chunk that fails to load reads PAGE_LOAD_FAILED, and the next call loads it", async ({ chunk, call, loaded, s1 }) => {
@@ -341,7 +358,8 @@ test.each(["ragequitSeed", "sendSeed"] as const)(
 // Fails if a build whose claims publish an S1 sends privately through the token sends, whose transaction publishes none
 // and whose outputs a pinned wallet never stores, or another build through the wallet's seal; if a drop of the seed
 // after the sealed send loads does not reach it; if the sealed send checks under another allow list; if a build
-// without it reads the ASP's record, or one with it has no background read for its send to take, or reads another bot.
+// without it reads the ASP's record, or one with it has no background read for its send to take, reads another bot, or
+// hands its send another record than the last the read took.
 test.each([
 	{ s1: true, sent: ["sealed", "forget"] },
 	{ s1: false, sent: ["token sends"] },
@@ -362,7 +380,22 @@ test.each([
 		expect(sealedDeps?.sealer).toBe(claimsSealer)
 		await source.aspRecord?.read()
 		expect(feedDeps).toMatchObject({ botUrl: "http://127.0.0.1:9", link: claimsSealer.enclave.link })
+		const record = sealedDeps?.record as () => Promise<unknown>
+		await expect(record()).resolves.toBe("the last record read")
 	} else expect([sealedDeps, source.aspRecord]).toEqual([null, undefined])
+})
+
+// Fails if a build whose claims publish an S1 sends its ragequit through the exits, seals it with another sealer than the
+// claims sealer, or a drop of its seed after it loads does not reach it.
+test("a build whose claims publish an S1 seals its ragequit with the claims sealer, and a drop of its seed reaches it", async () => {
+	mocked.claimsPublishS1 = true
+	const source = await (await import("./index")).loadSource()
+	const on = { epoch: 1, handoff: () => {}, live: () => true }
+	const quit = source.aztec.ragequit(OWNER, { payee: `0x${"99".repeat(20)}`, label: 1n, amount: 1n }, on)
+	await expect(quit).resolves.toMatchObject({ status: "success" })
+	source.ragequitSeed?.forget()
+	expect(exitCalls).toEqual(["sealed ragequit", "forget sealed ragequit"])
+	expect(ragequitDeps?.sealer).toBe(claimsSealer)
 })
 
 test("an exits read asked for before a forget that comes while the exits load is forgotten once it starts", async () => {

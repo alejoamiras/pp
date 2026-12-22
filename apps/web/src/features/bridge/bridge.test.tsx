@@ -8,7 +8,17 @@ import type { DataSource } from "../../data/source"
 import type { FixtureControl } from "../../data/fixtures/control"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { nullifierOf } from "../../data/fixtures/session"
-import { connectAztec, FIXTURE_PAGE, labelRow, memoryStore, noteRow, renderApp, sections, signIn } from "../../test-utils/app"
+import {
+	connectAztec,
+	FIXTURE_PAGE,
+	invalidations,
+	labelRow,
+	memoryStore,
+	noteRow,
+	renderApp,
+	sections,
+	signIn,
+} from "../../test-utils/app"
 import { shortHex } from "../../ui"
 import { AFTER_SEND } from "./Failure"
 import { fromNote } from "./InFlight"
@@ -322,6 +332,17 @@ describe("the bridge screen", () => {
 		await screen.findByText("The funds are on Aztec under the same label.")
 		expect(app.control.state().bridges).toMatchObject([{ state: "claimed", amount: "70000000" }])
 		expect(app.control.state().sent).toEqual({ l1: 1, aztec: 1 })
+	})
+
+	// Fails if a bridge step's end reads the posted lists: a check under lists posted meanwhile downloads them from the
+	// bot, which would tell whoever runs it when the bridge was sent.
+	test("a bridge's send ends with a refresh that leaves the allow list alone", async () => {
+		const app = await openBridge()
+		const count = invalidations()
+		await submit(app)
+		await landed()
+		await waitFor(() => expect(count().all).toBeGreaterThan(0))
+		expect(count().allowList).toBe(0)
 	})
 
 	test("shows the proving pause first; a prove that hangs stops at 60 s of chain time with nothing sent, and Prove again recovers", async () => {
