@@ -435,6 +435,7 @@ jobs:
               ],
               "test/integration/standalone.integration.test.ts": [
                 "posts with keys given as values, serves its signed record, reports its own checkpointed post, and stops on a signal leaving no port row or store",
+                "runs with the poster secret alone, as a bot without the ASP key: posts and serves its snapshot, signs no record and serves none, and stops on a signal leaving no port row or store",
                 "exits on a registry whose poster is not the poster secret's account",
                 "exits on a registry whose birth intake is not the intake secret's account"
               ]

@@ -8,6 +8,7 @@ import {
 	SendPath,
 	type SendPathClock,
 	type SendPathError,
+	type SendPathErrorKind,
 	type JournalEntry,
 	type SendPathOptions,
 	sendThrough,
@@ -39,6 +40,17 @@ const knownOn =
 	(m, p) =>
 		m === "eth_getTransactionByHash" && hashes.includes(String(p[0])) ? { result: { hash: p[0] } } : { result: null }
 const failure = (e: unknown) => e as SendPathError
+/** Another transaction of the sender's at `nonce`: the same call as {@link signed}'s, at higher fees. */
+const repriced = (nonce: number) =>
+	SENDER.signTransaction({
+		chainId: 11155111,
+		type: "eip1559",
+		nonce,
+		gas: 21_000n,
+		maxFeePerGas: 3n,
+		maxPriorityFeePerGas: 2n,
+		to: STRANGER.address,
+	})
 
 const HASH = `0x${"ab".repeat(32)}` as Hex
 const rpcError = (code: number, message: string) => JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code, message } })
@@ -71,6 +83,7 @@ describe("an endpoint's answer to a send", () => {
 		["geth: max fee per gas less than block base fee", 200, rpcError(-32000, "max fee per gas less than block base fee"), "final"],
 		["geth: transaction type not supported", 200, rpcError(-32000, "transaction type not supported"), "final"],
 		["Tenderly: HTTP 429", 429, "Too Many Requests", "refused"],
+		["a gateway's HTTP 503, which may come after it forwarded the bytes", 503, "Service Unavailable", "ambiguous"],
 		["alloy: -32005 rate limited", 200, rpcError(-32005, "rate limited, try again in 4ms"), "refused"],
 		["alloy: 429 Too Many Requests", 200, rpcError(429, "Too Many Requests"), "refused"],
 		["alloy: -32000 too many requests", 200, rpcError(-32000, "too many requests"), "refused"],
@@ -80,9 +93,10 @@ describe("an endpoint's answer to a send", () => {
 			rpcError(-32007, "100/second request limit reached - reduce calls per second or upgrade your account at quicknode.com"),
 			"refused",
 		],
-		["alloy: header not found", 200, rpcError(-32000, "header not found"), "refused"],
-		["alloy: 1008 alone", 200, rpcError(1008, "too busy"), "refused"],
-		["alloy: -32055 alone", 200, rpcError(-32055, "upstream error"), "refused"],
+		// alloy retries these too, but a gateway may answer them after it forwarded the bytes.
+		["alloy: header not found", 200, rpcError(-32000, "header not found"), "ambiguous"],
+		["alloy: 1008 alone", 200, rpcError(1008, "too busy"), "ambiguous"],
+		["alloy: -32055 alone", 200, rpcError(-32055, "upstream error"), "ambiguous"],
 		["alloy: -32016 with rate limit", 200, rpcError(-32016, "over rate limit"), "refused"],
 		["alloy: -32016 without it", 200, rpcError(-32016, "over quota"), "final"],
 		["alloy: -32012 with credits", 200, rpcError(-32012, "credits limited to 6000/sec"), "refused"],
@@ -159,10 +173,10 @@ describe("a send", () => {
 
 	it("offers the same bytes again on refusals of every kind, and is admitted with the local hash", async () => {
 		const raw = await signed(2)
-		const answers: StubAnswer[] = [{ status: 429 }, { status: 503 }, { error: { code: -32005, message: "rate limit exceeded" } }]
+		const answers: StubAnswer[] = [{ status: 429 }, { error: { code: -32005, message: "rate limit exceeded" } }]
 		send.set((m) => (m === "eth_sendRawTransaction" ? (answers.shift() ?? { result: keccak256(raw) }) : { result: null }))
 		expect(await path().send(raw)).toBe(keccak256(raw))
-		expect(send.sends()).toEqual([raw, raw, raw, raw])
+		expect(send.sends()).toEqual([raw, raw, raw])
 	})
 
 	it("takes 'already known' after an answer lost to a timeout or an unreadable body as admitted", async () => {
@@ -367,6 +381,95 @@ describe("a send", () => {
 		expect(failure(await p.send(held).catch((x) => x)).message).toMatch(/already sent .* is waiting on it$/)
 		expect(await p.resend(keccak256(unanswered))).toBe(keccak256(unanswered))
 		expect(failure(await p.resend(keccak256(held)).catch((x) => x)).message).toMatch(/holds no nonce on this send path$/)
+		p.close()
+	})
+
+	it("holds the nonce of a send every attempt of which a gateway answered 503, since it may have forwarded the bytes", async () => {
+		read.set(() => ({ result: null }))
+		// A gateway that hands the bytes on to its node, then answers 503; neither endpoint shows them yet.
+		const forwarded: unknown[] = []
+		send.set((m, q) => {
+			if (m !== "eth_sendRawTransaction") return { result: null }
+			forwarded.push(q[0])
+			return { status: 503, body: "Service Unavailable" }
+		})
+		const p = path({ budgetMs: 1_500, attemptTimeoutMs: 1_000 })
+		const raw = await signed(80)
+		const e = failure(await p.send(raw).catch((x) => x))
+		expect([e.kind, e.mayBeOut, forwarded[0]]).toEqual(["budget", true, raw])
+		send.set((m, q) => (m === "eth_sendRawTransaction" ? { result: keccak256(q[0] as Hex) } : { result: null }))
+		expect(failure(await p.send(await repriced(80)).catch((x) => x)).message).toMatch(/already sent .* is waiting on it$/)
+		p.close()
+	})
+
+	it.each([
+		["admitted", /^attempt 1: admitted$/, (raw: Hex): StubAnswer => ({ result: keccak256(raw) }), false, 2_000],
+		["known", /^attempt 1: known$/, (): StubAnswer => ({ error: { code: -32000, message: "already known" } }), false, 2_000],
+		["left unanswered", /^attempt 1: ambiguous/, (): StubAnswer => ({ until: new Promise(() => {}) }), false, 50],
+		// Every attempt refused, then the lookup at the budget's end finds the hash: only the lookup marks it.
+		["found by the last lookup", /^lookup: found$/, (): StubAnswer => ({ status: 429 }), true, 500],
+	])("keeps a send %s as may be out when the journal does not take that", async (_, refused, answer, readKnows, attemptTimeoutMs) => {
+		const raw = await signed(81)
+		read.set(readKnows ? knownOn([keccak256(raw)]) : () => ({ result: null }))
+		send.set((m, q) => (m === "eth_sendRawTransaction" ? answer(q[0] as Hex) : { result: null }))
+		const journal = (e: JournalEntry) => {
+			if (refused.test(e.event)) throw new Error("disk full")
+		}
+		const p = path({ budgetMs: attemptTimeoutMs * 6, attemptTimeoutMs, journal })
+		await expect(p.send(raw)).rejects.toThrow("disk full")
+		// Its sender stops: the same bytes sent again end there, and must not free the nonce they may hold.
+		const e = failure(await p.send(raw, AbortSignal.abort()).catch((x) => x))
+		expect([e.kind, e.mayBeOut]).toEqual(["closed", true])
+		expect(failure(await p.send(await repriced(81)).catch((x) => x)).message).toMatch(/already sent .* is waiting on it$/)
+		p.close()
+	})
+
+	it.each<[SendPathErrorKind, StubAnswer]>([
+		["final", { error: { code: -32000, message: "insufficient funds for gas * price + value" } }],
+		["conflict", { error: { code: -32000, message: "nonce too low" } }],
+		["other-hash", { result: `0x${"cd".repeat(32)}` }],
+	])("reports a send ended %s as may be out, since only a refusal says its bytes never left", async (kind, answer) => {
+		read.set(() => ({ result: null }))
+		send.set((m) => (m === "eth_sendRawTransaction" ? answer : { result: null }))
+		const p = path({ attemptTimeoutMs: 2_000, budgetMs: 4_000 })
+		const e = failure(await p.send(await signed(82)).catch((x) => x))
+		expect([e.kind, e.mayBeOut]).toEqual([kind, true])
+		p.close()
+	})
+
+	it("sends bytes a final answer ended again on resend, while a plain send of them still gets that answer without leaving", async () => {
+		read.set(() => ({ result: null }))
+		let funded = false
+		const unpaid: StubAnswer = { error: { code: -32000, message: "insufficient funds for gas * price + value" } }
+		send.set((m, q) => (m !== "eth_sendRawTransaction" ? { result: null } : funded ? { result: keccak256(q[0] as Hex) } : unpaid))
+		const p = path({ attemptTimeoutMs: 2_000, budgetMs: 4_000 })
+		const raw = await signed(83)
+		expect(failure(await p.send(raw).catch((x) => x)).kind).toBe("final")
+		funded = true
+		expect(failure(await p.send(raw).catch((x) => x)).kind).toBe("final")
+		expect(send.sends()).toEqual([raw])
+		expect(await p.resend(keccak256(raw))).toBe(keccak256(raw))
+		expect(send.sends()).toEqual([raw, raw])
+		p.close()
+	})
+
+	it("sends a repricing a final answer ended again once its holder is released for it again", async () => {
+		read.set(() => ({ result: null }))
+		let funded = false
+		const holder = await signed(84)
+		const next = await repriced(84)
+		const unpaid: StubAnswer = { error: { code: -32000, message: "insufficient funds for gas * price + value" } }
+		send.set((m, q) =>
+			m !== "eth_sendRawTransaction" ? { result: null } : funded || q[0] === holder ? { result: keccak256(q[0] as Hex) } : unpaid,
+		)
+		const p = path({ attemptTimeoutMs: 2_000, budgetMs: 4_000 })
+		expect(await p.send(holder)).toBe(keccak256(holder))
+		p.reprice(keccak256(holder))
+		expect(failure(await p.send(next).catch((x) => x)).kind).toBe("final")
+		funded = true
+		p.reprice(keccak256(holder))
+		expect(await p.send(next)).toBe(keccak256(next))
+		expect(send.sends()).toEqual([holder, next, next])
 		p.close()
 	})
 

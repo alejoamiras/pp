@@ -71,7 +71,9 @@ let connector: RealConnector | null = null
 const loadConnector = loadOnce(() => loadRealConnector(stageManifest(deployment.stage, deployment), waits).then((c) => (connector = c)))
 const current = (): HeldWallet | null => connector?.current() ?? null
 
-const sessionChunk = () => importChunk(import("./session"))
+// One import shared by every concurrent caller: vitest's mocker hands a second import of a mocked module, made from the
+// same module while the first is pending, the real one.
+const sessionChunk = loadOnce(() => importChunk(import("./session")))
 /** The page's signer verdict: the sealer's, once it loads, and clear before, when no check has run. */
 const signer = watchRelay()
 /**

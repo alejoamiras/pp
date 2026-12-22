@@ -61,7 +61,8 @@ export interface SealedRagequit {
 	/**
 	 * Drops the kept output seed, so the next ragequit, whatever its intent, draws a new one. One under way stops with
 	 * `CONTEXT_CHANGED` at its next step: before the wallet's seal, before the signing request once the seal has begun,
-	 * and before the hand-off once that request has; nothing is sent and no seed is kept.
+	 * and before the hand-off once that request has, a seal or signing request that fails meanwhile included; nothing is
+	 * sent and no seed is kept.
 	 */
 	forget(): void
 }

@@ -58,6 +58,8 @@ const exitCalls: string[] = []
 const sendCalls: string[] = []
 /** What the session chunk's `screenedS1For` was handed. */
 let sealedDeps: Record<string, unknown> | null = null
+/** The session chunk's claims sealer, which the sealed send must be handed. */
+const claimsSealer = { watch: { subscribe: () => () => {} } }
 /** The allow list's own progress callback, and its answer to a Check again. */
 let allowProgress: ((p: unknown) => void) | null = null
 
@@ -112,7 +114,7 @@ const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> 
 				ragequit: async () => exitCalls.push("ragequit") && { status: "success" },
 			}),
 			stackWithdraw: () => ({}),
-			claimSealerFor: () => ({ watch: {} }),
+			claimSealerFor: () => claimsSealer,
 			screenedS1For: (_manifest: unknown, d: Record<string, unknown>) => {
 				sealedDeps = d
 				return {
@@ -187,20 +189,23 @@ test.each([
 	{ chunk: "session", read: "the sessions", call: (s: DataSource) => s.sessions.forget(), loaded: "forgotten" },
 	{ chunk: "session", read: "the exit tickets", call: (s: DataSource) => s.exits.tickets(`0x${"99".repeat(20)}`), loaded: [] },
 	{ chunk: "allow-list", read: "the allow list", call: (s: DataSource) => s.allowList.current(), loaded: "record" },
-	{ chunk: "connector", read: "the wallet connector", call: (s: DataSource) => s.wallet(), loaded: { current: expect.any(Function) } },
-])(
-	"$read: a $chunk chunk that fails to load reads PAGE_LOAD_FAILED, and the next call loads it",
-	async ({ chunk, call, loaded }) => {
-		const source = await (await import("./index")).loadSource()
-		failing.add(chunk)
-		await expect(call(source)).rejects.toMatchObject({ name: "BridgeFailure", code: "PAGE_LOAD_FAILED" })
-		failing.delete(chunk)
-		await expect(call(source)).resolves.toEqual(loaded)
-		// The first session case's second call transforms that chunk's real import graph, about 4 s cold on its own, inside
-		// the case; on a loaded host that crosses the default 5 s.
+	{
+		chunk: "session",
+		read: "a sealed private send",
+		s1: true,
+		call: (s: DataSource) =>
+			s.aztec.transferPrivate(OWNER, { to: OWNER, amount: 1n, label: 1n }, { epoch: 1, handoff: () => {}, live: () => true }),
+		loaded: { status: "success" },
 	},
-	15_000,
-)
+	{ chunk: "connector", read: "the wallet connector", call: (s: DataSource) => s.wallet(), loaded: { current: expect.any(Function) } },
+])("$read: a $chunk chunk that fails to load reads PAGE_LOAD_FAILED, and the next call loads it", async ({ chunk, call, loaded, s1 }) => {
+	mocked.claimsPublishS1 = s1 === true
+	const source = await (await import("./index")).loadSource()
+	failing.add(chunk)
+	await expect(call(source)).rejects.toMatchObject({ name: "BridgeFailure", code: "PAGE_LOAD_FAILED" })
+	failing.delete(chunk)
+	await expect(call(source)).resolves.toEqual(loaded)
+})
 
 test("the token's read is held to the manifest's portal and pins", async () => {
 	await (await import("./index")).loadSource()
@@ -336,8 +341,10 @@ test.each([
 	})
 	source.sendSeed?.forget()
 	expect(sendCalls).toEqual(sent)
-	if (s1) expect(sealedDeps).toMatchObject({ botUrl: "http://127.0.0.1:9", allowList: source.allowList })
-	else expect(sealedDeps).toBeNull()
+	if (s1) {
+		expect(sealedDeps).toMatchObject({ botUrl: "http://127.0.0.1:9", allowList: source.allowList })
+		expect(sealedDeps?.sealer).toBe(claimsSealer)
+	} else expect(sealedDeps).toBeNull()
 })
 
 test("an exits read asked for before a forget that comes while the exits load is forgotten once it starts", async () => {
