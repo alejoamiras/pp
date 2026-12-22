@@ -16,6 +16,8 @@ export const EXIT_CODES = {
 	REFUSED: 2,
 	/** No Outbox root covered a burn within the epoch-proof budget. */
 	EPOCH_PROOF_TIMEOUT: 3,
+	/** `--settle` found every listed burn with a ticket paid before it ran, so it checked none. */
+	PAID_BEFORE: 4,
 } as const
 
 export type ExitClass = keyof typeof EXIT_CODES
@@ -142,6 +144,8 @@ const ENTRIES = {
 		"replay",
 		"replayNote",
 	],
+	/** Each burn `--settle` found paid as it started: skipped, never checked here. */
+	paidBefore: ["l2TxHash", "amount"],
 } as const
 
 type Primitive = string | number | bigint | boolean

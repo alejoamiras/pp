@@ -36,7 +36,7 @@ export type ExitContext = {
 	payee: Address
 	report: CanaryReport
 	burns: Burn[]
-	/** Lower-case L2 hashes of the burns settled. */
+	/** Lower-case L2 hashes of the burns settled: by this run, checked, or before it (`paidBefore` in the report). */
 	settled: Set<string>
 	/** The one budget every burn's epoch proof shares, unless `until` is set. */
 	epochProofBudgetMs: number

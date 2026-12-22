@@ -1,5 +1,5 @@
 import { TxHash } from "@aztec-labs/stdlib/tx"
-import { type ExitTicket, PUBLIC_CHAIN_TIMING, ticketExitId } from "@pp/bridge-core"
+import { type ExitTicket, PROCESSOR_PORTAL_ABI, PUBLIC_CHAIN_TIMING, ticketExitId } from "@pp/bridge-core"
 import { s1In } from "@pp/bridge-core/settle-request"
 import { receiptFor } from "@pp/bridge-core/tx-effect"
 import { s1Signer } from "@pp/bridge-core/validity-request"
@@ -108,20 +108,54 @@ export async function epochThenSettle(c: ExitContext, tickets: readonly ExitTick
 		throw new CanaryError("FAILED", "COSIGN_CHECK", "no settle's replay met the Outbox's or the portal's refusal of a second payment")
 }
 
+/** The portal's `exitPaid` for `t` at L1's latest block. No node read, so a node fault stays the epoch-proof poll's to absorb. */
+const paidOnL1 = (c: Pick<ExitContext, "l1" | "d">, t: ExitTicket) =>
+	c.l1.readContract({ address: c.d.bridge.portal, abi: PROCESSOR_PORTAL_ABI, functionName: "exitPaid", args: [ticketExitId(t)] })
+
+/**
+ * The tickets still to pay. Each one the portal already paid as this run starts is named "paid before this run" with its
+ * amount, entered in the report apart from the settles this run checks, and skipped: an earlier run stopped between its
+ * send and its checks would otherwise strand the burns listed after it.
+ */
+async function skipPaidBefore(c: ExitContext, tickets: readonly ExitTicket[]): Promise<ExitTicket[]> {
+	const open: ExitTicket[] = []
+	for (const t of tickets) {
+		if (!(await paidOnL1(c, t))) {
+			open.push(t)
+			continue
+		}
+		c.settled.add(t.l2TxHash.toLowerCase())
+		c.report.push("paidBefore", { l2TxHash: t.l2TxHash, amount: t.amount })
+		c.log(`L2 tx ${t.l2TxHash} was paid before this run (${t.amount}); skipping it`)
+		report("paidBefore", { l2TxHash: t.l2TxHash, amount: t.amount })
+	}
+	c.report.flush()
+	return open
+}
+
 /**
  * `canary --settle`: every listed burn's ticket to the canary owner, settled once an Outbox root covers each, with the
  * same checks as a run's, and the owner's balance delta over these settles against what they paid. A listed burn with
- * no ticket does not hold up the others: it stays unsettled, and is named after.
- * @throws CanaryError `BALANCE_DELTA`; `TICKET_NOT_FOUND` after the settles, naming each listed burn without a ticket
+ * no ticket does not hold up the others: it stays unsettled, and is named after. A ticket already paid as the run
+ * starts is skipped and never counts as checked; one this run settles without its checks still fails.
+ * @throws CanaryError `BALANCE_DELTA`; `TICKET_NOT_FOUND` after the settles, naming each listed burn without a ticket;
+ *   `PAID_BEFORE` when every listed burn with a ticket was paid before the run, so it checked none
  */
 export async function settleListed(c: ExitContext): Promise<void> {
 	const { found, missing } = ticketsOf(c.burns, await c.client.exitTickets({ payee: c.payee }), c.payee)
 	if (missing.length) c.log(`no exit ticket from L2 tx ${missing.join(", ")}; settling the other ${found.length}`)
+	const open = await skipPaidBefore(c, found)
 	const before = await ownerBalance(c)
-	await epochThenSettle(c, found)
+	if (open.length) await epochThenSettle(c, open)
 	const delta = (await ownerBalance(c)) - before
-	const paid = found.reduce((s, t) => s + t.amount, 0n)
+	const paid = open.reduce((s, t) => s + t.amount, 0n)
 	c.report.set("balanceDelta", delta)
 	if (delta !== paid) throw new CanaryError("FAILED", "BALANCE_DELTA", `the owner received ${delta}, the settles paid ${paid}`)
 	if (missing.length) throw new CanaryError("FAILED", "TICKET_NOT_FOUND", `no exit ticket to ${c.payee} from L2 tx ${missing.join(", ")}`)
+	if (found.length && !open.length)
+		throw new CanaryError(
+			"PAID_BEFORE",
+			"PAID_BEFORE",
+			`every listed burn with a ticket was paid before this run, so none was settled and checked here: ${found.map((t) => t.l2TxHash).join(", ")}`,
+		)
 }

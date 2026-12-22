@@ -1,4 +1,5 @@
 import { type ExitTicket, PROCESSOR_PORTAL_ABI, ticketExitId } from "@pp/bridge-core"
+import { readFileSync } from "node:fs"
 import { type Address, encodeAbiParameters, encodeEventTopics, type Hex, type Log } from "viem"
 import { describe, expect, it, onTestFinished, vi } from "vitest"
 import { CanaryReport } from "../report"
@@ -70,9 +71,10 @@ const settledLog = (t: ExitTicket): Log =>
 /**
  * The chain as `--settle` reads it: the tickets the node shows, the owner's balance, and the portal, whose settle of a
  * ticket already paid returns the transaction that paid it (as bridge-core's does), sending nothing new. A new send goes
- * through the run's checking sender, which records what its checks saw; `credit` is what the owner receives per settle.
+ * through the run's checking sender, which records what its checks saw, unless another payer's settle of a ticket in
+ * `raced` lands first; `credit` is what the owner receives per settle.
  */
-function chain(credit = (t: ExitTicket) => t.amount) {
+function chain(credit = (t: ExitTicket) => t.amount, raced: readonly Hex[] = []) {
 	const tickets: ExitTicket[] = []
 	const paid = new Map<string, Hex>()
 	const byL1 = new Map<Hex, ExitTicket>()
@@ -87,7 +89,7 @@ function chain(credit = (t: ExitTicket) => t.amount) {
 			const done = paid.get(t.l2TxHash)
 			if (done) return done
 			const exitId = ticketExitId(t)
-			seen.set(exitId.toLowerCase(), { exitId, checkpoint: 14n, cosigner: S1_SIGNER } as CosignSeen)
+			if (!raced.includes(t.l2TxHash)) seen.set(exitId.toLowerCase(), { exitId, checkpoint: 14n, cosigner: S1_SIGNER } as CosignSeen)
 			order.push(t.l2TxHash)
 			const l1 = h(0x1000 + ++sends)
 			paid.set(t.l2TxHash, l1)
@@ -101,12 +103,22 @@ function chain(credit = (t: ExitTicket) => t.amount) {
 		sends: () => sends,
 		order,
 		/** One `--settle` of `listed`, as the CLI builds it; resolves to its error class, or PASS. */
-		settle: async (listed: Hex[], until?: number): Promise<{ outcome: string; settled: Set<string>; message?: string }> => {
+		settle: async (
+			listed: Hex[],
+			until?: number,
+		): Promise<{
+			outcome: string
+			exitClass?: string
+			settled: Set<string>
+			message?: string
+			report: () => Record<string, unknown>
+		}> => {
 			seen = new Map()
 			const c = {
 				d: { bridge: { portal: PORTAL, token: h(9) }, pool: { asset: `0x${"ab".repeat(20)}` } },
 				l1: {
-					readContract: async () => balance,
+					readContract: async (r: { functionName: string; args?: readonly Hex[] }) =>
+						r.functionName === "exitPaid" ? [...byL1.values()].some((t) => ticketExitId(t) === r.args?.[0]) : balance,
 					waitForTransactionReceipt: async ({ hash }: { hash: Hex }) => ({ logs: [settledLog(byL1.get(hash) as ExitTicket)] }),
 				},
 				node: { getTxReceipt: async () => ({ txEffect: { l2ToL1Msgs: [1n] } }) },
@@ -123,9 +135,15 @@ function chain(credit = (t: ExitTicket) => t.amount) {
 			} as unknown as ExitContext
 			const failure = await settleListed(c).then(
 				() => undefined,
-				(e: { errorClass?: string; message?: string }) => e,
+				(e: { errorClass?: string; exitClass?: string; message?: string }) => e,
 			)
-			return { outcome: failure?.errorClass ?? (failure ? "Error" : "PASS"), settled: c.settled, message: failure?.message }
+			return {
+				outcome: failure?.errorClass ?? (failure ? "Error" : "PASS"),
+				exitClass: failure?.exitClass,
+				settled: c.settled,
+				message: failure?.message,
+				report: () => JSON.parse(readFileSync(c.report.flush(), "utf8")),
+			}
 		},
 	}
 }
@@ -154,14 +172,49 @@ describe("canary --settle", () => {
 		expect(out.filter((l) => l.includes('"event":"tickets"'))).toEqual([`{"event":"tickets","burns":"${h(1)}"}\n`])
 	})
 
-	it("fails SETTLED_UNCHECKED for a ticket the checking sender never saw, as one a later run finds already paid", async () => {
+	it("names a listed burn paid before this run with its amount and skips it, keeping it apart from the settles it checks", async () => {
+		const out = printed()
+		const ch = chain()
+		ch.tickets.push(exitTicket(1, 5n))
+		expect((await ch.settle([h(1)])).outcome).toBe("PASS")
+		ch.tickets.push(exitTicket(2, 3n))
+		const run = await ch.settle([h(1), h(2)])
+		expect([run.outcome, [...run.settled].sort(), ch.sends()]).toEqual(["PASS", [h(1), h(2)], 2])
+		const report = run.report()
+		expect([report.paidBefore, (report.settles as { l2TxHash: Hex }[]).map((e) => e.l2TxHash), report.balanceDelta]).toEqual([
+			[{ l2TxHash: h(1), amount: "5" }],
+			[h(2)],
+			"3",
+		])
+		expect(out.filter((l) => l.includes('"event":"paidBefore"'))).toEqual([
+			`{"event":"paidBefore","l2TxHash":"${h(1)}","amount":"5"}\n`,
+		])
+	})
+
+	it("ends PAID_BEFORE, not as a pass, when every listed burn with a ticket was paid before it, and TICKET_NOT_FOUND over that", async () => {
 		printed()
 		const ch = chain()
 		ch.tickets.push(exitTicket(1))
 		expect((await ch.settle([h(1)])).outcome).toBe("PASS")
 		const again = await ch.settle([h(1)])
-		expect([again.outcome, [...again.settled], ch.sends()]).toEqual(["SETTLED_UNCHECKED", [], 1])
-		expect(again.message).toMatch(new RegExp(`L2 tx ${h(1)} settled in 0x0+1001 without this run's checks`))
+		expect([again.outcome, again.exitClass, again.message, ch.sends()]).toEqual([
+			"PAID_BEFORE",
+			"PAID_BEFORE",
+			`PAID_BEFORE: every listed burn with a ticket was paid before this run, so none was settled and checked here: ${h(1)}`,
+			1,
+		])
+		expect((await ch.settle([h(1), h(5)])).outcome).toBe("TICKET_NOT_FOUND")
+	})
+
+	it("still fails SETTLED_UNCHECKED for a ticket open at its start that it settled without its checks", async () => {
+		printed()
+		const ch = chain(undefined, [h(2)])
+		ch.tickets.push(exitTicket(1))
+		expect((await ch.settle([h(1)])).outcome).toBe("PASS")
+		ch.tickets.push(exitTicket(2))
+		const run = await ch.settle([h(1), h(2)])
+		expect(run.outcome).toBe("SETTLED_UNCHECKED")
+		expect(run.message).toMatch(new RegExp(`L2 tx ${h(2)} settled in 0x0+1002 without this run's checks`))
 	})
 
 	it("settles the smallest burn first, and fails COSIGN_CHECK when no settle's replay was refused as a second payment", async () => {

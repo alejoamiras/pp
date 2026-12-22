@@ -7,8 +7,9 @@
 // sender's key alone; its signer may be another registered boot than the one that signed the burns. `--until` caps
 // every wait at the time left, extends the epoch-proof wait to it less the settles' reserve, refuses a start with too
 // little left and starts no burn too late for it. Exits 0 on a pass, 1 on a failure, 2 on a refusal, 3 when no epoch
-// proof covered a burn within 75 min (or by `--until`); exits 1 and 3 list every unsettled burn hash. Once the file loads, each writes `report.json` to its run directory on every outcome, an
-// interrupt included.
+// proof covered a burn within 75 min (or by `--until`), 4 when `--settle` found every listed burn with a ticket paid
+// before it ran; exits 1 and 3 list every unsettled burn hash. Once the file loads, each writes `report.json` to its run
+// directory on every outcome, an interrupt included.
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import { BridgeClientError } from "@pp/bridge-core"
 import { type Hex, isAddressEqual, type PublicClient } from "viem"
