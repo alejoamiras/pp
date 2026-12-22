@@ -18,7 +18,7 @@ import { type Hex, isAddressEqual, type PublicClient } from "viem"
 import { GuardError, type Mode } from "../guards"
 import { toStackManifest } from "../manifest"
 import type { CanaryReport } from "../report"
-import { aspTrustOf, fittingRecord, latestAspRecord } from "./asp"
+import { fittingRecord, latestAspRecord, screenedTrustOf } from "./asp"
 import type { Full } from "./context"
 import type { SettleTarget } from "./cosign-checks"
 import { framedSigner } from "./framed"
@@ -91,7 +91,7 @@ export async function screenable(
 ): Promise<{ link: ValidityLink; aspTrust: AspRecordTrust }> {
 	const { rollupVersion } = await rollupEndpointsOf(g.node)
 	const link = await validityLinkOf({ manifest: c.manifest, rollupVersion, reader: g.l1, node: bridgeNode(g.d.network.aztecNode) })
-	const aspTrust = aspTrustOf(link, g.d.bridge.registry as Hex)
+	const aspTrust = screenedTrustOf(link)
 	const fileSigner = g.d.expected.aspSigner
 	if (!fileSigner || !isAddressEqual(fileSigner, aspTrust.signer))
 		throw new GuardError("bot", `the ASP registry takes records signed by ${aspTrust.signer}, the file expects ${fileSigner ?? "none"}`)

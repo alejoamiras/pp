@@ -24,7 +24,7 @@ import { type CosignSeen, checkingSender } from "../canary/cosign-checks"
 import { type Burn, epochProofBudgetMs } from "../canary/exits"
 import { refuseShortBridge, refuseShortStart } from "../canary/deadline"
 import { type Cosigning, cosigning, screenable } from "../canary/preflight"
-import { runCanary } from "../canary/run"
+import { attachKeyless, runCanary } from "../canary/run"
 import { settleListed } from "../canary/settle"
 import { liveSpendIo } from "../checked-transfer"
 import { errorName, firstLine, refusalLine } from "../errors"
@@ -70,14 +70,17 @@ function exitContext(
 }
 
 /**
- * The file's checks on chain, then, before any key is read, the enclave behind `--signer`. A run checks the operator's
- * pool and the bridge amount first, before it asks the enclave anything.
+ * The file's checks on chain, then, before any key is read, the enclave behind `--signer`. A run checks its two accounts
+ * differ, the operator's pool and the bridge amount first, before it asks the enclave anything; once each key is held to
+ * its file address, distinct file addresses keep the two keys apart.
  */
 async function checkedFile(file: string, mode: Mode, a: CanaryArgs, r: CanaryReport) {
 	const g = await guarded(file, mode, SECTIONS, true)
 	if (!g.node) throw new GuardError("node", "the canary needs the Aztec node")
 	const checked = { ...g, node: g.node }
 	if (a.kind === "run") {
+		if (isAddressEqual(g.d.expected.canarySender, g.d.expected.canaryOwner))
+			throw new GuardError("account", "the canary sender is the owner")
 		await checkOperator(g.l1, g.d)
 		assertBridgeAmount(g.d.expected.amounts)
 	}
@@ -91,7 +94,19 @@ async function canary(file: string, mode: Mode, a: Extract<CanaryArgs, { kind: "
 	const botUrl = loopback(d.network.botPort)
 	const { link, aspTrust } = await r.step("botRecord", () => screenable(g, co, botUrl, logLine, a.untilMs))
 	refuseShortBridge(a.untilMs)
-	const keys = readKeys(RUN_KEYS.canary, mode, { env: process.env }, l1AddressOf)
+	const spendIo = liveSpendIo({
+		node: g.node,
+		l1: g.l1,
+		aztecNode: d.network.aztecNode,
+		registry: d.bridge.registry.toLowerCase() as Hex,
+		aspRegistry: d.pool.aspRegistry,
+		botUrl,
+	})
+	const { post, circuits, keys } = await r.step("attach", () =>
+		attachKeyless({ ...g, spendIo, until: a.untilMs, postHash: a.post }, () =>
+			readKeys(RUN_KEYS.canary, mode, { env: process.env }, l1AddressOf),
+		),
+	)
 	const ownerKey = keys.CANARY_OWNER_KEY as Hex
 	const owner = l1AddressOf(ownerKey)
 	if (!isAddressEqual(owner, d.expected.canaryOwner))
@@ -103,17 +118,8 @@ async function canary(file: string, mode: Mode, a: Extract<CanaryArgs, { kind: "
 		d.expected.canarySender,
 		journalTo(sendLogPath(d, "canary", mode)),
 	)
-	if (isAddressEqual(sender.account.address, owner)) throw new GuardError("account", "the canary sender is the owner")
 	const base = exitContext(g, mode, co, sender, r, s, a.untilMs)
-	const spendIo = liveSpendIo({
-		node: base.node,
-		l1: g.l1,
-		aztecNode: d.network.aztecNode,
-		registry: d.bridge.registry.toLowerCase() as Hex,
-		aspRegistry: d.pool.aspRegistry,
-		botUrl,
-	})
-	const c: CanaryContext = { ...base, ownerKey, minSequence: a.minSequence, postHash: a.post, spendIo, link, aspTrust, botUrl }
+	const c: CanaryContext = { ...base, ownerKey, minSequence: a.minSequence, post, circuits, spendIo, link, aspTrust, botUrl }
 	await runCanary(c)
 }
 
