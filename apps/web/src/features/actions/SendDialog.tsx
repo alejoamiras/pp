@@ -1,15 +1,14 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
-import { type AnswersAt, rereadFrom } from "../../app/answers"
+import type { AnswersAt } from "../../app/answers"
 import { useApp } from "../../app/context"
-import { ALLOW_LIST_KEY } from "../../app/queries"
 import { sendNeedsSpendWallet } from "../../data/capabilities"
 import { type PlanRule, planSend, type SendLimits, sendMax } from "../../data/send-plan"
 import type { AztecAddress } from "../../data/stack-types"
 import { ActionButton, Field, Modal, plainAmount } from "../../ui"
 import { useSendReason } from "../balances/reasons"
 import { SignerStop } from "../bridge/SignerStop"
-import { type FundsFor, useSendFunds } from "./send-funds"
+import { type FundsFor, rereadForRest, useSendFunds } from "./send-funds"
 import { MAX_TXS, sendChanges, sendStep, seriesEnd, stepsOf } from "./series"
 import { FundsSkeleton, ReadFailed, RoomNote, SendEnd, SendPreview, SendProgress } from "./SendViews"
 import { AmountField, bound, FailedCallout, OwnAccounts, useAmount, useFactsOf, useHeldIntent, useRecipient } from "./shared"
@@ -63,7 +62,7 @@ function useSendDialog(account: AztecAddress) {
 	const rest = (amount: bigint) => {
 		series.reset()
 		form.amount.setText(plainAmount(amount, source.deployment.decimals))
-		setAt(rereadFrom(client, [["aztec", account], [ALLOW_LIST_KEY]]))
+		setAt(rereadForRest(client, account))
 	}
 	return { to, form, series, send, rest, end: state.kind === "ended" ? seriesEnd(state.series.steps, state.results) : null }
 }

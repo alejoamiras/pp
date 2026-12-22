@@ -196,10 +196,11 @@ function harness(
 			driver = make()
 		},
 		follow: (r: BridgeRecordView, signal = run.signal) => driver.follow(r, dispatch, signal),
-		/** What Open of a listed bridge does (`useBridgeFlow`'s `resume`): a fresh run, its record on screen, then its follow. */
+		/** What Open of a listed bridge does (`useBridgeFlow`'s `resume`): a fresh run and screen, its record on it, then its follow. */
 		resume: (r: BridgeRecordView) => {
 			run.abort()
 			run = new AbortController()
+			dispatch({ type: "reset" })
 			dispatch({ type: "record", record: r })
 			return driver.follow(r, dispatch, run.signal)
 		},
@@ -1192,6 +1193,13 @@ describe("the bridge driver", () => {
 		["a hash pending at the RPC", { tx: "pending" }, "IN_FLIGHT"],
 		["its note spent by another transaction", { spent: true }, "CONSUMED_ELSEWHERE"],
 		["its own hash mined and its note spent, the event not read yet", { tx: "mined", spent: true }, "IN_FLIGHT"],
+		// Fails if a note read spent while our own hash is still pending is taken as spent elsewhere: one backend can
+		// show our own spend while another still says pending.
+		["its own hash pending at the RPC and its note spent", { tx: "pending", spent: true }, "IN_FLIGHT"],
+		// Fails if a note the pool shows neither unspent nor spent is taken as spent elsewhere, or as unspent.
+		["no hash the chain knows and its note exiting", { note: "exiting" }, "NOTE_UNREAD"],
+		["no hash the chain knows and its note missing from the reading", { note: "missing" }, "NOTE_UNREAD"],
+		["its own hash pending at the RPC and its note exiting", { tx: "pending", note: "exiting" }, "IN_FLIGHT"],
 		["the bridge's event on chain", { seen: true }, null],
 	] as const)("an open record with %s answers a Submit without the override, before any proof", async (_name, o, code) => {
 		const h = harness()
@@ -1207,6 +1215,7 @@ describe("the bridge driver", () => {
 		h.session.l1TxState = async () => ("tx" in o ? o.tx : "unknown")
 		h.session.recover = async () => ("seen" in o ? [{ ...open, step: "mined" }] : [])
 		if ("spent" in o) h.session.notes = async () => [{ ...NOTE, status: "spent" }]
+		if ("note" in o) h.session.notes = async () => (o.note === "missing" ? [] : [{ ...NOTE, status: o.note }])
 		const record = await h.submit()
 		expect(h.session.prove).not.toHaveBeenCalled()
 		if (code === null) expect([record?.step, h.machine().step]).toEqual(["mined", "mined"])
@@ -1218,11 +1227,14 @@ describe("the bridge driver", () => {
 		// Fails if a reverted record speaks for its note after the same reading shows that note spent.
 		["its last attempt reverted and its note spent since", { reverted: true, note: "spent" }, "CONSUMED_ELSEWHERE"],
 		["its last attempt reverted and its note exited since", { reverted: true, note: "exited" }, "CONSUMED_ELSEWHERE"],
-		// Fails if a note read exiting, or missing from the reading, closes for good as spent elsewhere.
-		["its last attempt reverted and its note exiting", { reverted: true, note: "exiting" }, "REVERTED"],
-		["its last attempt reverted and its note missing from the reading", { reverted: true, note: "missing" }, "REVERTED"],
+		// Fails if a note read exiting, or missing from the reading, closes for good as spent elsewhere, or reads as a
+		// revert that left it unspent: the pool shows it neither way.
+		["its last attempt reverted and its note exiting", { reverted: true, note: "exiting" }, "NOTE_UNREAD"],
+		["its last attempt reverted and its note missing from the reading", { reverted: true, note: "missing" }, "NOTE_UNREAD"],
 		["no record left and its note unspent", {}, "UNCERTAIN"],
 		["no record left and its note spent", { note: "spent" }, "CONSUMED_ELSEWHERE"],
+		["no record left and its note exiting", { note: "exiting" }, "NOTE_UNREAD"],
+		["no record left and its note missing from the reading", { note: "missing" }, "NOTE_UNREAD"],
 		["no record left and the bridge's event for the recipient", { seen: true }, null],
 	] as const)("Check again with %s shows that and never proves or submits", async (_name, o, code) => {
 		const h = harness()
@@ -1237,6 +1249,20 @@ describe("the bridge driver", () => {
 		expect(h.sent).toEqual([])
 		if (code === null) expect([record?.step, h.machine().step]).toEqual(["mined", "mined"])
 		else expect(h.machine().failure?.code).toBe(code)
+	})
+
+	// Fails if a note the pool shows neither unspent nor spent closes for the session, or offers more than Check again:
+	// the next reading that shows it unspent lets a Submit through.
+	test("Check again on a note read neither unspent nor spent offers Check again only and closes nothing", async () => {
+		const h = harness()
+		h.session.notes = async () => [{ ...NOTE, status: "exiting" }]
+		await h.check()
+		expect([h.machine().failure?.code, h.machine().failure?.offer]).toEqual(["NOTE_UNREAD", "check"])
+		h.session.notes = async () => [NOTE]
+		h.supersede()
+		await h.submit()
+		expect(h.session.prove).toHaveBeenCalled()
+		expect([h.machine().failure, h.sent.length]).toEqual([null, 1])
 	})
 
 	test("a Check again answer that lands after a Submit started is dropped whole: no screen change, nothing remembered", async () => {

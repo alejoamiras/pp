@@ -277,7 +277,7 @@ export const SUITES: Suite[] = [
 			].join(" && "),
 		],
 		minutes: 8,
-		expected: 296,
+		expected: 316,
 		env: { FC_RUNS_SCALE: "4" },
 		count: freshPassed,
 		list: { argv: ["bun", "packages/bridge-spec/vectors/fresh.ts", "--list"], count: freshListed },
@@ -345,7 +345,7 @@ export const SUITES: Suite[] = [
 			"fixtures/recordings.property.test.ts",
 		],
 		minutes: 20,
-		expected: 23,
+		expected: 24,
 		env: { FC_RUNS_SCALE: "10" },
 	}),
 	// packages/sepolia-fork owns the cases: the bridge's L1 side against the live Sepolia pool and Aztec

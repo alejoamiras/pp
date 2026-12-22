@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { focusManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query"
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { afterEach, describe, expect, test, vi } from "vitest"
@@ -10,7 +10,7 @@ import { labelStateOf } from "../features/balances/label-state"
 import type { AllowListView, RequestStatus } from "../data/ports"
 import type { DataSource } from "../data/source"
 import type { LabelCheck } from "../data/stack-types"
-import { useLabelCheck, useRequestStatus } from "./queries"
+import { ASP_RECORD_KEY, refreshAfterTx, useAllowList, useAspRecord, useLabelCheck, useRequestStatus } from "./queries"
 
 afterEach(() => {
 	cleanup()
@@ -185,4 +185,146 @@ describe("a request's status", () => {
 		render()
 		await waitFor(() => expect(requestStatus).toHaveBeenCalledTimes(2))
 	})
+})
+
+describe("the ASP record's background read", () => {
+	/** The read's interval as the query computes it now. */
+	const intervalOf = (client: QueryClient) => {
+		const q = client.getQueryCache().find({ queryKey: [ASP_RECORD_KEY] })
+		const every = q?.observers[0]?.options.refetchInterval
+		return typeof every === "function" && q ? every(q as never) : every
+	}
+
+	// Fails if a send's refresh reads the bot, which would tell whoever runs it when each send ended, or if the read runs
+	// at another interval than the one its answer names, or, failing, at none the page's poll does not bound.
+	test("reads at the interval its answer names, never on a send's refresh, and at the page's poll while it fails", async () => {
+		const { source: base } = createFixtureSource(null)
+		const read = vi.fn(async () => ({ everyMs: 60_000 }))
+		const other = vi.fn(async () => 1)
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchInterval: 6_000 } } })
+		const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+		const { result } = renderHook(
+			() => {
+				useQuery({ queryKey: ["other"], queryFn: other })
+				return useAspRecord({ ...base, aspRecord: { read } }, true)
+			},
+			{ wrapper },
+		)
+		await waitFor(() => expect(result.current.data).toEqual({ everyMs: 60_000 }))
+		expect(intervalOf(client)).toBe(60_000)
+		await refreshAfterTx(client)
+		expect([read.mock.calls.length, other.mock.calls.length]).toEqual([1, 2])
+
+		const failing = new QueryClient({ defaultOptions: { queries: { retry: false, refetchInterval: 6_000 } } })
+		const failingWrapper = ({ children }: { children: ReactNode }) => (
+			<QueryClientProvider client={failing}>{children}</QueryClientProvider>
+		)
+		const refused = renderHook(() => useAspRecord({ ...base, aspRecord: { read: () => Promise.reject(new Error("refused")) } }, true), {
+			wrapper: failingWrapper,
+		})
+		await waitFor(() => expect(refused.result.current.isError).toBe(true))
+		expect(intervalOf(failing)).toBe(6_000)
+	})
+
+	/** The read over `read`, under the page's own defaults (`AppRoot`), with an Aztec wallet connected unless `connected`. */
+	function mountRecord(read: () => Promise<{ everyMs: number }>, connected = true) {
+		const { source: base } = createFixtureSource(null)
+		const client = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchInterval: 6_000, refetchOnWindowFocus: true } } })
+		const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+		return renderHook(({ on }) => useAspRecord({ ...base, aspRecord: { read } }, on), { wrapper, initialProps: { on: connected } })
+	}
+
+	// Fails if when the bot is read follows what the user does: a read when the tab shows again, or reads that pause while
+	// it is hidden, would tell whoever runs the bot when the page is looked at, a wallet's approval in another window included.
+	test("reads at the same pace while the tab is hidden, and nothing when it shows again", async () => {
+		const read = vi.fn(async () => ({ everyMs: 20 }))
+		const { result } = mountRecord(read)
+		await waitFor(() => expect(result.current.data).toBeDefined())
+		act(() => focusManager.setFocused(false))
+		const hidden = read.mock.calls.length
+		await waitFor(() => expect(read.mock.calls.length).toBeGreaterThanOrEqual(hidden + 2))
+
+		const slow = vi.fn(async () => ({ everyMs: 60_000 }))
+		const shown = mountRecord(slow)
+		await waitFor(() => expect(shown.result.current.data).toBeDefined())
+		act(() => focusManager.setFocused(false))
+		act(() => focusManager.setFocused(true))
+		await new Promise((r) => setTimeout(r, 30))
+		expect(slow).toHaveBeenCalledTimes(1)
+	})
+
+	// Fails if a page with no Aztec wallet connected reads the record: on a signer build the read loads the sealer, and with
+	// it the session code, for every visitor; or if a disconnect leaves the reads running.
+	test("reads nothing without an Aztec wallet connected, and stops at a disconnect", async () => {
+		const read = vi.fn(async () => ({ everyMs: 20 }))
+		const { result, rerender } = mountRecord(read, false)
+		await new Promise((r) => setTimeout(r, 50))
+		expect(read).not.toHaveBeenCalled()
+		rerender({ on: true })
+		await waitFor(() => expect(result.current.data).toBeDefined())
+		rerender({ on: false })
+		const at = read.mock.calls.length
+		await new Promise((r) => setTimeout(r, 60))
+		expect(read).toHaveBeenCalledTimes(at)
+	})
+})
+
+// Fails if when the posted lists are read follows what the user does: a read when the tab shows again, or reads that
+// pause while it is hidden, would check labels under lists posted meanwhile right then, so the bot that serves them
+// would see when the page is looked at.
+test("reads the posted lists and checks labels at the page's poll while the tab is hidden, and neither when it shows again", async () => {
+	const { source: base } = createFixtureSource(null)
+	const current = vi.fn(() => base.allowList.current())
+	const check = vi.fn(async (): Promise<LabelCheck> => {
+		throw new AllowListError("LIST_UNAVAILABLE")
+	})
+	const source = { ...base, allowList: { ...base.allowList, current, check } }
+	const mount = (poll: number) => {
+		const client = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchInterval: poll, refetchOnWindowFocus: true } } })
+		const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+		return renderHook(() => useLabelCheck(source, useAllowList(source, true).data, 5n), { wrapper })
+	}
+	const hidden = mount(20)
+	await waitFor(() => expect(hidden.result.current.isError).toBe(true))
+	act(() => focusManager.setFocused(false))
+	const at = [current.mock.calls.length, check.mock.calls.length]
+	await waitFor(() => {
+		expect(current.mock.calls.length).toBeGreaterThanOrEqual((at[0] ?? 0) + 2)
+		expect(check.mock.calls.length).toBeGreaterThanOrEqual((at[1] ?? 0) + 2)
+	})
+	hidden.unmount()
+	current.mockClear()
+	check.mockClear()
+	const shown = mount(60_000)
+	await waitFor(() => expect(shown.result.current.isError).toBe(true))
+	act(() => focusManager.setFocused(false))
+	act(() => focusManager.setFocused(true))
+	await new Promise((r) => setTimeout(r, 30))
+	expect([current.mock.calls.length, check.mock.calls.length]).toEqual([1, 1])
+})
+
+// Fails if the refresh after a send reads the posted lists or checks a label: a check under lists posted meanwhile
+// downloads them from the bot, which would tell whoever runs it when the send ended.
+test("a send's refresh reads no list and checks no label, under lists posted meanwhile too", async () => {
+	const { source: base } = createFixtureSource(null)
+	const first = await base.allowList.current()
+	let posted = first
+	const current = vi.fn(async () => posted)
+	const check = vi.fn(async (): Promise<LabelCheck> => ({ state: "ABSENT" }))
+	const other = vi.fn(async () => 1)
+	const source = { ...base, allowList: { ...base.allowList, current, check } }
+	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+	const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+	const { result } = renderHook(
+		() => {
+			useQuery({ queryKey: ["other"], queryFn: other })
+			return useLabelCheck(source, useAllowList(source, true).data, 5n)
+		},
+		{ wrapper },
+	)
+	await waitFor(() => expect(result.current.data).toEqual({ state: "ABSENT" }))
+	posted = { ...first, record: { ...first.record, poolRoot: first.record.poolRoot + 1n } }
+	await refreshAfterTx(client)
+	await new Promise((r) => setTimeout(r, 0))
+	expect([current.mock.calls.length, check.mock.calls.length, other.mock.calls.length]).toEqual([1, 1, 2])
 })

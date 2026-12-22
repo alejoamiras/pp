@@ -2,8 +2,8 @@ import type { Address } from "viem"
 import { useApp, usePageMessage, useSignerVerdict } from "../../app/context"
 import { type BatchPick, type BatchRun, claimOut, type Failure, holdsStop, provesBridge, readyChunk } from "../../data/bridge-machine"
 import { CLAIMS_PER_TX } from "../../target"
-import { messageOf, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
-import { heldNotesLine, pickActions, pickReverted, unattributed } from "../../data/model"
+import { messageOf, type PlainCode, REVERTED_READ_SINCE, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
+import { heldNotesLine, pickActions, pickReverted, revertLeavesUnspent, stoppedBeforeProof, unattributed } from "../../data/model"
 import { parseAztecAddress } from "../../data/parse"
 import type { ScreenAction } from "../../data/screen"
 import { ActionButton, Amount, Callout, Facts, shortHex } from "../../ui"
@@ -23,6 +23,7 @@ export const TITLES: Partial<Record<UiCode, string>> = {
 	CONTEXT_CHANGED: "Your wallet changed",
 	REVERTED: "The Ethereum transaction reverted",
 	CLAIM_REVERTED: "The claim reverted",
+	NOTE_UNREAD: "This note's state is not known yet",
 }
 
 /** Beside a stop that came while following a bridge already sent, unless its own sentence says so. */
@@ -34,10 +35,18 @@ function AfterSendLine({ failure }: { failure: Failure }) {
 	return failure.afterSend && failure.code !== "CLAIMABLE_UNREAD" ? <p>{AFTER_SEND}</p> : null
 }
 
-/** The hash of a transaction that went through, its result unread, so the user can look it up. */
-function MinedTx({ code, hash }: { code: UiCode | undefined; hash: string | null | undefined }) {
-	return code === "MINED_UNREAD" && hash ? <p className="mt-1 w-full font-mono text-xs break-all">{hash}</p> : null
+/** A transaction's hash, so the user can look it up. */
+function TxHash({ hash }: { hash: string | null | undefined }) {
+	return hash ? <p className="mt-1 w-full font-mono text-xs break-all">{hash}</p> : null
 }
+
+/** The hash of a transaction that went through, its result unread. */
+function MinedTx({ code, hash }: { code: UiCode | undefined; hash: string | null | undefined }) {
+	return code === "MINED_UNREAD" ? <TxHash hash={hash} /> : null
+}
+
+/** A pick's codes whose words its row needs beside it: a transaction gone through, one still pending, a spend elsewhere. */
+const PICK_SAYS: readonly PlainCode[] = ["MINED_UNREAD", "IN_FLIGHT", "CONSUMED_ELSEWHERE", "NOTE_UNREAD"]
 
 /** A stop's one primary button, from the screen's actions; Check again and the network switch sit beside it. */
 const PRIMARY: readonly (readonly [ScreenAction, string])[] = [
@@ -156,10 +165,15 @@ function PrimaryAction({ action, label, onClick }: { action: ScreenAction; label
 
 const counted = (n: number, one: string, many: string) => (n === 1 ? one : many.replace("N", String(n)))
 
+/** A pick whose transaction went through: its bridge proved, or read gone through, unread. */
+const wentThrough = (p: BatchPick) => provesBridge(p) || p.code === "MINED_UNREAD"
+
 function batchTitle(b: BatchRun, f: Failure | null): string {
 	if (f) return TITLES[f.code] ?? "The bridge stopped"
-	if (b.picks.every(provesBridge)) return "Every note went through; check again before claiming"
-	if (!b.picks.every((p) => p.state === "open")) return "Not every note went through"
+	if (b.picks.every(wentThrough)) return "Every note went through; check again before claiming"
+	// A run that stopped before its proofs sent nothing; only an earlier transaction can have taken a note.
+	if (!b.picks.every((p) => p.state === "open"))
+		return stoppedBeforeProof(b, f) && !b.picks.some(wentThrough) ? "Nothing new was sent" : "Not every note went through"
 	return b.picks.some(pickReverted) ? "The Ethereum transaction reverted" : "Nothing was sent"
 }
 
@@ -179,7 +193,7 @@ function PickActions({ pick, batch, withheld, stopped }: { pick: BatchPick; batc
 	if (!actions.includes("check")) return null
 	return (
 		<div className="flex flex-wrap gap-2">
-			<MinedTx code={pick.code} hash={pick.l1TxHash} />
+			{pick.code === "MINED_UNREAD" || pick.code === "IN_FLIGHT" ? <TxHash hash={pick.l1TxHash} /> : null}
 			<ActionButton onClick={() => void bridge.checkPick(pick)}>Check again</ActionButton>
 			{actions.includes("retry") && !stopped ? (
 				<ActionButton
@@ -244,14 +258,15 @@ export function BatchFailure({ batch, failure }: { batch: BatchRun; failure: Fai
 	const held = stopped ? heldNotesLine(batch.picks, withheld) : ""
 	// The verdict keeps what is unconfirmed about a note, and drops only the warning that goes with its Send again.
 	const unsure = batch.picks.some((p) => pickActions(p, withheld).includes("retry"))
-	const unread = failure?.code !== "MINED_UNREAD" && batch.picks.some((p) => p.code === "MINED_UNREAD")
+	// Each code a pick holds is said once, in its own words, unless the stop already says it.
+	const said = PICK_SAYS.filter((code) => failure?.code !== code && batch.picks.some((p) => p.code === code))
 	// A pick that holds the stop's transaction shows its hash; otherwise the stop does.
 	const ownHash = batch.picks.some((p) => holdsStop(p, failure))
 	return (
 		<Callout tone="bad" title={batchTitle(batch, failure)} role="alert">
 			{failure ? (
 				<p data-testid="bridge-failure" data-code={failure.code}>
-					{say(failure.code)}
+					{failure.code === "REVERTED" && !revertLeavesUnspent(batch.picks, failure) ? REVERTED_READ_SINCE : say(failure.code)}
 				</p>
 			) : null}
 			{held ? (
@@ -261,7 +276,11 @@ export function BatchFailure({ batch, failure }: { batch: BatchRun; failure: Fai
 			) : null}
 			{failure && !ownHash ? <MinedTx code={failure.code} hash={failure.l1TxHash} /> : null}
 			<RevertLine reason={failure?.reason} />
-			{unread ? <p className="mt-1">{messageOf("MINED_UNREAD")}</p> : null}
+			{said.map((code) => (
+				<p key={code} className="mt-1">
+					{messageOf(code)}
+				</p>
+			))}
 			{unsure ? <p className="mt-1">{messageOf("UNCERTAIN")}</p> : null}
 			{unsure && !stopped ? <p className="mt-1 font-semibold">{UNCERTAIN_WORST_CASE}</p> : null}
 			<div className="mt-2">

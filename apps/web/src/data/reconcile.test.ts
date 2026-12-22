@@ -42,6 +42,9 @@ describe("reconciling bridge records", () => {
 			record("unindexed", 14n, { l1TxHash: hash(14) }),
 			record("spent-pending", 15n, { l1TxHash: hash(15) }),
 			record("unread", 16n, { l1TxHash: hash(16), step: { error: "MINED_UNREAD" } }),
+			record("exiting-open", 17n),
+			record("missing-open", 18n),
+			record("exiting-pending", 19n, { l1TxHash: hash(19) }),
 		]
 		const recovered = [
 			record("landed", 5n, { l1TxHash: hash(5), step: "mined" }),
@@ -50,6 +53,7 @@ describe("reconciling bridge records", () => {
 		const notes = new Map([
 			...[1n, 2n, 3n, 4n, 5n, 10n].map((n) => [n, note(10n + n)] as const),
 			...[6n, 12n, 13n, 15n, 16n].map((n) => [n, { ...note(10n + n), status: "spent" }] as const),
+			...[17n, 19n].map((n) => [n, { ...note(10n + n), status: "exiting" }] as const),
 		])
 		const txs = new Map<Hash, L1TxState>([
 			[hash(2), "unknown"],
@@ -60,31 +64,37 @@ describe("reconciling bridge records", () => {
 			[hash(13), "reverted"],
 			[hash(14), "mined"],
 			[hash(15), "pending"],
+			[hash(19), "pending"],
 		])
 		const r = reconcile(records, recovered, notes, txs)
 		// A mined hash with no verified event waits, even once its note reads spent or the snapshot lacks it
 		// (the event read can lag), and so does a record core read as our own success, unread; the latest
 		// hash reverting leaves the earlier attempt unconfirmed.
 		expect([...r.uncertain.keys()]).toEqual([11n, 12n, 20n])
+		// Our own hash pending at the RPC waits whatever the note reads: one backend can show our own spend while
+		// another still says pending, and only its receipt tells.
 		expect([...r.inFlight].map(([n, x]) => [n, x.l1TxHash])).toEqual([
 			[13n, hash(3)],
 			[14n, hash(4)],
 			[22n, hash(12)],
+			[25n, hash(15)],
 			[26n, hash(16)],
+			[29n, hash(19)],
 		])
 		expect(r.bridges.map((b) => [b.id, b.step])).toEqual([
 			["landed", "mined"],
 			["verified", "mined"],
 			["forgotten", "mined"],
 		])
-		// Pending at the RPC is in flight only while the note is unspent.
-		expect(r.consumed.map((b) => b.id)).toEqual(["gone", "spent-reverted", "spent-pending"])
+		expect(r.consumed.map((b) => b.id)).toEqual(["gone", "spent-reverted"])
+		// A note read exiting, or missing from the reading, is neither unspent nor spent: its record is not known yet.
+		expect(r.unknown.map((b) => b.id)).toEqual(["exiting-open", "missing-open"])
 		// A note this page is sending owns its hashless record; one pending at the RPC stays in flight.
 		const live = reconcile(records, recovered, notes, txs, new Set([11n, 13n]))
 		expect([[...live.sending.keys()], [...live.uncertain.keys()], [...live.inFlight.keys()]]).toEqual([
 			[11n],
 			[12n, 20n],
-			[13n, 14n, 22n, 26n],
+			[13n, 14n, 22n, 25n, 26n, 29n],
 		])
 	})
 })
@@ -301,7 +311,7 @@ describe("a record read as gone through, unread", () => {
 				throw new BridgeFailure("RPC_FAILED")
 			},
 		} as unknown as Session
-		const closed = { kind: "closed", record: unread, unspent: true, spent: false }
+		const closed = { kind: "closed", record: unread, reading: "unspent" }
 		expect([await checkAttempt(s, 11n, RECIPIENT), await priorAttempt(s, 11n)]).toEqual([closed, closed])
 	})
 })

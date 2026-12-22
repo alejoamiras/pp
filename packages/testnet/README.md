@@ -104,10 +104,12 @@ replacement whose outbid needs more than four times the ceiling, and one whose g
 confirmed balance (which does not count its other pending sends); each refusal names the numbers and the funding or the
 ceiling to rerun with, the one that signs at the market's price, and, under a base fee past the max fee, the least that
 lands while it holds. A pause that could still land goes out, though the base fee is past the ceiling. Every pause
-it signs carries 16 fresh bytes after its argument, and a run never signs twice at one nonce: a nonce it signed before
-gets those same bytes again, and once a pause's block was final before entries reopened, no send goes back to its
-nonce. So a receipt found by a hash is that pause's own, and `pause` is done only once a finalized block's history
-holds the pause's block, with entries paused there and at a newer head. Run one guardian command at a time: an `open`
+it signs carries 16 fresh bytes after its argument, and a run never signs twice at one nonce or goes below its last
+send's: counts that name that nonce again get those same bytes again, and once a pause's block was final before entries
+reopened, no send goes back to its nonce. So a receipt found by a hash is that pause's own, and `pause` is done only
+once a finalized block's history holds the pause's block, with entries paused there and at a newer head. A reorg that
+frees the last send's nonce and one below it, the lower never mined again, ends PAUSE_BLOCKED at the lower (see below
+for the rerun). Run one guardian command at a time: an `open`
 sent while `pause` still runs can leave entries open, while `pause`, reading a head from before that open, ends paused.
 `open` signs at exactly the operational fees. Each keyed run logs every send's hash and
 nonce to `send-path.jsonl` in its run directory before its bytes leave, and each answer after; `seed`
@@ -182,7 +184,7 @@ read has signed and sent nothing. These refusals can also come after it, and the
 
 - `keys`: a line, name or value of the key file, or a rehearsal's key variable, is not right.
 - `account`: a key is for another account than the file's; for `fund-sponsor`, also an L2 deployer that is
-  not deployed.
+  not deployed; for a `canary` run, also a file whose canary sender is its owner, refused before any key.
 - `balance` (`seed`), `fees` (`deploy-pool`, any send but `open`'s whose max fee would pass its chain's cap,
   and a `fund` top-up whose max fee the next block's base fee passes) and `gas` (`open`): what the signer holds or would pay. For
   `open`, `gas` also refuses a guardian with unmined transactions or transactions not yet final, or endpoints that
@@ -242,7 +244,7 @@ skips the certificates already cached, and a `deploy-tee-registry` rerun is refu
 | `asp --any-depositor [--owner <address>…]` (own) | ASP postman | the same, approving the owners' deposits (zero or more) and anyone else's within the file's `mockAsp` bounds, which no flag overrides; refused before any key without that block; one root post attempt per `postWindowSec`, and a `post_unpaid` line naming the postman when it cannot pay |
 | `asp --any-depositor [--owner <address>…] --dry-run --previous <url>` (own) | ASP postman | plans that run against the mock ASP running at the loopback `--previous`, posting nothing and claiming no port: reports `asp-dry-run` with the counts and the new root, and fails unless that ASP serves the same public key, its leaves rebuild the registry's latest root, and every one of them stays in the new set |
 | `seed [--no-register \| --recipient <address> \| --demo]` | canary owner; demo owner with `--demo` | registers and makes the canary deposit, refusing before any signature when the owner holds less of the asset than the debit, and before registering when the keystore holds either half under other keys than the owner's signature derives; with `--no-register`, registers nothing and checks the owner's registration instead; with `--recipient`, deposits for that registered address instead; with `--demo`, registers the demo owner's keystore from its own key and gas, then deposits for it |
-| `deploy` | L1 deployer, L2 deployer | the bridge generation with entries paused, its ASP registry deployed with `expected.aspSigner` and `expected.aspWindowSec`. Refused before any chain read (`expected`) when either is unset: the owner sets both. Every node answer it derives a binding from is held to the file's `network` (L1 chain, Aztec registry, rollup, Inbox, Outbox and rollup version), the first before its PXE starts, and an answer that moved is refused (`node`). On Sepolia it binds the file's standalone registry, checked before any key on the send endpoint against its code, the file's Inbox, rollup version and `expected.teeL2Recipient`, and `enclave/measurements.json`'s PCR0; the registry need hold no key yet. A file without a `tee` section or that recipient is refused (`enclave`). Its candidate records the pin and `registryArgs`. Each L1 send it signs is held, before any endpoint sees it, to a worst case for the whole run (each nonce's costliest signed gas limit × max fee, summed) of 60 M gas at the chain's operational fee cap, 0.06 ETH on Sepolia (`fees`); the factory creation alone takes about 41 M there, under EIP-8037's state gas. A fork has no Aztec node, so a fork rehearsal reaches only that binding's guard (`rehearse tee`). A `--rehearse` run binds the registry the stack's own generation binds, refuses a file with a `tee` section (`enclave`), and is refused if that registry holds no key |
+| `deploy` | L1 deployer, L2 deployer | the bridge generation with entries paused, its ASP registry deployed with `expected.aspSigner` and `expected.aspWindowSec`. Refused before any chain read (`expected`) when either is unset: the owner sets both. The window, which the registry then holds for good, must be longer than both the wallet's 300 s margin (`ASP_RECORD_MARGIN_SEC`) and the time the testnet bot's signing schedule takes (its cadence, margin and checkpoint lag, `BOT_SCHEDULE`: 660 s today), so at least 661 s. The web page reads the record every tenth of the window less that margin, so between 661 and 699 s it refuses some private sends as too old until its next read; 700 s or more avoids it while the bot keeps its schedule and the page's reads succeed and arrive promptly (a missed or slow read adds its delay). Every node answer it derives a binding from is held to the file's `network` (L1 chain, Aztec registry, rollup, Inbox, Outbox and rollup version), the first before its PXE starts, and an answer that moved is refused (`node`). On Sepolia it binds the file's standalone registry, checked before any key on the send endpoint against its code, the file's Inbox, rollup version and `expected.teeL2Recipient`, and `enclave/measurements.json`'s PCR0; the registry need hold no key yet. A file without a `tee` section or that recipient is refused (`enclave`). Its candidate records the pin and `registryArgs`. Each L1 send it signs is held, before any endpoint sees it, to a worst case for the whole run (each nonce's costliest signed gas limit × max fee, summed) of 60 M gas at the chain's operational fee cap, 0.06 ETH on Sepolia (`fees`); the factory creation alone takes about 41 M there, under EIP-8037's state gas. A fork has no Aztec node, so a fork rehearsal reaches only that binding's guard (`rehearse tee`). A `--rehearse` run binds the registry the stack's own generation binds, refuses a file with a `tee` section (`enclave`), and is refused if that registry holds no key |
 | `verify-deployment [--pool-only \| --opened] [--bot] [--label <l> --min-sequence <s>]` | none | code, bindings, the deploy block's history, the factory's creation, class ids, paused entries (open ones with `--opened`), the checks before opening, the bot's record and lists (more births than shields and request payments, or a history of either the node does not serve from block 1, fails) |
 | `deploy-tee-registry --ledger <file>` | L1 deployer | deploys a standalone TEE registry from the checkout's forge build: CertManager, NitroValidator over it and TeeRegistry over both, at the deployer's next three nonces, pinning `enclave/measurements.json`'s PCR0, the file's Aztec registry, rollup version and `expected.teeL2Recipient`. Before any key it refuses a file that names a `bridge` or a `tee` (`tee`) or no `expected.teeL2Recipient` (`expected`), a forge build off `creation-codes.json`, checked on the very bytes each creation encodes (`build`), an Aztec registry that names another rollup for the file's version, or a rollup that names another Inbox (`pins`), and a ledger that holds an earlier deploy's reserve (`journal`), checked once the run holds the ledger's lock. Each creation's simulation must return its pinned runtime with the immutables the plan gives it; after the receipts, each created address and the three runtimes at the last receipt's canonical block hash are checked again, a mismatch failing the run (exit 1) with no candidate written, and the `tee` section is written as the run's candidate. Each created address is logged as soon as its receipt confirms. Reports `tee-registry-deployed` |
 | `tee-register --attestation <dir> --ledger <file>` | L1 deployer | registers the enclave whose `attestation.cose` and `rpc_result.json` are in `<dir>` on the TeeRegistry the file's portal binds, or the one its `tee` section names: each certificate CertManager has not cached, the attestation's hash and signature, then `registerTee`, one transaction at a time, within 55 minutes of the attestation's time. Deploys nothing. Before any key it refuses an attestation whose `user_data` does not commit to the reply's keys under `pp.bridge.v1`, or that NitroValidator would revert on (a document key or type it does not read, a field outside `validateAttestation`'s bounds, a header other than ES384's, a signature other than 96 bytes) (`attestation`), a PCR0 other than `enclave/measurements.json`'s or a TEST-ONLY one (`enclave`), and a portal, implementation, TeeRegistry, CertManager or NitroValidator whose runtime code or immutables are off `runtime-pins.json` and the file (`pins`). First settles the ledger's open reserves (one with no receipt refuses, `ledger`); then reports `tee-registered`, sending nothing when the key is registered at the block two below the head, reached by parent hash and read at that block's hash, and after sending reads it at the last confirmed receipt's block hash. That block is at or past the ledger's floor, the plan reads CertManager and NitroValidator at its hash, and the sends wait for a head at or past it |
@@ -327,18 +329,25 @@ until then. With the sponsor empty and the deployer holding nothing, run in this
 `--new` would start another.
 
 `pause` prints a `pause-failed` line with a code and the nonce to act on. PAUSE_UNCONFIRMED also
-carries the last send's hash and a `reason` in fixed words; PAUSE_STALLED and PAUSE_UNFINALIZED carry
-the hash; PAUSE_BLOCKED, whose nonce is the gap, and a resend's PAUSE_NONCE_OCCUPIED carry neither.
-Every signed hash is on an earlier `pause-signed` line, with its gas limit, fee fields and estimate ceiling. A refusal
-before signing (exit 2, `fees`) names the `--estimate-ceiling-gwei` to rerun with, the same arguments otherwise; when it
-refuses an automatic resend, the run ends PAUSE_UNCONFIRMED on the last hash with the refusal as its reason, and the rerun
-it names drops `--nonce`, `--replace` and `--pending`, since the resend went to a fresh nonce. After PAUSE_BLOCKED, run
-`pause --nonce <n>`. After PAUSE_STALLED, run `pause --nonce <n> --replace --pending <hash>`, passing
-the hash on that line. After PAUSE_NONCE_OCCUPIED, wait for the pending transaction, or replace it the
-same way with its hash (an open's is in `open`'s log). After PAUSE_UNCONFIRMED, look the printed hash
-up on a block explorer before running `pause` again: another run sends a new transaction. A replacement reads that transaction from every
-pinned endpoint, refuses one that is not the guardian's at that nonce, and outbids each of its fee fields
-by a quarter, paying at least four times the estimate.
+carries the last send's hash and a `reason` in fixed words, and, when the run gives up after its sends,
+`signed`: every hash the run signed, in order, separated by spaces, unless it was a late receipt's own
+confirmation that failed, which names that pause. PAUSE_STALLED and PAUSE_UNFINALIZED
+carry the hash; PAUSE_BLOCKED, whose nonce is the gap, and a resend's PAUSE_NONCE_OCCUPIED carry
+neither. Before giving up after a last send it counted as taken by another transaction, `pause` reads
+that send's receipt again, up to 30 times one poll apart (about 2 minutes), since an endpoint's receipt
+reads can lag its nonce counts, unless a count it read showed a later nonce mined; one that shows is
+confirmed as any pause is, and the run ends `paused`. Every
+signed hash is on an earlier `pause-signed` line, with its gas limit, fee fields and estimate ceiling.
+A refusal before signing (exit 2, `fees`) names the `--estimate-ceiling-gwei` to rerun with, the same
+arguments otherwise; when it refuses an automatic resend, the run ends PAUSE_UNCONFIRMED on the last
+hash with the refusal as its reason, and the rerun it names drops `--nonce`, `--replace` and
+`--pending`, since the resend went to a fresh nonce. After PAUSE_BLOCKED, run `pause --nonce <n>`.
+After PAUSE_STALLED, run `pause --nonce <n> --replace --pending <hash>`, passing the hash on that line.
+After PAUSE_NONCE_OCCUPIED, wait for the pending transaction, or replace it the same way with its hash
+(an open's is in `open`'s log). After PAUSE_UNCONFIRMED, look the printed hash, and each in `signed`,
+up on a block explorer before running `pause` again: another run sends a new transaction. A replacement
+reads that transaction from every pinned endpoint, refuses one that is not the guardian's at that
+nonce, and outbids each of its fee fields by a quarter, paying at least four times the estimate.
 
 When `open` exits on a lagging read, or on two counts of the guardian's nonce disagreeing, run it
 again; when it exits on the guardian's transactions not being final yet, run it again once they are.

@@ -7,7 +7,7 @@ import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { FIXTURE_KEYSTORE } from "../../data/fixtures/session"
 import type { DataSource } from "../../data/source"
 import type { RegistrationStep } from "../../data/stack-types"
-import { clickSignIn, renderApp, seededStore, signIn } from "../../test-utils/app"
+import { clickSignIn, connectAztec, renderApp, seededStore, signIn } from "../../test-utils/app"
 import { READ_SENTENCES, REGISTER_MESSAGES } from "./Registration"
 import { REGISTRATION_KEY } from "../../app/queries"
 
@@ -66,6 +66,43 @@ describe("the pool registration step", () => {
 		const { user } = renderApp()
 		await signIn(user)
 		expect(screen.queryByTestId("register-step")).toBeNull()
+	})
+
+	// Fails if the end of a registration reads the posted lists or checks a label: a check under lists posted meanwhile
+	// downloads them from the bot, which would tell whoever runs it when the registration ended.
+	test("reads no list and checks no label when a registration ends", async () => {
+		let reads = 0
+		const counted = (s: DataSource): DataSource => ({
+			...s,
+			allowList: {
+				...s.allowList,
+				current: async () => {
+					reads++
+					return s.allowList.current()
+				},
+				check: async (...a) => {
+					reads++
+					return s.allowList.check(...a)
+				},
+			},
+		})
+		const { user } = unregistered(counted)
+		await connectAztec(user)
+		await screen.findAllByTestId("label-row")
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		await act(async () => {
+			await new Promise((r) => setTimeout(r, 0))
+		})
+		const before = reads
+		expect(before).toBeGreaterThan(0)
+		await user.click(registerButton())
+		await screen.findByText("Notes by label")
+		await act(async () => {
+			await new Promise((r) => setTimeout(r, 0))
+			await new Promise((r) => setTimeout(r, 0))
+		})
+		expect(reads).toBe(before)
 	})
 
 	test("stands in for the notes until both keys are set, then shows them", async () => {

@@ -208,13 +208,14 @@ export class CanaryReport {
 		;(this.raw.waits as Record<string, number>)[name] = Math.round(ms)
 	}
 
-	/** Runs `f` as step `name`, recording its wall-clock even when it throws. */
+	/** Runs `f` as step `name`, adding its wall-clock to the step's, even when it throws. */
 	async step<T>(name: Step, f: () => Promise<T>): Promise<T> {
 		const t0 = performance.now()
 		try {
 			return await f()
 		} finally {
-			;(this.raw.steps as Record<string, number>)[name] = Math.round(performance.now() - t0)
+			;(this.raw.steps as Record<string, number>)[name] =
+				((this.raw.steps as Record<string, number>)[name] ?? 0) + Math.round(performance.now() - t0)
 		}
 	}
 

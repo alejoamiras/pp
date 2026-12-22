@@ -15,7 +15,19 @@ import { type LabelState, pathFor } from "@pp/label-paths"
 import type { Hex } from "viem"
 import { describe, expect, test, vi } from "vitest"
 import { A20, A32, MANIFEST } from "../../build/fixtures/stack-manifest"
-import { ASP_KEY, BINDING, OTHER_KEY, RECORD, SIGNED_AT, served, signedBeforeTip, TIP, TRUST, WINDOW } from "../../test-utils/asp-record"
+import {
+	ASP_KEY,
+	BINDING,
+	MARGIN,
+	OTHER_KEY,
+	RECORD,
+	SIGNED_AT,
+	served,
+	signedBeforeTip,
+	TIP,
+	TRUST,
+	WINDOW,
+} from "../../test-utils/asp-record"
 import { virtualTimer } from "../../test-utils/timer"
 import { type CapabilityTargets, stageManifest } from "../capabilities"
 import { AllowListError, codeOf, NothingSent } from "../errors"
@@ -26,6 +38,7 @@ import { parseGrant } from "../wallet/grant"
 import type { Grant } from "../wallet/types"
 import { claimSealer } from "./claim-s1"
 import { checkRecord } from "./record-check"
+import { recordFeed } from "./record-feed"
 import { AspRecordRefused } from "./screened-record"
 import { type ScreenedSeams, screenedS1 } from "./screened-s1"
 
@@ -49,15 +62,19 @@ const CORE = {
 	token: TARGETS.token,
 	portal: A20("07"),
 }
-/** A link whose registry preimages carry the fixture's ASP key and window, so `aspTrustOf` reads `TRUST` from it. */
-const LINK = {
-	registerIndex: 3n,
-	core: CORE,
-	proof: {
-		hubPreimage: { constructorArgs: [new Fr(1n), new Fr(2n), Fr.fromHexString(BINDING.registry)] },
-		aspRegistryPreimage: { constructorArgs: [new Fr(1n), new Fr(2n), new Fr(3n), new Fr(BigInt(ASP_KEY.address)), new Fr(WINDOW)] },
-	},
-} as unknown as ValidityLink
+/** A link whose registry preimages carry the fixture's ASP key and `windowSec`, so `aspTrustOf` reads `TRUST` from it by default. */
+const linkWith = (windowSec: bigint) =>
+	({
+		registerIndex: 3n,
+		core: CORE,
+		proof: {
+			hubPreimage: { constructorArgs: [new Fr(1n), new Fr(2n), Fr.fromHexString(BINDING.registry)] },
+			aspRegistryPreimage: {
+				constructorArgs: [new Fr(1n), new Fr(2n), new Fr(3n), new Fr(BigInt(ASP_KEY.address)), new Fr(windowSec)],
+			},
+		},
+	}) as unknown as ValidityLink
+const LINK = linkWith(WINDOW)
 const NODE_INFO = {
 	l1ChainId: 31337,
 	rollupVersion: 7,
@@ -103,8 +120,12 @@ type RigOptions = {
 	notes?: bigint[]
 	pin?: TeePinResult
 	grant?: Grant
-	/** The bot's answer to the record's read. */
+	/** The bot's answer to the record's background read. */
 	record?: () => Response
+	/** The background read is under way when the send starts, its download held until the send waits for it. */
+	readUnderWay?: boolean
+	/** The ASP registry's window in the link; the fixture's by default. */
+	windowSec?: bigint
 	/** The tip's time at each read of it, the last one from then on; `null` is a failed read. */
 	tips?: readonly (bigint | null)[]
 	/** The posted list's answer for the label. */
@@ -124,11 +145,13 @@ type RigOptions = {
 
 /**
  * The page's private send over fakes that log each step: each read of the live connection (`epoch`), the signer check
- * (`signer`), the link, the registration, the fee payer (`sponsor`), the record's download, the tip's read, the posted
- * list's answer, the wallet's notes, its seal, the anchor's read, the signing request, the S1's check and the send.
+ * (`signer`), the link, the registration, the fee payer (`sponsor`), the tip's read, the posted list's answer, the
+ * wallet's notes, its seal, the anchor's read, the signing request, the S1's check and the send. The record's background
+ * read (`record`) runs before the send, its events cleared, unless `readUnderWay`.
  */
 function rig(o: RigOptions = {}) {
 	const events: string[] = []
+	const link = linkWith(o.windowSec ?? WINDOW)
 	const log =
 		<A extends unknown[], R>(name: string, f: (...a: A) => R) =>
 		(...a: A): R => {
@@ -144,7 +167,7 @@ function rig(o: RigOptions = {}) {
 		node: { getNodeInfo: async () => NODE_INFO, getBlockData: log("anchor", async () => ({ header })) } as never,
 		signer: async () => ATTESTED,
 		readPin: log("signer", async () => o.pin ?? KEY),
-		link: log("link", async () => LINK),
+		link: log("link", async () => link),
 	})
 	if (!sealer) throw new Error("a manifest naming the signer gives a sealer")
 	const wallet = {
@@ -169,8 +192,14 @@ function rig(o: RigOptions = {}) {
 		return { record: record as never, nowSec }
 	}
 	const current = log("tip", tip)
+	let release = () => {}
+	const gate = new Promise<void>((r) => (release = r))
+	const bot = log("record", async () => {
+		if (o.readUnderWay) await gate
+		return (o.record ?? (() => new Response(served())))()
+	})
+	const feed = recordFeed({ link: async () => link, botUrl: "http://bot", fetch: bot as unknown as typeof fetch, timer: virtualTimer() })
 	const seams: ScreenedSeams = {
-		fetch: log("record", (async () => (o.record ?? (() => new Response(served())))()) as typeof fetch),
 		sign: log("sign", o.sign ?? ((t) => answered(t, { ok: true as const, result: {} as never }))),
 		publish: log("check", o.publish ?? (async () => S1)),
 		withS1: async (p) => p,
@@ -203,15 +232,28 @@ function rig(o: RigOptions = {}) {
 					return { view, result: checkRecord({ ...c, tipSec: view.nowSec }) }
 				},
 			},
-			botUrl: "http://bot",
-			timer: virtualTimer(),
+			record: () => feed.lastRead(),
 		},
 		seams,
 	)
 	const handoff = () => void events.push("page-handoff")
-	const run = (a = SEND) => transferPrivate(FROM, a, { epoch: 3, handoff, live: o.live ?? (() => true) })
+	const run = async (a = SEND) => {
+		if (!o.readUnderWay) {
+			// A trust the feed refuses leaves nothing held: the send's own refusal is the one under test.
+			await feed.read().catch(() => {})
+			events.length = 0
+			return transferPrivate(FROM, a, { epoch: 3, handoff, live: o.live ?? (() => true) })
+		}
+		const reading = feed.read()
+		const sending = transferPrivate(FROM, a, { epoch: 3, handoff, live: o.live ?? (() => true) })
+		// Past its link and the connection's second read, the send waits for the read under way.
+		await vi.waitFor(() => expect(events.filter((e) => e === "epoch")).toHaveLength(2))
+		release()
+		await reading
+		return sending
+	}
 	const intents = () => wallet.sealSpendRequest.mock.calls.map(([intent]) => JSON.parse(intent) as Record<string, string>)
-	return { run, forget, events, wallet, intents }
+	return { run, forget, events, wallet, intents, bot }
 }
 
 /** The signing request through the front `t`, answered `answer`. */
@@ -244,7 +286,6 @@ const STEPS = [
 	"signer",
 	"link",
 	"epoch",
-	"record",
 	"tip",
 	"epoch",
 	"register",
@@ -269,23 +310,33 @@ describe("the page's private send through the wallet's seal", () => {
 		["a recipient off the curve", "RECIPIENT_INVALID", { to: word(3n) }, STEPS.slice(0, 1)],
 		["an enclave the pin does not trust", "SIGNER_UNTRUSTED", { pin: { ok: false, refusal: "PCR0_REFUSED" } }, STEPS.slice(0, 2)],
 		["a grant without the S1's emit_validity", "NOT_GRANTED", { grant: grantOf({ ...TARGETS, claimS1: false }) }, STEPS.slice(0, 4)],
-		["no record from the bot", "ASP_RECORD_MISSING", { record: () => new Response(null, { status: 404 }) }, STEPS.slice(0, 5)],
-		["a tip the page cannot read", "LIST_UNAVAILABLE", { tips: [null] }, STEPS.slice(0, 6)],
+		["no record from the bot", "ASP_RECORD_MISSING", { record: () => new Response(null, { status: 404 }) }, STEPS.slice(0, 4)],
+		["a window no record can meet past the margin", "ASP_RECORD_UNTRUSTED", { windowSec: MARGIN }, STEPS.slice(0, 4)],
+		["a tip the page cannot read", "LIST_UNAVAILABLE", { tips: [null] }, STEPS.slice(0, 5)],
 		[
 			"a record another key signed",
 			"ASP_RECORD_UNTRUSTED",
 			{ record: () => new Response(served({ key: OTHER_KEY })) },
-			STEPS.slice(0, 6),
+			STEPS.slice(0, 5),
 		],
-		["a record past the page's margin", "ASP_RECORD_STALE", { record: () => new Response(signedBeforeTip(901n)) }, STEPS.slice(0, 6)],
-		["a record whose root the registry does not hold", "ASP_RECORD_UNFIT", { postedRoot: 999n, postedPrior: 998n }, STEPS.slice(0, 6)],
+		["a record past the page's margin", "ASP_RECORD_STALE", { record: () => new Response(signedBeforeTip(901n)) }, STEPS.slice(0, 5)],
+		["a record whose root the registry does not hold", "ASP_RECORD_UNFIT", { postedRoot: 999n, postedPrior: 998n }, STEPS.slice(0, 5)],
 		["a record whose root the registry holds as its prior", "sent", { postedRoot: 999n, postedPrior: RECORD.root }, STEPS],
-		["notes that cannot pay it in one transaction", "OVER_NOTE_CAP", { notes: [10n] }, STEPS.slice(0, 10)],
-		["an anchor the page's node holds another block at", "RPC_INCONSISTENT", { anchorHash: A32("0f") as Hex }, STEPS.slice(0, 13)],
+		["notes that cannot pay it in one transaction", "OVER_NOTE_CAP", { notes: [10n] }, STEPS.slice(0, 9)],
+		["an anchor the page's node holds another block at", "RPC_INCONSISTENT", { anchorHash: A32("0f") as Hex }, STEPS.slice(0, 12)],
 	] as [string, string, RigOptions & { to?: string }, readonly string[]][])("%s: %s", async (_, code, o, steps) => {
 		const r = rig(o)
 		expect(await outcome(r.run({ ...SEND, to: (o.to ?? TO) as AztecAddress }))).toBe(code)
 		expect(r.events).toEqual(steps)
+	})
+
+	// Fails if a send reads the bot at all: its record route or, through the posted list's check, its snapshots. Whoever
+	// runs the bot would see when each send starts, and from where.
+	test("a send that succeeds asks the bot nothing: no record, no snapshot", async () => {
+		const r = rig()
+		expect(await outcome(r.run())).toBe("sent")
+		expect(r.events).toEqual(STEPS)
+		expect(r.events.filter((e) => e === "record" || e === "posted")).toEqual([])
 	})
 
 	// Fails if the wallet is asked for anything but the transfer, the kept seed and the record exactly as the bot served
@@ -331,7 +382,7 @@ describe("the page's private send through the wallet's seal", () => {
 		async (_, posted, code, postedL1Block) => {
 			const r = rig({ posted, ...(postedL1Block === undefined ? {} : { postedL1Block }) })
 			expect(await outcome(r.run({ ...SEND, label: 9n }))).toBe(code)
-			expect(r.events).toEqual([...STEPS.slice(0, 6), "posted"])
+			expect(r.events).toEqual([...STEPS.slice(0, 5), "posted"])
 		},
 	)
 
@@ -392,18 +443,19 @@ describe("the page's private send through the wallet's seal", () => {
 		},
 	)
 
-	// Fails if a drop of the intent while the record downloads lets the attempt ask the wallet to seal, or one after the
+	// Fails if a drop of the intent while the send waits for the record's read lets the attempt ask the wallet to seal, or one after the
 	// signing request lets it be handed to the wallet or reach the page's own hand-off hook: the page would send an intent
 	// it dropped, or hold the account for a send that never left.
 	test.each([
-		["while the record downloads", "record", STEPS.slice(0, 6)],
-		["after the signing request", "check", STEPS.slice(0, 16)],
+		["while the send waits for the record's read", "record", STEPS.slice(0, 4)],
+		["after the signing request", "check", STEPS.slice(0, 15)],
 	])("an attempt a drop overtook %s sends nothing", async (_, at, steps) => {
 		let forget = () => {}
 		const dropAt = (step: string) => {
 			if (at === step) forget()
 		}
 		const r = rig({
+			readUnderWay: at === "record",
 			record: () => {
 				dropAt("record")
 				return new Response(served())
@@ -415,40 +467,118 @@ describe("the page's private send through the wallet's seal", () => {
 		})
 		forget = r.forget
 		expect(await outcome(r.run())).toBe("CONTEXT_CHANGED")
-		expect(r.events).toEqual(steps)
+		expect(r.events.filter((e) => e !== "record")).toEqual(steps)
 		expect(r.wallet.sealSpendRequest).toHaveBeenCalledTimes(at === "record" ? 0 : 1)
 	})
 
-	// Fails if a record the page refuses outranks a drop made while it downloaded: the page would say why a send it already
-	// dropped will not do, instead of that it was dropped.
+	// Fails if a record the page refuses outranks a drop made while the send waited for its read, or the page checks it at all: the page
+	// would say why a send it already dropped will not do, instead of that it was dropped, or read the tip and the lists for it.
 	test.each([
 		["a root the registry does not hold", { postedRoot: 999n, postedPrior: 998n }, SEND.label],
 		["a record past the page's margin", { body: signedBeforeTip(901n) }, SEND.label],
 		["a label the record leaves out", {}, 9n],
-	] as [string, RigOptions & { body?: string }, bigint][])("a drop while the record downloads outranks %s", async (_, o, label) => {
+	] as [string, RigOptions & { body?: string }, bigint][])(
+		"a drop while the send waits for the record's read outranks %s",
+		async (_, o, label) => {
+			let forget = () => {}
+			const r = rig({
+				...o,
+				readUnderWay: true,
+				record: () => {
+					forget()
+					return new Response(o.body ?? served())
+				},
+			})
+			forget = r.forget
+			expect(await outcome(r.run({ ...SEND, label }))).toBe("CONTEXT_CHANGED")
+			expect(r.events.filter((e) => e === "tip" || e === "posted")).toEqual([])
+			expect(r.wallet.sealSpendRequest).not.toHaveBeenCalled()
+		},
+	)
+
+	// Fails if the wallet's or the enclave's answer outranks a drop made while it was asked: the page would say why a send
+	// it already dropped did not go, instead of that it was dropped, and a dropped stale refusal would read the tip again.
+	test.each([
+		[
+			"a Stop during the seal, then the wallet's label refusal",
+			"seal",
+			(drop: () => void): RigOptions => ({
+				seal: async () => {
+					drop()
+					return { ok: false, refusal: "ASP_LABEL_UNLISTED" }
+				},
+			}),
+		],
+		[
+			"a Stop during the seal, then the wallet's too old",
+			"seal",
+			(drop: () => void): RigOptions => ({
+				seal: async () => {
+					drop()
+					return { ok: false, refusal: "ASP_RECORD_STALE" }
+				},
+			}),
+		],
+		[
+			"a Stop during the seal, then a failed seal call",
+			"seal",
+			(drop: () => void): RigOptions => ({
+				seal: async () => {
+					drop()
+					throw new Error("transport")
+				},
+			}),
+		],
+		[
+			"a forget during the enclave's request, then its refusal",
+			"sign",
+			(drop: () => void): RigOptions => ({
+				sign: async (...request) => {
+					drop()
+					return refusing("S1_ASP_NOT_MEMBER")(...request)
+				},
+			}),
+		],
+	] as [string, string, (drop: () => void) => RigOptions][])("%s reads as dropped", async (name, at, options) => {
+		let live = true
 		let forget = () => {}
-		const r = rig({
-			...o,
-			record: () => {
-				forget()
-				return new Response(o.body ?? served())
-			},
-		})
+		const drop = () => {
+			if (name.includes("forget")) forget()
+			else live = false
+		}
+		const r = rig({ live: () => live, ...options(drop) })
 		forget = r.forget
-		expect(await outcome(r.run({ ...SEND, label }))).toBe("CONTEXT_CHANGED")
-		expect(r.wallet.sealSpendRequest).not.toHaveBeenCalled()
+		expect(await outcome(r.run())).toBe("CONTEXT_CHANGED")
+		expect(r.events.at(-1)).toBe(at)
+		expect(r.events.filter((e) => e === "tip")).toHaveLength(1)
+	})
+
+	// Fails if a seal call that throws before it returns a promise escapes the seal's own failure, or the check of a drop
+	// made meanwhile: the page would name an unknown error.
+	test("a seal call that throws at once reads as a failed seal, or as dropped after a Stop", async () => {
+		let live = true
+		const r = rig({ live: () => live })
+		const throwing = (stop: boolean) => () => {
+			if (stop) live = false
+			throw new TypeError("wallet.sealSpendRequest is not a function")
+		}
+		r.wallet.sealSpendRequest.mockImplementation(throwing(false))
+		expect(await outcome(r.run())).toBe("SPEND_SEAL_FAILED")
+		r.wallet.sealSpendRequest.mockImplementation(throwing(true))
+		expect(await outcome(r.run())).toBe("CONTEXT_CHANGED")
 	})
 
 	// Fails if an attempt the page ended (a Stop, a closed dialog) still asks the wallet to seal it or the enclave to sign
 	// it: either would spend the user's consent, or one of the enclave's few signatures for these notes, on a dropped send.
 	test.each([
-		["before the seal", "record", 0, STEPS.slice(0, 6)],
-		["during the registrations, before the notes", "register", 0, STEPS.slice(0, 9)],
-		["during the seal, before the signing", "seal", 1, STEPS.slice(0, 12)],
+		["before the seal", "record", 0, STEPS.slice(0, 4)],
+		["during the registrations, before the notes", "register", 0, STEPS.slice(0, 8)],
+		["during the seal, before the signing", "seal", 1, STEPS.slice(0, 11)],
 	])("an attempt the page ends %s asks nothing more", async (_, at, seals, steps) => {
 		let live = true
 		const r = rig({
 			live: () => live,
+			readUnderWay: at === "record",
 			record: () => {
 				if (at === "record") live = false
 				return new Response(served())
@@ -462,7 +592,7 @@ describe("the page's private send through the wallet's seal", () => {
 			},
 		})
 		expect(await outcome(r.run())).toBe("CONTEXT_CHANGED")
-		expect(r.events).toEqual(steps)
+		expect(r.events.filter((e) => e !== "record")).toEqual(steps)
 		expect(r.wallet.sealSpendRequest).toHaveBeenCalledTimes(seals)
 	})
 
