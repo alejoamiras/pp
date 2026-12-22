@@ -92,7 +92,7 @@ with warm package and toolchain caches.
 | Local stack prerequisites | `bun run demo:prepare`, once per worktree before any integration suite: it links pp-env's pool checkout, installs the forge libraries and builds the bridge contracts, all gitignored and per worktree | 15 s once the host has built the pool (about 3.5 min cold) |
 | Local stack | `bun run demo` (`--keep` holds it up) | 1 min 45 s (ready in 97 s) |
 | Local stack integration | `bun run --cwd packages/local-stack test:integration` | imports 4 s · bridge 1.5 min · bot 3 min · teardown 5 min · shared-anvil 6 min · heartbeat 7 min |
-| Bridge stack suite | `bun run --cwd packages/bridge-core test:integration:stack` (boots its own stack unless `PP_STACK_MANIFEST` is set; `-- deploy` runs one file in 2.5 min) | 18 min (boot 2.5 min, cases 15 min, stop 1 min) |
+| Bridge stack suite | `bun run --cwd packages/bridge-core test:integration:stack` (boots its own stack unless `PP_STACK_MANIFEST` is set; `-- deploy` runs one file in 2.5 min). The enclave policy's cases (AP1, AP2, TP1's transfer and pair, TP2, TP7, TP8, TR6) skip on that stack, which has no signer: run them with `--experimental test/integration/stack/policy.stack.test.ts` | 18 min (boot 2.5 min, cases 15 min, stop 1 min) |
 | First-path smoke | `bun run demo:smoke` against a kept stack (`PP_STACK_MANIFEST`) | 30 s |
 | E2E kit build | `bun run --cwd packages/e2e-kit build:test-wallet` (see its README for inputs) | 15 s |
 | Enclave image (needs a Docker daemon that may run `--privileged` containers, and about 6 GB of disk) | `bash scripts/enclave/build-enclave.sh --check ~/.cache/pp/enclave-build` | 3 min |
@@ -119,7 +119,9 @@ with warm package and toolchain caches.
 
 After any change: lint, typecheck and the unit tests of the touched package. Before a PR: every row
 the change can reach. CI runs the same commands in `pr-quick.yml`, `bridge-contracts.yml`,
-`pool-client.yml`, `local-stack.yml`, `actionlint.yml` and `web.yml`.
+`pool-client.yml`, `pp-env.yml`, `enclave.yml`, `local-stack.yml`, `actionlint.yml`, `web.yml` and `nightly.yml`,
+except sepolia-fork's `test:net`, the testnet inputs and the web testnet smoke, which read live endpoints and run by
+hand.
 
 Quality's jobs and Web's build job never fetch the pool checkout, so a worktree that ran pp-env's
 `fetch` resolves `#ppv2` where CI cannot. Before a PR whose code can reach `@pp/pp-env`, run
