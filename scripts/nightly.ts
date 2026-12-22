@@ -507,7 +507,7 @@ export const JOBS: Job[] = [
 	{ name: "tee-rehearsal", minutes: 20, suites: ["testnet-tee-rehearsal"] },
 	{ name: "stack-rehearsal", minutes: 45, suites: ["testnet-stack-rehearsal"] },
 	{ name: "policy-recovery", minutes: 30, suites: ["policy-recovery"] },
-	// 30 tests in about 21 minutes, its local network's boot included.
+	// About 21 minutes when it held 30 tests, its local network's boot included.
 	{ name: "labelled-token-net", minutes: 30, suites: ["labelled-token-net"] },
 	{ name: "real-wallet", minutes: 20, suites: ["real-wallet"] },
 	// Two hosted builds took about 3 minutes each; the image needs about 6 GB of the runner's disk.

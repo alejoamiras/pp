@@ -42,4 +42,5 @@ image's sources load, every pulled image to a digest, the PCR comparison, and `s
 app starts. `scripts/ci-cd/enclave-closure.test.ts` pins `closure.txt` to the lockfile's production install
 without `PRUNED`, each pruned package to a `none` verdict in the trace, and the closure comparison. A source that
 stops serving a pinned input fails the `enclave-reproducible` suite of `bun run nightly`. `nightly.yml` runs
-`bun run nightly` each night on `main`, and on another ref only when a manual dispatch names it.
+`bun run nightly` each night on `main`, on another ref when a manual dispatch names it, and that suite on a pull
+request into `oxide` whose changes reach its filter there, as a check no merge requires.
