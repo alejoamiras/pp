@@ -562,6 +562,56 @@ describe("the Send dialog where the wallet seals each transaction", () => {
 		expect(app.control.state().sent.aztec).toBe(1)
 	})
 
+	// Fails if a step refused for leaving its label out keeps that label in the rest's plan until the lists' next poll, or
+	// if the page then checks labels under the lists from before the refusal: the refusal read the lists posted now, and a
+	// check under the earlier ones would download those again from the bot.
+	test("a step refused as left out drops its label from the rest, checking nothing under the earlier lists", async () => {
+		let moved = false
+		let earlier = 0
+		const b = txs(async (n, send, on) => {
+			if (n !== 2) return send(on)
+			moved = true
+			throw new AspRecordRefused("ASP_LABEL_UNLISTED")
+		})
+		const app = renderApp({
+			build: { pin: PIN_POLICY, claimS1: true },
+			store: withLabels([[10], [10], [10]]),
+			patch: (s) =>
+				b.patch({
+					...s,
+					allowList: {
+						...s.allowList,
+						current: async () => {
+							const v = await s.allowList.current()
+							return moved ? { ...v, record: { ...v.record, poolRoot: v.record.poolRoot + 1n } } : v
+						},
+						check: async (view, label) => {
+							const posted = (await s.allowList.current()).record
+							if (!moved || view.record.poolRoot === posted.poolRoot) {
+								if (moved) earlier++
+								return s.allowList.check(view, label)
+							}
+							return label === EXTRA[0] ? { state: "ABSENT" } : s.allowList.check({ ...view, record: posted }, label)
+						},
+					},
+				}),
+		})
+		const dialog = await openSend(app)
+		await fill(app, dialog, "55")
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
+		await ended("partial")
+		expect(b.calls[1]).toEqual([EXTRA[0]])
+		await applied()
+		await app.user.click(dialog.getByRole("button", { name: "Send the remaining 15 USDC" }))
+		const room = within(await dialog.findByTestId("send-room"))
+		await waitFor(() =>
+			expect(room.getAllByTestId("left-out").map((r) => r.lastElementChild?.textContent)).toContainEqual(
+				expect.stringMatching(/^10 USDC: /),
+			),
+		)
+		expect(earlier, "no label is checked under the lists from before the refusal").toBe(0)
+	})
+
 	// Fails if a Stop while the sealed send is prepared leaves the attempt live: the wallet would still be asked to seal it
 	// and the enclave to sign it, spending one of the enclave's few signatures for these notes on a send the user stopped.
 	test("a Stop while the send is prepared ends the attempt the wallet's seal and the enclave's signing check", async () => {

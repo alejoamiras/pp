@@ -267,7 +267,7 @@ function useRunAnswer(session: Session): Read | undefined {
  * read behind the step on screen.
  */
 function useRegisterRun(session: Session, read: number) {
-	const { source, live, refreshAfterSend } = useApp()
+	const { source, live, refreshAfterTx } = useApp()
 	const client = useQueryClient()
 	const mutationKey = runKey(session)
 	const run = useMutation({
@@ -283,7 +283,7 @@ function useRegisterRun(session: Session, read: number) {
 			// Drops every read of the step still out, one left behind on another page included, so the refresh reads anew:
 			// a refetch would join a first read still out, and an inactive query's read lands on its own.
 			void client.cancelQueries({ queryKey: stepKey(session) })
-			refreshAfterSend()
+			refreshAfterTx()
 		},
 		// The outcome outlives every observer until a reload: once registered, the step that observed it is gone.
 		gcTime: Number.POSITIVE_INFINITY,

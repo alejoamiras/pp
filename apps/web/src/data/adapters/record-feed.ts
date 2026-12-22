@@ -14,22 +14,25 @@ const READS_PER_SPAN = 10n
 
 /** The browser's longest timer: a longer delay fires at once. */
 const MAX_TIMER_MS = 2n ** 31n - 1n
+/** The window comes from the chain: one that leaves a send little age would otherwise read the bot without pause. */
+const MIN_EVERY_MS = 30_000n
 
 /**
- * How long between reads: a tenth of the oldest age the wallet and the page take (`oldestRecordAgeSec`), at most the
- * browser's longest timer.
+ * How long between reads: a tenth of the oldest age the wallet and the page take (`oldestRecordAgeSec`), at least 30 s
+ * and at most the browser's longest timer.
  * @throws as `oldestRecordAgeSec`
  */
 export function recordEveryMs(trust: Pick<AspRecordTrust, "windowSec" | "marginSec">): number {
 	const every = (oldestRecordAgeSec(trust) * 1000n) / READS_PER_SPAN
-	return Number(every < MAX_TIMER_MS ? every : MAX_TIMER_MS)
+	return Number(every < MIN_EVERY_MS ? MIN_EVERY_MS : every < MAX_TIMER_MS ? every : MAX_TIMER_MS)
 }
 
 export interface RecordFeed {
 	/**
 	 * One read of the bot's latest record: its text replaces the one held when it parses as a signed record with its
 	 * lists; a failed or slow download, a 404 or text that does not parse leaves the held one. A read that comes while
-	 * one is under way is that read, so one download at a time sets the record. Answers the time to the next read.
+	 * one is under way is that read, so one download at a time sets the record; one under way when the page stops wanting
+	 * it (a disconnect) still ends. Answers the time to the next read.
 	 * @throws AspRecordRefused `ASP_RECORD_UNTRUSTED` as `recordEveryMs`, before any download; the link's own failure
 	 */
 	read(): Promise<{ everyMs: number }>

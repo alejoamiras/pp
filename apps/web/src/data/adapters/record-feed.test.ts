@@ -98,13 +98,14 @@ describe("the page's ASP record, read in the background", () => {
 		expect(urls).toHaveLength(1)
 	})
 
-	// Fails if the interval is a copied number rather than the trust's, if it passes what the browser's timer holds (a
-	// longer one fires at once, so reads would run without pause), or if a trust that leaves no age reads the bot in a
-	// loop: an interval of zero or less would refetch without pause.
-	test("reads every tenth of the oldest age a send takes, within the browser's timer, and refuses a trust that leaves none", async () => {
+	// Fails if the interval is a copied number rather than the trust's, if a window from the chain can bring it under 30 s
+	// or past what the browser's timer holds (a longer one fires at once), or if a trust that leaves no age reads the bot:
+	// any of these would read it without pause.
+	test("reads every tenth of the oldest age a send takes, from 30 s to the browser's longest timer, and refuses a trust that leaves none", async () => {
 		expect(recordEveryMs({ ...TRUST, windowSec: 900n, marginSec: 300n })).toBe(60_000)
 		expect(recordEveryMs({ ...TRUST, windowSec: 661n, marginSec: 300n })).toBe(36_100)
 		expect(recordEveryMs({ ...TRUST, windowSec: 2n ** 32n - 1n, marginSec: 300n })).toBe(2 ** 31 - 1)
+		expect(recordEveryMs({ ...TRUST, windowSec: 302n, marginSec: 300n })).toBe(30_000)
 		const { feed, urls } = feedOver([() => new Response(served())], MARGIN)
 		expect(await refusal(feed.read())).toBe("ASP_RECORD_UNTRUSTED")
 		expect(urls).toEqual([])

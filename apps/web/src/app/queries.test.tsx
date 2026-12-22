@@ -10,7 +10,7 @@ import { labelStateOf } from "../features/balances/label-state"
 import type { AllowListView, RequestStatus } from "../data/ports"
 import type { DataSource } from "../data/source"
 import type { LabelCheck } from "../data/stack-types"
-import { ASP_RECORD_KEY, refreshAfterSend, useAllowList, useAspRecord, useLabelCheck, useRequestStatus } from "./queries"
+import { ASP_RECORD_KEY, refreshAfterTx, useAllowList, useAspRecord, useLabelCheck, useRequestStatus } from "./queries"
 
 afterEach(() => {
 	cleanup()
@@ -212,7 +212,7 @@ describe("the ASP record's background read", () => {
 		)
 		await waitFor(() => expect(result.current.data).toEqual({ everyMs: 60_000 }))
 		expect(intervalOf(client)).toBe(60_000)
-		await refreshAfterSend(client)
+		await refreshAfterTx(client)
 		expect([read.mock.calls.length, other.mock.calls.length]).toEqual([1, 2])
 
 		const failing = new QueryClient({ defaultOptions: { queries: { retry: false, refetchInterval: 6_000 } } })
@@ -269,6 +269,40 @@ describe("the ASP record's background read", () => {
 	})
 })
 
+// Fails if when the posted lists are read follows what the user does: a read when the tab shows again, or reads that
+// pause while it is hidden, would check labels under lists posted meanwhile right then, so the bot that serves them
+// would see when the page is looked at.
+test("reads the posted lists and checks labels at the page's poll while the tab is hidden, and neither when it shows again", async () => {
+	const { source: base } = createFixtureSource(null)
+	const current = vi.fn(() => base.allowList.current())
+	const check = vi.fn(async (): Promise<LabelCheck> => {
+		throw new AllowListError("LIST_UNAVAILABLE")
+	})
+	const source = { ...base, allowList: { ...base.allowList, current, check } }
+	const mount = (poll: number) => {
+		const client = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchInterval: poll, refetchOnWindowFocus: true } } })
+		const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+		return renderHook(() => useLabelCheck(source, useAllowList(source, true).data, 5n), { wrapper })
+	}
+	const hidden = mount(20)
+	await waitFor(() => expect(hidden.result.current.isError).toBe(true))
+	act(() => focusManager.setFocused(false))
+	const at = [current.mock.calls.length, check.mock.calls.length]
+	await waitFor(() => {
+		expect(current.mock.calls.length).toBeGreaterThanOrEqual((at[0] ?? 0) + 2)
+		expect(check.mock.calls.length).toBeGreaterThanOrEqual((at[1] ?? 0) + 2)
+	})
+	hidden.unmount()
+	current.mockClear()
+	check.mockClear()
+	const shown = mount(60_000)
+	await waitFor(() => expect(shown.result.current.isError).toBe(true))
+	act(() => focusManager.setFocused(false))
+	act(() => focusManager.setFocused(true))
+	await new Promise((r) => setTimeout(r, 30))
+	expect([current.mock.calls.length, check.mock.calls.length]).toEqual([1, 1])
+})
+
 // Fails if the refresh after a send reads the posted lists or checks a label: a check under lists posted meanwhile
 // downloads them from the bot, which would tell whoever runs it when the send ended.
 test("a send's refresh reads no list and checks no label, under lists posted meanwhile too", async () => {
@@ -290,7 +324,7 @@ test("a send's refresh reads no list and checks no label, under lists posted mea
 	)
 	await waitFor(() => expect(result.current.data).toEqual({ state: "ABSENT" }))
 	posted = { ...first, record: { ...first.record, poolRoot: first.record.poolRoot + 1n } }
-	await refreshAfterSend(client)
+	await refreshAfterTx(client)
 	await new Promise((r) => setTimeout(r, 0))
 	expect([current.mock.calls.length, check.mock.calls.length, other.mock.calls.length]).toEqual([1, 1, 2])
 })

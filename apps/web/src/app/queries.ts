@@ -178,10 +178,16 @@ export function useLabelsNotes(aztec: AztecPort, account: AztecAddress, labels: 
 export const ASP_RECORD_KEY = "asp-record"
 
 /**
+ * The pace of a read that can reach the ASP's bot: the same whether the tab shows or not, and nothing on focus, so no
+ * read follows what the user does. A computer asleep or a tab the browser froze runs no timer; the reads catch up when
+ * it wakes.
+ */
+const STEADY = { refetchIntervalInBackground: true, refetchOnWindowFocus: false } as const
+
+/**
  * The ASP record's background read, where the build has one and an Aztec wallet is `connected`, at the interval its last
- * answer names; before one, at the page's poll. Its pace is the same hidden or shown, and focus reads nothing, so no
- * read follows what the user does; a computer asleep or a tab the browser froze can still hold a record older than one
- * interval.
+ * answer names; before one, at the page's poll; at a `STEADY` pace, so a computer asleep or a tab the browser froze can
+ * hold a record older than one interval. A read under way at a disconnect ends by itself.
  */
 export function useAspRecord(source: DataSource, connected: boolean) {
 	const poll = useQueryClient().getDefaultOptions().queries?.refetchInterval
@@ -192,8 +198,7 @@ export function useAspRecord(source: DataSource, connected: boolean) {
 		enabled: aspRecord !== undefined && connected,
 		retry: false,
 		refetchInterval: (q) => (typeof poll === "number" ? (q.state.data?.everyMs ?? poll) : false),
-		refetchIntervalInBackground: true,
-		refetchOnWindowFocus: false,
+		...STEADY,
 	})
 }
 
@@ -204,14 +209,17 @@ export const refreshAll = (client: QueryClient) => client.invalidateQueries({ pr
  * After a transaction, every query but the ASP record's and the allow list's: a check under lists posted meanwhile
  * downloads them from the bot, which would tell whoever runs it when each transaction ended. The lists' own poll keeps them.
  */
-export const refreshAfterSend = (client: QueryClient) =>
+export const refreshAfterTx = (client: QueryClient) =>
 	client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== ASP_RECORD_KEY && q.queryKey[0] !== ALLOW_LIST_KEY })
 
 export const ALLOW_LIST_KEY = "allow-list"
 
-/** The record and its time, read at one block. */
+/**
+ * The record and its time, read at one block, at the page's poll (`STEADY`): a label row checks lists posted meanwhile
+ * as soon as this reads them, downloading them from the bot.
+ */
 export function useAllowList(source: DataSource, enabled: boolean) {
-	return useQuery({ queryKey: [ALLOW_LIST_KEY], queryFn: () => source.allowList.current(), enabled })
+	return useQuery({ queryKey: [ALLOW_LIST_KEY], queryFn: () => source.allowList.current(), enabled, ...STEADY })
 }
 
 /**
@@ -250,6 +258,8 @@ function labelCheck(source: DataSource, view: AllowListView | undefined, label: 
 		queryFn: () => source.allowList.check(view as AllowListView, label),
 		enabled: view !== undefined,
 		retry: false,
+		// A check that failed downloads its lists again when it runs.
+		...STEADY,
 	})
 }
 

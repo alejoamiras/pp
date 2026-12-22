@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test, vi } from "vitest"
 import { messageOf, type UiCode } from "../../data/errors"
 import { FIXTURE_DEPOSIT } from "../../data/fixtures/deposit"
 import type { DepositIntent, DepositSeen } from "../../data/ports"
-import { clickSignIn, renderApp, seededStore, signIn } from "../../test-utils/app"
+import { clickSignIn, connectAztec, renderApp, seededStore, signIn } from "../../test-utils/app"
 import { checkLanded, type Run } from "./DepositDialog"
 
 afterEach(cleanup)
@@ -109,6 +109,45 @@ describe("mint and deposit", () => {
 		const rows = await screen.findAllByTestId("note-row")
 		expect(rows.some((r) => within(r).queryByText("Not approved yet") && r.textContent?.includes("100"))).toBe(true)
 		expect(rows).toHaveLength(3)
+	})
+
+	// Fails if a deposit's end reads the posted lists or checks a label: a check under lists posted meanwhile downloads
+	// them from the bot, which would tell whoever runs it when a deposit from this public Ethereum account ended.
+	test("reads no list and checks no label when the deposit ends", async () => {
+		let reads = 0
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				allowList: {
+					...s.allowList,
+					current: async () => {
+						reads++
+						return s.allowList.current()
+					},
+					check: async (...a) => {
+						reads++
+						return s.allowList.check(...a)
+					},
+				},
+			}),
+		})
+		await signIn(app.user)
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		await act(async () => {
+			await new Promise((r) => setTimeout(r, 0))
+		})
+		const before = reads
+		expect(before).toBeGreaterThan(0)
+		await app.user.click(screen.getByRole("button", { name: "Mint and deposit" }))
+		await review(app.user, "100")
+		await app.user.click(button("Mint and deposit"))
+		await waitFor(() => expect(screen.getByTestId("deposit-dialog").dataset.state).toBe("done"))
+		await act(async () => {
+			await new Promise((r) => setTimeout(r, 0))
+			await new Promise((r) => setTimeout(r, 0))
+		})
+		expect(reads).toBe(before)
 	})
 
 	test("opened from an empty list, the dialog keeps its outcome once the first note replaces that list", async () => {
