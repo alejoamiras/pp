@@ -397,7 +397,7 @@ function RegisterStep({
 }) {
 	const { register, busy, failed, rereading } = useRegisterRun(session, read)
 	// A read also pauses its retry while the tab is hidden, online: only the online flag says offline.
-	const online = useSyncExternalStore(onlineManager.subscribe.bind(onlineManager), () => onlineManager.isOnline())
+	const online = useSyncExternalStore(onlineManager.subscribe, () => onlineManager.isOnline())
 	// The no-ETH refusal is the latest run's, whether its stop stands alone or beside an earlier one.
 	const own = failed?.later ?? failed
 	const refusedAt = own?.code === "REGISTER_NO_ETH" ? own.at : undefined

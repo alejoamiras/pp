@@ -1174,6 +1174,9 @@ describe("the pool registration step", () => {
 		await act(() => new Promise((r) => setTimeout(r, 1_500)))
 		expect(step().queryByText("You are offline. The page reads your registration again once you are back online.")).toBeNull()
 		step().getByText("Reading your registration again first.")
+		onTestFinished(() => onlineManager.setOnline(true))
+		act(() => onlineManager.setOnline(false))
+		step().getByText("You are offline. The page reads your registration again once you are back online.")
 	})
 
 	// Fails if the step says the wallet has the registration while the run still reads, before any wallet is asked.
