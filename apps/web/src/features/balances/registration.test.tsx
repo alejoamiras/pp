@@ -155,13 +155,19 @@ describe("the pool registration step", () => {
 		expect(screen.queryByText(messageOf("REGISTER_NO_ETH"))).toBeNull()
 	})
 
-	test("a refusal for no ETH stands against reads that may predate it, and gives way to ETH read from its block on", async () => {
+	test("a refusal for no ETH stands against reads that may predate it, and gives way to ETH read from its block on for good", async () => {
 		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"], shouldAdvanceTime: true })
 		onTestFinished(() => void vi.useRealTimers())
 		// At the latest block: the page's first read, the run's read of none, then a lagging backend's older answer.
 		const latest = [10n ** 18n, 0n]
-		const funded = { now: false }
-		const read = async (after?: bigint) => (after === undefined ? (latest.shift() ?? 10n ** 18n) : funded.now ? 10n ** 18n : 0n)
+		const funded = { now: false, down: false, failed: 0 }
+		const read = async (after?: bigint) => {
+			if (funded.down && after !== undefined) {
+				funded.failed++
+				throw new Error("the RPC dropped the read")
+			}
+			return after === undefined ? (latest.shift() ?? 10n ** 18n) : funded.now ? 10n ** 18n : 0n
+		}
 		const app = renderApp({ poll: 6_000, patch: withBalance(read) })
 		app.control.unregisterOwner()
 		await clickSignIn(app.user)
@@ -175,6 +181,12 @@ describe("the pool registration step", () => {
 		await waitFor(() => expect(registerButton().disabled).toBe(false))
 		expect(screen.queryByTestId("register-failed")).toBeNull()
 		expect(app.control.state().sent.l1).toBe(0)
+		// A balance read that fails since reads nothing newer than the top-up: the refusal stays answered.
+		funded.down = true
+		refocus()
+		await waitFor(() => expect(funded.failed).toBeGreaterThanOrEqual(2), { timeout: 3_000 })
+		await act(async () => {})
+		expect(screen.queryByTestId("register-failed")).toBeNull()
 	})
 
 	test("says before any send that an owner with no ETH cannot pay for it, and sends nothing", async () => {
@@ -873,11 +885,16 @@ describe("the pool registration step", () => {
 
 	// Fails if the gate's refusal shows a later run's no-ETH line beside an unconfirmed call after a balance read
 	// since answered it, which the step itself no longer shows.
-	test("a later run's no-ETH line gives way to a top-up under the keystore's refusal, as on the step", async () => {
+	test("a later run's no-ETH line gives way to a top-up under the keystore's refusal, even when its balance read there fails", async () => {
 		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"], shouldAdvanceTime: true })
 		onTestFinished(() => void vi.useRealTimers())
-		const funds = { wei: 10n ** 18n }
-		const app = renderApp({ poll: 6_000, patch: withBalance(async () => funds.wei) })
+		const funds = { wei: 10n ** 18n, down: false, failed: 0 }
+		const read = async () => {
+			if (!funds.down) return funds.wei
+			funds.failed++
+			throw new Error("the RPC dropped the read")
+		}
+		const app = renderApp({ poll: 6_000, patch: withBalance(read) })
 		app.control.unregisterOwner()
 		await clickSignIn(app.user)
 		await screen.findByTestId("register-step")
@@ -895,9 +912,13 @@ describe("the pool registration step", () => {
 		await act(() => vi.advanceTimersByTimeAsync(6_000))
 		await waitFor(() => expect(registerButton().disabled).toBe(false))
 		expect(document.body.textContent).not.toContain(messageOf("REGISTER_NO_ETH"))
+		// The callout reads the balance again as it shows, and that read fails.
+		funds.down = true
 		app.control.failNext("register", "KEYSTORE_MISMATCH")
 		await app.user.click(within(screen.getByTestId("register-failed")).getByRole("button", { name: "Check again" }))
 		await screen.findByText(REFUSED)
+		await waitFor(() => expect(funds.failed).toBeGreaterThanOrEqual(2), { timeout: 3_000 })
+		await act(async () => {})
 		expect(screen.getByTestId("register-failed").dataset.code).toBe("TX_UNCONFIRMED")
 		expect(document.body.textContent).not.toContain(messageOf("REGISTER_NO_ETH"))
 		expect(app.control.state().sent.l1).toBe(sent)

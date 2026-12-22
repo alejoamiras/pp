@@ -124,18 +124,19 @@ function RegisterFailed({
 }
 
 /**
- * The owner's ETH as last read at a block no earlier than `after`, `undefined` until such a read stands; a failed read
- * clears it, leaving the send to decide. A read of none is read again at the app's poll, so funding the owner opens
- * Register without a reload.
+ * The owner's ETH as last read at a block no earlier than `after`: `wei`, `undefined` until such a read stands, which a
+ * failed read clears, leaving the send to decide; `read`, whether such a read stood, which answers a refusal for no ETH
+ * at `after` for good. A read of none is read again at the app's poll, so funding the owner opens Register without a
+ * reload.
  */
-function useEthBalance(session: Session, after: bigint | undefined): bigint | undefined {
+function useEthBalance(session: Session, after: bigint | undefined): { wei: bigint | undefined; read: boolean } {
 	const poll = useQueryClient().getDefaultOptions().queries?.refetchInterval
 	const eth = useQuery({
 		queryKey: [REGISTRATION_KEY, "eth", session.owner, after?.toString() ?? null],
 		queryFn: async () => (await session.ethBalance(after)).wei,
 		refetchInterval: (q) => (typeof poll === "number" && q.state.data === 0n ? poll : false),
 	})
-	return eth.isSuccess ? eth.data : undefined
+	return { wei: eth.isSuccess ? eth.data : undefined, read: eth.data !== undefined }
 }
 
 /** Why the owner cannot register from here now, or `undefined`. */
@@ -389,9 +390,9 @@ function RegisterStep({
 	// After a refusal for no ETH, only a read from its block on speaks for the balance; an older one may predate it.
 	const eth = useEthBalance(session, refusedAt)
 	// No send rests on a step that a later read failed, or has yet, to confirm.
-	const block = useRegisterBlock(session, busy, eth) ?? (readFailed ? READ_FIRST : rereading ? REREADING : undefined)
+	const block = useRegisterBlock(session, busy, eth.wei) ?? (readFailed ? READ_FIRST : rereading ? REREADING : undefined)
 	const unconfirmed = readFailed !== null || rereading
-	const answered = { eth: refusedAt !== undefined && eth !== undefined, step: !rereading }
+	const answered = { eth: refusedAt !== undefined && eth.read, step: !rereading }
 	const { quiet, shown, later, checks } = stopView(failed, busy, answered, readFailed)
 	return (
 		<Callout tone="attn" title="Register with the pool" role="status">
@@ -486,7 +487,7 @@ function Unread({
 	// The later run's refusal gives way to a later read as on the step: a balance read from its block on, or this read.
 	const refusedAt = stop?.later?.code === "REGISTER_NO_ETH" ? stop.later.at : undefined
 	const eth = useEthBalance(session, refusedAt)
-	const answered = { eth: refusedAt !== undefined && eth !== undefined, step: refused }
+	const answered = { eth: refusedAt !== undefined && eth.read, step: refused }
 	const later = stop?.later && stop.later.code !== code && !answeredBy(stop.later, answered) ? stop.later : undefined
 	const title = refused ? "This account cannot register from this page" : "We could not read your pool registration"
 	return (
