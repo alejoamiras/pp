@@ -18,7 +18,7 @@ import { RUN_KEYS } from "../keys"
 import { SEPOLIA } from "../network"
 import { checkOperator } from "../operator"
 import type { TestnetDeployment } from "../schema"
-import { checkDepositDebit } from "../verify"
+import { checkDepositDebit, depositShortfall } from "../verify"
 import { cliArgs, guarded, logLine, main, report, sendLogPath, withSendLog } from "./common"
 import { sendRpcOf } from "./wallet"
 
@@ -52,12 +52,6 @@ function signingKeys(e: Expected, mode: Mode, demo: Address | undefined): { owne
 	return { owner, demo: demoKey }
 }
 
-/** Refuses before any signature when the owner holds less of the asset than the deposit debits. */
-function assertBalance(owner: Address, asset: Address, held: bigint, debit: bigint): void {
-	if (held < debit)
-		throw new GuardError("balance", `${owner} holds ${held} of ${asset}, ${debit - held} short of the deposit's debit ${debit}`)
-}
-
 await main(async () => {
 	const { file, mode, values } = cliArgs(process.argv.slice(2), {
 		"no-register": { type: "boolean" },
@@ -79,7 +73,8 @@ await main(async () => {
 	await checkDepositDebit(l1, entrypoint, asset, d.expected.amounts)
 	const balance = () => l1.readContract({ address: asset, abi: erc20Abi, functionName: "balanceOf", args: [owner] })
 	const before = await balance()
-	assertBalance(owner, asset, before, d.expected.amounts.debit)
+	const short = depositShortfall(owner, asset, before, d.expected.amounts.debit)
+	if (short) throw new GuardError("balance", short)
 	// Past the guards, which a refusal must not need the checkout for. The Sepolia entry evaluates the fetched
 	// SDKs as it loads, in this process that holds the owner's keys, so the checkout is verified first.
 	await verifiedCheckout()

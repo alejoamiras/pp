@@ -33,11 +33,17 @@ export async function treeHub(bridge: Pick<Pinned["bridge"], "factory" | "regist
 	})
 }
 
+/** Why `tokenClassId` is not the LabelledToken class this tree builds, or `undefined` when it is. */
+export async function tokenClassProblem(tokenClassId: string): Promise<string | undefined> {
+	const tree = await treeTokenClassId()
+	if (BigInt(tokenClassId) === BigInt(tree)) return undefined
+	return `expected.tokenClassId ${tokenClassId} is not this tree's LabelledToken class ${tree}, the class deploy creates`
+}
+
 /** What is wrong with the file's classes, or `undefined` when this tree made its token class and hub. */
 export async function classPinsProblem(d: Pinned): Promise<string | undefined> {
-	const tree = await treeTokenClassId()
-	if (BigInt(d.expected.tokenClassId) !== BigInt(tree))
-		return `expected.tokenClassId ${d.expected.tokenClassId} is not this tree's LabelledToken class ${tree}; ${REBUILD}`
+	const wrongClass = await tokenClassProblem(d.expected.tokenClassId)
+	if (wrongClass) return `${wrongClass}; ${REBUILD}`
 	let hub: ContractInstanceWithAddress
 	try {
 		hub = await treeHub(d.bridge)

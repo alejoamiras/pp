@@ -23,6 +23,7 @@ import {
 } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { LOCAL, loopback } from "../network"
+import { committedClassIds } from "../pins"
 import { serializeDeployment, type TestnetDeployment } from "../schema"
 import {
 	anvilKey,
@@ -84,7 +85,8 @@ export function fixtureFile(o: {
 		birthIntake: word(0),
 		aspSigner: unread(12),
 		aspWindowSec: 900,
-		tokenClassId: word(4),
+		// This tree's, as `deploy` requires: the stale-build case must get past the class check to its build check.
+		tokenClassId: committedClassIds().labelledToken as Hex,
 		amounts: { debit: 1n, note: 1n, bridge: 1n },
 	}
 	const pool = {

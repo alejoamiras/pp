@@ -88,6 +88,7 @@ export const PAUSE_CASES = [
 	"nonce-occupied",
 	"finality-timeout",
 	"stale-build",
+	"older-class",
 	"stalled",
 	"fee-ceiling",
 ] as const
@@ -95,7 +96,7 @@ export const PAUSE_CASES = [
 /** `pause` split in two parts: the case that waits out the CLI's 30-minute finality budget, and the others. */
 export const PAUSE_SHARDS = {
 	"pause-finality": ["finality-timeout"],
-	"pause-rest": ["pending-open", "nonce-gap", "nonce-occupied", "stale-build", "stalled", "fee-ceiling"],
+	"pause-rest": ["pending-open", "nonce-gap", "nonce-occupied", "stale-build", "older-class", "stalled", "fee-ceiling"],
 } as const satisfies Record<string, readonly (typeof PAUSE_CASES)[number][]>
 
 /** Runs each step in turn and keeps its name; `ran` throws unless the names kept are exactly `list`. */

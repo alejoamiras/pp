@@ -16,6 +16,7 @@ import { isKeyValue, KEY_NAMES, keyFilePath, listKeyPath } from "./keyfile"
 import { loopback } from "./network"
 import { forgeBin } from "./forge"
 import { foundryDigest } from "@pp/pp-env/toolchain"
+import { committedClassIds } from "./pins"
 import { NODE_INFO, nodeInfo } from "./rehearse/node-stub"
 import { configuredTarget } from "./schema"
 import { initLedger } from "./sepolia-spend"
@@ -263,7 +264,14 @@ function pool1File(home: string, o: { stack?: boolean; bridge?: boolean; deploya
 	const file = join(home, `pool1-${o.stack ? "stack" : "fork"}${o.bridge ? "-bridge" : ""}${o.deployable ? "-deployable" : ""}.json`)
 	const { bridge: _committed, ...target } = POOL1
 	const { lifetimeCap: _cap, ...uncapped } = target.expected
-	const expected = o.deployable ? { ...uncapped, aspSigner: `0x${"a5".repeat(20)}`, aspWindowSec: 900 } : target.expected
+	// A deployable file names the token class `deploy` creates, so the guard under test is the one that refuses.
+	const deployable = {
+		...uncapped,
+		aspSigner: `0x${"a5".repeat(20)}`,
+		aspWindowSec: 900,
+		tokenClassId: committedClassIds().labelledToken,
+	}
+	const expected = o.deployable ? deployable : target.expected
 	writeFileSync(file, JSON.stringify({ ...target, expected, network, pool, ...(o.bridge && { bridge: BRIDGE }) }))
 	if (!o.stack) return { file, mode: ["--rehearse-fork", rpc] }
 	const manifest = join(home, "stack.json")
@@ -804,7 +812,7 @@ describe("a keyed command loads fetched code only after the checkout verifies", 
 	const REFUSED = "the checkout is refused under no-fetched-code"
 	const verifiedFirst = (r: Run) => [r.out.includes(REFUSED), /loaded fetched code|Cannot find (module|package)/.test(r.out)]
 
-	it("asp, seed and, beside the pinned forge, deploy-pool, each past every guard", async () => {
+	it("asp, seed, the pool check deploy shares (through verify-deployment --pool-only) and, beside the pinned forge, deploy-pool, each past every guard", async () => {
 		const home = scratchHome()
 		const [postman, owner, deployer] = [generatePrivateKey(), generatePrivateKey(), generatePrivateKey()]
 		const own: Record<string, string> = { ASP_POSTMAN_KEY: postman, CANARY_OWNER_KEY: owner, POOL_DEPLOYER_KEY: deployer }
@@ -827,6 +835,8 @@ describe("a keyed command loads fetched code only after the checkout verifies", 
 		const runs: [string, string[]][] = [
 			["asp", [full, "--owner", expected.canaryOwner]],
 			["seed", [full]],
+			// `deploy` runs only live on Sepolia, where its pool check reads the own pool's code; this keyless command runs the same check on a fork.
+			["verify-deployment", [full, "--pool-only"]],
 			...(PINNED_FORGE ? [["deploy-pool", [bare]] as [string, string[]]] : []),
 		]
 		const results = await Promise.all(
