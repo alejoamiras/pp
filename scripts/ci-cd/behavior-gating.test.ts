@@ -11,6 +11,7 @@ import { dirname, join, normalize, relative } from "node:path"
 import { SUITES, TOOLS } from "../nightly"
 import { RUNTIME_LOADS, runtimeLoads } from "./enclave-closure"
 import { forgeTests, testCommand } from "./forge-tests"
+import { SKIPS_RUN_IN } from "../../packages/bridge-core/scripts/check-cases"
 
 const ROOT = join(import.meta.dir, "..", "..")
 // Deployable leaves live under apps/, libraries under packages/.
@@ -878,9 +879,11 @@ function stepRuns(job: Job & { defaults?: { run?: { "working-directory"?: string
 	if (job.uses !== undefined)
 		return (Object.values(workflow(LOCAL_WORKFLOW.exec(job.uses)?.[1] ?? "").jobs) as Job[]).flatMap((inner) => stepRuns(inner))
 	const base = job.defaults?.run?.["working-directory"] ?? "."
-	const own = (job.steps ?? []).flatMap((s): [string, string][] =>
-		s.run === undefined ? [] : [[withEnv(s), (s as { "working-directory"?: string })["working-directory"] ?? base]],
-	)
+	const own = (job.steps ?? []).flatMap((s): [string, string][] => {
+		const dir = (s as { "working-directory"?: string })["working-directory"] ?? base
+		if (dir.includes("${{")) throw new Error(`a step's working-directory holds an expression the guard does not read: ${dir}`)
+		return s.run === undefined ? [] : [[withEnv(s), dir]]
+	})
 	const calls = actionCalls(job.steps ?? [])
 	const called = new Set(calls.map((c) => c.action))
 	const unreached = [...actionsOfJob(job)].filter((a) => !called.has(a)).map((action): ActionCall => ({ action, inputs: {} }))
@@ -1522,7 +1525,12 @@ describe("CI behavior-gating guard", () => {
 		expect(x.needs).toBe("changes")
 		expect(x.if).toBe("needs.changes.outputs.stack == 'true'")
 		const run = x.steps.find((s: { name?: string }) => s.name === "Policy and app-path cases")
-		expect(run.run).toContain("bun run test:integration:stack --experimental test/integration/stack/policy.stack.test.ts")
+		// The one file whose skips the bridge shards may show, so it runs whole: no other file, no name filter.
+		const allowed = SKIPS_RUN_IN.bridge
+		expect(allowed?.group).toBe("stack-x")
+		expect(/bun run test:integration:stack [^|]*/.exec(run.run.replace(/\\\n\s*/g, ""))?.[0].trim()).toBe(
+			`bun run test:integration:stack --experimental ${allowed?.file} --reporter=verbose --reporter=json --outputFile.json="$GITHUB_WORKSPACE/stack-x.json" 2>&1`,
+		)
 		expect(run.run).toContain('check-cases.ts stack-x "$GITHUB_WORKSPACE/stack-x.json"')
 		expect(jobs.status.needs).toContain("stack-x")
 		for (const [name, job] of Object.entries(jobs) as [string, { steps?: { run?: string }[] }][])
@@ -2153,7 +2161,7 @@ describe("narrowed gates", () => {
 		)
 	})
 
-	test("the guard runs a local action's steps in the directory its caller passes, through a nested call, and refuses an expression", () => {
+	test("the guard runs a local action's steps in the directory its caller passes, and refuses a directory it cannot read", () => {
 		const input = (name: string) => `\${{ inputs.${name} }}`
 		const actions: Record<string, unknown> = {
 			outer: {
@@ -2173,6 +2181,12 @@ describe("narrowed gates", () => {
 		expect(innerDir({ dir: "packages/pool-client" })).toBe("packages/pool-client")
 		expect(innerDir()).toBe(".")
 		expect(() => innerDir({ dir: "${{ matrix.dir }}" })).toThrow(/holds an expression/)
+		// A workflow's own step, or its job's default, is held to the same, a called workflow's through its jobs.
+		const step = { run: "bun scripts/x.ts", "working-directory": input("dir") } as Step
+		expect(() => stepRuns({ steps: [step] })).toThrow(/holds an expression/)
+		expect(() => stepRuns({ defaults: { run: { "working-directory": input("dir") } }, steps: [{ run: "bun x" }] })).toThrow(
+			/holds an expression/,
+		)
 	})
 
 	test("no filter pattern holds an extglob, which Bun.Glob, standing in here for paths-filter's picomatch, reads otherwise", () => {

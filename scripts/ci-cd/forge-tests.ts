@@ -4,10 +4,11 @@
  * build, so the one job that has the build runs each. The unit job has no build, and its skips would pass silently.
  * `--list` prints the files and runs nothing.
  *
- * A file needs the build when a `skipIf`/`runIf` condition of one of its `it`, `test` or `describe` calls names
- * something that reaches `contracts/bridge/evm/out`: a declaration of the file whose text names that directory or
- * another such name, or an import from a relative or workspace module whose text names it. A condition that reaches
- * a name from any other package but vitest or a runtime's own fails the run, since its module is not read.
+ * A file needs the build when a `skipIf`/`runIf` condition in it names something that reaches
+ * `contracts/bridge/evm/out`: a declaration, at any depth, whose text names that directory or another such name,
+ * followed through imports and re-exports of relative and workspace modules. A package outside the repository cannot
+ * name its build, so its names reach nothing. A `.skip(` call or a relative or workspace import it cannot resolve fails
+ * the run, since it cannot say whether the build decides it.
  */
 import { spawnSync } from "node:child_process"
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
@@ -16,11 +17,8 @@ import ts from "typescript"
 
 const ROOT = join(import.meta.dir, "..", "..")
 const WORKSPACES = ["apps", "packages"]
-/** Modules whose names no skip condition can reach the forge build through. */
-const OPAQUE_SAFE = /^(vitest|node:.+|bun:.+)$/
 /** The forge build's directory, as a path or as `join` segments. */
 const FORGE_OUT = /contracts\/bridge\/evm\/out|["']evm["'],\s*["']out["']/
-const GATED_CALLS = new Set(["it", "test", "describe"])
 const TEST_FILE = /\.test\.tsx?$/
 
 function testFiles(dir: string): string[] {
@@ -46,27 +44,12 @@ function resolveWorkspace(spec: string): string | undefined {
 function resolveImport(from: string, spec: string): string | undefined {
 	if (!spec.startsWith(".")) return resolveWorkspace(spec)
 	const base = join(dirname(from), spec)
-	return [base, `${base}.ts`, `${base}.tsx`, join(base, "index.ts")].find((p) => existsSync(p) && statSync(p).isFile())
+	return [base, base.replace(/\.js$/, ".ts"), `${base}.ts`, `${base}.tsx`, join(base, "index.ts")].find(
+		(p) => existsSync(p) && statSync(p).isFile(),
+	)
 }
 
-/** The conditions of `it.skipIf(c)`, `test.runIf(c)`, `describe.skipIf(c)` and the like. */
-function skipConditions(sf: ts.SourceFile): ts.Expression[] {
-	const found: ts.Expression[] = []
-	const visit = (node: ts.Node) => {
-		if (
-			ts.isCallExpression(node) &&
-			ts.isPropertyAccessExpression(node.expression) &&
-			["skipIf", "runIf"].includes(node.expression.name.text) &&
-			ts.isIdentifier(node.expression.expression) &&
-			GATED_CALLS.has(node.expression.expression.text) &&
-			node.arguments[0] !== undefined
-		)
-			found.push(node.arguments[0])
-		ts.forEachChild(node, visit)
-	}
-	visit(sf)
-	return found
-}
+const parse = (file: string, text: string) => ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
 
 function identifiers(node: ts.Node): string[] {
 	const names: string[] = []
@@ -78,56 +61,110 @@ function identifiers(node: ts.Node): string[] {
 	return names
 }
 
-function importedNames(clause: ts.ImportClause | undefined): string[] {
-	const named = clause?.namedBindings
-	if (named === undefined) return clause?.name ? [clause.name.text] : []
-	const rest = ts.isNamedImports(named) ? named.elements.map((e) => e.name.text) : [named.name.text]
-	return clause?.name ? [clause.name.text, ...rest] : rest
-}
-
-/** A declaration's text, or an import's specifier and the file it resolves to when relative. */
-type Binding = { text: string; from?: string; module?: string }
-
-function statementBindings(file: string, sf: ts.SourceFile, stmt: ts.Statement): [string, Binding][] {
-	if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
-		const from = stmt.moduleSpecifier.text
-		const module = resolveImport(file, from)
-		return importedNames(stmt.importClause).map((name) => [name, { text: "", from, module }])
+/** The conditions of every `.skipIf(c)` and `.runIf(c)`; it fails on any `.skip(` call, whose reason it cannot read. */
+function skipConditions(file: string, sf: ts.SourceFile): ts.Expression[] {
+	const found: ts.Expression[] = []
+	const visit = (node: ts.Node) => {
+		if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+			const method = node.expression.name.text
+			if ((method === "skipIf" || method === "runIf") && node.arguments[0] !== undefined) found.push(node.arguments[0])
+			if (method === "skip") throw new Error(`forge-tests: ${file}: a \`.skip(\` it cannot read; use skipIf or runIf`)
+		}
+		ts.forEachChild(node, visit)
 	}
-	if (ts.isVariableStatement(stmt))
-		return stmt.declarationList.declarations.flatMap((d): [string, Binding][] =>
-			ts.isIdentifier(d.name) ? [[d.name.text, { text: d.getText(sf) }]] : [],
-		)
-	if (ts.isFunctionDeclaration(stmt) && stmt.name) return [[stmt.name.text, { text: stmt.getText(sf) }]]
-	return []
+	visit(sf)
+	return found
 }
 
-/** Each name the file declares or imports, with the text that says whether it reaches the forge build. */
-function bindings(file: string, sf: ts.SourceFile): Map<string, Binding> {
-	return new Map(sf.statements.flatMap((stmt) => statementBindings(file, sf, stmt)))
+/** A declaration's text, or an imported or re-exported name of another module (`*` for the whole module). */
+type Binding = { text: string } | { from: string; module?: string; imported: string }
+/** Each name a module binds; `*` holds the modules it re-exports whole. */
+type Scope = Map<string, Binding[]>
+type Named = [string, Binding][]
+
+const scopes = new Map<string, Scope>()
+
+function declaredNames(name: ts.BindingName): string[] {
+	return ts.isIdentifier(name) ? [name.text] : name.elements.flatMap((e) => (ts.isOmittedExpression(e) ? [] : declaredNames(e.name)))
+}
+
+/** The names an import or a re-export binds, each to its name in the module it names (`*` for the whole module). */
+function moduleBindings(file: string, node: ts.ImportDeclaration | ts.ExportDeclaration): Named {
+	const spec = (node.moduleSpecifier as ts.StringLiteral).text
+	const of = (imported: string, as: string): [string, Binding] => [as, { from: spec, module: resolveImport(file, spec), imported }]
+	const clause = ts.isImportDeclaration(node) ? node.importClause : undefined
+	const list = ts.isImportDeclaration(node) ? clause?.namedBindings : node.exportClause
+	const own: Named = clause?.name ? [of("default", clause.name.text)] : []
+	if (list === undefined) return ts.isExportDeclaration(node) ? [of("*", "*")] : own
+	if (ts.isNamespaceImport(list) || ts.isNamespaceExport(list)) return [...own, of("*", list.name.text)]
+	return [...own, ...list.elements.map((e) => of((e.propertyName ?? e.name).text, e.name.text))]
+}
+
+function declarationBindings(sf: ts.SourceFile, node: ts.Node): Named {
+	if (ts.isVariableDeclaration(node)) return declaredNames(node.name).map((n) => [n, { text: node.getText(sf) }])
+	if (ts.isExportAssignment(node)) return [["default", { text: node.getText(sf) }]]
+	if (!(ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) || node.name === undefined) return []
+	const text = { text: node.getText(sf) }
+	const asDefault = node.modifiers?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)
+	return asDefault
+		? [
+				[node.name.text, text],
+				["default", text],
+			]
+		: [[node.name.text, text]]
+}
+
+/** Every name a module declares at any depth, imports or re-exports. */
+function scopeOf(file: string, source?: string): Scope {
+	const cached = scopes.get(file)
+	if (cached !== undefined) return cached
+	const sf = parse(file, source ?? readFileSync(file, "utf8"))
+	const scope: Scope = new Map()
+	const visit = (node: ts.Node) => {
+		const fromModule = (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier !== undefined
+		const named = fromModule ? moduleBindings(file, node) : declarationBindings(sf, node)
+		for (const [name, b] of named) scope.set(name, [...(scope.get(name) ?? []), b])
+		ts.forEachChild(node, visit)
+	}
+	visit(sf)
+	scopes.set(file, scope)
+	return scope
+}
+
+/** Whether `name`, as module `file` sees it, reaches the forge build. */
+function reaches(file: string, name: string, seen: Set<string>): boolean {
+	const key = `${file}\0${name}`
+	if (seen.has(key)) return false
+	seen.add(key)
+	const scope = scopeOf(file)
+	const bound = scope.get(name)
+	if (bound === undefined) return (scope.get("*") ?? []).some((s) => "from" in s && importReaches(file, s, name, seen))
+	return bound.some((b) => ("text" in b ? textReaches(file, b.text, name, seen) : importReaches(file, b, b.imported, seen)))
+}
+
+function textReaches(file: string, text: string, self: string, seen: Set<string>): boolean {
+	return FORGE_OUT.test(text) || identifiers(parse("d.ts", text)).some((n) => n !== self && reaches(file, n, seen))
+}
+
+function importReaches(file: string, b: { from: string; module?: string }, imported: string, seen: Set<string>): boolean {
+	if (b.module === undefined) {
+		if (b.from.startsWith(".") || b.from.startsWith("@pp/"))
+			throw new Error(`forge-tests: ${file}: cannot resolve ${b.from}, so cannot say whether it reaches the forge build`)
+		return false
+	}
+	if (imported === "*") return FORGE_OUT.test(readFileSync(b.module, "utf8"))
+	return reaches(b.module, imported, seen)
 }
 
 /** Whether a test file skips some test when the forge build is absent. */
 export function needsForgeBuild(file: string, source = readFileSync(file, "utf8")): boolean {
-	if (!/\.(skipIf|runIf)\(/.test(source)) return false
-	const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
-	const bound = bindings(file, sf)
+	if (!/\.(skipIf|runIf|skip)\(/.test(source)) return false
+	scopes.delete(file)
+	scopeOf(file, source)
 	const seen = new Set<string>()
-	const reaches = (name: string): boolean => {
-		if (seen.has(name)) return false
-		seen.add(name)
-		const b = bound.get(name)
-		if (b === undefined) return false
-		if (b.module !== undefined) return FORGE_OUT.test(readFileSync(b.module, "utf8"))
-		if (b.from !== undefined) {
-			if (OPAQUE_SAFE.test(b.from)) return false
-			throw new Error(`forge-tests: ${file}: a skip condition reaches ${name} from ${b.from}, whose module it does not read`)
-		}
-		if (FORGE_OUT.test(b.text)) return true
-		const inner = ts.createSourceFile("d.ts", b.text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
-		return identifiers(inner).some((n) => n !== name && reaches(n))
-	}
-	return skipConditions(sf).some((c) => FORGE_OUT.test(c.getText(sf)) || identifiers(c).some(reaches))
+	return skipConditions(file, parse(file, source)).some(
+		(c) => FORGE_OUT.test(c.getText()) || identifiers(c).some((n) => reaches(file, n, seen)),
+	)
 }
 
 /** Each workspace with a test file that needs the forge build, and those files relative to it, in order. */
