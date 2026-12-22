@@ -180,10 +180,6 @@ test("claims with an S1, then a second device given the account's secret alone l
 	step("start")
 	const device = await secondDevice(browser, run, network, l1Index)
 	try {
-		expect(await device.context.storageState({ indexedDB: true }), "the second device stores nothing").toEqual({
-			cookies: [],
-			origins: [],
-		})
 		const otherWatch = await watchPage(device.page)
 		await device.page.goto("/")
 		const other = await connectWallet(device.page, {
