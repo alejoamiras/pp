@@ -14,8 +14,8 @@
  * - exactly "already known" or "transaction already imported", in any case: admitted.
  * - "nonce too low" or "replacement (transaction) underpriced": admitted if either endpoint knows the
  *   local hash; else a conflict, reported with the hash and nonce.
- * - refused (HTTP 429 or 503, a JSON-RPC error alloy retries, a connection refused before the write) and
- *   ambiguous (a timeout, a reset, HTTP 500, 502 or 504, an unreadable body): the same bytes go again,
+ * - refused (HTTP 429, a JSON-RPC error alloy retries, a connection refused before the write) and
+ *   ambiguous (a timeout, a reset, any other HTTP 5xx, an unreadable body): the same bytes go again,
  *   inside one budget shorter than forge's 45 s request timeout, the last attempt just before it ends.
  *   Then either endpoint knowing the hash makes it admitted; else it fails, with the hash and nonce and
  *   whether any attempt went unanswered. One with none never left, and frees its nonce.
@@ -62,7 +62,12 @@ const TYPES: ReadonlySet<string> = new Set(["legacy", "eip2930", "eip1559"])
 /** Upstream words go to the send log; a raw transaction an endpoint echoes back is cut to its length. */
 const LONG_HEX = /0x[0-9a-fA-F]{80,}/g
 const MAX_DETAIL = 300
-const REFUSED_STATUS = new Set([429, 503])
+/**
+ * A gateway refuses with 429 before it forwards anything, but may answer 503 after it did, so a 503 is
+ * ambiguous: a send that a down endpoint answers only 503 keeps its nonce, and its caller reprices it
+ * rather than risk a second transaction at that nonce.
+ */
+const REFUSED_STATUS = new Set([429])
 const JSON_HEADERS = { "content-type": "application/json" }
 
 export type SendPathOptions = {
@@ -311,8 +316,11 @@ export class SendPath {
 	private readonly claimed = new Map<string, Hex>()
 	/** Each claimed hash's call and fees, which a repricing of it is held to, its sender and nonce, and its bytes. */
 	private readonly terms = new Map<Hex, Terms & { key: string; raw: Hex }>()
-	/** Hashes an attempt of which went unanswered (a timeout, a reset, an unreadable answer): they may be out. */
-	private readonly unanswered = new Set<Hex>()
+	/**
+	 * Hashes an attempt of which was admitted or went unanswered (a timeout, a reset, a 5xx, an unreadable
+	 * answer), or a lookup found: they may be out. Recorded before the journal takes the answer, which may throw.
+	 */
+	private readonly perhapsOut = new Set<Hex>()
 	/** Per sender and nonce, the holder one repricing may take it from, as {@link SendPath.reprice} released it. */
 	private readonly released = new Map<string, Hex>()
 	/** Per sender and nonce, the repricing under way; it takes the nonce once admitted. */
@@ -344,6 +352,7 @@ export class SendPath {
 		} catch (e) {
 			out = classifyThrown(e)
 		}
+		if (out.kind === "admitted" || out.kind === "known" || out.kind === "ambiguous") this.perhapsOut.add(tx.hash)
 		this.note(tx, "send", `attempt ${n}: ${out.kind}${"detail" in out ? ` (${out.detail})` : ""}`)
 		return out
 	}
@@ -355,14 +364,17 @@ export class SendPath {
 			["read", this.o.readUrl],
 			["send", this.o.sendUrl],
 		] as const) {
+			let found: string
 			try {
 				const { status, text } = await postJson(url, body, LOOKUP_TIMEOUT_MS)
-				const found = names(status, text, tx.hash)
-				this.note(tx, endpoint, found ? "lookup: found" : "lookup: not found")
-				if (found) return true
+				found = names(status, text, tx.hash) ? "found" : "not found"
 			} catch (e) {
-				this.note(tx, endpoint, `lookup: ${classifyThrown(e).kind}`)
+				found = classifyThrown(e).kind
 			}
+			// Outside the fetch's catch: a journal that throws is not a lookup that failed.
+			if (found === "found") this.perhapsOut.add(tx.hash)
+			this.note(tx, endpoint, `lookup: ${found}`)
+			if (found === "found") return true
 		}
 		return false
 	}
@@ -516,9 +528,9 @@ export class SendPath {
 		this.terms.delete(tx.hash)
 	}
 
-	/** Whether `tx`'s bytes may be out: an attempt of them went unanswered, or they were admitted. */
+	/** Whether `tx`'s bytes may be out: an attempt of them was admitted or went unanswered, or a lookup found them. */
 	private mayBeOut(tx: SentTx): boolean {
-		return this.unanswered.has(tx.hash) || this.sent.has(tx.hash)
+		return this.perhapsOut.has(tx.hash) || this.sent.has(tx.hash)
 	}
 
 	/** Why no further attempt of `tx` may leave: a final answer it got, the path closed, or its sender stopped. */
@@ -546,7 +558,6 @@ export class SendPath {
 			const ended = this.ended(tx, stop)
 			if (ended) throw ended
 			const out = await this.attempt(raw, tx, n, Math.min(this.o.attemptTimeoutMs, Math.max(1, deadline - this.clock.now())), stop)
-			if (out.kind === "ambiguous") this.unanswered.add(tx.hash)
 			const end = await this.settle(raw, tx, out, stop)
 			if (typeof end === "string") return end
 			if (end) throw end

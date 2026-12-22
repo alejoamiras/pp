@@ -39,6 +39,17 @@ const knownOn =
 	(m, p) =>
 		m === "eth_getTransactionByHash" && hashes.includes(String(p[0])) ? { result: { hash: p[0] } } : { result: null }
 const failure = (e: unknown) => e as SendPathError
+/** Another transaction of the sender's at `nonce`: the same call as {@link signed}'s, at higher fees. */
+const repriced = (nonce: number) =>
+	SENDER.signTransaction({
+		chainId: 11155111,
+		type: "eip1559",
+		nonce,
+		gas: 21_000n,
+		maxFeePerGas: 3n,
+		maxPriorityFeePerGas: 2n,
+		to: STRANGER.address,
+	})
 
 const HASH = `0x${"ab".repeat(32)}` as Hex
 const rpcError = (code: number, message: string) => JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code, message } })
@@ -71,6 +82,7 @@ describe("an endpoint's answer to a send", () => {
 		["geth: max fee per gas less than block base fee", 200, rpcError(-32000, "max fee per gas less than block base fee"), "final"],
 		["geth: transaction type not supported", 200, rpcError(-32000, "transaction type not supported"), "final"],
 		["Tenderly: HTTP 429", 429, "Too Many Requests", "refused"],
+		["a gateway's HTTP 503, which may come after it forwarded the bytes", 503, "Service Unavailable", "ambiguous"],
 		["alloy: -32005 rate limited", 200, rpcError(-32005, "rate limited, try again in 4ms"), "refused"],
 		["alloy: 429 Too Many Requests", 200, rpcError(429, "Too Many Requests"), "refused"],
 		["alloy: -32000 too many requests", 200, rpcError(-32000, "too many requests"), "refused"],
@@ -159,10 +171,10 @@ describe("a send", () => {
 
 	it("offers the same bytes again on refusals of every kind, and is admitted with the local hash", async () => {
 		const raw = await signed(2)
-		const answers: StubAnswer[] = [{ status: 429 }, { status: 503 }, { error: { code: -32005, message: "rate limit exceeded" } }]
+		const answers: StubAnswer[] = [{ status: 429 }, { error: { code: -32005, message: "rate limit exceeded" } }]
 		send.set((m) => (m === "eth_sendRawTransaction" ? (answers.shift() ?? { result: keccak256(raw) }) : { result: null }))
 		expect(await path().send(raw)).toBe(keccak256(raw))
-		expect(send.sends()).toEqual([raw, raw, raw, raw])
+		expect(send.sends()).toEqual([raw, raw, raw])
 	})
 
 	it("takes 'already known' after an answer lost to a timeout or an unreadable body as admitted", async () => {
@@ -367,6 +379,49 @@ describe("a send", () => {
 		expect(failure(await p.send(held).catch((x) => x)).message).toMatch(/already sent .* is waiting on it$/)
 		expect(await p.resend(keccak256(unanswered))).toBe(keccak256(unanswered))
 		expect(failure(await p.resend(keccak256(held)).catch((x) => x)).message).toMatch(/holds no nonce on this send path$/)
+		p.close()
+	})
+
+	it("holds the nonce of a send every attempt of which a gateway answered 503, since it may have forwarded the bytes", async () => {
+		read.set(() => ({ result: null }))
+		// A gateway that hands the bytes on to its node, then answers 503; neither endpoint shows them yet.
+		const forwarded: unknown[] = []
+		send.set((m, q) => {
+			if (m !== "eth_sendRawTransaction") return { result: null }
+			forwarded.push(q[0])
+			return { status: 503, body: "Service Unavailable" }
+		})
+		const p = path({ budgetMs: 300, attemptTimeoutMs: 50 })
+		const raw = await signed(80)
+		const e = failure(await p.send(raw).catch((x) => x))
+		expect([e.kind, e.mayBeOut, forwarded[0]]).toEqual(["budget", true, raw])
+		send.set((m, q) => (m === "eth_sendRawTransaction" ? { result: keccak256(q[0] as Hex) } : { result: null }))
+		expect(failure(await p.send(await repriced(80)).catch((x) => x)).message).toMatch(/already sent .* is waiting on it$/)
+		p.close()
+	})
+
+	it.each([
+		["admitted", /^attempt 1: admitted$/, (raw: Hex): StubAnswer => ({ result: keccak256(raw) }), false],
+		["left unanswered", /^attempt 1: ambiguous/, (): StubAnswer => ({ hangMs: 100, result: null }), false],
+		[
+			"found by a lookup after a final answer",
+			/^lookup: found$/,
+			(): StubAnswer => ({ error: { code: -32000, message: "unknown transaction" } }),
+			true,
+		],
+	])("keeps a send %s as may be out when the journal does not take that", async (_, refused, answer, readKnows) => {
+		const raw = await signed(81)
+		read.set(readKnows ? knownOn([keccak256(raw)]) : () => ({ result: null }))
+		send.set((m, q) => (m === "eth_sendRawTransaction" ? answer(q[0] as Hex) : { result: null }))
+		const journal = (e: JournalEntry) => {
+			if (refused.test(e.event)) throw new Error("disk full")
+		}
+		const p = path({ budgetMs: 300, attemptTimeoutMs: 50, journal })
+		await expect(p.send(raw)).rejects.toThrow("disk full")
+		// Its sender stops: the same bytes sent again end there, and must not free the nonce they may hold.
+		const e = failure(await p.send(raw, AbortSignal.abort()).catch((x) => x))
+		expect([e.kind, e.mayBeOut]).toEqual(["closed", true])
+		expect(failure(await p.send(await repriced(81)).catch((x) => x)).message).toMatch(/already sent .* is waiting on it$/)
 		p.close()
 	})
 
