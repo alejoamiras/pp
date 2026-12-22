@@ -1,8 +1,9 @@
 /**
  * The policy on the committed recordings, each a request a local stack produced, changed the ways a client can change
- * it. A re-split of the outputs and exit parts that keeps every label's total is signed, with the body an independent
- * derivation gives; any amount off, or part moved to another label, is refused with the conservation or range code; any
- * change to what a spend claims of its creating transaction is refused; and a single change anywhere else is refused
+ * it. On a spend request (screened or ragequit), a re-split of the outputs and exit parts that keeps every label's total
+ * is signed, with the body an independent derivation gives; any amount off, or part moved to another label, is refused
+ * with the conservation or range code; and any change to what a spend claims of its creating transaction is refused at
+ * the spend's own checks. On every recording, a single change anywhere else is refused
  * unless `ACCEPTED` allows its field for that request kind. A sweep makes fixed changes to every leaf of every
  * recording in the slow run; on a pull request, to each own field once per request kind and anchor binding, and to a
  * fiftieth of each recording's witness and hint leaves. Hex in mixed case is read as the same value or refused at its
@@ -79,6 +80,16 @@ function inAspWindow(w: Wire, value: unknown): boolean {
 }
 
 const freeAnchor = (w: Wire) => !spendAtAnchor(w)
+
+/** Whether `value`, as an exit's payee, is neither zero nor the recording's portal. */
+function notZeroOrPortal(w: Wire, value: unknown): boolean {
+	try {
+		const payee = BigInt(value as string)
+		return payee !== 0n && payee !== BigInt((w.core as { portal: string }).portal)
+	} catch {
+		return false
+	}
+}
 const BOUND_ANCHOR = "S1 binds the anchor's hash, which S2 and every later spend prove into an archive L1 holds"
 
 /** An anchor header field no check reads: free on a claims request, and on a screened one whose spends are older. */
@@ -128,6 +139,7 @@ const ACCEPTED: readonly Entry[] = [
 		kinds: ["screened", "ragequit"],
 		digest: "new",
 		why: "the payee is the client's and its exit's message hash carries it; zero and the portal are refused",
+		when: (w, v) => notZeroOrPortal(w, v),
 	},
 	{
 		field: /^core\.teeRegistry$/,
@@ -208,7 +220,8 @@ type Verdict =
 
 /**
  * What the policy makes of `wire`: the codec's refusal (`unparsed`), the policy's refusal code, or the digest it signs.
- * Any other error, or a code its list does not hold, is rethrown.
+ * The codec's refusal includes whatever it throws, as the enclave reads it: every throw out of its parse is
+ * REQUEST_MALFORMED. Any other error, or a code its list does not hold, is rethrown.
  */
 async function verdict(kind: Kind, wire: unknown): Promise<Verdict> {
 	if (kind !== "settle") {
@@ -747,13 +760,17 @@ describe("the policy on its recordings", () => {
 						.constantFrom(...part)
 						.chain((leaf) => changeOf(slotOf(r.wire, leaf.path).value, leaf).map((value) => ({ r, leaf, value }))),
 				)
+			// A codec refusal passes a draw, so the run must also hold draws the spend's own checks refuse.
+			let reached = 0
 			await fc.assert(
 				fc.asyncProperty(arb, async ({ r, leaf, value }) => {
 					const v = await verdict(r.kind, changed(r.wire, [{ leaf, value }]))
 					expect("refused" in v && SPEND_CODES.has(v.refused), `${r.name}: ${nameOf(leaf)} gives ${JSON.stringify(v)}`).toBe(true)
+					if ("refused" in v && v.refused !== "unparsed") reached++
 				}),
 				spendRuns.fc,
 			)
+			expect(reached, "draws refused at the spend's own checks").toBeGreaterThan(0)
 		},
 		spendRuns.testTimeout,
 	)
