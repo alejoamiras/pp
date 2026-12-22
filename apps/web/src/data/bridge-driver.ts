@@ -749,8 +749,7 @@ async function follow(st: State, record: BridgeRecordView, dispatch: Dispatch, s
 		// Whatever the cause, its one way on is Check again, a read: the bridge is out, or may be.
 		// A submitted record with no hash does not show that its transaction went out: its stop says it may be.
 		if (record.step === "submitted" && !record.l1TxHash) return dispatch(failure("UNCERTAIN", "submitted", { offer: "check" }))
-		// The record may hold the only hash on screen, as after Open of a listed bridge.
-		dispatch(failure(waitFailure(err), record.step, { offer: "check", afterSend: true, ...hashOf(record) }))
+		dispatch(failure(waitFailure(err), record.step, { offer: "check", afterSend: true }))
 	}
 }
 

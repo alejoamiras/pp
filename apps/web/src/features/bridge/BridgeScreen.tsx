@@ -29,7 +29,7 @@ function ProvingPause({ label, demo }: { label: bigint | undefined; demo: boolea
 				title="Proving — the page may pause for a few seconds; the first use downloads about 21 MB"
 			>
 				{demo
-					? "Nothing is sent until the proof is ready; then the local dev account sends it."
+					? "Nothing is sent until the proof is ready and the local dev account sends it."
 					: "Nothing is sent until the proof is ready and your Ethereum wallet asks you."}
 			</Callout>
 		</div>

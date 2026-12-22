@@ -277,9 +277,13 @@ const PHASE_OF: Record<PlainStep, Phase> = {
 	claimed: "done",
 }
 
-/** A record read back from the session: its step is the chain's, so it replaces what the page assumed. */
+/**
+ * A record read back from the session: its step is the chain's, so it replaces what the page assumed, and its
+ * transaction is the screen's, none when it names none, never one the screen showed before it.
+ */
 function fromRecord(s: BridgeMachine, record: BridgeRecordView): BridgeMachine {
-	if (!isError(record.step)) return { ...s, record, step: record.step, phase: PHASE_OF[record.step], failure: null }
+	const l1TxHash = record.l1TxHash ?? null
+	if (!isError(record.step)) return { ...s, record, l1TxHash, step: record.step, phase: PHASE_OF[record.step], failure: null }
 	const { error } = record.step
 	const code = (error === "REVERTED" || error === "MINED_UNREAD" ? error : "UNKNOWN") satisfies UiCode
 	const failure: Failure = {
@@ -288,7 +292,7 @@ function fromRecord(s: BridgeMachine, record: BridgeRecordView): BridgeMachine {
 		offer: offerFor(code, "submitted"),
 		...(record.l1TxHash ? { l1TxHash: record.l1TxHash } : {}),
 	}
-	return { ...s, record, step: { error: code }, phase: "failed", failure }
+	return { ...s, record, l1TxHash, step: { error: code }, phase: "failed", failure }
 }
 
 /** The wallet has been asked to send and has not answered (no hash yet): replacing this screen would strand it. */

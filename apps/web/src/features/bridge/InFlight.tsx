@@ -26,7 +26,8 @@ import { useClaimReason } from "./reasons"
 const PREPARED = "Checking the proof against the chain"
 
 const NOW: Record<string, { title: string; body: string }> = {
-	prepared: { title: PREPARED, body: "Your Ethereum wallet will ask you to send the bridge." },
+	// Core sends nothing once the chain shows the note bridged, so neither caption promises a send.
+	prepared: { title: PREPARED, body: "If the note still needs bridging, your Ethereum wallet will ask you to send it." },
 	submitted: { title: "Sent: waiting for the Ethereum transaction to be mined", body: "Nothing to do; this takes a block or two." },
 	mined: { title: "Mined: waiting for Aztec to include the message", body: "Nothing to do; it follows Aztec's blocks (chain time)." },
 	claiming: { title: "Approve the claim in your Aztec wallet", body: "It asks for one transaction; the fee is sponsored." },
@@ -47,7 +48,7 @@ const DEV_NOW = {
 const walletNow = (m: BridgeMachine) => (m.attempt?.demo || m.batch?.demo ? DEV_NOW : WALLET_NOW)
 
 /** Prepared, for an attempt the local dev account sends. */
-const DEV_PREPARED = { title: PREPARED, body: "The local dev account will send the bridge." }
+const DEV_PREPARED = { title: PREPARED, body: "If the note still needs bridging, the local dev account will send it." }
 
 const nowOf = (m: BridgeMachine, step: string) =>
 	awaitsWallet(m) ? walletNow(m) : step === "prepared" && m.attempt?.demo ? DEV_PREPARED : NOW[step]

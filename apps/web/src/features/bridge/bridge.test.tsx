@@ -605,10 +605,11 @@ describe("the bridge screen", () => {
 		expect(screen.queryByText(/Approve or decline/)).toBeNull()
 	})
 
-	// Fails if a bridge the local dev account sends says the user's wallet will ask, before it is sent.
+	// Fails if a bridge the local dev account sends says the user's wallet will ask, before it is sent, or promises a
+	// send that core skips when the chain already shows the note bridged.
 	test.each([
-		["while it proves", "prove", "Nothing is sent until the proof is ready; then the local dev account sends it."],
-		["once its proof is made", "handoff", "The local dev account will send the bridge."],
+		["while it proves", "prove", "Nothing is sent until the proof is ready and the local dev account sends it."],
+		["once its proof is made", "handoff", "If the note still needs bridging, the local dev account will send it."],
 	] as const)("a bridge from the dev account says who sends it, %s", async (_when, hold, said) => {
 		const app = renderApp({
 			patch: (s) => ({
@@ -629,6 +630,16 @@ describe("the bridge screen", () => {
 		await submit(app)
 		await screen.findByText(said)
 		expect(screen.queryByText(/your Ethereum wallet/i)).toBeNull()
+	})
+
+	// Fails if the caption once the proof is made promises a send that core skips when the chain shows the note bridged.
+	test("a bridge with its proof made says the wallet will ask only if the note still needs bridging", async () => {
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith(() => ({ submit: () => new Promise(() => {}) })),
+		)
+		await submit(app)
+		await screen.findByText("If the note still needs bridging, your Ethereum wallet will ask you to send it.")
 	})
 
 	test("a record whose transaction is pending at the RPC shows IN_FLIGHT with its hash and offers no send", async () => {

@@ -11,7 +11,7 @@ import {
 	PROVE_DEADLINE_MS,
 	type SubmitInput,
 } from "./bridge-driver"
-import { type BridgeEvent, type BridgeMachine, bridgeReducer, initialBridge } from "./bridge-machine"
+import { awaitsWallet, type BridgeEvent, type BridgeMachine, bridgeReducer, initialBridge } from "./bridge-machine"
 import { openOwnerSession } from "./chain"
 import { BridgeFailure, messageOf, ProviderError, type UiCode } from "./errors"
 import { bridgeView } from "./model"
@@ -1394,6 +1394,20 @@ describe("the bridge driver", () => {
 		expect(h.sent).toEqual(["eth_sendTransaction", "eth_sendTransaction"])
 	})
 
+	// Fails if a record opened from the list leaves the screen on the hash before it, or none: a submitted record with
+	// its hash would say the wallet still has the bridge.
+	test("a record opened from the list puts its own transaction on the screen, and none when it has none", async () => {
+		const h = harness()
+		h.session.waitClaimable = () => new Promise(() => {})
+		const [a, b] = [`0x${"aa".repeat(32)}`, `0x${"bb".repeat(32)}`] as const
+		void h.resume({ ...MINED, id: "a", step: "submitted", l1TxHash: a })
+		expect([h.machine().l1TxHash, awaitsWallet(h.machine())]).toEqual([a, false])
+		void h.resume({ ...MINED, id: "b", step: "submitted", l1TxHash: b })
+		expect(h.machine().l1TxHash).toBe(b)
+		void h.resume({ ...MINED, id: "c", step: "submitted" })
+		expect(h.machine().l1TxHash).toBeNull()
+	})
+
 	test("follows a mined or submitted record to claimable, shows why it cannot, and leaves a replaced screen alone", async () => {
 		const h = harness()
 		h.session.waitClaimable = vi.fn(async () => {})
@@ -1418,9 +1432,9 @@ describe("the bridge driver", () => {
 			h.session.waitClaimable = async () => {
 				throw err
 			}
-			// As Open of a listed bridge: the record's hash is on the screen's record alone, so the stop carries it.
+			// As Open of a listed bridge: the screen's transaction is the record's, so Submitted stays done.
 			await h.resume({ ...MINED, ...sent, step })
-			expect(h.machine().failure).toStrictEqual({ code, during: step, offer: "check", afterSend: true, ...sent })
+			expect(h.machine().failure).toStrictEqual({ code, during: step, offer: "check", afterSend: true })
 			expect(bridgeView(h.machine(), FIXTURE_PAGE).steps.find((s) => s.key === "submitted")?.status).toBe("done")
 		}
 		// A submitted record with no hash does not show its send: its stop says it may be out, and only reads again.
