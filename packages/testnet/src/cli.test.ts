@@ -744,6 +744,28 @@ describe("canary", () => {
 		])
 	}, 60_000)
 
+	it("refuses a run whose file names one account as both the canary's owner and its sender, before any key read", async () => {
+		const home = scratchHome()
+		answers.eth_chainId = "0x7a69"
+		answers[NODE_INFO] = nodeInfo({ ...POOL1.network, l1ChainId: 31337 })
+		onTestFinished(() => {
+			delete answers[NODE_INFO]
+			answers.eth_chainId = "0xaa36a7"
+		})
+		seen.length = 0
+		const full = pool1File(home, { stack: true, bridge: true })
+		const d = JSON.parse(readFileSync(full.file, "utf8"))
+		writeFileSync(full.file, JSON.stringify({ ...d, expected: { ...d.expected, canarySender: d.expected.canaryOwner.toLowerCase() } }))
+		const r = await cli("canary", [full.file, "--signer", "127.0.0.1:9", ...RUN, ...full.mode], home)
+		expect([...beforeKeyRead(r), /^refused: account: the canary sender is the owner$/m.test(r.out)], r.out).toEqual([
+			2,
+			false,
+			[],
+			true,
+		])
+		expect(existsSync(keyFilePath(home))).toBe(false)
+	}, 60_000)
+
 	// A run reads the operator's pool first, which the operator target's test holds; --settle reads none.
 	it("refuses a --settle against a generation that binds no enclave registry, before any key read", async () => {
 		const home = scratchHome()
