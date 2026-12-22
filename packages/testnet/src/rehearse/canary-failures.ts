@@ -24,7 +24,7 @@ import { assertNoKeyIn, expectedOf, loadScratch, must, type Scratch, writeScratc
 import { AMOUNTS, deployBridge, type StackRun, stackFile, stackRun, startBot, stopBot } from "./stack"
 import { burnsOf, burnsTotal, type CanaryRun, canaryToEnd, expectAll, sameHashes, settleChecks } from "./settles"
 import { signerFlag, type StandIn, standIn, type StandInRun } from "./stand-in"
-import { CANARY_FAILURES_STEPS, stepsOf } from "./steps"
+import { CANARY_FAILURES_STEPS, canaryFailuresSteps, stepsOf } from "./steps"
 
 /** A rehearsal's exit 3: three or so 15 s polls of an Outbox that never shows a root. */
 const EXIT_3_BUDGET_MS = 40_000
@@ -32,12 +32,16 @@ const CANARY_MS = 20 * 60_000
 /** The bot asks the ASP API no sooner than its 5-minute floor, then posts. */
 const APPROVAL_POST_MS = 10 * 60_000
 
-export type CanaryFailuresResult = Record<
-	"approvalBeforeFinality" | "refusedScreenedExit" | "exit3ThenSettle" | "interruptedExitThenSettle" | "interruptedThenPause",
-	number
+export type CanaryFailuresResult = Partial<
+	Record<
+		"approvalBeforeFinality" | "refusedScreenedExit" | "exit3ThenSettle" | "interruptedExitThenSettle" | "interruptedThenPause",
+		number
+	>
 > & {
 	steps: string[]
 }
+
+type CaseStep = (typeof CANARY_FAILURES_STEPS)[number]
 
 type Ctx = StackRun & {
 	cleanup: CleanupStack
@@ -335,18 +339,29 @@ async function interruptedThenPause(c: Ctx): Promise<void> {
 	c.s.log(`[${c.s.tag}] the interrupted canary exited 1 (INTERRUPTED) listing ${burns.length} burns; entries read back paused`)
 }
 
-export async function canaryFailuresRehearsal(manifestPath: string, log: (line: string) => void): Promise<CanaryFailuresResult> {
+/**
+ * The part's cases in its order, or only those `selected` (a part of `CANARY_FAILURES_SHARDS`); each run sets up,
+ * stops its bot and checks for keys on its own, under the run tag `tag`.
+ */
+export async function canaryFailuresRehearsal(
+	manifestPath: string,
+	log: (line: string) => void,
+	tag = "canary-failures",
+	selected: readonly CaseStep[] = CANARY_FAILURES_STEPS,
+): Promise<CanaryFailuresResult> {
 	const cleanup = new CleanupStack()
-	const r = stackRun("canary-failures", manifestPath, log)
-	const { step, ran } = stepsOf(CANARY_FAILURES_STEPS)
-	const timed = (name: Parameters<typeof step>[0], f: () => Promise<void>) =>
-		step(name, async () => {
-			const t0 = performance.now()
-			await f()
-			const ms = Math.round(performance.now() - t0)
-			log(`[${r.s.tag}] ${name} passed in ${ms} ms`)
-			return ms
-		})
+	const r = stackRun(tag, manifestPath, log)
+	const { step, ran } = stepsOf(canaryFailuresSteps(selected))
+	const timed = async (name: CaseStep, f: () => Promise<void>) =>
+		selected.includes(name)
+			? step(name, async () => {
+					const t0 = performance.now()
+					await f()
+					const ms = Math.round(performance.now() - t0)
+					log(`[${r.s.tag}] ${name} passed in ${ms} ms`)
+					return ms
+				})
+			: undefined
 	try {
 		const c = await step("deploy, open, bot, stand-in enclave", () => setUp(r, manifestPath, cleanup))
 		const cases = {

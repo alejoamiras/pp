@@ -2,9 +2,12 @@ name: Nightly
 
 # Suites too slow for a pull request's required checks: `bun run nightly`, as defined by the ref under test,
 # main unless a dispatch names another. A pull request into the integration branch runs the suites whose
-# filter its changes reach, on its head commit, as a check no merge requires; a newer push cancels the run.
-# That ref also splits its suites into jobs (`bun scripts/nightly.ts --plan`),
-# which run at once, each set up with only the tools its suites need; `nightly` reports them together.
+# filter its changes reach, on its head commit; a newer push cancels the run. No branch protection requires its
+# checks today; the owner decides that. That ref also splits its suites into jobs (`bun scripts/nightly.ts --plan`),
+# which run at once, each set up with only the tools its suites need. `nightly` counts the legs of `JOBS`, and
+# `nightly advisory` those of `ADVISORY_JOBS`, which `nightly` does not wait for: advisory because each waits on a
+# real clock past 20 minutes, never because it was red. Whoever merges next into oxide reads the last
+# `nightly advisory` first; on a schedule or a dispatch a red advisory leg fails the run as any other.
 # A dispatched ref runs its own code in main's cache scope, so every job may only read caches
 # (`cache-mode`, which binds any code the job runs, not just the cache actions), every cache action is
 # restore-only, the toolchain actions come from this workflow's own commit, and no secret is used.
@@ -487,7 +490,7 @@ jobs:
               - *unit
               - '!packages/pp-env/test/vitest/**'
               - '!packages/labelled-token/test/net/**/*.test.ts'
-            testnet-stack-rehearsal:
+            testnet-stack-rehearsal: &stack-rehearsal
               - *base
               - 'enclave/measurements.json'
               - *stack
@@ -513,6 +516,10 @@ jobs:
               - 'packages/sepolia-fork/package.json'
               - 'packages/sepolia-fork/src/**'
               - *unit
+            testnet-canary-failures-a:
+              - *stack-rehearsal
+            testnet-canary-failures-b:
+              - *stack-rehearsal
             policy-recovery:
               - *base
               - *stack
@@ -545,7 +552,7 @@ jobs:
               - 'packages/tee-policy/fixtures/**'
               - 'scripts/shard-plan.ts'
               - *unit
-            testnet-pause-rehearsal:
+            testnet-pause-finality: &pause-rehearsal
               - *base
               - 'enclave/measurements.json'
               - 'packages/pp-env/toolchain.json'
@@ -574,6 +581,8 @@ jobs:
               - 'packages/sepolia-fork/package.json'
               - 'packages/sepolia-fork/src/**'
               - *unit
+            testnet-pause-rest:
+              - *pause-rehearsal
             # The tee rehearsal runs through the same entry, on its own anvil, under the same L1 build.
             testnet-tee-rehearsal:
               - *base
@@ -604,7 +613,7 @@ jobs:
               - 'packages/sepolia-fork/package.json'
               - 'packages/sepolia-fork/src/**'
               - *unit
-            labelled-token-net:
+            labelled-token-net-a: &labelled-token-net
               - *base
               - *aztec
               - *libs
@@ -615,6 +624,8 @@ jobs:
               - 'packages/bridge-core/scripts/**'
               - 'packages/bridge-core/src/**'
               - *unit
+            labelled-token-net-b:
+              - *labelled-token-net
             enclave-reproducible:
               - *base
               # The build refuses a tree git calls dirty, and a nested .gitignore decides what is untracked.
@@ -680,9 +691,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     cache-mode: read
+    # A tested ref whose plan predates the advisory jobs prints `matrix` alone: every job, all counted by `nightly`.
+    # `split` says whether the plan has advisory jobs at all; the gates hold the two lists to `matrix`.
     outputs:
       sha: ${{ steps.tested.outputs.sha }}
       matrix: ${{ steps.plan.outputs.matrix }}
+      required: ${{ steps.plan.outputs.required || steps.plan.outputs.matrix }}
+      advisory: ${{ steps.plan.outputs.advisory || '{"include":[]}' }}
+      split: ${{ steps.plan.outputs.required != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -739,15 +755,16 @@ jobs:
   suites:
     name: ${{ matrix.name }}
     needs: plan
-    # Explicit: the default condition would also read the changes job, which a schedule or dispatch skips.
-    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    # Explicit: the default condition would also read the changes job, which a schedule or dispatch skips. A matrix
+    # with no leg fails its job, so a change that reaches only advisory suites skips this one.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.required != '{"include":[]}' }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.timeout }}
     cache-mode: read
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    steps:
+      matrix: ${{ fromJSON(needs.plan.outputs.required) }}
+    steps: &suite-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -834,9 +851,25 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
-  # A leg GitHub cancels because no runner took it still leaves `needs.suites.result` at success, so
-  # this job counts the legs that passed against the plan. It checks out nothing and runs no code of
-  # the tested ref, so it alone may read the run's jobs.
+  # The suites `ADVISORY_JOBS` names, each waiting on a real clock past 20 minutes, with the same steps.
+  # `nightly` does not wait for them; `nightly advisory` counts them.
+  advisory:
+    name: ${{ matrix.name }} (advisory)
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.advisory != '{"include":[]}' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.timeout }}
+    cache-mode: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.advisory) }}
+    steps: *suite-steps
+
+  # A leg GitHub cancels because no runner took it still leaves its matrix job's result at success, so
+  # each gate counts its legs against the plan. Neither checks out anything or runs code of the tested ref,
+  # so they alone may read the run's jobs. Both run one script: the plan is the tested ref's, so before
+  # writing anything it reads both lists only as plain leg names, each once and none a job of this
+  # workflow, which together are the plan's `matrix`, entry for entry.
   status:
     name: nightly
     needs: [changes, plan, suites]
@@ -847,17 +880,36 @@ jobs:
     permissions:
       actions: read
     steps:
-      # Each job's latest execution, so a re-run of the failed jobs counts the legs it kept.
+      # Each job's latest execution, so a re-run of the failed jobs counts the legs it kept. Only a pull request, or a
+      # hand run that names its suites, may plan no leg of a gate, and then its matrix job was skipped; a plan that
+      # predates the advisory jobs (`split` false) put every suite in `nightly`'s legs.
       - name: Every planned leg passed
         env:
           GH_TOKEN: ${{ github.token }}
           JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?filter=latest
           PLAN: ${{ needs.plan.result }}
-          MATRIX: ${{ needs.plan.outputs.matrix }}
+          ALL: ${{ needs.plan.outputs.matrix }}
+          REQUIRED: ${{ needs.plan.outputs.required }}
+          ADVISORY: ${{ needs.plan.outputs.advisory }}
+          SPLIT: ${{ needs.plan.outputs.split }}
+          COUNTS: required
+          LEGS: ${{ needs.suites.result }}
           EVENT: ${{ github.event_name }}
           CHANGES: ${{ needs.changes.result }}
           RUN: ${{ needs.changes.outputs.run }}
-        run: |
+          NAMED: ${{ inputs.suites }}
+        # `-eo pipefail`, not the default `-e`.
+        shell: bash
+        run: &gate |
+          legs() {
+            jq -nr --argjson plan "$1" '
+              if ($plan | type) != "object" or ($plan | keys) != ["include"] or ($plan.include | type) != "array" then error("the plan is not a list of legs") else . end
+              | [$plan.include[] | .name] as $names
+              | if any($names[]; type != "string" or (test("\\A[a-z0-9][a-z0-9-]*\\z") | not)) then error("a leg name is not plain")
+                elif ($names | unique | length) != ($names | length) then error("two legs share a name")
+                elif any($names[]; IN("pick the suites a pull request reaches", "plan the nightly jobs", "nightly", "nightly advisory")) then error("a leg is named as a job of this workflow")
+                else $names[] end'
+          }
           if [ "$EVENT" = pull_request ]; then
             echo "changes: $CHANGES, run: $RUN"
             [ "$CHANGES" = success ]
@@ -865,9 +917,68 @@ jobs:
           fi
           echo "plan: $PLAN"
           [ "$PLAN" = success ]
+          required=$(legs "$REQUIRED")
+          advisory=$(legs "$ADVISORY")
+          legs "$ALL" > /dev/null
+          jq -ne --argjson all "$ALL" --argjson r "$REQUIRED" --argjson a "$ADVISORY" '($r.include + $a.include) as $both
+            | ($both | map(.name) | unique | length) == ($both | length) and ($both | sort) == ($all.include | sort)' > /dev/null ||
+            { echo "the two lists together are not the plan's matrix"; exit 1; }
+          if [ "$COUNTS" = advisory ]; then
+            mine=$advisory
+            succeeded='s/^success \(.*\) (advisory)$/\1/p'
+          else
+            mine=$required
+            succeeded='s/^success //p'
+            if [ -n "$advisory" ]; then
+              mapfile -t names <<< "$advisory"
+              {
+                echo 'This check does not wait for these legs: read each in its job of this run, and all of them in the "nightly advisory" check.'
+                printf -- '- %s (advisory)\n' "${names[@]}"
+              } | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          if [ -z "$mine" ]; then
+            echo "no leg of this check planned; its matrix job: $LEGS"
+            [ "$LEGS" = skipped ]
+            [ -n "$required$advisory" ]
+            if [ "$EVENT" != pull_request ] && [ -z "${NAMED// /}" ] && [ "$SPLIT" != false ]; then echo "a schedule or a hand run of every suite plans every job"; exit 1; fi
+            exit 0
+          fi
+          # A leg the plan does not name, from a matrix GitHub expanded past it, shows here.
+          echo "matrix job: $LEGS"
+          [ "$LEGS" = success ]
+          planned=$(wc -l <<< "$mine")
           gh api --paginate "$JOBS" --jq '.jobs[] | "\(.conclusion) \(.name)"' > "$RUNNER_TEMP/jobs.txt"
           cat "$RUNNER_TEMP/jobs.txt"
-          planned=$(jq '.include | length' <<< "$MATRIX")
-          passed=$(jq -r '.include[].name' <<< "$MATRIX" | { grep -cxFf - <(sed -n 's/^success //p' "$RUNNER_TEMP/jobs.txt") || true; })
+          passed=$(sed -n "$succeeded" "$RUNNER_TEMP/jobs.txt" | sort -u | { grep -cxFf <(printf '%s\n' "$mine") || true; })
           echo "legs passed: $passed of $planned"
-          [ "$planned" -gt 0 ] && [ "$passed" -eq "$planned" ]
+          [ "$passed" -eq "$planned" ]
+
+  # The same count for the advisory legs. On a schedule or a dispatch the run fails with it as with `nightly`.
+  advisory-status:
+    name: nightly advisory
+    needs: [changes, plan, advisory]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    cache-mode: read
+    permissions:
+      actions: read
+    steps:
+      - name: Every planned advisory leg passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?filter=latest
+          PLAN: ${{ needs.plan.result }}
+          ALL: ${{ needs.plan.outputs.matrix }}
+          REQUIRED: ${{ needs.plan.outputs.required }}
+          ADVISORY: ${{ needs.plan.outputs.advisory }}
+          SPLIT: ${{ needs.plan.outputs.split }}
+          COUNTS: advisory
+          LEGS: ${{ needs.advisory.result }}
+          EVENT: ${{ github.event_name }}
+          CHANGES: ${{ needs.changes.result }}
+          RUN: ${{ needs.changes.outputs.run }}
+          NAMED: ${{ inputs.suites }}
+        shell: bash
+        run: *gate
