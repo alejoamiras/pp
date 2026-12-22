@@ -18,6 +18,7 @@ import type { AztecDeps } from "./aztec"
 import { HISTORY_BUDGET_MS, MAX_PAID_PAGES, STATUS_WINDOW } from "./request-status"
 import { stackRequests } from "./requests"
 import { LEAN_TOKEN_MESSAGES as M, sdkFailure } from "../../test-utils/wallet-errors"
+import { handled } from "../../test-utils/handled"
 
 /** The token's `RequestPaid` logs in chain order (each paying 1 unless it says), and the most a page holds (the node's cap). */
 type PaidLog = { commitment: bigint; block: number; tx?: number; log?: number; amount?: unknown }[]
@@ -470,7 +471,7 @@ describe("paying past a long payment history", () => {
 		const r = rig()
 		r.wallet.simulateTx.mockRejectedValue(new Error("Assertion failed: reading an unknown nullifier 'validity'"))
 		r.node.getChainTips.mockImplementationOnce(() => new Promise<never>(() => {}))
-		const refused = pay(r)
+		const refused = handled(pay(r))
 		await vi.waitFor(() => expect(r.node.getChainTips).toHaveBeenCalledOnce())
 		r.expire()
 		await expect(refused).rejects.toMatchObject({ code: "REQUEST_UNKNOWN" })
@@ -502,7 +503,7 @@ describe("paying past a long payment history", () => {
 			r.clock.now += slow
 			return servedPage(q)
 		})
-		const refused = pay(r)
+		const refused = handled(pay(r))
 		await vi.waitFor(() => expect(reads).toBe(3))
 		// The third read started with 10 s of the budget left: it is cut then, not a full read deadline later.
 		r.advance(HISTORY_BUDGET_MS - 2 * slow)
@@ -772,7 +773,7 @@ describe("request status", () => {
 		await expect(failing.requests.requestStatus(CODE.commitment)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 		// A stalled page read ends the poll at its deadline and holds no later one.
 		failing.node.getPublicLogsByTags.mockImplementationOnce(() => new Promise<never>(() => {}))
-		const stalled = failing.requests.requestStatus(CODE.commitment)
+		const stalled = handled(failing.requests.requestStatus(CODE.commitment))
 		await vi.waitFor(() => expect(failing.node.getPublicLogsByTags).toHaveBeenCalledOnce())
 		failing.expire()
 		await expect(stalled).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })

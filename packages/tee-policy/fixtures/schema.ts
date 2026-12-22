@@ -4,11 +4,11 @@
  * exactly what the schema parses back.
  */
 import { z } from "zod"
-import { SETTLE_REFUSALS, type RefusalCode } from "../src/refusals"
+import { SETTLE_REFUSALS, type SettleRefusal, VALIDITY_REFUSALS, type ValidityRefusal } from "../src/refusals"
 import { SettleRequestV2Schema, ValidityRequestV1Schema } from "../src/requests"
 
 /** The verdict a recording expects: accepted, or refused with the code of the first check it fails. */
-export type Expectation = { expect: "accepted" } | { expect: "refused"; rule: RefusalCode }
+export type Expectation = { expect: "accepted" } | { expect: "refused"; rule: SettleRefusal | ValidityRefusal }
 
 /** Which `PolicySigner` method a recording's request is for. */
 export type RecordedMethod = "signValidity" | "cosignSettle"
@@ -26,9 +26,8 @@ const forMethod = <M extends RecordedMethod, R extends z.ZodType, C extends z.Zo
 		z.object({ name, method: z.literal(method), expect: z.literal("refused"), rule, request }),
 	] as const
 
-/** No validity refusal has a code yet, so no `signValidity` recording can expect one. */
 export const RecordingSchema = z.union([
-	...forMethod("signValidity", ValidityRequestV1Schema, z.never()),
+	...forMethod("signValidity", ValidityRequestV1Schema, z.enum(VALIDITY_REFUSALS)),
 	...forMethod("cosignSettle", SettleRequestV2Schema, z.enum(SETTLE_REFUSALS)),
 ])
 
