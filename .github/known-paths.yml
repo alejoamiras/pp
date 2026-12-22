@@ -177,6 +177,7 @@ unknown:
   - '!packages/l1-http/test/*.test.ts'
   - '!packages/asp-bot/test/fake-*.ts'
   - '!packages/label-paths/test/fixtures/**'
+  - '!packages/tee-policy/fixtures/*.json'
   - '!packages/label-paths/scripts/gen-mock-asp-fixture.ts'
   - '!packages/testnet/reports/**'
   - '!packages/testnet/scripts/**'

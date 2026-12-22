@@ -1994,6 +1994,8 @@ describe("narrowed gates", () => {
 			"packages/bridge-core/src/client/validity-request/link.ts",
 			"packages/bridge-core/src/client/exits.test.ts",
 			"README.md",
+			// A policy recording: only the fixtures check of the unit tests every pull request runs reads one.
+			"packages/tee-policy/fixtures/s9-new.json",
 		])
 			expect(unknown(path), path).toBe(false)
 	})
