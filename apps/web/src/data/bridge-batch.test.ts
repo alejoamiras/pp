@@ -10,9 +10,9 @@ import { fixtureL1, selectedAccount } from "./fixtures/l1"
 import { ACCOUNTS, L1_BLOCK_SECONDS, LABELS } from "./fixtures/seed"
 import { fixtureSessions, nullifierOf } from "./fixtures/session"
 import { createWorld, type KeyValue } from "./fixtures/world"
-import { batchStage, pickActions } from "./model"
+import { batchStage, pickActions, stoppedBeforeProof } from "./model"
 import type { Attempt, BatchPort, L1TxState, Sent } from "./ports"
-import { holdsOf, readPool } from "./reconcile"
+import { holdsOf, type PoolState, readPool } from "./reconcile"
 import { screenMode } from "./screen"
 import { createSendLock } from "./send-lock"
 import type { BridgeRecordView, PoolNoteView } from "./stack-types"
@@ -882,7 +882,14 @@ describe("a bridge of several notes", () => {
 			expect(await held(p.again())).toEqual([true, false])
 			const seen: BridgeEvent[] = []
 			await later.sendRest(batch, (e) => void seen.push(e), p.signal)
-			expect(seen.at(-1)).toEqual({ type: "refused", code: "MINED_UNREAD" })
+			// Still refused, and the held pick is placed as its hold says, with its hash and Check again.
+			expect(seen).toEqual([
+				{
+					type: "picks",
+					picks: [{ note: B, state: "unconfirmed", code: "MINED_UNREAD", l1TxHash: H }],
+					pressed: true,
+				},
+			])
 		})
 
 		test("of two overlapping Check again calls, only the later one's answer places the pick", async () => {
@@ -1841,5 +1848,237 @@ describe("a bridge of several notes", () => {
 			[B, "closed"],
 			[C, "closed"],
 		])
+	})
+})
+
+describe("Send the rest on open picks a hold has since taken", () => {
+	const H = `0x${"cd".repeat(32)}` as const
+	const H2 = `0x${"ce".repeat(32)}` as const
+	/** A record of `note` from another tab: pending at the RPC with `hash`, else hashless. */
+	const earlier = (note: bigint, amount: bigint, hash?: Hash, id = `earlier-${note}`): BridgeRecordView => ({
+		id,
+		nullifier: nullifierOf(note),
+		recipient: ACCOUNTS.aztec,
+		amount,
+		step: "submitted",
+		...(hash ? { l1TxHash: hash } : {}),
+	})
+	/** The journal from here on: its own records and `extra()`'s, `H` and `H2` pending at the RPC. */
+	function journalWith(p: Page, extra: () => BridgeRecordView[]) {
+		const records = p.session.records.bind(p.session)
+		vi.spyOn(p.session, "records").mockImplementation(async () => [...(await records()), ...extra()])
+		vi.spyOn(p.session, "l1TxState").mockImplementation(async (h) => (h === H || h === H2 ? "pending" : "unknown"))
+	}
+	/** A pool reading of the journal as it stands, its holds handed to the driver as the page's refresh does. */
+	async function reading(p: Page) {
+		const held = holdsOf(await readPool(p.session, [ACCOUNTS.aztec]))
+		p.driver.hold(held.inFlight, held.unsettled)
+	}
+	const noteOf = async (p: Page, n: bigint) => (await p.session.notes()).find((x) => x.commitment === n) as PoolNoteView
+	const states = (p: Page) => p.picks().map((x) => [x.note, x.state, x.code, x.l1TxHash, pickActions(x)])
+	const rest = (p: Page, batch = p.machine().batch as BatchRun) => p.driver.sendRest(batch, p.dispatch, p.signal)
+	const proved = (prove: MockInstance) => prove.mock.calls.map(([a]) => (a as Attempt).note)
+
+	// Fails if a press places an open pick from a reading's memory rather than from the journal and the chain as they
+	// stand: however the run before ended, the press places the pick another tab sends with its record's code and hash,
+	// proves nothing, and the next press sends the others.
+	test.each([
+		["a failed journal read", "fail"],
+		["a declined send", "decline"],
+	] as const)(
+		"after %s, a press places a pick another tab sends as its record says, and the next sends the others",
+		async (_how, how) => {
+			const p = await page()
+			const fails = vi.spyOn(p.session, "records")
+			if (how === "fail") fails.mockRejectedValueOnce(new BridgeFailure("RPC_FAILED"))
+			else p.control.failNext("send", "REJECTED")
+			await p.bridge(200n * USDC)
+			fails.mockRestore()
+			expect(p.picks().map((x) => x.state)).toEqual(["open", "open", "open"])
+			journalWith(p, () => [earlier(A, 100n * USDC, H)])
+			await reading(p)
+			const prove = vi.spyOn(p.session, "prove")
+			await rest(p)
+			expect([states(p), proved(prove)]).toEqual([
+				[
+					[A, "unconfirmed", "IN_FLIGHT", H, ["check"]],
+					[B, "open", undefined, undefined, ["send-rest"]],
+					[C, "open", undefined, undefined, ["send-rest"]],
+				],
+				[],
+			])
+			await rest(p)
+			expect([proved(prove), p.picks().map((x) => x.state)]).toEqual([
+				[B, C],
+				["unconfirmed", "bridged", "bridged"],
+			])
+		},
+	)
+
+	// Fails if a press places the picks a reading taken during the wallet's prompt held once the prompt was declined: the
+	// run's own records are gone, only that memory holds them until the next reading lands, and Check again could never
+	// open them, since no record is left.
+	test("a press right after a declined prompt sends the rest, though a reading taken during the prompt holds them", async () => {
+		const p = await page()
+		let during: Promise<PoolState> | undefined
+		const submit = p.batchPort.submit.bind(p.batchPort)
+		vi.spyOn(p.batchPort, "submit").mockImplementationOnce((ps, as, on) =>
+			submit(ps, as, {
+				...on,
+				handoff: () => {
+					on.handoff()
+					during = readPool(p.session, [ACCOUNTS.aztec], p.driver.submitting)
+				},
+			}),
+		)
+		p.control.failNext("send", "REJECTED")
+		await p.bridge(200n * USDC)
+		const held = holdsOf(await during)
+		expect(held.unsettled).toEqual(new Set([A, B, C]))
+		p.driver.hold(held.inFlight, held.unsettled)
+		const prove = vi.spyOn(p.session, "prove")
+		await rest(p)
+		expect([proved(prove), p.picks().map((x) => x.state)]).toEqual([
+			[A, B, C],
+			["bridged", "bridged", "bridged"],
+		])
+	})
+
+	// Fails if a press places a pick Check again opened from the hold of a reading taken before it, or proves a note that
+	// another tab has sent again since: the press goes by the journal as it stands.
+	test.each([
+		["no record since, and a reading from before still holding it", false],
+		["another tab's second record of it pending", true],
+	] as const)("a pick Check again opened on its record's revert, with %s", async (_how, again) => {
+		const p = await page()
+		p.control.failNext("send", "REJECTED")
+		await p.bridge(200n * USDC)
+		let extra = [earlier(A, 100n * USDC, H)]
+		journalWith(p, () => extra)
+		await reading(p)
+		await rest(p)
+		extra = [{ ...earlier(A, 100n * USDC, H), step: { error: "REVERTED" } }]
+		await p.driver.checkPick(p.picks()[0] as BatchPick, ACCOUNTS.aztec, p.dispatch, p.signal)
+		expect(p.picks()[0]).toMatchObject({ state: "open", code: "REVERTED" })
+		if (again) extra = [...extra, earlier(A, 100n * USDC, H2, "again")]
+		const prove = vi.spyOn(p.session, "prove")
+		await rest(p)
+		if (again) expect([proved(prove), states(p)[0]]).toEqual([[], [A, "unconfirmed", "IN_FLIGHT", H2, ["check"]]])
+		else expect(proved(prove)).toEqual([A, B, C])
+	})
+
+	// Fails if a press places one held pick at a time, names another hold than the first, proves anything, or closes a
+	// note gone through once a reading finds it spent: every pick this session holds, which no journal read shows, is
+	// placed in the one press, gone through before closed, and the next press takes the others.
+	test("one press places every pick this session holds, gone through without a hash or closed, and proves nothing", async () => {
+		const p = await page()
+		p.control.failNext("send", "REJECTED")
+		await p.bridge(200n * USDC)
+		p.control.failNext("submit", "MINED_UNREAD")
+		await p.driver.submit({ note: await noteOf(p, A), amount: 100n * USDC, recipient: ACCOUNTS.aztec }, () => {}, p.signal)
+		spentElsewhere(p, A, B)
+		for (const n of [A, B]) await p.driver.check({ note: await noteOf(p, n), recipient: ACCOUNTS.aztec }, () => {}, p.signal)
+		const prove = vi.spyOn(p.session, "prove")
+		await rest(p)
+		expect([states(p), p.machine().notices.at(-1), proved(prove)]).toEqual([
+			[
+				[A, "unconfirmed", "MINED_UNREAD", undefined, ["check"]],
+				[B, "closed", "CONSUMED_ELSEWHERE", undefined, []],
+				[C, "open", "WALLET_REJECTED", undefined, ["send-rest"]],
+			],
+			{ kind: "refused", code: "MINED_UNREAD" },
+			[],
+		])
+		await rest(p)
+		expect(proved(prove)).toEqual([C])
+	})
+
+	// Fails if a press that places a session hold after a failed journal read keeps that read's stop: it proved and sent
+	// nothing, as a press the journal read settles, and its screen reads so.
+	test("after a failed journal read, a press that places a session hold clears that read's stop", async () => {
+		const p = await page()
+		const fails = vi.spyOn(p.session, "records").mockRejectedValueOnce(new BridgeFailure("RPC_FAILED"))
+		await p.bridge(200n * USDC)
+		fails.mockRestore()
+		expect(p.machine().failure?.code).toBe("RPC_FAILED")
+		spentElsewhere(p, A)
+		await p.driver.check({ note: await noteOf(p, A), recipient: ACCOUNTS.aztec }, () => {}, p.signal)
+		await rest(p)
+		const m = p.machine()
+		expect([m.failure, states(p)[0], stoppedBeforeProof(m.batch as BatchRun, m.failure)]).toEqual([
+			null,
+			[A, "closed", "CONSUMED_ELSEWHERE", undefined, []],
+			true,
+		])
+	})
+
+	// Fails if a press places a pick this session holds while another run sends one of the batch's notes: that run
+	// places its note, and the press is refused whole.
+	test("a press while another run sends one of its notes places nothing", async () => {
+		const p = await page()
+		p.control.failNext("send", "REJECTED")
+		await p.bridge(200n * USDC)
+		const shown = p.machine().batch as BatchRun
+		spentElsewhere(p, B)
+		await p.driver.check({ note: await noteOf(p, B), recipient: ACCOUNTS.aztec }, () => {}, p.signal)
+		p.control.hangNext("send")
+		const other = new AbortController()
+		void p.driver.submit({ note: await noteOf(p, A), amount: 100n * USDC, recipient: ACCOUNTS.aztec }, () => {}, other.signal)
+		await vi.waitFor(() => expect(p.driver.submitting().has(A)).toBe(true))
+		await rest(p, shown)
+		expect([p.picks().map((x) => x.state), p.machine().notices.at(-1)]).toEqual([
+			["open", "open", "open"],
+			{ kind: "refused", code: "IN_FLIGHT" },
+		])
+		other.abort()
+	})
+
+	// Fails if a press runs while a new bridge reads its selection, before that run marks any note as sending: two runs
+	// would then send at once.
+	test("a press while a new bridge reads its selection proves nothing and is refused", async () => {
+		const p = await page()
+		p.control.failNext("send", "REJECTED")
+		await p.bridge(200n * USDC)
+		let release = () => {}
+		const held = new Promise<void>((r) => (release = r))
+		const limits = p.batchPort.limits.bind(p.batchPort)
+		vi.spyOn(p.batchPort, "limits").mockImplementationOnce(async () => {
+			await held
+			return limits()
+		})
+		const fresh = p.bridge(30n * USDC)
+		await vi.waitFor(() => expect(p.batchPort.limits).toHaveBeenCalled())
+		const prove = vi.spyOn(p.session, "prove")
+		await rest(p)
+		expect([proved(prove), p.machine().notices.at(-1)]).toEqual([[], { kind: "refused", code: "IN_FLIGHT" }])
+		release()
+		await fresh
+	})
+
+	// Fails if a press from a screen older than the batch's own run places a pick or goes unanswered: that run holds the
+	// batch, and the press is refused whole.
+	test("a press while the batch's own run is under way places nothing and is refused", async () => {
+		const p = await page()
+		p.control.failNext("send", "REJECTED")
+		await p.bridge(200n * USDC)
+		// The screen as the declined send left it, every pick open.
+		const shown = p.machine().batch as BatchRun
+		spentElsewhere(p, A)
+		await p.driver.check({ note: await noteOf(p, A), recipient: ACCOUNTS.aztec }, () => {}, p.signal)
+		await rest(p)
+		let release = () => {}
+		const held = new Promise<void>((r) => (release = r))
+		const prove = p.session.prove.bind(p.session)
+		vi.spyOn(p.session, "prove").mockImplementation(async (a: Attempt) => {
+			await held
+			return prove(a)
+		})
+		const running = rest(p)
+		await vi.waitFor(() => expect(p.machine().batch?.running).toBe(true))
+		const before = p.picks()
+		await rest(p, shown)
+		expect([p.picks(), p.machine().notices.at(-1)]).toEqual([before, { kind: "refused", code: "IN_FLIGHT" }])
+		release()
+		await running
 	})
 })

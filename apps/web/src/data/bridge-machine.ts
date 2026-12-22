@@ -183,7 +183,8 @@ export type BridgeEvent =
 	| { type: "read-back"; recipient: AztecAddress; picks: readonly BridgedPick[] }
 	| { type: "batch-proved" }
 	| { type: "batch-settled"; picks: readonly PickPatch[] }
-	| { type: "picks"; picks: readonly PickPatch[]; notice?: Notice }
+	/** `pressed`: a Send the rest press placed these and sent nothing; its refusal is the reducer's (`pressedPicks`). */
+	| { type: "picks"; picks: readonly PickPatch[]; notice?: Notice; pressed?: true }
 
 export const MAX_NOTICES = 12
 
@@ -376,6 +377,20 @@ function patchPicks(s: BridgeMachine, b: BatchRun, patches: readonly PickPatch[]
 	return gone ? cleared(s, batch) : { ...s, batch }
 }
 
+/**
+ * A Send the rest press that placed held picks and sent nothing: only picks the screen still shows open move, none
+ * beside a run, and the refusal names the first that does. The batch reads as a run stopped before its proofs, whose
+ * start clears the stop before it, save one saying a transaction went through that a pick still holds (`settleBatch`).
+ */
+function pressedPicks(s: BridgeMachine, b: BatchRun, patches: readonly PickPatch[]): BridgeMachine {
+	const open = patches.filter((u) => b.picks.some((p) => p.note === u.note && p.state === "open"))
+	const code = open[0]?.code
+	if (b.running || code === undefined) return s
+	const batch = patched({ ...b, proved: 0, of: open.length }, open)
+	const kept = s.failure?.code === "MINED_UNREAD" && stands(batch.picks, s.failure)
+	return notice(kept ? { ...s, batch } : cleared(s, batch), { kind: "refused", code })
+}
+
 const settleBatch = (s: BridgeMachine, patches: readonly PickPatch[]): BridgeMachine => {
 	if (!s.batch?.running) return s
 	const batch = { ...patched(s.batch, patches), running: false }
@@ -432,6 +447,7 @@ const HANDLERS: Handlers = {
 	"batch-settled": (s, e) => settleBatch(s, e.picks),
 	picks: (s, e) => {
 		if (!s.batch) return s
+		if (e.pressed) return pressedPicks(s, s.batch, e.picks)
 		const next = patchPicks(s, s.batch, e.picks)
 		return e.notice ? notice(next, e.notice) : next
 	},

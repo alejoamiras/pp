@@ -1276,21 +1276,24 @@ async function runBatch(
 	}
 }
 
-/** Why the open picks of `batch` must not go again, or `null`. */
+/** Why the open picks of `batch` must not go again at all, or `null`. */
 function restRefusal(st: State, batch: BatchRun, open: readonly BatchPick[]): UiCode | null {
 	// A claim chunk's answer would otherwise land as the screen's failure in the middle of the run.
 	if (batchRunning(st) || st.chunk.running) return "IN_FLIGHT"
 	const refused = st.deps.claimRefusal() ?? contextRefusal(batch.recipient, st.deps.context(), st.deps.deployment.chainId)
 	if (refused !== null) return refused
-	for (const { note } of open) {
-		const closed = st.closed.get(note)
-		if (closed !== undefined) return closed
-		const held = holdOf(st, note)
-		if (held !== null) return held
-		if (st.active.has(note)) return "IN_FLIGHT"
-		if (st.unsettled.has(note)) return "UNCERTAIN"
-	}
-	return null
+	// Another run's hold ends with that run, which places its note.
+	return open.some((p) => st.active.has(p.note)) ? "IN_FLIGHT" : null
+}
+
+/**
+ * An open pick whose note this session holds itself, which no journal read shows: gone through, its result unread,
+ * which outranks a reading of its note spent, or closed. `null` while neither holds it.
+ */
+function heldPick(st: State, note: bigint): (PickPatch & { code: UiCode }) | null {
+	if (st.mined.has(note)) return { ...held(st, note, st.mined.get(note)), code: "MINED_UNREAD" }
+	const closed = st.closed.get(note)
+	return closed === undefined ? null : { note, state: "closed", code: closed }
 }
 
 async function sendRest(
@@ -1307,6 +1310,14 @@ async function sendRest(
 	const refused = drifted(st, shown) ?? refusalEvent(restRefusal(st, batch, open))
 	if (refused !== null) {
 		emit(refused)
+		return []
+	}
+	// This session's own holds are placed at once, and the press sends nothing; the next takes the others. A reading's
+	// hold is not placed from memory: the run's journal read places a note still held before any proof, and a hold with
+	// no record left lifts at the next reading.
+	const holds = open.flatMap((p) => heldPick(st, p.note) ?? [])
+	if (holds.length > 0) {
+		emit({ type: "picks", picks: holds, pressed: true })
 		return []
 	}
 	return asBatchRun(st, signal, () => runBatch(st, open, batch.recipient, emit, signal))
