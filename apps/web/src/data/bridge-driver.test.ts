@@ -11,7 +11,7 @@ import {
 	PROVE_DEADLINE_MS,
 	type SubmitInput,
 } from "./bridge-driver"
-import { type BridgeEvent, type BridgeMachine, bridgeReducer, initialBridge } from "./bridge-machine"
+import { awaitsWallet, type BridgeEvent, type BridgeMachine, bridgeReducer, initialBridge } from "./bridge-machine"
 import { openOwnerSession } from "./chain"
 import { BridgeFailure, messageOf, ProviderError, type UiCode } from "./errors"
 import { bridgeView } from "./model"
@@ -1215,8 +1215,14 @@ describe("the bridge driver", () => {
 
 	test.each([
 		["its last attempt reverted and none open", { reverted: true }, "REVERTED"],
+		// Fails if a reverted record speaks for its note after the same reading shows that note spent.
+		["its last attempt reverted and its note spent since", { reverted: true, note: "spent" }, "CONSUMED_ELSEWHERE"],
+		["its last attempt reverted and its note exited since", { reverted: true, note: "exited" }, "CONSUMED_ELSEWHERE"],
+		// Fails if a note read exiting, or missing from the reading, closes for good as spent elsewhere.
+		["its last attempt reverted and its note exiting", { reverted: true, note: "exiting" }, "REVERTED"],
+		["its last attempt reverted and its note missing from the reading", { reverted: true, note: "missing" }, "REVERTED"],
 		["no record left and its note unspent", {}, "UNCERTAIN"],
-		["no record left and its note spent", { spent: true }, "CONSUMED_ELSEWHERE"],
+		["no record left and its note spent", { note: "spent" }, "CONSUMED_ELSEWHERE"],
 		["no record left and the bridge's event for the recipient", { seen: true }, null],
 	] as const)("Check again with %s shows that and never proves or submits", async (_name, o, code) => {
 		const h = harness()
@@ -1224,7 +1230,7 @@ describe("the bridge driver", () => {
 		const hash = `0x${"ef".repeat(32)}` as Hex
 		if ("reverted" in o) h.session.records = async () => [{ ...base, l1TxHash: hash, step: { error: "REVERTED" } }]
 		if ("seen" in o) h.session.recover = async () => [{ ...base, l1TxHash: hash, step: "mined" }]
-		if ("spent" in o) h.session.notes = async () => [{ ...NOTE, status: "spent" }]
+		if ("note" in o) h.session.notes = async () => (o.note === "missing" ? [] : [{ ...NOTE, status: o.note }])
 		const record = await h.check()
 		expect(h.session.prove).not.toHaveBeenCalled()
 		expect(h.session.submit).not.toHaveBeenCalled()
@@ -1440,6 +1446,20 @@ describe("the bridge driver", () => {
 		expect(h.sent).toEqual(["eth_sendTransaction", "eth_sendTransaction"])
 	})
 
+	// Fails if a record opened from the list leaves the screen on the hash before it, or none: a submitted record with
+	// its hash would say the wallet still has the bridge.
+	test("a record opened from the list puts its own transaction on the screen, and none when it has none", async () => {
+		const h = harness()
+		h.session.waitClaimable = () => new Promise(() => {})
+		const [a, b] = [`0x${"aa".repeat(32)}`, `0x${"bb".repeat(32)}`] as const
+		void h.resume({ ...MINED, id: "a", step: "submitted", l1TxHash: a })
+		expect([h.machine().l1TxHash, awaitsWallet(h.machine())]).toEqual([a, false])
+		void h.resume({ ...MINED, id: "b", step: "submitted", l1TxHash: b })
+		expect(h.machine().l1TxHash).toBe(b)
+		void h.resume({ ...MINED, id: "c", step: "submitted" })
+		expect(h.machine().l1TxHash).toBeNull()
+	})
+
 	test("follows a mined or submitted record to claimable, shows why it cannot, and leaves a replaced screen alone", async () => {
 		const h = harness()
 		h.session.waitClaimable = vi.fn(async () => {})
@@ -1464,8 +1484,10 @@ describe("the bridge driver", () => {
 			h.session.waitClaimable = async () => {
 				throw err
 			}
-			await h.follow({ ...MINED, ...sent, step })
+			// As Open of a listed bridge: the screen's transaction is the record's, so Submitted stays done.
+			await h.resume({ ...MINED, ...sent, step })
 			expect(h.machine().failure).toStrictEqual({ code, during: step, offer: "check", afterSend: true })
+			expect(bridgeView(h.machine(), FIXTURE_PAGE).steps.find((s) => s.key === "submitted")?.status).toBe("done")
 		}
 		// A submitted record with no hash does not show its send: its stop says it may be out, and only reads again.
 		h.session.waitClaimable = async () => {

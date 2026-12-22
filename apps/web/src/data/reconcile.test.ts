@@ -301,7 +301,7 @@ describe("a record read as gone through, unread", () => {
 				throw new BridgeFailure("RPC_FAILED")
 			},
 		} as unknown as Session
-		const closed = { kind: "closed", record: unread, unspent: true }
+		const closed = { kind: "closed", record: unread, unspent: true, spent: false }
 		expect([await checkAttempt(s, 11n, RECIPIENT), await priorAttempt(s, 11n)]).toEqual([closed, closed])
 	})
 })

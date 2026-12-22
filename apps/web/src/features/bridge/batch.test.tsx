@@ -994,6 +994,46 @@ describe("a bridge of several notes", () => {
 		expect(screen.queryByText(/^Sent/)).toBeNull()
 	})
 
+	/** The sessions with a batch send that never reaches its handoff, so the run holds once its proofs are made. */
+	const unsent = (sessions: DataSource["sessions"]): DataSource["sessions"] => ({
+		...sessions,
+		open: async (a) => {
+			const session = await sessions.open(a)
+			return session.batch ? { ...session, batch: { ...session.batch, submit: () => new Promise(() => {}) } } : session
+		},
+	})
+
+	// Fails if a batch the local dev account sends tells the user their wallet will ask, or has it, or counts notes a
+	// send may leave out.
+	test.each([
+		["while it proves", "prove", "Nothing is sent yet; the local dev account sends after the last proof."],
+		["once its proofs are made", "handoff", "The local dev account will send any notes that still need bridging."],
+		["while it sends", "send", "The local dev account is sending the bridge"],
+	] as const)("a batch from the local dev account asks no one to approve it, %s", async (_when, hang, said) => {
+		const dev = { address: "0x00000000000000000000000000000000000000aA" as const, ready: async () => {} }
+		const app = renderApp({
+			store: storeWith(B60),
+			patch: (s) => ({ ...s, l1: { ...s.l1, demo: dev }, ...(hang === "handoff" ? { sessions: unsent(s.sessions) } : {}) }),
+		})
+		await signIn(app.user)
+		await connectAztec(app.user)
+		await openMain(app, "160")
+		await app.user.click(screen.getByRole("button", { name: "Send from the local dev account" }))
+		await screen.findByTestId("demo-sender")
+		if (hang !== "handoff") app.control.hangNext(hang)
+		await submit(app)
+		await screen.findByText(said)
+		expect(screen.queryByText(/your Ethereum wallet/i)).toBeNull()
+	})
+
+	// Fails if a batch's caption once its proofs are made counts the picked notes: the send leaves out any bridged since.
+	test("a batch with its proofs made says the wallet will ask for the notes that still need bridging", async () => {
+		const app = await home(storeWith(B60), (s) => ({ ...s, sessions: unsent(s.sessions) }))
+		await openMain(app, "160")
+		await submit(app)
+		await screen.findByText("Your Ethereum wallet will ask you to send any notes that still need bridging.")
+	})
+
 	test("after a reload, records still pending at the RPC show as one transaction's group, each note's row keeping its own", async () => {
 		const store = storeWith(B60)
 		const first = await home(store)

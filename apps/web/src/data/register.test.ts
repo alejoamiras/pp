@@ -1,6 +1,6 @@
 import type { Address, Hash, Hex } from "viem"
 import { describe, expect, it } from "vitest"
-import { BridgeFailure, ProviderError, type UiCode } from "./errors"
+import { BridgeFailure, NothingSent, ProviderError, type UiCode } from "./errors"
 import type { Session } from "./ports"
 import { type RegisterDeps, registerOwner } from "./register"
 import type { SendContext } from "./sends"
@@ -13,9 +13,21 @@ const CHAIN = 31337
 
 /**
  * What the wallet does once the guard lets a send through. `cancel` and `speed-up` replace the call
- * under another hash, the first with a self-transfer, the second with the same call.
+ * under another hash, the first with a self-transfer, the second with the same call. `unsent-retry`: the wallet
+ * method is retried past the handoff, and the retry is stopped before the wallet.
  */
-type Wallet = "send" | "reject" | "lose" | "revert" | "no-receipt" | "mine-nothing" | "wrong-chain" | "rpc-fail" | "cancel" | "speed-up"
+type Wallet =
+	| "send"
+	| "reject"
+	| "lose"
+	| "revert"
+	| "no-receipt"
+	| "mine-nothing"
+	| "wrong-chain"
+	| "rpc-fail"
+	| "cancel"
+	| "speed-up"
+	| "unsent-retry"
 
 const REPLACEMENT = `0x${"e".repeat(64)}` as Hash
 const SETS_KEY: ReadonlySet<Wallet> = new Set(["send", "speed-up"])
@@ -69,6 +81,7 @@ function world(o: {
 			asked.push(call.function)
 			if (wallet === "reject") throw new ProviderError(4001, "User rejected the request.")
 			if (wallet === "lose") throw new Error("the wallet's connection dropped")
+			if (wallet === "unsent-retry") throw new NothingSent(new BridgeFailure("KEYS_REGISTERED_ELSEWHERE"))
 			const hash = `0x${(++n).toString(16).padStart(64, "0")}` as Hash
 			pending.set(hash, { fn: call.function, wallet })
 			return hash
@@ -163,6 +176,12 @@ describe("registerOwner", () => {
 			["setAuthPolicy"],
 		],
 		["a handed-off send with no hash", { wallets: ["lose"] as Wallet[] }, { code: "UNCERTAIN" }, ["setAuthPolicy"]],
+		[
+			"a retry past the handoff stopped before the wallet, naming the refusal",
+			{ wallets: ["unsent-retry"] as Wallet[] },
+			{ code: "KEYS_REGISTERED_ELSEWHERE" },
+			["setAuthPolicy"],
+		],
 		["an uncoded failure before the handoff", { wallets: ["rpc-fail"] as Wallet[] }, { code: "RPC_FAILED" }, []],
 		[
 			"a read failing after a sped-up first call, naming the replacement that mined as unread",

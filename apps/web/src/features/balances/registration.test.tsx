@@ -3,7 +3,8 @@ import { focusManager, onlineManager, QueryClient, timeoutManager } from "@tanst
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { BridgeFailure, messageOf, ProviderError } from "../../data/errors"
-import { LABELS } from "../../data/fixtures/seed"
+import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
+import { FIXTURE_KEYSTORE } from "../../data/fixtures/session"
 import type { DataSource } from "../../data/source"
 import type { RegistrationStep } from "../../data/stack-types"
 import { clickSignIn, renderApp, seededStore, signIn } from "../../test-utils/app"
@@ -659,6 +660,70 @@ describe("the pool registration step", () => {
 		expect(screen.queryByText("Notes by label")).toBeNull()
 	})
 
+	// Fails if a run hands its call to the wallet over a refusal read after its own: the call may set a key another
+	// client registered.
+	test("a run's call stops before the wallet once a read started after the run's own read refuses", async () => {
+		const { user, script, answer, control } = scriptedReads()
+		answer()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		const call = { function: "setViewingKey", from: ACCOUNTS.owner, to: FIXTURE_KEYSTORE, data: "0x7a1e0002", value: 0n } as const
+		const run = held({ status: "send", call })
+		script.push(run.read, () => Promise.reject(new BridgeFailure("KEYS_REGISTERED_ELSEWHERE")))
+		await user.click(registerButton())
+		await waitFor(() => expect(script).toHaveLength(1))
+		refocus()
+		await screen.findByText(REFUSED)
+		script.push(never)
+		act(() => run.land())
+		await settled()
+		expect(control.state().sent.l1).toBe(0)
+		screen.getByText(REFUSED)
+	})
+
+	// Fails if the page reads a call stopped at the handoff as the wallet's no: the wallet was never asked.
+	test("a second call stopped before the wallet after the first mined names no wallet refusal", async () => {
+		const { user, script, answer, net, control } = scriptedReads()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		await user.click(registerButton())
+		await waitFor(() => expect(net.asked).toBe(1))
+		const call = { function: "setViewingKey", from: ACCOUNTS.owner, to: FIXTURE_KEYSTORE, data: "0x7a1e0002", value: 0n } as const
+		const run = held({ status: "send", call })
+		script.push(run.read)
+		answer()
+		await waitFor(() => expect(script).toHaveLength(0))
+		const refuse = () => Promise.reject(new BridgeFailure("KEYS_REGISTERED_ELSEWHERE"))
+		script.push(refuse)
+		refocus()
+		await screen.findByText(REFUSED)
+		script.push(refuse)
+		act(() => run.land())
+		await waitFor(() => expect(net.asked).toBe(2))
+		await settled()
+		expect(control.state().sent.l1).toBe(1)
+		expect(screen.queryByText(/declined/)).toBeNull()
+		// A later read that offers the call again shows the step with no stop of the wallet's.
+		script.push(async () => ({ status: "send", call }))
+		refocus()
+		await screen.findByTestId("register-step")
+		expect(screen.queryByText(/declined/)).toBeNull()
+	})
+
+	// Fails if a second click before the page renders the first run starts another run.
+	test("two clicks on Register before it renders busy start one run", async () => {
+		const { user, net } = scriptedReads()
+		await clickSignIn(user)
+		const button = await waitFor(() => registerButton())
+		act(() => {
+			button.click()
+			button.click()
+		})
+		await waitFor(() => expect(net.asked).toBe(1))
+		await settled()
+		expect(net.asked).toBe(1)
+	})
+
 	test("a run's answer yields to a read started after the run's own read", async () => {
 		const { user, script, answer } = scriptedReads()
 		answer()
@@ -700,6 +765,49 @@ describe("the pool registration step", () => {
 		await user.click(screen.getByRole("button", { name: "Balances" }))
 		await screen.findByText(REFUSED)
 		expect(screen.queryByText("Notes by label")).toBeNull()
+	})
+
+	// Fails if a run's answer older than the step on screen clears a later read's failure: a cache write the newer
+	// answer outranks still counts as a read that landed.
+	test("a run's answer from before the read on screen leaves a later read's failure said", async () => {
+		const { user, script, answer } = scriptedReads()
+		answer()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		const run = held({ status: "registered" })
+		script.push(run.read, () => Promise.reject(new BridgeFailure("KEYS_REGISTERED_ELSEWHERE")))
+		await user.click(registerButton())
+		await waitFor(() => expect(script).toHaveLength(1))
+		refocus()
+		await screen.findByText(REFUSED)
+		const fail = () => Promise.reject(new BridgeFailure("RPC_FAILED"))
+		script.push(fail, fail)
+		refocus()
+		await screen.findByText(/^Reading your registration again failed\./, {}, { timeout: READ_RETRY_WAIT })
+		script.push(never)
+		act(() => run.land())
+		await waitFor(() => expect(script).toHaveLength(0))
+		await settled()
+		screen.getByText(REFUSED)
+		screen.getByText(/^Reading your registration again failed\./)
+	})
+
+	// Fails if a read that failed before a run's own read is said beside the run's answer, as if it came after it.
+	test("a read's failure from before a run's own read is not said beside the run's answer", async () => {
+		const { user, script, answer, net } = scriptedReads()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		await user.click(registerButton())
+		await waitFor(() => expect(net.asked).toBe(1))
+		const fail = () => Promise.reject(new BridgeFailure("RPC_FAILED"))
+		script.push(fail, fail)
+		refocus()
+		await screen.findByText(/^Reading your registration again failed\./, {}, { timeout: READ_RETRY_WAIT })
+		script.push(() => Promise.reject(new BridgeFailure("KEYS_REGISTERED_ELSEWHERE")), never)
+		answer()
+		await screen.findByText(REFUSED)
+		await settled()
+		expect(screen.queryByText(/^Reading your registration again failed/)).toBeNull()
 	})
 
 	test("a keystore refusal after an earlier run of this page sent a call says nothing of what was sent", async () => {
