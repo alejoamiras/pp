@@ -195,6 +195,14 @@ export const SPEND_REFUSAL_MESSAGES: Record<SpendWalletRefusal, string> = {
 		"Your wallet could not build this ragequit's request for the enclave from the notes it holds, so nothing was sent. Refresh your balances, then try again.",
 	SIMULATION_FAILED: "Your wallet found that this ragequit would fail, so nothing was sent. Refresh your balances, then try again.",
 	SPEND_BUSY: "Your wallet is still building other ragequit requests, so nothing was sent. Try again in a moment.",
+	ASP_RECORD_STALE:
+		"The signed allow list the server sent is older than the enclave takes. Nothing was sent. A new one is signed about every 5 minutes; try again then.",
+	ASP_RECORD_UNFIT:
+		"The signed allow list the server sent does not fit the chain right now, so it was not used. Nothing was sent. Try again in a few minutes.",
+	ASP_RECORD_UNTRUSTED:
+		"The signed allow list the server sent was not signed for this bridge, so it was not used. Nothing was sent. Report this to the bridge's operators.",
+	ASP_LABEL_UNLISTED:
+		"This label is not on the allow list, so the enclave will not approve a private send from it. Nothing was sent, and your notes stay as they are. You can still leave to Ethereum with this label's notes.",
 }
 
 const { DEPLOYMENT_MISMATCH: WALLET_DEPLOYMENT_MISMATCH, ...SPEND_REFUSED } = SPEND_REFUSAL_MESSAGES

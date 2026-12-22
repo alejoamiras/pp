@@ -41,7 +41,7 @@ package re-derives it rather than trusting a file.
 | `bun run test:integration` | Boots one anvil + `aztec start --local-network`, deploys a generation, and checks its bindings: vault, paused entries, one portal per manifest token. `SANDBOX_L1_RPC` + `SANDBOX_NODE_URL` attach to a network kept up by `sandbox:up`; `PP_SANDBOX_ARTIFACTS` keeps the run's artifacts. |
 | `bun run test:hub` | Boots a local network of its own and runs the hub on it, block by block: `register_token` and its publish, a claim from a pool withdrawal, a ragequit and a public exit after an unshield, each consumed on the real Outbox, each refused ragequit and public exit, and the private exit's setup-phase refusal and its whole revert when a root changes before inclusion. Two anvil accounts stand in for the factory and the portal, so it needs no vault and no factory deploy. |
 | `bun run test:integration:stack [--experimental] [vitest args]` | The stack suite (`test/integration/stack/`): deploy, bridge, submit, batch, re-proof, journal, the first path, exits, births (a shielded note's birth label through the bot's approval to a checked transfer) and the ragequit CLI, against a stack with its bot: the one `PP_STACK_MANIFEST` names or one `scripts/with-stack.ts` boots and stops. CI runs it in two shards, each under its own stack, with the smoke on the last shard; under `--shard` the suite's sequencer deals whole files by `test/integration/stack/shard-durations.json`, and a `bridge-cases` job then requires every id of `scripts/check-cases.ts`'s `bridge` group across the merged reports. With `--experimental` it boots the experimental generation instead (`demo --experimental`). The policy suite then reaches that stack's own signer through its loopback HTTP front. AP1 sends claims the way a page does, once per attempt, and AP2 checks the registry holds no dev key; CI's `stack-x` job runs the policy file there and requires the `stack-x` group. |
-| `bun run test:integration:recovery [vitest args]` | The policy signer's recovery cases (`test/integration/stack/*.recovery.test.ts`) on a stack attached or booted as the stack suite's, each case starting and stopping its own out-of-process signers. The `policy-recovery` suite of `bun run nightly` runs it; no pull request does. `nightly.yml` runs `bun run nightly` each night on `main`, and on another ref only when a manual dispatch names it. |
+| `bun run test:integration:recovery [vitest args]` | The policy signer's recovery cases (`test/integration/stack/*.recovery.test.ts`) on a stack attached or booted as the stack suite's, each case starting and stopping its own out-of-process signers. The `policy-recovery` suite of `bun run nightly` runs it; no required check does. `nightly.yml` runs `bun run nightly` each night on `main`, on another ref when a manual dispatch names it, and that suite on a pull request into `oxide` whose changes reach its filter there, as a check no merge requires. |
 | `bun run stack:durations <run-id>` | Re-records `test/integration/stack/shard-durations.json` from a green CI run's `bridge-stack-report-*` artifacts (`gh` must be signed in; `<report.json>...` reads local vitest JSON reports instead). Run it after a stack file is added, renamed or much changed: a file the record lacks is priced at the record's average, and a name the suite no longer has fails `test:ci-gating`. |
 | `bun run demo:smoke` (root) | On the local stack `PP_STACK_MANIFEST` names: seeds a pool account, bridges 70, claims it with the account's deployment, ragequits it and settles to a fresh payee, printing each step's time. |
 | `bun run sandbox:up --artifacts <dir>` | Boot and deploy, write `<dir>/{manifest,handle}.json`, then hold until SIGTERM. |
@@ -113,14 +113,17 @@ A policy signer co-signs a settle from a `SettleRequestV2` (`@pp/tee-policy/poli
 `settleRequestFor` (`./settle-request`) builds from public data at an L1 header: the deployment's link,
 the proven checkpoint and its archive root, the transaction's effect proven into that archive with
 the ticket's message at its index, the one S1 under the token's validity tag in its private logs,
-S1's anchor block in the archive, and the registration message of the key S1's signature recovers,
+S1's anchor block in the archive, and the registration message of the key S1 publishes and verifies under,
 which the enclave registry records, in the L1→L2 tree of the archive's tip. Every witness the node
 gives is folded to its root with the policy's own verifiers before it is used; one that does not fold
 is `NODE_INCONSISTENT`. `settlePublicParts` builds the parts that need no S1. Each part that cannot be
 built is a `SettleRequestError` naming it; zero S1s under the tag are `S1_MISSING` and two complete
 ones are `S1_MANY`. `bun run record-fixtures` records the policy's
 fixtures from fixture accounts on the experimental generation's local stack only, the one `PP_STACK_MANIFEST` names
-or else one it boots.
+or else one it boots. `bun scripts/record-fixtures.ts --live`, the nightly `policy-recordings` suite, makes again only
+the cases whose shapes no other live suite sends (`scripts/live-cases.ts`): a pair and a three-label transfer, a
+one-part `exit_private` and its settle, and another token's S1 in the same transactions. It writes into a fresh folder
+under `~/.cache/pp/recordings/`, never into the committed fixtures, and then holds that folder to `fixtures:check`.
 
 ## Known limits
 

@@ -11,10 +11,10 @@ import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { type ExecutionPayload, TxStatus } from "@aztec-labs/stdlib/tx"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { waitForTx } from "@aztec-labs/aztec.js/node"
-import { validitySiloedTagV1 } from "@pp/bridge-spec/aztec/da"
 import type { ValidityV1 } from "@pp/bridge-spec/aztec/validity"
 import { type AspSnapshot, type Hex, type LabelPath, pathFor, provesAgainst, type RootRecord, readRootRecord } from "@pp/label-paths"
 import type { CreatedNote, ExitEntry, SpentNote, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
+import { oneS1 } from "@pp/tee-policy/s1"
 import { decodeTxEffectHint } from "@pp/tee-policy/tx-effect-hint"
 import type { Address } from "viem"
 import { inject } from "vitest"
@@ -22,12 +22,12 @@ import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../../../../src/a
 import { callPayload, sponsored } from "../../../../src/client/payload"
 import {
 	type AspRecordTrust,
+	aspTrustOf,
 	outputsOf,
 	parseSignedAspLists,
 	type SignedAspLists,
 	type SimulatedEffects,
 	screenedValidityRequest,
-	type ValidityLink,
 	verifiedAspRecord,
 	withS1,
 } from "../../../../src/client/validity-request"
@@ -44,8 +44,6 @@ type Kit = ReturnType<typeof exitKit>
 
 /** The bot signs on its first tick and every 300 s of chain time after; a post it signs lands about 150 s later. */
 const RECORD_TIMEOUT_MS = 240_000
-/** The part of the registry's 900 s window a request keeps for its transaction to land. */
-const MARGIN_SEC = 300n
 /** How much older a record may grow between the wait that picks it and the simulation's anchor. */
 const FRESH_SLACK_SEC = 60n
 
@@ -148,18 +146,6 @@ export const lacksLabel = (m: AttachedStack, dev: Device, trust: AspRecordTrust,
 		registry: (r, root) => r.root === root && !provesAgainst(r, retired),
 	})
 
-/** The trust a screened request is checked under: the ASP key and window the registry's preimage commits to. */
-export function aspTrustOf(link: ValidityLink, registry: Hex): AspRecordTrust {
-	const [, , , signer, window] = link.proof.aspRegistryPreimage.constructorArgs
-	if (!signer || !window) throw new Error("the registry's preimage holds no ASP key and window")
-	return {
-		signer: `0x${signer.toBigInt().toString(16).padStart(40, "0")}`,
-		windowSec: window.toBigInt(),
-		binding: { chainId: link.core.chainId, rollupVersion: link.core.rollupVersion, registry },
-		marginSec: MARGIN_SEC,
-	}
-}
-
 const pathArg = (p: LabelPath) => ({ index: p.index, depth: p.depth, siblings: [...p.siblings] })
 
 /** A screened transaction as simulated, before its S1. */
@@ -193,7 +179,7 @@ type ScreenedCall = {
  */
 async function screened(k: Kit, o: ScreenedCall): Promise<Screened> {
 	const { node, link } = await linkOn(k)
-	const trust = aspTrustOf(link, k.m.bridge.registry as Hex)
+	const trust = aspTrustOf(link)
 	const record = await signedAspRecord(k.m, holdsLabels(k.m, k.dev(), trust, o.labels))
 	const pathsIn = (s: AspSnapshot) => new Map(o.labels.map((l) => [l, pathFor(s, l) as LabelPath]))
 	const token = AztecAddress.fromStringUnsafe(k.m.bridge.token)
@@ -329,10 +315,10 @@ export async function otherToken(k: Kit, holder: Holder): Promise<AztecAddress> 
 	return sent.contract.address
 }
 
-/** Which of `tokens` publish a validity log in the transaction effect `hint` encodes: each token's siloed tag found. */
+/** Which of `tokens` publish one complete S1 in the transaction effect `hint` encodes, each read under its own tag. */
 export async function validityTokensIn(hint: Parameters<typeof decodeTxEffectHint>[0], tokens: readonly AztecAddress[]) {
-	const tags = new Set(decodeTxEffectHint(hint).privateLogs.map((l) => l.getEmittedFields()[0]?.toBigInt()))
-	const found = await Promise.all(tokens.map(async (t) => tags.has(await validitySiloedTagV1(t.toString() as Hex))))
+	const logs = decodeTxEffectHint(hint).privateLogs
+	const found = await Promise.all(tokens.map(async (t) => "s1" in (await oneS1(logs, t.toString() as Hex))))
 	return tokens.filter((_, i) => found[i])
 }
 

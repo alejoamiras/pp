@@ -97,7 +97,8 @@ describe("a command's exit on a refusal its callee wrapped", () => {
 		expect(seen.slice(before)).not.toContain("eth_sendRawTransaction")
 	}, 60_000)
 
-	it("exits 2 for node when the deploy's node answer left the approved rollup", () => {
+	// `main`'s mapping alone: that deploy refuses a node that moved is cli-deploy.test.ts's case.
+	it("exits 2 for node when the cause it wraps is a NodeMovedError", () => {
 		const r = underMain(`
 			const { NodeMovedError } = await import("@pp/bridge-core/generation-bindings")
 			throw new Error("deploy failed", { cause: new NodeMovedError("the node's registry 0x0d is not the approved 0xa1") })

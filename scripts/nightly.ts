@@ -438,6 +438,18 @@ export const SUITES: Suite[] = [
 		passed: vitestPassed,
 		expected: 5,
 	},
+	// packages/bridge-core owns the cases: the record cases whose shapes no other live suite sends (`LIVE_CASES`), made
+	// again on one stack its with-stack boots and stops, into a folder of their own that `fixtures:check` then reads. Not
+	// bounded here, and unlisted, as policy-recovery. Its filter is the cases' names, so a renamed case drops the count.
+	{
+		name: "policy-recordings",
+		tools: ["aztec", "foundry", "pool"],
+		prepare: [...L1_BUILD],
+		cwd: "packages/bridge-core",
+		command: ["bun", "scripts/record-fixtures.ts", "--live"],
+		passed: vitestPassed,
+		expected: 4,
+	},
 	// packages/testnet owns the part `pause`: the guardian's failure and recovery cases and `deploy`'s
 	// stale-build refusal, all at once, each on a bare local anvil with anvil's well-known keys. It lasts as
 	// long as its longest case, the CLI's 30-minute finality budget. Not bounded here: each case runs the CLI
@@ -503,11 +515,13 @@ export interface Job {
 export const JOBS: Job[] = [
 	{ name: "long-idle", minutes: 50, suites: ["local-stack-long-idle"] },
 	{ name: "pause-rehearsal", minutes: 45, suites: ["testnet-pause-rehearsal"] },
+	// Four cases in about 6 minutes on a fast host, and its stack's boot in about 2.
+	{ name: "policy-recordings", minutes: 25, suites: ["policy-recordings"] },
 	// 161 s on a 188-core host after a 30 s L1 build.
 	{ name: "tee-rehearsal", minutes: 20, suites: ["testnet-tee-rehearsal"] },
 	{ name: "stack-rehearsal", minutes: 45, suites: ["testnet-stack-rehearsal"] },
 	{ name: "policy-recovery", minutes: 30, suites: ["policy-recovery"] },
-	// 30 tests in about 21 minutes, its local network's boot included.
+	// About 21 minutes when it held 30 tests, its local network's boot included.
 	{ name: "labelled-token-net", minutes: 30, suites: ["labelled-token-net"] },
 	{ name: "real-wallet", minutes: 20, suites: ["real-wallet"] },
 	// Two hosted builds took about 3 minutes each; the image needs about 6 GB of the runner's disk.

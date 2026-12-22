@@ -526,6 +526,22 @@ jobs:
               - 'packages/tee-policy/fixtures/**'
               - 'scripts/shard-plan.ts'
               - *unit
+            policy-recordings:
+              - *base
+              - *stack
+              - *aztec
+              - *foundry
+              - *pool
+              - *libs
+              - 'packages/bridge-core/**'
+              - 'contracts/bridge/evm/scripts/install-libs.sh'
+              - 'packages/bridge-core/scripts/gen-remappings.ts'
+              - 'contracts/bridge/evm/**'
+              - 'packages/pool-client/test/support/**'
+              - 'packages/pp-env/src/**'
+              - 'packages/tee-policy/fixtures/**'
+              - 'scripts/shard-plan.ts'
+              - *unit
             testnet-pause-rehearsal:
               - *base
               - 'enclave/measurements.json'
