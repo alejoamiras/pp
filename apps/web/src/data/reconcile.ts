@@ -32,6 +32,8 @@ export interface PoolState {
 	consumed: BridgeRecordView[]
 	/** Records the chain shows nothing for while the reading shows their note neither unspent nor spent: read again. */
 	unknown: BridgeRecordView[]
+	/** Records in flight whose note has no row in the reading (spent, exited or missing from it): shown on their own. */
+	inFlightNoRow: BridgeRecordView[]
 	/**
 	 * Notes gone through on this page whose fate this reading shows, by commitment, each with the hash it
 	 * judged: the page lets one go only while it still holds that hash.
@@ -238,7 +240,7 @@ export function reconcile(
 	submitting: ReadonlySet<bigint> = new Set(),
 	judged: ReadonlyMap<bigint, Hash | undefined> = new Map(),
 	latest: ReadonlyMap<bigint, Hash | undefined> = judged,
-): Pick<PoolState, "bridges" | "inFlight" | "uncertain" | "sending" | "consumed" | "unknown" | "released"> {
+): Pick<PoolState, "bridges" | "inFlight" | "uncertain" | "sending" | "consumed" | "unknown" | "inFlightNoRow" | "released"> {
 	const { records, released, bridgeOf } = readMined(journal, all, notes, txs, judged, latest)
 	// Any other bridge `recover` answers for such a note is another transaction's, which only a lagging node or a
 	// reorganisation leaves there. A still-held note has no recovered bridge of its own hash (`namesFate` would
@@ -247,25 +249,64 @@ export function reconcile(
 		const only = bridgeOf.get(x.nullifier)
 		return only === undefined || (only !== null && sameTx(x.l1TxHash, only))
 	})
-	const bridges: BridgeRecordView[] = []
-	const open = { "in-flight": new Map<bigint, BridgeRecordView>(), uncertain: new Map<bigint, BridgeRecordView>() }
-	const sending = new Map<bigint, BridgeRecordView>()
-	const consumed: BridgeRecordView[] = []
-	const unknown: BridgeRecordView[] = []
+	const sorted = sortOpen(records, recovered, notes, txs, submitting)
+	const known = new Set(records.map((r) => r.id))
+	sorted.bridges.push(...recovered.filter((x) => !known.has(x.id)))
+	return { ...sorted, released }
+}
+
+interface Sorted {
+	bridges: BridgeRecordView[]
+	inFlight: Map<bigint, BridgeRecordView>
+	uncertain: Map<bigint, BridgeRecordView>
+	sending: Map<bigint, BridgeRecordView>
+	consumed: BridgeRecordView[]
+	unknown: BridgeRecordView[]
+	inFlightNoRow: BridgeRecordView[]
+}
+
+/** Each open or held record by what `classify` makes of it, under its note's commitment where it has one. */
+function sortOpen(
+	records: readonly BridgeRecordView[],
+	recovered: readonly BridgeRecordView[],
+	notes: ReadonlyMap<bigint, PoolNoteView>,
+	txs: ReadonlyMap<Hash, L1TxState>,
+	submitting: ReadonlySet<bigint>,
+): Sorted {
+	const out: Sorted = {
+		bridges: [],
+		inFlight: new Map(),
+		uncertain: new Map(),
+		sending: new Map(),
+		consumed: [],
+		unknown: [],
+		inFlightNoRow: [],
+	}
 	for (const r of records.filter((x) => isOpen(x) || isUnread(x))) {
 		const seen = recovered.find((x) => x.id === r.id)
 		const note = notes.get(r.nullifier)
 		const kind = classify(verified(r, seen), txOf(r, txs), readingOf(note))
-		if (kind === "bridge") bridges.push(seen ?? r)
-		else if (kind === "consumed") consumed.push(r)
-		else if (kind === "note-unread") unknown.push(r)
-		// Only our own mined hash gets here without its note, and nothing keys it until its event shows.
-		else if (note === undefined) continue
-		else (kind === "uncertain" && submitting.has(note.commitment) ? sending : open[kind]).set(note.commitment, r)
+		if (kind === "bridge") out.bridges.push(seen ?? r)
+		else if (kind === "consumed") out.consumed.push(r)
+		else if (kind === "note-unread") out.unknown.push(r)
+		else keyed(out, r, kind, note, submitting)
 	}
-	const known = new Set(records.map((r) => r.id))
-	bridges.push(...recovered.filter((x) => !known.has(x.id)))
-	return { bridges, inFlight: open["in-flight"], uncertain: open.uncertain, sending, consumed, unknown, released }
+	return out
+}
+
+/** A record in flight or unconfirmed, by its note's commitment; one in flight whose note has no row is also listed alone. */
+function keyed(
+	out: Sorted,
+	r: BridgeRecordView,
+	kind: "in-flight" | "uncertain",
+	note: PoolNoteView | undefined,
+	submitting: ReadonlySet<bigint>,
+) {
+	// Our own transaction is out whatever the reading, and a note with no row cannot show it.
+	if (kind === "in-flight" && (note === undefined || readingOf(note) === "spent")) out.inFlightNoRow.push(r)
+	if (note === undefined) return
+	const sendingNow = kind === "uncertain" && submitting.has(note.commitment)
+	;(sendingNow ? out.sending : kind === "in-flight" ? out.inFlight : out.uncertain).set(note.commitment, r)
 }
 
 /**
@@ -297,7 +338,7 @@ export interface Prior {
 export type Found =
 	| { kind: "bridge"; record: BridgeRecordView }
 	| { kind: "closed"; record: BridgeRecordView; reading: NoteReading }
-	| { kind: Exclude<PriorKind, "bridge"> }
+	| { kind: Exclude<PriorKind, "bridge">; record?: BridgeRecordView }
 
 async function journalOf(session: Session, commitment: bigint, journal?: readonly BridgeRecordView[]) {
 	const [nullifier, records, notes] = await Promise.all([session.nullifierOf(commitment), journal ?? session.records(), session.notes()])
@@ -377,6 +418,7 @@ export async function readPool(
 		sending: new Map(),
 		consumed: [],
 		unknown: [],
+		inFlightNoRow: [],
 		released: new Map(),
 		noteOf: new Map(),
 		nullifiers: new Map(),

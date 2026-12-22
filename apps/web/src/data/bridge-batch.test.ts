@@ -487,6 +487,7 @@ describe("a bridge of several notes", () => {
 		],
 		["its own hash pending, the note spent", `0x${"cd".repeat(32)}`, "pending", "spent", ["unconfirmed", "IN_FLIGHT"], true],
 		["its own hash pending, the note exiting", `0x${"cd".repeat(32)}`, "pending", "exiting", ["unconfirmed", "IN_FLIGHT"], true],
+		["its own hash pending, the note missing", `0x${"cd".repeat(32)}`, "pending", "missing", ["unconfirmed", "IN_FLIGHT"], true],
 	] as const)(
 		"a batch run whose pick has %s settles that pick as known, before any proof",
 		async (_name, l1TxHash, tx, status, placed, held) => {

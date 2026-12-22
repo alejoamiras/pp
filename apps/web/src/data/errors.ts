@@ -272,7 +272,7 @@ const MESSAGES: Record<UiCode, string> = {
 	REVERTED: "The Ethereum transaction reverted; your note is unspent. Prove again to retry.",
 	CONSUMED_ELSEWHERE: "This note was spent by another bridge or outside the bridge.",
 	NOTE_UNREAD:
-		"The pool does not show this note as unspent or as spent. Another exit of it may be under way, or the last reading missed it. Check again reads the pool again; it sends nothing.",
+		"The pool does not show this note as unspent or as spent. An exit of it may be under way, or the last reading missed it. Check again reads the pool again; it sends nothing.",
 	NOTE_NOT_FOUND: "This note is not in your pool account.",
 	OPENING_MISMATCH: "The note does not match the bridge record, so nothing was claimed.",
 	NOT_CLAIMABLE: "This bridge cannot be claimed.",
@@ -568,6 +568,9 @@ export const REQUEST_CODE_MESSAGES: Record<RequestCodeRefusal, string> = {
 }
 
 /** The worst case of sending again after `UNCERTAIN`, said before the button. */
+/** A revert's stop once no pick reads open as reverted: the note's reading since, on its own line, says where it is. */
+export const REVERTED_READ_SINCE = "The Ethereum transaction reverted. The note's own line says where it stands now."
+
 export const UNCERTAIN_WORST_CASE = "A note can be spent only once, so if both transactions go out, one fails and costs gas only."
 
 /** Which root an internal re-proof follows, in the page's words. */

@@ -370,6 +370,13 @@ function NotesNotKnown({ records, onCheck }: { records: readonly BridgeRecordVie
 	))
 }
 
+/** Leaving a claimed bridge closes it, so one still open here was claimed while the user was elsewhere. */
+const claimedAway = (bridge: ReturnType<typeof useApp>["bridge"]) => bridge.subject !== null && bridgeFinished(bridge.machine)
+
+/** Whether the panel has anything to show beside the note rows: no record of ours may show nowhere. */
+const showsBridges = (pool: PoolState, claimed: boolean) =>
+	claimed || [pool.bridges, pool.consumed, pool.unknown, pool.inFlightNoRow].some((l) => l.length > 0)
+
 function BridgesInProgress({ pool, onCheck }: { pool: PoolState; onCheck(): void }) {
 	const { bridge, go } = useApp()
 	const open = openRecords(pool)
@@ -377,9 +384,11 @@ function BridgesInProgress({ pool, onCheck }: { pool: PoolState; onCheck(): void
 	const groups = groupBridges([...pool.bridges, ...[...open.values()].map((o) => o.record)]).filter(
 		(g) => g.records.length > 1 || !open.has(g.records[0]?.id ?? ""),
 	)
-	// Leaving a claimed bridge closes it, so one still open here was claimed while the user was elsewhere.
-	const claimed = bridge.subject !== null && bridgeFinished(bridge.machine)
-	if (groups.length === 0 && pool.consumed.length === 0 && pool.unknown.length === 0 && !claimed) return null
+	const grouped = new Set(groups.flatMap((g) => g.records.map((r) => r.id)))
+	// Its note has no row to show it on, so it shows here unless its transaction's group already does.
+	const alone = pool.inFlightNoRow.filter((r) => !grouped.has(r.id))
+	const claimed = claimedAway(bridge)
+	if (groups.length === 0 && alone.length === 0 && !showsBridges({ ...pool, inFlightNoRow: [] }, claimed)) return null
 	const row = (r: BridgeRecordView) => {
 		const o = open.get(r.id)
 		return o ? <OpenRecordRow key={r.id} record={r} state={o.state} /> : <BridgeRecordRow key={r.id} record={r} pool={pool} />
@@ -414,6 +423,9 @@ function BridgesInProgress({ pool, onCheck }: { pool: PoolState; onCheck(): void
 				<Callout key={r.id} tone="bad" title="A bridge did not land">
 					{messageOf("CONSUMED_ELSEWHERE")}
 				</Callout>
+			))}
+			{alone.map((r) => (
+				<InFlightNote key={r.id} record={r} />
 			))}
 			<NotesNotKnown records={pool.unknown} onCheck={onCheck} />
 		</div>
@@ -471,7 +483,7 @@ function PoolNotes({ session, onDeposit }: { session: Session; onDeposit(): void
 			</Callout>
 		)
 	const view = poolNotesView(pool.data.notes)
-	if (view.rows.length === 0 && view.emptyCount === 0 && pool.data.bridges.length === 0)
+	if (view.rows.length === 0 && view.emptyCount === 0 && !showsBridges(pool.data, claimedAway(bridge)))
 		return <NoNotes session={session} none={pool.data.notes.length === 0} onDeposit={onDeposit} />
 	return (
 		<div className="grid gap-3">

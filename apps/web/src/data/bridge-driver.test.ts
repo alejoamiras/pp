@@ -1259,8 +1259,10 @@ describe("the bridge driver", () => {
 		await h.check()
 		expect([h.machine().failure?.code, h.machine().failure?.offer]).toEqual(["NOTE_UNREAD", "check"])
 		h.session.notes = async () => [NOTE]
+		h.supersede()
 		await h.submit()
 		expect(h.session.prove).toHaveBeenCalled()
+		expect([h.machine().failure, h.sent.length]).toEqual([null, 1])
 	})
 
 	test("a Check again answer that lands after a Submit started is dropped whole: no screen change, nothing remembered", async () => {
