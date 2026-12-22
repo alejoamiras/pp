@@ -942,7 +942,8 @@ describe("the keyed commands check the binary they run and the key file they ref
 			[pending.code, /refused: gas: the guardian has 1 unmined transactions from nonce 0 at block 16/.test(pending.out)],
 			pending.out,
 		).toEqual([2, true])
-		expect(seen.filter((m) => m === "eth_getTransactionCount")).toHaveLength(3)
+		// At the checked block, at the finalized one, and pending on each endpoint.
+		expect(seen.filter((m) => m === "eth_getTransactionCount")).toHaveLength(4)
 		expect(seen.filter((m) => m.startsWith("eth_send"))).toEqual([])
 	}, 60_000)
 
