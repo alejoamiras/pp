@@ -34,8 +34,12 @@ const RECOGNISERS: Record<string, string> = {
 	// The runtimes, as lengths, hashes and immutable offsets, that reader checks each contract's code against.
 	"packages/bridge-core/src/client/expected-code.json": "the pin reader's code table",
 }
-/** Words a file that deploys or sends would carry. */
-const SENDS = /\b(deployContract|deployEvm|writeContract|sendTransaction|sendRawTransaction|bytecode|creationCode|initCode)\b/
+/**
+ * Words a file that deploys, signs or sends would carry, a JSON-RPC method's included: `\b` finds no boundary after the
+ * `_` of `eth_sendTransaction`, so `_` opens a word too.
+ */
+const SENDS =
+	/(?:\b|_)(deployContract|deployEvm|writeContract|sendTransaction|sendRawTransaction|signTransaction|createWalletClient|privateKeyToAccount|bytecode|creationCode|initCode)\b/
 const MOCKS = ["MockNitroValidator", "MockCertManager"]
 
 /** The dev key as `@pp/tee-signer` declares it, or undefined when the declaration no longer matches. */
@@ -127,8 +131,16 @@ test("leaks lets the pin reader and its code table name a mock, and only while t
 		"packages/testnet/src/cli.ts": `import "../../bridge-core/src/client/tee-pin"\nexport const m = "MockCertManager"`,
 	}
 	expect(leaks(fakeRepo(third), "packages/testnet/")).toEqual(["packages/testnet/src/cli.ts names MockCertManager"])
-	const sends = { ...base, [pin]: `${base[pin]}\nexport const go = (w: { writeContract(): void }) => w.writeContract()` }
-	expect(leaks(fakeRepo(sends), "packages/testnet/").sort()).toEqual([`${pin} names MockCertManager`, `${pin} names MockNitroValidator`])
+	const named = [`${pin} names MockCertManager`, `${pin} names MockNitroValidator`]
+	for (const send of [
+		"export const go = (w: { writeContract(): void }) => w.writeContract()",
+		`export const raw = { method: "eth_sendRawTransaction" }`,
+		`export const tx = { method: "eth_sendTransaction" }`,
+		`import { createWalletClient } from "viem"`,
+		`import { privateKeyToAccount } from "viem/accounts"`,
+		"export const sign = (a: { signTransaction(): void }) => a.signTransaction()",
+	])
+		expect(leaks(fakeRepo({ ...base, [pin]: `${base[pin]}\n${send}` }), "packages/testnet/").sort(), send).toEqual(named)
 	const local = { ...base, [pin]: `import "../../scripts/deploy/local-tee"\n${base[pin]}` }
 	expect(leaks(fakeRepo(local), "packages/testnet/")).toEqual([`${LOCAL_TEE} is in reach of packages/testnet/`])
 })
