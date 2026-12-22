@@ -48,6 +48,7 @@ export const MARKERS: readonly Marker[] = [
 	{ what: "the private send's sealing", needle: SCREENED_S1_SENTINEL, in: SEALING },
 	{ what: "the discovery pin's policy", needle: DISCOVERY_PIN_SENTINEL, in: SEALING },
 	{ what: "the test recipient's mark", needle: TEST_RECIPIENT_MARK, in: [] },
+	{ what: "a beacon, which the test fence can neither block nor record", needle: "sendBeacon", in: [] },
 ]
 
 /** The files of `files` whose text holds `needle`, case ignored. */

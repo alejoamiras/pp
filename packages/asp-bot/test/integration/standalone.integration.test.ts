@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { readdirSync, readFileSync } from "node:fs"
 import { createInterface, type Interface } from "node:readline"
@@ -7,7 +7,7 @@ import { TxHash } from "@aztec-labs/aztec.js/tx"
 import { parseSignedAspLists, verifiedAspRecord } from "@pp/bridge-core/asp-record"
 import { connectL2, LOCAL_ASP, LOCAL_ASP_KEY } from "@pp/bridge-core/sandbox"
 import { type Hex, parseAspSnapshot, pathFor, readRootRecord } from "@pp/label-paths"
-import { claimPort, registryPath, releaseRows } from "@pp/run-isolation/ports"
+import { portOwner, registryPath, releaseRows } from "@pp/run-isolation/ports"
 import { beforeAll, describe, expect, it, onTestFinished } from "vitest"
 import { actorAddressOf, botSecret } from "../../src/accounts"
 import type { StandaloneBotConfig } from "../../src/standalone"
@@ -17,6 +17,7 @@ import { approve, deployRegistry, recordRpc } from "./support"
 const MANIFEST = process.env.PP_STACK_MANIFEST
 const RUN = process.env.PP_BOT_INTEGRATION === "1" && MANIFEST !== undefined
 const DRIVER = fileURLToPath(new URL("./standalone-driver.ts", import.meta.url))
+const HOLDER = fileURLToPath(new URL("./port-holder.ts", import.meta.url))
 const READY_TIMEOUT_MS = 840_000
 const STOPPED_LINE_MS = 10_000
 
@@ -29,13 +30,27 @@ type Manifest = {
 }
 type Ready = { url: string; post: { sequence: string; txHash: Hex; l2Block: number } }
 
-/** A port free in the host registry and on loopback now, released for the bot to claim itself. */
-async function freePort(): Promise<number> {
-	const probe = `standalone-probe-${process.pid}`
-	const port = await claimPort(probe, "probe")
-	await releaseRows(probe)
+/**
+ * A port the registry lists for the bot's service from now on, under a holder that has exited: no other run picks it
+ * before the bot's own claim (`reapDeadHolder`) takes the row over. The row goes with the case if the bot never took it.
+ * Another bot asking for this exact port could take the row over as well; this case's bot would then fail to claim it.
+ */
+function reservedPort(): number {
+	const holder = `standalone-probe-${process.pid}-${randomBytes(3).toString("hex")}`
+	// Before the spawn, so a holder stopped after its claim leaves no row. A release with no row of the holder's left, as
+	// once the bot took it over, is true too: false is only a registry that stayed locked.
+	onTestFinished(async () => {
+		if (!(await releaseRows(holder))) throw new Error(`the port registry stayed locked; ${holder} may still hold a row`)
+	})
+	const run = spawnSync(process.execPath, [HOLDER, holder], { encoding: "utf8" })
+	if (run.status !== 0) throw new Error(`the port holder exited ${run.status}:\n${run.stderr}`)
+	const port = Number(run.stdout)
+	expect(portOwner(port), "the port stays listed until the bot takes it").toBe(holder)
 	return port
 }
+
+/** Stops a wallet `connectL2` opened, whose PXE would otherwise run until the test process exits. */
+const stopWallet = (l2: Awaited<ReturnType<typeof connectL2>>) => (l2.wallet as unknown as { stop(): Promise<void> }).stop()
 
 /** The child's first `ready` line, or a rejection carrying its stderr when it exits or times out first. */
 function readyOf(child: ReturnType<typeof spawn>, lines: Interface, stderr: string[]): Promise<Ready> {
@@ -90,7 +105,7 @@ function exitOf(config: StandaloneBotConfig, secrets: { poster: Hex; intake?: He
 
 const storesOf = (pid: number) => readdirSync("/dev/shm").filter((n) => n.startsWith("pp-aspbot-") && n.includes(`-${pid}-`))
 
-/** Runs the driver until the test ends; `exited` settles with its exit code, and `signed` counts its `signed` lines. */
+/** Runs the driver until the test ends; `exited` settles with its exit code, and `report` reads its `stopped` line. */
 function startDriver(config: StandaloneBotConfig, secrets: { poster: Hex; aspSigner?: Hex }) {
 	const stderr: string[] = []
 	const child = spawn(process.execPath, [DRIVER], {
@@ -100,22 +115,31 @@ function startDriver(config: StandaloneBotConfig, secrets: { poster: Hex; aspSig
 	child.stderr?.on("data", (b: Buffer) => stderr.push(b.toString()))
 	const lines = createInterface({ input: child.stdout as NodeJS.ReadableStream })
 	let signed = 0
+	let last: { drained?: unknown; signals?: unknown } = {}
 	let markStopped = () => {}
 	const stopped = new Promise<void>((ok) => (markStopped = ok))
 	lines.on("line", (text) => {
-		const { event } = JSON.parse(text) as { event: string }
-		if (event === "signed") signed++
-		if (event === "stopped") markStopped()
+		const line = JSON.parse(text) as { event: string; drained?: unknown; signals?: unknown }
+		if (line.event === "signed") signed++
+		if (line.event === "stopped") {
+			last = line
+			markStopped()
+		}
 	})
 	const exited = new Promise<number | null>((ok) => child.once("exit", (code) => ok(code)))
+	// One SIGTERM however often it is asked for: the case's `finally` and the hook below can both stop the bot.
+	let stopping: Promise<number | null> | undefined
 	const stop = () => {
-		if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM")
-		return exited
+		stopping ??= (async () => {
+			if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM")
+			return exited
+		})()
+		return stopping
 	}
 	// A timed-out or failed case can reach its hooks before its own `finally`; the bot must not outlive it.
 	onTestFinished(async () => void (await stop()))
-	// The driver writes `stopped` after every `signed` line and before it exits 0, so read the count only after an exit 0.
-	const signedCount = async () => {
+	// The driver writes `stopped` after every `signed` line and before it exits 0, so read the report only after an exit 0.
+	const report = async () => {
 		let timer: ReturnType<typeof setTimeout> | undefined
 		const late = new Promise<never>((_, fail) => {
 			timer = setTimeout(() => fail(new Error(`no stopped line ${STOPPED_LINE_MS} ms after exit`)), STOPPED_LINE_MS)
@@ -125,9 +149,9 @@ function startDriver(config: StandaloneBotConfig, secrets: { poster: Hex; aspSig
 		} finally {
 			clearTimeout(timer)
 		}
-		return signed
+		return { signed, drained: last.drained, signals: last.signals }
 	}
-	return { child, lines, stderr, exited, stop, signed: signedCount }
+	return { child, lines, stderr, exited, stop, report }
 }
 
 /** At `ready`: the bot holds its port row, and its own post is the registry's record, checkpointed and served with `label` listed. */
@@ -154,11 +178,13 @@ async function expectOwnPostServed(
 	return record
 }
 
-/** After SIGTERM: exit 0, no port row for `runId` and no store of `pid`'s. */
-async function expectStoppedClean(pid: number, exited: Promise<number | null>, runId: string) {
-	expect(await exited).toBe(0)
+/** After SIGTERM: exit 0, no port row for `runId`, no store of the driver's, and a teardown whose drain settled. */
+async function expectStoppedClean(d: ReturnType<typeof startDriver>, runId: string) {
+	expect(await d.exited).toBe(0)
 	expect(readFileSync(registryPath(), "utf8")).not.toContain(runId)
-	expect(storesOf(pid)).toEqual([])
+	expect(storesOf(d.child.pid as number)).toEqual([])
+	const { drained, signals } = await d.report()
+	expect({ drained, signals }, "the teardown's drain settled, after one SIGTERM").toEqual({ drained: true, signals: 1 })
 }
 
 describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
@@ -169,15 +195,17 @@ describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 		const label = 0x5eed11n
 		await approve(m.pool.aspApiUrl, label)
 		const l2 = await connectL2(m.aztecNode)
+		onTestFinished(() => stopWallet(l2))
 		const registry = await deployRegistry(l2, stackRunId)
 		const l1 = await recordRpc(`${stackRunId}-l1`, m.l1Rpc)
 		onTestFinished(() => l1.close())
 		const { rollupVersion } = await l2.node.getNodeInfo()
-		const base = configOf({ ...m, l1Rpc: l1.url }, registry, runId, await freePort())
+		const base = configOf({ ...m, l1Rpc: l1.url }, registry, runId, reservedPort())
 		const asp = { aspSigner: LOCAL_ASP.aspSigner, aspWindowSec: LOCAL_ASP.aspWindowSec, rollupVersion }
 		const config = { ...base, deployment: { ...base.deployment, ...asp } }
 		const secrets = { poster: botSecret("poster", stackRunId), aspSigner: LOCAL_ASP_KEY }
-		const { child, lines, stderr, exited, stop, signed } = startDriver(config, secrets)
+		const driver = startDriver(config, secrets)
+		const { child, lines, stderr, stop } = driver
 		try {
 			const ready = await readyOf(child, lines, stderr)
 			const record = await expectOwnPostServed(m, l2, registry, config, ready, label)
@@ -200,8 +228,8 @@ describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 		} finally {
 			void stop()
 		}
-		await expectStoppedClean(child.pid as number, exited, runId)
-		expect(await signed()).toBeGreaterThan(0)
+		await expectStoppedClean(driver, runId)
+		expect((await driver.report()).signed).toBeGreaterThan(0)
 		// Block selection starts at `latest`, never at a finality tag.
 		const tags = l1.calls
 			.filter((c) => c.method === "eth_getBlockByNumber")
@@ -218,9 +246,11 @@ describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 		const label = 0x5eed12n
 		await approve(m.pool.aspApiUrl, label)
 		const l2 = await connectL2(m.aztecNode)
+		onTestFinished(() => stopWallet(l2))
 		const registry = await deployRegistry(l2, stackRunId)
-		const config = configOf(m, registry, runId, await freePort())
-		const { child, lines, stderr, exited, stop, signed } = startDriver(config, { poster: botSecret("poster", stackRunId) })
+		const config = configOf(m, registry, runId, reservedPort())
+		const driver = startDriver(config, { poster: botSecret("poster", stackRunId) })
+		const { child, lines, stderr, stop } = driver
 		try {
 			const ready = await readyOf(child, lines, stderr)
 			await expectOwnPostServed(m, l2, registry, config, ready, label)
@@ -231,8 +261,8 @@ describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 		} finally {
 			void stop()
 		}
-		await expectStoppedClean(child.pid as number, exited, runId)
-		expect(await signed()).toBe(0)
+		await expectStoppedClean(driver, runId)
+		expect((await driver.report()).signed).toBe(0)
 	})
 })
 
@@ -244,12 +274,17 @@ describe.skipIf(!RUN)("the standalone bot's start-up refusals against the local 
 
 	beforeAll(async () => {
 		m = JSON.parse(readFileSync(MANIFEST as string, "utf8")) as Manifest
-		registry = await deployRegistry(await connectL2(m.aztecNode), stackRunId)
+		const l2 = await connectL2(m.aztecNode)
+		try {
+			registry = await deployRegistry(l2, stackRunId)
+		} finally {
+			await stopWallet(l2)
+		}
 	})
 
 	it("exits on a registry whose poster is not the poster secret's account", async () => {
 		const poster = botSecret("poster", other)
-		const { code, stderr } = await exitOf(configOf(m, registry, `${stackRunId}-poster`, await freePort()), { poster })
+		const { code, stderr } = await exitOf(configOf(m, registry, `${stackRunId}-poster`, reservedPort()), { poster })
 		expect(stderr).toContain(`the registry's poster is not 0x${BigInt(await actorAddressOf(poster)).toString(16)}`)
 		expect(code).toBe(1)
 	})
@@ -258,7 +293,7 @@ describe.skipIf(!RUN)("the standalone bot's start-up refusals against the local 
 		const token = m.bridge?.token
 		if (!token) throw new Error("the stack's manifest names no labelled token")
 		const intake = botSecret("intake", other)
-		const config = configOf(m, registry, `${stackRunId}-intake`, await freePort(), [token])
+		const config = configOf(m, registry, `${stackRunId}-intake`, reservedPort(), [token])
 		const { code, stderr } = await exitOf(config, { poster: botSecret("poster", stackRunId), intake })
 		expect(stderr).toContain(`the registry's birth intake is not ${await actorAddressOf(intake)}`)
 		expect(code).toBe(1)

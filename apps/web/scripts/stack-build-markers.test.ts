@@ -47,9 +47,15 @@ describe("check-stack-build's markers", () => {
 		])
 	})
 
-	// Fails if a build could carry the demo sender's key, the anvil mnemonic or the test recipient's mark unreported.
-	test("every build that carries the demo sender's key, the anvil mnemonic or the test recipient's mark fails", () => {
-		for (const [i, needle] of [anvilKey(DEMO_SENDER_INDEX).slice(2), ANVIL_MNEMONIC, TEST_RECIPIENT_MARK].entries())
+	// Fails if a build could carry the demo sender's key, the anvil mnemonic, the test recipient's mark or a beacon
+	// unreported.
+	test("every build that carries the demo sender's key, the anvil mnemonic, the test recipient's mark or a beacon fails", () => {
+		for (const [i, needle] of [
+			anvilKey(DEMO_SENDER_INDEX).slice(2),
+			ANVIL_MNEMONIC,
+			TEST_RECIPIENT_MARK,
+			"navigator.sendBeacon(url)",
+		].entries())
 			for (const kind of KINDS) expect(markerFindings(kind, [meeting(kind), holdingOnly(needle)]), `${kind} ${i}`).toHaveLength(1)
 	})
 })
