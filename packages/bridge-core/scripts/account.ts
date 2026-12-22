@@ -2,18 +2,20 @@
  * Aztec devices and accounts on whichever network a manifest names: nothing here funds, seeds or
  * assumes a local chain. A device is an embedded wallet that knows the SponsoredFPC, the hub and its
  * token; an account is a constructor-based Schnorr account under the Nulo wallet's key derivation,
- * registered in one device.
+ * registered in one device, and a keyed account one whose secret key is given.
  */
 import type { CompleteAddress } from "@aztec-labs/aztec.js/addresses"
 import { NO_FROM } from "@aztec-labs/aztec.js/account"
+import type { Fr } from "@aztec-labs/aztec.js/fields"
 import { ProtocolContractAddress } from "@aztec-labs/protocol-contracts"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import { type ExecutionPayload, type Tx, TxExecutionResult, type TxHash, type TxReceipt, TxStatus } from "@aztec-labs/stdlib/tx"
+import { deriveSigningKeyFromSeed } from "@nulo-sh/wallet-crypto"
 import type { Hex } from "viem"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../src/artifacts"
 import type { KeyValueStore } from "../src/client/journal"
-import { actorAccount } from "./sandbox/l2"
+import { actorAccount, schnorrAccount } from "./sandbox/l2"
 import { createL2Wallet, createNode } from "./script-bootstrap"
 import { accountDeployed, deployAccountIfAbsent, sponsoredFpcFee } from "./script-l2"
 
@@ -77,10 +79,12 @@ export type ProvenTx = {
 	anchor: { number: number; hash: Hex; timestamp: bigint }
 }
 
-export type Account = {
+/** An account registered in a device, and what it sends. */
+export type Holder = {
 	address: AztecAddress
-	secret: Hex
 	completeAddress: CompleteAddress
+	/** The PXE secret key, from which the account's nullifier and viewing keys derive. */
+	secretKey: Fr
 	deploy(): Promise<void>
 	/** Whether the account is deployed at the node's latest block. */
 	deployed(): Promise<boolean>
@@ -91,6 +95,9 @@ export type Account = {
 	/** `payload` from the deployed account, proven and not sent; paid as `payload` says. */
 	prove(payload: ExecutionPayload): Promise<ProvenTx>
 }
+
+/** A holder under the Nulo wallet's key derivation: `secret` re-creates it on another device. */
+export type Account = Holder & { secret: Hex }
 
 type DeployManager = { getDeployMethod(): Promise<{ send(o: unknown): Promise<unknown> }> }
 
@@ -111,12 +118,24 @@ function selfPaid(payload: ExecutionPayload) {
 
 /** The account `secret` derives at the sandbox salt, registered in `d`'s wallet and not deployed. */
 export async function account(d: Device, secret: Hex): Promise<Account> {
-	const { address, completeAddress, manager } = await actorAccount(d.wallet, secret)
+	return { ...holderOf(d, await actorAccount(d.wallet, secret)), secret }
+}
+
+/**
+ * The account whose PXE secret key is `secretKey` at the sandbox salt, its signing key derived from it as the Nulo
+ * wallet derives one from a seed; registered in `d`'s wallet and not deployed. No seed re-creates it.
+ */
+export async function keyedAccount(d: Device, secretKey: Fr): Promise<Holder> {
+	return holderOf(d, await schnorrAccount(d.wallet, { secretKey, signingKey: deriveSigningKeyFromSeed(secretKey) }))
+}
+
+function holderOf(d: Device, made: Awaited<ReturnType<typeof schnorrAccount>>): Holder {
+	const { address, completeAddress, manager, secretKey } = made
 	const deployMethod = () => (manager as unknown as DeployManager).getDeployMethod()
 	return {
 		address,
-		secret,
 		completeAddress,
+		secretKey,
 		async deploy() {
 			const { fee } = await sponsoredFpcFee(d.wallet)
 			await deployAccountIfAbsent({ node: d.node as never, manager: manager as never, from: address, fee, log: () => {} })

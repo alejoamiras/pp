@@ -62,7 +62,7 @@ import {
 	landed,
 	provenWithS1,
 	recordPath,
-	screenedPairExit,
+	screenedExit,
 	screenedTransfer,
 	signedAspRecord,
 	simulatedTransfer,
@@ -295,7 +295,7 @@ describe("the policy signer, out of process", () => {
 					{ label: a.label, amount: 25n },
 					{ label: b.label, amount: 10n },
 				] as const
-				const t = await screenedPairExit(k, { holder: a.holder, notes: [...a.notes, ...b.notes], payee, parts })
+				const t = await screenedExit(k, { holder: a.holder, notes: [...a.notes, ...b.notes], payee, parts })
 				const { request, proven } = await provenWithS1(k, signer, t)
 				expect(proven.tx.data.expirationTimestamp).toBe(request.anchor.globalVariables.timestamp + SPEND_WINDOW)
 				const receipt = await landed(k, proven)
@@ -342,7 +342,7 @@ describe("the policy signer, out of process", () => {
 		},
 	)
 	it.skipIf(!k.m.bridge.signer)(
-		"TR6 an unshield lands, and its public exit is refused by the client, the policy signer and the portal; the unshield's change, which no S1 covers, is refused by the client and the policy signer",
+		"TR6 an unshield lands, and its public exit is refused by the client and the policy signer, while the registry holds no dev key to co-sign it; the unshield's change, which no S1 covers, is refused by the client and the policy signer",
 		async () => {
 			await k.timed("TR6", async () => {
 				const { client, holder, label } = await claimedWithS1(k, signer, 100n, [40n])

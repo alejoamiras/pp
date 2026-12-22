@@ -309,9 +309,11 @@ describe("startBot, edges", SPAWNING, () => {
 			releasePorts: releaseNone,
 		})
 		await expect(bot.postNow(200)).rejects.toThrow("timeout")
-		const pending = expect(bot.postNow(60_000)).rejects.toThrow("asp-bot stopped")
+		const posting = bot.postNow(60_000)
+		// Handled from the start: it rejects at the stop, before the assertion below awaits it.
+		posting.catch(() => {})
 		await bot.stop()
-		await pending
+		await expect(posting).rejects.toThrow("asp-bot stopped")
 	})
 
 	it("stops a child that dies while a post-now line is still buffered for its stdin, raising nothing", async () => {
@@ -326,14 +328,16 @@ describe("startBot, edges", SPAWNING, () => {
 		const record = (e: unknown) => uncaught.push(e)
 		process.on("uncaughtException", record)
 		try {
-			const pending = expect(bot.postNow(60_000)).rejects.toThrow("asp-bot stopped")
+			const posting = bot.postNow(60_000)
+			// Handled from the start: it rejects at the stop, before the assertion below awaits it.
+			posting.catch(() => {})
 			const stopped = bot.stop()
 			// stop() has ended stdin and sent SIGTERM; this thread waits for the child to die before the line's flush.
 			const hold = new Int32Array(new SharedArrayBuffer(4))
 			const deadline = Date.now() + 5_000
 			while (groupAlive(bot.pgid) && Date.now() < deadline) Atomics.wait(hold, 0, 0, 10)
 			await stopped
-			await pending
+			await expect(posting).rejects.toThrow("asp-bot stopped")
 			await new Promise((r) => setTimeout(r, 50))
 		} finally {
 			process.off("uncaughtException", record)

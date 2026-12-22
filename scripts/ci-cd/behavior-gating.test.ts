@@ -8,7 +8,7 @@
 import { describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join, normalize, relative } from "node:path"
-import { TOOLS } from "../nightly"
+import { SUITES, TOOLS } from "../nightly"
 import { RUNTIME_LOADS, runtimeLoads } from "./enclave-closure"
 
 const ROOT = join(import.meta.dir, "..", "..")
@@ -98,7 +98,7 @@ function allWalkable(): string[] {
 
 /** Every walkable file under a repo-relative directory. */
 function filesUnder(dir: string, files: readonly string[] = (walkable ??= listWalkable())): string[] {
-	return files.filter((f) => f.startsWith(`${dir}/`))
+	return dir === "." ? [...files] : files.filter((f) => f.startsWith(`${dir}/`))
 }
 
 /** The repo file a specifier names, trying TypeScript's extension and index rules. */
@@ -138,13 +138,22 @@ function reachedFiles(target: string, keep: (file: string) => boolean = () => tr
 /** The workspace directory (`packages/<x>` or `apps/<x>`) a repository path lies in. */
 const workspaceOf = (file: string): string | undefined => /^((?:packages|apps)\/[^/]+)\//.exec(file)?.[1]
 
-/** The nearest tsconfig.json at or above a file: Bun and Vite read it to load the file. */
+/** The nearest tsconfig.json at or above a file, which Bun and Vite read to load it, and each config it extends by path. */
 function tsconfigOf(file: string): string[] {
 	for (let dir = dirname(file); ; dir = dirname(dir)) {
 		const at = dir === "." ? "tsconfig.json" : `${dir}/tsconfig.json`
-		if (existsSync(join(ROOT, at))) return [at]
+		if (existsSync(join(ROOT, at))) return [at, ...extendedBy(at)]
 		if (dir === ".") return []
 	}
+}
+
+/** The tsconfig files a tsconfig extends by relative path, transitively; a package it extends moves bun.lock. */
+function extendedBy(config: string): string[] {
+	const extended = /"extends":\s*(\[[^\]]*\]|"[^"]*")/.exec(readFileSync(join(ROOT, config), "utf8"))?.[1] ?? "[]"
+	return [...extended.matchAll(/"(\.[^"]*)"/g)].flatMap(([, rel = ""]) => {
+		const path = normalize(join(dirname(config), rel.endsWith(".json") ? rel : `${rel}.json`))
+		return [path, ...extendedBy(path)]
+	})
 }
 
 /**
@@ -162,7 +171,7 @@ function resolveMapped(file: string, spec: string): string[] | undefined {
 	const prefixes = ["vite.config.ts", "vitest.config.ts"]
 		.filter((config) => existsSync(join(ROOT, dir, config)))
 		.flatMap((config) => alias.exec(readFileSync(join(ROOT, dir, config), "utf8"))?.[1] ?? [])
-		.map((args) => [dir, ...[...args.matchAll(/"([^"]*)"/g)].map((m) => m[1])].join("/"))
+		.map((args) => normalize([dir, ...[...args.matchAll(/"([^"]*)"/g)].map((m) => m[1])].join("/")))
 	if (prefixes.length === 0) return undefined
 	return prefixes.flatMap((prefix) => filesUnder(prefix).filter((f) => SOURCE.test(f) && !/\.test\.tsx?$/.test(f)))
 }
@@ -189,7 +198,8 @@ function loadsOf(file: string): { next: string[]; unfollowed: string[] } {
 			else next.push(...hit)
 		}
 		for (const site of runtimeLoads(plainSource(file))) {
-			const url = /^url (\.\.?\/\S+)$/.exec(site)?.[1]
+			// A query (`?inline`, `?url`) asks a bundler for another form of the same file.
+			const url = /^url (\.\.?\/\S+)$/.exec(site)?.[1]?.replace(/\?.*$/, "")
 			const hit = url === undefined ? undefined : resolveFile(join(dirname(file), url))
 			if (hit !== undefined) next.push(hit)
 			else if (!RUNTIME_LOADS[file]?.includes(site)) unfollowed.push(`${file}: ${site}`)
@@ -202,6 +212,10 @@ function loadsOf(file: string): { next: string[]; unfollowed: string[] } {
 const LOADS = new Map<string, { next: string[]; unfollowed: string[] }>()
 
 const TSX = new Bun.Transpiler({ loader: "tsx" })
+/** A source file's code without its comments, where a runner's name is prose, not a command. */
+const TS = new Bun.Transpiler({ loader: "ts" })
+const codeOf = (file: string): string =>
+	(file.endsWith(".tsx") ? TSX : TS).transformSync(readFileSync(join(ROOT, file), "utf8").replace(/^#!.*/, ""))
 /** A source file as `runtimeLoads` parses it: no shebang, and JSX already compiled. */
 function plainSource(file: string): string {
 	const code = readFileSync(join(ROOT, file), "utf8").replace(/^#!.*/, "")
@@ -275,12 +289,12 @@ function importsOf(file: string): { local: string[]; workspaces: [string, string
  * and each `#` import nothing resolves. A file a `!` pattern leaves out starts nothing, but
  * one a gated file loads is a gap. Spawned binaries, computed imports and reads by path stay outside the walk.
  */
-function gateGaps(filters: readonly string[][], starts: readonly string[] = []): string[] {
+function gateGaps(filters: readonly string[][], starts: readonly string[] = [], walkSources = true): string[] {
 	const verdicts = filters.map(gatedBy)
 	const gated = (path: string) => verdicts.some((verdict) => verdict(path))
 	const targets = filters.flat().flatMap((p) => /^(?:packages|apps)\/([^/]+)\/\*\*$/.exec(p)?.[1] ?? [])
 	const whole = targets.map((target) => reachedFiles(target, gated))
-	const sources = allWalkable().filter((f) => SOURCE.test(f) && !/\.test\.tsx?$/.test(f) && gated(f))
+	const sources = walkSources ? allWalkable().filter((f) => SOURCE.test(f) && !/\.test\.tsx?$/.test(f) && gated(f)) : []
 	const rest = reach([...sources, ...starts])
 	const gaps = new Set<string>()
 	for (const { files, unfollowed } of [...whole, rest]) {
@@ -517,22 +531,57 @@ const TEST_FILE = "**/*.{test,spec}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"
 const BUN_TEST_FILE = "**/*{.test,_test,.spec,_spec}.{ts,tsx,js,jsx,mts,cts,mjs,cjs}"
 const walks = (dir: string): Collection => ({ label: `${dir}/**`, dir, include: ["**"], exclude: [], filters: [] })
 
-/** Every string literal a config's `key:` takes, alone or in a list, in any project. */
+/** Every string literal a config's `key:` takes, alone or in a list, in any project; anything else in it fails. */
 function configList(text: string, key: string): string[] | undefined {
-	const found = [...text.matchAll(new RegExp(`\\b${key}: (?:\\[([^\\]]*)\\]|("[^"]*"))`, "g"))]
+	const found = [...text.matchAll(new RegExp(`\\b${key}: (\\[[^\\]]*\\]|[^,\\n}]+)`, "g"))]
 	if (found.length === 0) return undefined
-	return found.flatMap((m) => [...(m[1] ?? m[2] ?? "").matchAll(/"([^"]+)"/g)].map((s) => s[1] ?? ""))
+	return found.flatMap(([, value = ""]) => {
+		const literals = /^\[/.test(value) ? value.slice(1, -1) : value
+		if (literals.replace(/"[^"]*"|'[^']*'/g, "").replace(/[\s,]/g, "") !== "")
+			throw new Error(`${key}: ${value.trim()} is not a string literal or a list of them`)
+		return [...literals.matchAll(/"([^"]+)"|'([^']+)'/g)].map((m) => m[1] ?? m[2] ?? "")
+	})
+}
+
+/** A runner's include or exclude globs, relative to its root; an extglob or a glob reaching above the root fails. */
+function includeGlobs(dir: string, globs: readonly string[]): string[] {
+	return globs.map((glob) => {
+		if (EXTGLOB.test(glob)) throw new Error(`${dir}: ${glob} is an extglob, which the guard does not read`)
+		const rel = normalize(glob)
+		if (rel === ".." || rel.startsWith("../")) throw new Error(`${dir}: ${glob} reaches outside ${dir}`)
+		return rel
+	})
 }
 
 /** A vitest run: its config's files narrowed by its filters, and the config and setup files it loads whatever they are. */
 function vitestRun(dir: string, config: string, filters: string[]): Collection[] {
 	const text = readFileSync(join(ROOT, dir, config), "utf8")
-	const setup = ["setupFiles", "globalSetup"].flatMap((key) => configList(text, key) ?? []).map((f) => normalize(f))
-	const include = configList(text, "include") ?? [TEST_FILE]
+	// A config that spreads another's `test` takes its setup, and its include unless it names its own.
+	const spread = spreadConfigs(dir, config, text).map((other) => vitestRun(dir, other, []))
+	const setup = [
+		...["setupFiles", "globalSetup"].flatMap((key) => configList(text, key) ?? []).map((f) => normalize(f)),
+		...spread.flatMap(([, loads]) => loads?.include ?? []),
+	]
+	const named = configList(text, "include") ?? spread.flatMap(([own]) => own?.include ?? [])
+	// A project that names no include takes vitest's default.
+	const projects = text.includes("projects:") ? (text.match(/\bname: ["']/g) ?? []).length : 1
+	const include = includeGlobs(dir, [...named, ...(new Set(named).size < projects || named.length === 0 ? [TEST_FILE] : [])])
+	const exclude = includeGlobs(dir, configList(text, "exclude") ?? [])
 	return [
-		{ label: `${dir}/${config}`, dir, include, exclude: configList(text, "exclude") ?? [], filters },
+		{ label: `${dir}/${config}`, dir, include, exclude, filters: filters.map((f) => f.replace(/^\.\//, "")) },
 		{ label: `${dir}/${config} loads`, dir, include: [config, ...setup], exclude: [], filters: [] },
 	]
+}
+
+/** The configs, relative to `dir`, whose `test` a vitest config spreads in by a relative import; `sharedTest` holds no file. */
+function spreadConfigs(dir: string, config: string, text: string): string[] {
+	return [...text.matchAll(/\.\.\.(\w+)(?:\.test)?\b/g)].flatMap(([, name = ""]) => {
+		if (name === "sharedTest") return []
+		const from = new RegExp(`import ${name} from "(\\.[^"]+)"`).exec(text)?.[1]
+		const file = from === undefined ? undefined : resolveFile(normalize(join(dir, dirname(config), from)))
+		if (file === undefined) throw new Error(`${dir}/${config}: spreads ${name}, which the guard does not read`)
+		return [relative(dir, file)]
+	})
 }
 
 /**
@@ -552,7 +601,31 @@ const RUNNERS: Record<string, (args: string) => Collection[]> = {
 	"packages/e2e-kit/scripts/e2e/agent.sh": () => [
 		{ label: "playwright", dir: "apps/web/e2e", include: [TEST_FILE], exclude: [], filters: [] },
 	],
-	"scripts/ci-cd/crates.ts": () => [walks("contracts/bridge/aztec")],
+	// agent.sh, with the real wallet.
+	"packages/e2e-kit/real-wallet/run.ts": (args) => RUNNERS["packages/e2e-kit/scripts/e2e/agent.sh"]?.(args) ?? [],
+	// Forge over the L1 tree, by `--root`.
+	"packages/sepolia-fork/src/cli.ts": () => forgeTree("contracts/bridge/evm"),
+	// The crate manifest, and the crates a subcommand names (`check-pins <crate>…`) or every crate.
+	"scripts/ci-cd/crates.ts": (args) => {
+		const [command, ...names] = positionals(args) ?? []
+		const named =
+			command === "check-pins" && names.length > 0 ? names.flatMap((n) => crateTree(`contracts/bridge/aztec/${n}`)) : undefined
+		// Loading the manifest reads every crate's Nargo.toml and TXE manifest, whatever the subcommand.
+		const crates = JSON.parse(readFileSync(join(ROOT, "contracts/crates.json"), "utf8")).crates as { path: string }[]
+		return [
+			{ label: "contracts/crates.json", dir: "contracts", include: ["crates.json"], exclude: [], filters: [] },
+			...crates.map(({ path }) => ({
+				label: `${path} manifest`,
+				dir: path,
+				include: ["Nargo.toml", "txe-manifest.txt"],
+				exclude: [],
+				filters: [],
+			})),
+			...(named ?? [walks("contracts/bridge/aztec")]),
+		]
+	},
+	// Fresh corpora through the forge and Noir parity suites: the L1 tree, and the keystone crate with what it builds from.
+	"packages/bridge-spec/vectors/fresh.ts": () => [...forgeTree("contracts/bridge/evm"), ...crateTree("contracts/bridge/aztec/keystone")],
 	// It reads the vitest reports the job wrote.
 	"packages/bridge-core/scripts/check-cases.ts": () => [],
 	// These read forge's build of the L1 tree.
@@ -562,81 +635,221 @@ const RUNNERS: Record<string, (args: string) => Collection[]> = {
 	"packages/bridge-core/scripts/gen-remappings.ts": () => [walks("contracts/bridge/evm")],
 	// Forge over pp-env's own fixture contracts.
 	"packages/pp-env/scripts/forge-fixtures.ts": () => [walks("packages/pp-env")],
+	// The fetch, then forge over pp-env's fixture tree; the checkout is the commit pp-env's pins name.
+	"packages/pp-env/scripts/fetch.ts": () => [walks("packages/pp-env/contracts")],
+	// A rehearsal fetches through pp-env and builds the checkout it pins with forge.
+	"packages/testnet/scripts/rehearse.ts": () => [walks("packages/pp-env/contracts")],
 	// It prints where a pinned toolchain binary lives.
 	"packages/run-isolation/src/aztec-toolchain-cli.ts": () => [],
 }
 /** Scripts that live in a contract tree build, test or walk that tree. */
 const TREES = ["contracts/bridge/evm", "contracts/bridge/aztec"]
+
+/** A foundry tree, and every path its `fs_permissions` let a test read. */
+function forgeTree(root: string): Collection[] {
+	const toml = readFileSync(join(ROOT, root, "foundry.toml"), "utf8")
+	const reads = [...toml.matchAll(/access = "read(?:-write)?", path = "([^"]+)"/g)].map(([, path = ""]) => normalize(join(root, path)))
+	return [walks(root), ...[...new Set(reads)].filter((dir) => !dir.startsWith(`${root}/`)).map(walks)]
+}
+
+/** A Noir crate, the crates its manifest takes by path, and the wrapper every nargo run goes through. */
+function crateTree(dir: string, seen = new Set<string>()): Collection[] {
+	if (seen.has(dir)) return []
+	seen.add(dir)
+	const toml = readFileSync(join(ROOT, dir, "Nargo.toml"), "utf8")
+	const deps = [...toml.matchAll(/path = "([^"]+)"/g)].map(([, path = ""]) => normalize(join(dir, path)))
+	const nargo = { label: "nargo.sh", dir: "contracts/bridge/aztec/scripts", include: ["nargo.sh"], exclude: [], filters: [] }
+	const own = [walks(dir), ...(seen.size === 1 ? [nargo] : [])]
+	return [...own, ...deps.flatMap((dep) => crateTree(dep, seen))]
+}
 const NAMES_A_RUNNER = /\b(?:vitest|playwright|nargo|forge|halmos)\b|\bbun test\b/
+/** A runner as the head of a spawn's argument list: `[forge, "build"`, `spawn("forge"`, `"bun", "test"`. */
+const SPAWNS_A_RUNNER = /(?:\[|spawn(?:Sync)?\()\s*["'`]?(?:vitest|playwright|nargo|forge|halmos)\b["'`]?\s*,|"bun",\s*"test"/
 
 /** What a script a job hands to bun or bash collects, and, for a shell script, the scripts its own commands run. */
-function scriptRuns(path: string, args: string, depth: number): { collections: Collection[]; entries: string[] } {
+function scriptRuns(path: string, args: string, depth: number): Runs {
 	const declared = RUNNERS[path]
 	if (declared !== undefined) return { collections: declared(args), entries: [] }
 	const tree = TREES.find((dir) => path.startsWith(`${dir}/`))
-	if (tree !== undefined) return { collections: [walks(tree)], entries: [] }
 	const text = readFileSync(join(ROOT, path), "utf8")
-	if (path.endsWith(".sh")) return commandRuns(text, ".", depth + 1)
-	if (NAMES_A_RUNNER.test(text)) throw new Error(`${path} names a test runner: declare what it collects in RUNNERS`)
+	// A contract tree's scripts run from that tree.
+	const shell = path.endsWith(".sh") ? commandRuns(text, tree ?? ".", depth + 1) : { collections: [], entries: [] }
+	if (tree !== undefined) return { collections: [walks(tree), ...shell.collections], entries: shell.entries }
+	if (path.endsWith(".sh")) return shell
+	// A module the script imports may start the runner, as an argument list a spawn takes.
+	const starter = NAMES_A_RUNNER.test(text)
+		? path
+		: [...reach([path]).files].find((f) => SOURCE.test(f) && SPAWNS_A_RUNNER.test(codeOf(f)))
+	if (starter !== undefined) throw new Error(`${path} names a test runner (in ${starter}): declare what it collects in RUNNERS`)
 	return { collections: [], entries: [] }
 }
 
-/** The positional arguments of a command's tail: no flags, no flag values, no `--`; undefined when one is a shell variable. */
+/** The vitest flags that take the next word as their value, and those that take none. */
+const VALUE_FLAG =
+	/^(?:--(?:config|project|reporter|shard|outputFile|testNamePattern|environment|pool|testTimeout|hookTimeout|retry|bail)|-[ct])$/
+const BARE_FLAG = /^--(?:run|passWithNoTests|silent|allowOnly|no-file-parallelism|update|coverage|typecheck|globals)$|^-u$/
+
+/**
+ * The positional arguments of a command's tail, shell words unquoted: no flags, no flag values, no `--`; undefined
+ * when one is a shell variable. A flag neither list names fails, since the guard cannot tell whether it takes a value.
+ */
 function positionals(tail: string): string[] | undefined {
-	const words = tail
-		.trim()
-		.split(/\s+/)
-		.filter(Boolean)
-		.map((w) => w.replace(/^["'(]+|["')]+$/g, ""))
+	const words = [...tail.matchAll(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g)].map(([w]) => w.replace(/["']/g, "").replace(/^\(+|\)+$/g, ""))
 	const out: string[] = []
 	for (let i = 0; i < words.length; i++) {
 		const word = words[i] ?? ""
-		if (/^--(config|project|reporter|shard|root|dir|outputFile)$/.test(word)) i++
-		else if (word.startsWith("-") || word === "") continue
+		if (/^(?:--root|--dir|-r)$/.test(word)) throw new Error(`vitest ${word}: the guard collects from the working directory`)
+		if (VALUE_FLAG.test(word)) i++
+		else if (word === "--" || word === "" || /^-[^=]*=/.test(word) || BARE_FLAG.test(word)) continue
+		else if (word.startsWith("-")) throw new Error(`vitest flag ${word}: name it in VALUE_FLAG or BARE_FLAG`)
 		else if (word.includes("$")) return undefined
 		else out.push(word)
 	}
 	return out
 }
 
-const TAIL = "([^\\n;&|]*)"
-/** The collections a shell text makes in `cwd`, and the scripts it hands to bun or bash, with their arguments. */
-function commandRuns(text: string, cwd: string, depth = 0): { collections: Collection[]; entries: string[] } {
-	if (depth > 4) throw new Error(`${cwd}: scripts nest past 4 levels`)
-	const collections: Collection[] = []
-	const entries: string[] = []
-	for (const [, dir = ".", script = "", tail = ""] of text.matchAll(
-		new RegExp(`\\bbun run(?: --cwd[= ]["']?([^\\s"']+)["']?)? ([\\w:.-]+)${TAIL}`, "g"),
-	)) {
-		const at = normalize(join(cwd, dir))
-		const command = JSON.parse(readFileSync(join(ROOT, at, "package.json"), "utf8")).scripts?.[script]
-		if (script.startsWith("-") || typeof command !== "string") continue
-		const inner = commandRuns(`${command} ${tail.replace(/^\s*--(\s|$)/, " ")}`, at, depth + 1)
-		collections.push(...inner.collections)
-		entries.push(...inner.entries, `${at}/package.json`)
-	}
-	for (const [, tail = ""] of text.matchAll(new RegExp(`\\bvitest run\\b${TAIL}`, "g")))
-		collections.push(...vitestRun(cwd, /--config[= ](\S+)/.exec(tail)?.[1] ?? "vitest.config.ts", positionals(tail) ?? []))
-	for (const [, tail = ""] of text.matchAll(new RegExp(`\\bforge (?:build|test)\\b${TAIL}`, "g"))) {
+const TAIL = "([^\\n;&|<>]*)"
+type Runs = { collections: Collection[]; entries: string[] }
+const merge = (runs: Runs[]): Runs => ({
+	collections: runs.flatMap((r) => r.collections),
+	entries: runs.flatMap((r) => r.entries),
+})
+
+/** `bun run [--cwd dir] script`: the package script's own command, with the tail appended. */
+function bunRuns(text: string, cwd: string, depth: number): Runs[] {
+	return [...text.matchAll(new RegExp(`\\bbun run(?: --cwd[= ]["']?([^\\s"']+)["']?)? ([\\w:.-]+)${TAIL}`, "g"))].flatMap(
+		([, dir = ".", script = "", tail = ""]) => {
+			const at = normalize(join(cwd, dir))
+			const command = JSON.parse(readFileSync(join(ROOT, at, "package.json"), "utf8")).scripts?.[script]
+			if (script.startsWith("-") || typeof command !== "string") return []
+			const inner = commandRuns(`${command} ${tail.replace(/^\s*--(\s|$)/, " ")}`, at, depth + 1)
+			return [{ collections: inner.collections, entries: [...inner.entries, `${at}/package.json`] }]
+		},
+	)
+}
+
+/** `vitest run`, `forge build|test` and `bun test`, as the collections they make in `cwd`. */
+function runnerCollections(text: string, cwd: string): Collection[] {
+	const vitest = [...text.matchAll(new RegExp(`\\bvitest run\\b${TAIL}`, "g"))].flatMap(([, tail = ""]) =>
+		vitestRun(cwd, /(?:--config|-c)[= ](\S+)/.exec(tail)?.[1] ?? "vitest.config.ts", positionals(tail) ?? []),
+	)
+	const forge = [...text.matchAll(new RegExp(`\\bforge (build|test)\\b${TAIL}`, "g"))].flatMap(([, command, tail = ""]) => {
 		const root = normalize(join(cwd, /--root[= ](\S+)/.exec(tail)?.[1] ?? "."))
 		if (!existsSync(join(ROOT, root, "foundry.toml"))) throw new Error(`forge runs in ${root}, which holds no foundry.toml`)
-		collections.push(walks(root))
-	}
-	for (const [, file = "", tail = ""] of text.matchAll(
-		new RegExp(`\\b(?:bun|bash) ((?:\\./)?[\\w./-]+\\.(?:ts|mts|sh))\\b${TAIL}`, "g"),
-	)) {
-		const path = normalize(join(cwd, file))
-		const inner = scriptRuns(path, tail, depth)
-		collections.push(...inner.collections)
-		entries.push(...inner.entries, path)
-	}
+		return command === "test" ? forgeTree(root) : [walks(root)]
+	})
 	// Bun's runner reads its arguments as path filters; every test file below the directory stands for them.
-	if (/\bbun test\b/.test(text))
-		collections.push({ label: `${cwd} bun test`, dir: cwd, include: [BUN_TEST_FILE], exclude: [], filters: [] })
-	if (/\bplaywright test\b|\bnargo (?:test|compile|execute)\b/.test(text))
-		throw new Error(`${cwd}: a step runs playwright or nargo directly; model it here`)
-	return { collections, entries }
+	const bunTest: Collection[] = /\bbun test\b/.test(text)
+		? [{ label: `${cwd} bun test`, dir: cwd, include: [BUN_TEST_FILE], exclude: [], filters: [] }]
+		: []
+	return [...vitest, ...forge, ...bunTest]
 }
+
+/** `bun|bash <file>`: the script, and what it runs in turn. */
+function scriptCalls(text: string, cwd: string, depth: number): Runs[] {
+	return [...text.matchAll(new RegExp(`\\b(?:bun|bash) ((?:\\./)?[\\w./-]+\\.(?:ts|mts|sh))\\b${TAIL}`, "g"))].flatMap(
+		([, file = "", tail = ""]) => {
+			// A shell script names its siblings from the repository root or from its own directory.
+			const path = [normalize(join(cwd, file)), normalize(file)].find((p) => existsSync(join(ROOT, p)))
+			if (path === undefined) return []
+			const inner = scriptRuns(path, tail, depth)
+			return [{ collections: inner.collections, entries: [...inner.entries, path] }]
+		},
+	)
+}
+
+/** The tracked files a command names by path, as an argument or a string it reads. */
+function namedFiles(text: string, cwd: string): string[] {
+	return [...text.matchAll(/[\w.@-]+(?:\/[\w.@-]+)+/g)].flatMap(([word]) =>
+		[...new Set([normalize(join(cwd, word)), normalize(word)])].filter(
+			(path) => !path.startsWith("..") && existsSync(join(ROOT, path)) && statSync(join(ROOT, path)).isFile(),
+		),
+	)
+}
+
+/** `playwright test`: every file below the config's `testDir`, and the config and the setup files it names. */
+function playwrightRuns(text: string, cwd: string): Runs[] {
+	return [...text.matchAll(new RegExp(`\\bplaywright test\\b${TAIL}`, "g"))].map(([, tail = ""]) => {
+		const config = normalize(join(cwd, /(?:--config|-c)[= ](\S+)/.exec(tail)?.[1] ?? "playwright.config.ts"))
+		const source = readFileSync(join(ROOT, config), "utf8")
+		const testDir = /\btestDir: "([^"]+)"/.exec(source)?.[1]
+		if (testDir === undefined && /\btestDir:/.test(source)) throw new Error(`${config}: testDir is not a string literal`)
+		if (/\bwebServer\b/.test(source)) throw new Error(`${config}: the guard does not read a webServer command`)
+		const setup = ["globalSetup", "globalTeardown"].flatMap((key) => configList(source, key) ?? [])
+		return {
+			collections: [walks(normalize(join(dirname(config), testDir ?? ".")))],
+			entries: [config, ...setup.map((f) => normalize(join(dirname(config), f)))],
+		}
+	})
+}
+
+/**
+ * A shell text with the variables it assigns spelled out: an array (`name=(…)`, `local name=(…)`), a one-word
+ * literal, or `$(command -v tool)`.
+ */
+function expandShell(text: string): string {
+	const assigned = [
+		...text.matchAll(/^[ \t]*(?:local[ \t]+|readonly[ \t]+)?(\w+)="?\$\(command -v ([\w.-]+)\)"?[ \t]*$/gm),
+		...text.matchAll(/^[ \t]*(?:local[ \t]+|readonly[ \t]+)?(\w+)=(?:"([\w./-]+)"|([\w./-]+))[ \t]*$/gm),
+	]
+	const values = new Map(assigned.map(([, name = "", ...value]) => [name, value.find((v) => v !== undefined) ?? ""]))
+	// An array holds every element its assignments and appends (`name+=(…)`, wherever they sit) give it, in order.
+	for (const [, name = "", append, body = ""] of text.matchAll(
+		/(?:^|[;&|]|\bthen|\bdo|\belse)[ \t]*(?:local[ \t]+|declare[ \t]+-a[ \t]+|readonly[ \t]+)?(\w+)(\+?)=\(([^)\n]*)\)/gm,
+	))
+		values.set(name, append && values.has(name) ? `${values.get(name)} ${body}` : body)
+	return text.replace(/"?\$\{?(\w+)(?:\[[@*]\])?\}?"?/g, (all, name: string) => values.get(name) ?? all)
+}
+
+/**
+ * A command word that is a shell variable or array, which names no command the guard can read: one in command
+ * position followed by an argument or nothing, so an awk or jq operand (`$2 == "x"`) is not taken for one.
+ */
+const VARIABLE_COMMAND =
+	/(?:^|[;&|`]|\$\(|\b(?:then|do|else|exec|time)\b)[ \t]*("?\$\{?\w+(?:\[[@*]\])?\}?"?)(?=[ \t]+["']?[\w./-]|[ \t]*$)/m
+
+/** The collections a shell text makes in `cwd`, and the scripts it hands to bun or bash, with their arguments. */
+function commandRuns(raw: string, cwd: string, depth = 0): Runs {
+	if (depth > 4) throw new Error(`${cwd}: scripts nest past 4 levels`)
+	// A redirection (`2>&1`, `> out.log`, `<<< "$x"`) is no argument of the command before it.
+	const text = expandShell(
+		raw.replace(/\\\n\s*/g, " ").replace(/(^|[\s;&|])\d*(?:&>>?|>>?|<<<|<<?)&?[ \t]*(?:"[^"]*"|'[^']*'|[^\s;&|()]+)?/g, "$1"),
+	)
+	if (!TREES.includes(cwd)) {
+		if (/\bnargo (?:test|compile|execute)\b/.test(text)) throw new Error(`${cwd}: a step runs nargo directly; model it here`)
+		const variable = VARIABLE_COMMAND.exec(text.replace(/^[ \t]*#.*$/gm, ""))?.[1]
+		if (variable !== undefined) throw new Error(`${cwd}: a command runs through the shell variable ${variable}; spell it out`)
+		if (/\bbun run (?:--cwd[= ]\S+ )?["']?\$/.test(text)) throw new Error(`${cwd}: \`bun run\` runs a script named by a shell variable`)
+	}
+	const nested = merge([...bunRuns(text, cwd, depth), ...scriptCalls(text, cwd, depth), ...playwrightRuns(text, cwd)])
+	return {
+		collections: [...nested.collections, ...runnerCollections(text, cwd)],
+		entries: [...nested.entries, ...namedFiles(text, cwd)],
+	}
+}
+
+/**
+ * A composite action step's working directory, with each `${{ inputs.<name> }}` read as that input's default. It fails
+ * when a workflow passes that input or the directory holds another expression, which the guard does not read.
+ */
+function actionDir(action: string, dir: string): string {
+	const inputs = Bun.YAML.parse(readFileSync(join(ROOT, ".github/actions", action, "action.yml"), "utf8")).inputs ?? {}
+	const resolved = dir.replace(/\$\{\{\s*inputs\.([\w-]+)\s*\}\}/g, (_, name: string) => {
+		const passed = readdirSync(join(ROOT, ".github/workflows"))
+			.filter((file) => file.endsWith(".yml"))
+			.flatMap((file) => Object.values(workflow(file).jobs as Record<string, Job>).flatMap((job) => job.steps ?? []))
+			.some((step) => step.uses?.endsWith(`actions/${action}`) && step.with?.[name] !== undefined)
+		const value = inputs[name]?.default
+		if (passed || typeof value !== "string")
+			throw new Error(`${action}: a step's working-directory reads input ${name}, set by a caller`)
+		return value
+	})
+	if (resolved.includes("${{")) throw new Error(`${action}: a step's working-directory holds an expression: ${dir}`)
+	return resolved
+}
+
+/** A step's `run` with each variable its `env` sets spelled out. */
+const withEnv = (step: Step): string => (step.run ?? "").replace(/"?\$\{?(\w+)\}?"?/g, (all, name: string) => step.env?.[name] ?? all)
 
 /** Every `run` a job executes, with its working directory: its steps', its local actions', a called workflow's jobs'. */
 function stepRuns(job: Job & { defaults?: { run?: { "working-directory"?: string } } }): [string, string][] {
@@ -644,16 +857,18 @@ function stepRuns(job: Job & { defaults?: { run?: { "working-directory"?: string
 		return (Object.values(workflow(LOCAL_WORKFLOW.exec(job.uses)?.[1] ?? "").jobs) as Job[]).flatMap((inner) => stepRuns(inner))
 	const base = job.defaults?.run?.["working-directory"] ?? "."
 	const own = (job.steps ?? []).flatMap((s): [string, string][] =>
-		s.run === undefined ? [] : [[s.run, (s as { "working-directory"?: string })["working-directory"] ?? base]],
+		s.run === undefined ? [] : [[withEnv(s), (s as { "working-directory"?: string })["working-directory"] ?? base]],
 	)
 	const actions = [...actionsOfJob(job)].flatMap((a) =>
-		actionSteps(a).flatMap((s): [string, string][] => (s.run === undefined ? [] : [[s.run, "."]])),
+		actionSteps(a).flatMap((s): [string, string][] =>
+			s.run === undefined ? [] : [[withEnv(s), actionDir(a, (s as { "working-directory"?: string })["working-directory"] ?? ".")]],
+		),
 	)
 	return [...own, ...actions].map(([run, cwd]) => [run.replace(/\\\n\s*/g, " "), cwd])
 }
 
 /** What a job runs: the collections its runners make and the scripts and manifests it hands to bun or bash. */
-function jobRuns(job: Job): { collections: Collection[]; entries: string[] } {
+function jobRuns(job: Job): Runs {
 	const runs = stepRuns(job).map(([run, cwd]) => commandRuns(run, cwd))
 	return { collections: runs.flatMap((r) => r.collections), entries: [...new Set(runs.flatMap((r) => r.entries))] }
 }
@@ -662,7 +877,7 @@ function jobRuns(job: Job): { collections: Collection[]; entries: string[] } {
 function collected(c: Collection): string[] {
 	const [include, exclude] = [c.include, c.exclude].map((globs) => globs.map((g) => new Bun.Glob(g)))
 	return filesUnder(c.dir).filter((path) => {
-		const rel = path.slice(c.dir.length + 1)
+		const rel = c.dir === "." ? path : path.slice(c.dir.length + 1)
 		const lower = rel.toLowerCase()
 		const picked = c.filters.length === 0 || c.filters.some((f) => lower.includes(f.toLowerCase()))
 		return picked && include.some((g) => g.match(rel)) && !exclude.some((g) => g.match(rel))
@@ -677,6 +892,12 @@ function expandBraces(glob: string): string[] {
 }
 
 const WILD = /[*?[]/
+/** A picomatch extglob, `@(a|b)`, `!(a)`, `+(a)`, `*(a)` or `?(a)`, which neither Bun.Glob nor these helpers read. */
+const EXTGLOB = /[@!+*?]\(/
+const noExtglob = (...globs: string[]): true => {
+	for (const glob of globs) if (EXTGLOB.test(glob)) throw new Error(`${glob} is an extglob, which the guard does not read`)
+	return true
+}
 /** Two path segments, neither `**`, that no one name fits: literals that differ, or wildcards whose fixed heads or tails part. */
 function segmentsClash(a: string, b: string): boolean {
 	if (!WILD.test(a) || !WILD.test(b)) return WILD.test(a) ? !new Bun.Glob(a).match(b) : WILD.test(b) ? !new Bun.Glob(b).match(a) : a !== b
@@ -700,34 +921,39 @@ function apart(a: string[], b: string[]): boolean {
 
 /** True only when no path matches both globs; anything this cannot rule out counts as an overlap. */
 const disjoint = (a: string, b: string): boolean =>
-	expandBraces(a).every((x) => expandBraces(b).every((y) => apart(x.split("/"), y.split("/"))))
+	noExtglob(a, b) && expandBraces(a).every((x) => expandBraces(b).every((y) => apart(x.split("/"), y.split("/"))))
 
-/** True only when every path `glob` matches, `pattern` matches: the same glob, or `<dir>/**` over a glob below `<dir>`. */
+/** True only when every path `glob` matches, `pattern` matches: the same glob, `<dir>/**` over a glob below `<dir>`, or a literal path it matches. */
 const covers = (pattern: string, glob: string): boolean =>
-	pattern === glob || (pattern.endsWith("/**") && !WILD.test(pattern.slice(0, -3)) && glob.startsWith(pattern.slice(0, -2)))
+	noExtglob(pattern, glob) &&
+	(pattern === glob ||
+		(pattern.endsWith("/**") && !WILD.test(pattern.slice(0, -3)) && glob.startsWith(pattern.slice(0, -2))) ||
+		(!WILD.test(glob) && new Bun.Glob(pattern).match(glob)))
 
 /** The globs that match exactly the paths below `dir` holding `filter` as vitest reads it: a case-blind substring. */
-function containing(dir: string, filter: string): string[] {
+function containing(dir: string, raw: string): string[] {
+	// Vitest also matches the filter as a path relative to its root, which drops a leading `./`.
+	const filter = raw.replace(/^\.\//, "")
+	if (/[*?{}()[\]!]/.test(filter)) throw new Error(`${dir}: filter ${raw} holds a glob character, which containing does not escape`)
 	const blind = filter.replace(/[a-z]/gi, (c) => `[${c.toLowerCase()}${c.toUpperCase()}]`)
 	return [`${dir}/**/*${blind}*`, `${dir}/**/*${blind}*/**`]
 }
 
 /**
  * The globs of `c` a gate of `filters` may not start on: each must lie under a filter's pattern whose `!` patterns
- * it is disjoint from, or be named as is by a filter with no `!` pattern; a filtered run's files may instead be
- * named by `containing` its filters, so.
+ * it is disjoint from (`startsOn`); a filtered run's files may instead be named by `containing` its filters, so.
  */
 function uncovered(c: Collection, filters: readonly string[][]): string[] {
-	const plain = filters.filter((f) => !f.some((p) => p.startsWith("!"))).flat()
-	if (c.filters.length > 0 && c.filters.every((f) => containing(c.dir, f).every((g) => plain.includes(g)))) return []
-	const startsOn = (glob: string) =>
-		plain.includes(glob) ||
-		filters.some(
-			(f) => f.some((p) => !p.startsWith("!") && covers(p, glob)) && f.every((p) => !p.startsWith("!") || disjoint(p.slice(1), glob)),
-		)
-	const left = c.include.flatMap((i) => expandBraces(`${c.dir}/${i}`)).filter((glob) => !startsOn(glob))
+	if (c.filters.length > 0 && c.filters.every((f) => containing(c.dir, f).every((g) => startsOn(g, filters)))) return []
+	const left = c.include.flatMap((i) => expandBraces(`${c.dir}/${i}`)).filter((glob) => !startsOn(glob, filters))
 	return left.length === 0 ? [] : [`${c.label} collects ${left.join(", ")}`]
 }
+
+/** True only when one of `filters` starts on every path `glob` matches: it names the glob, or a pattern covers it and none of its `!` patterns can overlap it. */
+const startsOn = (glob: string, filters: readonly string[][]): boolean =>
+	filters.some(
+		(f) => f.some((p) => !p.startsWith("!") && covers(p, glob)) && f.every((p) => !p.startsWith("!") || disjoint(p.slice(1), glob)),
+	)
 
 /** Each job a filter gates, in every PR workflow, with the filters any one of which starts it. */
 function gatedJobs(): { where: string; filters: string[][]; job: Job }[] {
@@ -1104,7 +1330,8 @@ describe("CI behavior-gating guard", () => {
 		const prWorkflows = readdirSync(join(ROOT, ".github/workflows")).filter(
 			(f) => !f.startsWith("_") && "pull_request" in workflow(f).on,
 		)
-		const gated = prWorkflows.filter((f) => workflow(f).jobs.changes !== undefined)
+		// The nightly's suites start through its plan, not a changes output; its own test covers each suite's actions.
+		const gated = prWorkflows.filter((f) => workflow(f).jobs.changes !== undefined && f !== "nightly.yml")
 		expect(gated.sort(), "every PR workflow with a changes job is listed").toEqual([...FILTER_WORKFLOWS].sort())
 		expect(gated.reduce((n, file) => n + expectJobsCoverTheirActions(file), 0)).toBeGreaterThan(gated.length)
 	})
@@ -1430,9 +1657,9 @@ test("the nightly reads only: restore-only caches, this commit's actions, no cre
 	const wf = workflow("nightly.yml")
 	expect(wf.permissions).toEqual({ contents: "read" })
 	expect(text).not.toContain("secrets.")
-	expect(Object.keys(wf.on).sort()).toEqual(["schedule", "workflow_dispatch"])
+	expect(Object.keys(wf.on).sort()).toEqual(["pull_request", "schedule", "workflow_dispatch"])
 	const jobs = Object.entries(wf.jobs) as [string, NightlyJob][]
-	expect(jobs.map(([name]) => name)).toEqual(["plan", "suites", "status"])
+	expect(jobs.map(([name]) => name)).toEqual(["changes", "plan", "suites", "status"])
 	for (const [name, job] of jobs) expectNightlyJobReadsOnly(name, job)
 	// Every composite action the job calls, so a new one cannot bring a saving cache along.
 	const actions = jobs
@@ -1456,7 +1683,8 @@ test("the nightly takes suite names as data and uploads only reports and logs, o
 	const dropAt = at((s) => s.run?.includes("-type l -print -delete") === true)
 	const uploadAt = at((s) => s.uses?.startsWith("actions/upload-artifact@") === true)
 	const [run, drop, upload] = [steps[runAt], steps[dropAt], steps[uploadAt]]
-	expect(planRun?.env).toEqual({ SUITES: "${{ inputs.suites }}" })
+	// On a pull request the names are the changes job's, which come from its filters' names.
+	expect(planRun?.env).toEqual({ SUITES: "${{ github.event_name == 'pull_request' && needs.changes.outputs.suites || inputs.suites }}" })
 	// Whole scripts: a guard without its exit, or a cleanup that deletes nothing, still reads alike.
 	expect(planRun?.run).toBe(
 		[
@@ -1531,7 +1759,7 @@ test("the nightly runs the tested ref's plan at one commit, sets up each tool on
 	expect(gated).toHaveLength(TOOLS.length)
 	const order = gated.map((s) => s.if)
 	expect(order.indexOf("matrix.aztec"), "ppv2-fetch takes corepack from setup-aztec's Node 24").toBeLessThan(order.indexOf("matrix.pool"))
-	expect([status?.needs, status?.if]).toEqual([["plan", "suites"], "always()"])
+	expect([status?.needs, status?.if]).toEqual([["changes", "plan", "suites"], "always()"])
 })
 
 // A matrix leg GitHub cancels before any runner takes it still reads as success in `needs`, so the
@@ -1540,7 +1768,9 @@ test("the nightly gate counts every planned leg that passed, reading the run's j
 	const jobs = workflow("nightly.yml").jobs as Record<string, NightlyJob & { permissions?: unknown }>
 	const status = jobs.status
 	expect(status?.permissions).toEqual({ actions: "read" })
-	for (const [name, job] of Object.entries(jobs)) if (name !== "status") expect(job.permissions, name).toBeUndefined()
+	for (const [name, job] of Object.entries(jobs))
+		if (name === "changes") expect(job.permissions).toEqual({ contents: "read", "pull-requests": "read" })
+		else if (name !== "status") expect(job.permissions, name).toBeUndefined()
 	// No checkout and no action: nothing of the tested ref runs beside the token.
 	expect(status?.steps.filter((s) => s.uses !== undefined)).toEqual([])
 	expect(status?.steps.map((s) => [s.env, s.run])).toEqual([
@@ -1550,8 +1780,16 @@ test("the nightly gate counts every planned leg that passed, reading the run's j
 				JOBS: "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?filter=latest",
 				PLAN: "${{ needs.plan.result }}",
 				MATRIX: "${{ needs.plan.outputs.matrix }}",
+				EVENT: "${{ github.event_name }}",
+				CHANGES: "${{ needs.changes.result }}",
+				RUN: "${{ needs.changes.outputs.run }}",
 			},
 			[
+				'if [ "$EVENT" = pull_request ]; then',
+				'  echo "changes: $CHANGES, run: $RUN"',
+				'  [ "$CHANGES" = success ]',
+				'  if [ "$RUN" = false ]; then echo "no suite reads this change"; exit 0; fi',
+				"fi",
 				'echo "plan: $PLAN"',
 				'[ "$PLAN" = success ]',
 				`gh api --paginate "$JOBS" --jq '.jobs[] | "\\(.conclusion) \\(.name)"' > "$RUNNER_TEMP/jobs.txt"`,
@@ -1754,23 +1992,30 @@ describe("narrowed gates", () => {
 	// A job reads more than the files it names: ShellCheck reads the nearest .shellcheckrc, Bun the bunfig.toml of the
 	// directory it runs in, and Vite copies every file under a public/ directory, whatever its name.
 	test("the gates start on the configs ShellCheck and Bun read and on every file Vite copies", () => {
-		// Every checkout applies the .gitattributes files, wherever they sit, so every gate starts on them.
+		// Every checkout applies the .gitattributes files, so every gate starts on one at the root and in each tree it
+		// names whole; a `!dir/**` drops only the ones under a directory none of that gate's jobs read.
 		const gates = FILTER_WORKFLOWS.flatMap((file) => {
 			const changes = workflow(file).jobs.changes
 			const filters = filtersOf(file)
-			const exprs = [
-				...Object.values(changes.outputs as Record<string, string>),
-				...(changes.steps as Step[]).map((step) => Object.values(step.env ?? {}).join(" ")),
-			]
+			const steps = changes.steps as Step[]
+			const outputs = Object.values(changes.outputs as Record<string, string>)
+			// A step whose env reads filter verdicts feeds one gate, so its verdicts are that gate's alone.
+			for (const step of steps.filter((st) => Object.values(st.env ?? {}).some((v) => v.includes("steps.filter.outputs."))))
+				expect(outputs.filter((o) => o.includes(`steps.${step.id}.outputs.`)).length, `${file}: step ${step.id}`).toBe(1)
+			const exprs = [...outputs, ...steps.map((step) => Object.values(step.env ?? {}).join(" "))]
 			return exprs
 				.map((e) => [...e.matchAll(/steps\.filter\.outputs\.([\w-]+)/g)].map((m) => m[1] ?? ""))
 				.filter((keys) => keys.length > 0)
-				.map((keys) => ({
-					gate: `${file}: ${keys.join(" | ")}`,
-					named: keys.some((k) => filters[k]?.includes("**/.gitattributes")),
-				}))
+				.map((keys) => {
+					const starts = (path: string) => keys.some((k) => gatedBy(filters[k] ?? [])(path))
+					const trees = keys.flatMap((k) =>
+						(filters[k] ?? []).flatMap((p) => /^([\w.-]+(?:\/[\w.-]+)*)\/\*\*$/.exec(p)?.[1] ?? []),
+					)
+					const missed = [".gitattributes", ...trees.map((t) => `${t}/.gitattributes`)].filter((path) => !starts(path))
+					return { gate: `${file}: ${keys.join(" | ")}`, missed }
+				})
 		})
-		expect(gates.filter((g) => !g.named).map((g) => g.gate)).toEqual([])
+		expect(gates.filter((g) => g.missed.length > 0)).toEqual([])
 		expect(gatedBy(filtersOf("actionlint.yml")["shell"] ?? [])("contracts/bridge/evm/scripts/.gitattributes")).toBe(true)
 		expect(gatedBy(filtersOf("actionlint.yml")["shell"] ?? [])("scripts/ci-cd/.shellcheckrc")).toBe(true)
 		const noir = gatedBy(filtersOf("bridge-contracts.yml")["noir"] ?? [])
@@ -1782,6 +2027,100 @@ describe("narrowed gates", () => {
 		const { e2e = [], experimental = [] } = filtersOf("web.yml")
 		for (const [name, patterns] of Object.entries({ kit: filtersOf("pr-quick.yml")["kit"] ?? [], e2e, experimental }))
 			expect(gatedBy(patterns)("packages/e2e-kit/test-wallet/public/example.test.ts"), name).toBe(true)
+	})
+
+	// A suite a script starts through a shell array is a suite the job runs; a command word the guard cannot spell out fails it.
+	test("the guard reads the suites a script starts through a shell array, and refuses a command it cannot spell out", () => {
+		const suites = jobRuns(workflow("pool-client.yml").jobs.suites)
+		expect(suites.collections.map((c) => c.label)).toEqual(
+			expect.arrayContaining(["packages/pool-client/vitest.config.ts", "packages/pool-client/test/browser/**"]),
+		)
+		expect(suites.entries).toContain("packages/pool-client/test/browser/global-setup.ts")
+		expect(() => commandRuns('"$RUNNER" test', ".")).toThrow(/runs through the shell variable "\$RUNNER"/)
+		expect(commandRuns('runner=bun\n"$runner" test', "packages/pool-client").collections.map((c) => c.label)).toEqual([
+			"packages/pool-client bun test",
+		])
+		expect(() => commandRuns('bun run "$SCRIPT"', ".")).toThrow(/runs a script named by a shell variable/)
+		// A script that starts a runner only through a module it imports must still be declared.
+		const fetch = "packages/pp-env/scripts/fetch.ts"
+		const declared = RUNNERS[fetch]
+		Reflect.deleteProperty(RUNNERS, fetch)
+		try {
+			expect(() => scriptRuns(fetch, "", 0)).toThrow(/names a test runner \(in packages\/pp-env\/src\/env\//)
+		} finally {
+			if (declared !== undefined) RUNNERS[fetch] = declared
+		}
+	})
+
+	// The walk cannot follow a load built at run time: a spawn, `import(x)`, a computed `new URL`, a directory a path
+	// is joined onto. Counted per workspace over the files a PR gate reads, a new one moves the count, so it is read by
+	// hand, and its target gated, before the count follows.
+	test("a gated file gains no load the walk cannot follow without this count moving", () => {
+		const verdicts = FILTER_WORKFLOWS.flatMap((wf) => Object.values(filtersOf(wf))).map(gatedBy)
+		const counts: Record<string, number> = {}
+		for (const file of allWalkable().filter((f) => SOURCE.test(f) && verdicts.some((v) => v(f)))) {
+			const key = workspaceOf(file) ?? file
+			counts[key] = (counts[key] ?? 0) + loadsOf(file).unfollowed.length
+		}
+		const nonzero = Object.fromEntries(Object.entries(counts).filter(([, n]) => n > 0))
+		expect(nonzero, "a load the guard cannot see changed: gate what it reads, then set the count").toEqual({
+			"apps/web": 156,
+			"packages/asp-bot": 7,
+			"packages/bridge-core": 45,
+			"packages/bridge-spec": 7,
+			"packages/e2e-kit": 19,
+			"packages/label-paths": 3,
+			"packages/local-stack": 5,
+			"packages/pool-client": 14,
+			"packages/pp-env": 47,
+			"packages/run-isolation": 3,
+			"packages/sepolia-fork": 142,
+			"packages/tee-enclave": 9,
+			"packages/tee-policy": 6,
+			"packages/testnet": 291,
+		})
+	})
+
+	// The guard reads globs, flags and configs in the forms the repository writes them; any other form fails it by name.
+	test("the guard refuses each glob, flag or config form it does not read", () => {
+		const extglob = "packages/bridge-core/@(src|scripts)/compat/**/*.test.ts"
+		expect(() => disjoint("packages/*/src/**/*.test.ts", extglob)).toThrow(/extglob/)
+		expect(() => covers("packages/bridge-core/**", extglob)).toThrow(/extglob/)
+		expect(includeGlobs("packages/foo", ["./src/**/*.test.ts"])).toEqual(["src/**/*.test.ts"])
+		expect(() => includeGlobs("packages/foo", ["../bar/**/*.test.ts"])).toThrow(/outside packages\/foo/)
+		expect(containing("packages/testnet", "./src/creation.test.ts")).toEqual(containing("packages/testnet", "src/creation.test.ts"))
+		expect(() => containing("packages/testnet", "src/*.test.ts")).toThrow(/glob character/)
+		expect(positionals("-t 'long idle' src/a.test.ts --project unit")).toEqual(["src/a.test.ts"])
+		expect(() => positionals("--sequence.seed 3")).toThrow(/vitest flag --sequence.seed/)
+		expect(() => positionals("--root packages/x")).toThrow(/--root/)
+		expect(runnerCollections("vitest run > out.log", "packages/pool-client")[0]?.filters).toEqual([])
+		expect(() => configList("include: [...stack.include]", "include")).toThrow(/not a string literal/)
+		// A config that spreads another's `test` takes its setup; a spread of anything else fails.
+		expect(vitestRun("packages/bridge-core", "vitest.recovery.config.ts", [])[1]?.include).toEqual(
+			expect.arrayContaining(["vitest.stack.config.ts", "test/integration/stack/global-setup.ts"]),
+		)
+		expect(() => spreadConfigs("packages/x", "vitest.config.ts", "test: { ...other.test }")).toThrow(/spreads other/)
+		expect(expandShell('c=("one")\nif x; then c+=("bun scripts/y.ts"); fi\nrun "${c[@]}"')).toContain('run "one" "bun scripts/y.ts"')
+		expect(commandRuns("bun --bun vitest run src/a.test.ts 2>&1 | tee log", "packages/pool-client").collections[0]?.filters).toEqual([
+			"src/a.test.ts",
+		])
+		// What git counts as untracked decides whether the enclave build's tree is clean.
+		const nested = "packages/bridge-spec/.gitignore"
+		expect(gatedBy(filtersOf("enclave.yml")["enclave"] ?? [])(nested)).toBe(true)
+		expect(gatedBy(filtersOf("nightly.yml")["enclave-reproducible"] ?? [])(nested)).toBe(true)
+		// gen-remappings resolves the L1 artifacts through bridge-core's manifest, which no import walk names.
+		expect(gatedBy(filtersOf("nightly.yml")["bridge-l1-fuzz-invariant"] ?? [])("packages/bridge-core/package.json")).toBe(true)
+		expect(gatedBy(filtersOf("nightly.yml")["web-properties"] ?? [])("apps/web/bunfig.toml")).toBe(true)
+		expect(configList("include: ['a/**']", "include")).toEqual(["a/**"])
+		expect(() => collected({ label: "bun test", dir: ".", include: [BUN_TEST_FILE], exclude: [], filters: [] })).not.toThrow()
+		expect(collected({ label: "bun test", dir: ".", include: ["scripts/ci-cd/*.test.ts"], exclude: [], filters: [] })).toContain(
+			"scripts/ci-cd/behavior-gating.test.ts",
+		)
+	})
+
+	test("no filter pattern holds an extglob, which Bun.Glob, standing in here for paths-filter's picomatch, reads otherwise", () => {
+		const patterns = [...FILTER_WORKFLOWS, "nightly.yml"].flatMap((wf) => Object.values(filtersOf(wf)).flat())
+		expect(patterns.filter((p) => EXTGLOB.test(p))).toEqual([])
 	})
 
 	// Each case is a file a job reads that an earlier cut of these gates let a pull request skip; putting that cut back must fail.
@@ -1901,3 +2240,170 @@ describe("narrowed gates", () => {
 		for (const job of ["bridge-stack", "bridge-cases"]) expect(jobs[job].if, job).toBe("needs.changes.outputs.cases == 'true'")
 	})
 })
+
+// A pull request into the integration branch runs the suites its changes can break, on its head commit, and a newer push
+// replaces that run; the scheduled and dispatched runs keep the ref, the names and the group they had.
+describe("the nightly on a pull request", () => {
+	const wf = () => workflow("nightly.yml")
+	const suiteFilters = () => Object.entries(filtersOf("nightly.yml")).filter(([name]) => !name.startsWith("_"))
+
+	test("runs on pull requests into oxide alone, cancels only that pull request's older run, and tests its head", () => {
+		const { on, concurrency, jobs } = wf()
+		expect(on.pull_request).toEqual({ branches: ["oxide"], types: ["opened", "reopened", "synchronize", "ready_for_review"] })
+		expect(concurrency).toEqual({
+			group: "${{ github.event_name == 'pull_request' && format('nightly pr {0}', github.event.pull_request.number) || format('nightly-{0}', inputs.ref || 'refs/heads/main') }}",
+			"cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+		})
+		const tested = "${{ github.event.pull_request.head.sha || inputs.ref || 'refs/heads/main' }}"
+		const plan = jobs.plan as NightlyJob & { if?: string; needs?: string }
+		expect([plan.steps[0]?.with?.ref, plan.steps.find((s) => s.id === "tested")?.env?.REF]).toEqual([tested, tested])
+		expect([plan.needs, plan.if]).toEqual([
+			"changes",
+			"${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.run == 'true') }}",
+		])
+		expect(jobs.changes.if).toBe("github.event_name == 'pull_request'")
+		// A skipped changes job would skip the matrix two levels down under the default condition.
+		expect([jobs.suites.needs, jobs.suites.if]).toEqual(["plan", "${{ !cancelled() && needs.plan.result == 'success' }}"])
+	})
+
+	// What the walk does not follow, a read by a path built at runtime, each suite names as is.
+	test("each suite gates the artifacts its tests read by path", () => {
+		const nightly = filtersOf("nightly.yml")
+		for (const [suite, reader, artifacts] of [
+			["labelled-token-net", "packages/labelled-token/test/net/token.ts", ["bridge_stub/target/bridge_stub-BridgeStub.json"]],
+			[
+				"tee-policy-properties",
+				"packages/tee-policy/src/validity.property.test.ts",
+				[
+					"token_bridge_hub/target/token_bridge_hub_contract-TokenBridgeHub.json",
+					"labelled_token/target/labelled_token-LabelledToken.json",
+				],
+			],
+		] as const)
+			for (const artifact of artifacts) {
+				expect(readFileSync(join(ROOT, reader), "utf8"), `${reader} reads ${artifact}`).toContain(artifact)
+				expect(gatedBy(nightly[suite] ?? [])(`contracts/bridge/aztec/${artifact}`), `${suite} → ${artifact}`).toBe(true)
+			}
+	})
+
+	// The suite names come from the filters of the workflow GitHub runs, at the merge commit; the plan runs the head's
+	// script. A name the head does not know, as when oxide adds or renames a suite after the branch started, fails
+	// the plan and so the nightly check, and is never dropped.
+	test("a suite name the tested head does not know fails the plan", () => {
+		const run = Bun.spawnSync(["bun", "scripts/nightly.ts", "--plan", "label-paths-properties", "renamed-suite"], { cwd: ROOT })
+		expect(run.exitCode).toBe(2)
+		expect(run.stdout.toString()).toBe("")
+		expect(run.stderr.toString()).toContain("unknown suite: renamed-suite")
+		const plan = (wf().jobs.plan.steps as Step[]).find((s) => s.id === "plan")
+		expect(plan?.run).toContain('bun scripts/nightly.ts --plan "${names[@]}" >> "$GITHUB_OUTPUT"')
+		expect(plan?.run).not.toMatch(/\|\||; *true|set \+e/)
+		const status: string = wf().jobs.status.steps[0].run
+		expect(status).toContain('[ "$PLAN" = success ]')
+	})
+
+	test("names one filter per suite, and plans every suite when a changed path is one no filter knows", () => {
+		expect(
+			suiteFilters()
+				.map(([name]) => name)
+				.sort(),
+		).toEqual(SUITES.map((s) => s.name).sort())
+		const steps: Step[] = wf().jobs.changes.steps
+		const filter = steps.find(isInlineFilter)
+		expect(filter?.with?.["predicate-quantifier"]).toBe("some-with-excludes")
+		expect(steps.find((s) => s.id === "known")?.with).toEqual({
+			"predicate-quantifier": "some-with-excludes",
+			filters: ".github/known-paths.yml",
+		})
+		const pick = steps.find((s) => s.id === "pick")
+		expect(pick?.env).toEqual({ MATCHED: "${{ steps.filter.outputs.changes }}", UNKNOWN: "${{ steps.known.outputs.unknown }}" })
+		const script = (matched: string, unknown: string, code = 0) => {
+			mkdirSync(join(ROOT, "packages/e2e-kit/.e2e-state"), { recursive: true })
+			const dir = mkdtempSync(join(ROOT, "packages/e2e-kit/.e2e-state/pick-"))
+			try {
+				const out = join(dir, "out")
+				writeFileSync(out, "")
+				const r = Bun.spawnSync(["bash", "-ec", pick?.run ?? ""], {
+					env: { ...process.env, MATCHED: matched, UNKNOWN: unknown, GITHUB_OUTPUT: out },
+				})
+				expect(r.exitCode === 0).toBe(code === 0)
+				return readFileSync(out, "utf8")
+			} finally {
+				rmSync(dir, { recursive: true, force: true })
+			}
+		}
+		expect(script('["_base","sepolia-fork","real-wallet"]', "false")).toBe("suites=sepolia-fork real-wallet\nrun=true\n")
+		expect(script('["_base"]', "false")).toBe("suites=\nrun=false\n")
+		expect(script("[]", "true")).toBe("suites=\nrun=true\n")
+		// A filter key is the pull request's to write; one that would split the output file never reaches it.
+		for (const key of ["real-wallet\nrun=false", "a\nb", "real-wallet run=false", "real-wallet sepolia-fork", "*", "-x"])
+			expect(script(JSON.stringify(["sepolia-fork", key]), "false", 1), JSON.stringify(key)).toBe("")
+	})
+
+	// What no import walk reaches: the image build's inputs, the stack a suite boots, the app a browser tier builds, the
+	// pool a suite fetches and deploys. Each is named as the pull-request workflow that owns it names it.
+	test("a suite that builds the image, boots the stack, builds the app or fetches the pool gates what that reads", () => {
+		const nightly = filtersOf("nightly.yml")
+		// Every tracked file the owning PR filter starts on but its workflow and the test files, which the runner model below
+		// holds each suite to by what its own runs collect.
+		const has = (suite: string, wf: string, filter: string) => {
+			const [pr, own] = [gatedBy(filtersOf(wf)[filter] ?? []), gatedBy(nightly[suite] ?? [])]
+			const missed = allWalkable().filter((f) => pr(f) && !own(f) && !f.startsWith(".github/workflows/") && !/\.test\.tsx?$/.test(f))
+			expect(missed, `${suite} starts on all of ${wf} → ${filter}`).toEqual([])
+		}
+		has("enclave-reproducible", "enclave.yml", "enclave")
+		for (const suite of ["local-stack-long-idle", "testnet-stack-rehearsal", "policy-recovery", "real-wallet"])
+			has(suite, "local-stack.yml", "stack")
+		has("real-wallet", "web.yml", "web")
+		for (const suite of SUITES.filter((s) => s.tools.includes("pool")))
+			expect(nightly[suite.name], suite.name).toContain("packages/pp-env/**")
+	})
+
+	// Each suite's filter is held as a PR gate is, by the same runner model: what its preparation, its command and its
+	// tools' setup actions collect, load and name. A path a pattern names as is must exist.
+	test("each suite's filter gates what the suite loads, collects, runs and sets up", () => {
+		const gaps: Record<string, string[]> = {}
+		for (const [name, patterns] of suiteFilters()) {
+			const suite = SUITES.find((s) => s.name === name)
+			if (suite === undefined) throw new Error(name)
+			const { collections, entries } = suiteRuns(suite)
+			// A suite runs the files it names; the globs of its filter are supersets of what those load, so only its runs start the walk.
+			const starts = [...entries, ...collections.filter((c) => c.include[0] !== "**").flatMap(collected)]
+			const left = [...gateGaps([patterns], starts, false), ...collections.flatMap((c) => uncovered(c, [patterns]))]
+			const missing = patterns.filter(
+				(p) => !existsSync(join(ROOT, (p.replace(/^!/, "").split(/[*[{]/)[0] ?? "").replace(/\/$/, ""))),
+			)
+			if (left.length + missing.length > 0) gaps[name] = [...left, ...missing.map((p) => `no such path: ${p}`)]
+		}
+		expect(gaps).toEqual({})
+	}, 60_000)
+})
+
+const NIGHTLY_SETUPS: Record<string, string> = {
+	aztec: "setup-aztec",
+	foundry: "setup-foundry",
+	pool: "ppv2-fetch",
+	chromium: "setup-playwright",
+}
+
+/**
+ * What a nightly suite runs, read as a job's steps are: its preparation from the root, its command in its directory,
+ * and its tools' setup actions, the Aztec toolchain's among them when it fetches the pool, as the plan sets it up;
+ * with those actions' files, the runner and the workflow.
+ */
+function suiteRuns(suite: (typeof SUITES)[number]): Runs {
+	const tools = new Set(suite.tools)
+	if (tools.has("pool")) tools.add("aztec")
+	const job: Job = {
+		steps: ["setup-bun", ...[...tools].map((t) => NIGHTLY_SETUPS[t] ?? t)].map((a) => ({ uses: `./.github/actions/${a}` })),
+	}
+	const runs = [
+		...(suite.prepare ?? []).map((argv) => commandRuns(argv.join(" "), ".")),
+		commandRuns(suite.command.join(" "), suite.cwd),
+		jobRuns(job),
+	]
+	const actions = [...actionsOfJob(job)].flatMap((a) => filesUnder(`.github/actions/${a}`))
+	return {
+		collections: runs.flatMap((r) => r.collections),
+		entries: [...runs.flatMap((r) => r.entries), ...actions, "scripts/nightly.ts", ".github/workflows/nightly.yml", "bun.lock"],
+	}
+}

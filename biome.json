@@ -18,6 +18,7 @@
 			"!**/target",
 			"!**/*.svg",
 			"!packages/bridge-spec/vectors/*.json",
+			"!packages/tee-policy/fixtures/*.json",
 			"!packages/bridge-core/src/client/expected-code.json"
 		]
 	},

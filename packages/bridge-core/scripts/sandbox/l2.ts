@@ -33,17 +33,21 @@ type EmbeddedLike = {
 	createSchnorrAccount: (secretKey: unknown, salt: Fr, signingKey: unknown) => Promise<AccountManagerLike>
 }
 
-/** An actor's account as `wallet` now holds it (registered, not deployed), with the PXE secret key
- *  and complete address a test wallet needs to sign on the actor's behalf. */
-export async function actorAccount(
+/** The Schnorr account of `keys` at `salt` as `wallet` now holds it (registered, not deployed), with
+ *  the PXE secret key and complete address a test wallet needs to sign on its behalf. */
+export async function schnorrAccount(
 	wallet: unknown,
-	secret: Hex,
+	keys: { secretKey: Fr; signingKey: unknown },
 	salt: bigint = SANDBOX_ACTOR_SALT,
 ): Promise<{ address: AztecAddress; secretKey: Fr; completeAddress: CompleteAddress; manager: AccountManagerLike }> {
-	const { signingKey, secretKey } = await deriveNuloAccountKeys(Fr.fromHexString(secret))
-	const manager = await (wallet as EmbeddedLike).createSchnorrAccount(secretKey, new Fr(salt), signingKey)
+	const manager = await (wallet as EmbeddedLike).createSchnorrAccount(keys.secretKey, new Fr(salt), keys.signingKey)
 	const address = (await manager.getAccount()).getAddress()
-	return { address, secretKey, completeAddress: await manager.getCompleteAddress(), manager }
+	return { address, secretKey: keys.secretKey, completeAddress: await manager.getCompleteAddress(), manager }
+}
+
+/** An actor's account, its keys derived from `secret` as the Nulo wallet derives them, as `schnorrAccount`. */
+export async function actorAccount(wallet: unknown, secret: Hex, salt: bigint = SANDBOX_ACTOR_SALT) {
+	return schnorrAccount(wallet, await deriveNuloAccountKeys(Fr.fromHexString(secret)), salt)
 }
 
 /** The address an actor secret derives to — the same derivation the browser test wallet runs, so a

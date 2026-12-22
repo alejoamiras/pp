@@ -24,6 +24,7 @@ import { parseGrant } from "../wallet/grant"
 import type { Grant, WalletKind } from "../wallet/types"
 import { claimSealer } from "./claim-s1"
 import { type RagequitSeams, ragequitS1 } from "./ragequit-s1"
+import { handled } from "../../test-utils/handled"
 
 const PIN = { teeRegistry: A20("1e"), pcr0Hash: A32("3c"), teeL2Recipient: A32("1d") }
 const REGISTRY_ARGS = { admin: A32("1a"), poster: A32("1b"), birthIntake: A32("1c"), aspSigner: A20("1f"), aspWindowSec: 900 }
@@ -241,7 +242,7 @@ async function overtaken(o: RigOptions = {}) {
 			return LINK
 		},
 	})
-	const stale = r.run()
+	const stale = handled(r.run())
 	await atLink
 	r.forget()
 	release()
@@ -502,7 +503,7 @@ describe("the page's ragequit through the wallet's seal", () => {
 				return header(A32("0f"))
 			},
 		})
-		const stale = r.run()
+		const stale = handled(r.run())
 		await atAnchor
 		r.forget()
 		expect(await outcome(r.run())).toBe("SIGNER_BUSY")
