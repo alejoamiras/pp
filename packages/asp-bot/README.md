@@ -330,9 +330,10 @@ checks each list's length and root against the registry's record, so the server 
 leave a label out.
 
 The record route serves the last record the ASP key signed, in `@pp/bridge-core/asp-record`'s signed-lists
-wire form, which `parseSignedAspLists` reads and `verifiedAspRecord` checks under the binding the client pins
-from its own deployment. `version` is the number 1; every other number is a decimal string, and the leaves are
-those of the pool and birth lists:
+wire form, which `parseSignedAspLists` reads and `verifiedAspRecord` checks. The page's private send fetches it
+and runs both, under the binding the page pins from its own deployment; the local stack's tests read the signed
+record from the file the stack's manifest names (`bot.aspRecordFile`). `version` is the number 1; every other number
+is a decimal string, and the leaves are those of the pool and birth lists:
 
 ```json
 { "version": 1,
