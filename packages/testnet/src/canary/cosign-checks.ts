@@ -63,6 +63,8 @@ export type CosignSeen = {
 	unregistered: Address
 	/** The real settle's calldata, replayed after it mined. */
 	data: Hex
+	/** Every hash this run's sends of the settle returned; the transaction that paid must be one of them. */
+	sent: Hex[]
 }
 
 export const isSettleCall = (c: { functionName?: unknown }): c is SettleCall =>
@@ -109,7 +111,7 @@ export async function checkBeforeSettle(
 	from: Address,
 	t: SettleTarget,
 	c: SettleCall,
-): Promise<CosignSeen> {
+): Promise<Omit<CosignSeen, "sent">> {
 	const cosign = c.args.at(-1) as Cosign
 	const { exitId, checkpointNumber: checkpoint } = cosign
 	if (await l1.readContract({ address: t.portal, abi: PROCESSOR_PORTAL_ABI, functionName: "exitPaid", args: [exitId] }))
@@ -202,22 +204,29 @@ export async function checkAfterSettle(
 }
 
 /**
- * `w` with every settle it sends checked first by `checkBeforeSettle`; what each check saw goes to `seen`, keyed by exit
- * id. Any other call passes through untouched.
+ * `w` with every settle it sends checked first by `checkBeforeSettle`. Once a send returns, what its checks saw goes to
+ * `seen` by lower-case exit id, with every hash a send of that exit returned; a send that throws records nothing. A check
+ * that throws goes to `refused` under the exit id, since the bridge client reports any error from a send as `UNCERTAIN`.
+ * Any other call passes through untouched.
  */
 export function checkingSender<W extends { writeContract: (a: never) => Promise<Hex>; account?: { address: Address } }>(
 	w: W,
 	l1: Pick<PublicClient, "call" | "readContract">,
 	t: SettleTarget,
 	seen: Map<string, CosignSeen>,
+	refused: Map<string, unknown>,
 ): W {
 	const from = w.account?.address ?? fail("the sender has no account")
 	const writeContract = async (a: { functionName?: unknown; args?: readonly unknown[] }) => {
-		if (isSettleCall(a as never)) {
-			const s = await checkBeforeSettle(l1, from, t, a as SettleCall)
-			seen.set(s.exitId.toLowerCase(), s)
-		}
-		return w.writeContract(a as never)
+		if (!isSettleCall(a as never)) return w.writeContract(a as never)
+		const exitKey = ((a as SettleCall).args.at(-1) as Cosign).exitId.toLowerCase()
+		const s = await checkBeforeSettle(l1, from, t, a as SettleCall).catch((e: unknown) => {
+			refused.set(exitKey, e)
+			throw e
+		})
+		const hash = await w.writeContract(a as never)
+		seen.set(exitKey, { ...s, sent: [...(seen.get(exitKey)?.sent ?? []), hash] })
+		return hash
 	}
 	return { ...w, writeContract } as W
 }

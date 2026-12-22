@@ -57,7 +57,7 @@ export const ownerBalance = (c: Pick<ExitContext, "l1" | "d" | "payee">) =>
  * Each settle's checks (`checkingSender` before the send, `checkAfterSettle` after it) must all have run; each settled
  * burn enters the report, with what they saw, as it settles. At least one settle's replay must be refused as a second
  * payment, not only stopped by the paid-out reserve.
- * @throws CanaryError `SETTLED_UNCHECKED` for a ticket settled without this run's checks, as by another transaction;
+ * @throws CanaryError `SETTLED_UNCHECKED` for a ticket settled by a transaction no checked send of this run returned;
  *   `COSIGN_CHECK` when no settle's replay was refused as a second payment
  */
 export async function epochThenSettle(c: ExitContext, tickets: readonly ExitTicket[]): Promise<void> {
@@ -72,7 +72,11 @@ export async function epochThenSettle(c: ExitContext, tickets: readonly ExitTick
 		c.report.wait("epochProof", performance.now() - t0)
 	})
 	const io = {
-		settle: (t: ExitTicket) => c.client.settle(t, c.sender),
+		// The client reports any error from a send as UNCERTAIN; a settle its checks refused was never sent.
+		settle: (t: ExitTicket) =>
+			c.client.settle(t, c.sender).catch((e: unknown) => {
+				throw c.refused.get(ticketExitId(t).toLowerCase()) ?? e
+			}),
 		receipt: (hash: `0x${string}`) => c.l1.waitForTransactionReceipt({ hash, timeout: PUBLIC_CHAIN_TIMING.receiptTimeoutMs }),
 	}
 	const from = c.sender.account.address
@@ -83,7 +87,7 @@ export async function epochThenSettle(c: ExitContext, tickets: readonly ExitTick
 		settleEach(io, c.d.bridge.portal, ordered, async (t, l1TxHash, receipt) => {
 			const exitId = ticketExitId(t)
 			const seen = c.seen.get(exitId.toLowerCase())
-			if (!seen)
+			if (!seen?.sent.some((h) => h.toLowerCase() === l1TxHash.toLowerCase()))
 				throw new CanaryError("FAILED", "SETTLED_UNCHECKED", `L2 tx ${t.l2TxHash} settled in ${l1TxHash} without this run's checks`)
 			const { replay, replayNote } = await checkAfterSettle(c.l1, from, c.target, t, seen, receipt)
 			refused ||= refusesSecondPayment(replay)

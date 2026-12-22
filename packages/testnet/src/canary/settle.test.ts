@@ -1,8 +1,8 @@
-import { type ExitTicket, PROCESSOR_PORTAL_ABI, ticketExitId } from "@pp/bridge-core"
+import { BridgeClientError, type ExitTicket, PROCESSOR_PORTAL_ABI, ticketExitId } from "@pp/bridge-core"
 import { readFileSync } from "node:fs"
 import { type Address, encodeAbiParameters, encodeEventTopics, type Hex, type Log } from "viem"
 import { describe, expect, it, onTestFinished, vi } from "vitest"
-import { CanaryReport } from "../report"
+import { CanaryError, CanaryReport } from "../report"
 import { scratchHome } from "../test-support"
 import { type ExitContext, unsettledOf } from "./context"
 import type { CosignSeen } from "./cosign-checks"
@@ -70,10 +70,13 @@ const settledLog = (t: ExitTicket): Log =>
 /**
  * The chain as `--settle` reads it: the tickets the node shows, the owner's balance, and the portal, whose settle of a
  * ticket already paid returns the transaction that paid it (as bridge-core's does), sending nothing new. A new send goes
- * through the run's checking sender, which records what its checks saw, unless another payer's settle of a ticket in
- * `raced` lands first; `credit` is what the owner receives per settle.
+ * through the run's checking sender, which records what its checks saw and the hash its send returned. For a ticket in
+ * `raced` the send threw and another payer's settle landed; in `stolen` this run's send went out but the client returns
+ * another payer's transaction; in `refusedCheck` the checks failed, and the client reports the wallet's error as
+ * `UNCERTAIN`. `credit` is what the owner receives per settle.
  */
-function chain(credit = (t: ExitTicket) => t.amount, raced: readonly Hex[] = []) {
+function chain(o: { credit?: (t: ExitTicket) => bigint; raced?: Hex[]; stolen?: Hex[]; refusedCheck?: Hex[] } = {}) {
+	const credit = o.credit ?? ((t: ExitTicket) => t.amount)
 	const tickets: ExitTicket[] = []
 	const paid = new Map<string, Hex>()
 	const byL1 = new Map<Hex, ExitTicket>()
@@ -81,6 +84,7 @@ function chain(credit = (t: ExitTicket) => t.amount, raced: readonly Hex[] = [])
 	let sends = 0
 	const order: Hex[] = []
 	let seen = new Map<string, CosignSeen>()
+	let refused = new Map<string, unknown>()
 	const client = {
 		exitTickets: async () => [...tickets],
 		exitStatus: async (t: ExitTicket) => (paid.has(t.l2TxHash) ? "settled" : "ready"),
@@ -88,9 +92,16 @@ function chain(credit = (t: ExitTicket) => t.amount, raced: readonly Hex[] = [])
 			const done = paid.get(t.l2TxHash)
 			if (done) return done
 			const exitId = ticketExitId(t)
-			if (!raced.includes(t.l2TxHash)) seen.set(exitId.toLowerCase(), { exitId, checkpoint: 14n, cosigner: S1_SIGNER } as CosignSeen)
+			if (o.refusedCheck?.includes(t.l2TxHash)) {
+				refused.set(exitId.toLowerCase(), new CanaryError("FAILED", "COSIGN_CHECK", "the co-signature recovers another key"))
+				throw new BridgeClientError("UNCERTAIN")
+			}
+			const l1 = h(0x1000 + sends + 1)
+			const sent = o.stolen?.includes(t.l2TxHash) ? h(0xbeef) : l1
+			if (!o.raced?.includes(t.l2TxHash))
+				seen.set(exitId.toLowerCase(), { exitId, checkpoint: 14n, cosigner: S1_SIGNER, sent: [sent] } as CosignSeen)
 			order.push(t.l2TxHash)
-			const l1 = h(0x1000 + ++sends)
+			sends += 1
 			paid.set(t.l2TxHash, l1)
 			byL1.set(l1, t)
 			balance += credit(t)
@@ -113,6 +124,7 @@ function chain(credit = (t: ExitTicket) => t.amount, raced: readonly Hex[] = [])
 			report: () => Record<string, unknown>
 		}> => {
 			seen = new Map()
+			refused = new Map()
 			const c = {
 				d: { bridge: { portal: PORTAL, token: h(9) }, pool: { asset: `0x${"ab".repeat(20)}` } },
 				l1: {
@@ -124,6 +136,7 @@ function chain(credit = (t: ExitTicket) => t.amount, raced: readonly Hex[] = [])
 				client,
 				sender: { account: { address: SENDER } },
 				seen,
+				refused,
 				payee: PAYEE,
 				report: new CanaryReport(scratchHome(), { command: "canary", target: "own", l1ChainId: 11155111 }),
 				burns: listed.map((txHash) => ({ txHash })),
@@ -209,13 +222,29 @@ describe("canary --settle", () => {
 
 	it("still fails SETTLED_UNCHECKED for a ticket open at its start that it settled without its checks", async () => {
 		printed()
-		const ch = chain(undefined, [h(2)])
+		const ch = chain({ raced: [h(2)] })
 		ch.tickets.push(exitTicket(1))
 		expect((await ch.settle([h(1)])).outcome).toBe("PASS")
 		ch.tickets.push(exitTicket(2))
 		const run = await ch.settle([h(1), h(2)])
 		expect(run.outcome).toBe("SETTLED_UNCHECKED")
 		expect(run.message).toMatch(new RegExp(`L2 tx ${h(2)} settled in 0x0+1002 without this run's checks`))
+	})
+
+	it("fails SETTLED_UNCHECKED when the transaction that paid is not one this run's checked send returned", async () => {
+		printed()
+		const ch = chain({ stolen: [h(1)] })
+		ch.tickets.push(exitTicket(1))
+		const run = await ch.settle([h(1)])
+		expect([run.outcome, run.settled.size]).toEqual(["SETTLED_UNCHECKED", 0])
+	})
+
+	it("fails with the settle's own check, not the client's UNCERTAIN, when a check refused the send", async () => {
+		printed()
+		const ch = chain({ refusedCheck: [h(1)] })
+		ch.tickets.push(exitTicket(1))
+		const run = await ch.settle([h(1)])
+		expect([run.outcome, run.message, ch.sends()]).toEqual(["COSIGN_CHECK", "COSIGN_CHECK: the co-signature recovers another key", 0])
 	})
 
 	it("settles the smallest burn first, and fails COSIGN_CHECK when no settle's replay was refused as a second payment", async () => {
@@ -245,7 +274,7 @@ describe("canary --settle", () => {
 
 	it("fails BALANCE_DELTA when the owner's balance moved by other than what the settles paid", async () => {
 		printed()
-		const ch = chain(() => 0n)
+		const ch = chain({ credit: () => 0n })
 		ch.tickets.push(exitTicket(1), exitTicket(2))
 		const run = await ch.settle([h(1), h(2)])
 		expect([run.outcome, run.settled.size, run.message]).toEqual([

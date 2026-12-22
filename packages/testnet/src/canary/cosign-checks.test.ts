@@ -278,22 +278,40 @@ describe("the checks after a co-signed settle", () => {
 })
 
 describe("the checking sender", () => {
-	it("checks only settles, records each by lower-case exit id, and never sends one whose checks fail", async () => {
-		const inner = { writeContract: vi.fn(async (_: unknown) => w(0xf)), account: { address: FROM } }
+	it("checks only settles, records each by lower-case exit id with every hash its sends returned, and never sends one whose checks fail", async () => {
+		const sends = [w(0xf), w(0xe)]
+		const inner = { writeContract: vi.fn(async (_: unknown) => sends.shift() ?? w(0xd)), account: { address: FROM } }
 		const chain = before()
 		const seen = new Map<string, CosignSeen>()
-		const sender = checkingSender(inner, chain.l1, t, seen)
+		const refused = new Map<string, unknown>()
+		const sender = checkingSender(inner, chain.l1, t, seen, refused)
 		await sender.writeContract({ functionName: "approve", args: [] } as never)
 		expect([chain.spies.readContract.mock.calls.length, chain.spies.call.mock.calls.length, seen.size]).toEqual([0, 0, 0])
 		await sender.writeContract((await settleCall("settleRagequit")) as never)
-		expect([...seen.keys()]).toEqual([EXIT_ID.toLowerCase()])
-		const paid = checkingSender(inner, before({ paid: true }).l1, t, seen)
+		await sender.writeContract((await settleCall("settleRagequit")) as never)
+		expect([[...seen.keys()], seen.get(EXIT_ID.toLowerCase())?.sent]).toEqual([[EXIT_ID.toLowerCase()], [w(0xe), w(0xd)]])
+		const paid = checkingSender(inner, before({ paid: true }).l1, t, seen, refused)
 		await expect(paid.writeContract((await settleCall("settlePublicExit")) as never)).rejects.toMatchObject({
 			errorClass: "COSIGN_CHECK",
 		})
+		expect(refused.get(EXIT_ID.toLowerCase())).toMatchObject({ errorClass: "COSIGN_CHECK" })
 		expect(inner.writeContract.mock.calls.map(([q]) => (q as { functionName: string }).functionName)).toEqual([
 			"approve",
 			"settleRagequit",
+			"settleRagequit",
 		])
+	})
+
+	it("records no settle whose send threw, so another transaction paying its exit counts as unchecked", async () => {
+		const inner = {
+			writeContract: vi.fn(async (_: unknown): Promise<Hex> => {
+				throw new Error("nonce too low")
+			}),
+			account: { address: FROM },
+		}
+		const seen = new Map<string, CosignSeen>()
+		const sender = checkingSender(inner, before().l1, t, seen, new Map())
+		await expect(sender.writeContract((await settleCall("settleRagequit")) as never)).rejects.toThrow("nonce too low")
+		expect(seen.size).toBe(0)
 	})
 })

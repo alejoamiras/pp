@@ -48,13 +48,15 @@ function exitContext(
 	until: number | undefined,
 ): ExitContext {
 	const seen = new Map<string, CosignSeen>()
+	const refused = new Map<string, unknown>()
 	return {
 		...g,
 		client: bridgeClientOf(co.manifest, co.signer.transport),
-		sender: checkingSender(sender, g.l1, co.target, seen),
+		sender: checkingSender(sender, g.l1, co.target, seen, refused),
 		signer: co.signer,
 		target: co.target,
 		seen,
+		refused,
 		payee: g.d.expected.canaryOwner,
 		report: r,
 		...s,

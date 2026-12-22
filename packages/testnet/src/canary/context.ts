@@ -32,6 +32,8 @@ export type ExitContext = {
 	/** What each settle is checked against, and what each check saw, by lower-case exit id. */
 	target: SettleTarget
 	seen: Map<string, CosignSeen>
+	/** What each settle's checks threw, by lower-case exit id, before the send they refused. */
+	refused: Map<string, unknown>
 	/** The canary owner: every burn's payee. */
 	payee: Address
 	report: CanaryReport
