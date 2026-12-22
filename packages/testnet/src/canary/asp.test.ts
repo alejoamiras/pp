@@ -36,7 +36,7 @@ describe("the ASP trust", () => {
 	const REGISTRY = new Fr(0x22n)
 	const link = (args: Fr[], registry = REGISTRY) =>
 		({
-			core: { chainId: 11155111, rollupVersion: 7n },
+			core: { chainId: 11155111n, rollupVersion: 7n },
 			proof: { hubPreimage: { constructorArgs: [Fr.ZERO, Fr.ZERO, registry] }, aspRegistryPreimage: { constructorArgs: args } },
 		}) as unknown as ValidityLink
 	const asp = (signer: Fr, window: Fr) => [Fr.ZERO, Fr.ZERO, Fr.ZERO, signer, window]
@@ -47,7 +47,7 @@ describe("the ASP trust", () => {
 		expect(screenedTrustOf(l)).toEqual({
 			signer: `0x${"a5".padStart(40, "0")}`,
 			windowSec: 900n,
-			binding: { chainId: 11155111, rollupVersion: 7n, registry: REGISTRY.toString() },
+			binding: { chainId: 11155111n, rollupVersion: 7n, registry: REGISTRY.toString() },
 			marginSec: ASP_RECORD_MARGIN_SEC,
 		})
 	})
@@ -78,6 +78,7 @@ describe("the ASP trust", () => {
 				REFUSED_BOT,
 			])
 		}
+		expect(refusal(() => screenedTrustOf({ ...link([]), proof: {} } as unknown as ValidityLink))).toBeInstanceOf(TypeError)
 	})
 
 	it("refuses as the bot guard, naming the window, a window that leaves nothing of the margin", () => {
