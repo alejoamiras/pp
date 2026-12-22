@@ -1239,33 +1239,44 @@ describe("stops and blocks", () => {
 
 	// Fails if Check again on a bridge already sent, whose read fails, reads as a stop before the send ("The bridge
 	// stopped", "this step sent nothing"): a failed read is the wait's own stop, and any other cause keeps its sentence
-	// beside the after-send line.
+	// beside the after-send line. Each starts from another stop, so the one asserted is Check again's.
 	test.each([
-		["fails", () => new BridgeFailure("RPC_FAILED"), "CLAIMABLE_UNREAD", false],
-		["is refused by the deployment check", () => new BridgeFailure("DEPLOYMENT_MISMATCH"), "DEPLOYMENT_MISMATCH", true],
-	] as const)("Check again on a sent bridge whose read %s keeps it sent, offering only Check again", async (_branch, err, code, line) => {
-		let reads = 0
-		let down = false
-		const app = await openBridge(
-			memoryStore(),
-			sessionWith((session) => ({
-				waitClaimable: () => Promise.reject(new Error("node down")),
-				records: () => {
-					if (!down) return session.records()
-					reads++
-					return Promise.reject(err())
-				},
-			})),
-		)
-		await submit(app)
-		await expectStop("CLAIMABLE_UNREAD", "Your bridge was sent", "Check again")
-		down = true
-		await app.user.click(shown().getByRole("button", { name: "Check again" }))
-		await waitFor(() => expect(reads).toBeGreaterThan(0))
-		await act(() => new Promise((r) => setTimeout(r, 50)))
-		await expectStop(code, "Your bridge was sent", "Check again")
-		expect(shown().queryByText(AFTER_SEND) !== null).toBe(line)
-	})
+		[
+			"fails",
+			() => new BridgeFailure("DEPLOYMENT_MISMATCH"),
+			"DEPLOYMENT_MISMATCH",
+			() => new BridgeFailure("RPC_FAILED"),
+			"CLAIMABLE_UNREAD",
+			false,
+		],
+		[
+			"is refused by the deployment check",
+			() => new Error("node down"),
+			"CLAIMABLE_UNREAD",
+			() => new BridgeFailure("DEPLOYMENT_MISMATCH"),
+			"DEPLOYMENT_MISMATCH",
+			true,
+		],
+	] as const)(
+		"Check again on a sent bridge whose read %s keeps it sent, offering only Check again",
+		async (_branch, waitErr, first, readErr, code, line) => {
+			let down = false
+			const app = await openBridge(
+				memoryStore(),
+				sessionWith((session) => ({
+					waitClaimable: () => Promise.reject(waitErr()),
+					records: () => (down ? Promise.reject(readErr()) : session.records()),
+				})),
+			)
+			await submit(app)
+			await expectStop(first, "Your bridge was sent", "Check again")
+			down = true
+			await app.user.click(shown().getByRole("button", { name: "Check again" }))
+			await waitFor(() => expect(screen.getByTestId("bridge-failure").dataset.code).toBe(code))
+			await expectStop(code, "Your bridge was sent", "Check again")
+			expect(shown().queryByText(AFTER_SEND) !== null).toBe(line)
+		},
+	)
 
 	// Fails if Check again on a verified bridge's stop, its note on screen, takes the journal's earlier revert of that
 	// note for the bridge's fate and offers Prove again of the note that bridged; it waits on the bridge again instead.

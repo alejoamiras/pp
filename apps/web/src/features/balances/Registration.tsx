@@ -199,15 +199,29 @@ function numbered(session: Session, reads: RunReads, gate: () => Read | undefine
 /** A stop as it stands: `later`, the stop of a later run that sent nothing and named no transaction. */
 type Stop = Failed & { later?: Failed }
 
-/** Whether a stop says a call of its run may be out: one the page could not confirm, or one it names. */
-const mayBeOut = (f: Failed): boolean => f.code === "UNCERTAIN" || f.txHash !== undefined || namesTx(f)
+/** Whether a stop says a call of its run went out or may have: one the page could not confirm, or one it names. */
+const namesSend = (f: Failed): boolean => f.code === "UNCERTAIN" || f.txHash !== undefined || namesTx(f)
+
+/**
+ * The stops about a call of their run that is still unresolved: it may be out, or its effect went unread. Each speaks of
+ * that call and offers Check again first; none is a refusal a later read answers (no ETH, the keystore's), nor a revert
+ * or a replacement whose next read already asked for the call again.
+ */
+const UNRESOLVED: ReadonlySet<UiCode> = new Set([
+	"UNCERTAIN",
+	"TX_UNCONFIRMED",
+	"MINED_UNREAD",
+	"REGISTRATION_UNREAD",
+	"REGISTRATION_STALLED",
+])
 
 type RunState = { status: string; data?: unknown; error?: unknown }
 
 /**
  * The page's runs as their stops stand, oldest first, `undefined` while the last one runs. As exits' `afterRetry`
- * folds retries: a run whose stop sent nothing and names no transaction leaves standing an earlier stop that may be
- * out, its own stop beside it; a run that threw says nothing of what it sent, so it stands alone.
+ * folds retries: a run whose stop sent nothing and names no transaction leaves standing an earlier stop about a call
+ * still unresolved (`UNRESOLVED`), its own stop beside it; a run that threw says nothing of what it sent, so it stands
+ * alone.
  */
 function standing(runs: readonly RunState[]): { ok: true } | Stop | undefined {
 	const last = runs.at(-1)?.status
@@ -216,8 +230,8 @@ function standing(runs: readonly RunState[]): { ok: true } | Stop | undefined {
 	for (const m of runs) {
 		if (m.status !== "success" && m.status !== "error") continue
 		const r: RegisterResult = m.status === "success" ? (m.data as RegisterResult) : { ok: false, code: codeOf(m.error) ?? "UNKNOWN" }
-		const sentNothing = m.status === "success" && !r.ok && !mayBeOut(r)
-		kept = kept && !kept.ok && mayBeOut(kept) && sentNothing && !r.ok ? { ...kept, later: r } : r
+		const sentNothing = m.status === "success" && !r.ok && !namesSend(r)
+		kept = kept && !kept.ok && UNRESOLVED.has(kept.code) && sentNothing && !r.ok ? { ...kept, later: r } : r
 	}
 	return kept
 }
@@ -468,7 +482,7 @@ function Unread({
 }) {
 	const say = usePageMessage()
 	const last = useLastRun(session)
-	const stop = last && !last.ok && mayBeOut(last) ? last : undefined
+	const stop = last && !last.ok && namesSend(last) ? last : undefined
 	const title = refused ? "This account cannot register from this page" : "We could not read your pool registration"
 	return (
 		<Callout tone="bad" title={title} role="alert">
@@ -484,7 +498,7 @@ function Unread({
 			) : null}
 			{again ? (
 				<p className="text-xs">
-					{stop?.code === again
+					{stop?.code === again || stop?.later?.code === again
 						? "Reading your registration again failed too."
 						: `Reading your registration again failed. ${READ_SENTENCES[again] ?? say(again)}`}
 				</p>

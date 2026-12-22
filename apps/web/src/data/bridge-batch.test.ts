@@ -281,6 +281,25 @@ describe("a bridge of several notes", () => {
 		expect(p.picks().map((x) => [x.state, x.code])).toEqual(Array(3).fill(["open", undefined]))
 	})
 
+	// Fails if a run stopped before its send by one note's earlier transaction keeps another pick's older revert as its
+	// code: that pick would read Reverted for a run that sent nothing.
+	test("a run stopped by one note's earlier transaction leaves a pick whose older attempt reverted open without that revert", async () => {
+		const p = await page()
+		const b = (await p.session.notes()).find((n) => n.commitment === B) as PoolNoteView
+		p.control.failNext("send", "REVERTED")
+		await p.driver.submit({ note: b, amount: 60n * USDC, recipient: ACCOUNTS.aztec }, p.dispatch, p.signal)
+		p.dispatch({ type: "reset" })
+		const sent = p.control.state().sent.l1
+		p.control.failNext("submit", "MINED_UNREAD")
+		await p.bridge(200n * USDC)
+		expect(p.picks().map((x) => [x.note, x.state, x.code])).toEqual([
+			[A, "open", undefined],
+			[B, "open", undefined],
+			[C, "open", undefined],
+		])
+		expect(p.control.state().sent.l1).toBe(sent)
+	})
+
 	test("a single note's Send the rest that went through stays so with its hash: past a failed read, a reading with no record, and a record read back unread, which holds the note", async () => {
 		const p = await page()
 		p.control.failNext("send", "COPIED")

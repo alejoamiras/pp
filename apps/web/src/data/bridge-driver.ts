@@ -351,10 +351,13 @@ const failure = (code: UiCode, during: Failure["during"], extra: Partial<Failure
 
 /**
  * A verified bridge's read-only stop: at its record's own stage, since one read submitted was not read mined, and
- * offering only Check again, which `offerFor` alone would not at `submitted`. The bridge went out, so its stop says so.
+ * offering only Check again, which `offerFor` alone would not at `submitted`. The bridge went out, so its stop says so,
+ * unless it is a submitted record with no hash, which does not show that: its stop says it may be, as `follow`'s does.
  */
-const bridgeStop = (code: UiCode, shown: BridgeRecordView): BridgeEvent =>
-	failure(code, shown.step === "submitted" ? "submitted" : "mined", { offer: "check", afterSend: true })
+function bridgeStop(code: UiCode, shown: BridgeRecordView): BridgeEvent {
+	if (shown.step === "submitted" && !shown.l1TxHash) return failure("UNCERTAIN", "submitted", { offer: "check" })
+	return failure(code, shown.step === "submitted" ? "submitted" : "mined", { offer: "check", afterSend: true })
+}
 
 const fresh = (st: State, a: Attempt) =>
 	st.binding !== null &&
@@ -1081,7 +1084,9 @@ function afterThrow(st: State, found: Found, note: bigint, code: UiCode): PickPa
 	if (found.kind === "uncertain" && !("record" in found)) return { note, state: "open", ...why }
 	const patch = foundPick(st, found, note)
 	if (patch.state !== "open") return patch
-	return found.kind === "closed" && found.unspent ? { ...patch, ...why } : foundPick(st, { kind: "consumed" }, note)
+	// Why it is open is this run's to say: an older record's revert is not, as when the run stopped before its send.
+	const { code: _older, ...open } = patch
+	return found.kind === "closed" && found.unspent ? { ...open, ...why } : foundPick(st, { kind: "consumed" }, note)
 }
 
 /** The record a reading carries: an open one's (`Prior`), a closed one's, or the bridge's. */

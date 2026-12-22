@@ -1691,6 +1691,25 @@ describe("the bridge driver", () => {
 		}
 	})
 
+	// Fails if a verified bridge's read-only stop, on a record read submitted with no hash, says the bridge was sent:
+	// nothing shows its transaction went out, so it stops as UNCERTAIN, as `follow`'s does, offering only Check again.
+	test.each(["note", "shown"] as const)("a stop on a verified bridge read submitted with no hash may be out (%s)", async (way) => {
+		const unhashed: BridgeRecordView = { ...shown, step: "submitted" }
+		const h = harness()
+		h.session.waitClaimable = async () => {
+			throw new BridgeFailure("RPC_FAILED")
+		}
+		await h.resume(unhashed)
+		if (way === "note") {
+			h.session.records = async () => {
+				throw new BridgeFailure("RPC_FAILED")
+			}
+			await h.check(RECIPIENT, unhashed)
+		} else await h.checkShown(unhashed)
+		const f = h.machine().failure
+		expect([f?.code, f?.during, f?.offer, f?.afterSend]).toEqual(["UNCERTAIN", "submitted", "check", undefined])
+	})
+
 	// Fails if Check again forgets a claim its first reading saw: the journal deletes a claimed record on the read that
 	// sees it, so a later read finds none, and a lagging recover listing would put a bridge claimed elsewhere back.
 	test("Check again keeps the stop when its first reading saw another message's claim, which the journal then dropped", async () => {
