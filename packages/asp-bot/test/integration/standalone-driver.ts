@@ -25,6 +25,7 @@ await runStandaloneBot(
 			process.stdout.write(
 				`${JSON.stringify({ event: "ready", url: r.url, post: { ...r.post, sequence: r.post.sequence.toString() } })}\n`,
 			),
+		onSigned: () => process.stdout.write(`${JSON.stringify({ event: "signed" })}\n`),
 	},
 )
 process.stdout.write(`${JSON.stringify({ event: "stopped" })}\n`)
