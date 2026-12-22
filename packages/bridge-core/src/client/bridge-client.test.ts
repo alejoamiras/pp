@@ -571,7 +571,8 @@ describe("createBridgeClient", () => {
 			const kept = seen[1] as PolicyExitCosigner
 			expect(Object.keys(kept)).toEqual(["cosignTicket"])
 			await kept.cosignTicket(TICKET, pin)
-			expect(first.mock.contexts).toEqual([made])
+			expect(first.mock.contexts).toHaveLength(1)
+			expect(first.mock.contexts[0]).toBe(made)
 		})
 
 		it.each([
