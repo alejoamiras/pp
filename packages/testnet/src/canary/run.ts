@@ -151,6 +151,25 @@ function trackFinality(c: CanaryContext, block: bigint, blockTime: bigint): () =
 	return () => stop.abort()
 }
 
+/**
+ * The sender with `gateBridge` checked again at the deposit's own send, the bridge's only L1 send: the gate before the
+ * bridge step ran ahead of the preflight and the proof, and of any proof the client makes again. Its refusal is kept,
+ * since the client reports any error from a send as UNCERTAIN.
+ */
+function gatedSender(c: CanaryContext): { sender: CanaryContext["sender"]; refusal: () => unknown } {
+	let refusal: unknown
+	const writeContract = (async (a: never) => {
+		try {
+			gateBridge(c.until)
+		} catch (e) {
+			refusal = e
+			throw e
+		}
+		return c.sender.writeContract(a)
+	}) as CanaryContext["sender"]["writeContract"]
+	return { sender: { ...c.sender, writeContract }, refusal: () => refusal }
+}
+
 /** Bridges `amounts.bridge` of the note to the holder from the sender, never the owner. */
 async function bridge(c: CanaryContext, h: Holder, s: BridgeSession, note: { commitment: bigint }) {
 	await c.client.preflight({ recipient: h.account.address, wallet: h.device.wallet })
@@ -160,7 +179,9 @@ async function bridge(c: CanaryContext, h: Holder, s: BridgeSession, note: { com
 		portal: c.d.bridge.portal,
 		recipient: h.account.address,
 	})
-	const receipt = await c.client.submit(spend, c.sender, s).catch((e: unknown) => {
+	const gated = gatedSender(c)
+	const receipt = await c.client.submit(spend, gated.sender, s).catch((e: unknown) => {
+		if (gated.refusal()) throw gated.refusal()
 		// An UNCERTAIN end that knows its hash names a transaction that may still land.
 		if (e instanceof BridgeClientError && e.l1TxHash) {
 			c.report.set("bridgeL1Tx", e.l1TxHash)

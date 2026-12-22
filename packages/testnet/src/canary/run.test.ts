@@ -4,6 +4,7 @@ import { secretDerivationTypedData } from "@pp/pool-client"
 import type { Address, Hex } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { describe, expect, it, onTestFinished, vi } from "vitest"
+import { BridgeClientError } from "@pp/bridge-core"
 import { SnapshotError } from "@pp/label-paths"
 import { redact } from "../redact"
 import { CanaryReport } from "../report"
@@ -16,10 +17,12 @@ const m = vi.hoisted(() => ({
 	account: vi.fn(),
 	generateKey: vi.fn(),
 	watchLists: vi.fn(),
+	prepareBridgeSpend: vi.fn(),
 }))
 vi.mock("@pp/bridge-core", async (actual) => ({
 	...(await actual<typeof import("@pp/bridge-core")>()),
 	openBridgeSession: m.openBridgeSession,
+	prepareBridgeSpend: m.prepareBridgeSpend,
 }))
 vi.mock("@pp/bridge-core/account", async (actual) => ({
 	...(await actual<typeof import("@pp/bridge-core/account")>()),
@@ -137,5 +140,35 @@ describe("the canary's attach and account steps", () => {
 		const run = runCanary({ ...c, client: { preflight }, until: Date.now() + 30 * 60_000 } as never)
 		await expect(run).rejects.toMatchObject({ errorClass: "DEADLINE" })
 		expect([preflight.mock.calls.length, stop.mock.calls.length]).toEqual([0, 1])
+	})
+
+	it("checks the time again at the deposit's own send, after the preflight and the proof, and refuses it as DEADLINE", async () => {
+		const quiet = vi.spyOn(process.stdout, "write").mockReturnValue(true)
+		onTestFinished(() => quiet.mockRestore())
+		const counted = { kind: "counted", count: 1n }
+		m.watchLists.mockResolvedValue({ overlap: [], shields: counted, payments: counted, birthBound: "within", headroom: 1n })
+		const c = context(vi.fn(async () => {}))
+		m.account.mockResolvedValue({ address: { toString: () => h(3) } })
+		m.prepareBridgeSpend.mockResolvedValue({})
+		const start = Date.now()
+		let elapsed = 0
+		const clock = vi.spyOn(Date, "now").mockImplementation(() => start + elapsed)
+		onTestFinished(() => clock.mockRestore())
+		// The proof takes 2 of the 36 minutes the first gate found.
+		const preflight = vi.fn(async () => void (elapsed += 2 * 60_000))
+		const deposit = vi.fn(async () => h(5))
+		// As bridge-core does, a send that throws comes back UNCERTAIN.
+		const submit = async (_: unknown, sender: { writeContract(a: unknown): Promise<Hex> }) =>
+			sender.writeContract({ functionName: "bridgeFromPool" }).catch(() => {
+				throw new BridgeClientError("UNCERTAIN")
+			})
+		const run = runCanary({
+			...c,
+			client: { preflight, submit },
+			sender: { writeContract: deposit },
+			until: start + 36 * 60_000,
+		} as never)
+		await expect(run).rejects.toMatchObject({ errorClass: "DEADLINE" })
+		expect([preflight.mock.calls.length, deposit.mock.calls.length]).toEqual([1, 0])
 	})
 })

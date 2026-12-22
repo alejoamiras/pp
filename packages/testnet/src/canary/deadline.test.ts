@@ -7,6 +7,7 @@ import {
 	gateBridge,
 	gateBurns,
 	RUN_MIN_LEFT_MS,
+	refuseShortBridge,
 	refuseShortStart,
 	SETTLE_MIN_LEFT_MS,
 	SETTLE_RESERVE_MS,
@@ -55,5 +56,12 @@ describe("--until", () => {
 			expect.objectContaining({ name: "CanaryError", errorClass: "DEADLINE", exitClass: "FAILED" }),
 		)
 		expect(RUN_MIN_LEFT_MS).toBeGreaterThan(need)
+	})
+
+	it("refuses before any key a run whose preflight left too little for the bridge and both burns", () => {
+		const need = BRIDGE_TO_BURNS_MS + 2 * BURN_MS
+		expect(() => refuseShortBridge(undefined, NOW)).not.toThrow()
+		expect(() => refuseShortBridge(NOW + need, NOW)).not.toThrow()
+		expect(() => refuseShortBridge(NOW + need - 1, NOW)).toThrow(expect.objectContaining({ name: "GuardError", guard: "until" }))
 	})
 })

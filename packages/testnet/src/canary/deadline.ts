@@ -36,6 +36,19 @@ export function refuseShortStart(until: number | undefined, kind: "run" | "settl
 }
 
 /**
+ * Refuses, before any key is read, a run whose preflight left less than the bridge and both burns need.
+ * @throws GuardError `until`
+ */
+export function refuseShortBridge(until: number | undefined, now = Date.now()): void {
+	const need = BRIDGE_TO_BURNS_MS + 2 * BURN_MS
+	if (until === undefined || until - now >= need) return
+	throw new GuardError(
+		"until",
+		`--until leaves ${Math.max(0, Math.round((until - now) / 1000))} s after the preflight; the bridge and both burns need ${need / 1000} s`,
+	)
+}
+
+/**
  * Sends no bridge that could not reach both burns before `until`: once bridged, the value sits with a fresh account
  * only this process can spend.
  * @throws CanaryError `DEADLINE`

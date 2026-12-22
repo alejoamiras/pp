@@ -19,7 +19,7 @@ import { assertBridgeAmount } from "../canary/amounts"
 import { bridgeClientOf, type CanaryContext, type ExitContext, type Full, unsettledOf } from "../canary/context"
 import { type CosignSeen, checkingSender } from "../canary/cosign-checks"
 import { type Burn, epochProofBudgetMs } from "../canary/exits"
-import { refuseShortStart } from "../canary/deadline"
+import { refuseShortBridge, refuseShortStart } from "../canary/deadline"
 import { type Cosigning, cosigning, screenable } from "../canary/preflight"
 import { runCanary } from "../canary/run"
 import { settleListed } from "../canary/settle"
@@ -86,7 +86,8 @@ async function canary(file: string, mode: Mode, a: Extract<CanaryArgs, { kind: "
 	const { g, co } = await checkedFile(file, mode, a, r)
 	const { d } = g
 	const botUrl = loopback(d.network.botPort)
-	const { link, aspTrust } = await r.step("botRecord", () => screenable(g, co, botUrl, a.untilMs))
+	const { link, aspTrust } = await r.step("botRecord", () => screenable(g, co, botUrl, logLine, a.untilMs))
+	refuseShortBridge(a.untilMs)
 	const keys = readKeys(RUN_KEYS.canary, mode, { env: process.env }, l1AddressOf)
 	const ownerKey = keys.CANARY_OWNER_KEY as Hex
 	const owner = l1AddressOf(ownerKey)
