@@ -6,7 +6,9 @@ import { useApp } from "./context"
 export const STILL_WAITING_MS = 60_000
 
 export const STILL_WAITING: Record<WaitingWallet, string> = {
-	aztec: "Still waiting for your Aztec wallet; check its window.",
+	// At 60 s an Aztec wallet may show no request: a web wallet still loading its own code, or a wallet proving
+	// a transaction already approved.
+	aztec: "Still waiting for your Aztec wallet. If it shows a request, answer it there. Otherwise it may still be loading its code, or proving a transaction you already approved.",
 	ethereum: "Still waiting for your Ethereum wallet; check its window.",
 }
 

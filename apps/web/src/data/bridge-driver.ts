@@ -31,7 +31,11 @@ import type {
 import { checkAttempt, type Found, isPrior, isUnread, type PriorKind, priorAttempt, settlesMined } from "./reconcile"
 import { busyCode, type SendLock } from "./send-lock"
 
-/** The prover hangs without an error on some internal failures; 60 s covers the first use's 21 MB fetch. */
+/**
+ * The prover hangs without an error on some internal failures. A proof that starts with the proving files not loaded yet
+ * loads them too, and that counts against the 60 s: about 12 MB compressed, more than a link below about 0.2 MB/s moves
+ * in that time.
+ */
 export const PROVE_DEADLINE_MS = 60_000
 /** bridge-core keeps a preflight for 10 minutes; re-running at 9 leaves room for proving. */
 export const PREFLIGHT_FRESH_MS = 9 * 60_000
