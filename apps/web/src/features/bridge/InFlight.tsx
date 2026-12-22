@@ -23,8 +23,10 @@ import { NoticeLog } from "./NoticeLog"
 import { PickRow, PickRows, usePickLabels } from "./Picks"
 import { useClaimReason } from "./reasons"
 
+const PREPARED = "Checking the proof against the chain"
+
 const NOW: Record<string, { title: string; body: string }> = {
-	prepared: { title: "Checking the proof against the chain", body: "Your Ethereum wallet will ask you to send the bridge." },
+	prepared: { title: PREPARED, body: "Your Ethereum wallet will ask you to send the bridge." },
 	submitted: { title: "Sent: waiting for the Ethereum transaction to be mined", body: "Nothing to do; this takes a block or two." },
 	mined: { title: "Mined: waiting for Aztec to include the message", body: "Nothing to do; it follows Aztec's blocks (chain time)." },
 	claiming: { title: "Approve the claim in your Aztec wallet", body: "It asks for one transaction; the fee is sponsored." },
@@ -44,6 +46,12 @@ const DEV_NOW = {
 
 const walletNow = (m: BridgeMachine) => (m.attempt?.demo || m.batch?.demo ? DEV_NOW : WALLET_NOW)
 
+/** Prepared, for an attempt the local dev account sends. */
+const DEV_PREPARED = { title: PREPARED, body: "The local dev account will send the bridge." }
+
+const nowOf = (m: BridgeMachine, step: string) =>
+	awaitsWallet(m) ? walletNow(m) : step === "prepared" && m.attempt?.demo ? DEV_PREPARED : NOW[step]
+
 function crossing(m: BridgeMachine): CrossingState {
 	if (m.step === "claimed") return "arrived"
 	return m.failure ? "stopped" : "moving"
@@ -53,7 +61,7 @@ function crossing(m: BridgeMachine): CrossingState {
 function NowPanel({ m }: { m: BridgeMachine }) {
 	const step = m.step as string
 	if (m.phase === "pending") return <PendingClaim />
-	const now = awaitsWallet(m) ? walletNow(m) : NOW[step]
+	const now = nowOf(m, step)
 	if (!now) return null
 	return (
 		<Callout tone="wait" busy role="status" title={now.title}>
@@ -206,7 +214,6 @@ const BATCH_NOW: Partial<Record<BatchStage, { title: string; body: string }>> = 
 }
 
 function BatchSending({ m }: { m: BridgeMachine }) {
-	const n = m.batch?.picks.filter((p) => p.state === "picked").length ?? 0
 	if (awaitsWallet(m)) {
 		const now = walletNow(m)
 		return (
@@ -223,11 +230,12 @@ function BatchSending({ m }: { m: BridgeMachine }) {
 			role="status"
 			title={sent ? "Sent: waiting for the Ethereum transaction to be mined" : "Checking the proofs against the chain"}
 		>
+			{/* The send leaves out a note the chain shows bridged by then, so no count of the picks is promised. */}
 			{sent
 				? "Nothing to do; this takes a block or two."
 				: m.batch?.demo
-					? `The local dev account will send one transaction for all ${n} notes.`
-					: `Your Ethereum wallet will ask you to send one transaction for all ${n} notes.`}
+					? "The local dev account will send any notes that still need bridging."
+					: "Your Ethereum wallet will ask you to send any notes that still need bridging."}
 			{sent && m.l1TxHash ? (
 				<p className="mt-1 font-mono text-xs break-all" data-testid="pending-tx">
 					{m.l1TxHash}

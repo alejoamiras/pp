@@ -9,7 +9,7 @@ import { isAddressEqual } from "viem"
 import { useApp, usePageMessage } from "../../app/context"
 import { useLive } from "../../app/live"
 import { REGISTRATION_KEY } from "../../app/queries"
-import { BridgeFailure, codeOf, messageOf, type UiCode } from "../../data/errors"
+import { BridgeFailure, codeOf, messageOf, NothingSent, type UiCode } from "../../data/errors"
 import type { Session } from "../../data/ports"
 import { type RegisterDeps, type RegisterResult, type RunTx, registerOwner } from "../../data/register"
 import type { RegistrationCall, RegistrationStep } from "../../data/stack-types"
@@ -142,8 +142,10 @@ let readsStarted = 0
 
 /**
  * The session, with each of the run's reads of the step numbered as it starts. At the wallet handoff, a refusal from a
- * gate read started after the run's own stops the call, which may set a key another client registered; the chain can
- * still change after this check.
+ * gate read started after the run's own stops the call, which may set a key another client registered, and the call
+ * ends as `NothingSent` over that refusal; the chain can still change after this check. `gate` is the page's cached
+ * answer, which the page keeps while the gate is mounted and for five minutes after, so a run that outlives both
+ * goes on its own reads.
  */
 function numbered(session: Session, reads: RunReads, gate: () => Read | undefined): RegisterDeps["session"] {
 	return {
@@ -152,12 +154,22 @@ function numbered(session: Session, reads: RunReads, gate: () => Read | undefine
 			reads.decided = ++readsStarted
 			return session.registrationStep(after)
 		},
-		sendRegistration: (call, handoff) =>
-			session.sendRegistration(call, () => {
-				const newer = gate()
-				if (newer?.status === "refused" && newer.seq > (reads.decided ?? 0)) throw new BridgeFailure(newer.code)
-				handoff()
-			}),
+		sendRegistration: (call, handoff) => {
+			// The wallet layer reports any throw from the handoff as the wallet's no, so the refusal is kept here.
+			let refused: UiCode | null = null
+			return session
+				.sendRegistration(call, () => {
+					const newer = gate()
+					if (newer?.status === "refused" && newer.seq > (reads.decided ?? 0)) {
+						refused = newer.code
+						throw new BridgeFailure(newer.code)
+					}
+					handoff()
+				})
+				.catch((err: unknown) => {
+					throw refused !== null ? new NothingSent(new BridgeFailure(refused)) : err
+				})
+		},
 		registrationReceipt: (hash) => session.registrationReceipt(hash),
 		ethBalance: (after) => session.ethBalance(after),
 	}

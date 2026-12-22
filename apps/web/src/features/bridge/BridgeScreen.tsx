@@ -16,7 +16,7 @@ type View = "form" | "proving" | "flight" | "batch"
 const viewOf = (s: Screen): View => (s.mode === "live" || s.view === "picking" || s.view === "failure" ? "form" : s.view)
 
 /** Compositor-only motion (the crossing's runner) and static text, so it holds while proving blocks the main thread. */
-function ProvingPause({ label }: { label: bigint | undefined }) {
+function ProvingPause({ label, demo }: { label: bigint | undefined; demo: boolean }) {
 	return (
 		<div className="grid gap-4" data-testid="proving">
 			{label !== undefined ? (
@@ -28,7 +28,9 @@ function ProvingPause({ label }: { label: bigint | undefined }) {
 				role="status"
 				title="Proving — the page may pause for a few seconds; the first use downloads about 21 MB"
 			>
-				Nothing is sent until the proof is ready and your Ethereum wallet asks you.
+				{demo
+					? "Nothing is sent until the proof is ready; then the local dev account sends it."
+					: "Nothing is sent until the proof is ready and your Ethereum wallet asks you."}
 			</Callout>
 		</div>
 	)
@@ -121,7 +123,7 @@ export function BridgeScreen() {
 				<SignerStop />
 			</div>
 			{mode === "form" ? <Form screen={screen} /> : null}
-			{mode === "proving" ? <ProvingPause label={subject?.note?.label} /> : null}
+			{mode === "proving" ? <ProvingPause label={subject?.note?.label} demo={m.attempt?.demo === true} /> : null}
 			{mode === "flight" ? <InFlight /> : null}
 			{mode === "batch" ? <BatchFlight /> : null}
 		</Panel>

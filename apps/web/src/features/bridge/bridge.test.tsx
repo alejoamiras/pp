@@ -605,6 +605,32 @@ describe("the bridge screen", () => {
 		expect(screen.queryByText(/Approve or decline/)).toBeNull()
 	})
 
+	// Fails if a bridge the local dev account sends says the user's wallet will ask, before it is sent.
+	test.each([
+		["while it proves", "prove", "Nothing is sent until the proof is ready; then the local dev account sends it."],
+		["once its proof is made", "handoff", "The local dev account will send the bridge."],
+	] as const)("a bridge from the dev account says who sends it, %s", async (_when, hold, said) => {
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				l1: { ...s.l1, demo: { address: DEV, ready: async () => {} } },
+				sessions: {
+					...s.sessions,
+					open: async (a) => ({ ...(await s.sessions.open(a)), submit: () => new Promise(() => {}) }),
+				},
+			}),
+		})
+		await signIn(app.user)
+		await connectAztec(app.user)
+		await openForm(app)
+		await app.user.click(screen.getByRole("button", OFFER))
+		await screen.findByTestId("demo-sender")
+		if (hold === "prove") app.control.hangNext("prove")
+		await submit(app)
+		await screen.findByText(said)
+		expect(screen.queryByText(/your Ethereum wallet/i)).toBeNull()
+	})
+
 	test("a record whose transaction is pending at the RPC shows IN_FLIGHT with its hash and offers no send", async () => {
 		const store = memoryStore()
 		const first = await openBridge(store)

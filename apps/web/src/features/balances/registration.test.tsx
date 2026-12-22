@@ -681,6 +681,35 @@ describe("the pool registration step", () => {
 		screen.getByText(REFUSED)
 	})
 
+	// Fails if the page reads a call stopped at the handoff as the wallet's no: the wallet was never asked.
+	test("a second call stopped before the wallet after the first mined names no wallet refusal", async () => {
+		const { user, script, answer, net, control } = scriptedReads()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		await user.click(registerButton())
+		await waitFor(() => expect(net.asked).toBe(1))
+		const call = { function: "setViewingKey", from: ACCOUNTS.owner, to: FIXTURE_KEYSTORE, data: "0x7a1e0002", value: 0n } as const
+		const run = held({ status: "send", call })
+		script.push(run.read)
+		answer()
+		await waitFor(() => expect(script).toHaveLength(0))
+		const refuse = () => Promise.reject(new BridgeFailure("KEYS_REGISTERED_ELSEWHERE"))
+		script.push(refuse)
+		refocus()
+		await screen.findByText(REFUSED)
+		script.push(refuse)
+		act(() => run.land())
+		await waitFor(() => expect(net.asked).toBe(2))
+		await settled()
+		expect(control.state().sent.l1).toBe(1)
+		expect(screen.queryByText(/declined/)).toBeNull()
+		// A later read that offers the call again shows the step with no stop of the wallet's.
+		script.push(async () => ({ status: "send", call }))
+		refocus()
+		await screen.findByTestId("register-step")
+		expect(screen.queryByText(/declined/)).toBeNull()
+	})
+
 	// Fails if a second click before the page renders the first run starts another run.
 	test("two clicks on Register before it renders busy start one run", async () => {
 		const { user, net } = scriptedReads()

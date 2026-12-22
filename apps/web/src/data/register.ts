@@ -5,7 +5,7 @@
  * resent on its own: a step the chain still needs once its call mined stops the run.
  */
 import { type Address, type Hash, isAddressEqual } from "viem"
-import { codeOf, isWalletRefusal, type UiCode } from "./errors"
+import { codeOf, isWalletRefusal, NothingSent, type UiCode } from "./errors"
 import type { Session } from "./ports"
 import { bindOwnerSend, type SendContext } from "./sends"
 import type { RegistrationCall, RegistrationStep } from "./stack-types"
@@ -46,9 +46,13 @@ type Failed = Extract<RegisterResult, { ok: false }>
 /** Each call sets one of the owner's two keys, so a third means the chain is not moving. */
 const MAX_CALLS = 2
 
-/** A failed send: the guard's refusal and the wallet's no sent nothing; anything else past the handoff may have. */
+/**
+ * A failed send: the guard's refusal, a `NothingSent` and the wallet's no sent nothing; anything else past the handoff
+ * may have. A wallet method retried after the first handoff can still end as `NothingSent`.
+ */
 function sendFailure(err: unknown, refused: boolean, handedOff: boolean): UiCode {
 	if (refused) return "CONTEXT_CHANGED"
+	if (err instanceof NothingSent) return codeOf(err.failure) ?? "RPC_FAILED"
 	if (isWalletRefusal(err)) return "WALLET_REJECTED"
 	if (handedOff) return "UNCERTAIN"
 	return codeOf(err) ?? "RPC_FAILED"

@@ -565,7 +565,7 @@ const reverted = (r: BridgeRecordView) => typeof r.step === "object" && r.step.e
 /** What the journal and the chain show for a note, on screen: a record as it stands, or why nothing may send. */
 function foundEvent(st: State, found: Found, note: bigint): BridgeEvent {
 	// A revert left the note unspent; spent in the same reading, it went elsewhere since, and nothing may resend it.
-	if (found.kind === "closed" && !found.unspent && reverted(found.record)) return foundEvent(st, { kind: "consumed" }, note)
+	if (found.kind === "closed" && found.spent && reverted(found.record)) return foundEvent(st, { kind: "consumed" }, note)
 	if (found.kind === "closed" && isUnread(found.record)) holdMined(st, note, found.record.l1TxHash)
 	if (found.kind === "bridge" || found.kind === "closed") return { type: "record", record: found.record }
 	const code = PRIOR_CODES[found.kind]
@@ -749,7 +749,8 @@ async function follow(st: State, record: BridgeRecordView, dispatch: Dispatch, s
 		// Whatever the cause, its one way on is Check again, a read: the bridge is out, or may be.
 		// A submitted record with no hash does not show that its transaction went out: its stop says it may be.
 		if (record.step === "submitted" && !record.l1TxHash) return dispatch(failure("UNCERTAIN", "submitted", { offer: "check" }))
-		dispatch(failure(waitFailure(err), record.step, { offer: "check", afterSend: true }))
+		// The record may hold the only hash on screen, as after Open of a listed bridge.
+		dispatch(failure(waitFailure(err), record.step, { offer: "check", afterSend: true, ...hashOf(record) }))
 	}
 }
 
@@ -1030,6 +1031,7 @@ function held(st: State, note: bigint, l1TxHash: Hash | undefined, record?: Brid
 
 /** A pick as the journal and the chain show its note. */
 function foundPick(st: State, found: Found, note: bigint): PickPatch {
+	if (found.kind === "closed" && found.spent && reverted(found.record)) return foundPick(st, { kind: "consumed" }, note)
 	if (found.kind === "bridge") return { note, state: "bridged", record: found.record, claim: "waiting" }
 	if (found.kind === "closed")
 		return isUnread(found.record) ? held(st, note, found.record.l1TxHash, found.record) : closedPick(found.record, note)

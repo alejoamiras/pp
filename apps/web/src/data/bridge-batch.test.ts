@@ -660,6 +660,36 @@ describe("a bridge of several notes", () => {
 		expect(p.bridges().find((b) => b.note === first.note)).toMatchObject({ state: "mined" })
 	})
 
+	// Fails if Check again on a pick reads a reverted last record as leaving the note free after the same reading shows
+	// it spent: the pick would offer Send the rest for a note gone elsewhere.
+	test("Check again on a pick whose last attempt reverted closes it once its note reads spent, and not while it reads exiting", async () => {
+		const p = await page()
+		p.control.failNext("send", "LOST")
+		await p.bridge(200n * USDC)
+		const first = p.picks()[0] as BatchPick
+		const nullifier = await p.session.nullifierOf(first.note)
+		const reverted: BridgeRecordView = {
+			id: "reverted",
+			nullifier,
+			recipient: ACCOUNTS.aztec,
+			amount: first.amount,
+			l1TxHash: `0x${"ef".repeat(32)}`,
+			step: { error: "REVERTED" },
+		}
+		const records = vi.spyOn(p.session, "records")
+		records.mockResolvedValue([reverted])
+		const notes = await p.session.notes()
+		const reading = (status: PoolNoteView["status"]) => notes.map((n) => (n.commitment === first.note ? { ...n, status } : n))
+		const read = vi.spyOn(p.session, "notes")
+		read.mockResolvedValue(reading("exiting"))
+		await p.driver.checkPick(first, ACCOUNTS.aztec, p.dispatch, p.signal)
+		expect(p.picks()[0]).toMatchObject({ state: "open", code: "REVERTED" })
+		read.mockResolvedValue(reading("spent"))
+		await p.driver.checkPick(p.picks()[0] as BatchPick, ACCOUNTS.aztec, p.dispatch, p.signal)
+		expect(p.picks()[0]).toMatchObject({ state: "closed", code: "CONSUMED_ELSEWHERE" })
+		expect(pickActions(p.picks()[0] as BatchPick)).toEqual([])
+	})
+
 	test("a reload's claim set is the connected account's bridges with a note the session lists, as picks not yet ready", async () => {
 		const store = memoryStore()
 		const first = await page(store)

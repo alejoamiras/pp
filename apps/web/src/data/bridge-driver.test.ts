@@ -1216,9 +1216,13 @@ describe("the bridge driver", () => {
 	test.each([
 		["its last attempt reverted and none open", { reverted: true }, "REVERTED"],
 		// Fails if a reverted record speaks for its note after the same reading shows that note spent.
-		["its last attempt reverted and its note spent since", { reverted: true, spent: true }, "CONSUMED_ELSEWHERE"],
+		["its last attempt reverted and its note spent since", { reverted: true, note: "spent" }, "CONSUMED_ELSEWHERE"],
+		["its last attempt reverted and its note exited since", { reverted: true, note: "exited" }, "CONSUMED_ELSEWHERE"],
+		// Fails if a note read exiting, or missing from the reading, closes for good as spent elsewhere.
+		["its last attempt reverted and its note exiting", { reverted: true, note: "exiting" }, "REVERTED"],
+		["its last attempt reverted and its note missing from the reading", { reverted: true, note: "missing" }, "REVERTED"],
 		["no record left and its note unspent", {}, "UNCERTAIN"],
-		["no record left and its note spent", { spent: true }, "CONSUMED_ELSEWHERE"],
+		["no record left and its note spent", { note: "spent" }, "CONSUMED_ELSEWHERE"],
 		["no record left and the bridge's event for the recipient", { seen: true }, null],
 	] as const)("Check again with %s shows that and never proves or submits", async (_name, o, code) => {
 		const h = harness()
@@ -1226,7 +1230,7 @@ describe("the bridge driver", () => {
 		const hash = `0x${"ef".repeat(32)}` as Hex
 		if ("reverted" in o) h.session.records = async () => [{ ...base, l1TxHash: hash, step: { error: "REVERTED" } }]
 		if ("seen" in o) h.session.recover = async () => [{ ...base, l1TxHash: hash, step: "mined" }]
-		if ("spent" in o) h.session.notes = async () => [{ ...NOTE, status: "spent" }]
+		if ("note" in o) h.session.notes = async () => (o.note === "missing" ? [] : [{ ...NOTE, status: o.note }])
 		const record = await h.check()
 		expect(h.session.prove).not.toHaveBeenCalled()
 		expect(h.session.submit).not.toHaveBeenCalled()
@@ -1414,8 +1418,10 @@ describe("the bridge driver", () => {
 			h.session.waitClaimable = async () => {
 				throw err
 			}
-			await h.follow({ ...MINED, ...sent, step })
-			expect(h.machine().failure).toStrictEqual({ code, during: step, offer: "check", afterSend: true })
+			// As Open of a listed bridge: the record's hash is on the screen's record alone, so the stop carries it.
+			await h.resume({ ...MINED, ...sent, step })
+			expect(h.machine().failure).toStrictEqual({ code, during: step, offer: "check", afterSend: true, ...sent })
+			expect(bridgeView(h.machine(), FIXTURE_PAGE).steps.find((s) => s.key === "submitted")?.status).toBe("done")
 		}
 		// A submitted record with no hash does not show its send: its stop says it may be out, and only reads again.
 		h.session.waitClaimable = async () => {
