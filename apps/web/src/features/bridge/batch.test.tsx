@@ -2,7 +2,7 @@
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { chainName } from "../../data/chain"
-import { BridgeFailure, messageOf, UNCERTAIN_WORST_CASE } from "../../data/errors"
+import { BridgeFailure, messageOf, REVERTED_READ_SINCE, UNCERTAIN_WORST_CASE } from "../../data/errors"
 import { IN_FLIGHT_STATE } from "../../data/model"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { nullifierOf } from "../../data/fixtures/session"
@@ -1397,12 +1397,12 @@ describe("a bridge of several notes that did not all go through", () => {
 	// that is false for its picks, or a pick without its own words: it proved and sent nothing, and each placed pick says
 	// what its record says, in that code's words.
 	test.each([
-		["an open record", "open", "160", "Nothing was sent", "Unconfirmed", ["todo", "todo", "todo"], "UNCERTAIN", false],
+		["an open record", "open", "160", "Nothing new was sent", "Unconfirmed", ["todo", "todo", "todo"], "UNCERTAIN", false],
 		[
 			"a transaction pending at the RPC",
 			"pending",
 			"160",
-			"Nothing was sent",
+			"Nothing new was sent",
 			IN_FLIGHT_STATE,
 			["todo", "todo", "todo"],
 			"IN_FLIGHT",
@@ -1413,7 +1413,7 @@ describe("a bridge of several notes that did not all go through", () => {
 			"our own transaction mined, its event not read yet",
 			"mined",
 			"160",
-			"Nothing was sent",
+			"Nothing new was sent",
 			IN_FLIGHT_STATE,
 			["todo", "todo", "todo"],
 			"IN_FLIGHT",
@@ -1443,7 +1443,7 @@ describe("a bridge of several notes that did not all go through", () => {
 			"a note spent since",
 			"spent",
 			"160",
-			"Nothing was sent",
+			"Nothing new was sent",
 			"Spent elsewhere",
 			["todo", "todo", "todo"],
 			"CONSUMED_ELSEWHERE",
@@ -1496,6 +1496,33 @@ describe("a bridge of several notes that did not all go through", () => {
 		await waitFor(() => alert.getByText(title))
 		expect([[A, B].map((n) => pickRow(n).getByText("Not sent").textContent), batchSteps()]).toEqual([["Not sent", "Not sent"], steps])
 	})
+
+	// Fails if a revert's stop says the note is unspent, and invites proving again, once the note's own reading says
+	// otherwise: its line shows where the note stands, and the stop says only that the transaction reverted.
+	test.each(["exiting", "spent", "approved"] as const)(
+		"a one-note run that reverts, its note then read %s, says only what is so",
+		async (status) => {
+			let after = false
+			const app = await home(
+				storeWith(B60),
+				sessionWith((session) => ({
+					notes: async () => (await session.notes()).map((n) => (after && n.commitment === B ? { ...n, status } : n)),
+				})),
+			)
+			await openMain(app, "160")
+			app.control.failNext("send", "COPIED")
+			await submit(app)
+			const rest = await screen.findByRole("button", { name: /^Send the/ })
+			after = true
+			app.control.failNext("send", "REVERTED")
+			await app.user.click(rest)
+			const alert = within(await screen.findByRole("alert"))
+			const [says, not] =
+				status === "approved" ? [messageOf("REVERTED"), REVERTED_READ_SINCE] : [REVERTED_READ_SINCE, messageOf("REVERTED")]
+			await waitFor(() => alert.getByText(says))
+			expect(alert.queryByText(not)).toBeNull()
+		},
+	)
 
 	test("claims the bridged note and sends only the unsent ones, and an unconfirmed note never holds back the claim", async () => {
 		const { seen, patch } = counting()

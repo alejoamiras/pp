@@ -10,6 +10,8 @@ import type { SpendWalletRefusal, WalletRefusal } from "@pp/bridge-core/wallet-s
 
 /** Outcomes the app names itself, beside bridge-core's closed set. */
 export type AppCode =
+	/** The pool shows a note neither unspent nor spent (an exit under way, or a reading that missed it): read again. */
+	| "NOTE_UNREAD"
 	| "PROVE_TIMEOUT"
 	| "PROVE_FAILED"
 	| "CONTEXT_CHANGED"
@@ -273,6 +275,8 @@ const MESSAGES: Record<UiCode, string> = {
 	SIMULATION_REVERTED: "The bridge would fail on Ethereum, so nothing was sent.",
 	REVERTED: "The Ethereum transaction reverted; your note is unspent. Prove again to retry.",
 	CONSUMED_ELSEWHERE: "This note was spent by another bridge or outside the bridge.",
+	NOTE_UNREAD:
+		"The pool does not show this note as unspent or as spent. An exit of it may be under way, or the last reading missed it. Check again reads the pool again; it sends nothing.",
 	NOTE_NOT_FOUND: "This note is not in your pool account.",
 	OPENING_MISMATCH: "The note does not match the bridge record, so nothing was claimed.",
 	NOT_CLAIMABLE: "This bridge cannot be claimed.",
@@ -567,6 +571,9 @@ export const REQUEST_CODE_MESSAGES: Record<RequestCodeRefusal, string> = {
 	field: "That code holds a value no request can have. Copy it again from whoever sent it.",
 	token: "That code is for another token, so this page cannot pay it.",
 }
+
+/** A revert's stop once its own transaction's pick does not read open as reverted: the note's line says where it is. */
+export const REVERTED_READ_SINCE = "The Ethereum transaction reverted. The note's own line says where it stands now."
 
 /** The worst case of sending again after `UNCERTAIN`, said before the button. */
 export const UNCERTAIN_WORST_CASE = "A note can be spent only once, so if both transactions go out, one fails and costs gas only."

@@ -559,6 +559,7 @@ const PRIOR_CODES: Record<Exclude<PriorKind, "bridge">, UiCode> = {
 	"in-flight": "IN_FLIGHT",
 	uncertain: "UNCERTAIN",
 	consumed: "CONSUMED_ELSEWHERE",
+	"note-unread": "NOTE_UNREAD",
 }
 
 /** Holds a note whose transaction went through, its result unread, as one still pending is held. */
@@ -572,10 +573,26 @@ const releaseMined = (st: State, note: bigint) => {
 
 const reverted = (r: BridgeRecordView) => typeof r.step === "object" && r.step.error === "REVERTED"
 
+/**
+ * A closed record that reverted speaks for its note only while the same reading shows it unspent: spent, the note went
+ * elsewhere since and nothing may resend it; neither way, its state is not known yet.
+ */
+function revertRead(found: Found): Found {
+	if (found.kind !== "closed" || !reverted(found.record)) return found
+	switch (found.reading) {
+		case "unspent":
+			return found
+		case "spent":
+			return { kind: "consumed" }
+		case "neither": {
+			return { kind: "note-unread", record: found.record }
+		}
+	}
+}
+
 /** What the journal and the chain show for a note, on screen: a record as it stands, or why nothing may send. */
-function foundEvent(st: State, found: Found, note: bigint): BridgeEvent {
-	// A revert left the note unspent; spent in the same reading, it went elsewhere since, and nothing may resend it.
-	if (found.kind === "closed" && found.spent && reverted(found.record)) return foundEvent(st, { kind: "consumed" }, note)
+function foundEvent(st: State, read: Found, note: bigint): BridgeEvent {
+	const found = revertRead(read)
 	if (found.kind === "closed" && isUnread(found.record)) holdMined(st, note, found.record.l1TxHash)
 	if (found.kind === "bridge" || found.kind === "closed") return { type: "record", record: found.record }
 	const code = PRIOR_CODES[found.kind]
@@ -1065,21 +1082,21 @@ function held(st: State, note: bigint, l1TxHash: Hash | undefined, record?: Brid
 }
 
 /** A pick as the journal and the chain show its note. */
-function foundPick(st: State, found: Found, note: bigint): PickPatch {
-	if (found.kind === "closed" && found.spent && reverted(found.record)) return foundPick(st, { kind: "consumed" }, note)
+function foundPick(st: State, read: Found, note: bigint): PickPatch {
+	const found = revertRead(read)
 	if (found.kind === "bridge") return { note, state: "bridged", record: found.record, claim: "waiting" }
 	if (found.kind === "closed")
 		return isUnread(found.record) ? held(st, note, found.record.l1TxHash, found.record) : closedPick(found.record, note)
 	const code = PRIOR_CODES[found.kind]
 	remember(st, code, note)
-	const record = "record" in found ? (found.record as BridgeRecordView) : undefined
+	const record = "record" in found ? found.record : undefined
 	const seen = record ? { record, ...hashOf(record) } : {}
 	return { note, state: found.kind === "consumed" ? "closed" : "unconfirmed", code, ...seen }
 }
 
 /**
  * A pick after a run that threw, from one reading of its note. It is open only when that same reading
- * shows the note unspent: no record at all, or a last record that reverted, and `code` says why.
+ * shows the note unspent: no record at all, or a last record that reverted (`revertRead`), and `code` says why.
  */
 function afterThrow(st: State, found: Found, note: bigint, code: UiCode): PickPatch {
 	// A code about one note's earlier attempt names no other note, so an open pick gets none.
@@ -1089,11 +1106,11 @@ function afterThrow(st: State, found: Found, note: bigint, code: UiCode): PickPa
 	if (patch.state !== "open") return patch
 	// Why it is open is this run's to say: an older record's revert is not, as when the run stopped before its send.
 	const { code: _older, ...open } = patch
-	return found.kind === "closed" && found.unspent ? { ...open, ...why } : foundPick(st, { kind: "consumed" }, note)
+	return { ...open, ...why }
 }
 
 /** The record a reading carries: an open one's (`Prior`), a closed one's, or the bridge's. */
-const recordOf = (found: Found | null) => (found && "record" in found ? (found.record as BridgeRecordView) : undefined)
+const recordOf = (found: Found | null) => (found && "record" in found ? found.record : undefined)
 
 /**
  * Whether a reading shows what became of a pick held gone through with hash `h`: the note's bridge or claim,
@@ -1134,7 +1151,7 @@ function provesFate(shown: BridgeRecordView, found: Found): boolean {
 	if (found.kind === "bridge") return true
 	if (seen.step === "claimed") return sameClaim(shown.receipt, seen.receipt)
 	const reverted = typeof seen.step === "object" && seen.step.error === "REVERTED"
-	return reverted && shown.receipt === undefined && found.unspent
+	return reverted && shown.receipt === undefined && found.reading === "unspent"
 }
 
 /** A pick read again: one verified bridged moves only on a reading that proves its fate (`provesFate`), else stays bridged and `unread`, for Check again. */
@@ -1258,21 +1275,24 @@ async function runBatch(
 	}
 }
 
-/** Why the open picks of `batch` must not go again, or `null`. */
+/** Why the open picks of `batch` must not go again at all, or `null`. */
 function restRefusal(st: State, batch: BatchRun, open: readonly BatchPick[]): UiCode | null {
 	// A claim chunk's answer would otherwise land as the screen's failure in the middle of the run.
 	if (batchRunning(st) || st.chunk.running) return "IN_FLIGHT"
 	const refused = st.deps.claimRefusal() ?? contextRefusal(batch.recipient, st.deps.context(), st.deps.deployment.chainId)
 	if (refused !== null) return refused
-	for (const { note } of open) {
-		const closed = st.closed.get(note)
-		if (closed !== undefined) return closed
-		const held = holdOf(st, note)
-		if (held !== null) return held
-		if (st.active.has(note)) return "IN_FLIGHT"
-		if (st.unsettled.has(note)) return "UNCERTAIN"
-	}
-	return null
+	// Another run's hold ends with that run, which places its note.
+	return open.some((p) => st.active.has(p.note)) ? "IN_FLIGHT" : null
+}
+
+/**
+ * An open pick whose note this session holds itself, which no journal read shows: gone through, its result unread,
+ * which outranks a reading of its note spent, or closed. `null` while neither holds it.
+ */
+function heldPick(st: State, note: bigint): (PickPatch & { code: UiCode }) | null {
+	if (st.mined.has(note)) return { ...held(st, note, st.mined.get(note)), code: "MINED_UNREAD" }
+	const closed = st.closed.get(note)
+	return closed === undefined ? null : { note, state: "closed", code: closed }
 }
 
 async function sendRest(
@@ -1289,6 +1309,14 @@ async function sendRest(
 	const refused = drifted(st, shown) ?? refusalEvent(restRefusal(st, batch, open))
 	if (refused !== null) {
 		emit(refused)
+		return []
+	}
+	// This session's own holds are placed at once, and the press sends nothing; the next takes the others. A reading's
+	// hold is not placed from memory: the run's journal read places a note still held before any proof, and a hold with
+	// no record left lifts at the next reading.
+	const holds = open.flatMap((p) => heldPick(st, p.note) ?? [])
+	if (holds.length > 0) {
+		emit({ type: "picks", picks: holds, pressed: true })
 		return []
 	}
 	return asBatchRun(st, signal, () => runBatch(st, open, batch.recipient, emit, signal))

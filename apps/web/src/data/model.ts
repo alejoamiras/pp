@@ -17,6 +17,7 @@ import {
 	type Offer,
 	type PickState,
 	provesBridge,
+	sameTx,
 	stalls,
 } from "./bridge-machine"
 import { chainName } from "./chain"
@@ -185,8 +186,8 @@ export const unattributed = (picks: readonly BatchPick[], stop: Failure | null):
 export function pickActions(p: BatchPick, withheld = false): readonly PickAction[] {
 	if (p.state === "bridged") return p.claim === "ready" ? ["claim"] : p.claim === "unread" ? ["check"] : []
 	if (p.state === "open") return withheld ? [] : ["send-rest"]
-	if (p.state === "unconfirmed") return withheld || p.code === "IN_FLIGHT" || p.code === "MINED_UNREAD" ? ["check"] : ["check", "retry"]
-	return []
+	if (p.state !== "unconfirmed") return []
+	return withheld || p.code === "IN_FLIGHT" || p.code === "MINED_UNREAD" || p.code === "NOTE_UNREAD" ? ["check"] : ["check", "retry"]
 }
 
 /**
@@ -226,6 +227,8 @@ const CLAIM_COPY: Record<ClaimStage, { text: string; tone: Tone }> = {
 
 /** The words for a note an earlier transaction of ours holds while the RPC has it pending, wherever the page lists one. */
 export const IN_FLIGHT_STATE = "Waiting for the Ethereum transaction"
+/** A record's state once its transaction went through and the page has not read the result. */
+export const WENT_THROUGH_STATE = "Went through; its result not read yet"
 
 /** An open pick whose transaction went out and reverted: its note stays in the pool, and it was sent. */
 export const pickReverted = (p: BatchPick): boolean => p.state === "open" && p.code === "REVERTED"
@@ -234,6 +237,7 @@ export const pickReverted = (p: BatchPick): boolean => p.state === "open" && p.c
 export function pickBadge(p: BatchPick): { text: string; tone: Tone } {
 	if (p.state === "bridged" && p.claim) return CLAIM_COPY[p.claim]
 	if (p.state === "unconfirmed" && p.code === "IN_FLIGHT") return { text: IN_FLIGHT_STATE, tone: "wait" }
+	if (p.state === "unconfirmed" && p.code === "NOTE_UNREAD") return { text: "Not known yet", tone: "attn" }
 	return pickReverted(p) ? { text: "Reverted", tone: "attn" } : PICK_COPY[p.state]
 }
 
@@ -274,6 +278,10 @@ const STEPS_AT: Record<Exclude<BatchStage, "stopped">, readonly [StepStatus, Ste
 	pending: ["done", "done", "current"],
 	claimed: ["done", "done", "done"],
 }
+
+/** Whether a revert's stop may call its note unspent: the pick holding its own transaction reads open as reverted. */
+export const revertLeavesUnspent = (picks: readonly BatchPick[], stop: Failure): boolean =>
+	picks.some((p) => p.state === "open" && p.code === "REVERTED" && sameTx(p.record?.l1TxHash ?? p.l1TxHash, stop.l1TxHash))
 
 /**
  * A settled batch whose last run ended with no failure before its first proof: the journal placed its picks, and that

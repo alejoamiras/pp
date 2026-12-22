@@ -2,8 +2,8 @@ import type { Address } from "viem"
 import { useApp, usePageMessage, useSignerVerdict } from "../../app/context"
 import { type BatchPick, type BatchRun, claimOut, type Failure, holdsStop, provesBridge, readyChunk } from "../../data/bridge-machine"
 import { CLAIMS_PER_TX } from "../../target"
-import { messageOf, type PlainCode, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
-import { heldNotesLine, pickActions, pickReverted, stoppedBeforeProof, unattributed } from "../../data/model"
+import { messageOf, type PlainCode, REVERTED_READ_SINCE, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
+import { heldNotesLine, pickActions, pickReverted, revertLeavesUnspent, stoppedBeforeProof, unattributed } from "../../data/model"
 import { parseAztecAddress } from "../../data/parse"
 import type { ScreenAction } from "../../data/screen"
 import { ActionButton, Amount, Callout, Facts, shortHex } from "../../ui"
@@ -23,6 +23,7 @@ export const TITLES: Partial<Record<UiCode, string>> = {
 	CONTEXT_CHANGED: "Your wallet changed",
 	REVERTED: "The Ethereum transaction reverted",
 	CLAIM_REVERTED: "The claim reverted",
+	NOTE_UNREAD: "This note's state is not known yet",
 }
 
 /** Beside a stop that came while following a bridge already sent, unless its own sentence says so. */
@@ -45,7 +46,7 @@ function MinedTx({ code, hash }: { code: UiCode | undefined; hash: string | null
 }
 
 /** A pick's codes whose words its row needs beside it: a transaction gone through, one still pending, a spend elsewhere. */
-const PICK_SAYS: readonly PlainCode[] = ["MINED_UNREAD", "IN_FLIGHT", "CONSUMED_ELSEWHERE"]
+const PICK_SAYS: readonly PlainCode[] = ["MINED_UNREAD", "IN_FLIGHT", "CONSUMED_ELSEWHERE", "NOTE_UNREAD"]
 
 /** A stop's one primary button, from the screen's actions; Check again and the network switch sit beside it. */
 const PRIMARY: readonly (readonly [ScreenAction, string])[] = [
@@ -172,7 +173,7 @@ function batchTitle(b: BatchRun, f: Failure | null): string {
 	if (b.picks.every(wentThrough)) return "Every note went through; check again before claiming"
 	// A run that stopped before its proofs sent nothing; only an earlier transaction can have taken a note.
 	if (!b.picks.every((p) => p.state === "open"))
-		return stoppedBeforeProof(b, f) && !b.picks.some(wentThrough) ? "Nothing was sent" : "Not every note went through"
+		return stoppedBeforeProof(b, f) && !b.picks.some(wentThrough) ? "Nothing new was sent" : "Not every note went through"
 	return b.picks.some(pickReverted) ? "The Ethereum transaction reverted" : "Nothing was sent"
 }
 
@@ -265,7 +266,7 @@ export function BatchFailure({ batch, failure }: { batch: BatchRun; failure: Fai
 		<Callout tone="bad" title={batchTitle(batch, failure)} role="alert">
 			{failure ? (
 				<p data-testid="bridge-failure" data-code={failure.code}>
-					{say(failure.code)}
+					{failure.code === "REVERTED" && !revertLeavesUnspent(batch.picks, failure) ? REVERTED_READ_SINCE : say(failure.code)}
 				</p>
 			) : null}
 			{held ? (
