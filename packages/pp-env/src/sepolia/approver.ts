@@ -250,6 +250,10 @@ async function sending(send: Promise<Hex>, strand: (out: SentTx, kind: SendPathE
 	}
 }
 
+/** `hashes` naming `h` once: the same bytes sent again at a nonce are one transaction. */
+const withHash = (hashes: readonly Hex[], h: Hex): Hex[] =>
+	hashes.some((x) => x.toLowerCase() === h.toLowerCase()) ? [...hashes] : [...hashes, h]
+
 /** A first post, priced and over a set as `at`, that `held` holds `nonce` with. */
 function firstPost(at: Pick<Pending, "fees" | "root" | "leaves">, held: Hex, nonce: number, timedOut: boolean): Pending {
 	return { ...at, nonce, held, hashes: [held], timedOut }
@@ -376,15 +380,15 @@ export function createApprover(o: ApproverOptions) {
 		// out: outbidding at each tick would climb to the fee cap within an outage of minutes. One the path took
 		// (its log refused the answer) holds the nonce in place of `s.held`, so the next reprices it. One answered
 		// final, or whose answer the log refused, raises nothing: its fee, priced at a spike or refused for funds,
-		// would hold the next repricing above the cap. The latter keeps its hash, so a post it lands is named.
-		// Any other failure changes nothing.
+		// would hold the next repricing above the cap. Both keep their hash, since either may still land, so a
+		// post it lands is named. Any other failure changes nothing.
 		const hash = await sending(write(s.root, s.leaves.length, { ...fees, nonce: s.nonce }), (out, kind) => {
-			const hashes = [...s.hashes, out.hash]
+			const hashes = withHash(s.hashes, out.hash)
 			if (o.path.nonceOf(out.hash) !== undefined) stranded = { ...s, fees, held: out.hash, hashes, timedOut: false }
-			else if (kind === "journal") stranded = { ...s, hashes }
-			else if (kind !== "final") stranded = { ...s, fees, hashes, timedOut: false }
+			else if (kind === "final" || kind === "journal") stranded = { ...s, hashes }
+			else stranded = { ...s, fees, hashes, timedOut: false }
 		})
-		await landed({ ...s, fees, held: hash, hashes: [...s.hashes, hash] })
+		await landed({ ...s, fees, held: hash, hashes: withHash(s.hashes, hash) })
 	}
 
 	/** Posts the whole set unless the registry already holds its root, publishing it once it lands; a stranded post is settled first, alone. */

@@ -746,21 +746,26 @@ test.each([
 	},
 )
 
-test("names a repricing whose answer the send log refused when it lands in place of the next", async () => {
-	// The first post is admitted and never mined; its repricing `hash(98)` may be out though its answer went
-	// unlogged; the next, `hash(100)`, is admitted, and the receipt wait finds `hash(98)` mined at the nonce.
+test.each([
+	["final", 98],
+	["journal", 98],
+	["final", 100],
+	["journal", 100],
+] as const)("names once a repricing ended %s, which may be out, among a post's hashes, whichever lands (hash %d)", async (kind, lands) => {
+	// The first post is admitted and never mined; its repricing `hash(98)` ends `kind` twice, the same bytes each
+	// time, though it may be out; the next, `hash(100)`, is admitted, and its receipt wait finds `hash(lands)` mined.
 	const writes: Write[] = []
-	const unlogged = { hash: hash(98), nonce: 12, sender: POSTMAN }
+	const ended = { hash: hash(98), nonce: 12, sender: POSTMAN }
 	const postman = {
 		account: { address: POSTMAN },
 		writeContract: async (w: Write) => {
 			writes.push(w)
-			if (writes.length !== 2) return writes.length === 1 ? hash(99) : hash(100)
-			throw new SendPathError("journal", "the send log refused", unlogged, undefined, undefined, true)
+			if (writes.length === 2 || writes.length === 3) throw new SendPathError(kind, "not admitted", ended, undefined, undefined, true)
+			return writes.length === 1 ? hash(99) : hash(100)
 		},
 	}
-	const replaced = { transactionHash: hash(98), status: "0x1", blockNumber: "0x1", logs: [] }
-	const receipt = (h: Hex) => (h === hash(99) ? null : h === hash(100) ? replaced : undefined)
+	const mined = { transactionHash: hash(lands), status: "0x1", blockNumber: "0x1", logs: [] }
+	const receipt = (h: Hex) => (h === hash(99) ? null : h === hash(100) ? mined : undefined)
 	const lines: string[] = []
 	const approver = createApprover({
 		client: fakeClient([deposit(1, OWNER)], { mined: () => 12, receipt }),
@@ -772,10 +777,12 @@ test("names a repricing whose answer the send log refused when it lands in place
 		log: (l) => lines.push(l),
 		receiptTimeoutMs: 50,
 	})
-	for (let i = 0; i < 3; i++) await approver.tick().catch(() => {})
-	expect([approver.root(), lines]).toEqual([
+	for (let i = 0; i < 4; i++) await approver.tick().catch(() => {})
+	const others = [hash(99), hash(98), hash(100)].filter((h) => h !== hash(lands)).join(", ")
+	expect([writes.length, approver.root(), lines]).toEqual([
+		4,
 		1n,
-		[`root 1 posted in ${hash(98)} over 1 labels, in place of ${hash(99)}, ${hash(100)} at nonce 12`],
+		[`root 1 posted in ${hash(lands)} over 1 labels, in place of ${others} at nonce 12`],
 	])
 })
 
