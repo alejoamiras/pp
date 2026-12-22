@@ -131,14 +131,14 @@ async function recordFor(d: ScreenedDeps, trust: AspRecordTrust, label: bigint, 
 }
 
 /**
- * The wallet's refusal of the record in the page's words: a label left out as `WALLET_LABEL_REFUSED`, since the page's
- * own check found the label's path in the same record text, so no posted list explains it; too old, said with its age
- * at the page's tip now where that tip also finds it too old, since the page's tip can trail the wallet's, and as the
- * wallet said it otherwise; any other failure as it is.
+ * The wallet's refusal of the record in the page's words: a label left out as `WALLET_LABEL_REFUSED`, with the label,
+ * since the page's own check found the label's path in the same record text, so no posted list explains it; too old,
+ * said with its age at the page's tip now where that tip also finds it too old, since the page's tip can trail the
+ * wallet's, and as the wallet said it otherwise; any other failure as it is.
  */
-async function walletRefusal(err: unknown, d: ScreenedDeps, record: CheckedRecord, trust: AspRecordTrust) {
+async function walletRefusal(err: unknown, d: ScreenedDeps, record: CheckedRecord, trust: AspRecordTrust, label: bigint) {
 	const code = codeOf(err)
-	if (code === "ASP_LABEL_UNLISTED") return new BridgeFailure("WALLET_LABEL_REFUSED")
+	if (code === "ASP_LABEL_UNLISTED") return new AspRecordRefused("WALLET_LABEL_REFUSED", { label: shortHex(labelHex(label)) })
 	if (code !== "ASP_RECORD_STALE") return err
 	const view = await d.allowList.current().catch(() => null)
 	const { signedAt } = record.liveness
@@ -238,7 +238,7 @@ export function screenedS1(d: ScreenedDeps & { sealer: Pick<EnclaveSealer, "encl
 		// No await between this and the wallet's seal, so an attempt `forget` ended meanwhile asks the wallet nothing.
 		const seed = attempt.seed()
 		const sealed = await sealedSpend(d.aztec, epoch, intentOf(from, a, seed, text), tee, attempt).catch(async (err: unknown) =>
-			Promise.reject(await walletRefusal(err, d, checked, trust)),
+			Promise.reject(await walletRefusal(err, d, checked, trust, a.label)),
 		)
 		const built = await intended(sealed.tx, d.targets, a, checked.path, seed)
 		const header = await anchorHeader(enclave.node, sealed.anchor).catch((err: unknown) => {

@@ -92,8 +92,8 @@ export type ClaimS1Code =
 /**
  * Why a spend the wallet builds and seals (`sealSpendRequest`) stopped with nothing sent: the wallet's refusal, each
  * by its own name but `DEPLOYMENT_MISMATCH`, which the page's own code of that name already says of the page; its
- * missing method or any other failure of the call; the enclave's limit for a ragequit's notes; the wallet's refusal
- * of its send, which also sent nothing; or the wallet leaving out a label the page's own check found on the same record.
+ * missing method or any other failure of the call; the enclave's limit for a ragequit's notes; or the wallet's refusal
+ * of its send, which also sent nothing.
  */
 export type SpendCode =
 	| Exclude<SpendWalletRefusal, "DEPLOYMENT_MISMATCH">
@@ -104,7 +104,6 @@ export type SpendCode =
 	| "SPEND_SEND_REFUSED"
 	| "SPEND_EXIT_UNSUPPORTED"
 	| "SPEND_WALLET_STUCK"
-	| "WALLET_LABEL_REFUSED"
 
 /**
  * Why a collect co-signed by the enclave signer's policy sent nothing, beside the signer's own answers (`ClaimS1Code`):
@@ -118,7 +117,8 @@ export type CollectCode = "COLLECT_REFUSED" | "COLLECT_ALL_REFUSED" | "COLLECT_U
  * old, it does not fit the chain, it did not pass the checks for this bridge (a key, binding or lists not the
  * bridge's or the record's own, or a window the page's margin fills), or it leaves the label out, which the posted
  * allow list and both records' Ethereum blocks explain (not on the list, on it only in a post older than the record,
- * on it in a post the record is behind, or the posted list unreadable).
+ * on it in a post the record is behind, or the posted list unreadable), or the wallet leaves out a label the page's own
+ * check found on the same record.
  */
 export type AspRecordCode =
 	| "ASP_RECORD_MISSING"
@@ -128,6 +128,7 @@ export type AspRecordCode =
 	| "ASP_LABEL_UNLISTED"
 	| "ASP_LABEL_BEHIND"
 	| "ASP_LABEL_UNCHECKED"
+	| "WALLET_LABEL_REFUSED"
 
 /** The page's code for the wallet's refusal `r` of a spend. */
 export const spendRefusalCode = (r: SpendWalletRefusal): SpendCode => (r === "DEPLOYMENT_MISMATCH" ? "WALLET_DEPLOYMENT_MISMATCH" : r)
@@ -229,6 +230,8 @@ const ASP_RECORD_SENTENCES: Record<AspRecordCode, (f: AspRecordFacts) => string>
 		`The signed allow list the server sent is older than the posted one and does not include ${labelOr(f, (l) => `label ${l}`, "this label")} yet. Nothing was sent. Try again in a few minutes.`,
 	ASP_LABEL_UNCHECKED: (f) =>
 		`The signed allow list the server sent does not include ${labelOr(f, (l) => `label ${l}`, "this label")}, and the posted allow list could not be read to tell whether it should. Nothing was sent. Try again in a few minutes.`,
+	WALLET_LABEL_REFUSED: (f) =>
+		`Your wallet and this page disagree about ${labelOr(f, (l) => `label ${l}`, "this label")}: the page found it on the signed allow list, your wallet did not. Nothing was sent. Try again in a few minutes; Leave to Ethereum still works.`,
 }
 
 /** An `AspRecordCode`'s sentence with what the page knows of the record and the label; without facts, as `messageOf`. */
@@ -311,8 +314,6 @@ const MESSAGES: Record<UiCode, string> = {
 		"This wallet doesn't send that exit on this deployment, so nothing was sent. Your protected notes go back to Ethereum by ragequit; a public balance has no way back here.",
 	SPEND_WALLET_STUCK:
 		"Your wallet is still held by an earlier send that never finished, so this one was not sent. Reload the wallet, then try again. The earlier send may still have reached the network.",
-	WALLET_LABEL_REFUSED:
-		"Your wallet and this page disagree about this label: the page found it on the signed allow list, your wallet did not. Nothing was sent. Try again in a few minutes; Leave to Ethereum still works.",
 	COLLECT_REFUSED:
 		"The bridge's enclave signer refused to co-sign this exit, or this page could not build what the signer checks for it, so nothing was sent. Try again in a few minutes; if it fails again, this page can't collect this exit.",
 	COLLECT_ALL_REFUSED:
@@ -324,6 +325,7 @@ const MESSAGES: Record<UiCode, string> = {
 	ASP_RECORD_MISSING: ASP_RECORD_SENTENCES.ASP_RECORD_MISSING({}),
 	ASP_LABEL_BEHIND: ASP_RECORD_SENTENCES.ASP_LABEL_BEHIND({}),
 	ASP_LABEL_UNCHECKED: ASP_RECORD_SENTENCES.ASP_LABEL_UNCHECKED({}),
+	WALLET_LABEL_REFUSED: ASP_RECORD_SENTENCES.WALLET_LABEL_REFUSED({}),
 	EXITS_UNAVAILABLE:
 		"Withdrawing to Ethereum, ragequit included, isn't available on this page, and nothing was sent. Your funds stay in your Aztec wallet, and this page can't move them back to Ethereum.",
 	REQUESTS_UNPAYABLE:

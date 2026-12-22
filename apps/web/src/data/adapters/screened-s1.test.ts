@@ -336,8 +336,8 @@ describe("the page's private send through the wallet's seal", () => {
 	)
 
 	// Fails if a refusal of the record by the wallet or by the enclave loses what the page's sentence says: the record's
-	// age where it was checked and the oldest one taken, the posted list's answer for a label the wallet leaves out, or the
-	// enclave's limit for these notes; the enclave's other refusals of a record read as the record's.
+	// age where it was checked and the oldest one taken, or the enclave's limit for these notes; the enclave's other
+	// refusals of a record read as the record's.
 	test.each([
 		[
 			"the wallet's too old, its age read at the tip then",
@@ -375,7 +375,7 @@ describe("the page's private send through the wallet's seal", () => {
 		["with no posted list to read", { tips: [TIP, null] }],
 	] as [string, RigOptions][])("the wallet's label left out, %s, reads as the wallet and the page disagreeing", async (_, o) => {
 		const r = rig({ ...o, seal: async () => ({ ok: false, refusal: "ASP_LABEL_UNLISTED" }) })
-		expect(await refusal(r.run())).toBe("WALLET_LABEL_REFUSED")
+		expect(await refusal(r.run())).toEqual({ code: "WALLET_LABEL_REFUSED", label: "0x0000…0002" })
 		expect(r.events).not.toContain("posted")
 		expect(r.events.filter((e) => e === "tip")).toHaveLength(1)
 	})
