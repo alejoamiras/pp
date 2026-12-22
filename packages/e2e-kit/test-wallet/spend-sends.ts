@@ -7,9 +7,11 @@
  * its node transport call settles: stage (a) checks the payload at the entry, stage (b) the proven transaction before
  * it reaches the node, against the slot's holder alone.
  *
- * Stated limits: a hub or token call made from another contract's public code is invisible before execution, and one
- * made from another contract's private code shows only through the public steps it enqueues, so a token transfer made
- * that way is not covered.
+ * Stated limits: a hub or token call made from another contract's code is checked only as stage (b) reads the proven
+ * transaction, through the public calls it enqueues to the hub and the token and its private logs under the token's
+ * tag. One made from another contract's public code shows in neither. A private transfer made from another contract's
+ * private code enqueues no call and publishes no S1, so it is sent when no log that may publish a spend's S1 is
+ * published alongside.
  */
 import { NO_FROM } from "@aztec-labs/aztec.js/account"
 import { ExecutionPayloadSchema, type SendOptions } from "@aztec-labs/aztec.js/wallet"
