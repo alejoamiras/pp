@@ -13,7 +13,7 @@ import { checkSettle, SettleRefusedError } from "../src/settle"
 import { checkValidity } from "../src/validity"
 import { verifyAndDecodeArchivedTxEffects, verifyAndDecodeTxEffectsAtAnchor } from "../src/verify-and-decode-tx-effects"
 import { fixtureNhkMs } from "./accounts"
-import { type Recording, RecordingSchema, type RecordingSpec } from "./schema"
+import { LOCAL_CHAIN_ID, type Recording, RecordingSchema, type RecordingSpec } from "./schema"
 
 /** Whether `check` resolves; a rejection is the problem `what`. */
 async function holds(what: string, check: () => Promise<unknown>): Promise<string[]> {
@@ -121,6 +121,15 @@ export function specProblems(r: Recording, spec: RecordingSpec | undefined): str
 	return same ? [] : [`${r.name} does not match its spec's method or verdict`]
 }
 
+/** The scenario the recording's name claims, held against its request (`./scenarios`). */
+export async function scenarioProblems(r: Recording, spec: RecordingSpec | undefined): Promise<string[]> {
+	return !spec || (await spec.scenario.holds(r)) ? [] : [`${r.name} does not carry its scenario: ${spec.scenario.claim}`]
+}
+
+/** The local chain, whose keys are public: what lets the key scan read the spend keys alone. */
+export const chainProblems = (r: Recording): string[] =>
+	r.request.core.chainId === BigInt(LOCAL_CHAIN_ID) ? [] : [`${r.name} is not of the local chain ${LOCAL_CHAIN_ID}`]
+
 /**
  * The text a recording's file must hold: the recording parsed afresh, so no cached value a check left on it is
  * written, then serialized with a final newline.
@@ -133,7 +142,7 @@ export async function canonicalText(recording: unknown): Promise<string> {
 /**
  * The key scan: the file is its recording's canonical text, so nothing rides in a field the schema drops, and every
  * spend's `binder.nhkM` is a fixture account's. No other value is scanned, `asp.liveness` included: recording only on
- * the local stack, with fixture accounts, is what keeps the rest free of keys.
+ * the local chain (`chainProblems`), with fixture accounts, is what keeps the rest free of keys.
  */
 export function keyProblems(text: string, canonical: string, r: Recording): string[] {
 	const problems = text === canonical ? [] : [`${r.name} is not the canonical form of its recording`]
@@ -163,11 +172,11 @@ export async function fileProblems(name: string, text: string, specs: readonly R
 		r.method === "cosignSettle"
 			? (await settleHintProblems(r.request)).filter((p) => r.expect !== "refused" || p !== EXEMPT[r.rule])
 			: await validityHintProblems(r.request)
+	const spec = specs.find((s) => s.name === name)
 	return [
-		...specProblems(
-			r,
-			specs.find((s) => s.name === name),
-		),
+		...specProblems(r, spec),
+		...(await scenarioProblems(r, spec)),
+		...chainProblems(r),
 		...keyProblems(text, canonical, r),
 		...hints.map((p) => `${name}: ${p}`),
 		...(await replayProblems(r)),

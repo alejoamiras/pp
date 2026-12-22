@@ -11,10 +11,20 @@ import type { SettleRequestV2, ValidityRequestV1 } from "../src/policy-signer"
 import type { SettleRefusal, ValidityRefusal } from "../src/refusals"
 import { LABEL_PATH_MAX_SIBLINGS } from "../src/requests"
 import { fixtureNhkMs } from "./accounts"
-import { canonicalText, fileProblems, foreignKeys, listProblems, replayProblems, settleHintProblems } from "./check"
+import {
+	canonicalText,
+	chainProblems,
+	fileProblems,
+	foreignKeys,
+	listProblems,
+	replayProblems,
+	scenarioProblems,
+	settleHintProblems,
+} from "./check"
 import { PENDING } from "./pending"
 import { ragequitWorld } from "./ragequit-world"
-import { type Recording, RECORDINGS, type RecordingSpec } from "./schema"
+import type { Scenario } from "./scenarios"
+import { type Recording, RECORDINGS, RecordingSchema, type RecordingSpec } from "./schema"
 import { SYNTHETIC_CORE, settleWorld } from "./synthetic"
 
 const DIR = import.meta.dirname
@@ -27,7 +37,10 @@ const settleRequest = async (): Promise<SettleRequestV2> => (await settleWorld(S
 /** `path` with its first sibling changed, so it folds to another root. */
 const bump = (path: readonly Fr[]) => [path[0]!.add(Fr.ONE), ...path.slice(1)] as never
 
-const SPEC: RecordingSpec = { name: "s2-exit-private", method: "cosignSettle", expect: "accepted" }
+/** For a synthetic request that stands in for a recording: these tests hold it to the other checks. */
+const ANY: Scenario = { claim: "any request", holds: async () => true }
+
+const SPEC: RecordingSpec = { name: "s2-exit-private", method: "cosignSettle", expect: "accepted", scenario: ANY }
 
 const artifact = (path: string): ContractArtifact =>
 	loadContractArtifact(JSON.parse(readFileSync(new URL(`../../../contracts/bridge/aztec/${path}`, import.meta.url), "utf8")))
@@ -51,6 +64,33 @@ describe("fixtures:check", () => {
 			RECORDINGS,
 		)
 		expect([...problems.flat(), ...listed]).toEqual([])
+	})
+
+	it("refuses each committed recording under every other name of its method, as that name's scenario", async () => {
+		const committed = await Promise.all(
+			FILES.map(async (f) => RecordingSchema.parseAsync(JSON.parse(readFileSync(join(DIR, f), "utf8")))),
+		)
+		const held: string[] = []
+		for (const r of committed)
+			for (const spec of RECORDINGS.filter((s) => s.method === r.method && s.name !== r.name))
+				if ((await scenarioProblems({ ...r, name: spec.name }, spec)).length === 0) held.push(`${r.name} as ${spec.name}`)
+		expect(held).toEqual([])
+		// One swap through the whole check: the files' other checks still pass, so the scenario alone refuses it.
+		const second = readFileSync(join(DIR, "s2-identical-exits-second.json"), "utf8")
+		const swapped = second.replace('"name": "s2-identical-exits-second"', '"name": "s2-identical-exits-first"')
+		expect(await fileProblems("s2-identical-exits-first", swapped, RECORDINGS)).toEqual([
+			"s2-identical-exits-first does not carry its scenario: the settle of the first of two identical ragequit messages",
+		])
+	})
+
+	it("refuses a recording of any chain but the local one", async () => {
+		const request = await settleRequest()
+		const recording = (chainId: bigint) => ({ ...SPEC, request: { ...request, core: { ...request.core, chainId } } }) as Recording
+		expect(chainProblems(recording(31337n))).toEqual([])
+		expect(chainProblems(recording(1n))).toEqual([`${SPEC.name} is not of the local chain 31337`])
+		expect(await fileProblems(SPEC.name, await canonicalText(recording(1n)), [SPEC])).toContain(
+			`${SPEC.name} is not of the local chain 31337`,
+		)
 	})
 
 	it("replays a settle recording through checkSettle: its verdict and rule must be the policy's", async () => {
@@ -90,7 +130,7 @@ describe("fixtures:check", () => {
 	})
 
 	it("finds no problem in a validity recording of a fixture account's spend, and counts a foreign spend key", async () => {
-		const spec: RecordingSpec = { name: "s1-ragequit", method: "signValidity", expect: "accepted" }
+		const spec: RecordingSpec = { name: "s1-ragequit", method: "signValidity", expect: "accepted", scenario: ANY }
 		const request = await validityRequest()
 		const text = await canonicalText({ ...spec, request })
 		expect(await fileProblems(spec.name, text, [spec])).toEqual([])
@@ -139,7 +179,7 @@ describe("fixtures:check", () => {
 		const problems = async (rule: SettleRefusal, request: SettleRequestV2) => {
 			const name = "s2-refused"
 			const text = await canonicalText({ name, method: "cosignSettle", expect: "refused", rule, request })
-			return fileProblems(name, text, [{ name, method: "cosignSettle", expect: "refused", rule }])
+			return fileProblems(name, text, [{ name, method: "cosignSettle", expect: "refused", rule, scenario: ANY }])
 		}
 		const elsewhere = { ...good, anchor: { ...good.anchor, siblingPath: bump(good.anchor.siblingPath) } }
 		expect(await problems("S2_ANCHOR", elsewhere)).toEqual([])

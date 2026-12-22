@@ -6,6 +6,7 @@
 import { z } from "zod"
 import { SETTLE_REFUSALS, type SettleRefusal, VALIDITY_REFUSALS, type ValidityRefusal } from "../src/refusals"
 import { SettleRequestV2Schema, ValidityRequestV1Schema } from "../src/requests"
+import { SCENARIOS, type Scenario } from "./scenarios"
 
 /** The verdict a recording expects: accepted, or refused with the code of the first check it fails. */
 export type Expectation = { expect: "accepted" } | { expect: "refused"; rule: SettleRefusal | ValidityRefusal }
@@ -13,7 +14,11 @@ export type Expectation = { expect: "accepted" } | { expect: "refused"; rule: Se
 /** Which `PolicySigner` method a recording's request is for. */
 export type RecordedMethod = "signValidity" | "cosignSettle"
 
-export type RecordingSpec = { name: string; method: RecordedMethod } & Expectation
+/** A recording's name, method, verdict, and the scenario its name claims, which `fixtures:check` holds its request to. */
+export type RecordingSpec = { name: string; method: RecordedMethod; scenario: Scenario } & Expectation
+
+/** The chain every recording is made on: the local stack's anvil, whose accounts and keys are public. */
+export const LOCAL_CHAIN_ID = 31337
 
 const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
@@ -33,7 +38,12 @@ export const RecordingSchema = z.union([
 
 export type Recording = z.output<typeof RecordingSchema>
 
-const accepted = (name: string, method: RecordedMethod): RecordingSpec => ({ name, method, expect: "accepted" })
+const accepted = (name: keyof typeof SCENARIOS, method: RecordedMethod): RecordingSpec => ({
+	name,
+	method,
+	expect: "accepted",
+	scenario: SCENARIOS[name],
+})
 
 /**
  * Every recording the suite holds: an S1 for each operation the token signs, and an S2 for each exit message those
