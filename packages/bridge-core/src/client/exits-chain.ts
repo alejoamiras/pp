@@ -108,8 +108,8 @@ function policyCosigner(made: unknown): PolicyExitCosigner {
 
 /**
  * The co-signer exit contexts carry for a client's `given` one: `given` itself, or what its factory makes. The factory
- * runs once, when `checked` first resolves, over a deep-frozen copy of its deployment and the same reader and node; its
- * result, or its failure, is kept for every later call.
+ * runs once, when `checked` first resolves, over a frozen copy of its deployment (a record of primitives) and the same
+ * reader and node; its result, or its failure, is kept for every later call.
  * @throws BridgeClientError `COSIGNER_MISSING`, source `CosignerInvalid`, when the result's `cosignTicket` is not a
  *   function; whatever `checked` or the factory throws
  */

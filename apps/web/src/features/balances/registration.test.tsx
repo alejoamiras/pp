@@ -8,7 +8,7 @@ import { FIXTURE_KEYSTORE } from "../../data/fixtures/session"
 import type { DataSource } from "../../data/source"
 import type { RegistrationStep } from "../../data/stack-types"
 import { clickSignIn, renderApp, seededStore, signIn } from "../../test-utils/app"
-import { REFUSED_READ } from "./Registration"
+import { READ_SENTENCES, REGISTER_MESSAGES } from "./Registration"
 import { REGISTRATION_KEY } from "../../app/queries"
 
 /** TanStack's timers of five minutes or more, as a query's end after its last observer leaves: run only by `timePasses`. */
@@ -148,15 +148,26 @@ describe("the pool registration step", () => {
 		await act(() => vi.advanceTimersByTimeAsync(6_000))
 		await waitFor(() => expect(registerButton().disabled).toBe(false))
 		expect(step().queryByText(messageOf("REGISTER_NO_ETH"))).toBeNull()
+		// A later Register that fails at its read replaces this stop, which names only a mined call: no-ETH text does not return.
+		app.control.failNext("register", "RPC_FAILED")
+		await app.user.click(registerButton())
+		await waitFor(() => expect(screen.getByTestId("register-failed").dataset.code).toBe("RPC_FAILED"))
+		expect(screen.queryByText(messageOf("REGISTER_NO_ETH"))).toBeNull()
 	})
 
-	test("a refusal for no ETH stands against reads that may predate it, and gives way to ETH read from its block on", async () => {
+	test("a refusal for no ETH stands against reads that may predate it, and gives way to ETH read from its block on for good", async () => {
 		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"], shouldAdvanceTime: true })
 		onTestFinished(() => void vi.useRealTimers())
 		// At the latest block: the page's first read, the run's read of none, then a lagging backend's older answer.
 		const latest = [10n ** 18n, 0n]
-		const funded = { now: false }
-		const read = async (after?: bigint) => (after === undefined ? (latest.shift() ?? 10n ** 18n) : funded.now ? 10n ** 18n : 0n)
+		const funded = { now: false, down: false, failed: 0 }
+		const read = async (after?: bigint) => {
+			if (funded.down && after !== undefined) {
+				funded.failed++
+				throw new Error("the RPC dropped the read")
+			}
+			return after === undefined ? (latest.shift() ?? 10n ** 18n) : funded.now ? 10n ** 18n : 0n
+		}
 		const app = renderApp({ poll: 6_000, patch: withBalance(read) })
 		app.control.unregisterOwner()
 		await clickSignIn(app.user)
@@ -170,6 +181,12 @@ describe("the pool registration step", () => {
 		await waitFor(() => expect(registerButton().disabled).toBe(false))
 		expect(screen.queryByTestId("register-failed")).toBeNull()
 		expect(app.control.state().sent.l1).toBe(0)
+		// A balance read that fails since reads nothing newer than the top-up: the refusal stays answered.
+		funded.down = true
+		refocus()
+		await waitFor(() => expect(funded.failed).toBeGreaterThanOrEqual(2), { timeout: 3_000 })
+		await act(async () => {})
+		expect(screen.queryByTestId("register-failed")).toBeNull()
 	})
 
 	test("says before any send that an owner with no ETH cannot pay for it, and sends nothing", async () => {
@@ -288,7 +305,7 @@ describe("the pool registration step", () => {
 			await screen.findByText("This account cannot register from this page")
 			expect(screen.queryByText("We could not read your pool registration")).toBeNull()
 			expect(reads).toBe(1)
-			screen.getByText(REFUSED_READ[code] ?? messageOf(code))
+			screen.getByText(READ_SENTENCES[code] ?? messageOf(code))
 			await user.click(screen.getByRole("button", { name: "Try again" }))
 			await screen.findByTestId("register-step")
 			// The run's read and the read after it both refuse: the refusal stands, said once, and nothing was sent.
@@ -296,7 +313,7 @@ describe("the pool registration step", () => {
 			control.failNext("register", code)
 			await user.click(registerButton())
 			await screen.findByText("This account cannot register from this page")
-			expect(screen.getAllByText(REFUSED_READ[code] ?? messageOf(code))).toHaveLength(1)
+			expect(screen.getAllByText(READ_SENTENCES[code] ?? messageOf(code))).toHaveLength(1)
 			expect(screen.queryByTestId("register-failed")).toBeNull()
 			expect(control.state().sent.l1).toBe(0)
 		},
@@ -515,6 +532,54 @@ describe("the pool registration step", () => {
 		expect((await screen.findByTestId("register-failed")).dataset.code).toBe("UNCERTAIN")
 		expect(screen.queryByRole("button", { name: "Try again" })).toBeNull()
 		screen.getByRole("button", { name: "Check again" })
+		// The read's own sentence says nothing of sends, beside a stop that says a call may be out.
+		expect(screen.queryByText(messageOf("RPC_FAILED"))).toBeNull()
+		screen.getByText(READ_SENTENCES.RPC_FAILED as string)
+	})
+
+	test.each(["RPC_FAILED", "RPC_INCONSISTENT", "DEPLOYMENT_MISMATCH", "KEYSTORE_MISMATCH"] as const)(
+		"a gate read that fails or is refused with %s says it in the gate's own words, which say nothing of what was sent",
+		async (code) => {
+			const { user, control } = unregistered()
+			control.failNext("register", code)
+			control.failNext("register", code)
+			await clickSignIn(user)
+			const sentence = READ_SENTENCES[code] as string
+			await screen.findByText(sentence, {}, { timeout: READ_RETRY_WAIT })
+			expect(sentence).not.toMatch(/\bsen[dt]|nothing was/i)
+			if (sentence !== messageOf(code)) expect(screen.queryByText(messageOf(code))).toBeNull()
+		},
+	)
+
+	// Fails if a Register that sent nothing replaces an earlier run's stop for a call that may still be out: its warning
+	// and hash would go, and Register would open with no warning.
+	test("a Register that sends nothing after an unconfirmed call keeps that call's warning, hash and Check again", async () => {
+		const { user, control } = unregistered()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		control.failNext("send", "PENDING")
+		await user.click(registerButton())
+		expect((await screen.findByTestId("register-failed")).dataset.code).toBe("TX_UNCONFIRMED")
+		await waitFor(() => expect(registerButton().disabled).toBe(false))
+		const sent = control.state().sent.l1
+		control.failNext("register", "RPC_FAILED")
+		await user.click(registerButton())
+		const stop = within(await screen.findByTestId("register-failed"))
+		await stop.findByText(/^Registering again sent nothing\./)
+		expect(screen.getByTestId("register-failed").dataset.code).toBe("TX_UNCONFIRMED")
+		stop.getByText(REGISTER_MESSAGES.TX_UNCONFIRMED as string)
+		stop.getByText(/^Transaction 0x/)
+		stop.getByRole("button", { name: "Check again" })
+		expect(control.state().sent.l1).toBe(sent)
+		// The gate's failed read shows the same stop: signed out and back while reads fail, the warning stays.
+		await user.click(screen.getByRole("button", { name: "Sign out" }))
+		control.failNext("register", "RPC_FAILED")
+		control.failNext("register", "RPC_FAILED")
+		await clickSignIn(user)
+		await screen.findByText("We could not read your pool registration", {}, { timeout: READ_RETRY_WAIT })
+		expect(screen.getByTestId("register-failed").dataset.code).toBe("TX_UNCONFIRMED")
+		// The later run's line names the read's own failure, which the gate already says once.
+		expect(screen.getAllByText(/A network request failed\./)).toHaveLength(1)
 	})
 
 	test("a keystore refusal read after a call mined says so once, beside that call, and nothing of what was sent", async () => {
@@ -526,7 +591,7 @@ describe("the pool registration step", () => {
 		await screen.findByText("This account cannot register from this page", {}, { timeout: READ_RETRY_WAIT })
 		const stop = await screen.findByTestId("register-failed")
 		expect(within(stop).getByText(/^An earlier call of this registration mined on Ethereum/)).toBeTruthy()
-		expect(screen.getAllByText(REFUSED_READ.KEYSTORE_MISMATCH as string)).toHaveLength(1)
+		expect(screen.getAllByText(READ_SENTENCES.KEYSTORE_MISMATCH as string)).toHaveLength(1)
 		expect(screen.queryByText(/nothing was sent|sent no further/)).toBeNull()
 		screen.getByRole("button", { name: "Check again" })
 	})
@@ -703,11 +768,182 @@ describe("the pool registration step", () => {
 		await settled()
 		expect(control.state().sent.l1).toBe(1)
 		expect(screen.queryByText(/declined/)).toBeNull()
+		expect(screen.getByTestId("register-failed").dataset.code).toBe("KEYS_REGISTERED_ELSEWHERE")
 		// A later read that offers the call again shows the step with no stop of the wallet's.
 		script.push(async () => ({ status: "send", call }))
 		refocus()
 		await screen.findByTestId("register-step")
 		expect(screen.queryByText(/declined/)).toBeNull()
+	})
+
+	// Fails if the handoff stops a call for a refusal whose read started before the run's own read, which is newer and
+	// asked for the call.
+	test("a refusal from a read started before the run's own does not stop its call", async () => {
+		const { user, script, answer, control } = scriptedReads()
+		answer()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		let refuse = () => {}
+		script.push(
+			() =>
+				new Promise<never>((_, reject) => {
+					refuse = () => reject(new BridgeFailure("KEYS_REGISTERED_ELSEWHERE"))
+				}),
+		)
+		refocus()
+		await waitFor(() => expect(script).toHaveLength(0))
+		const call = { function: "setAuthPolicy", from: ACCOUNTS.owner, to: FIXTURE_KEYSTORE, data: "0x7a1e0001", value: 0n } as const
+		const run = held({ status: "send", call })
+		script.push(run.read)
+		await user.click(registerButton())
+		await waitFor(() => expect(script).toHaveLength(0))
+		act(() => refuse())
+		await screen.findByText(REFUSED)
+		act(() => run.land())
+		await waitFor(() => expect(control.state().sent.l1).toBeGreaterThan(0))
+	})
+
+	// Fails if a revert, whose next read already asked for the call again, stands over a later Register's own stop: only
+	// a stop about a call still unresolved stays when a later run sends nothing.
+	test("a reverted call's stop gives way to the next Register's, which failed at its read", async () => {
+		const { user, control } = unregistered()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		control.failNext("send", "REVERTED")
+		await user.click(registerButton())
+		await waitFor(() => expect(step().getByTestId("register-failed").dataset.code).toBe("REVERTED"))
+		await waitFor(() => expect(registerButton().disabled).toBe(false))
+		control.failNext("register", "RPC_FAILED")
+		await user.click(registerButton())
+		await waitFor(() => expect(step().getByTestId("register-failed").dataset.code).toBe("RPC_FAILED"))
+		expect(screen.queryByText(/^Registering again sent nothing/)).toBeNull()
+	})
+
+	// Fails if a later Register that fails at its read leaves standing a keystore refusal a later read answered: while
+	// the step is read again, the refusal's sentence would come back beside the call that mined.
+	test("a keystore refusal after a mined call, answered by a later read, does not come back when the next Register fails at its read", async () => {
+		const { user, script, answer, net } = scriptedReads()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		await user.click(registerButton())
+		await waitFor(() => expect(net.asked).toBe(1))
+		script.push(() => Promise.reject(new BridgeFailure("KEYS_REGISTERED_ELSEWHERE")))
+		answer()
+		await waitFor(() => expect(step().getByTestId("register-failed").dataset.code).toBe("KEYS_REGISTERED_ELSEWHERE"))
+		await waitFor(() => expect(registerButton().disabled).toBe(false))
+		expect(screen.queryByText(messageOf("KEYS_REGISTERED_ELSEWHERE"))).toBeNull()
+		script.push(() => Promise.reject(new BridgeFailure("RPC_FAILED")), never)
+		await user.click(registerButton())
+		await waitFor(() => expect(step().getByTestId("register-failed").dataset.code).toBe("RPC_FAILED"))
+		expect(screen.queryByText(messageOf("KEYS_REGISTERED_ELSEWHERE"))).toBeNull()
+	})
+
+	// Fails if the gate's failed read repeats the network sentence that a later run's line beside the stop already says.
+	test("a failed read under the keystore's refusal says it failed too when the later run's line names that failure", async () => {
+		const { user, control } = unregistered()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		control.failNext("send", "PENDING")
+		await user.click(registerButton())
+		await waitFor(() => expect(registerButton().disabled).toBe(false))
+		control.failNext("register", "RPC_FAILED")
+		await user.click(registerButton())
+		await screen.findByText(/^Registering again sent nothing\./)
+		control.failNext("register", "KEYSTORE_MISMATCH")
+		await user.click(screen.getByRole("button", { name: "Check again" }))
+		await screen.findByText(REFUSED)
+		control.failNext("register", "RPC_FAILED")
+		control.failNext("register", "RPC_FAILED")
+		await user.click(screen.getByRole("button", { name: "Check again" }))
+		await screen.findByText("Reading your registration again failed too.", {}, { timeout: READ_RETRY_WAIT })
+		expect(screen.getAllByText(/A network request failed\./)).toHaveLength(1)
+	})
+
+	// Fails if a mined call's stop, kept beside a later Register that sent nothing, says the keystore does not show
+	// that call while the step read since shows its key set.
+	test("a mined call whose read failed, kept beside a later Register that sent nothing, claims nothing of the keystore now", async () => {
+		const { user, script, answer, net } = scriptedReads()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		await user.click(registerButton())
+		await waitFor(() => expect(net.asked).toBe(1))
+		script.push(() => Promise.reject(new BridgeFailure("RPC_FAILED")))
+		answer()
+		await waitFor(() => expect(step().getByTestId("register-failed").dataset.code).toBe("MINED_UNREAD"))
+		await waitFor(() => expect(screen.getByTestId("register-step").dataset.next).toBe("setViewingKey"))
+		await waitFor(() => expect(registerButton().disabled).toBe(false))
+		script.push(() => Promise.reject(new BridgeFailure("RPC_FAILED")), never)
+		await user.click(registerButton())
+		const stop = within(await screen.findByTestId("register-failed"))
+		await stop.findByText(/^Registering again sent nothing\./)
+		expect(screen.getByTestId("register-failed").dataset.code).toBe("MINED_UNREAD")
+		expect(screen.getByTestId("register-step").dataset.next).toBe("setViewingKey")
+		stop.getByText(/^Transaction 0x/)
+		stop.getByText("The registration mined, but the page's next read of the keystore did not show it. Wait a moment, then check again.")
+		expect(net.asked).toBe(1)
+	})
+
+	// Fails if the gate's refusal shows a later run's no-ETH line beside an unconfirmed call after a balance read
+	// since answered it, which the step itself no longer shows.
+	test("a later run's no-ETH line gives way to a top-up under the keystore's refusal, even when its balance read there fails", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"], shouldAdvanceTime: true })
+		onTestFinished(() => void vi.useRealTimers())
+		const funds = { wei: 10n ** 18n, down: false, failed: 0 }
+		const read = async () => {
+			if (!funds.down) return funds.wei
+			funds.failed++
+			throw new Error("the RPC dropped the read")
+		}
+		const app = renderApp({ poll: 6_000, patch: withBalance(read) })
+		app.control.unregisterOwner()
+		await clickSignIn(app.user)
+		await screen.findByTestId("register-step")
+		app.control.failNext("send", "PENDING")
+		await app.user.click(registerButton())
+		await waitFor(() => expect(step().getByTestId("register-failed").dataset.code).toBe("TX_UNCONFIRMED"))
+		await waitFor(() => expect(registerButton().disabled).toBe(false))
+		const sent = app.control.state().sent.l1
+		funds.wei = 0n
+		await app.user.click(registerButton())
+		await waitFor(() => expect(registerButton().disabled).toBe(true))
+		await waitFor(() => expect(step().getAllByText(messageOf("REGISTER_NO_ETH"))).toHaveLength(1))
+		expect(screen.getByTestId("register-failed").dataset.code).toBe("TX_UNCONFIRMED")
+		funds.wei = 10n ** 18n
+		await act(() => vi.advanceTimersByTimeAsync(6_000))
+		await waitFor(() => expect(registerButton().disabled).toBe(false))
+		expect(document.body.textContent).not.toContain(messageOf("REGISTER_NO_ETH"))
+		// The callout reads the balance again as it shows, and that read fails.
+		funds.down = true
+		app.control.failNext("register", "KEYSTORE_MISMATCH")
+		await app.user.click(within(screen.getByTestId("register-failed")).getByRole("button", { name: "Check again" }))
+		await screen.findByText(REFUSED)
+		await waitFor(() => expect(funds.failed).toBeGreaterThanOrEqual(2), { timeout: 3_000 })
+		await act(async () => {})
+		expect(screen.getByTestId("register-failed").dataset.code).toBe("TX_UNCONFIRMED")
+		expect(document.body.textContent).not.toContain(messageOf("REGISTER_NO_ETH"))
+		expect(app.control.state().sent.l1).toBe(sent)
+	})
+
+	// Fails if the gate's refusal shows a later run's keystore refusal beside an unconfirmed call that this newer read
+	// answers.
+	test("a later run's keystore refusal gives way to the gate's newer one beside an unconfirmed call", async () => {
+		const { user, control } = unregistered()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		control.failNext("send", "PENDING")
+		await user.click(registerButton())
+		await waitFor(() => expect(registerButton().disabled).toBe(false))
+		const sent = control.state().sent.l1
+		control.failNext("register", "KEYS_REGISTERED_ELSEWHERE")
+		await user.click(registerButton())
+		await waitFor(() => expect(registerButton().disabled).toBe(false))
+		expect(screen.getByTestId("register-failed").dataset.code).toBe("TX_UNCONFIRMED")
+		control.failNext("register", "KEYSTORE_MISMATCH")
+		await user.click(within(screen.getByTestId("register-failed")).getByRole("button", { name: "Check again" }))
+		await screen.findByText(REFUSED)
+		expect(screen.getByTestId("register-failed").dataset.code).toBe("TX_UNCONFIRMED")
+		expect(document.body.textContent).not.toContain(messageOf("KEYS_REGISTERED_ELSEWHERE"))
+		expect(control.state().sent.l1).toBe(sent)
 	})
 
 	// Fails if a second click before the page renders the first run starts another run.
@@ -824,7 +1060,7 @@ describe("the pool registration step", () => {
 		await user.click(registerButton())
 		await screen.findByText(REFUSED)
 		expect(screen.queryByText(/nothing was sent/)).toBeNull()
-		screen.getByText(REFUSED_READ.KEYSTORE_MISMATCH as string)
+		screen.getByText(READ_SENTENCES.KEYSTORE_MISMATCH as string)
 	})
 
 	test("a keystore refusal read while a run's call is with the wallet says nothing of what was sent", async () => {
@@ -838,7 +1074,7 @@ describe("the pool registration step", () => {
 		refocus()
 		await screen.findByText(REFUSED)
 		expect(screen.queryByText(/nothing was sent/)).toBeNull()
-		screen.getByText(REFUSED_READ.KEYSTORE_MISMATCH as string)
+		screen.getByText(READ_SENTENCES.KEYSTORE_MISMATCH as string)
 	})
 
 	test("a run's answer read before a sign-out is not shown after signing back in", async () => {
@@ -944,8 +1180,13 @@ describe("the pool registration step", () => {
 				?.getMutationCache()
 				.findAll({ mutationKey: [REGISTRATION_KEY, "run"] }) ?? []
 		expect(runs.map((m) => m.state.status)).toEqual(["success"])
-		const held = (m: (typeof runs)[number]) => m.state.variables as { query?: unknown; hold?: unknown }
-		expect(runs.map((m) => [held(m).query, held(m).hold])).toEqual([[undefined, undefined]])
+		const variables = runs.map((m) => Object.entries(m.state.variables as object))
+		expect(variables.map((v) => v.map(([k, n]) => [k, typeof n]).sort())).toEqual([
+			[
+				["after", "number"],
+				["decided", "number"],
+			],
+		])
 	})
 
 	test("a run's stop and a failed read beside the keystore's refusal, with one cause, say it once", async () => {
@@ -959,7 +1200,7 @@ describe("the pool registration step", () => {
 		await clickSignIn(user)
 		await screen.findByTestId("register-step")
 		await user.click(registerButton())
-		await screen.findByText(REFUSED_READ.KEYSTORE_MISMATCH as string)
+		await screen.findByText(READ_SENTENCES.KEYSTORE_MISMATCH as string)
 		expect((await screen.findByTestId("register-failed")).dataset.code).toBe("RPC_FAILED")
 		const fail = () => Promise.reject(new BridgeFailure("RPC_FAILED"))
 		script.push(fail, fail)

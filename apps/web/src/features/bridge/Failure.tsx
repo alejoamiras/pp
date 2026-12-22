@@ -3,7 +3,7 @@ import { useApp, usePageMessage, useSignerVerdict } from "../../app/context"
 import { type BatchPick, type BatchRun, claimOut, type Failure, holdsStop, provesBridge, readyChunk } from "../../data/bridge-machine"
 import { CLAIMS_PER_TX } from "../../target"
 import { messageOf, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
-import { heldNotesLine, pickActions, unattributed } from "../../data/model"
+import { heldNotesLine, pickActions, pickReverted, unattributed } from "../../data/model"
 import { parseAztecAddress } from "../../data/parse"
 import type { ScreenAction } from "../../data/screen"
 import { ActionButton, Amount, Callout, Facts, shortHex } from "../../ui"
@@ -159,7 +159,8 @@ const counted = (n: number, one: string, many: string) => (n === 1 ? one : many.
 function batchTitle(b: BatchRun, f: Failure | null): string {
 	if (f) return TITLES[f.code] ?? "The bridge stopped"
 	if (b.picks.every(provesBridge)) return "Every note went through; check again before claiming"
-	return b.picks.every((p) => p.state === "open") ? "Nothing was sent" : "Not every note went through"
+	if (!b.picks.every((p) => p.state === "open")) return "Not every note went through"
+	return b.picks.some(pickReverted) ? "The Ethereum transaction reverted" : "Nothing was sent"
 }
 
 const CLAIM_OUT = "Wait until the claim settles."
@@ -222,7 +223,7 @@ function BatchActions({ batch, withheld, stopped }: { batch: BatchRun; withheld:
 					disabledReason={claiming ? CLAIM_OUT : undefined}
 					onClick={() => void bridge.sendRest()}
 				>
-					{counted(open.length, "Send the 1 unsent note", "Send the N unsent notes")}
+					{counted(open.length, "Send the 1 note left", "Send the N notes left")}
 				</ActionButton>
 			) : null}
 		</div>
