@@ -348,7 +348,7 @@ const NOTE_AT: Partial<Record<UiCode, string>> = {
 }
 
 /** Where the note stands: only a transaction known to have mined without reverting sent it. */
-function fromNote(m: BridgeMachine): string {
+export function fromNote(m: BridgeMachine): string {
 	const f = m.failure
 	if (f === null) return m.step === "prepared" || m.step === "submitted" ? "Leaving the pool" : "Sent from the pool"
 	const said = NOTE_AT[f.code]
