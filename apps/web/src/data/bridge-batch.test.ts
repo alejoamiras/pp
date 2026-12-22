@@ -372,9 +372,12 @@ describe("a bridge of several notes", () => {
 		expect([prove.mock.calls.length, p.bridges()]).toEqual([0, before])
 	})
 
-	// Fails if a run stopped during its journal read remembers what that read found, or proves: it ends as any stopped
-	// run, as Check again drops an answer that lands after it was overtaken.
-	test("a batch run stopped during its journal read remembers nothing of it and proves nothing", async () => {
+	// Fails if a run stopped during its journal read remembers what that read found, or goes on to its preflight or
+	// proofs: it ends there, as Check again drops an answer that lands after it was overtaken.
+	test.each([
+		["while it reads the pick's record against the chain", "recover"],
+		["while its journal read is still out", "records"],
+	] as const)("a batch run stopped %s remembers nothing of it, and neither preflights nor proves", async (_when, at) => {
 		const p = await page()
 		const stop = new AbortController()
 		const unread: BridgeRecordView = {
@@ -386,15 +389,75 @@ describe("a bridge of several notes", () => {
 			l1TxHash: `0x${"cd".repeat(32)}`,
 		}
 		const records = vi.spyOn(p.session, "records").mockResolvedValue([unread])
+		if (at === "records")
+			records.mockImplementationOnce(async () => {
+				stop.abort()
+				return [unread]
+			})
 		vi.spyOn(p.session, "recover").mockImplementation(async () => {
-			stop.abort()
+			if (at === "recover") stop.abort()
 			return []
 		})
+		const preflight = vi.spyOn(p.session, "preflight")
 		const prove = vi.spyOn(p.session, "prove")
 		await p.driver.submitBatch({ amount: 230n * USDC, recipient: ACCOUNTS.aztec }, p.dispatch, stop.signal)
 		records.mockResolvedValue([])
-		expect(prove).not.toHaveBeenCalled()
+		expect([preflight.mock.calls.length, prove.mock.calls.length]).toEqual([0, 0])
 		expect((await p.driver.bridgeable()).left).not.toContainEqual({ note: A, why: "busy" })
+	})
+
+	// Fails if a run whose wallet moved during its journal read still preflights: that replaces the binding and asks the
+	// wallet to simulate, for a run that then stops CONTEXT_CHANGED.
+	test("a batch run whose sender switches during its journal read stops before its preflight", async () => {
+		const p = await page()
+		vi.spyOn(p.session, "records").mockImplementationOnce(async () => {
+			p.switchSender("0x00000000000000000000000000000000000000c3")
+			return []
+		})
+		const preflight = vi.spyOn(p.session, "preflight")
+		const prove = vi.spyOn(p.session, "prove")
+		await p.bridge(230n * USDC)
+		expect([preflight.mock.calls.length, prove.mock.calls.length, p.machine().failure?.code]).toEqual([0, 0, "CONTEXT_CHANGED"])
+	})
+
+	// Fails if a batch stopped while it reads its notes still starts its run: the run would read the journal and
+	// reserve its picks for a screen that is gone.
+	test("a batch stopped while it reads its notes starts no run", async () => {
+		const p = await page()
+		const stop = new AbortController()
+		const notes = await p.session.notes()
+		vi.spyOn(p.session, "notes").mockImplementationOnce(async () => {
+			stop.abort()
+			return notes
+		})
+		const records = vi.spyOn(p.session, "records")
+		await p.driver.submitBatch({ amount: 230n * USDC, recipient: ACCOUNTS.aztec }, p.dispatch, stop.signal)
+		expect(records).not.toHaveBeenCalled()
+	})
+
+	// Fails if the run reads the journal twice, to mark its picks and then to classify them: a record that is claimed
+	// in between leaves the second read without it, and the pick would be proved again.
+	test("a batch run classifies its picks on the journal read that marked them, so a record claimed meanwhile is never proved again", async () => {
+		const p = await page()
+		const moved: BridgeRecordView = {
+			id: "moved",
+			nullifier: nullifierOf(A),
+			recipient: ACCOUNTS.aztec,
+			amount: 100n * USDC,
+			step: "submitted",
+			l1TxHash: `0x${"cd".repeat(32)}`,
+		}
+		vi.spyOn(p.session, "records").mockResolvedValue([]).mockResolvedValueOnce([moved])
+		vi.spyOn(p.session, "recover").mockResolvedValue([{ ...moved, step: "mined" }])
+		const prove = vi.spyOn(p.session, "prove")
+		await p.bridge(230n * USDC)
+		expect(prove).not.toHaveBeenCalled()
+		expect(p.picks().map((x) => [x.note, x.state, x.record?.id])).toEqual([
+			[A, "bridged", "moved"],
+			[B, "open", undefined],
+			[C, "open", undefined],
+			[D, "open", undefined],
+		])
 	})
 
 	// Fails if a batch whose journal read fails proves or sends anyway, or says a pick may be out: the run stopped

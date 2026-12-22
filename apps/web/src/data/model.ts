@@ -7,6 +7,7 @@ import type { PoolNoteStatus, PoolNoteView, RootRecord } from "./stack-types"
 import {
 	awaitsWallet,
 	type BatchPick,
+	type BatchRun,
 	type BridgeMachine,
 	type ClaimStage,
 	type Drift,
@@ -223,12 +224,16 @@ const CLAIM_COPY: Record<ClaimStage, { text: string; tone: Tone }> = {
 	unread: { text: "Bridged; could not check Aztec", tone: "attn" },
 }
 
+/** The words for a note an earlier transaction of ours holds while the RPC has it pending, wherever the page lists one. */
+export const IN_FLIGHT_STATE = "Waiting for the Ethereum transaction"
+
 /** An open pick whose transaction went out and reverted: its note stays in the pool, and it was sent. */
 export const pickReverted = (p: BatchPick): boolean => p.state === "open" && p.code === "REVERTED"
 
 /** A pick's state as a word on its tone; a bridged pick shows its claim's stage. */
 export function pickBadge(p: BatchPick): { text: string; tone: Tone } {
 	if (p.state === "bridged" && p.claim) return CLAIM_COPY[p.claim]
+	if (p.state === "unconfirmed" && p.code === "IN_FLIGHT") return { text: IN_FLIGHT_STATE, tone: "wait" }
 	return pickReverted(p) ? { text: "Reverted", tone: "attn" } : PICK_COPY[p.state]
 }
 
@@ -270,8 +275,16 @@ const STEPS_AT: Record<Exclude<BatchStage, "stopped">, readonly [StepStatus, Ste
 	claimed: ["done", "done", "done"],
 }
 
+/**
+ * A settled batch whose last run ended with no failure before its first proof: the journal placed its picks, and that
+ * run proved and sent nothing. A batch read back after a reload ran nothing on this page (`of` 0), and is not one.
+ */
+export const stoppedBeforeProof = (b: BatchRun, f: Failure | null): boolean => f === null && !b.running && b.of > 0 && b.proved === 0
+
 function stoppedSteps(m: BridgeMachine, picks: readonly BatchPick[]): readonly [StepStatus, StepStatus, StepStatus] {
 	if (m.failure?.during === "preparing") return ["failed", "todo", "todo"]
+	// Nothing of that run was proved or sent; only a pick bridged earlier has a claim to wait on.
+	if (m.batch && stoppedBeforeProof(m.batch, m.failure)) return ["todo", "todo", picks.some(provesBridge) ? "current" : "todo"]
 	return picks.some(provesBridge) ? ["done", "done", "current"] : ["done", "failed", "todo"]
 }
 

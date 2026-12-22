@@ -3,12 +3,13 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { chainName } from "../../data/chain"
 import { BridgeFailure, messageOf, UNCERTAIN_WORST_CASE } from "../../data/errors"
+import { IN_FLIGHT_STATE } from "../../data/model"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { nullifierOf } from "../../data/fixtures/session"
 import { createWorld } from "../../data/fixtures/world"
 import type { Session } from "../../data/ports"
 import type { DataSource } from "../../data/source"
-import type { PoolNoteView } from "../../data/stack-types"
+import type { BridgeRecordView, PoolNoteView } from "../../data/stack-types"
 import { target } from "../../target"
 import { connectAztec, memoryStore, noteRow, renderApp, sections, signIn } from "../../test-utils/app"
 import { labelHex, shortHex } from "../../ui"
@@ -1313,6 +1314,64 @@ describe("a bridge of several notes the page's signer verdict holds", () => {
 	})
 })
 
+/** The batch stepper's Prove, Send and Claim, by status. */
+const batchSteps = () =>
+	within(screen.getByRole("list", { name: "Bridge steps" }))
+		.getAllByRole("listitem")
+		.map((li) => li.dataset.status)
+
+type LateKind = "open" | "pending" | "unread" | "bridge" | "spent" | "every-unread" | "fails"
+
+/**
+ * A journal record of `kind` for note A (for A and B with `every-unread`) that the page first reads at the batch run, as
+ * from another tab: the selection takes A as approved, and the run's journal read finds the record. `spent` reads A spent
+ * from then on; `fails` fails that read. `bridge` is a mined bridge of A in the world from the start, which the pool
+ * lists while it still reads A approved; `store` holds it.
+ */
+function lateRecord(kind: LateKind) {
+	const store = storeWith(B60)
+	if (kind === "bridge") {
+		const nullifier = nullifierOf(A)
+		createWorld({ chainId: target.l1ChainId, storage: store }).update((s) => {
+			s.bridges.push({
+				id: `fx-${nullifier.toString(16)}`,
+				owner: ACCOUNTS.owner,
+				note: A,
+				nullifier,
+				recipient: ACCOUNTS.aztec,
+				label: LABELS.bridgeable,
+				amount: 100n * USDC,
+				l1TxHash: `0x${"ab".repeat(32)}`,
+				state: "mined",
+				minedAtAztecBlock: 0,
+			})
+		})
+	}
+	const armed = { on: false, spent: false }
+	const hash = `0x${"ab".repeat(32)}` as const
+	const of = (note: bigint, amount: bigint): BridgeRecordView => ({
+		id: `late-${note}`,
+		nullifier: nullifierOf(note),
+		recipient: ACCOUNTS.aztec,
+		amount,
+		step: kind === "unread" || kind === "every-unread" ? { error: "MINED_UNREAD" } : "submitted",
+		...(kind === "open" || kind === "spent" ? {} : { l1TxHash: hash }),
+	})
+	const late = kind === "every-unread" ? [of(A, 100n * USDC), of(B, 60n * USDC)] : [of(A, 100n * USDC)]
+	const patch = sessionWith((session) => ({
+		records: async () => {
+			if (!armed.on) return session.records()
+			if (kind === "fails") throw new BridgeFailure("RPC_FAILED")
+			if (kind === "bridge") return session.records()
+			armed.spent = kind === "spent"
+			return [...(await session.records()), ...late]
+		},
+		notes: async () => (await session.notes()).map((n) => (armed.spent && n.commitment === A ? { ...n, status: "spent" as const } : n)),
+		l1TxState: async (h) => (armed.on && kind === "pending" ? "pending" : session.l1TxState(h)),
+	}))
+	return { armed, hash, patch, store }
+}
+
 describe("a bridge of several notes that did not all go through", () => {
 	// Fails if a batch whose one transaction reverted says nothing was sent: it went out and paid its gas, and its notes
 	// stay in the pool. A batch the wallet declined sent nothing, and its notes read Not sent.
@@ -1333,6 +1392,98 @@ describe("a bridge of several notes that did not all go through", () => {
 			expect(app.control.state().sent.l1).toBe(sent)
 		},
 	)
+
+	// Fails if a batch the journal stopped before its first proof shows a step done or failed that never ran, a title
+	// that is false for its picks, or a pick without its own words: it proved and sent nothing, and each placed pick says
+	// what its record says, in that code's words.
+	test.each([
+		["an open record", "open", "160", "Nothing was sent", "Unconfirmed", ["todo", "todo", "todo"], "UNCERTAIN", false],
+		[
+			"a transaction pending at the RPC",
+			"pending",
+			"160",
+			"Nothing was sent",
+			IN_FLIGHT_STATE,
+			["todo", "todo", "todo"],
+			"IN_FLIGHT",
+			true,
+		],
+		[
+			"a transaction gone through, unread",
+			"unread",
+			"160",
+			"Not every note went through",
+			"Unconfirmed",
+			["todo", "todo", "todo"],
+			"MINED_UNREAD",
+			true,
+		],
+		[
+			"a listed bridge",
+			"bridge",
+			"160",
+			"Not every note went through",
+			"Bridged; waiting for Aztec",
+			["todo", "todo", "current"],
+			null,
+			false,
+		],
+		[
+			"a note spent since",
+			"spent",
+			"160",
+			"Nothing was sent",
+			"Spent elsewhere",
+			["todo", "todo", "todo"],
+			"CONSUMED_ELSEWHERE",
+			false,
+		],
+		[
+			"every note gone through, unread",
+			"every-unread",
+			"160",
+			"Every note went through; check again before claiming",
+			"Unconfirmed",
+			["todo", "todo", "todo"],
+			"MINED_UNREAD",
+			true,
+		],
+	] as const)(
+		"a batch the journal stops before its proofs on %s says only what is so",
+		async (_name, kind, amount, title, badge, steps, code, hashed) => {
+			const { seen, patch: counted } = counting()
+			const late = lateRecord(kind)
+			const app = await home(late.store, (s) => late.patch(counted(s)))
+			await openMain(app, amount)
+			late.armed.on = true
+			await submit(app)
+			const alert = within(await screen.findByRole("alert"))
+			await waitFor(() => alert.getByText(title))
+			expect([pickRow(A).getByText(badge).textContent, batchSteps()]).toEqual([badge, steps])
+			if (code !== null) alert.getByText(messageOf(code))
+			if (hashed) expect(alert.getAllByText(late.hash).length).toBeGreaterThan(0)
+			screen.getByText("From 2 pool notes.")
+			expect([seen.proved, app.control.state().sent.l1]).toEqual([[], 0])
+		},
+	)
+
+	// Fails if the steps or the title of a batch that stops in the ordinary ways change: a failed journal read and a
+	// failed proof stop at Prove, and a declined send at Send, each under its own title.
+	test.each([
+		["its journal read fails", "fails", null, "The bridge stopped", ["failed", "todo", "todo"]],
+		["its first proof fails", null, ["prove", "PROVE_FAILED"], "The bridge stopped", ["failed", "todo", "todo"]],
+		["the wallet declines its send", null, ["send", "REJECTED"], "Nothing was sent", ["done", "failed", "todo"]],
+	] as const)("a batch whose %s keeps its steps and title", async (_name, kind, fault, title, steps) => {
+		const late = lateRecord(kind ?? "open")
+		const app = await home(storeWith(B60), kind ? late.patch : undefined)
+		await openMain(app, "160")
+		if (kind) late.armed.on = true
+		if (fault) app.control.failNext(fault[0], fault[1])
+		await submit(app)
+		const alert = within(await screen.findByRole("alert"))
+		await waitFor(() => alert.getByText(title))
+		expect([[A, B].map((n) => pickRow(n).getByText("Not sent").textContent), batchSteps()]).toEqual([["Not sent", "Not sent"], steps])
+	})
 
 	test("claims the bridged note and sends only the unsent ones, and an unconfirmed note never holds back the claim", async () => {
 		const { seen, patch } = counting()
