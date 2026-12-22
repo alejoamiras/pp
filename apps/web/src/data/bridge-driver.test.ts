@@ -1020,14 +1020,21 @@ describe("the bridge driver", () => {
 		expect(h.session.records).toHaveBeenCalledTimes(1)
 	})
 
-	test.each(["IN_FLIGHT", "CONSUMED_ELSEWHERE", "UNCERTAIN", "MINED_UNREAD"] as const)(
-		"a Send again bridge-core answers %s before its handoff keeps that answer about the earlier send as the stop",
-		async (code) => {
+	// Only UNCERTAIN is read again: there bridge-core's own journal check met an earlier attempt, whose amount and
+	// account the reading puts on the stop, for its Send again.
+	test.each([
+		["IN_FLIGHT", 0],
+		["CONSUMED_ELSEWHERE", 0],
+		["UNCERTAIN", 1],
+		["MINED_UNREAD", 0],
+	] as const)(
+		"a Send again bridge-core answers %s before its handoff keeps that answer about the earlier send as the stop, read %i times",
+		async (code, reads) => {
 			const h = harness({ submitThrows: new BridgeFailure(code) })
 			h.session.records = vi.fn(async () => [])
 			await h.submit(INPUT, { acceptUncertain: true })
 			expect([h.machine().failure?.code, h.machine().notices]).toEqual([code, []])
-			expect(h.session.records).not.toHaveBeenCalled()
+			expect(h.session.records).toHaveBeenCalledTimes(reads)
 		},
 	)
 

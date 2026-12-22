@@ -28,6 +28,8 @@ export interface Failure {
 	l1TxHash?: Hash
 	/** The stop came while following a bridge already sent: it offers no send, and its code names only the cause. */
 	afterSend?: true
+	/** An earlier unconfirmed attempt's own amount and Aztec account: what may already be out, and what Send again repeats. */
+	intent?: { amount: bigint; recipient: AztecAddress }
 }
 
 /** A passed preflight: valid for this recipient and Aztec epoch, from `at` on the injected timer. */
@@ -94,7 +96,8 @@ export const provesBridge = (p: BatchPick): p is BridgedPick => (p.state === "br
 
 /**
  * A pick's amount wherever the screen shows it: once it proves its bridge, its record's, which its claim
- * mints; otherwise the amount it was picked for, which a resend binds.
+ * mints; otherwise the amount it was picked for, which Send the rest binds (an unconfirmed pick's Send
+ * again repeats its record, whose amount its row shows beside it).
  */
 export const pickAmount = (p: BatchPick): bigint => (provesBridge(p) ? p.record.amount : p.amount)
 
@@ -115,7 +118,7 @@ export function readyChunk(picks: readonly BatchPick[], max: number, free: (p: B
 	return ready.filter((p) => p.record.recipient === to).slice(0, max)
 }
 
-/** What was learned of one pick. A new `state` drops every field the old one carried. */
+/** What was learned of one pick. A patch with a `state` is the pick's whole new place; one without changes only what it names. */
 export type PickPatch = { readonly note: bigint } & Partial<Omit<BatchPick, "note" | "amount">>
 
 /** One bridge of several notes, kept while the screen is open, so every pick shows whatever its sends did. */
@@ -338,7 +341,7 @@ function patched(b: BatchRun, patches: readonly PickPatch[]): BatchRun {
 	const picks = b.picks.map((p): BatchPick => {
 		const u = by.get(p.note)
 		if (!u || p.state === "claimed") return p
-		return u.state !== undefined && u.state !== p.state ? { amount: p.amount, ...u, state: u.state } : { ...p, ...u }
+		return u.state !== undefined ? { amount: p.amount, ...u, state: u.state } : { ...p, ...u }
 	})
 	return { ...b, picks }
 }

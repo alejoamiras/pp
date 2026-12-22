@@ -79,6 +79,24 @@ describe("the bridge machine", () => {
 		expect(bridgeReducer(claiming, { type: "picks", picks: [{ note: 8n, state: "open" }] }).failure).toBeNull()
 	})
 
+	// Fails if a reading that places a pick at the state it already holds keeps what an earlier reading said: a record the
+	// journal no longer holds would stay on its row, and its Send again repeat it.
+	test("a placement says all of a pick, at the state it already holds too, and keeps the amount it was picked for", () => {
+		const m = run(
+			{ type: "batch", attempts: [attempt] },
+			{
+				type: "batch-settled",
+				picks: [
+					{ note: 7n, state: "unconfirmed", code: "UNCERTAIN", record: record("submitted"), l1TxHash: `0x${"cd".repeat(32)}` },
+				],
+			},
+		)
+		const read = bridgeReducer(m, { type: "picks", picks: [{ note: 7n, state: "unconfirmed", code: "UNCERTAIN" }] })
+		expect(read.batch?.picks).toEqual([{ note: 7n, amount: attempt.amount, state: "unconfirmed", code: "UNCERTAIN" }])
+		const claiming = bridgeReducer(read, { type: "picks", picks: [{ note: 7n, claim: "sending" }] })
+		expect(claiming.batch?.picks[0]).toMatchObject({ state: "unconfirmed", code: "UNCERTAIN", claim: "sending" })
+	})
+
 	// Fails if a stop the signer gave keeps a claim or a send from going again once a check passes, by an offer of none
 	// or a stop that outlives its notes' reads: the page's verdict alone withholds them, on screen, while it stands.
 	test("a claim or a spend the signer stopped keeps its own offer, and its stop goes as any other's", () => {
