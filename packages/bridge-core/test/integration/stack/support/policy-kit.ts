@@ -10,9 +10,10 @@ import { MembershipWitness } from "@aztec-labs/foundation/trees"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { deriveMasterNullifierHidingSecretKey } from "@aztec-labs/stdlib/keys"
 import type { NoteDao } from "@aztec-labs/stdlib/note"
-import { type BlockHeader, type TxHash, TxStatus } from "@aztec-labs/stdlib/tx"
+import { type BlockHeader, type ExecutionPayload, type TxHash, TxStatus } from "@aztec-labs/stdlib/tx"
 import { waitForTx } from "@aztec-labs/aztec.js/node"
 import { noteHashNonce, uniqueNoteHash } from "@pp/bridge-spec/aztec/notes"
+import type { ValidityV1 } from "@pp/bridge-spec/aztec/validity"
 import { spendNullifier } from "@pp/tee-policy/binder"
 import { siloedLabelledNote } from "@pp/tee-policy/notes"
 import { s1Signer } from "@pp/tee-policy/s1"
@@ -501,7 +502,16 @@ export async function ragequitWithoutS1(k: Kit, base: ValidityRequestV1, o: Rage
 export async function ragequitWithS1(
 	k: Kit,
 	signer: ValiditySigner,
-	o: { holder: Holder; notes: readonly StoredNote[]; label: bigint; payee: Address; amounts: readonly bigint[]; dev?: Device },
+	o: {
+		holder: Holder
+		notes: readonly StoredNote[]
+		label: bigint
+		payee: Address
+		amounts: readonly bigint[]
+		dev?: Device
+		/** Other token instances whose `emit_validity` publishes the same S1 in the transaction. */
+		also?: readonly AztecAddress[]
+	},
 ) {
 	const dev = o.dev ?? k.dev()
 	const { request, calls, token, anchor, node, link, spends, parts, outputs } = await ragequitRequestOf(k, {
@@ -510,7 +520,7 @@ export async function ragequitWithS1(
 	})
 	const s1 = await signedS1(k, signer, request, "the ragequits")
 	// The proof picks its notes again; the exact transaction sent must make the parts S1 lists, or its exits never settle.
-	const proven = await o.holder.prove(await sponsored(await withS1(calls, token, s1, anchor)))
+	const proven = await o.holder.prove(await sponsored(await withOthers(await withS1(calls, token, s1, anchor), o.also, s1, anchor)))
 	await ragequitValidityRequest(node, link, spends, { ...parts, simulated: effectsOf(proven.tx.data) })
 	await dev.node.sendTx(proven.tx)
 	const receipt = await waitForTx(dev.node, proven.txHash, { waitForStatus: TxStatus.PROPOSED })
@@ -519,6 +529,18 @@ export async function ragequitWithS1(
 		tickets: await ticketsOf(k, receipt.txHash, o.payee, o.amounts.length),
 		notes: [...left, ...outputs.map((note) => ({ note, t0: receipt.txHash }))],
 	}
+}
+
+/** `payload` with each of `others` also publishing `s1`. */
+export async function withOthers(
+	payload: ExecutionPayload,
+	others: readonly AztecAddress[] = [],
+	s1: ValidityV1,
+	anchor: Parameters<typeof withS1>[3],
+): Promise<ExecutionPayload> {
+	let p = payload
+	for (const other of others) p = await withS1(p, other, s1, anchor)
+	return p
 }
 
 /** The `count` tickets to `payee` that transaction `tx` sent, in message order. */

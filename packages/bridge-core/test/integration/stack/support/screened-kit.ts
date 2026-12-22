@@ -4,14 +4,18 @@
  */
 import { readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
+import { Contract } from "@aztec-labs/aztec.js/contracts"
+import { MAX_PRIVATE_CALL_STACK_LENGTH_PER_CALL } from "@aztec-labs/constants"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { type ExecutionPayload, TxStatus } from "@aztec-labs/stdlib/tx"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { waitForTx } from "@aztec-labs/aztec.js/node"
+import { validitySiloedTagV1 } from "@pp/bridge-spec/aztec/da"
 import type { ValidityV1 } from "@pp/bridge-spec/aztec/validity"
 import { type AspSnapshot, type Hex, type LabelPath, pathFor, provesAgainst, type RootRecord, readRootRecord } from "@pp/label-paths"
 import type { CreatedNote, ExitEntry, SpentNote, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
+import { decodeTxEffectHint } from "@pp/tee-policy/tx-effect-hint"
 import type { Address } from "viem"
 import { inject } from "vitest"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../../../../src/artifacts"
@@ -29,9 +33,10 @@ import {
 } from "../../../../src/client/validity-request"
 import { withOneOutputSeed } from "../../../../src/output-seed"
 import type { ProvenTx } from "../../../../scripts/account"
+import { sponsoredFpcFee } from "../../../../scripts/script-l2"
 import type { Device, Holder } from "./actors"
 import type { exitKit } from "./exit-kit"
-import { effectsOf, linkOn, type PolicySigner, signedS1, type StoredNote, spentNotes } from "./policy-kit"
+import { effectsOf, linkOn, type PolicySigner, signedS1, type StoredNote, spentNotes, withOthers } from "./policy-kit"
 import { by, DeadlineError } from "./pool-path"
 import type { AttachedStack } from "./stack"
 
@@ -178,6 +183,8 @@ type ScreenedCall = {
 	/** The call, given each label's path in that record's tree. */
 	call(paths: ReadonlyMap<bigint, LabelPath>): Promise<ExecutionPayload>
 	exits?: readonly ExitEntry[]
+	/** Other token instances whose `emit_validity` publishes the same S1 in the transaction, each under its own tag. */
+	also?: readonly AztecAddress[]
 }
 
 /**
@@ -203,24 +210,68 @@ async function screened(k: Kit, o: ScreenedCall): Promise<Screened> {
 		outputs,
 		request: (simulated = effectsOf(simulation.publicInputs)) =>
 			screenedValidityRequest(node, link, spends, { outputs, anchor, simulated, asp, exits: o.exits }),
-		prove: async (s1) => o.holder.prove(await sponsored(await withS1(seeded, token, s1, anchor))),
+		prove: async (s1) => o.holder.prove(await sponsored(await withOthers(await withS1(seeded, token, s1, anchor), o.also, s1, anchor))),
 	}
 }
 
-type Transfer = { holder: Holder; label: bigint; amount: bigint }
+/** A transfer of `amount` of `label` from `holder` to `to`, or to `holder` itself when `to` is absent. */
+type Transfer = { holder: Holder; label: bigint; amount: bigint; to?: AztecAddress }
 
-/** `holder` paying itself `amount` of `label` (`transfer_private`), checked against `path`. */
+/** `o`'s `transfer_private`, checked against `path`. */
 const transferCall = (k: Kit, o: Transfer, path: LabelPath) =>
 	callPayload(labelledTokenArtifact, AztecAddress.fromStringUnsafe(k.m.bridge.token), "transfer_private", [
-		o.holder.address,
+		o.to ?? o.holder.address,
 		o.amount,
 		new Fr(o.label),
 		pathArg(path),
 	])
 
-/** `holder` pays itself `amount` of `label` from `notes` (`transfer_private`). */
-export function screenedTransfer(k: Kit, o: Transfer & { notes: readonly StoredNote[] }) {
+/** `o`'s transfer from `notes` (`transfer_private`). */
+export function screenedTransfer(k: Kit, o: Transfer & { notes: readonly StoredNote[]; also?: readonly AztecAddress[] }) {
 	return screened(k, { ...o, labels: [o.label], call: (paths) => transferCall(k, o, paths.get(o.label)!) })
+}
+
+/** Each part as the token's `LabelPart`: its amount, its label, and the label's path. */
+const partArgs = (parts: readonly LabelAmount[], paths: ReadonlyMap<bigint, LabelPath>) =>
+	parts.map((p) => ({ amount: p.amount, label: new Fr(p.label), path: pathArg(paths.get(p.label)!) }))
+
+type PartsFrom = { holder: Holder; notes: readonly StoredNote[]; to: AztecAddress }
+
+/** `holder` pays `to` two parts of two labels from `notes` in one call (`transfer_private_pair`). */
+export function screenedPairTransfer(k: Kit, o: PartsFrom & { parts: readonly [LabelAmount, LabelAmount] }) {
+	const token = AztecAddress.fromStringUnsafe(k.m.bridge.token)
+	return screened(k, {
+		...o,
+		labels: o.parts.map((p) => p.label),
+		call: (paths) => callPayload(labelledTokenArtifact, token, "transfer_private_pair", [o.to, partArgs(o.parts, paths)]),
+	})
+}
+
+/** The token's `MAX_LABELS`: `transfer_private_labels` takes this many slots, and spends each one whose amount is not 0. */
+const MAX_LABELS = MAX_PRIVATE_CALL_STACK_LENGTH_PER_CALL
+
+/** `holder` pays `to` a part of each of `parts`' labels from `notes` in one call (`transfer_private_labels`). */
+export function screenedLabelsTransfer(k: Kit, o: PartsFrom & { parts: readonly LabelAmount[] }) {
+	const token = AztecAddress.fromStringUnsafe(k.m.bridge.token)
+	const unused = MAX_LABELS - o.parts.length
+	if (o.parts.length === 0 || unused < 0) throw new RangeError(`a label-list transfer pays 1 to ${MAX_LABELS} labels`)
+	const call = (paths: ReadonlyMap<bigint, LabelPath>) => {
+		const used = partArgs(o.parts, paths)
+		// The contract never reads an unused slot's label or path; any well-formed path fills it.
+		const empty = {
+			amount: 0n,
+			label: Fr.ZERO,
+			path: { ...used[0]!.path, index: 0, depth: 0, siblings: used[0]!.path.siblings.map(() => 0n) },
+		}
+		const slots = [...used, ...Array(unused).fill(empty)] as typeof used
+		return callPayload(labelledTokenArtifact, token, "transfer_private_labels", [
+			o.to,
+			slots.map((s) => s.amount),
+			slots.map((s) => s.label),
+			slots.map((s) => s.path),
+		])
+	}
+	return screened(k, { ...o, labels: o.parts.map((p) => p.label), call })
 }
 
 /** The simulation of `screenedTransfer`'s call with `path`, whatever record holds it: the token's own label check. */
@@ -237,24 +288,53 @@ export function recordPath(x: SignedAspLists, label: bigint): LabelPath {
 	return path
 }
 
-/** `holder` exits two parts of two labels from `notes` to `payee` in one message (`exit_private_pair`). */
-export function screenedPairExit(
+/**
+ * `holder` exits one part, or two parts of two labels, from `notes` to `payee` in one message: `exit_private` or
+ * `exit_private_pair`.
+ */
+export function screenedExit(
 	k: Kit,
-	o: { holder: Holder; notes: readonly StoredNote[]; payee: Address; parts: readonly [LabelAmount, LabelAmount] },
+	o: {
+		holder: Holder
+		notes: readonly StoredNote[]
+		payee: Address
+		parts: readonly [LabelAmount] | readonly [LabelAmount, LabelAmount]
+	},
 ) {
 	const token = AztecAddress.fromStringUnsafe(k.m.bridge.token)
 	const hub = AztecAddress.fromStringUnsafe(k.m.bridge.hub)
-	const labels = o.parts.map((p) => p.label)
+	const payee = EthAddress.fromString(o.payee)
 	const exit: ExitEntry = { kind: "screened", payee: o.payee, parts: o.parts.map((p) => ({ label: new Fr(p.label), amount: p.amount })) }
-	const parts = (paths: ReadonlyMap<bigint, LabelPath>) =>
-		o.parts.map((p) => ({ amount: p.amount, label: new Fr(p.label), path: pathArg(paths.get(p.label)!) }))
-	return screened(k, {
-		...o,
-		labels,
-		exits: [exit],
-		call: (paths) =>
-			callPayload(tokenBridgeHubArtifact, hub, "exit_private_pair", [token, EthAddress.fromString(o.payee), parts(paths)]),
-	})
+	const call = (paths: ReadonlyMap<bigint, LabelPath>) => {
+		const [one, two] = partArgs(o.parts, paths)
+		if (two) return callPayload(tokenBridgeHubArtifact, hub, "exit_private_pair", [token, payee, [one, two]])
+		return callPayload(tokenBridgeHubArtifact, hub, "exit_private", [token, payee, one!.amount, one!.label, one!.path])
+	}
+	return screened(k, { ...o, labels: o.parts.map((p) => p.label), exits: [exit], call })
+}
+
+/**
+ * A second `LabelledToken` instance, deployed by `holder` with the sponsor and known to the kit's device: an unrelated
+ * token whose `emit_validity` logs ride in the bridge token's transactions under the second token's own tag.
+ */
+export async function otherToken(k: Kit, holder: Holder): Promise<AztecAddress> {
+	const wallet = k.dev().wallet
+	const { fee } = await sponsoredFpcFee(wallet)
+	const registry = AztecAddress.fromStringUnsafe(k.m.bridge.registry as Hex)
+	const deploy = Contract.deploy(wallet, labelledTokenArtifact, ["Other", "OTH", 18, holder.address, registry], "constructor", {
+		salt: Fr.random(),
+	} as never)
+	const sent = (await deploy.send({ from: holder.address, fee, wait: { waitForStatus: TxStatus.PROPOSED } } as never)) as unknown as {
+		contract: { address: AztecAddress }
+	}
+	return sent.contract.address
+}
+
+/** Which of `tokens` publish a validity log in the transaction effect `hint` encodes: each token's siloed tag found. */
+export async function validityTokensIn(hint: Parameters<typeof decodeTxEffectHint>[0], tokens: readonly AztecAddress[]) {
+	const tags = new Set(decodeTxEffectHint(hint).privateLogs.map((l) => l.getEmittedFields()[0]?.toBigInt()))
+	const found = await Promise.all(tokens.map(async (t) => tags.has(await validitySiloedTagV1(t.toString() as Hex))))
+	return tokens.filter((_, i) => found[i])
 }
 
 /**
