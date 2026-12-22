@@ -70,14 +70,17 @@ function exitContext(
 }
 
 /**
- * The file's checks on chain, then, before any key is read, the enclave behind `--signer`. A run checks the operator's
- * pool and the bridge amount first, before it asks the enclave anything.
+ * The file's checks on chain, then, before any key is read, the enclave behind `--signer`. A run checks its two accounts
+ * differ, the operator's pool and the bridge amount first, before it asks the enclave anything; once each key is held to
+ * its file address, distinct file addresses keep the two keys apart.
  */
 async function checkedFile(file: string, mode: Mode, a: CanaryArgs, r: CanaryReport) {
 	const g = await guarded(file, mode, SECTIONS, true)
 	if (!g.node) throw new GuardError("node", "the canary needs the Aztec node")
 	const checked = { ...g, node: g.node }
 	if (a.kind === "run") {
+		if (isAddressEqual(g.d.expected.canarySender, g.d.expected.canaryOwner))
+			throw new GuardError("account", "the canary sender is the owner")
 		await checkOperator(g.l1, g.d)
 		assertBridgeAmount(g.d.expected.amounts)
 	}
@@ -115,7 +118,6 @@ async function canary(file: string, mode: Mode, a: Extract<CanaryArgs, { kind: "
 		d.expected.canarySender,
 		journalTo(sendLogPath(d, "canary", mode)),
 	)
-	if (isAddressEqual(sender.account.address, owner)) throw new GuardError("account", "the canary sender is the owner")
 	const base = exitContext(g, mode, co, sender, r, s, a.untilMs)
 	const c: CanaryContext = { ...base, ownerKey, minSequence: a.minSequence, post, circuits, spendIo, link, aspTrust, botUrl }
 	await runCanary(c)

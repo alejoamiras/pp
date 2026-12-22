@@ -182,7 +182,7 @@ read has signed and sent nothing. These refusals can also come after it, and the
 
 - `keys`: a line, name or value of the key file, or a rehearsal's key variable, is not right.
 - `account`: a key is for another account than the file's; for `fund-sponsor`, also an L2 deployer that is
-  not deployed.
+  not deployed; for a `canary` run, also a file whose canary sender is its owner, refused before any key.
 - `balance` (`seed`), `fees` (`deploy-pool`, any send but `open`'s whose max fee would pass its chain's cap,
   and a `fund` top-up whose max fee the next block's base fee passes) and `gas` (`open`): what the signer holds or would pay. For
   `open`, `gas` also refuses a guardian with unmined transactions or transactions not yet final, or endpoints that
