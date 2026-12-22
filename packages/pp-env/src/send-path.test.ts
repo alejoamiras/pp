@@ -8,6 +8,7 @@ import {
 	SendPath,
 	type SendPathClock,
 	type SendPathError,
+	type SendPathErrorKind,
 	type JournalEntry,
 	type SendPathOptions,
 	sendThrough,
@@ -423,13 +424,13 @@ describe("a send", () => {
 		p.close()
 	})
 
-	it.each([
+	it.each<[SendPathErrorKind, StubAnswer]>([
 		["final", { error: { code: -32000, message: "insufficient funds for gas * price + value" } }],
 		["conflict", { error: { code: -32000, message: "nonce too low" } }],
 		["other-hash", { result: `0x${"cd".repeat(32)}` }],
 	])("reports a send ended %s as may be out, since only a refusal says its bytes never left", async (kind, answer) => {
 		read.set(() => ({ result: null }))
-		send.set((m) => (m === "eth_sendRawTransaction" ? (answer as StubAnswer) : { result: null }))
+		send.set((m) => (m === "eth_sendRawTransaction" ? answer : { result: null }))
 		const p = path({ attemptTimeoutMs: 2_000, budgetMs: 4_000 })
 		const e = failure(await p.send(await signed(82)).catch((x) => x))
 		expect([e.kind, e.mayBeOut]).toEqual([kind, true])
