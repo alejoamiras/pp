@@ -1,6 +1,6 @@
 // fund <deployment file> [--quote] [--max-top-ups <eth>] [--rehearse-fork <url>]
 // Tops each address in `expected` up to the summed gas budgets of its roles at twice today's fee, from
-// the L1 deployer, the one address the owner funds; the pool deployer only while the file has no pool.
+// the L1 deployer, the one address the owner funds; the pool deployer only while the file has no pool or bridge.
 // Every balance is read at one block, which must hold every transaction of the deployer's either endpoint
 // knows; else the run is refused, to be run again. `--quote` loads no key and sends nothing: it prints what
 // the deployer must hold, the top-ups' own gas included, and whether the plan fits the run's limits: at

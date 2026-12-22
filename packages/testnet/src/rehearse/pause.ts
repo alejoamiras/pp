@@ -1,5 +1,5 @@
 /**
- * Rehearsal part `pause`: the guardian's failure and recovery cases and `deploy`'s stale-build refusal,
+ * Rehearsal part `pause`: the guardian's failure and recovery cases and `deploy`'s stale-build and older-class refusals,
  * each on a bare local anvil of its own, all at once. The part takes as long as its longest case, the
  * CLI's 30-minute finality budget; parts `pause-finality` and `pause-rest` run that case and the others
  * apart (`PAUSE_SHARDS`). Needs `contracts/bridge/evm/out` at the committed build.
@@ -12,6 +12,7 @@ import { CleanupStack } from "@pp/run-isolation/process"
 import { buildMismatch } from "../creation"
 import { feeCeiling, finalityTimeout, nonceGap, occupiedNonce, pendingOpenResend, stalledPause } from "./pause-cases"
 import type { CaseCtx } from "./pause-stage"
+import { olderClass } from "./older-class"
 import { staleBuild } from "./stale-build"
 import { PAUSE_CASES } from "./steps"
 
@@ -21,6 +22,7 @@ const CASES: Record<(typeof PAUSE_CASES)[number], (c: CaseCtx) => Promise<string
 	"nonce-occupied": occupiedNonce,
 	"finality-timeout": finalityTimeout,
 	"stale-build": staleBuild,
+	"older-class": olderClass,
 	stalled: stalledPause,
 	"fee-ceiling": feeCeiling,
 }

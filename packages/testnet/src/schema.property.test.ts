@@ -6,11 +6,14 @@ import { parseDeployment, serializeDeployment } from "./schema"
 
 // ─── Each field's accepted forms, written from the file's contract rather than read from the schema ───
 
-type Kind = "address" | "word" | "selector" | "decimal" | "port" | "positive" | "bps" | "uint8" | "chain" | "url"
+type Kind = "address" | "word" | "field" | "selector" | "decimal" | "port" | "positive" | "bps" | "uint8" | "chain" | "url"
+const BN254 = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n
 const int = (v: unknown, lo: number, hi: number) => Number.isSafeInteger(v) && (v as number) >= lo && (v as number) <= hi
 const ACCEPTS: Record<Kind, (v: unknown) => boolean> = {
 	address: (v) => typeof v === "string" && /^0x[0-9a-fA-F]{40}$/.test(v) && !/^0x0{40}$/.test(v),
 	word: (v) => typeof v === "string" && /^0x[0-9a-fA-F]{64}$/.test(v),
+	// An Aztec address: a word below BN254's scalar field modulus.
+	field: (v) => typeof v === "string" && /^0x[0-9a-fA-F]{64}$/.test(v) && BigInt(v) < BN254,
 	selector: (v) => typeof v === "string" && /^0x[0-9a-fA-F]{8}$/.test(v),
 	decimal: (v) => typeof v === "string" && /^(0|[1-9][0-9]*)$/.test(v),
 	port: (v) => int(v, 1024, 65_535),
@@ -37,7 +40,6 @@ const KEYED: Record<string, Kind> = {
 const WORDS = new Set([
 	"fpc",
 	"l2Deployer",
-	"botPoster",
 	"birthIntake",
 	"tokenClassId",
 	"hub",
@@ -53,6 +55,7 @@ const DECIMALS = new Set(["lifetimeCap", "debit", "note", "bridge", "shield", "m
 function kindOf(path: readonly string[]): Kind | undefined {
 	const key = path.at(-1) as string
 	if (path.length === 1 || key === "aspApiUrl") return undefined
+	if (path[0] === "expected" && (key === "botPoster" || key === "birthIntake")) return "field"
 	if (KEYED[key]) return KEYED[key]
 	if (DECIMALS.has(key)) return "decimal"
 	if (WORDS.has(key) || /codeHash$/i.test(key) || key === "forkBlockHash") return "word"
@@ -76,6 +79,7 @@ type Json = Record<string, unknown>
 const hex = (n: number) => fc.stringMatching(new RegExp(`^[0-9a-fA-F]{${n}}$`)).map((h) => `0x${h}`)
 const address = hex(40).filter((a) => a !== ZERO)
 const word = hex(64)
+const field = fc.bigInt({ min: 0n, max: BN254 - 1n }).map((n) => `0x${n.toString(16).padStart(64, "0")}`)
 const decimal = fc.bigInt({ min: 0n, max: 2n ** 256n }).map(String)
 const port = fc.integer({ min: 1024, max: 65_535 })
 const positive = fc.integer({ min: 1, max: 2 ** 31 - 1 })
@@ -105,14 +109,14 @@ const full = fc.record({
 		lifetimeCap: decimal,
 		l1Deployer: address,
 		l2Deployer: word,
-		botPoster: word,
+		botPoster: field,
 		aspPostman: address,
 		poolDeployer: address,
 		canaryOwner: address,
 		canarySender: address,
 		demoOwner: address,
 		demoSender: address,
-		birthIntake: word,
+		birthIntake: field,
 		tokenClassId: word,
 		amounts: fc.record({ debit: decimal, note: decimal, bridge: decimal, shield: decimal }),
 	}),

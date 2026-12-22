@@ -16,6 +16,7 @@ import { isKeyValue, KEY_NAMES, keyFilePath, listKeyPath } from "./keyfile"
 import { loopback } from "./network"
 import { forgeBin } from "./forge"
 import { foundryDigest } from "@pp/pp-env/toolchain"
+import { committedClassIds } from "./pins"
 import { NODE_INFO, nodeInfo } from "./rehearse/node-stub"
 import { configuredTarget } from "./schema"
 import { initLedger } from "./sepolia-spend"
@@ -249,6 +250,15 @@ function deploymentFile(home: string, sections: { pool: boolean; mockAsp?: boole
 	return path
 }
 
+/** `file` rewritten by `change` beside it as `name`. */
+function rewritten(file: string, name: string, change: (d: Record<string, unknown>) => void): string {
+	const d = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>
+	change(d)
+	const path = join(dirname(file), name)
+	writeFileSync(path, JSON.stringify(d))
+	return path
+}
+
 /**
  * pool1 over the fake L1, its ASP a loopback stand-in nothing serves: on a Sepolia fork, or with `stack`
  * as chain 31337 under `--rehearse`, the only mode but a live run in which its L2 commands run.
@@ -263,7 +273,14 @@ function pool1File(home: string, o: { stack?: boolean; bridge?: boolean; deploya
 	const file = join(home, `pool1-${o.stack ? "stack" : "fork"}${o.bridge ? "-bridge" : ""}${o.deployable ? "-deployable" : ""}.json`)
 	const { bridge: _committed, ...target } = POOL1
 	const { lifetimeCap: _cap, ...uncapped } = target.expected
-	const expected = o.deployable ? { ...uncapped, aspSigner: `0x${"a5".repeat(20)}`, aspWindowSec: 900 } : target.expected
+	// A deployable file names the token class `deploy` creates, so the guard under test is the one that refuses.
+	const deployable = {
+		...uncapped,
+		aspSigner: `0x${"a5".repeat(20)}`,
+		aspWindowSec: 900,
+		tokenClassId: committedClassIds().labelledToken,
+	}
+	const expected = o.deployable ? deployable : target.expected
 	writeFileSync(file, JSON.stringify({ ...target, expected, network, pool, ...(o.bridge && { bridge: BRIDGE }) }))
 	if (!o.stack) return { file, mode: ["--rehearse-fork", rpc] }
 	const manifest = join(home, "stack.json")
@@ -532,6 +549,42 @@ describe("every key-reading CLI on a fork", () => {
 			.map((l) => JSON.parse(l) as Record<string, unknown>)
 		expect(events.at(-1)).toMatchObject({ event: "funding-quote", deployer: addr(2), short: "0" })
 		expect(events.filter((e) => e.event === "funding-need").map((e) => e.roles)).toContain("guardian")
+	}, 60_000)
+
+	it("deploy-pool refuses a file with a pool or a bridge, or a debit its mint cannot hold, before reading a key", async () => {
+		const home = scratchHome()
+		const bare = deploymentFile(home, { pool: false })
+		const huge = (maxUint256 / 5n + 1n).toString()
+		const runs: [string, RegExp][] = [
+			[deploymentFile(home, { pool: true }), /refused: file: the file already has a pool section/],
+			[rewritten(bare, "bridged.json", (d) => Object.assign(d, { bridge: BRIDGE })), /refused: file: the file names a bridge/],
+			[
+				rewritten(bare, "huge.json", (d) =>
+					Object.assign(d.expected as object, { amounts: { debit: huge, note: huge, bridge: "50" } }),
+				),
+				/refused: file: .* past a uint256/,
+			],
+		]
+		for (const [file, refusal] of runs) {
+			const r = await cli("deploy-pool", [file, "--rehearse-fork", rpc], home)
+			expect([file, r.code, refusal.test(r.out), r.out.includes("(after the key read)")], r.out).toEqual([file, 2, true, false])
+		}
+	}, 60_000)
+
+	it("fund --quote budgets the pool deployer for a file with no pool, and not for one that kept its bridge", async () => {
+		const home = scratchHome()
+		const bare = deploymentFile(home, { pool: false })
+		const roles = async (file: string) => {
+			const r = await cli("fund", [file, "--quote", "--rehearse-fork", rpc], home)
+			expect(r.code, r.out).toBe(0)
+			return r.out
+				.trim()
+				.split("\n")
+				.map((l) => JSON.parse(l) as { event: string; roles?: string })
+				.flatMap((e) => (e.event === "funding-need" ? (e.roles ?? "").split(",") : []))
+		}
+		expect(await roles(bare)).toContain("poolDeployer")
+		expect(await roles(rewritten(bare, "bridged.json", (d) => Object.assign(d, { bridge: BRIDGE })))).not.toContain("poolDeployer")
 	}, 60_000)
 
 	it("fund-sponsor --quote reads no key: it answers with no key file at all", async () => {
@@ -804,7 +857,7 @@ describe("a keyed command loads fetched code only after the checkout verifies", 
 	const REFUSED = "the checkout is refused under no-fetched-code"
 	const verifiedFirst = (r: Run) => [r.out.includes(REFUSED), /loaded fetched code|Cannot find (module|package)/.test(r.out)]
 
-	it("asp, seed and, beside the pinned forge, deploy-pool, each past every guard", async () => {
+	it("asp, seed, the pool check deploy shares (through verify-deployment --pool-only) and, beside the pinned forge, deploy-pool, each past every guard", async () => {
 		const home = scratchHome()
 		const [postman, owner, deployer] = [generatePrivateKey(), generatePrivateKey(), generatePrivateKey()]
 		const own: Record<string, string> = { ASP_POSTMAN_KEY: postman, CANARY_OWNER_KEY: owner, POOL_DEPLOYER_KEY: deployer }
@@ -827,6 +880,8 @@ describe("a keyed command loads fetched code only after the checkout verifies", 
 		const runs: [string, string[]][] = [
 			["asp", [full, "--owner", expected.canaryOwner]],
 			["seed", [full]],
+			// `deploy` runs only live on Sepolia, where its pool check reads the own pool's code; this keyless command runs the same check on a fork.
+			["verify-deployment", [full, "--pool-only"]],
 			...(PINNED_FORGE ? [["deploy-pool", [bare]] as [string, string[]]] : []),
 		]
 		const results = await Promise.all(

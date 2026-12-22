@@ -264,3 +264,15 @@ it("takes a standalone TEE registry's section beside its L2 recipient, alone or 
 	expect(parseDeployment(at(r - 1n)).expected?.teeL2Recipient).toBe(pad(numberToHex(r - 1n), { size: 32 }))
 	expect(() => parseDeployment(at(r))).toThrow(/expected.teeL2Recipient: an L2 recipient is a field element below BN254's modulus/)
 })
+
+it("takes the bot's poster and birth intake only as field elements below BN254's modulus", () => {
+	const g7 = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-own-g7.json"), "utf8"))
+	const r = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n
+	for (const field of ["botPoster", "birthIntake"]) {
+		const at = (w: bigint) => ({ ...g7, expected: { ...g7.expected, [field]: pad(numberToHex(w), { size: 32 }) } })
+		expect(parseDeployment(at(r - 1n)).expected?.[field as "botPoster"]).toBe(pad(numberToHex(r - 1n), { size: 32 }))
+		expect(() => parseDeployment(at(r))).toThrow(
+			new RegExp(`expected.${field}: an Aztec address is a field element below BN254's modulus`),
+		)
+	}
+})

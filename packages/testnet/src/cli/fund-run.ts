@@ -36,7 +36,7 @@ async function readState(c: FundClients, deployer: Address, recipients: readonly
 /** The plan at today's fees, and whether it fits the run's limits, reported as `funding-need` and `funding-quote` lines. */
 async function quote(d: TestnetDeployment & { expected: NonNullable<TestnetDeployment["expected"]> }, c: FundClients, o: FundOptions) {
 	const deployer = d.expected.l1Deployer
-	const recipients = recipientsOf(d.expected, d.pool !== undefined)
+	const recipients = recipientsOf(d.expected, d.pool !== undefined || d.bridge !== undefined)
 	const { fees, deployerBalance, balances, counts } = await readState(c, deployer, recipients)
 	// A nonzero value, so a transfer to an account that does not exist yet is priced as the one creating it.
 	const transferGas = await Promise.all(recipients.map((r) => c.l1.estimateGas({ account: deployer, to: r.address, value: 1n })))
