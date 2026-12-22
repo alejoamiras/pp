@@ -17,7 +17,8 @@
  */
 import { parseArgs } from "node:util"
 
-export type Check = { context: string; app_id: number }
+/** `app_id` null: any app may report the check. GitHub reads it back as null but takes -1 for it on a write. */
+export type Check = { context: string; app_id: number | null }
 export type RequiredChecks = { strict: boolean; checks: Check[] }
 
 /** GitHub Actions' app id — the producer every aggregator job reports under. */
@@ -29,13 +30,16 @@ export const RENAMES: Readonly<Record<string, string>> = {}
 /** The force-run labels the PR gates honor; `labels` creates them so a PR can carry them. */
 export const LABELS: readonly { name: string; description: string; color: string }[] = []
 
-const byContext = (a: Check, b: Check) => a.context.localeCompare(b.context) || a.app_id - b.app_id
+const byContext = (a: Check, b: Check) => a.context.localeCompare(b.context) || (a.app_id ?? -1) - (b.app_id ?? -1)
+
+/** `checks` as a PATCH body takes them: a null `app_id` is sent as -1, since the API documents no null. */
+export const wire = (checks: Check[]) => checks.map((c) => ({ context: c.context, app_id: c.app_id ?? -1 }))
 
 /** The comparable shape: `strict` + checks sorted, `contexts` (deprecated mirror) dropped. */
 export function normalize(rc: { strict: boolean; checks: Check[] }): RequiredChecks {
 	return {
 		strict: Boolean(rc.strict),
-		checks: rc.checks.map((c) => ({ context: c.context, app_id: c.app_id })).sort(byContext),
+		checks: rc.checks.map((c) => ({ context: c.context, app_id: c.app_id === -1 ? null : c.app_id })).sort(byContext),
 	}
 }
 
@@ -133,8 +137,8 @@ async function main(): Promise<void> {
 		return
 	}
 	const backup = `${values.expect}.pre-apply.${Date.now()}.json`
-	await Bun.write(backup, JSON.stringify({ strict: live.strict, checks: live.checks }, null, 2))
-	await gh(["api", "--method", "PATCH", endpoint, "--input", "-"], JSON.stringify({ strict: plan.strict, checks: plan.checks }))
+	await Bun.write(backup, JSON.stringify({ strict: live.strict, checks: wire(live.checks) }, null, 2))
+	await gh(["api", "--method", "PATCH", endpoint, "--input", "-"], JSON.stringify({ strict: plan.strict, checks: wire(plan.checks) }))
 	const after = normalize(JSON.parse(await gh(["api", endpoint])) as RequiredChecks)
 	const verified = expectationMatches(after, plan)
 	if (!verified.ok)

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import { expectationMatches, GITHUB_ACTIONS_APP_ID, LABELS, normalize, planAdd, planRename } from "./required-checks"
+import { expectationMatches, GITHUB_ACTIONS_APP_ID, LABELS, normalize, planAdd, planRename, wire } from "./required-checks"
 
 const RENAME = { "contracts-status": "bridge-contracts-status" }
 const live = {
@@ -60,6 +60,16 @@ describe("required-checks", () => {
 		const r = expectationMatches(normalize(live), normalize(drifted))
 		expect(r.ok).toBe(false)
 		expect(r.diff).toContain("new-thing")
+	})
+
+	test("a check any app may report stays so through a write: null is sent as -1, and -1 reads back as null", () => {
+		const anyApp = normalize({ strict: false, checks: [{ context: "pp-env-status", app_id: null }] })
+		const plan = planAdd(anyApp, ["nightly"])
+		expect(wire(plan.checks)).toEqual([
+			{ context: "nightly", app_id: GITHUB_ACTIONS_APP_ID },
+			{ context: "pp-env-status", app_id: -1 },
+		])
+		expect(normalize({ strict: false, checks: wire(plan.checks) })).toEqual(plan)
 	})
 
 	test("the force-run labels are exactly the ones the PR workflows honor", () => {
