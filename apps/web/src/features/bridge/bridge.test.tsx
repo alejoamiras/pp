@@ -1646,8 +1646,10 @@ describe("stops and blocks", () => {
 			await app.user.click(screen.getByRole("button", { name: "Refresh" }))
 			const callout = (await screen.findByText("A bridge's note is not known yet")).closest("[role]") as HTMLElement
 			within(callout).getByText(messageOf("NOTE_UNREAD"))
-			within(callout).getByRole("button", { name: "Check again" })
 			expect(screen.queryByText("A bridge did not land")).toBeNull()
+			neither = false
+			await app.user.click(within(callout).getByRole("button", { name: "Check again" }))
+			await waitFor(() => expect(screen.queryByText("A bridge's note is not known yet")).toBeNull())
 		},
 	)
 
