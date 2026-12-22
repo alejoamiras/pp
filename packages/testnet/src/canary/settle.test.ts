@@ -6,6 +6,8 @@ import { CanaryReport } from "../report"
 import { scratchHome } from "../test-support"
 import { type ExitContext, unsettledOf } from "./context"
 import type { CosignSeen } from "./cosign-checks"
+import { SETTLE_RESERVE_MS } from "./deadline"
+import { settleListed } from "./settle"
 
 const S1_SIGNER: Address = `0x${"51".repeat(20)}`
 vi.mock("@pp/bridge-core/tx-effect", async (actual) => ({
@@ -39,9 +41,6 @@ vi.mock("./exits", async (actual) => {
 		},
 	}
 })
-
-const { settleListed } = await import("./settle")
-const { SETTLE_RESERVE_MS } = await import("./deadline")
 
 const h = (n: number): Hex => `0x${n.toString(16).padStart(64, "0")}`
 const PAYEE: Address = `0x${"77".repeat(20)}`

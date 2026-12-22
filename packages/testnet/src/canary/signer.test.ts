@@ -5,6 +5,10 @@ import { serializeStackManifest } from "@pp/bridge-core"
 import { S1_ANCHOR_MARGIN } from "@pp/bridge-core/validity-request"
 import type { Address, Hex } from "viem"
 import { describe, expect, it, vi } from "vitest"
+import { toStackManifest } from "../manifest"
+import { parseDeployment } from "../schema"
+import { scratchHome } from "../test-support"
+import { checkedSigner, pinnedManifest } from "./signer"
 
 const m = vi.hoisted(() => ({ readTeePin: vi.fn(), teePinInputOf: vi.fn(), registrationMessageOf: vi.fn(), teeRegistryFor: vi.fn() }))
 vi.mock("@pp/bridge-core/tee-pin", async (actual) => ({
@@ -17,11 +21,6 @@ vi.mock("@pp/bridge-core/validity-request", async (actual) => ({
 	registrationMessageOf: m.registrationMessageOf,
 }))
 vi.mock("../guards", async (actual) => ({ ...(await actual<typeof import("../guards")>()), teeRegistryFor: m.teeRegistryFor }))
-
-const { checkedSigner, pinnedManifest } = await import("./signer")
-const { toStackManifest } = await import("../manifest")
-const { parseDeployment } = await import("../schema")
-const { scratchHome } = await import("../test-support")
 
 const a = (n: number) => `0x${n.toString(16).padStart(40, "0")}` as Address
 const PIN = { teeRegistry: a(0x40), pcr0Hash: `0x${"0c".repeat(32)}` as Hex, teeL2Recipient: `0x${"0d".repeat(32)}` as Hex }
