@@ -2,8 +2,8 @@
 // canary <deployment file> --signer 127.0.0.1:<port> [--until <unix s>] --settle <l2TxHash>... [--rehearse <manifest>]
 // Only on a generation whose portal takes exits co-signed by an enclave registry; any other is refused. `--signer` is
 // the enclave's loopback forward. The first form runs the canary with the owner's and the sender's keys: bridge,
-// deploy, a claim, a screened private exit of one unit and a ragequit of the rest, each carrying the enclave's S1,
-// which must recover `--signer`'s key, and the co-signed settle of both burns. The second settles the listed burns'
+// deploy, a claim, a screened private exit of one unit and a ragequit of the rest, each carrying the enclave's S1, and
+// the co-signed settle of both burns, whose S1s must be signed by `--signer`'s key. The second settles the listed burns'
 // tickets to the canary owner with the sender's key alone; its signer may be another registered boot than the one that
 // signed the burns. `--until` caps
 // every wait at the time left, extends the epoch-proof wait to it less the settles' reserve, refuses a start with too

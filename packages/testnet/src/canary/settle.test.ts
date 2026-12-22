@@ -289,18 +289,20 @@ describe("canary --settle", () => {
 		expect((await ch.settle([h(1)])).outcome).toBe("PASS")
 	})
 
-	it("in a run, fails S1_SIGNER before any settle when a burn's S1 recovers another key than --signer's", async () => {
+	it("in a run, fails S1_SIGNER before any wait or settle when another key than --signer's signed a burn's S1", async () => {
 		printed()
 		const ch = chain()
 		ch.tickets.push(exitTicket(1))
 		expect((await ch.settle([h(1)], undefined, S1_SIGNER)).outcome).toBe("PASS")
 		ch.tickets.push(exitTicket(2))
+		deadlines.length = 0
 		const other = await ch.settle([h(2)], undefined, `0x${"52".repeat(20)}`)
 		expect([other.outcome, other.message, ch.sends()]).toEqual([
 			"S1_SIGNER",
 			`S1_SIGNER: L2 tx ${h(2)}'s S1 was signed by ${S1_SIGNER}, not by --signer's 0x${"52".repeat(20)}`,
 			1,
 		])
+		expect(deadlines, "no epoch-proof wait started").toEqual([])
 	})
 
 	it("settles the smallest burn first, and fails COSIGN_CHECK when no settle's replay was refused as a second payment", async () => {

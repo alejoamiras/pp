@@ -39,7 +39,8 @@ export async function burnTickets(c: ExitContext, reads = TICKET_READS): Promise
 
 /**
  * The enclave key that signed the S1 `t`'s burn published, read from the burn's effect.
- * @throws CanaryError `S1_MISSING` when the node serves no effect for it or it published no S1 that recovers a key;
+ * @throws CanaryError `S1_MISSING` when the node serves no effect for it or it published no S1 whose signature verifies
+ *   under the key it names;
  *   `READ_FAULT` after more than `MAX_FAULTS` failed reads in a row
  */
 async function s1SignerOf(c: ExitContext, t: ExitTicket): Promise<Address> {
@@ -54,7 +55,7 @@ async function s1SignerOf(c: ExitContext, t: ExitTicket): Promise<Address> {
 	})
 	if (!effect) throw new CanaryError("FAILED", "S1_MISSING", `the node serves no effect for L2 tx ${t.l2TxHash}`)
 	const signer = s1Signer(await s1In(effect, c.d.bridge.token as Hex))
-	if (!signer) throw new CanaryError("FAILED", "S1_MISSING", `L2 tx ${t.l2TxHash}'s S1 recovers no key`)
+	if (!signer) throw new CanaryError("FAILED", "S1_MISSING", `L2 tx ${t.l2TxHash}'s S1 verifies under no key it names`)
 	return signer.address as Address
 }
 
@@ -63,13 +64,13 @@ export const ownerBalance = (c: Pick<ExitContext, "l1" | "d" | "payee">) =>
 	c.l1.readContract({ address: c.d.pool.asset, abi: erc20Abi, functionName: "balanceOf", args: [c.payee] })
 
 /**
- * Names the burns `tickets` cover and the enclave key each one's S1 recovers, which must be `s1From` when given, then waits for an Outbox root to cover
- * every ticket at L1's finalized block, within one shared budget or up to `--until` less the settles' reserve, then
- * settles each with the enclave's co-signature.
+ * Names the burns `tickets` cover and the enclave key that signed each one's S1, which must be `s1From` when given,
+ * then waits for an Outbox root to cover every ticket at L1's finalized block, within one shared budget or up to
+ * `--until` less the settles' reserve, then settles each with the enclave's co-signature.
  * Each settle's checks (`checkingSender` before the send, `checkAfterSettle` after it) must all have run; each settled
  * burn enters the report, with what they saw, as it settles. At least one settle's replay must be refused as a second
  * payment, not only stopped by the paid-out reserve.
- * @throws CanaryError `S1_SIGNER` before any wait when a burn's S1 recovers another key than `s1From`;
+ * @throws CanaryError `S1_SIGNER` before any wait when another key than `s1From` signed a burn's S1;
  *   `SETTLED_UNCHECKED` for a ticket settled by a transaction no checked send of this run returned;
  *   `COSIGN_CHECK` when no settle's replay was refused as a second payment
  */
