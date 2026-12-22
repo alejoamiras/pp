@@ -99,7 +99,9 @@ export async function epochThenSettle(c: ExitContext, tickets: readonly ExitTick
 		settleEach(io, c.d.bridge.portal, ordered, async (t, l1TxHash, receipt) => {
 			const exitId = ticketExitId(t)
 			const seen = c.seen.get(exitId.toLowerCase())
-			if (!seen?.sent.some((h) => h.toLowerCase() === l1TxHash.toLowerCase()))
+			// The receipt wait returns a replacement's receipt when one took the send's nonce: that is not what was checked.
+			const checked = receipt.transactionHash.toLowerCase() === l1TxHash.toLowerCase()
+			if (!checked || !seen?.sent.some((h) => h.toLowerCase() === l1TxHash.toLowerCase()))
 				throw new CanaryError("FAILED", "SETTLED_UNCHECKED", `L2 tx ${t.l2TxHash} settled in ${l1TxHash} without this run's checks`)
 			const { replay, replayNote } = await checkAfterSettle(c.l1, from, c.target, t, seen, receipt)
 			refused ||= refusesSecondPayment(replay)

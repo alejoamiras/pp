@@ -78,9 +78,10 @@ const settledLog = (t: ExitTicket): Log =>
  * through the run's checking sender, which records what its checks saw and the hash its send returned. For a ticket in
  * `raced` the send threw and another payer's settle landed; in `stolen` this run's send went out but the client returns
  * another payer's transaction; in `refusedCheck` the checks failed, and the client reports the wallet's error as
- * `UNCERTAIN`. `credit` is what the owner receives per settle.
+ * `UNCERTAIN`; in `replaced` the receipt the wait returns is a replacement's. `credit` is what the owner receives per
+ * settle.
  */
-function chain(o: { credit?: (t: ExitTicket) => bigint; raced?: Hex[]; stolen?: Hex[]; refusedCheck?: Hex[] } = {}) {
+function chain(o: { credit?: (t: ExitTicket) => bigint; raced?: Hex[]; stolen?: Hex[]; refusedCheck?: Hex[]; replaced?: Hex[] } = {}) {
 	const credit = o.credit ?? ((t: ExitTicket) => t.amount)
 	const tickets: ExitTicket[] = []
 	const paid = new Map<string, Hex>()
@@ -141,7 +142,10 @@ function chain(o: { credit?: (t: ExitTicket) => bigint; raced?: Hex[]; stolen?: 
 						paidReads.push(r.blockTag ?? "latest")
 						return [...byL1.values()].some((t) => ticketExitId(t) === r.args?.[0])
 					},
-					waitForTransactionReceipt: async ({ hash }: { hash: Hex }) => ({ logs: [settledLog(byL1.get(hash) as ExitTicket)] }),
+					waitForTransactionReceipt: async ({ hash }: { hash: Hex }) => {
+						const t = byL1.get(hash) as ExitTicket
+						return { transactionHash: o.replaced?.includes(t.l2TxHash) ? h(0xcafe) : hash, logs: [settledLog(t)] }
+					},
 				},
 				node: { getTxReceipt: async () => ({ txEffect: { l2ToL1Msgs: [1n] } }) },
 				client,
@@ -247,6 +251,14 @@ describe("canary --settle", () => {
 	it("fails SETTLED_UNCHECKED when the transaction that paid is not one this run's checked send returned", async () => {
 		printed()
 		const ch = chain({ stolen: [h(1)] })
+		ch.tickets.push(exitTicket(1))
+		const run = await ch.settle([h(1)])
+		expect([run.outcome, run.settled.size]).toEqual(["SETTLED_UNCHECKED", 0])
+	})
+
+	it("fails SETTLED_UNCHECKED when the receipt the wait returns is a replacement's, not the checked send's", async () => {
+		printed()
+		const ch = chain({ replaced: [h(1)] })
 		ch.tickets.push(exitTicket(1))
 		const run = await ch.settle([h(1)])
 		expect([run.outcome, run.settled.size]).toEqual(["SETTLED_UNCHECKED", 0])
