@@ -764,8 +764,14 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		]
 		for (const proof of proofs) {
 			const { payload, entry, s1, body } = await h.sealed()
-			h.prover.prove = async (p) => provenTx(await proof(p, s1, body))
+			let proved = 0
+			h.prover.prove = async (p) => {
+				proved++
+				return provenTx(await proof(p, s1, body))
+			}
 			refused(h, await h.send(payload), "SPEND_SEND_REFUSED", entry)
+			// Refused by the check of this proof, not by one before it.
+			expect(proved).toBe(1)
 		}
 	})
 
@@ -977,8 +983,13 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		const h = await sendHarness()
 		const { body } = await h.sealed()
 		const claims = await s1Logs(await signedS1({ ...body, kind: "claims" }), h.world.w.core.token)
-		h.prover.prove = async () => provenTx({ logs: [...claims, ...claims] })
+		let proved = 0
+		h.prover.prove = async () => {
+			proved++
+			return provenTx({ logs: [...claims, ...claims] })
+		}
 		refused(h, await h.send(await h.ordinary()), "SPEND_SEND_REFUSED")
+		expect(proved).toBe(1)
 	})
 
 	it("sends a claim with its S1 and a payload that calls no hub exit", async () => {
