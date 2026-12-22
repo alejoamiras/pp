@@ -7,7 +7,7 @@
  * (a guard that silently stopped running fails here too), no output file carries a manifest field the target leaves out (the bot's accounts hold a
  * sentinel each), and each build carries exactly the markers `MARKERS` gives its kind: the demo sender in both local
  * stack builds; the local stack's exit co-signer and its enclave's key in the one without the enclave signer; the
- * policy co-signer, the claims S1's and the ragequit's sealing and the discovery pin's policy in the one naming the
+ * policy co-signer, the sealing of the claims S1's, the ragequit and the private send, and the discovery pin's policy in the one naming the
  * signer, whose connect-src names the signer's front; and no build the demo account's key, the anvil mnemonic or the
  * mark of the test recipient that only end-to-end specs and tests may load.
  * The testnet build must carry no value of the file's `expected` section and connect to its node and
@@ -173,7 +173,7 @@ async function main(): Promise<void> {
 		console.log("demo sender: sentinel and address in the local stack builds only; no build holds its key or the anvil mnemonic")
 		console.log("local stack's exit co-signer: sentinel, its enclave's key and encryption point in the local build only")
 		console.log(
-			"the build whose manifest names the enclave signer, alone: the policy co-signer, the claims S1's and the ragequit's sealing and the discovery pin; its connect-src names the signer",
+			"the build whose manifest names the enclave signer, alone: the policy co-signer, the sealing of the claims S1's, the ragequit and the private send, and the discovery pin; its connect-src names the signer",
 		)
 		console.log("test recipient: its mark in no build; the seal guard passed every build, page and workers")
 	} finally {

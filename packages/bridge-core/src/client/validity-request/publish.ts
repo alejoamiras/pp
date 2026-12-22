@@ -109,13 +109,13 @@ export async function publishedS1(
 
 /** What the page asked the enclave to sign for a spend whose request only the wallet holds. */
 export type SpendS1Expectation = {
-	kind: "ragequit"
+	kind: "ragequit" | "screened"
 	/** The enclave's L1 address the request was sealed to. */
 	tee: Address
 	linkHash: Hex
 	/** The hash of the block the wallet built the spend at. */
 	anchorHash: Hex
-	/** The exits' L2→L1 message hashes, in the order of the spend's exits. */
+	/** The exits' L2→L1 message hashes, in the order of the spend's exits; none for a screened transfer. */
 	exitMessageHashes: readonly Hex[]
 }
 

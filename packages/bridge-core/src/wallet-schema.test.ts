@@ -19,6 +19,7 @@ import {
 	SealValidityResultSchema,
 	SPEND_SEAL_REQUEST,
 	SPEND_WALLET_REFUSALS,
+	MAX_ASP_RECORD_BYTES,
 	SpendIntentV1Schema,
 	WALLET_REFUSALS,
 } from "./wallet-schema"
@@ -125,7 +126,16 @@ async function spendOk() {
 
 describe("sealSpendRequest", () => {
 	it("refuses with the seal's codes, then the build's own, and leaves the seal's list as it was", () => {
-		expect(SPEND_WALLET_REFUSALS).toEqual([...WALLET_REFUSALS, "SPEND_NOT_BUILT", "SIMULATION_FAILED", "SPEND_BUSY"])
+		expect(SPEND_WALLET_REFUSALS).toEqual([
+			...WALLET_REFUSALS,
+			"SPEND_NOT_BUILT",
+			"SIMULATION_FAILED",
+			"SPEND_BUSY",
+			"ASP_RECORD_STALE",
+			"ASP_RECORD_UNFIT",
+			"ASP_RECORD_UNTRUSTED",
+			"ASP_LABEL_UNLISTED",
+		])
 		expect(SealSpendResultSchema.parse({ ok: false, refusal: "SPEND_BUSY" })).toEqual({ ok: false, refusal: "SPEND_BUSY" })
 		expect(SealValidityResultSchema.safeParse({ ok: false, refusal: "SPEND_BUSY" }).success).toBe(false)
 	})
@@ -166,6 +176,41 @@ describe("sealSpendRequest", () => {
 			withExit({ label: 0x1abe1 }),
 		]
 		for (const r of refused) expect(SpendIntentV1Schema.safeParse(r).success, JSON.stringify(r)).toBe(false)
+	})
+
+	it("takes one screened transfer, each word in its one spelling and range, and a record up to its bound", () => {
+		const transfer = {
+			v: 1,
+			kind: "screened",
+			from: intent.from,
+			to: AztecAddress.fromBigIntUnsafe(0xb0bn).toString(),
+			amount: "10",
+			label: word(0x1abe1n),
+			outputSeed: word(0x5eedn),
+			record: '{"version":1}',
+		}
+		expect(SpendIntentV1Schema.parse(transfer)).toEqual({ ...transfer, amount: 10n })
+		const accepted = [
+			{ ...transfer, amount: U128_MAX.toString() },
+			{ ...transfer, record: "x".repeat(MAX_ASP_RECORD_BYTES) },
+			{ ...transfer, label: word(BN254_P - 1n) },
+		]
+		for (const a of accepted) expect(SpendIntentV1Schema.safeParse(a).success, a.amount).toBe(true)
+		const refused: unknown[] = [
+			{ ...transfer, extra: 1 },
+			{ ...transfer, exits: intent.exits },
+			{ ...intent, kind: "screened" },
+			{ ...transfer, kind: "ragequit" },
+			{ ...transfer, to: word(0n) },
+			{ ...transfer, to: word(BN254_P) },
+			{ ...transfer, label: word(0n) },
+			{ ...transfer, amount: "0" },
+			{ ...transfer, amount: (U128_MAX + 1n).toString() },
+			{ ...transfer, outputSeed: word(0n) },
+			{ ...transfer, record: "x".repeat(MAX_ASP_RECORD_BYTES + 1) },
+			{ ...transfer, record: { version: 1 } },
+		]
+		for (const r of refused) expect(SpendIntentV1Schema.safeParse(r).success, JSON.stringify(r).slice(0, 120)).toBe(false)
 	})
 
 	it("takes the sealed request, its anchor and the payload in the SDK's own schema, and nothing beside them", async () => {

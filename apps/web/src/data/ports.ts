@@ -6,17 +6,20 @@
 import type { Address, Hash, Hex, TypedDataDefinition } from "viem"
 import type {
 	LabelCheck,
+	AspRecordTrust,
 	AztecAddress,
 	BridgeRecordView,
 	ExitStatus,
 	ExitTicket,
 	PoolNoteView,
 	RecoveredView,
+	LabelPath,
 	RegistrationCall,
 	RegistrationStep,
 	RootRecord,
 	SettleOutcome,
 	SettlePlan,
+	SignedAspRecordV1,
 	StaleRootCode,
 } from "./stack-types"
 import type { PinPolicy } from "./capabilities"
@@ -151,6 +154,17 @@ export interface AztecSendHooks {
 }
 
 export type ClaimHooks = AztecSendHooks
+
+/**
+ * The hooks of a send the wallet builds and seals: `live` is false once the page has dropped the intent the attempt
+ * began under (a form edit, an account change, a disconnect), from the Confirm on; an attempt that reads it false sends
+ * nothing.
+ */
+export interface IntentHooks extends AztecSendHooks {
+	live(): boolean
+}
+
+export type RagequitHooks = IntentHooks
 
 /** What one batch send says of one of its notes once a transaction may be out. */
 export type BatchOutcome =
@@ -410,7 +424,7 @@ export interface AztecPort {
 	 * @throws `OVER_NOTE_CAP` before the handoff when one transaction cannot spend `amount` from the
 	 *   label's notes as read after that check (`spendCap`)
 	 */
-	transferPrivate(from: AztecAddress, a: { to: AztecAddress; amount: bigint; label: bigint }, on: AztecSendHooks): Promise<Sent>
+	transferPrivate(from: AztecAddress, a: { to: AztecAddress; amount: bigint; label: bigint }, on: IntentHooks): Promise<Sent>
 	/**
 	 * Checked spends from up to `MAX_LABELS_PER_TX` labels to one recipient, in one transaction and one call: every
 	 * label's path comes from one record, and each label pays once. The call is `transfer_private_pair` when
@@ -443,7 +457,7 @@ export interface AztecPort {
 	 * Re-derives the one exact chunk (at most 8 largest notes) equal to `amount` from the notes as they
 	 * are right before sending, else refuses with `NO_EXACT_CHUNKS`.
 	 */
-	ragequit(from: AztecAddress, a: { payee: Address; label: bigint; amount: bigint }, on: AztecSendHooks): Promise<Sent>
+	ragequit(from: AztecAddress, a: { payee: Address; label: bigint; amount: bigint }, on: RagequitHooks): Promise<Sent>
 	/**
 	 * The hub's `exit_public` of `amount` of the public balance to `payee`.
 	 * @throws `OVER_PUBLIC_BALANCE` before the handoff when the public balance, read again, is below `amount`
@@ -569,6 +583,24 @@ export interface AllowListProgress {
 	total: number
 }
 
+/** A checked ASP record: the signed part the wallet's request carries and the label's path, never the lists. */
+export type CheckedRecord = { liveness: SignedAspRecordV1; path: LabelPath }
+
+/** A private send's check of the ASP's record: the text as served, the link's trust with the page's margin, the tip's time and the label. */
+export type RecordCheck = { text: string; trust: AspRecordTrust; tipSec: bigint; label: bigint }
+
+/**
+ * A record check's outcome: the checked record; text that is no record (`missing`); a record that leaves the label out
+ * (`unlisted`), with the Ethereum block it was observed at; a check that failed without refusing the record
+ * (`unchecked`); or the record check's own refusal code, the enclave's for a policy refusal, with the record's signing
+ * time, which the page says in its own words.
+ */
+export type RecordResult =
+	| { ok: true; checked: CheckedRecord }
+	| { ok: false; refusal: "missing" | "unchecked" }
+	| { ok: false; refusal: "unlisted"; l1Block: bigint }
+	| { ok: false; refusal: "check"; code: string; signedAt: bigint }
+
 export interface AllowListPort {
 	/** The record and its time, both read at one block. */
 	current(): Promise<AllowListView>
@@ -591,6 +623,13 @@ export interface AllowListPort {
 	cancel(): void
 	/** Lets the next check of `view`'s list try again, once the failure's backoff has passed; whether it did. */
 	checkAgain(view: AllowListView): boolean
+	/**
+	 * The ASP's signed record checked for a private send at the tip read when its turn comes, which it answers with: off
+	 * the page's main thread where the page has a worker, queued with the checks, shown and stopped by `cancel` as they are.
+	 * @throws AllowListError `LIST_CANCELLED`; `LIST_UNAVAILABLE` when the tip or the check could not be had, never for
+	 *   the record
+	 */
+	checkRecord(c: Omit<RecordCheck, "tipSec">): Promise<{ view: AllowListView; result: RecordResult }>
 }
 
 /** Latest block timestamps in seconds: chain time, which on a local chain moves only with blocks. Never `Date.now()`. */

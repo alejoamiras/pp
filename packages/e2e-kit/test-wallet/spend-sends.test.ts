@@ -39,7 +39,8 @@ import { registerWalletSchema } from "@pp/bridge-core/wallet-schema"
 import { validityLogsV1, validitySiloedTagV1 } from "@pp/bridge-spec/aztec/da"
 import { registerSignerLeaf } from "@pp/bridge-spec/aztec/register-signer"
 import { publishedValidityV1, type ValidityBodyV1, type ValidityV1, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
-import { LABEL } from "@pp/tee-policy/fixtures/ragequit-world"
+import type { ScreenedWorld } from "@pp/tee-policy/fixtures"
+import { LABEL, type RagequitWorld } from "@pp/tee-policy/fixtures/ragequit-world"
 import { privateLog } from "@pp/tee-policy/fixtures/synthetic"
 import { ValidityRequestV1Schema } from "@pp/tee-policy/requests"
 import { checkValidity } from "@pp/tee-policy/validity"
@@ -50,7 +51,19 @@ import { appSession } from "./app-session"
 import { hubPublicCall } from "./hub-calls"
 import { KEPT_SPEND_MS, type KeptSpend } from "./seal-spend"
 import { SEND_DEADLINE_MS, SendSlot } from "./send-slot"
-import { gate, harness, intent, type SpendWorld, simulated, spendWorld, spendWorldWithoutChange, word } from "./spend-fixture"
+import {
+	gate,
+	harness,
+	intent,
+	type SpendWorld,
+	simulated,
+	spendWorld,
+	spendWorldWithoutChange,
+	type TransferWorld,
+	transferIntent,
+	transferWorld,
+	word,
+} from "./spend-fixture"
 import { SpendSends } from "./spend-sends"
 import { TestWallet } from "./wallet"
 
@@ -114,11 +127,14 @@ async function call(artifact: ContractArtifact, to: AztecAddress, name: string):
 	return FunctionCall.from({ name, to, selector, type, hideMsgSender: false, isStatic, args: [], returnType: getFunctionReturnType(fn) })
 }
 
-/** The hub's public `name` enqueued with `args`; `calldata` rewrites what the transaction carries, after its hash is taken. */
-async function enqueued(hub: AztecAddress, name: string, args: unknown[], calldata = (c: Fr[]) => c) {
-	const fn = getAllFunctionAbis(tokenBridgeHubArtifact).find((f) => f.name === name)!
+/**
+ * The public `name` of `artifact` (the hub's by default) at `to`, enqueued with `args`; `calldata` rewrites what the
+ * transaction carries, after its hash is taken.
+ */
+async function enqueued(to: AztecAddress, name: string, args: unknown[], calldata = (c: Fr[]) => c, artifact = tokenBridgeHubArtifact) {
+	const fn = getAllFunctionAbis(artifact).find((f) => f.name === name)!
 	const data = [(await FunctionSelector.fromNameAndParameters(fn.name, fn.parameters)).toField(), ...encodeArguments(fn, args)]
-	return new PublicCallRequestWithCalldata(new PublicCallRequest(hub, hub, false, await computeCalldataHash(data)), calldata(data))
+	return new PublicCallRequestWithCalldata(new PublicCallRequest(to, to, false, await computeCalldataHash(data)), calldata(data))
 }
 
 /** A public call to `to` carrying `data` under its own hash. */
@@ -156,22 +172,42 @@ function provenTx({ enqueued = [], logs = [], effects }: Proven): Tx {
 	} as unknown as Tx
 }
 
+type AnyWorld = SpendWorld<RagequitWorld | ScreenedWorld>
+
 /**
  * What proving `payload` makes, as the chain would: a call to the hub's `ragequit` enqueues its `_ragequit_ticket` and
- * makes the world's effects under the payload's seed; a validity capsule publishes its S1 under the token's tag.
+ * makes the world's effects under the payload's seed, and so does the token's `transfer_private` but for the ticket; a
+ * validity capsule publishes its S1 under the token's tag.
  */
-async function proofOf(payload: ExecutionPayload, world: SpendWorld): Promise<Tx> {
+async function proofOf(payload: ExecutionPayload, world: AnyWorld): Promise<Tx> {
 	const { w } = world
 	const hub = AztecAddress.fromStringUnsafe(w.core.hub)
+	const token = AztecAddress.fromStringUnsafe(w.core.token)
 	const ragequit = payload.calls.some((c) => c.to.equals(hub) && c.name === "ragequit")
+	const transfer = payload.calls.some((c) => c.to.equals(token) && c.name === "transfer_private")
 	const capsule = payload.capsules.find((c) => c.storageSlot.equals(VALIDITY_PAYLOAD_SLOT))
 	const s1 = capsule && validityFromCapsule(capsule.data)
-	if (!ragequit) return provenTx({ logs: s1 ? await s1Logs(s1, w.core.token) : [] })
-	return provenTx({
-		enqueued: [await enqueued(hub, "_ragequit_ticket", ticketArgs(world))],
-		logs: s1 ? await s1Logs(s1, w.core.token) : [],
-		effects: (await simulated(payload, world)).effects,
-	})
+	const logs = s1 ? await s1Logs(s1, w.core.token) : []
+	if (transfer) return provenTx({ logs, effects: (await simulated(payload, world)).effects })
+	if (!ragequit) return provenTx({ logs })
+	const ticket = await enqueued(hub, "_ragequit_ticket", ticketArgs(world as SpendWorld))
+	return provenTx({ enqueued: [ticket], logs, effects: (await simulated(payload, world)).effects })
+}
+
+/** `p` with the parts `o` names in place of its own. */
+const changed = (p: ExecutionPayload, o: Partial<ExecutionPayload>) =>
+	new ExecutionPayload(
+		o.calls ?? p.calls,
+		o.authWitnesses ?? p.authWitnesses,
+		o.capsules ?? p.capsules,
+		o.extraHashedArgs ?? p.extraHashedArgs,
+		"feePayer" in o ? o.feePayer : p.feePayer,
+	)
+
+/** `p`'s capsules with the first at `slot` carrying `data` instead. */
+const replaced = (p: ExecutionPayload, slot: Fr, data: Fr[]) => {
+	const at = p.capsules.findIndex((c) => c.storageSlot.equals(slot))
+	return p.capsules.map((c, i) => (i === at ? new Capsule(c.contractAddress, c.storageSlot, data) : c))
 }
 
 const ticketArgs = ({ w }: SpendWorld) => {
@@ -187,8 +223,8 @@ type Step = "simulate" | "prove" | "l1" | "witness" | "transport" | "receipt"
  * registration read, stage (b)'s witness read, the node transport and the receipt wait. Its builder (`seal`) keeps its
  * entries where the check finds them.
  */
-async function sendHarness(o: { policy?: boolean; world?: SpendWorld } = {}) {
-	const world = o.world ?? (await spendWorld())
+async function sendHarness<W extends RagequitWorld | ScreenedWorld = RagequitWorld>(o: { policy?: boolean; world?: SpendWorld<W> } = {}) {
+	const world = (o.world ?? (await spendWorld())) as SpendWorld<W>
 	const { w } = world
 	const seal = await harness(TEE, world)
 	const hub = AztecAddress.fromStringUnsafe(w.core.hub)
@@ -256,7 +292,16 @@ async function sendHarness(o: { policy?: boolean; world?: SpendWorld } = {}) {
 		},
 	}
 	const timer = manualTimer()
-	const setup = { hub, token, teeRegistry: REGISTRY, l1: () => reader as never, node, kept: seal.seals.kept, now: () => seal.clock.now }
+	const setup = {
+		hub,
+		token,
+		teeRegistry: REGISTRY,
+		l1: () => reader as never,
+		node,
+		kept: seal.seals.kept,
+		recipient: () => seal.seals.recipient,
+		now: () => seal.clock.now,
+	}
 	const internals = wallet as unknown as { observeSubmissions(): void; sends: SpendSends | null }
 	internals.observeSubmissions()
 	internals.sends = o.policy === false ? null : new SpendSends(setup, new SendSlot(timer))
@@ -278,9 +323,13 @@ async function sendHarness(o: { policy?: boolean; world?: SpendWorld } = {}) {
 		}
 	}
 	const count = (step: Step) => steps.filter((s) => s === step).length
-	/** Seals the world's ragequit for `seed`, and the payload the page then sends: the wallet's `tx` with its S1 published. */
+	/** Seals the world's spend for `seed`, and the payload the page then sends: the wallet's `tx` with its S1 published. */
 	const sealed = async (seed = "05", signed = (body: ValidityBodyV1) => signedS1(body)) => {
-		const answer = await seal.ask(intent(seed, {}, world))
+		const asked =
+			w.request.kind === "screened"
+				? transferIntent(world as unknown as TransferWorld, seed)
+				: intent(seed, {}, world as unknown as SpendWorld)
+		const answer = await seal.ask(asked)
 		if (!answer.ok) throw new Error(`refused ${answer.refusal}`)
 		const request = await ValidityRequestV1Schema.parseAsync(JSON.parse(seal.sealed.at(-1)!.plaintext).params)
 		const body = await checkValidity(request)
@@ -653,17 +702,6 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		const h = await sendHarness()
 		const other = await AztecAddress.random()
 		const witness = new AuthWitness(Fr.random(), [Fr.random()])
-		const changed = (p: ExecutionPayload, o: Partial<ExecutionPayload>) =>
-			new ExecutionPayload(
-				o.calls ?? p.calls,
-				o.authWitnesses ?? p.authWitnesses,
-				o.capsules ?? p.capsules,
-				o.extraHashedArgs ?? p.extraHashedArgs,
-				"feePayer" in o ? o.feePayer : p.feePayer,
-			)
-		const at = (p: ExecutionPayload, slot: Fr) => p.capsules.findIndex((c) => c.storageSlot.equals(slot))
-		const replaced = (p: ExecutionPayload, slot: Fr, data: Fr[]) =>
-			p.capsules.map((c, i) => (i === at(p, slot) ? new Capsule(c.contractAddress, c.storageSlot, data) : c))
 		const payloads: ((p: ExecutionPayload) => Promise<ExecutionPayload> | ExecutionPayload)[] = [
 			async (p) => changed(p, { calls: [...p.calls, await call(labelledTokenArtifact, h.token, "transfer_public")] }),
 			(p) => changed(p, { calls: p.calls.slice(0, -1) }),
@@ -693,9 +731,9 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		expect(h.count("simulate")).toBe(0)
 	})
 
-	it("refuses a proof that spends other notes, or publishes no S1 or two, and drops the entry", async () => {
+	it("refuses a proof that spends other notes, or publishes no S1, two, or another, and drops the entry", async () => {
 		const h = await sendHarness()
-		const proofs: ((payload: ExecutionPayload, s1: ValidityV1) => Promise<Proven>)[] = [
+		const proofs: ((payload: ExecutionPayload, s1: ValidityV1, body: ValidityBodyV1) => Promise<Proven>)[] = [
 			async (payload, s1) => {
 				const { effects } = await simulated(payload, h.world)
 				const others = { ...effects, nullifiers: [effects.nullifiers[0]!, Fr.random()] }
@@ -717,19 +755,35 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 					effects: (await simulated(payload, h.world)).effects,
 				}
 			},
+			// One S1, but not the one the wallet checked: the same body, registered at another leaf.
+			async (payload, _s1, body) => ({
+				enqueued: [await enqueued(h.hub, "_ragequit_ticket", ticketArgs(h.world))],
+				logs: await s1Logs(await signedS1(body, KEY, LEAF + 1n), h.world.w.core.token),
+				effects: (await simulated(payload, h.world)).effects,
+			}),
 		]
 		for (const proof of proofs) {
-			const { payload, entry, s1 } = await h.sealed()
-			h.prover.prove = async (p) => provenTx(await proof(p, s1))
+			const { payload, entry, s1, body } = await h.sealed()
+			h.prover.prove = async (p) => provenTx(await proof(p, s1, body))
 			refused(h, await h.send(payload), "SPEND_SEND_REFUSED", entry)
 		}
 	})
 
-	it("refuses an expired entry, and of two entries that share a digest sends only the newer", async () => {
+	it("refuses an expired entry or one that expires during its registration read, and of two entries that share a digest sends only the newer", async () => {
 		const h = await sendHarness()
 		const { payload } = await h.sealed()
 		h.seal.clock.now = KEPT_SPEND_MS
 		refused(h, await h.send(payload), "SPEND_SEND_REFUSED")
+
+		const late = await sendHarness()
+		const { payload: next, entry } = await late.sealed()
+		const read = late.hold("l1")
+		const sending = late.send(next)
+		await late.reached("l1")
+		late.seal.clock.now = KEPT_SPEND_MS
+		read()
+		refused(late, await sending, "SPEND_SEND_REFUSED", entry)
+		expect(late.count("simulate")).toBe(0)
 
 		const whole = await sendHarness({ world: await spendWorldWithoutChange() })
 		const older = await whole.sealed("05")
@@ -738,6 +792,152 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		refused(whole, await whole.send(older.payload), "SPEND_SEND_REFUSED", newer.entry)
 		expect(whole.count("simulate")).toBe(0)
 		expect(await whole.send((await whole.sealed("06")).payload)).toBe(SENT)
+	})
+
+	it("refuses a send whose entry a newer one of the same digest replaced during its registration read, and keeps the newer", async () => {
+		const h = await sendHarness({ world: await spendWorldWithoutChange() })
+		const older = await h.sealed("05")
+		const read = h.hold("l1")
+		const sending = h.send(older.payload)
+		await h.reached("l1")
+		const newer = await h.sealed("06")
+		expect(newer.entry.digest).toBe(older.entry.digest)
+		read()
+		refused(h, await sending, "SPEND_SEND_REFUSED")
+		expect(h.seal.seals.kept.byDigest(newer.entry.digest, h.seal.clock.now)).toBe(newer.entry)
+		expect(h.count("simulate")).toBe(0)
+	})
+
+	it("re-checks right before the node that the entry is still live and sealed to the latest recipient", async () => {
+		const lapses: [string, (h: Harness) => void][] = [
+			["expired while it proved", (h) => (h.seal.clock.now = KEPT_SPEND_MS)],
+			["the enclave's key rotated", (h) => (h.seal.seals.recipient = { ...h.seal.seals.recipient!, encKey: "rotated" })],
+		]
+		for (const [what, lapse] of lapses) {
+			const h = await sendHarness()
+			const { payload, entry } = await h.sealed()
+			const open = h.hold("prove")
+			const sending = h.send(payload)
+			await h.reached("prove")
+			lapse(h)
+			open()
+			expect(await sending, what).toBe("SPEND_SEND_REFUSED")
+			expect(h.submitted(), what).toEqual([0, 0])
+			expect(h.dropped(entry), what).toBe(true)
+		}
+	})
+
+	it("sends a screened transfer's kept payload with its S1 when its proof spends the request's notes and enqueues nothing", async () => {
+		const h = await sendHarness({ world: await transferWorld() })
+		const { payload, entry } = await h.sealed()
+		expect(await h.send(payload)).toBe(SENT)
+		expect(h.dropped(entry)).toBe(true)
+		const owner = h.world.w.owner.address
+		const publicSteps = [
+			await enqueued(h.hub, "_ragequit_ticket", [h.token, EthAddress.fromString(`0x${"bb".repeat(20)}`), 1n, LABEL]),
+			await enqueued(h.token, "debit_for_shield", [owner, 1n, 2n], undefined, labelledTokenArtifact),
+		]
+		for (const [i, step] of publicSteps.entries()) {
+			const next = await h.sealed(`0${6 + i}`)
+			h.prover.prove = async (p) => {
+				const tx = await proofOf(p, h.world)
+				return { ...tx, getPublicCallRequestsWithCalldata: () => [step] } as Tx
+			}
+			expect(await h.send(next.payload), step.request.contractAddress.toString()).toBe("SPEND_SEND_REFUSED")
+			expect(h.dropped(next.entry)).toBe(true)
+		}
+		expect(h.transported).toHaveLength(1)
+	})
+
+	it("refuses, before any proof, a screened transfer whose argument or seed differs from its entry's, or a transfer carrying a ragequit's S1, and drops the entry", async () => {
+		const h = await sendHarness({ world: await transferWorld() })
+		const amount = (c: FunctionCall) => FunctionCall.from({ ...c, args: c.args.map((a, i) => (i === 1 ? a.add(Fr.ONE) : a)) })
+		const tampered: ((p: ExecutionPayload) => ExecutionPayload)[] = [
+			(p) => changed(p, { calls: p.calls.map((c) => (c.name === "transfer_private" ? amount(c) : c)) }),
+			(p) => changed(p, { capsules: replaced(p, OUTPUT_SEED_SLOT, [new Fr(9)]) }),
+		]
+		for (const change of tampered) {
+			const { payload, entry } = await h.sealed()
+			refused(h, await h.send(change(payload)), "SPEND_SEND_REFUSED", entry)
+		}
+		expect(h.count("simulate")).toBe(0)
+
+		const r = await sendHarness()
+		const { s1, entry } = await r.sealed()
+		const transfer = new ExecutionPayload([await call(labelledTokenArtifact, r.token, "transfer_private")], [], [])
+		refused(r, await r.send(await withS1(transfer, r.token, s1, r.world.w.anchor)), "SPEND_SEND_REFUSED", entry)
+		expect(r.count("simulate")).toBe(0)
+	})
+
+	it("sends a screened transfer whose proof also makes other nullifiers and note hashes, and refuses one that misses its spend, alters its output or sends a message", async () => {
+		const h = await sendHarness({ world: await transferWorld() })
+		const proving = (edit: (e: SimulatedEffects) => Partial<SimulatedEffects>) => {
+			h.prover.prove = async (p) => {
+				const { data } = await proofOf(p, h.world)
+				const e = { nullifiers: data.getNonEmptyNullifiers(), noteHashes: data.getNonEmptyNoteHashes(), l2ToL1Msgs: [] }
+				return provenTx({ logs: data.getNonEmptyPrivateLogs(), effects: { ...e, ...edit(e) } })
+			}
+		}
+		const sent = await h.sealed()
+		proving((e) => ({ nullifiers: [...e.nullifiers, Fr.random()], noteHashes: [...e.noteHashes, Fr.random()] }))
+		expect(await h.send(sent.payload)).toBe(SENT)
+		expect(h.dropped(sent.entry)).toBe(true)
+
+		const message = { contractAddress: h.hub, message: { recipient: EthAddress.fromString(h.world.w.core.portal), content: Fr.ONE } }
+		const lapses: [string, (e: SimulatedEffects) => Partial<SimulatedEffects>][] = [
+			["no spend nullifier", (e) => ({ nullifiers: e.nullifiers.slice(0, 1) })],
+			["an altered output", (e) => ({ noteHashes: e.noteHashes.map((n, i) => (i === 0 ? n.add(Fr.ONE) : n)) })],
+			["an L2-to-L1 message", () => ({ l2ToL1Msgs: [message] })],
+		]
+		for (const [what, edit] of lapses) {
+			const { payload, entry } = await h.sealed()
+			proving(edit)
+			expect(await h.send(payload), what).toBe("SPEND_SEND_REFUSED")
+			expect(h.dropped(entry), what).toBe(true)
+		}
+		expect(h.transported).toHaveLength(1)
+	})
+
+	it("refuses, before any proof, a token call that spends a private note or that the token lacks, and both protected spends at once", async () => {
+		const h = await sendHarness()
+		const token = (name: string) => call(labelledTokenArtifact, h.token, name)
+		const spending = [
+			"transfer_private_pair",
+			"transfer_private_labels",
+			"unshield",
+			"unshield_pair",
+			"unshield_public_notes",
+			"burn_for_exit",
+		]
+		const unknown = FunctionCall.from({ ...(await token("shield")), selector: FunctionSelector.fromField(new Fr(0xdeadbeefn)) })
+		const payloads = [
+			...(await Promise.all(spending.map(async (n) => new ExecutionPayload([await token(n)], [], [])))),
+			new ExecutionPayload([unknown], [], []),
+			new ExecutionPayload([await call(tokenBridgeHubArtifact, h.hub, "ragequit"), await token("transfer_private")], [], []),
+		]
+		for (const payload of payloads) refused(h, await h.send(payload), "SPEND_SEND_REFUSED")
+		expect(h.count("simulate")).toBe(0)
+		for (const name of ["emit_validity", "shield", "open_request", "pay_request", "transfer_public"])
+			expect(await h.send(new ExecutionPayload([await token(name)], [], [])), name).toBe(SENT)
+	})
+
+	it("refuses an ordinary send whose proof enqueues an unshield's public step or token calldata that does not decode, or publishes a screened S1", async () => {
+		const h = await sendHarness()
+		const { body } = await h.sealed()
+		const owner = h.world.w.owner.address
+		const token = (name: string, args: unknown[], calldata?: (c: Fr[]) => Fr[]) =>
+			enqueued(h.token, name, args, calldata, labelledTokenArtifact)
+		const screened = await signedS1({ ...body, kind: "screened" })
+		const cases: Proven[] = [
+			{ enqueued: [await token("finish_unshield", [owner, 5n, 7n])] },
+			{ enqueued: [await token("finish_unshield_public_notes", [owner, 5n])] },
+			{ enqueued: [await token("finish_unshield_public_notes", [owner, 5n], () => [])] },
+			{ logs: await s1Logs(screened, h.world.w.core.token) },
+		]
+		for (const proof of cases) {
+			h.prover.prove = async () => provenTx(proof)
+			refused(h, await h.send(await h.ordinary()), "SPEND_SEND_REFUSED")
+		}
 	})
 
 	it("maps a protected send's other failures by whether the node was called, never by their words, and drops the entry", async () => {
@@ -771,6 +971,14 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		expect(await h.send(ordinary)).toBe("wallet: SPEND_SEND_REFUSED")
 		h.failing.set("transport", "SPEND_SEND_REFUSED")
 		expect(await h.send(ordinary)).toBe("wallet: SPEND_SEND_REFUSED")
+	})
+
+	it("refuses an ordinary send whose proof publishes two claims S1s", async () => {
+		const h = await sendHarness()
+		const { body } = await h.sealed()
+		const claims = await s1Logs(await signedS1({ ...body, kind: "claims" }), h.world.w.core.token)
+		h.prover.prove = async () => provenTx({ logs: [...claims, ...claims] })
+		refused(h, await h.send(await h.ordinary()), "SPEND_SEND_REFUSED")
 	})
 
 	it("sends a claim with its S1 and a payload that calls no hub exit", async () => {

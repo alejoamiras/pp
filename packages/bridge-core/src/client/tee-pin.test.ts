@@ -54,6 +54,16 @@ describe("what tee-pin pins", () => {
 		expect(followed.sort()).toEqual(["NitroValidator.certManager", "TeeRegistry.TEE_CERT_MANAGER", "TeeRegistry.TEE_NITRO_VALIDATOR"])
 	})
 
+	it("marks both mocks, and no production contract, as code it takes on the local stack alone", () => {
+		const marked = Object.entries(expectedCode as Record<string, { localOnly?: unknown }>)
+			.filter(([, code]) => code.localOnly !== undefined)
+			.map(([name, code]) => [name, code.localOnly])
+		expect(marked.sort()).toEqual([
+			["MockCertManager", true],
+			["MockNitroValidator", true],
+		])
+	})
+
 	it("takes its input from a manifest only when the manifest pins the enclave", () => {
 		const bridge = { factory: OTHER, portal: OTHER, hub: pad("0x01"), token: pad("0x02"), registry: pad("0x03"), deployBlock: 1n }
 		const m = {

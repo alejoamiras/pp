@@ -1,9 +1,13 @@
+import { ANVIL_MNEMONIC, anvilKey } from "@pp/bridge-core/sandbox"
+import { DEMO_SENDER_INDEX } from "@pp/local-stack/accounts"
+import { TEST_RECIPIENT_MARK } from "@pp/tee-seal"
 import { DEV_ENCLAVE_KEY } from "@pp/tee-signer"
 import { describe, expect, test } from "vitest"
 import { CLAIM_S1_SENTINEL } from "../src/data/adapters/claim-s1"
 import { EXIT_COSIGNER_SENTINEL } from "../src/data/adapters/exit-cosigner"
 import { POLICY_COSIGNER_SENTINEL } from "../src/data/adapters/exit-cosigner.policy"
 import { RAGEQUIT_S1_SENTINEL } from "../src/data/adapters/ragequit-s1"
+import { SCREENED_S1_SENTINEL } from "../src/data/adapters/screened-s1"
 import { type Kind, MARKERS, markerFindings, type Output } from "./stack-build-markers"
 
 /** One output file holding every needle `MARKERS` asks of `kind`, as a build that meets them all would. */
@@ -18,14 +22,19 @@ const KINDS: readonly Kind[] = ["local", "sealing", "remote", "testnet", "fixtur
 const carriedBy = (needle: string) => KINDS.filter((k) => MARKERS.some((m) => m.needle === needle && m.in.includes(k)))
 
 describe("check-stack-build's markers", () => {
-	// Fails if the build naming the enclave signer may ship without the policy co-signer or the ragequit's sealing, may
-	// ship the local stack's exit co-signer or its enclave's key, or if any other build may ship either sealing module.
-	test("the sealing build alone carries the policy co-signer and the ragequit's sealing", () => {
+	// Fails if the build naming the enclave signer may ship without the policy co-signer or a spend's sealing, may ship
+	// the local stack's exit co-signer or its enclave's key, or if any other build may ship any sealing module.
+	test("the sealing build alone carries the policy co-signer and the sealing of the ragequit and the private send", () => {
 		expect(
-			[POLICY_COSIGNER_SENTINEL, RAGEQUIT_S1_SENTINEL, CLAIM_S1_SENTINEL, EXIT_COSIGNER_SENTINEL, DEV_ENCLAVE_KEY.slice(2)].map(
-				carriedBy,
-			),
-		).toEqual([["sealing"], ["sealing"], ["sealing"], ["local"], ["local"]])
+			[
+				POLICY_COSIGNER_SENTINEL,
+				RAGEQUIT_S1_SENTINEL,
+				SCREENED_S1_SENTINEL,
+				CLAIM_S1_SENTINEL,
+				EXIT_COSIGNER_SENTINEL,
+				DEV_ENCLAVE_KEY.slice(2),
+			].map(carriedBy),
+		).toEqual([["sealing"], ["sealing"], ["sealing"], ["sealing"], ["local"], ["local"]])
 		for (const kind of KINDS) expect(markerFindings(kind, [meeting(kind)]), kind).toEqual([])
 		const sealing = meeting("sealing")
 		expect(markerFindings("sealing", [sealing, holdingOnly(EXIT_COSIGNER_SENTINEL)])).toEqual([
@@ -36,5 +45,11 @@ describe("check-stack-build's markers", () => {
 		expect(markerFindings("local", [meeting("local"), holdingOnly(RAGEQUIT_S1_SENTINEL)])).toEqual([
 			"the local build carries the ragequit's sealing: extra.js",
 		])
+	})
+
+	// Fails if a build could carry the demo sender's key, the anvil mnemonic or the test recipient's mark unreported.
+	test("every build that carries the demo sender's key, the anvil mnemonic or the test recipient's mark fails", () => {
+		for (const [i, needle] of [anvilKey(DEMO_SENDER_INDEX).slice(2), ANVIL_MNEMONIC, TEST_RECIPIENT_MARK].entries())
+			for (const kind of KINDS) expect(markerFindings(kind, [meeting(kind), holdingOnly(needle)]), `${kind} ${i}`).toHaveLength(1)
 	})
 })

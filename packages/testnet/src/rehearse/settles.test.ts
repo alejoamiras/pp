@@ -1,55 +1,96 @@
 import { describe, expect, it } from "vitest"
-import { type CanaryRun, settleChecks } from "./settles"
+import { burnsTotal, type CanaryRun, fullRunChecks, settleChecks } from "./settles"
 
 const [A, B, C] = ["a", "b", "c"].map((d) => `0x${d.repeat(64)}`) as [string, string, string]
+const [S1, CO, OTHER, THROWAWAY] = ["a", "b", "c", "d"].map((d) => `0x${d.repeat(40)}`) as [string, string, string, string]
 const failedOf = (checks: Record<string, boolean>) => Object.keys(checks).filter((k) => !checks[k])
-const tickets = (...hashes: string[]) => ({ event: "tickets", burns: hashes.join(" ") })
 
-/** A run that found both tickets, reached its settle step and stopped there without a cosigner, listing both burns. */
-const refused: CanaryRun = {
-	code: 1,
-	events: [tickets(A, B), { event: "unsettled", burns: `${A} ${B}` }],
-	report: { exitClass: "FAILED", errorClass: "COSIGNER_MISSING", steps: { epochProof: 9, settle: 0 }, unsettled: [A, B] },
-}
+const settle = (l2TxHash: string, amount: string) => ({
+	l2TxHash,
+	amount,
+	s1Signer: S1,
+	cosigner: CO,
+	otherCheckpointSigner: OTHER,
+	unregisteredSigner: THROWAWAY,
+	replay: "ExitAlreadyPaid",
+})
+/** A run that found both tickets and settled each, co-signed by `CO` over burns whose S1 `S1` signed. */
 const paid: CanaryRun = {
 	code: 0,
-	events: [tickets(A, B), { event: "settled", l2TxHash: A }, { event: "settled", l2TxHash: B }],
-	report: { exitClass: "PASS", settles: [{ l2TxHash: A }, { l2TxHash: B }] },
+	events: [
+		{ event: "tickets", burns: `${A} ${B}` },
+		{ event: "settled", l2TxHash: A },
+		{ event: "settled", l2TxHash: B },
+	],
+	report: { exitClass: "PASS", settles: [settle(A, "1"), settle(B, "9")], balanceDelta: "10" },
 }
-const withReport = (run: CanaryRun, report: Record<string, unknown>): CanaryRun => ({ ...run, report: { ...run.report, ...report } })
+const expected = { burns: [A, B], total: 10n, s1Signer: S1, cosigner: CO }
+const withReport = (report: Record<string, unknown>): CanaryRun => ({ ...paid, report: { ...paid.report, ...report } })
+const withSettle = (fields: Record<string, unknown>) => withReport({ settles: [settle(A, "1"), { ...settle(B, "9"), ...fields }] })
 
 describe("settleChecks", () => {
-	it("without a cosigner, passes only a run stopped at its settle by COSIGNER_MISSING after a ticket for each burn, settling none", () => {
-		expect(failedOf(settleChecks(refused, [A, B], false))).toEqual([])
-		expect(failedOf(settleChecks(withReport(refused, { errorClass: "REVERTED" }), [A, B], false))).toEqual([
-			"error class COSIGNER_MISSING",
+	it("passes a run that settled each burn, co-signed by the stand-in asked, and paid the owner exactly the burns", () => {
+		expect(failedOf(settleChecks(paid, expected))).toEqual([])
+		expect(failedOf(settleChecks(paid, { ...expected, cosigner: `0x${"B".repeat(40)}` })), "a checksummed address").toEqual([])
+		expect(failedOf(settleChecks(paid, { ...expected, s1Signer: CO }))).toEqual(["each burn's S1 from the stand-in that signed it"])
+	})
+
+	it("fails each check on its own mismatch", () => {
+		expect(failedOf(settleChecks({ ...paid, events: paid.events.slice(0, 2) }, expected))).toEqual(["each settle printed"])
+		expect(failedOf(settleChecks(withReport({ settles: [settle(A, "1")] }), expected))).toEqual(["each burn settled"])
+		expect(failedOf(settleChecks(paid, { ...expected, burns: [A, B, C] }))).toEqual([
+			"a ticket for each burn",
+			"each burn settled",
+			"each settle printed",
 		])
-		expect(failedOf(settleChecks(withReport(refused, { steps: { epochProof: 9 } }), [A, B], false))).toEqual(["its settle step ran"])
-		expect(failedOf(settleChecks(withReport(refused, { unsettled: [A] }), [A, B], false))).toEqual(["each burn listed unsettled"])
-		const unprinted = { ...refused, events: refused.events.slice(0, 1) }
-		expect(failedOf(settleChecks(unprinted, [A, B], false))).toEqual(["each burn listed unsettled"])
-		const printedSettle = { ...refused, events: [...refused.events, { event: "settled", l2TxHash: A }] }
-		expect(failedOf(settleChecks(printedSettle, [A, B], false))).toEqual(["nothing settled"])
-		const partial = { ...refused, events: [tickets(A), ...refused.events.slice(1)] }
-		expect(failedOf(settleChecks(partial, [A, B], false))).toEqual(["a ticket for each burn"])
-		expect(failedOf(settleChecks(paid, [A, B], false))).toEqual([
-			"exit 1",
-			"error class COSIGNER_MISSING",
-			"its settle step ran",
-			"nothing settled",
-			"each burn listed unsettled",
+		expect(failedOf(settleChecks(withSettle({ cosigner: S1 }), expected))).toEqual(["each settle co-signed by the stand-in asked"])
+		expect(failedOf(settleChecks(withSettle({ unregisteredSigner: CO }), expected))).toEqual([
+			"each rejected co-signature naming another key",
 		])
-		expect(failedOf(settleChecks({ ...refused, events: [], report: { ...refused.report, unsettled: [] } }, [], false))).toEqual([
-			"a burn",
+		expect(failedOf(settleChecks(withSettle({ otherCheckpointSigner: undefined }), expected))).toEqual([
+			"each rejected co-signature naming another key",
+		])
+		expect(failedOf(settleChecks(withReport({ balanceDelta: "9" }), expected))).toEqual(["the owner gained the burns' total"])
+		expect(failedOf(settleChecks(paid, { ...expected, total: undefined }))).toEqual(["the owner gained the burns' total"])
+		const refused: CanaryRun = { code: 1, events: paid.events.slice(0, 1), report: { exitClass: "FAILED", balanceDelta: "0" } }
+		expect(failedOf(settleChecks(refused, expected))).toEqual([
+			"exit 0",
+			"PASS",
+			"each burn settled",
+			"each settle printed",
+			"each burn's S1 from the stand-in that signed it",
+			"each settle co-signed by the stand-in asked",
+			"each rejected co-signature naming another key",
+			"the owner gained the burns' total",
 		])
 	})
 
-	it("with a cosigner, passes only a run that settled each burn in its report and its output", () => {
-		expect(failedOf(settleChecks(paid, [A, B], true))).toEqual([])
-		const printedOne = { ...paid, events: paid.events.slice(0, 2) }
-		expect(failedOf(settleChecks(printedOne, [A, B], true))).toEqual(["each burn settled"])
-		expect(failedOf(settleChecks(withReport(paid, { settles: [{ l2TxHash: A }] }), [A, B], true))).toEqual(["each burn settled"])
-		expect(failedOf(settleChecks(paid, [A, B, C], true))).toEqual(["a ticket for each burn", "each burn settled"])
-		expect(failedOf(settleChecks(refused, [A, B], true))).toEqual(["exit 0", "PASS", "each burn settled"])
+	it("sums the report's burns, and has no total for a report without them or with one unparsed", () => {
+		expect(burnsTotal({ burns: [{ amount: "1" }, { amount: "9" }] })).toBe(10n)
+		expect(burnsTotal({})).toBeUndefined()
+		expect(burnsTotal({ burns: [{ amount: "1" }, { txHash: A }] })).toBeUndefined()
+	})
+})
+
+describe("fullRunChecks", () => {
+	const run = (burns: { kind: string; amount: string }[], replays: string[]): CanaryRun => ({
+		...paid,
+		report: { ...paid.report, burns, settles: replays.map((replay) => ({ ...settle(A, "1"), replay })) },
+	})
+	const both = [
+		{ kind: "public", amount: "1" },
+		{ kind: "ragequit", amount: "9" },
+	]
+
+	it("holds a full run's burns to the bridged amount, not its report, and wants one replay refused as a second payment", () => {
+		expect(failedOf(fullRunChecks(run(both, ["Outbox__AlreadyNullified", "ExceedsReserve"]), 10n))).toEqual([])
+		expect(failedOf(fullRunChecks(run(both, ["ExceedsReserve", "ExceedsReserve"]), 10n))).toEqual([
+			"a replay refused as a second payment",
+		])
+		expect(failedOf(fullRunChecks(run(both, ["ExitAlreadyPaid"]), 11n))).toEqual(["a ragequit of the rest"])
+		expect(failedOf(fullRunChecks(run([both[1] as { kind: string; amount: string }], ["ExitAlreadyPaid"]), 10n))).toEqual([
+			"two burns",
+			"a screened exit of one unit",
+		])
 	})
 })

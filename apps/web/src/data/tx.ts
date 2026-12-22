@@ -3,7 +3,7 @@
  * the user's call once the balances say what happened.
  */
 import { SPEND_WINDOW } from "@pp/label-paths"
-import { codeOf, isUserRejection, type UiCode } from "./errors"
+import { type AspRecordFacts, codeOf, factsOf, isUserRejection, type UiCode } from "./errors"
 import type { Hex } from "viem"
 import type { AztecReceipt, Sent } from "./ports"
 
@@ -40,7 +40,7 @@ const REVERTED: Partial<Record<TxAction, UiCode>> = {
 }
 
 /** `reason` is untrusted chain text: it reaches the screen only through `revertCopy`. */
-export type TxOutcome = { ok: true } | { ok: false; code: UiCode; reason?: string; txHash?: Hex }
+export type TxOutcome = { ok: true } | { ok: false; code: UiCode; reason?: string; txHash?: Hex; facts?: AspRecordFacts }
 
 /** Every answer short of success keeps the transaction's hash when it has one: a later read can find it included. */
 export function sentOutcome(action: TxAction, sent: Sent): TxOutcome {
@@ -65,7 +65,9 @@ export const UNCONFIRMED: ReadonlySet<UiCode> = new Set(["TX_UNCONFIRMED", "TX_D
 export function beforeHandoffOutcome(err: unknown): TxOutcome {
 	if (isUserRejection(err)) return { ok: false, code: "WALLET_REJECTED" }
 	const code = codeOf(err)
-	return { ok: false, code: code === null || code === "PAGE_LOAD_FAILED" ? "NOT_SENT" : code }
+	if (code === null || code === "PAGE_LOAD_FAILED") return { ok: false, code: "NOT_SENT" }
+	const facts = factsOf(err)
+	return { ok: false, code, ...(facts ? { facts } : {}) }
 }
 
 /** Whether a revert's block is final: the node's finalized block has reached it. An unread tip reaches none. */

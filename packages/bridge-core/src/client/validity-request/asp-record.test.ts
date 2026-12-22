@@ -6,12 +6,21 @@ import { type AspRecordBindingV1, type AspRecordV1, aspRecordDigestV1, type Sign
 import { MAX_LEAVES, pathFor } from "@pp/label-paths"
 import { checkAspLiveness } from "@pp/tee-policy/asp"
 import { publicInput } from "@pp/tee-policy/constrained"
-import { claimsWorld, withEveryPart } from "@pp/tee-policy/fixtures/claims-world"
+import { ASP_TRUST, claimsWorld, registryArgs, withEveryPart } from "@pp/tee-policy/fixtures/claims-world"
 import { SYNTHETIC_CORE as CORE, seededSigner } from "@pp/tee-policy/fixtures/synthetic"
 import { ValidityRefusedError } from "@pp/tee-policy/refusals"
 import { describe, expect, it } from "vitest"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../../artifacts"
-import { type AspRecordTrust, parseSignedAspLists, type SignedAspLists, serializeSignedAspLists, verifiedAspRecord } from "./asp-record"
+import { MAX_ASP_RECORD_BYTES } from "../../wallet-schema"
+import {
+	ASP_RECORD_MARGIN_SEC,
+	type AspRecordTrust,
+	aspTrustOf,
+	parseSignedAspLists,
+	type SignedAspLists,
+	serializeSignedAspLists,
+	verifiedAspRecord,
+} from "./asp-record"
 import { ValidityRequestError } from "./errors"
 
 type Hex = `0x${string}`
@@ -144,6 +153,8 @@ describe("verifiedAspRecord: the signed ASP record and lists a client checks bef
 		expect(verified(served({ signedAt: last, record: { rootTime: last } }))).toBeUndefined()
 		const late = served({ signedAt: last - 1n, record: { rootTime: last - 1n } })
 		expect([verified(late), enclaveCode(late.signed, TRUST, ANCHOR_TIME)]).toEqual(["ASP_RECORD_MARGIN", undefined])
+		// The margin is checked before the lists are hashed.
+		expect(verified({ ...late, lists: { pool: POOL.slice(1), birth: BIRTH } })).toBe("ASP_RECORD_MARGIN")
 		const full = ANCHOR_TIME - WINDOW
 		expect(verified(served({ signedAt: full, record: { rootTime: full } }), { marginSec: 0n })).toBeUndefined()
 		const lastSecond = served({ signedAt: ANCHOR_TIME - 1n, record: { rootTime: ANCHOR_TIME - 1n } })
@@ -189,6 +200,14 @@ describe("parseSignedAspLists: the version-1 wire form", () => {
 		)
 	})
 
+	it("writes the largest record within the text a screened intent may carry", () => {
+		const most = BN254_P - 1n
+		const full = Array<bigint>(MAX_LEAVES).fill(most)
+		const record = Object.fromEntries(Object.keys(RECORD).map((k) => [k, most])) as AspRecordV1
+		const largest = { signed: { record, signedAt: most, signature: `0x${"ff".repeat(65)}` as Hex }, lists: { pool: full, birth: full } }
+		expect(serializeSignedAspLists(largest).length).toBeLessThanOrEqual(MAX_ASP_RECORD_BYTES)
+	})
+
 	it("reads back the committed record vectors and the claims-world fixture's record, and the vectors' signatures pass", async () => {
 		const path = fileURLToPath(new URL("../../../../bridge-spec/vectors/asp-record-v1.json", import.meta.url))
 		const vectors = (JSON.parse(readFileSync(path, "utf8")) as { cases: Record<string, string>[] }).cases
@@ -229,5 +248,38 @@ describe("parseSignedAspLists: the version-1 wire form", () => {
 			return clientCode(() => verifiedAspRecord(fromVector(c), t, BigInt(c.signedAt as string)))
 		})
 		expect(checked).toEqual(posted.map(() => "ASP_LISTS_MISMATCH"))
+	})
+})
+
+describe("aspTrustOf", () => {
+	it("takes the ASP key and window from the registry's preimage and the registry from the hub's, within the policy's bounds and never zero", async () => {
+		const { core, proof } = (await claimsWorld({ hub: tokenBridgeHubArtifact, token: labelledTokenArtifact })).request
+		const [, , registry] = proof.hubPreimage.constructorArgs
+		expect(aspTrustOf({ core, proof })).toEqual({
+			signer: ASP_TRUST.signer.toLowerCase(),
+			windowSec: ASP_TRUST.windowSec,
+			binding: { chainId: core.chainId, rollupVersion: core.rollupVersion, registry: registry!.toString() },
+			marginSec: ASP_RECORD_MARGIN_SEC,
+		})
+		expect(aspTrustOf({ core, proof }, 0n).marginSec).toBe(0n)
+		const withRegistry = (signer: bigint, window: bigint) => ({
+			core,
+			proof: {
+				...proof,
+				aspRegistryPreimage: { ...proof.aspRegistryPreimage, constructorArgs: registryArgs(new Fr(signer), new Fr(window)) },
+			},
+		})
+		const args = proof.hubPreimage.constructorArgs
+		const noRegistry = { core, proof: { ...proof, hubPreimage: { ...proof.hubPreimage, constructorArgs: args.with(2, Fr.ZERO) } } }
+		const refused = [
+			withRegistry(0n, 900n),
+			withRegistry(1n << 160n, 900n),
+			withRegistry(1n, 0n),
+			withRegistry(1n, 1n << 32n),
+			noRegistry,
+		]
+		expect(refused.map((l) => clientCode(() => aspTrustOf(l)))).toEqual(refused.map(() => "MANIFEST_INCOMPLETE"))
+		// An address with leading zero nibbles keeps all 40 digits, as the policy compares the key's text.
+		expect(aspTrustOf(withRegistry(1n, 900n)).signer).toBe(`0x${"0".repeat(39)}1`)
 	})
 })

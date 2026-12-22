@@ -16,8 +16,8 @@ export const PIN_POLICY: PinPolicy | undefined = {
 		exitPublic: "EXITS_UNAVAILABLE",
 		exitPrivate: "EXITS_UNAVAILABLE",
 		exitPrivatePair: "EXITS_UNAVAILABLE",
-		// Each makes protected notes in a transaction that publishes no S1, which a pinned wallet never stores.
-		transferPrivate: "UNSIGNED_OUTPUTS",
+		// Each makes protected notes in a transaction that publishes no S1, which a pinned wallet never stores. A private
+		// send from one label publishes one, through the wallet's seal (`#screened-s1`).
 		transferLabels: "UNSIGNED_OUTPUTS",
 		transferPair: "UNSIGNED_OUTPUTS",
 		unshield: "UNSIGNED_OUTPUTS",

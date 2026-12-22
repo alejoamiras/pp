@@ -1,0 +1,203 @@
+/**
+ * A private send on the experimental generation: a `full` wallet whose account it holds for the bridge claims a bridged
+ * note with an S1, and the page sends part of it to the file's other account. The page reads the ASP's signed record from
+ * the bot under its CSP and CORS, the wallet builds and seals the label's `transfer_private` under that record, the
+ * stack's enclave signer signs it through the front, and the page sends the wallet's payload with the S1; the other
+ * account's tab then reads the note, which its pinned wallet stores only under that S1. The mined transaction carries
+ * the enclave's screened S1, and the kit's wallet refuses the same payload a second time. First, the bot's record with
+ * one signature digit changed stops the send with no seal, consent or send in the wallet. No cheaper layer shows these: the
+ * bot's real record read by the bundled page, the SDK's iframe transport carrying the screened intent and its answer,
+ * the enclave's record checks against a real record, and the recipient's pinned wallet keeping the note. Payer: anvil's
+ * dev accounts and the SponsoredFPC. Measured 1.0 min on a local stack (22 Dec 2026), the stack's boot aside.
+ */
+import { TxHash } from "@aztec-labs/aztec.js/tx"
+import { parseSignedAspLists } from "@pp/bridge-core/asp-record"
+import { bridgeNode } from "@pp/bridge-core/node-transport"
+import { httpSigner, signerAddress } from "@pp/bridge-core/policy-signer"
+import { anvilKey } from "@pp/bridge-core/sandbox"
+import { s1In } from "@pp/bridge-core/settle-request"
+import { receiptFor } from "@pp/bridge-core/tx-effect"
+import { aspLeaf } from "@pp/bridge-spec"
+import { provesAgainst, readRootRecord } from "@pp/label-paths"
+import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
+import { s1Signer } from "@pp/tee-policy/s1"
+import type { Page } from "@playwright/test"
+import { formatAmount, plainAmount } from "../../src/ui/format"
+import { approvedNote, seededStack } from "../stack"
+import {
+	addDedicatedAccount,
+	amountOf,
+	connectWallet,
+	inWallet,
+	openForm,
+	signInToPool,
+	stepLog,
+	submitted,
+	walletCalls,
+	watchPage,
+} from "../support"
+
+test.use({ family: "screened-send", cells: 2, spares: 0 })
+test.skip(({ run }) => !run.experimental, "only the experimental generation runs an enclave signer a page reaches")
+
+/**
+ * The claim's as the ragequit spec sizes it. `listed` bounds the wait for a record that holds the seeded label, which the
+ * pool approved at seeding: the stack's bot signs one about every 300 s of chain time.
+ */
+const WAIT = { mined: 45_000, claimable: 15_000, claimed: 120_000, active: 60_000, listed: 360_000, sent: 120_000, read: 60_000 }
+
+const step = stepLog("screened-send-spec")
+
+type Seeded = Awaited<ReturnType<typeof seededStack>>
+
+const recordUrl = (s: Seeded) => new URL("/v1/records/latest", s.manifest.bot.url).href
+
+/** The bot's latest signed record and lists, as it serves them. */
+async function latestRecord(s: Seeded): Promise<string> {
+	const res = await fetch(recordUrl(s))
+	if (!res.ok) throw new Error(`the bot answered ${res.status} for its latest record`)
+	return res.text()
+}
+
+/** Whether `text`'s lists hold `label`, on the pool's list or the births'. */
+function holds(text: string, label: bigint): boolean {
+	const { lists } = parseSignedAspLists(JSON.parse(text))
+	const leaf = aspLeaf(label)
+	return lists.pool.includes(leaf) || lists.birth.includes(leaf)
+}
+
+/** Whether the registry's record now holds `text`'s signed root, which the page requires before it asks the wallet. */
+async function posted(s: Seeded, text: string): Promise<boolean> {
+	const record = await readRootRecord({ aztecNode: s.manifest.aztecNode, registry: s.manifest.bridge.registry })
+	return provesAgainst(record, parseSignedAspLists(JSON.parse(text)).signed.record.root)
+}
+
+/** `text` with one hex digit of its signature changed, so the ASP's key no longer signs it; still a well-formed record. */
+function withChangedSignature(text: string): string {
+	const record = JSON.parse(text) as { signed: { signature: string } }
+	const sig = record.signed.signature
+	const at = 10
+	record.signed.signature = `${sig.slice(0, at)}${sig[at] === "0" ? "1" : "0"}${sig.slice(at + 1)}`
+	return JSON.stringify(record)
+}
+
+/** Serves `text` to the page as the bot's latest record, with the bot's own headers, until `unroute`. */
+async function serveRecord(page: Page, s: Seeded, text: string): Promise<() => Promise<void>> {
+	const url = recordUrl(s)
+	await page.route(url, async (route) => route.fulfill({ response: await route.fetch(), body: text }))
+	return () => page.unroute(url)
+}
+
+// Fails if the page cannot read the bot's record under its CSP and CORS, has the wallet seal, approve or send anything
+// under a record the ASP's key did not sign, cannot have the wallet build and seal a screened transfer through the SDK's
+// transport, sends the transfer more than once, publishes an S1 other than the enclave's screened one for the transfer,
+// or if the recipient's pinned wallet does not keep the note.
+test("sends part of a bridged label to the other account under the ASP's signed record, after a record the ASP did not sign stopped it", async ({
+	page,
+	run,
+	actor,
+	pool,
+	l1,
+}) => {
+	test.setTimeout(900_000)
+	const watch = await watchPage(page)
+	const s = await seededStack(run)
+	const front = s.manifest.bridge.signer?.url
+	if (!front) throw new Error("the experimental stack's manifest names no enclave signer")
+	const note = await approvedNote(s.pool)
+	const amount = note.value / 2n
+	const sent = amount / 2n
+	const other = pool.take()
+	const shown = (v: bigint) => `${formatAmount(v, s.decimals)}${s.symbol}`
+
+	await page.goto("/")
+	await l1.setAccount(anvilKey(s.stack.accounts.user.index))
+	await signInToPool(page)
+	const frame = await connectWallet(page, { profile: "full", origin: run.testWalletOrigins.full, account: actor.address })
+	// The page acts as the first account the grant lists; the other one receives.
+	const from = (await page.getByTestId("aztec-account").first().getAttribute("data-address")) ?? ""
+	const [sender, recipient] = actor.address.toLowerCase() === from ? [actor, other] : [other, actor]
+	expect(sender.address.toLowerCase(), "the page acts as one of the file's two accounts").toBe(from)
+	// Imported again for the bridge: only then does the wallet keep the key a send's request is sealed with.
+	expect((await addDedicatedAccount(frame, sender.seed.secret)).toLowerCase()).toBe(from)
+	await l1.setAccount(anvilKey(s.stack.accounts.sender.index))
+	const form = await openForm(page, note.commitment, plainAmount(amount, s.decimals))
+	const screen = page.getByTestId("bridge-screen")
+	step("start")
+	await form.getByRole("button", { name: "Bridge to Aztec" }).click()
+	await expect(screen).toHaveAttribute("data-step", "claimable", { timeout: WAIT.mined + WAIT.claimable })
+	await screen.getByRole("button", { name: "Claim on Aztec" }).click()
+	await expect(screen).toHaveAttribute("data-step", "claimed", { timeout: WAIT.claimed })
+	step("claimed")
+	await screen.getByRole("button", { name: "Back to balances" }).last().click()
+	const row = page.locator(`[data-testid="label-row"][data-label="${note.label}"]`)
+	await expect(amountOf(row)).toHaveText(shown(amount), { timeout: WAIT.read })
+	await expect(row).toHaveAttribute("data-state", "ACTIVE", { timeout: WAIT.active })
+
+	const dialog = page.getByTestId("action-dialog")
+	const sendFromLabel = async () => {
+		await row.getByRole("button", { name: "Send from this label" }).click()
+		await dialog.locator(`[data-testid="own-recipient"][data-address="${recipient.address.toLowerCase()}"]`).click()
+		await dialog.getByLabel(/Amount/).fill(plainAmount(sent, s.decimals))
+		await dialog.getByRole("button", { name: "Send", exact: true }).click()
+	}
+	const asked = async () => ({
+		seals: await walletCalls(frame, "sealSpendRequest"),
+		consents: (await inWallet(frame, "consents")).length,
+		sent: (await submitted(frame)).length,
+	})
+	const claimedOnly = await asked()
+
+	// The page checks the signature before the record's age or lists, so this refusal waits on no bot tick. A record behind
+	// the posted list is not served here: once a deposit is active the bot has signed a list that holds it, and an earlier
+	// record soon passes the page's age limit. The page's component tests cover that case.
+	const unroute = await serveRecord(page, s, withChangedSignature(await latestRecord(s)))
+	await sendFromLabel()
+	await expect(dialog).toHaveAttribute("data-state", "failed", { timeout: WAIT.sent })
+	await expect(dialog).toContainText("did not pass the checks for this bridge")
+	expect(await asked(), "a record the ASP did not sign reaches no seal, consent or send in the wallet").toEqual(claimedOnly)
+	await unroute()
+	step("refused under a record the ASP did not sign")
+
+	// The refused dialog keeps its form, so the user's retry is a second Send from it, under the bot's live record.
+	// The bot signs a root before its post lands, and the page refuses one the registry does not hold yet.
+	const ready = async () => {
+		const text = await latestRecord(s)
+		return holds(text, note.label) && (await posted(s, text))
+	}
+	await expect.poll(ready, { timeout: WAIT.listed, intervals: [5_000] }).toBe(true)
+	step("record holds the label, and its root is posted")
+	await dialog.getByRole("button", { name: "Send", exact: true }).click()
+	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })
+	step("screened send sent")
+	expect(await asked(), "the wallet built, approved and sent the transfer once").toEqual({
+		seals: claimedOnly.seals + 1,
+		consents: claimedOnly.consents + 1,
+		sent: claimedOnly.sent + 1,
+	})
+	// The mined send carries the enclave's S1 for this transfer: screened, with no exit, signed by the stack's enclave.
+	const hash = (await submitted(frame)).at(-1)?.hash ?? ""
+	const effect = (await receiptFor(bridgeNode(s.manifest.aztecNode), TxHash.fromString(hash)))?.txEffect
+	if (!effect) throw new Error("the node has no effect for the send's transaction")
+	const s1 = await s1In(effect, s.manifest.bridge.token)
+	expect([s1.kind, s1.exitMessageHashes]).toEqual(["screened", []])
+	expect(s1Signer(s1)?.address).toBe((await signerAddress(httpSigner(front, { origin: run.appOrigin }))).toLowerCase())
+	// The kit's wallet, not the page, refuses the same payload and S1 again before they reach the node: this drives its
+	// test-only `sendAgain`, so it holds whatever the page does. The page's one send is the count above.
+	const once = { sent: (await submitted(frame)).length, sendTx: await walletCalls(frame, "sendTx") }
+	expect(await inWallet(frame, "sendAgain")).toContain("SPEND_SEND_REFUSED")
+	expect({ sent: (await submitted(frame)).length, sendTx: await walletCalls(frame, "sendTx") }).toEqual({
+		...once,
+		sendTx: once.sendTx + 1,
+	})
+	step("consumed payload refused")
+	await dialog.getByRole("button", { name: "Close" }).click()
+	await expect(amountOf(row)).toHaveText(shown(amount - sent), { timeout: WAIT.read })
+
+	// The recipient's tab reads its own notes through the wallet, which stores one only under the S1 that vouches for it.
+	await page.locator(`[data-testid="aztec-account"][data-address="${recipient.address.toLowerCase()}"]`).click()
+	await expect(page.getByTestId("connect-panel")).toHaveAttribute("data-account", recipient.address.toLowerCase())
+	await expect(amountOf(row)).toHaveText(shown(sent), { timeout: WAIT.read })
+	step("arrival read on the recipient's tab")
+	await watch.clean()
+})

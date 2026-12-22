@@ -1,6 +1,7 @@
 /**
- * Test support for `sealSpendRequest` and the send-time check: the policy fixtures' ragequit world, a wallet's builder
- * over its store, node and simulation behind a frame endpoint, and gates that hold a step until a test opens them.
+ * Test support for `sealSpendRequest` and the send-time check: the policy fixtures' ragequit and screened transfer
+ * worlds, a wallet's builder over its store, node and simulation behind a frame endpoint, and gates that hold a step
+ * until a test opens them.
  */
 import { L1_TO_L2_MSG_TREE_HEIGHT } from "@aztec-labs/constants"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
@@ -11,14 +12,17 @@ import type { ExecutionPayload } from "@aztec-labs/stdlib/tx"
 import { outputRandomness } from "@pp/bridge-core"
 import { labelledTokenArtifact, OUTPUT_SEED_SLOT, tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
 import type { TeePinResult } from "@pp/bridge-core/tee-pin"
-import { OUTPUT_EFFECT_ID, type ValidityLink } from "@pp/bridge-core/validity-request"
+import { OUTPUT_EFFECT_ID, serializeSignedAspLists, type ValidityLink } from "@pp/bridge-core/validity-request"
 import { SPEND_SEAL_REQUEST } from "@pp/bridge-core/wallet-schema"
-import { ragequitContentV1 } from "@pp/bridge-spec"
+import { aspLeaf, ragequitContentV1 } from "@pp/bridge-spec"
+import type { AspRecordV1 } from "@pp/bridge-spec/aztec/asp-record"
 import { noteHashNonce, uniqueNoteHash } from "@pp/bridge-spec/aztec/notes"
+import type { RootRecord } from "@pp/label-paths"
+import { type ScreenedChange, type ScreenedWorld, screenedWorld } from "@pp/tee-policy/fixtures"
 import { METADATA, REGISTER_AT, registerMessage } from "@pp/tee-policy/fixtures/claims-world"
 import { LABEL, type RagequitWorld, ragequitWorld } from "@pp/tee-policy/fixtures/ragequit-world"
 import { PRIVATE_BALANCES_SLOT, siloedLabelledNote } from "@pp/tee-policy/notes"
-import type { SpentNote } from "@pp/tee-policy/policy-signer"
+import type { CreatedNote, SpentNote } from "@pp/tee-policy/policy-signer"
 import { bytesToHex, type Hex } from "viem"
 import { appSession } from "./app-session"
 import type { HeldNote } from "./debug-notes"
@@ -41,10 +45,18 @@ const PIN = {
 	l1Rpc: "http://127.0.0.1:8545",
 } as const
 
-/** The ragequit world, its one spent note, the link of its request, and that note as the wallet's store holds it. */
-export type SpendWorld = { w: RagequitWorld; spend: SpentNote; link: ValidityLink; stored: HeldNote }
+/** A policy world, its first spent note, the link of its request, and that note as the wallet's store holds it. */
+export type SpendWorld<W extends RagequitWorld | ScreenedWorld = RagequitWorld> = {
+	w: W
+	spend: SpentNote
+	link: ValidityLink
+	stored: HeldNote
+}
 
-async function worldOf(w: RagequitWorld): Promise<SpendWorld> {
+/** The screened world's transfer, and its signed record with the lists behind it in their wire form. */
+export type TransferWorld = SpendWorld<ScreenedWorld> & { record: string }
+
+async function worldOf<W extends RagequitWorld | ScreenedWorld>(w: W): Promise<SpendWorld<W>> {
 	const spend = w.request.spends[0]!
 	const { register, ...proof } = w.request.proof
 	const link = {
@@ -80,24 +92,106 @@ function loaded(): SpendWorld {
 	return main
 }
 
+/** The screened world's lists, which its record's roots commit to: the pool holds the world's label between two others. */
+const listsOf = (w: ScreenedWorld) => ({
+	pool: [3n, ...new Set(w.request.spends.map((s) => s.label.toBigInt())), 7n].map(aspLeaf),
+	birth: [11n, 12n].map(aspLeaf),
+})
+
+/**
+ * The record `w` signed, in the wire form a page passes on; with `over`, its signing time or words changed and signed
+ * again by the deployment's ASP key.
+ */
+export function recordOf(w: ScreenedWorld, over: { signedAt?: bigint; record?: Partial<AspRecordV1> } = {}): string {
+	const liveness = w.request.asp!.liveness
+	const record = { ...liveness.record, ...over.record }
+	const signedAt = over.signedAt ?? liveness.signedAt
+	const resigned = over.signedAt !== undefined || over.record !== undefined
+	const signed = resigned ? { record, signedAt, signature: w.asp.sign(record, signedAt) } : liveness
+	return serializeSignedAspLists({ signed, lists: listsOf(w) })
+}
+
+/**
+ * The screened world whose transfer pays fixture account 1 out of the owner's one note, its change back to the owner,
+ * under a record the deployment's ASP key signed; `change` as `screenedWorld` takes it.
+ */
+export async function transferWorld(change: ScreenedChange = {}): Promise<TransferWorld> {
+	const w = await screenedWorld(CLASSES, { shape: "transfer", ...change })
+	return { ...(await worldOf(w)), record: recordOf(w) }
+}
+
+/** The registry's record that names `w`'s root, as label-paths reads it. */
+export const rootOf = (w: ScreenedWorld): RootRecord => {
+	const { pool, birth } = listsOf(w)
+	return { ...w.asp.record, poolSize: BigInt(pool.length), birthSize: BigInt(birth.length) }
+}
+
+/** `output` as the token writes it at `index` under `seed`, and its siloed hash. */
+async function underSeed(output: CreatedNote, seed: Fr, index: number, token: string) {
+	const note = { ...output, randomness: await outputRandomness(seed, index) }
+	const fields = { owner: note.owner, label: note.label.toBigInt(), value: note.value, randomness: note.randomness.toBigInt() }
+	return { note, siloed: await siloedLabelledNote(fields, AztecAddress.fromStringUnsafe(token)) }
+}
+
 /** The world's change note under `seed`, the token's first output, and its siloed hash; `undefined` when it makes none. */
 export async function changeUnder(seed: Fr, { w } = loaded()) {
 	const [change] = w.request.outputs
-	if (!change) return undefined
-	const note = { ...change, randomness: await outputRandomness(seed, 0) }
-	const fields = { owner: note.owner, label: note.label.toBigInt(), value: note.value, randomness: note.randomness.toBigInt() }
-	return { note, siloed: await siloedLabelledNote(fields, AztecAddress.fromStringUnsafe(w.core.token)) }
+	return change && underSeed(change, seed, 0, w.core.token)
 }
+
+/** Each output of `w`'s request as the token writes it under `seed`, in order, with its siloed hash. */
+export const outputsUnder = (seed: Fr, w: RagequitWorld | ScreenedWorld) =>
+	Promise.all(w.request.outputs.map((o, i) => underSeed(o, seed, i, w.core.token)))
+
+/** The offchain effect by which the token reports `note` as an output. */
+const outputEffect = (token: AztecAddress, note: CreatedNote) => ({
+	contractAddress: token,
+	data: [OUTPUT_EFFECT_ID, note.owner.toField(), new Fr(PRIVATE_BALANCES_SLOT), note.randomness, note.label, new Fr(note.value)],
+})
+
+const seedOf = (tx: ExecutionPayload): Fr => tx.capsules.find((c) => c.storageSlot.equals(OUTPUT_SEED_SLOT))!.data[0]!
+
+/**
+ * What a simulation of `tx`, the world's transfer, reports: the note's nullifier, each output's hash under `tx`'s output
+ * seed in order, and no message.
+ */
+async function transferSimulated(tx: ExecutionPayload, { w }: SpendWorld<ScreenedWorld>): Promise<SpendSimulation> {
+	const token = AztecAddress.fromStringUnsafe(w.core.token)
+	const outputs = await outputsUnder(seedOf(tx), w)
+	const first = Fr.random()
+	const unique = async ({ siloed }: { siloed: bigint }, noteIndex: number) =>
+		new Fr(
+			await uniqueNoteHash({
+				noteNonce: await noteHashNonce({ firstNullifier: first.toBigInt(), noteIndex }),
+				siloedNoteHash: siloed,
+			}),
+		)
+	return {
+		anchor: w.anchor,
+		effects: {
+			nullifiers: [first, Fr.fromHexString(w.expected.requiredNullifiers[0]!)],
+			noteHashes: await Promise.all(outputs.map(unique)),
+			l2ToL1Msgs: [],
+		},
+		offchainEffects: outputs.map(({ note }) => outputEffect(token, note)),
+	}
+}
+
+const isTransfer = (world: SpendWorld<RagequitWorld | ScreenedWorld>): world is SpendWorld<ScreenedWorld> =>
+	world.w.request.kind === "screened"
 
 /**
  * What a simulation of `tx`, the world's ragequit, reports: the note's nullifier, the hash of its change under `tx`'s
  * output seed, and the hub's message.
  */
-export async function simulated(tx: ExecutionPayload, world = loaded()): Promise<SpendSimulation> {
-	const { w } = world
+export async function simulated(
+	tx: ExecutionPayload,
+	world: SpendWorld<RagequitWorld | ScreenedWorld> = loaded(),
+): Promise<SpendSimulation> {
+	if (isTransfer(world)) return transferSimulated(tx, world)
+	const { w } = world as SpendWorld
 	const token = AztecAddress.fromStringUnsafe(w.core.token)
-	const [seed] = tx.capsules.find((c) => c.storageSlot.equals(OUTPUT_SEED_SLOT))!.data
-	const change = await changeUnder(seed!, world)
+	const change = await changeUnder(seedOf(tx), world as SpendWorld)
 	const [exit] = w.request.exits
 	const first = Fr.random()
 	const noteNonce = await noteHashNonce({ firstNullifier: first.toBigInt(), noteIndex: 0 })
@@ -115,21 +209,7 @@ export async function simulated(tx: ExecutionPayload, world = loaded()): Promise
 				},
 			],
 		},
-		offchainEffects: note
-			? [
-					{
-						contractAddress: token,
-						data: [
-							OUTPUT_EFFECT_ID,
-							note.owner.toField(),
-							new Fr(PRIVATE_BALANCES_SLOT),
-							note.randomness,
-							note.label,
-							new Fr(note.value),
-						],
-					},
-				]
-			: [],
+		offchainEffects: note ? [outputEffect(token, note)] : [],
 	}
 }
 
@@ -142,6 +222,23 @@ export const intent = (seed = "05", over: Record<string, unknown> = {}, { w } = 
 		from: w.owner.address.toString(),
 		exits: [{ payee: exit!.payee, amount: exit!.parts[0]!.amount.toString(), label: new Fr(LABEL).toString() }],
 		outputSeed: word(seed),
+		...over,
+	}
+}
+
+/** The world's transfer asked with `seed` as its output seed. */
+export const transferIntent = (world: TransferWorld, seed = "05", over: Record<string, unknown> = {}) => {
+	const { w, record } = world
+	const [paid] = w.request.outputs
+	return {
+		v: 1,
+		kind: "screened",
+		from: w.owner.address.toString(),
+		to: paid!.owner.toString(),
+		amount: paid!.value.toString(),
+		label: paid!.label.toString(),
+		outputSeed: word(seed),
+		record,
 		...over,
 	}
 }
@@ -166,14 +263,20 @@ export async function until(cond: () => boolean): Promise<void> {
  * each step logs its call, a pin read takes the next queued result (`keyAt(10n)` when none is), and `seal` records each
  * recipient and plaintext.
  */
-export async function harness(tee: string, world = loaded()) {
+export async function harness(tee: string, world: SpendWorld<RagequitWorld | ScreenedWorld> = loaded()) {
 	const { w, spend, link, stored } = world
 	const calls: string[] = []
 	const consents: ConsentRequest[] = []
 	const sealed: { x: Hex; plaintext: string }[] = []
 	const pins: TeePinResult[] = []
 	const clock = { now: 0 }
+	/** The chain's latest block as the node reports it; a test moves its time. */
+	const tip: { header: { globalVariables: { timestamp: bigint } } } = { header: w.anchor }
 	const node = {
+		getBlockData: async () => {
+			calls.push("tip")
+			return tip
+		},
 		getTxReceipt: async () => ({ txHash: w.t0.txHash, txEffect: w.t0 }),
 		getL1ToL2MessageMembershipWitness: async (): Promise<[bigint, SiblingPath<typeof L1_TO_L2_MSG_TREE_HEIGHT>]> => [
 			REGISTER_AT,
@@ -191,6 +294,10 @@ export async function harness(tee: string, world = loaded()) {
 			creation: async (_core, t0) => {
 				calls.push("creation")
 				return t0.equals(w.t0.txHash) ? spend.creation : Promise.reject(new Error("another t0"))
+			},
+			rootRecord: async () => {
+				calls.push("rootRecord")
+				return isTransfer(world) ? rootOf(world.w) : Promise.reject(new Error("a ragequit reads no registry"))
 			},
 		},
 		endpoints: async () => {
@@ -233,8 +340,8 @@ export async function harness(tee: string, world = loaded()) {
 	}
 	const seals = new SpendSeals()
 	const session = await appSession({ [SPEND_SEAL_REQUEST]: (i: string, t: string) => sealSpend(i, t, deps, seals) })
-	const ask = (i: unknown = intent("05", {}, world), to = tee) =>
-		session.sealSpendRequest(typeof i === "string" ? i : JSON.stringify(i), to)
+	const asked = isTransfer(world) ? transferIntent(world as TransferWorld) : intent("05", {}, world as SpendWorld)
+	const ask = (i: unknown = asked, to = tee) => session.sealSpendRequest(typeof i === "string" ? i : JSON.stringify(i), to)
 	const count = (call: string) => calls.filter((c) => c.startsWith(call)).length
 	/** `simulate` parks every call until the gate opens. */
 	const holdSimulation = () => {
@@ -246,5 +353,5 @@ export async function harness(tee: string, world = loaded()) {
 		}
 		return g.open
 	}
-	return { deps, seals, node, calls, consents, sealed, pins, clock, ask, count, holdSimulation, appCall: session.appCall }
+	return { deps, seals, node, tip, calls, consents, sealed, pins, clock, ask, count, holdSimulation, appCall: session.appCall }
 }

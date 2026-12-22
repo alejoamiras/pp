@@ -17,7 +17,8 @@
  */
 import { parseArgs } from "node:util"
 
-export type Check = { context: string; app_id: number }
+/** `app_id` null: any app may report the check. GitHub reads it back as null but takes -1 for it on a write. */
+export type Check = { context: string; app_id: number | null }
 export type RequiredChecks = { strict: boolean; checks: Check[] }
 
 /** GitHub Actions' app id — the producer every aggregator job reports under. */
@@ -29,21 +30,26 @@ export const RENAMES: Readonly<Record<string, string>> = {}
 /** The force-run labels the PR gates honor; `labels` creates them so a PR can carry them. */
 export const LABELS: readonly { name: string; description: string; color: string }[] = []
 
-const byContext = (a: Check, b: Check) => a.context.localeCompare(b.context) || a.app_id - b.app_id
+const byContext = (a: Check, b: Check) => a.context.localeCompare(b.context) || (a.app_id ?? -1) - (b.app_id ?? -1)
+
+/** `checks` as a PATCH body takes them: a null `app_id` is sent as -1, since the API documents no null. */
+const wire = (checks: Check[]) => checks.map((c) => ({ context: c.context, app_id: c.app_id ?? -1 }))
 
 /** The comparable shape: `strict` + checks sorted, `contexts` (deprecated mirror) dropped. */
 export function normalize(rc: { strict: boolean; checks: Check[] }): RequiredChecks {
 	return {
 		strict: Boolean(rc.strict),
-		checks: rc.checks.map((c) => ({ context: c.context, app_id: c.app_id })).sort(byContext),
+		checks: rc.checks.map((c) => ({ context: c.context, app_id: c.app_id === -1 ? null : c.app_id })).sort(byContext),
 	}
 }
 
 /** One producer per context name: two apps reporting the same name is a conflict, never a merge. */
 function assertSingleProducer(checks: Check[]): Check[] {
-	const producers = new Map<string, Set<number>>()
+	const producers = new Map<string, Set<number | null>>()
 	for (const c of checks) producers.set(c.context, (producers.get(c.context) ?? new Set()).add(c.app_id))
-	const conflicts = [...producers].filter(([, apps]) => apps.size > 1).map(([ctx, apps]) => `${ctx} (apps ${[...apps].join(", ")})`)
+	const conflicts = [...producers]
+		.filter(([, apps]) => apps.size > 1)
+		.map(([ctx, apps]) => `${ctx} (apps ${[...apps].map((a) => a ?? "any app").join(", ")})`)
 	if (conflicts.length > 0) throw new Error(`refusing: a context would have two producers — ${conflicts.join("; ")}`)
 	const seen = new Set<string>()
 	return checks.filter((c) => (seen.has(`${c.context}@${c.app_id}`) ? false : (seen.add(`${c.context}@${c.app_id}`), true)))
@@ -59,6 +65,14 @@ export function planAdd(current: RequiredChecks, names: string[], appId = GITHUB
 	for (const name of names)
 		if (!checks.some((c) => c.context === name && c.app_id === appId)) checks.push({ context: name, app_id: appId })
 	return normalize({ strict: current.strict, checks: assertSingleProducer(checks) })
+}
+
+/** The PATCH body that writes `plan`, and the rollback file's, which writes `live` back; each in the wire form. */
+export function writeBodies(live: RequiredChecks, plan: RequiredChecks): { patch: string; rollback: string } {
+	return {
+		patch: JSON.stringify({ strict: plan.strict, checks: wire(plan.checks) }),
+		rollback: JSON.stringify({ strict: live.strict, checks: wire(live.checks) }, null, 2),
+	}
 }
 
 /** Live state must equal the reviewed snapshot exactly (order-insensitive), or nothing is written. */
@@ -133,8 +147,9 @@ async function main(): Promise<void> {
 		return
 	}
 	const backup = `${values.expect}.pre-apply.${Date.now()}.json`
-	await Bun.write(backup, JSON.stringify({ strict: live.strict, checks: live.checks }, null, 2))
-	await gh(["api", "--method", "PATCH", endpoint, "--input", "-"], JSON.stringify({ strict: plan.strict, checks: plan.checks }))
+	const bodies = writeBodies(live, plan)
+	await Bun.write(backup, bodies.rollback)
+	await gh(["api", "--method", "PATCH", endpoint, "--input", "-"], bodies.patch)
 	const after = normalize(JSON.parse(await gh(["api", endpoint])) as RequiredChecks)
 	const verified = expectationMatches(after, plan)
 	if (!verified.ok)
