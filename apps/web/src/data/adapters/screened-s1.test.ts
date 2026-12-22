@@ -355,25 +355,6 @@ describe("the page's private send through the wallet's seal", () => {
 			"ASP_RECORD_STALE",
 		],
 		[
-			"the wallet's label left out",
-			{ posted: async () => "ACTIVE", seal: async () => ({ ok: false, refusal: "ASP_LABEL_UNLISTED" }) },
-			{ code: "ASP_LABEL_BEHIND", label: "0x0000…0002" },
-		],
-		[
-			"the wallet's label left out, still on a posted list older than the record",
-			{
-				posted: async () => "ACTIVE",
-				postedL1Block: RECORD.l1Block - 1n,
-				seal: async () => ({ ok: false, refusal: "ASP_LABEL_UNLISTED" }),
-			},
-			{ code: "ASP_LABEL_UNLISTED", label: "0x0000…0002" },
-		],
-		[
-			"the wallet's label left out, with no posted list to read",
-			{ tips: [TIP, null], seal: async () => ({ ok: false, refusal: "ASP_LABEL_UNLISTED" }) },
-			{ code: "ASP_LABEL_UNCHECKED", label: "0x0000…0002" },
-		],
-		[
 			"the enclave's too old, its age read at the anchor",
 			{ anchorSec: SIGNED_AT + 1260n, sign: refusing("S1_ASP_STALE") },
 			{ code: "ASP_RECORD_STALE", ageMin: 21, limitMin: 15 },
@@ -384,6 +365,19 @@ describe("the page's private send through the wallet's seal", () => {
 		["another of the enclave's refusals", { sign: refusing("S1_UNBALANCED") }, "SIGNER_REFUSED"],
 	] as [string, RigOptions, unknown][])("%s", async (_, o, said) => {
 		expect(await refusal(rig(o).run())).toEqual(said)
+	})
+
+	// Fails if the wallet's refusal of a label the page's own check found on this record is said through the posted list,
+	// as a label left out: the wallet checked the same record text, so the two disagree, whatever the posted list holds.
+	test.each([
+		["on the posted list", { posted: async () => "ACTIVE" }],
+		["still on a posted list older than the record", { posted: async () => "ACTIVE", postedL1Block: RECORD.l1Block - 1n }],
+		["with no posted list to read", { tips: [TIP, null] }],
+	] as [string, RigOptions][])("the wallet's label left out, %s, reads as the wallet and the page disagreeing", async (_, o) => {
+		const r = rig({ ...o, seal: async () => ({ ok: false, refusal: "ASP_LABEL_UNLISTED" }) })
+		expect(await refusal(r.run())).toBe("WALLET_LABEL_REFUSED")
+		expect(r.events).not.toContain("posted")
+		expect(r.events.filter((e) => e === "tip")).toHaveLength(1)
 	})
 
 	// Fails if the enclave's refusal of a label the page's own check found on this record is said through the posted list,

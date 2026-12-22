@@ -113,10 +113,6 @@ async function unlisted(allowList: ScreenedDeps["allowList"], view: AllowListVie
 	return unlistedBy(signedL1Block, posted, shortHex(labelHex(label)))
 }
 
-/** As `unlisted` for the checked record, under the posted list as it reads now. */
-const unlistedNow = async (allowList: ScreenedDeps["allowList"], label: bigint, record: CheckedRecord) =>
-	unlisted(allowList, await allowList.current().catch(() => null), label, record.liveness.record.l1Block)
-
 /**
  * The bot's latest record, as served, once the page's own checks take it for `label` at the tip, off the main thread
  * in the allow list's worker, and the registry's record at that tip holds its root.
@@ -135,13 +131,14 @@ async function recordFor(d: ScreenedDeps, trust: AspRecordTrust, label: bigint, 
 }
 
 /**
- * The wallet's refusal of the record in the page's words: a label left out, said with the posted list's answer; too
- * old, said with its age at the page's tip now where that tip also finds it too old, since the page's tip can trail the
- * wallet's, and as the wallet said it otherwise; any other failure as it is.
+ * The wallet's refusal of the record in the page's words: a label left out as `WALLET_LABEL_REFUSED`, since the page's
+ * own check found the label's path in the same record text, so no posted list explains it; too old, said with its age
+ * at the page's tip now where that tip also finds it too old, since the page's tip can trail the wallet's, and as the
+ * wallet said it otherwise; any other failure as it is.
  */
-async function walletRefusal(err: unknown, d: ScreenedDeps, record: CheckedRecord, trust: AspRecordTrust, label: bigint) {
+async function walletRefusal(err: unknown, d: ScreenedDeps, record: CheckedRecord, trust: AspRecordTrust) {
 	const code = codeOf(err)
-	if (code === "ASP_LABEL_UNLISTED") return unlistedNow(d.allowList, label, record)
+	if (code === "ASP_LABEL_UNLISTED") return new BridgeFailure("WALLET_LABEL_REFUSED")
 	if (code !== "ASP_RECORD_STALE") return err
 	const view = await d.allowList.current().catch(() => null)
 	const { signedAt } = record.liveness
@@ -241,7 +238,7 @@ export function screenedS1(d: ScreenedDeps & { sealer: Pick<EnclaveSealer, "encl
 		// No await between this and the wallet's seal, so an attempt `forget` ended meanwhile asks the wallet nothing.
 		const seed = attempt.seed()
 		const sealed = await sealedSpend(d.aztec, epoch, intentOf(from, a, seed, text), tee, attempt).catch(async (err: unknown) =>
-			Promise.reject(await walletRefusal(err, d, checked, trust, a.label)),
+			Promise.reject(await walletRefusal(err, d, checked, trust)),
 		)
 		const built = await intended(sealed.tx, d.targets, a, checked.path, seed)
 		const header = await anchorHeader(enclave.node, sealed.anchor).catch((err: unknown) => {
