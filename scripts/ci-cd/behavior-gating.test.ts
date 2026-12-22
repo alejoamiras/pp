@@ -229,16 +229,13 @@ function plainSource(file: string): string {
 /**
  * `code` with each suite's and case's title blank: a string literal, or a template without an expression, as the
  * first argument of a case's call (`namesACase`). A title names the case to its runner and loads nothing, so a loader's
- * name in one (`fork`, `Worker`, `URL`, `require`) is prose. The arguments of a modifier's own call (`.each`'s table,
- * `.skipIf`'s condition) stay as written.
+ * name in one (`fork`, `Worker`, `URL`, `require`) is prose. A call in any other form keeps its arguments counted.
  */
 function withoutTitles(code: string): string {
 	const source = ts.createSourceFile("titles.ts", code, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS)
 	const titles: ts.Node[] = []
-	const modifierCalls = new Set<ts.Node>()
 	const visit = (node: ts.Node): void => {
-		if (ts.isCallExpression(node) && !modifierCalls.has(node) && namesACase(node.expression)) {
-			if (ts.isCallExpression(node.expression)) modifierCalls.add(node.expression)
+		if (ts.isCallExpression(node) && namesACase(node.expression)) {
 			const [title] = node.arguments
 			if (title !== undefined && ts.isStringLiteralLike(title)) titles.push(title)
 		}
@@ -250,15 +247,27 @@ function withoutTitles(code: string): string {
 	return titles.reduceRight((out, t) => `${out.slice(0, t.getStart(source))}""${out.slice(t.getEnd())}`, code)
 }
 
-/** `describe`, `it`, `test` or `bench`, bare or under modifiers (`test.skip`, `it.concurrent.only`). */
-function caseName(e: ts.Expression): boolean {
-	while (ts.isPropertyAccessExpression(e)) e = e.expression
-	return ts.isIdentifier(e) && /^(?:describe|it|test|bench)$/.test(e.text)
-}
+const CASE = /^(?:describe|it|test|bench)$/
+/** The modifiers bun:test, Vitest and Playwright read as a property: `test.skip`, `it.concurrent.only`, `test.describe.serial`. */
+const MODIFIER = /^(?:only|skip|todo|fails|failing|fail|fixme|concurrent|sequential|serial|parallel|shuffle|describe)$/
+/** Theirs that take an argument and return a case function: `describe.skipIf(c)`, `it.each(table)`, `test.extend(fixtures)`. */
+const CURRIED = /^(?:each|for|if|skipIf|runIf|todoIf|failingIf|extend|scoped)$/
+// Both lists are closed: a form they do not name keeps its title counted, so it can raise a count, never hide a load.
 
-/** A case's callee: a case name, or the call of a modified one (`describe.skipIf(c)`, `it.each(table)`). */
-const namesACase = (callee: ts.Expression): boolean =>
-	caseName(callee) || (ts.isCallExpression(callee) && ts.isPropertyAccessExpression(callee.expression) && caseName(callee.expression))
+/**
+ * A case function: `describe`, `it`, `test` or `bench` under any chain of those modifiers, the curried ones called
+ * (`test.skipIf(c).each(table)`). A curried modifier's own arguments are no title, so they stay counted.
+ */
+function namesACase(e: ts.Expression): boolean {
+	if (ts.isIdentifier(e)) return CASE.test(e.text)
+	if (ts.isPropertyAccessExpression(e)) return MODIFIER.test(e.name.text) && namesACase(e.expression)
+	return (
+		ts.isCallExpression(e) &&
+		ts.isPropertyAccessExpression(e.expression) &&
+		CURRIED.test(e.expression.name.text) &&
+		namesACase(e.expression.expression)
+	)
+}
 
 /** Every file `starts` load, themselves included, following `loadsOf`; and the loads the walk could not follow. */
 function reach(starts: Iterable<string>): { files: Set<string>; unfollowed: string[] } {
@@ -2172,8 +2181,10 @@ describe("narrowed gates", () => {
 		expect(left('describe.skipIf(!fork)("after a fork", () => {})\n')).toEqual(["unrecognized fork"])
 		expect(left('it.each([fork("./child.js")])("at a fork %s", () => {})\n')).toEqual(["unrecognized fork"])
 		expect(left('it.each("fork")("at a fork %s", () => {})\n')).toEqual(["unrecognized fork"])
-		// A call of a bare case name is no modifier: what it is given and what its result is given both count.
+		expect(left('it.skipIf(!fork).each(["fork"])("at a fork %s", () => {})\n')).toEqual(["unrecognized fork", "unrecognized fork"])
+		// A call of a bare case name, or a property that is no runner's modifier, is no case: what it is given counts.
 		expect(left('test(fork)("after a fork")\n')).toEqual(["unrecognized fork", "unrecognized fork"])
+		expect(left('test.compile(c)("fork")\ntest.compile("fork")\n')).toEqual(["unrecognized fork", "unrecognized fork"])
 	})
 
 	// The guard reads globs, flags and configs in the forms the repository writes them; any other form fails it by name.
