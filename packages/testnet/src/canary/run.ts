@@ -36,7 +36,7 @@ import type { CanaryContext } from "./context"
 import { errorName } from "../errors"
 import { remainderProblem } from "./remainder"
 import type { Holder } from "./l2"
-import { capped, gateBridge, gateBurns, refuseShortBridge } from "./deadline"
+import { capped, gateBridge, gateBurns } from "./deadline"
 import { claimWithS1, ragequitWithS1, screenedExitWithS1 } from "./s1-steps"
 import { burnTickets, epochThenSettle } from "./settle"
 
@@ -113,8 +113,9 @@ async function watch(c: Keyless): Promise<void> {
 
 /**
  * Step 1's checks that need no key: entries open, the bot's post checkpointed, the list watch, the circuit checkout
- * the owner's session loads, and the bridge's deadline again, since the watch takes time. `readKeys` runs only once
- * all pass, so a run one of them stops has read no key.
+ * the owner's session loads, and the bridge's gate, since the watch takes time; a deadline crossed after the
+ * command's own check fails `DEADLINE`, as at the bridge step. `readKeys` runs only once all pass, so a run one of
+ * them stops has read no key.
  */
 export async function attachKeyless<K>(c: Keyless, readKeys: () => K): Promise<{ post: BlockRef; circuits: string; keys: K }> {
 	const paused = await c.l1.readContract({ address: c.d.bridge.factory, abi: PORTAL_FACTORY_ABI, functionName: "entriesPaused" })
@@ -122,7 +123,7 @@ export async function attachKeyless<K>(c: Keyless, readKeys: () => K): Promise<{
 	const post = await resolvePost(c)
 	await watch(c)
 	const circuits = circuitsDir()
-	refuseShortBridge(c.until)
+	gateBridge(c.until)
 	return { post, circuits, keys: readKeys() }
 }
 

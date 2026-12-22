@@ -7,7 +7,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest"
 import { BridgeClientError } from "@pp/bridge-core"
 import { SnapshotError } from "@pp/label-paths"
 import { redact } from "../redact"
-import { CanaryReport } from "../report"
+import { CanaryReport, outcomeOf } from "../report"
 import { scratchHome } from "../test-support"
 
 const m = vi.hoisted(() => ({
@@ -153,9 +153,10 @@ describe("the canary's checks that need no key", () => {
 		})
 		await expect(attachKeyless(noCheckout.c, noCheckout.readKeys)).rejects.toThrow("no circuit checkout")
 		expect(noCheckout.calls).toEqual(all)
-		// The bridge's deadline, checked again after the watch, which takes time.
+		// The bridge's deadline, checked again after the watch, which takes time: the bridge step's own failure, as before.
 		const late = attachable({ until: Date.now() + 60_000 })
-		await expect(attachKeyless(late.c, late.readKeys)).rejects.toMatchObject({ guard: "until" })
+		const missed = await attachKeyless(late.c, late.readKeys).catch((e: unknown) => e)
+		expect(outcomeOf(missed)).toEqual({ exitClass: "FAILED", exitCode: 1, errorClass: "DEADLINE" })
 		expect(late.calls).toEqual(all)
 	})
 
