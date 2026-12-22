@@ -9,7 +9,7 @@
  *
  * Stated limits: a hub or token call made from another contract's public code is invisible before execution, and one
  * made from another contract's private code shows only through the public steps it enqueues, so a token transfer made
- * that way is not covered. The user still consents to such a transaction in the wallet.
+ * that way is not covered.
  */
 import { NO_FROM } from "@aztec-labs/aztec.js/account"
 import { ExecutionPayloadSchema, type SendOptions } from "@aztec-labs/aztec.js/wallet"

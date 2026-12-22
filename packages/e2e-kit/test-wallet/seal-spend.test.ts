@@ -306,6 +306,8 @@ describe("sealSpend", () => {
 		expect(a.ok).toBe(true)
 		expect(b).toEqual(a)
 		expect(h.sealed.map((s) => s.x)).toEqual([word("11"), word("44")])
+		// Each waited its own turn and read the pin again there.
+		expect([h.count("readPin"), h.pins.length]).toEqual([5, 0])
 	})
 
 	it("deletes the old key's entries on a newer key's read, even when the build under the new key fails", async () => {

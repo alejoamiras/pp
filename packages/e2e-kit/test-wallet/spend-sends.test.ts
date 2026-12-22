@@ -978,7 +978,7 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		const { body } = await h.sealed()
 		const claims = await s1Logs(await signedS1({ ...body, kind: "claims" }), h.world.w.core.token)
 		h.prover.prove = async () => provenTx({ logs: [...claims, ...claims] })
-		expect(await h.send(await h.ordinary())).toBe("SPEND_SEND_REFUSED")
+		refused(h, await h.send(await h.ordinary()), "SPEND_SEND_REFUSED")
 	})
 
 	it("sends a claim with its S1 and a payload that calls no hub exit", async () => {
