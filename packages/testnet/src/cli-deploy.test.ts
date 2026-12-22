@@ -140,7 +140,7 @@ function run(cli: URL, args: string[], home: string, keys: Record<string, string
 	})
 }
 
-/** The ASP key and window a test file's registry takes; no committed file names one. */
+/** The ASP key and window these tests add to testnet-own.json, which names neither. */
 const ASP = { aspSigner: addr(0xa5a5), aspWindowSec: 900 }
 
 /** The own file on the stub's chain without its bridge, as a deployable one: the ASP pair and this tree's class. */

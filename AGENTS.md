@@ -234,7 +234,9 @@ when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no su
   `quality-status`, `bridge-contracts-status`, `actionlint-status`, `pp-env-status`,
   `local-stack-status`, `commit-messages-status`, `pool-client-status` and `web-status`, and `oxide`
   those and `enclave-status`. Each is an exact-state aggregator's check but `commit-messages-status`,
-  which one job produces directly. `oxide` also requires `nightly-status`, the slow suites' check on a
+  which one job produces directly. Since 2026-12-22 both branches also require signed commits:
+  `gh api 'repos/{owner}/{repo}/branches/<branch>/protection/required_signatures' --jq .enabled`
+  prints `true`. `oxide` also requires `nightly-status`, the slow suites' check on a
   pull request (`.github/workflows/nightly.yml`), which counts its legs through the API, not `needs`.
   It starts when a pull request into `oxide` is opened, reopened, pushed or marked ready for review,
   and on nothing else. After a retarget (GitHub's own when a lower stacked pull request merges

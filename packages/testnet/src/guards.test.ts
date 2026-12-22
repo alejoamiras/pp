@@ -57,7 +57,7 @@ const stackManifest = (n: TestnetDeployment["network"]): string => {
 	return path
 }
 const refusedBy = (guard: string) => expect.objectContaining({ name: "GuardError", guard })
-/** The ASP key and window a test file's registry takes; no committed file names one. */
+/** The ASP key and window these tests add to testnet-own.json, which names neither. */
 const ASP = { aspSigner: "0x000000000000000000000000000000000000a5a5" as Address, aspWindowSec: 900 }
 const addressOf = (k: Hex) => privateKeyToAccount(k).address
 
