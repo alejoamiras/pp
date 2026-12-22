@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { dirname, join, normalize, relative } from "node:path"
 import { SUITES, TOOLS } from "../nightly"
 import { RUNTIME_LOADS, runtimeLoads } from "./enclave-closure"
+import { forgeTests } from "./forge-tests"
 
 const ROOT = join(import.meta.dir, "..", "..")
 // Deployable leaves live under apps/, libraries under packages/.
@@ -639,6 +640,8 @@ const RUNNERS: Record<string, (args: string) => Collection[]> = {
 	"packages/pp-env/scripts/fetch.ts": () => [walks("packages/pp-env/contracts")],
 	// A rehearsal fetches through pp-env and builds the checkout it pins with forge.
 	"packages/testnet/scripts/rehearse.ts": () => [walks("packages/pp-env/contracts")],
+	// Each workspace's test files that skip without the forge build, through its own `bun run test`.
+	"scripts/ci-cd/forge-tests.ts": () => forgeTests().flatMap(({ workspace, files }) => vitestRun(workspace, "vitest.config.ts", files)),
 	// It prints where a pinned toolchain binary lives.
 	"packages/run-isolation/src/aztec-toolchain-cli.ts": () => [],
 }
@@ -1274,19 +1277,25 @@ describe("CI behavior-gating guard", () => {
 	})
 
 	// The pin suites skip without the forge artifacts or anvil, and this is the one job that has both.
-	test("the forge job runs every artifact pin and the deploy registry test behind its artifact checks, and its filter covers both", () => {
+	test("the forge job runs every test file that skips without the build behind its artifact checks, and its filter covers them", () => {
 		const step = workflow("_bridge-contracts.yml").jobs.forge.steps.find((s: Step) => s.name?.startsWith("ABI pins"))
 		const lines: string[] = step.run
 			.trim()
 			.split("\n")
 			.filter((l: string) => !l.trim().startsWith("#"))
-		const runs = [
-			"bun run --cwd packages/bridge-core test -- factory-abi",
-			"bun run --cwd packages/bridge-core test -- tee-pin",
-			"bun run --cwd packages/testnet test -- src/creation.test.ts",
-			"bun run --cwd packages/testnet test -- src/cli-deploy.test.ts",
-			"bun run --cwd packages/testnet test -- src/tee-deploy.test.ts",
-		]
+		const runs = ["bun scripts/ci-cd/forge-tests.ts"]
+		// The files the derivation must find today: a skip condition it stopped reading would drop one.
+		expect(forgeTests().flatMap(({ workspace, files }) => files.map((f) => `${workspace}/${f}`))).toEqual(
+			expect.arrayContaining([
+				"packages/bridge-core/src/client/tee-pin.test.ts",
+				"packages/bridge-core/src/factory-abi.test.ts",
+				"packages/testnet/src/cli-deploy.test.ts",
+				"packages/testnet/src/creation.test.ts",
+				"packages/testnet/src/guards.test.ts",
+				"packages/testnet/src/tee-deploy.test.ts",
+				"packages/testnet/src/tee-targets.test.ts",
+			]),
+		)
 		const checks = [
 			"test -f contracts/bridge/evm/out/PortalFactory.sol/PortalFactory.json",
 			"test -f contracts/bridge/evm/out/ProcessorPortalImpl.sol/ProcessorPortalImpl.json",
@@ -2129,7 +2138,7 @@ describe("narrowed gates", () => {
 		const [stack = [], localUnit = []] = ["stack", "local-unit"].map((key) => filtersOf("local-stack.yml")[key] ?? [])
 		const e2e = filtersOf("web.yml")["e2e"] ?? []
 		const [unit, integration, localStack] = [
-			vitestRun("packages/bridge-core", "vitest.config.ts", ["tee-pin"]),
+			vitestRun("packages/bridge-core", "vitest.config.ts", ["src/client/tee-pin.test.ts"]),
 			vitestRun("packages/bridge-core", "vitest.integration.config.ts", []),
 			vitestRun("packages/local-stack", "vitest.config.ts", []),
 		].map(([run]) => run as Collection)
@@ -2137,7 +2146,12 @@ describe("narrowed gates", () => {
 		const refused = (c: Collection | undefined, filters: string[][]) => (c === undefined ? [] : uncovered(c, filters))
 		const cases: [string, Collection | undefined, string[][], string[][]][] = [
 			["a Solidity test under test/unit", walks("contracts/bridge/evm"), [contracts], [[...contracts, "!**/test/unit/**"]]],
-			["a pin test in a tee-pin directory", unit, [contracts, pins], [contracts, ["packages/bridge-core/**/*tee-pin*.test.ts"]]],
+			[
+				"a pin test whose name vitest reads case-blind",
+				unit,
+				[contracts, pins],
+				[contracts, ["packages/bridge-core/src/client/tee-pin.test.ts"]],
+			],
 			["a sandbox suite under stack/", integration, [contracts], [[...contracts, "!packages/bridge-core/test/integration/stack/**"]]],
 			["a browser spec under test/unit", playwright, [e2e], [[...e2e, "!**/test/unit/**"]]],
 			["a Markdown entry the sole-consumer guard walks", walks("contracts/bridge/aztec"), [noir], [[...noir, "!**/*.md"]]],
@@ -2221,13 +2235,13 @@ describe("narrowed gates", () => {
 	// A unit file a job runs by name is left out of its gate with every other, so a filter of its own names it back,
 	// as vitest reads the name: a case-blind substring of the path below the package.
 	test("the forge job's pin tests and the bridge cases' unit files each start their job", () => {
-		const forge = workflow("_bridge-contracts.yml").jobs.forge.steps.find((s: Step) => s.name?.startsWith("ABI pins"))
-		const named = [...(forge.run as string).matchAll(/^ *bun run --cwd (packages\/[\w-]+) test -- (\S+)$/gm)]
-		expect(named.length).toBe(5)
-		expect(filtersOf("bridge-contracts.yml")["pins"]).toEqual(named.flatMap(([, dir = "", arg = ""]) => containing(dir, arg)))
+		const derived = forgeTests()
+		expect(derived.flatMap(({ files }) => files).length, "the forge job runs some test file").toBeGreaterThan(0)
+		expect(filtersOf("bridge-contracts.yml")["pins"]).toEqual(
+			derived.flatMap(({ workspace, files }) => files.flatMap((f) => containing(workspace, f))),
+		)
 		const pins = gatedBy(filtersOf("bridge-contracts.yml")["pins"] ?? [])
-		for (const path of ["packages/bridge-core/src/client/tee-pin/registry.test.ts", "packages/bridge-core/src/TEE-PIN.test.ts"])
-			expect(pins(path), path).toBe(true)
+		expect(pins("packages/testnet/SRC/Guards.test.ts"), "as vitest reads a name: case-blind").toBe(true)
 		const outputs = workflow("bridge-contracts.yml").jobs.changes.outputs
 		expect(outputs.contracts).toContain("steps.filter.outputs.pins == 'true'")
 		const jobs = workflow("local-stack.yml").jobs

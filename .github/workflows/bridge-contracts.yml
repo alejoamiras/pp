@@ -113,6 +113,7 @@ jobs:
               - 'packages/testnet/package.json'
               - 'vitest.base.ts'
               - 'scripts/shard-plan.ts'
+              - 'scripts/ci-cd/forge-tests.ts'
               - 'package.json'
               - 'bun.lock'
               - 'bunfig.toml'
@@ -141,19 +142,23 @@ jobs:
               - '!packages/bridge-core/vitest.stack.config.ts'
               - '!packages/bridge-core/vitest.recovery.config.ts'
               - '!packages/bridge-core/vitest.record.config.ts'
-            # The unit test files the forge job runs against its artifacts: vitest takes each name it is given as a
-            # case-blind substring of the path below the package.
+            # The unit test files the forge job runs against its artifacts, as scripts/ci-cd/forge-tests.ts finds them:
+            # vitest takes each name it is given as a case-blind substring of the path below the package.
             pins:
-              - 'packages/bridge-core/**/*[fF][aA][cC][tT][oO][rR][yY]-[aA][bB][iI]*'
-              - 'packages/bridge-core/**/*[fF][aA][cC][tT][oO][rR][yY]-[aA][bB][iI]*/**'
-              - 'packages/bridge-core/**/*[tT][eE][eE]-[pP][iI][nN]*'
-              - 'packages/bridge-core/**/*[tT][eE][eE]-[pP][iI][nN]*/**'
-              - 'packages/testnet/**/*[sS][rR][cC]/[cC][rR][eE][aA][tT][iI][oO][nN].[tT][eE][sS][tT].[tT][sS]*'
-              - 'packages/testnet/**/*[sS][rR][cC]/[cC][rR][eE][aA][tT][iI][oO][nN].[tT][eE][sS][tT].[tT][sS]*/**'
+              - 'packages/bridge-core/**/*[sS][rR][cC]/[cC][lL][iI][eE][nN][tT]/[tT][eE][eE]-[pP][iI][nN].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/bridge-core/**/*[sS][rR][cC]/[cC][lL][iI][eE][nN][tT]/[tT][eE][eE]-[pP][iI][nN].[tT][eE][sS][tT].[tT][sS]*/**'
+              - 'packages/bridge-core/**/*[sS][rR][cC]/[fF][aA][cC][tT][oO][rR][yY]-[aA][bB][iI].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/bridge-core/**/*[sS][rR][cC]/[fF][aA][cC][tT][oO][rR][yY]-[aA][bB][iI].[tT][eE][sS][tT].[tT][sS]*/**'
               - 'packages/testnet/**/*[sS][rR][cC]/[cC][lL][iI]-[dD][eE][pP][lL][oO][yY].[tT][eE][sS][tT].[tT][sS]*'
               - 'packages/testnet/**/*[sS][rR][cC]/[cC][lL][iI]-[dD][eE][pP][lL][oO][yY].[tT][eE][sS][tT].[tT][sS]*/**'
+              - 'packages/testnet/**/*[sS][rR][cC]/[cC][rR][eE][aA][tT][iI][oO][nN].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/testnet/**/*[sS][rR][cC]/[cC][rR][eE][aA][tT][iI][oO][nN].[tT][eE][sS][tT].[tT][sS]*/**'
+              - 'packages/testnet/**/*[sS][rR][cC]/[gG][uU][aA][rR][dD][sS].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/testnet/**/*[sS][rR][cC]/[gG][uU][aA][rR][dD][sS].[tT][eE][sS][tT].[tT][sS]*/**'
               - 'packages/testnet/**/*[sS][rR][cC]/[tT][eE][eE]-[dD][eE][pP][lL][oO][yY].[tT][eE][sS][tT].[tT][sS]*'
               - 'packages/testnet/**/*[sS][rR][cC]/[tT][eE][eE]-[dD][eE][pP][lL][oO][yY].[tT][eE][sS][tT].[tT][sS]*/**'
+              - 'packages/testnet/**/*[sS][rR][cC]/[tT][eE][eE]-[tT][aA][rR][gG][eE][tT][sS].[tT][eE][sS][tT].[tT][sS]*'
+              - 'packages/testnet/**/*[sS][rR][cC]/[tT][eE][eE]-[tT][aA][rR][gG][eE][tT][sS].[tT][eE][sS][tT].[tT][sS]*/**'
             noir:
               # Every checkout applies these, wherever they sit.
               - '**/.gitattributes'
