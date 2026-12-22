@@ -1,4 +1,5 @@
-import type { ValidityV1 } from "@pp/bridge-spec/aztec/validity"
+import { validityLogsV1, validitySiloedTagV1 } from "@pp/bridge-spec/aztec/da"
+import { VALIDITY_V1, type ValidityV1 } from "@pp/bridge-spec/aztec/validity"
 import vectors from "@pp/bridge-spec/vectors/v1.json" with { type: "json" }
 import { describe, expect, it, vi } from "vitest"
 import { SYNTHETIC_CORE as CORE, privateLog, seededSigner, settleWorld } from "../fixtures/synthetic"
@@ -18,8 +19,6 @@ vi.mock("@pp/bridge-spec/aztec/da", async (original) => {
 
 describe("oneS1", () => {
 	it("tries only the split the headers' chunk counts name, however many logs a hostile transaction carries", async () => {
-		const { validityLogsV1, validitySiloedTagV1 } = await import("@pp/bridge-spec/aztec/da")
-		const { VALIDITY_V1 } = await import("@pp/bridge-spec/aztec/validity")
 		const { s1 } = await settleWorld(CORE)
 		const tag = await validitySiloedTagV1(CORE.token)
 		const complete = (await validityLogsV1(s1)).map((l) => [tag, ...l.slice(1)])
@@ -27,12 +26,11 @@ describe("oneS1", () => {
 		const stray = Array.from({ length: 64 - complete.length }, () => [tag, BigInt(VALIDITY_V1), 15n, 0n, 0n])
 		decodes.calls = 0
 		expect(await oneS1([...complete, ...stray].map(privateLog), CORE.token)).toEqual({ problem: "malformed" })
+		expect(decodes.calls).toBeGreaterThan(0)
 		expect(decodes.calls).toBeLessThanOrEqual(3)
 	})
 
 	it("names a run that starts with two complete S1s many, and a run whose first S1 is broken malformed", async () => {
-		const { validityLogsV1, validitySiloedTagV1 } = await import("@pp/bridge-spec/aztec/da")
-		const { VALIDITY_V1 } = await import("@pp/bridge-spec/aztec/validity")
 		const { s1 } = await settleWorld(CORE)
 		const tag = await validitySiloedTagV1(CORE.token)
 		const complete = (await validityLogsV1(s1)).map((l) => [tag, ...l.slice(1)])
@@ -44,6 +42,16 @@ describe("oneS1", () => {
 		const run = (logs: bigint[][]) => oneS1(logs.map(privateLog), CORE.token)
 		expect(await run([...complete, ...complete, ...complete])).toEqual({ problem: "many" })
 		expect(await run([...broken, ...complete])).toEqual({ problem: "malformed" })
+	})
+
+	it("finds the token's S1 behind another token's complete S1, reading each only under its own token's tag", async () => {
+		const { s1 } = await settleWorld(CORE)
+		const under = async (x: ValidityV1, token: `0x${string}`) => {
+			const tag = await validitySiloedTagV1(token)
+			return (await validityLogsV1(x)).map((l) => [tag, ...l.slice(1)])
+		}
+		const theirs = await under({ ...s1, linkHash: `0x${"ab".repeat(32)}` }, `0x${"0c".repeat(32)}`)
+		expect(await oneS1([...theirs, ...(await under(s1, CORE.token))].map(privateLog), CORE.token)).toEqual({ s1 })
 	})
 
 	it("takes S1's signature only as exactly 65 bytes r ‖ s ‖ v", async () => {

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest"
-import { CASE_GROUPS, missingCases } from "./check-cases"
+import { CASE_GROUPS, missingCases, SKIPS_RUN_IN, unrunTests } from "./check-cases"
 
 const report = (...a: [string, string][]) => ({ testResults: [{ assertionResults: a.map(([title, status]) => ({ title, status })) }] })
 
@@ -32,4 +32,34 @@ test("the experimental stack's group needs each of its cases, TP1's three by nam
 		const todo = report(...passed.filter(([t]) => t !== id), [id, "todo"])
 		expect(missingCases(CASE_GROUPS["stack-x"], [todo]), id).toHaveLength(1)
 	}
+})
+
+test("a report fails on any test skipped or left to do, but a case the other job runs whole, skipped in its file", () => {
+	const elsewhere = SKIPS_RUN_IN.bridge
+	const file = (name: string, ...a: [string, string][]) => ({
+		name,
+		status: "passed",
+		assertionResults: a.map(([title, status]) => ({ title, status })),
+	})
+	const stack = `/w/packages/bridge-core/${elsewhere?.file}`
+	const r = {
+		success: true,
+		testResults: [
+			file(stack, ["TP7 sent after expiry", "skipped"], ["TP1 pair: two labels", "skipped"]),
+			file("/w/a.test.ts", ["OL1 opens", "passed"]),
+		],
+	}
+	expect(unrunTests([r], elsewhere)).toEqual([])
+	expect(unrunTests([r])).toEqual(["TP7 sent after expiry: skipped", "TP1 pair: two labels: skipped"])
+	// The same skips in another file, or a test of no stack-x case in that file, are not allowed.
+	const other = {
+		success: true,
+		testResults: [file("/w/other.stack.test.ts", ["TP7 again", "skipped"]), file(stack, ["OL2 refuses", "skipped"])],
+	}
+	expect(unrunTests([other], elsewhere)).toEqual(["TP7 again: skipped", "OL2 refuses: skipped"])
+	// A file that failed to load has no tests to read; the report and the file still say so.
+	const unloaded = { success: false, testResults: [{ name: "/w/b.test.ts", status: "failed", assertionResults: [] }] }
+	expect(unrunTests([unloaded], elsewhere)).toEqual(["report 1: success false", "/w/b.test.ts: failed"])
+	expect(unrunTests([report(["TP7 sent after expiry", "todo"])], elsewhere)).toEqual(["TP7 sent after expiry: todo"])
+	expect(CASE_GROUPS.bridge).toEqual(expect.arrayContaining(["OL1", "OL2"]))
 })

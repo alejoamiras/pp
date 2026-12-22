@@ -93,6 +93,7 @@ type RigOptions = {
 /** The wallet's honest answer: the payload `sealSpendRequest` builds for `intent`, as the test wallet builds it. */
 async function honest(intent: string): Promise<unknown> {
 	const i = SpendIntentV1Schema.parse(JSON.parse(intent))
+	if (i.kind !== "ragequit") throw new Error("the ragequit asked the wallet for another spend")
 	const [exit] = i.exits
 	const calls = await ragequitCalls(TARGETS, { payee: exit.payee, amount: exit.amount, label: BigInt(exit.label) })
 	const tx = withOneOutputSeed(calls, SdkAddress.fromStringUnsafe(TARGETS.token), Fr.fromHexString(i.outputSeed))

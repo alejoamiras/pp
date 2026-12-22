@@ -529,6 +529,22 @@ jobs:
               - 'packages/tee-policy/fixtures/**'
               - 'scripts/shard-plan.ts'
               - *unit
+            policy-recordings:
+              - *base
+              - *stack
+              - *aztec
+              - *foundry
+              - *pool
+              - *libs
+              - 'packages/bridge-core/**'
+              - 'contracts/bridge/evm/scripts/install-libs.sh'
+              - 'packages/bridge-core/scripts/gen-remappings.ts'
+              - 'contracts/bridge/evm/**'
+              - 'packages/pool-client/test/support/**'
+              - 'packages/pp-env/src/**'
+              - 'packages/tee-policy/fixtures/**'
+              - 'scripts/shard-plan.ts'
+              - *unit
             testnet-pause-rehearsal:
               - *base
               - 'enclave/measurements.json'
@@ -551,6 +567,33 @@ jobs:
               # rehearse loads one part on demand, but the gating walk follows every part's imports: stack's births step loads the stub token's stage and artifact.
               - 'packages/labelled-token/test/net/**'
               - 'contracts/bridge/aztec/bridge_stub/target/**'
+              - 'packages/pool-client/test/support/**'
+              - 'packages/pp-env/package.json'
+              - 'packages/pp-env/src/**'
+              - 'packages/pp-env/types/**'
+              - 'packages/sepolia-fork/package.json'
+              - 'packages/sepolia-fork/src/**'
+              - *unit
+            # The tee rehearsal runs through the same entry, on its own anvil, under the same L1 build.
+            testnet-tee-rehearsal:
+              - *base
+              - 'enclave/measurements.json'
+              - 'packages/pp-env/toolchain.json'
+              # The rehearsal builds pp-env's fixture contracts with forge.
+              - 'packages/pp-env/contracts/**'
+              - *foundry
+              - *libs
+              - 'packages/testnet/**'
+              - 'contracts/bridge/evm/scripts/install-libs.sh'
+              - 'packages/bridge-core/scripts/gen-remappings.ts'
+              - 'contracts/bridge/evm/**'
+              - 'packages/asp-bot/package.json'
+              - 'packages/asp-bot/src/**'
+              - 'packages/bridge-core/package.json'
+              - 'packages/bridge-core/scripts/**'
+              - 'packages/bridge-core/src/**'
+              - 'packages/labelled-token/package.json'
+              - 'packages/labelled-token/src/**'
               - 'packages/pool-client/test/support/**'
               - 'packages/pp-env/package.json'
               - 'packages/pp-env/src/**'

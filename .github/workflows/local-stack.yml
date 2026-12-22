@@ -298,7 +298,8 @@ jobs:
   bridge-cases:
     # A required case that was skipped, filtered or renamed fails check-cases. It reads every shard's
     # report, so a case in no shard fails too; S6u, S7u and E1u run at the unit layer, so their report
-    # joins them.
+    # joins them. Any other test skipped or left to do fails it as well, but the experimental stack's
+    # cases, which skip on the shards' signerless stack and which stack-x requires by name.
     name: bridge stack cases
     needs: [changes, bridge-stack]
     if: needs.changes.outputs.cases == 'true'
@@ -354,7 +355,8 @@ jobs:
         # The bridge shards' bound until a CI run measures this step; it took 6.7 min on a fast host.
         timeout-minutes: 19
         working-directory: packages/bridge-core
-        # A case skipped, filtered or renamed fails check-cases, so the experimental stack must carry its signer.
+        # A case filtered or renamed, or any test skipped or left to do, fails check-cases, so the experimental stack
+        # must carry its signer.
         run: |
           start=$(date +%s)
           set +e

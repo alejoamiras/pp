@@ -1,15 +1,19 @@
 #!/usr/bin/env bun
 /**
  * `bun scripts/check-cases.ts <group> <vitest-json-report>…`: fails unless every case id of the
- * group passed in the reports. A case is a test whose name starts with its id and a space; a skipped,
- * todo or filtered case is a gate that never ran, so it fails like a broken one.
+ * group passed in the reports, and no test in them was skipped or left as a to-do. A case is a test
+ * whose name starts with its id and a space; a skipped, todo or filtered case is a gate that never
+ * ran, so it fails like a broken one. A test may skip only where `SKIPS_RUN_IN` allows it.
  */
 import { readFileSync } from "node:fs"
 
 /** The named cases each gate must run; a list only grows as its phases land. */
 export const CASE_GROUPS = {
 	deploy: ["D0", "D1a", "D1b"],
-	/** The whole stack suite, with the three cases that run at the unit layer (S6u, S7u, E1u). */
+	/**
+	 * Every case the bridge shards run, and the three that run at the unit layer (S6u, S7u, E1u). The experimental
+	 * stack's own cases skip in the shards, which carry no signer, and are `stack-x`'s.
+	 */
 	bridge: [
 		"D0",
 		"D1a",
@@ -46,6 +50,8 @@ export const CASE_GROUPS = {
 		"TP4",
 		"TP5",
 		"TP6",
+		"OL1",
+		"OL2",
 	],
 	/**
 	 * The experimental stack: the policy cases on its own signer's HTTP front, a page's claims (AP1), its registry
@@ -59,8 +65,16 @@ export const CASE_GROUPS = {
 
 export type CaseGroup = keyof typeof CASE_GROUPS
 
+/**
+ * Where a group's reports may show a test skipped: in this file, as a case of this group, whose job runs the file
+ * whole and fails on any skip. The shards skip the experimental stack's cases, which need its signer.
+ */
+export const SKIPS_RUN_IN: Partial<Record<CaseGroup, { group: CaseGroup; file: string }>> = {
+	bridge: { group: "stack-x", file: "test/integration/stack/policy.stack.test.ts" },
+}
+
 type Assertion = { title: string; status: string }
-type Report = { testResults: { assertionResults: Assertion[] }[] }
+type Report = { success?: boolean; testResults: { name?: string; status?: string; assertionResults: Assertion[] }[] }
 
 /** Each required id that did not pass exactly as named, with the reason. */
 export function missingCases(required: readonly string[], reports: readonly Report[]): string[] {
@@ -73,6 +87,27 @@ export function missingCases(required: readonly string[], reports: readonly Repo
 	})
 }
 
+/**
+ * Each report that failed, file that did not pass (one that failed to load has no tests to read), and test that did
+ * not pass and is not a skip `elsewhere` allows, with its status.
+ */
+export function unrunTests(reports: readonly Report[], elsewhere?: { group: CaseGroup; file: string }): string[] {
+	const allowed = (file: string | undefined, a: Assertion) =>
+		a.status === "skipped" &&
+		elsewhere !== undefined &&
+		(file ?? "").endsWith(`/${elsewhere.file}`) &&
+		CASE_GROUPS[elsewhere.group].some((id) => a.title.startsWith(`${id} `))
+	return reports.flatMap((r, i) => [
+		...(r.success === false ? [`report ${i + 1}: success false`] : []),
+		...r.testResults.flatMap((t) => [
+			...(t.status !== undefined && t.status !== "passed" ? [`${t.name ?? "a file"}: ${t.status}`] : []),
+			...t.assertionResults
+				.filter((a) => a.status !== "passed" && !allowed(t.name, a))
+				.map((a) => `${a.title.slice(0, 60)}: ${a.status}`),
+		]),
+	])
+}
+
 if (import.meta.main) {
 	const [group, ...paths] = process.argv.slice(2)
 	if (!group || !(group in CASE_GROUPS) || paths.length === 0) {
@@ -80,7 +115,7 @@ if (import.meta.main) {
 		process.exit(2)
 	}
 	const reports = paths.map((p) => JSON.parse(readFileSync(p, "utf8")) as Report)
-	const missing = missingCases(CASE_GROUPS[group as CaseGroup], reports)
+	const missing = [...missingCases(CASE_GROUPS[group as CaseGroup], reports), ...unrunTests(reports, SKIPS_RUN_IN[group as CaseGroup])]
 	if (missing.length) {
 		console.error(`[check-cases] ${group}: ${missing.join("; ")}`)
 		process.exit(1)

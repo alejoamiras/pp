@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, test } from "bun:test"
+import { LIVE_CASES } from "../../packages/bridge-core/scripts/live-cases"
 import { REAL_WALLET_TESTS } from "../../packages/e2e-kit/real-wallet/count-reporter"
 import { FORK_CASES } from "../../packages/sepolia-fork/src/forge"
 import { CANARY_FAILURES_STEPS, FORK_STEPS, PAUSE_CASES, SEND_FAULTS_STEPS, STACK_STEPS } from "../../packages/testnet/src/rehearse/steps"
@@ -244,6 +245,10 @@ test("the sepolia-fork suite expects exactly its runner's named cases", () => {
 	expect(SUITES.find((s) => s.name === "sepolia-fork")?.expected).toBe(FORK_CASES.length)
 })
 
+test("the policy-recordings suite expects exactly its live record cases", () => {
+	expect(SUITES.find((s) => s.name === "policy-recordings")?.expected).toBe(LIVE_CASES.length)
+})
+
 test("the pool1 rehearsal counts the steps of its one `rehearsed` line, at the steps the rehearsal lists", () => {
 	expect(SUITES.find((s) => s.name === "testnet-pool1-rehearsal")?.expected).toBe(OPERATOR_FORK_STEPS.length)
 	const count = rehearsedSteps("pool1", "asp")
@@ -317,6 +322,33 @@ test("the pause rehearsal counts the cases of its one `rehearsed` line, at every
 	expect(count(line("pause", 6, "steps")), "the other parts' field is not its").toBe(0)
 	expect(count(line("pause", 6) + line("pause", 6))).toBe(0)
 	expect(count("[rehearse] pause failed: cases failed: stalled\n")).toBe(0)
+})
+
+test("the tee rehearsal counts the outcome lines of its one `rehearsed` line, unbounded, after the L1 build", () => {
+	const suite = SUITES.find((s) => s.name === "testnet-tee-rehearsal")
+	expect(suite).toMatchObject({ cwd: "packages/testnet", command: ["bun", "run", "rehearse", "tee"], tools: ["foundry"] })
+	// It refuses an L1 build other than the committed one. Its step's limit bounds it; the anvil it owns is a
+	// `@pp/run-isolation` owned group, which ends with the rehearsal however it stops.
+	expect(suite?.prepare?.at(-1)).toEqual(["forge", "build", "--root", "contracts/bridge/evm", "--skip", "test", "script"])
+	expect(suite?.list).toBeUndefined()
+	expect(suite?.expected).toBe(41)
+	expect(JOBS.find((j) => j.suites.includes("testnet-tee-rehearsal"))).toMatchObject({
+		name: "tee-rehearsal",
+		suites: ["testnet-tee-rehearsal"],
+	})
+	const count = rehearsedSteps("tee", "outcome")
+	const line = (part: string, n: number, field = "outcome") =>
+		`${JSON.stringify({ event: "rehearsed", part, [field]: Array.from({ length: n }, (_, i) => `case ${i}`) })}\n`
+	expect(count(`[tee] l1Rpc served the commands only the guards' calls\n${line("tee", 41)}`)).toBe(41)
+	expect(count(line("tee", 41, "steps")), "another part's field is not its").toBe(0)
+	expect(count(line("pause", 7))).toBe(0)
+	expect(count("[tee] failed; its logs and files stay in /x\n")).toBe(0)
+	// A run whose `rehearsed` line is missing, or lists no outcome, fails as one that passed no test.
+	if (suite === undefined) throw new Error("no tee suite")
+	expect(verdict(suite, 0, line("tee", 41))).toBeUndefined()
+	expect(verdict(suite, 0, line("tee", 40))).toBe("testnet-tee-rehearsal: 40 tests passed, expected 41")
+	expect(verdict(suite, 0, "[tee] l1Rpc served the commands only the guards' calls\n")).toBe("testnet-tee-rehearsal: matched no test")
+	expect(verdict(suite, 0, line("tee", 0))).toBe("testnet-tee-rehearsal: matched no test")
 })
 
 test("every suite runs in exactly one nightly job, whose step bound leaves the job time to set up and upload", () => {

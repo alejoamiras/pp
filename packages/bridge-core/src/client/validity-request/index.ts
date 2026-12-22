@@ -4,7 +4,9 @@
  */
 export { type AnchorNode, S1_ANCHOR_MARGIN, S1AnchorStale, s1Anchor, s1AnchorNumber, withS1Anchor } from "./anchor"
 export {
+	ASP_RECORD_MARGIN_SEC,
 	type AspRecordTrust,
+	aspTrustOf,
 	parseSignedAspLists,
 	type SignedAspLists,
 	serializeSignedAspLists,
