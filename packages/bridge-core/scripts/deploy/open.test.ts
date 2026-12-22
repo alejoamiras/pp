@@ -575,8 +575,16 @@ describe("pauseEntries", () => {
 			nonce: 7,
 			hash: lost.c.sent[2]?.hash,
 			reason: "another transaction took the last send's nonce, after 3 sends",
+			signed: lost.c.sent.map((t) => t.hash),
 		})
 		expect(lost.c.sent.map((t) => t.nonce)).toEqual([5, 6, 7])
+	})
+
+	it("takes as its own a pause whose receipt shows only after three sends found their nonces passed", async () => {
+		// The backend serving receipts lags the one counting nonces: each pause mines, and four reads miss it.
+		const { c, l1, guardian } = chainOf({ receiptMisses: 15 })
+		const r = await pauseEntries(target(l1), guardian, FAST)
+		expect([r.nonce, r.hash, c.sent.map((t) => t.nonce)]).toEqual([7, c.sent[2]?.hash, [5, 6, 7]])
 	})
 
 	it("runs the caller's check before every signature, a resend's too, on the fields it would sign, and signs nothing it refuses", async () => {

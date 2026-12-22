@@ -327,16 +327,19 @@ until then. With the sponsor empty and the deployer holding nothing, run in this
 `--new` would start another.
 
 `pause` prints a `pause-failed` line with a code and the nonce to act on. PAUSE_UNCONFIRMED also
-carries the last send's hash and a `reason` in fixed words; PAUSE_STALLED and PAUSE_UNFINALIZED carry
-the hash; PAUSE_BLOCKED, whose nonce is the gap, and a resend's PAUSE_NONCE_OCCUPIED carry neither.
+carries the last send's hash and a `reason` in fixed words, and, when the run gives up after its sends, `signed`: every
+hash the run signed, in order, separated by spaces. PAUSE_STALLED and PAUSE_UNFINALIZED carry the hash; PAUSE_BLOCKED, whose nonce is the
+gap, and a resend's PAUSE_NONCE_OCCUPIED carry neither. Before giving up, `pause` reads again, until the last send's
+stall deadline (10 minutes), the receipt of each send it counted as taken by another transaction, since an endpoint's
+receipt reads can lag its nonce counts; one that shows is confirmed as any pause is, and the run ends `paused`.
 Every signed hash is on an earlier `pause-signed` line, with its gas limit, fee fields and estimate ceiling. A refusal
 before signing (exit 2, `fees`) names the `--estimate-ceiling-gwei` to rerun with, the same arguments otherwise; when it
 refuses an automatic resend, the run ends PAUSE_UNCONFIRMED on the last hash with the refusal as its reason, and the rerun
 it names drops `--nonce`, `--replace` and `--pending`, since the resend went to a fresh nonce. After PAUSE_BLOCKED, run
 `pause --nonce <n>`. After PAUSE_STALLED, run `pause --nonce <n> --replace --pending <hash>`, passing
 the hash on that line. After PAUSE_NONCE_OCCUPIED, wait for the pending transaction, or replace it the
-same way with its hash (an open's is in `open`'s log). After PAUSE_UNCONFIRMED, look the printed hash
-up on a block explorer before running `pause` again: another run sends a new transaction. A replacement reads that transaction from every
+same way with its hash (an open's is in `open`'s log). After PAUSE_UNCONFIRMED, look the printed hash,
+and each in `signed`, up on a block explorer before running `pause` again: another run sends a new transaction. A replacement reads that transaction from every
 pinned endpoint, refuses one that is not the guardian's at that nonce, and outbids each of its fee fields
 by a quarter, paying at least four times the estimate.
 
