@@ -8,6 +8,7 @@ import { type PlanRule, planSend, type SendLimits, sendMax } from "../../data/se
 import type { AztecAddress } from "../../data/stack-types"
 import { ActionButton, Field, Modal, plainAmount } from "../../ui"
 import { useSendReason } from "../balances/reasons"
+import { SignerStop } from "../bridge/SignerStop"
 import { type FundsFor, useSendFunds } from "./send-funds"
 import { MAX_TXS, sendChanges, sendStep, seriesEnd, stepsOf } from "./series"
 import { FundsSkeleton, ReadFailed, RoomNote, SendEnd, SendPreview, SendProgress } from "./SendViews"
@@ -88,6 +89,7 @@ function SendForm({ account, d }: { account: AztecAddress; d: Dialog }) {
 	const closed = useSendReason()() ?? unread ?? (form.room?.max === 0n ? "No label can pay now." : undefined)
 	return (
 		<>
+			<SignerStop />
 			<Field label="Recipient on Aztec" value={to.to} onValue={to.setTo} error={to.error} />
 			<OwnAccounts from={account} chosen={to.recipient} onPick={to.setTo} />
 			<AmountPart form={form} from={account} recipient={to.recipient} />

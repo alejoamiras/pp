@@ -39,8 +39,11 @@ export function useActionReason() {
 	}
 }
 
-/** The actions the enclave signer co-signs where the page has one: no verdict but a clear one lets them open. */
-const THROUGH_SIGNER: ReadonlySet<TxAction> = new Set(["ragequit", "transferPrivate"])
+/**
+ * The actions the enclave signer co-signs where the page has one: no verdict but a clear one lets them open, in the
+ * panel's buttons and in their dialogs alike.
+ */
+export const THROUGH_SIGNER: ReadonlySet<TxAction> = new Set(["ragequit", "transferPrivate"])
 
 const isLabelSpend = (a: TxAction): a is Parameters<typeof labelOpen>[0] =>
 	a === "transferPrivate" || a === "unshield" || a === "exitPrivate"

@@ -102,7 +102,7 @@ interface Reviewed {
 const reviewed = (payee: Address | null, amount: bigint | null): Reviewed | null => (payee && amount !== null ? { payee, amount } : null)
 
 /** `on` behind the attempt's guard, with the payee joining Exits at the handoff: an exit whose outcome is never read must still be listed. */
-export function listedAt(guard: Guard, on: AztecSendHooks, list: () => void): AztecSendHooks {
+export function listedAt<H extends AztecSendHooks>(guard: Guard, on: H, list: () => void): H {
 	const g = guard(on)
 	return {
 		...g,
@@ -170,7 +170,7 @@ export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 			return aztec.ragequit(
 				account,
 				{ payee: to, label: balance.label, amount: value },
-				{ ...listedAt(guard, on, () => addPayee(to)), live: current },
+				listedAt(guard, { ...on, live: current }, () => addPayee(to)),
 			)
 		})
 	}

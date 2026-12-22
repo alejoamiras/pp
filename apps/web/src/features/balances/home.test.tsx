@@ -187,17 +187,21 @@ describe("home", () => {
 		expect(reasonOf(request())).toMatch(/public balance/)
 	})
 
-	// Fails if a pinned page, whose wallet seals Send and which refuses Unshield, promises Unshield in its legend or a label
-	// row, or stops naming Send where a label's state opens it.
-	test("a pinned page's legend and label rows name Send alone", async () => {
-		const app = renderApp({ build: { pin: PIN_POLICY } })
+	// Fails if a pinned page, which refuses Unshield, promises Unshield in its legend or a label row, or names Send other
+	// than where its wallet seals it: only claims that publish an S1 let a pinned page's private send out.
+	test.each([
+		{ build: "whose wallet seals Send", b: { pin: PIN_POLICY, claimS1: true as const }, send: true },
+		{ build: "whose claims publish no S1", b: { pin: PIN_POLICY }, send: false },
+	])("a pinned page $build names Send in its legend and label rows only there", async ({ b, send }) => {
+		const app = renderApp({ build: b })
 		await connectAztec(app.user)
 		await waitFor(() => labelRow(LABELS.revoked).getByText("Not enabled yet"))
 		const legend = screen.getByRole("region", { name: "Label states" }).textContent
-		expect(legend).toMatch(/Send works\./)
+		expect(/Send works\./.test(legend ?? "")).toBe(send)
 		expect(legend).not.toMatch(/Unshield/)
 		for (const row of screen.getAllByTestId("label-row")) expect(row.textContent).not.toMatch(/Send and Unshield (work|open|wait)/)
-		expect(labelRow(LABELS.revoked).getByRole("button", { name: "Check again" })).toBeTruthy()
+		// A fresh read of a label not yet in would open nothing where neither spend is offered.
+		expect(labelRow(LABELS.revoked).queryByRole("button", { name: "Check again" }) !== null).toBe(send)
 	})
 
 	// Fails if a page that offers no exit describes leaving, ragequit or a withdrawal as something it does, or if a page

@@ -28,7 +28,6 @@ const refusalOf = (f: () => unknown) => {
 }
 
 describe("the ASP record a private send checks first", () => {
-	// Hand-built until the route lands: the accepted case then reads an answer recorded from the bot's route handler.
 	test("takes the route's record at the tip and gives the label's path", () => {
 		const checked = checkedRecord(served(), TRUST, TIP, 2n)
 		expect(checked.path.index).toBe(1)
@@ -42,7 +41,8 @@ describe("the ASP record a private send checks first", () => {
 		["a record another key signed", () => served({ key: OTHER_KEY }), { code: "ASP_RECORD_UNTRUSTED" }],
 		["another bridge's record", () => served({ binding: { registry: `0x${"0b".repeat(32)}` } }), { code: "ASP_RECORD_UNTRUSTED" }],
 		["lists that are not the record's", () => served({ pool: [1n, 2n].map(aspLeaf) }), { code: "ASP_RECORD_UNTRUSTED" }],
-		["one past the page's margin", () => signedBeforeTip(901n), { code: "ASP_RECORD_STALE", ageMin: 15, limitMin: 15 }],
+		// Rounded apart: a second past the limit reads as a minute past it, never as the limit itself.
+		["one past the page's margin", () => signedBeforeTip(901n), { code: "ASP_RECORD_STALE", ageMin: 16, limitMin: 15 }],
 		["one past the window", () => signedBeforeTip(1500n), { code: "ASP_RECORD_STALE", ageMin: 25, limitMin: 15 }],
 		["one signed after the tip", () => served({ signedAt: TIP + 1n }), { code: "ASP_RECORD_UNFIT" }],
 		["one read too long before it was signed", () => served({ record: { rootTime: SIGNED_AT - 1801n } }), { code: "ASP_RECORD_UNFIT" }],
@@ -85,6 +85,8 @@ describe("the latest record's download", () => {
 			return new Response("{}")
 		}) as typeof fetch
 		expect([await read(ok), asked]).toEqual(["{}", "http://bot/v1/records/latest"])
+		await latestRecordText("http://bot/", { fetch: ok, timer: virtualTimer(), limits: LIMITS })
+		expect(asked, "a bot URL with a trailing slash names the same route").toBe("http://bot/v1/records/latest")
 		for (const res of [new Response(null, { status: 404 }), new Response("x", { status: 503 }), new Response("x".repeat(65))])
 			await expect(read(serving(() => res))).rejects.toMatchObject({ code: "ASP_RECORD_MISSING" })
 		await expect(read(ok, AbortSignal.abort())).rejects.toEqual(new AllowListError("LIST_CANCELLED"))

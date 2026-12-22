@@ -21,8 +21,8 @@ export class AspRecordRefused extends BridgeFailure {
 	}
 }
 
-/** The bot's route for the latest signed record and its lists. */
-export const latestRecordUrl = (botUrl: string): string => `${botUrl}/v1/records/latest`
+/** The bot's route for the latest signed record and its lists; a `botUrl` with a trailing slash names the same route. */
+export const latestRecordUrl = (botUrl: string): string => `${botUrl.replace(/\/+$/, "")}/v1/records/latest`
 
 /** Bounds on the record's download: `maxBytes` is the wallet's own bound, so a record the page takes the wallet reads. */
 export type RecordLimits = { maxBytes: number; idleMs: number; totalMs: number }
@@ -65,18 +65,17 @@ const BY_CHECK: Readonly<Record<string, AspRecordCode>> = {
 	S1_ASP_OBSERVATION: "ASP_RECORD_UNFIT",
 }
 
-const minutes = (sec: bigint): number => Number(sec / 60n)
-
 /**
  * `S1_ASP_STALE` and the page's margin both read the record's age at `atSec`: one signed after it does not fit the
- * chain; an older one is too old, said with its age and the oldest the wallet takes (the window less the margin).
+ * chain; an older one is too old, said with its age and the oldest the wallet takes (the window less the margin) only
+ * when the age is past that limit. The age rounds up and the limit down, so the age said is always the larger.
  */
 export function aged(signedAt: bigint, trust: AspRecordTrust, atSec: bigint): AspRecordRefused {
 	if (signedAt > atSec) return new AspRecordRefused("ASP_RECORD_UNFIT")
-	return new AspRecordRefused("ASP_RECORD_STALE", {
-		ageMin: minutes(atSec - signedAt),
-		limitMin: minutes(trust.windowSec - trust.marginSec),
-	})
+	const age = atSec - signedAt
+	const limit = trust.windowSec - trust.marginSec
+	if (age <= limit) return new AspRecordRefused("ASP_RECORD_STALE")
+	return new AspRecordRefused("ASP_RECORD_STALE", { ageMin: Number((age + 59n) / 60n), limitMin: Number(limit / 60n) })
 }
 
 /**

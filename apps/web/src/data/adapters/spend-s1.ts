@@ -19,7 +19,7 @@ import { type AztecDeps, boundTo } from "./aztec"
 import type { SealerEnclave } from "./claim-s1"
 
 /**
- * One attempt at a spend of the intent `key` names: `live` while neither the page (its `RagequitHooks.live`) nor the
+ * One attempt at a spend of the intent `key` names: `live` while neither the page (its `IntentHooks.live`) nor the
  * keeper (`clear`) has dropped the intent since the attempt began.
  */
 export interface SpendAttempt {

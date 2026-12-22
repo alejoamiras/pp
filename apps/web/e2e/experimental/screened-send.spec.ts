@@ -3,16 +3,23 @@
  * note with an S1, and the page sends part of it to the file's other account. The page reads the ASP's signed record from
  * the bot under its CSP and CORS, the wallet builds and seals the label's `transfer_private` under that record, the
  * stack's enclave signer signs it through the front, and the page sends the wallet's payload with the S1; the other
- * account's tab then reads the note, which its pinned wallet stores only under that S1. First, the bot's record with
+ * account's tab then reads the note, which its pinned wallet stores only under that S1. The mined transaction carries
+ * the enclave's screened S1, and the wallet refuses the same payload a second time. First, the bot's record with
  * one signature digit changed stops the send before the wallet is asked anything. No cheaper layer shows these: the
  * bot's real record read by the bundled page, the SDK's iframe transport carrying the screened intent and its answer,
  * the enclave's record checks against a real record, and the recipient's pinned wallet keeping the note. Payer: anvil's
  * dev accounts and the SponsoredFPC. Estimated 3 min, the stack's boot aside.
  */
+import { TxHash } from "@aztec-labs/aztec.js/tx"
 import { parseSignedAspLists } from "@pp/bridge-core/asp-record"
+import { bridgeNode } from "@pp/bridge-core/node-transport"
+import { httpSigner, signerAddress } from "@pp/bridge-core/policy-signer"
 import { anvilKey } from "@pp/bridge-core/sandbox"
+import { s1In } from "@pp/bridge-core/settle-request"
+import { receiptFor } from "@pp/bridge-core/tx-effect"
 import { aspLeaf } from "@pp/bridge-spec"
 import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
+import { s1Signer } from "@pp/tee-policy/s1"
 import type { Page } from "@playwright/test"
 import { formatAmount, plainAmount } from "../../src/ui/format"
 import { approvedNote, seededStack } from "../stack"
@@ -76,7 +83,8 @@ async function serveRecord(page: Page, s: Seeded, text: string): Promise<() => P
 
 // Fails if the page cannot read the bot's record under its CSP and CORS, asks the wallet anything for a send under a
 // record the ASP's key did not sign, cannot have the wallet build and seal a screened transfer through the SDK's transport,
-// sends anything the wallet's send-time check refuses, or if the recipient's pinned wallet does not keep the note.
+// sends anything the wallet's send-time check refuses, publishes an S1 other than the enclave's screened one for the
+// transfer, sends the consumed payload again, or if the recipient's pinned wallet does not keep the note.
 test("sends part of a bridged label to the other account under the ASP's signed record, after a record the ASP did not sign stopped it", async ({
 	page,
 	run,
@@ -87,6 +95,8 @@ test("sends part of a bridged label to the other account under the ASP's signed 
 	test.setTimeout(900_000)
 	const watch = await watchPage(page)
 	const s = await seededStack(run)
+	const front = s.manifest.bridge.signer?.url
+	if (!front) throw new Error("the experimental stack's manifest names no enclave signer")
 	const note = await approvedNote(s.pool)
 	const amount = note.value / 2n
 	const sent = amount / 2n
@@ -153,6 +163,21 @@ test("sends part of a bridged label to the other account under the ASP's signed 
 		consents: claimedOnly.consents + 1,
 		sent: claimedOnly.sent + 1,
 	})
+	// The mined send carries the enclave's S1 for this transfer: screened, with no exit, signed by the stack's enclave.
+	const hash = (await submitted(frame)).at(-1)?.hash ?? ""
+	const effect = (await receiptFor(bridgeNode(s.manifest.aztecNode), TxHash.fromString(hash)))?.txEffect
+	if (!effect) throw new Error("the node has no effect for the send's transaction")
+	const s1 = await s1In(effect, s.manifest.bridge.token)
+	expect([s1.kind, s1.exitMessageHashes]).toEqual(["screened", []])
+	expect(s1Signer(s1)?.address).toBe((await signerAddress(httpSigner(front, { origin: run.appOrigin }))).toLowerCase())
+	// The wallet sends a sealed spend once: the same payload and S1 again are refused before they reach the node.
+	const once = { sent: (await submitted(frame)).length, sendTx: await walletCalls(frame, "sendTx") }
+	expect(await inWallet(frame, "sendAgain")).toContain("SPEND_SEND_REFUSED")
+	expect({ sent: (await submitted(frame)).length, sendTx: await walletCalls(frame, "sendTx") }).toEqual({
+		...once,
+		sendTx: once.sendTx + 1,
+	})
+	step("consumed payload refused")
 	await dialog.getByRole("button", { name: "Close" }).click()
 	await expect(amountOf(row)).toHaveText(shown(amount - sent), { timeout: WAIT.read })
 

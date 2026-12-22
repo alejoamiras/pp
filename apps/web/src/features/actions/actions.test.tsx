@@ -13,6 +13,7 @@ import type { DataSource } from "../../data/source"
 import { target } from "../../target"
 import { connectAztec, FIXTURE_PAGE, labelRow, memoryStore, publicNoteRow, receiptsReading, renderApp, signIn } from "../../test-utils/app"
 import { TX_STATUS_ID } from "../balances/Pending"
+import { signerReason } from "../bridge/SignerStop"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 import { exitDone } from "./ExitDialogs"
 import { UNREAD, unshieldDone } from "./shared"
@@ -21,6 +22,7 @@ afterEach(cleanup)
 
 const OTHER = `0x${"2d".repeat(32)}` as AztecAddress
 const disabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled
+const reasonOf = (el: HTMLElement) => document.getElementById(el.getAttribute("aria-describedby") ?? "")?.textContent ?? null
 
 async function openDialog(app: ReturnType<typeof renderApp>, label: bigint, action: string | RegExp) {
 	await app.user.click(labelRow(label).getByRole("button", { name: action }))
@@ -163,6 +165,74 @@ describe("the action dialogs", () => {
 		ragequitSeed.forget()
 		release()
 		await waitFor(() => expect(live).toBeDefined())
+		expect(live?.()).toBe(false)
+	})
+
+	// Fails if the label's own Send stays open, or says nothing, while the page's verdict on the enclave signer stands: the
+	// panel's button closes, but a dialog opened before the verdict would still ask the wallet to seal and the signer to sign.
+	test("an open label Send closes with the signer's reason and its notice while the verdict stands, and reopens after", async () => {
+		const app = renderApp({ build: { pin: PIN_POLICY, claimS1: true, signer: true } })
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		const dialog = await openDialog(app, LABELS.active, "Send from this label")
+		await app.user.type(dialog.getByLabelText(/Amount/), "5")
+		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
+		const send = () => dialog.getByRole("button", { name: "Send" })
+		await waitFor(() => expect(disabled(send())).toBe(false))
+		app.control.failSigner("SIGNER_UNREACHABLE")
+		await act(async () => app.source.signer?.check())
+		await waitFor(() => expect(reasonOf(send())).toBe(signerReason({ kind: "unreachable", code: "SIGNER_UNREACHABLE" })))
+		dialog.getByTestId("signer-stop")
+		app.control.failSigner(null)
+		await act(async () => app.source.signer?.check())
+		await waitFor(() => expect(disabled(send())).toBe(false))
+		expect(dialog.queryByTestId("signer-stop")).toBeNull()
+	})
+
+	// Fails if closing a dialog whose sealed spend is still being prepared leaves the attempt live: the wallet would still
+	// be asked to seal it and the enclave to sign it, spending one of the enclave's few signatures for these notes on a
+	// spend the user walked away from.
+	test.each([
+		[
+			"the label's Send",
+			async (app: ReturnType<typeof renderApp>) => {
+				const dialog = await openDialog(app, LABELS.active, "Send from this label")
+				await app.user.type(dialog.getByLabelText(/Amount/), "5")
+				await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
+				await app.user.click(dialog.getByRole("button", { name: "Send" }))
+				return dialog
+			},
+		],
+		[
+			"the ragequit",
+			async (app: ReturnType<typeof renderApp>) => {
+				const dialog = await openDialog(app, LABELS.active, /Leave to Ethereum/)
+				await app.user.click(await dialog.findByLabelText(/^40 USDC/))
+				await app.user.clear(dialog.getByLabelText("Payee on Ethereum"))
+				await app.user.type(dialog.getByLabelText("Payee on Ethereum"), ACCOUNTS.sender)
+				await app.user.click(dialog.getByRole("button", { name: "Review" }))
+				await app.user.click(dialog.getByRole("button", { name: /Leave to Ethereum/ }))
+				return dialog
+			},
+		],
+	])("closing %s while it is prepared ends the attempt its seal and signing check", async (_, start) => {
+		let live: (() => boolean) | undefined
+		const parked = (on: { live: () => boolean }) => {
+			live = on.live
+			return new Promise<never>(() => {})
+		}
+		const app = renderApp({
+			build: { pin: PIN_POLICY, claimS1: true },
+			patch: (s) => ({
+				...s,
+				aztec: { ...s.aztec, transferPrivate: (_f, _a, on) => parked(on), ragequit: (_f, _a, on) => parked(on) },
+			}),
+		})
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		const dialog = await start(app)
+		await waitFor(() => expect(live?.()).toBe(true))
+		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
 		expect(live?.()).toBe(false)
 	})
 

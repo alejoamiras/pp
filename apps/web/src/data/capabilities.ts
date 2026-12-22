@@ -152,15 +152,23 @@ export const inStage = (action: AztecAction, stage: Stage): boolean => STAGE_ORD
 
 const EXITS: ReadonlySet<AztecAction> = new Set(["ragequit", "exitPublic", "exitPrivate", "exitPrivatePair"])
 
-/** Why the build refuses `action` outright, whatever the wallet grants; `undefined` when it does not. */
-export const buildRefusal = (action: AztecAction, t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): BuildRefusal | undefined =>
-	t.pin?.refused[action] ?? (t.noExitCosigner && EXITS.has(action) ? "EXITS_UNAVAILABLE" : undefined)
+/**
+ * Why the build refuses `action` outright, whatever the wallet grants; `undefined` when it does not. A pin lets a
+ * private send out only where the wallet seals it, which needs claims that publish an S1.
+ */
+export const buildRefusal = (
+	action: AztecAction,
+	t: Pick<CapabilityTargets, "pin" | "noExitCosigner" | "claimS1">,
+): BuildRefusal | undefined =>
+	t.pin?.refused[action] ??
+	(action === "transferPrivate" && t.pin && t.claimS1 !== true ? "UNSIGNED_OUTPUTS" : undefined) ??
+	(t.noExitCosigner && EXITS.has(action) ? "EXITS_UNAVAILABLE" : undefined)
 
 /**
  * Which spends a label's allow-list state opens the build offers: a pin refuses Unshield, and Send unless the wallet
  * seals it under the ASP's signed record.
  */
-export const labelSpendsOf = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): LabelSpends => ({
+export const labelSpendsOf = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner" | "claimS1">): LabelSpends => ({
 	send: buildRefusal("transferPrivate", t) === undefined,
 	unshield: buildRefusal("unshield", t) === undefined,
 })

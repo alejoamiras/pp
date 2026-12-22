@@ -4,6 +4,7 @@ import type { AztecAddress } from "../../data/stack-types"
 import { changesOf } from "../../data/pending"
 import type { LabelBalance } from "../../data/ports"
 import { ActionButton, Callout, Field, LabelChip } from "../../ui"
+import { SignerStop } from "../bridge/SignerStop"
 import {
 	ActionShell,
 	AmountField,
@@ -61,6 +62,7 @@ export function LabelSendDialog({ account, balance, onClose }: Props) {
 			done="The transfer is on Aztec. The recipient sees it under the same label."
 		>
 			<LabelChip label={balance.label} />
+			<SignerStop />
 			<Field label="Recipient on Aztec" value={to} onValue={setTo} error={toError} />
 			<OwnAccounts from={account} chosen={recipient} onPick={setTo} />
 			<AmountField field={amount} />

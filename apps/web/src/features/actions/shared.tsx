@@ -27,6 +27,7 @@ import { type Change, STAGE_COPY, type Stage } from "../../data/pending"
 import { type TxAction, type TxOutcome, UNCONFIRMED } from "../../data/tx"
 import type { SendHooks } from "../../app/useTx"
 import { AccountTag, ActionButton, Callout, type Fact, Facts, Field, LabelChip, Modal, plainAmount, shortHex } from "../../ui"
+import { THROUGH_SIGNER } from "../balances/reasons"
 import { signerReason } from "../bridge/SignerStop"
 import { useDialogLife } from "./useDialogLife"
 
@@ -63,13 +64,16 @@ export interface Landed {
 const handedOff = (s: ActionState) => s.kind === "sending" && s.stage !== "preparing"
 
 /**
- * `on` for one attempt of `run`: its handoff refuses once `current()` is false, so nothing reaches the wallet
- * after a stop, and with the page's reason once `hooks` refuses the send. `held` runs the moment the wallet has
- * it, before any render can show that.
+ * `on` for one attempt of `run`: once `current()` is false its handoff refuses, and so does an intent's `live`, which a
+ * sealed spend checks before the wallet's seal and the enclave's signing; so a stop or a close asks nothing more of the
+ * wallet or the signer. The handoff also refuses with the page's reason once `hooks` refuses the send. `held` runs the
+ * moment the wallet has it, before any render can show that.
  */
 export function guarded<H extends AztecSendHooks>(on: H, current: () => boolean, hooks: SendHooks, held?: () => void): H {
+	const intent = "live" in on && typeof on.live === "function" ? (on.live as () => boolean) : undefined
 	return {
 		...on,
+		...(intent ? { live: () => current() && intent() } : {}),
 		handoff() {
 			if (!current()) throw new BridgeFailure("CONTEXT_CHANGED")
 			const refused = hooks.refused()
@@ -149,16 +153,16 @@ export function useAction(from: AztecAddress) {
 }
 
 /**
- * Why a dialog's send from `account` is closed now, as the panel's own buttons say it: for the ragequit, the page's
- * verdict on the enclave signer; its grant, a send in flight, one from `account` that may still land, or the finality
- * wait. `undefined` when it is open.
+ * Why a dialog's send from `account` is closed now, as the panel's own buttons say it: for an action the enclave signer
+ * co-signs, the page's verdict on it; its grant, a send in flight, one from `account` that may still land, or the
+ * finality wait. `undefined` when it is open.
  */
 export function useSendClosed(account: AztecAddress) {
 	const { refusal, tx, source } = useApp()
 	const page = pageOffers(source.deployment)
 	const signer = signerReason(useSignerVerdict().verdict)
 	return (action: AztecAction & TxAction): string | undefined => {
-		if (action === "ragequit" && signer !== undefined) return signer
+		if (THROUGH_SIGNER.has(action) && signer !== undefined) return signer
 		const code = refusal(action) ?? tx.blocked(action, account)
 		return code === null ? undefined : pageMessageOf(code, page)
 	}

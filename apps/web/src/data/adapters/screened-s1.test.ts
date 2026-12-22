@@ -104,8 +104,8 @@ type RigOptions = {
 	grant?: Grant
 	/** The bot's answer to the record's read. */
 	record?: () => Response
-	/** The tip's time at each read of it, the last one from then on. */
-	tips?: readonly bigint[]
+	/** The tip's time at each read of it, the last one from then on; `null` is a failed read. */
+	tips?: readonly (bigint | null)[]
 	/** The posted list's answer for the label. */
 	posted?: () => Promise<LabelState>
 	seal?: (intent: string) => Promise<unknown>
@@ -150,7 +150,11 @@ function rig(o: RigOptions = {}) {
 	const held = (): HeldWallet => ({ epoch: 3, wallet: wallet as unknown as Wallet, grant: o.grant ?? grantOf(TARGETS), kind: "web" })
 	const node = { getContract: async (a: unknown) => ({ address: a }), getPublicStorageAt: log("sponsor", async () => new Fr(10n ** 18n)) }
 	const tips = [...(o.tips ?? [TIP])]
-	const tip = async (): Promise<AllowListView> => ({ record: {} as never, nowSec: (tips.length > 1 ? tips.shift() : tips[0]) as bigint })
+	const tip = async (): Promise<AllowListView> => {
+		const nowSec = tips.length > 1 ? tips.shift() : tips[0]
+		if (nowSec === null || nowSec === undefined) throw new Error("the node did not answer")
+		return { record: {} as never, nowSec }
+	}
 	const seams: ScreenedSeams = {
 		fetch: log("record", (async () => (o.record ?? (() => new Response(served())))()) as typeof fetch),
 		sign: log("sign", o.sign ?? ((t) => answered(t, { ok: true as const, result: {} as never }))),
@@ -220,10 +224,11 @@ const STEPS = [
 	"signer",
 	"link",
 	"epoch",
-	"register",
-	"sponsor",
 	"record",
 	"tip",
+	"epoch",
+	"register",
+	"sponsor",
 	"notes",
 	"epoch",
 	"seal",
@@ -243,16 +248,16 @@ describe("the page's private send through the wallet's seal", () => {
 		["a recipient off the curve", "RECIPIENT_INVALID", { to: word(3n) }, STEPS.slice(0, 1)],
 		["an enclave the pin does not trust", "SIGNER_UNTRUSTED", { pin: { ok: false, refusal: "PCR0_REFUSED" } }, STEPS.slice(0, 2)],
 		["a grant without the S1's emit_validity", "NOT_GRANTED", { grant: grantOf({ ...TARGETS, claimS1: false }) }, STEPS.slice(0, 4)],
-		["no record from the bot", "ASP_RECORD_MISSING", { record: () => new Response(null, { status: 404 }) }, STEPS.slice(0, 7)],
+		["no record from the bot", "ASP_RECORD_MISSING", { record: () => new Response(null, { status: 404 }) }, STEPS.slice(0, 5)],
 		[
 			"a record another key signed",
 			"ASP_RECORD_UNTRUSTED",
 			{ record: () => new Response(served({ key: OTHER_KEY })) },
-			STEPS.slice(0, 8),
+			STEPS.slice(0, 6),
 		],
-		["a record past the page's margin", "ASP_RECORD_STALE", { record: () => new Response(signedBeforeTip(901n)) }, STEPS.slice(0, 8)],
-		["notes that cannot pay it in one transaction", "OVER_NOTE_CAP", { notes: [10n] }, STEPS.slice(0, 9)],
-		["an anchor the page's node holds another block at", "RPC_INCONSISTENT", { anchorHash: A32("0f") as Hex }, STEPS.slice(0, 12)],
+		["a record past the page's margin", "ASP_RECORD_STALE", { record: () => new Response(signedBeforeTip(901n)) }, STEPS.slice(0, 6)],
+		["notes that cannot pay it in one transaction", "OVER_NOTE_CAP", { notes: [10n] }, STEPS.slice(0, 10)],
+		["an anchor the page's node holds another block at", "RPC_INCONSISTENT", { anchorHash: A32("0f") as Hex }, STEPS.slice(0, 13)],
 	] as [string, string, RigOptions & { to?: string }, readonly string[]][])("%s: %s", async (_, code, o, steps) => {
 		const r = rig(o)
 		expect(await outcome(r.run({ ...SEND, to: (o.to ?? TO) as AztecAddress }))).toBe(code)
@@ -298,7 +303,7 @@ describe("the page's private send through the wallet's seal", () => {
 	] as [string, () => Promise<LabelState>, string][])("a label the record leaves out, %s: %s", async (_, posted, code) => {
 		const r = rig({ posted })
 		expect(await outcome(r.run({ ...SEND, label: 9n }))).toBe(code)
-		expect(r.events).toEqual([...STEPS.slice(0, 8), "posted"])
+		expect(r.events).toEqual([...STEPS.slice(0, 6), "posted"])
 	})
 
 	// Fails if a refusal of the record by the wallet or by the enclave loses what the page's sentence says: the record's
@@ -311,9 +316,34 @@ describe("the page's private send through the wallet's seal", () => {
 			{ code: "ASP_RECORD_STALE", ageMin: 17, limitMin: 15 },
 		],
 		[
+			"the wallet's too old, where the page's tip does not find it so",
+			{ seal: async () => ({ ok: false, refusal: "ASP_RECORD_STALE" }) },
+			{ code: "ASP_RECORD_STALE" },
+		],
+		[
+			"the wallet's too old, with the page's tip behind the record's signing",
+			{ tips: [TIP, SIGNED_AT - 10n], seal: async () => ({ ok: false, refusal: "ASP_RECORD_STALE" }) },
+			"ASP_RECORD_STALE",
+		],
+		[
 			"the wallet's label left out",
 			{ posted: async () => "ACTIVE", seal: async () => ({ ok: false, refusal: "ASP_LABEL_UNLISTED" }) },
 			{ code: "ASP_LABEL_BEHIND", label: "0x0000…0002" },
+		],
+		[
+			"the wallet's label left out, with no posted list to read",
+			{ tips: [TIP, null], seal: async () => ({ ok: false, refusal: "ASP_LABEL_UNLISTED" }) },
+			{ code: "ASP_LABEL_UNCHECKED", label: "0x0000…0002" },
+		],
+		[
+			"the enclave's label not a member, on the posted list",
+			{ posted: async () => "ACTIVE", sign: refusing("S1_ASP_NOT_MEMBER") },
+			{ code: "ASP_LABEL_BEHIND", label: "0x0000…0002" },
+		],
+		[
+			"the enclave's labels refused, not on the posted list",
+			{ sign: refusing("S1_ASP_LABELS") },
+			{ code: "ASP_LABEL_UNLISTED", label: "0x0000…0002" },
 		],
 		[
 			"the enclave's too old, its age read at the anchor",
@@ -330,8 +360,8 @@ describe("the page's private send through the wallet's seal", () => {
 	// Fails if a drop of the intent while the record downloads lets the attempt ask the wallet to seal, or one after the
 	// signing request lets it be handed to the wallet: the page would send an intent it dropped.
 	test.each([
-		["while the record downloads", "record", STEPS.slice(0, 9)],
-		["after the signing request", "check", STEPS.slice(0, 15)],
+		["while the record downloads", "record", STEPS.slice(0, 6)],
+		["after the signing request", "check", STEPS.slice(0, 16)],
 	])("an attempt a drop overtook %s sends nothing", async (_, at, steps) => {
 		let forget = () => {}
 		const dropAt = (step: string) => {
@@ -351,6 +381,38 @@ describe("the page's private send through the wallet's seal", () => {
 		expect(await outcome(r.run())).toBe("CONTEXT_CHANGED")
 		expect(r.events).toEqual(steps)
 		expect(r.wallet.sealSpendRequest).toHaveBeenCalledTimes(at === "record" ? 0 : 1)
+	})
+
+	// Fails if an attempt the page ended (a Stop, a closed dialog) still asks the wallet to seal it or the enclave to sign
+	// it: either would spend the user's consent, or one of the enclave's few signatures for these notes, on a dropped send.
+	test.each([
+		["before the seal", "record", 0, STEPS.slice(0, 6)],
+		["during the seal, before the signing", "seal", 1, STEPS.slice(0, 12)],
+	])("an attempt the page ends %s asks nothing more", async (_, at, seals, steps) => {
+		let live = true
+		const r = rig({
+			live: () => live,
+			record: () => {
+				if (at === "record") live = false
+				return new Response(served())
+			},
+			seal: async (intent) => {
+				if (at === "seal") live = false
+				return honest(intent)
+			},
+		})
+		expect(await outcome(r.run())).toBe("CONTEXT_CHANGED")
+		expect(r.events).toEqual(steps)
+		expect(r.wallet.sealSpendRequest).toHaveBeenCalledTimes(seals)
+	})
+
+	// Fails if a stale anchor keeps the seed: the repeat would get the wallet's kept answer on the same stale anchor.
+	test("drops the seed on a stale anchor, so the repeat draws a new one", async () => {
+		const r = rig({ anchorHash: A32("0f") as Hex })
+		expect(await outcome(r.run())).toBe("RPC_INCONSISTENT")
+		await outcome(r.run())
+		const [first, repeat] = r.intents().map((i) => i.outputSeed)
+		expect(repeat).not.toBe(first)
 	})
 
 	// Fails if the send's own deadline does not reach the page's hold: an unmined send would keep its account closed,

@@ -103,17 +103,23 @@ const tipNow = (allowList: ScreenedDeps["allowList"]): Promise<AllowListView> =>
 	})
 
 /**
- * A record that leaves `label` out, said with what the posted list answers for it under `view` (no answer is `null`),
- * and the label as its chip shows it, since a send of several transactions names one label in each.
+ * A record that leaves `label` out, said with what the posted list answers for it under `view` (none without a view or
+ * an answer), and the label as its chip shows it, since a send of several transactions names one label in each.
  */
-const unlisted = async (allowList: ScreenedDeps["allowList"], view: AllowListView, label: bigint) =>
+const unlisted = async (allowList: ScreenedDeps["allowList"], view: AllowListView | null, label: bigint) =>
 	unlistedBy(
-		await allowList.check(view, label).then(
-			(c) => c.state,
-			() => null,
-		),
+		view === null
+			? null
+			: await allowList.check(view, label).then(
+					(c) => c.state,
+					() => null,
+				),
 		shortHex(labelHex(label)),
 	)
+
+/** As `unlisted`, under the posted list as it reads now. */
+const unlistedNow = async (allowList: ScreenedDeps["allowList"], label: bigint) =>
+	unlisted(allowList, await allowList.current().catch(() => null), label)
 
 /**
  * The bot's latest record, as served, once the page's own checks take it for `label` at the tip.
@@ -130,23 +136,37 @@ async function recordFor(d: ScreenedDeps, trust: AspRecordTrust, label: bigint, 
 }
 
 /**
- * The wallet's refusal of the record in the page's words: too old, said with its age at the tip now, and a label left
- * out, said with the posted list's answer; any other failure as it is.
+ * The wallet's refusal of the record in the page's words: a label left out, said with the posted list's answer; too
+ * old, said with its age at the page's tip now where that tip also finds it too old, since the page's tip can trail the
+ * wallet's, and as the wallet said it otherwise; any other failure as it is.
  */
 async function walletRefusal(err: unknown, d: ScreenedDeps, record: CheckedRecord, trust: AspRecordTrust, label: bigint) {
 	const code = codeOf(err)
-	if (code !== "ASP_RECORD_STALE" && code !== "ASP_LABEL_UNLISTED") return err
+	if (code === "ASP_LABEL_UNLISTED") return unlistedNow(d.allowList, label)
+	if (code !== "ASP_RECORD_STALE") return err
 	const view = await d.allowList.current().catch(() => null)
-	if (view === null) return err
-	return code === "ASP_LABEL_UNLISTED" ? unlisted(d.allowList, view, label) : aged(record.liveness.signedAt, trust, view.nowSec)
+	const { signedAt } = record.liveness
+	return view === null || view.nowSec < signedAt ? err : aged(signedAt, trust, view.nowSec)
 }
 
+/** The enclave's refusals of a request whose label its record leaves out. */
+const LABEL_LEFT_OUT: ReadonlySet<string> = new Set(["S1_ASP_NOT_MEMBER", "S1_ASP_LABELS"])
+
 /**
- * The enclave's refusal of the record in the page's words, its age read at the anchor it checked the record at; its
- * other refusals as `asSealFailure` names them.
+ * The enclave's refusal of the record in the page's words: a label left out, said with the posted list's answer, and
+ * the others with the record's age read at the anchor it checked the record at; its other refusals as `asSealFailure`
+ * names them.
  */
-function enclaveRefusal(err: unknown, record: CheckedRecord, trust: AspRecordTrust, anchorSec: bigint): unknown {
+async function enclaveRefusal(
+	err: unknown,
+	d: ScreenedDeps,
+	record: CheckedRecord,
+	trust: AspRecordTrust,
+	anchorSec: bigint,
+	label: bigint,
+) {
 	if (!(err instanceof PolicySignerRefused) || !err.code.startsWith("S1_ASP_")) return err
+	if (LABEL_LEFT_OUT.has(err.code)) return unlistedNow(d.allowList, label)
 	return checkRefusal(err.code, record.liveness.signedAt, trust, anchorSec) ?? err
 }
 
@@ -176,9 +196,9 @@ const expectation = (link: ValidityLink, tee: Address, anchorHash: Hex): SpendS1
 })
 
 /**
- * Steps before the record is read: the connection; a recipient the token takes; the page's signer check, whose refusal
- * no failed link read can stand in for; the link; then the connection again, its grant, the registrations and the fee
- * payer's balance.
+ * Steps before the record is read, none of which asks the wallet anything: the connection; a recipient the token takes;
+ * the page's signer check, whose refusal no failed link read can stand in for; the link; then the connection again and
+ * its grant.
  */
 async function admitted(d: ScreenedDeps, e: SealerEnclave, from: AztecAddress, a: Transfer, epoch: number) {
 	boundTo(d.aztec, epoch)
@@ -189,9 +209,13 @@ async function admitted(d: ScreenedDeps, e: SealerEnclave, from: AztecAddress, a
 	const held = boundTo(d.aztec, epoch)
 	if (!held.grant.accounts.includes(from)) throw new BridgeFailure("RECIPIENT_NOT_IN_WALLET")
 	if (!requiredScopes("transferPrivate", d.targets).every((k) => held.grant.scopes.has(k))) throw new BridgeFailure("NOT_GRANTED")
-	await registerScoped(d.aztec, held, registeredBy("transferPrivate"))
-	if (await feePayerEmpty(d.aztec.node, SdkAddress.fromStringUnsafe(d.targets.sponsoredFpc))) throw new BridgeFailure("SPONSOR_EMPTY")
 	return { tee, link, trust: aspTrustOf(link) }
+}
+
+/** The first steps that ask the wallet, once the page took the record: the connection, its registrations and the fee payer's balance. */
+async function registered(d: ScreenedDeps, epoch: number) {
+	await registerScoped(d.aztec, boundTo(d.aztec, epoch), registeredBy("transferPrivate"))
+	if (await feePayerEmpty(d.aztec.node, SdkAddress.fromStringUnsafe(d.targets.sponsoredFpc))) throw new BridgeFailure("SPONSOR_EMPTY")
 }
 
 /**
@@ -215,6 +239,9 @@ export function screenedS1(d: ScreenedDeps & { sealer: Pick<EnclaveSealer, "encl
 	async function prepared(from: AztecAddress, a: Transfer, epoch: number, attempt: SpendAttempt): Promise<ExecutionPayload> {
 		const { tee, link, trust } = await admitted(d, enclave, from, a, epoch)
 		const { text, checked } = await recordFor(d, trust, a.label, fetchFn)
+		// The record's read can be long: an intent dropped meanwhile asks the wallet nothing, its registrations included.
+		attempt.check()
+		await registered(d, epoch)
 		// Read after the record's wait, so notes spent meanwhile (from another tab) refuse here, not in the wallet.
 		assertSpendable(await d.notes(from, a.label), a.amount)
 		// No await between this and the wallet's seal, so an attempt `forget` ended meanwhile asks the wallet nothing.
@@ -229,7 +256,7 @@ export function screenedS1(d: ScreenedDeps & { sealer: Pick<EnclaveSealer, "encl
 		})
 		const anchorSec = header.globalVariables.timestamp
 		const s1 = await signedS1(enclave, sealed, link, expectation(link, tee, sealed.anchor.hash), d.reads, attempt, o).catch(
-			(err: unknown) => Promise.reject(enclaveRefusal(err, checked, trust, anchorSec)),
+			async (err: unknown) => Promise.reject(await enclaveRefusal(err, d, checked, trust, anchorSec, a.label)),
 		)
 		boundTo(d.aztec, epoch)
 		return (o.withS1 ?? withS1)(built, token, s1, header)

@@ -145,18 +145,20 @@ describe("a page with no way back out of Aztec", () => {
 	// page whose ragequit moves them back says they stay on Aztec, or if a page whose ragequit only a wallet that builds
 	// spend requests can make leaves that wallet, and the account it needs, unsaid; or says it where the ragequit needs neither.
 	test.each([
-		{ build: "exits", b: undefined, warns: [] as string[], back: true },
+		{ build: "exits", b: undefined, warns: [] as string[], back: true, send: true },
 		{
 			build: "no exit co-signer",
 			b: { noExitCosigner: true as const },
 			warns: ["can't move funds from Aztec back to Ethereum"],
 			back: false,
+			send: true,
 		},
 		{
 			build: "a pin",
 			b: { pin: PIN_POLICY },
-			warns: ["can't unshield bridged funds", "go back to Ethereum only by ragequit"],
+			warns: ["can't send bridged funds or unshield them", "go back to Ethereum only by ragequit"],
 			back: true,
+			send: false,
 		},
 		{
 			build: "a pin, with claims that publish an S1",
@@ -168,16 +170,17 @@ describe("a page with no way back out of Aztec", () => {
 				"the account added to it for the bridge",
 			],
 			back: true,
+			send: true,
 		},
-	])("on a page with $build, the form says before Bridge to Aztec what it can't do with the funds", async ({ b, warns, back }) => {
+	])("on a page with $build, the form says before Bridge to Aztec what it can't do with the funds", async ({ b, warns, back, send }) => {
 		await openBridge(memoryStore(), undefined, undefined, b)
 		const warning = within(screen.getByTestId("bridge-form")).queryByTestId("no-way-back")
 		expect(warning === null).toBe(warns.length === 0)
 		for (const words of warns) expect(warning?.textContent).toContain(words)
 		expect(/can't move funds from Aztec back|stay in your Aztec wallet/.test(warning?.textContent ?? "")).toBe(!back)
 		expect(/spend requests/.test(warning?.textContent ?? "")).toBe(warns.includes("a wallet that builds spend requests"))
-		// A pin leaves Send open: its private send publishes an S1 through the wallet's seal.
-		expect(warning?.textContent ?? "").not.toMatch(/\bsend\b/)
+		// A pin leaves Send open only where its private send publishes an S1, through the wallet's seal.
+		expect(/\bsend\b/.test(warning?.textContent ?? "")).toBe(!send)
 	})
 })
 

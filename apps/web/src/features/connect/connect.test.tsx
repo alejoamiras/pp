@@ -356,9 +356,9 @@ describe("the shell", () => {
 			refused: ["Leave to Ethereum (ragequit)", "Withdraw to Ethereum"],
 		},
 		{
-			build: "a pin",
+			build: "a pin, with claims that publish no S1",
 			b: { pin: PIN_POLICY },
-			refused: ["Send from several labels", "Unshield", "Withdraw to Ethereum", "Request a payment"],
+			refused: ["Send privately", "Send from several labels", "Unshield", "Withdraw to Ethereum", "Request a payment"],
 		},
 	])("Details on a page with $build lists the build's refusals apart from what the wallet allows", async ({ b, refused }) => {
 		const app = renderApp({ build: b })
