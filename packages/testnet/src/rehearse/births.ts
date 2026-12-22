@@ -48,17 +48,21 @@ function shortfall(birthSize: bigint, c: BirthCounts, block: number) {
 }
 
 /** The reads `birthsRehearsal` makes, each of both histories from block 1 through its block. */
-export type BirthReads = Record<"firstShield" | "beforeSecond" | "payment" | "tip" | "otherContract" | "wrongHash", BirthCounts>
+export type BirthReads = Record<
+	"firstShield" | "beforeSecond" | "beforePayment" | "payment" | "tip" | "otherContract" | "wrongHash",
+	BirthCounts
+>
 
 /**
  * Throws unless each read counts exactly the births through its block: the bounds inclusive at the first
- * shield's and the payment's own blocks, exclusive before the second shield, none for another contract, and
- * neither history from a read anchored at a hash the node never had. Three declared births must be covered and a
- * fourth named short, whose message it returns.
+ * shield's and the payment's own blocks and exclusive before the second shield and the payment, none for another
+ * contract, and neither history from a read anchored at a hash the node never had. Three declared births must
+ * be covered and a fourth named short, whose message it returns.
  */
 export function birthChecks(r: BirthReads, tipBlock: number): string {
 	expectCounts("at the first shield's block", r.firstShield, 1n, 0n)
 	expectCounts("before the second shield", r.beforeSecond, 1n, 0n)
+	expectCounts("before the payment", r.beforePayment, 2n, 0n)
 	expectCounts("at the payment's block", r.payment, 2n, 1n)
 	expectCounts("at the tip", r.tip, 2n, 1n)
 	expectCounts("on another contract", r.otherContract, 0n, 0n)
@@ -130,6 +134,7 @@ async function births(base: Awaited<ReturnType<typeof connectL2>>): Promise<stri
 	const reads: BirthReads = {
 		firstShield: await at(first),
 		beforeSecond: await at(second - 1),
+		beforePayment: await at(paid - 1),
 		payment: await at(paid),
 		tip: await at(tip),
 		otherContract: await at(tip, registry.address.toString()),
