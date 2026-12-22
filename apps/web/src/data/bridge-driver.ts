@@ -1205,6 +1205,7 @@ async function afterRun(st: State, err: unknown, attempts: readonly Attempt[], r
 async function earlierPicks(st: State, attempts: readonly Attempt[], signal: AbortSignal): Promise<PickPatch[] | null> {
 	const session = st.deps.session
 	const records = await session.records()
+	if (signal.aborted) return null
 	const prior = new Set(records.filter(isPrior).map((r) => r.nullifier))
 	if (prior.size === 0) return null
 	const nullifiers = await Promise.all(attempts.map((a) => session.nullifierOf(a.note)))

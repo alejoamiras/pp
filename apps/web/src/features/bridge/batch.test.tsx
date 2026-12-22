@@ -1320,7 +1320,7 @@ const batchSteps = () =>
 		.getAllByRole("listitem")
 		.map((li) => li.dataset.status)
 
-type LateKind = "open" | "pending" | "unread" | "bridge" | "spent" | "every-unread" | "fails"
+type LateKind = "open" | "pending" | "mined" | "unread" | "bridge" | "spent" | "every-unread" | "fails"
 
 /**
  * A journal record of `kind` for note A (for A and B with `every-unread`) that the page first reads at the batch run, as
@@ -1367,7 +1367,7 @@ function lateRecord(kind: LateKind) {
 			return [...(await session.records()), ...late]
 		},
 		notes: async () => (await session.notes()).map((n) => (armed.spent && n.commitment === A ? { ...n, status: "spent" as const } : n)),
-		l1TxState: async (h) => (armed.on && kind === "pending" ? "pending" : session.l1TxState(h)),
+		l1TxState: async (h) => (armed.on && (kind === "pending" || kind === "mined") ? kind : session.l1TxState(h)),
 	}))
 	return { armed, hash, patch, store }
 }
@@ -1401,6 +1401,17 @@ describe("a bridge of several notes that did not all go through", () => {
 		[
 			"a transaction pending at the RPC",
 			"pending",
+			"160",
+			"Nothing was sent",
+			IN_FLIGHT_STATE,
+			["todo", "todo", "todo"],
+			"IN_FLIGHT",
+			true,
+		],
+		// Our own hash mined while its event is not read yet waits as one pending does, and its words say both.
+		[
+			"our own transaction mined, its event not read yet",
+			"mined",
 			"160",
 			"Nothing was sent",
 			IN_FLIGHT_STATE,
@@ -1461,6 +1472,7 @@ describe("a bridge of several notes that did not all go through", () => {
 			await waitFor(() => alert.getByText(title))
 			expect([pickRow(A).getByText(badge).textContent, batchSteps()]).toEqual([badge, steps])
 			if (code !== null) alert.getByText(messageOf(code))
+			if (code === "IN_FLIGHT") alert.getByText(/waiting to be mined, or was just mined and the page has not read its result yet/)
 			if (hashed) expect(alert.getAllByText(late.hash).length).toBeGreaterThan(0)
 			screen.getByText("From 2 pool notes.")
 			expect([seen.proved, app.control.state().sent.l1]).toEqual([[], 0])
