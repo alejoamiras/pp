@@ -25,7 +25,7 @@ export const REGISTER_MESSAGES: Partial<Record<UiCode, string>> = {
 	UNCERTAIN: `This page could not confirm whether your wallet sent the registration. ${CHECK_FIRST}`,
 	TX_UNCONFIRMED: `Your wallet sent the registration, but the page could not read whether it landed. ${CHECK_FIRST}`,
 	REVERTED: "The registration reverted on Ethereum and set nothing. Check again: another tab may have registered this account first.",
-	MINED_UNREAD: "The registration mined, but the keystore does not show it yet. Wait a moment, then check again.",
+	MINED_UNREAD: "The registration mined, but the page's next read of the keystore did not show it. Wait a moment, then check again.",
 	// These name the call they refused, not the run, which may have sent an earlier one.
 	WALLET_REJECTED: "Your wallet declined this registration call, so it was not sent.",
 	CONTEXT_CHANGED: "Your wallet changed before this registration call, so it was not sent.",
@@ -483,19 +483,16 @@ function Unread({
 	const say = usePageMessage()
 	const last = useLastRun(session)
 	const stop = last && !last.ok && namesSend(last) ? last : undefined
+	// The later run's refusal gives way to a later read as on the step: a balance read from its block on, or this read.
+	const refusedAt = stop?.later?.code === "REGISTER_NO_ETH" ? stop.later.at : undefined
+	const eth = useEthBalance(session, refusedAt)
+	const answered = { eth: refusedAt !== undefined && eth !== undefined, step: refused }
+	const later = stop?.later && stop.later.code !== code && !answeredBy(stop.later, answered) ? stop.later : undefined
 	const title = refused ? "This account cannot register from this page" : "We could not read your pool registration"
 	return (
 		<Callout tone="bad" title={title} role="alert">
 			<p>{READ_SENTENCES[code] ?? say(code)}</p>
-			{stop ? (
-				<RegisterFailed
-					failed={stop}
-					quiet={stop.code === code}
-					checks={false}
-					later={stop.later?.code === code ? undefined : stop.later}
-					onCheck={onCheck}
-				/>
-			) : null}
+			{stop ? <RegisterFailed failed={stop} quiet={stop.code === code} checks={false} later={later} onCheck={onCheck} /> : null}
 			{again ? (
 				<p className="text-xs">
 					{stop?.code === again || stop?.later?.code === again

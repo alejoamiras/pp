@@ -1694,7 +1694,7 @@ describe("the bridge driver", () => {
 	// Fails if a verified bridge's read-only stop, on a record read submitted with no hash, says the bridge was sent:
 	// nothing shows its transaction went out, so it stops as UNCERTAIN, as `follow`'s does, offering only Check again.
 	test.each(["note", "shown"] as const)("a stop on a verified bridge read submitted with no hash may be out (%s)", async (way) => {
-		const unhashed: BridgeRecordView = { ...shown, step: "submitted" }
+		const unhashed: BridgeRecordView = { ...shown, step: "submitted", receipt: undefined }
 		const h = harness()
 		h.session.waitClaimable = async () => {
 			throw new BridgeFailure("RPC_FAILED")

@@ -1079,7 +1079,7 @@ function foundPick(st: State, found: Found, note: bigint): PickPatch {
  * shows the note unspent: no record at all, or a last record that reverted, and `code` says why.
  */
 function afterThrow(st: State, found: Found, note: bigint, code: UiCode): PickPatch {
-	// A code about one note's earlier attempt names no other note, so an open pick keeps its own.
+	// A code about one note's earlier attempt names no other note, so an open pick gets none.
 	const why = ABOUT_EARLIER.has(code) ? {} : { code }
 	if (found.kind === "uncertain" && !("record" in found)) return { note, state: "open", ...why }
 	const patch = foundPick(st, found, note)
