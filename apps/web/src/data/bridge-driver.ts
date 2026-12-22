@@ -925,22 +925,6 @@ async function readSelection(st: State): Promise<Omit<SelectionInput, "busy">> {
 	return { notes, asset: limits.asset, maxBatch: limits.maxBatch }
 }
 
-/**
- * Whether a batch is about to take a note whose record a one-note Submit answers from first (`priorAttempt`: open,
- * gone through unread, or listed), which no reading holds yet. Those notes go into `unsettled`, which a batch never
- * picks, as that reading would hold them. Only `notes`' nullifiers are read: the pool client derives none for a note
- * it no longer holds, so an unrelated one cannot stop the batch.
- */
-async function holdJournaled(st: State, notes: readonly bigint[]): Promise<boolean> {
-	const session = st.deps.session
-	const prior = new Set((await session.records()).filter(isPrior).map((r) => r.nullifier))
-	if (prior.size === 0) return false
-	const nullifiers = await Promise.all(notes.map((n) => session.nullifierOf(n)))
-	const held = notes.filter((_, i) => prior.has(nullifiers[i] ?? -1n))
-	if (held.length > 0) st.unsettled = new Set([...st.unsettled, ...held])
-	return held.length > 0
-}
-
 async function bridgeable(st: State): Promise<Bridgeable> {
 	const input = { ...(await readSelection(st)), busy: busyNotes(st) }
 	// An amount of 0 picks nothing and reports every note left out.
@@ -998,45 +982,10 @@ async function pickAndSend(st: State, input: BatchInput, dispatch: Dispatch, sig
 	const [one] = picks.picks
 	const note = one && picks.picks.length === 1 ? read.notes.find((n) => n.commitment === one.note) : undefined
 	if (one && note) {
-		// One pick goes to Submit, which answers from the note's earlier record itself.
 		const record = await submit(st, { note, amount: one.amount, recipient: input.recipient }, dispatch, signal, {})
 		return record ? [record] : []
 	}
-	return batchOnJournal(st, { input, clicked, read, picks: picks.picks }, emit, signal)
-}
-
-/**
- * The batch `pickAndSend` selected, once the journal shows none of its notes with an earlier record; that read awaits,
- * so the context, the refusals and the selection are checked again after it, and nothing awaits from there to the freeze.
- */
-async function batchOnJournal(
-	st: State,
-	at: { input: BatchInput; clicked: LiveContext; read: Omit<SelectionInput, "busy">; picks: readonly BridgePick[] },
-	emit: Dispatch,
-	signal: AbortSignal,
-): Promise<readonly BridgeRecordView[]> {
-	const refuse = (code: UiCode) => {
-		emit({ type: "refused", code })
-		return []
-	}
-	try {
-		if (
-			await holdJournaled(
-				st,
-				at.picks.map((p) => p.note),
-			)
-		)
-			return refuse("NOTE_HAS_RECORD")
-	} catch (err) {
-		emit(failure(codeOf(err) ?? "RPC_FAILED", "preparing"))
-		return []
-	}
-	if (!sameContext(at.clicked, st.deps.context())) return refuse("CONTEXT_CHANGED")
-	const refused = batchRefusal(st, at.input, st.deps.context())
-	if (refused !== null) return refuse(refused)
-	const again = selectBridgeNotes({ ...at.read, busy: busyNotes(st) }, at.input.amount)
-	if (!again.ok || !samePicks(again.picks, at.picks)) return refuse("SELECTION_CHANGED")
-	return runBatch(st, at.picks, at.input.recipient, emit, signal)
+	return runBatch(st, picks.picks, input.recipient, emit, signal)
 }
 
 /** Proves every pick, the deadline restarting at each proof, and renews the preflight if proving outlasted it. */
@@ -1226,6 +1175,48 @@ async function afterRun(st: State, err: unknown, attempts: readonly Attempt[], r
 	if (!signal.aborted) emit({ type: "batch-settled", picks: await verifyPicks(st, attempts, code, mined) })
 }
 
+/**
+ * The run's picks whose note has a record a one-note Submit answers from first (`priorAttempt`), each placed as Check
+ * again places it (`foundPick`), the others open; `null` when none has one, or once the run was stopped, before
+ * anything is remembered. One journal read, and only these picks' nullifiers: the pool client derives none for a note
+ * it no longer holds.
+ */
+async function earlierPicks(st: State, attempts: readonly Attempt[], signal: AbortSignal): Promise<PickPatch[] | null> {
+	const session = st.deps.session
+	const prior = new Set((await session.records()).filter(isPrior).map((r) => r.nullifier))
+	if (prior.size === 0) return null
+	const nullifiers = await Promise.all(attempts.map((a) => session.nullifierOf(a.note)))
+	const marked = attempts.filter((_, i) => prior.has(nullifiers[i] ?? -1n))
+	const found = await Promise.all(marked.map((a) => priorAttempt(session, a.note)))
+	if (signal.aborted) return null
+	const placed = new Map<bigint, PickPatch>()
+	marked.forEach((a, i) => {
+		const f = found[i]
+		if (f) placed.set(a.note, foundPick(st, f, a.note))
+	})
+	return placed.size === 0 ? null : attempts.map((a) => placed.get(a.note) ?? { note: a.note, state: "open" })
+}
+
+/**
+ * Settles a run before its proofs when a pick's note has an earlier record (`earlierPicks`): nothing is proved or sent,
+ * and the screen shows each pick as that record, or its absence, says. A journal read that fails settles it so too,
+ * as a failure with every pick open; a stopped run's screen drops both. `false` lets the run go on, and a run stopped
+ * during the read ends at `proveAll`'s check.
+ */
+async function settledOnJournal(st: State, attempts: readonly Attempt[], emit: Dispatch, signal: AbortSignal): Promise<boolean> {
+	let placed: PickPatch[] | null
+	try {
+		placed = await earlierPicks(st, attempts, signal)
+	} catch (err) {
+		emit(failure(codeOf(err) ?? "RPC_FAILED", "preparing"))
+		emit({ type: "batch-settled", picks: attempts.map((a): PickPatch => ({ note: a.note, state: "open" })) })
+		return true
+	}
+	if (placed === null) return false
+	emit({ type: "batch-settled", picks: placed })
+	return true
+}
+
 /** Proves and sends `picks` as one run, then places each pick. The caller has checked the context and the notes. */
 async function runBatch(
 	st: State,
@@ -1245,6 +1236,7 @@ async function runBatch(
 	emit({ type: "batch", attempts })
 	const run: RunState = { during: "preparing", handedOff: false, binding: null }
 	try {
+		if (await settledOnJournal(st, attempts, emit, signal)) return []
 		const proofs = await proveAll(st, attempts, emit, signal)
 		run.during = "prepared"
 		run.binding = st.binding
@@ -1287,24 +1279,8 @@ async function sendRest(
 	const emit = ownScreen(dispatch, signal)
 	const open = batch.picks.filter((p) => p.state === "open")
 	if (batch.running || open.length === 0) return []
-	const stop = () => drifted(st, shown) ?? refusalEvent(restRefusal(st, batch, open))
-	const early = stop()
-	if (early !== null) {
-		emit(early)
-		return []
-	}
-	// A pick whose note has an earlier record by now goes into `unsettled`, which `restRefusal` answers.
-	try {
-		await holdJournaled(
-			st,
-			open.map((p) => p.note),
-		)
-	} catch (err) {
-		emit({ type: "refused", code: codeOf(err) ?? "RPC_FAILED" })
-		return []
-	}
-	// That read awaited: the context and the holds again; nothing awaits from here to `runBatch`'s freeze.
-	const refused = stop()
+	// Nothing awaits from here to `runBatch`'s freeze.
+	const refused = drifted(st, shown) ?? refusalEvent(restRefusal(st, batch, open))
 	if (refused !== null) {
 		emit(refused)
 		return []

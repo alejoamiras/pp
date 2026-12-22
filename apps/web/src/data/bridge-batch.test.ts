@@ -245,8 +245,8 @@ describe("a bridge of several notes", () => {
 	})
 
 	// Fails if a batch takes a note whose open record no hold of this driver names yet, as before a reload's first
-	// reading lands: a one-note Submit answers from that record first (`priorOutcome`).
-	test("a batch that would take a note with an open journal record sends nothing, and holds that note as a reading would", async () => {
+	// reading lands: the run reads each pick's earlier record before any proof, as a one-note Submit does.
+	test("a batch run that would take a note with an open journal record settles before any proof, that pick as its record says", async () => {
 		const store = memoryStore()
 		const first = await page(store)
 		const [note] = await first.session.notes()
@@ -260,19 +260,20 @@ describe("a bridge of several notes", () => {
 
 		const second = await page(store)
 		const prove = vi.spyOn(second.session, "prove")
-		expect((await second.driver.bridgeable()).max).toBe(230n * USDC)
 		await second.bridge(230n * USDC)
 		expect(prove).not.toHaveBeenCalled()
-		expect([second.events.at(-1), second.picks()]).toEqual([{ type: "refused", code: "NOTE_HAS_RECORD" }, []])
-		const figure = await second.driver.bridgeable()
-		expect(figure.max).toBe(130n * USDC)
-		expect(figure.left).toContainEqual({ note: A, why: "busy" })
-		expect(second.bridges()).toMatchObject([{ note: A, state: "pending" }])
+		expect(second.picks().map((x) => [x.note, x.state, x.code])).toEqual([
+			[A, "unconfirmed", "UNCERTAIN"],
+			[B, "open", undefined],
+			[C, "open", undefined],
+			[D, "open", undefined],
+		])
+		expect([second.machine().failure, second.bridges()]).toMatchObject([null, [{ note: A, state: "pending" }]])
 	})
 
-	// Fails if a reading that lists a note's bridge while still showing the note approved, as a lagging pool does, lets
-	// the form pick that note again: each batch would stop on its record and the next reading would free it again.
-	test("a listed bridge whose note still reads approved stays out of the figure after the reading, and one note still adopts it", async () => {
+	// Fails if a batch takes a note whose bridge a reading lists while still showing the note approved, as a lagging pool
+	// does: the run settles on that bridge before any proof, and Send the rest takes the others.
+	test("a listed bridge whose note still reads approved stops the batch at that pick, bridged, and Send the rest takes the others", async () => {
 		const p = await page()
 		const nullifier = nullifierOf(A)
 		p.world.update((s) => {
@@ -289,20 +290,20 @@ describe("a bridge of several notes", () => {
 				minedAtAztecBlock: 0,
 			})
 		})
-		const read = async () => {
-			const held = holdsOf(await readPool(p.session, [ACCOUNTS.aztec]))
-			p.driver.hold(held.inFlight, held.unsettled)
-		}
-		await read()
-		expect((await p.driver.bridgeable()).left).toContainEqual({ note: A, why: "busy" })
-		await p.bridge(130n * USDC)
-		expect(p.picks().map((x) => x.note)).toEqual([B, C, D])
-		await read()
-		expect((await p.driver.bridgeable()).left).toContainEqual({ note: A, why: "busy" })
+		const held = holdsOf(await readPool(p.session, [ACCOUNTS.aztec]))
+		p.driver.hold(held.inFlight, held.unsettled)
+		const prove = vi.spyOn(p.session, "prove")
+		await p.bridge(230n * USDC)
+		expect([prove.mock.calls.length, p.picks().map((x) => x.state)]).toEqual([0, ["bridged", "open", "open", "open"]])
+		// That pick takes its listed record, as Check again would.
+		expect(p.picks()[0]?.record?.id).toBe(`fx-${nullifier.toString(16)}`)
+		await p.driver.sendRest(p.machine().batch as BatchRun, p.dispatch, p.signal)
+		expect(p.picks().map((x) => x.state)).toEqual(["bridged", "bridged", "bridged", "bridged"])
+		expect(prove).toHaveBeenCalledTimes(3)
 	})
 
 	// Fails if Send the rest proves a pick whose note gained a record since the batch stopped, as from another tab.
-	test("Send the rest holds an open pick whose note has a record by now, and proves nothing", async () => {
+	test("Send the rest settles before any proof on an open pick whose note has a record by now", async () => {
 		const p = await page()
 		p.control.failNext("send", "REVERTED")
 		await p.bridge(160n * USDC)
@@ -319,27 +320,9 @@ describe("a bridge of several notes", () => {
 		const records = p.session.records.bind(p.session)
 		vi.spyOn(p.session, "records").mockImplementation(async () => [...(await records()), other])
 		const prove = vi.spyOn(p.session, "prove")
-		const seen: BridgeEvent[] = []
-		await p.driver.sendRest(batch, (e) => void seen.push(e), p.signal)
-		expect([seen.at(-1), prove.mock.calls.length]).toEqual([{ type: "refused", code: "UNCERTAIN" }, 0])
-	})
-
-	// Fails if a batch freezes the context or the selection it had before its journal read, which awaits: a wallet that
-	// switched meanwhile, or a reading that holds a pick meanwhile, must stop it before any proof.
-	test.each([
-		["the wallet switches", "CONTEXT_CHANGED"],
-		["a reading holds a pick", "SELECTION_CHANGED"],
-	] as const)("a batch checks again after its journal read: %s", async (what, code) => {
-		const p = await page()
-		const records = p.session.records.bind(p.session)
-		vi.spyOn(p.session, "records").mockImplementation(async () => {
-			if (what === "the wallet switches") p.switchSender(ACCOUNTS.owner)
-			else p.driver.hold(new Set([A]))
-			return records()
-		})
-		const prove = vi.spyOn(p.session, "prove")
-		await p.bridge(130n * USDC)
-		expect([p.events.at(-1), prove.mock.calls.length]).toEqual([{ type: "refused", code }, 0])
+		await p.driver.sendRest(batch, p.dispatch, p.signal)
+		const placed = p.picks().find((x) => x.note === note)
+		expect([prove.mock.calls.length, placed?.state, placed?.code]).toEqual([0, "unconfirmed", "UNCERTAIN"])
 	})
 
 	// Fails if the journal check reads a nullifier for a note the batch does not take: the pool client derives none
@@ -357,12 +340,16 @@ describe("a bridge of several notes", () => {
 		const prior: BridgeRecordView = { id: "x", nullifier: 1n, recipient: ACCOUNTS.aztec, amount: 1n, step: "submitted" }
 		vi.spyOn(p.session, "records").mockImplementation(async () => [...(await records()), prior])
 		await p.bridge(130n * USDC)
-		expect(p.picks().map((x) => x.note)).toEqual([B, C, D])
+		expect(p.picks().map((x) => [x.note, x.state])).toEqual([
+			[B, "bridged"],
+			[C, "bridged"],
+			[D, "bridged"],
+		])
 	})
 
 	// Fails if a note whose record went through unread, which no hold names yet, can join a batch while the pool's
 	// reading still lists it approved: a one-note Submit answers from that record first.
-	test("a batch that would take a note whose journal record went through unread sends nothing", async () => {
+	test("a batch run that would take a note whose journal record went through unread settles before any proof, that note held", async () => {
 		const p = await page()
 		const unread: BridgeRecordView = {
 			id: "u",
@@ -374,18 +361,53 @@ describe("a bridge of several notes", () => {
 		}
 		vi.spyOn(p.session, "records").mockResolvedValue([unread])
 		const before = p.bridges()
+		const prove = vi.spyOn(p.session, "prove")
 		await p.bridge(230n * USDC)
-		expect([p.events.at(-1), p.picks(), p.bridges()]).toEqual([{ type: "refused", code: "NOTE_HAS_RECORD" }, [], before])
+		expect(p.picks().map((x) => [x.state, x.code])).toEqual([
+			["unconfirmed", "MINED_UNREAD"],
+			["open", undefined],
+			["open", undefined],
+			["open", undefined],
+		])
+		expect([prove.mock.calls.length, p.bridges()]).toEqual([0, before])
 	})
 
-	// Fails if a batch whose journal read fails sends anyway: it cannot tell which notes a Submit would answer first.
-	test("a batch whose journal read fails sends nothing", async () => {
+	// Fails if a run stopped during its journal read remembers what that read found, or proves: it ends as any stopped
+	// run, as Check again drops an answer that lands after it was overtaken.
+	test("a batch run stopped during its journal read remembers nothing of it and proves nothing", async () => {
+		const p = await page()
+		const stop = new AbortController()
+		const unread: BridgeRecordView = {
+			id: "u",
+			nullifier: nullifierOf(A),
+			recipient: ACCOUNTS.aztec,
+			amount: 100n * USDC,
+			step: { error: "MINED_UNREAD" },
+			l1TxHash: `0x${"cd".repeat(32)}`,
+		}
+		const records = vi.spyOn(p.session, "records").mockResolvedValue([unread])
+		vi.spyOn(p.session, "recover").mockImplementation(async () => {
+			stop.abort()
+			return []
+		})
+		const prove = vi.spyOn(p.session, "prove")
+		await p.driver.submitBatch({ amount: 230n * USDC, recipient: ACCOUNTS.aztec }, p.dispatch, stop.signal)
+		records.mockResolvedValue([])
+		expect(prove).not.toHaveBeenCalled()
+		expect((await p.driver.bridgeable()).left).not.toContainEqual({ note: A, why: "busy" })
+	})
+
+	// Fails if a batch whose journal read fails proves or sends anyway, or says a pick may be out: the run stopped
+	// before its proofs, so each pick is open.
+	test("a batch run whose journal read fails ends as that failure with nothing proved, every pick open", async () => {
 		const p = await page()
 		const before = p.bridges()
 		vi.spyOn(p.session, "records").mockRejectedValue(new BridgeFailure("RPC_FAILED"))
+		const prove = vi.spyOn(p.session, "prove")
 		await p.bridge(130n * USDC)
-		expect([p.machine().failure?.code, p.picks()]).toEqual(["RPC_FAILED", []])
-		expect(p.bridges()).toEqual(before)
+		expect([p.machine().failure?.code, p.machine().failure?.during]).toEqual(["RPC_FAILED", "preparing"])
+		expect(p.picks().every((x) => x.state === "open" && x.code === undefined)).toBe(true)
+		expect([prove.mock.calls.length, p.bridges()]).toEqual([0, before])
 	})
 
 	test("the wallet's no puts every record back as it was and leaves each pick open", async () => {

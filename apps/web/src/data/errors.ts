@@ -29,7 +29,6 @@ export type AppCode =
 	| "NOTE_NOT_BRIDGEABLE"
 	| "OVER_BRIDGEABLE"
 	| "SELECTION_CHANGED"
-	| "NOTE_HAS_RECORD"
 	| "PAYEE_INVALID"
 	| "SESSION_CLOSED"
 	| "NO_SENDER"
@@ -341,8 +340,6 @@ const MESSAGES: Record<UiCode, string> = {
 	NOTE_NOT_BRIDGEABLE: "Only approved notes with a value can be bridged.",
 	OVER_BRIDGEABLE: "One bridge cannot carry that much now; nothing was sent. Enter at most the amount shown.",
 	SELECTION_CHANGED: "The notes this bridge would spend changed since the form showed them; nothing was sent. Check the form, then send.",
-	NOTE_HAS_RECORD:
-		"One of these notes already has an earlier bridge on record. Nothing was sent. The form now leaves that note out: check the amount, then send.",
 	PAYEE_INVALID: "That payee cannot receive an exit: use a checksummed Ethereum address that is neither zero nor the portal.",
 	SESSION_CLOSED: "Sign in with Ethereum first.",
 	NO_SENDER: "Connect your Ethereum wallet first.",
