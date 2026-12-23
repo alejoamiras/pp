@@ -54,6 +54,7 @@ const PIECES = [
 	"bot",
 	"v1",
 	"snapshots",
+	"records",
 	"latest",
 	"1",
 	"007",
@@ -64,7 +65,19 @@ const PIECES = [
 	"{c}",
 	"admin",
 ]
-const PREFIX = ["/", "//", "/asp/", "/asp", "/bot/", "/bot/v1/snapshots/", "/asp/association-set/", "/asp/{c}/public/", "\\", "/\\"]
+const PREFIX = [
+	"/",
+	"//",
+	"/asp/",
+	"/asp",
+	"/bot/",
+	"/bot/v1/snapshots/",
+	"/bot/v1/records/",
+	"/asp/association-set/",
+	"/asp/{c}/public/",
+	"\\",
+	"/\\",
+]
 
 /** A target each route accepts: the SDK's spelling, the keys swapped, the entrypoint in another case. */
 function valid(c: ProxyConfig): fc.Arbitrary<string> {
@@ -72,6 +85,7 @@ function valid(c: ProxyConfig): fc.Arbitrary<string> {
 	const block = fc.option(fc.bigInt({ min: 0n, max: 10n ** 78n - 1n }), { nil: undefined })
 	return fc.oneof(
 		fc.constantFrom("latest", "1", "42", "9".repeat(20)).map((s) => `/bot/v1/snapshots/${s}`),
+		fc.constant("/bot/v1/records/latest"),
 		fc
 			.tuple(fc.constantFrom("root", "leaves"), fc.boolean(), ep)
 			.map(
@@ -115,12 +129,13 @@ function target(c: ProxyConfig): fc.Arbitrary<string> {
 function staysOnItsUpstream(raw: string, c: ProxyConfig, reached: Map<string, number>): void {
 	const r = proxyRoute(raw, c)
 	if (r === null) return
-	reached.set(r.upstream === "bot" ? "bot" : r.kind, (reached.get(r.upstream === "bot" ? "bot" : r.kind) ?? 0) + 1)
+	const key = r.upstream === "bot" ? `bot ${r.kind}` : r.kind
+	reached.set(key, (reached.get(key) ?? 0) + 1)
 	const url = new URL(r.url)
 	expect(url.href, "a URL parser moves nothing").toBe(r.url)
 	if (r.upstream === "bot") {
 		expect(url.origin).toBe(c.bot)
-		expect(url.pathname).toMatch(/^\/v1\/snapshots\/(latest|[1-9][0-9]{0,19})$/)
+		expect(url.pathname).toMatch(r.kind === "records" ? /^\/v1\/records\/latest$/ : /^\/v1\/snapshots\/(latest|[1-9][0-9]{0,19})$/)
 		expect(url.search + url.hash).toBe("")
 		return
 	}
@@ -152,7 +167,7 @@ describe("proxyRoute", () => {
 				p.fc,
 			)
 			// Every route is reached, so the property speaks for each of them.
-			for (const k of ["bot", ...Object.keys(ASP)]) expect(reached.get(k) ?? 0, k).toBeGreaterThan(0)
+			for (const k of ["bot snapshots", "bot records", ...Object.keys(ASP)]) expect(reached.get(k) ?? 0, k).toBeGreaterThan(0)
 		},
 		p.testTimeout,
 	)

@@ -34,7 +34,8 @@ import { DEPOSIT_CIRCUIT, DEPOSIT_PINS, PROVED_CIRCUIT, PROVED_PINS } from "../s
 import { APP_ROOT } from "./proc"
 import { TARGET_FILE } from "../src/build/plugins.ts"
 import { aspAllowance } from "./asp-allowance"
-import { bypassProxyForLoopback, CAPS, type Forwarded, forward, isProxyPath, type ProxyConfig, proxyRoute, UPSTREAM_DOWN } from "./proxy"
+import { bypassProxyForLoopback, type Forwarded, forward, isProxyPath, type ProxyConfig, proxyRoute, UPSTREAM_DOWN } from "./proxy"
+import { CAPS, capOf } from "./proxy-caps"
 import { loadTestnetServing } from "./testnet-serve"
 
 type Getter = "getWasm" | "getProvingKey" | "getVerificationKey"
@@ -220,7 +221,7 @@ async function proxied(method: string | undefined, rawTarget: string, testnet: T
 	const route = proxyRoute(rawTarget, testnet.proxy)
 	if (route === null) return text(404, "not found")
 	let r: Forwarded
-	if (route.upstream === "bot" || testnet.ask === null) r = await forward(route.url, { capBytes: CAPS[route.upstream] })
+	if (route.upstream === "bot" || testnet.ask === null) r = await forward(route.url, { capBytes: capOf(route) })
 	// Their block range changes with every read, so no per-URL window could reuse an answer; the 501 hands note discovery to the chain, as the mock's does.
 	else if (route.kind === "note-events") return text(501, "note events are read from the chain")
 	else r = await testnet.ask(route.url, route.kind)

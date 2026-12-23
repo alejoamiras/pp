@@ -1,8 +1,22 @@
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { createServer, type IncomingHttpHeaders, type Server, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
-import { afterAll, beforeAll, describe, expect, test } from "vitest"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
+import { parseSignedAspLists } from "@pp/bridge-core/asp-record"
+import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vitest"
+import { HEADER_FILE, securityHeaders } from "../src/build/headers"
+import { TARGET_FILE } from "../src/build/plugins"
+import { sponsoredFpcAddress } from "../src/build/sponsored-fpc"
+import { testnetTarget } from "../src/build/testnet"
+import { latestRecordText, RECORD_LIMITS } from "../src/data/adapters/screened-record"
 import { MAX_SNAPSHOT_BYTES } from "../src/data/adapters/snapshot-download"
-import { bypassProxyForLoopback, CAPS, forward, isProxyPath, type ProxyConfig, proxyRoute, USER_AGENT } from "./proxy"
+import { browserTimer } from "../src/data/timer"
+import { served } from "../src/test-utils/asp-record"
+import { claimPort } from "./ports"
+import { envWithout, scratchDir, startGroup } from "./proc"
+import { bypassProxyForLoopback, forward, isProxyPath, type ProxyConfig, proxyRoute, USER_AGENT } from "./proxy"
+import { CAPS, capOf } from "./proxy-caps"
 
 const EP = "0x1111111111111111111111111111111111111111"
 const C: ProxyConfig = { chainId: 11155111, entrypoint: EP, asp: "http://127.0.0.1:1", bot: "http://127.0.0.1:2", operator: false }
@@ -12,6 +26,8 @@ describe("proxyRoute", () => {
 		const cases: [string, string][] = [
 			["/bot/v1/snapshots/latest", "http://127.0.0.1:2/v1/snapshots/latest"],
 			["/bot/v1/snapshots/42?label=7", "http://127.0.0.1:2/v1/snapshots/42"],
+			["/bot/v1/records/latest", "http://127.0.0.1:2/v1/records/latest"],
+			["/bot/v1/records/latest?sequence=3", "http://127.0.0.1:2/v1/records/latest"],
 			[
 				`/asp/association-set/root?chainId=11155111&entrypoint=${EP}`,
 				`http://127.0.0.1:1/association-set/root?chainId=11155111&entrypoint=${EP}`,
@@ -36,9 +52,20 @@ describe("proxyRoute", () => {
 		expect(
 			cases.map(([raw]) => {
 				const r = proxyRoute(raw, C)
-				return r?.upstream === "asp" ? r.kind : r?.upstream
+				return r?.upstream === "asp" ? r.kind : `${r?.upstream} ${r?.kind}`
 			}),
-		).toEqual(["bot", "bot", "root", "leaves", "public-key", "snapshot", "note-events", "note-events"])
+		).toEqual([
+			"bot snapshots",
+			"bot snapshots",
+			"bot records",
+			"bot records",
+			"root",
+			"leaves",
+			"public-key",
+			"snapshot",
+			"note-events",
+			"note-events",
+		])
 		// The entrypoint compares without case and goes up spelled as configured, so every spelling is one upstream URL.
 		const mixed = { ...C, entrypoint: `0x${"aB".repeat(20)}` }
 		for (const spelling of [`0x${"ab".repeat(20)}`, `0x${"AB".repeat(20)}`, `0x${"Ab".repeat(20)}`])
@@ -57,6 +84,14 @@ describe("proxyRoute", () => {
 			"/bot/v1/snapshots/123456789012345678901",
 			"/bot/v1/snapshots/latest/",
 			"/bot/v1/admin",
+			"/bot/v1/records",
+			"/bot/v1/records/",
+			"/bot/v1/records/3",
+			"/bot/v1/records/latest/",
+			"/bot/v1/records/Latest",
+			"/bot/v1/records/%6catest",
+			"/bot/v1/record/latest",
+			"/bot/v1/records/latest/../../snapshots/latest",
 			"/bot/../asp/public-key",
 			"/asp/admin/roots",
 			"/asp/labels/5/status",
@@ -81,6 +116,19 @@ describe("proxyRoute", () => {
 			"/asp/11155111/public/yield-deposits",
 		]
 		for (const raw of refused) expect(proxyRoute(raw, C), raw).toBeNull()
+	})
+
+	// A cap below the page's own bound refuses an answer the page would take; the record's bound is the larger.
+	test("caps each bot route at the page's own bound for what it reads there", () => {
+		const capFor = (raw: string) => {
+			const r = proxyRoute(raw, C)
+			if (r === null) throw new Error(`${raw} is no route`)
+			return capOf(r)
+		}
+		expect(capFor("/bot/v1/snapshots/latest")).toBe(MAX_SNAPSHOT_BYTES)
+		expect(capFor("/bot/v1/records/latest")).toBe(RECORD_LIMITS.maxBytes)
+		expect(RECORD_LIMITS.maxBytes).toBeGreaterThan(MAX_SNAPSHOT_BYTES)
+		expect(capFor("/asp/public-key")).toBe(CAPS.asp)
 	})
 
 	test("claims its prefixes whether or not a route matches", () => {
@@ -139,7 +187,6 @@ describe("forward", () => {
 		expect(await forward(`${base}/redirect`)).toEqual({ ok: false, reason: "status 302" })
 		expect(await forward(`${base}/gzip`)).toEqual({ ok: false, reason: "content-encoding gzip" })
 		expect(await forward(`${base}/big`, { capBytes: 1024 })).toEqual({ ok: false, reason: "body over 1024 bytes" })
-		expect(CAPS.bot).toBe(MAX_SNAPSHOT_BYTES)
 		for (const path of ["/slow", "/stall"]) {
 			const started = Date.now()
 			expect(await forward(`${base}${path}`, { deadlineMs: 200 }), path).toEqual({ ok: false, reason: "timeout" })
@@ -177,4 +224,53 @@ describe("bypassProxyForLoopback", () => {
 		bypassProxyForLoopback(env)
 		expect(env).toEqual({ NO_PROXY: "example.com,127.0.0.1", no_proxy: "127.0.0.1" })
 	})
+})
+
+/** The committed testnet fixture with its bot at `botPort`, and the receipt and header set its build writes: what serve checks. */
+async function testnetBuild(dir: string, botPort: number): Promise<{ file: string; outDir: string }> {
+	const d = JSON.parse(readFileSync(new URL("../src/build/fixtures/testnet-own.json", import.meta.url), "utf8"))
+	d.network.botPort = botPort
+	const file = join(dir, "testnet-own.json")
+	writeFileSync(file, JSON.stringify(d))
+	const outDir = join(dir, "dist")
+	mkdirSync(outDir, { recursive: true })
+	const target = await testnetTarget(file, {}, await sponsoredFpcAddress())
+	writeFileSync(join(outDir, TARGET_FILE), JSON.stringify(target))
+	writeFileSync(join(outDir, HEADER_FILE), JSON.stringify(securityHeaders(target)))
+	writeFileSync(join(outDir, "index.html"), "<!doctype html><title>testnet</title>")
+	return { file, outDir }
+}
+
+// Fails if serve answers the page's record read with anything but the bot's own record, for then a testnet page has no
+// record to send with though the bot holds one; or if it forwards any other record path.
+test("serve hands the page's record and snapshot reads to the bot, and no other record path", { timeout: 60_000 }, async () => {
+	const record = served()
+	const seen: string[] = []
+	const bot = createServer((req, res) => {
+		seen.push(req.url ?? "")
+		const body = { "/v1/records/latest": record, "/v1/snapshots/latest": '{"sequence":"1"}' }[req.url ?? ""]
+		if (body === undefined) return res.writeHead(404).end()
+		res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(body) }).end(body)
+	})
+	await new Promise<void>((resolve) => bot.listen(0, "127.0.0.1", resolve))
+	onTestFinished(() => new Promise<void>((resolve) => bot.close(() => resolve())))
+	const dir = scratchDir("proxy-serve")
+	onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+	const built = await testnetBuild(dir, (bot.address() as AddressInfo).port)
+	const { port, release } = await claimPort("proxy-serve-test")
+	onTestFinished(release)
+	const serve = fileURLToPath(new URL("./serve.ts", import.meta.url))
+	const args = [serve, "--outDir", built.outDir, "--port", String(port), "--deployment", built.file]
+	const server = startGroup(process.execPath, args, { env: { ...envWithout(), PP_CIRCUITS_DIR: dir }, capture: true })
+	onTestFinished(() => server.stop())
+	await expect.poll(() => server.output(), { timeout: 30_000, interval: 100 }).toContain("serving")
+	const page = `http://127.0.0.1:${port}`
+	// The page's own reader over the page's own origin, as a testnet build's bot URL names it.
+	const text = await latestRecordText(`${page}/bot`, { fetch, timer: browserTimer, limits: RECORD_LIMITS })
+	expect(text).toBe(record)
+	expect(() => parseSignedAspLists(JSON.parse(text))).not.toThrow()
+	expect((await fetch(`${page}/bot/v1/snapshots/latest`)).status).toBe(200)
+	for (const path of ["/bot/v1/records/3", "/bot/v1/records/latest/", "/bot/v1/records"])
+		expect((await fetch(`${page}${path}`)).status, path).toBe(404)
+	expect(seen).toEqual(["/v1/records/latest", "/v1/snapshots/latest"])
 })

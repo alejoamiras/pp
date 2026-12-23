@@ -1,5 +1,5 @@
 /**
- * The app server's proxy for a testnet build: the ASP bot's snapshot server and the pool's ASP under
+ * The app server's proxy for a testnet build: the ASP bot's snapshots and record and the pool's ASP under
  * the page's origin, so the owner forwards one port. Upstreams are fixed when the server starts. A
  * request picks one of the exact routes below and never a host; it is matched undecoded, and the
  * query that goes up is rebuilt from the values parsed out of it.
@@ -12,14 +12,13 @@ export interface ProxyConfig {
 	readonly entrypoint: string
 	/** The own pool's mock ASP on loopback, or the operator's pinned API. */
 	readonly asp: string
-	/** The bot's snapshot server, `http://127.0.0.1:<port>`. */
+	/** The bot's server, `http://127.0.0.1:<port>`. */
 	readonly bot: string
 	/** The ASP is the operator's: its request limits apply (`asp-allowance.ts`) and note events are never asked of it. */
 	readonly operator: boolean
 }
 
 import pkg from "../package.json" with { type: "json" }
-import { MAX_SNAPSHOT_BYTES } from "../src/data/adapters/snapshot-download.ts"
 
 /** Sent on every forward, so the operator can tell the app's requests from the bot's in its logs. */
 export const USER_AGENT = `pp-aztec-bridge-app/${pkg.version}`
@@ -35,6 +34,8 @@ export const UPSTREAM_DOWN: Readonly<Record<Upstream, string>> = {
 const DIGITS = /^[0-9]{1,78}$/
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/
 const SEQUENCE = /^\/bot\/v1\/snapshots\/(latest|[1-9][0-9]{0,19})$/
+/** The page reads only the latest record (`latestRecordUrl`); no other record path is forwarded. */
+const RECORD = "/bot/v1/records/latest"
 
 /** `canonical` is the one spelling forwarded, so case variants of a value share one upstream URL. */
 type Rule = { required: boolean; check(value: string, c: ProxyConfig): boolean; canonical?(c: ProxyConfig): string }
@@ -109,7 +110,9 @@ function rebuild(query: string, rules: ReadonlyArray<readonly [string, Rule]>, c
 	return kept.length > 0 ? `?${kept.join("&")}` : ""
 }
 
-export type Route = { upstream: "bot"; url: string } | { upstream: "asp"; url: string; kind: AspKind }
+export type BotKind = "snapshots" | "records"
+
+export type Route = { upstream: "bot"; url: string; kind: BotKind } | { upstream: "asp"; url: string; kind: AspKind }
 
 /**
  * The upstream URL for a raw request target (`req.url`, not decoded), or `null` when it is no route
@@ -121,7 +124,8 @@ export function proxyRoute(rawTarget: string, c: ProxyConfig): Route | null {
 	const path = q === -1 ? rawTarget : rawTarget.slice(0, q)
 	const query = q === -1 ? "" : rawTarget.slice(q + 1)
 	const seq = SEQUENCE.exec(path)
-	if (seq) return { upstream: "bot", url: `${c.bot}/v1/snapshots/${seq[1]}` }
+	if (seq) return { upstream: "bot", url: `${c.bot}/v1/snapshots/${seq[1]}`, kind: "snapshots" }
+	if (path === RECORD) return { upstream: "bot", url: `${c.bot}/v1/records/latest`, kind: "records" }
 	if (!path.startsWith("/asp/")) return null
 	const rest = path.slice("/asp".length)
 	for (const route of ASP_ROUTES) {
@@ -143,8 +147,9 @@ export const isProxyPath = (rawTarget: string): boolean => /^\/(asp|bot)(\/|\?|$
 const PASSED = new Set([200, 400, 404, 501])
 
 export const DEADLINE_MS = 15_000
-/** The bot's cap is the largest snapshot the page accepts, so the proxy never refuses one the page would take. */
-export const CAPS: Readonly<Record<Upstream, number>> = { asp: 16 * 1024 * 1024, bot: MAX_SNAPSHOT_BYTES }
+
+/** The ASP's answers have no bound of the page's; this one only stops an endless body. */
+export const ASP_CAP_BYTES = 16 * 1024 * 1024
 
 export type Forwarded = { ok: true; status: number; body: Uint8Array } | { ok: false; reason: string }
 
@@ -176,7 +181,7 @@ function refusal(res: Response): string | null {
  * timeout or an overflow.
  */
 export async function forward(url: string, o: { deadlineMs?: number; capBytes?: number } = {}): Promise<Forwarded> {
-	const cap = o.capBytes ?? CAPS.asp
+	const cap = o.capBytes ?? ASP_CAP_BYTES
 	try {
 		// Bun decodes a compressed body as it arrives, before the cap counts it, unless `decompress` is off.
 		const init: RequestInit & { decompress: boolean } = {
