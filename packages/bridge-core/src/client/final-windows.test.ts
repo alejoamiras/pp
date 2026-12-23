@@ -5,8 +5,7 @@ import { encodeAbiParameters, encodeEventTopics, getAbiItem, type Hash, type Hex
 import { expect, it, onTestFinished } from "vitest"
 import { PROCESSOR_PORTAL_ABI } from "../factory-abi"
 import { l1Reader } from "./bridge-client"
-import { BridgeClientError } from "./errors"
-import { FinalWindows, type ScanMemory } from "./final-windows"
+import { FinalWindows } from "./final-windows"
 import { type ResolverDeployment, resolveNullifier, windowedLogs } from "./resolve"
 import { LOCAL_TIMING } from "./timing"
 
@@ -45,7 +44,7 @@ async function bridgeLog(nullifier: bigint, block: bigint, secretHash: bigint, a
 }
 
 type RawLog = Awaited<ReturnType<typeof bridgeLog>>
-type Chain = { head: bigint; finalized: "refused" | bigint; logs: RawLog[]; spent: boolean }
+type Chain = { head: bigint; finalized: "refused" | bigint; logs: RawLog[]; spent: boolean; down?: boolean }
 
 /** A loopback endpoint serving `chain` as it stands at each request, recording every method it is asked. */
 async function endpoint(chain: Chain) {
@@ -53,7 +52,7 @@ async function endpoint(chain: Chain) {
 	const answer = (method: string, params: unknown[]): unknown => {
 		if (method === "eth_blockNumber") return toHex(chain.head)
 		if (method === "eth_getBlockByNumber") {
-			if (chain.finalized === "refused") return { error: { code: -32602, message: "invalid block tag finalized" } }
+			if (params[0] !== "finalized" || chain.finalized === "refused") return { error: { code: -32602, message: "invalid block tag" } }
 			return { result: { number: toHex(chain.finalized), hash: toHex(chain.finalized, { size: 32 }) } }
 		}
 		if (method === "eth_call") return encodeAbiParameters([{ type: "uint256" }], [chain.spent ? 1n : 0n])
@@ -74,6 +73,7 @@ async function endpoint(chain: Chain) {
 		req.on("end", () => {
 			const { id, method, params } = JSON.parse(body) as { id: number; method: string; params: unknown[] }
 			seen.push(method)
+			if (method === "eth_getLogs" && chain.down) return void res.writeHead(503, { "content-type": "text/plain" }).end("down")
 			const a = answer(method, params)
 			const reply = method === "eth_getBlockByNumber" ? (a as object) : { result: a }
 			res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id, ...reply }))
@@ -140,7 +140,7 @@ it("scans every window as without memory when the endpoint refuses to name a fin
 	}
 })
 
-it("reads again from the deploy block, once, a record whose kept windows answer no event for a spent nullifier", async () => {
+it("reads a record live, as without memory, from the pass its kept windows are contradicted on", async () => {
 	const chain: Chain = { head: HEAD, finalized: 0n, logs: [], spent: false }
 	const { reader, pass } = await endpoint(chain)
 	const windows = new FinalWindows()
@@ -149,57 +149,32 @@ it("reads again from the deploy block, once, a record whose kept windows answer 
 	chain.logs.push(await bridgeLog(OPEN.nullifier, BRIDGED_AT, OPEN.secretHash, OPEN.amount))
 	chain.spent = true
 	const healed = await pass(() => resolveNullifier(reader, D, OPEN, false, 0n, windows))
-	expect(healed).toMatchObject({ value: { kind: "bridged", receipt: { l1TxHash: TX } }, logs: 1 + 2 })
-	// A spend that truly went elsewhere is read again once per session, not once per pass.
-	const other = { nullifier: 13n, amount: 70n, secretHash: 97n }
-	await pass(() => resolveNullifier(reader, D, other, false, 0n, windows))
-	expect(await pass(() => resolveNullifier(reader, D, other, false, 0n, windows))).toMatchObject({
-		value: { kind: "elsewhere" },
-		logs: 1 + 8,
-	})
-	expect(await pass(() => resolveNullifier(reader, D, other, false, 0n, windows))).toMatchObject({
-		value: { kind: "elsewhere" },
-		logs: 1,
-	})
+	expect(healed).toMatchObject({ value: { kind: "bridged", receipt: { l1TxHash: TX } }, logs: 1 + 2, finalized: 1 })
+	expect(await pass(() => resolveNullifier(reader, D, OPEN, false, 0n, windows))).toMatchObject({ logs: 2, finalized: 0 })
 })
 
-it("reads again, once, a record whose kept event fits no intent of its own", async () => {
-	const chain: Chain = {
-		head: HEAD,
-		finalized: 0n,
-		logs: [await bridgeLog(OPEN.nullifier, BRIDGED_AT, OPEN.secretHash, 1n)],
-		spent: true,
-	}
+it("keeps a record's memory through a failed read", async () => {
+	const chain: Chain = { head: HEAD, finalized: 0n, logs: [], spent: false }
 	const { reader, pass } = await endpoint(chain)
 	const windows = new FinalWindows()
-	expect((await pass(() => resolveNullifier(reader, D, OPEN, false, 0n, windows))).value).toEqual({ kind: "elsewhere" })
-	chain.logs[0] = await bridgeLog(OPEN.nullifier, BRIDGED_AT, OPEN.secretHash, OPEN.amount)
-	expect(await pass(() => resolveNullifier(reader, D, OPEN, false, 0n, windows))).toMatchObject({ value: { kind: "bridged" }, logs: 2 })
-})
+	await pass(() => resolveNullifier(reader, D, OPEN, false, 0n, windows))
+	chain.down = true
+	await expect(pass(() => resolveNullifier(reader, D, OPEN, false, 0n, windows))).rejects.toMatchObject({ status: 503 })
+	chain.down = false
+	expect(await pass(() => resolveNullifier(reader, D, OPEN, false, 0n, windows))).toMatchObject({ value: { kind: "open" }, logs: 1 })
+}, 10_000)
 
-it("reads again, once, a kept scan that throws RPC_INCONSISTENT, and never one that fails otherwise", async () => {
-	const c = { request: async () => ({ number: toHex(5_000n) }) } as never
-	const query = async () => [{ removed: false, blockNumber: 150n }]
-	const runsOf = async (code: "RPC_INCONSISTENT" | "RPC_FAILED") => {
-		const windows = new FinalWindows()
-		await windows.scan(
-			c,
-			"k",
-			6_000n,
-			(m) => windowedLogs(D.deployBlock, 6_000n, true, query, m),
-			() => true,
-		)
-		let runs = 0
-		const read = async (m?: ScanMemory) => {
-			runs++
-			await windowedLogs(D.deployBlock, 6_000n, true, query, m)
-			throw new BridgeClientError(code)
-		}
-		await expect(windows.scan(c, "k", 6_000n, read, () => true)).rejects.toMatchObject({ code })
-		return runs
+it("never keeps a window that answered a log outside it, nor any window after it", async () => {
+	let asked = 0
+	const query = async (lo: bigint) => {
+		asked++
+		return lo === D.deployBlock ? [{ removed: false, blockNumber: 7_500n }] : []
 	}
-	expect(await runsOf("RPC_INCONSISTENT")).toBe(2)
-	expect(await runsOf("RPC_FAILED")).toBe(1)
+	const memory = { windows: new FinalWindows(), key: "k", finalized: 5_000n }
+	await windowedLogs(D.deployBlock, 3_000n, false, query, memory)
+	asked = 0
+	await windowedLogs(D.deployBlock, 3_000n, false, query, memory)
+	expect(asked).toBe(3)
 })
 
 it("keeps only windows at or below the finalized block, and answers a scan bounded below them from memory, cut at its bound", async () => {

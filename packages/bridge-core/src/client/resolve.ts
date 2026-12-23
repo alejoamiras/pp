@@ -48,7 +48,7 @@ export async function freshHead(c: Pick<PublicClient, "request">): Promise<bigin
 /**
  * `query`'s unremoved logs from `from` to `head`, in fixed windows; stops at the first window holding any if `first`.
  * With `memory`, the windows kept under its key are not read again, their logs cut at `head`, and each window read at
- * or below its finalized block is kept.
+ * or below its finalized block is kept while every log it answered lies inside it.
  */
 export async function windowedLogs<L extends { removed: boolean; blockNumber: bigint | null }>(
 	from: bigint,
@@ -64,7 +64,8 @@ export async function windowedLogs<L extends { removed: boolean; blockNumber: bi
 		const hi = lo + L1_LOG_WINDOW - 1n < head ? lo + L1_LOG_WINDOW - 1n : head
 		const logs = (await query(lo, hi)).filter((l) => !l.removed)
 		found.push(...logs)
-		if (memory && hi <= memory.finalized) memory.windows.keep(memory.key, from, lo, hi, logs)
+		const inside = logs.every((l) => l.blockNumber !== null && l.blockNumber >= lo && l.blockNumber <= hi)
+		if (memory && hi <= memory.finalized && inside) memory.windows.keep(memory.key, from, lo, hi, logs)
 		if (first && found.length) break
 	}
 	return found
@@ -124,7 +125,8 @@ export async function bridgedReceipts(c: ResolverClient, d: ResolverDeployment, 
  *
  * @param ownSucceeded whether any of the user's own transactions for this nullifier succeeded
  * @param minHead a block the scan must reach, such as a receipt's: a node can lag the one that served it
- * @param windows the client's finalized windows; an answer other than `bridged` or `open` from kept ones is read again
+ * @param windows the client's finalized windows; a nullifier whose answer is other than `bridged` or `open` is read live
+ *   from then on
  */
 export async function resolveNullifier(
 	c: ResolverClient,

@@ -60,6 +60,7 @@ import {
 import { PROCESSOR_PORTAL_ABI } from "../factory-abi"
 import { MAX_SETTLES, MULTICALL3 } from "./multicall"
 import { sponsoredFpcAddress } from "./payload"
+import { FinalWindows } from "./final-windows"
 import { PolicySignerRefused } from "./policy-signer"
 import { settleBatch, settleBatchGas } from "./settle-batch"
 import type { ExitTicket } from "./types"
@@ -893,6 +894,31 @@ describe("exit tickets", () => {
 		expect(reader.getLogs).toHaveBeenCalledOnce()
 		const headers = reader.request.mock.calls.filter(([r]) => r.method === "eth_getBlockByNumber")
 		expect(headers.length > 0 && headers.every(([r]) => r.params[1] === false)).toBe(true)
+	})
+
+	it("reads a paid ticket's settlement live, as without memory, once its kept windows answer no event", async () => {
+		const { c, state, reader } = await world()
+		const m = { ...c, windows: new FinalWindows() }
+		state.posted = true
+		state.head = 25_000n
+		state.l1Final = 24_000n
+		const [ragequit] = await exitTickets(c, {})
+		const w = await witnessOf(c, ragequit!)
+		paidAt(state, ragequit!, w!)
+		state.settled.push(settledFor(ragequit!, w!, toHex(0xf2n, { size: 32 }), 24_500n))
+		const logReads = async () => {
+			reader.getLogs.mockClear()
+			expect(await decided(m, ragequit!)).toBe("settled")
+			return reader.getLogs.mock.calls.length
+		}
+		const full = await logReads()
+		// A backend that has not indexed the event yet answers its window without it, once.
+		const answer = reader.getLogs.getMockImplementation() as NonNullable<ReturnType<typeof reader.getLogs.getMockImplementation>>
+		let short = 1
+		reader.getLogs.mockImplementation(async (q) => (q.toBlock >= 24_500n && short-- > 0 ? [] : answer(q)))
+		// The two windows above the kept ones, the second answered short, then the whole scan live.
+		expect(await logReads()).toBe(2 + full)
+		expect(await logReads()).toBe(full)
 	})
 
 	it("reads proving until an Outbox root covers the ticket, then ready, and settled only once the portal paid its own exit id", async () => {
