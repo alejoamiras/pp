@@ -148,7 +148,7 @@ const PASSED = new Set([200, 400, 404, 501])
 
 export const DEADLINE_MS = 15_000
 
-/** The page's own ASP client's bound on an answer (pool-client `http.ts`, `MAX_BODY_BYTES`), so the proxy refuses none it takes. */
+/** The page's own ASP client's bound on an answer (pool-client `http.ts`, `MAX_BODY_BYTES`): the proxy refuses none it takes for its size. */
 export const ASP_CAP_BYTES = 16 * 1024 * 1024
 
 export type Forwarded = { ok: true; status: number; body: Uint8Array } | { ok: false; reason: string }

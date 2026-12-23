@@ -1,6 +1,6 @@
 /**
  * The proxy's byte cap for each route: a bot route's is the page's own bound for what it reads there, so the proxy
- * never refuses an answer the page would take. Kept out of `proxy.ts`, so its routing loads none of the page's code.
+ * refuses none the page would take for its size. Kept out of `proxy.ts`, so its routing loads none of the page's code.
  */
 import { RECORD_LIMITS } from "../src/data/adapters/screened-record.ts"
 import { MAX_SNAPSHOT_BYTES } from "../src/data/adapters/snapshot-download.ts"

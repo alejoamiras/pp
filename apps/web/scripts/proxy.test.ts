@@ -154,7 +154,7 @@ function pageBotPaths(): Map<string, string> {
 }
 
 // Fails when the page reads a bot path that serve does not route: a testnet page asks every one at its own origin.
-test("every bot path the page builds is a route of serve's proxy under the page's same-origin bot path", () => {
+test("every bot path the page builds from a botUrl template literal is a route of serve's proxy under /bot", () => {
 	const paths = pageBotPaths()
 	expect([...paths.keys()]).toEqual(expect.arrayContaining(["/v1/records/latest", "/v1/snapshots/1"]))
 	for (const [path, file] of paths) {
@@ -301,6 +301,14 @@ test("serve hands the page's record and snapshot reads to the bot, up to the pag
 	onTestFinished(() => server.stop())
 	await expect.poll(() => server.output(), { timeout: 30_000, interval: 100 }).toContain("serving")
 	const page = `http://127.0.0.1:${port}`
+	// This test's own requests to serve skip an ambient HTTP_PROXY, as serve's own forwards do.
+	const ambient = { NO_PROXY: process.env.NO_PROXY, no_proxy: process.env.no_proxy }
+	onTestFinished(() => {
+		for (const [name, value] of Object.entries(ambient))
+			if (value === undefined) delete process.env[name]
+			else process.env[name] = value
+	})
+	bypassProxyForLoopback()
 	// The page's own reader over the page's own origin, as a testnet build's bot URL names it.
 	const text = await latestRecordText(`${page}/bot`, { fetch, timer: browserTimer, limits: RECORD_LIMITS })
 	expect(text).toBe(record)
