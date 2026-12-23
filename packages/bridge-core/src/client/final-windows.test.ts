@@ -130,14 +130,12 @@ it("reads a record's portal windows once each, above what L1 has finalized, and 
 	])
 })
 
-it("scans every window as without memory when the endpoint refuses to name a finalized block", async () => {
+it("scans every window as without memory when the endpoint refuses to name a finalized block, asking once per head", async () => {
 	const chain: Chain = { head: HEAD, finalized: "refused", logs: [], spent: false }
 	const { reader, pass } = await endpoint(chain)
 	const windows = new FinalWindows()
-	for (let i = 0; i < 2; i++) {
-		const r = await pass(() => resolveNullifier(reader, D, OPEN, false, 0n, windows))
-		expect(r).toEqual({ value: { kind: "open" }, logs: 8, finalized: 1 })
-	}
+	const both = () => Promise.all([OPEN, { ...OPEN, nullifier: 14n }].map((i) => resolveNullifier(reader, D, i, false, 0n, windows)))
+	for (let i = 0; i < 2; i++) expect(await pass(both)).toEqual({ value: [{ kind: "open" }, { kind: "open" }], logs: 16, finalized: 1 })
 })
 
 it("reads a record live, as without memory, from the pass its kept windows are contradicted on", async () => {

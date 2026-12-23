@@ -1,4 +1,4 @@
-import { BaseError, HttpRequestError, hexToBigInt, type PublicClient, RpcRequestError, TimeoutError } from "viem"
+import { BaseError, HttpRequestError, hexToBigInt, type PublicClient, ResponseBodyTooLargeError, RpcRequestError, TimeoutError } from "viem"
 import { BlockNotServedError } from "./lagging"
 
 /** A scan's use of a {@link FinalWindows}: the key its windows are kept under, and the finalized block they may reach. */
@@ -14,18 +14,28 @@ async function finalizedBlock(c: Pick<PublicClient, "request">): Promise<bigint 
 	}
 }
 
-/** Whether `e` is a read that failed (an HTTP or JSON-RPC error, a timeout, a lagging backend), which says nothing of a log. */
+/**
+ * Whether `e` is a read that failed (an HTTP or JSON-RPC error, a timeout, a body past its cap, a lagging backend),
+ * which says nothing of a log.
+ */
 const isReadFailure = (e: unknown): boolean =>
 	e instanceof BlockNotServedError ||
 	(e instanceof BaseError &&
-		e.walk((x) => x instanceof HttpRequestError || x instanceof RpcRequestError || x instanceof TimeoutError) !== null)
+		e.walk(
+			(x) =>
+				x instanceof HttpRequestError ||
+				x instanceof RpcRequestError ||
+				x instanceof TimeoutError ||
+				x instanceof ResponseBodyTooLargeError,
+		) !== null)
 
 /**
  * A client's memory of the log windows L1 has finalized, whose answers cannot change, so a later scan of the same key
  * starts above them. In memory only, lost on reload; one entry per scan key a session reads, each holding that key's
  * few logs. A key whose answer from memory its caller finds contradicted, or whose run throws for anything but a failed
  * read, is dropped and scanned live, as without this memory, for the rest of the session. The one limit: an endpoint
- * that names as finalized a block that is not is believed, as the page believes everything else it answers.
+ * that names as finalized a block that is not, or answers a finalized window from a fork L1 did not finalize, is
+ * believed until a reload.
  */
 export class FinalWindows {
 	readonly #kept = new Map<string, { to: bigint; logs: readonly unknown[] }>()
@@ -44,14 +54,10 @@ export class FinalWindows {
 		this.#kept.set(key, { to: hi, logs: [...(k?.logs ?? []), ...logs] })
 	}
 
-	/** The finalized block, at most `head`: read again for a head above every one seen, or after a read that named none. */
-	async #finalized(c: Pick<PublicClient, "request">, head: bigint): Promise<bigint | undefined> {
-		let last = this.#final
-		if (!last || head > last.head || ((await last.read) === undefined && this.#final === last)) {
-			last = this.#final = { head: last && last.head > head ? last.head : head, read: finalizedBlock(c) }
-		}
-		const finalized = await last.read
-		return finalized === undefined || finalized < head ? finalized : head
+	/** The finalized block, at most `head`, read once per head above every one seen; a miss means no memory until then. */
+	#finalized(c: Pick<PublicClient, "request">, head: bigint): Promise<bigint | undefined> {
+		if (!this.#final || head > this.#final.head) this.#final = { head, read: finalizedBlock(c) }
+		return this.#final.read.then((f) => (f === undefined || f < head ? f : head))
 	}
 
 	/**
