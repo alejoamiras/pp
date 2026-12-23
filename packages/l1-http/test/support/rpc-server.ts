@@ -1,15 +1,19 @@
 import { createServer, type RequestListener, type Server, type ServerResponse } from "node:http"
 import type { AddressInfo, Socket } from "node:net"
 
-/** A request as {@link serve} hands it to `answer`: the JSON-RPC id (0 for a body that is not JSON-RPC) and its path. */
-export type RpcRequest = { id: number; path: string }
+/**
+ * A request as {@link serve} hands it to `answer`: the JSON-RPC id and method (0 and "" for a body that is not JSON-RPC)
+ * and its path.
+ */
+export type RpcRequest = { id: number; method: string; path: string }
 
-const idOf = (raw: string): number => {
+const callOf = (raw: string): { id: number; method: string } => {
 	try {
-		return (JSON.parse(raw) as { id: number }).id
+		const { id, method } = JSON.parse(raw) as { id: number; method: string }
+		return { id, method }
 	} catch {
 		// A redirect followed as GET carries no body; the request still reaches `answer`, to be counted.
-		return 0
+		return { id: 0, method: "" }
 	}
 }
 
@@ -25,7 +29,7 @@ export function rpcServers() {
 				req.on("data", (c) => {
 					raw += c
 				})
-				req.on("end", () => answer({ id: idOf(raw), path: req.url ?? "/" }, res))
+				req.on("end", () => answer({ ...callOf(raw), path: req.url ?? "/" }, res))
 			}
 			const server = createServer(handler)
 			server.on("connection", (s) => {
