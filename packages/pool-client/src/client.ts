@@ -3,6 +3,7 @@ import {
 	type Address,
 	createPublicClient,
 	getAddress,
+	type Hash,
 	type Hex,
 	hexToBigInt,
 	isAddressEqual,
@@ -245,8 +246,8 @@ function client(
 			return deepFreeze(spend)
 		},
 
-		async changeOpening(spentNullifier) {
-			return changeOpeningOf(spentNullifier, pool, publicClient, keys())
+		async changeOpening(spentNullifier, inTx) {
+			return changeOpeningIn(inTx, spentNullifier, pool, publicClient, keys())
 		},
 
 		async nullifierOf(commitment) {
@@ -300,6 +301,22 @@ export function changeInReceipt(receipt: TransactionReceipt, nullifier: bigint, 
 /** Not `getBlockNumber`: viem may answer that from its head cache or a head request in flight, even at `cacheTime: 0`. */
 export async function freshHead(client: Pick<PublicClient, "request">): Promise<bigint> {
 	return hexToBigInt(await client.request({ method: "eth_blockNumber" }))
+}
+
+async function changeOpeningIn(
+	hash: Hash | undefined,
+	nullifier: bigint,
+	pool: PoolConfig,
+	publicClient: PublicClient,
+	keys: SpendKeys,
+): Promise<ChangeOpening> {
+	if (hash === undefined) return changeOpeningOf(nullifier, pool, publicClient, keys)
+	const opening = changeInReceipt(await publicClient.getTransactionReceipt({ hash }), nullifier, pool, keys)
+	if (opening) return opening
+	throw new PoolClientError(
+		"NULLIFIER_NOT_FOUND",
+		"the transaction holds no spend of this nullifier whose change opens to this client's keys",
+	)
 }
 
 async function changeOpeningOf(nullifier: bigint, pool: PoolConfig, publicClient: PublicClient, keys: SpendKeys): Promise<ChangeOpening> {

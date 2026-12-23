@@ -110,7 +110,8 @@ async function draftOf(d: ClaimDeployment, s: unknown, r: BridgeReceipt): Promis
 	const { session, secrets } = useSession(s, d.id)
 	const { nullifier, amount, leafIndex, messageKey, changeCommitment: committed } = r
 	const spent = await spentCommitmentOf(session.pool, nullifier)
-	const opening = await session.pool.changeOpening(nullifier)
+	// The bridge spends the note in the transaction that emits the receipt's event, so its receipt holds the change.
+	const opening = await session.pool.changeOpening(nullifier, r.l1TxHash)
 	if (changeCommitment(opening.precommitment, opening.label) !== committed) throw new BridgeClientError("OPENING_MISMATCH")
 	const claimSalt = deriveClaimSalt(secrets.claimKey, spent)
 	return { claimSalt, label: opening.label, changePrecommitment: opening.precommitment, nullifier, amount, messageKey, leafIndex }
