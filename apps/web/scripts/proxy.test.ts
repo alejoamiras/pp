@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { createServer, type IncomingHttpHeaders, type Server, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 import { join } from "node:path"
@@ -7,6 +7,7 @@ import { parseSignedAspLists } from "@pp/bridge-core/asp-record"
 import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vitest"
 import { HEADER_FILE, securityHeaders } from "../src/build/headers"
 import { TARGET_FILE } from "../src/build/plugins"
+import { SAME_ORIGIN } from "../src/build/same-origin"
 import { sponsoredFpcAddress } from "../src/build/sponsored-fpc"
 import { testnetTarget } from "../src/build/testnet"
 import { latestRecordText, RECORD_LIMITS } from "../src/data/adapters/screened-record"
@@ -137,6 +138,31 @@ describe("proxyRoute", () => {
 	})
 })
 
+/**
+ * Every bot path the page's code builds, as a `${…botUrl…}/<path>` template, with each further `${…}` as a sample
+ * value, and the file it is in. A bot URL built any other way escapes this list.
+ */
+function pageBotPaths(): Map<string, string> {
+	const src = fileURLToPath(new URL("../src/", import.meta.url))
+	const found = new Map<string, string>()
+	for (const rel of readdirSync(src, { recursive: true }) as string[]) {
+		if (!/\.tsx?$/.test(rel) || /\.test\.tsx?$|^test-utils\//.test(rel)) continue
+		for (const m of readFileSync(join(src, rel), "utf8").matchAll(/\$\{[^{}`]*\bbotUrl\b[^{}`]*\}(\/[^`]*)`/g))
+			found.set((m[1] as string).replace(/\$\{[^{}`]*\}/g, "1"), rel)
+	}
+	return found
+}
+
+// Fails when the page reads a bot path that serve does not route: a testnet page asks every one at its own origin.
+test("every bot path the page builds is a route of serve's proxy under the page's same-origin bot path", () => {
+	const paths = pageBotPaths()
+	expect([...paths.keys()]).toEqual(expect.arrayContaining(["/v1/records/latest", "/v1/snapshots/1"]))
+	for (const [path, file] of paths) {
+		const r = proxyRoute(`${SAME_ORIGIN.bot}${path}`, C)
+		expect(r?.upstream === "bot" ? r.url : null, `${file}: ${path}`).toBe(`${C.bot}${path}`)
+	}
+})
+
 describe("forward", () => {
 	let server: Server
 	let base = ""
@@ -242,13 +268,23 @@ async function testnetBuild(dir: string, botPort: number): Promise<{ file: strin
 }
 
 // Fails if serve answers the page's record read with anything but the bot's own record, for then a testnet page has no
-// record to send with though the bot holds one; or if it forwards any other record path.
-test("serve hands the page's record and snapshot reads to the bot, and no other record path", { timeout: 60_000 }, async () => {
+// record to send with though the bot holds one; if it caps a record below the page's bound; or if it forwards any other
+// record path.
+test("serve hands the page's record and snapshot reads to the bot, up to the page's bound, and no other record path", {
+	timeout: 90_000,
+}, async () => {
 	const record = served()
+	// The page's record, then one at the page's bound, which is above a snapshot's, then one a byte past it.
+	const records: (string | Buffer)[] = [
+		record,
+		Buffer.alloc(RECORD_LIMITS.maxBytes, 0x20),
+		Buffer.alloc(RECORD_LIMITS.maxBytes + 1, 0x20),
+	]
 	const seen: string[] = []
 	const bot = createServer((req, res) => {
 		seen.push(req.url ?? "")
-		const body = { "/v1/records/latest": record, "/v1/snapshots/latest": '{"sequence":"1"}' }[req.url ?? ""]
+		const body =
+			req.url === "/v1/records/latest" ? records.shift() : req.url === "/v1/snapshots/latest" ? '{"sequence":"1"}' : undefined
 		if (body === undefined) return res.writeHead(404).end()
 		res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(body) }).end(body)
 	})
@@ -269,8 +305,12 @@ test("serve hands the page's record and snapshot reads to the bot, and no other 
 	const text = await latestRecordText(`${page}/bot`, { fetch, timer: browserTimer, limits: RECORD_LIMITS })
 	expect(text).toBe(record)
 	expect(() => parseSignedAspLists(JSON.parse(text))).not.toThrow()
+	const raw = { headers: { "accept-encoding": "identity" } }
+	const atBound = await fetch(`${page}/bot/v1/records/latest`, raw)
+	expect([atBound.status, (await atBound.arrayBuffer()).byteLength]).toEqual([200, RECORD_LIMITS.maxBytes])
+	expect((await fetch(`${page}/bot/v1/records/latest`, raw)).status).toBe(502)
 	expect((await fetch(`${page}/bot/v1/snapshots/latest`)).status).toBe(200)
 	for (const path of ["/bot/v1/records/3", "/bot/v1/records/latest/", "/bot/v1/records"])
 		expect((await fetch(`${page}${path}`)).status, path).toBe(404)
-	expect(seen).toEqual(["/v1/records/latest", "/v1/snapshots/latest"])
+	expect(seen).toEqual(["/v1/records/latest", "/v1/records/latest", "/v1/records/latest", "/v1/snapshots/latest"])
 })
