@@ -15,7 +15,7 @@ import {
 	PORTAL,
 	SPENT_COMMITMENT,
 } from "../test/client-fakes"
-import { abortable, claimCall, claimPayload, waitClaimable } from "./claim"
+import { abortable, claimCall, claimInputOf, claimPayload, waitClaimable } from "./claim"
 import { sponsoredFpcAddress } from "./payload"
 import type { BridgeReceipt } from "./types"
 
@@ -61,6 +61,17 @@ describe("claimPayload", () => {
 		expect(unpaid.calls).toEqual([call])
 		expectSeedFor(p, TOKEN)
 		expectSeedFor(unpaid, TOKEN)
+	})
+
+	it("asks the pool for the change in the receipt's own transaction, never for a scan", async () => {
+		const t = await setup()
+		const r = receipt({ l1TxHash: toHex(0x5e7dn, { size: 32 }) })
+		await claimPayload(t.deployment, t.s, r)
+		await claimInputOf(t.deployment, t.s, r)
+		expect(t.pool.changeOpening.mock.calls).toEqual([
+			[NULLIFIER, r.l1TxHash],
+			[NULLIFIER, r.l1TxHash],
+		])
 	})
 
 	it("refuses a nullifier no owned note has, and an opening that does not commit to the receipt's change", async () => {

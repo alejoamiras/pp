@@ -1,4 +1,4 @@
-import type { Address, Hex } from "viem"
+import type { Address, Hash, Hex } from "viem"
 
 export type PoolConfig = {
 	chainId: number
@@ -90,8 +90,13 @@ export interface PoolClient {
 	notes(): Promise<PoolNoteView[]>
 	/** Proves a one-input spend of `amount` to `processor` with `data`; the rest returns as change. Never submits. */
 	prepareSpend(a: SpendRequest): Promise<PreparedSpend>
-	/** The change of the spend that published `spentNullifier`, recovered from chain logs alone. */
-	changeOpening(spentNullifier: bigint): Promise<ChangeOpening>
+	/**
+	 * The change of the spend that published `spentNullifier`, recovered from the chain alone. With `inTx`, the spend's
+	 * own transaction, from that receipt and no log read: `NULLIFIER_NOT_FOUND` when it holds no such spend, or none whose
+	 * change opens to this client, and viem's error when the endpoint has no such receipt. Without it, from a log scan of
+	 * the vault from its deploy block, one 1,000-block window a request, for a caller that knows only the nullifier.
+	 */
+	changeOpening(spentNullifier: bigint, inTx?: Hash): Promise<ChangeOpening>
 	/** For a note this client holds; `NOTE_NOT_FOUND` otherwise. */
 	nullifierOf(commitment: bigint): Promise<bigint>
 	/** Re-runs every spend check on `s`, change decryption included. */
