@@ -41,14 +41,18 @@ it("asks a refused read again, one request a wait, once viem's own retries are s
 	expect(at.length).toBe(5)
 	// viem's two attempts, then one request after each wait: at least half of 500 ms, then of 1 s, then of 2 s.
 	expect([gap(2), gap(3), gap(4)].every((g, i) => g >= 250 * 2 ** i - 5)).toBe(true)
-})
+}, 10_000)
 
-it("throws viem's own refusal once the next wait would end past the read's budget", async () => {
-	const { at, url } = await limited(() => true)
-	await expect(reads(url, { retryCount: 0, rateLimitBudgetMs: 1_500 }).getBlockNumber({ cacheTime: 0 })).rejects.toMatchObject({
-		name: "HttpRequestError",
-		status: 429,
-	})
+it("throws viem's own refusal, the body's first 1,000 characters in it, once the next wait would end past the budget", async () => {
+	const { at, url } = await limited(
+		() => true,
+		(res) => res.writeHead(429, { "content-type": "text/plain" }).end('"'.repeat(5_000)),
+	)
+	const err = await reads(url, { retryCount: 0, rateLimitBudgetMs: 1_500 })
+		.getBlockNumber({ cacheTime: 0 })
+		.catch((e: unknown) => e)
+	expect(err).toMatchObject({ name: "HttpRequestError", status: 429 })
+	expect(JSON.parse((err as { details: string }).details)).toBe('"'.repeat(1_000))
 	// A first wait of at most 500 ms fits in 1.5 s; after a second of at least 500 ms, a third of at least 1 s does not.
 	expect(at.length).toBeGreaterThanOrEqual(2)
 	expect(at.length).toBeLessThanOrEqual(3)

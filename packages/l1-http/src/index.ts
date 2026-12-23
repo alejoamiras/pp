@@ -227,13 +227,13 @@ function isReadRequest(body: unknown): boolean {
 
 /**
  * A read's refusal for rate as an HTTP 429 that viem reads as an `HttpRequestError` keeping its status and headers, the
- * body as text under `error`. viem keeps neither for a body it can read as a JSON-RPC error, and an empty body labelled
+ * body's first 1,000 characters as text under `error`. viem keeps neither for a body it can read as a JSON-RPC error, and an empty body labelled
  * JSON fails its parse without them, so the Retry-After would be lost and the answer would not read as a 429.
  */
 function rateRefusal(text: string, meta: { headers: Headers }): Response {
 	const headers = new Headers(meta.headers)
 	headers.delete("content-length")
-	return new Response(JSON.stringify({ error: text }), { status: 429, statusText: "Too Many Requests", headers })
+	return new Response(JSON.stringify({ error: text.slice(0, 1_000) }), { status: 429, statusText: "Too Many Requests", headers })
 }
 
 /** A read's 429, its body read within the small cap, as {@link rateRefusal} gives it. */
@@ -332,7 +332,8 @@ type RpcRequest = ReturnType<HttpTransport>["request"]
  * per-status retry switch, so a refused read ends within the longer of that round and `budgetMs`, plus one attempt.
  * Every later attempt is a single request, so the endpoint is asked once per wait. viem's `dedupe` joins identical reads
  * within one attempt only: after a refusal each caller waits and asks on its own. A JSON-RPC 429 inside a 200 waits this
- * backoff alone: viem keeps no headers for it.
+ * backoff alone: viem keeps no headers for it. The budget governs when a wait may start: a page that sleeps during one
+ * may ask once more when it wakes.
  */
 async function readWithin(request: RpcRequest, r: Parameters<RpcRequest>[0], o: Parameters<RpcRequest>[1], budgetMs: number) {
 	const start = performance.now()
@@ -372,7 +373,8 @@ function rateLimitTolerant(inner: HttpTransport, budgetMs: number): HttpTranspor
  * backoff between them (about 4 × `timeout` + 1 s at the defaults); a retry after an error answer that names a
  * Retry-After waits up to `maxRetryAfterS` instead of the backoff. A read refused for rate past viem's retries is asked
  * again, one request at a time, while each wait ends within `rateLimitBudgetMs` of its start (15 s at the default), so it
- * fails within the longer of viem's round and that budget, plus one attempt; a send is not.
+ * fails within the longer of viem's round and that budget, plus one attempt, unless the page sleeps during a wait; a send
+ * is not.
  *
  * Two limits. A per-request `signal` (viem's `request(args, { signal })`) replaces viem's timer, so such a read is
  * bounded by that signal alone. An answer whose status lies outside 200–599 cannot be rebuilt as a Response; it reaches
