@@ -48,6 +48,7 @@ import { type EffectAnchorer, type EffectPin, namesTx, PinHeaderMissingError, re
 import { BlockNotServedError, isNotServed, retryLagging } from "./lagging"
 import { publicEventsPage } from "./public-events"
 import { ragequitCalls } from "./ragequit-payload"
+import type { FinalWindows, ScanMemory } from "./final-windows"
 import { windowedLogs } from "./resolve"
 import type { ClientTiming } from "./timing"
 import { onceFulfilled } from "./once"
@@ -164,6 +165,8 @@ export type ExitContext = {
 	cosigner?: ExitCosigner | PolicyExitCosigner
 	/** Proves a ticket's transaction effect at the anchor its events were read at. */
 	effects: Pick<EffectAnchorer, "anchored" | "ancestor">
+	/** The client's finalized portal windows, which a paid ticket's settlement scan reads above. */
+	windows?: FinalWindows
 }
 
 const TICKET_EVENTS = { ragequit: "RagequitTicket", public: "PublicExitTicket" } as const
@@ -682,17 +685,23 @@ export function exitReads(c: ExitContext): ExitReads<ExitProof> {
 		},
 		settledTx: async (t, at) => {
 			const exitId = ticketExitId(t)
-			const [log] = await windowedLogs(d.deployBlock, at.number, true, async (fromBlock, toBlock) => {
-				const window = await c.reader.getLogs({ address: d.portal, event: EXIT_SETTLED, args: { exitId }, fromBlock, toBlock })
-				// A backend that ignores the topic filter answers other exits' events too.
-				return window.filter((l) => l.args.exitId?.toLowerCase() === exitId)
-			})
-			if (!log) return null
-			// The enclave co-signs an exit id only with the message at that index of that transaction, which commits to
-			// payee, amount and label.
-			if (!paysTicket(t, log.args)) throw new BridgeClientError("RPC_INCONSISTENT")
-			await assertCanonical(c, log.blockNumber, log.blockHash)
-			return log.transactionHash
+			const find = async (memory?: ScanMemory) => {
+				const window = async (fromBlock: bigint, toBlock: bigint) => {
+					const logs = await c.reader.getLogs({ address: d.portal, event: EXIT_SETTLED, args: { exitId }, fromBlock, toBlock })
+					// A backend that ignores the topic filter answers other exits' events too.
+					return logs.filter((l) => l.args.exitId?.toLowerCase() === exitId)
+				}
+				const [log] = await windowedLogs(d.deployBlock, at.number, true, window, memory)
+				if (!log) return null
+				// The enclave co-signs an exit id only with the message at that index of that transaction, which commits to
+				// payee, amount and label.
+				if (!paysTicket(t, log.args)) throw new BridgeClientError("RPC_INCONSISTENT")
+				await assertCanonical(c, log.blockNumber, log.blockHash)
+				return log.transactionHash
+			}
+			// Asked only of a paid ticket, whose settlement emitted its event: none found contradicts the answer.
+			if (!c.windows) return find()
+			return c.windows.scan(c.reader, `settled:${d.portal}:${d.deployBlock}:${exitId}`, at.number, find, (tx) => tx !== null)
 		},
 		paid: (t, at) => paidAt(c, t, at),
 	}

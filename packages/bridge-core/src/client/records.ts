@@ -4,6 +4,7 @@ import { bridgeMessageKey } from "@pp/bridge-spec/aztec"
 import { latestMined, observe, pendingStep } from "./attempts"
 import { guarded } from "./boundary"
 import { type ClaimNode, type ClaimState, claimState } from "./claim"
+import type { FinalWindows } from "./final-windows"
 import { Journal, type JournalRecord, type KeyValueStore } from "./journal"
 import { bridgedReceipts, type ResolverClient, type ResolverDeployment, resolveNullifier } from "./resolve"
 import { type SessionPool, type SessionSecrets, useSession } from "./session"
@@ -14,6 +15,8 @@ export type RecordsContext = {
 	reader: ResolverClient
 	node: ClaimNode
 	store: KeyValueStore
+	/** The client's finalized portal windows, which each record's resolve reads above. */
+	windows?: FinalWindows
 }
 
 type Ctx = RecordsContext & { journal: Journal; secrets: SessionSecrets }
@@ -36,7 +39,7 @@ async function viewOf(c: Ctx, record: JournalRecord, spentCommitment: bigint): P
 	const observed = await Promise.all(record.attempts.map((a) => observe(c.reader, a)))
 	const mined = latestMined(observed)
 	const intent = { nullifier: record.nullifier, amount: record.amount, secretHash }
-	const r = await resolveNullifier(c.reader, c.deployment, intent, mined !== undefined, mined?.block)
+	const r = await resolveNullifier(c.reader, c.deployment, intent, mined !== undefined, mined?.block, c.windows)
 	const base = {
 		id: await c.journal.id(record.nullifier),
 		nullifier: record.nullifier,

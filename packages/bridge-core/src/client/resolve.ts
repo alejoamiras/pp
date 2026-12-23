@@ -4,6 +4,7 @@ import { BaseError, ContractFunctionRevertedError, decodeEventLog, getAbiItem, h
 import { bridgeMessageKey, type MessageEndpoints } from "@pp/bridge-spec/aztec"
 import { PROCESSOR_PORTAL_ABI } from "../factory-abi"
 import { BridgeClientError, type StaleRootCode } from "./errors"
+import type { FinalWindows, ScanMemory } from "./final-windows"
 import type { BridgeReceipt } from "./types"
 
 export type ResolverClient = Pick<
@@ -44,27 +45,47 @@ export async function freshHead(c: Pick<PublicClient, "request">): Promise<bigin
 	return hexToBigInt(await c.request({ method: "eth_blockNumber" }))
 }
 
-/** `query`'s unremoved logs from `from` to `head`, in fixed windows; stops at the first window holding any if `first`. */
-export async function windowedLogs<L extends { removed: boolean }>(
+/**
+ * `query`'s unremoved logs from `from` to `head`, in fixed windows; stops at the first window holding any if `first`.
+ * With `memory`, the windows kept under its key are not read again, their logs cut at `head`, and each window read at
+ * or below its finalized block is kept.
+ */
+export async function windowedLogs<L extends { removed: boolean; blockNumber: bigint | null }>(
 	from: bigint,
 	head: bigint,
 	first: boolean,
 	query: (fromBlock: bigint, toBlock: bigint) => Promise<L[]>,
+	memory?: ScanMemory,
 ): Promise<L[]> {
-	const found: L[] = []
-	for (let lo = from; lo <= head; lo += L1_LOG_WINDOW) {
+	const kept = memory?.windows.kept(memory.key) as { to: bigint; logs: readonly L[] } | undefined
+	const found = (kept?.logs ?? []).filter((l) => l.blockNumber !== null && l.blockNumber <= head)
+	if (first && found.length) return found
+	for (let lo = kept ? kept.to + 1n : from; lo <= head; lo += L1_LOG_WINDOW) {
 		const hi = lo + L1_LOG_WINDOW - 1n < head ? lo + L1_LOG_WINDOW - 1n : head
-		found.push(...(await query(lo, hi)).filter((l) => !l.removed))
+		const logs = (await query(lo, hi)).filter((l) => !l.removed)
+		found.push(...logs)
+		if (memory && hi <= memory.finalized) memory.windows.keep(memory.key, from, lo, hi, logs)
 		if (first && found.length) break
 	}
 	return found
 }
 
 /** The portal's `BridgedFromPool` logs for any of `nullifiers` up to `head`; stops at the first if `first`. */
-function bridgedLogs(c: ResolverClient, d: ResolverDeployment, nullifiers: readonly bigint[], head: bigint, first: boolean) {
+function bridgedLogs(
+	c: ResolverClient,
+	d: ResolverDeployment,
+	nullifiers: readonly bigint[],
+	head: bigint,
+	first: boolean,
+	memory?: ScanMemory,
+) {
 	const args = { nullifier: [...nullifiers] }
-	return windowedLogs(d.deployBlock, head, first, (fromBlock, toBlock) =>
-		c.getLogs({ address: d.portal, event: BRIDGED, args, fromBlock, toBlock }),
+	return windowedLogs(
+		d.deployBlock,
+		head,
+		first,
+		(fromBlock, toBlock) => c.getLogs({ address: d.portal, event: BRIDGED, args, fromBlock, toBlock }),
+		memory,
 	)
 }
 
@@ -103,6 +124,7 @@ export async function bridgedReceipts(c: ResolverClient, d: ResolverDeployment, 
  *
  * @param ownSucceeded whether any of the user's own transactions for this nullifier succeeded
  * @param minHead a block the scan must reach, such as a receipt's: a node can lag the one that served it
+ * @param windows the client's finalized windows; an answer other than `bridged` or `open` from kept ones is read again
  */
 export async function resolveNullifier(
 	c: ResolverClient,
@@ -110,10 +132,26 @@ export async function resolveNullifier(
 	intent: BridgeIntent,
 	ownSucceeded: boolean,
 	minHead = 0n,
+	windows?: FinalWindows,
 ): Promise<Resolution> {
 	const latest = await freshHead(c)
 	const head = latest > minHead ? latest : minHead
-	const [log] = await bridgedLogs(c, d, [intent.nullifier], head, true)
+	const at = (memory?: ScanMemory) => resolveAt(c, d, intent, ownSucceeded, head, memory)
+	if (!windows) return at()
+	const key = `bridged:${d.portal}:${d.deployBlock}:${intent.nullifier}`
+	return windows.scan(c, key, head, at, (r) => r.kind === "bridged" || r.kind === "open")
+}
+
+/** {@link resolveNullifier} at `head`, its log scan through `memory` when given. */
+async function resolveAt(
+	c: ResolverClient,
+	d: ResolverDeployment,
+	intent: BridgeIntent,
+	ownSucceeded: boolean,
+	head: bigint,
+	memory?: ScanMemory,
+): Promise<Resolution> {
+	const [log] = await bridgedLogs(c, d, [intent.nullifier], head, true, memory)
 	if (log) {
 		const { args, receipt } = receiptOf(d, log)
 		const expected = await bridgeMessageKey(d, args, intent.secretHash)
