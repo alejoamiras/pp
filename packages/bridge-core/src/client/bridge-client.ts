@@ -25,6 +25,7 @@ import {
 import { type ExitPrivateNode, type ExitPrivateRequest, exitPrivatePayload } from "./exit-private"
 import { exitPublicPayload } from "./exit-public"
 import { exitStatus } from "./exits"
+import { FinalWindows } from "./final-windows"
 import {
 	type ClientCosigner,
 	type ExitContext,
@@ -248,8 +249,9 @@ export function bridgeClientOver(
 			prepareBridgeSpend(s, { note: spend.spentCommitment, amount: spend.amount, portal: named.portal, recipient: spend.recipient }),
 		receiptTimeoutMs,
 	})
-	const recordsContext = async (): Promise<RecordsContext> => ({ deployment: await deployment(), reader, node, store })
-	const exitIo = { reader, node, timing, effects: effectAnchorer(node) }
+	const windows = new FinalWindows()
+	const recordsContext = async (): Promise<RecordsContext> => ({ deployment: await deployment(), reader, node, store, windows })
+	const exitIo = { reader, node, timing, effects: effectAnchorer(node), windows }
 	const exitContext = async (batch = false): Promise<ExitContext> => ({ deployment: await deployment(batch), ...exitIo })
 	const exits = <T>(f: (c: ExitContext) => Promise<T>, batch = false) => guarded(async () => f(await exitContext(batch)))
 	// Resolved only by the calls that read it, so a factory's unusable result leaves listings and payloads working.
