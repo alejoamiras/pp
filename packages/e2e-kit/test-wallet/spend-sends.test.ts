@@ -633,7 +633,7 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		expect(h.count("simulate")).toBe(0)
 	})
 
-	it("refuses an ordinary send whose proof enqueues a hub ticket or exit, publishes a ragequit S1, or carries hub calldata that does not decode", async () => {
+	it("refuses an ordinary send whose proof enqueues a ragequit ticket or the public exit, publishes a ragequit S1, or carries hub calldata that does not decode", async () => {
 		const h = await sendHarness()
 		const { s1 } = await h.sealed()
 		const ordinary = await h.ordinary()
@@ -644,7 +644,6 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		const exitPublic = (data: Fr[]) => publicCall(h.hub, data)
 		const cases: [Proven, string][] = [
 			[{ enqueued: [await enqueued(h.hub, "_ragequit_ticket", args)] }, "SPEND_SEND_REFUSED"],
-			[{ enqueued: [await enqueued(h.hub, "_exit_ticket", exitArgs)] }, "SPEND_EXIT_UNSUPPORTED"],
 			[{ enqueued: [await exitPublic(exitData)] }, "SPEND_EXIT_UNSUPPORTED"],
 			[{ logs: await s1Logs(s1, h.world.w.core.token) }, "SPEND_SEND_REFUSED"],
 			// The SDK hands an empty calldata for a hash it holds none for.
@@ -659,6 +658,27 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 			refused(h, await h.send(ordinary), code)
 		}
 		expect(h.proved()).toBe(cases.length)
+	})
+
+	it("refuses an ordinary send whose proof settles a screened exit with no S1 of its own, or with a claims S1", async () => {
+		const h = await sendHarness()
+		const { body } = await h.sealed()
+		const ticket = await enqueued(h.hub, "_exit_ticket", ticketArgs(h.world).slice(0, 3))
+		const burn = await enqueued(h.token, "finish_checked_burn", [Fr.random()], undefined, labelledTokenArtifact)
+		const claims = await s1Logs(await signedS1({ ...body, kind: "claims" }), h.world.w.core.token)
+		// Another contract's private code calls the hub's exit: the payload's top-level calls show none of it.
+		const cases: Proven[] = [
+			{ enqueued: [burn, ticket] },
+			{ enqueued: [ticket] },
+			{ enqueued: [burn] },
+			{ enqueued: [burn, ticket], logs: claims },
+		]
+		const replies: string[] = []
+		for (const proof of cases) {
+			h.prover.prove = async () => provenTx(proof)
+			replies.push(await h.send(await h.ordinary()))
+		}
+		expect([replies, h.submitted()]).toEqual([cases.map(() => "SPEND_SEND_REFUSED"), [0, 0]])
 	})
 
 	it("refuses, before any proof, a validity capsule out of its one layout, or two of them", async () => {

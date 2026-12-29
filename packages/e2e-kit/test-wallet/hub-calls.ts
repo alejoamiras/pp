@@ -19,7 +19,7 @@ import { labelledTokenArtifact, tokenBridgeHubArtifact } from "@pp/bridge-core/a
 /** The hub's exits this wallet does not send on a policy generation. */
 const EXITS = ["exit_private", "exit_private_pair", "exit_public"]
 /** The hub's public functions that settle an exit this wallet does not send. */
-export const ENQUEUED_EXITS = ["exit_public", "_exit_ticket"]
+export const ENQUEUED_EXITS = ["exit_public"]
 /**
  * The token's functions a payload may call at its top level on a policy generation besides `transfer_private`, which a
  * kept spend protects: none spends a private note. Every other function and every unknown selector is refused.
