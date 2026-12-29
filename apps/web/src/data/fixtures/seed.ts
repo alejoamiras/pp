@@ -112,7 +112,8 @@ export interface FixtureRequest {
 	/** The account whose wallet lists the request's event; `owner` when absent. */
 	deliveredTo?: AztecAddress
 	txHash: `0x${string}`
-	paid?: { payer: AztecAddress; amount: bigint }
+	/** `block` is where the payment landed; a world stored before it was kept reads its payment as final. */
+	paid?: { payer: AztecAddress; amount: bigint; block?: number }
 }
 
 export interface WorldState {
