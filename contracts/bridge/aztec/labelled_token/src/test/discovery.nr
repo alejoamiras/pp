@@ -1,7 +1,7 @@
 // Discovery under a pin: the writer's refusals, and what the handler stores. Every check's verdict on a crafted S1 is
 // pinned by keystone's `v1_validity_discovery`; these tests run the handler and its oracles against real transactions.
 use crate::{
-    discovery::handle_message,
+    discovery::{archived_block, block_time, handle_message},
     discovery_pin::unpinned_discovery_ran,
     LabelledToken,
     note::LabelledNote,
@@ -18,15 +18,19 @@ use aztec::{
     note::note_interface::{NoteHash, NoteType},
     oracle::capsules,
     protocol::{
+        abis::block_header::BlockHeader,
         address::{AztecAddress, EthAddress},
+        constants::ARCHIVE_HEIGHT,
         hash::{
             compute_note_hash_nonce, compute_siloed_note_hash, compute_siloed_nullifier, compute_unique_note_hash,
             poseidon2_hash_with_separator,
         },
-        traits::{FromField, Hash, Packable, ToField},
+        merkle_tree::{MembershipWitness, root::root_from_sibling_path},
+        traits::{Empty, FromField, Hash, Packable, ToField},
     },
 };
 use bridge_stub::BridgeStub;
+use std::test::OracleMock;
 use pp_hash::{
     validity::{decode_validity_payload, DiscoveryPin, register_signer_content, validity_digest_v1},
     validity_da::{MAX_VALIDITY_PAYLOAD, VALIDITY_KIND_SCREENED},
@@ -150,9 +154,6 @@ unconstrained fn pinned_discovery_drops_an_output_without_an_s1() {
     assert_eq(balance(s, s.user), 0);
 }
 
-/// Registers `KEY` with `recipient()` under `registry()`, pins `LINK` with `pinned`, then mints 10 of `L` to the user
-/// in a transaction whose S1, anchored at the latest block, lists that output and requires the nullifier the stub
-/// pushes. Signed by `KEY` when `signed`; otherwise it carries `r = s = 1`, canonical and no signature under `KEY`.
 /// The S1 of `kind` under `LINK` and `KEY`, registered at `index`, anchored at `anchor`, requiring `required` and
 /// listing `listed`. Signed by `KEY` when `signed`; otherwise it carries `r = s = 1`, canonical and no signature under
 /// `KEY`.
@@ -187,6 +188,9 @@ unconstrained fn latest(s: Setup) -> (u32, Field, u64) {
     })
 }
 
+/// Registers `KEY` with `recipient()` under `registry()`, pins `LINK` with `pinned`, then mints 10 of `L` to the user
+/// in a transaction whose S1, anchored at the latest block, lists that output and requires the nullifier the stub
+/// pushes. Signed by `KEY` when `signed`; otherwise it carries `r = s = 1`, canonical and no signature under `KEY`.
 unconstrained fn mint_under_s1(s: Setup, pinned: AztecAddress, signed: bool) {
     let index = s.env.send_l1_to_l2_message(register_signer_content(KEY), 0, registry(), recipient());
     s.env.execute_utility(LabelledToken::at(s.token).store_discovery_pin(registry(), pinned, LINK));
@@ -360,4 +364,70 @@ unconstrained fn discovery_skips_an_output_message_naming_another_owner() {
         handle_message(s.token, OUTPUT_MSG_TYPE_ID, LabelledNote::get_id() as u64, content, tx, s.user);
         assert(!unpinned_discovery_ran(s.token));
     });
+}
+
+// The archive and header reads under mocked oracles: a read that cannot be checked fails, never drops or takes.
+
+/// A sibling path, distinct at every level.
+unconstrained fn archive_path() -> [Field; ARCHIVE_HEIGHT] {
+    let mut path = [0; ARCHIVE_HEIGHT];
+    for i in 0..ARCHIVE_HEIGHT {
+        path[i] = 0x5000 + i as Field;
+    }
+    path
+}
+
+/// A synced header whose archive has filled leaves `0..filled` and holds `leaf` at index 7 under `archive_path`.
+unconstrained fn synced_header(leaf: Field, filled: Field) -> BlockHeader {
+    let mut header = BlockHeader::empty();
+    header.last_archive.root = root_from_sibling_path(leaf, 7, archive_path());
+    header.last_archive.next_available_leaf_index = filled;
+    header
+}
+
+/// Block 7's header, at time `timestamp`.
+unconstrained fn header_at(timestamp: u64) -> BlockHeader {
+    let mut header = BlockHeader::empty();
+    header.global_variables.block_number = 7;
+    header.global_variables.timestamp = timestamp;
+    header
+}
+
+/// Answers every archive read with a witness at `index` under `archive_path`.
+unconstrained fn mock_witness(index: Field) {
+    let _ = OracleMock::mock("aztec_utl_getBlockHashMembershipWitness").returns(Option::some(
+        MembershipWitness { leaf_index: index, sibling_path: archive_path() },
+    ));
+}
+
+#[test]
+unconstrained fn chain_reads_take_a_witness_that_folds_and_a_header_that_hashes_to_its_block() {
+    mock_witness(7);
+    let _ = OracleMock::mock("aztec_utl_getBlockHeader").returns(header_at(1234));
+    assert_eq(archived_block(synced_header(0xb10c, 8), 0xb10c), Option::some(7));
+    assert_eq(block_time(7, header_at(1234).hash()), 1234);
+}
+
+#[test]
+unconstrained fn chain_reads_find_no_block_with_a_zero_hash() {
+    mock_witness(7);
+    assert(archived_block(synced_header(0, 8), 0).is_none());
+}
+
+#[test(should_fail_with = "pp discovery: the archive witness of a block does not fold to the synced archive")]
+unconstrained fn chain_reads_fail_on_an_archive_witness_that_does_not_fold() {
+    mock_witness(8);
+    let _ = archived_block(synced_header(0xb10c, 9), 0xb10c);
+}
+
+#[test(should_fail_with = "pp discovery: the archive witness of a block does not fold to the synced archive")]
+unconstrained fn chain_reads_fail_on_an_archive_witness_past_the_last_filled_leaf() {
+    mock_witness(7);
+    let _ = archived_block(synced_header(0xb10c, 7), 0xb10c);
+}
+
+#[test(should_fail_with = "pp discovery: a block header does not hash to its block's hash")]
+unconstrained fn chain_reads_fail_on_a_header_of_another_block() {
+    let _ = OracleMock::mock("aztec_utl_getBlockHeader").returns(header_at(1234));
+    let _ = block_time(7, header_at(999).hash());
 }

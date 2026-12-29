@@ -152,23 +152,29 @@ unconstrained fn output_siloed_note_hash(
 #[oracle(aztec_utl_getBlockHeader)]
 unconstrained fn get_block_header_oracle(_block_number: u32) -> BlockHeader {}
 
-/// The number of the block with hash `block_hash` if the archive of `header` holds it. A witness is taken only once
-/// it folds to that archive's root at an index inside the tree, so the number is checked, never trusted; a witness
-/// that does not is a read that failed, and fails.
-unconstrained fn archived_block(header: BlockHeader, block_hash: Field) -> Option<u32> {
-    get_maybe_block_hash_membership_witness(header, block_hash).map(|w| {
-        let index = w.leaf_index as u64;
-        let inside = (index as Field == w.leaf_index) & (index < (1 << ARCHIVE_HEIGHT as u64));
-        assert(
-            inside & (root_from_sibling_path(block_hash, w.leaf_index, w.sibling_path) == header.last_archive.root),
-            "pp discovery: the archive witness of a block does not fold to the synced archive",
-        );
-        w.leaf_index as u32
-    })
+/// The number of the block with hash `block_hash` if the archive of `header` holds it; zero, an empty leaf's value,
+/// is no block's. A witness is taken only once it folds to that archive's root at a leaf the archive has filled, so the
+/// number is checked, never trusted; a witness that does not is a read that failed, and fails.
+pub(crate) unconstrained fn archived_block(header: BlockHeader, block_hash: Field) -> Option<u32> {
+    if block_hash == 0 {
+        Option::none()
+    } else {
+        get_maybe_block_hash_membership_witness(header, block_hash).map(|w| {
+            let index = w.leaf_index as u64;
+            let filled = (index as Field == w.leaf_index)
+                & (index < (1 << ARCHIVE_HEIGHT as u64))
+                & (index < header.last_archive.next_available_leaf_index as u64);
+            assert(
+                filled & (root_from_sibling_path(block_hash, w.leaf_index, w.sibling_path) == header.last_archive.root),
+                "pp discovery: the archive witness of a block does not fold to the synced archive",
+            );
+            w.leaf_index as u32
+        })
+    }
 }
 
 /// The time of block `number`, read only from a header that hashes to `block_hash`.
-unconstrained fn block_time(number: u32, block_hash: Field) -> u64 {
+pub(crate) unconstrained fn block_time(number: u32, block_hash: Field) -> u64 {
     let header = get_block_header_oracle(number);
     assert(header.hash() == block_hash, "pp discovery: a block header does not hash to its block's hash");
     header.timestamp()

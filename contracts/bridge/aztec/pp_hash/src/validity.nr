@@ -384,9 +384,10 @@ unconstrained fn held_once(siloed_note_hash: Field, effect: TxEffect) -> bool {
     let mut held = 0;
     for i in 0..MAX_NOTE_HASHES_PER_TX {
         let h = effect.note_hashes[i];
-        if (h != 0)
-            & (compute_unique_note_hash(compute_note_hash_nonce(first_nullifier, i), siloed_note_hash) == h) {
-            held += 1;
+        if h != 0 {
+            if compute_unique_note_hash(compute_note_hash_nonce(first_nullifier, i), siloed_note_hash) == h {
+                held += 1;
+            }
         }
     }
     (first_nullifier != 0) & (held == 1)

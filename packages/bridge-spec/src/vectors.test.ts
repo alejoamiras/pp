@@ -107,7 +107,7 @@ const FLOORS: Record<string, number> = {
 	validity: 18,
 	validitySignature: 10,
 	registerSigner: 12,
-	validityDiscovery: 36,
+	validityDiscovery: 37,
 	blockHeader: 5,
 }
 const TS_REJECTION_CODES = [

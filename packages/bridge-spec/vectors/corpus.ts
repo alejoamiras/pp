@@ -783,7 +783,7 @@ async function validityDiscoveryCases(fresh: string) {
 	const v = Number.parseInt(signature.slice(130), 16)
 	const other = (v === 27 ? 28 : 27).toString(16)
 	const record = { ...body, signerKey, registrationLeafIndex: index, signature }
-	const { firstNullifier, held, noteHashes, anchorTime, chain } = await landing(s, BigInt(body.siloedNoteHashes[1] as Hex))
+	const { firstNullifier, held, noteHashes, underZero, anchorTime, chain } = await landing(s, BigInt(body.siloedNoteHashes[1] as Hex))
 	const base = {
 		payload: encodeValidityPayloadV1(record).map(h32),
 		teeRegistry: core.teeRegistry,
@@ -824,6 +824,7 @@ async function validityDiscoveryCases(fresh: string) {
 		["held_twice", { noteHashes: [...noteHashes.slice(0, 2), await held(firstNullifier, 2)] }, R.held],
 		["held_at_another_index", { noteHashes: [noteHashes[0], h32(s.field()), noteHashes[1]] as Hex[] }, R.held],
 		["held_under_another_first_nullifier", { nullifiers: [h32(s.field()), ...base.nullifiers.slice(1)] }, R.held],
+		["first_nullifier_zero", { nullifiers: [h32(0n), ...base.nullifiers.slice(1)], noteHashes: underZero }, R.held],
 		["required_nullifier_missing", { nullifiers: base.nullifiers.filter((n) => n !== body.requiredNullifiers[0]) }, R.nullifiers],
 		["required_nullifier_zero", { payload: payload({ requiredNullifiers: [...body.requiredNullifiers, h32(0n)] }) }, R.nullifiers],
 		["exit_missing", { exits: base.exits.slice(0, 1) }, R.exits],
@@ -850,7 +851,8 @@ async function validityDiscoveryCases(fresh: string) {
 /**
  * A transaction effect that holds `output` once, at index 1 under the nonce of its first nullifier, and the chain as
  * its reader sees it: the S1's anchor block in the archive, and the transaction landed half a window after it. `held`
- * is `output`'s unique hash at another index or under another first nullifier.
+ * is `output`'s unique hash at another index or under another first nullifier; `underZero` holds it once under a zero
+ * one.
  */
 async function landing(s: ReturnType<typeof seeded>, output: bigint) {
 	const firstNullifier = s.field()
@@ -865,7 +867,8 @@ async function landing(s: ReturnType<typeof seeded>, output: bigint) {
 		landedHash: h32(s.field()),
 		landedTime: h32(anchorTime + SPEND_WINDOW / 2n),
 	}
-	return { firstNullifier, held, noteHashes, anchorTime, chain }
+	const underZero = [noteHashes[0], await held(0n, 1), noteHashes[2]] as Hex[]
+	return { firstNullifier, held, noteHashes, underZero, anchorTime, chain }
 }
 
 /** The S1 payload of `body`, signed again under `key`: a change to the body moves its digest. */
