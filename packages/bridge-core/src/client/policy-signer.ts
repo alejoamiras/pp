@@ -244,11 +244,12 @@ export type PolicyExitCosigner = { cosignTicket(t: ExitTicket, at: ExitPin): Pro
 /**
  * The policy co-signer behind `t`. `settleRequest` builds the request for a ticket at the pinned L1 block, which the
  * client takes at L1's finalized header, where the signer's host checks the archive (`settleRequestFor` with the
- * client's node, reader and deployment). The answer must be the ticket's exit at the
- * request's checkpoint or an earlier one: the enclave answers a repeated exit with its first co-signature, made at the
- * checkpoint the first request named.
+ * client's node, reader and deployment). The enclave answers each request with a co-signature at that request's own
+ * checkpoint, and signs again for a new archive root, so the answer must be the ticket's exit at exactly the request's
+ * checkpoint: the portal checks a co-signature against the archive of the checkpoint it names, and one at any other
+ * was made for another request, over an archive root this request did not name.
  * @throws PolicySignerRefused with the enclave's or host's code; `RESPONSE_MISMATCH` when the answer is another exit's or
- *   a later checkpoint's
+ *   another checkpoint's
  */
 export function policyExitCosigner(
 	t: SignerTransport,
@@ -260,7 +261,7 @@ export function policyExitCosigner(
 			const answer = await cosignSettle(t, req)
 			if (!answer.ok) throw new PolicySignerRefused(answer.error)
 			const exitId = exitIdOf(ticket.l2TxHash, ticket.messageIndexInTx)
-			if (answer.result.exitId.toLowerCase() !== exitId.toLowerCase() || answer.result.checkpointNumber > req.checkpointNumber)
+			if (answer.result.exitId.toLowerCase() !== exitId.toLowerCase() || answer.result.checkpointNumber !== req.checkpointNumber)
 				throw new PolicySignerRefused("RESPONSE_MISMATCH")
 			return answer.result
 		},

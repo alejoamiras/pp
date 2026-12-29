@@ -248,7 +248,7 @@ describe("the policy signer client", () => {
 		expect(await signValiditySealed(host.t, sealed, open)).toEqual({ ok: false, error: "BUSY" })
 	})
 
-	it("co-signs an exit only for the request it built, takes only an answer for that ticket at that checkpoint or an earlier one, and names a refusal by its code", async () => {
+	it("co-signs an exit only for the request it built, takes only an answer for that ticket at exactly that checkpoint, and names a refusal by its code", async () => {
 		const ticket = { l2TxHash: `0x${"11".repeat(32)}`, messageIndexInTx: 2 } as never
 		const exitId = ticketExitId(ticket)
 		const signature = `0x${"cd".repeat(65)}`
@@ -266,12 +266,9 @@ describe("the policy signer client", () => {
 		})
 		expect(built).toEqual([[ticket, "pin"]])
 		expect(ok.sent).toEqual([{ method: "cosignSettle", params: { checkpointNumber: "5" } }])
-		// A repeat of an exit gets the enclave's first answer, made at the checkpoint the first request named.
-		expect((await answering({ checkpointNumber: "4", exitId, signature }).cosignTicket(ticket, "pin" as never)).checkpointNumber).toBe(
-			4n,
-		)
 		for (const result of [
 			{ checkpointNumber: "5", exitId: `0x${"ab".repeat(32)}`, signature },
+			{ checkpointNumber: "4", exitId, signature },
 			{ checkpointNumber: "6", exitId, signature },
 		])
 			await expect(answering(result).cosignTicket(ticket, "pin" as never), JSON.stringify(result)).rejects.toMatchObject({

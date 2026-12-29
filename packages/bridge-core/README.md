@@ -120,7 +120,8 @@ which the enclave registry records, in the L1→L2 tree of the archive's tip. Ev
 gives is folded to its root with the policy's own verifiers before it is used; one that does not fold
 is `NODE_INCONSISTENT`. `settlePublicParts` builds the parts that need no S1. Each part that cannot be
 built is a `SettleRequestError` naming it; zero S1s under the tag are `S1_MISSING` and two complete
-ones are `S1_MANY`. `httpSigner` reaches a signer through its HTTP
+ones are `S1_MANY`. `policyExitCosigner` takes only a co-signature for the ticket's exit at the checkpoint
+its request named; any other is `RESPONSE_MISMATCH`. `httpSigner` reaches a signer through its HTTP
 front: each call follows no redirect and sends no credentials, and ends as `SignerUnreachable` when its
 whole answer has not arrived within `SIGNER_ROUND_TRIP_MS` (45 s) or is longer than
 `SIGNER_ANSWER_MAX_BYTES` (1 MiB), the limits the operator's framed client holds too. `bun run record-fixtures` records the policy's
