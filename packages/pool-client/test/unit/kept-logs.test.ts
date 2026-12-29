@@ -1,7 +1,7 @@
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
 import { L1_LOG_WINDOW } from "@pp/l1-http"
-import { createPublicClient, custom, type Hex, toHex } from "viem"
+import { createPublicClient, custom, type Hex, type PublicClient, toHex } from "viem"
 import { expect, it, onTestFinished, vi } from "vitest"
 import { discoverer, servedHeads } from "../../src/discovery.ts"
 import { KeptLogs, keepingFinalLogs } from "../../src/kept-logs.ts"
@@ -13,6 +13,7 @@ import type { PoolConfig } from "../../src/types.ts"
 import { anvilAccount, derivationSignature } from "../support/users.ts"
 
 const nowhere = "http://127.0.0.1:9"
+const tick = () => new Promise((r) => setTimeout(r, 0))
 const deployBlock = 5_000_000n
 const head = deployBlock + 20n * L1_LOG_WINDOW - 1n
 const finalized = head - 64n
@@ -78,6 +79,18 @@ async function chainNode(logs: (read: Read) => Answer = () => []) {
 }
 
 /**
+ * Serves the head and waits until its finalized read has settled, seen as a kept answer to blocks 1 to 2. A pass
+ * serves the same head, so its first window can be kept too: a request sent before that read settles keeps nothing.
+ */
+async function settleFinalized(client: PublicClient, kept: KeptLogs) {
+	await client.getBlockNumber()
+	await vi.waitFor(async () => {
+		await client.getLogs({ fromBlock: 1n, toBlock: 2n })
+		expect(kept.bytes).toBeGreaterThan(0)
+	})
+}
+
+/**
  * Two discovery passes of one session: the first meets `fault` on every log read from its first read of the middle
  * window until the pass has failed, the second meets none; `between` sees the first pass's log reads.
  */
@@ -90,22 +103,25 @@ async function passAfterFailure(fault: "429" | "error", kept: KeptLogs, timing: 
 	})
 	const heads = servedHeads()
 	const owner = anvilAccount(13).address
+	const publicClient = createPublicClient({ transport: l1Transport(node.url, heads, timing, kept), ccipRead: false })
 	const sdk = await createSession({
 		pool: { ...pool, l1Rpc: node.url, aspApiUrl: node.url },
 		owner,
 		keys: deriveKeys(owner, await derivationSignature(13)),
 		artifacts: createArtifacts({ kind: "gateway", urls: [nowhere] }),
-		publicClient: createPublicClient({ transport: l1Transport(node.url, heads, timing, kept), ccipRead: false }),
+		publicClient,
 	})
+	await settleFinalized(publicClient, kept)
+	const start = node.reads.length
 	const sync = discoverer(sdk, heads)
 	await expect(sync()).rejects.toThrow()
 	failed = true
 	expect(sdk.noteManager.getSyncCursor()).toBe(toHex(deployBlock))
 	const first = node.reads.length
-	between(node.reads.slice())
+	between(node.reads.slice(start))
 	await sync()
 	expect(sdk.noteManager.getSyncCursor()).toBe(toHex(head))
-	return { pass1: node.reads.slice(0, first), pass2: node.reads.slice(first) }
+	return { pass1: node.reads.slice(start, first), pass2: node.reads.slice(first) }
 }
 
 it("keeps the finalized windows a pass read before a refusal outlasted its reads, and the pass after reads none of them again", {
@@ -120,37 +136,34 @@ it("keeps the finalized windows a pass read before a refusal outlasted its reads
 	expect(pass2.filter((r) => r.from === middle).length).toBeGreaterThan(0)
 })
 
-it("lets the oldest kept answers go at its cap, and the pass after reads those again and finishes", async () => {
+it("keeps nothing more once at its cap, and the pass after reads only the windows past what it kept", async () => {
 	const kept = new KeptLogs(1024)
 	let answered: string[] = []
+	let held: string[] = []
 	const { pass2 } = await passAfterFailure("error", kept, {}, (pass1) => {
 		answered = pass1.filter((r) => r.answered).map((r) => r.key)
+		held = answered.filter((k) => kept.get(k) !== undefined)
 		expect(answered).toHaveLength(10)
-		expect(kept.get(answered[0] ?? "")).toBeUndefined()
-		expect(kept.get(answered[9] ?? "")).toBe("[]")
+		expect(held).toEqual(answered.slice(0, held.length))
+		expect(held.length).toBeGreaterThan(0)
+		expect(held.length).toBeLessThan(10)
 	})
-	expect(kept.bytes).toBeGreaterThan(0)
 	expect(kept.bytes).toBeLessThanOrEqual(1024)
-	expect(pass2.some((r) => r.key === answered[0])).toBe(true)
+	expect(pass2.filter((r) => answered.includes(r.key)).map((r) => r.key)).toEqual(answered.slice(held.length))
 })
 
 it("never keeps a truncated answer or one over l1-http's cap", async () => {
-	const answers: Answer[] = [[], "truncated", "over-cap", []]
-	const node = await chainNode(() => answers.shift() ?? [])
+	const answers: Answer[] = ["truncated", "over-cap", []]
+	const node = await chainNode((r) => (r.from === deployBlock ? (answers.shift() ?? []) : []))
 	const kept = new KeptLogs()
 	const client = createPublicClient({ transport: l1Transport(node.url, servedHeads(), { retryCount: 0 }, kept), ccipRead: false })
-	await client.getBlockNumber()
-	// Once one answer is kept the finalized read has settled, so each later keep is done a macrotask after its answer.
-	await client.getLogs({ fromBlock: deployBlock + 1000n, toBlock: deployBlock + 1999n })
-	await vi.waitFor(() => expect(kept.bytes).toBeGreaterThan(0))
+	await settleFinalized(client, kept)
 	const range = { fromBlock: deployBlock, toBlock: deployBlock + 999n }
-	for (const fails of [true, true, false]) {
-		const read = client.getLogs(range)
-		await (fails ? expect(read).rejects.toThrow() : expect(read).resolves.toEqual([]))
-		await new Promise((r) => setTimeout(r, 0))
-	}
+	await expect(client.getLogs(range)).rejects.toThrow()
+	await expect(client.getLogs(range)).rejects.toThrow()
+	await expect(client.getLogs(range)).resolves.toEqual([])
 	await client.getLogs(range)
-	expect(node.reads).toHaveLength(4)
+	expect(node.reads.filter((r) => r.from === deployBlock)).toHaveLength(3)
 })
 
 it("keeps only a log list inside a hex range ending at or below a finalized block the endpoint named, once it served a head", async () => {
@@ -181,7 +194,6 @@ it("keeps only a log list inside a hex range ending at or below a finalized bloc
 		const before = asked.logs
 		reply = answer
 		await getLogs(filter).catch(() => undefined)
-		await new Promise((r) => setTimeout(r, 0))
 		reply = []
 		await getLogs(filter)
 		return asked.logs - before === 1
@@ -191,6 +203,7 @@ it("keeps only a log list inside a hex range ending at or below a finalized bloc
 
 	expect(await kept(range(0x10n, 0x20n), [])).toBe(false)
 	await client.getBlockNumber()
+	await tick()
 	const inside = [log(0x10n), log(0x20n)]
 	expect(await kept(range(0x10n, 0x20n), inside)).toBe(true)
 	const hit = (await getLogs(range(0x10n, 0x20n))) as object[]
@@ -204,6 +217,12 @@ it("keeps only a log list inside a hex range ending at or below a finalized bloc
 	expect(await kept(range(0x70n, 0x80n), [log(0x70n, true)])).toBe(false)
 	expect(await kept(range(0x70n, 0x80n), [{ blockNumber: null, removed: false }])).toBe(false)
 	expect(await kept(range(0x70n, 0x80n), new Error("backend unavailable"))).toBe(false)
+	expect(await kept(range(0x80n, 0x70n), [])).toBe(false)
+	const aborted = client.request(
+		{ method: "eth_getLogs", params: [range(0x10n, 0x20n) as { fromBlock: Hex }] },
+		{ signal: AbortSignal.abort(new Error("left")) },
+	)
+	await expect(aborted).rejects.toThrow("left")
 	expect(asked.finalized).toBe(1)
 
 	// An endpoint that refuses the finalized read has nothing kept until it serves a higher head and names one.
@@ -211,33 +230,61 @@ it("keeps only a log list inside a hex range ending at or below a finalized bloc
 	const otherKept = async (filter: object) => {
 		const before = asked.logs
 		await other.request({ method: "eth_getLogs", params: [filter as { fromBlock: Hex }] })
-		await new Promise((r) => setTimeout(r, 0))
 		await other.request({ method: "eth_getLogs", params: [filter as { fromBlock: Hex }] })
 		return asked.logs - before === 1
 	}
 	final = new Error("finalized unsupported")
 	await other.getBlockNumber()
+	await tick()
 	expect(await otherKept(range(0x90n, 0xa0n))).toBe(false)
 	final = { number: toHex(at) }
 	expect(await otherKept(range(0x90n, 0xa0n))).toBe(false)
 	served = at + 1n
 	await other.getBlockNumber()
+	await tick()
 	expect(await otherKept(range(0x90n, 0xa0n))).toBe(true)
 	expect(asked.finalized).toBe(3)
 })
 
-it("holds at most its cap, letting the oldest answers go, and keeps no answer over the cap by itself", () => {
+it("keeps no answer to a request sent before the finalized read it would be checked against settled", async () => {
+	let settle: (block: unknown) => void = () => undefined
+	let logs = 0
+	let reply: unknown = []
+	const inner = custom(
+		{
+			request: async ({ method }) => {
+				if (method === "eth_blockNumber") return toHex(0x1000n)
+				if (method === "eth_getBlockByNumber") return new Promise((r) => (settle = r))
+				logs++
+				return reply
+			},
+		},
+		{ retryCount: 0 },
+	)
+	const kept = new KeptLogs()
+	const client = createPublicClient({ transport: keepingFinalLogs(inner, kept), cacheTime: 0, ccipRead: false })
+	const getLogs = () => client.request({ method: "eth_getLogs", params: [{ fromBlock: "0x10", toBlock: "0x20" }] })
+	await client.getBlockNumber()
+	// Its answer may be of a fork L1 leaves before it names the range final, so a later read must not vouch for it, and
+	// nothing of it waits on the read.
+	reply = Array.from({ length: 1000 }, () => ({ blockNumber: "0x10", removed: false, data: `0x${"00".repeat(512)}` }))
+	await getLogs()
+	settle({ number: toHex(0xf00n) })
+	await tick()
+	expect(kept.bytes).toBe(0)
+	reply = []
+	await getLogs()
+	await getLogs()
+	expect(logs).toBe(2)
+})
+
+it("keeps nothing more once an answer would pass its cap, and never one past it by itself", () => {
 	const kept = new KeptLogs(10)
-	kept.keep("a", "[]")
-	kept.keep("b", "[]")
-	kept.keep("c", "[]")
-	expect(kept.bytes).toBe(9)
-	kept.keep("d", "[]")
-	expect([kept.get("a"), kept.get("b"), kept.get("d")]).toEqual([undefined, "[]", "[]"])
-	expect(kept.bytes).toBe(9)
+	for (const key of ["a", "b", "c", "d"]) kept.keep(key, "[]")
 	kept.keep("b", "[1]")
-	expect(kept.get("b")).toBe("[]")
-	kept.keep("e", "[0,0,0,0,0,0,0,0,0]")
-	expect(kept.get("e")).toBeUndefined()
+	expect(["a", "b", "c", "d"].map((k) => kept.get(k))).toEqual(["[]", "[]", "[]", undefined])
 	expect(kept.bytes).toBe(9)
+	const small = new KeptLogs(2)
+	small.keep("a", "[]")
+	expect([small.get("a"), small.bytes]).toEqual([undefined, 0])
 })
