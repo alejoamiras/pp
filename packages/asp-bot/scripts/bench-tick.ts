@@ -121,7 +121,7 @@ function source(w: World, ms: () => number) {
 		payments: async (_, from, pin) => {
 			const found = w.payments.filter((p) => p.block >= from && p.block <= pin.number)
 			await trip(Math.max(1, Math.ceil(found.length / 20)))
-			return found
+			return { payments: found, through: pin.number }
 		},
 		// getTxReceipt, the archive witness, the block's header, the effect's witness.
 		receipt: async (_, txHash) => {
@@ -172,7 +172,7 @@ async function growth(items: number): Promise<void> {
 	const old = source(w, () => 0)
 	const c0 = performance.now()
 	await referenceLeaves(
-		{ ...old.src, payments: (t, to) => old.src.payments(t, 1, { number: to, hash: hashOf(to) }) },
+		{ ...old.src, payments: async (t, to) => (await old.src.payments(t, 1, { number: to, hash: hashOf(to) })).payments },
 		[token],
 		intake,
 		w.pin,

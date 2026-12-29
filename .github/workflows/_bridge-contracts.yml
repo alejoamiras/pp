@@ -20,7 +20,8 @@ permissions:
 jobs:
   forge:
     name: forge build + test
-    runs-on: ubuntu-latest
+    # halmos-requirements.txt is resolved for this image's CPython 3.12 on x86_64.
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -91,10 +92,14 @@ jobs:
       - name: gas snapshot
         run: bash contracts/bridge/evm/scripts/check-gas.sh
 
+      # halmos and every package it needs come from halmos-requirements.txt, each file checked against
+      # its committed SHA-256 (scripts/ci-cd/halmos-pins.sh writes it), wheels only.
       - name: halmos symbolic proofs
         run: |
-          pipx install "halmos==$(cat contracts/bridge/evm/halmos.version)"
-          bash contracts/bridge/evm/scripts/check-halmos.sh
+          python3 -m venv "$RUNNER_TEMP/halmos"
+          "$RUNNER_TEMP/halmos/bin/pip" install --quiet --disable-pip-version-check --no-deps \
+            --only-binary :all: --require-hashes -r contracts/bridge/evm/halmos-requirements.txt
+          PATH="$RUNNER_TEMP/halmos/bin:$PATH" bash contracts/bridge/evm/scripts/check-halmos.sh
 
       # Every test file that skips without the forge build runs here, the one job that has it: the
       # unit-test job runs them WITHOUT artifacts, so they skip. forge-tests.ts finds them by their
