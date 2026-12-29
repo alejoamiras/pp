@@ -35,7 +35,7 @@ export interface Ports {
 	aspRoot(): Promise<bigint>
 	/** The ASP API's current leaves, in its order. */
 	aspLeaves(): Promise<bigint[]>
-	/** Approved birth leaves as of `tip`, with the scan's counts; `leaves` is null while a judgment is pending. */
+	/** Approved birth leaves as of `tip`, with the scan's counts; `leaves` is null while a judgment holds the list. */
 	birthLeaves(tip: AztecTip): Promise<BirthScan>
 	/**
 	 * Sends `post_root` and resolves once it is checkpointed, with its block's time. Calls `sent` once, when the
@@ -93,7 +93,7 @@ const MAX_PENDING_SENDS = 2 * MAX_HELD_PER_SEQUENCE
 
 const later = (a: bigint | null | undefined, b: bigint): bigint => (a === null || a === undefined || b > a ? b : a)
 
-/** A birth scan: its sorted leaves, `null` while a birth is unjudged (with the read failure, if any), or a rejection. */
+/** A birth scan: its sorted leaves, `null` while a judgment holds the list (with the read failure, if any), or a rejection. */
 type Scan = { leaves: bigint[] | null; error?: unknown } | { leaves: null; failed: { thrown: unknown } }
 
 /** A set and the block to post it at; `earlier` when that block was matched on an earlier tick. */
@@ -633,8 +633,8 @@ export class Poster {
 
 	/**
 	 * The birth list to post: the scan's, sorted. A set missing an unjudged birth would drop it from the next root, so
-	 * while a birth is unjudged or the scan fails, only a pool change that may drop a leaf posts, with the record's own
-	 * birth list; otherwise a pending scan halts the tick and a failed one throws, at the births step.
+	 * while a judgment holds the list or the scan fails, only a pool change that may drop a leaf posts, with the record's
+	 * own birth list; otherwise a held scan halts the tick and a failed one throws, at the births step.
 	 */
 	private birthsFor(scan: Scan, record: RootRecord, pool: Pool): bigint[] | TickResult {
 		this.ctx.step = "births"

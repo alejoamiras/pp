@@ -5,7 +5,7 @@ import { admit, combine, type Refused, type Tally } from "./combine"
 import { judgeToken, type TokenTick } from "./judge"
 import { absorb, type Candidate, emptyFacts, factCount, factsThrough, type Generation, paymentKey, type TokenFacts } from "./kept"
 import { Limiter } from "./limit"
-import { chainOrder, type Placed } from "./order"
+import { chainOrder } from "./order"
 import { type BirthPin, type BirthSource, sameBlock } from "./source"
 import { fixed } from "../error-text"
 
@@ -57,7 +57,10 @@ export const NO_BIRTHS: BirthCounts = {
 	syncMs: 0,
 }
 
-/** `leaves` is null while any judgment is pending: posting then would drop a birth the rules admit. */
+/**
+ * `leaves` is null while any judgment is pending or, at the cap, while one not final could enter ahead of a birth the
+ * list would hold: posting then would drop a birth the rules admit.
+ */
 export type BirthScan = { leaves: bigint[] | null; counts: BirthCounts; error?: unknown }
 
 /**
@@ -78,16 +81,13 @@ const tokenId = (token: AztecAddress) => token.toString().toLowerCase()
  * The approved birth set, from the facts kept since the last pin plus what changed after it. A fact is kept only
  * once proven on the pin's chain, and every committed pin links to the next one or the kept facts are rolled
  * back, so each set equals a full scan at its pin. Kept facts live in memory: a restart scans in full.
- * Past `maxBirths` the set holds the first births in chain order, so a restart rebuilds the same one; once that
- * cutoff is final and proven, the set is kept and no birth is read again.
+ * Past `maxBirths` the set holds the first births in chain order, so a restart rebuilds the same one.
  * Logs carry a transaction hash and a reason, never an announced field.
  */
 export class BirthReader {
 	private readonly refusedSeen = new Set<string>()
 	private refusalsUnlogged = false
 	private gen: Generation | null = null
-	/** The full set, once its cutoff is final and in a proven block. */
-	private frozen: bigint[] | null = null
 	private fullLogged = false
 	private readonly readConcurrency: number
 	private readonly now: () => number
@@ -121,7 +121,6 @@ export class BirthReader {
 	 * event comes after its cutoff.
 	 */
 	async leaves(pin: BirthPin, proven?: BirthPin): Promise<BirthScan> {
-		if (this.frozen) return { leaves: [...this.frozen], counts: { ...NO_BIRTHS, births: this.frozen.length, cap: "full" } }
 		const started = this.now()
 		const synced = await this.src.syncedBlock()
 		const syncMs = Math.round(this.now() - started)
@@ -152,7 +151,7 @@ export class BirthReader {
 		}
 		if (base.prior) this.log("birth_rescan", { from: base.from, pin: pin.number, kept: base.kept, ...counts })
 		if (!list.leaves) return { leaves: null, counts, ...(tally.pending > 0 ? { error: judged.error } : {}) }
-		if (list.cutoff) this.full(list.leaves, list.cutoff, list.leftOut, nextProven)
+		if (list.leftOut > 0) this.full(list.leftOut)
 		return { leaves: list.leaves, counts }
 	}
 
@@ -161,26 +160,21 @@ export class BirthReader {
 	 * yet could take it past the cap. At the cap, the first `maxBirths` in chain order among the births before the
 	 * lowest block anything not final could enter at, whatever is pending after them; until that many are, none.
 	 */
-	private fill(tally: Tally): { leaves: bigint[] | null; cap: CapState; cutoff?: Placed; leftOut: number } {
+	private fill(tally: Tally): { leaves: bigint[] | null; cap: CapState; leftOut: number } {
 		const fits = tally.placed.size + tally.open.slots <= this.maxBirths
 		if (fits) return { leaves: tally.pending > 0 ? null : [...tally.placed.keys()], cap: "below", leftOut: 0 }
 		const order = [...tally.placed].map(([leaf, place]) => ({ leaf, ...place })).sort(chainOrder)
 		const settled = order.filter((b) => b.block < tally.open.from)
 		if (settled.length < this.maxBirths) return { leaves: null, cap: "held", leftOut: 0 }
 		const kept = settled.slice(0, this.maxBirths)
-		return { leaves: kept.map((b) => b.leaf), cap: "full", cutoff: kept.at(-1), leftOut: order.length - kept.length }
+		return { leaves: kept.map((b) => b.leaf), cap: "full", leftOut: order.length - kept.length }
 	}
 
-	/** Says once that births are left out, and keeps the set for good once its cutoff is in a proven block. */
-	private full(leaves: bigint[], cutoff: Placed, leftOut: number, proven: BirthPin | null): void {
-		if (leftOut > 0 && !this.fullLogged) {
-			this.fullLogged = true
-			this.log("births_full", { limit: this.maxBirths, leftOut })
-		}
-		if (proven && cutoff.block <= proven.number) {
-			this.frozen = [...leaves]
-			this.gen = null
-		}
+	/** Says once that births are left out. */
+	private full(leftOut: number): void {
+		if (this.fullLogged) return
+		this.fullLogged = true
+		this.log("births_full", { limit: this.maxBirths, leftOut })
 	}
 
 	/** The facts this tick builds on, and where its discovery starts. */

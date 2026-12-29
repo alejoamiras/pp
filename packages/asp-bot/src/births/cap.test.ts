@@ -16,13 +16,15 @@ const owner = AztecAddress.fromBigIntUnsafe(0x1f2e3d4c5b6a79881726354453627180a9
 const intake = AztecAddress.fromBigIntUnsafe(0x0b1a2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8fn)
 const payer = AztecAddress.fromBigIntUnsafe(0x2f3e4d5c6b7a8998a7b6c5d4e3f201122334455667788990aabbccddeeff0011n)
 const PIN: BirthPin = { number: 10, hash: "0x0a" }
-const PROVEN: BirthPin = { number: 9, hash: "0x09" }
 const AMOUNT = 1_000n
 const hashOf = (block: number) => `0x${block.toString(16).padStart(2, "0")}`
 const labelOf = (ephX: bigint) => ephX ^ 0x1abe1n
 
-/** One shield transaction: its announcements and the receipt that proves them, at `block`, `txIndex` in it. */
-type Shield = { txHash: string; events: BirthAnnouncement[]; receipt: Receipt; leaves: bigint[] }
+/**
+ * One shield transaction: its announcements and the receipt that proves them, at `block`, `txIndex` in it. `found`,
+ * when set, is the block the PXE reports in place of the receipt's.
+ */
+type Shield = { txHash: string; events: BirthAnnouncement[]; receipt: Receipt; leaves: bigint[]; found?: number }
 
 async function shield(txHash: string, block: number, txIndex: number, secrets: bigint[]): Promise<Shield> {
 	const events = secrets.map((secret) => ({
@@ -88,7 +90,10 @@ function world(shields: Shield[], payments: { event: RequestPaid; receipt: Recei
 			return w.shields
 				.filter((s) => s.receipt.block <= toBlock)
 				.flatMap((s) =>
-					s.events.map((event) => ({ event, txHash: s.txHash, at: { block: s.receipt.block, hash: hashOf(s.receipt.block) } })),
+					s.events.map((event) => {
+						const block = s.found ?? s.receipt.block
+						return { event, txHash: s.txHash, at: { block, hash: hashOf(block) } }
+					}),
 				)
 		},
 		requestLabel: async (_, ephX) => labelOf(ephX),
@@ -212,16 +217,46 @@ describe("a full birth list", () => {
 		expect(sorted((await r.leaves(PIN)).leaves)).toEqual(want)
 	})
 
-	it("freezes a full list once its last birth is proven, and reads no birth again, an older one found late included", async () => {
-		const shields = [await shield("0xa1", 2, 0, [0x51n]), await shield("0xa2", 3, 0, [0x52n]), await shield("0xa3", 4, 0, [0x53n])]
-		const w = world(shields)
+	// Fails if an open judgment counts from the finder's block alone: the PXE places the oldest birth above the next one,
+	// and once it is judged the list would push out a posted birth.
+	it("counts a judgment not final from the lower of its finder's block and its receipt's", async () => {
+		const [first, misplaced, next] = [
+			await shield("0xa1", 2, 0, [0x51n]),
+			await shield("0xa2", 3, 0, [0x52n]),
+			await shield("0xa3", 4, 0, [0x53n]),
+		] as [Shield, Shield, Shield]
+		misplaced.found = 6
+		const w = world([first, misplaced, next])
 		const { r } = reader(w.src, 2)
-		const first = (await r.leaves(PIN, PROVEN)).leaves
-		expect(sorted(first)).toEqual(sorted([...(shields[0] as Shield).leaves, ...(shields[1] as Shield).leaves]))
-		const calls = { ...w.calls }
-		w.shields = [await shield("0xa0", 1, 0, [0x50n]), ...shields]
-		expect((await r.leaves({ number: 11, hash: "0x0b" })).leaves).toEqual(first)
-		expect(w.calls).toEqual(calls)
+		expect((await r.leaves(PIN)).leaves).toBeNull()
+		misplaced.found = undefined
+		expect(sorted((await r.leaves(PIN)).leaves)).toEqual(sorted([...first.leaves, ...misplaced.leaves]))
+	})
+
+	it("never takes a receipt that names no position in its block as final", async () => {
+		const [first, unplaced, next] = [
+			await shield("0xa1", 2, 0, [0x51n]),
+			await shield("0xa2", 3, 0, [0x52n]),
+			await shield("0xa3", 4, 0, [0x53n]),
+		] as [Shield, Shield, Shield]
+		const w = world([first, unplaced, next])
+		w.read = (txHash, n, chain) => (txHash === "0xa2" && n === 1 ? { ...chain, txIndex: undefined } : chain)
+		const { r } = reader(w.src, 2)
+		const held = await r.leaves(PIN)
+		expect([held.leaves, held.counts.unresolved, held.counts.cap]).toEqual([null, 1, "held"])
+		expect(sorted((await r.leaves(PIN)).leaves)).toEqual(sorted([...first.leaves, ...unplaced.leaves]))
+	})
+
+	// Fails if an admitted commitment with another open payment takes a second place: two births would read as three.
+	it("gives a commitment in the list no second place while another of its payments is open", async () => {
+		const s = await shield("0xa1", 2, 0, [0x51n])
+		const p = await payment(1n, "0xb1", 3)
+		const other = { event: { ...p.event, txHash: "0xb2", block: 6 }, receipt: { ...p.receipt, block: 6, blockHash: hashOf(6) } }
+		const w = world([s], [p, other])
+		w.read = (txHash, _, chain) => (txHash === "0xb2" ? { ...chain, consistent: false } : chain)
+		const scan = await reader(w.src, 2).r.leaves(PIN)
+		expect(sorted(scan.leaves)).toEqual(sorted([...s.leaves, p.leaf]))
+		expect(scan.counts.cap).toBe("below")
 	})
 
 	it("builds the same full list in a fresh reader, as after a restart", async () => {

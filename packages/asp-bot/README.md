@@ -200,7 +200,8 @@ since the last one, not the whole history.
   keeps re-reporting such a kept payment fails every tick: nothing is posted until
   its answers agree again or the bot restarts. A failed receipt read leaves its
   event pending: the tick keeps what it judged, stops starting reads (at most `readConcurrency` at
-  once, default 8), waits for those in flight, and posts nothing until a later tick has judged them all.
+  once, default 8), waits for those in flight, and posts nothing until a later tick has judged them all
+  (at the cap, only those that could enter ahead of the cutoff; see Full list).
 - **Page limit.** The payment scan asks each page for the payments after the last one before, at the
   node's own page size, and reads on until a page comes back empty: a short page is not the end, since
   nodes serve different sizes. It fails the tick at step `births` when an answer has no page, or any
@@ -220,8 +221,10 @@ since the last one, not the whole history.
   judgment that is not final sits in; a commitment with an unjudged payment counts from its oldest
   payment, since it may stand on that one. Until the cap is reached there, a list that births not yet
   final could push past the cap waits (`cap: "held"`), as a pending birth does, so a later admission
-  never pushes out a birth already posted. Once the cutoff's block is proven, the set is kept and no
-  birth is read again.
+  never pushes out a birth already posted. A judgment not final counts from the lower of the blocks its
+  finder and its receipt name, and only a receipt that names the transaction's position in its block is
+  final; the bot takes that position from its node. A commitment already in the list takes no second
+  place while another of its payments is open.
 - **Restart.** The kept verdicts live in memory only, so a restart, like a reorg below the proven tip,
   costs one full scan. At 2^18 births, 135 ms per node call and 8 reads in flight, that is about 17
   minutes when shields come 21 to a transaction, and hours when every birth is its own transaction.

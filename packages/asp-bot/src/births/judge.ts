@@ -21,7 +21,8 @@ export type Outcome<V> = { verdict: V; unresolved: boolean } | { pending: unknow
 
 /**
  * `final`: kept, or judged this tick on a settled receipt, so a later tick reaches the same verdict. `place` is where
- * the event sits: its receipt's block and position once judged; for one not final, the lowest block it was found in.
+ * the event sits: its receipt's block and position once final; for one not final, the lowest block the finder or its
+ * receipt names.
  */
 type Judged<V> = { txHash: string; outcome: Outcome<V>; place: Place; final: boolean }
 
@@ -87,6 +88,9 @@ async function judged<V>(judge: () => Promise<{ verdict: V; final: boolean }>): 
 
 const isFinal = (o: Outcome<unknown>) => "verdict" in o && !o.unresolved
 
+/** Where a judgment not final may sit: the lower of the finder's block and its receipt's, Infinity for one not in a block. */
+const openPlace = (found: number, tx: Receipt): Place => ({ block: Math.min(found, tx.block), txIndex: 0 })
+
 async function shieldView(c: JudgeContext, t: TokenTick, i: Item): Promise<ShieldView> {
 	const txHash = i.found.txHash
 	const kept = t.facts.shields.get(i.key)
@@ -95,17 +99,17 @@ async function shieldView(c: JudgeContext, t: TokenTick, i: Item): Promise<Shiel
 		return { txHash, outcome, place: { block: kept.at.block, txIndex: kept.txIndex }, final: true }
 	}
 	const at = i.split ? NOWHERE : i.at
-	let txIndex = 0
+	let place: Place = { block: i.low, txIndex: 0 }
 	const outcome = await judged(async () => {
 		const tx = await c.receipt(txHash)
-		txIndex = tx.txIndex ?? 0
+		place = openPlace(i.low, tx)
 		const verdict = await checkBirth(t.token, c.pin.number, i.found.event, tx, at)
-		const final = settled(c.pin.number, tx, at)
-		if (final) t.staged.shields.set(i.key, { verdict, at: i.at, txHash, txIndex })
-		return { verdict, final }
+		if (!settled(c.pin.number, tx, at)) return { verdict, final: false }
+		place = { block: tx.block, txIndex: tx.txIndex }
+		t.staged.shields.set(i.key, { verdict, at: i.at, txHash, txIndex: tx.txIndex })
+		return { verdict, final: true }
 	})
-	const final = isFinal(outcome)
-	return { txHash, outcome, place: { block: final ? i.at.block : i.low, txIndex }, final }
+	return { txHash, outcome, place, final: isFinal(outcome) }
 }
 
 /** `verdict` with each kept log's label, as the intake derives it from the log's `ephX`. */
@@ -125,16 +129,17 @@ async function paymentView(c: JudgeContext, t: TokenTick, commitment: bigint, tx
 			final: true,
 		}
 	}
-	let txIndex = 0
+	let place: Place = { block, txIndex: 0 }
 	const outcome = await judged(async () => {
 		const tx = await c.receipt(txHash)
-		txIndex = tx.txIndex ?? 0
+		place = openPlace(block, tx)
 		const verdict = await labelled(c, await checkPayment(t.token, c.intake, c.pin.number, commitment, tx, { block }))
-		const final = settled(c.pin.number, tx, { block })
-		if (final) t.staged.payments.set(key, { verdict, block, txIndex })
-		return { verdict, final }
+		if (!settled(c.pin.number, tx, { block })) return { verdict, final: false }
+		place = { block: tx.block, txIndex: tx.txIndex }
+		t.staged.payments.set(key, { verdict, block, txIndex: tx.txIndex })
+		return { verdict, final: true }
 	})
-	return { txHash, outcome, place: { block, txIndex }, final: isFinal(outcome) }
+	return { txHash, outcome, place, final: isFinal(outcome) }
 }
 
 /**

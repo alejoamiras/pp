@@ -48,18 +48,24 @@ export type Refusal = OnChainFault | "inconsistent" | "invalid_fields" | "label_
 
 export type Verdict = { ok: true; leaf: bigint } | { ok: false; reason: Refusal }
 
+const positioned = (tx: Receipt) => Number.isSafeInteger(tx.txIndex) && (tx.txIndex as number) >= 0
+
 const sameHash = (a: string | undefined, b: string | undefined) => a !== undefined && b !== undefined && a.toLowerCase() === b.toLowerCase()
 
 /**
  * Whether a verdict built on `tx` is a fact about the chain of the pin it was read against, so it may outlive
- * the tick: anchored at or below the pin, consistent, and (when `at` is given) in the block its event was found in.
+ * the tick: anchored at or below the pin, consistent, at a position in its block, and (when `at` is given) in the
+ * block its event was found in.
  */
-export function settled(pin: number, tx: Receipt, at?: Inclusion): boolean {
-	if (tx.block > pin || tx.anchored !== "ok" || !tx.consistent) return false
+export function settled(pin: number, tx: Receipt, at?: Inclusion): tx is Receipt & { txIndex: number } {
+	if (tx.block > pin || tx.anchored !== "ok" || !tx.consistent || !positioned(tx)) return false
 	return at === undefined || (at.block === tx.block && (at.hash === undefined || sameHash(at.hash, tx.blockHash)))
 }
 
-/** An anchored receipt that a later read could answer otherwise: its status disagrees, or so does its event's block. */
+/**
+ * An anchored receipt that a later read could answer otherwise: its status disagrees, it names no position in its
+ * block, or its event's block disagrees.
+ */
 function inconsistent(pin: number, tx: Receipt, at?: Inclusion): boolean {
 	return tx.block <= pin && tx.anchored === "ok" && !settled(pin, tx, at)
 }

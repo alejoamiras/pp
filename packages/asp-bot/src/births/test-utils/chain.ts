@@ -126,6 +126,7 @@ function honestReceipt(chain: Chain, top: ModelBlock, token: AztecAddress, txHas
 		consistent: true,
 		block: b.number,
 		blockHash: b.hash,
+		txIndex: b.txs.indexOf(tx),
 		nullifiers: tx.nullifiers,
 		paid: own ? tx.paid : [],
 		debits: own ? tx.debits : [],
@@ -149,11 +150,13 @@ export type Fault =
 	| "behind"
 	| "omit"
 	| "move"
+	| "late"
 	| "split"
 	| "above"
 	| "not_ancestor"
 	| "not_in_block"
 	| "disagree"
+	| "unplaced"
 	| "no_witness"
 	| "outside"
 
@@ -171,6 +174,8 @@ export class ModelSource implements BirthSource {
 	private rate = 0
 	private receiptRate = 0
 	private actions = new Map<number, () => void>()
+	/** Transactions whose receipt the node answered without a fault: `late` meets only the others. */
+	private readonly answered = new Set<string>()
 
 	constructor(
 		private readonly chain: Chain,
@@ -217,11 +222,21 @@ export class ModelSource implements BirthSource {
 	}
 
 	async announcements(token: AztecAddress, toBlock: number) {
-		const f = this.fault(["throw", "omit", "move", "split"])
-		return this.distort(
-			f,
-			events(this.chain, this.chain.tip, token, toBlock, (tx) => tx.births),
-		)
+		const f = this.fault(["throw", "omit", "move", "late", "split"])
+		const found = events(this.chain, this.chain.tip, token, toBlock, (tx) => tx.births)
+		return f === "late" ? this.late(found, toBlock) : this.distort(f, found)
+	}
+
+	/**
+	 * The PXE places the oldest event still unjudged, the only kind whose block can matter, in the block asked for:
+	 * above the receipt that proves it.
+	 */
+	private late<T extends { txHash: string; at: { block: number; hash: string } }>(found: T[], toBlock: number): T[] {
+		const top = this.chain.canonical(toBlock)
+		const i = found.findIndex((e) => !this.answered.has(e.txHash) && e.at.block < toBlock)
+		const hit = found[i]
+		if (!top || !hit) return found
+		return found.map((x, j) => (j === i ? { ...hit, at: { block: top.number, hash: top.hash } } : x))
 	}
 
 	/** The intake's PXE deriving a label, which can fail like a receipt read. */
@@ -255,13 +270,15 @@ export class ModelSource implements BirthSource {
 	}
 
 	async receipt(token: AztecAddress, txHash: string, pin: BirthPin): Promise<Receipt> {
-		const f = this.fault(["throw", "above", "not_ancestor", "not_in_block", "disagree"], this.receiptRate)
+		const f = this.fault(["throw", "above", "not_ancestor", "not_in_block", "disagree", "unplaced"], this.receiptRate)
 		this.pinned(pin, `node: no header for the pinned block ${pin.number}`)
 		const r = honestReceipt(this.chain, this.chain.tip, token, txHash, pin)
 		// The live anchorer refuses a block above the pin before it reads any witness.
 		if (f === "above") return { ...r, block: pin.number + 1, blockHash: undefined, anchored: "not_ancestor" }
 		if (f === "not_ancestor" || f === "not_in_block") return { ...r, anchored: f }
 		if (f === "disagree") return { ...r, success: false, consistent: false }
+		if (f === "unplaced") return { ...r, txIndex: undefined }
+		this.answered.add(txHash)
 		return r
 	}
 
