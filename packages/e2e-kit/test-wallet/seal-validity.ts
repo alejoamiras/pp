@@ -12,7 +12,7 @@ import type { DeploymentTeePin, RollupEndpoints, TeePinInput, TeePinResult } fro
 import type { SealValidityResult, WalletRefusal } from "@pp/bridge-core/wallet-schema"
 import type { ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
 import { ValidityRequestV1Schema } from "@pp/tee-policy/requests"
-import type { P256Point, SealedRequest } from "@pp/tee-seal"
+import { type P256Point, padValidityRequest, type SealedRequest } from "@pp/tee-seal"
 import { type Address, bytesToHex, getAddress, type Hex, hexToBytes } from "viem"
 
 /**
@@ -77,8 +77,8 @@ async function requestOf(draft: string): Promise<ValidityRequestV1 | undefined> 
 }
 
 /**
- * Seals `draft`, with each spend's `nhkM` filled, as `{"method":"signValidity","params":…}` to the key `tee` registered
- * under the wallet's pin, or refuses with the code of the first check that fails.
+ * Seals `draft`, with each spend's `nhkM` filled, as `{"method":"signValidity","params":…}` padded to its bucket to the
+ * key `tee` registered under the wallet's pin, or refuses with the code of the first check that fails.
  * @throws whatever a dependency throws (the node, the wallet's PXE, the consent prompt, the sealer): a fault in the
  *   call, not an answer about the request
  */
@@ -97,6 +97,6 @@ export async function sealValidity(draft: string, tee: string, d: SealValidityDe
 	if ([...nhk.values()].includes(undefined)) return refuse("ACCOUNT_NOT_DEDICATED")
 	const spends = request.spends.map((s) => ({ ...s, binder: { kind: "masterNhk" as const, nhkM: nhk.get(s.owner.address.toString())! } }))
 	const plaintext = new TextEncoder().encode(`{"method":"signValidity","params":${jsonStringify({ ...request, spends })}}`)
-	const sealed = await d.seal({ x: hexToBytes(key.encKey.x), y: hexToBytes(key.encKey.y) }, plaintext)
+	const sealed = await d.seal({ x: hexToBytes(key.encKey.x), y: hexToBytes(key.encKey.y) }, padValidityRequest(plaintext))
 	return { ok: true, payload: bytesToHex(sealed.payload), responseKey: bytesToHex(sealed.responseKey) }
 }

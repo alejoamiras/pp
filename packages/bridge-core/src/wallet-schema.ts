@@ -7,6 +7,9 @@
  * - `sealSpendRequest`: the page sends a spend intent (a ragequit, or a screened transfer under the ASP's signed record)
  *   and an enclave address; the wallet builds the payload and its validity request itself, and gets back the sealed
  *   request, the anchor it was built at and the payload.
+ *
+ * A wallet pads each request with `padValidityRequest` (`@pp/tee-seal`) before it seals it, as the page does, so the
+ * host in front of the enclave sees only the request's bucket.
  */
 import { ExecutionPayloadSchema } from "@aztec-labs/aztec.js/wallet"
 import { BN254_P, MAX_SUBTREE_DEPTH, ragequitContentV1, U128_MAX } from "@pp/bridge-spec"
