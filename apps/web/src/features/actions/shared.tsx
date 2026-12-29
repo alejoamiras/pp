@@ -314,10 +314,13 @@ export function useRecipient(initial = "") {
 	return { to, setTo, recipient, error, prompt: inputPrompt(to, recipient !== null, "recipient") }
 }
 
-/** A payee typed by the user: strict checksum, not zero, not the portal; prefilled with the selected account. */
+/**
+ * A payee typed by the user: strict checksum, not zero, not the portal. It starts empty: the selected account is often
+ * the one that bridged in, and a default would tie the exit to it.
+ */
 export function usePayee() {
-	const { source, live } = useApp()
-	const [text, setText] = useState(() => live.get().account ?? "")
+	const { source } = useApp()
+	const [text, setText] = useState("")
 	const parsed = parsePayee(text, source.deployment.portal)
 	return {
 		text,
@@ -328,16 +331,11 @@ export function usePayee() {
 	}
 }
 
+export const PAYEE_HINT =
+	"The Ethereum address that receives the funds when the exit is collected. An address you used before, such as the one you bridged from, ties this exit to what it did on Ethereum."
+
 export function PayeeField({ field }: { field: ReturnType<typeof usePayee> }) {
-	return (
-		<Field
-			label="Payee on Ethereum"
-			value={field.text}
-			onValue={field.setText}
-			error={field.error}
-			hint="The Ethereum address that receives the funds when the exit is collected."
-		/>
-	)
+	return <Field label="Payee on Ethereum" value={field.text} onValue={field.setText} error={field.error} hint={PAYEE_HINT} />
 }
 
 /** Warns, never refuses: paying the pool owner ties the exit to that account on Ethereum. */

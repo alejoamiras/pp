@@ -16,7 +16,7 @@ import { TX_STATUS_ID } from "../balances/Pending"
 import { signerReason } from "../bridge/SignerStop"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 import { exitDone } from "./ExitDialogs"
-import { UNREAD, unshieldDone } from "./shared"
+import { PAYEE_HINT, UNREAD, unshieldDone } from "./shared"
 
 afterEach(cleanup)
 
@@ -30,6 +30,33 @@ async function openDialog(app: ReturnType<typeof renderApp>, label: bigint, acti
 }
 
 describe("the action dialogs", () => {
+	// Fails if a withdrawal's payee starts as an Ethereum account of the page, often the one that bridged in: an exit
+	// accepted with it would tie that account to the exit.
+	test.each([
+		{ dialog: "a ragequit", button: () => labelRow(LABELS.active).getByRole("button", { name: /Leave to Ethereum/ }) },
+		{ dialog: "a label's withdrawal", button: () => labelRow(LABELS.active).getByRole("button", { name: "Withdraw to Ethereum" }) },
+		{
+			dialog: "a public withdrawal",
+			button: () => within(screen.getByTestId("public-row")).getByRole("button", { name: "Withdraw to Ethereum" }),
+		},
+		{
+			dialog: "a withdrawal from many labels",
+			button: () => within(screen.getByTestId("labels-actions")).getByRole("button", { name: "Withdraw to Ethereum" }),
+		},
+	])("$dialog starts with no payee, says what a reused one ties, and no account switch fills it", async ({ button }) => {
+		const app = renderApp()
+		await signIn(app.user)
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		act(() => app.control.selectL1Account("sender"))
+		await waitFor(() => expect(disabled(button())).toBe(false))
+		await app.user.click(button())
+		const dialog = within(await screen.findByTestId("action-dialog"))
+		dialog.getByText(PAYEE_HINT)
+		act(() => app.control.selectL1Account("owner"))
+		expect(dialog.getByLabelText<HTMLInputElement>("Payee on Ethereum").value).toBe("")
+	})
+
 	test("payee refusals and a note set that changed under a confirmed ragequit send nothing", async () => {
 		const app = renderApp()
 		await signIn(app.user)
