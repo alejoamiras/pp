@@ -808,9 +808,8 @@ export function claimedOf(err: unknown): ReadonlySet<string> {
 }
 
 /**
- * A request-status poll that stopped at its page limit. It reads unknown like any failed status read,
- * with the same code and copy; the list stops asking until it is mounted again, since the payments in
- * the window only grow and an automatic retry could only stop at the limit again.
+ * A request-status poll that stopped at its page limit without reading past the finalized blocks it had already
+ * read. It reads unknown like any failed status read, with the same code and copy, and the next poll tries again.
  */
 export class StatusLimitReached extends BridgeFailure {
 	constructor() {

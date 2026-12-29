@@ -31,6 +31,8 @@ contract NitroRealFixtureTest is Test {
     uint256 internal constant EIP170_LIMIT = 24_576;
     /// sha256(`pp.bridge.v1` ‖ the recording's four key words); the enclave's and tee-signer's tests pin it too.
     bytes32 internal constant DEPLOYED_DOMAIN_VECTOR = 0xe4241a4f0006a81ea91e6b2b63c0a823e8e25e497f1b93c11c82a8201bb9c9a2;
+    /// `REGISTER_GAS.registerTee` of packages/testnet/src/tee-register.ts, the limit `tee-register` sends it with.
+    uint256 internal constant REGISTER_TEE_GAS = 1_500_000;
 
     ICertManagerViews internal certs;
     INitroValidator internal validator;
@@ -153,6 +155,38 @@ contract NitroRealFixtureTest is Test {
         vm.expectRevert(bytes("invalid sig"));
         registry.registerTee(tbs, forged, keys[0], keys[1], keys[2], keys[3]);
         _register(registry, keys);
+    }
+
+    /// A pair staged by another caller, for another certificate `CertManager` cached with the leaf's key, leaves the
+    /// pair of the document's own certificate: `registerTee` finds it within `tee-register`'s gas limit, whichever of
+    /// the two was staged first.
+    function test_signatureStagedAgainstAnotherLeaf_leavesTheDocumentsOwnPair() public {
+        _registerBesideAnotherLeaf(false);
+    }
+
+    function test_signatureStagedAgainstAnotherLeafFirst_leavesTheDocumentsOwnPair() public {
+        _registerBesideAnotherLeaf(true);
+    }
+
+    function _registerBesideAnotherLeaf(bool otherFirst) internal {
+        bytes32 parent = _stageCerts();
+        bytes memory other = bytes.concat(leaf, hex"00");
+        address anyone = address(0xA11CE);
+        vm.prank(anyone);
+        registry.verifyTeeClientCert(other, parent);
+        assertEq(certs.getVerified(keccak256(other)).pubKey, certs.getVerified(keccak256(leaf)).pubKey, "same key");
+        bytes32 tbsHash = registry.verifyTeeAttestationHash(tbs);
+        if (otherFirst) {
+            vm.prank(anyone);
+            registry.verifyTeeAttestationSig(tbsHash, signature, keccak256(other));
+        }
+        registry.verifyTeeAttestationSig(tbsHash, signature, keccak256(leaf));
+        if (!otherFirst) {
+            vm.prank(anyone);
+            registry.verifyTeeAttestationSig(tbsHash, signature, keccak256(other));
+        }
+        registry.registerTee{gas: REGISTER_TEE_GAS}(tbs, signature, keys[0], keys[1], keys[2], keys[3]);
+        assertTrue(registry.isTeeRegistered(vm.parseJsonAddress(json, ".attestation.tee")));
     }
 
     function test_unapprovedPcr0_isRefused() public {

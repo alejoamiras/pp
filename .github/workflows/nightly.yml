@@ -16,8 +16,9 @@ name: Nightly
 on:
   schedule:
     - cron: "23 4 * * *"
-  # No `edited`: an edit would cancel a run in progress. A pull request retargeted onto oxide, or a changed body,
-  # counts from its next push, or from closing and reopening it.
+  # No `edited`: an edit would cancel a run in progress. A pull request retargeted onto oxide counts from its next
+  # push, which commit-messages-status requires after a base change; a changed body counts from its next push, or from
+  # closing and reopening it.
   pull_request:
     branches: [oxide]
     types: [opened, reopened, synchronize, ready_for_review]

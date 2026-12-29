@@ -34,18 +34,13 @@ describe("the enclave as a child process", () => {
 		enclave = await startChildEnclave()
 	}, 60_000)
 
-	it("signs with the attested key, and one exit asked on two workers at once signs once", async () => {
+	it("signs with the attested key, at the request's checkpoint", async () => {
 		const { userData } = await AttestationDataSchema.parseAsync(JSON.parse(await call(enclave.port, "getAttestation")).result)
 		const attested = keccak256(Buffer.concat([userData.publicKeyX.toBuffer(), userData.publicKeyY.toBuffer()])).subarray(12)
-		const w = await settleWorld(CORE)
-		const requests = [w.request, await nextCheckpoint(w)]
-		// In flight together, the two go to the two idle workers; each would sign its own checkpoint without one memo.
-		const answers = await Promise.all(requests.map((r) => call(enclave.port, "cosignSettle", r)))
-		expect(answers[1]).toBe(answers[0])
-		const settle = SettleV2Schema.parse(JSON.parse(answers[0]!).result)
-		// Whichever reached the main thread first was signed; its checkpoint says which archive that was.
-		const signed = requests.find((r) => r.checkpointNumber === settle.checkpointNumber)!
-		const digest = Buffer32.fromString(cosignExitDigestV2(await checkSettle(signed)))
+		const { request } = await settleWorld(CORE)
+		const settle = SettleV2Schema.parse(JSON.parse(await call(enclave.port, "cosignSettle", request)).result)
+		expect(settle.checkpointNumber).toBe(request.checkpointNumber)
+		const digest = Buffer32.fromString(cosignExitDigestV2(await checkSettle(request)))
 		expect(recoverAddress(digest, Signature.fromString(settle.signature)).toBuffer().equals(attested)).toBe(true)
 	}, 60_000)
 
@@ -73,14 +68,20 @@ describe("the enclave as a child process", () => {
 })
 
 describe("an enclave whose key may sign once", () => {
-	it("signs one exit, then ends the process at the next instead of signing it", async () => {
+	it("signs one digest once for two workers at once, each at its own checkpoint, then ends the process at the next", async () => {
 		const enclave = await startChildEnclave({ PP_TEE_MOCK_SIGNATURE_LIMIT: "1" })
 		const { child } = enclave
 		// `close` follows the last of its output, so the log line below is in by then.
 		const closed = new Promise<number | null>((resolve) => child.once("close", resolve))
-		const [first, second] = await Promise.all([settleWorld(CORE), settleWorld(CORE)])
-		expect(SettleV2Schema.parse(JSON.parse(await call(enclave.port, "cosignSettle", first.request)).result)).toBeDefined()
-		const answer = await callOrClosed(enclave.port, "cosignSettle", second.request)
+		const w = await settleWorld(CORE)
+		// Sent together, so the two may reach two workers; a second signature would end the process.
+		const repeats = [w.request, { ...w.request, checkpointNumber: 9n }]
+		const answers = await Promise.all(repeats.map((r) => call(enclave.port, "cosignSettle", r)))
+		const settles = answers.map((a) => SettleV2Schema.parse(JSON.parse(a).result))
+		expect(settles.map((s) => s.checkpointNumber)).toEqual([7n, 9n])
+		expect(settles[1]!.signature).toBe(settles[0]!.signature)
+		// The same exit under the next checkpoint's archive is another digest.
+		const answer = await callOrClosed(enclave.port, "cosignSettle", await nextCheckpoint(w))
 		expect(await closed).toBe(1)
 		expect(enclave.output()).toContain("signature budget exhausted")
 		// No answer, or a refusal: never a signature.
