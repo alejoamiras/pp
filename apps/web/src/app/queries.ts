@@ -202,22 +202,42 @@ export function useAspRecord(source: DataSource, connected: boolean) {
 	})
 }
 
-/** A refresh the user asks for: every query but the ASP record's, whose pace nothing the user does moves. */
-export const refreshAll = (client: QueryClient) => client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== ASP_RECORD_KEY })
+/** The reads that reach the ASP's bot, whose pace nothing the user does moves. */
+const readsBot = (q: { queryKey: readonly unknown[] }) => q.queryKey[0] === ASP_RECORD_KEY || q.queryKey[0] === LIST_LOAD_KEY
+
+/** A refresh the user asks for: every query but those that reach the ASP's bot. */
+export const refreshAll = (client: QueryClient) => client.invalidateQueries({ predicate: (q) => !readsBot(q) })
 
 /**
- * After a transaction, every query but the ASP record's and the allow list's: a check under lists posted meanwhile
- * downloads them from the bot, which would tell whoever runs it when each transaction ended. The lists' own poll keeps them.
+ * After a transaction, `refreshAll` less the allow list's record and label checks: they keep the page's poll, so nothing
+ * in the allow list's reads follows when a transaction ended.
  */
 export const refreshAfterTx = (client: QueryClient) =>
-	client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== ASP_RECORD_KEY && q.queryKey[0] !== ALLOW_LIST_KEY })
+	client.invalidateQueries({ predicate: (q) => !readsBot(q) && q.queryKey[0] !== ALLOW_LIST_KEY })
 
 export const ALLOW_LIST_KEY = "allow-list"
+export const LIST_LOAD_KEY = "allow-list-load"
 
 /**
- * The record and its time, read at one block, at the page's poll (`STEADY`): a label row checks lists posted meanwhile
- * as soon as this reads them, downloading them from the bot.
+ * The allow list's background load, the page's only read of the lists from the bot, while an Aztec wallet is
+ * `connected`, at the page's poll and `STEADY`, so no load follows what the user does: a send waits for the next one
+ * rather than asking for it. A load that changed what is loaded has the record and the label checks read again.
  */
+export function useListLoads(source: DataSource, connected: boolean) {
+	const client = useQueryClient()
+	return useQuery({
+		queryKey: [LIST_LOAD_KEY],
+		queryFn: async () => {
+			if (await source.allowList.load()) void client.invalidateQueries({ queryKey: [ALLOW_LIST_KEY] })
+			return null
+		},
+		enabled: connected,
+		retry: false,
+		...STEADY,
+	})
+}
+
+/** The record and its time, read at one block, at the page's poll (`STEADY`); a label row checks it against the lists loaded. */
 export function useAllowList(source: DataSource, enabled: boolean) {
 	return useQuery({ queryKey: [ALLOW_LIST_KEY], queryFn: () => source.allowList.current(), enabled, ...STEADY })
 }
@@ -258,7 +278,7 @@ function labelCheck(source: DataSource, view: AllowListView | undefined, label: 
 		queryFn: () => source.allowList.check(view as AllowListView, label),
 		enabled: view !== undefined,
 		retry: false,
-		// A check that failed downloads its lists again when it runs.
+		// A check reads only the lists loaded, so a failed one answers again once a load has loaded them.
 		...STEADY,
 	})
 }

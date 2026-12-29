@@ -317,7 +317,7 @@ const exits: ExitPort = {
 		loadedExits?.forget()
 	},
 }
-/** The allow list loads on first use; its worker starts at the first check. */
+/** The allow list loads on first use; its worker starts at the first background load. */
 let allowPort: AllowListPort | null = null
 const progress = new Set<Parameters<AllowListPort["onProgress"]>[0]>()
 const loadAllowList = loadOnce(
@@ -340,6 +340,9 @@ const loadAllowList = loadOnce(
 
 const allowList: AllowListPort = {
 	current: async () => (await loadAllowList()).current(),
+	load: async () => (await loadAllowList()).load(),
+	loaded: async () => (await loadAllowList()).loaded(),
+	nextLoad: async (signal) => (await loadAllowList()).nextLoad(signal),
 	check: async (view, label) => (await loadAllowList()).check(view, label),
 	checkRecord: async (c) => (await loadAllowList()).checkRecord(c),
 	onProgress(f) {

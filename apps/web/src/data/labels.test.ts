@@ -68,7 +68,7 @@ describe("label states", () => {
 	})
 
 	test("each way a list can fail to be checked has its own words, none of them the stale root's", () => {
-		const codes = ["LIST_TIMEOUT", "LIST_MISMATCH", "LIST_OVERSIZED", "LIST_CANCELLED", "LIST_UNAVAILABLE"] as const
+		const codes = ["LIST_TIMEOUT", "LIST_MISMATCH", "LIST_OVERSIZED", "LIST_CANCELLED", "LIST_UNAVAILABLE", "LIST_LOADING"] as const
 		const views = codes.map((code) => listFailureView(code))
 		const stale = labelView("STALE_ROOT")
 		for (const key of ["text", "meaning"] as const) {
@@ -77,7 +77,14 @@ describe("label states", () => {
 			expect(said).not.toContain(stale[key])
 		}
 		for (const v of views) expect(v.can).toEqual({ send: false, unshield: false, ragequit: true })
-		// Only a list a refresh reads again offers no manual Check again.
-		expect(views.map((v) => v.checkAgain)).toEqual([true, true, true, true, false])
+		// The background load tries every failed list again by itself but a stopped one, which only a Check again lifts.
+		expect(views.map((v) => [v.checkAgain, v.retrying])).toEqual([
+			[false, true],
+			[false, true],
+			[false, true],
+			[true, false],
+			[false, true],
+			[false, false],
+		])
 	})
 })

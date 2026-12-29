@@ -24,10 +24,16 @@ export type SeriesAction = Extract<TxAction, "transferPrivate" | "unshield" | "e
 /** `since`: when the current step started, for its elapsed time. */
 export type SeriesState =
 	| { kind: "idle" }
-	| { kind: "sending"; series: Series; results: readonly StepResult[]; stage: Stage; since: number }
+	| { kind: "sending"; series: Series; results: readonly StepResult[]; stage: Stage; since: number; waiting?: true }
 	| { kind: "ended"; series: Series; results: readonly StepResult[] }
 
 type Call = (step: SeriesStep, guard: Guard) => Promise<Sent>
+
+/** `s` before its handoff, waiting for the page's next allow-list load or not. */
+function waitingIn(s: Extract<SeriesState, { kind: "sending" }>, listLoad: boolean): SeriesState {
+	const { waiting: _, ...rest } = s
+	return listLoad ? { ...rest, stage: "preparing", waiting: true } : { ...rest, stage: "preparing" }
+}
 
 /** A series that ended on a step whose transaction the page may still land: `txHash` is that step's. */
 type Unsettled = { series: Series; results: readonly StepResult[]; txHash: Hex }
@@ -78,6 +84,10 @@ export function useSendSeries(from: AztecAddress, action: SeriesAction = "transf
 						hooks,
 						() => {
 							held.current = id
+						},
+						{
+							signal,
+							waiting: (listLoad) => live(n) && setState((s) => (s.kind === "sending" ? waitingIn(s, listLoad) : s)),
 						},
 					),
 				)

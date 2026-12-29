@@ -24,12 +24,13 @@ per page, the bridge and its claim through bridge-core's client, the Aztec balan
 public balance and the public notes, the private send, both unshields, the shield, the ragequit and both
 withdrawals to Ethereum through the connected wallet, and the exit tickets, their status and their collection
 through bridge-core's client. The allow list is the registry's record and its time read at one Aztec
-block, with each label checked against the bot's snapshot of that record's lists in one Web Worker
-(see below). A private send, an unshield or a withdrawal from a label checks its labels again right
-before it is built, a transaction's labels all against one record, and sends nothing for a label the
-latest list does not hold. Its paths stand while the record read right before the handoff still holds
-their root, as its own or, after a post that only added, as its prior; past a removal or a second
-post it checks and builds once more. A withdrawal from a
+block, with each label checked in one Web Worker against the bot's snapshot of the lists the page's
+background load last loaded (see below). A private send, an unshield or a withdrawal from a label
+checks its labels again from those lists right before it is built, a transaction's labels all
+against one record, and sends nothing for a label the latest list does not hold. Its paths stand
+while the record read right before the handoff still holds their root, as its own or, after a post
+that only added, as its prior; past a removal or a second post it waits for the next load, then
+checks and builds once more. A withdrawal from a
 label is the hub's private exit: Ethereum sees the payee and the amount but not the label, and its
 public calls do not name the Aztec account. These spends, the shield and the public withdrawal are
 paid by the SponsoredFPC. On the local stack
@@ -242,26 +243,37 @@ not shown.
 A snapshot is untrusted input from the bot, so it is parsed and hashed only in the worker, and only
 as far as a check needs:
 
+- Only the page's background load asks the bot for a snapshot: from the moment an Aztec wallet
+  connects, at the page's 6 s poll, in a background tab too. A load reads the record and, unless its
+  lists are loaded already, downloads and loads their snapshot. A label row, a send, Refresh and a
+  screen that mounts check against the lists loaded and download nothing, so no request to the bot
+  follows what the user does. A send whose record the lists loaded no longer prove waits for the
+  next load, says "Waiting for the approval list to load" and can be stopped; it never brings a
+  load forward.
+- The lists loaded answer for a later record while their root is its own or its prior. A label they
+  leave out under a record that has moved past them reads as loading, not as left out.
 - The download is bounded by its bytes, counted as they arrive (the canonical largest list plus 1
   KiB; a Content-Length is never trusted), by 30 s of silence and by 300 s in all. Hashing has no
   deadline: one would refuse a legal list on a slow device.
 - The snapshot's declared roots and its lists' lengths must be the record's before anything is
-  hashed. A check builds each non-empty list's tree once: `ACTIVE` comes only from a tree built to
+  hashed. A load builds each non-empty list's tree once: `ACTIVE` comes only from a tree built to
   its list's posted root, `ABSENT` only once every non-empty list's tree is, and every other label
   reuses those trees. An empty list (root 0) holds no label.
 - Work is keyed by the record's lists, both roots and both lengths, never the sequence: a root does
   not fix its list's length, and a re-post (the same lists under a new sequence) costs no
   download and no tree build. A 404 reads the latest record and, when it keeps the lists, fetches its
   sequence once.
-- A list that timed out, does not match the chain, is too large, or whose check was cancelled fails
-  at once, with no work, until Check again. After a cancel, Check again opens at once. After the
-  others it waits 5 s, then twice as long each time, up to 5 minutes. One check runs at a time; the
-  page shows its progress and can cancel it, which ends the worker. Such a failure closes a label the
-  same list showed active before, once that label's own check answers.
+- A list that timed out, does not match the chain or is too large is loaded again by a later load
+  once 5 s have passed, then twice as long each time, up to 5 minutes; until then its labels say so,
+  and that the page tries again shortly. One that could not be read is tried at the next load. One
+  whose load or check was cancelled waits for Check again, which lets the next load try it. One
+  load or check runs at a time; the page shows its progress and can cancel it, which ends the
+  worker. Such a failure closes a label the same list showed active before, once that label's own
+  check answers.
 - A record with no list, before the first post or once the registry's poster is replaced (which
   clears it until the next post), downloads nothing. Its labels read as not checkable; a private
   send, an unshield and a withdrawal from a label are refused as on a stale list (a ragequit never
-  reads the list); and the next post is read on the next refresh.
+  reads the list); and the next post is read by the next load.
 
 A testnet build (`build --mode testnet` with `PP_DEPLOYMENT`, a testnet deployment file, into
 `dist-testnet/`) targets the own pool, or the operator's `pool1`, on Sepolia and the public Aztec

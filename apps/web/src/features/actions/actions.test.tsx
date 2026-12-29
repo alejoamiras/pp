@@ -4,10 +4,19 @@ import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import type { Hex } from "viem"
 import type { AztecAddress } from "../../data/stack-types"
 import { AspRecordRefused } from "../../data/adapters/screened-record"
-import { aspRecordMessageOf, BridgeFailure, messageOf, pageMessageOf, PAYEE_MESSAGES, ProviderError, revertCopy } from "../../data/errors"
+import {
+	AllowListError,
+	aspRecordMessageOf,
+	BridgeFailure,
+	messageOf,
+	pageMessageOf,
+	PAYEE_MESSAGES,
+	ProviderError,
+	revertCopy,
+} from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { createWorld } from "../../data/fixtures/world"
-import { STAGE_COPY } from "../../data/pending"
+import { LIST_WAIT_COPY, STAGE_COPY } from "../../data/pending"
 import type { AztecReceipt } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import { target } from "../../target"
@@ -303,6 +312,37 @@ describe("the action dialogs", () => {
 		expect(app.control.state().exits).toEqual([])
 		expect(dialog.queryByRole("alert")).toBeNull()
 		expect(screen.queryByTestId("tx-status")).toBeNull()
+	})
+
+	test("an unshield that waits for the page's next allow-list load says so, and its Cancel ends the wait with nothing sent", async () => {
+		let signal: AbortSignal | undefined
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				aztec: {
+					...s.aztec,
+					unshield: async (from, a, on) => {
+						signal = on.signal
+						on.waiting?.(true)
+						await new Promise((_, stop) =>
+							on.signal?.addEventListener("abort", () => stop(new AllowListError("LIST_CANCELLED"))),
+						)
+						return s.aztec.unshield(from, a, on)
+					},
+				},
+			}),
+		})
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		const dialog = await openDialog(app, LABELS.active, "Unshield")
+		await app.user.type(dialog.getByLabelText(/Amount/), "5")
+		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
+		await dialog.findByText(LIST_WAIT_COPY.title)
+		dialog.getByText(LIST_WAIT_COPY.body)
+		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
+		expect(signal?.aborted).toBe(true)
+		await waitFor(() => expect(screen.queryByTestId("tx-status")).toBeNull())
+		expect(app.control.state().sent.aztec).toBe(0)
 	})
 
 	test("an unshield shows on both balances as pending through its stages, and reads done only once the balances are read again", async () => {

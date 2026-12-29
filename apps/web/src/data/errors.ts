@@ -176,10 +176,10 @@ export type DepositCode =
 	| "DEPOSIT_ALLOWANCE_CHANGED"
 
 /**
- * Why a label could not be checked. A list that timed out, did not match the chain, was larger than
- * any list can be or whose check was stopped stays failed until a manual Check again (`HELD_LIST_CODES`);
- * an unavailable one is read again on the next refresh. A record that carries no list, before the first
- * post or while the list is being reset, checks nothing until a post.
+ * Why a label could not be checked. The page's background load tries a list that timed out, did not match the
+ * chain or was larger than any list can be again once its backoff has passed, one whose load was stopped only after
+ * a Check again (`HELD_LIST_CODES`), and an unavailable one at its next load. A list not loaded yet is loading. A
+ * record that carries no list, before the first post or while the list is being reset, checks nothing until a post.
  */
 export type AllowListCode =
 	| "LIST_TIMEOUT"
@@ -187,6 +187,7 @@ export type AllowListCode =
 	| "LIST_OVERSIZED"
 	| "LIST_CANCELLED"
 	| "LIST_UNAVAILABLE"
+	| "LIST_LOADING"
 	| "LIST_RESETTING"
 	| "LIST_NOT_POSTED"
 
@@ -382,11 +383,14 @@ const MESSAGES: Record<UiCode, string> = {
 	TX_BUSY: "Wait for your last Aztec transaction to finish.",
 	CLAIM_BUSY: "Wait for your claim on Aztec to finish: the page sends one Aztec transaction at a time.",
 	BRIDGE_UNAVAILABLE: "Bridging is not available in this version of the app yet. Your notes stay in the pool.",
-	LIST_TIMEOUT: "The allow list took too long to download, so no label was checked. Check again.",
-	LIST_MISMATCH: "The allow list the server sent does not match the one on chain, so no label was checked against it.",
-	LIST_OVERSIZED: "The allow list the server sent is larger than any allow list can be, so it was not read.",
+	LIST_TIMEOUT: "The allow list took too long to download, so no label was checked. The page tries again shortly.",
+	LIST_MISMATCH:
+		"The allow list the server sent does not match the one on chain, so no label was checked against it. The page tries again shortly.",
+	LIST_OVERSIZED:
+		"The allow list the server sent is larger than any allow list can be, so it was not read. The page tries again shortly.",
 	LIST_CANCELLED: "You stopped the allow-list check. Check again when you are ready.",
-	LIST_UNAVAILABLE: "The allow list could not be read. The page reads it again on the next refresh.",
+	LIST_UNAVAILABLE: "The allow list could not be read. The page tries again shortly.",
+	LIST_LOADING: "The page is still loading the allow list, so this label is not checked yet.",
 	LIST_RESETTING: "The allow list is being reset, so no label can be checked against it. Wait for its next post.",
 	LIST_NOT_POSTED: "No allow list has been posted yet, so no label can be checked. Wait for its first post.",
 	LABEL_ABSENT: "This label is not in the latest allow list, so nothing was sent.",

@@ -23,7 +23,7 @@ import type {
 	StaleRootCode,
 } from "./stack-types"
 import type { PinPolicy } from "./capabilities"
-import type { UiCode } from "./errors"
+import type { AllowListCode, UiCode } from "./errors"
 import type { ReceiptId } from "./receipt"
 import type { OpenedRequest, RequestCode } from "./request-code"
 import type { LabelSend } from "./send-plan"
@@ -151,6 +151,10 @@ export interface AztecSendHooks {
 	handoff(): void
 	/** Runs once the wallet returns the transaction's hash: approved, proved and sent, not yet in a block. */
 	sent?(): void
+	/** Aborts once the page stops the attempt: a wait before the handoff then ends, sending nothing. */
+	readonly signal?: AbortSignal
+	/** Runs with `true` while a checked spend waits for the page's next allow-list load, and with `false` once it goes on. */
+	waiting?(listLoad: boolean): void
 }
 
 export type ClaimHooks = AztecSendHooks
@@ -605,12 +609,26 @@ export interface AllowListPort {
 	/** The record and its time, both read at one block. */
 	current(): Promise<AllowListView>
 	/**
-	 * `label`'s state under `view`'s record, with its path to the record's root when `ACTIVE`, from the
-	 * snapshot of that record's lists. `ACTIVE` comes only from a list's tree built to its posted root,
-	 * `ABSENT` only once every non-empty list's tree is; an empty list holds no label. A record without
-	 * lists rejects with `LIST_NOT_POSTED` before the first post and `LIST_RESETTING` after a reset.
-	 * Checks run one at a time, in call order. A list that failed (`LIST_TIMEOUT`, `LIST_MISMATCH`,
-	 * `LIST_OVERSIZED`, `LIST_CANCELLED`) keeps failing at once, with no work, until `checkAgain`.
+	 * One background load, the page's only request to the list server: the record now, and its lists' snapshot
+	 * downloaded and loaded unless they are loaded already. A list that failed is tried again by a later load once its
+	 * backoff has passed, one whose load was stopped only after `checkAgain`. Loads run one at a time; one asked for
+	 * while another runs is that one. Answers whether what checks answer may have changed.
+	 */
+	load(): Promise<boolean>
+	/** The record whose lists the last load loaded; `null` while a load runs and before one has loaded any. It reads nothing. */
+	loaded(): Promise<AllowListView | null>
+	/**
+	 * How the next load to end ends, the one under way if there is one: the failure that ended it, or `null`. It starts
+	 * no load. @throws AllowListError `LIST_CANCELLED` once `signal` aborts
+	 */
+	nextLoad(signal?: AbortSignal): Promise<AllowListCode | null>
+	/**
+	 * `label`'s state under `view`'s record from the lists loaded, never downloading: with its path to the loaded root
+	 * when `ACTIVE`, while that root is `view`'s or its prior. `ACTIVE` comes only from a list's tree built to its posted
+	 * root, `ABSENT` only once every non-empty list's tree is and only for `view`'s own lists; an empty list holds no
+	 * label. A record without lists rejects with `LIST_NOT_POSTED` before the first post and `LIST_RESETTING` after a
+	 * reset; lists not loaded with `LIST_LOADING`, or with the failure their load holds. Checks run one at a time, in
+	 * call order, with the loads.
 	 * @throws AllowListError
 	 */
 	check(view: AllowListView, label: bigint): Promise<LabelCheck>
@@ -619,9 +637,9 @@ export interface AllowListPort {
 	 * downloads and hashes nothing reports neither unless it runs long enough to need its Cancel.
 	 */
 	onProgress(f: (p: AllowListProgress | null) => void): () => void
-	/** Stops the running check and every queued one: each rejects with `LIST_CANCELLED`. */
+	/** Stops the running load or check and every queued one: each rejects with `LIST_CANCELLED`. */
 	cancel(): void
-	/** Lets the next check of `view`'s list try again, once the failure's backoff has passed; whether it did. */
+	/** Lets the next load try `view`'s lists again after a stopped one; whether there was one to clear. It loads nothing. */
 	checkAgain(view: AllowListView): boolean
 	/**
 	 * The ASP's signed record checked for a private send at the tip read when its turn comes, which it answers with: off

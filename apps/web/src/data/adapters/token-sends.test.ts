@@ -5,6 +5,7 @@ import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { OUTPUT_SEED_SLOT } from "@pp/bridge-core"
 import { BIRTH_INTAKE_SLOT } from "@pp/label-paths"
 import { describe, expect, test, vi } from "vitest"
+import { caughtUp } from "../../test-utils/caught-up"
 import { withRoot } from "../../test-utils/record"
 import { kitNotMember, NOT_MEMBER_MESSAGE } from "../../test-utils/wallet-errors"
 import { stageManifest } from "../capabilities"
@@ -32,8 +33,10 @@ function grantAt(stage: Stage) {
 	})
 }
 /** The port over a registry whose birth intake is whatever the rig's node reads, and over enough public notes unless `d` says otherwise. */
-const sendsOf = (d: Omit<TokenSendDeps, "registry" | "publicNotes"> & Partial<Pick<TokenSendDeps, "publicNotes">>) =>
-	stackTokenSends({ publicNotes: ENOUGH, ...d, registry: REGISTRY })
+const sendsOf = (
+	d: Omit<TokenSendDeps, "registry" | "publicNotes" | "allowList"> &
+		Partial<Pick<TokenSendDeps, "publicNotes">> & { allowList: Pick<AllowListPort, "current" | "check"> },
+) => stackTokenSends({ publicNotes: ENOUGH, ...d, allowList: caughtUp(d.allowList), registry: REGISTRY })
 /** More public balance than any test shields. */
 const PUBLIC = async () => 1000n
 const ACTIVE: LabelCheck = { state: "ACTIVE", path: { index: 1, depth: 1, siblings: [7n, ...Array(18).fill(0n)] } }
@@ -144,7 +147,7 @@ describe("the token's checked spends", () => {
 		expect(r.wallet.sendTx).not.toHaveBeenCalled()
 	})
 
-	test("takes a path only once the record read after its check has the same roots, and refuses a list that keeps moving", async () => {
+	test("takes a path only once the record read after its check has the same roots, and waits for a load while the list moves on", async () => {
 		const r = rig()
 		const view = (sequence: bigint, poolRoot: bigint) => ({
 			record: withRoot({ sequence, poolRoot, birthRoot: 0n, l1Block: 1n, rootTime: sequence, poolSize: 1n, birthSize: 0n }),
@@ -162,23 +165,26 @@ describe("the token's checked spends", () => {
 		await sends.unshield(ME, { amount: 5n, label: 77n }, on())
 		// The check's two reads, then the one right before the handoff.
 		expect([check.mock.calls.length, settled.mock.calls.length]).toEqual([1, 3])
-		let root = 20n
-		const moving = vi.fn(async () => view(root, root++))
+		/** A record whose root moves on at each of its first `moves` reads, then holds. */
+		const movingFor = (moves: number) => {
+			let root = 20n
+			return vi.fn(async () => view(root, moves-- > 0 ? root++ : root))
+		}
+		const spend = (current: AllowListPort["current"], waiting = vi.fn()) =>
+			sendsOf({ aztec: r.aztec, allowList: { current, check }, sponsoredFpc: FPC, notes: ENOUGH, publicBalance: PUBLIC }).unshield(
+				ME,
+				{ amount: 5n, label: 77n },
+				{ ...on(), waiting },
+			)
 		check.mockClear()
-		const again = sendsOf({
-			aztec: r.aztec,
-			allowList: { current: moving, check },
-			sponsoredFpc: FPC,
-			notes: ENOUGH,
-			publicBalance: PUBLIC,
-		})
-		await expect(again.unshield(ME, { amount: 5n, label: 77n }, on())).rejects.toMatchObject({ code: "LIST_STALE" })
-		expect(check).toHaveBeenCalledTimes(3)
-		// An absence under a list that keeps moving is no more final than a path: the bound ends too new.
+		const waiting = vi.fn()
+		await spend(movingFor(3), waiting)
+		expect([check.mock.calls.length, waiting.mock.calls]).toEqual([3, [[true], [false], [true], [false]]])
+		// An absence under a list that moves on is no more final than a path: it stands once a load holds those lists.
 		check.mockClear().mockResolvedValue({ state: "ABSENT" })
-		await expect(again.unshield(ME, { amount: 5n, label: 77n }, on())).rejects.toMatchObject({ code: "LIST_STALE" })
+		await expect(spend(movingFor(3))).rejects.toMatchObject({ code: "LABEL_ABSENT" })
 		expect(check).toHaveBeenCalledTimes(3)
-		expect(r.wallet.sendTx).toHaveBeenCalledTimes(1)
+		expect(r.wallet.sendTx).toHaveBeenCalledTimes(2)
 	})
 
 	const posted = withRoot({ sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n })
@@ -188,7 +194,6 @@ describe("the token's checked spends", () => {
 	test.each([
 		["absent", async (): Promise<LabelCheck> => ({ state: "ABSENT" })],
 		["active", async () => ACTIVE],
-		["met the clear itself", async (): Promise<LabelCheck> => Promise.reject(new AllowListError("LIST_RESETTING"))],
 	])("a clear that lands during the check refuses the spend as stale, whatever the old list's check %s", async (_, answer) => {
 		const r = rig()
 		const cleared = withRoot({ sequence: 2n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n })
@@ -202,7 +207,6 @@ describe("the token's checked spends", () => {
 	test.each([
 		["the first", []],
 		["the one after an absence", [{ record: posted, nowSec: 2n }]],
-		["the one after a clear", [{ record: withRoot({ ...posted, poolRoot: 0n, poolSize: 0n, rootTime: 0n }), nowSec: 2n }]],
 	])("a record read that fails, %s, refuses the spend as an unreadable list before the handoff", async (_, reads) => {
 		const r = rig()
 		const current = vi.fn()
@@ -222,7 +226,7 @@ describe("the token's checked spends", () => {
 		await expect(spend).rejects.toMatchObject({ code: "LIST_TIMEOUT" })
 	})
 
-	test("only the allow list's own no-list refusal reads as stale; any other failure of a check comes through as it was", async () => {
+	test("a failure of a check comes through as it was", async () => {
 		for (const failure of [new AllowListError("LIST_UNAVAILABLE"), undefined]) {
 			const r = rig()
 			const current = vi.fn().mockResolvedValue({ record: posted, nowSec: 2n })
@@ -516,7 +520,7 @@ describe("a batch of label sends", () => {
 			if (label === 6n) sequence = 2n
 			return pathIn(v, label)
 		})
-		const paths = await checkedPaths({ current, check }, LABELS)
+		const paths = await checkedPaths(caughtUp({ current, check }), LABELS)
 		expect(check.mock.calls.map(([v, label]) => [v.record.sequence, label])).toEqual([
 			[1n, 5n],
 			[1n, 6n],
@@ -537,7 +541,9 @@ describe("a batch of label sends", () => {
 			const check = vi.fn(
 				async (v: AllowListView, label: bigint): Promise<LabelCheck> => (label === which ? { state: "ABSENT" } : pathIn(v, label)),
 			)
-			await expect(checkedPaths({ current: async () => view(1n), check }, LABELS)).rejects.toMatchObject({ code: "LABEL_ABSENT" })
+			await expect(checkedPaths(caughtUp({ current: async () => view(1n), check }), LABELS)).rejects.toMatchObject({
+				code: "LABEL_ABSENT",
+			})
 			expect(check).toHaveBeenCalledTimes(checks)
 		}
 	})

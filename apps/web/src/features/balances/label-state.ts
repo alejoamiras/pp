@@ -4,9 +4,9 @@ import type { LabelCheck } from "../../data/stack-types"
 
 /**
  * A label's state from its allow-list check, or why its list could not be checked; neither while the
- * check runs. A held failure goes before an earlier state: the adapter refuses every spend of that list
- * until a Check again, so nothing may offer one. A transient failure keeps the earlier state. `spends` as
- * `labelView` takes it.
+ * check runs. A held failure goes before an earlier state: the adapter refuses every check of that list
+ * until a later load gets past it, so nothing may offer a spend. A transient failure, a list still loading
+ * among them, keeps the earlier state. `spends` as `labelView` takes it.
  */
 export function labelStateOf(
 	check: { data?: LabelCheck | undefined; error: unknown; isError: boolean },

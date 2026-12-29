@@ -1,12 +1,13 @@
 /**
- * The allow list for a stack build: the registry's record and its time read at one Aztec block, and
- * each label checked in the page's one allow-list worker against the bot's snapshot of that record's
- * lists. Work is keyed by the lists, both roots and both lengths, never the sequence: a re-post of the
- * same lists under a new sequence costs no download and no tree build.
- * A list that failed is not fetched again until a manual Check again, which backs off. A record with no
- * list checks nothing and fetches nothing.
+ * The allow list for a stack build: the registry's record and its time read at one Aztec block, and each label
+ * checked in the page's one allow-list worker against the bot's snapshot of the lists loaded there. Only `load`, which
+ * the page runs in the background at its own pace, asks the bot for anything: a check, a send's included, reads the
+ * lists loaded, so no request to the bot follows what the user does. Work is keyed by the lists, both roots and both
+ * lengths, never the sequence: a re-post of the same lists under a new sequence costs no download and no tree build.
+ * A list that failed is loaded again by a later load once its backoff has passed, one whose load was stopped only after
+ * a Check again. A record with no list checks nothing and fetches nothing.
  */
-import { type Hex, readRootRecord } from "@pp/label-paths"
+import { type Hex, provesAgainst, readRootRecord } from "@pp/label-paths"
 import { z } from "zod"
 import { type AllowListCode, AllowListError, HELD_LIST_CODES } from "../errors"
 import { noListCode } from "../list-post"
@@ -15,7 +16,7 @@ import type { LabelCheck } from "../stack-types"
 import { type DownloadLimits, downloadSnapshot } from "./snapshot-download"
 import { type JobReply, type JobRequest, type ListFailure, listsKey } from "./snapshot-protocol"
 
-/** The first manual retry of a failed list waits this long, each later one twice the last, up to the cap. */
+/** A failed list's first load again waits this long, each later one twice the last, up to the cap. */
 const BACKOFF_MS = 5_000
 const MAX_BACKOFF_MS = 300_000
 const NODE_TIMEOUT_MS = 10_000
@@ -111,8 +112,12 @@ class StackAllowList implements AllowListPort {
 	private readonly failures = new Map<string, Held>()
 	private readonly attempts = new Map<string, number>()
 	private worker: JobWorker | null = null
-	/** The lists key of the snapshot the worker holds. */
-	private loaded: string | null = null
+	/** The lists key of the snapshot the worker holds, and the record a load loaded it for. */
+	private loadedKey: string | null = null
+	private view: AllowListView | null = null
+	/** The load under way, and the calls waiting for the next one to end. */
+	private underWay: Promise<boolean> | null = null
+	private readonly waiting = new Set<(outcome: AllowListCode | null) => void>()
 	/** The running check's abort, and where the worker's next answer goes. */
 	private active: AbortController | null = null
 	private answer: ((reply: JobReply) => void) | null = null
@@ -138,6 +143,70 @@ class StackAllowList implements AllowListPort {
 		const at = { aztecNode: this.d.nodeUrl, registry: this.d.registry, at: block.hash }
 		const record = await readRootRecord(signal ? { ...at, signal } : at)
 		return { record, nowSec: block.timestamp }
+	}
+
+	load(): Promise<boolean> {
+		if (this.underWay) return this.underWay
+		const before = this.loadedKey
+		const ended = (outcome: AllowListCode | null) => {
+			this.underWay = null
+			for (const f of [...this.waiting]) f(outcome)
+			this.waiting.clear()
+			return outcome !== null || this.loadedKey !== before
+		}
+		const mine = this.queued(() => this.loadNow()).then(ended, (err: unknown) =>
+			ended(err instanceof AllowListError ? err.code : "LIST_UNAVAILABLE"),
+		)
+		this.underWay = mine
+		return mine
+	}
+
+	loaded(): Promise<AllowListView | null> {
+		return Promise.resolve(this.underWay ? null : this.view)
+	}
+
+	nextLoad(signal?: AbortSignal): Promise<AllowListCode | null> {
+		return new Promise((resolve, reject) => {
+			if (signal?.aborted) return reject(new AllowListError("LIST_CANCELLED"))
+			const stop = () => {
+				this.waiting.delete(ended)
+				reject(new AllowListError("LIST_CANCELLED"))
+			}
+			const ended = (outcome: AllowListCode | null) => {
+				signal?.removeEventListener("abort", stop)
+				resolve(outcome)
+			}
+			this.waiting.add(ended)
+			signal?.addEventListener("abort", stop, { once: true })
+		})
+	}
+
+	/**
+	 * A load's turn: the record now and, unless its lists are loaded, held as failed or stopped, their snapshot loaded.
+	 * Answers the failure it held, or `null`.
+	 */
+	private loadNow(): Promise<AllowListCode | null> {
+		return this.asActive(async (signal) => {
+			const view = await unlessCancelled(this.viewAt(signal), signal).catch((err: unknown) => {
+				throw err instanceof AllowListError ? err : new AllowListError("LIST_UNAVAILABLE")
+			})
+			if (noListCode(view.record)) return null
+			const key = listsKey(view.record)
+			if (this.loadedKey === key) {
+				this.view = view
+				return null
+			}
+			const held = this.failures.get(key)
+			if (held && (held.code === "LIST_CANCELLED" || this.waitLeft(key, held) > 0)) return held.code
+			this.failures.delete(key)
+			try {
+				// False when the record moved to other lists before they could be fetched: the next load reads it.
+				if (await this.ensureLoaded(view, key, signal)) this.view = view
+				return null
+			} catch (err) {
+				throw this.failed(key, err instanceof AllowListError ? err.code : "LIST_UNAVAILABLE")
+			}
+		})
 	}
 
 	check(view: AllowListView, label: bigint): Promise<LabelCheck> {
@@ -203,16 +272,20 @@ class StackAllowList implements AllowListPort {
 		this.generation++
 		this.worker?.terminate()
 		this.worker = null
-		this.loaded = null
+		this.dropLoaded()
 		this.active?.abort()
 	}
 
 	checkAgain(view: AllowListView): boolean {
 		const key = listsKey(view.record)
-		const held = this.failures.get(key)
-		if (held && this.waitLeft(key, held) > 0) return false
+		if (this.failures.get(key)?.code !== "LIST_CANCELLED") return false
 		this.failures.delete(key)
 		return true
+	}
+
+	private dropLoaded(): void {
+		this.loadedKey = null
+		this.view = null
 	}
 
 	private progress(p: AllowListProgress | null): void {
@@ -234,7 +307,7 @@ class StackAllowList implements AllowListPort {
 			if (w !== this.worker) return
 			w.terminate()
 			this.worker = null
-			this.loaded = null
+			this.dropLoaded()
 			this.answer?.({ kind: "failed", failure: "NOT_LOADED" })
 		})
 		this.worker = w
@@ -251,11 +324,11 @@ class StackAllowList implements AllowListPort {
 		})
 		if (reply.kind === "progress") throw new AllowListError("LIST_UNAVAILABLE")
 		if (reply.kind !== "failed") return reply
-		this.loaded = null
+		this.dropLoaded()
 		throw new AllowListError(FROM_WORKER[reply.failure])
 	}
 
-	/** How long a Check again of `key`'s list must still wait; a stopped check waits for nothing. */
+	/** How long a load of `key`'s list must still wait; a stopped one waits for a Check again instead. */
 	private waitLeft(key: string, held: Held): number {
 		const wait = held.code === "LIST_CANCELLED" ? 0 : backoff(this.attempts.get(key) ?? 0)
 		return Math.max(0, held.at + wait - this.d.timer.now())
@@ -292,28 +365,43 @@ class StackAllowList implements AllowListPort {
 		return again
 	}
 
-	/** Whether the worker holds `key`'s lists; false when the record moved off them before they could be fetched. */
+	/**
+	 * Whether the worker holds `key`'s lists; false when the record moved off them before they could be fetched. The
+	 * lists loaded before stay loaded until the worker takes the new ones.
+	 */
 	private async ensureLoaded(view: AllowListView, key: string, signal: AbortSignal): Promise<boolean> {
-		if (this.loaded === key) return true
-		this.loaded = null
+		if (this.loadedKey === key) return true
 		// Shown, with its Cancel, from the start: the download comes before the load's first hash.
 		this.progress({ hashed: 0, total: 0 })
 		const text = await this.snapshotText(view, key, signal)
 		if (text === null) return false
+		this.dropLoaded()
 		await this.ask({ kind: "load", key, text, lists: view.record }, signal)
-		this.loaded = key
+		this.loadedKey = key
 		return true
 	}
 
+	/**
+	 * `label` under `view` from the lists loaded, while their root is `view`'s or its prior. An absence from lists that
+	 * are not `view`'s own says nothing: a post that added may have admitted the label.
+	 */
 	private async run(view: AllowListView, label: bigint): Promise<LabelCheck> {
+		const loaded = this.view
 		const key = listsKey(view.record)
+		if (loaded && provesAgainst(view.record, loaded.record.root)) {
+			const result = await this.checkLoaded(loaded, label)
+			if (result.state !== "ABSENT" || listsKey(loaded.record) === key) return result
+		}
 		const held = this.failures.get(key)
 		if (held) throw new AllowListError(held.code, this.waitLeft(key, held))
+		throw new AllowListError("LIST_LOADING")
+	}
+
+	private checkLoaded(loaded: AllowListView, label: bigint): Promise<LabelCheck> {
+		const key = listsKey(loaded.record)
 		return this.asActive(async (signal) => {
 			try {
-				// Not a failure of these lists: `view` is no longer the posted record, so the caller reads it again.
-				if (!(await this.ensureLoaded(view, key, signal))) return { state: "STALE_ROOT" }
-				const reply = await this.ask({ kind: "check", key, record: view.record, label }, signal)
+				const reply = await this.ask({ kind: "check", key, record: loaded.record, label }, signal)
 				if (reply.kind !== "checked") throw new AllowListError("LIST_UNAVAILABLE")
 				return reply.result
 			} catch (err) {
