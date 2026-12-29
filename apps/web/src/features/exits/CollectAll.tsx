@@ -12,7 +12,17 @@ import { SwitchNetwork } from "../connect/SwitchNetwork"
 import { collectMessage, REFRESH_FIRST, unconfirmed } from "./collect"
 import { type BatchEnd, batchOrder, collectable, collectableByPayee, paidOut, runCollectAll, type TicketResult } from "./collect-batch"
 import { SignerStop } from "../bridge/SignerStop"
-import { type CollectFrom, DEMO_NOTE, LinkNote, linksOwner, OwnerBlock, refusal, sameAddress, useCollectClosed } from "./CollectReview"
+import {
+	type CollectFrom,
+	DEMO_NOTE,
+	EntryNote,
+	LinkNote,
+	linksOwner,
+	OwnerBlock,
+	refusal,
+	sameAddress,
+	useCollectClosed,
+} from "./CollectReview"
 
 type Phase =
 	| { kind: "review" }
@@ -85,7 +95,7 @@ function Summary({ views, sender }: { views: readonly ExitView[]; sender: Addres
 const WALLET_NOTE =
 	"Your wallet shows one call to Multicall3 at the address above, which then calls the bridge's portal once for each exit. It does not show a call to the portal itself."
 
-/** The review: every exit and their total, then the same link note and owner warning as one collect, for exactly these exits. */
+/** The review: every exit and their total, then the same link note, owner warning and entry note as one collect, for exactly these exits. */
 function Review(p: { views: readonly ExitView[]; onBack(): void; onConfirm(from: CollectFrom): void }) {
 	const { source, live } = useApp()
 	useLive(live)
@@ -121,6 +131,7 @@ function Review(p: { views: readonly ExitView[]; onBack(): void; onConfirm(from:
 			) : (
 				<LinkNote sender={sender} payee={payee} label={label} count={count} owner={sameAddress(ctx.owner, payee)} />
 			)}
+			<EntryNote count={count} />
 			<div className="flex flex-wrap gap-2">
 				<ActionButton onClick={p.onBack}>Back</ActionButton>
 				<ActionButton
