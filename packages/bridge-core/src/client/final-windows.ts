@@ -1,18 +1,9 @@
-import { BaseError, HttpRequestError, hexToBigInt, type PublicClient, ResponseBodyTooLargeError, RpcRequestError, TimeoutError } from "viem"
+import { FinalizedBlocks } from "@pp/l1-http"
+import { BaseError, HttpRequestError, type PublicClient, ResponseBodyTooLargeError, RpcRequestError, TimeoutError } from "viem"
 import { BlockNotServedError } from "./lagging"
 
 /** A scan's use of a {@link FinalWindows}: the key its windows are kept under, and the finalized block they may reach. */
 export type ScanMemory = { windows: FinalWindows; key: string; finalized: bigint }
-
-/** L1's finalized block; `undefined` when the endpoint refuses the read or names none. */
-async function finalizedBlock(c: Pick<PublicClient, "request">): Promise<bigint | undefined> {
-	try {
-		const n = (await c.request({ method: "eth_getBlockByNumber", params: ["finalized", false] }))?.number
-		return typeof n === "string" ? hexToBigInt(n) : undefined
-	} catch {
-		return undefined
-	}
-}
 
 /**
  * Whether `e` is a read that failed (an HTTP or JSON-RPC error, a timeout, a body past its cap, a lagging backend),
@@ -40,7 +31,7 @@ const isReadFailure = (e: unknown): boolean =>
 export class FinalWindows {
 	readonly #kept = new Map<string, { to: bigint; logs: readonly unknown[] }>()
 	readonly #live = new Set<string>()
-	#final?: { head: bigint; read: Promise<bigint | undefined> }
+	readonly #finalized = new FinalizedBlocks()
 
 	/** What is kept of `key`: every window from its scan's start through `to`, and their unremoved logs. */
 	kept(key: string): { to: bigint; logs: readonly unknown[] } | undefined {
@@ -52,12 +43,6 @@ export class FinalWindows {
 		const k = this.#kept.get(key)
 		if (this.#live.has(key) || (k ? k.to + 1n : from) !== lo) return
 		this.#kept.set(key, { to: hi, logs: [...(k?.logs ?? []), ...logs] })
-	}
-
-	/** The finalized block, at most `head`, read once per head above every one seen; a miss means no memory until then. */
-	#finalized(c: Pick<PublicClient, "request">, head: bigint): Promise<bigint | undefined> {
-		if (!this.#final || head > this.#final.head) this.#final = { head, read: finalizedBlock(c) }
-		return this.#final.read.then((f) => (f === undefined || f < head ? f : head))
 	}
 
 	/**
@@ -72,7 +57,7 @@ export class FinalWindows {
 		run: (memory?: ScanMemory) => Promise<T>,
 		fits: (t: T) => boolean,
 	): Promise<T> {
-		const finalized = this.#live.has(key) ? undefined : await this.#finalized(c, head)
+		const finalized = this.#live.has(key) ? undefined : await this.#finalized.at((a) => c.request(a), head)
 		if (finalized === undefined) return run()
 		const used = this.#kept.has(key)
 		try {

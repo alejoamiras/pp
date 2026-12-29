@@ -24,6 +24,14 @@ await client.assertFresh(spend)          // the proof's roots still pass at one 
 **The signature is a private key.** It derives every pool key of the user, and the bridge's claim key too. Keep it in memory;
 never log, store or send it. The client keeps it in a closure, and its errors never carry it.
 
+`notes()` reads the pool's events from its deploy block, one `L1_LOG_WINDOW` of blocks a request, and a pass that fails
+starts again from where the last whole pass ended. The client keeps, in memory, every answer to a window that ends at or
+below a block its endpoint named finalized: a successful log list, every log in it unremoved and inside the window. A pass
+after a failed one asks only for the windows it holds no answer to. It keeps at most 8 Mi characters of requests and
+answers and lets the oldest answers go past it. Nothing outlives the client: a reload
+reads every window again. An endpoint that names as finalized a block that is not, or answers a finalized window from a
+backend that has not reached it, is believed until then.
+
 ## What a prepared spend guarantees
 
 `prepareSpend` returns a deep-frozen spend only after these checks pass, in order: its shape; the request as captured before the
