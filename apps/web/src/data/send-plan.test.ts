@@ -1,6 +1,7 @@
+import { MAX_SEND_LABELS } from "@pp/bridge-core/wallet-schema"
 import { describe, expect, test } from "vitest"
 import { fitsOneTx, type PartShape, partShape } from "./chunks"
-import { checkedBatch, type LabelFunds, payEvenShares, planSend, sendMax } from "./send-plan"
+import { checkedBatch, type LabelFunds, MAX_SEALED_LABELS, payEvenShares, planSend, sendMax } from "./send-plan"
 
 const LIMITS = { maxTxs: 3 }
 const funded = (label: bigint, notes: bigint[], balance = notes.reduce((a, b) => a + b, 0n)): LabelFunds<string> => ({
@@ -138,6 +139,7 @@ describe("a send's plan", () => {
 	// Fails if a sealed send packs past what one sealed `transfer_private_labels` takes, or splits labels one takes: the
 	// wallet would refuse the intent, or the recipient would see more transactions than the notes need.
 	test("under the sealed rule, one transaction carries what a send's does, up to 8 labels holding 43 notes", () => {
+		expect(MAX_SEALED_LABELS).toBeLessThanOrEqual(MAX_SEND_LABELS)
 		const SEALED = { maxTxs: 3, rule: "sealed" } as const
 		const labels = (counts: number[]) => counts.map((n, i) => funded(BigInt(i + 1), notesOf(n, 10n)))
 		const shapes = (funds: LabelFunds<string>[]) => {
