@@ -1,10 +1,11 @@
+import { SETTLE_REFUSALS } from "@pp/tee-policy/refusals"
 import type { Account, Hash, Hex, WalletClient } from "viem"
 import { isAddressEqual } from "viem"
 import { BridgeClientError } from "./errors"
 import { exitState, settledAllAt, settledAt } from "./exits"
 import {
 	type Cosign,
-	cosignAll,
+	cosignFor,
 	type ExitContext,
 	type ExitProof,
 	exitReads,
@@ -14,6 +15,8 @@ import {
 	walletSend,
 } from "./exits-chain"
 import { MAX_SETTLES, settleBatchCall } from "./multicall"
+import { PolicySignerRefused } from "./policy-signer"
+import { SettleRequestError, type SettleRequestFailure } from "./settle-request-error"
 import type { ExitTicket } from "./types"
 
 /**
@@ -33,7 +36,8 @@ export function settleBatchGas(paths: readonly (readonly Hex[])[]): bigint {
  * What a batch did for one ticket:
  * - `collected`: its `ExitSettled` is in the batch's transaction;
  * - `already`: another transaction settled it, read before the send or after;
- * - `refused`: the batch's simulation said its settle would fail, so it was left out;
+ * - `refused`: it was left out: the batch's simulation said its settle would fail, its own co-signature
+ *   was refused (`isTicketFailure`), or it is still proving;
  * - `failed`: it was sent, the batch's transaction is on the chain, and its exit id is unpaid at the
  *   receipt's block;
  * - `uncertain`: it was sent and whether it paid is unknown: the batch had no receipt of its own in
@@ -72,24 +76,55 @@ const batchOf = (c: ExitContext, account: Account, live: readonly Live[]) => ({
 const same = (a: Hash, b: Hash) => a.toLowerCase() === b.toLowerCase()
 
 /**
- * Each ticket read just before the send: settled ones are outcomes already, ready ones are co-signed and go on.
- * Reads at different headers can name one leaf for two tickets. `passing` is what sends at most one settle per
- * leaf: its simulation runs the settles in order, so only the one that still pays there passes.
+ * The settle-request failures that are one ticket's own: its transaction's S1, or a part of its request the chains
+ * do not hold for it yet. The node's (`TX_NOT_FOUND`, `MESSAGE_MISMATCH`, `NODE_INCONSISTENT`) could meet every ticket.
+ */
+const TICKET_REQUEST_FAILURES: ReadonlySet<SettleRequestFailure> = new Set<SettleRequestFailure>([
+	"NOT_IN_ARCHIVE",
+	"S1_MISSING",
+	"S1_MANY",
+	"S1_MALFORMED",
+	"S1_INVALID",
+	"ANCHOR_NOT_IN_ARCHIVE",
+	"SIGNER_UNREGISTERED",
+	"REGISTRATION_NOT_IN_ARCHIVE",
+])
+const POLICY_REFUSALS: ReadonlySet<string> = new Set(SETTLE_REFUSALS)
+
+/**
+ * Whether `err`, from co-signing one ticket, is that ticket's own: its settle request's failure or the policy's refusal
+ * of it, which anyone can cause with an exit of their own to the payee. Any other failure (the signer unreachable,
+ * busy or at its limit, an answer that is no co-signature, a read) stops the whole batch.
+ */
+export const isTicketFailure = (err: unknown): boolean =>
+	(err instanceof SettleRequestError && TICKET_REQUEST_FAILURES.has(err.code)) ||
+	(err instanceof PolicySignerRefused && POLICY_REFUSALS.has(err.code))
+
+/**
+ * Each ticket read just before the send: settled ones are outcomes already, ready ones are co-signed and go on, and
+ * one still proving or whose co-signature is refused for it alone is left out. Reads at different headers can name
+ * one leaf for two tickets. `passing` is what sends at most one settle per leaf: its simulation runs the settles in
+ * order, so only the one that still pays there passes.
+ * @throws the first failure, in ticket order, that is not one ticket's own (`isTicketFailure`)
  */
 async function readTickets(c: ExitContext, tickets: readonly ExitTicket[], outcomes: SettleOutcome[]): Promise<Live[]> {
 	const io = exitReads(c)
 	const ready: Omit<Live, "cosign">[] = []
 	for (const [i, t] of tickets.entries()) {
 		const s = await exitState(io, t)
-		if (s.status === "proving") throw new BridgeClientError("EXIT_NOT_READY")
-		if (s.status === "settled") {
-			outcomes[i] = { kind: "already", tx: s.tx }
-			continue
-		}
-		ready.push({ i, t, w: s.witness })
+		if (s.status === "proving") outcomes[i] = { kind: "refused" }
+		else if (s.status === "settled") outcomes[i] = { kind: "already", tx: s.tx }
+		else ready.push({ i, t, w: s.witness })
 	}
-	const cosigns = await cosignAll(c, ready)
-	return ready.map((x, n) => ({ ...x, cosign: cosigns[n] as Cosign }))
+	const cosigns = await Promise.allSettled(ready.map((x) => cosignFor(c, x.t, x.w)))
+	const fatal = cosigns.find((r) => r.status === "rejected" && !isTicketFailure(r.reason))
+	if (fatal?.status === "rejected") throw fatal.reason
+	return ready.flatMap((x, n) => {
+		const r = cosigns[n] as PromiseSettledResult<Cosign>
+		if (r.status === "fulfilled") return [{ ...x, cosign: r.value }]
+		outcomes[x.i] = { kind: "refused" }
+		return []
+	})
 }
 
 /**
@@ -142,8 +177,9 @@ async function readOutcomes(c: ExitContext, sent: readonly Live[], hash: Hash, o
  * @throws RangeError for anything but 1 to `MAX_SETTLES` distinct tickets of one payee, before any read
  * @throws BridgeClientError `STAGE_UNSUPPORTED` where Multicall3's pinned code is missing; `RPC_FAILED`
  * and `CHAIN_MISMATCH` as `settle`, for the user's no and a send that went nowhere among others;
- * `EXIT_NOT_READY` while one has no Outbox root; `UNCERTAIN`, without `l1TxHash`, when the wallet's
- * send fails any other way; `COSIGNER_MISSING` when one is ready and the context has no cosigner
+ * `UNCERTAIN`, without `l1TxHash`, when the wallet's send fails any other way; `COSIGNER_MISSING`
+ * when one is ready and the context has no cosigner; and a co-signing failure that is not one ticket's
+ * own, before anything is sent
  */
 export async function settleBatch(
 	c: ExitContext,

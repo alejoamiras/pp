@@ -10,7 +10,7 @@ import type { SettlePlan } from "../../data/stack-types"
 import { ActionButton, Amount, Callout, Facts, LabelChip, Modal, StateBadge, shortHex, type Tone } from "../../ui"
 import { SwitchNetwork } from "../connect/SwitchNetwork"
 import { collectMessage, REFRESH_FIRST, unconfirmed } from "./collect"
-import { type BatchEnd, collectable, collectableByPayee, paidOut, runCollectAll, type TicketResult } from "./collect-batch"
+import { type BatchEnd, batchOrder, collectable, collectableByPayee, paidOut, runCollectAll, type TicketResult } from "./collect-batch"
 import { SignerStop } from "../bridge/SignerStop"
 import { type CollectFrom, DEMO_NOTE, LinkNote, OwnerBlock, refusal, sameAddress, useCollectClosed } from "./CollectReview"
 
@@ -163,6 +163,14 @@ function Outcome({ end }: { end: BatchEnd }) {
 			</Callout>
 		)
 	}
+	if (count(results, "refused") === n) {
+		return (
+			<Callout tone="attn" title="Nothing was sent" role="status">
+				None of these exits could go in a batch yet. They stay listed: Collect on a row says why, and collects it once it can be.
+				The next Collect all offers the other exits first.
+			</Callout>
+		)
+	}
 	const done = results.filter(paidOut).length
 	const already = count(results, "already")
 	const alreadyNote = already > 0 ? ` ${already} had already been collected by another transaction.` : ""
@@ -177,7 +185,9 @@ function Outcome({ end }: { end: BatchEnd }) {
 	const held = failed.some(unconfirmed)
 	return (
 		<Callout tone="attn" title={`${done} of ${n} collected`} role="status">
-			{count(results, "refused") > 0 ? "Exits left out would have failed on Ethereum, so they were not sent. " : null}
+			{count(results, "refused") > 0
+				? "Exits marked Left out were not in this transaction and stay listed: Collect on a row says why, and collects it once it can be. "
+				: null}
 			{failed.some((f) => !unconfirmed(f))
 				? "Exits marked Not collected went out but did not pay, and can be collected again. "
 				: null}
@@ -221,14 +231,15 @@ function Sent(p: {
 	onClose(): void
 	onRemaining(views: readonly ExitView[]): void
 }) {
-	const { collecting } = useApp()
+	const { collecting, leftOut } = useApp()
 	const { phase } = p
 	const results = phase.kind === "ended" ? phase.results : undefined
 	const paid = new Set(p.views.filter((_, i) => results?.[i] && paidOut(results[i] as TicketResult)).map(exitKey))
 	const payee = p.views[0]?.ticket.payee
-	const remaining = p.current
-		.filter((v) => payee && sameAddress(v.ticket.payee, payee) && !paid.has(exitKey(v)) && collectable(collecting, v))
-		.slice(0, p.limit)
+	const remaining = batchOrder(
+		leftOut,
+		p.current.filter((v) => payee && sameAddress(v.ticket.payee, payee) && !paid.has(exitKey(v)) && collectable(collecting, v)),
+	).slice(0, p.limit)
 	const states = phase.kind === "ended" ? phase.results.map(stateOf) : phase.plan?.map((x) => x.kind)
 	return (
 		<>
@@ -254,7 +265,7 @@ function CollectAllDialog(p: {
 	onClose(): void
 	onRemaining(views: readonly ExitView[]): void
 }) {
-	const { source, live, collecting, refreshAfterTx, addPayee } = useApp()
+	const { source, live, collecting, leftOut, refreshAfterTx, addPayee } = useApp()
 	const [phase, setPhase] = useState<Phase>({ kind: "review" })
 	const start = async (from: CollectFrom) => {
 		// Kept listed when the person switches accounts to collect from another, as a failure may ask.
@@ -262,7 +273,7 @@ function CollectAllDialog(p: {
 		setPhase({ kind: "sending", from })
 		// Committed before it returns, so the dialog says what is sent before the wallet is asked to sign it.
 		const onPlan = (plan: readonly SettlePlan[]) => flushSync(() => setPhase((ph) => (ph.kind === "sending" ? { ...ph, plan } : ph)))
-		const end = await runCollectAll({ source, live, collecting, refresh: refreshAfterTx }, p.views, from, onPlan)
+		const end = await runCollectAll({ source, live, collecting, leftOut, refresh: refreshAfterTx }, p.views, from, onPlan)
 		setPhase({ kind: "ended", from, ...end })
 	}
 	return (
@@ -285,15 +296,15 @@ function CollectAllDialog(p: {
 /**
  * One Collect all per payee with two or more exits that can be collected, where a batch can carry them:
  * one payee at a time, since one sender collecting for two payees would link them in public. Each
- * opening reviews its own list of at most `settleLimit` exits.
+ * opening reviews its own list of at most `settleLimit` exits, the first in `batchOrder`.
  */
 export function CollectAll({ views }: { views: readonly ExitView[] }) {
-	const { source, collecting } = useApp()
+	const { source, collecting, leftOut } = useApp()
 	const closed = useCollectClosed()
 	const limit = useSettleLimit(source).data ?? 0
 	const [open, setOpen] = useState<{ n: number; views: readonly ExitView[] } | null>(null)
 	const reopen = (vs: readonly ExitView[]) => setOpen((o) => ({ n: (o?.n ?? 0) + 1, views: vs }))
-	const groups = limit < 2 ? [] : [...collectableByPayee(collecting, views).entries()].filter(([, vs]) => vs.length > 1)
+	const groups = limit < 2 ? [] : [...collectableByPayee(collecting, leftOut, views).entries()].filter(([, vs]) => vs.length > 1)
 	return (
 		<>
 			{groups.length > 0 ? (

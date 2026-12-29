@@ -81,14 +81,13 @@ const policyAnswer = (source: unknown): UiCode | undefined =>
  * method, since a retry from the same account and wallet fails the same way. bridge-core names a read the RPC
  * answered without the method the same way, so only `walletLacksSend`, the wallet's own answer to the send as
  * the guard heard it, tells the two apart. The enclave signer's answers, a node that contradicts itself, and one exit's
- * own failures each get their page code; in a `batch`, which fails whole and names no exit, any one exit's own failure
- * is `COLLECT_ALL_REFUSED`.
+ * own failures each get their page code. A batch never fails with one exit's own failure: it leaves that exit out.
  */
-export function asCollectError(err: unknown, walletLacksSend: boolean, o: { batch?: boolean } = {}): unknown {
+export function asCollectError(err: unknown, walletLacksSend: boolean): unknown {
 	if (!isBridgeClientError(err) || err.code !== "RPC_FAILED") return asPageError(err)
 	if (walletLacksSend && NO_SEND_METHOD.has(err.source)) return new BridgeFailure("WALLET_CANNOT_SEND")
 	const settle = settleAnswer(err.source)
 	const own = settle === "RPC_INCONSISTENT" ? undefined : (settle ?? policyAnswer(err.source))
-	const code = own === undefined ? (SIGNER_ANSWERS.get(err.source) ?? settle) : o.batch ? "COLLECT_ALL_REFUSED" : own
+	const code = own ?? SIGNER_ANSWERS.get(err.source) ?? settle
 	return code === undefined ? asPageError(err) : new BridgeFailure(code)
 }

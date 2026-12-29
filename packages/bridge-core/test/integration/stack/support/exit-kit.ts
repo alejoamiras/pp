@@ -9,7 +9,7 @@ import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../../../../src/a
 import { localCosigner } from "../../../../scripts/local-cosigner"
 import { effectAnchorer } from "../../../../src/chain/tx-effect"
 import { type BridgeClient, clientIo, createBridgeClient } from "../../../../src/client/bridge-client"
-import { cosignAll, type ExitContext, type ExitCosigner, type PolicyExitCosigner, settleData } from "../../../../src/client/exits-chain"
+import { cosignFor, type ExitContext, type ExitCosigner, type PolicyExitCosigner, settleData } from "../../../../src/client/exits-chain"
 import { namedDeployment, verifyDeployment } from "../../../../src/client/deployment"
 import { bridgeNode } from "../../../../src/client/node-transport"
 import { exitReads } from "../../../../src/client/exits-chain"
@@ -89,7 +89,7 @@ async function settleAtOn(m: Stack, t: ExitTicket, leafOf: ExitTicket): Promise<
 	const io = exitReads(c)
 	const w = await io.witness(leafOf, await io.pin())
 	if (!w) throw new Error("no Outbox root covers the leaf's ticket yet")
-	const [cosign] = await cosignAll(c, [{ t, w }])
+	const cosign = await cosignFor(c, t, w)
 	const l1 = await sender(m)
 	const data = settleData(t, w, cosign!)
 	const hash = await l1.sendTransaction({ account: l1.account!, chain: l1.chain, to: c.deployment.portal, data })

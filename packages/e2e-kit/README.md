@@ -96,7 +96,8 @@ takes the next unused actor, a retry takes a spare, and no actor is reused.
 - `full`: loads `@nulo-sh/wallet-sdk-schema-patch` and answers `registerToken` and
   `isTokenRegistered`, then registers `@pp/bridge-core/wallet-schema` and answers `sealValidityRequest`:
   in the closed list's order it checks the draft, its own enclave pin against L1, the consent and the
-  accounts, then seals the request with each spend's `nhkM`. Only an account imported with `dedicated`
+  accounts, then seals the request with each spend's `nhkM`, padded to its bucket (`padValidityRequest`,
+  `@pp/tee-seal`). Only an account imported with `dedicated`
   keeps an `nhkM`, in memory only. It also answers `sealSpendRequest`, building and sealing a ragequit
   or a screened `transfer_private` itself. A transfer's ASP record it checks under its own link's trust,
   before consent at the tip and again at the simulation's anchor. The notes it spends come from the PXE's

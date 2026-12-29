@@ -19,6 +19,7 @@ import { siloedLabelledNote } from "@pp/tee-policy/notes"
 import { s1Signer } from "@pp/tee-policy/s1"
 import { decodeTxEffectHint } from "@pp/tee-policy/tx-effect-hint"
 import { DEV_ENCLAVE_KEY } from "@pp/tee-signer"
+import { VALIDITY_REQUEST_BUCKETS } from "@pp/tee-seal"
 import { privateKeyToAccount } from "viem/accounts"
 import type {
 	ArchiveWitness,
@@ -118,6 +119,10 @@ function requestsTo(m: AttachedStack, t: SignerTransport, address: Address) {
 		const key = await readTeePin(pin, address)
 		if (!key.ok) throw new Error(`the signer's pin reads ${key.refusal}`)
 		const sealed = await sealForEnclave(key.encKey, req)
+		// enc (65 bytes) and the AEAD tag (16) around a plaintext padded to its bucket.
+		if (!VALIDITY_REQUEST_BUCKETS.some((b) => sealed.payload.length === b + 81)) {
+			throw new Error(`a sealed request of ${sealed.payload.length} bytes is no bucket's length`)
+		}
 		return () => signValiditySealed(t, sealed)
 	}
 	const settle = (req: SettleRequestV2) => cosignSettle(t, req)
