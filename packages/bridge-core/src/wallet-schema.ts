@@ -1,12 +1,10 @@
 /**
- * The two wallet methods this repository adds to the Aztec wallet SDK's `WalletSchema`. The wallet frame and the page
- * both register them, so each side validates the other's half; each answers with its result or one refusal from a
- * closed list.
- * - `sealValidityRequest`: the page sends a validity request without binders and an enclave address, and gets back
- *   the sealed request.
- * - `sealSpendRequest`: the page sends a spend intent (a ragequit, or a screened transfer or exit under the ASP's signed
- *   record) and an enclave address; the wallet builds the payload and its validity request itself, and gets back the sealed
- *   request, the anchor it was built at and the payload.
+ * The wallet method this repository adds to the Aztec wallet SDK's `WalletSchema`, `sealSpendRequest`. The wallet frame
+ * and the page both register it, so each side validates the other's half; it answers with its result or one refusal
+ * from a closed list. The page sends a spend intent (a ragequit, or a screened transfer or exit under the ASP's signed
+ * record) and an enclave address; the wallet builds the payload and its validity request itself, and gets back the
+ * sealed request, the anchor it was built at and the payload. A wallet never seals a request the page drafted, so no
+ * page can have the account's keys sealed into a request that spends nothing.
  *
  * A wallet pads each request with `padValidityRequest` (`@pp/tee-seal`) before it seals it, as the page does, so the
  * host in front of the enclave sees only the request's bucket.
@@ -23,7 +21,7 @@ import { TEE_PIN_REFUSALS } from "./client/tee-pin"
  * looking at the wallet's accounts, so a page learns nothing about them before the user consents.
  */
 export const WALLET_REFUSALS = [
-	/** The draft is not a validity request without binders, or the enclave is not an address. */
+	/** The intent is not one `SpendIntentV1Schema` takes, its payee is the deployment's portal, or the enclave is not an address. */
 	"INVALID_REQUEST",
 	/** The wallet holds no enclave pin for its deployment. */
 	"PIN_MISSING",
@@ -38,11 +36,7 @@ export const WALLET_REFUSALS = [
 
 export type WalletRefusal = (typeof WALLET_REFUSALS)[number]
 
-/**
- * Why a wallet built and sealed no spend: `WALLET_REFUSALS`, where `INVALID_REQUEST` is an intent `SpendIntentV1Schema`
- * refuses or a payee the deployment refuses, then the build's own. A list of its own, so `SealValidityResultSchema`
- * takes none of these.
- */
+/** Why a wallet built and sealed no spend: `WALLET_REFUSALS`, then the build's own. */
 export const SPEND_WALLET_REFUSALS = [
 	...WALLET_REFUSALS,
 	/**
@@ -88,7 +82,6 @@ export const SPEND_SEND_MESSAGES = [
 
 export type SpendSendMessage = (typeof SPEND_SEND_MESSAGES)[number]
 
-export const SEAL_VALIDITY_REQUEST = "sealValidityRequest"
 export const SPEND_SEAL_REQUEST = "sealSpendRequest"
 
 const hexBytes = z.string().regex(/^0x(?:[0-9a-f]{2})+$/, "lower-case hex bytes")
@@ -113,32 +106,6 @@ const amount = z
  * a longer one; a wallet bounds the intent's whole text from it before parsing.
  */
 export const MAX_ASP_RECORD_BYTES = 2 * 2 ** MAX_SUBTREE_DEPTH * 80 + 4096
-
-/** The method's result; `strict` on both arms, so neither side passes free text or request material through a refusal. */
-export const SealValidityResultSchema = z.discriminatedUnion("ok", [
-	z
-		.object({
-			ok: z.literal(true),
-			/** `enc (65 bytes) ‖ ciphertext+tag`, as `@pp/tee-seal`'s `sealRequest` writes it. */
-			payload: hexBytes,
-			/** The 16-byte key that alone opens this request's response; it belongs to this one request. */
-			responseKey,
-		})
-		.strict(),
-	z.object({ ok: z.literal(false), refusal: z.enum(WALLET_REFUSALS) }).strict(),
-])
-
-export type SealValidityResult = z.output<typeof SealValidityResultSchema>
-
-/**
- * `(draft, tee) => result`. `draft` is the request's JSON as `jsonStringify` writes it, with no `binder` on any spend;
- * the wallet checks it against the request schema itself, so a malformed draft is the refusal `INVALID_REQUEST` rather
- * than a transport error. `tee` is the enclave's L1 address.
- */
-export const SealValidityRequestSchema = z.function({
-	input: z.tuple([z.string(), z.string()]),
-	output: SealValidityResultSchema,
-})
 
 /** 20 bytes, any case; the wallet checks a mixed-case checksum and the portal (`assertExitPayee`) itself. */
 const payee = z.custom<Address>((v) => typeof v === "string" && /^0x[0-9a-fA-F]{40}$/.test(v), "a 20-byte address")
@@ -255,13 +222,14 @@ export const SpendIntentV1Schema = z.discriminatedUnion("kind", [
 
 export type SpendIntentV1 = z.output<typeof SpendIntentV1Schema>
 
-/** `sealSpendRequest`'s result; `strict` on both arms, as `SealValidityResultSchema`. */
+/** `sealSpendRequest`'s result; `strict` on both arms, so neither side passes free text or request material through a refusal. */
 export const SealSpendResultSchema = z.discriminatedUnion("ok", [
 	z
 		.object({
 			ok: z.literal(true),
-			/** The sealed validity request, as `SealValidityResultSchema`'s. */
+			/** The sealed validity request: `enc (65 bytes) ‖ ciphertext+tag`, as `@pp/tee-seal`'s `sealRequest` writes it. */
 			payload: hexBytes,
+			/** The 16-byte key that alone opens this request's response; it belongs to this one request. */
 			responseKey,
 			/** The block the wallet simulated at, which the request and its S1 are anchored to. */
 			anchor: z.object({ number: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER), hash: field }).strict(),
@@ -283,20 +251,14 @@ export const SealSpendRequestSchema = z.function({
 	output: SealSpendResultSchema,
 })
 
-const METHODS: Readonly<Record<string, unknown>> = {
-	[SEAL_VALIDITY_REQUEST]: SealValidityRequestSchema,
-	[SPEND_SEAL_REQUEST]: SealSpendRequestSchema,
-}
-
 /**
- * Adds `sealValidityRequest` and `sealSpendRequest` to `schema` (the SDK's `WalletSchema`), after any other patch; it
- * touches no other entry, adds both or neither, and writes nothing when both are already its own.
- * @throws Error when `schema` already holds another definition under either name
+ * Adds `sealSpendRequest` to `schema` (the SDK's `WalletSchema`), after any other patch; it touches no other entry and
+ * writes nothing when the entry is already its own.
+ * @throws Error when `schema` already holds another definition under that name
  */
 export function registerWalletSchema(schema: object): void {
 	const target = schema as Record<string, unknown>
-	const methods = Object.entries(METHODS)
-	const taken = methods.find(([name, definition]) => name in target && target[name] !== definition)
-	if (taken) throw new Error(`WalletSchema.${taken[0]} is already defined by another patch`)
-	for (const [name, definition] of methods) if (target[name] !== definition) target[name] = definition
+	if (!(SPEND_SEAL_REQUEST in target)) target[SPEND_SEAL_REQUEST] = SealSpendRequestSchema
+	else if (target[SPEND_SEAL_REQUEST] !== SealSpendRequestSchema)
+		throw new Error(`WalletSchema.${SPEND_SEAL_REQUEST} is already defined by another patch`)
 }

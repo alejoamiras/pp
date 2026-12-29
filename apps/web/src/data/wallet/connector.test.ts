@@ -1,6 +1,6 @@
 import { type Wallet, WalletSchema } from "@aztec-labs/aztec.js/wallet"
 import { schemaHasMethod } from "@aztec-labs/foundation/schemas"
-import { SEAL_VALIDITY_REQUEST, SealValidityRequestSchema } from "@pp/bridge-core/wallet-schema"
+import { SealSpendRequestSchema, SPEND_SEAL_REQUEST } from "@pp/bridge-core/wallet-schema"
 import type { PendingConnection, WalletProvider } from "@aztec-labs/wallet-sdk/manager"
 import { describe, expect, test, vi } from "vitest"
 import type { PublicTarget } from "../../build/target"
@@ -597,6 +597,7 @@ describe("the real connector", () => {
 })
 
 test("loading the connector adds the seal method to the SDK's schema, so its proxy forwards and checks it", () => {
-	expect(schemaHasMethod(WalletSchema, SEAL_VALIDITY_REQUEST)).toBe(true)
-	expect((WalletSchema as unknown as Record<string, unknown>)[SEAL_VALIDITY_REQUEST]).toBe(SealValidityRequestSchema)
+	expect(schemaHasMethod(WalletSchema, SPEND_SEAL_REQUEST)).toBe(true)
+	expect((WalletSchema as unknown as Record<string, unknown>)[SPEND_SEAL_REQUEST]).toBe(SealSpendRequestSchema)
+	expect(schemaHasMethod(WalletSchema, "sealValidityRequest")).toBe(false)
 })

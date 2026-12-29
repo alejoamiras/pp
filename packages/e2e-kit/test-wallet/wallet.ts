@@ -24,13 +24,14 @@ import { labelledTokenArtifact, tokenBridgeHubArtifact } from "@pp/bridge-core/a
 import { rollupEndpointsOf } from "@pp/bridge-core/generation-bindings"
 import { type DeploymentTeePin, readTeePin } from "@pp/bridge-core/tee-pin"
 import { creationOf, simulatedEffectsOf, validityLinkOf } from "@pp/bridge-core/validity-request"
-import type { SealSpendResult, SealValidityResult } from "@pp/bridge-core/wallet-schema"
+import type { SealSpendResult } from "@pp/bridge-core/wallet-schema"
 import { readRootRecord } from "@pp/label-paths"
 import { sealRequest } from "@pp/tee-seal"
+import { BridgeKeys } from "./bridge-keys"
+import type { ConsentRequest } from "./consent"
 import { heldNotes } from "./debug-notes"
 import type { Seed, TestWalletIdentity, TestWalletProfile } from "./profile"
 import { type SealSpendDeps, type SpendSetup, type SpendSimulation, SpendSeals, sealSpend } from "./seal-spend"
-import { BridgeKeys, type ConsentRequest, sealValidity } from "./seal-validity"
 import { type SpendConfig, spendConfigOf } from "./spend-config"
 import { SpendSends } from "./spend-sends"
 
@@ -148,19 +149,6 @@ export class TestWallet extends EmbeddedWallet {
 		const found = (await this.pxe.getRegisteredAccounts()).find((a) => a.address.toString() === address)
 		if (!found) throw new Error(`test wallet: no account ${address}`)
 		return found.toString()
-	}
-
-	sealValidityRequest(draft: string, tee: string): Promise<SealValidityResult> {
-		if (this.profile !== "full") throw unsupported("sealValidityRequest")
-		return sealValidity(draft, tee, {
-			pin: this.teePin,
-			endpoints: () => rollupEndpointsOf(this.aztecNode),
-			readPin: (i, enclave) => readTeePin(i, enclave),
-			consent: (c) => this.consent(c),
-			held: async () => (await this.getAccounts()).map((a) => a.item.toString()),
-			nhkOf: (account) => this.bridgeKeys.nhkOf(account),
-			seal: sealRequest,
-		})
 	}
 
 	sealSpendRequest(intent: string, tee: string): Promise<SealSpendResult> {
