@@ -600,7 +600,10 @@ describe("the stack's allow list", () => {
 		await expect(r.port.check(view, 11n)).rejects.toMatchObject({ code: "LIST_MISMATCH", retryInMs: 60_000 })
 	})
 
-	test("a Cancel, or a forget, right after the worker loads a snapshot leaves no lists loaded without their worker", async () => {
+	test.each([
+		["as the answer arrives", (stop: () => void) => stop()],
+		["a turn after it", (stop: () => void) => queueMicrotask(stop)],
+	])("a Cancel, or a forget, %s that the worker loaded a snapshot leaves no lists loaded without their worker", async (_, when) => {
 		const r = rig()
 		r.post(40, 1_100, recordOf(7n))
 		r.s.snapshots.set(7n, body(7n))
@@ -609,7 +612,7 @@ describe("the stack's allow list", () => {
 			r.w.hooks.afterReply = (reply) => {
 				if (reply.kind !== "loaded") return
 				r.w.hooks.afterReply = null
-				stop()
+				when(stop)
 			}
 		}
 		onLoaded(() => r.port.cancel())
@@ -695,7 +698,7 @@ describe("the stack's allow list", () => {
 		expect(r.s.bot).toEqual(["/v1/snapshots/7", "/v1/snapshots/8"])
 	})
 
-	test("lists taken end the failures of older lists, so a record read before them reads as loading, not as failed", async () => {
+	test("new lists fetched end the failures held, so a record read before them reads as loading, not as failed", async () => {
 		const r = rig({ hold: true })
 		r.post(40, 1_100, recordOf(7n))
 		r.s.snapshots.set(7n, body(7n))
@@ -709,6 +712,34 @@ describe("the stack's allow list", () => {
 		r.post(41, 1_200, listOf(r, 8n, [11n], 0n))
 		expect(await loadEnd(r)).toBeNull()
 		await expect(r.port.check(seven, 22n)).rejects.toMatchObject({ code: "LIST_LOADING" })
+	})
+
+	test("a snapshot the worker refuses once newer lists were fetched holds nothing: its lists posted again are asked for", async () => {
+		const r = rig({ holdLoads: true })
+		const release = async (loads: number) => {
+			await vi.waitFor(() => expect(r.w.loads()).toBe(loads))
+			r.w.made.at(-1)?.releaseLoads()
+		}
+		r.post(40, 1_100, recordOf(7n))
+		r.s.snapshots.set(7n, body(7n))
+		const seven = loadAll(r.port)
+		await release(1)
+		await seven
+		r.post(41, 1_200, listOf(r, 8n, [11n, 22n, 33n], 0n, 1n))
+		const eight = await r.port.load()
+		await vi.waitFor(() => expect(r.w.loads()).toBe(2))
+		// 9 is fetched while the worker still verifies 8, which it then refuses.
+		r.post(42, 1_300, listOf(r, 9n, [11n], 0n))
+		const nine = await r.port.load()
+		await release(2)
+		await expect(eight.ended).resolves.toBe(true)
+		await release(3)
+		await nine.ended
+		r.post(43, 1_400, listOf(r, 10n, [11n, 22n, 33n], 0n))
+		const ten = await r.port.load()
+		await release(4)
+		await ten.ended
+		expect(r.s.bot).toEqual(["/v1/snapshots/7", "/v1/snapshots/8", "/v1/snapshots/9", "/v1/snapshots/10"])
 	})
 
 	test("a snapshot that fails leaves the lists before it loaded again only while its record still proves against them", async () => {

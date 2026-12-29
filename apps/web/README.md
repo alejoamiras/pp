@@ -257,12 +257,14 @@ as far as a check needs:
   what the user does. A send whose record the lists loaded no longer prove waits for the next load,
   says "Waiting for the approval list to load" and can be stopped; it never brings a load forward. A
   batch's labels are all checked against one load's lists, or checked again.
-- The page keeps one snapshot text, in memory only (at most 40 MiB, both lists full): the last one
-  loaded, or one stopped on its way in. A new worker after a Cancel or a crash loads it, verified
-  again, without asking the bot, and a snapshot that only waited behind a cancelled check is the
-  next load's. Of the snapshots downloaded while the worker is busy, only the newest goes in. Lists
-  that fail to load leave the ones before loaded again while the record still proves against them. A
-  disconnect and a sign-out drop it all, and a load under way then.
+- The page keeps the newest snapshot it fetched, in memory only (at most 40 MiB, both lists full),
+  until the worker refuses it. A load compares the record with it, never with the lists the worker
+  holds, so what the page asks the bot for never depends on how far the worker got. A new worker
+  after a Cancel or a crash loads it, verified again, without asking the bot, and so does the next
+  load after a snapshot that only waited behind a cancelled check. Of the snapshots downloaded while
+  the worker is busy, only the newest goes in. Lists that fail to load leave the ones before loaded
+  again, from their text, while the record still proves against them. A disconnect and a sign-out
+  drop it all, and a load under way then.
 - The lists loaded answer for a later record while their root is its own or its prior. A label they
   leave out under a record that has moved past them reads as loading, not as left out, and so does
   a label whose earlier state came from lists no longer loaded.
@@ -282,8 +284,9 @@ as far as a check needs:
   up to 5 minutes; until then its labels say so, and that the page tries again shortly. The wait
   runs from the download, never from when the worker found the list bad, so the bot sees no check
   through it but one that held the worker longer than the wait. One that could not be read says so
-  and is tried at the next load. One whose load or check was cancelled waits for Check again, which
-  lets the next load try it. One worker job runs at a time; the page shows a load's or a long
+  and is tried at the next load. New lists fetched end every failure held, and a refusal of lists a
+  newer fetch replaced holds none. One whose load or check was cancelled waits for Check again,
+  which lets the next load try it. One worker job runs at a time; the page shows a load's or a long
   check's progress and can cancel it, which ends the worker. Such a failure closes a label the same
   list showed active before, once that label's own check answers.
 - A record with no list, before the first post or once the registry's poster is replaced (which

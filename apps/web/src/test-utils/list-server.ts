@@ -124,8 +124,11 @@ export function workers(o: { hold?: boolean; holdLoads?: boolean } = {}) {
 			for (const req of checks.slice(released)) jobs.handle(req)
 			released = checks.length
 		}
+		let loadsReleased = 0
 		const releaseLoads = () => {
-			for (const req of log.requests.filter((q) => q.kind === "load")) jobs.handle(req)
+			const loads = log.requests.filter((q) => q.kind === "load")
+			for (const req of loads.slice(loadsReleased)) jobs.handle(req)
+			loadsReleased = loads.length
 		}
 		const log = { requests: [] as JobRequest[], terminated: false, crash: () => crash(), release, releaseLoads }
 		made.push(log)
