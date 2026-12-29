@@ -26,6 +26,7 @@ import type { Grant, WalletKind } from "../wallet/types"
 import { claimSealer } from "./claim-s1"
 import { RAGEQUIT_S1_SENTINEL, type RagequitSeams, ragequitS1, ragequitS1For } from "./ragequit-s1"
 import { handled } from "../../test-utils/handled"
+import { REGISTRATION_LEAF, registryReads, treeState } from "../../test-utils/enclave-registration"
 
 const PIN = { teeRegistry: A20("1e"), pcr0Hash: A32("3c"), teeL2Recipient: A32("1d") }
 const REGISTRY_ARGS = { admin: A32("1a"), poster: A32("1b"), birthIntake: A32("1c"), aspSigner: A20("1f"), aspWindowSec: 900 }
@@ -106,6 +107,8 @@ type RigOptions = {
 	anchorHash?: Hex
 	/** The page's node's answer to the anchor's read, in place of the block at the anchor. */
 	blockData?: () => Promise<unknown>
+	/** The next leaf of the anchor's L1→L2 tree; past the enclave's registration by default. */
+	treeNext?: bigint
 	kind?: WalletKind
 	/** What the wallet's `sendTx` throws: the real send runs; without it, a seam does. */
 	sendTx?: unknown
@@ -141,7 +144,11 @@ function rig(o: RigOptions = {}) {
 				"anchor",
 				o.blockData ??
 					(async () => ({
-						header: { getBlockNumber: () => ANCHOR.number, hash: async () => Fr.fromHexString(o.anchorHash ?? ANCHOR.hash) },
+						header: {
+							getBlockNumber: () => ANCHOR.number,
+							hash: async () => Fr.fromHexString(o.anchorHash ?? ANCHOR.hash),
+							state: treeState(o.treeNext),
+						},
 					})),
 			),
 		} as never,
@@ -198,7 +205,7 @@ function rig(o: RigOptions = {}) {
 			},
 			targets: TARGETS,
 			notes: log("notes", async () => o.notes ?? [EXIT.amount]),
-			reads: {} as never,
+			reads: registryReads,
 		},
 		seams,
 	)
@@ -307,6 +314,7 @@ describe("the page's ragequit through the wallet's seal", () => {
 		["a wallet that refuses the build", "SPEND_BUSY", { seal: async () => ({ ok: false, refusal: "SPEND_BUSY" }) }, STEPS.slice(0, 10)],
 		["a payload of another exit", "SPEND_MISMATCH", { seal: anotherExit }, STEPS.slice(0, 10)],
 		["an anchor the page's node holds another block at", "RPC_INCONSISTENT", { anchorHash: A32("0f") as Hex }, STEPS.slice(0, 11)],
+		["an anchor before the enclave key reached Aztec", "SIGNER_KEY_PENDING", { treeNext: REGISTRATION_LEAF }, STEPS.slice(0, 11)],
 		["a failed read of the anchor", "RPC_FAILED", { blockData: () => Promise.reject(new Error("socket hang up")) }, STEPS.slice(0, 11)],
 		[
 			"an S1 for another request",
@@ -494,7 +502,9 @@ describe("the page's ragequit through the wallet's seal", () => {
 		const atAnchor = new Promise<void>((resolve) => {
 			reached = resolve
 		})
-		const header = (hash: string) => ({ header: { getBlockNumber: () => ANCHOR.number, hash: async () => Fr.fromHexString(hash) } })
+		const header = (hash: string) => ({
+			header: { getBlockNumber: () => ANCHOR.number, hash: async () => Fr.fromHexString(hash), state: treeState() },
+		})
 		const r = rig({
 			publish: () => Promise.reject(new PolicySignerRefused("BUSY")),
 			blockData: async () => {
@@ -601,7 +611,7 @@ describe("the page's ragequit through the wallet's seal", () => {
 					},
 				})
 			} else {
-				const header = { getBlockNumber: () => ANCHOR.number, hash: async () => Fr.fromHexString(ANCHOR.hash) }
+				const header = { getBlockNumber: () => ANCHOR.number, hash: async () => Fr.fromHexString(ANCHOR.hash), state: treeState() }
 				r = rig({
 					blockData: async () => {
 						gate.reach()
@@ -655,7 +665,13 @@ describe("the page's ragequit through the wallet's seal", () => {
 			blockData: async () =>
 				fail
 					? Promise.reject(new Error("socket hang up"))
-					: { header: { getBlockNumber: () => ANCHOR.number, hash: async () => Fr.fromHexString(ANCHOR.hash) } },
+					: {
+							header: {
+								getBlockNumber: () => ANCHOR.number,
+								hash: async () => Fr.fromHexString(ANCHOR.hash),
+								state: treeState(),
+							},
+						},
 		})
 		expect(await outcome(r.run())).toBe("RPC_FAILED")
 		fail = false

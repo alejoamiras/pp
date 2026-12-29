@@ -29,6 +29,7 @@ import {
 	WINDOW,
 } from "../../test-utils/asp-record"
 import { virtualTimer } from "../../test-utils/timer"
+import { REGISTRATION_LEAF, registryReads, treeState } from "../../test-utils/enclave-registration"
 import { type CapabilityTargets, stageManifest } from "../capabilities"
 import { AllowListError, codeOf, NothingSent } from "../errors"
 import type { AllowListView } from "../ports"
@@ -141,6 +142,8 @@ type RigOptions = {
 	anchorHash?: Hex
 	/** The anchor's time: the enclave's own record checks read the record's age there. */
 	anchorSec?: bigint
+	/** The next leaf of the anchor's L1→L2 tree; past the enclave's registration by default. */
+	treeNext?: bigint
 } & ScreenedSeams
 
 /**
@@ -162,6 +165,7 @@ function rig(o: RigOptions = {}) {
 		getBlockNumber: () => ANCHOR.number,
 		hash: async () => Fr.fromHexString(o.anchorHash ?? ANCHOR.hash),
 		globalVariables: { timestamp: o.anchorSec ?? TIP },
+		state: treeState(o.treeNext),
 	}
 	const sealer = claimSealer(SEALING, {} as never, {
 		node: { getNodeInfo: async () => NODE_INFO, getBlockData: log("anchor", async () => ({ header })) } as never,
@@ -222,7 +226,7 @@ function rig(o: RigOptions = {}) {
 			},
 			targets: TARGETS,
 			notes: log("notes", async () => o.notes ?? [SEND.amount]),
-			reads: {} as never,
+			reads: registryReads,
 			allowList: {
 				current,
 				check: log("posted", async () => ({ state: await (o.posted ?? (async () => "ABSENT"))() }) as never),
@@ -324,6 +328,7 @@ describe("the page's private send through the wallet's seal", () => {
 		["a record whose root the registry holds as its prior", "sent", { postedRoot: 999n, postedPrior: RECORD.root }, STEPS],
 		["notes that cannot pay it in one transaction", "OVER_NOTE_CAP", { notes: [10n] }, STEPS.slice(0, 9)],
 		["an anchor the page's node holds another block at", "RPC_INCONSISTENT", { anchorHash: A32("0f") as Hex }, STEPS.slice(0, 12)],
+		["an anchor before the enclave key reached Aztec", "SIGNER_KEY_PENDING", { treeNext: REGISTRATION_LEAF }, STEPS.slice(0, 12)],
 	] as [string, string, RigOptions & { to?: string }, readonly string[]][])("%s: %s", async (_, code, o, steps) => {
 		const r = rig(o)
 		expect(await outcome(r.run({ ...SEND, to: (o.to ?? TO) as AztecAddress }))).toBe(code)
@@ -622,6 +627,16 @@ describe("the page's private send through the wallet's seal", () => {
 
 	// Fails if a repeat of the same transfer draws a new seed, so the wallet builds and seals again, or if the page's drop
 	// leaves the next attempt on the old one.
+	// Fails if a send refused at an anchor that predates its enclave key's registration on Aztec keeps its output seed: the
+	// retry would be the same intent, which a wallet may answer from the spend it sealed at that anchor.
+	test("draws a new seed once the wallet's anchor predates the enclave key's registration on Aztec", async () => {
+		const r = rig({ treeNext: REGISTRATION_LEAF })
+		expect(await outcome(r.run())).toBe("SIGNER_KEY_PENDING")
+		await outcome(r.run())
+		const [first, retry] = r.intents().map((i) => i.outputSeed)
+		expect(retry).not.toBe(first)
+	})
+
 	test("keeps one seed per transfer until the page drops it", async () => {
 		const r = rig({ sign: refusing("BUSY") })
 		expect(await outcome(r.run())).toBe("SIGNER_BUSY")

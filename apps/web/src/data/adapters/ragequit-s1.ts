@@ -155,7 +155,7 @@ export function ragequitS1(d: RagequitDeps & { sealer: Pick<EnclaveSealer, "encl
 			if (err instanceof AnchorStale) attempt.drop()
 			throw err
 		})
-		const s1 = await signedS1(enclave, sealed, link, expectation(link, tee, sealed.anchor.hash, exit), d.reads, attempt, o)
+		const s1 = await signedS1(enclave, sealed, header, link, expectation(link, tee, sealed.anchor.hash, exit), d.reads, attempt, o)
 		boundTo(d.aztec, epoch)
 		return (o.withS1 ?? withS1)(built, token, s1, header)
 	}

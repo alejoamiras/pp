@@ -249,7 +249,7 @@ export function screenedS1(d: ScreenedDeps & { sealer: Pick<EnclaveSealer, "encl
 			throw err
 		})
 		const anchorSec = header.globalVariables.timestamp
-		const s1 = await signedS1(enclave, sealed, link, expectation(link, tee, sealed.anchor.hash), d.reads, attempt, o).catch(
+		const s1 = await signedS1(enclave, sealed, header, link, expectation(link, tee, sealed.anchor.hash), d.reads, attempt, o).catch(
 			(err: unknown) => Promise.reject(enclaveRefusal(err, checked, trust, anchorSec)),
 		)
 		boundTo(d.aztec, epoch)

@@ -9,7 +9,14 @@ import { ExecutionPayloadSchema } from "@aztec-labs/aztec.js/wallet"
 import { BlockNumber } from "@aztec-labs/foundation/branded-types"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { PolicySignerRefused, signValiditySealed } from "@pp/bridge-core/policy-signer"
-import { type AnchorNode, publishedSpendS1, type SpendS1Expectation, type ValidityLink } from "@pp/bridge-core/validity-request"
+import {
+	type AnchorNode,
+	publishedSpendS1,
+	type SpendS1Expectation,
+	signerInAnchor,
+	type ValidityLink,
+	ValidityRequestError,
+} from "@pp/bridge-core/validity-request"
 import { type SealSpendResult, SPEND_SEAL_REQUEST } from "@pp/bridge-core/wallet-schema"
 import type { ValidityV1 } from "@pp/bridge-spec/aztec/validity"
 import { type Address, type Hex, hexToBytes, type PublicClient } from "viem"
@@ -141,18 +148,27 @@ export async function anchorHeader(node: AnchorNode, anchor: SealedSpend["anchor
 }
 
 /**
- * The enclave's S1 for the sealed request, once `publishedSpendS1` holds it to `expect`. A failure here reaches the
- * page's verdict as a claim's signing step does: a signer gone, or signing with a key the registry does not hold.
+ * The enclave's S1 for the sealed request, once `publishedSpendS1` holds it to `expect`. The enclave is asked only once
+ * the L1→L2 tree at the wallet's anchor, `header`, holds its key's registration (`signerInAnchor`); until then the
+ * attempt drops the intent's seed, so a retry is sealed again at a new anchor. A failure of the signing step reaches the
+ * page's verdict as a claim's does: a signer gone, or signing with a key the registry does not hold.
  */
 export async function signedS1(
 	e: SealerEnclave,
 	sealed: SealedSpend,
+	header: Header,
 	link: ValidityLink,
 	expect: SpendS1Expectation,
 	reads: Pick<PublicClient, "readContract">,
-	attempt: Pick<SpendAttempt, "check">,
+	attempt: Pick<SpendAttempt, "check" | "drop">,
 	o: SpendSeams,
 ): Promise<ValidityV1> {
+	attempt.check()
+	await signerInAnchor(reads, link.core.teeRegistry, expect.tee, header).catch((err: unknown) => {
+		attempt.check()
+		if (err instanceof ValidityRequestError && err.code === "SIGNER_NOT_IN_ANCHOR") attempt.drop()
+		throw err
+	})
 	// The checks between the seal and here await; a drop of the intent meanwhile must not cost one of these signatures.
 	attempt.check()
 	const step = e.signing()
