@@ -50,7 +50,7 @@ function useCollect(view: ExitView) {
 		addPayee(view.ticket.payee)
 		// A retry that ends in anything but a payout must not hide an earlier collect that may still land.
 		const before = collecting.failure(key)
-		const on = collectHandoff(live, from)
+		const on = collectHandoff(live, from, [view.ticket.payee])
 		await collecting.run(key, async () => {
 			try {
 				await source.exits.settle(view.ticket, { sender: from.sender, demo: from.demo }, { handoff: on.handoff })

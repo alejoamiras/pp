@@ -12,7 +12,7 @@ import { SwitchNetwork } from "../connect/SwitchNetwork"
 import { collectMessage, REFRESH_FIRST, unconfirmed } from "./collect"
 import { type BatchEnd, batchOrder, collectable, collectableByPayee, paidOut, runCollectAll, type TicketResult } from "./collect-batch"
 import { SignerStop } from "../bridge/SignerStop"
-import { type CollectFrom, DEMO_NOTE, LinkNote, OwnerBlock, refusal, sameAddress, useCollectClosed } from "./CollectReview"
+import { type CollectFrom, DEMO_NOTE, LinkNote, linksOwner, OwnerBlock, refusal, sameAddress, useCollectClosed } from "./CollectReview"
 
 type Phase =
 	| { kind: "review" }
@@ -93,10 +93,14 @@ function Review(p: { views: readonly ExitView[]; onBack(): void; onConfirm(from:
 	const [accepted, setAccepted] = useState<Address | null>(null)
 	const sender = ctx.account
 	const payee = p.views[0]?.ticket.payee ?? null
-	const isOwner = sameAddress(ctx.owner, sender)
-	const asOwner = isOwner && sameAddress(accepted, sender)
+	const ownerLink = linksOwner(
+		ctx.owner,
+		sender,
+		p.views.map((v) => v.ticket.payee),
+	)
+	const asOwner = ownerLink && sameAddress(accepted, sender)
 	const label = p.views.some((v) => v.ticket.kind === "ragequit")
-	const reason = useCollectClosed() ?? refusal(sender, ctx.chainId === source.deployment.chainId, isOwner && !asOwner)
+	const reason = useCollectClosed() ?? refusal(sender, ctx.chainId === source.deployment.chainId, ownerLink && !asOwner)
 	const count = p.views.length
 	return (
 		<>
@@ -105,7 +109,7 @@ function Review(p: { views: readonly ExitView[]; onBack(): void; onConfirm(from:
 			<p className="text-xs text-ink-3">{WALLET_NOTE}</p>
 			{ctx.demo && source.l1.demo ? <p className="text-xs text-ink-3">{DEMO_NOTE}</p> : null}
 			<SignerStop />
-			{sender === null || payee === null ? null : isOwner ? (
+			{sender === null || payee === null ? null : ownerLink ? (
 				<OwnerBlock
 					sender={sender}
 					payee={payee}
@@ -115,7 +119,7 @@ function Review(p: { views: readonly ExitView[]; onBack(): void; onConfirm(from:
 					onAccept={(yes) => setAccepted(yes ? sender : null)}
 				/>
 			) : (
-				<LinkNote sender={sender} payee={payee} label={label} count={count} />
+				<LinkNote sender={sender} payee={payee} label={label} count={count} owner={sameAddress(ctx.owner, payee)} />
 			)}
 			<div className="flex flex-wrap gap-2">
 				<ActionButton onClick={p.onBack}>Back</ActionButton>
