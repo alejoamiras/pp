@@ -141,7 +141,7 @@ export class BirthReader {
 		const paidThrough = ticks.reduce((n, t) => Math.min(n, t.staged.paidThrough), pin.number)
 		for (const r of tally.refused) this.refuse(r)
 		const filled = this.fill(tally)
-		// A payment past the last window can still refuse a request before it, as a second payment of its commitment.
+		// A window's end is never the list's end: a payment past it is judged with the rest before any list posts.
 		const list = paidThrough < pin.number ? { ...filled, leaves: null, leftOut: 0 } : filled
 		const counts: BirthCounts = {
 			births: judged.births,
