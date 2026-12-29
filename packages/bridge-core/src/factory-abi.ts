@@ -81,6 +81,19 @@ export const PORTAL_FACTORY_ABI = [
 	{ type: "error", name: "NoDecimals", inputs: [] },
 ] as const
 
+/** PortalFactory's constructor, in the order the generation deploy passes its arguments. */
+export const PORTAL_FACTORY_CONSTRUCTOR = {
+	type: "constructor",
+	stateMutability: "nonpayable",
+	inputs: [
+		{ name: "registry", type: "address" },
+		{ name: "l2Hub", type: "bytes32" },
+		{ name: "pool", type: "address" },
+		{ name: "teeRegistry", type: "address" },
+		{ name: "guardian", type: "address" },
+	],
+} as const
+
 const view = <const N extends string, const T extends string>(name: N, type: T) =>
 	({ type: "function", name, stateMutability: "view", inputs: [], outputs: [{ name: "", type }] }) as const
 

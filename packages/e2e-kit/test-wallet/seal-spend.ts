@@ -53,7 +53,7 @@ import { checkValidity } from "@pp/tee-policy/validity"
 import type { P256Point, SealedRequest } from "@pp/tee-seal"
 import { type Address, bytesToHex, getAddress, type Hex, isAddress, sha256, stringToBytes } from "viem"
 import type { HeldNote } from "./debug-notes"
-import type { ConsentRequest } from "./seal-validity"
+import type { ConsentRequest } from "./consent"
 
 /** What a simulation of the payload the wallet built reports, as the builder reads it. */
 export type SpendSimulation = {

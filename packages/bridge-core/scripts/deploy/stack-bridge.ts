@@ -62,6 +62,12 @@ export type DeployBridgeOptions = {
 	 * enclave keys live only as long as their instance and register when one co-signs: until then no exit pays.
 	 */
 	teeKey?: "required" | "optional"
+	/**
+	 * PortalFactory's creation code, as the caller read and checked it: the deploy sends it with its arguments encoded
+	 * from the committed constructor and reads no artifact. `builtFactoryBytecode()` is the build as it is, for a caller
+	 * that checks no pin.
+	 */
+	factoryBytecode: Hex
 	/** Only an orchestrator passes this, before its heartbeat runs; absent, blocks come from beats. */
 	forceBlock?: () => Promise<void>
 	/** The deploy journal, and the deployer's PXE store unless `l2Deployer` is given; the caller owns and removes it. */
@@ -244,6 +250,7 @@ async function deployOnto(o: DeployBridgeOptions, l1: L1Ctx, l2: L2Ctx): Promise
 		aspRegistry,
 		teeRegistry: o.teeRegistry,
 		teeKey: o.teeKey,
+		factoryBytecode: o.factoryBytecode,
 	}
 	const gen = await deployGeneration(l1, l2, inputs, journal)
 	const token = await preCreateToken(l1, l2, gen, o.pool.asset, journal)

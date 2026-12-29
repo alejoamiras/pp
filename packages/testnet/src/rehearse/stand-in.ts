@@ -81,7 +81,7 @@ async function started(s: Scratch, n: number, o: StandInRun, teeRegistry: Addres
 export async function standIn(s: Scratch, n: number, o: StandInRun): Promise<StandIn> {
 	const d = loadScratch(s)
 	const l1 = createPublicClient({ transport: http(d.network.l1Rpc), ccipRead: false }) as PublicClient
-	const manifest = await pinnedManifest({ kind: "rehearse", manifest: o.manifestPath }, l1, d, toStackManifest(d))
+	const manifest = await pinnedManifest({ kind: "rehearse", manifest: o.manifestPath }, l1, d, toStackManifest(d), undefined)
 	const signer = await started(s, n, o, manifest.bridge.teeRegistry)
 	const node = createAztecNodeClient(d.network.aztecNode)
 	const log = (line: string) => s.log(`[${s.tag}] stand-in ${n}: ${line}`)

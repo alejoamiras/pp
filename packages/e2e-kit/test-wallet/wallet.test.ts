@@ -5,7 +5,7 @@ import { deriveNuloAccountKeys } from "@nulo-sh/wallet-crypto"
 import { readRootRecord } from "@pp/label-paths"
 import { describe, expect, it, vi } from "vitest"
 import type { SpendSetup } from "./seal-spend"
-import type { BridgeKeys } from "./seal-validity"
+import type { BridgeKeys } from "./bridge-keys"
 import { TestWallet } from "./wallet"
 
 vi.mock("@pp/label-paths", async (actual) => ({ ...(await actual<object>()), readRootRecord: vi.fn(async () => ({})) }))
@@ -25,11 +25,10 @@ describe("TestWallet.importSeed", () => {
 	})
 })
 
-describe("TestWallet's seals", () => {
-	it("are full-profile methods: a plain wallet refuses each call", () => {
+describe("TestWallet's seal", () => {
+	it("is a full-profile method: a plain wallet refuses the call", () => {
 		const wallet = new TestWallet(...([{}, {}, {}, {}] as unknown as ConstructorParameters<typeof TestWallet>))
 		expect(wallet.profile).toBe("plain")
-		expect(() => wallet.sealValidityRequest("{}", "0x01")).toThrow("Unsupported wallet method: sealValidityRequest")
 		expect(() => wallet.sealSpendRequest("{}", "0x01")).toThrow("Unsupported wallet method: sealSpendRequest")
 	})
 })

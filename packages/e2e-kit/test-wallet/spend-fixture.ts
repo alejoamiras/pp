@@ -27,7 +27,7 @@ import { bytesToHex, type Hex } from "viem"
 import { appSession } from "./app-session"
 import type { HeldNote } from "./debug-notes"
 import { type SealSpendDeps, type SpendSimulation, SpendSeals, sealSpend } from "./seal-spend"
-import type { ConsentRequest } from "./seal-validity"
+import type { ConsentRequest } from "./consent"
 
 export const word = (b: string) => `0x${b.repeat(32)}` as Hex
 
