@@ -1,6 +1,7 @@
 /**
  * The widest screened send, on the experimental stack's signer: its own file and job, since its setup (43 bridged notes
- * and 15 claims) outlasts every other policy case together.
+ * and 15 claims) outlasts every other policy case together. The stack's devices simulate their proofs, so no time here
+ * measures proving.
  */
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { SPEND_WINDOW } from "@pp/bridge-spec"
@@ -42,15 +43,17 @@ describe("the policy signer, out of process, at the widest send", () => {
 				const to = await AztecAddress.random()
 				const t = await screenedLabelsTransfer(k, { holder, notes: labels.flatMap((c) => c.notes), to, parts })
 				expect([t.spends.length, t.outputs.length]).toEqual([43, 16])
-				const { request, proven } = await k.timed("TP1 labels sign and prove", () => provenWithS1(k, signer, t))
+				const { request, proven } = await provenWithS1(k, signer, t)
 				expect(proven.tx.data.expirationTimestamp).toBe(request.anchor.globalVariables.timestamp + SPEND_WINDOW)
 				const receipt = await landed(k, proven)
 
 				const { effect, published } = await signerS1In(request.core.token, receipt.txHash)
 				const body = await checkValidity(request)
 				expect([published.requiredNullifiers, published.siloedNoteHashes]).toEqual([body.requiredNullifiers, body.siloedNoteHashes])
-				// The first delivery to `to` opens a handshake, whose note the S1 does not list; change goes to the holder under
-				// an address-derived secret and opens none.
+				// The one unlisted note is the handshake registry's: every delivery to `to` goes through the token's
+				// `delivery()`, a non-interactive handshake that reuses the pair's, so the first slot opens it and the other
+				// seven reuse it. Change goes back through `self_delivery`, under an address-derived secret, and opens none.
+				// The S1 lists the token's notes only.
 				await expectListedHeldOnce(published, effect, 1)
 			})
 		},
