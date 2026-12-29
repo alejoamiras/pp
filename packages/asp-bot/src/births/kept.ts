@@ -13,11 +13,15 @@ export type KeptPayment = { verdict: PaymentVerdict<LabelledLog>; block: number;
 /** A candidate payment as the node's log query placed it: its block, and the `E.x` its log names, unverified. */
 export type Candidate = { block: number; ephX: bigint }
 
-/** One token's kept facts. `paidIn` maps a commitment to its candidate payments by tx hash. */
+/**
+ * One token's kept facts. `paidIn` maps a commitment to its candidate payments by tx hash; `paidThrough` is the last
+ * block whose payments the scan has read whole, 0 before any.
+ */
 export type TokenFacts = {
 	shields: Map<string, KeptShield>
 	payments: Map<string, KeptPayment>
 	paidIn: Map<bigint, Map<string, Candidate>>
+	paidThrough: number
 }
 
 /**
@@ -27,7 +31,7 @@ export type TokenFacts = {
  */
 export type Generation = { frontier: BirthPin; proven: BirthPin | null; tokens: Map<string, TokenFacts> }
 
-export const emptyFacts = (): TokenFacts => ({ shields: new Map(), payments: new Map(), paidIn: new Map() })
+export const emptyFacts = (): TokenFacts => ({ shields: new Map(), payments: new Map(), paidIn: new Map(), paidThrough: 0 })
 
 /** The identity `distinct` gave an event: its transaction and every announced field, never its block. */
 export const shieldKey = (f: FoundBirth): string =>
@@ -50,13 +54,15 @@ export function factsThrough(f: TokenFacts, height: number): TokenFacts {
 		shields: below(f.shields, height, (v) => v.at.block),
 		payments: below(f.payments, height, (v) => v.block),
 		paidIn,
+		paidThrough: Math.min(f.paidThrough, height),
 	}
 }
 
 export const factCount = (f: TokenFacts): number => f.shields.size + f.payments.size
 
-/** Adds `staged` to `base`. Only a tick whose end check passed calls it, on the maps it commits. */
+/** Adds `staged` to `base`, whose scan then reaches `staged`'s. Only a tick whose end check passed calls it. */
 export function absorb(base: TokenFacts, staged: TokenFacts): void {
+	base.paidThrough = staged.paidThrough
 	for (const [k, v] of staged.shields) base.shields.set(k, v)
 	for (const [k, v] of staged.payments) base.payments.set(k, v)
 	for (const [commitment, txs] of staged.paidIn) {
