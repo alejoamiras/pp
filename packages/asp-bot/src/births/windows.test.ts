@@ -3,7 +3,8 @@ import { aspLeaf } from "@pp/bridge-spec"
 import { siloedRequestCompletion, siloedRequestEphemeralNullifier } from "@pp/bridge-spec/birth"
 import { describe, expect, it } from "vitest"
 import type { PaidLog, Receipt, RequestPaid } from "./check"
-import { type BirthPin, type BirthSource, BirthReader } from "./reader"
+import type { Refused, Tally } from "./combine"
+import { type BirthPin, type BirthSource, BirthReader, sum } from "./reader"
 
 const token = AztecAddress.fromBigIntUnsafe(0x7001n)
 const other = AztecAddress.fromBigIntUnsafe(0x7002n)
@@ -145,5 +146,19 @@ describe("a payment scan in windows", () => {
 			"full",
 			["births_full"],
 		])
+	})
+
+	// Each tick tallies the refusals of all kept history; one call takes well under a million arguments.
+	it("sums refusals past one call's argument limit", () => {
+		const refusal: Refused = { event: "payment_refused", txHash: "0xb1", reason: "duplicate" }
+		const many: Tally = {
+			placed: new Map(),
+			open: { from: Number.POSITIVE_INFINITY, slots: 0 },
+			refused: new Array(2_000_000).fill(refusal),
+			pending: 0,
+			unresolved: 0,
+			contested: 0,
+		}
+		expect(sum([many, many]).refused).toHaveLength(4_000_000)
 	})
 })

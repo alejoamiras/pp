@@ -316,14 +316,16 @@ function stage(window: PaymentWindow, from: number, pin: BirthPin, facts: TokenF
 	staged.paidThrough = through
 }
 
-function sum(tallies: Tally[]): Tally {
+/** The tokens' tallies as one: each leaf at its earliest place, every refusal kept. */
+export function sum(tallies: Tally[]): Tally {
 	const open = { from: Number.POSITIVE_INFINITY, slots: 0 }
 	const total: Tally = { placed: new Map(), open, refused: [], pending: 0, unresolved: 0, contested: 0 }
 	for (const t of tallies) {
 		for (const [leaf, place] of t.placed) admit(total.placed, leaf, place)
 		open.from = Math.min(open.from, t.open.from)
 		open.slots += t.open.slots
-		total.refused.push(...t.refused)
+		// One push per refusal: they grow with the kept history, and a spread as arguments has an engine limit.
+		for (const r of t.refused) total.refused.push(r)
 		total.pending += t.pending
 		total.unresolved += t.unresolved
 		total.contested += t.contested
