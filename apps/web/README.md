@@ -32,7 +32,10 @@ while the record read right before the handoff still holds their root, as its ow
 that only added, as its prior; past a removal or a second post it waits for the next load, then
 checks and builds once more. A withdrawal from a
 label is the hub's private exit: Ethereum sees the payee and the amount but not the label, and its
-public calls do not name the Aztec account. Every withdrawal's payee starts empty: an address used
+public calls do not name the Aztec account. A ragequit shows its label, payee and amount on Aztec as
+soon as it lands and on Ethereum when it is collected, so whoever held a note of that label before, and
+the allow list's operator, can recognise it, and ragequits of one label can be told to belong together.
+Every withdrawal's payee starts empty: an address used
 before, such as the one that bridged in, would tie the exit to it. These spends, the shield and the public withdrawal are
 paid by the SponsoredFPC. On the local stack
 (chain 31337 over a loopback RPC) the build can also send a bridge and collect an exit from anvil's
@@ -166,8 +169,11 @@ Two rules hold in every build. A collect first shows the account it is sent from
 says when that transaction links the two in public, naming the pool owner's address when it is the
 payee. A payee collecting its own exit, the owner included, adds no link and is asked nothing; the
 signed-in pool owner's address paying another payee is refused, in the review and again at the
-hand-off, unless the user accepts that link for it. Collect all does the same for up to 16 ready exits of one
-payee in one Ethereum transaction to Multicall3, offered only where Multicall3's pinned code is. Its
+hand-off, unless the user accepts that link for it. Every review, whoever sends it, also says that an
+account which ever sent a bridge in ties that bridge to the exit when it collects; the page knows only
+the bridges it sent itself, so it checks no history and never calls a sender clear of one. Collect all
+does the same for up to 16 ready exits of one payee in one Ethereum transaction to Multicall3,
+offered only where Multicall3's pinned code is. Its
 review lists every exit and the total and shows Multicall3's address in full, since the wallet shows
 a call to it, not to the portal; the user's acceptance of the owner's address covers exactly the
 exits listed. While the wallet asks, the dialog says which of them the transaction carries, since
@@ -203,7 +209,8 @@ Ethereum wallet holding the demo's pool user. It takes two minutes:
 4. Choose "Sign in with Ethereum". A bridge sent from the owner's own address is refused, so choose
    "Send from the local dev account": the bridge, and a collect on the Exits screen afterwards,
    then send from anvil's account 12 with no wallet prompt. A wallet switch or a sign-out ends that
-   choice.
+   choice. This demo sends both from that one account, which ties the bridge to the exit in public;
+   anywhere else, collect from an account that sent no bridge.
 
 ## When a send is done
 
