@@ -25,6 +25,15 @@ const reads = createPublicClient({ transport: boundedHttp(rpcUrl, { timeout: 10_
 - `maxRetryAfterS`: how long a retry after an error answer naming a Retry-After may wait, 5 s by default.
 - `redirect`: `"error"` refuses every redirect before a request reaches its target; viem reads the refusal as an
   `HttpRequestError` and retries it. `fetch`'s own `"follow"` when absent.
+- `rateLimitBudgetMs`: how long after its first attempt a read refused for rate (HTTP 429, or a JSON-RPC error with
+  code 429) may still be asked again, 15 s by default; 0 never.
+
+Reads to one endpoint URL share a pace, in memory, one per URL in the page or process, whichever client or copy of
+viem asks through `boundedFetch`. A read's refusal for rate holds every read to that URL, viem's own retries included,
+until the longer of its Retry-After and a jittered wait that doubles from 500 ms up to 5 s; reads refused together
+move it once, and an answer starts the doubling again. A read waits for the pace inside its attempt's timeout, so a
+pace a refusal keeps moving can end a read as a timeout. Sends neither wait for the pace nor move it, and no endpoint's
+pace holds a read to another URL. Two spellings of one endpoint's URL get two paces.
 
 A body is capped at 10 MiB, viem's own default, except a 2xx answer to a one-block `eth_getLogs` (below). An announced
 `content-length` past the cap is refused before any of the body is read, an answer with no body included, and anything

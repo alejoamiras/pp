@@ -1,4 +1,5 @@
 import { BaseError, type HttpTransport, HttpRequestError, http, ResponseBodyTooLargeError, RpcRequestError } from "viem"
+import { jittered, type Pace, pause, paceOf, RATE_LIMIT_FIRST_WAIT_MS } from "./pace.ts"
 
 /** The cap on one answer's body, viem's own default, for every answer but a 2xx one to a one-block `eth_getLogs`. */
 const MAX_BODY_BYTES = 10 * 1024 * 1024
@@ -38,9 +39,6 @@ export const L1_LOG_WINDOW = 1_000n
  * refusals outlasted them, and a claim failed at whichever of its reads met one, three presses in a row.
  */
 export const RATE_LIMIT_BUDGET_MS = 15_000
-
-/** The first wait after a rate refusal, doubled each time; each wait is drawn from its upper half. */
-const RATE_LIMIT_FIRST_WAIT_MS = 500
 
 /**
  * The JSON-RPC methods that change nothing, the only ones asked again on a rate refusal. A send is never asked again
@@ -257,25 +255,61 @@ async function readRefusal(res: Response, meta: { headers: Headers }, signal?: A
  * `http` passes it. For a viem `http` that {@link boundedHttp} cannot build, as another copy of viem's: its
  * `fetchFn`, with any `maxResponseBodySize` of its own at least {@link MAX_LOGS_BODY_BYTES}, and a timeout long enough
  * to carry that many bytes. A viem without that setting has no cap to match: every refusal here, an answer with no body
- * past 10 MiB included, reaches it as its `HttpRequestError`.
+ * past 10 MiB included, reaches it as its `HttpRequestError`. A read waits for its endpoint's pace before it is sent,
+ * within the attempt's timeout, and its refusal for rate, an HTTP 429 or a JSON-RPC 429 in a 2xx body of at most 4 KiB,
+ * moves that pace for every read to the URL (see `Pace`); a send neither waits nor moves it.
  */
 export function boundedFetch(maxRetryAfterS = MAX_RETRY_AFTER_S) {
 	return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+		const pace = isReadRequest(init?.body) ? paceOf(urlOf(input)) : undefined
+		const sentAt = pace ? await pace.ready(init?.signal) : 0
 		const res = await fetch(input, init)
 		const meta = { status: res.status, statusText: res.statusText, headers: clampRetryAfter(res.headers, maxRetryAfterS) }
 		// A send's refusal keeps its body, so viem reads the same error from it and retries it no more than it did.
-		return res.status === 429 && isReadRequest(init?.body) ? readRefusal(res, meta, init?.signal) : answerOf(res, meta, init)
+		if (!pace) return answerOf(res, meta, init)
+		if (res.status === 429) {
+			pace.refused(sentAt, retryAfterHeaderMs(meta.headers))
+			return readRefusal(res, meta, init?.signal)
+		}
+		let inside = false
+		const answer = await answerOf(res, meta, init, (body) => {
+			inside = res.ok && refusesInside(body)
+		})
+		if (inside) pace.refused(sentAt, retryAfterHeaderMs(meta.headers))
+		else if (res.ok) pace.answered(sentAt)
+		return answer
 	}
 }
 
-/** `res` as {@link boundedFetch} hands any answer but a read's 429 to viem. */
-async function answerOf(res: Response, meta: ResponseInit & { headers: Headers }, init?: RequestInit): Promise<Response> {
+/** The URL a fetch asks, as the key of its endpoint's pace. */
+const urlOf = (input: string | URL | Request): string => (typeof input === "object" && "method" in input ? input.url : String(input))
+
+/** Whether `body`, a successful answer's, is one JSON-RPC error with code 429: a refusal for rate inside a 200. */
+function refusesInside(body: Uint8Array): boolean {
+	if (body.byteLength > 4_096) return false
+	try {
+		const answer = JSON.parse(new TextDecoder().decode(body)) as { error?: { code?: unknown } } | null
+		return answer?.error?.code === 429
+	} catch {
+		return false
+	}
+}
+
+/** `res` as {@link boundedFetch} hands any answer but a read's 429 to viem, its body, once read whole, shown to `seen`. */
+async function answerOf(
+	res: Response,
+	meta: ResponseInit & { headers: Headers },
+	init?: RequestInit,
+	seen?: (body: Uint8Array) => void,
+): Promise<Response> {
 	if (res.body === null || NULL_BODY_STATUSES.has(res.status)) return emptyAnswer(res, meta)
 	// Only a successful answer can be the range's fault: an error status keeps the small cap and viem's backoff.
 	const logs = res.ok ? logsRequest(init?.body) : undefined
 	const cap = logs?.oneBlock ? MAX_LOGS_BODY_BYTES : MAX_BODY_BYTES
 	try {
-		return new Response(await readBody(res as Response & { body: ReadableStream<Uint8Array> }, cap, init?.signal), meta)
+		const body = await readBody(res as Response & { body: ReadableStream<Uint8Array> }, cap, init?.signal)
+		seen?.(body)
+		return new Response(body, meta)
 	} catch (e) {
 		if (logs === undefined || !(e instanceof ResponseBodyTooLargeError)) throw e
 		return Response.json({ jsonrpc: "2.0", id: logs.id, error: overCapLogs(cap) })
@@ -288,37 +322,25 @@ function isRateRefusal(err: unknown): boolean {
 	return err.walk((e) => (e instanceof HttpRequestError && e.status === 429) || (e instanceof RpcRequestError && e.code === 429)) !== null
 }
 
-/** The wait, in ms, that the refusal's Retry-After names, digits alone as `boundedFetch` leaves it; 0 for none. */
-function retryAfterMs(err: unknown): number {
-	const http = err instanceof BaseError ? err.walk((e) => e instanceof HttpRequestError) : null
-	const value = http instanceof HttpRequestError ? http.headers?.get("retry-after") : undefined
+/** The wait, in ms, that a Retry-After names, digits alone as `boundedFetch` leaves it; 0 for none. */
+function retryAfterHeaderMs(headers: Headers | undefined): number {
+	const value = headers?.get("retry-after")
 	return typeof value === "string" && /^\d+$/.test(value) ? Number.parseInt(value, 10) * 1000 : 0
 }
 
-/** Resolves after `ms`, or rejects with `signal`'s reason once it aborts. */
-function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
-	return new Promise((resolve, reject) => {
-		if (signal?.aborted) return reject(signal.reason)
-		const done = () => {
-			signal?.removeEventListener("abort", stop)
-			resolve()
-		}
-		const timer = setTimeout(done, ms)
-		const stop = () => {
-			clearTimeout(timer)
-			reject(signal?.reason)
-		}
-		signal?.addEventListener("abort", stop, { once: true })
-	})
+/** The wait, in ms, that the refusal's Retry-After names; 0 for none. */
+function retryAfterMs(err: unknown): number {
+	const http = err instanceof BaseError ? err.walk((e) => e instanceof HttpRequestError) : null
+	return http instanceof HttpRequestError ? retryAfterHeaderMs(http.headers) : 0
 }
 
 /**
- * The wait before asking a refused read again, or `undefined` when `err` is no rate refusal, or the wait is not a finite
- * number or ends past the budget.
+ * The wait before asking a refused read again: its own doubling and Retry-After, or its endpoint's pace when that ends
+ * later; `undefined` when `err` is no rate refusal, or the wait is not a finite number or ends past the budget.
  */
-function waitAfter(err: unknown, wait: number, start: number, budgetMs: number): number | undefined {
+function waitAfter(err: unknown, wait: number, start: number, budgetMs: number, pace: Pace): number | undefined {
 	if (!isRateRefusal(err)) return undefined
-	const next = Math.max(retryAfterMs(err), wait / 2 + (Math.random() * wait) / 2)
+	const next = Math.max(retryAfterMs(err), jittered(wait), pace.left())
 	return Number.isFinite(next) && performance.now() - start + next <= budgetMs ? next : undefined
 }
 
@@ -330,12 +352,13 @@ type RpcRequest = ReturnType<HttpTransport>["request"]
  * the refusal's Retry-After when longer, while that wait ends within `budgetMs` of the read's start; the last refusal is
  * then thrown as viem threw it. The first round keeps viem's own retries and their bound, since viem's transport has no
  * per-status retry switch, so a refused read ends within the longer of that round and `budgetMs`, plus one attempt.
- * Every later attempt is a single request, so the endpoint is asked once per wait. viem's `dedupe` joins identical reads
- * within one attempt only: after a refusal each caller waits and asks on its own. A JSON-RPC 429 inside a 200 waits this
- * backoff alone: viem keeps no headers for it. The budget governs when a wait may start: a page that sleeps during one
- * may ask once more when it wakes.
+ * Every later attempt is a single request, so the endpoint is asked once per wait, and none before its pace allows.
+ * viem's `dedupe` joins identical reads within one attempt only: after a refusal each caller waits and asks on its own.
+ * viem keeps no headers for a JSON-RPC 429 inside a 200, so only the pace, which `boundedFetch` moves on its answer,
+ * waits out its Retry-After. The budget governs when a wait may start: a page that sleeps during one may ask once more
+ * when it wakes.
  */
-async function readWithin(request: RpcRequest, r: Parameters<RpcRequest>[0], o: Parameters<RpcRequest>[1], budgetMs: number) {
+async function readWithin(request: RpcRequest, r: Parameters<RpcRequest>[0], o: Parameters<RpcRequest>[1], budgetMs: number, pace: Pace) {
 	const start = performance.now()
 	let options = o
 	for (let wait = RATE_LIMIT_FIRST_WAIT_MS; ; wait *= 2) {
@@ -344,7 +367,7 @@ async function readWithin(request: RpcRequest, r: Parameters<RpcRequest>[0], o: 
 			(err: unknown) => ({ err }),
 		)
 		if ("value" in outcome) return outcome.value
-		const next = waitAfter(outcome.err, wait, start, budgetMs)
+		const next = waitAfter(outcome.err, wait, start, budgetMs, pace)
 		if (next === undefined) throw outcome.err
 		await pause(next, o?.signal)
 		options = { ...o, retryCount: 0 }
@@ -352,11 +375,11 @@ async function readWithin(request: RpcRequest, r: Parameters<RpcRequest>[0], o: 
 }
 
 /** `inner`, with each read in {@link READS} asked as {@link readWithin} asks it; every other method passes as it was. */
-function rateLimitTolerant(inner: HttpTransport, budgetMs: number): HttpTransport {
+function rateLimitTolerant(inner: HttpTransport, budgetMs: number, pace: Pace): HttpTransport {
 	return ((args) => {
 		const t = inner(args)
 		const request = ((r, o) =>
-			budgetMs > 0 && READS.has(r.method) ? readWithin(t.request, r, o, budgetMs) : t.request(r, o)) as RpcRequest
+			budgetMs > 0 && READS.has(r.method) ? readWithin(t.request, r, o, budgetMs, pace) : t.request(r, o)) as RpcRequest
 		return { ...t, request }
 	}) as HttpTransport
 }
@@ -374,7 +397,8 @@ function rateLimitTolerant(inner: HttpTransport, budgetMs: number): HttpTranspor
  * Retry-After waits up to `maxRetryAfterS` instead of the backoff. A read refused for rate past viem's retries is asked
  * again, one request at a time, while each wait ends within `rateLimitBudgetMs` of its start (15 s at the default), so it
  * fails within the longer of viem's round and that budget, plus one attempt, unless the page sleeps during a wait; a send
- * is not.
+ * is not. Every read, viem's own retries included, waits for the pace this endpoint's URL shares with every other client
+ * in the realm, which its refusals for rate move out (see {@link boundedFetch}).
  *
  * Two limits. A per-request `signal` (viem's `request(args, { signal })`) replaces viem's timer, so such a read is
  * bounded by that signal alone. An answer whose status lies outside 200–599 cannot be rebuilt as a Response; it reaches
@@ -391,5 +415,5 @@ export function boundedHttp(url: string, o: BoundedHttpOptions): HttpTransport {
 		maxResponseBodySize: MAX_LOGS_BODY_BYTES,
 		...(redirect && { fetchOptions: { redirect } }),
 	})
-	return rateLimitTolerant(transport, rateLimitBudgetMs)
+	return rateLimitTolerant(transport, rateLimitBudgetMs, paceOf(url))
 }

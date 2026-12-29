@@ -39,9 +39,9 @@ it("asks a refused read again, one request a wait, once viem's own retries are s
 	const { at, url, gap } = await limited((seen) => seen < 4)
 	expect(await reads(url, { retryCount: 1 }).getBlockNumber({ cacheTime: 0 })).toBe(16n)
 	expect(at.length).toBe(5)
-	// viem's two attempts, then one request after each wait: at least half of 500 ms, then of 1 s, then of 2 s.
-	expect([gap(2), gap(3), gap(4)].every((g, i) => g >= 250 * 2 ** i - 5)).toBe(true)
-}, 10_000)
+	// Each refusal doubles the endpoint's pace, viem's own retry included: at least half of 500 ms, then of 1 s, 2 s, 4 s.
+	expect([gap(1), gap(2), gap(3), gap(4)].every((g, i) => g >= 250 * 2 ** i - 5)).toBe(true)
+}, 15_000)
 
 it("throws viem's own refusal, the body's first 1,000 characters in it, once the next wait would end past the budget", async () => {
 	const { at, url } = await limited(
