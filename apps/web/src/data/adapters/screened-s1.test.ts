@@ -38,7 +38,7 @@ import {
 } from "../../test-utils/asp-record"
 import { virtualTimer } from "../../test-utils/timer"
 import { type CapabilityTargets, stageManifest } from "../capabilities"
-import { AllowListError, codeOf, NothingSent } from "../errors"
+import { AllowListError, codeOf, messageOf, NothingSent } from "../errors"
 import type { AllowListView } from "../ports"
 import type { LabelSend } from "../send-plan"
 import type { AztecAddress } from "../stack-types"
@@ -679,35 +679,34 @@ describe("the page's private send through the wallet's seal", () => {
 
 const EIGHT_LABELS = [1n, 2n, 3n, 4n, 5n, 6n, 7n, 8n]
 const partsOf = (labels: readonly bigint[], amount = 5n): LabelSend[] => labels.map((label) => ({ label, amount }))
-const labelsAt = (intent: Record<string, string> | undefined) =>
-	(intent?.parts as unknown as { label: string }[] | undefined)?.map((p) => BigInt(p.label))
+const partsAt = (intent: Record<string, string> | undefined) =>
+	(intent?.parts as unknown as { label: string; amount: string }[] | undefined)?.map((p) => [BigInt(p.label), BigInt(p.amount)])
 
-/** A grant of everything stage 2b asks for but `fn`. */
+/**
+ * Everything stage 2b asks for but `fn`'s scopes, built past `parseGrant`, which drops every scope of a contract when
+ * the answer leaves one out: only this grant tells which action's scopes the page checks.
+ */
 function grantWithout(fn: string): Grant {
-	const request = stageManifest("2b", TARGETS)
-	const drop = (scope: unknown) => (scope as { function: string }[]).filter((s) => s.function !== fn)
-	const granted = request.capabilities.map((c) => {
-		if (c.type === "accounts") return { ...c, accounts: [{ item: FROM }] }
-		if (c.type === "transaction") return { ...c, scope: drop(c.scope) }
-		if (c.type === "simulation") return { ...c, transactions: { scope: drop(c.transactions.scope) } }
-		return c
-	})
-	return parseGrant(request, { granted })
+	const grant = grantOf(TARGETS)
+	return { ...grant, scopes: new Set([...grant.scopes].filter((k) => !k.endsWith(`|${fn}`))) }
 }
 
 describe("the page's send of several labels in one sealed transaction", () => {
 	// Fails if a transaction of several labels goes out as anything but one intent under one record, one seal and one
-	// signing request, or if its parts reach the wallet in another order than the one the token's slots pay.
+	// signing request, or if its parts reach the wallet in another order than the one the token's slots pay, an amount
+	// apart from its label included.
 	test.each([
 		["2 labels", [3n, 1n]],
 		["8 labels", [...EIGHT_LABELS].reverse()],
 	])("sends %s in one transaction, the parts ascending at the wallet", async (_, labels) => {
 		const r = rig({ listed: EIGHT_LABELS })
-		expect(await outcome(r.batch(partsOf(labels)))).toBe("sent")
+		// Amounts fall as labels rise, so no sort of labels alone, or of amounts alone, keeps each part whole.
+		const amountOf = (label: bigint) => 20n - label
+		expect(await outcome(r.batch(labels.map((label) => ({ label, amount: amountOf(label) }))))).toBe("sent")
 		const [intent, ...more] = r.intents()
 		expect(more).toEqual([])
 		expect(intent).toMatchObject({ kind: "screened-labels", from: FROM, to: TO, record: listing(EIGHT_LABELS).text })
-		expect(labelsAt(intent)).toEqual([...labels].sort((a, b) => (a < b ? -1 : 1)))
+		expect(partsAt(intent)).toEqual([...labels].sort((a, b) => (a < b ? -1 : 1)).map((label) => [label, amountOf(label)]))
 		expect(r.events.filter((e) => e === "notes")).toHaveLength(labels.length)
 		expect(r.events.filter((e) => ["seal", "sign", "send"].includes(e))).toEqual(["seal", "sign", "send"])
 	})
@@ -762,11 +761,39 @@ describe("the page's send of several labels in one sealed transaction", () => {
 		expect(r.wallet.sealSpendRequest).not.toHaveBeenCalled()
 	})
 
-	// Fails if a grant without the multi-label call reaches the wallet, which would refuse it only after its prompt.
-	test("a grant without transfer_private_labels refuses several labels before the wallet is asked", async () => {
+	// Fails if a grant without the multi-label call reaches the wallet, which would refuse it only after its prompt, or if
+	// the page holds a one-label send to that call's scopes.
+	test("a grant without transfer_private_labels alone refuses several labels before the wallet is asked, and sends one", async () => {
 		const r = rig({ grant: grantWithout("transfer_private_labels") })
 		expect(await outcome(r.batch(partsOf([1n, 2n])))).toBe("NOT_GRANTED")
 		expect(r.wallet.sealSpendRequest).not.toHaveBeenCalled()
+		expect(await outcome(r.batch([{ label: 2n, amount: 50n }]))).toBe("sent")
+	})
+
+	// Fails if the wallet's refusal of one label among several reads as the page's own label sentence, or names a label:
+	// the wallet names none.
+	test("the wallet's refusal of a label among several names none", async () => {
+		const r = rig({ seal: async () => ({ ok: false, refusal: "ASP_LABEL_UNLISTED" }) })
+		expect(await refusal(r.batch(partsOf([1n, 2n])))).toEqual({ code: "WALLET_LABEL_REFUSED" })
+		expect(messageOf("WALLET_LABEL_REFUSED")).toMatch(/^Your wallet and this page disagree about one of these labels:/)
+	})
+
+	// Fails if a list the port refuses reaches the wallet from a caller past the port's own check: no row asks for no
+	// label, and a label twice races for its own notes.
+	test.each<[string, LabelSend[]]>([
+		["no row", []],
+		[
+			"a label twice",
+			[
+				{ label: 1n, amount: 5n },
+				{ label: 1n, amount: 5n },
+			],
+		],
+		["nine labels", partsOf([...EIGHT_LABELS, 9n])],
+	])("refuses %s before anything is read or asked", async (_, sends) => {
+		const r = rig()
+		await expect(r.batch(sends)).rejects.toThrow(RangeError)
+		expect(r.events).toEqual([])
 	})
 
 	// Fails if one row asks for the multi-label intent, which the wallet's schema refuses under two parts.

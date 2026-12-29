@@ -446,7 +446,7 @@ export const COUNT_SEEN = "Anyone can see roughly how many labels each transacti
 export const LINKED_LABELS = "Combining labels links these payments in one transaction."
 
 /** The token sets a screened S1's expiry to its anchor's time plus `SPEND_WINDOW`; approval, the enclave, proving and inclusion all spend it. */
-export const SPEND_WINDOW_LINE = `This transaction must land before its snapshot expires, at most ${Number(SPEND_WINDOW / 60n)} minutes later.`
+export const SPEND_WINDOW_LINE = `Each transaction must land before its snapshot expires, at most ${Number(SPEND_WINDOW / 60n)} minutes later.`
 
 /** The window line, on a build whose private send the wallet seals; nothing elsewhere. */
 export function SpendWindowNote() {

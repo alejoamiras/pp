@@ -237,7 +237,7 @@ const ASP_RECORD_SENTENCES: Record<AspRecordCode, (f: AspRecordFacts) => string>
 	ASP_LABEL_UNCHECKED: (f) =>
 		`The signed allow list the server sent does not include ${labelOr(f, (l) => `label ${l}`, "this label")}, and the posted allow list could not be read to tell whether it should. Nothing was sent. Try again in a few minutes.`,
 	WALLET_LABEL_REFUSED: (f) =>
-		`Your wallet and this page disagree about ${labelOr(f, (l) => `label ${l}`, "this label")}: the page found it on the signed allow list, your wallet did not. Nothing was sent. Try again in a few minutes; Leave to Ethereum still works.`,
+		`Your wallet and this page disagree about ${labelOr(f, (l) => `label ${l}`, "one of these labels")}: the page found it on the signed allow list, your wallet did not. Nothing was sent. Try again in a few minutes; Leave to Ethereum still works.`,
 }
 
 /** An `AspRecordCode`'s sentence with what the page knows of the record and the label; without facts, as `messageOf`. */

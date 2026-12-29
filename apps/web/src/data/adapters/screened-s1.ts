@@ -20,6 +20,7 @@ import { assertOneTx, assertSpendable } from "../chunks"
 import { BridgeFailure } from "../errors"
 import { isAztecPoint } from "../parse"
 import type { AztecPort, IntentHooks, Sent } from "../ports"
+import { checkedBatch, MAX_SEALED_LABELS } from "../send-plan"
 import type { AztecAddress } from "../stack-types"
 import { asSealFailure, type EnclaveSealer } from "./claim-s1"
 import { admitted, enclaveRefusal, intended, recordFor, registered, type ScreenedDeps, walletRefusal } from "./screened-steps"
@@ -139,7 +140,7 @@ export function screenedS1(d: ScreenedDeps & { sealer: Pick<EnclaveSealer, "encl
 		await registered(d, epoch, action)
 		attempt.check()
 		// Read after the record's wait, so notes spent meanwhile (from another tab) refuse here, not in the wallet.
-		await spendable(from, ask)
+		await spendable(from, ask, attempt)
 		// No await between this and the wallet's seal, so an attempt `forget` ended meanwhile asks the wallet nothing.
 		const seed = attempt.seed()
 		const json = intentOf(from, ask, seed, text)
@@ -159,12 +160,18 @@ export function screenedS1(d: ScreenedDeps & { sealer: Pick<EnclaveSealer, "encl
 		return { ready, refused }
 	}
 
-	/** One label's notes as one spend pays its part, or several labels' as one transaction pays theirs. */
-	async function spendable(from: AztecAddress, ask: Ask): Promise<void> {
+	/**
+	 * One label's notes as one spend pays its part, or several labels' as one transaction pays theirs; an attempt dropped
+	 * meanwhile reads no further label.
+	 */
+	async function spendable(from: AztecAddress, ask: Ask, attempt: SpendAttempt): Promise<void> {
 		const [one, ...more] = ask.parts
 		if (one !== undefined && more.length === 0) return assertSpendable(await d.notes(from, one.label), one.amount)
 		const parts = []
-		for (const p of ask.parts) parts.push({ notes: await d.notes(from, p.label), amount: p.amount })
+		for (const p of ask.parts) {
+			attempt.check()
+			parts.push({ notes: await d.notes(from, p.label), amount: p.amount })
+		}
 		assertOneTx(parts)
 	}
 
@@ -176,7 +183,9 @@ export function screenedS1(d: ScreenedDeps & { sealer: Pick<EnclaveSealer, "encl
 	}
 
 	const transferPrivate: Send = (from, a, on) => send(from, { to: a.to, parts: [{ label: a.label, amount: a.amount }] }, on)
-	const transferBatch: BatchSend = (from, a, on) => send(from, { to: a.to, parts: ascendingParts(a.sends) }, on)
+	// Checked here too, so a caller past the port's own check sends no empty, repeated or oversized list to the seal.
+	const transferBatch: BatchSend = async (from, a, on) =>
+		send(from, { to: a.to, parts: ascendingParts(checkedBatch(a.sends, MAX_SEALED_LABELS)) }, on)
 	return { transferPrivate, transferBatch, forget: () => seeds.clear() }
 }
 
