@@ -1,9 +1,11 @@
 /**
  * What `tee-register` and `cosign-settle` hold the contracts they send to and read from: each one's runtime code at
  * the pinned build, with every immutable compared in place against the value the run expects; the image's PCR0 as
- * `enclave/measurements.json` records it; and the PCR0 hash encoding `TeeRegistry` pins.
+ * the committed `enclave/measurements.json` records it; and the PCR0 hash encoding `TeeRegistry` pins.
  */
-import { readFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { readFileSync, realpathSync } from "node:fs"
+import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { type Address, type Hex, isHex, keccak256, pad, size, slice, toHex } from "viem"
 
@@ -76,12 +78,42 @@ export function pcr0Hash(pcr0: Hex): Hex {
 	return keccak256(pcr0)
 }
 
-/** The image's PCR0 as the committed `enclave/measurements.json` records it, 0x-prefixed. */
-export function measuredPcr0(path = fileURLToPath(new URL("../../../enclave/measurements.json", import.meta.url))): Hex {
-	const pcr0 = (JSON.parse(readFileSync(path, "utf8")) as { PCR0?: unknown }).PCR0
+const MEASUREMENTS = "enclave/measurements.json"
+const REPOSITORY = dirname(dirname(fileURLToPath(new URL("../../../enclave/measurements.json", import.meta.url))))
+
+function pcr0Of(bytes: Buffer, path: string): Hex {
+	const pcr0 = (JSON.parse(bytes.toString("utf8")) as { PCR0?: unknown }).PCR0
 	if (typeof pcr0 !== "string" || !/^[0-9a-f]{96}$/.test(pcr0)) throw new Error(`${path} has no PCR0 of 96 lower-case hex digits`)
 	return `0x${pcr0}`
 }
+
+/** `git <args>` in `repository`, with no GIT_* variable to name another repository, object store or replacement. */
+function gitIn(repository: string, what: string, args: readonly string[]): Buffer {
+	const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")))
+	const run = spawnSync("git", ["--no-replace-objects", "-C", repository, ...args], { env, maxBuffer: 1 << 20 })
+	if (run.error || run.status !== 0) throw new Error(`cannot read ${what}: ${run.error?.message ?? run.stderr.toString().trim()}`)
+	return run.stdout
+}
+
+/**
+ * The image's PCR0 as `HEAD:enclave/measurements.json` records it, 0x-prefixed: the measured image of every keyed
+ * command. `repository` must be the top level of its own repository, never a directory inside another one. The working
+ * file is read once, its bytes must equal HEAD's, and those same bytes are parsed.
+ * @throws Error when `repository` is not a repository's top level, git cannot read the file at HEAD, or the working
+ *   file differs from it, staged or not
+ */
+export function committedPcr0(repository = REPOSITORY): Hex {
+	const top = gitIn(repository, `${repository}'s repository`, ["rev-parse", "--show-toplevel"]).toString().trim()
+	if (realpathSync(top) !== realpathSync(repository)) throw new Error(`${repository} is inside the repository at ${top}, not its own`)
+	const path = join(repository, MEASUREMENTS)
+	const bytes = readFileSync(path)
+	const head = gitIn(repository, `${MEASUREMENTS} at HEAD`, ["cat-file", "blob", `HEAD:${MEASUREMENTS}`])
+	if (!bytes.equals(head)) throw new Error(`${path} is not the one committed at HEAD: commit the measurement first`)
+	return pcr0Of(bytes, path)
+}
+
+/** A rehearsal fixture's PCR0, read from `path` as it is: never the measured image of a keyed command. */
+export const fixturePcr0 = (path: string): Hex => pcr0Of(readFileSync(path), path)
 
 /**
  * PCR0s no registry outside the local chain may pin: `@pp/tee-signer`'s `LOCAL_PCR0`, which names no image; the

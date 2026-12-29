@@ -46,12 +46,13 @@ export type Cosigning = {
 export async function cosigning(
 	g: Checked,
 	mode: Mode,
+	measured: Hex | undefined,
 	port: number,
 	r: CanaryReport,
 	log: (l: string) => void,
 	until?: number,
 ): Promise<Cosigning> {
-	const manifest = await pinnedManifest(mode, g.l1, g.d, toStackManifest(g.d))
+	const manifest = await pinnedManifest(mode, g.l1, g.d, toStackManifest(g.d), measured)
 	const transport = framedSigner(port)
 	const live = mode.kind !== "rehearse"
 	const budgetMs = capped(until, REGISTRATION_BUDGET_MS)

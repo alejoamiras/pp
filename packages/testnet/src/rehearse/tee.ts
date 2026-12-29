@@ -64,7 +64,7 @@ import { SEPOLIA } from "../network"
 import { generationName, parseDeployment } from "../schema"
 import { initLedger, openLedger } from "../sepolia-spend"
 import { attestedEnclave } from "../tee-attestation"
-import { measuredPcr0, pcr0Hash } from "../tee-pins"
+import { committedPcr0, fixturePcr0, pcr0Hash } from "../tee-pins"
 import { checkedTeePin, type Full } from "../tee-targets"
 import { anvilKey, type LocalChain, startLocalAnvil, startMiner } from "./local-chain"
 import { type RpcProxy, startRpcProxy } from "./rpc-proxy"
@@ -74,7 +74,7 @@ const OWN = fileURLToPath(new URL("../../deployments/testnet-own.json", import.m
 const RUN3_REPLY = JSON.parse(readFileSync(join(FIXTURES, "nitro-run3.rpc-result.json"), "utf8")) as { attestation: string }
 const RUN3 = attestedEnclave(RUN3_REPLY, new Uint8Array(Buffer.from(RUN3_REPLY.attestation, "base64")))
 const RUN3_T = BigInt(Math.floor(RUN3.attestation.timestampMs / 1000))
-const RUN3_PCR0 = measuredPcr0(join(FIXTURES, "nitro-run3.measurements.json"))
+const RUN3_PCR0 = fixturePcr0(join(FIXTURES, "nitro-run3.measurements.json"))
 const HUB = pad("0x0b1d", { size: 32 })
 const STANDALONE_RECIPIENT = pad("0x0c1d", { size: 32 })
 const BOUND_HUB = pad("0x0b2d", { size: 32 })
@@ -316,7 +316,7 @@ async function registerCases(c: Ctx, file: string, s: Stack): Promise<string[]> 
 	const argv = (fixture: string) => [file, "--attestation", attestationDir(c, fixture), "--ledger", c.ledger, ...fork(c)]
 	const out: string[] = []
 	out.push(`run 2: ${await refused("attestation", () => teeRegister(argv("nitro-run2.TEST-ONLY-PCR0"), RUN3_PCR0, c.env))}`)
-	out.push(`run 3, committed image: ${await refused("enclave", () => teeRegister(argv("nitro-run3"), measuredPcr0(), c.env))}`)
+	out.push(`run 3, committed image: ${await refused("enclave", () => teeRegister(argv("nitro-run3"), committedPcr0(), c.env))}`)
 	if (ledgerRows(c).length) throw new Error("a refused run wrote to the ledger")
 	const t0 = (await c.l1.getBlock()).timestamp
 	if ((await teeRegister(argv("nitro-run3"), RUN3_PCR0, c.env)) !== 0) throw new Error("tee-register did not finish")
@@ -403,7 +403,7 @@ async function settleCase(c: Ctx, file: string, s: Stack): Promise<string[]> {
 	const g = { registry: s.registry, portal: s.portal, hub: HUB }
 	const exitId = keccak256("0x7265686561727361")
 	const { argv } = await settleArgv(c, file, s, g, 6, exitId)
-	const out = [`settle, committed image: ${await refused("pins", () => cosignSettle(argv, measuredPcr0(), c.env))}`]
+	const out = [`settle, committed image: ${await refused("pins", () => cosignSettle(argv, committedPcr0(), c.env))}`]
 	out.push(`settle, its image: ${await settled(c, file, s, g, 6, exitId)}`)
 	return out
 }
@@ -497,7 +497,7 @@ async function bindingRefusals(c: Ctx, promoted: string): Promise<string[]> {
 	const otherRecipient = { ...standalone, expected: { ...standalone.expected, teeL2Recipient: HUB } } as typeof standalone
 	const { tee: _tee, ...untied } = standalone
 	return [
-		await refusalOf("bind, committed image", /^pins: .*PCR0_HASH/, bind(standalone, measuredPcr0())),
+		await refusalOf("bind, committed image", /^pins: .*PCR0_HASH/, bind(standalone, committedPcr0())),
 		await refusalOf("bind, another recipient", /^pins: .*L2_RECIPIENT/, bind(otherRecipient, RUN3_PCR0)),
 		await refusalOf("bind, no tee section", /^enclave: .*binds the standalone registry/, bind(untied as typeof standalone, RUN3_PCR0)),
 	]
@@ -536,7 +536,7 @@ async function fileRefusals(c: Ctx, s: Stack, b: BoundParts): Promise<string[]> 
 			register(variant("recipient", { bridge: { teeL2Recipient: HUB }, expected: { teeL2Recipient: HUB } })),
 		),
 	]
-	const otherImage = variant("image", { bridge: { pcr0Hash: pcr0Hash(measuredPcr0()) } })
+	const otherImage = variant("image", { bridge: { pcr0Hash: pcr0Hash(committedPcr0()) } })
 	out.push(
 		await refusalOf("verify-deployment, another image pinned", /^pins: .*PCR0_HASH/, () => checkedTeePin(c.l1, fullOf(otherImage))),
 		...(await settleRefusals(c, s, b, variant("crossed", { bridge: crossed }), otherImage)),

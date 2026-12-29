@@ -30,6 +30,7 @@ import { liveSpendIo } from "../checked-transfer"
 import { errorName, firstLine, refusalLine } from "../errors"
 import { GuardError, type Mode, readKeys } from "../guards"
 import { RUN_KEYS } from "../keys"
+import { committedPcr0 } from "../tee-pins"
 import { checkOperator } from "../operator"
 import { loopback } from "../network"
 import { CanaryError, CanaryReport, outcomeOf } from "../report"
@@ -74,7 +75,7 @@ function exitContext(
  * differ, the operator's pool and the bridge amount first, before it asks the enclave anything; once each key is held to
  * its file address, distinct file addresses keep the two keys apart.
  */
-async function checkedFile(file: string, mode: Mode, a: CanaryArgs, r: CanaryReport) {
+async function checkedFile(file: string, mode: Mode, measured: Hex | undefined, a: CanaryArgs, r: CanaryReport) {
 	const g = await guarded(file, mode, SECTIONS, true)
 	if (!g.node) throw new GuardError("node", "the canary needs the Aztec node")
 	const checked = { ...g, node: g.node }
@@ -84,12 +85,19 @@ async function checkedFile(file: string, mode: Mode, a: CanaryArgs, r: CanaryRep
 		await checkOperator(g.l1, g.d)
 		assertBridgeAmount(g.d.expected.amounts)
 	}
-	const co = await r.step("preflight", () => cosigning(checked, mode, a.signerPort, r, logLine, a.untilMs))
+	const co = await r.step("preflight", () => cosigning(checked, mode, measured, a.signerPort, r, logLine, a.untilMs))
 	return { g: checked, co }
 }
 
-async function canary(file: string, mode: Mode, a: Extract<CanaryArgs, { kind: "run" }>, r: CanaryReport, s: State): Promise<void> {
-	const { g, co } = await checkedFile(file, mode, a, r)
+async function canary(
+	file: string,
+	mode: Mode,
+	measured: Hex | undefined,
+	a: Extract<CanaryArgs, { kind: "run" }>,
+	r: CanaryReport,
+	s: State,
+): Promise<void> {
+	const { g, co } = await checkedFile(file, mode, measured, a, r)
 	const { d } = g
 	const botUrl = loopback(d.network.botPort)
 	const { link, aspTrust } = await r.step("botRecord", () => screenable(g, co, botUrl, logLine, a.untilMs))
@@ -123,9 +131,16 @@ async function canary(file: string, mode: Mode, a: Extract<CanaryArgs, { kind: "
 	await runCanary(c)
 }
 
-async function settle(file: string, mode: Mode, a: Extract<CanaryArgs, { kind: "settle" }>, r: CanaryReport, s: State): Promise<void> {
+async function settle(
+	file: string,
+	mode: Mode,
+	measured: Hex | undefined,
+	a: Extract<CanaryArgs, { kind: "settle" }>,
+	r: CanaryReport,
+	s: State,
+): Promise<void> {
 	// No operator re-read: a settle only finishes burns already sent, which a refusal would strand.
-	const { g, co } = await checkedFile(file, mode, a, r)
+	const { g, co } = await checkedFile(file, mode, measured, a, r)
 	const key = readKeys(RUN_KEYS["canary-settle"], mode, { env: process.env }, l1AddressOf).CANARY_SENDER_KEY as Hex
 	const sender = l1Wallet(g.d, key, "canary sender", g.d.expected.canarySender, journalTo(sendLogPath(g.d, "canary", mode)))
 	await settleListed(exitContext(g, mode, co, sender, r, s, a.untilMs))
@@ -155,12 +170,14 @@ await main(async () => {
 	const { file, mode, values, rest } = cliArgs(process.argv.slice(2), CANARY_OPTIONS)
 	const a = canaryArgs(mode, values, rest)
 	const command = a.kind === "run" ? "canary" : "canary-settle"
-	const r = (() => {
+	const { r, measured } = (() => {
 		try {
+			// The measured image is HEAD's, read before the run dir and any chain read.
+			const measured = mode.kind === "rehearse" ? undefined : committedPcr0()
 			refuseShortStart(a.untilMs, a.kind)
 			const d = loadDeployment(file)
 			const dir = runDir(d, `${command}-${new Date().toISOString().replace(/[:.]/g, "-")}`, mode)
-			return new CanaryReport(dir, { command, target: d.target, l1ChainId: d.network.l1ChainId })
+			return { r: new CanaryReport(dir, { command, target: d.target, l1ChainId: d.network.l1ChainId }), measured }
 		} catch (e) {
 			// No report can hold them yet: name the burns still to settle before failing.
 			if (a.kind === "settle") emit("unsettled", { burns: a.burns.join(" ") })
@@ -171,7 +188,7 @@ await main(async () => {
 	for (const signal of ["SIGINT", "SIGTERM"] as const)
 		process.once(signal, () => process.exit(finish(r, s, new CanaryError("FAILED", "INTERRUPTED", `stopped by ${signal}`))))
 	try {
-		await (a.kind === "run" ? canary(file, mode, a, r, s) : settle(file, mode, a, r, s))
+		await (a.kind === "run" ? canary(file, mode, measured, a, r, s) : settle(file, mode, measured, a, r, s))
 	} catch (e) {
 		return finish(r, s, e)
 	}

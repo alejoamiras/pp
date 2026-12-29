@@ -7,14 +7,17 @@
 import { existsSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import type { Abi } from "viem"
+import type { Abi, Hex } from "viem"
 
 const OUT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "contracts", "bridge", "evm", "out")
 
-export function evmArtifact(name: string): { abi: Abi; bytecode: `0x${string}` } {
+export function evmArtifact(name: string): { abi: Abi; bytecode: Hex } {
 	const j = JSON.parse(readFileSync(join(OUT, `${name}.sol`, `${name}.json`), "utf8"))
-	return { abi: j.abi as Abi, bytecode: j.bytecode.object as `0x${string}` }
+	return { abi: j.abi as Abi, bytecode: j.bytecode.object as Hex }
 }
+
+/** PortalFactory's creation code as `forge build` left it, for a deploy that checks no pin of its own. */
+export const builtFactoryBytecode = (): Hex => evmArtifact("PortalFactory").bytecode
 
 export function evmAbi(name: string): Abi {
 	return JSON.parse(readFileSync(join(OUT, `${name}.sol`, `${name}.json`), "utf8")).abi as Abi

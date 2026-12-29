@@ -22,7 +22,7 @@ it("refuses on a live run a signer whose key only the local stack's allowances p
 	m.readTeePin.mockResolvedValue({ ok: true, encKey: { x: "0x01", y: "0x02" }, at: { number: 9n, hash: "0x03" }, local: true })
 	const g = { d: {} as never, l1: {} as never, node: { getNodeInfo: async () => nodeInfo } as never }
 	const r = { set: vi.fn() } as never
-	await expect(cosigning(g, { kind: "live" }, 7001, r, () => {})).rejects.toMatchObject({
+	await expect(cosigning(g, { kind: "live" }, `0x${"ab".repeat(48)}`, 7001, r, () => {})).rejects.toMatchObject({
 		guard: "enclave",
 		message: expect.stringMatching(/passes only the local stack's allowances$/),
 	})

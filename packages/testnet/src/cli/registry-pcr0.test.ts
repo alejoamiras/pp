@@ -12,7 +12,7 @@ import { GuardError } from "../errors"
 import { configuredTarget } from "../schema"
 import { initLedger } from "../sepolia-spend"
 import { attestedEnclave } from "../tee-attestation"
-import { measuredPcr0, TEST_ONLY_PCR0S } from "../tee-pins"
+import { committedPcr0, TEST_ONLY_PCR0S } from "../tee-pins"
 import { scratchHome } from "../test-support"
 import { cosignSettle } from "./cosign-settle-run"
 import { deployTeeRegistry } from "./deploy-tee-registry-run"
@@ -99,7 +99,7 @@ describe("the TEE commands' registry PCR0 check", () => {
 		writeFileSync(join(dir, "rpc_result.json"), JSON.stringify(RUN3))
 		const cose = Buffer.from(RUN3.attestation, "base64")
 		writeFileSync(join(dir, "attestation.cose"), cose)
-		const measured = measuredPcr0()
+		const measured = committedPcr0()
 		expect(attestedEnclave(RUN3, new Uint8Array(cose)).attestation.pcrs.PCR0.toLowerCase()).not.toBe(measured)
 		const run = teeRegister([s.file, "--attestation", dir, "--ledger", s.ledger, ...s.fork], measured, s.env)
 		await refusedFirst(run, /not the measured image's/, s.keyRead)

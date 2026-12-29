@@ -22,12 +22,12 @@ import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
 import { fromWord, hubInstance, hubSalt } from "@pp/bridge-spec/aztec"
-import { type Address, getContractAddress, type Hex } from "viem"
+import { type Abi, type Address, getContractAddress, type Hex } from "viem"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../src/artifacts"
 import { aspRootRegistryArtifact } from "../src/asp-registry-artifact"
 import { assertClassLocked } from "../src/class-lock"
 import { committedClassIds } from "../src/committed-classes"
-import { PORTAL_FACTORY_ABI } from "../src/factory-abi"
+import { PORTAL_FACTORY_ABI, PORTAL_FACTORY_CONSTRUCTOR } from "../src/factory-abi"
 import { type Registration, readRegistration } from "../src/factory-registry"
 import type { L1Ctx } from "./l1-ctx"
 import { assertGenerationBindings, type ExpectedBindings, rollupEndpointsOf } from "../src/generation-bindings"
@@ -39,7 +39,6 @@ import { registeredTee } from "../src/tee-registry"
 import type { SendOpts } from "../src/hub-l2"
 import type { ManifestToken } from "../src/manifest-v2"
 import type { DeployJournal, DeployStep, DeployStepKind } from "./deploy-manifest"
-import { evmArtifact } from "./script-artifacts"
 import { registerHub, registerHubToken } from "./script-l2"
 
 export type AztecNode = ReturnType<typeof createAztecNodeClient>
@@ -74,6 +73,9 @@ export interface GenerationInputs {
 	/** `"optional"` binds a registry that may hold no key yet, whose caller checked it otherwise; the default
 	 *  requires a registered key. */
 	teeKey?: "required" | "optional"
+	/** PortalFactory's creation code, read and checked by the caller: the factory step sends it as given, its arguments
+	 *  encoded from {@link PORTAL_FACTORY_CONSTRUCTOR}, and reads no artifact. */
+	factoryBytecode: Hex
 }
 
 export interface GenerationRecord {
@@ -207,8 +209,13 @@ async function predictFactory(l1: L1Ctx, journal: DeployJournal, teeRegistry: Ad
 
 /** A pinned `nonce` makes the address the deploy commits to unforgeable: a nonce something else took
  *  in the meantime fails to send instead of landing the contract at an address nothing is bound to. */
-async function deployEvm(l1: L1Ctx, name: string, args: unknown[], nonce?: bigint): Promise<{ address: Address; txHash: Hex }> {
-	const { abi, bytecode } = evmArtifact(name)
+async function deployEvm(
+	l1: L1Ctx,
+	name: string,
+	{ abi, bytecode }: { abi: Abi; bytecode: Hex },
+	args: unknown[],
+	nonce?: bigint,
+): Promise<{ address: Address; txHash: Hex }> {
 	const txHash = await l1.wallet.deployContract({
 		abi,
 		bytecode,
@@ -291,7 +298,8 @@ async function deployFactory(
 		)
 	}
 	const args = [inputs.registry, hubAddress, inputs.pool, inputs.teeRegistry, inputs.guardianL1]
-	const { address, txHash } = await deployEvm(l1, "PortalFactory", args, nonce)
+	const factory = { abi: [PORTAL_FACTORY_CONSTRUCTOR], bytecode: inputs.factoryBytecode }
+	const { address, txHash } = await deployEvm(l1, "PortalFactory", factory, args, nonce)
 	assertSame(address, predicted.factory, "PortalFactory address")
 	await assertGenerationBindings(l1.pub, expected, "deployed factory")
 	// Entries stay paused: the factory starts them so, and opening them is the guardian's later call.
