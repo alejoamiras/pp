@@ -15,7 +15,7 @@ import { withOneOutputSeed } from "@pp/bridge-core"
 import { type AspRecordTrust, aspTrustOf } from "@pp/bridge-core/asp-record"
 import { PolicySignerRefused } from "@pp/bridge-core/policy-signer"
 import { screenedTransferCalls } from "@pp/bridge-core/transfer-payload"
-import { type SpendS1Expectation, type ValidityLink, withS1 } from "@pp/bridge-core/validity-request"
+import type { SpendS1Expectation, ValidityLink } from "@pp/bridge-core/validity-request"
 import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
 import { type LabelPath, provesAgainst } from "@pp/label-paths"
 import type { Address, Hex, PublicClient } from "viem"
@@ -27,19 +27,19 @@ import { isAztecPoint } from "../parse"
 import type { AllowListPort, AllowListView, AztecPort, CheckedRecord, IntentHooks, Sent } from "../ports"
 import type { AztecAddress } from "../stack-types"
 import { labelHex, shortHex } from "../../ui/format"
-import { type AztecDeps, boundTo, feePayerEmpty, registerScoped, sendThroughWallet } from "./aztec"
+import { type AztecDeps, boundTo, feePayerEmpty, registerScoped } from "./aztec"
 import { asSealFailure, type EnclaveSealer, type SealerEnclave } from "./claim-s1"
 import { AspRecordRefused, aged, checkRefusal, oldestRecordAgeSec, recordOutcome, unlistedBy } from "./screened-record"
 import {
 	AnchorStale,
 	anchorHeader,
+	type SealedReady,
 	type SealedSpend,
+	type SendSeams,
 	type SpendAttempt,
-	type SpendSeams,
 	sealedSpend,
 	seedKeeper,
-	signedS1,
-	spendUnsent,
+	sendSealed,
 	wireOf,
 	word,
 } from "./spend-s1"
@@ -78,10 +78,7 @@ export interface SealedSend {
 }
 
 /** Tests replace the signing request, the S1's check, its publication and the send. */
-export type ScreenedSeams = SpendSeams & {
-	withS1?: typeof withS1
-	send?: typeof sendThroughWallet
-}
+export type ScreenedSeams = SendSeams
 
 /** The intent `SpendIntentV1Schema` reads: the transfer, the seed the page keeps for it, and the record as served. */
 const intentOf = (from: AztecAddress, a: Transfer, seed: Fr, record: string): string =>
@@ -224,7 +221,7 @@ export function screenedS1(d: ScreenedDeps & { sealer: Pick<EnclaveSealer, "encl
 	const seeds = seedKeeper()
 	const token = SdkAddress.fromStringUnsafe(d.targets.token)
 
-	async function prepared(from: AztecAddress, a: Transfer, epoch: number, attempt: SpendAttempt): Promise<ExecutionPayload> {
+	async function prepared(from: AztecAddress, a: Transfer, epoch: number, attempt: SpendAttempt) {
 		const { tee, link, trust } = await admitted(d, enclave, from, a, epoch)
 		// A drop while the record was read outranks the record's refusal, which would explain a send already dropped.
 		const { text, checked } = await recordFor(d, trust, a.label, attempt).catch((err: unknown) => {
@@ -249,30 +246,21 @@ export function screenedS1(d: ScreenedDeps & { sealer: Pick<EnclaveSealer, "encl
 			throw err
 		})
 		const anchorSec = header.globalVariables.timestamp
-		const s1 = await signedS1(enclave, sealed, link, expectation(link, tee, sealed.anchor.hash), d.reads, attempt, o).catch(
-			(err: unknown) => Promise.reject(enclaveRefusal(err, checked, trust, anchorSec)),
-		)
-		boundTo(d.aztec, epoch)
-		return (o.withS1 ?? withS1)(built, token, s1, header)
+		const ready: SealedReady = { sealed, built, header, link, expect: expectation(link, tee, sealed.anchor.hash) }
+		return { ready, refused: (err: unknown) => asSealFailure(enclaveRefusal(err, checked, trust, anchorSec)) }
 	}
 
 	const transferPrivate: Send = async (from, a, on) => {
 		const attempt = seeds.attempt([on.epoch, from, a.to, a.label, a.amount].join(":"), on.live)
-		const payload = await prepared(from, a, on.epoch, attempt).catch((err: unknown) => Promise.reject(asSealFailure(err)))
-		return (o.send ?? sendThroughWallet)(d.aztec, {
-			epoch: on.epoch,
-			from,
-			payload,
-			contracts: registeredBy("transferPrivate"),
-			handoff() {
-				// Before the page's own hook, so an attempt dropped after its signing request reads as nothing sent.
-				attempt.check()
-				on.handoff()
-				attempt.drop()
-			},
-			sent: () => on.sent?.(),
-			unsent: spendUnsent,
-		})
+		const { ready, refused } = await prepared(from, a, on.epoch, attempt).catch((err: unknown) => Promise.reject(asSealFailure(err)))
+		return sendSealed(
+			d,
+			enclave,
+			ready,
+			{ epoch: on.epoch, from, contracts: registeredBy("transferPrivate"), token, on, refused },
+			attempt,
+			o,
+		)
 	}
 	return { transferPrivate, forget: () => seeds.clear() }
 }

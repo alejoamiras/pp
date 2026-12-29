@@ -11,7 +11,7 @@ import { screenedTransferCalls } from "@pp/bridge-core/transfer-payload"
 import type { ValidityLink } from "@pp/bridge-core/validity-request"
 import { SealSpendResultSchema, SpendIntentV1Schema } from "@pp/bridge-core/wallet-schema"
 import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
-import { type LabelState, pathFor } from "@pp/label-paths"
+import { type LabelState, pathFor, SPEND_WINDOW } from "@pp/label-paths"
 import type { Hex } from "viem"
 import { describe, expect, test, vi } from "vitest"
 import { A20, A32, MANIFEST } from "../../build/fixtures/stack-manifest"
@@ -610,6 +610,17 @@ describe("the page's private send through the wallet's seal", () => {
 	test("hands the send's own deadline to the caller", async () => {
 		const unconfirmed = { status: "unconfirmed" as const, txHash: A32("dd") as Hex, expiresAt: 1_700_000_600n }
 		await expect(rig({ send: async () => unconfirmed }).run()).resolves.toEqual(unconfirmed)
+	})
+
+	// Fails if a send whose deadline the pool never listed holds its account until a reload: the token makes a screened
+	// S1's transaction expire the window after its anchor, so no block past that carries it.
+	test("gives a send the pool listed no deadline for its S1 anchor's time plus the window", async () => {
+		const unconfirmed = { status: "unconfirmed" as const, txHash: A32("dd") as Hex }
+		const anchorSec = TIP - 30n
+		await expect(rig({ anchorSec, send: async () => unconfirmed }).run()).resolves.toEqual({
+			...unconfirmed,
+			expiresAt: anchorSec + SPEND_WINDOW,
+		})
 	})
 
 	// Fails if a send handed to the wallet keeps its seed: the next one of the same transfer would reuse it.
