@@ -74,7 +74,7 @@ describe("an enclave whose key may sign once", () => {
 		// `close` follows the last of its output, so the log line below is in by then.
 		const closed = new Promise<number | null>((resolve) => child.once("close", resolve))
 		const w = await settleWorld(CORE)
-		// In flight together, the two go to the two idle workers; a second signature would end the process.
+		// Sent together, so the two may reach two workers; a second signature would end the process.
 		const repeats = [w.request, { ...w.request, checkpointNumber: 9n }]
 		const answers = await Promise.all(repeats.map((r) => call(enclave.port, "cosignSettle", r)))
 		const settles = answers.map((a) => SettleV2Schema.parse(JSON.parse(a).result))
