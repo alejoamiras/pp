@@ -7,6 +7,9 @@ export type BirthPin = { number: number; hash: string }
 /** `at` is the block the intake's PXE found the event in. */
 export type FoundBirth = { event: BirthAnnouncement; txHash: string; at: Required<Inclusion> }
 
+/** `through` is the last block whose payments `payments` holds whole. */
+export type PaymentWindow = { payments: RequestPaid[]; through: number }
+
 /** The intake's view of births, through its PXE and the node. */
 export interface BirthSource {
 	/** Syncs the intake's PXE and returns the block it now reads at; its anchor never moves back short of a reorg. */
@@ -19,10 +22,11 @@ export interface BirthSource {
 	 */
 	requestLabel(token: AztecAddress, ephX: bigint): Promise<bigint>
 	/**
-	 * The `RequestPaid` events of `token` in blocks `[fromBlock, pin.number]`, as the node answers as of `pin`.
-	 * Throws when the node no longer holds `pin`.
+	 * One window of `token`'s `RequestPaid` events from block `fromBlock`, at most `pin.number`, as the node answers
+	 * as of `pin`: every event of blocks `[fromBlock, through]`. A window that ends below the pin is not the end of the
+	 * scan. Throws when the node no longer holds `pin`.
 	 */
-	payments(token: AztecAddress, fromBlock: number, pin: BirthPin): Promise<RequestPaid[]>
+	payments(token: AztecAddress, fromBlock: number, pin: BirthPin): Promise<PaymentWindow>
 	/** Tx `txHash` as the node shows it now, anchored against `pin`, with `token`'s logs decoded from its verified effect. */
 	receipt(token: AztecAddress, txHash: string, pin: BirthPin): Promise<Receipt>
 	/**

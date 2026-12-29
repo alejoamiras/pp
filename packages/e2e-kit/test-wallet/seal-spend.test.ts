@@ -3,12 +3,14 @@ import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { TxHash } from "@aztec-labs/stdlib/tx"
 import { OUTPUT_SEED_SLOT, withOneOutputSeed } from "@pp/bridge-core/artifacts"
-import { screenedTransferCalls } from "@pp/bridge-core/transfer-payload"
+import { TEE_PIN_REFUSALS } from "@pp/bridge-core/tee-pin"
+import { screenedSpendCalls, screenedTransferCalls } from "@pp/bridge-core/transfer-payload"
 import {
 	MAX_ASP_RECORD_BYTES,
 	registerWalletSchema,
 	type SealSpendResult,
 	SPEND_SEAL_REQUEST,
+	SpendIntentV1Schema,
 	type SpendWalletRefusal,
 } from "@pp/bridge-core/wallet-schema"
 import { aspLeaf } from "@pp/bridge-spec"
@@ -17,6 +19,7 @@ import { LABEL, type RagequitWorld } from "@pp/tee-policy/fixtures/ragequit-worl
 import type { SpentNote } from "@pp/tee-policy/policy-signer"
 import { ValidityRequestV1Schema } from "@pp/tee-policy/requests"
 import { checkValidity } from "@pp/tee-policy/validity"
+import { VALIDITY_REQUEST_BUCKETS } from "@pp/tee-seal"
 import { getAddress, type Hex } from "viem"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import { KEPT_SPEND_MS, type KeptSpend, KeptSpends, MAX_INTENT_CHARS, type SealSpendDeps, sealSpend } from "./seal-spend"
@@ -28,6 +31,7 @@ import {
 	outputsUnder,
 	recordOf,
 	rootOf,
+	screenedIntent,
 	simulated,
 	spendWorld,
 	type TransferWorld,
@@ -67,6 +71,8 @@ describe("sealSpend", () => {
 		expect(h.consents).toEqual([{ accounts: [w.owner.address.toString()], tee: ENCLAVE, operation: "sealSpend", exit }])
 		const [{ x, plaintext }] = h.sealed as [(typeof h.sealed)[number]]
 		expect(x).toBe(word("11"))
+		// Padded with spaces to the smallest bucket, so the sealed length shows the host only the bucket.
+		expect(new TextEncoder().encode(plaintext).length).toBe(VALIDITY_REQUEST_BUCKETS[0])
 		const inner = JSON.parse(plaintext)
 		expect(inner.method).toBe("signValidity")
 		const request = await ValidityRequestV1Schema.parseAsync(inner.params)
@@ -101,7 +107,7 @@ describe("sealSpend", () => {
 		expect(notDedicated.count("simulate")).toBe(0)
 	})
 
-	it("refuses an intent the schema or the deployment refuses, or a malformed enclave, before any read", async () => {
+	it("refuses an intent the schema or the deployment refuses, or a malformed enclave, before any read, and each pin refusal as its own code before consent", async () => {
 		const portal = w.core.portal
 		const checksummed = getAddress(`0x${"ab".repeat(20)}`)
 		const exit = (e: Record<string, unknown>) => ({ exits: [{ ...intent().exits[0], ...e }] })
@@ -129,10 +135,12 @@ describe("sealSpend", () => {
 		expect(await unpinned.ask(intent("00"))).toEqual(refused("INVALID_REQUEST"))
 		expect(await unpinned.ask()).toEqual(refused("PIN_MISSING"))
 		expect(unpinned.calls).toEqual([])
-		const unregistered = await harness()
-		unregistered.pins.push({ ok: false, refusal: "TEE_NOT_REGISTERED" })
-		expect(await unregistered.ask()).toEqual(refused("TEE_NOT_REGISTERED"))
-		expect(unregistered.calls).toEqual(["endpoints", `readPin ${ENCLAVE}`])
+		for (const code of TEE_PIN_REFUSALS) {
+			const unpinnable = await harness()
+			unpinnable.pins.push({ ok: false, refusal: code })
+			expect(await unpinnable.ask(), code).toEqual(refused(code))
+			expect(unpinnable.calls).toEqual(["endpoints", `readPin ${ENCLAVE}`])
+		}
 	})
 
 	it("builds nothing when a nullifier the simulation made answers no held note", async () => {
@@ -495,6 +503,120 @@ describe("sealSpend, a screened transfer", () => {
 		const resigned = transferIntent(t, "05", { record: recordOf(t.w, { signedAt: t.w.request.asp!.liveness.signedAt - 1n }) })
 		expect((await h.ask(resigned)).ok).toBe(true)
 		expect(h.count("simulate")).toBe(2)
+	})
+})
+
+describe("sealSpend, a screened send from several labels and a screened exit", () => {
+	let worlds: Record<"labels" | "oneExit" | "pairExit", TransferWorld>
+	beforeAll(async () => {
+		const [labels, oneExit, pairExit] = await Promise.all(
+			(["labelsTransfer", "oneExit", "pairExit"] as const).map((shape) => transferWorld({ shape })),
+		)
+		worlds = { labels: labels!, oneExit: oneExit!, pairExit: pairExit! }
+	})
+	const shape = (p: { calls: { to: AztecAddress; name: string; args: Fr[] }[]; feePayer?: AztecAddress }) => [
+		p.feePayer?.toString(),
+		p.calls.map((c) => [c.to.toString(), c.name, c.args.map(String)]),
+	]
+	const partsIn = (world: TransferWorld) => (screenedIntent(world) as { parts: { label: string; amount: string }[] }).parts
+
+	it("builds each with the shared builder along the record's paths, asks for every part, and seals a request the policy signs", async () => {
+		const calls = { labels: "transfer_private_labels", oneExit: "exit_private", pairExit: "exit_private_pair" }
+		for (const [kind, world] of Object.entries(worlds) as [keyof typeof calls, TransferWorld][]) {
+			const h = await worldHarness(TEE, world)
+			const result = await h.ask()
+			if (!result.ok) throw new Error(`${kind} refused ${result.refusal}`)
+			expect(
+				result.tx.calls.map((c) => c.name),
+				kind,
+			).toContain(calls[kind])
+			const asked = SpendIntentV1Schema.parse(screenedIntent(world))
+			if (asked.kind === "ragequit" || asked.kind === "screened") throw new Error("not a screened spend of parts")
+			const paths = new Map(
+				world.w.request.asp!.members.map((m) => [
+					m.label.toBigInt(),
+					{ ...m.path, siblings: m.path.siblings.map((x) => x.toBigInt()) },
+				]),
+			)
+			const { hub, token, portal } = world.w.core
+			const expected = withOneOutputSeed(
+				await screenedSpendCalls({ hub, token, portal }, asked, paths),
+				AztecAddress.fromStringUnsafe(token),
+				Fr.fromHexString(word("05")),
+			)
+			expect(shape(result.tx), kind).toEqual(shape(expected))
+			const parts = asked.parts.map((p) => ({ label: p.label, amount: p.amount.toString() }))
+			const what =
+				asked.kind === "screened-labels"
+					? { transferLabels: { to: asked.to, token, parts } }
+					: { exitLabels: { payee: asked.payee, token, parts } }
+			const owner = world.w.owner.address.toString()
+			expect(h.consents, kind).toEqual([{ accounts: [owner], tee: ENCLAVE, operation: "sealSpend", ...what }])
+			const request = await ValidityRequestV1Schema.parseAsync(JSON.parse(h.sealed[0]!.plaintext).params)
+			const outputs = await outputsUnder(Fr.fromHexString(word("05")), world.w)
+			const siloedNoteHashes = outputs.map((o) => new Fr(o.siloed).toString())
+			expect(await checkValidity(request), kind).toEqual({ ...world.w.expected, siloedNoteHashes })
+			expect([request.spends.length, request.asp?.members.length, request.exits], kind).toEqual([
+				world.w.request.spends.length,
+				world.w.request.asp?.members.length,
+				world.w.request.exits,
+			])
+		}
+	})
+
+	it("refuses an exit to the portal or a send to an address off the curve before any read, and either with a label the record leaves out", async () => {
+		let offCurve = 1n
+		while (await AztecAddress.fromBigIntUnsafe(offCurve).isValid()) offCurve++
+		const early: [TransferWorld, unknown][] = [
+			[worlds.pairExit, screenedIntent(worlds.pairExit, "05", { payee: worlds.pairExit.w.core.portal })],
+			[worlds.labels, screenedIntent(worlds.labels, "05", { to: new Fr(offCurve).toString() })],
+		]
+		for (const [world, i] of early) {
+			const h = await worldHarness(TEE, world)
+			expect(await h.ask(i), JSON.stringify(i).slice(0, 200)).toEqual(refused("INVALID_REQUEST"))
+			expect(h.calls).toEqual([])
+		}
+		const unlisted = { label: new Fr(SECOND_LABEL + 0x1000n).toString(), amount: "10" }
+		for (const world of [worlds.labels, worlds.pairExit]) {
+			const [first] = partsIn(world)
+			const h = await worldHarness(TEE, world)
+			expect(await h.ask(screenedIntent(world, "05", { parts: [first, unlisted] }))).toEqual(refused("ASP_LABEL_UNLISTED"))
+			expect(h.calls).toEqual(["endpoints", `readPin ${ENCLAVE}`, "tip"])
+		}
+	})
+
+	it("keeps one entry per kind, payee or recipient, seed and ordered part list: the same intent is answered from it, any other builds afresh", async () => {
+		const world = worlds.pairExit
+		const h = await worldHarness(TEE, world)
+		/** The screened call of each payload the wallet built and simulated, in order. */
+		const built: (string | undefined)[] = []
+		const simulate = h.deps.simulate
+		h.deps.simulate = (tx, ...rest) => {
+			built.push(tx.calls.find((c) => /^(transfer|exit)_private/.test(c.name))?.name)
+			return simulate(tx, ...rest)
+		}
+		const first = await h.ask()
+		expect(first.ok).toBe(true)
+		expect(await h.ask(screenedIntent(world))).toEqual(first)
+		const [a, b] = partsIn(world)
+		const { payee: _, ...asExit } = screenedIntent(world) as Record<string, unknown>
+		const to = (screenedIntent(worlds.labels) as { to: string }).to
+		const others = [
+			screenedIntent(world, "05", { parts: [a, { ...b!, amount: "9" }] }),
+			screenedIntent(world, "05", { payee: `0x${"cc".repeat(20)}` }),
+			screenedIntent(world, "06"),
+			screenedIntent(world, "05", { parts: [a] }),
+			{ ...asExit, kind: "screened-labels", to },
+		]
+		for (const i of others) await h.ask(i)
+		expect(built).toEqual([
+			"exit_private_pair",
+			"exit_private_pair",
+			"exit_private_pair",
+			"exit_private_pair",
+			"exit_private",
+			"transfer_private_labels",
+		])
 	})
 })
 

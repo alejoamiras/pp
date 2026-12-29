@@ -1,6 +1,6 @@
 import type { Seed, TestWalletIdentity, TestWalletProfile } from "./profile"
-import type { SealSpendResult, SealValidityResult } from "@pp/bridge-core/wallet-schema"
-import type { ConsentRequest } from "./seal-validity"
+import type { SealSpendResult } from "@pp/bridge-core/wallet-schema"
+import type { ConsentRequest } from "./consent"
 
 /** The suite's control surface, reached through the wallet frame. */
 export interface TestWalletControl {
@@ -34,9 +34,7 @@ export interface TestWalletControl {
 	consents: () => Promise<ConsentRequest[]>
 	/** The complete address (`CompleteAddress.toString()`) of an account the wallet holds. */
 	completeAddress: (address: string) => Promise<string>
-	/** The wallet method an app's `sealValidityRequest` reaches, through the getWallet the SDK's handler holds. */
-	sealValidityRequest: (draft: string, tee: string) => Promise<SealValidityResult>
-	/** The wallet method an app's `sealSpendRequest` reaches, the same way. */
+	/** The wallet method an app's `sealSpendRequest` reaches, through the getWallet the SDK's handler holds. */
 	sealSpendRequest: (intent: string, tee: string) => Promise<SealSpendResult>
 	/**
 	 * Runs the last `sendTx` the app asked for again, with the same arguments, through the same traced wallet: `null` once
@@ -49,8 +47,6 @@ export interface TestWalletControl {
 	 * method count; its result fields as hex.
 	 */
 	utility: (call: string) => Promise<string[]>
-	/** Opens, in this browser, a response sealed under a request's response key; both and the result are hex. */
-	openResponse: (responseKey: string, response: string) => Promise<string>
 }
 
 declare global {

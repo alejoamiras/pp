@@ -8,6 +8,7 @@ import type { CollectFailure } from "../../app/context"
 import type { LiveStore } from "../../app/live"
 import { exitKey } from "../../app/queries"
 import type { InFlight } from "../../app/useInFlight"
+import type { LeftOut } from "../../app/useLeftOut"
 import type { ExitView } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import type { SettleOutcome, SettlePlan } from "../../data/stack-types"
@@ -15,9 +16,10 @@ import { collectHandoff, failureOf, pendingOf, unconfirmed, unread } from "./col
 import type { CollectFrom } from "./CollectReview"
 
 /**
- * What the batch did for one ticket. `already`: another payer's transaction paid it; `refused`: the
- * batch's simulation said its collect would fail, so it was left out; `busy`: a collect of it was
- * already going out, so nothing was sent.
+ * What the batch did for one ticket. `already`: another payer's transaction paid it; `refused`: it was
+ * left out, since it is still proving, the policy refused it, its own settle request cannot be built
+ * yet, or the batch's simulation said its collect would fail; `busy`: a collect of it was already going
+ * out, so nothing was sent.
  */
 export type TicketResult =
 	| { kind: "collected"; txHash: Hash }
@@ -32,6 +34,7 @@ export interface BatchDeps {
 	source: Pick<DataSource, "exits">
 	live: LiveStore
 	collecting: InFlight<CollectFailure>
+	leftOut: LeftOut
 	refresh(): void
 }
 
@@ -48,14 +51,33 @@ export function collectable(collecting: InFlight<CollectFailure>, v: ExitView): 
 	)
 }
 
-/** The collectable tickets by payee, lower-cased, each list in the order given. */
-export function collectableByPayee(collecting: InFlight<CollectFailure>, views: readonly ExitView[]): Map<Address, ExitView[]> {
+/**
+ * `views` in the order a Collect all takes them, since a batch carries only the first `settleLimit`: the
+ * largest amount first, then those left out earlier in this page load, the longest left out first.
+ * Ties keep the order given.
+ */
+export function batchOrder(leftOut: LeftOut, views: readonly ExitView[]): ExitView[] {
+	const turn = (v: ExitView) => leftOut.turn(exitKey(v)) ?? -1
+	return [...views].sort((a, b) => {
+		const by = turn(a) - turn(b)
+		if (by !== 0) return by
+		return a.ticket.amount === b.ticket.amount ? 0 : a.ticket.amount > b.ticket.amount ? -1 : 1
+	})
+}
+
+/** The collectable tickets by payee, lower-cased, each list in `batchOrder`. */
+export function collectableByPayee(
+	collecting: InFlight<CollectFailure>,
+	leftOut: LeftOut,
+	views: readonly ExitView[],
+): Map<Address, ExitView[]> {
 	const by = new Map<Address, ExitView[]>()
 	for (const v of views) {
 		if (!collectable(collecting, v)) continue
 		const payee = v.ticket.payee.toLowerCase() as Address
 		by.set(payee, [...(by.get(payee) ?? []), v])
 	}
+	for (const [payee, vs] of by) by.set(payee, batchOrder(leftOut, vs))
 	return by
 }
 
@@ -101,7 +123,8 @@ const failedAll = (views: readonly ExitView[], plan: readonly SettlePlan[] | und
 /**
  * Collects `views` in one batch, every ticket held in flight until it ends; `onPlan` hears which of them
  * the transaction carries before the wallet asks. The wallet's handoff refuses the send unless its
- * account, chain and demo choice are still the reviewed ones.
+ * account, chain and demo choice are still the reviewed ones. Each ticket the batch left out is marked
+ * so, and each it paid is no longer.
  */
 export async function runCollectAll(
 	d: BatchDeps,
@@ -122,6 +145,10 @@ export async function runCollectAll(
 	)
 	// Every key is held before the batch can answer, since each run starts its send in this same turn.
 	await Promise.all(views.map((v, i) => d.collecting.run(exitKey(v), async () => kept((await batch).results[i] as TicketResult))))
+	const { results } = await batch
+	const keysOf = (want: (r: TicketResult) => boolean) => views.filter((_, i) => want(results[i] as TicketResult)).map(exitKey)
+	d.leftOut.clear(keysOf(paidOut))
+	d.leftOut.mark(keysOf((r) => r.kind === "refused"))
 	d.refresh()
 	return batch
 }

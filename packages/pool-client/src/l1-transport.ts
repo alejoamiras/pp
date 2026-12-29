@@ -1,6 +1,7 @@
 import { boundedHttp } from "@pp/l1-http"
 import type { Transport } from "viem"
 import { recordingHeads, type ServedHeads } from "./discovery.ts"
+import { KeptLogs, keepingFinalLogs } from "./kept-logs.ts"
 
 /**
  * How long one attempt at an Ethereum read may run, its body included. The largest answers on the discovery path are
@@ -11,13 +12,15 @@ import { recordingHeads, type ServedHeads } from "./discovery.ts"
  */
 export const L1_REQUEST_TIMEOUT_MS = 30_000
 
-export type L1Timing = { timeout?: number; retryCount?: number; maxRetryAfterS?: number }
+export type L1Timing = { timeout?: number; retryCount?: number; maxRetryAfterS?: number; rateLimitBudgetMs?: number }
 
 /**
- * The pool's Ethereum reads: `boundedHttp` at `url` within {@link L1_REQUEST_TIMEOUT_MS} per attempt, recording every
- * head served into `heads`. `timing` overrides the timeout, viem's retry count and the Retry-After bound, for tests.
+ * The pool's Ethereum reads: `boundedHttp` at `url` within {@link L1_REQUEST_TIMEOUT_MS} per attempt, with every log
+ * range L1 has finalized answered once and then from `kept` ({@link keepingFinalLogs}), recording every head served
+ * into `heads`. `timing` overrides the timeout, viem's retry count, the Retry-After bound and the rate-limit budget,
+ * for tests.
  */
-export function l1Transport(url: string, heads: ServedHeads, timing: L1Timing = {}): Transport {
-	const { timeout = L1_REQUEST_TIMEOUT_MS, retryCount, maxRetryAfterS } = timing
-	return recordingHeads(boundedHttp(url, { timeout, retryCount, maxRetryAfterS }), heads)
+export function l1Transport(url: string, heads: ServedHeads, timing: L1Timing = {}, kept = new KeptLogs()): Transport {
+	const { timeout = L1_REQUEST_TIMEOUT_MS, retryCount, maxRetryAfterS, rateLimitBudgetMs } = timing
+	return recordingHeads(keepingFinalLogs(boundedHttp(url, { timeout, retryCount, maxRetryAfterS, rateLimitBudgetMs }), kept), heads)
 }

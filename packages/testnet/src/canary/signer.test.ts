@@ -101,7 +101,7 @@ describe("the pinned manifest", () => {
 	const manifest = { bridge: { portal: a(0x99) } } as never
 
 	it("refuses a live generation that binds no enclave registry", async () => {
-		await expect(pinnedManifest({ kind: "live" }, {} as never, d, manifest)).rejects.toMatchObject({
+		await expect(pinnedManifest({ kind: "live" }, {} as never, d, manifest, `0x${"ab".repeat(48)}`)).rejects.toMatchObject({
 			guard: "enclave",
 			message: expect.stringMatching(/the generation binds no enclave registry/),
 		})
@@ -121,8 +121,8 @@ describe("the pinned manifest", () => {
 	it("on a rehearsal, carries the stack manifest's pin once the portal takes its registry, and refuses a manifest with none", async () => {
 		m.teeRegistryFor.mockResolvedValue({ registry: a(0x40), keyRequired: true })
 		const l1 = { readContract: async () => a(0x40) } as never
-		expect((await pinnedManifest(stack(PIN), l1, d, manifest)).bridge).toEqual({ portal: a(0x99), ...PIN })
-		await expect(pinnedManifest(stack(), l1, d, manifest)).rejects.toMatchObject({
+		expect((await pinnedManifest(stack(PIN), l1, d, manifest, undefined)).bridge).toEqual({ portal: a(0x99), ...PIN })
+		await expect(pinnedManifest(stack(), l1, d, manifest, undefined)).rejects.toMatchObject({
 			guard: "enclave",
 			message: expect.stringMatching(/records no enclave pin$/),
 		})
@@ -131,7 +131,7 @@ describe("the pinned manifest", () => {
 	it("refuses a portal that takes co-signatures from another registry than the pin's", async () => {
 		m.teeRegistryFor.mockResolvedValue({ registry: a(0x40), keyRequired: true })
 		const l1 = { readContract: async () => a(0x41) } as never
-		await expect(pinnedManifest(stack(PIN), l1, d, manifest)).rejects.toMatchObject({
+		await expect(pinnedManifest(stack(PIN), l1, d, manifest, undefined)).rejects.toMatchObject({
 			guard: "enclave",
 			message: expect.stringMatching(new RegExp(`the portal takes co-signatures from ${a(0x41)}, the file's pin names ${a(0x40)}`)),
 		})

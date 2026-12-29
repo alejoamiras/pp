@@ -3,9 +3,9 @@
  * what they read and for whom, so a sign-out can drop the pool side alone.
  */
 import { type QueryClient, queryOptions, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useCallback, useRef, useState, useSyncExternalStore } from "react"
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react"
 import type { Address, Hash } from "viem"
-import { codeOf, isPinFailure, StatusLimitReached } from "../data/errors"
+import { codeOf, isPinFailure } from "../data/errors"
 import type { AztecAddress, ExitTicket } from "../data/stack-types"
 import { listPost } from "../data/list-post"
 import type { AllowListProgress, AllowListView, AztecPort, ExitRow, ExitView, Session } from "../data/ports"
@@ -128,25 +128,16 @@ export function useRequestCodes(aztec: AztecPort, account: AztecAddress | null, 
 	})
 }
 
-const limited = (q: { state: { error: unknown } }) => q.state.error instanceof StatusLimitReached
-
 /**
  * Polls while on screen, a paid request too, so a payment the chain drops reads "waiting" again. A
  * failed poll is not retried. Once the query has answered, a failure stays its error through any
  * refetch until a poll succeeds; one that never answered is pending ("Checking") while it refetches.
- * Once a poll in this mount stops at its page limit the query reads nothing more (poll, focus,
- * reconnect, a refresh after another send); mounting the list reads again.
  */
 export function useRequestStatus(source: DataSource, commitment: bigint) {
-	const client = useQueryClient()
-	const poll = client.getDefaultOptions().queries?.refetchInterval
-	const queryKey = ["request-status", commitment.toString()]
-	// Counted, not timed: a clock step or a remount in the same millisecond cannot move the latch.
-	const [errorsAtMount] = useState(() => client.getQueryState(queryKey)?.errorUpdateCount ?? 0)
+	const poll = useQueryClient().getDefaultOptions().queries?.refetchInterval
 	return useQuery({
-		queryKey,
+		queryKey: ["request-status", commitment.toString()],
 		queryFn: () => source.receipts.requestStatus(commitment),
-		enabled: (q) => !(limited(q) && q.state.errorUpdateCount > errorsAtMount),
 		retry: false,
 		refetchInterval: typeof poll === "number" ? poll : false,
 	})
@@ -183,6 +174,8 @@ export const ASP_RECORD_KEY = "asp-record"
  * it wakes.
  */
 const STEADY = { refetchIntervalInBackground: true, refetchOnWindowFocus: false } as const
+/** `STEADY` for the reads that reach the ASP's bot, which a network coming back does not bring forward either. */
+const BOT_PACE = { ...STEADY, refetchOnReconnect: false } as const
 
 /**
  * The ASP record's background read, where the build has one and an Aztec wallet is `connected`, at the interval its last
@@ -198,26 +191,55 @@ export function useAspRecord(source: DataSource, connected: boolean) {
 		enabled: aspRecord !== undefined && connected,
 		retry: false,
 		refetchInterval: (q) => (typeof poll === "number" ? (q.state.data?.everyMs ?? poll) : false),
-		...STEADY,
+		...BOT_PACE,
 	})
 }
 
-/** A refresh the user asks for: every query but the ASP record's, whose pace nothing the user does moves. */
-export const refreshAll = (client: QueryClient) => client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== ASP_RECORD_KEY })
+/** The reads that reach the ASP's bot, whose pace nothing the user does moves. */
+const readsBot = (q: { queryKey: readonly unknown[] }) => q.queryKey[0] === ASP_RECORD_KEY || q.queryKey[0] === LIST_LOAD_KEY
+
+/** A refresh the user asks for: every query but those that reach the ASP's bot. */
+export const refreshAll = (client: QueryClient) => client.invalidateQueries({ predicate: (q) => !readsBot(q) })
 
 /**
- * After a transaction, every query but the ASP record's and the allow list's: a check under lists posted meanwhile
- * downloads them from the bot, which would tell whoever runs it when each transaction ended. The lists' own poll keeps them.
+ * After a transaction, `refreshAll` less the allow list's record and label checks: they keep the page's poll, so nothing
+ * in the allow list's reads follows when a transaction ended.
  */
 export const refreshAfterTx = (client: QueryClient) =>
-	client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== ASP_RECORD_KEY && q.queryKey[0] !== ALLOW_LIST_KEY })
+	client.invalidateQueries({ predicate: (q) => !readsBot(q) && q.queryKey[0] !== ALLOW_LIST_KEY })
 
 export const ALLOW_LIST_KEY = "allow-list"
+export const LIST_LOAD_KEY = "allow-list-load"
 
 /**
- * The record and its time, read at one block, at the page's poll (`STEADY`): a label row checks lists posted meanwhile
- * as soon as this reads them, downloading them from the bot.
+ * The allow list's background load, the page's only read of the lists from the bot, while an Aztec wallet is
+ * `connected`, at the page's poll and `BOT_PACE`, so no load follows what the user does: a send waits for the next one
+ * rather than asking for it. A load that changed what is loaded has the record and the label checks read again; a
+ * disconnect forgets what is loaded.
  */
+export function useListLoads(source: DataSource, connected: boolean) {
+	const client = useQueryClient()
+	const { allowList } = source
+	useEffect(() => {
+		if (!connected) allowList.forget()
+	}, [allowList, connected])
+	return useQuery({
+		queryKey: [LIST_LOAD_KEY],
+		queryFn: async () => {
+			const { ended } = await source.allowList.load()
+			// Not awaited: the worker's step waits behind checks, and the next poll is timed from this answer.
+			void ended.then((changed) => {
+				if (changed) void client.invalidateQueries({ queryKey: [ALLOW_LIST_KEY] })
+			})
+			return null
+		},
+		enabled: connected,
+		retry: false,
+		...BOT_PACE,
+	})
+}
+
+/** The record and its time, read at one block, at the page's poll (`STEADY`); a label row checks it against the lists loaded. */
 export function useAllowList(source: DataSource, enabled: boolean) {
 	return useQuery({ queryKey: [ALLOW_LIST_KEY], queryFn: () => source.allowList.current(), enabled, ...STEADY })
 }
@@ -258,7 +280,7 @@ function labelCheck(source: DataSource, view: AllowListView | undefined, label: 
 		queryFn: () => source.allowList.check(view as AllowListView, label),
 		enabled: view !== undefined,
 		retry: false,
-		// A check that failed downloads its lists again when it runs.
+		// A check reads only the lists loaded, so a failed one answers again once a load has loaded them.
 		...STEADY,
 	})
 }

@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
-import { PORTAL_FACTORY_ABI, PROCESSOR_PORTAL_ABI, TEE_REGISTRY_ABI } from "./factory-abi"
+import { PORTAL_FACTORY_ABI, PORTAL_FACTORY_CONSTRUCTOR, PROCESSOR_PORTAL_ABI, TEE_REGISTRY_ABI } from "./factory-abi"
 
 const OUT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "contracts", "bridge", "evm", "out")
 const FACTORY_ARTIFACT = join(OUT, "PortalFactory.sol", "PortalFactory.json")
@@ -45,6 +45,7 @@ describe.skipIf([FACTORY_ARTIFACT, PORTAL_ARTIFACT, TEE_REGISTRY_ARTIFACT].some(
 	() => {
 		it("PORTAL_FACTORY_ABI matches the compiled PortalFactory", () => {
 			expectPinned(PORTAL_FACTORY_ABI as unknown as readonly AbiEntry[], FACTORY_ARTIFACT)
+			expectPinned([PORTAL_FACTORY_CONSTRUCTOR] as unknown as readonly AbiEntry[], FACTORY_ARTIFACT)
 		})
 
 		it("PROCESSOR_PORTAL_ABI matches the compiled ProcessorPortalImpl", () => {

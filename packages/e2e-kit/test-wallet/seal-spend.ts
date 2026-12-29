@@ -1,9 +1,10 @@
 /**
- * `sealSpendRequest`, wallet side. The page sends an intent, a ragequit or a screened transfer, and the enclave's L1
- * address; the wallet builds the hub's sponsored `ragequit` or the token's `transfer_private` itself, simulates it,
- * finds the notes it spends among its own, builds the validity request and seals it to the enclave's registered key.
- * It never takes the payload, the link, the notes or `nhkM` from the page. A transfer's ASP record it does take, and
- * checks under the trust its own link derives: before consent at the tip, and again at the simulation's anchor.
+ * `sealSpendRequest`, wallet side. The page sends an intent, a ragequit or a screened spend (a transfer from one label
+ * or several, or an exit), and the enclave's L1 address; the wallet builds the hub's sponsored `ragequit` or the
+ * screened spend's call (`screenedSpendCalls`) itself, simulates it, finds the notes it spends among its own, builds
+ * the validity request and seals it to the enclave's registered key.
+ * It never takes the payload, the link, the notes or `nhkM` from the page. A screened spend's ASP record it does take,
+ * and checks under the trust its own link derives: before consent at the tip, and again at the simulation's anchor.
  * Its checks run in the closed list's order but for the record's, which follow the pin's read; none before consent
  * reads the wallet's accounts, and every failure inside is a code from that list: no error's text ever reaches the page.
  */
@@ -16,7 +17,7 @@ import type { BlockHeader, ExecutionPayload, OffchainEffect, TxHash } from "@azt
 import { assertExitPayee, ragequitCalls } from "@pp/bridge-core/ragequit-payload"
 import { withOneOutputSeed } from "@pp/bridge-core/artifacts"
 import type { RollupEndpoints, TeeKey, TeePinInput, TeePinResult } from "@pp/bridge-core/tee-pin"
-import { screenedTransferCalls } from "@pp/bridge-core/transfer-payload"
+import { type LabelPaths, labelPathsIn, labelsOf, type ScreenedIntent, screenedSpendCalls } from "@pp/bridge-core/transfer-payload"
 import { receiptFor } from "@pp/bridge-core/tx-effect"
 import {
 	aspTrustOf,
@@ -43,7 +44,7 @@ import {
 } from "@pp/bridge-core/wallet-schema"
 import { noteHashNonce, uniqueNoteHash } from "@pp/bridge-spec/aztec/notes"
 import { validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
-import { type LabelPath, pathFor, provesAgainst, type RootRecord } from "@pp/label-paths"
+import { provesAgainst, type RootRecord } from "@pp/label-paths"
 import { spendNullifier } from "@pp/tee-policy/binder"
 import { siloedLabelledNote } from "@pp/tee-policy/notes"
 import type { ExitEntry, SpentNote, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
@@ -52,7 +53,7 @@ import { checkValidity } from "@pp/tee-policy/validity"
 import type { P256Point, SealedRequest } from "@pp/tee-seal"
 import { type Address, bytesToHex, getAddress, type Hex, isAddress, sha256, stringToBytes } from "viem"
 import type { HeldNote } from "./debug-notes"
-import type { ConsentRequest } from "./seal-validity"
+import type { ConsentRequest } from "./consent"
 
 /** What a simulation of the payload the wallet built reports, as the builder reads it. */
 export type SpendSimulation = {
@@ -241,34 +242,34 @@ async function step<T>(code: SpendWalletRefusal, f: () => Promise<T>): Promise<T
 }
 
 type Ragequit = { kind: "ragequit"; intent: Extract<SpendIntentV1, { kind: "ragequit" }> }
-/** A screened transfer, its record read once. */
-type Transfer = { kind: "screened"; intent: Extract<SpendIntentV1, { kind: "screened" }>; record: SignedAspLists }
-/** A transfer past its checks before consent: its label's path in its record's tree, which its call carries. */
-type ListedTransfer = Transfer & { path: LabelPath }
+/** A screened spend, its record read once: `kind` is its validity request's. */
+type Screened = { kind: "screened"; intent: ScreenedIntent; record: SignedAspLists }
+/** A screened spend past its checks before consent: each label's path in its record's tree, which its call carries. */
+type ListedScreened = Screened & { paths: LabelPaths }
 
 /** The record rides inside the intent as a JSON string, whose escapes at most double it. */
 export const MAX_INTENT_CHARS = 2 * MAX_ASP_RECORD_BYTES + 4096
 
 /**
- * The intent `SpendIntentV1Schema` takes from `json`, bounded before it is parsed, with a transfer's record read by
- * `parseSignedAspLists`; `undefined` for anything else.
+ * The intent `SpendIntentV1Schema` takes from `json`, bounded before it is parsed, with a screened spend's record read
+ * by `parseSignedAspLists`; `undefined` for anything else.
  */
-function intentOf(json: string): Ragequit | Transfer | undefined {
+function intentOf(json: string): Ragequit | Screened | undefined {
 	if (json.length > MAX_INTENT_CHARS) return undefined
 	try {
 		const parsed = SpendIntentV1Schema.safeParse(JSON.parse(json))
 		if (!parsed.success) return undefined
 		const intent = parsed.data
 		if (intent.kind === "ragequit") return { kind: intent.kind, intent }
-		return { kind: intent.kind, intent, record: parseSignedAspLists(JSON.parse(intent.record)) }
+		return { kind: "screened", intent, record: parseSignedAspLists(JSON.parse(intent.record)) }
 	} catch {
 		return undefined
 	}
 }
 
 /** Whether a transfer's recipient is an address a note can be delivered to: the x of a point on Grumpkin. */
-async function deliverable(a: Ragequit | Transfer): Promise<boolean> {
-	if (a.kind === "ragequit") return true
+async function deliverable(a: Ragequit | Screened): Promise<boolean> {
+	if (a.kind === "ragequit" || a.intent.kind === "screened-exit") return true
 	try {
 		return await AztecAddress.fromStringUnsafe(a.intent.to).isValid()
 	} catch {
@@ -285,21 +286,32 @@ const payeeAllowed = (portal: Address, payee: Address): boolean => {
 	}
 }
 
-/** The account, the exit and the seed; for a transfer, its kind, token and every word, and the hash of its record's wire form. */
-const slotOf = (a: Ragequit | Transfer, token: Hex): string => {
+/** An exit's payee, which the hub refuses as the portal; `undefined` for a transfer. */
+const payeeOf = (a: Ragequit | Screened): Address | undefined =>
+	a.kind === "ragequit" ? a.intent.exits[0].payee : a.intent.kind === "screened-exit" ? a.intent.payee : undefined
+
+/**
+ * The account, the exit and the seed; for a screened spend, its kind, token and every word, each part in order, and the
+ * hash of its record's wire form.
+ */
+const slotOf = (a: Ragequit | Screened, token: Hex): string => {
 	if (a.kind === "ragequit") {
 		const { from, exits, outputSeed } = a.intent
 		return [from, exits[0].payee.toLowerCase(), exits[0].amount, exits[0].label, outputSeed].join(":")
 	}
-	const { kind, from, to, amount, label, outputSeed } = a.intent
+	const i = a.intent
 	const record = sha256(stringToBytes(serializeSignedAspLists(a.record)))
-	return [kind, token.toLowerCase(), from, to, amount, label, outputSeed, record].join(":")
+	const words =
+		i.kind === "screened"
+			? [i.to, i.amount, i.label]
+			: [i.kind === "screened-exit" ? i.payee.toLowerCase() : i.to, ...i.parts.flatMap((p) => [p.label, p.amount])]
+	return [i.kind, token.toLowerCase(), i.from, ...words, i.outputSeed, record].join(":")
 }
 const replayKey = (slot: string, r: Recipient): string => `${slot}:${r.tee}:${r.encKey}`
 
 type PinRead = { key: TeeKey; recipient: Recipient; endpoints: RollupEndpoints }
 /** What a build takes from the checks before it. */
-type Build = (Ragequit | ListedTransfer) & { slot: string; enclave: Address; nhkM: GrumpkinScalar; setup: SpendSetup }
+type Build = (Ragequit | ListedScreened) & { slot: string; enclave: Address; nhkM: GrumpkinScalar; setup: SpendSetup }
 
 /**
  * Takes `r` as the latest recipient when it was read at the latest one's block or later, and deletes every kept entry
@@ -325,18 +337,19 @@ async function pinRead(d: SealSpendDeps, pin: SpendSetup["pin"], tee: Address, s
 }
 
 /**
- * The intent's checks up to the account's key, in the closed list's order but for a transfer's record checks, which
- * follow the pin's read; the build's context, or a refusal.
+ * The intent's checks up to the account's key, in the closed list's order but for a screened spend's record checks,
+ * which follow the pin's read; the build's context, or a refusal.
  */
 async function checked(json: string, tee: string, d: SealSpendDeps, s: SpendSeals): Promise<{ build: Build; read: PinRead }> {
 	const asked = intentOf(json)
 	// A mixed-case address must pass its checksum, as `getAddress` requires.
 	if (!asked || !isAddress(tee) || !(await deliverable(asked))) return refusal("INVALID_REQUEST")
 	const setup = d.setup ?? refusal("PIN_MISSING")
-	if (asked.kind === "ragequit" && !payeeAllowed(setup.bridge.portal, asked.intent.exits[0].payee)) refusal("INVALID_REQUEST")
+	const payee = payeeOf(asked)
+	if (payee !== undefined && !payeeAllowed(setup.bridge.portal, payee)) refusal("INVALID_REQUEST")
 	const enclave = getAddress(tee)
 	const read = await pinRead(d, setup.pin, enclave, s)
-	const spend = asked.kind === "ragequit" ? asked : { ...asked, path: await listedPath(asked, setup, read, d) }
+	const spend = asked.kind === "ragequit" ? asked : { ...asked, paths: await listedPaths(asked, setup, read, d) }
 	if (!(await step("CONSENT_DENIED", () => d.consent(consentOf(spend, enclave, setup.bridge.token))))) refusal("CONSENT_DENIED")
 	const { from } = spend.intent
 	if (!(await d.held()).includes(from)) refusal("ACCOUNT_NOT_HELD")
@@ -344,29 +357,33 @@ async function checked(json: string, tee: string, d: SealSpendDeps, s: SpendSeal
 	return { build: { ...spend, slot: slotOf(spend, setup.bridge.token), enclave, nhkM, setup }, read }
 }
 
-/** What the user is asked to allow: the exit, or the transfer with its token. */
-function consentOf(a: Ragequit | Transfer, tee: Address, token: Hex): ConsentRequest {
+/** What the user is asked to allow: the exit, or the screened spend with its token and every part. */
+function consentOf(a: Ragequit | Screened, tee: Address, token: Hex): ConsentRequest {
 	const accounts = [a.intent.from]
-	if (a.kind === "screened") {
-		const { to, amount, label } = a.intent
-		return { accounts, tee, operation: "sealSpend", transfer: { to, amount: amount.toString(), token, label } }
+	const on = { accounts, tee, operation: "sealSpend" } as const
+	if (a.kind === "ragequit") {
+		const [{ payee, amount, label }] = a.intent.exits
+		return { ...on, exit: { payee, amount: amount.toString(), label } }
 	}
-	const [{ payee, amount, label }] = a.intent.exits
-	return { accounts, tee, operation: "sealSpend", exit: { payee, amount: amount.toString(), label } }
+	const i = a.intent
+	if (i.kind === "screened") return { ...on, transfer: { to: i.to, amount: i.amount.toString(), token, label: i.label } }
+	const parts = i.parts.map((p) => ({ label: p.label, amount: p.amount.toString() }))
+	if (i.kind === "screened-labels") return { ...on, transferLabels: { to: i.to, token, parts } }
+	return { ...on, exitLabels: { payee: i.payee, token, parts } }
 }
 
 /**
- * The transfer's label's path in its record's tree, once the record passes at the tip under the trust the wallet's own
- * link derives (`aspTrustOf`); a refusal otherwise.
+ * Each of the spend's labels' path in its record's tree, once the record passes at the tip under the trust the wallet's
+ * own link derives (`aspTrustOf`); a refusal otherwise.
  */
-async function listedPath(t: Transfer, setup: SpendSetup, read: PinRead, d: SealSpendDeps): Promise<LabelPath> {
+async function listedPaths(t: Screened, setup: SpendSetup, read: PinRead, d: SealSpendDeps): Promise<LabelPaths> {
 	const link = await step("SPEND_NOT_BUILT", () => setup.link(read.endpoints.rollupVersion))
 	const tip = await step("SPEND_NOT_BUILT", async () => {
 		const head = await d.node.getBlockData("latest")
 		return head?.header.globalVariables.timestamp ?? refusal("SPEND_NOT_BUILT")
 	})
 	const { snapshot } = recordAt(t.record, link, tip)
-	return pathFor(snapshot, BigInt(t.intent.label)) ?? refusal("ASP_LABEL_UNLISTED")
+	return labelPathsIn(snapshot, labelsOf(t.intent)) ?? refusal("ASP_LABEL_UNLISTED")
 }
 
 /** `verifiedAspRecord` of `record` at `time`, under the trust `link` derives; its failure, the wallet's refusal for it. */
@@ -399,7 +416,7 @@ function recordRefusal(e: unknown, early: boolean): SpendWalletRefusal {
 }
 
 /**
- * Seals the ragequit or screened transfer `intent` asks for, built by the wallet, to the key `tee` registered under the
+ * Seals the ragequit or screened spend `intent` asks for, built by the wallet, to the key `tee` registered under the
  * wallet's pin, with the payload and the anchor it was built at; or refuses with the code of the first check that fails.
  * An intent a kept entry answers gets that entry's answer again; an identical one already building shares that build.
  * @returns never a rejection for a failure inside: a dependency's throw is a refusal, its text dropped
@@ -440,7 +457,7 @@ async function turn(b: Build, first: PinRead | undefined, d: SealSpendDeps, s: S
 }
 
 /**
- * The hub's sponsored `ragequit` of the intent's exit, or the token's `transfer_private` along the path checked before
+ * The hub's sponsored `ragequit` of the intent's exit, or the screened spend's call along the paths checked before
  * consent, carrying the intent's seed as its one output seed.
  */
 async function payloadOf(b: Build): Promise<ExecutionPayload> {
@@ -448,24 +465,19 @@ async function payloadOf(b: Build): Promise<ExecutionPayload> {
 	const payload =
 		b.kind === "ragequit"
 			? await ragequitCalls(bridge, { ...b.intent.exits[0], label: BigInt(b.intent.exits[0].label) })
-			: await screenedTransferCalls(bridge, {
-					to: AztecAddress.fromStringUnsafe(b.intent.to),
-					amount: b.intent.amount,
-					label: BigInt(b.intent.label),
-					path: b.path,
-				})
+			: await screenedSpendCalls(bridge, b.intent, b.paths)
 	return withOneOutputSeed(payload, AztecAddress.fromStringUnsafe(bridge.token), Fr.fromHexString(b.intent.outputSeed))
 }
 
 /**
- * A transfer's ASP part, once its record passes again at the simulation's anchor and the registry there still proves
- * the record's root, as its current root or its prior, which is what the token's label check takes.
+ * A screened spend's ASP part, once its record passes again at the simulation's anchor and the registry there still
+ * proves the record's root, as its current root or its prior, which is what the token's label check takes.
  */
-async function anchoredAsp(b: ListedTransfer & Pick<Build, "setup">, link: ValidityLink, anchor: BlockHeader) {
+async function anchoredAsp(b: ListedScreened & Pick<Build, "setup">, link: ValidityLink, anchor: BlockHeader) {
 	const { liveness } = recordAt(b.record, link, anchor.globalVariables.timestamp)
 	const registry = await step("SPEND_NOT_BUILT", async () => b.setup.rootRecord((await anchor.hash()).toString() as Hex))
 	if (!provesAgainst(registry, liveness.record.root)) refusal("ASP_RECORD_UNFIT")
-	return { liveness, paths: new Map([[BigInt(b.intent.label), b.path]]) }
+	return { liveness, paths: b.paths }
 }
 
 /**
@@ -509,8 +521,8 @@ async function built(b: Build, read: PinRead, d: SealSpendDeps, s: SpendSeals): 
 }
 
 /**
- * The validity request for the simulated spend: its notes among the wallet's, their creations, its outputs, and its
- * exit or, for a transfer, the ASP part checked at its anchor.
+ * The validity request for the simulated spend: its notes among the wallet's, their creations, its outputs, its exit,
+ * and for a screened spend the ASP part checked at its anchor.
  */
 async function requestOf(
 	b: Build,
@@ -527,8 +539,10 @@ async function requestOf(
 		notes.map(async ({ note, t0 }) => ({ ...note, owner, binder, creation: await b.setup.creation(link.core, t0, sim.anchor) })),
 	)
 	const simulated = { outputs: outputsOf(sim, token), anchor: sim.anchor, simulated: sim.effects }
-	if (b.kind === "screened")
-		return screenedValidityRequest(d.node, link, spends, { ...simulated, asp: asp ?? refusal("SPEND_NOT_BUILT") })
+	if (b.kind === "screened") {
+		const exits = b.intent.kind === "screened-exit" ? [screenedExitOf(b.intent)] : []
+		return screenedValidityRequest(d.node, link, spends, { ...simulated, exits, asp: asp ?? refusal("SPEND_NOT_BUILT") })
+	}
 	const [exit] = b.intent.exits
 	const exits: ExitEntry[] = [
 		{
@@ -540,21 +554,28 @@ async function requestOf(
 	return ragequitValidityRequest(d.node, link, spends, { ...simulated, exits })
 }
 
+/** A screened exit's one message, for its parts' sum to its payee, as the hub sends it. */
+const screenedExitOf = (i: Extract<ScreenedIntent, { kind: "screened-exit" }>): ExitEntry => ({
+	kind: "screened",
+	payee: i.payee.toLowerCase() as Address,
+	parts: i.parts.map((p) => ({ label: Fr.fromHexString(p.label), amount: p.amount })),
+})
+
 /**
- * The held notes of the spend's label that the simulation spends, at least one, or nothing is built. A ragequit burns
+ * The held notes of the spend's labels that the simulation spends, at least one, or nothing is built. A ragequit burns
  * only its label's notes, so each nullifier it made past its own first must be one such note's under the account's
- * `nhkM`, and no note is read once every one is answered. A transfer also makes nullifiers of no note (a delivery
- * sequence, a first contact's handshake), so it takes each note whose nullifier is among them. A note whose creation
+ * `nhkM`, and no note is read once every one is answered. A screened spend may also make nullifiers of no note (a
+ * delivery sequence, a first contact's handshake), so it takes each note whose nullifier is among them. A note whose creation
  * cannot be read answers none, so only a note the spend needs can fail it.
  */
 async function spentNotes(b: Build, sim: SpendSimulation, token: AztecAddress, d: SealSpendDeps): Promise<HeldNote[]> {
 	const unanswered = new Set(sim.effects.nullifiers.slice(1).map((n) => n.toBigInt()))
 	const every = b.kind === "ragequit"
-	const label = BigInt(every ? b.intent.exits[0].label : b.intent.label)
+	const labels = new Set(every ? [BigInt(b.intent.exits[0].label)] : labelsOf(b.intent))
 	const spent: HeldNote[] = []
 	for (const held of await d.notes(token, AztecAddress.fromStringUnsafe(b.intent.from))) {
 		if (unanswered.size === 0) break
-		if (held.note.label.toBigInt() !== label) continue
+		if (!labels.has(held.note.label.toBigInt())) continue
 		const unique = await uniqueIn(d.node, held, token).catch(() => undefined)
 		if (unique !== undefined && unanswered.delete(await spendNullifier(b.nhkM, token, unique))) spent.push(held)
 	}

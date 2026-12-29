@@ -23,6 +23,7 @@ const receipt = (block: number, nullifiers: bigint[], paid: PaidLog[] = []): Rec
 	consistent: true,
 	block,
 	blockHash: `0x0${block}`,
+	txIndex: 0,
 	nullifiers,
 	paid,
 	debits: [],
@@ -62,7 +63,7 @@ function source(w: World) {
 		syncedBlock: async () => PIN,
 		blockHash: async () => w.hashes?.shift() ?? AT.hash,
 		announcements: async () => [],
-		payments: async (_, from) => w.payments.filter((p) => p.block >= from),
+		payments: async (_, from, pin) => ({ payments: w.payments.filter((p) => p.block >= from), through: pin.number }),
 		receipt: async (_, txHash) => {
 			reads.push(txHash)
 			return w.receipts[txHash] ?? UNMINED

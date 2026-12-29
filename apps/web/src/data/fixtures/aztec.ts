@@ -116,7 +116,12 @@ export function fixtureReceipts(w: World): ReceiptPort {
 		async requestStatus(commitment) {
 			await readGate(w, "requestStatus")
 			const paid = w.s.requests?.find((r) => r.commitment === commitment && r.paid)?.paid
-			return paid ? { status: "paid", amount: paid.amount } : { status: "waiting" }
+			if (!paid) return { status: "waiting" }
+			return {
+				status: "paid",
+				amount: paid.amount,
+				final: paid.block === undefined || paid.block <= (await w.clock.aztecFinalized()),
+			}
 		},
 	}
 }
@@ -158,7 +163,7 @@ function payRequest(w: World, from: AztecAddress, commitment: bigint, amount: bi
 	if (publicOf(w, from) < amount) return "public balance too low"
 	addPublic(w, from, -amount)
 	w.update((s) => {
-		request.paid = { payer: from, amount }
+		request.paid = { payer: from, amount, block: w.aztecBlock() }
 		addPublicNote(s, { owner: request.owner, label: request.label, value: amount })
 		s.allowList.pendingBirths.push(request.label)
 	})

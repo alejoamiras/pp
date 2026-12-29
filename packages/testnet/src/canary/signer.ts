@@ -13,10 +13,9 @@ import { readTeePin, type TeeKey, type TeePin, teePinInputOf, teePinOf } from "@
 import { rollupEndpointsOf } from "@pp/bridge-core/generation-bindings"
 import { registrationMessageOf, S1_ANCHOR_MARGIN } from "@pp/bridge-core/validity-request"
 import { readFileSync } from "node:fs"
-import { type Address, isAddressEqual, type PublicClient } from "viem"
+import { type Address, type Hex, isAddressEqual, type PublicClient } from "viem"
 import { GuardError, type Mode, teeRegistryFor } from "../guards"
 import type { TestnetDeployment } from "../schema"
-import { measuredPcr0 } from "../tee-pins"
 import { sleep } from "./poll"
 
 /** The enclave the run signs with: its transport, its signing address, and its key as the file's pin reads it. */
@@ -25,6 +24,7 @@ export type CheckedSigner = { transport: SignerTransport; address: Address; key:
 /**
  * The manifest the canary's client and requests read, carrying the generation's enclave pin: the file's on a live run,
  * the stack manifest's on a rehearsal, whose deploy records none. Either way the portal must take that registry.
+ * `measured` is a live run's measured image (`committedPcr0()`), read before any chain read; a rehearsal ignores it.
  * @throws GuardError `enclave` for a generation that binds no registry, or a portal bound to another
  */
 export async function pinnedManifest(
@@ -32,11 +32,12 @@ export async function pinnedManifest(
 	l1: PublicClient,
 	d: TestnetDeployment,
 	m: StackManifest,
+	measured: Hex | undefined,
 ): Promise<StackManifest & { bridge: NonNullable<StackManifest["bridge"]> & TeePin }> {
 	if (!m.bridge) throw new GuardError("enclave", "the file names no bridge")
 	const live = mode.kind !== "rehearse"
 	if (live && !d.tee) throw new GuardError("enclave", "the generation binds no enclave registry: the canary co-signs every exit")
-	const binding = await teeRegistryFor(mode, l1, d, live ? measuredPcr0() : undefined)
+	const binding = await teeRegistryFor(mode, l1, d, live ? measured : undefined)
 	const pin = binding.pin ?? stackPin(mode)
 	const bound = await l1.readContract({ address: m.bridge.portal as Address, abi: PROCESSOR_PORTAL_ABI, functionName: "TEE_REGISTRY" })
 	if (!isAddressEqual(bound, pin.teeRegistry))

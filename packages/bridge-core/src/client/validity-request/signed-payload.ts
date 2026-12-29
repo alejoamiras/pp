@@ -3,7 +3,7 @@ import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import type { BlockHeader, ExecutionPayload } from "@aztec-labs/stdlib/tx"
 import type { ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
-import { sealRequest } from "@pp/tee-seal"
+import { padValidityRequest, sealRequest } from "@pp/tee-seal"
 import { hexToBytes, type PublicClient } from "viem"
 import type { ClaimDraft } from "../claim"
 import { PolicySignerRefused, type SealedValidity, type SignerTransport, signValiditySealed } from "../policy-signer"
@@ -15,8 +15,9 @@ import { publishedS1, withS1 } from "./publish"
 import type { WitnessNode } from "./witness"
 
 /**
- * `request` sealed as a wallet seals it, a `signValidity` call, to `encKey`: the enclave key the generation's pin reads
- * (`readTeePin`), so the host in front of the enclave sees only ciphertext. `seal` is tee-seal's; tests replace it.
+ * `request` sealed as a wallet seals it, a `signValidity` call padded to its bucket (`padValidityRequest`), to
+ * `encKey`: the enclave key the generation's pin reads (`readTeePin`), so the host in front of the enclave sees only
+ * ciphertext of the bucket's length. `seal` is tee-seal's; tests replace it.
  */
 export async function sealForEnclave(
 	encKey: TeeKey["encKey"],
@@ -24,12 +25,12 @@ export async function sealForEnclave(
 	seal: typeof sealRequest = sealRequest,
 ): Promise<SealedValidity> {
 	const plaintext = new TextEncoder().encode(`{"method":"signValidity","params":${jsonStringify(request)}}`)
-	return seal({ x: hexToBytes(encKey.x), y: hexToBytes(encKey.y) }, plaintext)
+	return seal({ x: hexToBytes(encKey.x), y: hexToBytes(encKey.y) }, padValidityRequest(plaintext))
 }
 
 export type PayloadWithS1Input = {
 	signer: SignerTransport
-	/** `request`, sealed by the page (`sealForEnclave`) or by the wallet (`sealValidityRequest`). */
+	/** `request`, sealed by the page (`sealForEnclave`) or by the wallet that built it (`sealSpendRequest`). */
 	sealed: SealedValidity
 	request: ValidityRequestV1
 	reader: Pick<PublicClient, "readContract">

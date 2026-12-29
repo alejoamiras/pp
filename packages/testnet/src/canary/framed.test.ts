@@ -1,8 +1,8 @@
 import { createServer, type Socket } from "node:net"
 import type { AddressInfo } from "node:net"
-import { SignerUnreachable } from "@pp/bridge-core/policy-signer"
+import { SIGNER_ANSWER_MAX_BYTES, SignerUnreachable } from "@pp/bridge-core/policy-signer"
 import { describe, expect, it } from "vitest"
-import { framedSigner, MAX_ANSWER_BYTES, roundTrip } from "./framed"
+import { framedSigner, roundTrip } from "./framed"
 
 /** A loopback host that hands each request's socket to `on`, closed after `f`. */
 async function withHost<T>(on: (socket: Socket, request: Buffer) => void, f: (port: number) => Promise<T>): Promise<T> {
@@ -43,12 +43,12 @@ describe("the framed transport", () => {
 		)
 		expect(silent).toBe("no whole answer within 200 ms")
 		const head = Buffer.alloc(4)
-		head.writeUInt32BE(MAX_ANSWER_BYTES + 1)
+		head.writeUInt32BE(SIGNER_ANSWER_MAX_BYTES + 1)
 		const big = await withHost(
 			(socket) => socket.write(head),
 			(port) => roundTrip(port, "{}").catch((e: Error) => e.message),
 		)
-		expect(big).toBe(`the answer declares ${MAX_ANSWER_BYTES + 1} bytes`)
+		expect(big).toBe(`the answer declares ${SIGNER_ANSWER_MAX_BYTES + 1} bytes`)
 		// Ends once the request arrives, so the close is a FIN after a read, never a reset racing the write.
 		const e = await withHost(
 			(socket) => socket.end(),

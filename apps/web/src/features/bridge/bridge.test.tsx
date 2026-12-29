@@ -371,8 +371,8 @@ describe("the bridge screen", () => {
 		expect(app.control.state().sent).toEqual({ l1: 1, aztec: 1 })
 	})
 
-	// Fails if a bridge step's end reads the posted lists: a check under lists posted meanwhile downloads them from the
-	// bot, which would tell whoever runs it when the bridge was sent.
+	// Fails if a bridge step's end reads the posted lists: the allow list's reads keep the page's poll, so none of them
+	// follows when the bridge was sent.
 	test("a bridge's send ends with a refresh that leaves the allow list alone", async () => {
 		const app = await openBridge()
 		const count = invalidations()

@@ -23,7 +23,7 @@ import type {
 	StaleRootCode,
 } from "./stack-types"
 import type { PinPolicy } from "./capabilities"
-import type { UiCode } from "./errors"
+import type { AllowListCode, UiCode } from "./errors"
 import type { ReceiptId } from "./receipt"
 import type { OpenedRequest, RequestCode } from "./request-code"
 import type { LabelSend } from "./send-plan"
@@ -151,6 +151,10 @@ export interface AztecSendHooks {
 	handoff(): void
 	/** Runs once the wallet returns the transaction's hash: approved, proved and sent, not yet in a block. */
 	sent?(): void
+	/** Aborts once the page stops the attempt: a wait before the handoff then ends, sending nothing. */
+	readonly signal?: AbortSignal
+	/** Runs with `true` while a checked spend waits for the page's next allow-list load, and with `false` once it goes on. */
+	waiting?(listLoad: boolean): void
 }
 
 export type ClaimHooks = AztecSendHooks
@@ -601,16 +605,46 @@ export type RecordResult =
 	| { ok: false; refusal: "unlisted"; l1Block: bigint }
 	| { ok: false; refusal: "check"; code: string; signedAt: bigint }
 
+/**
+ * The lists the page's background load loaded and the record it loaded them for, `null` before any and while a worker
+ * takes new ones; `loads` counts the loads ended, so a wait for the next starts from what was read.
+ */
+export interface LoadedLists {
+	view: AllowListView | null
+	loads: number
+}
+
+/** A background load whose reads and download are done; the worker's step, if any, comes after. */
+export interface ListLoad {
+	/** Settles as the load ends: whether what checks answer may have changed. `false` for a load `forget` ended. */
+	ended: Promise<boolean>
+}
+
 export interface AllowListPort {
 	/** The record and its time, both read at one block. */
 	current(): Promise<AllowListView>
 	/**
-	 * `label`'s state under `view`'s record, with its path to the record's root when `ACTIVE`, from the
-	 * snapshot of that record's lists. `ACTIVE` comes only from a list's tree built to its posted root,
-	 * `ABSENT` only once every non-empty list's tree is; an empty list holds no label. A record without
-	 * lists rejects with `LIST_NOT_POSTED` before the first post and `LIST_RESETTING` after a reset.
-	 * Checks run one at a time, in call order. A list that failed (`LIST_TIMEOUT`, `LIST_MISMATCH`,
-	 * `LIST_OVERSIZED`, `LIST_CANCELLED`) keeps failing at once, with no work, until `checkAgain`.
+	 * One background load, the page's only request to the list server: the record now, and its lists' snapshot
+	 * downloaded and loaded unless they are loaded already. A list that failed is tried again by a later load once its
+	 * backoff has passed, one whose load was stopped only after `checkAgain`. Loads run one at a time; one asked for
+	 * while another runs is that one. It settles once the reads and the download are done, before the worker's step,
+	 * which waits behind the checks.
+	 */
+	load(): Promise<ListLoad>
+	/** The lists loaded now and how many loads have ended. It reads nothing. */
+	loaded(): Promise<LoadedLists>
+	/**
+	 * How the first load to end once `after` loads have ended ends, at once if one already has: the failure that ended
+	 * it, or `null`. It starts no load. @throws AllowListError `LIST_CANCELLED` once `signal` aborts
+	 */
+	nextLoad(after: number, signal?: AbortSignal): Promise<AllowListCode | null>
+	/**
+	 * `label`'s state under `view`'s record from the lists loaded, never downloading: with its path to the loaded root
+	 * when `ACTIVE`, while that root is `view`'s or its prior. `ACTIVE` comes only from a list's tree built to its posted
+	 * root, `ABSENT` only once every non-empty list's tree is and only for `view`'s own lists; an empty list holds no
+	 * label. A record without lists rejects with `LIST_NOT_POSTED` before the first post and `LIST_RESETTING` after a
+	 * reset; lists not loaded with `LIST_LOADING`, or with the failure their load holds. Checks run one at a time, in
+	 * call order, with the loads.
 	 * @throws AllowListError
 	 */
 	check(view: AllowListView, label: bigint): Promise<LabelCheck>
@@ -619,10 +653,15 @@ export interface AllowListPort {
 	 * downloads and hashes nothing reports neither unless it runs long enough to need its Cancel.
 	 */
 	onProgress(f: (p: AllowListProgress | null) => void): () => void
-	/** Stops the running check and every queued one: each rejects with `LIST_CANCELLED`. */
+	/**
+	 * Stops the running load or check and every queued one: each rejects with `LIST_CANCELLED`. A snapshot that only
+	 * waits its turn is kept for the next load, and so is the one a stopped load was taking.
+	 */
 	cancel(): void
-	/** Lets the next check of `view`'s list try again, once the failure's backoff has passed; whether it did. */
+	/** Lets the next load try `view`'s lists again after a stopped one; whether there was one to clear. It loads nothing. */
 	checkAgain(view: AllowListView): boolean
+	/** Ends a load under way and drops the lists loaded, the snapshot kept and every failure held: at a disconnect or sign-out. */
+	forget(): void
 	/**
 	 * The ASP's signed record checked for a private send at the tip read when its turn comes, which it answers with: off
 	 * the page's main thread where the page has a worker, queued with the checks, shown and stopped by `cancel` as they are.
@@ -663,8 +702,11 @@ export interface RevertView {
 	slotSeconds: number
 }
 
-/** A request's payment as the token logged it, with the amount it paid, or none yet. */
-export type RequestStatus = { status: "paid"; amount: bigint } | { status: "waiting" }
+/**
+ * A request's payment as the token logged it, with the amount it paid and whether its block is final, or none yet,
+ * or not known yet because the read stopped at its limit and goes on at the next one.
+ */
+export type RequestStatus = { status: "paid"; amount: bigint; final: boolean } | { status: "waiting" } | { status: "checking" }
 
 export interface ReceiptPort {
 	/** @throws on a failed read, which tells the page nothing */
@@ -679,10 +721,12 @@ export interface ReceiptPort {
 	aztecRevertView(txHash: Hex, blockHash?: Hex): Promise<RevertView>
 	/**
 	 * Whether the token has logged a payment of request `commitment`, a request the account's listing
-	 * holds, and the amount that payment logged. The node is asked for every payment the token logged from the start of the 1,024-block
+	 * holds, the amount that payment logged, and whether its block is at or below the finalized tip of
+	 * the same read. The node is asked for every payment the token logged from the start of the 1,024-block
 	 * window that holds the account's earliest listed opening or, for an opening listed before it was
 	 * final, one block past the lowest finalized tip read before a listing of it at that block, never
-	 * for this one.
+	 * for this one; the reads of finalized blocks are not repeated for the same requests, and each read
+	 * stops after 500 pages, answering `checking` when it got further than the last one.
 	 * @throws on a failed read, an inconclusive one, or a commitment no listing holds
 	 */
 	requestStatus(commitment: bigint): Promise<RequestStatus>

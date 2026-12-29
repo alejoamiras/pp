@@ -1,8 +1,8 @@
 import { buildLeanImt } from "@pp/bridge-spec"
 import type { Hex, RootRecord } from "@pp/label-paths"
-import type { BirthCounts, BirthScan } from "./births/reader"
+import { type BirthCounts, type BirthScan, MAX_BIRTHS } from "./births/reader"
 import { type Decision, decide, L1_CEILING_MARGIN, type L1Block, lagged, type PostArgs } from "./decide"
-import { errorText } from "./error-text"
+import { errorText, fixed } from "./error-text"
 import type { RecordSigner } from "./record-signer"
 import { MAX_HELD_PER_SEQUENCE, type Prepared, type SnapshotBook } from "./server"
 
@@ -35,7 +35,10 @@ export interface Ports {
 	aspRoot(): Promise<bigint>
 	/** The ASP API's current leaves, in its order. */
 	aspLeaves(): Promise<bigint[]>
-	/** Approved birth leaves as of `tip`, with the scan's counts; `leaves` is null while a judgment is pending. */
+	/**
+	 * Approved birth leaves as of `tip`, with the scan's counts; `leaves` is null while a judgment or a payment window
+	 * short of `tip` holds the list.
+	 */
 	birthLeaves(tip: AztecTip): Promise<BirthScan>
 	/**
 	 * Sends `post_root` and resolves once it is checkpointed, with its block's time. Calls `sent` once, when the
@@ -93,7 +96,10 @@ const MAX_PENDING_SENDS = 2 * MAX_HELD_PER_SEQUENCE
 
 const later = (a: bigint | null | undefined, b: bigint): bigint => (a === null || a === undefined || b > a ? b : a)
 
-/** A birth scan: its sorted leaves, `null` while a birth is unjudged (with the read failure, if any), or a rejection. */
+/**
+ * A birth scan: its sorted leaves, `null` while a judgment or a short payment window holds the list (with the read
+ * failure, if any), or a rejection.
+ */
 type Scan = { leaves: bigint[] | null; error?: unknown } | { leaves: null; failed: { thrown: unknown } }
 
 /** A set and the block to post it at; `earlier` when that block was matched on an earlier tick. */
@@ -558,7 +564,7 @@ export class Poster {
 
 	/**
 	 * The birth scan as of `tip`, its leaves sorted. A scan that rejects is kept as `failed`, whatever it rejected with,
-	 * `undefined` included, for `birthsFor` to judge.
+	 * `undefined` included, for `birthsFor` to judge; so is a list longer than one tree holds, which no root can name.
 	 */
 	private async scanBirths(tip: AztecTip): Promise<Scan> {
 		this.ctx.step = "births"
@@ -570,6 +576,10 @@ export class Poster {
 		}
 		this.ctx.counts = scan.counts
 		this.watch(scan.counts)
+		if (scan.leaves && scan.leaves.length > MAX_BIRTHS) {
+			const thrown = fixed(new Error(`births: ${scan.leaves.length} leaves, past the ${MAX_BIRTHS} one tree holds`))
+			return { leaves: null, failed: { thrown } }
+		}
 		return { leaves: scan.leaves ? [...scan.leaves].sort(ascending) : null, error: scan.error }
 	}
 
@@ -629,8 +639,8 @@ export class Poster {
 
 	/**
 	 * The birth list to post: the scan's, sorted. A set missing an unjudged birth would drop it from the next root, so
-	 * while a birth is unjudged or the scan fails, only a pool change that may drop a leaf posts, with the record's own
-	 * birth list; otherwise a pending scan halts the tick and a failed one throws, at the births step.
+	 * while a judgment holds the list or the scan fails, only a pool change that may drop a leaf posts, with the record's
+	 * own birth list; otherwise a held scan halts the tick and a failed one throws, at the births step.
 	 */
 	private birthsFor(scan: Scan, record: RootRecord, pool: Pool): bigint[] | TickResult {
 		this.ctx.step = "births"

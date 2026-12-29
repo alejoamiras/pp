@@ -61,7 +61,8 @@ import { PROCESSOR_PORTAL_ABI } from "../factory-abi"
 import { MAX_SETTLES, MULTICALL3 } from "./multicall"
 import { sponsoredFpcAddress } from "./payload"
 import { FinalWindows } from "./final-windows"
-import { PolicySignerRefused } from "./policy-signer"
+import { PolicySignerRefused, SignerUnreachable } from "./policy-signer"
+import { SettleRequestError } from "./settle-request-error"
 import { settleBatch, settleBatchGas } from "./settle-batch"
 import type { ExitTicket } from "./types"
 
@@ -1427,22 +1428,60 @@ describe("settleBatch", () => {
 		expect(cosignTicket.mock.calls).toEqual(tickets.map((t) => [t, final]))
 	})
 
-	// Fails if the policy's refusal of one ticket leaves the others to go out without it: Collect all is one batch per
-	// payee, refused whole with nothing sent, and only a single collect of each says which ticket the policy refuses.
-	it("sends nothing at all when a policy co-signer refuses one ticket of the batch", async () => {
+	// Fails if one ticket's own failure, which anyone can cause with a small exit to the payee, holds back the rest.
+	it("leaves out a ticket the policy or its own settle request refuses, and sends the rest", async () => {
 		const { c, state, l1, writeContract, tickets } = await setup()
 		state.l1Final = state.head - 1n
-		const refusal = new PolicySignerRefused("S2_EXPIRED")
-		const cosignTicket = vi.fn(
+		const [first, second, third] = tickets as [ExitTicket, ExitTicket, ExitTicket]
+		const cosignTicket = vi.fn(async (t: ExitTicket, _at: unknown): Promise<Cosign> => {
+			if (t === second) throw new PolicySignerRefused("S2_EXPIRED")
+			if (t === third) throw new SettleRequestError("S1_MISSING")
+			return { checkpointNumber: PROVEN, exitId: exitIdOf(t.l2TxHash, t.messageIndexInTx), signature: SIG }
+		})
+		const outcomes = await settleBatch({ ...c, cosigner: { cosignTicket } }, [first, second, third], l1)
+		expect(outcomes.map((o) => o.kind)).toEqual(["collected", "refused", "refused"])
+		expect(writeContract).toHaveBeenCalledOnce()
+		expect((writeContract.mock.calls[0]![0] as Batch).args[0] as Call3[]).toHaveLength(1)
+		expect(cosignTicket.mock.calls.map(([t]) => t)).toEqual([first, second, third])
+		for (const t of [second, third]) expect(await status(c, t)).toBe("ready")
+	})
+
+	// Fails if a batch whose every ticket is refused still asks the wallet, or if a failure that is not one ticket's own
+	// (the signer, the node) lets the batch go out without the tickets it hit.
+	it("sends nothing when every ticket is refused or still proving, or when a failure is not one ticket's own", async () => {
+		const { c, state, l1, writeContract, tickets } = await setup()
+		state.l1Final = state.head - 1n
+		const failing =
+			(err: unknown) =>
 			async (t: ExitTicket, _at: unknown): Promise<Cosign> =>
-				t === tickets[1]
-					? Promise.reject(refusal)
-					: { checkpointNumber: PROVEN, exitId: exitIdOf(t.l2TxHash, t.messageIndexInTx), signature: SIG },
+				t === tickets[1] ? Promise.reject(err) : Promise.reject(new PolicySignerRefused("S2_NULLIFIERS"))
+		const plans: unknown[] = []
+		const refused = await settleBatch(
+			{ ...c, cosigner: { cosignTicket: failing(new SettleRequestError("SIGNER_UNREGISTERED")) } },
+			tickets,
+			l1,
+			(p) => plans.push(p),
 		)
-		await expect(settleBatch({ ...c, cosigner: { cosignTicket } }, tickets, l1)).rejects.toBe(refusal)
-		expect(cosignTicket).toHaveBeenCalledTimes(tickets.length)
+		expect(refused).toEqual(tickets.map(() => ({ kind: "refused" })))
+		for (const err of [new SignerUnreachable(), new PolicySignerRefused("BUSY"), new SettleRequestError("NODE_INCONSISTENT")]) {
+			const cosignTicket = vi.fn(
+				async (t: ExitTicket, _at: unknown): Promise<Cosign> =>
+					t === tickets[1]
+						? Promise.reject(err)
+						: { checkpointNumber: PROVEN, exitId: exitIdOf(t.l2TxHash, t.messageIndexInTx), signature: SIG },
+			)
+			await expect(settleBatch({ ...c, cosigner: { cosignTicket } }, tickets, l1), String(err)).rejects.toBe(err)
+		}
+		// No root covers the tickets at L1's finalized header yet: each is still proving, which is its own state.
+		state.postedAt = state.head
+		state.l1Final = state.head - 2n
+		const unasked = vi.fn(async (_t: ExitTicket, _at: unknown): Promise<Cosign> => Promise.reject(new Error("never asked")))
+		expect(await settleBatch({ ...c, cosigner: { cosignTicket: unasked } }, tickets, l1, (p) => plans.push(p))).toEqual(
+			tickets.map(() => ({ kind: "refused" })),
+		)
+		expect(unasked).not.toHaveBeenCalled()
+		expect(plans).toEqual([])
 		expect(writeContract).not.toHaveBeenCalled()
-		for (const t of tickets) expect(await status(c, t)).toBe("ready")
 	})
 
 	it("keeps one another payer settled first as already, leaves out one its simulation refuses, and reads one the mined batch did not pay as failed though the batch succeeded", async () => {

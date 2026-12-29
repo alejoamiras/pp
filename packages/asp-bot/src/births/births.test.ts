@@ -30,6 +30,7 @@ async function birth(t: AztecAddress, txHash: string, secret: bigint, amount = 1
 		consistent: true,
 		block: 5,
 		blockHash: "0x05",
+		txIndex: 0,
 		nullifiers: [0x1n, await siloedBirthNullifier({ token: t, owner, birthSecret: secret })],
 		paid: [],
 		debits: [{ birthId: birthId({ label, birthSecret: secret }), owner, amount }],
@@ -55,9 +56,9 @@ function source(births: Birth[], synced = PIN, hashes: string[] = []) {
 		requestLabel: async () => {
 			throw new Error("no request in this world")
 		},
-		payments: async (_, from) => {
+		payments: async (_, from, pin) => {
 			calls.push(`payments ${from}`)
-			return []
+			return { payments: [], through: pin.number }
 		},
 		receipt: async (t, txHash) => {
 			calls.push(`receipt ${txHash}`)

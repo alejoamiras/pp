@@ -11,18 +11,25 @@ import { BlockHash } from "@aztec-labs/stdlib/block"
 import { computeLogTag } from "@aztec-labs/stdlib/hash"
 import { type LogCursor, type LogResult, Tag } from "@aztec-labs/stdlib/logs"
 import type { TxEffect } from "@aztec-labs/stdlib/tx"
-import type { BirthAnnouncement, PaidLog, Receipt, RequestPaid, ShieldDebited } from "./check"
+import type { BirthAnnouncement, PaidLog, Receipt, ShieldDebited } from "./check"
 import { effectAnchorer, PinHeaderMissingError } from "@pp/bridge-core/tx-effect"
 import { BN254_P } from "@pp/bridge-spec"
 import { eventMeta } from "./events"
-import { allPages } from "./pages"
-import type { BirthSource } from "./source"
+import { windowPages } from "./pages"
+import type { BirthSource, PaymentWindow } from "./source"
 import { fixed } from "../error-text"
 
 type RawDebit = { birth_id: bigint; owner: AztecAddress; amount: bigint }
 type RawPaid = { commitment: bigint; payer: AztecAddress; amount: bigint; eph_x: bigint; intake: AztecAddress }
 
 const paidLog = (r: RawPaid): PaidLog => ({ commitment: r.commitment, payer: r.payer, amount: r.amount, ephX: r.eph_x, intake: r.intake })
+
+// Exclusive.
+const through = (toBlock: number) => BlockNumber(toBlock + 1)
+const at = (m: { l2BlockNumber: number; l2BlockHash: { toString(): string } }) => ({
+	block: Number(m.l2BlockNumber),
+	hash: m.l2BlockHash.toString(),
+})
 
 /**
  * The intake's births through the bot's PXE, which holds the intake's keys and the tokens' instances,
@@ -60,12 +67,6 @@ export async function liveBirthSource(o: {
 		effect.publicLogs
 			.filter((l) => l.contractAddress.equals(token) && l.fields[0]?.equals(tag) && l.fields.length === 1 + meta.fieldNames.length)
 			.map((l) => decodeFromAbi(meta.abiType, l.fields.slice(1)) as T)
-	// Exclusive.
-	const through = (toBlock: number) => BlockNumber(toBlock + 1)
-	const at = (m: { l2BlockNumber: number; l2BlockHash: { toString(): string } }) => ({
-		block: Number(m.l2BlockNumber),
-		hash: m.l2BlockHash.toString(),
-	})
 	return {
 		syncedBlock: o.syncedBlock,
 		blockHash: o.blockHash,
@@ -83,7 +84,7 @@ export async function liveBirthSource(o: {
 			if (label <= 0n || label >= BN254_P) throw fixed(new Error("request_label_of returned no label"))
 			return label
 		},
-		async payments(token, fromBlock, pin): Promise<RequestPaid[]> {
+		async payments(token, fromBlock, pin): Promise<PaymentWindow> {
 			// Anchored at the pin's hash: the node answers as of that block, or throws once it no longer holds it.
 			const referenceBlock = { number: BlockNumber(pin.number), hash: BlockHash.fromString(pin.hash) }
 			const query = {
@@ -101,12 +102,13 @@ export async function liveBirthSource(o: {
 				}
 				return answer[0] as LogResult[]
 			}
-			const logs = await allPages(page, fromBlock, pin.number)
-			return logs.map((l) => ({
+			const window = await windowPages(page, fromBlock, pin.number)
+			const payments = window.logs.map((l) => ({
 				...paidLog(decodeFromAbi(paid.abiType, l.logData.slice(1)) as RawPaid),
 				txHash: l.txHash.toString(),
 				block: Number(l.blockNumber),
 			}))
+			return { payments, through: window.through }
 		},
 		async receipt(token, txHash, pin): Promise<Receipt> {
 			const asked = TxHash.fromString(txHash)
@@ -118,6 +120,7 @@ export async function liveBirthSource(o: {
 				consistent: !effect || executed === effect.revertCode.isOK(),
 				block: r.blockNumber ?? Number.POSITIVE_INFINITY,
 				...(r.blockHash ? { blockHash: r.blockHash.toString() } : {}),
+				txIndex: r.txIndexInBlock,
 				nullifiers: (effect?.nullifiers ?? []).map((n) => n.toBigInt()),
 				paid: effect ? own<RawPaid>(token, effect, paid, paidTag).map(paidLog) : [],
 				debits: effect

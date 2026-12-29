@@ -446,10 +446,10 @@ export async function provenArchiveAt(
  * the ticket when it read ready, and derives the exit id from the proven effect.
  * @throws BridgeClientError `COSIGNER_MISSING` without a cosigner, before any read
  */
-async function cosignFor(c: ExitContext, t: ExitTicket, w: ExitProof): Promise<Cosign> {
+export async function cosignFor(c: ExitContext, t: ExitTicket, w: ExitProof): Promise<Cosign> {
 	if (!c.cosigner) throw new BridgeClientError("COSIGNER_MISSING")
-	// The signer's host checks the request's archive at L1's finalized block, and the enclave answers an exit's repeat
-	// with its first co-signature, so the request names the archive proven there, never a newer one a reorg could drop.
+	// The signer's host checks the request's archive at L1's finalized block, and a co-signature pays only over the
+	// archive it names, so the request names the archive proven there, never a newer one a reorg could drop.
 	// The header readiness was read at, not a fresh read a lagging replica could answer with an older one.
 	if ("cosignTicket" in c.cosigner) return c.cosigner.cosignTicket(t, w.final ?? (await finalHeader(c)))
 	const { teeRegistry, checkpointNumber, archiveRoot } = await provenArchiveAt(c, w.at)
@@ -731,10 +731,6 @@ export function settleData(t: ExitTicket, w: ExitProof, cosign: Cosign): Hex {
 		? encodeFunctionData({ abi: PROCESSOR_PORTAL_ABI, functionName: "settleRagequit", args: [t.payee, t.amount, t.label, ...proof] })
 		: encodeFunctionData({ abi: PROCESSOR_PORTAL_ABI, functionName: "settlePublicExit", args: [t.payee, t.amount, ...proof] })
 }
-
-/** Each ready ticket's co-signature, in order. */
-export const cosignAll = (c: ExitContext, ready: readonly { t: ExitTicket; w: ExitProof }[]): Promise<Cosign[]> =>
-	Promise.all(ready.map((x) => cosignFor(c, x.t, x.w)))
 
 /**
  * The wallet's account, once it is on the deployment's chain.

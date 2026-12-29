@@ -17,7 +17,7 @@ import { keyedSendIo, sendReads } from "./keyed-send"
 const OPTIONS = { attestation: { type: "string" }, ledger: { type: "string" } } as const
 
 /**
- * The command after argv: `measured` is the PCR0 the registry must pin, enclave/measurements.json's for the CLI.
+ * The command after argv: `measured` is the PCR0 the registry must pin, `committedPcr0()`'s for the CLI.
  * @throws GuardError for a refusal, Error for a failure
  */
 export async function teeRegister(argv: string[], measured: Hex, env: NodeJS.ProcessEnv): Promise<number> {

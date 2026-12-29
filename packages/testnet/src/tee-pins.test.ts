@@ -1,8 +1,21 @@
-import { readFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { type Hex, keccak256, pad } from "viem"
-import { describe, expect, it } from "vitest"
-import { addressWord, measuredPcr0, PINNED_RUNTIMES, pcr0Hash, RUNTIME_PINS, type RuntimePin, runtimeProblem, uintWord } from "./tee-pins"
+import { describe, expect, it, onTestFinished, vi } from "vitest"
+import {
+	addressWord,
+	committedPcr0,
+	fixturePcr0,
+	PINNED_RUNTIMES,
+	pcr0Hash,
+	RUNTIME_PINS,
+	type RuntimePin,
+	runtimeProblem,
+	uintWord,
+} from "./tee-pins"
+import { scratchHome } from "./test-support"
 
 // A 128-byte runtime: OWNER at bytes 0 and 64, VERSION at 32, code after.
 const W = (h: Hex) => h.slice(2)
@@ -57,9 +70,85 @@ describe("runtime pins", () => {
 })
 
 it("hashes PCR0's raw bytes, and reads the committed measurement", () => {
-	const pcr0 = measuredPcr0()
+	const pcr0 = committedPcr0()
 	expect(pcr0).toMatch(/^0x[0-9a-f]{96}$/)
 	expect(pcr0Hash(pcr0)).toBe(keccak256(pcr0))
 	expect(pcr0Hash(pcr0)).not.toBe(keccak256(new TextEncoder().encode(pcr0.slice(2))))
 	expect(() => pcr0Hash(pad("0x01", { size: 32 }))).toThrow(/not 48 bytes/)
+})
+
+describe("committedPcr0", () => {
+	const measurement = (pcr0: string) => `${JSON.stringify({ PCR0: pcr0 }, null, "\t")}\n`
+	const [A, B] = ["ab".repeat(48), "cd".repeat(48)]
+	// No account or system config reaches these repositories: no hook, no signing.
+	const git = (dir: string, ...args: string[]) => {
+		const r = spawnSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], {
+			encoding: "utf8",
+			env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+		})
+		if (r.status !== 0) throw new Error(r.stderr)
+	}
+	const write = (dir: string, pcr0: string) => {
+		mkdirSync(join(dir, "enclave"), { recursive: true })
+		writeFileSync(join(dir, "enclave/measurements.json"), measurement(pcr0))
+	}
+	const committed = (pcr0: string) => {
+		const dir = scratchHome()
+		git(dir, "init", "-q")
+		write(dir, pcr0)
+		git(dir, "add", "enclave/measurements.json")
+		git(dir, "commit", "-q", "-m", "measure")
+		return dir
+	}
+
+	it("reads the measurement committed at HEAD, and refuses one changed, staged or not", () => {
+		const dir = committed(A)
+		expect(committedPcr0(dir)).toBe(`0x${A}`)
+		write(dir, B)
+		expect(() => committedPcr0(dir)).toThrow(/is not the one committed at HEAD/)
+		git(dir, "add", "enclave/measurements.json")
+		expect(() => committedPcr0(dir)).toThrow(/is not the one committed at HEAD/)
+		git(dir, "commit", "-q", "-m", "remeasure")
+		expect(committedPcr0(dir)).toBe(`0x${B}`)
+	})
+
+	it("reads its own repository's HEAD whatever GIT_DIR names", () => {
+		const [own, other] = [committed(A), committed(B)]
+		vi.stubEnv("GIT_DIR", join(other, ".git"))
+		onTestFinished(() => {
+			vi.unstubAllEnvs()
+		})
+		expect(committedPcr0(own)).toBe(`0x${A}`)
+	})
+
+	it("refuses a copy nested inside another checkout that commits the same measurement", () => {
+		const outer = committed(A)
+		const copy = join(outer, "copy")
+		write(copy, A)
+		expect(() => committedPcr0(copy)).toThrow(/is inside the repository at .*, not its own/)
+	})
+
+	it("reads a repository through a linked path", () => {
+		const dir = committed(A)
+		const link = join(scratchHome(), "linked")
+		symlinkSync(dir, link)
+		expect(committedPcr0(link)).toBe(`0x${A}`)
+	})
+
+	it("refuses when git cannot read the file at HEAD", () => {
+		const loose = scratchHome()
+		write(loose, A)
+		expect(() => committedPcr0(loose)).toThrow(/cannot read .*'s repository|is inside the repository at/)
+		const untracked = scratchHome()
+		git(untracked, "init", "-q")
+		git(untracked, "commit", "-q", "--allow-empty", "-m", "empty")
+		write(untracked, A)
+		expect(() => committedPcr0(untracked)).toThrow(/cannot read enclave\/measurements.json at HEAD/)
+	})
+
+	it("reads a rehearsal fixture as it is", () => {
+		const loose = scratchHome()
+		write(loose, A)
+		expect(fixturePcr0(join(loose, "enclave/measurements.json"))).toBe(`0x${A}`)
+	})
 })

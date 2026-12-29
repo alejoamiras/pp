@@ -17,6 +17,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest"
 import type { L1Ctx } from "./l1-ctx"
 import { toWord } from "@pp/bridge-spec/aztec"
 import { UPDATE_DELAY } from "../src/class-lock"
+import { PORTAL_FACTORY_CONSTRUCTOR } from "../src/factory-abi"
 import { openDeployJournal } from "./deploy-manifest"
 import { deriveHubInstance } from "./script-l2"
 
@@ -34,6 +35,7 @@ vi.mock("@aztec-labs/aztec.js/contracts", async (importOriginal) => {
 		},
 	}
 })
+// The forge build on disk, which differs from the artifact the deploy is handed and must never be what it sends.
 vi.mock("./script-artifacts", () => ({
 	evmArtifact: (name: string) => ({ abi: [], bytecode: `0x${name.length.toString(16).padStart(2, "0")}` }),
 }))
@@ -81,6 +83,7 @@ const inputs = {
 	guardianL1: DEPLOYER,
 	aspRegistry: NO_ASP_REGISTRY,
 	teeRegistry: "0x7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+	factoryBytecode: "0xfac7041e",
 } as const
 
 interface ChainOptions {
@@ -299,6 +302,19 @@ describe("deployGeneration — crash-resume at every journalled step", () => {
 		expect(chain.deployed).toHaveLength(1)
 		// A resume reads the file back through the journal's strict schema, not these in-memory steps.
 		expect(openDeployJournal(join(dir, "clean.jsonl")).steps).toEqual(journal.steps)
+	})
+
+	it("sends the factory creation code it is handed, never the build on disk, encoded from the committed constructor", async () => {
+		const chain = fakeChain(5n)
+		answerReads(chain)
+		const record = await deployGeneration(chain.l1, chain.l2, inputs, openDeployJournal(join(dir, "handed.jsonl")))
+		expect(vi.mocked(chain.l1.wallet.deployContract)).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				abi: [PORTAL_FACTORY_CONSTRUCTOR],
+				bytecode: inputs.factoryBytecode,
+				args: [inputs.registry, record.l2.hub.address, inputs.pool, inputs.teeRegistry, inputs.guardianL1],
+			}),
+		)
 	})
 
 	it("refuses an enclave registry that holds no key before it publishes or deploys anything, on a resume too", async () => {

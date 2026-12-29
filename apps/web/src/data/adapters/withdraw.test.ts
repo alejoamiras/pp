@@ -9,6 +9,7 @@ import { OUTPUT_SEED_SLOT, outputSeedCapsule } from "@pp/bridge-core"
 import { tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
 import type { Address } from "viem"
 import { describe, expect, test, vi } from "vitest"
+import { caughtUp } from "../../test-utils/caught-up"
 import { withRoot } from "../../test-utils/record"
 import { kitNotMember } from "../../test-utils/wallet-errors"
 import { stageManifest } from "../capabilities"
@@ -124,6 +125,7 @@ function rig(check: LabelCheck = ACTIVE, wrong?: Exit) {
 		})),
 		check: vi.fn<AllowListPort["check"]>(async () => check),
 	}
+	const listed = caughtUp(allowList)
 	const client = {
 		exitPublicPayload: vi.fn((a: { payee: Address; amount: bigint }) => hubExit(live.wallet, "exit_public", a, wrong ?? {})),
 		exitPrivatePayload: vi.fn((a: { payee: Address; amount: bigint; label: bigint; path: LabelPath }) =>
@@ -132,7 +134,7 @@ function rig(check: LabelCheck = ACTIVE, wrong?: Exit) {
 	}
 	const notes = vi.fn(async (_owner: AztecAddress, _label: bigint) => [5n])
 	const publicBalance = vi.fn(async (_owner: AztecAddress) => 5n)
-	const port = stackWithdraw({ aztec, allowList, sponsoredFpc: FPC, client, notes, publicBalance })
+	const port = stackWithdraw({ aztec, allowList: listed, sponsoredFpc: FPC, client, notes, publicBalance })
 	return { wallet, allowList, client, notes, publicBalance, port }
 }
 

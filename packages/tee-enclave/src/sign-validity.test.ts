@@ -22,7 +22,7 @@ import { VALIDITY_REFUSALS, ValidityRefusedError } from "@pp/tee-policy/refusals
 import { LABEL_PATH_MAX_SIBLINGS, MAX_EXIT_PARTS, SettleV2Schema, ValidityRequestV1Schema } from "@pp/tee-policy/requests"
 import { validityDigestV1 } from "@pp/tee-policy/s1"
 import { SettleRefusedError } from "@pp/tee-policy/settle"
-import { openResponse, sealRequest } from "@pp/tee-seal"
+import { openResponse, padValidityRequest, sealRequest, VALIDITY_REQUEST_BUCKETS } from "@pp/tee-seal"
 
 import { randomBytes } from "node:crypto"
 import { readFileSync } from "node:fs"
@@ -452,6 +452,17 @@ describe("signValidity in a session", () => {
 		expect(parse.mock.calls.some(([text]) => text === tree)).toBe(false)
 		expect([budget.remaining(), checkValidity.mock.calls.length]).toEqual([9, 1])
 	}, 60_000)
+
+	// Fails if the enclave misreads a request a client padded to its bucket, or if a client's buckets go past the cap.
+	it("signs a request a client padded to its bucket, and a client's last bucket is its cap on the method", async () => {
+		expect(VALIDITY_REQUEST_BUCKETS.at(-1)).toBe(RPC_METHODS.signValidity.maxBytes)
+		const { seal, send } = await enclave()
+		const params = await request({ nullifiers: [5n], outputs: [6n], exits: 1 })
+		const padded = padValidityRequest(new TextEncoder().encode(jsonStringify({ method: "signValidity", params })))
+		expect(padded).toHaveLength(VALIDITY_REQUEST_BUCKETS[0] as number)
+		const { inner } = await send(await seal(new TextDecoder().decode(padded)))
+		expect(signed(inner).requiredNullifiers).toEqual([hexOf(5n)])
+	})
 
 	it("parses a frame only within its structure cap: past the plaintext cap a sealed envelope's, within it the plaintext one", async () => {
 		const { session } = await enclave()

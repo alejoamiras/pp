@@ -1,7 +1,7 @@
 import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { requestLabel, requestSecret } from "@pp/bridge-spec/birth"
 import type { BirthAnnouncement, PaidLog, Receipt, RequestPaid, ShieldDebited } from "../check"
-import type { BirthPin, BirthSource } from "../source"
+import type { BirthPin, BirthSource, PaymentWindow } from "../source"
 import type { ReferenceSource } from "./reference"
 
 /** A transaction of one token: its effect, and the events the intake's PXE decrypts from it. */
@@ -20,18 +20,36 @@ export const labelOf = (token: AztecAddress, ephX: bigint): bigint => requestLab
 
 export type ModelBlock = { number: number; hash: string; parent: ModelBlock | null; txs: ModelTx[] }
 
-/** A block tree with one canonical tip; a reorg moves the tip, and the abandoned tips can come back. */
+/**
+ * A block tree with one canonical tip; a reorg moves the tip, and the abandoned tips can come back. With `unique`,
+ * a successful transaction that repeats a nullifier of the tip's chain is not mined, as the protocol refuses it.
+ */
 export class Chain {
 	readonly genesis: ModelBlock = { number: 0, hash: "0x00", parent: null, txs: [] }
 	readonly all: ModelBlock[] = [this.genesis]
 	tip: ModelBlock = this.genesis
 	private readonly abandoned: ModelBlock[] = []
 
-	mine(txs: ModelTx[]): ModelBlock {
+	constructor(private readonly unique = false) {}
+
+	mine(all: ModelTx[]): ModelBlock {
+		const txs = this.unique ? this.fresh(all) : all
 		const b = { number: this.tip.number + 1, hash: `0x${(this.all.length * 0x1000 + 0xb).toString(16)}`, parent: this.tip, txs }
 		this.all.push(b)
 		this.tip = b
 		return b
+	}
+
+	private fresh(txs: ModelTx[]): ModelTx[] {
+		const spent = new Set<bigint>()
+		for (const b of this.blocks(this.tip, 1, this.tip.number))
+			for (const t of b.txs) if (t.success) for (const n of t.nullifiers) spent.add(n)
+		return txs.filter((t) => {
+			if (!t.success) return true
+			if (t.nullifiers.some((n) => spent.has(n))) return false
+			for (const n of t.nullifiers) spent.add(n)
+			return true
+		})
 	}
 
 	/** Drops the top `depth` blocks and returns their transactions, newest block first. */
@@ -126,6 +144,7 @@ function honestReceipt(chain: Chain, top: ModelBlock, token: AztecAddress, txHas
 		consistent: true,
 		block: b.number,
 		blockHash: b.hash,
+		txIndex: b.txs.indexOf(tx),
 		nullifiers: tx.nullifiers,
 		paid: own ? tx.paid : [],
 		debits: own ? tx.debits : [],
@@ -149,11 +168,13 @@ export type Fault =
 	| "behind"
 	| "omit"
 	| "move"
+	| "late"
 	| "split"
 	| "above"
 	| "not_ancestor"
 	| "not_in_block"
 	| "disagree"
+	| "unplaced"
 	| "no_witness"
 	| "outside"
 
@@ -171,12 +192,29 @@ export class ModelSource implements BirthSource {
 	private rate = 0
 	private receiptRate = 0
 	private actions = new Map<number, () => void>()
+	/** Transactions whose receipt the node answered without a fault since the last restart: `late` meets only the others. */
+	private readonly answered = new Set<string>()
+	/** The transactions `late` moved this tick, one per token at most, and those answered without a fault this tick. */
+	private readonly moved = new Set<string>()
+	private readonly answeredNow = new Set<string>()
 
+	/** `window` is the most payments one window holds. */
 	constructor(
 		private readonly chain: Chain,
 		private readonly mode: Mode,
 		private readonly random: () => number,
+		private readonly window = Number.POSITIVE_INFINITY,
 	) {}
+
+	/** Whether `late` moved an event this tick whose receipt no read answered without a fault this tick. */
+	get misplacedUnread(): boolean {
+		return [...this.moved].some((txHash) => !this.answeredNow.has(txHash))
+	}
+
+	/** The bot restarts: its reader judges every event again. */
+	restart(): void {
+		this.answered.clear()
+	}
 
 	/**
 	 * Starts a tick: `rate` is each discovery call's chance of a fault and `receiptRate` each receipt read's;
@@ -184,6 +222,8 @@ export class ModelSource implements BirthSource {
 	 */
 	tick(rate: number, receiptRate: number, actions: Map<number, () => void>): void {
 		this.fired = []
+		this.moved.clear()
+		this.answeredNow.clear()
 		this.calls = 0
 		this.rate = rate
 		this.receiptRate = receiptRate
@@ -217,11 +257,22 @@ export class ModelSource implements BirthSource {
 	}
 
 	async announcements(token: AztecAddress, toBlock: number) {
-		const f = this.fault(["throw", "omit", "move", "split"])
-		return this.distort(
-			f,
-			events(this.chain, this.chain.tip, token, toBlock, (tx) => tx.births),
-		)
+		const f = this.fault(["throw", "omit", "move", "late", "split"])
+		const found = events(this.chain, this.chain.tip, token, toBlock, (tx) => tx.births)
+		return f === "late" ? this.late(found, toBlock) : this.distort(f, found)
+	}
+
+	/**
+	 * The PXE places the oldest event whose receipt no read has answered yet in the block asked for, above the
+	 * receipt that proves it. One it keeps placing high after an honest answer is a known limit, so not modelled.
+	 */
+	private late<T extends { txHash: string; at: { block: number; hash: string } }>(found: T[], toBlock: number): T[] {
+		const top = this.chain.canonical(toBlock)
+		const i = found.findIndex((e) => !this.answered.has(e.txHash) && e.at.block < toBlock)
+		const hit = found[i]
+		if (!top || !hit) return found
+		this.moved.add(hit.txHash)
+		return found.map((x, j) => (j === i ? { ...hit, at: { block: top.number, hash: top.hash } } : x))
 	}
 
 	/** The intake's PXE deriving a label, which can fail like a receipt read. */
@@ -245,23 +296,30 @@ export class ModelSource implements BirthSource {
 	 * `outside` places a payment past the pin, which the page's range refutes. An omission or a move inside the range
 	 * is trusted, so not modelled; a judged payment moved inside it has a deterministic test of its own.
 	 */
-	async payments(token: AztecAddress, fromBlock: number, pin: BirthPin): Promise<RequestPaid[]> {
+	async payments(token: AztecAddress, fromBlock: number, pin: BirthPin): Promise<PaymentWindow> {
 		const f = this.fault(["throw", "outside"])
 		const top = this.pinned(pin, `Reference block ${pin.hash} not found in the node. This might indicate a reorg has occurred.`)
 		const found = paidEvents(this.chain, top, token, fromBlock, pin.number)
 		const [first] = found
-		if (f === "outside" && first) return [{ ...first, block: pin.number + 1 }, ...found.slice(1)]
-		return found
+		if (f === "outside" && first) return { payments: [{ ...first, block: pin.number + 1 }, ...found.slice(1)], through: pin.number }
+		const open = found[this.window - 1]?.block
+		if (open === undefined) return { payments: found, through: pin.number }
+		// A full window ends at its last whole block; one block always fits whole, as on a real node.
+		const end = found.some((p) => p.block < open) ? open - 1 : open
+		return { payments: found.filter((p) => p.block <= end), through: end }
 	}
 
 	async receipt(token: AztecAddress, txHash: string, pin: BirthPin): Promise<Receipt> {
-		const f = this.fault(["throw", "above", "not_ancestor", "not_in_block", "disagree"], this.receiptRate)
+		const f = this.fault(["throw", "above", "not_ancestor", "not_in_block", "disagree", "unplaced"], this.receiptRate)
 		this.pinned(pin, `node: no header for the pinned block ${pin.number}`)
 		const r = honestReceipt(this.chain, this.chain.tip, token, txHash, pin)
 		// The live anchorer refuses a block above the pin before it reads any witness.
 		if (f === "above") return { ...r, block: pin.number + 1, blockHash: undefined, anchored: "not_ancestor" }
 		if (f === "not_ancestor" || f === "not_in_block") return { ...r, anchored: f }
 		if (f === "disagree") return { ...r, success: false, consistent: false }
+		if (f === "unplaced") return { ...r, txIndex: undefined }
+		this.answered.add(txHash)
+		this.answeredNow.add(txHash)
 		return r
 	}
 

@@ -71,7 +71,7 @@ async function pay(app: ReturnType<typeof renderApp>, code: string, amount = "5"
 }
 
 describe("payment requests", () => {
-	test("an opened request shows its code as text, waits in the list with Copy, and turns Paid once paid from a public balance, its note among the public notes", async () => {
+	test("an opened request shows its code as text, waits in the list with Copy, reads Paid, not final yet once paid from a public balance and Paid once final, its note among the public notes", async () => {
 		const app = renderApp()
 		await connectAztec(app.user)
 		await screen.findByText("No payment requests yet")
@@ -94,10 +94,15 @@ describe("payment requests", () => {
 		const paying = await pay(app, copied, "1.234567")
 		await paying.findByText(/^Paid\. /)
 		await app.user.click(paying.getByRole("button", { name: "Close" }))
-		await row.findByText("Paid")
-		// The exact amount paid, beside "Paid", as the token logged it.
+		await row.findByText("Paid, not final yet")
+		// The exact amount paid, beside its state, as the token logged it.
 		expect(rowElement.querySelector("span:has(> small)")?.textContent).toBe("1.234567USDC")
 		expect(row.queryByRole("button", { name: "Copy code" })).toBeNull()
+		// Three Aztec blocks put the payment's block at the finalized tip.
+		act(() => app.control.advance(18))
+		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
+		await row.findByText("Paid")
+		expect(row.queryByText("Paid, not final yet")).toBeNull()
 		const { publicBalances, balances, publicNotes, requests } = app.control.state()
 		expect([publicBalances, requests.map((r) => r.paid)]).toEqual([[{ owner: ME, amount: "13765433" }], [true]])
 		// The paid note is a public note under a label of its own, never a private label a Send could take.
@@ -144,7 +149,7 @@ describe("payment requests", () => {
 
 	test.each([
 		["Waiting for payment", { status: "waiting" }],
-		["Paid", { status: "paid", amount: 1n }],
+		["Paid", { status: "paid", amount: 1n, final: true }],
 	] as const)(
 		"a row that read %s reads Status unknown once a later poll fails, and keeps it while the next poll runs",
 		async (shown, first) => {
@@ -169,6 +174,47 @@ describe("payment requests", () => {
 			expect(rowElement.querySelector("span:has(> small)")).toBeNull()
 		},
 	)
+
+	test("a row whose scan goes on at the next poll reads Checking and copies its code", async () => {
+		const status = vi.fn(async () => ({ status: "checking" }) as const)
+		const app = renderApp({ poll: 50, patch: (s) => ({ ...s, receipts: { ...s.receipts, requestStatus: status } }) })
+		await connectAztec(app.user)
+		await act(() => app.source.aztec.openRequest(ME, direct))
+		const rowElement = await screen.findByTestId("request-row")
+		// The row reads Checking from the status's answer, not from before it.
+		await waitFor(() => expect(status).toHaveBeenCalled())
+		await act(() => status.mock.results[0]?.value)
+		await waitFor(() => expect(rowElement.dataset.status).toBe("checking"))
+		const row = within(rowElement)
+		row.getByText("Checking")
+		await app.user.click(row.getByRole("button", { name: "Copy code" }))
+		const [opened] = await app.source.aztec.requestCodes(ME)
+		if (!opened) throw new Error("the fixture wallet lists no request")
+		expect(await navigator.clipboard.readText()).toBe(formatRequestCode(app.source.deployment.token, opened))
+	})
+
+	test("a row whose status cannot be read still copies its code", async () => {
+		const app = renderApp({
+			poll: 50,
+			patch: (s) => ({
+				...s,
+				receipts: {
+					...s.receipts,
+					requestStatus: async () => {
+						throw new Error("node down")
+					},
+				},
+			}),
+		})
+		await connectAztec(app.user)
+		await act(() => app.source.aztec.openRequest(ME, direct))
+		const row = within(await screen.findByTestId("request-row"))
+		await row.findByText("Status unknown")
+		await app.user.click(row.getByRole("button", { name: "Copy code" }))
+		const [opened] = await app.source.aztec.requestCodes(ME)
+		if (!opened) throw new Error("the fixture wallet lists no request")
+		expect(await navigator.clipboard.readText()).toBe(formatRequestCode(app.source.deployment.token, opened))
+	})
 
 	test("the opening shows its own code when the wallet lists an older request first", async () => {
 		const app = renderApp()

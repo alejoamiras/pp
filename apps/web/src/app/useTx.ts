@@ -702,8 +702,7 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 				const outcome = await attempt(action, from, send, o, since)
 				if (outcome.ok) return { ok: true, read: await landed(from, o.recipient, since, watch) }
 				refresh()
-				// The refusal read the lists posted now, so their record alone is read again: a check under them asks the bot
-				// nothing new, while one under the lists before would load those again.
+				// The refusal read the record posted now, so it is read again at once: the rest's plan drops the label left out.
 				if (outcome.code === "ASP_LABEL_UNLISTED") void client.invalidateQueries({ queryKey: [ALLOW_LIST_KEY], exact: true })
 				return outcome
 			})

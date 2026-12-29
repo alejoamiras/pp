@@ -51,8 +51,7 @@ const answered = (a: Answered | undefined): boolean => a !== undefined && (a.dat
 
 /**
  * Reads again what a remainder plans from, the account's Aztec reads, for `useSendFunds`'s `at`. Never the allow list:
- * a check under lists posted meanwhile downloads them from the bot, which would tell whoever runs it when a step ended.
- * The lists' own poll keeps them, as for the first send.
+ * its reads keep the page's poll, as for the first send, so none of them follows when a step ended.
  */
 export const rereadForRest = (client: QueryClient, account: AztecAddress): AnswersAt => rereadFrom(client, [["aztec", account]])
 

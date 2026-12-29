@@ -6,6 +6,7 @@ import { privateKeyToAccount } from "viem/accounts"
 import { describe, expect, it } from "vitest"
 import {
 	BindingMismatchError,
+	builtFactoryBytecode,
 	deployBridgeGeneration,
 	type GuardianL1,
 	type GuardianWallet,
@@ -95,6 +96,7 @@ describe("opening and pausing from a later process", () => {
 				aztecNode: m.aztecNode,
 				chainId: m.chainId,
 				pool: { poolVault: m.pool.poolVault, asset: m.pool.asset },
+				factoryBytecode: builtFactoryBytecode(),
 				...(await deployer()),
 				guardian,
 				registry: { poster, birthIntake, ...LOCAL_ASP },
@@ -166,6 +168,7 @@ describe("opening and pausing from a later process", () => {
 				aztecNode: m.aztecNode,
 				chainId: m.chainId,
 				pool: { poolVault: m.pool.poolVault, asset: m.pool.asset },
+				factoryBytecode: builtFactoryBytecode(),
 				deployerKey,
 				teeRegistry,
 				dataDir: dir.path,
