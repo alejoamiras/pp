@@ -60,25 +60,90 @@ export class PolicySignerRefused extends Error {
 }
 
 /**
- * The transport of the front at `url`: a JSON POST to `/rpc`. A page's browser sets its own Origin; a caller outside a
- * browser names the page origin the front answers as `origin`.
+ * The most bytes one answer of the enclave may hold. Its largest, an attestation for a 16 KiB document or a sealed
+ * answer padded to 24 KiB, is under 40 KB; anything past this is not an enclave's answer.
  */
-export function httpSigner(url: string, o: { origin?: string; fetch?: typeof fetch } = {}): SignerTransport {
+export const SIGNER_ANSWER_MAX_BYTES = 1024 * 1024
+/**
+ * The longest one call may take, headers and body together, not an idle gap: a front that trickles bytes must not hold
+ * the caller. The stand-in's host alone allows 30 s.
+ */
+export const SIGNER_ROUND_TRIP_MS = 45_000
+
+/** The whole body of `response` as text. @throws when it is longer than `cap` bytes, announced or read, or `signal` ends it */
+async function boundedText(response: Response, cap: number, signal: AbortSignal): Promise<string> {
+	const body = response.body
+	if (body === null) return ""
+	if (Number(response.headers.get("content-length") ?? 0) > cap) {
+		await body.cancel().catch(() => {})
+		throw new Error("the answer announces more than the limit")
+	}
+	const reader = body.getReader()
+	// A runtime may leave the body open on abort; cancelling the read itself is what makes the deadline hold.
+	const stop = () => void reader.cancel().catch(() => {})
+	signal.addEventListener("abort", stop, { once: true })
+	const chunks: Uint8Array[] = []
+	let size = 0
+	try {
+		for (;;) {
+			signal.throwIfAborted()
+			const { done, value } = await reader.read()
+			signal.throwIfAborted()
+			if (done) break
+			size += value.byteLength
+			if (size > cap) {
+				await reader.cancel().catch(() => {})
+				throw new Error("the answer is longer than the limit")
+			}
+			chunks.push(value)
+		}
+	} finally {
+		signal.removeEventListener("abort", stop)
+	}
+	const decoder = new TextDecoder()
+	return chunks.map((c) => decoder.decode(c, { stream: true })).join("") + decoder.decode()
+}
+
+/**
+ * The transport of the front at `url`: a JSON POST to `/rpc`. A page's browser sets its own Origin; a caller outside a
+ * browser names the page origin the front answers as `origin`. Each call follows no redirect, uses no cache and sends
+ * no credentials, and ends as `SignerUnreachable` when its whole answer has not arrived within `deadlineMs` or is
+ * longer than `SIGNER_ANSWER_MAX_BYTES`.
+ */
+export function httpSigner(url: string, o: { origin?: string; fetch?: typeof fetch; deadlineMs?: number } = {}): SignerTransport {
 	const endpoint = new URL("/rpc", url).href
 	const send = o.fetch ?? fetch
 	const headers = { "content-type": "application/json", ...(o.origin ? { origin: o.origin } : {}) }
+	const deadlineMs = o.deadlineMs ?? SIGNER_ROUND_TRIP_MS
 	return async (payload) => {
-		let response: Response
+		const deadline = new AbortController()
+		const timer = setTimeout(() => deadline.abort(), deadlineMs)
 		try {
-			response = await send(endpoint, { method: "POST", headers, body: payload })
-		} catch {
-			throw new SignerUnreachable()
-		}
-		if (!response.ok) throw new SignerUnreachable(response.status)
-		try {
-			return await response.text()
-		} catch {
-			throw new SignerUnreachable()
+			let response: Response
+			try {
+				response = await send(endpoint, {
+					method: "POST",
+					headers,
+					body: payload,
+					signal: deadline.signal,
+					redirect: "error",
+					cache: "no-store",
+					credentials: "omit",
+				})
+			} catch {
+				throw new SignerUnreachable()
+			}
+			if (!response.ok) {
+				await response.body?.cancel().catch(() => {})
+				throw new SignerUnreachable(response.status)
+			}
+			try {
+				return await boundedText(response, SIGNER_ANSWER_MAX_BYTES, deadline.signal)
+			} catch {
+				throw new SignerUnreachable()
+			}
+		} finally {
+			clearTimeout(timer)
 		}
 	}
 }
