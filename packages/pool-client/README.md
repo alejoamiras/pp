@@ -26,9 +26,11 @@ never log, store or send it. The client keeps it in a closure, and its errors ne
 
 `notes()` reads the pool's events from its deploy block, one `L1_LOG_WINDOW` of blocks a request, and a pass that fails
 starts again from where the last whole pass ended. The client keeps, in memory, every answer to a window that ends at or
-below a block its endpoint named finalized: a successful log list, every log in it unremoved and inside the window. A pass
+below a block its endpoint had named finalized before the window was asked: a successful log list, every log in it
+unremoved and inside the window. A pass
 after a failed one asks only for the windows it holds no answer to. It keeps at most 8 Mi characters of requests and
-answers and lets the oldest answers go past it. Nothing outlives the client: a reload
+answers, and nothing more once full: a pool whose final windows pass that keeps the first ones a pass reads, and every
+pass after a failed one reads the rest again. Nothing outlives the client: a reload
 reads every window again. An endpoint that names as finalized a block that is not, or answers a finalized window from a
 backend that has not reached it, is believed until then.
 
