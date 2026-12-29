@@ -99,6 +99,23 @@ describe("the policy signer client", () => {
 		}
 	})
 
+	// Fails if a deadline that ends between the headers and the body's read leaves the body open.
+	it("cancels the body of an answer whose headers arrive only after the deadline", async () => {
+		let cancelled = false
+		const body = new ReadableStream<Uint8Array>({
+			cancel: () => {
+				cancelled = true
+			},
+		})
+		// A fetch that ignores the signal and answers once the deadline has passed.
+		const late = (async () => {
+			await new Promise((r) => setTimeout(r, 100))
+			return new Response(body, { status: 200 })
+		}) as unknown as typeof fetch
+		await expect(httpSigner("http://127.0.0.1:1", { fetch: late, deadlineMs: 20 })("{}")).rejects.toBeInstanceOf(SignerUnreachable)
+		expect(cancelled).toBe(true)
+	})
+
 	it("takes the largest answers the enclave gives, and refuses one past the limit, announced or streamed", async () => {
 		// The largest answers: an attestation for a 16 KiB document, and a sealed answer whose inner JSON the enclave pads
 		// to 24 KiB (a nonce, that text and a tag, in base64).

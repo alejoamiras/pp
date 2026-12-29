@@ -84,21 +84,24 @@ async function boundedText(response: Response, cap: number, signal: AbortSignal)
 	signal.addEventListener("abort", stop, { once: true })
 	const chunks: Uint8Array[] = []
 	let size = 0
+	let finished = false
 	try {
 		for (;;) {
 			signal.throwIfAborted()
 			const { done, value } = await reader.read()
 			signal.throwIfAborted()
-			if (done) break
-			size += value.byteLength
-			if (size > cap) {
-				await reader.cancel().catch(() => {})
-				throw new Error("the answer is longer than the limit")
+			if (done) {
+				finished = true
+				break
 			}
+			size += value.byteLength
+			if (size > cap) throw new Error("the answer is longer than the limit")
 			chunks.push(value)
 		}
 	} finally {
 		signal.removeEventListener("abort", stop)
+		// A signal that ended before the listener was added never calls it, so a read cut short is cancelled here.
+		if (!finished) stop()
 	}
 	const decoder = new TextDecoder()
 	return chunks.map((c) => decoder.decode(c, { stream: true })).join("") + decoder.decode()
