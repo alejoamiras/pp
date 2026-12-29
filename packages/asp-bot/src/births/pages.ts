@@ -34,7 +34,8 @@ export async function windowPages(
 		const found = await page(last && LogCursor.fromLog(last))
 		last = checked(found, last, fromBlock, toBlock)
 		if (!last || found.length === 0) return { logs, through: toBlock }
-		logs.push(...found)
+		// One push per log: a spread of a node's page as arguments has an engine limit.
+		for (const log of found) logs.push(log)
 		if (logs.length >= PAYMENT_WINDOW) return cut(logs, Number(last.blockNumber))
 	}
 }
@@ -46,12 +47,18 @@ function cut(logs: LogResult[], open: number): { logs: LogResult[]; through: num
 	return { logs: whole, through: open - 1 }
 }
 
-/** `found`'s last log, once each of its logs comes strictly after the one before, from `last` on, inside the range. */
+/**
+ * `found`'s last log, once each of its logs names a whole block inside the range and comes strictly after the one
+ * before, from `last` on.
+ */
 function checked(found: LogResult[], last: LogResult | undefined, fromBlock: number, toBlock: number): LogResult | undefined {
 	let before = last
 	for (const log of found) {
+		const block: number = log.blockNumber
+		if (!Number.isSafeInteger(block) || block < fromBlock || block > toBlock) {
+			throw fixed(new Error("node: a page of payments is outside the scan"))
+		}
 		if (before && !after(log, before)) throw fixed(new Error("node: a page of payments is out of order"))
-		if (log.blockNumber < fromBlock || log.blockNumber > toBlock) throw fixed(new Error("node: a page of payments is outside the scan"))
 		before = log
 	}
 	return before

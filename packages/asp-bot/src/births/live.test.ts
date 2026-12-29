@@ -261,6 +261,30 @@ describe("liveBirthSource", () => {
 			expect((await src.payments(token, PIN.number, PIN)).payments).toHaveLength(20)
 		})
 
+		// The page that fills the window holds `split` logs of the open block and the rest of the next; `pages - 1`
+		// pages come before it.
+		it.each([
+			["straddles two blocks", 6, 7, 10],
+			["opens the pin's own block", 9, PIN.number, 0],
+		])("ends a window at the last whole block when the page that fills it %s", async (_, open, next, split) => {
+			const page = await fullPage(() => open)
+			const pages = PAYMENT_WINDOW / page.length
+			const at = (read: number) =>
+				page.map((l, i) => ({ ...l, txIndexWithinBlock: read, blockNumber: BlockNumber(read < pages || i < split ? open : next) }))
+			const window = await scan(async (read) => at(read))
+			expect([window.through, window.payments.length]).toEqual([next - 1, PAYMENT_WINDOW - page.length + split])
+			expect(window.payments.every((p) => p.block < next)).toBe(true)
+		})
+
+		// A one-log page, so no order check sees the log.
+		it("refuses a page whose first log names no whole block", async () => {
+			const [log] = await fullPage(() => 6)
+			for (const blockNumber of [Number.NaN, 6.5]) {
+				const odd = async (read: number) => (read === 1 ? [{ ...log, blockNumber }] : [])
+				await expect(scan(odd)).rejects.toThrow(/^node: a page of payments is outside the scan$/)
+			}
+		})
+
 		it(`ends a window at the last block it read whole once it holds ${PAYMENT_WINDOW} payments, and refuses a block holding that many`, async () => {
 			const page = await fullPage(() => 6)
 			const pages = PAYMENT_WINDOW / page.length

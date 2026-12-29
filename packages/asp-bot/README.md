@@ -13,7 +13,8 @@ build a label path. Demo grade: snapshots live in memory, and a restart serves o
    and then its leaves (see The ASP API). It refuses leaves that do not hash to the block's root. For
    the root it matched last, it asks the API's root alone, on the same floor (see Trusted inputs).
 3. Builds the approved birth set from the verdicts it kept since its last pin and the blocks after it
-   (see Births), and halts with `births_pending` while a birth is still unjudged. A scan that throws
+   (see Births), and halts with `births_pending` while a birth is still unjudged or the payment
+   windows are short of the pin. A scan that throws
    fails the tick (`tick_failed`), and so does a list longer than one tree holds. In either case a
    pool change that drops a leaf of the record's pool list still posts, with the record's own birth
    list, and logs `births_pending` with `removal: true`.
@@ -189,12 +190,13 @@ and, for an announcement, sits in the block the PXE found the event in, is a fac
 The bot keeps such verdicts in memory with the pin they were read at, and a later tick reuses them
 when its own pin links to that one: the same block, or a later one whose archive proves it. Each tick
 still reads every event from the PXE, which is local, but reads receipts only for events it has not
-judged, and `RequestPaid` events only for the blocks after the last pin. A tick costs what changed
-since the last one, not the whole history.
+judged, and `RequestPaid` events only past the last block its payment windows read whole. A tick costs
+what changed since the last one, not the whole history.
 
 - **Reorg.** When the last pin does not link, the tick rolls back to the node's proven tip, kept with the
   pin once its archive proved it: verdicts at or below that block stay, and the tick reads again above
-  it. Without such a block it scans in full. A rollback or rescan logs `birth_rescan`.
+  it, its payment windows from that block or from where they had reached, whichever is lower. Without
+  such a block it scans in full. A rollback or rescan logs `birth_rescan`.
 - **Failed reads.** A failed read that finds events (the PXE, the payment query, the link check), a
   payment page that places a payment outside the blocks it was asked for or a payment whose verdict is
   kept in a new block, or a pin that changes during the tick fails the tick, keeping nothing. A node that
@@ -258,9 +260,10 @@ holder of the code (commitment, payment key and `E.x`), logs
 `RequestPaid { commitment, payer, amount, eph_x, intake }` in public, where `intake` is the registry's
 intake that B checked. Against the tick's pin:
 
-1. The bot pages the token's `RequestPaid` events over the blocks after its last pin, each page
-   anchored at the pin's hash, so the node answers as of that block or refuses, and keeps them as
-   candidate payments by commitment. An unpaid request is not seen and costs nothing.
+1. The bot pages the token's `RequestPaid` events past the last block its windows read whole, one
+   window a tick (see Page limit), each page anchored at the pin's hash, so the node answers as of
+   that block or refuses, and keeps them as candidate payments by commitment. An unpaid request is
+   not seen and costs nothing.
 2. Each candidate B must have succeeded at or below the pin, in a block that is the pin or in the
    pin's archive, with an effect that is a leaf of that block's tx-effects tree (the node's
    witnesses, verified by the bot), and carry the commitment's completion nullifier. Its fields come

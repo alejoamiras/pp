@@ -416,7 +416,7 @@ describe("the incremental birth scan", () => {
 	)
 
 	const inconsistent =
-		"under answers that disagree, adds a leaf only inside a conflict group, removes none it kept, and converges at the next clean tick"
+		"under answers that disagree, adds a leaf only inside a conflict group, removes none it kept, and converges once clean ticks reach the pin"
 	const pi = propertyParams(import.meta.url, inconsistent, 250, 20_000)
 	it(
 		inconsistent,

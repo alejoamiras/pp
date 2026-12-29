@@ -6,6 +6,7 @@ import type { PaidLog, Receipt, RequestPaid } from "./check"
 import { type BirthPin, type BirthSource, BirthReader } from "./reader"
 
 const token = AztecAddress.fromBigIntUnsafe(0x7001n)
+const other = AztecAddress.fromBigIntUnsafe(0x7002n)
 // Wide values: a short one would turn up by chance inside the hashes the leak check searches.
 const intake = AztecAddress.fromBigIntUnsafe(0x0b1a2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8fn)
 const payer = AztecAddress.fromBigIntUnsafe(0x2f3e4d5c6b7a8998a7b6c5d4e3f201122334455667788990aabbccddeeff0011n)
@@ -13,11 +14,15 @@ const PIN: BirthPin = { number: 10, hash: "0x0a" }
 const hashOf = (block: number) => `0x${block.toString(16).padStart(2, "0")}`
 const labelOf = (ephX: bigint) => ephX ^ 0x1abe1n
 
-/** Request `n` paid alone in block `block`. */
-async function paid(n: bigint, block: number) {
+/** Request `n` of token `t` paid alone in block `block`. */
+async function paid(n: bigint, block: number, t = token) {
 	const [commitment, ephX] = [0xc0c0n, 0xe9e9n].map((tag) => (tag << 236n) + n) as [bigint, bigint]
 	const log: PaidLog = { commitment, payer, amount: 30n, ephX, intake }
-	const nullifiers = [0x2n, await siloedRequestCompletion({ token, commitment }), await siloedRequestEphemeralNullifier({ token, ephX })]
+	const nullifiers = [
+		0x2n,
+		await siloedRequestCompletion({ token: t, commitment }),
+		await siloedRequestEphemeralNullifier({ token: t, ephX }),
+	]
 	const txHash = `0xb${n}`
 	const receipt: Receipt = {
 		success: true,
@@ -31,23 +36,28 @@ async function paid(n: bigint, block: number) {
 		anchored: "ok",
 	}
 	const event: RequestPaid = { ...log, txHash, block }
-	return { event, receipt, leaf: aspLeaf(labelOf(ephX)) }
+	return { event, receipt, leaf: aspLeaf(labelOf(ephX)), token: t }
 }
 
 /**
  * A node that answers at most `size` payments a window and, as a full window must, ends it at the last block it
- * holds whole. `asked` records where each window starts.
+ * holds whole. `asked` records where each window starts, by token.
  */
 function windowed(payments: Awaited<ReturnType<typeof paid>>[], size: number) {
 	const asked: number[] = []
+	const byToken = new Map<string, number[]>()
 	const src: BirthSource = {
 		syncedBlock: async () => PIN.number,
 		blockHash: async (n) => hashOf(n),
 		announcements: async () => [],
 		requestLabel: async (_, ephX) => labelOf(ephX),
-		payments: async (_, from, pin) => {
+		payments: async (t, from, pin) => {
 			asked.push(from)
-			const found = payments.map((p) => p.event).filter((p) => p.block >= from && p.block <= pin.number)
+			byToken.set(t.toString(), [...(byToken.get(t.toString()) ?? []), from])
+			const found = payments
+				.filter((p) => p.token.equals(t))
+				.map((p) => p.event)
+				.filter((p) => p.block >= from && p.block <= pin.number)
 			const open = found[size - 1]?.block
 			if (open === undefined) return { payments: found, through: pin.number }
 			return { payments: found.filter((p) => p.block < open), through: open - 1 }
@@ -59,7 +69,7 @@ function windowed(payments: Awaited<ReturnType<typeof paid>>[], size: number) {
 		},
 		isAncestor: async () => true,
 	}
-	return { src, asked }
+	return { src, asked, byToken }
 }
 
 const sorted = (l: readonly bigint[] | null) => (l === null ? null : [...l].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)))
@@ -84,5 +94,56 @@ describe("a payment scan in windows", () => {
 		await ticks(new BirthReader(node.src, [token], intake, () => {}), 2)
 		const again = await ticks(new BirthReader(node.src, [token], intake, () => {}), 4)
 		expect(again.map((s) => s.leaves && sorted(s.leaves))).toEqual([null, null, null, all])
+	})
+
+	type Window = Awaited<ReturnType<BirthSource["payments"]>>
+	const bad: [string, (w: Window, later: RequestPaid) => Window][] = [
+		["a fraction for its end", (w) => ({ ...w, through: 5.5 })],
+		["a numeric string for its end", (w) => ({ ...w, through: "5" as unknown as number })],
+		["no number for its end", (w) => ({ ...w, through: Number.NaN })],
+		["an end before its start", (w) => ({ ...w, through: 3 })],
+		["an end past the pin", (w) => ({ ...w, through: 11 })],
+		["a payment inside the pin but past its end", (w, later) => ({ ...w, payments: [...w.payments, later] })],
+		["a payment at no whole block", (w) => ({ ...w, payments: w.payments.map((p, i) => (i === 0 ? { ...p, block: 4.5 } : p)) })],
+	]
+	it.each(bad)("refuses a window with %s, keeping the facts and the progress it had", async (_, distort) => {
+		const payments = await Promise.all([2, 3, 4, 5, 6, 7, 8].map((block, i) => paid(BigInt(i + 1), block)))
+		const node = windowed(payments, 3)
+		const reader = new BirthReader(node.src, [token], intake, () => {})
+		expect((await reader.leaves(PIN)).counts.paidThrough).toBe(3)
+		const before = reader.position
+		const honest = node.src.payments
+		node.src.payments = async (t, from, pin) =>
+			distort(await honest(t, from, pin), (payments[5] as Awaited<ReturnType<typeof paid>>).event)
+		await expect(reader.leaves(PIN)).rejects.toThrow(/^payment query for blocks 4 to /)
+		expect(reader.position).toEqual(before)
+		node.src.payments = honest
+		expect((await reader.leaves(PIN)).counts.paidThrough).toBe(5)
+		expect(node.asked).toEqual([1, 4, 4])
+	})
+
+	it("reads no window again for a token at the pin, and returns no list until every token is there", async () => {
+		const ahead = await paid(9n, 2, other)
+		const behind = await Promise.all([2, 3, 4, 5, 6, 7, 8].map((block, i) => paid(BigInt(i + 1), block)))
+		const node = windowed([ahead, ...behind], 3)
+		const reader = new BirthReader(node.src, [token, other], intake, () => {})
+		const scans = []
+		for (let i = 0; i < 4; i++) scans.push(await reader.leaves(PIN))
+		expect(scans.map((s) => s.leaves && sorted(s.leaves))).toEqual([null, null, null, sorted([ahead, ...behind].map((p) => p.leaf))])
+		expect([node.byToken.get(token.toString()), node.byToken.get(other.toString())]).toEqual([[1, 4, 6, 8], [1]])
+	})
+
+	it("at the cap, returns no list and says nothing of a full one until the windows reach the pin", async () => {
+		const payments = await Promise.all([2, 3, 4, 5, 6, 7, 8].map((block, i) => paid(BigInt(i + 1), block)))
+		const logs: string[] = []
+		const reader = new BirthReader(windowed(payments, 5).src, [token], intake, (event) => logs.push(event), { maxBirths: 2 })
+		const first = await reader.leaves(PIN)
+		expect([first.leaves, first.counts.cap, first.counts.paidThrough, logs]).toEqual([null, "held", 5, []])
+		const second = await reader.leaves(PIN)
+		expect([sorted(second.leaves), second.counts.cap, logs]).toEqual([
+			sorted(payments.slice(0, 2).map((p) => p.leaf)),
+			"full",
+			["births_full"],
+		])
 	})
 })
