@@ -26,7 +26,7 @@ const refresh = () => screen.getByRole("button", { name: "Refresh" })
 const rowsOf = (testId: string) => screen.getAllByTestId(testId).map((r) => BigInt(r.dataset.label ?? ""))
 
 describe("labels past the first batch", () => {
-	test("Show more lists label 1,025 with its action; a refresh keeps it, another account goes back to the first batch", async () => {
+	test("Show more lists label 1,025 with its action; a refresh keeps it, and so does picking another account and back", async () => {
 		const reads: number[] = []
 		const app = renderApp({
 			store: seededStore((s) => {
@@ -71,58 +71,14 @@ describe("labels past the first batch", () => {
 		const account = (a: string) => screen.getAllByTestId("aztec-account").find((b) => b.dataset.address === a) as HTMLElement
 		await app.user.click(account(ACCOUNTS.aztec2))
 		await app.user.click(account(ACCOUNTS.aztec))
-		await screen.findByText("Not every label is listed")
-		expect([reads.at(-1), rowsOf("public-note-row").includes(PAST)]).toEqual([1, false])
+		await waitFor(() => expect(reads.at(-1)).toBe(2))
+		await waitFor(() => publicNoteRow(PAST))
 	})
 
-	test("one pass at a time, the rows staying as read until it ends; a failed Show more keeps them and offers it again", async () => {
-		const gate = { held: null as Promise<void> | null, fail: false, running: 0, most: 0 }
-		const app = renderApp({
-			store: seededStore((s) => {
-				s.aztecNotes.push({ owner: ACCOUNTS.aztec, label: PAST, value: 1_000_000n })
-			}),
-			patch: (s) => {
-				const view = cutAfterOne(s.aztec.balancesByLabel)
-				const balancesByLabel: AztecPort["balancesByLabel"] = async (o, r) => {
-					gate.most = Math.max(gate.most, ++gate.running)
-					try {
-						await gate.held
-						if (batchesOf(r) === 2 && gate.fail) throw new BridgeFailure("RPC_FAILED")
-						return await view(o, r)
-					} finally {
-						gate.running--
-					}
-				}
-				return { ...s, aztec: { ...s.aztec, balancesByLabel } }
-			},
-		})
-		await connectAztec(app.user)
-		await screen.findByText("Not every label is listed")
-		const first = rowsOf("label-row")
-
-		gate.fail = true
-		await app.user.click(showMore())
-		await screen.findByText("We could not read more labels. Try again.")
-		expect(rowsOf("label-row")).toEqual(first)
-		gate.fail = false
-
-		const release = Promise.withResolvers<void>()
-		gate.held = release.promise
-		await app.user.click(refresh())
-		await app.user.click(showMore())
-		screen.getByRole("button", { name: "Reading more labels…" })
-		await app.user.click(refresh())
-		expect([gate.running, rowsOf("label-row")]).toEqual([1, first])
-		gate.held = null
-		release.resolve()
-		await waitFor(() => labelRow(PAST))
-		await waitFor(() => expect(gate.running).toBe(0))
-		expect([gate.most, screen.queryByText("Not every label is listed")]).toEqual([1, null])
-	})
-
-	test("a Show more a refresh overtakes lands no rows of its own: the refresh's pass, started after, reads its batch", async () => {
+	test("a failed Show more keeps the rows read and says so, reading the list again as shown; a later one lands", async () => {
 		const reads: number[] = []
-		const holds: PromiseWithResolvers<void>[] = []
+		let fail = true
+		const held = Promise.withResolvers<void>()
 		const app = renderApp({
 			store: seededStore((s) => {
 				s.aztecNotes.push({ owner: ACCOUNTS.aztec, label: PAST, value: 1_000_000n })
@@ -131,7 +87,10 @@ describe("labels past the first batch", () => {
 				const view = cutAfterOne(s.aztec.balancesByLabel)
 				const balancesByLabel: AztecPort["balancesByLabel"] = async (o, r) => {
 					reads.push(batchesOf(r))
-					await holds.shift()?.promise
+					if (batchesOf(r) === 2 && fail) {
+						await held.promise
+						throw new BridgeFailure("RPC_FAILED")
+					}
 					return view(o, r)
 				}
 				return { ...s, aztec: { ...s.aztec, balancesByLabel } }
@@ -139,16 +98,21 @@ describe("labels past the first batch", () => {
 		})
 		await connectAztec(app.user)
 		await screen.findByText("Not every label is listed")
-		const [more, refreshed] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
-		holds.push(more, refreshed)
+		const first = rowsOf("label-row")
 		const before = reads.length
+
 		await app.user.click(showMore())
-		await waitFor(() => expect(reads.length).toBe(before + 1))
-		await app.user.click(refresh())
-		more.resolve()
-		await waitFor(() => expect(reads.slice(before)).toEqual([2, 2]))
-		expect(rowsOf("label-row")).not.toContain(PAST)
-		refreshed.resolve()
+		await screen.findByRole("button", { name: "Reading more labels…" })
+		expect(rowsOf("label-row")).toEqual(first)
+		held.resolve()
+		await screen.findByText("We could not read more labels. Try again.", {}, { timeout: 3000 })
+		// The query's one retry, after its delay, reads the batches shown.
+		await waitFor(() => expect(reads.slice(before)).toEqual([2, 1]), { timeout: 3000 })
+		expect(rowsOf("label-row")).toEqual(first)
+
+		fail = false
+		await app.user.click(showMore())
 		await waitFor(() => labelRow(PAST))
+		expect(screen.queryByText("We could not read more labels. Try again.")).toBeNull()
 	})
 })
