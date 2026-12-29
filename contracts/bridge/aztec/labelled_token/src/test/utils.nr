@@ -31,8 +31,8 @@ pub struct Setup {
     pub token: AztecAddress,
 }
 
-/// The stub is the minter; the real registry is deployed with nothing posted, `admin` as its admin
-/// and birth intake, `poster` as its poster.
+/// The stub is the minter, holding neither a TEE registry nor its recipient, so discovery takes every output; the
+/// real registry is deployed with nothing posted, `admin` as its admin and birth intake, `poster` as its poster.
 pub unconstrained fn setup() -> Setup {
     let mut env = TestEnvironment::new();
     let admin = env.create_light_account();
@@ -68,6 +68,7 @@ unconstrained fn deploy_token(
 ) -> Setup {
     let user = env.create_light_account();
     let stub = env.deploy("@bridge_stub/BridgeStub").without_initializer();
+    env.call_public(admin, BridgeStub::at(stub).set_tee(EthAddress::zero(), AztecAddress::zero()));
     let init = LabelledToken::interface().constructor(NAME, SYMBOL, DECIMALS, stub, registry);
     let token = env.deploy("LabelledToken").with_public_initializer(admin, init);
     store_seed(env, token, SEED);

@@ -313,7 +313,7 @@ pub unconstrained fn register_signer_leaf(
 /// What a PXE takes a token's protected outputs under: S1s of one link, signed by a key that link's TEE registry
 /// registered with its L2 recipient.
 #[derive(Deserialize, Eq, Serialize)]
-pub struct DiscoveryPin {
+pub struct DiscoveryLink {
     pub tee_registry: EthAddress,
     pub tee_l2_recipient: AztecAddress,
     /// `linkHashV1`'s high and low 128 bits.
@@ -413,10 +413,10 @@ unconstrained fn anchor_refusal<EnvArchive, EnvTime>(s1: ValidityRecord, chain: 
     }
 }
 
-/// Whether the L1→L2 tree with root `root` holds `pin`'s registration of `s1`'s key at `s1`'s index: the leaf is
+/// Whether the L1→L2 tree with root `root` holds `link`'s registration of `s1`'s key at `s1`'s index: the leaf is
 /// rebuilt at that index and its witness folded from it, so the index the S1 names is checked, never trusted.
 unconstrained fn registered<Env>(
-    pin: DiscoveryPin,
+    link: DiscoveryLink,
     s1: ValidityRecord,
     chain_id: Field,
     version: Field,
@@ -426,7 +426,7 @@ unconstrained fn registered<Env>(
     let index = s1.registration_leaf_index;
     // Folding takes the index's low bits only, and fails on an index past the tree.
     if (index as u64) < (1 << L1_TO_L2_MSG_TREE_HEIGHT as u64) {
-        let leaf = register_signer_leaf(pin.tee_registry, chain_id, pin.tee_l2_recipient, version, s1.key, index);
+        let leaf = register_signer_leaf(link.tee_registry, chain_id, link.tee_l2_recipient, version, s1.key, index);
         let witness = witness_of(leaf);
         witness.is_some() & (root_from_sibling_path(leaf, index, witness.unwrap_unchecked().1) == root)
     } else {
@@ -436,16 +436,16 @@ unconstrained fn registered<Env>(
 
 /// The first check a protected output with siloed note hash `siloed_note_hash` fails under the S1 its transaction
 /// `effect` publishes under `siloed_tag`, or `OUTPUT_TAKEN`. In order: the S1 reads as `decodeValidityLogsV1` reads
-/// it; its link hash is the pinned one; it lists the output exactly once, and the effect holds it exactly once; its
-/// required nullifiers and its exits are all among the effect's; the pinned registry registered its key with the
-/// pinned recipient at its index, by a witness from `witness_of` that folds to `l1_to_l2_root`; its signature verifies
+/// it; its link hash is `link`'s; it lists the output exactly once, and the effect holds it exactly once; its
+/// required nullifiers and its exits are all among the effect's; `link`'s registry registered its key with `link`'s
+/// recipient at its index, by a witness from `witness_of` that folds to `l1_to_l2_root`; its signature verifies
 /// under that key; its anchor is a block of the reader's archive; and a screened S1's transaction landed within
 /// `SPEND_WINDOW` of that anchor's time. These are the rules a later spend of the output is held to. `chain_id`,
 /// `version` and `l1_to_l2_root` come from the reader's synced header, and `chain` reads its archive. The key is on
 /// the curve once registered, so the signature, whose verification assumes it, runs after the registration; the
 /// anchor's checks read the chain, so they run last.
 pub unconstrained fn output_refusal<Env, EnvArchive, EnvTime>(
-    pin: DiscoveryPin,
+    link: DiscoveryLink,
     siloed_note_hash: Field,
     effect: TxEffect,
     siloed_tag: Field,
@@ -465,7 +465,7 @@ pub unconstrained fn output_refusal<Env, EnvArchive, EnvTime>(
         REFUSED_DA
     } else {
         let s1 = record.unwrap_unchecked();
-        if s1.link_hash != pin.link_hash {
+        if s1.link_hash != link.link_hash {
             REFUSED_LINK
         } else if count_of(s1.siloed_note_hashes, siloed_note_hash) != 1 {
             REFUSED_LISTING
@@ -475,7 +475,7 @@ pub unconstrained fn output_refusal<Env, EnvArchive, EnvTime>(
             REFUSED_NULLIFIERS
         } else if !all_within(s1.exit_message_hashes, effect.l2_to_l1_msgs) {
             REFUSED_EXITS
-        } else if !registered(pin, s1, chain_id, version, l1_to_l2_root, witness_of) {
+        } else if !registered(link, s1, chain_id, version, l1_to_l2_root, witness_of) {
             REFUSED_REGISTRATION
         } else if !signature_verifies(s1.key, s1.r, s1.s, s1.v, validity_digest_v1(s1)) {
             REFUSED_SIGNATURE

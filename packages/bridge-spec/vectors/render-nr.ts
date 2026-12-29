@@ -345,6 +345,30 @@ const SECTION_TESTS: Record<string, (s: Sections) => string> = {
 				'        assert(validity_payload_from_logs(logs, siloed_tag).expect(f"validity[{i}]") == payload, f"validity[{i}]");',
 			].join("\n"),
 		),
+	linkHash: (s) =>
+		sectionTest(
+			"link_hash",
+			"(Field, Field, Field, Field, Field, Field, Field, [Field; 2])",
+			s.linkHash.map((c) =>
+				tuple([
+					...[c.chainId, c.rollupVersion, c.teeRegistry, c.teeL2Recipient, c.hub, c.token, c.portal].map(n),
+					halves(c.linkHash),
+				]),
+			),
+			[
+				"        let (chain_id, version, registry, recipient, hub, token, portal, link_hash) = cases[i];",
+				"        let ours = link_hash_v1(",
+				"            chain_id,",
+				"            version,",
+				"            EthAddress::from_field(registry),",
+				"            AztecAddress::from_field(recipient),",
+				"            AztecAddress::from_field(hub),",
+				"            AztecAddress::from_field(token),",
+				"            EthAddress::from_field(portal),",
+				"        );",
+				'        assert(ours == link_hash, f"linkHash[{i}]");',
+			].join("\n"),
+		),
 	// Readers take a signature by verifying r ‖ s under the published key, never by recovering it.
 	validitySignature: (s) =>
 		sectionTest(
@@ -409,7 +433,7 @@ const SECTION_TESTS: Record<string, (s: Sections) => string> = {
 				"        let path = [0; L1_TO_L2_MSG_TREE_HEIGHT];",
 				"        let root = root_from_sibling_path(leaf, index, path) + if root_matches { 0 } else { 1 };",
 				"        let witness_of = |l: Field| if l == leaf { Option::some((index, path)) } else { Option::none() };",
-				"        let pin = DiscoveryPin {",
+				"        let link = DiscoveryLink {",
 				"            tee_registry: EthAddress::from_field(registry),",
 				"            tee_l2_recipient: AztecAddress::from_field(recipient),",
 				"            link_hash,",
@@ -430,7 +454,7 @@ const SECTION_TESTS: Record<string, (s: Sections) => string> = {
 				"            landed: (landed_number, landed_hash),",
 				`            spend_window: ${SPEND_WINDOW},`,
 				"        };",
-				"        let verdict = output_refusal(pin, note, effect, siloed_tag, chain_id, version, root, witness_of, chain);",
+				"        let verdict = output_refusal(link, note, effect, siloed_tag, chain_id, version, root, witness_of, chain);",
 				'        assert(verdict == refusal, f"validityDiscovery[{i}]");',
 			].join("\n"),
 		),
@@ -538,12 +562,13 @@ use bridge_message::{
 };
 use claim_secret_lib::derive_claim_secret;
 use pp_hash::{assert_lean_imt_member, hash_1, hash_2, LabelPath, lean_imt_root};
+use pp_hash::link::link_hash_v1;
 use pp_hash::birth::{
     birth_id, birth_label, birth_nullifier, note_commitment, request_completion, request_ephemeral_nullifier,
     request_key_hash, request_label, request_nullifier, request_sealed_validity, request_secret, request_validity,
 };
 use pp_hash::validity::{
-    ChainView, decode_validity_payload, DiscoveryPin, output_refusal, register_signer_content, register_signer_leaf,
+    ChainView, decode_validity_payload, DiscoveryLink, output_refusal, register_signer_content, register_signer_leaf,
     signature_verifies, validity_digest_v1, validity_payload_from_logs,
 };
 use pp_hash::validity_da::{
@@ -604,6 +629,7 @@ export function renderNoir(s: Sections): string {
 		"noteHash",
 		"messageNullifier",
 		"logTag",
+		"linkHash",
 		"validityDa",
 		"validityRecord",
 		"validitySignature",
