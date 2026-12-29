@@ -15,7 +15,8 @@ export type Refused = { event: "birth_refused" | "payment_refused"; txHash: stri
 /**
  * What a later tick may still admit: `slots` births at most, none in a block below `from` (Infinity when none).
  * A shield not final opens its own lowest block; a commitment with a payment not final opens the lowest block
- * of any of its payments, since it may then stand on an older one, and a slot unless it is admitted already.
+ * of its payments that may stand (all but those refused for good), since it may then stand on an older one, and a
+ * slot unless it is admitted already.
  */
 export type Open = { from: number; slots: number }
 
@@ -116,7 +117,8 @@ function opened(shields: ShieldView[], requests: RequestView[], admitted: Set<bi
 	for (const s of shields) if (!s.final) add(s.place.block, 1)
 	for (const v of requests) {
 		if (!v.payments.some((p) => !p.final)) continue
-		add(Math.min(...v.payments.map((p) => p.place.block)), admitted.has(v.commitment) ? 0 : 1)
+		const standing = v.payments.filter((p) => !p.final || ("verdict" in p.outcome && p.outcome.verdict.ok))
+		add(Math.min(...standing.map((p) => p.place.block)), admitted.has(v.commitment) ? 0 : 1)
 	}
 	return open
 }

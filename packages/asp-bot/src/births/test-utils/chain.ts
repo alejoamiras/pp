@@ -20,18 +20,36 @@ export const labelOf = (token: AztecAddress, ephX: bigint): bigint => requestLab
 
 export type ModelBlock = { number: number; hash: string; parent: ModelBlock | null; txs: ModelTx[] }
 
-/** A block tree with one canonical tip; a reorg moves the tip, and the abandoned tips can come back. */
+/**
+ * A block tree with one canonical tip; a reorg moves the tip, and the abandoned tips can come back. With `unique`,
+ * a successful transaction that repeats a nullifier of the tip's chain is not mined, as the protocol refuses it.
+ */
 export class Chain {
 	readonly genesis: ModelBlock = { number: 0, hash: "0x00", parent: null, txs: [] }
 	readonly all: ModelBlock[] = [this.genesis]
 	tip: ModelBlock = this.genesis
 	private readonly abandoned: ModelBlock[] = []
 
-	mine(txs: ModelTx[]): ModelBlock {
+	constructor(private readonly unique = false) {}
+
+	mine(all: ModelTx[]): ModelBlock {
+		const txs = this.unique ? this.fresh(all) : all
 		const b = { number: this.tip.number + 1, hash: `0x${(this.all.length * 0x1000 + 0xb).toString(16)}`, parent: this.tip, txs }
 		this.all.push(b)
 		this.tip = b
 		return b
+	}
+
+	private fresh(txs: ModelTx[]): ModelTx[] {
+		const spent = new Set<bigint>()
+		for (const b of this.blocks(this.tip, 1, this.tip.number))
+			for (const t of b.txs) if (t.success) for (const n of t.nullifiers) spent.add(n)
+		return txs.filter((t) => {
+			if (!t.success) return true
+			if (t.nullifiers.some((n) => spent.has(n))) return false
+			for (const n of t.nullifiers) spent.add(n)
+			return true
+		})
 	}
 
 	/** Drops the top `depth` blocks and returns their transactions, newest block first. */
@@ -174,7 +192,7 @@ export class ModelSource implements BirthSource {
 	private rate = 0
 	private receiptRate = 0
 	private actions = new Map<number, () => void>()
-	/** Transactions whose receipt the node answered without a fault: `late` meets only the others. */
+	/** Transactions whose receipt the node answered without a fault since the last restart: `late` meets only the others. */
 	private readonly answered = new Set<string>()
 
 	constructor(
@@ -182,6 +200,11 @@ export class ModelSource implements BirthSource {
 		private readonly mode: Mode,
 		private readonly random: () => number,
 	) {}
+
+	/** The bot restarts: its reader judges every event again. */
+	restart(): void {
+		this.answered.clear()
+	}
 
 	/**
 	 * Starts a tick: `rate` is each discovery call's chance of a fault and `receiptRate` each receipt read's;
@@ -228,8 +251,8 @@ export class ModelSource implements BirthSource {
 	}
 
 	/**
-	 * The PXE places the oldest event still unjudged, the only kind whose block can matter, in the block asked for:
-	 * above the receipt that proves it.
+	 * The PXE places the oldest event whose receipt no read has answered yet in the block asked for, above the
+	 * receipt that proves it. One it keeps placing high after an honest answer is a known limit, so not modelled.
 	 */
 	private late<T extends { txHash: string; at: { block: number; hash: string } }>(found: T[], toBlock: number): T[] {
 		const top = this.chain.canonical(toBlock)
