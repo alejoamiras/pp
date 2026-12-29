@@ -1,5 +1,7 @@
 import { BaseError, type HttpTransport, HttpRequestError, http, ResponseBodyTooLargeError, RpcRequestError } from "viem"
 
+export { FinalizedBlocks, type FinalizedRead, finalizedBlock } from "./finalized.ts"
+
 /** The cap on one answer's body, viem's own default, for every answer but a 2xx one to a one-block `eth_getLogs`. */
 const MAX_BODY_BYTES = 10 * 1024 * 1024
 

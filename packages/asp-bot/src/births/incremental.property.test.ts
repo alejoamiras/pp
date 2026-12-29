@@ -2,9 +2,8 @@ import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import * as fc from "fast-check"
 import { describe, expect, it } from "vitest"
 import { propertyParams } from "../../../../vitest.base"
-import type { RequestPaid } from "./check"
 import { BirthReader, type BirthScan } from "./reader"
-import type { BirthPin } from "./source"
+import type { BirthPin, PaymentWindow } from "./source"
 import { Chain, type Mode, ModelSource, pinOf, referenceView } from "./test-utils/chain"
 import { buildTx, conflictLeaves, INTAKE, paidCount, TOKENS, type TxSpec } from "./test-utils/events"
 import { referenceLeaves } from "./test-utils/reference"
@@ -77,6 +76,8 @@ const history = fc.record({
 	steps: fc.array(step, { minLength: 6, maxLength: 24 }),
 	seed: fc.integer(),
 	readConcurrency: fc.integer({ min: 1, max: 8 }),
+	// The most payments a node answers in one window.
+	window: fc.constantFrom(Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, 1, 2),
 })
 
 type History = typeof history extends fc.Arbitrary<infer T> ? T : never
@@ -123,7 +124,7 @@ class Run {
 		// The contract's nullifiers allow one standing payment per commitment and per E.x; past the cap, a later one
 		// that the model alone allows would refuse a request already in the list.
 		this.chain = new Chain(cap !== undefined)
-		this.src = new ModelSource(this.chain, mode, random)
+		this.src = new ModelSource(this.chain, mode, random, h.window)
 		this.reader = this.newReader()
 	}
 
@@ -168,9 +169,10 @@ class Run {
 		return actions
 	}
 
-	async tick(t: Tick): Promise<void> {
+	/** Whether the tick returned a set. */
+	async tick(t: Tick): Promise<boolean> {
 		const top = this.chain.canonical(Math.max(0, this.chain.tip.number - t.lag))
-		if (!top) return
+		if (!top) return true
 		const pin = pinOf(top)
 		const clean = t.rate === 0 && t.receipts === 0 && !t.mid
 		this.src.tick(t.rate, t.receipts, this.actions(t))
@@ -182,10 +184,11 @@ class Run {
 			expect(clean, `a clean tick never fails: ${e}`).toBe(false)
 			expect(this.reader.position, "a failed tick keeps the frontier and the proven block").toEqual(before)
 			this.stats.failed++
-			return
+			return false
 		}
 		this.committed(pin, scan, !!t.mid)
 		if (scan.leaves) await this.check(t, pin, scan.leaves, scan.counts, clean)
+		return scan.leaves !== null
 	}
 
 	private committed(pin: BirthPin, scan: BirthScan, moved: boolean): void {
@@ -203,9 +206,10 @@ class Run {
 			return
 		}
 		if (scan.counts.cap === "held") this.stats.held++
-		const held = scan.counts.pending > 0 || scan.counts.cap === "held"
-		expect(held, "no set only while a judgment is pending or holds a full list").toBe(true)
-		expect(this.src.fired.length > 0 || moved, "no set needs a fault").toBe(true)
+		const behind = scan.counts.paidThrough < pin.number
+		const held = scan.counts.pending > 0 || scan.counts.cap === "held" || behind
+		expect(held, "no set only while a judgment is pending, a full list is held or the windows are short of the pin").toBe(true)
+		expect(this.src.fired.length > 0 || moved || behind, "no set needs a fault or a window short of the pin").toBe(true)
 		this.stats.pending++
 	}
 
@@ -252,7 +256,10 @@ class Run {
 async function replay(mode: Mode, h: History, seen: Stats, cap?: number): Promise<void> {
 	const run = new Run(mode, h, cap)
 	for (const s of h.steps) await run.step(s)
-	await run.tick({ kind: "tick", lag: 0, proven: { at: "none" }, rate: 0, receipts: 0, mid: undefined })
+	// Clean ticks until the payment windows reach the tip; each reads at least one more block.
+	const clean = { kind: "tick", lag: 0, proven: { at: "none" }, rate: 0, receipts: 0, mid: undefined } as const
+	let ticks = 0
+	while (!(await run.tick(clean))) expect(++ticks, "clean ticks reach a set").toBeLessThanOrEqual(run.chain.tip.number)
 	for (const k of Object.keys(seen) as (keyof Stats)[]) seen[k] += run.stats[k]
 }
 
@@ -276,12 +283,12 @@ describe("the incremental birth scan", () => {
 	/** A node whose payment page can add every earlier payment again as the pin's, or place each payment in block 2. */
 	class Paging extends ModelSource {
 		page: "honest" | "again" | "misplace" = "honest"
-		async payments(token: AztecAddress, fromBlock: number, pin: BirthPin): Promise<RequestPaid[]> {
-			const found = await super.payments(token, fromBlock, pin)
-			if (this.page === "misplace") return found.map((p) => ({ ...p, block: 2 }))
-			if (this.page === "honest") return found
-			const earlier = (await super.payments(token, 1, pin)).filter((p) => p.block < fromBlock)
-			return [...found, ...earlier.map((p) => ({ ...p, block: pin.number }))]
+		async payments(token: AztecAddress, fromBlock: number, pin: BirthPin): Promise<PaymentWindow> {
+			const window = await super.payments(token, fromBlock, pin)
+			if (this.page === "misplace") return { ...window, payments: window.payments.map((p) => ({ ...p, block: 2 })) }
+			if (this.page === "honest") return window
+			const earlier = (await super.payments(token, 1, pin)).payments.filter((p) => p.block < fromBlock)
+			return { ...window, payments: [...window.payments, ...earlier.map((p) => ({ ...p, block: pin.number }))] }
 		}
 	}
 	const payment = () => buildTx({ kind: "pay", token: 0, payments: [{ commitment: 0, eph: 0 }], flaw: "none" })
@@ -365,7 +372,7 @@ describe("the incremental birth scan", () => {
 		])
 		let n = 0
 		const random = () => draws.get(++n) ?? 0.99
-		const run = new Run("inconsistent", { steps: [], seed: 0, readConcurrency: 1 }, 3, random)
+		const run = new Run("inconsistent", { steps: [], seed: 0, readConcurrency: 1, window: Number.POSITIVE_INFINITY }, 3, random)
 		for (const secret of [0, 1, 2, 3])
 			await run.step({ kind: "mine", txs: [{ kind: "shield", token: 0, secrets: [secret], flaw: "none" }] })
 		await run.step({ kind: "mine", txs: [] })
@@ -382,7 +389,7 @@ describe("the incremental birth scan", () => {
 		])
 		let n = 0
 		const random = () => draws.get(++n) ?? 0.99
-		const run = new Run("inconsistent", { steps: [], seed: 0, readConcurrency: 1 }, 3, random)
+		const run = new Run("inconsistent", { steps: [], seed: 0, readConcurrency: 1, window: Number.POSITIVE_INFINITY }, 3, random)
 		for (const secret of [0, 1, 2, 3])
 			await run.step({ kind: "mine", txs: [{ kind: "shield", token: 0, secrets: [secret], flaw: "none" }] })
 		await run.step({ kind: "mine", txs: [] })
@@ -409,7 +416,7 @@ describe("the incremental birth scan", () => {
 	)
 
 	const inconsistent =
-		"under answers that disagree, adds a leaf only inside a conflict group, removes none it kept, and converges at the next clean tick"
+		"under answers that disagree, adds a leaf only inside a conflict group, removes none it kept, and converges once clean ticks reach the pin"
 	const pi = propertyParams(import.meta.url, inconsistent, 250, 20_000)
 	it(
 		inconsistent,

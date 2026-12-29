@@ -21,7 +21,12 @@ it("is the bounded transport, timing each attempt out at 30 s, the body included
 
 it("ends a read whose body stalls after its headers at the request timeout, and the pass queued behind it then runs", async () => {
 	let requests = 0
-	const url = await servers.serve(({ id }, res) => (requests++ > 0 ? answerBlock(res, id) : stallBody(res)))
+	const url = await servers.serve(({ id, method }, res) => {
+		// A served head starts the transport's finalized read, answered as by an endpoint that names none, and not counted.
+		if (method === "eth_getBlockByNumber")
+			return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id, result: null }))
+		return requests++ > 0 ? answerBlock(res, id) : stallBody(res)
+	})
 	const heads = servedHeads()
 	// Only the read the test waits out runs on a short timeout; the healthy one keeps the transport's own.
 	const reads = [reader(l1Transport(url, heads, { timeout: 300, retryCount: 0 })), reader(l1Transport(url, heads))]

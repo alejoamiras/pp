@@ -99,7 +99,7 @@ function world(shields: Shield[], payments: { event: RequestPaid; receipt: Recei
 		requestLabel: async (_, ephX) => labelOf(ephX),
 		payments: async (_, from, pin) => {
 			calls.payments++
-			return w.payments.map((p) => p.event).filter((p) => p.block >= from && p.block <= pin.number)
+			return { payments: w.payments.map((p) => p.event).filter((p) => p.block >= from && p.block <= pin.number), through: pin.number }
 		},
 		receipt: async (_, txHash) => {
 			calls.receipts++

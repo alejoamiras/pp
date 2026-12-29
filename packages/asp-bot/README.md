@@ -13,7 +13,8 @@ build a label path. Demo grade: snapshots live in memory, and a restart serves o
    and then its leaves (see The ASP API). It refuses leaves that do not hash to the block's root. For
    the root it matched last, it asks the API's root alone, on the same floor (see Trusted inputs).
 3. Builds the approved birth set from the verdicts it kept since its last pin and the blocks after it
-   (see Births), and halts with `births_pending` while a birth is still unjudged. A scan that throws
+   (see Births), and halts with `births_pending` while a birth is still unjudged or the payment
+   windows are short of the pin. A scan that throws
    fails the tick (`tick_failed`), and so does a list longer than one tree holds. In either case a
    pool change that drops a leaf of the record's pool list still posts, with the record's own birth
    list, and logs `births_pending` with `removal: true`.
@@ -47,8 +48,9 @@ feed that lied when the bot posted is not caught by any client (see `@pp/label-p
 
 Every line the tick writes carries `tickMs`, the tick's time so far, and once the births are read their
 counts: `births` and `requests` judged, `fresh` receipts read, `pending`, `unresolved`, `refused` (logged
-or not), `contested`, `paidEvents`, `rescan` (`none`, `rollback` or `full`), `cap` (`below`, `held` or
-`full`, see Full list) and `syncMs`, the PXE sync. A tick that takes more than `tickWarnSec` (default
+or not), `contested`, `paidEvents`, `paidThrough` (the last block every payment window has read, see Page
+limit), `rescan` (`none`, `rollback` or `full`), `cap` (`below`, `held` or `full`, see Full list) and
+`syncMs`, the PXE sync. A tick that takes more than `tickWarnSec` (default
 300) to decide writes `tick_slow`; the wait for a post's inclusion does not
 count. `births_stalled` warns once when the pending count has not fallen for `pendingStallTicks` ticks
 (default 10), and `births_unresolved` once when some births have stayed unresolved that long. A tick that
@@ -188,12 +190,13 @@ and, for an announcement, sits in the block the PXE found the event in, is a fac
 The bot keeps such verdicts in memory with the pin they were read at, and a later tick reuses them
 when its own pin links to that one: the same block, or a later one whose archive proves it. Each tick
 still reads every event from the PXE, which is local, but reads receipts only for events it has not
-judged, and `RequestPaid` events only for the blocks after the last pin. A tick costs what changed
-since the last one, not the whole history.
+judged, and `RequestPaid` events only past the last block its payment windows read whole. A tick costs
+what changed since the last one, not the whole history.
 
 - **Reorg.** When the last pin does not link, the tick rolls back to the node's proven tip, kept with the
   pin once its archive proved it: verdicts at or below that block stay, and the tick reads again above
-  it. Without such a block it scans in full. A rollback or rescan logs `birth_rescan`.
+  it, its payment windows from that block or from where they had reached, whichever is lower. Without
+  such a block it scans in full. A rollback or rescan logs `birth_rescan`.
 - **Failed reads.** A failed read that finds events (the PXE, the payment query, the link check), a
   payment page that places a payment outside the blocks it was asked for or a payment whose verdict is
   kept in a new block, or a pin that changes during the tick fails the tick, keeping nothing. A node that
@@ -205,10 +208,12 @@ since the last one, not the whole history.
 - **Page limit.** The payment scan asks each page for the payments after the last one before, at the
   node's own page size, and reads on until a page comes back empty: a short page is not the end, since
   nodes serve different sizes. It fails the tick at step `births` when an answer has no page, or any
-  payment on a page does not come after the one before it or lies outside the blocks asked for. It reads
-  at most `MAX_PAYMENTS`, 100,000 payments: a scan whose pages carry more fails the tick the same way. A
-  full scan reads every payment since the token's deployment, so a deployment past that count fails every
-  full scan, and needs the constant raised.
+  payment on a page does not come after the one before it or lies outside the blocks asked for. Each
+  tick reads one window: once it holds `PAYMENT_WINDOW`, 100,000 payments, it ends at the last block it
+  read whole, and the next tick reads on from there, the progress kept in memory with the kept facts.
+  Until the windows reach the pin the tick posts no birth list (`paidThrough`, below the pin), as for a
+  pending birth, so a full scan of more payments takes one tick per window, with no limit on the total.
+  A block that alone holds that many payments fails the tick the same way; no block can hold so many.
 - **Answers that disagree.** A receipt the node cannot place in the pin's chain, a status that
   contradicts itself, or an event the PXE reports in another block than its receipt is refused for
   the tick, never kept, and read again on the next (`unresolved`). A kept verdict whose event the PXE
@@ -255,9 +260,10 @@ holder of the code (commitment, payment key and `E.x`), logs
 `RequestPaid { commitment, payer, amount, eph_x, intake }` in public, where `intake` is the registry's
 intake that B checked. Against the tick's pin:
 
-1. The bot pages the token's `RequestPaid` events over the blocks after its last pin, each page
-   anchored at the pin's hash, so the node answers as of that block or refuses, and keeps them as
-   candidate payments by commitment. An unpaid request is not seen and costs nothing.
+1. The bot pages the token's `RequestPaid` events past the last block its windows read whole, one
+   window a tick (see Page limit), each page anchored at the pin's hash, so the node answers as of
+   that block or refuses, and keeps them as candidate payments by commitment. An unpaid request is
+   not seen and costs nothing.
 2. Each candidate B must have succeeded at or below the pin, in a block that is the pin or in the
    pin's archive, with an effect that is a leaf of that block's tx-effects tree (the node's
    witnesses, verified by the bot), and carry the commitment's completion nullifier. Its fields come
