@@ -204,6 +204,20 @@ export const grantNeeds = (action: AztecAction): readonly AztecAction[] =>
  */
 export const offersExits = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): boolean => buildRefusal("exitPublic", t) === undefined
 
+/**
+ * Whether the build offers the private withdrawals from a label, one label or a pair: a pin lets them out only where
+ * the wallet seals them, as a private send.
+ */
+export const offersPrivateExits = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner" | "claimS1">): boolean =>
+	buildRefusal("exitPrivate", t) === undefined
+
+/**
+ * Whether the build's private withdrawals go out only through a wallet that builds and seals each (`sealSpendRequest`):
+ * where its claims publish an S1.
+ */
+export const exitNeedsSpendWallet = (t: Pick<CapabilityTargets, "claimS1" | "pin" | "noExitCosigner">): boolean =>
+	t.claimS1 === true && offersPrivateExits(t)
+
 /** Whether the build offers the ragequit: a pin that refuses the withdrawals can still let it through. */
 export const offersRagequit = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): boolean => buildRefusal("ragequit", t) === undefined
 

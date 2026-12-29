@@ -3,6 +3,7 @@ import { type ReactNode, useState } from "react"
 import type { Address } from "viem"
 import type { AnswersAt } from "../../app/answers"
 import { useApp } from "../../app/context"
+import { exitNeedsSpendWallet } from "../../data/capabilities"
 import { inPairs } from "../../data/chunks"
 import { changesOf } from "../../data/pending"
 import type { LabelSend } from "../../data/send-plan"
@@ -106,15 +107,17 @@ function PlanAmount({ form, account, words, note }: { form: PlanForm; account: A
 }
 
 /**
- * What a one-amount spend keeps across its series: the form, planned from `action`'s labels by the exit rule, so a
- * failure or a remainder comes back to it filled, and the series that runs it.
+ * What a one-amount spend keeps across its series: the form, planned from `action`'s labels by the exit rule (a sealed
+ * exit's where the wallet seals each withdrawal), so a failure or a remainder comes back to it filled, and the series
+ * that runs it.
  */
 function useLabelsSpend(account: AztecAddress, action: LabelsAction) {
 	const { source } = useApp()
 	const client = useQueryClient()
 	// A remainder is planned from reads started after its click, never from what was cached or out before.
 	const [at, setAt] = useState<AnswersAt | null>(null)
-	const form = usePlanForm(account, at, action, "exit")
+	const sealed = action === "exitPrivate" && exitNeedsSpendWallet(source.deployment)
+	const form = usePlanForm(account, at, action, sealed ? "sealedExit" : "exit")
 	const series = useSendSeries(account, action)
 	const { state } = series
 	const rest = (amount: bigint) => {

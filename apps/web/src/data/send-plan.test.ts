@@ -1,7 +1,7 @@
-import { MAX_SEND_LABELS } from "@pp/bridge-core/wallet-schema"
+import { MAX_EXIT_LABELS, MAX_SEND_LABELS } from "@pp/bridge-core/wallet-schema"
 import { describe, expect, test } from "vitest"
 import { fitsOneTx, type PartShape, partShape } from "./chunks"
-import { checkedBatch, type LabelFunds, MAX_SEALED_LABELS, payEvenShares, planSend, sendMax } from "./send-plan"
+import { checkedBatch, type LabelFunds, MAX_SEALED_EXIT_LABELS, MAX_SEALED_LABELS, payEvenShares, planSend, sendMax } from "./send-plan"
 
 const LIMITS = { maxTxs: 3 }
 const funded = (label: bigint, notes: bigint[], balance = notes.reduce((a, b) => a + b, 0n)): LabelFunds<string> => ({
@@ -223,6 +223,31 @@ describe("a send's plan", () => {
 				[2n, 43n],
 			],
 		])
+	})
+
+	// Fails if a sealed exit packs past what one `exit_private_pair` burns, or pairs two labels whose total that call cannot
+	// sum as a u128: the wallet would refuse the intent, after the user's review.
+	test("under the sealed exit rule, two labels to a transaction, each an even share, and a pair only while their caps stay below 2^128", () => {
+		expect(MAX_SEALED_EXIT_LABELS).toBeLessThanOrEqual(MAX_EXIT_LABELS)
+		const SEALED_EXIT = { maxTxs: 3, rule: "sealedExit" } as const
+		const seven = Array.from({ length: 7 }, (_, i) => funded(BigInt(i + 1), notesOf(8, 10n)))
+		expect(sendMax(seven, SEALED_EXIT)).toMatchObject({ max: 480n, capped: true })
+		const all = planSend(seven, 480n, SEALED_EXIT)
+		expect("txs" in all && all.txs.map((tx) => tx.length)).toEqual([2, 2, 2])
+		// A third label starts a second transaction; the shares stay even across them.
+		expect(txsOf(planSend(seven, 170n, SEALED_EXIT))).toEqual([
+			[
+				[1n, 56n],
+				[2n, 57n],
+			],
+			[[3n, 57n]],
+		])
+		// Caps that reach 2^128 together go apart, though these shares would sum below it; one unit less pairs them.
+		const half = 1n << 127n
+		const wide = [funded(1n, [half]), funded(2n, [half])]
+		expect(txsOf(planSend(wide, half + 1n, SEALED_EXIT))).toEqual([[[1n, half / 2n]], [[2n, half / 2n + 1n]]])
+		const below = planSend([funded(1n, [half]), funded(2n, [half - 1n])], half + 1n, SEALED_EXIT)
+		expect("txs" in below && below.txs.map((tx) => tx.map((s) => s.label))).toEqual([[1n, 2n]])
 	})
 
 	test.each([
