@@ -69,8 +69,8 @@ describe("sealSpend", () => {
 		expect(h.calls).toEqual(["endpoints", `readPin ${ENCLAVE}`, "consent", "held", "nhkOf", ...built])
 		const exit = { payee: w.request.exits[0]!.payee, amount: "25", label: new Fr(LABEL).toString() }
 		expect(h.consents).toEqual([{ accounts: [w.owner.address.toString()], tee: ENCLAVE, operation: "sealSpend", exit }])
-		const [{ x, plaintext }] = h.sealed as [(typeof h.sealed)[number]]
-		expect(x).toBe(word("11"))
+		const [{ x, y, plaintext }] = h.sealed as [(typeof h.sealed)[number]]
+		expect([x, y]).toEqual([word("11"), word("22")])
 		// Padded with spaces to the smallest bucket, so the sealed length shows the host only the bucket.
 		expect(new TextEncoder().encode(plaintext).length).toBe(VALIDITY_REQUEST_BUCKETS[0])
 		const inner = JSON.parse(plaintext)
