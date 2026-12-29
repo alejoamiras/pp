@@ -878,6 +878,20 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		expect([h.transported.length, h.proved()]).toEqual([1, 1 + publicSteps.length])
 	})
 
+	it("refuses a ragequit whose proof enqueues its ticket twice, none, or an exit's call beside it, and drops the entry", async () => {
+		const h = await sendHarness()
+		const ticket = await enqueued(h.hub, "_ragequit_ticket", ticketArgs(h.world))
+		const exitTicket = await enqueued(h.hub, "_exit_ticket", ticketArgs(h.world).slice(0, 3))
+		const burn = await enqueued(h.token, "finish_checked_burn", [Fr.random()], undefined, labelledTokenArtifact)
+		const steps = [[ticket, ticket], [], [ticket, exitTicket], [ticket, burn]]
+		for (const step of steps) {
+			const { payload, entry } = await h.sealed()
+			h.prover.prove = async (p) => ({ ...(await proofOf(p, h.world)), getPublicCallRequestsWithCalldata: () => step }) as Tx
+			refused(h, await h.send(payload), "SPEND_SEND_REFUSED", entry)
+		}
+		expect(h.proved()).toBe(steps.length)
+	})
+
 	it("refuses, before any proof, a screened transfer whose argument or seed differs from its entry's, or a transfer carrying a ragequit's S1, and drops the entry", async () => {
 		const h = await sendHarness({ world: await transferWorld() })
 		const amount = (c: FunctionCall) => FunctionCall.from({ ...c, args: c.args.map((a, i) => (i === 1 ? a.add(Fr.ONE) : a)) })
