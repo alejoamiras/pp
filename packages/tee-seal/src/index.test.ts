@@ -1,6 +1,6 @@
 import { Aes128Gcm, CipherSuite, DhkemP256HkdfSha256, HkdfSha256 } from "@hpke/core"
 import { describe, expect, it } from "vitest"
-import { OpenError, openResponse, RESPONSE_KEY_BYTES, sealRequest } from "./index"
+import { OpenError, openResponse, padValidityRequest, RESPONSE_KEY_BYTES, sealRequest, VALIDITY_REQUEST_BUCKETS } from "./index"
 
 const suite = new CipherSuite({ kem: new DhkemP256HkdfSha256(), kdf: new HkdfSha256(), aead: new Aes128Gcm() })
 const utf8 = (s: string) => new TextEncoder().encode(s)
@@ -107,5 +107,23 @@ describe("sealRequest and openResponse", () => {
 		// AES-GCM itself would take a 32-byte key, as AES-256.
 		for (const key of [responseKey.slice(1), new Uint8Array([...responseKey, ...responseKey])])
 			await expect(openResponse(key, response)).rejects.toThrow(/16 bytes/)
+	})
+})
+
+describe("padValidityRequest", () => {
+	// Fails if a request's padded length depends on more than its bucket, or if padding takes one past the enclave's cap.
+	it("pads with spaces to the smallest bucket that holds the request, and leaves one past the last as it is", () => {
+		const kib = 1024
+		const [floor, , , , four, cap] = VALIDITY_REQUEST_BUCKETS as [number, number, number, number, number, number]
+		expect(VALIDITY_REQUEST_BUCKETS).toEqual([256 * kib, 512 * kib, 1024 * kib, 2048 * kib, 4096 * kib, 6656 * kib])
+		const of = (n: number) => padValidityRequest(new Uint8Array(n).fill(0x7b)).length
+		expect([0, 1, floor].map(of)).toEqual([floor, floor, floor])
+		expect([floor + 1, four, four + 1, cap].map(of)).toEqual([512 * kib, four, cap, cap])
+		expect(of(cap + 1)).toBe(cap + 1)
+		const json = utf8('{"method":"signValidity","params":{"v":1}}')
+		const padded = padValidityRequest(json)
+		expect(padded.subarray(0, json.length)).toEqual(json)
+		expect(padded.subarray(json.length).every((b) => b === 0x20)).toBe(true)
+		expect(JSON.parse(new TextDecoder().decode(padded))).toEqual({ method: "signValidity", params: { v: 1 } })
 	})
 })

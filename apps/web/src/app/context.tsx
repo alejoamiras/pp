@@ -29,6 +29,7 @@ import { POOL_KEY, REGISTRATION_KEY, refreshAfterTx, refreshAll, useAspRecord, u
 import { type BridgeFlow, useBridgeFlow } from "./useBridgeFlow"
 import { type Ethereum, useEthereum } from "./useEthereum"
 import { type InFlight, useInFlight } from "./useInFlight"
+import { type LeftOut, useLeftOut } from "./useLeftOut"
 import { useSignerRecovery, usePageShown, useWatchedSigner } from "./useSigner"
 import { type Tx, useTx } from "./useTx"
 
@@ -67,6 +68,8 @@ export interface App {
 	addPayee(payee: Address): void
 	/** Collects in flight by exit key, so leaving and reopening the Exits screen cannot send one twice or lose its failure. */
 	collecting: InFlight<CollectFailure>
+	/** Exits a Collect all left out, which a later one takes last. */
+	leftOut: LeftOut
 	/**
 	 * The session's latest deposit run, so that closing its dialog or leaving Balances cannot lose a deposit that may be in
 	 * the pool. A run ends with its session.
@@ -228,6 +231,7 @@ export function AppProvider({ source, frame, children }: Props) {
 
 	const addPayee = useCallback((p: Address) => setPayees((list) => (list.includes(p) ? list : [...list, p])), [])
 	const collecting = useInFlight<CollectFailure>()
+	const leftOut = useLeftOut()
 	const [depositRun, setDepositRun] = useState<DepositRun | null>(null)
 	// The render that changes the session still holds the old run, but no dialog of the new session is open in it.
 	useEffect(() => {
@@ -245,6 +249,7 @@ export function AppProvider({ source, frame, children }: Props) {
 		payees,
 		addPayee,
 		collecting,
+		leftOut,
 		depositRun,
 		setDepositRun,
 		refresh,

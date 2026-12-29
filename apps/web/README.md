@@ -103,8 +103,12 @@ wallet's payload with the S1 published. A wallet without that method stops the r
 nothing sent and the reason in words. Collect and Collect all check the signer first, then ask its
 policy to co-sign each exit from a settle request built over the bridge client's checked deployment. An
 exit reads ready only once Ethereum has finalized its proof, since the policy co-signs nothing else, and
-a policy refusal of any exit in Collect all sends nothing and points to each row's Collect. Every other
-build bundles `ragequit-s1.stub.ts`, and its ragequit goes out through the exits adapter.
+Collect all leaves out an exit the policy refuses, or one whose own settle request cannot be built yet,
+and sends the rest; the dialog marks it Left out, still listed, and that row's Collect says why. A
+signer that is unreachable, busy or at its limit, or a node that contradicts itself, still sends
+nothing. Each Collect all takes the largest exits first, and those an earlier one left out after the
+others, until the page reloads. Every other build bundles `ragequit-s1.stub.ts`, and its ragequit goes
+out through the exits adapter.
 
 The same build's private send from one label goes out through the enclave as well (`#screened-s1`). While
 an Aztec wallet is connected, the page reads the ASP bot's latest signed record (`/v1/records/latest`,
