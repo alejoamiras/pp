@@ -364,6 +364,22 @@ export function PublicWithdrawWarning({ account }: { account: AztecAddress }) {
 	)
 }
 
+/**
+ * Warns, never refuses: a send from another account on this page may still land, and switching accounts does not show
+ * it failed. Shown in every dialog that pays someone, before its confirm.
+ */
+export function HeldElsewhereWarning({ account }: { account: AztecAddress }) {
+	const { tx } = useApp()
+	const others = tx.heldElsewhere(account)
+	if (others.length === 0) return null
+	return (
+		<Callout tone="attn" title="A send from another account may still land">
+			The page does not know yet how the last send from {others.map((a) => shortHex(a)).join(" and ")} ended. Switching accounts does
+			not show that it failed: if it lands, this payment goes out beside it. Check your balances or your wallet's activity first.
+		</Callout>
+	)
+}
+
 /** Warns, never refuses: a withdrawal from a label that reverted on this page, from any account, can still land. */
 export function LabelWithdrawWarning() {
 	const { tx } = useApp()

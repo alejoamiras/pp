@@ -616,6 +616,25 @@ test.each([
 	},
 )
 
+// Fails if a send that may still land is kept from other accounts' reviews, or holds their payments: it is a warning there.
+test("a send that may still land shows to every other account and holds none of their sends, until it ends", async () => {
+	const { result } = tx({ receipts: included() })
+	await act(async () => {
+		await result.current.run("exitPrivate", FROM, unanswered(), OPTS)
+	})
+	const r = () => result.current
+	expect([
+		r().heldElsewhere(OTHER),
+		r().heldElsewhere(FROM),
+		r().blocked("exitPrivate", OTHER),
+		r().blocked("payRequest", OTHER),
+	]).toEqual([[FROM], [], null, null])
+	await act(async () => {
+		await r().check()
+	})
+	expect(r().heldElsewhere(OTHER)).toEqual([])
+})
+
 // Fails if a reverted payment leaves Pay open on another account, where a new code shares nothing with it, or closes
 // anything but payments.
 test.each([

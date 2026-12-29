@@ -241,8 +241,17 @@ function useWaits(source: DataSource) {
 
 	const heldBy = useCallback((from: AztecAddress) => held.current.get(from), [])
 	const heldNow = useCallback(() => [...held.current], [])
+	/**
+	 * The accounts other than `from` with a send that may still land, as rendered. A payment from `from` is not held by
+	 * them, as it may be meant; a review shows them, since switching accounts says nothing of how that send ended.
+	 */
+	const heldElsewhere = useCallback(
+		(from: AztecAddress | null): readonly AztecAddress[] => [...holds.keys()].filter((a) => a !== from),
+		[holds],
+	)
 	return {
 		holds,
+		heldElsewhere,
 		hold,
 		reverted,
 		closed,
@@ -614,7 +623,7 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 	const holder = useSyncExternalStore(lock.subscribe, lock.holder)
 	const [activity, setActivity, update] = useActivity()
 	const waits = useWaits(source)
-	const { holds, hold, reverted, closed, heldBy, claimsWait, reverting } = waits
+	const { holds, hold, reverted, closed, heldBy, heldElsewhere, claimsWait, reverting } = waits
 	const landing = useLanding(source, refresh, setActivity, update)
 	const { shown, landed, eraNow, markExpired, page } = landing
 	const land = useLand(lock, landing)
@@ -711,7 +720,7 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 		[refresh, client, closed, heldBy, attempt, shown, landed, lock, eraNow],
 	)
 
-	return { run, blocked, claimBlocked, reverting, check, activity, ...page }
+	return { run, blocked, claimBlocked, heldElsewhere, reverting, check, activity, ...page }
 }
 
 export type Tx = ReturnType<typeof useTx>

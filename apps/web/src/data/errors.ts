@@ -257,6 +257,9 @@ export const SPEND_REFUSAL_MESSAGES: Record<SpendWalletRefusal, string> = {
 
 const { DEPLOYMENT_MISMATCH: WALLET_DEPLOYMENT_MISMATCH, ...SPEND_REFUSED } = SPEND_REFUSAL_MESSAGES
 
+/** Said wherever an account waits on a send that may still land: another account's payment is not held by it. */
+const SWITCHING = "Switching to another account does not show that it failed: a payment from there can go out beside it if it lands."
+
 const MESSAGES: Record<UiCode, string> = {
 	FORGED_SESSION: "This sign-in is no longer valid. Sign in with Ethereum again.",
 	SESSION_DEPLOYMENT_MISMATCH: "This sign-in belongs to another deployment. Sign in with Ethereum again.",
@@ -365,14 +368,10 @@ const MESSAGES: Record<UiCode, string> = {
 		"The withdrawal reverted, which can happen when your public balance fell below the amount before it landed, for example after a send from another tab or device. The fee was sponsored. Until its block is final, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. So that a second withdrawal from this public balance cannot pay the payee again, Withdraw to Ethereum from it waits until the page reads that transaction reverted in a finalized block, then opens by itself. If it stays closed, the network may no longer know the transaction: check your wallet's activity first, then reload.",
 	PAYMENT_REVERTED:
 		"The payment reverted. Until its block is finalized, another block can still carry the same transaction: the page reads it again, and if it landed your public balance shows it, and so does this window while it stays open. Paying waits until then, from every account on this page. The same code can never be paid twice, but a new code can, so ask for one only once Pay opens again and your public balance shows no payment.",
-	TX_DROPPED:
-		"Aztec has not included the transaction yet, and it may still be. The page will not send it again, and sending or claiming with this account waits until Refresh reads it included, or reads that its deadline passed without it.",
-	TX_UNCONFIRMED:
-		"Your wallet sent the transaction, but the page could not read whether it landed. The page will not send it again, and sending or claiming with this account waits until Refresh reads it included, or reads that its deadline passed without it.",
-	TX_UNSETTLED:
-		"Your last send from this account may still land on Aztec. Refresh on Balances checks again. The account opens once the page knows how that send ended, included or past its deadline without being included, so the same funds cannot go out twice.",
-	TX_UNSETTLED_NO_HASH:
-		"Your last send from this account may have gone out, and the page has no transaction to check. Sending and claiming stay closed until you reload; check your wallet's activity first, or the same funds can go out twice.",
+	TX_DROPPED: `Aztec has not included the transaction yet, and it may still be. The page will not send it again, and sending or claiming with this account waits until Refresh reads it included, or reads that its deadline passed without it. ${SWITCHING}`,
+	TX_UNCONFIRMED: `Your wallet sent the transaction, but the page could not read whether it landed. The page will not send it again, and sending or claiming with this account waits until Refresh reads it included, or reads that its deadline passed without it. ${SWITCHING}`,
+	TX_UNSETTLED: `Your last send from this account may still land on Aztec. Refresh on Balances checks again. The account opens once the page knows how that send ended, included or past its deadline without being included, so the same funds cannot go out twice. ${SWITCHING}`,
+	TX_UNSETTLED_NO_HASH: `Your last send from this account may have gone out, and the page has no transaction to check. Sending and claiming stay closed until you reload; check your wallet's activity first, or the same funds can go out twice. ${SWITCHING}`,
 	WAIT_FINALITY:
 		"Send, Shield, Unshield, Withdraw from a label, Request a payment and Claim wait until the reverted transaction's block is finalized; the page then reads that transaction again and opens them by itself. If they stay closed, the network may no longer know it: check your wallet's activity first, then reload.",
 	WAIT_REVERTED:
@@ -495,11 +494,11 @@ const leaves = (p: PageOffers): boolean => p.exits || p.ragequit
 /** The codes whose sentence names an action some page refuses, each built from what the page offers. */
 const PAGE_SENTENCES = {
 	TX_DROPPED: (p: PageOffers) =>
-		`Aztec has not included the transaction yet, and it may still be. The page will not send it again, and ${leaves(p) ? "sending, claiming or leaving to Ethereum" : "sending or claiming"} with this account waits until Refresh reads it included, or reads that its deadline passed without it.`,
+		`Aztec has not included the transaction yet, and it may still be. The page will not send it again, and ${leaves(p) ? "sending, claiming or leaving to Ethereum" : "sending or claiming"} with this account waits until Refresh reads it included, or reads that its deadline passed without it. ${SWITCHING}`,
 	TX_UNCONFIRMED: (p: PageOffers) =>
-		`Your wallet sent the transaction, but the page could not read whether it landed. The page will not send it again, and ${leaves(p) ? "sending, claiming or leaving to Ethereum" : "sending or claiming"} with this account waits until Refresh reads it included, or reads that its deadline passed without it.`,
+		`Your wallet sent the transaction, but the page could not read whether it landed. The page will not send it again, and ${leaves(p) ? "sending, claiming or leaving to Ethereum" : "sending or claiming"} with this account waits until Refresh reads it included, or reads that its deadline passed without it. ${SWITCHING}`,
 	TX_UNSETTLED_NO_HASH: (p: PageOffers) =>
-		`Your last send from this account may have gone out, and the page has no transaction to check. ${leaves(p) ? "Sending, claiming and leaving to Ethereum" : "Sending and claiming"} stay closed until you reload; check your wallet's activity first, or the same funds can go out twice.`,
+		`Your last send from this account may have gone out, and the page has no transaction to check. ${leaves(p) ? "Sending, claiming and leaving to Ethereum" : "Sending and claiming"} stay closed until you reload; check your wallet's activity first, or the same funds can go out twice. ${SWITCHING}`,
 	EXITS_UNAVAILABLE: (p: PageOffers) =>
 		p.ragequit
 			? "Withdrawing to Ethereum isn't available on this page, and nothing was sent. Your protected notes go back to Ethereum by ragequit; a public balance has no way back here."

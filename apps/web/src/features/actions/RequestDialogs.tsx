@@ -10,7 +10,7 @@ import type { Timer } from "../../data/ports"
 import { formatRequestCode, type OpenedRequest, parseRequestCode } from "../../data/request-code"
 import type { AztecAddress } from "../../data/stack-types"
 import { ActionButton, Callout, CopyButton, Field, labelHex, shortHex } from "../../ui"
-import { ActionShell, AmountField, bound, useAction, useAmount, useFactsOf, useSendClosed } from "./shared"
+import { ActionShell, AmountField, bound, HeldElsewhereWarning, useAction, useAmount, useFactsOf, useSendClosed } from "./shared"
 
 export const CODE_PRIVACY =
 	"The code does not show your address or your label. Timing or the amount can still link the payment to you when you unshield it."
@@ -179,6 +179,7 @@ export function PayRequestDialog({ account, amount: available, onClose }: { acco
 			onClose={onClose}
 			done="Paid. The recipient's wallet finds it under Public notes."
 		>
+			<HeldElsewhereWarning account={account} />
 			<Field
 				label="Request code"
 				value={text}
