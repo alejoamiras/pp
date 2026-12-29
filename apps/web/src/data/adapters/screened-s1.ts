@@ -9,14 +9,14 @@
  */
 import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import type { Fr } from "@aztec-labs/aztec.js/fields"
-import type { ScreenedIntent } from "@pp/bridge-core/transfer-payload"
+import { ascendingParts, type ScreenedIntent } from "@pp/bridge-core/transfer-payload"
 import type { SpendS1Expectation, ValidityLink } from "@pp/bridge-core/validity-request"
 import { SpendIntentV1Schema } from "@pp/bridge-core/wallet-schema"
 import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
 import type { Address, Hex } from "viem"
 import type { StackManifestJson } from "../../build/target"
-import { registeredBy } from "../capabilities"
-import { assertSpendable } from "../chunks"
+import { type AztecAction, registeredBy } from "../capabilities"
+import { assertOneTx, assertSpendable } from "../chunks"
 import { BridgeFailure } from "../errors"
 import { isAztecPoint } from "../parse"
 import type { AztecPort, IntentHooks, Sent } from "../ports"
@@ -41,11 +41,20 @@ export type { ScreenedDeps } from "./screened-steps"
 export const SCREENED_S1_SENTINEL = "pp-screened-s1:signer-builds-only"
 
 type Transfer = Parameters<AztecPort["transferPrivate"]>[1]
+type Batch = Parameters<AztecPort["transferBatch"]>[1]
 type Send = (from: AztecAddress, a: Transfer, on: IntentHooks) => Promise<Sent>
+type BatchSend = (from: AztecAddress, a: Batch, on: IntentHooks) => Promise<Sent>
 
 /** The page's private send where the wallet seals it, and the drop of the output seed it keeps for a repeat. */
 export interface SealedSend {
 	transferPrivate: Send
+	/**
+	 * As `transferPrivate`, from 2 to `MAX_SEND_LABELS` labels in one `transfer_private_labels`, the parts in ascending
+	 * label order whatever order the rows came in; one row goes as `transferPrivate`. From each label's notes read after
+	 * the record, `OVER_NOTE_CAP` when a label cannot pay its part, then `OVER_TX_LIMIT` when the parts break the
+	 * nullifier rule (`fitsOneTx`).
+	 */
+	transferBatch: BatchSend
 	/**
 	 * Drops the kept output seed, so the next send, whatever its intent, draws a new one. One under way stops with
 	 * `CONTEXT_CHANGED` at its next step: before the wallet's seal, before the signing request once the seal has begun,
@@ -60,6 +69,13 @@ export type ScreenedSeams = SendSeams
 
 /** One transaction of a private send: `parts`, in ascending label order, each its label's amount, all to `to`. */
 type Ask = { to: AztecAddress; parts: readonly { label: bigint; amount: bigint }[] }
+
+/** The action whose scopes and registrations `ask` needs: one label's `transfer_private`, or several labels'. */
+const actionOf = (ask: Ask): AztecAction => (ask.parts.length === 1 ? "transferPrivate" : "transferLabels")
+
+/** The intent's key for its kept seed: the connection, the account, the recipient and every ordered part. */
+const keyOf = (epoch: number, from: AztecAddress, ask: Ask): string =>
+	[epoch, from, ask.to, ...ask.parts.flatMap((p) => [p.label, p.amount])].join(":")
 
 const labelsOf = (ask: Ask): bigint[] => ask.parts.map((p) => p.label)
 
@@ -107,7 +123,8 @@ export function screenedS1(d: ScreenedDeps & { sealer: Pick<EnclaveSealer, "encl
 		const recipient = () => {
 			if (!isAztecPoint(ask.to)) throw new BridgeFailure("RECIPIENT_INVALID")
 		}
-		const { tee, link, trust } = await admitted(d, enclave, from, epoch, "transferPrivate", recipient)
+		const action = actionOf(ask)
+		const { tee, link, trust } = await admitted(d, enclave, from, epoch, action, recipient)
 		const labels = labelsOf(ask)
 		// A drop while the record was read outranks the record's refusal, which would explain a send already dropped.
 		const { text, checked } = await recordFor(d, trust, labels, attempt).catch((err: unknown) => {
@@ -117,10 +134,10 @@ export function screenedS1(d: ScreenedDeps & { sealer: Pick<EnclaveSealer, "encl
 		// The record's read can be long: an intent dropped meanwhile asks the wallet nothing, its registrations included,
 		// and one dropped during them is not asked for its notes.
 		attempt.check()
-		await registered(d, epoch, "transferPrivate")
+		await registered(d, epoch, action)
 		attempt.check()
 		// Read after the record's wait, so notes spent meanwhile (from another tab) refuse here, not in the wallet.
-		for (const p of ask.parts) assertSpendable(await d.notes(from, p.label), p.amount)
+		await spendable(from, ask)
 		// No await between this and the wallet's seal, so an attempt `forget` ended meanwhile asks the wallet nothing.
 		const seed = attempt.seed()
 		const json = intentOf(from, ask, seed, text)
@@ -139,14 +156,25 @@ export function screenedS1(d: ScreenedDeps & { sealer: Pick<EnclaveSealer, "encl
 		return { ready, refused: (err: unknown) => asSealFailure(enclaveRefusal(err, checked, trust, anchorSec)) }
 	}
 
-	const transferPrivate: Send = async (from, a, on) => {
-		const attempt = seeds.attempt([on.epoch, from, a.to, a.label, a.amount].join(":"), on.live)
-		const ask: Ask = { to: a.to, parts: [{ label: a.label, amount: a.amount }] }
+	/** One label's notes as one spend pays its part, or several labels' as one transaction pays theirs. */
+	async function spendable(from: AztecAddress, ask: Ask): Promise<void> {
+		const [one, ...more] = ask.parts
+		if (one !== undefined && more.length === 0) return assertSpendable(await d.notes(from, one.label), one.amount)
+		const parts = []
+		for (const p of ask.parts) parts.push({ notes: await d.notes(from, p.label), amount: p.amount })
+		assertOneTx(parts)
+	}
+
+	async function send(from: AztecAddress, ask: Ask, on: IntentHooks): Promise<Sent> {
+		const attempt = seeds.attempt(keyOf(on.epoch, from, ask), on.live)
 		const { ready, refused } = await prepared(from, ask, on.epoch, attempt).catch((err: unknown) => Promise.reject(asSealFailure(err)))
-		const to = { epoch: on.epoch, from, contracts: registeredBy("transferPrivate"), token, on, refused }
+		const to = { epoch: on.epoch, from, contracts: registeredBy(actionOf(ask)), token, on, refused }
 		return sendSealed(d, enclave, ready, to, attempt, o)
 	}
-	return { transferPrivate, forget: () => seeds.clear() }
+
+	const transferPrivate: Send = (from, a, on) => send(from, { to: a.to, parts: [{ label: a.label, amount: a.amount }] }, on)
+	const transferBatch: BatchSend = (from, a, on) => send(from, { to: a.to, parts: ascendingParts(a.sends) }, on)
+	return { transferPrivate, transferBatch, forget: () => seeds.clear() }
 }
 
 /**

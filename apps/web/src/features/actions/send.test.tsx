@@ -73,7 +73,7 @@ function txs(step: (n: number, send: Send, on: IntentHooks) => Promise<Sent> = (
 					a.sends.map((x) => x.label),
 					a.to,
 					(o) => s.aztec.transferBatch(from, a, o),
-					{ ...on, live: () => true },
+					on,
 				),
 		},
 	})
@@ -550,11 +550,11 @@ describe("the Send dialog", () => {
 })
 
 describe("the Send dialog where the wallet seals each transaction", () => {
-	// Fails if a build whose wallet seals the send plans two labels into one transaction, which its pin refuses, if the
-	// review hides how many transactions it takes or what each sends, if a step that stops is retried by itself or lets a
-	// later one go out, if the end hides what went out (amount and hash) or the record's age and limit, or if a step runs
-	// outside the hold the Confirm took on the form.
-	test("plans one label per transaction, and a stop at step 2 of 3 says what went out and offers only the rest", async () => {
+	// Fails if a build whose wallet seals the send plans one label per transaction where one transaction takes several,
+	// if the review hides how many transactions it takes or what each sends, if a step that stops is retried by itself or
+	// lets a later one go out, if the end hides what went out (amount and hash) or the record's age and limit, or if a
+	// step runs outside the hold the Confirm took on the form.
+	test("packs labels as a send's plan does, and a stop at step 2 of 2 says what went out and offers only the rest", async () => {
 		let holding = true
 		const attempt = vi.fn(() => () => holding)
 		const sendSeed = { forget: vi.fn(), attempt }
@@ -565,36 +565,39 @@ describe("the Send dialog where the wallet seals each transaction", () => {
 		const lives: unknown[] = []
 		const app = renderApp({
 			build: { pin: PIN_POLICY, claimS1: true },
-			store: withLabels([[10], [10]]),
+			store: twoTxs(),
 			patch: (s) => {
 				const patched = b.patch({ ...s, sendSeed })
-				const sendPrivately = patched.aztec.transferPrivate
+				const { transferPrivate, transferBatch } = patched.aztec
 				return {
 					...patched,
 					aztec: {
 						...patched.aztec,
 						transferPrivate: (from, a, on) => {
 							lives.push(on.live)
-							return sendPrivately(from, a, on)
+							return transferPrivate(from, a, on)
+						},
+						transferBatch: (from, a, on) => {
+							lives.push(on.live)
+							return transferBatch(from, a, on)
 						},
 					},
 				}
 			},
 		})
 		const dialog = await openSend(app)
-		await fill(app, dialog, "55")
+		await fill(app, dialog, "100")
 		expect(sendSeed.forget).toHaveBeenCalled()
 		const preview = within(await dialog.findByTestId("send-preview"))
-		preview.getByText(/^3 approvals in your wallet/)
+		preview.getByText(/^2 approvals in your wallet/)
 		expect(preview.getAllByTestId("send-preview-tx").map((t) => t.textContent)).toEqual([
-			expect.stringMatching(/^Transaction 1.*40 USDC$/),
+			expect.stringMatching(/^Transaction 1.*40 USDC(.*10 USDC){5}$/),
 			expect.stringMatching(/^Transaction 2.*10 USDC$/),
-			expect.stringMatching(/^Transaction 3.*5 USDC$/),
 		])
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
 		await ended("partial")
-		expect(b.calls).toEqual([[LABELS.active], [EXTRA[0]]])
-		expect(b.entries).toEqual(["transferPrivate", "transferPrivate"])
+		expect(b.calls).toEqual([[LABELS.active, ...EXTRA.slice(0, 5)], [EXTRA[5]]])
+		expect(b.entries).toEqual(["transferBatch", "transferPrivate"])
 		expect(attempt).toHaveBeenCalledTimes(1)
 		// Both steps read the one hold the Confirm took: dropped, it ends either.
 		const read = () => lives.map((l) => (l as () => boolean)())
@@ -602,12 +605,12 @@ describe("the Send dialog where the wallet seals each transaction", () => {
 		holding = false
 		expect(read()).toEqual([false, false])
 		const alert = within(dialog.getByRole("alert"))
-		alert.getByText("40 USDC of 55 USDC went out in 1 of 3 transactions. The rest was not sent.")
+		alert.getByText("90 USDC of 100 USDC went out in 1 of 2 transactions. The rest was not sent.")
 		alert.getByText(
 			/^Transaction 2: The signed allow list the server sent is 16 min old, and a private send takes one up to 15 min old\./,
 		)
 		within(dialog.getByTestId("sent-tx")).getByText(shortHex(b.hashes[0] as string))
-		dialog.getByRole("button", { name: "Send the remaining 15 USDC" })
+		dialog.getByRole("button", { name: "Send the remaining 10 USDC" })
 		expect(app.control.state().sent.aztec).toBe(1)
 	})
 
@@ -621,9 +624,10 @@ describe("the Send dialog where the wallet seals each transaction", () => {
 			moved = true
 			throw new AspRecordRefused("ASP_LABEL_UNLISTED")
 		})
+		// Two transactions, as `twoTxs`, and a label of one note the plan reaches only once the second's label is out.
 		const app = renderApp({
 			build: { pin: PIN_POLICY, claimS1: true },
-			store: withLabels([[10], [10], [10]]),
+			store: withLabels([...Array.from({ length: 6 }, () => EIGHT), [10]]),
 			patch: (s) =>
 				b.patch({
 					...s,
@@ -639,18 +643,18 @@ describe("the Send dialog where the wallet seals each transaction", () => {
 								if (moved) earlier++
 								return s.allowList.check(view, label)
 							}
-							return label === EXTRA[0] ? { state: "ABSENT" } : s.allowList.check({ ...view, record: posted }, label)
+							return label === EXTRA[5] ? { state: "ABSENT" } : s.allowList.check({ ...view, record: posted }, label)
 						},
 					},
 				}),
 		})
 		const dialog = await openSend(app)
-		await fill(app, dialog, "55")
+		await fill(app, dialog, "100")
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
 		await ended("partial")
-		expect(b.calls[1]).toEqual([EXTRA[0]])
+		expect(b.calls[1]).toEqual([EXTRA[5]])
 		await applied()
-		await app.user.click(dialog.getByRole("button", { name: "Send the remaining 15 USDC" }))
+		await app.user.click(dialog.getByRole("button", { name: "Send the remaining 10 USDC" }))
 		const room = within(await dialog.findByTestId("send-room"))
 		await waitFor(() =>
 			expect(room.getAllByTestId("left-out").map((r) => r.lastElementChild?.textContent)).toContainEqual(

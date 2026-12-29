@@ -5,6 +5,7 @@
  * by default); and the labels of one send never repeat across its transactions, so no transaction depends on the
  * wallet having seen an earlier one's nullifiers.
  */
+import { MAX_SEND_LABELS } from "@pp/bridge-core/wallet-schema"
 import { exitFits, fitsOneTx, MAX_LABELS_PER_TX, type PartShape, partShape, spendCap } from "./chunks"
 
 /** One label's part of a send. */
@@ -40,7 +41,10 @@ export interface SendLimits {
 	rule?: PlanRule
 }
 
-/** `sealed`: a send whose wallet seals each transaction's one `transfer_private`, so one label per transaction. */
+/**
+ * `sealed`: a send whose wallet builds and seals each transaction, `transfer_private` from one label or
+ * `transfer_private_labels` from several, up to the intent's `MAX_SEND_LABELS`.
+ */
 export type PlanRule = "send" | "sealed" | "exit"
 
 export interface SendPlan<R> {
@@ -158,7 +162,7 @@ export function payEvenShares(caps: readonly bigint[], amount: bigint): bigint[]
  */
 const RULES: Record<PlanRule, { fits(parts: readonly PartShape[]): boolean; split(caps: readonly bigint[], amount: bigint): bigint[] }> = {
 	send: { fits: fitsOneTx, split: payLargestFirst },
-	sealed: { fits: (parts) => parts.length === 1 && fitsOneTx(parts), split: payLargestFirst },
+	sealed: { fits: (parts) => parts.length <= MAX_SEND_LABELS && fitsOneTx(parts), split: payLargestFirst },
 	exit: { fits: exitFits, split: payEvenShares },
 }
 
