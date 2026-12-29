@@ -20,6 +20,7 @@ import {
 	useSendClosed,
 	unshieldDone,
 	useSpendCap,
+	HeldElsewhereWarning,
 } from "./shared"
 
 export const SHIELD_ELSEWHERE =
@@ -195,6 +196,7 @@ export function ShieldDialog({ account, amount: available, onClose }: { account:
 					: "Shielded. It shows under Public notes."
 			}
 		>
+			<HeldElsewhereWarning account={account} />
 			<Field label="To on Aztec" value={to} onValue={setTo} error={toError} hint="This account unless you choose another." />
 			<OwnAccounts from={account} chosen={recipient} onPick={setTo} legend="Or shield to one of your other accounts:" />
 			<AmountField field={amount} />

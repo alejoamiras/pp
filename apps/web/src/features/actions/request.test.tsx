@@ -415,6 +415,9 @@ describe("payment requests", () => {
 		const paying = await openDialog(app, "Pay a request", screen.getByTestId("public-row"))
 		paying.getByText("A send from another account may still land")
 		paying.getByText(new RegExp(shortHex(ACCOUNTS.aztec2)))
+		await app.user.keyboard("{Escape}")
+		const shielding = await openDialog(app, "Shield", screen.getByTestId("public-row"))
+		shielding.getByText("A send from another account may still land")
 	})
 
 	test("a wallet that cannot decode private events is not asked again on the poll", async () => {
