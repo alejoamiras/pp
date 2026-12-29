@@ -4,7 +4,8 @@ name: Commit messages
 # before the merge, so this lints that exact string beside the PR's own commits. It is a workflow of
 # its own because `edited`, which a title change or a retarget needs, also fires on every body edit:
 # here that re-runs one cheap job instead of cancelling the Quality run. `synchronize` puts the
-# status on every new head.
+# status on every new head. No other gate starts on a retarget, so this one also fails while any
+# gate's run on the head predates the last base change: a retarget needs a new commit.
 on:
   pull_request:
     types: [opened, edited, reopened, synchronize]
@@ -22,6 +23,11 @@ jobs:
     name: commit-messages-status
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # The pull request's timeline and the workflow runs on its head, read only.
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
     steps:
       # Full history with every branch: the range excludes origin/main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,3 +50,16 @@ jobs:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: bash scripts/ci-cd/lint-pr-title.sh
+
+      # Each gate judged the head against the base of the moment it ran. The event that changes the
+      # base fails this step at once; later, a pull_request run on this head that predates the last
+      # base change fails it, until a new commit gives every gate a new head. The old runs stay on the
+      # head, so closing and reopening does not clear it.
+      - name: Gates ran against the current base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EVENT_ACTION: ${{ github.event.action }}
+          BASE_CHANGED_FROM: ${{ github.event.changes.base.ref.from }}
+        run: bun scripts/ci-cd/base-change.ts
