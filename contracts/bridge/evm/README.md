@@ -7,8 +7,11 @@ L1 contracts for the ERC-20 bridge. Aztec L1 interfaces resolve to the installed
 ## Dependencies (not committed)
 
 Foundry **1.7.1** and halmos **0.3.3** (`halmos.version`). A newer Foundry routes test-contract
-creation through a cheatcode halmos 0.3.3 lacks, and every proof fails. `lib/` is gitignored; install
-it at the commits CI pins. OpenZeppelin 5.7.0 provides `Clones.cloneDeterministicWithImmutableArgs`
+creation through a cheatcode halmos 0.3.3 lacks, and every proof fails. CI installs halmos and every
+package it needs from `halmos-requirements.txt` with `pip --require-hashes`, wheels only;
+`bash scripts/ci-cd/halmos-pins.sh` (from the repository root, with uv) rewrites it from
+`halmos.version`, from releases at least seven days old. `lib/` is gitignored; install it at the
+commits CI pins. OpenZeppelin 5.7.0 provides `Clones.cloneDeterministicWithImmutableArgs`
 and `ReentrancyGuardTransient`.
 
 ```bash

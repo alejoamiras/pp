@@ -67,6 +67,22 @@ lockfile and in the TXE server's. The hub's class ids depend on these inputs.
   `@aztec-labs/aztec.js` pin read from `packages/bridge-core/package.json`, and
   `_bridge-noir.yml` installs the Noir toolchain at the one aztec-nr tag the crates pin
   (`bun scripts/ci-cd/crates.ts aztec-version`, which refuses two).
+- The CI toolchain's own pins, `.github/actions/setup-aztec/pins/<version>/`: `toolchain.json` (the
+  Noir and Foundry release archives with their SHA-256, and the minimum Node.js) and the npm
+  `package.json` and `package-lock.json` the install runs `npm ci` on, with no install scripts. The
+  action refuses a version it has no pins for, and refuses a lockfile entry without a sha512
+  integrity. Write them, never by hand:
+
+  ```bash
+  bun scripts/ci-cd/aztec-toolchain-pins.ts <version>
+  ```
+
+  It reads the release's `versions` file and lockfile from Aztec's install host, requires each
+  archive's SHA-256 to equal the digest GitHub publishes for it, and fills every lockfile entry that
+  has no integrity (Aztec's own packages) from the npm registry. It runs nothing it downloads. Remove
+  the old version's directory once no caller installs it: `scripts/ci-cd/toolchain-pins.test.ts`
+  requires the pinned versions to be exactly the ones CI installs, and each `@aztec-labs` package the
+  toolchain's lockfile and `bun.lock` both hold to carry one integrity.
 
 ## Couplings
 
