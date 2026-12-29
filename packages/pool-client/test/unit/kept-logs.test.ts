@@ -280,7 +280,9 @@ it("keeps no answer to a request sent before the finalized read it would be chec
 
 it("keeps nothing more once an answer would pass its cap, and never one past it by itself", () => {
 	const kept = new KeptLogs(10)
+	expect(kept.takes("a")).toBe(true)
 	for (const key of ["a", "b", "c", "d"]) kept.keep(key, "[]")
+	expect([kept.takes("a"), kept.takes("e")]).toEqual([false, false])
 	kept.keep("b", "[1]")
 	expect(["a", "b", "c", "d"].map((k) => kept.get(k))).toEqual(["[]", "[]", "[]", undefined])
 	expect(kept.bytes).toBe(9)
