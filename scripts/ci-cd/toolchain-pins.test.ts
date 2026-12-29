@@ -48,6 +48,11 @@ describe("setup-aztec", () => {
 		// The lockfile is refused before anything is fetched, and npm runs no package's scripts.
 		expect(install.indexOf('check-lock.sh" "$pins/package-lock.json"')).toBeLessThan(install.indexOf("curl"))
 		expect(install).toMatch(/^npm ci --prefix "\$root" --ignore-scripts --no-audit --no-fund$/m)
+		// Install scripts run only for the packages toolchain.json names, built against local headers.
+		expect(install.match(/\bnpm (ci|rebuild|install|exec|run)\b/g)).toEqual(["npm ci", "npm rebuild"])
+		expect(install).toContain(`mapfile -t scripted < <(jq -r '.scripts[]' "$manifest")`)
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: a bash array expansion
+		expect(install).toContain('npm_config_nodedir="$nodedir" npm rebuild --prefix "$root" "${scripted[@]}"')
 	})
 
 	test("caches the install under the pins' digest and saves it in the step right after the install", () => {
@@ -71,6 +76,7 @@ describe("setup-aztec", () => {
 			const t: Toolchain = JSON.parse(read(`.github/actions/setup-aztec/pins/${version}/toolchain.json`))
 			expect(t.version).toBe(version)
 			expect(t.archives.map((a) => a.name)).toEqual(["noir", "foundry"])
+			expect(t.scripts).toEqual(["bcrypto"])
 			for (const a of t.archives) {
 				expect(a.sha256).toMatch(/^[0-9a-f]{64}$/)
 				expect(a.url).toStartWith(

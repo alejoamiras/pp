@@ -20,7 +20,11 @@ const INSTALL_HOST = "https://install.aztec-labs.com"
 const REGISTRY = "https://registry.npmjs.org/"
 
 export type Archive = { name: string; version: string; url: string; sha256: string; members: string[] }
-export type Toolchain = { version: string; node: string; archives: Archive[] }
+export type Toolchain = { version: string; node: string; archives: Archive[]; scripts: string[] }
+
+/** The only packages whose install scripts setup-aztec runs: the aztec node loads bcrypto's native
+ *  build, which only its install script (`node-gyp rebuild`) compiles. */
+const SCRIPTS = ["bcrypto"]
 type LockEntry = { version?: string; resolved?: string; integrity?: string }
 type Lock = { packages: Record<string, LockEntry> }
 
@@ -119,6 +123,7 @@ async function main(version: string | undefined): Promise<void> {
 		version,
 		node: versions.node,
 		archives: [await archive("noir", versions.noir), await archive("foundry", versions.foundry)],
+		scripts: SCRIPTS,
 	}
 	const { manifest, lock } = await releaseLock(version)
 	const filled = await fillIntegrity(lock)

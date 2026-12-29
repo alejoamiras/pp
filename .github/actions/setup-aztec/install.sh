@@ -2,9 +2,9 @@
 # Installs the Aztec toolchain at $AZTEC_VERSION into ~/.aztec/versions/<version> from the pins under
 # pins/<version>/: Noir's and Foundry's release archives, each checked against its SHA-256 before it is
 # unpacked, and the npm packages from a lockfile in which every entry carries an integrity that
-# `npm ci` verifies, with no install scripts. It never runs the upstream installer, noirup or
-# foundryup. It writes the same layout as the upstream installer: native tools in internal-bin,
-# `aztec-<tool>` links and the `aztec` wrapper in bin.
+# `npm ci` verifies, with install scripts only for the packages toolchain.json names. It never runs
+# the upstream installer, noirup or foundryup. It writes the same layout as the upstream installer:
+# native tools in internal-bin, `aztec-<tool>` links and the `aztec` wrapper in bin.
 set -euo pipefail
 
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -60,6 +60,15 @@ done
 
 cp "$pins/package.json" "$pins/package-lock.json" "$root/"
 npm ci --prefix "$root" --ignore-scripts --no-audit --no-fund
+
+# Install scripts run only for the packages toolchain.json names. Their native builds compile from
+# their checked tarballs against the headers of the Node.js already installed, so nothing is fetched.
+mapfile -t scripted < <(jq -r '.scripts[]' "$manifest")
+if [ "${#scripted[@]}" -gt 0 ]; then
+	nodedir="$(dirname "$(dirname "$(command -v node)")")"
+	[ -f "$nodedir/include/node/node.h" ] || fail "no Node.js headers under $nodedir/include/node to build ${scripted[*]} against"
+	npm_config_nodedir="$nodedir" npm rebuild --prefix "$root" "${scripted[@]}"
+fi
 
 # The upstream installer's links: every @aztec-labs or @aztec-foundation bin under an aztec- name, so
 # none shadows a tool of the same bare name; `aztec` itself is the wrapper below.
