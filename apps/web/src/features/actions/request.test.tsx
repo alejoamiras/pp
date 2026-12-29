@@ -176,13 +176,14 @@ describe("payment requests", () => {
 	)
 
 	test("a row whose scan goes on at the next poll reads Checking and copies its code", async () => {
-		const app = renderApp({
-			poll: 50,
-			patch: (s) => ({ ...s, receipts: { ...s.receipts, requestStatus: async () => ({ status: "checking" }) as const } }),
-		})
+		const status = vi.fn(async () => ({ status: "checking" }) as const)
+		const app = renderApp({ poll: 50, patch: (s) => ({ ...s, receipts: { ...s.receipts, requestStatus: status } }) })
 		await connectAztec(app.user)
 		await act(() => app.source.aztec.openRequest(ME, direct))
 		const rowElement = await screen.findByTestId("request-row")
+		// The row reads Checking from the status's answer, not from before it.
+		await waitFor(() => expect(status).toHaveBeenCalled())
+		await act(() => status.mock.results[0]?.value)
 		await waitFor(() => expect(rowElement.dataset.status).toBe("checking"))
 		const row = within(rowElement)
 		row.getByText("Checking")

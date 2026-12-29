@@ -4,7 +4,7 @@ import { type AnswersAt, rereadFrom, useAnsweredSince } from "../../app/answers"
 import { useApp, usePageOffers } from "../../app/context"
 import { failureMessageOf } from "../../data/errors"
 import { balancesKey, useBalances } from "../../app/queries"
-import { STAGE_COPY } from "../../data/pending"
+import { LIST_WAIT_COPY, STAGE_COPY } from "../../data/pending"
 import type { SendLimits, SendPlan, sendMax } from "../../data/send-plan"
 import type { AztecAddress } from "../../data/stack-types"
 import { ActionButton, Bone, Callout, type Fact, Facts, LabelChip, Loading, plainAmount, Stepper, shortHex } from "../../ui"
@@ -154,10 +154,10 @@ const hashOf = (r: StepResult | undefined) => (r && r.kind !== "stopped" && r.tx
 
 /** While a send is out: what it carries, one segment per transaction, and the current one's stage. */
 export function SendProgress({ state, onStop }: { state: Extract<SeriesState, { kind: "sending" }>; onStop(): void }) {
-	const { series, results, stage, since } = state
+	const { series, results, stage, since, waiting } = state
 	const n = series.steps.length
 	const at = results.length
-	const copy = STAGE_COPY[stage]
+	const copy = waiting ? LIST_WAIT_COPY : STAGE_COPY[stage]
 	const after =
 		at < n - 1 ? " Closing this window does not stop this one, but sends none after it." : " Closing this window does not stop it."
 	return (

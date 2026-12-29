@@ -4,9 +4,9 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 import { AspRecordRefused } from "../../data/adapters/screened-record"
-import { pageMessageOf, ProviderError } from "../../data/errors"
+import { AllowListError, NothingSent, pageMessageOf, ProviderError } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
-import { STAGE_COPY } from "../../data/pending"
+import { LIST_WAIT_COPY, STAGE_COPY } from "../../data/pending"
 import type { IntentHooks, Sent } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import type { AztecAddress } from "../../data/stack-types"
@@ -261,6 +261,56 @@ describe("the Send dialog", () => {
 		expect(dialog.queryByRole("button", { name: /Send the remaining/ })).toBeNull()
 	})
 
+	test("a step that waits for the page's next allow-list load says so, goes on once it ends, and a Stop ends the wait", async () => {
+		let loaded = () => {}
+		const signals: (AbortSignal | undefined)[] = []
+		const b = txs(async (n, send, on) => {
+			signals.push(on.signal)
+			on.waiting?.(true)
+			await new Promise<void>((go, stop) => {
+				if (n === 1) loaded = go
+				on.signal?.addEventListener("abort", () => stop(new AllowListError("LIST_CANCELLED")))
+			})
+			on.waiting?.(false)
+			return send(on)
+		})
+		const app = renderApp({ store: twoTxs(), patch: b.patch })
+		const dialog = await openSend(app)
+		await fill(app, dialog, "95")
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
+		await dialog.findByText(`1 of 2: ${LIST_WAIT_COPY.title}`)
+		await act(async () => loaded())
+		await dialog.findByText(`2 of 2: ${LIST_WAIT_COPY.title}`)
+		expect(app.control.state().sent.aztec).toBe(1)
+		await app.user.click(dialog.getByRole("button", { name: "Stop" }))
+		expect([signals.length, signals[1]?.aborted]).toEqual([2, true])
+		await waitFor(() => expect(screen.queryByTestId("tx-status")).toBeNull())
+		expect(app.control.state().sent.aztec).toBe(1)
+	})
+
+	test("a step that waits for the next allow-list load on a second try, after the wallet held its first, can be stopped", async () => {
+		let signal: AbortSignal | undefined
+		const b = txs(async (_, send, on) => {
+			// The wallet held the first try, which nothing sent from; the second waits for the lists.
+			on.handoff()
+			signal = on.signal
+			on.waiting?.(true)
+			await new Promise((_, stop) =>
+				on.signal?.addEventListener("abort", () => stop(new NothingSent(new AllowListError("LIST_CANCELLED")))),
+			)
+			return send(on)
+		})
+		const app = renderApp({ store: twoTxs(), patch: b.patch })
+		const dialog = await openSend(app)
+		await fill(app, dialog, "95")
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
+		await dialog.findByText(`1 of 2: ${LIST_WAIT_COPY.title}`)
+		await app.user.click(dialog.getByRole("button", { name: "Stop" }))
+		expect(signal?.aborted).toBe(true)
+		await waitFor(() => expect(screen.queryByTestId("tx-status")).toBeNull())
+		expect(app.control.state().sent.aztec).toBe(0)
+	})
+
 	test("a Stop before the wallet is asked for the first transaction brings the form back, filled in, and sends nothing", async () => {
 		let release = () => {}
 		const held = new Promise<void>((r) => (release = r))
@@ -458,9 +508,8 @@ describe("the Send dialog", () => {
 		expect(app.control.state().sent.aztec, "nothing reached the wallet after the stop").toBe(1)
 	})
 
-	// Fails if a step's end or the rest reads the posted lists or checks a label again: a check under lists posted meanwhile
-	// downloads them from the bot, which would tell whoever runs it when a step ended. The lists' own poll keeps them, as for
-	// the first send.
+	// Fails if a step's end or the rest reads the posted lists or checks a label again: the allow list's reads keep the
+	// page's poll, as for the first send, so none of them follows when a step ended.
 	test("plans the rest under the lists as last read, reading no list and checking no label from the send on", async () => {
 		let reads = 0
 		const b = txs(async (n, send, on) => {
@@ -563,8 +612,7 @@ describe("the Send dialog where the wallet seals each transaction", () => {
 	})
 
 	// Fails if a step refused for leaving its label out keeps that label in the rest's plan until the lists' next poll, or
-	// if the page then checks labels under the lists from before the refusal: the refusal read the lists posted now, and a
-	// check under the earlier ones would download those again from the bot.
+	// if the page then checks labels under the lists from before the refusal: the refusal read the lists posted now.
 	test("a step refused as left out drops its label from the rest, checking nothing under the earlier lists", async () => {
 		let moved = false
 		let earlier = 0

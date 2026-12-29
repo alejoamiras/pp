@@ -21,6 +21,8 @@ export interface LabelView {
 	reason: string
 	/** Offer a fresh read of the allow list beside the ragequit. */
 	checkAgain: boolean
+	/** Say that the page's background load tries the list again by itself. */
+	retrying: boolean
 }
 
 const CLOSED = { send: false, unshield: false, ragequit: true }
@@ -64,6 +66,7 @@ export function labelView(state: LabelState, spends: LabelSpends = BOTH_SPENDS):
 			can: { send: true, unshield: true, ragequit: true },
 			reason: "",
 			checkAgain: false,
+			retrying: false,
 		}
 	}
 	if (state === "STALE_ROOT") {
@@ -75,6 +78,7 @@ export function labelView(state: LabelState, spends: LabelSpends = BOTH_SPENDS):
 			can: CLOSED,
 			reason: reasonOf(spends, "wait", "waits", "until the page reads the posted list"),
 			checkAgain: false,
+			retrying: false,
 		}
 	}
 	const open = spendsDo(spends, "open", "opens")
@@ -85,6 +89,7 @@ export function labelView(state: LabelState, spends: LabelSpends = BOTH_SPENDS):
 		can: CLOSED,
 		reason: reasonOf(spends, "open", "opens", "once the label is in the allow list"),
 		checkAgain: open !== null,
+		retrying: false,
 	}
 }
 
@@ -94,15 +99,18 @@ const FAILURE_TEXT: Record<AllowListCode, string> = {
 	LIST_OVERSIZED: "Allow list too large",
 	LIST_CANCELLED: "Check stopped",
 	LIST_UNAVAILABLE: "Allow list unavailable",
+	LIST_LOADING: "Loading the allow list",
 	LIST_RESETTING: "Allow list being reset",
 	LIST_NOT_POSTED: "No allow list yet",
 }
 
 /** The failures whose sentence tells the user to check again, without that advice. */
 const WITHOUT_RECHECK: Partial<Record<AllowListCode, string>> = {
-	LIST_TIMEOUT: "The allow list took too long to download, so no label was checked.",
 	LIST_CANCELLED: "You stopped the allow-list check.",
 }
+
+/** The failures the page's background load tries again by itself. */
+const RETRIED: ReadonlySet<AllowListCode> = new Set(["LIST_TIMEOUT", "LIST_MISMATCH", "LIST_OVERSIZED", "LIST_UNAVAILABLE"])
 
 /**
  * A label whose list could not be checked: its state is unknown, so only the ragequit stays open. A
@@ -112,12 +120,19 @@ const WITHOUT_RECHECK: Partial<Record<AllowListCode, string>> = {
 export function listFailureView(code: AllowListCode, spends: LabelSpends = BOTH_SPENDS): LabelView {
 	const waiting = NO_LIST_CODES.has(code)
 	const any = spends.send || spends.unshield
+	const loading = code === "LIST_LOADING"
 	return {
 		text: FAILURE_TEXT[code],
-		tone: code === "LIST_CANCELLED" ? "neutral" : waiting ? "wait" : "bad",
+		tone: code === "LIST_CANCELLED" ? "neutral" : waiting || loading ? "wait" : "bad",
 		meaning: any ? messageOf(code) : (WITHOUT_RECHECK[code] ?? messageOf(code)),
 		can: CLOSED,
-		reason: reasonOf(spends, "wait", "waits", waiting ? "for the next allow-list post" : "until the allow list can be checked"),
-		checkAgain: any && code !== "LIST_UNAVAILABLE" && !waiting,
+		reason: reasonOf(
+			spends,
+			"wait",
+			"waits",
+			waiting ? "for the next allow-list post" : loading ? "until the allow list loads" : "until the allow list can be checked",
+		),
+		checkAgain: any && code === "LIST_CANCELLED",
+		retrying: any && RETRIED.has(code),
 	}
 }

@@ -1,9 +1,9 @@
 /**
- * The send-time check of a policy generation. A payload that calls the hub's `ragequit` or the token's
- * `transfer_private` is sent only when it is the payload a kept spend of that kind was built as, plus the S1 the
- * enclave signed for that spend's request, and only when its proof spends that request's notes. The hub's exits this
- * wallet does not send are refused, and so is every other token call that spends a private note, at the payload's top
- * level or as an unshield's public step. Every send holds the wallet's one send slot (`SendSlot`) from its entry until
+ * The send-time check of a policy generation. A payload that calls the hub's `ragequit`, or a screened spend's call
+ * (the token's `transfer_private` or `transfer_private_labels`, the hub's `exit_private` or `exit_private_pair`), is
+ * sent only when it is the payload a kept spend of that kind was built as, plus the S1 the enclave signed for that
+ * spend's request, and only when its proof spends that request's notes. The hub's public exit is refused, and so is
+ * every other token call that spends a private note, at the payload's top level or as an unshield's public step. Every send holds the wallet's one send slot (`SendSlot`) from its entry until
  * its node transport call settles: stage (a) checks the payload at the entry, stage (b) the proven transaction before
  * it reaches the node, against the slot's holder alone.
  *
@@ -66,6 +66,23 @@ const refuse = (code: SpendSendMessage = "SPEND_SEND_REFUSED"): never => {
 }
 
 const SEND_MESSAGES: readonly string[] = SPEND_SEND_MESSAGES
+
+/** A public call a proven transaction enqueues to the hub or the token, as `<contract>:<function>`. */
+type Enqueued = `${"hub" | "token"}:${string}`
+
+/** The calls only a ragequit or an exit enqueues: a transaction that makes one takes the protected path. */
+const SPEND_CALLS: readonly Enqueued[] = ["hub:_ragequit_ticket", "hub:_exit_ticket", "token:finish_checked_burn"]
+
+/** What each kind's proven transaction enqueues to the hub and the token: exactly these, in any order. */
+const ENQUEUED_BY_KIND: Readonly<Record<KeptSpend["intent"]["kind"], readonly Enqueued[]>> = {
+	ragequit: ["hub:_ragequit_ticket"],
+	screened: [],
+	"screened-labels": [],
+	"screened-exit": ["hub:_exit_ticket", "token:finish_checked_burn"],
+}
+
+const sameCalls = (a: readonly Enqueued[], b: readonly Enqueued[]): boolean =>
+	a.length === b.length && [...a].sort().join("\n") === [...b].sort().join("\n")
 
 /**
  * The error `sendTx` fails with: a refusal's fixed message; for a protected send, whether the node was called, read
@@ -193,19 +210,20 @@ export class SpendSends {
 	}
 
 	/**
-	 * The protected record `tx` answers, or `null` on the ordinary path: a transaction that enqueues `_ragequit_ticket` or
-	 * may publish a spend's S1 takes the protected path, and a protected holder takes no other. A screened transfer moves
-	 * no balance in public, so its transaction enqueues no hub or token call.
+	 * The protected record `tx` answers, or `null` on the ordinary path: a transaction that enqueues a ragequit's or an
+	 * exit's call (`SPEND_CALLS`), whoever made it, or may publish a spend's S1 takes the protected path, and a protected
+	 * holder takes no other. There it enqueues exactly its kind's hub and token calls.
 	 */
 	async #branch(tx: Tx, holder: Holder): Promise<ProtectedSend | null> {
 		const enqueued = await this.#enqueuedCalls(tx)
 		const found = await oneS1(tx.data.getNonEmptyPrivateLogs(), this.s.token.toString() as Hex)
-		if (!enqueued.includes("_ragequit_ticket") && ordinaryS1(found)) return holder.protected === null ? null : refuse()
+		if (!enqueued.some((c) => SPEND_CALLS.includes(c)) && ordinaryS1(found)) return holder.protected === null ? null : refuse()
 		const record = holder.protected ?? refuse()
 		if (!("s1" in found) || !sameS1(found.s1, record.capsuleS1)) refuse()
 		const { entry } = record
-		if (entry.intent.kind === "screened" && enqueued.length > 0) refuse()
-		// The proof picks its notes again: it must make the effects of the very request the S1 answers.
+		if (!sameCalls(enqueued, ENQUEUED_BY_KIND[entry.intent.kind])) refuse()
+		// The proof picks its notes again: built again from its effects, the request must be the one the S1 answers. A
+		// screened builder admits effects beyond the request's (`spendsAmong`, `outputsHeldOnce`).
 		const again = await requestAgain(this.s.node, entry, simulatedEffectsOf(tx.data))
 			.then(jsonStringify)
 			.catch(() => undefined)
@@ -217,18 +235,18 @@ export class SpendSends {
 	 * The name of each hub and token call `tx` enqueues; a refusal for one that does not decode, an exit this wallet does
 	 * not send, or an unshield's public step.
 	 */
-	async #enqueuedCalls(tx: Tx): Promise<string[]> {
-		const names: string[] = []
+	async #enqueuedCalls(tx: Tx): Promise<Enqueued[]> {
+		const names: Enqueued[] = []
 		for (const call of tx.getPublicCallRequestsWithCalldata()) {
 			const at = call.request.contractAddress
 			if (at.equals(this.s.hub)) {
 				const name = (await hubPublicCall(call)) ?? refuse()
 				if (ENQUEUED_EXITS.includes(name)) refuse("SPEND_EXIT_UNSUPPORTED")
-				names.push(name)
+				names.push(`hub:${name}`)
 			} else if (at.equals(this.s.token)) {
 				const name = (await tokenPublicCall(call)) ?? refuse()
 				if (ENQUEUED_UNSHIELDS.includes(name)) refuse()
-				names.push(name)
+				names.push(`token:${name}`)
 			}
 		}
 		return names

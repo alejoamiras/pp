@@ -125,5 +125,10 @@ export function fixtureAllowList(w: World): AllowListPort {
 		onProgress: () => () => {},
 		cancel() {},
 		checkAgain: () => true,
+		// Its checks read the world's lists at once, so there is nothing to load and no load to wait for.
+		load: async () => ({ ended: Promise.resolve(false) }),
+		loaded: async () => ({ view: { record: posted(w).record, nowSec: w.aztecTime() }, loads: 0 }),
+		nextLoad: async () => null,
+		forget() {},
 	}
 }

@@ -25,7 +25,7 @@ import type { AztecConnection } from "../data/wallet/types"
 import type { DepositRun } from "../features/balances/DepositDialog"
 import { type Connect, useConnect } from "../features/connect/useConnect"
 import { createLiveStore, type LiveStore } from "./live"
-import { POOL_KEY, REGISTRATION_KEY, refreshAfterTx, refreshAll, useAspRecord, usePool } from "./queries"
+import { POOL_KEY, REGISTRATION_KEY, refreshAfterTx, refreshAll, useAspRecord, useListLoads, usePool } from "./queries"
 import { type BridgeFlow, useBridgeFlow } from "./useBridgeFlow"
 import { type Ethereum, useEthereum } from "./useEthereum"
 import { type InFlight, useInFlight } from "./useInFlight"
@@ -76,7 +76,7 @@ export interface App {
 	 */
 	depositRun: DepositRun | null
 	setDepositRun: Dispatch<SetStateAction<DepositRun | null>>
-	/** Reads again what the user asked to (Refresh, Check again): every query but the ASP record's. */
+	/** Reads again what the user asked to (Refresh, Check again): every query but those that reach the ASP's bot. */
 	refresh(): void
 	/** Reads again after a transaction ends: `refresh` less the allow list (`refreshAfterTx`). */
 	refreshAfterTx(): void
@@ -160,6 +160,17 @@ interface Props {
 	children: ReactNode
 }
 
+/** Drops the pool's and the registration step's reads while no Ethereum session holds them. */
+function useSignedOutReads(signedIn: boolean) {
+	const queryClient = useQueryClient()
+	useEffect(() => {
+		if (signedIn) return
+		queryClient.removeQueries({ queryKey: [POOL_KEY] })
+		// The step only: a run's outcome stays with its owner, so an unconfirmed call's warning outlives a sign-out.
+		queryClient.removeQueries({ queryKey: [REGISTRATION_KEY] })
+	}, [signedIn, queryClient])
+}
+
 export function AppProvider({ source, frame, children }: Props) {
 	const queryClient = useQueryClient()
 	const live = useMemo(() => createLiveStore(source.deployment.id, source.l1.demo?.address ?? null), [source])
@@ -170,6 +181,7 @@ export function AppProvider({ source, frame, children }: Props) {
 	const refresh = useCallback(() => void refreshAll(queryClient), [queryClient])
 	const afterSend = useCallback(() => void refreshAfterTx(queryClient), [queryClient])
 	useAspRecord(source, side.connection !== null)
+	useListLoads(source, side.connection !== null)
 	const [sendLock] = useState(createSendLock)
 	const tx = useTx(source, afterSend, sendLock)
 	const session = eth.status.kind === "in" ? eth.status.session : null
@@ -206,13 +218,7 @@ export function AppProvider({ source, frame, children }: Props) {
 		hold(inFlight, unsettled, released)
 	}, [pool, hold])
 
-	useEffect(() => {
-		if (session === null) {
-			queryClient.removeQueries({ queryKey: [POOL_KEY] })
-			// The step only: a run's outcome stays with its owner, so an unconfirmed call's warning outlives a sign-out.
-			queryClient.removeQueries({ queryKey: [REGISTRATION_KEY] })
-		}
-	}, [session, queryClient])
+	useSignedOutReads(session !== null)
 
 	const { connect } = side
 	const { forgetRecipients } = tx
@@ -222,6 +228,7 @@ export function AppProvider({ source, frame, children }: Props) {
 		eth.signOut()
 		await connect.close()
 		await source.sessions.forget()
+		source.allowList.forget()
 		queryClient.clear()
 		source.exits.forget()
 		forgetRecipients()

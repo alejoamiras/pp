@@ -1,5 +1,5 @@
 /**
- * Test support for `sealSpendRequest` and the send-time check: the policy fixtures' ragequit and screened transfer
+ * Test support for `sealSpendRequest` and the send-time check: the policy fixtures' ragequit and screened spend
  * worlds, a wallet's builder over its store, node and simulation behind a frame endpoint, and gates that hold a step
  * until a test opens them.
  */
@@ -14,7 +14,7 @@ import { labelledTokenArtifact, OUTPUT_SEED_SLOT, tokenBridgeHubArtifact } from 
 import type { TeePinResult } from "@pp/bridge-core/tee-pin"
 import { OUTPUT_EFFECT_ID, serializeSignedAspLists, type ValidityLink } from "@pp/bridge-core/validity-request"
 import { SPEND_SEAL_REQUEST } from "@pp/bridge-core/wallet-schema"
-import { aspLeaf, ragequitContentV1 } from "@pp/bridge-spec"
+import { aspLeaf, exitContentV1, ragequitContentV1 } from "@pp/bridge-spec"
 import type { AspRecordV1 } from "@pp/bridge-spec/aztec/asp-record"
 import { noteHashNonce, uniqueNoteHash } from "@pp/bridge-spec/aztec/notes"
 import type { RootRecord } from "@pp/label-paths"
@@ -45,15 +45,19 @@ const PIN = {
 	l1Rpc: "http://127.0.0.1:8545",
 } as const
 
-/** A policy world, its first spent note, the link of its request, and that note as the wallet's store holds it. */
+/**
+ * A policy world, its first spent note, the link of its request, that note as the wallet's store holds it, and every
+ * note its request spends as the store holds them.
+ */
 export type SpendWorld<W extends RagequitWorld | ScreenedWorld = RagequitWorld> = {
 	w: W
 	spend: SpentNote
 	link: ValidityLink
 	stored: HeldNote
+	held: HeldNote[]
 }
 
-/** The screened world's transfer, and its signed record with the lists behind it in their wire form. */
+/** The screened world's spend, and its signed record with the lists behind it in their wire form. */
 export type TransferWorld = SpendWorld<ScreenedWorld> & { record: string }
 
 async function worldOf<W extends RagequitWorld | ScreenedWorld>(w: W): Promise<SpendWorld<W>> {
@@ -65,11 +69,11 @@ async function worldOf<W extends RagequitWorld | ScreenedWorld>(w: W): Promise<S
 		registerKey: await registerMessage(w.core, w.core.portal, METADATA),
 		registerIndex: register.leafIndex,
 	}
-	const stored = {
-		note: { owner: w.owner.address, label: spend.label, value: spend.value, randomness: spend.randomness },
+	const held = w.request.spends.map((s) => ({
+		note: { owner: w.owner.address, label: s.label, value: s.value, randomness: s.randomness },
 		t0: w.t0.txHash,
-	}
-	return { w, spend, link, stored }
+	}))
+	return { w, spend, link, stored: held[0]!, held }
 }
 
 const CLASSES = { hub: tokenBridgeHubArtifact, token: labelledTokenArtifact }
@@ -113,7 +117,7 @@ export function recordOf(w: ScreenedWorld, over: { signedAt?: bigint; record?: P
 
 /**
  * The screened world whose transfer pays fixture account 1 out of the owner's one note, its change back to the owner,
- * under a record the deployment's ASP key signed; `change` as `screenedWorld` takes it.
+ * under a record the deployment's ASP key signed; `change` as `screenedWorld` takes it, its `shape` another spend.
  */
 export async function transferWorld(change: ScreenedChange = {}): Promise<TransferWorld> {
 	const w = await screenedWorld(CLASSES, { shape: "transfer", ...change })
@@ -152,8 +156,8 @@ const outputEffect = (token: AztecAddress, note: CreatedNote) => ({
 const seedOf = (tx: ExecutionPayload): Fr => tx.capsules.find((c) => c.storageSlot.equals(OUTPUT_SEED_SLOT))!.data[0]!
 
 /**
- * What a simulation of `tx`, the world's transfer, reports: the note's nullifier, each output's hash under `tx`'s output
- * seed in order, and no message.
+ * What a simulation of `tx`, the world's screened spend, reports: each note's nullifier, each output's hash under `tx`'s
+ * output seed in order, and the hub's message for each exit.
  */
 async function transferSimulated(tx: ExecutionPayload, { w }: SpendWorld<ScreenedWorld>): Promise<SpendSimulation> {
 	const token = AztecAddress.fromStringUnsafe(w.core.token)
@@ -169,9 +173,15 @@ async function transferSimulated(tx: ExecutionPayload, { w }: SpendWorld<Screene
 	return {
 		anchor: w.anchor,
 		effects: {
-			nullifiers: [first, Fr.fromHexString(w.expected.requiredNullifiers[0]!)],
+			nullifiers: [first, ...w.expected.requiredNullifiers.map((n) => Fr.fromHexString(n))],
 			noteHashes: await Promise.all(outputs.map(unique)),
-			l2ToL1Msgs: [],
+			l2ToL1Msgs: w.request.exits.map((e) => {
+				const content = exitContentV1({ payee: e.payee, amount: e.parts.reduce((sum, p) => sum + p.amount, 0n) })
+				return {
+					contractAddress: AztecAddress.fromStringUnsafe(w.core.hub),
+					message: { recipient: EthAddress.fromString(w.core.portal), content: new Fr(content) },
+				}
+			}),
 		},
 		offchainEffects: outputs.map(({ note }) => outputEffect(token, note)),
 	}
@@ -243,6 +253,24 @@ export const transferIntent = (world: TransferWorld, seed = "05", over: Record<s
 	}
 }
 
+const partsOf = (parts: readonly { label: Fr; amount: bigint }[]) =>
+	parts.map((p) => ({ label: p.label.toString(), amount: p.amount.toString() }))
+
+/**
+ * The world's screened spend asked with `seed` as its output seed: a one-label transfer as `transferIntent`, a transfer
+ * from several labels to the one recipient, or the world's one exit.
+ */
+export const screenedIntent = (world: TransferWorld, seed = "05", over: Record<string, unknown> = {}) => {
+	const { w, record } = world
+	const asked = { v: 1, from: w.owner.address.toString(), outputSeed: word(seed), record }
+	const [exit] = w.request.exits
+	if (exit) return { ...asked, kind: "screened-exit", payee: exit.payee, parts: partsOf(exit.parts), ...over }
+	const paid = w.request.outputs.filter((o) => !o.owner.equals(w.owner.address))
+	if (paid.length === 1) return transferIntent(world, seed, over)
+	const parts = partsOf(paid.map((o) => ({ label: o.label, amount: o.value })))
+	return { ...asked, kind: "screened-labels", to: paid[0]!.owner.toString(), parts, ...over }
+}
+
 /** Resolves once `open` is called; every wait after that passes at once. */
 export function gate() {
 	let open = () => {}
@@ -264,7 +292,7 @@ export async function until(cond: () => boolean): Promise<void> {
  * recipient and plaintext.
  */
 export async function harness(tee: string, world: SpendWorld<RagequitWorld | ScreenedWorld> = loaded()) {
-	const { w, spend, link, stored } = world
+	const { w, spend, link, held } = world
 	const calls: string[] = []
 	const consents: ConsentRequest[] = []
 	const sealed: { x: Hex; plaintext: string }[] = []
@@ -328,7 +356,7 @@ export async function harness(tee: string, world: SpendWorld<RagequitWorld | Scr
 		},
 		notes: async () => {
 			calls.push("notes")
-			return [stored]
+			return held
 		},
 		node: node as unknown as SealSpendDeps["node"],
 		seal: async (recipient, plaintext) => {
@@ -340,7 +368,7 @@ export async function harness(tee: string, world: SpendWorld<RagequitWorld | Scr
 	}
 	const seals = new SpendSeals()
 	const session = await appSession({ [SPEND_SEAL_REQUEST]: (i: string, t: string) => sealSpend(i, t, deps, seals) })
-	const asked = isTransfer(world) ? transferIntent(world as TransferWorld) : intent("05", {}, world as SpendWorld)
+	const asked = isTransfer(world) ? screenedIntent(world as TransferWorld) : intent("05", {}, world as SpendWorld)
 	const ask = (i: unknown = asked, to = tee) => session.sealSpendRequest(typeof i === "string" ? i : JSON.stringify(i), to)
 	const count = (call: string) => calls.filter((c) => c.startsWith(call)).length
 	/** `simulate` parks every call until the gate opens. */
