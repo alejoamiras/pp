@@ -23,7 +23,7 @@ import type { AztecSendHooks, Deployment, LabelBalance, Sent } from "../../data/
 import type { SeedHold } from "../../data/source"
 import { type AztecAction, offersExits, pageOffers } from "../../data/capabilities"
 import type { AztecAddress } from "../../data/stack-types"
-import { type Change, STAGE_COPY, type Stage } from "../../data/pending"
+import { type Change, LIST_WAIT_COPY, STAGE_COPY, type Stage } from "../../data/pending"
 import { type TxAction, type TxOutcome, UNCONFIRMED } from "../../data/tx"
 import type { SendHooks } from "../../app/useTx"
 import { AccountTag, ActionButton, Callout, type Fact, Facts, Field, LabelChip, Modal, plainAmount, shortHex } from "../../ui"
@@ -39,7 +39,7 @@ import { useDialogLife } from "./useDialogLife"
  */
 export type ActionState =
 	| { kind: "idle" }
-	| { kind: "sending"; stage: Stage; summary: readonly Fact[] }
+	| { kind: "sending"; stage: Stage; summary: readonly Fact[]; waiting?: true }
 	| { kind: "failed"; code: UiCode; reason?: string; txHash?: Hex; facts?: AspRecordFacts }
 	| { kind: "done"; read: boolean; landed: Landed }
 
@@ -67,12 +67,21 @@ const handedOff = (s: ActionState) => s.kind === "sending" && s.stage !== "prepa
  * `on` for one attempt of `run`: once `current()` is false its handoff refuses, and so does an intent's `live`, which a
  * sealed spend checks before the wallet's seal and the enclave's signing; so a stop or a close asks nothing more of the
  * wallet or the signer. The handoff also refuses with the page's reason once `hooks` refuses the send. `held` runs the
- * moment the wallet has it, before any render can show that.
+ * moment the wallet has it, before any render can show that. `wait` carries the attempt's stop and its wait for the
+ * page's next allow-list load.
  */
-export function guarded<H extends AztecSendHooks>(on: H, current: () => boolean, hooks: SendHooks, held?: () => void): H {
+export function guarded<H extends AztecSendHooks>(
+	on: H,
+	current: () => boolean,
+	hooks: SendHooks,
+	held?: () => void,
+	wait?: Pick<AztecSendHooks, "signal" | "waiting">,
+): H {
 	const intent = "live" in on && typeof on.live === "function" ? (on.live as () => boolean) : undefined
 	return {
 		...on,
+		...(wait?.signal ? { signal: wait.signal } : {}),
+		...(wait?.waiting ? { waiting: wait.waiting } : {}),
 		...(intent ? { live: () => current() && intent() } : {}),
 		handoff() {
 			if (!current()) throw new BridgeFailure("CONTEXT_CHANGED")
@@ -116,8 +125,10 @@ export function useAction(from: AztecAddress) {
 			setState({ kind: "sending", stage: "preparing", summary })
 			const onStage = (stage: Stage) => setFor(n, { kind: "sending", stage, summary })
 			let txHash: Hex | undefined
+			const waiting = (listLoad: boolean) =>
+				setFor(n, { kind: "sending", stage: "preparing", summary, ...(listLoad ? { waiting: true as const } : {}) })
 			const handed = async (hooks: SendHooks) => {
-				const sent = await call((on) => guarded(on, () => attempt.current === n, hooks))
+				const sent = await call((on) => guarded(on, () => attempt.current === n, hooks, undefined, { signal, waiting }))
 				txHash = sent.txHash
 				return sent
 			}
@@ -438,8 +449,8 @@ export function FailedCallout({
  * While a send is out, its form gives way to what it carries: an editable form would show values other
  * than the ones the wallet is asking about.
  */
-function SendingView({ summary, stage }: { summary: readonly Fact[]; stage: Stage }) {
-	const copy = STAGE_COPY[stage]
+function SendingView({ summary, stage, waiting }: { summary: readonly Fact[]; stage: Stage; waiting: boolean }) {
+	const copy = waiting ? LIST_WAIT_COPY : STAGE_COPY[stage]
 	return (
 		<>
 			<Facts facts={summary} />
@@ -475,7 +486,7 @@ export function ActionShell({ title, description, action, state, onClose, done, 
 					{after?.(state.landed)}
 				</>
 			) : state.kind === "sending" ? (
-				<SendingView summary={state.summary} stage={state.stage} />
+				<SendingView summary={state.summary} stage={state.stage} waiting={state.waiting === true} />
 			) : (
 				children
 			)}

@@ -68,6 +68,7 @@ const feeds: string[][] = []
 const claimsSealer = { watch: { subscribe: () => () => {} }, enclave: { link: async () => ({}) } }
 /** The allow list's own progress callback, and its answer to a Check again. */
 let allowProgress: ((p: unknown) => void) | null = null
+const allowCalls: string[] = []
 
 /** Each lazily loaded chunk, as the page would get it once its fetch succeeds. */
 const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> = {
@@ -143,6 +144,11 @@ const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> 
 			browserWorker: {},
 			stackAllowList: () => ({
 				current: async () => "record",
+				load: async () => {
+					allowCalls.push("load")
+					return { ended: Promise.resolve(true) }
+				},
+				forget: () => allowCalls.push("forget"),
 				onProgress: (f: (p: unknown) => void) => {
 					allowProgress = f
 					return () => {}
@@ -179,6 +185,7 @@ beforeEach(() => {
 	liveWallet = null
 	heldWallet = null
 	allowProgress = null
+	allowCalls.length = 0
 	exitCalls.length = 0
 	sendCalls.length = 0
 	sealedDeps = null
@@ -426,6 +433,17 @@ test("the adapters see the connection's wallet only once the connector holds one
 	await source.wallet()
 	heldWallet = { epoch: 1 }
 	expect(liveWallet?.()).toEqual({ epoch: 1 })
+})
+
+test("a background load asked for before a forget that comes while the allow list loads asks for nothing", async () => {
+	const source = await (await import("./index")).loadSource()
+	const loading = source.allowList.load()
+	source.allowList.forget()
+	await expect(loading.then((l) => l.ended)).resolves.toBe(false)
+	expect(allowCalls).toEqual([])
+	await source.allowList.load()
+	source.allowList.forget()
+	expect(allowCalls).toEqual(["load", "forget"])
 })
 
 test("Check again is allowed before the allow list loads and asks it after; its progress reaches the page's listeners", async () => {

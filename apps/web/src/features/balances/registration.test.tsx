@@ -69,8 +69,8 @@ describe("the pool registration step", () => {
 		expect(screen.queryByTestId("register-step")).toBeNull()
 	})
 
-	// Fails if the end of a registration reads the posted lists or checks a label: a check under lists posted meanwhile
-	// downloads them from the bot, which would tell whoever runs it when the registration ended.
+	// Fails if the end of a registration reads the posted lists or checks a label: the allow list's reads keep the page's
+	// poll, so none of them follows when the registration ended.
 	test("reads no list and checks no label when a registration ends", async () => {
 		let reads = 0
 		const counted = (s: DataSource): DataSource => ({
