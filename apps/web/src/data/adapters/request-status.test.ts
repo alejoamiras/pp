@@ -3,6 +3,7 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import { describe, expect, test } from "vitest"
 import type { AztecAddress } from "../stack-types"
 import { browserTimer } from "../timer"
+import { StatusLimitReached } from "../errors"
 import { paidInHistory, requestStatuses, type StatusNode } from "./request-status"
 import { requestPaid } from "./requests"
 
@@ -67,8 +68,8 @@ describe("request status through aztec.js's event reader", () => {
 		// Each row's amount comes from its own payment's log as aztec.js decodes it.
 		await expect(Promise.all([statuses.status(0xc3n), statuses.status(0x1000n), statuses.status(WANTED)])).resolves.toEqual([
 			{ status: "waiting" },
-			{ status: "paid", amount: 1n },
-			{ status: "paid", amount: 5_000_000n },
+			{ status: "paid", amount: 1n, final: true },
+			{ status: "paid", amount: 5_000_000n, final: true },
 		])
 		expect(reads()).toBe(Math.ceil(46 / cap) * 2 + 1)
 	})
@@ -93,5 +94,139 @@ describe("request status through aztec.js's event reader", () => {
 		// A conservative collector may keep a stray one; a leak keeps every answer.
 		expect(answers.length).toBe(21)
 		expect(answers.filter((a) => a.deref() !== undefined).length).toBeLessThan(4)
+	})
+})
+
+/**
+ * A node holding one `RequestPaid` log of amount 1 per entry, in entry order, serving `cap` per page, at the tips
+ * `tips` names when asked; `replace` swaps the entries, as the chain replacing blocks.
+ */
+function chainNode(entries: { commitment: bigint; block: number }[], tips: { proposed: number; finalized: number }, cap = 1) {
+	const logsOf = (list: typeof entries) => {
+		const inBlock = new Map<number, number>()
+		return list.map(({ commitment, block }) => {
+			const tx = inBlock.get(block) ?? 0
+			inBlock.set(block, tx + 1)
+			return {
+				blockNumber: block,
+				txIndexWithinBlock: tx,
+				logIndexWithinTx: 0,
+				logData: [Fr.ZERO, new Fr(commitment), new Fr(0x2bn), new Fr(1n), new Fr(0xe1n), new Fr(0x1ean)],
+			}
+		})
+	}
+	let logs = logsOf(entries)
+	const later = (l: Cursor, c: Cursor) =>
+		l.blockNumber !== c.blockNumber
+			? l.blockNumber > c.blockNumber
+			: l.txIndexWithinBlock !== c.txIndexWithinBlock
+				? l.txIndexWithinBlock > c.txIndexWithinBlock
+				: l.logIndexWithinTx > c.logIndexWithinTx
+	const asked: number[] = []
+	const node = {
+		getChainTips: async () => ({
+			proposed: { number: tips.proposed, hash: `0x${"cc".repeat(32)}` },
+			finalized: { block: { number: tips.finalized } },
+		}),
+		getPublicLogsByTags: async (q: { tags: unknown[]; fromBlock?: number }) => {
+			const afterLog = (q.tags[0] as { afterLog?: Cursor }).afterLog
+			asked.push(afterLog?.blockNumber ?? 0)
+			return [logs.filter((l) => l.blockNumber >= (q.fromBlock ?? 1) && (!afterLog || later(l, afterLog))).slice(0, cap)]
+		},
+	}
+	const replace = (next: typeof entries) => {
+		logs = logsOf(next)
+	}
+	return { node: node as unknown as StatusNode, asked, replace }
+}
+
+const statusesOver = (node: StatusNode) => requestStatuses({ ...chainOf(node), paidEvent: requestPaid, token: TOKEN, gapMs: 0 })
+const OPEN = 0xc3n
+
+describe("a payment's finality", () => {
+	test("a payment above the finalized tip of the same poll reads as paid, not final; at or below it, final", async () => {
+		const { node } = nodeWith([WANTED], 20)
+		let finalized = 9
+		const tipped = {
+			...node,
+			getChainTips: async () => ({
+				proposed: { number: 100, hash: `0x${"cc".repeat(32)}` },
+				finalized: { block: { number: finalized } },
+			}),
+		} as StatusNode
+		const statuses = requestStatuses({ ...chainOf(tipped), paidEvent: requestPaid, token: TOKEN, gapMs: 0 })
+		statuses.listing(OWNER)(new Map([[WANTED, { block: 10, finalized: 9 }]]))
+		await expect(statuses.status(WANTED)).resolves.toEqual({ status: "paid", amount: 5_000_000n, final: false })
+		finalized = 10
+		await expect(statuses.status(WANTED)).resolves.toEqual({ status: "paid", amount: 5_000_000n, final: true })
+	})
+
+	test("a payment in a block the chain drops reads waiting at the next poll", async () => {
+		const tips = { proposed: 100, finalized: 90 }
+		const kept = others(3).map((c) => ({ commitment: c, block: 20 }))
+		const { node, replace } = chainNode([...kept, { commitment: WANTED, block: 95 }], tips)
+		const statuses = statusesOver(node)
+		statuses.listing(OWNER)(new Map([[WANTED, { block: 10, finalized: 90 }]]))
+		await expect(statuses.status(WANTED)).resolves.toEqual({ status: "paid", amount: 1n, final: false })
+		replace(kept)
+		await expect(statuses.status(WANTED)).resolves.toEqual({ status: "waiting" })
+	})
+
+	test("a payment that lands in a replaced block below logs an earlier poll read past the finalized tip is still found", async () => {
+		const tips = { proposed: 100, finalized: 90 }
+		const final = others(3).map((c) => ({ commitment: c, block: 20 }))
+		const { node, replace } = chainNode([...final, { commitment: 0x2000n, block: 95 }], tips)
+		const statuses = statusesOver(node)
+		statuses.listing(OWNER)(new Map([[WANTED, { block: 10, finalized: 90 }]]))
+		await expect(statuses.status(WANTED)).resolves.toEqual({ status: "waiting" })
+		replace([...final, { commitment: WANTED, block: 93 }])
+		await expect(statuses.status(WANTED)).resolves.toEqual({ status: "paid", amount: 1n, final: false })
+	})
+})
+
+describe("a scan longer than one poll", () => {
+	test("goes on from where the last poll got through finalized blocks, and both rows resolve", async () => {
+		const before = others(600).map((commitment, i) => ({ commitment, block: 10 + Math.floor(i / 4) }))
+		const { node, asked } = chainNode([...before, { commitment: WANTED, block: 200 }], { proposed: 1_000, finalized: 900 })
+		const statuses = statusesOver(node)
+		const rows = new Map([
+			[WANTED, { block: 10, finalized: 900 }],
+			[OPEN, { block: 10, finalized: 900 }],
+		])
+		statuses.listing(OWNER)(rows)
+		const poll = () => Promise.all([statuses.status(WANTED), statuses.status(OPEN)])
+		await expect(poll()).resolves.toEqual([{ status: "checking" }, { status: "checking" }])
+		expect(asked).toHaveLength(500)
+		await expect(poll()).resolves.toEqual([{ status: "paid", amount: 1n, final: true }, { status: "waiting" }])
+		// The second poll read the 101 logs left and the empty page, never the 500 before.
+		expect(asked).toHaveLength(602)
+		// A paid row in a finalized block is not read again; the open one reads on from there.
+		await expect(poll()).resolves.toEqual([{ status: "paid", amount: 1n, final: true }, { status: "waiting" }])
+		expect(asked).toHaveLength(603)
+	})
+
+	test("a poll that reads only blocks past the finalized tip moves nothing, stops at the limit, and reads them all again", async () => {
+		const pending = others(600).map((commitment) => ({ commitment, block: 95 }))
+		const { node, asked } = chainNode(pending, { proposed: 100, finalized: 90 })
+		const statuses = statusesOver(node)
+		statuses.listing(OWNER)(new Map([[OPEN, { block: 10, finalized: 90 }]]))
+		await expect(statuses.status(OPEN)).rejects.toBeInstanceOf(StatusLimitReached)
+		await expect(statuses.status(OPEN)).rejects.toBeInstanceOf(StatusLimitReached)
+		expect(asked.filter((b) => b === 0)).toHaveLength(2)
+	})
+
+	test("an older request listed later is read from its own start, not from the newer one's checkpoint", async () => {
+		const OLDER = 0xd1n
+		const { node } = chainNode([{ commitment: OLDER, block: 20 }], { proposed: 3_000, finalized: 2_900 })
+		const statuses = statusesOver(node)
+		statuses.listing(OWNER)(new Map([[OPEN, { block: 2_050, finalized: 2_900 }]]))
+		await expect(statuses.status(OPEN)).resolves.toEqual({ status: "waiting" })
+		statuses.listing(OWNER)(
+			new Map([
+				[OLDER, { block: 10, finalized: 2_900 }],
+				[OPEN, { block: 2_050, finalized: 2_900 }],
+			]),
+		)
+		await expect(statuses.status(OLDER)).resolves.toEqual({ status: "paid", amount: 1n, final: true })
 	})
 })
