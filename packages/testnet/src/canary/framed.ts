@@ -15,6 +15,34 @@ const frame = (text: string): Buffer => {
 }
 
 /**
+ * A reader of one framed answer, fed the pieces a connection hands over in order. It reads the 4-byte header on its own,
+ * as that can arrive split, then copies the body into one buffer of the declared size, so each byte is copied once
+ * however small the pieces. Bytes past the frame are ignored.
+ * @returns a function that takes the next piece and returns the whole body once it is complete, else `undefined`
+ * @throws Error from that function as soon as the header declares more than `SIGNER_ANSWER_MAX_BYTES`
+ */
+export function frameReader(): (piece: Buffer) => Buffer | undefined {
+	const head = Buffer.alloc(4)
+	let headHeld = 0
+	let body: Buffer | undefined
+	let bodyHeld = 0
+	return (piece) => {
+		let rest = piece
+		if (!body) {
+			const taken = rest.copy(head, headHeld)
+			headHeld += taken
+			if (headHeld < 4) return undefined
+			const size = head.readUInt32BE(0)
+			if (size > SIGNER_ANSWER_MAX_BYTES) throw new Error(`the answer declares ${size} bytes`)
+			body = Buffer.alloc(size)
+			rest = rest.subarray(taken)
+		}
+		bodyHeld += rest.copy(body, bodyHeld)
+		return bodyHeld < body.length ? undefined : body
+	}
+}
+
+/**
  * The text of the one framed answer to `text` from loopback `port`.
  * @throws Error when no whole answer arrives within `deadlineMs`, when its frame declares more than `SIGNER_ANSWER_MAX_BYTES`,
  *   or when the connection fails or closes first
@@ -22,27 +50,34 @@ const frame = (text: string): Buffer => {
 export function roundTrip(port: number, text: string, deadlineMs = SIGNER_ROUND_TRIP_MS): Promise<string> {
 	const request = frame(text)
 	return new Promise((resolve, reject) => {
-		let held = Buffer.alloc(0)
+		const take = frameReader()
+		// Once settled, a late piece, timer or close does nothing; the error listener stays so a late error is not thrown.
+		let done = false
 		const socket = net.connect(port, "127.0.0.1", () => socket.write(request))
 		const deadline = setTimeout(() => fail(new Error(`no whole answer within ${deadlineMs} ms`)), deadlineMs)
 		const end = () => {
+			done = true
 			clearTimeout(deadline)
 			socket.destroy()
 		}
 		const fail = (e: Error) => {
+			if (done) return
 			end()
 			reject(e)
 		}
-		socket.on("data", (chunk) => {
-			held = Buffer.concat([held, chunk])
-			if (held.length < 4) return
-			const size = held.readUInt32BE(0)
-			if (size > SIGNER_ANSWER_MAX_BYTES) return fail(new Error(`the answer declares ${size} bytes`))
-			if (held.length < 4 + size) return
+		socket.on("data", (chunk: Buffer) => {
+			if (done) return
+			let body: Buffer | undefined
+			try {
+				body = take(chunk)
+			} catch (e) {
+				return fail(e as Error)
+			}
+			if (!body) return
 			end()
-			resolve(held.subarray(4, 4 + size).toString())
+			resolve(body.toString())
 		})
-		socket.once("error", fail)
+		socket.on("error", fail)
 		socket.once("close", () => fail(new Error("the connection closed unanswered")))
 	})
 }

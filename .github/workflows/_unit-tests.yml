@@ -44,6 +44,10 @@ jobs:
       - name: l1-http on Node
         run: bun run --cwd packages/l1-http test:node
 
+      # Node's engine caps a call's arguments far below Bun's, so a long ticket history is listed on Node too.
+      - name: bridge-core's long ticket history on Node
+        run: bun run --cwd packages/bridge-core test:node
+
       # The committed vectors and the keystone's generated Noir must equal a fresh generation, and
       # the TS parity suite must fail on a flipped vector in every section.
       - name: Wire-format vectors are current
