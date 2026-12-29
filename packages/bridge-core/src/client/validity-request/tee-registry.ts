@@ -29,10 +29,14 @@ export async function registrationMessageOf(
 	return { key, index }
 }
 
+/** An enclave's registration leaf, as `signerInAnchor` read it on L1 and found it in a request's anchor. */
+export type SignerLeaf = { readonly tee: Address; readonly index: bigint }
+
 /**
- * Passes once the L1→L2 tree at `anchor` holds `signer`'s registration message, its leaf read as `registrationMessageOf`
- * reads it: an S1 anchored before that names a key a recipient's wallet may not find yet. Run it before the enclave is
- * asked, so a request anchored too early costs none of a note's few signatures.
+ * `signer`'s registration leaf, read as `registrationMessageOf` reads it, once the L1→L2 tree at `anchor` holds it: an
+ * S1 anchored before that names a key a recipient's wallet may not find yet. Run it before the enclave is asked, so a
+ * request anchored too early costs none of a note's few signatures, and publish the S1 at the leaf it returns
+ * (`publishedS1`, `publishedSpendS1`), so the index published is the index checked.
  * @throws ValidityRequestError `SIGNER_NOT_IN_ANCHOR` for a leaf at or past the tree's next one; as `registrationMessageOf`
  */
 export async function signerInAnchor(
@@ -40,9 +44,10 @@ export async function signerInAnchor(
 	teeRegistry: Address,
 	signer: Address,
 	anchor: Pick<BlockHeader, "state">,
-): Promise<void> {
+): Promise<SignerLeaf> {
 	const { index } = await registrationMessageOf(reader, teeRegistry, signer)
 	if (!holdsLeaf(anchor, index)) fail("SIGNER_NOT_IN_ANCHOR")
+	return { tee: signer, index }
 }
 
 /**

@@ -148,10 +148,11 @@ export async function anchorHeader(node: AnchorNode, anchor: SealedSpend["anchor
 }
 
 /**
- * The enclave's S1 for the sealed request, once `publishedSpendS1` holds it to `expect`. The enclave is asked only once
- * the L1→L2 tree at the wallet's anchor, `header`, holds its key's registration (`signerInAnchor`); until then the
- * attempt drops the intent's seed, so a retry is sealed again at a new anchor. A failure of the signing step reaches the
- * page's verdict as a claim's does: a signer gone, or signing with a key the registry does not hold.
+ * The enclave's S1 for the sealed request, once `publishedSpendS1` holds it to `expect`, published at the registration
+ * leaf the check before it read. The enclave is asked only once the L1→L2 tree at the wallet's anchor, `header`, holds
+ * its key's registration (`signerInAnchor`); until then the attempt drops the intent's seed, so a retry is sealed again
+ * at a new anchor, and a failed read of the registry is `RPC_FAILED`, as a failed read of the anchor is. A signer gone
+ * at the signing step reaches the page's verdict as a claim's does.
  */
 export async function signedS1(
 	e: SealerEnclave,
@@ -164,9 +165,10 @@ export async function signedS1(
 	o: SpendSeams,
 ): Promise<ValidityV1> {
 	attempt.check()
-	await signerInAnchor(reads, link.core.teeRegistry, expect.tee, header).catch((err: unknown) => {
+	const leaf = await signerInAnchor(reads, link.core.teeRegistry, expect.tee, header).catch((err: unknown) => {
 		attempt.check()
-		if (err instanceof ValidityRequestError && err.code === "SIGNER_NOT_IN_ANCHOR") attempt.drop()
+		if (!(err instanceof ValidityRequestError)) throw new BridgeFailure("RPC_FAILED")
+		if (err.code === "SIGNER_NOT_IN_ANCHOR") attempt.drop()
 		throw err
 	})
 	// The checks between the seal and here await; a drop of the intent meanwhile must not cost one of these signatures.
@@ -176,7 +178,7 @@ export async function signedS1(
 		const request = { payload: hexToBytes(sealed.payload as Hex), responseKey: hexToBytes(sealed.responseKey as Hex) }
 		const answer = await (o.sign ?? signValiditySealed)(step.signer, request)
 		if (!answer.ok) throw new PolicySignerRefused(answer.error)
-		return await (o.publish ?? publishedSpendS1)(reads, link.core.teeRegistry, answer.result, expect)
+		return await (o.publish ?? publishedSpendS1)(leaf, answer.result, expect)
 	} catch (err) {
 		step.failed(err)
 		// A drop while the enclave was asked outranks its answer, which would explain a send already dropped.

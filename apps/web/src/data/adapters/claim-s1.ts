@@ -92,7 +92,7 @@ export interface ClaimSealer {
 	pinner(): Promise<(wallet: DiscoveryPinWallet) => Promise<void>>
 	/**
 	 * The page's verdict from every key read here, `ready`'s and each seal's, which are one check, never two at once, and
-	 * from a seal's signing step where the signer was gone or signed with a key the registry does not hold.
+	 * from a seal's signing step where the signer was gone.
 	 */
 	readonly watch: SignerWatch
 }
@@ -165,7 +165,7 @@ const DEPLOYMENT: ReadonlySet<ValidityRequestFailure> = new Set([
 function validityCode(code: ValidityRequestFailure): UiCode {
 	// The signer's answer failed its check against the request.
 	if (code === "S1_INVALID") return "SIGNER_REFUSED"
-	// It signed with a key the registry does not hold.
+	// The registry holds no registration of the enclave the request is sealed to.
 	if (code === "SIGNER_UNREGISTERED") return "SIGNER_UNPINNED"
 	if (code === "SIGNER_NOT_IN_ANCHOR") return "SIGNER_KEY_PENDING"
 	if (code === "NODE_INCONSISTENT") return "RPC_INCONSISTENT"
@@ -306,7 +306,7 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 			// The node no longer holds the claims' messages at the anchor: the chain moved past it, and no wallet can prove it.
 			// Or the anchor predates the enclave key's registration on Aztec: only a later one can carry its S1.
 			if (err instanceof ValidityRequestError && ANCHOR_REFUSALS.has(err.code)) forget(id, prepared)
-			// A signer gone, or signing with a key the registry does not hold, refuses every claim, not this one only.
+			// A signer gone refuses every claim, not this one only.
 			step.failed(err)
 			throw err
 		}

@@ -205,7 +205,7 @@ function rig(o: RigOptions = {}) {
 			},
 			targets: TARGETS,
 			notes: log("notes", async () => o.notes ?? [EXIT.amount]),
-			reads: registryReads,
+			reads: registryReads(PIN.teeRegistry, TEE),
 		},
 		seams,
 	)
@@ -364,8 +364,8 @@ describe("the page's ragequit through the wallet's seal", () => {
 	test("checks the S1 against the enclave, the anchor, the link and the exit the page asked for", async () => {
 		const publish = vi.fn(async () => S1)
 		await rig({ publish }).run()
-		const [, teeRegistry, , asked] = publish.mock.calls[0] as unknown as [unknown, Address, unknown, Record<string, unknown>]
-		expect(teeRegistry).toBe(PIN.teeRegistry)
+		const [leaf, , asked] = publish.mock.calls[0] as unknown as [unknown, unknown, Record<string, unknown>]
+		expect(leaf).toEqual({ tee: TEE, index: REGISTRATION_LEAF })
 		expect(asked).toMatchObject({ kind: "ragequit", tee: TEE, linkHash: linkHashV1(LINK.core), anchorHash: ANCHOR.hash })
 		const content = ragequitContentV1({ payee: EXIT.payee, amount: EXIT.amount, label: EXIT.label })
 		const { hub, rollupVersion, portal, chainId } = CORE

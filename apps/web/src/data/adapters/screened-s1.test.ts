@@ -12,7 +12,7 @@ import type { ValidityLink } from "@pp/bridge-core/validity-request"
 import { SealSpendResultSchema, SpendIntentV1Schema } from "@pp/bridge-core/wallet-schema"
 import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
 import { type LabelState, pathFor } from "@pp/label-paths"
-import type { Hex } from "viem"
+import type { Hex, PublicClient } from "viem"
 import { describe, expect, test, vi } from "vitest"
 import { A20, A32, MANIFEST } from "../../build/fixtures/stack-manifest"
 import {
@@ -144,6 +144,8 @@ type RigOptions = {
 	anchorSec?: bigint
 	/** The next leaf of the anchor's L1→L2 tree; past the enclave's registration by default. */
 	treeNext?: bigint
+	/** The L1 reads of the enclave's registration; a registry holding it at `REGISTRATION_LEAF` by default. */
+	reads?: Pick<PublicClient, "readContract">
 } & ScreenedSeams
 
 /**
@@ -226,7 +228,7 @@ function rig(o: RigOptions = {}) {
 			},
 			targets: TARGETS,
 			notes: log("notes", async () => o.notes ?? [SEND.amount]),
-			reads: registryReads,
+			reads: o.reads ?? registryReads(PIN.teeRegistry, TEE),
 			allowList: {
 				current,
 				check: log("posted", async () => ({ state: await (o.posted ?? (async () => "ABSENT"))() }) as never),
@@ -355,7 +357,8 @@ describe("the page's private send through the wallet's seal", () => {
 		expect(intent).toMatchObject({ v: 1, kind: "screened", from: FROM, to: TO, amount: "50", record: served() })
 		expect(BigInt(intent?.label ?? 0)).toBe(SEND.label)
 		expect(r.wallet.sealSpendRequest.mock.calls[0]?.[1]).toBe(TEE)
-		const [, , , asked] = publish.mock.calls[0] as unknown as [unknown, unknown, unknown, Record<string, unknown>]
+		const [leaf, , asked] = publish.mock.calls[0] as unknown as [unknown, unknown, Record<string, unknown>]
+		expect(leaf).toEqual({ tee: TEE, index: REGISTRATION_LEAF })
 		expect(asked).toEqual({
 			kind: "screened",
 			tee: TEE,
@@ -558,6 +561,51 @@ describe("the page's private send through the wallet's seal", () => {
 		expect(r.events.filter((e) => e === "tip")).toHaveLength(1)
 	})
 
+	// Fails if an attempt dropped while it reads the enclave's registration goes on to the enclave, names what the read
+	// found, or drops the seed a newer attempt keeps: the page would spend a signature on a send it dropped, or give the
+	// newer send a new seed.
+	test.each([
+		["the registered leaf", (answer: readonly [Hex, bigint]) => answer],
+		[
+			"a failed read",
+			() => {
+				throw new Error("the L1 node did not answer")
+			},
+		],
+		["a leaf the anchor's tree does not hold yet", ([key]: readonly [Hex, bigint]) => [key, REGISTRATION_LEAF + 1n]],
+	] as [string, (answer: readonly [Hex, bigint]) => unknown][])(
+		"a drop while the registration is read outranks %s",
+		async (_, settle) => {
+			const registry = registryReads(PIN.teeRegistry, TEE)
+			let reach = () => {}
+			const reached = new Promise<void>((r) => (reach = r))
+			let release = () => {}
+			const gate = new Promise<void>((r) => (release = r))
+			let reads = 0
+			const held: Pick<PublicClient, "readContract"> = {
+				readContract: (async (call: Parameters<PublicClient["readContract"]>[0]) => {
+					const answer = (await registry.readContract(call)) as readonly [Hex, bigint]
+					if (reads++ > 0) return answer
+					reach()
+					await gate
+					return settle(answer)
+				}) as never,
+			}
+			const sign = vi.fn(refusing("BUSY"))
+			const r = rig({ reads: held, sign })
+			const dropped = outcome(r.run())
+			await reached
+			r.forget()
+			expect(await outcome(r.run())).toBe("SIGNER_BUSY")
+			release()
+			expect(await dropped).toBe("CONTEXT_CHANGED")
+			expect(sign).toHaveBeenCalledTimes(1)
+			await outcome(r.run())
+			const [, newer, next] = r.intents().map((i) => i.outputSeed)
+			expect(next).toBe(newer)
+		},
+	)
+
 	// Fails if a seal call that throws before it returns a promise escapes the seal's own failure, or the check of a drop
 	// made meanwhile: the page would name an unknown error.
 	test("a seal call that throws at once reads as a failed seal, or as dropped after a Stop", async () => {
@@ -625,8 +673,6 @@ describe("the page's private send through the wallet's seal", () => {
 		expect(next).not.toBe(first)
 	})
 
-	// Fails if a repeat of the same transfer draws a new seed, so the wallet builds and seals again, or if the page's drop
-	// leaves the next attempt on the old one.
 	// Fails if a send refused at an anchor that predates its enclave key's registration on Aztec keeps its output seed: the
 	// retry would be the same intent, which a wallet may answer from the spend it sealed at that anchor.
 	test("draws a new seed once the wallet's anchor predates the enclave key's registration on Aztec", async () => {
@@ -637,6 +683,8 @@ describe("the page's private send through the wallet's seal", () => {
 		expect(retry).not.toBe(first)
 	})
 
+	// Fails if a repeat of the same transfer draws a new seed, so the wallet builds and seals again, or if the page's drop
+	// leaves the next attempt on the old one.
 	test("keeps one seed per transfer until the page drops it", async () => {
 		const r = rig({ sign: refusing("BUSY") })
 		expect(await outcome(r.run())).toBe("SIGNER_BUSY")

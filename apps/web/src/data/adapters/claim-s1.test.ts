@@ -45,7 +45,8 @@ const NODE_INFO = {
 
 /**
  * A sealer over fakes at each step; the anchor read fails with `anchorFailures` in turn, then answers a fresh anchor,
- * and `publish` reaches the signer, then answers `answers` in turn, then a sealed payload. `building` holds each publish
+ * and `publish` reaches the signer, then answers `answers` in turn (throws each, or settles as a function's promise
+ * does), then a sealed payload. `building` holds each publish
  * before it reaches the signer, and `signing` after, until each settles; either fails it if it rejects.
  */
 function sealerRig(
@@ -73,6 +74,7 @@ function sealerRig(
 		await i.signer("{}")
 		await o.signing
 		const next = answers.shift()
+		if (typeof next === "function") return await next()
 		if (next !== undefined) throw next
 		return new ExecutionPayload([], [], [], [])
 	})
@@ -301,6 +303,24 @@ describe("the page's claims S1", () => {
 		expect(r.anchor).toHaveBeenCalledTimes(2)
 		expect(r.seedOf(1)).not.toBe(r.seedOf(0))
 		expect(r.publish.mock.calls[0]?.[0].tee).toBe(await signerAddress(async () => ATTESTED))
+	})
+
+	// Fails if a late refusal of a seal made at a dropped anchor drops the one a retry drew since: the next seal of the
+	// claim would draw a third anchor, and the enclave would be asked to sign another body for it.
+	test("a late refusal at a dropped anchor keeps the anchor a retry drew since", async () => {
+		const refusals: ((e: unknown) => void)[] = []
+		const gated = () => new Promise<never>((_, reject) => refusals.push(reject))
+		const r = sealerRig({ answers: [gated, gated] })
+		const both = [codeOf(r.sealer.seal(r.claim([R1]))), codeOf(r.sealer.seal(r.claim([R1])))]
+		await vi.waitFor(() => expect(refusals).toHaveLength(2))
+		refusals[0]?.(new ValidityRequestError("SIGNER_NOT_IN_ANCHOR"))
+		expect(await Promise.race(both)).toBe("SIGNER_KEY_PENDING")
+		expect(await codeOf(r.sealer.seal(r.claim([R1])))).toBe("sealed")
+		refusals[1]?.(new ValidityRequestError("SIGNER_NOT_IN_ANCHOR"))
+		expect(await Promise.all(both)).toEqual(["SIGNER_KEY_PENDING", "SIGNER_KEY_PENDING"])
+		await r.sealer.seal(r.claim([R1]))
+		expect(r.anchor).toHaveBeenCalledTimes(2)
+		expect(r.seedOf(3)).toBe(r.seedOf(2))
 	})
 
 	// Fails if a claim's kept seed and anchor answer for its note's bridge at another leaf, as after a reorganisation

@@ -15,7 +15,7 @@ import { labelledTokenArtifact } from "../../artifacts"
 import { callPayload } from "../payload"
 import { fail } from "./errors"
 import { WORD } from "./ranges"
-import { registrationMessageOf, signerRegistration } from "./tee-registry"
+import { type SignerLeaf, signerRegistration } from "./tee-registry"
 
 const isString = (v: unknown): v is string => typeof v === "string"
 const isStrings = (v: unknown): v is Hex[] => Array.isArray(v) && v.every(isString)
@@ -78,33 +78,32 @@ const checkedFor = (wire: string): Promise<{ request: ValidityRequestV1; body: V
 		.then(async (request) => ({ request, body: await checkValidity(request) }))
 		.catch(() => undefined)
 
-/** `s1` published with `signer`'s registration leaf, read on L1 as `registrationMessageOf` reads it. */
-async function withLeaf(reader: Pick<PublicClient, "readContract">, teeRegistry: Address, s1: ValidityV1, signer: Address) {
-	const { index } = await registrationMessageOf(reader, teeRegistry, signer)
-	return { ...s1, registrationLeafIndex: index }
+/** A copy of `leaf`; `undefined` for any other shape. */
+const leafOf = (leaf: SignerLeaf): SignerLeaf | undefined =>
+	typeof leaf?.tee === "string" && typeof leaf.index === "bigint" ? { tee: leaf.tee, index: leaf.index } : undefined
+
+/** `s1`, signed by `signer`, at `leaf`'s index, once `signer` is the enclave `leaf` was read for. */
+function withLeaf(s1: ValidityV1, signer: Address, leaf: SignerLeaf): ValidityV1 {
+	if (signer !== leaf.tee.toLowerCase()) return fail("S1_INVALID")
+	return { ...s1, registrationLeafIndex: leaf.index }
 }
 
 /**
  * `signed` as the transaction publishes it (`publishedValidityV1`): the key its signature recovers, which must be the
- * signer it names, and that signer's registration leaf on `teeRegistry`, read on L1. Its body must be the one the
- * shared policy signs for `request`, the request it answers: a valid S1 for another request would publish lists the
- * transaction does not make. The result and the request are copied before the first await, so what is checked is
- * what was given, whatever the caller changes during the reads.
+ * signer it names and the enclave `leaf` was read for, at `leaf`'s index (`signerInAnchor`). Its body must be the one
+ * the shared policy signs for `request`, the request it answers: a valid S1 for another request would publish lists the
+ * transaction does not make. The result, the leaf and the request are copied before the first await, so what is
+ * checked is what was given, whatever the caller changes meanwhile.
  * @throws ValidityRequestError `S1_INVALID` for another shape, a body or signature out of the wire format's ranges,
- *   another signer, or another body than `request`'s; `SIGNER_UNREGISTERED`; `NODE_INCONSISTENT` for a leaf index outside the L1→L2 tree (negative, or at
- *   or past 2^L1_TO_L2_MSG_TREE_HEIGHT); a failed L1 read throws as the reader does
+ *   another signer than it names or than `leaf`'s, or another body than `request`'s
  */
-export async function publishedS1(
-	reader: Pick<PublicClient, "readContract">,
-	teeRegistry: Address,
-	signed: SignedValidityV1,
-	request: ValidityRequestV1,
-): Promise<ValidityV1> {
+export async function publishedS1(leaf: SignerLeaf, signed: SignedValidityV1, request: ValidityRequestV1): Promise<ValidityV1> {
 	const { s1, signer } = publishable(signed) ?? fail("S1_INVALID")
+	const at = leafOf(leaf) ?? fail("S1_INVALID")
 	const wire = wireOf(request) ?? fail("S1_INVALID")
 	const { body } = (await checkedFor(wire)) ?? fail("S1_INVALID")
 	if (!sameBody(s1, body)) return fail("S1_INVALID")
-	return withLeaf(reader, teeRegistry, s1, signer)
+	return withLeaf(s1, signer, at)
 }
 
 /** What the page asked the enclave to sign for a spend whose request only the wallet holds. */
@@ -131,23 +130,16 @@ function answers(s1: ValidityV1, signer: Address, expect: SpendS1Expectation): b
 
 /**
  * `signed` as the transaction publishes it, for a page that holds no request: the wallet built and sealed it
- * (`sealSpendRequest`). Its signature must recover to the signer it names, which must be `expect.tee`, and its kind,
- * link, anchor and exit message hashes must be `expect`'s; the lists of spent and created notes are the wallet's to
- * check at the send. Then the signer's registration leaf is read as `publishedS1` reads it. `expect` is read in full
- * before the first await, and `signed` copied.
+ * (`sealSpendRequest`). Its signature must recover to the signer it names, which must be `expect.tee` and the enclave
+ * `leaf` was read for, and its kind, link, anchor and exit message hashes must be `expect`'s; the lists of spent and
+ * created notes are the wallet's to check at the send. It is published at `leaf`'s index (`signerInAnchor`).
  * @throws ValidityRequestError `S1_INVALID` for another shape, a body or signature out of the wire format's ranges,
- *   another signer, or another kind, link, anchor or exit; `SIGNER_UNREGISTERED`; `NODE_INCONSISTENT` for a leaf
- *   index outside the L1→L2 tree; a failed L1 read throws as the reader does
+ *   another signer, or another kind, link, anchor or exit
  */
-export async function publishedSpendS1(
-	reader: Pick<PublicClient, "readContract">,
-	teeRegistry: Address,
-	signed: SignedValidityV1,
-	expect: SpendS1Expectation,
-): Promise<ValidityV1> {
+export async function publishedSpendS1(leaf: SignerLeaf, signed: SignedValidityV1, expect: SpendS1Expectation): Promise<ValidityV1> {
 	const { s1, signer } = publishable(signed) ?? fail("S1_INVALID")
 	if (!answers(s1, signer, expect)) return fail("S1_INVALID")
-	return withLeaf(reader, teeRegistry, s1, signer)
+	return withLeaf(s1, signer, leafOf(leaf) ?? fail("S1_INVALID"))
 }
 
 /** A copy of `s1` in the wire format's one spelling; `undefined` for a record the payload encoding refuses. */

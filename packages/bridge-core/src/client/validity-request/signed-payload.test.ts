@@ -67,13 +67,19 @@ describe("a validity request the page sends", () => {
 		expect([...lengths]).toEqual([(VALIDITY_REQUEST_BUCKETS[0] as number) + 81])
 	})
 
-	it("refused by the signer yields its code and no payload, and reads no chain after it", async () => {
+	// Fails if the registration is read after the signer answers, or twice: the L1 endpoint would learn how each attempt
+	// ended, and the index published could differ from the one checked.
+	it("refused by the signer yields its code and no payload, the registration read once, before it", async () => {
 		const reads = { n: 0 }
-		const refused = payloadWithS1(signing(async () => JSON.stringify({ ok: false, error: "BUSY" }), REGISTRATION_LEAF + 1n, reads))
+		const atSigner: number[] = []
+		const signer = async () => {
+			atSigner.push(reads.n)
+			return JSON.stringify({ ok: false, error: "BUSY" })
+		}
+		const refused = payloadWithS1(signing(signer, REGISTRATION_LEAF + 1n, reads))
 		await expect(refused).rejects.toBeInstanceOf(PolicySignerRefused)
 		await expect(refused).rejects.toMatchObject({ code: "BUSY" })
-		// The one read is the registration's, before the signer is asked.
-		expect(reads.n).toBe(1)
+		expect([atSigner, reads.n]).toEqual([[1], 1])
 	})
 
 	// Fails if the enclave is asked while the anchor's L1→L2 tree lacks its key's registration: its S1 would name a key a
