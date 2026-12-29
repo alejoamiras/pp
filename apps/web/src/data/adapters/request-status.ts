@@ -260,8 +260,8 @@ const sameRows = (a: ReadonlySet<bigint>, b: ReadonlySet<bigint>) => a.size === 
 type Kept = Checkpoint & { rows: ReadonlySet<bigint> }
 
 /**
- * One poll of `rows`, from `kept` when it watched the same rows from the same or an earlier start, else from the
- * start. A row's opening counts only when it is at or below the proposed tip. The read starts no later than one past
+ * One poll of `rows`, from `kept` when it watched the same rows from the same or an earlier start and lies at or below
+ * this poll's finalized tip, else from the start. A row's opening counts only when it is at or below the proposed tip. The read starts no later than one past
  * the finalized tip, as read now and as kept from the listings: an opening not final when listed may have moved to
  * an earlier block since.
  */
@@ -281,8 +281,10 @@ async function pollRows(
 	const earliest = Math.min(...starts.values())
 	const bound = Math.max(1, Math.floor(earliest / STATUS_WINDOW) * STATUS_WINDOW)
 	const covered = new Set(starts.keys())
-	// A later start skips only logs before every row's opening, which the checkpoint read past or never needs.
-	const start = kept && sameRows(kept.rows, covered) && kept.from <= bound ? { ...kept, from: bound } : startAt(bound)
+	// A later start skips only logs before every row's opening, which the checkpoint read past or never needs. A
+	// checkpoint past this poll's finalized tip (a node behind the last one) is not final here, so the scan starts over.
+	const reusable = kept && sameRows(kept.rows, covered) && kept.from <= bound && (kept.at === null || kept.at[0] <= tips.finalized)
+	const start = reusable ? { ...kept, from: bound } : startAt(bound)
 	const { seen, reached, complete } = await paidSince(c, meta, token, start, tips, covered)
 	const paid = new Map([...seen].map(([commitment, p]) => [commitment, { amount: p.amount, final: p.block <= tips.finalized }]))
 	return { read: { paid, covered, complete }, kept: { ...reached, rows: covered } }

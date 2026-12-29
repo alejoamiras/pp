@@ -101,7 +101,12 @@ describe("request status through aztec.js's event reader", () => {
  * A node holding one `RequestPaid` log of amount 1 per entry, in entry order, serving `cap` per page, at the tips
  * `tips` names when asked; `replace` swaps the entries, as the chain replacing blocks.
  */
-function chainNode(entries: { commitment: bigint; block: number }[], tips: { proposed: number; finalized: number }, cap = 1) {
+function chainNode(
+	entries: { commitment: bigint; block: number }[],
+	tips: { proposed: number; finalized: number },
+	cap = 1,
+	fail?: { at: number },
+) {
 	const logsOf = (list: typeof entries) => {
 		const inBlock = new Map<number, number>()
 		return list.map(({ commitment, block }) => {
@@ -131,6 +136,7 @@ function chainNode(entries: { commitment: bigint; block: number }[], tips: { pro
 		getPublicLogsByTags: async (q: { tags: unknown[]; fromBlock?: number }) => {
 			const afterLog = (q.tags[0] as { afterLog?: Cursor }).afterLog
 			asked.push(afterLog?.blockNumber ?? 0)
+			if (fail && asked.length === fail.at) throw new Error("node down")
 			return [logs.filter((l) => l.blockNumber >= (q.fromBlock ?? 1) && (!afterLog || later(l, afterLog))).slice(0, cap)]
 		},
 	}
@@ -213,6 +219,43 @@ describe("a scan longer than one poll", () => {
 		await expect(statuses.status(OPEN)).rejects.toBeInstanceOf(StatusLimitReached)
 		await expect(statuses.status(OPEN)).rejects.toBeInstanceOf(StatusLimitReached)
 		expect(asked.filter((b) => b === 0)).toHaveLength(2)
+	})
+
+	test("a node whose finalized tip is below the checkpoint has the scan start over", async () => {
+		const tips = { proposed: 100, finalized: 90 }
+		const { node, asked, replace } = chainNode([{ commitment: WANTED, block: 80 }], tips)
+		const statuses = statusesOver(node)
+		statuses.listing(OWNER)(new Map([[WANTED, { block: 10, finalized: 90 }]]))
+		await expect(statuses.status(WANTED)).resolves.toEqual({ status: "paid", amount: 1n, final: true })
+		// A server behind the last one, whose chain does not hold that payment yet.
+		Object.assign(tips, { proposed: 70, finalized: 60 })
+		replace([])
+		await expect(statuses.status(WANTED)).resolves.toEqual({ status: "waiting" })
+		expect(asked.at(-1)).toBe(0)
+	})
+
+	test("a poll that fails after reading finalized blocks keeps the last checkpoint, and the next poll reads them again", async () => {
+		const entries = others(600).map((commitment, i) => ({ commitment, block: 10 + Math.floor(i / 4) }))
+		const { node, asked } = chainNode([...entries, { commitment: WANTED, block: 200 }], { proposed: 1_000, finalized: 900 }, 1, {
+			at: 520,
+		})
+		const statuses = statusesOver(node)
+		statuses.listing(OWNER)(new Map([[WANTED, { block: 10, finalized: 900 }]]))
+		await expect(statuses.status(WANTED)).resolves.toEqual({ status: "checking" })
+		await expect(statuses.status(WANTED)).rejects.toThrow("node down")
+		await expect(statuses.status(WANTED)).resolves.toEqual({ status: "paid", amount: 1n, final: true })
+		// The failed poll's 20 reads past the checkpoint are read again, from where the first poll stopped.
+		expect(asked[520]).toBe(asked[500])
+	})
+
+	test("exactly a poll's worth of logs answers checking, and the next poll reads the empty page", async () => {
+		const entries = others(500).map((commitment, i) => ({ commitment, block: 10 + Math.floor(i / 4) }))
+		const { node, asked } = chainNode(entries, { proposed: 1_000, finalized: 900 })
+		const statuses = statusesOver(node)
+		statuses.listing(OWNER)(new Map([[OPEN, { block: 10, finalized: 900 }]]))
+		await expect(statuses.status(OPEN)).resolves.toEqual({ status: "checking" })
+		await expect(statuses.status(OPEN)).resolves.toEqual({ status: "waiting" })
+		expect(asked).toHaveLength(501)
 	})
 
 	test("an older request listed later is read from its own start, not from the newer one's checkpoint", async () => {
