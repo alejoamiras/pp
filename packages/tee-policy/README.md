@@ -44,6 +44,9 @@ nullifier and mints one note to its recipient, in order. The body lists those nu
 hashes in `private_balances`, and no exit. The anchor itself is the request's: S1 binds its hash, and every reader
 proves it into an archive L1 holds. The enclave's `signValidity` runs it.
 
+Each answer of the policy is conditional on the anchor, or for a settle the archive root, that the request names; it
+says nothing about who asked or who paid. A front that serves the public needs its own admission rule.
+
 A ragequit spends notes of one owner and returns the change to them. `src/binder.ts` holds each spend's `nhkM` to
 the `npkMHash` its owner's address commits to, and derives the nullifier the token emits for it. `src/provenance.ts`
 proves where each spent note came from, in order:
@@ -57,6 +60,13 @@ proves where each spent note came from, in order:
 
 `src/exits.ts` makes each exit's message as the hub sends it, and refuses a zero payee or the portal. Conservation per
 label holds each exit's label to the burned notes' label.
+
+`src/settle.ts` is S2, the check before the enclave co-signs an exit. Every value it reads is proven under the archive
+root the request names, which the portal holds to `archiveAt(checkpointNumber)` before it pays. The exit's transaction
+is in that archive and carries one S1 for the link, signed by a registered key; it spends every nullifier that S1
+requires, lands within the S1's window, and sends the exit's message no more often than the S1 lists it. So S2 states
+that the inputs the S1 names were consumed in this transaction and that this exit was authorized. It does not state
+which burned note paid for the exit, nor that every output the S1 lists exists.
 
 `src/asp.ts` checks a screened request's ASP part (D7 (b), timed): the record is one the registry's ASP key signed at
 Aztec time `signedAt`, bound to the chain, the rollup version and the registry; `signedAt` is at most the registry's

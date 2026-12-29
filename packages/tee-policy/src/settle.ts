@@ -102,8 +102,10 @@ async function anchored(req: SettleRequestV2, root: Root, s1: ValidityV1) {
 const countOf = (xs: readonly bigint[], x: bigint): number => xs.filter((y) => y === x).length
 
 /**
- * The co-signature's fields for a settle of `req`'s exit, once every check holds: the burn is in T, T carries the
- * exit's message at `indexInTx` no more often than S1 lists it, and `exitId` comes from T's own hash.
+ * The co-signature's fields for a settle of `req`'s exit, once every check holds: T spends every nullifier its S1
+ * requires and carries the exit's message at `indexInTx` no more often than S1 lists it, and `exitId` comes from T's own
+ * hash. So S2 states that the inputs S1 names were consumed in T and that this exit was authorized; it does not state
+ * which burned note paid for the exit, nor that every output S1 lists exists in T.
  * @throws SettleRefusedError with the code of the first check that fails
  */
 export async function checkSettle(req: SettleRequestV2): Promise<CosignExitV2> {

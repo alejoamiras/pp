@@ -18,35 +18,34 @@ export interface Cosigner {
 	signValidity(body: ValidityBodyV1): Promise<ValiditySignature>
 }
 
-/** Worker → main thread: sign `cosign`, first asked at `checkpointNumber`; or sign the validity `body`. */
+/** Worker → main thread: sign `cosign`, answered at the request's `checkpointNumber`; or sign the validity `body`. */
 export type CosignAsk =
 	| { kind: "cosign"; id: number; cosign: CosignExitV2; checkpointNumber: bigint }
 	| { kind: "validity"; id: number; body: ValidityBodyV1 }
 /** Main thread → worker: the answer to ask `id`; no `result` means nothing was signed, for `error`'s reason if given. */
 export type CosignAnswer = { kind: "cosigned"; id: number; result?: SettleV2 | ValiditySignature; error?: "CAP_REACHED" }
 
-/** The memo's key for `c`: the one place that says which co-signatures count as one. */
-export const settleMemoKey = (c: CosignExitV2): string => `${c.teeRegistry}|${c.messageHash}|${c.exitId}`.toLowerCase()
-
 /**
- * The enclave's only settle signer, on the main thread, so one memo sees every request whichever worker checked it. A
- * repeat gets the first answer and spends no budget. An entry is added only after its signature, so the budget bounds
- * the memo, which lives as long as the key.
+ * The enclave's only settle signer, on the main thread, so one memo sees every request whichever worker checked it. The
+ * memo is keyed by the digest signed, so an exit asked under another archive root is signed again, for its own root. A
+ * repeat of a digest gets its signature for no budget, answered at the request's own `checkpointNumber`, which the
+ * digest does not cover. An entry is added only after its signature, so the budget bounds the memo, which lives as
+ * long as the key.
  */
 export class SettleCosigner {
-	readonly #memo = new Map<string, SettleV2>()
+	readonly #memo = new Map<Hex, Omit<SettleV2, "checkpointNumber">>()
 
 	constructor(private readonly signer: SignerWithBudget) {}
 
 	/** @throws Error once the budget is spent; nothing is remembered then */
 	cosign(c: CosignExitV2, checkpointNumber: bigint): SettleV2 {
-		const key = settleMemoKey(c)
-		const known = this.#memo.get(key)
-		if (known) return known
-		const signature = this.signer.sign(Buffer32.fromString(cosignExitDigestV2(c))).toString() as SettleV2["signature"]
-		const settle = { signature, exitId: c.exitId, checkpointNumber }
-		this.#memo.set(key, settle)
-		return settle
+		const digest = cosignExitDigestV2(c)
+		const known = this.#memo.get(digest)
+		if (known) return { ...known, checkpointNumber }
+		const signature = this.signer.sign(Buffer32.fromString(digest)).toString() as SettleV2["signature"]
+		const signed = { signature, exitId: c.exitId }
+		this.#memo.set(digest, signed)
+		return { ...signed, checkpointNumber }
 	}
 
 	get size(): number {
