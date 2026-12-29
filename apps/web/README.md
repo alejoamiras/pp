@@ -104,7 +104,9 @@ any other wallet the same failure holds the claim as pending. Every other build 
 
 The same build pins the wallet's discovery of the token to that S1's link (`#discovery-pin`): before the
 wallet first reads the token, the page writes the link's pin into its PXE, which from then on keeps a
-protected note only under an S1 of that link. The link is read before the wallet learns the token, so a
+protected note only under an S1 of that link, and only one a later spend can use: its transaction holds it
+once, the S1's anchor is a block of the PXE's own chain, and a screened S1's transaction landed within its
+window. The link is read before the wallet learns the token, so a
 failed read leaves nothing registered. The connect request asks for the pin's two utility calls, and a
 grant without them closes every token action. A wallet that cannot be pinned stops at the bridge's
 preflight, after its own checks, and again at the spend, before anything is spent; a read the pin failed shows the pin's

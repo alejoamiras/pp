@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
-import { MAX_L2_TO_L1_MSGS_PER_TX, MAX_NULLIFIERS_PER_TX } from "@aztec-labs/constants"
+import { MAX_L2_TO_L1_MSGS_PER_TX, MAX_NOTE_HASHES_PER_TX, MAX_NULLIFIERS_PER_TX } from "@aztec-labs/constants"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { BlockHeader } from "@aztec-labs/stdlib/tx"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
@@ -54,6 +54,7 @@ import {
 	type ValidityKind,
 	type ValidityV1,
 	validityDigestV1,
+	validityExpiredV1,
 	validityPreimageV1,
 } from "./aztec/validity"
 import { deriveClaimKey, deriveClaimSalt } from "./claim"
@@ -106,7 +107,7 @@ const FLOORS: Record<string, number> = {
 	validity: 18,
 	validitySignature: 10,
 	registerSigner: 12,
-	validityDiscovery: 28,
+	validityDiscovery: 37,
 	blockHeader: 5,
 }
 const TS_REJECTION_CODES = [
@@ -451,20 +452,49 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 		const atWitness = v.registrationLeafIndex === b(r.registeredIndex)
 		return v.registrationLeafIndex < 1n << 36n && atWitness && r.rootMatches === true && (await leaf()) === r.registeredLeaf
 	}
+	// The note hashes of the effect that are the output's unique hash at their own index, as a spend's provenance counts.
+	const heldCount = async (r: Row, hashes: bigint[], first: bigint) => {
+		let held = 0
+		for (const [noteIndex, h] of hashes.entries()) {
+			const unique = await uniqueNoteHash({
+				noteNonce: await noteHashNonce({ firstNullifier: first, noteIndex }),
+				siloedNoteHash: b(r.siloedNoteHash),
+			})
+			if (h !== 0n && unique === h) held++
+		}
+		return held
+	}
+	type DiscoveredS1 = NonNullable<Awaited<ReturnType<typeof discoveryRecord>>>
+	// A transaction effect's array, zero-padded as the protocol pads it.
+	const padded = (r: Row, k: string, n: number) => {
+		const items = (r[k] as Hex[]).map(b)
+		return [...items, ...Array<bigint>(n - items.length).fill(0n)]
+	}
+	// The effect's checks in discovery's order: the output held once, then the S1's nullifiers and exits present.
+	async function effectRefusal(r: Row, v: DiscoveredS1): Promise<number> {
+		const within = (items: readonly Hex[], set: bigint[]) => items.every((x) => b(x) !== 0n && set.includes(b(x)))
+		const nullifiers = padded(r, "nullifiers", MAX_NULLIFIERS_PER_TX)
+		const first = nullifiers[0] ?? 0n
+		if (first === 0n || (await heldCount(r, padded(r, "noteHashes", MAX_NOTE_HASHES_PER_TX), first)) !== 1) return 8
+		if (!within(v.requiredNullifiers, nullifiers)) return 4
+		return within(v.exitMessageHashes, padded(r, "exits", MAX_L2_TO_L1_MSGS_PER_TX)) ? 0 : 5
+	}
 	// Discovery's verdict from the spec's readers, check by check in its order: the first refusal, or 0 when taken.
 	async function discoveryVerdict(r: Row): Promise<number> {
-		const list = (k: string) => (r[k] as Hex[]).map(b)
-		// A transaction effect's arrays, zero-padded as the protocol pads them.
-		const padded = (k: string, n: number) => [...list(k), ...Array<bigint>(n - list(k).length).fill(0n)]
-		const within = (items: readonly Hex[], set: bigint[]) => items.every((x) => b(x) !== 0n && set.includes(b(x)))
-		const v = await discoveryRecord(list("header"), list("payload"))
+		const v = await discoveryRecord((r.header as Hex[]).map(b), (r.payload as Hex[]).map(b))
 		if (v === undefined) return 1
 		if (v.linkHash !== s(r.linkHash)) return 2
 		if (v.siloedNoteHashes.filter((h) => b(h) === b(r.siloedNoteHash)).length !== 1) return 3
-		if (!within(v.requiredNullifiers, padded("nullifiers", MAX_NULLIFIERS_PER_TX))) return 4
-		if (!within(v.exitMessageHashes, padded("exits", MAX_L2_TO_L1_MSGS_PER_TX))) return 5
+		const effect = await effectRefusal(r, v)
+		if (effect !== 0) return effect
 		if (!(await registeredIn(r, v))) return 6
-		return signedUnderKey(v) ? 0 : 7
+		if (!signedUnderKey(v)) return 7
+		return chainRefusal(r, v)
+	}
+	// The reader's chain last: the S1's anchor in its archive, then a screened S1's transaction landed within its window.
+	function chainRefusal(r: Row, v: DiscoveredS1): number {
+		if (r.anchorArchived !== true) return 9
+		return validityExpiredV1(v.kind, b(r.anchorTime), b(r.landedTime)) ? 10 : 0
 	}
 
 	it("validityDiscovery", async () => {

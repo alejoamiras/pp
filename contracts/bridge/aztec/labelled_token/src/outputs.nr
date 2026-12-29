@@ -60,7 +60,7 @@ pub unconstrained fn next_output_randomness(token: AztecAddress) -> Field {
 ///
 /// `create_note` hashes the side-effect counter into the randomness, which keeps pending note hashes distinct; this
 /// cannot, since the S1 lists the hashes before the proof. Distinctness holds for an honest prover through the
-/// transaction-wide index; the policy's refusal of a repeated siloed hash is the backstop.
+/// transaction-wide index; a pinned discovery and the policy both refuse an output its transaction holds twice.
 pub fn insert_output<D>(context: &mut PrivateContext, owner: AztecAddress, storage_slot: Field, note: LabelledNote, delivery: D)
 where
     D: MessageDeliveryBuilder,
