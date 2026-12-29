@@ -97,11 +97,11 @@ protected note only under an S1 of that link. The link is read before the wallet
 failed read leaves nothing registered. The connect request asks for the pin's two utility calls, and a
 grant without them closes every token action. A wallet that cannot be pinned stops at the bridge's
 preflight, after its own checks, and again at the spend, before anything is spent; a read the pin failed shows the pin's
-words in place of what an earlier read showed, and is not read again on its own. A send whose notes no S1 covers (a send
-across labels, an unshield) would leave notes the wallet never shows, so those are closed before any wallet
+words in place of what an earlier read showed, and is not read again on its own. A spend whose notes no S1 covers (an
+unshield) would leave notes the wallet never shows, so it is closed before any wallet
 request, with the reason in words, and so are both withdrawals to Ethereum, since of the hub's exits only
-the ragequit goes out through the enclave here; the connect request leaves them all out. A private send from
-one label publishes an S1, and stays open (below). That leaves nothing on the page that funds a public balance, which is
+the ragequit goes out through the enclave here; the connect request leaves them all out. A private send, from
+one label or from several in one transaction, publishes an S1, and stays open (below). That leaves nothing on the page that funds a public balance, which is
 what pays a payment request, so Request a payment is closed the same way. The pin is per token address, which a restarted local stack derives
 anew, so a restart never meets an earlier pin. Every other build bundles `discovery-pin.stub.ts`, which
 pins nothing and closes nothing.
@@ -122,17 +122,20 @@ nothing. Each Collect all takes the largest exits first, and those an earlier on
 others, until the page reloads. Every other build bundles `ragequit-s1.stub.ts`, and its ragequit goes
 out through the exits adapter.
 
-The same build's private send from one label goes out through the enclave as well (`#screened-s1`). While
+The same build's private send goes out through the enclave as well (`#screened-s1`), packed as any other
+build packs it, up to eight labels to a transaction; a transaction of one label goes as a one-label send. While
 an Aztec wallet is connected, the page reads the ASP bot's latest signed record (`/v1/records/latest`,
 within the wallet's size bound) in the background, every tenth of the oldest age a send takes, at the same
 pace whether the tab shows or not. A send reads nothing from the bot itself: one the page refuses
 because the record leaves its label out checks that label against the lists the background load holds,
 and says nothing of the posted list while those are not loaded. Before any wallet request it takes the
 last record read and checks it at its own tip with the enclave's record checks, so it can say why a
-record will not do with nothing sent. The wallet then builds the sponsored `transfer_private` under
+record will not do with nothing sent, and every label of a transaction is checked against that one record.
+The wallet then builds the sponsored `transfer_private`, or `transfer_private_labels` for several labels, under
 that record, checks the record again itself, and seals the validity request (`sealSpendRequest`); the
-page checks and sends it as it does a ragequit. Every other build bundles `screened-s1.stub.ts`, and its send
-goes out through the token sends.
+page checks and sends it as it does a ragequit. The S1 dates the transaction out ten minutes after its anchor,
+which the preview says before the wallet asks; a send the node lists no deadline for is held until that time.
+Every other build bundles `screened-s1.stub.ts`, and its send goes out through the token sends.
 
 A stack build whose target carries a deposit (the local stack, and the own pool on testnet when its
 deployment file bounds its mock ASP) offers Mint and deposit to a registered owner: one dialog that
