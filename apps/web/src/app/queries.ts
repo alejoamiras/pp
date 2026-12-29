@@ -2,7 +2,7 @@
  * Reads, through TanStack Query; every transaction invalidates them all but those that read the ASP's bot. Keys name
  * what they read and for whom, so a sign-out can drop the pool side alone.
  */
-import { type QueryClient, queryOptions, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
+import { type QueryClient, queryOptions, skipToken, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useCallback, useEffect, useReducer, useRef, useSyncExternalStore } from "react"
 import type { Address, Hash } from "viem"
 import { codeOf, isPinFailure } from "../data/errors"
@@ -373,13 +373,57 @@ export function useAllowListProgress(source: DataSource): AllowListProgress | nu
 export const exitKey = (v: Pick<ExitRow, "key">): string =>
 	`${v.key.deployment}:${v.key.l2TxHash}:${v.key.messageIndexInTx}${"unread" in v.key && v.key.unread ? `:unread:${v.key.unread.toLowerCase()}` : ""}`
 
-/** One list per payee, so a payee that cannot be read hides only its own exits. */
+/**
+ * Where a payee's first listing keeps the rows it has read so far. Nothing fetches it, and nothing collects it while the
+ * screen is away, since the listing reads on; the listing drops it when it ends, and Forget this device clears it.
+ */
+const readSoFar = (p: Address) =>
+	queryOptions<readonly ExitRow[]>({
+		queryKey: ["exits", p, "read so far"],
+		queryFn: skipToken,
+		gcTime: Number.POSITIVE_INFINITY,
+		structuralSharing: false,
+	})
+
+/**
+ * `p`'s first listing, its rows written to `readSoFar` once those waiting reach half of those written: a short list
+ * shows each row at once, and a long one is copied and shown a number of times that grows with its length's logarithm.
+ * Once it ends its own data holds every row, and it drops `readSoFar` unless a later listing has written there since.
+ */
+function firstListing(client: QueryClient, source: DataSource, p: Address): Promise<ExitRow[]> {
+	const { queryKey } = readSoFar(p)
+	let last = client.setQueryData(queryKey, [])
+	let shown = 0
+	let waiting: ExitRow[] = []
+	const hear = (rows: readonly ExitRow[]) => {
+		for (const r of rows) waiting.push(r)
+		if (waiting.length * 2 < shown) return
+		const add = waiting
+		waiting = []
+		shown += add.length
+		last = client.setQueryData(queryKey, (was) => [...(was ?? []), ...add])
+	}
+	return source.exits.tickets(p, hear).then((rows) => {
+		if (client.getQueryData(queryKey) === last) client.removeQueries({ queryKey, exact: true })
+		return rows
+	})
+}
+
+/**
+ * One list per payee, so a payee that cannot be read hides only its own exits. A payee's first listing shows its rows
+ * as its transactions are read; a later one replaces the rows shown once, when it ends.
+ */
 export function useExits(source: DataSource, payees: readonly Address[]) {
+	const client = useQueryClient()
+	const soFar = useQueries({ queries: payees.map(readSoFar) })
 	return useQueries({
-		queries: payees.map((p) => ({ queryKey: ["exits", p], queryFn: () => source.exits.tickets(p) })),
+		queries: payees.map((p) => ({
+			queryKey: ["exits", p],
+			queryFn: () => (client.getQueryData(["exits", p]) === undefined ? firstListing(client, source, p) : source.exits.tickets(p)),
+		})),
 		combine: (lists) => {
 			const rows = new Map<string, ExitRow>()
-			for (const l of lists) for (const v of l.data ?? []) rows.set(exitKey(v), v)
+			for (const [i, l] of lists.entries()) for (const v of l.data ?? soFar[i]?.data ?? []) rows.set(exitKey(v), v)
 			return {
 				rows: [...rows.values()],
 				failed: lists.flatMap((l, i) => (l.isError ? [{ payee: payees[i] as Address, refetch: l.refetch }] : [])),

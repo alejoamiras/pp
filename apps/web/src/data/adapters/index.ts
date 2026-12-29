@@ -307,7 +307,7 @@ async function exitRead<T>(read: (e: ExitSide["exits"]) => Promise<T>): Promise<
 	return started
 }
 const exits: ExitPort = {
-	tickets: (payee) => exitRead((e) => e.tickets(payee)),
+	tickets: (payee, onRows) => exitRead((e) => e.tickets(payee, onRows)),
 	status: (t) => exitRead((e) => e.status(t)),
 	settle: async (t, from, on) => (await loadExits()).exits.settle(t, from, on),
 	settleBatch: async (ts, from, on) => (await loadExits()).exits.settleBatch(ts, from, on),

@@ -45,6 +45,8 @@ export async function freshHead(c: Pick<PublicClient, "request">): Promise<bigin
 	return hexToBigInt(await c.request({ method: "eth_blockNumber" }))
 }
 
+const earlier = (a: bigint, b: bigint) => (a < b ? a : b)
+
 /**
  * `query`'s unremoved logs from `from` to `head`, in fixed windows; stops at the first window holding any if `first`.
  * With `memory`, the windows kept under its key are not read again, their logs cut at `head`, and each window read at
@@ -61,9 +63,9 @@ export async function windowedLogs<L extends { removed: boolean; blockNumber: bi
 	const found = (kept?.logs ?? []).filter((l) => l.blockNumber !== null && l.blockNumber <= head)
 	if (first && found.length) return found
 	for (let lo = kept ? kept.to + 1n : from; lo <= head; lo += L1_LOG_WINDOW) {
-		const hi = lo + L1_LOG_WINDOW - 1n < head ? lo + L1_LOG_WINDOW - 1n : head
+		const hi = earlier(lo + L1_LOG_WINDOW - 1n, head)
 		const logs = (await query(lo, hi)).filter((l) => !l.removed)
-		found.push(...logs)
+		for (const l of logs) found.push(l)
 		const inside = logs.every((l) => l.blockNumber !== null && l.blockNumber >= lo && l.blockNumber <= hi)
 		if (memory && hi <= memory.finalized && inside) memory.windows.keep(memory.key, from, lo, hi, logs)
 		if (first && found.length) break
