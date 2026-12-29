@@ -12,6 +12,14 @@ balance to Ethereum, and collects exits on Ethereum. A shield's note and a paid 
 account's public notes, apart from its private labels: no private send, withdrawal or ragequit can take
 them, and their one action is an unshield back to the public balance.
 
+The private labels and the public notes are listed in the token's first-seen order, 1,024 labels at
+first. An account that holds more sees a notice that the list and its total are cut, and Show more,
+which reads 1,024 more; a failed one leaves the list as read and says so. Every read of a list
+starts again from its first label and covers every batch shown, so its rows and total come from one
+read. Each account's list keeps its batches through every refresh, until Forget this device. A pass
+costs 65 page reads of the wallet for one batch (the last read tells an exact fit from a cut) and 64
+more per further batch, each over all of the account's notes.
+
 Every screen runs on an in-memory fixture world behind the data ports in `src/data/ports.ts`. The
 fixture world keeps chain time (it moves only with blocks) and is driven from tests and the browser
 console through `window.__ppFixtures`, which fixture builds expose and stack builds cannot contain.

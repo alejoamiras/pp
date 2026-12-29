@@ -263,7 +263,7 @@ const sessions: SessionPort = {
 }
 
 const aztec: AztecPort = {
-	balancesByLabel: async (owner) => (await loadAztec()).port.balancesByLabel(owner),
+	balancesByLabel: async (owner, read) => (await loadAztec()).port.balancesByLabel(owner, read),
 	notesByLabel: async (owner, label) => (await loadAztec()).port.notesByLabel(owner, label),
 	publicBalance: async (owner) => (await loadAztec()).port.publicBalance(owner),
 	transferPrivate: async (from, a, on) =>
@@ -291,7 +291,7 @@ const aztec: AztecPort = {
 	openRequest: async (from, on) => (await loadRequests()).openRequest(from, on),
 	payRequest: async (from, a, on) => (await loadRequests()).payRequest(from, a, on),
 	requestCodes: async (owner) => (await loadRequests()).requestCodes(owner),
-	publicNotesByLabel: async (owner) => (await loadAztec()).port.publicNotesByLabel(owner),
+	publicNotesByLabel: async (owner, read) => (await loadAztec()).port.publicNotesByLabel(owner, read),
 	publicNoteValues: async (owner, label) => (await loadAztec()).port.publicNoteValues(owner, label),
 	unshieldPublicNotes: async (from, a, on) => (await loadSends()).unshieldPublicNotes(from, a, on),
 }

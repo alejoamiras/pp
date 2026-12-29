@@ -3,12 +3,12 @@
  * what they read and for whom, so a sign-out can drop the pool side alone.
  */
 import { type QueryClient, queryOptions, skipToken, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useCallback, useEffect, useRef, useSyncExternalStore } from "react"
+import { useCallback, useEffect, useReducer, useRef, useSyncExternalStore } from "react"
 import type { Address, Hash } from "viem"
 import { codeOf, isPinFailure } from "../data/errors"
 import type { AztecAddress, ExitTicket } from "../data/stack-types"
 import { listPost } from "../data/list-post"
-import type { AllowListProgress, AllowListView, AztecPort, ExitRow, ExitView, Session } from "../data/ports"
+import type { AllowListProgress, AllowListView, AztecPort, ExitRow, ExitView, LabelBalances, Session } from "../data/ports"
 import { readPool } from "../data/reconcile"
 import type { DataSource } from "../data/source"
 
@@ -53,41 +53,97 @@ function useAztecRead() {
 }
 
 export const balancesKey = (account: AztecAddress | null) => ["aztec", account, "balances"] as const
+export const publicNotesKey = (account: AztecAddress | null) => ["aztec", account, "public-notes"] as const
 
-const balances = (aztec: AztecPort, account: AztecAddress | null, enabled: boolean) =>
+/** The two label lists, each read in batches of 1,024 labels. */
+export type LabelList = "balances" | "publicNotes"
+
+const LISTS = {
+	balances: { key: balancesKey, read: (aztec: AztecPort) => aztec.balancesByLabel },
+	publicNotes: { key: publicNotesKey, read: (aztec: AztecPort) => aztec.publicNotesByLabel },
+} as const
+
+/** A list as one pass read it: its first `batches` batches, from label 0. */
+type ShownLabels = LabelBalances & { batches: number }
+
+/**
+ * A list query's Show more: `asked` until a pass that reads one batch more ends, `failed` after one that failed. Only a
+ * pass that was not cancelled moves it: a cancelled one leaves it to the next pass, which carries the ask, a poll's
+ * or a remount's too, since the user did ask. Keyed by the query, so it is one account's and goes with its data.
+ */
+const more = new WeakMap<object, "asked" | "failed">()
+
+/**
+ * Every read of `list` is one pass from label 0 over the batches its data holds, and one more while Show more asks, so
+ * its rows and total come from one read whatever moved meanwhile, and the batches grow only with a pass that read
+ * them. A cancelled pass reads no page after the one out, which may stay open: nothing bounds a wallet's answer.
+ */
+const listQuery = (aztec: AztecPort, list: LabelList, account: AztecAddress | null, enabled: boolean) =>
 	queryOptions({
-		queryKey: balancesKey(account),
-		queryFn: () => aztec.balancesByLabel(account as AztecAddress),
+		queryKey: LISTS[list].key(account),
+		queryFn: async ({ client, queryKey, signal }): Promise<ShownLabels> => {
+			const query = client.getQueryCache().find<ShownLabels>({ queryKey, exact: true })
+			const asked = query !== undefined && more.get(query) === "asked"
+			const batches = (query?.state.data?.batches ?? 1) + (asked ? 1 : 0)
+			try {
+				const read = await LISTS[list].read(aztec)(account as AztecAddress, { batches, signal })
+				if (asked && !signal.aborted) more.delete(query)
+				return { ...read, batches }
+			} catch (e) {
+				// Spent: a retry, and every pass after it, reads the batches shown.
+				if (asked && !signal.aborted) more.set(query, "failed")
+				throw e
+			}
+		},
 		enabled: enabled && account !== null,
 	})
+
+/**
+ * Show more on `account`'s `list`: asks its query for one batch more and reads it again, cancelling the read out, as
+ * a refresh does. `phase` is `asked` while a pass that carries the ask runs, `failed` after one failed. Its read is
+ * enabled: call it only where the list's own read is, as the cut notice does.
+ */
+export function useShowMore(aztec: AztecPort, list: LabelList, account: AztecAddress) {
+	const client = useQueryClient()
+	// Renders again as the query's reads start, fail and end, which is when its Show more moves.
+	const { isFetching } = useQuery({
+		...listQuery(aztec, list, account, true),
+		...useAztecRead(),
+		notifyOnChangeProps: ["isFetching", "failureCount", "dataUpdatedAt"],
+	})
+	const [, rerender] = useReducer((n: number) => n + 1, 0)
+	const query = client.getQueryCache().find({ queryKey: LISTS[list].key(account), exact: true })
+	const ask = useCallback(() => {
+		const queryKey = LISTS[list].key(account)
+		const q = client.getQueryCache().find({ queryKey, exact: true })
+		if (q === undefined) return
+		more.set(q, "asked")
+		rerender()
+		void client.refetchQueries({ queryKey, exact: true })
+	}, [client, list, account])
+	const marked = query ? more.get(query) : undefined
+	// An ask whose pass was cancelled with no read after it is offered again; the next pass still carries it.
+	return { more: ask, phase: marked === "asked" && !isFetching ? undefined : marked }
+}
 
 /** The labels read; a cut list is a prefix, which `useBalancesCut` tells. */
 export function useBalances(aztec: AztecPort, account: AztecAddress | null, enabled: boolean) {
-	return useQuery({ ...balances(aztec, account, enabled), ...useAztecRead(), select: (b) => b.rows })
+	return useQuery({ ...listQuery(aztec, "balances", account, enabled), ...useAztecRead(), select: (b) => b.rows })
 }
 
-/** Whether the account holds more labels than the page could read, from the read `useBalances` shares. */
+/** Whether the account holds more labels than the page has read, from the read `useBalances` shares. */
 export function useBalancesCut(aztec: AztecPort, account: AztecAddress | null, enabled: boolean): boolean {
-	return useQuery({ ...balances(aztec, account, enabled), ...useAztecRead(), select: (b) => !b.complete }).data === true
+	return useQuery({ ...listQuery(aztec, "balances", account, enabled), ...useAztecRead(), select: (b) => !b.complete }).data === true
 }
-
-export const publicNotesKey = (account: AztecAddress | null) => ["aztec", account, "public-notes"] as const
-
-const publicNotes = (aztec: AztecPort, account: AztecAddress | null, enabled: boolean) =>
-	queryOptions({
-		queryKey: publicNotesKey(account),
-		queryFn: () => aztec.publicNotesByLabel(account as AztecAddress),
-		enabled: enabled && account !== null,
-	})
 
 /** The account's public notes by label, as `useBalances` reads its private ones. */
 export function usePublicNotes(aztec: AztecPort, account: AztecAddress | null, enabled: boolean) {
-	return useQuery({ ...publicNotes(aztec, account, enabled), ...useAztecRead(), select: (b) => b.rows })
+	return useQuery({ ...listQuery(aztec, "publicNotes", account, enabled), ...useAztecRead(), select: (b) => b.rows })
 }
 
-/** Whether the account holds more labels of public notes than the page could read. */
+/** Whether the account holds more labels of public notes than the page has read. */
 export function usePublicNotesCut(aztec: AztecPort, account: AztecAddress | null, enabled: boolean): boolean {
-	return useQuery({ ...publicNotes(aztec, account, enabled), ...useAztecRead(), select: (b) => !b.complete }).data === true
+	return useQuery({ ...listQuery(aztec, "publicNotes", account, enabled), ...useAztecRead(), select: (b) => !b.complete }).data === true
 }
 
 export function usePublicBalance(aztec: AztecPort, account: AztecAddress | null, enabled: boolean) {
