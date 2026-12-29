@@ -14,8 +14,9 @@ build a label path. Demo grade: snapshots live in memory, and a restart serves o
    the root it matched last, it asks the API's root alone, on the same floor (see Trusted inputs).
 3. Builds the approved birth set from the verdicts it kept since its last pin and the blocks after it
    (see Births), and halts with `births_pending` while a birth is still unjudged. A scan that throws
-   fails the tick (`tick_failed`). In either case a pool change that drops a leaf of the record's pool
-   list still posts, with the record's own birth list, and logs `births_pending` with `removal: true`.
+   fails the tick (`tick_failed`), and so does a list longer than one tree holds. In either case a
+   pool change that drops a leaf of the record's pool list still posts, with the record's own birth
+   list, and logs `births_pending` with `removal: true`.
    That needs the bot to know the record's lists, or the record's birth root to be zero. **Known
    limit:** over a record whose lists it does not know and whose birth root is not zero, as after a
    restart, an Aztec rewind or a dropped send that landed, a removal waits until the scan judges every
@@ -46,8 +47,9 @@ feed that lied when the bot posted is not caught by any client (see `@pp/label-p
 
 Every line the tick writes carries `tickMs`, the tick's time so far, and once the births are read their
 counts: `births` and `requests` judged, `fresh` receipts read, `pending`, `unresolved`, `refused` (logged
-or not), `contested`, `paidEvents`, `rescan` (`none`, `rollback` or `full`) and `syncMs`, the PXE sync. A tick that takes more
-than `tickWarnSec` (default 300) to decide writes `tick_slow`; the wait for a post's inclusion does not
+or not), `contested`, `paidEvents`, `rescan` (`none`, `rollback` or `full`), `cap` (`below`, `held` or
+`full`, see Full list) and `syncMs`, the PXE sync. A tick that takes more than `tickWarnSec` (default
+300) to decide writes `tick_slow`; the wait for a post's inclusion does not
 count. `births_stalled` warns once when the pending count has not fallen for `pendingStallTicks` ticks
 (default 10), and `births_unresolved` once when some births have stayed unresolved that long. A tick that
 throws writes `tick_failed` with `error` and the `step` it stopped at: `tip`, `record`, `poster`,
@@ -174,8 +176,9 @@ announcement's own transaction proves it:
 - the same transaction's verified effect carries the token's public `ShieldDebited { birth_id, owner,
   amount }` with `birth_id = birthId(label, secret)`, and the siloed birth nullifier.
 
-The birth set is the sorted `hash_1(label)` of every approved birth. While the PXE is behind the
-checkpointed block, the tick posts nothing: a partial set would drop births from the root. Logs name
+The birth set is the sorted `hash_1(label)` of every approved birth, up to one tree's worth (see Full
+list). While the PXE is behind the checkpointed block, the tick posts nothing: a partial set would drop
+births from the root. Logs name
 a refused birth by its transaction hash and a reason, never by an announced field.
 
 ### What a tick reads
@@ -197,7 +200,8 @@ since the last one, not the whole history.
   keeps re-reporting such a kept payment fails every tick: nothing is posted until
   its answers agree again or the bot restarts. A failed receipt read leaves its
   event pending: the tick keeps what it judged, stops starting reads (at most `readConcurrency` at
-  once, default 8), waits for those in flight, and posts nothing until a later tick has judged them all.
+  once, default 8), waits for those in flight, and posts nothing until a later tick has judged them all
+  (at the cap, only those that could enter ahead of the cutoff; see Full list).
 - **Page limit.** The payment scan asks each page for the payments after the last one before, at the
   node's own page size, and reads on until a page comes back empty: a short page is not the end, since
   nodes serve different sizes. It fails the tick at step `births` when an answer has no page, or any
@@ -210,6 +214,20 @@ since the last one, not the whole history.
   the tick, never kept, and read again on the next (`unresolved`). A kept verdict whose event the PXE
   no longer returns, or reports in another block, stands and counts as unresolved. `contested` counts
   the unresolved items that share an `E.x`, a label or a commitment with another payment.
+- **Full list.** One tree holds 2^18 births (`MAX_BIRTHS`). Past that, the set is the first 2^18 in
+  chain order, by block, then the transaction's position in it, then the leaf; the rest are left out,
+  and `births_full` says once how many. A restart builds the same set from the chain, so the bot signs
+  over the registry's list again. The cutoff counts only births in blocks below the lowest one a
+  judgment that is not final sits in; a commitment with an unjudged payment counts from its oldest
+  payment, since it may stand on that one. Until the cap is reached there, a list that births not yet
+  final could push past the cap waits (`cap: "held"`), as a pending birth does, so a later admission
+  never pushes out a birth already posted. A judgment not final counts from the lower of the blocks its
+  finder and its receipt name, and only a receipt that names the transaction's position in its block is
+  final; the bot takes that position from its node. A commitment already in the list takes no second
+  place while another of its payments is open, and a payment refused for good holds no cutoff. At a full
+  list, an event the node or PXE reports late or above its own block can swap one birth for another (a
+  PXE that keeps placing a birth high while its receipt read fails lets a later birth post first); the
+  bot then posts and signs its own list.
 - **Restart.** The kept verdicts live in memory only, so a restart, like a reorg below the proven tip,
   costs one full scan. At 2^18 births, 135 ms per node call and 8 reads in flight, that is about 17
   minutes when shields come 21 to a transaction, and hours when every birth is its own transaction.
