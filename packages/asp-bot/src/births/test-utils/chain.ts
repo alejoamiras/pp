@@ -194,8 +194,8 @@ export class ModelSource implements BirthSource {
 	private actions = new Map<number, () => void>()
 	/** Transactions whose receipt the node answered without a fault since the last restart: `late` meets only the others. */
 	private readonly answered = new Set<string>()
-	/** The transaction `late` moved this tick, and those answered without a fault this tick. */
-	private moved: string | undefined
+	/** The transactions `late` moved this tick, one per token at most, and those answered without a fault this tick. */
+	private readonly moved = new Set<string>()
 	private readonly answeredNow = new Set<string>()
 
 	/** `window` is the most payments one window holds. */
@@ -208,7 +208,7 @@ export class ModelSource implements BirthSource {
 
 	/** Whether `late` moved an event this tick whose receipt no read answered without a fault this tick. */
 	get misplacedUnread(): boolean {
-		return this.moved !== undefined && !this.answeredNow.has(this.moved)
+		return [...this.moved].some((txHash) => !this.answeredNow.has(txHash))
 	}
 
 	/** The bot restarts: its reader judges every event again. */
@@ -222,7 +222,7 @@ export class ModelSource implements BirthSource {
 	 */
 	tick(rate: number, receiptRate: number, actions: Map<number, () => void>): void {
 		this.fired = []
-		this.moved = undefined
+		this.moved.clear()
 		this.answeredNow.clear()
 		this.calls = 0
 		this.rate = rate
@@ -271,7 +271,7 @@ export class ModelSource implements BirthSource {
 		const i = found.findIndex((e) => !this.answered.has(e.txHash) && e.at.block < toBlock)
 		const hit = found[i]
 		if (!top || !hit) return found
-		this.moved = hit.txHash
+		this.moved.add(hit.txHash)
 		return found.map((x, j) => (j === i ? { ...hit, at: { block: top.number, hash: top.hash } } : x))
 	}
 
