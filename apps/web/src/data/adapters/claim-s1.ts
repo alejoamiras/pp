@@ -72,7 +72,8 @@ export interface ClaimSealer {
 	 * `c.claims` with one output seed and the enclave's S1 for them. Until a send of them lands (`landed`), a repeat for
 	 * the same receipts, in the same order, and recipient reuses the first one's seed and anchor, so the enclave answers it
 	 * from memory without counting another of the few attempts each claim has; concurrent seals of them share it too.
-	 * The seed and anchor are drawn again only once the node no longer holds the claims' messages at that anchor.
+	 * The seed and anchor are drawn again only once the node no longer holds the claims' messages at that anchor, or that
+	 * anchor's L1→L2 tree does not hold the enclave key's registration yet, which is checked before the enclave is asked.
 	 * @throws BridgeFailure with a `ClaimS1Code`, `RPC_FAILED`, `RPC_INCONSISTENT`, `DEPLOYMENT_MISMATCH`, the code of a
 	 *   failed bridge read, or `NOT_SENT`; nothing is sent
 	 */
@@ -150,6 +151,9 @@ const PIN_CODES: Readonly<Record<TeePinRefusal, UiCode>> = {
 	ENC_KEY_INVALID: "SIGNER_UNTRUSTED",
 }
 
+/** The kept anchor's own refusals: a retry at the same anchor fails the same way, so it draws a new one. */
+const ANCHOR_REFUSALS: ReadonlySet<ValidityRequestFailure> = new Set(["MESSAGE_NOT_IN_ANCHOR", "SIGNER_NOT_IN_ANCHOR"])
+
 /** The link's deployment did not derive, or no hub took the pool's asset. */
 const DEPLOYMENT: ReadonlySet<ValidityRequestFailure> = new Set([
 	"MANIFEST_INCOMPLETE",
@@ -163,6 +167,7 @@ function validityCode(code: ValidityRequestFailure): UiCode {
 	if (code === "S1_INVALID") return "SIGNER_REFUSED"
 	// It signed with a key the registry does not hold.
 	if (code === "SIGNER_UNREGISTERED") return "SIGNER_UNPINNED"
+	if (code === "SIGNER_NOT_IN_ANCHOR") return "SIGNER_KEY_PENDING"
 	if (code === "NODE_INCONSISTENT") return "RPC_INCONSISTENT"
 	return DEPLOYMENT.has(code) ? "DEPLOYMENT_MISMATCH" : "NOT_SENT"
 }
@@ -273,7 +278,7 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 	async function seal(c: ClaimToSeal): Promise<ExecutionPayload> {
 		const id = claimKey(c.recipient, c.receipts)
 		const prepared = kept.get(id) ?? prepare(id, c.receipts)
-		const [l, drafts, { encKey }, { seed, anchor }] = await Promise.all([
+		const [l, drafts, { tee, encKey }, { seed, anchor }] = await Promise.all([
 			link(),
 			Promise.all(c.receipts.map((r) => c.client.claimInput(c.session, r))),
 			checked(),
@@ -289,6 +294,7 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 				link: l,
 				signer: step.signer,
 				encKey,
+				tee,
 				token,
 				claims,
 				drafts,
@@ -298,7 +304,8 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 			})
 		} catch (err) {
 			// The node no longer holds the claims' messages at the anchor: the chain moved past it, and no wallet can prove it.
-			if (err instanceof ValidityRequestError && err.code === "MESSAGE_NOT_IN_ANCHOR") forget(id, prepared)
+			// Or the anchor predates the enclave key's registration on Aztec: only a later one can carry its S1.
+			if (err instanceof ValidityRequestError && ANCHOR_REFUSALS.has(err.code)) forget(id, prepared)
 			// A signer gone, or signing with a key the registry does not hold, refuses every claim, not this one only.
 			step.failed(err)
 			throw err

@@ -2,7 +2,7 @@
  * The client's half of S1: the validity request a wallet seals to the enclave, built from the chains and the claims
  * it sends, and the signed S1 published in the same transaction (the token's two capsules and an `emit_validity` call).
  */
-export { type AnchorNode, S1_ANCHOR_MARGIN, S1AnchorStale, s1Anchor, s1AnchorNumber, withS1Anchor } from "./anchor"
+export { type AnchorNode, holdsLeaf, S1_ANCHOR_MARGIN, S1AnchorStale, s1Anchor, s1AnchorNumber, withS1Anchor } from "./anchor"
 export {
 	ASP_RECORD_MARGIN_SEC,
 	type AspRecordTrust,
@@ -46,7 +46,7 @@ export {
 	payloadWithS1,
 	sealForEnclave,
 } from "./signed-payload"
-export { registrationMessageOf } from "./tee-registry"
+export { registrationMessageOf, signerInAnchor } from "./tee-registry"
 export type { WitnessNode } from "./witness"
 /** The policy's request types, and the key an S1 recovers, for a client that holds its notes itself. */
 export type { CreatedNote, ExitEntry, SignedValidityV1, SpentNote, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"

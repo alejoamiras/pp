@@ -2,7 +2,7 @@ import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import { type BridgeReceipt, type BridgeSession, discoveryPinFor, discoveryPinOf, parseStackManifest } from "@pp/bridge-core"
-import { httpSigner, PolicySignerRefused, SignerUnreachable } from "@pp/bridge-core/policy-signer"
+import { httpSigner, PolicySignerRefused, SignerUnreachable, signerAddress } from "@pp/bridge-core/policy-signer"
 import type { TeePinResult } from "@pp/bridge-core/tee-pin"
 import { ValidityRequestError, type ValidityLink } from "@pp/bridge-core/validity-request"
 import type { Hex } from "viem"
@@ -288,13 +288,19 @@ describe("the page's claims S1", () => {
 		expect(await codeOf(stale)).toBe("NOT_SENT")
 	})
 
-	// Fails if a claim stays bound to an anchor the node no longer holds its messages at, which no wallet can prove.
-	test("draws a new seed and anchor once the node no longer holds the claim's messages at the kept anchor", async () => {
-		const r = sealerRig({ answers: [new ValidityRequestError("MESSAGE_NOT_IN_ANCHOR")] })
-		expect(await codeOf(r.sealer.seal(r.claim([R1])))).toBe("NOT_SENT")
+	// Fails if a claim stays bound to an anchor no retry can be signed at: one the node no longer holds its messages at,
+	// which no wallet can prove, or one whose L1→L2 tree predates the enclave key's registration, or if the check of the
+	// latter reads another enclave's registration than the one the claim is sealed to.
+	test.each([
+		["the node no longer holds the claim's messages", "MESSAGE_NOT_IN_ANCHOR", "NOT_SENT"],
+		["the enclave key had not reached Aztec", "SIGNER_NOT_IN_ANCHOR", "SIGNER_KEY_PENDING"],
+	] as const)("draws a new seed and anchor once %s at the kept anchor", async (_, refusal, code) => {
+		const r = sealerRig({ answers: [new ValidityRequestError(refusal)] })
+		expect(await codeOf(r.sealer.seal(r.claim([R1])))).toBe(code)
 		await r.sealer.seal(r.claim([R1]))
 		expect(r.anchor).toHaveBeenCalledTimes(2)
 		expect(r.seedOf(1)).not.toBe(r.seedOf(0))
+		expect(r.publish.mock.calls[0]?.[0].tee).toBe(await signerAddress(async () => ATTESTED))
 	})
 
 	// Fails if a claim's kept seed and anchor answer for its note's bridge at another leaf, as after a reorganisation

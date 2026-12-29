@@ -218,7 +218,19 @@ describe("the policy signer, out of process", () => {
 					return front(payload)
 				}
 				const anchor = await claimsAnchor(node, link, drafts)
-				const o = { node, reader: k.chain, link, signer: counted, encKey: key.encKey, token, claims, drafts, seed, anchor }
+				const o = {
+					node,
+					reader: k.chain,
+					link,
+					signer: counted,
+					encKey: key.encKey,
+					tee: signer.address,
+					token,
+					claims,
+					drafts,
+					seed,
+					anchor,
+				}
 				const first = await claimsWithS1({ ...o, recipient: holder.address })
 				await expect(withS1Anchor(() => send(k.dev(), holder.address, anchorHintOneBlockEarlier(first)))).rejects.toBeInstanceOf(
 					S1AnchorStale,

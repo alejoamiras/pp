@@ -1,6 +1,8 @@
+import type { BlockHeader } from "@aztec-labs/stdlib/tx"
 import type { LinkCore } from "@pp/bridge-spec/aztec"
 import { registerSignerLeaf } from "@pp/bridge-spec/aztec/register-signer"
 import { type Address, type Hex, parseAbi, type PublicClient } from "viem"
+import { holdsLeaf } from "./anchor"
 import { fail } from "./errors"
 import { isField, isLeafIndex, WORD } from "./ranges"
 
@@ -25,6 +27,22 @@ export async function registrationMessageOf(
 	if (BigInt(key) === 0n) fail("SIGNER_UNREGISTERED")
 	if (!isLeafIndex(index)) fail("NODE_INCONSISTENT")
 	return { key, index }
+}
+
+/**
+ * Passes once the L1→L2 tree at `anchor` holds `signer`'s registration message, its leaf read as `registrationMessageOf`
+ * reads it: an S1 anchored before that names a key a recipient's wallet may not find yet. Run it before the enclave is
+ * asked, so a request anchored too early costs none of a note's few signatures.
+ * @throws ValidityRequestError `SIGNER_NOT_IN_ANCHOR` for a leaf at or past the tree's next one; as `registrationMessageOf`
+ */
+export async function signerInAnchor(
+	reader: Pick<PublicClient, "readContract">,
+	teeRegistry: Address,
+	signer: Address,
+	anchor: Pick<BlockHeader, "state">,
+): Promise<void> {
+	const { index } = await registrationMessageOf(reader, teeRegistry, signer)
+	if (!holdsLeaf(anchor, index)) fail("SIGNER_NOT_IN_ANCHOR")
 }
 
 /**
