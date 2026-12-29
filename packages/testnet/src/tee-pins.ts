@@ -95,7 +95,10 @@ function pcr0Of(bytes: Buffer, path: string): Hex {
 export function committedPcr0(repository = REPOSITORY): Hex {
 	const path = join(repository, MEASUREMENTS)
 	const bytes = readFileSync(path)
-	const head = spawnSync("git", ["-C", repository, "cat-file", "blob", `HEAD:${MEASUREMENTS}`], { maxBuffer: 1 << 20 })
+	// No GIT_* variable may name another repository, object store or replacement for this read.
+	const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")))
+	const args = ["--no-replace-objects", "-C", repository, "cat-file", "blob", `HEAD:${MEASUREMENTS}`]
+	const head = spawnSync("git", args, { env, maxBuffer: 1 << 20 })
 	if (head.error || head.status !== 0)
 		throw new Error(`cannot read ${MEASUREMENTS} at HEAD: ${head.error?.message ?? head.stderr.toString().trim()}`)
 	if (!bytes.equals(head.stdout)) throw new Error(`${path} is not the one committed at HEAD: commit the measurement first`)

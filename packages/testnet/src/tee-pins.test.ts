@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { type Hex, keccak256, pad } from "viem"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, onTestFinished, vi } from "vitest"
 import {
 	addressWord,
 	committedPcr0,
@@ -110,6 +110,15 @@ describe("committedPcr0", () => {
 		expect(() => committedPcr0(dir)).toThrow(/is not the one committed at HEAD/)
 		git(dir, "commit", "-q", "-m", "remeasure")
 		expect(committedPcr0(dir)).toBe(`0x${B}`)
+	})
+
+	it("reads its own repository's HEAD whatever GIT_DIR names", () => {
+		const [own, other] = [committed(A), committed(B)]
+		vi.stubEnv("GIT_DIR", join(other, ".git"))
+		onTestFinished(() => {
+			vi.unstubAllEnvs()
+		})
+		expect(committedPcr0(own)).toBe(`0x${A}`)
 	})
 
 	it("refuses when git cannot read the file at HEAD", () => {

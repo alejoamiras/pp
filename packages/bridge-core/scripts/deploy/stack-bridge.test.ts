@@ -1,7 +1,6 @@
 import { createPublicClient, custom } from "viem"
 import { describe, expect, it, vi } from "vitest"
 import { createL2Wallet, createNode } from "../script-bootstrap"
-import { PORTAL_FACTORY_CONSTRUCTOR } from "../../src/factory-abi"
 import { NodeMovedError } from "../../src/generation-bindings"
 import { deployBridgeGeneration, deployerChain, deployerWalletOptions, heldNode } from "./stack-bridge"
 
@@ -56,25 +55,10 @@ describe("deployBridgeGeneration", () => {
 			pool: { poolVault: `0x${"11".repeat(20)}`, asset: `0x${"12".repeat(20)}` },
 			deployerKey: `0x${"01".repeat(32)}`,
 			teeRegistry: `0x${"7e".repeat(20)}`,
-			factoryArtifact: { abi: [PORTAL_FACTORY_CONSTRUCTOR], bytecode: "0xfac7041e" },
+			factoryBytecode: "0xfac7041e",
 			dataDir: "/nonexistent",
 		} as const
 		await expect(deployBridgeGeneration(o)).rejects.toThrow(/registry 0x(7e){20} holds no registered key/)
-		expect([vi.mocked(createL2Wallet).mock.calls.length, vi.mocked(createNode).mock.calls.length]).toEqual([0, 0])
-	})
-
-	it("refuses a factory artifact whose constructor is not the factory's before it starts the PXE or sends", async () => {
-		const o = {
-			l1Rpc: "http://127.0.0.1:9",
-			aztecNode: "http://127.0.0.1:1",
-			chainId: 31337,
-			pool: { poolVault: `0x${"11".repeat(20)}`, asset: `0x${"12".repeat(20)}` },
-			deployerKey: `0x${"01".repeat(32)}`,
-			teeRegistry: `0x${"7e".repeat(20)}`,
-			factoryArtifact: { abi: [], bytecode: "0xfac7041e" },
-			dataDir: "/nonexistent",
-		} as const
-		await expect(deployBridgeGeneration(o)).rejects.toThrow(/constructor takes \(\), not/)
 		expect([vi.mocked(createL2Wallet).mock.calls.length, vi.mocked(createNode).mock.calls.length]).toEqual([0, 0])
 	})
 })
@@ -144,7 +128,7 @@ describe("deployBridgeGeneration with an approved rollup", () => {
 			pool: { poolVault: `0x${"11".repeat(20)}`, asset: `0x${"12".repeat(20)}` },
 			deployerKey: `0x${"01".repeat(32)}`,
 			teeRegistry: `0x${"7e".repeat(20)}`,
-			factoryArtifact: { abi: [PORTAL_FACTORY_CONSTRUCTOR], bytecode: "0xfac7041e" },
+			factoryBytecode: "0xfac7041e",
 			teeKey: "optional",
 			expectedRollup: approved,
 			dataDir: "/nonexistent",

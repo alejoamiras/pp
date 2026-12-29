@@ -49,7 +49,7 @@ await main(async () => {
 	if (wrongClass) throw new GuardError("class", wrongClass)
 	const { d, l1 } = await guardedOnChain(checked, mode, true)
 	await checkOperator(l1, d)
-	// The factory artifact checked here is the object the deploy sends.
+	// The factory creation code checked here is the code the deploy sends.
 	const build = deployBuild(mode, process.env)
 	if ("mismatch" in build) throw new GuardError("build", `the forge build is not the committed one: ${build.mismatch}`)
 	// What verify-deployment holds this deploy to, read before any key rather than after the spend.
@@ -83,7 +83,7 @@ await main(async () => {
 		registry: { poster: d.expected.botPoster, birthIntake: d.expected.birthIntake, ...asp },
 		teeRegistry: tee.registry,
 		teeKey: tee.keyRequired ? "required" : "optional",
-		factoryArtifact: build.factory,
+		factoryBytecode: build.factory,
 		dataDir,
 		l2Deployer: { secret: l2Secret, salt: SANDBOX_ACTOR_SALT },
 		proverEnabled: true,

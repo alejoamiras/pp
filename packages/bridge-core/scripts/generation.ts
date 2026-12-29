@@ -22,7 +22,7 @@ import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
 import { fromWord, hubInstance, hubSalt } from "@pp/bridge-spec/aztec"
-import { type Address, getContractAddress, type Hex } from "viem"
+import { type Abi, type Address, getContractAddress, type Hex } from "viem"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../src/artifacts"
 import { aspRootRegistryArtifact } from "../src/asp-registry-artifact"
 import { assertClassLocked } from "../src/class-lock"
@@ -39,7 +39,6 @@ import { registeredTee } from "../src/tee-registry"
 import type { SendOpts } from "../src/hub-l2"
 import type { ManifestToken } from "../src/manifest-v2"
 import type { DeployJournal, DeployStep, DeployStepKind } from "./deploy-manifest"
-import type { EvmArtifact } from "./script-artifacts"
 import { registerHub, registerHubToken } from "./script-l2"
 
 export type AztecNode = ReturnType<typeof createAztecNodeClient>
@@ -74,20 +73,9 @@ export interface GenerationInputs {
 	/** `"optional"` binds a registry that may hold no key yet, whose caller checked it otherwise; the default
 	 *  requires a registered key. */
 	teeKey?: "required" | "optional"
-	/** The PortalFactory artifact the factory step sends as given, read and checked by the caller: no step reads one. */
-	factoryArtifact: EvmArtifact
-}
-
-/**
- * `artifact` encodes the factory's arguments as {@link PORTAL_FACTORY_CONSTRUCTOR} takes them: the send encodes them
- * from its ABI, which no creation-code check covers.
- * @throws Error naming the constructor the ABI declares
- */
-export function assertFactoryArtifact(artifact: EvmArtifact): void {
-	const ctor = artifact.abi.find((entry) => entry.type === "constructor")
-	const types = (ctor && "inputs" in ctor ? ctor.inputs : []).map((p) => p.type).join(", ")
-	const want = PORTAL_FACTORY_CONSTRUCTOR.inputs.map((p) => p.type).join(", ")
-	if (types !== want) throw new Error(`the PortalFactory artifact's constructor takes (${types}), not (${want})`)
+	/** PortalFactory's creation code, read and checked by the caller: the factory step sends it as given, its arguments
+	 *  encoded from {@link PORTAL_FACTORY_CONSTRUCTOR}, and reads no artifact. */
+	factoryBytecode: Hex
 }
 
 export interface GenerationRecord {
@@ -224,7 +212,7 @@ async function predictFactory(l1: L1Ctx, journal: DeployJournal, teeRegistry: Ad
 async function deployEvm(
 	l1: L1Ctx,
 	name: string,
-	{ abi, bytecode }: EvmArtifact,
+	{ abi, bytecode }: { abi: Abi; bytecode: Hex },
 	args: unknown[],
 	nonce?: bigint,
 ): Promise<{ address: Address; txHash: Hex }> {
@@ -310,7 +298,8 @@ async function deployFactory(
 		)
 	}
 	const args = [inputs.registry, hubAddress, inputs.pool, inputs.teeRegistry, inputs.guardianL1]
-	const { address, txHash } = await deployEvm(l1, "PortalFactory", inputs.factoryArtifact, args, nonce)
+	const factory = { abi: [PORTAL_FACTORY_CONSTRUCTOR], bytecode: inputs.factoryBytecode }
+	const { address, txHash } = await deployEvm(l1, "PortalFactory", factory, args, nonce)
 	assertSame(address, predicted.factory, "PortalFactory address")
 	await assertGenerationBindings(l1.pub, expected, "deployed factory")
 	// Entries stay paused: the factory starts them so, and opening them is the guardian's later call.
@@ -418,7 +407,6 @@ async function assertAspRegistry(node: AztecNode, aspRegistry: string): Promise<
  * or when a non-zero `inputs.aspRegistry` is not the committed registry class under its constructor's class-update lock
  */
 export async function deployGeneration(l1: L1Ctx, l2: L2Ctx, inputs: GenerationInputs, journal: DeployJournal): Promise<GenerationRecord> {
-	assertFactoryArtifact(inputs.factoryArtifact)
 	const aspRegistry = validAspRegistry(inputs.aspRegistry)
 	if (inputs.teeKey !== "optional") await registeredTee(l1.pub, inputs.teeRegistry)
 	await assertAspRegistry(l2.node, aspRegistry)

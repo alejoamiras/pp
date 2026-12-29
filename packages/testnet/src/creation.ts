@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { type Abi, type Hex, hexToNumber, keccak256, size, slice } from "viem"
+import { type Hex, hexToNumber, keccak256, size, slice } from "viem"
 
 /**
  * Creation code without solc's trailing CBOR metadata, whose length is the code's last two bytes: the
@@ -46,23 +46,22 @@ export const forgeArtifact = (name: string, out = FORGE_OUT): string => join(out
 export const checkedForgeOut = (mode: { kind: string }, env: NodeJS.ProcessEnv, checkout = FORGE_OUT): string =>
 	(mode.kind === "rehearse" && env.PP_TESTNET_FORGE_OUT) || checkout
 
-/** A forge artifact read once, whose creation code matched its pin: what a keyed run sends, never the file again. */
-export type CheckedArtifact = Readonly<{ abi: Abi; bytecode: Hex }>
-
-/** `name`'s artifact under `out`, read once and held to its pin; the mismatch as `name: actual, committed pin`. */
-export function checkedArtifact(name: Created, out = FORGE_OUT): { artifact: CheckedArtifact } | { mismatch: string } {
+/**
+ * `name`'s creation code under `out`, read once and held to its pin: what a keyed run sends, never the file again.
+ * @returns the code, or the mismatch as `name: actual, committed pin`
+ */
+export function checkedCode(name: Created, out = FORGE_OUT): { code: Hex } | { mismatch: string } {
 	const want = CREATION_CODES[name]
 	const committed = `${want.hash} (${want.size} bytes)`
-	let read: { abi: Abi; bytecode: Hex }
+	let code: Hex
 	let actual: string
 	try {
-		const j = JSON.parse(readFileSync(forgeArtifact(name, out), "utf8")) as { abi: Abi; bytecode: { object: Hex } }
-		read = { abi: j.abi, bytecode: j.bytecode.object }
-		actual = `${creationCodeHash(read.bytecode)} (${size(read.bytecode)} bytes)`
+		code = (JSON.parse(readFileSync(forgeArtifact(name, out), "utf8")) as { bytecode: { object: Hex } }).bytecode.object
+		actual = `${creationCodeHash(code)} (${size(code)} bytes)`
 	} catch (e) {
 		return { mismatch: `${name}: unreadable (${e instanceof Error ? e.message : String(e)}), committed ${committed}` }
 	}
-	return actual === committed ? { artifact: Object.freeze(read) } : { mismatch: `${name}: ${actual}, committed ${committed}` }
+	return actual === committed ? { code } : { mismatch: `${name}: ${actual}, committed ${committed}` }
 }
 
 const PINNED = Object.keys(CREATION_CODES) as Created[]
@@ -73,7 +72,7 @@ const PINNED = Object.keys(CREATION_CODES) as Created[]
  */
 export function buildMismatch(out = FORGE_OUT): string | undefined {
 	for (const name of PINNED) {
-		const c = checkedArtifact(name, out)
+		const c = checkedCode(name, out)
 		if ("mismatch" in c) return c.mismatch
 	}
 	return undefined
@@ -82,21 +81,17 @@ export function buildMismatch(out = FORGE_OUT): string | undefined {
 /**
  * `deploy`'s build: {@link checkedForgeOut}'s build held to its pins, then the checkout's, which is the one it
  * broadcasts, so a rehearsal's copy can fail the check but never stand in for it.
- * @returns the checkout's PortalFactory artifact as checked, the object `deploy` sends; else the first mismatch
+ * @returns the checkout's PortalFactory creation code as checked, the bytes `deploy` sends; else the first mismatch
  */
-export function deployBuild(
-	mode: { kind: string },
-	env: NodeJS.ProcessEnv,
-	checkout = FORGE_OUT,
-): { factory: CheckedArtifact } | { mismatch: string } {
+export function deployBuild(mode: { kind: string }, env: NodeJS.ProcessEnv, checkout = FORGE_OUT): { factory: Hex } | { mismatch: string } {
 	const own = checkedForgeOut(mode, env, checkout)
 	const copy = own === checkout ? undefined : buildMismatch(own)
 	if (copy) return { mismatch: copy }
-	let factory: CheckedArtifact | undefined
+	let factory: Hex | undefined
 	for (const name of PINNED) {
-		const c = checkedArtifact(name, checkout)
+		const c = checkedCode(name, checkout)
 		if ("mismatch" in c) return c
-		if (name === "PortalFactory") factory = c.artifact
+		if (name === "PortalFactory") factory = c.code
 	}
 	if (!factory) throw new Error("creation-codes.json pins no PortalFactory")
 	return { factory }

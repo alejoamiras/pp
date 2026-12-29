@@ -5,7 +5,7 @@ import { type Address, toHex } from "viem"
 import { describe, expect, it } from "vitest"
 import {
 	BindingMismatchError,
-	builtFactoryArtifact,
+	builtFactoryBytecode,
 	deployBridgeGeneration,
 	type ExpectedBindings,
 	entriesPaused,
@@ -33,7 +33,7 @@ async function generation(deployerIndex: number, dataDir: string) {
 		chainId: m.chainId,
 		pool: { poolVault: m.pool.poolVault, asset: m.pool.asset },
 		teeRegistry: await deployLocalTeeRegistry(chain),
-		factoryArtifact: builtFactoryArtifact(),
+		factoryBytecode: builtFactoryBytecode(),
 		dataDir,
 	}
 }

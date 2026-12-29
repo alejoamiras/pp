@@ -87,7 +87,7 @@ Aztec's forge is missing.
 
 ## Layout
 
-- `src/env/fetch/`: the pinned fetch. It checks the tarball's sha256, verifies git-LFS objects against `CEREMONY.md`, runs a frozen pnpm install, and writes a manifest of every file a later step consumes. A later step refuses a file that changed since: the manifest detects drift, and does not protect against another program running as the same user, which can rewrite the files and the manifest together.
+- `src/env/fetch/`: the pinned fetch. It checks the tarball's sha256, verifies git-LFS objects against `CEREMONY.md`, runs a frozen pnpm install, and writes a manifest of every file a later step consumes. A later step refuses a file that changed since: the manifest detects drift, and does not protect against another program running as the same user.
 - `src/env/`: anvil (started or attached), the deploy, the mock ASP, `startPoolEnv`, and the fork attach (`fork.ts`).
 - `src/env/harness/`: anvil and the JSON-RPC readiness helpers. Ports, locks and process groups come from `@pp/run-isolation`.
 - `src/sepolia/`: the Sepolia entry: deploy, code check, the mock ASP's read-only front, its approver and label recovery.

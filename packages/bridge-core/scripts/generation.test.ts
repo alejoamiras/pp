@@ -83,7 +83,7 @@ const inputs = {
 	guardianL1: DEPLOYER,
 	aspRegistry: NO_ASP_REGISTRY,
 	teeRegistry: "0x7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
-	factoryArtifact: { abi: [PORTAL_FACTORY_CONSTRUCTOR], bytecode: "0xfac7041e" },
+	factoryBytecode: "0xfac7041e",
 } as const
 
 interface ChainOptions {
@@ -304,24 +304,17 @@ describe("deployGeneration — crash-resume at every journalled step", () => {
 		expect(openDeployJournal(join(dir, "clean.jsonl")).steps).toEqual(journal.steps)
 	})
 
-	it("sends the factory artifact it is handed, never the build on disk, and refuses a constructor not the factory's", async () => {
+	it("sends the factory creation code it is handed, never the build on disk, encoded from the committed constructor", async () => {
 		const chain = fakeChain(5n)
 		answerReads(chain)
 		const record = await deployGeneration(chain.l1, chain.l2, inputs, openDeployJournal(join(dir, "handed.jsonl")))
 		expect(vi.mocked(chain.l1.wallet.deployContract)).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({
-				...inputs.factoryArtifact,
+				abi: [PORTAL_FACTORY_CONSTRUCTOR],
+				bytecode: inputs.factoryBytecode,
 				args: [inputs.registry, record.l2.hub.address, inputs.pool, inputs.teeRegistry, inputs.guardianL1],
 			}),
 		)
-		const moved = fakeChain(5n)
-		answerReads(moved)
-		const journal = openDeployJournal(join(dir, "other-constructor.jsonl"))
-		const reordered = { ...PORTAL_FACTORY_CONSTRUCTOR, inputs: [...PORTAL_FACTORY_CONSTRUCTOR.inputs].reverse() }
-		await expect(
-			deployGeneration(moved.l1, moved.l2, { ...inputs, factoryArtifact: { ...inputs.factoryArtifact, abi: [reordered] } }, journal),
-		).rejects.toThrow(/constructor takes \(address, address, address, bytes32, address\), not \(address, bytes32,/)
-		expect([vi.mocked(moved.l1.wallet.deployContract).mock.calls, journal.steps]).toEqual([[], []])
 	})
 
 	it("refuses an enclave registry that holds no key before it publishes or deploys anything, on a resume too", async () => {
