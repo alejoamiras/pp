@@ -36,6 +36,7 @@ import {
 	withS1,
 } from "@pp/bridge-core/validity-request"
 import { registerWalletSchema } from "@pp/bridge-core/wallet-schema"
+import { exitContentV1 } from "@pp/bridge-spec"
 import { validityLogsV1, validitySiloedTagV1 } from "@pp/bridge-spec/aztec/da"
 import { registerSignerLeaf } from "@pp/bridge-spec/aztec/register-signer"
 import { publishedValidityV1, type ValidityBodyV1, type ValidityV1, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
@@ -642,11 +643,13 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		expect(h.count("simulate")).toBe(0)
 	})
 
-	it("refuses, before any proof, the hub's exit_public as unsupported and a private exit that carries no S1", async () => {
+	it("refuses, before any proof, the hub's exit_public as unsupported, and a private exit or a send from several labels that carries no S1", async () => {
 		const h = await sendHarness()
 		const exit = async (name: string) => new ExecutionPayload([await call(tokenBridgeHubArtifact, h.hub, name)], [], [])
 		refused(h, await h.send(await exit("exit_public")), "SPEND_EXIT_UNSUPPORTED")
 		for (const name of ["exit_private", "exit_private_pair"]) refused(h, await h.send(await exit(name)), "SPEND_SEND_REFUSED")
+		const labels = new ExecutionPayload([await call(labelledTokenArtifact, h.token, "transfer_private_labels")], [], [])
+		refused(h, await h.send(labels), "SPEND_SEND_REFUSED")
 		expect(h.count("simulate")).toBe(0)
 	})
 
@@ -967,7 +970,7 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		}
 	})
 
-	it("refuses a screened exit whose proof enqueues a call more or fewer, either at the other contract, spends other notes or publishes another S1", async () => {
+	it("refuses a screened exit whose proof enqueues a call more or fewer or either's calldata at the other contract, spends another note, publishes another S1, or sends to another payee or amount", async () => {
 		const world = await transferWorld({ shape: "pairExit" })
 		const h = await sendHarness({ world })
 		const { ticket, burn } = await exitCalls(world.w)
@@ -983,6 +986,7 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 			[burn, ticket, ticket],
 			[burn, burn, ticket],
 			[burn, ticket, ragequitTicket],
+			// No function of the other contract has either selector, so these fail to decode before the multiset.
 			[await publicCall(h.hub, burn.calldata), ticket],
 			[burn, await publicCall(h.token, ticket.calldata)],
 		]
@@ -991,30 +995,42 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 			h.prover.prove = async (p) => ({ ...(await proofOf(p, h.world)), getPublicCallRequestsWithCalldata: () => step }) as Tx
 			refused(h, await h.send(payload), "SPEND_SEND_REFUSED", entry)
 		}
-		const lapses: ((tx: Tx, body: ValidityBodyV1) => Promise<Proven>)[] = [
-			async (tx) => ({
-				enqueued: tx.getPublicCallRequestsWithCalldata(),
-				logs: tx.data.getNonEmptyPrivateLogs(),
-				effects: {
-					nullifiers: tx.data.getNonEmptyNullifiers().map((n, i) => (i === 2 ? Fr.random() : n)),
-					noteHashes: tx.data.getNonEmptyNoteHashes(),
-					l2ToL1Msgs: tx.data.getNonEmptyL2ToL1Msgs(),
-				},
-			}),
-			async (tx, body) => ({
-				enqueued: tx.getPublicCallRequestsWithCalldata(),
-				logs: await s1Logs(await signedS1(body, KEY, LEAF + 1n), world.w.core.token),
-				effects: {
-					nullifiers: tx.data.getNonEmptyNullifiers(),
-					noteHashes: tx.data.getNonEmptyNoteHashes(),
-					l2ToL1Msgs: tx.data.getNonEmptyL2ToL1Msgs(),
-				},
-			}),
+		const effectsOf = (tx: Tx): SimulatedEffects => ({
+			nullifiers: tx.data.getNonEmptyNullifiers(),
+			noteHashes: tx.data.getNonEmptyNoteHashes(),
+			l2ToL1Msgs: tx.data.getNonEmptyL2ToL1Msgs(),
+		})
+		const [exit] = world.w.request.exits
+		const sum = exit!.parts.reduce((total, p) => total + p.amount, 0n)
+		const portal = EthAddress.fromString(world.w.core.portal)
+		const message = (payee: Hex, amount: bigint) => [
+			{ contractAddress: h.hub, message: { recipient: portal, content: new Fr(exitContentV1({ payee, amount })) } },
 		]
-		for (const lapse of lapses) {
+		/** The proof's own calls and logs, its effects edited; or, with `body`, the same body's S1 at another leaf. */
+		const lapses: [string, (tx: Tx, body: ValidityBodyV1) => Promise<Proven>][] = [
+			[
+				"another note",
+				async (tx) => ({
+					effects: { ...effectsOf(tx), nullifiers: effectsOf(tx).nullifiers.map((n, i) => (i === 2 ? Fr.random() : n)) },
+				}),
+			],
+			["another S1", async (_tx, body) => ({ logs: await s1Logs(await signedS1(body, KEY, LEAF + 1n), world.w.core.token) })],
+			["another payee", async (tx) => ({ effects: { ...effectsOf(tx), l2ToL1Msgs: message(`0x${"cc".repeat(20)}`, sum) } })],
+			["another amount", async (tx) => ({ effects: { ...effectsOf(tx), l2ToL1Msgs: message(exit!.payee, sum - 1n) } })],
+		]
+		for (const [what, lapse] of lapses) {
 			const { payload, entry, body } = await h.sealed()
-			h.prover.prove = async (p) => provenTx(await lapse(await proofOf(p, h.world), body))
-			refused(h, await h.send(payload), "SPEND_SEND_REFUSED", entry)
+			h.prover.prove = async (p) => {
+				const tx = await proofOf(p, h.world)
+				const own = {
+					enqueued: tx.getPublicCallRequestsWithCalldata(),
+					logs: tx.data.getNonEmptyPrivateLogs(),
+					effects: effectsOf(tx),
+				}
+				return provenTx({ ...own, ...(await lapse(tx, body)) })
+			}
+			expect(await h.send(payload), what).toBe("SPEND_SEND_REFUSED")
+			expect([h.submitted(), h.dropped(entry)], what).toEqual([[0, 0], true])
 		}
 		expect(h.proved()).toBe(steps.length + lapses.length)
 	})
@@ -1041,14 +1057,7 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 	it("refuses, before any proof, a token call that spends a private note or that the token lacks, and both protected spends at once", async () => {
 		const h = await sendHarness()
 		const token = (name: string) => call(labelledTokenArtifact, h.token, name)
-		const spending = [
-			"transfer_private_pair",
-			"transfer_private_labels",
-			"unshield",
-			"unshield_pair",
-			"unshield_public_notes",
-			"burn_for_exit",
-		]
+		const spending = ["transfer_private_pair", "unshield", "unshield_pair", "unshield_public_notes", "burn_for_exit"]
 		const unknown = FunctionCall.from({ ...(await token("shield")), selector: FunctionSelector.fromField(new Fr(0xdeadbeefn)) })
 		const payloads = [
 			...(await Promise.all(spending.map(async (n) => new ExecutionPayload([await token(n)], [], [])))),

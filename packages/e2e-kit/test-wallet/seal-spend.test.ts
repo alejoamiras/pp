@@ -579,20 +579,38 @@ describe("sealSpend, a screened send from several labels and a screened exit", (
 		}
 	})
 
-	it("keeps one entry per kind, payee or recipient and ordered part: the same intent is answered from it, any other builds afresh", async () => {
+	it("keeps one entry per kind, payee or recipient, seed and ordered part list: the same intent is answered from it, any other builds afresh", async () => {
 		const world = worlds.pairExit
 		const h = await worldHarness(TEE, world)
+		/** The screened call of each payload the wallet built and simulated, in order. */
+		const built: (string | undefined)[] = []
+		const simulate = h.deps.simulate
+		h.deps.simulate = (tx, ...rest) => {
+			built.push(tx.calls.find((c) => /^(transfer|exit)_private/.test(c.name))?.name)
+			return simulate(tx, ...rest)
+		}
 		const first = await h.ask()
 		expect(first.ok).toBe(true)
 		expect(await h.ask(screenedIntent(world))).toEqual(first)
 		const [a, b] = partsIn(world)
+		const { payee: _, ...asExit } = screenedIntent(world) as Record<string, unknown>
+		const to = (screenedIntent(worlds.labels) as { to: string }).to
 		const others = [
 			screenedIntent(world, "05", { parts: [a, { ...b!, amount: "9" }] }),
 			screenedIntent(world, "05", { payee: `0x${"cc".repeat(20)}` }),
 			screenedIntent(world, "06"),
+			screenedIntent(world, "05", { parts: [a] }),
+			{ ...asExit, kind: "screened-labels", to },
 		]
 		for (const i of others) await h.ask(i)
-		expect(h.count("simulate")).toBe(1 + others.length)
+		expect(built).toEqual([
+			"exit_private_pair",
+			"exit_private_pair",
+			"exit_private_pair",
+			"exit_private_pair",
+			"exit_private",
+			"transfer_private_labels",
+		])
 	})
 })
 

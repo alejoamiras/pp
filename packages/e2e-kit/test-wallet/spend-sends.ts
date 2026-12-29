@@ -222,7 +222,8 @@ export class SpendSends {
 		if (!("s1" in found) || !sameS1(found.s1, record.capsuleS1)) refuse()
 		const { entry } = record
 		if (!sameCalls(enqueued, ENQUEUED_BY_KIND[entry.intent.kind])) refuse()
-		// The proof picks its notes again: it must make the effects of the very request the S1 answers.
+		// The proof picks its notes again: built again from its effects, the request must be the one the S1 answers. A
+		// screened builder admits effects beyond the request's (`spendsAmong`, `outputsHeldOnce`).
 		const again = await requestAgain(this.s.node, entry, simulatedEffectsOf(tx.data))
 			.then(jsonStringify)
 			.catch(() => undefined)

@@ -174,7 +174,11 @@ const partsOf = (min: number, max: number) =>
 		.array(z.object({ label: nonZeroField, amount }).strict())
 		.min(min)
 		.max(max)
-		.refine((parts) => parts.every((p, i) => i === 0 || BigInt(parts[i - 1]!.label) < BigInt(p.label)), "ascending labels")
+		.refine(
+			(parts) =>
+				parts.every((p) => isField(p.label, 1n)) && parts.every((p, i) => i === 0 || BigInt(parts[i - 1]!.label) < BigInt(p.label)),
+			"ascending labels",
+		)
 
 const record = z.string().max(MAX_ASP_RECORD_BYTES)
 

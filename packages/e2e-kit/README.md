@@ -119,9 +119,18 @@ every other token call that spends a private note: the token's top-level calls a
 token call made from another contract's code. For it the check reads only the proven transaction: the
 public calls it enqueues to the hub and the token, and its private logs under the token's tag. It is
 refused for such a public call it cannot decode, the public exit, an unshield's public step, or a
-ragequit's or an exit's public call or logs that may publish a spend's S1, unless they are the send's own. A call made from another contract's public code shows in neither, and a private transfer made
-from another contract's private code is sent when no such log is published alongside. A refused send fails
-with one of `SPEND_SEND_MESSAGES` (`@pp/bridge-core/wallet-schema`) and nothing else.
+ragequit's or an exit's public call or logs that may publish a spend's S1, unless they are the send's own.
+A call made from another contract's public code shows in neither: such code can burn a public balance the
+contract holds through `exit_public`, with no S1, including one the holder moved to it with `transfer_public`.
+A private transfer made from another contract's private code is sent when no such log is published
+alongside. A refused send fails with one of `SPEND_SEND_MESSAGES` (`@pp/bridge-core/wallet-schema`) and
+nothing else.
+
+A proof is held to its S1 by the request builder's rules, and a screened builder admits nullifiers and note
+hashes beyond the request's (`spendsAmong`, `outputsHeldOnce`). A stock PXE picks a label's notes largest
+first until the amount is covered, so its proof spends either the notes the simulation spent or a set that
+misses one of them, which the check refuses. A wallet whose prover picks notes another way should require
+the proof's note nullifiers and outputs to equal the request's.
 
 Each profile is served on its own loopback origin from the same build. The SDK's discovery probe
 tells wallet frames apart by origin alone, so same-origin profiles answer each other's probe.
