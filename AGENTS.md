@@ -211,9 +211,9 @@ when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no su
   after a lower stacked pull request merges included, and after it while a pull-request run on the
   head predates the change, until a new commit: merge the new base and push, or push an empty commit
   when the branch already holds it.
-- A required check belongs to a commit, not to a pull request. Before a merge, no other pull request,
-  open or closed, may have run its checks on the same head commit with another base; if one has,
-  push a new commit.
+- A required check belongs to a commit, not to a pull request. Before a merge, no other pull
+  request, open or closed, may have run its checks on the same head commit with another base; if
+  one has, close it and push a new commit.
 - Pull-request workflows other than `nightly.yml` have no `branches:` filter, so CI runs whatever
   the base: `main`, an integration branch or a lower PR in a stack. All but `commit-messages.yml`
   also run on every push to `main`, keyed by commit so that run and a pull request's never cancel
