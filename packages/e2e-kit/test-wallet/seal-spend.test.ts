@@ -3,6 +3,7 @@ import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { TxHash } from "@aztec-labs/stdlib/tx"
 import { OUTPUT_SEED_SLOT, withOneOutputSeed } from "@pp/bridge-core/artifacts"
+import { TEE_PIN_REFUSALS } from "@pp/bridge-core/tee-pin"
 import { screenedSpendCalls, screenedTransferCalls } from "@pp/bridge-core/transfer-payload"
 import {
 	MAX_ASP_RECORD_BYTES,
@@ -18,6 +19,7 @@ import { LABEL, type RagequitWorld } from "@pp/tee-policy/fixtures/ragequit-worl
 import type { SpentNote } from "@pp/tee-policy/policy-signer"
 import { ValidityRequestV1Schema } from "@pp/tee-policy/requests"
 import { checkValidity } from "@pp/tee-policy/validity"
+import { VALIDITY_REQUEST_BUCKETS } from "@pp/tee-seal"
 import { getAddress, type Hex } from "viem"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import { KEPT_SPEND_MS, type KeptSpend, KeptSpends, MAX_INTENT_CHARS, type SealSpendDeps, sealSpend } from "./seal-spend"
@@ -69,6 +71,8 @@ describe("sealSpend", () => {
 		expect(h.consents).toEqual([{ accounts: [w.owner.address.toString()], tee: ENCLAVE, operation: "sealSpend", exit }])
 		const [{ x, plaintext }] = h.sealed as [(typeof h.sealed)[number]]
 		expect(x).toBe(word("11"))
+		// Padded with spaces to the smallest bucket, so the sealed length shows the host only the bucket.
+		expect(new TextEncoder().encode(plaintext).length).toBe(VALIDITY_REQUEST_BUCKETS[0])
 		const inner = JSON.parse(plaintext)
 		expect(inner.method).toBe("signValidity")
 		const request = await ValidityRequestV1Schema.parseAsync(inner.params)
@@ -103,7 +107,7 @@ describe("sealSpend", () => {
 		expect(notDedicated.count("simulate")).toBe(0)
 	})
 
-	it("refuses an intent the schema or the deployment refuses, or a malformed enclave, before any read", async () => {
+	it("refuses an intent the schema or the deployment refuses, or a malformed enclave, before any read, and each pin refusal as its own code before consent", async () => {
 		const portal = w.core.portal
 		const checksummed = getAddress(`0x${"ab".repeat(20)}`)
 		const exit = (e: Record<string, unknown>) => ({ exits: [{ ...intent().exits[0], ...e }] })
@@ -131,10 +135,12 @@ describe("sealSpend", () => {
 		expect(await unpinned.ask(intent("00"))).toEqual(refused("INVALID_REQUEST"))
 		expect(await unpinned.ask()).toEqual(refused("PIN_MISSING"))
 		expect(unpinned.calls).toEqual([])
-		const unregistered = await harness()
-		unregistered.pins.push({ ok: false, refusal: "TEE_NOT_REGISTERED" })
-		expect(await unregistered.ask()).toEqual(refused("TEE_NOT_REGISTERED"))
-		expect(unregistered.calls).toEqual(["endpoints", `readPin ${ENCLAVE}`])
+		for (const code of TEE_PIN_REFUSALS) {
+			const unpinnable = await harness()
+			unpinnable.pins.push({ ok: false, refusal: code })
+			expect(await unpinnable.ask(), code).toEqual(refused(code))
+			expect(unpinnable.calls).toEqual(["endpoints", `readPin ${ENCLAVE}`])
+		}
 	})
 
 	it("builds nothing when a nullifier the simulation made answers no held note", async () => {

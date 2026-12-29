@@ -30,7 +30,7 @@ export async function sealForEnclave(
 
 export type PayloadWithS1Input = {
 	signer: SignerTransport
-	/** `request`, sealed by the page (`sealForEnclave`) or by the wallet (`sealValidityRequest`). */
+	/** `request`, sealed by the page (`sealForEnclave`) or by the wallet that built it (`sealSpendRequest`). */
 	sealed: SealedValidity
 	request: ValidityRequestV1
 	reader: Pick<PublicClient, "readContract">

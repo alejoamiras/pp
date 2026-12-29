@@ -12,11 +12,8 @@ import { callPayload, sponsored } from "./client/payload"
 import { outputSeedCapsule } from "./output-seed"
 import {
 	registerWalletSchema,
-	SEAL_VALIDITY_REQUEST,
 	SealSpendRequestSchema,
 	SealSpendResultSchema,
-	SealValidityRequestSchema,
-	SealValidityResultSchema,
 	SPEND_SEAL_REQUEST,
 	SPEND_WALLET_REFUSALS,
 	MAX_ASP_RECORD_BYTES,
@@ -43,61 +40,51 @@ describe("wallet schema", () => {
 		])
 	})
 
-	it("takes a sealed request or one listed code, and nothing beside either", () => {
-		expect(SealValidityResultSchema.parse(ok)).toEqual(ok)
-		expect(SealValidityResultSchema.parse({ ok: false, refusal: "CONSENT_DENIED" })).toEqual({ ok: false, refusal: "CONSENT_DENIED" })
+	it("takes a sealed spend or one listed code, and nothing beside either", async () => {
+		const { wire } = await spendOk()
+		expect(SealSpendResultSchema.safeParse(wire).success).toBe(true)
+		expect(SealSpendResultSchema.parse({ ok: false, refusal: "CONSENT_DENIED" })).toEqual({ ok: false, refusal: "CONSENT_DENIED" })
+		const { payload, responseKey } = ok
 		const refused = [
-			{ ...ok, note: "x" },
+			{ ...wire, note: "x" },
 			{ ok: false, refusal: "CONSENT_DENIED", detail: "x" },
 			{ ok: false, refusal: "EVIDENCE_MISSING" },
 			{ ok: false, refusal: "consent_denied" },
-			{ ...ok, payload: ok.payload.toUpperCase().replace("0X", "0x") },
-			{ ...ok, payload: "0x" },
-			{ ...ok, payload: `${ok.payload}a` },
-			{ ...ok, responseKey: `0x${"cd".repeat(15)}` },
-			{ ...ok, responseKey: `0x${"cd".repeat(17)}` },
-			{ ok: true, payload: ok.payload },
-			{ ok: "true", payload: ok.payload, responseKey: ok.responseKey },
-			{ payload: ok.payload, responseKey: ok.responseKey },
+			{ ...wire, payload: payload.toUpperCase().replace("0X", "0x") },
+			{ ...wire, payload: "0x" },
+			{ ...wire, payload: `${payload}a` },
+			{ ...wire, responseKey: `0x${"cd".repeat(15)}` },
+			{ ...wire, responseKey: `0x${"cd".repeat(17)}` },
+			// What a wallet answered to the method this schema no longer has: no anchor, no payload.
+			{ ok: true, payload, responseKey },
+			{ ...wire, ok: "true" },
 		]
-		for (const r of refused) expect(SealValidityResultSchema.safeParse(r).success, JSON.stringify(r)).toBe(false)
+		for (const r of refused) expect(SealSpendResultSchema.safeParse(r).success, JSON.stringify(r).slice(0, 120)).toBe(false)
 	})
 
-	it("adds only its own two methods to a schema, once, and adds neither when another patch holds either name", () => {
+	it("adds only its own method to a schema, once, and nothing when another patch holds its name", () => {
 		const other = z.function({ input: z.tuple([]), output: z.void() })
 		const schema: Record<string, unknown> = { getAccounts: other }
 		registerWalletSchema(schema)
 		// Frozen: registering again writes nothing.
 		registerWalletSchema(Object.freeze(schema))
-		expect(schema).toEqual({
-			getAccounts: other,
-			[SEAL_VALIDITY_REQUEST]: SealValidityRequestSchema,
-			[SPEND_SEAL_REQUEST]: SealSpendRequestSchema,
-		})
+		expect(schema).toEqual({ getAccounts: other, [SPEND_SEAL_REQUEST]: SealSpendRequestSchema })
 		expect(schema.getAccounts).toBe(other)
-		for (const name of [SEAL_VALIDITY_REQUEST, SPEND_SEAL_REQUEST]) {
-			const held: Record<string, unknown> = { [name]: other }
-			expect(() => registerWalletSchema(held)).toThrow(/another patch/)
-			expect(held).toEqual({ [name]: other })
-		}
+		const held: Record<string, unknown> = { [SPEND_SEAL_REQUEST]: other }
+		expect(() => registerWalletSchema(held)).toThrow(/another patch/)
+		expect(held).toEqual({ [SPEND_SEAL_REQUEST]: other })
 	})
 
-	it("is two methods the SDK validates on both sides once registered", async () => {
-		expect(schemaHasMethod(WalletSchema, SEAL_VALIDITY_REQUEST)).toBe(false)
+	it("is one method the SDK validates on both sides once registered, and the SDK has no way to seal a page's draft", async () => {
 		expect(schemaHasMethod(WalletSchema, SPEND_SEAL_REQUEST)).toBe(false)
 		registerWalletSchema(WalletSchema)
-		const { wire: spent } = await spendOk()
-		for (const [name, answer] of [
-			[SEAL_VALIDITY_REQUEST, ok],
-			[SPEND_SEAL_REQUEST, spent],
-		] as const) {
-			expect(schemaHasMethod(WalletSchema, name)).toBe(true)
-			const entry = (WalletSchema as unknown as Record<string, typeof SealValidityRequestSchema>)[name]!
-			await expect(parseWithOptionals(["{}", "0x01"], getSchemaParameters(entry))).resolves.toEqual(["{}", "0x01"])
-			await expect(parseWithOptionals([{}, "0x01"], getSchemaParameters(entry))).rejects.toThrow()
-			await expect(getSchemaReturnType(entry).parseAsync(answer)).resolves.toBeDefined()
-			await expect(getSchemaReturnType(entry).parseAsync({ ok: false, refusal: "NOT_A_CODE" })).rejects.toThrow()
-		}
+		expect(schemaHasMethod(WalletSchema, SPEND_SEAL_REQUEST)).toBe(true)
+		expect(schemaHasMethod(WalletSchema, "sealValidityRequest")).toBe(false)
+		const entry = (WalletSchema as unknown as Record<string, typeof SealSpendRequestSchema>)[SPEND_SEAL_REQUEST]!
+		await expect(parseWithOptionals(["{}", "0x01"], getSchemaParameters(entry))).resolves.toEqual(["{}", "0x01"])
+		await expect(parseWithOptionals([{}, "0x01"], getSchemaParameters(entry))).rejects.toThrow()
+		await expect(getSchemaReturnType(entry).parseAsync((await spendOk()).wire)).resolves.toBeDefined()
+		await expect(getSchemaReturnType(entry).parseAsync({ ok: false, refusal: "NOT_A_CODE" })).rejects.toThrow()
 	})
 })
 
@@ -125,7 +112,7 @@ async function spendOk() {
 }
 
 describe("sealSpendRequest", () => {
-	it("refuses with the seal's codes, then the build's own, and leaves the seal's list as it was", () => {
+	it("refuses with the wallet's codes, then the build's own", () => {
 		expect(SPEND_WALLET_REFUSALS).toEqual([
 			...WALLET_REFUSALS,
 			"SPEND_NOT_BUILT",
@@ -137,7 +124,6 @@ describe("sealSpendRequest", () => {
 			"ASP_LABEL_UNLISTED",
 		])
 		expect(SealSpendResultSchema.parse({ ok: false, refusal: "SPEND_BUSY" })).toEqual({ ok: false, refusal: "SPEND_BUSY" })
-		expect(SealValidityResultSchema.safeParse({ ok: false, refusal: "SPEND_BUSY" }).success).toBe(false)
 	})
 
 	it("takes one ragequit of one exit, each word in its one spelling and range", () => {

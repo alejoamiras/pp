@@ -1,28 +1,23 @@
 /**
- * The enclave envelope in a real browser, on the local stack. Fails if the wallet frame cannot seal a validity request
- * to an enclave the stack's registry holds: the browser's WebCrypto HPKE disagrees with the enclave's suite, the
- * frame's CSP blocks its L1 reads, or the pin baked into the frame does not match the stack. No Bun test can show
- * these: they live in the browser's crypto and the frame's served headers. The spec registers a second enclave whose
- * P-256 key it holds, opens what the browser sealed, and answers with a response the browser opens.
+ * The wallet frame's spend seal in a real browser, on the local stack, up to the account's key. Fails if the frame
+ * cannot read its enclave pin from L1 (its CSP blocks the read, or the pin baked into it does not match the stack's
+ * registry), or if the seal does not reach the wallet through the SDK's endpoint. No Bun test can show these: they live
+ * in the frame's served headers and its build. The wallet asks consent only once the pin is read, so each consent the
+ * spec sees proves a read in the browser.
  *
- * The page does not call this method yet, so the spec reaches the wallet through the frame's control hook, which goes
- * through the same `getWallet` the SDK's handler holds. The page-to-frame call for this method is covered end to end
- * only once the page itself calls it.
+ * The spec reaches the wallet through the frame's control hook, which goes through the same `getWallet` the SDK's
+ * handler holds. A seal that reaches an enclave needs a note to spend: `experimental/ragequit-s1.spec.ts` seals one in
+ * the frame, and the stack's enclave opens it and answers the page.
  */
-import { CompleteAddress } from "@aztec-labs/aztec.js/addresses"
 import { requireBlocks, parseStackManifest } from "@pp/bridge-core"
 import { freshActorSecret } from "@pp/bridge-core/sandbox"
-import { SealValidityResultSchema } from "@pp/bridge-core/wallet-schema"
+import { SealSpendResultSchema } from "@pp/bridge-core/wallet-schema"
 import { stackRun } from "@pp/e2e-kit/env.ts"
-import { masterNhkOf } from "@pp/e2e-kit/fixtures/bridge-keys.ts"
 import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
 import type { L1Account } from "@pp/e2e-kit/fixtures/network.ts"
-import { syntheticValidityDraft } from "@pp/tee-policy/fixtures/synthetic"
-import { ValidityRequestV1Schema } from "@pp/tee-policy/requests"
-import { openRequest, sealResponse, type TestRecipient, testRecipient } from "@pp/tee-seal/testing"
 import { LocalEnclave, mockAttestation } from "@pp/tee-signer"
 import { readFileSync } from "node:fs"
-import { type Address, bytesToHex, createPublicClient, createWalletClient, type Hex, hexToBytes, http, parseAbi } from "viem"
+import { type Address, createPublicClient, createWalletClient, getAddress, type Hex, http, parseAbi } from "viem"
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
 import { addDedicatedAccount, connectWallet, inWallet } from "./support"
 
@@ -36,10 +31,13 @@ const REGISTRY = parseAbi([
 ])
 const MOCK_VALIDATOR = parseAbi(["function setRegistrationPtrs(uint64, uint256, uint256)"])
 
-/** Registers, in the stack's registry, an enclave whose encryption key is `recipient`'s; its signing key is thrown away. */
-async function registerTestEnclave(registry: Address, recipient: TestRecipient, l1: L1Account): Promise<Address> {
+/** A ragequit's one exit; no note backs it, and none is read before the account's key. */
+const EXIT = { payee: "0x00000000000000000000000000000000000000e1", amount: "1", label: `0x${"07".padStart(64, "0")}` } as const
+
+/** Registers, in the stack's registry, an enclave of fresh keys; the spec never needs them. */
+async function registerTestEnclave(registry: Address, l1: L1Account): Promise<Address> {
 	const enclave = new LocalEnclave(generatePrivateKey())
-	const keys = { ...enclave.keys, encPubKeyX: bytesToHex(recipient.point.x), encPubKeyY: bytesToHex(recipient.point.y) }
+	const { keys } = enclave
 	const { attestationTbs, pcr0Start, userDataStart } = mockAttestation(keys)
 	const chain = {
 		id: l1.chainId,
@@ -60,10 +58,10 @@ async function registerTestEnclave(registry: Address, recipient: TestRecipient, 
 	expect(await reads.readContract({ address: registry, abi: REGISTRY, functionName: "isTeeRegistered", args: [enclave.address] })).toBe(
 		true,
 	)
-	return enclave.address
+	return getAddress(enclave.address)
 }
 
-test("seals a validity request in the browser to an enclave the test holds, and opens the enclave's answer there", async ({
+test("reads its enclave pin from L1 in the browser, asks consent, and keeps the key of an account not imported for the bridge", async ({
 	page,
 	run,
 	actor,
@@ -72,42 +70,22 @@ test("seals a validity request in the browser to an enclave the test holds, and 
 	const manifest = requireBlocks(parseStackManifest(JSON.parse(readFileSync(stackRun(run).manifestPath, "utf8"))), ["bridge"])
 	const registry = manifest.bridge.teeRegistry
 	if (!registry) throw new Error("the stack's manifest pins no enclave registry")
-	const recipient = await testRecipient()
-	const tee = await registerTestEnclave(registry, recipient, network.l1(1))
+	const tee = await registerTestEnclave(registry, network.l1(1))
 
 	await page.goto("/")
 	const frame = await connectWallet(page, { profile: "full", origin: run.testWalletOrigins.full, account: actor.address })
-	const ownerOf = async (address: string) => CompleteAddress.fromString(await inWallet(frame, "completeAddress", address))
-	const seal = async (owner: CompleteAddress) =>
-		SealValidityResultSchema.parse(
-			await inWallet(frame, "sealValidityRequest", JSON.stringify(await syntheticValidityDraft(owner)), tee),
-		)
+	const ragequit = (from: string) => JSON.stringify({ v: 1, kind: "ragequit", from, exits: [EXIT], outputSeed: `0x${"05".repeat(32)}` })
+	const seal = async (from: string) => SealSpendResultSchema.parse(await inWallet(frame, "sealSpendRequest", ragequit(from), tee))
 
 	// The suite's actors are not imported for the bridge, so their keys never leave the wallet.
-	expect(await seal(await ownerOf(actor.address))).toEqual({ ok: false, refusal: "ACCOUNT_NOT_DEDICATED" })
+	expect(await seal(actor.address)).toEqual({ ok: false, refusal: "ACCOUNT_NOT_DEDICATED" })
 
-	const secret = freshActorSecret()
-	const dedicated = await addDedicatedAccount(frame, secret)
-	const owner = await ownerOf(dedicated)
+	const dedicated = await addDedicatedAccount(frame, freshActorSecret())
 	await inWallet(frame, "denyNextConsent")
-	expect(await seal(owner)).toEqual({ ok: false, refusal: "CONSENT_DENIED" })
-
-	const sealed = await seal(owner)
-	if (!sealed.ok) throw new Error(`the wallet refused: ${sealed.refusal}`)
-	const opened = await openRequest(recipient, hexToBytes(sealed.payload as Hex))
-	expect(bytesToHex(opened.responseKey)).toBe(sealed.responseKey)
-	const inner = JSON.parse(new TextDecoder().decode(opened.plaintext)) as { method: string; params: unknown }
-	expect(inner.method).toBe("signValidity")
-	const request = await ValidityRequestV1Schema.parseAsync(inner.params)
-	expect(request.spends.map((s) => s.binder.nhkM.toString())).toEqual([(await masterNhkOf(secret)).toString()])
-
-	const response = await sealResponse(opened.responseKey, new TextEncoder().encode("signed"))
-	const answer = await inWallet(frame, "openResponse", sealed.responseKey, bytesToHex(response))
-	expect(new TextDecoder().decode(hexToBytes(answer as Hex))).toBe("signed")
+	expect(await seal(dedicated)).toEqual({ ok: false, refusal: "CONSENT_DENIED" })
 
 	expect(await inWallet(frame, "consents")).toEqual([
-		{ accounts: [actor.address], tee, operation: "signValidity" },
-		{ accounts: [dedicated], tee, operation: "signValidity" },
-		{ accounts: [dedicated], tee, operation: "signValidity" },
+		{ accounts: [actor.address], tee, operation: "sealSpend", exit: EXIT },
+		{ accounts: [dedicated], tee, operation: "sealSpend", exit: EXIT },
 	])
 })

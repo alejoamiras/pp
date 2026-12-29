@@ -115,9 +115,11 @@ export function addDedicatedAccount(frame: Frame, secret: `0x${string}`): Promis
 }
 
 /** Runs `method` of `frame`'s wallet control hook with `args`, all of them JSON. */
-export function inWallet<
-	M extends "completeAddress" | "sealValidityRequest" | "openResponse" | "consents" | "denyNextConsent" | "utility" | "sendAgain",
->(frame: Frame, method: M, ...args: Parameters<TestWalletControl[M]>): Promise<Awaited<ReturnType<TestWalletControl[M]>>> {
+export function inWallet<M extends "completeAddress" | "sealSpendRequest" | "consents" | "denyNextConsent" | "utility" | "sendAgain">(
+	frame: Frame,
+	method: M,
+	...args: Parameters<TestWalletControl[M]>
+): Promise<Awaited<ReturnType<TestWalletControl[M]>>> {
 	return frame.evaluate(
 		([m, a]) => {
 			const control = window.__ppTestWallet

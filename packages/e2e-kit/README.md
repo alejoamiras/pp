@@ -94,18 +94,16 @@ takes the next unused actor, a retry takes a spare, and no actor is reused.
 
 - `plain`: a stock wallet-sdk wallet. Wallet-specific RPCs answer `Unknown wallet method`.
 - `full`: loads `@nulo-sh/wallet-sdk-schema-patch` and answers `registerToken` and
-  `isTokenRegistered`, then registers `@pp/bridge-core/wallet-schema` and answers `sealValidityRequest`:
-  in the closed list's order it checks the draft, its own enclave pin against L1, the consent and the
-  accounts, then seals the request with each spend's `nhkM`, padded to its bucket (`padValidityRequest`,
-  `@pp/tee-seal`). Only an account imported with `dedicated`
-  keeps an `nhkM`, in memory only. It also answers `sealSpendRequest`, building and sealing a ragequit
-  or a screened spend itself: `transfer_private`, `transfer_private_labels`, or `exit_private` or
-  `exit_private_pair`, through `@pp/bridge-core/transfer-payload`'s `screenedSpendCalls`. A screened
+  `isTokenRegistered`, then registers `@pp/bridge-core/wallet-schema` and answers `sealSpendRequest`,
+  building and sealing a ragequit or a screened spend itself: `transfer_private`,
+  `transfer_private_labels`, or `exit_private` or `exit_private_pair`, through `@pp/bridge-core/transfer-payload`'s `screenedSpendCalls`. A screened
   spend's ASP record it checks under its own link's trust, before consent at the tip and again at the
   simulation's anchor. The notes it spends come from the PXE's
   debug note read (`test-wallet/debug-notes.ts`), which is test-only, and no production wallet implements
   the method. The account may be one it got from its secret alone, on a device that held nothing of it:
-  `apps/web/e2e/experimental/ragequit-s1.spec.ts` leaves that way.
+  `apps/web/e2e/experimental/ragequit-s1.spec.ts` leaves that way. It seals the request with the spend's
+  `nhkM`, padded to its bucket (`padValidityRequest`, `@pp/tee-seal`), and only an account imported with
+  `dedicated` keeps an `nhkM`, in memory only. It never seals a request the page drafted.
 
 On a generation whose manifest names a policy signer (`policy`), every `sendTx` runs a send-time check
 (`test-wallet/spend-sends.ts`): sends hold one slot in turn, with a 10-minute deadline. A hub `ragequit`,
@@ -143,9 +141,9 @@ The wallet accepts only the app id `pp` and the sandbox's chain. Only the app or
 `window.__ppTestWallet` on the wallet origin: `addAccount` (`dedicated` for the bridge), `calls`, `submitted`,
 `failNext`, `holdNext` (park until `release`), `swallowNext` (run, never answer), `dropNextSubmission` (record
 the transaction at the node hand-off, never forward it), `declineNextGrant`, `denyNextConsent`, `consents`,
-`completeAddress`, `sealValidityRequest`, `sealSpendRequest`, `openResponse` and `utility` (a utility call with no
-scopes, outside `calls`, so a spec reads what the PXE holds without syncing). The two seals reach the wallet through the
-`getWallet` the SDK's handler holds (`endpoint.ts`), so each runs the method an app's call runs.
+`completeAddress`, `sealSpendRequest` and `utility` (a utility call with no scopes, outside `calls`, so a spec reads
+what the PXE holds without syncing). The seal reaches the wallet through the `getWallet` the SDK's handler holds
+(`endpoint.ts`), so it runs the method an app's call runs.
 
 ## Blocks come on demand
 
