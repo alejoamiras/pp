@@ -241,7 +241,7 @@ describe("the exits adapter", () => {
 		])
 	})
 
-	test("keeps what the node has finalized for the session: a later poll reads only events above it and no finalized transaction again", async () => {
+	test("keeps what the node has finalized for the session: a later poll reads only events above it and no finalized transaction again, and says which rows it kept", async () => {
 		const r = rig()
 		r.client.exitTicketEvents.mockResolvedValueOnce({ events: [event(TX_A, 5), event(TX_B, 9)], finalized: 7 })
 		expect((await r.exits.tickets(PAYEE)).map((v) => v.key.l2TxHash)).toEqual([TX_A, TX_B])
@@ -251,9 +251,16 @@ describe("the exits adapter", () => {
 		expect(r.client.exitTicketEvents).toHaveBeenLastCalledWith({ payee: PAYEE, fromBlock: 8n })
 
 		r.client.exitTicketEvents.mockResolvedValueOnce({ events: [event(TX_C, 10)], finalized: 9 })
-		expect((await r.exits.tickets(PAYEE)).map((v) => v.key.l2TxHash)).toEqual([TX_A, TX_B, TX_C])
+		const heard: [string | undefined, boolean][] = []
+		const listed = await r.exits.tickets(PAYEE, (rows, kept) => heard.push([rows[0]?.key.l2TxHash, kept]))
+		expect(listed.map((v) => v.key.l2TxHash)).toEqual([TX_A, TX_B, TX_C])
 		expect(r.client.exitTicketEvents).toHaveBeenLastCalledWith({ payee: PAYEE, fromBlock: 10n })
 		expect(txsRead(r)).toEqual([TX_A, TX_B, TX_B, TX_C, TX_C])
+		expect(heard.sort()).toEqual([
+			[TX_A, true],
+			[TX_B, true],
+			[TX_C, false],
+		])
 	})
 
 	test("forgets what it kept for the session, and a listing still running when it forgets keeps nothing", async () => {

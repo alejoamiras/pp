@@ -374,8 +374,9 @@ export const exitKey = (v: Pick<ExitRow, "key">): string =>
 	`${v.key.deployment}:${v.key.l2TxHash}:${v.key.messageIndexInTx}${"unread" in v.key && v.key.unread ? `:unread:${v.key.unread.toLowerCase()}` : ""}`
 
 /**
- * Where a payee's first listing keeps the rows it has read so far. Nothing fetches it, and nothing collects it while the
- * screen is away, since the listing reads on; the listing drops it when it ends, and Forget this device clears it.
+ * Where a payee's listings keep the rows they read that its last complete list does not show. Nothing fetches it, and
+ * nothing collects it while the screen is away, since a listing reads on; a listing that ends drops it, and Forget this
+ * device clears it.
  */
 const readSoFar = (p: Address) =>
 	queryOptions<readonly ExitRow[]>({
@@ -385,23 +386,64 @@ const readSoFar = (p: Address) =>
 		structuralSharing: false,
 	})
 
+/** `was` and the rows of `add` it does not hold: two calls joined to one listing hear the same rows. */
+function merged(was: readonly ExitRow[] | undefined, add: readonly ExitRow[]): readonly ExitRow[] {
+	const held = new Set((was ?? []).map(exitKey))
+	return [...(was ?? []), ...add.filter((r) => !held.has(exitKey(r)))]
+}
+
+/** The rows of `rows` that `known` does not hold, now added to it. */
+function newRows(known: Set<string>, rows: readonly ExitRow[]): ExitRow[] {
+	const add: ExitRow[] = []
+	for (const r of rows) {
+		const k = exitKey(r)
+		if (known.has(k)) continue
+		known.add(k)
+		add.push(r)
+	}
+	return add
+}
+
+/** New rows of one kind: due to be written once those waiting reach half of those written. */
+class Batch {
+	written = 0
+	waiting = 0
+	get due(): boolean {
+		return this.waiting > 0 && this.waiting * 2 >= this.written
+	}
+	flush(): void {
+		this.written += this.waiting
+		this.waiting = 0
+	}
+}
+
 /**
- * `p`'s first listing, its rows written to `readSoFar` once those waiting reach half of those written: a short list
- * shows each row at once, and a long one is copied and shown a number of times that grows with its length's logarithm.
- * Once it ends its own data holds every row, and it drops `readSoFar` unless a later listing has written there since.
+ * A listing of `p`. It writes to `readSoFar` the rows the screen does not show yet, once those waiting of one kind reach
+ * half of those of that kind written: a short list shows each row at once, a long one is copied a number of times that
+ * grows with its length's logarithm, and no kind holds back another. The kinds are rows kept from an earlier listing,
+ * read rows of a transaction shown unread, and other read rows. Once it ends its data holds every row, and it drops
+ * `readSoFar` unless something else has written there since.
  */
-function firstListing(client: QueryClient, source: DataSource, p: Address): Promise<ExitRow[]> {
+function listing(client: QueryClient, source: DataSource, p: Address): Promise<ExitRow[]> {
 	const { queryKey } = readSoFar(p)
-	let last = client.setQueryData(queryKey, [])
-	let shown = 0
+	let last = client.getQueryData(queryKey)
+	const before = [...(client.getQueryData<readonly ExitRow[]>(["exits", p]) ?? []), ...(last ?? [])]
+	const known = new Set(before.map(exitKey))
+	const unread = new Set(before.filter((r) => r.key.unread).map((r) => r.key.l2TxHash))
+	const batches = { read: new Batch(), kept: new Batch(), mended: new Batch() }
 	let waiting: ExitRow[] = []
-	const hear = (rows: readonly ExitRow[]) => {
-		for (const r of rows) waiting.push(r)
-		if (waiting.length * 2 < shown) return
+	const hear = (rows: readonly ExitRow[], kept: boolean) => {
+		for (const r of newRows(known, rows)) {
+			waiting.push(r)
+			const mends = !r.key.unread && unread.has(r.key.l2TxHash)
+			batches[kept ? "kept" : mends ? "mended" : "read"].waiting++
+		}
+		const all = Object.values(batches)
+		if (!all.some((b) => b.due)) return
 		const add = waiting
 		waiting = []
-		shown += add.length
-		last = client.setQueryData(queryKey, (was) => [...(was ?? []), ...add])
+		for (const b of all) b.flush()
+		last = client.setQueryData(queryKey, (was) => merged(was, add))
 	}
 	return source.exits.tickets(p, hear).then((rows) => {
 		if (client.getQueryData(queryKey) === last) client.removeQueries({ queryKey, exact: true })
@@ -410,8 +452,9 @@ function firstListing(client: QueryClient, source: DataSource, p: Address): Prom
 }
 
 /**
- * One list per payee, so a payee that cannot be read hides only its own exits. A payee's first listing shows its rows
- * as its transactions are read; a later one replaces the rows shown once, when it ends.
+ * One list per payee, so a payee that cannot be read hides only its own exits. A payee's rows are its last complete
+ * list and the rows read since, which take the place of their transaction's unread rows; a row the last list shows stays
+ * until a listing ends without it, and a listing that fails leaves the last list.
  */
 export function useExits(source: DataSource, payees: readonly Address[]) {
 	const client = useQueryClient()
@@ -419,11 +462,16 @@ export function useExits(source: DataSource, payees: readonly Address[]) {
 	return useQueries({
 		queries: payees.map((p) => ({
 			queryKey: ["exits", p],
-			queryFn: () => (client.getQueryData(["exits", p]) === undefined ? firstListing(client, source, p) : source.exits.tickets(p)),
+			queryFn: () => listing(client, source, p),
 		})),
 		combine: (lists) => {
 			const rows = new Map<string, ExitRow>()
-			for (const [i, l] of lists.entries()) for (const v of l.data ?? soFar[i]?.data ?? []) rows.set(exitKey(v), v)
+			for (const [i, l] of lists.entries()) {
+				const since = soFar[i]?.data ?? []
+				const read = new Set(since.filter((r) => !r.key.unread).map((r) => r.key.l2TxHash))
+				for (const v of l.data ?? []) if (!(v.key.unread && read.has(v.key.l2TxHash))) rows.set(exitKey(v), v)
+				for (const v of since) rows.set(exitKey(v), v)
+			}
 			return {
 				rows: [...rows.values()],
 				failed: lists.flatMap((l, i) => (l.isError ? [{ payee: payees[i] as Address, refetch: l.refetch }] : [])),

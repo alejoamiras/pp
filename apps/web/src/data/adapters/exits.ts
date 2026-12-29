@@ -101,6 +101,9 @@ const READS_IN_FLIGHT = 4
 /** A payee's event scan ranks above every exit, whose amount is below 2^128: a row must be listed to matter. */
 const SCAN = 1n << 128n
 
+/** One transaction's rows as a listing read them; `kept` when they are a final transaction's, kept from an earlier one. */
+type TxRows = { rows: ExitRow[]; kept: boolean }
+
 const largest = (group: readonly TicketEvent[]): bigint => group.reduce((m, e) => (e.body.amount > m ? e.body.amount : m), 0n)
 
 type Collects = Pick<ExitPort, "settle" | "settleBatch" | "settleLimit">
@@ -165,27 +168,55 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 	let generation = 0
 	const keyOf = (tx: Hex, i: number) => ({ deployment: d.deployment.id, l2TxHash: tx, messageIndexInTx: i })
 	/** A transaction's rows; one whose read fails lists its events without tickets, and leaves every other row alone. */
-	const rowsOf = async (payee: Address, tx: Hex, group: TicketEvent[], finalized: number, gen: number): Promise<ExitRow[]> => {
-		const kept = `${payee}:${tx}`
+	const rowsOf = async (payee: Address, tx: Hex, group: TicketEvent[], finalized: number, gen: number): Promise<TxRows> => {
+		const at = `${payee}:${tx}`
+		const kept = finalTx.get(at)
 		try {
-			const read = finalTx.get(kept) ?? (await pool("list", largest(group), () => client.exitTicketsInTx(tx, group)))
+			const read = kept ?? (await pool("list", largest(group), () => client.exitTicketsInTx(tx, group)))
 			const rows = read.map((t): ExitRow => {
 				const ticket = appTicket(t)
 				const { l2TxHash: _, messageIndexInTx: __, ...body } = ticket
 				return { key: keyOf(tx, t.messageIndexInTx), body, ticket }
 			})
-			if (gen === generation && group.every((e) => e.block <= finalized)) finalTx.set(kept, read)
-			return rows
+			if (gen === generation && group.every((e) => e.block <= finalized)) finalTx.set(at, read)
+			return { rows, kept: kept !== undefined }
 		} catch {
-			return group.map(
+			const rows = group.map(
 				(e, i): ExitRow => ({
 					key: { ...keyOf(tx, i), unread: payee },
 					body: bodyUnder(d.aztec.deployment.token, e.body),
 					ticket: null,
 				}),
 			)
+			return { rows, kept: false }
 		}
 	}
+	const listing = joinedReports(
+		// A call after `forget` never joins a read started before it.
+		(payee: Address) => `${generation}:${payee.toLowerCase()}`,
+		async (payee: Address, report: (heard: readonly TxRows[]) => void): Promise<ExitRow[]> => {
+			const p = payee.toLowerCase() as Address
+			const gen = generation
+			const kept = finalEvents.get(p) ?? { events: [] }
+			const read = await pool("list", SCAN, () => client.exitTicketEvents({ payee, fromBlock: kept.from }))
+			const { finalized } = read
+			// Hardening: an event below the cursor is one already kept, and listing it twice would break its transaction's indices.
+			const events = kept.from === undefined ? read.events : read.events.filter((e) => BigInt(e.block) >= (kept.from as bigint))
+			const from = BigInt(finalized) + 1n
+			// Each write is its own snapshot plus what it read, so a poll that ends late only moves the cursor back.
+			if (gen === generation)
+				finalEvents.set(p, {
+					from: kept.from !== undefined && kept.from > from ? kept.from : from,
+					events: [...kept.events, ...events.filter((e) => e.block <= finalized)],
+				})
+			const groups = byTransaction([...kept.events, ...events])
+			const heard = (h: TxRows) => {
+				if (gen === generation && h.rows.length > 0) report([h])
+				return h.rows
+			}
+			return (await Promise.all(groups.map(([tx, group]) => rowsOf(p, tx, group, finalized, gen).then(heard)))).flat()
+		},
+	)
 	return {
 		async ragequit(from, { payee, label, amount }, on) {
 			// The burn takes the label's largest notes until the amount, so only a descending prefix of the
@@ -202,32 +233,14 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 				sent: () => on.sent?.(),
 			})
 		},
-		tickets: joinedReports(
-			// A call after `forget` never joins a read started before it.
-			(payee: Address) => `${generation}:${payee.toLowerCase()}`,
-			async (payee: Address, report: (rows: readonly ExitRow[]) => void): Promise<ExitRow[]> => {
-				const p = payee.toLowerCase() as Address
-				const gen = generation
-				const kept = finalEvents.get(p) ?? { events: [] }
-				const read = await pool("list", SCAN, () => client.exitTicketEvents({ payee, fromBlock: kept.from }))
-				const { finalized } = read
-				// Hardening: an event below the cursor is one already kept, and listing it twice would break its transaction's indices.
-				const events = kept.from === undefined ? read.events : read.events.filter((e) => BigInt(e.block) >= (kept.from as bigint))
-				const from = BigInt(finalized) + 1n
-				// Each write is its own snapshot plus what it read, so a poll that ends late only moves the cursor back.
-				if (gen === generation)
-					finalEvents.set(p, {
-						from: kept.from !== undefined && kept.from > from ? kept.from : from,
-						events: [...kept.events, ...events.filter((e) => e.block <= finalized)],
-					})
-				const groups = byTransaction([...kept.events, ...events])
-				const heard = (rows: ExitRow[]) => {
-					if (gen === generation && rows.length > 0) report(rows)
-					return rows
-				}
-				return (await Promise.all(groups.map(([tx, group]) => rowsOf(p, tx, group, finalized, gen).then(heard)))).flat()
-			},
-		),
+		tickets: (payee, onRows) =>
+			listing(
+				payee,
+				onRows &&
+					((heard) => {
+						for (const h of heard) onRows(h.rows, h.kept)
+					}),
+			),
 		status: coalesced(
 			(t: ExitTicket) => `${generation}:${t.l2TxHash}:${t.messageIndexInTx}`,
 			(t: ExitTicket) => pool("status", t.amount, () => client.exitStatus(t)),

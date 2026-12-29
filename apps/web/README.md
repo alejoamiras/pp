@@ -132,12 +132,14 @@ Collect all leaves out an exit the policy refuses, or one whose own settle reque
 and sends the rest; the dialog marks it Left out, still listed, and that row's Collect says why. A
 signer that is unreachable, busy or at its limit, or a node that contradicts itself, still sends
 nothing. Each Collect all takes the largest exits first, and those an earlier one left out after the
-others, until the page reloads. The Exits screen shows a payee's exits as their transactions are read,
-and status reads take turns with the listing's. Once the first reads have taken the free slots, three
-reads in four go to the largest exit waiting and the fourth to the oldest: an exit is passed only by
-larger or older ones, and starts within four of its lane's reads for each older one waiting, plus
-four. Every other build bundles `ragequit-s1.stub.ts`, and its ragequit goes out through the exits
-adapter.
+others, until the page reloads. The Exits screen shows a payee's last complete list of exits and, as
+a listing reads them, the rows it has not shown yet; a read row takes the place of its transaction's
+unread one, a row the last list shows stays until a listing ends without it, and a listing that
+fails leaves the last list. Status reads take turns with the listing's. Once the first reads have
+taken the free slots, three reads in four go to the largest exit waiting and the fourth to the
+oldest: an exit is passed only by larger or older ones, and starts within four of its lane's reads
+for each older one waiting, plus four. Every other build bundles `ragequit-s1.stub.ts`, and its
+ragequit goes out through the exits adapter.
 
 The same build's private send from one label goes out through the enclave as well (`#screened-s1`). While
 an Aztec wallet is connected, the page reads the ASP bot's latest signed record (`/v1/records/latest`,

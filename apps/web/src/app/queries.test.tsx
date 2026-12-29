@@ -403,71 +403,122 @@ test("a label's earlier state gives way once the lists it came from are not load
 })
 
 describe("a payee's exits", () => {
-	test("show a first listing's rows as its transactions are read, while it reads, and a later listing's once it ends", async () => {
-		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-		const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
-		const PAYEE = "0x00000000000000000000000000000000000000a1"
-		const row = (n: number) =>
-			({
-				key: { deployment: "d", l2TxHash: `0x${n.toString(16).padStart(64, "0")}`, messageIndexInTx: 0 },
-				ticket: null,
-			}) as unknown as ExitRow
-		let report: (rows: readonly ExitRow[]) => void = () => {}
-		let end: (rows: ExitRow[]) => void = () => {}
-		const tickets = vi.fn((_p: string, onRows?: (rows: readonly ExitRow[]) => void) => {
-			report = onRows ?? (() => {})
-			return new Promise<ExitRow[]>((ok) => (end = ok))
-		})
-		const source = { exits: { tickets } } as unknown as DataSource
-		const { result } = renderHook(() => useExits(source, [PAYEE]), { wrapper })
-		const shown = () => result.current.rows.map((v) => v.key.l2TxHash)
-		await waitFor(() => expect(tickets).toHaveBeenCalledTimes(1))
-		act(() => report([row(2)]))
-		await waitFor(() => expect(shown()).toEqual([row(2).key.l2TxHash]))
-		expect(result.current.pending).toBe(true)
-		act(() => end([row(1), row(2)]))
-		await waitFor(() => expect(result.current.pending).toBe(false))
-		expect(shown()).toEqual([row(1).key.l2TxHash, row(2).key.l2TxHash])
-		void client.refetchQueries({ queryKey: ["exits", PAYEE], exact: true })
-		await waitFor(() => expect(tickets).toHaveBeenCalledTimes(2))
-		expect(tickets.mock.calls[1]?.[1]).toBeUndefined()
-		act(() => end([row(3)]))
-		await waitFor(() => expect(shown()).toEqual([row(3).key.l2TxHash]))
-	})
+	const PAYEE = "0x00000000000000000000000000000000000000a1"
+	const hash = (n: number) => `0x${n.toString(16).padStart(64, "0")}`
+	const row = (n: number, unread = false) =>
+		({
+			key: { deployment: "d", l2TxHash: hash(n), messageIndexInTx: 0, ...(unread ? { unread: PAYEE } : {}) },
+			ticket: null,
+		}) as unknown as ExitRow
+	const rows = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => row(from + i))
 
-	test("write a first listing's rows once those waiting reach half of those shown: each of the first three at once, 10,000 in 22 writes, all of them at the end", async () => {
+	/** `useExits` over a fake listing: each call's `report`, `end` and `fail`, in order. */
+	function listed() {
 		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 		const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
-		const PAYEE = "0x00000000000000000000000000000000000000a1"
-		const row = (n: number) =>
-			({
-				key: { deployment: "d", l2TxHash: `0x${n.toString(16).padStart(64, "0")}`, messageIndexInTx: 0 },
-				ticket: null,
-			}) as unknown as ExitRow
-		let report: (rows: readonly ExitRow[]) => void = () => {}
-		let end: (rows: ExitRow[]) => void = () => {}
-		const tickets = vi.fn((_p: string, onRows?: (rows: readonly ExitRow[]) => void) => {
-			report = onRows ?? (() => {})
-			return new Promise<ExitRow[]>((ok) => (end = ok))
-		})
+		type Call = { report: (rows: readonly ExitRow[], kept?: boolean) => void; end: (rows: ExitRow[]) => void; fail: (e: Error) => void }
+		const calls: Call[] = []
+		const tickets = vi.fn(
+			(_p: string, onRows?: (rows: readonly ExitRow[], kept: boolean) => void) =>
+				new Promise<ExitRow[]>((end, fail) => calls.push({ report: (rows, kept = false) => onRows?.(rows, kept), end, fail })),
+		)
 		const writes = vi.spyOn(client, "setQueryData")
 		const { result } = renderHook(() => useExits({ exits: { tickets } } as unknown as DataSource, [PAYEE]), { wrapper })
-		await waitFor(() => expect(tickets).toHaveBeenCalledTimes(1))
-		for (let i = 0; i < 3; i++) {
-			act(() => report([row(i)]))
-			await waitFor(() => expect(result.current.rows).toHaveLength(i + 1))
+		const shown = () => result.current.rows.map((v) => v.key.l2TxHash)
+		const again = async () => {
+			const before = calls.length
+			void client.refetchQueries({ queryKey: ["exits", PAYEE], exact: true })
+			await waitFor(() => expect(calls).toHaveLength(before + 1))
 		}
-		act(() => {
-			for (let i = 3; i < 10_000; i++) report([row(i)])
-		})
-		// One write empties the rows of an earlier listing; the rest add rows, the last of them up to 8,091.
-		expect(writes.mock.calls.filter(([key]) => (key as unknown[])[2] === "read so far")).toHaveLength(1 + 22)
-		await waitFor(() => expect(result.current.rows).toHaveLength(8_091))
+		const ended = async (call: number, list: ExitRow[]) => {
+			await act(async () => calls[call]?.end(list))
+			await waitFor(() => expect(result.current.pending).toBe(false))
+		}
+		const soFarWrites = () => writes.mock.calls.filter(([key]) => (key as unknown[])[2] === "read so far").length
+		return { calls, result, shown, again, ended, soFarWrites }
+	}
+
+	test("show every listing's rows as they are read, over the last complete list: a row it no longer lists stays until it ends, and one that fails leaves the list", async () => {
+		const { calls, result, shown, again, ended } = listed()
+		await waitFor(() => expect(calls).toHaveLength(1))
+		act(() => calls[0]?.report([row(2)]))
+		await waitFor(() => expect(shown()).toEqual([hash(2)]))
 		expect(result.current.pending).toBe(true)
-		await act(async () => end(Array.from({ length: 10_000 }, (_, i) => row(i))))
-		await waitFor(() => expect(result.current.pending).toBe(false))
-		expect(result.current.rows).toHaveLength(10_000)
+		await ended(0, [row(1), row(2)])
+		expect(shown()).toEqual([hash(1), hash(2)])
+		await again()
+		act(() => calls[1]?.report([row(3)]))
+		await waitFor(() => expect(shown()).toEqual([hash(1), hash(2), hash(3)]))
+		await ended(1, [row(2), row(3)])
+		expect(shown()).toEqual([hash(2), hash(3)])
+		await again()
+		act(() => calls[2]?.report([row(4)]))
+		await waitFor(() => expect(shown()).toEqual([hash(2), hash(3), hash(4)]))
+		await act(async () => calls[2]?.fail(new Error("unreachable")))
+		await waitFor(() => expect(result.current.failed).toHaveLength(1))
+		expect(shown()).toEqual([hash(2), hash(3), hash(4)])
 	})
+
+	test.each([
+		["an empty list", 0],
+		["a list of 1,000 rows", 1_000],
+	])("show a later listing's new row while another of its reads waits, over %s", async (_, before) => {
+		const { calls, shown, again, ended } = listed()
+		await waitFor(() => expect(calls).toHaveLength(1))
+		await ended(0, rows(0, before))
+		await again()
+		act(() => {
+			for (const r of rows(0, before)) calls[1]?.report([r])
+			calls[1]?.report([row(before)])
+		})
+		await waitFor(() => expect(shown()).toHaveLength(before + 1))
+		expect(shown().at(-1)).toBe(hash(before))
+	})
+
+	test("never hold a read row back behind kept ones, and show a read row in place of its transaction's unread one", async () => {
+		const { calls, result, shown, again, ended } = listed()
+		await waitFor(() => expect(calls).toHaveLength(1))
+		act(() => {
+			for (const r of rows(0, 1_000)) calls[0]?.report([r], true)
+			calls[0]?.report([row(5_000)])
+		})
+		await waitFor(() => expect(shown()).toHaveLength(1_001))
+		await ended(0, [...rows(0, 3), row(9, true)])
+		await again()
+		act(() => {
+			for (const r of rows(10, 13)) calls[1]?.report([r])
+			calls[1]?.report([row(9)])
+		})
+		await waitFor(() => expect(shown()).toContain(hash(12)))
+		await waitFor(() => expect(result.current.rows.filter((v) => v.key.l2TxHash === hash(9))).toEqual([row(9)]))
+	})
+
+	test.each([
+		["a first listing", 0],
+		["a later listing over 1,000 rows", 1_000],
+	])(
+		"write the new rows of %s once those waiting reach half of those written: each of the first three at once, 10,000 in 22 writes, all of them at the end",
+		async (_, before) => {
+			const { calls, result, shown, again, ended, soFarWrites } = listed()
+			await waitFor(() => expect(calls).toHaveLength(1))
+			const call = before === 0 ? 0 : 1
+			if (call === 1) {
+				await ended(0, rows(100_000, 100_000 + before))
+				await again()
+			}
+			for (let i = 0; i < 3; i++) {
+				act(() => calls[call]?.report([row(i)]))
+				await waitFor(() => expect(shown()).toHaveLength(before + i + 1))
+			}
+			act(() => {
+				for (let i = 3; i < 10_000; i++) calls[call]?.report([row(i)])
+			})
+			expect(soFarWrites()).toBe(22)
+			await waitFor(() => expect(shown()).toHaveLength(before + 8_091))
+			await ended(call, rows(0, 10_000))
+			expect(result.current.rows).toHaveLength(10_000)
+		},
+	)
 
 	test("keep a first listing's rows while the screen is away, and drop them once it ends", async () => {
 		// A gcTime of 0 collects a query that nothing observes or fetches on the next turn.
