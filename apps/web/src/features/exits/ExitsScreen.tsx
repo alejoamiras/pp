@@ -43,7 +43,7 @@ type Failed = CollectFailure
 type Collect = { kind: "idle" } | { kind: "collecting" } | ({ kind: "failed" } & Failed)
 
 function useCollect(view: ExitView) {
-	const { source, live, collecting, refreshAfterTx, addPayee } = useApp()
+	const { source, live, collecting, leftOut, refreshAfterTx, addPayee } = useApp()
 	const key = exitKey(view)
 	const collect = async (from: CollectFrom) => {
 		// Kept listed when the person switches accounts to collect from another, as a failure may ask.
@@ -54,6 +54,7 @@ function useCollect(view: ExitView) {
 		await collecting.run(key, async () => {
 			try {
 				await source.exits.settle(view.ticket, { sender: from.sender, demo: from.demo }, { handoff: on.handoff })
+				leftOut.clear([key])
 				return undefined
 			} catch (err) {
 				return afterRetry(before, failureOf(err, on.refused()))

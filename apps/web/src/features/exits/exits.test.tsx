@@ -770,7 +770,8 @@ describe("collect all", () => {
 		expect(ticketStates()).toEqual(["collected", "already", "collected"])
 		expect(settleBatch).toHaveBeenCalledOnce()
 		const [tickets, from] = settleBatch.mock.calls[0]!
-		expect(tickets.map((t) => t.messageIndexInTx)).toEqual([0, 1, 2])
+		// Largest amount first.
+		expect(tickets.map((t) => t.messageIndexInTx)).toEqual([2, 1, 0])
 		expect(from).toEqual({ sender: ACCOUNTS.sender, demo: false })
 	})
 
@@ -814,7 +815,7 @@ describe("collect all", () => {
 		await app.user.click(await screen.findByRole("button", { name: /^Collect all 3 paying/ }))
 		await app.user.click(allReview().getByRole("button", { name: "Collect all 3" }))
 		await waitFor(() => expect(settleBatch).toHaveBeenCalledOnce())
-		expect(atWallet.text).toMatch(new RegExp(`It collects 1 exit, 0\\.000003 ?USDC, through Multicall3 at ${MULTICALL3}\\.`))
+		expect(atWallet.text).toMatch(new RegExp(`It collects 1 exit, 0\\.000001 ?USDC, through Multicall3 at ${MULTICALL3}\\.`))
 		expect(atWallet.text).toContain("2 of the 3 listed are not in it.")
 		expect(atWallet.states).toEqual(["already", "refused", "sending"])
 		act(() => mined([{ kind: "already", tx: L1_TX_2 }, { kind: "refused" }, { kind: "collected", tx: L1_TX }]))
@@ -1020,5 +1021,53 @@ describe("collect all", () => {
 		}
 		await app.user.click(await screen.findByRole("button", { name: new RegExp(`^${name}`) }))
 		expect(ticketStates()).toEqual(["listed", "listed"])
+	})
+
+	/**
+	 * 20 ready exits to the owner with no co-signature to be had, the oldest, each of `bad`, then 3 that can be
+	 * collected; the port leaves the 20 out of a batch and sends nothing when it holds no other.
+	 */
+	function strangerExits(bad: bigint) {
+		const specs: Spec[] = [
+			...Array.from({ length: 20 }, () => ({ payee: ACCOUNTS.owner, amount: bad })),
+			...[5_000_000n, 6_000_000n, 7_000_000n].map((amount) => ({ payee: ACCOUNTS.owner, amount })),
+		]
+		const status: ExitStatus[] = specs.map(() => "ready")
+		const settleBatch = vi.fn<ExitPort["settleBatch"]>(async (ts, _from, on) => {
+			const out = ts.map((t): SettleOutcome => (t.messageIndexInTx < 20 ? { kind: "refused" } : { kind: "collected", tx: L1_TX }))
+			if (out.every((o) => o.kind === "refused")) return out
+			on.plan?.(out.map((o) => (o.kind === "refused" ? o : { kind: "sending" })))
+			on.handoff()
+			for (const t of ts) if (t.messageIndexInTx >= 20) status[t.messageIndexInTx] = "settled"
+			return out
+		})
+		const sent = (call: number) => settleBatch.mock.calls[call]?.[0].map((t) => t.messageIndexInTx)
+		return { app: collectAllApp(specs, status, settleBatch), sent }
+	}
+	const press = async (app: ReturnType<typeof collectAllApp>) => {
+		await app.user.click(await screen.findByRole("button", { name: /^Collect 16 of 23 paying/ }))
+		await app.user.click(allReview().getByRole("button", { name: "Collect all 16" }))
+	}
+
+	// Fails if a batch takes exits oldest first, so that older exits of one unit fill it ahead of the rest.
+	test("a batch takes the largest exits first, so 20 older one-unit exits with no co-signature leave room for the 3 real ones", async () => {
+		const { app, sent } = strangerExits(1n)
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await press(app)
+		await allReview().findByText("3 of 16 collected")
+		expect(sent(0)?.slice(0, 3)).toEqual([22, 21, 20])
+	})
+
+	// Fails if the exits a batch left out lead the next one again, so that every press offers the same 16.
+	test("a batch that leaves out all 16 sends nothing, and the next press takes the others first and reaches the 3 real ones", async () => {
+		const { app, sent } = strangerExits(9_000_000n)
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await press(app)
+		await allReview().findByText("Nothing was sent")
+		expect(sent(0)).toEqual(Array.from({ length: 16 }, (_, i) => i))
+		await app.user.click(allReview().getByRole("button", { name: "Close" }))
+		await press(app)
+		await allReview().findByText("3 of 16 collected")
+		expect(sent(1)).toEqual([16, 17, 18, 19, 22, 21, 20, ...Array.from({ length: 9 }, (_, i) => i)])
 	})
 })

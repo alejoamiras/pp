@@ -143,7 +143,7 @@ function collects(client: BridgeClient, l1: ExitDeps["l1"], enclave: ExitDeps["e
 			return client
 				.settleBatch(ts, wallet, (plan) => on.plan?.(plan))
 				.catch((err: unknown) => {
-					throw asCollectError(err, lacks, { batch: true })
+					throw asCollectError(err, lacks)
 				})
 		},
 		// An unread pin leaves Collect all out, never the per-ticket collect.
