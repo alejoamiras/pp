@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.."
 source scripts/forge-ran.sh
 
 fork='test/PortalFork.t.sol: PortalForkTest'
-listed_want=167
+listed_want=169
 filters=(--no-match-contract '^PortalForkTest$' --no-match-test '^invariant_')
 # The readable run, for the log; its exit code counts, and so does the JSON run's below.
 forge test "${filters[@]}"
