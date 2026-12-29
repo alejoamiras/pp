@@ -18,8 +18,17 @@ on TCP loopback (`OXIDE_TEE_LISTEN_PORT`, default 5001) for a vsock bridge besid
 
 A signature is conditional on the anchor or archive root its request names: the policy proves every value under that
 root and leaves its truth to L1, which the enclave never reads. It says nothing about who asked or who paid, and each
-digest signed for the first time spends one unit of the budget S1 and S2 share. A front that serves the public needs
-its own admission rule; the enclave has none.
+digest signed for the first time spends one unit of the budget S1 and S2 share. The enclave has no admission rule of
+its own, so a front that serves the public must hold one that meets these requirements:
+
+- A bound on the overall request rate and on open connections, and a bound by rate or by caller across
+  `signValidity` and `cosignSettle` together, sized to the key's whole budget. A sealed request cannot be judged by
+  its content before the enclave opens it.
+- For `cosignSettle`, the deployment's own registry and portal only, never the addresses a request names; an archive
+  root the rollup proved recently, read at L1's finalized block; and an exit the deployment's pinned portal has not
+  paid (`exitPaid`).
+- Room in the bound by rate or by caller for an unpaid exit to be asked again at each newly finalized
+  checkpoint: a client takes a co-signature only at the checkpoint it asked for.
 
 The enclave image runs everything here, so the package exports nothing. No other workspace may depend on or import it,
 and its runtime sources load no workspace but `@pp/tee-policy` (`scripts/ci-cd/tee-fence.test.ts`). The signer loads `secp256k1/bindings.js`

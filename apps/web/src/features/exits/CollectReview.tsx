@@ -86,6 +86,20 @@ export function LinkNote({
 	)
 }
 
+/**
+ * In every collect review, whoever sends it: the page knows only the bridges it sent itself, so it never calls a sender
+ * clear of one.
+ */
+export function EntryNote({ count = 1 }: { count?: number }) {
+	const [these, exits] = count > 1 ? ["these collects", "these exits"] : ["this collect", "this exit"]
+	return (
+		<p className="text-sm text-ink-2" data-testid="collect-entry-note">
+			If the account sending {these} ever sent a bridge in, collecting from it ties that bridge to {exits} in public. Collect from an
+			account that did not.
+		</p>
+	)
+}
+
 export function OwnerBlock(p: {
 	sender: Address
 	payee: Address
@@ -213,6 +227,7 @@ export function CollectReview({
 			) : (
 				<LinkNote sender={sender} payee={ticket.payee} label={label} owner={sameAddress(ctx.owner, ticket.payee)} />
 			)}
+			<EntryNote />
 			<div className="flex flex-wrap gap-2">
 				<ActionButton onClick={onClose}>Back</ActionButton>
 				<ActionButton

@@ -32,7 +32,10 @@ while the record read right before the handoff still holds their root, as its ow
 that only added, as its prior; past a removal or a second post it waits for the next load, then
 checks and builds once more. A withdrawal from a
 label is the hub's private exit: Ethereum sees the payee and the amount but not the label, and its
-public calls do not name the Aztec account. Every withdrawal's payee starts empty: an address used
+public calls do not name the Aztec account. A ragequit shows its label, payee and amount on Aztec as
+soon as it lands and on Ethereum when it is collected, so whoever held a note of that label before, and
+the allow list's operator, can recognise it, and ragequits of one label can be told to belong together.
+Every withdrawal's payee starts empty: an address used
 before, such as the one that bridged in, would tie the exit to it. These spends, the shield and the public withdrawal are
 paid by the SponsoredFPC. On the local stack
 (chain 31337 over a loopback RPC) the build can also send a bridge and collect an exit from anvil's
@@ -50,6 +53,14 @@ circuit builds that the stack's CLI prints; they are never part of a build. Thos
 the spend, and `deposit`, which `serve` leaves out for an operator's pool. `serve` refuses to start
 unless that is an absolute directory.
 
+Code and proving files load on first use, which is a stated limit. Each feature's code, the prover's
+worker included, loads the first time a page load uses it, and `serve` has the browser revalidate every
+file on every load (`no-cache`). The proving files stay in the browser's Cache Storage, checked against
+their pins, and are fetched again whenever that store cannot give them back. The page's server, and
+anything in front of it, therefore sees when a page load first loads a feature's code or the prover's
+worker, and when a browser fetches proving files it lacks, which can show a bridge or a deposit being
+prepared. `serve --deployment` binds 127.0.0.1 only; revisit this before the page is hosted publicly.
+
 A stack build registers the hub and the token with the connected wallet. An extension wallet gets the
 token without its source-line data, which keeps the registration message small, and the build fails
 if those artifacts, serialized as the wallet SDK sends them, exceed the largest size measured to
@@ -65,7 +76,9 @@ pin on L1, seals the request to it in the browser, has the enclave sign it throu
 and adds the token's `emit_validity` after the claims. Before the Ethereum spend, at the recipient check
 and again right before the send, the page asks the signer's front for the enclave's key and reads it
 against the pin, as a seal does; a front that is down, or that admits another page origin than this one,
-stops the bridge there with nothing sent. Every one of these checks, the seal's included, is one check
+stops the bridge there with nothing sent. Each check is a plaintext `getAttestation` to the front; the
+repository's README says what the host in front of the enclave sees from these, and what a front that
+serves the public needs instead. Every one of these checks, the seal's included, is one check
 at a time, with a 20 s deadline, and writes the page's verdict on the signer, kept in memory for the
 page's life: not trusted (a pin refusal), not the pinned one, or unreachable (not answering, or a check
 past its deadline, which spans the node and L1 reads too). While a verdict stands,
@@ -118,13 +131,13 @@ out through the exits adapter.
 The same build's private send from one label goes out through the enclave as well (`#screened-s1`). While
 an Aztec wallet is connected, the page reads the ASP bot's latest signed record (`/v1/records/latest`,
 within the wallet's size bound) in the background, every tenth of the oldest age a send takes, at the same
-pace whether the tab shows or not. A send reads nothing from the bot itself, except that one the page
-refuses because the record leaves its label out asks the posted list about that label, which downloads the
-lists when they moved since the last check. Before any wallet request it takes the last record read and
-checks it at its own tip with the enclave's record checks, so it can say why a record will not do with
-nothing sent. The wallet then builds the sponsored `transfer_private` under that record, checks the
-record again itself, and seals the validity request (`sealSpendRequest`); the page
-checks and sends it as it does a ragequit. Every other build bundles `screened-s1.stub.ts`, and its send
+pace whether the tab shows or not. A send reads nothing from the bot itself: one the page refuses
+because the record leaves its label out checks that label against the lists the background load holds,
+and says nothing of the posted list while those are not loaded. Before any wallet request it takes the
+last record read and checks it at its own tip with the enclave's record checks, so it can say why a
+record will not do with nothing sent. The wallet then builds the sponsored `transfer_private` under
+that record, checks the record again itself, and seals the validity request (`sealSpendRequest`); the
+page checks and sends it as it does a ragequit. Every other build bundles `screened-s1.stub.ts`, and its send
 goes out through the token sends.
 
 A stack build whose target carries a deposit (the local stack, and the own pool on testnet when its
@@ -159,8 +172,11 @@ Two rules hold in every build. A collect first shows the account it is sent from
 says when that transaction links the two in public, naming the pool owner's address when it is the
 payee. A payee collecting its own exit, the owner included, adds no link and is asked nothing; the
 signed-in pool owner's address paying another payee is refused, in the review and again at the
-hand-off, unless the user accepts that link for it. Collect all does the same for up to 16 ready exits of one
-payee in one Ethereum transaction to Multicall3, offered only where Multicall3's pinned code is. Its
+hand-off, unless the user accepts that link for it. Every review, whoever sends it, also says that an
+account which ever sent a bridge in ties that bridge to the exit when it collects; the page knows only
+the bridges it sent itself, so it checks no history and never calls a sender clear of one. Collect all
+does the same for up to 16 ready exits of one payee in one Ethereum transaction to Multicall3,
+offered only where Multicall3's pinned code is. Its
 review lists every exit and the total and shows Multicall3's address in full, since the wallet shows
 a call to it, not to the portal; the user's acceptance of the owner's address covers exactly the
 exits listed. While the wallet asks, the dialog says which of them the transaction carries, since
@@ -196,7 +212,8 @@ Ethereum wallet holding the demo's pool user. It takes two minutes:
 4. Choose "Sign in with Ethereum". A bridge sent from the owner's own address is refused, so choose
    "Send from the local dev account": the bridge, and a collect on the Exits screen afterwards,
    then send from anvil's account 12 with no wallet prompt. A wallet switch or a sign-out ends that
-   choice.
+   choice. This demo sends both from that one account, which ties the bridge to the exit in public;
+   anywhere else, collect from an account that sent no bridge.
 
 ## When a send is done
 
