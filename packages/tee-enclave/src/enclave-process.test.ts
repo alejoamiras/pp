@@ -3,7 +3,7 @@ import { keccak256 } from "@aztec-labs/foundation/crypto/keccak"
 import { recoverAddress } from "@aztec-labs/foundation/crypto/secp256k1-signer"
 import { Signature } from "@aztec-labs/foundation/eth-signature"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
-import { SYNTHETIC_CORE as CORE, nextCheckpoint, settleWorld } from "@pp/tee-policy/fixtures/synthetic"
+import { SYNTHETIC_CORE as CORE, settleWorld } from "@pp/tee-policy/fixtures/synthetic"
 import { SETTLE_REFUSALS } from "@pp/tee-policy/refusals"
 import { SettleV2Schema } from "@pp/tee-policy/requests"
 import { checkSettle, cosignExitDigestV2 } from "@pp/tee-policy/settle"
@@ -34,19 +34,18 @@ describe("the enclave as a child process", () => {
 		enclave = await startChildEnclave()
 	}, 60_000)
 
-	it("signs with the attested key, and one exit asked on two workers at once signs once", async () => {
+	it("signs with the attested key, and answers one digest asked on two workers at once each with its own checkpoint", async () => {
 		const { userData } = await AttestationDataSchema.parseAsync(JSON.parse(await call(enclave.port, "getAttestation")).result)
 		const attested = keccak256(Buffer.concat([userData.publicKeyX.toBuffer(), userData.publicKeyY.toBuffer()])).subarray(12)
 		const w = await settleWorld(CORE)
-		const requests = [w.request, await nextCheckpoint(w)]
-		// In flight together, the two go to the two idle workers; each would sign its own checkpoint without one memo.
+		const requests = [w.request, { ...w.request, checkpointNumber: 9n }]
+		// In flight together, the two go to the two idle workers; whichever the main thread signs first, the other is its memo's.
 		const answers = await Promise.all(requests.map((r) => call(enclave.port, "cosignSettle", r)))
-		expect(answers[1]).toBe(answers[0])
-		const settle = SettleV2Schema.parse(JSON.parse(answers[0]!).result)
-		// Whichever reached the main thread first was signed; its checkpoint says which archive that was.
-		const signed = requests.find((r) => r.checkpointNumber === settle.checkpointNumber)!
-		const digest = Buffer32.fromString(cosignExitDigestV2(await checkSettle(signed)))
-		expect(recoverAddress(digest, Signature.fromString(settle.signature)).toBuffer().equals(attested)).toBe(true)
+		const settles = answers.map((a) => SettleV2Schema.parse(JSON.parse(a).result))
+		expect(settles.map((s) => s.checkpointNumber)).toEqual([7n, 9n])
+		expect(settles[1]!.signature).toBe(settles[0]!.signature)
+		const digest = Buffer32.fromString(cosignExitDigestV2(await checkSettle(w.request)))
+		expect(recoverAddress(digest, Signature.fromString(settles[0]!.signature)).toBuffer().equals(attested)).toBe(true)
 	}, 60_000)
 
 	it("never writes or answers a byte of a request, and answers each bad one with a code of one size", async () => {
