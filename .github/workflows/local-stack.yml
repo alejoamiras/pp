@@ -340,8 +340,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.stack == 'true'
     runs-on: ubuntu-latest
-    # The step's 19 plus 6 for setup.
-    timeout-minutes: 25
+    # The step's 45 plus 6 for setup.
+    timeout-minutes: 51
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -356,8 +356,8 @@ jobs:
       - uses: ./.github/actions/bridge-evm-build
 
       - name: Policy and app-path cases
-        # The bridge shards' bound until a CI run measures this step; it took 6.7 min on a fast host.
-        timeout-minutes: 19
+        # Raised for one run that measures a new case; the bridge shards' 19 returns once it is measured.
+        timeout-minutes: 45
         working-directory: packages/bridge-core
         # A case filtered or renamed, or any test skipped or left to do, fails check-cases, so the experimental stack
         # must carry its signer.
