@@ -1,14 +1,5 @@
 /** `tee-register`'s plan and deadline: what still needs a transaction, and when the attestation is too old to try. */
-import {
-	type Address,
-	encodeFunctionData,
-	type Hash,
-	type Hex,
-	keccak256,
-	type PublicClient,
-	type TransactionReceipt,
-	zeroHash,
-} from "viem"
+import { type Address, encodeFunctionData, type Hash, type Hex, keccak256, type PublicClient, type TransactionReceipt } from "viem"
 import { GuardError } from "./errors"
 import type { AttestedEnclave } from "./tee-attestation"
 import { LAG_POLLS, reread } from "./reread"
@@ -116,11 +107,12 @@ const tx = (t: RegistryTargets, step: string, fn: keyof typeof REGISTER_GAS, arg
 
 /**
  * The transactions that register `e`, in order: each certificate below the root that CertManager has not cached, the
- * leaf, the attestation's hash and signature unless NitroValidator holds them, then `registerTee`. Every read is at the
- * canonical block `at` when given, re-read while a backend lacks it, so the plan and the registration check see one
- * state; at the latest block otherwise.
- * @throws GuardError `attestation` as {@link assertCaBundle}, when cabundle[0] is not CertManager's root, or when the
- * attestation is staged against another leaf; a read's error, as {@link reread}
+ * leaf, the attestation's hash unless NitroValidator holds it, its signature unless NitroValidator holds it verified
+ * under the document's own leaf, whatever other pairs are staged, then `registerTee`. Every read is at the canonical
+ * block `at` when given, re-read while a backend lacks it, so the plan and the registration check see one state; at the
+ * latest block otherwise.
+ * @throws GuardError `attestation` as {@link assertCaBundle}, or when cabundle[0] is not CertManager's root; a read's
+ * error, as {@link reread}
  */
 export async function planRegistration(
 	l1: Pick<PublicClient, "readContract">,
@@ -161,18 +153,16 @@ export async function planRegistration(
 		}),
 	)
 	if (staged === "0x") txs.push(tx(t, "attestation-hash", "verifyTeeAttestationHash", [a.tbs]))
-	const leaf = await read(() =>
+	const verified = await read(() =>
 		l1.readContract({
 			address: t.nitroValidator,
 			abi: NITRO_VALIDATOR_ABI,
 			functionName: "verifiedAttestationLeaf",
-			args: [tbsHash],
+			args: [tbsHash, leafHash],
 			...pin,
 		}),
 	)
-	if (leaf === zeroHash) txs.push(tx(t, "attestation-sig", "verifyTeeAttestationSig", [tbsHash, a.signature, leafHash]))
-	else if (leaf !== leafHash)
-		throw new GuardError("attestation", `NitroValidator verified this attestation against leaf ${leaf}, not ${leafHash}`)
+	if (!verified) txs.push(tx(t, "attestation-sig", "verifyTeeAttestationSig", [tbsHash, a.signature, leafHash]))
 	const k = e.keys
 	txs.push(tx(t, "register", "registerTee", [a.tbs, a.signature, k.publicKeyX, k.publicKeyY, k.encPubKeyX, k.encPubKeyY]))
 	return txs

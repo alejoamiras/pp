@@ -37,7 +37,7 @@ export const CERT_MANAGER_ABI = parseAbi([
 
 export const NITRO_VALIDATOR_ABI = parseAbi([
 	"function attestationSha384(bytes32 attestationTbsKeccak) view returns (bytes)",
-	"function verifiedAttestationLeaf(bytes32 attestationTbsKeccak) view returns (bytes32)",
+	"function verifiedAttestationLeaf(bytes32 attestationTbsKeccak, bytes32 leafCertHash) view returns (bool)",
 ])
 
 export const PORTAL_ABI = parseAbi([

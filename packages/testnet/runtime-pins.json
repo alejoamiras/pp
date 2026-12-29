@@ -17,10 +17,10 @@
 		"immutables": {}
 	},
 	"NitroValidator": {
-		"length": 18898,
-		"zeroedHash": "0x5043e0a414c9c4544dba154fd257c645a99fe82326b02e95362205be9e5156e5",
+		"length": 18987,
+		"zeroedHash": "0xfdb7dfb265bc159b521346b30a18c953de0012519de01c78fc06f2fcf5d96cc3",
 		"immutables": {
-			"certManager": [[460, 32], [3081, 32], [5216, 32], [5415, 32]]
+			"certManager": [[429, 32], [3118, 32], [5273, 32], [5472, 32]]
 		}
 	},
 	"ProcessorPortalImpl": {
