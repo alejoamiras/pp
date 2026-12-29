@@ -4,7 +4,7 @@
  * the committed `enclave/measurements.json` records it; and the PCR0 hash encoding `TeeRegistry` pins.
  */
 import { spawnSync } from "node:child_process"
-import { readFileSync } from "node:fs"
+import { readFileSync, realpathSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { type Address, type Hex, isHex, keccak256, pad, size, slice, toHex } from "viem"
@@ -87,21 +87,28 @@ function pcr0Of(bytes: Buffer, path: string): Hex {
 	return `0x${pcr0}`
 }
 
+/** `git <args>` in `repository`, with no GIT_* variable to name another repository, object store or replacement. */
+function gitIn(repository: string, what: string, args: readonly string[]): Buffer {
+	const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")))
+	const run = spawnSync("git", ["--no-replace-objects", "-C", repository, ...args], { env, maxBuffer: 1 << 20 })
+	if (run.error || run.status !== 0) throw new Error(`cannot read ${what}: ${run.error?.message ?? run.stderr.toString().trim()}`)
+	return run.stdout
+}
+
 /**
  * The image's PCR0 as `HEAD:enclave/measurements.json` records it, 0x-prefixed: the measured image of every keyed
- * command. The working file is read once, its bytes must equal HEAD's, and those same bytes are parsed.
- * @throws Error when git cannot read the file at HEAD, or the working file differs from it, staged or not
+ * command. `repository` must be the top level of its own repository, never a directory inside another one. The working
+ * file is read once, its bytes must equal HEAD's, and those same bytes are parsed.
+ * @throws Error when `repository` is not a repository's top level, git cannot read the file at HEAD, or the working
+ *   file differs from it, staged or not
  */
 export function committedPcr0(repository = REPOSITORY): Hex {
+	const top = gitIn(repository, `${repository}'s repository`, ["rev-parse", "--show-toplevel"]).toString().trim()
+	if (realpathSync(top) !== realpathSync(repository)) throw new Error(`${repository} is inside the repository at ${top}, not its own`)
 	const path = join(repository, MEASUREMENTS)
 	const bytes = readFileSync(path)
-	// No GIT_* variable may name another repository, object store or replacement for this read.
-	const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")))
-	const args = ["--no-replace-objects", "-C", repository, "cat-file", "blob", `HEAD:${MEASUREMENTS}`]
-	const head = spawnSync("git", args, { env, maxBuffer: 1 << 20 })
-	if (head.error || head.status !== 0)
-		throw new Error(`cannot read ${MEASUREMENTS} at HEAD: ${head.error?.message ?? head.stderr.toString().trim()}`)
-	if (!bytes.equals(head.stdout)) throw new Error(`${path} is not the one committed at HEAD: commit the measurement first`)
+	const head = gitIn(repository, `${MEASUREMENTS} at HEAD`, ["cat-file", "blob", `HEAD:${MEASUREMENTS}`])
+	if (!bytes.equals(head)) throw new Error(`${path} is not the one committed at HEAD: commit the measurement first`)
 	return pcr0Of(bytes, path)
 }
 

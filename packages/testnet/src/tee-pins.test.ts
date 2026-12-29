@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { type Hex, keccak256, pad } from "viem"
@@ -121,10 +121,24 @@ describe("committedPcr0", () => {
 		expect(committedPcr0(own)).toBe(`0x${A}`)
 	})
 
+	it("refuses a copy nested inside another checkout that commits the same measurement", () => {
+		const outer = committed(A)
+		const copy = join(outer, "copy")
+		write(copy, A)
+		expect(() => committedPcr0(copy)).toThrow(/is inside the repository at .*, not its own/)
+	})
+
+	it("reads a repository through a linked path", () => {
+		const dir = committed(A)
+		const link = join(scratchHome(), "linked")
+		symlinkSync(dir, link)
+		expect(committedPcr0(link)).toBe(`0x${A}`)
+	})
+
 	it("refuses when git cannot read the file at HEAD", () => {
 		const loose = scratchHome()
 		write(loose, A)
-		expect(() => committedPcr0(loose)).toThrow(/cannot read enclave\/measurements.json at HEAD/)
+		expect(() => committedPcr0(loose)).toThrow(/cannot read .*'s repository|is inside the repository at/)
 		const untracked = scratchHome()
 		git(untracked, "init", "-q")
 		git(untracked, "commit", "-q", "--allow-empty", "-m", "empty")
