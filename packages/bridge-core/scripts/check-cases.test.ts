@@ -10,10 +10,11 @@ test("a case passes only when every test carrying its id passed; skipped, todo a
 	expect(missingCases(["L1"], [r, report(["L1 read-back failed", "todo"])])).toEqual(["L1: todo"])
 })
 
-test("the experimental stack's group needs each of its cases, TP1's three by name", () => {
+test("the experimental stack's group needs each of its cases, TP1's four by name", () => {
 	const ids = [
 		"TP1 claims: a",
 		"TP1 transfer: a",
+		"TP1 labels: a",
 		"TP1 pair: a",
 		"TP2 x",
 		"TP3 x",

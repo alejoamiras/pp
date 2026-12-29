@@ -63,6 +63,7 @@ import {
 	provenWithS1,
 	recordPath,
 	screenedExit,
+	screenedLabelsTransfer,
 	screenedTransfer,
 	signedAspRecord,
 	simulatedTransfer,
@@ -307,6 +308,32 @@ describe("the policy signer, out of process", () => {
 				const [ticket] = await ticketsOf(k, receipt.txHash, payee, 1)
 				await settledOnS2(a.client, ticket!)
 				expect(await k.balanceOf(payee)).toBe(35n)
+			})
+		},
+	)
+	it.skipIf(!k.m.bridge.signer)(
+		"TP1 labels: one transfer_private_labels of eight labels holding 43 notes, the most one send packs, to an account never paid before, lands with the signer's S1, which lists its spends and outputs and expires it SPEND_WINDOW after the S1's anchor",
+		async () => {
+			await k.timed("TP1 labels", async () => {
+				// The nullifier rule's ceiling at eight labels, each change note and both handshakes included.
+				const counts = [6, 6, 6, 6, 6, 6, 6, 1]
+				const first = await claimedWithS1(k, signer, 100n, Array(counts[0]).fill(10n))
+				const labels = [first]
+				for (const n of counts.slice(1)) labels.push(await claimedWithS1(k, signer, 100n, Array(n).fill(10n), first.holder))
+				const parts = labels.map((c) => ({ label: c.label, amount: c.notes.reduce((sum, n) => sum + n.note.value, 0n) - 5n }))
+				const to = await AztecAddress.random()
+				const notes = labels.flatMap((c) => c.notes)
+				const t = await screenedLabelsTransfer(k, { holder: first.holder, notes, to, parts })
+				expect([t.spends.length, t.outputs.length]).toEqual([43, 16])
+				const { request, proven } = await provenWithS1(k, signer, t)
+				expect(proven.tx.data.expirationTimestamp).toBe(request.anchor.globalVariables.timestamp + SPEND_WINDOW)
+				const receipt = await landed(k, proven)
+
+				const { effect, published } = await signerS1In(request.core.token, receipt.txHash)
+				const body = await checkValidity(request)
+				expect([published.requiredNullifiers, published.siloedNoteHashes]).toEqual([body.requiredNullifiers, body.siloedNoteHashes])
+				// The first delivery to `to` and the holder's first to itself each run a handshake the S1 does not list.
+				await expectListedHeldOnce(published, effect, 2)
 			})
 		},
 	)
