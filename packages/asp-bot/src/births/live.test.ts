@@ -16,7 +16,7 @@ import { describe, expect, it } from "vitest"
 import { errorText } from "../error-text"
 import { eventMeta } from "./events"
 import { liveBirthSource } from "./live"
-import { MAX_PAYMENTS } from "./pages"
+import { PAYMENT_WINDOW } from "./pages"
 
 const token = AztecAddress.fromBigIntUnsafe(0x7001n)
 const owner = AztecAddress.fromBigIntUnsafe(0x0a11cen)
@@ -181,7 +181,8 @@ describe("liveBirthSource", () => {
 			return [pages.shift()]
 		}
 		const src = await sourceOver({ node: { getPublicLogsByTags } })
-		const payments = await src.payments(token, 4, PIN)
+		const { payments, through } = await src.payments(token, 4, PIN)
+		expect(through).toBe(PIN.number)
 		expect(payments).toHaveLength(41)
 		expect(payments[40]).toEqual({ commitment: 40n, payer: owner, amount: 2n, ephX: EPH_X, intake: owner, txHash, block: 6 })
 		for (const q of queries) {
@@ -247,36 +248,35 @@ describe("liveBirthSource", () => {
 				return [smaller.shift()]
 			}
 			const src = await sourceOver({ node: { getPublicLogsByTags } })
-			expect((await src.payments(token, 4, PIN)).map((p) => p.commitment)).toEqual(page.map((_, i) => BigInt(i)))
+			expect((await src.payments(token, 4, PIN)).payments.map((p) => p.commitment)).toEqual(page.map((_, i) => BigInt(i)))
 			expect(asked).toEqual([false, false, false, false])
 			const larger = [[...page, ...more], []]
 			const big = await sourceOver({ node: { getPublicLogsByTags: async () => [larger.shift()] } })
-			expect(await big.payments(token, 4, PIN)).toHaveLength(40)
+			expect((await big.payments(token, 4, PIN)).payments).toHaveLength(40)
 		})
 
 		it("ends a scan of one block, the pin, at an empty page after a full one", async () => {
 			const atPin = await fullPage(() => PIN.number)
 			const src = await sourceOver({ node: { getPublicLogsByTags: async () => [atPin.splice(0)] } })
-			expect(await src.payments(token, PIN.number, PIN)).toHaveLength(20)
+			expect((await src.payments(token, PIN.number, PIN)).payments).toHaveLength(20)
 		})
 
-		it(`reads ${MAX_PAYMENTS} payments and refuses a scan with one more, whatever the pages' size`, async () => {
+		it(`ends a window at the last block it read whole once it holds ${PAYMENT_WINDOW} payments, and refuses a block holding that many`, async () => {
 			const page = await fullPage(() => 6)
-			const pages = MAX_PAYMENTS / page.length
-			// Each page advances by one transaction, so only an empty page or the limit ends the scan.
-			const advancing = (read: number) => page.map((l) => ({ ...l, txIndexWithinBlock: read }))
+			const pages = PAYMENT_WINDOW / page.length
+			// Each page advances by one transaction; the page that fills the window opens block 7.
+			const advancing = (read: number) =>
+				page.map((l) => ({ ...l, txIndexWithinBlock: read, blockNumber: BlockNumber(read < pages ? 6 : 7) }))
 			let reads = 0
-			const counted = async (read: number) => {
+			const full = await scan(async (read) => {
 				reads = read
 				return advancing(read)
-			}
-			await expect(scan(counted)).rejects.toThrow(/^births: the payment scan passed its limit of 100000 payments$/)
-			expect(reads).toBe(pages + 1)
-			const payments = await scan(async (read) => (read <= pages ? advancing(read) : []))
-			expect(payments).toHaveLength(MAX_PAYMENTS)
-			const oneMore = async (read: number) =>
-				read <= pages ? advancing(read) : read === pages + 1 ? [{ ...page[0], blockNumber: BlockNumber(7) }] : []
-			await expect(scan(oneMore)).rejects.toThrow(/limit of 100000 payments$/)
+			})
+			expect([full.through, full.payments.length, reads]).toEqual([6, PAYMENT_WINDOW - page.length, pages])
+			const short = await scan(async (read) => (read < pages ? advancing(read) : []))
+			expect([short.through, short.payments.length]).toEqual([PIN.number, PAYMENT_WINDOW - page.length])
+			const oneBlock = async (read: number) => page.map((l) => ({ ...l, txIndexWithinBlock: read }))
+			await expect(scan(oneBlock)).rejects.toThrow(/^node: block 6 holds 100000 payments or more$/)
 		})
 	})
 

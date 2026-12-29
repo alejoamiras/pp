@@ -47,8 +47,9 @@ feed that lied when the bot posted is not caught by any client (see `@pp/label-p
 
 Every line the tick writes carries `tickMs`, the tick's time so far, and once the births are read their
 counts: `births` and `requests` judged, `fresh` receipts read, `pending`, `unresolved`, `refused` (logged
-or not), `contested`, `paidEvents`, `rescan` (`none`, `rollback` or `full`), `cap` (`below`, `held` or
-`full`, see Full list) and `syncMs`, the PXE sync. A tick that takes more than `tickWarnSec` (default
+or not), `contested`, `paidEvents`, `paidThrough` (the last block every payment window has read, see Page
+limit), `rescan` (`none`, `rollback` or `full`), `cap` (`below`, `held` or `full`, see Full list) and
+`syncMs`, the PXE sync. A tick that takes more than `tickWarnSec` (default
 300) to decide writes `tick_slow`; the wait for a post's inclusion does not
 count. `births_stalled` warns once when the pending count has not fallen for `pendingStallTicks` ticks
 (default 10), and `births_unresolved` once when some births have stayed unresolved that long. A tick that
@@ -205,10 +206,12 @@ since the last one, not the whole history.
 - **Page limit.** The payment scan asks each page for the payments after the last one before, at the
   node's own page size, and reads on until a page comes back empty: a short page is not the end, since
   nodes serve different sizes. It fails the tick at step `births` when an answer has no page, or any
-  payment on a page does not come after the one before it or lies outside the blocks asked for. It reads
-  at most `MAX_PAYMENTS`, 100,000 payments: a scan whose pages carry more fails the tick the same way. A
-  full scan reads every payment since the token's deployment, so a deployment past that count fails every
-  full scan, and needs the constant raised.
+  payment on a page does not come after the one before it or lies outside the blocks asked for. Each
+  tick reads one window: once it holds `PAYMENT_WINDOW`, 100,000 payments, it ends at the last block it
+  read whole, and the next tick reads on from there, the progress kept in memory with the kept facts.
+  Until the windows reach the pin the tick posts no birth list (`paidThrough`, below the pin), as for a
+  pending birth, so a full scan of more payments takes one tick per window, with no limit on the total.
+  A block that alone holds that many payments fails the tick the same way; no block can hold so many.
 - **Answers that disagree.** A receipt the node cannot place in the pin's chain, a status that
   contradicts itself, or an event the PXE reports in another block than its receipt is refused for
   the tick, never kept, and read again on the next (`unresolved`). A kept verdict whose event the PXE

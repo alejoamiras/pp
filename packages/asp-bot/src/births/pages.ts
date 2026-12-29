@@ -1,8 +1,11 @@
 import { LogCursor, type LogResult } from "@aztec-labs/stdlib/logs"
 import { fixed } from "../error-text"
 
-/** Payments one scan may read: every non-empty page advances past the last, so this also bounds the pages. */
-export const MAX_PAYMENTS = 100_000
+/**
+ * The most payments one window holds: once a read holds this many it ends at the last block it read whole. A block
+ * holds far fewer: a checkpoint's blobs carry 6 × 4,096 fields, and a payment's log takes 8.
+ */
+export const PAYMENT_WINDOW = 100_000
 
 type Position = Pick<LogResult, "blockNumber" | "txIndexWithinBlock" | "logIndexWithinTx">
 
@@ -13,27 +16,34 @@ function after(a: Position, b: Position): boolean {
 }
 
 /**
- * Every log `page` returns over blocks `fromBlock` to `toBlock`, both inclusive, each page asked for the logs strictly
- * after the last log of the one before, at the node's own page size, until a page comes back empty: a short page is not
- * the end, since nodes serve different sizes. Throws, in fixed words, at a log not strictly after the one before it (the
- * cursor included) or outside the range, and once the pages carry more than {@link MAX_PAYMENTS} logs.
+ * One window of the logs `page` returns from block `fromBlock` on, up to `toBlock`, both inclusive, each page asked
+ * for the logs strictly after the last log of the one before, at the node's own page size. `through` is the last
+ * block whose logs the window holds whole: `toBlock` once a page comes back empty (a short page is not the end,
+ * since nodes serve different sizes); else, once the window holds {@link PAYMENT_WINDOW} logs, the block before the
+ * last log's. Throws, in fixed words, at a log not strictly after the one before it (the cursor included) or outside
+ * the range, and when one block alone fills the window.
  */
-export async function allPages(
+export async function windowPages(
 	page: (afterLog: LogCursor | undefined) => Promise<LogResult[]>,
 	fromBlock: number,
 	toBlock: number,
-): Promise<LogResult[]> {
+): Promise<{ logs: LogResult[]; through: number }> {
 	const logs: LogResult[] = []
 	let last: LogResult | undefined
 	for (;;) {
 		const found = await page(last && LogCursor.fromLog(last))
 		last = checked(found, last, fromBlock, toBlock)
-		if (found.length === 0) return logs
-		if (logs.length + found.length > MAX_PAYMENTS) {
-			throw fixed(new Error(`births: the payment scan passed its limit of ${MAX_PAYMENTS} payments`))
-		}
+		if (!last || found.length === 0) return { logs, through: toBlock }
 		logs.push(...found)
+		if (logs.length >= PAYMENT_WINDOW) return cut(logs, Number(last.blockNumber))
 	}
+}
+
+/** `logs` up to the block before `open`, the one whose logs may go on past the window. */
+function cut(logs: LogResult[], open: number): { logs: LogResult[]; through: number } {
+	const whole = logs.filter((l) => l.blockNumber < open)
+	if (whole.length === 0) throw fixed(new Error(`node: block ${open} holds ${PAYMENT_WINDOW} payments or more`))
+	return { logs: whole, through: open - 1 }
 }
 
 /** `found`'s last log, once each of its logs comes strictly after the one before, from `last` on, inside the range. */

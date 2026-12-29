@@ -26,7 +26,8 @@ export const MAX_BIRTHS = 2 ** MAX_SUBTREE_DEPTH
 /**
  * `births` counts the shields judged, kept ones the PXE no longer returned included, and `requests` the commitments
  * with a candidate payment; `fresh` the receipts read; `refused` the refusals judged, logged or not; `paidEvents` the
- * candidate payments known after the tick; `cap` how the list stands to the cap; `syncMs` the PXE sync.
+ * candidate payments known after the tick; `paidThrough` the last block whose payments every token's scan has read;
+ * `cap` how the list stands to the cap; `syncMs` the PXE sync.
  */
 export type BirthCounts = {
 	births: number
@@ -37,6 +38,7 @@ export type BirthCounts = {
 	refused: number
 	contested: number
 	paidEvents: number
+	paidThrough: number
 	rescan: Rescan
 	cap: CapState
 	syncMs: number
@@ -52,6 +54,7 @@ export const NO_BIRTHS: BirthCounts = {
 	refused: 0,
 	contested: 0,
 	paidEvents: 0,
+	paidThrough: 0,
 	rescan: "none",
 	cap: "below",
 	syncMs: 0,
@@ -118,7 +121,8 @@ export class BirthReader {
 	 * point only once proven in `pin`'s archive. Throws, keeping nothing, when a read that finds events fails,
 	 * while the PXE is behind `pin`, and when `pin`'s block changed during the scan. A failed receipt read
 	 * leaves its event pending: the tick keeps what it judged and returns no set, unless the set is full and the
-	 * event comes after its cutoff.
+	 * event comes after its cutoff. Each tick reads one window of payments past those read, and returns no set until
+	 * the windows reach `pin`.
 	 */
 	async leaves(pin: BirthPin, proven?: BirthPin): Promise<BirthScan> {
 		const started = this.now()
@@ -134,8 +138,11 @@ export class BirthReader {
 		if (now.toLowerCase() !== pin.hash.toLowerCase()) throw fixed(new Error(`block ${pin.number} changed during the birth scan`))
 		this.commit(pin, nextProven, base, ticks)
 		const { tally } = judged
+		const paidThrough = ticks.reduce((n, t) => Math.min(n, t.staged.paidThrough), pin.number)
 		for (const r of tally.refused) this.refuse(r)
-		const list = this.fill(tally)
+		const filled = this.fill(tally)
+		// A payment past the last window can still refuse a request before it, as a second payment of its commitment.
+		const list = paidThrough < pin.number ? { ...filled, leaves: null, leftOut: 0 } : filled
 		const counts: BirthCounts = {
 			births: judged.births,
 			requests: judged.requests,
@@ -145,6 +152,7 @@ export class BirthReader {
 			refused: tally.refused.length,
 			contested: tally.contested,
 			paidEvents: this.paidEvents(),
+			paidThrough,
 			rescan: base.rescan,
 			cap: list.cap,
 			syncMs,
@@ -197,25 +205,31 @@ export class BirthReader {
 		return sameBlock(block, pin) || (block.number < pin.number && (await this.src.isAncestor(pin, block)))
 	}
 
-	/** Finds every event as of `pin`: the payments after the base's frontier, the PXE's events all. */
+	/** Finds every event as of `pin`: one window of the payments after those read, the PXE's events all. */
 	private async discover(token: AztecAddress, base: Base, pin: BirthPin): Promise<TokenTick> {
 		const facts = base.tokens.get(tokenId(token)) ?? emptyFacts()
 		const staged = emptyFacts()
-		if (base.from <= pin.number) {
-			for (const p of await this.src.payments(token, base.from, pin)) {
+		staged.paidThrough = facts.paidThrough
+		const from = facts.paidThrough + 1
+		if (from <= pin.number) {
+			const window = await this.src.payments(token, from, pin)
+			const { through } = window
+			if (!(through >= from && through <= pin.number)) {
+				throw fixed(new Error(`payment query for blocks ${from} to ${pin.number} ended at block ${through}`))
+			}
+			for (const p of window.payments) {
 				// The page for a block is read once, so one that contradicts itself or a kept verdict fails the tick. A candidate
 				// kept without a verdict may carry a block an earlier page misreported, which a later page may correct; refusing
 				// that would fail every tick from then on.
 				const txs = staged.paidIn.get(p.commitment) ?? new Map<string, Candidate>()
 				const block = txs.get(p.txHash)?.block ?? p.block
 				const proven = facts.payments.has(paymentKey(p.commitment, p.txHash))
-				if (p.block < base.from || p.block > pin.number || block !== p.block || proven) {
-					throw fixed(
-						new Error(`payment query for blocks ${base.from} to ${pin.number} placed tx ${p.txHash} in block ${p.block}`),
-					)
+				if (p.block < from || p.block > through || block !== p.block || proven) {
+					throw fixed(new Error(`payment query for blocks ${from} to ${through} placed tx ${p.txHash} in block ${p.block}`))
 				}
 				staged.paidIn.set(p.commitment, txs.set(p.txHash, { block: p.block, ephX: p.ephX }))
 			}
+			staged.paidThrough = through
 		}
 		const births = await this.src.announcements(token, pin.number)
 		return { token, facts, staged, births }
