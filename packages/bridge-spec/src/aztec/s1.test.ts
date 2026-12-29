@@ -1,4 +1,10 @@
-import { MAX_L2_TO_L1_MSGS_PER_TX, MAX_NOTE_HASHES_PER_TX, MAX_NULLIFIERS_PER_TX, MAX_PRIVATE_LOGS_PER_CALL } from "@aztec-labs/constants"
+import {
+	MAX_L2_TO_L1_MSGS_PER_TX,
+	MAX_NOTE_HASHES_PER_TX,
+	MAX_NULLIFIERS_PER_TX,
+	MAX_PRIVATE_LOGS_PER_CALL,
+	PRIVATE_LOG_CIPHERTEXT_LEN,
+} from "@aztec-labs/constants"
 import { encodeAbiParameters, type Hex, keccak256, sha256, toHex as viemHex } from "viem"
 import { privateKeyToAccount, sign } from "viem/accounts"
 import { describe, expect, it } from "vitest"
@@ -191,6 +197,18 @@ describe("validity DA", () => {
 			await expect(decodeValidityLogsV1(l, TOKEN), what).rejects.toThrow(refused("DaMalformed", field))
 		const foreign = [h, c0, [1n, 2n], c1, c2]
 		expect(await decodeValidityLogsV1(foreign, TOKEN)).toEqual(record([20, 3, 1]))
+	})
+
+	it("refuses a message log under the tag, before or after the header, whose length no header has", async () => {
+		// aztec-nr delivers every message as its tag and one ciphertext of PRIVATE_LOG_CIPHERTEXT_LEN fields. A full chunk
+		// has that length too, so only the header's length and the exact log count keep a message log out of an S1.
+		const message = 1 + PRIVATE_LOG_CIPHERTEXT_LEN
+		const [h, ...chunks] = (await effect(record([20, 3, 1]))).slice(1, -1) as [bigint[], ...bigint[][]]
+		expect(h.length).not.toBe(message)
+		expect([h.length, chunks[0]?.length]).toEqual([5, message])
+		const delivered = [h[0] as bigint, ...fields("m", message - 1).map(BigInt)]
+		await expect(decodeValidityLogsV1([delivered, h, ...chunks], TOKEN)).rejects.toThrow(refused("DaMalformed", "header"))
+		await expect(decodeValidityLogsV1([h, delivered, ...chunks], TOKEN)).rejects.toThrow(refused("DaMalformed", "chunkCount"))
 	})
 
 	it("refuses a payload that no record encodes to", () => {
