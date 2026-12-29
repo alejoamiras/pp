@@ -8,6 +8,7 @@ import { BridgeFailure, messageOf, ProviderError } from "../../data/errors"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import type { ExitPort, ExitView } from "../../data/ports"
+import type { DataSource } from "../../data/source"
 import { shortHex } from "../../ui"
 import { clickSignIn, invalidations, renderApp, signIn } from "../../test-utils/app"
 import type { CollectFailure } from "../../app/context"
@@ -66,10 +67,10 @@ function withViews(p: {
 }
 
 /** One ready public exit to the owner. */
-const oneReady = (d: { id: string; token: ExitTicket["token"] }): ExitView[] => [
+const oneReady = (d: { id: string; token: ExitTicket["token"] }, payee: Address = ACCOUNTS.owner): ExitView[] => [
 	{
 		key: { deployment: d.id, l2TxHash: L2_TX, messageIndexInTx: 0 },
-		ticket: { kind: "public", token: d.token, payee: ACCOUNTS.owner, amount: 1n, l2TxHash: L2_TX, messageIndexInTx: 0 },
+		ticket: { kind: "public", token: d.token, payee, amount: 1n, l2TxHash: L2_TX, messageIndexInTx: 0 },
 		status: "ready",
 	},
 ]
@@ -299,8 +300,15 @@ describe("exits", () => {
 		expect(review().getByText("Amount").nextElementSibling?.textContent).toBe("25.005USDC")
 	})
 
-	test("the review names sender and payee, says a separate sender is linked to the payee, and refuses the owner without an explicit yes", async () => {
-		const settle = vi.fn(async () => L1_TX)
+	// Fails if the owner collecting an exit that pays the owner is asked for a yes, or refused at the handoff, though it adds
+	// no link; or if another sender paying the owner is not told the link names the owner.
+	test("the owner collecting its own exit is asked nothing; another sender is told the link names the pool owner's address", async () => {
+		const handed = vi.fn()
+		const settle = vi.fn<ExitPort["settle"]>(async (_t, _from, on) => {
+			on.handoff()
+			handed()
+			return L1_TX
+		})
 		const app = renderApp({ patch: (s) => ({ ...s, exits: withViews({ tickets: async () => oneReady(s.deployment), settle }) }) })
 		await signIn(app.user)
 		await app.user.click(screen.getByRole("button", { name: "Exits" }))
@@ -309,31 +317,36 @@ describe("exits", () => {
 			return within(await screen.findByTestId("collect-review"))
 		}
 		const collect = () => review().getByRole<HTMLButtonElement>("button", { name: "Collect" })
-		;(await open()).getByText("This is your pool owner's address")
-		expect(collect().disabled).toBe(true)
-		await app.user.click(review().getByRole("button", { name: "Back" }))
 		act(() => app.control.selectL1Account("sender"))
-		;(await open()).getByText(new RegExp(`from ${ACCOUNTS.sender} that pays ${ACCOUNTS.owner}`))
-		review().getByText("This links two addresses in public")
+		;(await open()).getByText(new RegExp(`from ${ACCOUNTS.sender} that pays your pool owner's address ${ACCOUNTS.owner}`))
+		review().getByText(/Collecting from that address instead adds no link/)
 		expect(collect().disabled).toBe(false)
 		await app.user.click(review().getByRole("button", { name: "Back" }))
 		act(() => app.control.selectL1Account("owner"))
-		await (await open()).findByText("This is your pool owner's address")
-		await app.user.click(review().getByTestId("collect-owner-override"))
+		const own = await open()
+		expect([own.queryByText("This is your pool owner's address"), own.queryByText("This links two addresses in public")]).toEqual([
+			null,
+			null,
+		])
 		await app.user.click(collect())
 		await waitFor(() =>
 			expect(settle).toHaveBeenCalledWith(expect.anything(), { sender: ACCOUNTS.owner, demo: false }, expect.anything()),
 		)
+		await waitFor(() => expect(handed).toHaveBeenCalledOnce())
 	})
 
-	test("a collect confirmed before the owner signed in with its sender sends nothing at the handoff", async () => {
+	// Fails if the handoff lets the owner's address pay another payee without a yes, or refuses it collecting its own exit.
+	test.each([
+		{ payee: ACCOUNTS.sender, pays: "another payee", goes: false },
+		{ payee: ACCOUNTS.owner, pays: "the owner itself", goes: true },
+	])("a collect confirmed before the owner signed in with its sender, paying $pays, goes out: $goes", async ({ payee, goes }) => {
 		let release: () => void = () => {}
 		const sent = vi.fn()
 		const app = renderApp({
 			patch: (s) => ({
 				...s,
 				exits: withViews({
-					tickets: async () => oneReady(s.deployment),
+					tickets: async () => oneReady(s.deployment, payee),
 					settle: async (_t, _from, on) => {
 						await new Promise<void>((r) => {
 							release = r
@@ -355,8 +368,9 @@ describe("exits", () => {
 		await signIn(app.user)
 		release()
 		await app.user.click(screen.getByRole("button", { name: "Exits" }))
-		await screen.findByText(/signed in with the sending account before the collect went out/)
-		expect(sent).not.toHaveBeenCalled()
+		if (goes) await waitFor(() => expect(sent).toHaveBeenCalledOnce())
+		else await screen.findByText(/signed in with the sending account before the collect went out/)
+		expect([sent.mock.calls.length, screen.queryByText(/signed in with the sending account/) === null]).toEqual([goes ? 1 : 0, goes])
 	})
 
 	test("a collect still in flight when the Exits screen is left and reopened is not offered again", async () => {
@@ -572,6 +586,7 @@ function collectAllApp(
 	settleBatch: ExitPort["settleBatch"],
 	limit?: number,
 	settle: ExitPort["settle"] = vi.fn(),
+	wrap: (s: DataSource) => DataSource = (s) => s,
 ) {
 	const views = (d: { id: string; token: ExitTicket["token"] }): ExitView[] =>
 		specs.map(({ payee, amount, label }, i) => {
@@ -580,15 +595,16 @@ function collectAllApp(
 			return { key: { deployment: d.id, l2TxHash: L2_TX, messageIndexInTx: i }, ticket, status: status[i] ?? "ready" }
 		})
 	return renderApp({
-		patch: (s) => ({
-			...s,
-			exits: withViews({
-				tickets: async (payee) => views(s.deployment).filter((v) => isAddressEqual(v.ticket.payee, payee)),
-				settle,
-				settleBatch,
-				...(limit === undefined ? {} : { limit }),
+		patch: (s) =>
+			wrap({
+				...s,
+				exits: withViews({
+					tickets: async (payee) => views(s.deployment).filter((v) => isAddressEqual(v.ticket.payee, payee)),
+					settle,
+					settleBatch,
+					...(limit === undefined ? {} : { limit }),
+				}),
 			}),
-		}),
 	})
 }
 
@@ -737,6 +753,58 @@ describe("collect all", () => {
 		expect(stop()).not.toMatch(/Use Check again/)
 	})
 
+	// Fails if a collect review, single or batch, leaves out that a sender which bridged in ties that bridge to the exit,
+	// for any sender: the page knows only the bridges it sent, so it says this to every one and never calls one clear.
+	test.each([
+		{ sender: "another account", signedIn: true, account: "sender", payee: ACCOUNTS.owner },
+		{ sender: "the payee itself", signedIn: true, account: "owner", payee: ACCOUNTS.owner },
+		{ sender: "the pool owner paying another payee", signedIn: true, account: "owner", payee: ACCOUNTS.sender, owner: true },
+		{ sender: "an account signed out of the pool", signedIn: false, account: "sender", payee: ACCOUNTS.sender },
+		{ sender: "no account at all", signedIn: false, account: null, payee: ACCOUNTS.sender },
+	] as const)("every collect review says a sender that bridged in ties that bridge to the exit: $sender", async (c) => {
+		const status: ExitStatus[] = ["ready", "ready"]
+		// A locked wallet tells the page it shares no account.
+		const listeners: ((a: Address[]) => void)[] = []
+		const lockable = (s: DataSource): DataSource => ({
+			...s,
+			l1: {
+				...s.l1,
+				onAccountsChanged: (f) => {
+					listeners.push(f)
+					return s.l1.onAccountsChanged(f)
+				},
+			},
+		})
+		const specs = owned(2).map((spec) => ({ ...spec, payee: c.payee }))
+		const app = collectAllApp(specs, status, batchOver(status), undefined, vi.fn(), lockable)
+		if (c.signedIn) await signIn(app.user)
+		if (c.account === null)
+			act(() => {
+				for (const f of listeners) f([])
+			})
+		else act(() => app.control.selectL1Account(c.account))
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		const listed = c.account === "sender" || (c.account === "owner" && c.payee === ACCOUNTS.owner)
+		if (!listed) {
+			await app.user.type(screen.getByLabelText("Look up exits for another payee"), c.payee)
+			await app.user.click(screen.getByRole("button", { name: "Look up" }))
+		}
+		const rows = await screen.findAllByRole("button", { name: "Collect on Ethereum" })
+		await app.user.click(rows[0] as HTMLElement)
+		expect(review().getByTestId("collect-entry-note").textContent).toBe(
+			"If the account sending this collect ever sent a bridge in, collecting from it ties that bridge to this exit in public. Collect from an account that did not.",
+		)
+		// The owner's yes and the missing sender each take their own branch of the review; the note stands outside both.
+		if ("owner" in c) review().getByTestId("collect-owner-override")
+		if (c.account === null) review().getByText("No Ethereum account")
+		await app.user.click(review().getByRole("button", { name: "Back" }))
+		await app.user.click(await screen.findByRole("button", { name: /^Collect all 2 paying/ }))
+		expect(allReview().getByTestId("collect-entry-note").textContent).toBe(
+			"If the account sending these collects ever sent a bridge in, collecting from it ties that bridge to these exits in public. Collect from an account that did not.",
+		)
+		if ("owner" in c) allReview().getByTestId("collect-owner-override")
+	})
+
 	test("reviews one payee's ready exits, their total and Multicall3's full address, then collects them in one batch from the reviewed sender", async () => {
 		const status: ExitStatus[] = ["ready", "ready", "ready", "proving", "ready"]
 		const owner = ACCOUNTS.owner
@@ -761,7 +829,9 @@ describe("collect all", () => {
 		expect(fact("Sent to (Multicall3)")).toBe(MULTICALL3)
 		allReview().getByText(/Your wallet shows one call to Multicall3 at the address above/)
 		allReview().getByText(
-			new RegExp(`The 3 collects are one transaction from ${ACCOUNTS.sender} that pays ${owner} under the labels listed`),
+			new RegExp(
+				`The 3 collects are one transaction from ${ACCOUNTS.sender} that pays your pool owner's address ${owner} under the labels listed`,
+			),
 		)
 		status[1] = "settled"
 		await app.user.click(allReview().getByRole("button", { name: "Collect all 3" }))
@@ -775,14 +845,31 @@ describe("collect all", () => {
 		expect(from).toEqual({ sender: ACCOUNTS.sender, demo: false })
 	})
 
+	// Fails if the batch asks the owner for a yes, or refuses it at the handoff, when every exit pays the owner itself.
+	test("the owner collecting its own exits in one batch is asked nothing and the batch goes out from its address", async () => {
+		const status: ExitStatus[] = ["ready", "ready"]
+		const settleBatch = batchOver(status)
+		const app = collectAllApp(owned(2), status, settleBatch)
+		await signIn(app.user)
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await app.user.click(await screen.findByRole("button", { name: /^Collect all 2 paying/ }))
+		expect(allReview().queryByTestId("collect-owner-override")).toBeNull()
+		await app.user.click(allReview().getByRole("button", { name: "Collect all 2" }))
+		await allReview().findByText("All 2 exits are collected")
+		expect(settleBatch.mock.calls[0]?.[1]).toEqual({ sender: ACCOUNTS.owner, demo: false })
+	})
+
 	test("a refused confirmation sends nothing, and the new review of what is left starts with the owner opt-in unchecked", async () => {
 		const status: ExitStatus[] = ["ready", "ready", "ready"]
 		const settleBatch = vi.fn<ExitPort["settleBatch"]>(async () => {
 			throw new ProviderError(4001, "User rejected the request.")
 		})
-		const app = collectAllApp(owned(3), status, settleBatch)
+		const specs = owned(3).map((s) => ({ ...s, payee: ACCOUNTS.sender }))
+		const app = collectAllApp(specs, status, settleBatch)
 		await signIn(app.user)
 		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await app.user.type(screen.getByLabelText("Look up exits for another payee"), ACCOUNTS.sender)
+		await app.user.click(screen.getByRole("button", { name: "Look up" }))
 		await app.user.click(await screen.findByRole("button", { name: /^Collect all 3 paying/ }))
 		allReview().getByText(new RegExp(`Collect these 3 exits from the pool owner's address ${ACCOUNTS.owner} anyway`))
 		const confirm = () => allReview().getByRole<HTMLButtonElement>("button", { name: "Collect all 3" })

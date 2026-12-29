@@ -48,6 +48,8 @@ need").
     - the **owner**, who holds the pool note;
     - a **sender**, funded with Sepolia ETH, which pays for the bridge.
     The bridge refuses the owner as the sender: that would link the owner to the bridge.
+    Where a build offers Collect, collect from a third account: collecting from the sender ties its
+    bridge to the exit in public.
     For the hand test these are the file's demo owner and demo sender. You read their keys,
     `DEMO_OWNER_KEY` and `DEMO_SENDER_KEY`, from the key file in your own terminal and import them into
     MetaMask; no command prints or hands over either ([Keys](../../packages/testnet/README.md#keys)).
