@@ -160,6 +160,17 @@ interface Props {
 	children: ReactNode
 }
 
+/** Drops the pool's and the registration step's reads while no Ethereum session holds them. */
+function useSignedOutReads(signedIn: boolean) {
+	const queryClient = useQueryClient()
+	useEffect(() => {
+		if (signedIn) return
+		queryClient.removeQueries({ queryKey: [POOL_KEY] })
+		// The step only: a run's outcome stays with its owner, so an unconfirmed call's warning outlives a sign-out.
+		queryClient.removeQueries({ queryKey: [REGISTRATION_KEY] })
+	}, [signedIn, queryClient])
+}
+
 export function AppProvider({ source, frame, children }: Props) {
 	const queryClient = useQueryClient()
 	const live = useMemo(() => createLiveStore(source.deployment.id, source.l1.demo?.address ?? null), [source])
@@ -207,13 +218,7 @@ export function AppProvider({ source, frame, children }: Props) {
 		hold(inFlight, unsettled, released)
 	}, [pool, hold])
 
-	useEffect(() => {
-		if (session === null) {
-			queryClient.removeQueries({ queryKey: [POOL_KEY] })
-			// The step only: a run's outcome stays with its owner, so an unconfirmed call's warning outlives a sign-out.
-			queryClient.removeQueries({ queryKey: [REGISTRATION_KEY] })
-		}
-	}, [session, queryClient])
+	useSignedOutReads(session !== null)
 
 	const { connect } = side
 	const { forgetRecipients } = tx

@@ -226,7 +226,11 @@ export function useListLoads(source: DataSource, connected: boolean) {
 	return useQuery({
 		queryKey: [LIST_LOAD_KEY],
 		queryFn: async () => {
-			if (await source.allowList.load()) void client.invalidateQueries({ queryKey: [ALLOW_LIST_KEY] })
+			const { ended } = await source.allowList.load()
+			// Not awaited: the worker's step waits behind checks, and the next poll is timed from this answer.
+			void ended.then((changed) => {
+				if (changed) void client.invalidateQueries({ queryKey: [ALLOW_LIST_KEY] })
+			})
 			return null
 		},
 		enabled: connected,

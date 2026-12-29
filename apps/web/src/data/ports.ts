@@ -614,6 +614,12 @@ export interface LoadedLists {
 	loads: number
 }
 
+/** A background load whose reads and download are done; the worker's step, if any, comes after. */
+export interface ListLoad {
+	/** Settles as the load ends: whether what checks answer may have changed. `false` for a load `forget` ended. */
+	ended: Promise<boolean>
+}
+
 export interface AllowListPort {
 	/** The record and its time, both read at one block. */
 	current(): Promise<AllowListView>
@@ -621,9 +627,10 @@ export interface AllowListPort {
 	 * One background load, the page's only request to the list server: the record now, and its lists' snapshot
 	 * downloaded and loaded unless they are loaded already. A list that failed is tried again by a later load once its
 	 * backoff has passed, one whose load was stopped only after `checkAgain`. Loads run one at a time; one asked for
-	 * while another runs is that one. Answers whether what checks answer may have changed.
+	 * while another runs is that one. It settles once the reads and the download are done, before the worker's step,
+	 * which waits behind the checks.
 	 */
-	load(): Promise<boolean>
+	load(): Promise<ListLoad>
 	/** The lists loaded now and how many loads have ended. It reads nothing. */
 	loaded(): Promise<LoadedLists>
 	/**
@@ -646,7 +653,10 @@ export interface AllowListPort {
 	 * downloads and hashes nothing reports neither unless it runs long enough to need its Cancel.
 	 */
 	onProgress(f: (p: AllowListProgress | null) => void): () => void
-	/** Stops the running load or check and every queued one: each rejects with `LIST_CANCELLED`. The snapshot stays kept. */
+	/**
+	 * Stops the running load or check and every queued one: each rejects with `LIST_CANCELLED`. A snapshot that only
+	 * waits its turn is kept for the next load, and so is the one a stopped load was taking.
+	 */
 	cancel(): void
 	/** Lets the next load try `view`'s lists again after a stopped one; whether there was one to clear. It loads nothing. */
 	checkAgain(view: AllowListView): boolean

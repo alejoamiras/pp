@@ -7,7 +7,7 @@ import { withRoot } from "../test-utils/record"
 import { AllowListError, StatusLimitReached } from "../data/errors"
 import { createFixtureSource } from "../data/fixtures"
 import { labelStateOf } from "../features/balances/label-state"
-import type { AllowListView, RequestStatus } from "../data/ports"
+import type { AllowListView, ListLoad, RequestStatus } from "../data/ports"
 import type { DataSource } from "../data/source"
 import type { LabelCheck } from "../data/stack-types"
 import {
@@ -310,7 +310,7 @@ test("reads the posted lists and checks labels at the page's poll while the tab 
 
 describe("the allow list's background load", () => {
 	/** The load over `load`, under the page's own defaults at a `poll` of its own, with an Aztec wallet connected unless `connected`. */
-	function mountLoads(load: () => Promise<boolean>, connected: boolean, poll: number, forget = () => {}) {
+	function mountLoads(load: () => Promise<ListLoad>, connected: boolean, poll: number, forget = () => {}) {
 		const { source: base } = createFixtureSource(null)
 		const source = { ...base, allowList: { ...base.allowList, load, forget } }
 		const client = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchInterval: poll, refetchOnWindowFocus: true } } })
@@ -321,7 +321,7 @@ describe("the allow list's background load", () => {
 	// Fails if when the list server is asked follows what the user does: a load when the tab shows again, on a Refresh or
 	// after a send, or loads that pause while the tab is hidden, would show whoever runs it when the page is used.
 	test("loads at the page's poll while the tab is hidden, and never when it shows again, on a Refresh or after a send", async () => {
-		const load = vi.fn(async () => false)
+		const load = vi.fn(async () => ({ ended: Promise.resolve(false) }))
 		const hidden = mountLoads(load, true, 20)
 		await waitFor(() => expect(load).toHaveBeenCalled())
 		act(() => focusManager.setFocused(false))
@@ -342,7 +342,7 @@ describe("the allow list's background load", () => {
 	// Fails if a network coming back starts a load, which would show whoever runs the list server when the device came
 	// online, or if a disconnect leaves the snapshot in memory.
 	test("a network that comes back starts no load, and a disconnect forgets what is loaded", async () => {
-		const load = vi.fn(async () => false)
+		const load = vi.fn(async () => ({ ended: Promise.resolve(false) }))
 		const forget = vi.fn()
 		const { rerender } = mountLoads(load, true, 60_000, forget)
 		await waitFor(() => expect(load).toHaveBeenCalledTimes(1))
@@ -355,7 +355,7 @@ describe("the allow list's background load", () => {
 	})
 
 	test("loads nothing without an Aztec wallet connected, and a load that changed the lists has the labels checked again", async () => {
-		const load = vi.fn(async () => true)
+		const load = vi.fn(async () => ({ ended: Promise.resolve(true) }))
 		const { client, rerender } = mountLoads(load, false, 60_000)
 		await new Promise((r) => setTimeout(r, 30))
 		expect(load).not.toHaveBeenCalled()

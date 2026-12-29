@@ -319,6 +319,8 @@ const exits: ExitPort = {
 }
 /** The allow list loads on first use; its worker starts at the first background load. */
 let allowPort: AllowListPort | null = null
+/** Bumped by `forget`, so a load asked for before it, while the module still imports, loads nothing. */
+let listForgets = 0
 const progress = new Set<Parameters<AllowListPort["onProgress"]>[0]>()
 const loadAllowList = loadOnce(
 	(): Promise<AllowListPort> =>
@@ -340,7 +342,11 @@ const loadAllowList = loadOnce(
 
 const allowList: AllowListPort = {
 	current: async () => (await loadAllowList()).current(),
-	load: async () => (await loadAllowList()).load(),
+	load: async () => {
+		const at = listForgets
+		const port = await loadAllowList()
+		return at === listForgets ? port.load() : { ended: Promise.resolve(false) }
+	},
 	loaded: async () => (await loadAllowList()).loaded(),
 	nextLoad: async (after, signal) => (await loadAllowList()).nextLoad(after, signal),
 	check: async (view, label) => (await loadAllowList()).check(view, label),
@@ -351,7 +357,10 @@ const allowList: AllowListPort = {
 	},
 	cancel: () => allowPort?.cancel(),
 	checkAgain: (view) => allowPort?.checkAgain(view) ?? true,
-	forget: () => allowPort?.forget(),
+	forget: () => {
+		listForgets++
+		allowPort?.forget()
+	},
 }
 
 const ports: Omit<DataSource, "deployment"> = {

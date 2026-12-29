@@ -9,7 +9,7 @@ import { caughtUp } from "../../test-utils/caught-up"
 import { withRoot } from "../../test-utils/record"
 import { kitNotMember, NOT_MEMBER_MESSAGE } from "../../test-utils/wallet-errors"
 import { stageManifest } from "../capabilities"
-import { AllowListError, codeOf, NothingSent, ProviderError } from "../errors"
+import { type AllowListCode, AllowListError, codeOf, NothingSent, ProviderError } from "../errors"
 import type { AllowListPort, AllowListView, AztecSendHooks, IntentHooks, Stage } from "../ports"
 import type { AztecAddress, LabelCheck } from "../stack-types"
 import { beforeHandoffOutcome } from "../tx"
@@ -553,6 +553,30 @@ describe("a batch of label sends", () => {
 			["second", 5n],
 			["second", 6n],
 		])
+	})
+
+	test("a load's failure stops a send only while the lists it waited past are loaded: after others, it waits again", async () => {
+		const now = view(2n)
+		let loaded: AllowListView | null = null
+		let replaced = false
+		const check = vi.fn(async (v: AllowListView, label: bigint) => {
+			// Lists of an older record, which the record now does not keep as its prior, replace these mid-batch.
+			if (label === 6n && !replaced) [loaded, replaced] = [view(1n), true]
+			return pathIn(v, label)
+		})
+		// The first wait ends with a load that failed and then one that took the record's lists; the second, a load that did.
+		const ends: (AllowListCode | null)[] = ["LIST_TIMEOUT", null]
+		const allowList = {
+			current: async () => now,
+			check,
+			loaded: async () => ({ view: loaded, loads: 0 }),
+			nextLoad: async () => {
+				loaded = now
+				return ends.shift() ?? null
+			},
+		}
+		const paths = await checkedPaths(allowList, LABELS)
+		expect([paths.length, check.mock.calls.length, ends]).toEqual([2, 4, []])
 	})
 
 	test("a refusal of either label refuses them all, and ends the round at the first", async () => {

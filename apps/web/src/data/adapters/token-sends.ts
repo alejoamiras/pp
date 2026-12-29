@@ -87,7 +87,11 @@ async function checkedLists(
 	let failed: AllowListCode | null = null
 	for (;;) {
 		const checked = await checkedOnce(allowList, labels)
-		if (checked === "again") continue
+		// Other lists loaded since: the failure waited for is not why these do not prove.
+		if (checked === "again") {
+			failed = null
+			continue
+		}
 		if (!("wait" in checked)) return checked
 		// Lists that still do not prove after a load that failed: that failure is why.
 		if (failed !== null) throw new AllowListError(failed)
