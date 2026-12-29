@@ -69,9 +69,10 @@ lockfile and in the TXE server's. The hub's class ids depend on these inputs.
   (`bun scripts/ci-cd/crates.ts aztec-version`, which refuses two).
 - The CI toolchain's own pins, `.github/actions/setup-aztec/pins/<version>/`: `toolchain.json` (the
   Noir and Foundry release archives with their SHA-256, and the minimum Node.js) and the npm
-  `package.json` and `package-lock.json` the install runs `npm ci` on, with no install scripts. The
-  action refuses a version it has no pins for, and refuses a lockfile entry without a sha512
-  integrity. Write them, never by hand:
+  `package.json` and `package-lock.json` the install runs `npm ci` on, with install scripts only for
+  the packages `toolchain.json`'s `scripts` names. The action refuses a version it has no pins for, a
+  lockfile entry without a sha512 integrity, and an installed or restored tree that lacks a package
+  of the lockfile. Write them, never by hand:
 
   ```bash
   bun scripts/ci-cd/aztec-toolchain-pins.ts <version>

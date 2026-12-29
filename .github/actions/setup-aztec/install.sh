@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 # Installs the Aztec toolchain at $AZTEC_VERSION into ~/.aztec/versions/<version> from the pins under
 # pins/<version>/: Noir's and Foundry's release archives, each checked against its SHA-256 before it is
-# unpacked, and the npm packages from a lockfile in which every entry carries an integrity that
-# `npm ci` verifies, with install scripts only for the packages toolchain.json names. It never runs
-# the upstream installer, noirup or foundryup. It writes the same layout as the upstream installer:
-# native tools in internal-bin, `aztec-<tool>` links and the `aztec` wrapper in bin.
+# unpacked, and the npm packages from a lockfile in which every entry carries an integrity (`npm ci`
+# fails on a tarball that does not match its own), with install scripts only for the packages
+# toolchain.json names. It never runs the upstream installer, noirup or foundryup. It writes the same
+# layout as the upstream installer: native tools in internal-bin, `aztec-<tool>` links and the
+# `aztec` wrapper in bin.
 set -euo pipefail
 
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=SCRIPTDIR/version.sh
+source "$here/version.sh"
 version="${AZTEC_VERSION:?AZTEC_VERSION is required}"
+require_exact_version "$version"
 pins="$here/pins/$version"
 manifest="$pins/toolchain.json"
 
@@ -43,7 +47,7 @@ work="$(mktemp -d "$RUNNER_TEMP/setup-aztec.XXXXXX")"
 while IFS=$'\t' read -r name url sha256 members; do
 	archive="$work/$name.tar.gz"
 	# -q first: a runner's curlrc must not change how the archive is fetched.
-	curl -q --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+	curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
 		--retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 600 \
 		--output "$archive" "$url"
 	echo "$sha256  $archive" | sha256sum --check --strict --quiet -
@@ -59,7 +63,10 @@ for tool in forge cast anvil chisel nargo noir-profiler; do
 done
 
 cp "$pins/package.json" "$pins/package-lock.json" "$root/"
-npm ci --prefix "$root" --ignore-scripts --no-audit --no-fund
+# No user or global npmrc reaches npm: neither can move the registry or turn scripts on or off.
+npmrc="$work/npmrc"
+: >"$npmrc"
+npm ci --prefix "$root" --userconfig "$npmrc" --globalconfig /dev/null --ignore-scripts --no-audit --no-fund
 
 # Install scripts run only for the packages toolchain.json names. Their native builds compile from
 # their checked tarballs against the headers of the Node.js already installed, so nothing is fetched.
@@ -67,7 +74,7 @@ mapfile -t scripted < <(jq -r '.scripts[]' "$manifest")
 if [ "${#scripted[@]}" -gt 0 ]; then
 	nodedir="$(dirname "$(dirname "$(command -v node)")")"
 	[ -f "$nodedir/include/node/node.h" ] || fail "no Node.js headers under $nodedir/include/node to build ${scripted[*]} against"
-	npm_config_nodedir="$nodedir" npm rebuild --prefix "$root" "${scripted[@]}"
+	npm_config_nodedir="$nodedir" npm rebuild --prefix "$root" --userconfig "$npmrc" --globalconfig /dev/null "${scripted[@]}"
 fi
 
 # The upstream installer's links: every @aztec-labs or @aztec-foundation bin under an aztec- name, so

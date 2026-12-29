@@ -9,7 +9,7 @@
  * nothing it downloads. The result goes to `.github/actions/setup-aztec/pins/<version>/`.
  */
 import { spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -88,10 +88,12 @@ async function releaseLock(version: string): Promise<{ manifest: string; lock: L
 		writeFileSync(tarball, new Uint8Array(await (await get(`${INSTALL_HOST}/${version}/packages.tar.gz`)).arrayBuffer()))
 		const tar = spawnSync("tar", ["-xzf", tarball, "-C", dir, "package.json", "package-lock.json"], { encoding: "utf8" })
 		if (tar.status !== 0) throw new Error(`packages.tar.gz: ${tar.stderr}`)
-		return {
-			manifest: readFileSync(join(dir, "package.json"), "utf8"),
-			lock: JSON.parse(readFileSync(join(dir, "package-lock.json"), "utf8")),
+		// A member the archive names as a link would read another file of this machine.
+		const member = (name: string) => {
+			if (!lstatSync(join(dir, name)).isFile()) throw new Error(`packages.tar.gz: ${name} is not a regular file`)
+			return readFileSync(join(dir, name), "utf8")
 		}
+		return { manifest: member("package.json"), lock: JSON.parse(member("package-lock.json")) }
 	} finally {
 		rmSync(dir, { recursive: true, force: true })
 	}

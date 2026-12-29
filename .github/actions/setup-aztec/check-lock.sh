@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Refuses an npm lockfile whose packages `npm ci` could not check: every entry must be a tarball from
-# the npm registry with a sha512 integrity, so each one is verified before it is unpacked. Prints the
-# entries it refuses and exits 1.
+# the npm registry with a sha512 integrity, so `npm ci` fails on any tarball that does not match its
+# own. Prints the entries it refuses and exits 1.
 set -euo pipefail
 
 lock="${1:?usage: check-lock.sh <package-lock.json>}"

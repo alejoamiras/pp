@@ -3,7 +3,7 @@ description: >-
   The Aztec CLI at the @aztec-labs/aztec.js version packages/bridge-core declares, from the pins under
   pins/<version>/: Noir's and Foundry's release archives checked against their SHA-256, and the npm
   packages from a committed lockfile in which every entry carries an integrity. Never the upstream
-  installer. Linux X64 runners only. Cached under the digest of the pins.
+  installer. Linux X64 runners only. Cached under the digest of the pins, the action and Node's ABI.
 
 inputs:
   skip_cli:
@@ -37,11 +37,14 @@ runs:
       run: |
         if [ -n "$OVERRIDE" ]; then
           VERSION="$OVERRIDE"
-          echo "Aztec version: $VERSION (caller override)"
+          FROM="caller override"
         else
           VERSION=$(bun -e "const v=JSON.parse(require('fs').readFileSync('packages/bridge-core/package.json','utf8')).dependencies['@aztec-labs/aztec.js']; if(!v) throw new Error('packages/bridge-core pins no @aztec-labs/aztec.js'); console.log(v)")
-          echo "Aztec version: $VERSION (from packages/bridge-core)"
+          FROM="from packages/bridge-core"
         fi
+        source "$GITHUB_ACTION_PATH/version.sh"
+        require_exact_version "$VERSION"
+        echo "Aztec version: $VERSION ($FROM)"
         echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
     - name: Install Node.js 24
@@ -52,10 +55,11 @@ runs:
 
     # The toolchain comes only from the pins under pins/<version>/ (install.sh), never from the
     # upstream installer. The cache holds an installed tree under a key naming the version and the
-    # digest of the pins and the install scripts, so a changed pin installs afresh. It is saved in the
-    # step right after the install, before any other step of the job runs, so it holds exactly what
-    # the checked install wrote; a job restores only its own branch's, its base's or the default
-    # branch's entries, which only runs on those branches write.
+    # digest of the pins, the action's files and Node's ABI, so a change to any of them installs
+    # afresh. It is saved right after the install and the check of its packages, before any other
+    # step of the job runs, so it holds exactly what the checked install wrote; a job restores only
+    # its own branch's, its base's or the default branch's entries, which only runs on those branches
+    # write. A restored tree is checked the same way.
     - name: Digest the pinned toolchain
       if: inputs.skip_cli != 'true'
       id: pins
@@ -78,6 +82,13 @@ runs:
       env:
         AZTEC_VERSION: ${{ steps.detect.outputs.version }}
       run: bash "$GITHUB_ACTION_PATH/install.sh"
+
+    - name: Check the Aztec CLI's packages
+      if: inputs.skip_cli != 'true'
+      shell: bash
+      env:
+        AZTEC_VERSION: ${{ steps.detect.outputs.version }}
+      run: bash "$GITHUB_ACTION_PATH/check-tree.sh"
 
     - name: Save Aztec CLI
       if: >-
