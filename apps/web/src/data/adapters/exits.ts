@@ -94,8 +94,8 @@ export function exitClient(json: StackManifestJson, enclave?: Pick<SealerEnclave
  * Reads in flight from the exits list, across every payee, so a long list cannot flood the RPC or the node. Listing
  * reads and status reads take turns in two lanes (`readLimiter`), so a long listing cannot hold back the status of a
  * row already shown, nor a flood of rows a listing. Within a lane a read ranks by its amount, a transaction's by its
- * largest exit's: a read waits only for larger ones, and for at most four times as many starts as there are reads ahead
- * of it.
+ * largest exit's: a read is passed only by larger or older ones, and starts within four of its lane's starts for each
+ * older read waiting, plus four.
  */
 const READS_IN_FLIGHT = 4
 /** A payee's event scan ranks above every exit, whose amount is below 2^128: a row must be listed to matter. */

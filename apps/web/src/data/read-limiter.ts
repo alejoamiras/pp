@@ -5,9 +5,9 @@ type Lane = { waiting: Waiting[]; busy: number; started: number; lastTurn: numbe
 /**
  * At most `size` reads in flight, each in a lane. While reads of two lanes wait, a lane holding `size - 1` slots takes no
  * more (with two slots or more), and the lane whose last read started longer ago starts next. Within a lane, of every
- * four reads it starts, three are its highest `rank` waiting (the earliest of equal ranks) and one is its oldest
- * waiting: a read waits only for higher ranks, and at most four times as many starts as there are reads ahead of it. A
- * read that rejects frees its slot like one that resolves.
+ * four reads it starts, three are its highest `rank` waiting (the earliest of equal ranks) and the fourth its oldest
+ * waiting: a read is passed only by reads ranked higher or older, and starts within four of its lane's starts for each
+ * older read waiting, plus four. A read that rejects frees its slot like one that resolves.
  */
 export function readLimiter(size: number): <T>(lane: string, rank: bigint, read: () => Promise<T>) => Promise<T> {
 	let running = 0
