@@ -32,7 +32,8 @@ while the record read right before the handoff still holds their root, as its ow
 that only added, as its prior; past a removal or a second post it waits for the next load, then
 checks and builds once more. A withdrawal from a
 label is the hub's private exit: Ethereum sees the payee and the amount but not the label, and its
-public calls do not name the Aztec account. These spends, the shield and the public withdrawal are
+public calls do not name the Aztec account. Every withdrawal's payee starts empty: an address used
+before, such as the one that bridged in, would tie the exit to it. These spends, the shield and the public withdrawal are
 paid by the SponsoredFPC. On the local stack
 (chain 31337 over a loopback RPC) the build can also send a bridge and collect an exit from anvil's
 dev account, so the demo needs no second wallet account. A build whose manifest names the experimental
@@ -155,8 +156,10 @@ not rule it out. And a reorganization, after the check or before it on a backend
 replaced blocks, can still bring in a deposit read as missing.
 
 Two rules hold in every build. A collect first shows the account it is sent from and the payee, and
-says when that transaction links the two in public; it refuses the signed-in pool owner's address
-unless the user accepts that link for it. Collect all does the same for up to 16 ready exits of one
+says when that transaction links the two in public, naming the pool owner's address when it is the
+payee. A payee collecting its own exit, the owner included, adds no link and is asked nothing; the
+signed-in pool owner's address paying another payee is refused, in the review and again at the
+hand-off, unless the user accepts that link for it. Collect all does the same for up to 16 ready exits of one
 payee in one Ethereum transaction to Multicall3, offered only where Multicall3's pinned code is. Its
 review lists every exit and the total and shows Multicall3's address in full, since the wallet shows
 a call to it, not to the portal; the user's acceptance of the owner's address covers exactly the
@@ -174,7 +177,9 @@ one the node dropped, holds its account's sends until a Refresh reads that trans
 reverted, or unknown to the node past its own deadline (see When a send is done); one whose wallet call
 failed after it was handed over holds until the page reloads. A send with no public step (a private
 send, opening a request) cannot revert, so a reverted answer for one holds the same way and only a read
-of it included, or unknown past its deadline, releases it.
+of it included, or unknown past its deadline, releases it. Such a send holds no other account: a second
+payment may be meant. Every dialog that pays someone says another account has one, by its name while
+the connection shares it, and the held texts say that switching accounts does not show that it failed.
 
 ### Ethereum for a local demo by hand
 
@@ -220,7 +225,11 @@ holds withdrawals from that account's public balance until the node marks that r
 transaction sets no deadline of its own short of the network's 24-hour limit. Withdrawals from a
 label stay open meanwhile, and their dialog says that the earlier withdrawal may still land and that
 paying the same address again could pay it twice. A ragequit is never held, and its dialog says the
-same after a withdrawal from that account's public balance or from any label reverts. The page reads the transaction again before it
+same after a withdrawal from that account's public balance or from any label reverts. When a request
+payment reverts, the page holds request payments, for every account, until the node marks that revert
+final or reads it included: paying the same code again can never land beside it, but paying a new code
+can, and its call sets no deadline. Until then the page says it can still land and asks for no new
+code. Exits, sends and claims stay open. The page reads the transaction again before it
 ends any hold. If it reads included, the page shows it as done by the same rule, in the dialog that sent it
 too, and ends the hold. A transaction the node still lists as pending keeps the hold, past the
 deadline too. Without the transaction's own deadline (below) and without the reverted block's
@@ -241,7 +250,7 @@ ends the hold and says, until dismissed, that that transaction expired and moved
 stated limits apply. Like every release of a hold here, it trusts the node's answers: a node that
 reports a later tip, or a transaction it still holds as unknown, ends the hold early, and a send made
 again then can pay twice from other funds. Without the deadline, such a send holds its account until a
-Refresh reads it included, or reverted when it has a public step, or until the page reloads. For a ragequit and a request payment the page does not
+Refresh reads it included, or reverted when it has a public step, or until the page reloads. For a ragequit the page does not
 read a reverted transaction again, so one included after its block was replaced is
 not shown.
 

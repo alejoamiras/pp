@@ -37,6 +37,7 @@ const REVERTED: Partial<Record<TxAction, UiCode>> = {
 	unshieldPublicNotes: "UNSHIELD_PUBLIC_NOTES_REVERTED",
 	exitPrivate: "WITHDRAW_REVERTED",
 	exitPublic: "PUBLIC_WITHDRAW_REVERTED",
+	payRequest: "PAYMENT_REVERTED",
 }
 
 /** `reason` is untrusted chain text: it reaches the screen only through `revertCopy`. */
@@ -151,7 +152,9 @@ const closing = (actions: Iterable<TxAction>, code: UiCode) => Object.fromEntrie
  * - unshield and private exit re-check the label's roots: both, page-wide, and a private exit also the public one,
  *   which would pay the same payee again;
  * - a public exit's burn fails over the public balance: a public exit from that account, whose retry shares nothing
- *   with it, so both could pay the payee.
+ *   with it, so both could pay the payee;
+ * - a payment re-checks the birth intake: payments, page-wide. A retry of the same code shares its nullifiers, but a
+ *   payment of a new code from any account shares nothing with it, so both could land. Its call sets no expiry.
  * An unshield of public notes holds nothing: its public step only credits, checking no root, and a retry that lands
  * beside it moves only more of the owner's own value to the owner's own public balance.
  */
@@ -165,4 +168,5 @@ export const REVERT_HOLDS: Readonly<Partial<Record<TxAction, RevertHold>>> = {
 		claims: false,
 	},
 	exitPublic: { closes: { exitPublic: "WAIT_PUBLIC_WITHDRAW" }, timed: false, own: true, claims: false },
+	payRequest: { closes: { payRequest: "WAIT_PAYMENT" }, timed: false, own: false, claims: false },
 }

@@ -58,11 +58,20 @@ export function TxStatus({ account }: { account: AztecAddress }) {
 }
 
 /** What each action that waits for finality after a revert is called in a notice. */
-const NOTICE_NOUN: Partial<Record<TxAction, string>> = { unshield: "unshield", exitPrivate: "withdrawal", shield: "shield" }
+const NOTICE_NOUN: Partial<Record<TxAction, string>> = {
+	unshield: "unshield",
+	exitPrivate: "withdrawal",
+	exitPublic: "withdrawal",
+	shield: "shield",
+	payRequest: "payment",
+}
 
 /** What the person does next once a send they took for failed has landed: never the same send again. */
 function noticeNext(n: LandedNotice): string {
-	if (n.action === "exitPrivate") return "Nothing needs sending again: collect it on Ethereum from Exits once its epoch is proven."
+	if (n.action === "exitPrivate" || n.action === "exitPublic")
+		return "Nothing needs sending again: collect it on Ethereum from Exits once its epoch is proven."
+	if (n.action === "payRequest")
+		return "Nothing needs paying again: it left your public balance, and the recipient finds it under Public notes."
 	if (n.action === "shield")
 		return n.recipient !== undefined && n.recipient !== n.from
 			? "Nothing needs sending again: the recipient sees it under Public notes."

@@ -20,6 +20,7 @@ import {
 	FailedCallout,
 	OwnerWarning,
 	PayeeField,
+	HeldElsewhereWarning,
 	PublicWithdrawWarning,
 	unshieldDone,
 	useFactsOf,
@@ -321,6 +322,7 @@ export function ExitLabelsDialog({ account, onClose }: { account: AztecAddress; 
 			body={
 				<>
 					<PublicWithdrawWarning account={account} />
+					<HeldElsewhereWarning account={account} />
 					{body}
 				</>
 			}

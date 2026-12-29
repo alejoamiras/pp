@@ -15,6 +15,7 @@ import {
 	AmountField,
 	bound,
 	type Guard,
+	HeldElsewhereWarning,
 	LabelWithdrawWarning,
 	OwnerWarning,
 	PayeeField,
@@ -189,6 +190,7 @@ export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 			<SignerStop />
 			<PublicWithdrawWarning account={account} />
 			<LabelWithdrawWarning />
+			<HeldElsewhereWarning account={account} />
 			{review ? (
 				<ExitReview
 					payee={review.payee}
@@ -266,6 +268,7 @@ export function WithdrawDialog({ account, amount: available, onClose }: { accoun
 			onClose={onClose}
 			done={exitDone(source.deployment)}
 		>
+			<HeldElsewhereWarning account={account} />
 			{review ? (
 				<ExitReview
 					payee={review.payee}
@@ -336,6 +339,7 @@ export function LabelExitDialog({ account, balance, onClose }: LabelProps) {
 			done={exitDone(source.deployment)}
 		>
 			<PublicWithdrawWarning account={account} />
+			<HeldElsewhereWarning account={account} />
 			{review ? (
 				<ExitReview
 					payee={review.payee}

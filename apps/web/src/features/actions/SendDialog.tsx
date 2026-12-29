@@ -11,7 +11,17 @@ import { SignerStop } from "../bridge/SignerStop"
 import { type FundsFor, rereadForRest, useSendFunds } from "./send-funds"
 import { MAX_TXS, sendChanges, sendStep, seriesEnd, stepsOf } from "./series"
 import { FundsSkeleton, ReadFailed, RoomNote, SendEnd, SendPreview, SendProgress } from "./SendViews"
-import { AmountField, bound, FailedCallout, OwnAccounts, useAmount, useFactsOf, useHeldIntent, useRecipient } from "./shared"
+import {
+	AmountField,
+	bound,
+	FailedCallout,
+	HeldElsewhereWarning,
+	OwnAccounts,
+	useAmount,
+	useFactsOf,
+	useHeldIntent,
+	useRecipient,
+} from "./shared"
 import { useSendSeries } from "./useSendSeries"
 
 /**
@@ -89,6 +99,7 @@ function SendForm({ account, d }: { account: AztecAddress; d: Dialog }) {
 	return (
 		<>
 			<SignerStop />
+			<HeldElsewhereWarning account={account} />
 			<Field label="Recipient on Aztec" value={to.to} onValue={to.setTo} error={to.error} />
 			<OwnAccounts from={account} chosen={to.recipient} onPick={to.setTo} />
 			<AmountPart form={form} from={account} recipient={to.recipient} />
