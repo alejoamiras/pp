@@ -171,6 +171,37 @@ function useSignedOutReads(signedIn: boolean) {
 	}, [signedIn, queryClient])
 }
 
+type ForgetParts = Pick<App, "source" | "bridge" | "eth" | "connect" | "tx" | "collecting" | "leftOut" | "go"> & {
+	setPayees(payees: readonly Address[]): void
+}
+
+/**
+ * Forget this device: drops what this tab keeps of the user's activity. Held sends, revert waits and the lock of a
+ * collect in flight stay, with what ends them, a notice included: each stands for a transaction that may still land,
+ * which the page must not send again meanwhile. A collect, a Collect all or a request status that ends later keeps
+ * nothing.
+ */
+function useForget({ source, bridge, eth, connect, tx, collecting, leftOut, setPayees, go }: ForgetParts) {
+	const queryClient = useQueryClient()
+	const { forgetRecipients, forgetNotices } = tx
+	return useCallback(async () => {
+		bridge.close()
+		eth.signOut()
+		await connect.close()
+		await source.sessions.forget()
+		source.allowList.forget()
+		queryClient.clear()
+		source.exits.forget()
+		source.receipts.forgetRequestStatuses()
+		forgetRecipients()
+		forgetNotices()
+		collecting.forget()
+		leftOut.forget()
+		setPayees([])
+		go("home")
+	}, [bridge, eth, connect, source, queryClient, forgetRecipients, forgetNotices, collecting, leftOut, setPayees, go])
+}
+
 export function AppProvider({ source, frame, children }: Props) {
 	const queryClient = useQueryClient()
 	const live = useMemo(() => createLiveStore(source.deployment.id, source.l1.demo?.address ?? null), [source])
@@ -220,25 +251,11 @@ export function AppProvider({ source, frame, children }: Props) {
 
 	useSignedOutReads(session !== null)
 
-	const { connect } = side
-	const { forgetRecipients } = tx
-	// Held sends and the revert wait stay: they describe transactions that may still land, which forgetting does not change.
-	const forget = useCallback(async () => {
-		bridge.close()
-		eth.signOut()
-		await connect.close()
-		await source.sessions.forget()
-		source.allowList.forget()
-		queryClient.clear()
-		source.exits.forget()
-		forgetRecipients()
-		setPayees([])
-		go("home")
-	}, [bridge, eth, connect, source, queryClient, forgetRecipients, go])
-
-	const addPayee = useCallback((p: Address) => setPayees((list) => (list.includes(p) ? list : [...list, p])), [])
 	const collecting = useInFlight<CollectFailure>()
 	const leftOut = useLeftOut()
+	const forget = useForget({ source, bridge, eth, connect: side.connect, tx, collecting, leftOut, setPayees, go })
+
+	const addPayee = useCallback((p: Address) => setPayees((list) => (list.includes(p) ? list : [...list, p])), [])
 	const [depositRun, setDepositRun] = useState<DepositRun | null>(null)
 	// The render that changes the session still holds the old run, but no dialog of the new session is open in it.
 	useEffect(() => {

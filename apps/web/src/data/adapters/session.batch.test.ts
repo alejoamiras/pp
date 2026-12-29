@@ -339,6 +339,7 @@ describe("the stack session's batches", () => {
 			ready: vi.fn(async () => {}),
 			seal: vi.fn(seal),
 			landed: vi.fn(),
+			forget: vi.fn(),
 			unsent: vi.fn(async () => undefined),
 			pinner: vi.fn(),
 			watch: QUIET_WATCH,

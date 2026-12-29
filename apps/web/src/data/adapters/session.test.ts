@@ -499,7 +499,7 @@ describe("the stack session", () => {
 	// would leave the bridged amount unclaimable from it, or if that refusal spends the proof.
 	test("where claims publish an S1, preflight and each spend check the signer first, and a refusal sends nothing and keeps the proof", async () => {
 		const ready = vi.fn(async () => {})
-		const sealer = { ready, seal: vi.fn(), landed: vi.fn(), unsent: vi.fn(), pinner: vi.fn(), watch: QUIET_WATCH }
+		const sealer = { ready, seal: vi.fn(), landed: vi.fn(), forget: vi.fn(), unsent: vi.fn(), pinner: vi.fn(), watch: QUIET_WATCH }
 		const r = rig({ sealer })
 		const session = await r.open()
 		const a = attempt(1)
@@ -528,7 +528,7 @@ describe("the stack session", () => {
 			},
 			{ timer: virtualTimer(), classify: codeOf, timedOut: () => new BridgeFailure("SIGNER_UNREACHABLE") },
 		)
-		const sealer = { ready: vi.fn(run), seal: vi.fn(), landed: vi.fn(), unsent: vi.fn(), pinner: vi.fn(), watch }
+		const sealer = { ready: vi.fn(run), seal: vi.fn(), landed: vi.fn(), forget: vi.fn(), unsent: vi.fn(), pinner: vi.fn(), watch }
 		const r = rig({ sealer })
 		const session = await r.open()
 		const a = attempt(1)
@@ -550,7 +550,7 @@ describe("the stack session", () => {
 		const to = vi.fn(async (_w: unknown) => {
 			order.push("pin")
 		})
-		const sealer = { ready, seal: vi.fn(), landed: vi.fn(), unsent: vi.fn(), pinner: vi.fn(), watch: QUIET_WATCH }
+		const sealer = { ready, seal: vi.fn(), landed: vi.fn(), forget: vi.fn(), unsent: vi.fn(), pinner: vi.fn(), watch: QUIET_WATCH }
 		const r = rig({ sealer }, { scopes: [], prepare: async () => to })
 		const session = await r.open()
 		ready.mockImplementationOnce(async () => {
@@ -575,7 +575,7 @@ describe("the stack session", () => {
 			const to = vi.fn(async (_w: unknown) => {
 				order.push("pin")
 			})
-			const sealer = { ready, seal: vi.fn(), landed: vi.fn(), unsent: vi.fn(), pinner: vi.fn(), watch: QUIET_WATCH }
+			const sealer = { ready, seal: vi.fn(), landed: vi.fn(), forget: vi.fn(), unsent: vi.fn(), pinner: vi.fn(), watch: QUIET_WATCH }
 			const r = rig({ sealer }, { scopes: [], prepare: async () => to })
 			const session = await r.open()
 			const a = attempt(1)
@@ -918,6 +918,7 @@ describe("a claim's handoff", () => {
 				ready: vi.fn(async () => {}),
 				seal: vi.fn(seal),
 				landed: vi.fn(),
+				forget: vi.fn(),
 				unsent: vi.fn(staleAnchor),
 				pinner: vi.fn(),
 				watch: QUIET_WATCH,

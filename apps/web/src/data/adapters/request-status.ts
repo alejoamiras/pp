@@ -317,6 +317,11 @@ export interface RequestStatuses {
 	 *   or late answer
 	 */
 	status(commitment: bigint): Promise<RequestStatus>
+	/**
+	 * Drops every listing, tip and checkpoint kept, for every owner. A listing or poll under way answers its caller and
+	 * keeps nothing; a status asked for after this needs a listing again.
+	 */
+	forget(): void
 }
 
 /** Commitment, then the block a listing put its opening at, to the lowest finalized tip kept for it. */
@@ -350,7 +355,7 @@ export function requestStatuses(d: RequestStatusDeps): RequestStatuses {
 	const openings = new Map<AztecAddress, Map<bigint, Opening | null>>()
 	/**
 	 * Per owner, request and block, the lowest finalized tip any listing reported with it this session,
-	 * recorded or superseded, never reset. A recorded listing shows each row at its own block under that
+	 * recorded or superseded, reset only by `forget`. A recorded listing shows each row at its own block under that
 	 * block's minimum; a superseded listing lowers a shown row only at the same block and adds no row.
 	 */
 	const lowest = new Map<AztecAddress, KeptTips>()
@@ -360,13 +365,17 @@ export function requestStatuses(d: RequestStatusDeps): RequestStatuses {
 	const cadences = new Map<AztecAddress, Cadence>()
 	/** Per owner, how many listings have started and the number of the last one whose rows were recorded. */
 	const listings = new Map<AztecAddress, { started: number; recorded: number }>()
+	/** Bumped by `forget`; a listing or poll started under an older one writes nothing back. */
+	let generation = 0
 
 	const start = (owner: AztecAddress, c: Cadence): Promise<Read> => {
 		const rows = openings.get(owner) ?? new Map<bigint, Opening | null>()
+		const gen = generation
 		const done = d
 			.paidEvent()
 			.then((meta) => pollRows(d, meta, d.token, rows, checkpoints.get(owner) ?? null))
 			.then(({ read, kept }) => {
+				if (gen !== generation) return read
 				if (kept) checkpoints.set(owner, kept)
 				else checkpoints.delete(owner)
 				return read
@@ -406,25 +415,28 @@ export function requestStatuses(d: RequestStatusDeps): RequestStatuses {
 		return c
 	}
 
+	/** The rows of `owner`'s `n`-th listing, as `listing` describes. */
+	const record = (owner: AztecAddress, l: { started: number; recorded: number }, n: number, rows: Openings) => {
+		const kept: KeptTips = lowest.get(owner) ?? new Map()
+		lowest.set(owner, kept)
+		if (n <= l.recorded) {
+			foldTips(kept, openings.get(owner), rows)
+			return
+		}
+		l.recorded = n
+		for (const [commitment, holder] of ownerOf) if (holder === owner && !rows.has(commitment)) ownerOf.delete(commitment)
+		for (const commitment of rows.keys()) ownerOf.set(commitment, owner)
+		openings.set(owner, new Map([...rows].map(([commitment, o]) => [commitment, o === null ? null : lowestAt(kept, commitment, o)])))
+	}
+
 	return {
 		listing(owner) {
 			const l = listings.get(owner) ?? { started: 0, recorded: 0 }
 			listings.set(owner, l)
 			const n = ++l.started
+			const gen = generation
 			return (rows) => {
-				const kept: KeptTips = lowest.get(owner) ?? new Map()
-				lowest.set(owner, kept)
-				if (n <= l.recorded) {
-					foldTips(kept, openings.get(owner), rows)
-					return
-				}
-				l.recorded = n
-				for (const [commitment, holder] of ownerOf) if (holder === owner && !rows.has(commitment)) ownerOf.delete(commitment)
-				for (const commitment of rows.keys()) ownerOf.set(commitment, owner)
-				openings.set(
-					owner,
-					new Map([...rows].map(([commitment, o]) => [commitment, o === null ? null : lowestAt(kept, commitment, o)])),
-				)
+				if (gen === generation) record(owner, l, n, rows)
 			}
 		},
 		async status(commitment) {
@@ -436,6 +448,10 @@ export function requestStatuses(d: RequestStatusDeps): RequestStatuses {
 			if (paid !== undefined) return { status: "paid", ...paid }
 			if (!read.covered.has(commitment)) throw unknown()
 			return read.complete ? { status: "waiting" } : { status: "checking" }
+		},
+		forget() {
+			generation++
+			for (const m of [openings, lowest, ownerOf, checkpoints, cadences, listings]) m.clear()
 		},
 	}
 }

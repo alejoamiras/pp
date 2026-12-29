@@ -185,7 +185,8 @@ function Forget() {
 			<p>
 				This signs out, disconnects your Aztec wallet and deletes the bridge records this browser keeps. A bridge already on
 				Ethereum can be picked up again from your signature and the chain. A bridge your wallet has not sent yet is forgotten: if it
-				was sent after all, bridging that note again may revert and cost gas.
+				was sent after all, bridging that note again may revert and cost gas. So is a collect the page could not confirm: collecting
+				that exit again may revert and cost gas.
 			</p>
 			<div className="mt-2 flex gap-2">
 				<ActionButton variant="primary" onClick={() => void forget().then(() => setAsking(false))}>

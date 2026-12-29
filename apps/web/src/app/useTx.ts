@@ -381,7 +381,12 @@ function useLandedLater() {
 		setNotices((n) => n.filter((x) => x.txHash !== txHash))
 		setExpired((e) => e.filter((x) => x.txHash !== txHash))
 	}, [])
-	return { landedLater, landedNow, markLanded, markExpired, watchLanding, notices, expired, dismiss }
+	/** Dismisses every notice shown; a held send that lands or expires later still gets its own. */
+	const forgetNotices = useCallback(() => {
+		setNotices([])
+		setExpired([])
+	}, [])
+	return { landedLater, landedNow, markLanded, markExpired, watchLanding, notices, expired, dismiss, forgetNotices }
 }
 
 /** What a Refresh does with a held send, given its receipt read: keep it, release it after a revert, or land it. */
