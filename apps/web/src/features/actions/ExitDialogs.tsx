@@ -30,7 +30,9 @@ import {
 	useSpendCap,
 } from "./shared"
 
-const PUBLIC_LABEL = "Leaving to Ethereum is public: it shows this label on Ethereum, next to the payee."
+/** The ragequit's alone: unlike a private exit, its `RagequitTicket` names the label on Aztec as soon as it lands. */
+const RAGEQUIT_PUBLIC =
+	"Its label, payee and amount are public on Aztec as soon as it lands, and on Ethereum again when it is collected. Anyone who held a note of this label before, and whoever runs the allow list, can recognise the label. Several ragequits of one label can be seen to belong together."
 const COLLECT = "The exit is on Aztec. Collect it on Ethereum from Exits once its epoch is proven."
 const COLLECT_FINAL =
 	"The exit is on Aztec. Collect it on Ethereum from Exits once its epoch is proven and Ethereum has finalized that proof."
@@ -178,14 +180,14 @@ export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 	return (
 		<ActionShell
 			title="Leave to Ethereum (ragequit)"
-			description={PUBLIC_LABEL}
+			description="Leaves whole notes of this label to Ethereum, in public."
 			action="ragequit"
 			state={act.state}
 			onClose={onClose}
 			done={exitDone(source.deployment)}
 		>
 			<Callout tone="attn" title="This exit is public">
-				{PUBLIC_LABEL}
+				{RAGEQUIT_PUBLIC}
 			</Callout>
 			<SignerStop />
 			<PublicWithdrawWarning account={account} />

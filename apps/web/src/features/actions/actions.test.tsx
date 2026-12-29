@@ -66,6 +66,27 @@ describe("the action dialogs", () => {
 		expect(dialog.getByLabelText<HTMLInputElement>("Payee on Ethereum").value).toBe("")
 	})
 
+	// Fails if a ragequit, up to its confirm, does not say what goes public on each chain and when, who can recognise its
+	// label and that ragequits of one label belong together; or if backing out of its review sends anything.
+	test("a ragequit says before its confirm what goes public, when, and who can tell, and Back from its review sends nothing", async () => {
+		const app = renderApp()
+		await signIn(app.user)
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		const dialog = await openDialog(app, LABELS.active, /Leave to Ethereum/)
+		await app.user.click(await dialog.findByLabelText(/^40 USDC/))
+		await app.user.type(dialog.getByLabelText("Payee on Ethereum"), ACCOUNTS.sender)
+		await app.user.click(dialog.getByRole("button", { name: "Review" }))
+		dialog.getByTestId("exit-review")
+		dialog.getByText(
+			"Its label, payee and amount are public on Aztec as soon as it lands, and on Ethereum again when it is collected. Anyone who held a note of this label before, and whoever runs the allow list, can recognise the label. Several ragequits of one label can be seen to belong together.",
+		)
+		const sent = app.control.state().sent.aztec
+		await app.user.click(dialog.getByRole("button", { name: "Back" }))
+		expect(app.control.state().sent.aztec).toBe(sent)
+		expect(app.control.state().exits).toEqual([])
+	})
+
 	test("payee refusals and a note set that changed under a confirmed ragequit send nothing", async () => {
 		const app = renderApp()
 		await signIn(app.user)

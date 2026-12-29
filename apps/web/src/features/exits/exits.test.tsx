@@ -750,6 +750,33 @@ describe("collect all", () => {
 		expect(stop()).not.toMatch(/Use Check again/)
 	})
 
+	// Fails if a collect review, single or batch, leaves out that a sender which bridged in ties that bridge to the exit,
+	// for any sender: the page knows only the bridges it sent, so it says this to every one and never calls one clear.
+	test.each([
+		{ sender: "another account", signedIn: true, account: "sender" as const },
+		{ sender: "the payee itself", signedIn: true, account: "owner" as const },
+		// Signed out, Exits lists the selected account's own exits.
+		{ sender: "an account signed out of the pool", signedIn: false, account: "sender" as const },
+	])("every collect review says a sender that bridged in ties that bridge to the exit: $sender", async ({ signedIn, account }) => {
+		const status: ExitStatus[] = ["ready", "ready"]
+		const payee = signedIn ? ACCOUNTS.owner : ACCOUNTS.sender
+		const specs = owned(2).map((spec) => ({ ...spec, payee }))
+		const app = collectAllApp(specs, status, batchOver(status))
+		if (signedIn) await signIn(app.user)
+		act(() => app.control.selectL1Account(account))
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		const rows = await screen.findAllByRole("button", { name: "Collect on Ethereum" })
+		await app.user.click(rows[0] as HTMLElement)
+		expect(review().getByTestId("collect-entry-note").textContent).toBe(
+			"If the account sending this collect ever sent a bridge in, collecting from it ties that bridge to this exit in public. Collect from an account that did not.",
+		)
+		await app.user.click(review().getByRole("button", { name: "Back" }))
+		await app.user.click(await screen.findByRole("button", { name: /^Collect all 2 paying/ }))
+		expect(allReview().getByTestId("collect-entry-note").textContent).toBe(
+			"If the account sending these collects ever sent a bridge in, collecting from it ties that bridge to these exits in public. Collect from an account that did not.",
+		)
+	})
+
 	test("reviews one payee's ready exits, their total and Multicall3's full address, then collects them in one batch from the reviewed sender", async () => {
 		const status: ExitStatus[] = ["ready", "ready", "ready", "proving", "ready"]
 		const owner = ACCOUNTS.owner
