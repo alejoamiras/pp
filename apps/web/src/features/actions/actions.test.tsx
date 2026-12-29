@@ -25,7 +25,8 @@ import { TX_STATUS_ID } from "../balances/Pending"
 import { signerReason } from "../bridge/SignerStop"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 import { exitDone } from "./ExitDialogs"
-import { PAYEE_HINT, UNREAD, unshieldDone } from "./shared"
+import type { HomeAction } from "../balances/AztecPanel"
+import { heldNames, PAYEE_HINT, UNREAD, unshieldDone } from "./shared"
 
 afterEach(cleanup)
 
@@ -39,6 +40,76 @@ async function openDialog(app: ReturnType<typeof renderApp>, label: bigint, acti
 }
 
 describe("the action dialogs", () => {
+	const inRow = (testId: string, name: string) => () => within(screen.getByTestId(testId)).getByRole("button", { name })
+	const inLabel = (name: string | RegExp) => () => labelRow(LABELS.active).getByRole("button", { name })
+	// Every Home action, so a new one has to say whether it pays someone; `null` moves funds only to this account or
+	// pays nothing.
+	const PAYS: Record<HomeAction["kind"], (() => HTMLElement) | null> = {
+		"send-label": inLabel("Send from this label"),
+		exit: inLabel("Withdraw to Ethereum"),
+		ragequit: inLabel(/Leave to Ethereum/),
+		send: inRow("labels-actions", "Send"),
+		"exit-labels": inRow("labels-actions", "Withdraw to Ethereum"),
+		shield: inRow("public-row", "Shield"),
+		withdraw: inRow("public-row", "Withdraw to Ethereum"),
+		"pay-request": inRow("public-row", "Pay a request"),
+		unshield: null,
+		"unshield-labels": null,
+		"unshield-public-notes": null,
+		request: null,
+	}
+
+	// Fails if a payment from one account shows nothing while a send from another may still land: switching accounts would
+	// read as that send having failed.
+	test("every dialog that pays someone shows, by its name, another account's send that may still land", async () => {
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				aztec: {
+					...s.aztec,
+					openRequest: async (_from, on) => {
+						on.handoff()
+						return { txHash: `0x${"71".repeat(32)}`, status: "unconfirmed" as const }
+					},
+				},
+			}),
+		})
+		await signIn(app.user)
+		act(() => app.control.shareSecondAccount())
+		await app.user.click(screen.getByTestId("connect-button"))
+		await app.user.click(await screen.findByTestId("wallet-option"))
+		await app.user.click(await screen.findByTestId("emoji-confirm"))
+		await waitFor(() => expect(screen.getAllByTestId("aztec-account")).toHaveLength(2))
+		const pick = (address: string) =>
+			app.user.click(screen.getAllByTestId("aztec-account").find((t) => t.dataset.address === address) as HTMLElement)
+		await pick(ACCOUNTS.aztec2)
+		await app.user.click(await screen.findByRole("button", { name: "Request a payment" }))
+		const request = within(await screen.findByTestId("action-dialog"))
+		await app.user.click(request.getByRole("button", { name: "Create the code" }))
+		await request.findByText("Not confirmed")
+		await app.user.keyboard("{Escape}")
+		await pick(ACCOUNTS.aztec)
+		await screen.findAllByTestId("label-row")
+		for (const button of Object.values(PAYS)) {
+			if (button === null) continue
+			await waitFor(() => expect(disabled(button())).toBe(false))
+			await app.user.click(button())
+			const dialog = within(await screen.findByTestId("action-dialog"))
+			dialog.getByText("A send from another account may still land")
+			dialog.getByText(/the last send from Fixture savings ended/)
+			await app.user.keyboard("{Escape}")
+			await waitFor(() => expect(screen.queryByTestId("action-dialog")).toBeNull())
+		}
+	})
+
+	test("the warning names only accounts the connection still shares", () => {
+		const [a, b, c] = [ACCOUNTS.aztec, ACCOUNTS.aztec2, OTHER]
+		const shares = { accounts: [a, b], aliases: new Map([[b, "Savings"]]) }
+		expect(heldNames(null, [b])).toBe("another account")
+		expect(heldNames(null, [b, c])).toBe("2 other accounts")
+		expect(heldNames(shares, [a, b, c])).toBe("Account 1, Savings and another account")
+	})
+
 	// Fails if a withdrawal's payee starts as an Ethereum account of the page, often the one that bridged in: an exit
 	// accepted with it would tie that account to the exit.
 	test.each([

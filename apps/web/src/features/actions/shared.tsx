@@ -9,6 +9,7 @@ import {
 	BridgeFailure,
 	codeOf,
 	failureMessageOf,
+	listed,
 	messageOf,
 	PAYEE_MESSAGES,
 	pageMessageOf,
@@ -16,7 +17,7 @@ import {
 	revertCopy,
 	type UiCode,
 } from "../../data/errors"
-import { accountName } from "../../data/wallet/types"
+import { accountName, type AztecConnection } from "../../data/wallet/types"
 import { inputPrompt, isAztecPoint, parseAmount, parseAztecAddress, parsePayee } from "../../data/parse"
 import { bindAztecSend } from "../../data/sends"
 import type { AztecSendHooks, Deployment, LabelBalance, Sent } from "../../data/ports"
@@ -378,15 +379,23 @@ export function PublicWithdrawWarning({ account }: { account: AztecAddress }) {
  * it failed. Shown in every dialog that pays someone, before its confirm.
  */
 export function HeldElsewhereWarning({ account }: { account: AztecAddress }) {
-	const { tx } = useApp()
+	const { tx, connection } = useApp()
 	const others = tx.heldElsewhere(account)
 	if (others.length === 0) return null
 	return (
 		<Callout tone="attn" title="A send from another account may still land">
-			The page does not know yet how the last send from {others.map((a) => shortHex(a)).join(" and ")} ended. Switching accounts does
-			not show that it failed: if it lands, this payment goes out beside it. Check your balances or your wallet's activity first.
+			The page does not know yet how {others.length === 1 ? "the last send" : "the last sends"} from {heldNames(connection, others)}{" "}
+			ended. Switching accounts does not show that it failed: a payment from this account could go out beside it. Check your balances
+			or your wallet's activity first.
 		</Callout>
 	)
+}
+
+/** Names only the accounts `connection` still shares, as a disconnect or Forget leaves others it no longer lists. */
+export const heldNames = (connection: Pick<AztecConnection, "accounts" | "aliases"> | null, held: readonly AztecAddress[]): string => {
+	const named = connection === null ? [] : held.filter((a) => connection.accounts.includes(a)).map((a) => accountName(connection, a))
+	const unnamed = held.length - named.length
+	return listed(unnamed === 0 ? named : [...named, unnamed === 1 ? "another account" : `${unnamed} other accounts`])
 }
 
 /** Warns, never refuses: a withdrawal from a label that reverted on this page, from any account, can still land. */

@@ -259,7 +259,7 @@ export const SPEND_REFUSAL_MESSAGES: Record<SpendWalletRefusal, string> = {
 const { DEPLOYMENT_MISMATCH: WALLET_DEPLOYMENT_MISMATCH, ...SPEND_REFUSED } = SPEND_REFUSAL_MESSAGES
 
 /** Said wherever an account waits on a send that may still land: another account's payment is not held by it. */
-const SWITCHING = "Switching to another account does not show that it failed: a payment from there can go out beside it if it lands."
+const SWITCHING = "Switching to another account does not show that it failed: a payment from there could go out beside it."
 
 const MESSAGES: Record<UiCode, string> = {
 	FORGED_SESSION: "This sign-in is no longer valid. Sign in with Ethereum again.",
@@ -368,7 +368,7 @@ const MESSAGES: Record<UiCode, string> = {
 	PUBLIC_WITHDRAW_REVERTED:
 		"The withdrawal reverted, which can happen when your public balance fell below the amount before it landed, for example after a send from another tab or device. The fee was sponsored. Until its block is final, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. So that a second withdrawal from this public balance cannot pay the payee again, Withdraw to Ethereum from it waits until the page reads that transaction reverted in a finalized block, then opens by itself. If it stays closed, the network may no longer know the transaction: check your wallet's activity first, then reload.",
 	PAYMENT_REVERTED:
-		"The payment reverted. Until its block is finalized, another block can still carry the same transaction: the page reads it again, and if it landed your public balance shows it, and so does this window while it stays open. Paying waits until then, from every account on this page. The same code can never be paid twice, but a new code can, so ask for one only once Pay opens again and your public balance shows no payment.",
+		"The payment reverted. Until its block is finalized, another block can still carry the same transaction: the page reads it again, and if it landed this window says so while it stays open, and a notice on this account's Balances says so if you closed it. Paying waits until then, from every account on this page. The same code can never be paid twice, but a new code can, so ask for one only once Pay opens again and this account's Balances shows no notice that this payment landed. Its public balance can show a landed payment late.",
 	TX_DROPPED: `Aztec has not included the transaction yet, and it may still be. The page will not send it again, and sending or claiming with this account waits until Refresh reads it included, or reads that its deadline passed without it. ${SWITCHING}`,
 	TX_UNCONFIRMED: `Your wallet sent the transaction, but the page could not read whether it landed. The page will not send it again, and sending or claiming with this account waits until Refresh reads it included, or reads that its deadline passed without it. ${SWITCHING}`,
 	TX_UNSETTLED: `Your last send from this account may still land on Aztec. Refresh on Balances checks again. The account opens once the page knows how that send ended, included or past its deadline without being included, so the same funds cannot go out twice. ${SWITCHING}`,
@@ -489,7 +489,7 @@ export interface PageOffers {
 const BARE: PageOffers = { exits: false, ragequit: false, send: false, unshield: false, requests: false }
 
 /** `names` as a sentence lists them: "A, B and C". */
-const listed = (names: readonly string[]): string =>
+export const listed = (names: readonly string[]): string =>
 	names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`
 
 /** Whether the page offers a way back to Ethereum (an exit or the ragequit), which an account hold also closes. */
