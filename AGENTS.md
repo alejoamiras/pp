@@ -207,8 +207,10 @@ when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no su
 - `main` is the only long-lived branch. Work lands through squash-merged pull requests; the PR
   title becomes the commit subject, so write it as a Conventional Commit of at most 93 characters.
   `commit-messages-status` lints "<title> (#<number>)" and the PR's own commits, never main's (a sync
-  carries those), and re-runs on a title edit or a retarget. After a base change it fails while
-  any gate's run on the head predates the change, until a new commit: merge the new base and push.
+  carries those), and re-runs on a title edit or a retarget. It fails on a base change, GitHub's own
+  after a lower stacked pull request merges included, and after it while a pull-request run on the
+  head predates the change, until a new commit: merge the new base and push, or push an empty commit
+  when the branch already holds it.
 - Pull-request workflows other than `nightly.yml` have no `branches:` filter, so CI runs whatever
   the base: `main`, an integration branch or a lower PR in a stack. All but `commit-messages.yml`
   also run on every push to `main`, keyed by commit so that run and a pull request's never cancel

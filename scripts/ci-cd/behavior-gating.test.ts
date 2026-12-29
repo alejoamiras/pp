@@ -1681,7 +1681,8 @@ test("commit-messages.yml runs on pull_request alone, re-judges every head and e
 		GH_TOKEN: "${{ github.token }}",
 		PR_NUMBER: "${{ github.event.pull_request.number }}",
 		HEAD_SHA: "${{ github.event.pull_request.head.sha }}",
-		SELF_WORKFLOW: ".github/workflows/commit-messages.yml",
+		EVENT_ACTION: "${{ github.event.action }}",
+		BASE_CHANGED_FROM: "${{ github.event.changes.base.ref.from }}",
 	})
 })
 
