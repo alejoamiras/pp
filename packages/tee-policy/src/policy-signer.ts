@@ -122,7 +122,7 @@ export type SettleRequestV2 = {
 	reg: RegistrationWitness
 }
 
-/** A settle co-signature; a repeated request gets the first answer, with the checkpoint it was made for. */
+/** A settle co-signature, answered at the request's own checkpoint number; a repeat of its digest gets the same signature. */
 export type SettleV2 = { signature: Hex; exitId: Hex; checkpointNumber: bigint }
 
 /**

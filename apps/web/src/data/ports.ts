@@ -663,8 +663,11 @@ export interface RevertView {
 	slotSeconds: number
 }
 
-/** A request's payment as the token logged it, with the amount it paid, or none yet. */
-export type RequestStatus = { status: "paid"; amount: bigint } | { status: "waiting" }
+/**
+ * A request's payment as the token logged it, with the amount it paid and whether its block is final, or none yet,
+ * or not known yet because the read stopped at its limit and goes on at the next one.
+ */
+export type RequestStatus = { status: "paid"; amount: bigint; final: boolean } | { status: "waiting" } | { status: "checking" }
 
 export interface ReceiptPort {
 	/** @throws on a failed read, which tells the page nothing */
@@ -679,10 +682,12 @@ export interface ReceiptPort {
 	aztecRevertView(txHash: Hex, blockHash?: Hex): Promise<RevertView>
 	/**
 	 * Whether the token has logged a payment of request `commitment`, a request the account's listing
-	 * holds, and the amount that payment logged. The node is asked for every payment the token logged from the start of the 1,024-block
+	 * holds, the amount that payment logged, and whether its block is at or below the finalized tip of
+	 * the same read. The node is asked for every payment the token logged from the start of the 1,024-block
 	 * window that holds the account's earliest listed opening or, for an opening listed before it was
 	 * final, one block past the lowest finalized tip read before a listing of it at that block, never
-	 * for this one.
+	 * for this one; the reads of finalized blocks are not repeated for the same requests, and each read
+	 * stops after 500 pages, answering `checking` when it got further than the last one.
 	 * @throws on a failed read, an inconclusive one, or a commitment no listing holds
 	 */
 	requestStatus(commitment: bigint): Promise<RequestStatus>

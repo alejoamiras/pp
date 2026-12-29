@@ -17,15 +17,18 @@ const t: TeeTargets = {
 	nitroValidator: "0x0000000000000000000000000000000000000005",
 }
 
-/** A reader over CertManager's cache, its root and NitroValidator's staged attestation, recording where each read is pinned. */
-function reader(o: { cached?: Hex[]; root?: Hex; staged?: boolean; leaf?: Hex; at?: unknown[]; flaky?: number }) {
+/**
+ * A reader over CertManager's cache, its root and NitroValidator's staged attestation, whose signature is verified under
+ * each leaf hash in `pairs`, recording where each read is pinned.
+ */
+function reader(o: { cached?: Hex[]; root?: Hex; staged?: boolean; pairs?: Hex[]; at?: unknown[]; flaky?: number }) {
 	let flaky = o.flaky ?? 0
 	const cached = new Set((o.cached ?? []).map((c) => keccak256(c)))
 	const answers: Record<string, (args: readonly unknown[]) => unknown> = {
 		verified: ([h]) => (cached.has(h as Hex) ? "0x01" : "0x"),
 		ROOT_CA_CERT_HASH: () => o.root ?? keccak256(a.cabundle[0] as Hex),
 		attestationSha384: () => (o.staged ? "0x01" : "0x"),
-		verifiedAttestationLeaf: () => o.leaf ?? zeroHash,
+		verifiedAttestationLeaf: ([tbs, leaf]) => tbs === keccak256(a.tbs) && (o.pairs ?? []).includes(leaf as Hex),
 	}
 	return {
 		readContract: async (q: { functionName: string; args?: readonly unknown[]; blockHash?: Hash; requireCanonical?: boolean }) => {
@@ -53,8 +56,17 @@ describe("tee-register's plan", () => {
 
 	it("skips what a run before it left on chain", async () => {
 		const leaf = keccak256(a.certificate)
-		const txs = await planRegistration(reader({ cached: [...a.cabundle.slice(1, 3)], staged: true, leaf }), t, e)
+		const txs = await planRegistration(reader({ cached: [...a.cabundle.slice(1, 3)], staged: true, pairs: [leaf] }), t, e)
 		expect(txs.map((x) => x.step)).toEqual(["ca-cert-3", "client-cert", "register"])
+	})
+
+	it("stages the signature under the document's own leaf when only another leaf's pair is staged", async () => {
+		const other: Hex = `0x${"ab".repeat(32)}`
+		const txs = await planRegistration(reader({ cached: [...a.cabundle.slice(1), a.certificate], staged: true, pairs: [other] }), t, e)
+		expect(txs.map((x) => [x.step, x.data.includes(keccak256(a.certificate).slice(2))])).toEqual([
+			["attestation-sig", true],
+			["register", false],
+		])
 	})
 
 	it("reads every on-chain answer at the confirmed block it is given, re-reading one a lagging backend misses", async () => {
@@ -85,11 +97,12 @@ describe("tee-register's plan", () => {
 		expect(at).toEqual([])
 	})
 
-	it.each([
-		["a root other than CertManager's", { root: zeroHash.replace(/0$/, "1") as Hex }, /pinned root/],
-		["an attestation staged against another leaf", { staged: true, leaf: `0x${"ab".repeat(32)}` as Hex }, /against leaf/],
-	])("refuses %s", async (_, o, why) => {
-		await expect(planRegistration(reader(o), t, e)).rejects.toMatchObject({ guard: "attestation", message: expect.stringMatching(why) })
+	it("refuses a root other than CertManager's", async () => {
+		const o = { root: zeroHash.replace(/0$/, "1") as Hex }
+		await expect(planRegistration(reader(o), t, e)).rejects.toMatchObject({
+			guard: "attestation",
+			message: expect.stringMatching(/pinned root/),
+		})
 	})
 })
 
