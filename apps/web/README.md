@@ -108,7 +108,10 @@ Collect all leaves out an exit the policy refuses, or one whose own settle reque
 and sends the rest; the dialog marks it Left out, still listed, and that row's Collect says why. A
 signer that is unreachable, busy or at its limit, or a node that contradicts itself, still sends
 nothing. Each Collect all takes the largest exits first, and those an earlier one left out after the
-others, until the page reloads. Every other build bundles `ragequit-s1.stub.ts`, and its ragequit goes
+others, until the page reloads. The Exits screen shows a payee's exits as their transactions are read,
+the largest first; status reads take turns with the listing's reads, larger amounts sooner, and none
+waits behind more than a bounded number of later ones, so a long ticket history holds back no exit
+already shown. Every other build bundles `ragequit-s1.stub.ts`, and its ragequit goes
 out through the exits adapter.
 
 The same build's private send from one label goes out through the enclave as well (`#screened-s1`). While

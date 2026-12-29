@@ -7,7 +7,7 @@ import { withRoot } from "../test-utils/record"
 import { AllowListError, StatusLimitReached } from "../data/errors"
 import { createFixtureSource } from "../data/fixtures"
 import { labelStateOf } from "../features/balances/label-state"
-import type { AllowListView, ListLoad, RequestStatus } from "../data/ports"
+import type { AllowListView, ExitRow, ListLoad, RequestStatus } from "../data/ports"
 import type { DataSource } from "../data/source"
 import type { LabelCheck } from "../data/stack-types"
 import {
@@ -17,6 +17,7 @@ import {
 	refreshAll,
 	useAllowList,
 	useAspRecord,
+	useExits,
 	useLabelCheck,
 	useListLoads,
 	useRequestStatus,
@@ -397,4 +398,38 @@ test("a label's earlier state gives way once the lists it came from are not load
 	const after = (code: "LIST_LOADING" | "LIST_UNAVAILABLE") => labelStateOf({ data, error: new AllowListError(code), isError: true })
 	expect(after("LIST_LOADING")).toMatchObject({ state: null, view: { text: "Loading the allow list" } })
 	expect(after("LIST_UNAVAILABLE")).toMatchObject({ state: "ACTIVE" })
+})
+
+describe("a payee's exits", () => {
+	test("show a first listing's rows as its transactions are read, while it reads, and a later listing's once it ends", async () => {
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+		const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+		const PAYEE = "0x00000000000000000000000000000000000000a1"
+		const row = (n: number) =>
+			({
+				key: { deployment: "d", l2TxHash: `0x${n.toString(16).padStart(64, "0")}`, messageIndexInTx: 0 },
+				ticket: null,
+			}) as unknown as ExitRow
+		let report: (rows: readonly ExitRow[]) => void = () => {}
+		let end: (rows: ExitRow[]) => void = () => {}
+		const tickets = vi.fn((_p: string, onRows?: (rows: readonly ExitRow[]) => void) => {
+			report = onRows ?? (() => {})
+			return new Promise<ExitRow[]>((ok) => (end = ok))
+		})
+		const source = { exits: { tickets } } as unknown as DataSource
+		const { result } = renderHook(() => useExits(source, [PAYEE]), { wrapper })
+		const shown = () => result.current.rows.map((v) => v.key.l2TxHash)
+		await waitFor(() => expect(tickets).toHaveBeenCalledTimes(1))
+		act(() => report([row(2)]))
+		await waitFor(() => expect(shown()).toEqual([row(2).key.l2TxHash]))
+		expect(result.current.pending).toBe(true)
+		act(() => end([row(1), row(2)]))
+		await waitFor(() => expect(result.current.pending).toBe(false))
+		expect(shown()).toEqual([row(1).key.l2TxHash, row(2).key.l2TxHash])
+		void client.refetchQueries({ queryKey: ["exits", PAYEE], exact: true })
+		await waitFor(() => expect(tickets).toHaveBeenCalledTimes(2))
+		expect(tickets.mock.calls[1]?.[1]).toBeUndefined()
+		act(() => end([row(3)]))
+		await waitFor(() => expect(shown()).toEqual([row(3).key.l2TxHash]))
+	})
 })

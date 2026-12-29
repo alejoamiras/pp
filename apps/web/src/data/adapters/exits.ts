@@ -23,7 +23,7 @@ import { registeredBy } from "../capabilities"
 import { BridgeFailure } from "../errors"
 import { parseAztecAddress } from "../parse"
 import type { AztecPort, Deployment, ExitBody, ExitPort, ExitRow } from "../ports"
-import { coalesced, readLimiter } from "../read-limiter"
+import { coalesced, joinedReports, readLimiter } from "../read-limiter"
 import type { AztecAddress, ExitTicket } from "../stack-types"
 import { type AztecDeps, sendThroughWallet } from "./aztec"
 import type { SealerEnclave } from "./claim-s1"
@@ -93,13 +93,19 @@ export function exitClient(json: StackManifestJson, enclave?: Pick<SealerEnclave
 /** Reads in flight from the exits list, across every payee, so a long list cannot flood the RPC or the node. */
 const READS_IN_FLIGHT = 4
 /**
- * A row's first status read ranks by amount, above every re-read. Re-reads share one rank, so they go
- * in the order they came: with at most one read per row queued, a row waits for at most one re-read of
- * each other row, whatever its amount. Listing ranks above both, since a row must be listed to matter.
+ * Listing reads and status reads take turns in two lanes (`readLimiter`), so a long listing cannot hold back the status
+ * of a row already shown, nor a flood of rows a listing. Within a lane a read ranks by its amount's bit length times
+ * `AGE`, less how many reads were queued before it: each bit more passes `AGE` more of the reads that came before it,
+ * and no read is passed by more than `(128 + FIRST) * AGE` of those that came after it.
  */
-const RE_READ = 0n
-const FIRST_READ = 1n << 128n
-const LISTING_RANK = 1n << 129n
+const AGE = 256n
+/** A row's first status read ranks as if its amount were 2^8 times larger: a row without a status cannot be collected. */
+const FIRST = 8n
+/** A payee's event scan starts before any transaction read, since a row must be listed to matter. */
+const SCAN = 1n << 64n
+
+const bitLength = (v: bigint): bigint => (v > 0n ? BigInt(v.toString(2).length) : 0n)
+const largest = (group: readonly TicketEvent[]): bigint => group.reduce((m, e) => (e.body.amount > m ? e.body.amount : m), 0n)
 
 type Collects = Pick<ExitPort, "settle" | "settleBatch" | "settleLimit">
 
@@ -160,6 +166,11 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 	const finalEvents = new Map<string, { from?: bigint; events: TicketEvent[] }>()
 	const finalTx = new Map<string, CoreExitTicket[]>()
 	const attempted = new Set<string>()
+	let queued = 0n
+	const byAmount = (amount: bigint, bonus = 0n) => {
+		queued++
+		return (bitLength(amount) + bonus) * AGE - queued
+	}
 	// Bumped by `forget`; a read started under an older one writes nothing back.
 	let generation = 0
 	const keyOf = (tx: Hex, i: number) => ({ deployment: d.deployment.id, l2TxHash: tx, messageIndexInTx: i })
@@ -167,7 +178,7 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 	const rowsOf = async (payee: Address, tx: Hex, group: TicketEvent[], finalized: number, gen: number): Promise<ExitRow[]> => {
 		const kept = `${payee}:${tx}`
 		try {
-			const read = finalTx.get(kept) ?? (await pool(LISTING_RANK, () => client.exitTicketsInTx(tx, group)))
+			const read = finalTx.get(kept) ?? (await pool("list", byAmount(largest(group)), () => client.exitTicketsInTx(tx, group)))
 			const rows = read.map((t): ExitRow => {
 				const ticket = appTicket(t)
 				const { l2TxHash: _, messageIndexInTx: __, ...body } = ticket
@@ -201,14 +212,14 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 				sent: () => on.sent?.(),
 			})
 		},
-		tickets: coalesced(
+		tickets: joinedReports(
 			// A call after `forget` never joins a read started before it.
 			(payee: Address) => `${generation}:${payee.toLowerCase()}`,
-			async (payee: Address): Promise<ExitRow[]> => {
+			async (payee: Address, report: (rows: readonly ExitRow[]) => void): Promise<ExitRow[]> => {
 				const p = payee.toLowerCase() as Address
 				const gen = generation
 				const kept = finalEvents.get(p) ?? { events: [] }
-				const read = await pool(LISTING_RANK, () => client.exitTicketEvents({ payee, fromBlock: kept.from }))
+				const read = await pool("list", SCAN, () => client.exitTicketEvents({ payee, fromBlock: kept.from }))
 				const { finalized } = read
 				// Hardening: an event below the cursor is one already kept, and listing it twice would break its transaction's indices.
 				const events = kept.from === undefined ? read.events : read.events.filter((e) => BigInt(e.block) >= (kept.from as bigint))
@@ -220,7 +231,11 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 						events: [...kept.events, ...events.filter((e) => e.block <= finalized)],
 					})
 				const groups = byTransaction([...kept.events, ...events])
-				return (await Promise.all(groups.map(([tx, group]) => rowsOf(p, tx, group, finalized, gen)))).flat()
+				const heard = (rows: ExitRow[]) => {
+					if (gen === generation) report(rows)
+					return rows
+				}
+				return (await Promise.all(groups.map(([tx, group]) => rowsOf(p, tx, group, finalized, gen).then(heard)))).flat()
 			},
 		),
 		status: coalesced(
@@ -228,9 +243,9 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 			(t: ExitTicket) => {
 				const key = `${t.l2TxHash}:${t.messageIndexInTx}`
 				// Its first attempt, answered or not, is the only one that ranks as a first read.
-				const rank = attempted.has(key) ? RE_READ : FIRST_READ + t.amount
+				const rank = byAmount(t.amount, attempted.has(key) ? 0n : FIRST)
 				attempted.add(key)
-				return pool(rank, () => client.exitStatus(t))
+				return pool("status", rank, () => client.exitStatus(t))
 			},
 		),
 		...collects(client, d.l1, d.enclave),
