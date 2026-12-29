@@ -5,6 +5,7 @@ import { afterEach, describe, expect, test, vi } from "vitest"
 import { RECOVERY_PLAIN, RECOVERY_PRECISE, RECOVERY_PRECISE_NO_EXITS } from "../../app/copy"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 import { BridgeFailure, messageOf } from "../../data/errors"
+import { CONNECT_GRANT } from "./ConnectDialog"
 import { NETWORK_UNKNOWN, SIGNED_NOT_OPENED } from "./EthereumSignIn"
 import { FAKE_SIGNATURE } from "../../data/fixtures/l1"
 import { ACCOUNTS } from "../../data/fixtures/seed"
@@ -70,6 +71,17 @@ function sharingWallet(s: DataSource, during: { request?: (e: WalletEvents) => v
 }
 
 describe("connect", () => {
+	// Fails if the connect step again says it asks for addresses and contract calls only: the grant also reads private data.
+	test("the connect step names the private reads its request asks for", async () => {
+		const app = renderApp()
+		await app.user.click(screen.getByTestId("connect-button"))
+		const dialog = within(await screen.findByTestId("connect-dialog"))
+		dialog.getByText(CONNECT_GRANT)
+		expect(
+			["private balances and notes", "private events", "register", "simulate", "fees"].filter((w) => !CONNECT_GRANT.includes(w)),
+		).toEqual([])
+	})
+
 	test("a wallet on another chain is asked to switch and never to sign; a failed sign-in says what to do; signing in again works", async () => {
 		const app = renderApp()
 		await waitFor(() => expect(button("Sign in with Ethereum").disabled).toBe(false))

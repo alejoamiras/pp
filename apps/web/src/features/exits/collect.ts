@@ -1,9 +1,9 @@
-import type { Hash } from "viem"
+import type { Address, Hash } from "viem"
 import type { CollectFailure } from "../../app/context"
 import type { LiveStore } from "../../app/live"
 import { BridgeFailure, codeOf, isWalletRefusal, type PageOffers, pageMessageOf, type UiCode } from "../../data/errors"
 import { bindL1Send } from "../../data/sends"
-import { type CollectFrom, sameAddress } from "./CollectReview"
+import { type CollectFrom, linksOwner } from "./CollectReview"
 
 /** The Ethereum transaction a coded failure names, read as untrusted and lower-cased so one transaction has one spelling. */
 const hashOf = (err: unknown): Hash | undefined => {
@@ -20,15 +20,16 @@ export function failureOf(err: unknown, refused: "owner" | "context" | null): Co
 }
 
 /**
- * The collect's handoff: the confirmed sender, chain and demo choice, and the owner's address only
- * with the user's yes to it, since the owner may have signed in since the review.
+ * The collect's handoff: the confirmed sender, chain and demo choice, and, for a collect that pays `payees` from the
+ * owner's address and so links it (`linksOwner`), only with the user's yes to it, since the owner may have signed in
+ * since the review.
  */
-export function collectHandoff(live: LiveStore, from: CollectFrom) {
+export function collectHandoff(live: LiveStore, from: CollectFrom, payees: readonly Address[]) {
 	const bound = bindL1Send(live.context, from.sender, from.chainId, from.demo)
 	let owner = false
 	return {
 		handoff() {
-			if (!from.asOwner && sameAddress(live.context().owner, from.sender)) {
+			if (!from.asOwner && linksOwner(live.context().owner, from.sender, payees)) {
 				owner = true
 				throw new BridgeFailure("SENDER_IS_OWNER")
 			}
