@@ -34,8 +34,33 @@ export type P256Point = { x: Uint8Array; y: Uint8Array }
 /** What a sealed request yields: the bytes to send, and the key that alone opens its response. */
 export type SealedRequest = { payload: Uint8Array; responseKey: Uint8Array }
 
+const KIB = 1024
+const MIB = 1024 * KIB
+
 /**
- * Seals `plaintext` to `recipient` under a fresh ephemeral key.
+ * The plaintext lengths a `signValidity` request is padded to, smallest first: a floor that holds every claims request
+ * and, at the sizes measured on the local stack, every ragequit chunk and every spend of up to four notes; then powers
+ * of two; then the enclave's cap on the method (`VALIDITY_REQUEST_MAX_BYTES`, which a test of `@pp/tee-enclave` pins
+ * to the last). A larger request shows the host its larger bucket.
+ */
+export const VALIDITY_REQUEST_BUCKETS: readonly number[] = [256 * KIB, 512 * KIB, MIB, 2 * MIB, 4 * MIB, (13 * MIB) / 2]
+
+/**
+ * `plaintext`, a `signValidity` request's JSON, followed by spaces up to the smallest bucket that holds it, so that its
+ * sealed length tells the host only the bucket. JSON allows the trailing spaces and the enclave counts no space as
+ * structure. A plaintext past the last bucket comes back as it is: the enclave refuses it at any padding.
+ */
+export function padValidityRequest(plaintext: Uint8Array): Uint8Array {
+	const size = VALIDITY_REQUEST_BUCKETS.find((b) => b >= plaintext.length)
+	if (size === undefined) return plaintext
+	const padded = new Uint8Array(size).fill(0x20)
+	padded.set(plaintext)
+	return padded
+}
+
+/**
+ * Seals `plaintext` to `recipient` under a fresh ephemeral key, byte for byte: a `signValidity` request goes through
+ * `padValidityRequest` first.
  * @throws when either coordinate is not 32 bytes, or the point is not on P-256 (the KEM refuses to import it)
  */
 export async function sealRequest(recipient: P256Point, plaintext: Uint8Array): Promise<SealedRequest> {

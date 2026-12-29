@@ -109,10 +109,10 @@ export type SpendCode =
 
 /**
  * Why a collect co-signed by the enclave signer's policy sent nothing, beside the signer's own answers (`ClaimS1Code`):
- * the policy refused the exit, or one exit of a Collect all, which the page cannot name; the exit's transaction
- * published no S1; or a part of its settle request is not yet in the archive Ethereum has finalized.
+ * the policy refused the exit; the exit's transaction published no S1; or a part of its settle request is not yet in
+ * the archive Ethereum has finalized. A Collect all leaves such an exit out and sends the rest.
  */
-export type CollectCode = "COLLECT_REFUSED" | "COLLECT_ALL_REFUSED" | "COLLECT_UNSIGNED_EXIT" | "COLLECT_NOT_FINAL"
+export type CollectCode = "COLLECT_REFUSED" | "COLLECT_UNSIGNED_EXIT" | "COLLECT_NOT_FINAL"
 
 /**
  * Why the ASP's signed record could not vouch for a private send, so nothing was sent: none could be read, it is too
@@ -322,8 +322,6 @@ const MESSAGES: Record<UiCode, string> = {
 		"Your wallet is still held by an earlier send that never finished, so this one was not sent. Reload the wallet, then try again. The earlier send may still have reached the network.",
 	COLLECT_REFUSED:
 		"The bridge's enclave signer refused to co-sign this exit, or this page could not build what the signer checks for it, so nothing was sent. Try again in a few minutes; if it fails again, this page can't collect this exit.",
-	COLLECT_ALL_REFUSED:
-		"The bridge's enclave signer refused one of these exits, or this page could not build what the signer checks for one, so nothing was sent. Collect each exit on its own row with Collect on Ethereum: the one that fails says why.",
 	COLLECT_UNSIGNED_EXIT:
 		"This exit's Aztec transaction carries no signature from the bridge's enclave, which its signer needs before it co-signs a collect, so nothing was sent. This page can't collect this exit.",
 	COLLECT_NOT_FINAL:
@@ -808,9 +806,8 @@ export function claimedOf(err: unknown): ReadonlySet<string> {
 }
 
 /**
- * A request-status poll that stopped at its page limit. It reads unknown like any failed status read,
- * with the same code and copy; the list stops asking until it is mounted again, since the payments in
- * the window only grow and an automatic retry could only stop at the limit again.
+ * A request-status poll that stopped at its page limit without reading past the finalized blocks it had already
+ * read. It reads unknown like any failed status read, with the same code and copy, and the next poll tries again.
  */
 export class StatusLimitReached extends BridgeFailure {
 	constructor() {

@@ -330,6 +330,8 @@ export const FORGE_TESTS = [
 			"test_realAttestation_registersEnclaveKey()",
 			"test_rootCertificate_isThePinnedRoot()",
 			"test_alteredDocumentOrSignature_isRefused()",
+			"test_signatureStagedAgainstAnotherLeaf_leavesTheDocumentsOwnPair()",
+			"test_signatureStagedAgainstAnotherLeafFirst_leavesTheDocumentsOwnPair()",
 			"test_unapprovedPcr0_isRefused()",
 			"test_keysOtherThanAttested_areRefused()",
 			"test_deployedDomain_refusesTheRecording()",

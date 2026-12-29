@@ -50,6 +50,7 @@ class World {
 			consistent: true,
 			block,
 			blockHash: hashOf(block),
+			txIndex: 0,
 			nullifiers,
 			paid: [],
 			debits: [],

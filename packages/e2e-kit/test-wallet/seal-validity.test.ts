@@ -8,6 +8,7 @@ import { ValidityRequestV1Schema } from "@pp/tee-policy/requests"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import type { Hex } from "viem"
 import { beforeAll, describe, expect, it } from "vitest"
+import { VALIDITY_REQUEST_BUCKETS } from "@pp/tee-seal"
 import { BridgeKeys, type SealValidityDeps, sealValidity } from "./seal-validity"
 
 const TEE = "0x00000000000000000000000000000000000000e1"
@@ -83,6 +84,8 @@ describe("sealValidity", () => {
 		expect(SealValidityResultSchema.parse(result)).toEqual({ ok: true, payload: "0xabcd", responseKey: `0x${"ef".repeat(16)}` })
 		expect(w.calls).toEqual(["endpoints", `readPin ${TEE} 1`, `consent ${owner.address} ${TEE} signValidity`, "held", "nhkOf", "seal"])
 		expect(w.sealed.recipient).toEqual({ x: new Uint8Array(32).fill(0x11), y: new Uint8Array(32).fill(0x22) })
+		// Padded to the floor bucket, as every sealed validity request is.
+		expect(w.sealed.plaintext).toHaveLength(VALIDITY_REQUEST_BUCKETS[0] as number)
 		const inner = JSON.parse(w.sealed.plaintext!)
 		expect(Object.keys(inner)).toEqual(["method", "params"])
 		expect(inner.method).toBe("signValidity")

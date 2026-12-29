@@ -9,6 +9,7 @@ import {
 	PolicySignerRefused,
 	policyExitCosigner,
 	refusalWords,
+	SIGNER_ANSWER_MAX_BYTES,
 	SignerUnreachable,
 	type SignerTransport,
 	signerAddress,
@@ -82,6 +83,95 @@ describe("the policy signer client", () => {
 		})
 		server = cut.server
 		await expect(httpSigner(cut.url)("{}")).rejects.toBeInstanceOf(SignerUnreachable)
+	})
+
+	it("ends a call at its deadline, whether the front holds back its headers or its body", async () => {
+		for (const answer of [
+			() => {},
+			(_req: IncomingMessage, _body: string, res: ServerResponse) => res.writeHead(200, { "content-length": "100" }).write("{"),
+		]) {
+			const s = await serve(answer)
+			const started = Date.now()
+			await expect(httpSigner(s.url, { deadlineMs: 200 })("{}")).rejects.toBeInstanceOf(SignerUnreachable)
+			expect(Date.now() - started).toBeLessThan(2_000)
+			s.server.closeAllConnections()
+			await closeServer(s.server)
+		}
+	})
+
+	// Fails if a deadline that ends between the headers and the body's read leaves the body open.
+	it("cancels the body of an answer whose headers arrive only after the deadline", async () => {
+		let cancelled = false
+		const body = new ReadableStream<Uint8Array>({
+			cancel: () => {
+				cancelled = true
+			},
+		})
+		// A fetch that ignores the signal and answers once the deadline has passed.
+		const late = (async () => {
+			await new Promise((r) => setTimeout(r, 100))
+			return new Response(body, { status: 200 })
+		}) as unknown as typeof fetch
+		await expect(httpSigner("http://127.0.0.1:1", { fetch: late, deadlineMs: 20 })("{}")).rejects.toBeInstanceOf(SignerUnreachable)
+		expect(cancelled).toBe(true)
+	})
+
+	it("takes the largest answers the enclave gives, and refuses one past the limit, announced or streamed", async () => {
+		// The largest answers: an attestation for a 16 KiB document, and a sealed answer whose inner JSON the enclave pads
+		// to 24 KiB (a nonce, that text and a tag, in base64).
+		const b64 = (n: number) => Buffer.alloc(n, 7).toString("base64")
+		const largest = [
+			JSON.stringify({ ok: true, result: { attestation: b64(16 * 1024), userData: { publicKeyX: PUB_X, publicKeyY: PUB_Y } } }),
+			JSON.stringify({ ok: true, ciphertext: b64(12 + 24 * 1024 + 16) }),
+		]
+		for (const text of largest) {
+			const s = await serve((_req, _body, res) => res.writeHead(200).end(text))
+			expect(await httpSigner(s.url)("{}")).toBe(text)
+			await closeServer(s.server)
+		}
+		const announced = await serve((_req, _body, res) =>
+			res.writeHead(200, { "content-length": String(SIGNER_ANSWER_MAX_BYTES + 1) }).write(" "),
+		)
+		await expect(httpSigner(announced.url)("{}")).rejects.toBeInstanceOf(SignerUnreachable)
+		announced.server.closeAllConnections()
+		await closeServer(announced.server)
+		let streamed = 0
+		const endless = await serve((req, _body, res) => {
+			res.writeHead(200)
+			const chunk = " ".repeat(64 * 1024)
+			const more = setInterval(() => {
+				streamed += chunk.length
+				res.write(chunk)
+			}, 1)
+			req.socket.once("close", () => clearInterval(more))
+		})
+		await expect(httpSigner(endless.url)("{}")).rejects.toBeInstanceOf(SignerUnreachable)
+		expect(streamed).toBeLessThan(4 * SIGNER_ANSWER_MAX_BYTES)
+		endless.server.closeAllConnections()
+		await closeServer(endless.server)
+	})
+
+	it("asks with no redirect, cache or credentials, and refuses a front that redirects", async () => {
+		const inits: RequestInit[] = []
+		const capture = (async (_url: string, init: RequestInit) => {
+			inits.push(init)
+			return new Response('{"ok":true,"result":1}')
+		}) as unknown as typeof fetch
+		await httpSigner("http://127.0.0.1:1", { fetch: capture })("{}")
+		expect(inits.map(({ redirect, cache, credentials }) => ({ redirect, cache, credentials }))).toEqual([
+			{ redirect: "error", cache: "no-store", credentials: "omit" },
+		])
+		expect(inits[0]?.signal).toBeInstanceOf(AbortSignal)
+		const reached: string[] = []
+		const target = await serve((req, _body, res) => {
+			reached.push(req.url ?? "")
+			res.writeHead(200).end('{"ok":true,"result":1}')
+		})
+		const moved = await serve((_req, _body, res) => res.writeHead(307, { location: `${target.url}/rpc` }).end())
+		await expect(httpSigner(moved.url)("{}")).rejects.toBeInstanceOf(SignerUnreachable)
+		expect(reached).toEqual([])
+		await closeServer(moved.server)
+		await closeServer(target.server)
 	})
 
 	it("names an answer that is not JSON as malformed, whichever request it answers", async () => {
@@ -175,7 +265,7 @@ describe("the policy signer client", () => {
 		expect(await signValiditySealed(host.t, sealed, open)).toEqual({ ok: false, error: "BUSY" })
 	})
 
-	it("co-signs an exit only for the request it built, takes only an answer for that ticket at that checkpoint or an earlier one, and names a refusal by its code", async () => {
+	it("co-signs an exit only for the request it built, takes only an answer for that ticket at exactly that checkpoint, and names a refusal by its code", async () => {
 		const ticket = { l2TxHash: `0x${"11".repeat(32)}`, messageIndexInTx: 2 } as never
 		const exitId = ticketExitId(ticket)
 		const signature = `0x${"cd".repeat(65)}`
@@ -193,12 +283,9 @@ describe("the policy signer client", () => {
 		})
 		expect(built).toEqual([[ticket, "pin"]])
 		expect(ok.sent).toEqual([{ method: "cosignSettle", params: { checkpointNumber: "5" } }])
-		// A repeat of an exit gets the enclave's first answer, made at the checkpoint the first request named.
-		expect((await answering({ checkpointNumber: "4", exitId, signature }).cosignTicket(ticket, "pin" as never)).checkpointNumber).toBe(
-			4n,
-		)
 		for (const result of [
 			{ checkpointNumber: "5", exitId: `0x${"ab".repeat(32)}`, signature },
+			{ checkpointNumber: "4", exitId, signature },
 			{ checkpointNumber: "6", exitId, signature },
 		])
 			await expect(answering(result).cosignTicket(ticket, "pin" as never), JSON.stringify(result)).rejects.toMatchObject({
