@@ -19,11 +19,19 @@ import { hubTokenFor } from "../../src/hub-l2"
 import { registeredTee } from "../../src/tee-registry"
 import type { StackManifest } from "../../src/stack-manifest"
 import { openDeployJournal } from "../deploy-manifest"
-import { type AztecNode, deployGeneration, type GenerationRecord, type L2Ctx, NO_ASP_REGISTRY, preCreateToken } from "../generation"
+import {
+	type AztecNode,
+	assertFactoryArtifact,
+	deployGeneration,
+	type GenerationRecord,
+	type L2Ctx,
+	NO_ASP_REGISTRY,
+	preCreateToken,
+} from "../generation"
 import { FEE_CEILING } from "../sandbox/constants"
 import { createActor, SANDBOX_ACTOR_SALT, SANDBOX_ACTOR_SECRET } from "../sandbox/l2"
 import { createL1Clients, createL2Wallet, createNode } from "../script-bootstrap"
-import { missingEvmArtifacts } from "../script-artifacts"
+import { type EvmArtifact, missingEvmArtifacts } from "../script-artifacts"
 import { registerHub, sponsoredFpcFee } from "../script-l2"
 import { checkBeforeOpen, checkStillOpenable, type ExpectedRollup, type OpenContext } from "./open"
 
@@ -62,6 +70,11 @@ export type DeployBridgeOptions = {
 	 * enclave keys live only as long as their instance and register when one co-signs: until then no exit pays.
 	 */
 	teeKey?: "required" | "optional"
+	/**
+	 * The PortalFactory artifact the deploy sends, as one object the caller read and checked: nothing here reads the
+	 * artifact again. `builtFactoryArtifact()` is the build as it is, for a caller that checks no pin.
+	 */
+	factoryArtifact: EvmArtifact
 	/** Only an orchestrator passes this, before its heartbeat runs; absent, blocks come from beats. */
 	forceBlock?: () => Promise<void>
 	/** The deploy journal, and the deployer's PXE store unless `l2Deployer` is given; the caller owns and removes it. */
@@ -244,6 +257,7 @@ async function deployOnto(o: DeployBridgeOptions, l1: L1Ctx, l2: L2Ctx): Promise
 		aspRegistry,
 		teeRegistry: o.teeRegistry,
 		teeKey: o.teeKey,
+		factoryArtifact: o.factoryArtifact,
 	}
 	const gen = await deployGeneration(l1, l2, inputs, journal)
 	const token = await preCreateToken(l1, l2, gen, o.pool.asset, journal)
@@ -274,11 +288,12 @@ export function deployerWalletOptions(o: Pick<DeployBridgeOptions, "aztecNode" |
  * Deploys a generation and pre-creates the pool asset's portal, with entries paused. The deployer's
  * PXE is stopped before this rejects; on success the caller owns `stop()` from the moment it returns.
  * @throws Error before the PXE starts and before any send when `teeRegistry` holds no registered key ({@link registeredTee})
- *   and `teeKey` is not `"optional"`
+ *   and `teeKey` is not `"optional"`, or when `factoryArtifact`'s constructor is not the factory's
  * @throws NodeMovedError when a node answer leaves `expectedRollup`: before the PXE starts for the first, and for a later
  *   one before any send derived from it; no `getNodeInfo` answer is read after the first L1 send
  */
 export async function deployBridgeGeneration(o: DeployBridgeOptions): Promise<UnopenedBridge> {
+	assertFactoryArtifact(o.factoryArtifact)
 	const l1 = l1For(o)
 	// Before the PXE starts and before any send, the deployer's account and the ASP registry included.
 	if (o.teeKey !== "optional") await registeredTee(l1.pub, o.teeRegistry)

@@ -38,7 +38,7 @@ async function assertInbox(l1: Pick<PublicClient, "readContract">, n: TestnetDep
 }
 
 /**
- * The command after argv: `measured` is the PCR0 the registry pins, enclave/measurements.json's for the CLI.
+ * The command after argv: `measured` is the PCR0 the registry pins, `committedPcr0()`'s for the CLI.
  * @throws GuardError for a refusal, Error for a failure
  */
 export async function deployTeeRegistry(argv: string[], measured: Hex, env: NodeJS.ProcessEnv): Promise<number> {

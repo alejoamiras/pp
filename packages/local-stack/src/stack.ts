@@ -3,6 +3,7 @@ import { join } from "node:path"
 import { type BotHandle, localBotAccounts, startBot } from "@pp/asp-bot"
 import { type StackManifest, serializeStackManifest } from "@pp/bridge-core"
 import {
+	builtFactoryArtifact,
 	deployBridgeGeneration,
 	type ExpectedBindings,
 	openBridgeEntries,
@@ -254,6 +255,7 @@ async function bridgeStep(
 		chainId: STACK_CHAIN_ID,
 		pool: { poolVault: b.pool.deployment.pool, asset: b.pool.asset },
 		teeRegistry,
+		factoryArtifact: builtFactoryArtifact(),
 		forceBlock: async () => {
 			await mineBlock(b.net.nodeUrl, o.signal)
 		},

@@ -1,6 +1,7 @@
 /** `@pp/bridge-core/deploy`: the orchestrator's bridge deploy. Node only; never imported by a client. */
 export { BindingMismatchError, type ExpectedBindings } from "../../src/generation-bindings"
 export { type DeployStep, readDeployJournal } from "../deploy-manifest"
+export { builtFactoryArtifact, type EvmArtifact } from "../script-artifacts"
 export {
 	DEPLOYED_BRIDGE_FIELDS,
 	type DeployBridgeOptions,

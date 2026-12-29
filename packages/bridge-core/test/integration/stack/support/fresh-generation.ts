@@ -4,6 +4,7 @@ import { createPublicClient, createWalletClient, type Hex, http, toHex } from "v
 import { privateKeyToAccount } from "viem/accounts"
 import type { TestContext } from "vitest"
 import {
+	builtFactoryArtifact,
 	deployBridgeGeneration,
 	type GuardianL1,
 	type GuardianWallet,
@@ -58,6 +59,7 @@ export async function freshGeneration(stack: AttachedStack, t: Pick<TestContext,
 		...chain,
 		chainId: stack.chainId,
 		pool: { poolVault: stack.pool.poolVault, asset: stack.pool.asset },
+		factoryArtifact: builtFactoryArtifact(),
 		teeRegistry,
 		registry: { poster, birthIntake, ...LOCAL_ASP },
 		dataDir: dir.path,

@@ -16,7 +16,7 @@ import { readFileSync } from "node:fs"
 import { type Address, isAddressEqual, type PublicClient } from "viem"
 import { GuardError, type Mode, teeRegistryFor } from "../guards"
 import type { TestnetDeployment } from "../schema"
-import { measuredPcr0 } from "../tee-pins"
+import { committedPcr0 } from "../tee-pins"
 import { sleep } from "./poll"
 
 /** The enclave the run signs with: its transport, its signing address, and its key as the file's pin reads it. */
@@ -36,7 +36,7 @@ export async function pinnedManifest(
 	if (!m.bridge) throw new GuardError("enclave", "the file names no bridge")
 	const live = mode.kind !== "rehearse"
 	if (live && !d.tee) throw new GuardError("enclave", "the generation binds no enclave registry: the canary co-signs every exit")
-	const binding = await teeRegistryFor(mode, l1, d, live ? measuredPcr0() : undefined)
+	const binding = await teeRegistryFor(mode, l1, d, live ? committedPcr0() : undefined)
 	const pin = binding.pin ?? stackPin(mode)
 	const bound = await l1.readContract({ address: m.bridge.portal as Address, abi: PROCESSOR_PORTAL_ABI, functionName: "TEE_REGISTRY" })
 	if (!isAddressEqual(bound, pin.teeRegistry))

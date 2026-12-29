@@ -9,6 +9,7 @@ import {
 	type Created,
 	checkedForgeOut,
 	creationCodeHash,
+	deployBuild,
 	deployBuildMismatch,
 	forgeArtifact as artifact,
 	stripMetadata,
@@ -72,6 +73,13 @@ describe("the build deploy checks", () => {
 			expect(deployBuildMismatch(rehearse, {}, out("stale-tee", "NitroValidator"))).toMatch(/^NitroValidator: /)
 			expect(deployBuildMismatch({ kind: "live" }, { PP_TESTNET_FORGE_OUT: stale }, good)).toBeUndefined()
 			expect(deployBuildMismatch(rehearse, { PP_TESTNET_FORGE_OUT: good }, good)).toBeUndefined()
+			// What deploy sends is the checkout's PortalFactory as checked, never the rehearsal's copy.
+			const build = deployBuild(rehearse, { PP_TESTNET_FORGE_OUT: stale }, good)
+			expect(build).toEqual({ mismatch: expect.stringMatching(/^PortalFactory: /) })
+			const sent = deployBuild({ kind: "live" }, { PP_TESTNET_FORGE_OUT: stale }, good)
+			const built = JSON.parse(readFileSync(artifact("PortalFactory", good), "utf8")) as { abi: unknown; bytecode: { object: Hex } }
+			expect(sent).toEqual({ factory: { abi: built.abi, bytecode: built.bytecode.object } })
+			expect("factory" in sent && Object.isFrozen(sent.factory)).toBe(true)
 		},
 	)
 })

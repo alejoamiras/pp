@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { type Hex, hexToNumber, keccak256, size, slice } from "viem"
+import { type Abi, type Hex, hexToNumber, keccak256, size, slice } from "viem"
 
 /**
  * Creation code without solc's trailing CBOR metadata, whose length is the code's last two bytes: the
@@ -46,29 +46,64 @@ export const forgeArtifact = (name: string, out = FORGE_OUT): string => join(out
 export const checkedForgeOut = (mode: { kind: string }, env: NodeJS.ProcessEnv, checkout = FORGE_OUT): string =>
 	(mode.kind === "rehearse" && env.PP_TESTNET_FORGE_OUT) || checkout
 
-/**
- * `deploy`'s build check: {@link checkedForgeOut}'s build, then the checkout's, which is the one
- * `@pp/bridge-core` broadcasts, so a rehearsal's copy can fail the check but never stand in for it.
- * @returns the first mismatch, or undefined
- */
-export const deployBuildMismatch = (mode: { kind: string }, env: NodeJS.ProcessEnv, checkout = FORGE_OUT): string | undefined =>
-	buildMismatch(checkedForgeOut(mode, env, checkout)) ?? buildMismatch(checkout)
+/** A forge artifact read once, whose creation code matched its pin: what a keyed run sends, never the file again. */
+export type CheckedArtifact = Readonly<{ abi: Abi; bytecode: Hex }>
+
+/** `name`'s artifact under `out`, read once and held to its pin; the mismatch as `name: actual, committed pin`. */
+export function checkedArtifact(name: Created, out = FORGE_OUT): { artifact: CheckedArtifact } | { mismatch: string } {
+	const want = CREATION_CODES[name]
+	const committed = `${want.hash} (${want.size} bytes)`
+	let read: { abi: Abi; bytecode: Hex }
+	let actual: string
+	try {
+		const j = JSON.parse(readFileSync(forgeArtifact(name, out), "utf8")) as { abi: Abi; bytecode: { object: Hex } }
+		read = { abi: j.abi, bytecode: j.bytecode.object }
+		actual = `${creationCodeHash(read.bytecode)} (${size(read.bytecode)} bytes)`
+	} catch (e) {
+		return { mismatch: `${name}: unreadable (${e instanceof Error ? e.message : String(e)}), committed ${committed}` }
+	}
+	return actual === committed ? { artifact: Object.freeze(read) } : { mismatch: `${name}: ${actual}, committed ${committed}` }
+}
+
+const PINNED = Object.keys(CREATION_CODES) as Created[]
 
 /**
  * Every contract in {@link CREATION_CODES}, as the deploy will load it, matches its pin's hash and size.
  * @returns the first mismatch as `name: actual, committed pin`, or undefined
  */
 export function buildMismatch(out = FORGE_OUT): string | undefined {
-	for (const [name, want] of Object.entries(CREATION_CODES)) {
-		let actual: string
-		try {
-			const code = JSON.parse(readFileSync(forgeArtifact(name, out), "utf8")).bytecode.object as Hex
-			actual = `${creationCodeHash(code)} (${size(code)} bytes)`
-		} catch (e) {
-			actual = `unreadable (${e instanceof Error ? e.message : String(e)})`
-		}
-		const committed = `${want.hash} (${want.size} bytes)`
-		if (actual !== committed) return `${name}: ${actual}, committed ${committed}`
+	for (const name of PINNED) {
+		const c = checkedArtifact(name, out)
+		if ("mismatch" in c) return c.mismatch
 	}
 	return undefined
+}
+
+/**
+ * `deploy`'s build: {@link checkedForgeOut}'s build held to its pins, then the checkout's, which is the one it
+ * broadcasts, so a rehearsal's copy can fail the check but never stand in for it.
+ * @returns the checkout's PortalFactory artifact as checked, the object `deploy` sends; else the first mismatch
+ */
+export function deployBuild(
+	mode: { kind: string },
+	env: NodeJS.ProcessEnv,
+	checkout = FORGE_OUT,
+): { factory: CheckedArtifact } | { mismatch: string } {
+	const own = checkedForgeOut(mode, env, checkout)
+	const copy = own === checkout ? undefined : buildMismatch(own)
+	if (copy) return { mismatch: copy }
+	let factory: CheckedArtifact | undefined
+	for (const name of PINNED) {
+		const c = checkedArtifact(name, checkout)
+		if ("mismatch" in c) return c
+		if (name === "PortalFactory") factory = c.artifact
+	}
+	if (!factory) throw new Error("creation-codes.json pins no PortalFactory")
+	return { factory }
+}
+
+/** {@link deployBuild}'s mismatch alone, for a command that sends none of these artifacts itself. */
+export const deployBuildMismatch = (mode: { kind: string }, env: NodeJS.ProcessEnv, checkout = FORGE_OUT): string | undefined => {
+	const build = deployBuild(mode, env, checkout)
+	return "mismatch" in build ? build.mismatch : undefined
 }
