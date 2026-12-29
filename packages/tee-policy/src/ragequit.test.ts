@@ -67,6 +67,7 @@ describe("checkValidity, ragequit", () => {
 
 	it("takes a spent note whose creating S1 names an exit its transaction does not send", async () => {
 		const w = await world({ creationExits: [Fr.random()] })
+		expect(w.request.spends[0]!.creation.tx.txEffectsHints.txEffect.l2ToL1Msgs).toEqual([])
 		expect(await checkValidity(w.request)).toEqual(w.expected)
 	})
 

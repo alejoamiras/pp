@@ -433,7 +433,7 @@ const SECTION_TESTS: Record<string, (s: Sections) => string> = {
 }
 
 /** `pp_hash::validity::REGISTRATION_WITNESS_FAILS`: a registration witness the reader's node returns does not hold. */
-const REGISTRATION_WITNESS_FAILS = "pp discovery: a registration witness does not fold to the L1 to L2 root"
+const REGISTRATION_WITNESS_FAILS = "pp discovery: a registration witness does not prove its leaf in the L1 to L2 tree"
 
 type DiscoveryRow = Sections["validityDiscovery"][number]
 
@@ -496,6 +496,7 @@ const DISCOVERY_VERDICT = [
 	"        tee_l2_recipient: AztecAddress::from_field(recipient),",
 	"        link_hash,",
 	"    };",
+	"    // The reader's archive holds the S1's anchor at `anchor_number` when `anchor_archived`; the landing block is one past it.",
 	"    let anchor_hash = decode_validity_payload(payload).map(|r| r.anchor_block_hash).unwrap_or(0);",
 	"    let landed_number = anchor_number + 1;",
 	"    let chain = ChainView {",

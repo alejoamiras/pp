@@ -334,7 +334,7 @@ pub global REFUSED_ANCHOR: u8 = 9;
 pub global REFUSED_EXPIRED: u8 = 10;
 
 /// Why a read fails when the reader's node returns a registration witness that does not hold.
-pub global REGISTRATION_WITNESS_FAILS: str<71> = "pp discovery: a registration witness does not fold to the L1 to L2 root";
+pub global REGISTRATION_WITNESS_FAILS: str<81> = "pp discovery: a registration witness does not prove its leaf in the L1 to L2 tree";
 
 /// A registration witness lookup: the leaf's index and sibling path in the L1→L2 tree, if it holds the leaf.
 pub type RegistrationWitness = Option<(Field, [Field; L1_TO_L2_MSG_TREE_HEIGHT])>;
