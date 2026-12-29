@@ -48,6 +48,25 @@ The endpoint also sees the browser's IP address and the timing of each request. 
 demo. Nothing in the app keeps these reads from that endpoint, so only a deployment whose endpoint the user
 trusts keeps them private. On a local stack, that endpoint is the stack's own anvil.
 
+## Stated limit: the enclave's front sees each visitor's requests
+
+On a build whose deployment names an enclave signer, the page asks the signer's front for the enclave's key before
+an Ethereum entry (at the recipient check and again right before the send), before each claim, private send and
+ragequit it seals, and before each collect. The host in front of the enclave sees, for every request:
+
+- the browser's network address, the time of the request and its order among that browser's requests;
+- each `getAttestation` request, which travels in plaintext and carries nothing of the entry or spend it precedes;
+- each settle request whole, in plaintext, which names the exit's Aztec transaction;
+- the size bucket of each sealed validity request (`packages/tee-seal`), and a sealed answer's fixed size.
+
+It cannot read a sealed request or its answer: the notes, keys, claims, amounts and recipients inside them. From what
+it sees it can relate one visitor's requests to each other, and each of them to the public transactions that land
+close to it in time: an entry on Ethereum, the claim, send or ragequit a sealed request leads to on Aztec, a collect.
+
+The check before an entry asks the front live on purpose: it stops a bridge whose claim no signer would sign. Today
+only the operator runs the front. Before a front serves the public, the check before an entry must come from
+background checks at a fixed interval, so that no request to the front marks an entry.
+
 ## Origin
 
 Derived from [Unleashed](https://github.com/alejoamiras/unleashed) at commit `4d53adc`; see
