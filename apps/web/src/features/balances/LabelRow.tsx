@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react"
+import { useId } from "react"
 import { useApp, usePageMessage } from "../../app/context"
 import { useLabelCheck } from "../../app/queries"
 import { labelSpendsOf, offersExits, offersRagequit } from "../../data/capabilities"
@@ -30,24 +30,6 @@ interface Props {
 	allow: AllowListView | undefined
 	onAction(kind: LabelAction, balance: LabelBalance): void
 	onCheckAgain(): void
-}
-
-/** Opens once the failed list's backoff has passed, on the page's timer. */
-function CheckAgain({ waitMs, onClick }: { waitMs: number; onClick(): void }) {
-	const { source } = useApp()
-	const [ready, setReady] = useState(waitMs === 0)
-	useEffect(() => {
-		setReady(waitMs === 0)
-		if (waitMs === 0) return
-		const stop = new AbortController()
-		void source.timer.sleep(waitMs, stop.signal).then((elapsed) => elapsed && setReady(true))
-		return () => stop.abort()
-	}, [source, waitMs])
-	return (
-		<ActionButton disabledReason={ready ? undefined : "Wait a moment before checking again"} onClick={onClick}>
-			Check again
-		</ActionButton>
-	)
 }
 
 function useLabelState(allow: AllowListView | undefined, balance: LabelBalance) {
@@ -89,6 +71,7 @@ export function LabelRow({ balance, allow, onAction, onCheckAgain }: Props) {
 				) : (
 					<StateBadge tone="neutral">Reading the allow list</StateBadge>
 				)}
+				{view?.retrying ? <span>Trying again shortly</span> : null}
 			</div>
 			<div className="flex flex-wrap items-start gap-1.5">
 				<ActionButton disabledReason={send} sharedReasonId={sharedWith(send)} onClick={() => onAction("send-label", balance)}>
@@ -108,7 +91,7 @@ export function LabelRow({ balance, allow, onAction, onCheckAgain }: Props) {
 				>
 					Leave to Ethereum (ragequit)
 				</ActionButton>
-				{view?.checkAgain ? <CheckAgain waitMs={failure?.retryInMs ?? 0} onClick={onCheckAgain} /> : null}
+				{view?.checkAgain ? <ActionButton onClick={onCheckAgain}>Check again</ActionButton> : null}
 			</div>
 			{shared ? (
 				<p id={sharedId} className="text-xs text-ink-3">

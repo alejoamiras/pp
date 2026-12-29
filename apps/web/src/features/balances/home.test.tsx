@@ -302,16 +302,17 @@ describe("home", () => {
 			expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name }))).toBe(true)
 	})
 
-	test("a list that failed its check closes the spends with its own words; Check again waits out its backoff, and Cancel stops a check", async () => {
+	test("a list that failed its check closes the spends with its own words and is tried again; only a stop offers Check again, and Cancel stops a check", async () => {
 		let progress: ((p: { hashed: number; total: number } | null) => void) | null = null
 		const cancel = vi.fn()
 		const checkAgain = vi.fn(() => true)
+		let code: "LIST_MISMATCH" | "LIST_CANCELLED" = "LIST_MISMATCH"
 		const app = renderApp({
 			patch: (s) => ({
 				...s,
 				allowList: {
 					...s.allowList,
-					check: async () => Promise.reject(new AllowListError("LIST_MISMATCH", 5_000)),
+					check: async () => Promise.reject(new AllowListError(code, code === "LIST_MISMATCH" ? 5_000 : 0)),
 					onProgress: (f) => {
 						progress = f
 						return () => {}
@@ -327,11 +328,13 @@ describe("home", () => {
 		row.getByText(messageOf("LIST_MISMATCH"), { exact: false })
 		expect(isDisabled(row.getByRole("button", { name: "Send from this label" }))).toBe(true)
 		expect(isDisabled(row.getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
-		const again = () => labelRow(LABELS.active).getByRole("button", { name: "Check again" })
-		expect(isDisabled(again())).toBe(true)
-		act(() => app.control.advance(1))
-		await waitFor(() => expect(isDisabled(again())).toBe(false))
-		await app.user.click(again())
+		row.getByText("Trying again shortly")
+		expect(row.queryByRole("button", { name: "Check again" })).toBeNull()
+		code = "LIST_CANCELLED"
+		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
+		await waitFor(() => labelRow(LABELS.active).getByText("Check stopped"))
+		expect(labelRow(LABELS.active).queryByText("Trying again shortly")).toBeNull()
+		await app.user.click(labelRow(LABELS.active).getByRole("button", { name: "Check again" }))
 		expect(checkAgain).toHaveBeenCalledOnce()
 
 		act(() => progress?.({ hashed: 1_000, total: 262_143 }))
@@ -344,13 +347,14 @@ describe("home", () => {
 	})
 
 	test.each([
-		["LIST_TIMEOUT", "Allow list timed out", true],
-		["LIST_OVERSIZED", "Allow list too large", true],
-		["LIST_CANCELLED", "Check stopped", true],
-		["LIST_UNAVAILABLE", "Allow list unavailable", false],
+		["LIST_TIMEOUT", "Allow list timed out", false, true],
+		["LIST_OVERSIZED", "Allow list too large", false, true],
+		["LIST_CANCELLED", "Check stopped", true, false],
+		["LIST_UNAVAILABLE", "Allow list unavailable", false, true],
+		["LIST_LOADING", "Loading the allow list", false, false],
 	] as const)(
-		"a first check that ends %s says %s and closes the spends; Check again only after a held code",
-		async (code, text, again) => {
+		"a first check that ends %s says %s and closes the spends; Check again only after a stop, and a retried list says so",
+		async (code, text, again, retried) => {
 			const app = renderApp({
 				patch: (s) => ({ ...s, allowList: { ...s.allowList, check: async () => Promise.reject(new AllowListError(code)) } }),
 			})
@@ -361,6 +365,7 @@ describe("home", () => {
 			for (const name of ["Send from this label", "Unshield"]) expect(isDisabled(row.getByRole("button", { name }))).toBe(true)
 			expect(isDisabled(row.getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
 			expect(row.queryByRole("button", { name: "Check again" }) !== null).toBe(again)
+			expect(row.queryByText("Trying again shortly") !== null).toBe(retried)
 		},
 	)
 
