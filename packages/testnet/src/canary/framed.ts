@@ -4,12 +4,7 @@
  * host on a local stack.
  */
 import * as net from "node:net"
-import { type SignerTransport, SignerUnreachable } from "@pp/bridge-core/policy-signer"
-
-/** Every answer the canary asks for (an attestation, an S1, a co-signature) is a few kilobytes. */
-export const MAX_ANSWER_BYTES = 1024 * 1024
-/** A whole answer, not an idle gap: a relay that trickles bytes must not hold the run. The stand-in's host alone allows 30 s. */
-export const ROUND_TRIP_MS = 45_000
+import { SIGNER_ANSWER_MAX_BYTES, SIGNER_ROUND_TRIP_MS, type SignerTransport, SignerUnreachable } from "@pp/bridge-core/policy-signer"
 
 const frame = (text: string): Buffer => {
 	const payload = Buffer.from(text)
@@ -21,10 +16,10 @@ const frame = (text: string): Buffer => {
 
 /**
  * The text of the one framed answer to `text` from loopback `port`.
- * @throws Error when no whole answer arrives within `deadlineMs`, when its frame declares more than `MAX_ANSWER_BYTES`,
+ * @throws Error when no whole answer arrives within `deadlineMs`, when its frame declares more than `SIGNER_ANSWER_MAX_BYTES`,
  *   or when the connection fails or closes first
  */
-export function roundTrip(port: number, text: string, deadlineMs = ROUND_TRIP_MS): Promise<string> {
+export function roundTrip(port: number, text: string, deadlineMs = SIGNER_ROUND_TRIP_MS): Promise<string> {
 	const request = frame(text)
 	return new Promise((resolve, reject) => {
 		let held = Buffer.alloc(0)
@@ -42,7 +37,7 @@ export function roundTrip(port: number, text: string, deadlineMs = ROUND_TRIP_MS
 			held = Buffer.concat([held, chunk])
 			if (held.length < 4) return
 			const size = held.readUInt32BE(0)
-			if (size > MAX_ANSWER_BYTES) return fail(new Error(`the answer declares ${size} bytes`))
+			if (size > SIGNER_ANSWER_MAX_BYTES) return fail(new Error(`the answer declares ${size} bytes`))
 			if (held.length < 4 + size) return
 			end()
 			resolve(held.subarray(4, 4 + size).toString())
@@ -54,6 +49,6 @@ export function roundTrip(port: number, text: string, deadlineMs = ROUND_TRIP_MS
 
 /** The enclave behind loopback `port`; a failed round trip is `SignerUnreachable`, its cause kept. */
 export const framedSigner =
-	(port: number, deadlineMs = ROUND_TRIP_MS): SignerTransport =>
+	(port: number, deadlineMs = SIGNER_ROUND_TRIP_MS): SignerTransport =>
 	(payload) =>
 		roundTrip(port, payload, deadlineMs).catch((e: unknown) => Promise.reject(Object.assign(new SignerUnreachable(), { cause: e })))

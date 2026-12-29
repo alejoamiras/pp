@@ -551,8 +551,8 @@ describe("the exits adapter", () => {
 		expect(settleWallet).toHaveBeenCalledTimes(2)
 	})
 
-	// Fails if a Collect all names the exit the policy refused, which one batch cannot tell, or a single collect loses it.
-	test("a batch the policy refused for one exit reads as Collect all's refusal, which names none; a single collect as its own", async () => {
+	// Fails if a collect the policy refused reads as anything but that refusal, alone or in a Collect all.
+	test("a collect the policy refused reads as its refusal, alone or in a batch", async () => {
 		const r = rig([40n])
 		const t = { kind: "ragequit", token: TOKEN, payee: PAYEE, amount: 25n, label: LABEL, l2TxHash: L2_TX, messageIndexInTx: 0 } as const
 		const on = bindL1Send(() => r.ctx, SENDER, 31337)
@@ -560,6 +560,6 @@ describe("the exits adapter", () => {
 		r.client.settle.mockRejectedValueOnce(refused)
 		r.client.settleBatch.mockRejectedValueOnce(refused)
 		await expect(r.exits.settle(t, { sender: SENDER, demo: false }, on)).rejects.toMatchObject({ code: "COLLECT_REFUSED" })
-		await expect(r.exits.settleBatch([t], { sender: SENDER, demo: false }, on)).rejects.toMatchObject({ code: "COLLECT_ALL_REFUSED" })
+		await expect(r.exits.settleBatch([t], { sender: SENDER, demo: false }, on)).rejects.toMatchObject({ code: "COLLECT_REFUSED" })
 	})
 })

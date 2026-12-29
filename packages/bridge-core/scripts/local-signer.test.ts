@@ -13,13 +13,15 @@ import { recoverAddress } from "@aztec-labs/foundation/crypto/secp256k1-signer"
 import { Signature } from "@aztec-labs/foundation/eth-signature"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import type { SettleRequestV2 } from "@pp/tee-policy/policy-signer"
-import { SYNTHETIC_CORE as CORE, settleWorld } from "@pp/tee-policy/fixtures/synthetic"
+import { SYNTHETIC_CORE as CORE, nextCheckpoint, settleWorld } from "@pp/tee-policy/fixtures/synthetic"
 import { SettleV2Schema } from "@pp/tee-policy/requests"
 import { checkSettle, cosignExitDigestV2 } from "@pp/tee-policy/settle"
 import { groupGone, signalGroup } from "@pp/run-isolation/process-group"
 import { decodeFunctionData, encodeFunctionResult, type Hex } from "viem"
 import { afterEach, describe, expect, it } from "vitest"
 import { ROLLUP_READS } from "../src/client/exits-chain"
+import { policyExitCosigner } from "../src/client/policy-signer"
+import type { ExitTicket } from "../src/client/types"
 import { type ArchiveGuard, guardSettle, type HostRefusal, listeningPort, startHost, startLocalSigner } from "./local-signer"
 import { startHttpFront } from "./local-signer-http"
 
@@ -744,6 +746,41 @@ describe("the local signer: the host in front of the enclave child process", () 
 		const cosigned = SettleV2Schema.parse(JSON.parse(await settle(signer.port, w.request)).result)
 		const digest = Buffer32.fromString(cosignExitDigestV2(await checkSettle(w.request)))
 		expect(recoverAddress(digest, Signature.fromString(cosigned.signature)).toBuffer().equals(attested)).toBe(true)
+	}, 60_000)
+
+	// Fails if the client and the enclave disagree on the checkpoint an answer names: a retry over a newer archive must
+	// be co-signed at that checkpoint and taken, and a repeat of the first must still read as the first.
+	it("co-signs one exit at checkpoint 7, then over 8's archive, then at 7 again, and the client takes each", async () => {
+		const w = await settleWorld(CORE)
+		const next = await nextCheckpoint(w)
+		const roots = new Map([
+			[7n, w.request.archiveRoot],
+			[8n, next.archiveRoot],
+		])
+		const signer = await startLocalSigner(guardOf({ proven: 8n, roots }), LOOPBACK)
+		closers.push(signer.close)
+		const asked = [w.request, next, w.request]
+		const client = policyExitCosigner(
+			(text) => roundTrip(signer.port, frame(text)),
+			async () => asked.shift() as SettleRequestV2,
+		)
+		const ticket: ExitTicket = {
+			kind: "public",
+			token: CORE.token,
+			payee: `0x${"0b".repeat(20)}`,
+			amount: 1n,
+			l2TxHash: w.t.txHash.toString() as Hex,
+			messageIndexInTx: w.request.indexInTx,
+		}
+		const pin = { number: 0x20n, hash: FINALIZED.hash }
+		const [first, newer, again] = [
+			await client.cosignTicket(ticket, pin),
+			await client.cosignTicket(ticket, pin),
+			await client.cosignTicket(ticket, pin),
+		]
+		expect([first.checkpointNumber, newer.checkpointNumber, again.checkpointNumber]).toEqual([7n, 8n, 7n])
+		expect(newer.signature).not.toBe(first.signature)
+		expect(again).toEqual(first)
 	}, 60_000)
 
 	it("closes once, however often asked, with a client connected that sends nothing, and leaves no enclave process", async () => {
