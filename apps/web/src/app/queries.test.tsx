@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { focusManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query"
+import { focusManager, onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query"
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { afterEach, describe, expect, test, vi } from "vitest"
@@ -7,14 +7,25 @@ import { withRoot } from "../test-utils/record"
 import { AllowListError, StatusLimitReached } from "../data/errors"
 import { createFixtureSource } from "../data/fixtures"
 import { labelStateOf } from "../features/balances/label-state"
-import type { AllowListView, RequestStatus } from "../data/ports"
+import type { AllowListView, ListLoad, RequestStatus } from "../data/ports"
 import type { DataSource } from "../data/source"
 import type { LabelCheck } from "../data/stack-types"
-import { ASP_RECORD_KEY, refreshAfterTx, useAllowList, useAspRecord, useLabelCheck, useRequestStatus } from "./queries"
+import {
+	ALLOW_LIST_KEY,
+	ASP_RECORD_KEY,
+	refreshAfterTx,
+	refreshAll,
+	useAllowList,
+	useAspRecord,
+	useLabelCheck,
+	useListLoads,
+	useRequestStatus,
+} from "./queries"
 
 afterEach(() => {
 	cleanup()
 	focusManager.setFocused(undefined)
+	onlineManager.setOnline(true)
 	vi.restoreAllMocks()
 })
 
@@ -242,6 +253,8 @@ describe("the ASP record's background read", () => {
 		await waitFor(() => expect(shown.result.current.data).toBeDefined())
 		act(() => focusManager.setFocused(false))
 		act(() => focusManager.setFocused(true))
+		act(() => onlineManager.setOnline(false))
+		act(() => onlineManager.setOnline(true))
 		await new Promise((r) => setTimeout(r, 30))
 		expect(slow).toHaveBeenCalledTimes(1)
 	})
@@ -263,8 +276,7 @@ describe("the ASP record's background read", () => {
 })
 
 // Fails if when the posted lists are read follows what the user does: a read when the tab shows again, or reads that
-// pause while it is hidden, would check labels under lists posted meanwhile right then, so the bot that serves them
-// would see when the page is looked at.
+// pause while it is hidden, would show whoever serves them when the page is looked at.
 test("reads the posted lists and checks labels at the page's poll while the tab is hidden, and neither when it shows again", async () => {
 	const { source: base } = createFixtureSource(null)
 	const current = vi.fn(() => base.allowList.current())
@@ -296,8 +308,66 @@ test("reads the posted lists and checks labels at the page's poll while the tab 
 	expect([current.mock.calls.length, check.mock.calls.length]).toEqual([1, 1])
 })
 
-// Fails if the refresh after a send reads the posted lists or checks a label: a check under lists posted meanwhile
-// downloads them from the bot, which would tell whoever runs it when the send ended.
+describe("the allow list's background load", () => {
+	/** The load over `load`, under the page's own defaults at a `poll` of its own, with an Aztec wallet connected unless `connected`. */
+	function mountLoads(load: () => Promise<ListLoad>, connected: boolean, poll: number, forget = () => {}) {
+		const { source: base } = createFixtureSource(null)
+		const source = { ...base, allowList: { ...base.allowList, load, forget } }
+		const client = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchInterval: poll, refetchOnWindowFocus: true } } })
+		const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+		return { client, ...renderHook(({ on }) => useListLoads(source, on), { wrapper, initialProps: { on: connected } }) }
+	}
+
+	// Fails if when the list server is asked follows what the user does: a load when the tab shows again, on a Refresh or
+	// after a send, or loads that pause while the tab is hidden, would show whoever runs it when the page is used.
+	test("loads at the page's poll while the tab is hidden, and never when it shows again, on a Refresh or after a send", async () => {
+		const load = vi.fn(async () => ({ ended: Promise.resolve(false) }))
+		const hidden = mountLoads(load, true, 20)
+		await waitFor(() => expect(load).toHaveBeenCalled())
+		act(() => focusManager.setFocused(false))
+		const at = load.mock.calls.length
+		await waitFor(() => expect(load.mock.calls.length).toBeGreaterThanOrEqual(at + 2))
+		hidden.unmount()
+		load.mockClear()
+		const shown = mountLoads(load, true, 60_000)
+		await waitFor(() => expect(load).toHaveBeenCalledTimes(1))
+		act(() => focusManager.setFocused(false))
+		act(() => focusManager.setFocused(true))
+		await refreshAll(shown.client)
+		await refreshAfterTx(shown.client)
+		await new Promise((r) => setTimeout(r, 30))
+		expect(load).toHaveBeenCalledTimes(1)
+	})
+
+	// Fails if a network coming back starts a load, which would show whoever runs the list server when the device came
+	// online, or if a disconnect leaves the snapshot in memory.
+	test("a network that comes back starts no load, and a disconnect forgets what is loaded", async () => {
+		const load = vi.fn(async () => ({ ended: Promise.resolve(false) }))
+		const forget = vi.fn()
+		const { rerender } = mountLoads(load, true, 60_000, forget)
+		await waitFor(() => expect(load).toHaveBeenCalledTimes(1))
+		act(() => onlineManager.setOnline(false))
+		act(() => onlineManager.setOnline(true))
+		await new Promise((r) => setTimeout(r, 30))
+		expect([load.mock.calls.length, forget.mock.calls.length]).toEqual([1, 0])
+		rerender({ on: false })
+		expect(forget).toHaveBeenCalledOnce()
+	})
+
+	test("loads nothing without an Aztec wallet connected, and a load that changed the lists has the labels checked again", async () => {
+		const load = vi.fn(async () => ({ ended: Promise.resolve(true) }))
+		const { client, rerender } = mountLoads(load, false, 60_000)
+		await new Promise((r) => setTimeout(r, 30))
+		expect(load).not.toHaveBeenCalled()
+		const invalidate = vi.spyOn(client, "invalidateQueries")
+		rerender({ on: true })
+		await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: [ALLOW_LIST_KEY] }))
+		expect(load).toHaveBeenCalledTimes(1)
+	})
+})
+
+// Fails if the refresh after a send reads the posted lists or checks a label: the allow list's reads keep the page's
+// poll, so none of them follows when the send ended.
 test("a send's refresh reads no list and checks no label, under lists posted meanwhile too", async () => {
 	const { source: base } = createFixtureSource(null)
 	const first = await base.allowList.current()
@@ -320,4 +390,11 @@ test("a send's refresh reads no list and checks no label, under lists posted mea
 	await refreshAfterTx(client)
 	await new Promise((r) => setTimeout(r, 0))
 	expect([current.mock.calls.length, check.mock.calls.length, other.mock.calls.length]).toEqual([1, 1, 2])
+})
+
+test("a label's earlier state gives way once the lists it came from are not loaded, and stays through an unavailable list", () => {
+	const data: LabelCheck = { state: "ACTIVE", path: { index: 0, depth: 0, siblings: [] } }
+	const after = (code: "LIST_LOADING" | "LIST_UNAVAILABLE") => labelStateOf({ data, error: new AllowListError(code), isError: true })
+	expect(after("LIST_LOADING")).toMatchObject({ state: null, view: { text: "Loading the allow list" } })
+	expect(after("LIST_UNAVAILABLE")).toMatchObject({ state: "ACTIVE" })
 })

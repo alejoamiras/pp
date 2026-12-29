@@ -38,6 +38,12 @@ export interface Activity {
 /** The balance reads a send's changes show on, each its query's key. */
 export type BalanceRead = "balances" | "public" | "public-notes"
 
+/** A checked spend before its handoff, while it waits for the page's next allow-list load. */
+export const LIST_WAIT_COPY = {
+	title: "Waiting for the approval list to load",
+	body: "The page loads it in the background, and your transaction goes on once it has. Nothing is sent before then.",
+}
+
 /** What a send in flight is waiting on, for the dialog and the balances' status line alike. */
 export const STAGE_COPY: Record<Stage, { title: string; body: string }> = {
 	preparing: { title: "Preparing the transaction", body: "Your Aztec wallet asks you to approve it next." },

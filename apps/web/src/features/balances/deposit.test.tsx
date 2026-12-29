@@ -111,8 +111,8 @@ describe("mint and deposit", () => {
 		expect(rows).toHaveLength(3)
 	})
 
-	// Fails if a deposit's end reads the posted lists or checks a label: a check under lists posted meanwhile downloads
-	// them from the bot, which would tell whoever runs it when a deposit from this public Ethereum account ended.
+	// Fails if a deposit's end reads the posted lists or checks a label: the allow list's reads keep the page's poll, so
+	// none of them follows when a deposit from this public Ethereum account ended.
 	test("reads no list and checks no label when the deposit ends", async () => {
 		let reads = 0
 		const app = renderApp({
