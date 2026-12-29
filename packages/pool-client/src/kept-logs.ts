@@ -61,6 +61,11 @@ export class KeptLogs {
 		return this.#answers.get(key)
 	}
 
+	/** Whether an answer under `key` could still be kept: none is kept there, and the key alone fits under the cap. */
+	takes(key: string): boolean {
+		return !this.#answers.has(key) && this.#bytes + key.length < this.capBytes
+	}
+
 	/** Keeps `answer` under `key` unless one is kept there or it would pass the cap. */
 	keep(key: string, answer: string): void {
 		const size = key.length + answer.length
@@ -99,7 +104,8 @@ export function keepingFinalLogs(inner: Transport, kept: KeptLogs): Transport {
 			const finalAtSend = final.settled()
 			const answer = await ask(r, options)
 			if (r.method === "eth_blockNumber") final.served(read, answer)
-			if (range && isFinal(range, finalAtSend) && logsInside(answer, range)) kept.keep(range.key, JSON.stringify(answer))
+			if (range && isFinal(range, finalAtSend) && kept.takes(range.key) && logsInside(answer, range))
+				kept.keep(range.key, JSON.stringify(answer))
 			return answer
 		}) as typeof t.request
 		return { ...t, request }
