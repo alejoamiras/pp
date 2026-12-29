@@ -1,9 +1,9 @@
 /**
- * The send-time check of a policy generation. A payload that calls the hub's `ragequit` or the token's
- * `transfer_private` is sent only when it is the payload a kept spend of that kind was built as, plus the S1 the
- * enclave signed for that spend's request, and only when its proof spends that request's notes. The hub's exits this
- * wallet does not send are refused, and so is every other token call that spends a private note, at the payload's top
- * level or as an unshield's public step. Every send holds the wallet's one send slot (`SendSlot`) from its entry until
+ * The send-time check of a policy generation. A payload that calls the hub's `ragequit`, or a screened spend's call
+ * (the token's `transfer_private` or `transfer_private_labels`, the hub's `exit_private` or `exit_private_pair`), is
+ * sent only when it is the payload a kept spend of that kind was built as, plus the S1 the enclave signed for that
+ * spend's request, and only when its proof spends that request's notes. The hub's public exit is refused, and so is
+ * every other token call that spends a private note, at the payload's top level or as an unshield's public step. Every send holds the wallet's one send slot (`SendSlot`) from its entry until
  * its node transport call settles: stage (a) checks the payload at the entry, stage (b) the proven transaction before
  * it reaches the node, against the slot's holder alone.
  *
@@ -77,6 +77,8 @@ const SPEND_CALLS: readonly Enqueued[] = ["hub:_ragequit_ticket", "hub:_exit_tic
 const ENQUEUED_BY_KIND: Readonly<Record<KeptSpend["intent"]["kind"], readonly Enqueued[]>> = {
 	ragequit: ["hub:_ragequit_ticket"],
 	screened: [],
+	"screened-labels": [],
+	"screened-exit": ["hub:_exit_ticket", "token:finish_checked_burn"],
 }
 
 const sameCalls = (a: readonly Enqueued[], b: readonly Enqueued[]): boolean =>

@@ -16,12 +16,16 @@ import { computeCalldataHash } from "@aztec-labs/stdlib/hash"
 import type { ExecutionPayload, PublicCallRequestWithCalldata } from "@aztec-labs/stdlib/tx"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
 
-/** The hub's exits this wallet does not send on a policy generation. */
-const EXITS = ["exit_private", "exit_private_pair", "exit_public"]
+/** The hub's exit this wallet does not send on a policy generation: it burns a public balance, with no S1. */
+const EXITS = ["exit_public"]
 /** The hub's public functions that settle an exit this wallet does not send. */
 export const ENQUEUED_EXITS = ["exit_public"]
+/** The hub's exits a kept screened spend protects. */
+const SCREENED_EXITS = ["exit_private", "exit_private_pair"]
+/** The token's transfers a kept screened spend protects. */
+const SCREENED_SENDS = ["transfer_private", "transfer_private_labels"]
 /**
- * The token's functions a payload may call at its top level on a policy generation besides `transfer_private`, which a
+ * The token's functions a payload may call at its top level on a policy generation besides `SCREENED_SENDS`, which a
  * kept spend protects: none spends a private note. Every other function and every unknown selector is refused.
  */
 const TOKEN_SENDS = ["emit_validity", "shield", "open_request", "pay_request", "transfer_public"]
@@ -44,7 +48,7 @@ const tokenFunctions = functionsOf(labelledTokenArtifact)
 
 /**
  * What a payload asks at its top level: a hub exit this wallet does not send, a token call it does not send, a
- * protected spend (the hub's `ragequit` or the token's `transfer_private`), or none of these.
+ * protected spend (the hub's `ragequit`, or a screened spend: `SCREENED_SENDS` or `SCREENED_EXITS`), or none of these.
  */
 export type PayloadScope = "exit" | "refused" | "ragequit" | "screened" | "other"
 
@@ -55,9 +59,10 @@ export async function payloadScope(payload: ExecutionPayload, hub: AztecAddress,
 	const atHub = named(hub, await hubFunctions)
 	const atToken = named(token, await tokenFunctions)
 	if (atHub.some((n) => n !== undefined && EXITS.includes(n))) return "exit"
-	if (atToken.some((n) => n !== "transfer_private" && !TOKEN_SENDS.includes(n ?? ""))) return "refused"
+	if (atToken.some((n) => !SCREENED_SENDS.includes(n ?? "") && !TOKEN_SENDS.includes(n ?? ""))) return "refused"
 	if (atHub.includes("ragequit")) return "ragequit"
-	return atToken.includes("transfer_private") ? "screened" : "other"
+	const screened = atToken.some((n) => SCREENED_SENDS.includes(n ?? "")) || atHub.some((n) => SCREENED_EXITS.includes(n ?? ""))
+	return screened ? "screened" : "other"
 }
 
 /**

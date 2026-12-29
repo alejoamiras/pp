@@ -99,24 +99,27 @@ takes the next unused actor, a retry takes a spare, and no actor is reused.
   accounts, then seals the request with each spend's `nhkM`, padded to its bucket (`padValidityRequest`,
   `@pp/tee-seal`). Only an account imported with `dedicated`
   keeps an `nhkM`, in memory only. It also answers `sealSpendRequest`, building and sealing a ragequit
-  or a screened `transfer_private` itself. A transfer's ASP record it checks under its own link's trust,
-  before consent at the tip and again at the simulation's anchor. The notes it spends come from the PXE's
+  or a screened spend itself: `transfer_private`, `transfer_private_labels`, or `exit_private` or
+  `exit_private_pair`, through `@pp/bridge-core/transfer-payload`'s `screenedSpendCalls`. A screened
+  spend's ASP record it checks under its own link's trust, before consent at the tip and again at the
+  simulation's anchor. The notes it spends come from the PXE's
   debug note read (`test-wallet/debug-notes.ts`), which is test-only, and no production wallet implements
   the method. The account may be one it got from its secret alone, on a device that held nothing of it:
   `apps/web/e2e/experimental/ragequit-s1.spec.ts` leaves that way.
 
 On a generation whose manifest names a policy signer (`policy`), every `sendTx` runs a send-time check
-(`test-wallet/spend-sends.ts`): sends hold one slot in turn, with a 10-minute deadline. A hub `ragequit`
-or a token `transfer_private` is sent only as the payload a kept `sealSpendRequest` entry was built as,
-with the S1 signed for it, and only when its proof spends that request's notes; the entry must still be
-live and sealed to the latest enclave key when the transaction goes to the node. `exit_private`,
-`exit_private_pair` and `exit_public` are refused, and so is every other token call that spends a private
-note: the token's top-level calls are an explicit list (`test-wallet/hub-calls.ts`), and an unshield's
-public step is refused in the proof. Not covered: a hub or token call made from another contract's code.
-For it the check reads only the proven transaction: the public calls it enqueues to the hub and the token,
-and its private logs under the token's tag. It is refused for such a public call it cannot decode, an exit,
-an unshield's public step, or a ragequit's ticket or logs that may publish a spend's S1 other than the
-send's own. A call made from another contract's public code shows in neither, and a private transfer made
+(`test-wallet/spend-sends.ts`): sends hold one slot in turn, with a 10-minute deadline. A hub `ragequit`,
+`exit_private` or `exit_private_pair`, or a token `transfer_private` or `transfer_private_labels`, is sent
+only as the payload a kept `sealSpendRequest` entry was built as, with the S1 signed for it, and only when
+its proof spends that request's notes and enqueues exactly its kind's hub and token calls (a ragequit its
+ticket, an exit its ticket and the token's checked burn, a transfer none); the entry must still be live and
+sealed to the latest enclave key when the transaction goes to the node. `exit_public` is refused, and so is
+every other token call that spends a private note: the token's top-level calls are an explicit list
+(`test-wallet/hub-calls.ts`), and an unshield's public step is refused in the proof. Not covered: a hub or
+token call made from another contract's code. For it the check reads only the proven transaction: the
+public calls it enqueues to the hub and the token, and its private logs under the token's tag. It is
+refused for such a public call it cannot decode, the public exit, an unshield's public step, or a
+ragequit's or an exit's public call or logs that may publish a spend's S1, unless they are the send's own. A call made from another contract's public code shows in neither, and a private transfer made
 from another contract's private code is sent when no such log is published alongside. A refused send fails
 with one of `SPEND_SEND_MESSAGES` (`@pp/bridge-core/wallet-schema`) and nothing else.
 
