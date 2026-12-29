@@ -23,6 +23,7 @@ const receipt = (block: number, nullifiers: bigint[], paid: PaidLog[] = []): Rec
 	consistent: true,
 	block,
 	blockHash: `0x0${block}`,
+	txIndex: 0,
 	nullifiers,
 	paid,
 	debits: [],

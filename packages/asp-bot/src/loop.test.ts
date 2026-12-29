@@ -1,5 +1,5 @@
 import { parseSignedAspLists } from "@pp/bridge-core/asp-record"
-import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
+import { aspLeaf, buildLeanImt, combineRoots, MAX_SUBTREE_DEPTH } from "@pp/bridge-spec"
 import { MAX_OBSERVATION_LAG, parseAspSnapshot, type RootRecord } from "@pp/label-paths"
 import { describe, expect, it, vi } from "vitest"
 import type { L1Block, PostArgs } from "./decide"
@@ -1936,6 +1936,22 @@ describe("keep_prior", () => {
 		expect(t.logs.filter((l) => l.event === "births_pending").map((l) => [l.error, l.removal])).toEqual([["client Error", true]])
 	})
 
+	// Fails if a list longer than one tree holds reaches the tree build, which throws before any post, removals included.
+	it("posts a known pool removal with the record's birth list when the scan returns more leaves than one tree holds", async () => {
+		const t = keeping()
+		const b = [aspLeaf(70n)]
+		t.ports.birthLeaves = births(b)
+		t.advance(root(set2), set2)
+		expect((await t.bot.tick()).post).toBe(true)
+		t.ports.birthLeaves = births(Array.from({ length: 2 ** MAX_SUBTREE_DEPTH + 1 }, (_, i) => BigInt(i + 1)))
+		t.advance(root(set3), set3)
+		expect(await t.bot.tick()).toEqual({ post: false, reason: "error" })
+		t.advance(root(set1), set1)
+		expect((await t.bot.tick()).post).toBe(true)
+		expect([t.s.record.poolRoot, t.s.record.birthRoot, t.keep()]).toEqual([root(set1), root(b), 0n])
+		expect(t.logs.filter((l) => l.event === "births_pending").map((l) => l.removal)).toEqual([true])
+	})
+
 	it("halts a removal over lists it does not know beside a birth root while a birth is pending, and posts it once the scan judges them", async () => {
 		const t = keeping()
 		const b = [aspLeaf(70n)]
@@ -2072,6 +2088,23 @@ describe("record signing (D7 timed)", () => {
 		t.ports.birthLeaves = async () => ({ leaves: [aspLeaf(70n)], counts: NO_BIRTHS })
 		await other.bot.tick()
 		expect(other.signed.map((r) => r.lists.birth)).toEqual([[aspLeaf(70n)]])
+	})
+
+	// A restart can find an older birth the last process never saw, and at a full list build another one of the same
+	// length; it must post that list and sign again, not halt.
+	it("after a restart that builds another full birth list than the registry's, posts its own and signs it", async () => {
+		const t = signing()
+		t.ports.birthLeaves = async () => ({ leaves: [aspLeaf(70n), aspLeaf(71n)], counts: NO_BIRTHS })
+		expect((await t.bot.tick()).post).toBe(true)
+		const swapped = [aspLeaf(69n), aspLeaf(70n)].sort((a, b) => (a < b ? -1 : 1))
+		t.ports.birthLeaves = async () => ({ leaves: swapped, counts: NO_BIRTHS })
+		const other = restarted(t.ports)
+		t.s.aztecTime += 30n
+		expect((await other.bot.tick()).post).toBe(true)
+		expect([t.s.record.birthRoot, t.s.record.birthSize]).toEqual([root(swapped), 2n])
+		t.s.aztecTime += 30n
+		await other.bot.tick()
+		expect(other.signed.at(-1)?.lists.birth).toEqual(swapped)
 	})
 
 	// Fails if a birth list at the registry's birth root but another length stands in for the registry's.
