@@ -18,7 +18,7 @@ import type { AppContract } from "../capabilities"
 import { SPONSORED_CALLS_PER_TX } from "../chunks"
 import { BridgeFailure, isNotMember, isWalletRefusal, NothingSent } from "../errors"
 import { nodeTimestamp } from "./clock"
-import { BALANCES_PAGE, NOTES_PAGE, readAllPages } from "../paging"
+import { BALANCES_PAGE, NOTES_PAGE, type PagesRead, readAllPages } from "../paging"
 import { parseAztecAddress, parseBalanceRow, parseU128 } from "../parse"
 import type { AztecPort, AztecReceipt, Deployment, LabelBalance, RevertView, Sent } from "../ports"
 import { REGISTERED } from "../registered-artifacts"
@@ -441,12 +441,12 @@ export type AztecViews = Pick<AztecPort, "balancesByLabel" | "notesByLabel" | "p
 
 /** The token's views over the live connection. */
 export function stackAztec(d: AztecDeps): AztecViews {
-	/** `view`'s `(label, balance)` rows for `owner`, read to the page bound. */
-	const labels = async (owner: AztecAddress, view: "private_balances_by_label" | "public_note_balances_by_label") => {
+	/** `view`'s `(label, balance)` rows for `owner`, read to `read`'s bound. */
+	const labels = async (owner: AztecAddress, view: "private_balances_by_label" | "public_note_balances_by_label", read?: PagesRead) => {
 		const token = await tokenAs(d, owner)
 		const from = sdk(owner)
 		const page = async (start: number) => entries(await token.methods[view](from, start).simulate({ from }))
-		const { items, complete } = await readAllPages(page, BALANCES_PAGE)
+		const { items, complete } = await readAllPages(page, BALANCES_PAGE, read)
 		return { rows: items.map((r) => parseBalanceRow(fields(r))).filter((b): b is LabelBalance => b !== null), complete }
 	}
 	/** `view`'s values of `owner`'s `label` notes. */
@@ -458,9 +458,9 @@ export function stackAztec(d: AztecDeps): AztecViews {
 		return noteValues((await readAllPages(page, NOTES_PAGE)).items)
 	}
 	return {
-		balancesByLabel: (owner) => labels(owner, "private_balances_by_label"),
+		balancesByLabel: (owner, read) => labels(owner, "private_balances_by_label", read),
 		notesByLabel: (owner, label) => values(owner, label, "private_notes_by_label"),
-		publicNotesByLabel: (owner) => labels(owner, "public_note_balances_by_label"),
+		publicNotesByLabel: (owner, read) => labels(owner, "public_note_balances_by_label", read),
 		publicNoteValues: (owner, label) => values(owner, label, "public_notes_by_label"),
 		async publicBalance(owner) {
 			const token = await tokenAs(d, owner)

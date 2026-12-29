@@ -15,6 +15,7 @@ import { PublicNotes } from "./PublicNotes"
 import { type PublicAction, PublicRow } from "./PublicRow"
 import { pinFailure, useLabelsReason, useRequestReason, useSendReason, WALLET_READ_FAILED } from "./reasons"
 import { Requests } from "./Requests"
+import { ShowMore } from "./ShowMore"
 
 /**
  * What an action is on, never what it can spend: its dialog reads that from the live balances. `send`,
@@ -134,7 +135,11 @@ function PrivateBalances({ account, onAction }: { account: AztecAddress; onActio
 		<>
 			{cut ? (
 				<Callout tone="bad" title="Not every label is listed">
-					This account holds more labels than this page can read, so labels received later may be missing here and from the total.
+					<p>
+						This account holds more labels than this page has read, so labels received later are missing here and from the
+						total.
+					</p>
+					<ShowMore list="balances" account={account} />
 				</Callout>
 			) : null}
 			<ul className="grid gap-2">
