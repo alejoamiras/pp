@@ -1664,7 +1664,7 @@ test("commit-messages.yml runs on pull_request alone, re-judges every head and e
 	expect(wf.permissions).toEqual({ contents: "read" })
 	const job = wf.jobs["commit-messages"]
 	expect(job.name).toBe("commit-messages-status")
-	expect(job.permissions).toBeUndefined()
+	expect(job.permissions).toEqual({ contents: "read", "pull-requests": "read", actions: "read" })
 	type Step = { run?: string; env?: Record<string, string> }
 	for (const step of job.steps as Step[]) expect(step.run ?? "").not.toContain("${{")
 	const title = (job.steps as Step[]).find((s) => s.run === "bash scripts/ci-cd/lint-pr-title.sh")
@@ -1674,6 +1674,14 @@ test("commit-messages.yml runs on pull_request alone, re-judges every head and e
 	expect(commits?.env).toEqual({
 		BASE_SHA: "${{ github.event.pull_request.base.sha }}",
 		HEAD_SHA: "${{ github.event.pull_request.head.sha }}",
+	})
+	// No gate but this one starts on a retarget, so this one fails while a gate's run on the head predates it.
+	const base = (job.steps as Step[]).find((s) => s.run === "bun scripts/ci-cd/base-change.ts")
+	expect(base?.env).toEqual({
+		GH_TOKEN: "${{ github.token }}",
+		PR_NUMBER: "${{ github.event.pull_request.number }}",
+		HEAD_SHA: "${{ github.event.pull_request.head.sha }}",
+		SELF_WORKFLOW: ".github/workflows/commit-messages.yml",
 	})
 })
 

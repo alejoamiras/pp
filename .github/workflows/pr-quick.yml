@@ -13,10 +13,11 @@ on:
     # No `labeled`/`unlabeled`: a label event would cancel the in-flight run (leaving a cancelled
     # `quality-status` behind) or redo it. Only the complexity ratchet reads a label, the rare
     # `baseline:move-approved`; after adding it, push again or close and reopen.
-    # Gap: retargeting a PR fires `edited`, which is not listed because every title or body edit
-    # fires it too (and would cancel the in-flight run). After a retarget with no new push, close
-    # and reopen the PR so a real pull_request run judges it against its new base; a
-    # `workflow_dispatch` run skips the PR-only checks, so it never stands in for one.
+    # Retargeting a PR fires `edited`, which is not listed because every title or body edit fires it
+    # too (and would cancel the in-flight run). commit-messages.yml, which listens to it, fails while
+    # this run on the head predates the new base: merge the new base and push, so a real
+    # pull_request run judges the new head against it. A `workflow_dispatch` run skips the PR-only
+    # checks, so it never stands in for one.
     types: [opened, reopened, synchronize, ready_for_review]
 
 concurrency:
