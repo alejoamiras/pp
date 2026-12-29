@@ -48,7 +48,7 @@ const ask = async (more: () => void) => act(() => more())
 const reread = async (client: QueryClient) => act(() => void refreshAll(client))
 
 describe("a list's reads", () => {
-	test("a page that never answers does not hold the next read: a refresh lands its rows", async () => {
+	test("once a list has rows, a page that never answers does not hold the next read: a refresh lands its rows", async () => {
 		let hang = false
 		let rows = [row(1n)]
 		const { aztec, calls } = port(async () => (hang ? never() : { rows, complete: true }))
@@ -114,12 +114,29 @@ describe("a list's reads", () => {
 		const at = rereadFrom(client, [balancesKey(A)])
 		await waitFor(() => expect(out).toHaveLength(3))
 		expect(calls.slice(-2).map(([, b]) => b)).toEqual([2, 2])
+		// The cancelled Show more ends late: it lands nothing and leaves the ask to the pass that carries it.
 		await act(async () => out[1]?.resolve())
 		expect(answeredSince(client.getQueryCache(), at, balancesKey(A)).data).toBe(false)
-		expect(result.current.rows.data).toEqual(cut(1).rows)
-		await act(async () => out[2]?.resolve())
-		await waitFor(() => expect(answeredSince(client.getQueryCache(), at, balancesKey(A)).data).toBe(true))
-		expect(result.current.rows.data).toEqual(cut(2).rows)
+		expect([result.current.rows.data, result.current.more.phase]).toEqual([cut(1).rows, "asked"])
+		const later = rereadFrom(client, [balancesKey(A)])
+		await waitFor(() => expect(out).toHaveLength(4))
+		expect(calls.at(-1)).toEqual([A, 2])
+		await act(async () => out[3]?.resolve())
+		await waitFor(() => expect(answeredSince(client.getQueryCache(), later, balancesKey(A)).data).toBe(true))
+		expect([result.current.rows.data, result.current.more.phase]).toEqual([cut(2).rows, undefined])
+	})
+
+	test("a Show more cancelled with no read after it offers the button again, and the next read carries it", async () => {
+		const { aztec, calls } = port(async (_, batches) => (batches >= 2 && calls.length === 2 ? never() : cut(batches)))
+		const { client, result } = renderLists(aztec)
+		await waitFor(() => expect(result.current.rows.data).toEqual(cut(1).rows))
+		await ask(result.current.more.more)
+		expect(result.current.more.phase).toBe("asked")
+		await act(() => client.cancelQueries({ queryKey: balancesKey(A) }))
+		await waitFor(() => expect(result.current.more.phase).toBeUndefined())
+		await reread(client)
+		await waitFor(() => expect(result.current.rows.data).toEqual(cut(2).rows))
+		expect(calls.map(([, b]) => b)).toEqual([1, 2, 2])
 	})
 
 	test("an account's batches stay with its list: one pinned to A keeps label 1,025 after B is picked", async () => {

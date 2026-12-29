@@ -67,9 +67,9 @@ const LISTS = {
 type ShownLabels = LabelBalances & { batches: number }
 
 /**
- * A list query's Show more: `asked` until a pass that reads one batch more ends, `failed` after one that failed. A
- * pass that a re-read cancels leaves `asked`, so the re-read carries it. Keyed by the query, so it is one account's and
- * goes with that query's data.
+ * A list query's Show more: `asked` until a pass that reads one batch more ends, `failed` after one that failed. Only a
+ * pass that was not cancelled moves it: a cancelled one leaves it to the next pass, which carries the ask, a poll's
+ * or a remount's too, since the user did ask. Keyed by the query, so it is one account's and goes with its data.
  */
 const more = new WeakMap<object, "asked" | "failed">()
 
@@ -87,7 +87,7 @@ const listQuery = (aztec: AztecPort, list: LabelList, account: AztecAddress | nu
 			const batches = (query?.state.data?.batches ?? 1) + (asked ? 1 : 0)
 			try {
 				const read = await LISTS[list].read(aztec)(account as AztecAddress, { batches, signal })
-				if (asked) more.delete(query)
+				if (asked && !signal.aborted) more.delete(query)
 				return { ...read, batches }
 			} catch (e) {
 				// Spent: a retry, and every pass after it, reads the batches shown.
@@ -100,12 +100,13 @@ const listQuery = (aztec: AztecPort, list: LabelList, account: AztecAddress | nu
 
 /**
  * Show more on `account`'s `list`: asks its query for one batch more and reads it again, cancelling the read out, as
- * a refresh does. `phase` is the query's Show more.
+ * a refresh does. `phase` is `asked` while a pass that carries the ask runs, `failed` after one failed. Its read is
+ * enabled: call it only where the list's own read is, as the cut notice does.
  */
 export function useShowMore(aztec: AztecPort, list: LabelList, account: AztecAddress) {
 	const client = useQueryClient()
 	// Renders again as the query's reads start, fail and end, which is when its Show more moves.
-	useQuery({
+	const { isFetching } = useQuery({
 		...listQuery(aztec, list, account, true),
 		...useAztecRead(),
 		notifyOnChangeProps: ["isFetching", "failureCount", "dataUpdatedAt"],
@@ -120,7 +121,9 @@ export function useShowMore(aztec: AztecPort, list: LabelList, account: AztecAdd
 		rerender()
 		void client.refetchQueries({ queryKey, exact: true })
 	}, [client, list, account])
-	return { more: ask, phase: query ? more.get(query) : undefined }
+	const marked = query ? more.get(query) : undefined
+	// An ask whose pass was cancelled with no read after it is offered again; the next pass still carries it.
+	return { more: ask, phase: marked === "asked" && !isFetching ? undefined : marked }
 }
 
 /** The labels read; a cut list is a prefix, which `useBalancesCut` tells. */

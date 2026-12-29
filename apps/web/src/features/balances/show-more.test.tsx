@@ -69,9 +69,11 @@ describe("labels past the first batch", () => {
 		publicNoteRow(PAST)
 
 		const account = (a: string) => screen.getAllByTestId("aztec-account").find((b) => b.dataset.address === a) as HTMLElement
+		const switched = reads.length
 		await app.user.click(account(ACCOUNTS.aztec2))
 		await app.user.click(account(ACCOUNTS.aztec))
-		await waitFor(() => expect(reads.at(-1)).toBe(2))
+		// The other account's first read, then this one's again, over the batches it holds.
+		await waitFor(() => expect(reads.slice(switched)).toEqual([1, 2]))
 		await waitFor(() => publicNoteRow(PAST))
 	})
 
