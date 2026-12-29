@@ -74,7 +74,8 @@ async function runsOn(base: string, head: string, token: string, fetcher: Fetch)
 		total_count?: number
 		workflow_runs?: Run[]
 	}[]
-	const runs = [...new Map(pages.flatMap((p) => p.workflow_runs ?? []).map((r) => [r.id, r])).values()]
+	if (!pages.every((p) => Array.isArray(p.workflow_runs))) throw new Error(`a page of the runs on ${head} holds no list of runs`)
+	const runs = [...new Map(pages.flatMap((p) => p.workflow_runs!).map((r) => [r.id, r])).values()]
 	const counted = pages[0]?.total_count
 	if (typeof counted !== "number" || runs.length < counted) throw new Error(`read ${runs.length} of the ${counted} runs on ${head}`)
 	return runs
@@ -105,7 +106,9 @@ export async function check(env: Record<string, string | undefined>, fetcher: Fe
 			message: `this event changed the base from ${env.BASE_CHANGED_FROM}, and no other check starts again on a base change. ${REMEDY}`,
 		}
 	const base = `${api}/repos/${repo}`
-	const timeline = (await readAll(`${base}/issues/${pr}/timeline?per_page=100`, token, fetcher)).flat() as TimelineEvent[]
+	const pages = await readAll(`${base}/issues/${pr}/timeline?per_page=100`, token, fetcher)
+	if (!pages.every(Array.isArray)) throw new Error("a page of the timeline is not a list of events")
+	const timeline = pages.flat() as TimelineEvent[]
 	const changedAt = lastBaseChange(timeline)
 	if (!changedAt) return { ok: true, message: "the base never changed" }
 	const stale = staleRuns(await runsOn(base, head, token, fetcher), head, self, changedAt)

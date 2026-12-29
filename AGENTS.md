@@ -243,9 +243,9 @@ when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no su
   pull request (`.github/workflows/nightly.yml`), which counts its legs through the API, not `needs`.
   It starts when a pull request into `oxide` is opened, reopened, pushed or marked ready for review,
   and on nothing else. After a retarget (GitHub's own when a lower stacked pull request merges
-  included), merge the new base and push. After a push by a workflow's token, push again, close and
-  reopen it, or mark a draft ready for review; after a head commit that carries `[skip ci]`, push a
-  commit without it. Otherwise
+  included), merge the new base and push, or push an empty commit when the branch already holds it.
+  After a push by a workflow's token, push again, close and reopen it, or mark a draft ready for
+  review; after a head commit that carries `[skip ci]`, push a commit without it. Otherwise
   `nightly-status` never reports and the merge waits; a merge conflict also keeps it from starting.
   If a cancelled run leaves `nightly-status` red or cancelled, re-run it or start another: a push,
   a reopen, or a draft marked ready for review. The check waits for the plan and the blocking legs

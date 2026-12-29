@@ -132,6 +132,13 @@ describe("the base-change check", () => {
 		await expect(check(ENV, answers([retarget], [run("Quality", undefined)]))).rejects.toThrow("has no readable created_at")
 	})
 
+	test("a page that holds no list fails the check", async () => {
+		const timeline = recorded({ [TIMELINE]: { body: { message: "Moved Permanently" } } })
+		await expect(check(ENV, timeline)).rejects.toThrow("a page of the timeline is not a list of events")
+		const runs = recorded({ [TIMELINE]: { body: [retarget] }, [runsUrl(HEAD)]: { body: { total_count: 0 } } })
+		await expect(check(ENV, runs)).rejects.toThrow(`a page of the runs on ${HEAD} holds no list of runs`)
+	})
+
 	test("an API read that fails fails the check", async () => {
 		const failing = recorded({ [TIMELINE]: { body: { message: "Server Error" }, status: 502 } })
 		await expect(check(ENV, failing)).rejects.toThrow(`${TIMELINE}: HTTP 502`)
