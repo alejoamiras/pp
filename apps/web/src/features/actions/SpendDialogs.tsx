@@ -64,6 +64,7 @@ export function LabelSendDialog({ account, balance, onClose }: Props) {
 		>
 			<LabelChip label={balance.label} />
 			<SignerStop />
+			<HeldElsewhereWarning account={account} />
 			<Field label="Recipient on Aztec" value={to} onValue={setTo} error={toError} />
 			<OwnAccounts from={account} chosen={recipient} onPick={setTo} />
 			<AmountField field={amount} />

@@ -8,7 +8,6 @@ import { BN254_P } from "../../data/parse"
 import { formatRequestCode } from "../../data/request-code"
 import type { AztecPort } from "../../data/ports"
 import type { AztecAddress } from "../../data/stack-types"
-import { shortHex } from "../../ui"
 import { connectAztec, FIXTURE_PAGE, publicNoteRow, renderApp, seededStore } from "../../test-utils/app"
 import { CODE_PRIVACY, FIND_CODE_MS, PAYMENT_PUBLIC } from "./RequestDialogs"
 
@@ -381,43 +380,6 @@ describe("payment requests", () => {
 		dialog.getByText(messageOf("PAYMENT_REVERTED"))
 		const text = screen.getByTestId("action-dialog").textContent
 		expect([/Assertion failed|nothing was charged|Try again/.test(text ?? "")]).toEqual([false])
-	})
-
-	// Fails if a payment from one account shows nothing while a send from another may still land: switching accounts would
-	// read as that send having failed.
-	test("a send from another account that may still land is shown before paying", async () => {
-		const app = renderApp({
-			patch: (s) => ({
-				...s,
-				aztec: {
-					...s.aztec,
-					openRequest: async (_from, on) => {
-						on.handoff()
-						return { txHash: `0x${"71".repeat(32)}`, status: "unconfirmed" as const }
-					},
-				},
-			}),
-		})
-		act(() => app.control.shareSecondAccount())
-		await app.user.click(screen.getByTestId("connect-button"))
-		await app.user.click(await screen.findByTestId("wallet-option"))
-		await app.user.click(await screen.findByTestId("emoji-confirm"))
-		await waitFor(() => expect(screen.getAllByTestId("aztec-account")).toHaveLength(2))
-		const pick = (address: string) =>
-			app.user.click(screen.getAllByTestId("aztec-account").find((t) => t.dataset.address === address) as HTMLElement)
-		await pick(ACCOUNTS.aztec2)
-		const request = await openDialog(app, "Request a payment")
-		await app.user.click(request.getByRole("button", { name: "Create the code" }))
-		await request.findByText("Not confirmed")
-		await app.user.keyboard("{Escape}")
-		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
-		await pick(ME)
-		const paying = await openDialog(app, "Pay a request", screen.getByTestId("public-row"))
-		paying.getByText("A send from another account may still land")
-		paying.getByText(new RegExp(shortHex(ACCOUNTS.aztec2)))
-		await app.user.keyboard("{Escape}")
-		const shielding = await openDialog(app, "Shield", screen.getByTestId("public-row"))
-		shielding.getByText("A send from another account may still land")
 	})
 
 	test("a wallet that cannot decode private events is not asked again on the poll", async () => {

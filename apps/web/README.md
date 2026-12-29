@@ -181,8 +181,8 @@ reverted, or unknown to the node past its own deadline (see When a send is done)
 failed after it was handed over holds until the page reloads. A send with no public step (a private
 send, opening a request) cannot revert, so a reverted answer for one holds the same way and only a read
 of it included, or unknown past its deadline, releases it. Such a send holds no other account: a second
-payment may be meant. Every dialog that pays someone shows which other account has one, and the held
-texts say that switching accounts does not show that it failed.
+payment may be meant. Every dialog that pays someone says another account has one, by its name while
+the connection shares it, and the held texts say that switching accounts does not show that it failed.
 
 ### Ethereum for a local demo by hand
 
