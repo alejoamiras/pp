@@ -183,8 +183,8 @@ describe("the exits adapter", () => {
 		},
 	)
 
-	const event = (tx: Hex, block: number, amount = 25n): TicketEvent => ({
-		body: { kind: "ragequit", token: TOKEN, payee: PAYEE, amount, label: LABEL },
+	const event = (tx: Hex, block: number, amount = 25n, payee: Address = PAYEE): TicketEvent => ({
+		body: { kind: "ragequit", token: TOKEN, payee, amount, label: LABEL },
 		tx,
 		block,
 		blockHash: `0x${block.toString(16).padStart(64, "0")}`,
@@ -410,7 +410,7 @@ describe("the exits adapter", () => {
 			events:
 				a.payee === PAYEE
 					? [...Array.from({ length: 50_000 }, (_, i) => event(tx(i), 3, 1n)), event(mine, 4, 100_000_000n)]
-					: [event(theirs, 5, 100_000_000n)],
+					: [event(theirs, 5, 100_000_000n, SENDER)],
 			finalized: 0,
 		}))
 		const held: (() => void)[] = []
@@ -424,6 +424,7 @@ describe("the exits adapter", () => {
 		void r.exits.tickets(SENDER)
 		held[0]?.()
 		await vi.waitFor(() => expect(r.client.exitTicketEvents).toHaveBeenCalledTimes(2))
+		expect(r.client.exitTicketEvents.mock.calls[1]?.[0].payee).toBe(SENDER)
 		await vi.waitFor(() => expect(txsRead(r)).toContain(theirs))
 		expect(txsRead(r)).toHaveLength(5)
 	})

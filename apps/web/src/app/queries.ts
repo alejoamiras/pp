@@ -373,17 +373,26 @@ export function useAllowListProgress(source: DataSource): AllowListProgress | nu
 export const exitKey = (v: Pick<ExitRow, "key">): string =>
 	`${v.key.deployment}:${v.key.l2TxHash}:${v.key.messageIndexInTx}${"unread" in v.key && v.key.unread ? `:unread:${v.key.unread.toLowerCase()}` : ""}`
 
-/** Where a payee's first listing keeps the rows it has read so far; nothing fetches it, and a sign-out clears it. */
+/**
+ * Where a payee's first listing keeps the rows it has read so far. Nothing fetches it, and nothing collects it while the
+ * screen is away, since the listing reads on; the listing drops it when it ends, and Forget this device clears it.
+ */
 const readSoFar = (p: Address) =>
-	queryOptions<readonly ExitRow[]>({ queryKey: ["exits", p, "read so far"], queryFn: skipToken, structuralSharing: false })
+	queryOptions<readonly ExitRow[]>({
+		queryKey: ["exits", p, "read so far"],
+		queryFn: skipToken,
+		gcTime: Number.POSITIVE_INFINITY,
+		structuralSharing: false,
+	})
 
 /**
  * `p`'s first listing, its rows written to `readSoFar` once those waiting reach half of those written: a short list
  * shows each row at once, and a long one is copied and shown a number of times that grows with its length's logarithm.
+ * Once it ends its own data holds every row, and it drops `readSoFar` unless a later listing has written there since.
  */
 function firstListing(client: QueryClient, source: DataSource, p: Address): Promise<ExitRow[]> {
 	const { queryKey } = readSoFar(p)
-	client.setQueryData(queryKey, [])
+	let last = client.setQueryData(queryKey, [])
 	let shown = 0
 	let waiting: ExitRow[] = []
 	const hear = (rows: readonly ExitRow[]) => {
@@ -392,9 +401,12 @@ function firstListing(client: QueryClient, source: DataSource, p: Address): Prom
 		const add = waiting
 		waiting = []
 		shown += add.length
-		client.setQueryData(queryKey, (was) => [...(was ?? []), ...add])
+		last = client.setQueryData(queryKey, (was) => [...(was ?? []), ...add])
 	}
-	return source.exits.tickets(p, hear)
+	return source.exits.tickets(p, hear).then((rows) => {
+		if (client.getQueryData(queryKey) === last) client.removeQueries({ queryKey, exact: true })
+		return rows
+	})
 }
 
 /**

@@ -32,7 +32,9 @@ export function readLimiter(size: number): <T>(lane: string, rank: bigint, read:
 		return w.splice(at, 1)[0] as Waiting
 	}
 	const next = () => {
-		for (let lane = nextLane(); running < size && lane !== undefined; lane = nextLane()) {
+		while (running < size) {
+			const lane = nextLane()
+			if (lane === undefined) return
 			const chosen = take(lane)
 			running++
 			lane.busy++
