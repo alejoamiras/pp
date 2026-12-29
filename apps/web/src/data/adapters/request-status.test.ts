@@ -276,7 +276,8 @@ describe("a scan longer than one poll", () => {
 		replace(entries)
 		statuses.listing(OWNER)(new Map([[WANTED, { block: 2_100, finalized: 2_900 }]]))
 		await expect(statuses.status(WANTED)).resolves.toEqual({ status: "paid", amount: 1n, final: true })
-		expect(asked.at(-3)).toBe(0)
+		// The second poll starts over rather than going on from the checkpoint at 1,100.
+		expect(asked).toEqual([0, 1_100, 0])
 	})
 
 	test("a page that spans the finalized tip moves the checkpoint only to its last finalized log", async () => {
