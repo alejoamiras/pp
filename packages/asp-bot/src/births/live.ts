@@ -11,12 +11,12 @@ import { BlockHash } from "@aztec-labs/stdlib/block"
 import { computeLogTag } from "@aztec-labs/stdlib/hash"
 import { type LogCursor, type LogResult, Tag } from "@aztec-labs/stdlib/logs"
 import type { TxEffect } from "@aztec-labs/stdlib/tx"
-import type { BirthAnnouncement, PaidLog, Receipt, RequestPaid, ShieldDebited } from "./check"
+import type { BirthAnnouncement, PaidLog, Receipt, ShieldDebited } from "./check"
 import { effectAnchorer, PinHeaderMissingError } from "@pp/bridge-core/tx-effect"
 import { BN254_P } from "@pp/bridge-spec"
 import { eventMeta } from "./events"
-import { allPages } from "./pages"
-import type { BirthSource } from "./source"
+import { windowPages } from "./pages"
+import type { BirthSource, PaymentWindow } from "./source"
 import { fixed } from "../error-text"
 
 type RawDebit = { birth_id: bigint; owner: AztecAddress; amount: bigint }
@@ -84,7 +84,7 @@ export async function liveBirthSource(o: {
 			if (label <= 0n || label >= BN254_P) throw fixed(new Error("request_label_of returned no label"))
 			return label
 		},
-		async payments(token, fromBlock, pin): Promise<RequestPaid[]> {
+		async payments(token, fromBlock, pin): Promise<PaymentWindow> {
 			// Anchored at the pin's hash: the node answers as of that block, or throws once it no longer holds it.
 			const referenceBlock = { number: BlockNumber(pin.number), hash: BlockHash.fromString(pin.hash) }
 			const query = {
@@ -102,12 +102,13 @@ export async function liveBirthSource(o: {
 				}
 				return answer[0] as LogResult[]
 			}
-			const logs = await allPages(page, fromBlock, pin.number)
-			return logs.map((l) => ({
+			const window = await windowPages(page, fromBlock, pin.number)
+			const payments = window.logs.map((l) => ({
 				...paidLog(decodeFromAbi(paid.abiType, l.logData.slice(1)) as RawPaid),
 				txHash: l.txHash.toString(),
 				block: Number(l.blockNumber),
 			}))
+			return { payments, through: window.through }
 		},
 		async receipt(token, txHash, pin): Promise<Receipt> {
 			const asked = TxHash.fromString(txHash)

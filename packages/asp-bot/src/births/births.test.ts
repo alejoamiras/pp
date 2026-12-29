@@ -56,9 +56,9 @@ function source(births: Birth[], synced = PIN, hashes: string[] = []) {
 		requestLabel: async () => {
 			throw new Error("no request in this world")
 		},
-		payments: async (_, from) => {
+		payments: async (_, from, pin) => {
 			calls.push(`payments ${from}`)
-			return []
+			return { payments: [], through: pin.number }
 		},
 		receipt: async (t, txHash) => {
 			calls.push(`receipt ${txHash}`)

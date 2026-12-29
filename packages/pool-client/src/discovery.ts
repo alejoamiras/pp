@@ -19,7 +19,7 @@ export function servedHeads(): ServedHeads {
 }
 
 /** The head viem's `getBlockNumber` reads from `answer`, or none where that read throws. */
-function headOf(answer: unknown): bigint | undefined {
+export function headOf(answer: unknown): bigint | undefined {
 	try {
 		return BigInt(answer as string)
 	} catch {

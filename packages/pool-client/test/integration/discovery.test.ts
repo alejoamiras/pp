@@ -2,6 +2,7 @@ import { type AbiFunction, createPublicClient, getAbiItem, type Hex, hexToBigInt
 import { afterAll, beforeAll, expect, inject, it, vi } from "vitest"
 import { POOL_VAULT_VIEWS_ABI } from "../../src/abi.ts"
 import { openPoolClient } from "../../src/index.ts"
+import { KeptLogs } from "../../src/kept-logs.ts"
 import { poolConfig, type UpEnv } from "../support/env.ts"
 import { circuitsDir } from "../support/paths.ts"
 import { seeder } from "../support/seed.ts"
@@ -12,7 +13,10 @@ const pool = poolConfig(env)
 const OWNER = 8
 const COMMITMENTS = toFunctionSelector(getAbiItem({ abi: POOL_VAULT_VIEWS_ABI, name: "commitments" }) as AbiFunction)
 
-/** Where each scan of the current pass started: its first multi-block log range and the ASP's `since`. */
+/**
+ * Where each scan of the current pass started: its first multi-block log range, whether the endpoint or the client's
+ * kept answers served it, and the ASP's `since`.
+ */
 const starts: bigint[] = []
 /** Each log query of the current pass with the block after its range: the same query from there continues a scan the SDK split. */
 const continued = new Set<string>()
@@ -30,14 +34,18 @@ type Call = { id?: number; method?: string; params?: [Filter] }
 
 const query = (f: Filter, at: bigint) => JSON.stringify([f.address ?? null, f.topics ?? null, String(at)])
 
+/** Records the log query `f` of the current pass: a scan's start, unless it continues one. */
+function asked(f: Filter | undefined): void {
+	if (!f?.fromBlock || f.fromBlock === f.toBlock) return
+	const from = hexToBigInt(f.fromBlock)
+	if (!continued.has(query(f, from))) starts.push(from)
+	if (f.toBlock && isHex(f.toBlock)) continued.add(query(f, hexToBigInt(f.toBlock) + 1n))
+}
+
 /** The endpoint's answer to `call`, if it is not the real one. */
 function atEndpoint({ id, method, params }: Call): Response | undefined {
 	const f = params?.[0]
-	if (method === "eth_getLogs" && f?.fromBlock && f.fromBlock !== f.toBlock) {
-		const from = hexToBigInt(f.fromBlock)
-		if (!continued.has(query(f, from))) starts.push(from)
-		if (f.toBlock && isHex(f.toBlock)) continued.add(query(f, hexToBigInt(f.toBlock) + 1n))
-	}
+	if (method === "eth_getLogs") asked(f)
 	const data = f?.data ?? f?.input
 	if (failing && method === "eth_call" && data?.startsWith(COMMITMENTS))
 		return Response.json({ jsonrpc: "2.0", id, error: { code: -32000, message: "unavailable" } })
@@ -49,6 +57,13 @@ async function noteHead(call: Call | undefined, answer: Response): Promise<void>
 }
 
 beforeAll(() => {
+	// A log range answered from the client's memory never reaches fetch; it is still a range the scan read.
+	const get = KeptLogs.prototype.get
+	vi.spyOn(KeptLogs.prototype, "get").mockImplementation(function (this: KeptLogs, key: string) {
+		const hit = get.call(this, key)
+		if (hit !== undefined) asked((JSON.parse(key) as [Filter])[0])
+		return hit
+	})
 	const realFetch = globalThis.fetch
 	vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 		const url = new URL(String(input instanceof Request ? input.url : input), "http://_")
