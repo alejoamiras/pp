@@ -179,8 +179,9 @@ type ForgetParts = Pick<App, "source" | "bridge" | "eth" | "connect" | "tx" | "c
  * Forget this device: drops what this tab keeps of the user's activity. Held sends, revert waits and the lock of a
  * collect in flight stay, with what ends them, a notice included: each stands for a transaction that may still land,
  * which the page must not send again meanwhile. A collect, a Collect all or a request status that ends later keeps
- * nothing. The tab's own memory goes after the disconnect, so no read the old connection answers meanwhile refills it,
- * and goes even when the disconnect or the deletion of the bridge records fails, which the caller then hears.
+ * nothing. The bridge records and the tab's own memory go after the disconnect, so no read the old connection answers
+ * meanwhile refills it, and go even when the disconnect fails; the tab's memory goes even when the deletion fails. Either
+ * failure rejects the returned promise.
  */
 function useForget({ source, bridge, eth, connect, tx, collecting, leftOut, setPayees, go }: ForgetParts) {
 	const queryClient = useQueryClient()
@@ -189,8 +190,7 @@ function useForget({ source, bridge, eth, connect, tx, collecting, leftOut, setP
 		bridge.close()
 		eth.signOut()
 		try {
-			await connect.close()
-			await source.sessions.forget()
+			await connect.close().finally(() => source.sessions.forget())
 		} finally {
 			source.allowList.forget()
 			queryClient.clear()

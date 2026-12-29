@@ -129,18 +129,41 @@ test("Forget this device drops failed collects, left-out turns, notices and requ
 	])
 })
 
-test("Forget this device drops the tab's memory even when deleting the bridge records fails, and says it failed", async () => {
-	const { at, source } = mount((s) => ({
-		...s,
-		sessions: { ...s.sessions, forget: async () => Promise.reject(new BridgeFailure("PAGE_LOAD_FAILED")) },
-	}))
-	await act(async () => {
-		await at.app.collecting.run("failed", async () => ({ code: "REVERTED", txHash: L1_TX }))
-	})
-	act(() => at.app.leftOut.mark(["left"], at.app.leftOut.era()))
-	await act(async () => {
-		await expect(at.app.forget()).rejects.toMatchObject({ code: "PAGE_LOAD_FAILED" })
-	})
-	expect([at.app.collecting.failure("failed"), at.app.leftOut.turn("left")]).toEqual([undefined, undefined])
-	expect(source.receipts.forgetRequestStatuses).toHaveBeenCalledOnce()
-})
+const DISCONNECT_FAILED = new Error("the wallet did not answer the disconnect")
+const DELETION_FAILED = new BridgeFailure("PAGE_LOAD_FAILED")
+
+test.each([
+	{
+		failing: "the disconnect",
+		error: DISCONNECT_FAILED,
+		patch: (s: DataSource): DataSource => ({
+			...s,
+			wallet: async () => ({ ...(await s.wallet()), disconnect: async () => Promise.reject(DISCONNECT_FAILED) }),
+			sessions: { ...s.sessions, forget: vi.fn(s.sessions.forget) },
+		}),
+	},
+	{
+		failing: "the deletion of the bridge records",
+		error: DELETION_FAILED,
+		patch: (s: DataSource): DataSource => ({
+			...s,
+			sessions: { ...s.sessions, forget: vi.fn(async () => Promise.reject(DELETION_FAILED)) },
+		}),
+	},
+])(
+	"Forget this device deletes the records and drops the tab's memory even when $failing fails, and says it failed",
+	async ({ error, patch }) => {
+		const { at, source } = mount(patch)
+		await act(() => at.app.connect.start())
+		await act(async () => {
+			await at.app.collecting.run("failed", async () => ({ code: "REVERTED", txHash: L1_TX }))
+		})
+		act(() => at.app.leftOut.mark(["left"], at.app.leftOut.era()))
+		await act(async () => {
+			await expect(at.app.forget()).rejects.toBe(error)
+		})
+		expect(source.sessions.forget).toHaveBeenCalledOnce()
+		expect([at.app.collecting.failure("failed"), at.app.leftOut.turn("left")]).toEqual([undefined, undefined])
+		expect(source.receipts.forgetRequestStatuses).toHaveBeenCalledOnce()
+	},
+)

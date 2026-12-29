@@ -176,26 +176,51 @@ function AllowList() {
 	)
 }
 
+const FORGET_FAILED =
+	"Your Aztec wallet may still be connected, or this browser may still keep its bridge records. Try again, or reload the page first."
+
 function Forget() {
 	const { forget, source } = useApp()
 	const [asking, setAsking] = useState(false)
-	if (!asking) return <ActionButton onClick={() => setAsking(true)}>Forget this device</ActionButton>
+	const [failed, setFailed] = useState(false)
+	const ask = () => {
+		setFailed(false)
+		setAsking(true)
+	}
+	const run = () => {
+		setFailed(false)
+		void forget().then(
+			() => setAsking(false),
+			(err: unknown) => {
+				console.error("[pp] forget failed", err)
+				setFailed(true)
+			},
+		)
+	}
+	if (!asking) return <ActionButton onClick={ask}>Forget this device</ActionButton>
 	return (
-		<Callout tone="attn" title="Forget this device?">
-			<p>
-				This signs out, disconnects your Aztec wallet and deletes the bridge records this browser keeps. A bridge already on
-				Ethereum can be picked up again from your signature and the chain. A bridge your wallet has not sent yet is forgotten: if it
-				was sent after all, bridging that note again may revert and cost gas.
-				{offersCollect(source.deployment) &&
-					" So is a collect the page could not confirm: collecting that exit again may revert and cost gas."}
-			</p>
-			<div className="mt-2 flex gap-2">
-				<ActionButton variant="primary" onClick={() => void forget().then(() => setAsking(false))}>
-					Forget
-				</ActionButton>
-				<ActionButton onClick={() => setAsking(false)}>Keep</ActionButton>
-			</div>
-		</Callout>
+		<>
+			<Callout tone="attn" title="Forget this device?">
+				<p>
+					This signs out, disconnects your Aztec wallet and deletes the bridge records this browser keeps. A bridge already on
+					Ethereum can be picked up again from your signature and the chain. A bridge your wallet has not sent yet is forgotten:
+					if it was sent after all, bridging that note again may revert and cost gas.
+					{offersCollect(source.deployment) &&
+						" So is a collect the page could not confirm: collecting that exit again may revert and cost gas."}
+				</p>
+				<div className="mt-2 flex gap-2">
+					<ActionButton variant="primary" onClick={run}>
+						Forget
+					</ActionButton>
+					<ActionButton onClick={() => setAsking(false)}>Keep</ActionButton>
+				</div>
+			</Callout>
+			{failed && (
+				<Callout tone="bad" title="Forget this device did not finish" role="alert">
+					<p>{FORGET_FAILED}</p>
+				</Callout>
+			)}
+		</>
 	)
 }
 
