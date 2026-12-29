@@ -51,7 +51,7 @@ type Act = (r: Session, poll: number, signal: AbortSignal, client: QueryClient) 
  * Each request to the bot over a session, at the poll it came at: the page's own load hook under a query client as the
  * page makes it, on a fake clock, with `history`'s post at a poll and `act` right after it. Label 55 is never listed.
  */
-async function session(act: Act, o: { hold?: boolean } = {}, history: History = GROWS) {
+async function session(act: Act, o: { hold?: boolean; holdLoads?: boolean } = {}, history: History = GROWS) {
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"], now: 0 })
 	const r = rig(o, browserTimer)
 	const client = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchInterval: POLL_MS, refetchOnWindowFocus: true } } })
@@ -167,31 +167,64 @@ test("the times of the page's requests to the list server are the same whatever 
 	])
 })
 
-// Fails if a load compares the record with the lists the worker holds rather than with the snapshot it fetched last:
-// a worker held across the posts then skips, or moves, a request the idle page makes.
-test.each<[string, History, string[]]>([
+/** 7, then 8 adding 33, then 9 posting 7's lists again; `seven` and `eight` change how 7 and 8 are posted. */
+const BACK = (seven: Partial<Post> = {}, eight: Partial<Post> = {}): History => ({
+	0: { sequence: 7n, labels: [11n, 22n], ...seven },
+	4: { sequence: 8n, labels: [11n, 22n, 33n], keeps: true, ...eight },
+	8: { sequence: 9n, labels: [11n, 22n] },
+})
+/** From a poll before the posts' to 3 s past poll 10 when started at poll 3, past poll 9 when started at poll 2. */
+const THROUGH_THE_POSTS = 7 * POLL_MS + 3_000
+
+// Fails if a request to the bot follows the worker: a load that compares the record with the lists the worker holds,
+// a failure held for lists rather than for the fetch it came from, or a text dropped when the worker failed to run.
+test.each<[string, History, string[], Act, { hold?: boolean; holdLoads?: boolean }]>([
 	[
-		"lists posted again after newer ones",
-		{
-			0: { sequence: 7n, labels: [11n, 22n] },
-			4: { sequence: 8n, labels: [11n, 22n, 33n], keeps: true },
-			8: { sequence: 9n, labels: [11n, 22n] },
-		},
+		"lists posted again after newer ones, while a check holds the worker from poll 3",
+		BACK(),
 		["1 /v1/snapshots/7", "5 /v1/snapshots/8", "9 /v1/snapshots/9"],
+		(r, poll) => poll === 3 && holding(r, THROUGH_THE_POSTS),
+		{ hold: true },
 	],
 	[
-		"lists posted again after newer ones whose snapshot does not match",
-		{
-			0: { sequence: 7n, labels: [11n, 22n] },
-			4: { sequence: 8n, labels: [11n, 22n, 33n], keeps: true, bad: true },
-			8: { sequence: 9n, labels: [11n, 22n] },
-		},
+		"lists posted again after newer ones whose snapshot does not match, while a check holds the worker from poll 3",
+		BACK({}, { bad: true }),
 		["1 /v1/snapshots/7", "5 /v1/snapshots/8", "9 /v1/snapshots/9"],
+		(r, poll) => poll === 3 && holding(r, THROUGH_THE_POSTS),
+		{ hold: true },
 	],
-])("%s are asked for at the same times while a check holds the worker", async (_, history, expected) => {
+	[
+		"lists posted again, as they should be, while the worker still verifies their first snapshot, which does not match",
+		BACK({ bad: true }),
+		["1 /v1/snapshots/7", "5 /v1/snapshots/8", "9 /v1/snapshots/9"],
+		// The worker holds 7's snapshot from poll 1 to 3 s past poll 9, after 9's is fetched.
+		(r, poll) => poll === 2 && setTimeout(() => r.w.free(), THROUGH_THE_POSTS),
+		{ holdLoads: true },
+	],
+	[
+		"lists posted again after a Cancel, once newer ones were fetched, of a check on them",
+		BACK(),
+		["1 /v1/snapshots/7", "5 /v1/snapshots/8", "9 /v1/snapshots/9"],
+		(r, poll) => {
+			if (poll === 3) return r.port.current().then((view) => r.port.check(view, 11n))
+			if (poll === 6) r.port.cancel()
+		},
+		{ hold: true },
+	],
+	[
+		"a record's lists after the worker crashes while it loads them",
+		{ 0: { sequence: 7n, labels: [11n, 22n] } },
+		["1 /v1/snapshots/7"],
+		(r, poll) => {
+			if (poll === 0) r.w.holds.holdLoads = true
+			if (poll !== 1) return
+			r.w.holds.holdLoads = false
+			r.w.made[0]?.crash()
+		},
+		{},
+	],
+])("%s are asked for at the same times as by an idle page", async (_, history, expected, act, o) => {
 	const idle = await session(() => {}, {}, history)
 	expect(idle).toEqual(expected)
-	// From poll 3 to 3 s past poll 10, across every post.
-	const held = await session((r, poll) => poll === 3 && holding(r, 7 * POLL_MS + 3_000), { hold: true }, history)
-	expect(held).toEqual(idle)
+	expect(await session(act, o, history)).toEqual(idle)
 })

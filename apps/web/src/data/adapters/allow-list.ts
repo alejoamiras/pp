@@ -9,8 +9,9 @@
  *
  * Invariant: what the page asks the bot for, and when, depends only on the records it read, the snapshots it fetched,
  * the clock and the user's own Cancel and Check again; never on what the worker holds, has finished or refused. So a
- * load compares the record with the newest snapshot fetched, not with the lists loaded; failures end when new lists
- * are fetched; and a refusal counts only while its snapshot is still the newest, timed from its download. The one
+ * load compares the record with the newest fetch, never with the lists loaded, and a failure is held on the fetch it
+ * belongs to and counts only while that fetch is the newest: the refusal of a snapshot a newer fetch replaced, or a
+ * check's failure on lists it replaced, is its caller's alone. A refusal's wait runs from its download. The one
  * exception: a bot that serves lists not matching the record can see that a check held the worker past their wait.
  */
 import { type Hex, provesAgainst, readRootRecord } from "@pp/label-paths"
@@ -110,6 +111,8 @@ const FROM_WORKER: Record<ListFailure, AllowListCode> = {
 }
 
 const BAD_SNAPSHOT: ReadonlySet<AllowListCode> = new Set(["LIST_MISMATCH", "LIST_OVERSIZED"])
+/** The failures a fetch holds: the rest end with the call that met them. */
+const HOLDS: ReadonlySet<AllowListCode> = new Set([...HELD_LIST_CODES, "LIST_UNAVAILABLE"])
 
 const backoff = (code: AllowListCode, attempts: number) =>
 	Math.min((BAD_SNAPSHOT.has(code) ? BAD_SNAPSHOT_BACKOFF_MS : BACKOFF_MS) * 2 ** Math.max(0, attempts - 1), MAX_BACKOFF_MS)
@@ -118,14 +121,21 @@ const codeIn = (err: unknown): AllowListCode => (err instanceof AllowListError ?
 
 type Held = { code: AllowListCode; at: number }
 
-/** A snapshot downloaded at `at`, or kept, for `view`'s lists, `key`, on its way into the worker. */
-type Fetched = { view: AllowListView; key: string; text: string; at: number }
+/** The snapshot fetch `id` downloaded at `at` for `view`'s lists, `key`, on its way into the worker. */
+type Fetched = { id: number; view: AllowListView; key: string; text: string; at: number }
+
+/**
+ * One fetch of a record's lists: its snapshot, `null` once its download failed or the worker refused it as not the
+ * record's lists; the failure held on it; and the failures in a row its lists have met, which their next wait doubles.
+ */
+type Fetch = Omit<Fetched, "text"> & { text: string | null; failure: Held | null; attempts: number }
 
 /**
  * What the worker holds and how it got there: the lists' key, the record a load loaded them for and their text, to
  * load them again when a newer snapshot fails; and how many loads have ended.
  */
 class Holding {
+	id: number | null = null
 	key: string | null = null
 	view: AllowListView | null = null
 	loads = 0
@@ -133,14 +143,16 @@ class Holding {
 	private last: AllowListCode | null = null
 	private readonly waiting = new Set<(outcome: AllowListCode | null) => void>()
 
-	took({ key, view, text, at }: Fetched): void {
+	took({ id, key, view, text, at }: Fetched): void {
+		this.id = id
 		this.key = key
 		this.view = view
-		this.text = { key, text, at }
+		this.text = { id, key, text, at }
 	}
 
 	/** The worker is gone, and its lists with it. */
 	lost(): void {
+		this.id = null
 		this.key = null
 		this.view = null
 		this.text = null
@@ -188,22 +200,19 @@ class Holding {
 class StackAllowList implements AllowListPort {
 	private readonly fetchFn: typeof fetch
 	private readonly listeners = new Set<(p: AllowListProgress | null) => void>()
-	/**
-	 * Failures by lists key: a held one (`HELD_LIST_CODES`) until a load gets past its backoff or a Check again clears a
-	 * stop, an unavailable one until a load answers; `attempts` outlives them, so the backoff grows.
-	 */
-	private readonly failures = new Map<string, Held>()
-	private readonly attempts = new Map<string, number>()
 	private worker: JobWorker | null = null
 	private readonly holding = new Holding()
 	/**
-	 * The newest snapshot fetched, until the worker refuses it: what a load compares the record with, and the text it
-	 * loads again, with no request, once the worker lost those lists to a Cancel or a crash. Plain memory only, never a
-	 * Blob or storage, which a browser may write to disk; at most the download's bound, `MAX_SNAPSHOT_BYTES`
-	 * (41,944,064 bytes, 40 MiB, with both lists full). Beside it the page holds the loaded lists' text while a newer
-	 * one waits for the worker, and the download under way, each within that bound, and the worker its own copy and trees.
+	 * The newest fetch: what a load compares the record with; the failure held for its lists, a held one
+	 * (`HELD_LIST_CODES`) until its wait passes or a Check again clears a stop, an unavailable one until a load answers;
+	 * and its text, loaded again with no request once the worker lost those lists to a Cancel or a crash. The text is
+	 * plain memory only, never a Blob or storage, which a browser may write to disk, and at most the download's bound,
+	 * `MAX_SNAPSHOT_BYTES` (41,944,064 bytes, 40 MiB, with both lists full). Beside it the page holds the loaded lists'
+	 * text while a newer one waits for the worker, and the download under way, each within that bound, and the worker
+	 * its own copy and trees.
 	 */
-	private newest: Fetched | null = null
+	private newest: Fetch | null = null
+	private fetches = 0
 	/** `newest`, for the queued turn to take when it starts, and `intake` that turn until it starts. */
 	private pending: Fetched | null = null
 	private intake: Promise<AllowListCode | null> | null = null
@@ -275,8 +284,9 @@ class StackAllowList implements AllowListPort {
 	}
 
 	/**
-	 * A load's reads: the record now and, unless its lists are loaded, on their way in, or held as failed or stopped,
-	 * their snapshot, kept or downloaded. Answers the failure held, or `null` when there is nothing to load.
+	 * A load's reads: the record now and, unless the newest fetch is its lists, their snapshot downloaded; when it is,
+	 * the failure it holds, its text again if the worker lost it, or a download once its text is gone and its wait has
+	 * passed. Answers the failure held, or `null` when there is nothing to load.
 	 */
 	private async fetchNow(era: number): Promise<Fetched | AllowListCode | null> {
 		const reads = new AbortController()
@@ -287,32 +297,41 @@ class StackAllowList implements AllowListPort {
 			})
 			if (noListCode(view.record)) return null
 			const key = listsKey(view.record)
-			const held = this.failures.get(key)
-			if (held && (held.code === "LIST_CANCELLED" || this.waitLeft(key, held) > 0)) return held.code
-			const newest = this.newest
-			// Fetched already: nothing to ask; into the worker again, from its text, if the worker lost it.
-			if (newest?.key === key) return key === this.holding.key || key === this.pending?.key ? null : { ...newest, view }
-			const text = await this.download(view, key, reads.signal, era)
+			const last = this.newest?.key === key ? this.newest : null
+			const held = last?.failure
+			if (last && held && (held.code === "LIST_CANCELLED" || this.waitLeft(last) > 0)) return held.code
+			if (last?.text != null) {
+				// Fetched already: nothing to ask; into the worker again, from its text, if the worker lost it.
+				if (key === this.holding.key || key === this.pending?.key) return null
+				return { id: last.id, view, key, text: last.text, at: last.at }
+			}
+			const text = await this.download(view, key, reads.signal, era, last)
 			const at = this.d.timer.now()
 			if (text === null || era !== this.era) return null
-			const f = { view, key, text, at }
-			// New lists fetched end every failure held, as no load asks for the lists they were held for meanwhile.
-			this.failures.clear()
-			this.newest = f
+			const f = { id: ++this.fetches, view, key, text, at }
+			this.newest = { ...f, failure: null, attempts: last?.attempts ?? 0 }
 			return f
 		} finally {
 			if (this.reads === reads) this.reads = null
 		}
 	}
 
-	/** The snapshot of `view`'s lists from the bot, shown with its Cancel from the start; `null` as `snapshotText`. */
-	private async download(view: AllowListView, key: string, signal: AbortSignal, era: number): Promise<string | null> {
+	/**
+	 * The snapshot of `view`'s lists from the bot, shown with its Cancel from the start; `null` as `snapshotText`. One that
+	 * fails is the newest fetch from then on, holding its failure, its lists' run of failures carried on from `last`.
+	 */
+	private async download(view: AllowListView, key: string, signal: AbortSignal, era: number, last: Fetch | null) {
 		this.downloading = true
 		this.progress({ hashed: 0, total: 0 })
 		try {
 			return await this.snapshotText(view, key, signal)
 		} catch (err) {
-			throw this.failed(key, codeIn(err), era)
+			const code = codeIn(err)
+			if (era !== this.era || !HOLDS.has(code)) throw new AllowListError(code)
+			const at = this.d.timer.now()
+			const f: Fetch = { id: ++this.fetches, view, key, text: null, at, failure: null, attempts: last?.attempts ?? 0 }
+			this.newest = f
+			throw this.hold(f, code, at)
 		} finally {
 			this.downloading = false
 		}
@@ -330,8 +349,9 @@ class StackAllowList implements AllowListPort {
 	/**
 	 * The newest snapshot into the worker, verified against its record's roots and lengths as any load is. The worker
 	 * drops what it held to take it, so lists that fail leave the ones loaded before loaded again, from their text,
-	 * while that record still proves against them and no newer snapshot waits. A failure is timed from the download, and
-	 * one other than a stop also drops the text, so the next load asks the bot again.
+	 * while that record still proves against them and no newer snapshot waits. A failure is timed from the download and
+	 * held only while its fetch is the newest; a refusal also drops the text, so the next load asks the bot again, while
+	 * a stop or a crash keeps it.
 	 */
 	private async take(era: number): Promise<AllowListCode | null> {
 		this.intake = null
@@ -355,13 +375,15 @@ class StackAllowList implements AllowListPort {
 					throw err
 				})
 			})
+			if (this.newest?.id === f.id) this.newest.failure = null
 			return null
 		} catch (err) {
 			const code = codeIn(err)
-			// Replaced by a newer fetch before the worker answered: no load asks for these lists, so nothing is held.
-			if (era !== this.era || this.newest?.key !== f.key) return code
-			if (code !== "LIST_CANCELLED") this.newest = null
-			return this.failed(f.key, code, era, f.at).code
+			const newest = this.newest
+			// A fetch a newer one replaced, or one `forget` ended: its outcome is its caller's alone.
+			if (era !== this.era || newest?.id !== f.id) return code
+			if (BAD_SNAPSHOT.has(code)) newest.text = null
+			return this.hold(newest, code, f.at).code
 		} finally {
 			if (this.pending === f) this.pending = null
 			this.settleProgress()
@@ -441,9 +463,9 @@ class StackAllowList implements AllowListPort {
 	}
 
 	checkAgain(view: AllowListView): boolean {
-		const key = listsKey(view.record)
-		if (this.failures.get(key)?.code !== "LIST_CANCELLED") return false
-		this.failures.delete(key)
+		const newest = this.newest
+		if (newest?.key !== listsKey(view.record) || newest.failure?.code !== "LIST_CANCELLED") return false
+		newest.failure = null
 		return true
 	}
 
@@ -451,8 +473,6 @@ class StackAllowList implements AllowListPort {
 		this.era++
 		this.cancel()
 		this.fetching = null
-		this.failures.clear()
-		this.attempts.clear()
 		this.holding.forget()
 		this.pending = null
 		this.newest = null
@@ -505,19 +525,20 @@ class StackAllowList implements AllowListPort {
 		throw new AllowListError(FROM_WORKER[reply.failure])
 	}
 
-	/** How long a load of `key`'s list must still wait: only a held failure but a stop backs off. */
-	private waitLeft(key: string, held: Held): number {
+	/** How long a load of `f`'s lists must still wait: only a held failure but a stop backs off. */
+	private waitLeft(f: Fetch): number {
+		const held = f.failure
+		if (!held) return 0
 		const backsOff = HELD_LIST_CODES.has(held.code) && held.code !== "LIST_CANCELLED"
-		return Math.max(0, held.at + (backsOff ? backoff(held.code, this.attempts.get(key) ?? 0) : 0) - this.d.timer.now())
+		return Math.max(0, held.at + (backsOff ? backoff(held.code, f.attempts) : 0) - this.d.timer.now())
 	}
 
-	/** `code` for `key`'s lists at `at`, kept as `failures` says unless `forget` came since `era`. */
-	private failed(key: string, code: AllowListCode, era: number, at = this.d.timer.now()): AllowListError {
-		if (era !== this.era || !(HELD_LIST_CODES.has(code) || code === "LIST_UNAVAILABLE")) return new AllowListError(code)
-		if (HELD_LIST_CODES.has(code) && code !== "LIST_CANCELLED") this.attempts.set(key, (this.attempts.get(key) ?? 0) + 1)
-		const held = { code, at }
-		this.failures.set(key, held)
-		return new AllowListError(code, this.waitLeft(key, held))
+	/** `code` from `at`, held on `f`, which the caller has checked is the newest fetch, when it is one a fetch holds. */
+	private hold(f: Fetch, code: AllowListCode, at: number): AllowListError {
+		if (!HOLDS.has(code)) return new AllowListError(code)
+		if (HELD_LIST_CODES.has(code) && code !== "LIST_CANCELLED") f.attempts++
+		f.failure = { code, at }
+		return new AllowListError(code, this.waitLeft(f))
 	}
 
 	/**
@@ -554,21 +575,24 @@ class StackAllowList implements AllowListPort {
 			const result = await this.checkLoaded(loaded, label)
 			if (result.state !== "ABSENT" || listsKey(loaded.record) === key) return result
 		}
-		const held = this.failures.get(key)
-		if (held) throw new AllowListError(held.code, this.waitLeft(key, held))
+		const newest = this.newest
+		if (newest?.key === key && newest.failure) throw new AllowListError(newest.failure.code, this.waitLeft(newest))
 		throw new AllowListError("LIST_LOADING")
 	}
 
+	/** A check of the lists loaded; its failure is held only while their fetch is the newest. */
 	private checkLoaded(loaded: AllowListView, label: bigint): Promise<LabelCheck> {
 		const key = listsKey(loaded.record)
-		const era = this.era
+		const id = this.holding.id
 		return this.asActive(async (signal) => {
 			try {
 				const reply = await this.ask({ kind: "check", key, record: loaded.record, label }, signal)
 				if (reply.kind !== "checked") throw new AllowListError("LIST_UNAVAILABLE")
 				return reply.result
 			} catch (err) {
-				throw this.failed(key, codeIn(err), era)
+				const code = codeIn(err)
+				const newest = this.newest
+				throw newest !== null && newest.id === id ? this.hold(newest, code, this.d.timer.now()) : new AllowListError(code)
 			}
 		})
 	}

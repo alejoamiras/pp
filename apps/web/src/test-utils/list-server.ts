@@ -106,9 +106,11 @@ export function chain(now: () => number = () => 0) {
 
 /**
  * In-process workers over the real job code; `hold` keeps each check, the record's too, unanswered until a `release`,
- * and `holdLoads` each load until a `releaseLoads`. `afterReply` runs right after each answer reaches the page.
+ * and `holdLoads` each load until a `releaseLoads`; `holds` switches both for requests to come, and `free` ends them and
+ * releases every request held. `afterReply` runs right after each answer reaches the page.
  */
 export function workers(o: { hold?: boolean; holdLoads?: boolean } = {}) {
+	const holds = { hold: o.hold ?? false, holdLoads: o.holdLoads ?? false }
 	const made: { requests: JobRequest[]; terminated: boolean; crash(): void; release(): void; releaseLoads(): void }[] = []
 	const hooks = { afterReply: null as ((reply: JobReply) => void) | null }
 	const factory = (): JobWorker => {
@@ -135,7 +137,7 @@ export function workers(o: { hold?: boolean; holdLoads?: boolean } = {}) {
 		return {
 			post(req) {
 				log.requests.push(req)
-				const held = req.kind === "load" ? o.holdLoads : o.hold
+				const held = req.kind === "load" ? holds.holdLoads : holds.hold
 				if (!held) queueMicrotask(() => jobs.handle(req))
 			},
 			onReply(f) {
@@ -149,7 +151,22 @@ export function workers(o: { hold?: boolean; holdLoads?: boolean } = {}) {
 			},
 		}
 	}
-	return { made, hooks, factory, loads: () => made.flatMap((w) => w.requests).filter((r) => r.kind === "load").length }
+	const free = () => {
+		holds.hold = false
+		holds.holdLoads = false
+		for (const w of made) {
+			w.release()
+			w.releaseLoads()
+		}
+	}
+	return {
+		made,
+		hooks,
+		holds,
+		free,
+		factory,
+		loads: () => made.flatMap((w) => w.requests).filter((r) => r.kind === "load").length,
+	}
 }
 
 /** The stack's allow list over `chain` and `workers`, on `timer`; `fetch` is stubbed with the chain's own. */
