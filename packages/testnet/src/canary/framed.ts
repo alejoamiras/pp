@@ -22,7 +22,11 @@ const frame = (text: string): Buffer => {
 export function roundTrip(port: number, text: string, deadlineMs = SIGNER_ROUND_TRIP_MS): Promise<string> {
 	const request = frame(text)
 	return new Promise((resolve, reject) => {
-		let held = Buffer.alloc(0)
+		// The header is read on its own, as it can arrive split; then each byte is copied once, however small the pieces.
+		const head = Buffer.alloc(4)
+		let headHeld = 0
+		let body: Buffer | undefined
+		let bodyHeld = 0
 		const socket = net.connect(port, "127.0.0.1", () => socket.write(request))
 		const deadline = setTimeout(() => fail(new Error(`no whole answer within ${deadlineMs} ms`)), deadlineMs)
 		const end = () => {
@@ -33,14 +37,21 @@ export function roundTrip(port: number, text: string, deadlineMs = SIGNER_ROUND_
 			end()
 			reject(e)
 		}
-		socket.on("data", (chunk) => {
-			held = Buffer.concat([held, chunk])
-			if (held.length < 4) return
-			const size = held.readUInt32BE(0)
-			if (size > SIGNER_ANSWER_MAX_BYTES) return fail(new Error(`the answer declares ${size} bytes`))
-			if (held.length < 4 + size) return
+		socket.on("data", (chunk: Buffer) => {
+			let piece = chunk
+			if (!body) {
+				const taken = piece.copy(head, headHeld)
+				headHeld += taken
+				if (headHeld < 4) return
+				const size = head.readUInt32BE(0)
+				if (size > SIGNER_ANSWER_MAX_BYTES) return fail(new Error(`the answer declares ${size} bytes`))
+				body = Buffer.alloc(size)
+				piece = piece.subarray(taken)
+			}
+			bodyHeld += piece.copy(body, bodyHeld)
+			if (bodyHeld < body.length) return
 			end()
-			resolve(held.subarray(4, 4 + size).toString())
+			resolve(body.toString())
 		})
 		socket.once("error", fail)
 		socket.once("close", () => fail(new Error("the connection closed unanswered")))
