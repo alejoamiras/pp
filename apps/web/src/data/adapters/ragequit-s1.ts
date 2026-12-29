@@ -9,7 +9,6 @@ import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import type { Fr } from "@aztec-labs/aztec.js/fields"
 import { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import { withOneOutputSeed } from "@pp/bridge-core"
-import { PolicySignerRefused } from "@pp/bridge-core/policy-signer"
 import { ragequitCalls } from "@pp/bridge-core/ragequit-payload"
 import type { SpendS1Expectation, ValidityLink } from "@pp/bridge-core/validity-request"
 import { ragequitContentV1 } from "@pp/bridge-spec"
@@ -27,6 +26,7 @@ import { asSealFailure, type EnclaveSealer, type SealerEnclave } from "./claim-s
 import {
 	AnchorStale,
 	anchorHeader,
+	cappedAs,
 	type SealedReady,
 	type SealedSpend,
 	type SendSeams,
@@ -71,10 +71,7 @@ export interface SealedRagequit {
 export type RagequitSeams = SendSeams
 
 /** A pre-send failure as the page names it: the enclave's limit for these notes in a ragequit's words, else as a seal's. */
-function asSpendFailure(err: unknown): unknown {
-	if (err instanceof PolicySignerRefused && err.code === "CAP_REACHED") return new BridgeFailure("RAGEQUIT_CAP_REACHED")
-	return asSealFailure(err)
-}
+const asSpendFailure = (err: unknown): unknown => asSealFailure(cappedAs(err, "RAGEQUIT_CAP_REACHED"))
 
 /** The intent `SpendIntentV1Schema` reads: one exit, and the seed the page keeps for it. */
 const intentOf = (from: AztecAddress, exit: Exit, seed: Fr): string =>

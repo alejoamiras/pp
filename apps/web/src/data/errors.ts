@@ -105,6 +105,7 @@ export type SpendCode =
 	| "SPEND_SEAL_MISSING"
 	| "SPEND_SEAL_FAILED"
 	| "RAGEQUIT_CAP_REACHED"
+	| "SEND_CAP_REACHED"
 	| "SPEND_SEND_REFUSED"
 	| "SPEND_EXIT_UNSUPPORTED"
 	| "SPEND_WALLET_STUCK"
@@ -320,6 +321,8 @@ const MESSAGES: Record<UiCode, string> = {
 		"Your Aztec wallet could not answer the request for the enclave, so nothing was sent and your notes stay in your wallet. Try again.",
 	RAGEQUIT_CAP_REACHED:
 		"The signing service reported a limit for this ragequit's notes, so nothing was sent by this attempt. Try again in an hour.",
+	SEND_CAP_REACHED:
+		"The signing service has signed as many new requests for these notes as it allows in an hour, ragequits included, so nothing was sent by this attempt. Try again in an hour.",
 	SPEND_SEND_REFUSED:
 		"Your wallet refused this transaction before sending it, so nothing was sent. Try again; a new attempt may use one of the enclave's limited signatures for these notes.",
 	SPEND_EXIT_UNSUPPORTED:

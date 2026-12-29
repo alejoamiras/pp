@@ -12,6 +12,7 @@ import {
 	FIRST_SEND,
 	OwnAccounts,
 	SpendCapNote,
+	SpendWindowNote,
 	useAction,
 	useAmount,
 	useFactsOf,
@@ -74,6 +75,7 @@ export function LabelSendDialog({ account, balance, onClose }: Props) {
 					{FIRST_SEND}
 				</Callout>
 			) : null}
+			<SpendWindowNote />
 			<ActionButton
 				variant="primary"
 				disabledReason={closed ?? spend.blocked ?? undefined}

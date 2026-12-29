@@ -12,7 +12,7 @@ import type { DataSource } from "../../data/source"
 import type { AztecAddress } from "../../data/stack-types"
 import { connectAztec, FIXTURE_PAGE, labelRow, renderApp, seededStore } from "../../test-utils/app"
 import { OFFLINE, shortHex } from "../../ui"
-import { COUNT_SEEN, FIRST_SEND } from "./shared"
+import { COUNT_SEEN, FIRST_SEND, LINKED_LABELS, SPEND_WINDOW_LINE } from "./shared"
 
 afterEach(() => {
 	cleanup()
@@ -173,7 +173,7 @@ describe("the Send dialog", () => {
 		expect(room.queryByText(/8 largest notes/)).toBeNull()
 	})
 
-	test("leads with approvals and time, says which labels it leaves out and why, and why the max is below the total", async () => {
+	test("leads with approvals and time, says which labels it leaves out and why, why the max is below the total, and when one transaction links labels", async () => {
 		const app = renderApp({ store: withLabels([...Array.from({ length: 5 }, () => EIGHT), [2, 1, 1, 1, 1, 1, 1, 1, 1]]) })
 		const dialog = await openSend(app)
 		// 40 + 5 × 10, and the last label's 8 largest notes: 9 of its 10.
@@ -187,10 +187,14 @@ describe("the Send dialog", () => {
 		preview.getByText("2 approvals in your wallet, about 3 min")
 		expect(preview.getAllByTestId("send-preview-tx").map((t) => t.querySelectorAll("[data-label]").length)).toEqual([6, 1])
 		preview.getByText(COUNT_SEEN)
+		preview.getByText(LINKED_LABELS)
+		expect(preview.queryByText(SPEND_WINDOW_LINE)).toBeNull()
 		dialog.getByText(FIRST_SEND)
 		await app.user.clear(dialog.getByLabelText(/Amount/))
 		await app.user.type(dialog.getByLabelText(/Amount/), "40")
-		within(dialog.getByTestId("send-preview")).getByText("1 approval in your wallet, about 1 min")
+		const one = within(dialog.getByTestId("send-preview"))
+		one.getByText("1 approval in your wallet, about 1 min")
+		expect(one.queryByText(LINKED_LABELS)).toBeNull()
 	})
 
 	test("packs labels by the nullifier rule, and says when three transactions cap the max", async () => {
@@ -554,7 +558,7 @@ describe("the Send dialog where the wallet seals each transaction", () => {
 	// if the review hides how many transactions it takes or what each sends, if a step that stops is retried by itself or
 	// lets a later one go out, if the end hides what went out (amount and hash) or the record's age and limit, or if a
 	// step runs outside the hold the Confirm took on the form.
-	test("packs labels as a send's plan does, and a stop at step 2 of 2 says what went out and offers only the rest", async () => {
+	test("packs labels as a send's plan does, states its window, and a stop at step 2 of 2 says what went out and offers only the rest", async () => {
 		let holding = true
 		const attempt = vi.fn(() => () => holding)
 		const sendSeed = { forget: vi.fn(), attempt }
@@ -590,6 +594,8 @@ describe("the Send dialog where the wallet seals each transaction", () => {
 		expect(sendSeed.forget).toHaveBeenCalled()
 		const preview = within(await dialog.findByTestId("send-preview"))
 		preview.getByText(/^2 approvals in your wallet/)
+		preview.getByText(LINKED_LABELS)
+		preview.getByText(SPEND_WINDOW_LINE)
 		expect(preview.getAllByTestId("send-preview-tx").map((t) => t.textContent)).toEqual([
 			expect.stringMatching(/^Transaction 1.*40 USDC(.*10 USDC){5}$/),
 			expect.stringMatching(/^Transaction 2.*10 USDC$/),

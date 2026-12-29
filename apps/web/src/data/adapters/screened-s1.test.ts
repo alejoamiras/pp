@@ -413,7 +413,7 @@ describe("the page's private send through the wallet's seal", () => {
 		],
 		["the enclave's bad signature", { sign: refusing("S1_ASP_SIGNATURE") }, { code: "ASP_RECORD_UNTRUSTED" }],
 		["the enclave's malformed record", { sign: refusing("S1_ASP_RECORD") }, { code: "ASP_RECORD_UNTRUSTED" }],
-		["the enclave's limit for these notes", { sign: refusing("CAP_REACHED") }, "SIGNER_CAP_REACHED"],
+		["the enclave's limit for these notes", { sign: refusing("CAP_REACHED") }, "SEND_CAP_REACHED"],
 		["another of the enclave's refusals", { sign: refusing("S1_UNBALANCED") }, "SIGNER_REFUSED"],
 	] as [string, RigOptions, unknown][])("%s", async (_, o, said) => {
 		expect(await refusal(rig(o).run())).toEqual(said)

@@ -1,3 +1,4 @@
+import { SPEND_WINDOW } from "@pp/label-paths"
 import { type ReactNode, useEffect, useRef, useState } from "react"
 import { type Address, type Hex, isAddressEqual } from "viem"
 import { type App, useApp, usePageMessage, useSignerVerdict } from "../../app/context"
@@ -22,7 +23,7 @@ import { inputPrompt, isAztecPoint, parseAmount, parseAztecAddress, parsePayee }
 import { bindAztecSend } from "../../data/sends"
 import type { AztecSendHooks, Deployment, LabelBalance, Sent } from "../../data/ports"
 import type { SeedHold } from "../../data/source"
-import { type AztecAction, offersExits, pageOffers } from "../../data/capabilities"
+import { type AztecAction, offersExits, pageOffers, sendNeedsSpendWallet } from "../../data/capabilities"
 import type { AztecAddress } from "../../data/stack-types"
 import { type Change, LIST_WAIT_COPY, STAGE_COPY, type Stage } from "../../data/pending"
 import { type TxAction, type TxOutcome, UNCONFIRMED } from "../../data/tx"
@@ -440,6 +441,18 @@ export const FIRST_SEND = "A first send to someone new is visible to anyone who 
 
 /** A transaction's effect counts (note hashes, logs) grow with each label it pays; an exact spend writes no change note, so the count is close, not exact. */
 export const COUNT_SEEN = "Anyone can see roughly how many labels each transaction uses; the recipient sees which."
+
+/** Parts paid in one transaction share its hash, so the recipient learns that its labels came from one sender. */
+export const LINKED_LABELS = "Combining labels links these payments in one transaction."
+
+/** The token sets a screened S1's expiry to its anchor's time plus `SPEND_WINDOW`; approval, the enclave, proving and inclusion all spend it. */
+export const SPEND_WINDOW_LINE = `This transaction must land before its snapshot expires, at most ${Number(SPEND_WINDOW / 60n)} minutes later.`
+
+/** The window line, on a build whose private send the wallet seals; nothing elsewhere. */
+export function SpendWindowNote() {
+	const { source } = useApp()
+	return sendNeedsSpendWallet(source.deployment) ? <p className="text-xs text-ink-3">{SPEND_WINDOW_LINE}</p> : null
+}
 
 /** What a failed send says, with its hash when it has one and its revert reason when listed. */
 export function FailedCallout({

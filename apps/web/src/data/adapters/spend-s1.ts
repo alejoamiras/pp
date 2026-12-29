@@ -204,6 +204,10 @@ export type SendSeams = SpendSeams & {
 	send?: typeof sendThroughWallet
 }
 
+/** The enclave's hourly limit for these notes, which every kind of spend shares, as `code`; any other failure as it is. */
+export const cappedAs = (err: unknown, code: "RAGEQUIT_CAP_REACHED" | "SEND_CAP_REACHED"): unknown =>
+	err instanceof PolicySignerRefused && err.code === "CAP_REACHED" ? new BridgeFailure(code) : err
+
 /**
  * The one place the page opens and checks the enclave's answer to a sealed spend: the enclave signs `ready.sealed`
  * through `e`'s front, the S1 is held to `ready.expect` (`signedS1`), published into the wallet's payload (`withS1`), and

@@ -26,6 +26,7 @@ import { admitted, enclaveRefusal, intended, recordFor, registered, type Screene
 import {
 	AnchorStale,
 	anchorHeader,
+	cappedAs,
 	type SealedReady,
 	type SendSeams,
 	type SpendAttempt,
@@ -106,7 +107,8 @@ const expectation = (link: ValidityLink, tee: Address, anchorHash: Hex): SpendS1
  * The page's private send through the wallet's seal and the enclave signer. A repeat of the same transfer from the same
  * account, through the same connection, keeps its output seed until a send of it is handed to the wallet, so the wallet
  * answers it from the spend it kept for the same record; a stale anchor draws a new one.
- * @throws before the handoff, BridgeFailure: `RECIPIENT_INVALID`; a `ClaimS1Code` from the signer check or signing step;
+ * @throws before the handoff, BridgeFailure: `RECIPIENT_INVALID`; a `ClaimS1Code` from the signer check or signing step,
+ *   the enclave's limit for these notes as `SEND_CAP_REACHED`;
  *   `CONTEXT_CHANGED`, `RECIPIENT_NOT_IN_WALLET`, `NOT_GRANTED` or `SPONSOR_EMPTY`; an `AspRecordCode` for a record the
  *   page, the wallet or the enclave refuses, or the list's own failure reading the tip; `OVER_NOTE_CAP` when one
  *   transaction cannot spend the amount from the label's notes read after the record; a `SpendCode` from the wallet's
@@ -153,7 +155,8 @@ export function screenedS1(d: ScreenedDeps & { sealer: Pick<EnclaveSealer, "encl
 		})
 		const anchorSec = header.globalVariables.timestamp
 		const ready: SealedReady = { sealed, built, header, link, expect: expectation(link, tee, sealed.anchor.hash) }
-		return { ready, refused: (err: unknown) => asSealFailure(enclaveRefusal(err, checked, trust, anchorSec)) }
+		const refused = (err: unknown) => asSealFailure(cappedAs(enclaveRefusal(err, checked, trust, anchorSec), "SEND_CAP_REACHED"))
+		return { ready, refused }
 	}
 
 	/** One label's notes as one spend pays its part, or several labels' as one transaction pays theirs. */
