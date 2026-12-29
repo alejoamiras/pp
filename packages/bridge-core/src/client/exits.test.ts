@@ -54,7 +54,7 @@ const reads = (o: Partial<{ witness: boolean | boolean[]; settled: (Hash | null)
 }
 
 describe("exit tickets", () => {
-	it("reads pages of a cursor-paged query past a short one, until one comes back empty", async () => {
+	it("reads pages of a cursor-paged query past a short one and one it keeps nothing of, until one comes back empty", async () => {
 		const pages: Record<string, { items: number[]; next?: string }> = {
 			"": { items: [1, 2], next: "a" },
 			a: { items: [3], next: "b" },
@@ -64,6 +64,7 @@ describe("exit tickets", () => {
 		const fetch = vi.fn(async (after: string | undefined) => pages[after ?? ""] as { items: number[]; next?: string })
 		expect(await allPages(fetch)).toEqual([1, 2, 3, 4])
 		expect(fetch.mock.calls.map((c) => c[0])).toEqual([undefined, "a", "b", "c"])
+		expect(await allPages(fetch, (n) => n !== 3)).toEqual([1, 2, 4])
 		await expect(allPages(async () => ({ items: [1] }))).rejects.toThrow("gave no cursor")
 	})
 
