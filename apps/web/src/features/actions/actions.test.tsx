@@ -112,7 +112,9 @@ describe("the action dialogs", () => {
 		await app.user.click(dialog.getByRole("button", { name: "Review" }))
 		within(dialog.getByTestId("exit-review")).getByText(ACCOUNTS.owner)
 		dialog.getByText("This payee is your pool owner's address")
-		expect(dialog.getByTestId("exit-collect-payer").textContent).toMatch(/funded Ethereum account.*Not your pool owner's/)
+		expect(dialog.getByTestId("exit-collect-payer").textContent).toBe(
+			"Collecting it on Ethereum later takes a funded Ethereum account to pay the gas: not your pool owner's, and not one that sent a bridge in. Collecting from either links it to this payee in public.",
+		)
 
 		// Elsewhere, 15 leaves the label: its notes become 15 and 10, and 40 is no longer a sum of whole notes.
 		await act(() =>

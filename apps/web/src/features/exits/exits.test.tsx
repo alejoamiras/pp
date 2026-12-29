@@ -8,6 +8,7 @@ import { BridgeFailure, messageOf, ProviderError } from "../../data/errors"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import type { ExitPort, ExitView } from "../../data/ports"
+import type { DataSource } from "../../data/source"
 import { shortHex } from "../../ui"
 import { clickSignIn, invalidations, renderApp, signIn } from "../../test-utils/app"
 import type { CollectFailure } from "../../app/context"
@@ -585,6 +586,7 @@ function collectAllApp(
 	settleBatch: ExitPort["settleBatch"],
 	limit?: number,
 	settle: ExitPort["settle"] = vi.fn(),
+	wrap: (s: DataSource) => DataSource = (s) => s,
 ) {
 	const views = (d: { id: string; token: ExitTicket["token"] }): ExitView[] =>
 		specs.map(({ payee, amount, label }, i) => {
@@ -593,15 +595,16 @@ function collectAllApp(
 			return { key: { deployment: d.id, l2TxHash: L2_TX, messageIndexInTx: i }, ticket, status: status[i] ?? "ready" }
 		})
 	return renderApp({
-		patch: (s) => ({
-			...s,
-			exits: withViews({
-				tickets: async (payee) => views(s.deployment).filter((v) => isAddressEqual(v.ticket.payee, payee)),
-				settle,
-				settleBatch,
-				...(limit === undefined ? {} : { limit }),
+		patch: (s) =>
+			wrap({
+				...s,
+				exits: withViews({
+					tickets: async (payee) => views(s.deployment).filter((v) => isAddressEqual(v.ticket.payee, payee)),
+					settle,
+					settleBatch,
+					...(limit === undefined ? {} : { limit }),
+				}),
 			}),
-		}),
 	})
 }
 
@@ -753,28 +756,53 @@ describe("collect all", () => {
 	// Fails if a collect review, single or batch, leaves out that a sender which bridged in ties that bridge to the exit,
 	// for any sender: the page knows only the bridges it sent, so it says this to every one and never calls one clear.
 	test.each([
-		{ sender: "another account", signedIn: true, account: "sender" as const },
-		{ sender: "the payee itself", signedIn: true, account: "owner" as const },
-		// Signed out, Exits lists the selected account's own exits.
-		{ sender: "an account signed out of the pool", signedIn: false, account: "sender" as const },
-	])("every collect review says a sender that bridged in ties that bridge to the exit: $sender", async ({ signedIn, account }) => {
+		{ sender: "another account", signedIn: true, account: "sender", payee: ACCOUNTS.owner },
+		{ sender: "the payee itself", signedIn: true, account: "owner", payee: ACCOUNTS.owner },
+		{ sender: "the pool owner paying another payee", signedIn: true, account: "owner", payee: ACCOUNTS.sender, owner: true },
+		{ sender: "an account signed out of the pool", signedIn: false, account: "sender", payee: ACCOUNTS.sender },
+		{ sender: "no account at all", signedIn: false, account: null, payee: ACCOUNTS.sender },
+	] as const)("every collect review says a sender that bridged in ties that bridge to the exit: $sender", async (c) => {
 		const status: ExitStatus[] = ["ready", "ready"]
-		const payee = signedIn ? ACCOUNTS.owner : ACCOUNTS.sender
-		const specs = owned(2).map((spec) => ({ ...spec, payee }))
-		const app = collectAllApp(specs, status, batchOver(status))
-		if (signedIn) await signIn(app.user)
-		act(() => app.control.selectL1Account(account))
+		// A locked wallet tells the page it shares no account.
+		const listeners: ((a: Address[]) => void)[] = []
+		const lockable = (s: DataSource): DataSource => ({
+			...s,
+			l1: {
+				...s.l1,
+				onAccountsChanged: (f) => {
+					listeners.push(f)
+					return s.l1.onAccountsChanged(f)
+				},
+			},
+		})
+		const specs = owned(2).map((spec) => ({ ...spec, payee: c.payee }))
+		const app = collectAllApp(specs, status, batchOver(status), undefined, vi.fn(), lockable)
+		if (c.signedIn) await signIn(app.user)
+		if (c.account === null)
+			act(() => {
+				for (const f of listeners) f([])
+			})
+		else act(() => app.control.selectL1Account(c.account))
 		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		const listed = c.account === "sender" || (c.account === "owner" && c.payee === ACCOUNTS.owner)
+		if (!listed) {
+			await app.user.type(screen.getByLabelText("Look up exits for another payee"), c.payee)
+			await app.user.click(screen.getByRole("button", { name: "Look up" }))
+		}
 		const rows = await screen.findAllByRole("button", { name: "Collect on Ethereum" })
 		await app.user.click(rows[0] as HTMLElement)
 		expect(review().getByTestId("collect-entry-note").textContent).toBe(
 			"If the account sending this collect ever sent a bridge in, collecting from it ties that bridge to this exit in public. Collect from an account that did not.",
 		)
+		// The owner's yes and the missing sender each take their own branch of the review; the note stands outside both.
+		if ("owner" in c) review().getByTestId("collect-owner-override")
+		if (c.account === null) review().getByText("No Ethereum account")
 		await app.user.click(review().getByRole("button", { name: "Back" }))
 		await app.user.click(await screen.findByRole("button", { name: /^Collect all 2 paying/ }))
 		expect(allReview().getByTestId("collect-entry-note").textContent).toBe(
 			"If the account sending these collects ever sent a bridge in, collecting from it ties that bridge to these exits in public. Collect from an account that did not.",
 		)
+		if ("owner" in c) allReview().getByTestId("collect-owner-override")
 	})
 
 	test("reviews one payee's ready exits, their total and Multicall3's full address, then collects them in one batch from the reviewed sender", async () => {

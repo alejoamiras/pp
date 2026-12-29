@@ -36,8 +36,10 @@ const RAGEQUIT_PUBLIC =
 const COLLECT = "The exit is on Aztec. Collect it on Ethereum from Exits once its epoch is proven."
 const COLLECT_FINAL =
 	"The exit is on Aztec. Collect it on Ethereum from Exits once its epoch is proven and Ethereum has finalized that proof."
-const COLLECT_PAYER =
-	"Collecting it on Ethereum later takes a funded Ethereum account to pay the gas. Not your pool owner's: collecting from it links the owner to this payee in public."
+/** The two accounts every exit's review warns off paying its collect from: the page knows neither one's bridges. */
+export const PAYER_RULE =
+	"not your pool owner's, and not one that sent a bridge in. Collecting from either links it to this payee in public."
+const COLLECT_PAYER = `Collecting it on Ethereum later takes a funded Ethereum account to pay the gas: ${PAYER_RULE}`
 const BALANCE_PUBLIC = "Public: your Aztec account, the payee and the amount."
 export const PRIVATE_PUBLIC =
 	"Public: the payee and the amount. This transaction does not name your Aztec account, but the amount and the timing can still link it to you."
