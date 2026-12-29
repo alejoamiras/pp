@@ -38,9 +38,10 @@ const KIB = 1024
 const MIB = 1024 * KIB
 
 /**
- * The plaintext lengths a `signValidity` request is padded to, smallest first: a floor that holds every request this
- * repository's clients write within their own limits, then powers of two, then the enclave's cap on the method
- * (`VALIDITY_REQUEST_MAX_BYTES`, which `@pp/tee-enclave`'s parity test pins to the last).
+ * The plaintext lengths a `signValidity` request is padded to, smallest first: a floor that holds every claims request
+ * and, at the sizes measured on the local stack, every ragequit chunk and every spend of up to four notes; then powers
+ * of two; then the enclave's cap on the method (`VALIDITY_REQUEST_MAX_BYTES`, which a test of `@pp/tee-enclave` pins
+ * to the last). A larger request shows the host its larger bucket.
  */
 export const VALIDITY_REQUEST_BUCKETS: readonly number[] = [256 * KIB, 512 * KIB, MIB, 2 * MIB, 4 * MIB, (13 * MIB) / 2]
 

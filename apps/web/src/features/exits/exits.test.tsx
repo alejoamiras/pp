@@ -144,8 +144,8 @@ describe("exits", () => {
 		},
 	)
 
-	// Fails if a collect's end reads the posted lists: a check under lists posted meanwhile downloads them from the bot,
-	// which would tell whoever runs it when the collect ended.
+	// Fails if a collect's end reads the posted lists again: they load in the background at the page's own pace and a check
+	// reads only what is loaded, so a load at a collect's end would tell whoever runs the bot when the collect ended.
 	test("a collect's end reads the exits again, and leaves the allow list alone", async () => {
 		let settled = false
 		const settle = async () => {
