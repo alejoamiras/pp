@@ -67,6 +67,11 @@ timeout, Retry-After clamped, an over-cap log answer turned into `-32602` as abo
 full block's logs. A viem without that setting (2.45.3, pp-env's SDK) has no cap of its own, so every refusal here, an
 answer with no body past 10 MiB included, reaches it as its `HttpRequestError`.
 
+`FinalizedBlocks` is one endpoint's finalized block, for the scans that keep answers to ranges it covers (bridge-core's
+`FinalWindows`, pool-client's kept logs): `at(request, head)` reads `eth_getBlockByNumber("finalized")` once per head
+above every head it was asked at before, and never answers past `head`. An endpoint that refuses the read or names no
+block gives `undefined` until a higher head, and then nothing is kept.
+
 ## Limits
 
 - A per-request `signal` (viem's `request(args, { signal })`) replaces viem's timer, so such a read is bounded by that
