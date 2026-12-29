@@ -36,6 +36,7 @@ import {
 	withS1,
 } from "@pp/bridge-core/validity-request"
 import { registerWalletSchema } from "@pp/bridge-core/wallet-schema"
+import { exitContentV1 } from "@pp/bridge-spec"
 import { validityLogsV1, validitySiloedTagV1 } from "@pp/bridge-spec/aztec/da"
 import { registerSignerLeaf } from "@pp/bridge-spec/aztec/register-signer"
 import { publishedValidityV1, type ValidityBodyV1, type ValidityV1, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
@@ -56,11 +57,11 @@ import {
 	harness,
 	intent,
 	type SpendWorld,
+	screenedIntent,
 	simulated,
 	spendWorld,
 	spendWorldWithoutChange,
 	type TransferWorld,
-	transferIntent,
 	transferWorld,
 	word,
 } from "./spend-fixture"
@@ -174,21 +175,39 @@ function provenTx({ enqueued = [], logs = [], effects }: Proven): Tx {
 
 type AnyWorld = SpendWorld<RagequitWorld | ScreenedWorld>
 
+/** The hub's ticket and the token's checked burn a screened exit of `w` enqueues. */
+async function exitCalls(w: ScreenedWorld) {
+	const hub = AztecAddress.fromStringUnsafe(w.core.hub)
+	const token = AztecAddress.fromStringUnsafe(w.core.token)
+	const [exit] = w.request.exits
+	const amount = exit!.parts.reduce((sum, p) => sum + p.amount, 0n)
+	const root = w.request.asp!.liveness.record.root
+	return {
+		ticket: await enqueued(hub, "_exit_ticket", [token, EthAddress.fromString(exit!.payee), amount]),
+		burn: await enqueued(token, "finish_checked_burn", [new Fr(root)], undefined, labelledTokenArtifact),
+	}
+}
+
+const SCREENED_CALLS = ["transfer_private", "transfer_private_labels", "exit_private", "exit_private_pair"]
+
 /**
  * What proving `payload` makes, as the chain would: a call to the hub's `ragequit` enqueues its `_ragequit_ticket` and
- * makes the world's effects under the payload's seed, and so does the token's `transfer_private` but for the ticket; a
- * validity capsule publishes its S1 under the token's tag.
+ * makes the world's effects under the payload's seed, and so does a screened spend's call but for the ticket, an exit
+ * enqueuing its own ticket and checked burn instead; a validity capsule publishes its S1 under the token's tag.
  */
 async function proofOf(payload: ExecutionPayload, world: AnyWorld): Promise<Tx> {
 	const { w } = world
 	const hub = AztecAddress.fromStringUnsafe(w.core.hub)
-	const token = AztecAddress.fromStringUnsafe(w.core.token)
 	const ragequit = payload.calls.some((c) => c.to.equals(hub) && c.name === "ragequit")
-	const transfer = payload.calls.some((c) => c.to.equals(token) && c.name === "transfer_private")
+	const screened = payload.calls.some((c) => SCREENED_CALLS.includes(c.name))
 	const capsule = payload.capsules.find((c) => c.storageSlot.equals(VALIDITY_PAYLOAD_SLOT))
 	const s1 = capsule && validityFromCapsule(capsule.data)
 	const logs = s1 ? await s1Logs(s1, w.core.token) : []
-	if (transfer) return provenTx({ logs, effects: (await simulated(payload, world)).effects })
+	if (screened && w.request.kind === "screened") {
+		const exiting = w.request.exits.length > 0 ? await exitCalls(w as ScreenedWorld) : undefined
+		const enqueued = exiting ? [exiting.burn, exiting.ticket] : []
+		return provenTx({ enqueued, logs, effects: (await simulated(payload, world)).effects })
+	}
 	if (!ragequit) return provenTx({ logs })
 	const ticket = await enqueued(hub, "_ragequit_ticket", ticketArgs(world as SpendWorld))
 	return provenTx({ enqueued: [ticket], logs, effects: (await simulated(payload, world)).effects })
@@ -331,7 +350,7 @@ async function sendHarness<W extends RagequitWorld | ScreenedWorld = RagequitWor
 	const sealed = async (seed = "05", signed = (body: ValidityBodyV1) => signedS1(body)) => {
 		const asked =
 			w.request.kind === "screened"
-				? transferIntent(world as unknown as TransferWorld, seed)
+				? screenedIntent(world as unknown as TransferWorld, seed)
 				: intent(seed, {}, world as unknown as SpendWorld)
 		const answer = await seal.ask(asked)
 		if (!answer.ok) throw new Error(`refused ${answer.refusal}`)
@@ -624,16 +643,17 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		expect(h.count("simulate")).toBe(0)
 	})
 
-	it("refuses the hub's exit_private, exit_private_pair and exit_public as unsupported, before any proof", async () => {
+	it("refuses, before any proof, the hub's exit_public as unsupported, and a private exit or a send from several labels that carries no S1", async () => {
 		const h = await sendHarness()
-		for (const name of ["exit_private", "exit_private_pair", "exit_public"]) {
-			const exit = new ExecutionPayload([await call(tokenBridgeHubArtifact, h.hub, name)], [], [])
-			refused(h, await h.send(exit), "SPEND_EXIT_UNSUPPORTED")
-		}
+		const exit = async (name: string) => new ExecutionPayload([await call(tokenBridgeHubArtifact, h.hub, name)], [], [])
+		refused(h, await h.send(await exit("exit_public")), "SPEND_EXIT_UNSUPPORTED")
+		for (const name of ["exit_private", "exit_private_pair"]) refused(h, await h.send(await exit(name)), "SPEND_SEND_REFUSED")
+		const labels = new ExecutionPayload([await call(labelledTokenArtifact, h.token, "transfer_private_labels")], [], [])
+		refused(h, await h.send(labels), "SPEND_SEND_REFUSED")
 		expect(h.count("simulate")).toBe(0)
 	})
 
-	it("refuses an ordinary send whose proof enqueues a hub ticket or exit, publishes a ragequit S1, or carries hub calldata that does not decode", async () => {
+	it("refuses an ordinary send whose proof enqueues a ragequit ticket or the public exit, publishes a ragequit S1, or carries hub calldata that does not decode", async () => {
 		const h = await sendHarness()
 		const { s1 } = await h.sealed()
 		const ordinary = await h.ordinary()
@@ -644,7 +664,6 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		const exitPublic = (data: Fr[]) => publicCall(h.hub, data)
 		const cases: [Proven, string][] = [
 			[{ enqueued: [await enqueued(h.hub, "_ragequit_ticket", args)] }, "SPEND_SEND_REFUSED"],
-			[{ enqueued: [await enqueued(h.hub, "_exit_ticket", exitArgs)] }, "SPEND_EXIT_UNSUPPORTED"],
 			[{ enqueued: [await exitPublic(exitData)] }, "SPEND_EXIT_UNSUPPORTED"],
 			[{ logs: await s1Logs(s1, h.world.w.core.token) }, "SPEND_SEND_REFUSED"],
 			// The SDK hands an empty calldata for a hash it holds none for.
@@ -659,6 +678,27 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 			refused(h, await h.send(ordinary), code)
 		}
 		expect(h.proved()).toBe(cases.length)
+	})
+
+	it("refuses an ordinary send whose proof settles a screened exit with no S1 of its own, or with a claims S1", async () => {
+		const h = await sendHarness()
+		const { body } = await h.sealed()
+		const ticket = await enqueued(h.hub, "_exit_ticket", ticketArgs(h.world).slice(0, 3))
+		const burn = await enqueued(h.token, "finish_checked_burn", [Fr.random()], undefined, labelledTokenArtifact)
+		const claims = await s1Logs(await signedS1({ ...body, kind: "claims" }), h.world.w.core.token)
+		// Another contract's private code calls the hub's exit: the payload's top-level calls show none of it.
+		const cases: Proven[] = [
+			{ enqueued: [burn, ticket] },
+			{ enqueued: [ticket] },
+			{ enqueued: [burn] },
+			{ enqueued: [burn, ticket], logs: claims },
+		]
+		const replies: string[] = []
+		for (const proof of cases) {
+			h.prover.prove = async () => provenTx(proof)
+			replies.push(await h.send(await h.ordinary()))
+		}
+		expect([replies, h.submitted()]).toEqual([cases.map(() => "SPEND_SEND_REFUSED"), [0, 0]])
 	})
 
 	it("refuses, before any proof, a validity capsule out of its one layout, or two of them", async () => {
@@ -858,6 +898,20 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		expect([h.transported.length, h.proved()]).toEqual([1, 1 + publicSteps.length])
 	})
 
+	it("refuses a ragequit whose proof enqueues its ticket twice, none, or an exit's call beside it, and drops the entry", async () => {
+		const h = await sendHarness()
+		const ticket = await enqueued(h.hub, "_ragequit_ticket", ticketArgs(h.world))
+		const exitTicket = await enqueued(h.hub, "_exit_ticket", ticketArgs(h.world).slice(0, 3))
+		const burn = await enqueued(h.token, "finish_checked_burn", [Fr.random()], undefined, labelledTokenArtifact)
+		const steps = [[ticket, ticket], [], [ticket, exitTicket], [ticket, burn]]
+		for (const step of steps) {
+			const { payload, entry } = await h.sealed()
+			h.prover.prove = async (p) => ({ ...(await proofOf(p, h.world)), getPublicCallRequestsWithCalldata: () => step }) as Tx
+			refused(h, await h.send(payload), "SPEND_SEND_REFUSED", entry)
+		}
+		expect(h.proved()).toBe(steps.length)
+	})
+
 	it("refuses, before any proof, a screened transfer whose argument or seed differs from its entry's, or a transfer carrying a ragequit's S1, and drops the entry", async () => {
 		const h = await sendHarness({ world: await transferWorld() })
 		const amount = (c: FunctionCall) => FunctionCall.from({ ...c, args: c.args.map((a, i) => (i === 1 ? a.add(Fr.ONE) : a)) })
@@ -907,17 +961,103 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		expect([h.transported.length, h.proved()]).toEqual([1, 1 + lapses.length])
 	})
 
+	it("sends a screened exit's kept payload with its S1 when its proof enqueues exactly its checked burn and ticket", async () => {
+		for (const shape of ["oneExit", "pairExit"] as const) {
+			const h = await sendHarness({ world: await transferWorld({ shape }) })
+			const { payload, entry } = await h.sealed()
+			expect(await h.send(payload), shape).toBe(SENT)
+			expect([h.dropped(entry), h.transported.length], shape).toEqual([true, 1])
+		}
+	})
+
+	it("refuses a screened exit whose proof enqueues a call more or fewer or either's calldata at the other contract, spends another note, publishes another S1, or sends to another payee or amount", async () => {
+		const world = await transferWorld({ shape: "pairExit" })
+		const h = await sendHarness({ world })
+		const { ticket, burn } = await exitCalls(world.w)
+		const ragequitTicket = await enqueued(h.hub, "_ragequit_ticket", [
+			h.token,
+			EthAddress.fromString(`0x${"bb".repeat(20)}`),
+			1n,
+			LABEL,
+		])
+		const steps = [
+			[ticket],
+			[burn],
+			[burn, ticket, ticket],
+			[burn, burn, ticket],
+			[burn, ticket, ragequitTicket],
+			// No function of the other contract has either selector, so these fail to decode before the multiset.
+			[await publicCall(h.hub, burn.calldata), ticket],
+			[burn, await publicCall(h.token, ticket.calldata)],
+		]
+		for (const step of steps) {
+			const { payload, entry } = await h.sealed()
+			h.prover.prove = async (p) => ({ ...(await proofOf(p, h.world)), getPublicCallRequestsWithCalldata: () => step }) as Tx
+			refused(h, await h.send(payload), "SPEND_SEND_REFUSED", entry)
+		}
+		const effectsOf = (tx: Tx): SimulatedEffects => ({
+			nullifiers: tx.data.getNonEmptyNullifiers(),
+			noteHashes: tx.data.getNonEmptyNoteHashes(),
+			l2ToL1Msgs: tx.data.getNonEmptyL2ToL1Msgs(),
+		})
+		const [exit] = world.w.request.exits
+		const sum = exit!.parts.reduce((total, p) => total + p.amount, 0n)
+		const portal = EthAddress.fromString(world.w.core.portal)
+		const message = (payee: Hex, amount: bigint) => [
+			{ contractAddress: h.hub, message: { recipient: portal, content: new Fr(exitContentV1({ payee, amount })) } },
+		]
+		/** The proof's own calls and logs, its effects edited; or, with `body`, the same body's S1 at another leaf. */
+		const lapses: [string, (tx: Tx, body: ValidityBodyV1) => Promise<Proven>][] = [
+			[
+				"another note",
+				async (tx) => ({
+					effects: { ...effectsOf(tx), nullifiers: effectsOf(tx).nullifiers.map((n, i) => (i === 2 ? Fr.random() : n)) },
+				}),
+			],
+			["another S1", async (_tx, body) => ({ logs: await s1Logs(await signedS1(body, KEY, LEAF + 1n), world.w.core.token) })],
+			["another payee", async (tx) => ({ effects: { ...effectsOf(tx), l2ToL1Msgs: message(`0x${"cc".repeat(20)}`, sum) } })],
+			["another amount", async (tx) => ({ effects: { ...effectsOf(tx), l2ToL1Msgs: message(exit!.payee, sum - 1n) } })],
+		]
+		for (const [what, lapse] of lapses) {
+			const { payload, entry, body } = await h.sealed()
+			h.prover.prove = async (p) => {
+				const tx = await proofOf(p, h.world)
+				const own = {
+					enqueued: tx.getPublicCallRequestsWithCalldata(),
+					logs: tx.data.getNonEmptyPrivateLogs(),
+					effects: effectsOf(tx),
+				}
+				return provenTx({ ...own, ...(await lapse(tx, body)) })
+			}
+			expect(await h.send(payload), what).toBe("SPEND_SEND_REFUSED")
+			expect([h.submitted(), h.dropped(entry)], what).toEqual([[0, 0], true])
+		}
+		expect(h.proved()).toBe(steps.length + lapses.length)
+	})
+
+	it("sends a transfer from two labels with its S1 when its proof enqueues nothing, and refuses one that enqueues an exit's call", async () => {
+		const h = await sendHarness({ world: await transferWorld({ shape: "labelsTransfer" }) })
+		const { payload, entry } = await h.sealed()
+		expect(await h.send(payload)).toBe(SENT)
+		expect(h.dropped(entry)).toBe(true)
+		const exitArgs = [h.token, EthAddress.fromString(`0x${"bb".repeat(20)}`), 1n]
+		const steps = [
+			[await enqueued(h.hub, "_exit_ticket", exitArgs)],
+			[await enqueued(h.token, "finish_checked_burn", [Fr.random()], undefined, labelledTokenArtifact)],
+		]
+		for (const step of steps) {
+			const next = await h.sealed("06")
+			h.prover.prove = async (p) => ({ ...(await proofOf(p, h.world)), getPublicCallRequestsWithCalldata: () => step }) as Tx
+			expect(await h.send(next.payload)).toBe("SPEND_SEND_REFUSED")
+			expect(h.dropped(next.entry)).toBe(true)
+		}
+		expect([h.transported.length, h.proved()]).toEqual([1, 1 + steps.length])
+	})
+
 	it("refuses, before any proof, a token call that spends a private note or that the token lacks, and both protected spends at once", async () => {
 		const h = await sendHarness()
 		const token = (name: string) => call(labelledTokenArtifact, h.token, name)
-		const spending = [
-			"transfer_private_pair",
-			"transfer_private_labels",
-			"unshield",
-			"unshield_pair",
-			"unshield_public_notes",
-			"burn_for_exit",
-		]
+		const spending = ["transfer_private_pair", "unshield", "unshield_pair", "unshield_public_notes", "burn_for_exit"]
 		const unknown = FunctionCall.from({ ...(await token("shield")), selector: FunctionSelector.fromField(new Fr(0xdeadbeefn)) })
 		const payloads = [
 			...(await Promise.all(spending.map(async (n) => new ExecutionPayload([await token(n)], [], [])))),
@@ -1065,7 +1205,7 @@ describe("TestWallet's send-time check", () => {
 		internals.spend = { manifest: { chainId: 31337, pool: {}, bridge }, policy: true, l1: () => ({}) }
 		internals.sends = internals.spendSends()
 		const exit = new ExecutionPayload(
-			[await call(tokenBridgeHubArtifact, AztecAddress.fromStringUnsafe(w.core.hub), "exit_private")],
+			[await call(tokenBridgeHubArtifact, AztecAddress.fromStringUnsafe(w.core.hub), "exit_public")],
 			[],
 			[],
 		)
