@@ -365,17 +365,20 @@ export function requestStatuses(d: RequestStatusDeps): RequestStatuses {
 	const cadences = new Map<AztecAddress, Cadence>()
 	/** Per owner, how many listings have started and the number of the last one whose rows were recorded. */
 	const listings = new Map<AztecAddress, { started: number; recorded: number }>()
-	/** Bumped by `forget`; a listing or poll started under an older one writes nothing back. */
-	let generation = 0
+	/**
+	 * Aborted by `forget`, which starts the next one: a listing or a poll begun under an earlier one writes nothing back,
+	 * and a poll queued under one never starts.
+	 */
+	let era = new AbortController()
 
 	const start = (owner: AztecAddress, c: Cadence): Promise<Read> => {
 		const rows = openings.get(owner) ?? new Map<bigint, Opening | null>()
-		const gen = generation
+		const { signal } = era
 		const done = d
 			.paidEvent()
 			.then((meta) => pollRows(d, meta, d.token, rows, checkpoints.get(owner) ?? null))
 			.then(({ read, kept }) => {
-				if (gen !== generation) return read
+				if (signal.aborted) return read
 				if (kept) checkpoints.set(owner, kept)
 				else checkpoints.delete(owner)
 				return read
@@ -388,9 +391,11 @@ export function requestStatuses(d: RequestStatusDeps): RequestStatuses {
 		return done
 	}
 	const enqueue = (owner: AztecAddress, c: Cadence): Promise<Read> => {
+		const { signal } = era
 		const ended = c.running ? c.running.done.then(noop, noop) : Promise.resolve()
 		const queued: Promise<Read> = ended
 			.then(() => {
+				if (signal.aborted) throw unknown()
 				const wait = c.endedAt === null ? 0 : c.endedAt + d.gapMs - d.timer.now()
 				return wait > 0 ? d.timer.sleep(wait) : true
 			})
@@ -399,6 +404,7 @@ export function requestStatuses(d: RequestStatusDeps): RequestStatuses {
 			.then(
 				() => {
 					if (c.queued === queued) c.queued = null
+					if (signal.aborted) throw unknown()
 					return start(owner, c)
 				},
 				(err: unknown) => {
@@ -434,9 +440,9 @@ export function requestStatuses(d: RequestStatusDeps): RequestStatuses {
 			const l = listings.get(owner) ?? { started: 0, recorded: 0 }
 			listings.set(owner, l)
 			const n = ++l.started
-			const gen = generation
+			const { signal } = era
 			return (rows) => {
-				if (gen === generation) record(owner, l, n, rows)
+				if (!signal.aborted) record(owner, l, n, rows)
 			}
 		},
 		async status(commitment) {
@@ -450,7 +456,8 @@ export function requestStatuses(d: RequestStatusDeps): RequestStatuses {
 			return read.complete ? { status: "waiting" } : { status: "checking" }
 		},
 		forget() {
-			generation++
+			era.abort()
+			era = new AbortController()
 			for (const m of [openings, lowest, ownerOf, checkpoints, cadences, listings]) m.clear()
 		},
 	}

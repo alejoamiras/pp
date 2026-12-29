@@ -27,7 +27,6 @@ import { walletWaits } from "../wallet-waits"
 import type { HeldWallet, RealConnector } from "../wallet/connector"
 import { loadRealConnector } from "../wallet/load"
 import type { AztecDeps, AztecViews, DiscoveryPinning } from "./aztec"
-import type { EnclaveSealer } from "./claim-s1"
 import { stackClock } from "./clock"
 import { type InjectedWallet, stackL1 } from "./l1"
 import type { SealedRagequit } from "./ragequit-s1"
@@ -77,8 +76,6 @@ const current = (): HeldWallet | null => connector?.current() ?? null
 const sessionChunk = loadOnce(() => importChunk(import("./session")))
 /** The page's signer verdict: the sealer's, once it loads, and clear before, when no check has run. */
 const signer = watchRelay()
-/** Set once the claims sealer loads, so forgetting before then loads nothing. */
-let loadedSealer: EnclaveSealer | undefined
 /**
  * The claims sealer, where the manifest names the enclave signer: it seals claims' S1s and pins the wallet's discovery.
  * A pinned build loads the session chunk for it at its first token read.
@@ -88,7 +85,6 @@ const loadSealer = loadOnce(() =>
 		.then((m) => m.claimSealerFor(manifest, l1.reads))
 		.then((sealer) => {
 			if (sealer) signer.attach(sealer.watch)
-			loadedSealer = sealer
 			return sealer
 		}),
 )
@@ -276,10 +272,7 @@ async function requestRead<T>(read: (r: RequestSide) => Promise<T>): Promise<T> 
 
 const sessions: SessionPort = {
 	open: async (a) => (await loadSessions()).open(a),
-	forget: async () => {
-		loadedSealer?.forget()
-		return (await loadSessions()).forget()
-	},
+	forget: async () => (await loadSessions()).forget(),
 }
 
 const aztec: AztecPort = {

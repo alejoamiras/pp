@@ -64,14 +64,10 @@ let ragequitDeps: Record<string, unknown> | null = null
 let feedDeps: Record<string, unknown> | null = null
 /** Each record feed built, as the calls made of it, in order. */
 const feeds: string[][] = []
-/** What the loaded requests and the claims sealer were asked, in order. */
+/** What the loaded requests were asked, in order. */
 const requestCalls: string[] = []
 /** The session chunk's claims sealer, which the sealed send must be handed. */
-const claimsSealer = {
-	watch: { subscribe: () => () => {} },
-	enclave: { link: async () => ({}) },
-	forget: () => requestCalls.push("forget sealer"),
-}
+const claimsSealer = { watch: { subscribe: () => () => {} }, enclave: { link: async () => ({}) } }
 /** The allow list's own progress callback, and its answer to a Check again. */
 let allowProgress: ((p: unknown) => void) | null = null
 const allowCalls: string[] = []
@@ -448,14 +444,6 @@ test("a request read asked for before a forget that comes while the requests loa
 	await source.receipts.requestStatus(1n)
 	source.receipts.forgetRequestStatuses()
 	expect(requestCalls).toEqual(["codes", "forget", "status", "forget"])
-})
-
-test("forgetting the sessions forgets the claims sealer's kept seeds once the sealer has loaded", async () => {
-	const source = await (await import("./index")).loadSource()
-	await source.sessions.forget()
-	expect(requestCalls).toEqual([])
-	await source.sessions.forget()
-	expect(requestCalls).toEqual(["forget sealer"])
 })
 
 test("the adapters see the connection's wallet only once the connector holds one", async () => {
