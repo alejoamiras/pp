@@ -306,7 +306,7 @@ export const SUITES: Suite[] = [
 			].join(" && "),
 		],
 		minutes: 8,
-		expected: 316,
+		expected: 324,
 		env: { FC_RUNS_SCALE: "4" },
 		count: freshPassed,
 		list: { argv: ["bun", "packages/bridge-spec/vectors/fresh.ts", "--list"], count: freshListed },
@@ -338,8 +338,8 @@ export const SUITES: Suite[] = [
 		name: "asp-bot-properties",
 		cwd: "packages/asp-bot",
 		argv: ["bun", "run", "test", "src/asp.property.test.ts", "src/births/incremental.property.test.ts"],
-		minutes: 5,
-		expected: 8,
+		minutes: 11,
+		expected: 9,
 		env: { FC_RUNS_SCALE: "10" },
 	}),
 	boundedSuite({
@@ -580,9 +580,9 @@ export const JOBS: Job[] = [
 	{ name: "enclave-reproducible", minutes: 20, suites: ["enclave-reproducible"] },
 	{
 		name: "short-suites",
-		// 59 minutes for the bounded suites' bounds and 5 for what has no bound, the tee rehearsal (161 s on a fast
-		// host) and the L1 builds, with a quarter in hand. At their measured times all eleven take about 10.
-		minutes: 80,
+		// 65 minutes for the bounded suites' bounds and 5 for what has no bound, the tee rehearsal (161 s on a fast
+		// host) and the L1 builds, with a quarter in hand. At their measured times all eleven take about 11.
+		minutes: 88,
 		suites: [
 			"label-paths-properties",
 			"bridge-spec-properties",

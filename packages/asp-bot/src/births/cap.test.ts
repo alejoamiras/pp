@@ -259,6 +259,23 @@ describe("a full birth list", () => {
 		expect(scan.counts.cap).toBe("below")
 	})
 
+	// Fails if a payment refused for good still holds the cutoff from its block: no judgment open below the cutoff
+	// could change the list.
+	it("holds the cutoff from a commitment's payments that may stand, never from one refused for good", async () => {
+		const shields = [await shield("0xa1", 2, 0, [0x51n]), await shield("0xa2", 3, 0, [0x52n]), await shield("0xa3", 4, 0, [0x53n])]
+		const refused = await payment(1n, "0xb1", 1)
+		const open = {
+			event: { ...refused.event, txHash: "0xb2", block: 6 },
+			receipt: { ...refused.receipt, block: 6, blockHash: hashOf(6) },
+		}
+		const w = world(shields, [refused, open])
+		w.read = (txHash, _, chain) =>
+			txHash === "0xb1" ? { ...chain, success: false } : txHash === "0xb2" ? { ...chain, consistent: false } : chain
+		const scan = await reader(w.src, 2).r.leaves(PIN)
+		expect(sorted(scan.leaves)).toEqual(sorted([...(shields[0] as Shield).leaves, ...(shields[1] as Shield).leaves]))
+		expect(scan.counts.cap).toBe("full")
+	})
+
 	it("builds the same full list in a fresh reader, as after a restart", async () => {
 		const shields = [await shield("0xa3", 4, 0, [0x53n]), await shield("0xa1", 2, 0, [0x51n]), await shield("0xa2", 2, 1, [0x52n])]
 		const one = (await reader(world(shields).src, 2).r.leaves(PIN)).leaves

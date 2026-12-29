@@ -108,7 +108,7 @@ type Stats = typeof STATS
  * the scan's first `cap` births in chain order.
  */
 class Run {
-	readonly chain = new Chain()
+	readonly chain: Chain
 	readonly src: ModelSource
 	reader: BirthReader
 	/** The last set returned, while every tick since then built on its frontier whole. */
@@ -120,6 +120,9 @@ class Run {
 		private readonly h: History,
 		private readonly cap?: number,
 	) {
+		// The contract's nullifiers allow one standing payment per commitment and per E.x; past the cap, a later one
+		// that the model alone allows would refuse a request already in the list.
+		this.chain = new Chain(cap !== undefined)
 		this.src = new ModelSource(this.chain, mode, prng(h.seed), h.window)
 		this.reader = this.newReader()
 	}
@@ -134,6 +137,7 @@ class Run {
 		else if (s.kind === "reorg") reorg(this.chain, s.depth, s.reinclude ? 2 : 0)
 		else if (s.kind === "back") this.chain.back()
 		else if (s.kind === "restart") {
+			this.src.restart()
 			this.reader = this.newReader()
 			this.last = null
 		} else await this.tick(s)

@@ -207,7 +207,10 @@ when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no su
 - `main` is the only long-lived branch. Work lands through squash-merged pull requests; the PR
   title becomes the commit subject, so write it as a Conventional Commit of at most 93 characters.
   `commit-messages-status` lints "<title> (#<number>)" and the PR's own commits, never main's (a sync
-  carries those), and re-runs on a title edit or a retarget.
+  carries those), and re-runs on a title edit or a retarget. It fails on a base change, GitHub's own
+  after a lower stacked pull request merges included, and after it while a pull-request run on the
+  head predates the change, until a new commit: merge the new base and push, or push an empty commit
+  when the branch already holds it.
 - Pull-request workflows other than `nightly.yml` have no `branches:` filter, so CI runs whatever
   the base: `main`, an integration branch or a lower PR in a stack. All but `commit-messages.yml`
   also run on every push to `main`, keyed by commit so that run and a pull request's never cancel
@@ -240,8 +243,9 @@ when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no su
   pull request (`.github/workflows/nightly.yml`), which counts its legs through the API, not `needs`.
   It starts when a pull request into `oxide` is opened, reopened, pushed or marked ready for review,
   and on nothing else. After a retarget (GitHub's own when a lower stacked pull request merges
-  included) or a push by a workflow's token, push again, close and reopen it, or mark a draft ready
-  for review; after a head commit that carries `[skip ci]`, push a commit without it. Otherwise
+  included), merge the new base and push, or push an empty commit when the branch already holds it.
+  After a push by a workflow's token, push again, close and reopen it, or mark a draft ready for
+  review; after a head commit that carries `[skip ci]`, push a commit without it. Otherwise
   `nightly-status` never reports and the merge waits; a merge conflict also keeps it from starting.
   If a cancelled run leaves `nightly-status` red or cancelled, re-run it or start another: a push,
   a reopen, or a draft marked ready for review. The check waits for the plan and the blocking legs

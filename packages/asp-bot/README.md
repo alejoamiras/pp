@@ -227,7 +227,10 @@ since the last one, not the whole history.
   never pushes out a birth already posted. A judgment not final counts from the lower of the blocks its
   finder and its receipt name, and only a receipt that names the transaction's position in its block is
   final; the bot takes that position from its node. A commitment already in the list takes no second
-  place while another of its payments is open.
+  place while another of its payments is open, and a payment refused for good holds no cutoff. At a full
+  list, an event the node or PXE reports late or above its own block can swap one birth for another (a
+  PXE that keeps placing a birth high while its receipt read fails lets a later birth post first); the
+  bot then posts and signs its own list.
 - **Restart.** The kept verdicts live in memory only, so a restart, like a reorg below the proven tip,
   costs one full scan. At 2^18 births, 135 ms per node call and 8 reads in flight, that is about 17
   minutes when shields come 21 to a transaction, and hours when every birth is its own transaction.

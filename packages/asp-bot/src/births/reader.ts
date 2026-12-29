@@ -62,7 +62,7 @@ export const NO_BIRTHS: BirthCounts = {
 
 /**
  * `leaves` is null while any judgment is pending or, at the cap, while one not final could enter ahead of a birth the
- * list would hold: posting then would drop a birth the rules admit.
+ * list would hold: posting then would drop a birth the rules admit. A full list posts whatever is pending after it.
  */
 export type BirthScan = { leaves: bigint[] | null; counts: BirthCounts; error?: unknown }
 

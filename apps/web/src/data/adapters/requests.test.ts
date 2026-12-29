@@ -8,7 +8,7 @@ import { BIRTH_INTAKE_SLOT } from "@pp/label-paths"
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { z } from "zod"
 import { stageManifest } from "../capabilities"
-import { BridgeFailure, StatusLimitReached } from "../errors"
+import { BridgeFailure } from "../errors"
 import { BN254_P } from "../parse"
 import type { Stage } from "../ports"
 import type { AztecAddress } from "../stack-types"
@@ -521,7 +521,7 @@ describe("request status", () => {
 		await r.list([{ commitment: CODE.commitment, block: 10_030 }])
 		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toEqual({ status: "waiting" })
 		chain.log = [...othersPaid(10_020), { commitment: CODE.commitment, block: 10_031, amount: 5_000_000n }]
-		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toEqual({ status: "paid", amount: 5_000_000n })
+		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toEqual({ status: "paid", amount: 5_000_000n, final: true })
 		const [first] = r.pageReads()
 		expect(first).toMatchObject({ fromBlock: windowOf(10_030), toBlock: 40_001, referenceBlock: { number: 40_000, hash: at("cc") } })
 	})
@@ -533,7 +533,7 @@ describe("request status", () => {
 			await r.list([{ commitment: CODE.commitment, block: 9_000 }])
 			return r.requests.requestStatus(CODE.commitment)
 		}
-		for (const amount of [1n, (1n << 128n) - 1n]) await expect(read(amount)).resolves.toEqual({ status: "paid", amount })
+		for (const amount of [1n, (1n << 128n) - 1n]) await expect(read(amount)).resolves.toEqual({ status: "paid", amount, final: true })
 		for (const amount of [0n, -1n, 1n << 128n, 5]) await expect(read(amount)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 	})
 
@@ -558,8 +558,10 @@ describe("request status", () => {
 			{ commitment: 0xc3n, block: 1 },
 		])
 		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toMatchObject({ status: "paid" })
+		expect(r.pageReads()).toHaveLength(Math.ceil(31 / 7) + 1)
+		// The next poll goes on from the last finalized log the first one read: one empty page.
 		await expect(r.requests.requestStatus(0xc3n)).resolves.toEqual({ status: "waiting" })
-		expect(r.pageReads()).toHaveLength(2 * (Math.ceil(31 / 7) + 1))
+		expect(r.pageReads()).toHaveLength(Math.ceil(31 / 7) + 2)
 	})
 
 	test("a page that ends inside a transaction resumes at that transaction's next log", async () => {
@@ -836,15 +838,17 @@ describe("request status", () => {
 		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toEqual({ status: "waiting" })
 	})
 
-	test("a poll stopped at the page limit reads every row of its account unknown, the paid one too", async () => {
+	test("a poll stopped at the page limit after reading further reads its paid row paid and the rest checking; the next poll goes on", async () => {
 		chain.log = [{ commitment: CODE.commitment, block: 1 }, ...othersPaid(MAX_PAID_PAGES * 20, 2)]
 		const r = rig()
 		await r.list([
 			{ commitment: CODE.commitment, block: 1 },
 			{ commitment: 0xc3n, block: 1 },
 		])
-		const reads = await Promise.allSettled([r.requests.requestStatus(CODE.commitment), r.requests.requestStatus(0xc3n)])
-		expect(reads.map((s) => s.status === "rejected" && s.reason instanceof StatusLimitReached)).toEqual([true, true])
+		const poll = () => Promise.all([r.requests.requestStatus(CODE.commitment), r.requests.requestStatus(0xc3n)])
+		await expect(poll()).resolves.toEqual([{ status: "paid", amount: 1n, final: true }, { status: "checking" }])
 		expect(r.pageReads()).toHaveLength(MAX_PAID_PAGES)
+		await expect(poll()).resolves.toEqual([{ status: "paid", amount: 1n, final: true }, { status: "waiting" }])
+		expect(r.pageReads()).toHaveLength(MAX_PAID_PAGES + 2)
 	})
 })
