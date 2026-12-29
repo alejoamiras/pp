@@ -1,15 +1,15 @@
 /**
- * The ASP record's checks for a private send, as the allow list's worker runs them: plain data in and out, and none of
+ * The ASP record's checks for a screened spend, as the allow list's worker runs them: plain data in and out, and none of
  * the page's words, which `recordOutcome` gives the result. Imports nothing from the validity-request entry, which
  * would bundle contract artifacts into the worker.
  */
 import { parseSignedAspLists, ValidityRequestError, verifiedAspRecord } from "@pp/bridge-core/asp-record"
-import { pathFor } from "@pp/label-paths"
+import { type LabelPath, pathFor } from "@pp/label-paths"
 import type { RecordCheck, RecordResult } from "../ports"
 
 /**
- * `c.text` checked for a send from `c.label` at `c.tipSec` under `c.trust`: the enclave's record checks and the margin,
- * then the lists against their roots, the costly part, then the label's path.
+ * `c.text` checked for a spend from `c.labels` at `c.tipSec` under `c.trust`: the enclave's record checks and the margin,
+ * then the lists against their roots, the costly part once, then each label's path.
  * @throws anything but a refusal of the record, which the caller takes for a check that could not run
  */
 export function checkRecord(c: RecordCheck): RecordResult {
@@ -27,8 +27,12 @@ export function checkRecord(c: RecordCheck): RecordResult {
 		const code = (err.code === "POLICY_REFUSED" ? err.refusal : undefined) ?? err.code
 		return { ok: false, refusal: "check", code, signedAt: lists.signed.signedAt }
 	}
-	const path = pathFor(checked.snapshot, c.label)
+	const paths = new Map<bigint, LabelPath>()
+	for (const label of c.labels) {
+		const path = pathFor(checked.snapshot, label)
+		if (path === null) return { ok: false, refusal: "unlisted", label, l1Block: checked.liveness.record.l1Block }
+		paths.set(label, path)
+	}
 	// The lists stay here: a reply's structured clone is read on the main thread, and the main thread needs only these.
-	if (path === null) return { ok: false, refusal: "unlisted", l1Block: checked.liveness.record.l1Block }
-	return { ok: true, checked: { liveness: checked.liveness, path } }
+	return { ok: true, checked: { liveness: checked.liveness, paths } }
 }

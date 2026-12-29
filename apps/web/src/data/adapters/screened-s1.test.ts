@@ -52,6 +52,7 @@ const TARGETS = {
 	hub: A32("08") as AztecAddress,
 	token: A32("09") as AztecAddress,
 	sponsoredFpc: (await sponsoredFpcAddress()).toString() as AztecAddress,
+	portal: A20("0c") as Hex,
 	claimS1: true,
 }
 const CORE = {
