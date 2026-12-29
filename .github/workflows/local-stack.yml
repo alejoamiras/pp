@@ -340,8 +340,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.stack == 'true'
     runs-on: ubuntu-latest
-    # The step's 45 plus 6 for setup.
-    timeout-minutes: 51
+    # The step's 19 plus 6 for setup.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -356,8 +356,8 @@ jobs:
       - uses: ./.github/actions/bridge-evm-build
 
       - name: Policy and app-path cases
-        # Raised for one run that measures a new case; the bridge shards' 19 returns once it is measured.
-        timeout-minutes: 45
+        # The bridge shards' bound until a CI run measures this step; it took 6.7 min on a fast host.
+        timeout-minutes: 19
         working-directory: packages/bridge-core
         # A case filtered or renamed, or any test skipped or left to do, fails check-cases, so the experimental stack
         # must carry its signer.
@@ -380,6 +380,58 @@ jobs:
           path: |
             stack-x.log
             stack-x.json
+            ~/.cache/pp/bridge-sandbox/logs/*.log
+            ~/.cache/pp/asp-bot/logs/*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  stack-x-labels:
+    # The experimental stack's widest screened send, eight labels holding 43 notes, on a stack of its own: its setup
+    # (43 bridged notes and 15 claims) took 8.3 min, longer than every other policy case together.
+    name: experimental stack, eight-label send (STACK-X labels)
+    needs: changes
+    if: needs.changes.outputs.stack == 'true'
+    runs-on: ubuntu-latest
+    # The step's 19 plus 6 for setup.
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-bun
+
+      - uses: ./.github/actions/setup-aztec
+
+      - uses: ./.github/actions/ppv2-fetch
+
+      - uses: ./.github/actions/bridge-evm-build
+
+      - name: Eight-label send
+        # The bridge shards' bound until a CI run measures this step; its case alone took 8.3 min.
+        timeout-minutes: 19
+        working-directory: packages/bridge-core
+        # A case filtered or renamed, or any test skipped or left to do, fails check-cases, so this stack must carry its
+        # signer.
+        run: |
+          start=$(date +%s)
+          set +e
+          bun run test:integration:stack --experimental test/integration/stack/policy-labels.stack.test.ts \
+            --reporter=verbose --reporter=json --outputFile.json="$GITHUB_WORKSPACE/stack-x-labels.json" 2>&1 | tee "$GITHUB_WORKSPACE/stack-x-labels.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          echo "stack-x-labels wall-clock: $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$status" -eq 0 ] || exit "$status"
+          bun scripts/check-cases.ts stack-x-labels "$GITHUB_WORKSPACE/stack-x-labels.json"
+
+      - name: Upload stack logs on failure
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: stack-x-labels-logs
+          path: |
+            stack-x-labels.log
+            stack-x-labels.json
             ~/.cache/pp/bridge-sandbox/logs/*.log
             ~/.cache/pp/asp-bot/logs/*.log
           if-no-files-found: ignore
@@ -475,7 +527,7 @@ jobs:
   status:
     name: local-stack-status
     if: always()
-    needs: [changes, stack, bridge-stack, bridge-cases, stack-x, asp-bot]
+    needs: [changes, stack, bridge-stack, bridge-cases, stack-x, stack-x-labels, asp-bot]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -490,4 +542,5 @@ jobs:
           bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.cases }}" "${{ needs.bridge-stack.result }}"
           bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.cases }}" "${{ needs.bridge-cases.result }}"
           bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.stack-x.result }}"
+          bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.stack-x-labels.result }}"
           bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.asp-bot.result }}"

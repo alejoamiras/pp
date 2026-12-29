@@ -55,35 +55,28 @@ export const CASE_GROUPS = {
 	/**
 	 * The experimental stack: the policy cases on its own signer's HTTP front, a page's claims (AP1), its registry
 	 * without the dev key (AP2), an unshield whose public exit and change no S1 covers (TR6), and a client's own settle
-	 * through the policy co-signer (TP8). TP1 lands claims, a screened transfer, one of eight labels and a screened pair
-	 * exit; TP7 refuses a screened transaction sent past its expiry.
+	 * through the policy co-signer (TP8). TP1 lands claims, a screened transfer and a screened pair exit; TP7 refuses a
+	 * screened transaction sent past its expiry.
 	 */
-	"stack-x": [
-		"TP1 claims:",
-		"TP1 transfer:",
-		"TP1 labels:",
-		"TP1 pair:",
-		"TP2",
-		"TP3",
-		"TP4",
-		"TP5",
-		"TP6",
-		"TP7",
-		"AP1",
-		"AP2",
-		"TR6",
-		"TP8",
-	],
+	"stack-x": ["TP1 claims:", "TP1 transfer:", "TP1 pair:", "TP2", "TP3", "TP4", "TP5", "TP6", "TP7", "AP1", "AP2", "TR6", "TP8"],
+	/** The experimental stack's widest screened send, eight labels holding 43 notes, in a job of its own for its setup. */
+	"stack-x-labels": ["TP1 labels:"],
 } as const satisfies Record<string, readonly string[]>
 
 export type CaseGroup = keyof typeof CASE_GROUPS
 
+/** A file whose job runs it whole and fails on any skip, and the group that job checks. */
+export type RunElsewhere = { group: CaseGroup; file: string }
+
 /**
- * Where a group's reports may show a test skipped: in this file, as a case of this group, whose job runs the file
- * whole and fails on any skip. The shards skip the experimental stack's cases, which need its signer.
+ * Where a group's reports may show a test skipped: in one of these files, as a case of its group. The shards skip the
+ * experimental stack's cases, which need its signer.
  */
-export const SKIPS_RUN_IN: Partial<Record<CaseGroup, { group: CaseGroup; file: string }>> = {
-	bridge: { group: "stack-x", file: "test/integration/stack/policy.stack.test.ts" },
+export const SKIPS_RUN_IN: Partial<Record<CaseGroup, readonly RunElsewhere[]>> = {
+	bridge: [
+		{ group: "stack-x", file: "test/integration/stack/policy.stack.test.ts" },
+		{ group: "stack-x-labels", file: "test/integration/stack/policy-labels.stack.test.ts" },
+	],
 }
 
 type Assertion = { title: string; status: string }
@@ -104,12 +97,10 @@ export function missingCases(required: readonly string[], reports: readonly Repo
  * Each report that failed, file that did not pass (one that failed to load has no tests to read), and test that did
  * not pass and is not a skip `elsewhere` allows, with its status.
  */
-export function unrunTests(reports: readonly Report[], elsewhere?: { group: CaseGroup; file: string }): string[] {
+export function unrunTests(reports: readonly Report[], elsewhere: readonly RunElsewhere[] = []): string[] {
 	const allowed = (file: string | undefined, a: Assertion) =>
 		a.status === "skipped" &&
-		elsewhere !== undefined &&
-		(file ?? "").endsWith(`/${elsewhere.file}`) &&
-		CASE_GROUPS[elsewhere.group].some((id) => a.title.startsWith(`${id} `))
+		elsewhere.some((e) => (file ?? "").endsWith(`/${e.file}`) && CASE_GROUPS[e.group].some((id) => a.title.startsWith(`${id} `)))
 	return reports.flatMap((r, i) => [
 		...(r.success === false ? [`report ${i + 1}: success false`] : []),
 		...r.testResults.flatMap((t) => [
