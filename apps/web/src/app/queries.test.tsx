@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { focusManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query"
+import { focusManager, onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query"
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { afterEach, describe, expect, test, vi } from "vitest"
@@ -25,6 +25,7 @@ import {
 afterEach(() => {
 	cleanup()
 	focusManager.setFocused(undefined)
+	onlineManager.setOnline(true)
 	vi.restoreAllMocks()
 })
 
@@ -252,6 +253,8 @@ describe("the ASP record's background read", () => {
 		await waitFor(() => expect(shown.result.current.data).toBeDefined())
 		act(() => focusManager.setFocused(false))
 		act(() => focusManager.setFocused(true))
+		act(() => onlineManager.setOnline(false))
+		act(() => onlineManager.setOnline(true))
 		await new Promise((r) => setTimeout(r, 30))
 		expect(slow).toHaveBeenCalledTimes(1)
 	})
@@ -307,9 +310,9 @@ test("reads the posted lists and checks labels at the page's poll while the tab 
 
 describe("the allow list's background load", () => {
 	/** The load over `load`, under the page's own defaults at a `poll` of its own, with an Aztec wallet connected unless `connected`. */
-	function mountLoads(load: () => Promise<boolean>, connected: boolean, poll: number) {
+	function mountLoads(load: () => Promise<boolean>, connected: boolean, poll: number, forget = () => {}) {
 		const { source: base } = createFixtureSource(null)
-		const source = { ...base, allowList: { ...base.allowList, load } }
+		const source = { ...base, allowList: { ...base.allowList, load, forget } }
 		const client = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchInterval: poll, refetchOnWindowFocus: true } } })
 		const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
 		return { client, ...renderHook(({ on }) => useListLoads(source, on), { wrapper, initialProps: { on: connected } }) }
@@ -334,6 +337,21 @@ describe("the allow list's background load", () => {
 		await refreshAfterTx(shown.client)
 		await new Promise((r) => setTimeout(r, 30))
 		expect(load).toHaveBeenCalledTimes(1)
+	})
+
+	// Fails if a network coming back starts a load, which would show whoever runs the list server when the device came
+	// online, or if a disconnect leaves the snapshot in memory.
+	test("a network that comes back starts no load, and a disconnect forgets what is loaded", async () => {
+		const load = vi.fn(async () => false)
+		const forget = vi.fn()
+		const { rerender } = mountLoads(load, true, 60_000, forget)
+		await waitFor(() => expect(load).toHaveBeenCalledTimes(1))
+		act(() => onlineManager.setOnline(false))
+		act(() => onlineManager.setOnline(true))
+		await new Promise((r) => setTimeout(r, 30))
+		expect([load.mock.calls.length, forget.mock.calls.length]).toEqual([1, 0])
+		rerender({ on: false })
+		expect(forget).toHaveBeenCalledOnce()
 	})
 
 	test("loads nothing without an Aztec wallet connected, and a load that changed the lists has the labels checked again", async () => {
@@ -372,4 +390,11 @@ test("a send's refresh reads no list and checks no label, under lists posted mea
 	await refreshAfterTx(client)
 	await new Promise((r) => setTimeout(r, 0))
 	expect([current.mock.calls.length, check.mock.calls.length, other.mock.calls.length]).toEqual([1, 1, 2])
+})
+
+test("a label's earlier state gives way once the lists it came from are not loaded, and stays through an unavailable list", () => {
+	const data: LabelCheck = { state: "ACTIVE", path: { index: 0, depth: 0, siblings: [] } }
+	const after = (code: "LIST_LOADING" | "LIST_UNAVAILABLE") => labelStateOf({ data, error: new AllowListError(code), isError: true })
+	expect(after("LIST_LOADING")).toMatchObject({ state: null, view: { text: "Loading the allow list" } })
+	expect(after("LIST_UNAVAILABLE")).toMatchObject({ state: "ACTIVE" })
 })

@@ -87,7 +87,11 @@ export function useSendSeries(from: AztecAddress, action: SeriesAction = "transf
 						},
 						{
 							signal,
-							waiting: (listLoad) => live(n) && setState((s) => (s.kind === "sending" ? waitingIn(s, listLoad) : s)),
+							waiting: (listLoad) => {
+								// A wait comes before a handoff: the wallet holds nothing of this step, as after a retry, so Stop can end it.
+								if (listLoad) held.current = 0
+								if (live(n)) setState((s) => (s.kind === "sending" ? waitingIn(s, listLoad) : s))
+							},
 						},
 					),
 				)

@@ -533,6 +533,28 @@ describe("a batch of label sends", () => {
 		])
 	})
 
+	test("a load that replaces the lists between a batch's labels starts the round over, so every path comes from one list", async () => {
+		const [first, second] = [view(1n), view(1n)]
+		let loaded = first
+		const check = vi.fn(async (v: AllowListView, label: bigint) => {
+			if (label === 6n) loaded = second
+			return pathIn(v, label)
+		})
+		const allowList = {
+			current: async () => view(1n),
+			check,
+			loaded: async () => ({ view: loaded, loads: 0 }),
+			nextLoad: async () => null,
+		}
+		await checkedPaths(allowList, LABELS)
+		expect(check.mock.calls.map(([v, label]) => [v === first ? "first" : "second", label])).toEqual([
+			["first", 5n],
+			["first", 6n],
+			["second", 5n],
+			["second", 6n],
+		])
+	})
+
 	test("a refusal of either label refuses them all, and ends the round at the first", async () => {
 		for (const [which, checks] of [
 			[6n, 2],

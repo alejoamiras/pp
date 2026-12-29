@@ -9,5 +9,5 @@ export function caughtUp<L extends Listed>(list: L): L & Pick<AllowListPort, "lo
 		last = await list.current()
 		return last
 	}
-	return { ...list, current, loaded: async () => last, nextLoad: async () => null }
+	return { ...list, current, loaded: async () => ({ view: last, loads: 0 }), nextLoad: async () => null }
 }

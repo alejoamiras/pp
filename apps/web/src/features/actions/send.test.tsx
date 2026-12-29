@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 import { AspRecordRefused } from "../../data/adapters/screened-record"
-import { AllowListError, pageMessageOf, ProviderError } from "../../data/errors"
+import { AllowListError, NothingSent, pageMessageOf, ProviderError } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { LIST_WAIT_COPY, STAGE_COPY } from "../../data/pending"
 import type { IntentHooks, Sent } from "../../data/ports"
@@ -286,6 +286,29 @@ describe("the Send dialog", () => {
 		expect([signals.length, signals[1]?.aborted]).toEqual([2, true])
 		await waitFor(() => expect(screen.queryByTestId("tx-status")).toBeNull())
 		expect(app.control.state().sent.aztec).toBe(1)
+	})
+
+	test("a step that waits for the next allow-list load on a second try, after the wallet held its first, can be stopped", async () => {
+		let signal: AbortSignal | undefined
+		const b = txs(async (_, send, on) => {
+			// The wallet held the first try, which nothing sent from; the second waits for the lists.
+			on.handoff()
+			signal = on.signal
+			on.waiting?.(true)
+			await new Promise((_, stop) =>
+				on.signal?.addEventListener("abort", () => stop(new NothingSent(new AllowListError("LIST_CANCELLED")))),
+			)
+			return send(on)
+		})
+		const app = renderApp({ store: twoTxs(), patch: b.patch })
+		const dialog = await openSend(app)
+		await fill(app, dialog, "95")
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
+		await dialog.findByText(`1 of 2: ${LIST_WAIT_COPY.title}`)
+		await app.user.click(dialog.getByRole("button", { name: "Stop" }))
+		expect(signal?.aborted).toBe(true)
+		await waitFor(() => expect(screen.queryByTestId("tx-status")).toBeNull())
+		expect(app.control.state().sent.aztec).toBe(0)
 	})
 
 	test("a Stop before the wallet is asked for the first transaction brings the form back, filled in, and sends nothing", async () => {

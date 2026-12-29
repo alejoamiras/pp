@@ -244,14 +244,20 @@ A snapshot is untrusted input from the bot, so it is parsed and hashed only in t
 as far as a check needs:
 
 - Only the page's background load asks the bot for a snapshot: from the moment an Aztec wallet
-  connects, at the page's 6 s poll, in a background tab too. A load reads the record and, unless its
-  lists are loaded already, downloads and loads their snapshot. A label row, a send, Refresh and a
-  screen that mounts check against the lists loaded and download nothing, so no request to the bot
-  follows what the user does. A send whose record the lists loaded no longer prove waits for the
-  next load, says "Waiting for the approval list to load" and can be stopped; it never brings a
-  load forward.
+  connects, at the page's 6 s poll, in a background tab too, and never on focus or when the network
+  comes back. A load reads the record and, unless its lists are loaded already, downloads their
+  snapshot; those reads run outside the worker's queue, so no check delays them, and only the
+  worker's load of the snapshot waits its turn there. A label row, a send, Refresh and a screen that
+  mounts check against the lists loaded and download nothing, so no request to the bot follows what
+  the user does. A send whose record the lists loaded no longer prove waits for the next load, says
+  "Waiting for the approval list to load" and can be stopped; it never brings a load forward. A
+  batch's labels are all checked against one load's lists, or checked again.
+- The page keeps the last snapshot loaded, in memory only (at most 40 MiB, both lists full), so a
+  new worker after a Cancel or a crash loads it, verified again, without asking the bot; lists that
+  fail to load leave the ones before loaded again. A disconnect and a sign-out drop it.
 - The lists loaded answer for a later record while their root is its own or its prior. A label they
-  leave out under a record that has moved past them reads as loading, not as left out.
+  leave out under a record that has moved past them reads as loading, not as left out, and so does
+  a label whose earlier state came from lists no longer loaded.
 - The download is bounded by its bytes, counted as they arrive (the canonical largest list plus 1
   KiB; a Content-Length is never trusted), by 30 s of silence and by 300 s in all. Hashing has no
   deadline: one would refuse a legal list on a slow device.
@@ -265,11 +271,11 @@ as far as a check needs:
   sequence once.
 - A list that timed out, does not match the chain or is too large is loaded again by a later load
   once 5 s have passed, then twice as long each time, up to 5 minutes; until then its labels say so,
-  and that the page tries again shortly. One that could not be read is tried at the next load. One
-  whose load or check was cancelled waits for Check again, which lets the next load try it. One
-  load or check runs at a time; the page shows its progress and can cancel it, which ends the
-  worker. Such a failure closes a label the same list showed active before, once that label's own
-  check answers.
+  and that the page tries again shortly. One that could not be read says so and is tried at the
+  next load. One whose load or check was cancelled waits for Check again, which lets the next load
+  try it. One worker job runs at a time; the page shows a load's or a long check's progress and can
+  cancel it, which ends the worker. Such a failure closes a label the same list showed active
+  before, once that label's own check answers.
 - A record with no list, before the first post or once the registry's poster is replaced (which
   clears it until the next post), downloads nothing. Its labels read as not checkable; a private
   send, an unshield and a withdrawal from a label are refused as on a stale list (a ragequit never

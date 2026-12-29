@@ -605,6 +605,15 @@ export type RecordResult =
 	| { ok: false; refusal: "unlisted"; l1Block: bigint }
 	| { ok: false; refusal: "check"; code: string; signedAt: bigint }
 
+/**
+ * The lists the page's background load loaded and the record it loaded them for, `null` before any and while a worker
+ * takes new ones; `loads` counts the loads ended, so a wait for the next starts from what was read.
+ */
+export interface LoadedLists {
+	view: AllowListView | null
+	loads: number
+}
+
 export interface AllowListPort {
 	/** The record and its time, both read at one block. */
 	current(): Promise<AllowListView>
@@ -615,13 +624,13 @@ export interface AllowListPort {
 	 * while another runs is that one. Answers whether what checks answer may have changed.
 	 */
 	load(): Promise<boolean>
-	/** The record whose lists the last load loaded; `null` while a load runs and before one has loaded any. It reads nothing. */
-	loaded(): Promise<AllowListView | null>
+	/** The lists loaded now and how many loads have ended. It reads nothing. */
+	loaded(): Promise<LoadedLists>
 	/**
-	 * How the next load to end ends, the one under way if there is one: the failure that ended it, or `null`. It starts
-	 * no load. @throws AllowListError `LIST_CANCELLED` once `signal` aborts
+	 * How the first load to end once `after` loads have ended ends, at once if one already has: the failure that ended
+	 * it, or `null`. It starts no load. @throws AllowListError `LIST_CANCELLED` once `signal` aborts
 	 */
-	nextLoad(signal?: AbortSignal): Promise<AllowListCode | null>
+	nextLoad(after: number, signal?: AbortSignal): Promise<AllowListCode | null>
 	/**
 	 * `label`'s state under `view`'s record from the lists loaded, never downloading: with its path to the loaded root
 	 * when `ACTIVE`, while that root is `view`'s or its prior. `ACTIVE` comes only from a list's tree built to its posted
@@ -637,10 +646,12 @@ export interface AllowListPort {
 	 * downloads and hashes nothing reports neither unless it runs long enough to need its Cancel.
 	 */
 	onProgress(f: (p: AllowListProgress | null) => void): () => void
-	/** Stops the running load or check and every queued one: each rejects with `LIST_CANCELLED`. */
+	/** Stops the running load or check and every queued one: each rejects with `LIST_CANCELLED`. The snapshot stays kept. */
 	cancel(): void
 	/** Lets the next load try `view`'s lists again after a stopped one; whether there was one to clear. It loads nothing. */
 	checkAgain(view: AllowListView): boolean
+	/** Ends a load under way and drops the lists loaded, the snapshot kept and every failure held: at a disconnect or sign-out. */
+	forget(): void
 	/**
 	 * The ASP's signed record checked for a private send at the tip read when its turn comes, which it answers with: off
 	 * the page's main thread where the page has a worker, queued with the checks, shown and stopped by `cancel` as they are.

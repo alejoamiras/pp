@@ -220,6 +220,7 @@ export function AppProvider({ source, frame, children }: Props) {
 		eth.signOut()
 		await connect.close()
 		await source.sessions.forget()
+		source.allowList.forget()
 		queryClient.clear()
 		source.exits.forget()
 		forgetRecipients()

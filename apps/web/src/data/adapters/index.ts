@@ -342,7 +342,7 @@ const allowList: AllowListPort = {
 	current: async () => (await loadAllowList()).current(),
 	load: async () => (await loadAllowList()).load(),
 	loaded: async () => (await loadAllowList()).loaded(),
-	nextLoad: async (signal) => (await loadAllowList()).nextLoad(signal),
+	nextLoad: async (after, signal) => (await loadAllowList()).nextLoad(after, signal),
 	check: async (view, label) => (await loadAllowList()).check(view, label),
 	checkRecord: async (c) => (await loadAllowList()).checkRecord(c),
 	onProgress(f) {
@@ -351,6 +351,7 @@ const allowList: AllowListPort = {
 	},
 	cancel: () => allowPort?.cancel(),
 	checkAgain: (view) => allowPort?.checkAgain(view) ?? true,
+	forget: () => allowPort?.forget(),
 }
 
 const ports: Omit<DataSource, "deployment"> = {

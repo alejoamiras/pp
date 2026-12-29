@@ -17,7 +17,7 @@ import { labelledTokenArtifact, outputSeedCapsule, withOneOutputSeed } from "@pp
 import { provesAgainst } from "@pp/label-paths"
 import { registeredBy } from "../capabilities"
 import { assertOneTx, assertSpendable, inPairs, MAX_EXIT_LABELS_PER_TX, MAX_LABELS_PER_TX, sendsAsPair } from "../chunks"
-import { AllowListError, BridgeFailure, codeOf, NothingSent } from "../errors"
+import { type AllowListCode, AllowListError, BridgeFailure, codeOf, NothingSent } from "../errors"
 import { NO_LIST_CODES, noListCode } from "../list-post"
 import { isAztecPoint } from "../parse"
 import type { AllowListPort, AllowListView, AztecPort, AztecSendHooks, Sent } from "../ports"
@@ -74,47 +74,53 @@ type ListWait = Pick<AztecSendHooks, "signal" | "waiting">
  * never a later one's. They stand once the record read after the checks still proves against that root: unmoved, or
  * keeping it as the prior after a post that only added. A refusal stands only on those same lists, roots and lengths,
  * since an addition may have admitted the label. Until the lists loaded prove against the record, the spend waits for
- * the next load, saying so through `on`.
+ * the next load, saying so through `on`, and goes on with what it loaded.
  * @throws `LABEL_ABSENT` when the list does not hold one of them, `LIST_STALE` when the record carries no list, the
- *   failure that ended the load waited for, `LIST_CANCELLED` once `on.signal` aborts, and the allow list's own `LIST_*`
- *   failures when it could not be checked or its record could not be read
+ *   failure of the load waited for when the lists loaded still do not prove after it, `LIST_CANCELLED` once
+ *   `on.signal` aborts, and the allow list's own `LIST_*` failures when it could not be checked or its record read
  */
 async function checkedLists(
 	allowList: TokenSendDeps["allowList"],
 	labels: readonly bigint[],
 	on: ListWait,
 ): Promise<{ paths: LabelPath[]; root: bigint }> {
+	let failed: AllowListCode | null = null
 	for (;;) {
 		const checked = await checkedOnce(allowList, labels)
 		if (checked === "again") continue
-		if (checked !== "wait") return checked
+		if (!("wait" in checked)) return checked
+		// Lists that still do not prove after a load that failed: that failure is why.
+		if (failed !== null) throw new AllowListError(failed)
 		on.waiting?.(true)
-		const failure = await allowList.nextLoad(on.signal)
+		const failure = await allowList.nextLoad(checked.wait, on.signal)
 		on.waiting?.(false)
 		// A load that met a record with no list fails nothing: the next round reads that record and refuses as stale.
-		if (failure !== null && !NO_LIST_CODES.has(failure)) throw new AllowListError(failure)
+		failed = failure !== null && !NO_LIST_CODES.has(failure) ? failure : null
 	}
 }
 
-/** One round of `checkedLists`: its answer, `wait` for the next load, or `again` when a load changed the lists meanwhile. */
-async function checkedOnce(
-	allowList: TokenSendDeps["allowList"],
-	labels: readonly bigint[],
-): Promise<{ paths: LabelPath[]; root: bigint } | "wait" | "again"> {
+type Round = { paths: LabelPath[]; root: bigint } | { wait: number } | "again"
+
+/**
+ * One round of `checkedLists`: its answer; `wait` for the first load to end after that many, the loads ended when it
+ * read the lists; or `again` when a load replaced the lists meanwhile, so every path comes from one loaded list.
+ */
+async function checkedOnce(allowList: TokenSendDeps["allowList"], labels: readonly bigint[]): Promise<Round> {
 	const now = await recordNow(allowList)
 	// A record with no list, before the first post or after a reset, has nothing to spend against.
 	if (noListCode(now.record)) throw new BridgeFailure("LIST_STALE")
-	const loaded = await allowList.loaded()
-	if (loaded === null || !provesAgainst(now.record, loaded.record.root)) return "wait"
+	const { view: loaded, loads } = await allowList.loaded()
+	if (loaded === null || !provesAgainst(now.record, loaded.record.root)) return { wait: loads }
 	const verdicts = await verdictsIn(allowList, loaded, labels)
-	if (verdicts.some((v) => "again" in v)) return "again"
+	// Each load that takes new lists records them anew, so the same view means the same lists for every label.
+	if (verdicts.some((v) => "again" in v) || (await allowList.loaded()).view !== loaded) return "again"
 	const after = await recordNow(allowList)
 	const refusal = verdicts.flatMap((v) => ("refuse" in v ? [v.refuse] : []))[0]
 	if (refusal && listsKey(after.record) === listsKey(loaded.record)) throw new BridgeFailure(refusal)
 	if (!refusal && provesAgainst(after.record, loaded.record.root)) {
 		return { paths: verdicts.map((v) => (v as { path: LabelPath }).path), root: loaded.record.root }
 	}
-	return "wait"
+	return { wait: loads }
 }
 
 /** The record now. A read that fails leaves nothing decided before any handoff: the list is unreadable. */

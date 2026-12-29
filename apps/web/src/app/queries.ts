@@ -3,7 +3,7 @@
  * what they read and for whom, so a sign-out can drop the pool side alone.
  */
 import { type QueryClient, queryOptions, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useCallback, useRef, useSyncExternalStore } from "react"
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react"
 import type { Address, Hash } from "viem"
 import { codeOf, isPinFailure } from "../data/errors"
 import type { AztecAddress, ExitTicket } from "../data/stack-types"
@@ -174,6 +174,8 @@ export const ASP_RECORD_KEY = "asp-record"
  * it wakes.
  */
 const STEADY = { refetchIntervalInBackground: true, refetchOnWindowFocus: false } as const
+/** `STEADY` for the reads that reach the ASP's bot, which a network coming back does not bring forward either. */
+const BOT_PACE = { ...STEADY, refetchOnReconnect: false } as const
 
 /**
  * The ASP record's background read, where the build has one and an Aztec wallet is `connected`, at the interval its last
@@ -189,7 +191,7 @@ export function useAspRecord(source: DataSource, connected: boolean) {
 		enabled: aspRecord !== undefined && connected,
 		retry: false,
 		refetchInterval: (q) => (typeof poll === "number" ? (q.state.data?.everyMs ?? poll) : false),
-		...STEADY,
+		...BOT_PACE,
 	})
 }
 
@@ -211,11 +213,16 @@ export const LIST_LOAD_KEY = "allow-list-load"
 
 /**
  * The allow list's background load, the page's only read of the lists from the bot, while an Aztec wallet is
- * `connected`, at the page's poll and `STEADY`, so no load follows what the user does: a send waits for the next one
- * rather than asking for it. A load that changed what is loaded has the record and the label checks read again.
+ * `connected`, at the page's poll and `BOT_PACE`, so no load follows what the user does: a send waits for the next one
+ * rather than asking for it. A load that changed what is loaded has the record and the label checks read again; a
+ * disconnect forgets what is loaded.
  */
 export function useListLoads(source: DataSource, connected: boolean) {
 	const client = useQueryClient()
+	const { allowList } = source
+	useEffect(() => {
+		if (!connected) allowList.forget()
+	}, [allowList, connected])
 	return useQuery({
 		queryKey: [LIST_LOAD_KEY],
 		queryFn: async () => {
@@ -224,7 +231,7 @@ export function useListLoads(source: DataSource, connected: boolean) {
 		},
 		enabled: connected,
 		retry: false,
-		...STEADY,
+		...BOT_PACE,
 	})
 }
 
