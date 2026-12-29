@@ -24,6 +24,13 @@ type RawPaid = { commitment: bigint; payer: AztecAddress; amount: bigint; eph_x:
 
 const paidLog = (r: RawPaid): PaidLog => ({ commitment: r.commitment, payer: r.payer, amount: r.amount, ephX: r.eph_x, intake: r.intake })
 
+// Exclusive.
+const through = (toBlock: number) => BlockNumber(toBlock + 1)
+const at = (m: { l2BlockNumber: number; l2BlockHash: { toString(): string } }) => ({
+	block: Number(m.l2BlockNumber),
+	hash: m.l2BlockHash.toString(),
+})
+
 /**
  * The intake's births through the bot's PXE, which holds the intake's keys and the tokens' instances,
  * and through the node. `syncedBlock` must sync that same PXE. A request announces nothing: its label
@@ -60,12 +67,6 @@ export async function liveBirthSource(o: {
 		effect.publicLogs
 			.filter((l) => l.contractAddress.equals(token) && l.fields[0]?.equals(tag) && l.fields.length === 1 + meta.fieldNames.length)
 			.map((l) => decodeFromAbi(meta.abiType, l.fields.slice(1)) as T)
-	// Exclusive.
-	const through = (toBlock: number) => BlockNumber(toBlock + 1)
-	const at = (m: { l2BlockNumber: number; l2BlockHash: { toString(): string } }) => ({
-		block: Number(m.l2BlockNumber),
-		hash: m.l2BlockHash.toString(),
-	})
 	return {
 		syncedBlock: o.syncedBlock,
 		blockHash: o.blockHash,
@@ -118,6 +119,7 @@ export async function liveBirthSource(o: {
 				consistent: !effect || executed === effect.revertCode.isOK(),
 				block: r.blockNumber ?? Number.POSITIVE_INFINITY,
 				...(r.blockHash ? { blockHash: r.blockHash.toString() } : {}),
+				txIndex: r.txIndexInBlock,
 				nullifiers: (effect?.nullifiers ?? []).map((n) => n.toBigInt()),
 				paid: effect ? own<RawPaid>(token, effect, paid, paidTag).map(paidLog) : [],
 				debits: effect

@@ -3,11 +3,12 @@ import type { BirthPin, FoundBirth } from "./source"
 
 /**
  * Verdicts are kept only when final: their receipt was anchored at or below the pin, agreed with itself and,
- * for an announcement, sat in the block the PXE found the event in. `at` is that block.
+ * for an announcement, sat in the block the PXE found the event in. `at` is that block, and `txIndex` the
+ * transaction's position in it.
  */
-export type KeptShield = { verdict: Verdict; at: Required<Inclusion>; txHash: string }
+export type KeptShield = { verdict: Verdict; at: Required<Inclusion>; txHash: string; txIndex: number }
 /** A payment's logs carry the label the intake derived, so a kept payment is never derived again. */
-export type KeptPayment = { verdict: PaymentVerdict<LabelledLog>; block: number }
+export type KeptPayment = { verdict: PaymentVerdict<LabelledLog>; block: number; txIndex: number }
 
 /** A candidate payment as the node's log query placed it: its block, and the `E.x` its log names, unverified. */
 export type Candidate = { block: number; ephX: bigint }
