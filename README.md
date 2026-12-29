@@ -57,7 +57,8 @@ Check again and its own re-checks of a front it found unreachable. For every req
 enclave sees the browser's network address and headers, the page's origin among them, the time and order of the
 request, and how long its answer took. Attestation and settle requests and their answers travel in plaintext, and a
 settle request names the exit's Aztec transaction. Of a sealed validity request it sees only the size bucket
-(`packages/tee-seal`), and of its answer a fixed size: never the notes, keys, claims, amounts or recipients inside.
+(`packages/tee-seal`), and of a sealed answer a fixed size: never the notes, keys, claims, amounts or recipients
+inside. A refusal given outside the seal, by the front or the enclave, travels in plaintext with its code.
 
 From these it can relate one visitor's requests to each other, and to public transactions close to them in time as
 candidates: an entry on Ethereum, a claim, send or ragequit on Aztec, a collect. The check before an entry asks the

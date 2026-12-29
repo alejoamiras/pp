@@ -53,8 +53,9 @@ Code and proving files load on first use, which is a stated limit. Each feature'
 worker included, loads the first time a page load uses it, and `serve` has the browser revalidate every
 file on every load (`no-cache`). The proving files stay in the browser's Cache Storage, checked against
 their pins, and are fetched again whenever that store cannot give them back. The page's server, and
-anything in front of it, therefore sees when a page load first uses a feature or starts a proof.
-`serve --deployment` binds 127.0.0.1 only; revisit this before the page is hosted publicly.
+anything in front of it, therefore sees when a page load first loads a feature's code or the prover's
+worker, and when a browser fetches proving files it lacks, which can show a bridge or a deposit being
+prepared. `serve --deployment` binds 127.0.0.1 only; revisit this before the page is hosted publicly.
 
 A stack build registers the hub and the token with the connected wallet. An extension wallet gets the
 token without its source-line data, which keeps the registration message small, and the build fails
