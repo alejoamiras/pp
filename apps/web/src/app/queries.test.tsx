@@ -148,7 +148,7 @@ describe("a request's status", () => {
 	const WAITING: RequestStatus = { status: "waiting" }
 
 	test("a paid request keeps polling while mounted and stops once unmounted", async () => {
-		const requestStatus = vi.fn(async (): Promise<RequestStatus> => ({ status: "paid", amount: 1n }))
+		const requestStatus = vi.fn(async (): Promise<RequestStatus> => ({ status: "paid", amount: 1n, final: true }))
 		const view = mount(requestStatus).render()
 		await waitFor(() => expect(requestStatus.mock.calls.length).toBeGreaterThan(2))
 		view.unmount()
@@ -177,23 +177,16 @@ describe("a request's status", () => {
 		await waitFor(() => expect(view.result.current.isError).toBe(false))
 	})
 
-	test("a poll stopped at its page limit is not polled, read on focus or refreshed by a send; a new mount reads again, even in the same millisecond", async () => {
-		vi.spyOn(Date, "now").mockReturnValue(1_000_000)
+	test("a poll stopped at its page limit is polled again, and the next answer replaces the failure", async () => {
+		let reads = 0
 		const requestStatus = vi.fn(async (): Promise<RequestStatus> => {
-			throw new StatusLimitReached()
+			reads++
+			if (reads === 1) throw new StatusLimitReached()
+			return WAITING
 		})
-		const { client, render } = mount(requestStatus)
-		const first = render()
-		await waitFor(() => expect(first.result.current.isError).toBe(true))
-		act(() => focusManager.setFocused(false))
-		act(() => focusManager.setFocused(true))
-		await act(() => client.invalidateQueries())
-		await pause(100)
-		expect(requestStatus).toHaveBeenCalledOnce()
-		expect(first.result.current.isError).toBe(true)
-		first.unmount()
-		render()
-		await waitFor(() => expect(requestStatus).toHaveBeenCalledTimes(2))
+		const view = mount(requestStatus).render()
+		await waitFor(() => expect(view.result.current.data).toEqual(WAITING))
+		expect(requestStatus.mock.calls.length).toBeGreaterThanOrEqual(2)
 	})
 })
 
