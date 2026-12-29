@@ -16,9 +16,10 @@ import { collectHandoff, failureOf, pendingOf, unconfirmed, unread } from "./col
 import type { CollectFrom } from "./CollectReview"
 
 /**
- * What the batch did for one ticket. `already`: another payer's transaction paid it; `refused`: the
- * batch's simulation said its collect would fail, so it was left out; `busy`: a collect of it was
- * already going out, so nothing was sent.
+ * What the batch did for one ticket. `already`: another payer's transaction paid it; `refused`: it was
+ * left out, since it is still proving, the policy refused it, its own settle request cannot be built
+ * yet, or the batch's simulation said its collect would fail; `busy`: a collect of it was already going
+ * out, so nothing was sent.
  */
 export type TicketResult =
 	| { kind: "collected"; txHash: Hash }

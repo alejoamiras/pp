@@ -1,7 +1,7 @@
 /** Fixture exit tickets: proving until two Aztec blocks after the burn (the epoch proof), then ready, then settled. */
 import { MAX_SETTLES } from "@pp/bridge-core/batch"
 import { type Address, type Hash, isAddressEqual } from "viem"
-import type { ExitStatus, ExitTicket, SettleOutcome } from "../stack-types"
+import type { ExitStatus, ExitTicket, SettleOutcome, SettlePlan } from "../stack-types"
 import { BridgeFailure, ProviderError, type UiCode } from "../errors"
 import type { ExitPort, ExitRow } from "../ports"
 import { selectedAccount } from "./l1"
@@ -65,15 +65,20 @@ export function fixtureExits(w: World): ExitPort {
 			const exits = ts.map((t) => exitOf(w, t))
 			if (exits.some((e) => e === undefined)) throw new BridgeFailure("TICKET_NOT_FOUND")
 			const found = exits as FixtureExit[]
-			if (found.some((e) => !e.settledTx && statusOf(w, e) !== "ready")) throw new BridgeFailure("EXIT_NOT_READY")
-			const before = found.map((e): SettleOutcome | undefined => (e.settledTx ? { kind: "already", tx: e.settledTx } : undefined))
+			// As the real batch: an exit still proving is left out, and nothing is sent when none is left to pay.
+			const before = found.map((e): Exclude<SettlePlan, { kind: "sending" }> | undefined => {
+				if (e.settledTx) return { kind: "already", tx: e.settledTx }
+				return statusOf(w, e) === "ready" ? undefined : { kind: "refused" }
+			})
 			if (before.every((o) => o !== undefined)) return before as SettleOutcome[]
-			on.plan?.(before.map((o) => (o?.kind === "already" ? o : { kind: "sending" })))
+			on.plan?.(before.map((o) => o ?? { kind: "sending" }))
 			on.handoff()
 			if (w.takeHang("settle")) return new Promise<never>(() => {})
 			const tx: Hash = w.nextHex(32)
 			w.update((s) => {
-				for (const e of found) e.settledTx ??= tx
+				found.forEach((e, i) => {
+					if (before[i] === undefined) e.settledTx = tx
+				})
 				s.l1Block++
 			})
 			return before.map((o) => o ?? { kind: "collected", tx })
