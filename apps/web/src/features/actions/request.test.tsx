@@ -362,7 +362,9 @@ describe("payment requests", () => {
 		expect([await app.source.aztec.publicBalance(ME), app.control.state().sent.aztec]).toEqual([balance - 1n, sent + 2])
 	})
 
-	test("a payment that reverts in public on a changed intake says nothing was charged and how to retry", async () => {
+	// Fails if a payment that reverted says nothing was charged or sends the payer for a new code while a block to come can
+	// still carry it.
+	test("a payment that reverts in public on a changed intake says it can still land and asks for no new code before then", async () => {
 		const app = renderApp({
 			patch: (s) => ({
 				...s,
@@ -375,7 +377,9 @@ describe("payment requests", () => {
 		await connectAztec(app.user)
 		const dialog = await pay(app, formatRequestCode(app.source.deployment.token, { commitment: 0xc0n, key: 0x4en, ephX: 0x5en }))
 		await dialog.findByText(revertCopy("intake changed") as string)
-		expect(screen.getByTestId("action-dialog").textContent).not.toContain("Assertion failed")
+		dialog.getByText(messageOf("PAYMENT_REVERTED"))
+		const text = screen.getByTestId("action-dialog").textContent
+		expect([/Assertion failed|nothing was charged|Try again/.test(text ?? "")]).toEqual([false])
 	})
 
 	test("a wallet that cannot decode private events is not asked again on the poll", async () => {

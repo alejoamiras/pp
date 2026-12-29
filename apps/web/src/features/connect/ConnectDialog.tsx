@@ -87,6 +87,10 @@ function Body({ step, onChoose, onAnswer, onRetry }: Omit<Props, "onClose">) {
 	)
 }
 
+/** What the connect request lets the page do, as `stageManifest` asks for it: reads of private data included. */
+export const CONNECT_GRANT =
+	"Your wallet is asked to share your account addresses and to let this page read your private balances and notes at the token and, where this page lists payment-request codes, the token's private events. It also lets the page register the bridge and token contracts, simulate and send transactions to them, and have the deployment pay their fees."
+
 export function ConnectDialog(props: Props) {
 	const open = props.step.kind !== "idle" && props.step.kind !== "connected"
 	return (
@@ -94,7 +98,7 @@ export function ConnectDialog(props: Props) {
 			open={open}
 			onOpenChange={(next) => !next && props.onClose()}
 			title="Connect an Aztec wallet"
-			description="This step asks to see your account addresses and to call the bridge and token contracts, nothing else."
+			description={CONNECT_GRANT}
 			data-testid="connect-dialog"
 			data-step={props.step.kind}
 		>
