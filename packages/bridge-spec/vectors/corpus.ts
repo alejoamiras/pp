@@ -50,6 +50,7 @@ import {
 	uniqueNoteHash,
 } from "../src/aztec/notes"
 import { deriveClaimKey, deriveClaimSalt } from "../src/claim"
+import { SPEND_WINDOW } from "../src/spend-window"
 import { deriveTokenClaimSecret, tokenClaimSecretHash } from "../src/claim-secret"
 import { bridgeContentPreimageV1, bridgeDataV1, exitContentPreimageV1, ragequitContentPreimageV1, sha256ToField } from "../src/encode"
 import { BN254_P, bytesToBigInt, concat, toHex, U128_MAX, U160_LIMIT, word } from "../src/fields"
@@ -745,6 +746,9 @@ export const DISCOVERY_REFUSALS = {
 	exits: 5,
 	registration: 6,
 	signature: 7,
+	held: 8,
+	anchor: 9,
+	expired: 10,
 } as const
 
 /** The L1→L2 tree's height: a registration index at or past `2^36` is in no tree. */
@@ -753,10 +757,11 @@ const L1_TO_L2_TREE_HEIGHT = 36n
 /**
  * One protected output under its transaction's S1, as a PXE pinned to a link and TEE registry reads it: the first
  * check it fails, in discovery's order, or `taken`. The S1 lists the output once and is signed by a key the pinned
- * registry registered at its index; each row changes one thing. The index is a locator outside the digest, so an S1
- * moved to another index keeps its signature and fails registration. Each row's `header` is the S1 header after its
- * tag, the payload's own unless the row changes it. The middle row is refused, so a flipped verdict there fails every
- * suite.
+ * registry registered at its index; the transaction holds the output once, at its own index under the nonce of its
+ * first nullifier; the S1's anchor is in the reader's archive, and the transaction landed within its window. Each row
+ * changes one thing. The index is a locator outside the digest, so an S1 moved to another index keeps its signature
+ * and fails registration. Each row's `header` is the S1 header after its tag, the payload's own unless the row changes
+ * it. The middle row is refused, so a flipped verdict there fails every suite.
  */
 async function validityDiscoveryCases(fresh: string) {
 	const s = seeded("validityDiscovery", 0, fresh)
@@ -778,6 +783,7 @@ async function validityDiscoveryCases(fresh: string) {
 	const v = Number.parseInt(signature.slice(130), 16)
 	const other = (v === 27 ? 28 : 27).toString(16)
 	const record = { ...body, signerKey, registrationLeafIndex: index, signature }
+	const { firstNullifier, held, noteHashes, anchorTime, chain } = await landing(s, BigInt(body.siloedNoteHashes[1] as Hex))
 	const base = {
 		payload: encodeValidityPayloadV1(record).map(h32),
 		teeRegistry: core.teeRegistry,
@@ -786,13 +792,17 @@ async function validityDiscoveryCases(fresh: string) {
 		chainId: h32(core.chainId),
 		rollupVersion: h32(core.rollupVersion),
 		siloedNoteHash: body.siloedNoteHashes[1] as Hex,
-		nullifiers: [h32(s.field()), ...body.requiredNullifiers, h32(s.field())],
+		nullifiers: [h32(firstNullifier), ...body.requiredNullifiers, h32(s.field())],
+		noteHashes,
 		exits: [h32(s.field()), ...body.exitMessageHashes],
 		registeredLeaf: await leaf(signerKey),
 		registeredIndex: h32(index),
 		rootMatches: true,
+		...chain,
 	}
 	const payload = (change: Partial<typeof record>) => encodeValidityPayloadV1({ ...record, ...change }).map(h32)
+	const resigned = (change: Partial<typeof body>) => signedPayload(key, { ...body, ...change }, signerKey, index)
+	const pastWindow = h32(anchorTime + SPEND_WINDOW + 1n)
 	const R = DISCOVERY_REFUSALS
 	const own = await headerOf(base.payload)
 	const U32_MAX = h32((1n << 32n) - 1n)
@@ -811,6 +821,9 @@ async function validityDiscoveryCases(fresh: string) {
 		["other_link", { linkHash: h32(BigInt(body.linkHash) ^ 1n) }, R.link],
 		["unlisted", { siloedNoteHash: h32(s.field()) }, R.listing],
 		["listed_twice", { payload: payload({ siloedNoteHashes: [base.siloedNoteHash, base.siloedNoteHash] }) }, R.listing],
+		["held_twice", { noteHashes: [...noteHashes.slice(0, 2), await held(firstNullifier, 2)] }, R.held],
+		["held_at_another_index", { noteHashes: [noteHashes[0], h32(s.field()), noteHashes[1]] as Hex[] }, R.held],
+		["held_under_another_first_nullifier", { nullifiers: [h32(s.field()), ...base.nullifiers.slice(1)] }, R.held],
 		["required_nullifier_missing", { nullifiers: base.nullifiers.filter((n) => n !== body.requiredNullifiers[0]) }, R.nullifiers],
 		["required_nullifier_zero", { payload: payload({ requiredNullifiers: [...body.requiredNullifiers, h32(0n)] }) }, R.nullifiers],
 		["exit_missing", { exits: base.exits.slice(0, 1) }, R.exits],
@@ -825,11 +838,53 @@ async function validityDiscoveryCases(fresh: string) {
 		["high_s", { payload: payload({ signature: `${r}${h32(SECP256K1_N - sv).slice(2)}${other}` as Hex }) }, R.signature],
 		["body_changed", { payload: payload({ anchorBlockHash: h32(BigInt(body.anchorBlockHash) ^ 1n) }) }, R.signature],
 		["registered_stranger", { payload: payload({ signerKey: strangerKey }), registeredLeaf: await leaf(strangerKey) }, R.signature],
+		["anchor_not_archived", { anchorArchived: false }, R.anchor],
+		["landed_at_window_end", { landedTime: h32(anchorTime + SPEND_WINDOW) }, R.taken],
+		["landed_past_window", { landedTime: pastWindow }, R.expired],
+		["ragequit_landed_past_window", { payload: await resigned({ kind: "ragequit" }), landedTime: pastWindow }, R.taken],
+		["claims_landed_past_window", { payload: await resigned({ kind: "claims" }), landedTime: pastWindow }, R.taken],
 	]
+	return discoveryRows(base, rows)
+}
+
+/**
+ * A transaction effect that holds `output` once, at index 1 under the nonce of its first nullifier, and the chain as
+ * its reader sees it: the S1's anchor block in the archive, and the transaction landed half a window after it. `held`
+ * is `output`'s unique hash at another index or under another first nullifier.
+ */
+async function landing(s: ReturnType<typeof seeded>, output: bigint) {
+	const firstNullifier = s.field()
+	const held = async (first: bigint, at: number) =>
+		h32(await uniqueNoteHash({ noteNonce: await noteHashNonce({ firstNullifier: first, noteIndex: at }), siloedNoteHash: output }))
+	const noteHashes = [h32(s.field()), await held(firstNullifier, 1), h32(s.field())]
+	const anchorTime = bytesToBigInt(s.bytes()) % (1n << 40n)
+	const chain = {
+		anchorArchived: true,
+		anchorNumber: h32(bytesToBigInt(s.bytes()) % (1n << 30n)),
+		anchorTime: h32(anchorTime),
+		landedHash: h32(s.field()),
+		landedTime: h32(anchorTime + SPEND_WINDOW / 2n),
+	}
+	return { firstNullifier, held, noteHashes, anchorTime, chain }
+}
+
+/** The S1 payload of `body`, signed again under `key`: a change to the body moves its digest. */
+async function signedPayload(key: Hex, body: Parameters<typeof validityDigestV1>[0], signerKey: Hex, index: bigint) {
+	const signature = await signHash({ hash: validityDigestV1(body), privateKey: key, to: "hex" })
+	return encodeValidityPayloadV1({ ...body, signerKey, registrationLeafIndex: index, signature }).map(h32)
+}
+
+/** Each row as `base` with its one change, its S1 header and its expected refusal as one byte. */
+function discoveryRows<B extends { payload: Hex[] }>(base: B, rows: [string, Partial<B & { header: Hex[] }>, number][]) {
 	return Promise.all(
 		rows.map(async ([name, change, refusal]) => {
 			const row = { ...base, ...change }
-			return { name, ...row, header: change.header ?? (await headerOf(row.payload)), refusal: `0x0${refusal}` as Hex }
+			return {
+				name,
+				...row,
+				header: change.header ?? (await headerOf(row.payload)),
+				refusal: `0x${refusal.toString(16).padStart(2, "0")}` as Hex,
+			}
 		}),
 	)
 }

@@ -6,7 +6,7 @@ import { deriveHubTokenInstance } from "./hub-token"
 import { assertManifestTokensDerive, manifestToken, parseManifestV2, parseManifestV2Strict } from "./manifest-v2"
 import { predictPortal } from "./portal-address"
 
-const TOKEN_CLASS_ID = "0x156875989b98626105fadf6e6b343939c7a8dd07c16036b382bd5c5a47149248"
+const TOKEN_CLASS_ID = "0x16fc7e8cc0b3f19b34ba2d3cf840e4ce5baa5dc210bde62f9a8075c5ef429629"
 const FACTORY = "0x3333333333333333333333333333333333333333"
 const IMPL = "0x1111111111111111111111111111111111111111"
 const ERC20 = "0x00000000000000000000000000000000000e2c20"

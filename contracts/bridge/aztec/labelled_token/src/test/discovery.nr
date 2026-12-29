@@ -12,6 +12,7 @@ use crate::{
     },
     validity::{VALIDITY_ANCHOR_CAPSULE, VALIDITY_PAYLOAD_CAPSULE},
 };
+use asp_registry::label_check::SPEND_WINDOW;
 use aztec::{
     messages::processing::ResolvedTx,
     note::note_interface::{NoteHash, NoteType},
@@ -28,7 +29,7 @@ use aztec::{
 use bridge_stub::BridgeStub;
 use pp_hash::{
     validity::{decode_validity_payload, DiscoveryPin, register_signer_content, validity_digest_v1},
-    validity_da::MAX_VALIDITY_PAYLOAD,
+    validity_da::{MAX_VALIDITY_PAYLOAD, VALIDITY_KIND_SCREENED},
 };
 
 global LINK: [Field; 2] = [0x11, 0x22];
@@ -152,19 +153,20 @@ unconstrained fn pinned_discovery_drops_an_output_without_an_s1() {
 /// Registers `KEY` with `recipient()` under `registry()`, pins `LINK` with `pinned`, then mints 10 of `L` to the user
 /// in a transaction whose S1, anchored at the latest block, lists that output and requires the nullifier the stub
 /// pushes. Signed by `KEY` when `signed`; otherwise it carries `r = s = 1`, canonical and no signature under `KEY`.
-unconstrained fn mint_under_s1(s: Setup, pinned: AztecAddress, signed: bool) {
-    let index = s.env.send_l1_to_l2_message(register_signer_content(KEY), 0, registry(), recipient());
-    s.env.execute_utility(LabelledToken::at(s.token).store_discovery_pin(registry(), pinned, LINK));
-    let nullifier = 0x5e1f;
-    let required = compute_siloed_nullifier(s.stub, nullifier);
-    let listed = first_output(s, s.user, 10);
-    let (number, anchor) = s.env.utility_context(|context| {
-        let header = context.block_header();
-        (header.block_number(), header.hash())
-    });
+/// The S1 of `kind` under `LINK` and `KEY`, registered at `index`, anchored at `anchor`, requiring `required` and
+/// listing `listed`. Signed by `KEY` when `signed`; otherwise it carries `r = s = 1`, canonical and no signature under
+/// `KEY`.
+unconstrained fn s1_payload(
+    kind: Field,
+    anchor: Field,
+    index: Field,
+    required: Field,
+    listed: Field,
+    signed: bool,
+) -> BoundedVec<Field, MAX_VALIDITY_PAYLOAD> {
     let s1 = |r: [Field; 2], sv: [Field; 2], v: Field| -> BoundedVec<Field, MAX_VALIDITY_PAYLOAD> {
         BoundedVec::from_array([
-            LINK[0], LINK[1], anchor, 1, KEY[0], KEY[1], KEY[2], KEY[3], index, r[0], r[1], sv[0], sv[1], v, 1,
+            LINK[0], LINK[1], anchor, kind, KEY[0], KEY[1], KEY[2], KEY[3], index, r[0], r[1], sv[0], sv[1], v, 1,
             required, 1, listed, 0,
         ])
     };
@@ -174,7 +176,25 @@ unconstrained fn mint_under_s1(s: Setup, pinned: AztecAddress, signed: bool) {
     } else {
         unsigned
     };
-    let payload = s1(r, sv, v);
+    s1(r, sv, v)
+}
+
+/// The latest block's number, hash and time.
+unconstrained fn latest(s: Setup) -> (u32, Field, u64) {
+    s.env.utility_context(|context| {
+        let header = context.block_header();
+        (header.block_number(), header.hash(), header.timestamp())
+    })
+}
+
+unconstrained fn mint_under_s1(s: Setup, pinned: AztecAddress, signed: bool) {
+    let index = s.env.send_l1_to_l2_message(register_signer_content(KEY), 0, registry(), recipient());
+    s.env.execute_utility(LabelledToken::at(s.token).store_discovery_pin(registry(), pinned, LINK));
+    let nullifier = 0x5e1f;
+    let required = compute_siloed_nullifier(s.stub, nullifier);
+    let listed = first_output(s, s.user, 10);
+    let (number, anchor, _) = latest(s);
+    let payload = s1_payload(VALIDITY_KIND_SCREENED, anchor, index, required, listed, signed);
     let token = s.token;
     s.env.utility_context_at(token, |_| {
         capsules::store(token, VALIDITY_PAYLOAD_CAPSULE, payload, AztecAddress::zero());
@@ -204,6 +224,61 @@ unconstrained fn pinned_discovery_drops_an_output_whose_s1_key_the_pin_does_not_
     let elsewhere = s.env.create_light_account();
     mint_under_s1(s, elsewhere, true);
     assert_eq(balance(s, s.user), 0);
+}
+
+/// Registers `KEY` with `recipient()` under `registry()` and pins `LINK`; returns the registration's index.
+unconstrained fn register_and_pin(s: Setup) -> Field {
+    let index = s.env.send_l1_to_l2_message(register_signer_content(KEY), 0, registry(), recipient());
+    pin(s, LINK);
+    index
+}
+
+/// Mints `value` of `L` to the user in a transaction whose S1 of `kind`, signed by `KEY` at `index` and anchored at
+/// block `number` with hash `anchor`, lists that output and requires the nullifier the stub pushes.
+unconstrained fn mint_with_s1(s: Setup, index: Field, kind: Field, number: u32, anchor: Field, value: u128) {
+    let nullifier = 0x5e1f + value as Field;
+    let required = compute_siloed_nullifier(s.stub, nullifier);
+    let payload = s1_payload(kind, anchor, index, required, first_output(s, s.user, value), true);
+    let token = s.token;
+    s.env.utility_context_at(token, |_| {
+        capsules::store(token, VALIDITY_PAYLOAD_CAPSULE, payload, AztecAddress::zero());
+        capsules::store(token, VALIDITY_ANCHOR_CAPSULE, number, AztecAddress::zero());
+    });
+    s.env.call_private(s.user, BridgeStub::at(s.stub).mint_with_validity(token, s.user, value, L, nullifier));
+}
+
+/// The window's bound is inclusive: a screened S1's transaction may land exactly `SPEND_WINDOW` after its anchor.
+#[test]
+unconstrained fn pinned_discovery_takes_a_screened_output_landed_at_its_window_end() {
+    let s = setup();
+    let index = register_and_pin(s);
+    let (number, anchor, at) = latest(s);
+    s.env.set_next_block_timestamp(at + SPEND_WINDOW);
+    mint_with_s1(s, index, VALIDITY_KIND_SCREENED, number, anchor, 10);
+    assert_eq(balance(s, s.user), 10);
+}
+
+#[test]
+unconstrained fn pinned_discovery_drops_a_screened_output_landed_after_its_window() {
+    let s = setup();
+    let index = register_and_pin(s);
+    let (number, anchor, at) = latest(s);
+    s.env.set_next_block_timestamp(at + SPEND_WINDOW + 1);
+    mint_with_s1(s, index, VALIDITY_KIND_SCREENED, number, anchor, 10);
+    assert_eq(balance(s, s.user), 0);
+}
+
+/// Only a screened S1 expires: a ragequit's (kind 2) and a claims S1 (kind 3) are taken whenever they land.
+#[test]
+unconstrained fn pinned_discovery_takes_ragequit_and_claims_outputs_landed_past_a_window() {
+    let s = setup();
+    let index = register_and_pin(s);
+    let (number, anchor, at) = latest(s);
+    s.env.set_next_block_timestamp(at + SPEND_WINDOW + 1);
+    mint_with_s1(s, index, VALIDITY_KIND_SCREENED + 1, number, anchor, 10);
+    s.env.set_next_block_timestamp(at + 2 * SPEND_WINDOW);
+    mint_with_s1(s, index, VALIDITY_KIND_SCREENED + 2, number, anchor, 20);
+    assert_eq(balance(s, s.user), 30);
 }
 
 /// A pin leaves public notes alone: their messages are standard note messages, which the handler never sees.

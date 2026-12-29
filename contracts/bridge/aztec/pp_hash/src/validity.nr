@@ -13,7 +13,7 @@ use aztec::protocol::{
     address::{AztecAddress, EthAddress},
     blob_data::TxEffect,
     constants::{L1_TO_L2_MSG_TREE_HEIGHT, MAX_L2_TO_L1_MSGS_PER_TX, MAX_NOTE_HASHES_PER_TX, MAX_NULLIFIERS_PER_TX},
-    hash::sha256_to_field,
+    hash::{compute_note_hash_nonce, compute_unique_note_hash, sha256_to_field},
     merkle_tree::root::root_from_sibling_path,
     traits::{Deserialize, Serialize},
 };
@@ -329,9 +329,25 @@ pub global REFUSED_NULLIFIERS: u8 = 4;
 pub global REFUSED_EXITS: u8 = 5;
 pub global REFUSED_REGISTRATION: u8 = 6;
 pub global REFUSED_SIGNATURE: u8 = 7;
+pub global REFUSED_HELD: u8 = 8;
+pub global REFUSED_ANCHOR: u8 = 9;
+pub global REFUSED_EXPIRED: u8 = 10;
 
 /// A registration witness lookup: the leaf's index and sibling path in the L1→L2 tree, if it holds the leaf.
 pub type RegistrationWitness = Option<(Field, [Field; L1_TO_L2_MSG_TREE_HEIGHT])>;
+
+/// What a reader knows of its own chain, for an S1's anchor and the block that carries its transaction.
+pub struct ChainView<EnvArchive, EnvTime> {
+    /// The number of the block with this hash if the reader's archive holds it, none if it does not; it fails when
+    /// it cannot tell, so a read that fails is retried, never taken for an absent block.
+    pub archived: unconstrained fn[EnvArchive](Field) -> Option<u32>,
+    /// The time of the block with this number and hash; it fails when the reader cannot read that block's header.
+    pub time_of: unconstrained fn[EnvTime](u32, Field) -> u64,
+    /// The number and hash of the block that carries the transaction.
+    pub landed: (u32, Field),
+    /// Seconds from a screened S1's anchor to the latest its transaction may land: `SPEND_WINDOW`.
+    pub spend_window: u64,
+}
 
 /// Whether every item is nonzero and in `set`: a transaction effect pads its arrays with zeros, so a zero item would
 /// match padding.
@@ -360,6 +376,42 @@ unconstrained fn count_of<let M: u32>(items: BoundedVec<Field, M>, x: Field) -> 
     count
 }
 
+/// Whether exactly one of the effect's note hashes is the unique hash of `siloed_note_hash` at its own index, under
+/// that index's nonce from the effect's first nullifier, as a later spend requires. A PXE stores one note per index that
+/// matches, so a hash held twice would show twice the value of what can be spent.
+unconstrained fn held_once(siloed_note_hash: Field, effect: TxEffect) -> bool {
+    let first_nullifier = effect.nullifiers[0];
+    let mut held = 0;
+    for i in 0..MAX_NOTE_HASHES_PER_TX {
+        let h = effect.note_hashes[i];
+        if (h != 0)
+            & (compute_unique_note_hash(compute_note_hash_nonce(first_nullifier, i), siloed_note_hash) == h) {
+            held += 1;
+        }
+    }
+    (first_nullifier != 0) & (held == 1)
+}
+
+/// The first of the anchor's checks `s1` fails under `chain`, or `OUTPUT_TAKEN`: its anchor is a block of the
+/// reader's archive, and a screened S1's transaction landed at most `spend_window` after that block's time. A
+/// transaction's own expiry is the prover's word, so the time is read from the block that carries it.
+unconstrained fn anchor_refusal<EnvArchive, EnvTime>(s1: ValidityRecord, chain: ChainView<EnvArchive, EnvTime>) -> u8 {
+    let anchor = (chain.archived)(s1.anchor_block_hash);
+    if anchor.is_none() {
+        REFUSED_ANCHOR
+    } else if s1.kind == VALIDITY_KIND_SCREENED {
+        let anchored = (chain.time_of)(anchor.unwrap_unchecked(), s1.anchor_block_hash);
+        let landed = (chain.time_of)(chain.landed.0, chain.landed.1);
+        if landed > anchored + chain.spend_window {
+            REFUSED_EXPIRED
+        } else {
+            OUTPUT_TAKEN
+        }
+    } else {
+        OUTPUT_TAKEN
+    }
+}
+
 /// Whether the L1→L2 tree with root `root` holds `pin`'s registration of `s1`'s key at `s1`'s index: the leaf is
 /// rebuilt at that index and its witness folded from it, so the index the S1 names is checked, never trusted.
 unconstrained fn registered<Env>(
@@ -383,15 +435,15 @@ unconstrained fn registered<Env>(
 
 /// The first check a protected output with siloed note hash `siloed_note_hash` fails under the S1 its transaction
 /// `effect` publishes under `siloed_tag`, or `OUTPUT_TAKEN`. In order: the S1 reads as `decodeValidityLogsV1` reads
-/// it; its link hash is the pinned one; it lists the output exactly once; its required nullifiers and its exits are
-/// all among the effect's; the pinned registry registered its key with the pinned recipient at its index, by a
-/// witness from `witness_of` that folds to `l1_to_l2_root`; and its signature verifies under that key. `chain_id`,
-/// `version` and `l1_to_l2_root` come from the reader's synced header. The key is on the curve once registered, so the
-/// signature, whose verification assumes it, runs last.
-///
-/// The S1's anchor is not checked: the token's `emit_validity` proves it is a block of the transaction's own chain,
-/// and for a screened S1 expires the transaction `SPEND_WINDOW` after that block's time, so none lands later.
-pub unconstrained fn output_refusal<Env>(
+/// it; its link hash is the pinned one; it lists the output exactly once, and the effect holds it exactly once; its
+/// required nullifiers and its exits are all among the effect's; the pinned registry registered its key with the
+/// pinned recipient at its index, by a witness from `witness_of` that folds to `l1_to_l2_root`; its signature verifies
+/// under that key; its anchor is a block of the reader's archive; and a screened S1's transaction landed within
+/// `SPEND_WINDOW` of that anchor's time. These are the rules a later spend of the output is held to. `chain_id`,
+/// `version` and `l1_to_l2_root` come from the reader's synced header, and `chain` reads its archive. The key is on
+/// the curve once registered, so the signature, whose verification assumes it, runs after the registration; the
+/// anchor's checks read the chain, so they run last.
+pub unconstrained fn output_refusal<Env, EnvArchive, EnvTime>(
     pin: DiscoveryPin,
     siloed_note_hash: Field,
     effect: TxEffect,
@@ -400,6 +452,7 @@ pub unconstrained fn output_refusal<Env>(
     version: Field,
     l1_to_l2_root: Field,
     witness_of: unconstrained fn[Env](Field) -> RegistrationWitness,
+    chain: ChainView<EnvArchive, EnvTime>,
 ) -> u8 {
     let payload = validity_payload_from_logs(effect.private_logs, siloed_tag);
     let record = if payload.is_some() {
@@ -415,6 +468,8 @@ pub unconstrained fn output_refusal<Env>(
             REFUSED_LINK
         } else if count_of(s1.siloed_note_hashes, siloed_note_hash) != 1 {
             REFUSED_LISTING
+        } else if !held_once(siloed_note_hash, effect) {
+            REFUSED_HELD
         } else if !all_within(s1.required_nullifiers, effect.nullifiers) {
             REFUSED_NULLIFIERS
         } else if !all_within(s1.exit_message_hashes, effect.l2_to_l1_msgs) {
@@ -424,7 +479,7 @@ pub unconstrained fn output_refusal<Env>(
         } else if !signature_verifies(s1.key, s1.r, s1.s, s1.v, validity_digest_v1(s1)) {
             REFUSED_SIGNATURE
         } else {
-            OUTPUT_TAKEN
+            anchor_refusal(s1, chain)
         }
     }
 }
