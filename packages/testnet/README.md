@@ -38,8 +38,9 @@ A redeploy on a target is a new file with `generation: <n>` (2 or more; a file w
 first) and its own `botPort`. Its runs go to `~/.cache/pp/testnet/<target>-g<n>/<run>/` and its bot's
 run id carries `<target>-g<n>`, so the earlier generation's journal, bot and pause stay its own.
 An enclave key registered on a generation's TEE registry is never revoked: the registry has no owner and
-a registration does not expire. Pausing a generation stops new entries only, and exits that key
-co-signed still settle in that generation.
+a registration does not expire. What that key signs, exits and S1s alike, before or after a pause, is
+still accepted in that generation, since a pause stops new entries only; retiring a key takes a new
+generation with a new registry.
 
 `network.botListCadenceSec`, at most 900, is the least Aztec chain time between two of the bot's
 list-changing posts; absent, each change posts at once. A change that removes a label does not wait

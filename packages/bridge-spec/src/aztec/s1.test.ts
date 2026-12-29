@@ -209,6 +209,9 @@ describe("validity DA", () => {
 		const delivered = [h[0] as bigint, ...fields("m", message - 1).map(BigInt)]
 		await expect(decodeValidityLogsV1([delivered, h, ...chunks], TOKEN)).rejects.toThrow(refused("DaMalformed", "header"))
 		await expect(decodeValidityLogsV1([h, delivered, ...chunks], TOKEN)).rejects.toThrow(refused("DaMalformed", "chunkCount"))
+		// The header's own words at a message log's length: only the length check refuses it.
+		const padded = [...h, ...Array<bigint>(message - h.length).fill(0n)]
+		await expect(decodeValidityLogsV1([padded, ...chunks], TOKEN)).rejects.toThrow(refused("DaMalformed", "header"))
 	})
 
 	it("refuses a payload that no record encodes to", () => {
