@@ -1,8 +1,8 @@
 import { buildLeanImt } from "@pp/bridge-spec"
 import type { Hex, RootRecord } from "@pp/label-paths"
-import type { BirthCounts, BirthScan } from "./births/reader"
+import { type BirthCounts, type BirthScan, MAX_BIRTHS } from "./births/reader"
 import { type Decision, decide, L1_CEILING_MARGIN, type L1Block, lagged, type PostArgs } from "./decide"
-import { errorText } from "./error-text"
+import { errorText, fixed } from "./error-text"
 import type { RecordSigner } from "./record-signer"
 import { MAX_HELD_PER_SEQUENCE, type Prepared, type SnapshotBook } from "./server"
 
@@ -558,7 +558,7 @@ export class Poster {
 
 	/**
 	 * The birth scan as of `tip`, its leaves sorted. A scan that rejects is kept as `failed`, whatever it rejected with,
-	 * `undefined` included, for `birthsFor` to judge.
+	 * `undefined` included, for `birthsFor` to judge; so is a list longer than one tree holds, which no root can name.
 	 */
 	private async scanBirths(tip: AztecTip): Promise<Scan> {
 		this.ctx.step = "births"
@@ -570,6 +570,10 @@ export class Poster {
 		}
 		this.ctx.counts = scan.counts
 		this.watch(scan.counts)
+		if (scan.leaves && scan.leaves.length > MAX_BIRTHS) {
+			const thrown = fixed(new Error(`births: ${scan.leaves.length} leaves, past the ${MAX_BIRTHS} one tree holds`))
+			return { leaves: null, failed: { thrown } }
+		}
 		return { leaves: scan.leaves ? [...scan.leaves].sort(ascending) : null, error: scan.error }
 	}
 

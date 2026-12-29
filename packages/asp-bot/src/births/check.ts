@@ -33,6 +33,8 @@ export type Receipt = {
 	consistent: boolean
 	block: number
 	blockHash?: string
+	/** The transaction's position in its block, which orders births within a block; absent for one not in a block. */
+	txIndex?: number
 	nullifiers: bigint[]
 	paid: PaidLog[]
 	debits: ShieldDebited[]

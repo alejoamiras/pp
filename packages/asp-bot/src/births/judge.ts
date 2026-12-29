@@ -10,6 +10,7 @@ import {
 	type Verdict,
 } from "./check"
 import { paymentKey, shieldKey, type TokenFacts } from "./kept"
+import type { Place } from "./order"
 import type { BirthPin, FoundBirth } from "./source"
 
 /**
@@ -18,9 +19,15 @@ import type { BirthPin, FoundBirth } from "./source"
  */
 export type Outcome<V> = { verdict: V; unresolved: boolean } | { pending: unknown }
 
-export type ShieldView = { txHash: string; outcome: Outcome<Verdict> }
+/**
+ * `final`: kept, or judged this tick on a settled receipt, so a later tick reaches the same verdict. `place` is where
+ * the event sits: its receipt's block and position once judged; for one not final, the lowest block it was found in.
+ */
+type Judged<V> = { txHash: string; outcome: Outcome<V>; place: Place; final: boolean }
 
-export type PaymentView = { txHash: string; outcome: Outcome<PaymentVerdict<LabelledLog>> }
+export type ShieldView = Judged<Verdict>
+
+export type PaymentView = Judged<PaymentVerdict<LabelledLog>>
 
 /**
  * One commitment, every candidate payment the node's log query placed on it, and the `E.x`s named by the query's
@@ -47,8 +54,8 @@ export type JudgeContext = {
 	label(ephX: bigint): Promise<bigint>
 }
 
-/** A shield as this tick sees it: `split` when its copies disagree on its block. */
-type Item = { key: string; found: FoundBirth; at: Required<Inclusion>; split: boolean }
+/** A shield as this tick sees it: `split` when its copies disagree on its block, `low` the lowest of their blocks. */
+type Item = { key: string; found: FoundBirth; at: Required<Inclusion>; split: boolean; low: number }
 
 const sameAt = (a: Required<Inclusion>, b: Required<Inclusion>) => a.block === b.block && a.hash.toLowerCase() === b.hash.toLowerCase()
 
@@ -60,8 +67,11 @@ function gather(found: FoundBirth[]): Map<string, Item> {
 	for (const f of found) {
 		const k = shieldKey(f)
 		const seen = items.get(k)
-		if (!seen) items.set(k, { key: k, found: f, at: f.at, split: false })
-		else if (!sameAt(seen.at, f.at)) seen.split = true
+		if (!seen) items.set(k, { key: k, found: f, at: f.at, split: false, low: f.at.block })
+		else if (!sameAt(seen.at, f.at)) {
+			seen.split = true
+			seen.low = Math.min(seen.low, f.at.block)
+		}
 	}
 	return items
 }
@@ -75,17 +85,27 @@ async function judged<V>(judge: () => Promise<{ verdict: V; final: boolean }>): 
 	}
 }
 
-function shieldOutcome(c: JudgeContext, t: TokenTick, i: Item): Promise<Outcome<Verdict>> {
+const isFinal = (o: Outcome<unknown>) => "verdict" in o && !o.unresolved
+
+async function shieldView(c: JudgeContext, t: TokenTick, i: Item): Promise<ShieldView> {
+	const txHash = i.found.txHash
 	const kept = t.facts.shields.get(i.key)
-	if (kept) return Promise.resolve({ verdict: kept.verdict, unresolved: i.split || !sameAt(kept.at, i.at) })
+	if (kept) {
+		const outcome = { verdict: kept.verdict, unresolved: i.split || !sameAt(kept.at, i.at) }
+		return { txHash, outcome, place: { block: kept.at.block, txIndex: kept.txIndex }, final: true }
+	}
 	const at = i.split ? NOWHERE : i.at
-	return judged(async () => {
-		const tx = await c.receipt(i.found.txHash)
+	let txIndex = 0
+	const outcome = await judged(async () => {
+		const tx = await c.receipt(txHash)
+		txIndex = tx.txIndex ?? 0
 		const verdict = await checkBirth(t.token, c.pin.number, i.found.event, tx, at)
 		const final = settled(c.pin.number, tx, at)
-		if (final) t.staged.shields.set(i.key, { verdict, at: i.at, txHash: i.found.txHash })
+		if (final) t.staged.shields.set(i.key, { verdict, at: i.at, txHash, txIndex })
 		return { verdict, final }
 	})
+	const final = isFinal(outcome)
+	return { txHash, outcome, place: { block: final ? i.at.block : i.low, txIndex }, final }
 }
 
 /** `verdict` with each kept log's label, as the intake derives it from the log's `ephX`. */
@@ -94,17 +114,27 @@ async function labelled(c: JudgeContext, verdict: PaymentVerdict): Promise<Payme
 	return { ok: true, logs: await Promise.all(verdict.logs.map(async (log) => ({ ...log, label: await c.label(log.ephX) }))) }
 }
 
-function paymentOutcome(c: JudgeContext, t: TokenTick, commitment: bigint, txHash: string, block: number) {
+async function paymentView(c: JudgeContext, t: TokenTick, commitment: bigint, txHash: string, block: number): Promise<PaymentView> {
 	const key = paymentKey(commitment, txHash)
 	const kept = t.facts.payments.get(key)
-	if (kept) return Promise.resolve({ verdict: kept.verdict, unresolved: false })
-	return judged(async () => {
+	if (kept) {
+		return {
+			txHash,
+			outcome: { verdict: kept.verdict, unresolved: false },
+			place: { block: kept.block, txIndex: kept.txIndex },
+			final: true,
+		}
+	}
+	let txIndex = 0
+	const outcome = await judged(async () => {
 		const tx = await c.receipt(txHash)
+		txIndex = tx.txIndex ?? 0
 		const verdict = await labelled(c, await checkPayment(t.token, c.intake, c.pin.number, commitment, tx, { block }))
 		const final = settled(c.pin.number, tx, { block })
-		if (final) t.staged.payments.set(key, { verdict, block })
+		if (final) t.staged.payments.set(key, { verdict, block, txIndex })
 		return { verdict, final }
 	})
+	return { txHash, outcome, place: { block, txIndex }, final: isFinal(outcome) }
 }
 
 /**
@@ -116,19 +146,18 @@ export async function judgeToken(c: JudgeContext, t: TokenTick): Promise<{ shiel
 	const births = gather(t.births)
 	const omitted: ShieldView[] = []
 	for (const [k, kept] of t.facts.shields) {
-		if (!births.has(k)) omitted.push({ txHash: kept.txHash, outcome: { verdict: kept.verdict, unresolved: true } })
+		if (births.has(k)) continue
+		const place = { block: kept.at.block, txIndex: kept.txIndex }
+		omitted.push({ txHash: kept.txHash, outcome: { verdict: kept.verdict, unresolved: true }, place, final: true })
 	}
 	const commitments = new Set([...t.facts.paidIn.keys(), ...t.staged.paidIn.keys()])
 	const [shields, requests] = await Promise.all([
-		Promise.all([...births.values()].map(async (i) => ({ txHash: i.found.txHash, outcome: await shieldOutcome(c, t, i) }))),
+		Promise.all([...births.values()].map((i) => shieldView(c, t, i))),
 		Promise.all(
 			[...commitments].map(async (commitment) => {
 				const candidates = new Map([...(t.facts.paidIn.get(commitment) ?? []), ...(t.staged.paidIn.get(commitment) ?? [])])
 				const payments = await Promise.all(
-					[...candidates].map(async ([txHash, { block }]) => ({
-						txHash,
-						outcome: await paymentOutcome(c, t, commitment, txHash, block),
-					})),
+					[...candidates].map(([txHash, { block }]) => paymentView(c, t, commitment, txHash, block)),
 				)
 				const logged = payments.flatMap(({ outcome }) => ("verdict" in outcome && outcome.verdict.ok ? outcome.verdict.logs : []))
 				const ephXs = new Set([...[...candidates.values()].map((x) => x.ephX), ...logged.map((l) => l.ephX)])

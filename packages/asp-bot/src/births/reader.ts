@@ -1,9 +1,11 @@
 import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
+import { MAX_SUBTREE_DEPTH } from "@pp/bridge-spec"
 import type { Receipt } from "./check"
-import { combine, type Refused, type Tally } from "./combine"
+import { admit, combine, type Refused, type Tally } from "./combine"
 import { judgeToken, type TokenTick } from "./judge"
 import { absorb, type Candidate, emptyFacts, factCount, factsThrough, type Generation, paymentKey, type TokenFacts } from "./kept"
 import { Limiter } from "./limit"
+import { chainOrder, type Placed } from "./order"
 import { type BirthPin, type BirthSource, sameBlock } from "./source"
 import { fixed } from "../error-text"
 
@@ -13,9 +15,18 @@ export type { BirthPin, BirthSource, FoundBirth } from "./source"
 export type Rescan = "none" | "rollback" | "full"
 
 /**
+ * `below`: the list is every admitted birth. `held`: births that are not final yet could enter ahead of a birth the
+ * list would hold, so it waits. `full`: the list holds the first births in chain order, up to the cap.
+ */
+export type CapState = "below" | "held" | "full"
+
+/** The most births one list holds: one tree's leaves. */
+export const MAX_BIRTHS = 2 ** MAX_SUBTREE_DEPTH
+
+/**
  * `births` counts the shields judged, kept ones the PXE no longer returned included, and `requests` the commitments
  * with a candidate payment; `fresh` the receipts read; `refused` the refusals judged, logged or not; `paidEvents` the
- * candidate payments known after the tick; `syncMs` the PXE sync.
+ * candidate payments known after the tick; `cap` how the list stands to the cap; `syncMs` the PXE sync.
  */
 export type BirthCounts = {
 	births: number
@@ -27,6 +38,7 @@ export type BirthCounts = {
 	contested: number
 	paidEvents: number
 	rescan: Rescan
+	cap: CapState
 	syncMs: number
 }
 
@@ -41,6 +53,7 @@ export const NO_BIRTHS: BirthCounts = {
 	contested: 0,
 	paidEvents: 0,
 	rescan: "none",
+	cap: "below",
 	syncMs: 0,
 }
 
@@ -53,8 +66,8 @@ export type BirthScan = { leaves: bigint[] | null; counts: BirthCounts; error?: 
  */
 export const REFUSAL_LOG_LIMIT = 10_000
 
-/** `refusalLogLimit` defaults to {@link REFUSAL_LOG_LIMIT}. */
-export type BirthReaderOptions = { readConcurrency?: number; now?: () => number; refusalLogLimit?: number }
+/** `refusalLogLimit` defaults to {@link REFUSAL_LOG_LIMIT}, `maxBirths` to {@link MAX_BIRTHS}. */
+export type BirthReaderOptions = { readConcurrency?: number; now?: () => number; refusalLogLimit?: number; maxBirths?: number }
 
 /** `prior`: a frontier existed and this tick does not build on it whole; `kept` counts the facts it keeps. */
 type Base = { rescan: Rescan; prior: boolean; kept: number; from: number; proven: BirthPin | null; tokens: Map<string, TokenFacts> }
@@ -65,15 +78,21 @@ const tokenId = (token: AztecAddress) => token.toString().toLowerCase()
  * The approved birth set, from the facts kept since the last pin plus what changed after it. A fact is kept only
  * once proven on the pin's chain, and every committed pin links to the next one or the kept facts are rolled
  * back, so each set equals a full scan at its pin. Kept facts live in memory: a restart scans in full.
+ * Past `maxBirths` the set holds the first births in chain order, so a restart rebuilds the same one; once that
+ * cutoff is final and proven, the set is kept and no birth is read again.
  * Logs carry a transaction hash and a reason, never an announced field.
  */
 export class BirthReader {
 	private readonly refusedSeen = new Set<string>()
 	private refusalsUnlogged = false
 	private gen: Generation | null = null
+	/** The full set, once its cutoff is final and in a proven block. */
+	private frozen: bigint[] | null = null
+	private fullLogged = false
 	private readonly readConcurrency: number
 	private readonly now: () => number
 	private readonly refusalLogLimit: number
+	private readonly maxBirths: number
 
 	/** `intake` is the registry's birth intake this reader serves, whose keys the source's PXE holds. */
 	constructor(
@@ -86,6 +105,7 @@ export class BirthReader {
 		this.readConcurrency = opts.readConcurrency ?? 8
 		this.now = opts.now ?? (() => performance.now())
 		this.refusalLogLimit = opts.refusalLogLimit ?? REFUSAL_LOG_LIMIT
+		this.maxBirths = opts.maxBirths ?? MAX_BIRTHS
 	}
 
 	/** The last committed pin and the rollback point kept with it; null before the first commit. */
@@ -97,9 +117,11 @@ export class BirthReader {
 	 * Approved leaves as of `pin`, unique. `proven` is the node's proven tip, unverified: kept as the rollback
 	 * point only once proven in `pin`'s archive. Throws, keeping nothing, when a read that finds events fails,
 	 * while the PXE is behind `pin`, and when `pin`'s block changed during the scan. A failed receipt read
-	 * leaves its event pending: the tick keeps what it judged and returns no set.
+	 * leaves its event pending: the tick keeps what it judged and returns no set, unless the set is full and the
+	 * event comes after its cutoff.
 	 */
 	async leaves(pin: BirthPin, proven?: BirthPin): Promise<BirthScan> {
+		if (this.frozen) return { leaves: [...this.frozen], counts: { ...NO_BIRTHS, births: this.frozen.length, cap: "full" } }
 		const started = this.now()
 		const synced = await this.src.syncedBlock()
 		const syncMs = Math.round(this.now() - started)
@@ -114,6 +136,7 @@ export class BirthReader {
 		this.commit(pin, nextProven, base, ticks)
 		const { tally } = judged
 		for (const r of tally.refused) this.refuse(r)
+		const list = this.fill(tally)
 		const counts: BirthCounts = {
 			births: judged.births,
 			requests: judged.requests,
@@ -124,11 +147,40 @@ export class BirthReader {
 			contested: tally.contested,
 			paidEvents: this.paidEvents(),
 			rescan: base.rescan,
+			cap: list.cap,
 			syncMs,
 		}
 		if (base.prior) this.log("birth_rescan", { from: base.from, pin: pin.number, kept: base.kept, ...counts })
-		if (tally.pending > 0) return { leaves: null, counts, error: judged.error }
-		return { leaves: tally.leaves, counts }
+		if (!list.leaves) return { leaves: null, counts, ...(tally.pending > 0 ? { error: judged.error } : {}) }
+		if (list.cutoff) this.full(list.leaves, list.cutoff, list.leftOut, nextProven)
+		return { leaves: list.leaves, counts }
+	}
+
+	/**
+	 * The set a tick may post. Below the cap, every admitted birth, unless a judgment is pending or births not final
+	 * yet could take it past the cap. At the cap, the first `maxBirths` in chain order among the births before the
+	 * lowest block anything not final could enter at, whatever is pending after them; until that many are, none.
+	 */
+	private fill(tally: Tally): { leaves: bigint[] | null; cap: CapState; cutoff?: Placed; leftOut: number } {
+		const fits = tally.placed.size + tally.open.slots <= this.maxBirths
+		if (fits) return { leaves: tally.pending > 0 ? null : [...tally.placed.keys()], cap: "below", leftOut: 0 }
+		const order = [...tally.placed].map(([leaf, place]) => ({ leaf, ...place })).sort(chainOrder)
+		const settled = order.filter((b) => b.block < tally.open.from)
+		if (settled.length < this.maxBirths) return { leaves: null, cap: "held", leftOut: 0 }
+		const kept = settled.slice(0, this.maxBirths)
+		return { leaves: kept.map((b) => b.leaf), cap: "full", cutoff: kept.at(-1), leftOut: order.length - kept.length }
+	}
+
+	/** Says once that births are left out, and keeps the set for good once its cutoff is in a proven block. */
+	private full(leaves: bigint[], cutoff: Placed, leftOut: number, proven: BirthPin | null): void {
+		if (leftOut > 0 && !this.fullLogged) {
+			this.fullLogged = true
+			this.log("births_full", { limit: this.maxBirths, leftOut })
+		}
+		if (proven && cutoff.block <= proven.number) {
+			this.frozen = [...leaves]
+			this.gen = null
+		}
 	}
 
 	/** The facts this tick builds on, and where its discovery starts. */
@@ -249,15 +301,17 @@ export class BirthReader {
 }
 
 function sum(tallies: Tally[]): Tally {
-	const total: Tally = { leaves: [], refused: [], pending: 0, unresolved: 0, contested: 0 }
-	const leaves = new Set<bigint>()
+	const open = { from: Number.POSITIVE_INFINITY, slots: 0 }
+	const total: Tally = { placed: new Map(), open, refused: [], pending: 0, unresolved: 0, contested: 0 }
 	for (const t of tallies) {
-		for (const l of t.leaves) leaves.add(l)
+		for (const [leaf, place] of t.placed) admit(total.placed, leaf, place)
+		open.from = Math.min(open.from, t.open.from)
+		open.slots += t.open.slots
 		total.refused.push(...t.refused)
 		total.pending += t.pending
 		total.unresolved += t.unresolved
 		total.contested += t.contested
 		total.error ??= t.error
 	}
-	return { ...total, leaves: [...leaves] }
+	return total
 }
