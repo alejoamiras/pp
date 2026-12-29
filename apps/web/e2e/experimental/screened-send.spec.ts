@@ -10,7 +10,8 @@
  * seal, consent or send in the wallet. No cheaper layer shows these: the bot's real record read by the bundled page, the
  * SDK's iframe transport carrying the multi-label intent and its answer, the enclave's record checks against a real
  * record for both labels, and the recipient's pinned wallet keeping both notes. Payer: anvil's dev accounts and the
- * SponsoredFPC. Its own pool user, so the seeded notes other specs pin stay as they are.
+ * SponsoredFPC. Its own pool user, so the seeded notes other specs pin stay as they are. Measured 2.7 min on CI's local
+ * stack (29 Dec 2026), the stack's boot aside; the send, with its wait for the page's next background read, took 73 s.
  */
 import { TxHash } from "@aztec-labs/aztec.js/tx"
 import { parseSignedAspLists } from "@pp/bridge-core/asp-record"
