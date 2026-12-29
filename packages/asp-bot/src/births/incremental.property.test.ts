@@ -119,11 +119,12 @@ class Run {
 		private readonly mode: Mode,
 		private readonly h: History,
 		private readonly cap?: number,
+		random = prng(h.seed),
 	) {
 		// The contract's nullifiers allow one standing payment per commitment and per E.x; past the cap, a later one
 		// that the model alone allows would refuse a request already in the list.
 		this.chain = new Chain(cap !== undefined)
-		this.src = new ModelSource(this.chain, mode, prng(h.seed), h.window)
+		this.src = new ModelSource(this.chain, mode, random, h.window)
 		this.reader = this.newReader()
 	}
 
@@ -240,14 +241,15 @@ class Run {
 
 	private extras(t: Tick, extra: bigint[], groups: Set<bigint>, counts: BirthScan["counts"]): void {
 		// An omitted event that was never judged is invisible to the reader, so it cannot count it; at the cap, a later
-		// birth takes its place until it is found.
+		// birth takes its place until it is found, as it does, by the known limit, while the PXE places an older birth
+		// high and no read that tick answers its receipt.
 		const hidden = this.src.fired.includes("omit") || (t.mid?.transient ?? false)
-		const unseen = hidden && this.cap !== undefined
+		const unseen = this.cap !== undefined && (hidden || this.src.misplacedUnread)
 		for (const l of extra) expect(groups.has(l) || unseen, "an extra leaf only in a conflict group").toBe(true)
 		if (counts.contested > 0) this.stats.contested++
 		if (extra.length === 0) return
 		this.stats.extra++
-		if (!hidden) expect(counts.contested, "an extra leaf shows as contested").toBeGreaterThan(0)
+		if (!hidden && !unseen) expect(counts.contested, "an extra leaf shows as contested").toBeGreaterThan(0)
 	}
 }
 
@@ -357,6 +359,43 @@ describe("the incremental birth scan", () => {
 		const ref = await referenceLeaves(referenceView(chain, chain.tip), TOKENS, INTAKE, third)
 		expect(sorted(leaves ?? [])).toEqual(sorted(ref))
 		expect(ref).toHaveLength(1)
+	})
+
+	// Calls in order: sync, then per token its payments and its shields (with a draw for the fault's kind, or for the
+	// event a distortion picks), then each receipt one at a time, then the end check. Every other draw is no fault.
+	it("at the cap, lets a later birth stand in while the PXE places an older one high and its receipt read fails", async () => {
+		const draws = new Map([
+			[3, 0.1], // token 0's shields fault...
+			[4, 0.7], // ...with `late`, which places S0 in the pin's block
+			[8, 0.1], // S0's receipt faults...
+			[9, 0.25], // ...with `above`
+		])
+		let n = 0
+		const random = () => draws.get(++n) ?? 0.99
+		const run = new Run("inconsistent", { steps: [], seed: 0, readConcurrency: 1, window: Number.POSITIVE_INFINITY }, 3, random)
+		for (const secret of [0, 1, 2, 3])
+			await run.step({ kind: "mine", txs: [{ kind: "shield", token: 0, secrets: [secret], flaw: "none" }] })
+		await run.step({ kind: "mine", txs: [] })
+		await run.step({ kind: "tick", lag: 0, proven: { at: "none" }, rate: 0.2, receipts: 0.3, mid: undefined })
+		expect(run.src.fired).toEqual(["late", "above"])
+		expect(run.stats.capped).toBe(1)
+	})
+
+	// Fails if a judgment not final counts from the finder's block alone: the later birth would post as an extra leaf.
+	it("at the cap, holds the list while the PXE places an older birth high and its receipt answers truly", async () => {
+		const draws = new Map([
+			[3, 0.1],
+			[4, 0.7],
+		])
+		let n = 0
+		const random = () => draws.get(++n) ?? 0.99
+		const run = new Run("inconsistent", { steps: [], seed: 0, readConcurrency: 1, window: Number.POSITIVE_INFINITY }, 3, random)
+		for (const secret of [0, 1, 2, 3])
+			await run.step({ kind: "mine", txs: [{ kind: "shield", token: 0, secrets: [secret], flaw: "none" }] })
+		await run.step({ kind: "mine", txs: [] })
+		await run.step({ kind: "tick", lag: 0, proven: { at: "none" }, rate: 0.2, receipts: 0.3, mid: undefined })
+		expect(run.src.fired).toEqual(["late"])
+		expect([run.stats.capped, run.stats.held]).toEqual([0, 1])
 	})
 
 	const throwing = "returns the full scan's set at every tick that returns one, under reorgs and failed reads"
