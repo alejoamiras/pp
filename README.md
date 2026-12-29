@@ -48,6 +48,24 @@ The endpoint also sees the browser's IP address and the timing of each request. 
 demo. Nothing in the app keeps these reads from that endpoint, so only a deployment whose endpoint the user
 trusts keeps them private. On a local stack, that endpoint is the stack's own anvil.
 
+## Stated limit: the enclave's front sees each visitor's requests
+
+On a build whose deployment names an enclave signer, the page asks the signer's front for the enclave's key
+(`getAttestation`) before an Ethereum entry, at the recipient check and again right before the send; before each
+claim, which the page seals, and each private send or ragequit, which the wallet seals; before each collect; and on
+Check again and its own re-checks of a front it found unreachable. For every request, the host in front of the
+enclave sees the browser's network address and headers, the page's origin among them, the time and order of the
+request, and how long its answer took. Attestation and settle requests and their answers travel in plaintext, and a
+settle request names the exit's Aztec transaction. Of a sealed validity request it sees only the size bucket
+(`packages/tee-seal`), and of a sealed answer a fixed size: never the notes, keys, claims, amounts or recipients
+inside. A refusal given outside the seal, by the front or the enclave, travels in plaintext with its code.
+
+From these it can relate one visitor's requests to each other, and to public transactions close to them in time as
+candidates: an entry on Ethereum, a claim, send or ragequit on Aztec, a collect. The check before an entry asks the
+front live on purpose: it stops a bridge while the front is down, admits another page, or serves a key the pin does
+not hold. Today only the operator runs the front. Before a front serves the public, the check before an entry must
+come from background checks at a fixed interval.
+
 ## Origin
 
 Derived from [Unleashed](https://github.com/alejoamiras/unleashed) at commit `4d53adc`; see
