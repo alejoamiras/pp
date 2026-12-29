@@ -6,6 +6,7 @@ import type { LabelBalance } from "../../data/ports"
 import type { AztecAddress } from "../../data/stack-types"
 import { ActionButton, Amount, Callout, LabelChip } from "../../ui"
 import { busyReasonId, PendingAmount } from "./Pending"
+import { ShowMore } from "./ShowMore"
 import { pinFailure, useActionReason, WALLET_READ_FAILED } from "./reasons"
 
 const CAP = "text-cap font-bold tracking-[0.06em] text-ink-3 uppercase"
@@ -104,7 +105,10 @@ export function PublicNotes({ account, onUnshield }: { account: AztecAddress; on
 			<p className="text-xs text-ink-3">{offersExits(source.deployment) ? PUBLIC_NOTES_LINE : PUBLIC_NOTES_LINE_NO_EXITS}</p>
 			{cut ? (
 				<Callout tone="bad" title="Not every label is listed">
-					This account holds more labels of public notes than this page can read, so some may be missing here and from the total.
+					<p>
+						This account holds more labels of public notes than this page has read, so some are missing here and from the total.
+					</p>
+					<ShowMore list="publicNotes" account={account} />
 				</Callout>
 			) : null}
 			<ul className="grid gap-2">

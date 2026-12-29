@@ -2,13 +2,13 @@
  * Reads, through TanStack Query; every transaction invalidates them all but those that read the ASP's bot. Keys name
  * what they read and for whom, so a sign-out can drop the pool side alone.
  */
-import { type QueryClient, queryOptions, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useCallback, useEffect, useRef, useSyncExternalStore } from "react"
+import { type QueryClient, queryOptions, skipToken, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useCallback, useEffect, useReducer, useRef, useSyncExternalStore } from "react"
 import type { Address, Hash } from "viem"
 import { codeOf, isPinFailure } from "../data/errors"
 import type { AztecAddress, ExitTicket } from "../data/stack-types"
 import { listPost } from "../data/list-post"
-import type { AllowListProgress, AllowListView, AztecPort, ExitRow, ExitView, Session } from "../data/ports"
+import type { AllowListProgress, AllowListView, AztecPort, ExitRow, ExitView, LabelBalances, Session } from "../data/ports"
 import { readPool } from "../data/reconcile"
 import type { DataSource } from "../data/source"
 
@@ -53,41 +53,97 @@ function useAztecRead() {
 }
 
 export const balancesKey = (account: AztecAddress | null) => ["aztec", account, "balances"] as const
+export const publicNotesKey = (account: AztecAddress | null) => ["aztec", account, "public-notes"] as const
 
-const balances = (aztec: AztecPort, account: AztecAddress | null, enabled: boolean) =>
+/** The two label lists, each read in batches of 1,024 labels. */
+export type LabelList = "balances" | "publicNotes"
+
+const LISTS = {
+	balances: { key: balancesKey, read: (aztec: AztecPort) => aztec.balancesByLabel },
+	publicNotes: { key: publicNotesKey, read: (aztec: AztecPort) => aztec.publicNotesByLabel },
+} as const
+
+/** A list as one pass read it: its first `batches` batches, from label 0. */
+type ShownLabels = LabelBalances & { batches: number }
+
+/**
+ * A list query's Show more: `asked` until a pass that reads one batch more ends, `failed` after one that failed. Only a
+ * pass that was not cancelled moves it: a cancelled one leaves it to the next pass, which carries the ask, a poll's
+ * or a remount's too, since the user did ask. Keyed by the query, so it is one account's and goes with its data.
+ */
+const more = new WeakMap<object, "asked" | "failed">()
+
+/**
+ * Every read of `list` is one pass from label 0 over the batches its data holds, and one more while Show more asks, so
+ * its rows and total come from one read whatever moved meanwhile, and the batches grow only with a pass that read
+ * them. A cancelled pass reads no page after the one out, which may stay open: nothing bounds a wallet's answer.
+ */
+const listQuery = (aztec: AztecPort, list: LabelList, account: AztecAddress | null, enabled: boolean) =>
 	queryOptions({
-		queryKey: balancesKey(account),
-		queryFn: () => aztec.balancesByLabel(account as AztecAddress),
+		queryKey: LISTS[list].key(account),
+		queryFn: async ({ client, queryKey, signal }): Promise<ShownLabels> => {
+			const query = client.getQueryCache().find<ShownLabels>({ queryKey, exact: true })
+			const asked = query !== undefined && more.get(query) === "asked"
+			const batches = (query?.state.data?.batches ?? 1) + (asked ? 1 : 0)
+			try {
+				const read = await LISTS[list].read(aztec)(account as AztecAddress, { batches, signal })
+				if (asked && !signal.aborted) more.delete(query)
+				return { ...read, batches }
+			} catch (e) {
+				// Spent: a retry, and every pass after it, reads the batches shown.
+				if (asked && !signal.aborted) more.set(query, "failed")
+				throw e
+			}
+		},
 		enabled: enabled && account !== null,
 	})
+
+/**
+ * Show more on `account`'s `list`: asks its query for one batch more and reads it again, cancelling the read out, as
+ * a refresh does. `phase` is `asked` while a pass that carries the ask runs, `failed` after one failed. Its read is
+ * enabled: call it only where the list's own read is, as the cut notice does.
+ */
+export function useShowMore(aztec: AztecPort, list: LabelList, account: AztecAddress) {
+	const client = useQueryClient()
+	// Renders again as the query's reads start, fail and end, which is when its Show more moves.
+	const { isFetching } = useQuery({
+		...listQuery(aztec, list, account, true),
+		...useAztecRead(),
+		notifyOnChangeProps: ["isFetching", "failureCount", "dataUpdatedAt"],
+	})
+	const [, rerender] = useReducer((n: number) => n + 1, 0)
+	const query = client.getQueryCache().find({ queryKey: LISTS[list].key(account), exact: true })
+	const ask = useCallback(() => {
+		const queryKey = LISTS[list].key(account)
+		const q = client.getQueryCache().find({ queryKey, exact: true })
+		if (q === undefined) return
+		more.set(q, "asked")
+		rerender()
+		void client.refetchQueries({ queryKey, exact: true })
+	}, [client, list, account])
+	const marked = query ? more.get(query) : undefined
+	// An ask whose pass was cancelled with no read after it is offered again; the next pass still carries it.
+	return { more: ask, phase: marked === "asked" && !isFetching ? undefined : marked }
+}
 
 /** The labels read; a cut list is a prefix, which `useBalancesCut` tells. */
 export function useBalances(aztec: AztecPort, account: AztecAddress | null, enabled: boolean) {
-	return useQuery({ ...balances(aztec, account, enabled), ...useAztecRead(), select: (b) => b.rows })
+	return useQuery({ ...listQuery(aztec, "balances", account, enabled), ...useAztecRead(), select: (b) => b.rows })
 }
 
-/** Whether the account holds more labels than the page could read, from the read `useBalances` shares. */
+/** Whether the account holds more labels than the page has read, from the read `useBalances` shares. */
 export function useBalancesCut(aztec: AztecPort, account: AztecAddress | null, enabled: boolean): boolean {
-	return useQuery({ ...balances(aztec, account, enabled), ...useAztecRead(), select: (b) => !b.complete }).data === true
+	return useQuery({ ...listQuery(aztec, "balances", account, enabled), ...useAztecRead(), select: (b) => !b.complete }).data === true
 }
-
-export const publicNotesKey = (account: AztecAddress | null) => ["aztec", account, "public-notes"] as const
-
-const publicNotes = (aztec: AztecPort, account: AztecAddress | null, enabled: boolean) =>
-	queryOptions({
-		queryKey: publicNotesKey(account),
-		queryFn: () => aztec.publicNotesByLabel(account as AztecAddress),
-		enabled: enabled && account !== null,
-	})
 
 /** The account's public notes by label, as `useBalances` reads its private ones. */
 export function usePublicNotes(aztec: AztecPort, account: AztecAddress | null, enabled: boolean) {
-	return useQuery({ ...publicNotes(aztec, account, enabled), ...useAztecRead(), select: (b) => b.rows })
+	return useQuery({ ...listQuery(aztec, "publicNotes", account, enabled), ...useAztecRead(), select: (b) => b.rows })
 }
 
-/** Whether the account holds more labels of public notes than the page could read. */
+/** Whether the account holds more labels of public notes than the page has read. */
 export function usePublicNotesCut(aztec: AztecPort, account: AztecAddress | null, enabled: boolean): boolean {
-	return useQuery({ ...publicNotes(aztec, account, enabled), ...useAztecRead(), select: (b) => !b.complete }).data === true
+	return useQuery({ ...listQuery(aztec, "publicNotes", account, enabled), ...useAztecRead(), select: (b) => !b.complete }).data === true
 }
 
 export function usePublicBalance(aztec: AztecPort, account: AztecAddress | null, enabled: boolean) {
@@ -317,13 +373,57 @@ export function useAllowListProgress(source: DataSource): AllowListProgress | nu
 export const exitKey = (v: Pick<ExitRow, "key">): string =>
 	`${v.key.deployment}:${v.key.l2TxHash}:${v.key.messageIndexInTx}${"unread" in v.key && v.key.unread ? `:unread:${v.key.unread.toLowerCase()}` : ""}`
 
-/** One list per payee, so a payee that cannot be read hides only its own exits. */
+/**
+ * Where a payee's first listing keeps the rows it has read so far. Nothing fetches it, and nothing collects it while the
+ * screen is away, since the listing reads on; the listing drops it when it ends, and Forget this device clears it.
+ */
+const readSoFar = (p: Address) =>
+	queryOptions<readonly ExitRow[]>({
+		queryKey: ["exits", p, "read so far"],
+		queryFn: skipToken,
+		gcTime: Number.POSITIVE_INFINITY,
+		structuralSharing: false,
+	})
+
+/**
+ * `p`'s first listing, its rows written to `readSoFar` once those waiting reach half of those written: a short list
+ * shows each row at once, and a long one is copied and shown a number of times that grows with its length's logarithm.
+ * Once it ends its own data holds every row, and it drops `readSoFar` unless a later listing has written there since.
+ */
+function firstListing(client: QueryClient, source: DataSource, p: Address): Promise<ExitRow[]> {
+	const { queryKey } = readSoFar(p)
+	let last = client.setQueryData(queryKey, [])
+	let shown = 0
+	let waiting: ExitRow[] = []
+	const hear = (rows: readonly ExitRow[]) => {
+		for (const r of rows) waiting.push(r)
+		if (waiting.length * 2 < shown) return
+		const add = waiting
+		waiting = []
+		shown += add.length
+		last = client.setQueryData(queryKey, (was) => [...(was ?? []), ...add])
+	}
+	return source.exits.tickets(p, hear).then((rows) => {
+		if (client.getQueryData(queryKey) === last) client.removeQueries({ queryKey, exact: true })
+		return rows
+	})
+}
+
+/**
+ * One list per payee, so a payee that cannot be read hides only its own exits. A payee's first listing shows its rows
+ * as its transactions are read; a later one replaces the rows shown once, when it ends.
+ */
 export function useExits(source: DataSource, payees: readonly Address[]) {
+	const client = useQueryClient()
+	const soFar = useQueries({ queries: payees.map(readSoFar) })
 	return useQueries({
-		queries: payees.map((p) => ({ queryKey: ["exits", p], queryFn: () => source.exits.tickets(p) })),
+		queries: payees.map((p) => ({
+			queryKey: ["exits", p],
+			queryFn: () => (client.getQueryData(["exits", p]) === undefined ? firstListing(client, source, p) : source.exits.tickets(p)),
+		})),
 		combine: (lists) => {
 			const rows = new Map<string, ExitRow>()
-			for (const l of lists) for (const v of l.data ?? []) rows.set(exitKey(v), v)
+			for (const [i, l] of lists.entries()) for (const v of l.data ?? soFar[i]?.data ?? []) rows.set(exitKey(v), v)
 			return {
 				rows: [...rows.values()],
 				failed: lists.flatMap((l, i) => (l.isError ? [{ payee: payees[i] as Address, refetch: l.refetch }] : [])),

@@ -9,7 +9,7 @@ import { type Address, type Hex, keccak256 } from "viem"
 import type { AztecAddress } from "../stack-types"
 import { assertOneTx, assertSpendable, inPairs, MAX_EXIT_LABELS_PER_TX, MAX_NOTES_PER_BURN, ragequitChunks } from "../chunks"
 import { BridgeFailure, ProviderError } from "../errors"
-import { BALANCES_PAGE, NOTES_PAGE, readAllPages } from "../paging"
+import { BALANCES_PAGE, NOTES_PAGE, type PagesRead, readAllPages } from "../paging"
 import { BN254_P, isAztecPoint, parseBalanceRow, parsePayee, parseU128 } from "../parse"
 import type { AztecPort, AztecReceipt, AztecSendHooks, LabelBalance, ReceiptPort, Sent } from "../ports"
 import { assertPayment, parseOpenedRequests } from "../request-code"
@@ -376,8 +376,8 @@ function requestSends(w: World): Pick<AztecPort, "openRequest" | "payRequest" | 
 }
 
 /** The rows of `notes()` by label, through the parser a wallet's answer goes through. */
-async function labelRows(notes: () => readonly AztecNote[], owner: AztecAddress) {
-	const { items, complete } = await readAllPages(async (start) => balancesView(notes(), owner, start), BALANCES_PAGE)
+async function labelRows(notes: () => readonly AztecNote[], owner: AztecAddress, read?: PagesRead) {
+	const { items, complete } = await readAllPages(async (start) => balancesView(notes(), owner, start), BALANCES_PAGE, read)
 	return { rows: items.map(parseBalanceRow).filter((b): b is LabelBalance => b !== null), complete }
 }
 
@@ -392,9 +392,9 @@ async function labelValues(notes: () => readonly AztecNote[], owner: AztecAddres
  */
 function publicNoteSends(w: World): Pick<AztecPort, "publicNotesByLabel" | "publicNoteValues" | "unshieldPublicNotes"> {
 	return {
-		async publicNotesByLabel(owner) {
+		async publicNotesByLabel(owner, read) {
 			await readGate(w, "publicNotesByLabel")
-			return labelRows(() => publicNotesOf(w.s), owner)
+			return labelRows(() => publicNotesOf(w.s), owner, read)
 		},
 		async publicNoteValues(owner, label) {
 			await readGate(w, "publicNoteValues")
@@ -423,9 +423,9 @@ function publicNoteSends(w: World): Pick<AztecPort, "publicNotesByLabel" | "publ
 
 export function fixtureAztec(w: World): AztecPort {
 	return {
-		async balancesByLabel(owner) {
+		async balancesByLabel(owner, read) {
 			await readGate(w, "balancesByLabel")
-			return labelRows(() => w.s.aztecNotes, owner)
+			return labelRows(() => w.s.aztecNotes, owner, read)
 		},
 		async notesByLabel(owner, label) {
 			await readGate(w, "notesByLabel")

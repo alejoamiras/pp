@@ -107,7 +107,7 @@ describe("home", () => {
 		})
 		await connectAztec(app.user)
 		await screen.findByText("Not every label is listed")
-		screen.getByText(/labels received later may be missing here and from the total/)
+		screen.getByText(/labels received later are missing here and from the total/)
 		expect((await screen.findAllByTestId("label-row")).length).toBeGreaterThan(0)
 		complete = true
 		await app.user.click(screen.getByTestId("disconnect-button"))

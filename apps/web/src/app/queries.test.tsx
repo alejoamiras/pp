@@ -7,7 +7,9 @@ import { withRoot } from "../test-utils/record"
 import { AllowListError, StatusLimitReached } from "../data/errors"
 import { createFixtureSource } from "../data/fixtures"
 import { labelStateOf } from "../features/balances/label-state"
-import type { AllowListView, ListLoad, RequestStatus } from "../data/ports"
+import type { BridgeClient, ExitTicket as CoreExitTicket, TicketEvent } from "@pp/bridge-core"
+import { stackExits } from "../data/adapters/exits"
+import type { AllowListView, ExitRow, ListLoad, RequestStatus } from "../data/ports"
 import type { DataSource } from "../data/source"
 import type { LabelCheck } from "../data/stack-types"
 import {
@@ -17,6 +19,7 @@ import {
 	refreshAll,
 	useAllowList,
 	useAspRecord,
+	useExits,
 	useLabelCheck,
 	useListLoads,
 	useRequestStatus,
@@ -397,4 +400,166 @@ test("a label's earlier state gives way once the lists it came from are not load
 	const after = (code: "LIST_LOADING" | "LIST_UNAVAILABLE") => labelStateOf({ data, error: new AllowListError(code), isError: true })
 	expect(after("LIST_LOADING")).toMatchObject({ state: null, view: { text: "Loading the allow list" } })
 	expect(after("LIST_UNAVAILABLE")).toMatchObject({ state: "ACTIVE" })
+})
+
+describe("a payee's exits", () => {
+	test("show a first listing's rows as its transactions are read, while it reads, and a later listing's once it ends", async () => {
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+		const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+		const PAYEE = "0x00000000000000000000000000000000000000a1"
+		const row = (n: number) =>
+			({
+				key: { deployment: "d", l2TxHash: `0x${n.toString(16).padStart(64, "0")}`, messageIndexInTx: 0 },
+				ticket: null,
+			}) as unknown as ExitRow
+		let report: (rows: readonly ExitRow[]) => void = () => {}
+		let end: (rows: ExitRow[]) => void = () => {}
+		const tickets = vi.fn((_p: string, onRows?: (rows: readonly ExitRow[]) => void) => {
+			report = onRows ?? (() => {})
+			return new Promise<ExitRow[]>((ok) => (end = ok))
+		})
+		const source = { exits: { tickets } } as unknown as DataSource
+		const { result } = renderHook(() => useExits(source, [PAYEE]), { wrapper })
+		const shown = () => result.current.rows.map((v) => v.key.l2TxHash)
+		await waitFor(() => expect(tickets).toHaveBeenCalledTimes(1))
+		act(() => report([row(2)]))
+		await waitFor(() => expect(shown()).toEqual([row(2).key.l2TxHash]))
+		expect(result.current.pending).toBe(true)
+		act(() => end([row(1), row(2)]))
+		await waitFor(() => expect(result.current.pending).toBe(false))
+		expect(shown()).toEqual([row(1).key.l2TxHash, row(2).key.l2TxHash])
+		void client.refetchQueries({ queryKey: ["exits", PAYEE], exact: true })
+		await waitFor(() => expect(tickets).toHaveBeenCalledTimes(2))
+		expect(tickets.mock.calls[1]?.[1]).toBeUndefined()
+		act(() => end([row(3)]))
+		await waitFor(() => expect(shown()).toEqual([row(3).key.l2TxHash]))
+	})
+
+	test("write a first listing's rows once those waiting reach half of those shown: each of the first three at once, 10,000 in 22 writes, all of them at the end", async () => {
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+		const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+		const PAYEE = "0x00000000000000000000000000000000000000a1"
+		const row = (n: number) =>
+			({
+				key: { deployment: "d", l2TxHash: `0x${n.toString(16).padStart(64, "0")}`, messageIndexInTx: 0 },
+				ticket: null,
+			}) as unknown as ExitRow
+		let report: (rows: readonly ExitRow[]) => void = () => {}
+		let end: (rows: ExitRow[]) => void = () => {}
+		const tickets = vi.fn((_p: string, onRows?: (rows: readonly ExitRow[]) => void) => {
+			report = onRows ?? (() => {})
+			return new Promise<ExitRow[]>((ok) => (end = ok))
+		})
+		const writes = vi.spyOn(client, "setQueryData")
+		const { result } = renderHook(() => useExits({ exits: { tickets } } as unknown as DataSource, [PAYEE]), { wrapper })
+		await waitFor(() => expect(tickets).toHaveBeenCalledTimes(1))
+		for (let i = 0; i < 3; i++) {
+			act(() => report([row(i)]))
+			await waitFor(() => expect(result.current.rows).toHaveLength(i + 1))
+		}
+		act(() => {
+			for (let i = 3; i < 10_000; i++) report([row(i)])
+		})
+		// One write empties the rows of an earlier listing; the rest add rows, the last of them up to 8,091.
+		expect(writes.mock.calls.filter(([key]) => (key as unknown[])[2] === "read so far")).toHaveLength(1 + 22)
+		await waitFor(() => expect(result.current.rows).toHaveLength(8_091))
+		expect(result.current.pending).toBe(true)
+		await act(async () => end(Array.from({ length: 10_000 }, (_, i) => row(i))))
+		await waitFor(() => expect(result.current.pending).toBe(false))
+		expect(result.current.rows).toHaveLength(10_000)
+	})
+
+	test("keep a first listing's rows while the screen is away, and drop them once it ends", async () => {
+		// A gcTime of 0 collects a query that nothing observes or fetches on the next turn.
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+		const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+		const PAYEE = "0x00000000000000000000000000000000000000a1"
+		const row = (n: number) =>
+			({
+				key: { deployment: "d", l2TxHash: `0x${n.toString(16).padStart(64, "0")}`, messageIndexInTx: 0 },
+				ticket: null,
+			}) as unknown as ExitRow
+		let report: (rows: readonly ExitRow[]) => void = () => {}
+		let end: (rows: ExitRow[]) => void = () => {}
+		const tickets = vi.fn((_p: string, onRows?: (rows: readonly ExitRow[]) => void) => {
+			report = onRows ?? (() => {})
+			return new Promise<ExitRow[]>((ok) => (end = ok))
+		})
+		const source = { exits: { tickets } } as unknown as DataSource
+		const away = renderHook(() => useExits(source, [PAYEE]), { wrapper })
+		await waitFor(() => expect(tickets).toHaveBeenCalledTimes(1))
+		act(() => {
+			report([row(0)])
+			report([row(1)])
+		})
+		await waitFor(() => expect(away.result.current.rows).toHaveLength(2))
+		away.unmount()
+		await new Promise((ok) => setTimeout(ok, 10))
+		const { result } = renderHook(() => useExits(source, [PAYEE]), { wrapper })
+		expect(result.current.rows).toHaveLength(2)
+		act(() => report([row(2)]))
+		await waitFor(() => expect(result.current.rows).toHaveLength(3))
+		await act(async () => end([row(0), row(1), row(2)]))
+		await waitFor(() => expect(result.current.pending).toBe(false))
+		expect(result.current.rows).toHaveLength(3)
+		expect(tickets).toHaveBeenCalledTimes(1)
+		expect(client.getQueryData(["exits", PAYEE, "read so far"])).toBeUndefined()
+	})
+
+	test("keep a first listing's rows through a Refresh; once this device is forgotten, show none of them and keep the next listing's", async () => {
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+		const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+		const [PAYEE, TOKEN] = ["0x00000000000000000000000000000000000000a1", `0x${"09".repeat(32)}`] as const
+		const tx = (i: number) => `0x${(i + 1).toString(16).padStart(64, "0")}` as const
+		const event = (i: number): TicketEvent => ({
+			body: { kind: "public", token: TOKEN, payee: PAYEE, amount: 5n },
+			tx: tx(i),
+			block: 3,
+			blockHash: `0x${"03".repeat(32)}`,
+			anchor: { number: 9, hash: `0x${"09".repeat(32)}` },
+		})
+		const held = new Map<string, () => void>()
+		const bridge = {
+			exitTicketEvents: vi
+				.fn()
+				.mockResolvedValueOnce({ events: [0, 1, 2].map(event), finalized: 0 })
+				.mockResolvedValueOnce({ events: [3, 4].map(event), finalized: 0 })
+				.mockImplementation(() => new Promise(() => {})),
+			exitTicketsInTx: vi.fn(async (h: string, group: readonly TicketEvent[]) => {
+				await new Promise<void>((ok) => held.set(h, ok))
+				return group.map((e, i) => ({ ...e.body, l2TxHash: h, messageIndexInTx: i }) as CoreExitTicket)
+			}),
+		}
+		const exits = stackExits({
+			manifest: {} as never,
+			deployment: { id: "d" },
+			aztec: { deployment: { hub: TOKEN as never, token: TOKEN as never, chainId: 31337 }, node: {} as never, current: () => null },
+			notes: async () => [],
+			l1: { settleWallet: vi.fn() } as never,
+			client: bridge as unknown as BridgeClient,
+		})
+		const { result, rerender } = renderHook(() => useExits({ exits } as unknown as DataSource, [PAYEE]), { wrapper })
+		const shown = () => result.current.rows.map((v) => v.key.l2TxHash)
+		await waitFor(() => expect(held.size).toBe(3))
+		act(() => held.get(tx(0))?.())
+		await waitFor(() => expect(shown()).toEqual([tx(0)]))
+		void client.invalidateQueries({ queryKey: ["exits"] })
+		act(() => held.get(tx(1))?.())
+		await waitFor(() => expect(shown()).toEqual([tx(0), tx(1)]))
+		expect(bridge.exitTicketEvents).toHaveBeenCalledTimes(1)
+		// As "Forget this device" does: the cache is cleared, then the exits forget; the screen shows again later.
+		act(() => {
+			client.clear()
+			exits.forget()
+		})
+		rerender()
+		await waitFor(() => expect(held.has(tx(4))).toBe(true))
+		act(() => held.get(tx(3))?.())
+		await waitFor(() => expect(shown()).toEqual([tx(3)]))
+		// The earlier listing ends while the new one still reads: none of its rows show, and the new one's stay.
+		act(() => held.get(tx(2))?.())
+		await new Promise((ok) => setTimeout(ok, 10))
+		rerender()
+		expect([shown(), result.current.pending]).toEqual([[tx(3)], true])
+	})
 })

@@ -1,10 +1,11 @@
 //! The token's message discovery. Without a discovery pin, the handler stores each protected output an
 //! `OUTPUT_MSG_TYPE_ID` message names, as a standard note message would. With one, it stores an output only if the S1
-//! its transaction publishes passes every `output_refusal` check against the pin, and drops it otherwise. Standard and
-//! partial note messages go through the contract's own compute functions, which store only a `PublicLabelledNote` in
-//! `public_notes`.
+//! its transaction publishes passes every `output_refusal` check against the pin, the checks a later spend of it is held
+//! to, and drops it otherwise. Standard and partial note messages go through the contract's own compute functions,
+//! which store only a `PublicLabelledNote` in `public_notes`.
 
 use crate::{LabelledToken, note::{LabelledNote, PublicLabelledNote}, outputs::OUTPUT_MSG_TYPE_ID};
+use asp_registry::label_check::SPEND_WINDOW;
 use aztec::{
     messages::{
         discovery::private_notes::process_private_note_msg, encoding::MAX_MESSAGE_CONTENT_LEN,
@@ -13,12 +14,15 @@ use aztec::{
     note::note_interface::{NoteHash, NoteType},
     oracle::{
         execution::get_utility_context, get_l1_to_l2_membership_witness::try_get_l1_to_l2_membership_witness,
-        message_processing::get_tx_effect,
+        get_membership_witness::get_maybe_block_hash_membership_witness, message_processing::get_tx_effect,
     },
     protocol::{
+        abis::block_header::BlockHeader,
         address::AztecAddress,
+        constants::ARCHIVE_HEIGHT,
         hash::{compute_siloed_note_hash, compute_siloed_private_log_first_field},
-        traits::{FromField, Packable, ToField},
+        merkle_tree::root::root_from_sibling_path,
+        traits::{FromField, Hash, Packable, ToField},
     },
     utils::array::{subarray, subbvec},
 };
@@ -26,8 +30,8 @@ use crate::discovery_pin::{load_discovery_pin, note_unpinned_discovery};
 use aztec::protocol::logging::warn_log_format;
 use pp_hash::{
     validity::{
-        DiscoveryPin, OUTPUT_TAKEN, output_refusal, REFUSED_DA, REFUSED_EXITS, REFUSED_LINK, REFUSED_LISTING,
-        REFUSED_NULLIFIERS, REFUSED_REGISTRATION,
+        ChainView, DiscoveryPin, OUTPUT_TAKEN, output_refusal, REFUSED_ANCHOR, REFUSED_DA, REFUSED_EXITS,
+        REFUSED_EXPIRED, REFUSED_HELD, REFUSED_LINK, REFUSED_LISTING, REFUSED_NULLIFIERS, REFUSED_REGISTRATION,
     },
     validity_da::VALIDITY_DA_TAG_V1,
 };
@@ -144,15 +148,43 @@ unconstrained fn output_siloed_note_hash(
     }
 }
 
-/// `output_refusal` of the output with siloed note hash `siloed_note_hash` in transaction `tx_hash`, against this
-/// PXE's synced header and L1→L2 tree. A transaction whose effect the node does not return has no readable S1.
-unconstrained fn output_verdict(
-    token: AztecAddress,
-    pin: DiscoveryPin,
-    tx_hash: Field,
-    siloed_note_hash: Field,
-) -> u8 {
-    let effect = get_tx_effect(tx_hash);
+/// The PXE serves a header by number, but aztec-nr exposes it only to private functions.
+#[oracle(aztec_utl_getBlockHeader)]
+unconstrained fn get_block_header_oracle(_block_number: u32) -> BlockHeader {}
+
+/// The number of the block with hash `block_hash` if the archive of `header` holds it; zero, an empty leaf's value,
+/// is no block's. A witness is taken only once it folds to that archive's root at a leaf the archive has filled, so the
+/// number is checked, never trusted; a witness that does not is a read that failed, and fails.
+pub(crate) unconstrained fn archived_block(header: BlockHeader, block_hash: Field) -> Option<u32> {
+    if block_hash == 0 {
+        Option::none()
+    } else {
+        get_maybe_block_hash_membership_witness(header, block_hash).map(|w| {
+            let index = w.leaf_index as u64;
+            let filled = (index as Field == w.leaf_index)
+                & (index < (1 << ARCHIVE_HEIGHT as u64))
+                & (index < header.last_archive.next_available_leaf_index as u64);
+            assert(
+                filled & (root_from_sibling_path(block_hash, w.leaf_index, w.sibling_path) == header.last_archive.root),
+                "pp discovery: the archive witness of a block does not fold to the synced archive",
+            );
+            w.leaf_index as u32
+        })
+    }
+}
+
+/// The time of block `number`, read only from a header that hashes to `block_hash`.
+pub(crate) unconstrained fn block_time(number: u32, block_hash: Field) -> u64 {
+    let header = get_block_header_oracle(number);
+    assert(header.hash() == block_hash, "pp discovery: a block header does not hash to its block's hash");
+    header.timestamp()
+}
+
+/// `output_refusal` of the output with siloed note hash `siloed_note_hash` in transaction `tx`, against this PXE's
+/// synced header, its L1→L2 tree and its archive. A transaction whose effect the node does not return has no readable
+/// S1.
+unconstrained fn output_verdict(token: AztecAddress, pin: DiscoveryPin, tx: ResolvedTx, siloed_note_hash: Field) -> u8 {
+    let effect = get_tx_effect(tx.tx_hash);
     if effect.is_none() {
         REFUSED_DA
     } else {
@@ -166,6 +198,12 @@ unconstrained fn output_verdict(
             header.version(),
             header.state.l1_to_l2_message_tree.root,
             |leaf| try_get_l1_to_l2_membership_witness(leaf, Option::none()),
+            ChainView {
+                archived: |block_hash| archived_block(header, block_hash),
+                time_of: block_time,
+                landed: (tx.block_number, tx.block_hash),
+                spend_window: SPEND_WINDOW,
+            },
         )
     }
 }
@@ -179,12 +217,18 @@ unconstrained fn warn_dropped(verdict: u8, tx_hash: Field, siloed_note_hash: Fie
         warn_log_format("pp discovery: LINK, the S1 of tx {0} is another link's; output {1} dropped", at);
     } else if verdict == REFUSED_LISTING {
         warn_log_format("pp discovery: LISTING, the S1 of tx {0} does not list output {1} once", at);
+    } else if verdict == REFUSED_HELD {
+        warn_log_format("pp discovery: HELD, tx {0} does not hold output {1} once", at);
     } else if verdict == REFUSED_NULLIFIERS {
         warn_log_format("pp discovery: NULLIFIERS, tx {0} lacks a nullifier its S1 requires; output {1} dropped", at);
     } else if verdict == REFUSED_EXITS {
         warn_log_format("pp discovery: EXITS, tx {0} lacks an exit its S1 names; output {1} dropped", at);
     } else if verdict == REFUSED_REGISTRATION {
         warn_log_format("pp discovery: REGISTRATION, the S1 key of tx {0} is not registered; output {1} dropped", at);
+    } else if verdict == REFUSED_ANCHOR {
+        warn_log_format("pp discovery: ANCHOR, the S1 anchor of tx {0} is no block of this chain; output {1} dropped", at);
+    } else if verdict == REFUSED_EXPIRED {
+        warn_log_format("pp discovery: EXPIRED, tx {0} landed after its S1's window; output {1} dropped", at);
     } else {
         warn_log_format("pp discovery: SIGNATURE, the S1 of tx {0} is not signed by its key; output {1} dropped", at);
     }
@@ -195,7 +239,7 @@ unconstrained fn warn_dropped(verdict: u8, tx_hash: Field, siloed_note_hash: Fie
 unconstrained fn output_taken(
     token: AztecAddress,
     pin: DiscoveryPin,
-    tx_hash: Field,
+    tx: ResolvedTx,
     msg_metadata: u64,
     msg_content: BoundedVec<Field, MAX_MESSAGE_CONTENT_LEN>,
 ) -> bool {
@@ -203,9 +247,9 @@ unconstrained fn output_taken(
     if siloed.is_none() {
         true
     } else {
-        let verdict = output_verdict(token, pin, tx_hash, siloed.unwrap_unchecked());
+        let verdict = output_verdict(token, pin, tx, siloed.unwrap_unchecked());
         if verdict != OUTPUT_TAKEN {
-            warn_dropped(verdict, tx_hash, siloed.unwrap_unchecked());
+            warn_dropped(verdict, tx.tx_hash, siloed.unwrap_unchecked());
         }
         verdict == OUTPUT_TAKEN
     }
@@ -220,7 +264,9 @@ unconstrained fn names_another_owner(
     (msg_content.len() != 0) & (msg_content.get_unchecked(0) != scope.to_field())
 }
 
-/// Every check refuses by returning, never by failing, so one hostile transaction cannot stop a sync.
+/// Every check refuses by returning, so one hostile transaction cannot stop a sync. A read of this PXE's own chain
+/// that fails (no header, a witness that does not fold) fails the sync instead, which the next sync retries: taking it
+/// for a refusal would drop a valid output for good.
 pub unconstrained fn handle_message(
     contract_address: AztecAddress,
     msg_type_id: u64,
@@ -235,7 +281,7 @@ pub unconstrained fn handle_message(
             note_unpinned_discovery(contract_address);
             true
         } else {
-            output_taken(contract_address, pin.unwrap_unchecked(), resolved_tx.tx_hash, msg_metadata, msg_content)
+            output_taken(contract_address, pin.unwrap_unchecked(), resolved_tx, msg_metadata, msg_content)
         };
         if taken {
             process_private_note_msg(

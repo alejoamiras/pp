@@ -12,6 +12,14 @@ balance to Ethereum, and collects exits on Ethereum. A shield's note and a paid 
 account's public notes, apart from its private labels: no private send, withdrawal or ragequit can take
 them, and their one action is an unshield back to the public balance.
 
+The private labels and the public notes are listed in the token's first-seen order, 1,024 labels at
+first. An account that holds more sees a notice that the list and its total are cut, and Show more,
+which reads 1,024 more; a failed one leaves the list as read and says so. Every read of a list
+starts again from its first label and covers every batch shown, so its rows and total come from one
+read. Each account's list keeps its batches through every refresh, until Forget this device. A pass
+costs 65 page reads of the wallet for one batch (the last read tells an exact fit from a cut) and 64
+more per further batch, each over all of the account's notes.
+
 Every screen runs on an in-memory fixture world behind the data ports in `src/data/ports.ts`. The
 fixture world keeps chain time (it moves only with blocks) and is driven from tests and the browser
 console through `window.__ppFixtures`, which fixture builds expose and stack builds cannot contain.
@@ -96,7 +104,9 @@ any other wallet the same failure holds the claim as pending. Every other build 
 
 The same build pins the wallet's discovery of the token to that S1's link (`#discovery-pin`): before the
 wallet first reads the token, the page writes the link's pin into its PXE, which from then on keeps a
-protected note only under an S1 of that link. The link is read before the wallet learns the token, so a
+protected note only under an S1 of that link, and only one a later spend can use: its transaction holds it
+once, the S1's anchor is a block of the PXE's own chain, and a screened S1's transaction landed within its
+window. The link is read before the wallet learns the token, so a
 failed read leaves nothing registered. The connect request asks for the pin's two utility calls, and a
 grant without them closes every token action. A wallet that cannot be pinned stops at the bridge's
 preflight, after its own checks, and again at the spend, before anything is spent; a read the pin failed shows the pin's
@@ -122,8 +132,12 @@ Collect all leaves out an exit the policy refuses, or one whose own settle reque
 and sends the rest; the dialog marks it Left out, still listed, and that row's Collect says why. A
 signer that is unreachable, busy or at its limit, or a node that contradicts itself, still sends
 nothing. Each Collect all takes the largest exits first, and those an earlier one left out after the
-others, until the page reloads. Every other build bundles `ragequit-s1.stub.ts`, and its ragequit goes
-out through the exits adapter.
+others, until the page reloads. The Exits screen shows a payee's exits as their transactions are read,
+and status reads take turns with the listing's. Once the first reads have taken the free slots, three
+reads in four go to the largest exit waiting and the fourth to the oldest: an exit is passed only by
+larger or older ones, and starts within four of its lane's reads for each older one waiting, plus
+four. Every other build bundles `ragequit-s1.stub.ts`, and its ragequit goes out through the exits
+adapter.
 
 The same build's private send goes out through the enclave as well (`#screened-s1`), packed as any other
 build packs it, up to eight labels to a transaction; a transaction of one label goes as a one-label send. While

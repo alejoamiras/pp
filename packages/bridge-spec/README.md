@@ -308,7 +308,7 @@ from a 131,073-leaf tree) copied into the corpus.
 | `linkHash` | 16: a fixed row, the bounds of each word, five drawn | TS |
 | `validity` | 18: the smallest and largest lists, two-chunk and three-chunk payload edges, every kind, extreme anchors, link hashes and leaf indices, three drawn; each signed, with its signer key, DA payload and header | TS, Noir (the header and chunks, then the decoded record, digest and signature) |
 | `validitySignature` | 10: an S1's `r ‖ s`, each verified under the published key without recovering it, and each payload re-encoded to itself | TS, Noir |
-| `validityDiscovery` | 28: a transaction's S1 logs as discovery reads them, check by check in its order, each with its first refusal or 0 when taken | TS, Noir |
+| `validityDiscovery` | 37: a transaction's S1 logs and effect as discovery reads them, with the reader's view of the S1's anchor and of the block that carries the transaction, check by check in its order, each with its first refusal or 0 when taken | TS, Noir |
 | `blockHeader` | 5: block headers and their `hash()`, which an S1's `anchorBlockHash` is | TS, Noir |
 
 Plus `counts` and `noirTests` (the generated Noir test names). Each suite writes its required

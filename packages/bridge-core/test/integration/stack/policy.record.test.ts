@@ -28,6 +28,17 @@ import {
 	validityTokensIn,
 } from "./support/screened-kit"
 
+/** One empty block from the node's debug mine, as the stack's heartbeat makes it. */
+async function mineBlock(nodeUrl: string): Promise<void> {
+	const res = await fetch(nodeUrl, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "aztecDebug_mineBlock", params: [] }),
+	})
+	const body = (await res.json()) as { error?: { message: string } }
+	if (body.error) throw new Error(`aztecDebug_mineBlock: ${body.error.message}`)
+}
+
 /** `signer`, keeping each validity request it is asked to sign, in order. */
 function taped(signer: PolicySigner) {
 	const asked: ValidityRequestV1[] = []
@@ -93,6 +104,8 @@ describe.skipIf(process.env.PP_RECORD_FIXTURES !== "1")("the policy's recordings
 	it("s1-exit-private-pair, s2-exit-private-pair: one exit_private_pair of two labels, and its settle", async () => {
 		const a = await claimedWithS1(k, tape.signer, 100n, [40n], await fixtureHolder(2))
 		const b = await claimedWithS1(k, tape.signer, 100n, [20n], a.holder)
+		// Both spends then predate the anchor: the policy's property suite needs one screened request whose anchor is free.
+		await mineBlock(k.m.aztecNode)
 		const payee = freshPayee()
 		const parts = [
 			{ label: a.label, amount: 25n },

@@ -86,7 +86,9 @@ Exits: `exitTickets` reads the hub's `RagequitTicket` and `PublicExitTicket` eve
 manifest's token and matches each to its own Outbox message, so identical exits in one transaction
 settle separately. The messages come from the transaction's effect once it is proven, by the node's
 witnesses and the client's own hashing, to be in the node's tip or its archive (`./tx-effect`); an
-event no message of that effect carries is skipped. A ticket's exit id is `exitIdOf(l2TxHash, messageIndexInTx)` (`@pp/bridge-spec/cosign`),
+event no message of that effect carries is skipped. A listing reads every ticket the hub ever emitted, for every token
+and payee, a page at a time, and keeps only those it asked for: what it holds grows with those, but its time grows
+with the hub's whole history, a request per page. A ticket's exit id is `exitIdOf(l2TxHash, messageIndexInTx)` (`@pp/bridge-spec/cosign`),
 never its content; the portal pays each id once, at whichever Outbox leaf carries its message.
 `exitStatus` reads the portal's `exitPaid` for the ticket's exit id, so of two identical exits each
 reports its own status whichever leaf paid it, and `settle` names the `ExitSettled` under that exit id. The portal pays an exit only with a co-signature by a key its

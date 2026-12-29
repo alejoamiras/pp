@@ -1,6 +1,7 @@
 import type { Hex } from "viem"
 import { encodeValidityPayloadV1 } from "../src/aztec/da"
 import { VALIDITY_KINDS, type ValidityKind, type ValidityV1 } from "../src/aztec/validity"
+import { SPEND_WINDOW } from "../src/spend-window"
 import type { Corpus } from "./corpus"
 import type { Rejection } from "./rejections"
 
@@ -363,7 +364,7 @@ const SECTION_TESTS: Record<string, (s: Sections) => string> = {
 	validityDiscovery: (s) =>
 		sectionTest(
 			"validity_discovery",
-			"(BoundedVec<Field, MAX_VALIDITY_PAYLOAD>, [Field; VALIDITY_HEADER_LEN], Field, Field, [Field; 2], Field, Field, Field, BoundedVec<Field, MAX_NULLIFIERS_PER_TX>, BoundedVec<Field, MAX_L2_TO_L1_MSGS_PER_TX>, Field, Field, bool, u8)",
+			"(BoundedVec<Field, MAX_VALIDITY_PAYLOAD>, [Field; VALIDITY_HEADER_LEN], Field, Field, [Field; 2], Field, Field, Field, BoundedVec<Field, MAX_NULLIFIERS_PER_TX>, BoundedVec<Field, MAX_NOTE_HASHES_PER_TX>, BoundedVec<Field, MAX_L2_TO_L1_MSGS_PER_TX>, Field, Field, bool, bool, u32, u64, Field, u64, u8)",
 			s.validityDiscovery.map((c) =>
 				tuple([
 					payloadOf(c.payload),
@@ -375,15 +376,21 @@ const SECTION_TESTS: Record<string, (s: Sections) => string> = {
 					n(c.rollupVersion),
 					n(c.siloedNoteHash),
 					`BoundedVec::<Field, MAX_NULLIFIERS_PER_TX>::from_array([${c.nullifiers.map(n).join(", ")}])`,
+					`BoundedVec::<Field, MAX_NOTE_HASHES_PER_TX>::from_array([${c.noteHashes.map(n).join(", ")}])`,
 					`BoundedVec::<Field, MAX_L2_TO_L1_MSGS_PER_TX>::from_array([${c.exits.map(n).join(", ")}])`,
 					n(c.registeredLeaf),
 					n(c.registeredIndex),
 					String(c.rootMatches),
+					String(c.anchorArchived),
+					String(Number(c.anchorNumber)),
+					String(BigInt(c.anchorTime)),
+					n(c.landedHash),
+					String(BigInt(c.landedTime)),
 					String(Number(c.refusal)),
 				]),
 			),
 			[
-				"        let (payload, header, registry, recipient, link_hash, chain_id, version, note, nullifiers, exits, leaf, index, root_matches, refusal) =",
+				"        let (payload, header, registry, recipient, link_hash, chain_id, version, note, nullifiers, note_hashes, exits, leaf, index, root_matches, anchor_archived, anchor_number, anchor_time, landed_hash, landed_time, refusal) =",
 				"            cases[i];",
 				"        let siloed_tag = compute_siloed_private_log_first_field(AztecAddress::from_field(0x70), VALIDITY_DA_TAG_V1);",
 				"        let mut effect = TxEffect::empty();",
@@ -392,6 +399,9 @@ const SECTION_TESTS: Record<string, (s: Sections) => string> = {
 				"        }",
 				"        for k in 0..nullifiers.len() {",
 				"            effect.nullifiers[k] = nullifiers.get(k);",
+				"        }",
+				"        for k in 0..note_hashes.len() {",
+				"            effect.note_hashes[k] = note_hashes.get(k);",
 				"        }",
 				"        for k in 0..exits.len() {",
 				"            effect.l2_to_l1_msgs[k] = exits.get(k);",
@@ -404,7 +414,23 @@ const SECTION_TESTS: Record<string, (s: Sections) => string> = {
 				"            tee_l2_recipient: AztecAddress::from_field(recipient),",
 				"            link_hash,",
 				"        };",
-				"        let verdict = output_refusal(pin, note, effect, siloed_tag, chain_id, version, root, witness_of);",
+				"        // The reader's archive holds the S1's anchor at `anchor_number` when `anchor_archived`; the landing block is one past it.",
+				"        let anchor_hash = decode_validity_payload(payload).map(|r| r.anchor_block_hash).unwrap_or(0);",
+				"        let landed_number = anchor_number + 1;",
+				"        let chain = ChainView {",
+				"            archived: |h: Field| if anchor_archived & (h == anchor_hash) { Option::some(anchor_number) } else { Option::none() },",
+				"            time_of: |number: u32, h: Field| {",
+				"                if (number == anchor_number) & (h == anchor_hash) {",
+				"                    anchor_time",
+				"                } else {",
+				'                    assert((number == landed_number) & (h == landed_hash), f"validityDiscovery[{i}] time_of");',
+				"                    landed_time",
+				"                }",
+				"            },",
+				"            landed: (landed_number, landed_hash),",
+				`            spend_window: ${SPEND_WINDOW},`,
+				"        };",
+				"        let verdict = output_refusal(pin, note, effect, siloed_tag, chain_id, version, root, witness_of, chain);",
 				'        assert(verdict == refusal, f"validityDiscovery[{i}]");',
 			].join("\n"),
 		),
@@ -498,8 +524,8 @@ use aztec::protocol::abis::private_log::PrivateLog;
 use aztec::protocol::address::{AztecAddress, EthAddress};
 use aztec::protocol::blob_data::TxEffect;
 use aztec::protocol::constants::{
-    L1_TO_L2_MSG_TREE_HEIGHT, MAX_L2_TO_L1_MSGS_PER_TX, MAX_NULLIFIERS_PER_TX, MAX_PRIVATE_LOGS_PER_TX,
-    PRIVATE_LOG_SIZE_IN_FIELDS,
+    L1_TO_L2_MSG_TREE_HEIGHT, MAX_L2_TO_L1_MSGS_PER_TX, MAX_NOTE_HASHES_PER_TX, MAX_NULLIFIERS_PER_TX,
+    MAX_PRIVATE_LOGS_PER_TX, PRIVATE_LOG_SIZE_IN_FIELDS,
 };
 use aztec::protocol::hash::{
     compute_log_tag, compute_note_hash_nonce, compute_siloed_note_hash, compute_siloed_private_log_first_field,
@@ -517,7 +543,7 @@ use pp_hash::birth::{
     request_key_hash, request_label, request_nullifier, request_sealed_validity, request_secret, request_validity,
 };
 use pp_hash::validity::{
-    decode_validity_payload, DiscoveryPin, output_refusal, register_signer_content, register_signer_leaf,
+    ChainView, decode_validity_payload, DiscoveryPin, output_refusal, register_signer_content, register_signer_leaf,
     signature_verifies, validity_digest_v1, validity_payload_from_logs,
 };
 use pp_hash::validity_da::{
