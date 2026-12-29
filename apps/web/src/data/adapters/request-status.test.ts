@@ -106,6 +106,8 @@ function chainNode(
 	tips: { proposed: number; finalized: number },
 	cap = 1,
 	fail?: { at: number },
+	/** A node that takes the cursor alone once one is given, whatever block the query starts from. */
+	cursorOnly = false,
 ) {
 	const logsOf = (list: typeof entries) => {
 		const inBlock = new Map<number, number>()
@@ -137,7 +139,8 @@ function chainNode(
 			const afterLog = (q.tags[0] as { afterLog?: Cursor }).afterLog
 			asked.push(afterLog?.blockNumber ?? 0)
 			if (fail && asked.length === fail.at) throw new Error("node down")
-			return [logs.filter((l) => l.blockNumber >= (q.fromBlock ?? 1) && (!afterLog || later(l, afterLog))).slice(0, cap)]
+			const from = afterLog && cursorOnly ? 1 : (q.fromBlock ?? 1)
+			return [logs.filter((l) => l.blockNumber >= from && (!afterLog || later(l, afterLog))).slice(0, cap)]
 		},
 	}
 	const replace = (next: typeof entries) => {
@@ -256,6 +259,41 @@ describe("a scan longer than one poll", () => {
 		await expect(statuses.status(OPEN)).resolves.toEqual({ status: "checking" })
 		await expect(statuses.status(OPEN)).resolves.toEqual({ status: "waiting" })
 		expect(asked).toHaveLength(501)
+	})
+
+	test("the same request listed at a later block starts over when the checkpoint lies below its new start", async () => {
+		const tips = { proposed: 3_000, finalized: 2_900 }
+		const entries = [
+			{ commitment: 0x3000n, block: 1_100 },
+			{ commitment: 0x3001n, block: 1_500 },
+			{ commitment: WANTED, block: 2_200 },
+		]
+		const { node, asked, replace } = chainNode(entries.slice(0, 1), tips, 1, undefined, true)
+		const statuses = statusesOver(node)
+		statuses.listing(OWNER)(new Map([[WANTED, { block: 1_500, finalized: 1_400 }]]))
+		await expect(statuses.status(WANTED)).resolves.toEqual({ status: "waiting" })
+		// The opening moved to a later block, past a payment that landed since.
+		replace(entries)
+		statuses.listing(OWNER)(new Map([[WANTED, { block: 2_100, finalized: 2_900 }]]))
+		await expect(statuses.status(WANTED)).resolves.toEqual({ status: "paid", amount: 1n, final: true })
+		expect(asked.at(-3)).toBe(0)
+	})
+
+	test("a page that spans the finalized tip moves the checkpoint only to its last finalized log", async () => {
+		const tips = { proposed: 100, finalized: 90 }
+		const final = [85, 88, 90].map((block, i) => ({ commitment: 0x4000n + BigInt(i), block }))
+		const { node, asked, replace } = chainNode(
+			[...final, { commitment: WANTED, block: 93 }, { commitment: 0x4100n, block: 95 }],
+			tips,
+			20,
+		)
+		const statuses = statusesOver(node)
+		statuses.listing(OWNER)(new Map([[WANTED, { block: 10, finalized: 90 }]]))
+		await expect(statuses.status(WANTED)).resolves.toEqual({ status: "paid", amount: 1n, final: false })
+		replace([...final, { commitment: 0x4100n, block: 95 }])
+		await expect(statuses.status(WANTED)).resolves.toEqual({ status: "waiting" })
+		// One page, which saw the payment, then the next poll from the log at block 90.
+		expect(asked).toEqual([0, 90, 95])
 	})
 
 	test("an older request listed later is read from its own start, not from the newer one's checkpoint", async () => {

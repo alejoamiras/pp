@@ -175,6 +175,23 @@ describe("payment requests", () => {
 		},
 	)
 
+	test("a row whose scan goes on at the next poll reads Checking and copies its code", async () => {
+		const app = renderApp({
+			poll: 50,
+			patch: (s) => ({ ...s, receipts: { ...s.receipts, requestStatus: async () => ({ status: "checking" }) as const } }),
+		})
+		await connectAztec(app.user)
+		await act(() => app.source.aztec.openRequest(ME, direct))
+		const rowElement = await screen.findByTestId("request-row")
+		await waitFor(() => expect(rowElement.dataset.status).toBe("checking"))
+		const row = within(rowElement)
+		row.getByText("Checking")
+		await app.user.click(row.getByRole("button", { name: "Copy code" }))
+		const [opened] = await app.source.aztec.requestCodes(ME)
+		if (!opened) throw new Error("the fixture wallet lists no request")
+		expect(await navigator.clipboard.readText()).toBe(formatRequestCode(app.source.deployment.token, opened))
+	})
+
 	test("a row whose status cannot be read still copies its code", async () => {
 		const app = renderApp({
 			poll: 50,
