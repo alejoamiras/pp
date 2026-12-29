@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, MIT, l1-contracts/src/core/lib/NitroValidator.sol.
-// Changed: import paths only. Its upstreams are named below and in the root NOTICE.
+// Changed: import paths, and a verified signature is recorded per (document, leaf) pair rather than in one slot per
+// document. Its upstreams are named below and in the root NOTICE.
 // adapted from
 // https://github.com/base/nitro-validator/blob/55860bc2f7b934fa0337ca057ac18f0a53760c21/src/NitroValidator.sol
 pragma solidity ^0.8.27;
@@ -46,7 +47,9 @@ contract NitroValidator {
   ICertManager public immutable certManager;
 
   mapping(bytes32 attestationTbsKeccak => bytes sha384Hash) public attestationSha384;
-  mapping(bytes32 attestationTbsKeccak => bytes32 leafCertHash) public verifiedAttestationLeaf;
+  /// Whether the document's signature verified under that leaf's key. Anyone may stage a pair, and staging one never
+  /// changes another, so `validateAttestation` finds the pair of the document's own certificate whoever staged others.
+  mapping(bytes32 attestationTbsKeccak => mapping(bytes32 leafCertHash => bool)) public verifiedAttestationLeaf;
 
   event AttestationHashStaged(bytes32 indexed attestationTbsKeccak);
   event AttestationSignatureVerified(bytes32 indexed attestationTbsKeccak, bytes32 indexed leafCertHash);
@@ -75,7 +78,7 @@ contract NitroValidator {
 
     _verifySignature(leaf.pubKey, hash, signature);
 
-    verifiedAttestationLeaf[attestationTbsKeccak] = leafCertHash;
+    verifiedAttestationLeaf[attestationTbsKeccak][leafCertHash] = true;
     emit AttestationSignatureVerified(attestationTbsKeccak, leafCertHash);
   }
 
@@ -129,7 +132,7 @@ contract NitroValidator {
 
     ICertManager.VerifiedCert memory parent = verifyCertBundle(cert, cabundle);
 
-    if (verifiedAttestationLeaf[keccak256(attestationTbs)] != keccak256(cert)) {
+    if (!verifiedAttestationLeaf[keccak256(attestationTbs)][keccak256(cert)]) {
       bytes memory hash = Sha2Ext.sha384(attestationTbs, 0, attestationTbs.length);
       _verifySignature(parent.pubKey, hash, signature);
     }

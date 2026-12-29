@@ -9,7 +9,7 @@ import { checkSettle, cosignExitDigestV2 } from "@pp/tee-policy/settle"
 import { describe, expect, it } from "vitest"
 
 import { ENCRYPTED_OUTER_METHOD, RESPONSE_FLOOR_BYTES, RPC_METHODS, SEALED_RESPONSE_FLOOR_BYTES } from "./codec"
-import { PortCosigner, SettleCosigner, settleMemoKey } from "./cosigner"
+import { PortCosigner, SettleCosigner } from "./cosigner"
 import { sealRequest } from "./encryption"
 import { Secp256k1Signer } from "./libsecp256k1-signer"
 import { ENCLAVE_POLICY, EnclavePolicySigner } from "./policy-signer"
@@ -59,26 +59,34 @@ describe("cosignSettle", () => {
 		expect(budget.remaining()).toBe(10)
 	})
 
-	it("gives one exit asked under two checkpoints' archives the first answer, byte for byte, for one unit", async () => {
-		const w = await settleWorld(CORE)
-		const { ask, budget } = await enclave()
-		const first = await ask(w.request)
-		expect(await ask(await nextCheckpoint(w))).toBe(first)
-		expect(SettleV2Schema.parse(JSON.parse(first).result).checkpointNumber).toBe(7n)
-		expect(budget.remaining()).toBe(9)
-	})
-
-	it("spends one unit when the two archives alternate ten times", async () => {
+	it("signs one exit under two archives once each, each over its own digest, and answers repeats for nothing", async () => {
 		const w = await settleWorld(CORE)
 		const requests = [w.request, await nextCheckpoint(w)]
+		const { ask, budget, signer } = await enclave()
+		const answers = requests.map(() => new Set<string>())
+		for (let i = 0; i < 10; i++) answers[i % 2]!.add(await ask(requests[i % 2]))
+		expect(answers.map((a) => a.size)).toEqual([1, 1])
+		const settles = answers.map((a) => SettleV2Schema.parse(JSON.parse([...a][0]!).result))
+		for (const [i, settle] of settles.entries()) {
+			const digest = Buffer32.fromString(cosignExitDigestV2(await checkSettle(requests[i]!)))
+			expect(recoverAddress(digest, Signature.fromString(settle.signature)).equals(signer.address)).toBe(true)
+			expect(settle.checkpointNumber).toBe(requests[i]!.checkpointNumber)
+		}
+		expect(settles[1]!.exitId).toBe(settles[0]!.exitId)
+		expect(budget.remaining()).toBe(8)
+	})
+
+	it("answers one digest asked under two checkpoint numbers with one signature and each its own number, for one unit", async () => {
+		const w = await settleWorld(CORE)
 		const { ask, budget } = await enclave()
-		const answers = new Set<string>()
-		for (let i = 0; i < 10; i++) answers.add(await ask(requests[i % 2]))
-		expect(answers.size).toBe(1)
+		const texts = [await ask(w.request), await ask({ ...w.request, checkpointNumber: 9n })]
+		const [first, second] = texts.map((t) => SettleV2Schema.parse(JSON.parse(t).result))
+		expect(second!.signature).toBe(first!.signature)
+		expect([first!.checkpointNumber, second!.checkpointNumber]).toEqual([7n, 9n])
 		expect(budget.remaining()).toBe(9)
 	})
 
-	it("signs each exit once, remembers only what it signed, and refuses once the budget is spent", async () => {
+	it("signs each digest once, remembers only what it signed, and refuses once the budget is spent", async () => {
 		const worlds = await Promise.all([0, 1, 2].map(() => settleWorld(CORE)))
 		const { ask, budget, cosigner } = await enclave(2)
 		const [a, b] = [await ask(worlds[0]!.request), await ask(worlds[1]!.request)]
@@ -110,18 +118,6 @@ describe("cosignSettle", () => {
 		const inner = (await seal.openResponse(Buffer.from(outer.ciphertext, "base64"))).toString()
 		expect(inner).toBe(refusal("METHOD_REFUSED", SEALED_RESPONSE_FLOOR_BYTES))
 		expect(budget.remaining()).toBe(10)
-	})
-
-	it("keys the memo by registry, message hash and exit id, whatever their hex case", async () => {
-		const c = await checkSettle((await settleWorld(CORE)).request)
-		const other = `0x${"07".repeat(32)}` as const
-		const key = settleMemoKey(c)
-		for (const changed of [{ teeRegistry: "0x7e00000000000000000000000000000000000008" }, { messageHash: other }, { exitId: other }])
-			expect(settleMemoKey({ ...c, ...changed } as never)).not.toBe(key)
-		const upper = (hex: string) => `0x${hex.slice(2).toUpperCase()}` as never
-		expect(settleMemoKey({ ...c, teeRegistry: upper(c.teeRegistry), messageHash: upper(c.messageHash), exitId: upper(c.exitId) })).toBe(
-			key,
-		)
 	})
 
 	it("a worker's ask the main thread does not sign fails as the enclave's own fault", async () => {

@@ -12,9 +12,14 @@ on TCP loopback (`OXIDE_TEE_LISTEN_PORT`, default 5001) for a vsock bridge besid
 | `encryption.ts` | HPKE (P-256, HKDF-SHA256, AES-128-GCM) requests, optionally bound to caller-supplied domain bytes; responses framed nonce ‖ ciphertext+tag, the nonce drawn per response |
 | `rpc.ts` | plaintext and sealed dispatch (`cosignSettle` plaintext only, `signValidity` sealed only); never throws; at most 64 connections, each holding its slot until it has closed and been answered, and each closed 30 s after it opens |
 | `policy-signer.ts` | the policy the image runs, `@pp/tee-policy`'s `checkSettle` and `checkValidity`, on the workers; a refusal keeps its code, and anything else a check throws is answered `UNAVAILABLE` |
-| `cosigner.ts` | the settle memo, the validity signer's cap of 4 signed bodies per nullifier in the hour from its first, and the one key that signs both, on the main thread; a worker's asks reach it through the pool |
+| `cosigner.ts` | the settle memo, keyed by the digest it signs and answered at each request's own checkpoint number, the validity signer's cap of 4 signed bodies per nullifier in the hour from its first, and the one key that signs both, on the main thread; a worker's asks reach it through the pool |
 | `worker-pool.ts`, `worker-entry.ts`, `worker-data.ts` | the workers, each booting Barretenberg (WASM) over the shared keys; a worker that dies takes the process down |
 | `libsecp256k1-signer.ts`, `signature-budget.ts`, `signer-with-budget.ts` | the native secp256k1 signer and the cap its settle and validity signatures share; the first signature past it ends the process |
+
+A signature is conditional on the anchor or archive root its request names: the policy proves every value under that
+root and leaves its truth to L1, which the enclave never reads. It says nothing about who asked or who paid, and each
+digest signed for the first time spends one unit of the budget S1 and S2 share. A front that serves the public needs
+its own admission rule; the enclave has none.
 
 The enclave image runs everything here, so the package exports nothing. No other workspace may depend on or import it,
 and its runtime sources load no workspace but `@pp/tee-policy` (`scripts/ci-cd/tee-fence.test.ts`). The signer loads `secp256k1/bindings.js`

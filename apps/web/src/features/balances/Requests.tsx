@@ -29,7 +29,7 @@ function RequestRow({ request }: { request: OpenedRequest }) {
 				{answer?.status === "paid" ? (
 					<span className="flex flex-wrap items-center gap-2">
 						<Amount exact value={answer.amount} decimals={source.deployment.decimals} symbol={source.deployment.symbol} />
-						<StateBadge tone="ok">Paid</StateBadge>
+						{answer.final ? <StateBadge tone="ok">Paid</StateBadge> : <StateBadge tone="wait">Paid, not final yet</StateBadge>}
 					</span>
 				) : state === "waiting" ? (
 					<StateBadge tone="wait">Waiting for payment</StateBadge>
@@ -39,7 +39,8 @@ function RequestRow({ request }: { request: OpenedRequest }) {
 					<StateBadge tone="neutral">Checking</StateBadge>
 				)}
 			</div>
-			{state === "waiting" ? <CopyButton text={formatRequestCode(source.deployment.token, request)}>Copy code</CopyButton> : null}
+			{/* Shown until a payment is read, so a status that cannot be read keeps the code at hand. */}
+			{state === "paid" ? null : <CopyButton text={formatRequestCode(source.deployment.token, request)}>Copy code</CopyButton>}
 		</li>
 	)
 }
